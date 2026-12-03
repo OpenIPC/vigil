@@ -3358,6 +3358,21 @@ static void test_channel_aspect(void)
     g_dec_slots = 0;
 }
 
+/* A recording the store does not take yet: "starting" while its first
+ * mount goes on, not "error" (which the alarm poll makes disk_error: a
+ * slow card at boot raised it, falsely, every time). */
+static void test_channel_rec_word(void)
+{
+    CHECK(!strcmp(channel_rec_word(RP_OFF, ""), "starting"), "store not set up yet: starting ('%s')",
+          channel_rec_word(RP_OFF, ""));
+    CHECK(!strcmp(channel_rec_word(RP_ERROR, ""), "error"), "store cannot be set up: error");
+    CHECK(!strcmp(channel_rec_word(RP_OFFLINE, ""), "error"), "store's disk gone: error");
+    CHECK(!strcmp(channel_rec_word(RP_WAITING, "waiting for disk"), "waiting for disk"), "waiting: its place");
+    CHECK(!strcmp(channel_rec_word(RP_WAITING, ""), "error"), "waiting, no place said: error");
+    CHECK(!strcmp(channel_rec_word(RP_READONLY, ""), "read-only"), "another recorder's pool: read-only");
+    CHECK(!strcmp(channel_rec_word(RP_READY, ""), "paused"), "store ready, the stream not taken: paused");
+}
+
 /* ---- NETIP: the camera's quirks, the stream on screen -------------------------------- */
 
 static void test_netip_title_parse(void)
@@ -6841,6 +6856,7 @@ int main(int argc, char **argv)
     test_channel_instant_switch();
     test_stream_tap();
     test_channel_aspect();
+    test_channel_rec_word();
     test_netip_title_parse();
     test_netip_server_proto();
     test_netip_ctl();

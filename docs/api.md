@@ -1403,7 +1403,8 @@ when recording is set up, `recording`, `ready` (no chunk open yet: waiting
 for a keyframe or for the camera), `failed` (the last write failed) or
 `disk full` (`record.on_full: stop`), or what holds it: `schedule off`,
 `waiting for motion`, `paused` (disk work); when it is not set up, why:
-`waiting for disk` (the path leads onto the root filesystem: nothing is
+`starting` (the store is still setting the disk up, its first mount:
+seconds on a slow card; no alarm), `waiting for disk` (the path leads onto the root filesystem: nothing is
 mounted there), `not a disk` (RAM or flash), `read-only` (the disk, or
 another recorder's pool), `error` (not a directory, no permission,
 mountinfo unreadable; the log says which);

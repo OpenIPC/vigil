@@ -105,7 +105,10 @@ comments; options override the file.
   `src/platform/hisilicon/common/` is shared by the HiSilicon SoCs: the
   display, the UI layer, and `hal_hi_mpp.c`, the whole HAL of hi3536dv100,
   hi3521a and hi3521dv100 (one MPP generation), each SoC's differences in its own
-  `hi_soc.h`.
+  `hi_soc.h`;
+  `src/platform/drm/` by the platforms that show a composed NV12 mosaic
+  through DRM/KMS (the output, the UI plane, the tiles and the compositor
+  thread; the platform brings the decoder and the 2D engine).
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source

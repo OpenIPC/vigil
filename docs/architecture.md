@@ -54,6 +54,9 @@ src/core                 src/ui           src/api      HTTP/WebSocket API
                |
           src/platform/<name>   generic | hisilicon/hi3536dv100 |
                                 hisilicon/hi3520dv200 | rockchip
+                                (drm/: KMS output, UI plane and the
+                                mosaic compositor, shared by the
+                                platforms that compose into one plane)
 ```
 
 Rules that keep the layers apart:

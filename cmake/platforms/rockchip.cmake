@@ -7,9 +7,11 @@ pkg_check_modules(RK REQUIRED IMPORTED_TARGET rockchip_mpp librga libdrm)
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)
 set(_rk ${CMAKE_SOURCE_DIR}/src/platform/rockchip)
+set(_drm ${CMAKE_SOURCE_DIR}/src/platform/drm)
 set(VIGIL_PLATFORM_SOURCES
   ${_rk}/hal_rockchip.c
-  ${_rk}/hal_ui_drm.c
-  ${_rk}/rk_display.c)
-set(VIGIL_PLATFORM_INCLUDES ${RK_INCLUDE_DIRS} ${_rk})
+  ${_drm}/kms.c
+  ${_drm}/mosaic.c
+  ${_drm}/ui_plane.c)
+set(VIGIL_PLATFORM_INCLUDES ${RK_INCLUDE_DIRS} ${_rk} ${_drm})
 set(VIGIL_PLATFORM_LIBS PkgConfig::RK stdc++)
