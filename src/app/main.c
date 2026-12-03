@@ -697,6 +697,10 @@ static void apply_config(void)
 
 static void apply_config_(void)
 {
+    /* The split set at start (mode.auto_split): written, the notice on
+     * the screen for a moment, then the reboot. */
+    if (mgmt_mode_auto_due() && mgmt_power_request(MGMT_POWER_REBOOT) != MGMT_OK)
+        vg_log("memory split: the reboot was refused; the new split takes effect at the next one");
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     servers_quiet();
     if (config_generation() == g_applied_gen) return;
@@ -1111,6 +1115,13 @@ int main(int argc, char **argv)
         netip_server_start(&running.netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
         apply_zero(&running);
+        /* The memory split the mode in force needs, set and rebooted for
+         * once on a fresh board (mgmt.h): after apply_zero, which says
+         * whether the zero channel's stream counts in it. */
+        {
+            hal_mode_budget_t tmpb;
+            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running.mode.auto_split);
+        }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */
         if ((caps->audio_out || audio_wav) && audio_out_start(audio_wav) < 0) vg_log("audio: cannot start its thread");

@@ -639,6 +639,49 @@ static void test_zero_budget(void)
           "zero: the split in force not known: not held against it");
 }
 
+/* The split set at start (mode.auto_split): the kernel's mem= read back,
+ * the marker, and the decision: a split in force within the margin is
+ * left alone, a different one set, one already set for this target and
+ * still not in force reported (never a reboot loop). */
+static void test_auto_split(void)
+{
+    CHECK(chmode_cmdline_mem_kb("mem=32M console=ttyAMA0,115200 panic=20") == 32 * 1024, "mem=32M");
+    CHECK(chmode_cmdline_mem_kb("console=ttyAMA0 mem=167936K root=/dev/mtdblock3") == 167936, "mem=167936K");
+    CHECK(chmode_cmdline_mem_kb("mem=1G") == 1024 * 1024 && chmode_cmdline_mem_kb("mem=134217728") == 131072,
+          "mem=1G, mem= in bytes");
+    CHECK(chmode_cmdline_mem_kb("osmem=64M mmz=anonymous,0,0x84000000,64M console=ttyAMA0") == 0,
+          "osmem= and mmz= are not the kernel's mem=");
+    CHECK(chmode_cmdline_mem_kb("mem=64M mem=96M") == 96 * 1024, "the last mem= wins, as in the kernel");
+    CHECK(chmode_cmdline_mem_kb("") == 0 && chmode_cmdline_mem_kb(NULL) == 0 && chmode_cmdline_mem_kb("mem=x") == 0,
+          "none");
+
+    unsigned o = 0, t = 0;
+    CHECK(chmode_auto_marker_parse("164M/256M", &o, &t) == 0 && o == 164 && t == 256, "the marker read");
+    CHECK(chmode_auto_marker_parse("", &o, &t) < 0 && chmode_auto_marker_parse("164/256", &o, &t) < 0 &&
+              chmode_auto_marker_parse("164M/256Mx", &o, &t) < 0 && chmode_auto_marker_parse("256M/164M", &o, &t) < 0 &&
+              chmode_auto_marker_parse(NULL, &o, &t) < 0,
+          "malformed markers are none");
+
+    /* Fits: exactly, and within the margin (an 8 MB step) either way. */
+    CHECK(chmode_auto_split(172, 256, 172 * 1024, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: the same");
+    CHECK(chmode_auto_split(172, 256, 168960, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: 165M (in K) against 172M, under a step");
+    CHECK(chmode_auto_split(172, 256, 179 * 1024, 0, 0, 8) == CHMODE_AUTO_FITS, "fits: 179M, under a step");
+    CHECK(chmode_auto_split(172, 256, 180 * 1024, 0, 0, 8) == CHMODE_AUTO_SET, "a whole step off: set");
+    CHECK(chmode_auto_split(172, 256, 172 * 1024 + 900, 0, 0, 0) == CHMODE_AUTO_FITS &&
+              chmode_auto_split(172, 256, 173 * 1024, 0, 0, 0) == CHMODE_AUTO_SET,
+          "no step: within 1 MB");
+    /* Needs a change: the firmware's default, no mem= at all. */
+    CHECK(chmode_auto_split(172, 256, 32 * 1024, 0, 0, 8) == CHMODE_AUTO_SET, "osmem=32M: set");
+    CHECK(chmode_auto_split(172, 256, 0, 0, 0, 8) == CHMODE_AUTO_SET, "no mem=: set");
+    /* Marked for this target, still not in force: no second reboot. */
+    CHECK(chmode_auto_split(172, 256, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_STUCK, "marked, not in force: stuck");
+    CHECK(chmode_auto_split(172, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_FITS, "marked and in force: fits");
+    /* Marked for another target (a mode applied since, the stream on): set. */
+    CHECK(chmode_auto_split(166, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_FITS, "another target within the step");
+    CHECK(chmode_auto_split(140, 256, 172 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "another target: set");
+    CHECK(chmode_auto_split(172, 128, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "other RAM: another target");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -647,6 +690,7 @@ int main(int argc, char **argv)
     test_renumber();
     test_caps();
     test_zero_budget();
+    test_auto_split();
     test_config(dir);
     test_retired(dir);
     test_analog_sub(dir);

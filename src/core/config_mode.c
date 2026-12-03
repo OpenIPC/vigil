@@ -35,7 +35,9 @@ int config_mode_row(const vigil_config_t *c, const hal_mode_budget_t *b, unsigne
 
 void config_mode_set(config_mode_t *m, const chmode_row_t *row)
 {
+    int auto_split = m->auto_split;     /* a setting of its own, not the row's */
     memset(m, 0, sizeof *m);
+    m->auto_split = auto_split;
     m->analog = row->analog;
     snprintf(m->analog_format, sizeof m->analog_format, "%s", row->analog ? chmode_fmt_key(row->afmt) : "");
     m->ip = row->ip;

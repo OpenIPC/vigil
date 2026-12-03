@@ -54,6 +54,7 @@ the system is written where the firmware keeps it:
 | Wi-Fi network | U-Boot environment | `fw_setenv wlanssid` / `wlanpass`; the wlan0 stanza turns them into a wpa_supplicant configuration (`wlan_conf`) |
 | Wi-Fi adapter, modem | U-Boot environment | `fw_setenv wlandev <profile>`: `S40network` runs `/etc/wireless/usb` or `/etc/wireless/modem` with it at boot, which loads the driver |
 | The memory split of a Mode | U-Boot environment | `fw_setenv osmem <N>M` (read with `totalmem`): Linux boots with `mem=${osmem}` and `load_hisilicon` gives the rest of `totalmem` to the MMZ; set by Operation > Mode where the platform splits its memory so, then a reboot (`mgmt_mode.c`, [api.md](api.md#mode)) |
+| The split set at start | U-Boot environment | `fw_setenv osmem <N>M` and the marker `fw_setenv vigil_split <linux>M/<total>M` (`totalmem` too where there is none): at start, where the split in force (the kernel's `mem=`) is not the mode in force's within the budget's rounding, set and rebooted for once (`mode.auto_split`, default on; [architecture.md](architecture.md#mode-and-capabilities)) |
 | Time zone | `/etc/TZ`, `/etc/timezone` | a POSIX TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) and the zone's name; `/etc/profile`, `rcS` and `S95vigil` export `TZ` from `/etc/TZ` |
 | NTP servers | `/etc/ntp.conf` | `server HOST iburst`, read by the firmware's ntpd (`S49ntpd`) |
 | Clock | the kernel, the RTC | `settimeofday`; `hwclock -w -u` when `/dev/rtc0` is there; `fake-hwclock save` |

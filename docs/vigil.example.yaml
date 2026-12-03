@@ -28,6 +28,13 @@ mode:
   # under no channel, and no camera added later records under them while
   # another number is free. Not to be edited by hand.
   rec_retired: ""
+  # Memory split at start: Where the recorder splits its memory between Linux
+  # and video through U-Boot's osmem (OpenIPC on HiSilicon): at start, set the
+  # split the mode in force needs when another one is in force (a fresh
+  # board's osmem=32M) and reboot once, before anything records. Not again for
+  # the same split, even if it did not take effect. false: only applying a
+  # mode (Operation > Mode) sets it. Default true.
+  auto_split: true
 
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),

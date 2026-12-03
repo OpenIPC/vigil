@@ -260,6 +260,46 @@ int chmode_zero_room(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned
     return 1;
 }
 
+unsigned long long chmode_cmdline_mem_kb(const char *cmdline)
+{
+    unsigned long long kb = 0;
+    for (const char *p = cmdline; p && (p = strstr(p, "mem=")) != NULL; p += 4) {
+        if (p != cmdline && p[-1] != ' ' && p[-1] != '\t') continue;      /* osmem=, a mmz=...mem= */
+        char *e;
+        unsigned long long v = strtoull(p + 4, &e, 0);
+        if (e == p + 4) continue;
+        switch (*e) {
+        case 'G': case 'g': v <<= 20; break;
+        case 'M': case 'm': v <<= 10; break;
+        case 'K': case 'k': break;
+        default: v >>= 10; break;           /* bytes */
+        }
+        kb = v;                             /* the kernel takes the last one */
+    }
+    return kb;
+}
+
+int chmode_auto_marker_parse(const char *s, unsigned *os_mb, unsigned *total_mb)
+{
+    unsigned o = 0, t = 0;
+    char m1 = 0, m2 = 0, tail = 0;
+    if (!s || sscanf(s, "%u%c/%u%c%c", &o, &m1, &t, &m2, &tail) != 4 || m1 != 'M' || m2 != 'M' || !o || o >= t)
+        return -1;
+    *os_mb = o;
+    *total_mb = t;
+    return 0;
+}
+
+chmode_auto_t chmode_auto_split(unsigned want_os_mb, unsigned total_mb, unsigned long long now_os_kb,
+                                unsigned marker_os_mb, unsigned marker_total_mb, unsigned margin_mb)
+{
+    unsigned long long want = (unsigned long long)want_os_mb << 10, margin = (unsigned long long)(margin_mb ? margin_mb : 1) << 10;
+    unsigned long long d = now_os_kb > want ? now_os_kb - want : want - now_os_kb;
+    if (now_os_kb && d < margin) return CHMODE_AUTO_FITS;
+    if (marker_os_mb == want_os_mb && marker_total_mb == total_mb) return CHMODE_AUTO_STUCK;
+    return CHMODE_AUTO_SET;
+}
+
 int chmode_verified(const hal_mode_budget_t *b, const chmode_row_t *r)
 {
     if (r->analog && (b->analog_partial & HAL_FMT_BIT(r->afmt))) return 0;

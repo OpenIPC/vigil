@@ -14,6 +14,7 @@
 
 #include "chmode.h"
 #include "config.h"
+#include "config_mode.h"
 #include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
@@ -24,6 +25,7 @@ void test_sys_mode(void);
 static char g_osmem[16] = "64M";
 static char g_total[16] = "256M";
 static char g_bootargs[256] = "mem=${osmem} console=ttyAMA0,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs";
+static char g_mark[32];                /* vigil_split */
 static int  g_setenv_fails;
 static char g_setenv_fails_on[16];      /* only this variable's write fails */
 
@@ -33,6 +35,7 @@ static int f_printenv(const char *const *argv, char *out, size_t cap)
     if (name && !strcmp(name, "totalmem") && g_total[0]) return snprintf(out, cap, "%s\n", g_total), 0;
     if (name && !strcmp(name, "osmem") && g_osmem[0]) return snprintf(out, cap, "%s\n", g_osmem), 0;
     if (name && !strcmp(name, "bootargs") && g_bootargs[0]) return snprintf(out, cap, "%s\n", g_bootargs), 0;
+    if (name && !strcmp(name, "vigil_split") && g_mark[0]) return snprintf(out, cap, "%s\n", g_mark), 0;
     return snprintf(out, cap, "## Error: \"%s\" not defined\n", name ? name : ""), 1;
 }
 
@@ -43,6 +46,7 @@ static int f_setenv(const char *const *argv, char *out, size_t cap)
     /* fw_setenv NAME alone unsets it. */
     if (argv[1] && !strcmp(argv[1], "osmem")) snprintf(g_osmem, sizeof g_osmem, "%s", argv[2] ? argv[2] : "");
     if (argv[1] && !strcmp(argv[1], "totalmem")) snprintf(g_total, sizeof g_total, "%s", argv[2] ? argv[2] : "");
+    if (argv[1] && !strcmp(argv[1], "vigil_split")) snprintf(g_mark, sizeof g_mark, "%s", argv[2] ? argv[2] : "");
     return 0;
 }
 
@@ -70,6 +74,98 @@ static const hal_mode_budget_t k_dvr = {
     .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
     .mem_mb = 256, .mmz_kb = dvr_mmz_kb, .os_min_mb = 40, .split = 1,
 };
+
+/* The split set at start (mgmt_mode_auto), on the mode the tests above
+ * left in force: set and marked, then left alone once in force or within
+ * the rounding; marked and not in force, never set again; never written
+ * without fw_setenv, nor rebooted for after a write that failed. */
+static void test_auto(const hal_mode_budget_t *b)
+{
+    mgmt_auto_t a;
+    unsigned want_mmz = 0, want_os = 0;
+    vigil_config_t *c = malloc(sizeof *c);
+    config_get(c);
+    chmode_row_t r;
+    config_mode_row(c, b, 256, &r, NULL, 0);
+    free(c);
+    char name[48];
+    chmode_row_name(&r, name, sizeof name);
+    chmode_split(b, &r, 256, &want_mmz, &want_os);
+    char want_env[16], want_mark[32], cmd[128];
+    snprintf(want_env, sizeof want_env, "%uM", want_os);
+    snprintf(want_mark, sizeof want_mark, "%uM/256M", want_os);
+    snprintf(g_total, sizeof g_total, "256M");
+    snprintf(g_osmem, sizeof g_osmem, "32M");
+    g_mark[0] = 0;
+    fake_file("/proc/cmdline", "mem=32M console=ttyAMA0,115200 panic=20\n");
+
+    /* Not here: no split, or switched off. */
+    hal_mode_budget_t nosplit = *b;
+    nosplit.split = 0;
+    CHECK(mgmt_mode_auto(&nosplit, 1, &a) == MGMT_AUTO_NONE && !mgmt_auto_state_key(a.state), "no split: nothing");
+    CHECK(mgmt_mode_auto(b, 0, &a) == MGMT_AUTO_OFF && !strcmp(mgmt_auto_state_key(a.state), "off"), "off");
+
+    /* Needs a change: osmem and the marker written, a reboot asked of the caller. */
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == want_os && a.media_mb == want_mmz &&
+              a.now_linux_mb == 32 && !strcmp(a.mode, name),
+          "osmem=32M: set (%d, %u/%u, %s: %s)", a.state, a.linux_mb, a.media_mb, a.mode, a.msg);
+    CHECK(!strcmp(g_osmem, want_env) && !strcmp(g_mark, want_mark), "osmem %s, marker %s", g_osmem, g_mark);
+    char mode[48] = "";
+    CHECK(mgmt_mode_auto_notice(mode, sizeof mode) == 1 && !strcmp(mode, name) &&
+              mgmt_mode_auto_notice(mode, sizeof mode) == 0, "the notice, once");
+    CHECK(mgmt_mode_auto_due() == 0, "the reboot waits for the notice");
+
+    /* After the reboot: in force, marked. */
+    snprintf(cmd, sizeof cmd, "console=ttyAMA0 mem=%uM\n", want_os);
+    fake_file("/proc/cmdline", cmd);
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
+              strstr(a.msg, "set at first start"), "in force, set at start: %s", a.msg);
+    CHECK(!fake_ran("fw_setenv"), "nothing written: %s", fake_log);
+
+    /* Within rounding (1 MB, no step): left alone; the marker gone, it just fits. */
+    snprintf(cmd, sizeof cmd, "mem=%uK\n", want_os * 1024 + 700);
+    fake_file("/proc/cmdline", cmd);
+    g_mark[0] = 0;
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "within 1 MB: fits");
+
+    /* Marked for this target, and U-Boot did not take it: no second reboot. */
+    snprintf(g_mark, sizeof g_mark, "%s", want_mark);
+    fake_file("/proc/cmdline", "mem=32M\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_STUCK && strstr(a.msg, "not rebooting again"), "stuck: %s", a.msg);
+    CHECK(!fake_ran("fw_setenv"), "nothing written");
+
+    /* Marked for another split (a mode applied since): set again. */
+    snprintf(g_mark, sizeof g_mark, "100M/256M");
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, want_mark), "another target: set");
+
+    /* fw_setenv fails, or is not there: no reboot. */
+    g_mark[0] = 0;
+    snprintf(g_osmem, sizeof g_osmem, "32M");
+    g_setenv_fails = 1;
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "not rebooting"), "fw_setenv fails: %s", a.msg);
+    CHECK(mgmt_mode_auto_notice(mode, sizeof mode) == 0 && mgmt_mode_auto_due() == 0, "no notice, no reboot");
+    g_setenv_fails = 0;
+    /* The marker's write fails: no reboot (the next start checks again). */
+    snprintf(g_setenv_fails_on, sizeof g_setenv_fails_on, "vigil_split");
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && !g_mark[0], "the marker not written: %s", a.msg);
+    g_setenv_fails_on[0] = 0;
+    fake_have("fw_setenv", 0);
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "no fw_setenv") && !fake_ran("fw_setenv"),
+          "no fw_setenv: %s", a.msg);
+    fake_have("fw_setenv", 1);
+
+    /* A fixed mem= in bootargs: it would not take effect, nothing written. */
+    snprintf(g_osmem, sizeof g_osmem, "32M");
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=32M console=ttyAMA0,115200");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "would not take effect") &&
+              !fake_ran("fw_setenv"), "bootargs mem=32M: %s", a.msg);
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
+}
 
 void test_sys_mode(void)
 {
@@ -216,6 +312,8 @@ void test_sys_mode(void)
     }
     chmod(etc, 0755);
     free(c);
+
+    test_auto(&k_dvr);
     fake_handler("fw_printenv", NULL);
     fake_handler("fw_setenv", NULL);
     fake_done();
