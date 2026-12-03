@@ -612,10 +612,18 @@ static void *writer(void *arg)
                 web_ws_text(v->conn, "{\"type\":\"error\",\"message\":\"the session ended: log in again\"}");
                 break;
             }
-            /* tiles whose camera was not there yet */
+            /* tiles whose camera was not there yet; and the screen's
+             * stream when it stopped (switched off, its encoder failed):
+             * unlike a camera's session it does not come back by itself,
+             * so its tile is closed and reopened, which tells the viewer
+             * (the Console goes back to its pictures) rather than leaving
+             * it on the last picture. */
             pthread_mutex_lock(&v->ops);
-            for (int i = 0; i < LIVE_TILES; ++i)
-                if (v->tiles[i].want && !v->tiles[i].tap) tile_open(v, &v->tiles[i]);
+            for (int i = 0; i < LIVE_TILES; ++i) {
+                tile_t *t = &v->tiles[i];
+                if (t->tap && t->ch == STREAM_TAP_ZERO && !stream_tap_exists(STREAM_TAP_ZERO, 0)) tile_close(v, t);
+                if (t->want && !t->tap) tile_open(v, t);
+            }
             pthread_mutex_unlock(&v->ops);
         }
         if (now - stats_at >= STATS_MS) {

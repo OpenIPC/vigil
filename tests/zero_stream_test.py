@@ -14,7 +14,8 @@ refused; the web interface's /live plays camera 0 (the screen) as fMP4
 that ffprobe decodes, for a user with the remote permission only, as
 RTSP /ch0 does (403 for one without it, and for anyone with RTSP logins
 off); rtsp_server.auth counts at once, off and on; a size the platform
-does not take is refused with a reason; switched off it is gone.
+does not take is refused with a reason, and a /live viewer is told the
+stream stopped; switched off it is gone.
 """
 import json
 import os
@@ -130,8 +131,18 @@ def run(tmp, wport, rport):
     check(wait_for(lambda: "failed: 401" in rtsp_status("rtsp://127.0.0.1:%d/ch0" % rport)[1], 10),
           "RTSP logins on again: 401 without one")
 
+    # A viewer of the screen's stream is told when it stops (here: a size
+    # the platform refuses), not left on its last picture.
+    lv = Live(w.ws("/live"))
+    lv.play([{"id": 0, "camera": 0, "stream": "main"}])
+    lv.run(8, until=lambda l: len(l.tiles.get(0, {}).get("frags", [])) >= 3)
     st, d = w.api("PUT", "/config/zero_channel", {"stream": True, "size": "1280x720", "fps": 10})
     check(st == 200, "a larger size saved (%s %s)" % (st, d))
+    lv.run(5, until=lambda l: any(m.get("type") == "error" for m in l.tiles.get(0, {}).get("msgs", [])))
+    err = next((m for m in lv.tiles.get(0, {}).get("msgs", []) if m.get("type") == "error"), None)
+    check(len(lv.tiles.get(0, {}).get("frags", [])) >= 3 and err is not None,
+          "/live camera 0: the stream stopping is told to its viewer (%s)" % err)
+    lv.ws.close()
     d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "failed" else None)(
         w.api("GET", "/system/zero_stream")), 10)
     check(d is not None and "640x360" in d.get("why", ""), "a size the platform does not take: failed, why (%s)" % d)

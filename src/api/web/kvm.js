@@ -71,7 +71,7 @@ function mount(root) {
   }
   function pump() {
     if (!sb || sb.updating || !ms || ms.readyState !== 'open' || !q.length) return;
-    try { sb.appendBuffer(q.shift()); } catch (e) { q = []; }
+    try { sb.appendBuffer(q.shift()); } catch (e) { pictures('the player refused the video stream'); }
   }
   function edge() {
     const b = vid.buffered;
