@@ -655,6 +655,7 @@ void kms_cursor_enable(int on) { g.cursor_on = on; }
 static void *cursor_thread(void *arg)
 {
     (void)arg;
+    int told = 0;                       /* a failed call said once */
     pthread_mutex_lock(&C.lock);
     while (!C.stop) {
         if (!C.new_pos && !C.new_show) {
@@ -666,9 +667,14 @@ static void *cursor_thread(void *arg)
         pthread_mutex_unlock(&C.lock);
         /* UI pixels to the output's (the planes scale the UI to the mode). */
         int ox = (int)((long long)x * g.out_w / g.w), oy = (int)((long long)y * g.out_h / g.h);
+        int rc = 0;
         if (nshow)
-            drmModeSetCursor(g.fd, g.crtc_id, show ? C.handle : 0, show ? C.cw : 0, show ? C.ch : 0);
-        if (show) drmModeMoveCursor(g.fd, g.crtc_id, ox, oy);
+            rc = drmModeSetCursor(g.fd, g.crtc_id, show ? C.handle : 0, show ? C.cw : 0, show ? C.ch : 0);
+        if (show && rc == 0) rc = drmModeMoveCursor(g.fd, g.crtc_id, ox, oy);
+        if (rc && !told) {
+            told = 1;
+            fprintf(stderr, "kms: the cursor plane: %s\n", strerror(errno));
+        }
         pthread_mutex_lock(&C.lock);
     }
     pthread_mutex_unlock(&C.lock);
@@ -682,20 +688,36 @@ int kms_cursor_create(const uint32_t *argb, int w, int h)
     uint64_t cw = 64, ch = 64;
     drmGetCap(g.fd, DRM_CAP_CURSOR_WIDTH, &cw);
     drmGetCap(g.fd, DRM_CAP_CURSOR_HEIGHT, &ch);
-    if ((uint64_t)w > cw || (uint64_t)h > ch) return -1;
+    /* The planes scale the UI to the mode; the cursor plane does not, so
+     * the arrow is scaled here to keep its size on the UI (nearest pixel). */
+    int sw = (int)(((long long)w * g.out_w + g.w / 2) / g.w), sh = (int)(((long long)h * g.out_h + g.h / 2) / g.h);
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    if ((uint64_t)sw > cw || (uint64_t)sh > ch) return -1;
     if (dumb_create((uint32_t)cw, (uint32_t)ch, 32, &C.handle, &C.buf) < 0) return -1;
     C.cw = (uint32_t)cw;
     C.ch = (uint32_t)ch;
     memset(C.buf.map, 0, (size_t)C.buf.pitch * ch);
     /* Alpha is 0 or 255: premultiplied and straight are the same pixels,
      * once the transparent ones are zeroed. */
-    for (int y = 0; y < h; ++y) {
+    for (int y = 0; y < sh; ++y) {
         uint32_t *row = (uint32_t *)(C.buf.map + (size_t)y * C.buf.pitch);
-        for (int x = 0; x < w; ++x) {
-            uint32_t p = argb[(size_t)y * (size_t)w + (size_t)x];
+        int sy = y * h / sh;
+        for (int x = 0; x < sw; ++x) {
+            uint32_t p = argb[(size_t)sy * (size_t)w + (size_t)(x * w / sw)];
             row[x] = (p >> 24) ? p : 0;
         }
     }
+    /* The kernel takes or refuses the buffer only when set: try it now, so
+     * a refusal leaves LVGL drawing the arrow instead of no pointer at all. */
+    if (drmModeSetCursor(g.fd, g.crtc_id, C.handle, C.cw, C.ch) < 0) {
+        fprintf(stderr, "kms: the cursor plane refused a %ux%u cursor: %s; the UI draws the pointer\n",
+                C.cw, C.ch, strerror(errno));
+        dumb_destroy(C.handle, &C.buf, (size_t)C.buf.pitch * C.ch);
+        C.handle = 0;
+        return -1;
+    }
+    drmModeSetCursor(g.fd, g.crtc_id, 0, 0, 0);
     pthread_mutex_lock(&C.lock);
     C.x = (int)g.w / 2;
     C.y = (int)g.h / 2;

@@ -123,9 +123,12 @@ static void compose_one(chan_t *c, round_t *r)
     g_ops->compose(f, &s, &d, r->buf);
 }
 
-/* The whole mosaic, where anything changed: every shown picture. */
+/* The whole mosaic, where anything changed: every shown picture. A round
+ * rewrites all of the back buffer from the pictures held now, so one round
+ * a change is enough: the other buffer gets all of it at its next round. */
 static int compose_whole(round_t *r, int *more)
 {
+    (void)more;
     int changed = __atomic_load_n(&g_repaint, __ATOMIC_ACQUIRE) != 0;
     if (changed) __atomic_store_n(&g_repaint, 0, __ATOMIC_RELEASE);
     for (int i = 0; i < g_nch && !changed; ++i) {
@@ -137,15 +140,12 @@ static int compose_whole(round_t *r, int *more)
     for (int i = 0; i < g_nch; ++i) {
         chan_t *c = &g_ch[i];
         pthread_mutex_lock(&c->lock);
-        if (c->tile_set && c->frame) {
+        if (c->tile_set && c->frame)
             compose_one(c, r);
-            /* Both mosaic buffers need the round after a new picture: the
-             * other one still has the older. */
-            if (c->fresh) --c->fresh;
-            if (c->fresh) *more = 1;
-        } else {
-            c->fresh = 0;
-        }
+        /* A dropped channel's tile is black in this round already: its
+         * clear count would otherwise ask for a round forever. */
+        c->fresh = 0;
+        c->clear = 0;
         pthread_mutex_unlock(&c->lock);
     }
     return 1;

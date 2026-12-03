@@ -67,7 +67,8 @@ typedef struct {
     AVFrame        *fr;
     vg_codec_t      codec;
     int             first;              /* the first picture is still to come */
-    int             refused;            /* said once: not decodable on the GPU */
+    int             refused;            /* this decoder: not decodable on the GPU */
+    int             refused_told;       /* said, until a picture decodes (the core retries) */
 } chan_t;
 
 static chan_t       g_ch[MAX_CH];
@@ -155,7 +156,8 @@ static int vpp_job(layer_t *l, int n, int buf)
                    "VPP parameters");
         nb += ok;
     }
-    if (ok && va_ok(vaBeginPicture(g_dpy, V.ctx, V.mosaic[buf]), "VPP begin")) {
+    if (ok) ok = va_ok(vaBeginPicture(g_dpy, V.ctx, V.mosaic[buf]), "VPP begin");
+    if (ok) {
         ok = va_ok(vaRenderPicture(g_dpy, V.ctx, pb, nb), "VPP render");
         ok &= va_ok(vaEndPicture(g_dpy, V.ctx), "VPP end");
     }
@@ -282,6 +284,13 @@ static int va_mosaics(unsigned w, unsigned h)
     if (!va_ok(vaCreateConfig(g_dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &V.cfg), "VPP config") ||
         !va_ok(vaCreateContext(g_dpy, V.cfg, (int)w, (int)h, VA_PROGRESSIVE, V.mosaic, 2, &V.ctx), "VPP context"))
         return -1;
+    /* Both black before the display shows one: the first round writes the
+     * other, and new surfaces hold whatever the memory held. */
+    for (int i = 0; i < 2; ++i) {
+        layer_t l = { V.black, { 0, 0, (uint16_t)w, (uint16_t)h }, { 0, 0, (uint16_t)w, (uint16_t)h } };
+        if (!vpp_job(&l, 1, i) || !va_ok(vaSyncSurface(g_dpy, V.mosaic[i]), "mosaic black"))
+            return -1;
+    }
     for (int i = 0; i < 2; ++i) {
         VADRMPRIMESurfaceDescriptor d;
         memset(&d, 0, sizeof d);
@@ -392,8 +401,9 @@ static enum AVPixelFormat get_format(AVCodecContext *cc, const enum AVPixelForma
     for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; ++f)
         if (*f == AV_PIX_FMT_VAAPI) return *f;
     chan_t *c = cc->opaque;
-    if (c && !c->refused) {
-        c->refused = 1;
+    if (c) c->refused = 1;
+    if (c && !c->refused_told) {
+        c->refused_told = 1;
         fprintf(stderr, "intel: decoder %d: %s profile %d is not decodable on this GPU; not decoding it in software\n",
                 (int)(c - g_ch), avcodec_get_name(cc->codec_id), cc->profile);
     }
@@ -461,6 +471,7 @@ static void drain(int ch)
         }
         if (c->first) {
             c->first = 0;
+            c->refused_told = 0;
             fprintf(stderr, "intel: decoder %d: first picture %dx%d, decoded on the GPU\n", ch,
                     c->fr->width, c->fr->height);
         }
@@ -478,6 +489,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
 {
     if (ch < 0 || ch >= MAX_CH || !g_ch[ch].cc || au->len > INT32_MAX - AV_INPUT_BUFFER_PADDING_SIZE) return -1;
     chan_t *c = &g_ch[ch];
+    if (c->refused) return -2;
     if (av_new_packet(c->pkt, (int)au->len) < 0) return -1;
     memcpy(c->pkt->data, au->data, au->len);
     c->pkt->pts = au->pts_us ? (int64_t)au->pts_us : AV_NOPTS_VALUE;
@@ -489,6 +501,8 @@ int hal_dec_send(int ch, const vg_au_t *au)
     }
     av_packet_unref(c->pkt);
     drain(ch);
+    /* get_format turned vaapi down: no packet will ever decode here. */
+    if (c->refused) return -2;
     return rc < 0 ? -1 : 0;
 }
 
