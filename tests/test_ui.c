@@ -3260,6 +3260,20 @@ static int icon_shown(lv_obj_t *o, const lv_image_dsc_t *img)
     return 0;
 }
 
+/* The shown icon `img` under o, or NULL. */
+static lv_obj_t *icon_obj(lv_obj_t *o, const lv_image_dsc_t *img)
+{
+    if (!o) return NULL;
+    if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
+        (is_icon(lv_image_get_src(o), img) || lv_obj_get_user_data(o) == img))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *f = icon_obj(lv_obj_get_child(o, (int32_t)i), img);
+        if (f) return f;
+    }
+    return NULL;
+}
+
 /* Notification i (0 the newest) is from `who`, says `text`, with `sev`. */
 static int note_is(int i, ui_note_sev_t sev, const char *who, const char *text)
 {
@@ -7059,6 +7073,16 @@ static void test_camera_event_icons(void)
     }
     CHECK(seen == 3 && icon_shown(first_tile(), &ui_icon_ev_tamper) && icon_shown(first_tile(), &ui_icon_ev_alarm_in),
           "several at once: their icons, the frame blinking (%d)", seen);
+    /* The briefest left: the events before REC, which stays while the
+     * channel records. */
+    lv_obj_t *ev = icon_obj(first_tile(), &ui_icon_ev_tamper), *rec = icon_obj(first_tile(), &ui_icon_rec);
+    lv_area_t ea, ra;
+    if (ev && rec) {
+        lv_obj_get_coords(ev, &ea);
+        lv_obj_get_coords(rec, &ra);
+    }
+    CHECK(ev && rec && ea.x2 < ra.x1, "the event icons left of REC (%d < %d)", ev && rec ? (int)ea.x2 : -1,
+          ev && rec ? (int)ra.x1 : -1);
     while (!alarm_frame_shown(first_tile())) run(50);
     shot("live_events");
     /* The camera's stop: icons and frame gone. */

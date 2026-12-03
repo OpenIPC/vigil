@@ -982,7 +982,9 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     int edge = pos_top(osd->icons) ? UI_POS_TL : UI_POS_BL, q_dy = c->line_dy + line_h;
     if (c->name && pos_top(osd->name) == pos_top(osd->icons)) q_dy = LV_MAX(q_dy, name_dy + name_h);
     c->q_dy = LV_MAX(q_dy + VG_SPACE_XS, clock_offset(g, edge, g->w - 2 * VG_SPACE_SM, QBAR_H));
-    c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
+    /* Left to right, the briefest first: events come and go, the speaker
+     * stays while the channel is heard, REC for as long as it records. */
+    for (int i = 0; i < N_EVENT_ICONS; ++i) c->ev[i] = ui_osd_icon(c->icons, ev_img[i], VG_COLOR_WARN, osd->icons_bg);
     if (audio_offered() && c->ch >= 0) {
         /* The camera heard; a click turns it off (the row passes the
          * rest on to the tile). */
@@ -992,7 +994,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         lv_obj_add_event_cb(c->spk, speaker_click_cb, LV_EVENT_CLICKED, c);
         lv_obj_add_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     }
-    for (int i = 0; i < N_EVENT_ICONS; ++i) c->ev[i] = ui_osd_icon(c->icons, ev_img[i], VG_COLOR_WARN, osd->icons_bg);
+    c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
 
     /* The toolbar, on the icons' line next to them (toolbar_update): up
      * while the pointer is on the tile (hover_poll). */
