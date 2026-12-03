@@ -362,6 +362,17 @@ static void apply_output_adj(const config_display_t *d, int force)
 }
 
 /* qos.h: the values in force, and the open sockets marked again. */
+/* The weeks and Record Modes (rec_sched.h): what the channels record and
+ * the snapshot worker takes, without a restart. */
+static void apply_sched(const vigil_config_t *c)
+{
+    rec_week_t weeks[CHANNEL_MAX];
+    rec_sched_set(REC_SCHED_RECORD, weeks, config_to_schedule(c, REC_SCHED_RECORD, weeks));
+    rec_sched_set(REC_SCHED_SNAP, weeks, config_to_schedule(c, REC_SCHED_SNAP, weeks));
+    rec_mode_t modes[CHANNEL_MAX];
+    rec_sched_set_modes(modes, config_to_rec_modes(c, modes));
+}
+
 static void apply_qos(const vigil_config_t *c)
 {
     static int last[QOS_CLASSES] = { -1 };
@@ -709,8 +720,7 @@ static void apply_config_(void)
     unsigned gen = config_get(&c);
     channels_config_t cc;
     config_to_channels(&c, &cc);
-    rec_week_t weeks[CHANNEL_MAX];
-    rec_sched_set(weeks, config_to_schedule(&c, weeks));
+    apply_sched(&c);
     rec_sched_set_post((unsigned)c.record.post_s);
     nas_up_apply(&c);
     apply_qos(&c);
@@ -988,8 +998,9 @@ int main(int argc, char **argv)
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->metadata, sizeof cam->metadata, "auto");
-            snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
-            snprintf(cam->record_sub, sizeof cam->record_sub, "off");
+            snprintf(cam->record_main, sizeof cam->record_main, "auto");
+            snprintf(cam->record_sub, sizeof cam->record_sub, "stop");
+            snprintf(cam->snapshots, sizeof cam->snapshots, "on");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
             snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
@@ -1075,8 +1086,7 @@ int main(int argc, char **argv)
     g_applied_gen = config_get(&running);
     channels_config_t cc;
     config_to_channels(&running, &cc);
-    rec_week_t weeks[CHANNEL_MAX];
-    rec_sched_set(weeks, config_to_schedule(&running, weeks));
+    apply_sched(&running);
     rec_sched_set_post((unsigned)running.record.post_s);
     apply_qos(&running);
     apply_store(&running);

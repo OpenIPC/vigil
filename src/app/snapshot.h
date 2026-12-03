@@ -14,10 +14,12 @@
  *           channel that is decoding (on the screen; decoders are scarce).
  *   auto    camera, else nvr.
  * Kept pictures go to the snapshot directory (snap_store.h), the oldest
- * going past snapshot.max_mb. Cameras with snapshot_on_event "on" get
- * snapshot.event_count pictures, snapshot.event_interval s apart, when an
- * event starts (cam_events.h), named after it, mailed when snapshot.mail
- * and smtp.enabled say so.
+ * going past snapshot.max_mb. By each channel's Snapshot week
+ * (rec_sched.h; its Record Mode's snapshots on): in a half hour whose row
+ * of an event's kind is on, snapshot.event_count pictures,
+ * snapshot.event_interval s apart, when the event starts (cam_events.h),
+ * named after it, mailed when snapshot.mail and smtp.enabled say so; in a
+ * continuous half hour, one every snapshot.interval s, named "schedule".
  *
  * Any thread unless said; the blocking calls take seconds at most.
  */

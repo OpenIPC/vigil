@@ -1765,10 +1765,12 @@ static void test_config_file(void)
     /* Items built in C carry their defaults themselves (an array's are zeroed). */
     snprintf(c.cameras[0].events, sizeof c.cameras[0].events, "auto");
     snprintf(c.cameras[1].events, sizeof c.cameras[1].events, "onvif");
-    snprintf(c.cameras[0].snapshot_on_event, sizeof c.cameras[0].snapshot_on_event, "off");
-    snprintf(c.cameras[1].snapshot_on_event, sizeof c.cameras[1].snapshot_on_event, "on");
-    snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "off");
-    snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "on");
+    snprintf(c.cameras[0].snapshots, sizeof c.cameras[0].snapshots, "on");
+    snprintf(c.cameras[1].snapshots, sizeof c.cameras[1].snapshots, "off");
+    snprintf(c.cameras[0].record_main, sizeof c.cameras[0].record_main, "auto");
+    snprintf(c.cameras[1].record_main, sizeof c.cameras[1].record_main, "manual");
+    snprintf(c.cameras[0].record_sub, sizeof c.cameras[0].record_sub, "stop");
+    snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "auto");
     snprintf(c.cameras[0].ai_push, sizeof c.cameras[0].ai_push, "auto");
     snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
     c.cameras[1].addr.onvif_port = 8899;
@@ -5174,46 +5176,70 @@ static void test_rec_policies(void)
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) {}
 
-    /* The week: Monday first, half hours from 00:00 local time. */
+    /* The week: Monday first, half hours from 00:00 local time, a set of
+     * kinds of event each. */
     rec_week_t wk;
     memset(&wk, 0, sizeof wk);
     struct tm tm = { .tm_wday = 1, .tm_hour = 12, .tm_min = 0 };
-    CHECK(rec_week_at(&wk, &tm) == REC_SCHED_CONT, "no week: continuous");
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &tm) == SCHED_EV_CONT && rec_week_at(&wk, REC_SCHED_SNAP, &tm) == 0,
+          "no week: Record continuous, Snapshot none");
     wk.set = 1;
-    for (int d = 0; d < 7; ++d) memset(wk.day[d], 'C', REC_SCHED_SLOTS);
-    wk.day[0][24] = '-';                    /* Monday 12:00-12:30 */
-    wk.day[0][25] = 'M';                    /* Monday 12:30-13:00 */
-    wk.day[6][47] = '-';                    /* Sunday 23:30-24:00 */
-    CHECK(rec_week_at(&wk, &tm) == REC_SCHED_OFF, "Monday 12:00: off");
+    for (int d = 0; d < 7; ++d) memset(wk.slot[d], SCHED_EV_CONT, REC_SCHED_SLOTS);
+    wk.slot[0][24] = 0;                     /* Monday 12:00-12:30 */
+    wk.slot[0][25] = SCHED_EV_MOTION | SCHED_EV_POS;    /* Monday 12:30-13:00 */
+    wk.slot[6][47] = 0;                     /* Sunday 23:30-24:00 */
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &tm) == 0, "Monday 12:00: off");
     tm.tm_min = 29;
-    CHECK(rec_week_at(&wk, &tm) == REC_SCHED_OFF, "Monday 12:29: off");
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &tm) == 0, "Monday 12:29: off");
     tm.tm_min = 30;
-    CHECK(rec_week_at(&wk, &tm) == REC_SCHED_MOTION, "Monday 12:30: motion");
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &tm) == (SCHED_EV_MOTION | SCHED_EV_POS), "Monday 12:30: motion, POS");
     tm.tm_hour = 13;
     tm.tm_min = 0;
-    CHECK(rec_week_at(&wk, &tm) == REC_SCHED_CONT, "Monday 13:00: continuous");
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &tm) == SCHED_EV_CONT, "Monday 13:00: continuous");
     struct tm sun = { .tm_wday = 0, .tm_hour = 23, .tm_min = 45 };
-    CHECK(rec_week_at(&wk, &sun) == REC_SCHED_OFF, "Sunday 23:45: off");
+    CHECK(rec_week_at(&wk, REC_SCHED_RECORD, &sun) == 0, "Sunday 23:45: off");
 
-    /* From the configuration: per camera, the rest always on. */
+    /* From the configuration: per channel and week, rows adding up; an
+     * older entry's C and M; the rest by default. */
     vigil_config_t c;
     config_defaults(&c);
     schema_errors_t e = { 0 };
-    cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\"}],"
+    cJSON *doc = cJSON_Parse("{\"schedule\":[{\"camera\":3,\"sat\":\"------------------------------------------------\","
+                             "\"sun\":\"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\"},"
+                             "{\"camera\":4,\"event\":\"motion\",\"mon\":\"------------------------------------------------\"},"
+                             "{\"camera\":4,\"event\":\"ai\",\"mon\":\"IIII--------------------------------------------\"},"
+                             "{\"camera\":4,\"kind\":\"snapshot\",\"event\":\"continuous\","
+                             "\"tue\":\"------------------------------------------------\"}],"
                              "\"quota\":[{\"name\":\"yard\",\"cameras\":\"2,3\",\"max_gb\":5,\"max_days\":7,"
                              "\"sub_max_gb\":2,\"sub_max_days\":30},"
                              "{\"name\":\"late\",\"cameras\":\"3,5\",\"max_gb\":1}],"
                              "\"cameras\":[{\"protocol\":\"rtsp\",\"host\":\"a\"},"
-                             "{\"protocol\":\"rtsp\",\"host\":\"b\",\"record_sub\":\"on\"}],"
+                             "{\"protocol\":\"rtsp\",\"host\":\"b\",\"record_sub\":\"auto\",\"record_main\":\"stop\","
+                             "\"snapshots\":\"off\"}],"
                              "\"record\":{\"path\":\"/x\",\"on_full\":\"stop\",\"sub_share\":30}}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "schedule and quota load: %s",
           e.n ? e.e[0].msg : "");
     cJSON_Delete(doc);
-    rec_week_t weeks[CHANNEL_MAX];
-    config_to_schedule(&c, weeks);
-    struct tm sat = { .tm_wday = 6, .tm_hour = 10 };
-    CHECK(!weeks[0].set && weeks[2].set && rec_week_at(&weeks[2], &sat) == REC_SCHED_OFF &&
-          rec_week_at(&weeks[2], &tm) == REC_SCHED_CONT, "CAM3: Saturday off, the rest on");
+    rec_week_t weeks[CHANNEL_MAX], snaps[CHANNEL_MAX];
+    config_to_schedule(&c, REC_SCHED_RECORD, weeks);
+    config_to_schedule(&c, REC_SCHED_SNAP, snaps);
+    struct tm sat = { .tm_wday = 6, .tm_hour = 10 }, sun10 = { .tm_wday = 0, .tm_hour = 10 },
+              mon1 = { .tm_wday = 1, .tm_hour = 1 }, tue = { .tm_wday = 2, .tm_hour = 5 };
+    CHECK(!weeks[0].set && weeks[2].set && rec_week_at(&weeks[2], REC_SCHED_RECORD, &sat) == 0 &&
+              rec_week_at(&weeks[2], REC_SCHED_RECORD, &tm) == SCHED_EV_CONT &&
+              rec_week_at(&weeks[2], REC_SCHED_RECORD, &sun10) == (SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM),
+          "CAM3, an older week: Saturday off, Sunday's M motion, AI and alarms, the rest continuous");
+    CHECK(weeks[3].set && rec_week_at(&weeks[3], REC_SCHED_RECORD, &mon1) == SCHED_EV_AI &&
+              rec_week_at(&weeks[3], REC_SCHED_RECORD, &tue) == (SCHED_EV_MOTION | SCHED_EV_AI) &&
+              !snaps[2].set && snaps[3].set && rec_week_at(&snaps[3], REC_SCHED_SNAP, &tue) == 0 &&
+              rec_week_at(&snaps[3], REC_SCHED_SNAP, &mon1) == SCHED_EV_CONT,
+          "CAM4: rows add up (a day left out is on all day); its Snapshot week apart");
+    rec_mode_t modes[CHANNEL_MAX];
+    config_to_rec_modes(&c, modes);
+    CHECK(modes[0].main == REC_MODE_AUTO && modes[0].sub == REC_MODE_STOP && modes[0].snap &&
+              modes[1].main == REC_MODE_STOP && modes[1].sub == REC_MODE_AUTO && !modes[1].snap &&
+              modes[5].main == REC_MODE_AUTO && modes[5].sub == REC_MODE_STOP && modes[5].snap,
+          "Record Modes: a camera's, the defaults without one");
     channels_config_t cc;
     config_to_channels(&c, &cc);
     /* A local input's files are its own: each channel of the quota an equal part of its size. A channel
@@ -5221,7 +5247,7 @@ static void test_rec_policies(void)
     CHECK(cc.stop_when_full && cc.quota_bytes[1] == 2500000000ull && cc.quota_bytes[2] == 2500000000ull &&
           cc.quota_age[1] == 7 * 86400 && cc.quota_age[2] == 7 * 86400 && !cc.quota_bytes[0] &&
           cc.quota_bytes[4] == 1000000000ull, "on_full and quotas reach the channels");
-    CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub reaches the channels");
+    CHECK(!cc.record_sub[0] && cc.record_sub[1], "record_sub (not stop) reaches the channels");
     rec_store_cfg_t rsc;
     config_to_store(&c, &rsc);
     const rec_quota_t *q = rsc.pool.quota;
@@ -5387,6 +5413,54 @@ static void test_rec_block_depth(void)
     d.g[1].size = 0;
     rec_depth_calc(&d);
     CHECK(d.g[1].days == 0, "a group without a pool: no estimate");
+}
+
+/* An older file's Record Mode and pictures on events: record_sub on is
+ * auto, off stop; snapshot_on_event on a Snapshot week of motion, AI and
+ * alarms all week; its old C/M weeks kept as they are and read the same. */
+static void test_config_rec_mode(void)
+{
+    char dir[] = "/tmp/vigil-recmode-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "cameras:\n  - protocol: rtsp\n    host: a\n    record_sub: \"on\"\n    snapshot_on_event: \"on\"\n"
+                     "  - protocol: rtsp\n    host: b\n    record_sub: \"off\"\n    snapshot_on_event: \"off\"\n"
+                     "schedule:\n  - camera: 2\n    mon: \"MMMMMMMMMMMMMMMMMMMMMMMMCCCCCCCCCCCCCCCCCCCCCCCC\"\n");
+    CHECK(config_init(path) == 0, "an older file's cameras and schedule load");
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_cameras == 2 && !strcmp(c.cameras[0].record_sub, "auto") && !strcmp(c.cameras[1].record_sub, "stop") &&
+              !strcmp(c.cameras[0].record_main, "auto") && !strcmp(c.cameras[0].snapshots, "on"),
+          "record_sub on: auto, off: stop (%s, %s)", c.cameras[0].record_sub, c.cameras[1].record_sub);
+    rec_week_t w[CHANNEL_MAX];
+    config_to_schedule(&c, REC_SCHED_SNAP, w);
+    struct tm mon = { .tm_wday = 1, .tm_hour = 3 }, sat = { .tm_wday = 6, .tm_hour = 22 };
+    CHECK(w[0].set && !w[1].set &&
+              rec_week_at(&w[0], REC_SCHED_SNAP, &sat) == (SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM),
+          "snapshot_on_event on: CAM1's Snapshot week, its events all week; CAM2 none");
+    config_to_schedule(&c, REC_SCHED_RECORD, w);
+    CHECK(!w[0].set && w[1].set &&
+              rec_week_at(&w[1], REC_SCHED_RECORD, &mon) == (SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM) &&
+              rec_week_at(&w[1], REC_SCHED_RECORD, &sat) == SCHED_EV_CONT,
+          "CAM2's older week: M as motion, AI and alarms, C continuous");
+    char *t = read_file(path);
+    CHECK(t && !strstr(t, "snapshot_on_event: ") && strstr(t, "record_sub: auto") && strstr(t, "kind: snapshot"),
+          "the file rewritten in the new shape:\n%s", t ? t : "");
+    free(t);
+    /* A cameras list in the older shape, through the API. */
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"off\"},"
+                       "{\"protocol\":\"rtsp\",\"host\":\"b\",\"record_sub\":\"on\",\"snapshot_on_event\":\"on\"}]";
+    CHECK(config_put_json("cameras", body, strlen(body), &e) == CONFIG_OK, "PUT cameras, older shape: %s",
+          e.n ? e.e[0].msg : "");
+    config_get(&c);
+    config_to_schedule(&c, REC_SCHED_SNAP, w);
+    CHECK(!strcmp(c.cameras[0].record_sub, "stop") && !strcmp(c.cameras[1].record_sub, "auto") && w[1].set &&
+              rec_week_at(&w[1], REC_SCHED_SNAP, &mon) == (SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM),
+          "read as Record Mode and CAM2's Snapshot week");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
 }
 
 /* p2p: the network's name sealed in the file like a password, *** in the
@@ -6942,6 +7016,7 @@ int main(int argc, char **argv)
     test_secrets();
     test_config_quota();
     test_rec_block_depth();
+    test_config_rec_mode();
     test_config_seal();
     test_config_p2p();
     test_display_config();

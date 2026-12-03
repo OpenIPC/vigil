@@ -181,17 +181,15 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
     return save_report(rc, &errs);
 }
 
-/* The cameras' event sources (cameras[].events) and whether their events
- * take pictures (cameras[].snapshot_on_event), by channel: the mode's
- * index, plus EV_SNAP. */
+/* The cameras' event sources (cameras[].events), by channel: the mode's
+ * index. (Whether their events take pictures is the Snapshot week's:
+ * Storage > Schedule.) */
 static const char *const k_ev_modes[] = { "auto", "netip", "onvif", "off", "majestic" };
 #define EV_MODE 0x0f
-#define EV_SNAP 0x10
 
 static int ev_modes_load(int *mode, int max)
 {
     int sec = section("cameras"), f = sec >= 0 ? field_of(sec, "events") : -1;
-    int fs = sec >= 0 ? field_of(sec, "snapshot_on_event") : -1;
     if (f < 0) return 0;
     int n = ui_model()->item_count(sec);
     char v[16];
@@ -200,21 +198,16 @@ static int ev_modes_load(int *mode, int max)
         mode[k] = 0;
         for (int m = 0; m < (int)(sizeof k_ev_modes / sizeof k_ev_modes[0]); ++m)
             if (!strcmp(v, k_ev_modes[m])) mode[k] = m;
-        if (fs >= 0) {
-            ui_model()->get_value(sec, k, fs, v, sizeof v);
-            if (!strcmp(v, "on")) mode[k] |= EV_SNAP;
-        }
     }
     return n < max ? n : max;
 }
 
-/* cameras[] again with `mode` as each one's events and pictures: every
+/* cameras[] again with `mode` as each one's events: every
  * other field as it is read (a redacted URL keeps its password:
  * `origin`). */
 static int ev_modes_save(const int *mode, int n)
 {
     int sec = section("cameras"), fe = sec >= 0 ? field_of(sec, "events") : -1;
-    int fs = sec >= 0 ? field_of(sec, "snapshot_on_event") : -1;
     if (fe < 0) return -1;
     const ui_section_t *s = &ui_model()->sections[sec];
     int nf = s->n_fields, items = ui_model()->item_count(sec);
@@ -233,7 +226,6 @@ static int ev_modes_save(const int *mode, int n)
         for (int f = 0; f < nf; ++f) {
             ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
             if (f == fe) snprintf(v[k * nf + f], VAL_MAX, "%s", k_ev_modes[mode[k] & EV_MODE]);
-            if (f == fs) snprintf(v[k * nf + f], VAL_MAX, "%s", mode[k] & EV_SNAP ? "on" : "off");
             p[k * nf + f] = v[k * nf + f];
         }
     }
@@ -604,7 +596,7 @@ typedef struct {
     int        ev[CAMS], ev_stored[CAMS], n_ev;
     int        cams[CAMS], n_cams;      /* channels with a camera (0-based) */
     int        cam;                     /* 0: every camera, else channel cam - 1 */
-    lv_obj_t  *list, *editor, *cam_dd, *ev_dd, *snap_dd, *ev_row, *note;
+    lv_obj_t  *list, *editor, *cam_dd, *ev_dd, *ev_row, *note;
     /* the editor */
     int        edit;                    /* rule index, -1 closed */
     int        edit_created;            /* made from another rule on opening: dropped if left the same */
@@ -961,7 +953,6 @@ static void ev_show(rules_t *p)
     }
     lv_obj_remove_flag(lv_obj_get_parent(p->ev_dd), LV_OBJ_FLAG_HIDDEN);
     lv_dropdown_set_selected(p->ev_dd, (uint32_t)(p->ev[ch] & EV_MODE));
-    if (p->snap_dd) lv_dropdown_set_selected(p->snap_dd, p->ev[ch] & EV_SNAP ? 1 : 0);
 }
 
 static void cam_cb(lv_event_t *e)
@@ -978,8 +969,7 @@ static void ev_cb(lv_event_t *e)
     rules_t *p = lv_event_get_user_data(e);
     int ch = p->cam - 1;
     if (ch >= 0 && ch < p->n_ev)
-        p->ev[ch] = (int)lv_dropdown_get_selected(p->ev_dd) |
-                    (p->snap_dd && lv_dropdown_get_selected(p->snap_dd) ? EV_SNAP : 0);
+        p->ev[ch] = (int)lv_dropdown_get_selected(p->ev_dd);
 }
 
 static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
@@ -1009,12 +999,6 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
         ui_label(evbox, "Its events from", VG_FONT_MD_LV, UI_C(TEXT));
         p->ev_dd = ui_set_dropdown(s, evbox, "Auto\nNETIP\nONVIF\nOff\nmajestic", 0, 130);
         lv_obj_add_event_cb(p->ev_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
-        if (field_of(section("cameras"), "snapshot_on_event") >= 0) {
-            lv_obj_t *l = ui_label(evbox, "Pictures", VG_FONT_MD_LV, UI_C(TEXT));
-            lv_obj_set_style_pad_left(l, VG_SPACE_MD, 0);
-            p->snap_dd = ui_set_dropdown(s, evbox, "Off\nOn", 0, 100);
-            lv_obj_add_event_cb(p->snap_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
-        }
         ev_show(p);
     }
     p->editor = column(pane);
@@ -1137,8 +1121,8 @@ static void *acts_open(ui_set_t *s, lv_obj_t *pane)
     a->form = ui_set_form(s, pane, "alarm_actions");
     lv_obj_add_event_cb(b, buzz_cb, LV_EVENT_CLICKED, a);
     lv_group_add_obj(ui_set_group(s), b);
-    /* The snapshots' settings: a rule's Snapshot, a camera's pictures on
-     * its events and the live view's (S, F12) take them. */
+    /* The snapshots' settings: a rule's Snapshot, the Snapshot weeks
+     * (Storage > Schedule) and the live view's (S, F12) take them. */
     if (AL()->snapshots && section("snapshot") >= 0) {
         ui_label(pane, "Snapshots", VG_FONT_LG_LV, UI_C(TEXT));
         a->snap = ui_set_form(s, pane, "snapshot");

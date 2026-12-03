@@ -57,12 +57,15 @@ void rec_depth_now(rec_depth_t *d)
     for (int i = 0; i < CHANNEL_MAX && i < REC_CAMS; ++i) {
         channel_status_t st;
         channels_status(i, &st);
-        if (!st.configured || (!st.rec_state[0] && !st.sub_rec_state[0])) continue;
+        /* Asked for: a state other than none, or Record Mode's Stop. */
+        int rec_main = st.rec_state[0] && strcmp(st.rec_state, "stopped") != 0;
+        int rec_sub = st.sub_rec_state[0] && strcmp(st.sub_rec_state, "stopped") != 0;
+        if (!st.configured || (!rec_main && !rec_sub)) continue;
         rec_depth_ch_t *o = &d->ch[d->n_ch++];
         o->ch = i + 1;
         snprintf(o->name, sizeof o->name, "%.31s", st.name);
-        o->rec[0] = st.rec_state[0] != 0;
-        o->rec[1] = st.sub_rec_state[0] != 0;
+        o->rec[0] = rec_main;
+        o->rec[1] = rec_sub;
         o->kbps[0] = st.main_kbps_avg;
         o->kbps[1] = st.sub_kbps_avg;
     }

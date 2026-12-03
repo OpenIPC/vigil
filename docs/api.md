@@ -121,10 +121,11 @@ defaults, commented.
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an rtsp camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_port`, `onvif_path` | integer 0..65535, request path | 0, `""` | Its ONVIF device service on the camera's host, for the events and PTZ; the camera's user and password log in. Both unset: found from the host. A port without a path: `/onvif/device_service`; a path with port 0: 80. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera with neither NETIP's nor ONVIF's snapshot; the camera's login, Digest or Basic. Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
-| `cameras[].snapshot_on_event` | `off`, `on` | `off` | Take `snapshot.event_count` pictures when the camera reports an event. |
+| `cameras[].snapshots` | `on`, `off` | `on` | Record Mode: pictures by its Snapshot week (`schedule[]`, `kind: snapshot`); `off`, none by the schedule. An older file's (or a PUT's) `snapshot_on_event: on` is read as a Snapshot week of `motion`, `ai` and `alarm` all week, `off` as nothing. |
 | `cameras[].ai_push` | `auto`, `plates`, `people`, `faces`, `all`, `off` | `auto` | A netip camera's AI detections with their pictures, asked for over its NETIP connection ([Camera events](#camera-events), AI push) and kept in the images share ([Event images](#event-images)): `auto` licence plates and people, `all` plates, people and faces. A kind the camera refuses is asked again an hour later. Changes without reconnecting the streams. |
 | `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects and twice a day, where its protocol can: a dahua camera (`global.setCurrentTime`). Changes without reconnecting the streams. |
-| `cameras[].record_sub` | `off`, `on` | `off` | Record its sub-stream too, beside the main stream and by the same schedule ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. Changes without reconnecting the streams. The Schedule page sets it per channel; an empty slot (`protocol: ""`) keeps it, and `POST /api/v1/channels/N/assign` keeps it for the camera put there. |
+| `cameras[].record_main` | `auto`, `manual`, `stop` | `auto` | Record Mode of its main stream: `auto` by its Record week (`schedule[]`, `kind: record`; none: all the time), `manual` all the time, `stop` never. Changes without reconnecting the streams. The Record Mode page sets it per channel; an empty slot (`protocol: ""`) keeps it, and `POST /api/v1/channels/N/assign` keeps it for the camera put there. |
+| `cameras[].record_sub` | `auto`, `manual`, `stop` | `stop` | Record Mode of its sub-stream, recorded beside the main stream into chunks of its own ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. `auto` by the same Record week as the main stream, `manual` all the time, `stop` not recorded. An older file's (or a PUT's) `on` is read as `auto`, `off` as `stop`. Kept as `record_main` is. |
 | `record.path` | absolute path, no `.` or `..` | `""` | For older files and tests; not on the screen or the web page. Where recording goes is automatic: a directory (`rec`) on each disk, array or share in `record_targets` (set to Record in Disk Manager). With `record_targets` empty, this is the one pool's directory ([recording.md](recording.md)). Empty: none. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
 | `record.segment` | integer 10..3600 | 60 | Not used: every camera, a DVR board's own inputs too, is recorded into the pool. Kept so that older files load. |
 | `record.keep` | integer 0..64 | 3 | Not used, as `record.segment`. |
@@ -143,11 +144,14 @@ defaults, commented.
 | `snapshot.source` | `auto`, `camera`, `nvr` | `auto` | Where the screen's and the events' pictures come from ([Snapshots](#snapshots)). |
 | `snapshot.max_mb` | integer 0..1000000 | 1024 | The snapshot directory's size; the oldest go past it. 0: no limit (the disk's own space is the limit). |
 | `snapshot.quality` | integer 10..95 | 85 | JPEG quality of the pictures vigild encodes itself. |
-| `snapshot.event_count`, `event_interval` | 1..10, 1..60 s | 3, 1 | Pictures per camera event, and the seconds between them. |
+| `snapshot.event_count`, `event_interval` | 1..10, 1..60 s | 3, 1 | Pictures per camera event in its Snapshot week's event half hours, and the seconds between them. |
+| `snapshot.interval` | 5..86400 s | 60 | A picture this often in the Snapshot week's continuous half hours. |
 | `snapshot.mail` | boolean | `false` | Mail an event's pictures (to `smtp.to`, when `smtp.enabled`). |
-| `schedule[]` | array, up to 16 | `[]` | A week per camera ([management.md](management.md#recording-policies)); a camera without one records all the time. |
-| `schedule[].camera` | integer 1..16, required | | The camera's channel. |
-| `schedule[].mon` … `sun` | 48 letters of `C`, `M`, `-` | all `C` | One per half hour from 00:00 local time: continuous, motion only (a detection or an alarm's record action, with `record.pre_s` before and `record.post_s` after), off. |
+| `schedule[]` | array, up to 160 | `[]` | Each channel's Record and Snapshot weeks, an entry per row (kind of event) of one week ([management.md](management.md#recording-policies)); a channel's entries of one week add up. A channel without Record entries records all the time, without Snapshot entries it takes no pictures by the schedule. |
+| `schedule[].camera` | integer 1..16, required | | The channel. |
+| `schedule[].kind` | `record`, `snapshot` | `record` | Which week: when its streams are recorded (Record Mode `auto`), or when pictures are taken. |
+| `schedule[].event` | `continuous`, `motion`, `alarm`, `ai`, `pos`, `""` | `""` | The row's kind of event. A half hour records (takes pictures) when its `continuous` row is on, or an event row is on and that event goes on: `motion` the camera's motion; `ai` a person, a face, a vehicle, an animal, a line crossed, a field entered; `alarm` its alarm input or another alarm it raises, or an alarm rule's record action; `pos` a POS terminal's sale, which nothing reports yet (never on). Recording: from `record.pre_s` before an event to `record.post_s` after. `""`: an older file's entry, its letters `C` continuous and `M` motion, AI and alarms. |
+| `schedule[].mon` … `sun` | 48 letters of `C`, `M`, `A`, `I`, `P`, `-` | all `C` | One per half hour from 00:00 local time: the row's letter (any letter counts) on, `-` off. |
 | `quota[]` | array, up to 16 | `[]` | Limits shared by channels ([management.md](management.md#recording-policies)); a channel in none is limited only by the disk. An older file's per-camera entry (`camera: N`) is read as a quota of that channel alone, named `CAMN`; so is one PUT in that shape. |
 | `quota[].name` | `[A-Za-z0-9_-]`, 1..23, required, unique | | Its name. |
 | `quota[].cameras` | text: channels `"1,3"` | `""` | The channels that share it; a channel is in one quota at most. |
@@ -930,7 +934,7 @@ Each plate event:
   (a moment, no length), its text in the plates' log beside it
   ([recording.md](recording.md#the-index)); the playback timeline shows
   it as a vehicle;
-- takes a picture of the camera (`snapshot_on_event: on`; one, named
+- takes a picture of the camera (in its Snapshot week's AI half hours; one, named
   `…_plate.jpg`; no mail);
 - is a WebSocket `event` (`"event": "plate"`, `"plate": "А123ВС 77"`, the
   text `plate А123ВС 77`), a line in the screen's notifications (the bell:
@@ -1034,7 +1038,7 @@ the same share or disk); the alarm is listed either way:
 | `popup` | The camera full screen on the live view for `alarm_actions.popup_secs`, then the view before (unless the user changed it meanwhile); not over a menu, a popup or PTZ. |
 | `toast` | A line in the screen's notifications (the bell's list, Alarm → Live alarms). |
 | `buzzer` | The buzzer while the alarm lasts (latched: until acknowledged), at most `alarm_actions.buzzer_secs`. |
-| `record` | The camera (and `record_cameras`) records in the schedule's motion hours (`M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording, from `record.pre_s` before the alarm (the pre-record buffer); a camera's own detection keeps recording `record.post_s` after it, and the later end counts. |
+| `record` | The camera (and `record_cameras`) records in its Record week's alarm half hours (`event: alarm`; an older file's `M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording, from `record.pre_s` before the alarm (the pre-record buffer); a camera's own detection keeps recording `record.post_s` after it, and the later end counts. |
 | `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
 | `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
@@ -1212,9 +1216,11 @@ it (`storage`); `404` for a name that is not a snapshot's.
 
 ### On camera events
 
-A camera with `snapshot_on_event: on` gets `snapshot.event_count`
-pictures, `snapshot.event_interval` s apart, when an event starts (one
-burst for the types that start together: motion, then a person, is one),
+A camera gets `snapshot.event_count` pictures, `snapshot.event_interval`
+s apart, when an event starts in a half hour of its Snapshot week whose
+row of that kind is on (`schedule[]`, `kind: snapshot`: `motion`, `ai`,
+`alarm`; its `cameras[].snapshots` on); one burst for the types that start
+together (motion, then a person, is one),
 from `snapshot.source`, named after the event (`ch01_..._motion.jpg`).
 With `snapshot.mail` and `smtp.enabled` they are mailed together, as
 attachments, subject `vigil: CAM1 (Gate): motion`: one mail per
@@ -1410,7 +1416,8 @@ written within the last 3 s); `rec_state` is `off` (no `record.path`);
 when recording is set up, `recording`, `ready` (no chunk open yet: waiting
 for a keyframe or for the camera), `failed` (the last write failed) or
 `disk full` (`record.on_full: stop`), or what holds it: `schedule off`,
-`waiting for motion`, `paused` (disk work); when it is not set up, why:
+`stopped` (Record Mode `stop`), `waiting for motion` (an event half hour
+between events, whatever the kind), `paused` (disk work); when it is not set up, why:
 `starting` (the store is still setting the disk up, its first mount:
 seconds on a slow card; no alarm), `waiting for disk` (the path leads onto the root filesystem: nothing is
 mounted there), `not a disk` (RAM or flash), `read-only` (the disk, or
@@ -1418,7 +1425,7 @@ another recorder's pool), `error` (not a directory, no permission,
 mountinfo unreadable; the log says which);
 `rec_bytes` counts what was written since vigild started;
 `sub_recording`, `sub_rec_state` and `sub_rec_bytes` are the same for the
-sub-stream when `cameras[].record_sub` is on (`sub_rec_state` `off`
+sub-stream when `cameras[].record_sub` is not `stop` (`sub_rec_state` `off`
 otherwise); `decoding`: a
 decoder shows the channel; `no_decoder`: the tile wants a picture but the
 platform could not give a decoder (media memory, decoder channels), asked
@@ -2508,7 +2515,7 @@ The detections found again, for the AI page's Event search and Statistics
 has not (no disk then; one the store has, the same camera and kind within
 2 s, is not counted twice); a picture of the snapshot directory taken
 within 30 s of the start, of the same camera and kind
-(`cameras[].snapshot_on_event`), is the event's. Only the cameras' kinds
+(its Snapshot week's event rows), is the event's. Only the cameras' kinds
 (`motion` .. `other`, and `plate`: a licence plate read, its `plate` in
 the answer), not the recorder's.
 

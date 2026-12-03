@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_set_storage.c — Storage: Basic, Schedule, Disk Manager, RAID
+/* ui_set_storage.c — Storage: Basic, Schedule, Record Mode, Disk Manager, RAID
  * (ui_set_raid.c), Disk Groups, Disk Quota, Disk Maintenance (ui_set_maint.c), Network Storage
  * (docs/management.md).
  *
  *   Basic            record.on_full, Block size (record.block: chunk_mb or
  *                    block_min), the event images' share; no
  *                    directory: each disk recorded onto has its own
- *   Schedule         a week per camera, half hours, painted on one grid
- *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB),
- *                    and whether its sub-stream is recorded too
- *                    (cameras[].record_sub);
- *                    record.pre_s and post_s, the motion hours' seconds
- *                    before and after an event
+ *   Schedule         per channel (or All), a Record week and a Snapshot
+ *                    week (tabs), each day a row per kind of event
+ *                    (continuous, motion, alarm, AI, POS), half hours
+ *                    painted on one grid object (ui_week);
+ *                    record.pre_s and post_s, the event rows' seconds
+ *                    before and after an event; snapshot.interval
+ *   Record Mode      per channel (or All): main stream and sub-stream
+ *                    Auto (the Record week), Manual, Stop; snapshots On
+ *                    or Off (cameras[].record_main, record_sub, snapshots)
  *   Disk Manager     the disks and partitions, Format (the name typed to
  *                    confirm), Mount, Unmount, a surface scan under way;
  *                    what is recorded onto (record_targets: Record, Read
@@ -288,118 +291,153 @@ static void basic_close(void *st)
     free(b);
 }
 
-/* ---- Schedule ---------------------------------------------------------------------- */
+/* ---- Schedule ----------------------------------------------------------------------
+ * Two weeks per channel, Record and Snapshot (a tab each, the same grid):
+ * each day a row per kind of event, painted on one drawn object (not
+ * 1680 widgets: the LVGL heap is 1 MiB). An entry of the schedule is one
+ * such row of one channel's week (rec_sched.h, config_sched_t). */
 
 #define SLOTS   UI_WEEK_SLOTS
+#define EVK     5                       /* kinds of event: a day's rows */
+#define WROWS   (7 * EVK)
 
 static const char *const k_days[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 #define k_day_names ui_week_day_names
+/* The rows' letters and the schedule's event names, SCHED_EV_* order. */
+static const char        k_ev_letters[EVK + 1] = "CMAIP";
+static const char *const k_ev_keys[EVK] = { "continuous", "motion", "alarm", "ai", "pos" };
+
+enum { TAB_REC, TAB_SNAP, TABS };
+static const char *const k_tab_keys[TABS] = { "record", "snapshot" };
+
+typedef char week_t[WROWS][SLOTS + 1];
 
 typedef struct {
     ui_set_t  *s;
     int        sec;
     unsigned   gen;
-    int        n, cur;
+    int        n, cur, last, tab;       /* cur: a channel's index, or n for All; last: the channel shown before */
     int        ch[CAMS];                /* every channel, 1-based: a week can be set before its camera */
     uint64_t   has_cam;                 /* bit c: channel c + 1 has a camera */
-    char       week[CAMS][7][SLOTS + 1];
-    char       stored[CAMS][7][SLOTS + 1];
-    int        has_sub;                 /* this build has cameras[].record_sub */
-    uint32_t   sub, sub0;               /* record_sub: bit c, channel c + 1 */
+    week_t     week[TABS][CAMS];
+    week_t     stored[TABS][CAMS];
+    week_t     all;                     /* All's: once painted, every channel's */
     ui_week_t *grid;
-    lv_obj_t  *cam, *brush_btn[3], *sub_sw;
-    lv_obj_t  *pre, *post;          /* record.pre_s, post_s; NULL without them */
+    lv_obj_t  *cam, *tab_btn[TABS], *brush_btn[2];
+    lv_obj_t  *rec_box, *snap_box;      /* what only one tab has */
+    lv_obj_t  *pre, *post;              /* record.pre_s, post_s; NULL without them */
     int        pre0, post0;
+    lv_obj_t  *every;                   /* snapshot.interval; NULL without it */
+    int        every0;
 } sched_t;
 
-static const char k_brushes[3] = { 'C', 'M', '-' };
-
+/* The kinds' colours: the playback's tracks where it has them (the
+ * recording, alarm, motion, a person), a colour of their own for POS. */
 static lv_color_t slot_color(char c)
 {
-    return c == 'C' ? UI_C(OK) : c == 'M' ? UI_C(WARN) : UI_C(PANEL2);
+    switch (c) {
+    case 'C': return UI_C(REC);
+    case 'M': return UI_C(TRACK_MOTION);
+    case 'A': return UI_C(TRACK_ALARM);
+    case 'I': return UI_C(TRACK_HUMAN);
+    case 'P': return UI_C(ICON_DISPLAY);
+    default: return UI_C(PANEL2);
+    }
 }
+
+static void week_default(week_t w, int tab)
+{
+    for (int r = 0; r < WROWS; ++r) {
+        memset(w[r], tab == TAB_REC && r % EVK == 0 ? 'C' : '-', SLOTS);
+        w[r][SLOTS] = 0;
+    }
+}
+
+static int week_is_default(week_t w, int tab)
+{
+    week_t d;
+    week_default(d, tab);
+    return !memcmp(d, w, sizeof d);
+}
+
+static int row_empty(const char *row) { return strspn(row, "-") == SLOTS; }
+
+static char (*shown(sched_t *sc))[SLOTS + 1]
+{
+    return sc->cur >= sc->n ? sc->all : sc->week[sc->tab][sc->cur];
+}
+
+/* All shows the channel shown before it; painted, it is every channel's. */
+static void sched_show(sched_t *sc)
+{
+    if (sc->cur >= sc->n) memcpy(sc->all, sc->week[sc->tab][sc->last], sizeof sc->all);
+    ui_week_show(sc->grid, shown(sc));
+    for (int t = 0; t < TABS; ++t) lv_obj_set_state(sc->tab_btn[t], LV_STATE_CHECKED, t == sc->tab);
+    if (sc->rec_box) lv_obj_update_flag(sc->rec_box, LV_OBJ_FLAG_HIDDEN, sc->tab != TAB_REC);
+    if (sc->snap_box) lv_obj_update_flag(sc->snap_box, LV_OBJ_FLAG_HIDDEN, sc->tab != TAB_SNAP);
+}
+
+static void all_apply(sched_t *sc)
+{
+    if (sc->cur < sc->n) return;
+    for (int c = 0; c < sc->n; ++c) memcpy(sc->week[sc->tab][c], sc->all, sizeof sc->all);
+}
+
+static void painted(void *user) { all_apply(user); }
 
 static void brush_set(sched_t *sc, int i)
 {
-    sc->grid->brush = k_brushes[i];
-    for (int k = 0; k < 3; ++k) {
-        if (k == i) lv_obj_add_state(sc->brush_btn[k], LV_STATE_CHECKED);
-        else lv_obj_remove_state(sc->brush_btn[k], LV_STATE_CHECKED);
-    }
+    sc->grid->brush = i == 0 ? 'C' : '-';
+    for (int k = 0; k < 2; ++k) lv_obj_set_state(sc->brush_btn[k], LV_STATE_CHECKED, k == i);
 }
 
 static void brush_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     lv_obj_t *b = lv_event_get_target(e);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 2; ++i)
         if (sc->brush_btn[i] == b) brush_set(sc, i);
 }
 
-static int switch_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
-
-static void switch_set(lv_obj_t *sw, int on)
-{
-    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
-    else lv_obj_remove_state(sw, LV_STATE_CHECKED);
-}
-
-/* The chosen channel's sub-stream switch as the page has it. */
-static void sched_sub_show(sched_t *sc)
-{
-    if (sc->sub_sw) switch_set(sc->sub_sw, sc->sub >> (sc->ch[sc->cur] - 1) & 1);
-}
-
-static void sub_sw_cb(lv_event_t *e)
+static void tab_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
-    uint32_t bit = 1u << (sc->ch[sc->cur] - 1);
-    if (switch_on(sc->sub_sw)) sc->sub |= bit;
-    else sc->sub &= ~bit;
+    lv_obj_t *b = lv_event_get_target(e);
+    for (int t = 0; t < TABS; ++t)
+        if (sc->tab_btn[t] == b) sc->tab = t;
+    sched_show(sc);
 }
 
 static void cam_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
+    if (sc->cur < sc->n) sc->last = sc->cur;
     sc->cur = ui_chan_pick_get(sc->cam);
-    sched_sub_show(sc);
-    ui_week_show(sc->grid, sc->week[sc->cur]);
+    sched_show(sc);
 }
 
-enum { ACT_COPY_DAY, ACT_COPY_CAMS, ACT_ALWAYS, ACT_NEVER };
+enum { ACT_COPY_DAY, ACT_ALWAYS, ACT_CLEAR };
 
 static void act_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     int act = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    char(*w)[SLOTS + 1] = sc->week[sc->cur];
+    char(*w)[SLOTS + 1] = shown(sc);
+    int day = sc->grid->cy / EVK;
     switch (act) {
     case ACT_COPY_DAY:
         for (int d = 0; d < 7; ++d)
-            if (d != sc->grid->cy) memcpy(w[d], w[sc->grid->cy], SLOTS + 1);
-        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[sc->grid->cy]);
+            if (d != day) memcpy(w[d * EVK], w[day * EVK], (size_t)EVK * (SLOTS + 1));
+        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[day]);
         break;
-    case ACT_COPY_CAMS:
-        for (int c = 0; c < sc->n; ++c)
-            if (c != sc->cur) memcpy(sc->week[c], w, sizeof sc->week[c]);
-        /* the sub-stream's recording with the week: it follows the schedule */
-        if (sc->has_sub) {
-            int on = sc->sub >> (sc->ch[sc->cur] - 1) & 1;
-            for (int c = 0; c < sc->n; ++c) {
-                uint32_t bit = 1u << (sc->ch[c] - 1);
-                sc->sub = on ? sc->sub | bit : sc->sub & ~bit;
-            }
-        }
-        ui_toast(UI_TOAST_OK, "%s", TR(S_WEEK_COPIED_CHANNELS));
+    case ACT_ALWAYS:                    /* continuous all week, the event rows as they are */
+        for (int d = 0; d < 7; ++d) memset(w[d * EVK], 'C', SLOTS);
         break;
-    case ACT_ALWAYS:
-    case ACT_NEVER:
-        for (int d = 0; d < 7; ++d) {
-            memset(w[d], act == ACT_ALWAYS ? 'C' : '-', SLOTS);
-            w[d][SLOTS] = 0;
-        }
+    case ACT_CLEAR:
+        for (int r = 0; r < WROWS; ++r) memset(w[r], '-', SLOTS);
         break;
     }
+    all_apply(sc);
     lv_obj_invalidate(sc->grid->obj);
 }
 
@@ -411,49 +449,61 @@ static lv_obj_t *act_btn(sched_t *sc, lv_obj_t *row, const char *sym, const char
     return b;
 }
 
+/* The bits an entry's letter stands for: its event's, or an older
+ * entry's C (continuous) and M (motion, AI and alarms). */
+static unsigned entry_bits(const char *event, char l)
+{
+    if (l == '-' || !l) return 0;
+    if (!event || !event[0]) return l == 'M' ? 1u << 1 | 1u << 2 | 1u << 3 : 1u;
+    for (int k = 0; k < EVK; ++k)
+        if (!strcmp(event, k_ev_keys[k])) return 1u << k;
+    return 0;
+}
+
+static int sched_tab_of(const char *kind) { return kind && !strcmp(kind, "snapshot") ? TAB_SNAP : TAB_REC; }
+
 static void sched_load(sched_t *sc)
 {
     sc->gen = generation();
     rows_t r;
-    for (int c = 0; c < sc->n; ++c)
-        for (int d = 0; d < 7; ++d) {
-            memset(sc->week[c][d], 'C', SLOTS);
-            sc->week[c][d][SLOTS] = 0;
-        }
+    for (int t = 0; t < TABS; ++t)
+        for (int c = 0; c < sc->n; ++c) week_default(sc->week[t][c], t);
     if (rows_load(&r, "schedule") == 0) {
+        uint32_t seen[TABS] = { 0 };    /* a channel's week given: its default goes */
         for (int i = 0; i < r.n_items; ++i) {
-            const char *cs = cell(&r, i, "camera");
-            int ch = cs ? atoi(cs) : 0;
+            const char *cs = cell(&r, i, "camera"), *ev = cell(&r, i, "event");
+            int ch = cs ? atoi(cs) : 0, t = sched_tab_of(cell(&r, i, "kind"));
             for (int c = 0; c < sc->n; ++c) {
                 if (sc->ch[c] != ch) continue;
+                if (!(seen[t] >> c & 1))
+                    for (int k = 0; k < WROWS; ++k) memset(sc->week[t][c][k], '-', SLOTS);
+                seen[t] |= 1u << c;
                 for (int d = 0; d < 7; ++d) {
                     const char *v = cell(&r, i, k_days[d]);
-                    if (v && strlen(v) == SLOTS) memcpy(sc->week[c][d], v, SLOTS + 1);
+                    if (!v || strlen(v) != SLOTS) continue;
+                    for (int h = 0; h < SLOTS; ++h) {
+                        unsigned b = entry_bits(ev, v[h]);
+                        for (int k = 0; k < EVK; ++k)
+                            if (b >> k & 1) sc->week[t][c][d * EVK + k][h] = k_ev_letters[k];
+                    }
                 }
             }
         }
         rows_free(&r);
     }
     memcpy(sc->stored, sc->week, sizeof sc->stored);
-    /* record_sub: a slot of cameras[], a camera's or an empty one's (set
-     * before its camera is added, kept when it is). */
-    sc->sub = 0;
-    sc->has_sub = 0;
-    if (rows_load(&r, "cameras") == 0) {
-        sc->has_sub = field_of(r.sec, "record_sub") >= 0;
-        for (int i = 0; sc->has_sub && i < r.n_items && i < 32; ++i) {
-            const char *v = cell(&r, i, "record_sub");
-            if (v && !strcmp(v, "on")) sc->sub |= 1u << i;
-        }
-        rows_free(&r);
-    }
-    sc->sub0 = sc->sub;
     sc->pre0 = 5;
     sc->post0 = 10;
     if (rows_load(&r, "record") == 0) {
         const char *pre = cell(&r, 0, "pre_s"), *post = cell(&r, 0, "post_s");
         if (pre) sc->pre0 = atoi(pre);
         if (post) sc->post0 = atoi(post);
+        rows_free(&r);
+    }
+    sc->every0 = 60;
+    if (rows_load(&r, "snapshot") == 0) {
+        const char *iv = cell(&r, 0, "interval");
+        if (iv) sc->every0 = atoi(iv);
         rows_free(&r);
     }
 }
@@ -470,16 +520,23 @@ static void sched_numbers(sched_t *sc)
         snprintf(v, sizeof v, "%d", sc->post0);
         lv_textarea_set_text(sc->post, v);
     }
+    if (sc->every) {
+        snprintf(v, sizeof v, "%d", sc->every0);
+        lv_textarea_set_text(sc->every, v);
+    }
 }
 
+/* A legend's dot and its word. */
 static void legend(lv_obj_t *row, lv_color_t c, const char *text)
 {
     lv_obj_t *sw = lv_obj_create(row);
     ui_plain(sw);
-    lv_obj_set_size(sw, UI_PX(16), UI_PX(16));
+    lv_obj_set_size(sw, UI_PX(12), UI_PX(12));
+    lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(sw, c, 0);
     lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-    ui_label(row, text, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_style_pad_right(l, VG_SPACE_MD, 0);
 }
 
 static void *sched_open(ui_set_t *s, lv_obj_t *pane)
@@ -488,7 +545,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     if (!sc) return NULL;
     sc->s = s;
     sc->sec = ui_set_section_index("schedule");
-    if (sc->sec < 0) {
+    if (sc->sec < 0 || field_of(sc->sec, "event") < 0) {
         ui_set_hide_actions(s);
         ui_set_note(pane, "This build has no recording schedule.", UI_C(TEXT2));
         free(sc);
@@ -498,172 +555,125 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     for (int c = 0; c < sc->n; ++c) ++sc->ch[c];
     sched_load(sc);
 
-    /* The channel on a row of its own (sixteen squares and the brushes do
-     * not fit one). */
+    /* The channels and All after them, on a row of their own (sixteen
+     * squares and the tabs do not fit one). */
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, TR(S_CHANNEL), VG_FONT_MD_LV, UI_C(TEXT));
     sc->cam = ui_set_chan_pick(s, top, NULL, 0, 0);
+    ui_chan_pick_add_last(sc->cam, TR(S_ALL));
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
     top = ui_set_hbox(pane);
-    static const char *const brush_names[3] = { "Continuous", "Motion only", "Off" };
-    for (int i = 0; i < 3; ++i) {
-        sc->brush_btn[i] = ui_set_button(s, top, NULL, brush_names[i]);
-        lv_obj_add_event_cb(sc->brush_btn[i], brush_cb, LV_EVENT_CLICKED, sc);
+    static const ui_str_t tab_text[TABS] = { S_RECORD, S_SNAPSHOT };
+    for (int t = 0; t < TABS; ++t) {
+        sc->tab_btn[t] = ui_set_button(s, top, NULL, TR(tab_text[t]));
+        lv_obj_add_event_cb(sc->tab_btn[t], tab_cb, LV_EVENT_CLICKED, sc);
     }
-    /* Whether the channel's sub-stream is recorded too, by the same week. */
-    if (sc->has_sub) {
-        lv_obj_t *sub = ui_set_hbox(top);
-        lv_obj_set_style_pad_left(sub, VG_SPACE_LG, 0);
-        sc->sub_sw = ui_set_switch(s, sub, 0);
-        lv_obj_add_event_cb(sc->sub_sw, sub_sw_cb, LV_EVENT_VALUE_CHANGED, sc);
-        ui_label(sub, TR(S_RECORD_SUB), VG_FONT_MD_LV, UI_C(TEXT));
-        sched_sub_show(sc);
-    }
+    lv_obj_t *brushes = ui_set_hbox(top);
+    lv_obj_set_style_pad_left(brushes, VG_SPACE_XL, 0);
+    sc->brush_btn[0] = ui_set_button(s, brushes, LV_SYMBOL_EDIT, TR(S_DRAW));
+    sc->brush_btn[1] = ui_set_button(s, brushes, LV_SYMBOL_CLOSE, TR(S_ERASE));
+    for (int i = 0; i < 2; ++i) lv_obj_add_event_cb(sc->brush_btn[i], brush_cb, LV_EVENT_CLICKED, sc);
 
     lv_obj_t *panel = ui_set_section(pane, NULL);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);     /* the legend off the grid's last row */
-    sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0], slot_color);
+    sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0][0], slot_color);
     if (!sc->grid) {
         free(sc);
         return NULL;
     }
+    ui_week_rows(sc->grid, EVK, k_ev_letters);
+    sc->grid->changed = painted;
+    sc->grid->user = sc;
     brush_set(sc, 0);
     lv_obj_t *leg = ui_set_hbox(panel);
     lv_obj_set_style_pad_column(leg, VG_SPACE_SM, 0);
-    legend(leg, UI_C(OK), "Continuous   ");
-    legend(leg, UI_C(WARN), "Motion only   ");
-    legend(leg, UI_C(PANEL2), "Off");
+    static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
+    for (int k = 0; k < EVK; ++k) legend(leg, slot_color(k_ev_letters[k]), TR(ev_text[k]));
 
     lv_obj_t *acts = ui_set_hbox(pane);
-    act_btn(sc, acts, LV_SYMBOL_COPY, "Copy the day to all days", ACT_COPY_DAY);
-    act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_ALL_CHANNELS), ACT_COPY_CAMS);
-    act_btn(sc, acts, NULL, "Always", ACT_ALWAYS);
-    act_btn(sc, acts, NULL, "Never", ACT_NEVER);
-    ui_set_note(pane, "Click or drag over the half hours to paint them with the chosen kind; with a "
-                      "keyboard, the arrows move over the grid and Space paints. \"Copy the day\" copies the "
-                      "day last painted.", UI_C(TEXT2));
-    if (sc->has_sub)
-        ui_set_note(pane, "Record sub-stream too: the channel's low-resolution stream is recorded beside the main "
-                          "one, by the same week, into chunks of its own: for playback over slow links and four "
-                          "cameras at once, and kept longer than the main stream where Disk Quota says so. It can "
-                          "be set before the channel's camera is added.", UI_C(TEXT2));
-    ui_set_note(pane, "Motion only records while the camera reports a detection (motion, a person, a vehicle, a "
-                      "line crossed, ...) or an alarm whose rule records (Alarm), with the seconds before and "
-                      "after set here; events closer than both together are one recording.", UI_C(TEXT2));
+    act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_DAY), ACT_COPY_DAY);
+    act_btn(sc, acts, NULL, TR(S_ALWAYS), ACT_ALWAYS);
+    act_btn(sc, acts, NULL, TR(S_CLEAR), ACT_CLEAR);
+    ui_set_note(pane, "Each day has a row per kind of event: a half hour records (takes pictures) when its "
+                      "Continuous row is drawn, or the row of an event that goes on. Draw or Erase with a click or "
+                      "a drag; with a keyboard the arrows move over the rows and Space paints. All: what is drawn "
+                      "is every channel's. A channel with nothing drawn on Record records all the time.",
+                UI_C(TEXT2));
     rows_t r;
     if (rows_load(&r, "record") == 0) {
         int has = field_of(r.sec, "pre_s") >= 0 && field_of(r.sec, "post_s") >= 0;
         rows_free(&r);
         if (has) {
-            lv_obj_t *sec = ui_set_section(pane, NULL);
-            sc->pre = ui_set_number(s, ui_set_row(sec, "Before an event (s)",
-                                                  "Motion only: the recording starts this long before the "
-                                                  "detection, from the last seconds kept in memory (whole GOPs: "
-                                                  "up to one more)."),
+            sc->rec_box = ui_set_section(pane, NULL);
+            sc->pre = ui_set_number(s, ui_set_row(sc->rec_box, "Before an event (s)",
+                                                  "Event rows: the recording starts this long before the event, "
+                                                  "from the last seconds kept in memory (whole GOPs: up to one "
+                                                  "more)."),
                                     sc->pre0, 0, 30);
-            sc->post = ui_set_number(s, ui_set_row(sec, "After it ends (s)",
-                                                   "Motion only: the recording goes on this long after the last "
-                                                   "detection ends (an alarm keeps its own record time, the longer "
-                                                   "counts)."),
+            sc->post = ui_set_number(s, ui_set_row(sc->rec_box, "After it ends (s)",
+                                                   "Event rows: the recording goes on this long after the event "
+                                                   "ends (an alarm keeps its own record time, the longer counts)."),
                                      sc->post0, 0, 3600);
         }
     }
+    if (rows_load(&r, "snapshot") == 0) {
+        int has = field_of(r.sec, "interval") >= 0;
+        rows_free(&r);
+        if (has) {
+            sc->snap_box = ui_set_section(pane, NULL);
+            sc->every = ui_set_number(s, ui_set_row(sc->snap_box, TR(S_SNAP_EVERY),
+                                                    "Event rows take Pictures per event (Alarm > Actions) as the "
+                                                    "event starts."),
+                                      sc->every0, 5, 86400);
+        }
+    }
+    sched_show(sc);
     return sc;
 }
 
 static int numbers_dirty(const sched_t *sc)
 {
     return (sc->pre && ui_set_number_get(sc->pre) != sc->pre0) ||
-           (sc->post && ui_set_number_get(sc->post) != sc->post0);
+           (sc->post && ui_set_number_get(sc->post) != sc->post0) ||
+           (sc->every && ui_set_number_get(sc->every) != sc->every0);
 }
 
 static int sched_dirty(void *st)
 {
     sched_t *sc = st;
-    return sc && (memcmp(sc->week, sc->stored, sizeof sc->week) != 0 || numbers_dirty(sc) || sc->sub != sc->sub0);
+    return sc && (memcmp(sc->week, sc->stored, sizeof sc->week) != 0 || numbers_dirty(sc));
 }
 
-/* cameras[] again with record_sub as the page has it, every other field
- * as it is read (a redacted password is kept: `origin`). A channel
- * without a camera keeps it in its empty slot, made where there is none
- * yet: the camera added there later is put into that slot. */
-static int subs_save(sched_t *sc)
-{
-    if (!sc->has_sub || sc->sub == sc->sub0) return 0;
-    int sec = ui_set_section_index("cameras");
-    if (sec < 0) return -1;
-    unsigned gen = generation();
-    const ui_section_t *s = &ui_model()->sections[sec];
-    int nf = s->n_fields, items = ui_model()->item_count(sec), fr = field_of(sec, "record_sub"),
-        fp = field_of(sec, "protocol");
-    if (fr < 0 || fp < 0) return -1;
-    if (items > UI_MAX_ITEMS) items = UI_MAX_ITEMS;
-    int n = items, max = s->max_items < UI_MAX_ITEMS ? s->max_items : UI_MAX_ITEMS;
-    for (int c = 0; c < sc->n; ++c)
-        if (sc->sub >> (sc->ch[c] - 1) & 1 && sc->ch[c] > n && sc->ch[c] <= max) n = sc->ch[c];
-    char(*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
-    const char **p = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *p);
-    int origin[UI_MAX_ITEMS];
-    if (!v || !p) {
-        free(v);
-        free(p);
-        return -1;
-    }
-    for (int k = 0; k < n; ++k) {
-        origin[k] = k < items ? k : -1;
-        for (int f = 0; f < nf; ++f) {
-            if (k < items) ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
-            else snprintf(v[k * nf + f], VAL_MAX, "%s", f == fp ? "" : s->fields[f].def ? s->fields[f].def : "");
-            p[k * nf + f] = v[k * nf + f];
-        }
-    }
-    for (int c = 0; c < sc->n; ++c) {
-        int k = sc->ch[c] - 1;
-        if (k < n) snprintf(v[k * nf + fr], VAL_MAX, "%s", sc->sub >> k & 1 ? "on" : "off");
-    }
-    ui_errors_t errs;
-    memset(&errs, 0, sizeof errs);
-    ui_save_rc_t rc = ui_model()->save(sec, n, p, origin, gen, &errs);
-    memset(v, 0, (size_t)(n ? n : 1) * (size_t)nf * VAL_MAX);   /* camera passwords */
-    free(v);
-    free(p);
-    switch (rc) {
-    case UI_SAVE_OK:
-    case UI_SAVE_UNSYNCED:
-        ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
-        return 0;
-    case UI_SAVE_STALE:
-        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile. Showing them now.");
-        return -1;
-    default:
-        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
-        return -1;
-    }
-}
-
-/* record.pre_s and post_s into the record section as it is now (the
- * schedule's save before has changed the generation). */
-static int numbers_save(sched_t *sc)
+/* One number of an object section, saved into it as it is now. */
+static int number_save(const char *section, const char *key, lv_obj_t *ta, int was)
 {
     rows_t r;
-    if (!numbers_dirty(sc)) return 0;
+    if (!ta || ui_set_number_get(ta) == was) return 0;
     unsigned gen = generation();
-    if (rows_load(&r, "record") < 0) return -1;
-    int f;
-    if (sc->pre && (f = field_of(r.sec, "pre_s")) >= 0) snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->pre));
-    if (sc->post && (f = field_of(r.sec, "post_s")) >= 0)
-        snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->post));
-    ui_errors_t errs;
-    int rc = save_rows(r.sec, 1, r.v, gen, &errs);
+    if (rows_load(&r, section) < 0) return -1;
+    int f = field_of(r.sec, key), rc = 0;
+    if (f >= 0) {
+        snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(ta));
+        ui_errors_t errs;
+        rc = save_rows(r.sec, 1, r.v, gen, &errs);
+    }
     rows_free(&r);
     return rc;
 }
 
-static int all_on(char w[7][SLOTS + 1])
+/* An entry of the schedule: channel `ch`'s row `k` of week `t`. */
+static void entry_put(sched_t *sc, char (*v)[VAL_MAX], int ch, int t, int k, week_t w)
 {
-    for (int d = 0; d < 7; ++d)
-        if (strspn(w[d], "C") != SLOTS) return 0;
-    return 1;
+    const ui_section_t *sec = &ui_model()->sections[sc->sec];
+    for (int f = 0; f < sec->n_fields; ++f) {
+        const char *key = sec->fields[f].key;
+        snprintf(v[f], VAL_MAX, "%s", sec->fields[f].def ? sec->fields[f].def : "");
+        if (!strcmp(key, "camera")) snprintf(v[f], VAL_MAX, "%d", ch);
+        else if (!strcmp(key, "kind")) snprintf(v[f], VAL_MAX, "%s", k_tab_keys[t]);
+        else if (!strcmp(key, "event")) snprintf(v[f], VAL_MAX, "%s", k_ev_keys[k]);
+        for (int d = 0; d < 7; ++d)
+            if (!strcmp(key, k_days[d])) snprintf(v[f], VAL_MAX, "%s", w[d * EVK + k]);
+    }
 }
 
 static int sched_save(void *st)
@@ -682,36 +692,39 @@ static int sched_save(void *st)
     /* Entries of channels not on this page (a camera removed since) stay. */
     for (int i = 0; i < r.n_items && n < max; ++i) {
         const char *cs = cell(&r, i, "camera");
-        int ch = cs ? atoi(cs) : 0, shown = 0;
-        for (int c = 0; c < sc->n; ++c) shown |= sc->ch[c] == ch;
-        if (shown) continue;
+        int ch = cs ? atoi(cs) : 0, on_page = 0;
+        for (int c = 0; c < sc->n; ++c) on_page |= sc->ch[c] == ch;
+        if (on_page) continue;
         memcpy(v[n * nf], r.v[i * nf], (size_t)nf * VAL_MAX);
         ++n;
     }
-    for (int c = 0; c < sc->n && n < max; ++c) {
-        if (all_on(sc->week[c])) continue;          /* no entry: always on */
-        for (int f = 0; f < nf; ++f) {
-            const char *key = ui_model()->sections[sc->sec].fields[f].key;
-            if (!strcmp(key, "camera")) snprintf(v[n * nf + f], VAL_MAX, "%d", sc->ch[c]);
-            for (int d = 0; d < 7; ++d)
-                if (!strcmp(key, k_days[d])) snprintf(v[n * nf + f], VAL_MAX, "%s", sc->week[c][d]);
-        }
-        ++n;
-    }
     rows_free(&r);
+    /* A week as it is by default is no entry; a Record week with nothing
+     * drawn is its continuous row, empty (without it: always on). */
+    for (int t = 0; t < TABS; ++t)
+        for (int c = 0; c < sc->n; ++c) {
+            if (week_is_default(sc->week[t][c], t)) continue;
+            int used[EVK], any = 0;
+            for (int k = 0; k < EVK; ++k) {
+                used[k] = 0;
+                for (int d = 0; d < 7; ++d) used[k] |= !row_empty(sc->week[t][c][d * EVK + k]);
+                any |= used[k];
+            }
+            if (!any) used[0] = 1;      /* a Record week with nothing drawn (a Snapshot one is the default) */
+            for (int k = 0; k < EVK && n < max; ++k)
+                if (used[k]) entry_put(sc, &v[n++ * nf], sc->ch[c], t, k, sc->week[t][c]);
+        }
     ui_errors_t errs;
     memset(&errs, 0, sizeof errs);
     int rc = memcmp(sc->week, sc->stored, sizeof sc->week) ? save_rows(sc->sec, n, v, sc->gen, &errs) : 0;
     free(v);
-    if (rc == 0) rc = numbers_save(sc);
-    if (rc == 0) rc = subs_save(sc);
+    if (rc == 0) rc = number_save("record", "pre_s", sc->pre, sc->pre0);
+    if (rc == 0) rc = number_save("record", "post_s", sc->post, sc->post0);
+    if (rc == 0) rc = number_save("snapshot", "interval", sc->every, sc->every0);
     if (rc == 0 || !errs.n) {
-        int cur = sc->cur;
         sched_load(sc);
-        sc->cur = cur;
         sched_numbers(sc);
-        sched_sub_show(sc);
-        lv_obj_invalidate(sc->grid->obj);
+        sched_show(sc);
     }
     return rc;
 }
@@ -721,13 +734,341 @@ static void sched_cancel(void *st)
     sched_t *sc = st;
     if (!sc) return;
     memcpy(sc->week, sc->stored, sizeof sc->week);
-    sc->sub = sc->sub0;
     sched_numbers(sc);
-    sched_sub_show(sc);
-    lv_obj_invalidate(sc->grid->obj);
+    sched_show(sc);
 }
 
 static void free_st(void *st) { free(st); }
+
+/* ---- Record Mode ---------------------------------------------------------------------
+ * Per channel, whether the main stream and the sub-stream are recorded by
+ * the Record week (Auto), all the time (Manual) or never (Stop), and
+ * whether pictures are taken by the Snapshot week: radio buttons in a
+ * table, a column per channel and All before them, drawn on one object
+ * as the schedule's grid is. Kept in cameras[] (record_main, record_sub,
+ * snapshots), an empty slot made for a channel without a camera. */
+
+enum { RM_MAIN, RM_SUB, RM_SNAP, RM_PARTS };
+static const char *const k_rm_keys[RM_PARTS] = { "record_main", "record_sub", "snapshots" };
+/* The values, a row each, and their defaults (cameras[]'s). */
+static const char *const k_rm_vals[RM_PARTS][3] = { { "auto", "manual", "stop" },
+                                                    { "auto", "manual", "stop" },
+                                                    { "on", "off", NULL } };
+static const int k_rm_rows[RM_PARTS] = { 3, 3, 2 };
+static const unsigned char k_rm_def[RM_PARTS] = { 0, 2, 0 };
+#define RM_SEL 8                        /* the rows to choose in */
+
+typedef struct {
+    ui_set_t      *s;
+    int            n;
+    int            ch[CAMS];
+    uint64_t       has_cam;
+    int            has[RM_PARTS];       /* the field is in this build */
+    unsigned char  v[RM_PARTS][CAMS], v0[RM_PARTS][CAMS];
+    lv_obj_t      *obj;
+    int            cx, cy;              /* the keyboard's cell: column (0 All), row of RM_SEL */
+    int            label_w, col_w;
+} rmode_t;
+
+#define RM_ROW_H UI_PX(30)
+
+/* Selectable row `i` (of RM_SEL): its part and value. */
+static void rm_row(int i, int *part, int *val)
+{
+    *part = 0;
+    while (*part < RM_PARTS - 1 && i >= k_rm_rows[*part]) i -= k_rm_rows[(*part)++];
+    *val = i;
+}
+
+/* The y of selectable row `i`, under the header and its part's title. */
+static int rm_row_y(int i)
+{
+    int part, val;
+    rm_row(i, &part, &val);
+    return RM_ROW_H * (1 + i + part + 1);
+}
+
+static int rm_chosen(const rmode_t *m, int part, int val, int col)
+{
+    if (col > 0) return m->v[part][col - 1] == val;
+    for (int c = 0; c < m->n; ++c)
+        if (m->v[part][c] != val) return 0;
+    return m->n > 0;
+}
+
+static void rm_draw_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.font = VG_FONT_SM_LV;
+    int lh = lv_font_get_line_height(VG_FONT_SM_LV);
+    char t[8];
+    /* The header: All, then the channels (dimmed without a camera). */
+    for (int col = 0; col <= m->n; ++col) {
+        int x = a.x1 + m->label_w + col * m->col_w;
+        if (col) snprintf(t, sizeof t, "%d", m->ch[col - 1] + 1);
+        ld.text = col ? t : TR(S_ALL);
+        ld.align = LV_TEXT_ALIGN_CENTER;
+        ld.color = !col || m->has_cam >> m->ch[col - 1] & 1 ? UI_C(TEXT) : UI_C(TEXT2);
+        lv_area_t la = { x, a.y1 + (RM_ROW_H - lh) / 2, x + m->col_w - 1, a.y1 + (RM_ROW_H + lh) / 2 };
+        lv_draw_label(layer, &ld, &la);
+    }
+    static const ui_str_t titles[RM_PARTS] = { S_MAIN_STREAM, S_SUB_STREAM, S_SNAPSHOT };
+    static const ui_str_t words[RM_PARTS][3] = { { S_AUTO, S_MANUAL, S_STOP }, { S_AUTO, S_MANUAL, S_STOP },
+                                            { S_ON, S_OFF, S_OFF } };
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    for (int i = 0, part = -1; i < RM_SEL; ++i) {
+        int p, val;
+        rm_row(i, &p, &val);
+        int y = a.y1 + rm_row_y(i);
+        if (p != part) {
+            part = p;
+            ld.font = VG_FONT_MD_LV;
+            ld.color = m->has[p] ? UI_C(TEXT) : UI_C(TEXT2);
+            ld.align = LV_TEXT_ALIGN_LEFT;
+            ld.text = TR(titles[p]);
+            int mh = lv_font_get_line_height(VG_FONT_MD_LV);
+            lv_area_t la = { a.x1, y - RM_ROW_H + (RM_ROW_H - mh) / 2, a.x2, y - RM_ROW_H + (RM_ROW_H + mh) / 2 };
+            lv_draw_label(layer, &ld, &la);
+            ld.font = VG_FONT_SM_LV;
+        }
+        ld.color = UI_C(TEXT2);
+        ld.align = LV_TEXT_ALIGN_LEFT;
+        ld.text = TR(words[p][val]);
+        lv_area_t la = { a.x1 + UI_PX(16), y + (RM_ROW_H - lh) / 2, a.x1 + m->label_w - 1, y + (RM_ROW_H + lh) / 2 };
+        lv_draw_label(layer, &ld, &la);
+        if (!m->has[p]) continue;
+        for (int col = 0; col <= m->n; ++col) {
+            int cx = a.x1 + m->label_w + col * m->col_w + m->col_w / 2, cy = y + RM_ROW_H / 2, r = UI_PX(8);
+            int on = rm_chosen(m, p, val, col);
+            lv_area_t ra = { cx - r, cy - r, cx + r - 1, cy + r - 1 };
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_opa = LV_OPA_TRANSP;
+            rd.border_width = 2;
+            rd.border_opa = LV_OPA_COVER;
+            rd.border_color = on ? UI_C(ACCENT) : UI_C(TEXT2);
+            lv_draw_rect(layer, &rd, &ra);
+            if (on) {
+                int d = UI_PX(4);
+                lv_area_t da = { cx - d, cy - d, cx + d - 1, cy + d - 1 };
+                rd.bg_opa = LV_OPA_COVER;
+                rd.bg_color = UI_C(ACCENT);
+                rd.border_width = 0;
+                lv_draw_rect(layer, &rd, &da);
+            }
+        }
+    }
+    /* The keyboard's cell, while the table has the focus. */
+    if (lv_obj_has_state(o, LV_STATE_FOCUSED) && ui_keyboard_in_use()) {
+        int x = a.x1 + m->label_w + m->cx * m->col_w, y = a.y1 + rm_row_y(m->cy);
+        lv_area_t ca = { x + 1, y + 1, x + m->col_w - 2, y + RM_ROW_H - 2 };
+        rd.radius = 0;
+        rd.bg_opa = LV_OPA_TRANSP;
+        rd.border_color = UI_C(FOCUS);
+        rd.border_width = 2;
+        rd.border_opa = LV_OPA_COVER;
+        lv_draw_rect(layer, &rd, &ca);
+    }
+}
+
+/* Choose row `i`'s value in column `col` (0: every channel). */
+static void rm_choose(rmode_t *m, int col, int i)
+{
+    int p, val;
+    rm_row(i, &p, &val);
+    if (!m->has[p]) return;
+    m->cx = col;
+    m->cy = i;
+    for (int c = 0; c < m->n; ++c)
+        if (!col || c == col - 1) m->v[p][c] = (unsigned char)val;
+    lv_obj_invalidate(m->obj);
+}
+
+static void rm_press_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in || lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) return;
+    lv_point_t pt;
+    lv_indev_get_point(in, &pt);
+    lv_area_t a;
+    lv_obj_get_coords(m->obj, &a);
+    int x = pt.x - a.x1 - m->label_w, y = pt.y - a.y1;
+    if (x < 0 || x / m->col_w > m->n) return;
+    for (int i = 0; i < RM_SEL; ++i)
+        if (y >= rm_row_y(i) && y < rm_row_y(i) + RM_ROW_H) rm_choose(m, x / m->col_w, i);
+}
+
+static void rm_key_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    switch (lv_event_get_key(e)) {
+    case LV_KEY_LEFT: m->cx = m->cx > 0 ? m->cx - 1 : m->n; break;
+    case LV_KEY_RIGHT: m->cx = m->cx < m->n ? m->cx + 1 : 0; break;
+    case LV_KEY_UP: m->cy = m->cy > 0 ? m->cy - 1 : RM_SEL - 1; break;
+    case LV_KEY_DOWN: m->cy = (m->cy + 1) % RM_SEL; break;
+    case LV_KEY_ENTER:
+    case ' ':
+        rm_choose(m, m->cx, m->cy);
+        break;
+    default:
+        return;
+    }
+    lv_obj_invalidate(m->obj);
+    lv_event_stop_processing(e);
+}
+
+static void rm_focus_cb(lv_event_t *e) { lv_obj_invalidate(lv_event_get_target(e)); }
+
+static void rm_load(rmode_t *m)
+{
+    rows_t r;
+    for (int p = 0; p < RM_PARTS; ++p)
+        for (int c = 0; c < m->n; ++c) m->v[p][c] = k_rm_def[p];
+    if (rows_load(&r, "cameras") == 0) {
+        for (int p = 0; p < RM_PARTS; ++p) m->has[p] = field_of(r.sec, k_rm_keys[p]) >= 0;
+        for (int c = 0; c < m->n; ++c) {
+            int k = m->ch[c];
+            for (int p = 0; k < r.n_items && p < RM_PARTS; ++p) {
+                const char *v = m->has[p] ? cell(&r, k, k_rm_keys[p]) : NULL;
+                for (int val = 0; v && val < k_rm_rows[p]; ++val)
+                    if (!strcmp(v, k_rm_vals[p][val])) m->v[p][c] = (unsigned char)val;
+            }
+        }
+        rows_free(&r);
+    }
+    memcpy(m->v0, m->v, sizeof m->v0);
+}
+
+static void *rmode_open(ui_set_t *s, lv_obj_t *pane)
+{
+    rmode_t *m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->s = s;
+    m->n = ui_set_channels(m->ch, CAMS, &m->has_cam);
+    rm_load(m);
+    if (!m->has[RM_MAIN] && !m->has[RM_SUB] && !m->has[RM_SNAP]) {
+        ui_set_hide_actions(s);
+        ui_set_note(pane, "This build has no Record Mode.", UI_C(TEXT2));
+        free(m);
+        return NULL;
+    }
+    lv_obj_t *panel = ui_set_section(pane, NULL);
+    lv_obj_update_layout(panel);
+    m->label_w = UI_PX(150);
+    int room = (lv_obj_get_content_width(panel) - m->label_w) / (m->n + 1);
+    m->col_w = room < UI_PX(48) ? room : UI_PX(48);
+    if (m->col_w < UI_PX(28)) m->col_w = UI_PX(28);
+    m->obj = lv_obj_create(panel);
+    ui_plain(m->obj);
+    lv_obj_remove_flag(m->obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(m->obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(m->obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(m->obj, m->label_w + (m->n + 1) * m->col_w, rm_row_y(RM_SEL - 1) + RM_ROW_H);
+    lv_obj_add_style(m->obj, &ui_st_focus, LV_STATE_FOCUSED);
+    lv_obj_add_flag(m->obj, UI_FLAG_ARROWS);
+    lv_obj_add_event_cb(m->obj, rm_draw_cb, LV_EVENT_DRAW_MAIN, m);
+    lv_obj_add_event_cb(m->obj, rm_press_cb, LV_EVENT_CLICKED, m);
+    lv_obj_add_event_cb(m->obj, rm_key_cb, LV_EVENT_KEY | LV_EVENT_PREPROCESS, m);
+    lv_obj_add_event_cb(m->obj, rm_focus_cb, LV_EVENT_FOCUSED, m);
+    lv_obj_add_event_cb(m->obj, rm_focus_cb, LV_EVENT_DEFOCUSED, m);
+    lv_group_add_obj(ui_set_group(s), m->obj);
+    ui_set_note(pane, "Auto: recorded by the schedule's Record week; Manual: all the time; Stop: never. The sub "
+                      "stream is recorded beside the main one, into chunks of its own: for playback over slow links "
+                      "and four cameras at once, and kept longer where Disk Quota says so. Snapshot On: pictures by "
+                      "the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its "
+                      "own for the camera added later.",
+                UI_C(TEXT2));
+    return m;
+}
+
+static int rmode_dirty(void *st)
+{
+    rmode_t *m = st;
+    return m && memcmp(m->v, m->v0, sizeof m->v) != 0;
+}
+
+/* cameras[] again with the modes as the page has them, every other field
+ * as it is read (a redacted password is kept: `origin`). A channel
+ * without a camera keeps them in its empty slot, made where there is
+ * none yet and they are not the defaults: the camera added there later
+ * is put into that slot. */
+static int rmode_save(void *st)
+{
+    rmode_t *m = st;
+    if (!rmode_dirty(m)) return 0;
+    int sec = ui_set_section_index("cameras");
+    if (sec < 0) return -1;
+    unsigned gen = generation();
+    const ui_section_t *s = &ui_model()->sections[sec];
+    int nf = s->n_fields, items = ui_model()->item_count(sec), fp = field_of(sec, "protocol"), fr[RM_PARTS];
+    if (fp < 0) return -1;
+    for (int p = 0; p < RM_PARTS; ++p) fr[p] = field_of(sec, k_rm_keys[p]);
+    if (items > UI_MAX_ITEMS) items = UI_MAX_ITEMS;
+    int n = items, max = s->max_items < UI_MAX_ITEMS ? s->max_items : UI_MAX_ITEMS;
+    for (int c = 0; c < m->n; ++c) {
+        int k = m->ch[c], other = 0;
+        for (int p = 0; p < RM_PARTS; ++p) other |= fr[p] >= 0 && m->v[p][c] != k_rm_def[p];
+        if (other && k + 1 > n && k < max) n = k + 1;
+    }
+    char(*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
+    const char **pv = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *pv);
+    int origin[UI_MAX_ITEMS];
+    if (!v || !pv) {
+        free(v);
+        free(pv);
+        return -1;
+    }
+    for (int k = 0; k < n; ++k) {
+        origin[k] = k < items ? k : -1;
+        for (int f = 0; f < nf; ++f) {
+            if (k < items) ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
+            else snprintf(v[k * nf + f], VAL_MAX, "%s", f == fp ? "" : s->fields[f].def ? s->fields[f].def : "");
+            pv[k * nf + f] = v[k * nf + f];
+        }
+    }
+    for (int c = 0; c < m->n; ++c) {
+        int k = m->ch[c];
+        for (int p = 0; k < n && p < RM_PARTS; ++p)
+            if (fr[p] >= 0) snprintf(v[k * nf + fr[p]], VAL_MAX, "%s", k_rm_vals[p][m->v[p][c]]);
+    }
+    ui_errors_t errs;
+    memset(&errs, 0, sizeof errs);
+    ui_save_rc_t rc = ui_model()->save(sec, n, pv, origin, gen, &errs);
+    memset(v, 0, (size_t)(n ? n : 1) * (size_t)nf * VAL_MAX);   /* camera passwords */
+    free(v);
+    free(pv);
+    switch (rc) {
+    case UI_SAVE_OK:
+    case UI_SAVE_UNSYNCED:
+        ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
+        rm_load(m);
+        lv_obj_invalidate(m->obj);
+        return 0;
+    case UI_SAVE_STALE:
+        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile. Showing them now.");
+        rm_load(m);
+        lv_obj_invalidate(m->obj);
+        return -1;
+    default:
+        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
+        return -1;
+    }
+}
+
+static void rmode_cancel(void *st)
+{
+    rmode_t *m = st;
+    if (!m) return;
+    memcpy(m->v, m->v0, sizeof m->v);
+    lv_obj_invalidate(m->obj);
+}
 
 /* ---- Disk Manager -------------------------------------------------------------------
  * One list of everything that can hold recordings: a row per disk (its
@@ -3260,13 +3601,14 @@ static void nas_close(void *st)
 
 /* ---- the screen ------------------------------------------------------------------------ */
 
-static ui_set_item_t g_items[8];
+static ui_set_item_t g_items[9];
 
 void ui_storage_open(int first)
 {
     const ui_set_item_t items[] = {
         { TR(S_BASIC), &ui_icon_nav_basic, basic_open, basic_dirty, basic_save, basic_cancel, basic_close },
         { TR(S_SCHEDULE), &ui_icon_nav_schedule, sched_open, sched_dirty, sched_save, sched_cancel, free_st },
+        { TR(S_RECORD_MODE), &ui_icon_nav_rec_mode, rmode_open, rmode_dirty, rmode_save, rmode_cancel, free_st },
         { TR(S_DISK_MANAGER), &ui_icon_nav_disks, disks_open, NULL, NULL, NULL, disks_close },
         { TR(S_RAID), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
         { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
@@ -3276,5 +3618,5 @@ void ui_storage_open(int first)
         { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_STORAGE), g_items, 8, first);
+    ui_settings_open(TR(S_STORAGE), g_items, 9, first);
 }

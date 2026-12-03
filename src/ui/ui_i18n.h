@@ -92,8 +92,6 @@
     X(S_SEARCH, "Search") \
     X(S_JOBS, "Jobs") \
     X(S_CHANNEL, "Channel") \
-    X(S_COPY_ALL_CHANNELS, "Copy to all channels") \
-    X(S_WEEK_COPIED_CHANNELS, "This week copied to every channel") \
     X(S_DISK, "Disk") \
     X(S_CAPACITY, "Capacity") \
     X(S_USED, "Used") \
@@ -126,7 +124,27 @@
     X(S_MAX_SIZE_GB, "Max size (GB)") \
     X(S_MAX_DAYS, "Max days") \
     X(S_DONE, "Done") \
-    X(S_RECORD_SUB, "Record sub-stream too") \
+    X(S_RECORD_MODE, "Record Mode") \
+    X(S_SNAPSHOT, "Snapshot") \
+    X(S_MAIN_STREAM, "Main stream") \
+    X(S_SUB_STREAM, "Sub stream") \
+    X(S_ALL, "All") \
+    X(S_AUTO, "Auto") \
+    X(S_MANUAL, "Manual") \
+    X(S_STOP, "Stop") \
+    X(S_ON, "On") \
+    X(S_OFF, "Off") \
+    X(S_EV_CONTINUOUS, "Continuous") \
+    X(S_EV_MOTION, "Motion") \
+    X(S_EV_ALARM, "Alarm") \
+    X(S_EV_AI, "AI") \
+    X(S_EV_POS, "POS") \
+    X(S_DRAW, "Draw") \
+    X(S_ERASE, "Erase") \
+    X(S_COPY_DAY, "Copy the day to all days") \
+    X(S_ALWAYS, "Always") \
+    X(S_CLEAR, "Clear") \
+    X(S_SNAP_EVERY, "Continuous: a picture every (s)") \
     X(S_QUOTA_NOTE, "A quota limits what its channels keep: their recordings together stay within its size, the " \
                     "oldest of them going first, and none is kept longer than its days (checked once a minute). " \
                     "A channel in no quota is limited only by the disk (Basic: when the disk is full).")

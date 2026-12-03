@@ -135,7 +135,17 @@ table.t tr.bad td { background: rgba(237, 64, 20, .08); }
 .sched { border-collapse: collapse; user-select: none; touch-action: none; }
 .sched td { width: 14px; height: 22px; border: 1px solid var(--vg-color-bg); padding: 0; cursor: pointer; }
 .sched th { font-weight: 400; color: var(--vg-color-text2); font-size: 11px; padding: 0 6px 0 0; text-align: right; }
-.sched td.C { background: var(--vg-color-ok); } .sched td.M { background: var(--vg-color-warn); } .sched td.N { background: var(--vg-color-panel2); }
+/* The schedule's rows, a kind of event each (the playback's track colours). */
+.sched tr.ev td { height: 9px; }
+.sched tr.ev.first td, .sched tr.ev.first th { border-top: 4px solid var(--vg-color-bg); }
+.sched td.C, .ev-C { background: var(--vg-color-rec); } .sched td.M, .ev-M { background: var(--vg-color-track-motion); }
+.sched td.A, .ev-A { background: var(--vg-color-track-alarm); } .sched td.I, .ev-I { background: var(--vg-color-track-human); }
+.sched td.P, .ev-P { background: var(--vg-color-icon-display); } .sched td.N { background: var(--vg-color-panel2); }
+.sched th .dot { margin: 0; width: 7px; height: 7px; }
+.chpick button { min-width: 34px; padding-left: 6px; padding-right: 6px; } .chpick button.nocam { opacity: .6; }
+table.rmode { border-collapse: collapse; } table.rmode td, table.rmode th { padding: 3px 6px; text-align: center; }
+table.rmode th.sec { text-align: left; padding-top: 12px; color: var(--vg-color-text); }
+table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmode th.nocam { opacity: .6; }
 .na-page { max-width: 560px; margin: 48px auto; text-align: center; color: var(--vg-color-text2); }
 .na-page .icon { width: 48px; height: 48px; margin-bottom: 12px; }
 

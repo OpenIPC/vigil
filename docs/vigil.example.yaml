@@ -105,16 +105,22 @@ mode:
 #     ONVIF; the camera's user and password log in. Empty: the camera's NETIP
 #     or ONVIF snapshot, else the recorder's own picture of it.
 #   snapshot_port: Snapshot port. Its HTTP port; 0: 80. 0..65535, default 0.
-#   snapshot_on_event: Snapshots on events. on: when the camera reports an
-#     event (motion, people, a line crossed, ...), snapshot.event_count
-#     pictures are taken and kept, named after it. One of: off, on. Default
-#     off.
-#   record_sub: Record sub-stream. on: its sub-stream is recorded too, beside
-#     the main stream, by the same schedule: for playback over slow links,
-#     four cameras at once, an H.264 copy of an H.265 camera, and a
-#     low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb).
-#     Set per channel on the Schedule page; an empty slot (protocol "") keeps
-#     it for the camera added there later. One of: off, on. Default off.
+#   record_main: Main stream. Record Mode of its main stream. auto: by the
+#     schedule's Record week (a channel without one: all the time); manual:
+#     all the time; stop: never. Set per channel on the Record Mode page; an
+#     empty slot (protocol "") keeps it for the camera added there later. One
+#     of: auto, manual, stop. Default auto.
+#   record_sub: Sub stream. Record Mode of its sub-stream, recorded beside the
+#     main stream into chunks of its own: for playback over slow links, four
+#     cameras at once, an H.264 copy of an H.265 camera, and a low-resolution
+#     copy kept longer (record.sub_share, quota[].sub_max_gb). auto: by the
+#     same Record week as the main stream; manual: all the time; stop: not
+#     recorded. An older file's on is auto, off stop. One of: auto, manual,
+#     stop. Default stop.
+#   snapshots: Snapshot. on: pictures are taken by the schedule's Snapshot
+#     week (a channel without one: none); off: none by the schedule. An older
+#     file's snapshot_on_event on becomes a Snapshot week of motion, AI and
+#     alarm events all week. One of: off, on. Default on.
 #   ai_push: AI pictures. A netip camera's AI detections with their pictures
 #     (the whole frame and the plate, the person or the face), asked for over
 #     its NETIP connection (OPIntelAnalysePushImg) and kept in the images
@@ -179,8 +185,9 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
-    snapshot_on_event: "off"
-    record_sub: "off"
+    record_main: auto
+    record_sub: stop
+    snapshots: "on"
     ai_push: auto
     time_sync: "off"
     rec_id: 0
@@ -212,8 +219,9 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
-    snapshot_on_event: "off"
-    record_sub: "off"
+    record_main: auto
+    record_sub: stop
+    snapshots: "on"
     ai_push: auto
     time_sync: "off"
     rec_id: 0
@@ -245,8 +253,9 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
-    snapshot_on_event: "off"
-    record_sub: "off"
+    record_main: auto
+    record_sub: stop
+    snapshots: "on"
     ai_push: auto
     time_sync: "off"
     rec_id: 0
@@ -321,15 +330,16 @@ record:
   # given 50 %. 0: no split, the oldest video goes first, whichever stream it
   # is. 0..90, default 0.
   sub_share: 0
-  # Pre-record (s): Motion-only hours: a recording starts this long before the
-  # event (from the last seconds kept in memory, whole GOPs: up to one GOP
-  # more). With many busy cameras the memory set aside for it (16 MiB)
+  # Pre-record (s): Event half hours (schedule): a recording starts this long
+  # before the event (from the last seconds kept in memory, whole GOPs: up to
+  # one GOP more). With many busy cameras the memory set aside for it (16 MiB)
   # shortens it for the busiest. 0: from the event. 0..30, default 5.
   pre_s: 5
-  # Post-record (s): Motion-only hours: a recording goes on this long after
-  # the camera's last detection ends; an alarm whose rule records keeps its
-  # own alarm_actions.record_post, and the longer of the two counts. Events
-  # closer than pre_s plus post_s are one recording. 0..3600, default 10.
+  # Post-record (s): Event half hours (schedule): a recording goes on this
+  # long after the camera's last event of the row's kind ends; an alarm whose
+  # rule records keeps its own alarm_actions.record_post, and the longer of
+  # the two counts. Events closer than pre_s plus post_s are one recording.
+  # 0..3600, default 10.
   post_s: 10
   # Event images (% of the disk): The share of the recording disk kept for the
   # pictures the cameras send with their AI detections (cameras[].ai_push),
@@ -407,19 +417,33 @@ snapshot:
   # JPEG quality: Of the recorder's own pictures (a camera's JPEG is kept as
   # it comes). 10..95, default 85.
   quality: 85
-  # Pictures per event: Taken when a camera with snapshot_on_event reports an
-  # event. 1..10, default 3.
+  # Pictures per event: Taken when a camera reports an event in its Snapshot
+  # week's half hours of that event (schedule). 1..10, default 3.
   event_count: 3
   # Interval (s): Between an event's pictures. 1..60, default 1.
   event_interval: 1
+  # Continuous: every (s): A picture this often in the Snapshot week's
+  # continuous half hours (schedule). 5..86400, default 60.
+  interval: 60
   # Mail them: An event's pictures go to smtp.to as attachments
   # (smtp.enabled). Default false.
   mail: false
 
-# Recording schedule: A week per camera; a camera without one records all the
-# time. Each day is 48 letters, one per half hour from 00:00: C continuous, M
-# when the camera reports motion, - not at all. At most 16. Each one:
+# Recording schedule: Two weeks per channel, Record and Snapshot, each a row
+# per kind of event: an entry is one row, each day 48 letters, one per half
+# hour from 00:00, the row's letter (C continuous, M motion, A alarm, I AI, P
+# POS) where it is on, - where not. A half hour records (takes pictures) when
+# its continuous row is on, or an event row is on and that event goes on. A
+# channel without a Record week records all the time; without a Snapshot week
+# it takes no pictures by the schedule. At most 160. Each one:
 #   camera: Camera. CAMn: the camera's channel. 1..16, default 0.
+#   kind: Week. record: when its streams are recorded; snapshot: when pictures
+#     are taken. One of: record, snapshot. Default record.
+#   event: Event. The row's kind of event: continuous (always), motion, alarm
+#     (its alarm input, an alarm rule's record action), ai (a person, a
+#     vehicle, a line crossed, ...), pos (none reported yet). Empty: an older
+#     file's entry, C continuous and M motion, AI and alarms. One of: "",
+#     continuous, motion, alarm, ai, pos. Default "".
 #   mon: Monday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 #   tue: Tuesday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 #   wed: Wednesday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
@@ -612,9 +636,9 @@ alarm:
 #     list, Alarm > Live alarms). Default true.
 #   buzzer: Buzzer. The recorder's buzzer while the alarm lasts
 #     (alarm_actions.buzzer_*). Default false.
-#   record: Record. The camera records in the schedule's motion hours (M)
-#     while the alarm lasts and alarm_actions.record_post s after; hours that
-#     record anyway are not changed. Default false.
+#   record: Record. The camera records in its Record week's alarm half hours
+#     (schedule) while the alarm lasts and alarm_actions.record_post s after;
+#     hours that record anyway are not changed. Default false.
 #   record_cameras: Also record cameras. Other channels recorded the same way,
 #     separated by commas ("1,3").
 #   snapshot: Snapshot. A picture of the camera as the alarm starts

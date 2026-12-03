@@ -137,7 +137,7 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
         cc->names[i] = c->cameras[i].name;
         int m = ch_events_mode(c->cameras[i].events);
         cc->events[i] = m < 0 ? CH_EVENTS_AUTO : (ch_events_mode_t)m;
-        cc->record_sub[i] = !strcmp(c->cameras[i].record_sub, "on");
+        cc->record_sub[i] = strcmp(c->cameras[i].record_sub, "stop") != 0;
         cc->ai_push[i] = (unsigned char)config_ai_push(c->cameras[i].ai_push, a->protocol);
         cc->audio_off[i] = !strcmp(c->cameras[i].audio, "off");
         cc->time_sync[i] = !strcmp(c->cameras[i].time_sync, "on");
@@ -267,15 +267,56 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     }
 }
 
-int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX])
+const char *const config_sched_events[SCHED_EV_KINDS] = { "continuous", "motion", "alarm", "ai", "pos" };
+
+int config_sched_week(const config_sched_t *s)
+{
+    return !strcmp(s->kind, "snapshot") ? REC_SCHED_SNAP : REC_SCHED_RECORD;
+}
+
+unsigned config_sched_bits(const config_sched_t *s, int d, int slot)
+{
+    if (d < 0 || d > 6 || slot < 0 || slot >= CONFIG_DAY_SLOTS) return 0;
+    char l = s->day[d][slot];
+    if (!l || l == '-') return 0;
+    /* An older entry: M was what the camera detected, motion or what it
+     * recognised, and an alarm rule's record action. */
+    if (!s->event[0]) return l == 'M' ? SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM : SCHED_EV_CONT;
+    for (int k = 0; k < SCHED_EV_KINDS; ++k)
+        if (!strcmp(s->event, config_sched_events[k])) return 1u << k;
+    return 0;
+}
+
+int config_to_schedule(const vigil_config_t *c, int which, rec_week_t weeks[CHANNEL_MAX])
 {
     memset(weeks, 0, sizeof(rec_week_t) * CHANNEL_MAX);
     for (int i = 0; i < c->n_schedules; ++i) {
-        int k = c->schedule[i].camera - 1;
-        if (k < 0 || k >= CHANNEL_MAX) continue;
+        const config_sched_t *s = &c->schedule[i];
+        int k = s->camera - 1;
+        if (k < 0 || k >= CHANNEL_MAX || config_sched_week(s) != which) continue;
         weeks[k].set = 1;
         for (int d = 0; d < 7; ++d)
-            memcpy(weeks[k].day[d], c->schedule[i].day[d], sizeof weeks[k].day[d]);
+            for (int h = 0; h < CONFIG_DAY_SLOTS; ++h) weeks[k].slot[d][h] |= (unsigned char)config_sched_bits(s, d, h);
+    }
+    return CHANNEL_MAX;
+}
+
+static unsigned char rec_mode_of(const char *v, unsigned char def)
+{
+    return !strcmp(v, "auto") ? REC_MODE_AUTO : !strcmp(v, "manual") ? REC_MODE_MANUAL
+                                              : !strcmp(v, "stop")   ? REC_MODE_STOP
+                                                                     : def;
+}
+
+int config_to_rec_modes(const vigil_config_t *c, rec_mode_t modes[CHANNEL_MAX])
+{
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        modes[i] = (rec_mode_t){ REC_MODE_AUTO, REC_MODE_STOP, 1 };
+        if (i >= c->n_cameras) continue;
+        const config_camera_t *cam = &c->cameras[i];
+        modes[i].main = rec_mode_of(cam->record_main, REC_MODE_AUTO);
+        modes[i].sub = rec_mode_of(cam->record_sub, REC_MODE_STOP);
+        modes[i].snap = strcmp(cam->snapshots, "off") != 0;
     }
     return CHANNEL_MAX;
 }
@@ -804,6 +845,93 @@ static int cameras_upgrade(cJSON *list, seal_stats_t *st, schema_errors_t *errs,
     return n;
 }
 
+/* Until the Record Mode page, a camera's sub-stream was recorded or not
+ * (record_sub on, off) and its events took pictures or not
+ * (snapshot_on_event). record_sub on is now auto (by the same week as the
+ * main stream, as it was), off stop; snapshot_on_event goes, its
+ * channels' bits in `*snap` (snap_events adds their Snapshot weeks). The
+ * count of cameras changed. */
+static int cameras_rec_upgrade(cJSON *list, uint32_t *snap, char *note, size_t cap)
+{
+    int n = 0, k = 0;
+    *snap = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        int changed = 0;
+        cJSON *sub = cJSON_GetObjectItemCaseSensitive(it, "record_sub");
+        if (cJSON_IsString(sub) && (!strcmp(sub->valuestring, "on") || !strcmp(sub->valuestring, "off"))) {
+            cJSON_SetValuestring(sub, !strcmp(sub->valuestring, "on") ? "auto" : "stop");
+            changed = 1;
+        }
+        cJSON *se = cJSON_GetObjectItemCaseSensitive(it, "snapshot_on_event");
+        if (se) {
+            if (cJSON_IsString(se) && !strcmp(se->valuestring, "on") && k < CHANNEL_MAX) *snap |= 1u << k;
+            cJSON_DeleteItemFromObjectCaseSensitive(it, "snapshot_on_event");
+            changed = 1;
+        }
+        n += changed;
+        ++k;
+    }
+    if (n)
+        note_add(note, cap, "cameras: %d with record_sub on/off or snapshot_on_event, now Record Mode and the "
+                 "Snapshot week", n);
+    return n;
+}
+
+/* The events snapshot_on_event took pictures of (cam_events: what the
+ * camera detects, recognises, its alarms), all week. */
+static const char *const k_snap_events[] = { "motion", "ai", "alarm" };
+
+/* A Snapshot week of those events for each channel of `snap` that has no
+ * Snapshot week in `doc` yet. -1 out of memory. */
+static int snap_events_doc(cJSON *doc, uint32_t snap)
+{
+    cJSON *list = cJSON_GetObjectItemCaseSensitive(doc, "schedule");
+    if (!list) {
+        list = cJSON_AddArrayToObject(doc, "schedule");
+        if (!list) return -1;
+    }
+    if (!cJSON_IsArray(list)) return 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        cJSON *cam = cJSON_GetObjectItemCaseSensitive(it, "camera");
+        if (cJSON_IsNumber(cam) && cam->valueint >= 1 && cam->valueint <= CHANNEL_MAX &&
+            !strcmp(doc_str(it, "kind"), "snapshot"))
+            snap &= ~(1u << (cam->valueint - 1));
+    }
+    for (int k = 0; k < CHANNEL_MAX; ++k)
+        for (size_t e = 0; snap >> k & 1 && e < sizeof k_snap_events / sizeof k_snap_events[0]; ++e) {
+            cJSON *o = cJSON_CreateObject();
+            if (!o || !cJSON_AddItemToArray(list, o)) {
+                cJSON_Delete(o);
+                return -1;
+            }
+            if (!cJSON_AddNumberToObject(o, "camera", k + 1) || !cJSON_AddStringToObject(o, "kind", "snapshot") ||
+                !cJSON_AddStringToObject(o, "event", k_snap_events[e]))
+                return -1;
+        }
+    return 0;
+}
+
+/* The same into a configuration (a cameras list sent alone). */
+static void snap_events_cfg(vigil_config_t *c, uint32_t snap)
+{
+    for (int i = 0; i < c->n_schedules; ++i)
+        if (c->schedule[i].camera >= 1 && c->schedule[i].camera <= CHANNEL_MAX &&
+            config_sched_week(&c->schedule[i]) == REC_SCHED_SNAP)
+            snap &= ~(1u << (c->schedule[i].camera - 1));
+    for (int k = 0; k < CHANNEL_MAX; ++k)
+        for (size_t e = 0; snap >> k & 1 && e < sizeof k_snap_events / sizeof k_snap_events[0]; ++e) {
+            if (c->n_schedules >= CONFIG_SCHED_MAX) return;
+            config_sched_t *s = &c->schedule[c->n_schedules++];
+            memset(s, 0, sizeof *s);
+            s->camera = k + 1;
+            snprintf(s->kind, sizeof s->kind, "snapshot");
+            snprintf(s->event, sizeof s->event, "%s", k_snap_events[e]);
+            for (int d = 0; d < 7; ++d) memset(s->day[d], 'C', CONFIG_DAY_SLOTS);
+        }
+}
+
 /* 1 when `doc` was an older file's (`note` says what changed), 0 when
  * not, -1 when out of memory. `st`: the file's passwords being opened (an
  * older camera URL's sealed password is opened under its old path); NULL
@@ -823,6 +951,9 @@ static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char
     int cu = cJSON_IsArray(cams) ? cameras_upgrade(cams, st, errs, note, cap) : 0;
     if (cu < 0) return -1;
     if (cu) up = 1;
+    uint32_t snap = 0;
+    if (cJSON_IsArray(cams) && cameras_rec_upgrade(cams, &snap, note, cap) > 0) up = 1;
+    if (snap && snap_events_doc(doc, snap) < 0) return -1;
     cJSON *quota = cJSON_GetObjectItemCaseSensitive(doc, "quota");
     int qu = cJSON_IsArray(quota) ? quota_upgrade(quota, note, cap) : 0;
     if (qu < 0) return -1;
@@ -1506,6 +1637,12 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     char note[400];
     note[0] = 0;
     int errs_before = errs->total;
+    uint32_t snap = 0;
+    if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
+        cameras_rec_upgrade(doc, &snap, note, sizeof note) > 0) {
+        vg_log("config: cameras in an older form: %s", note);
+        note[0] = 0;
+    }
     if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
     else if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
              cameras_upgrade(doc, NULL, errs, note, sizeof note) > 0)
@@ -1522,6 +1659,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         rc = schema_from_json(&config_schema, doc, &nc, 1, errs);
     }
     if (bad_urls) rc = -1;              /* a deprecated url that did not read */
+    if (rc == 0 && snap) snap_events_cfg(&nc, snap);
     /* The mode moves channels and the memory split: it changes only
      * through config_replace (/api/v1/system/mode, Operation > Mode). A whole
      * document without it keeps it. */

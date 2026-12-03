@@ -64,6 +64,7 @@ extern const lv_image_dsc_t ui_icon_nav_qos;    /* 22 px, traffic-lights.svg */
 extern const lv_image_dsc_t ui_icon_nav_ports;    /* 22 px, plug-connected.svg */
 extern const lv_image_dsc_t ui_icon_nav_basic;    /* 22 px, device-floppy.svg */
 extern const lv_image_dsc_t ui_icon_nav_schedule;    /* 22 px, calendar-time.svg */
+extern const lv_image_dsc_t ui_icon_nav_rec_mode;    /* 22 px, adjustments-horizontal.svg */
 extern const lv_image_dsc_t ui_icon_nav_disks;    /* 22 px, server-2.svg */
 extern const lv_image_dsc_t ui_icon_nav_maint;    /* 22 px, stethoscope.svg */
 extern const lv_image_dsc_t ui_icon_nav_quota;    /* 22 px, chart-pie.svg */

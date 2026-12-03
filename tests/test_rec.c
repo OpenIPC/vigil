@@ -1854,26 +1854,79 @@ static void test_pre_buffer(void)
     rec_pre_free(&p);
 }
 
-/* The post: a detection's end, its post_s, a later end extends it. */
+/* The post: an event's end, its post_s, a later end extends it, each
+ * kind of event its own. */
 static void test_post(void)
 {
     cam_events_reset();
     rec_sched_set_post(10);
-    rec_sched_event(3, 0, 1000);
-    CHECK(rec_sched_event_on(3, 1009) && !rec_sched_event_on(3, 1010) && !rec_sched_event_on(2, 1005),
+    rec_sched_event(3, CH_EV_MOTION, 0, 1000);
+    CHECK(rec_sched_events(3, 1009) == SCHED_EV_MOTION && !rec_sched_events(3, 1010) && !rec_sched_events(2, 1005),
           "post: 10 s after the end");
-    rec_sched_event(3, 0, 1003);
-    rec_sched_event(3, 0, 1001);
-    CHECK(rec_sched_event_on(3, 1012) && !rec_sched_event_on(3, 1013), "post: the later end counts");
+    rec_sched_event(3, CH_EV_MOTION, 0, 1003);
+    rec_sched_event(3, CH_EV_MOTION, 0, 1001);
+    CHECK(rec_sched_events(3, 1012) && !rec_sched_events(3, 1013), "post: the later end counts");
+    rec_sched_event(3, CH_EV_HUMAN, CH_EV_MOTION, 1100);
+    CHECK(rec_sched_events(3, 1105) == SCHED_EV_AI, "a person: AI, not motion");
     /* Through the camera events: held, then 10 s after its stop. */
     cam_event_report_at(4, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, 2000);
-    CHECK(rec_sched_event_on(4, 2100), "held: on");
+    CHECK(rec_sched_events(4, 2100) == SCHED_EV_MOTION, "held: on");
     cam_event_report_at(4, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 2200);
-    CHECK(rec_sched_event_on(4, 2209) && !rec_sched_event_on(4, 2210), "a stop: on for post_s");
-    /* Video loss is not a detection. */
+    CHECK(rec_sched_events(4, 2209) && !rec_sched_events(4, 2210), "a stop: on for post_s");
+    cam_event_report_at(4, CH_EV_ALARM_IN, CAM_EV_START, CAM_EV_SRC_API, NULL, 2300);
+    CHECK(rec_sched_events(4, 2301) == SCHED_EV_ALARM, "an alarm input: alarm");
+    cam_event_report_at(4, CH_EV_ALARM_IN, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 2301);
+    /* Video loss is no kind a row records on. */
     cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_START, CAM_EV_SRC_API, NULL, 3000);
     cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 3001);
-    CHECK(!rec_sched_event_on(5, 3002), "video loss records nothing");
+    CHECK(!rec_sched_events(5, 3002), "video loss records nothing");
+    cam_events_reset();
+}
+
+/* What a stream records: its Record Mode, then the Record week's rows,
+ * each on its own kind of event. */
+static void test_sched_rows(void)
+{
+    cam_events_reset();
+    rec_sched_set_post(10);
+    rec_week_t w[CHANNEL_MAX];
+    memset(w, 0, sizeof w);
+    for (int i = 6; i < 12; ++i) w[i].set = 1;
+    unsigned char row[6] = { SCHED_EV_CONT, SCHED_EV_MOTION, SCHED_EV_AI, SCHED_EV_ALARM, SCHED_EV_POS, 0 };
+    for (int i = 0; i < 6; ++i)
+        for (int d = 0; d < 7; ++d) memset(w[6 + i].slot[d], row[i], REC_SCHED_SLOTS);
+    rec_sched_set(REC_SCHED_RECORD, w, CHANNEL_MAX);
+    time_t t = 50000;
+    CHECK(rec_sched_record(6, 0, t) == REC_ON && rec_sched_record(0, 0, t) == REC_ON &&
+              rec_sched_record(7, 0, t) == REC_WAIT && rec_sched_record(10, 0, t) == REC_WAIT &&
+              rec_sched_record(11, 0, t) == REC_OFF,
+          "continuous records; no week records; event rows wait; nothing drawn: off");
+    CHECK(rec_sched_record(6, 1, t) == REC_STOPPED, "a sub-stream's default: stop");
+    for (int ch = 7; ch <= 9; ++ch) cam_event_report_at(ch, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, t);
+    CHECK(rec_sched_record(7, 0, t + 1) == REC_ON && rec_sched_record(8, 0, t + 1) == REC_WAIT &&
+              rec_sched_record(9, 0, t + 1) == REC_WAIT,
+          "motion: the motion row records, the AI and alarm rows do not");
+    cam_event_report_at(8, CH_EV_VEHICLE, CAM_EV_START, CAM_EV_SRC_API, NULL, t + 2);
+    rec_sched_alarm(9, t + 20);
+    CHECK(rec_sched_record(8, 0, t + 3) == REC_ON && rec_sched_record(9, 0, t + 3) == REC_ON,
+          "a vehicle: the AI row; an alarm rule's record action: the alarm row");
+    CHECK(rec_sched_record(10, 0, t + 3) == REC_WAIT, "POS: nothing reports it yet");
+    rec_mode_t m[CHANNEL_MAX];
+    for (int i = 0; i < CHANNEL_MAX; ++i) m[i] = (rec_mode_t){ REC_MODE_AUTO, REC_MODE_STOP, 1 };
+    m[11] = (rec_mode_t){ REC_MODE_MANUAL, REC_MODE_AUTO, 0 };
+    m[6] = (rec_mode_t){ REC_MODE_STOP, REC_MODE_MANUAL, 1 };
+    rec_sched_set_modes(m, CHANNEL_MAX);
+    CHECK(rec_sched_record(11, 0, t) == REC_ON && rec_sched_record(11, 1, t) == REC_OFF &&
+              rec_sched_record(6, 0, t) == REC_STOPPED && rec_sched_record(6, 1, t) == REC_ON,
+          "Record Mode: manual records whatever the week, auto follows it, stop never");
+    /* The Snapshot week, with the channel's snapshots on or off. */
+    rec_sched_set(REC_SCHED_SNAP, w, CHANNEL_MAX);
+    CHECK(rec_sched_snap(6, t) == SCHED_EV_CONT && rec_sched_snap(7, t) == SCHED_EV_MOTION && !rec_sched_snap(0, t) &&
+              !rec_sched_snap(11, t),
+          "Snapshot week: its rows; none without one; none with snapshots off");
+    rec_sched_set_modes(NULL, 0);
+    rec_sched_set(REC_SCHED_RECORD, NULL, 0);
+    rec_sched_set(REC_SCHED_SNAP, NULL, 0);
     cam_events_reset();
 }
 
@@ -2845,6 +2898,7 @@ int main(int argc, char **argv)
     test_pool_audio();
     test_pre_buffer();
     test_post();
+    test_sched_rows();
     test_prepost_run(0);
     test_prepost_run(1);
     test_query_speed();

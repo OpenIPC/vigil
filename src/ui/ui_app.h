@@ -407,6 +407,9 @@ lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, con
  * (ui_chan_btn_refuse); a choice on one of them moves to the first
  * channel that has it. */
 void      ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, unsigned need);
+/* A choice in words (`text`: "All") after the channels of a ui_chan_pick
+ * row made without `first`: its index is the channels' count. */
+void      ui_chan_pick_add_last(lv_obj_t *row, const char *text);
 int       ui_chan_pick_get(lv_obj_t *row);
 void      ui_chan_pick_set(lv_obj_t *row, int sel);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */

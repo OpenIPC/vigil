@@ -366,6 +366,13 @@ lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, con
 
 int ui_chan_pick_get(lv_obj_t *row) { return (int)(intptr_t)lv_obj_get_user_data(row); }
 
+void ui_chan_pick_add_last(lv_obj_t *row, const char *text)
+{
+    lv_obj_t *b = ui_btn(row, NULL, text);
+    lv_obj_add_event_cb(b, pick_cb, LV_EVENT_CLICKED, NULL);
+    pick_show(row, ui_chan_pick_get(row));
+}
+
 void ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, unsigned need)
 {
     char why[96];

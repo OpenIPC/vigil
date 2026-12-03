@@ -23,6 +23,7 @@
 #include "plate.h"
 #include "snapshot.h"
 #include "sys_curl.h"
+#include "rec_sched.h"
 #include "rec_store.h"
 
 #define CAMERA_MS    8000           /* the camera's whole answer */
@@ -385,7 +386,9 @@ typedef struct {
     int       id;                   /* 0: free */
     int       ch;
     char      kind[SNAP_KIND_MAX];
-    int       event;                /* taken for a camera event (its settings apply): 1, or 2 a licence plate */
+    /* Taken for a camera event (its settings apply): 1, or 2 a licence
+     * plate; 3 a Snapshot week's continuous half hour (one picture). */
+    int       event;
     int       dec;                  /* >= 0: from that decoder (snapshot_request_still) */
     long long at_ms;                /* ... the moment it shows */
     int       taken, left;          /* event: pictures so far and to come */
@@ -403,6 +406,13 @@ static struct {
     job_t           jobs[JOBS];
     struct { int id, rc; char msg[200], path[320]; } res[RESULTS];
     int             res_at;
+    /* The continuous half hours: snapshot.interval and the channels with
+     * a camera as of configuration generation `cont_gen`, and when each
+     * channel's last picture was asked for. */
+    unsigned        cont_gen;
+    int             cont_interval;
+    uint32_t        cont_cams;
+    time_t          cont_at[CHANNEL_MAX];
 } W = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .sub = -1, .plate_sub = -1 };
 
 /* Locked. */
@@ -413,7 +423,7 @@ static int job_add(int ch, const char *kind, int event, time_t when)
         job_t *j = &W.jobs[i];
         /* An event's pictures under way are that event's: a second type
          * starting with it (motion, then a person) adds none. */
-        if (j->id && event == 1 && j->event == 1 && j->ch == ch) return -1;
+        if (j->id && (event == 1 || event == 3) && j->event == event && j->ch == ch) return -1;
         if (!j->id && !free_job) free_job = j;
     }
     if (!free_job) return -1;
@@ -496,11 +506,14 @@ int snapshot_result(int id, char *msg, size_t cap)
     return rc;
 }
 
-/* A camera event began (on the reporting thread: only queued here). */
+/* A camera event began (on the reporting thread: only queued here), in
+ * a half hour of its channel's Snapshot week that takes pictures of its
+ * kind (rec_sched.h). */
 static void on_event(void *user, const cam_event_t *ev)
 {
     (void)user;
     if (!ev->active || ev->channel < 0 || ev->channel >= CHANNEL_MAX) return;
+    if (!(rec_sched_snap(ev->channel, ev->time) & rec_sched_kind(ev->type))) return;
     int bit = 0;
     while (bit < CH_EV_TYPES && !(ev->type & 1u << bit)) ++bit;
     const char *name = ch_event_name(bit);
@@ -509,12 +522,13 @@ static void on_event(void *user, const cam_event_t *ev)
     pthread_mutex_unlock(&W.lock);
 }
 
-/* A licence plate (plate.h): a picture named "plate", with the camera's
- * snapshot_on_event. */
+/* A licence plate (plate.h): a picture named "plate", in the Snapshot
+ * week's AI half hours. */
 static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
     if (p->ch < 0 || p->ch >= CHANNEL_MAX) return;
+    if (!(rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI)) return;
     pthread_mutex_lock(&W.lock);
     if (W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));
     pthread_mutex_unlock(&W.lock);
@@ -543,16 +557,9 @@ static void run_job(job_t *j)
     vigil_config_t *c = cfg_get();
     if (!c) return;
     if (j->event && j->taken == 0) {
-        /* Its settings when it is first taken: the event came from any
-         * camera, the subscription does not know which want pictures. */
-        int on = j->ch < c->n_cameras && !strcmp(c->cameras[j->ch].snapshot_on_event, "on");
-        if (!on) {
-            j->left = 0;
-            free(c);
-            return;
-        }
-        /* A plate: the one picture of the vehicle as it was read. */
-        j->left = j->event == 2 ? 1 : c->snapshot.event_count;
+        /* A plate: the one picture of the vehicle as it was read; a
+         * continuous half hour's: one each snapshot.interval. */
+        j->left = j->event == 1 ? c->snapshot.event_count : 1;
     }
     char name[SNAP_NAME_MAX] = "", used[24], err[160], path[320];
     int status;
@@ -574,11 +581,39 @@ static void run_job(job_t *j)
     free(c);
 }
 
+/* Locked. The continuous half hours' pictures due now: one per channel
+ * with a camera, its snapshots on and its Snapshot week continuous now,
+ * snapshot.interval apart. */
+static void cont_due(void)
+{
+    unsigned gen = config_generation();
+    if (gen != W.cont_gen || !W.cont_interval) {
+        pthread_mutex_unlock(&W.lock);
+        vigil_config_t *c = cfg_get();
+        int iv = c ? c->snapshot.interval : 60;
+        uint32_t cams = 0;
+        for (int i = 0; c && i < c->n_cameras && i < CHANNEL_MAX; ++i)
+            if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) cams |= 1u << i;
+        free(c);
+        pthread_mutex_lock(&W.lock);
+        W.cont_gen = gen;
+        W.cont_interval = iv > 0 ? iv : 60;
+        W.cont_cams = cams;
+    }
+    time_t now = time(NULL);
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        if (!(W.cont_cams >> ch & 1) || now - W.cont_at[ch] < W.cont_interval) continue;
+        if (!(rec_sched_snap(ch, now) & SCHED_EV_CONT)) continue;
+        if (job_add(ch, "schedule", 3, now) > 0) W.cont_at[ch] = now;
+    }
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
     pthread_mutex_lock(&W.lock);
     while (!W.stop) {
+        cont_due();
         job_t *due = NULL;
         long long now = mono_ms(), wait = 1000;
         for (int i = 0; i < JOBS; ++i) {

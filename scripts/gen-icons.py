@@ -117,6 +117,7 @@ ICONS = [
     ("nav_ports", "plug-connected.svg", 22, 2),
     ("nav_basic", "device-floppy.svg", 22, 2),
     ("nav_schedule", "calendar-time.svg", 22, 2),
+    ("nav_rec_mode", "adjustments-horizontal.svg", 22, 2),
     ("nav_disks", "server-2.svg", 22, 2),
     ("nav_maint", "stethoscope.svg", 22, 2),
     ("nav_quota", "chart-pie.svg", 22, 2),
