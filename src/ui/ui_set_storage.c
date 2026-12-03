@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_storage.c — Storage: Basic, Schedule, Disk Manager, RAID
- * (ui_set_raid.c), Disk Maintenance (ui_set_maint.c), Disk Quota, Network Storage
+ * (ui_set_raid.c), Disk Groups, Disk Quota, Disk Maintenance (ui_set_maint.c), Network Storage
  * (docs/management.md).
  *
- *   Basic            record.on_full, the event images' share; no
+ *   Basic            record.on_full, Block size (record.block: chunk_mb or
+ *                    block_min), the event images' share; no
  *                    directory: each disk recorded onto has its own
  *   Schedule         a week per camera, half hours, painted on one grid
  *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB),
@@ -20,6 +21,7 @@
  *   Disk Groups      which cameras record onto which disks and shares
  *   Disk Quota       per camera: the most gigabytes and days of its main
  *                    stream and of its recorded sub-stream
+ *   Disk Maintenance SMART and the surface scan (ui_set_maint.c)
  *   Network Storage  the shares (nas: SMB and NFS), each with its state;
  *                    Add and Edit in a window (the type's fields, Test,
  *                    what the kernel cannot mount), Remove asks first
@@ -137,13 +139,34 @@ typedef struct {
     rows_t    rec;
     unsigned  gen;
     int       onfull0, img0;
+    int       blk0, mb0, min0;          /* record.block (0 size, 1 time), chunk_mb, block_min; -1 not in this build */
     lv_obj_t *onfull, *img;
+    lv_obj_t *blk, *mb, *min;           /* Block size: the drop-down, then the number its choice takes */
 } basic_t;
+
+/* Block size's number: megabytes or minutes, as the drop-down says. */
+static void blk_show(basic_t *b)
+{
+    int time = lv_dropdown_get_selected(b->blk) == 1;
+    lv_obj_t *on = time ? b->min : b->mb, *off = time ? b->mb : b->min;
+    lv_obj_remove_flag(lv_obj_get_parent(on), LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lv_obj_get_parent(off), LV_OBJ_FLAG_HIDDEN);
+}
+
+static void blk_cb(lv_event_t *e) { blk_show(lv_event_get_user_data(e)); }
 
 static void basic_fill(basic_t *b)
 {
     lv_dropdown_set_selected(b->onfull, (uint32_t)b->onfull0);
     char m[16];
+    if (b->blk) {
+        lv_dropdown_set_selected(b->blk, (uint32_t)b->blk0);
+        snprintf(m, sizeof m, "%d", b->mb0);
+        lv_textarea_set_text(b->mb, m);
+        snprintf(m, sizeof m, "%d", b->min0);
+        lv_textarea_set_text(b->min, m);
+        blk_show(b);
+    }
     if (b->img) {
         snprintf(m, sizeof m, "%d", b->img0);
         lv_textarea_set_text(b->img, m);
@@ -159,6 +182,10 @@ static int basic_load(basic_t *b)
     b->onfull0 = of && !strcmp(of, "stop");
     const char *ip = cell(&b->rec, 0, "images_pct");
     b->img0 = ip ? atoi(ip) : -1;
+    const char *bl = cell(&b->rec, 0, "block"), *cm = cell(&b->rec, 0, "chunk_mb"), *bm = cell(&b->rec, 0, "block_min");
+    b->blk0 = bl && cm && bm ? !strcmp(bl, "time") : -1;
+    b->mb0 = cm ? atoi(cm) : 0;
+    b->min0 = bm ? atoi(bm) : 0;
     return 0;
 }
 
@@ -179,6 +206,21 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                               "make room. Stop: nothing is deleted; recording stops with the "
                                               "event \"REC disk full\" until there is room again."),
                                 "Overwrite\nStop", 0, 240);
+    /* The pool's blocks (chunks): closed when full, or after a time too. */
+    if (b->blk0 >= 0) {
+        lv_obj_t *box = ui_set_row(sec, "Block size",
+                                   "The disk is recorded in blocks of one camera's stream. Size: a block is "
+                                   "this many megabytes, set when a disk's recording space is made (a new "
+                                   "or formatted disk); one made before keeps its own. Time: a block is also "
+                                   "closed after this many minutes; what it did not fill is free again when "
+                                   "the block is reused, so slow streams keep fewer days.");
+        b->blk = ui_set_dropdown(s, box, "Size\nTime", 0, 140);
+        b->mb = ui_set_number(s, box, b->mb0, 4, 1024);
+        b->min = ui_set_number(s, box, b->min0, 1, 120);
+        ui_label(lv_obj_get_parent(b->mb), "MB", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(lv_obj_get_parent(b->min), "min", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_add_event_cb(b->blk, blk_cb, LV_EVENT_VALUE_CHANGED, b);
+    }
     /* The cameras' AI pictures: their share of the recording disk. */
     if (b->img0 >= 0)
         b->img = ui_set_number(s, ui_set_row(sec, "Event images (% of the disk)",
@@ -195,7 +237,9 @@ static int basic_dirty(void *st)
 {
     basic_t *b = st;
     if (!b) return 0;
-    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || (b->img && ui_set_number_get(b->img) != b->img0);
+    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || (b->img && ui_set_number_get(b->img) != b->img0) ||
+           (b->blk && ((int)lv_dropdown_get_selected(b->blk) != b->blk0 || ui_set_number_get(b->mb) != b->mb0 ||
+                       ui_set_number_get(b->min) != b->min0));
 }
 
 static int basic_save(void *st)
@@ -210,6 +254,12 @@ static int basic_save(void *st)
         snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->onfull) ? "stop" : "overwrite");
     if (b->img && (f = field_of(b->rec.sec, "images_pct")) >= 0)
         snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->img));
+    if (b->blk) {
+        if ((f = field_of(b->rec.sec, "block")) >= 0)
+            snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->blk) ? "time" : "size");
+        if ((f = field_of(b->rec.sec, "chunk_mb")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->mb));
+        if ((f = field_of(b->rec.sec, "block_min")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->min));
+    }
     ui_errors_t errs;
     int rc = save_rows(b->rec.sec, 1, v, b->gen, &errs);
     free(v);
@@ -714,6 +764,8 @@ typedef struct {
     lv_obj_t   *fmt, *fmt_title, *fmt_what, *fmt_fs, *fmt_cancel, *fmt_go;
     char        target[32], scan_disk[32];
     lv_timer_t *timer, *later;
+    lv_obj_t   *depth_title, *depth_box, *depth;   /* Estimated depth: its title, panel and table */
+    char       *depth_sig;              /* what the table shows now, to build it only on a change */
 } disks_t;
 
 static void list_build(disks_t *dk);
@@ -732,8 +784,11 @@ static int has_parts(const disks_t *dk, const char *disk)
     return 0;
 }
 
+static void depth_refresh(disks_t *dk);
+
 static void refresh(disks_t *dk, int force)
 {
+    depth_refresh(dk);
     ui_disk_t now[DISKS];
     memset(now, 0, sizeof now);
     int n = MG() && MG()->disks ? MG()->disks(now, DISKS) : 0;
@@ -829,8 +884,6 @@ static void fmt_show(disks_t *dk, const ui_disk_t *d)
 /* What a row's control does, with the row: row * DA_N + DA_*. */
 enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_N };
 
-/* The page in ui_storage_open's list that Health leads to. */
-#define PAGE_MAINT 5
 
 static void disk_act_cb(lv_event_t *e)
 {
@@ -1238,7 +1291,7 @@ static void health_cb(lv_event_t *e)
     int r = (int)((intptr_t)lv_obj_get_user_data(lv_event_get_target(e)) / DA_N);
     if (r < 0 || r >= dk->nrows || !smart_disk(dk, &dk->rows[r])[0]) return;
     ui_maint_select(smart_disk(dk, &dk->rows[r]));
-    ui_set_goto(dk->s, PAGE_MAINT);
+    ui_set_goto(dk->s, UI_STORAGE_MAINT);
 }
 
 /* "Video 2026-11-11  12:26 ... 2026-12-01  17:40": what a disk recorded
@@ -1377,6 +1430,116 @@ static void list_build(disks_t *dk)
     if (refocus) lv_group_focus_obj(refocus);
 }
 
+/* ---- Disk Manager: Estimated depth ----------------------------------------------------
+ * Under the list: what each recorded channel's streams bring in (their
+ * average over about 5 minutes), in megabytes an hour and gigabytes a day,
+ * the total, and the days each disk group keeps at that rate
+ * (rec_depth.h). Facts, not settings: built again only when what it
+ * shows changes. */
+
+enum { EC_NAME = 250, EC_A = 120, EC_B = 120, EC_C = 120, EC_D = 120 };
+
+static void ecol(lv_obj_t *row, const char *text, int w, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
+    lv_obj_set_width(l, col_w(w, EC_NAME + EC_A + EC_B + EC_C + EC_D));
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
+static void days_text(double days, char *out, size_t cap)
+{
+    if (days <= 0) snprintf(out, cap, "-");
+    else if (days < 10) snprintf(out, cap, "%.1f %s", days, days == 1.0 ? "day" : "days");
+    else snprintf(out, cap, "%.0f days", days);
+}
+
+/* The table's cells, row by row (5 cells a row, '\t' between them,
+ * '\n' after a row): what is drawn, and what tells a change. */
+static void depth_cells(const ui_rec_depth_t *d, char *out, size_t cap)
+{
+    size_t l = 0;
+#define ADD(...) (l += (size_t)snprintf(out + l, l < cap ? cap - l : 0, __VA_ARGS__))
+    out[0] = 0;
+    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_CHANNEL), "Recorded", "Mbit/s", "MB/h", "GB/day");
+    for (int i = 0; i < d->n; ++i) {
+        const ui_depth_ch_t *c = &d->ch[i];
+        unsigned kbps = (c->rec_main ? c->main_kbps : 0) + (c->rec_sub ? c->sub_kbps : 0);
+        char name[48];
+        snprintf(name, sizeof name, "CAM%d%s%.31s", c->ch, c->name[0] ? " " : "", c->name);
+        const char *what = c->rec_main && c->rec_sub ? "main + sub" : c->rec_sub ? "sub" : "main";
+        if (!kbps) ADD("%s\t%s\tno video\t-\t-\n", name, what);
+        else
+            ADD("%s\t%s\t%.1f\t%.0f\t%.1f\n", name, what, kbps / 1000.0, (double)c->bytes_day / 24 / 1e6,
+                (double)c->bytes_day / 1e9);
+    }
+    ADD("%s\t\t%.1f\t%.0f\t%.1f\n", "Total", (double)d->bytes_day / 86400 * 8 / 1e6, (double)d->bytes_day / 24 / 1e6,
+        (double)d->bytes_day / 1e9);
+    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_GROUP), TR(S_CAPACITY), "Takes a day", "", "Depth");
+    for (int k = 0; k < d->ng; ++k) {
+        char size[24], days[24], day[24];
+        if (d->g[k].size) ui_set_size_text(d->g[k].size, size, sizeof size);
+        else snprintf(size, sizeof size, "no disk");
+        if (d->g[k].disk_day) ui_set_size_text(d->g[k].disk_day, day, sizeof day);
+        else snprintf(day, sizeof day, "-");
+        days_text(d->g[k].days, days, sizeof days);
+        ADD("%s%s\t%s\t%s\t\t%s\n", d->g[k].name[0] ? d->g[k].name : "main", d->g[k].redundant ? " (copy)" : "",
+            size, day, days);
+    }
+#undef ADD
+}
+
+static void depth_build(disks_t *dk, const char *cells, const ui_rec_depth_t *d)
+{
+    lv_obj_clean(dk->depth);
+    static const int w[5] = { EC_NAME, EC_A, EC_B, EC_C, EC_D };
+    int row = 0;
+    const char *p = cells;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        if (!e) break;
+        /* The two headers (the channels', the groups') dimmed; the total under a heavier line. */
+        int head = row == 0 || row == d->n + 2, total = row == d->n + 1;
+        lv_obj_t *r = trow(dk->depth, head ? 30 : 28);
+        if (total) lv_obj_set_style_border_width(r, 2, 0);
+        for (int c = 0; c < 5 && p < e; ++c) {
+            const char *t = memchr(p, '\t', (size_t)(e - p));
+            if (!t) t = e;
+            char text[64];
+            snprintf(text, sizeof text, "%.*s", (int)(t - p), p);
+            ecol(r, text, w[c], head ? UI_C(TEXT2) : UI_C(TEXT));
+            p = t < e ? t + 1 : e;
+        }
+        p = e + 1;
+        ++row;
+    }
+}
+
+static void depth_refresh(disks_t *dk)
+{
+    if (!dk->depth || !MG()->rec_depth) return;
+    ui_rec_depth_t *d = malloc(sizeof *d);
+    char *cells = malloc(4096);
+    if (d && cells) {
+        MG()->rec_depth(d);
+        depth_cells(d, cells, 4096);
+        int none = !d->n;
+        lv_obj_t *objs[2] = { dk->depth_title, dk->depth_box };
+        for (int i = 0; i < 2; ++i) {
+            if (none) lv_obj_add_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (!none && (!dk->depth_sig || strcmp(dk->depth_sig, cells))) {
+            depth_build(dk, cells, d);
+            free(dk->depth_sig);
+            dk->depth_sig = cells;
+            cells = NULL;
+        }
+    }
+    free(cells);
+    free(d);
+}
+
 static void *disks_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
@@ -1436,6 +1599,23 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(dk->fmt_go, fmt_go_cb, LV_EVENT_CLICKED, dk);
     fmt_hide(dk);
 
+    /* What the disks keep at the rate the cameras send now: facts, under the list. */
+    if (MG()->rec_depth) {
+        dk->depth_title = ui_label(pane, "Estimated depth", VG_FONT_LG_LV, UI_C(TEXT));
+        lv_obj_t *dp = dk->depth_box = ui_set_section(pane, NULL);
+        lv_obj_set_style_pad_hor(dp, VG_SPACE_SM, 0);
+        dk->depth = lv_obj_create(dp);
+        ui_plain(dk->depth);
+        lv_obj_set_size(dk->depth, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_layout(dk->depth, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(dk->depth, LV_FLEX_FLOW_COLUMN);
+        lv_obj_t *note = ui_set_note(dp, "From what each recorded stream brings in now (over about 5 minutes), "
+                                         "as if recorded all the time: motion-only hours keep more. With blocks "
+                                         "by time a block is taken whole, however little of it a slow stream fills.",
+                                     UI_C(TEXT2));
+        lv_obj_set_style_pad_top(note, VG_SPACE_SM, 0);
+    }
+
     refresh(dk, 1);
     dk->timer = lv_timer_create(disks_tick, REFRESH_MS, dk);
     return dk;
@@ -1447,6 +1627,7 @@ static void disks_close(void *st)
     if (!dk) return;
     lv_timer_delete(dk->timer);
     if (dk->later) lv_timer_delete(dk->later);
+    free(dk->depth_sig);
     free(dk);
 }
 
@@ -2821,8 +3002,8 @@ void ui_storage_open(int first)
         { TR(S_RAID), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
         { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
           groups_close },
-        { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
         { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, quota_close },
+        { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
         { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);

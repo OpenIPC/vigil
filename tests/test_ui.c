@@ -2728,6 +2728,26 @@ static const ui_vbackup_t g_fbk = {
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
 
+/* The estimated depth (rec_depth.h) of a fixed day: CAM1 main and sub,
+ * CAM2 main, CAM4 asked for but not coming; one group of 980 GB. */
+static void fm_rec_depth(ui_rec_depth_t *d)
+{
+    memset(d, 0, sizeof *d);
+    d->n = 3;
+    d->ch[0] = (ui_depth_ch_t){ .ch = 1, .name = "Gate", .rec_main = 1, .rec_sub = 1, .main_kbps = 4096,
+                                .sub_kbps = 512 };
+    d->ch[1] = (ui_depth_ch_t){ .ch = 2, .name = "Yard", .rec_main = 1, .main_kbps = 2048 };
+    d->ch[2] = (ui_depth_ch_t){ .ch = 4, .rec_main = 1 };
+    for (int i = 0; i < d->n; ++i)
+        d->ch[i].bytes_day = ((d->ch[i].rec_main ? d->ch[i].main_kbps : 0) + (d->ch[i].rec_sub ? d->ch[i].sub_kbps : 0)) *
+                             125ull * 86400;
+    d->bytes_day = d->ch[0].bytes_day + d->ch[1].bytes_day;
+    d->ng = 1;
+    d->g[0] = (ui_depth_grp_t){ .name = "main", .cams = 0xB, .size = 980000000000ull, .bytes_day = d->bytes_day,
+                                .disk_day = d->bytes_day };
+    d->g[0].days = (double)d->g[0].size / (double)d->g[0].disk_day;
+}
+
 /* The recording targets, as the store would show the configuration's:
  * record.path's "main" without record_targets; the stick (sdb1) away
  * while g_fm_stick_gone. */
@@ -3012,6 +3032,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.raid_replace = fm_raid_replace;
     g_mg.raid_delete = fm_raid_delete;
     g_mg.rec_targets = fm_rec_targets;
+    g_mg.rec_depth = fm_rec_depth;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
     g_mg.disk_mount = fm_disk_act;
@@ -6226,6 +6247,55 @@ static void test_storage_pages(void)
     config_get(&c);
     CHECK(c.record.segment == seg_was && !strcmp(c.record.on_full, "stop"),
           "saved: on_full %s, segment as it was (%d s)", c.record.on_full, c.record.segment);
+    /* Block size: Size and its megabytes (chunk_mb), or Time and its
+     * minutes; the number shown is the drop-down's. */
+    lv_obj_t *bl = find("Block size", 0), *bbox = NULL, *bdd = NULL, *bmb = NULL, *bmin = NULL;
+    if (bl) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bbox) {
+        int seen = 0;
+        bdd = nth_of_in(bbox, &lv_dropdown_class, 0, &seen);
+        seen = 0;
+        bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen);
+        seen = 0;
+        bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen);
+    }
+    CHECK(bdd && bmb && bmin && lv_dropdown_get_selected(bdd) == 0 && !strcmp(lv_textarea_get_text(bmb), "256") &&
+              lv_obj_is_visible(bmb) && !lv_obj_is_visible(bmin) && find("MB", 0),
+          "Block size: Size, 256 MB shown, the minutes hidden");
+    dd_pick(bdd, 1);
+    CHECK(bmin && lv_obj_is_visible(bmin) && !lv_obj_is_visible(bmb) && !strcmp(lv_textarea_get_text(bmin), "10"),
+          "Time: 10 min shown, the megabytes hidden");
+    if (bmin) lv_textarea_set_text(bmin, "15");
+    shot("storage_basic_block_time");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.record.block, "time") && c.record.block_min == 15 && c.record.chunk_mb == 256,
+          "saved: block %s, %d min, chunk_mb %d kept", c.record.block, c.record.block_min, c.record.chunk_mb);
+    if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bl && bbox) {
+        int seen = 0;
+        dd_pick(nth_of_in(bbox, &lv_dropdown_class, 0, &seen), 0);
+        seen = 0;
+        bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen);
+        if (bmb) lv_textarea_set_text(bmb, "128");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.record.block, "size") && c.record.block_min == 15 && c.record.chunk_mb == 128,
+          "Size again: chunk_mb %d, the minutes kept for later (%d)", c.record.chunk_mb, c.record.block_min);
+    if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bl && bbox) {
+        int seen = 0;
+        if ((bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen))) lv_textarea_set_text(bmb, "256");
+        seen = 0;
+        if ((bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen))) lv_textarea_set_text(bmin, "10");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.record.chunk_mb == 256 && c.record.block_min == 10, "back to 256 MB, 10 min");
 
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
@@ -6329,6 +6399,15 @@ static void test_storage_pages(void)
               !find(SAVE, 0) && find("1.0 TB", 0),
           "Disk Manager: a row a disk (its one partition on it), their states, nothing to save");
     shot("storage_disks");
+    /* Estimated depth, under the list: each channel recorded, the total,
+     * the group's days. */
+    lv_obj_t *dep = find("Estimated depth", 0);
+    CHECK(dep && find("CAM1 Gate", 0) && find("main + sub", 0) && find("4.6", 0) && find("no video", 0) &&
+              find("Total", 0) && find("14 days", 0) && find("980.0 GB", 0),
+          "Disk Manager: Estimated depth, CAM1 4.6 Mbit/s, CAM4 no video, 14 days on main");
+    if (dep) lv_obj_scroll_to_view_recursive(dep, LV_ANIM_OFF);
+    run(100);
+    shot("storage_disks_depth");
     /* sdb's Format: the whole disk, a warning naming it and a red button. */
     lv_obj_t *fmt = btn_in(disk_row("sdb") ? disk_row("sdb") : lv_screen_active(), TR(S_FORMAT));
     CHECK(fmt != NULL, "sdb has a Format button");

@@ -1115,6 +1115,7 @@ void rec_pool_update(rec_pool_t *p, const rec_pool_cfg_t *cfg)
     snprintf(p->cfg.snap_path, sizeof p->cfg.snap_path, "%s", cfg->snap_path);
     p->cfg.snap_mb = cfg->snap_mb;
     p->cfg.fragment_s = cfg->fragment_s;
+    p->cfg.block_s = cfg->block_s;
     p->cfg.index_save_s = cfg->index_save_s;
     if (cfg->flush_s) p->flush_s = cfg->flush_s;
     else if (p->cfg.flush_s) p->flush_s = rec_media_flush(p->dir, p->media, sizeof p->media);
@@ -1779,6 +1780,11 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         return;
     }
     int64_t pt = map_time(w, au);
+    /* Blocks by time (record.block): the chunk spans at most block_s, closed
+     * at a keyframe so the next one starts with it; the room it leaves is
+     * free again when the chunk is reused. */
+    if (au->key && w->open && p->cfg.block_s && pt - w->start_tick >= (int64_t)p->cfg.block_s * TICKS_PER_S)
+        chunk_close(p, w);
     if (!w->open) {
         if (!au->key || moves_on(p, au) || chunk_open(p, w, au->cam, au->stream, pt) < 0) {
             w->need_key = 1;

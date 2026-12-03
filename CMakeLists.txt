@@ -154,6 +154,7 @@ add_library(vigil_core STATIC
   src/core/rec_sched.c
   src/core/resample.c
   src/core/rec_store.c
+  src/core/rec_depth.c
   src/core/seg_writer.c
   src/core/snap_cam.c
   src/core/snap_store.c

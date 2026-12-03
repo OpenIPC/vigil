@@ -230,6 +230,7 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.chunk_mb = (unsigned)c->record.chunk_mb;
     rc->pool.pool_mb = (unsigned)c->record.pool_mb;
     rc->pool.fragment_s = (unsigned)c->record.fragment_s;
+    rc->pool.block_s = !strcmp(c->record.block, "time") && c->record.block_min > 0 ? (unsigned)c->record.block_min * 60 : 0;
     rc->pool.flush_s = (unsigned)c->record.flush_s;
     rc->pool.index_save_s = (unsigned)c->record.index_save_s;
     rc->pre_s = c->record.pre_s > 0 ? (unsigned)c->record.pre_s : 0;

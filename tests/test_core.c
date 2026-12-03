@@ -52,6 +52,7 @@
 #include "plate_majestic.h"
 #include "plate_onvif.h"
 #include "qos.h"
+#include "rec_depth.h"
 #include "rec_place.h"
 #include "rec_sched.h"
 #include "rec_store.h"
@@ -5326,6 +5327,68 @@ static void test_config_quota(void)
     if (system(cmd)) {}
 }
 
+/* record.block: an older file keeps blocks by size; time reaches the
+ * pool as block_s. The estimated depth from the rates and the groups'
+ * pools, blocks by time counting a slow stream's chunks whole. */
+static void test_rec_block_depth(void)
+{
+    char dir[] = "/tmp/vigil-block-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "record:\n  chunk_mb: 128\n");
+    CHECK(config_init(path) == 0, "an older file loads");
+    static vigil_config_t c;
+    config_get(&c);
+    rec_store_cfg_t rsc;
+    config_to_store(&c, &rsc);
+    CHECK(!strcmp(c.record.block, "size") && c.record.block_min == 10 && c.record.chunk_mb == 128 &&
+              rsc.pool.block_s == 0, "blocks by size, as before: %s, block_s %u", c.record.block, rsc.pool.block_s);
+    schema_errors_t e = { 0 };
+    const char *body = "{\"block\":\"time\",\"block_min\":15}";
+    CHECK(config_put_json("record", body, strlen(body), &e) == CONFIG_OK, "block time: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    config_to_store(&c, &rsc);
+    CHECK(rsc.pool.block_s == 900, "block_s %u", rsc.pool.block_s);
+    body = "{\"block_min\":0}";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("record", body, strlen(body), &e) == CONFIG_EINVAL, "block_min 0 refused");
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    if (system(cmd)) {}
+
+    /* CAM1 4 Mbit/s main + 512 kbit/s sub, CAM2 1 Mbit/s main, CAM3 asked
+     * for but not coming; group main (1, 3) 1 TB, group back (2) 100 GB. */
+    rec_depth_t d;
+    memset(&d, 0, sizeof d);
+    d.n_ch = 3;
+    d.ch[0] = (rec_depth_ch_t){ .ch = 1, .rec = { 1, 1 }, .kbps = { 4000, 512 } };
+    d.ch[1] = (rec_depth_ch_t){ .ch = 2, .rec = { 1, 0 }, .kbps = { 1000, 300 } };
+    d.ch[2] = (rec_depth_ch_t){ .ch = 3, .rec = { 1, 0 } };
+    d.n_groups = 2;
+    d.g[0] = (rec_depth_grp_t){ .cams = 0x5, .size = 1000000000000ull, .chunk_bytes = 256u << 20 };
+    d.g[1] = (rec_depth_grp_t){ .cams = 0x2, .size = 100000000000ull, .chunk_bytes = 256u << 20 };
+    rec_depth_calc(&d);
+    CHECK(d.ch[0].bytes_day == 4512ull * 125 * 86400 && d.ch[1].bytes_day == 1000ull * 125 * 86400 &&
+              !d.ch[2].bytes_day && d.bytes_day == 5512ull * 125 * 86400,
+          "a day: CAM1 %llu (main and sub), CAM2 %llu (its sub not recorded)", (unsigned long long)d.ch[0].bytes_day,
+          (unsigned long long)d.ch[1].bytes_day);
+    CHECK(d.g[0].days > 20.4 && d.g[0].days < 20.6 && d.g[1].days > 9.2 && d.g[1].days < 9.3,
+          "days by size: main %.2f, back %.2f", d.g[0].days, d.g[1].days);
+    /* Blocks of 10 min: CAM1's 512 kbit/s sub-stream fills 38 MB of a
+     * 256 MiB chunk, CAM2's 1 Mbit/s 75 MB; CAM1's 4 Mbit/s main stream
+     * fills one in 9 minutes, by size. */
+    d.block_s = 600;
+    rec_depth_calc(&d);
+    uint64_t whole = ((256ull << 20) + 599) / 600 * 86400;
+    CHECK(d.g[0].disk_day == 4000ull * 125 * 86400 + whole && d.g[1].disk_day == whole && d.g[0].days > 12.1 &&
+              d.g[0].days < 12.3 && d.g[1].days > 2.5 && d.g[1].days < 2.7,
+          "blocks of 10 min: main %.2f days, back %.2f (the slow streams' chunks taken whole)", d.g[0].days,
+          d.g[1].days);
+    d.g[1].size = 0;
+    rec_depth_calc(&d);
+    CHECK(d.g[1].days == 0, "a group without a pool: no estimate");
+}
+
 /* p2p: the network's name sealed in the file like a password, *** in the
  * API and kept when sent back so, the entries' checks, the options. */
 static void test_config_p2p(void)
@@ -6878,6 +6941,7 @@ int main(int argc, char **argv)
     test_rec_policies();
     test_secrets();
     test_config_quota();
+    test_rec_block_depth();
     test_config_seal();
     test_config_p2p();
     test_display_config();

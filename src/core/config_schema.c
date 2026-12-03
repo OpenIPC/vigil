@@ -340,6 +340,7 @@ static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
+static const char *const block_values[] = { "size", "time", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
 static const char *const nas_types[] = { "smb", "nfs", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
@@ -598,6 +599,16 @@ static const schema_field_t record_fields[] = {
       .label = "Chunk size (MiB)",
       .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
               "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
+    /* docs/recording.md "Blocks by time". */
+    { .key = "block", ENUM(config_record_t, block, block_values), .def_str = "size", .live = 1,
+      .label = "Block size",
+      .help = "size: a chunk (block) is closed when it is full (chunk_mb); time: also after block_min "
+              "minutes, so one holds at most that much of one camera's stream. What a chunk closed "
+              "early leaves unused is free again when the chunk is reused (it is never shared): with "
+              "low bitrates the disk then keeps fewer days." },
+    { .key = "block_min", INT(config_record_t, block_min), .def_int = 10, .min = 1, .max = 120, .live = 1,
+      .label = "Block time (min)",
+      .help = "With block time: the longest a chunk spans; it is closed at the first keyframe after it." },
     { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
       .label = "Pool size (MiB)",
       .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "

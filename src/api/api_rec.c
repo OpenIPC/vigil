@@ -3,6 +3,7 @@
  *
  *   GET    /api/v1/record/status        the pools: state, sizes, oldest video, rebuild; per
  *                                        target and per group; the event images' share
+ *   GET    /api/v1/record/depth         the days the disks keep at today's rates (rec_depth.h)
  *   GET    /api/v1/record/days          days of a month with video
  *   GET    /api/v1/record/spans         recorded spans of a range, with their events
  *   GET    /api/v1/record/events        events of a range
@@ -29,6 +30,7 @@
 
 #include "ai_img.h"
 #include "api_int.h"
+#include "rec_depth.h"
 #include "rec_read.h"
 #include "rec_store.h"
 
@@ -337,6 +339,48 @@ static int h_status(struct mg_connection *conn)
         cJSON_AddItemToArray(lg, o);
     }
     free(notes);
+    return send_json(conn, 200, d);
+}
+
+/* The estimated depth: each recorded channel's rate, each group's days. */
+static int h_depth(struct mg_connection *conn)
+{
+    rec_depth_t *dp = malloc(sizeof *dp);
+    if (!dp) return send_error(conn, 500, "out of memory", NULL);
+    rec_depth_now(dp);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddStringToObject(d, "block", dp->block_s ? "time" : "size");
+    if (dp->block_s) cJSON_AddNumberToObject(d, "block_min", dp->block_s / 60);
+    cJSON *ca = cJSON_AddArrayToObject(d, "cameras");
+    for (int i = 0; i < dp->n_ch; ++i) {
+        const rec_depth_ch_t *c = &dp->ch[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "camera", c->ch);
+        if (c->name[0]) cJSON_AddStringToObject(o, "name", c->name);
+        for (int s = 0; s < REC_STREAMS; ++s) {
+            if (!c->rec[s]) continue;
+            cJSON_AddNumberToObject(o, s ? "sub_kbps" : "main_kbps", c->kbps[s]);
+        }
+        cJSON_AddNumberToObject(o, "mb_per_hour", round((double)c->bytes_day / 24 / 1e5) / 10);
+        cJSON_AddNumberToObject(o, "gb_per_day", round((double)c->bytes_day / 1e7) / 100);
+        cJSON_AddItemToArray(ca, o);
+    }
+    cJSON_AddNumberToObject(d, "mb_per_hour", round((double)dp->bytes_day / 24 / 1e5) / 10);
+    cJSON_AddNumberToObject(d, "gb_per_day", round((double)dp->bytes_day / 1e7) / 100);
+    cJSON *ga = cJSON_AddArrayToObject(d, "groups");
+    for (int k = 0; k < dp->n_groups; ++k) {
+        const rec_depth_grp_t *g = &dp->g[k];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", g->name);
+        cJSON_AddBoolToObject(o, "redundant", g->redundant);
+        cJSON_AddItemToObject(o, "cameras", cam_list(g->cams));
+        cJSON_AddNumberToObject(o, "size_bytes", (double)g->size);
+        cJSON_AddNumberToObject(o, "gb_per_day", round((double)g->bytes_day / 1e7) / 100);
+        cJSON_AddNumberToObject(o, "disk_gb_per_day", round((double)g->disk_day / 1e7) / 100);
+        if (g->days > 0) cJSON_AddNumberToObject(o, "days", round(g->days * 10) / 10);
+        cJSON_AddItemToArray(ga, o);
+    }
+    free(dp);
     return send_json(conn, 200, d);
 }
 
@@ -672,7 +716,7 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
         return h_status(conn);
     }
     static const struct { const char *name; int (*fn)(struct mg_connection *); } GETS[] = {
-        { "status", h_status }, { "days", h_days }, { "spans", h_spans }, { "events", h_events },
+        { "status", h_status }, { "depth", h_depth }, { "days", h_days }, { "spans", h_spans }, { "events", h_events },
         { "init", h_init }, { "fragments", h_fragments }, { "export.mp4", h_export },
     };
     for (size_t i = 0; i < sizeof GETS / sizeof GETS[0]; ++i)

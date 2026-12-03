@@ -91,6 +91,8 @@ typedef struct {
     int  allow_rootfs;              /* the root filesystem counts as a disk (rec_place.h) */
     char on_full[12];               /* "overwrite" | "stop" */
     int  chunk_mb;                  /* chunk size of a new pool */
+    char block[8];                  /* "size" | "time": a chunk is also closed after block_min */
+    int  block_min;                 /* with block "time": the longest a chunk spans, minutes */
     int  pool_mb;                   /* the most the pool takes; 0: the target less its reserve */
     int  fragment_s;                /* longest fragment */
     int  flush_s;                   /* 0: by the medium */

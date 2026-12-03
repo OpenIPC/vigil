@@ -691,6 +691,71 @@ static void test_ring(void)
     rec_pool_free(&p);
 }
 
+/* Blocks by time (record.block time): a chunk spans at most block_s,
+ * closed at the first keyframe after it and the next opened on that
+ * keyframe, so the video stays one span; a chunk closed early is reused
+ * whole (overwrite), its unused rest with it; a quota counts it whole. */
+static void test_block_time(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/blocktime", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 4, 24);
+    cfg.block_s = 20;
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "a pool of 6 chunks of 4 MiB");
+    uint64_t t = record(&p, &g_h264, 0, T0, 70);
+    rec_pool_save(&p);
+    int n = 0, long_one = 0, full = 0;
+    for (uint32_t i = 0; i < p.n; ++i) {
+        const rec_chunk_t *c = &p.tab[i];
+        if (c->state != RC_CLOSED) continue;
+        ++n;
+        long_one |= c->end_us - c->start_us > 25000000ull;
+        full |= c->bytes + (1u << 20) > p.chunk_bytes;
+    }
+    CHECK(n >= 3 && !long_one && !full, "70 s in blocks of 20 s: %d closed, none longer than 25 s, none full", n);
+    CHECK(verify_pool(&p, "block time") > 0, "the blocks read back");
+    rec_span_t *sp;
+    int ns = rec_q_spans(&p, 1, 0, T0, t + 1, &sp);
+    CHECK(ns == 1 && sp[0].from_us <= T0 + 1000000 && sp[0].to_us > t - 5000000,
+          "one span over the blocks: %d", ns);
+    free(sp);
+
+    /* The ring: the oldest block is reused whole, whatever it held. */
+    t = record(&p, &g_h264, 0, t, 120);
+    rec_pool_save(&p);
+    uint64_t oldest = UINT64_MAX;
+    int max_use = 0;
+    for (uint32_t i = 0; i < p.n; ++i) {
+        if (p.tab[i].state != RC_CLOSED && p.tab[i].state != RC_OPEN) continue;
+        if (p.tab[i].start_us < oldest) oldest = p.tab[i].start_us;
+        if ((int)p.tab[i].use > max_use) max_use = (int)p.tab[i].use;
+    }
+    CHECK(max_use >= 2 && oldest > T0 + 60000000ull && oldest < t - 90000000ull,
+          "overwrite: blocks reused (use %d), about 6 x 20 s kept (oldest %.0f s ago)", max_use, (t - oldest) / 1e6);
+
+    /* A quota of two chunks' bytes: two blocks of CAM2, however little each holds. */
+    cfg.quota[0] = (rec_quota_t){ .cams = 1u << 1, .bytes = { 8u << 20 } };
+    rec_pool_update(&p, &cfg);
+    t = record(&p, &g_h264, 1, t, 100);
+    int c2 = 0;
+    for (uint32_t i = 0; i < p.n; ++i) c2 += p.tab[i].cam == 2 && p.tab[i].state != RC_FREE;
+    CHECK(c2 == 2, "CAM2's quota of 8 MiB: two blocks of 20 s (%d)", c2);
+
+    /* Back to blocks by size: a chunk goes on until it is full. */
+    cfg.block_s = 0;
+    cfg.quota[0] = (rec_quota_t){ 0 };
+    rec_pool_update(&p, &cfg);
+    t = record(&p, &g_h264, 0, t, 60);
+    const rec_wstream_t *w = &p.ws[0][0];
+    CHECK(w->open && t - w->rec.start_us > 30000000ull, "block size: the chunk open for %.0f s (%u bytes)",
+          w->open ? (t - w->rec.start_us) / 1e6 : 0.0, w->rec.bytes);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+}
+
 /* A quota shared by two cameras: what they keep together stays under its
  * size, whichever of them recorded it, the oldest of either going first;
  * its age applies to both; a camera outside it is left alone. */
@@ -2758,6 +2823,7 @@ int main(int argc, char **argv)
     test_images_store();
     test_pool_images_share();
     test_ring();
+    test_block_time();
     test_quota_shared();
     test_sub_streams();
     test_rebuild();

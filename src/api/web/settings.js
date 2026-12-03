@@ -768,6 +768,30 @@
           h('td', k.system || !d.managed ? '' : [
             k.mount ? act(k, 'unmount', 'Unmount') : (k.fs ? act(k, 'mount', 'Mount') : null),
             act(k, 'format', 'Format', d.formats)]))))));
+      depth(await VG.api('GET', '/record/depth'));
+    }
+    // Estimated depth (record/depth): what each recorded channel brings in
+    // and the days each disk group keeps at that rate. Facts, as the
+    // recorder's Disk Manager shows them under its list.
+    function depth(r) {
+      if (!r.ok || !r.data.cameras.length) return;
+      const p = r.data, n1 = (x) => x.toFixed(1);
+      const mbit = (c) => ((c.main_kbps || 0) + (c.sub_kbps || 0)) / 1000;
+      const days = (x) => (x === undefined ? '-' : (x < 10 ? n1(x) : x.toFixed(0)) + (x === 1 ? ' day' : ' days'));
+      const rec = (c) => (c.main_kbps !== undefined && c.sub_kbps !== undefined ? 'main + sub' : c.sub_kbps !== undefined ? 'sub' : 'main');
+      box.appendChild(h('h4', 'Estimated depth'));
+      box.appendChild(h('table.t.depth', h('thead', h('tr', ['Channel', 'Recorded', 'Mbit/s', 'MB/h', 'GB/day'].map((x) => h('th', x)))),
+        h('tbody', p.cameras.map((c) => h('tr', h('td', 'CAM' + c.camera + (c.name ? ' ' + c.name : '')), h('td', rec(c)),
+          mbit(c) ? [h('td', n1(mbit(c))), h('td', c.mb_per_hour.toFixed(0)), h('td', n1(c.gb_per_day))]
+            : [h('td', 'no video'), h('td', '-'), h('td', '-')])),
+        h('tr', h('th', 'Total'), h('th', ''), h('th', n1(p.gb_per_day * 8000 / 86400)), h('th', p.mb_per_hour.toFixed(0)), h('th', n1(p.gb_per_day))))));
+      box.appendChild(h('table.t.depth', h('thead', h('tr', ['Group', 'Capacity', 'Takes a day', 'Depth'].map((x) => h('th', x)))),
+        h('tbody', p.groups.map((g) => h('tr', h('td', (g.name || 'main') + (g.redundant ? ' (copy)' : '')),
+          h('td', g.size_bytes ? gb(g.size_bytes) : 'no disk'), h('td', g.disk_gb_per_day ? n1(g.disk_gb_per_day) + ' GB' : '-'),
+          h('td', days(g.days)))))));
+      box.appendChild(h('p.muted', 'From what each recorded stream brings in now (over about 5 minutes), as if recorded all the time: '
+        + 'motion-only hours keep more.' + (p.block === 'time' ? ' Blocks by time (' + p.block_min + ' min): a block is taken whole, '
+        + 'however little of it a slow stream fills.' : '')));
     }
     function act(k, what, label, formats) {
       return h('button', { type: 'button', on: { click: async () => {
@@ -1203,7 +1227,7 @@
     hide: ['path', 'allow_rootfs', 'sub_share'],
   }), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
-  S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
+  S('storage', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
     empty: 'No quotas: every channel may use the whole disk.',
     fresh: (o, items) => {
       // A name of its own: quotaN, the first N not taken.
@@ -1211,7 +1235,7 @@
       while (items.some((x) => x.name === 'quota' + k)) ++k;
       o.name = 'quota' + k;
     },
-  }), 30);
+  }), 15);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
     parts: [[null, ['output', 'ui_scale', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
