@@ -115,6 +115,17 @@ lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int
     return row;
 }
 
+lv_obj_t *ui_set_chan_multi(lv_group_t *grp, lv_obj_t *parent, uint64_t on, const char *all)
+{
+    int chans[UI_MAX_CHANNELS];
+    uint64_t has = 0;
+    int n = ui_set_channels(chans, UI_MAX_CHANNELS, &has);
+    lv_obj_t *row = ui_chan_multi(parent, grp, chans, n, on, all);
+    for (int i = 0; i < n; ++i)
+        if (!(has >> i & 1)) ui_chan_btn_unset(lv_obj_get_child(row, i));
+    return row;
+}
+
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key)
 {
     int sec = ui_set_section_index(key);

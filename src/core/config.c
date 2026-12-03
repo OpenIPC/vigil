@@ -545,6 +545,8 @@ static const char *doc_str(const cJSON *o, const char *k)
     return cJSON_IsString(v) ? v->valuestring : "";
 }
 
+static void note_add(char *note, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
 /* "cifs", the old name, is "smb". */
 static void nas_types(cJSON *list)
 {
@@ -553,6 +555,47 @@ static void nas_types(cJSON *list)
         cJSON *t = cJSON_GetObjectItemCaseSensitive(it, "type");
         if (cJSON_IsString(t) && !strcmp(t->valuestring, "cifs")) cJSON_SetValuestring(t, "smb");
     }
+}
+
+/* Until an FTP share had its channels and kinds of event, it uploaded
+ * every snapshot of every channel (upload_snapshots) and a clip of every
+ * detection, motion or AI, of every channel (upload_events). Read now, on
+ * is every channel and those kinds; off is no channel, the kinds kept for
+ * when one is ticked. Lists given as well (a hand edit) win. The count of
+ * shares changed, or -1 out of memory. */
+static const struct {
+    const char *old, *cams, *events, *was;
+} k_nas_up[] = {
+    { "upload_snapshots", "snapshot_cameras", "snapshot_events", "continuous,motion,alarm,ai,pos" },
+    { "upload_events", "video_cameras", "video_events", "motion,ai" },
+};
+
+static int nas_up_upgrade(cJSON *list, char *note, size_t cap)
+{
+    int n = 0;
+    cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        int changed = 0;
+        for (size_t k = 0; k < sizeof k_nas_up / sizeof k_nas_up[0]; ++k) {
+            cJSON *v = cJSON_GetObjectItemCaseSensitive(it, k_nas_up[k].old);
+            if (!v) continue;
+            int on = cJSON_IsTrue(v) || (cJSON_IsNumber(v) && v->valuedouble != 0) ||
+                     (cJSON_IsString(v) && (!strcmp(v->valuestring, "true") || !strcmp(v->valuestring, "on")));
+            if (!cJSON_HasObjectItem(it, k_nas_up[k].cams) &&
+                !cJSON_AddStringToObject(it, k_nas_up[k].cams, on ? "all" : ""))
+                return -1;
+            if (!cJSON_HasObjectItem(it, k_nas_up[k].events) &&
+                !cJSON_AddStringToObject(it, k_nas_up[k].events, k_nas_up[k].was))
+                return -1;
+            cJSON_DeleteItemFromObjectCaseSensitive(it, k_nas_up[k].old);
+            changed = 1;
+        }
+        n += changed;
+    }
+    if (n)
+        note_add(note, cap, "nas: %d FTP share%s with upload_snapshots/upload_events, now channels and events", n,
+                 n == 1 ? "" : "s");
+    return n;
 }
 
 /* `o`[k] under /mnt/nas moved under the share "nas". 1 when it was. */
@@ -637,7 +680,6 @@ static int jset(cJSON *o, const char *k, cJSON *v)
     return ok ? 0 : -1;
 }
 
-static void note_add(char *note, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void note_add(char *note, size_t cap, const char *fmt, ...)
 {
     size_t l = strlen(note);
@@ -959,7 +1001,12 @@ static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char
     if (qu < 0) return -1;
     if (qu) up = 1;
     cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
-    if (cJSON_IsArray(old)) nas_types(old);
+    if (cJSON_IsArray(old)) {
+        nas_types(old);
+        int nu = nas_up_upgrade(old, note, cap);
+        if (nu < 0) return -1;
+        if (nu) up = 1;
+    }
     if (!cJSON_IsObject(old)) return up;
     const char *type = doc_str(old, "type");
     cJSON *list = cJSON_CreateArray();
@@ -1643,8 +1690,10 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         vg_log("config: cameras in an older form: %s", note);
         note[0] = 0;
     }
-    if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) nas_types(doc);
-    else if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
+    if (sec && !strcmp(sec->key, "nas") && cJSON_IsArray(doc)) {
+        nas_types(doc);
+        if (nas_up_upgrade(doc, note, sizeof note) > 0) vg_log("config: an older nas list: %s", note);
+    } else if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
              cameras_upgrade(doc, NULL, errs, note, sizeof note) > 0)
         vg_log("config: cameras given as URLs (deprecated): %s", note);
     else if (sec && !strcmp(sec->key, "quota") && cJSON_IsArray(doc) && quota_upgrade(doc, note, sizeof note) > 0)

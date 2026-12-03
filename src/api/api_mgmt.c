@@ -1097,11 +1097,25 @@ static int nas_index(const vigil_config_t *c, const char *name)
     return -1;
 }
 
+/* The older upload_snapshots / upload_events (deprecated) and the lists
+ * that took their place: one sent without them replaces the stored ones
+ * (config.c reads it as those lists). */
+static const char *const k_up_old[][3] = {
+    { "upload_snapshots", "snapshot_cameras", "snapshot_events" },
+    { "upload_events", "video_cameras", "video_events" },
+};
+
 /* `base` (a share as stored, unredacted; NULL: none) with the body's
  * fields over it. A password sent as "***" keeps base's; "cifs" is smb. */
 static cJSON *nas_merge(const cJSON *base, const cJSON *body)
 {
     cJSON *o = base ? cJSON_Duplicate(base, 1) : cJSON_CreateObject();
+    for (size_t k = 0; o && k < sizeof k_up_old / sizeof k_up_old[0]; ++k)
+        if (cJSON_HasObjectItem(body, k_up_old[k][0]) && !cJSON_HasObjectItem(body, k_up_old[k][1]) &&
+            !cJSON_HasObjectItem(body, k_up_old[k][2])) {
+            cJSON_DeleteItemFromObjectCaseSensitive(o, k_up_old[k][1]);
+            cJSON_DeleteItemFromObjectCaseSensitive(o, k_up_old[k][2]);
+        }
     for (const cJSON *b = body ? body->child : NULL; o && b; b = b->next) {
         if (!strcmp(b->string, "stored")) continue;
         if (!strcmp(b->string, "password") && cJSON_IsString(b) && !strcmp(b->valuestring, SCHEMA_REDACTED) && base)

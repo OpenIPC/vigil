@@ -170,9 +170,11 @@ typedef struct {
 } config_quota_t;
 
 /* Network storage: SMB and NFS shares mounted at /mnt/nas/<name>
- * (sys_nas.h); FTP servers, never mounted, that saved snapshots and event
- * clips are uploaded to (nas_up.h). An older file's single `nas:` object
- * is read as one share named "nas" (config.c, "Older files"). */
+ * (sys_nas.h); FTP servers, never mounted, that snapshots and recordings
+ * are uploaded to (nas_up.h), by channel and kind of event. An older
+ * file's single `nas:` object is read as one share named "nas", and an
+ * FTP share's upload_snapshots / upload_events as the lists below
+ * (config.c, "Older files"). */
 #define CONFIG_NAS_MAX      8
 #define CONFIG_NAS_NAME_MAX 16
 typedef struct {
@@ -188,8 +190,10 @@ typedef struct {
     int  port;                      /* FTP: the control port (21) */
     int  anonymous;                 /* FTP: the anonymous login, not user and password */
     char path[128];                 /* FTP: the directory uploads go under ("": the login's) */
-    int  up_snapshots;              /* FTP: upload each snapshot saved */
-    int  up_events;                 /* FTP: upload each event recording's clip as it ends */
+    char video_cams[96];            /* FTP: the channels whose recordings go: "1,3", "all", "": none */
+    char video_events[48];          /* FTP: which: "continuous,motion,alarm,ai,pos" (config_events_bits) */
+    char snap_cams[96];             /* FTP: the channels whose snapshots go, as video_cams */
+    char snap_events[48];           /* FTP: which, as video_events */
 } config_nas_t;
 
 typedef struct {
@@ -528,6 +532,9 @@ int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */
 uint32_t config_channels_bits(const char *cameras);
+/* The kinds of event of `events` ("continuous,motion,alarm,ai,pos", the
+ * schedule's names) as SCHED_EV_* bits; an unknown word counts nothing. */
+unsigned config_events_bits(const char *events);
 /* The other way: "1,3,5" ("" for none). */
 void config_channels_list(uint32_t bits, char *s, size_t cap);
 

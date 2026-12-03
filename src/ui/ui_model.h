@@ -470,7 +470,7 @@ typedef struct {
     char name[24], type[8], server[64], share[128], user[64], password[64], options[128];
     int  nfs_version, guest;
     char path[128];                 /* FTP */
-    int  port, anonymous, up_snapshots, up_events;
+    int  port, anonymous;
 } ui_nas_t;
 
 typedef struct {

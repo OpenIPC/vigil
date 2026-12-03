@@ -61,7 +61,7 @@ comments; options override the file.
   parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
   `docs/recording.md`), the video backup jobs that copy recordings to files
   (`bak_jobs.c`, reading the store through `bak_rec.c`), the uploads of
-  snapshots and event clips to FTP shares (`nas_up.c` over the client in
+  snapshots and recordings to FTP shares, by channel and event (`nas_up.c` over the client in
   `ftp.c`), the segment writer (local inputs), events, small net/md5 helpers, the
   passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
   numbers (`vg_random.c`: strong for keys, nonces and session tokens,

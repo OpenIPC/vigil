@@ -167,6 +167,10 @@ lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam, unsigned n
  * group: choice i is channel i - 1 after `first`, channel i without;
  * those lacking `need` refused as above. */
 lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel, unsigned need);
+/* ui_chan_multi of every channel (ui_set_channels: bit c of `on` is
+ * channel c), those without a camera dimmed, `all` after them, joined to
+ * `grp` (a page's, ui_set_group; a window's, ui_popup_group). */
+lv_obj_t *ui_set_chan_multi(lv_group_t *grp, lv_obj_t *parent, uint64_t on, const char *all);
 
 /* ---- building blocks for the sub-pages ---------------------------------------------- */
 

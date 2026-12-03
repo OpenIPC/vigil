@@ -525,14 +525,25 @@ def main():
         check(st == 409, "nas: a test of a share not saved, not on a system vigild manages (%s)" % st)
         st, _, err = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "afp"})
         check(st == 400 and err["errors"][0]["path"] == "type", "nas: a test of an invalid share (%s)" % st)
-        # An FTP share: not mounted, its uploads' state instead.
+        # An FTP share: not mounted, its uploads' state instead; what it
+        # takes per channel and kind of event, video and snapshots apart.
         st, _, o = api.json("POST", "/api/v1/storage/nas",
                             {"name": "cloud", "type": "ftp", "server": "10.0.0.8", "path": "/nvr", "user": "up",
-                             "password": "FtpPa55", "upload_events": False})
+                             "password": "FtpPa55", "video_cameras": "1,3", "video_events": "continuous,motion"})
         check(st == 201 and o["type"] == "ftp" and o["port"] == 21 and o["password"] == "***" and
-              o["upload_snapshots"] is True and o["upload_events"] is False and "mount" not in o and
+              o["video_cameras"] == "1,3" and o["video_events"] == "continuous,motion" and
+              o["snapshot_cameras"] == "all" and o["snapshot_events"] == "continuous,motion,alarm,ai,pos" and
+              "upload_events" not in o and "mount" not in o and
               o["upload"]["done"] == 0 and o["upload"]["queued"] == 0 and o["upload"]["connected"] is False,
               "nas: an FTP share, port 21, its uploads' state (%s %s)" % (st, o))
+        # The older upload_events (deprecated): off is no channel's video.
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/cloud", {"upload_events": False})
+        check(st == 200 and o["video_cameras"] == "" and o["video_events"] == "motion,ai" and
+              o["snapshot_cameras"] == "all" and "upload_events" not in o,
+              "nas: upload_events false read as no channel's video (%s %s)" % (st, o))
+        st, _, err = api.json("PUT", "/api/v1/storage/nas/cloud", {"snapshot_events": "motion,people"})
+        check(st == 400 and err["errors"][0]["path"] == "snapshot_events",
+              "nas: a kind of event that is none refused (%s)" % st)
         st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x"})
         check(st == 400 and err["errors"][0]["path"] == "user", "nas: FTP needs a user or anonymous (%s)" % st)
         st, _, o = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x",

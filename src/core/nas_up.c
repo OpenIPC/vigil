@@ -15,6 +15,7 @@
 #include "channel.h"
 #include "ftp.h"
 #include "log.h"
+#include "rec_sched.h"
 #include "vg_random.h"
 
 #define RETRY_MAX_S 300
@@ -36,13 +37,23 @@ typedef struct {
     time_t   next_at;
 } item_t;
 
-/* A camera's detections run together: from the first start to the last
- * end, then the post; a new start within the post goes on with it. */
+/* A camera's events run together: from the first start to the last
+ * end, then the post; a new start within the post goes on with it. An
+ * alarm rule's record action holds it until its own end. */
 typedef struct {
-    int      open, held, cont;      /* cont: cut from the one before (no pre) */
-    time_t   t0, t_end;
-    unsigned kind;                  /* the CH_EV_* bit that began it */
+    int         open, held, cont;   /* cont: cut from the one before (no pre) */
+    time_t      t0, t_end, until;   /* until: an alarm rule's */
+    unsigned    kinds;              /* SCHED_EV_* of the events in it */
+    unsigned    first;              /* the SCHED_EV_* bit of the event that began it */
+    const char *name[SCHED_EV_KINDS];   /* each kind's first event's name */
 } episode_t;
+
+/* What a share takes of each channel (nas[].video_*, snapshot_*). */
+enum { W_VIDEO, W_SNAP };
+typedef struct {
+    uint32_t cams[2];
+    unsigned ev[2];                 /* SCHED_EV_* */
+} want_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
@@ -53,7 +64,12 @@ static const bak_src_t *g_src;
 static item_t          g_q[NAS_UP_QUEUE];
 static unsigned        g_seq;
 static config_nas_t    g_shares[CONFIG_NAS_MAX];
+static want_t          g_want[CONFIG_NAS_MAX];
 static int             g_n_shares;
+static uint32_t        g_cams;          /* channels with a camera: the continuous clips' */
+static int             g_seg_min = NAS_UP_SEG_MIN;
+static time_t          g_seg_next;      /* the next continuous cut; 0 not yet known */
+static int             g_manual_clock;
 static nas_up_state_t  g_st[CONFIG_NAS_MAX];
 static int             g_pre = 10, g_post = 10;
 static int             g_retry_s = 5, g_settle_s = 5;
@@ -184,33 +200,59 @@ int nas_up_clip(const char *share, int cam, int stream, uint64_t from_us, uint64
     return it ? 0 : -1;
 }
 
+unsigned nas_up_snap_kind(const char *kind)
+{
+    if (!kind || !*kind || !strcmp(kind, "manual") || !strcmp(kind, "playback")) return 0;
+    if (!strcmp(kind, "schedule")) return SCHED_EV_CONT;
+    if (!strcmp(kind, "plate")) return SCHED_EV_AI;
+    int bit = ch_event_bit(kind);
+    unsigned k = bit >= 0 ? rec_sched_kind(1u << bit) : 0;
+    /* Video loss, tamper, the recorder's own alarms: an alarm rule's. */
+    return k ? k : SCHED_EV_ALARM;
+}
+
+/* The shares that take `ch`'s (1-based) `what` (W_*) of kinds `kinds`
+ * (0: a snapshot by hand, any), their names into `names`. g_lock held. */
+static int shares_for(int what, int ch, unsigned kinds, char names[][CONFIG_NAS_NAME_MAX + 1])
+{
+    int n = 0;
+    for (int i = 0; i < g_n_shares; ++i)
+        if (g_want[i].cams[what] >> (ch - 1) & 1 && (!kinds || g_want[i].ev[what] & kinds))
+            snprintf(names[n++], sizeof names[0], "%s", g_shares[i].name);
+    return n;
+}
+
 int nas_up_snapshot(int ch, const char *local, time_t t, int ms, const char *kind)
 {
     char rel[160];
-    if (nas_up_snap_name(rel, sizeof rel, ch, t, ms, kind) < 0) return 0;
+    if (ch < 1 || ch > CHANNEL_MAX || nas_up_snap_name(rel, sizeof rel, ch, t, ms, kind) < 0) return 0;
     char names[CONFIG_NAS_MAX][CONFIG_NAS_NAME_MAX + 1];
-    int n = 0, done = 0;
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_n_shares; ++i)
-        if (g_shares[i].up_snapshots) snprintf(names[n++], sizeof names[0], "%s", g_shares[i].name);
+    int n = shares_for(W_SNAP, ch, nas_up_snap_kind(kind), names), done = 0;
     pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < n; ++i) done += nas_up_file(names[i], local, rel, 0) == 0;
     return done;
 }
 
-int nas_up_event(int ch, time_t from, time_t to, const char *kind)
+int nas_up_event(int ch, time_t from, time_t to, unsigned kinds, const char *kind)
 {
     char rel[160];
-    if (to <= from || nas_up_clip_name(rel, sizeof rel, ch, from, to, kind) < 0) return 0;
+    if (ch < 1 || ch > CHANNEL_MAX || !kinds || to <= from || nas_up_clip_name(rel, sizeof rel, ch, from, to, kind) < 0)
+        return 0;
     char names[CONFIG_NAS_MAX][CONFIG_NAS_NAME_MAX + 1];
-    int n = 0, done = 0;
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_n_shares; ++i)
-        if (g_shares[i].up_events) snprintf(names[n++], sizeof names[0], "%s", g_shares[i].name);
+    int n = shares_for(W_VIDEO, ch, kinds, names), done = 0;
     pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < n; ++i)
         done += nas_up_clip(names[i], ch, 0, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, rel) == 0;
     return done;
+}
+
+/* The continuous clips' length: the recording's blocks by time
+ * (record.block = time: record.block_min), else NAS_UP_SEG_MIN. */
+static int seg_min(const vigil_config_t *c)
+{
+    return !strcmp(c->record.block, "time") && c->record.block_min > 0 ? c->record.block_min : NAS_UP_SEG_MIN;
 }
 
 void nas_up_apply(const vigil_config_t *c)
@@ -218,7 +260,20 @@ void nas_up_apply(const vigil_config_t *c)
     pthread_mutex_lock(&g_lock);
     g_n_shares = 0;
     for (int i = 0; i < c->n_nas && i < CONFIG_NAS_MAX; ++i)
-        if (!strcmp(c->nas[i].type, "ftp") && share_at(c->nas[i].name) < 0) g_shares[g_n_shares++] = c->nas[i];
+        if (!strcmp(c->nas[i].type, "ftp") && share_at(c->nas[i].name) < 0) {
+            const config_nas_t *n = &c->nas[i];
+            g_want[g_n_shares] = (want_t){ .cams = { config_channels_bits(n->video_cams), config_channels_bits(n->snap_cams) },
+                                           .ev = { config_events_bits(n->video_events), config_events_bits(n->snap_events) } };
+            g_shares[g_n_shares++] = *n;
+        }
+    g_cams = 0;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i)
+        if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) g_cams |= 1u << i;
+    int seg = seg_min(c);
+    if (seg != g_seg_min) {
+        g_seg_min = seg;
+        g_seg_next = 0;                 /* cut on the new length's clock from now */
+    }
     /* The states follow their shares by name. */
     nas_up_state_t st[CONFIG_NAS_MAX];
     memset(st, 0, sizeof st);
@@ -251,6 +306,14 @@ int nas_up_status(const char *name, nas_up_state_t *out)
     return s >= 0 ? 0 : -1;
 }
 
+void nas_up_manual_clock(int on)
+{
+    pthread_mutex_lock(&g_lock);
+    g_manual_clock = on;
+    g_seg_next = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void nas_up_set_timing(int retry_s, int settle_s)
 {
     pthread_mutex_lock(&g_lock);
@@ -269,18 +332,35 @@ static int backoff(int n)
 
 /* ---- the event clips ------------------------------------------------------------------------- */
 
+/* A kind of event `k` (one SCHED_EV_* bit) joined episode `e`, its event
+ * named `name`. g_lock held. */
+static void episode_join(episode_t *e, unsigned k, const char *name, time_t t)
+{
+    if (!e->open) {
+        memset(e, 0, sizeof *e);
+        e->open = 1;
+        e->t0 = e->t_end = t;
+        e->first = k;
+    }
+    int i = 0;
+    while (i < SCHED_EV_KINDS - 1 && !(k >> i & 1)) ++i;
+    if (!e->name[i]) e->name[i] = name;
+    e->kinds |= k;
+}
+
 void nas_up_detection(int ch, unsigned type, unsigned held, time_t t)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return;
     pthread_mutex_lock(&g_lock);
     episode_t *e = &g_ep[ch];
     if (held) {
-        if (!e->open) {
-            memset(e, 0, sizeof *e);
-            e->open = 1;
-            e->t0 = t;
-            e->kind = type & held ? type : held & (0u - held);
-        }
+        /* The event that began (or the first held, for an end's edge). */
+        unsigned bit = type & held ? type & held & (0u - (type & held)) : held & (0u - held);
+        int b = 0;
+        while (b < CH_EV_TYPES - 1 && !(bit >> b & 1)) ++b;
+        const char *nm = ch_event_name(b);
+        unsigned k = rec_sched_kind(bit);
+        if (k) episode_join(e, k, nm ? nm : "event", t);
         e->held = 1;
     } else if (e->open && e->held) {
         e->held = 0;
@@ -289,52 +369,123 @@ void nas_up_detection(int ch, unsigned type, unsigned held, time_t t)
     pthread_mutex_unlock(&g_lock);
 }
 
+void nas_up_alarm(int ch, time_t t, time_t until)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX || until <= t) return;
+    pthread_mutex_lock(&g_lock);
+    episode_t *e = &g_ep[ch];
+    episode_join(e, SCHED_EV_ALARM, "alarm", t);
+    if (until > e->until) e->until = until;
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The camera events an event row of the schedule records on (rec_sched_kind). */
+#define EV_BITS (CH_EV_DETECTIONS | CH_EV_ALARM_IN | CH_EV_OTHER)
+
 static void on_cam_event(void *user, const cam_event_t *ev)
 {
     (void)user;
-    if (!(ev->type & CH_EV_DETECTIONS)) return;
-    nas_up_detection(ev->channel, ev->type, cam_events_held(ev->channel, ev->time) & CH_EV_DETECTIONS, ev->time);
-}
-
-static const char *kind_name(unsigned bit)
-{
-    int i = 0;
-    while (bit > 1) {
-        bit >>= 1;
-        ++i;
-    }
-    const char *n = ch_event_name(i);
-    return n ? n : "event";
+    if (!(ev->type & EV_BITS)) return;
+    nas_up_detection(ev->channel, ev->type, cam_events_held(ev->channel, ev->time) & EV_BITS, ev->time);
 }
 
 typedef struct {
     int      ch;
     time_t   a, b;
-    unsigned kind;
+    episode_t e;
 } clip_t;
+
+/* Where a continuous clip is cut before or at `t`: a multiple of
+ * `min` minutes from local midnight (on the hour for 60). */
+static time_t seg_start(time_t t, int min)
+{
+    struct tm tm;
+    if (!localtime_r(&t, &tm)) return t;
+    long day_s = tm.tm_hour * 3600L + tm.tm_min * 60L + tm.tm_sec, len = min * 60L;
+    return t - day_s % len;
+}
+
+/* Clip `c` to every share that takes its channel and one of its kinds,
+ * named after the first of those that began (g_lock not held). */
+static void clip_queue(const clip_t *c)
+{
+    char names[CONFIG_NAS_MAX][CONFIG_NAS_NAME_MAX + 1];
+    unsigned ev[CONFIG_NAS_MAX];
+    pthread_mutex_lock(&g_lock);
+    int n = 0;
+    for (int i = 0; i < g_n_shares; ++i)
+        if (g_want[i].cams[W_VIDEO] >> c->ch & 1 && g_want[i].ev[W_VIDEO] & c->e.kinds) {
+            ev[n] = g_want[i].ev[W_VIDEO] & c->e.kinds;
+            snprintf(names[n++], sizeof names[0], "%s", g_shares[i].name);
+        }
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < n; ++i) {
+        int k = 0;
+        if (!(ev[i] & c->e.first))
+            while (k < SCHED_EV_KINDS - 1 && !(ev[i] >> k & 1)) ++k;
+        else
+            while (k < SCHED_EV_KINDS - 1 && !(c->e.first >> k & 1)) ++k;
+        char rel[160];
+        if (nas_up_clip_name(rel, sizeof rel, c->ch + 1, c->a, c->b, c->e.name[k] ? c->e.name[k] : "event") == 0)
+            nas_up_clip(names[i], c->ch + 1, 0, (uint64_t)c->a * 1000000u, (uint64_t)c->b * 1000000u, rel);
+    }
+}
 
 void nas_up_tick(time_t now)
 {
     clip_t out[CHANNEL_MAX];
     int n = 0;
     pthread_mutex_lock(&g_lock);
-    int want = 0;
-    for (int i = 0; i < g_n_shares; ++i) want |= g_shares[i].up_events;
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
         episode_t *e = &g_ep[ch];
         if (!e->open) continue;
         time_t a = e->t0 - (e->cont ? 0 : g_pre);
-        if (!e->held && now >= e->t_end + g_post + g_settle_s) {
-            out[n++] = (clip_t){ ch, a, e->t_end + g_post, e->kind };
+        time_t end = e->t_end + g_post > e->until ? e->t_end + g_post : e->until;
+        if (!e->held && now >= end + g_settle_s) {
+            out[n++] = (clip_t){ ch, a, end, *e };
             memset(e, 0, sizeof *e);
-        } else if (e->held && now - e->t0 >= NAS_UP_CLIP_MAX) {
-            out[n++] = (clip_t){ ch, a, now, e->kind };
+        } else if ((e->held || now < end) && now - e->t0 >= NAS_UP_CLIP_MAX) {
+            out[n++] = (clip_t){ ch, a, now, *e };
             e->t0 = now;
             e->cont = 1;
         }
     }
+    /* The continuous recording: a clip of every channel whose recordings
+     * a share takes continuously, cut on the clock, sent once the writer
+     * has reached the store. */
+    time_t ca = 0, cb = 0;
+    uint32_t cont = 0;
+    for (int i = 0; i < g_n_shares; ++i)
+        if (g_want[i].ev[W_VIDEO] & SCHED_EV_CONT) cont |= g_want[i].cams[W_VIDEO] & g_cams;
+    time_t len = (time_t)g_seg_min * 60;
+    if (g_seg_next > now + len) g_seg_next = 0;          /* the clock went back */
+    if (!g_seg_next) {
+        /* Started (or the length changed) just after a cut: that clip is
+         * still to come; later, the next. */
+        time_t s0 = seg_start(now, g_seg_min);
+        g_seg_next = now - s0 < g_settle_s ? s0 : seg_start(s0 + len, g_seg_min);
+        if (g_seg_next < s0) g_seg_next = s0 + len;
+    } else if (now >= g_seg_next + g_settle_s) {
+        cb = g_seg_next;
+        ca = seg_start(cb - 1, g_seg_min);
+        /* The next cut: a length on, or midnight when that comes first. */
+        g_seg_next = seg_start(cb + len, g_seg_min);
+        if (g_seg_next <= cb) g_seg_next = cb + len;
+        if (now >= g_seg_next + len) {
+            /* The clock jumped on (set at last, a board without a
+             * clock): no piece of a time long gone; on from now. */
+            g_seg_next = 0;
+            cb = 0;
+        }
+    }
     pthread_mutex_unlock(&g_lock);
-    for (int i = 0; i < n && want; ++i) nas_up_event(out[i].ch + 1, out[i].a, out[i].b, kind_name(out[i].kind));
+    for (int i = 0; i < n; ++i) clip_queue(&out[i]);
+    for (int ch = 0; cb && ch < CHANNEL_MAX; ++ch) {
+        if (!(cont >> ch & 1)) continue;
+        clip_t c = { .ch = ch, .a = ca, .b = cb, .e = { .kinds = SCHED_EV_CONT, .first = SCHED_EV_CONT } };
+        c.e.name[0] = "continuous";
+        clip_queue(&c);
+    }
 }
 
 /* ---- the worker -------------------------------------------------------------------------- */
@@ -560,7 +711,7 @@ static void *worker(void *arg)
     pthread_mutex_lock(&g_lock);
     while (!g_stop) {
         time_t now = time(NULL);
-        if (now != ticked) {
+        if (now != ticked && !g_manual_clock) {
             ticked = now;
             pthread_mutex_unlock(&g_lock);
             nas_up_tick(now);
@@ -611,6 +762,7 @@ void nas_up_stop(void)
     for (int i = 0; i < NAS_UP_QUEUE; ++i)
         if (g_q[i].kind) item_drop(&g_q[i]);
     memset(g_ep, 0, sizeof g_ep);
+    g_seg_next = 0;
     pthread_mutex_unlock(&g_lock);
 }
 

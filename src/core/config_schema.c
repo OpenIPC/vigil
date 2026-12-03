@@ -212,6 +212,45 @@ static int check_group_cams(const char *v, char *msg, size_t cap)
     return strcmp(v, "all") ? check_channels(v, msg, cap) : 0;
 }
 
+/* The schedule's kinds of event, SCHED_EV_* order. */
+static const char *const k_event_words[SCHED_EV_KINDS] = { "continuous", "motion", "alarm", "ai", "pos" };
+
+/* `events`' words, separated by commas (or spaces), as SCHED_EV_* bits
+ * into `bits`; the count of words that are no kind of event. */
+static int events_scan(const char *events, unsigned *bits)
+{
+    unsigned b = 0;
+    int bad = 0;
+    for (const char *p = events; p && *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        if (!n) break;
+        int k = 0;
+        while (k < SCHED_EV_KINDS && (strlen(k_event_words[k]) != n || strncmp(p, k_event_words[k], n))) ++k;
+        if (k < SCHED_EV_KINDS) b |= 1u << k;
+        else ++bad;
+        p += n;
+    }
+    *bits = b;
+    return bad;
+}
+
+/* "" or kinds of event: continuous, motion, alarm, ai, pos. */
+static int check_events(const char *v, char *msg, size_t cap)
+{
+    unsigned b;
+    if (!events_scan(v, &b)) return 0;
+    snprintf(msg, cap, "continuous, motion, alarm, ai, pos, separated by commas");
+    return -1;
+}
+
+unsigned config_events_bits(const char *events)
+{
+    unsigned b;
+    events_scan(events, &b);
+    return b;
+}
+
 /* A host name or an IPv4 address; "" = not set. */
 static int check_host(const char *v, char *msg, size_t cap)
 {
@@ -771,7 +810,7 @@ static const schema_field_t nas_fields[] = {
               "(/mnt/nas/<name>/rec). FTP: the share's name in the status and the log." },
     { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "smb", .live = 1, .label = "Type",
       .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP server, not mounted: "
-              "snapshots and event clips are uploaded to it. cifs is read as smb." },
+              "snapshots and recordings are uploaded to it. cifs is read as smb." },
     { .key = "server", STR(config_nas_t, server), .def_str = "", .live = 1, .check = check_host,
       .label = "Server", .help = "Host name or IPv4 address." },
     { .key = "share", STR(config_nas_t, share), .def_str = "", .live = 1, .check = check_word,
@@ -797,12 +836,23 @@ static const schema_field_t nas_fields[] = {
     { .key = "path", STR(config_nas_t, path), .def_str = "", .live = 1, .check = check_ftp_path, .label = "Path",
       .help = "FTP: the directory uploads go under, made if missing (\"\": the login's own). Each file goes "
               "to <path>/chNN/<YYYY-MM-DD>/ (docs/recording.md, \"Uploads to FTP\")." },
-    { .key = "upload_snapshots", BOOL(config_nas_t, up_snapshots), .def_int = 1, .live = 1,
-      .label = "Upload snapshots", .help = "FTP: each snapshot saved (by hand or on an event) is uploaded." },
-    { .key = "upload_events", BOOL(config_nas_t, up_events), .def_int = 1, .live = 1,
-      .label = "Upload event clips",
-      .help = "FTP: when an event recording ends, its MP4 (record.pre_s before the detection to "
-              "record.post_s after it) is uploaded." },
+    { .key = "video_cameras", STR(config_nas_t, video_cams), .def_str = "all", .live = 1, .check = check_group_cams,
+      .label = "Video: channels",
+      .help = "FTP: the channels whose recordings are uploaded (\"1,3\"), \"all\", or none (\"\")." },
+    { .key = "video_events", STR(config_nas_t, video_events), .def_str = "motion,alarm,ai,pos", .live = 1,
+      .check = check_events, .label = "Video: events",
+      .help = "FTP: what of them, separated by commas. motion, alarm, ai, pos: a clip of each event "
+              "(record.pre_s before it to record.post_s after it, as the schedule's event rows record); "
+              "continuous: the recording itself, a clip per record.block_min minutes (block time; else an "
+              "hour), on the clock, uploaded as each ends (docs/recording.md, \"Uploads to FTP\")." },
+    { .key = "snapshot_cameras", STR(config_nas_t, snap_cams), .def_str = "all", .live = 1,
+      .check = check_group_cams, .label = "Snapshots: channels",
+      .help = "FTP: the channels whose snapshots are uploaded, as video_cameras." },
+    { .key = "snapshot_events", STR(config_nas_t, snap_events), .def_str = "continuous,motion,alarm,ai,pos",
+      .live = 1, .check = check_events, .label = "Snapshots: events",
+      .help = "FTP: which of their snapshots, as video_events: continuous, the Snapshot week's pictures every "
+              "snapshot.interval; motion, alarm, ai, pos, the pictures taken for that event (an alarm rule's "
+              "among alarm, a plate's among ai). A snapshot taken by hand goes whatever is ticked here." },
 };
 
 static const schema_field_t ddns_fields[] = {
@@ -1848,7 +1898,7 @@ static const schema_section_t sections[] = {
       .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
       .label = "Network storage",
       .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops; FTP "
-              "servers that snapshots and event clips are uploaded to." },
+              "servers that snapshots and recordings are uploaded to, by channel and event." },
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),

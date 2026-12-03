@@ -342,7 +342,8 @@ static void pick_cb(lv_event_t *e)
     lv_obj_send_event(row, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
-lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel)
+/* The row of squares both pickers are. */
+static lv_obj_t *pick_row(lv_obj_t *parent)
 {
     lv_obj_t *row = lv_obj_create(parent);
     ui_plain(row);
@@ -353,6 +354,12 @@ lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, con
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
     lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
+    return row;
+}
+
+lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, const int *chans, int n, int sel)
+{
+    lv_obj_t *row = pick_row(parent);
     if (first) {
         lv_obj_t *b = ui_btn(row, NULL, first);
         lv_obj_add_event_cb(b, pick_cb, LV_EVENT_CLICKED, NULL);
@@ -390,6 +397,75 @@ void ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, un
 void ui_chan_pick_set(lv_obj_t *row, int sel)
 {
     if (sel >= 0 && sel < (int)lv_obj_get_child_count(row)) pick_show(row, sel);
+}
+
+/* ui_chan_multi's row: its channels' count in its user data, All (when
+ * there) after them, lit while every channel is. */
+static void multi_all_show(lv_obj_t *row)
+{
+    int n = (int)(intptr_t)lv_obj_get_user_data(row);
+    lv_obj_t *all = lv_obj_get_child(row, n);
+    if (!all) return;
+    if (n && (int)__builtin_popcountll(ui_chan_multi_get(row)) == n) lv_obj_add_state(all, LV_STATE_CHECKED);
+    else lv_obj_remove_state(all, LV_STATE_CHECKED);
+}
+
+static void multi_cb(lv_event_t *e)
+{
+    lv_obj_t *b = lv_event_get_current_target(e), *row = lv_obj_get_parent(b);
+    int i = (int)lv_obj_get_index(b), n = (int)(intptr_t)lv_obj_get_user_data(row);
+    if (i < n) {
+        if (ui_chan_btn_refused(b)) return;
+        if (lv_obj_has_state(b, LV_STATE_CHECKED)) lv_obj_remove_state(b, LV_STATE_CHECKED);
+        else lv_obj_add_state(b, LV_STATE_CHECKED);
+    } else {
+        /* All: every channel, or none when every one was. */
+        int every = (int)__builtin_popcountll(ui_chan_multi_get(row)) == n;
+        for (int k = 0; k < n; ++k) {
+            lv_obj_t *c = lv_obj_get_child(row, k);
+            if (every || ui_chan_btn_refused(c)) lv_obj_remove_state(c, LV_STATE_CHECKED);
+            else lv_obj_add_state(c, LV_STATE_CHECKED);
+        }
+    }
+    multi_all_show(row);
+    lv_obj_send_event(row, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+lv_obj_t *ui_chan_multi(lv_obj_t *parent, lv_group_t *grp, const int *chans, int n, uint64_t on, const char *all)
+{
+    lv_obj_t *row = pick_row(parent);
+    if (n > 64) n = 64;
+    lv_obj_set_user_data(row, (void *)(intptr_t)n);
+    for (int i = 0; i < n; ++i) {
+        lv_obj_t *b = ui_chan_btn(row, chans[i]);
+        lv_obj_add_event_cb(b, multi_cb, LV_EVENT_CLICKED, NULL);
+        if (on >> i & 1) lv_obj_add_state(b, LV_STATE_CHECKED);
+    }
+    if (all) lv_obj_add_event_cb(ui_btn(row, NULL, all), multi_cb, LV_EVENT_CLICKED, NULL);
+    multi_all_show(row);
+    ui_gridnav(row, LV_GRIDNAV_CTRL_ROLLOVER);
+    if (grp) lv_group_add_obj(grp, row);
+    return row;
+}
+
+uint64_t ui_chan_multi_get(lv_obj_t *row)
+{
+    int n = (int)(intptr_t)lv_obj_get_user_data(row);
+    uint64_t m = 0;
+    for (int i = 0; i < n; ++i)
+        if (lv_obj_has_state(lv_obj_get_child(row, i), LV_STATE_CHECKED)) m |= 1ull << i;
+    return m;
+}
+
+void ui_chan_multi_set(lv_obj_t *row, uint64_t on)
+{
+    int n = (int)(intptr_t)lv_obj_get_user_data(row);
+    for (int i = 0; i < n; ++i) {
+        lv_obj_t *b = lv_obj_get_child(row, i);
+        if (on >> i & 1) lv_obj_add_state(b, LV_STATE_CHECKED);
+        else lv_obj_remove_state(b, LV_STATE_CHECKED);
+    }
+    multi_all_show(row);
 }
 
 /* ---- snapshots ------------------------------------------------------------------ */

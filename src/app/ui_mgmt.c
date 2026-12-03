@@ -302,8 +302,7 @@ static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
 
 static int nas_test(const ui_nas_t *u, const char *stored)
 {
-    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous,
-                       .up_snapshots = u->up_snapshots, .up_events = u->up_events };
+    config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous };
     CP(n.path, u->path);
     CP(n.name, u->name);
     CP(n.type, u->type);

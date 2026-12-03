@@ -20,6 +20,7 @@
 #include "config.h"
 #include "ftp.h"
 #include "nas_up.h"
+#include "rec_sched.h"
 #include "secret.h"
 
 static int g_fail;
@@ -368,9 +369,14 @@ static void test_config(void)
     vigil_config_t c;
     config_get(&c);
     CHECK(c.n_nas == 1 && !strcmp(c.nas[0].type, "ftp") && c.nas[0].port == 21 && !c.nas[0].anonymous &&
-              !strcmp(c.nas[0].path, "/nvr/up") && c.nas[0].up_snapshots && !c.nas[0].up_events &&
-              !strcmp(c.nas[0].password, "Ftp-Pass1"),
-          "its fields, port 21 and snapshots by default");
+              !strcmp(c.nas[0].path, "/nvr/up") && !strcmp(c.nas[0].password, "Ftp-Pass1"),
+          "its fields, port 21");
+    /* upload_events off (an older share): no channel's video, the kinds it
+     * uploaded kept; its snapshots by default: every channel, every kind. */
+    CHECK(!c.nas[0].video_cams[0] && !strcmp(c.nas[0].video_events, "motion,ai") &&
+              !strcmp(c.nas[0].snap_cams, "all") && !strcmp(c.nas[0].snap_events, "continuous,motion,alarm,ai,pos"),
+          "upload_events false: video of no channel (%s: %s); snapshots %s: %s", c.nas[0].video_cams,
+          c.nas[0].video_events, c.nas[0].snap_cams, c.nas[0].snap_events);
     FILE *fp = fopen(path, "r");
     static char raw[1 << 20];
     raw[0] = 0;
@@ -409,6 +415,62 @@ static void test_config(void)
     e.n = 0;
     CHECK(config_put_json("nas", smb, strlen(smb), &e) == CONFIG_EINVAL && e.n && !strcmp(e.e[0].path, "nas[0].share"),
           "SMB still needs its share");
+
+    /* The lists: channels as the disk groups take them, the schedule's
+     * kinds of event; another word refused. */
+    static const char lists[] = "[{\"name\":\"l\",\"type\":\"ftp\",\"server\":\"h\",\"anonymous\":true,"
+                                "\"video_cameras\":\"2,4\",\"video_events\":\"continuous, alarm\","
+                                "\"snapshot_cameras\":\"\",\"snapshot_events\":\"\"}]";
+    e.n = 0;
+    CHECK(config_put_json("nas", lists, strlen(lists), &e) == CONFIG_OK, "lists: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(config_channels_bits(c.nas[0].video_cams) == 0xAu &&
+              config_events_bits(c.nas[0].video_events) == (SCHED_EV_CONT | SCHED_EV_ALARM) &&
+              !config_channels_bits(c.nas[0].snap_cams) && !config_events_bits(c.nas[0].snap_events),
+          "video of 2 and 4, continuous and alarm; no snapshots");
+    static const char badev[] = "[{\"name\":\"l\",\"type\":\"ftp\",\"server\":\"h\",\"anonymous\":true,"
+                                "\"video_events\":\"motion,human\"}]";
+    e.n = 0;
+    CHECK(config_put_json("nas", badev, strlen(badev), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].video_events"),
+          "an event that is not a kind of the schedule refused (%s)", e.n ? e.e[0].path : "");
+    static const char badch[] = "[{\"name\":\"l\",\"type\":\"ftp\",\"server\":\"h\",\"anonymous\":true,"
+                                "\"snapshot_cameras\":\"1,99\"}]";
+    e.n = 0;
+    CHECK(config_put_json("nas", badch, strlen(badch), &e) == CONFIG_EINVAL && e.n &&
+              !strcmp(e.e[0].path, "nas[0].snapshot_cameras"), "a channel out of range refused");
+
+    /* An older file: upload_snapshots / upload_events read as the lists,
+     * the file written anew without them. */
+    char old_path[128];
+    snprintf(old_path, sizeof old_path, "%s/old.yaml", g_dir);
+    fp = fopen(old_path, "w");
+    if (fp) {
+        fputs("version: 2\nnas:\n"
+              "- name: a\n  type: ftp\n  server: h\n  anonymous: true\n  upload_snapshots: false\n"
+              "  upload_events: true\n"
+              "- name: b\n  type: ftp\n  server: h\n  anonymous: true\n  upload_snapshots: true\n"
+              "  upload_events: false\n  video_events: alarm\n",
+              fp);
+        fclose(fp);
+    }
+    CHECK(config_init(old_path) == 0, "an older file loads");
+    config_get(&c);
+    CHECK(c.n_nas == 2 && !c.nas[0].snap_cams[0] && !strcmp(c.nas[0].snap_events, "continuous,motion,alarm,ai,pos") &&
+              !strcmp(c.nas[0].video_cams, "all") && !strcmp(c.nas[0].video_events, "motion,ai") &&
+              !strcmp(c.nas[1].snap_cams, "all") && !c.nas[1].video_cams[0] && !strcmp(c.nas[1].video_events, "alarm"),
+          "a: snapshots off, clips on; b: snapshots on, clips off, its own video_events kept (%s/%s %s/%s)",
+          c.nas[0].snap_cams, c.nas[0].video_cams, c.nas[1].snap_cams, c.nas[1].video_events);
+    raw[0] = 0;
+    fp = fopen(old_path, "r");
+    if (fp) {
+        size_t n = fread(raw, 1, sizeof raw - 1, fp);
+        raw[n] = 0;
+        fclose(fp);
+    }
+    CHECK(!strstr(raw, "upload_snapshots") && !strstr(raw, "upload_events") && strstr(raw, "video_cameras: all"),
+          "written anew with the lists: %.300s", strstr(raw, "\nnas:") ? strstr(raw, "\nnas:") : raw);
+    CHECK(config_init(path) == 0, "back to the test's file");
 }
 
 /* ---- the uploads -------------------------------------------------------------------------------- */
@@ -449,8 +511,10 @@ static void ftp_share(vigil_config_t *c, const char *name, int port, int snaps, 
     snprintf(n->password, sizeof n->password, "pw1");
     snprintf(n->path, sizeof n->path, "/up/%s", name);
     n->port = port;
-    n->up_snapshots = snaps;
-    n->up_events = events;
+    snprintf(n->snap_cams, sizeof n->snap_cams, "%s", snaps ? "all" : "");
+    snprintf(n->snap_events, sizeof n->snap_events, "continuous,motion,alarm,ai,pos");
+    snprintf(n->video_cams, sizeof n->video_cams, "%s", events ? "all" : "");
+    snprintf(n->video_events, sizeof n->video_events, "motion,alarm,ai,pos");
 }
 
 static int wait_for(int (*cond)(void), int ms)
@@ -484,6 +548,7 @@ static void test_uploads(void)
     ftp_share(&c, "box", S.port, 1, 1);
     ftp_share(&c, "snaps", S.port, 1, 0);
     nas_up_set_timing(1, 0);
+    nas_up_manual_clock(1);
     nas_up_apply(&c);
     CHECK(nas_up_start(&src) == 0, "the uploader");
 
@@ -548,14 +613,14 @@ static void test_uploads(void)
     /* Nothing recorded then: no file. */
     int n0 = S.n;
     F.empty = 1;
-    nas_up_event(6, t, t + 10, "motion");
+    nas_up_event(6, t, t + 10, SCHED_EV_MOTION, "motion");
     CHECK(nas_up_idle_wait(5000) == 0 && S.n == n0, "nothing recorded: no file on the server");
     F.empty = 0;
 
     /* The server refuses the login: the share's files wait, it says why;
      * let in, they go. */
     S.refuse_login = 1;
-    nas_up_event(7, t, t + 10, "human");
+    nas_up_event(7, t, t + 10, SCHED_EV_AI, "human");
     CHECK(wait_for(st_fails, 5000), "a failed login counted");
     nas_up_status("box", &st);
     CHECK(!st.connected && strstr(st.error, "530") && st.queued == 1, "the state: why, one waiting (%s)", st.error);
@@ -612,6 +677,151 @@ static void test_uploads(void)
     (void)st_done2;
 }
 
+/* What each share takes, video and snapshots apart: its channels, and of
+ * those the kinds of event it ticked (a snapshot by hand: any). Clips
+ * named after the first event of a kind the share takes; an alarm rule's
+ * record action a clip of its own length; the continuous recording cut on
+ * the clock every record.block_min minutes (an hour with blocks by size). */
+static void test_filters(void)
+{
+    static bak_src_t src = { .export_mp4 = fake_export };
+    static vigil_config_t c;
+    memset(&c, 0, sizeof c);
+    c.record.pre_s = 5;
+    c.record.post_s = 10;
+    snprintf(c.record.block, sizeof c.record.block, "time");
+    c.record.block_min = 15;
+    c.n_cameras = 4;
+    for (int i = 0; i < 4; ++i) {
+        snprintf(c.cameras[i].addr.protocol, sizeof c.cameras[i].addr.protocol, "rtsp");
+        c.cameras[i].enabled = 1;
+    }
+    ftp_share(&c, "fa", S.port, 1, 1);
+    snprintf(c.nas[0].video_cams, sizeof c.nas[0].video_cams, "1,2");
+    snprintf(c.nas[0].video_events, sizeof c.nas[0].video_events, "motion");
+    snprintf(c.nas[0].snap_cams, sizeof c.nas[0].snap_cams, "1");
+    snprintf(c.nas[0].snap_events, sizeof c.nas[0].snap_events, "continuous");
+    ftp_share(&c, "fb", S.port, 1, 1);
+    snprintf(c.nas[1].video_events, sizeof c.nas[1].video_events, "continuous,alarm,ai");
+    snprintf(c.nas[1].snap_cams, sizeof c.nas[1].snap_cams, "2,3");
+    snprintf(c.nas[1].snap_events, sizeof c.nas[1].snap_events, "motion,alarm");
+    nas_up_set_timing(1, 0);
+    nas_up_manual_clock(1);
+    nas_up_apply(&c);
+    CHECK(nas_up_start(&src) == 0, "the uploader");
+
+    CHECK(nas_up_snap_kind("manual") == 0 && nas_up_snap_kind("playback") == 0 &&
+              nas_up_snap_kind("schedule") == SCHED_EV_CONT && nas_up_snap_kind("motion") == SCHED_EV_MOTION &&
+              nas_up_snap_kind("human") == SCHED_EV_AI && nas_up_snap_kind("plate") == SCHED_EV_AI &&
+              nas_up_snap_kind("alarm_input") == SCHED_EV_ALARM && nas_up_snap_kind("video_loss") == SCHED_EV_ALARM &&
+              nas_up_snap_kind("disk_full") == SCHED_EV_ALARM,
+          "a snapshot's kind: by hand none, the schedule's continuous, an event's its kind, the rest alarm");
+
+    struct tm tm = { .tm_year = 126, .tm_mon = 11, .tm_mday = 3, .tm_hour = 10, .tm_min = 0, .tm_sec = 0,
+                     .tm_isdst = -1 };
+    time_t t0 = mktime(&tm), t = t0 + 300;
+    char local[128], name[160], full[256];
+    snprintf(local, sizeof local, "%s/f.jpg", g_dir);
+    FILE *fp = fopen(local, "w");
+    fputs("SNAP", fp);
+    fclose(fp);
+    CHECK(nas_up_snapshot(1, local, t, 1, "schedule") == 1 && nas_up_snapshot(2, local, t, 2, "schedule") == 0 &&
+              nas_up_snapshot(1, local, t, 3, "motion") == 0 && nas_up_snapshot(2, local, t, 4, "motion") == 1 &&
+              nas_up_snapshot(3, local, t, 5, "alarm_input") == 1 && nas_up_snapshot(3, local, t, 6, "human") == 0 &&
+              nas_up_snapshot(3, local, t, 7, "manual") == 1 && nas_up_snapshot(4, local, t, 8, "manual") == 0,
+          "snapshots: each to the shares that take its channel and kind (by hand: its channel)");
+    CHECK(nas_up_idle_wait(5000) == 0, "sent");
+    nas_up_snap_name(name, sizeof name, 1, t, 1, "schedule");
+    snprintf(full, sizeof full, "/up/fa/%s", name);
+    int ok = srv_has(full, "SNAP");
+    nas_up_snap_name(name, sizeof name, 3, t, 7, "manual");
+    snprintf(full, sizeof full, "/up/fb/%s", name);
+    CHECK(ok && srv_has(full, "SNAP") && !srv_has("/up/fa/ch03", NULL), "on fa and fb as chosen");
+
+    /* Clips. Motion on CAM1: fa (1,2 motion), not fb (no motion). */
+    int x0 = F.exports;
+    nas_up_detection(0, CH_EV_MOTION, CH_EV_MOTION, t);
+    nas_up_detection(0, CH_EV_MOTION, 0, t + 5);
+    nas_up_tick(t + 15);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 1, "motion on CAM1: one clip (%d)", F.exports - x0);
+    nas_up_clip_name(name, sizeof name, 1, t - 5, t + 15, "motion");
+    snprintf(full, sizeof full, "/up/fa/%s", name);
+    CHECK(srv_has(full, "MP4-CLIP"), "to fa: %s", full);
+    /* A person on CAM3: fb (every channel's AI), not fa (1,2). */
+    x0 = F.exports;
+    nas_up_detection(2, CH_EV_HUMAN, CH_EV_HUMAN, t);
+    nas_up_detection(2, CH_EV_HUMAN, 0, t + 5);
+    nas_up_tick(t + 15);
+    nas_up_clip_name(name, sizeof name, 3, t - 5, t + 15, "human");
+    snprintf(full, sizeof full, "/up/fb/%s", name);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 1 && srv_has(full, "MP4-CLIP"), "a person on CAM3: to fb");
+    /* Motion then a vehicle on CAM2, one clip: fa names it after the
+     * motion, fb after the vehicle. */
+    x0 = F.exports;
+    nas_up_detection(1, CH_EV_MOTION, CH_EV_MOTION, t);
+    nas_up_detection(1, CH_EV_VEHICLE, CH_EV_MOTION | CH_EV_VEHICLE, t + 2);
+    nas_up_detection(1, CH_EV_MOTION | CH_EV_VEHICLE, 0, t + 6);
+    nas_up_tick(t + 16);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 2, "motion and a vehicle on CAM2: a clip to each");
+    nas_up_clip_name(name, sizeof name, 2, t - 5, t + 16, "motion");
+    snprintf(full, sizeof full, "/up/fa/%s", name);
+    ok = srv_has(full, "MP4-CLIP");
+    nas_up_clip_name(name, sizeof name, 2, t - 5, t + 16, "vehicle");
+    snprintf(full, sizeof full, "/up/fb/%s", name);
+    CHECK(ok && srv_has(full, "MP4-CLIP"), "each named after the first event it takes");
+    /* The camera's alarm input on CAM2: fb only. An alarm rule's record
+     * action on CAM4 for 30 s: its clip ends then, not at the post. */
+    x0 = F.exports;
+    nas_up_detection(1, CH_EV_ALARM_IN, CH_EV_ALARM_IN, t);
+    nas_up_detection(1, CH_EV_ALARM_IN, 0, t + 1);
+    nas_up_alarm(3, t, t + 30);
+    nas_up_tick(t + 29);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 1, "the alarm input's clip; the rule's not yet");
+    nas_up_tick(t + 30);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 2 && F.cam == 4 &&
+              F.from == (uint64_t)(t - 5) * 1000000u && F.to == (uint64_t)(t + 30) * 1000000u,
+          "the rule's: pre_s before to its end (%d)", F.exports - x0);
+    nas_up_clip_name(name, sizeof name, 4, t - 5, t + 30, "alarm");
+    snprintf(full, sizeof full, "/up/fb/%s", name);
+    CHECK(srv_has(full, "MP4-CLIP") && !srv_has("/up/fa/ch04", NULL), "named alarm, on fb");
+
+    /* Continuous, blocks of 15 min: fb's every channel with a camera, cut
+     * at 10:15 and 10:30. */
+    x0 = F.exports;
+    nas_up_tick(t0 + 120);
+    nas_up_tick(t0 + 899);
+    CHECK(nas_up_idle_wait(3000) == 0 && F.exports == x0, "nothing before the cut");
+    nas_up_tick(t0 + 900);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 4, "10:15: a clip of each camera (%d)", F.exports - x0);
+    nas_up_clip_name(name, sizeof name, 1, t0, t0 + 900, "continuous");
+    snprintf(full, sizeof full, "/up/fb/%s", name);
+    CHECK(srv_has(full, "MP4-CLIP") && !srv_has("/up/fa/ch01/2026-12-03/100000-101500_continuous.mp4", NULL),
+          "10:00 to 10:15 on fb: %s", full);
+    nas_up_tick(t0 + 1800);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 8 && F.cam == 4 &&
+              F.from == (uint64_t)(t0 + 900) * 1000000u && F.to == (uint64_t)(t0 + 1800) * 1000000u,
+          "10:30: the next quarter");
+    /* Blocks by size: an hour, on the hour. */
+    snprintf(c.record.block, sizeof c.record.block, "size");
+    nas_up_apply(&c);
+    x0 = F.exports;
+    nas_up_tick(t0 + 1860);
+    nas_up_tick(t0 + 3599);
+    CHECK(nas_up_idle_wait(3000) == 0 && F.exports == x0, "an hour: nothing at 10:45");
+    nas_up_tick(t0 + 3600);
+    CHECK(nas_up_idle_wait(5000) == 0 && F.exports == x0 + 4 && F.from == (uint64_t)t0 * 1000000u &&
+              F.to == (uint64_t)(t0 + 3600) * 1000000u,
+          "11:00: 10:00 to 11:00");
+    /* No share takes it: nothing. */
+    snprintf(c.nas[1].video_events, sizeof c.nas[1].video_events, "alarm");
+    nas_up_apply(&c);
+    x0 = F.exports;
+    nas_up_tick(t0 + 3700);
+    nas_up_tick(t0 + 7200);
+    CHECK(nas_up_idle_wait(3000) == 0 && F.exports == x0, "continuous unticked: no clips");
+    nas_up_stop();
+}
+
 static void test_button(void)
 {
     config_nas_t n = { 0 };
@@ -646,6 +856,7 @@ int main(void)
     test_client();
     test_config();
     test_uploads();
+    test_filters();
     test_button();
     srv_stop();
     char cmd[128];
