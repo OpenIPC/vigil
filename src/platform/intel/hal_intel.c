@@ -51,10 +51,10 @@
 #define EXTRA_FRAMES  4
 
 /* The Mode (hal_mode.h): an NVR of up to 36 channels, each shown from its
- * sub-stream in the larger grids. Measured on a J6412: 36 sub-streams at
- * 25 fps decode with the GPU's video engine a fifth busy; composing the
- * grid at 30 rounds a second takes most of its render engine. */
-static const char *const k_verified[] = { "4xip", "16xip", "25xip", "32xip", "36xip", NULL };
+ * sub-stream in the larger grids. Measured on a J6412 with an earlier
+ * revision of this file: 36 sub-streams at 25 fps decode with the GPU's
+ * video engine a fifth busy. Only 4 has run on this code. */
+static const char *const k_verified[] = { "4xip", NULL };
 static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
 
 static const hal_caps_t g_caps = {

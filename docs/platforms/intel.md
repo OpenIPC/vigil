@@ -159,8 +159,11 @@ cameras (1080p H.264, 1080p H.265, 2592×1920 and 2592×1944 H.265):
   alone (relative motion written into its evdev node moved the plane by
   exactly that much), and followed the mouse on the monitor.
 
-Up to 36 channels, each tile from the camera's sub-stream (7 lab cameras'
-sub-streams, 640x360 to 704x576 H.264, each pulled several times through
+Up to 36 channels, run with an earlier revision of the 36-channel change:
+before #39's review fixes, the recording queue sized as streams are
+routed, and the band jobs synced on a failure; not run since (the Mode
+marks only 4 channels verified). Each tile from the camera's sub-stream
+(7 lab cameras' sub-streams, 640x360 to 704x576 H.264, each pulled several times through
 an RTSP relay on another machine; the main streams received, not
 decoded):
 
@@ -183,5 +186,6 @@ The zero channel's video stream and JPEGs in hardware are not written for
 this platform yet (`hal_zero_caps` says so): the mosaic and the UI would be
 blended by VPP into one NV12 surface for VA-API's encoder.
 
-Not verified yet: other Intel generations (the code makes no
-Gen11-specific choice) and the xe kernel driver.
+Not verified yet: more than 4 channels on the current code (above),
+other Intel generations (the code makes no Gen11-specific choice) and the
+xe kernel driver.

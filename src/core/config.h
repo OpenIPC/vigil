@@ -606,7 +606,8 @@ int config_write_atomic(const char *path, const char *data, size_t len, char *er
  * defaults are used, the file left as it is (it is moved to PATH.bad when
  * a new configuration is saved over it; if no copy can be kept, nothing is
  * saved over it). Returns 0, -1 if invalid, -2 if `path` is too long to
- * keep (nothing loaded: refuse to run rather than use a shortened path). */
+ * keep or there is no memory to load it (nothing loaded: refuse to run
+ * rather than use a shortened path or the defaults). */
 int config_init(const char *path);
 
 /* Replace the settings in force without saving (command-line options at

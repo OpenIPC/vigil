@@ -1285,7 +1285,11 @@ int config_init(const char *path)
     /* ~110 KiB at 36 channels: off the stack, as config_put_json_at's, for
      * a reset reaches here from a CivetWeb worker (128 KiB under musl). */
     vigil_config_t *c = malloc(sizeof *c);
-    if (!c) return -1;
+    if (!c) {
+        /* not the defaults in place of the recorder's own settings */
+        vg_log("%s: no memory to load it", path);
+        return -2;
+    }
     int rc = init_from(path, c);
     free(c);
     return rc;
