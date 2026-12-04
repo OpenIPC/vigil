@@ -8544,29 +8544,9 @@ static void test_talk_chip(void)
     run(100);
     click_at(300, 200);
     run(400);
-    CHECK(g_tiles[0].w == W && talk_chip_shown("Hold to talk"), "CAM1 full screen: the talk chip");
+    CHECK(g_tiles[0].w == W && !talk_chip_shown("Hold to talk") && !talk_chip_shown("Talk"),
+          "CAM1 full screen: no hint while nobody talks");
     shot("talk_chip");
-    lv_obj_t *chip = find("Hold to talk", 1);
-    int x = 0, y = 0;
-    if (chip) center_of(chip, &x, &y);
-    /* Held: talks while held. */
-    move_to(x, y);
-    press(1);
-    run(500);
-    CHECK(g_talk_ch == 0 && talk_chip_shown("Talking to "), "held: talking to CAM1 (%d)", g_talk_ch);
-    shot("talk_talking");
-    press(0);
-    run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 1 && talk_chip_shown("Hold to talk"), "let go: stopped");
-    /* A click: talks until the next click. */
-    press(1);
-    run(60);
-    press(0);
-    run(500);
-    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "a click: talking, latched");
-    click_at(x, y);
-    run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 2, "a second click: stopped");
     /* T, then T; T, then Esc. */
     if (pipe(g_kbd) < 0) abort();
     fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
@@ -8582,6 +8562,17 @@ static void test_talk_chip(void)
     key(KEY_ESC);
     run(300);
     CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    /* Talking, the chip is up; a click on it stops. */
+    key(KEY_T);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "T: talking, the chip up");
+    shot("talk_talking");
+    lv_obj_t *chip = find("click or T to stop", 1);
+    int x = 0, y = 0;
+    if (chip) center_of(chip, &x, &y);
+    click_at(x, y);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Talking to"), "a click on the chip: stopped, gone");
     /* Talking, and back to the grid, where CAM1 still is: still talking;
      * its toolbar's Talk stops it, and starts it again. */
     key(KEY_T);
@@ -8598,13 +8589,13 @@ static void test_talk_chip(void)
     shot("talk_grid");
     if (tb) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "its Talk: stopped, no chip in a grid");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 6 && !talk_chip_shown("Talking to"), "its Talk: stopped, no chip in a grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(500);
     CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "its Talk again: talking to CAM1 from the grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 6, "and stopped");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 7, "and stopped");
     run(VG_DURATION_DOUBLE_CLICK);
     /* CAM2: someone else talks; CAM3: no talk. */
     click_at(900, 200);

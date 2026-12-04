@@ -123,7 +123,9 @@ picture, outlined like the name. It is about the stream on screen: a small
 tile showing the sub-stream is live while its sub-stream plays, whatever the
 main stream does; the main stream's own state is the Channel info page's
 *Main stream* column (and the recording's state says why nothing is
-recorded):
+recorded). When the connection of the stream on screen is lost, its last
+picture is taken off the tile (`channel.c` tile_blank) rather than left up
+as if live, and the tile says why until the next picture comes:
 
 | `status` (core `ch_state_t`) | Tile |
 |---|---|
@@ -417,13 +419,11 @@ volume is Display → Output's **Volume** (`display.hdmi_volume`).
 
 Where the recorder has an audio input (a microphone or line input on the
 board, `hal_caps()->audio_in`; or `vigild -A WAV`), the camera shown full
-screen, when it takes talk ([api.md](api.md#talk)), has a chip at the
-bottom, "Hold to talk, or click (T)":
-
-- **held** (the mouse button down on it), the recorder's input goes to the
-  camera's speaker while it is held; letting go stops it;
-- **a click** talks until the next click on the chip;
-- **T** talks until T again, **Esc** stops (the view stays).
+screen, when it takes talk ([api.md](api.md#talk)), is talked to with **T**
+(until T again; **Esc** stops, the view stays) or its toolbar's **Talk**.
+No hint is shown while nobody talks: a chip at the bottom comes up only
+while talking (a click on it stops), connecting, or while someone else
+talks to that camera.
 
 While it talks the chip says "Connecting to CAM1..." and then "Talking to
 CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
@@ -439,7 +439,7 @@ toast. With the on-screen login on, talking asks for a user with the
 `talk` permission. The camera's own sound goes on meanwhile (above), so a
 half-duplex camera speaker may cut in and out as it does.
 
-![The talk chip on the camera full screen](../tests/ui/talk_chip.png)
+![A camera full screen: no talk hint while nobody talks](../tests/ui/talk_chip.png)
 ![Talking: the level](../tests/ui/talk_talking.png)
 ![Someone else talks to the camera](../tests/ui/talk_busy.png)
 

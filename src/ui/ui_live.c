@@ -2539,7 +2539,10 @@ static void talk_refresh(void)
         L.talk_latched = 0;
     }
     toolbar_refresh(L.hover_ch);
-    if (ch < 0 || (t.supported == 0 && t.state == UI_TALK_IDLE)) {
+    /* Only while something goes on: talking, connecting, or someone else
+     * talking to this camera. Idle, no hint: T and the tile's toolbar
+     * are how to talk. */
+    if (ch < 0 || (t.state == UI_TALK_IDLE && L.talk_ch != ch && !t.busy)) {
         if (L.talk_chip) lv_obj_add_flag(L.talk_chip, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -2559,8 +2562,6 @@ static void talk_refresh(void)
     } else if (t.busy) {
         lv_label_set_text_fmt(L.talk_text, "%s is talking to this camera", t.who);
         icon = VG_COLOR_TEXT2;
-    } else {
-        lv_label_set_text(L.talk_text, t.supported < 0 ? "Talk (asking the camera...)" : "Hold to talk, or click (T)");
     }
     lv_obj_set_style_border_color(L.talk_chip, lv_color_hex(border), 0);
     lv_obj_set_style_image_recolor(L.talk_icon, lv_color_hex(icon), 0);
