@@ -72,7 +72,7 @@ static const char *afe_bus(void) { return access(GPIO_I2C_DEV, F_OK) == 0 ? NULL
 
 void hi_cap_budget(hal_mode_budget_t *b)
 {
-    hi_afe_probe(SOC, afe_bus(), 1, hi3521a_wire);
+    hi_afe_probe(SOC, afe_bus(), 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     int n;
     const afe_dev_t *devs = hi_afe_chips(&n);
     hi3521a_budget(b, k_model, devs, n);
@@ -359,7 +359,7 @@ int hi_cap_start(const hal_run_mode_t *m)
 {
     const char *cls = hi3521a_class(m->afmt);
     afe_plan_t p;
-    hi_afe_probe(SOC, afe_bus(), 1, hi3521a_wire);
+    hi_afe_probe(SOC, afe_bus(), 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     if (!cls || hi_afe_bringup(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0 ||
         hi3521a_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);

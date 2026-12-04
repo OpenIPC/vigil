@@ -32,6 +32,23 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
+/* As hi3521a_wire, and an NVP6134 on its port 1 only. Xiongmai's
+ * Hi3520DV300 DVR (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62,
+ * each with its four inputs 4-mux on its port 1, one chip per VI port (its
+ * Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22,
+ * 0xCD = 0x66 on both chips, CH0-3 and CH4-7, 1080N). */
+void hi3520dv300_wire(afe_dev_t *devs, int n)
+{
+    hi3521a_wire(devs, n);
+    for (int c = 0; c < n; ++c) {
+        afe_dev_t *d = &devs[c];
+        if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
+            d->wired[0] = 1;
+            d->nwired = 1;
+        }
+    }
+}
+
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
 
 int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)

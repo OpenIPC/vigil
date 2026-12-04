@@ -60,6 +60,9 @@ typedef struct {
  * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
  * 1); every other chip's from its first. hi_afe_probe's `wire`. */
 void hi3521a_wire(afe_dev_t *devs, int n);
+/* hi3521a_wire, with an NVP6134 on its port 1 only (the Hi3520DV300
+ * boards known: Xiongmai AHB7004T-MH-V2). */
+void hi3520dv300_wire(afe_dev_t *devs, int n);
 
 /* The VI ports of a model. */
 int hi3521a_ports(hi3521a_model_t model);

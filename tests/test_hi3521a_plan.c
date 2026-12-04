@@ -233,6 +233,31 @@ static void test_nvp6114a(void)
     test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6114A", "4x960h", NULL);
 }
 
+/* Xiongmai's AHB7004T-MH-V2 (Hi3520DV300): two NVP6134B at 0x60/0x62, each
+ * with its four inputs 4-mux on its port 1 (its Sofia, qemu-bench: bank 1
+ * 0xC2/0xC3 = 0x10/0x32, 0xCD = 0x66, CH0-3 and CH4-7 at 1080N), one chip
+ * per VI port (hi3520dv300_wire). */
+static void test_ahb7004t(void)
+{
+    afe_dev_t d[AFE_MAX_CHIPS];
+    int n = board(2, d);
+    hi3520dv300_wire(d, n);
+    CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 1 && d[1].wired[0] == 1,
+          "two NVP6134, port 1 of each wired");
+    afe_plan_t p;
+    hi3521a_vi_t vi;
+    int ok = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
+                         hi3521a_ports(HI3521A_MODEL_HI3520DV300), &p) == 0 &&
+             hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) == 0;
+    CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 1 &&
+              p.port[1].chip == 1 && p.port[1].port == 1 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
+          "8x1080N: 4-mux, chip 0 port 1 -> VI 0, chip 1 port 1 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
+    /* Eight inputs at 960H and below; at 1080N the Hi3520DV300's encoder
+     * (8x960H at 30 fps) takes four, so 4x1080N (its Sofia runs 8x1080N). */
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x960h", "8x1080n");
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "4x1080n", "8x1080p");
+}
+
 int main(void)
 {
     afe_dev_t one[AFE_MAX_CHIPS], two[AFE_MAX_CHIPS];
@@ -252,6 +277,7 @@ int main(void)
     test_budget(NULL, 0, HI3521A_MODEL_HI3521A, 256, "NVR", "8xip", NULL);
     test_nvp6124();
     test_nvp6114a();
+    test_ahb7004t();
     test_budget(NULL, 0, HI3521A_MODEL_HI3520DV300, 128, "NVR", "4xip", "8xip");
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
