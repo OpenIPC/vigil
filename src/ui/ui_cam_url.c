@@ -54,6 +54,7 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
         m->kind = netip ? UI_MANUAL_NETIP : UI_MANUAL_DAHUA_TCP;
         m->port = f->port > 0 ? f->port : netip ? 34567 : 37777;
         m->dev_channel = f->channel + 1;
+        if (!netip) snprintf(m->transport, sizeof m->transport, "%s", f->transport[0] ? f->transport : "auto");
         return 0;
     }
     if (strcmp(f->protocol, "rtsp")) return -1;                 /* capture, ... */

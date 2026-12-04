@@ -72,7 +72,8 @@ int cam_addr_same_stream(const cam_addr_t *a, const cam_addr_t *b)
 {
     return !strcmp(a->protocol, b->protocol) && !strcmp(a->host, b->host) && cam_port(a) == cam_port(b) &&
            !strcmp(a->user, b->user) && !strcmp(a->password, b->password) && a->channel == b->channel &&
-           cam_stream_sub(a) == cam_stream_sub(b) && !strcmp(a->path, b->path);
+           cam_stream_sub(a) == cam_stream_sub(b) && !strcmp(a->path, b->path) &&
+           !strcmp(a->transport[0] ? a->transport : "auto", b->transport[0] ? b->transport : "auto");
 }
 
 int cam_addr_same(const cam_addr_t *a, const cam_addr_t *b)
@@ -101,8 +102,10 @@ void cam_addr_str(const cam_addr_t *a, char *out, size_t cap)
     } else if (cam_is(a, "rtsp")) {
         snprintf(out, cap, "rtsp://%s:%d%s%s", h, cam_port(a), a->path[0] == '/' ? "" : "/", a->path);
     } else if (cam_is(a, "netip") || cam_is(a, "dahua")) {
-        snprintf(out, cap, "%s://%s:%d/?ch=%d&stream=%s", a->protocol, h, cam_port(a), a->channel,
-                 cam_stream_sub(a) ? (cam_is(a, "netip") ? "extra" : "sub") : "main");
+        int tr = cam_is(a, "dahua") && a->transport[0] && strcmp(a->transport, "auto");
+        snprintf(out, cap, "%s://%s:%d/?ch=%d&stream=%s%s%s", a->protocol, h, cam_port(a), a->channel,
+                 cam_stream_sub(a) ? (cam_is(a, "netip") ? "extra" : "sub") : "main", tr ? "&transport=" : "",
+                 tr ? a->transport : "");
     }
 }
 
@@ -237,7 +240,7 @@ int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap)
         goto bad;
     }
     if (split(sep + 3, user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &rest, &w) < 0) goto bad;
-    char path[256] = "", stream[8] = "main";
+    char path[256] = "", stream[8] = "main", transport[8] = "auto";
     int ch = 0;
     if (!strcmp(scheme, "rtsp")) {
         const char *r = *rest ? rest : "/";
@@ -267,6 +270,13 @@ int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap)
         }
         if (query(rest, "stream", v, sizeof v) && (v[0] == 's' || v[0] == 'S' || v[0] == 'e' || v[0] == 'E'))
             snprintf(stream, sizeof stream, "sub");
+        if (!strcmp(scheme, "dahua") && query(rest, "transport", v, sizeof v)) {
+            if (strcmp(v, "auto") && strcmp(v, "dvrip") && strcmp(v, "dhip")) {
+                w = "transport= is auto, dvrip or dhip";
+                goto bad;
+            }
+            snprintf(transport, sizeof transport, "%.7s", v);
+        }
     }
     snprintf(a->protocol, sizeof a->protocol, "%s", scheme);
     snprintf(a->host, sizeof a->host, "%s", host);
@@ -276,6 +286,7 @@ int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap)
     a->channel = ch;
     snprintf(a->stream, sizeof a->stream, "%s", stream);
     snprintf(a->path, sizeof a->path, "%s", path);
+    snprintf(a->transport, sizeof a->transport, "%s", transport);
     memset(pass, 0, sizeof pass);
     return 0;
 bad:

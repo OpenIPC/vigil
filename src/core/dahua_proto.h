@@ -131,6 +131,47 @@ void dh_login_parse(const uint8_t h[DH_HDR_LEN], dh_login_t *out);
  * (*auth 1). */
 const char *dh_login_error(int result, int *auth);
 
+/* ---- DHIP ---------------------------------------------------------------------------- *
+ *
+ * The newer framing of the same JSON-RPC (RPC2): a 32-byte little-endian
+ * header, u32 0x20 (the head flag), "DHIP", u32 session, u32 request id,
+ * u32 package length (message + data), u32 package index, u32 message
+ * length, u32 data length; then the JSON [C] (net.py proto_header,
+ * _p2p_len) [D] (dahua/transport.py; checked on a live SD-2N-4G, firmware
+ * 30.13, on TCP 5000). Devices serve it on its own port (5000 on that
+ * camera) and newer firmware on 37777 beside DVRIP, the first bytes
+ * telling the two apart. Its login is two global.login calls [C]
+ * (dahua_dhip_login) [D]: the first with an empty password, answered by an
+ * error (268632079, or 401) whose params give realm, random and the
+ * encryption wanted; the second with the password as that encryption says:
+ *   Default    MD5(user:random:MD5(user:realm:pass)), upper-case hex
+ *   OldDigest  the 8-character gen1 hash
+ *   Plain      the password itself;  Basic  base64(user:pass)
+ * and authorityType / passwordType set to the encryption's name. Its
+ * other answers: 268632081 the account locked, 268632086 the device not
+ * initialised [C]. Live media is not part of it (a device answers
+ * streamReader.* and media.* with 400 [D]): video stays on DVRIP's second
+ * connection, or the device's RTSP. */
+#define DH_DHIP_PORT    5000
+#define DH_DHIP_MAGIC   0x50494844u     /* "DHIP" */
+#define DH_RPC_CHALLENGE  268632079     /* also 401 */
+#define DH_RPC_LOCKED     268632081
+#define DH_RPC_UNINIT     268632086
+
+void dh_dhip_header(uint8_t h[DH_HDR_LEN], uint32_t session, uint32_t id, size_t len);
+/* 1 when `h` is a DHIP header. */
+int  dh_is_dhip(const uint8_t h[DH_HDR_LEN]);
+/* The JSON's length in a DHIP header (message, else package length). */
+size_t dh_dhip_len(const uint8_t h[DH_HDR_LEN]);
+/* The second global.login's password for `encryption` ("Default",
+ * "OldDigest", "Plain", "Basic"; NULL or "": Default). Its length, or -1
+ * (an encryption this client does not know, or no room). */
+int  dh_rpc_password(char *out, size_t cap, const char *encryption, const char *user, const char *pass,
+                     const char *realm, const char *random);
+/* Why the second global.login failed (its error code): *auth 1 for the
+ * user or password and a locked account, 0 for an uninitialised device. */
+const char *dh_rpc_login_error(int code, int *auth);
+
 /* ---- DHAV ---------------------------------------------------------------------------- */
 
 enum { DHAV_P = 0xfc, DHAV_I = 0xfd, DHAV_B = 0xfb, DHAV_AUDIO = 0xf0, DHAV_AUX = 0xf1 };

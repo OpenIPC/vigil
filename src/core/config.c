@@ -853,6 +853,7 @@ static int camera_upgrade(cJSON *o, int k, seal_stats_t *st, schema_errors_t *er
             jset(o, "channel", cJSON_CreateNumber(a->channel)) < 0 ||
             jset(o, "stream", cJSON_CreateString(cam_stream_sub(a) ? "sub" : "main")) < 0 ||
             jset(o, "path", cJSON_CreateString(a->path)) < 0 ||
+            (a->transport[0] && jset(o, "transport", cJSON_CreateString(a->transport)) < 0) ||
             jset(o, "sub_path", cJSON_CreateString(a->sub_path)) < 0 ||
             jset(o, "onvif_port", cJSON_CreateNumber(a->onvif_port)) < 0 ||
             jset(o, "onvif_path", cJSON_CreateString(a->onvif_path)) < 0 ||

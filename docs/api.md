@@ -2087,6 +2087,7 @@ plain RTSP camera) is described by hand instead of `device`:
 | `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's; default 1 |
 | `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream's paths (`/stream1`); an `rtsp://` URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
+| `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
 
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),
 `dahua_tcp` `protocol: dahua`, `channel: N-1` (sub-stream derived),
