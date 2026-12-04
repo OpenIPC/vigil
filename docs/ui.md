@@ -265,7 +265,7 @@ to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ### A tile's toolbar
 
-While the pointer is on a camera's tile, a row of buttons comes up on the
+While the pointer moves on a camera's tile, a row of buttons comes up on the
 line of its icons (REC, the events: in their corner, bottom right by
 default, the line of the name), centred on that line and next to the
 icons on the tile's inner side, for that camera, each where the recorder
@@ -291,6 +291,9 @@ Quick playback; Snapshot last.
 ![A tile's toolbar](../tests/ui/tile_toolbar.png)
 ![Beside a recording camera's icons](../tests/ui/tile_toolbar_icons.png)
 ![In a 64-way split's tile: the name hidden meanwhile](../tests/ui/tile_toolbar64.png)
+
+The toolbar goes 2 s after the pointer stops (`TB_IDLE`), unless it
+rests on the toolbar itself; moving or a click brings it back.
 
 ### Digital zoom
 

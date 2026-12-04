@@ -21,7 +21,8 @@
  * right button opens a context menu: the main menu, Channels, Playback,
  * Record, PTZ, Display, Split and Exit.
  *
- * A tile's toolbar: while the pointer is on a camera's tile, buttons on
+ * A tile's toolbar: while the pointer moves on a camera's tile (gone
+ * TB_IDLE after it stops, unless on the toolbar), buttons on
  * the line of its icons, beside them, for that camera: Quick playback,
  * Snapshot, Talk and its sound (each where the recorder and the camera
  * have it, and as many as fit there). A snapshot says how it went on its
@@ -113,6 +114,7 @@
 #define NAV_POLL   100          /* ms */
 #define ARROW_EDGE UI_PX(80)    /* px from the left or right edge that bring up a page arrow */
 #define ARROW_IDLE 2000         /* ms without the pointer moving that put it away */
+#define TB_IDLE    2000         /* ... and a tile's toolbar, unless the pointer is on it */
 #define SAVE_DELAY 3000         /* ms after the last layout or page change that it is saved */
 /* After a layout change a tile is covered while its picture settles
  * (model->settling: another stream taking over, the picture changing
@@ -616,17 +618,28 @@ static void toolbar_refresh(int ch)
     if (c) toolbar_update(c);
 }
 
-/* The tile under the pointer gets its toolbar (polled with the bar's). */
+/* The tile under the pointer gets its toolbar (polled with the bar's)
+ * while the pointer moves: TB_IDLE after it stops, the toolbar goes,
+ * unless the pointer rests on the toolbar itself. Moving or a click
+ * (arrows_poll's arrow_moved_ms) brings it back. */
 static void hover_poll(void)
 {
     lv_point_t p;
-    int ch = -1;
+    int ch = -1, on_bar = 0;
     if (ui_pointer(&p) && lv_screen_active() == L.scr && !ui_popup_is_open() && !ui_ptz_is_open())
         for (int i = 0; i < L.n_cells; ++i) {
             lv_area_t a;
             lv_obj_get_coords(L.cells[i].obj, &a);
-            if (p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2) ch = L.cells[i].ch;
+            if (p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2) {
+                ch = L.cells[i].ch;
+                lv_obj_t *bar = L.cells[i].bar;
+                if (bar && !lv_obj_has_flag(bar, LV_OBJ_FLAG_HIDDEN)) {
+                    lv_obj_get_coords(bar, &a);
+                    on_bar = p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2;
+                }
+            }
         }
+    if (ch >= 0 && !on_bar && lv_tick_elaps(L.arrow_moved_ms) >= TB_IDLE) ch = -1;
     if (ch == L.hover_ch) return;
     int was = L.hover_ch;
     L.hover_ch = ch;

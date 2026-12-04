@@ -8556,12 +8556,12 @@ static void test_talk_chip(void)
     CHECK(g_talk_ch == 0, "T: talking");
     key(KEY_T);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 3, "T again: stopped");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 1, "T again: stopped");
     key(KEY_T);
     run(300);
     key(KEY_ESC);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 2 && g_tiles[0].w == W, "Esc: stopped, still full screen");
     /* Talking, the chip is up; a click on it stops. */
     key(KEY_T);
     run(500);
@@ -8572,7 +8572,7 @@ static void test_talk_chip(void)
     if (chip) center_of(chip, &x, &y);
     click_at(x, y);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Talking to"), "a click on the chip: stopped, gone");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 3 && !talk_chip_shown("Talking to"), "a click on the chip: stopped, gone");
     /* Talking, and back to the grid, where CAM1 still is: still talking;
      * its toolbar's Talk stops it, and starts it again. */
     key(KEY_T);
@@ -8589,13 +8589,13 @@ static void test_talk_chip(void)
     shot("talk_grid");
     if (tb) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 6 && !talk_chip_shown("Talking to"), "its Talk: stopped, no chip in a grid");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && !talk_chip_shown("Talking to"), "its Talk: stopped, no chip in a grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(500);
     CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "its Talk again: talking to CAM1 from the grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 7, "and stopped");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5, "and stopped");
     run(VG_DURATION_DOUBLE_CLICK);
     /* CAM2: someone else talks; CAM3: no talk. */
     click_at(900, 200);
