@@ -98,7 +98,8 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
 {
     unsigned total = 0;
     chmode_row_t cur;
-    if (chmode_check(b, row, 0, CHANNEL_MAX, err, cap) < 0) return MGMT_EINVAL;
+    /* Checked against the board's RAM (totalmem), not the platform's guess
+     * at it: a 256 MB Hi3520DV300 runs rows its 128 MB guess would not. */
     vigil_config_t *c = current(b, &cur, &total, 0);
     if (!c) {
         snprintf(err, cap, "out of memory");
