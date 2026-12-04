@@ -7006,7 +7006,13 @@ static void shots_storage(void)
         drag_row(grid, 5, 2, 0, 47);
     }
     shot("storage-schedule-painted");
+    /* Back to the default week: every kind's rows cleared, Continuous drawn. */
+    lv_obj_t *cb = find(TR(S_COPY_DAY), 1), *ar = cb ? lv_obj_get_parent(lv_obj_get_parent(cb)) : NULL;
+    int sk = 0;
+    lv_obj_t *kdd = ar ? nth_of_in(ar, &lv_dropdown_class, 1, &sk) : NULL;
+    if (kdd) dd_pick(kdd, 5);
     click_text(TR(S_CLEAR));
+    if (kdd) dd_pick(kdd, 0);
     click_text(TR(S_ALWAYS));
     nav_to("Disk Manager");
     lv_obj_t *fmt = disk_row("sdb") ? btn_in(disk_row("sdb"), TR(S_FORMAT)) : NULL;
