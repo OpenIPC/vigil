@@ -6490,7 +6490,15 @@ static void test_storage_pages(void)
               strspn(em->day[5], "M") == 48 && strspn(em->day[0], "-") == 48 && ei && ei->day[5][16] == 'I' &&
               ei->day[5][15] == '-',
           "saved: CAM1's Saturday not continuous, motion all day, AI 08:00-16:00 (%d entries)", c.n_schedules);
-    /* The day last painted (Saturday) to every day. */
+    /* The day last painted (Saturday) to every day: Copy's day follows the
+     * painting, the kinds' list sits after it. */
+    lv_obj_t *copy_btn = find(TR(S_COPY_DAY), 1), *acts = copy_btn ? lv_obj_get_parent(lv_obj_get_parent(copy_btn)) : NULL;
+    int seen_dd = 0;
+    lv_obj_t *day_dd = acts ? nth_of_in(acts, &lv_dropdown_class, 0, &seen_dd) : NULL;
+    seen_dd = 0;
+    lv_obj_t *kind_dd = acts ? nth_of_in(acts, &lv_dropdown_class, 1, &seen_dd) : NULL;
+    CHECK(day_dd && kind_dd && lv_dropdown_get_selected(day_dd) == 5 && lv_dropdown_get_selected(kind_dd) == 0,
+          "Copy's day is the day last painted (Saturday), the kinds' list on Continuous");
     click_text(TR(S_COPY_DAY));
     click_text(SAVE);
     run(100);
@@ -6499,12 +6507,30 @@ static void test_storage_pages(void)
     CHECK(c.n_schedules == 2 && !sched_entry(&c, 1, "record", "continuous") && em && strspn(em->day[0], "M") == 48 &&
               strspn(em->day[6], "M") == 48,
           "Copy the day: motion and AI every day, no continuous row (%d)", c.n_schedules);
+    /* Always and Clear on one kind: Motion, the other rows as they are. */
+    if (kind_dd) dd_pick(kind_dd, 1);
+    click_text(TR(S_CLEAR));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    ei = sched_entry(&c, 1, "record", "ai");
+    CHECK(!sched_entry(&c, 1, "record", "motion") && ei && ei->day[2][16] == 'I',
+          "Clear on Motion: the motion rows empty, AI kept");
+    click_text(TR(S_ALWAYS));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    em = sched_entry(&c, 1, "record", "motion");
+    CHECK(em && strspn(em->day[0], "M") == 48 && strspn(em->day[6], "M") == 48 && sched_entry(&c, 1, "record", "ai"),
+          "Always on Motion: motion all week, AI kept");
+    if (kind_dd) dd_pick(kind_dd, 5);
     click_text(TR(S_CLEAR));
     click_text(SAVE);
     run(100);
     config_get(&c);
     ec = sched_entry(&c, 1, "record", "continuous");
-    CHECK(c.n_schedules == 1 && ec && strspn(ec->day[3], "-") == 48, "Clear: an empty week, never recording");
+    CHECK(c.n_schedules == 1 && ec && strspn(ec->day[3], "-") == 48, "Clear on All events: an empty week, never recording");
+    if (kind_dd) dd_pick(kind_dd, 0);
     click_text(TR(S_ALWAYS));
     click_text(SAVE);
     run(100);
@@ -6564,7 +6590,9 @@ static void test_storage_pages(void)
     }
     CHECK(nch >= 2 && every_ch && c.n_schedules == 2 * nch,
           "All: CAM1's week with Tuesday's motion, every channel's (%d entries, %d channels)", c.n_schedules, nch);
+    if (kind_dd) dd_pick(kind_dd, 5);  /* every kind's rows */
     click_text(TR(S_CLEAR));
+    if (kind_dd) dd_pick(kind_dd, 0);
     if (every) lv_textarea_set_text(every, "60");
     click_text(SAVE);
     run(100);
