@@ -111,6 +111,15 @@ links it (`VIGIL_PLATFORM_AFE`, [below](#wiring-it-into-hi3520dv200)).
   its first byte, as the SDK's decoder drivers call it (`i2c_master_recv`
   with `buf[0] = reg`); `afe_i2c_open_dev()`'s two-message read would be
   taken there as a write of the register with a byte past the message.
+  On hi3521a the decoders sit on that controller (`/dev/i2c-0`), unless
+  the firmware found them only on two GPIOs it bit-banges and loaded the
+  gpioi2c driver for them: then `/dev/gpioi2c` is there and is used
+  (`hi3521a_pipe.c` `afe_bus()`). Xiongmai's AHB7004T-MH-V2 is such a
+  board: its NVP6114A takes its clock on GPIO12_6 and its data on
+  GPIO12_7, the I2C0 pads the other way round from the SoC's I2C_SDA and
+  I2C_SCL, so the controller cannot reach it (its own gpioi2c.ko clocks
+  bit 6 and shifts data on bit 7; qemu-bench with the stock application
+  on that bus: "SampleChipType_V1 ... 6114A").
 - **Finding chips.** `afe_probe(bus, devs, max)` scans 0x30–0x33 (pins
   SA1/SA0: `0 1 1 0 0 SA1 SA0`, the same figure in all six datasheets). It
   identifies each chip by DEV_ID at 0xF4 and REV_ID at 0xF5. It reads bank
