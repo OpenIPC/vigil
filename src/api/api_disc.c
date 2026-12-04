@@ -351,7 +351,8 @@ static int do_ip(struct mg_connection *conn)
 }
 
 /* A device described by hand: {"protocol", "address", "port", "user",
- * "password", "channel", "main", "sub"}. 0, or -1 (malformed). */
+ * "password", "channel", "main", "sub", "transport" (dahua_tcp: auto,
+ * dvrip, dhip)}. 0, or -1 (malformed). */
 static int manual_from(const cJSON *o, disc_manual_t *m)
 {
     memset(m, 0, sizeof *m);
@@ -365,6 +366,7 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
         { "password", offsetof(disc_manual_t, pass), sizeof m->pass },
         { "main", offsetof(disc_manual_t, main_path), sizeof m->main_path },
         { "sub", offsetof(disc_manual_t, sub_path), sizeof m->sub_path },
+        { "transport", offsetof(disc_manual_t, transport), sizeof m->transport },
     };
     for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, S[i].key);

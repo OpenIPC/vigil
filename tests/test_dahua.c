@@ -466,6 +466,51 @@ static void test_short_write(void)
     dahua_ctl_close(&c);
 }
 
+/* DHIP (dahua_proto.h): the header, the second global.login's password per
+ * encryption, its refusals; the expected hashes worked out apart, in
+ * Python's hashlib, as [C] dahua_logon_modes.py and [D] build them. */
+static void test_dhip(void)
+{
+    uint8_t h[DH_HDR_LEN];
+    dh_dhip_header(h, 0x11223344, 7, 120);
+    CHECK(dh_get32(h) == 0x20 && !memcmp(h + 4, "DHIP", 4) && dh_get32(h + 8) == 0x11223344 && dh_get32(h + 12) == 7 &&
+          dh_get32(h + 16) == 120 && dh_get32(h + 20) == 0 && dh_get32(h + 24) == 120 && dh_get32(h + 28) == 0,
+          "DHIP header");
+    CHECK(dh_is_dhip(h) && dh_dhip_len(h) == 120, "DHIP header recognised, its length");
+    h[24] = h[25] = 0;
+    CHECK(dh_dhip_len(h) == 120, "no message length: the package's");
+    dh_rpc_header(h, 1, 2, 3);
+    CHECK(!dh_is_dhip(h), "DVRIP's f6 is not DHIP");
+    char pw[96];
+    CHECK(dh_rpc_password(pw, sizeof pw, "Default", "admin", "pass word!", "Login to ABC123", "12345678") == 32 &&
+          !strcmp(pw, "CC93F9B0B8E058C698E44D38C30297C2"), "Default %s", pw);
+    CHECK(dh_rpc_password(pw, sizeof pw, NULL, "admin", "pass word!", "Login to ABC123", "12345678") == 32 &&
+          !strcmp(pw, "CC93F9B0B8E058C698E44D38C30297C2"), "no encryption named: Default");
+    CHECK(dh_rpc_password(pw, sizeof pw, "OldDigest", "admin", "admin", "r", "1") == 8 && !strcmp(pw, "6QNMIQGe"),
+          "OldDigest: gen1 %s", pw);
+    CHECK(dh_rpc_password(pw, sizeof pw, "Plain", "admin", "x y", "r", "1") == 3 && !strcmp(pw, "x y"), "Plain");
+    CHECK(dh_rpc_password(pw, sizeof pw, "Basic", "admin", "pass word!", "r", "1") > 0 &&
+          !strcmp(pw, "YWRtaW46cGFzcyB3b3JkIQ=="), "Basic %s", pw);
+    CHECK(dh_rpc_password(pw, sizeof pw, "2DCode", "admin", "a", "r", "1") < 0, "an encryption not made: -1");
+    CHECK(dh_rpc_password(pw, 8, "Default", "admin", "a", "r", "1") < 0, "no room: -1");
+    int auth;
+    CHECK(strstr(dh_rpc_login_error(DH_RPC_LOCKED, &auth), "locked") && auth, "locked: auth");
+    CHECK(strstr(dh_rpc_login_error(DH_RPC_UNINIT, &auth), "initialised") && !auth, "not initialised: not auth");
+    CHECK(strstr(dh_rpc_login_error(268632085, &auth), "password") && auth, "any other refusal: the password");
+
+    cam_addr_t a;
+    char why[96], out[160];
+    CHECK(cam_addr_from_url("dahua://admin:pw@10.0.0.9:37777/?ch=1&stream=sub&transport=dhip", &a, why, sizeof why) == 0 &&
+          !strcmp(a.transport, "dhip") && a.channel == 1, "transport=dhip read (%s)", why);
+    cam_addr_str(&a, out, sizeof out);
+    CHECK(!strcmp(out, "dahua://10.0.0.9:37777/?ch=1&stream=sub&transport=dhip"), "... and written: %s", out);
+    CHECK(cam_addr_from_url("dahua://10.0.0.9/?transport=rtsp", &a, why, sizeof why) < 0, "transport=rtsp refused: %s", why);
+    CHECK(cam_addr_from_url("dahua://10.0.0.9/", &a, why, sizeof why) == 0 && !strcmp(a.transport, "auto"),
+          "none: auto");
+    cam_addr_str(&a, out, sizeof out);
+    CHECK(!strstr(out, "transport"), "auto not written: %s", out);
+}
+
 int main(void)
 {
     test_login();
@@ -475,6 +520,7 @@ int main(void)
     test_urls();
     test_ctl();
     test_short_write();
+    test_dhip();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

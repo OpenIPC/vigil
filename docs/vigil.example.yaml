@@ -56,6 +56,11 @@ mode:
 #   stream: Stream. NETIP and Dahua: the channel's stream taken as this
 #     camera's main stream; sub leaves it without a sub-stream. One of: main,
 #     sub. Default main.
+#   transport: Dahua transport. Dahua: how its login and calls (events, PTZ,
+#     the clock, its settings) go. auto: DHIP, the newer JSON framing, on port
+#     5000 or the camera's port when the device answers it, else DVRIP; dvrip;
+#     dhip. The video is DVRIP's in each case. One of: auto, dvrip, dhip.
+#     Default auto.
 #   path: RTSP path. RTSP: the main stream's path and query on the camera,
 #     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /.
 #   sub_path: RTSP sub-stream path. RTSP: the sub-stream's path and query,
@@ -172,6 +177,7 @@ cameras:
     password: ""
     channel: 0
     stream: main
+    transport: auto
     path: /stream=0
     sub_path: ""
     name: Gate
@@ -206,6 +212,7 @@ cameras:
     password: ""
     channel: 0
     stream: main
+    transport: auto
     path: ""
     sub_path: ""
     name: Yard
@@ -240,6 +247,7 @@ cameras:
     password: ""
     channel: 0
     stream: main
+    transport: auto
     path: /live
     sub_path: ""
     name: Garage
@@ -998,10 +1006,9 @@ discovery:
   # Dahua's RTSP path is fixed. Default netip,onvif,dhip.
   prefer: "netip,onvif,dhip"
   # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
-  # own protocol (protocol dahua, its TCP port 37777: its events and PTZ over
-  # it too) rather than its RTSP path. Off: the RTSP path, which every Dahua
-  # camera has; Dahua's own protocol is not confirmed on a real camera yet.
-  # Default false.
+  # own protocol (protocol dahua: its login, events, PTZ and clock over DHIP
+  # or DVRIP, its video over DVRIP on TCP 37777) rather than its RTSP path.
+  # Off: the RTSP path, /cam/realmonitor. Default true.
   dahua_native: false
 
 # ONVIF server

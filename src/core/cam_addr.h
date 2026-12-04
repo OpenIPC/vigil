@@ -20,6 +20,9 @@
  *              theirs: the same channel's sub-stream)
  *   snapshot_path, snapshot_port   HTTP: where the camera gives a JPEG
  *              (same host and login; port 0: 80); "": none
+ *   transport  Dahua: the framing of its login and calls, auto (DHIP where
+ *              the device has it, else DVRIP), dvrip or dhip; the stream
+ *              is DVRIP's either way
  *   onvif_path, onvif_port   its ONVIF device service (same host and
  *              login); both unset: found from the host
  *
@@ -48,6 +51,7 @@ typedef struct {
     int  snapshot_port;
     char onvif_path[96];
     int  onvif_port;
+    char transport[8];              /* Dahua: "auto" ("": the same), "dvrip", "dhip" (dahua_ctl.h) */
 } cam_addr_t;
 
 /* "rtsp", "netip", "dahua", "capture": 1; anything else 0. */

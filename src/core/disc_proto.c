@@ -733,7 +733,7 @@ int disc_cred_ok(const char *s, int is_user)
     return s && strlen(s) < (size_t)(is_user ? CAM_USER_MAX : CAM_PASS_MAX);
 }
 
-static volatile int g_dahua_native;
+static volatile int g_dahua_native = 1;   /* discovery.dahua_native's default */
 
 void disc_set_dahua_native(int on) { g_dahua_native = on != 0; }
 int  disc_dahua_native(void) { return g_dahua_native; }
@@ -754,6 +754,7 @@ int disc_addr_with(const disc_device_t *d, unsigned proto, int native, const cha
     snprintf(a->user, sizeof a->user, "%s", user);
     snprintf(a->password, sizeof a->password, "%s", pass);
     snprintf(a->stream, sizeof a->stream, "main");
+    snprintf(a->transport, sizeof a->transport, "auto");
     if (proto == DISC_NETIP) {
         snprintf(a->protocol, sizeof a->protocol, "netip");
         a->port = d->netip_port ? d->netip_port : 34567;
@@ -763,9 +764,7 @@ int disc_addr_with(const disc_device_t *d, unsigned proto, int native, const cha
         snprintf(a->protocol, sizeof a->protocol, "dahua");
         a->port = d->dh_port ? d->dh_port : 37777;
     } else if (proto == DISC_DHIP) {
-        /* The RTSP path every Dahua camera has: the default, as it is the
-         * one known to work (Dahua's own protocol is not confirmed on a
-         * real camera yet). */
+        /* discovery.dahua_native off: the RTSP path every Dahua camera has. */
         snprintf(a->protocol, sizeof a->protocol, "rtsp");
         a->port = d->rtsp_port ? d->rtsp_port : 554;
         snprintf(a->path, sizeof a->path, "/cam/realmonitor?channel=1&subtype=0");

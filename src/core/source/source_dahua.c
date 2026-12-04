@@ -57,6 +57,7 @@
 
 typedef struct {
     dahua_ctl_t ctl;                        /* the login, RPC, events */
+    dahua_ctl_t media;                      /* ctl logged in over DHIP: DVRIP's login for the stream */
     dahua_ctl_t data;                       /* the stream */
     source_t   *s;
     int         text_mode;
@@ -98,6 +99,11 @@ static int dahua_create(source_t *s)
         free(d);
         return -1;
     }
+    if (dahua_ctl_init(&d->media, &s->addr, s->stop, err, sizeof err) < 0) {
+        free(d);
+        return -1;
+    }
+    d->media.transport = DH_TR_DVRIP;
     d->data.fd = -1;
     d->s = s;
     snprintf(s->host, sizeof s->host, "%s", d->ctl.host);
@@ -106,6 +112,11 @@ static int dahua_create(source_t *s)
 }
 
 static const char *stream_name(const dahua_src_t *d) { return d->ctl.stream ? "sub" : "main"; }
+
+/* The connection the live view is asked on: DVRIP's (DHIP carries no
+ * media, dahua_proto.h), the control connection itself unless that logged
+ * in over DHIP. */
+static dahua_ctl_t *media_ctl(dahua_src_t *d) { return d->ctl.dhip ? &d->media : &d->ctl; }
 
 /* ---- events -------------------------------------------------------------------------------- */
 
@@ -220,6 +231,21 @@ static void take_title(source_t *s, int secs)
     if (t && dahua_title_parse(t, d->ctl.channel, name, sizeof name) == 0 && name[0])
         snprintf(s->title, sizeof s->title, "%s", name);
     cJSON_Delete(t);
+    /* What the device is, once, for the log: magicBox's type and serial
+     * [D], and how it was logged in. A device without them says nothing. */
+    char type[48] = "", sn[48] = "";
+    const char *what[2] = { "magicBox.getDeviceType", "magicBox.getSerialNo" };
+    char *out[2] = { type, sn };
+    const char *key[2] = { "type", "sn" };
+    for (int i = 0; i < 2; ++i) {
+        cJSON *r = dahua_ctl_rpc(&d->ctl, what[i], NULL, 0, 3, NULL, err, sizeof err);
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(r, "params"), key[i]);
+        if (cJSON_IsString(v)) source_clean_name(v->valuestring, out[i], 48);
+        cJSON_Delete(r);
+    }
+    vg_log("dahua %s: %s%s%s%s, logged in over %s, %d channel%s", d->ctl.host, type[0] ? type : "a device",
+           sn[0] ? " (serial " : "", sn, sn[0] ? ")" : "", d->ctl.dhip ? "DHIP" : "DVRIP", d->ctl.channels,
+           d->ctl.channels == 1 ? "" : "s");
 }
 
 /* ---- starting and stopping the stream ----------------------------------------------------- */
@@ -232,7 +258,7 @@ static void text_send(dahua_src_t *d, const char *body)
     if (n <= 0 || (size_t)n >= sizeof t) return;
     uint8_t h[DH_HDR_LEN];
     dh_header(h, DH_CMD_TEXT, (size_t)n);
-    dahua_ctl_send(&d->ctl, h, t, (size_t)n);
+    dahua_ctl_send(media_ctl(d), h, t, (size_t)n);
 }
 
 /* The next packet of the stream connection that is `cmd` (f1, f4),
@@ -255,8 +281,18 @@ static int data_wait(source_t *s, int cmd)
 static int stream_start(source_t *s)
 {
     dahua_src_t *d = s->priv;
-    dahua_ctl_t *c = &d->ctl;
     char err[128], reply[512], body[320];
+    if (d->ctl.dhip && d->media.fd < 0) {
+        int auth = 0, unreach = 0;
+        d->media.quit = s->stop;
+        if (dahua_ctl_login(&d->media, &auth, &unreach, err, sizeof err) < 0) {
+            /* DHIP answered but DVRIP did not let the stream in: say which. */
+            snprintf(s->err, sizeof s->err, "video over DVRIP (port %d): %s", d->media.port, err);
+            s->fail = auth ? SRC_FAIL_AUTH : unreach ? SRC_FAIL_UNREACHABLE : SRC_FAIL_OTHER;
+            return -1;
+        }
+    }
+    dahua_ctl_t *c = media_ctl(d);
     d->data.host[0] = 0;
     snprintf(d->data.host, sizeof d->data.host, "%s", c->host);
     d->data.port = c->port;
@@ -341,7 +377,7 @@ static int stream_start(source_t *s)
 
 static void stream_stop(dahua_src_t *d)
 {
-    dahua_ctl_t *c = &d->ctl;
+    dahua_ctl_t *c = media_ctl(d);
     if (c->fd < 0) return;
     if (!d->text_mode) {
         uint8_t m[DH_HDR_LEN + 256];
@@ -370,6 +406,7 @@ static void dahua_close(source_t *s)
     events_clear(s);
     d->ev_attached = d->ev_tried = 0;
     dahua_ctl_hangup(&d->data);
+    dahua_ctl_hangup(&d->media);
     dahua_ctl_hangup(&d->ctl);
     dhav_reset(&d->dhav);
 }
@@ -522,6 +559,7 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
 {
     dahua_src_t *d = s->priv;
     dahua_ctl_heartbeat(&d->ctl);
+    if (d->ctl.dhip) dahua_ctl_heartbeat(&d->media);
     if (d->ctl.fd < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
@@ -537,10 +575,15 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
     }
-    struct pollfd p[2] = { { .fd = d->data.fd, .events = POLLIN }, { .fd = d->ctl.fd, .events = POLLIN } };
-    if (poll(p, 2, 1000) <= 0) return 0;
+    struct pollfd p[3] = { { .fd = d->data.fd, .events = POLLIN }, { .fd = d->ctl.fd, .events = POLLIN },
+                           { .fd = d->ctl.dhip ? d->media.fd : -1, .events = POLLIN } };
+    if (poll(p, 3, 1000) <= 0) return 0;
     if (p[1].revents && dahua_ctl_pump(&d->ctl, 0, s->err, sizeof s->err) < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
+        return -1;
+    }
+    if (p[2].revents && dahua_ctl_pump(&d->media, 0, s->err, sizeof s->err) < 0) {
+        snprintf(s->err, sizeof s->err, "the stream's DVRIP connection was lost");
         return -1;
     }
     d->emit = emit;
@@ -570,6 +613,7 @@ static void dahua_destroy(source_t *s)
     dahua_src_t *d = s->priv;
     if (!d) return;
     dahua_ctl_close(&d->data);
+    dahua_ctl_close(&d->media);
     dahua_ctl_close(&d->ctl);
     dhav_free(&d->dhav);
     free(d);

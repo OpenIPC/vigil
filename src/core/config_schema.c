@@ -393,6 +393,7 @@ static const char *const sched_events[] = { "", "continuous", "motion", "alarm",
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
+static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
@@ -480,6 +481,11 @@ static const schema_field_t camera_fields[] = {
       .label = "Stream",
       .help = "NETIP and Dahua: the channel's stream taken as this camera's main stream; sub leaves it "
               "without a sub-stream." },
+    { .key = "transport", ENUM(config_camera_t, addr.transport, cam_transports), .def_str = "auto", .live = 1,
+      .label = "Dahua transport",
+      .help = "Dahua: how its login and calls (events, PTZ, the clock, its settings) go. auto: DHIP, the "
+              "newer JSON framing, on port 5000 or the camera's port when the device answers it, else "
+              "DVRIP; dvrip; dhip. The video is DVRIP's in each case." },
     { .key = "path", STR(config_camera_t, addr.path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP path",
       .help = "RTSP: the main stream's path and query on the camera, /stream1, "
@@ -1537,11 +1543,11 @@ static const schema_field_t discovery_fields[] = {
       .check = check_prefer, .label = "Protocol order",
       .help = "Which protocol a camera found is added with when it answers more than one: "
               "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
-    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 0, .live = 1,
+    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 1, .live = 1,
       .label = "Dahua's own protocol",
-      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua, its TCP port "
-              "37777: its events and PTZ over it too) rather than its RTSP path. Off: the RTSP path, which "
-              "every Dahua camera has; Dahua's own protocol is not confirmed on a real camera yet." },
+      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua: its login, "
+              "events, PTZ and clock over DHIP or DVRIP, its video over DVRIP on TCP 37777) rather than its "
+              "RTSP path. Off: the RTSP path, /cam/realmonitor." },
 };
 
 static const schema_field_t onvif_server_fields[] = {

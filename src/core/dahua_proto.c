@@ -14,6 +14,7 @@
 #include "audio_fmt.h"
 #include "dahua_proto.h"
 #include "md5.h"
+#include "mbedtls/base64.h"
 
 uint32_t dh_get32(const uint8_t *p)
 {
@@ -178,6 +179,77 @@ const char *dh_login_error(int result, int *auth)
     case 0x0303: return "the user is logged in already";
     }
     return "refused";
+}
+
+/* ---- DHIP ---------------------------------------------------------------------------- */
+
+void dh_dhip_header(uint8_t h[DH_HDR_LEN], uint32_t session, uint32_t id, size_t len)
+{
+    memset(h, 0, DH_HDR_LEN);
+    dh_put32(h, 0x20);
+    dh_put32(h + 4, DH_DHIP_MAGIC);
+    dh_put32(h + 8, session);
+    dh_put32(h + 12, id);
+    dh_put32(h + 16, (uint32_t)len);
+    dh_put32(h + 24, (uint32_t)len);
+}
+
+int dh_is_dhip(const uint8_t h[DH_HDR_LEN]) { return dh_get32(h + 4) == DH_DHIP_MAGIC && h[0] == 0x20; }
+
+size_t dh_dhip_len(const uint8_t h[DH_HDR_LEN])
+{
+    uint32_t m = dh_get32(h + 24);
+    return m ? m : dh_get32(h + 16);
+}
+
+int dh_rpc_password(char *out, size_t cap, const char *encryption, const char *user, const char *pass,
+                    const char *realm, const char *random)
+{
+    const char *e = encryption && encryption[0] ? encryption : "Default";
+    int n = -1;
+    if (!strcmp(e, "Default")) {
+        size_t need = strlen(user) + strlen(realm) + strlen(pass) + strlen(random) + 48;
+        char *tmp = malloc(need), ha1[33], h2[33];
+        if (!tmp) return -1;
+        snprintf(tmp, need, "%s:%s:%s", user, realm, pass);
+        dh_md5_upper(tmp, ha1);
+        snprintf(tmp, need, "%s:%s:%s", user, random, ha1);
+        dh_md5_upper(tmp, h2);
+        memset(tmp, 0, need);
+        free(tmp);
+        n = snprintf(out, cap, "%s", h2);
+        memset(ha1, 0, sizeof ha1);
+    } else if (!strcmp(e, "OldDigest")) {
+        char g1[9];
+        dh_gen1_hash(pass, g1);
+        n = snprintf(out, cap, "%s", g1);
+        memset(g1, 0, sizeof g1);
+    } else if (!strcmp(e, "Plain")) {
+        n = snprintf(out, cap, "%s", pass);
+    } else if (!strcmp(e, "Basic")) {
+        size_t need = strlen(user) + strlen(pass) + 2, olen = 0;
+        char *tmp = malloc(need);
+        if (!tmp) return -1;
+        snprintf(tmp, need, "%s:%s", user, pass);
+        int r = mbedtls_base64_encode((unsigned char *)out, cap, &olen, (const unsigned char *)tmp, need - 1);
+        memset(tmp, 0, need);
+        free(tmp);
+        n = r == 0 ? (int)olen : -1;
+    }
+    return n >= 0 && (size_t)n < cap ? n : -1;
+}
+
+const char *dh_rpc_login_error(int code, int *auth)
+{
+    *auth = 0;
+    switch (code) {
+    case DH_RPC_LOCKED: *auth = 1; return "the account is locked (it unlocks after a while)";
+    case DH_RPC_UNINIT: return "the device is not initialised (set its password first)";
+    }
+    /* After the challenge the device has nothing else to refuse: the
+     * user or the password (devices differ in the code). */
+    *auth = 1;
+    return "wrong user or password";
 }
 
 /* ---- DHAV ---------------------------------------------------------------------------- */

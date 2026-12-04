@@ -707,10 +707,9 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 static const char *scheme_word(const char *proto)
 {
     if (!strcmp(proto, "netip")) return "NETIP";
-    /* The wire a channel uses: Dahua's own protocol is DVRIP (TCP 37777;
-     * its JSON-RPC rides inside it). DHIP is only discovery's, never a
-     * camera's connection; a Dahua camera added over RTSP says RTSP. */
-    if (!strcmp(proto, "dahua")) return "DVRIP";
+    /* Dahua's own protocol (DVRIP or DHIP underneath, dahua_ctl.h); a
+     * Dahua camera added over RTSP says RTSP. */
+    if (!strcmp(proto, "dahua")) return "Dahua";
     if (!strcmp(proto, "rtsp")) return "RTSP";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
@@ -2367,7 +2366,7 @@ static void autoadd_open(chans_t *c)
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua DVRIP (TCP 37777)\nDahua RTSP\nGeneric RTSP";
+static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nGeneric RTSP";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
                                      UI_MANUAL_RTSP };
 
@@ -2389,6 +2388,7 @@ typedef struct {
     lv_obj_t      *kb;
     lv_obj_t      *proto, *host, *port, *user, *pass, *devch, *mainp, *subp, *target, *name;
     lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint;
+    lv_obj_t      *transport, *row_transport;  /* Dahua's own protocol: Auto, DHIP, DVRIP */
     lv_obj_t      *test, *save, *result, *detail;
     lv_timer_t    *timer;
     unsigned       job;
@@ -2421,6 +2421,8 @@ static void man_rows(man_t *m)
     int rtsp = m->kind == UI_MANUAL_RTSP;
     if (rtsp) lv_obj_add_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
+    if (m->kind == UI_MANUAL_DAHUA_TCP) lv_obj_remove_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *paths[] = { m->row_main, m->row_sub };
     for (int i = 0; i < 2; ++i) {
         if (rtsp) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
@@ -2431,7 +2433,7 @@ static void man_rows(man_t *m)
         "The streams are asked from the camera (GetProfiles, GetStreamUri).",
         "RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.",
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
-        "Dahua's own protocol: main and sub-stream, events and PTZ on its TCP port.",
+        "Dahua's own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -2476,6 +2478,11 @@ static void man_read(man_t *m, ui_manual_t *u)
     if (m->kind == UI_MANUAL_RTSP) {
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
         snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
+    }
+    if (m->kind == UI_MANUAL_DAHUA_TCP) {
+        static const char *const tr[] = { "auto", "dhip", "dvrip" };
+        uint32_t i = lv_dropdown_get_selected(m->transport);
+        snprintf(u->transport, sizeof u->transport, "%s", tr[i < 3 ? i : 0]);
     }
     u->stored = m->edit_ch >= 0 ? m->edit_ch + 1 : 0;
 }
@@ -2729,6 +2736,13 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     r = man_row(m, "Device channel", &m->row_devch);
     m->devch = field(r, p, m->kb, "1", 120, 0, "0123456789", 3);
     ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
+    r = man_row(m, "Transport", &m->row_transport);
+    m->transport = lv_dropdown_create(r);
+    lv_dropdown_set_options(m->transport, "Auto\nDHIP\nDVRIP");
+    lv_obj_set_width(m->transport, UI_PX(160));
+    ui_focus_style(m->transport);
+    lv_group_add_obj(p->group, m->transport);
+    ui_label(r, "login and calls; video over DVRIP", VG_FONT_SM_LV, UI_C(TEXT2));
     m->mainp = field(man_row(m, "Main stream", &m->row_main), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->mainp, "/stream1");
     m->subp = field(man_row(m, "Sub-stream", &m->row_sub), p, m->kb, "", 520, 0, NULL, 255);
@@ -2798,7 +2812,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     lv_obj_set_width(m->detail, LV_PCT(100));
     lv_label_set_long_mode(m->detail, LV_LABEL_LONG_WRAP);
 
-    lv_obj_t *conn[] = { m->proto, m->host, m->port, m->user, m->pass, m->devch, m->mainp, m->subp };
+    lv_obj_t *conn[] = { m->proto, m->host, m->port, m->user, m->pass, m->devch, m->mainp, m->subp, m->transport };
     for (size_t i = 0; i < sizeof conn / sizeof conn[0]; ++i)
         lv_obj_add_event_cb(conn[i], man_edited_cb, LV_EVENT_VALUE_CHANGED, m);
     m->kind = UI_MANUAL_NETIP;
@@ -2813,6 +2827,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         lv_textarea_set_text(m->devch, num);
         lv_textarea_set_text(m->mainp, edit->main_path);
         lv_textarea_set_text(m->subp, edit->sub_path);
+        lv_dropdown_set_selected(m->transport, !strcmp(edit->transport, "dhip") ? 1 : !strcmp(edit->transport, "dvrip") ? 2 : 0);
         man_read(m, &m->orig);
         m->edited = 0;
         m->gen = M()->config_generation ? M()->config_generation() : 0;
@@ -2847,6 +2862,7 @@ static void edit_open(chans_t *c, int ch)
     slot_value(c, ch, "path", f.path, sizeof f.path);
     slot_value(c, ch, "sub_path", f.sub_path, sizeof f.sub_path);
     slot_value(c, ch, "onvif_path", f.onvif_path, sizeof f.onvif_path);
+    slot_value(c, ch, "transport", f.transport, sizeof f.transport);
     slot_value(c, ch, "port", num, sizeof num);
     f.port = atoi(num);
     slot_value(c, ch, "channel", num, sizeof num);

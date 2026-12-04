@@ -996,6 +996,7 @@ int main(int argc, char **argv)
             cam->addr = cli_cams[i];
             cam_addr_wipe(&cli_cams[i]);
             if (!cam->addr.stream[0]) snprintf(cam->addr.stream, sizeof cam->addr.stream, "main");
+            if (!cam->addr.transport[0]) snprintf(cam->addr.transport, sizeof cam->addr.transport, "auto");
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->metadata, sizeof cam->metadata, "auto");

@@ -1507,6 +1507,7 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
     snprintf(a->user, sizeof a->user, "%s", user);
     snprintf(a->password, sizeof a->password, "%s", m->pass);
     snprintf(a->stream, sizeof a->stream, "main");
+    snprintf(a->transport, sizeof a->transport, "auto");
     const char *why = NULL;
     switch (m->kind) {
     case DISC_MANUAL_NETIP:
@@ -1515,7 +1516,13 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
         break;
     case DISC_MANUAL_DAHUA_TCP:
         snprintf(a->protocol, sizeof a->protocol, "dahua");
+        snprintf(a->transport, sizeof a->transport, "auto");
         a->channel = ch - 1;
+        if (m->transport[0] && strcmp(m->transport, "auto") && strcmp(m->transport, "dvrip") &&
+            strcmp(m->transport, "dhip"))
+            why = "the transport is auto, dvrip or dhip";
+        else if (m->transport[0] && strcmp(m->transport, "auto"))
+            snprintf(a->transport, sizeof a->transport, "%s", m->transport);
         break;
     case DISC_MANUAL_DAHUA:
         snprintf(a->protocol, sizeof a->protocol, "rtsp");

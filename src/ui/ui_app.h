@@ -449,7 +449,7 @@ void ui_channels_add_at(int ch);
  * password "***"). */
 typedef struct {
     char protocol[8], host[128], user[64], pass[128], stream[8];
-    char path[256], sub_path[256], onvif_path[96];
+    char path[256], sub_path[256], onvif_path[96], transport[8];
     int  port, channel, onvif_port;
 } ui_cam_fields_t;
 

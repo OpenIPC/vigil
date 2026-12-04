@@ -397,10 +397,13 @@ static void test_devices(void)
     CHECK(disc_addr(&a, DISC_NETIP, "admin", "pw", &ca) == 0 &&
           !strcmp(cam_s(&ca), "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !ca.sub_path[0],
           "netip %s", cam_s(&ca));
-    CHECK(!disc_dahua_native() && disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
+    /* discovery.dahua_native, on by default: Dahua's own protocol, on the
+     * port its search gave; off: its RTSP path. */
+    CHECK(disc_dahua_native(), "dahua_native on by default");
+    disc_set_dahua_native(0);
+    CHECK(disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
           !strcmp(cam_s(&ca), "rtsp://admin@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
-          !strcmp(ca.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dhip %s", cam_s(&ca));
-    /* discovery.dahua_native: Dahua's own protocol, on the port its search gave. */
+          !strcmp(ca.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dhip, off: %s", cam_s(&ca));
     disc_set_dahua_native(1);
     CHECK(disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
           !strcmp(cam_s(&ca), "dahua://admin@10.0.0.50:37777/?ch=0&stream=main") && !ca.sub_path[0],

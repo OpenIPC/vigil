@@ -177,6 +177,7 @@ typedef struct {
     char sub_path[256];             /* RTSP: the same for the sub-stream; "" none */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" (the
                                      * screen shows the stored one so) is its camera's; 0: none */
+    char transport[8];              /* DAHUA_TCP: "auto" ("": the same), "dvrip", "dhip" (cam_addr.h) */
 } disc_manual_t;
 
 /* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),

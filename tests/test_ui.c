@@ -4621,7 +4621,8 @@ static void test_channels_manual(void)
     shot("manual_onvif");
     man_proto(UI_MANUAL_DAHUA_TCP);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "37777") && find("Device channel", 0) && !find("Main stream", 0) &&
-          find("events and PTZ on its TCP port", 1), "Dahua's own protocol: port 37777, a device channel");
+          find("video over DVRIP on this port", 1) && find("Transport", 0),
+          "Dahua's own protocol: port 37777, a device channel, its transport");
     shot("manual_dahua_tcp");
     man_proto(UI_MANUAL_DAHUA);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554"), "Dahua: RTSP port 554");

@@ -1891,6 +1891,7 @@ static void test_config_file(void)
         snprintf(a->password, sizeof a->password, "%s", logins[i].pass);
         snprintf(a->path, sizeof a->path, "%s", logins[i].path);
         snprintf(a->stream, sizeof a->stream, "main");
+        snprintf(a->transport, sizeof a->transport, "auto");
         memset(&e, 0, sizeof e);
         CHECK(schema_validate(&config_schema, &c, &e) == 0, "login %s valid: %s", logins[i].user,
               e.n ? e.e[0].msg : "");

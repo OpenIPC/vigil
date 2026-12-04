@@ -338,6 +338,7 @@ typedef struct {
     char main_path[256], sub_path[256];     /* RTSP: paths (or URLs on host:port, no credentials) */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
+    char transport[8];              /* DAHUA_TCP: "auto", "dvrip", "dhip" */
 } ui_manual_t;
 
 

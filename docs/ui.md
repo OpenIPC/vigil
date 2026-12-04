@@ -1868,8 +1868,9 @@ has no snapshot at all says so.
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
 **Manual add** opens a window for a camera that the search does not find:
-the protocol (NETIP (XMeye), ONVIF, Dahua DVRIP (TCP 37777): Dahua's own
-protocol, Dahua RTSP: its RTSP paths, Generic RTSP), the
+the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
+protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
+Dahua RTSP: its RTSP paths, Generic RTSP), the
 address or host name, the port (34567, 80, 37777, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password (any characters),
 the device's channel (an NVR's or DVR's; not for plain RTSP), and for
@@ -1896,7 +1897,7 @@ on its row), filled in from the camera's fields as the model shows them
 | Camera | Window |
 |---|---|
 | `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
-| `protocol: dahua`, `channel` N | Dahua DVRIP (TCP 37777), device channel N+1 |
+| `protocol: dahua`, `channel` N, `transport` | Dahua (TCP 37777, DHIP), device channel N+1, its Transport |
 | `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua RTSP, device channel N |
 | `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
 | any other `protocol: rtsp` | Generic RTSP, the paths |

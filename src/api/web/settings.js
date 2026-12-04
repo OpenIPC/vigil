@@ -249,7 +249,8 @@
     const uses = {
       host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture',
       password: (p) => p && p !== 'capture', channel: (p) => p === 'netip' || p === 'dahua' || p === 'capture',
-      stream: (p) => p === 'netip' || p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+      stream: (p) => p === 'netip' || p === 'dahua', transport: (p) => p === 'dahua',
+      path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
     };
     function edit(i) {
       editor.textContent = '';
