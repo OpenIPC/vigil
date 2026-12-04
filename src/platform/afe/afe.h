@@ -141,6 +141,8 @@ void afe_sleep_ms(unsigned ms);
 #define AFE_ADDR_FIRST 0x30     /* 7-bit 0b01100xx: Nextchip's (8-bit 0x60-0x66) */
 #define AFE_ADDR_TP_FIRST 0x44  /* 7-bit 0b10001xx: Techpoint's (8-bit 0x88-0x8E) */
 #define AFE_ADDR_TW_FIRST 0x28  /* 7-bit 0b01010xx: Techwell's (8-bit 0x50-0x56) */
+#define AFE_ADDR_TI_FIRST 0x5C  /* 7-bit 0x5C/0x5D: TI's TVP5150 (8-bit 0xB8/0xBA, I2CSEL) */
+#define AFE_ADDR_TI_COUNT 2
 
 typedef enum {
     AFE_CHIP_NVP6114,
@@ -170,6 +172,7 @@ typedef enum {
     AFE_CHIP_NVP6188,
     AFE_CHIP_JAGUAR1,
     AFE_CHIP_NVP6158_4P,        /* the NVP6158C's 4-port sibling */
+    AFE_CHIP_TVP5150,           /* TI TVP5150A/AM1, TVP5151: one CVBS input */
 } afe_chip_t;
 
 typedef struct {
@@ -262,6 +265,16 @@ int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max);
 /* One address: 0 and `dev` filled; AFE_EUNSUP when it answers with no
  * known ID, AFE_EIO when it does not answer. */
 int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev);
+/* The chips the last afe_probe() found answering with an ID that no
+ * driver takes, with the name a source gives the ID (Techpoint parts by
+ * 0xFF/0xFD, Nextchip ones by a DEV_ID with bit 7 set, at a Techwell
+ * address the TW2815 by its 0x59). Up to `max` into `out`; returns their
+ * number. */
+typedef struct {
+    uint8_t addr;               /* 7-bit */
+    char    name[40];
+} afe_unknown_t;
+int afe_probe_unknown(afe_unknown_t *out, int max);
 /* A chip whose ID a smaller one shares is identified as the smaller one:
  * DEV_ID 0x80 with its REV_ID is an NVP1918 or an NVP1914 R0/R1 alike
  * (HiSilicon's Hi3521 SDK nvp1918.h: NVP1914_R0 == NVP1918_R0 0x8000,

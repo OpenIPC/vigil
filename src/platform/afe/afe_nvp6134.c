@@ -338,15 +338,38 @@ static const afe_caps_t caps = {
 #undef B
 
 /* DEV_ID 0x90 with REV_ID 0x01 is the NVP6134C (p66). The vendor's driver
- * (common.h: NVP6134B_R0_ID) has the NVP6134B at the same ID, REV_ID 0. */
+ * (common.h: NVP6134B_R0_ID) has the NVP6134B at the same ID, REV_ID 0,
+ * and the NVP6134 at 0x91 (NVP6134_R0_ID); Xiongmai's Sofia names them
+ * alike (SampleChipType_V1: 0x91 "6134", 0x90 REV 0 "6134B", REV 1
+ * "6134C"). The vendor's video set-up is one for the three (video.c has no
+ * test of the ID; audio.c alone writes the NVP6134C's audio cascade
+ * otherwise, which vigil does not set), so the NVP6134 is driven as these
+ * are; Sofia too gives the 6134 and the 6134B one set of operations
+ * (fvideo_register). */
 static const char *rev_name(uint8_t rev)
 {
     return rev == 0x01 ? "NVP6134C" : rev == 0x00 ? "NVP6134B" : "NVP6134";
 }
 
+static const char *rev_name_6134(uint8_t rev)
+{
+    (void)rev;
+    return "NVP6134";
+}
+
 const afe_driver_t afe_nvp6134 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x90, .caps = &caps,
     .rev_name = rev_name,
+    .init = init, .set_inputs = set_inputs,
+    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
+    .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
+    .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
+    .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,
+};
+
+const afe_driver_t afe_nvp6134_91 = {
+    .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x91, .caps = &caps,
+    .rev_name = rev_name_6134,
     .init = init, .set_inputs = set_inputs,
     .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,

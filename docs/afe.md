@@ -74,6 +74,7 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `afe_nvp19xx.c` | the 960H CVBS family's shared driver |
 | `afe_nvp1914.c`, `afe_nvp1918.c` | NVP1914; NVP1918 and NVP1918C (variant data) |
 | `afe_nvp6168.c`, `afe_nvp6188.c`, `afe_jaguar1.c` | NVP6168C and NVP6168; NVP6188 (and the MIPI link code it shares); Jaguar1 (NVP6324) |
+| `afe_tvp5150.c` | TI TVP5150A/AM1 and TVP5151; its three short tables written in it as data, each line cited to Linux's driver (no generator: they are that driver's own register lists, 60 values) |
 | `afe_tw286x.c`, `afe_tw286x_seq.c` | the Techwell chips (one driver, variant data); the set-ups **generated** by `scripts/afe/tw_vendor.py` |
 | `afe_nvp6168_seq.c`, `afe_nvp6188_seq.c`, `afe_jaguar1_seq.c` | **generated** by `scripts/afe/nvp_vendor2.py` |
 | `afe_nvp6134_seq.c`, `afe_nvp6158_seq.c`, `afe_nvp6114_seq.c`, `afe_nvp19xx_seq.c`, `afe_nvp6124_seq.c`, `afe_tp2823_seq.c`, `afe_tp2802_seq.c`, `afe_tp2825_seq.c`, `afe_tp_rk_seq.c` | **generated** from the vendor drivers (see [Tables](#tables)) |
@@ -83,6 +84,7 @@ difference that matters is listed under [Discrepancies](#discrepancies).
 | `tests/test_afe.c`, `tests/test_afe_techpoint.c` | host tests on a fake I2C bus (the second: the Techpoint chips but the TP2823) |
 | `tests/test_afe_nextchip2.c` | the same for the newer Nextchip parts (256 banks: the MIPI ones use 0x20-0x23) |
 | `tests/test_afe_techwell.c` | the Techwell chips' host tests, a fake bus of their own |
+| `tests/test_afe_sofia.c` | the chips Xiongmai's Sofia tells apart (NVP6134 0x91, NVP1114/NVP1118), the ones reported and not driven, and the TVP5150 |
 
 CMake builds `vigil_afe` (static library) and `afe_demo` on every platform:
 plain C11 plus two Linux ioctls and `nanosleep`. hi3520dv200's vigild
@@ -122,6 +124,16 @@ links it (`VIGIL_PLATFORM_AFE`, [below](#wiring-it-into-hi3520dv200)).
   `afe_dev_t`. An 8-channel board made of two 4-channel chips gives two
   devices. `afe_identify()` checks a single address; `afe_name()` gives the
   name with its revision.
+- **Chips found, not driven.** A chip that answers with an ID no driver
+  takes is kept by `afe_probe()` for `afe_probe_unknown()`, named where a
+  source names the ID, so a board whose decoder is not driven says which
+  it carries rather than showing no decoder: Techpoint parts by 0xFF/0xFD
+  (TP2826/TP2827, TP2827C, or "Techpoint part 0x.. rev 0x.."), Nextchip
+  ones by a DEV_ID with bit 7 set, as every Nextchip ID has (NVP6188C for
+  bank 0 0xD2, else "Nextchip DEV_ID 0x.. (bank n)"; an address with no
+  such ID holds something else and is not reported), and at a Techwell
+  address the TW2815 by 0x59. The HiSilicon platforms log them: "analog
+  decoder TP2827C at 0x8a: found, not driven by vigil".
 - **What a chip can do.** `dev->caps` (`afe_caps_t`) gives:
   - inputs and ports;
   - `in_fmts`, the formats its inputs accept, and `partial_fmts`, those whose
@@ -346,6 +358,32 @@ TW2964 FN8288, TW2968). One driver, `afe_tw286x.c`, with a row per chip.
   `tests/test_afe_techwell.c` (101 checks, each value cited to a
   datasheet page or the vendor function) has run them.
 
+## TI TVP5150 (TVP5150A, TVP5150AM1, TVP5151)
+
+One CVBS (or S-Video) input to 8-bit BT.656, NTSC and PAL at 720 wide,
+27 MHz: `afe_tvp5150.c`, from Linux's driver (`drivers/media/i2c/tvp5150.c`,
+`tvp5150_reg.h`, GPL-2.0; its tables are TI's datasheet defaults). No TI
+datasheet was at hand.
+
+- **Addresses and identification.** 7-bit 0x5C and 0x5D (8-bit 0xB8/0xBA,
+  the I2CSEL pin), probed after the other families, reads only: 0x80/0x81
+  the device ID (0x51 0x50, or 0x51 0x51 the TVP5151), 0x82 the ROM's
+  major version (3 the TVP5150A, 4 the TVP5150AM1, 1 the TVP5151;
+  `tvp5150_detect_version`).
+- **Set-up** as the driver's reset and stream-on for a BT.656 bus with no
+  interrupt line: its default table, shared pins FID/VSYNC/GPCL/SCLK, the
+  AM1's BT.656.4 timing (0x30 = 0), its enable table, input AIP1A, and the
+  outputs YCbCr and clock on with the syncs embedded (MISC_CTL 0x6B). The
+  standard is forced per format (0x28: 0x02 NTSC, 0x04 PAL) and stays on
+  autoswitch before.
+- **Ports.** One input, one port, 27 MHz, no multiplexing, delay or phase.
+- **Detection and loss.** 0x88 bit 1 a signal; bits 1-3 (horizontal,
+  vertical and colour lock) then 0x8C [3:0]: 0x01 NTSC, 0x03 PAL (PAL-M,
+  PAL-Nc, NTSC 4.43 and SECAM have no format here).
+- **Picture.** Brightness 0x09, contrast 0x0C, saturation 0x0A (0-255, 128
+  the default), hue 0x0B (signed). VBI and S-Video are out of scope.
+- **Verified**: `tests/test_afe_sofia.c` on a fake bus only.
+
 ## How each chip is set
 
 - **NVP6134C** (from `nvp6134_drv.c`, `video.c`, `eq.c`):
@@ -556,14 +594,25 @@ The datasheet against the vendor driver, where it matters (vendor wins):
   the earlier parts). So `afe_identify()` counts four inputs for 0x80
   ("NVP1918/NVP1914"), the ones both have, and a board known to carry an
   NVP1918 gets all eight with `afe_full_inputs()`. REV_ID bit 6 marks
-  720H-only "B" parts; not handled yet.
+  the 720H-only "B" parts, the NVP1118B (at 0x80) and the NVP1114B (at
+  0x81): Xiongmai's Sofia names them so by REV_ID (AHB7008T-MH-V2
+  V4.03.R11, `PrintFvideoType`: 0x80 REV 0x40/0xC0 "NVP1118/4", 0x81 REV
+  0x40 "NVP1114_R2") and drives them as the NVP1918/NVP1914; HiSilicon's
+  Hi3521 SDK driver built for them (`-DNVP1118B`) sets the 720H mode only.
+  vigil names them by the bit and offers D1 only (`rev_caps`). That SDK
+  build also clocks 720H at 108 MHz (`VDEC_108M`) where vigil's SH720
+  runs at 144 MHz, as for the NVP1918: not ported, not run.
 - **NVP6134 / 6134B / 6134C**: the vendor driver (`common.h`) has
   DEV_ID 0x91 for the first NVP6134 (`NVP6134_R0_ID`) and 0x90 for both
   the NVP6134B and the NVP6134C, told apart by REV_ID (bank 0 0xF5):
   0x00 the B, 0x01 the C (the C's datasheet: DEV_ID 0x90, REV_ID 0x01,
   p39). The board reads 0x90 / 0x01: an NVP6134C, as its marking says.
-  vigil identifies 0x90 only (named by REV_ID); a 0x91 part is not
-  probed (no source for how it differs).
+  The 0x91 NVP6134 is driven as these are (`afe_nvp6134_91`): the
+  vendor's video set-up has no test of the ID (only `audio.c` writes the
+  NVP6134C's audio cascade otherwise, which vigil does not set), and
+  Xiongmai's Sofia (AHB7004T-MH-V2 V4.03.R11, `SampleChipType_V1`,
+  `fvideo_register`) names 0x91 "6134" and gives it the 6134B's
+  operations. Not run on a 0x91 chip.
 - **True D1**: JUAN's code runs the NVP19xx's 720H at a 108 MHz PLL (27 MHz
   per channel); the GM and HiSilicon drivers run SH720 at 144 MHz, as vigil
   does.
@@ -923,7 +972,9 @@ stop at 5MP: the 8MP formats have no class there.
 | chip | why |
 |---|---|
 | TP2824 | no usable source: [hardyyang74/scripts](https://github.com/hardyyang74/scripts) 0b9544e `c/driver/tp2824_reg.c` has empty 1080P set-ups; ID 0x24 stays unknown |
-| TP2827 | no source found on GitHub; the HiSilicon SDKs checked (Hi3521A V1.0.5.0, Hi3521DV100 V2.0.4.0, Hi3536 V2.0.2.0) carry no Techpoint driver but the Hi3521A's `tp2823` |
+| TP2826, TP2827 | no source with register set-ups; only Xiongmai's Sofia carries Techpoint's driver for them, compiled (`tp28xx_v73`, its `TP2826_*`/`TP2827_*_DataSet` and branches on the ID through every function). Identified and reported (see "Chips found, not driven"): 0xFF 0x26, 0xFD 0x01, which Sofia names "TP2826", and "TP2827" only on two of its boards after a board-specific strap read (0xF1 bit 4), so vigil names it "TP2826/TP2827". Sofia also runs its Techpoint code for 0x26 with 0xFD 0x00, 0x10 and 0x18, unnamed |
+| TP2827C | the same: 0xFF 0x27, 0xFD 0x0C, Sofia's "TP2827c"; reported, not driven |
+| TP2830, TP2831 | no source: no driver on GitHub, in the SDKs here or in Sofia; the `TP2831_*_DataSet` functions in artinchip's TP2825B driver are that chip's modes under borrowed names. Techpoint's product list gives both parallel outputs (two BT.656 ports on the TP2830, four on the TP2831: usable on HiSilicon given a source). Their IDs are not in any source either; one answering is reported as "Techpoint part 0x.. rev 0x.." |
 | TP2852 | no source found |
 | TP2854 (TP2854B) | MIPI CSI-2 only in both sources, [bkleiner/hdzero-goggle-linux](https://github.com/bkleiner/hdzero-goggle-linux) d200845 `sunxi-vin/modules/sensor/tp2854b.c` and [Fneger/chip-driver](https://github.com/Fneger/chip-driver) 43c3556 `CameraAD/tp2854` (a Hi3519 board's MIPI code): not usable on a HiSilicon DVR SoC; not driven |
 | TP2856 | only binaries: [openhisilicon/HIVIEW](https://github.com/openhisilicon/HIVIEW) `mod/mpp/3531d/ko/extdrv/hi_tp2856.ko` (and `hi_tp2854b.ko`), with headers `tp2854.h`/`tp2856.h`: no source |
@@ -1099,6 +1150,11 @@ are in the drivers but not driven here.
   `cvi_mpi/component/panel/cv181x/bt1120_nvp6021.h`): an AHD encoder.
 - **0xA2**, the raptor3 SDK's 1-port part, and the NVP6134E (0x80): in the
   lists, with no set-up of their own in any source.
+- **NVP6188C** (bank 0 0xD2): Xiongmai's Sofia identifies it ("6188c")
+  next to the NVP6188's 0xD0 and gives neither any set-up
+  (`fvideo_register`: "Register operation to 6188" with no operations);
+  Rockchip's NVP6188 driver accepts 0xD0 and 0xD3 only. Reported, not
+  driven.
 - **Coax** on the 6158 family (`nvp6158_coax_protocol.c`, also used by
   the NVP6168) and the Jaguar1 (`jaguar1_coax_protocol.c`): not ported
   yet, as for the NVP6158C.
@@ -1117,9 +1173,17 @@ implemented in this round.
 
 | chip | source | covers | licence |
 |---|---|---|---|
-| TW2815 (Techwell's older part, ID at 0x59) | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` | 4 × D1 | GPL-2.0+ |
+| TW2815 (Techwell's older part, ID at 0x59) | Linux mainline `drivers/media/pci/solo6x10/solo6x10-tw28.c` sets it up for the SOLO6x10's own capture, not a BT.656 port; no datasheet found. Identified and reported now (0x59 [7:3] = 0x04 when 0xFF is no TW286x ID, as `solo_tw28_init`), not driven | 4 × D1 | GPL-2.0+ |
 | CX26828 | HiSilicon Hi3520DV200 MPP 1.0.5.0 `mpp/extdrv/` (the tarball above) | 960H | vendor GPL |
-| NVP1104 / 1108 / 1118 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
+| NVP1104 / 1108 / 1914C | the GM8136 SDK above; JUAN's `ad_nvp1108*` | older D1/960H | GPL-2.0 / none |
+
+No source was found for these, so they are neither driven nor identified:
+Richnex's RN6314, RN6318 and RN6574 (no driver in the HiSilicon SDKs, the
+GM8136 or Novatek SDKs, Xiongmai's Sofia or on GitHub; the RN6752 has only
+fragments for MIPI boards, and its ID registers are not known here);
+Techwell's TW2804 (Linux's `drivers/media/i2c/tw2804.c` reads no ID), TW2802,
+TW2823, TW2824, TW2834, TW2835, TW2837, TW2867 and TW2869. JUAN's
+`ad_tw2826.c` (dulton/hidvr-git 964b614) is TW2868 code under that name.
 
 The Techpoint chips without a usable source are listed under
 [Techpoint](#techpoint), "Not driven"; the NVP6114A (DEV_ID 0x85, in the
