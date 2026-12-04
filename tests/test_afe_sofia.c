@@ -176,6 +176,13 @@ static void test_unknown(void)
     CHECK(probe() == 0 && nunk == 1 && !strcmp(unk[0].name, "Nextchip DEV_ID 0x87 (bank 0)") && unk[0].addr == 0x32,
           "DEV_ID 0x87 reported: %s", nunk ? unk[0].name : "-");
 
+    /* An empty address on a bus that reads it as 0xFF (gpioi2c: no NAK):
+     * 0xFF in both banks is no chip, not "Nextchip DEV_ID 0xFF". */
+    reset();
+    nvp(0x31, 0, 0xFF, 0x00);
+    fb[0x31].regs[1][0xF4] = 0xFF;
+    CHECK(probe() == 0 && nunk == 0, "0xFF in both banks not reported (%d)", nunk);
+
     /* Something at a Nextchip address with no Nextchip ID: not reported. */
     reset();
     nvp(0x30, 0, 0x12, 0x00);

@@ -411,12 +411,17 @@ static int identify_ti(afe_dev_t *d, afe_dev_t *dev)
 
 /* A Nextchip address answering with no ID a driver takes. Every Nextchip
  * DEV_ID has bit 7 set (0x80-0xD3 in every source); with neither bank's
- * 0xF4 so, the address holds something else and is not reported. Named
+ * 0xF4 so, the address holds something else and is not reported; nor is
+ * 0xFF in both, which is no chip on a bus that reads a missing one as 0xFF
+ * (gpioi2c, afe_i2c_open_gpioi2c). Named
  * where Sofia names the ID (SampleChipType_V1: bank 0 0xD2 "6188c", which
  * it identifies and gives no set-up, as it does 0xD0 "6188"). */
 static void nvp_unknown(uint8_t addr7, const uint8_t seen[2])
 {
     char name[sizeof g_unknown[0].name];
+    /* 0xFF in both banks is an empty address on a bus that cannot see a
+     * missing device: HiSilicon's gpioi2c reads one as 0xFF (no NAK). */
+    if (seen[0] == 0xFF && seen[1] == 0xFF) return;
     if (seen[0] == 0xD2) snprintf(name, sizeof name, "NVP6188C");
     else if (seen[0] & 0x80) snprintf(name, sizeof name, "Nextchip DEV_ID 0x%02X (bank 0)", seen[0]);
     else if (seen[1] & 0x80) snprintf(name, sizeof name, "Nextchip DEV_ID 0x%02X (bank 1)", seen[1]);
