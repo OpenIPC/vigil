@@ -170,11 +170,11 @@ static void test_unknown(void)
     CHECK(probe() == 0 && nunk == 1 && unk[0].addr == 0x30 && !strcmp(unk[0].name, "NVP6188C"),
           "NVP6188C reported: %d, %s", nunk, nunk ? unk[0].name : "-");
 
-    /* An unknown Nextchip ID, named by its number (the NVP6114A's 0x85 here). */
+    /* An unknown Nextchip ID, named by its number (0x87: no driver takes it). */
     reset();
-    nvp(0x32, 0, 0x85, 0x00);
-    CHECK(probe() == 0 && nunk == 1 && !strcmp(unk[0].name, "Nextchip DEV_ID 0x85 (bank 0)") && unk[0].addr == 0x32,
-          "DEV_ID 0x85 reported: %s", nunk ? unk[0].name : "-");
+    nvp(0x32, 0, 0x87, 0x00);
+    CHECK(probe() == 0 && nunk == 1 && !strcmp(unk[0].name, "Nextchip DEV_ID 0x87 (bank 0)") && unk[0].addr == 0x32,
+          "DEV_ID 0x87 reported: %s", nunk ? unk[0].name : "-");
 
     /* Something at a Nextchip address with no Nextchip ID: not reported. */
     reset();
