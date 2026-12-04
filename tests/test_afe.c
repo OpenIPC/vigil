@@ -1127,7 +1127,8 @@ static void test_nvp6124(void)
           "0x84 in bank 0: NVP6124 (sdk common.h NVP6124_R0_ID), 4 ports");
     fake_reset();
     fake_chip(0x30, 0, 0x85, 0x00);
-    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 0, "0x85 (NVP6114A): not driven");
+    CHECK(afe_probe(&bus, devs, AFE_MAX_CHIPS) == 1 && devs[0].caps->chip == AFE_CHIP_NVP6114A,
+          "0x85: the NVP6114A (test_nvp6114a)");
 
     /* The module's load: the PAL common tables (nvp6124_pal_common_init,
      * its nvp6124_mode default), then nvp6124_system_init's PLL. */
@@ -1245,6 +1246,74 @@ static void test_nvp6124(void)
     CHECK(afe_pic_set(&d, 1, AFE_PIC_BRIGHTNESS, 60) == 0 && reg_now(0x30, 0, 0x0D) == 0x08 + 20,
           "brightness: the format's 0x08 + 10 steps");
     CHECK(afe_pic_caps(&d) == (1u << AFE_PICS) - 1 && !afe_coax_has(&d), "picture yes, coax no");
+}
+
+/* The NVP6114A: the NVP6124's tables, two ports as the stock firmware of
+ * Xiongmai's AHB7004T-MH-V2 sets them ("xm": Sofia nvp6114a_set_portmode,
+ * 0x324774) and the SDK's video.c nvp6114a_set_portmode. */
+static void test_nvp6114a(void)
+{
+    fake_reset();
+    afe_dev_t d;
+    memset(&d, 0, sizeof d);
+    fake_chip(0x30, 0, 0x85, 0x00);
+    CHECK(afe_identify(&bus, 0x30, &d) == 0 && d.caps->chip == AFE_CHIP_NVP6114A && d.caps->ports == 2 &&
+              !strcmp(afe_name(&d), "NVP6114A"), "0x85 in bank 0: NVP6114A (xm 0x32ab54), 2 ports");
+    CHECK(afe_init(&d) == 0, "init");
+    CHECK(find_w(0, 0x30, 9, 0x50, 0x46) >= 0 && find_w(0, 0x30, 1, 0x82, 0x14) >= 0,
+          "the NVP6124's PAL tables and PLL (xm: the NVP6124's driver table)");
+    afe_fmt_t f[AFE_MAX_INPUTS];
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "720P25");
+    for (int ch = 0; ch < 4; ++ch)
+        CHECK(last(0x30, 0, (uint8_t)(0x81 + ch)) == 0x07 && last(0x30, 9, (uint8_t)(0x50 + 4 * ch)) == 0x46,
+              "720P25 ch%d as on the NVP6124", ch);
+
+    /* xm's 720P mode: 2MUX_HD on both ports, two inputs each. */
+    afe_port_cfg_t p0 = { .mux = 2, .in = { 0, 1 }, .delay = -1 }, p1 = { .mux = 2, .in = { 2, 3 }, .delay = -1 };
+    CHECK(afe_port_rate_khz(&d, &p0) == 148500, "2x720P: 148.5 MHz");
+    fake_log_clear();
+    CHECK(afe_set_port(&d, 0, &p0) == 0 && afe_set_port(&d, 1, &p1) == 0, "ports 1 and 2");
+    CHECK(last(0x30, 0, 0x56) == 0x10 && reg_now(0x30, 1, 0xC2) == 0x10 && reg_now(0x30, 1, 0xC3) == 0x10 &&
+              reg_now(0x30, 1, 0xC4) == 0x32 && reg_now(0x30, 1, 0xC5) == 0x32 && reg_now(0x30, 1, 0xC6) == 0x32 &&
+              reg_now(0x30, 1, 0xC7) == 0x32 && reg_now(0x30, 1, 0xC8) == 0x22 && reg_now(0x30, 1, 0xC9) == 0x22 &&
+              reg_now(0x30, 1, 0xCD) == 0x66 && reg_now(0x30, 1, 0xCF) == 0x66 && reg_now(0x30, 1, 0xCA) == 0xFF,
+          "2MUX_HD: 0x56 0x10, 0xC2+2p pairs, 0xC6/7 = 0xC4/5, 0xC8+p 0x22, 0xCD+2p 0x66, 0xCA 0xFF (xm case 6)");
+    for (int i = 0; i < fb.nlog; ++i)
+        if (fb.log[i].bank == 1 && (fb.log[i].reg == 0xC0 || fb.log[i].reg == 0xC1 || fb.log[i].reg == 0xCC ||
+                                    fb.log[i].reg == 0xCE)) {
+            CHECK(0, "an NVP6124-only port register written: 1:%02X", fb.log[i].reg);
+            break;
+        }
+
+    /* SD: 2MUX_SD, 74.25 MHz (xm case 4). */
+    all(f, AFE_FMT_CVBS_PAL_960H);
+    CHECK(afe_set_inputs(&d, f) == 0, "960H PAL");
+    CHECK(afe_set_port(&d, 0, &p0) == 0 && reg_now(0x30, 1, 0xC8) == 0x22 && reg_now(0x30, 1, 0xCD) == 0x46,
+          "2MUX_SD: 0xC8 0x22, clock 0x46");
+    /* 720P halves: 2MUX_HD_X at 74.25 MHz, 0x46 as xm (case 5; the SDK's 0x66). */
+    all(f, AFE_FMT_AHD_720P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "720P25");
+    p0.half = 1;
+    CHECK(afe_port_rate_khz(&d, &p0) == 74250 && afe_set_port(&d, 0, &p0) == 0 && reg_now(0x30, 1, 0xC8) == 0x11 &&
+              reg_now(0x30, 1, 0xCD) == 0x46, "2MUX_HD_X: 0xC8 0x11, clock 0x46 (xm)");
+    /* 1080N: 2MUX_FHD_X (xm case 7). */
+    afe_set_port(&d, 0, NULL);
+    afe_set_port(&d, 1, NULL);
+    all(f, AFE_FMT_AHD_1080P25);
+    CHECK(afe_set_inputs(&d, f) == 0, "1080P25");
+    p1.half = 1;
+    CHECK(afe_port_rate_khz(&d, &p1) == 148500 && afe_set_port(&d, 1, &p1) == 0 && reg_now(0x30, 1, 0xC9) == 0x11 &&
+              reg_now(0x30, 1, 0xCF) == 0x66, "2MUX_FHD_X: 0xC9 0x11, clock 0x66");
+    /* One input: 1MUX_FHD (xm case 3), the channel in both slots. */
+    afe_port_cfg_t one = { .mux = 1, .in = { 2 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &one) == 0 && reg_now(0x30, 1, 0xC2) == 0x22 && reg_now(0x30, 1, 0xC3) == 0x22 &&
+              reg_now(0x30, 1, 0xC8) == 0x00 && reg_now(0x30, 1, 0xCD) == 0x66, "1MUX_FHD: 0x22 0x22, 0x00, 0x66");
+    /* Not offered: two full 1080P (297 MHz), four on a port. */
+    p1.half = 0;
+    CHECK(afe_set_port(&d, 1, &p1) == AFE_EUNSUP, "2MUX_FHD (297 MHz): no");
+    afe_port_cfg_t four = { .mux = 4, .in = { 0, 1, 2, 3 }, .delay = -1 };
+    CHECK(afe_set_port(&d, 0, &four) != 0, "4-mux: no");
 }
 
 static void test_nvp6124b(void)
@@ -1454,6 +1523,7 @@ int main(void)
     test_picture();
     test_nvp6124();
     test_nvp6124b();
+    test_nvp6114a();
     test_tp2823();
     test_plan_wired();
     printf("%d checks, %d failed\n", g_checks, g_fail);

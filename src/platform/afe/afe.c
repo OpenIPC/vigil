@@ -277,6 +277,7 @@ int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rat
 
 static const afe_driver_t *const drivers[] = {
     &afe_nvp6134, &afe_nvp6158, &afe_nvp6124, &afe_nvp6124b,   /* DEV_ID in bank 0 */
+    &afe_nvp6114a,
     &afe_nvp6114, &afe_nvp1914, &afe_nvp1918, &afe_nvp1918c,   /* in bank 1 */
     &afe_tp2823,                                                /* Techpoint: 0xFE/0xFF */
     &afe_tp2802, &afe_tp2822, &afe_tp2825, &afe_tp2850, &afe_tp2860,  /* Techpoint, by 0xFF */

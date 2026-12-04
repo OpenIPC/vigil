@@ -170,6 +170,7 @@ typedef enum {
     AFE_CHIP_NVP6188,
     AFE_CHIP_JAGUAR1,
     AFE_CHIP_NVP6158_4P,        /* the NVP6158C's 4-port sibling */
+    AFE_CHIP_NVP6114A,          /* the NVP6124's 2-port sibling (afe_nvp6124.c) */
 } afe_chip_t;
 
 typedef struct {

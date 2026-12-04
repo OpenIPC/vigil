@@ -209,6 +209,30 @@ static void test_nvp6124(void)
     test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 128, "one NVP6124B", "4x720p", "4x1080p");
 }
 
+/* The NVP6114A as Xiongmai's AHB7004T-MH-V2 runs it (Hi3520DV300, 256 MB;
+ * its Sofia's nvp6114a_set_portmode on ports 1 and 2): two inputs a port,
+ * 2MUX_HD for 720P, 2MUX_FHD_X for 1080N, 2MUX_SD for 960H; no 297 MHz. */
+static void test_nvp6114a(void)
+{
+    afe_dev_t d[AFE_MAX_CHIPS];
+    CHECK(board_id(1, d, 0x85) == 1 && d[0].caps->chip == AFE_CHIP_NVP6114A && d[0].nwired == 0 &&
+              d[0].caps->ports == 2, "an NVP6114A: its two ports, in order");
+    afe_plan_t p;
+    hi3521a_vi_t vi;
+    int ok = afe_plan_ex(d, 1, "720P", 4, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 2, &p) == 0 &&
+             hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) == 0;
+    CHECK(ok && p.mux == 2 && p.nport == 2 && p.rate_khz == 148500 && !vi.dual_edge && vi.in[3].dev == 1,
+          "4x720P: 2MUX_HD on both ports, 148.5 MHz, input 4 on VI dev 1");
+    ok = afe_plan_ex(d, 1, "1080N", 4, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 2, &p) == 0 &&
+         hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) == 0;
+    CHECK(ok && p.mux == 2 && p.half && p.rate_khz == 148500, "4x1080N: 2MUX_FHD_X, 148.5 MHz");
+    CHECK(afe_plan_ex(d, 1, "1080P", 4, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, 2, &p) != 0,
+          "4x1080P: would need 297 MHz, not offered");
+    test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6114A", "4x720p", "4x1080p");
+    test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6114A", "4x1080n", NULL);
+    test_budget(d, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6114A", "4x960h", NULL);
+}
+
 int main(void)
 {
     afe_dev_t one[AFE_MAX_CHIPS], two[AFE_MAX_CHIPS];
@@ -227,6 +251,7 @@ int main(void)
     test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 128, "one NVP6134", "4x960h", "4x1080p");
     test_budget(NULL, 0, HI3521A_MODEL_HI3521A, 256, "NVR", "8xip", NULL);
     test_nvp6124();
+    test_nvp6114a();
     test_budget(NULL, 0, HI3521A_MODEL_HI3520DV300, 128, "NVR", "4xip", "8xip");
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

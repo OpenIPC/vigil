@@ -84,7 +84,7 @@ int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
-extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_tp2823;
+extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_nvp6114a, afe_tp2823;
 /* Techwell (afe_tw286x.c): the driver of the chip whose ID (0xFF [7:3])
  * this is, NULL none. */
 const afe_driver_t *tw286x_match(uint8_t dev_id);
