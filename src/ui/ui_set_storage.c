@@ -323,6 +323,8 @@ typedef struct {
     week_t     all;                     /* All's: once painted, every channel's */
     ui_week_t *grid;
     lv_obj_t  *cam, *tab_btn[TABS], *brush_btn[2];
+    lv_obj_t  *day_dd;                  /* the day Copy copies: the day last painted, or picked */
+    lv_obj_t  *kind_dd;                 /* the rows Always and Clear fill: a kind, or every kind */
     lv_obj_t  *rec_box, *snap_box;      /* what only one tab has */
     lv_obj_t  *pre, *post;              /* record.pre_s, post_s; NULL without them */
     int        pre0, post0;
@@ -382,7 +384,13 @@ static void all_apply(sched_t *sc)
     for (int c = 0; c < sc->n; ++c) memcpy(sc->week[sc->tab][c], sc->all, sizeof sc->all);
 }
 
-static void painted(void *user) { all_apply(user); }
+/* A paint: All's week to every channel, and Copy's day follows it. */
+static void painted(void *user)
+{
+    sched_t *sc = user;
+    all_apply(sc);
+    if (sc->day_dd) lv_dropdown_set_selected(sc->day_dd, (uint32_t)(sc->grid->cy / EVK));
+}
 
 static void brush_set(sched_t *sc, int i)
 {
@@ -417,23 +425,30 @@ static void cam_cb(lv_event_t *e)
 
 enum { ACT_COPY_DAY, ACT_ALWAYS, ACT_CLEAR };
 
+/* Copy: the picked day's rows (every kind) to the other six days. Always
+ * and Clear: the picked kind's rows all week, drawn or empty, the other
+ * kinds' as they are; "All events" every kind's (Always: each row its own
+ * letter all week). */
 static void act_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     int act = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     char(*w)[SLOTS + 1] = shown(sc);
-    int day = sc->grid->cy / EVK;
+    int day = sc->day_dd ? (int)lv_dropdown_get_selected(sc->day_dd) : sc->grid->cy / EVK;
+    int kind = sc->kind_dd ? (int)lv_dropdown_get_selected(sc->kind_dd) : EVK;
+    if (day < 0 || day > 6) day = 0;
     switch (act) {
     case ACT_COPY_DAY:
         for (int d = 0; d < 7; ++d)
             if (d != day) memcpy(w[d * EVK], w[day * EVK], (size_t)EVK * (SLOTS + 1));
         ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[day]);
         break;
-    case ACT_ALWAYS:                    /* continuous all week, the event rows as they are */
-        for (int d = 0; d < 7; ++d) memset(w[d * EVK], 'C', SLOTS);
-        break;
+    case ACT_ALWAYS:
     case ACT_CLEAR:
-        for (int r = 0; r < WROWS; ++r) memset(w[r], '-', SLOTS);
+        for (int d = 0; d < 7; ++d)
+            for (int k = 0; k < EVK; ++k)
+                if (kind >= EVK || k == kind)
+                    memset(w[d * EVK + k], act == ACT_ALWAYS ? k_ev_letters[k] : '-', SLOTS);
         break;
     }
     all_apply(sc);
@@ -589,14 +604,33 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
     for (int k = 0; k < EVK; ++k) legend(leg, slot_color(k_ev_letters[k]), TR(ev_text[k]));
 
+    /* Copy: a day picked (the day last painted, by default) to the other
+     * days. Always and Clear: the rows of the kind picked, or of every one. */
     lv_obj_t *acts = ui_set_hbox(pane);
+    char days[7 * 4] = "";
+    for (int d = 0; d < 7; ++d) {
+        strcat(days, k_day_names[d]);
+        if (d < 6) strcat(days, "\n");
+    }
+    sc->day_dd = ui_set_dropdown(s, acts, days, 0, 110);
     act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_DAY), ACT_COPY_DAY);
-    act_btn(sc, acts, NULL, TR(S_ALWAYS), ACT_ALWAYS);
-    act_btn(sc, acts, NULL, TR(S_CLEAR), ACT_CLEAR);
+    lv_obj_t *fill = ui_set_hbox(acts);
+    lv_obj_set_style_pad_left(fill, VG_SPACE_XL, 0);
+    char kinds[EVK * 16 + 16] = "";
+    for (int k = 0; k < EVK; ++k) {
+        strcat(kinds, TR(ev_text[k]));
+        strcat(kinds, "\n");
+    }
+    strcat(kinds, "All events");
+    sc->kind_dd = ui_set_dropdown(s, fill, kinds, 0, 190);
+    act_btn(sc, fill, NULL, TR(S_ALWAYS), ACT_ALWAYS);
+    act_btn(sc, fill, NULL, TR(S_CLEAR), ACT_CLEAR);
     ui_set_note(pane, "Each day has a row per kind of event: a half hour records (takes pictures) when its "
                       "Continuous row is drawn, or the row of an event that goes on. Draw or Erase with a click or "
-                      "a drag; with a keyboard the arrows move over the rows and Space paints. All: what is drawn "
-                      "is every channel's. A channel with nothing drawn on Record records all the time.",
+                      "a drag; with a keyboard the arrows move over the rows and Space paints. Copy copies the day "
+                      "picked (the day last drawn on) to the other days; Always and Clear fill or empty the rows of "
+                      "the kind picked, or of every kind, all week. All: what is drawn is every channel's. A "
+                      "channel with nothing drawn on Record records all the time.",
                 UI_C(TEXT2));
     rows_t r;
     if (rows_load(&r, "record") == 0) {

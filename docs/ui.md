@@ -662,9 +662,13 @@ a vehicle, an animal, a line crossed, a field entered; Alarm the camera's
 alarm input or other alarm, or an alarm rule's Record action (Alarm,
 below); POS a sale at a POS terminal, which nothing reports yet (the row is
 there for when something does). With All chosen the grid shows the channel
-shown before it, and what is drawn on it is every channel's. Copy the day
-to all days (the day last painted), Always (Continuous all week, the event
-rows kept), Clear. Edits are kept until Save; a week as it is by default
+shown before it, and what is drawn on it is every channel's. Under the
+grid: a day list and "Copy to every day" (the day picked to the other six,
+every kind's rows; the list follows the day last painted), then a kind list
+(Continuous, Motion, Alarm, AI, POS, All events) with Always and Clear,
+which fill or empty that kind's rows all week (All events: every kind's,
+each row its own letter) and keep the other kinds' rows. Edits are kept
+until Save; a week as it is by default
 (Record: Continuous all week; Snapshot: nothing) writes no entry, a Record
 week with nothing drawn writes its Continuous row empty (never recorded).
 Under the grid, on Record: "Before an event (s)" (`record.pre_s`) and "After

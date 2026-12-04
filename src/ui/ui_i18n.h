@@ -141,7 +141,7 @@
     X(S_EV_POS, "POS") \
     X(S_DRAW, "Draw") \
     X(S_ERASE, "Erase") \
-    X(S_COPY_DAY, "Copy the day to all days") \
+    X(S_COPY_DAY, "Copy to every day") \
     X(S_ALWAYS, "Always") \
     X(S_CLEAR, "Clear") \
     X(S_SNAP_EVERY, "Continuous: a picture every (s)") \
