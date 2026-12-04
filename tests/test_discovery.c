@@ -490,7 +490,9 @@ static void test_devices(void)
           disc_proto_bits("netip,ftp") == 0, "proto bits");
     CHECK(disc_set_prefer("dhip") == 0 && disc_set_prefer("onvif,netip,dhip") == 0 && disc_set_prefer("x") < 0,
           "prefer");
-    disc_set_prefer("netip,onvif,dhip");
+    CHECK(disc_set_prefer("netip,sadp,onvif,dhip") == 0 && disc_set_prefer("hikvision,dhip") == 0,
+          "prefer with sadp");
+    disc_set_prefer("netip,sadp,onvif,dhip");
 }
 
 /* ---- the table, filled as answers come ------------------------------------------------- */

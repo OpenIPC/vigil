@@ -17,7 +17,8 @@
 
 const char *disc_proto_name(unsigned proto)
 {
-    return proto == DISC_NETIP ? "netip" : proto == DISC_ONVIF ? "onvif" : proto == DISC_DHIP ? "dhip" : "";
+    return proto == DISC_NETIP ? "netip" : proto == DISC_ONVIF ? "onvif" : proto == DISC_DHIP ? "dhip"
+         : proto == DISC_SADP ? "sadp" : "";
 }
 
 unsigned disc_proto_bits(const char *list)
@@ -31,6 +32,8 @@ unsigned disc_proto_bits(const char *list)
         else if (n == 5 && !strncasecmp(p, "netip", 5)) bits |= DISC_NETIP;
         else if (n == 5 && !strncasecmp(p, "onvif", 5)) bits |= DISC_ONVIF;
         else if (n == 4 && !strncasecmp(p, "dhip", 4)) bits |= DISC_DHIP;
+        else if (n == 4 && !strncasecmp(p, "sadp", 4)) bits |= DISC_SADP;
+        else if (n == 9 && !strncasecmp(p, "hikvision", 9)) bits |= DISC_SADP;
         else return 0;
         p += n;
     }
@@ -669,11 +672,12 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     }
     FILL(mac); FILL(mask); FILL(gateway); FILL(vendor); FILL(model); FILL(name); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
-    FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(channels);
+    FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port); FILLN(channels);
+    if (in->protos & DISC_SADP) d->inactive = in->inactive;
     if (in->dhcp >= 0) d->dhcp = in->dhcp;
     /* XM's NetCommon names no vendor but "Xiongmai" (set by the parser):
      * an ONVIF or DHIP vendor is the better word. */
-    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai"))
+    if (in->protos & (DISC_ONVIF | DISC_DHIP | DISC_SADP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai"))
         copy(d->vendor, sizeof d->vendor, in->vendor);
     d->protos |= in->protos;
     if (in->seen > d->seen) d->seen = in->seen;
@@ -687,7 +691,8 @@ static int same_news(const disc_device_t *a, const disc_device_t *b)
 #define S(f) (strcmp(a->f, b->f) == 0)
 #define N(f) (a->f == b->f)
     return S(mac) && S(ip) && S(mask) && S(gateway) && N(dhcp) && N(protos) && N(netip_port) && N(http_port) &&
-           N(rtsp_port) && N(dh_port) && N(channels) && S(vendor) && S(model) && S(name) && S(serial) &&
+           N(rtsp_port) && N(dh_port) && N(sdk_port) && N(inactive) && N(channels) && S(vendor) && S(model) &&
+           S(name) && S(serial) &&
            S(version) && S(xaddr) && S(uuid) && S(iface) && N(scan);
 #undef S
 #undef N
@@ -758,6 +763,12 @@ int disc_addr_with(const disc_device_t *d, unsigned proto, int native, const cha
     if (proto == DISC_NETIP) {
         snprintf(a->protocol, sizeof a->protocol, "netip");
         a->port = d->netip_port ? d->netip_port : 34567;
+    } else if (proto == DISC_SADP) {
+        /* Hikvision: its RTSP by channel, ISAPI on the HTTP port SADP gave
+         * (kept as snapshot_port when it is not 80). */
+        snprintf(a->protocol, sizeof a->protocol, "hikvision");
+        a->port = d->rtsp_port ? d->rtsp_port : 554;
+        if (d->http_port && d->http_port != 80) a->snapshot_port = d->http_port;
     } else if (proto == DISC_DHIP && native) {
         /* Its own protocol, on the port its search answer gave: the
          * sub-stream derived, its events and PTZ there too. */

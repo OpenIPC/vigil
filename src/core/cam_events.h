@@ -24,7 +24,8 @@
 #define CAM_EV_DETAIL 48
 #define CAM_EV_SUBS   8
 
-typedef enum { CAM_EV_SRC_API = 0, CAM_EV_SRC_NETIP, CAM_EV_SRC_ONVIF, CAM_EV_SRC_DAHUA, CAM_EV_SRC_N } cam_ev_src_t;
+typedef enum { CAM_EV_SRC_API = 0, CAM_EV_SRC_NETIP, CAM_EV_SRC_ONVIF, CAM_EV_SRC_DAHUA, CAM_EV_SRC_HIK,
+               CAM_EV_SRC_N } cam_ev_src_t;
 /* "api", "netip", "onvif", "dahua". */
 const char *cam_ev_src_name(cam_ev_src_t s);
 

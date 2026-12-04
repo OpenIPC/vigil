@@ -1407,6 +1407,7 @@ static void slot_teardown(channel_t *c)
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
     cam_events_clear(c->idx, CAM_EV_SRC_DAHUA);
+    cam_events_clear(c->idx, CAM_EV_SRC_HIK);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1427,10 +1428,12 @@ static void slot_teardown(channel_t *c)
 
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
+static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
- * camera), its Dahua connection's events (auto, a Dahua camera), or ONVIF
+ * camera), its Dahua connection's events (auto, a Dahua camera), its ISAPI
+ * alert stream (auto, a Hikvision camera: the source's own thread), or ONVIF
  * events (onvif; auto, a camera that is neither), or none. A change
  * applies at once, the streams untouched; so does the camera's clock
  * (`time_sync`), which the main session's source sets. */
@@ -1456,9 +1459,9 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
-                (is_dahua(c) && mode == CH_EVENTS_AUTO);
+                ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);

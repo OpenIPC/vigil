@@ -93,7 +93,7 @@ static void wipe_json_secret(cJSON *o, const char *key)
 static cJSON *protos_json(unsigned bits)
 {
     cJSON *a = cJSON_CreateArray();
-    for (unsigned b = DISC_NETIP; b <= DISC_DHIP; b <<= 1)
+    for (unsigned b = DISC_NETIP; b <= DISC_SADP; b <<= 1)
         if (bits & b) cJSON_AddItemToArray(a, cJSON_CreateString(disc_proto_name(b)));
     return a;
 }
@@ -120,6 +120,10 @@ static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan
     if (d->netip_port) cJSON_AddNumberToObject(p, "netip", d->netip_port);
     if (d->http_port) cJSON_AddNumberToObject(p, "http", d->http_port);
     if (d->dh_port) cJSON_AddNumberToObject(p, "dahua", d->dh_port);
+    if (d->sdk_port) cJSON_AddNumberToObject(p, "hikvision_sdk", d->sdk_port);
+    /* Hikvision: a device not activated yet has no password; it must be
+     * activated (SADP Tool, its web page) before vigil can log in. */
+    if (d->protos & DISC_SADP) cJSON_AddBoolToObject(o, "activated", !d->inactive);
     if (d->xaddr[0]) cJSON_AddStringToObject(o, "onvif", d->xaddr);
     cJSON_AddStringToObject(o, "interface", d->iface);
     cJSON_AddNumberToObject(o, "age", (double)(now - d->seen));
@@ -131,7 +135,7 @@ static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan
     cJSON *u = cJSON_AddObjectToObject(o, "urls");
     char url[512];
     cam_addr_t a;
-    for (unsigned b = DISC_NETIP; b <= DISC_DHIP; b <<= 1) {
+    for (unsigned b = DISC_NETIP; b <= DISC_SADP; b <<= 1) {
         if (!(d->protos & b) || b == DISC_ONVIF) continue;
         if (disc_addr_with(d, b, native, "admin", "", &a) == 0) {
             cam_addr_str(&a, url, sizeof url);
@@ -285,8 +289,8 @@ static int do_scan(struct mg_connection *conn)
     if (v && !cJSON_IsBool(v)) bad = 1;
     o.no_broadcast = cJSON_IsFalse(v);
     const cJSON *ports = cJSON_GetObjectItemCaseSensitive(b, "ports");
-    static const char *pk[3] = { "netip", "onvif", "dhip" };
-    for (int i = 0; i < 3 && ports; ++i) {
+    static const char *pk[DISC_NPROTO] = { "netip", "onvif", "dhip", "sadp" };
+    for (int i = 0; i < DISC_NPROTO && ports; ++i) {
         v = cJSON_GetObjectItemCaseSensitive(ports, pk[i]);
         if (!v) continue;
         if (!cJSON_IsNumber(v) || v->valuedouble < 1 || v->valuedouble > 65535) bad = 1;
@@ -397,7 +401,7 @@ static int do_test(struct mg_connection *conn)
     cJSON_Delete(b);
     if (bad) {
         manual_wipe(&m);
-        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, dahua_tcp, rtsp), address, port, "
+        return send_error(conn, 400, "invalid device: protocol (netip, onvif, dahua, dahua_tcp, hikvision, rtsp), address, port, "
                                      "user, password, channel, main, sub", NULL);
     }
     if ((wait = cred_rate()) > 0) id = -2;

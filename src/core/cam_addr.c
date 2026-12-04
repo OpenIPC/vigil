@@ -13,6 +13,7 @@ static const struct {
     { "rtsp", 554 },
     { "netip", 34567 },
     { "dahua", 37777 },
+    { "hikvision", 554 },
     { "capture", 0 },
 };
 
@@ -61,7 +62,7 @@ int cam_addr_sub(const cam_addr_t *a, cam_addr_t *sub)
     }
     /* A local input's sub-stream is the platform's second encoder
      * (hal_cap_sub_start). */
-    if (!cam_is(a, "netip") && !cam_is(a, "dahua") && !cam_is(a, "capture")) return -1;
+    if (!cam_is(a, "netip") && !cam_is(a, "dahua") && !cam_is(a, "hikvision") && !cam_is(a, "capture")) return -1;
     if (cam_stream_sub(a)) return -1;
     *sub = *a;
     snprintf(sub->stream, sizeof sub->stream, "sub");
@@ -101,7 +102,7 @@ void cam_addr_str(const cam_addr_t *a, char *out, size_t cap)
         snprintf(out, cap, "capture:%d", a->channel);
     } else if (cam_is(a, "rtsp")) {
         snprintf(out, cap, "rtsp://%s:%d%s%s", h, cam_port(a), a->path[0] == '/' ? "" : "/", a->path);
-    } else if (cam_is(a, "netip") || cam_is(a, "dahua")) {
+    } else if (cam_is(a, "netip") || cam_is(a, "dahua") || cam_is(a, "hikvision")) {
         int tr = cam_is(a, "dahua") && a->transport[0] && strcmp(a->transport, "auto");
         snprintf(out, cap, "%s://%s:%d/?ch=%d&stream=%s%s%s", a->protocol, h, cam_port(a), a->channel,
                  cam_stream_sub(a) ? (cam_is(a, "netip") ? "extra" : "sub") : "main", tr ? "&transport=" : "",
@@ -228,15 +229,15 @@ int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap)
         return 0;
     }
     const char *sep = strstr(url, "://");
-    char scheme[8];
+    char scheme[12];
     if (!sep || (size_t)(sep - url) >= sizeof scheme) {
-        w = "not a camera URL (rtsp://, netip://, dahua://, capture:N)";
+        w = "not a camera URL (rtsp://, netip://, dahua://, hikvision://, capture:N)";
         goto bad;
     }
     memcpy(scheme, url, (size_t)(sep - url));
     scheme[sep - url] = 0;
     if (!cam_protocol_known(scheme) || !strcmp(scheme, "capture")) {
-        w = "not a camera URL (rtsp://, netip://, dahua://, capture:N)";
+        w = "not a camera URL (rtsp://, netip://, dahua://, hikvision://, capture:N)";
         goto bad;
     }
     if (split(sep + 3, user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &rest, &w) < 0) goto bad;

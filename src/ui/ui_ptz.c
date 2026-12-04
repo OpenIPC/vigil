@@ -684,7 +684,8 @@ static void status_update(void)
     case UI_PTZ_READY:
         snprintf(t, sizeof t, "%s%s",
                  !P.info.backend[0] ? "" : !strcmp(P.info.backend, "netip") ? "NETIP"
-                 : !strcmp(P.info.backend, "dahua") ? "Dahua" : "ONVIF",
+                 : !strcmp(P.info.backend, "dahua") ? "Dahua"
+                 : !strcmp(P.info.backend, "hikvision") ? "Hikvision" : "ONVIF",
                  P.info.moving ? ", moving" : "");
         break;
     case UI_PTZ_NONE:    snprintf(t, sizeof t, "This camera has no PTZ%s%s", P.info.error[0] ? ": " : "", P.info.error);

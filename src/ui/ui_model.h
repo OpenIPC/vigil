@@ -122,7 +122,7 @@ typedef struct {
 
 typedef struct {
     ui_ptz_state_t  state;
-    char            backend[8];     /* "netip", "onvif", "" */
+    char            backend[12];    /* "netip", "onvif", "dahua", "hikvision", "" */
     unsigned        caps;
     char            error[96];      /* why not, or the last command's failure */
     unsigned        error_seq;      /* moves with every new failure */
@@ -324,9 +324,10 @@ typedef struct {
 } ui_disc_ip_t;
 
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
- * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777). */
+ * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777);
+ * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80). */
 typedef enum {
-    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK
 } ui_manual_kind_t;
 
 typedef struct {

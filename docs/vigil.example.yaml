@@ -38,24 +38,26 @@ mode:
 
 # Cameras: In tile order: the first is CAM1. At most 16. Each one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
-#     dahua (Dahua's own protocol), capture (a local video input of a DVR
-#     board). Empty: no camera in this channel (the list is in channel order).
-#     One of: "", rtsp, netip, dahua, capture. Default "".
+#     dahua (Dahua's own protocol), hikvision (its RTSP streams by channel,
+#     ISAPI for the rest), capture (a local video input of a DVR board).
+#     Empty: no camera in this channel (the list is in channel order). One of:
+#     "", rtsp, netip, dahua, hikvision, capture. Default "".
 #   host: Host. The camera's address or host name (not for capture).
-#   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777).
+#   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777,
+#     Hikvision its RTSP 554; its HTTP port for ISAPI is snapshot_port).
 #     0..65535, default 0.
 #   user: User. Logs in to the camera for everything vigil asks of it: its
-#     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP
-#     and Dahua, none for RTSP. Any characters.
+#     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP,
+#     Dahua and Hikvision, none for RTSP. Any characters.
 #   password: Password. The user's password; any characters. Shown as *** and
 #     kept when sent back so; in this file it is sealed (enc:v1:...,
 #     docs/security.md).
-#   channel: Channel. NETIP and Dahua: the device's channel, counted from 0
-#     (an NVR's or an encoder's inputs); capture: the local input. 0..255,
-#     default 0.
-#   stream: Stream. NETIP and Dahua: the channel's stream taken as this
-#     camera's main stream; sub leaves it without a sub-stream. One of: main,
-#     sub. Default main.
+#   channel: Channel. NETIP, Dahua and Hikvision: the device's channel,
+#     counted from 0 (an NVR's or an encoder's inputs); capture: the local
+#     input. 0..255, default 0.
+#   stream: Stream. NETIP, Dahua and Hikvision: the channel's stream taken as
+#     this camera's main stream; sub leaves it without a sub-stream. One of:
+#     main, sub. Default main.
 #   transport: Dahua transport. Dahua: how its login and calls (events, PTZ,
 #     the clock, its settings) go. auto: DHIP, the newer JSON framing, on port
 #     5000 or the camera's port when the device answers it, else DVRIP; dvrip;
@@ -65,18 +67,18 @@ mode:
 #     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /.
 #   sub_path: RTSP sub-stream path. RTSP: the sub-stream's path and query,
 #     used in multi-window views (the main stream full screen and for
-#     recording). Empty: none, the main stream everywhere. NETIP and Dahua
-#     take their channel's sub-stream themselves.
+#     recording). Empty: none, the main stream everywhere. NETIP, Dahua and
+#     Hikvision take their channel's sub-stream themselves.
 #   name: Name. Shown in the status and the API; empty: the camera's host.
 #   enabled: Enabled. A disabled camera keeps its tile, empty. Default true.
 #   events: Camera events. Where its alarms (motion, people, vehicles, line
 #     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
 #     for a netip camera, the events of a dahua camera's own connection
-#     (Dahua's eventManager), else ONVIF events when it has them; netip; onvif
-#     (a NETIP camera's too); majestic: as auto, and the licence plates of
-#     OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its
-#     format not confirmed yet); off. One of: auto, netip, onvif, majestic,
-#     off. Default auto.
+#     (Dahua's eventManager), a hikvision camera's ISAPI alert stream, else
+#     ONVIF events when it has them; netip; onvif (a NETIP camera's too);
+#     majestic: as auto, and the licence plates of OpenIPC majestic's own
+#     analytics feed (http://host/api/v1/analytics; its format not confirmed
+#     yet); off. One of: auto, netip, onvif, majestic, off. Default auto.
 #   onvif_port: ONVIF port. Its ONVIF device service, for the events and PTZ:
 #     the HTTP port on the camera's host (0: 80 when onvif_path is set). With
 #     onvif_path empty too: found from its address. The camera's user and
@@ -96,10 +98,11 @@ mode:
 #     auto.
 #   ptz: PTZ. How the camera is moved (pan, tilt, zoom, focus, presets). auto:
 #     NETIP's PTZ control for a netip camera, Dahua's (port 37777) for a dahua
-#     one, ONVIF's PTZ service for the others when the camera has one; netip,
-#     onvif, dahua: that one (an RTSP camera's NETIP on port 34567 of its
-#     host, its Dahua protocol on 37777); off: no PTZ for this camera. One of:
-#     auto, netip, onvif, dahua, off. Default auto.
+#     one, ISAPI's PTZCtrl for a hikvision one, ONVIF's PTZ service for the
+#     others when the camera has one; netip, onvif, dahua, hikvision: that one
+#     (an RTSP camera's NETIP on port 34567 of its host, its Dahua protocol on
+#     37777, its ISAPI on snapshot_port); off: no PTZ for this camera. One of:
+#     auto, netip, onvif, dahua, hikvision, off. Default auto.
 #   talk: Talk. Talking to the camera's speaker (two-way audio). auto: NETIP's
 #     talk for a netip camera, the RTSP audio back channel (ONVIF) for an rtsp
 #     one; netip, onvif: that one (an RTSP camera's NETIP on port 34567 of its
@@ -109,7 +112,9 @@ mode:
 #     its host (/cgi-bin/snapshot.cgi), for a camera with neither NETIP nor
 #     ONVIF; the camera's user and password log in. Empty: the camera's NETIP
 #     or ONVIF snapshot, else the recorder's own picture of it.
-#   snapshot_port: Snapshot port. Its HTTP port; 0: 80. 0..65535, default 0.
+#   snapshot_port: HTTP port. Its HTTP port, for snapshot_path and a hikvision
+#     camera's ISAPI (snapshots, PTZ, events, clock); 0: 80. 0..65535, default
+#     0.
 #   record_main: Main stream. Record Mode of its main stream. auto: by the
 #     schedule's Record week (a channel without one: all the time); manual:
 #     all the time; stop: never. Set per channel on the Record Mode page; an
@@ -1002,8 +1007,10 @@ discovery:
   # reach.
   targets: ""
   # Protocol order: Which protocol a camera found is added with when it
-  # answers more than one: NETIP names both streams, ONVIF asks the camera,
-  # Dahua's RTSP path is fixed. Default netip,onvif,dhip.
+  # answers more than one: NETIP names both streams, SADP adds a Hikvision
+  # device as hikvision (its streams by channel, ISAPI for events and PTZ),
+  # ONVIF asks the camera, Dahua's RTSP path is fixed. A list without sadp has
+  # it before onvif. Default netip,sadp,onvif,dhip.
   prefer: "netip,onvif,dhip"
   # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
   # own protocol (protocol dahua: its login, events, PTZ and clock over DHIP

@@ -12,7 +12,7 @@
  * A scan sends each protocol's search (disc_proto.h) three times, a
  * second apart, to the broadcast address of every IPv4 interface picked
  * (all that are up, not loopback, by default), to 255.255.255.255 out of
- * each of them, to the multicast groups (ONVIF, DHIP), and to any unicast
+ * each of them, to the multicast groups (ONVIF, DHIP, SADP), and to any unicast
  * targets (hosts on routed subnets, or test responders), then listens for
  * the rest of its time. Each answer is merged by MAC (else by address)
  * into the device table the moment it is parsed (disc_table_add), so the
@@ -43,7 +43,7 @@ typedef struct {
     char     ifaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char     targets[256];          /* unicast hosts, "10.0.2.2,192.168.5.20" */
     int      no_broadcast;          /* only the targets */
-    int      port[3];               /* where to send: netip, onvif, dhip; 0 = the standard port */
+    int      port[DISC_NPROTO];     /* where to send: netip, onvif, dhip, sadp; 0 = the standard port */
 } disc_scan_opts_t;
 
 typedef enum { DISC_JOB_NONE, DISC_JOB_SCAN, DISC_JOB_IP, DISC_JOB_ASSIGN, DISC_JOB_AUTOADD, DISC_JOB_TEST } disc_job_kind_t;
@@ -93,8 +93,10 @@ void disc_set_self(const char *uuid);
  * port its search answer gives ("" / 0: none). Any thread. */
 void disc_set_self_netip(const char *serial, int port);
 
-/* Preference order of protocols for a device's URL, "netip,onvif,dhip"
- * (the default: NETIP names both streams without guessing a path; ONVIF
+/* Preference order of protocols for a device's URL, "netip,sadp,onvif,dhip"
+ * (the default: NETIP names both streams without guessing a path; SADP's
+ * Hikvision paths are fixed by channel, a list without sadp has it before
+ * onvif; ONVIF
  * asks the device; Dahua's RTSP path is fixed, or with
  * discovery.dahua_native its own protocol). -1 on an unknown
  * name. */
@@ -161,9 +163,11 @@ int disc_autoadd_job(const char *user, const char *pass);
 /* ---- a device entered by hand ------------------------------------------------- */
 
 /* DAHUA: a Dahua camera's RTSP paths; DAHUA_TCP: Dahua's own protocol
- * (protocol dahua, its TCP port 37777: events and PTZ on it too). */
+ * (protocol dahua, its TCP port 37777: events and PTZ on it too); HIK:
+ * Hikvision (protocol hikvision: RTSP by channel on 554, ISAPI on 80). */
 typedef enum {
-    DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP
+    DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP,
+    DISC_MANUAL_HIK
 } disc_manual_kind_t;
 
 typedef struct {
@@ -181,10 +185,10 @@ typedef struct {
 } disc_manual_t;
 
 /* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),
- * RTSP 554, Dahua's own protocol 37777. */
+ * RTSP 554, Dahua's own protocol 37777, Hikvision 554 (its RTSP). */
 int disc_manual_port(disc_manual_kind_t kind);
 
-/* "netip", "onvif", "dahua", "rtsp", "dahua_tcp" <-> kind; -1 if unknown. */
+/* "netip", "onvif", "dahua", "rtsp", "dahua_tcp", "hikvision" <-> kind; -1 if unknown. */
 int         disc_manual_kind(const char *name);
 const char *disc_manual_name(disc_manual_kind_t kind);
 

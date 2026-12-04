@@ -51,7 +51,9 @@
 #define DISC_NETIP 1u
 #define DISC_ONVIF 2u
 #define DISC_DHIP  4u
-#define DISC_ALL   (DISC_NETIP | DISC_ONVIF | DISC_DHIP)
+#define DISC_SADP  8u                   /* Hikvision (hik_proto.h) */
+#define DISC_ALL   (DISC_NETIP | DISC_ONVIF | DISC_DHIP | DISC_SADP)
+#define DISC_NPROTO 4                   /* the protocols above, in their bit order */
 
 #define DISC_NETIP_UDP   34569
 #define DISC_ONVIF_UDP   3702
@@ -73,6 +75,8 @@ typedef struct {
     int      http_port;             /* web / ONVIF / Dahua RPC2 */
     int      rtsp_port;             /* 0: the default 554 */
     int      dh_port;               /* Dahua TCP (37777) */
+    int      sdk_port;              /* Hikvision's SDK port (SADP CommandPort, 8000) */
+    int      inactive;              /* Hikvision: SADP says Activated false (no password set yet) */
     int      channels;              /* video inputs (NVRs and DVRs: more than 1) */
     char     vendor[32];
     char     model[64];             /* device type / hardware */
@@ -86,7 +90,7 @@ typedef struct {
     unsigned scan;                  /* the scan job that heard it last; 0 none */
 } disc_device_t;
 
-/* "netip", "onvif", "dhip". */
+/* "netip", "onvif", "dhip", "sadp". */
 const char *disc_proto_name(unsigned proto);
 /* Bits from "netip,onvif" / "all"; 0 on an unknown name. */
 unsigned disc_proto_bits(const char *list);
@@ -195,6 +199,9 @@ int disc_cred_ok(const char *s, int is_user);
  *          sub_path ...subtype=1; with disc_set_dahua_native(1) Dahua's own
  *          protocol instead: protocol dahua, the answer's port (37777),
  *          channel 0, stream main (sub: derived)
+ *   SADP   protocol hikvision (Hikvision: RTSP /Streaming/Channels/101,
+ *          ISAPI for the rest), port 554, channel 0, stream main, its HTTP
+ *          port as snapshot_port when not 80
  * 0, or -1 (unsupported, credentials too long). */
 /* discovery.dahua_native: whether disc_addr gives a DHIP device over
  * Dahua's own protocol rather than its RTSP path (off by default; set from

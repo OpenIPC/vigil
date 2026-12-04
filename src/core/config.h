@@ -59,7 +59,7 @@ typedef struct {
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
-    char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
+    char ptz[12];                   /* "auto" | "netip" | "onvif" | "dahua" | "hikvision" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
     /* Record Mode (rec_sched.h): "auto" (the Record week), "manual"
      * (always), "stop" (never); pictures by the Snapshot week "on" | "off". */
@@ -400,7 +400,7 @@ typedef struct {
 typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
-    char prefer[32];                /* "netip,onvif,dhip" */
+    char prefer[32];                /* "netip,sadp,onvif,dhip" */
     int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 

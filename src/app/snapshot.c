@@ -16,6 +16,7 @@
 #include "hal_display.h"
 #include "jpeg_enc.h"
 #include "log.h"
+#include "hik_proto.h"
 #include "snap_cam.h"
 #include "nas_up.h"
 #include "snap_store.h"
@@ -144,6 +145,12 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
     cam_addr_snapshot_url(&cam->addr, snap, sizeof snap);
     if (snap[0]) {
         snprintf(used, ucap, "camera/url");
+        rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
+    } else if (cam_is(&cam->addr, "hikvision")) {
+        /* ISAPI's picture of the channel's main stream: the camera's own
+         * JPEG at its full size. */
+        snprintf(used, ucap, "camera/hikvision");
+        hik_snapshot_url(host, cam->addr.snapshot_port, cam->addr.channel, 0, snap, sizeof snap);
         rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
     } else if (cam_is(&cam->addr, "netip")) {
         snprintf(used, ucap, "camera/netip");

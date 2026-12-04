@@ -100,7 +100,8 @@ comments; options override the file.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
   (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
   (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
-  connection in `dahua_ctl.c`), `capture:N`. A new protocol is one
+  connection in `dahua_ctl.c`), Hikvision (`source_hik.c`: RTSP plus ISAPI,
+  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/platform/<name>/` — one HAL implementation per SoC family;

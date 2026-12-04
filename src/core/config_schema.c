@@ -391,7 +391,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 /* "": an older file's entry, its letters C, M and - (config_sched_bits). */
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
-static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
@@ -400,7 +400,7 @@ static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic"
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
-static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "hikvision", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const block_values[] = { "time", "size", NULL };
@@ -444,7 +444,7 @@ int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 static int check_prefer(const char *v, char *msg, size_t cap)
 {
     if (*v && !disc_proto_bits(v)) {
-        snprintf(msg, cap, "protocols: netip, onvif, dhip, separated by commas");
+        snprintf(msg, cap, "protocols: netip, sadp, onvif, dhip, separated by commas");
         return -1;
     }
     return 0;
@@ -459,27 +459,28 @@ static int check_prefer(const char *v, char *msg, size_t cap)
 static const schema_field_t camera_fields[] = {
     { .key = "protocol", ENUM(config_camera_t, addr.protocol, cam_protocols), .def_str = "", .live = 1,
       .label = "Protocol",
-      .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), capture (a "
-              "local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+      .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), hikvision "
+              "(its RTSP streams by channel, ISAPI for the rest), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
               "order)." },
     { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
       .label = "Host", .help = "The camera's address or host name (not for capture)." },
     { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
-      .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777)." },
+      .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP "
+                               "554; its HTTP port for ISAPI is snapshot_port)." },
     { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
       .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
-              "settings, ONVIF. Empty: admin for NETIP and Dahua, none for RTSP. Any characters." },
+              "settings, ONVIF. Empty: admin for NETIP, Dahua and Hikvision, none for RTSP. Any characters." },
     { .key = "password", STR(config_camera_t, addr.password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
       .help = "The user's password; any characters. Shown as *** and kept when sent back so; in this "
               "file it is sealed (enc:v1:..., docs/security.md)." },
     { .key = "channel", INT(config_camera_t, addr.channel), .def_int = 0, .min = 0, .max = 255, .live = 1,
       .label = "Channel",
-      .help = "NETIP and Dahua: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
+      .help = "NETIP, Dahua and Hikvision: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
               "capture: the local input." },
     { .key = "stream", ENUM(config_camera_t, addr.stream, cam_streams), .def_str = "main", .live = 1,
       .label = "Stream",
-      .help = "NETIP and Dahua: the channel's stream taken as this camera's main stream; sub leaves it "
+      .help = "NETIP, Dahua and Hikvision: the channel's stream taken as this camera's main stream; sub leaves it "
               "without a sub-stream." },
     { .key = "transport", ENUM(config_camera_t, addr.transport, cam_transports), .def_str = "auto", .live = 1,
       .label = "Dahua transport",
@@ -493,8 +494,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP sub-stream path",
       .help = "RTSP: the sub-stream's path and query, used in multi-window views (the main stream full "
-              "screen and for recording). Empty: none, the main stream everywhere. NETIP and Dahua take "
-              "their channel's sub-stream themselves." },
+              "screen and for recording). Empty: none, the main stream everywhere. NETIP, Dahua and "
+              "Hikvision take their channel's sub-stream themselves." },
     { .key = "name", STR(config_camera_t, name), .def_str = "", .live = 1,
       .label = "Name", .help = "Shown in the status and the API; empty: the camera's host." },
     { .key = "enabled", BOOL(config_camera_t, enabled), .def_int = 1, .live = 1,
@@ -503,7 +504,8 @@ static const schema_field_t camera_fields[] = {
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
               "alarm input) come from. auto: NETIP alarms for a netip camera, the events of a dahua "
-              "camera's own connection (Dahua's eventManager), else ONVIF events "
+              "camera's own connection (Dahua's eventManager), a hikvision camera's ISAPI alert stream, "
+              "else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },
@@ -529,9 +531,10 @@ static const schema_field_t camera_fields[] = {
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
-              "netip camera, Dahua's (port 37777) for a dahua one, ONVIF's PTZ service for the others "
-              "when the camera has one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567 "
-              "of its host, its Dahua protocol on 37777); off: no PTZ for this camera." },
+              "netip camera, Dahua's (port 37777) for a dahua one, ISAPI's PTZCtrl for a hikvision one, ONVIF's "
+              "PTZ service for the others when the camera has one; netip, onvif, dahua, hikvision: that one "
+              "(an RTSP camera's NETIP on port 34567 of its host, its Dahua protocol on 37777, its ISAPI on "
+              "snapshot_port); off: no PTZ for this camera." },
     { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
       .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip camera, "
               "the RTSP audio back channel (ONVIF) for an rtsp one; netip, onvif: that one (an RTSP "
@@ -542,7 +545,9 @@ static const schema_field_t camera_fields[] = {
               "with neither NETIP nor ONVIF; the camera's user and password log in. Empty: the camera's "
               "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
     { .key = "snapshot_port", INT(config_camera_t, addr.snapshot_port), .def_int = 0, .min = 0, .max = 65535,
-      .live = 1, .label = "Snapshot port", .help = "Its HTTP port; 0: 80." },
+      .live = 1, .label = "HTTP port",
+      .help = "Its HTTP port, for snapshot_path and a hikvision camera's ISAPI (snapshots, PTZ, events, "
+              "clock); 0: 80." },
     { .key = "record_main", ENUM(config_camera_t, record_main, rec_modes), .def_str = "auto", .live = 1,
       .label = "Main stream",
       .help = "Record Mode of its main stream. auto: by the schedule's Record week (a channel without one: "
@@ -1539,10 +1544,12 @@ static const schema_field_t discovery_fields[] = {
       .check = check_targets, .label = "Also ask addresses",
       .help = "IPv4 addresses searched by unicast as well, separated by commas: cameras on a "
               "routed subnet, which searches by broadcast do not reach." },
-    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,onvif,dhip", .live = 1,
+    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,sadp,onvif,dhip", .live = 1,
       .check = check_prefer, .label = "Protocol order",
       .help = "Which protocol a camera found is added with when it answers more than one: "
-              "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
+              "NETIP names both streams, SADP adds a Hikvision device as hikvision (its streams by "
+              "channel, ISAPI for events and PTZ), ONVIF asks the camera, Dahua's RTSP path is fixed. A "
+              "list without sadp has it before onvif." },
     { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 1, .live = 1,
       .label = "Dahua's own protocol",
       .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua: its login, "

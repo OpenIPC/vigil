@@ -2366,9 +2366,10 @@ static void autoadd_open(chans_t *c)
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nGeneric RTSP";
+static const char *const k_manual_opts =
+    "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
-                                     UI_MANUAL_RTSP };
+                                     UI_MANUAL_HIK, UI_MANUAL_RTSP };
 
 static uint32_t manual_index(int kind)
 {
@@ -2434,6 +2435,7 @@ static void man_rows(man_t *m)
         "RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.",
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
         "Dahua's own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.",
+        "RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
