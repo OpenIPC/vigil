@@ -4576,9 +4576,9 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
-    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, RTSP. */
+    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, Hikvision, RTSP. */
     static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
-                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_RTSP] = 4 };
+                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_HIK] = 4, [UI_MANUAL_RTSP] = 5 };
     lv_obj_t *dd = dd_near("Protocol");
     if (!dd) return;
     lv_dropdown_set_selected(dd, (uint32_t)index[kind]);
@@ -4626,6 +4626,10 @@ static void test_channels_manual(void)
     man_proto(UI_MANUAL_DAHUA);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554"), "Dahua: RTSP port 554");
     shot("manual_dahua");
+    man_proto(UI_MANUAL_HIK);
+    CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554") && find("Device channel", 0) && !find("Main stream", 0) &&
+          find("over ISAPI on port 80", 1), "Hikvision: RTSP port 554, a device channel");
+    shot("manual_hikvision");
     man_proto(UI_MANUAL_RTSP);
     CHECK(find("Main stream", 0) && !find("Device channel", 0), "RTSP: the paths, no channel");
     lv_textarea_set_text(textarea(3), "pw");

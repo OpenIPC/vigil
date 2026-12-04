@@ -9,6 +9,8 @@
  *            sub_path the same with subtype=1
  *   Dahua's own protocol
  *            protocol dahua, channel N-1, stream main (sub-stream derived)
+ *   Hikvision
+ *            protocol hikvision, channel N-1, stream main (sub-stream derived)
  *   ONVIF    the stream the device gives (protocol rtsp), its device
  *            service on the same host (onvif_path /onvif/device_service)
  *   RTSP     protocol rtsp, the paths as typed
@@ -47,12 +49,12 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
     snprintf(m->pass, sizeof m->pass, "%s", f->pass);
     m->dev_channel = 1;
     int sub_main = f->stream[0] == 's';
-    if (!strcmp(f->protocol, "netip") || !strcmp(f->protocol, "dahua")) {
+    if (!strcmp(f->protocol, "netip") || !strcmp(f->protocol, "dahua") || !strcmp(f->protocol, "hikvision")) {
         /* Its sub-stream as its main one: the window has no field for it. */
         if (sub_main) return -1;
-        int netip = !strcmp(f->protocol, "netip");
-        m->kind = netip ? UI_MANUAL_NETIP : UI_MANUAL_DAHUA_TCP;
-        m->port = f->port > 0 ? f->port : netip ? 34567 : 37777;
+        int netip = !strcmp(f->protocol, "netip"), hik = !strcmp(f->protocol, "hikvision");
+        m->kind = netip ? UI_MANUAL_NETIP : hik ? UI_MANUAL_HIK : UI_MANUAL_DAHUA_TCP;
+        m->port = f->port > 0 ? f->port : netip ? 34567 : hik ? 554 : 37777;
         m->dev_channel = f->channel + 1;
         return 0;
     }

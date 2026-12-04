@@ -806,10 +806,10 @@ static int camera_upgrade(cJSON *o, int k, seal_stats_t *st, schema_errors_t *er
         vg_log("config: cameras[%d].url '%s' cannot be read (%s): the camera is kept, switched off, until its "
                "address is set again", k, red, why);
         note_add(note, ncap, "cameras[%d]: its url did not read, switched off", k);
-        char scheme[8] = "rtsp";
+        char scheme[12] = "rtsp";
         const char *sep = strstr(url, "://");
         if (sep && (size_t)(sep - url) < sizeof scheme) {
-            char t[8];
+            char t[12];
             memcpy(t, url, (size_t)(sep - url));
             t[sep - url] = 0;
             if (cam_protocol_known(t)) memcpy(scheme, t, sizeof t);

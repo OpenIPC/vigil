@@ -248,8 +248,9 @@
     // The fields a protocol uses; the others are hidden (and kept).
     const uses = {
       host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture',
-      password: (p) => p && p !== 'capture', channel: (p) => p === 'netip' || p === 'dahua' || p === 'capture',
-      stream: (p) => p === 'netip' || p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+      password: (p) => p && p !== 'capture',
+      channel: (p) => p === 'netip' || p === 'dahua' || p === 'hikvision' || p === 'capture',
+      stream: (p) => p === 'netip' || p === 'dahua' || p === 'hikvision', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
     };
     function edit(i) {
       editor.textContent = '';

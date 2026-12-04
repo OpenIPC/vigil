@@ -1869,8 +1869,9 @@ has no snapshot at all says so.
 
 **Manual add** opens a window for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua DVRIP (TCP 37777): Dahua's own
-protocol, Dahua RTSP: its RTSP paths, Generic RTSP), the
-address or host name, the port (34567, 80, 37777, 554, 554 by protocol; it follows
+protocol, Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by
+channel with events, PTZ and pictures over ISAPI on port 80, Generic RTSP), the
+address or host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password (any characters),
 the device's channel (an NVR's or DVR's; not for plain RTSP), and for
 Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
@@ -1889,6 +1890,8 @@ channel 3", following the channel chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
+![Manual add, a Hikvision device](../tests/ui/manual_hikvision.png)
+
 The same window **edits a camera** ("Edit CAM3": a channel's edit icon, E
 on its row), filled in from the camera's fields as the model shows them
 (`ui_cam_url.c`):
@@ -1898,6 +1901,7 @@ on its row), filled in from the camera's fields as the model shows them
 | `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
 | `protocol: dahua`, `channel` N | Dahua DVRIP (TCP 37777), device channel N+1 |
 | `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua RTSP, device channel N |
+| `protocol: hikvision`, `channel` N | Hikvision, device channel N+1 |
 | `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
 | any other `protocol: rtsp` | Generic RTSP, the paths |
 | `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |

@@ -8,16 +8,19 @@
  * Authorization header for a snapshot), each escaped the way that
  * protocol needs. So a password may hold any character but NUL.
  *
- *   protocol   "rtsp" | "netip" | "dahua" | "capture"; "": no camera
+ *   protocol   "rtsp" | "netip" | "dahua" | "hikvision" | "capture"; "": no camera
  *   host, port the camera (port 0: the protocol's own, cam_default_port)
  *   user, password   one login for everything vigil asks of the camera
- *   channel    NETIP and Dahua: the device's channel (an NVR's or an
- *              encoder's input); capture: the local input
- *   stream     NETIP and Dahua: "main" or "sub", the stream of `channel`
- *              taken as this camera's main stream ("" is "main")
+ *   channel    NETIP, Dahua and Hikvision: the device's channel (an NVR's
+ *              or an encoder's input); capture: the local input
+ *   stream     NETIP, Dahua and Hikvision: "main" or "sub", the stream of
+ *              `channel` taken as this camera's main stream ("" is "main")
  *   path       RTSP: the request path and query of the main stream
- *   sub_path   RTSP: the sub-stream's; "": none (NETIP and Dahua derive
- *              theirs: the same channel's sub-stream)
+ *   sub_path   RTSP: the sub-stream's; "": none (NETIP, Dahua and
+ *              Hikvision derive theirs: the same channel's sub-stream)
+ *   Hikvision: `port` is its RTSP port (554), whose /Streaming/Channels/N0S
+ *              carries the video (hik_proto.h); ISAPI, for the rest, is on
+ *              `snapshot_port` (0: 80)
  *   snapshot_path, snapshot_port   HTTP: where the camera gives a JPEG
  *              (same host and login; port 0: 80); "": none
  *   onvif_path, onvif_port   its ONVIF device service (same host and
@@ -35,7 +38,7 @@
 #define CAM_PASS_MAX 128
 
 typedef struct {
-    char protocol[8];
+    char protocol[12];
     char host[128];
     int  port;
     char user[CAM_USER_MAX];
@@ -50,9 +53,9 @@ typedef struct {
     int  onvif_port;
 } cam_addr_t;
 
-/* "rtsp", "netip", "dahua", "capture": 1; anything else 0. */
+/* "rtsp", "netip", "dahua", "hikvision", "capture": 1; anything else 0. */
 int cam_protocol_known(const char *protocol);
-/* 554, 34567, 37777; 0 for capture and the unknown. */
+/* 554, 34567, 37777, 554 (Hikvision's RTSP); 0 for capture and the unknown. */
 int cam_default_port(const char *protocol);
 /* The port connected to: a->port, else the protocol's. */
 int cam_port(const cam_addr_t *a);
@@ -92,6 +95,7 @@ void cam_addr_snapshot_url(const cam_addr_t *a, char *out, size_t cap);
  *   rtsp://[user[:pass]@]host[:port]/path?query
  *   netip://[user[:pass]@]host[:port]/[?ch=N&stream=main|extra]
  *   dahua://[user[:pass]@]host[:port]/[?ch=N&stream=main|sub]
+ *   hikvision://[user[:pass]@]host[:port]/[?ch=N&stream=main|sub]
  *   capture:N
  * The credentials are taken as written (older vigil never escaped them:
  * no '%' decoding), up to the last '@' before the path. 0, or -1 with

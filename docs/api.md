@@ -206,7 +206,7 @@ defaults, commented.
 | `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
-| `discovery.prefer` | `netip`, `onvif`, `dhip`, comma separated | `"netip,onvif,dhip"` | The protocol a camera that answers several is added with. |
+| `discovery.prefer` | `netip`, `sadp`, `onvif`, `dhip`, comma separated | `"netip,sadp,onvif,dhip"` | The protocol a camera that answers several is added with (a list without `sadp` has it before `onvif`). |
 | `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`protocol: dahua`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: Dahua's own protocol is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |
@@ -1941,7 +1941,7 @@ curl -s -u root:PASSWORD "$NVR/api/v1/logs/system?source=kernel&level=warning&li
 ## Discovery
 
 vigild finds cameras on its network, changes their addresses and adds them
-to channels, over three protocols:
+to channels, over four protocols:
 
 | | NETIP (Xiongmai, OpenIPC majestic) | ONVIF | DHIP (Dahua and its OEMs) |
 |---|---|---|---|
@@ -1949,11 +1949,21 @@ to channels, over three protocols:
 | Address changed by | the broadcast set (msgid 1532, the MAC and the sofia hash of the password; no connection, so a device on another subnet can be moved into this one); if it does not answer, a login on TCP 34567 and `ConfigSet` of `NetWork.NetCommon` | `SetNetworkDefaultGateway` and `SetNetworkInterfaces` (static address), `SystemReboot` when the device asks for it; WS-Security digest, HTTP Digest on a 401 | RPC2 over HTTP: `global.login` (Default encryption), `configManager.setConfig` of `Network` |
 | Added as | `protocol: netip`, port 34567, `channel: 0`; the sub-stream is derived | `protocol: rtsp`, `path` and `sub_path` from `GetStreamUri` of the first two profiles (`GetProfiles`; the second only on the same host and port), `onvif_port` and `onvif_path` its device service | `protocol: rtsp`, port 554, `path: /cam/realmonitor?channel=1&subtype=0`, `sub_path` `subtype=1`; with `discovery.dahua_native` `protocol: dahua`, `channel: 0` (Dahua's own protocol, on the TCP port the search answer gives; the sub-stream derived) |
 
+and SADP, Hikvision's (cameras, NVRs, DVRs and its OEMs):
+
+| | SADP (Hikvision) |
+|---|---|
+| Found by | an XML `Probe` (`<Types>inquiry</Types>`) to 239.255.255.250:37020; the `ProbeMatch` comes back to the group, which vigild joins on every interface |
+| Address changed by | not changed: SADP's change needs the device's password in a form only Hikvision's tool makes, and vigil changes no Hikvision setting |
+| Added as | `protocol: hikvision`, port 554, `channel: 0` (`/Streaming/Channels/101`, the sub-stream `102` derived), `snapshot_port` the device's HTTP port when it is not 80 (ISAPI). A device that says `Activated` false has no password yet and is not added: it is activated with Hikvision's SADP tool or its own web page |
+
 ONVIF and DHIP changes need a TCP connection to the device, so the device
 has to be reachable (on this subnet, or routed); NETIP's broadcast set does
 not. A device that answers more than one protocol is one entry (merged by
 MAC, else by address). When it can be added more than one way, the camera
-comes from NETIP first (both streams without guessing a path), then ONVIF
+comes from NETIP first (both streams without guessing a path), then SADP
+(Hikvision's paths are fixed by channel, and its events and PTZ come over
+ISAPI), then ONVIF
 (the device names its own streams), then DHIP (Dahua's fixed RTSP path, or
 its own protocol with `discovery.dahua_native`);
 `discovery.prefer` changes the order.
@@ -1988,9 +1998,9 @@ a camera's password at speed or to lock its account.
 ### `POST /api/v1/discovery/scan`
 
 ```json
-{ "protocols": ["netip", "onvif", "dhip"], "seconds": 3,
+{ "protocols": ["netip", "onvif", "dhip", "sadp"], "seconds": 3,
   "interfaces": ["eth0"], "targets": ["10.1.2.3"], "broadcast": true,
-  "ports": { "netip": 34569, "onvif": 3702, "dhip": 37810 } }
+  "ports": { "netip": 34569, "onvif": 3702, "dhip": 37810, "sadp": 37020 } }
 ```
 
 All optional: `protocols` (or `"all"`, the default), `seconds` 1..15
@@ -2033,6 +2043,10 @@ is worse than one not started).
 ```
 
 `device` is the key the other requests take (the MAC, else the address).
+A device found by SADP has `"protocols": [..., "sadp"]`, `ports`
+`hikvision_sdk` (its SDK port, 8000, which vigil does not use) and `http`,
+`activated` (false: no password set yet, not added) and the URL
+`hikvision://192.168.1.30:554/?ch=0&stream=main`.
 `channel` is the channel whose camera's host is this address, or
 `null`. `urls` are what adding it would use, for people, as the status
 shows a camera (never a user or password; ONVIF's come from the device
@@ -2077,9 +2091,9 @@ plain RTSP camera) is described by hand instead of `device`:
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `rtsp` |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp` |
 | `address` | IPv4 address or host name |
-| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 |
+| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's; default 1 |
 | `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream's paths (`/stream1`); an `rtsp://` URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
@@ -2087,7 +2101,8 @@ plain RTSP camera) is described by hand instead of `device`:
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),
 `dahua_tcp` `protocol: dahua`, `channel: N-1` (sub-stream derived),
 `dahua` `protocol: rtsp` with `path` `/cam/realmonitor?channel=N&subtype=0`
-and `sub_path` `subtype=1`, ONVIF `protocol: rtsp` with the paths the
+and `sub_path` `subtype=1`, `hikvision` `protocol: hikvision`,
+`channel: N-1` (sub-stream derived), ONVIF `protocol: rtsp` with the paths the
 device names for its channel's two profiles (GetProfiles, GetStreamUri,
 at the time of the request; any credentials in them replaced by the
 login) and its device service as `onvif_port`/`onvif_path`, RTSP the
