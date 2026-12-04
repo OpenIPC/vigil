@@ -108,6 +108,11 @@ int hi_video_pipe_probe(void)
         if (afe_i2c_open_gpioi2c(&g_afe.bus, NULL) == 0) {
             g_afe.bus_open = 1;
             g_afe.n = afe_probe(&g_afe.bus, g_afe.devs, AFE_MAX_CHIPS);
+            afe_unknown_t u[AFE_MAX_CHIPS * 2];
+            int nu = afe_probe_unknown(u, (int)(sizeof u / sizeof u[0]));
+            for (int i = 0; i < nu; ++i)
+                fprintf(stderr, "hi3520dv200: analog decoder %s at 0x%02x: found, not driven by vigil\n", u[i].name,
+                        u[i].addr << 1);
         }
         for (int c = 0; c < g_afe.n; ++c)
             fprintf(stderr, "hi3520dv200: analog decoder %s at 0x%02x: %d inputs, %d ports\n", afe_name(&g_afe.devs[c]),

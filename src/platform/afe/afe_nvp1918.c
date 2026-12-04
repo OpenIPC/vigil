@@ -72,12 +72,56 @@ static const afe_caps_t caps_1918c = {
     .clocks_khz = { 36000, 72000, 144000 },
     .audio_in = 8, .mic_in = 1, .audio_out = 1,
 };
+/* The NVP1118B (REV_ID bit 6): 720H only. HiSilicon's Hi3521 SDK driver
+ * (nvp1918_ver0.6.0, nvp1918_drv.c vdec_module_init) built for it
+ * (-DNVP1118B) runs nvp1918_720h_nt() and no 960H mode. */
+static const afe_caps_t caps_1118 = {
+    .chip = AFE_CHIP_NVP1918, .name = "NVP1118",
+    .inputs = 8, .ports = 4,
+    .in_fmts = D1, .detect_fmts = D1,
+    .mux_mask = 1 | 2 | 4,
+    .one_format = 1,
+    .clocks_khz = { 36000, 72000, 144000 },
+    .audio_in = 8, .mic_in = 2, .audio_out = 1,
+};
+
+static const afe_caps_t caps_1118_4 = {
+    .chip = AFE_CHIP_NVP1918, .name = "NVP1118",
+    .inputs = 4, .ports = 4,
+    .in_fmts = D1, .detect_fmts = D1,
+    .mux_mask = 1 | 2 | 4,
+    .one_format = 1,
+    .clocks_khz = { 36000, 72000, 144000 },
+    .audio_in = 4, .mic_in = 1, .audio_out = 1,
+};
+
+static const afe_caps_t *rev_caps_1918(uint8_t rev, const afe_caps_t *c)
+{
+    if (!(rev & 0x40)) return c;
+    return c->inputs == 8 ? &caps_1118 : &caps_1118_4;
+}
 #undef SD
 #undef D1
 #undef B
 
+/* Xiongmai's Sofia (AHB7008T-MH-V2, V4.03.R11, PrintFvideoType) names the
+ * chips at DEV_ID 0x80 by REV_ID: 0x00 "NVP1918/4_R0", 0x40 "NVP1118/4_R0",
+ * 0x80 "NVP1918/4_R1_R2", 0xC0 "NVP1118/4_R1_R2"; at 0x81, 0x00
+ * "NVP1914_R2" and 0x40 "NVP1114_R2". REV bit 6 is the NVP1118B/NVP1114B,
+ * which Nextchip sells as pin-compatible with the NVP1914 (asmag product
+ * listing "NVP1914/NVP1118B/NVP1114B All device is pin compatible"); Sofia
+ * drives them with the same code, the type only printed. Here too: the
+ * name follows the revision, the set-up stays the NVP1918's/NVP1914's. */
+const char *nvp11xx_rev_name(uint8_t rev, const char *v11)
+{
+    return rev & 0x40 ? v11 : (const char *)0;
+}
+
+static const char *rev_name_1918(uint8_t rev) { return nvp11xx_rev_name(rev, "NVP1118"); }
+
 const afe_driver_t afe_nvp1918 = {
     .chip = AFE_CHIP_NVP1918, .id_bank = 1, .dev_id = 0x80, .caps = &caps_1918, .caps_probe = &caps_1918_4,
+    .rev_name = rev_name_1918, .rev_caps = rev_caps_1918,
     .init = nvp19_init, .set_inputs = set_inputs_1918,
     .set_port = nvp19_set_port, .port_rate = nvp19_port_rate,
     .detect = nvp19_detect, .video_loss = nvp19_video_loss,

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* afe.c — formats, chip identification, and the calls into the drivers. */
+#include <stdio.h>
 #include <string.h>
 
 #include "afe_nvp.h"
@@ -285,8 +286,45 @@ static const afe_driver_t *const drivers[] = {
     /* Nextchip's newer parts, DEV_ID in bank 0 */
     &afe_nvp6168c, &afe_nvp6168, &afe_nvp6188, &afe_nvp6188_d3, &afe_jaguar1,
     &afe_nvp6158_4p,
+    &afe_nvp6134_91,                                            /* NVP6134, bank 0 */
+    &afe_tvp5150, &afe_tvp5151,                                 /* TI: 0x80-0x83 */
 };
 #define NDRIVERS (sizeof drivers / sizeof drivers[0])
+
+/* Chips the last afe_probe() found answering with an ID that no driver
+ * here takes (afe_probe_unknown): named where a source names them, so a
+ * board whose decoder is not driven says which it carries rather than
+ * showing no decoder at all. */
+static afe_unknown_t g_unknown[AFE_MAX_CHIPS * 2];
+static int g_nunknown;
+
+static void note_unknown(uint8_t addr7, const char *name)
+{
+    if (g_nunknown >= (int)(sizeof g_unknown / sizeof g_unknown[0])) return;
+    g_unknown[g_nunknown].addr = addr7;
+    snprintf(g_unknown[g_nunknown].name, sizeof g_unknown[g_nunknown].name, "%s", name);
+    ++g_nunknown;
+}
+
+int afe_probe_unknown(afe_unknown_t *out, int max)
+{
+    int n = g_nunknown < max ? g_nunknown : max;
+    for (int i = 0; i < n; ++i) out[i] = g_unknown[i];
+    return n;
+}
+
+/* Techpoint parts no driver here takes, by 0xFF/0xFD as Xiongmai's Sofia
+ * reads them (AHB7004T-MH-V2, V4.03.R11, SampleChipType_V1: the ID is
+ * 0xFF << 8 | 0xFD): 0x2601 "TP2826", which Sofia names "TP2827" only
+ * on two of its boards, after reading 0xF1 bit 4 with board pins set up
+ * first, so the ID alone does not tell the two; 0x270C "TP2827c"; 0x2600,
+ * 0x2610 and 0x2618 driven by its Techpoint code without a name. */
+static void tp_unknown_name(uint8_t part, uint8_t rev, char *buf, size_t n)
+{
+    if (part == 0x26 && rev == 0x01) snprintf(buf, n, "TP2826/TP2827");
+    else if (part == 0x27 && rev == 0x0C) snprintf(buf, n, "TP2827C");
+    else snprintf(buf, n, "Techpoint part 0x%02X rev 0x%02X", part, rev);
+}
 
 /* Techpoint keeps its family at 0xFE (0x28), the part at 0xFF (0x23: a
  * TP2823) and the revision at 0xFD (Hi3521A SDK tp2823.c,
@@ -310,6 +348,9 @@ static int identify_tp(afe_dev_t *d, afe_dev_t *dev)
         *dev = *d;
         return 0;
     }
+    char name[sizeof g_unknown[0].name];
+    tp_unknown_name(part, rev, name, sizeof name);
+    note_unknown(d->addr, name);
     return AFE_EUNSUP;
 }
 
@@ -325,13 +366,62 @@ static int identify_tw(afe_dev_t *d, afe_dev_t *dev)
     if (b->ops->read(b->ctx, d->addr, 0xFE, &hi) < 0 || b->ops->read(b->ctx, d->addr, 0xFF, &id) < 0)
         return AFE_EIO;
     const afe_driver_t *drv = (hi & 0xC0) ? NULL : tw286x_match((uint8_t)(id >> 3));
-    if (!drv) return AFE_EUNSUP;
+    if (!drv) {
+        /* The TW2815 keeps its ID at 0x59 instead: [7:3] = 0x04, read when
+         * 0xFF is no TW286x ID, as Linux's solo6x10 does (solo6x10-tw28.c,
+         * solo_tw28_init). No source sets it up for a BT.656 capture port
+         * (solo6x10's tw2815_setup serves its own capture chip), so it is
+         * reported, not driven. */
+        uint8_t v;
+        if (b->ops->read(b->ctx, d->addr, 0x59, &v) == 0 && (v >> 3) == 0x04) note_unknown(d->addr, "TW2815");
+        return AFE_EUNSUP;
+    }
     d->dev_id = (uint8_t)(id >> 3);
     d->rev_id = id & 7;
     d->drv = drv;
     d->caps = drv->caps_probe ? drv->caps_probe : drv->caps;
     *dev = *d;
     return 0;
+}
+
+/* TI's TVP5150 family: 0x80/0x81 the device ID (0x51 0x50, or 0x51 0x51
+ * the TVP5151), 0x82/0x83 the ROM version (Linux's tvp5150.c,
+ * tvp5150_detect_version). Only read; anything else at the address is
+ * left alone. */
+static int identify_ti(afe_dev_t *d, afe_dev_t *dev)
+{
+    afe_bus_t *b = d->bus;
+    uint8_t msb, lsb, rom;
+    if (b->ops->read(b->ctx, d->addr, 0x80, &msb) < 0 || b->ops->read(b->ctx, d->addr, 0x81, &lsb) < 0)
+        return AFE_EIO;
+    if (msb != 0x51) return AFE_EUNSUP;
+    for (unsigned i = 0; i < NDRIVERS; ++i) {
+        const afe_driver_t *drv = drivers[i];
+        if (!drv->ti || drv->dev_id != lsb) continue;
+        if (b->ops->read(b->ctx, d->addr, 0x82, &rom) < 0) return AFE_EIO;
+        d->dev_id = lsb;
+        d->rev_id = rom;
+        d->drv = drv;
+        d->caps = drv->caps;
+        *dev = *d;
+        return 0;
+    }
+    return AFE_EUNSUP;
+}
+
+/* A Nextchip address answering with no ID a driver takes. Every Nextchip
+ * DEV_ID has bit 7 set (0x80-0xD3 in every source); with neither bank's
+ * 0xF4 so, the address holds something else and is not reported. Named
+ * where Sofia names the ID (SampleChipType_V1: bank 0 0xD2 "6188c", which
+ * it identifies and gives no set-up, as it does 0xD0 "6188"). */
+static void nvp_unknown(uint8_t addr7, const uint8_t seen[2])
+{
+    char name[sizeof g_unknown[0].name];
+    if (seen[0] == 0xD2) snprintf(name, sizeof name, "NVP6188C");
+    else if (seen[0] & 0x80) snprintf(name, sizeof name, "Nextchip DEV_ID 0x%02X (bank 0)", seen[0]);
+    else if (seen[1] & 0x80) snprintf(name, sizeof name, "Nextchip DEV_ID 0x%02X (bank 1)", seen[1]);
+    else return;
+    note_unknown(addr7, name);
 }
 
 int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
@@ -343,27 +433,32 @@ int afe_identify(afe_bus_t *bus, uint8_t addr7, afe_dev_t *dev)
     d.bank = -1;
     if (addr7 >= AFE_ADDR_TP_FIRST && addr7 < AFE_ADDR_TP_FIRST + AFE_MAX_CHIPS) return identify_tp(&d, dev);
     if (addr7 >= AFE_ADDR_TW_FIRST && addr7 < AFE_ADDR_TW_FIRST + AFE_MAX_CHIPS) return identify_tw(&d, dev);
+    if (addr7 >= AFE_ADDR_TI_FIRST && addr7 < AFE_ADDR_TI_FIRST + AFE_ADDR_TI_COUNT) return identify_ti(&d, dev);
     /* Bank 0 first: the newer chips keep DEV_ID there (NVP6134C p42,
      * NVP6158C p39; NVP6124/6124B: the drivers' check_id). The older ones keep it in bank 1 (NVP1914 p95,
      * NVP1918 p106, NVP1918C p96, NVP6114 p87), where bank 0's 0xF4 is a
      * video register their recommended tables leave at 0x00. */
     int io_ok = 0;
+    uint8_t seen[2] = { 0, 0 };
     for (int bank = 0; bank <= 1; ++bank) {
         uint8_t id, rev;
         if (nvp_rd(&d, (uint8_t)bank, 0xF4, &id)) continue;
         io_ok = 1;
+        seen[bank] = id;
         for (unsigned i = 0; i < NDRIVERS; ++i) {
             const afe_driver_t *drv = drivers[i];
-            if (drv->techpoint || drv->id_bank != bank || drv->dev_id != id) continue;
+            if (drv->techpoint || drv->ti || drv->id_bank != bank || drv->dev_id != id) continue;
             if (nvp_rd(&d, (uint8_t)bank, 0xF5, &rev)) return AFE_EIO;
             d.dev_id = id;
             d.rev_id = rev;
             d.drv = drv;
             d.caps = drv->caps_probe ? drv->caps_probe : drv->caps;
+            if (drv->rev_caps) d.caps = drv->rev_caps(rev, d.caps);
             *dev = d;
             return 0;
         }
     }
+    if (io_ok) nvp_unknown(addr7, seen);
     return io_ok ? AFE_EUNSUP : AFE_EIO;
 }
 
@@ -371,16 +466,22 @@ int afe_probe(afe_bus_t *bus, afe_dev_t *devs, int max)
 {
     static const uint8_t first[] = { AFE_ADDR_FIRST, AFE_ADDR_TP_FIRST, AFE_ADDR_TW_FIRST };
     int n = 0;
+    g_nunknown = 0;
     for (unsigned f = 0; f < sizeof first; ++f)
         for (int a = 0; a < AFE_MAX_CHIPS && n < max; ++a)
             if (afe_identify(bus, (uint8_t)(first[f] + a), &devs[n]) == 0) ++n;
+    /* TI's two addresses last, so the other families' order is as before. */
+    for (int a = 0; a < AFE_ADDR_TI_COUNT && n < max; ++a)
+        if (afe_identify(bus, (uint8_t)(AFE_ADDR_TI_FIRST + a), &devs[n]) == 0) ++n;
     return n;
 }
 
 int afe_full_inputs(afe_dev_t *d)
 {
-    if (!d || !d->drv || d->caps == d->drv->caps) return AFE_EINVAL;
-    d->caps = d->drv->caps;
+    if (!d || !d->drv) return AFE_EINVAL;
+    const afe_caps_t *full = d->drv->rev_caps ? d->drv->rev_caps(d->rev_id, d->drv->caps) : d->drv->caps;
+    if (d->caps == full) return AFE_EINVAL;
+    d->caps = full;
     return 0;
 }
 

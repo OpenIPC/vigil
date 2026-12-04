@@ -42,6 +42,9 @@ typedef struct afe_driver {
     /* Techpoint: identified by 0xFE = 0x28 and dev_id at 0xFF (no bank
      * written), at AFE_ADDR_TP_FIRST.. */
     uint8_t techpoint;
+    /* TI's TVP5150: identified by 0x80-0x83 (dev_id: 0x81, rev_id: 0x82)
+     * at AFE_ADDR_TI_FIRST.., nothing written. */
+    uint8_t ti;
     /* The bank (page) select register; 0: NVP_BANK_SEL. */
     uint8_t bank_reg;
     uint8_t id_bank;            /* bank holding DEV_ID at 0xF4 */
@@ -52,6 +55,9 @@ typedef struct afe_driver {
     const afe_caps_t *caps_probe;
     /* A name for this revision (rev_id from 0xF5), NULL for caps->name. */
     const char *(*rev_name)(uint8_t rev);
+    /* The caps this revision has, given the ones identification picked
+     * (caps_probe, or caps); NULL: those. */
+    const afe_caps_t *(*rev_caps)(uint8_t rev, const afe_caps_t *caps);
     int (*init)(afe_dev_t *d);
     int (*set_inputs)(afe_dev_t *d, const afe_fmt_t *fmts);
     /* dry: check that the chip can, write nothing. */
@@ -83,6 +89,9 @@ int nvp6134_coax_init(afe_dev_t *d, int in, int p);
 int nvp6134_coax_send(afe_dev_t *d, int in, int p, int cmd);
 
 extern const afe_driver_t afe_nvp6114, afe_nvp6134, afe_nvp6158;
+extern const afe_driver_t afe_nvp6134_91;
+extern const afe_driver_t afe_tvp5150, afe_tvp5151;
+const char *nvp11xx_rev_name(uint8_t rev, const char *v11);
 extern const afe_driver_t afe_nvp1914, afe_nvp1918, afe_nvp1918c;
 extern const afe_driver_t afe_nvp6124, afe_nvp6124b, afe_nvp6114a, afe_tp2823;
 /* Techwell (afe_tw286x.c): the driver of the chip whose ID (0xFF [7:3])
