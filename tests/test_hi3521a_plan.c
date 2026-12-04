@@ -252,10 +252,33 @@ static void test_ahb7004t(void)
     CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 1 &&
               p.port[1].chip == 1 && p.port[1].port == 1 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
           "8x1080N: 4-mux, chip 0 port 1 -> VI 0, chip 1 port 1 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
-    /* Eight inputs at 960H and below; at 1080N the Hi3520DV300's encoder
-     * (8x960H at 30 fps) takes four, so 4x1080N (its Sofia runs 8x1080N). */
-    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x960h", "8x1080n");
-    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "4x1080n", "8x1080p");
+    /* Every one of the eight inputs, always: 960H, 720N and D1 at 25 fps;
+     * 1080N past the Hi3520DV300's encoder (8x960H at 30 fps) capped to 15
+     * fps, as its Sofia runs 8x1080N; never a 4-input row. */
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x960h", "4x1080n");
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x1080n", "4x960h");
+    hal_mode_budget_t b;
+    hi3521a_budget(&b, HI3521A_MODEL_HI3520DV300, d, n);
+    chmode_row_t r = { 8, HAL_FMT_1080N, 0, HAL_FMT_NONE };
+    CHECK(chmode_analog_fps(&b, &r) == 15, "AHB7004T-MH-V2: 8x1080N at %u fps", chmode_analog_fps(&b, &r));
+    for (hal_fmt_t f = HAL_FMT_D1; f <= HAL_FMT_960H; ++f) {
+        r.afmt = f;
+        if (b.analog_fmts & HAL_FMT_BIT(f))
+            CHECK(chmode_analog_fps(&b, &r) == 25, "AHB7004T-MH-V2: 8x%s at %u fps", chmode_fmt_name(f),
+                  chmode_analog_fps(&b, &r));
+    }
+    chmode_row_t rows[CHMODE_ROWS_MAX];
+    int nr = chmode_catalogue(&b, 256, 64, rows, CHMODE_ROWS_MAX), short_rows = 0;
+    for (int i = 0; i < nr; ++i) short_rows += rows[i].analog ? rows[i].analog != 8 : rows[i].ip < 8;
+    CHECK(nr > 0 && !short_rows, "AHB7004T-MH-V2: %d rows, none of fewer than 8 channels (%d)", nr, short_rows);
+    /* The pipeline encodes at the cap the Mode offered. */
+    afe_plan_t q;
+    hi3521a_vi_t v;
+    CHECK(afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
+                      hi3521a_ports(HI3521A_MODEL_HI3520DV300), &q) == 0 &&
+              hi3521a_vi(&q, HI3521A_MODEL_HI3520DV300, &v) == 0 &&
+              hi3521a_enc_fps(&v, HI3521A_MODEL_HI3520DV300) == 15,
+          "8x1080N encoded at %u", hi3521a_enc_fps(&v, HI3521A_MODEL_HI3520DV300));
 }
 
 int main(void)
@@ -270,9 +293,9 @@ int main(void)
     /* Four 1080P on a chip's two ports: 2-mux at 297 MHz, VI on both
      * edges (SAMPLE_VI_MODE_8_1080P's way). */
     test_budget(one, 1, HI3521A_MODEL_HI3521A, 256, "one NVP6134", "4x1080p", NULL);
-    test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "4x720p", "4x1080p");
+    test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "4x720p", "2x1080p");
     /* The Hi3520DV300's encoder takes 2x1080P but not four: 2x1080P stays. */
-    test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "2x1080p", NULL);
+    test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 256, "one NVP6134", "4x1080p", "2x720p");
     test_budget(one, 1, HI3521A_MODEL_HI3520DV300, 128, "one NVP6134", "4x960h", "4x1080p");
     test_budget(NULL, 0, HI3521A_MODEL_HI3521A, 256, "NVR", "8xip", NULL);
     test_nvp6124();

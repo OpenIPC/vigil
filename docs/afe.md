@@ -1213,7 +1213,7 @@ The Techpoint chips without a usable source are listed under
 ## Plans: a mode on the chips (`afe_plan.c`)
 
 The recorder's Mode asks for a class ("720P", "1080N", "960H"; the
-`name` column above) on all or half of a board's inputs. `afe_plan.h`
+`name` column above) on all of a board's inputs. `afe_plan.h`
 turns that into the chips' terms, SoC-neutral:
 
 - `afe_fmt_for(caps, name, rate30, signal, &half)`: the input format of

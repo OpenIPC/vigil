@@ -1376,15 +1376,18 @@ static const hal_mode_budget_t *mode_budget(void)
     return chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
 }
 
-static void mode_fields(cJSON *o, const chmode_row_t *r)
+/* name: with the frame rate a capped row runs at ("8x1080N at 15 fps");
+ * fps: the analog inputs' encode rate, 0 without them. */
+static void mode_fields(const hal_mode_budget_t *b, cJSON *o, const chmode_row_t *r)
 {
     char id[CHMODE_ID_MAX], name[64];
     chmode_row_id(r, id, sizeof id);
-    chmode_row_name(r, name, sizeof name);
+    chmode_row_label(b, r, name, sizeof name);
     cJSON_AddStringToObject(o, "id", id);
     cJSON_AddStringToObject(o, "name", name);
     cJSON_AddNumberToObject(o, "analog", r->analog);
     cJSON_AddStringToObject(o, "analog_format", r->analog ? chmode_fmt_key(r->afmt) : "");
+    cJSON_AddNumberToObject(o, "fps", chmode_analog_fps(b, r));
     cJSON_AddNumberToObject(o, "ip", r->ip);
     cJSON_AddStringToObject(o, "ip_format", r->ip ? chmode_fmt_key(r->ipfmt) : "");
 }
@@ -1416,7 +1419,7 @@ static int mode_get(struct mg_connection *conn)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &cur, why, sizeof why);
     cJSON *o = cJSON_AddObjectToObject(d, "current");
-    mode_fields(o, &cur);
+    mode_fields(b, o, &cur);
     cJSON_AddBoolToObject(o, "chosen", rc == 1);
     if (rc < 0) cJSON_AddStringToObject(o, "refused", why);     /* the file's mode does not fit here */
     o = cJSON_AddObjectToObject(d, "platform");
@@ -1469,7 +1472,7 @@ static int mode_get(struct mg_connection *conn)
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
     for (int i = 0; i < n; ++i) {
         cJSON *m = cJSON_CreateObject();
-        mode_fields(m, &rows[i]);
+        mode_fields(b, m, &rows[i]);
         cJSON_AddBoolToObject(m, "verified", chmode_verified(b, &rows[i]));
         cJSON_AddBoolToObject(m, "current", chmode_row_eq(&rows[i], &cur));
         unsigned mmz = 0, lin = 0;
@@ -1570,7 +1573,7 @@ static int mode_put(struct mg_connection *conn)
     config_get(c);
     cJSON *d = cJSON_CreateObject();
     cJSON *o = cJSON_AddObjectToObject(d, "mode");
-    mode_fields(o, &row);
+    mode_fields(b, o, &row);
     cJSON *mv = cJSON_AddArrayToObject(d, "moved");
     for (int i = 0; i < plan.n_old; ++i) {
         int to = plan.new_of_old[i];

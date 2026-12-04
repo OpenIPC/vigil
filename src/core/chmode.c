@@ -191,6 +191,24 @@ int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     return mem - mmz >= b->os_min_mb ? 0 : -1;
 }
 
+unsigned chmode_analog_fps(const hal_mode_budget_t *b, const chmode_row_t *r)
+{
+    if (!r->analog) return 0;
+    uint64_t load = (uint64_t)r->analog * px(r->afmt) * 5 / 4;   /* a frame a second, sub-streams with it */
+    if (!load || !b->enc_px_s) return CHMODE_FPS;
+    uint64_t fps = b->enc_px_s / load;
+    if (fps >= CHMODE_FPS) return CHMODE_FPS;
+    return fps >= CHMODE_FPS_MIN ? (unsigned)fps : 0;
+}
+
+void chmode_row_label(const hal_mode_budget_t *b, const chmode_row_t *r, char *out, size_t cap)
+{
+    chmode_row_name(r, out, cap);
+    unsigned fps = b ? chmode_analog_fps(b, r) : 0;
+    size_t len = strlen(out);
+    if (fps && fps < CHMODE_FPS && len < cap) snprintf(out + len, cap - len, " at %u fps", fps);
+}
+
 int chmode_check(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, int max_total, char *why,
                  size_t cap)
 {
@@ -205,13 +223,14 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     if (r->analog) {
         int n = b->analog_inputs;
         if (!n) return WHY("this recorder has no analog inputs");
-        if (r->analog != n && !(n % 2 == 0 && r->analog == n / 2))
-            return n % 2 ? WHY("%d analog inputs, not %d", n, r->analog)
-                         : WHY("%d or %d analog inputs, not %d", n, n / 2, r->analog);
+        /* Every input, never part of them: a DVR offers its channels. */
+        if (r->analog != n) return WHY("all %d analog inputs, not %d", n, r->analog);
         if (r->afmt <= HAL_FMT_NONE || r->afmt >= HAL_FMT_N || !(b->analog_fmts & HAL_FMT_BIT(r->afmt)))
             return WHY("the inputs do not take %s", r->afmt > 0 && r->afmt < HAL_FMT_N ? chmode_fmt_name(r->afmt) : "that");
     } else if (r->afmt != HAL_FMT_NONE) {
         return WHY("a format without analog inputs");
+    } else if (b->analog_inputs && r->ip < b->analog_inputs) {
+        return WHY("at least %d channels, the analog inputs' count", b->analog_inputs);
     }
     if (r->ip) {
         int nvr = !b->analog_inputs;
@@ -231,8 +250,10 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     if (r->analog && r->ip && !b->mixed) return WHY("analog inputs and IP cameras do not run together here");
     if (b->channels_max && total > b->channels_max) return WHY("at most %d channels", b->channels_max);
     if (max_total > 0 && total > max_total) return WHY("at most %d channels", max_total);
-    uint64_t enc = (uint64_t)r->analog * px(r->afmt) * CHMODE_FPS * 5 / 4;
-    if (enc > b->enc_px_s) return WHY("more than the encoder takes");
+    unsigned fps = chmode_analog_fps(b, r);
+    if (r->analog && !fps)
+        return WHY("more than the encoder takes even at %d fps", CHMODE_FPS_MIN);
+    uint64_t enc = (uint64_t)r->analog * px(r->afmt) * fps * 5 / 4;
     /* An NVR's encoder has nothing else to do (enc_px_s 0: not counted). */
     if (zero_on(z) && b->enc_px_s && enc + (uint64_t)z->w * z->h * z->fps > b->enc_px_s)
         return WHY("more than the encoder takes with the zero channel's stream");
@@ -353,15 +374,11 @@ int chmode_catalogue(const hal_mode_budget_t *b, unsigned mem_mb, int max_total,
     for (int f = 1; f < HAL_FMT_N; ++f)
         if (b->ip_fmts & HAL_FMT_BIT(f)) cls[ncls++] = (hal_fmt_t)f;
     if (!ncls) cls[ncls++] = HAL_FMT_NONE;
-    int counts[2] = { b->analog_inputs, b->analog_inputs % 2 == 0 ? b->analog_inputs / 2 : 0 };
     for (int f = HAL_FMT_N - 1; f > HAL_FMT_NONE; --f) {
         if (!(b->analog_fmts & HAL_FMT_BIT(f))) continue;
-        for (int k = 0; k < 2; ++k) {
-            if (counts[k] <= 0) continue;
-            chmode_row_t r = { counts[k], (hal_fmt_t)f, 0, HAL_FMT_NONE };
-            add(&c, &r);
-            for (int i = 0; i < ncls; ++i) add_most_ip(&c, r, cls[i]);
-        }
+        chmode_row_t r = { b->analog_inputs, (hal_fmt_t)f, 0, HAL_FMT_NONE };
+        add(&c, &r);
+        for (int i = 0; i < ncls; ++i) add_most_ip(&c, r, cls[i]);
     }
     for (int i = 0; i < ncls; ++i) add_most_ip(&c, (chmode_row_t){ 0, HAL_FMT_NONE, 0, HAL_FMT_NONE }, cls[i]);
     /* A row another beats on both counts, with the same formats, is no choice. */

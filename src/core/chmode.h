@@ -9,8 +9,9 @@
  * (hal_mode.h) by these rules:
  *
  *   - every analog input of a row runs at one resolution, one the
- *     board's decoder chip takes; a row has all the inputs, or half of
- *     them, or none;
+ *     board's decoder chip takes; a row has all the inputs or none: a
+ *     DVR never offers fewer channels than it has inputs, and a row with
+ *     none has at least as many IP cameras as the board has inputs;
  *   - IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an NVR's channel
  *     counts are 1, 4, 8, 9, 16, 32 and 64), each of one class (IP
  *     1080P, IP 4M, ...) where the platform offers classes;
@@ -21,7 +22,11 @@
  *   - a row fits when the encoder takes its analog channels (main and a
  *     quarter-size sub-stream each), the decoder its IP cameras, the
  *     channels the display's tiles, and its media memory leaves Linux
- *     the platform's least (hal_mode_budget_t).
+ *     the platform's least (hal_mode_budget_t). Where the encoder does
+ *     not take every input at CHMODE_FPS, the row caps the frame rate
+ *     instead of dropping inputs (chmode_analog_fps), down to
+ *     CHMODE_FPS_MIN: "8x1080N at 15 fps", as the stock firmwares of
+ *     such boards run them.
  *
  * Channel numbers follow the mode: analog inputs are always CAM1..CAMn
  * (protocol capture, channel 0..n-1), the IP cameras after them. A new
@@ -42,6 +47,10 @@
 #define CHMODE_SLOTS_MAX 64
 #define CHMODE_ID_MAX    40
 #define CHMODE_FPS       25             /* the frame rate every class is costed at */
+/* The least frame rate a row's analog inputs are capped to: 6, the
+ * sub-stream rate Xiongmai's DVR firmware (V4.03.R11, AVEnc.custom) sets
+ * by default. Below it the row is not offered. */
+#define CHMODE_FPS_MIN   6
 
 /* The platform's budgets (hal_caps_t.mode), or, for one that declares
  * none, those of an NVR of its max_channels (`max_total` without), in
@@ -83,10 +92,19 @@ typedef struct {
 void chmode_row_id(const chmode_row_t *r, char *out, size_t cap);
 /* "4x720P + 2xIP 1080P", "8 channels" (an NVR's). */
 void chmode_row_name(const chmode_row_t *r, char *out, size_t cap);
+/* The name with the frame rate a capped row runs at: "8x1080N at 15 fps"
+ * (chmode_analog_fps below CHMODE_FPS); the id stays the name's. */
+void chmode_row_label(const hal_mode_budget_t *b, const chmode_row_t *r, char *out, size_t cap);
 /* An id back into a row: 0, or -1. */
 int  chmode_row_parse(const char *id, chmode_row_t *r);
 int  chmode_row_eq(const chmode_row_t *a, const chmode_row_t *b);
 static inline int chmode_row_channels(const chmode_row_t *r) { return r->analog + r->ip; }
+
+/* The frame rate row `r`'s analog inputs are encoded at: CHMODE_FPS where
+ * the encoder takes them all at it (enc_px_s, main and quarter sub-stream
+ * each), else the most whole frames a second it takes them at; 0 below
+ * CHMODE_FPS_MIN (the row does not fit) and for a row without analog. */
+unsigned chmode_analog_fps(const hal_mode_budget_t *b, const chmode_row_t *r);
 
 /* Whether `r` keeps to the rules and fits budget `b` with `mem_mb` of RAM
  * (0: the budget's own), at most `max_total` channels (vigild's own

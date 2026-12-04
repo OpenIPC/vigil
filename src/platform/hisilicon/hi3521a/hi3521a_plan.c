@@ -99,9 +99,13 @@ uint64_t hi3521a_dec_px_s(hi3521a_model_t model)
 
 unsigned hi3521a_enc_fps(const hi3521a_vi_t *vi, hi3521a_model_t model)
 {
-    if (vi->fps <= HI3521A_ENC_FPS) return vi->fps;
-    uint64_t px = (uint64_t)vi->n * vi->w * vi->h * vi->fps * 5 / 4;
-    return px > hi3521a_enc_px_s(model) ? HI3521A_ENC_FPS : vi->fps;
+    uint64_t load = (uint64_t)vi->n * vi->w * vi->h * 5 / 4;
+    if (!load) return vi->fps;
+    uint64_t cap = hi3521a_enc_px_s(model) / load;
+    if (cap >= vi->fps) return vi->fps;
+    /* Over the encoder: the Mode's rate (it costs rows at HI3521A_ENC_FPS), or what
+     * fits below it, the row's cap (chmode_analog_fps). */
+    return cap >= HI3521A_ENC_FPS ? HI3521A_ENC_FPS : (unsigned)(cap ? cap : 1);
 }
 
 uint32_t hi3521a_pic_bytes(unsigned w, unsigned h) { return ((w + 15) & ~15u) * ((h + 15) & ~15u) * 3 / 2; }
@@ -157,8 +161,9 @@ uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_
  *    share one codec between encoding and decoding ("4x1080p encoding +
  *    1x1080p decoding"); the Mode budgets them apart, so a row with both
  *    at their most is offered and may not run;
- *  - analog formats a plan exists for with every input, or with half of
- *    them where the encoder could not take them all anyway;
+ *  - analog formats a plan exists for with every input (a DVR never
+ *    offers fewer channels than it has inputs); where the encoder does
+ *    not take them all at 25 fps the Mode caps the rate (chmode.h);
  *  - IP cameras: 720P and 1080P classes, up to eight (the Hi3520DV300's
  *    four) decoded at once;
  *  - media memory: hifb, the decoders' tile pool and the JPEG channel
@@ -191,27 +196,15 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     for (int c = 0; c < n; ++c) inputs += devs[c].caps->inputs;
     if (inputs > HI3521A_IN_MAX) inputs = HI3521A_IN_MAX;
     for (int f = 1; f < HAL_FMT_N; ++f) {
-        int counts[2] = { inputs, inputs % 2 ? 0 : inputs / 2 };
-        for (int k = 0; k < 2; ++k) {
-            afe_plan_t p;
-            hi3521a_vi_t vi;
-            if (!counts[k] ||
-                afe_plan_ex(devs, n, k_class[f], counts[k], 0, AFE_SIG_NONE, HI3521A_PORT_KHZ,
-                            HI3521A_PORT_KHZ_DUAL, hi3521a_ports(model), &p) ||
-                hi3521a_vi(&p, model, &vi))
-                continue;
-            /* Only half the inputs plan: the catalogue offers every input
-             * at a format too wherever the encoder takes it, and that row
-             * would have no plan (a chip's two ports at 1080P carry two
-             * inputs of its four). Such a format is left out. */
-            const afe_fmt_info_t *fi = afe_fmt_info(p.pic);
-            if (k == 1 && (uint64_t)inputs * fi->w * fi->h * HI3521A_ENC_FPS * 5 / 4 <= hi3521a_enc_px_s(model))
-                break;
-            b->analog_fmts |= HAL_FMT_BIT(f);
-            for (int c = 0; c < n; ++c)
-                if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
-            break;
-        }
+        afe_plan_t p;
+        hi3521a_vi_t vi;
+        if (afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
+                        hi3521a_ports(model), &p) ||
+            hi3521a_vi(&p, model, &vi))
+            continue;
+        b->analog_fmts |= HAL_FMT_BIT(f);
+        for (int c = 0; c < n; ++c)
+            if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
     }
     if (!b->analog_fmts) return;
     b->analog_inputs = inputs;

@@ -513,15 +513,19 @@ the U-Boot environment does not say). The rows that have run on a board are list
 declares nothing is an NVR of its `max_channels`.
 
 **The catalogue** (`src/core/chmode.c`, pure): every row that fits. All the
-analog inputs of a row share one format, and a row has all the inputs,
-half of them, or none; IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an
+analog inputs of a row share one format, and a row has all the inputs or
+none: a DVR never offers fewer channels than it has inputs, so a row
+without them has at least as many IP cameras; IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an
 NVR's counts are 1, 4, 8, 9, 16, 32, 64); for each analog part the row
 without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
 quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
 channels the platform's, and its media memory (in whole MB, or the
-platform's step) leaves Linux at least its least.
+platform's step) leaves Linux at least its least. Where the encoder does
+not take every input at 25 fps, the row caps their frame rate to the most
+it takes (`chmode_analog_fps`, at least 6 fps) instead of dropping inputs,
+and says so ("8x1080N at 15 fps"); the platform encodes at that rate.
 
 **The memory split.** The MMZ a mode needs is what Linux's share leaves of
 the RAM: on OpenIPC, U-Boot boots Linux with `mem=${osmem}` and

@@ -310,7 +310,8 @@ int main(void)
     unsigned hd = HAL_FMT_BIT(HAL_FMT_720P), x = HAL_FMT_BIT(HAL_FMT_720N) | HAL_FMT_BIT(HAL_FMT_1080N);
     unsigned sd = HAL_FMT_BIT(HAL_FMT_D1) | HAL_FMT_BIT(HAL_FMT_960H), big = HAL_FMT_BIT(HAL_FMT_3M) |
                   HAL_FMT_BIT(HAL_FMT_4M) | HAL_FMT_BIT(HAL_FMT_5M);
-    test_budget(d6134, 1, "NVP6134 board", sd | hd | x | HAL_FMT_BIT(HAL_FMT_1080P), big);
+    /* 1080P plans for half the inputs only (two ports): not offered. */
+    test_budget(d6134, 1, "NVP6134 board", sd | hd | x, HAL_FMT_BIT(HAL_FMT_1080P) | big);
     test_budget(d6114, 1, "NVP6114 board", HAL_FMT_BIT(HAL_FMT_960H) | hd, x | HAL_FMT_BIT(HAL_FMT_1080P) | big);
     test_budget(NULL, 0, "NVR", 0, ~0u);
     printf("%d checks, %d failed\n", g_checks, g_fail);

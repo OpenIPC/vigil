@@ -135,11 +135,13 @@ static void test_catalogue(void)
     chmode_row_t rows[CHMODE_ROWS_MAX];
     char ids[1024];
 
-    /* hi3520dv200: every input at one format, or IP only; 1080P only at
-     * two inputs (the encoder), none of IP and analog together. */
+    /* hi3520dv200: every input at one format (never part of them), or IP
+     * only with at least as many cameras; 1080P would be capped to 12 fps
+     * but does not fit the 128 MB; none of IP and analog together. */
     int n = chmode_catalogue(&k_hi3520dv200, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "2x1080p 4x1080n 4x720p 4x960h 4xip1080p"), "hi3520dv200: %s", ids);
+    CHECK(!strcmp(ids, "4x1080n 4x720p 4x960h 4xip1080p"), "hi3520dv200: %s", ids);
+    for (int i = 0; i < n; ++i) CHECK(!rows[i].analog || rows[i].analog == 4, "every input: %d", rows[i].analog);
     chmode_row_t r = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(chmode_verified(&k_hi3520dv200, &r), "4x720P verified");
     r.afmt = HAL_FMT_1080N;
@@ -172,36 +174,56 @@ static void test_catalogue(void)
     chmode_row_t mrows[CHMODE_ROWS_MAX];
     int mn = chmode_catalogue(&k_measured, 0, 16, mrows, CHMODE_ROWS_MAX);
     ids_of(mrows, mn, ids, sizeof ids);
-    CHECK(!strcmp(ids, "4x720p 2x720p+1xip1080p 4x960h"), "the rows that fit as measured: %s", ids);
+    CHECK(!strcmp(ids, "4x720p 4x960h"), "the rows that fit as measured: %s", ids);
     r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
-    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "encoder"), "4x1080P: %s", why);
+    CHECK(chmode_analog_fps(&k_hi3520dv200, &r) == 12, "4x1080P capped to 12 fps: %u", chmode_analog_fps(&k_hi3520dv200, &r));
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "media memory"), "4x1080P: %s", why);
+    CHECK(chmode_check(&k_hi3520dv200, &r, 256, 16, why, sizeof why) == 0, "4x1080P at 12 fps on 256 MB: %s", why);
+    char label[64];
+    chmode_row_label(&k_hi3520dv200, &r, label, sizeof label);
+    CHECK(!strcmp(label, "4x1080P at 12 fps"), "its name: %s", label);
+    r.afmt = HAL_FMT_720P;
+    chmode_row_label(&k_hi3520dv200, &r, label, sizeof label);
+    CHECK(chmode_analog_fps(&k_hi3520dv200, &r) == 25 && !strcmp(label, "4x720P"), "4x720P at 25: %s", label);
+    hal_mode_budget_t slow = k_hi3520dv200;
+    slow.enc_px_s = 4ull * 1920 * 1080 * 5 * 5 / 4;
+    r.afmt = HAL_FMT_1080P;
+    CHECK(chmode_analog_fps(&slow, &r) == 0 && chmode_check(&slow, &r, 256, 16, why, sizeof why) < 0 &&
+              strstr(why, "even at 6 fps"),
+          "below 6 fps not offered: %s", why);
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 2, HAL_FMT_1080P };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "at least 4"),
+          "fewer IP cameras than the inputs: %s", why);
     r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "together"), "%s", why);
     r = (chmode_row_t){ 3, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0, "3 of 4 inputs: %s", why);
+    r.analog = 2;
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "all 4"), "half: %s", why);
     r = (chmode_row_t){ 4, HAL_FMT_5M, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "5M"), "%s", why);
     /* Too little RAM for anything but the smallest. */
     n = chmode_catalogue(&k_hi3520dv200, 96, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "2x1080n 2x720p 4x960h 2xip1080p"), "on 96 MB: half the inputs, or 960H: %s", ids);
+    CHECK(!strcmp(ids, "4x960h"), "on 96 MB: 960H, never half the inputs: %s", ids);
 
     /* A hybrid DVR as Xiongmai sells one: the vendor's table. */
     n = chmode_catalogue(&k_xm_hybrid, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
     printf("xm hybrid: %s\n", ids);
     CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+2xip1080p") && has_row(rows, n, "4x960h+2xip1080p") &&
-              has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "2x1080p+2xip1080p") &&
-              has_row(rows, n, "4x720p+1xip4mp") && has_row(rows, n, "2xip1080p") && has_row(rows, n, "1xip4mp"),
-          "the vendor's rows: %s", ids);
-    CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "4x720p+1xip1080p") && !has_row(rows, n, "4x1080p"),
-          "beaten or too big rows left out: %s", ids);
+              has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "4x1080p+2xip1080p") &&
+              has_row(rows, n, "4x720p+1xip4mp"),
+          "the vendor's rows, 1080P at a capped rate: %s", ids);
+    CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "2x1080p+2xip1080p") && !has_row(rows, n, "4x720p+1xip1080p") &&
+              !has_row(rows, n, "2xip1080p") && !has_row(rows, n, "1xip4mp"),
+          "half rows, beaten rows and IP rows short of the inputs left out: %s", ids);
     for (int i = 0; i < n; ++i) {
         CHECK(chmode_check(&k_xm_hybrid, &rows[i], 0, 16, why, sizeof why) == 0, "row %d fits: %s", i, why);
-        CHECK(!rows[i].analog || rows[i].analog == 4 || rows[i].analog == 2, "all the inputs or half");
+        CHECK(rows[i].analog == 4 || rows[i].ip >= 4, "all the inputs, or as many IP cameras");
     }
-    /* Analog formats from the largest, then IP only. */
-    CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].analog == 0, "the order");
+    /* Analog formats from the largest. */
+    CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].afmt == HAL_FMT_960H, "the order");
 
     /* NVRs: channel counts only. */
     n = chmode_catalogue(&k_nvr16, 0, 16, rows, CHMODE_ROWS_MAX);
@@ -331,7 +353,7 @@ static void test_config(const char *dir)
     /* A chosen mode the platform cannot run (another board's file). */
     c = load(dir, "version: 2\nmode:\n  analog: 4\n  analog_format: 1080p\n  ip: 0\n");
     char why[128];
-    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, why, sizeof why) == -1 && strstr(why, "encoder") && !r.analog &&
+    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, why, sizeof why) == -1 && strstr(why, "media memory") && !r.analog &&
               r.ip == 4,
           "4x1080P refused here (%s), today's instead", why);
     free(c);

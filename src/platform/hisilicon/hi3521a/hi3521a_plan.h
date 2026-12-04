@@ -82,9 +82,10 @@ uint64_t hi3521a_enc_px_s(hi3521a_model_t model);
 uint64_t hi3521a_dec_px_s(hi3521a_model_t model);
 #define HI3521A_ENC_FPS 25          /* the rate the Mode costs every class at (CHMODE_FPS) */
 
-/* The frame rate the encoders take the inputs at: their own, or 25 when
- * all of them at their own (with quarter sub-streams) would be more than
- * the encoder the row was offered on. */
+/* The frame rate the encoders take the inputs at: their own where the
+ * encoder takes all of them at it (with quarter sub-streams), else the
+ * most whole frames a second it takes them at: the cap the Mode offered
+ * the row with (chmode_analog_fps), "8x1080N at 15 fps". */
 unsigned hi3521a_enc_fps(const hi3521a_vi_t *vi, hi3521a_model_t model);
 
 /* A 4:2:0 semi-planar picture's bytes, both sides aligned to 16. */
@@ -116,8 +117,8 @@ uint32_t hi3521a_stream_buf(unsigned w, unsigned h);
 uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h);
 
 /* The Mode's budgets for this board: `devs[0..n)` its decoder chips (n 0:
- * an NVR). The formats are those a plan exists for, all the inputs or
- * half of them, on the model's VI ports. */
+ * an NVR). The formats are those a plan exists for with all the inputs
+ * (never fewer channels than the inputs), on the model's VI ports. */
 void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t *devs, int n);
 
 /* The AFE class of a Mode format ("720P", "1080N"...). */

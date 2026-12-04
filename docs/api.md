@@ -1840,7 +1840,11 @@ channels).
                "ip_format": "", "verified": false, "current": false, "media_mb": 63, "linux_mb": 65 } ] }
 ```
 
-`chosen`: false while no mode was chosen (the platform's own). `refused`
+`fps`: the frame rate the mode's analog inputs are encoded at, 25, or less
+where the encoder does not take every input at 25 (`name` then says so:
+"8x1080N at 15 fps"; the `id` does not); 0 without analog inputs. A DVR's
+modes always have all its analog inputs, or none and at least as many IP
+cameras. `chosen`: false while no mode was chosen (the platform's own). `refused`
 (with it): the file's mode does not fit this platform (another board's
 file), and why; the platform's own runs. `verified`: the mode ran on such a
 board; the others fit the chips' ratings but have not run yet.
