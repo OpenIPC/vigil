@@ -960,8 +960,10 @@ as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
 1080P, IP 4MP, ...), each cell the channels of that kind (empty: none),
-one row chosen. Only the rows the platform can run are listed, computed
-from its budgets; "In force" marks the current one, "Not verified" the
+then the analog inputs' frame rate (25 fps, or in yellow the lower rate
+a row runs at where the encoder does not take every input at 25: a DVR
+always offers all its inputs, never part of them), one row chosen. Only
+the rows the platform can run are listed, computed from its budgets; "In force" marks the current one, "Not verified" the
 ones not yet run on such a board. A row chosen says what applying it does,
 above a red Apply and reboot: the reboot and, where the platform splits
 its memory, Linux's and the video's share; the IP cameras that move

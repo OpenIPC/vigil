@@ -208,7 +208,8 @@ int main(void)
     test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 256, "one NVP6134", "4x1080n", "2x1080p");
     test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 128, "one NVP6134", "4x1080n", "4x1080p");
     test_budget(NULL, 0, HI3521DV100_MODEL_HI3521DV100, 256, "NVR", "8xip", NULL);
-    test_budget(NULL, 0, HI3521DV100_MODEL_HI3520DV400, 128, "NVR", "4xip", "8xip");
+    /* Sub-streams decoded in the grid, one main stream (hal_mode.h). */
+    test_budget(NULL, 0, HI3521DV100_MODEL_HI3520DV400, 128, "NVR", "8xip", NULL);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1400,6 +1400,7 @@ typedef struct {
     int  verified;                      /* run on a board */
     int  current;                       /* the mode in force */
     int  no_zero;                       /* the zero channel's stream (on) does not fit beside it */
+    int  fps;                           /* the analog inputs' rate, capped below 25 past the encoder; 0: none */
 } ui_mode_row_t;
 
 typedef struct {

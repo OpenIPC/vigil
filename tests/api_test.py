@@ -200,9 +200,16 @@ def dvr_mode(vigild):
         api = Api(port)
         st, _, md = api.json("GET", "/api/v1/system/mode")
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
+        # Every input or none (and then at least four IP cameras), 1080P
+        # past the encoder capped; IP cameras costed at their sub-streams.
         check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and "4x720p+8xip1080p" in ids and
-              "8xip1080p" in ids and "4x1080p" not in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"],
+              "16xip1080p" in ids and "4x1080p" in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"] and
+              all(m["analog"] in (0, 4) and m["analog"] + m["ip"] >= 4 for m in md["modes"]),
               "DVR: its table (%s)" % ids)
+        capped = [m for m in md["modes"] if m["id"] == "4x1080p"]
+        check(capped and capped[0]["fps"] == 12 and capped[0]["name"] == "4x1080P at 12 fps" and
+              all(m["fps"] == 25 for m in md["modes"] if m["id"] == "4x720p"),
+              "DVR: 4x1080P capped to 12 fps, 4x720P at 25 (%s)" % capped)
         st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p+8xip1080p", "dry_run": True})
         check(st == 200 and [(m["from"], m["to"]) for m in dry["moved"]] == [(1, 5), (2, 6)] and dry["dropped"] == [],
               "DVR: A and B would move to CAM5 and CAM6 (%s)" % dry)

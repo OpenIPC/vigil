@@ -135,6 +135,7 @@ static int catalogue(ui_mode_cat_t *o)
         chmode_row_id(&rows[i], r->id, sizeof r->id);
         chmode_row_label(b, &rows[i], r->name, sizeof r->name);
         r->verified = chmode_verified(b, &rows[i]);
+        r->fps = (int)chmode_analog_fps(b, &rows[i]);
         r->current = chmode_row_eq(&rows[i], &g_row);
         r->no_zero = zon && chmode_check_zero(b, &rows[i], total, CHANNEL_MAX, &z, NULL, 0) < 0;
         if (!o->dvr) continue;

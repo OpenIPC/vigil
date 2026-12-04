@@ -520,7 +520,10 @@ NVR's counts are 1, 4, 8, 9, 16, 32, 64); for each analog part the row
 without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
-quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
+quarter-size sub-stream each, at 25 fps), the decoder its IP cameras (each
+at its sub-stream, D1 at most, and one at its main stream: only one large
+tile or full screen decodes a main stream at a time; the decoders' pools
+the same, `hal_mode.h` `HAL_SUB_W`), the
 channels the platform's, and its media memory (in whole MB, or the
 platform's step) leaves Linux at least its least. Where the encoder does
 not take every input at 25 fps, the row caps their frame rate to the most

@@ -27,7 +27,7 @@
 #define HI3521DV100_PORT_KHZ   148500
 #define HI3521DV100_ENC_MAX_W  4096     /* H264E_MAX_WIDTH */
 #define HI3521DV100_CH_MAX     16       /* the HAL's tables (hi_soc.h HI_MAX_CH) */
-#define HI3521DV100_IP_MAX     8        /* network cameras decoded at once (the Hi3520DV400 four) */
+#define HI3521DV100_IP_MAX     16       /* network cameras: the HAL's tables; sub-streams decoded (hal_mode.h) */
 
 /* VPSS groups: a decoder's is its channel's number (0..CH_MAX-1), an
  * analog input's HI3521DV100_VPSS_ANALOG + the input. VENC channels: an

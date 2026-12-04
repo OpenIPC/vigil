@@ -257,6 +257,9 @@ static void test_ahb7004t(void)
      * fps, as its Sofia runs 8x1080N; never a 4-input row. */
     test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x960h", "4x1080n");
     test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x1080n", "4x960h");
+    /* With IP cameras beside them (the stock HVR firmware's 8+8) and IP only. */
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "8x960h+8xip1080p", "8xip1080p");
+    test_budget(d, n, HI3521A_MODEL_HI3520DV300, 256, "AHB7004T-MH-V2, two NVP6134", "16xip1080p", "4xip1080p");
     hal_mode_budget_t b;
     hi3521a_budget(&b, HI3521A_MODEL_HI3520DV300, d, n);
     chmode_row_t r = { 8, HAL_FMT_1080N, 0, HAL_FMT_NONE };
@@ -301,7 +304,9 @@ int main(void)
     test_nvp6124();
     test_nvp6114a();
     test_ahb7004t();
-    test_budget(NULL, 0, HI3521A_MODEL_HI3520DV300, 128, "NVR", "4xip", "8xip");
+    /* Sub-streams decoded in the grid, one main stream (hal_mode.h): the
+     * HAL's sixteen channels fit a 128 MB NVR. */
+    test_budget(NULL, 0, HI3521A_MODEL_HI3520DV300, 128, "NVR", "16xip", NULL);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

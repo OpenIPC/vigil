@@ -15,7 +15,7 @@ Four HiSilicon recorder platforms are supported. They share code in
 
 | | hi3536dv100 | hi3520dv200 | hi3521a | hi3521dv100 |
 |---|---|---|---|---|
-| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (Hi3521A; four on the Hi3520DV300) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
+| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (the Hi3520DV300 too, on two ports: Xiongmai's AHB7004T-MH-V2) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
 | `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` | `hi3521a` (`HI3521A_MODEL` hi3521a or hi3520dv300) | `hi3521dv100` (`HI3521DV100_MODEL` hi3521dv100 or hi3520dv400) |
 | SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain | Hi3521A_SDK_V1.0.5.0, linked statically | Hi3521DV100_SDK_V2.0.4.0, shared, through glibc-compat |
 | C library | glibc | musl | glibc | musl |
@@ -767,9 +767,15 @@ As on hi3520dv200 (`protocol: capture`, the Mode's rows), through vigil's
 - **VENC**: an H.264 channel per input (2 Mbit/s at 720P, in proportion),
   a sub-stream channel, one JPEG channel bound for a picture at a time.
 - **The Mode** (`hi3521a/hi3521a_plan.c`, `tests/test_hi3521a_plan.c`):
-  the formats a plan exists for on the model's ports, the encoder and the
-  decoder as the data sheets rate them, 720P and 1080P IP classes, eight
-  IP cameras (four on the Hi3520DV300). The media memory per row is
+  the formats a plan exists for with every input on the model's ports
+  (never fewer channels than the inputs; past the encoder the frame rate
+  is capped: the AHB7004T-MH-V2's 8x1080N at 15 fps), the encoder and the
+  decoder as the data sheets rate them, 720P and 1080P IP classes, up to
+  sixteen IP cameras (the HAL's tables), each costed at its sub-stream
+  (D1) and one at its main stream, since only one large tile or full
+  screen decodes a main stream at a time: a Hi3520DV300 runs 16 IP 1080P
+  (15 sub-streams and a main, 204 of its 249 Mpixel/s), or 8 analog
+  inputs and 8 IP. The media memory per row is
   estimated from what vigild allocates (the SDK samples' pools, cut to six
   blocks an input since there is no SD output; their stream buffers, two
   bytes a pixel) and the decoders' pools (two references): 24 MB of base,

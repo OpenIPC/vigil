@@ -127,8 +127,13 @@ uint64_t hi3521dv100_mmz_bytes(const hi3521dv100_vi_t *vi, int sub, int ip, unsi
     }
     /* A decoder's private pool (VBSource=1): two references, the picture
      * being decoded and the one VPSS holds; and its stream buffer (half a
-     * raw picture, hal_dec_open). */
-    b += (uint64_t)ip * (4ull * hi3521dv100_pic_bytes(ip_w, ip_h) + (uint64_t)ip_w * ip_h * 3 / 4);
+     * raw picture, hal_dec_open). Sized from the stream it decodes: the
+     * sub-stream's (HAL_SUB_W x HAL_SUB_H) but for the one camera in a
+     * large tile, whose main stream is ip_w x ip_h. */
+    if (ip > 0) {
+        b += (uint64_t)(ip - 1) * (4ull * hi3521dv100_pic_bytes(HAL_SUB_W, HAL_SUB_H) + (uint64_t)HAL_SUB_W * HAL_SUB_H * 3 / 4);
+        b += 4ull * hi3521dv100_pic_bytes(ip_w, ip_h) + (uint64_t)ip_w * ip_h * 3 / 4;
+    }
     return b;
 }
 
@@ -139,8 +144,10 @@ uint64_t hi3521dv100_mmz_bytes(const hi3521dv100_vi_t *vi, int sub, int ip, unsi
  *  - analog formats a plan exists for with every input (a DVR never
  *    offers fewer channels than it has inputs); where the encoder does
  *    not take them all at 25 fps the Mode caps the rate (chmode.h);
- *  - IP cameras: 720P and 1080P classes (H.264 and H.265), up to eight
- *    (the Hi3520DV400's four) decoded at once;
+ *  - IP cameras: 720P and 1080P classes (H.264 and H.265), as many as
+ *    the HAL's tables (16), each costed at its sub-stream and one of them
+ *    at its main stream (hal_mode.h HAL_SUB_W): the decoder rate and the
+ *    media memory decide each row;
  *  - media memory: as hi3521a's (the same allocations): 24 MB of base,
  *    15 bytes an analog pixel, 7 an IP pixel, in steps of 8 MB;
  *    hi3521dv100_mmz_bytes stays inside it for every row
@@ -153,7 +160,7 @@ void hi3521dv100_budget(hal_mode_budget_t *b, hi3521dv100_model_t model, const a
     memset(b, 0, sizeof *b);
     int dv400 = model == HI3521DV100_MODEL_HI3520DV400;
     b->ip_fmts = HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080P);
-    b->ip_max = dv400 ? 4 : HI3521DV100_IP_MAX;
+    b->ip_max = HI3521DV100_IP_MAX;
     b->channels_max = b->ip_max;                /* an NVR: its decoders */
     b->dec_px_s = hi3521dv100_dec_px_s(model);
     b->mem_mb = dv400 ? 128 : 256;

@@ -68,6 +68,13 @@ hal_fmt_t chmode_fmt_by_size(unsigned w, unsigned h)
 
 static uint64_t px(hal_fmt_t f) { return (uint64_t)chmode_fmt_w(f) * chmode_fmt_h(f); }
 
+/* The pixels `ip` cameras put through the decoder, a picture each: their
+ * sub-streams and one main stream of `main_px` (hal_mode.h HAL_SUB_W). */
+static uint64_t ip_px(int ip, uint64_t main_px)
+{
+    return ip > 0 ? (uint64_t)(ip - 1) * HAL_SUB_W * HAL_SUB_H + main_px : 0;
+}
+
 const hal_mode_budget_t *chmode_budget(const hal_caps_t *caps, int max_total, hal_mode_budget_t *tmp)
 {
     if (caps && caps->mode) return caps->mode;
@@ -169,9 +176,10 @@ int chmode_split(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem
 int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned mem_mb, const chmode_zero_t *z,
                       unsigned *mmz_mb, unsigned *os_mb)
 {
-    /* An unclassed IP camera (an NVR's) is costed as a 1080P one. */
-    uint64_t ip_px = px(r->ipfmt != HAL_FMT_NONE ? r->ipfmt : HAL_FMT_1080P);
-    uint64_t bytes = (uint64_t)r->analog * px(r->afmt) * b->mmz_analog_bpp + (uint64_t)r->ip * ip_px * b->mmz_ip_bpp;
+    /* Sub-streams and one main stream (ip_px); an unclassed IP camera (an
+     * NVR's) is costed as a 1080P one. */
+    uint64_t main_px = px(r->ipfmt != HAL_FMT_NONE ? r->ipfmt : HAL_FMT_1080P);
+    uint64_t bytes = (uint64_t)r->analog * px(r->afmt) * b->mmz_analog_bpp + ip_px(r->ip, main_px) * b->mmz_ip_bpp;
     /* Without the platform's own figure the stream's encoder is costed
      * as an analog channel of its size. */
     if (zero_on(z)) bytes += (uint64_t)z->w * z->h * b->mmz_analog_bpp;
@@ -257,7 +265,7 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     /* An NVR's encoder has nothing else to do (enc_px_s 0: not counted). */
     if (zero_on(z) && b->enc_px_s && enc + (uint64_t)z->w * z->h * z->fps > b->enc_px_s)
         return WHY("more than the encoder takes with the zero channel's stream");
-    if (b->dec_px_s && r->ipfmt != HAL_FMT_NONE && (uint64_t)r->ip * px(r->ipfmt) * CHMODE_FPS > b->dec_px_s)
+    if (b->dec_px_s && r->ipfmt != HAL_FMT_NONE && ip_px(r->ip, px(r->ipfmt)) * CHMODE_FPS > b->dec_px_s)
         return WHY("more than the decoder takes");
     unsigned mmz = 0, os = 0, mem = mem_mb ? mem_mb : b->mem_mb;
     if (mem && chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0)

@@ -13472,7 +13472,10 @@ static void test_mode_page(void)
         .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
                        HAL_FMT_BIT(HAL_FMT_1080P),
         .analog_fmt = HAL_FMT_720P, .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P) | HAL_FMT_BIT(HAL_FMT_4M), .mixed = 1,
-        .ip_max = 8, .channels_max = 8, .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+        /* Two IP cameras at most beside the inputs (the decoder would
+         * take four at their sub-streams): a row where one of the three
+         * cameras below has no room. */
+        .ip_max = 2, .channels_max = 8, .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
         .dec_px_s = 2ull * 1920 * 1080 * 25,
     };
     static const char *const verified[] = { "4x720p", NULL };

@@ -205,25 +205,36 @@ static void test_catalogue(void)
     /* Too little RAM for anything but the smallest. */
     n = chmode_catalogue(&k_hi3520dv200, 96, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "4x960h"), "on 96 MB: 960H, never half the inputs: %s", ids);
+    CHECK(!strcmp(ids, "4x960h 4xip1080p"), "on 96 MB: 960H, never half the inputs: %s", ids);
 
     /* A hybrid DVR as Xiongmai sells one: the vendor's table. */
     n = chmode_catalogue(&k_xm_hybrid, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
     printf("xm hybrid: %s\n", ids);
-    CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+2xip1080p") && has_row(rows, n, "4x960h+2xip1080p") &&
-              has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "4x1080p+2xip1080p") &&
-              has_row(rows, n, "4x720p+1xip4mp"),
+    /* IP cameras costed at their sub-streams and one main stream
+     * (hal_mode.h HAL_SUB_W): four 1080P or two 4MP beside the inputs. */
+    CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+4xip1080p") && has_row(rows, n, "4x960h+4xip1080p") &&
+              has_row(rows, n, "4x720p+4xip1080p") && has_row(rows, n, "4x1080p+4xip1080p") &&
+              has_row(rows, n, "4x720p+2xip4mp") && has_row(rows, n, "4xip1080p"),
           "the vendor's rows, 1080P at a capped rate: %s", ids);
     CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "2x1080p+2xip1080p") && !has_row(rows, n, "4x720p+1xip1080p") &&
               !has_row(rows, n, "2xip1080p") && !has_row(rows, n, "1xip4mp"),
           "half rows, beaten rows and IP rows short of the inputs left out: %s", ids);
+    /* The decoder (two 1080P at 25 fps): four IP 1080P, three sub-streams
+     * and one main stream (as main streams only two); not eight. */
+    hal_mode_budget_t dec = k_xm_hybrid;
+    dec.ip_max = 16;
+    dec.channels_max = 32;
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
+    CHECK(chmode_check(&dec, &r, 256, 32, why, sizeof why) == 0, "4 IP 1080P on two 1080P decoders' worth (%s)", why);
+    r.ip = 8;
+    CHECK(chmode_check(&dec, &r, 256, 32, why, sizeof why) < 0 && strstr(why, "decoder"), "8: %s", why);
     for (int i = 0; i < n; ++i) {
         CHECK(chmode_check(&k_xm_hybrid, &rows[i], 0, 16, why, sizeof why) == 0, "row %d fits: %s", i, why);
         CHECK(rows[i].analog == 4 || rows[i].ip >= 4, "all the inputs, or as many IP cameras");
     }
-    /* Analog formats from the largest. */
-    CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].afmt == HAL_FMT_960H, "the order");
+    /* Analog formats from the largest, then IP only. */
+    CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].analog == 0, "the order");
 
     /* NVRs: channel counts only. */
     n = chmode_catalogue(&k_nvr16, 0, 16, rows, CHMODE_ROWS_MAX);
