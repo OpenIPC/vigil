@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* qos.h — DSCP marking of vigild's own packets (vigil.yaml `qos`).
+/* vg_qos.h — DSCP marking of vigild's own packets (vigil.yaml `qos`).
  *
  * Switches and routers that honour DSCP queue a packet by the class in
  * its IP header; vigild marks the sockets it owns, one class per kind of

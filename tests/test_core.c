@@ -51,7 +51,7 @@
 #include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "rec_depth.h"
 #include "rec_place.h"
 #include "rec_sched.h"
@@ -73,6 +73,7 @@
 #include "snap_store.h"
 #include "sps.h"
 #include "stream_tap.h"
+#include "test_fs.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -1350,9 +1351,7 @@ static void test_seg_writer(void)
     seg_close(&idle);
     seg_close(&busy);
 
-    char cmd[64];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 
@@ -1830,7 +1829,7 @@ static void test_config_file(void)
           strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
                       "  # default 60.\n  segment: 300\n") &&
           strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
-          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 16. Each one:\n#   protocol: Protocol.") &&
+          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 36. Each one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
     free(raw);
@@ -2085,9 +2084,7 @@ static void test_config_file(void)
     CHECK(raw && !strcmp(raw, "new") && count_files(dir) == 1, "replaced");
     free(raw);
 
-    char cmd[64];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 static void test_config_store(void)
@@ -2257,9 +2254,7 @@ static void test_config_store(void)
               cc.cams[1]->channel == 1 && !strcmp(cc.rec_dir, "/rec") && cc.seg_secs == 120,
           "to channels: a disabled camera keeps its tile");
 
-    char cmd[64];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* ---- events: every reader sees every event ---------------------------------------- */
@@ -2530,6 +2525,7 @@ static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNE
  * right), and opens while the camera was well into a GOP (from a GOP
  * cache: at a keyframe the camera's count is 0). */
 static int g_dec_first[CHANNEL_MAX], g_dec_bad_start[CHANNEL_MAX], g_dec_mid_gop[CHANNEL_MAX];
+static int g_dec_refuse[CHANNEL_MAX];       /* send says -2: opened, cannot take the stream */
 static atomic_int g_cam_since_key[2];       /* the fake camera's, [0] main, [1] extra */
 
 static int dec_count(int *a, int ch)
@@ -2558,6 +2554,10 @@ int hal_dec_send(int ch, const vg_au_t *au)
 {
     pthread_mutex_lock(&g_dec_lock);
     int ok = g_dec_open[ch];
+    if (ok && g_dec_refuse[ch]) {
+        pthread_mutex_unlock(&g_dec_lock);
+        return -2;
+    }
     g_dec_sent[ch] += ok;
     if (ok && g_dec_first[ch]) g_dec_bad_start[ch] += !au->key;
     g_dec_first[ch] = 0;
@@ -2937,6 +2937,43 @@ static void test_channel_decode(void)
     g_dec_slots = 0;
 }
 
+/* A decoder that opened but finds at its first picture it cannot take the
+ * stream (hal_dec_send -2: a profile the GPU lacks) is a decoder that did
+ * not open: closed, "no decoder" said, tried again after the back-off, not
+ * fed again at every keyframe. */
+static void test_channel_dec_refused(void)
+{
+    int port = cam_start("testsrc_640x360.h264", "testsrc_640x360.h264");
+    if (!port) return;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/", port);
+    g_fake_caps.dec_shown_only = 1;
+    g_dec_slots = 1;
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_refuse[0] = 1;
+    int opens0 = g_dec_opens[0];
+    pthread_mutex_unlock(&g_dec_lock);
+    vg_rect_t one[CHANNEL_MAX] = { { 0, 40, 640, 300 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, one) == 0, "start");
+    channel_status_t st = { 0 };
+    WAIT_FOR((channels_status(0, &st), st.no_decoder), 5000);
+    CHECK(st.no_decoder && !st.decoding, "refused stream: status says no decoder (%d %d)", st.no_decoder,
+          st.decoding);
+    CHECK(!dec_count(g_dec_open, 0), "the refusing decoder is closed");
+    /* Several keyframes later (the clip's GOP is shorter than this), still
+     * one open: it waits for the retry rather than reopening at each. */
+    usleep(3000 * 1000);
+    CHECK(dec_count(g_dec_opens, 0) - opens0 == 1, "opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
+    channels_stop();
+    cam_stop();
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_refuse[0] = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    g_fake_caps.dec_shown_only = 0;
+    g_dec_slots = 0;
+}
+
 static void test_sub_url(void)
 {
     char out[512];
@@ -3003,9 +3040,7 @@ static void test_channel_substream(void)
     snprintf(rtsp, sizeof rtsp, "rtsp://127.0.0.1:1/stream1");      /* nothing there */
     if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
     snprintf(dir, sizeof dir, "%s/test_substream_rec", cwd);
-    char cmd[600];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 
     g_fake_caps.dec_shown_only = 1;
     g_dec_slots = 2;
@@ -3087,7 +3122,7 @@ static void test_channel_substream(void)
     channels_set_screen(0, 0);
     g_fake_caps.dec_shown_only = 0;
     g_dec_slots = 0;
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* Full screen and back, and off screen and back: each time the stream
@@ -4064,9 +4099,7 @@ static void test_camera_slots(void)
           "camera at channel 4 kept there, trailing slots trimmed (%d)", c.n_cameras);
     config_load_file(path, &d, &e);
     CHECK(d.n_cameras == 4 && !strcmp(cam_s(&d.cameras[3].addr), "rtsp://10.0.0.4/a"), "and so in the file");
-    char cmd[200];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* A one-connection-at-a-time server on loopback that answers each request
@@ -5075,7 +5108,7 @@ static void test_alarms(void)
     /* The schema: a rule's checks. */
     schema_errors_t errs = { 0 };
     const char *bad = "[{\"source\":\"motion\",\"mon\":\"AX\"},{\"source\":\"flood\"},"
-                      "{\"source\":\"motion\",\"record_cameras\":\"1,17\"}]";
+                      "{\"source\":\"motion\",\"record_cameras\":\"1,37\"}]";
     cJSON *j = cJSON_Parse(bad);
     static vigil_config_t c3;
     config_defaults(&c3);
@@ -5133,9 +5166,7 @@ static void test_rec_policies(void)
     CHECK(seg_write(&w, data, sizeof data, 1) == 0, "overwrite: no SEG_FULL");
     CHECK(!exists_in(dir, "CAM2_20260101_000000.h264"), "overwrite: the oldest recording made room");
     seg_close(&w);
-    char cmd[80];
-    snprintf(cmd, sizeof cmd, "rm -f %s/*", dir);
-    if (system(cmd)) {}
+    fs_rm_prefix(dir, "");
 
     /* Quotas: by size the oldest of the camera's own go; by age those
      * older than the limit; another camera's (CAM10 is not CAM1) stay. */
@@ -5157,8 +5188,7 @@ static void test_rec_policies(void)
     CHECK(seg_quota_enforce(dir, "CAM1", 0, 0, now) == 0, "no quota: nothing");
     /* Eleven segments in one second (_1 to _10 after the first): the
      * oldest go first, not _10 because it sorts before _2 as text. */
-    snprintf(cmd, sizeof cmd, "rm -f %s/CAM1_*", dir);
-    if (system(cmd)) {}
+    fs_rm_prefix(dir, "CAM1_");
     for (int i = 0; i <= 10; ++i) {
         char nm[64];
         if (i) snprintf(nm, sizeof nm, "CAM1_20260105_120000_%d.h264", i);
@@ -5174,8 +5204,7 @@ static void test_rec_policies(void)
               seg_name_cmp("CAM1_20260105_120000_9.h264", "CAM1_20260105_120001.h264") < 0 &&
               seg_name_cmp("CAM1_20260105_120000_3.h264", "CAM1_20260105_120000_3.h264") == 0,
           "segment names in time order");
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 
     /* The week: Monday first, half hours from 00:00 local time, a set of
      * kinds of event each. */
@@ -5256,6 +5285,16 @@ static void test_rec_policies(void)
               q[0].bytes[1] == 2000000000ull && q[0].age[1] == 30 * 86400 && q[1].cams == 0x10 &&
               q[1].bytes[0] == 1000000000ull && !q[2].cams && rsc.pool.sub_share == 30,
           "shared per-stream quotas (CAM3 the first's) and the sub-streams' share reach the store");
+    /* the same past camera 32: the first quota's mask is 64 bits wide */
+    e = (schema_errors_t){ 0 };
+    config_defaults(&c);
+    doc = cJSON_Parse("{\"quota\":[{\"name\":\"a\",\"cameras\":\"1,36\",\"max_gb\":1},"
+                      "{\"name\":\"b\",\"cameras\":\"2,36\",\"max_gb\":1}]}");
+    CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0, "two quotas with CAM36: %s", e.n ? e.e[0].msg : "");
+    cJSON_Delete(doc);
+    config_to_store(&c, &rsc);
+    CHECK(q[0].cams == (0x1 | 1ull << 35) && q[1].cams == 0x2, "CAM36 in two quotas is the first's (%llx %llx)",
+          (unsigned long long)q[0].cams, (unsigned long long)q[1].cams);
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -5295,9 +5334,7 @@ static void test_secrets(void)
     e = (schema_errors_t){ 0 };
     CHECK(config_put_json("smtp", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "smtp.to"),
           "a bad address is refused");
-    char cmd[80];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* Quotas: an older file's per-camera entries become quotas of one
@@ -5349,9 +5386,7 @@ static void test_config_quota(void)
     body = "[{\"name\":\"front\",\"cameras\":\"1,2\",\"max_gb\":10,\"max_days\":30},{\"name\":\"back\",\"cameras\":\"3\"}]";
     e = (schema_errors_t){ 0 };
     CHECK(config_put_json("quota", body, strlen(body), &e) == CONFIG_OK, "two quotas: %s", e.n ? e.e[0].msg : "");
-    char cmd[80];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* record.block: the segments' length or size reaches the store (an older
@@ -5556,9 +5591,7 @@ static void test_config_p2p(void)
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("p2p", body, strlen(body), &e) == CONFIG_OK, "one network twice, another client ID: %s",
           e.n ? e.e[0].msg : "");
-    char cmd[80];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* display: the output mode and what the live view draws over the video. */
@@ -5967,9 +6000,7 @@ static void test_display_config(void)
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("display", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "display.colour"),
           "PUT display: an unknown setting is refused");
-    char cmd[80];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* ---- the passwords' cipher (secret.c) and the configuration's sealed passwords ---- */
@@ -6290,9 +6321,7 @@ static void test_config_seal(void)
     config_get(&d);
     CHECK(!strcmp(cam_s(&d.cameras[0].addr), "rtsp://admin:Old-Pa55@10.0.0.2/stream"),
           "the camera's password back: %s", cam_s(&d.cameras[0].addr));
-    char cmd[200];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 /* ---- snapshots: the camera's JPEG (snap_cam.h) and the kept files (snap_store.h) ---- */
@@ -6436,7 +6465,7 @@ static void test_snap_store(void)
     snprintf(want, sizeof want, "%s/snapt/snapshots", cwd);
     CHECK(snap_dir("", rec, 1, dir, sizeof dir, why, sizeof why) == 0 && !strcmp(dir, want),
           "next to record.path: %s", dir);
-    if (system("rm -rf snapt")) {}
+    fs_rm_rf("snapt");
     char err[160];
     CHECK(snap_save(dir, "ch01_20200101-000000-000_manual.jpg", "0123456789", 10, err, sizeof err) == 0 &&
           snap_save(dir, "ch02_20200101-000001-000_motion.jpg", "0123456789", 10, err, sizeof err) == 0 &&
@@ -6452,7 +6481,7 @@ static void test_snap_store(void)
     CHECK(snap_delete(dir, "ch02_20200101-000001-000_motion.jpg") == 0 && snap_list(dir, NULL, 0, NULL) == 1,
           "deleted");
     CHECK(snap_delete(dir, "../../vigil.yaml") < 0, "delete refuses other names");
-    if (system("rm -rf snapt")) {}
+    fs_rm_rf("snapt");
 }
 
 /* A configuration export's pieces: a key of one's own (PBKDF2, RFC 6070's
@@ -6996,6 +7025,7 @@ int main(int argc, char **argv)
     test_channel_tiles();
     test_capture_tiles();
     test_channel_decode();
+    test_channel_dec_refused();
     test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
@@ -7039,9 +7069,7 @@ int main(int argc, char **argv)
     test_autoreboot();
     test_health();
     test_analog_worker();
-    char cmd[100];
-    snprintf(cmd, sizeof cmd, "rm -rf %s", keydir);
-    if (system(cmd)) {}
+    fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

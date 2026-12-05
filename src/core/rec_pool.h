@@ -22,7 +22,7 @@
 #include "rec_fmt.h"
 #include "vg_types.h"
 
-#define REC_CAMS        16
+#define REC_CAMS        36              /* = CHANNEL_MAX: a store number a channel */
 #define REC_STREAMS     2
 #define REC_PS_BYTES    256
 #define REC_IDLE_CLOSE  60              /* a stream silent this long closes its chunk (s) */
@@ -33,7 +33,7 @@
  * 0: none. A camera is in one quota at most (the first that has it). */
 #define REC_QUOTAS      REC_CAMS
 typedef struct {
-    uint32_t cams;
+    uint64_t cams;
     uint64_t bytes[REC_STREAMS];
     time_t   age[REC_STREAMS];
 } rec_quota_t;

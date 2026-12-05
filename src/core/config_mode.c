@@ -79,9 +79,9 @@ static void camera_defaults(config_camera_t *cam)
 static void remap_list(char *s, size_t cap, const int *map)
 {
     if (!strcmp(s, "all")) return;
-    uint32_t bits = config_channels_bits(s), out = 0;
+    uint64_t bits = config_channels_bits(s), out = 0;
     for (int c = 0; c < CHANNEL_MAX; ++c)
-        if (bits >> c & 1 && map[c] >= 0) out |= 1u << map[c];
+        if (bits >> c & 1 && map[c] >= 0) out |= 1ull << map[c];
     size_t n = 0;
     s[0] = 0;
     for (int c = 0; c < CHANNEL_MAX && n < cap; ++c)
@@ -152,7 +152,7 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
      * gets one no camera had (nor one taken off before), so it does not
      * inherit anyone's video; the numbers of the cameras taken off are
      * retired, so that their recordings stay no channel's. */
-    uint32_t retired = config_channels_bits(c->mode.rec_retired);
+    uint64_t retired = config_channels_bits(c->mode.rec_retired);
     int used[CHANNEL_MAX + 1] = { 0 }, nid[CHANNEL_MAX] = { 0 };
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (map[i] >= 0 && oid[i] > 0) {
@@ -162,7 +162,7 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
     for (int i = 0; i < n_old; ++i)
         if (kind[i] != CHMODE_SLOT_EMPTY && oid[i] > 0 && !used[oid[i]]) {
             used[oid[i]] = 1;
-            retired |= 1u << (oid[i] - 1);
+            retired |= 1ull << (oid[i] - 1);
         }
     for (int r = 1; r <= CHANNEL_MAX; ++r)
         if (retired >> (r - 1) & 1 && !used[r]) used[r] = 1;
@@ -194,7 +194,7 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
     for (int k = 0; k < n; ++k)
         if (c->cameras[k].addr.protocol[0]) {
             c->cameras[k].rec_id = nid[k];
-            if (nid[k] > 0) retired &= ~(1u << (nid[k] - 1));
+            if (nid[k] > 0) retired &= ~(1ull << (nid[k] - 1));
         }
     c->n_cameras = n;
     free(old);

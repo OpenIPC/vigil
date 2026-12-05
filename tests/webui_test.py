@@ -524,9 +524,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: the groups and targets taken back off")
         # System > Mode: an NVR's channel counts; a row chosen says what it does
         c.js("location.hash = '#/settings/system/mode'")
-        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 5 &&"
-                     " document.querySelector('tr[data-mode=\"16xip\"] input').checked", 10),
-              "browser: Mode, five channel counts, 16 in force")
+        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 8 &&"
+                     " document.querySelector('tr[data-mode=\"36xip\"] input').checked", 10),
+              "browser: Mode, eight channel counts, 36 in force")
         c.js("(() => { const r = document.querySelector('tr[data-mode=\"8xip\"] input'); r.checked = true;"
              " r.dispatchEvent(new Event('change')); })()")
         check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /Applying 8 channels/.test(p.textContent)) &&"

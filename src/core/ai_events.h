@@ -39,7 +39,7 @@
 #define AI_EV_MAX       200000          /* events read for one question, at most */
 #define AI_SNAP_WINDOW  30              /* s after an event's start its picture may be */
 #define AI_BUCKETS_MAX  96
-#define AI_CAMS         16
+#define AI_CAMS         36              /* = REC_CAMS */
 
 typedef struct {
     time_t   time;                      /* began, wall clock */
@@ -57,7 +57,7 @@ typedef struct {
 
 typedef struct {
     time_t   from, to;                  /* began in [from, to) */
-    unsigned cams;                      /* bit cam-1; 0 every camera */
+    uint64_t cams;                      /* bit cam-1; 0 every camera */
     unsigned types;                     /* bit REC_EV_*; 0 every camera kind */
     int      oldest_first;
 } ai_query_t;

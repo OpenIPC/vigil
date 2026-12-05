@@ -227,7 +227,7 @@ static atomic_uint     g_dec_frees;
 /* HAL channels lent to playback (channels_lend): bit i, channel i's
  * decoder and tile are not the live view's. Changed under every lent
  * channel's dec_lock, so a session holding it sees it stable. */
-static atomic_uint     g_lent;
+static _Atomic uint64_t g_lent;
 
 static int lent(int i) { return (atomic_load(&g_lent) >> i) & 1; }
 
@@ -473,6 +473,25 @@ static void decoder_close(channel_t *c)
     atomic_fetch_add(&g_dec_frees, 1);
 }
 
+/* No decoder for session s's stream: none could be opened, or the one
+ * opened refused the stream (hal_dec_send -2). Close what is left, say
+ * so, and try again after DEC_RETRY_SECS or once another decoder is freed
+ * (counted from `frees`). */
+static void decoder_failed(channel_t *c, sess_t *s, vg_codec_t codec, unsigned frees)
+{
+    decoder_close(c);                       /* whatever the platform left */
+    /* Said once until it works: with more cameras than decoders it
+     * fails again at every retry. */
+    if (!atomic_load(&c->dec_told)) {
+        vg_log("CAM%d%s: no decoder for %s %ux%u", c->idx + 1, s->id == S_SUB ? " sub" : "",
+               vg_codec_name(codec), s->norm.info.width, s->norm.info.height);
+        events_push(c->idx + 1, "no decoder");
+        atomic_store(&c->dec_told, 1);
+    }
+    c->dec_failed_at = time(NULL);
+    c->dec_failed_frees = frees;
+}
+
 /* At session s's keyframe, s being the view: make sure the decoder is open
  * for its stream, taking it from the other session if that one has it.
  * Returns 1 if the AU can go to the decoder. */
@@ -505,17 +524,7 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
      * or this one's for an older stream) without a close first: the
      * platform may keep its picture up until the new one has one. */
     if (hal_dec_open(c->idx, codec, si) < 0) {
-        decoder_close(c);                   /* whatever the platform left */
-        /* Said once until it works: with more cameras than decoders it
-         * fails again at every retry. */
-        if (!atomic_load(&c->dec_told)) {
-            vg_log("CAM%d%s: no decoder for %s %ux%u", c->idx + 1, tag, vg_codec_name(codec),
-                   si->width, si->height);
-            events_push(c->idx + 1, "no decoder");
-            atomic_store(&c->dec_told, 1);
-        }
-        c->dec_failed_at = time(NULL);
-        c->dec_failed_frees = frees;
+        decoder_failed(c, s, codec, frees);
         return 0;
     }
     vg_log("CAM%d%s: decoder %s %ux%u, %u refs", c->idx + 1, tag, vg_codec_name(codec), si->width,
@@ -552,8 +561,12 @@ static int dec_replay(channel_t *c, sess_t *s)
     for (unsigned i = 0; i < s->gop.n; ++i) {
         vg_au_t au;
         gop_cache_get(&s->gop, i, &au);
-        int slow = i && ms_since(&t0) > REPLAY_MS;
-        if (s->stop || slow || hal_dec_send(c->idx, &au) < 0) {
+        int slow = i && ms_since(&t0) > REPLAY_MS, rc = 0;
+        if (s->stop || slow || (rc = hal_dec_send(c->idx, &au)) < 0) {
+            if (rc == -2) {                     /* cannot take this stream: see dec_feed */
+                decoder_failed(c, s, au.codec, atomic_load(&g_dec_frees) + 1);
+                return -1;
+            }
             if (!s->stop)
                 vg_log("CAM%d%s: the GOP so far was not taken (%u of %u pictures%s); waiting for a keyframe",
                        c->idx + 1, s->id == S_SUB ? " sub" : "", i, s->gop.n, slow ? " in time" : "");
@@ -619,8 +632,14 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
                                            : c->dec_codec == au->codec && c->dec_gen == s->norm.info_gen;
         /* A dropped AU breaks the reference chain: wait for the next
          * keyframe instead of feeding pictures that cannot decode. */
-        if (s->dec_ok && atomic_load(&c->dec_holder) == s->id && hal_dec_send(c->idx, au) < 0)
-            s->dec_ok = 0;
+        if (s->dec_ok && atomic_load(&c->dec_holder) == s->id) {
+            int rc = hal_dec_send(c->idx, au);
+            if (rc < 0) s->dec_ok = 0;
+            /* Only decoding showed it cannot take this stream: as if it
+             * had not opened, rather than fed again at every keyframe.
+             * Our own close is no news for the retry. */
+            if (rc == -2) decoder_failed(c, s, au->codec, atomic_load(&g_dec_frees) + 1);
+        }
     }
     pthread_mutex_unlock(c->dec_lock);
 }
@@ -1698,13 +1717,13 @@ int channels_settling(int i)
     return atomic_load(&c->dec_holder) != view || hal_display_settling(i);
 }
 
-void channels_lend(unsigned mask)
+void channels_lend(uint64_t mask)
 {
     pthread_once(&g_once, locks_init);
     /* Every lent channel's lock held while the mask changes: a session
      * feeding its decoder finishes that AU first, and the next one sees
      * the channel lent. */
-    unsigned m = mask & ((1u << CHANNEL_MAX) - 1);
+    uint64_t m = mask & ((1ull << CHANNEL_MAX) - 1);
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);
     atomic_store(&g_lent, m);
@@ -1732,7 +1751,7 @@ void channels_lend(unsigned mask)
 void channels_reclaim(void)
 {
     pthread_once(&g_once, locks_init);
-    unsigned m = atomic_load(&g_lent);
+    uint64_t m = atomic_load(&g_lent);
     if (!m) return;
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (m >> i & 1) pthread_mutex_lock(&g_dec_locks[i]);

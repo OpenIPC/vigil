@@ -26,6 +26,7 @@
 #include "rec_store.h"
 #include "schema.h"
 #include "snap_where.h"
+#include "test_fs.h"
 
 /* The configuration's URL check links the capture source; it never runs. */
 int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
@@ -125,7 +126,7 @@ static uint64_t wall_us(void)
  * 25 fps, the writers caught up with every 2 s of it. */
 static int g_sub;                       /* feed the sub-streams too */
 
-static void feed(unsigned cams, int secs)
+static void feed(uint64_t cams, int secs)
 {
     for (int i = 0; i < secs * 25; ++i, ++g_frame, g_t += FRAME) {
         int k = g_frame % g_clip.n;
@@ -149,9 +150,7 @@ static void feed(unsigned cams, int secs)
 
 static void rm_rf(const char *dir)
 {
-    char cmd[600];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    if (system(cmd)) {}
+    fs_rm_rf(dir);
 }
 
 static void dir_of(const char *name, char *out, size_t cap) { snprintf(out, cap, "%s/%s", g_work, name); }
@@ -453,9 +452,9 @@ static void test_two_groups(void)
     CHECK(a1 >= 2 && !a2 && !b1 && b2 >= 2, "each camera in its own group");
     rec_group_status_t gs[REC_GROUPS];
     int ng = rec_store_groups(gs, REC_GROUPS);
-    CHECK(ng == 2 && gs[0].cams == 0xFFFD && gs[1].cams == 0x2 && gs[0].targets == 0x1 && gs[1].targets == 0x2 &&
-          gs[0].ready == 1, "groups' status: %d groups, cams %#x %#x, targets %#x %#x, ready %d", ng, gs[0].cams,
-          gs[1].cams, gs[0].targets, gs[1].targets, gs[0].ready);
+    CHECK(ng == 2 && gs[0].cams == (((1ull << REC_CAMS) - 1) & ~2ull) && gs[1].cams == 0x2 && gs[0].targets == 0x1 && gs[1].targets == 0x2 &&
+          gs[0].ready == 1, "groups' status: %d groups, cams %#llx %#llx, targets %#x %#x, ready %d", ng,
+          (unsigned long long)gs[0].cams, (unsigned long long)gs[1].cams, gs[0].targets, gs[1].targets, gs[0].ready);
     rec_store_shutdown();
 }
 
@@ -787,7 +786,7 @@ static void test_migrate(void)
     CHECK(wait_ready(ids, 1, 20) == 0, "record.path: the target main");
     rec_group_status_t gs[REC_GROUPS];
     CHECK(rec_store_groups(gs, REC_GROUPS) == 1 && !strcmp(gs[0].name, "main") &&
-          gs[0].cams == (uint32_t)((1ull << REC_CAMS) - 1), "record.path: one group, every camera");
+          gs[0].cams == (1ull << REC_CAMS) - 1, "record.path: one group, every camera");
     feed(0x1, 10);
     rec_target_status_t t0;
     target("main", &t0);
@@ -855,7 +854,7 @@ static void test_migrate(void)
     config_to_store(&vc, &rc);
     CHECK(rc.n_targets == 3 && rc.n_groups == 3 && !strcmp(rc.groups[0].name, "main") &&
           !strcmp(rc.groups[1].name, "yard") && !strcmp(rc.groups[2].name, "copy") && rc.groups[1].cams == 0x6 &&
-          rc.groups[2].cams == 0xFFFF && rc.targets[0].group == 2 && rc.targets[0].role == REC_ROLE_REDUNDANT &&
+          rc.groups[2].cams == (1ull << REC_CAMS) - 1 && rc.targets[0].group == 2 && rc.targets[0].role == REC_ROLE_REDUNDANT &&
           rc.targets[1].group == 0 && !rc.targets[1].path[0] && !strcmp(rc.targets[1].dir, "nvr") &&
           rc.targets[2].group == 1 && !strcmp(rc.targets[2].path, "/mnt/nas/rec"),
           "config: targets and groups (%d targets, %d groups)", rc.n_targets, rc.n_groups);

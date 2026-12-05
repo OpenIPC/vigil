@@ -55,7 +55,7 @@ static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          "Motion",   
 
 static struct {
     int          init;
-    unsigned     cams;              /* bit cam-1 */
+    uint64_t     cams;              /* bit cam-1 */
     int          stream, type;      /* type: 0 every recording, 1 any event, k a type (k-1) */
     int          year, month;       /* the calendar's */
     long long    from_day, to_day;  /* local midnights */
@@ -100,9 +100,9 @@ static void state_init(void)
     g.from_day = g.to_day = midnight(t);
     snprintf(g.from_hm, sizeof g.from_hm, "00:00");
     snprintf(g.to_hm, sizeof g.to_hm, "23:59");
-    for (int i = 0; i < ui_model()->channels && i < 16; ++i) {
+    for (int i = 0; i < ui_model()->channels && i < UI_REC_CAMS; ++i) {
         const ui_chan_t *c = ui_channel(i);
-        if (c && c->configured) g.cams |= 1u << i;
+        if (c && c->configured) g.cams |= 1ull << i;
     }
 }
 
@@ -170,8 +170,8 @@ static void cam_text(int cam, char *out, size_t cap)
 
 typedef struct {
     ui_set_t     *s;
-    lv_obj_t     *chips, *chip[17];
-    int           chip_cam[17], n_chips;
+    lv_obj_t     *chips, *chip[UI_REC_CAMS + 1];
+    int           chip_cam[UI_REC_CAMS + 1], n_chips;
     lv_obj_t     *stream_dd, *type_dd;
     ui_cal_t     *cal;
     lv_obj_t     *from_lbl, *to_lbl, *from_ta, *to_ta;
@@ -231,10 +231,10 @@ static void lit_when_checked(lv_obj_t *b)
 
 static void chips_sync(search_t *k)
 {
-    unsigned all = 0;
+    uint64_t all = 0;
     for (int i = 1; i < k->n_chips; ++i) {
-        all |= 1u << (k->chip_cam[i] - 1);
-        if (g.cams & (1u << (k->chip_cam[i] - 1))) lv_obj_add_state(k->chip[i], LV_STATE_CHECKED);
+        all |= 1ull << (k->chip_cam[i] - 1);
+        if (g.cams & (1ull << (k->chip_cam[i] - 1))) lv_obj_add_state(k->chip[i], LV_STATE_CHECKED);
         else lv_obj_remove_state(k->chip[i], LV_STATE_CHECKED);
     }
     if (all && (g.cams & all) == all) lv_obj_add_state(k->chip[0], LV_STATE_CHECKED);
@@ -247,12 +247,12 @@ static void chip_cb(lv_event_t *e)
 {
     search_t *k = lv_event_get_user_data(e);
     lv_obj_t *b = lv_event_get_target(e);
-    unsigned all = 0;
-    for (int i = 1; i < k->n_chips; ++i) all |= 1u << (k->chip_cam[i] - 1);
+    uint64_t all = 0;
+    for (int i = 1; i < k->n_chips; ++i) all |= 1ull << (k->chip_cam[i] - 1);
     for (int i = 0; i < k->n_chips; ++i)
         if (k->chip[i] == b) {
             if (!i) g.cams = (g.cams & all) == all ? 0 : all;
-            else g.cams ^= 1u << (k->chip_cam[i] - 1);
+            else g.cams ^= 1ull << (k->chip_cam[i] - 1);
         }
     chips_sync(k);
     cal_build(k);
@@ -662,7 +662,7 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     k->chips = box(left, LV_FLEX_FLOW_ROW_WRAP);
     k->chip[0] = ui_btn(k->chips, NULL, "All");
     k->n_chips = 1;
-    int n_ch = ui_model()->channels < 16 ? ui_model()->channels : 16, any = 0;
+    int n_ch = ui_model()->channels < UI_REC_CAMS ? ui_model()->channels : UI_REC_CAMS, any = 0;
     for (int i = 0; i < n_ch; ++i) any |= ui_channel(i) && ui_channel(i)->configured;
     for (int i = 0; i < n_ch; ++i) {
         if (any && !(ui_channel(i) && ui_channel(i)->configured)) continue;
@@ -1100,7 +1100,7 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
         return -1;
     }
     ui_bak_row_t rows[32];
-    int n = b->search(1u << ch, stream, from, to, 0, rows, 32);
+    int n = b->search(1ull << ch, stream, from, to, 0, rows, 32);
     if (n <= 0) {
         ui_toast(UI_TOAST_WARN, "Nothing recorded on %s %s", cam, what);
         return -1;

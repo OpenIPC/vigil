@@ -45,7 +45,7 @@
 
 #include "cam_addr.h"
 #include "channel.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "rec_sched.h"
 #include "schema.h"
 
@@ -83,7 +83,7 @@ typedef struct {
     char analog_format[8];          /* chmode_fmt_key; "" without analog */
     int  ip;
     char ip_format[8];              /* "": unclassed */
-    char rec_retired[48];           /* "5,6": store numbers of cameras taken off (config_rec_ids) */
+    char rec_retired[128];          /* "5,6": store numbers of cameras taken off (config_rec_ids) */
     int  auto_split;                /* set the memory split the mode needs at start (mgmt_mode_auto) */
 } config_mode_t;
 
@@ -128,9 +128,9 @@ typedef struct {
  * it in `snap`, else where they went before groups had them. */
 typedef struct {
     char name[24];
-    char cameras[96];               /* main streams: "1,3,5", "all", "": none */
-    char sub[96];                   /* sub-streams, as cameras */
-    char snap[96];                  /* snapshots, as cameras */
+    char cameras[128];              /* main streams: "1,3,5", "all", "": none (every channel listed fits) */
+    char sub[128];                  /* sub-streams, as cameras */
+    char snap[128];                 /* snapshots, as cameras */
 } config_rec_group_t;
 
 /* Still pictures (snapshot.h, snap_store.h). */
@@ -164,7 +164,7 @@ typedef struct {
  * in one quota at most (config_check_quotas). */
 typedef struct {
     char name[24];
-    char cameras[96];               /* "1,3,5", "": none */
+    char cameras[128];              /* "1,3,5", "": none (every channel listed fits) */
     int  max_gb;                    /* 0: no limit */
     int  max_days;                  /* 0: no limit */
     int  sub_max_gb, sub_max_days;  /* the same for their sub-streams */
@@ -253,7 +253,7 @@ typedef struct {
     int  latch;                     /* listed until acknowledged */
     int  cooldown;                  /* s after the actions ran in which a new start runs none */
     int  popup, toast, buzzer, record;
-    char record_cameras[48];        /* also these, "1,3" */
+    char record_cameras[128];       /* also these, "1,3" (every channel listed fits) */
     int  snapshot, mail, center;
     int  ptz_camera;                /* 1-based; 0 none */
     char ptz_preset[32];
@@ -341,7 +341,7 @@ typedef struct {
  * comes back to it (ui_live.c saves it a few seconds after a change). */
 #define LIVE_PAGE_MAX 64            /* one channel a page, the UI's most channels */
 typedef struct {
-    char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "4x4" | "8x4" | "8x8" */
+    char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
 } config_live_t;
 
@@ -410,7 +410,7 @@ typedef struct {
     int  port;                      /* its web service; WS-Discovery is UDP 3702 */
 } config_onvif_server_t;
 
-/* DSCP marking of vigild's packets (qos.h). */
+/* DSCP marking of vigild's packets (vg_qos.h). */
 typedef struct {
     char type[12];                  /* "off" | "standard" | "custom" */
     int  video, management, camera, alarm;     /* custom: DSCP 0..63 */
@@ -532,12 +532,12 @@ int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */
-uint32_t config_channels_bits(const char *cameras);
+uint64_t config_channels_bits(const char *cameras);
 /* The kinds of event of `events` ("continuous,motion,alarm,ai,pos", the
  * schedule's names) as SCHED_EV_* bits; an unknown word counts nothing. */
 unsigned config_events_bits(const char *events);
 /* The other way: "1,3,5" ("" for none). */
-void config_channels_list(uint32_t bits, char *s, size_t cap);
+void config_channels_list(uint64_t bits, char *s, size_t cap);
 
 /* nas: names unique; each with a server; SMB and NFS with a share; SMB
  * with a user or guest; FTP with a user or anonymous. 0, or -1 with the error at the later one's path. config_put_json
@@ -650,7 +650,8 @@ int config_write_atomic(const char *path, const char *data, size_t len, char *er
  * defaults are used, the file left as it is (it is moved to PATH.bad when
  * a new configuration is saved over it; if no copy can be kept, nothing is
  * saved over it). Returns 0, -1 if invalid, -2 if `path` is too long to
- * keep (nothing loaded: refuse to run rather than use a shortened path). */
+ * keep or there is no memory to load it (nothing loaded: refuse to run
+ * rather than use a shortened path or the defaults). */
 int config_init(const char *path);
 
 /* Replace the settings in force without saving (command-line options at

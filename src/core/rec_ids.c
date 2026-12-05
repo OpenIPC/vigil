@@ -99,22 +99,22 @@ int rec_ids_chan1(int st1)
     return rec_ids_m_chan1(&m, st1);
 }
 
-uint32_t rec_ids_bits_store(uint32_t chans)
+uint64_t rec_ids_bits_store(uint64_t chans)
 {
     rec_ids_map_t m;
     rec_ids_get(&m);
-    uint32_t r = 0;
+    uint64_t r = 0;
     for (int c = 0; c < REC_CAMS; ++c)
-        if (chans >> c & 1 && m.st[c] >= 0) r |= 1u << m.st[c];
+        if (chans >> c & 1 && m.st[c] >= 0) r |= 1ull << m.st[c];
     return r;
 }
 
-uint32_t rec_ids_bits_chan(uint32_t store)
+uint64_t rec_ids_bits_chan(uint64_t store)
 {
     rec_ids_map_t m;
     rec_ids_get(&m);
-    uint32_t r = 0;
+    uint64_t r = 0;
     for (int s = 0; s < REC_CAMS; ++s)
-        if (store >> s & 1 && m.ch[s] >= 0) r |= 1u << m.ch[s];
+        if (store >> s & 1 && m.ch[s] >= 0) r |= 1ull << m.ch[s];
     return r;
 }

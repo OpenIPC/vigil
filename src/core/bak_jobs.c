@@ -226,7 +226,7 @@ static int search_with(const bak_src_t *src, const bak_query_t *q, bak_row_t **o
     if (!src->spans) return -1;
     rows_t v = { 0 };
     for (int cam = 1; cam <= BAK_CAMS; ++cam)
-        if (q->cams & (1u << (cam - 1)) && search_cam(src, q, cam, &v) < 0) {
+        if (q->cams & (1ull << (cam - 1)) && search_cam(src, q, cam, &v) < 0) {
             free(v.r);
             return -1;
         }
@@ -240,14 +240,14 @@ int bak_search(const bak_query_t *q, bak_row_t **out)
     return search_with(&src, q, out);
 }
 
-int bak_days(unsigned cams, int stream, int year, int month, uint32_t *mask)
+int bak_days(uint64_t cams, int stream, int year, int month, uint32_t *mask)
 {
     bak_src_t src = src_get();
     *mask = 0;
     if (!src.days) return -1;
     for (int cam = 1; cam <= BAK_CAMS; ++cam) {
         uint32_t m = 0;
-        if (cams & (1u << (cam - 1)) && src.days(src.user, cam, stream, year, month, &m) == 0) *mask |= m;
+        if (cams & (1ull << (cam - 1)) && src.days(src.user, cam, stream, year, month, &m) == 0) *mask |= m;
     }
     return 0;
 }
@@ -322,7 +322,7 @@ int bak_submit(const bak_req_t *r, char *err, size_t cap)
     for (int i = 0; i < r->n; ++i) {
         if (r->items[i].from_us < j->from_us) j->from_us = r->items[i].from_us;
         if (r->items[i].to_us > j->to_us) j->to_us = r->items[i].to_us;
-        j->cams |= 1 << (r->items[i].cam - 1);
+        j->cams |= 1ull << (r->items[i].cam - 1);
     }
     snprintf(j->msg, sizeof j->msg, "queued");
     unsigned id = j->id;
@@ -460,7 +460,7 @@ static int plan(slot_t *s, const bak_src_t *src)
     rows_t v = { 0 };
     for (int i = 0; i < r->n; ++i) {
         const bak_item_t *it = &r->items[i];
-        bak_query_t q = { 1u << (it->cam - 1), it->stream, it->from_us, it->to_us, r->events, r->pre_s, r->post_s };
+        bak_query_t q = { 1ull << (it->cam - 1), it->stream, it->from_us, it->to_us, r->events, r->pre_s, r->post_s };
         bak_row_t *rows;
         int n = search_with(src, &q, &rows);
         for (int k = 0; k < n; ++k) rows_add(&v, &rows[k]);

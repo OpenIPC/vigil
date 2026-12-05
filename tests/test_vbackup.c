@@ -446,7 +446,7 @@ static void test_limits(void)
     /* Bad requests. */
     req_init(r);
     CHECK(bak_submit(r, err, sizeof err) < 0 && strstr(err, "nothing"), "empty: %s", err);
-    add(r, 17, 0, AT(0), AT(1));
+    add(r, BAK_CAMS + 1, 0, AT(0), AT(1));
     CHECK(bak_submit(r, err, sizeof err) < 0 && strstr(err, "camera"), "camera: %s", err);
     r->items[0] = (bak_item_t){ 1, 0, AT(2), AT(1) };
     CHECK(bak_submit(r, err, sizeof err) < 0 && strstr(err, "ends before"), "range: %s", err);

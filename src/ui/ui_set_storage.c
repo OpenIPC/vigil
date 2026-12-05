@@ -49,7 +49,7 @@
 
 #define VAL_MAX   512
 #define FIELDS    16
-#define CAMS      16
+#define CAMS      UI_REC_CAMS
 #define DISKS     24
 #define REFRESH_MS 2000
 
@@ -483,7 +483,7 @@ static void sched_load(sched_t *sc)
     for (int t = 0; t < TABS; ++t)
         for (int c = 0; c < sc->n; ++c) week_default(sc->week[t][c], t);
     if (rows_load(&r, "schedule") == 0) {
-        uint32_t seen[TABS] = { 0 };    /* a channel's week given: its default goes */
+        uint64_t seen[TABS] = { 0 };    /* a channel's week given: its default goes */
         for (int i = 0; i < r.n_items; ++i) {
             const char *cs = cell(&r, i, "camera"), *ev = cell(&r, i, "event");
             int ch = cs ? atoi(cs) : 0, t = sched_tab_of(cell(&r, i, "kind"));
@@ -491,7 +491,7 @@ static void sched_load(sched_t *sc)
                 if (sc->ch[c] != ch) continue;
                 if (!(seen[t] >> c & 1))
                     for (int k = 0; k < WROWS; ++k) memset(sc->week[t][c][k], '-', SLOTS);
-                seen[t] |= 1u << c;
+                seen[t] |= 1ull << c;
                 for (int d = 0; d < 7; ++d) {
                     const char *v = cell(&r, i, k_days[d]);
                     if (!v || strlen(v) != SLOTS) continue;
@@ -2076,11 +2076,11 @@ static int grp_kind(const groups_t *g, int copy, int *out)
     return n;
 }
 
-static uint32_t cams_bits(const char *s)
+static uint64_t cams_bits(const char *s)
 {
     if (!s) return 0;
-    if (!strcmp(s, "all")) return 0xFFFFFFFFu;
-    uint32_t m = 0;
+    if (!strcmp(s, "all")) return ~0ull;
+    uint64_t m = 0;
     for (const char *p = s; *p;) {
         char *end;
         long n = strtol(p, &end, 10);
@@ -2088,7 +2088,7 @@ static uint32_t cams_bits(const char *s)
             ++p;
             continue;
         }
-        if (n >= 1 && n <= 32) m |= 1u << (n - 1);
+        if (n >= 1 && n <= 64) m |= 1ull << (n - 1);
         p = end;
     }
     return m;
@@ -2134,7 +2134,7 @@ static void groups_load(groups_t *g)
         }
         rows_free(&r);
     }
-    uint32_t bits[GROUPS][3] = { { 0 } };
+    uint64_t bits[GROUPS][3] = { { 0 } };
     if (rows_load(&r, "record_groups") == 0) {
         for (int i = 0; i < r.n_items; ++i) {
             int gi = grp_index(g, cell(&r, i, "name"));
@@ -2147,7 +2147,7 @@ static void groups_load(groups_t *g)
     if (!g->st.ng) grp_index(g, "main");
     /* The first group that lists a channel has it, as the store takes them. */
     for (int c = 0; c < g->ncam; ++c) {
-        uint32_t bit = 1u << (g->ch[c] - 1);
+        uint64_t bit = 1ull << (g->ch[c] - 1);
         for (int gi = 0; gi < g->st.ng; ++gi) {
             int copy = grp_redundant(g, gi);
             for (int k = GC_MAIN; k <= GC_SNAP; ++k) {
@@ -2578,7 +2578,7 @@ static void groups_close(void *st)
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: channel c + 1 */
+    uint64_t cams;                      /* bit c: channel c + 1 */
     int      gb[2], days[2];            /* [0] main streams, [1] sub-streams; 0 no limit */
 } qent_t;
 
@@ -2605,7 +2605,7 @@ static void quota_load(quota_t *q)
     rows_t r;
     if (rows_load(&r, "quota") == 0) {
         q->has_sub = field_of(r.sec, "sub_max_gb") >= 0;
-        uint32_t seen = 0;
+        uint64_t seen = 0;
         for (int i = 0; i < r.n_items && q->n < QUOTAS; ++i) {
             qent_t *e = &q->q[q->n++];
             const char *name = cell(&r, i, "name"), *cams = cell(&r, i, "cameras");
@@ -2627,10 +2627,10 @@ static void quota_load(quota_t *q)
 }
 
 /* "1, 3", or none */
-static void chans_text(uint32_t cams, char *out, size_t cap)
+static void chans_text(uint64_t cams, char *out, size_t cap)
 {
     out[0] = 0;
-    for (int c = 0; c < 32; ++c)
+    for (int c = 0; c < 64; ++c)
         if (cams >> c & 1) {
             size_t l = strlen(out);
             snprintf(out + l, cap - l, "%s%d", l ? ", " : "", c + 1);
@@ -2767,7 +2767,7 @@ static void ed_chan_cb(lv_event_t *e)
     lv_obj_t *b = lv_event_get_target(e);
     int c = (int)(intptr_t)lv_obj_get_user_data(b);
     if (q->edit < 0) return;
-    uint32_t bit = 1u << c;
+    uint64_t bit = 1ull << c;
     if (q->q[q->edit].cams & bit) {
         q->q[q->edit].cams &= ~bit;
         lv_obj_remove_state(b, LV_STATE_CHECKED);
@@ -2943,7 +2943,7 @@ static int quota_save_rows(quota_t *q, unsigned gen)
             if (!strcmp(key, "name")) snprintf(c, VAL_MAX, "%s", e->name);
             else if (!strcmp(key, "cameras")) {
                 c[0] = 0;
-                for (int k = 0; k < 32; ++k)
+                for (int k = 0; k < 64; ++k)
                     if (e->cams >> k & 1) snprintf(c + strlen(c), VAL_MAX - strlen(c), "%s%d", c[0] ? "," : "", k + 1);
             } else if (!strcmp(key, "max_gb")) snprintf(c, VAL_MAX, "%d", e->gb[0]);
             else if (!strcmp(key, "max_days")) snprintf(c, VAL_MAX, "%d", e->days[0]);
@@ -3583,7 +3583,7 @@ static void nas_window(nas_page_t *p, int item)
     static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
     static const char *const up_label[2] = { "Upload video", "Upload snapshots" };
     for (int u = 0; u < 2; ++u) {
-        uint32_t cams = cams_bits(v[12 + 2 * u]);
+        uint64_t cams = cams_bits(v[12 + 2 * u]);
         uint64_t on = 0;
         for (int c = 0; c < w->up_n; ++c)
             if (cams >> c & 1) on |= 1ull << c;

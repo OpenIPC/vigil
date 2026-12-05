@@ -43,7 +43,7 @@ static int wanted(const ai_query_t *q, int cam, int type, time_t t)
 {
     if ((type < REC_EV_MOTION || type > REC_EV_OTHER) && type != REC_EV_PLATE && type != REC_EV_ANIMAL) return 0;
     if (cam < 1 || cam > AI_CAMS) return 0;
-    if (q->cams && !(q->cams & (1u << (cam - 1)))) return 0;
+    if (q->cams && !(q->cams & (1ull << (cam - 1)))) return 0;
     if (q->types && !(q->types & (1u << type))) return 0;
     return t >= q->from && t < q->to;
 }
@@ -292,7 +292,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
     ai_event_t *ev = out && max > 0 ? calloc((size_t)max, sizeof *ev) : NULL;
     for (int i = 0; i < n; ++i) {
         const rec_plate_t *p = &r[i].pl;
-        if (p->cam < 1 || p->cam > AI_CAMS || (q->cams && !(q->cams & (1u << (p->cam - 1))))) continue;
+        if (p->cam < 1 || p->cam > AI_CAMS || (q->cams && !(q->cams & (1ull << (p->cam - 1))))) continue;
         if (ev && total < max) {
             ai_plate_t *o = &out[total];
             memset(o, 0, sizeof *o);

@@ -43,7 +43,7 @@
 #include "channel.h"
 #include "log.h"
 #include "mp4.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "stream_tap.h"
 #include "users.h"
 #include "web_int.h"

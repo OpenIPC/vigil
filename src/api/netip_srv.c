@@ -60,7 +60,7 @@
 #include "md5.h"
 #include "netip_proto.h"
 #include "netip_srv.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "stream_tap.h"
 #include "sys_net.h"
 #include "users.h"
@@ -457,7 +457,7 @@ static int mon_start(conn_t *c)
         free(ring);
         return -1;
     }
-    /* Its media from now on: the video class (qos.h); a connection
+    /* Its media from now on: the video class (vg_qos.h); a connection
      * starts as its listener's, management. */
     qos_mark(c->fd, QOS_VIDEO, 1);
     pthread_mutex_lock(&g_lock);
@@ -726,14 +726,17 @@ static cJSON *work_state(void)
         cJSON_Delete(chs);
         return NULL;
     }
+    /* XM's AlarmState fields are 32-bit masks: channels past the 32nd
+     * have their ChannelState, not a bit there. */
     unsigned loss = 0, motion = 0, blind = 0, alarm_in = 0;
-    for (int i = 0; i < channels_count() && i < 32; ++i) {
+    for (int i = 0; i < channels_count(); ++i) {
         channel_status_t st;
         channels_status(i, &st);
-        if ((st.configured && !st.live) || (st.events & CH_EV_VIDEO_LOSS)) loss |= 1u << i;
-        if (st.events & CH_EV_DETECTIONS) motion |= 1u << i;
-        if (st.events & CH_EV_TAMPER) blind |= 1u << i;
-        if (st.events & CH_EV_ALARM_IN) alarm_in |= 1u << i;
+        unsigned bit = i < 32 ? 1u << i : 0;
+        if ((st.configured && !st.live) || (st.events & CH_EV_VIDEO_LOSS)) loss |= bit;
+        if (st.events & CH_EV_DETECTIONS) motion |= bit;
+        if (st.events & CH_EV_TAMPER) blind |= bit;
+        if (st.events & CH_EV_ALARM_IN) alarm_in |= bit;
         cJSON *c = cJSON_CreateObject();
         if (!c) continue;
         cJSON_AddNumberToObject(c, "Bitrate", 0);
@@ -1365,7 +1368,7 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
         goto fail;
     }
     /* Logins and requests, and the search answers: the management class;
-     * the connections take the listener's (qos.h), a media connection
+     * the connections take the listener's (vg_qos.h), a media connection
      * becomes video when its stream starts. */
     qos_mark(g_tcp, QOS_MANAGEMENT, 1);
     if (g_udp >= 0) qos_mark(g_udp, QOS_MANAGEMENT, 1);

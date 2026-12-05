@@ -277,7 +277,7 @@ static int stream_for(const pg_t *g, const sel_t *s)
     struct tm tm;
     localtime_r(&t, &tm);
     uint32_t m = 0;
-    if (g->src->days(1u << s->ch, 1, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
+    if (g->src->days(1ull << s->ch, 1, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
     return (m >> (tm.tm_mday - 1)) & 1;
 }
 
@@ -351,12 +351,12 @@ static void restreams(pg_t *g)
 
 /* ---- the day ------------------------------------------------------------------------- */
 
-static unsigned sel_mask(const pg_t *g)
+static uint64_t sel_mask(const pg_t *g)
 {
-    unsigned m = 0;
-    for (int i = 0; i < g->n; ++i) m |= 1u << g->sel[i].ch;
+    uint64_t m = 0;
+    for (int i = 0; i < g->n; ++i) m |= 1ull << g->sel[i].ch;
     if (!m)
-        for (int i = 0; i < g->n_cams; ++i) m |= 1u << g->cam_ch[i];
+        for (int i = 0; i < g->n_cams; ++i) m |= 1ull << g->cam_ch[i];
     return m;
 }
 

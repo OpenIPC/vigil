@@ -27,7 +27,7 @@ extern const int ui_n_layouts;
 /* Is `layout` (windows per page) one of ui_layouts? */
 int ui_layout_valid(int layout);
 
-/* A short name of the grid: "1x1", "2x2", "1+7", "3x3", "4x4", "8x4", "8x8". */
+/* A short name of the grid: "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8". */
 const char *ui_layout_name(int layout);
 
 /* Pages needed to show `n_ch` channels `layout` at a time (at least 1). */

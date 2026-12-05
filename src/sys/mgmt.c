@@ -2447,9 +2447,9 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
         return MGMT_OK;
     }
     config_to_store(c, rc);
-    uint32_t cams = 0, assigned = 0;
+    uint64_t cams = 0, assigned = 0;
     for (int i = 0; i < c->n_cameras && i < REC_CAMS; ++i)
-        if (c->cameras[i].addr.protocol[0]) cams |= 1u << i;
+        if (c->cameras[i].addr.protocol[0]) cams |= 1ull << i;
     for (int g = 0; g < rc->n_groups; ++g) assigned |= rc->groups[g].cams;
     int nt = rec_store_targets(ts, REC_TARGETS);
     uint32_t on_groups = 0, other_groups = 0;
@@ -2476,8 +2476,8 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
     for (int g = 0; g < REC_GROUPS; ++g) {
         if (!(on_groups >> g & 1)) continue;
         /* A channel whose sub-stream alone records in the group stops or moves too. */
-        uint32_t gc = (rc->n_groups ? rc->groups[g].cams | rc->groups[g].sub : 0) | (g == 0 ? ~assigned : 0);
-        if (!nt) gc = ~0u;
+        uint64_t gc = (rc->n_groups ? rc->groups[g].cams | rc->groups[g].sub : 0) | (g == 0 ? ~assigned : 0);
+        if (!nt) gc = ~0ull;
         if (other_groups >> g & 1) im->move_cams |= gc & cams;
         else im->stop_cams |= gc & cams;
     }

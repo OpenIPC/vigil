@@ -234,7 +234,7 @@ static void take(void)
 {
     if (g_lent) return;
     if (g_quick) {
-        channels_lend(1u << g_hw[0]);
+        channels_lend(1ull << g_hw[0]);
     } else {
         vg_rect_t none[CHANNEL_MAX];
         memset(none, 0, sizeof none);
@@ -281,7 +281,7 @@ static int available(char *why, size_t cap)
     return 0;
 }
 
-static int days(unsigned chs, int stream, int year, int month, uint32_t *mask)
+static int days(uint64_t chs, int stream, int year, int month, uint32_t *mask)
 {
     *mask = 0;
     rec_pool_t *p = pool_now();

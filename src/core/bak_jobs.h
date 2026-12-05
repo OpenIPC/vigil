@@ -40,7 +40,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define BAK_CAMS        16
+#define BAK_CAMS        36              /* = REC_CAMS */
 #define BAK_ITEMS_MAX   256             /* ranges in one request */
 #define BAK_JOBS        16              /* jobs remembered (queued, running and finished) */
 #define BAK_QUEUE_MAX   8               /* queued or running at once */
@@ -124,7 +124,7 @@ typedef struct {
 } bak_row_t;
 
 typedef struct {
-    unsigned cams;                      /* bit cam-1 */
+    uint64_t cams;                      /* bit cam-1 */
     int      stream;
     uint64_t from_us, to_us;
     unsigned events;                    /* 0: every recording; else these types' windows */
@@ -135,7 +135,7 @@ typedef struct {
  * How many, or -1 when there is no source. */
 int bak_search(const bak_query_t *q, bak_row_t **out);
 /* Days of a month with video on any of `cams`. 0, or -1. */
-int bak_days(unsigned cams, int stream, int year, int month, uint32_t *mask);
+int bak_days(uint64_t cams, int stream, int year, int month, uint32_t *mask);
 
 /* ---- jobs ----------------------------------------------------------------------------------- */
 
@@ -166,7 +166,7 @@ typedef struct {
     int      layout, gaps, eject;
     unsigned events;
     uint64_t from_us, to_us;            /* the whole request */
-    int      cams;                      /* bits */
+    uint64_t cams;                      /* bits */
     int      planned;                   /* the files are known */
     int      n_files, files_done, files_failed, cur;    /* cur: the file being written, -1 */
     uint64_t total_bytes, done_bytes;   /* estimate (exact for the files done), written */

@@ -21,6 +21,8 @@
 #include <time.h>
 
 #define UI_MAX_CHANNELS 64          /* the largest layout; platforms have fewer */
+#define UI_REC_CAMS     36          /* the cameras the recorder records, searches, backs up
+                                     * (rec_pool.h's REC_CAMS): masks of them are uint64_t */
 #define UI_ERRORS_MAX   16
 #define UI_MAX_ITEMS    160         /* items of an array section (schedule: CONFIG_SCHED_MAX) */
 
@@ -545,7 +547,7 @@ typedef struct {
     int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
     unsigned long long size, used;
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
-    unsigned writing;               /* bit c: CAMc+1 writing there */
+    uint64_t writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
 
 /* Disk Manager's Estimated depth (rec_depth.h): each channel recorded,
@@ -647,7 +649,7 @@ typedef struct {
 typedef struct {
     int      mounted, recorded, system, md_member;
     char     array[16];
-    unsigned stop_cams, move_cams;
+    uint64_t stop_cams, move_cams;
 } ui_scan_impact_t;
 #define UI_SCAN_PAUSE_REC 1u        /* scan_start's flags: Read / Verify suspend recording onto the disk */
 #define UI_SCAN_COMPARE   2u        /* Write reads back and compares */
@@ -984,10 +986,10 @@ typedef struct {
     int (*available)(void);             /* there are recordings to back up (a store) */
     int (*faststart)(void);             /* classic MP4 (index first) can be made */
     /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
-    int (*days)(unsigned cams, int stream, int year, int month, uint32_t *mask);
+    int (*days)(uint64_t cams, int stream, int year, int month, uint32_t *mask);
     /* The segments (record.block) of `cams` in [from, to), at most `max`;
      * how many there are (may be more than max), or -1 (no recordings here). */
-    int (*search)(unsigned cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
+    int (*search)(uint64_t cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
                   ui_bak_row_t *out, int max);
     int (*dests)(ui_bak_dest_t *out, int max);              /* usable first */
     int (*start)(const ui_bak_req_t *r, char *err, size_t cap);    /* the job's id, or < 0 with err */
@@ -1105,11 +1107,12 @@ typedef struct {
 } ui_ai_image_t;
 
 #define UI_AI_BUCKETS 96
+#define UI_AI_CAMS    36            /* = ai_events.h's AI_CAMS (cameras the recorder records) */
 typedef struct {
     int       n_buckets, bucket_s;
     long long start[UI_AI_BUCKETS + 1];
     unsigned  by_bucket[UI_AI_BUCKETS][UI_BAK_EV_TYPES];
-    unsigned  by_cam[17][UI_BAK_EV_TYPES];  /* [cam 1..16][type] */
+    unsigned  by_cam[UI_AI_CAMS + 1][UI_BAK_EV_TYPES];  /* [cam 1..UI_AI_CAMS][type] */
     unsigned  total[UI_BAK_EV_TYPES];
     unsigned  events;
 } ui_ai_stats_t;
@@ -1131,15 +1134,15 @@ typedef struct {
     /* Events of `cams` (bit cam-1; 0 every one) and `types` (bit type; 0
      * every kind) that began in [from, to), newest first, the first `max`;
      * how many there are, or -1. */
-    int  (*search)(unsigned cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
+    int  (*search)(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
     /* Licence plates of `cams` read in [from, to) whose text holds `match`
      * (case, spaces and the Latin and Cyrillic look-alikes do not count;
      * '?' any one character; "" every plate), newest first, the first
      * `max`; how many there are, or -1. NULL: none in this build. */
-    int  (*plates)(unsigned cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max);
+    int  (*plates)(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max);
     /* Their counts in buckets of bucket_s (3600, or 86400 from local
      * midnights). 0, or -1. */
-    int  (*stats)(unsigned cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
+    int  (*stats)(uint64_t cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);
     /* What detection `id` (an event's img) says, its pictures' sizes and
      * box. 0, or -1. NULL: no images share in this build. */
     int  (*image)(unsigned long long id, ui_ai_image_t *out);

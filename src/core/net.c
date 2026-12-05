@@ -16,7 +16,7 @@
 #include <sys/time.h>
 
 #include "net.h"
-#include "qos.h"
+#include "vg_qos.h"
 
 /* Slices of the connect wait: a camera that drops SYNs would otherwise
  * hold a channel's stop (a configuration change, a shutdown) for the whole

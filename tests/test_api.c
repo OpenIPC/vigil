@@ -485,7 +485,7 @@ static void test_rtsp_server_paths(void)
     }
     static const char *const BAD[] = {
         "rtsp://nvr/", "rtsp://nvr/ch0/sub", "rtsp://nvr/ch00", "rtsp://nvr/Streaming/Channels/001",
-        "rtsp://nvr/cam/realmonitor?channel=0", "rtsp://nvr/ch17/main", "rtsp://nvr/ch1/third",
+        "rtsp://nvr/cam/realmonitor?channel=0", "rtsp://nvr/ch37/main", "rtsp://nvr/ch1/third",
         "rtsp://nvr/Streaming/Channels/103", "rtsp://nvr/Streaming/Channels/1", "rtsp://nvr/Streaming/Channels/x01",
         "rtsp://nvr/cam/realmonitor?channel=1&subtype=2", "rtsp://nvr/cam/realmonitor?channel=99",
         "rtsp://nvr/ch1/main/extra", "rtsp://nvr", "rtsp://nvr/../etc/passwd",

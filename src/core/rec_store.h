@@ -42,6 +42,9 @@
 
 #define REC_QUEUE_MIN  (4u << 20)
 #define REC_QUEUE_MAX  (24u << 20)
+/* Before a target's rate is known: a MiB a stream routed to it, up to
+ * this. Every camera hands over the GOP it holds as it connects. */
+#define REC_QUEUE_START_MAX (64u << 20)
 
 #define REC_TARGETS    8
 #define REC_GROUPS     8
@@ -59,8 +62,8 @@ typedef struct {
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1's main stream (a redundant group's: copied there) */
-    uint32_t sub;                       /* bit c: its sub-stream, the same way */
+    uint64_t cams;                      /* bit c: camera c + 1's main stream (a redundant group's: copied there) */
+    uint64_t sub;                       /* bit c: its sub-stream, the same way */
 } rec_group_cfg_t;
 
 typedef struct rec_store_cfg {
@@ -238,7 +241,7 @@ typedef struct {
     uint64_t     dropped;
     uint32_t     io_errors;
     uint64_t     oldest_us, newest_us;
-    uint32_t     writing;               /* bit c: camera c + 1 writing here now */
+    uint64_t     writing;               /* bit c: camera c + 1 writing here now */
     unsigned     sub_share;             /* record.sub_share, applied in this pool */
     rec_store_kind_t kind[REC_STREAMS]; /* its main streams' and sub-streams' chunks (no dropped: the store's) */
 } rec_target_status_t;
@@ -248,8 +251,8 @@ int rec_store_targets(rec_target_status_t *out, int max);
 
 typedef struct {
     char     name[24];
-    uint32_t cams;                      /* bit c: camera c + 1's main stream records here (a redundant group: copied) */
-    uint32_t sub;                       /* bit c: its sub-stream, the same */
+    uint64_t cams;                      /* bit c: camera c + 1's main stream records here (a redundant group: copied) */
+    uint64_t sub;                       /* bit c: its sub-stream, the same */
     uint32_t targets;                   /* bit i: rec_store_targets' i */
     int      redundant;
     int      ready, total;              /* targets writing, of all */

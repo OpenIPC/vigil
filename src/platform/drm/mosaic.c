@@ -30,7 +30,7 @@
 #include "kms.h"
 #include "mosaic.h"
 
-#define MAX_CH 16
+#define MAX_CH 36                        /* = CHANNEL_MAX */
 
 typedef struct {
     pthread_mutex_t  lock;
@@ -104,6 +104,7 @@ static void compose_one(chan_t *c, round_t *r)
         c->clear = 2;                               /* both mosaic buffers */
     }
     if (round_begin(r) < 0) return;
+    if (g_ops->whole) c->clear = 0;                 /* the engine paints the bars */
     if (c->clear) {
         g_ops->clear(r->buf, &c->tile);
         --c->clear;
@@ -122,10 +123,39 @@ static void compose_one(chan_t *c, round_t *r)
     g_ops->compose(f, &s, &d, r->buf);
 }
 
+/* The whole mosaic, where anything changed: every shown picture. A round
+ * rewrites all of the back buffer from the pictures held now, so one round
+ * a change is enough: the other buffer gets all of it at its next round. */
+static int compose_whole(round_t *r, int *more)
+{
+    (void)more;
+    int changed = __atomic_load_n(&g_repaint, __ATOMIC_ACQUIRE) != 0;
+    if (changed) __atomic_store_n(&g_repaint, 0, __ATOMIC_RELEASE);
+    for (int i = 0; i < g_nch && !changed; ++i) {
+        pthread_mutex_lock(&g_ch[i].lock);
+        changed = g_ch[i].tile_set && ((g_ch[i].frame && g_ch[i].fresh) || g_ch[i].clear);
+        pthread_mutex_unlock(&g_ch[i].lock);
+    }
+    if (!changed || round_begin(r) < 0) return 0;
+    for (int i = 0; i < g_nch; ++i) {
+        chan_t *c = &g_ch[i];
+        pthread_mutex_lock(&c->lock);
+        if (c->tile_set && c->frame)
+            compose_one(c, r);
+        /* A dropped channel's tile is black in this round already: its
+         * clear count would otherwise ask for a round forever. */
+        c->fresh = 0;
+        c->clear = 0;
+        pthread_mutex_unlock(&c->lock);
+    }
+    return 1;
+}
+
 /* One round into the back mosaic. Returns 1 when it changed (flip it),
  * and sets *more when a buffer still lacks something (another round). */
 static int compose_round(round_t *r, int *more)
 {
+    if (g_ops->whole) return compose_whole(r, more);
     int did = 0;
     int repaint = __atomic_load_n(&g_repaint, __ATOMIC_ACQUIRE);
     if (repaint) {

@@ -53,10 +53,12 @@ src/core                 src/ui           src/api      HTTP/WebSocket API
                |           hal_capture.h, hal_ui.h — declarations only
                |
           src/platform/<name>   generic | hisilicon/hi3536dv100 |
-                                hisilicon/hi3520dv200 | rockchip
+                                hisilicon/hi3520dv200 | rockchip | intel
                                 (drm/: KMS output, UI plane and the
                                 mosaic compositor, shared by the
-                                platforms that compose into one plane)
+                                platforms that compose into one plane;
+                                x86/: the decoder through libavcodec's
+                                hwaccel, any device)
 ```
 
 Rules that keep the layers apart:
@@ -515,8 +517,8 @@ declares nothing is an NVR of its `max_channels`.
 **The catalogue** (`src/core/chmode.c`, pure): every row that fits. All the
 analog inputs of a row share one format, and a row has all the inputs or
 none: a DVR never offers fewer channels than it has inputs, so a row
-without them has at least as many IP cameras; IP cameras come in 1, 2, 4, 8, 16, 32 or 64 (an
-NVR's counts are 1, 4, 8, 9, 16, 32, 64); for each analog part the row
+without them has at least as many IP cameras; IP cameras come in 1, 2, 4, 8, 16, 32, 36 or 64
+(an NVR's counts are 1, 4, 8, 9, 16, 25, 32, 36, 64); for each analog part the row
 without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
@@ -606,7 +608,7 @@ later) are retired (`mode.rec_retired`): their recordings stay on the disk
 under no channel, a channel without a camera has its own number only while
 no camera has it and it is not retired (else none, and it finds nothing),
 and a camera added later gets a number neither taken nor retired (a
-retired one only when all sixteen are, which ends its retirement). The
+retired one only when all are, which ends its retirement). The
 store takes the map whole (`rec_ids_set`, a sequence count), so a reader
 racing a change sees the old map or the new one, never a mix. The
 event images, snapshots and alarm logs are still kept by channel.
@@ -731,7 +733,8 @@ portable and cheap on small CPUs.
 
 ## Screen layout
 
-The screen is 1280×720, all of it a grid of 1, 4, 9 or 16 tiles
+The screen is 1280×720, all of it a grid of 1, 4, 9, 16, 25, 32, 36 or 64 tiles,
+or one large and seven small
 (`src/ui/ui_layout.c`; tile edges on 16-pixel columns and even rows, which
 every video layer places exactly). Channels start in the 2×2 grid (`frontend_tiles`); the UI moves
 them for another layout, another page or one channel full screen through

@@ -72,7 +72,7 @@ static int cam_stream(struct mg_connection *conn, int *cam, int *stream, int *st
 {
     long c;
     if (qint(conn, "camera", 0, 1, REC_CAMS, &c) < 0 || !c) {
-        *status = send_error(conn, 400, "camera: 1..16 required", NULL);
+        *status = send_error(conn, 400, "camera: 1..36 required", NULL);
         return -1;
     }
     char s[8];
@@ -151,7 +151,7 @@ static const char *role_name(int r)
     return r == REC_ROLE_REDUNDANT ? "redundant" : r == REC_ROLE_READONLY ? "read-only" : "record";
 }
 
-static cJSON *cam_list(uint32_t bits)
+static cJSON *cam_list(uint64_t bits)
 {
     cJSON *a = cJSON_CreateArray();
     for (int c = 0; c < REC_CAMS; ++c)
@@ -505,7 +505,7 @@ static int h_events(struct mg_connection *conn)
     long cam, limit;
     int rc, type = 0;
     uint64_t from, to;
-    if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..16", NULL);
+    if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..36", NULL);
     if (qint(conn, "limit", 1000, 1, 100000, &limit) < 0) return send_error(conn, 400, "limit: 1..100000", NULL);
     char t[24], o[8];
     qvar(conn, "type", t, sizeof t);
@@ -715,7 +715,7 @@ static int h_delete(struct mg_connection *conn)
     long cam;
     int rc;
     uint64_t from, to;
-    if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..16", NULL);
+    if (qint(conn, "camera", 0, 0, REC_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..36", NULL);
     char sv[8];
     qvar(conn, "stream", sv, sizeof sv);
     int stream = !sv[0] ? -1 : !strcmp(sv, "main") || !strcmp(sv, "0") ? 0 : !strcmp(sv, "sub") || !strcmp(sv, "1") ? 1 : -2;

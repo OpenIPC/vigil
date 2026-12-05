@@ -51,7 +51,7 @@ typedef struct {
 /* What a share takes of each channel (nas[].video_*, snapshot_*). */
 enum { W_VIDEO, W_SNAP };
 typedef struct {
-    uint32_t cams[2];
+    uint64_t cams[2];
     unsigned ev[2];                 /* SCHED_EV_* */
 } want_t;
 
@@ -66,7 +66,7 @@ static unsigned        g_seq;
 static config_nas_t    g_shares[CONFIG_NAS_MAX];
 static want_t          g_want[CONFIG_NAS_MAX];
 static int             g_n_shares;
-static uint32_t        g_cams;          /* channels with a camera: the continuous clips' */
+static uint64_t        g_cams;          /* channels with a camera: the continuous clips' */
 static int             g_seg_min = NAS_UP_SEG_MIN;
 static time_t          g_seg_next;      /* the next continuous cut; 0 not yet known */
 static int             g_manual_clock;
@@ -268,7 +268,7 @@ void nas_up_apply(const vigil_config_t *c)
         }
     g_cams = 0;
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i)
-        if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) g_cams |= 1u << i;
+        if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) g_cams |= 1ull << i;
     int seg = seg_min(c);
     if (seg != g_seg_min) {
         g_seg_min = seg;
@@ -454,7 +454,7 @@ void nas_up_tick(time_t now)
      * a share takes continuously, cut on the clock, sent once the writer
      * has reached the store. */
     time_t ca = 0, cb = 0;
-    uint32_t cont = 0;
+    uint64_t cont = 0;
     for (int i = 0; i < g_n_shares; ++i)
         if (g_want[i].ev[W_VIDEO] & SCHED_EV_CONT) cont |= g_want[i].cams[W_VIDEO] & g_cams;
     time_t len = (time_t)g_seg_min * 60;

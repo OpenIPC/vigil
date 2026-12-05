@@ -105,7 +105,7 @@ defaults, commented.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `cameras[]` | array, up to 16 | `[]` | In tile order: the first is CAM1. |
+| `cameras[]` | array, up to 36 | `[]` | In tile order: the first is CAM1. |
 | `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, or a local video input of a DVR board. `""`: an empty slot, no camera. |
 | `cameras[].host` | string, ≤ 127 | `""` | The camera's address or host name, nothing else (no `/ ? # @`, spaces, brackets). Required for an enabled camera but `capture` (error at `cameras[N].host`). |
 | `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777). |
@@ -147,12 +147,12 @@ defaults, commented.
 | `snapshot.event_count`, `event_interval` | 1..10, 1..60 s | 3, 1 | Pictures per camera event in its Snapshot week's event half hours, and the seconds between them. |
 | `snapshot.interval` | 5..86400 s | 60 | A picture this often in the Snapshot week's continuous half hours. |
 | `snapshot.mail` | boolean | `false` | Mail an event's pictures (to `smtp.to`, when `smtp.enabled`). |
-| `schedule[]` | array, up to 160 | `[]` | Each channel's Record and Snapshot weeks, an entry per row (kind of event) of one week ([management.md](management.md#recording-policies)); a channel's entries of one week add up. A channel without Record entries records all the time, without Snapshot entries it takes no pictures by the schedule. |
-| `schedule[].camera` | integer 1..16, required | | The channel. |
+| `schedule[]` | array, up to 360 | `[]` | Each channel's Record and Snapshot weeks, an entry per row (kind of event) of one week ([management.md](management.md#recording-policies)); a channel's entries of one week add up. A channel without Record entries records all the time, without Snapshot entries it takes no pictures by the schedule. |
+| `schedule[].camera` | integer 1..36, required | | The channel. |
 | `schedule[].kind` | `record`, `snapshot` | `record` | Which week: when its streams are recorded (Record Mode `auto`), or when pictures are taken. |
 | `schedule[].event` | `continuous`, `motion`, `alarm`, `ai`, `pos`, `""` | `""` | The row's kind of event. A half hour records (takes pictures) when its `continuous` row is on, or an event row is on and that event goes on: `motion` the camera's motion; `ai` a person, a face, a vehicle, an animal, a line crossed, a field entered; `alarm` its alarm input or another alarm it raises, or an alarm rule's record action; `pos` a POS terminal's sale, which nothing reports yet (never on). Recording: from `record.pre_s` before an event to `record.post_s` after. `""`: an older file's entry, its letters `C` continuous and `M` motion, AI and alarms. |
 | `schedule[].mon` … `sun` | 48 letters of `C`, `M`, `A`, `I`, `P`, `-` | all `C` | One per half hour from 00:00 local time: the row's letter (any letter counts) on, `-` off. |
-| `quota[]` | array, up to 16 | `[]` | Limits shared by channels ([management.md](management.md#recording-policies)); a channel in none is limited only by the disk. An older file's per-camera entry (`camera: N`) is read as a quota of that channel alone, named `CAMN`; so is one PUT in that shape. |
+| `quota[]` | array, up to 36 | `[]` | Limits shared by channels ([management.md](management.md#recording-policies)); a channel in none is limited only by the disk. An older file's per-camera entry (`camera: N`) is read as a quota of that channel alone, named `CAMN`; so is one PUT in that shape. |
 | `quota[].name` | `[A-Za-z0-9_-]`, 1..23, required, unique | | Its name. |
 | `quota[].cameras` | text: channels `"1,3"` | `""` | The channels that share it; a channel is in one quota at most. |
 | `quota[].max_gb`, `max_days` | integer | 0 | The most gigabytes their main streams' recordings take together, and the most days any of them is kept; 0: no limit. |
@@ -972,7 +972,7 @@ plates' log:
 | Query | |
 |---|---|
 | `from`, `to` | Unix times (required). |
-| `camera` | 1..16; none: every camera. |
+| `camera` | 1..36; none: every camera. |
 | `plate` | Part of the plate (above); none: every plate. |
 | `limit`, `order` | 1..5000 (default 500); `desc` (default) or `asc`. |
 
@@ -1304,7 +1304,7 @@ replaced the old one but its directory could not be synced, so it may not
 survive a power cut.
 
 `live` is what the screen's live view shows: `layout` (`1x1`, `2x2`, `1+7`,
-`3x3`, `4x4`, `8x4`, `8x8`) and `page` (1 the first cameras, 2 the next
+`3x3`, `4x4`, `5x5`, `8x4`, `6x6`, `8x8`) and `page` (1 the first cameras, 2 the next
 ...). The on-screen UI saves it itself a few seconds after the user stops
 changing it, and when vigild stops, so a restart comes back to it; a `PUT`
 shows it at once (`curl -X PUT .../config/live -d '{"layout":"3x3","page":2}'`).
@@ -2542,7 +2542,7 @@ the answer), not the recorder's.
 | Query | |
 |---|---|
 | `from`, `to` | Unix times: events that began in the range (required). |
-| `camera` | 1..16; none: every camera. |
+| `camera` | 1..36; none: every camera. |
 | `type` | Kinds, `human,vehicle`; none: every kind. |
 | `limit`, `order` | `/ai/events` only: 1..5000 (default 500); `desc` (default) or `asc`. |
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
@@ -2680,7 +2680,7 @@ Permission `playback`. `503` with the reason while there is no share
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` 1..16, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
+| `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` 1..36, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
 | `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
 | `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. |
 | `GET /api/v1/samples` | `{"enabled", "enrolled", "state", "sent", "refused", "failed", "bytes"}`: the samples sent today to the OpenIPC Club ([samples.md](samples.md)). Needs the network permission, as `samples` does. |

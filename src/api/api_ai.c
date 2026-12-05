@@ -128,10 +128,10 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
     memset(q, 0, sizeof *q);
     long cam;
     if (qint(conn, "camera", 0, 0, AI_CAMS, &cam) < 0) {
-        *status = send_error(conn, 400, "camera: 1..16", NULL);
+        *status = send_error(conn, 400, "camera: 1..36", NULL);
         return -1;
     }
-    q->cams = cam ? 1u << (cam - 1) : 0;
+    q->cams = cam ? 1ull << (cam - 1) : 0;
     char t[160];
     qvar(conn, "type", t, sizeof t);
     for (char *save = NULL, *tok = strtok_r(t, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
@@ -377,7 +377,7 @@ static int h_images(struct mg_connection *conn)
         for (int i = 0; i < n; ++i) {
             time_t rt = (time_t)(r[i].time_ms / 1000);
             if (rt < q.from || rt >= q.to) continue;
-            if (q.cams && !(q.cams & 1u << (r[i].cam - 1))) continue;
+            if (q.cams && !(q.cams & 1ull << (r[i].cam - 1))) continue;
             if (q.types && !(q.types & 1u << ai_img_rec_type(r[i].kind))) continue;
             if (kind != AI_KIND_NONE && r[i].kind != kind) continue;
             if (total++ < limit) cJSON_AddItemToArray(a, img_json(&r[i]));

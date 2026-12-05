@@ -29,12 +29,12 @@ static void cp(char *d, size_t n, const char *s)
 static int available(void) { return bak_have_source(); }
 static int faststart(void) { return bak_faststart(); }
 
-static int days(unsigned cams, int stream, int year, int month, uint32_t *mask)
+static int days(uint64_t cams, int stream, int year, int month, uint32_t *mask)
 {
     return bak_days(cams, stream, year, month, mask);
 }
 
-static int search(unsigned cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
+static int search(uint64_t cams, int stream, unsigned long long from, unsigned long long to, unsigned events,
                   ui_bak_row_t *out, int max)
 {
     bak_query_t q = { cams, stream, from, to, events, 5, 10 };

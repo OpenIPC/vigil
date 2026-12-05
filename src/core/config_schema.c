@@ -428,7 +428,7 @@ static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", N
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
 /* ui_layout_name's, smallest first */
-static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "8x4", "8x8", NULL };
+static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
 
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 {
@@ -1774,10 +1774,10 @@ int config_check_targets(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
-uint32_t config_channels_bits(const char *cameras)
+uint64_t config_channels_bits(const char *cameras)
 {
-    if (!strcmp(cameras, "all")) return (uint32_t)((1ull << CHANNEL_MAX) - 1);
-    uint32_t m = 0;
+    if (!strcmp(cameras, "all")) return (1ull << CHANNEL_MAX) - 1;
+    uint64_t m = 0;
     for (const char *p = cameras; *p;) {
         char *end;
         long n = strtol(p, &end, 10);
@@ -1785,7 +1785,7 @@ uint32_t config_channels_bits(const char *cameras)
             ++p;
             continue;
         }
-        if (n >= 1 && n <= CHANNEL_MAX) m |= 1u << (n - 1);
+        if (n >= 1 && n <= CHANNEL_MAX) m |= 1ull << (n - 1);
         p = end;
     }
     return m;
@@ -1794,7 +1794,7 @@ uint32_t config_channels_bits(const char *cameras)
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
-    uint32_t seen = 0;
+    uint64_t seen = 0;
     for (int i = 0; i < c->n_quotas; ++i) {
         const config_quota_t *q = &c->quota[i];
         char path[48];
@@ -1809,7 +1809,7 @@ int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
                 schema_error(errs, path, "%s is quota[%d]'s already", q->name, k);
                 rc = -1;
             }
-        uint32_t m = config_channels_bits(q->cameras), twice = m & seen;
+        uint64_t m = config_channels_bits(q->cameras), twice = m & seen;
         if (twice) {
             int ch = 1;
             while (!(twice >> (ch - 1) & 1)) ++ch;

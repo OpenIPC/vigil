@@ -28,7 +28,7 @@
 #include "vg_types.h"
 #include "cam_addr.h"
 
-#define CHANNEL_MAX  16
+#define CHANNEL_MAX  36
 
 /* Where a camera's events come from (cameras[].events): its NETIP
  * connection's alarms for a netip:// camera, its own connection's events
@@ -242,7 +242,7 @@ void channels_set_tiles(const vg_rect_t *tiles);
  * (hal_caps()->dec_shown_only), the channels off screen give theirs back
  * now too: hide the live tiles first (channels_set_tiles). From the
  * thread that calls channels_apply. */
-void channels_lend(unsigned mask);
+void channels_lend(uint64_t mask);
 
 /* 1 while channel i's tile does not show its picture as it will be: the
  * stream the tile wants has not taken the decoder over yet (a switch

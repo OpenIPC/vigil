@@ -242,7 +242,7 @@ static void test_catalogue(void)
     CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "16-channel NVR: %s", ids);
     n = chmode_catalogue(&k_nvr32, 0, 64, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip 32xip"), "32-channel NVR: %s", ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip 25xip 32xip"), "32-channel NVR: %s", ids);
     n = chmode_catalogue(&k_nvr32, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
     CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "32-channel NVR, vigild's 16: %s", ids);
@@ -439,9 +439,9 @@ static void test_config(const char *dir)
     for (int i = 0; i < rc->n_groups; ++i)
         if (!strcmp(rc->groups[i].name, "main")) g = i;
     /* store numbers 2 (B) and 4 (D): bits 1 and 3 */
-    CHECK(g >= 0 && rc->groups[g].cams == ((1u << 1) | (1u << 3)), "the group in store numbers: %x",
-          g >= 0 ? rc->groups[g].cams : 0);
-    CHECK(rc->pool.quota[0].cams == 1u << 0, "the quota in store numbers: %x", rc->pool.quota[0].cams);
+    CHECK(g >= 0 && rc->groups[g].cams == ((1u << 1) | (1u << 3)), "the group in store numbers: %llx",
+          g >= 0 ? (unsigned long long)rc->groups[g].cams : 0ull);
+    CHECK(rc->pool.quota[0].cams == 1u << 0, "the quota in store numbers: %llx", (unsigned long long)rc->pool.quota[0].cams);
     free(rc);
 
     /* A camera added later where another's number is: a free one, kept. */
@@ -598,7 +598,7 @@ static void test_rec_ids_race(void)
     pthread_t t;
     atomic_store(&g_flip_stop, 0);
     if (pthread_create(&t, NULL, flip_main, NULL) != 0) return;
-    const uint32_t all = (1u << REC_CAMS) - 1;
+    const uint64_t all = (1ull << REC_CAMS) - 1;
     int torn = 0, mixed = 0;
     for (int i = 0; i < 400000 && !(torn && mixed); ++i) {
         torn += rec_ids_bits_store(all) != all;

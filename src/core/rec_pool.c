@@ -827,9 +827,23 @@ static uint32_t want_of(const rec_pool_t *p, uint32_t have)
 
 /* ---- mount ------------------------------------------------------------------- */
 
+/* Zero `n` bytes at `p`, writing only if they are not zero already: memory
+ * never written (a static pool) then stays the kernel's shared zero page
+ * instead of becoming resident. A pool is ~100 KiB, and rec_store has eight
+ * whether or not they record; on a 40 MiB board that is most of a megabyte. */
+static void zero_unwritten(void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; ++i)
+        if (b[i]) {
+            memset(p, 0, n);
+            return;
+        }
+}
+
 void rec_pool_init(rec_pool_t *p)
 {
-    memset(p, 0, sizeof *p);
+    zero_unwritten(p, sizeof *p);
     pthread_mutex_init(&p->mu, NULL);
     p->table_fd = p->journal_fd = p->events_fd = p->plates_fd = -1;
 }
@@ -1217,7 +1231,7 @@ int rec_pool_save(rec_pool_t *p)
 
 /* The oldest closed chunk (under mu) of the cameras `cams` (bit c for
  * camera c + 1; 0 any) and stream `stream` (-1 any); -1 none. */
-static int64_t oldest_of(const rec_pool_t *p, uint32_t cams, int stream)
+static int64_t oldest_of(const rec_pool_t *p, uint64_t cams, int stream)
 {
     int64_t oldest = -1;
     for (uint32_t i = 0; i < p->n; ++i) {

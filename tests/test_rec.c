@@ -42,6 +42,7 @@
 
 #include "rec_fill.h"
 #include "rec_ids.h"
+#include "test_fs.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -1300,9 +1301,10 @@ static int pc_run(const char *dir, long cut, int revert, long *writes)
     rec_pool_abandon(&p);
     truth_t truth = g_truth;
     if (getenv("REC_CUT_DEBUG")) {
-        char cmd[1400];
-        snprintf(cmd, sizeof cmd, "rm -rf '%s.copy%d' && cp -a '%s' '%s.copy%d'", dir, revert, dir, dir, revert);
-        if (system(cmd)) {}
+        char copy[700];
+        snprintf(copy, sizeof copy, "%s.copy%d", dir, revert);
+        fs_rm_rf(copy);
+        fs_cp_a(dir, copy);
         for (int i = 0; i < truth.n; ++i)
             fprintf(stderr, "  truth chunk %d: state %d use %u nfrag %u bytes %u journaled %u\n", i, truth.tab[i].state,
                     truth.tab[i].use, truth.tab[i].nfrag, truth.tab[i].bytes, truth.journaled[i]);

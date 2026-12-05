@@ -418,7 +418,7 @@ static struct {
      * channel's last picture was asked for. */
     unsigned        cont_gen;
     int             cont_interval;
-    uint32_t        cont_cams;
+    uint64_t        cont_cams;
     time_t          cont_at[CHANNEL_MAX];
 } W = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .sub = -1, .plate_sub = -1 };
 
@@ -598,9 +598,9 @@ static void cont_due(void)
         pthread_mutex_unlock(&W.lock);
         vigil_config_t *c = cfg_get();
         int iv = c ? c->snapshot.interval : 60;
-        uint32_t cams = 0;
+        uint64_t cams = 0;
         for (int i = 0; c && i < c->n_cameras && i < CHANNEL_MAX; ++i)
-            if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) cams |= 1u << i;
+            if (c->cameras[i].addr.protocol[0] && c->cameras[i].enabled) cams |= 1ull << i;
         free(c);
         pthread_mutex_lock(&W.lock);
         W.cont_gen = gen;

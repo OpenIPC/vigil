@@ -12,7 +12,10 @@
  * until the new one has one. Returns 0, or -1 (e.g. not enough media
  * memory; the core then closes the channel's decoder). */
 int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si);
-/* One normalized access unit (au_norm.h). Returns 0 or -1 (dropped). */
+/* One normalized access unit (au_norm.h). Returns 0, -1 (dropped), or -2:
+ * the decoder can never take this stream, which only decoding showed (a
+ * profile the hardware lacks); the core closes it and treats it as one that
+ * did not open. */
 int  hal_dec_send(int ch, const vg_au_t *au);
 /* Drop queued data after a reconnect; keep the decoder. */
 void hal_dec_reset(int ch);

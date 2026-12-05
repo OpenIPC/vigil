@@ -23,7 +23,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "hik_proto.h"
-#include "qos.h"
+#include "vg_qos.h"
 #include "log.h"
 #include "schema.h"
 #include "source.h"

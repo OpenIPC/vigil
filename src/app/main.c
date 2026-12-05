@@ -361,7 +361,7 @@ static void apply_output_adj(const config_display_t *d, int force)
     last = *d;
 }
 
-/* qos.h: the values in force, and the open sockets marked again. */
+/* vg_qos.h: the values in force, and the open sockets marked again. */
 /* The weeks and Record Modes (rec_sched.h): what the channels record and
  * the snapshot worker takes, without a restart. */
 static void apply_sched(const vigil_config_t *c)

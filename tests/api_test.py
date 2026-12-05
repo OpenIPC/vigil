@@ -476,8 +476,8 @@ def main():
         os.mkdir(usb)
         st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1795874400, "to": 1795874700})
         check(st == 400 and err["errors"][0]["path"] == "dest", "backup: a destination needed (%s)" % st)
-        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [17], "from": 1, "to": 2, "dest": usb})
-        check(st == 400 and err["errors"][0]["path"] == "cameras", "backup: camera 17 (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [37], "from": 1, "to": 2, "dest": usb})
+        check(st == 400 and err["errors"][0]["path"] == "cameras", "backup: camera 37 (%s)" % st)
         st, _, err = api.json("POST", "/api/v1/backup/jobs",
                               {"cameras": "all", "from": 2, "to": 2, "dest": usb, "gaps": "keep"})
         check(st == 400 and err["errors"][0]["path"] == "to", "backup: an empty range (%s)" % st)
@@ -857,9 +857,9 @@ def main():
         # ---- the recorder's Mode: an NVR's channel counts, chosen with a PUT
         st, _, md = api.json("GET", "/api/v1/system/mode")
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
-        check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip"] and
-              md["current"]["id"] == "16xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
-              "mode: a generic NVR's channel counts, 16 in force, none chosen (%s %s)" % (st, ids))
+        check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip", "25xip", "32xip", "36xip"] and
+              md["current"]["id"] == "36xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
+              "mode: a generic NVR's channel counts, 36 in force, none chosen (%s %s)" % (st, ids))
         rid = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "rec_id"]
         check(rid and rid[0].get("internal") is True, "schema: cameras[].rec_id is vigild's own")
         st, _, err = api.json("PUT", "/api/v1/config/mode", {"analog": 0, "analog_format": "", "ip": 4, "ip_format": ""})

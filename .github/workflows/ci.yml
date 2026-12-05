@@ -48,6 +48,23 @@ jobs:
             build/tests/vigil-*/**/*.mkv
             build/tests/vigil-*/**/*.txt
 
+  intel:
+    # The intel platform (libavcodec vaapi + VA-VPP + DRM + LVGL UI), its
+    # libraries from the distribution. Compile-only — no Intel GPU here.
+    name: Intel build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev libva-dev libdrm-dev \
+            libavcodec-dev libavutil-dev
+      - name: Build
+        run: cmake -S . -B build -DVIGIL_PLATFORM=intel -DBUILD_TESTING=OFF && cmake --build build -j
+
   rockchip:
     # The rockchip platform (MPP + RGA + DRM + LVGL UI) on an arm64 runner:
     # the libraries are built from source by the same script the boards use.
@@ -65,3 +82,24 @@ jobs:
           sudo WORK=/tmp/vigil-deps scripts/rockchip/build-deps.sh
       - name: Build
         run: cmake -S . -B build -DVIGIL_PLATFORM=rockchip -DBUILD_TESTING=OFF && cmake --build build -j
+
+  windows:
+    # The core and its unit tests for Windows (MinGW-w64, src/compat/win32,
+    # docs/windows.md), libyaml and mbedTLS built for it by the script the
+    # docs use. Compile-only, as the other platforms' jobs; the tests run
+    # under wine by hand (docs/windows.md lists what does not pass yet).
+    name: Windows build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 cmake ninja-build
+          scripts/windows/build-deps.sh "$RUNNER_TEMP/w64"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja --toolchain cmake/toolchains/mingw.cmake -DVIGIL_WIN_DEPS="$RUNNER_TEMP/w64"
+          cmake --build build

@@ -33,7 +33,7 @@ void config_defaults(vigil_config_t *c)
 
 static int has_cam(const vigil_config_t *c, int i) { return i < c->n_cameras && c->cameras[i].addr.protocol[0]; }
 
-void config_channels_list(uint32_t bits, char *s, size_t cap)
+void config_channels_list(uint64_t bits, char *s, size_t cap)
 {
     size_t n = 0;
     if (cap) s[0] = 0;
@@ -43,7 +43,7 @@ void config_channels_list(uint32_t bits, char *s, size_t cap)
 
 void config_rec_ids(const vigil_config_t *c, int ids[CHANNEL_MAX])
 {
-    uint32_t retired = config_channels_bits(c->mode.rec_retired);
+    uint64_t retired = config_channels_bits(c->mode.rec_retired);
     int held[CHANNEL_MAX + 1] = { 0 };
     for (int i = 0; i < CHANNEL_MAX; ++i) ids[i] = 0;
     /* The cameras first: those with a number keep it... */
@@ -81,12 +81,12 @@ void config_rec_retire(const vigil_config_t *old, vigil_config_t *nc)
     int oid[CHANNEL_MAX], nid[CHANNEL_MAX];
     config_rec_ids(old, oid);
     config_rec_ids(nc, nid);
-    uint32_t now = 0, gone = 0;
+    uint64_t now = 0, gone = 0;
     for (int i = 0; i < CHANNEL_MAX; ++i)
-        if (has_cam(nc, i) && nid[i] > 0) now |= 1u << (nid[i] - 1);
+        if (has_cam(nc, i) && nid[i] > 0) now |= 1ull << (nid[i] - 1);
     for (int i = 0; i < CHANNEL_MAX; ++i)
-        if (has_cam(old, i) && oid[i] > 0 && oid[i] != i + 1) gone |= 1u << (oid[i] - 1);
-    uint32_t r = config_channels_bits(nc->mode.rec_retired) | (gone & ~now);
+        if (has_cam(old, i) && oid[i] > 0 && oid[i] != i + 1) gone |= 1ull << (oid[i] - 1);
+    uint64_t r = config_channels_bits(nc->mode.rec_retired) | (gone & ~now);
     config_channels_list(r, nc->mode.rec_retired, sizeof nc->mode.rec_retired);
 }
 
@@ -101,11 +101,11 @@ void config_trim(vigil_config_t *c)
     for (int i = 0; i < c->n_cameras; ++i) any |= c->cameras[i].rec_id != 0;
     if (!any) return;
     config_rec_ids(c, ids);
-    uint32_t held = 0;
+    uint64_t held = 0;
     for (int i = 0; i < c->n_cameras; ++i)
         if (c->cameras[i].addr.protocol[0]) {
             c->cameras[i].rec_id = ids[i];
-            held |= 1u << (ids[i] - 1);
+            held |= 1ull << (ids[i] - 1);
         }
     config_channels_list(config_channels_bits(c->mode.rec_retired) & ~held, c->mode.rec_retired,
                          sizeof c->mode.rec_retired);
@@ -153,9 +153,9 @@ void config_to_channels(const vigil_config_t *c, channels_config_t *cc)
     /* A local input's files are its own (seg_writer.h), not counted
      * together with the others': each channel of a quota gets an equal
      * part of its size, so that together they stay within it. */
-    uint32_t taken = 0;
+    uint64_t taken = 0;
     for (int i = 0; i < c->n_quotas; ++i) {
-        uint32_t m = config_channels_bits(c->quota[i].cameras) & ~taken;
+        uint64_t m = config_channels_bits(c->quota[i].cameras) & ~taken;
         taken |= m;
         int n = 0;
         for (int k = 0; k < CHANNEL_MAX; ++k) n += m >> k & 1;
@@ -186,15 +186,15 @@ static int group_index(rec_store_cfg_t *rc, const char *name)
 }
 
 /* Channel bits (bit c: CAMc+1) as the store's numbers' bits. */
-static uint32_t bits_to_store(uint32_t chans, const int ids[CHANNEL_MAX])
+static uint64_t bits_to_store(uint64_t chans, const int ids[CHANNEL_MAX])
 {
-    uint32_t m = 0;
+    uint64_t m = 0;
     for (int c = 0; c < CHANNEL_MAX && c < REC_CAMS; ++c)
-        if (chans >> c & 1 && ids[c] > 0) m |= 1u << (ids[c] - 1);
+        if (chans >> c & 1 && ids[c] > 0) m |= 1ull << (ids[c] - 1);
     return m;
 }
 
-static uint32_t cams_of(const char *s) { return config_channels_bits(s) & (uint32_t)((1ull << REC_CAMS) - 1); }
+static uint64_t cams_of(const char *s) { return config_channels_bits(s) & ((1ull << REC_CAMS) - 1); }
 
 static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
 {
@@ -245,7 +245,7 @@ void config_to_store(const vigil_config_t *c, rec_store_cfg_t *rc)
     rc->pool.snap_mb = c->snapshot.max_mb > 0 ? (unsigned)c->snapshot.max_mb : 0;
     rc->pool.images_pct = c->record.images_pct > 0 ? (unsigned)c->record.images_pct : 0;
     /* A channel in two quotas (a file written by hand): the first has it. */
-    uint32_t taken = 0;
+    uint64_t taken = 0;
     for (int i = 0; i < c->n_quotas && i < REC_QUOTAS; ++i) {
         rec_quota_t *q = &rc->pool.quota[i];
         q->cams = cams_of(c->quota[i].cameras) & ~taken;
@@ -895,7 +895,7 @@ static int cameras_upgrade(cJSON *list, seal_stats_t *st, schema_errors_t *errs,
  * main stream, as it was), off stop; snapshot_on_event goes, its
  * channels' bits in `*snap` (snap_events adds their Snapshot weeks). The
  * count of cameras changed. */
-static int cameras_rec_upgrade(cJSON *list, uint32_t *snap, char *note, size_t cap)
+static int cameras_rec_upgrade(cJSON *list, uint64_t *snap, char *note, size_t cap)
 {
     int n = 0, k = 0;
     *snap = 0;
@@ -909,7 +909,7 @@ static int cameras_rec_upgrade(cJSON *list, uint32_t *snap, char *note, size_t c
         }
         cJSON *se = cJSON_GetObjectItemCaseSensitive(it, "snapshot_on_event");
         if (se) {
-            if (cJSON_IsString(se) && !strcmp(se->valuestring, "on") && k < CHANNEL_MAX) *snap |= 1u << k;
+            if (cJSON_IsString(se) && !strcmp(se->valuestring, "on") && k < CHANNEL_MAX) *snap |= 1ull << k;
             cJSON_DeleteItemFromObjectCaseSensitive(it, "snapshot_on_event");
             changed = 1;
         }
@@ -928,7 +928,7 @@ static const char *const k_snap_events[] = { "motion", "ai", "alarm" };
 
 /* A Snapshot week of those events for each channel of `snap` that has no
  * Snapshot week in `doc` yet. -1 out of memory. */
-static int snap_events_doc(cJSON *doc, uint32_t snap)
+static int snap_events_doc(cJSON *doc, uint64_t snap)
 {
     cJSON *list = cJSON_GetObjectItemCaseSensitive(doc, "schedule");
     if (!list) {
@@ -941,7 +941,7 @@ static int snap_events_doc(cJSON *doc, uint32_t snap)
         cJSON *cam = cJSON_GetObjectItemCaseSensitive(it, "camera");
         if (cJSON_IsNumber(cam) && cam->valueint >= 1 && cam->valueint <= CHANNEL_MAX &&
             !strcmp(doc_str(it, "kind"), "snapshot"))
-            snap &= ~(1u << (cam->valueint - 1));
+            snap &= ~(1ull << (cam->valueint - 1));
     }
     for (int k = 0; k < CHANNEL_MAX; ++k)
         for (size_t e = 0; snap >> k & 1 && e < sizeof k_snap_events / sizeof k_snap_events[0]; ++e) {
@@ -958,12 +958,12 @@ static int snap_events_doc(cJSON *doc, uint32_t snap)
 }
 
 /* The same into a configuration (a cameras list sent alone). */
-static void snap_events_cfg(vigil_config_t *c, uint32_t snap)
+static void snap_events_cfg(vigil_config_t *c, uint64_t snap)
 {
     for (int i = 0; i < c->n_schedules; ++i)
         if (c->schedule[i].camera >= 1 && c->schedule[i].camera <= CHANNEL_MAX &&
             config_sched_week(&c->schedule[i]) == REC_SCHED_SNAP)
-            snap &= ~(1u << (c->schedule[i].camera - 1));
+            snap &= ~(1ull << (c->schedule[i].camera - 1));
     for (int k = 0; k < CHANNEL_MAX; ++k)
         for (size_t e = 0; snap >> k & 1 && e < sizeof k_snap_events / sizeof k_snap_events[0]; ++e) {
             if (c->n_schedules >= CONFIG_SCHED_MAX) return;
@@ -995,7 +995,7 @@ static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char
     int cu = cJSON_IsArray(cams) ? cameras_upgrade(cams, st, errs, note, cap) : 0;
     if (cu < 0) return -1;
     if (cu) up = 1;
-    uint32_t snap = 0;
+    uint64_t snap = 0;
     if (cJSON_IsArray(cams) && cameras_rec_upgrade(cams, &snap, note, cap) > 0) up = 1;
     if (snap && snap_events_doc(doc, snap) < 0) return -1;
     cJSON *quota = cJSON_GetObjectItemCaseSensitive(doc, "quota");
@@ -1413,9 +1413,8 @@ static void seal_when_ready(const vigil_config_t *loaded, int n)
     pthread_mutex_unlock(&g_write);
 }
 
-int config_init(const char *path)
+static int init_from(const char *path, vigil_config_t *c)
 {
-    vigil_config_t c;
     schema_errors_t errs = { 0 };
     if (strlen(path) >= sizeof g_path) {
         vg_log("%.64s...: the configuration path is too long (at most %zu bytes)", path, sizeof g_path - 1);
@@ -1423,7 +1422,7 @@ int config_init(const char *path)
     }
     snprintf(g_path, sizeof g_path, "%s", path);
     seal_stats_t st = { 0 };
-    int rc = load_file(g_path, &c, &errs, &st);
+    int rc = load_file(g_path, c, &errs, &st);
     if (rc == 1) vg_log("%s: not there, using the defaults", g_path);
     else if (rc == 0) vg_log("%s: loaded", g_path);
     pthread_mutex_lock(&g_kept_lock);
@@ -1440,7 +1439,7 @@ int config_init(const char *path)
         /* In the list's form from now on (its password sealed under its
          * new path). Without random numbers yet, the next save does it. */
         char err[700];
-        if (config_save_file(g_path, &c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
+        if (config_save_file(g_path, c, err, sizeof err) < 0) vg_log("%s: not rewritten: %s", g_path, err);
         else vg_log("%s: rewritten in the current form", g_path);
     }
     if (rc == 0 && st.plain) {
@@ -1448,26 +1447,41 @@ int config_init(const char *path)
          * typed in by hand): sealed now, not at the next change. */
         char err[700];
         if (!vg_random_ready())
-            seal_when_ready(&c, st.plain);
-        else if (config_save_file(g_path, &c, err, sizeof err) < 0)
+            seal_when_ready(c, st.plain);
+        else if (config_save_file(g_path, c, err, sizeof err) < 0)
             vg_log("%s: %d password(s) in the clear, not sealed: %s", g_path, st.plain, err);
         else
             vg_log("%s: %d password(s) found in the clear, sealed", g_path, st.plain);
     }
     schema_errors_t perrs = { 0 };
     if (rc == 0) {
-        if (config_check_ports(&c, &perrs) < 0) log_errors(g_path, &perrs);
+        if (config_check_ports(c, &perrs) < 0) log_errors(g_path, &perrs);
     } else if (rc < 0) {
         log_errors(g_path, &errs);
         vg_log("%s is invalid; using the defaults (the file is kept)", g_path);
     }
     pthread_mutex_lock(&g_lock);
-    g_cfg = c;
+    g_cfg = *c;
     g_cfg_init = 1;
     g_file_bad = rc < 0;
     ++g_gen;
     pthread_mutex_unlock(&g_lock);
     return rc < 0 ? -1 : 0;
+}
+
+int config_init(const char *path)
+{
+    /* ~110 KiB at 36 channels: off the stack, as config_put_json_at's, for
+     * a reset reaches here from a CivetWeb worker (128 KiB under musl). */
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        /* not the defaults in place of the recorder's own settings */
+        vg_log("%s: no memory to load it", path);
+        return -2;
+    }
+    int rc = init_from(path, c);
+    free(c);
+    return rc;
 }
 
 void config_override(const vigil_config_t *c)
@@ -1673,11 +1687,20 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     free(text);
     if (!doc) return CONFIG_EINVAL;
 
+    /* Two configurations: on the heap, not a caller's (an API thread's)
+     * stack, which they would crowd with 36 cameras. */
+    vigil_config_t *two = malloc(2 * sizeof *two);
+    if (!two) {
+        cJSON_Delete(doc);
+        schema_error(errs, "", "out of memory");
+        return CONFIG_EIO;
+    }
+    vigil_config_t *op = &two[0], *np = &two[1];
     pthread_mutex_lock(&g_write);
-    vigil_config_t old, nc;
-    unsigned cur = config_get(&old);
+    unsigned cur = config_get(op);
     if (gen && cur != gen) {
         pthread_mutex_unlock(&g_write);
+        free(two);
         cJSON_Delete(doc);
         schema_error(errs, "", "the configuration changed meanwhile (generation %u, now %u)", gen, cur);
         return CONFIG_ESTALE;
@@ -1686,7 +1709,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     char note[400];
     note[0] = 0;
     int errs_before = errs->total;
-    uint32_t snap = 0;
+    uint64_t snap = 0;
     if (sec && !strcmp(sec->key, "cameras") && cJSON_IsArray(doc) &&
         cameras_rec_upgrade(doc, &snap, note, sizeof note) > 0) {
         vg_log("config: cameras in an older form: %s", note);
@@ -1703,50 +1726,52 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     else if (!sec && upgrade_doc(doc, NULL, errs, note, sizeof note) > 0) vg_log("config: an older document: %s", note);
     int bad_urls = errs->total > errs_before;
     if (sec) {
-        nc = old;
-        rc = schema_section_from_json(&config_schema, sec, doc, &nc, 1, errs);
+        *np = *op;
+        rc = schema_section_from_json(&config_schema, sec, doc, np, 1, errs);
     } else {
-        config_defaults(&nc);
-        rc = schema_from_json(&config_schema, doc, &nc, 1, errs);
+        config_defaults(np);
+        rc = schema_from_json(&config_schema, doc, np, 1, errs);
     }
     if (bad_urls) rc = -1;              /* a deprecated url that did not read */
-    if (rc == 0 && snap) snap_events_cfg(&nc, snap);
+    if (rc == 0 && snap) snap_events_cfg(np, snap);
     /* The mode moves channels and the memory split: it changes only
      * through config_replace (/api/v1/system/mode, Operation > Mode). A whole
      * document without it keeps it. */
-    if (rc == 0 && !sec && !cJSON_GetObjectItemCaseSensitive(doc, "mode")) nc.mode = old.mode;
-    if (rc == 0 && !mode_same(&nc.mode, &old.mode)) {
+    if (rc == 0 && !sec && !cJSON_GetObjectItemCaseSensitive(doc, "mode")) np->mode = op->mode;
+    if (rc == 0 && !mode_same(&np->mode, &op->mode)) {
         schema_error(errs, "mode", "changed through /api/v1/system/mode (Operation > Mode): it moves channels and reboots");
         rc = -1;
     }
     /* What the store keeps of cameras taken off is vigild's, whatever a
      * client sent back of it. */
-    if (rc == 0) snprintf(nc.mode.rec_retired, sizeof nc.mode.rec_retired, "%s", old.mode.rec_retired);
+    if (rc == 0) snprintf(np->mode.rec_retired, sizeof np->mode.rec_retired, "%s", op->mode.rec_retired);
     cJSON_Delete(doc);
     /* What is sent must be UTF-8 (the file is YAML). Only what is sent:
      * a value loaded from an older .json file is not the client's to fix. */
-    if (rc == 0) rc = schema_check_utf8(&config_schema, sec, &nc, errs);
-    if (rc == 0) rc = resolve_secrets(&nc, &old, errs);
+    if (rc == 0) rc = schema_check_utf8(&config_schema, sec, np, errs);
+    if (rc == 0) rc = resolve_secrets(np, op, errs);
     if (rc == 0)
         for (int i = 0; i < config_schema.n_sections; ++i)
             if (!sec || sec == &config_schema.sections[i])
-                schema_keep_secrets(&config_schema.sections[i], &nc, &old);
-    if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
-    if (rc == 0) rc = config_check_p2p(&nc, errs);
-    if (rc == 0) rc = config_check_ports(&nc, errs);
-    if (rc == 0) rc = config_check_targets(&nc, errs);
-    if (rc == 0) rc = config_check_cameras(&nc, errs);
-    if (rc == 0) rc = config_check_quotas(&nc, errs);
-    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
-    if (rc == 0) rc = config_check_nas(&nc, errs);
-    if (rc == 0) rc = check_listens(&nc, &old, errs);
+                schema_keep_secrets(&config_schema.sections[i], np, op);
+    if (rc == 0) rc = schema_validate(&config_schema, np, errs);
+    if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_ports(np, errs);
+    if (rc == 0) rc = config_check_targets(np, errs);
+    if (rc == 0) rc = config_check_cameras(np, errs);
+    if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_aliases(np, op, errs);
+    if (rc == 0) rc = config_check_nas(np, errs);
+    if (rc == 0) rc = check_listens(np, op, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
+        free(two);
         return CONFIG_EINVAL;
     }
-    config_rc_t r = commit_locked(&nc, section ? section : "configuration", errs);
+    config_rc_t r = commit_locked(np, section ? section : "configuration", errs);
     pthread_mutex_unlock(&g_write);
-    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(section, &old, &nc);
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(section, op, np);
+    free(two);
     return r;
 }
 
@@ -1782,21 +1807,28 @@ config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, sche
 
 config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
 {
+    vigil_config_t *two = malloc(2 * sizeof *two);
+    if (!two) {
+        schema_error(errs, "", "out of memory");
+        return CONFIG_EIO;
+    }
+    vigil_config_t *op = &two[0], *np = &two[1];
+    *np = *c;
     pthread_mutex_lock(&g_write);
-    vigil_config_t old, nc = *c;
-    config_get(&old);
-    int rc = schema_check_utf8(&config_schema, NULL, &nc, errs);
-    if (rc == 0) rc = schema_validate(&config_schema, &nc, errs);
-    if (rc == 0) rc = config_check_p2p(&nc, errs);
-    if (rc == 0) rc = config_check_ports(&nc, errs);
-    if (rc == 0) rc = config_check_targets(&nc, errs);
-    if (rc == 0) rc = config_check_cameras(&nc, errs);
-    if (rc == 0) rc = config_check_quotas(&nc, errs);
-    if (rc == 0) rc = config_check_aliases(&nc, &old, errs);
-    if (rc == 0) rc = config_check_nas(&nc, errs);
-    if (rc == 0) rc = check_listens(&nc, &old, errs);
+    config_get(op);
+    int rc = schema_check_utf8(&config_schema, NULL, np, errs);
+    if (rc == 0) rc = schema_validate(&config_schema, np, errs);
+    if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_ports(np, errs);
+    if (rc == 0) rc = config_check_targets(np, errs);
+    if (rc == 0) rc = config_check_cameras(np, errs);
+    if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_aliases(np, op, errs);
+    if (rc == 0) rc = config_check_nas(np, errs);
+    if (rc == 0) rc = check_listens(np, op, errs);
     if (rc < 0) {
         pthread_mutex_unlock(&g_write);
+        free(two);
         return CONFIG_EINVAL;
     }
     /* Everything is replaced: a sealed value kept from a lost key belongs
@@ -1805,13 +1837,14 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     kept_t *kept = g_kept;
     g_kept = NULL;
     pthread_mutex_unlock(&g_kept_lock);
-    config_rc_t r = commit_locked(&nc, "configuration (replaced)", errs);
+    config_rc_t r = commit_locked(np, "configuration (replaced)", errs);
     pthread_mutex_lock(&g_kept_lock);
     if (r == CONFIG_EIO && !g_kept) g_kept = kept;      /* nothing changed: still the file's */
     else kept_free(kept);
     pthread_mutex_unlock(&g_kept_lock);
     pthread_mutex_unlock(&g_write);
-    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(NULL, &old, &nc);
+    if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(NULL, op, np);
+    free(two);
     return r;
 }
 
