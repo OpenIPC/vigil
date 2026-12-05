@@ -289,6 +289,34 @@ def main():
         check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
               "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
 
+        # the channels' cameras: read, no password in it; written back swapped,
+        # Yard off; renamed through ChannelTitle
+        rd = c.json(1042, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid()})
+        devs = rd.get("NetWork.RemoteDeviceV3") or []
+        d0 = (devs[0].get("Decoder") or [{}])[0] if devs else {}
+        check(rd.get("Ret") == 100 and len(devs) >= 2 and d0.get("IPAddress") == "127.0.0.1" and
+              d0.get("Port") == cam1_port and d0.get("Protocol") == "TCP" and d0.get("PassWord") == "",
+              "RemoteDeviceV3: CAM1 NETIP on its port, no password (%s)" % (devs[:2],))
+        if len(devs) >= 2:
+            new = [devs[1], devs[0]] + devs[2:]
+            new[0] = dict(new[0], Enable=False)
+            r = c.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid(), "NetWork.RemoteDeviceV3": new})
+            check(r.get("Ret") == 100, "RemoteDeviceV3 written: swapped, Yard off (%s)" % r)
+            def cams():
+                st, b = api("GET", "/api/v1/config/cameras")
+                return json.loads(b) if st == 200 else []
+            cs = cams()
+            check(len(cs) >= 2 and cs[0].get("name") == "Yard" and cs[0].get("port") == cam2_port and
+                  cs[0].get("enabled") is False and cs[1].get("name") == "Gate" and cs[1].get("port") == cam1_port,
+                  "the config: Yard (off) on 1, Gate on 2 (%s)" % [(x.get("name"), x.get("port"), x.get("enabled"))
+                                                                   for x in cs[:2]])
+            check(wait_for(lambda: "CAM2 127.0.0.1: online" in vlog()[vlog().rfind("set the channels"):], 20),
+                  "Gate, now CAM2, connects again: its password kept")
+            r = c.json(1046, {"Name": "ChannelTitle", "SessionID": c.sid(), "ChannelTitle": ["Back", "Front"]})
+            cs = cams()
+            check(r.get("Ret") == 100 and cs[0].get("name") == "Back" and cs[1].get("name") == "Front",
+                  "ChannelTitle written (%s, %s)" % (r, [x.get("name") for x in cs[:2]]))
+
         # the clock on a system vigild does not manage: refused as unsupported, not set
         r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
         check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)
@@ -302,6 +330,8 @@ def main():
             check(r.get("Ret") == 107, "viewer: PTZ refused (%s)" % r)
             r = v.json(1450, {"Name": "OPMachine", "SessionID": v.sid(), "OPMachine": {"Action": "Reboot"}})
             check(r.get("Ret") == 107, "viewer: reboot refused (%s)" % r)
+            r = v.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": v.sid(), "NetWork.RemoteDeviceV3": []})
+            check(r.get("Ret") == 107, "viewer: the channels' cameras refused (%s)" % r)
         r = Netip(nport).login("root", "wrong")
         check(r.get("Ret") == 203, "a wrong password: 203 (%s)" % r)
     finally:

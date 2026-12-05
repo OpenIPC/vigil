@@ -62,10 +62,12 @@
 #include "disc_proto.h"
 #include "events.h"
 #include "discovery.h"
+#include "cam_addr.h"
 #include "log.h"
 #include "logs.h"
 #include "md5.h"
 #include "mgmt.h"
+#include "config_mode.h"
 #include "netip_play.h"
 #include "netip_proto.h"
 #include "rec_read.h"
@@ -991,6 +993,261 @@ static cJSON *chn_status(void)
     return a;
 }
 
+/* ---- the channels' cameras: NetWork.RemoteDeviceV3 ------------------------------------- */
+
+/* XM's Protocol for a camera: TCP (NETIP), ONVIF, RTSP. */
+static const char *xm_protocol(const cam_addr_t *a)
+{
+    if (cam_is(a, "netip")) return "TCP";
+    if (a->onvif_port > 0 || a->onvif_path[0]) return "ONVIF";
+    return "RTSP";
+}
+
+/* Each channel as an XM NVR's digital channel: on or off, its camera (the
+ * Decoder) or none. The password is never sent: an empty PassWord written
+ * back keeps it. */
+static cJSON *remote_devices(void)
+{
+    vigil_config_t *cf = malloc(sizeof *cf);
+    cJSON *a = cJSON_CreateArray();
+    if (!cf || !a) {
+        free(cf);
+        cJSON_Delete(a);
+        return NULL;
+    }
+    config_get(cf);
+    for (int i = 0; i < channels_count(); ++i) {
+        const config_camera_t *cam = i < cf->n_cameras ? &cf->cameras[i] : NULL;
+        const cam_addr_t *ad = cam ? &cam->addr : NULL;
+        int has = ad && ad->protocol[0] && !cam_is(ad, "capture");
+        cJSON *e = cJSON_CreateObject();
+        if (!e) break;
+        cJSON_AddStringToObject(e, "ConnType", "SINGLE");
+        cJSON_AddBoolToObject(e, "EnCheckTime", 1);
+        cJSON_AddBoolToObject(e, "Enable", cam && cam->enabled && (has || (ad && cam_is(ad, "capture"))));
+        cJSON_AddStringToObject(e, "SingleConnId", "0x00000001");
+        cJSON_AddBoolToObject(e, "SynchResolution", 0);
+        cJSON_AddNumberToObject(e, "TourIntv", 10);
+        if (!has) {
+            cJSON_AddNullToObject(e, "Decoder");
+        } else {
+            cJSON *dl = cJSON_AddArrayToObject(e, "Decoder"), *d = cJSON_CreateObject();
+            if (dl && d) {
+                char n[48];
+                chan_name(i, n, sizeof n);
+                cJSON_AddNumberToObject(d, "Channel", ad->channel);
+                cJSON_AddStringToObject(d, "ConfName", n);
+                cJSON_AddStringToObject(d, "DevType", "IPC");
+                cJSON_AddBoolToObject(d, "Enable", cam->enabled);
+                cJSON_AddStringToObject(d, "IPAddress", ad->host);
+                cJSON_AddNumberToObject(d, "Interval", 10);
+                cJSON_AddStringToObject(d, "MacAddr", "");
+                cJSON_AddStringToObject(d, "MainRtspUrl", "");
+                cJSON_AddStringToObject(d, "PassWord", "");
+                cJSON_AddNumberToObject(d, "Port", cam_port(ad));
+                cJSON_AddStringToObject(d, "Protocol", xm_protocol(ad));
+                cJSON_AddStringToObject(d, "SerialNo", "");
+                cJSON_AddStringToObject(d, "StreamType", "MAIN");
+                cJSON_AddStringToObject(d, "SubRtspUrl", "");
+                cJSON_AddNumberToObject(d, "TransModel", 0);
+                cJSON_AddStringToObject(d, "UserName", ad->user);
+                cJSON_AddItemToArray(dl, d);
+            } else {
+                cJSON_Delete(d);
+            }
+        }
+        cJSON_AddItemToArray(a, e);
+    }
+    free(cf);
+    return a;
+}
+
+/* A RemoteDeviceV3 written: the channels in the client's order, each its
+ * camera on or off, the camera's address and login. An entry is the
+ * camera it names (the same address and device channel; the same address
+ * on another port too); one that moved goes to its new channel with its
+ * settings and recordings, and what names its channel follows it
+ * (config_swap_channels, as the Channels page's Order). A new NETIP or
+ * RTSP camera is written as it is given; a new ONVIF one is asked for its
+ * streams first (the discovery's manual add). 100, or XM's error code
+ * with the reason in `why`. */
+static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t cap)
+{
+    int nch = channels_count(), n = cJSON_GetArraySize(list);
+    if (!cJSON_IsArray(list) || n < 1 || n > nch || nch > CHANNEL_MAX) {
+        snprintf(why, cap, "%d entries for %d channels", n, nch);
+        return 103;
+    }
+    vigil_config_t *cf = malloc(sizeof *cf);
+    if (!cf) return 101;
+    config_get(cf);
+    int want[CHANNEL_MAX], pos[CHANNEL_MAX], used[CHANNEL_MAX] = { 0 };
+    const cJSON *dec[CHANNEL_MAX];
+    /* What each entry is: -2 no camera, -1 a new one, else the camera it was. */
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < n; ++i) {
+            const cJSON *e = cJSON_GetArrayItem(list, i), *dl = cJSON_GetObjectItemCaseSensitive(e, "Decoder");
+            const cJSON *d = cJSON_IsArray(dl) ? cJSON_GetArrayItem(dl, 0) : NULL;
+            const char *ip = jstr(d, "IPAddress");
+            if (pass == 0) {
+                dec[i] = d;
+                want[i] = d && ip && ip[0] ? -1 : -2;
+            }
+            if (want[i] != -1) continue;
+            int port = jint(d, "Port", 0), dch = jint(d, "Channel", 0);
+            for (int j = 0; j < cf->n_cameras && j < CHANNEL_MAX && want[i] == -1; ++j) {
+                const cam_addr_t *a = &cf->cameras[j].addr;
+                if (used[j] || !a->protocol[0] || cam_is(a, "capture") || strcmp(a->host, ip) || a->channel != dch)
+                    continue;
+                if (pass == 0 && port && cam_port(a) != port) continue;     /* the same port first */
+                want[i] = j;
+                used[j] = 1;
+            }
+        }
+    for (int j = 0; j < CHANNEL_MAX; ++j) pos[j] = j;
+    int rc = 100;
+    /* The cameras to their new channels, one swap at a time. */
+    for (int i = 0; i < n && rc == 100; ++i) {
+        int j = want[i];
+        if (j < 0 || pos[j] == i) continue;
+        int k = pos[j];
+        if (config_swap_channels(cf, k, i) < 0) {
+            snprintf(why, cap, "channel %d or %d is a local input, which stays where the mode puts it", k + 1, i + 1);
+            rc = 103;
+            break;
+        }
+        for (int x = 0; x < CHANNEL_MAX; ++x)
+            if (pos[x] == i) pos[x] = k;
+        pos[j] = i;
+    }
+    int onvif_ch = -1;
+    disc_manual_t onvif;
+    memset(&onvif, 0, sizeof onvif);
+    for (int i = 0; i < n && rc == 100; ++i) {
+        const cJSON *e = cJSON_GetArrayItem(list, i), *d = dec[i];
+        if (i >= cf->n_cameras) {
+            if (want[i] == -2) continue;
+            memset(&cf->cameras[i], 0, sizeof cf->cameras[i]);
+            cf->n_cameras = i + 1;
+        }
+        config_camera_t *cam = &cf->cameras[i];
+        if (cam_is(&cam->addr, "capture")) {        /* a local input: only on or off */
+            cam->enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "Enable"));
+            continue;
+        }
+        if (want[i] == -2) {                        /* no camera there now */
+            if (cam->addr.protocol[0]) memset(&cam->addr, 0, sizeof cam->addr);
+            continue;
+        }
+        const char *proto = jstr(d, "Protocol"), *user = jstr(d, "UserName"), *pass = jstr(d, "PassWord");
+        const char *name = jstr(d, "ConfName");
+        if (!proto) proto = "TCP";
+        cam->enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "Enable"));
+        if (want[i] == -1) {
+            /* A new camera on this channel. */
+            memset(&cam->addr, 0, sizeof cam->addr);
+            if (!strcasecmp(proto, "ONVIF")) {
+                onvif.kind = DISC_MANUAL_ONVIF;
+                snprintf(onvif.host, sizeof onvif.host, "%s", jstr(d, "IPAddress"));
+                onvif.port = jint(d, "Port", 0) == 34567 ? 0 : jint(d, "Port", 0);
+                snprintf(onvif.user, sizeof onvif.user, "%s", user ? user : "admin");
+                snprintf(onvif.pass, sizeof onvif.pass, "%s", pass ? pass : "");
+                onvif.dev_channel = jint(d, "Channel", 0) + 1;
+                if (onvif_ch >= 0) {
+                    snprintf(why, cap, "one new ONVIF camera at a time (it is asked for its streams)");
+                    rc = 103;
+                }
+                onvif_ch = i;
+                continue;
+            }
+            int rtsp = !strcasecmp(proto, "RTSP");
+            const char *url = jstr(d, "MainRtspUrl");
+            char uwhy[96];
+            if (rtsp && url && url[0] && cam_addr_from_url(url, &cam->addr, uwhy, sizeof uwhy) == 0) {
+                const char *sub = jstr(d, "SubRtspUrl");
+                cam_addr_t s2;
+                if (sub && sub[0] && cam_addr_from_url(sub, &s2, uwhy, sizeof uwhy) == 0)
+                    snprintf(cam->addr.sub_path, sizeof cam->addr.sub_path, "%s", s2.path);
+                memset(&s2, 0, sizeof s2);
+            } else {
+                snprintf(cam->addr.protocol, sizeof cam->addr.protocol, "%s", rtsp ? "rtsp" : "netip");
+            }
+            snprintf(cam->addr.host, sizeof cam->addr.host, "%s", jstr(d, "IPAddress"));
+            cam->addr.port = jint(d, "Port", 0);
+            cam->addr.channel = jint(d, "Channel", 0);
+        } else {
+            /* The camera it was: its address may have moved to another port. */
+            int port = jint(d, "Port", 0);
+            if (port > 0 && port < 65536) cam->addr.port = port;
+        }
+        if (user && user[0]) snprintf(cam->addr.user, sizeof cam->addr.user, "%s", user);
+        /* An empty password (the one this server sends) or "***" keeps the stored one. */
+        if (pass && pass[0] && strcmp(pass, SCHEMA_REDACTED))
+            snprintf(cam->addr.password, sizeof cam->addr.password, "%s", pass);
+        if (name && name[0]) snprintf(cam->name, sizeof cam->name, "%.31s", name);
+    }
+    if (rc == 100) {
+        schema_errors_t e = { 0 };
+        config_rc_t r = config_replace(cf, &e);
+        if (r != CONFIG_OK && r != CONFIG_EUNSYNCED) {
+            snprintf(why, cap, "%s%s%s", e.n ? e.e[0].path : "", e.n ? ": " : "", e.n ? e.e[0].msg : "not saved");
+            rc = 103;
+        }
+    }
+    free(cf);
+    if (rc == 100 && onvif_ch >= 0 && disc_assign_manual_job(&onvif, onvif_ch + 1, "", 1) < 0) {
+        snprintf(why, cap, "the new ONVIF camera on channel %d: the search is busy, try again", onvif_ch + 1);
+        rc = 103;
+    }
+    memset(&onvif, 0, sizeof onvif);
+    if (rc == 100) {
+        oplog_actor(c->user, "netip", c->peer_s);
+        vg_log("netip server: %s: %s set the channels' cameras (NetWork.RemoteDeviceV3)", c->peer_s, c->user);
+    }
+    return rc;
+}
+
+/* ChannelTitle written (1046): the channels' names. */
+static int titles_set(conn_t *c, const cJSON *list, char *why, size_t cap)
+{
+    if (!cJSON_IsArray(list)) return 103;
+    vigil_config_t *cf = malloc(sizeof *cf);
+    if (!cf) return 101;
+    config_get(cf);
+    int n = cJSON_GetArraySize(list);
+    for (int i = 0; i < n && i < cf->n_cameras; ++i) {
+        const cJSON *t = cJSON_GetArrayItem(list, i);
+        if (cJSON_IsString(t)) snprintf(cf->cameras[i].name, sizeof cf->cameras[i].name, "%.31s", t->valuestring);
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t r = config_replace(cf, &e);
+    free(cf);
+    if (r != CONFIG_OK && r != CONFIG_EUNSYNCED) {
+        snprintf(why, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        return 103;
+    }
+    vg_log("netip server: %s: %s renamed the channels", c->peer_s, c->user);
+    return 100;
+}
+
+static int do_set(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const char *name = h->msgid == NETIP_TITLE_SET ? "ChannelTitle" : jstr(req, "Name");
+    if (!name) name = "";
+    int known = !strcmp(name, "NetWork.RemoteDeviceV3") || !strcmp(name, "ChannelTitle");
+    if (!known) {
+        tell_once(h->msgid, name, "refused, read-only (107)");
+        return reply_ret(c, h, name, 107);
+    }
+    if (!(c->perms & PERM_CAMERAS)) return reply_ret(c, h, name, 107);
+    char why[200] = "";
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(req, name);
+    int ret = !strcmp(name, "ChannelTitle") ? titles_set(c, v, why, sizeof why)
+                                            : remote_devices_set(c, v, why, sizeof why);
+    if (ret != 100) vg_log("netip server: %s: %s refused (Ret %d): %s", c->peer_s, name, ret, why);
+    return reply_ret(c, h, name, ret);
+}
+
 /* A configuration or information by name: NULL when we have no such. */
 static cJSON *named(conn_t *c, int msgid, const char *name)
 {
@@ -1015,6 +1272,7 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
     if (!strcmp(name, "NetWork.NetCommon")) return net_common(c);
     if (!strcmp(name, "Simplify.Encode")) return simplify_encode();
     if (!strcmp(name, "NetWork.ChnStatus")) return chn_status();
+    if (!strcmp(name, "NetWork.RemoteDeviceV3")) return remote_devices();
     if (!strcmp(name, "SystemInfo")) return system_info();
     return NULL;
 }
@@ -1662,6 +1920,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_snap(c, h, req);
     } else if (h->msgid == 1440) {
         rc = do_filequery(c, h, req);
+    } else if (h->msgid == NETIP_CONFIG_SET || h->msgid == NETIP_TITLE_SET) {
+        rc = do_set(c, h, req);
     } else if (is_write(h->msgid)) {
         tell_once(h->msgid, name ? name : "", "refused, read-only (107)");
         rc = reply_ret(c, h, name ? name : "", 107);

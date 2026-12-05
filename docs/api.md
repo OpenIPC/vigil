@@ -629,8 +629,8 @@ lets go of whatever it held.
 `vigild` also speaks Xiongmai's NETIP (DVRIP), as an XM recorder does, so
 that XM's own clients — CMS / VMS on a PC, XMEye on a phone on the same
 LAN (not its cloud P2P) — find it, show its cameras live, play back and
-download the recordings, move PTZ cameras, take snapshots and get the
-cameras' alarms. It is on by
+download the recordings, move PTZ cameras, take snapshots, get the
+cameras' alarms, and set which camera is on which channel. It is on by
 default: `netip_server.enabled`, on `netip_server.port` (TCP 34567, XM's),
 with its own threads (`src/api/netip_srv.c`); a change to either applies
 at once ([Ports](#ports)). A build without the API has none, since it logs in as the API's
@@ -656,9 +656,10 @@ and ends the connection.
 107`): live view of every camera, main stream (`Main`) and sub-stream
 (`Extra1`), snapshots and the cameras' alarms (`live`); the recordings'
 list, playback and download (`playback`); PTZ moves, presets and tours
-(`ptz`); setting the clock and a reboot (`system`). Configuration
-writes, user management and upgrades get `Ret 107`. Two-way audio is not
-there yet.
+(`ptz`); the channels' cameras (`NetWork.RemoteDeviceV3`) and their
+names (`ChannelTitle`) (`cameras`); setting the clock and a reboot
+(`system`). Other configuration writes, user management and upgrades get
+`Ret 107`. Two-way audio is not there yet.
 
 | Message | Answer |
 |---|---|
@@ -666,7 +667,9 @@ there yet.
 | 1002 logout | `Ret 100`, the connection and its media connections end |
 | 1006 keepalive | `Ret 100`; a logged-in connection without one for 60 s ends |
 | 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (each recording disk or share a "physical disk" with one partition: `TotalSpace` and `RemainSpace` in KiB as hex, `DirverType` 0 read/write, 1 read-only, 3 redundant, `Status` 0 working, the span of its recordings) |
-| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `Simplify.Encode` (codec, resolution and frame rate of both streams), `SystemInfo`; any other name `Ret 607` |
+| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `NetWork.RemoteDeviceV3` (below), `Simplify.Encode` (codec, resolution and frame rate of both streams), `SystemInfo`; any other name `Ret 607` |
+| 1040 config set | `NetWork.RemoteDeviceV3` (below); any other name `Ret 107` |
+| 1046 `ChannelTitle` set | the channels' names, in order |
 | 1048 `ChannelTitle` | the channels' names (the configured name, else the camera's own) |
 | 1360 `SystemFunction` | two streams, PTZ, motion, video loss and blind alarms; other abilities `Ret 607` |
 | 1400 `OPPTZControl` | `Direction*`, `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisSmall`/`IrisLarge`: a move from `Preset` 65535 (or 0) at `Step` 1..8 until the same command with `Preset` -1 (10 s at most without it); `GotoPreset`, `SetPreset`, `ClearPreset` by `Preset` number; `StartTour`, `StopTour` by `Tour`. `Ret 103` for a channel there is not, `102` for what the camera cannot do |
@@ -677,7 +680,7 @@ there yet.
 | 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
-| 1040, 1046, 1460, 1476-1488, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
+| 1460, 1476-1488, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
 | anything else | `Ret 100` and nothing else, so a client does not wait; logged once |
 
 Replies carry the request's msgid + 1 and its sequence number. Each kind
@@ -731,6 +734,24 @@ recording not waited through), 1426 for a download, as fast as the client
 takes them; the end is an empty 1423. `Stop` / `DownloadStop` end it.
 Nothing is re-encoded or remuxed; the disk is read on the connection's
 own thread.
+
+**The channels' cameras.** `NetWork.RemoteDeviceV3` is each channel as an
+XM NVR's digital channel: `Enable`, and a `Decoder` with the camera
+(`IPAddress`, `Port`, `Channel` of an NVR/DVR from 0, `UserName`,
+`Protocol` `TCP` for NETIP, `ONVIF` or `RTSP`, `ConfName` the channel's
+name) or `null` for none; a local input of a DVR has no Decoder. The
+password is never sent: `PassWord` is empty, and written back empty (or
+`***`) it keeps the camera's own. Written (1040), the list is the channels
+in the client's order: an entry is the camera with that address and
+device channel (the same address on another port too), and a camera in
+another place moves there with its settings and recordings, what names
+its channel (schedules, disk groups, quotas, FTP uploads, alarm rules)
+following it, as the Channels page's Order does; `Enable` false switches
+it off without deleting it; a `Decoder` of `null` empties the channel. A
+new NETIP or RTSP (`MainRtspUrl`, `SubRtspUrl`) camera is written as
+given; a new ONVIF one is asked for its streams first, one at a time (the
+search's manual add). A local input stays where the mode puts it (`Ret
+103` to moving it).
 
 **The LAN search.** On UDP 34569 it answers XM's search (msgid 1530) as XM
 devices do, with `NetWork.NetCommon`: the address, mask, gateway and MAC
