@@ -3510,6 +3510,24 @@ static void test_netip_alarm_parse(void)
               rec_event_of_bit(9) == REC_EV_OTHER && !strcmp(rec_event_name(REC_EV_ANIMAL), "animal") &&
               !strcmp(ch_event_name(10), "animal"),
           "names to types");
+    /* A recording's XM file name and back; a name XM's own devices make is not ours. */
+    {
+        char name[96], kind = 0;
+        int ch = -1, st = -1;
+        time_t a = 1764925950, back = 0;
+        size_t n = netip_file_name(name, sizeof name, 4, 1, a, a + 600, 'M');
+        CHECK(n && !strncmp(name, "/idea0/", 7) && strstr(name, "/005/") && strstr(name, "[M][@") &&
+                  !strcmp(name + n - 8, "[1].h264"),
+              "file name: %s", name);
+        CHECK(netip_file_parse(name, &ch, &st, &back, &kind) == 0 && ch == 4 && st == 1 && back == a && kind == 'M',
+              "parsed back: ch %d stream %d start %ld kind %c", ch, st, (long)back, kind);
+        CHECK(netip_file_parse("/idea0/2009-02-16/001/10.08.41-10.23.30[R][@7cb][0].h264x", &ch, &st, &back, &kind) < 0 &&
+                  netip_file_parse("/idea0/2009-02-16/000/10.08.41-10.23.30[R][@7cb][0].h264", &ch, &st, &back, &kind) < 0 &&
+                  netip_file_parse(NULL, &ch, &st, &back, &kind) < 0,
+              "names not ours refused");
+        CHECK(netip_time_parse("2026-12-05 09:12:30") > 0 && netip_time_parse("2026-13-05 09:12:30") < 0 &&
+                  netip_time_parse("yesterday") < 0, "XM's times");
+    }
     /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
     for (unsigned t = 0; t < CH_EV_TYPES; ++t) {
         unsigned bit = 1u << t;

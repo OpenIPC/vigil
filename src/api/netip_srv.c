@@ -66,7 +66,9 @@
 #include "logs.h"
 #include "md5.h"
 #include "mgmt.h"
+#include "netip_play.h"
 #include "netip_proto.h"
+#include "rec_read.h"
 #include "netip_srv.h"
 #include "ptz.h"
 #include "rec_store.h"
@@ -100,6 +102,9 @@
                                          * clients send the stop when the button is let go */
 
 enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
+enum { PB_NONE, PB_CLAIMED, PB_START, PB_ON };
+#define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
+#define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
 typedef struct {
     int             used, done;         /* slot taken; its thread has ended (to join) */
@@ -137,6 +142,14 @@ typedef struct {
     /* The connection's thread only. */
     uint8_t        *rx;
     size_t          rx_len;
+    /* Under g_lock: a recording claimed (1424) and started (1420) on this
+     * connection; what its logged-in connection asks of it meanwhile. */
+    int             pb, pb_ch, pb_sub, pb_dl, pb_self;
+    time_t          pb_from, pb_to;
+    int             pb_pend, pb_pend_dl;    /* on a logged-in one: a start before its claim */
+    int             pb_speed, pb_pause;     /* asked: 0 nothing, else the speed / 1 pause 2 go on */
+    int             pb_stop;
+    nplay_t        *play;                   /* the connection's thread only */
     /* Under g_lock: alarms subscribed (1500), and those to send. */
     int             guard;
     int             al_n;
@@ -1338,6 +1351,260 @@ static int do_snap(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     return rc;
 }
 
+/* ---- recordings: OPFileQuery (1440), OPPlayBack (1424 claim, 1420 control) ------------- */
+
+static rec_pool_t *play_pool(void)
+{
+    rec_store_status_t st;
+    rec_store_status(&st);
+    return st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE ? rec_store_pool() : NULL;
+}
+
+/* "AMRH" (or "*", none): which kinds a query wants. */
+static int kind_wanted(const char *ev, char kind)
+{
+    return !ev || !ev[0] || strchr(ev, '*') || strchr(ev, kind);
+}
+
+static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, "OPFileQuery");
+    if (!(c->perms & PERM_PLAYBACK)) return reply_ret(c, h, "OPFileQuery", 107);
+    int ch = jint(q, "Channel", 0);
+    time_t from = netip_time_parse(jstr(q, "BeginTime")), to = netip_time_parse(jstr(q, "EndTime"));
+    const char *type = jstr(q, "Type"), *ev = jstr(q, "Event");
+    int sub = jint(q, "StreamType", 0) ? 1 : 0;
+    const cJSON *stv = cJSON_GetObjectItemCaseSensitive(q, "StreamType");
+    if (cJSON_IsString(stv)) sub = strtoul(stv->valuestring, NULL, 0) ? 1 : 0;
+    if (ch < 0 || ch >= channels_count() || from < 0 || to <= from) return reply_ret(c, h, "OPFileQuery", 103);
+    cJSON *o = answer(c, "OPFileQuery", 100), *list = cJSON_CreateArray();
+    if (!o || !list) {
+        cJSON_Delete(o);
+        cJSON_Delete(list);
+        return -1;
+    }
+    /* Pictures ("jpg") are not listed: only the recordings. */
+    rec_pool_t *pool = type && !strcasecmp(type, "jpg") ? NULL : play_pool();
+    rec_seg_t *sg = NULL;
+    int n = pool ? rec_q_segments(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &sg) : 0;
+    int put = 0;
+    for (int i = 0; i < n && put < FILES_PAGE; ++i) {
+        time_t a = (time_t)(sg[i].from_us / 1000000u), b = (time_t)((sg[i].to_us + 999999u) / 1000000u);
+        /* A client pages on from the last item's BeginTime: the one that
+         * starts there it has already. */
+        if (a < from && i > 0) continue;
+        char kind = !sg[i].event ? 'R' : (sg[i].events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
+        if (!kind_wanted(ev, kind)) continue;
+        char name[96], ta[24], tb[24], len[24];
+        if (!netip_file_name(name, sizeof name, ch, sub, a, b, kind)) continue;
+        struct tm tm;
+        localtime_r(&a, &tm);
+        strftime(ta, sizeof ta, "%Y-%m-%d %H:%M:%S", &tm);
+        localtime_r(&b, &tm);
+        strftime(tb, sizeof tb, "%Y-%m-%d %H:%M:%S", &tm);
+        snprintf(len, sizeof len, "0x%08llX", (unsigned long long)(sg[i].bytes >> 10));
+        cJSON *f = cJSON_CreateObject();
+        if (!f) break;
+        cJSON_AddStringToObject(f, "BeginTime", ta);
+        cJSON_AddNumberToObject(f, "DiskNo", 0);
+        cJSON_AddStringToObject(f, "EndTime", tb);
+        cJSON_AddStringToObject(f, "FileLength", len);
+        cJSON_AddStringToObject(f, "FileName", name);
+        cJSON_AddNumberToObject(f, "SerialNo", 0);
+        cJSON_AddItemToArray(list, f);
+        ++put;
+    }
+    free(sg);
+    cJSON_AddItemToObject(o, "OPFileQuery", list);
+    return reply(c, h, o);
+}
+
+/* What an OPPlayBack names: the camera, stream and range. 0, -1. */
+static int play_target(const cJSON *op, int *ch, int *sub, time_t *from, time_t *to)
+{
+    const cJSON *par = cJSON_GetObjectItemCaseSensitive(op, "Parameter");
+    const char *fn = jstr(par, "FileName");
+    time_t a = netip_time_parse(jstr(op, "StartTime")), b = netip_time_parse(jstr(op, "EndTime"));
+    char kind;
+    time_t fa;
+    *ch = jint(par, "Channel", -1);
+    *sub = jint(par, "StreamType", 0) ? 1 : 0;
+    if (fn && netip_file_parse(fn, ch, sub, &fa, &kind) == 0 && a < 0) a = fa;
+    if (*ch < 0) *ch = 0;
+    if (a < 0 || b <= a) return -1;
+    *from = a;
+    *to = b;
+    return 0;
+}
+
+static void play_close(conn_t *c)
+{
+    nplay_close(c->play);
+    c->play = NULL;
+    pthread_mutex_lock(&g_lock);
+    c->pb = PB_NONE;
+    c->pb_speed = c->pb_pause = c->pb_stop = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(req, "OPPlayBack");
+    const char *action = jstr(op, "Action");
+    int claim = h->msgid == 1424;
+    int ch = 0, sub = 0;
+    time_t from = 0, to = 0;
+    int target = play_target(op, &ch, &sub, &from, &to);
+    pthread_mutex_lock(&g_lock);
+    if (claim) {
+        int ret = 100;
+        if (!c->session && !c->owner) {
+            /* As a live view's claim: a new connection naming the session,
+             * from the address that logged in. */
+            uint32_t s = h->session;
+            const char *js = jstr(req, "SessionID");
+            if (js) netip_session_parse(js, &s);
+            conn_t *o = session_conn(s);
+            if (!o || o->peer != c->peer) ret = 105;
+            else {
+                c->owner = s;
+                c->perms = o->perms;
+                snprintf(c->user, sizeof c->user, "%s", o->user);
+            }
+        }
+        if (ret == 100 && !(c->perms & PERM_PLAYBACK)) ret = 107;
+        if (ret == 100 && (target < 0 || ch >= channels_count())) ret = 103;
+        if (ret == 100 && (c->pb != PB_NONE || c->mon != MON_NONE)) ret = 103;
+        if (ret == 100) {
+            c->pb = PB_CLAIMED;
+            c->pb_ch = ch;
+            c->pb_sub = sub;
+            c->pb_from = from;
+            c->pb_to = to;
+            c->pb_self = c->session != 0;
+            conn_t *o = c->owner ? session_conn(c->owner) : NULL;
+            if (o && o->pb_pend) {                     /* its start came first */
+                c->pb_dl = o->pb_pend_dl;
+                o->pb_pend = 0;
+                c->pb = PB_START;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (ret != 100) vg_log("netip server: %s: playback claim refused (Ret %d)", c->peer_s, ret);
+        if (reply_ret(c, h, "OPPlayBack", ret) < 0) return -1;
+        return ret == 100 || c->session ? 0 : -1;
+    }
+    if (!action) {
+        pthread_mutex_unlock(&g_lock);
+        return reply_ret(c, h, "OPPlayBack", 117);
+    }
+    int start = !strcasecmp(action, "Start") || !strcasecmp(action, "DownloadStart");
+    int dl = !strncasecmp(action, "Download", 8);
+    int stop = !strcasecmp(action, "Stop") || !strcasecmp(action, "DownloadStop");
+    int pause = !strcasecmp(action, "Pause"), cont = !strcasecmp(action, "Continue");
+    int speed = 0;
+    if (!strcasecmp(action, "Fast") || !strcasecmp(action, "Slow")) {
+        int v = jint(cJSON_GetObjectItemCaseSensitive(op, "Parameter"), "Value", 2);
+        v = v < 1 ? 1 : v > 8 ? 8 : v;
+        speed = action[0] == 'F' || action[0] == 'f' ? v : v == 1 ? 1 : -v;
+    }
+    /* The connection carrying it: this one (python-dvr) or the one that
+     * claimed for this session (XM's clients). */
+    conn_t *m = NULL;
+    if (c->pb != PB_NONE && c->pb_self) m = c;
+    for (int i = 0; i < CONN_MAX && !m; ++i) {
+        conn_t *x = &g_conn[i];
+        if (x->used && !x->done && x->owner == c->session && c->session && x->pb != PB_NONE) m = x;
+    }
+    if (!c->session && c->owner && c->pb != PB_NONE) m = c;   /* control on the media connection itself */
+    int ret = !(c->perms & PERM_PLAYBACK) ? 107 : 100, answer_it = 1;
+    if (ret == 100) {
+        if (start && m && m->pb == PB_CLAIMED) {
+            m->pb_dl = dl;
+            m->pb = PB_START;
+            wake(m);
+            /* The data follows on this very connection: no answer among it. */
+            answer_it = m != c;
+        } else if (start && !m) {
+            c->pb_pend = 1;
+            c->pb_pend_dl = dl;
+        } else if (stop && m) {
+            m->pb_stop = 1;
+            wake(m);
+        } else if ((pause || cont) && m) {
+            m->pb_pause = pause ? 1 : 2;
+            wake(m);
+        } else if (speed && m) {
+            m->pb_speed = speed;
+            wake(m);
+        } else if (!start && !stop) {
+            tell_once(h->msgid, action, "OPPlayBack action not served (OK)");
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return answer_it ? reply_ret(c, h, "OPPlayBack", ret) : 0;
+}
+
+/* Send what is due of a started playback (the connection's thread): 1422
+ * messages of at most CHUNK bytes (1426 for a download), the end as an
+ * empty 1423. -1: the connection is gone; *wait_ms until more is due. */
+static int play_pump(conn_t *c, int *wait_ms)
+{
+    *wait_ms = 1000;
+    pthread_mutex_lock(&g_lock);
+    int state = c->pb, ch = c->pb_ch, sub = c->pb_sub, dl = c->pb_dl, stop = c->pb_stop;
+    int speed = c->pb_speed, pause = c->pb_pause;
+    time_t from = c->pb_from, to = c->pb_to;
+    uint32_t sess = c->owner ? c->owner : c->session;
+    c->pb_speed = c->pb_pause = 0;
+    if (state == PB_START) c->pb = PB_ON;
+    pthread_mutex_unlock(&g_lock);
+    if (stop) {
+        play_close(c);
+        return 0;
+    }
+    if (state == PB_START) {
+        c->play = play_pool() ? nplay_open(ch, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, !dl) : NULL;
+        vg_log("netip server: %s: %s CAM%d %s from %ld to %ld%s", c->peer_s, dl ? "download of" : "playback of", ch + 1,
+               sub ? "sub" : "main", (long)from, (long)to, c->play ? "" : ": nothing recorded there");
+    } else if (state != PB_ON) {
+        return 0;
+    }
+    if (c->play && speed) nplay_speed(c->play, speed);
+    if (c->play && pause) nplay_pause(c->play, pause == 1);
+    uint8_t msg[NETIP_HDR_LEN + CHUNK];
+    size_t sent = 0;
+    for (;;) {
+        const uint8_t *f;
+        size_t len;
+        int r = c->play ? nplay_next(c->play, &f, &len, wait_ms) : -1;
+        if (r < 0) {
+            /* The end: an empty 1423, as python-dvr's downloader reads it. */
+            netip_hdr_t eh = { .version = 1, .session = sess, .seq = c->mseq++, .total = (uint8_t)ch,
+                               .cur = 1, .msgid = 1423, .len = 0 };
+            netip_hdr_put(msg, &eh);
+            play_close(c);
+            *wait_ms = 1000;
+            return send_all(c->fd, msg, NETIP_HDR_LEN);
+        }
+        if (r == 0) return 0;
+        for (size_t off = 0; off < len;) {
+            size_t n = len - off > CHUNK ? CHUNK : len - off;
+            netip_hdr_t mh = { .version = 1, .session = sess, .seq = c->mseq++, .total = (uint8_t)ch,
+                               .msgid = (uint16_t)(dl ? 1426 : 1422), .len = (uint32_t)n };
+            netip_hdr_put(msg, &mh);
+            memcpy(msg + NETIP_HDR_LEN, f + off, n);
+            if (send_all(c->fd, msg, NETIP_HDR_LEN + n) < 0) return -1;
+            off += n;
+        }
+        sent += len;
+        if (sent >= PB_BURST) {
+            *wait_ms = 0;
+            return 0;
+        }
+    }
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
@@ -1368,6 +1635,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = logged ? reply_ret(c, h, "", 104) : do_login(c, h, req);
     } else if (h->msgid == NETIP_MONITOR_CLAIM || h->msgid == NETIP_MONITOR) {
         rc = do_monitor(c, h, req);
+    } else if (h->msgid == 1424 || h->msgid == 1420) {
+        rc = do_playback(c, h, req);
     } else if (media) {
         /* A media connection only claims and streams; keepalives and the
          * rest go over the logged-in one. */
@@ -1391,6 +1660,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_guard(c, h);
     } else if (h->msgid == 1560) {
         rc = do_snap(c, h, req);
+    } else if (h->msgid == 1440) {
+        rc = do_filequery(c, h, req);
     } else if (is_write(h->msgid)) {
         tell_once(h->msgid, name ? name : "", "refused, read-only (107)");
         rc = reply_ret(c, h, name ? name : "", 107);
@@ -1441,11 +1712,16 @@ static void *conn_main(void *arg)
         time_t now = mono();
         if (owner_gone) break;                              /* its session logged out */
         if (!logged && !owner && now - c->since > LOGIN_SECS) break;
-        if (logged && !(self && state != MON_NONE) && now - c->last_rx > 3 * ALIVE_SECS) {
+        if (logged && !(self && state != MON_NONE) && c->pb == PB_NONE && now - c->last_rx > 3 * ALIVE_SECS) {
             vg_log("netip server: %s: no keepalive for %d s, closing", c->peer_s, 3 * ALIVE_SECS);
             break;
         }
         if (state == MON_START && mon_start(c) < 0) break;
+        pthread_mutex_lock(&g_lock);
+        int pb = c->pb;
+        pthread_mutex_unlock(&g_lock);
+        int pb_wait = 1000;
+        if ((pb == PB_START || pb == PB_ON) && play_pump(c, &pb_wait) < 0) break;
         int queued = 0;
         if (state == MON_ON || state == MON_START) {
             pthread_mutex_lock(&c->qlock);
@@ -1453,7 +1729,9 @@ static void *conn_main(void *arg)
             pthread_mutex_unlock(&c->qlock);
         }
         struct pollfd pf[2] = { { .fd = c->fd, .events = POLLIN }, { .fd = c->wake[0], .events = POLLIN } };
-        if (poll(pf, 2, queued ? 0 : 1000) < 0 && errno != EINTR) break;
+        int tmo = queued ? 0 : 1000;
+        if ((pb == PB_START || pb == PB_ON) && pb_wait < tmo) tmo = pb_wait;
+        if (poll(pf, 2, tmo) < 0 && errno != EINTR) break;
         if (pf[1].revents & POLLIN) {
             char b[64];
             while (read(c->wake[0], b, sizeof b) > 0) {}
@@ -1463,6 +1741,7 @@ static void *conn_main(void *arg)
         if (logged && alarms_send(c) < 0) break;
     }
     mon_stop(c);
+    play_close(c);
     pthread_mutex_lock(&g_lock);
     if (c->session) vg_log("netip server: %s: %s logged out", c->peer_s, c->user);
     c->session = c->owner = 0;

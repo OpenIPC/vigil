@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* netip_proto.c — NETIP's header and media framing (see netip_proto.h). */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,48 @@ int netip_stream_type(const char *s)
 }
 
 /* ---- alarms -------------------------------------------------------------- */
+
+size_t netip_file_name(char *out, size_t cap, int ch, int stream, time_t from, time_t to, char kind)
+{
+    struct tm a, b;
+    if (!localtime_r(&from, &a) || !localtime_r(&to, &b)) return 0;
+    int n = snprintf(out, cap, "/idea0/%04d-%02d-%02d/%03d/%02d.%02d.%02d-%02d.%02d.%02d[%c][@%llx][%d].h264",
+                     a.tm_year + 1900, a.tm_mon + 1, a.tm_mday, ch + 1, a.tm_hour, a.tm_min, a.tm_sec, b.tm_hour,
+                     b.tm_min, b.tm_sec, kind, (unsigned long long)from, stream);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char *kind)
+{
+    int y, mo, d, c, h1, m1, s1, h2, m2, s2, st, used = 0;
+    char k;
+    unsigned long long at;
+    if (!name || sscanf(name, "/idea0/%d-%d-%d/%d/%d.%d.%d-%d.%d.%d[%c][@%llx][%d].h264%n", &y, &mo, &d, &c, &h1, &m1,
+                        &s1, &h2, &m2, &s2, &k, &at, &st, &used) != 13 ||
+        name[used] || c < 1 || (st != 0 && st != 1))
+        return -1;
+    *ch = c - 1;
+    *stream = st;
+    *from = (time_t)at;
+    *kind = k;
+    return 0;
+}
+
+time_t netip_time_parse(const char *s)
+{
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    if (!s || sscanf(s, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+                     &tm.tm_sec) != 6)
+        return -1;
+    if (tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour > 23 || tm.tm_min > 59 ||
+        tm.tm_sec > 60)
+        return -1;
+    tm.tm_year -= 1900;
+    tm.tm_mon -= 1;
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
 
 const char *netip_alarm_name(unsigned type)
 {

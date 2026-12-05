@@ -116,11 +116,12 @@ def main():
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         f.write("cameras:\n  - url: %s\n    name: Gate\n  - url: %s\n    name: Yard\n"
-                "record:\n  path: \"\"\n"
+                "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
                 "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
                 "netip_server:\n  enabled: true\n  port: %d\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nweb:\n  listen: \"\"\n"
-                % (json.dumps(cam1), json.dumps(cam2), api_port, json.dumps(shadow), json.dumps(users), nport))
+                % (json.dumps(cam1), json.dumps(cam2), json.dumps(os.path.join(tmp, "rec")), api_port,
+                   json.dumps(shadow), json.dumps(users), nport))
     ptz_log = os.path.join(tmp, "ptz.jsonl")
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
@@ -190,6 +191,81 @@ def main():
         c.send(1560, {"Name": "OPSNAP", "SessionID": c.sid(), "OPSNAP": {"Channel": 0}})
         m, body = c.recv(10)
         check(m == 1561 and body[:2] == b"\xff\xd8", "OPSNAP: a JPEG (%d, %d bytes)" % (m, len(body)))
+
+        # recordings: the files of today, a download as python-dvr does it,
+        # a playback as XM's clients do it (the claim on a second connection)
+        time.sleep(8)                                   # some recording
+        now = time.time()
+        fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+        fq = c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": {
+            "BeginTime": fmt(now - 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
+            "Event": "*", "StreamType": "0x00000000", "Type": "h264"}})
+        files = fq.get("OPFileQuery") or []
+        check(fq.get("Ret") == 100 and files and files[0]["FileName"].startswith("/idea0/") and
+              files[0]["FileName"].endswith("[0].h264"), "OPFileQuery: CAM1's recording (%s)" % fq)
+        if files:
+            f0 = files[0]
+            par = {"PlayMode": "ByName", "FileName": f0["FileName"], "StreamType": 0, "Value": 0, "TransMode": "TCP"}
+            claim = {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}}
+            r = c.json(1424, claim)
+            check(r.get("Ret") == 100, "playback claimed (%s)" % r)
+            c.send(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "DownloadStart", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            data, ids, end = bytearray(), set(), False
+            t_end = time.time() + 20
+            while time.time() < t_end and not end:
+                m, b = c.recv(5)
+                if m in (1426, 1423):
+                    ids.add(m)
+                    if not b:
+                        end = True
+                    data += b
+            check(end and 1426 in ids and len(data) > 10000 and data[:4] == b"\0\0\x01\xfc",
+                  "the download: XM frames from a keyframe, then the empty end (%d bytes, %s, %s)"
+                  % (len(data), sorted(ids), bytes(data[:4]).hex()))
+            # every frame whole: its XM header's length up to the next one, H.264 inside
+            off, frames, keys, bad = 0, 0, 0, ""
+            while off + 8 <= len(data) and not bad:
+                kind = struct.unpack(">I", data[off:off + 4])[0]
+                if kind == 0x1FC:
+                    n, hl = struct.unpack("<I", data[off + 12:off + 16])[0], 16
+                    keys += 1
+                elif kind == 0x1FD:
+                    n, hl = struct.unpack("<I", data[off + 4:off + 8])[0], 8
+                elif kind == 0x1FA:
+                    n, hl = struct.unpack("<H", data[off + 6:off + 8])[0], 8
+                else:
+                    bad = "unknown frame %#x at %d" % (kind, off)
+                    break
+                if kind != 0x1FA and data[off + hl:off + hl + 4] not in (b"\0\0\0\x01", b"\0\0\x01\x09"[:4]) \
+                        and data[off + hl:off + hl + 3] != b"\0\0\x01":
+                    bad = "no start code in the frame at %d" % off
+                off += hl + n
+                frames += 1
+            check(not bad and off == len(data) and keys >= 1 and frames > 50,
+                  "the download parses: %d frames, %d keyframes, %s" % (frames, keys, bad or "whole"))
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "DownloadStop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "DownloadStop answered (%s)" % r)
+
+            # XM's clients: claim on a new connection with the session id, start on the logged-in one
+            m2 = Netip(nport)
+            m2.session = c.session
+            r = m2.json(1424, claim)
+            check(r.get("Ret") == 100, "a second connection claims the playback (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "Start answered on the logged-in connection (%s)" % r)
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                m, b = m2.recv(5)
+                if m == 1422:
+                    got += len(b)
+            check(got >= 20000, "playback: 1422 data on the claiming connection (%d bytes)" % got)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "Stop answered (%s)" % r)
 
         # alarms: subscribed, CAM2's motion pushed as AlarmInfo
         r = c.json(1500, {"Name": "", "SessionID": c.sid()})

@@ -628,8 +628,9 @@ lets go of whatever it held.
 
 `vigild` also speaks Xiongmai's NETIP (DVRIP), as an XM recorder does, so
 that XM's own clients — CMS / VMS on a PC, XMEye on a phone on the same
-LAN (not its cloud P2P) — find it, show its cameras live, move PTZ
-cameras, take snapshots and get the cameras' alarms. It is on by
+LAN (not its cloud P2P) — find it, show its cameras live, play back and
+download the recordings, move PTZ cameras, take snapshots and get the
+cameras' alarms. It is on by
 default: `netip_server.enabled`, on `netip_server.port` (TCP 34567, XM's),
 with its own threads (`src/api/netip_srv.c`); a change to either applies
 at once ([Ports](#ports)). A build without the API has none, since it logs in as the API's
@@ -653,10 +654,11 @@ and ends the connection.
 
 **What they may do**, each as the user's group allows (otherwise `Ret
 107`): live view of every camera, main stream (`Main`) and sub-stream
-(`Extra1`), snapshots and the cameras' alarms (`live`); PTZ moves,
-presets and tours (`ptz`); setting the clock and a reboot (`system`).
-Configuration writes, user management and upgrades get `Ret 107`.
-Playback and two-way audio are not there yet.
+(`Extra1`), snapshots and the cameras' alarms (`live`); the recordings'
+list, playback and download (`playback`); PTZ moves, presets and tours
+(`ptz`); setting the clock and a reboot (`system`). Configuration
+writes, user management and upgrades get `Ret 107`. Two-way audio is not
+there yet.
 
 | Message | Answer |
 |---|---|
@@ -670,6 +672,8 @@ Playback and two-way audio are not there yet.
 | 1400 `OPPTZControl` | `Direction*`, `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisSmall`/`IrisLarge`: a move from `Preset` 65535 (or 0) at `Step` 1..8 until the same command with `Preset` -1 (10 s at most without it); `GotoPreset`, `SetPreset`, `ClearPreset` by `Preset` number; `StartTour`, `StopTour` by `Tour`. `Ret 103` for a channel there is not, `102` for what the camera cannot do |
 | 1450 system | `OPTimeSetting` (`YYYY-MM-DD hh:mm:ss`, local): the clock set; `OPMachine` `Reboot`: the recorder reboots. `Ret 102` where vigild does not manage the system, and for the other actions |
 | 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `HumanDetect`, `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalAlarm`, else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`); 16 waiting at most, the oldest dropped |
+| 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or of `R`, `M`, `A`; `Type` `jpg` lists none): each segment (`record.block`) as an XM file, 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
+| 1424 / 1420 `OPPlayBack` | playback and download, below |
 | 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
@@ -706,6 +710,27 @@ Each stream has its own queue (1 MiB for a main stream, 256 KiB for a
 sub-stream; 16 streams and 6 MiB at most, claims beyond get `Ret 103`): a
 client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
+
+**Recordings.** `OPFileQuery` lists each segment of a camera's
+recording as XM devices list their files: `BeginTime`, `EndTime` (local),
+`FileLength` (KiB, hex), `DiskNo` 0, `SerialNo` 0 and a `FileName` in
+XM's shape, `/idea0/<day>/<channel 1-based>/<from>-<to>[<kind>][@<start,
+Unix seconds in hex>][<stream>].h264`, the kind `R` (recorded all the
+time), `M` (motion) or `A` (another event). A client plays one by
+claiming it (1424, `OPPlayBack` `Claim`, `Parameter.FileName` and
+`StartTime` / `EndTime`) and starting it (1420, `Start`, or
+`DownloadStart` for a download), the same two ways as live view: XM's
+clients claim on a new connection with the session's id (the start is
+answered, 1421), python-dvr claims and starts on the logged-in one (the
+start gets no answer, the data follow at once). The data are the
+recording's access units as XM frames (the same framing as live view,
+the recorded sound too where XM's frames can carry it): 1422 messages for
+a playback, paced by the recording's own times (`Pause`, `Continue`,
+`Fast` / `Slow` with `Parameter.Value` 2..8 as the speed, a gap in the
+recording not waited through), 1426 for a download, as fast as the client
+takes them; the end is an empty 1423. `Stop` / `DownloadStop` end it.
+Nothing is re-encoded or remuxed; the disk is read on the connection's
+own thread.
 
 **The LAN search.** On UDP 34569 it answers XM's search (msgid 1530) as XM
 devices do, with `NetWork.NetCommon`: the address, mask, gateway and MAC
