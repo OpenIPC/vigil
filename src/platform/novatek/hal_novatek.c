@@ -24,14 +24,14 @@
  * aspect_zoom, as on HiSilicon). Margins put the UI and the tiles in the
  * output's inner rectangle: the UI plane by the display's own scaler
  * (HD_VIDEOOUT_PARAM_FB_DIM), the windows by placing them there. The zero
- * channel and snapshots read each tile's window back from the display's
- * frames (the video plane).
+ * channel's pictures and snapshots read each tile's window back from the
+ * display's frames (the video plane); its stream is the display written
+ * back and encoded (hd_videoenc); the output's colour is the display
+ * driver's own files (HDAL has no parameter for it).
  *
- * Not yet: the output's colour (HDAL has no parameter for it), audio (the
- * open libhdal's audio units answer HD_ERR_NOT_SUPPORT), the zero
- * channel's encoded stream (no display writeback in the open libhdal),
- * analog capture (the NA51068 DVRs' VCAP); each reports so through
- * hal_caps. Nothing here has run on hardware: the open libhdal's
+ * Not yet: audio (the open libhdal's audio units answer
+ * HD_ERR_NOT_SUPPORT), analog capture (the NA51068 DVRs' VCAP); each
+ * reports so through hal_caps. Nothing here has run on hardware: the open libhdal's
  * qemu-bench model only. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -102,7 +102,7 @@ static HD_VIDEO_PXLFMT g_plane_fmt = HD_VIDEO_PXLFMT_YUV420;
  * was there) and for reading the windows back (the zero channel,
  * snapshots). */
 static uint8_t        *g_disp;
-static UINTPTR         g_disp_pa;
+static uintptr_t         g_disp_pa;
 static size_t          g_disp_len;
 static size_t          g_frame;                /* a frame's bytes: Y, then the chroma (CrCb) */
 static unsigned        g_nframes;
@@ -112,7 +112,7 @@ static int             g_margins_set;          /* the GUI plane scaled for g_mar
 static vg_rect_t       g_inner;                /* the plane's part the screen shows in (w 0: all) */
 static int             g_no_lend;              /* the display lends no frame: the plane read as it is */
 
-static const hal_caps_t g_caps = {
+static hal_caps_t g_caps = {     /* .picture: the colour files, once looked for */
     .name = "novatek",
     .display = 1,
     .decoder = 1,
@@ -175,6 +175,7 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
+    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder, up to 1280x720 (hdal-play's 3 MiB at 640x352) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
@@ -198,7 +199,7 @@ static int pools_init(void)
     unsigned scale = have > want ? (unsigned)(have / want) : 1;
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
-    UINTPTR next = hb.base[0];
+    uintptr_t next = hb.base[0];
     for (int i = 0; i < N_POOLS; ++i) {
         unsigned long long sz = (unsigned long long)k_pools[i].kb << 10;
         int grows = k_pools[i].type == HD_COMMON_MEM_DISP_DEC_IN_POOL ||
@@ -366,6 +367,8 @@ static int display_init(int m)
     return 0;
 }
 
+static int picture_apply(void);
+
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     pthread_mutex_lock(&g_lock);
@@ -401,6 +404,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    picture_apply();                /* neutral, or what was asked for before */
     vg_margins_t mg = g_margins;
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: HDMI %ux%u@%u\n", g_mode.w, g_mode.h, g_mode.hz);
@@ -415,8 +419,11 @@ static void dec_teardown(int ch);
 
 void hal_keep_screen(void) {}
 
+static void zs_shutdown(void);
+
 void hal_shutdown(void)
 {
+    zs_shutdown();
     pthread_mutex_lock(&g_lock);
     for (int ch = 0; ch < NVT_CH_MAX; ++ch) dec_teardown(ch);
     if (g_up) {
@@ -596,15 +603,18 @@ int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
  * the scaler having written each channel's picture into its window: so a
  * tile's picture is read from a display frame. HDAL lends the one the
  * display reads now (hd_videoout_pull_out_buf through any running
- * channel's line, release_out_buf gives it back); where it lends none
- * (the open libhdal on open_vpd: vpd has no VPD_GET_VG_BUFFER, HD_ERR_SYS)
- * the first frame is read as it is, which the scaler writes like the
- * others, a few display frames behind at most. Nothing is kept aside and
- * nothing changes in the video path, so with no viewer it costs nothing.
- * The frames are 4:2:0 with the chroma interleaved right after the luma
- * rows, Cr first (HD_VIDEO_PXLFMT_YUV420 is NV21 on NA51068 and NA51103,
- * as the silicon writes it; qemu-bench's models follow it), read through the pool's uncached mapping a row at a time
- * (memcpy's bursts, not byte loads).
+ * channel's line, release_out_buf gives it back; the open libhdal on
+ * open_vpd since its VPD_GET_VG_BUFFER). Where it lends none (an open_vpd
+ * without that ioctl: HD_ERR_SYS), or none comes in time (open_vpd lends
+ * a frame only as a new picture arrives: a pull waits while no stream
+ * moves), the first frame is read as it is, which the scaler writes like
+ * the others, a few display frames behind at most. Nothing is kept aside
+ * and nothing changes in the video path, so with no viewer it costs
+ * nothing. The frames are 4:2:0 with the chroma interleaved right after
+ * the luma rows, Cr first (HD_VIDEO_PXLFMT_YUV420 is NV21 on NA51068 and
+ * NA51103, as the silicon writes it; qemu-bench's models follow it), read
+ * through the pool's uncached mapping a row at a time (memcpy's bursts,
+ * not byte loads).
  */
 typedef struct {
     const uint8_t *y, *c;
@@ -617,7 +627,7 @@ typedef struct {
     HD_VIDEO_FRAME f;
 } nvt_lend_t;
 
-static int g_told_fmt;
+static int g_told_fmt, g_told_lend, g_told_wait;
 
 /* A display frame: the one the display reads, lent through channel ch's
  * line (open, its window shown), waiting up to wait_ms for it, or the
@@ -639,7 +649,9 @@ static int frame_get(int ch, int wait_ms, nvt_lend_t *l, nvt_frame_t *fr, HD_URE
     memset(&l->f, 0, sizeof l->f);
     HD_RESULT r = g_no_lend ? HD_ERR_NOT_SUPPORT : hd_videoout_pull_out_buf(l->out, &l->f, wait_ms);
     l->pulled = r == HD_OK;
-    UINTPTR pa = g_disp_pa;
+    if (l->pulled && !g_told_lend++)
+        fprintf(stderr, "novatek: the display lends its frames (hd_videoout_pull_out_buf)\n");
+    uintptr_t pa = g_disp_pa;
     unsigned stride = g_stride, rows = g_luma_h;
     if (l->pulled) {
         pa = l->f.phy_addr[0];
@@ -653,7 +665,11 @@ static int frame_get(int ch, int wait_ms, nvt_lend_t *l, nvt_frame_t *fr, HD_URE
             pa = 0;
         }
     } else if (r == HD_ERR_TIMEDOUT) {
-        pa = 0;
+        /* Lent, but none came in time: on the open modules the display
+         * gets a new frame only with a new picture, so a pull waits while
+         * no stream moves (a camera stalled): the plane as it is then. */
+        if (!g_told_wait++)
+            fprintf(stderr, "novatek: no display frame lent within %d ms: the video plane read as it is\n", wait_ms);
     } else if (!g_no_lend) {
         g_no_lend = 1;
         fprintf(stderr, "novatek: the display lends no frame (%d): the video plane is read as it is\n", (int)r);
@@ -845,8 +861,111 @@ int hal_display_set_margins(const vg_margins_t *m)
     return 0;
 }
 
-/* HDAL has no colour parameter for the display (HD_VIDEOOUT_PARAM_*). */
-int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
+/* ---- the output's colour ------------------------------------------------------------ */
+
+/*
+ * HDAL has no colour parameter for the display, in the vendor's library
+ * either: a board's own application writes LCD310's colour blocks through
+ * the display driver's files, /proc/flcd300/{brightness, contrast, hue,
+ * hue_sat, sharpness, ce, ygamma}, "<plane> <values>" each (the vendor's
+ * flcd300 and the open one, open_flcd300, take the same). Planes 0 (the
+ * video) and 1 (the UI) each have them, and both get the same values, so
+ * the presets look alike on the tiles and the UI, as HiSilicon's CSC on its
+ * video and graphics layers.
+ *
+ * The driver's own start is not the picture unchanged: its contrast
+ * enhancement is on (strength 20) and a gamma curve is loaded. Neutral is
+ * brightness 0, contrast 128 (mode 0), hue 0 and saturation 128 in all six
+ * sectors (their block off), sharpness off (gains 8 and 16, the driver's),
+ * contrast enhancement off, gamma off; vigild writes that once the display
+ * is up (the driver writes its own again at each output mode, which vigild
+ * sets once). vigil's 0..100, 50 unchanged, maps linearly each side of 50:
+ * luma onto brightness -127..127, contrast and saturation onto 0..255
+ * (128 unity), hue onto -45..45 degrees, every sector alike. Sharpness is
+ * not used, as on HiSilicon: the preset's 50 is "the display's own", which
+ * here is off, and what the filter's gains do above it is not known.
+ */
+#define FLCD_PROC   "/proc/flcd300/"
+#define IQ_PLANES   2
+
+static struct {
+    int          probed, have;      /* the driver's colour files were looked for; are there */
+    int          up;                /* written since the display came up */
+    vg_picture_t p;
+} g_pic = { .p = { 50, 50, 50, 50, 50 } };
+
+static int around(unsigned v, int lo, int mid, int hi)
+{
+    if (v > 100) v = 100;
+    return v <= 50 ? lo + (mid - lo) * (int)v / 50 : mid + (hi - mid) * ((int)v - 50) / 50;
+}
+
+/* One file, one write: the driver parses each write on its own. */
+static int iq_write(const char *name, const char *val)
+{
+    char path[64];
+    snprintf(path, sizeof path, FLCD_PROC "%s", name);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t n = strlen(val);
+    ssize_t w = write(fd, val, n);
+    close(fd);
+    if (w != (ssize_t)n) {
+        fprintf(stderr, "novatek: %s \"%.*s\": %s\n", path, (int)(n && val[n - 1] == '\n' ? n - 1 : n), val,
+                w < 0 ? strerror(errno) : "short write");
+        return -1;
+    }
+    return 0;
+}
+
+/* g_pic.p onto both planes. g_lock held, the display up. 0, -1. */
+static int picture_apply(void)
+{
+    if (!g_pic.probed) {
+        g_pic.probed = 1;
+        g_pic.have = access(FLCD_PROC "contrast", W_OK) == 0;
+        g_caps.picture = g_pic.have;
+        if (!g_pic.have) fprintf(stderr, "novatek: no " FLCD_PROC "contrast: the display's colour stays as it is\n");
+    }
+    if (!g_pic.have) return -1;
+    const vg_picture_t *p = &g_pic.p;
+    int b = around(p->luma, -127, 0, 127), c = around(p->contrast, 0, 128, 255);
+    int h = around(p->hue, -45, 0, 45), s = around(p->saturation, 0, 128, 255);
+    int hs = h != 0 || s != 128;
+    int bad = 0;
+    char v[96];
+    for (int pl = 0; pl < IQ_PLANES; ++pl) {
+        snprintf(v, sizeof v, "%d %d\n", pl, b);
+        bad |= iq_write("brightness", v);
+        snprintf(v, sizeof v, "%d %d 0\n", pl, c);
+        bad |= iq_write("contrast", v);
+        snprintf(v, sizeof v, "%d %d %d %d %d %d %d %d\n", pl, hs, h, h, h, h, h, h);
+        bad |= iq_write("hue", v);
+        snprintf(v, sizeof v, "%d %d %d %d %d %d %d %d\n", pl, hs, s, s, s, s, s, s);
+        bad |= iq_write("hue_sat", v);
+        snprintf(v, sizeof v, "%d 0 8 16\n", pl);
+        bad |= iq_write("sharpness", v);
+        snprintf(v, sizeof v, "%d 0 20\n", pl);
+        bad |= iq_write("ce", v);
+        snprintf(v, sizeof v, "%d 0 0\n", pl);
+        bad |= iq_write("ygamma", v);
+    }
+    g_pic.up = 1;
+    fprintf(stderr, "novatek: picture: brightness %d contrast %d hue %d saturation %d (planes 0, 1; contrast "
+            "enhancement, sharpness, gamma off)%s\n", b, c, h, s, bad ? ": a write failed" : "");
+    return bad ? -1 : 0;
+}
+
+int hal_display_set_picture(const vg_picture_t *p)
+{
+    if (!p) return -1;
+    pthread_mutex_lock(&g_lock);
+    int same = g_pic.up && !memcmp(p, &g_pic.p, sizeof *p);
+    g_pic.p = *p;
+    int rc = !g_up ? 0 : same ? (g_pic.have ? 0 : -1) : picture_apply();  /* before hal_init: kept for it */
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
 
 /* ---- decoders ----------------------------------------------------------------------- */
 
@@ -1051,28 +1170,487 @@ int  hal_coax_send(int in, int cmd) { (void)in, (void)cmd; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in, (void)which, (void)value; return -1; }
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 
+/* ---- the zero channel's stream (hal_zero.h) ------------------------------------------- */
+
+/*
+ * The screen as the monitor shows it, the video plane and the UI mixed:
+ * LCD310's write-back of the desktop, scaled to the stream's size, into a
+ * frame of ours (HD_VIDEOOUT_PARAM_WRITEBACK_BUF, a get on the display's
+ * control path: the open libhdal since its write-back, through the
+ * driver's write-back jobs), that frame pushed into an H.264 / H.265
+ * encoder path of its own (hd_videoenc_push_in_buf, nothing bound) and its
+ * bitstream pulled, at the stream's rate, from a thread. The CPU copies
+ * nothing but the access unit. Each write-back waits for the display's
+ * next frame end (at most two frames).
+ *
+ * A library or driver without the write-back refuses the first one: the
+ * stream does not start, and the caps say so from then on (the Console
+ * stays on its pictures). The encoder's reference frames come from
+ * ENC_REF_POOL, sized for ZS_MAX_W x ZS_MAX_H.
+ */
+#define ZS_MAX_W    1280
+#define ZS_MAX_H    720
+#define ZS_ALIGN    16
+#define ZS_GOP_S    2
+
+typedef struct {
+    HD_COMMON_MEM_VB_BLK blk;
+    uintptr_t              pa;
+    uint8_t             *va;            /* uncached */
+    UINT32               size;
+} nvt_blk_t;
+
+static struct {
+    pthread_mutex_t lock;           /* below; taken before g_lock, never under it */
+    int             on, venc_init;
+    volatile int    stop;
+    pthread_t       th;
+    hal_zero_cfg_t  cfg;
+    hal_cap_cb      cb;
+    void           *user;
+    HD_PATH_ID      enc, ctrl;
+    nvt_blk_t       fr, bs;
+    uint8_t        *au;             /* the access unit put together */
+    size_t          au_cap;
+    char            refused[160];   /* the write-back refused: why, for the caps */
+} g_z = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
-    c->why = "no display writeback through HDAL here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: not in the open libhdal)";
+    pthread_mutex_lock(&g_z.lock);
+    c->stream = !g_z.refused[0];
+    c->why = g_z.refused[0] ? g_z.refused : "";
+    c->jpeg = 1;                    /* refused at the first picture: kvm.c encodes in software from then on */
+    pthread_mutex_unlock(&g_z.lock);
+    c->max_w = ZS_MAX_W;
+    c->max_h = ZS_MAX_H;
+    c->align = ZS_ALIGN;
+    c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
+}
+
+static int blk_get(nvt_blk_t *b, UINT32 size)
+{
+    b->size = (UINT32)ALIGN_CEIL(size, 4096);
+    b->blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, b->size, DDR_ID0);
+    if (b->blk == HD_COMMON_MEM_VB_INVALID_BLK) return -1;
+    b->pa = hd_common_mem_blk2pa(b->blk);
+    b->va = b->pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, b->pa, b->size) : NULL;
+    if (!b->va) {
+        hd_common_mem_release_block(b->blk);
+        b->blk = HD_COMMON_MEM_VB_INVALID_BLK;
+        return -1;
+    }
+    return 0;
+}
+
+static void blk_put(nvt_blk_t *b)
+{
+    if (b->va) hd_common_mem_munmap(b->va, b->size);
+    if (b->blk != HD_COMMON_MEM_VB_INVALID_BLK && b->size) hd_common_mem_release_block(b->blk);
+    *b = (nvt_blk_t){ .blk = HD_COMMON_MEM_VB_INVALID_BLK };
+}
+
+/* The display written back into g_z.fr: 0, or the HDAL result. */
+static HD_RESULT zs_writeback(HD_VIDEO_FRAME *f)
+{
+    memset(f, 0, sizeof *f);
+    f->sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    f->ddr_id = DDR_ID0;
+    f->pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    f->dim.w = g_z.cfg.w;
+    f->dim.h = g_z.cfg.h;
+    f->phy_addr[0] = g_z.fr.pa;
+    f->blk = g_z.fr.blk;
+    return hd_videoout_get(g_z.ctrl, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, f);
+}
+
+/* A keyframe: an IDR (H.264 5) or IRAP (H.265 16..23) slice in the AU. */
+static int au_key(const uint8_t *p, size_t n, vg_codec_t codec)
+{
+    for (size_t i = 0; i + 3 < n; ++i) {
+        if (p[i] || p[i + 1] || p[i + 2] != 1) continue;
+        unsigned t = codec == VG_CODEC_H265 ? (p[i + 3] >> 1) & 0x3f : p[i + 3] & 0x1f;
+        if (codec == VG_CODEC_H265 ? t >= 16 && t <= 23 : t == 5) return 1;
+        i += 2;
+    }
+    return 0;
+}
+
+/* One picture: written back, encoded, handed over. 0, -1 (the HDAL step logged once each). */
+static int zs_one(unsigned *told)
+{
+    HD_VIDEO_FRAME f;
+    HD_RESULT r = zs_writeback(&f);
+    if (r != HD_OK) {
+        if (!(*told & 1)) fprintf(stderr, "novatek: zero channel: write-back: %d\n", (int)r);
+        *told |= 1;
+        return -1;
+    }
+    HD_VIDEOENC_BS b;
+    memset(&b, 0, sizeof b);
+    b.ddr_id = DDR_ID0;
+    b.video_pack[0].phy_addr = g_z.bs.pa;
+    b.video_pack[0].size = g_z.bs.size;
+    b.blk = g_z.bs.blk;
+    f.timestamp = hd_gettime_us();
+    r = hd_videoenc_push_in_buf(g_z.enc, &f, &b, 1000);
+    if (r == HD_OK) {
+        memset(&b, 0, sizeof b);
+        r = hd_videoenc_pull_out_buf(g_z.enc, &b, 1000);
+    }
+    if (r != HD_OK) {
+        if (!(*told & 2)) fprintf(stderr, "novatek: zero channel: encode: %d\n", (int)r);
+        *told |= 2;
+        return -1;
+    }
+    size_t n = 0;
+    for (UINT32 i = 0; i < b.pack_num && i < VENC_BS_PACK_MAX; ++i) {
+        uintptr_t pa = b.video_pack[i].phy_addr;
+        UINT32 len = b.video_pack[i].size;
+        if (pa < g_z.bs.pa || pa - g_z.bs.pa + len > g_z.bs.size || n + len > g_z.au_cap) {
+            if (!(*told & 4))
+                fprintf(stderr, "novatek: zero channel: a bitstream pack at %#lx + %u, outside its buffer\n",
+                        (unsigned long)pa, (unsigned)len);
+            *told |= 4;
+            n = 0;
+            break;
+        }
+        memcpy(g_z.au + n, g_z.bs.va + (pa - g_z.bs.pa), len);
+        n += len;
+    }
+    hd_videoenc_release_out_buf(g_z.enc, &b);
+    if (!n) return -1;
+    vg_au_t au = { g_z.cfg.codec, g_z.au, n, (uint64_t)f.timestamp, au_key(g_z.au, n, g_z.cfg.codec), 0 };
+    g_z.cb(g_z.user, &au);
+    return 0;
+}
+
+static void *zs_thread(void *arg)
+{
+    (void)arg;
+    unsigned told = 0;
+    long long step = 1000 / (long long)g_z.cfg.fps, next = now_ms();
+    while (!g_z.stop) {
+        long long t = now_ms();
+        if (t < next) {
+            struct timespec ts = { 0, (long)(next - t) * 1000000L };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        next = next + step > t ? next + step : t + step;     /* late: no catching up */
+        zs_one(&told);
+    }
+    return NULL;
+}
+
+static void zs_down(void)
+{
+    if (g_z.enc) hd_videoenc_close(g_z.enc);
+    if (g_z.ctrl) hd_videoout_close(g_z.ctrl);
+    g_z.enc = g_z.ctrl = 0;
+    blk_put(&g_z.fr);
+    blk_put(&g_z.bs);
+    free(g_z.au);
+    g_z.au = NULL;
+    g_z.au_cap = 0;
+}
+
+/* The encoder path at cfg: 0, or -1 with why. */
+static int zs_enc_up(const hal_zero_cfg_t *cfg, char *why, size_t cap)
+{
+    HD_VIDEO_CODEC codec = cfg->codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
+    const char *step = "init";
+    HD_RESULT r = HD_OK;
+    if (!g_z.venc_init && (r = hd_videoenc_init()) == HD_OK) g_z.venc_init = 1;
+    if (r == HD_OK) step = "open", r = hd_videoenc_open(HD_VIDEOENC_IN(0, 0), HD_VIDEOENC_OUT(0, 0), &g_z.enc);
+    if (r != HD_OK) g_z.enc = 0;
+    HD_VIDEOENC_PATH_CONFIG pc;
+    memset(&pc, 0, sizeof pc);
+    pc.max_mem.codec_type = codec;
+    pc.max_mem.max_dim.w = cfg->w;
+    pc.max_mem.max_dim.h = cfg->h;
+    pc.max_mem.bitrate = cfg->kbps * 1024;
+    pc.max_mem.enc_buf_ms = 3000;
+    pc.data_pool[0].mode = HD_VIDEOENC_POOL_ENABLE;
+    pc.data_pool[0].ddr_id = DDR_ID0;
+    pc.data_pool[0].counts = HD_VIDEOENC_SET_COUNT(3, 0);
+    pc.data_pool[0].max_counts = HD_VIDEOENC_SET_COUNT(3, 0);
+    for (int i = 1; i < HD_VIDEOENC_MAX_DATA_TYPE; ++i) pc.data_pool[i].mode = HD_VIDEOENC_POOL_DISABLE;
+    if (r == HD_OK) step = "PATH_CONFIG", r = hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_PATH_CONFIG, &pc);
+    HD_VIDEOENC_IN in = { .dim = { cfg->w, cfg->h }, .pxl_fmt = HD_VIDEO_PXLFMT_YUV420 };
+    if (r == HD_OK) step = "IN", r = hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_IN, &in);
+    HD_VIDEOENC_OUT out;
+    memset(&out, 0, sizeof out);
+    out.codec_type = codec;
+    out.h26x.gop_num = cfg->fps * ZS_GOP_S;
+    out.h26x.profile = codec == HD_CODEC_TYPE_H265 ? HD_H265E_MAIN_PROFILE : HD_H264E_HIGH_PROFILE;
+    out.h26x.level_idc = codec == HD_CODEC_TYPE_H265 ? HD_H265E_LEVEL_4_1 : HD_H264E_LEVEL_4_1;
+    out.h26x.entropy_mode = codec == HD_CODEC_TYPE_H265 ? HD_H265E_CABAC_CODING : HD_H264E_CABAC_CODING;
+    if (r == HD_OK) step = "OUT_ENC_PARAM", r = hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_OUT_ENC_PARAM, &out);
+    HD_H26XENC_RATE_CONTROL rc;
+    memset(&rc, 0, sizeof rc);
+    rc.rc_mode = HD_RC_MODE_CBR;
+    rc.cbr.bitrate = cfg->kbps * 1024;
+    rc.cbr.frame_rate_base = cfg->fps;
+    rc.cbr.frame_rate_incr = 1;
+    rc.cbr.init_i_qp = rc.cbr.init_p_qp = 26;
+    rc.cbr.min_i_qp = rc.cbr.min_p_qp = 10;
+    rc.cbr.max_i_qp = rc.cbr.max_p_qp = 45;
+    rc.cbr.static_time = 4;
+    if (r == HD_OK) step = "OUT_RATE_CONTROL", r = hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_OUT_RATE_CONTROL, &rc);
+    if (r != HD_OK) {
+        snprintf(why, cap, "the encoder (%s %ux%u): %s %d", codec == HD_CODEC_TYPE_H265 ? "H.265" : "H.264", cfg->w,
+                 cfg->h, step, (int)r);
+        return -1;
+    }
+    return 0;
 }
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
-    (void)cfg, (void)cb, (void)user;
-    snprintf(why, cap, "no display writeback through HDAL here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: not in the open libhdal)");
+    if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > ZS_MAX_W || cfg->h > ZS_MAX_H || cfg->w % ZS_ALIGN ||
+        cfg->h % ZS_ALIGN || !cfg->fps || cfg->fps > 60 || !cfg->kbps) {
+        snprintf(why, cap, "at most %ux%u, each a multiple of %d, 1..60 fps, here", ZS_MAX_W, ZS_MAX_H, ZS_ALIGN);
+        return -1;
+    }
+    pthread_mutex_lock(&g_lock);
+    int up = g_up;
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_lock(&g_z.lock);
+    if (g_z.on || !up || g_z.refused[0]) {
+        snprintf(why, cap, "%s", g_z.on ? "running already" : !up ? "the display is not up" : g_z.refused);
+        pthread_mutex_unlock(&g_z.lock);
+        return -1;
+    }
+    g_z.cfg = *cfg;
+    g_z.cb = cb;
+    g_z.user = user;
+    g_z.fr = g_z.bs = (nvt_blk_t){ .blk = HD_COMMON_MEM_VB_INVALID_BLK };
+    g_z.au_cap = ALIGN_CEIL((size_t)cfg->w * cfg->h, 4096) > 1024 * 1024 ? ALIGN_CEIL((size_t)cfg->w * cfg->h, 4096)
+                                                                           : 1024 * 1024;
+    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &g_z.ctrl);
+    if (r != HD_OK) {
+        g_z.ctrl = 0;
+        snprintf(why, cap, "the display's control path: %d", (int)r);
+        goto fail;
+    }
+    if (blk_get(&g_z.fr, cfg->w * cfg->h * 3 / 2) < 0 || blk_get(&g_z.bs, (UINT32)g_z.au_cap) < 0 ||
+        !(g_z.au = malloc(g_z.au_cap))) {
+        snprintf(why, cap, "no memory for the written-back picture and the bitstream (user blocks)");
+        goto fail;
+    }
+    /* The runtime check: a library or driver without the write-back refuses it now, once for all. */
+    HD_VIDEO_FRAME f;
+    if ((r = zs_writeback(&f)) != HD_OK) {
+        snprintf(g_z.refused, sizeof g_z.refused,
+                 "the display is not written back here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: %d)", (int)r);
+        snprintf(why, cap, "%s", g_z.refused);
+        fprintf(stderr, "novatek: zero channel: %s: the Console keeps its pictures\n", g_z.refused);
+        goto fail;
+    }
+    if (zs_enc_up(cfg, why, cap) < 0) goto fail;
+    g_z.stop = 0;
+    if (pthread_create(&g_z.th, NULL, zs_thread, NULL) != 0) {
+        snprintf(why, cap, "no thread");
+        goto fail;
+    }
+    g_z.on = 1;
+    pthread_mutex_unlock(&g_z.lock);
+    fprintf(stderr, "novatek: zero channel: display write-back %ux%u (video and UI) -> videoenc %s %u fps %u kbit/s\n",
+            cfg->w, cfg->h, cfg->codec == VG_CODEC_H265 ? "H.265" : "H.264", cfg->fps, cfg->kbps);
+    return 0;
+fail:
+    zs_down();
+    pthread_mutex_unlock(&g_z.lock);
     return -1;
 }
 
-void hal_zero_stop(void) {}
+/* The stream stopped and the encoder unit let go: before HDAL itself. */
+static void zs_shutdown(void)
+{
+    hal_zero_stop();
+    pthread_mutex_lock(&g_z.lock);
+    if (g_z.venc_init) hd_videoenc_uninit();
+    g_z.venc_init = 0;
+    pthread_mutex_unlock(&g_z.lock);
+}
+
+void hal_zero_stop(void)
+{
+    pthread_mutex_lock(&g_z.lock);
+    if (!g_z.on) {
+        pthread_mutex_unlock(&g_z.lock);
+        return;
+    }
+    g_z.stop = 1;
+    pthread_join(g_z.th, NULL);
+    zs_down();
+    g_z.on = 0;
+    pthread_mutex_unlock(&g_z.lock);
+    fprintf(stderr, "novatek: zero channel: stream stopped\n");
+}
+
+/* ---- the zero channel's JPEG encoder (hal_zero.h) ------------------------------------ */
+
+/*
+ * The Console's whole pictures (kvm.c) through videoenc's JPEG: a path of
+ * its own (videoenc 0, path 1), set up for the size asked, each picture
+ * copied into a user block as the encoder takes 4:2:0 (Y, then the chroma
+ * interleaved Cr first, as everywhere on these chips), pushed, its JPEG
+ * pulled. The samples are encoded as given (full range from kvm.c).
+ */
+#define ZJ_PATH     1
+#define ZJ_ALIGN    16              /* the encoder's (as the stream's) */
+
+static struct {
+    int        up;
+    unsigned   w, h;
+    int        quality;
+    HD_PATH_ID enc;
+    nvt_blk_t  fr, bs;              /* fr mapped cached (written, then flushed); bs uncached */
+} g_j = { .fr = { .blk = HD_COMMON_MEM_VB_INVALID_BLK }, .bs = { .blk = HD_COMMON_MEM_VB_INVALID_BLK } };
+
+void hal_zero_jpeg_release(void)
+{
+    if (g_j.enc) hd_videoenc_close(g_j.enc);
+    g_j.enc = 0;
+    if (g_j.fr.va) {                /* blk_put unmaps what it mapped: the same size either way */
+        hd_common_mem_munmap(g_j.fr.va, g_j.fr.size);
+        g_j.fr.va = NULL;
+    }
+    blk_put(&g_j.fr);
+    blk_put(&g_j.bs);
+    g_j.up = 0;
+}
+
+static int zj_up(unsigned w, unsigned h, int quality)
+{
+    hal_zero_jpeg_release();
+    pthread_mutex_lock(&g_z.lock);
+    HD_RESULT r = HD_OK;
+    if (!g_z.venc_init && (r = hd_videoenc_init()) == HD_OK) g_z.venc_init = 1;
+    pthread_mutex_unlock(&g_z.lock);
+    if (r == HD_OK) r = hd_videoenc_open(HD_VIDEOENC_IN(0, ZJ_PATH), HD_VIDEOENC_OUT(0, ZJ_PATH), &g_j.enc);
+    if (r != HD_OK) {
+        g_j.enc = 0;
+        fprintf(stderr, "novatek: JPEG encoder: open %d\n", (int)r);
+        return -1;
+    }
+    HD_VIDEOENC_PATH_CONFIG pc;
+    memset(&pc, 0, sizeof pc);
+    pc.max_mem.codec_type = HD_CODEC_TYPE_JPEG;
+    pc.max_mem.max_dim.w = w;
+    pc.max_mem.max_dim.h = h;
+    pc.max_mem.bitrate = 8 * 1024 * 1024;
+    pc.max_mem.enc_buf_ms = 1000;
+    pc.data_pool[0].mode = HD_VIDEOENC_POOL_ENABLE;
+    pc.data_pool[0].ddr_id = DDR_ID0;
+    pc.data_pool[0].counts = HD_VIDEOENC_SET_COUNT(3, 0);
+    pc.data_pool[0].max_counts = HD_VIDEOENC_SET_COUNT(3, 0);
+    for (int i = 1; i < HD_VIDEOENC_MAX_DATA_TYPE; ++i) pc.data_pool[i].mode = HD_VIDEOENC_POOL_DISABLE;
+    HD_VIDEOENC_IN in = { .dim = { w, h }, .pxl_fmt = HD_VIDEO_PXLFMT_YUV420 };
+    HD_VIDEOENC_OUT out;
+    memset(&out, 0, sizeof out);
+    out.codec_type = HD_CODEC_TYPE_JPEG;
+    out.jpeg.image_quality = (UINT32)quality;
+    const char *step = "PATH_CONFIG";
+    r = hd_videoenc_set(g_j.enc, HD_VIDEOENC_PARAM_PATH_CONFIG, &pc);
+    if (r == HD_OK) step = "IN", r = hd_videoenc_set(g_j.enc, HD_VIDEOENC_PARAM_IN, &in);
+    if (r == HD_OK) step = "OUT_ENC_PARAM", r = hd_videoenc_set(g_j.enc, HD_VIDEOENC_PARAM_OUT_ENC_PARAM, &out);
+    if (r != HD_OK) {
+        fprintf(stderr, "novatek: JPEG encoder %ux%u: %s %d\n", w, h, step, (int)r);
+        hal_zero_jpeg_release();
+        return -1;
+    }
+    /* the picture: a cached mapping, flushed before each push */
+    g_j.fr.size = (UINT32)ALIGN_CEIL((size_t)w * h * 3 / 2, 4096);
+    g_j.fr.blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, g_j.fr.size, DDR_ID0);
+    if (g_j.fr.blk != HD_COMMON_MEM_VB_INVALID_BLK) g_j.fr.pa = hd_common_mem_blk2pa(g_j.fr.blk);
+    if (g_j.fr.pa) g_j.fr.va = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, g_j.fr.pa, g_j.fr.size);
+    if (!g_j.fr.va || blk_get(&g_j.bs, (UINT32)w * h) < 0) {
+        fprintf(stderr, "novatek: JPEG encoder %ux%u: no user blocks\n", w, h);
+        hal_zero_jpeg_release();
+        return -1;
+    }
+    g_j.w = w;
+    g_j.h = h;
+    g_j.quality = quality;
+    g_j.up = 1;
+    return 0;
+}
 
 int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
                   unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
 {
-    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
     *out = NULL;
     *len = 0;
-    return -1;
+    if (quality < 1) quality = 1;
+    if (quality > 100) quality = 100;
+    if (w < 64 || h < 64 || w % ZJ_ALIGN || h % ZJ_ALIGN) return -1;
+    if (!g_j.up || g_j.w != w || g_j.h != h || g_j.quality != quality) {
+        if (zj_up(w, h, quality) < 0) return -1;
+    }
+    uint8_t *d = g_j.fr.va;
+    for (unsigned r = 0; r < h; ++r) memcpy(d + (size_t)r * w, y + (size_t)r * ys, w);
+    uint8_t *c = d + (size_t)w * h;
+    for (unsigned r = 0; r < h / 2; ++r) {
+        const unsigned char *ur = u + (size_t)r * cs, *vr = v + (size_t)r * cs;
+        uint8_t *o = c + (size_t)r * w;
+        for (unsigned x = 0; x < w / 2; ++x) {
+            o[2 * x] = vr[x];
+            o[2 * x + 1] = ur[x];
+        }
+    }
+    hd_common_mem_flush_cache(g_j.fr.va, g_j.fr.size);
+    HD_VIDEO_FRAME f;
+    memset(&f, 0, sizeof f);
+    f.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    f.ddr_id = DDR_ID0;
+    f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    f.dim.w = w;
+    f.dim.h = h;
+    f.loff[0] = f.loff[1] = w;
+    f.phy_addr[0] = g_j.fr.pa;
+    f.phy_addr[1] = g_j.fr.pa + (uintptr_t)w * h;
+    f.blk = g_j.fr.blk;
+    f.timestamp = hd_gettime_us();
+    HD_VIDEOENC_BS b;
+    memset(&b, 0, sizeof b);
+    b.ddr_id = DDR_ID0;
+    b.video_pack[0].phy_addr = g_j.bs.pa;
+    b.video_pack[0].size = g_j.bs.size;
+    b.blk = g_j.bs.blk;
+    HD_RESULT r = hd_videoenc_push_in_buf(g_j.enc, &f, &b, 1000);
+    if (r == HD_OK) {
+        memset(&b, 0, sizeof b);
+        r = hd_videoenc_pull_out_buf(g_j.enc, &b, 1000);
+    }
+    if (r != HD_OK) {
+        fprintf(stderr, "novatek: JPEG encoder %ux%u: %d\n", w, h, (int)r);
+        return -1;
+    }
+    size_t n = 0;
+    for (UINT32 i = 0; i < b.pack_num && i < VENC_BS_PACK_MAX; ++i) n += b.video_pack[i].size;
+    unsigned char *o = n ? malloc(n) : NULL;
+    size_t at = 0;
+    for (UINT32 i = 0; o && i < b.pack_num && i < VENC_BS_PACK_MAX; ++i) {
+        uintptr_t pa = b.video_pack[i].phy_addr;
+        UINT32 l = b.video_pack[i].size;
+        if (pa < g_j.bs.pa || pa - g_j.bs.pa + l > g_j.bs.size) {
+            free(o);
+            o = NULL;
+            break;
+        }
+        memcpy(o + at, g_j.bs.va + (pa - g_j.bs.pa), l);
+        at += l;
+    }
+    hd_videoenc_release_out_buf(g_j.enc, &b);
+    if (!o || at < 4 || o[0] != 0xFF || o[1] != 0xD8) {
+        free(o);
+        return -1;
+    }
+    *out = o;
+    *len = at;
+    return 0;
 }
-
-void hal_zero_jpeg_release(void) {}
