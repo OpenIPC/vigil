@@ -20,11 +20,15 @@
 
 /* The chips on `bus` (a Linux i2c-dev path; NULL: /dev/gpioi2c), found
  * once, `soc` naming the log's lines: their number (0: none, an NVR).
+ * When /dev/gpioi2c cannot be opened or answers with no chip, `fallback`
+ * (an i2c-dev path; may be NULL) is probed instead: a driver loaded for
+ * the wrong board does not hide the decoders on the controller's bus.
  * `hisi`: the i2c-dev is HiSilicon's i2c-hisilicon controller
  * (afe_i2c_open_hisi).
  * `wire` (may be NULL) then says which of each chip's ports the board
  * sends to VI (afe_dev_t.wired). */
-int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_dev_t *devs, int n));
+int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int hisi,
+                 void (*wire)(afe_dev_t *devs, int n));
 const afe_dev_t *hi_afe_chips(int *n);
 
 /* The plan for `inputs` at class `cls` on at most `max_ports` ports of

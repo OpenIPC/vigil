@@ -137,7 +137,10 @@ static int list(struct mg_connection *conn)
     query(conn, "limit", v, sizeof v);
     int limit = v[0] ? atoi(v) : 500;
     if (limit <= 0 || limit > LIST_MAX) limit = LIST_MAX;
-    snap_file_t *f = malloc(sizeof *f * LIST_MAX);
+    /* f holds the newest LIST_MAX so far and, after them, a directory's
+     * newest LIST_MAX: merged, the newest LIST_MAX of all stay, so a full
+     * directory listed first does not hide a later one's newer pictures. */
+    snap_file_t *f = malloc(sizeof *f * LIST_MAX * 2);
     if (!f) {
         free(dirs);
         return send_error(conn, 500, "out of memory", NULL);
@@ -146,12 +149,16 @@ static int list(struct mg_connection *conn)
     int n = 0, count = 0, read = 0;
     for (int d = 0; d < dirs->n; ++d) {
         uint64_t bytes = 0;
-        int k = snap_list(dirs->d[d], f + n, LIST_MAX - n, &bytes);
+        int k = snap_list(dirs->d[d], f + n, LIST_MAX, &bytes);
         if (k < 0) continue;
         ++read;
         count += k;
         total += bytes;
-        n += k < LIST_MAX - n ? k : LIST_MAX - n;
+        n += k < LIST_MAX ? k : LIST_MAX;
+        if (n > LIST_MAX) {
+            qsort(f, (size_t)n, sizeof *f, newest_first);
+            n = LIST_MAX;
+        }
     }
     if (!read) {
         free(f);

@@ -5445,8 +5445,8 @@ static void test_rec_block_depth(void)
     d.ch[1] = (rec_depth_ch_t){ .ch = 2, .rec = { 1, 0 }, .kbps = { 1000, 300 } };
     d.ch[2] = (rec_depth_ch_t){ .ch = 3, .rec = { 1, 0 } };
     d.n_groups = 2;
-    d.g[0] = (rec_depth_grp_t){ .cams = 0x5, .size = 1000000000000ull };
-    d.g[1] = (rec_depth_grp_t){ .cams = 0x2, .size = 100000000000ull };
+    d.g[0] = (rec_depth_grp_t){ .cams = 0x5, .sub = 0x5, .size = 1000000000000ull };
+    d.g[1] = (rec_depth_grp_t){ .cams = 0x2, .sub = 0x2, .size = 100000000000ull };
     rec_depth_calc(&d);
     CHECK(d.ch[0].bytes_day == 4512ull * 125 * 86400 && d.ch[1].bytes_day == 1000ull * 125 * 86400 &&
               !d.ch[2].bytes_day && d.bytes_day == 5512ull * 125 * 86400,
@@ -5454,6 +5454,13 @@ static void test_rec_block_depth(void)
           (unsigned long long)d.ch[1].bytes_day);
     CHECK(d.g[0].days > 20.4 && d.g[0].days < 20.6 && d.g[1].days > 9.2 && d.g[1].days < 9.3,
           "days by size: main %.2f, back %.2f", d.g[0].days, d.g[1].days);
+    /* CAM1's sub-stream in group back: its 512 kbit/s there, not in main. */
+    d.g[0].sub = 0x4;
+    d.g[1].sub = 0x3;
+    rec_depth_calc(&d);
+    CHECK(d.g[0].bytes_day == 4000ull * 125 * 86400 && d.g[1].bytes_day == 1512ull * 125 * 86400,
+          "each stream in its own group: main %llu, back %llu", (unsigned long long)d.g[0].bytes_day,
+          (unsigned long long)d.g[1].bytes_day);
     d.g[1].size = 0;
     rec_depth_calc(&d);
     CHECK(d.g[1].days == 0, "a group without a pool: no estimate");

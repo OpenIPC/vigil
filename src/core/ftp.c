@@ -81,16 +81,24 @@ static int connect_to(const ftp_t *f, const struct sockaddr *sa, socklen_t len)
     return fd;
 }
 
+/* A send that crawls: the timeout from the last progress, but never
+ * past the timeout plus the time `len` takes at MIN_BPS, so a server
+ * taking a byte at a time cannot hold the one upload worker for long. */
+#define MIN_BPS (16 * 1024)
+
 static int send_all(ftp_t *f, int fd, const void *p, size_t len)
 {
     const char *c = p;
-    long long deadline = now_ms() + f->timeout_ms;
+    long long start = now_ms(), deadline = start + f->timeout_ms;
+    long long end = start + f->timeout_ms + (long long)(len / MIN_BPS) * 1000;
     while (len) {
+        if (now_ms() >= end) return -1;
         ssize_t n = send(fd, c, len, MSG_NOSIGNAL);
         if (n > 0) {
             c += n;
             len -= (size_t)n;
             deadline = now_ms() + f->timeout_ms;
+            if (deadline > end) deadline = end;
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -110,10 +118,10 @@ int ftp_reply_code(const char *line, int *more)
     return (line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0');
 }
 
-/* One line of the control connection (CR LF taken off) into `out`. 0, -1. */
-static int read_line(ftp_t *f, char *out, size_t cap)
+/* One line of the control connection (CR LF taken off) into `out`, by
+ * `deadline`. 0, -1. */
+static int read_line(ftp_t *f, char *out, size_t cap, long long deadline)
 {
-    long long deadline = now_ms() + f->timeout_ms;
     for (;;) {
         char *nl = memchr(f->buf, '\n', f->have);
         if (nl) {
@@ -139,16 +147,21 @@ static int read_line(ftp_t *f, char *out, size_t cap)
 }
 
 /* The next reply's code (its last line in f->reply), -1 when the
- * connection broke or timed out. */
+ * connection broke or timed out. A whole reply, however many lines, within
+ * the timeout and REPLY_LINES lines: a server that keeps talking does not
+ * hold the upload worker. */
+#define REPLY_LINES 200
+
 static int reply(ftp_t *f)
 {
     char line[REPLY_MAX];
-    int more = 0, code = -1;
-    if (read_line(f, line, sizeof line) < 0 || (code = ftp_reply_code(line, &more)) < 0) return -1;
+    int more = 0, code = -1, lines = 1;
+    long long deadline = now_ms() + f->timeout_ms;
+    if (read_line(f, line, sizeof line, deadline) < 0 || (code = ftp_reply_code(line, &more)) < 0) return -1;
     snprintf(f->reply, sizeof f->reply, "%s", line);
     while (more) {
         /* RFC 959: the lines of a multi-line reply end with "<code> ". */
-        if (read_line(f, line, sizeof line) < 0) return -1;
+        if (++lines > REPLY_LINES || read_line(f, line, sizeof line, deadline) < 0) return -1;
         int m2, c2 = ftp_reply_code(line, &m2);
         if (c2 == code && !m2) {
             more = 0;

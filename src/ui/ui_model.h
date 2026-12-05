@@ -564,7 +564,7 @@ typedef struct {
 typedef struct {
     char     name[24];
     int      redundant;
-    unsigned cams;                      /* bit c: CAMc+1 */
+    uint64_t cams;                      /* bit c: CAMc+1 */
     unsigned long long size, bytes_day;
     double   days;                      /* 0: not known (no pool ready, nothing coming) */
 } ui_depth_grp_t;

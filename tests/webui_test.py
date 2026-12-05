@@ -507,6 +507,12 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("document.querySelectorAll('select[data-col=\"main\"]').length >= 2 &&"
                      " !document.querySelector('select[data-col=\"copy\"]')", 10),
               "browser: Disk groups, a row per channel, no Copy column without a copy group")
+        # snapshots in no group show Default ('') and stay so; CAM2's set to
+        # its main stream's group by hand go along with it
+        dflt = c.js("document.querySelector('select[data-ch=\"1\"][data-col=\"snap\"]').value")
+        check(dflt == "", "browser: snapshots in no group: Default (%r)" % dflt)
+        c.js("(() => { const s = document.querySelector('select[data-ch=\"2\"][data-col=\"snap\"]'); s.value = '0';"
+             " s.dispatchEvent(new Event('change')); })()")
         c.js("(() => { const s = document.querySelector('select[data-ch=\"2\"][data-col=\"main\"]'); s.value = '1';"
              " s.dispatchEvent(new Event('change')); })()")
         moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
@@ -519,6 +525,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
             return g and g[0]
         check(wait_for(lambda: other() and other().get("cameras") == "2" and other().get("sub") == "2" and
                        other().get("snap") == "2", 5), "browser: saved, CAM2's streams and snapshots in other (%s)" % other())
+        mg = [x for x in (file_config().get("record_groups") or []) if x.get("name") != "other"]
+        check(mg and mg[0].get("snap") == "", "browser: the other channels' snapshots left at Default (%s)" % mg)
         c.js("VG.api('PUT', '/config/record_groups', []).then(() => VG.api('PUT', '/config/record_targets', []))")
         check(wait_for(lambda: not file_config().get("record_targets") and not file_config().get("record_groups"), 5),
               "browser: the groups and targets taken back off")

@@ -2095,17 +2095,21 @@ static uint64_t cams_bits(const char *s)
 }
 
 /* Every channel's choices among the groups there are now: a record
- * group for each stream and the snapshots (the first one when its own
- * went or became a copy), a copy group or none. */
+ * group for each stream (the first one when its own went or became a
+ * copy), for the snapshots a record group or Default (-1: where they went
+ * before groups, snap_where; never turned into a group by itself), a copy
+ * group or none. */
 static void groups_fix(groups_t *g)
 {
     int rec[GROUPS], nrec = grp_kind(g, 0, rec);
     for (int c = 0; c < g->ncam; ++c) {
-        for (int k = GC_MAIN; k <= GC_SNAP; ++k) {
+        for (int k = GC_MAIN; k <= GC_SUB; ++k) {
             int v = g->st.sel[k][c];
             if (v < 0 || v >= g->st.ng || grp_redundant(g, v))
                 g->st.sel[k][c] = (int8_t)(nrec ? (k == GC_SUB ? g->st.sel[GC_MAIN][c] : rec[0]) : -1);
         }
+        int sv = g->st.sel[GC_SNAP][c];
+        if (sv >= g->st.ng || (sv >= 0 && grp_redundant(g, sv))) g->st.sel[GC_SNAP][c] = -1;
         int v = g->st.sel[GC_COPY][c];
         if (v >= g->st.ng || (v >= 0 && !grp_redundant(g, v))) g->st.sel[GC_COPY][c] = -1;
     }
@@ -2189,7 +2193,8 @@ static void grp_target_cb(lv_event_t *e)
     groups_rebuild_soon(g);
 }
 
-static int grp_option_of(const groups_t *g, int copy, int gi);
+static int grp_option_of(const groups_t *g, int col, int gi);
+static const char *grp_none(int col);
 
 /* A channel's drop-down: its column and channel in the user data. Its
  * sub-stream and snapshots go along with its main stream where they were
@@ -2201,7 +2206,7 @@ static void grp_sel_cb(lv_event_t *e)
     intptr_t code = (intptr_t)lv_obj_get_user_data(dd);
     int col = (int)(code / CAMS), c = (int)(code % CAMS), list[GROUPS];
     int n = grp_kind(g, col == GC_COPY, list), sel = (int)lv_dropdown_get_selected(dd);
-    if (col == GC_COPY) {
+    if (grp_none(col)) {
         g->st.sel[col][c] = (int8_t)(sel > 0 && sel <= n ? list[sel - 1] : -1);
         return;
     }
@@ -2211,7 +2216,7 @@ static void grp_sel_cb(lv_event_t *e)
     for (int k = GC_SUB; col == GC_MAIN && k <= GC_SNAP; ++k)
         if (g->st.sel[k][c] == old) {
             g->st.sel[k][c] = (int8_t)list[sel];
-            if (g->dd[k][c]) lv_dropdown_set_selected(g->dd[k][c], (uint32_t)sel);
+            if (g->dd[k][c]) lv_dropdown_set_selected(g->dd[k][c], (uint32_t)grp_option_of(g, k, list[sel]));
         }
 }
 
@@ -2221,18 +2226,17 @@ static int grp_name_ok(const char *n)
     return k && !n[k] && k <= 23;
 }
 
-static void grp_options(const groups_t *g, int copy, char *out, size_t cap);
+static void grp_options(const groups_t *g, int col, char *out, size_t cap);
 
 /* The drop-downs' options again, after a rename, their choices kept. */
 static void grp_relabel(groups_t *g)
 {
-    char all[GROUPS * 26] = "", rec[GROUPS * 26], copy[GROUPS * 26 + 8];
+    char all[GROUPS * 26] = "", opts[GC_COLS][GROUPS * 26 + 8];
     for (int gi = 0; gi < g->st.ng; ++gi) {
         size_t l = strlen(all);
         snprintf(all + l, sizeof all - l, "%s%s", gi ? "\n" : "", g->st.gname[gi]);
     }
-    grp_options(g, 0, rec, sizeof rec);
-    grp_options(g, 1, copy, sizeof copy);
+    for (int k = 0; k < GC_COLS; ++k) grp_options(g, k, opts[k], sizeof opts[k]);
     for (int t = 0; t < g->nt; ++t)
         if (g->tdd[t]) {
             uint32_t sel = lv_dropdown_get_selected(g->tdd[t]);
@@ -2243,7 +2247,7 @@ static void grp_relabel(groups_t *g)
         for (int c = 0; c < g->ncam; ++c)
             if (g->dd[k][c]) {
                 uint32_t sel = lv_dropdown_get_selected(g->dd[k][c]);
-                lv_dropdown_set_options(g->dd[k][c], k == GC_COPY ? copy : rec);
+                lv_dropdown_set_options(g->dd[k][c], opts[k]);
                 lv_dropdown_set_selected(g->dd[k][c], sel);
             }
 }
@@ -2297,7 +2301,7 @@ static void grp_delete_yes(void *user)
     for (int k = 0; k < GC_COLS; ++k)
         for (int c = 0; c < g->ncam; ++c) {
             int v = g->st.sel[k][c];
-            g->st.sel[k][c] = (int8_t)(v == gi ? (k == GC_COPY ? -1 : 0) : v > gi ? v - 1 : v);
+            g->st.sel[k][c] = (int8_t)(v == gi ? (grp_none(k) ? -1 : 0) : v > gi ? v - 1 : v);
         }
     memmove(g->st.gname[gi], g->st.gname[gi + 1], (size_t)(g->st.ng - gi - 1) * sizeof g->st.gname[0]);
     --g->st.ng;
@@ -2324,21 +2328,28 @@ static void grp_delete_cb(lv_event_t *e)
 }
 
 /* The drop-down options of the record groups, or of none and the copy groups. */
-static void grp_options(const groups_t *g, int copy, char *out, size_t cap)
+/* A column's first option that is no group: the copy's None, the
+ * snapshots' Default (where they went before groups). */
+static const char *grp_none(int col) { return col == GC_COPY ? "None" : col == GC_SNAP ? "Default" : NULL; }
+
+/* Column `col`'s options: its first (grp_none), then the copy groups for
+ * the copy, the record groups for the others. */
+static void grp_options(const groups_t *g, int col, char *out, size_t cap)
 {
-    int list[GROUPS], n = grp_kind(g, copy, list);
-    snprintf(out, cap, "%s", copy ? "None" : n ? "" : "-");
+    int list[GROUPS], n = grp_kind(g, col == GC_COPY, list);
+    const char *none = grp_none(col);
+    snprintf(out, cap, "%s", none ? none : n ? "" : "-");
     for (int i = 0; i < n; ++i) {
         size_t l = strlen(out);
         snprintf(out + l, cap - l, "%s%s", l ? "\n" : "", g->st.gname[list[i]]);
     }
 }
 
-static int grp_option_of(const groups_t *g, int copy, int gi)
+static int grp_option_of(const groups_t *g, int col, int gi)
 {
-    int list[GROUPS], n = grp_kind(g, copy, list);
+    int list[GROUPS], n = grp_kind(g, col == GC_COPY, list), off = grp_none(col) != NULL;
     for (int i = 0; i < n; ++i)
-        if (list[i] == gi) return i + copy;
+        if (list[i] == gi) return i + off;
     return 0;
 }
 
@@ -2400,9 +2411,8 @@ static void groups_build(groups_t *g)
 
     int copies[GROUPS], ncols = grp_kind(g, 1, copies) ? GC_COLS : GC_COPY;
     static const char *const heads[GC_COLS] = { "Main stream", "Sub-stream", "Snapshots", "Copy" };
-    char rec_opts[GROUPS * 26], copy_opts[GROUPS * 26 + 8];
-    grp_options(g, 0, rec_opts, sizeof rec_opts);
-    grp_options(g, 1, copy_opts, sizeof copy_opts);
+    char opts[GC_COLS][GROUPS * 26 + 8];
+    for (int k = 0; k < GC_COLS; ++k) grp_options(g, k, opts[k], sizeof opts[k]);
     sec = ui_set_section(g->body, "Channels");
     lv_obj_set_style_pad_row(sec, 0, 0);
     lv_obj_t *h = trow(sec, 34);
@@ -2420,9 +2430,7 @@ static void groups_build(groups_t *g)
         l = ui_label(r, name, VG_FONT_MD_LV, has ? UI_C(TEXT) : UI_C(TEXT2));
         lv_obj_set_width(l, UI_PX(GW_CH));
         for (int k = 0; k < ncols; ++k) {
-            int copy = k == GC_COPY;
-            lv_obj_t *dd = ui_set_dropdown(g->s, r, copy ? copy_opts : rec_opts,
-                                           grp_option_of(g, copy, g->st.sel[k][c]), GW_DD);
+            lv_obj_t *dd = ui_set_dropdown(g->s, r, opts[k], grp_option_of(g, k, g->st.sel[k][c]), GW_DD);
             if (!has) lv_obj_set_style_text_color(dd, UI_C(TEXT2), 0);
             lv_obj_set_user_data(dd, (void *)(intptr_t)(k * CAMS + c));
             lv_obj_add_event_cb(dd, grp_sel_cb, LV_EVENT_VALUE_CHANGED, g);
@@ -2514,14 +2522,16 @@ static int groups_save(void *st)
                      lv_textarea_get_text(g->name_ta[gi]));
             return -1;
         }
-    rows_t r;
+    rows_t r, was;
     if (rows_load(&r, "record_targets") < 0) return -1;
+    int have_was = rows_load(&was, "record_targets") == 0;
     for (int t = 0; t < g->nt && t < r.n_items; ++t) {
         char *c = cell(&r, t, "group");
         if (c && strcmp(g->trole[t], "read-only")) snprintf(c, VAL_MAX, "%s", g->st.gname[g->st.tgroup[t]]);
     }
     ui_errors_t errs;
     int rc = save_rows(r.sec, r.n_items, r.v, g->gen, &errs);
+    int targets_saved = rc == 0;
     rows_free(&r);
     if (rc == 0 && rows_load(&r, "record_groups") == 0) {
         int nf = r.n_fields;
@@ -2542,6 +2552,13 @@ static int groups_save(void *st)
         free(v);
         rows_free(&r);
     }
+    /* The groups refused: the disks' groups back as they were, not half
+     * of the change. */
+    if (rc != 0 && targets_saved && have_was) {
+        ui_errors_t e2;
+        save_rows(was.sec, was.n_items, was.v, generation(), &e2);
+    }
+    if (have_was) rows_free(&was);
     groups_load(g);
     groups_build(g);
     return rc;

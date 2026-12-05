@@ -66,25 +66,18 @@ static void copy_line(const char *p, char *out, size_t cap)
 }
 
 /* The Authorization for `method` `path`: the Digest answer to the last
- * challenge, Basic when the device asked for that, none before any. */
+ * challenge, its nonce counted on; none before any. Never Basic: ISAPI is
+ * plain HTTP, and a Basic challenge (which anyone on the path can forge)
+ * would send the camera's password readable. */
 static int authz(hik_conn_t *c, const char *method, const char *path, char *out, size_t cap)
 {
     out[0] = 0;
-    if (!c->www[0]) return 0;
-    if (!strncasecmp(c->www, "Basic", 5)) {
-        char cred[CAM_USER_MAX + CAM_PASS_MAX], b64[(CAM_USER_MAX + CAM_PASS_MAX + 2) / 3 * 4 + 1];
-        int n = snprintf(cred, sizeof cred, "%s:%s", c->user, c->pass);
-        int ok = n > 0 && (size_t)n < sizeof cred && base64_encode(cred, (size_t)n, b64, sizeof b64) >= 0;
-        if (ok) snprintf(out, cap, "Basic %s", b64);
-        wipe(cred, sizeof cred);
-        wipe(b64, sizeof b64);
-        return ok ? 0 : -1;
-    }
+    if (!c->www[0] || strncasecmp(c->www, "Digest", 6)) return 0;
     unsigned char r[8];
     char cnonce[17];
     vg_random(r, sizeof r, VG_RAND_WEAK);
     for (int i = 0; i < 8; ++i) snprintf(cnonce + 2 * i, 3, "%02x", r[i]);
-    return snap_digest(c->www, c->user, c->pass, method, path, cnonce, out, cap);
+    return snap_digest_nc(c->www, c->user, c->pass, method, path, cnonce, ++c->nc, out, cap);
 }
 
 typedef struct {
@@ -278,9 +271,17 @@ hik_rc_t hik_request(hik_conn_t *c, const char *method, const char *path, const 
             *out = b;
             return HIK_OK;
         }
+        /* Only Basic offered: not over plain HTTP (authz). */
+        if (r.status == 401 && r.www[0] && strncasecmp(r.www, "Digest", 6)) {
+            snap_jpeg_free(&b);
+            snprintf(err, cap, "the device offers only Basic authentication over plain HTTP: refused "
+                               "(set its web authentication to Digest)");
+            return HIK_EAUTH;
+        }
         /* A new challenge (or the first): answer it once. */
         if (r.status == 401 && r.www[0] && (attempt == 0) && strcmp(r.www, c->www)) {
             snprintf(c->www, sizeof c->www, "%s", r.www);
+            c->nc = 0;
             snap_jpeg_free(&b);
             continue;
         }
@@ -354,9 +355,16 @@ hik_rc_t hik_alert_stream(hik_conn_t *c, int idle_ms, int (*on_alert)(void *, co
         snap_jpeg_t b;
         int ok = body_read(c, &r, now_ms() + 3000, &b, err, cap);
         close(r.fd);
+        if (r.status == 401 && r.www[0] && strncasecmp(r.www, "Digest", 6)) {
+            snap_jpeg_free(&b);
+            snprintf(err, cap, "the device offers only Basic authentication over plain HTTP: refused "
+                               "(set its web authentication to Digest)");
+            return HIK_EAUTH;
+        }
         if (r.status == 401 && r.www[0] && attempt == 0 && strcmp(r.www, c->www)) {
             snap_jpeg_free(&b);
             snprintf(c->www, sizeof c->www, "%s", r.www);
+            c->nc = 0;
             continue;
         }
         hik_rc_t rc = refusal(r.status, ok == 0 ? &b : NULL, err, cap);

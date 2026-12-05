@@ -23,10 +23,14 @@ void rec_depth_calc(rec_depth_t *d)
         rec_depth_grp_t *g = &d->g[k];
         g->bytes_day = 0;
         g->days = 0;
+        /* Each stream where the store writes it: a sub-stream in a group
+         * of its own is that group's, not its main stream's. */
         for (int i = 0; i < d->n_ch; ++i) {
             const rec_depth_ch_t *c = &d->ch[i];
-            if (c->ch < 1 || c->ch > REC_CAMS || !(g->cams >> (c->ch - 1) & 1)) continue;
-            g->bytes_day += c->bytes_day;
+            if (c->ch < 1 || c->ch > REC_CAMS) continue;
+            const uint64_t in[REC_STREAMS] = { g->cams, g->sub };
+            for (int s = 0; s < REC_STREAMS; ++s)
+                if (c->rec[s] && (in[s] >> (c->ch - 1) & 1)) g->bytes_day += (uint64_t)c->kbps[s] * 125 * 86400;
         }
         if (g->size && g->bytes_day) g->days = (double)g->size / (double)g->bytes_day;
     }
@@ -58,6 +62,7 @@ void rec_depth_now(rec_depth_t *d)
         snprintf(g->name, sizeof g->name, "%.23s", gs[k].name);
         g->redundant = gs[k].redundant;
         g->cams = gs[k].cams;
+        g->sub = gs[k].sub;
         for (int t = 0; t < nt; ++t) {
             if (!(gs[k].targets >> t & 1) || !ts[t].pool_id || ts[t].state == RP_OFFLINE) continue;
             uint64_t n = ts[t].want > ts[t].chunks ? ts[t].want : ts[t].chunks;

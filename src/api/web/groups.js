@@ -62,6 +62,8 @@
       for (let c = 0; c < n; ++c) {
         for (const k of COLS) {
           const v = sel[k][c];
+          // snapshots in no group go where they went before groups (Default): not made a group's here
+          if (k === 'snap') { if (v != null && (v >= names.length || redundant(v))) sel.snap[c] = null; continue; }
           if (v == null || v >= names.length || redundant(v)) sel[k][c] = rec.length ? (k === 'sub' && sel.main[c] != null ? sel.main[c] : rec[0]) : null;
         }
         if (sel.copy[c] != null && (sel.copy[c] >= names.length || !redundant(sel.copy[c]))) sel.copy[c] = null;
@@ -112,7 +114,7 @@
       body.appendChild(h('div.acts', add));
 
       // Disks and shares: each record target's group.
-      const opts = (list, none) => (none ? [h('option', { value: '' }, 'None')] : []).concat(list.map((i) => h('option', { value: String(i) }, names[i])));
+      const opts = (list, none) => (none ? [h('option', { value: '' }, none)] : []).concat(list.map((i) => h('option', { value: String(i) }, names[i])));
       body.appendChild(h('h4', 'Disks and shares'));
       body.appendChild(h('div.scroll', h('table.t', h('tbody', targets.map((t, k) => {
         if (t.role === 'read-only') return h('tr', h('td', t.id + ' (read-only)'), h('td.muted', 'playback only: in no group'));
@@ -132,7 +134,8 @@
         h('tbody', Array.from({ length: n }, (_, c) => h('tr', { class: hasCam(c + 1) ? '' : 'muted' },
           h('td', { class: hasCam(c + 1) ? '' : 'muted' }, 'CAM' + (c + 1)),
           cols.map((k) => {
-            const s = h('select', { dataset: { ch: String(c + 1), col: k } }, opts(k === 'copy' ? copies : rec, k === 'copy'));
+            const s = h('select', { dataset: { ch: String(c + 1), col: k } },
+              opts(k === 'copy' ? copies : rec, k === 'copy' ? 'None' : k === 'snap' ? 'Default' : null));
             s.value = sel[k][c] == null ? '' : String(sel[k][c]);
             s.onchange = () => {
               const v = s.value === '' ? null : Number(s.value), old = sel[k][c];
@@ -140,7 +143,7 @@
               // the sub-stream and snapshots go along with the main stream where they were with it
               if (k === 'main')
                 for (const o of ['sub', 'snap'])
-                  if (sel[o][c] === old) { sel[o][c] = v; selects[o + c].value = String(v); }
+                  if (old != null && sel[o][c] === old) { sel[o][c] = v; selects[o + c].value = v == null ? '' : String(v); }
             };
             selects[k + c] = s;
             return h('td', s);
@@ -163,6 +166,8 @@
           return { name: nm, cameras: list(copy ? 'copy' : 'main', gi), sub: list(copy ? 'copy' : 'sub', gi), snap: copy ? '' : list('snap', gi) };
         });
         r = await VG.api('PUT', '/config/record_groups', g);
+        // the groups refused: the disks' groups back as they were, not half of the change
+        if (!r.ok) await VG.api('PUT', '/config/record_targets', targets);
       }
       if (!r.ok) { VG.toast('Not saved: ' + ((r.data && r.data.errors && r.data.errors[0] && r.data.errors[0].message) || VG.why(r)), 'bad'); return; }
       VG.toast('Saved', 'ok');

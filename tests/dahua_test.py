@@ -133,9 +133,10 @@ def main():
 def run(vigild, data, tmp, procs):
     h264, h265 = os.path.join(data, "testsrc_640x360.h264"), os.path.join(data, "majestic_1080p.h265")
     port = {k: free_port() for k in ("a", "b", "c", "d", "e", "api", "rtsp")}
-    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b", "c", "d", "e")}
+    port["f"] = 37777                   # F: DVRIP on its standard port, the camera set to DHIP's 5000
+    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b", "c", "d", "e", "f")}
     dhip_udp = free_port(socket.SOCK_DGRAM)
-    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c", "d", "e")}
+    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c", "d", "e", "f")}
 
     def cam(k, host, clip, *extra):
         out = open(os.path.join(tmp, "cam_%s.out" % k), "w")
@@ -152,6 +153,7 @@ def run(vigild, data, tmp, procs):
     # port beside DVRIP, the OldDigest login, the camera forced to dhip.
     cam("d", "127.0.0.34", h264, "--dhip-port", "5000", "--title", "Drive", "--version", "6")
     cam("e", "127.0.0.35", h264, "--dhip-main", "--dhip-enc", "OldDigest", "--title", "Shed")
+    cam("f", "127.0.0.36", h264, "--dhip-port", "5000", "--title", "Barn")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         # CAM1 and CAM3 as fields (the password as YAML quotes it); CAM2 as
@@ -166,12 +168,13 @@ def run(vigild, data, tmp, procs):
                 "  - protocol: dahua\n    host: 127.0.0.35\n    port: %d\n    password: %s\n"
                 "    transport: dhip\n"
                 "  - protocol: dahua\n    host: 127.0.0.34\n    port: %d\n    password: nope\n"
+                "  - protocol: dahua\n    host: 127.0.0.36\n    port: 5000\n    password: %s\n"
                 "record:\n  path: \"\"\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "rtsp_server:\n  port: %d\n  auth: false\n"
                 "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\nweb:\n  enabled: false\n"
                 % (port["a"], json.dumps(PW), port["a"], port["b"], json.dumps(PW), port["d"], json.dumps(PW),
-                   port["e"], json.dumps(PW), port["d"], port["api"], port["rtsp"]))
+                   port["e"], json.dumps(PW), port["d"], json.dumps(PW), port["api"], port["rtsp"]))
     vlog = os.path.join(tmp, "vigild.log")
     time.sleep(0.5)
     procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "180"], stdout=open(vlog, "w"),
@@ -251,6 +254,8 @@ def run(vigild, data, tmp, procs):
     check(any(x["what"] == "login" and x.get("via") == "dhip" and x["ok"] and x.get("authorityType") == "OldDigest"
               for x in le), "E: the OldDigest login over DHIP on the main port")
     check(not [x for x in le if x["what"] == "dhip-refused"], "E: no connection refused for DHIP")
+    check(wait_for(lambda: chan(8).get("live"), 25),
+          "CAM8: port 5000 set: logged in over DHIP there, video over DVRIP on 37777 (%s)" % chan(8).get("state"))
     check(wait_for(lambda: chan(7).get("status") == "auth", 20),
           "CAM7, DHIP with a wrong password: auth (%s)" % chan(7).get("state"))
     check(any(x["what"] == "login" and x.get("via") == "dhip" and not x["ok"] for x in lines(log["d"])) and

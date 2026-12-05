@@ -5912,13 +5912,19 @@ static void test_rec_targets(void)
     int second = ncam > 1 ? chs[1] : 1;
     CHECK(find("Main stream", 0) && find("Sub-stream", 0) && find("Snapshots", 0) && !find("Copy", 0),
           "Disk Groups: a column per stream and the snapshots");
+    /* Snapshots in no group show Default (where they went before groups),
+     * not a group: saving does not move them. The second camera's put in
+     * main by hand (Default, main, group2), to go along with its stream. */
+    lv_obj_t *snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
+    CHECK(snap2 && lv_dropdown_get_selected(snap2) == 0, "snapshots in no group: Default");
+    dd_pick(snap2, 1);
     dd_pick(nth_of(&lv_dropdown_class, 2 + (second - 1) * 3), 1);
     dd_pick(nth_of(&lv_dropdown_class, 2 + 1), 1);
     run(200);
     lv_obj_t *sub2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 1);
-    lv_obj_t *snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
-    CHECK(sub2 && snap2 && lv_dropdown_get_selected(sub2) == 1 && lv_dropdown_get_selected(snap2) == 1,
-          "a channel's sub-stream and snapshots go along with its main stream");
+    snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
+    CHECK(sub2 && snap2 && lv_dropdown_get_selected(sub2) == 1 && lv_dropdown_get_selected(snap2) == 2,
+          "a channel's sub-stream and snapshots (set to its group) go along with its main stream");
     /* Every channel offered, those without a camera dimmed. */
     lv_obj_t *no_cam = NULL;
     for (int i = 1; i <= nch && !no_cam; ++i) {
@@ -5946,7 +5952,7 @@ static void test_rec_targets(void)
     snprintf(two, sizeof two, "%d", second);
     CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
           !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[0].sub, rest_sub) &&
-          !strcmp(c.rec_group[0].snap, rest) && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[0].snap, "") && !strcmp(c.rec_group[1].name, "group2") &&
           !strcmp(c.rec_group[1].cameras, two) && !strcmp(c.rec_group[1].sub, both) &&
           !strcmp(c.rec_group[1].snap, two) && !strcmp(c.rec_target[1].group, "group2"),
           "groups saved: %d, %s [%s|%s|%s], %s [%s|%s|%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,

@@ -595,10 +595,11 @@ static int scanner_open(scanner_t *s, const disc_scan_opts_t *o)
     s->fd[0] = s->protos & DISC_NETIP ? udp_socket(s->broadcast ? DISC_NETIP_UDP : 0) : -1;
     s->fd[1] = s->protos & DISC_ONVIF ? udp_socket(0) : -1;
     s->fd[2] = s->protos & DISC_DHIP ? udp_socket(0) : -1;
-    /* SADP devices answer to the group on 37020, not to the asker: the
-     * socket listens there, in the group. */
-    s->fd[3] = s->protos & DISC_SADP ? udp_socket(s->broadcast ? HIK_SADP_UDP : 0) : -1;
-    if (s->fd[3] >= 0 && s->broadcast) sadp_join(s->fd[3], s->f, s->nf);
+    /* SADP devices answer to the group on 37020, not to the asker, even
+     * when asked by unicast: the socket listens there, in the group, for
+     * a search of targets only too. */
+    s->fd[3] = s->protos & DISC_SADP ? udp_socket(HIK_SADP_UDP) : -1;
+    if (s->fd[3] >= 0) sadp_join(s->fd[3], s->f, s->nf);
     unsigned char rb[8];
     vg_random(rb, sizeof rb, VG_RAND_WEAK);     /* a search's message id: only has to differ */
     snprintf(s->msgid, sizeof s->msgid, "uuid:%02x%02x%02x%02x-%02x%02x-4%01x%02x-8000-%012llx",

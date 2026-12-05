@@ -44,7 +44,7 @@
       h('div.acts', { style: { margin: '0 0 8px' } }, cam, stream, day, days, h('span.sp'), playBtn, speed, clock, dl),
       video, msg, bar, hours, pics, segs));
 
-    let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0;
+    let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
 
     async function loadDays() {
       const d = new Date(day.value + 'T00:00');
@@ -71,11 +71,15 @@
     }
     // The day's segments, as a recorder lists its files: a click plays
     // one, the link downloads it as an MP4 file.
+    // A list asked for and overtaken by a newer choice (another day,
+    // camera or stream) while on its way is dropped, not shown over it
+    // (segsGen, picsGen).
     async function loadSegs() {
+      const my = ++segsGen;
       segs.textContent = '';
       const q = 'camera=' + cam.value + '&stream=' + stream.value;
       const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
-      if (!r.ok || !r.data.segments.length) return;
+      if (my !== segsGen || !r.ok || !r.data.segments.length) return;
       const len = (s) => { const x = Math.round(s); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
       const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
       segs.appendChild(h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
@@ -91,9 +95,10 @@
     // The day's detections the camera sent pictures with: the target (the
     // plate, the person) else the frame; a click plays from 5 s before.
     async function loadPics() {
+      const my = ++picsGen;
       pics.textContent = '';
       const r = await VG.api('GET', '/ai/images?camera=' + cam.value + '&from=' + dayStart + '&to=' + (dayStart + 86400) + '&limit=60');
-      if (!r.ok || !r.data.images.length) return;
+      if (my !== picsGen || !r.ok || !r.data.images.length) return;
       for (const im of r.data.images) {
         const t = new Date(im.time * 1000);
         const what = im.plate ? 'Plate ' + im.plate : im.kind === 'human' ? 'Person' : im.kind === 'face' ? 'Face' : 'Vehicle';

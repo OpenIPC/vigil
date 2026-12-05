@@ -816,31 +816,43 @@ static void test_fw_feed(void)
 }
 
 /* An account file's version across a reboot on jffs2: its times come
- * back without the nanoseconds they had in memory, and it is the same
- * file; a real change (other seconds, other nanoseconds, other size) is
- * still one. */
+ * back without the nanoseconds they had in memory, and its contents decide;
+ * a real change (other contents, other seconds, other size) is one. */
 static void test_same_file(void)
 {
+    char path[] = "/tmp/vigil-same-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "a file");
+    if (fd < 0) return;
+    (void)!write(fd, "root:$6$abc:1:0:99999:7:::\n", 27);
+    close(fd);
     struct stat a, b;
-    memset(&a, 0, sizeof a);
-    a.st_ino = 42;
-    a.st_size = 300;
-    a.st_mtim.tv_sec = a.st_ctim.tv_sec = 1764900000;
-    a.st_mtim.tv_nsec = a.st_ctim.tv_nsec = 123456789;
+    unsigned char h[32];
+    stat(path, &a);
+    users_file_hash(path, h);
+    a.st_mtim.tv_nsec = a.st_ctim.tv_nsec = 123456789;      /* as in memory */
     b = a;
-    CHECK(users_same_file(&a, &b), "the same stat");
+    CHECK(users_same_file(&a, &b) && users_same_version(path, &b, &a, h), "the same stat");
     b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
-    CHECK(users_same_file(&a, &b) && users_same_file(&b, &a), "read back from jffs2: whole seconds, the same file");
+    CHECK(!users_same_file(&a, &b), "to the nanosecond: not the same stat");
+    CHECK(users_same_version(path, &b, &a, h) && users_same_version(path, &a, &b, h),
+          "read back from jffs2: whole seconds, the same contents, the same version");
+    /* Rewritten within the second, the same length: the contents tell. */
+    FILE *f = fopen(path, "w");
+    fputs("root:$6$xyz:1:0:99999:7:::\n", f);
+    fclose(f);
+    CHECK(!users_same_version(path, &b, &a, h), "whole seconds, other contents: a change");
     b = a;
     b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 223456789;
-    CHECK(!users_same_file(&a, &b), "rewritten within the second: a change");
+    CHECK(!users_same_version(path, &b, &a, h), "other nanoseconds both known: a change");
     b = a;
     b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
     b.st_mtim.tv_sec = b.st_ctim.tv_sec = a.st_mtim.tv_sec + 1;
-    CHECK(!users_same_file(&a, &b), "another second: a change");
+    CHECK(!users_same_version(path, &b, &a, h), "another second: a change");
     b = a;
-    b.st_size = 301;
-    CHECK(!users_same_file(&a, &b), "another size: a change");
+    b.st_size += 1;
+    CHECK(!users_same_version(path, &b, &a, h), "another size: a change");
+    unlink(path);
 }
 
 int main(void)

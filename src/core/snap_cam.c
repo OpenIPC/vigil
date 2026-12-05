@@ -367,6 +367,12 @@ static void auth_param(const char *h, const char *key, char *out, size_t cap)
 int snap_digest(const char *www, const char *user, const char *pass, const char *method, const char *uri,
                 const char *cnonce, char *out, size_t cap)
 {
+    return snap_digest_nc(www, user, pass, method, uri, cnonce, 1, out, cap);
+}
+
+int snap_digest_nc(const char *www, const char *user, const char *pass, const char *method, const char *uri,
+                   const char *cnonce, unsigned nc, char *out, size_t cap)
+{
     char realm[128], nonce[192], opaque[128], qop[64], alg[32];
     if (strncasecmp(www, "Digest", 6) != 0) return -1;
     auth_param(www, "realm", realm, sizeof realm);
@@ -392,14 +398,16 @@ int snap_digest(const char *www, const char *user, const char *pass, const char 
     wipe(buf, sizeof buf);
     snprintf(buf, sizeof buf, "%s:%s", method, uri);
     md5_hex(buf, strlen(buf), ha2);
-    if (use_qop) snprintf(buf, sizeof buf, "%s:%s:00000001:%s:auth:%s", ha1, nonce, cnonce, ha2);
+    char ncs[9];
+    snprintf(ncs, sizeof ncs, "%08x", nc ? nc : 1u);
+    if (use_qop) snprintf(buf, sizeof buf, "%s:%s:%s:%s:auth:%s", ha1, nonce, ncs, cnonce, ha2);
     else snprintf(buf, sizeof buf, "%s:%s:%s", ha1, nonce, ha2);
     md5_hex(buf, strlen(buf), resp);
     wipe(ha1, sizeof ha1);
-    int n = snprintf(out, cap, "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\"%s%s%s%s%s%s",
+    int n = snprintf(out, cap, "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\"%s%s%s%s%s%s%s%s",
                      quser, realm, nonce, uri, resp, alg[0] ? ", algorithm=MD5" : "", opaque[0] ? ", opaque=\"" : "",
-                     opaque, opaque[0] ? "\"" : "", use_qop ? ", qop=auth, nc=00000001, cnonce=\"" : "",
-                     use_qop ? cnonce : "");
+                     opaque, opaque[0] ? "\"" : "", use_qop ? ", qop=auth, nc=" : "", use_qop ? ncs : "",
+                     use_qop ? ", cnonce=\"" : "", use_qop ? cnonce : "");
     if (n > 0 && (size_t)n < cap && use_qop) n += snprintf(out + n, cap - (size_t)n, "\"");
     return n > 0 && (size_t)n < cap ? 0 : -1;
 }

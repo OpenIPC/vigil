@@ -104,6 +104,9 @@ static int dahua_create(source_t *s)
         return -1;
     }
     d->media.transport = DH_TR_DVRIP;
+    /* The video is DVRIP's: a port set to DHIP's own (5000, where DHIP
+     * answers but DVRIP does not) leaves it on DVRIP's. */
+    if (d->media.port == d->media.dhip_port) d->media.port = DH_PORT;
     d->data.fd = -1;
     d->s = s;
     snprintf(s->host, sizeof s->host, "%s", d->ctl.host);

@@ -110,6 +110,10 @@ snap_rc_t snap_http_fetch_basic(const char *url, const char *user, const char *p
  * `cnonce` and nonce count 1. 0, or -1 (not a challenge it can answer). */
 int snap_digest(const char *www, const char *user, const char *pass, const char *method, const char *uri,
                 const char *cnonce, char *out, size_t cap);
+/* The same with nonce count `nc`: each request on one challenge's nonce
+ * counts on (RFC 7616), as a device that checks replays wants. */
+int snap_digest_nc(const char *www, const char *user, const char *pass, const char *method, const char *uri,
+                   const char *cnonce, unsigned nc, char *out, size_t cap);
 
 /* The camera's ONVIF snapshot URI: its device service (cam_addr_onvif_url,
  * else found from its host), its user and password logging in. SNAP_OK

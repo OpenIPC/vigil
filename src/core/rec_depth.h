@@ -25,7 +25,9 @@ typedef struct {
 typedef struct {
     char     name[24];
     int      redundant;                 /* holds a copy of its cameras */
-    uint32_t cams;                      /* bit c: channel c + 1 records here */
+    uint64_t cams;                      /* bit c: channel c + 1's main stream records here */
+    uint64_t sub;                       /* bit c: its sub-stream records here (the store's choice:
+                                         * its own group, else beside the main stream) */
     uint64_t size;                      /* its pools' bytes, made whole; 0: none ready */
     uint64_t bytes_day;                 /* its cameras' recorded streams, a day */
     double   days;                      /* size / bytes_day; 0: not known */

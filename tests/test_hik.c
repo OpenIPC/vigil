@@ -310,9 +310,11 @@ static void test_ptz_time(void)
 
 typedef struct {
     int lfd, port;
-    int mode;                       /* 0 digest GET, 1 locked, 2 notSupport, 3 alert stream */
+    int mode;                       /* 0 digest GET, 1 locked, 2 notSupport, 3 alert stream, 4 Basic only */
     int conns;
     int bad_auth;                   /* an Authorization that did not check */
+    int basic;                      /* a Basic Authorization came */
+    char nc[16];                    /* the last Digest answer's nonce count */
     char last_auth[512];
 } fakedev_t;
 
@@ -373,7 +375,13 @@ static void *dev_main(void *arg)
         req[n] = 0;
         char method[8] = "";
         sscanf(req, "%7s", method);
-        if (!strstr(req, "Authorization:")) {
+        if (strcasestr(req, "\nAuthorization: Basic")) ++d->basic;
+        const char *dz = strcasestr(req, "\nAuthorization: Digest ");
+        if (dz) field(dz, "nc=", d->nc, sizeof d->nc);
+        if (d->mode == 4) {
+            send_all(fd, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"IP Camera\"\r\n"
+                         "Content-Length: 0\r\n\r\n");
+        } else if (!strstr(req, "Authorization:")) {
             send_all(fd, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest qop=\"auth\", realm=\"IP Camera(12345)\", "
                          "nonce=\"4e6f6e6365\", stale=\"FALSE\"\r\nContent-Length: 0\r\n\r\n");
         } else if (!auth_ok(req, method) || d->mode == 1) {
@@ -481,7 +489,18 @@ static void test_client(void)
     rc = hik_request(&c, "PUT", "/ISAPI/PTZCtrl/channels/1/continuous", "<PTZData/>", 3000, &out, &st, err,
                      sizeof err);
     CHECK(rc == HIK_OK && d.conns == before + 1, "one connection with the kept challenge: %d", d.conns - before);
+    CHECK(!strcmp(d.nc, "00000002"), "the nonce counted on for the second request (nc=%s)", d.nc);
     snap_jpeg_free(&out);
+
+    /* A Basic challenge (forgeable on plain HTTP): no password sent. */
+    hik_conn_t bc = c;
+    bc.www[0] = 0;
+    d.mode = 4;
+    rc = hik_request(&bc, "GET", "/ISAPI/System/deviceInfo", NULL, 3000, &out, &st, err, sizeof err);
+    CHECK(rc == HIK_EAUTH && d.basic == 0 && strstr(err, "Basic"), "Basic only: refused, nothing sent (%d, %d, %s)",
+          rc, d.basic, err);
+    snap_jpeg_free(&out);
+    d.mode = 0;
 
     hik_conn_t w = c;
     snprintf(w.pass, sizeof w.pass, "wrong");

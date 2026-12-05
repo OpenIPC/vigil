@@ -446,7 +446,9 @@ static int login_dhip(dahua_ctl_t *c, int port, int *auth, int *unreach, char *e
     if (c->fd < 0) return -3;
     c->dhip = 1;
     c->session = 0;
-    char *u = cJSON_PrintUnformatted(cJSON_CreateString(c->user));    /* the name, quoted for JSON */
+    cJSON *un = cJSON_CreateString(c->user);
+    char *u = un ? cJSON_PrintUnformatted(un) : NULL;    /* the name, quoted for JSON */
+    cJSON_Delete(un);
     char p1[CAM_USER_MAX * 6 + 128];
     snprintf(p1, sizeof p1, "{\"userName\":%s,\"password\":\"\",\"clientType\":\"Dahua3.0-Web3.0\","
              "\"loginType\":\"Direct\"}", u ? u : "\"admin\"");

@@ -744,13 +744,16 @@ Delete (asked first with a warning: its disks go into the first other
 group, its channels into the first group; no word typed), and Add group;
 each target's group (a drop-down); and a table of every channel (dimmed
 without a camera yet, set all the same) with a group per column: Main
-stream, Sub-stream, Snapshots (the record groups), and Copy (None or a
-group of redundant targets) where there is one. A channel's main stream
-moved takes its sub-stream and snapshots along where they were with it;
-what the file leaves unset shows as it records (the first group, the
-sub-stream beside the main). Save writes the targets' groups and
-`record_groups` (`cameras`, `sub`, `snap`: a list, or `all` for every
-channel; a copy group's `cameras` and `sub` both).
+stream, Sub-stream, Snapshots (Default or a record group: Default is
+where snapshots went before groups, `snapshot.path` or the recording
+disk's, and stays so until a group is picked), and Copy (None or a group
+of redundant targets) where there is one. A channel's main stream moved
+takes its sub-stream and snapshots along where they were with it; what
+the file leaves unset shows as it records (the first group, the
+sub-stream beside the main, snapshots Default). Save writes the targets'
+groups and `record_groups` (`cameras`, `sub`, `snap`: a list, or `all` for
+every channel; a copy group's `cameras` and `sub` both); when the groups
+are refused, the targets' groups go back as they were.
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,
