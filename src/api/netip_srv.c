@@ -111,6 +111,7 @@ enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
 enum { PB_NONE, PB_CLAIMED, PB_START, PB_ON };
 enum { TK_NONE, TK_CLAIMED, TK_START, TK_ON };
 #define FQ_WINDOW_S  (6 * 3600)        /* a file query reads the store this much at a time */
+#define FQ_WINDOWS   120                /* ... and at most this many times (a month) a request */
 #define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
 #define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
@@ -2076,8 +2077,18 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     int last_n = 0;
     /* The range a window at a time, until a page is full: a search over
      * months of recordings reads no more of the store than a page needs.
-     * A recording across a window's start was in the window before. */
+     * A recording across a window's start was in the window before. Only
+     * where something was recorded (the spans, from the chunk table): a
+     * range of years with nothing in it is no work; at most FQ_WINDOWS
+     * windows a request (the client asks on), and none once the server
+     * or the connection stops. */
+    rec_span_t *spv = NULL;
+    int nsp = pool ? rec_q_spans(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &spv) : 0;
+    int si = 0, windows = 0;
     for (time_t w0 = from; pool && w0 < to && put < FILES_PAGE;) {
+        while (si < nsp && spv[si].to_us <= (uint64_t)w0 * 1000000u) ++si;
+        if (si >= nsp || ++windows > FQ_WINDOWS || atomic_load(&g_stop) || atomic_load(&c->kill)) break;
+        if (spv[si].from_us > (uint64_t)w0 * 1000000u) w0 = (time_t)(spv[si].from_us / 1000000u);
         time_t w1 = to - w0 > FQ_WINDOW_S ? w0 + FQ_WINDOW_S : to;
         rec_seg_t *sg = NULL;
         int n = rec_q_segments(pool, ch + 1, sub, (uint64_t)w0 * 1000000u, (uint64_t)w1 * 1000000u, &sg);
@@ -2117,6 +2128,7 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         free(sg);
         w0 = w1;
     }
+    free(spv);
     /* A full page: the client will ask on from `last`. The files of that
      * second sent on this page are skipped then (and those of a page
      * before, if the second is the same). */
