@@ -111,7 +111,6 @@ enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
 enum { PB_NONE, PB_CLAIMED, PB_START, PB_ON };
 enum { TK_NONE, TK_CLAIMED, TK_START, TK_ON };
 #define FQ_WINDOW_S  (6 * 3600)        /* a file query reads the store this much at a time */
-#define FQ_WINDOWS   120                /* ... and at most this many times (a month) a request */
 #define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
 #define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
@@ -1442,6 +1441,34 @@ static cJSON *remote_devices(void)
     return a;
 }
 
+/* A channel with no camera, every field the schema's default (an empty
+ * enum is not a valid value): what the API's PUT of {"protocol": ""}
+ * makes. 0, or -1. */
+static int camera_empty(config_camera_t *cam)
+{
+    static config_camera_t def;
+    static int have;
+    if (!have) {
+        vigil_config_t *tmp = calloc(1, sizeof *tmp);
+        cJSON *doc = cJSON_Parse("{\"cameras\": [{\"protocol\": \"\"}]}");
+        schema_errors_t e = { 0 };
+        const schema_section_t *sec = NULL;
+        for (int i = 0; i < config_schema.n_sections && !sec; ++i)
+            if (!strcmp(config_schema.sections[i].key, "cameras")) sec = &config_schema.sections[i];
+        if (tmp && doc && sec &&
+            schema_section_from_json(&config_schema, sec, cJSON_GetObjectItem(doc, "cameras"), tmp, 1, &e) == 0 &&
+            tmp->n_cameras == 1) {
+            def = tmp->cameras[0];
+            have = 1;
+        }
+        cJSON_Delete(doc);
+        free(tmp);
+        if (!have) return -1;
+    }
+    *cam = def;
+    return 0;
+}
+
 /* A RemoteDeviceV3 written: the channels in the client's order, each its
  * camera on or off, the camera's address and login. An entry is the
  * camera it names (the same address and device channel; the same address
@@ -1509,12 +1536,12 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
     memset(&onvif, 0, sizeof onvif);
     /* The slots past the cameras configured may hold an older, longer
      * list's (config_get copies them all): cleared before the list grows. */
-    for (int j = cf->n_cameras; j < n && j < CHANNEL_MAX; ++j) memset(&cf->cameras[j], 0, sizeof cf->cameras[j]);
+    for (int j = cf->n_cameras; j < n && j < CHANNEL_MAX; ++j) camera_empty(&cf->cameras[j]);
     for (int i = 0; i < n && rc == 100; ++i) {
         const cJSON *e = cJSON_GetArrayItem(list, i), *d = dec[i];
         if (i >= cf->n_cameras) {
             if (want[i] == -2) continue;
-            memset(&cf->cameras[i], 0, sizeof cf->cameras[i]);
+            camera_empty(&cf->cameras[i]);
             cf->n_cameras = i + 1;
         }
         config_camera_t *cam = &cf->cameras[i];
@@ -1523,7 +1550,7 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
             continue;
         }
         if (want[i] == -2) {                        /* no camera there now */
-            if (cam->addr.protocol[0]) memset(&cam->addr, 0, sizeof cam->addr);
+            if (cam->addr.protocol[0]) camera_empty(cam);
             continue;
         }
         const char *proto = jstr(d, "Protocol"), *user = jstr(d, "UserName"), *pass = jstr(d, "PassWord");
@@ -1549,7 +1576,13 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
                 onvif_ch = i;
                 continue;
             }
-            memset(&cam->addr, 0, sizeof cam->addr);
+            {
+                /* the new camera's address from blank; its channel's other
+                 * settings (recording, name) stay */
+                config_camera_t blank;
+                if (camera_empty(&blank) == 0) cam->addr = blank.addr;
+                else memset(&cam->addr, 0, sizeof cam->addr);
+            }
             int rtsp = !strcasecmp(proto, "RTSP");
             const char *url = jstr(d, "MainRtspUrl");
             char uwhy[96];
@@ -1589,7 +1622,7 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
     /* The list is every channel's state: the channels after a shorter one
      * have no camera now (a local input stays, the Mode's). */
     for (int j = n; rc == 100 && j < cf->n_cameras && j < CHANNEL_MAX; ++j)
-        if (!cam_is(&cf->cameras[j].addr, "capture")) memset(&cf->cameras[j].addr, 0, sizeof cf->cameras[j].addr);
+        if (!cam_is(&cf->cameras[j].addr, "capture") && cf->cameras[j].addr.protocol[0]) camera_empty(&cf->cameras[j]);
     if (rc == 100) {
         schema_errors_t e = { 0 };
         config_rc_t r = config_replace(cf, &e);
@@ -2079,15 +2112,16 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
      * months of recordings reads no more of the store than a page needs.
      * A recording across a window's start was in the window before. Only
      * where something was recorded (the spans, from the chunk table): a
-     * range of years with nothing in it is no work; at most FQ_WINDOWS
-     * windows a request (the client asks on), and none once the server
-     * or the connection stops. */
+     * range of years with nothing in it is no work, and a page reaches the
+     * matching recordings however far into the range they are (XM's
+     * clients ask on only after a full page). None once the server or the
+     * connection stops. */
     rec_span_t *spv = NULL;
     int nsp = pool ? rec_q_spans(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &spv) : 0;
-    int si = 0, windows = 0;
+    int si = 0;
     for (time_t w0 = from; pool && w0 < to && put < FILES_PAGE;) {
         while (si < nsp && spv[si].to_us <= (uint64_t)w0 * 1000000u) ++si;
-        if (si >= nsp || ++windows > FQ_WINDOWS || atomic_load(&g_stop) || atomic_load(&c->kill)) break;
+        if (si >= nsp || atomic_load(&g_stop) || atomic_load(&c->kill)) break;
         if (spv[si].from_us > (uint64_t)w0 * 1000000u) w0 = (time_t)(spv[si].from_us / 1000000u);
         time_t w1 = to - w0 > FQ_WINDOW_S ? w0 + FQ_WINDOW_S : to;
         rec_seg_t *sg = NULL;

@@ -209,13 +209,26 @@ def main():
         files = fq.get("OPFileQuery") or []
         check(fq.get("Ret") == 100 and files and files[0]["FileName"].startswith("/idea0/") and
               files[0]["FileName"].endswith("[0].h264"), "OPFileQuery: CAM1's recording (%s)" % fq)
+        # a range of more than six hours (the windows the store is read in): the same files
+        fq13 = c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": {
+            "BeginTime": fmt(now - 13 * 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
+            "Event": "*", "StreamType": "0x00000000", "Type": "h264"}})
+        names = lambda q: [f["FileName"] for f in q.get("OPFileQuery") or []]
+        check(fq13.get("Ret") == 100 and names(fq13) and names(fq13)[:len(names(fq))] == names(fq),
+              "OPFileQuery over 13 hours (windows, nothing recorded in most): the same files (%d, %d)"
+              % (len(names(fq13)), len(names(fq))))
         if files:
             f0 = files[0]
             par = {"PlayMode": "ByName", "FileName": f0["FileName"], "StreamType": 0, "Value": 0, "TransMode": "TCP"}
             claim = {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
                 "Action": "Claim", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}}
+            # python-dvr's style: a Stop before any Start ends the claim, and a new one is taken
             r = c.json(1424, claim)
-            check(r.get("Ret") == 100, "playback claimed (%s)" % r)
+            r2 = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100 and r2.get("Ret") == 100, "a claim stopped before its start (%s %s)" % (r, r2))
+            r = c.json(1424, claim)
+            check(r.get("Ret") == 100, "playback claimed again after it (%s)" % r)
             c.send(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
                 "Action": "DownloadStart", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
             data, ids, end = bytearray(), set(), False
@@ -434,6 +447,19 @@ def main():
             cs = cams()
             check(r.get("Ret") == 100 and cs[0].get("name") == "Back" and cs[1].get("name") == "Front",
                   "ChannelTitle written (%s, %s)" % (r, [x.get("name") for x in cs[:2]]))
+            # a shorter list: the channels after it emptied; then the camera given back (its password too)
+            rd = c.json(1042, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid()}).get("NetWork.RemoteDeviceV3") or []
+            if len(rd) >= 2:
+                r = c.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid(), "NetWork.RemoteDeviceV3": rd[:1]})
+                cs = cams()
+                check(r.get("Ret") == 100 and len(cs) >= 1 and cs[0].get("protocol") and
+                      (len(cs) < 2 or not cs[1].get("protocol")),
+                      "RemoteDeviceV3 of one channel: the second emptied (%s %s)" % (r, [x.get("protocol") for x in cs[:2]]))
+                back = [rd[0], dict(rd[1], Decoder=[dict(rd[1]["Decoder"][0], PassWord=CAM_PASS)])]
+                r = c.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid(), "NetWork.RemoteDeviceV3": back})
+                cs = cams()
+                check(r.get("Ret") == 100 and len(cs) >= 2 and cs[1].get("protocol") == "netip",
+                      "... and given back (%s)" % r)
 
         # the log: root's logins and the alarm are in it, a page at a time
         lq = c.json(1442, {"Name": "OPLogQuery", "SessionID": c.sid(), "OPLogQuery": {
