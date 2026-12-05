@@ -38,16 +38,60 @@ black into every slot where a window was (once at once, and once more
 200 ms later: a picture already on its way still comes out at the old
 rectangle), and reads the windows back from it.
 
-**Snapshots and the zero channel.** A channel's picture for a snapshot
+**Snapshots and the Console's video.** A channel's picture for a snapshot
 (`snapshot.source: nvr`) is its window as the display shows it, at the
 size the scaler made it for the tile (624x352 in a 2x2 at 1280x720), as on
 HiSilicon; the Console's video is each tile's window, drawn into the
 screen under the UI. HDAL lends the frame the display reads
-(`hd_videoout_pull_out_buf` through a running channel's line); where it
-lends none, the first frame is read as it is, a few display frames behind
-at most. The open libhdal lends none on the open modules: open_vpd has no
-`VPD_GET_VG_BUFFER` ("vpd: unknown ioctl V 22"), so vigild logs once "the
-display lends no frame (-11)" and reads the first frame.
+(`hd_videoout_pull_out_buf` through a running channel's line; the open
+libhdal does on open_vpd since its `VPD_GET_VG_BUFFER`, and vigild logs
+once "the display lends its frames"). Where it lends none (an older
+open_vpd: "vpd: unknown ioctl V 22", vigild logs "the display lends no
+frame") or none comes within the wait (open_vpd lends a frame only as a
+new picture arrives, so a pull waits while no stream moves), the first
+frame of the plane is read as it is, a few display frames behind at
+most.
+
+**The zero channel's stream** (`zero_channel.stream`): LCD310's
+write-back of the desktop (the video plane and the UI mixed, as the
+monitor shows them), scaled by the display to the stream's size, into a
+user block (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`, a get on the display's
+control path), pushed into an encoder path of its own
+(`hd_videoenc_push_in_buf`, H.264 High or H.265 Main, CBR at
+`zero_channel.kbps`, a keyframe every two seconds) and its bitstream
+pulled, `zero_channel.fps` times a second, from a thread; RTSP `/ch0` and
+the Console's video as on the other platforms. At most 1280x720 (the
+encoder's reference pool, `ENC_REF_POOL`, is laid out for that), width
+and height multiples of 16. A library or driver without the write-back
+refuses the first one (the vendor's NA51103 library answers -10; the open
+libhdal before its write-back too): vigild then logs "the display is not
+written back here", `GET /api/v1/system/zero_stream` says so, and the
+Console keeps its pictures.
+
+**The Console's JPEG encoder** (`hal_zero_jpeg`): kvm.c's whole pictures
+through `hd_videoenc`'s JPEG on a second encoder path, the picture copied
+into a user block as 4:2:0 with the chroma Cr first. Refused once (an
+encoder without user pushes), kvm.c encodes in software from then on.
+
+**Colour** (`display.picture`): HDAL has no colour parameter for the
+display, in the vendor's library either; a board's own application
+writes LCD310's colour blocks through the display driver's files,
+`/proc/flcd300/{brightness, contrast, hue, hue_sat, sharpness, ce,
+ygamma}`, `<plane> <values>` each, which the vendor's flcd300 and the open
+`open_flcd300` both take. vigild writes planes 0 (video) and 1 (UI) the
+same, so a preset looks alike on the tiles and the UI (as HiSilicon's CSC
+on its video and graphics layers). The driver's own start is not the
+picture unchanged (contrast enhancement on at strength 20, a gamma curve
+loaded), so once the display is up vigild writes neutral: brightness 0,
+contrast 128 (mode 0), hue 0 and saturation 128 in all six sectors (that
+block off), sharpness off, contrast enhancement off, gamma off. vigil's
+0..100 (50 unchanged) maps linearly on each side of 50: luma onto
+brightness -127..127, contrast and saturation onto 0..255 (128 unity),
+hue onto -45..45 degrees in every sector. Sharpness is not used, as on
+HiSilicon (50 is "the display's own", here off; what the filter's gains
+do above it is not known). Without the files (no `/proc/flcd300/contrast`)
+the colour is left as it is and `display.picture` is reported as not on
+this board.
 
 **Digital zoom and fill** are the scaler's input crop
 (`HD_VIDEOPROC_PARAM_IN_CROP`, on its 8 x 2 steps): the zoomed part of the
@@ -63,12 +107,6 @@ showed no effect.
 
 Not yet:
 
-- **Colour** (`display.picture`): HDAL has no parameter for the display's
-  colour. The LCD310 driver has its own (`LCD300_IOC_GET_IQ` /
-  `SET_IQ`: brightness, contrast, sharpness; `SET_HUESAT`: six hue and
-  saturation sectors, ioctls of the planes' `/dev/fb*`), outside HDAL; using them needs each
-  control's neutral value (what the driver starts with on a board), and
-  qemu-bench's display model has no colour stage to check them against.
 - **Audio** (HDMI sound, talk from the recorder): the open libhdal's audio
   units (`hd_audioout_*`, `hd_audiocap_*`) return `HD_ERR_NOT_SUPPORT`. What
   vigil needs from it: `hd_audioout_init`, `_open(HD_AUDIOOUT_0_IN_0,
@@ -78,21 +116,80 @@ Not yet:
   `hd_audioout_push_in_buf` of PCM frames from a `HD_COMMON_MEM_USER_BLK`
   block, as its `user_audioout` sample does; for talk, `hd_audiocap_*` with
   `pull_out_buf`. Not written in vigil yet (nothing to run it against).
-- **The zero channel's stream** (`zero_channel.stream`): needs the display
-  read back into memory (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`; the LCD310
-  driver has `LCD300_IOC_SET_WRITEBACK` / `SET_WBADDR_EX`), not in the open
-  libhdal, then the encoder (`hd_videoenc`, which the open libhdal has).
-  The Console's pictures do not need it. The platform's JPEG encoder for
-  them (`hal_zero_jpeg`) could be `hd_videoenc`'s JPEG through
-  `push_in_buf`; the pictures are encoded in software meanwhile.
-- **Analog inputs** (VCAP on NA51068 DVRs, the AHD inputs of NA51103 DVRs):
-  `hal_cap_*` over `hd_videocap` (the open libhdal has its capture host
-  and its bound lines: videocap -> videoproc -> videoout for the tiles,
-  videocap -> [videoproc ->] videoenc for recording) and the boards'
-  decoder chips through `src/platform/afe`. Not started.
-- **The hardware cursor**: LVGL draws the pointer. The LCD310 has a cursor
-  plane (plane 2, `/dev/fb2`, 64x64; `LCD300_IOC_SET_IOCURSOR` to place
-  and show it); HDAL has no call for it.
+- **Analog inputs** (VCAP on NA51068 DVRs, the AHD inputs of NA51103 DVRs)
+  and **the hardware cursor**: not written; the plan is below.
+
+## Plan: analog capture on NA51068 DVRs, and the hardware cursor
+
+Nothing of this is written or run. Register values come only from the
+decoder chips' tables `src/platform/afe` already has (generated from the
+vendor drivers and datasheets, `docs/afe.md`); none is to be guessed here.
+
+**Which HDAL.** The NT9832x SDK's `libhdal.a` (+ `libvos.a`) on the
+boards' own modules, or the open libhdal once its NA51068 backend lands
+(`src/na51068` in opennovatek: the entity-fd encoding, vpd and trigger
+structure sizes, the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from
+NA51103). `hal_novatek.c` builds against the SDK's headers already
+(checked with `-fsyntax-only`, not linked or run).
+
+**The capture host, as a board's module_init sets it up** (the open
+libhdal's `tools/hdal-cap.c`, `init_capture()`, is the worked example on
+NA51103; NA51068's vcap differs in its VI count and modes):
+`hd_videocap_drv_set` with `INIT_HOST` (each VI's mode: one channel, or
+2 / 4 channels time-multiplexed on a port), `REGISTER_VI` per VI (its
+source `XCAP<n>`, BT.656, the time-division mode and channel-id
+extraction matching the decoder chip's port set-up, the latch edge, the
+clock pin), `VI_VPORT` (clock inversion), `VI_CH_PARAM` `VCH_ID` per
+channel (videocap device *n* is the channel with VCH id *n*) and
+`VI_CH_NORM` per channel (its size, progressive / interlaced, the data
+rate). These follow from what the decoder chip is set to send:
+`afe_plan.c` already turns a mode (inputs x format) into each chip
+port's multiplexing (`afe_port_cfg_t`); a NA51068 table maps chip port ->
+VI (`XCAP<n>`) per board (from the board's own application or device
+tree, not guessed), and the VI's TDM / channel-id settings from the
+port's multiplexing.
+
+**The decoder chips.** `afe_i2c_linux.c` on the board's I2C bus (the
+Xiongmai DVRs reach theirs through `XmGpioI2c`: `afe_i2c_open_gpioi2c`;
+which bus and address is per board), `afe_probe` and `afe_init`, then
+`afe_plan` / `afe_plan_apply` for the mode in force
+(`hal_mode_set`, Operation > Mode: every physical input used, the rate
+capped rather than inputs dropped). The chips qemu-bench models on these
+boards (`nt98321`: the AHB80N04R-MH's and AHB88N04R-LM's AHD decoder) are
+where it can be run first.
+
+**The lines**, as the open libhdal builds them (the vendor's graphs word
+for word): live view `videocap -> videoproc -> videoout` into the
+channel's window (the same window, crop and black handling as a decoded
+channel: `place()`), recording `videocap -> [videoproc ->] videoenc`
+(main stream at the input's size; the sub-stream `hal_cap_sub_start` a
+second path through a videoproc at a quarter), the access units pulled
+(`hd_videoenc_pull_out_buf` / `recv_list`) and handed to `hal_cap_cb`
+from a thread, as `venc_reader.c` does on HiSilicon; `hal_cap_jpeg` a JPEG path
+of the same capture; `hal_cap_signal` / `hal_cap_status` from the
+decoder chip (`afe_detect`, `afe_video_loss`), not the capture. `hal_analog_caps`,
+`hal_pic_set` (the chip's brightness etc.) and coax control are
+`src/platform/afe`'s, SoC-neutral. The media memory: the capture and
+encoder pools (`HD_COMMON_MEM_*` for VCAP out, ENC_OUT / ENC_REF) laid out
+in `pools_init()` from the mode's budget, as `hi_dvr_plan` does.
+
+**Order of work**: (1) `hd_videocap` live view of one input into its
+tile in qemu-bench's `nt98321` machine; (2) all inputs of a mode; (3)
+recording through `hal_cap_start`; (4) sub-streams and `hal_cap_jpeg`;
+(5) the Mode table's budgets for NA51068.
+
+**The hardware cursor.** LVGL draws the pointer into the UI plane now.
+LCD310 has a cursor plane (plane 2, `/dev/fb2`: 64x64, 4 bits a pixel,
+15 colours and transparent). HDAL has no call for it; the driver's
+`LCD300_IOC_SET_IOCURSOR` on `/dev/fb2` takes a pointer to a 32-bit
+`struct fb_cursor` (`FB_CUR_SETPOS` to place it, the image and colour
+map to set it, enable 1 / 0 to show and hide it; the vendor's and
+`open_flcd300-pip`'s alike). The plan: an optional `hal_ui` hook that
+the UI's pointer code calls with its position (and, once, its image,
+converted to the 15-colour map), LVGL's own pointer kept where the hook
+is absent or refused; on Novatek that hook writes `/dev/fb2`. Margins
+move the cursor plane like the UI plane (its position mapped through
+the inner rectangle). Not on HDAL's path, so it needs no library change.
 
 ## Build
 
@@ -115,7 +212,14 @@ Use the headers that match the library: NA51103's and NA51068's differ
 Nothing has run on a board. In qemu-bench's `nt98332` machine, AArch32,
 OpenIPC's 5.10 kernel with the open modules (opennovatek, NA51103) and the
 open libhdal, at 1280x720, two NETIP cameras (`tests/netip_server.py`,
-640x360 H.264 colour bars) in the 2x2 view:
+640x360 H.264 colour bars) in the 2x2 view. The first runs (the list
+straight below) were on the open modules and libhdal before their display
+pulls and write-back, and qemu-bench's models still taking 4:2:0 chroma
+Cb first; the later ones (the second list) on opennovatek's open modules
+and libhdal with the display pulls (open_vpd's `VPD_GET_VG_BUFFER`) and
+`HD_VIDEOOUT_PARAM_WRITEBACK_BUF` (not merged there yet), in a qemu-bench
+whose models hold 4:2:0 chroma Cr first (NV21) as the chips do (not
+merged there yet either):
 
 - each tile shows its own picture with the UI over it, the empty tiles
   black; vigild stopped cleanly;
@@ -131,3 +235,42 @@ open libhdal, at 1280x720, two NETIP cameras (`tests/netip_server.py`,
   left of the zoomed window;
 - `display.video_aspect: fill` with 16:9 cameras in 16:9 tiles (no crop
   needed: the tile's whole rectangle); a fill that crops was not seen.
+
+With the display pulls, the write-back and NV21:
+
+- the tiles, snapshots and the Console show the bars in their colours
+  (white, yellow, cyan, green, magenta, red, blue), the frames lent by
+  `hd_videoout_pull_out_buf` ("the display lends its frames");
+- the colour files read back neutral after start (brightness 0, contrast
+  128 mode 0, hue 0, saturation 128 x6 with that block off, sharpness and
+  contrast enhancement off, gamma off), on both planes; `soft` and `vivid`
+  change the emulator's screen as expected on the tiles and the UI alike
+  (`soft`: white 255 -> 240, black 0 -> 16; `vivid`: the UI's dark grey
+  darker, its light grey lighter). qemu-bench's LCD310 applies brightness,
+  contrast, hue and saturation (its own approximation of the hardware's
+  arithmetic) but not contrast enhancement or sharpness: those two were
+  only read back from the driver's files, never seen. Hue is not changed
+  by any preset and was not looked at;
+- the zero channel's stream: RTSP `/ch0` recorded with ffmpeg and decoded
+  without an error, H.264 High 1280x720 at 10 fps (a keyframe every 20
+  pictures) and H.265 Main 640x352 at 15 fps: the screen, both tiles'
+  video and the UI, in its colours; stopped and started again with
+  another codec and size; the Console's hello says `"stream": true`. A
+  moving part of a tile may show twice in one picture (the write-back
+  reading a frame the scaler is still writing; not looked at on
+  hardware). Once, at 1280x720 with the host heavily loaded, the
+  emulated encoder timed out a few pictures ("venc: job_code ...
+  time-out") and the stream ran at about one picture a second until it
+  was restarted; not seen again;
+- on the earlier modules and libhdal (no pulls, no write-back): vigild
+  logs "the display lends no frame" and reads the plane, snapshots and
+  the Console work as before, the stream does not start ("the display is
+  not written back here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: -1)", the
+  zero_stream state saying so), the JPEG encoder refuses (-11) and kvm.c
+  encodes in software;
+- the Console's pictures with the JPEG encoder: no refusal logged and the
+  pictures right in colour, but nothing counts which pictures the
+  hardware made, so its use is not proven;
+- twice of about ten boots, the kernel panicked as the two decoders
+  opened (`open_h26xdec`'s `kdrv_videodec_h26x_open` calls `vzalloc`
+  from the job callback's tasklet): an open-module bug, not vigild's.
