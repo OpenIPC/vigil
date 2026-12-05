@@ -26,14 +26,14 @@ foreach(_l ${_libs})
       message(FATAL_ERROR "objcopy of ${_lib}/lib${_l}.a failed (${_rc})")
     endif()
     list(APPEND VIGIL_PLATFORM_LIBS ${_uc}/lib${_l}.a)
+    # A changed archive copied again (configure runs again before the link).
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_lib}/lib${_l}.a)
   endif()
 endforeach()
 list(APPEND VIGIL_PLATFORM_LIBS -Wl,--end-group
   # musl's 128 KiB thread stacks are too small for the API's handlers
   # (hi3520dv200.cmake).
   -Wl,-z,stack-size=1048576 -Wl,-z,noexecstack m)
-# Rebuilt when an archive changes.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_lib}/libmpi.a)
 
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)
