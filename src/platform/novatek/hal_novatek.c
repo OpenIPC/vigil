@@ -47,6 +47,9 @@
 #include "nvt_hal.h"
 
 #define NVT_CH_MAX   32             /* decoders and windows vigil drives at once */
+/* Each channel is one input of the display: the family's headers say how
+ * many there are (32 on NA51068, 128 on NA51103). */
+_Static_assert(NVT_CH_MAX <= HD_VIDEOOUT_MAX_IN, "more channels than the display has inputs");
 #define DEC_MAX_W    1920
 #define DEC_MAX_H    1088
 #define SEND_MS      200            /* hd_videodec_send_list's wait for room */
