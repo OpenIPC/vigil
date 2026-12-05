@@ -23,6 +23,8 @@
 #include "ai_events.h"
 #include "ai_img.h"
 #include "au_norm.h"
+#include "bak_jobs.h"
+#include "bak_rec.h"
 #include "hal_capture.h"
 #include "logbook.h"
 #include "mp4.h"
@@ -35,6 +37,7 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "snap_store.h"
+#include "snap_where.h"
 #include "sps.h"
 
 #include "rec_fill.h"
@@ -690,6 +693,131 @@ static void test_ring(void)
     CHECK(alive == 0, "the freed chunks stay free: %d closed", alive);
     rec_pool_unmount(&p);
     rec_pool_free(&p);
+}
+
+/* Segments (record.block) in the pool: the writer keeps the marks the
+ * store put on the AUs (rec_au_t.seg, event) in the fragments it writes,
+ * through the journal and a rebuild; the chunks are filled whole all the
+ * same; the segments read back between the marks and at gaps, each with
+ * its bytes and kind, while the spans stay one stretch. The marks are
+ * made here as rec_store does: the first keyframe 20 s after a segment
+ * began. */
+typedef struct {
+    uint64_t start;
+    int      open;
+} segmk_t;
+
+static uint64_t record_segs(rec_pool_t *p, int cam, uint64_t t0, int secs, unsigned seg_s, int event, segmk_t *m)
+{
+    uint64_t t = t0;
+    for (int i = 0; i < secs * 25; ++i, t += FRAME) {
+        const clip_t *c = &g_h264;
+        vg_au_t au = { .codec = c->codec, .data = c->au[i % c->n].p, .len = c->au[i % c->n].len, .pts_us = t,
+                       .key = c->au[i % c->n].key };
+        rec_au_t *a = rec_au_from(cam, 0, &au, t, 0);
+        if (!a) continue;
+        if (a->key && (!m->open || t >= m->start + (uint64_t)seg_s * 1000000)) {
+            a->seg = 1;
+            m->open = 1;
+            m->start = t;
+        }
+        a->event = (uint8_t)event;
+        rec_pool_put(p, a);
+        free(a);
+        if (i % 25 == 24) rec_pool_tick(p, (time_t)(t / 1000000), t);
+    }
+    return t;
+}
+
+static int segs_of(rec_pool_t *p, uint64_t from, uint64_t to, rec_seg_t **sg, const char *what)
+{
+    int n = rec_q_segments(p, 1, 0, from, to, sg);
+    for (int i = 0; i < n; ++i)
+        printf("  %s: segment %.2f .. %.2f, %llu KiB, %s\n", what, ((double)(*sg)[i].from_us - (double)T0) / 1e6,
+               ((double)(*sg)[i].to_us - (double)T0) / 1e6, (unsigned long long)((*sg)[i].bytes >> 10),
+               (*sg)[i].event ? "event" : "continuous");
+    return n;
+}
+
+static void test_segments_pool(void)
+{
+    char dir[600], path[700];
+    snprintf(dir, sizeof dir, "%s/segments", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 12);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 12, "a pool of 12 chunks of 1 MiB");
+    segmk_t m = { 0 };
+    /* 70 s continuous, then 30 s for an event without a pause. */
+    uint64_t t = record_segs(&p, 0, T0, 70, 20, 0, &m);
+    m.open = 0;
+    t = record_segs(&p, 0, t, 30, 20, 1, &m);
+    rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    rec_seg_t *sg;
+    int n = segs_of(&p, T0, t, &sg, "pool");
+    int ok = n == 6, joined = 1;
+    uint64_t bytes = 0;
+    for (int i = 0; ok && i < n; ++i) {
+        bytes += sg[i].bytes;
+        if (i) joined &= sg[i].from_us >= sg[i - 1].to_us && sg[i].from_us - sg[i - 1].to_us < 500000;
+        uint64_t len = sg[i].to_us - sg[i].from_us;
+        ok &= i == 3 || i == 5 ? len <= 20500000 : len >= 19500000 && len <= 22500000;
+        ok &= sg[i].event == (i >= 4);
+    }
+    CHECK(ok && joined && sg[0].from_us == T0, "70 s by 20 s and 30 s of an event: 6 segments, end to end, %d", n);
+    /* The chunks are filled whole: closed only when full. */
+    int closed = 0, full = 1;
+    uint64_t data = 0;
+    for (uint32_t i = 0; i < p.n; ++i) {
+        const rec_chunk_t *c = &p.tab[i];
+        if (c->state != RC_CLOSED && c->state != RC_OPEN) continue;
+        data += c->bytes - REC_VGCH_SIZE - c->init_len;
+        if (c->state != RC_CLOSED) continue;
+        ++closed;
+        full &= c->bytes + (128u << 10) > p.chunk_bytes;
+    }
+    CHECK(closed >= 3 && full, "the chunks filled whole (%d closed)", closed);
+    CHECK(bytes > data - data / 50 && bytes <= data, "the segments' bytes are the chunks' video: %llu of %llu",
+          (unsigned long long)bytes, (unsigned long long)data);
+    free(sg);
+    rec_span_t *sp;
+    int ns = rec_q_spans(&p, 1, 0, T0, t, &sp);
+    CHECK(ns == 1, "one span on the timeline: %d", ns);
+    free(sp);
+    /* A range in the middle: the segments it touches, whole. */
+    n = rec_q_segments(&p, 1, 0, T0 + 30000000, T0 + 31000000, &sg);
+    CHECK(n == 1 && sg[0].from_us < T0 + 30000000 && sg[0].to_us > T0 + 31000000, "one segment, whole: %d", n);
+    free(sg);
+
+    /* A pause: what follows is a segment of its own. */
+    rec_pool_break(&p, 0, 0);
+    m.open = 0;
+    uint64_t t2 = record_segs(&p, 0, t + 10000000, 10, 20, 0, &m);
+    n = rec_q_segments(&p, 1, 0, T0, t2, &sg);
+    CHECK(n == 7 && sg[6].from_us >= t + 10000000 && !sg[6].event, "after a pause: %d segments", n);
+    free(sg);
+
+    /* Through the journal (no table saved since), and a rebuild. */
+    rec_pool_tick(&p, (time_t)(t2 / 1000000) + 120, t2 + 120000000);
+    rec_pool_unmount(&p);
+    CHECK(rec_pool_mount(&p, &cfg, (time_t)(t2 / 1000000)) == 0, "mounted again");
+    n = rec_q_segments(&p, 1, 0, T0, t2, &sg);
+    CHECK(n == 7 && sg[4].event && !sg[3].event, "after a restart: %d segments", n);
+    free(sg);
+    rec_pool_unmount(&p);
+    static const char *const files[] = { "index/chunks.a", "index/chunks.b", "index/journal", "index/events.log" };
+    for (int i = 0; i < 4; ++i) {
+        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        unlink(path);
+    }
+    CHECK(mount_full(&p, &cfg) == 0, "rebuilt");
+    n = segs_of(&p, T0, t2, &sg, "rebuilt");
+    CHECK(n == 7 && sg[4].event && !sg[3].event && !sg[6].event, "the marks in the chunks: %d segments", n);
+    free(sg);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
 }
 
 /* A quota shared by two cameras: what they keep together stays under its
@@ -1790,26 +1918,79 @@ static void test_pre_buffer(void)
     rec_pre_free(&p);
 }
 
-/* The post: a detection's end, its post_s, a later end extends it. */
+/* The post: an event's end, its post_s, a later end extends it, each
+ * kind of event its own. */
 static void test_post(void)
 {
     cam_events_reset();
     rec_sched_set_post(10);
-    rec_sched_event(3, 0, 1000);
-    CHECK(rec_sched_event_on(3, 1009) && !rec_sched_event_on(3, 1010) && !rec_sched_event_on(2, 1005),
+    rec_sched_event(3, CH_EV_MOTION, 0, 1000);
+    CHECK(rec_sched_events(3, 1009) == SCHED_EV_MOTION && !rec_sched_events(3, 1010) && !rec_sched_events(2, 1005),
           "post: 10 s after the end");
-    rec_sched_event(3, 0, 1003);
-    rec_sched_event(3, 0, 1001);
-    CHECK(rec_sched_event_on(3, 1012) && !rec_sched_event_on(3, 1013), "post: the later end counts");
+    rec_sched_event(3, CH_EV_MOTION, 0, 1003);
+    rec_sched_event(3, CH_EV_MOTION, 0, 1001);
+    CHECK(rec_sched_events(3, 1012) && !rec_sched_events(3, 1013), "post: the later end counts");
+    rec_sched_event(3, CH_EV_HUMAN, CH_EV_MOTION, 1100);
+    CHECK(rec_sched_events(3, 1105) == SCHED_EV_AI, "a person: AI, not motion");
     /* Through the camera events: held, then 10 s after its stop. */
     cam_event_report_at(4, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, 2000);
-    CHECK(rec_sched_event_on(4, 2100), "held: on");
+    CHECK(rec_sched_events(4, 2100) == SCHED_EV_MOTION, "held: on");
     cam_event_report_at(4, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 2200);
-    CHECK(rec_sched_event_on(4, 2209) && !rec_sched_event_on(4, 2210), "a stop: on for post_s");
-    /* Video loss is not a detection. */
+    CHECK(rec_sched_events(4, 2209) && !rec_sched_events(4, 2210), "a stop: on for post_s");
+    cam_event_report_at(4, CH_EV_ALARM_IN, CAM_EV_START, CAM_EV_SRC_API, NULL, 2300);
+    CHECK(rec_sched_events(4, 2301) == SCHED_EV_ALARM, "an alarm input: alarm");
+    cam_event_report_at(4, CH_EV_ALARM_IN, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 2301);
+    /* Video loss is no kind a row records on. */
     cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_START, CAM_EV_SRC_API, NULL, 3000);
     cam_event_report_at(5, CH_EV_VIDEO_LOSS, CAM_EV_STOP, CAM_EV_SRC_API, NULL, 3001);
-    CHECK(!rec_sched_event_on(5, 3002), "video loss records nothing");
+    CHECK(!rec_sched_events(5, 3002), "video loss records nothing");
+    cam_events_reset();
+}
+
+/* What a stream records: its Record Mode, then the Record week's rows,
+ * each on its own kind of event. */
+static void test_sched_rows(void)
+{
+    cam_events_reset();
+    rec_sched_set_post(10);
+    rec_week_t w[CHANNEL_MAX];
+    memset(w, 0, sizeof w);
+    for (int i = 6; i < 12; ++i) w[i].set = 1;
+    unsigned char row[6] = { SCHED_EV_CONT, SCHED_EV_MOTION, SCHED_EV_AI, SCHED_EV_ALARM, SCHED_EV_POS, 0 };
+    for (int i = 0; i < 6; ++i)
+        for (int d = 0; d < 7; ++d) memset(w[6 + i].slot[d], row[i], REC_SCHED_SLOTS);
+    rec_sched_set(REC_SCHED_RECORD, w, CHANNEL_MAX);
+    time_t t = 50000;
+    CHECK(rec_sched_record(6, 0, t) == REC_ON && rec_sched_record(0, 0, t) == REC_ON &&
+              rec_sched_record(7, 0, t) == REC_WAIT && rec_sched_record(10, 0, t) == REC_WAIT &&
+              rec_sched_record(11, 0, t) == REC_OFF,
+          "continuous records; no week records; event rows wait; nothing drawn: off");
+    CHECK(rec_sched_record(6, 1, t) == REC_STOPPED, "a sub-stream's default: stop");
+    for (int ch = 7; ch <= 9; ++ch) cam_event_report_at(ch, CH_EV_MOTION, CAM_EV_START, CAM_EV_SRC_API, NULL, t);
+    CHECK(rec_sched_record(7, 0, t + 1) == REC_ON && rec_sched_record(8, 0, t + 1) == REC_WAIT &&
+              rec_sched_record(9, 0, t + 1) == REC_WAIT,
+          "motion: the motion row records, the AI and alarm rows do not");
+    cam_event_report_at(8, CH_EV_VEHICLE, CAM_EV_START, CAM_EV_SRC_API, NULL, t + 2);
+    rec_sched_alarm(9, t + 20);
+    CHECK(rec_sched_record(8, 0, t + 3) == REC_ON && rec_sched_record(9, 0, t + 3) == REC_ON,
+          "a vehicle: the AI row; an alarm rule's record action: the alarm row");
+    CHECK(rec_sched_record(10, 0, t + 3) == REC_WAIT, "POS: nothing reports it yet");
+    rec_mode_t m[CHANNEL_MAX];
+    for (int i = 0; i < CHANNEL_MAX; ++i) m[i] = (rec_mode_t){ REC_MODE_AUTO, REC_MODE_STOP, 1 };
+    m[11] = (rec_mode_t){ REC_MODE_MANUAL, REC_MODE_AUTO, 0 };
+    m[6] = (rec_mode_t){ REC_MODE_STOP, REC_MODE_MANUAL, 1 };
+    rec_sched_set_modes(m, CHANNEL_MAX);
+    CHECK(rec_sched_record(11, 0, t) == REC_ON && rec_sched_record(11, 1, t) == REC_OFF &&
+              rec_sched_record(6, 0, t) == REC_STOPPED && rec_sched_record(6, 1, t) == REC_ON,
+          "Record Mode: manual records whatever the week, auto follows it, stop never");
+    /* The Snapshot week, with the channel's snapshots on or off. */
+    rec_sched_set(REC_SCHED_SNAP, w, CHANNEL_MAX);
+    CHECK(rec_sched_snap(6, t) == SCHED_EV_CONT && rec_sched_snap(7, t) == SCHED_EV_MOTION && !rec_sched_snap(0, t) &&
+              !rec_sched_snap(11, t),
+          "Snapshot week: its rows; none without one; none with snapshots off");
+    rec_sched_set_modes(NULL, 0);
+    rec_sched_set(REC_SCHED_RECORD, NULL, 0);
+    rec_sched_set(REC_SCHED_SNAP, NULL, 0);
     cam_events_reset();
 }
 
@@ -2017,6 +2198,22 @@ static void test_prepost_run(int layout)
             free(sp);
         }
     }
+    /* CAM1's segments: the recording that started again for the second
+     * event is a segment of its own though the span goes on; a copy's
+     * segments are the same ones, given once by the view. */
+    for (int w = 0; w < 3; w += 2) {
+        if (!where[w]) continue;
+        rec_seg_t *sg;
+        int n = rec_q_segments(where[w], 1, 0, base - 1000000, end, &sg);
+        for (int i = 0; i < n; ++i)
+            printf("  %s: %s segment %.2f .. %.2f, %llu KiB\n", tag, what[w], REL(sg[i].from_us), REL(sg[i].to_us),
+                   (unsigned long long)(sg[i].bytes >> 10));
+        CHECK(n == 3 && NEAR(REL(sg[0].from_us), 15.0) && sg[1].from_us - sg[0].to_us < 500000 &&
+                  REL(sg[1].from_us) > 33 && REL(sg[1].from_us) < 39 && NEAR(REL(sg[1].to_us), 50.0) &&
+                  NEAR(REL(sg[2].from_us), 65.0) && NEAR(REL(sg[2].to_us), 82.0),
+              "%s: %s: three segments, the second from the second event's recording (%d)", tag, what[w], n);
+        free(sg);
+    }
     /* CAM2: continuous to the GOP after 30.3; the event's pre from 40;
      * the post's end (57) and continuous from 60 one span. */
     rec_span_t *sp1;
@@ -2089,6 +2286,128 @@ static void test_prepost_run(int layout)
     free(sp1);
     rec_store_shutdown();
     for (int i = 0; i < 3; ++i) rm_rf(dir[i]);
+}
+
+/* Segments through the store, as the channels record (rec_store.h): by
+ * time, a new one where the kind changes and where recording starts
+ * again, then by size; the same through the backup jobs' source, which
+ * lists each segment and writes each to a file of its own. */
+static void test_segments_store(void)
+{
+    char dir[192], out[256];
+    snprintf(dir, sizeof dir, "%.150s/segstore", g_work);
+    snprintf(out, sizeof out, "%.150s/segstore-bak", g_work);
+    rm_rf(dir);
+    rm_rf(out);
+    rec_store_cfg_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.allow_rootfs = 1;
+    sc.check_s = 1;
+    sc.retry_s = 1;
+    sc.pool = pool_cfg(dir, 4, 40);
+    sc.seg_s = 20;
+    rec_store_configure(&sc);
+    int up = 0;
+    for (int i = 0; i < 300 && !up; ++i) {
+        rec_target_status_t ts[REC_TARGETS];
+        int n = rec_store_targets(ts, REC_TARGETS);
+        up = n == 1 && ts[0].state == RP_READY && ts[0].chunks && ts[0].chunks == ts[0].want;
+        if (!up) usleep(20000);
+    }
+    CHECK(up, "segments: the store is up");
+    if (!up) {
+        rec_store_shutdown();
+        return;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    uint64_t base = ((uint64_t)now.tv_sec - 5) * 1000000;
+#define REL(u) (((double)(u) - (double)base) / 1e6)
+    /* 0..70 continuous, 70..85 for an event, a pause, 90..100 continuous. */
+    for (int i = 0; i < 100 * 25; ++i) {
+        uint64_t t = base + (uint64_t)i * FRAME;
+        double s = i / 25.0;
+        if (s >= 85 && s < 90) {
+            if (i == 85 * 25) rec_store_break(0, 0);
+            continue;
+        }
+        rec_store_kind(0, 0, s >= 70 && s < 85);
+        vg_au_t au;
+        clip_au(&g_h264, i, t, 0, NULL, &au);
+        rec_store_put_at(0, 0, &au, t);
+        if (i % 25 == 24) rec_store_sync();
+    }
+    rec_store_sync();
+    rec_pool_t *p = rec_store_pool();
+    rec_seg_t *sg;
+    int n = rec_q_segments(p, 1, 0, base, base + 101000000ull, &sg);
+    for (int i = 0; i < n; ++i)
+        printf("  store: segment %.2f .. %.2f, %llu KiB, %s\n", REL(sg[i].from_us), REL(sg[i].to_us),
+               (unsigned long long)(sg[i].bytes >> 10), sg[i].event ? "event" : "continuous");
+    static const double from[] = { 0, 20, 40, 60, 70, 90 };
+    int ok = n == 6;
+    for (int i = 0; ok && i < 6; ++i)
+        ok = REL(sg[i].from_us) >= from[i] - 0.05 && REL(sg[i].from_us) < from[i] + 2.6 && sg[i].event == (i == 4);
+    CHECK(ok, "by 20 s, the event, after the pause: 6 segments (%d)", n);
+    uint64_t per_s = n >= 1 ? sg[0].bytes / 20 : 0;
+    free(sg);
+
+    /* By size: about 15 s of it each. */
+    sc.seg_s = 0;
+    sc.seg_bytes = per_s * 15;
+    rec_store_configure(&sc);
+    uint64_t b2 = base + 100000000ull;
+    for (int i = 0; i < 60 * 25; ++i) {
+        uint64_t t = b2 + (uint64_t)i * FRAME;
+        rec_store_kind(0, 0, 0);
+        vg_au_t au;
+        clip_au(&g_h264, i, t, 0, NULL, &au);
+        rec_store_put_at(0, 0, &au, t);
+        if (i % 25 == 24) rec_store_sync();
+    }
+    rec_store_break(0, 0);
+    rec_store_sync();
+    rec_store_sync();
+    n = rec_q_segments(p, 1, 0, b2 + 1000000, b2 + 61000000ull, &sg);
+    ok = n == 4 || n == 5;
+    for (int i = 0; ok && i + 1 < n; ++i)
+        ok = sg[i].bytes >= sc.seg_bytes && sg[i].bytes < sc.seg_bytes + per_s * 3;
+    for (int i = 0; i < n; ++i)
+        printf("  store: by size: %.2f .. %.2f, %llu KiB (%llu)\n", REL(sg[i].from_us), REL(sg[i].to_us),
+               (unsigned long long)(sg[i].bytes >> 10), (unsigned long long)(sc.seg_bytes >> 10));
+    CHECK(ok, "by size: 60 s in segments of %llu KiB (%d)", (unsigned long long)(sc.seg_bytes >> 10), n);
+    free(sg);
+
+    /* The backup's source: the segments, each one file. */
+    bak_cfg_t bc = { .src = *bak_rec_source() };
+    CHECK(bak_start(&bc) == 0, "backup jobs started");
+    bak_query_t q = { 1, 0, base, base + 100000000ull, 0, 5, 10 };
+    bak_row_t *r;
+    int nr = bak_search(&q, &r);
+    ok = nr == 6;
+    for (int i = 0; ok && i < nr; ++i) ok = r[i].event == (i == 4) && (!i || r[i].seg_us > r[i - 1].seg_us);
+    CHECK(ok, "backup search: the 6 segments with their kinds (%d)", nr);
+    free(r);
+    bak_req_t *req = calloc(1, sizeof *req);
+    snprintf(req->dir, sizeof req->dir, "%s", out);
+    snprintf(req->dest, sizeof req->dest, "test");
+    req->rate = 1u << 30;
+    req->items[req->n++] = (bak_item_t){ 1, 0, base, base + 100000000ull };
+    char err[200] = "";
+    int id = bak_submit(req, err, sizeof err);
+    bak_job_t j = { 0 };
+    for (int i = 0; id > 0 && i < 3000; ++i) {
+        if (bak_job((unsigned)id, &j, NULL, 0, 0, NULL) < 0 || j.state >= BAK_DONE) break;
+        usleep(10000);
+    }
+    CHECK(id > 0 && j.state == BAK_DONE && j.n_files == 6 && j.files_done == 6,
+          "backed up: a file per segment, %d of 6 (%s %s)", j.n_files, err, j.msg);
+    free(req);
+    bak_stop();
+#undef REL
+    rec_store_shutdown();
+    rm_rf(dir);
+    rm_rf(out);
 }
 
 /* ---- queries on an 8 TB table ----------------------------------------------------------- */
@@ -2214,12 +2533,15 @@ void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_sta
 
 static void test_ai_events(void)
 {
-    char dir[600], snaps[700];
+    char dir[600], snaps[700], snaps2[700];
     snprintf(dir, sizeof dir, "%s/ai", g_work);
     snprintf(snaps, sizeof snaps, "%s/ai-snaps", g_work);
+    snprintf(snaps2, sizeof snaps2, "%s/ai-snaps-b", g_work);
     rm_rf(dir);
     rm_rf(snaps);
+    rm_rf(snaps2);
     mkdir(snaps, 0755);
+    mkdir(snaps2, 0755);
     rec_pool_t p;
     rec_pool_init(&p);
     rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
@@ -2262,15 +2584,24 @@ static void test_ai_events(void)
     snprintf(r.type, sizeof r.type, "offline");
     logbook_push(lb, &r);
 
-    /* CAM1's motion picture, and one of CAM2 too late for its event. */
+    /* CAM1's motion picture, in another directory (its disk group's,
+     * snap_where.h), and one of CAM2 too late for its event. */
     char name[SNAP_NAME_MAX], err[128];
     snap_name(name, sizeof name, 1, t0 + 4, 120, "motion");
-    CHECK(snap_save(snaps, name, "\xff\xd8\xff\xd9", 4, err, sizeof err) == 0, "a picture: %s", err);
+    CHECK(snap_save(snaps2, name, "\xff\xd8\xff\xd9", 4, err, sizeof err) == 0, "a picture: %s", err);
     char late[SNAP_NAME_MAX];
     snap_name(late, sizeof late, 2, t0 + 3600 + 300, 0, "vehicle");
     snap_save(snaps, late, "\xff\xd8\xff\xd9", 4, err, sizeof err);
 
-    ai_sources_t src = { &p, lb, snaps };
+    static snap_dirs_t sd;
+    sd.n = 2;
+    snprintf(sd.d[0], sizeof sd.d[0], "%.255s", snaps);
+    snprintf(sd.d[1], sizeof sd.d[1], "%.255s", snaps2);
+    ai_sources_t src = { &p, lb, &sd };
+    char found[512];
+    CHECK(snap_find(&sd, name, found, sizeof found) == 0 && !strncmp(found, snaps2, strlen(snaps2)) &&
+              snap_find(&sd, "ch01_20990101-000000-000_motion.jpg", found, sizeof found) < 0,
+          "a picture found in the directory that has it (%s), none that is not there", found);
     ai_query_t q = { t0 - 3600, t0 + 2 * 86400, 0, 0, 0 };
     ai_event_t ev[16];
     int n = ai_events_search(&src, &q, ev, 16);
@@ -2760,6 +3091,7 @@ int main(int argc, char **argv)
     test_images_store();
     test_pool_images_share();
     test_ring();
+    test_segments_pool();
     test_quota_shared();
     test_sub_streams();
     test_rebuild();
@@ -2768,8 +3100,10 @@ int main(int argc, char **argv)
     test_pool_audio();
     test_pre_buffer();
     test_post();
+    test_sched_rows();
     test_prepost_run(0);
     test_prepost_run(1);
+    test_segments_store();
     test_query_speed();
     test_power_cut(all);
     printf("%d checks, %d failed\n", g_checks, g_fail);

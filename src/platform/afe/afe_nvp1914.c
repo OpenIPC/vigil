@@ -31,11 +31,29 @@ static const afe_caps_t caps = {
     .clocks_khz = { 36000, 72000, 144000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
+/* The NVP1114B (REV_ID bit 6): 720H only, as the NVP1118B
+ * (afe_nvp1918.c, caps_1118). */
+static const afe_caps_t caps_1114 = {
+    .chip = AFE_CHIP_NVP1914, .name = "NVP1114",
+    .inputs = 4, .ports = 4,
+    .in_fmts = B(AFE_FMT_CVBS_NTSC_D1) | B(AFE_FMT_CVBS_PAL_D1),
+    .detect_fmts = B(AFE_FMT_CVBS_NTSC_D1) | B(AFE_FMT_CVBS_PAL_D1),
+    .mux_mask = 1 | 2 | 4,
+    .one_format = 1,
+    .clocks_khz = { 36000, 72000, 144000 },
+    .audio_in = 4, .mic_in = 1, .audio_out = 1,
+};
+
+static const afe_caps_t *rev_caps_1914(uint8_t rev, const afe_caps_t *c) { return rev & 0x40 ? &caps_1114 : c; }
 #undef SD
 #undef B
 
+/* REV_ID bit 6: the NVP1114B (afe_nvp1918.c, nvp11xx_rev_name). */
+static const char *rev_name_1914(uint8_t rev) { return nvp11xx_rev_name(rev, "NVP1114"); }
+
 const afe_driver_t afe_nvp1914 = {
     .chip = AFE_CHIP_NVP1914, .id_bank = 1, .dev_id = 0x81, .caps = &caps,
+    .rev_name = rev_name_1914, .rev_caps = rev_caps_1914,
     .init = nvp19_init, .set_inputs = set_inputs,
     .set_port = nvp19_set_port, .port_rate = nvp19_port_rate,
     .detect = nvp19_detect, .video_loss = nvp19_video_loss,

@@ -117,11 +117,13 @@ static int check_user(const char *v, char *msg, size_t cap)
 
 const char *const config_day_keys[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 
-/* One letter a half hour: C continuous, M motion only, - off (rec_sched.h). */
+/* One letter a half hour, - off: the row's own letter (C continuous, M
+ * motion, A alarm, I AI, P POS; any of them counts as on), or an older
+ * entry's C and M (config_sched_bits). */
 static int check_slots(const char *v, char *msg, size_t cap)
 {
-    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "CM-") != CONFIG_DAY_SLOTS) {
-        snprintf(msg, cap, "must be %d letters, one per half hour: C (continuous), M (motion), - (off)",
+    if (strlen(v) != CONFIG_DAY_SLOTS || strspn(v, "CMAIP-") != CONFIG_DAY_SLOTS) {
+        snprintf(msg, cap, "must be %d letters, one per half hour: C, M, A, I or P (on), - (off)",
                  CONFIG_DAY_SLOTS);
         return -1;
     }
@@ -210,6 +212,45 @@ static int check_group_cams(const char *v, char *msg, size_t cap)
     return strcmp(v, "all") ? check_channels(v, msg, cap) : 0;
 }
 
+/* The schedule's kinds of event, SCHED_EV_* order. */
+static const char *const k_event_words[SCHED_EV_KINDS] = { "continuous", "motion", "alarm", "ai", "pos" };
+
+/* `events`' words, separated by commas (or spaces), as SCHED_EV_* bits
+ * into `bits`; the count of words that are no kind of event. */
+static int events_scan(const char *events, unsigned *bits)
+{
+    unsigned b = 0;
+    int bad = 0;
+    for (const char *p = events; p && *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        if (!n) break;
+        int k = 0;
+        while (k < SCHED_EV_KINDS && (strlen(k_event_words[k]) != n || strncmp(p, k_event_words[k], n))) ++k;
+        if (k < SCHED_EV_KINDS) b |= 1u << k;
+        else ++bad;
+        p += n;
+    }
+    *bits = b;
+    return bad;
+}
+
+/* "" or kinds of event: continuous, motion, alarm, ai, pos. */
+static int check_events(const char *v, char *msg, size_t cap)
+{
+    unsigned b;
+    if (!events_scan(v, &b)) return 0;
+    snprintf(msg, cap, "continuous, motion, alarm, ai, pos, separated by commas");
+    return -1;
+}
+
+unsigned config_events_bits(const char *events)
+{
+    unsigned b;
+    events_scan(events, &b);
+    return b;
+}
+
 /* A host name or an IPv4 address; "" = not set. */
 static int check_host(const char *v, char *msg, size_t cap)
 {
@@ -231,6 +272,23 @@ static int check_word(const char *v, char *msg, size_t cap)
         snprintf(msg, cap, "must not contain spaces, line breaks, quotes, backslashes, ` or $");
         return -1;
     }
+    return 0;
+}
+
+/* An FTP server's directory: no control characters (a line break would
+ * end the command it is sent in), no backslash, no ".." part. */
+static int check_ftp_path(const char *v, char *msg, size_t cap)
+{
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if (*p < 0x20 || *p == 0x7f || *p == '\\') {
+            snprintf(msg, cap, "no control characters or backslashes");
+            return -1;
+        }
+    for (const char *p = v; (p = strstr(p, "..")) != NULL; p += 2)
+        if ((p == v || p[-1] == '/') && (!p[2] || p[2] == '/')) {
+            snprintf(msg, cap, "no \"..\" in it");
+            return -1;
+        }
     return 0;
 }
 
@@ -328,20 +386,26 @@ static int check_url_path(const char *v, char *msg, size_t cap)
 }
 
 static const char *const off_on[] = { "off", "on", NULL };
+static const char *const rec_modes[] = { "auto", "manual", "stop", NULL };
+static const char *const sched_kinds[] = { "record", "snapshot", NULL };
+/* "": an older file's entry, its letters C, M and - (config_sched_bits). */
+static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
-static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "capture", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
+static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
-static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "off", NULL };
+static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "hikvision", "off", NULL };
 static const char *const talk_modes[] = { "auto", "netip", "onvif", "off", NULL };
 static const char *const on_full_values[] = { "overwrite", "stop", NULL };
+static const char *const block_values[] = { "time", "size", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
-static const char *const nas_types[] = { "smb", "nfs", NULL };
+static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
@@ -380,7 +444,7 @@ int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 static int check_prefer(const char *v, char *msg, size_t cap)
 {
     if (*v && !disc_proto_bits(v)) {
-        snprintf(msg, cap, "protocols: netip, onvif, dhip, separated by commas");
+        snprintf(msg, cap, "protocols: netip, sadp, onvif, dhip, separated by commas");
         return -1;
     }
     return 0;
@@ -395,28 +459,34 @@ static int check_prefer(const char *v, char *msg, size_t cap)
 static const schema_field_t camera_fields[] = {
     { .key = "protocol", ENUM(config_camera_t, addr.protocol, cam_protocols), .def_str = "", .live = 1,
       .label = "Protocol",
-      .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), capture (a "
-              "local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+      .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), hikvision "
+              "(its RTSP streams by channel, ISAPI for the rest), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
               "order)." },
     { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
       .label = "Host", .help = "The camera's address or host name (not for capture)." },
     { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
-      .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777)." },
+      .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP "
+                               "554; its HTTP port for ISAPI is snapshot_port)." },
     { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
       .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
-              "settings, ONVIF. Empty: admin for NETIP and Dahua, none for RTSP. Any characters." },
+              "settings, ONVIF. Empty: admin for NETIP, Dahua and Hikvision, none for RTSP. Any characters." },
     { .key = "password", STR(config_camera_t, addr.password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
       .help = "The user's password; any characters. Shown as *** and kept when sent back so; in this "
               "file it is sealed (enc:v1:..., docs/security.md)." },
     { .key = "channel", INT(config_camera_t, addr.channel), .def_int = 0, .min = 0, .max = 255, .live = 1,
       .label = "Channel",
-      .help = "NETIP and Dahua: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
+      .help = "NETIP, Dahua and Hikvision: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
               "capture: the local input." },
     { .key = "stream", ENUM(config_camera_t, addr.stream, cam_streams), .def_str = "main", .live = 1,
       .label = "Stream",
-      .help = "NETIP and Dahua: the channel's stream taken as this camera's main stream; sub leaves it "
+      .help = "NETIP, Dahua and Hikvision: the channel's stream taken as this camera's main stream; sub leaves it "
               "without a sub-stream." },
+    { .key = "transport", ENUM(config_camera_t, addr.transport, cam_transports), .def_str = "auto", .live = 1,
+      .label = "Dahua transport",
+      .help = "Dahua: how its login and calls (events, PTZ, the clock, its settings) go. auto: DHIP, the "
+              "newer JSON framing, on port 5000 or the camera's port when the device answers it, else "
+              "DVRIP; dvrip; dhip. The video is DVRIP's in each case." },
     { .key = "path", STR(config_camera_t, addr.path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP path",
       .help = "RTSP: the main stream's path and query on the camera, /stream1, "
@@ -424,8 +494,8 @@ static const schema_field_t camera_fields[] = {
     { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP sub-stream path",
       .help = "RTSP: the sub-stream's path and query, used in multi-window views (the main stream full "
-              "screen and for recording). Empty: none, the main stream everywhere. NETIP and Dahua take "
-              "their channel's sub-stream themselves." },
+              "screen and for recording). Empty: none, the main stream everywhere. NETIP, Dahua and "
+              "Hikvision take their channel's sub-stream themselves." },
     { .key = "name", STR(config_camera_t, name), .def_str = "", .live = 1,
       .label = "Name", .help = "Shown in the status and the API; empty: the camera's host." },
     { .key = "enabled", BOOL(config_camera_t, enabled), .def_int = 1, .live = 1,
@@ -434,7 +504,8 @@ static const schema_field_t camera_fields[] = {
       .label = "Camera events",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
               "alarm input) come from. auto: NETIP alarms for a netip camera, the events of a dahua "
-              "camera's own connection (Dahua's eventManager), else ONVIF events "
+              "camera's own connection (Dahua's eventManager), a hikvision camera's ISAPI alert stream, "
+              "else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },
@@ -460,9 +531,10 @@ static const schema_field_t camera_fields[] = {
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",
       .help = "How the camera is moved (pan, tilt, zoom, focus, presets). auto: NETIP's PTZ control for a "
-              "netip camera, Dahua's (port 37777) for a dahua one, ONVIF's PTZ service for the others "
-              "when the camera has one; netip, onvif, dahua: that one (an RTSP camera's NETIP on port 34567 "
-              "of its host, its Dahua protocol on 37777); off: no PTZ for this camera." },
+              "netip camera, Dahua's (port 37777) for a dahua one, ISAPI's PTZCtrl for a hikvision one, ONVIF's "
+              "PTZ service for the others when the camera has one; netip, onvif, dahua, hikvision: that one "
+              "(an RTSP camera's NETIP on port 34567 of its host, its Dahua protocol on 37777, its ISAPI on "
+              "snapshot_port); off: no PTZ for this camera." },
     { .key = "talk", ENUM(config_camera_t, talk, talk_modes), .def_str = "auto", .live = 1, .label = "Talk",
       .help = "Talking to the camera's speaker (two-way audio). auto: NETIP's talk for a netip camera, "
               "the RTSP audio back channel (ONVIF) for an rtsp one; netip, onvif: that one (an RTSP "
@@ -473,18 +545,26 @@ static const schema_field_t camera_fields[] = {
               "with neither NETIP nor ONVIF; the camera's user and password log in. Empty: the camera's "
               "NETIP or ONVIF snapshot, else the recorder's own picture of it." },
     { .key = "snapshot_port", INT(config_camera_t, addr.snapshot_port), .def_int = 0, .min = 0, .max = 65535,
-      .live = 1, .label = "Snapshot port", .help = "Its HTTP port; 0: 80." },
-    { .key = "snapshot_on_event", ENUM(config_camera_t, snapshot_on_event, off_on), .def_str = "off", .live = 1,
-      .label = "Snapshots on events",
-      .help = "on: when the camera reports an event (motion, people, a line crossed, ...), "
-              "snapshot.event_count pictures are taken and kept, named after it." },
-    { .key = "record_sub", ENUM(config_camera_t, record_sub, off_on), .def_str = "off", .live = 1,
-      .label = "Record sub-stream",
-      .help = "on: its sub-stream is recorded too, beside the main stream, by the same schedule: for "
-              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and "
-              "a low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb). Set per "
-              "channel on the Schedule page; an empty slot (protocol \"\") keeps it for the camera "
-              "added there later." },
+      .live = 1, .label = "HTTP port",
+      .help = "Its HTTP port, for snapshot_path and a hikvision camera's ISAPI (snapshots, PTZ, events, "
+              "clock); 0: 80." },
+    { .key = "record_main", ENUM(config_camera_t, record_main, rec_modes), .def_str = "auto", .live = 1,
+      .label = "Main stream",
+      .help = "Record Mode of its main stream. auto: by the schedule's Record week (a channel without one: "
+              "all the time); manual: all the time; stop: never. Set per channel on the Record Mode page; "
+              "an empty slot (protocol \"\") keeps it for the camera added there later." },
+    { .key = "record_sub", ENUM(config_camera_t, record_sub, rec_modes), .def_str = "stop", .live = 1,
+      .label = "Sub stream",
+      .help = "Record Mode of its sub-stream, recorded beside the main stream into chunks of its own: for "
+              "playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, and a "
+              "low-resolution copy kept longer (record.sub_share, quota[].sub_max_gb). auto: by the same "
+              "Record week as the main stream; manual: all the time; stop: not recorded. An older file's "
+              "on is auto, off stop." },
+    { .key = "snapshots", ENUM(config_camera_t, snapshots, off_on), .def_str = "on", .live = 1,
+      .label = "Snapshot",
+      .help = "on: pictures are taken by the schedule's Snapshot week (a channel without one: none); off: "
+              "none by the schedule. An older file's snapshot_on_event on becomes a Snapshot week of motion, "
+              "AI and alarm events all week." },
     { .key = "ai_push", ENUM(config_camera_t, ai_push, ai_push_modes), .def_str = "auto", .live = 1,
       .label = "AI pictures",
       .help = "A netip camera's AI detections with their pictures (the whole frame and the plate, the "
@@ -560,9 +640,13 @@ static const schema_field_t snapshot_fields[] = {
     { .key = "quality", INT(config_snapshot_t, quality), .def_int = 85, .min = 10, .max = 95, .live = 1,
       .label = "JPEG quality", .help = "Of the recorder's own pictures (a camera's JPEG is kept as it comes)." },
     { .key = "event_count", INT(config_snapshot_t, event_count), .def_int = 3, .min = 1, .max = 10, .live = 1,
-      .label = "Pictures per event", .help = "Taken when a camera with snapshot_on_event reports an event." },
+      .label = "Pictures per event",
+      .help = "Taken when a camera reports an event in its Snapshot week's half hours of that event (schedule)." },
     { .key = "event_interval", INT(config_snapshot_t, event_interval), .def_int = 1, .min = 1, .max = 60,
       .live = 1, .label = "Interval (s)", .help = "Between an event's pictures." },
+    { .key = "interval", INT(config_snapshot_t, interval), .def_int = 60, .min = 5, .max = 86400, .live = 1,
+      .label = "Continuous: every (s)",
+      .help = "A picture this often in the Snapshot week's continuous half hours (schedule)." },
     { .key = "mail", BOOL(config_snapshot_t, mail), .def_int = 0, .live = 1, .label = "Mail them",
       .help = "An event's pictures go to smtp.to as attachments (smtp.enabled)." },
 };
@@ -593,6 +677,20 @@ static const schema_field_t record_fields[] = {
       .live = 1, .label = "When the disk is full",
       .help = "overwrite: the oldest recordings, whichever camera made them, make room; stop: "
               "recording stops (event \"REC disk full\") until there is room again." },
+    /* docs/recording.md "Segments": what vendors' recorders call the pack
+     * duration, the files a recording is listed and backed up as. */
+    { .key = "block", ENUM(config_record_t, block, block_values), .def_str = "time", .live = 1,
+      .label = "Block size",
+      .help = "How a continuous recording is cut into segments, the items playback, search and backup "
+              "list (each backed up as a file of its own): time, every block_min minutes; size, every "
+              "block_mb MiB. A segment also ends where recording stops or its kind changes (continuous, "
+              "event). Only a mark in the index: the pool's chunks are filled whole either way." },
+    { .key = "block_min", INT(config_record_t, block_min), .def_int = 60, .min = 1, .max = 120, .live = 1,
+      .label = "Block length (min)",
+      .help = "With block time: a segment ends at the first keyframe this long after it began." },
+    { .key = "block_mb", INT(config_record_t, block_mb), .def_int = 1024, .min = 16, .max = 8192, .live = 1,
+      .label = "Block size (MiB)",
+      .help = "With block size: a segment ends at the first keyframe once it holds this much." },
     /* docs/recording.md: the pool, its chunks and its index. */
     { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
       .label = "Chunk size (MiB)",
@@ -624,13 +722,13 @@ static const schema_field_t record_fields[] = {
     /* docs/recording.md "Pre and post"; REC_PRE_MAX_S. */
     { .key = "pre_s", INT(config_record_t, pre_s), .def_int = 5, .min = 0, .max = 30, .live = 1,
       .label = "Pre-record (s)",
-      .help = "Motion-only hours: a recording starts this long before the event (from the last "
+      .help = "Event half hours (schedule): a recording starts this long before the event (from the last "
               "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
               "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
     { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
       .label = "Post-record (s)",
-      .help = "Motion-only hours: a recording goes on this long after the camera's last detection "
-              "ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
+      .help = "Event half hours (schedule): a recording goes on this long after the camera's last event "
+              "of the row's kind ends; an alarm whose rule records keeps its own alarm_actions.record_post, and the "
               "longer of the two counts. Events closer than pre_s plus post_s are one recording." },
     { .key = "images_pct", INT(config_record_t, images_pct), .def_int = 1, .min = 0, .max = 20, .live = 1,
       .label = "Event images (% of the disk)",
@@ -671,15 +769,30 @@ static const schema_field_t rec_group_fields[] = {
     { .key = "name", STR(config_rec_group_t, name), .required = 1, .live = 1, .check = check_name,
       .label = "Group", .help = "The group's name, as record_targets[].group names it." },
     { .key = "cameras", STR(config_rec_group_t, cameras), .def_str = "", .live = 1, .check = check_group_cams,
-      .label = "Cameras",
-      .help = "The channels that record into this group (\"1,3\"), \"all\", or none. A camera in no group "
-              "records into the first record target's group; in a redundant group, a camera is copied there "
-              "as well." },
+      .label = "Main stream",
+      .help = "The channels whose main stream records into this group (\"1,3\"), \"all\", or none. A channel "
+              "in no group records into the first record target's group; in a redundant group, a channel is "
+              "copied there as well." },
+    { .key = "sub", STR(config_rec_group_t, sub), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Sub-stream",
+      .help = "The channels whose sub-stream, when it is recorded, goes into this group, as cameras. A channel "
+              "in no group's sub records it beside its main stream." },
+    { .key = "snap", STR(config_rec_group_t, snap), .def_str = "", .live = 1, .check = check_group_cams,
+      .label = "Snapshots",
+      .help = "The channels whose snapshots are kept on this group's disks (in snapshots beside its first record "
+              "target's directory), as cameras. A channel in no group's snap, or whose group has no disk "
+              "recording now, keeps them where snapshot.path says." },
 };
 
 static const schema_field_t sched_fields[] = {
     { .key = "camera", INT(config_sched_t, camera), .min = 1, .max = CHANNEL_MAX, .required = 1,
       .live = 1, .label = "Camera", .help = "CAMn: the camera's channel." },
+    { .key = "kind", ENUM(config_sched_t, kind, sched_kinds), .def_str = "record", .live = 1, .label = "Week",
+      .help = "record: when its streams are recorded; snapshot: when pictures are taken." },
+    { .key = "event", ENUM(config_sched_t, event, sched_events), .def_str = "", .live = 1, .label = "Event",
+      .help = "The row's kind of event: continuous (always), motion, alarm (its alarm input, an alarm rule's "
+              "record action), ai (a person, a vehicle, a line crossed, ...), pos (none reported yet). Empty: "
+              "an older file's entry, C continuous and M motion, AI and alarms." },
     DAY("mon", 0, "Monday"), DAY("tue", 1, "Tuesday"), DAY("wed", 2, "Wednesday"),
     DAY("thu", 3, "Thursday"), DAY("fri", 4, "Friday"), DAY("sat", 5, "Saturday"),
     DAY("sun", 6, "Sunday"),
@@ -708,9 +821,11 @@ static const schema_field_t quota_fields[] = {
 
 static const schema_field_t nas_fields[] = {
     { .key = "name", STR(config_nas_t, name), .required = 1, .live = 1, .check = check_nas_name, .label = "Name",
-      .help = "Mounted at /mnt/nas/<name>: a path under it records onto the share (/mnt/nas/<name>/rec)." },
+      .help = "SMB, NFS: mounted at /mnt/nas/<name>: a path under it records onto the share "
+              "(/mnt/nas/<name>/rec). FTP: the share's name in the status and the log." },
     { .key = "type", ENUM(config_nas_t, type, nas_types), .def_str = "smb", .live = 1, .label = "Type",
-      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS. cifs is read as smb." },
+      .help = "smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP server, not mounted: "
+              "snapshots and recordings are uploaded to it. cifs is read as smb." },
     { .key = "server", STR(config_nas_t, server), .def_str = "", .live = 1, .check = check_host,
       .label = "Server", .help = "Host name or IPv4 address." },
     { .key = "share", STR(config_nas_t, share), .def_str = "", .live = 1, .check = check_word,
@@ -720,15 +835,39 @@ static const schema_field_t nas_fields[] = {
       .label = "NFS version",
       .help = "NFS: 3 (vers=3,nolock), or 4: 4.2, else 4.1, else 4.0, the first the server takes." },
     { .key = "user", STR(config_nas_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "SMB." },
+      .label = "User", .help = "SMB, FTP." },
     { .key = "password", STR(config_nas_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .label = "Password",
-      .help = "SMB. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+      .help = "SMB, FTP. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
     { .key = "guest", BOOL(config_nas_t, guest), .def_int = 0, .live = 1, .label = "Guest",
       .help = "SMB: the guest login instead of the user and password." },
     { .key = "options", STR(config_nas_t, options), .def_str = "", .live = 1,
       .check = check_mount_opts, .label = "Mount options",
       .help = "Added to the mount's own (SMB vers=2.1; NFS vers=, ...)." },
+    { .key = "port", INT(config_nas_t, port), .def_int = 21, .min = 0, .max = 65535, .live = 1, .label = "Port",
+      .help = "FTP: the server's control port (0: 21)." },
+    { .key = "anonymous", BOOL(config_nas_t, anonymous), .def_int = 0, .live = 1, .label = "Anonymous",
+      .help = "FTP: the anonymous login instead of the user and password." },
+    { .key = "path", STR(config_nas_t, path), .def_str = "", .live = 1, .check = check_ftp_path, .label = "Path",
+      .help = "FTP: the directory uploads go under, made if missing (\"\": the login's own). Each file goes "
+              "to <path>/chNN/<YYYY-MM-DD>/ (docs/recording.md, \"Uploads to FTP\")." },
+    { .key = "video_cameras", STR(config_nas_t, video_cams), .def_str = "all", .live = 1, .check = check_group_cams,
+      .label = "Video: channels",
+      .help = "FTP: the channels whose recordings are uploaded (\"1,3\"), \"all\", or none (\"\")." },
+    { .key = "video_events", STR(config_nas_t, video_events), .def_str = "motion,alarm,ai,pos", .live = 1,
+      .check = check_events, .label = "Video: events",
+      .help = "FTP: what of them, separated by commas. motion, alarm, ai, pos: a clip of each event "
+              "(record.pre_s before it to record.post_s after it, as the schedule's event rows record); "
+              "continuous: the recording itself, a clip per record.block_min minutes (block time; else an "
+              "hour), on the clock, uploaded as each ends (docs/recording.md, \"Uploads to FTP\")." },
+    { .key = "snapshot_cameras", STR(config_nas_t, snap_cams), .def_str = "all", .live = 1,
+      .check = check_group_cams, .label = "Snapshots: channels",
+      .help = "FTP: the channels whose snapshots are uploaded, as video_cameras." },
+    { .key = "snapshot_events", STR(config_nas_t, snap_events), .def_str = "continuous,motion,alarm,ai,pos",
+      .live = 1, .check = check_events, .label = "Snapshots: events",
+      .help = "FTP: which of their snapshots, as video_events: continuous, the Snapshot week's pictures every "
+              "snapshot.interval; motion, alarm, ai, pos, the pictures taken for that event (an alarm rule's "
+              "among alarm, a plate's among ai). A snapshot taken by hand goes whatever is ticked here." },
 };
 
 static const schema_field_t ddns_fields[] = {
@@ -855,7 +994,7 @@ static const schema_field_t alarm_rule_fields[] = {
     { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
       .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
     { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
-      .help = "The camera records in the schedule's motion hours (M) while the alarm lasts and "
+      .help = "The camera records in its Record week's alarm half hours (schedule) while the alarm lasts and "
               "alarm_actions.record_post s after; hours that record anyway are not changed." },
     { .key = "record_cameras", STR(config_alarm_rule_t, record_cameras), .def_str = "", .live = 1,
       .check = check_channels, .label = "Also record cameras",
@@ -1405,15 +1544,17 @@ static const schema_field_t discovery_fields[] = {
       .check = check_targets, .label = "Also ask addresses",
       .help = "IPv4 addresses searched by unicast as well, separated by commas: cameras on a "
               "routed subnet, which searches by broadcast do not reach." },
-    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,onvif,dhip", .live = 1,
+    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,sadp,onvif,dhip", .live = 1,
       .check = check_prefer, .label = "Protocol order",
       .help = "Which protocol a camera found is added with when it answers more than one: "
-              "NETIP names both streams, ONVIF asks the camera, Dahua's RTSP path is fixed." },
-    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 0, .live = 1,
+              "NETIP names both streams, SADP adds a Hikvision device as hikvision (its streams by "
+              "channel, ISAPI for events and PTZ), ONVIF asks the camera, Dahua's RTSP path is fixed. A "
+              "list without sadp has it before onvif." },
+    { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 1, .live = 1,
       .label = "Dahua's own protocol",
-      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua, its TCP port "
-              "37777: its events and PTZ over it too) rather than its RTSP path. Off: the RTSP path, which "
-              "every Dahua camera has; Dahua's own protocol is not confirmed on a real camera yet." },
+      .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua: its login, "
+              "events, PTZ and clock over DHIP or DVRIP, its video over DVRIP on TCP 37777) rather than its "
+              "RTSP path. Off: the RTSP path, /cam/realmonitor." },
 };
 
 static const schema_field_t onvif_server_fields[] = {
@@ -1696,7 +1837,8 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
     for (int i = 0; i < c->n_nas; ++i) {
         const config_nas_t *n = &c->nas[i];
         char path[48];
-        const char *what = !n->server[0] ? "server" : !n->share[0] ? "share" : NULL;
+        int ftp = !strcmp(n->type, "ftp");
+        const char *what = !n->server[0] ? "server" : !ftp && !n->share[0] ? "share" : NULL;
         if (what) {
             snprintf(path, sizeof path, "nas[%d].%s", i, what);
             schema_error(errs, path, "needed");
@@ -1704,6 +1846,10 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
         } else if (!strcmp(n->type, "smb") && !n->guest && !n->user[0]) {
             snprintf(path, sizeof path, "nas[%d].user", i);
             schema_error(errs, path, "a user, or guest");
+            rc = -1;
+        } else if (ftp && !n->anonymous && !n->user[0]) {
+            snprintf(path, sizeof path, "nas[%d].user", i);
+            schema_error(errs, path, "a user, or anonymous");
             rc = -1;
         }
         for (int k = 0; k < i; ++k)
@@ -1740,8 +1886,8 @@ static const schema_section_t sections[] = {
       .count_off = offsetof(vigil_config_t, n_rec_groups), .item_size = sizeof(config_rec_group_t),
       .max_items = CONFIG_REC_GROUPS, .fields = rec_group_fields, .n_fields = N(rec_group_fields),
       .label = "Disk groups",
-      .help = "Which cameras record into which targets: a group is one ring over its targets. None: every "
-              "camera into every target." },
+      .help = "Which channels' main streams, sub-streams and snapshots go onto which targets: a group is "
+              "one ring over its targets. None: everything onto every target." },
     { .key = "snapshot", .off = offsetof(vigil_config_t, snapshot), .fields = snapshot_fields,
       .n_fields = N(snapshot_fields), .label = "Snapshots",
       .help = "Still pictures of the cameras: taken from the live view, the API, and on camera events." },
@@ -1751,10 +1897,16 @@ static const schema_section_t sections[] = {
       .max_items = CHANNEL_MAX, .fields = F, .n_fields = N(F), .label = L, .help = H }
 #define OBJECT(K, M, F, L) { .key = K, .off = offsetof(vigil_config_t, M), .fields = F, \
                              .n_fields = N(F), .label = L }
-    ARRAY("schedule", schedule, config_sched_t, sched_fields, "Recording schedule",
-          "A week per camera; a camera without one records all the time. Each day is 48 "
-          "letters, one per half hour from 00:00: C continuous, M when the camera reports "
-          "motion, - not at all."),
+    { .key = "schedule", .is_array = 1, .off = offsetof(vigil_config_t, schedule),
+      .count_off = offsetof(vigil_config_t, n_schedules), .item_size = sizeof(config_sched_t),
+      .max_items = CONFIG_SCHED_MAX, .fields = sched_fields, .n_fields = N(sched_fields),
+      .label = "Recording schedule",
+      .help = "Two weeks per channel, Record and Snapshot, each a row per kind of event: an entry is one "
+              "row, each day 48 letters, one per half hour from 00:00, the row's letter (C continuous, "
+              "M motion, A alarm, I AI, P POS) where it is on, - where not. A half hour records (takes "
+              "pictures) when its continuous row is on, or an event row is on and that event goes on. "
+              "A channel without a Record week records all the time; without a Snapshot week it takes "
+              "no pictures by the schedule." },
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Limits on what channels keep, each shared by its channels; a channel in none is limited only by "
           "the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, "
@@ -1762,7 +1914,8 @@ static const schema_section_t sections[] = {
     { .key = "nas", .is_array = 1, .off = offsetof(vigil_config_t, nas), .count_off = offsetof(vigil_config_t, n_nas),
       .item_size = sizeof(config_nas_t), .max_items = CONFIG_NAS_MAX, .fields = nas_fields, .n_fields = N(nas_fields),
       .label = "Network storage",
-      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops." },
+      .help = "SMB and NFS shares, each mounted at /mnt/nas/<name> and mounted again when it drops; FTP "
+              "servers that snapshots and recordings are uploaded to, by channel and event." },
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
@@ -1830,4 +1983,5 @@ const schema_t config_schema = {
     .version = CONFIG_VERSION,
     .sections = sections,
     .n_sections = N(sections),
+    .channels = CHANNEL_MAX,
 };

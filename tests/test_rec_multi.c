@@ -25,6 +25,7 @@
 #include "rec_read.h"
 #include "rec_store.h"
 #include "schema.h"
+#include "snap_where.h"
 #include "test_fs.h"
 
 /* The configuration's URL check links the capture source; it never runs. */
@@ -457,6 +458,93 @@ static void test_two_groups(void)
     rec_store_shutdown();
 }
 
+/* Chunks with video of camera `cam`'s `stream` in `p`. */
+static int chunks_kind(rec_pool_t *p, int cam, int stream)
+{
+    int n = 0;
+    if (!p) return 0;
+    pthread_mutex_lock(&p->mu);
+    for (uint32_t i = 0; i < p->n; ++i) {
+        const rec_chunk_t *c = &p->tab[i];
+        n += (c->state == RC_OPEN || c->state == RC_CLOSED) && c->nfrag && c->cam == cam && c->stream == stream;
+    }
+    pthread_mutex_unlock(&p->mu);
+    return n;
+}
+
+/* A group per stream: CAM1's sub-stream in a group of its own, its main
+ * stream and CAM2's both streams in the first; the snapshots of a
+ * channel set to the second group beside its target, the others' where
+ * they went before. */
+static void test_stream_groups(void)
+{
+    char a[450], b[450], a_top[450], b_top[450];
+    dir_of("sga", a_top, sizeof a_top);
+    dir_of("sgb", b_top, sizeof b_top);
+    rm_rf(a_top);
+    rm_rf(b_top);
+    mkdir(a_top, 0755);
+    mkdir(b_top, 0755);
+    snprintf(a, sizeof a, "%s/rec", a_top);
+    snprintf(b, sizeof b, "%s/rec", b_top);
+    rec_store_cfg_t c = base_cfg();
+    add_group(&c, "one", 0x3);
+    add_group(&c, "two", 0);
+    c.groups[1].sub = 0x1;
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    add_target(&c, "b", b, NULL, REC_ROLE_RECORD, 1);
+    rec_store_configure(&c);
+    const char *ids[] = { "a", "b" };
+    CHECK(wait_ready(ids, 2, 20) == 0, "stream groups: both targets ready");
+    g_sub = 1;
+    feed(0x3, 30);
+    g_sub = 0;
+    rec_pool_t *pa = pool_in(a), *pb = pool_in(b);
+    int a10 = chunks_kind(pa, 1, 0), a11 = chunks_kind(pa, 1, 1), a20 = chunks_kind(pa, 2, 0),
+        a21 = chunks_kind(pa, 2, 1), b10 = chunks_kind(pb, 1, 0), b11 = chunks_kind(pb, 1, 1),
+        b2 = chunks_of(pb, 2, NULL);
+    printf("stream groups: a holds CAM1 %d+%d, CAM2 %d+%d; b holds CAM1 %d+%d, CAM2 %d\n", a10, a11, a20, a21, b10,
+           b11, b2);
+    CHECK(a10 && !a11 && a20 && a21 && !b10 && b11 && !b2,
+          "CAM1's sub-stream alone in its own group, CAM2's sub-stream beside its main stream");
+    rec_group_status_t gs[REC_GROUPS];
+    int ng = rec_store_groups(gs, REC_GROUPS);
+    uint64_t every = (1ull << REC_CAMS) - 1;
+    CHECK(ng == 2 && gs[0].cams == every && gs[0].sub == (every & ~1ull) && !gs[1].cams && gs[1].sub == 0x1,
+          "groups' status per stream: main %#llx %#llx, sub %#llx %#llx", (unsigned long long)gs[0].cams,
+          (unsigned long long)gs[1].cams, (unsigned long long)gs[0].sub, (unsigned long long)gs[1].sub);
+    rec_stream_status_t ss;
+    rec_store_stream(0, 1, &ss);
+    CHECK(!strcmp(ss.target, "b"), "CAM1's sub-stream goes to b (%s)", ss.target);
+
+    /* The snapshots: CAM2's beside two's target, CAM1's where they went before (the first target's). */
+    char dir[256], why[200], want[600];
+    CHECK(rec_store_group_dir("two", dir, sizeof dir) == 0 && !strcmp(dir, b) &&
+              rec_store_group_dir("none", dir, sizeof dir) < 0,
+          "a group's directory: its record target writing");
+    static vigil_config_t vc;
+    schema_defaults(&config_schema, &vc);
+    vc.record.allow_rootfs = 1;
+    vc.n_rec_groups = 2;
+    snprintf(vc.rec_group[0].name, 24, "one");
+    snprintf(vc.rec_group[0].cameras, 96, "1,2");
+    snprintf(vc.rec_group[1].name, 24, "two");
+    snprintf(vc.rec_group[1].snap, 96, "2");
+    snprintf(want, sizeof want, "%s/snapshots", b_top);
+    CHECK(snap_where(&vc, 1, dir, sizeof dir, why, sizeof why) == 0 && !strcmp(dir, want), "CAM2's snapshots: %s",
+          dir);
+    snprintf(want, sizeof want, "%s/snapshots", a_top);
+    CHECK(snap_where(&vc, 0, dir, sizeof dir, why, sizeof why) == 0 && !strcmp(dir, want),
+          "CAM1's snapshots, in no group's snap: as before, %s", dir);
+    snap_dirs_t sd;
+    CHECK(snap_where_all(&vc, &sd) == 2 && !strcmp(sd.d[0], want), "two snapshot directories, the one before first");
+    snprintf(vc.rec_group[1].snap, 96, "%s", "");
+    snprintf(vc.rec_group[0].snap, 96, "%s", "2");
+    snprintf(vc.rec_group[1].name, 24, "gone");
+    CHECK(snap_where_all(&vc, &sd) == 1, "one directory when every group's is the same");
+    rec_store_shutdown();
+}
+
 /* A redundant group: the cameras it lists are recorded there too; the
  * queries give their video once. */
 static void test_redundant(void)
@@ -772,6 +860,12 @@ static void test_migrate(void)
           rc.targets[1].group == 0 && !rc.targets[1].path[0] && !strcmp(rc.targets[1].dir, "nvr") &&
           rc.targets[2].group == 1 && !strcmp(rc.targets[2].path, "/mnt/nas/rec"),
           "config: targets and groups (%d targets, %d groups)", rc.n_targets, rc.n_groups);
+    CHECK(!rc.groups[0].sub && !rc.groups[1].sub && !rc.groups[2].sub,
+          "config: a file of before sub-streams had groups: none named, each beside its main stream");
+    snprintf(vc.rec_group[0].sub, 96, "1,3");
+    config_to_store(&vc, &rc);
+    CHECK(rc.groups[1].sub == 0x5 && rc.groups[1].cams == 0x6, "config: yard's sub-streams %#x", rc.groups[1].sub);
+    vc.rec_group[0].sub[0] = 0;
     /* Targets without record.path: the cameras still record (into the store). */
     vc.record.path[0] = 0;
     channels_config_t cc;
@@ -833,6 +927,7 @@ int main(int argc, char **argv)
     const char *only = getenv("REC_MULTI_ONLY");
     if (!only || strstr(only, "group")) test_one_group();
     if (!only || strstr(only, "two")) test_two_groups();
+    if (!only || strstr(only, "streams")) test_stream_groups();
     if (!only || strstr(only, "suspend")) test_suspend();
     if (!only || strstr(only, "redundant")) test_redundant();
     if (!only || strstr(only, "sub")) test_sub();

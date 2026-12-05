@@ -62,8 +62,10 @@ typedef struct {
      * cam_addr_onvif_url). Changed without a restart of the camera's
      * streams. */
     ch_events_mode_t events[CHANNEL_MAX];
-    /* Record the camera's sub-stream too (into the pool, rec_store.h),
-     * by the same schedule as its main stream. Changed without a restart. */
+    /* Record the camera's sub-stream too (into the pool, rec_store.h):
+     * its Record Mode (cameras[].record_sub) is not stop; when it is
+     * auto, by the same Record week as the main stream (rec_sched.h).
+     * Changed without a restart. */
     char        record_sub[CHANNEL_MAX];
     /* The camera's sound is not asked for (cameras[].audio off): its RTSP
      * audio track is not set up, NETIP audio frames are dropped. A change
@@ -172,6 +174,7 @@ typedef struct {
                                        "ready" (no segment open yet: waiting for a keyframe
                                        or the camera), "failed" (the last write failed),
                                        "disk full" (record.on_full stop), "schedule off",
+                                       "stopped" (Record Mode stop),
                                        "waiting for motion" (rec_sched.h), "paused" (held
                                        for disk work, channels_rec_hold); not
                                        set up: "starting" (the store's first mount still
@@ -189,6 +192,9 @@ typedef struct {
     /* What each stream brings in, kbit/s of video averaged over 2 s (the
      * access units as received); 0 while it does not run. */
     unsigned   main_kbps, sub_kbps;
+    /* The same over about 5 minutes (the mean since it started, before
+     * that); 0 while the stream is not live. */
+    unsigned   main_kbps_avg, sub_kbps_avg;
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
     struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];

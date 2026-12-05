@@ -24,7 +24,7 @@
 #define UI_REC_CAMS     36          /* the cameras the recorder records, searches, backs up
                                      * (rec_pool.h's REC_CAMS): masks of them are uint64_t */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    64          /* items of an array section (alarm_rules: ALARM_RULES_MAX) */
+#define UI_MAX_ITEMS    360         /* items of an array section, the longest: schedule (ui_bridge.c checks) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
@@ -124,7 +124,7 @@ typedef struct {
 
 typedef struct {
     ui_ptz_state_t  state;
-    char            backend[8];     /* "netip", "onvif", "" */
+    char            backend[12];    /* "netip", "onvif", "dahua", "hikvision", "" */
     unsigned        caps;
     char            error[96];      /* why not, or the last command's failure */
     unsigned        error_seq;      /* moves with every new failure */
@@ -283,7 +283,7 @@ typedef struct {
 
 /* ---- camera discovery ------------------------------------------------------------- */
 
-enum { UI_DISC_NETIP = 1u, UI_DISC_ONVIF = 2u, UI_DISC_DHIP = 4u };
+enum { UI_DISC_NETIP = 1u, UI_DISC_ONVIF = 2u, UI_DISC_DHIP = 4u, UI_DISC_SADP = 8u };
 #define UI_DISC_MAX 64
 
 typedef struct {
@@ -326,9 +326,10 @@ typedef struct {
 } ui_disc_ip_t;
 
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
- * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777). */
+ * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777);
+ * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80). */
 typedef enum {
-    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK
 } ui_manual_kind_t;
 
 typedef struct {
@@ -340,6 +341,7 @@ typedef struct {
     char main_path[256], sub_path[256];     /* RTSP: paths (or URLs on host:port, no credentials) */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
+    char transport[8];              /* DAHUA_TCP: "auto", "dvrip", "dhip" */
 } ui_manual_t;
 
 
@@ -471,6 +473,8 @@ typedef struct {
 typedef struct {
     char name[24], type[8], server[64], share[128], user[64], password[64], options[128];
     int  nfs_version, guest;
+    char path[128];                 /* FTP */
+    int  port, anonymous;
 } ui_nas_t;
 
 typedef struct {
@@ -481,6 +485,10 @@ typedef struct {
     long long last;                 /* the last attempt; 0: none yet */
     int       ok;
     char      result[160];          /* its outcome: why it did not mount */
+    int       ftp;                  /* FTP: not mounted; its uploads: */
+    int       connected, fails, queued;
+    unsigned  done;
+    long long last_ok;              /* the last file uploaded; 0 none */
 } ui_nas_state_t;
 
 typedef struct {
@@ -541,6 +549,32 @@ typedef struct {
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     uint64_t writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
+
+/* Disk Manager's Estimated depth (rec_depth.h): each channel recorded,
+ * what its recorded streams bring in (their long average), and each disk
+ * group's days at that rate. */
+#define UI_DEPTH_GROUPS 8
+typedef struct {
+    int      ch;                        /* 1-based */
+    char     name[32];
+    int      rec_main, rec_sub;         /* recording of each asked for */
+    unsigned main_kbps, sub_kbps;       /* 0: not coming now */
+    unsigned long long bytes_day;
+} ui_depth_ch_t;
+typedef struct {
+    char     name[24];
+    int      redundant;
+    uint64_t cams;                      /* bit c: CAMc+1 */
+    unsigned long long size, bytes_day;
+    double   days;                      /* 0: not known (no pool ready, nothing coming) */
+} ui_depth_grp_t;
+typedef struct {
+    int      n;
+    ui_depth_ch_t ch[16];
+    int      ng;
+    ui_depth_grp_t g[UI_DEPTH_GROUPS];
+    unsigned long long bytes_day;
+} ui_rec_depth_t;
 
 /* Disk Maintenance: a disk's SMART (sys_smart.h), as the page shows it. */
 enum { UI_SMART_GOOD, UI_SMART_WARN, UI_SMART_FAIL, UI_SMART_UNKNOWN };
@@ -796,6 +830,8 @@ typedef struct {
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
+    /* the estimated depth now (NULL: none in this build) */
+    void (*rec_depth)(ui_rec_depth_t *out);
 
     /* RAID (Storage > RAID): raid_supported 0, or -1 with why; the levels
      * this system makes, mirror first; the arrays now. The changes are
@@ -906,6 +942,7 @@ typedef struct {
     int                cam, stream;
     unsigned long long from_us, to_us, bytes;   /* bytes: an estimate */
     unsigned           events;
+    int                event;           /* its segment recorded for an event; 0 continuous */
 } ui_bak_row_t;
 
 typedef struct {
@@ -916,7 +953,7 @@ typedef struct {
 } ui_bak_dest_t;
 
 typedef struct {
-    const ui_bak_row_t *rows;           /* the spans chosen */
+    const ui_bak_row_t *rows;           /* the segments chosen */
     int                 n;
     unsigned            events;         /* 0: as they are; else only around these */
     int                 layout, gaps, eject, force;
@@ -950,8 +987,8 @@ typedef struct {
     int (*faststart)(void);             /* classic MP4 (index first) can be made */
     /* Days of a month with video on any of `cams` (bit cam-1). 0, or -1. */
     int (*days)(uint64_t cams, int stream, int year, int month, uint32_t *mask);
-    /* The spans of `cams` in [from, to), at most `max`; how many there
-     * are (may be more than max), or -1 (no recordings here). */
+    /* The segments (record.block) of `cams` in [from, to), at most `max`;
+     * how many there are (may be more than max), or -1 (no recordings here). */
     int (*search)(uint64_t cams, int stream, unsigned long long from_us, unsigned long long to_us, unsigned events,
                   ui_bak_row_t *out, int max);
     int (*dests)(ui_bak_dest_t *out, int max);              /* usable first */
@@ -1368,6 +1405,7 @@ typedef struct {
     int  verified;                      /* run on a board */
     int  current;                       /* the mode in force */
     int  no_zero;                       /* the zero channel's stream (on) does not fit beside it */
+    int  fps;                           /* the analog inputs' rate, capped below 25 past the encoder; 0: none */
 } ui_mode_row_t;
 
 typedef struct {
@@ -1500,6 +1538,11 @@ typedef struct ui_model {
      * built from `m` (NULL: kept), its name, every other setting kept. A
      * job as above. NULL: cameras are edited in the camera form. */
     int  (*disc_edit_manual)(const ui_manual_t *m, int channel, const char *name, char *err, size_t cap);
+    /* Channels `from` and `to` (0-based) trade cameras, each with its
+     * settings, recordings and the schedules, groups and alarm rules that
+     * name it; only if the settings are still generation `gen`. 0, or -1
+     * with `err`. NULL: no reordering in this build. */
+    int  (*chan_swap)(int from, int to, unsigned gen, char *err, size_t cap);
 
     /* PTZ (NULL: none in this build). Every call returns at once (the
      * core's worker talks to the camera); what came of it shows in

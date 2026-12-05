@@ -27,7 +27,7 @@
 #define HI3521DV100_PORT_KHZ   148500
 #define HI3521DV100_ENC_MAX_W  4096     /* H264E_MAX_WIDTH */
 #define HI3521DV100_CH_MAX     16       /* the HAL's tables (hi_soc.h HI_MAX_CH) */
-#define HI3521DV100_IP_MAX     8        /* network cameras decoded at once (the Hi3520DV400 four) */
+#define HI3521DV100_IP_MAX     16       /* network cameras: the HAL's tables; sub-streams decoded (hal_mode.h) */
 
 /* VPSS groups: a decoder's is its channel's number (0..CH_MAX-1), an
  * analog input's HI3521DV100_VPSS_ANALOG + the input. VENC channels: an
@@ -73,9 +73,10 @@ uint64_t hi3521dv100_enc_px_s(hi3521dv100_model_t model);
 uint64_t hi3521dv100_dec_px_s(hi3521dv100_model_t model);
 #define HI3521DV100_ENC_FPS 25      /* the rate the Mode costs every class at (CHMODE_FPS) */
 
-/* The frame rate the encoders take the inputs at: their own, or 25 when
- * all of them at their own (with quarter sub-streams) would be more than
- * the encoder the row was offered on. */
+/* The frame rate the encoders take the inputs at: their own where the
+ * encoder takes all of them at it (with quarter sub-streams), else the
+ * most whole frames a second it takes them at: the cap the Mode offered
+ * the row with (chmode_analog_fps). */
 unsigned hi3521dv100_enc_fps(const hi3521dv100_vi_t *vi, hi3521dv100_model_t model);
 
 /* A 4:2:0 semi-planar picture's bytes, both sides aligned to 16. */
@@ -106,8 +107,8 @@ uint32_t hi3521dv100_stream_buf(unsigned w, unsigned h);
 uint64_t hi3521dv100_mmz_bytes(const hi3521dv100_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h);
 
 /* The Mode's budgets for this board: `devs[0..n)` its decoder chips (n 0:
- * an NVR). The formats are those a plan exists for, all the inputs or
- * half of them, on the model's VI ports. */
+ * an NVR). The formats are those a plan exists for with all the inputs
+ * (never fewer channels than the inputs), on the model's VI ports. */
 void hi3521dv100_budget(hal_mode_budget_t *b, hi3521dv100_model_t model, const afe_dev_t *devs, int n);
 
 /* The AFE class of a Mode format ("720P", "1080N"...). */

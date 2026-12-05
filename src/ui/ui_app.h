@@ -407,8 +407,19 @@ lv_obj_t *ui_chan_pick(lv_obj_t *parent, lv_group_t *grp, const char *first, con
  * (ui_chan_btn_refuse); a choice on one of them moves to the first
  * channel that has it. */
 void      ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int n, unsigned need);
+/* A choice in words (`text`: "All") after the channels of a ui_chan_pick
+ * row made without `first`: its index is the channels' count. */
+void      ui_chan_pick_add_last(lv_obj_t *row, const char *text);
 int       ui_chan_pick_get(lv_obj_t *row);
 void      ui_chan_pick_set(lv_obj_t *row, int sel);
+/* The same row to tick any number of channels: each square on or off by
+ * a click, `all` ("All"; NULL: none) after them ticks every one, or none
+ * when every one was, and is lit while every one is. Bit i of `on`,
+ * ui_chan_multi_get() and ui_chan_multi_set() is chans[i]. The row sends
+ * LV_EVENT_VALUE_CHANGED when it changes. */
+lv_obj_t *ui_chan_multi(lv_obj_t *parent, lv_group_t *grp, const int *chans, int n, uint64_t on, const char *all);
+uint64_t  ui_chan_multi_get(lv_obj_t *row);
+void      ui_chan_multi_set(lv_obj_t *row, uint64_t on);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
 
@@ -437,8 +448,8 @@ void ui_channels_add_at(int ch);
 /* A camera's settings as the model shows them (cameras[] keys; the
  * password "***"). */
 typedef struct {
-    char protocol[8], host[128], user[64], pass[128], stream[8];
-    char path[256], sub_path[256], onvif_path[96];
+    char protocol[12], host[128], user[64], pass[128], stream[8];
+    char path[256], sub_path[256], onvif_path[96], transport[8];
     int  port, channel, onvif_port;
 } ui_cam_fields_t;
 

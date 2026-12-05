@@ -245,7 +245,8 @@ static int search(struct mg_connection *conn, const char *m)
         cJSON_AddNumberToObject(o, "from", secs(r[i].from_us));
         cJSON_AddNumberToObject(o, "to", secs(r[i].to_us));
         cJSON_AddNumberToObject(o, "bytes", (double)r[i].bytes);
-        if (q.events) cJSON_AddItemToObject(o, "events", events_json(r[i].events));
+        cJSON_AddStringToObject(o, "kind", r[i].event ? "event" : "continuous");
+        cJSON_AddItemToObject(o, "events", events_json(r[i].events));
         cJSON_AddItemToArray(a, o);
         total += r[i].bytes;
     }

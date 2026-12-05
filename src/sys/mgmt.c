@@ -25,6 +25,7 @@
 #include "sys.h"
 #include "sys_curl.h"
 #include "sys_disk.h"
+#include "nas_up.h"
 #include "sys_nas.h"
 #include "sys_raid.h"
 #include "rec_store.h"
@@ -361,6 +362,17 @@ int mgmt_nas_status(mgmt_nas_status_t *out, int max)
         mgmt_nas_status_t *o = &out[n++];
         memset(o, 0, sizeof *o);
         snprintf(o->name, sizeof o->name, "%s", c->nas[i].name);
+        if (!strcmp(c->nas[i].type, "ftp")) {
+            /* Not mounted: the uploads' state. */
+            o->ftp = 1;
+            snprintf(o->proto, sizeof o->proto, "FTP");
+            if (nas_up_status(o->name, &o->up) == 0) {
+                o->st.last = o->up.last_try;
+                o->st.ok = o->up.connected || !o->up.fails;
+                snprintf(o->st.result, sizeof o->st.result, "%s", o->up.error);
+            }
+            continue;
+        }
         mgmt_nas_mount_path(o->name, o->mount, sizeof o->mount);
         o->mounted = sys_nas_mounted(o->mount);
         pthread_mutex_lock(&g_lock);
@@ -404,6 +416,9 @@ static void nas_tick(const vigil_config_t *c, nas_seen_t *seen, int *n_seen, int
     for (int i = 0; i < c->n_nas && n < CONFIG_NAS_MAX; ++i) {
         const config_nas_t *e = &c->nas[i];
         if (config_nas_find(c, e->name) != e) continue;     /* a name listed twice: the first */
+        /* FTP is not mounted (nas_up.h); one that was SMB or NFS is
+         * unmounted below, as a removed share. */
+        if (!strcmp(e->type, "ftp")) continue;
         const nas_seen_t *was = NULL;
         for (int k = 0; k < *n_seen && !was; ++k)
             if (!strcmp(seen[k].cfg.name, e->name)) was = &seen[k];
@@ -657,7 +672,8 @@ static int run_job(slot_t *s, char *msg, size_t cap)
     case J_RAID_ASSEMBLE:
         return raid_job(s, msg, cap);
     case J_NAS_TEST:
-        rc = sys_nas_test(&s->nas, err, sizeof err);
+        rc = !strcmp(s->nas.type, "ftp") ? nas_up_test(&s->nas, err, sizeof err)
+                                          : sys_nas_test(&s->nas, err, sizeof err);
         memset(s->nas.password, 0, sizeof s->nas.password);
         snprintf(msg, cap, "%s", err);
         return rc;
@@ -863,7 +879,16 @@ static void nas_watch(const vigil_config_t *c, time_t now)
     int nl = 0, probe = 0;
     for (int i = 0; i < c->n_nas && nl < CONFIG_NAS_MAX; ++i) {
         const config_nas_t *n = &c->nas[i];
-        if (config_nas_find(c, n->name) != n || !nas_records(c, n->name)) continue;
+        if (config_nas_find(c, n->name) != n) continue;
+        if (!strcmp(n->type, "ftp")) {
+            /* Uploads that could not connect or log in twice in a row
+             * (the retry after the first): lost until a session gets in. */
+            nas_up_state_t up;
+            if ((config_channels_bits(n->video_cams) || config_channels_bits(n->snap_cams)) && nas_up_status(n->name, &up) == 0 && up.fails >= 2)
+                told_set(&lost[nl++], n->name, up.error[0] ? up.error : "the server does not answer");
+            continue;
+        }
+        if (!nas_records(c, n->name)) continue;
         char mnt[64], why[160];
         mgmt_nas_mount_path(n->name, mnt, sizeof mnt);
         probe |= sys_nas_mounted(mnt);
@@ -2450,7 +2475,8 @@ int mgmt_scan_impact(const char *name, mgmt_scan_impact_t *im, char *err, size_t
             }
     for (int g = 0; g < REC_GROUPS; ++g) {
         if (!(on_groups >> g & 1)) continue;
-        uint64_t gc = (rc->n_groups ? rc->groups[g].cams : 0) | (g == 0 ? ~assigned : 0);
+        /* A channel whose sub-stream alone records in the group stops or moves too. */
+        uint64_t gc = (rc->n_groups ? rc->groups[g].cams | rc->groups[g].sub : 0) | (g == 0 ? ~assigned : 0);
         if (!nt) gc = ~0ull;
         if (other_groups >> g & 1) im->move_cams |= gc & cams;
         else im->stop_cams |= gc & cams;

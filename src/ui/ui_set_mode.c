@@ -238,6 +238,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_t *h = trow(table, 30);
         cell(h, "", MC_PICK, UI_C(TEXT2));
         for (int c = 0; c < cat->n_cols; ++c) cell(h, cat->cols[c], MC_CELL, UI_C(TEXT2));
+        cell(h, "Frame rate", MC_CELL, UI_C(TEXT2));
         cell(h, "", MC_MARK, UI_C(TEXT2));
     }
     for (int i = 0; i < cat->n_rows; ++i) {
@@ -253,6 +254,13 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
             char n[8] = "";
             if (r->cells[c]) snprintf(n, sizeof n, "%d", r->cells[c]);
             cell(row, n, MC_CELL, UI_C(TEXT));
+        }
+        if (cat->dvr) {
+            /* Past the encoder a row keeps every input at a lower rate
+             * (chmode_analog_fps): said in its own colour. */
+            char f[12] = "";
+            if (r->fps) snprintf(f, sizeof f, "%d fps", r->fps);
+            cell(row, f, MC_CELL, r->fps && r->fps < 25 ? UI_C(WARN) : UI_C(TEXT));
         }
         if (r->current) cell(row, "In force", MC_MARK, UI_C(OK));
         else if (r->no_zero) cell(row, "Stream: no room", MC_MARK, UI_C(TEXT2));

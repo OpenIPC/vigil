@@ -70,8 +70,10 @@ enum {
 /* "pan_tilt", "zoom", "focus", "focus_auto", "iris", "presets", "tours", "home". */
 const char *ptz_cap_name(int bit);
 
-typedef enum { PTZ_BACKEND_NONE = 0, PTZ_BACKEND_NETIP, PTZ_BACKEND_ONVIF, PTZ_BACKEND_DAHUA } ptz_backend_t;
-const char *ptz_backend_name(ptz_backend_t b);     /* "", "netip", "onvif", "dahua" */
+typedef enum {
+    PTZ_BACKEND_NONE = 0, PTZ_BACKEND_NETIP, PTZ_BACKEND_ONVIF, PTZ_BACKEND_DAHUA, PTZ_BACKEND_HIK
+} ptz_backend_t;
+const char *ptz_backend_name(ptz_backend_t b);     /* "", "netip", "onvif", "dahua", "hikvision" */
 
 typedef struct {
     char token[PTZ_TOKEN_LEN];
@@ -94,7 +96,7 @@ typedef struct {
 /* One channel's camera as the configuration has it. */
 typedef struct {
     cam_addr_t addr;                /* protocol "": no camera; onvif_*: its device service */
-    char mode[8];                   /* "auto", "netip", "onvif", "dahua", "off" */
+    char mode[12];                  /* "auto", "netip", "onvif", "dahua", "hikvision", "off" */
     int  enabled;
 } ptz_camera_t;
 
@@ -186,16 +188,18 @@ typedef struct ptz_drv {
 extern const ptz_drv_t ptz_drv_netip;
 extern const ptz_drv_t ptz_drv_onvif;
 extern const ptz_drv_t ptz_drv_dahua;
+extern const ptz_drv_t ptz_drv_hik;
 
 /* Replace the backends (tests: a fake that records what it is asked);
  * NULL: the real one. */
 void ptz_set_drivers(const ptz_drv_t *netip, const ptz_drv_t *onvif);
-/* The same for the Dahua backend. */
+/* The same for the Dahua backend, and the Hikvision one. */
 void ptz_set_driver_dahua(const ptz_drv_t *dahua);
+void ptz_set_driver_hik(const ptz_drv_t *hik);
 
 /* The backend a camera gets: auto picks NETIP for netip://, Dahua's
- * protocol for dahua:// and ONVIF for rtsp:// (capture: and the rest,
- * none). */
+ * protocol for dahua://, ISAPI for hikvision:// and ONVIF for rtsp://
+ * (capture: and the rest, none). */
 ptz_backend_t ptz_backend_for(const ptz_camera_t *cam);
 
 /* NETIP: the command a move is (NULL: none) and its Step (1..8), the

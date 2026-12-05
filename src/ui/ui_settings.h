@@ -90,8 +90,8 @@ enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
 void ui_display_open_at(int first);
 
 /* Storage's sub-pages, for the context menu's Record. */
-enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS, UI_STORAGE_MAINT,
-       UI_STORAGE_QUOTA, UI_STORAGE_NAS };
+enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_REC_MODE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS,
+       UI_STORAGE_QUOTA, UI_STORAGE_MAINT, UI_STORAGE_NAS };
 
 /* Storage > Disk Maintenance (ui_set_maint.c): SMART and the surface
  * scan. ui_maint_scan_line: while a scan runs, a line about it (and its
@@ -167,6 +167,10 @@ lv_obj_t *ui_set_chan_btn(lv_obj_t *parent, int ch, uint64_t has_cam, unsigned n
  * group: choice i is channel i - 1 after `first`, channel i without;
  * those lacking `need` refused as above. */
 lv_obj_t *ui_set_chan_pick(ui_set_t *s, lv_obj_t *parent, const char *first, int sel, unsigned need);
+/* ui_chan_multi of every channel (ui_set_channels: bit c of `on` is
+ * channel c), those without a camera dimmed, `all` after them, joined to
+ * `grp` (a page's, ui_set_group; a window's, ui_popup_group). */
+lv_obj_t *ui_set_chan_multi(lv_group_t *grp, lv_obj_t *parent, uint64_t on, const char *all);
 
 /* ---- building blocks for the sub-pages ---------------------------------------------- */
 

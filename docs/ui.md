@@ -71,9 +71,9 @@ live view                  tiles over the whole screen, clock in a corner
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
       |                    UPnP, SMTP, Alarm center, QoS, P2P
-      +-> STORAGE          settings screen: Basic, Schedule, Disk Manager,
-      |                    RAID, Disk Groups, Disk Maintenance, Disk Quota,
-      |                    Network Storage
+      +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
+      |                    Disk Manager, RAID, Disk Groups, Disk Quota,
+      |                    Disk Maintenance, Network Storage
       +-> SYSTEM           settings screen: General, HTTP API
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
@@ -123,7 +123,9 @@ picture, outlined like the name. It is about the stream on screen: a small
 tile showing the sub-stream is live while its sub-stream plays, whatever the
 main stream does; the main stream's own state is the Channel info page's
 *Main stream* column (and the recording's state says why nothing is
-recorded):
+recorded). When the connection of the stream on screen is lost, its last
+picture is taken off the tile (`channel.c` tile_blank) rather than left up
+as if live, and the tile says why until the next picture comes:
 
 | `status` (core `ch_state_t`) | Tile |
 |---|---|
@@ -263,7 +265,7 @@ to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ### A tile's toolbar
 
-While the pointer is on a camera's tile, a row of buttons comes up on the
+While the pointer moves on a camera's tile, a row of buttons comes up on the
 line of its icons (REC, the events: in their corner, bottom right by
 default, the line of the name), centred on that line and next to the
 icons on the tile's inner side, for that camera, each where the recorder
@@ -289,6 +291,9 @@ Quick playback; Snapshot last.
 ![A tile's toolbar](../tests/ui/tile_toolbar.png)
 ![Beside a recording camera's icons](../tests/ui/tile_toolbar_icons.png)
 ![In a 64-way split's tile: the name hidden meanwhile](../tests/ui/tile_toolbar64.png)
+
+The toolbar goes 2 s after the pointer stops (`TB_IDLE`), unless it
+rests on the toolbar itself; moving or a click brings it back.
 
 ### Digital zoom
 
@@ -417,13 +422,11 @@ volume is Display → Output's **Volume** (`display.hdmi_volume`).
 
 Where the recorder has an audio input (a microphone or line input on the
 board, `hal_caps()->audio_in`; or `vigild -A WAV`), the camera shown full
-screen, when it takes talk ([api.md](api.md#talk)), has a chip at the
-bottom, "Hold to talk, or click (T)":
-
-- **held** (the mouse button down on it), the recorder's input goes to the
-  camera's speaker while it is held; letting go stops it;
-- **a click** talks until the next click on the chip;
-- **T** talks until T again, **Esc** stops (the view stays).
+screen, when it takes talk ([api.md](api.md#talk)), is talked to with **T**
+(until T again; **Esc** stops, the view stays) or its toolbar's **Talk**.
+No hint is shown while nobody talks: a chip at the bottom comes up only
+while talking (a click on it stops), connecting, or while someone else
+talks to that camera.
 
 While it talks the chip says "Connecting to CAM1..." and then "Talking to
 CAM1 (G.711A): let go to stop" (or "click or T to stop"), with a red
@@ -439,7 +442,7 @@ toast. With the on-screen login on, talking asks for a user with the
 `talk` permission. The camera's own sound goes on meanwhile (above), so a
 half-duplex camera speaker may cut in and out as it does.
 
-![The talk chip on the camera full screen](../tests/ui/talk_chip.png)
+![A camera full screen: no talk hint while nobody talks](../tests/ui/talk_chip.png)
 ![Talking: the level](../tests/ui/talk_talking.png)
 ![Someone else talks to the camera](../tests/ui/talk_busy.png)
 
@@ -624,9 +627,14 @@ page says P2P is not available.
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops
-until there is room), the segment length in minutes (the file keeps
-`record.segment` in seconds; a value that is not whole minutes is shown
-rounded with what is stored, and kept unless changed) and the event
+until there is room), right after it **Block size**: a drop-down, Time
+or Size, and the number it takes beside it, minutes (1..120,
+`record.block_min`, default 60) or MB (16..8192, `record.block_mb`,
+default 1024), each kept while the other is shown: the length or size
+of a recording's segments, what Playback's Files, Backup's results and
+its files are (`record.block`, docs/recording.md "Segments"); its help
+says so, and that a segment also ends where recording stops and where
+it changes from continuous to event recording. Then the event
 images' share (`record.images_pct`, % of the disk): settings only. There is
 no recording directory to set: recording goes onto each disk, array or
 share set to Record in *Disk Manager*, into a directory of its own there
@@ -639,22 +647,46 @@ Storage page are in decimal units (TB, GB, MB), as disks are sold and
 quotas set.
 *Schedule*: a channel (every channel the platform has, a square each,
 those without a camera yet dimmed: a week can be set before the camera is
-added; the squares alone), a brush (Continuous, Motion only,
-Off), **Record sub-stream too** beside the brushes (the chosen channel's
-`cameras[].record_sub`: its sub-stream recorded beside the main one, by the
-same week; a channel without a camera keeps it in its empty slot of
-`cameras[]`, and the camera added there later takes it) and the week as
-one drawn grid of 7 days by 48 half hours, its legend
-under it; click or
-drag to paint, or with the keyboard move a cursor with the arrows and paint
-with Space or Enter; copy a day to every day, a week to every channel
-(with its Record sub-stream too), Always, Never. Edits to several channels
-are kept until Save; a week that is all Continuous writes no entry; the
-sub-streams are saved into `cameras` (the passwords kept). Motion only records while the camera
-reports a detection, or an alarm whose rule records (Alarm, below), from
-"Before an event (s)" (`record.pre_s`) before to "After it ends (s)"
-(`record.post_s`) after, the two numbers under the grid, saved with it. The
-grid is `ui_week.c`, which the Alarm page's arming week draws too. *Disk
+added; the squares alone) and **All** after them; two tabs, **Record**
+(when the channel's streams are recorded, by Record Mode Auto) and
+**Snapshot** (when pictures are taken), the same grid; the brushes Draw
+and Erase. The grid is one drawn object: 7 days by 48 half hours, each
+day a row per kind of event, a dot of its colour before it and the legend
+under the grid: Continuous (green, the playback's recording colour),
+Motion (yellow), Alarm (red), AI (purple), POS (cyan). Click or drag over a
+row to draw or erase that kind's half hours, or with the keyboard move a
+cursor over the rows with the arrows and paint with Space or Enter. A half
+hour records (takes pictures) when its Continuous row is drawn, or the row
+of an event that goes on: Motion the camera's motion; AI a person, a face,
+a vehicle, an animal, a line crossed, a field entered; Alarm the camera's
+alarm input or other alarm, or an alarm rule's Record action (Alarm,
+below); POS a sale at a POS terminal, which nothing reports yet (the row is
+there for when something does). With All chosen the grid shows the channel
+shown before it, and what is drawn on it is every channel's. Under the
+grid: a day list and "Copy to every day" (the day picked to the other six,
+every kind's rows; the list follows the day last painted), then a kind list
+(Continuous, Motion, Alarm, AI, POS, All events) with Always and Clear,
+which fill or empty that kind's rows all week (All events: every kind's,
+each row its own letter) and keep the other kinds' rows. Edits are kept
+until Save; a week as it is by default
+(Record: Continuous all week; Snapshot: nothing) writes no entry, a Record
+week with nothing drawn writes its Continuous row empty (never recorded).
+Under the grid, on Record: "Before an event (s)" (`record.pre_s`) and "After
+it ends (s)" (`record.post_s`), the event rows' recording around an event;
+on Snapshot: "Continuous: a picture every (s)" (`snapshot.interval`); the
+event rows take `snapshot.event_count` pictures as the event starts. The
+grid is `ui_week.c` (`ui_week_rows`), which the Alarm page's arming week
+draws too. *Record Mode*: a table drawn as the grid is, a column per
+channel (every channel the platform has, those without a camera dimmed
+and settable, kept in their empty slots of `cameras[]`) with **All**
+before them, and three parts: Main stream and Sub stream, each with the
+rows Auto (by the Record week), Manual (all the time) and Stop (never),
+and Snapshot, On (by the Snapshot week) and Off: a radio button per
+channel in each row, one of a part's rows chosen per channel; All's
+chooses that row for every channel and is shown chosen when every channel
+has it. The arrows move a cursor over the cells, Space or Enter chooses.
+Saved into `cameras[].record_main`, `record_sub` and `snapshots` (the
+passwords kept). *Disk
 Manager*: one list of everything that can hold recordings, refreshed every
 2 s so a disk plugged in shows up: a row per disk (its one partition, when
 it covers the disk, on the same row; a row of its own for each partition
@@ -683,7 +715,14 @@ too. Format (ext4 by default where the firmware has `mkfs.ext4`, else
 exFAT) opens a red-framed panel in the page naming the disk (model,
 size) and what is lost, the filesystem, Cancel (focused) and a red Format;
 it runs as a job. A surface scan under way shows as a line above the list
-and its disk's state, `scanning`.
+and its disk's state, `scanning`. Under the list, **Estimated depth**: a
+table of the channels recorded (the streams recorded, main or main + sub,
+their incoming Mbit/s averaged over about 5 minutes, MB an hour, GB a
+day; "no video" for one not coming), their total, and each disk group's
+capacity, what it takes a day and its days at that rate (docs/recording.md
+"Estimated depth"), with a line saying it takes every stream as recorded
+all the time; built again only when a number shown changes, hidden with
+no channel recorded.
 *RAID* ([management.md](management.md#raid)): the arrays, a row each:
 level, size, state (clean in green; degraded, resyncing or rebuilding with
 its percentage and time left in amber; failed or not running in red) and
@@ -700,13 +739,21 @@ array yet the table says so under its header, kept off the header's line
 (`ui_set_empty`, as every empty table of the settings pages). A note
 says that an array is recorded onto from the Disk Manager, and that a
 second copy of chosen cameras on another disk or a share is Disk Groups'
-redundant group. *Disk Groups*: each target's group (a drop-down, with
-Add group) and, per group, a square per channel (every channel, dimmed
-without a camera yet): a channel is in one group
-(ticking it in one unticks it in the others), except in a group of
-redundant targets, where the cameras ticked are copied; a camera in no
-group shows in the first, where it records. Save writes `record_groups`
-and the targets' groups.
+redundant group. *Disk Groups*: the groups, each a name to edit and a red
+Delete (asked first with a warning: its disks go into the first other
+group, its channels into the first group; no word typed), and Add group;
+each target's group (a drop-down); and a table of every channel (dimmed
+without a camera yet, set all the same) with a group per column: Main
+stream, Sub-stream, Snapshots (Default or a record group: Default is
+where snapshots went before groups, `snapshot.path` or the recording
+disk's, and stays so until a group is picked), and Copy (None or a group
+of redundant targets) where there is one. A channel's main stream moved
+takes its sub-stream and snapshots along where they were with it; what
+the file leaves unset shows as it records (the first group, the
+sub-stream beside the main, snapshots Default). Save writes the targets'
+groups and `record_groups` (`cameras`, `sub`, `snap`: a list, or `all` for
+every channel; a copy group's `cameras` and `sub` both); when the groups
+are refused, the targets' groups go back as they were.
 *Disk Maintenance*: a disk (whole disks only) and two tabs. *SMART*: the
 verdict (Good, Warning, Failing, or Unknown where the drive gives none, as
 a USB stick) with its reason, the identity (model, serial, firmware,
@@ -740,21 +787,36 @@ a channel is in one quota at most, so lighting it here takes it out of the
 one it was in), and for the main streams and the sub-streams the most
 gigabytes their recordings take together and the most days any is kept
 (0: no limit); Done keeps it on the page, Save writes it. Whether a
-channel's sub-stream is recorded at all is chosen on *Schedule*; the
+channel's sub-stream is recorded at all is chosen on *Record Mode*; the
 sub-streams' share of a full pool (`record.sub_share`) is set in the file
 or the API only. *Network Storage*: the shares (`nas[]`, up to 8), a row each: name, type
-(SMB, NFSv3, NFSv4), server and share, and state (mounted, with what
-mounted: `SMB 2.1`, `NFS 4.1`; or why not, in red), refreshed every 2 s.
+(SMB, NFSv3, NFSv4, FTP), server and share (`ftp://server[:port]/path`),
+and state (mounted, with what mounted: `SMB 2.1`, `NFS 4.1`; or why not,
+in red; an FTP share how many files went up, or why its uploads fail),
+refreshed every 2 s.
 Under the list **Add**, **Edit** and **Remove**; Edit and Remove act on
 the selected row (a click or Enter selects it), Remove asks first. Add and
-Edit open a window: **Type** (SMB / NFS) and **Name** at the top, and
+Edit open a window: **Type** (SMB / NFS / FTP) and **Name** at the top, and
 the type's fields below, swapped when the type changes: NFS has Server,
 Share, NFSv3 / NFSv4 (radio buttons) and Mount options; SMB has Server,
 Share, User, Password and **Guest**, which greys User and Password and
-logs in as the guest. A type (or NFS version) this kernel cannot mount is
+logs in as the guest; FTP has Server, **Port** (21), **Path**, User,
+Password, **Anonymous** (greys User and Password), and what is uploaded,
+two blocks: **Upload video** and **Upload snapshots**. Each is the
+Schedule's channel picker (every channel the recorder has, those without
+a camera dimmed but chosen like the others, **All** after them, which
+ticks every one, or none when every one was; here any number are
+ticked) and under it the Schedule's kinds of event, a box each with the
+Schedule's dot and name (a click on the name ticks it too): Continuous,
+Motion, Alarm, AI, POS. A new share uploads every channel's event clips
+(not Continuous) and every snapshot. With a keyboard or a remote each
+picker is one stop the arrows move along (Enter ticks), each box one
+more. An FTP server is not mounted: the snapshots and recordings chosen
+are uploaded to it ([recording.md](recording.md#uploads-to-ftp)). A type (or NFS version) this kernel cannot mount is
 said in one line in the window and OK is refused. **Test** mounts what the
 window holds, not saved, at a test directory, writes and reads a file and
-unmounts (a password left as it was is the saved one's); **OK** saves,
+unmounts (FTP: logs in, makes the path, writes a small file there and
+deletes it; a password left as it was is the saved one's); **OK** saves,
 **Cancel** closes. A click outside the window does not close it. A mounted
 share is a row of *Disk Manager*, to be set to Record there.
 
@@ -764,11 +826,21 @@ share is a row of *Disk Manager*, to be set to Record there.
 
 ![Storage, Network Storage: an NFS share, NFSv3 refused by this kernel](../tests/ui/storage_nas_nfs3.png)
 
+![Storage, Network Storage: adding an FTP share, anonymous, video of channels 1 and 3 with Continuous, snapshots of every channel's events](../tests/ui/storage_nas_add_ftp.png)
+
+![Storage, Network Storage: an FTP share edited, its uploads as saved](../tests/ui/storage_nas_edit_ftp.png)
+
 ![Storage, Basic](../tests/ui/storage_basic.png)
 
-![Storage, Schedule](../tests/ui/storage_schedule.png)
+![Storage, Schedule: CAM1's Record week, Saturday on motion and AI](../tests/ui/storage_schedule.png)
 
-![Storage, Schedule: channel 2's sub-stream recorded too, before its camera](../tests/ui/storage_schedule_sub.png)
+![Storage, Schedule: the Snapshot tab, AI pictures on Monday](../tests/ui/storage_schedule_snapshot.png)
+
+![Storage, Record Mode: every main stream Manual, channel 2's sub stream Auto before its camera, CAM1's snapshots Off](../tests/ui/storage_record_mode.png)
+
+![Storage, Basic: segments by size, 512 MB](../tests/ui/storage_basic_block_size.png)
+
+![Storage, Disk Manager: the estimated depth under the list](../tests/ui/storage_disks_depth.png)
 
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
 
@@ -895,8 +967,10 @@ as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
 1080P, IP 4MP, ...), each cell the channels of that kind (empty: none),
-one row chosen. Only the rows the platform can run are listed, computed
-from its budgets; "In force" marks the current one, "Not verified" the
+then the analog inputs' frame rate (25 fps, or in yellow the lower rate
+a row runs at where the encoder does not take every input at 25: a DVR
+always offers all its inputs, never part of them), one row chosen. Only
+the rows the platform can run are listed, computed from its budgets; "In force" marks the current one, "Not verified" the
 ones not yet run on such a board. A row chosen says what applying it does,
 above a red Apply and reboot: the reboot and, where the platform splits
 its memory, Linux's and the video's share; the IP cameras that move
@@ -1029,8 +1103,10 @@ chosen filled with the accent colour, the days picked outlined in white,
 today in grey; a click picks a day, a second click the last day of a
 range), the hours (From, To,
 HH:MM), and **Search**. On the right, what was found: a row per
-recorded span (camera, date once per day, start and end, length, size
-from the chunk table), all ticked at first; a click on a row ticks or
+segment of a recording (`record.block`, docs/recording.md "Segments":
+camera, date once per day, start and end, length, size, and its kind,
+Continuous or Event, with the event types in it), all ticked at first;
+each one becomes a file of its own; a click on a row ticks or
 unticks it, Choose all / Choose none. Under the list the total chosen,
 the destination (the mounted disks and the network storage, with their
 filesystem and free room; the recording disk last, and only after a
@@ -1167,6 +1243,11 @@ panel and taller rows, had 960x548).
     the chosen tile's camera and stream to the first USB disk or share
     that is not the recording disk: a job BACKUP's Jobs follows (the
     `backup` permission). The range is shaded on the tracks.
+  - **Files**: the chosen tile's camera's segments of the day in the
+    stream it plays (`record.block`, docs/recording.md "Segments"), as a
+    recorder lists its files: start and end, size, kind (Continuous or
+    Event, with the kinds of the events in it); the one playing is
+    marked; a click plays one from its start. The first 288 of a day.
   - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
     **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
     sub-stream where that day has it recorded (`record_sub`) when two to
@@ -1318,8 +1399,8 @@ today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
 newest first, five a page, each with its picture, when, the camera, the
 kind, how long, and whether it was recorded. The picture is what the
 camera sent with the detection (`cameras[].ai_push`: the person, the face,
-the plate; else the frame), else the one taken when it began
-(`cameras[].snapshot_on_event`), else the kind's icon. A click (or Play) opens
+the plate; else the frame), else the one taken when it began (its
+Snapshot week's event rows), else the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -1352,7 +1433,7 @@ Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
 with its pictures: the car and the plate side by side as the camera sent
 them (a NETIP camera's AI push), else the picture taken as it was read
-(`snapshot_on_event`), else the plate icon; the plate large, when, the
+(the Snapshot week's AI row), else the plate icon; the plate large, when, the
 camera, its country and confidence when the camera gave them, and whether
 it was recorded; Play and Back up as the event search's (from
 `record.pre_s` before it). A click on the car or the plate opens them
@@ -1412,9 +1493,9 @@ until **Mark all read** or the next opening.
 **Camera events.** A channel (or All cameras) at the top, every channel
 the platform has (dimmed without a camera yet: its rules can be set before
 it is added) and, for a channel with a camera,
-where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off)
-and whether its events take pictures (`cameras[].snapshot_on_event`,
-Pictures: Off, On).
+where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off);
+whether its events take pictures is its Snapshot week's (Storage,
+Schedule).
 A row per event type: Armed (the rule's switch), which rule applies (this
 camera's own, every camera's, none), what it does (and whether it is armed
 all week), Edit. Turning a camera's switch, or changing anything in its
@@ -1440,7 +1521,7 @@ Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera 
 the camera's presets listed when it has some); and the arming week, the
 Storage schedule's grid with the brushes Armed (red) and Off, Always,
 Never and Copy the day. Done keeps the edit on the page; Save writes
-`alarm_rules` (and `cameras` for an event source or pictures). Saving the rules needs
+`alarm_rules` (and `cameras` for an event source). Saving the rules needs
 the system permission, an event source the cameras permission; without
 them the page says so.
 
@@ -1609,7 +1690,7 @@ src/ui/ui_notes.c       notifications (what came unasked) and the bell that coun
 src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
-src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera)
+src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
 src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
@@ -1734,7 +1815,7 @@ slot)` opens the form for a new item at a position.
 The page CAMERA and the context menu's **Channels** open
 (`ui_channels.c`) has two panes, as an NVR's camera page does.
 
-**Search** (top): the protocol (all, NETIP, ONVIF, DHIP), **Search**
+**Search** (top): the protocol (all, NETIP, ONVIF, DHIP (Dahua), SADP (Hikvision)), **Search**
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
 and model, the protocols that answered, "New" or "On channel N" (the
@@ -1796,9 +1877,11 @@ has no snapshot at all says so.
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
 **Manual add** opens a window for a camera that the search does not find:
-the protocol (NETIP (XMeye), ONVIF, Dahua DVRIP (TCP 37777): Dahua's own
-protocol, Dahua RTSP: its RTSP paths, Generic RTSP), the
-address or host name, the port (34567, 80, 37777, 554, 554 by protocol; it follows
+the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
+protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
+Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with
+events, PTZ and pictures over ISAPI on port 80, Generic RTSP), the
+address or host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password (any characters),
 the device's channel (an NVR's or DVR's; not for plain RTSP), and for
 Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
@@ -1817,6 +1900,8 @@ channel 3", following the channel chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
+![Manual add, a Hikvision device](../tests/ui/manual_hikvision.png)
+
 The same window **edits a camera** ("Edit CAM3": a channel's edit icon, E
 on its row), filled in from the camera's fields as the model shows them
 (`ui_cam_url.c`):
@@ -1824,8 +1909,9 @@ on its row), filled in from the camera's fields as the model shows them
 | Camera | Window |
 |---|---|
 | `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
-| `protocol: dahua`, `channel` N | Dahua DVRIP (TCP 37777), device channel N+1 |
+| `protocol: dahua`, `channel` N, `transport` | Dahua (TCP 37777, DHIP), device channel N+1, its Transport |
 | `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua RTSP, device channel N |
+| `protocol: hikvision`, `channel` N | Hikvision, device channel N+1 |
 | `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
 | any other `protocol: rtsp` | Generic RTSP, the paths |
 | `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
@@ -1843,6 +1929,8 @@ and its ONVIF device service and snapshot, being on the camera's host,
 follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
+**Enable**, only when editing, switches the camera off or on, as the
+channel table's switch does.
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 
@@ -1863,7 +1951,20 @@ one there) and delete (the camera off the channel, asked first), or on
 an empty channel **+** in place of delete (the one device checked above
 goes there; otherwise Manual add opens with that channel chosen), protocol, state (as the tiles say it;
 "Disabled" for a camera switched off), the channel's name (the configured
-one, else the camera's), **Diag** and **Camera**. A click on a row checks it. The
+one, else the camera's), **Diag**, **Camera**, **Order** and **Enable**. A click on a row checks it.
+**Order**'s arrows (U and J on the keyboard) move the camera up or down a
+channel, trading places with the camera there or onto an empty channel;
+it takes its settings and its recordings with it (`rec_id`), and the
+schedules, disk groups, quotas, FTP uploads and alarm rules that name
+either channel follow their camera (`config_swap_channels`). An analog
+input stays where the Mode puts it: its arrows, and a neighbour's towards
+it, are greyed. **Enable** switches a camera off without deleting it: it
+keeps its channel and settings, its tile empty ("Disabled"), until it is
+switched on again.
+
+![Order and Enable: channel 2 switched off](../tests/ui/channels_disabled.png)
+
+The
 buttons beside the title act on the channels checked: **Clear** deletes
 every channel's camera (asked first), **Delete** the checked channels'
 cameras (asked first), and **Title** (one checked, with a camera) asks
@@ -2226,6 +2327,7 @@ longer opens the on-screen keyboard: type into it.
 | | A, + | an empty channel: the device checked above, else Manual add for it |
 | | D | the camera's link (Diag) |
 | | S | the camera's own settings (Camera) |
+| | U, J | move the camera up, down a channel (Order) |
 
 ![Keyboard shortcuts](../tests/ui/help.png)
 

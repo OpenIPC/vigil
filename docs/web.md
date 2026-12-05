@@ -107,10 +107,10 @@ Settings' groups and sub-pages follow the on-screen UI:
 | Group | Sub-pages |
 |---|---|
 | `channels` | `cameras` (the list with each camera's address, never its user or password, and state; Add/Edit a channel with the schema's form, showing only the fields the protocol uses: no host, port, user or password for `capture`, `channel` for NETIP, Dahua and `capture` only, `stream` for NETIP and Dahua only, `path` and `sub_path` for RTSP only), `search` (discovery: search, Add a device found to the next empty channel, the search settings) |
-| `recording` | `record` (no recording directory, root filesystem or sub-streams' share: recording goes onto the disks set to Record, each in a directory of its own), `schedule` (the week as a grid of half hours, painted with a brush; per camera, Record sub-stream too: `cameras[].record_sub`, an empty slot made for a channel without a camera), `quota` (a table) |
+| `recording` | `record` (no recording directory, root filesystem or sub-streams' share: recording goes onto the disks set to Record, each in a directory of its own; Block size right after When the disk is full, as on the screen: the drop-down, time or size, and the minutes or MiB its choice takes in the same row, `record.block`), `schedule` (as the screen's: every channel and All after them, the Record and Snapshot tabs, each day a row per kind of event, Continuous, Motion, Alarm, AI, POS, with a dot of its colour, drawn and erased with a click or a drag; the pre/post seconds on Record, the picture interval on Snapshot), `recmode` (Record mode: a table, a column per channel and All, radio buttons Auto, Manual, Stop for the main and the sub stream and On, Off for snapshots: `cameras[].record_main`, `record_sub`, `snapshots`, an empty slot made for a channel without a camera) |
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
 | `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove), `rtsp`, `onvif`, `netip` |
-| `storage` | `disks` (format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount) |
+| `storage` | `disks` (format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs; under the list the estimated depth, `GET /api/v1/record/depth`: each recorded channel's Mbit/s, MB an hour and GB a day, the total, each disk group's capacity and days; shown to a group with `playback` too), `groups` (Disk groups, `groups.js`, as the screen's: the groups named, added, deleted with a warning and a red button; each disk's and share's group; a table of every channel with its Main stream, Sub-stream, Snapshots and Copy groups), `quota` (a table; before Disk maintenance, as on the screen), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount; FTP shares with their uploads' state, each type's fields only, Anonymous greying the user and password; an FTP share's Upload video and Upload snapshots as the screen's, each the Schedule's channel buttons with All after them, any number ticked, and its kinds of event with their dots) |
 | `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `mode` (the recorder's channel mode as on the screen's Operation > Mode: an NVR's channel counts or a DVR's table, a row chosen says what it does through a `dry_run`, then a red Apply; [api.md](api.md#mode)), `power` |
 | `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
 
@@ -197,6 +197,13 @@ day (`/ai/images`, [api.md](api.md#event-images)): each detection's
 target (the plate, the person) else its frame, with its time; the title
 says the kind, the plate and the confidence, and a click plays from 5 s
 before it.
+
+Under them, the day's segments (`/record/segments`, `record.block`:
+[recording.md](recording.md#segments)), as a recorder lists its files: a
+row each with its start, end, length, size and kind (Continuous or
+Event, with the event types in it); a click on a row plays it from its
+start, its Download link is that segment as an MP4 file
+(`/record/export.mp4` over its start and end).
 
 The camera's sound comes with the picture when it was recorded and the
 browser plays it: AAC and Opus are in the init and the fragments, and in

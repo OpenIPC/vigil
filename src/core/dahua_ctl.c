@@ -25,6 +25,7 @@ int dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit
     c->fd = -1;
     c->quit = quit;
     c->port = DH_PORT;
+    c->dhip_port = DH_DHIP_PORT;
     if (!a->host[0] || strlen(a->host) >= sizeof c->host || strlen(a->user) >= sizeof c->user ||
         strlen(a->password) >= sizeof c->pass) {
         snprintf(err, cap, "no camera address Dahua's protocol can use");
@@ -37,6 +38,8 @@ int dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit
         c->port = cam_port(a);
         c->channel = a->channel >= 0 && a->channel <= 255 ? a->channel : 0;
         c->stream = cam_stream_sub(a);
+        c->transport = !strcmp(a->transport, "dvrip") ? DH_TR_DVRIP : !strcmp(a->transport, "dhip") ? DH_TR_DHIP
+                                                                                                 : DH_TR_AUTO;
     }
     return 0;
 }
@@ -46,6 +49,7 @@ void dahua_ctl_hangup(dahua_ctl_t *c)
     if (c->fd >= 0) close(c->fd);
     c->fd = -1;
     c->session = 0;
+    c->dhip = 0;
     c->hdr_got = c->body_len = c->body_got = 0;
     c->frag_len = c->frag_want = 0;
     cJSON_Delete(c->got_rpc);
@@ -98,10 +102,22 @@ int dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body
 
 void dahua_ctl_heartbeat(dahua_ctl_t *c)
 {
-    if (c->fd < 0 || time(NULL) - c->last_sent < DAHUA_HEARTBEAT_S) return;
+    int every = c->dhip && c->keepalive_s > 0 ? c->keepalive_s * 2 / 3 : DAHUA_HEARTBEAT_S;
+    if (every < 5) every = 5;
+    if (c->fd < 0 || time(NULL) - c->last_sent < every) return;
     uint8_t h[DH_HDR_LEN];
-    dh_header(h, DH_CMD_HEARTBEAT, 0);
-    dahua_ctl_send(c, h, NULL, 0);
+    if (!c->dhip) {
+        dh_header(h, DH_CMD_HEARTBEAT, 0);
+        dahua_ctl_send(c, h, NULL, 0);
+        return;
+    }
+    /* DHIP has no heartbeat packet: global.keepAlive, its answer ignored [C][D]. */
+    char j[160];
+    uint32_t id = ++c->id;
+    int n = snprintf(j, sizeof j, "{\"method\":\"global.keepAlive\",\"params\":{\"timeout\":%d,\"active\":true},"
+                     "\"id\":%u,\"session\":%u}", c->keepalive_s > 0 ? c->keepalive_s : 60, id, c->session);
+    dh_dhip_header(h, c->session, id, (size_t)n);
+    dahua_ctl_send(c, h, j, (size_t)n);
 }
 
 /* One step of reading a packet: 1 when a whole one is in hdr/body, 0
@@ -120,7 +136,7 @@ static int rx(dahua_ctl_t *c, int flags, char *err, size_t cap)
             }
             c->hdr_got += (size_t)r;
             if (c->hdr_got < DH_HDR_LEN) continue;
-            c->body_len = dh_get32(c->hdr + 4);
+            c->body_len = dh_is_dhip(c->hdr) ? dh_get32(c->hdr + 16) : dh_get32(c->hdr + 4);
             c->body_got = 0;
             if (c->body_len > DH_PAYLOAD_MAX) {
                 snprintf(err, cap, "protocol error (a packet of %zu bytes)", c->body_len);
@@ -183,6 +199,11 @@ static void take_json(dahua_ctl_t *c, const char *p, size_t len, uint32_t hdr_id
 static void handle(dahua_ctl_t *c)
 {
     int cmd = c->hdr[0];
+    if (dh_is_dhip(c->hdr)) {
+        size_t n = dh_dhip_len(c->hdr);
+        take_json(c, (const char *)c->body, n < c->body_len ? n : c->body_len, dh_get32(c->hdr + 12));
+        return;
+    }
     if (cmd == DH_CMD_RPC) {
         uint32_t id = dh_get32(c->hdr + 8), total = dh_get32(c->hdr + 16);
         if (total > c->body_len || (c->frag_len && c->frag_id == id)) {
@@ -253,12 +274,11 @@ static int next_packet(dahua_ctl_t *c, time_t deadline, char *err, size_t cap)
     }
 }
 
-int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap)
+/* DVRIP's login on c->port: the realm/random challenge [B][C]. */
+static int login_dvrip(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap)
 {
-    if (auth) *auth = 0;
-    if (unreach) *unreach = 0;
-    if (c->fd >= 0) return 0;
     c->hdr_got = 0;
+    c->dhip = 0;
     c->fd = net_connect(c->host, c->port, 3000, c->quit, err, cap);
     if (c->fd < 0) {
         if (unreach) *unreach = 1;
@@ -285,6 +305,7 @@ int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t c
         snprintf(err, cap, "user name too long");
         goto fail;
     }
+    /* The realm answer's Realm is "Login to <id>" [B][C]: the whole line. */
     dh_login_header(h, (size_t)n);
     r = dahua_ctl_send(c, h, body, (size_t)n);
     memset(body, 0, sizeof body);
@@ -334,10 +355,12 @@ int dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap)
 static int rpc_done(const dahua_ctl_t *c) { return c->got_rpc != NULL; }
 static int text_done(const dahua_ctl_t *c) { return c->got_text != NULL; }
 
-cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, long object, int secs, int *code,
-                     char *err, size_t cap)
+/* A call and its answer, whatever it says: the answer (the caller's to
+ * free), NULL with `err` when there was none (-1 *gone: the connection
+ * was lost). */
+static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, long object, int secs, char *err,
+                       size_t cap)
 {
-    if (code) *code = 0;
     if (c->fd < 0) {
         snprintf(err, cap, "not connected");
         return NULL;
@@ -355,7 +378,10 @@ cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, lon
     int n = snprintf(req, need, "{\"method\":\"%s\",\"params\":%s,\"id\":%u,\"session\":%u%s}", method,
                      params ? params : "null", id, c->session, obj);
     uint8_t h[DH_HDR_LEN];
-    dh_rpc_header(h, id, c->session, (size_t)n);
+    if (c->dhip)
+        dh_dhip_header(h, c->session, id, (size_t)n);
+    else
+        dh_rpc_header(h, id, c->session, (size_t)n);
     cJSON_Delete(c->got_rpc);
     c->got_rpc = NULL;
     c->want_id = id;
@@ -374,16 +400,155 @@ cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, lon
         if (rc == -2) snprintf(err, cap, "%s: no answer within %d s", method, secs);
         return NULL;
     }
+    return doc;
+}
+
+static int answer_ok(const cJSON *doc)
+{
+    /* A result that is not false is an answer: true, an instance number,
+     * or the value itself (global.getCurrentTime gives its time as the
+     * result, params null [D]). */
     const cJSON *result = cJSON_GetObjectItemCaseSensitive(doc, "result");
-    if (cJSON_IsTrue(result) || (cJSON_IsNumber(result) && result->valuedouble != 0)) return doc;
-    const cJSON *e = cJSON_GetObjectItemCaseSensitive(doc, "error");
-    const cJSON *ec = cJSON_GetObjectItemCaseSensitive(e, "code");
-    const cJSON *em = cJSON_GetObjectItemCaseSensitive(e, "message");
-    if (code) *code = cJSON_IsNumber(ec) ? (int)ec->valuedouble : -1;
-    snprintf(err, cap, "%s refused (%d%s%.60s)", method, cJSON_IsNumber(ec) ? (int)ec->valuedouble : -1,
-             cJSON_IsString(em) && em->valuestring[0] ? ": " : "", cJSON_IsString(em) ? em->valuestring : "");
+    return cJSON_IsTrue(result) || (cJSON_IsNumber(result) && result->valuedouble != 0) || cJSON_IsString(result) ||
+           cJSON_IsObject(result) || cJSON_IsArray(result);
+}
+
+static int answer_code(const cJSON *doc)
+{
+    const cJSON *ec = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "error"), "code");
+    return cJSON_IsNumber(ec) ? (int)ec->valuedouble : -1;
+}
+
+cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, long object, int secs, int *code,
+                     char *err, size_t cap)
+{
+    if (code) *code = 0;
+    cJSON *doc = call_raw(c, method, params, object, secs, err, cap);
+    if (!doc) return NULL;
+    if (answer_ok(doc)) return doc;
+    const cJSON *em = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "error"), "message");
+    int ec = answer_code(doc);
+    if (code) *code = ec;
+    snprintf(err, cap, "%s refused (%d%s%.60s)", method, ec, cJSON_IsString(em) && em->valuestring[0] ? ": " : "",
+             cJSON_IsString(em) ? em->valuestring : "");
     cJSON_Delete(doc);
     return NULL;
+}
+
+/* DHIP's two global.login calls on `port` [C][D]. 0 logged in; -1 a
+ * refusal or a broken connection (with *auth / *unreach); -3 nothing that
+ * speaks DHIP there (no connection, or an answer that is not DHIP). */
+static int login_dhip(dahua_ctl_t *c, int port, int *auth, int *unreach, char *err, size_t cap)
+{
+    char e2[96];
+    c->hdr_got = 0;
+    c->fd = net_connect(c->host, port, 2000, c->quit, e2, sizeof e2);
+    if (c->fd < 0) return -3;
+    c->dhip = 1;
+    c->session = 0;
+    cJSON *un = cJSON_CreateString(c->user);
+    char *u = un ? cJSON_PrintUnformatted(un) : NULL;    /* the name, quoted for JSON */
+    cJSON_Delete(un);
+    char p1[CAM_USER_MAX * 6 + 128];
+    snprintf(p1, sizeof p1, "{\"userName\":%s,\"password\":\"\",\"clientType\":\"Dahua3.0-Web3.0\","
+             "\"loginType\":\"Direct\"}", u ? u : "\"admin\"");
+    cJSON *a = call_raw(c, "global.login", p1, 0, 4, e2, sizeof e2);
+    if (!a) {
+        /* No DHIP answer (an old DVRIP-only port closes or stays silent):
+         * not a refusal. */
+        free(u);
+        dahua_ctl_hangup(c);
+        return -3;
+    }
+    const cJSON *sid = cJSON_GetObjectItemCaseSensitive(a, "session");
+    if (cJSON_IsNumber(sid)) c->session = (uint32_t)sid->valuedouble;
+    else if (cJSON_IsString(sid)) c->session = (uint32_t)strtoul(sid->valuestring, NULL, 10);
+    int rc = -1, ec = answer_code(a);
+    if (answer_ok(a)) {
+        rc = 0;                             /* a device that asks no password */
+    } else if (ec == DH_RPC_CHALLENGE || ec == 401) {
+        const cJSON *pr = cJSON_GetObjectItemCaseSensitive(a, "params");
+        const cJSON *re = cJSON_GetObjectItemCaseSensitive(pr, "realm");
+        const cJSON *ra = cJSON_GetObjectItemCaseSensitive(pr, "random");
+        const cJSON *en = cJSON_GetObjectItemCaseSensitive(pr, "encryption");
+        const char *enc = cJSON_IsString(en) && en->valuestring[0] ? en->valuestring : "Default";
+        char pw[CAM_PASS_MAX * 2 + 64];
+        if (!cJSON_IsString(re) || !cJSON_IsString(ra)) {
+            snprintf(err, cap, "DHIP: no login challenge");
+        } else if (dh_rpc_password(pw, sizeof pw, enc, c->user, c->pass, re->valuestring, ra->valuestring) < 0) {
+            snprintf(err, cap, "DHIP: the device asks for a login this client does not make (%.24s)", enc);
+        } else {
+            cJSON *p = cJSON_CreateObject();
+            cJSON_AddStringToObject(p, "userName", c->user);
+            cJSON_AddStringToObject(p, "password", pw);
+            cJSON_AddStringToObject(p, "clientType", "Dahua3.0-Web3.0");
+            cJSON_AddStringToObject(p, "loginType", "Direct");
+            cJSON_AddStringToObject(p, "authorityType", enc);
+            cJSON_AddStringToObject(p, "passwordType", enc);
+            cJSON_AddStringToObject(p, "realm", re->valuestring);
+            cJSON_AddStringToObject(p, "random", ra->valuestring);
+            char *ps = cJSON_PrintUnformatted(p);
+            cJSON_Delete(p);
+            memset(pw, 0, sizeof pw);
+            cJSON *b = ps ? call_raw(c, "global.login", ps, 0, 5, err, cap) : NULL;
+            if (ps) {
+                memset(ps, 0, strlen(ps));
+                free(ps);
+            }
+            if (!b) {
+                if (unreach) *unreach = c->fd < 0;
+            } else if (answer_ok(b)) {
+                sid = cJSON_GetObjectItemCaseSensitive(b, "session");
+                if (cJSON_IsNumber(sid)) c->session = (uint32_t)sid->valuedouble;
+                else if (cJSON_IsString(sid)) c->session = (uint32_t)strtoul(sid->valuestring, NULL, 10);
+                const cJSON *ka = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(b, "params"),
+                                                                   "keepAliveInterval");
+                c->keepalive_s = cJSON_IsNumber(ka) ? (int)ka->valuedouble : 60;
+                rc = 0;
+            } else {
+                int au = 0, code = answer_code(b);
+                snprintf(err, cap, "%s (%d)", dh_rpc_login_error(code, &au), code);
+                if (auth) *auth = au;
+            }
+            cJSON_Delete(b);
+        }
+    } else if (ec == DH_RPC_LOCKED || ec == DH_RPC_UNINIT) {
+        int au = 0;
+        snprintf(err, cap, "%s (%d)", dh_rpc_login_error(ec, &au), ec);
+        if (auth) *auth = au;
+    } else {
+        /* Not the challenge: no DHIP login here (an RPC without
+         * global.login before it), try the next. */
+        rc = -3;
+    }
+    cJSON_Delete(a);
+    free(u);
+    if (rc < 0) dahua_ctl_hangup(c);
+    else c->last_sent = time(NULL);
+    return rc;
+}
+
+int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap)
+{
+    if (auth) *auth = 0;
+    if (unreach) *unreach = 0;
+    if (c->fd >= 0) return 0;
+    if (c->transport != DH_TR_DVRIP) {
+        /* DHIP's own port, then the DVRIP port (newer firmware serves both
+         * framings there). */
+        int ports[2] = { c->dhip_port, c->port }, np = c->dhip_port == c->port ? 1 : 2;
+        for (int i = 0; i < np; ++i) {
+            int r = login_dhip(c, ports[i], auth, unreach, err, cap);
+            if (r == 0) return 0;
+            if (r == -1) return -1;         /* refused: no other login on top of it */
+        }
+        if (c->transport == DH_TR_DHIP) {
+            snprintf(err, cap, "no DHIP on ports %d and %d", c->dhip_port, c->port);
+            if (unreach) *unreach = 1;
+            return -1;
+        }
+    }
+    return login_dvrip(c, auth, unreach, err, cap);
 }
 
 int dahua_ctl_text(dahua_ctl_t *c, const char *body, char *reply, size_t rcap, int secs, char *err, size_t cap)

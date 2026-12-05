@@ -254,18 +254,31 @@ void test_sys_mode(void)
     CHECK(!mgmt_mode_bootargs_ok("console=ttyAMA0 mem=64M root=/dev/mtdblock3", why, sizeof why) &&
               strstr(why, "mem=64M"), "a fixed mem= does not: %s", why);
 
-    /* A vendor's environment with a fixed mem=: a new split is refused,
-     * nothing written, nothing saved. */
-    snprintf(g_bootargs, sizeof g_bootargs, "mem=64M console=ttyAMA0,115200");
-    snprintf(g_osmem, sizeof g_osmem, "64M");
+    /* A vendor's environment with a fixed mem= whose split leaves the mode
+     * too little media memory: a new split is refused, nothing written,
+     * nothing saved. */
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=230M console=ttyAMA0,115200");
+    fake_file("/proc/cmdline", "mem=230M console=ttyAMA0,115200\n");
+    snprintf(g_osmem, sizeof g_osmem, "230M");
     fake_clear_log();
     reboots = count_op("reboot");
     row = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
-    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "mem=64M") &&
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_EFAIL && strstr(err, "mem=230M") &&
               strstr(err, "would not take effect"), "a split that would not take effect refused: %s", err);
     config_get(c);
-    CHECK(!fake_ran("fw_setenv") && !strcmp(g_osmem, "64M") && !strcmp(c->mode.analog_format, "960h") &&
+    CHECK(!fake_ran("fw_setenv") && !strcmp(g_osmem, "230M") && !strcmp(c->mode.analog_format, "960h") &&
               count_op("reboot") == reboots, "nothing changed: %s", fake_log);
+
+    /* The same fixed mem= at 64M: the split in force has room for the
+     * mode, which runs on it, osmem untouched. */
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=64M console=ttyAMA0,115200");
+    fake_file("/proc/cmdline", "mem=64M console=ttyAMA0,115200\n");
+    snprintf(g_osmem, sizeof g_osmem, "64M");
+    fake_clear_log();
+    CHECK(mgmt_mode_apply(&k_dvr, &row, "admin", err, sizeof err) == MGMT_OK, "the pinned split fits: applied (%s)", err);
+    config_get(c);
+    CHECK(!fake_ran("fw_setenv osmem") && !strcmp(g_osmem, "64M") && c->mode.ip == 4 && !c->mode.analog,
+          "on the split in force, osmem untouched: %s", fake_log);
 
     /* No totalmem in the environment: the RAM the split was worked out on
      * (the budget's 256 MB) is written with it. */

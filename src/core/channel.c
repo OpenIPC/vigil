@@ -66,6 +66,7 @@
 #define RECONNECT_MAX_SECS 10
 #define DEC_RETRY_SECS     10       /* retry a failed decoder setup */
 #define REC_RETRY_SECS     10       /* retry a recording directory that could not be set up */
+#define KBPS_AVG_N         150      /* 2 s samples in the long rate: 5 minutes */
 #define PATH_MAX_WHY       400      /* a reason, with a path in it, for the log */
 /* The most a session's GOP cache may hold: a sub-stream's GOP is far
  * smaller, a 4 MP main stream's at 4 Mbit/s and 4 s about 2 MiB. All of
@@ -123,6 +124,8 @@ typedef struct {
     vg_audio_info_t audio;
     int             audio_on;       /* frames came within LIVE_SECS (status) */
     unsigned        kbps;           /* ... over 2 s, under c->lock */
+    double          kbps_avg;       /* ... over about 5 minutes (KBPS_AVG_N samples), under c->lock */
+    unsigned        n_avg;
 } sess_t;
 
 struct channel {
@@ -158,7 +161,7 @@ struct channel {
     time_t          rec_checked_at; /* the directory was last looked at then (rec_check) */
     rec_place_t     rec_place;      /* the last answer, to say each change once */
     int             rec_told;
-    /* Set up, but not writing now and why: "disk full", "schedule off",
+    /* Set up, but not writing now and why: "disk full", "schedule off", "stopped",
      * "waiting for motion", "paused" (status, under lock); "" writing. */
     char            rec_why[24];
     char            sub_rec_why[24];    /* the same for the sub-stream */
@@ -189,6 +192,7 @@ struct channel {
     vg_ratio_t      aspect;         /* what the platform was told ... */
     vg_aspect_t     aspect_how;
     int             aspect_told;    /* ... if anything yet */
+    int             blanked;        /* its tile's video hidden: the stream on screen lost (g_tile_lock) */
     time_t          dec_failed_at;
     unsigned        dec_failed_frees; /* g_dec_frees when it failed */
     atomic_int      dec_told;       /* the failure was reported (status: no_decoder) */
@@ -211,6 +215,9 @@ static int             g_can_decode;
 static int             g_running;   /* past the first apply: changes are news */
 static vg_rect_t       g_tiles[CHANNEL_MAX];
 static int             g_have_tiles;
+/* g_tiles, g_have_tiles and the channels' `blanked`: the layout's thread
+ * places tiles, a session thread hides and restores its own. */
+static pthread_mutex_t g_tile_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_shown_only;   /* hal_caps()->dec_shown_only with a display */
 static unsigned long long g_screen_area; /* 0: unknown, the main stream everywhere */
 static atomic_int      g_aspect;    /* display.video_aspect: a vg_aspect_t */
@@ -349,6 +356,8 @@ void channels_status(int idx, channel_status_t *st)
         st->fps = v->fps;
         st->main_kbps = c->s[S_MAIN].kbps;
         st->sub_kbps = sub_up ? sub->kbps : 0;
+        st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
+        st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
         for (int i = 0; i < S_N; ++i) {
             const sess_t *si = &c->s[i];
@@ -432,6 +441,30 @@ static void aspect_update(channel_t *c)
     if (holder != VIEW_NONE) aspect_tell(c, &c->dec_info, holder);
 }
 
+/* The stream on screen is gone: its last picture must not stay up as if
+ * live, so the tile's video is hidden until a new picture comes
+ * (tile_restore). Under c->dec_lock. */
+static void tile_blank(channel_t *c)
+{
+    if (!hal_caps()->display || c->self_displayed || lent(c->idx)) return;
+    pthread_mutex_lock(&g_tile_lock);
+    hal_display_clear_tile(c->idx);
+    c->blanked = 1;
+    pthread_mutex_unlock(&g_tile_lock);
+}
+
+/* Before a decoder opens again: the tile placed where the layout has it
+ * now. Under c->dec_lock. */
+static void tile_restore(channel_t *c)
+{
+    if (!c->blanked || lent(c->idx)) return;
+    pthread_mutex_lock(&g_tile_lock);
+    int i = c->idx;
+    if (g_have_tiles && g_tiles[i].w > 0 && g_tiles[i].h > 0) hal_display_set_tile(i, &g_tiles[i]);
+    c->blanked = 0;
+    pthread_mutex_unlock(&g_tile_lock);
+}
+
 static void decoder_close(channel_t *c)
 {
     if (atomic_load(&c->dec_holder) == VIEW_NONE) return;
@@ -484,6 +517,7 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
     const char *tag = s->id == S_SUB ? " sub" : "";
     /* Before the attempt: a decoder freed while it runs counts as news. */
     unsigned frees = atomic_load(&g_dec_frees);
+    tile_restore(c);
     /* The shape first: the platform sizes the decoder's output for it. */
     aspect_tell(c, si, s->id);
     /* hal_dec_open replaces a decoder the channel has (the other session's,
@@ -759,8 +793,9 @@ static int held(const char *dir)
 #define REC_WAIT_MOTION "waiting for motion"
 
 /* Why session s must not write now ("" when it may): the hold, the
- * schedule (a motion slot records while a detection lasts and
- * record.post_s after, or while an alarm's record action says so).
+ * stream's Record Mode (stop), the Record week (an event half hour
+ * records while an event of its kinds lasts and record.post_s after, or
+ * while an alarm's record action says so: rec_sched_record).
  * Looked at once a second, and when rec_sched says something changed. */
 static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
 {
@@ -771,12 +806,16 @@ static const char *rec_blocked(channel_t *c, sess_t *s, time_t now)
     s->rec_why_at = now;
     s->rec_sched_gen = gen;
     if (held(c->rec_dir)) return "paused";
-    char mode = rec_sched_mode(c->idx, now);
-    if (mode == REC_SCHED_OFF) return "schedule off";
-    if (mode == REC_SCHED_MOTION) {
-        if (!rec_sched_event_on(c->idx, now) && !rec_sched_alarm_on(c->idx, now)) return REC_WAIT_MOTION;
+    switch (rec_sched_record(c->idx, s->id == S_SUB, now)) {
+    case REC_STOPPED: return "stopped";
+    case REC_OFF: return "schedule off";
+    case REC_WAIT: return REC_WAIT_MOTION;
+    default:
+        /* Recorded for an event or all the time: a segment of each kind
+         * (record.block). */
+        rec_store_kind(c->idx, s->id, rec_sched_by_event(c->idx, s->id == S_SUB, now));
+        return "";
     }
-    return "";
 }
 
 int channels_rec_hold(const char *dir, int timeout_ms)
@@ -1157,6 +1196,11 @@ static void *sess_thread(void *arg)
                 s->fps = (unsigned)((s->frames * 1000ull + el / 2) / el);
                 s->frames = 0;
                 s->kbps = (unsigned)(s->bytes * 8 / el);
+                /* The mean of the samples so far, then a moving average:
+                 * a VBR camera's 2 s rate swings with the scene, an
+                 * estimate of the days a disk keeps wants the long one. */
+                s->n_avg += s->n_avg < KBPS_AVG_N;
+                s->kbps_avg += (s->kbps - s->kbps_avg) / s->n_avg;
                 s->bytes = 0;
                 pthread_mutex_unlock(c->lock);
                 rate_t0 = ms;
@@ -1193,6 +1237,14 @@ static void *sess_thread(void *arg)
         }
         s->src->ops->close(s->src);
         audio_gone(s);
+        /* The picture on screen was this stream's: it goes with the
+         * connection rather than staying up as if live. */
+        pthread_mutex_lock(c->dec_lock);
+        if (atomic_load(&c->dec_holder) == s->id) {
+            decoder_close(c);
+            if (!s->stop) tile_blank(c);
+        }
+        pthread_mutex_unlock(c->dec_lock);
         if (c->store) rec_store_break(c->idx, s->id);
         pthread_mutex_lock(c->lock);
         if (main) rec_close(c);
@@ -1254,6 +1306,8 @@ static int sess_start(channel_t *c, int id, const cam_addr_t *a)
     s->live = 0;
     s->fps = s->width = s->height = 0;
     s->kbps = 0;
+    s->kbps_avg = 0;
+    s->n_avg = 0;
     s->bytes = 0;
     s->codec = VG_CODEC_NONE;
     pthread_mutex_unlock(c->lock);
@@ -1372,6 +1426,7 @@ static void slot_teardown(channel_t *c)
     cam_events_clear(c->idx, CAM_EV_SRC_NETIP);
     cam_events_clear(c->idx, CAM_EV_SRC_ONVIF);
     cam_events_clear(c->idx, CAM_EV_SRC_DAHUA);
+    cam_events_clear(c->idx, CAM_EV_SRC_HIK);
     pthread_mutex_lock(c->lock);
     c->active = 0;
     pthread_mutex_unlock(c->lock);
@@ -1392,10 +1447,12 @@ static void slot_teardown(channel_t *c)
 
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
+static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
- * camera), its Dahua connection's events (auto, a Dahua camera), or ONVIF
+ * camera), its Dahua connection's events (auto, a Dahua camera), its ISAPI
+ * alert stream (auto, a Hikvision camera: the source's own thread), or ONVIF
  * events (onvif; auto, a camera that is neither), or none. A change
  * applies at once, the streams untouched; so does the camera's clock
  * (`time_sync`), which the main session's source sets. */
@@ -1421,9 +1478,9 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     if (mode == CH_EVENTS_MAJESTIC) mode = CH_EVENTS_AUTO;
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
-                (is_dahua(c) && mode == CH_EVENTS_AUTO);
+                ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
@@ -1486,8 +1543,11 @@ static int slot_start(int i, const channels_config_t *cfg)
         rec_setup(c, VG_CODEC_NONE);
         if (!c->rec_on) c->rec_retry_at = time(NULL);
     }
+    pthread_mutex_lock(&g_tile_lock);
+    c->blanked = 0;
     if (g_have_tiles && hal_caps()->display && g_tiles[i].w > 0 && !lent(i))
         hal_display_set_tile(i, &g_tiles[i]);
+    pthread_mutex_unlock(&g_tile_lock);
     view_set(c, i);
     /* Active before its first session starts: that session's pictures
      * reach the web's live view at once, and the status they are sent
@@ -1624,14 +1684,16 @@ vg_aspect_t channels_aspect(void) { return (vg_aspect_t)atomic_load(&g_aspect); 
 void channels_set_tiles(const vg_rect_t *tiles)
 {
     if (!hal_caps()->display) return;
+    pthread_mutex_lock(&g_tile_lock);
     memcpy(g_tiles, tiles, sizeof g_tiles);
     g_have_tiles = 1;
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         channel_t *c = &g_ch[i];
         /* Only this thread starts and stops channels: active is stable
          * here. A self-displayed source's tile is placed too: the platform
-         * shows it there. */
-        if (!c->active || lent(i)) continue;
+         * shows it there. A blanked one stays hidden: its next picture
+         * places it (tile_restore). */
+        if (!c->active || lent(i) || c->blanked) continue;
         if (g_tiles[i].w > 0 && g_tiles[i].h > 0) {
             if (hal_display_set_tile(i, &g_tiles[i]) < 0)
                 vg_log("CAM%d: cannot move its picture to %dx%d at %d,%d", i + 1, g_tiles[i].w,
@@ -1639,6 +1701,7 @@ void channels_set_tiles(const vg_rect_t *tiles)
         } else
             hal_display_clear_tile(i);
     }
+    pthread_mutex_unlock(&g_tile_lock);
     views_update();
 }
 
@@ -1701,11 +1764,13 @@ void channels_reclaim(void)
     atomic_fetch_add(&g_dec_frees, 1);
     /* The tiles as the live view last placed them; it usually places
      * them again (channels_set_tiles). */
+    pthread_mutex_lock(&g_tile_lock);
     for (int i = 0; i < CHANNEL_MAX; ++i) {
         channel_t *c = &g_ch[i];
-        if (!(m >> i & 1) || !c->active || !hal_caps()->display) continue;
+        if (!(m >> i & 1) || !c->active || c->blanked || !hal_caps()->display) continue;
         if (g_have_tiles && g_tiles[i].w > 0 && g_tiles[i].h > 0) hal_display_set_tile(i, &g_tiles[i]);
     }
+    pthread_mutex_unlock(&g_tile_lock);
     views_update();
 }
 

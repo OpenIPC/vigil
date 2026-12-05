@@ -112,7 +112,7 @@ static int catalogue(ui_mode_cat_t *o)
                                                         "the mode in force: %.150s.", why);
     }
     chmode_row_id(&g_row, o->current, sizeof o->current);
-    chmode_row_name(&g_row, o->current_name, sizeof o->current_name);
+    chmode_row_label(b, &g_row, o->current_name, sizeof o->current_name);
     /* The columns: the analog formats from the largest, then the IP classes. */
     if (o->dvr) {
         for (int f = HAL_FMT_N - 1; f > HAL_FMT_NONE; --f)
@@ -133,8 +133,9 @@ static int catalogue(ui_mode_cat_t *o)
     for (int i = 0; i < n; ++i) {
         ui_mode_row_t *r = &o->rows[o->n_rows++];
         chmode_row_id(&rows[i], r->id, sizeof r->id);
-        chmode_row_name(&rows[i], r->name, sizeof r->name);
+        chmode_row_label(b, &rows[i], r->name, sizeof r->name);
         r->verified = chmode_verified(b, &rows[i]);
+        r->fps = (int)chmode_analog_fps(b, &rows[i]);
         r->current = chmode_row_eq(&rows[i], &g_row);
         r->no_zero = zon && chmode_check_zero(b, &rows[i], total, CHANNEL_MAX, &z, NULL, 0) < 0;
         if (!o->dvr) continue;

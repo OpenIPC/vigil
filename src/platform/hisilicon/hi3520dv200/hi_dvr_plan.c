@@ -248,19 +248,14 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
     for (int c = 0; c < n; ++c) inputs += devs[c].caps->inputs;
     if (inputs > HI_DVR_IN_MAX) inputs = HI_DVR_IN_MAX;
     for (int f = 1; f < HAL_FMT_N; ++f) {
-        int counts[2] = { inputs, inputs % 2 ? 0 : inputs / 2 };
-        for (int k = 0; k < 2; ++k) {
-            afe_plan_t p;
-            hi_dvr_vi_t vi;
-            if (!counts[k] ||
-                afe_plan(devs, n, k_class[f], counts[k], 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) ||
-                hi_dvr_vi(&p, &vi))
-                continue;
-            b->analog_fmts |= HAL_FMT_BIT(f);
-            for (int c = 0; c < n; ++c)
-                if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
-            break;
-        }
+        afe_plan_t p;
+        hi_dvr_vi_t vi;
+        if (afe_plan(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, HI_DVR_PORT_KHZ, HI_DVR_VI_DEVS, &p) ||
+            hi_dvr_vi(&p, &vi))
+            continue;
+        b->analog_fmts |= HAL_FMT_BIT(f);
+        for (int c = 0; c < n; ++c)
+            if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
     }
     if (!b->analog_fmts) return;
     /* Analog inputs and decoded cameras side by side: eight tiles. */
@@ -274,7 +269,11 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
 
 unsigned hi_dvr_enc_fps(const hi_dvr_vi_t *vi)
 {
-    if (vi->fps <= HI_DVR_ENC_FPS) return vi->fps;
-    uint64_t px = (uint64_t)vi->n * vi->w * vi->h * vi->fps * 5 / 4;
-    return px > HI_DVR_ENC_PX_S ? HI_DVR_ENC_FPS : vi->fps;
+    uint64_t load = (uint64_t)vi->n * vi->w * vi->h * 5 / 4;
+    if (!load) return vi->fps;
+    uint64_t cap = HI_DVR_ENC_PX_S / load;
+    if (cap >= vi->fps) return vi->fps;
+    /* Over the encoder: the Mode's rate (it costs rows at HI_DVR_ENC_FPS), or what
+     * fits below it, the row's cap (chmode_analog_fps). */
+    return cap >= HI_DVR_ENC_FPS ? HI_DVR_ENC_FPS : (unsigned)(cap ? cap : 1);
 }

@@ -340,6 +340,8 @@ static void j_apply(rec_pool_t *p, const rec_jrec_t *j)
         c->last_off = j->w2;
         c->end_us = c->start_us + ((uint64_t)j->w0 + j->w1) * 1000;
         if (j->w3 & REC_FRAG_GAP) c->flags |= RCF_GAPS;
+        if (j->w3 & REC_FRAG_SEG) c->flags |= RCF_SEGS;
+        if (j->w3 & REC_FRAG_EVENT) c->flags |= RCF_EVENT;
         break;
     case RJ_CLOSE:
         if (c->use != j->use) break;
@@ -676,8 +678,11 @@ static int recover_chunk(rec_pool_t *p, rec_chunk_t *c, uint32_t vouched)
         fr[nf].t_ms = (uint32_t)(m.tfdt / 90);
         fr[nf].dur_ms = (uint32_t)(m.dur / 90);
         fr[nf].off = (uint32_t)pos;
-        fr[nf].size = (uint32_t)(end - (uint64_t)pos) | (pad_flags & (REC_FRAG_KEY | REC_FRAG_GAP));
+        fr[nf].size = (uint32_t)(end - (uint64_t)pos) |
+                      (pad_flags & (REC_FRAG_KEY | REC_FRAG_GAP | REC_FRAG_SEG | REC_FRAG_EVENT));
         if (pad_flags & REC_FRAG_GAP) v.flags |= RCF_GAPS;
+        if (pad_flags & REC_FRAG_SEG) v.flags |= RCF_SEGS;
+        if (pad_flags & REC_FRAG_EVENT) v.flags |= RCF_EVENT;
         ++nf;
         prev_end = m.tfdt + m.dur;
         v.bytes = (uint32_t)end;
@@ -1424,7 +1429,7 @@ fail:
 
 static uint32_t reserve_for(uint32_t n) { return FRAG_PAD_MIN + (uint32_t)mp4_moof_size(n, 1) + 8; }
 
-static void frag_begin(rec_pool_t *p, rec_wstream_t *w, int key, int gap)
+static void frag_begin(rec_pool_t *p, rec_wstream_t *w, int key, int gap, int seg, int event)
 {
     uint32_t n = w->max_frag_smp ? w->max_frag_smp * 3 / 2 + 8 : (p->cfg.fragment_s ? p->cfg.fragment_s : 4) * 30 + 8;
     if (n < 32) n = 32;
@@ -1441,6 +1446,8 @@ static void frag_begin(rec_pool_t *p, rec_wstream_t *w, int key, int gap)
     w->n_smp = 0;
     w->frag_key = key;
     w->frag_gap = gap;
+    w->frag_seg = seg;
+    w->frag_event = event;
     w->frag_open = 1;
 }
 
@@ -1535,7 +1542,8 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
     size_t msz = mp4_moof_size_av(n, with_cts, na);
     uint32_t moof_at = w->data_at - 8 - (uint32_t)msz, pad = moof_at - w->frag_at;
     uint32_t data_len = w->cursor - w->data_at;
-    uint32_t fl = (w->frag_key ? REC_FRAG_KEY : 0) | (w->frag_gap ? REC_FRAG_GAP : 0);
+    uint32_t fl = (w->frag_key ? REC_FRAG_KEY : 0) | (w->frag_gap ? REC_FRAG_GAP : 0) |
+                  (w->frag_seg ? REC_FRAG_SEG : 0) | (w->frag_event ? REC_FRAG_EVENT : 0);
     uint8_t ph[FRAG_PAD_MIN];
     put_be32(ph, pad);
     memcpy(ph + 4, "free", 4);
@@ -1575,6 +1583,8 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
         w->rec.last_off = moof_at;
         w->rec.end_us = w->rec.start_us + (tfdt + sum) * 100 / 9;
         if (w->frag_gap) w->rec.flags |= RCF_GAPS;
+        if (w->frag_seg) w->rec.flags |= RCF_SEGS;
+        if (w->frag_event) w->rec.flags |= RCF_EVENT;
         p->tab[w->idx] = w->rec;
     }
     w->bytes_total += msz + 8 + data_len;
@@ -1755,6 +1765,9 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
     rec_wstream_t *w = &p->ws[au->cam][au->stream];
     w->last_au = (time_t)(au->wall_us / 1000000);
     if (au->gap) w->gap_next = 1;
+    /* A segment's mark stays until a fragment carries it: its keyframe
+     * may be dropped here (no room, a chunk that cannot open). */
+    if (au->seg) w->seg_next = 1;
     if (w->need_key && !au->key) return;
     if (au->key) {
         clock_get(w, &p->clk_key);
@@ -1822,9 +1835,10 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
                 vgix = (uint32_t)rec_vgix_size(2, 0) + 64;
             }
         }
-        int gap = w->gap_next;
+        int gap = w->gap_next, seg = w->seg_next && au->key;
         w->gap_next = 0;
-        frag_begin(p, w, au->key, gap);
+        if (seg) w->seg_next = 0;
+        frag_begin(p, w, au->key, gap, seg, au->event);
     }
     if ((uint64_t)w->cursor + au->len + vgix > p->chunk_bytes) {
         /* A GOP larger than the room left. */

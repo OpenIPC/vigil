@@ -30,6 +30,7 @@
 #include "ui_app.h"
 #include "ui_calendar.h"
 #include "ui_play.h"
+#include "ui_settings.h"
 #include "ui_theme.h"
 #include "ui_zoom.h"
 
@@ -128,7 +129,7 @@ typedef struct {
     lv_obj_t      *b_play, *b_stop, *b_rev, *b_prev, *b_next, *b_slower, *b_faster, *speed_lbl;
     lv_obj_t      *b_mute, *vol;
     lv_obj_t      *b_scis, *scis, *ta_in, *ta_out, *b_save;
-    lv_obj_t      *b_stream, *b_filter, *filter_lbl, *b_snap, *b_zoom, *date_lbl;
+    lv_obj_t      *b_stream, *b_files, *b_filter, *filter_lbl, *b_snap, *b_zoom, *date_lbl;
     lv_obj_t      *filter_row[UI_PLAY_K_N + 1];
     lv_obj_t      *tl;
     /* the pictures of the event the pointer is on (card_sync) */
@@ -1040,6 +1041,70 @@ static void stream_cb(lv_event_t *e)
     drop_place(b, panel, first);
 }
 
+/* The chosen tile's files: the day's segments of the stream it plays
+ * (record.block), as a recorder lists them; a click plays one. */
+static void files_pick_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    long long t = (long long)(intptr_t)lv_event_get_user_data(e) * 1000;
+    ui_popup_close();
+    if (!g) return;
+    if (g->started) seek_to(g, t);
+    else restart(g, t);
+}
+
+static void files_cb(lv_event_t *e)
+{
+    pg_t *g = G;
+    if (!g) return;
+    int k = day_k(g, g->cur);
+    if (g->cur >= g->n || k < 0) {
+        ui_toast(UI_TOAST_WARN, g->cur >= g->n ? "Choose a camera first" : "Still reading the day");
+        return;
+    }
+    int s = g->stream[g->cur], n = g->day->n_segs[k][s];
+    lv_obj_t *b = lv_event_get_target(e);
+    lv_obj_t *panel = drop_open(b, 520);
+    char t[64];
+    snprintf(t, sizeof t, "CAM%d%s: %d file%s", g->sel[g->cur].ch + 1, s ? " (sub)" : "", n, n == 1 ? "" : "s");
+    ui_label(panel, t, VG_FONT_SM_LV, UI_C(TEXT2));
+    if (!n) {
+        ui_label(panel, "Nothing recorded this day.", VG_FONT_MD_LV, UI_C(TEXT2));
+        drop_place(b, panel, NULL);
+        return;
+    }
+    lv_obj_t *list = lv_obj_create(panel);
+    ui_plain(list);
+    lv_obj_set_width(list, LV_PCT(100));
+    lv_obj_set_height(list, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(list, UI_PX(320), 0);
+    lv_obj_set_layout(list, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, VG_SPACE_XS, 0);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *first = NULL;
+    for (int i = 0; i < n; ++i) {
+        const ui_play_seg_t *x = &g->day->segs[k][s][i];
+        char a[16], z[16], sz[24], kind[64];
+        hm_text(x->from_ms, 1, a, sizeof a);
+        hm_text(x->to_ms, 1, z, sizeof z);
+        ui_set_size_text(x->bytes, sz, sizeof sz);
+        snprintf(kind, sizeof kind, "%s", x->event ? "Event" : "Continuous");
+        for (int j = 1, m = 0; j < UI_PLAY_K_N; ++j)
+            if (x->kinds >> j & 1)
+                snprintf(kind + strlen(kind), sizeof kind - strlen(kind), "%s%s", m++ ? ", " : ": ", k_kind_name[j]);
+        char row[128];
+        snprintf(row, sizeof row, "%s - %s   %s   %s", a, z, sz, kind);
+        lv_obj_t *it = drop_item(list, row, g->st.pos_ms >= x->from_ms && g->st.pos_ms < x->to_ms, files_pick_cb,
+                                 (int)(x->from_ms / 1000));
+        ui_tnum(ui_btn_label(it));
+        if (!first || (g->st.pos_ms >= x->from_ms && g->st.pos_ms < x->to_ms)) first = it;
+    }
+    drop_place(b, panel, NULL);
+    ui_popup_focus(list, first, LV_GRIDNAV_CTRL_NONE);
+    lv_obj_scroll_to_view(first, LV_ANIM_OFF);
+}
+
 static void filter_sync(pg_t *g)
 {
     unsigned f = g_keep.filter;
@@ -1809,6 +1874,7 @@ static void build(pg_t *g)
     lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
     divider(tr);
     g->b_stream = dbtn(tr, grp, "Auto " LV_SYMBOL_DOWN, stream_cb);
+    g->b_files = dbtn(tr, grp, "Files " LV_SYMBOL_DOWN, files_cb);
     divider(tr);
     g->b_filter = dbtn(tr, grp, "", filter_cb);
     lv_obj_set_style_pad_column(g->b_filter, VG_SPACE_XS, 0);

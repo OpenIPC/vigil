@@ -61,12 +61,12 @@ int hi_dvr_vi(const afe_plan_t *p, hi_dvr_vi_t *vi);
 #define HI_DVR_ENC_PX_S (4ull * 960 * 1080 * 25 * 5 / 4)
 #define HI_DVR_ENC_FPS  25          /* the rate the Mode costs every class at (chmode.h CHMODE_FPS) */
 
-/* The frame rate the encoders take the inputs at: their own (vi->fps),
- * or HI_DVR_ENC_FPS when all of them at their own would be more than
- * HI_DVR_ENC_PX_S. The catalogue costs every row at CHMODE_FPS, but
- * cameras at 30 fps pick the 30 fps variant of a class (afe_plan_vote):
- * 4x720P or 4x1080N at 30 would be more than the encoder the row was
- * offered on, so they are encoded at 25 (VENC drops frames). */
+/* The frame rate the encoders take the inputs at: their own (vi->fps)
+ * where the encoder takes all of them at it (HI_DVR_ENC_PX_S, with
+ * quarter sub-streams), else the most whole frames a second it takes them
+ * at: the cap the Mode offered the row with (chmode_analog_fps). Cameras
+ * at 30 fps pick the 30 fps variant of a class (afe_plan_vote): 4x1080N at
+ * 30 is more than the encoder, encoded at 25 (VENC drops frames). */
 unsigned hi_dvr_enc_fps(const hi_dvr_vi_t *vi);
 
 /* A 4:2:0 semi-planar picture's bytes, both sides aligned to 16. */
@@ -142,8 +142,9 @@ uint32_t hi_dvr_stream_buf(unsigned w, unsigned h);
 uint32_t hi_dvr_jpeg_buf(unsigned w, unsigned h);
 
 /* The Mode's budgets for this board: `devs[0..n)` its decoder chips
- * (n 0: an NVR). The formats are those a plan exists for, all the
- * inputs or half of them, on VI's two ports. */
+ * (n 0: an NVR). The formats are those a plan exists for with all the
+ * inputs, on VI's two ports: a DVR never offers fewer channels than it
+ * has inputs (the Mode caps the frame rate instead, chmode.h). */
 void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n);
 
 /* The AFE class of a Mode format ("720P", "1080N"...). */

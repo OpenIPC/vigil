@@ -8,6 +8,11 @@ target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/si
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The FTP client and the uploads to FTP shares, against a small FTP
+# server of the test's own; the FTP share in the configuration.
+add_executable(test_ftp test_ftp.c)
+target_link_libraries(test_ftp PRIVATE vigil_core)
+add_test(NAME ftp COMMAND test_ftp)
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)
@@ -35,6 +40,9 @@ add_test(NAME afe_techwell COMMAND test_afe_techwell)
 add_executable(test_afe_nextchip2 test_afe_nextchip2.c)
 target_link_libraries(test_afe_nextchip2 PRIVATE vigil_afe)
 add_test(NAME afe_nextchip2 COMMAND test_afe_nextchip2)
+add_executable(test_afe_sofia test_afe_sofia.c)
+target_link_libraries(test_afe_sofia PRIVATE vigil_afe)
+add_test(NAME afe_sofia COMMAND test_afe_sofia)
 # A mode's analog part: the AFE's plan, hi3520dv200's VI, pools, media
 # memory and budgets (plain C, no SDK) on a fake bus.
 add_executable(test_dvr_plan test_dvr_plan.c ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/hi3520dv200/hi_dvr_plan.c)
@@ -74,6 +82,9 @@ set_tests_properties(rec_multi PROPERTIES TIMEOUT 300)
 add_executable(test_dahua test_dahua.c)
 target_link_libraries(test_dahua PRIVATE vigil_core)
 add_test(NAME dahua COMMAND test_dahua)
+add_executable(test_hik test_hik.c)
+target_link_libraries(test_hik PRIVATE vigil_core)
+add_test(NAME hikvision COMMAND test_hik)
 add_executable(test_discovery test_discovery.c)
 target_link_libraries(test_discovery PRIVATE vigil_core)
 add_test(NAME discovery COMMAND test_discovery ${CMAKE_CURRENT_SOURCE_DIR}/data)

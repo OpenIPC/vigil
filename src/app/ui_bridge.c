@@ -24,6 +24,7 @@
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "discovery.h"
 #include "events.h"
 #include "frontend.h"
@@ -47,6 +48,8 @@
 #endif
 
 #define FIELDS_MAX 48                   /* per section; sections_build checks */
+_Static_assert(UI_MAX_ITEMS >= CONFIG_SCHED_MAX && UI_MAX_ITEMS >= CHANNEL_MAX,
+               "the UI holds every item of the longest section");
 
 static ui_section_t *g_sections;
 static uint64_t      g_ev_cursor;
@@ -454,13 +457,15 @@ static int system_info(ui_info_t *info, int max)
 
 /* ---- camera discovery --------------------------------------------------------------- */
 
-_Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_DISC_DHIP == DISC_DHIP,
+_Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_DISC_DHIP == DISC_DHIP &&
+                   UI_DISC_SADP == DISC_SADP,
                "UI_DISC_* are DISC_*");
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&
                    (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
                    (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
-                   (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP,
+                   (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP &&
+                   (int)UI_MANUAL_HIK == (int)DISC_MANUAL_HIK,
                "ui_job_kind_t follows disc_job_kind_t");
 
 static void job_err(char *err, size_t cap)
@@ -595,6 +600,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     snprintf(m->main_path, sizeof m->main_path, "%s", u->main_path);
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
     m->stored = u->stored;
+    snprintf(m->transport, sizeof m->transport, "%s", u->transport);
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)
@@ -843,6 +849,38 @@ static int alarms_note_ui(ui_alarm_note_t *n)
     return 1;
 }
 
+/* Channels `from` and `to` trade cameras (config_swap_channels), if the
+ * settings are still generation `gen`. */
+static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
+{
+    cfg();
+    err[0] = 0;
+    if (gen && g_cfg_gen != gen) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        return -1;
+    }
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    config_get(c);
+    if (config_swap_channels(c, from, to) < 0) {
+        snprintf(err, cap, "an analog input stays where the Mode puts it");
+        free(c);
+        return -1;
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace(c, &e);
+    free(c);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        return -1;
+    }
+    vg_log("channel %d moved to %d", from + 1, to + 1);
+    return 0;
+}
+
 static int alarms_ack_ui(unsigned id, const char *who, long long now)
 {
     int n = alarm_ack_at(id, who, (time_t)now);
@@ -926,6 +964,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
     m->disc_edit_manual = disc_edit_manual_ui;
+    m->chan_swap = chan_swap_ui;
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;

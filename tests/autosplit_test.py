@@ -133,25 +133,26 @@ def main():
 
     try:
         # The first start on the firmware's default split. 4 IP 1080P
-        # cameras at 7 bytes a pixel and 24 MB: 80 MB in steps of 8 (55.4 rounded up to 56, and 24), Linux
-        # the other 176.
+        # cameras, three sub-streams (D1) and a main stream at 7 bytes a
+        # pixel, and 24 MB: 48 MB in steps of 8 (22.0 rounded up to 22, and
+        # 24, 46), Linux the other 208.
         config()
         boot("32M")
         vd, at = start(60)
         a = wait_for(settled, 10) or {}
-        check(a.get("state") == "rebooting" and a.get("linux_mb") == 176 and a.get("media_mb") == 80 and
+        check(a.get("state") == "rebooting" and a.get("linux_mb") == 208 and a.get("media_mb") == 48 and
               a.get("booted_linux_mb") == 32 and a.get("mode") == "4 channels", "the API: being set (%s)" % a)
-        check(any("memory split set at start, osmem 176M" in d for d in ops()), "the operation log says so")
+        check(any("memory split set at start, osmem 208M" in d for d in ops()), "the operation log says so")
         check(wait_for(lambda: vd.poll() is not None, 20), "vigild stops by itself for the reboot")
         check(said(at, "memory split: Setting up memory for mode 4 channels: restarting") and
               said(at, "reboot asked for") and said(at, "reboot: not on a fake system"),
               "the log: the notice, the reboot asked for (not run on a fake system)")
-        check(getenv("osmem") == "176M" and getenv("vigil_split") == "176M/256M" and getenv("totalmem") == "256M",
+        check(getenv("osmem") == "208M" and getenv("vigil_split") == "208M/256M" and getenv("totalmem") == "256M",
               "the environment: osmem %s, marker %s" % (getenv("osmem"), getenv("vigil_split")))
-        check(writes() == ["fw_setenv osmem 176M", "fw_setenv vigil_split 176M/256M"], "written: %s" % writes())
+        check(writes() == ["fw_setenv osmem 208M", "fw_setenv vigil_split 208M/256M"], "written: %s" % writes())
 
         # After the reboot: the kernel booted with the mode's split.
-        boot("176M")
+        boot("208M")
         vd, at = start(5)
         a = wait_for(settled, 10) or {}
         check(a.get("state") == "set_at_start" and "set at first start" in a.get("message", ""),
@@ -159,11 +160,11 @@ def main():
         check(wait_for(lambda: vd.poll() is not None, 20) and vd.returncode == 0, "ran its time and stopped")
         check(not writes() and not said(at, "reboot asked for"), "nothing written, no reboot: %s" % writes())
 
-        # Within the margin (173M, under a step of 8 from 176M): left alone.
-        boot("177152K")
+        # Within the margin (205M, under a step of 8 from 208M): left alone.
+        boot("209920K")
         vd, at = start(4)
         a = wait_for(settled, 10) or {}
-        check(a.get("state") == "set_at_start" and a.get("booted_linux_mb") == 173, "173 MB: within a step (%s)" % a)
+        check(a.get("state") == "set_at_start" and a.get("booted_linux_mb") == 205, "205 MB: within a step (%s)" % a)
         vd.wait(20)
         check(not writes() and not said(at, "reboot asked for"), "no reboot for a rounding")
 

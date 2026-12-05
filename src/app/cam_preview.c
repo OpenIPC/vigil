@@ -18,12 +18,14 @@
 #include "cam_preview.h"
 #include "disc_proto.h"
 #include "discovery.h"
+#include "hik_proto.h"
 #include "jpeg_dec.h"
 #include "log.h"
 #include "snap_cam.h"
 
-enum { WAY_NETIP, WAY_ONVIF, WAY_DAHUA, WAYS };
-static const char *const k_way[WAYS] = { "NETIP snapshot", "ONVIF snapshot", "Dahua snapshot" };
+enum { WAY_NETIP, WAY_ONVIF, WAY_DAHUA, WAY_HIK, WAYS };
+static const char *const k_way[WAYS] = { "NETIP snapshot", "ONVIF snapshot", "Dahua snapshot",
+                                         "Hikvision snapshot" };
 
 typedef struct {
     volatile int  stop;
@@ -98,7 +100,8 @@ static snap_rc_t fetch(pv_t *s, int way, char *uri, size_t ucap, snap_jpeg_t *j,
         return snap_http_get(uri, s->user, s->pass, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
     }
     int port = d->http_port > 0 ? d->http_port : 80;
-    snprintf(url, sizeof url, "http://%s:%d/cgi-bin/snapshot.cgi?channel=1", d->ip, port);
+    if (way == WAY_HIK) hik_snapshot_url(d->ip, port, 0, 0, url, sizeof url);
+    else snprintf(url, sizeof url, "http://%s:%d/cgi-bin/snapshot.cgi?channel=1", d->ip, port);
     return snap_http_get(url, s->user, s->pass, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
 }
 
@@ -107,6 +110,7 @@ static void *worker(void *arg)
     pv_t *s = arg;
     int ways[WAYS], n = 0;
     if (s->d.protos & DISC_NETIP) ways[n++] = WAY_NETIP;
+    if (s->d.protos & DISC_SADP) ways[n++] = WAY_HIK;
     if (s->d.protos & (DISC_ONVIF | DISC_DHIP)) ways[n++] = WAY_ONVIF;
     if (s->d.protos & DISC_DHIP) ways[n++] = WAY_DAHUA;
     char uri[512] = "", err[160] = "";

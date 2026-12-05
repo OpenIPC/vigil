@@ -22,6 +22,7 @@
 #include "cJSON.h"
 #include "config.h"
 #include "discovery.h"
+#include "hik_proto.h"
 #include "vg_qos.h"
 #include "log.h"
 #include "schema.h"
@@ -41,7 +42,9 @@ static pthread_t       g_thread;
 static int             g_thread_up;
 static volatile int    g_stop;
 static int             g_max_ch = CHANNEL_MAX;
-static unsigned        g_prefer[3] = { DISC_NETIP, DISC_ONVIF, DISC_DHIP };
+/* Hikvision's own (SADP: its RTSP by channel, ISAPI) before ONVIF, which
+ * its devices answer too. */
+static unsigned        g_prefer[DISC_NPROTO] = { DISC_NETIP, DISC_SADP, DISC_ONVIF, DISC_DHIP };
 static disc_scan_opts_t g_last;      /* the last scan's interfaces, targets and ports */
 static unsigned        g_gen;        /* the table's generation: moves with every change */
 static unsigned        g_scan;       /* the id of the last scan job */
@@ -106,13 +109,13 @@ void disc_set_max_channels(int n)
 
 int disc_set_prefer(const char *list)
 {
-    unsigned order[3] = { 0 }, seen = 0;
+    unsigned order[DISC_NPROTO] = { 0 }, seen = 0;
     int k = 0;
-    for (const char *p = list; *p && k < 3; ) {
+    for (const char *p = list; *p && k < DISC_NPROTO; ) {
         while (*p == ',' || *p == ' ' || *p == '>') ++p;
         size_t n = strcspn(p, ", >");
         if (!n) break;
-        char w[8];
+        char w[12];
         if (n >= sizeof w) return -1;
         memcpy(w, p, n);
         w[n] = 0;
@@ -122,9 +125,23 @@ int disc_set_prefer(const char *list)
         seen |= b;
         p += n;
     }
+    /* A list without SADP was written before vigil had it: Hikvision's own
+     * goes before ONVIF, which its devices answer too. */
+    if (!(seen & DISC_SADP)) {
+        int at = k;
+        for (int i = 0; i < k; ++i)
+            if (order[i] == DISC_ONVIF) {
+                at = i;
+                break;
+            }
+        memmove(&order[at + 1], &order[at], (size_t)(k - at) * sizeof order[0]);
+        order[at] = DISC_SADP;
+        seen |= DISC_SADP;
+        ++k;
+    }
     /* What the list leaves out comes after, in the default order. */
-    static const unsigned dflt[3] = { DISC_NETIP, DISC_ONVIF, DISC_DHIP };
-    for (int i = 0; i < 3 && k < 3; ++i)
+    static const unsigned dflt[DISC_NPROTO] = { DISC_NETIP, DISC_SADP, DISC_ONVIF, DISC_DHIP };
+    for (int i = 0; i < DISC_NPROTO && k < DISC_NPROTO; ++i)
         if (!(seen & dflt[i])) order[k++] = dflt[i];
     pthread_mutex_lock(&g_lock);
     memcpy(g_prefer, order, sizeof g_prefer);
@@ -466,6 +483,17 @@ static int udp_socket(int port)
     return fd;
 }
 
+/* Join SADP's group on every interface picked: its answers go there. */
+static void sadp_join(int fd, const iface_t *f, int nf)
+{
+    struct ip_mreq m;
+    if (inet_pton(AF_INET, HIK_SADP_GROUP, &m.imr_multiaddr) != 1) return;
+    for (int i = 0; i < nf; ++i) {
+        m.imr_interface.s_addr = htonl(f[i].addr);
+        setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
+    }
+}
+
 /* Send out of interface `ifindex` (0: by the routing table). */
 static void send_to(int fd, const void *buf, size_t len, uint32_t ip, int port, const iface_t *f)
 {
@@ -521,21 +549,22 @@ static ssize_t recv_from(int fd, void *buf, size_t cap, uint32_t *from, char *if
 /* ---- scanning --------------------------------------------------------------------- */
 
 typedef struct {
-    int fd[3];                       /* netip, onvif, dhip */
+    int fd[DISC_NPROTO];             /* netip, onvif, dhip, sadp: the DISC_* bits' order */
     unsigned protos;
     iface_t f[IFACE_MAX];
     int nf;
     uint32_t targets[32];
     int nt;
     int broadcast;
-    int port[3];
+    int port[DISC_NPROTO];
     char msgid[64];
+    char uuid[40];                   /* SADP's inquiry id */
     unsigned scan;                   /* the scan job's id; 0: another job listens */
 } scanner_t;
 
 static void scanner_close(scanner_t *s)
 {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < DISC_NPROTO; ++i)
         if (s->fd[i] >= 0) close(s->fd[i]);
 }
 
@@ -545,8 +574,8 @@ static int scanner_open(scanner_t *s, const disc_scan_opts_t *o)
     s->protos = o->protos ? o->protos : DISC_ALL;
     s->broadcast = !o->no_broadcast;
     s->nf = ifaces(o->ifaces, s->f, IFACE_MAX);
-    static const int std[3] = { DISC_NETIP_UDP, DISC_ONVIF_UDP, DISC_DHIP_UDP };
-    for (int i = 0; i < 3; ++i) s->port[i] = o->port[i] > 0 && o->port[i] < 65536 ? o->port[i] : std[i];
+    static const int std[DISC_NPROTO] = { DISC_NETIP_UDP, DISC_ONVIF_UDP, DISC_DHIP_UDP, HIK_SADP_UDP };
+    for (int i = 0; i < DISC_NPROTO; ++i) s->port[i] = o->port[i] > 0 && o->port[i] < 65536 ? o->port[i] : std[i];
     for (const char *p = o->targets; *p && s->nt < 32; ) {
         while (*p == ',' || *p == ' ') ++p;
         size_t n = strcspn(p, ", ");
@@ -566,27 +595,36 @@ static int scanner_open(scanner_t *s, const disc_scan_opts_t *o)
     s->fd[0] = s->protos & DISC_NETIP ? udp_socket(s->broadcast ? DISC_NETIP_UDP : 0) : -1;
     s->fd[1] = s->protos & DISC_ONVIF ? udp_socket(0) : -1;
     s->fd[2] = s->protos & DISC_DHIP ? udp_socket(0) : -1;
+    /* SADP devices answer to the group on 37020, not to the asker, even
+     * when asked by unicast: the socket listens there, in the group, for
+     * a search of targets only too. */
+    s->fd[3] = s->protos & DISC_SADP ? udp_socket(HIK_SADP_UDP) : -1;
+    if (s->fd[3] >= 0) sadp_join(s->fd[3], s->f, s->nf);
     unsigned char rb[8];
     vg_random(rb, sizeof rb, VG_RAND_WEAK);     /* a search's message id: only has to differ */
     snprintf(s->msgid, sizeof s->msgid, "uuid:%02x%02x%02x%02x-%02x%02x-4%01x%02x-8000-%012llx",
              rb[0], rb[1], rb[2], rb[3], rb[4], rb[5], rb[6] & 15, rb[7], (unsigned long long)mono_ms() & 0xffffffffffffULL);
-    return (s->fd[0] >= 0 || s->fd[1] >= 0 || s->fd[2] >= 0) ? 0 : -1;
+    snprintf(s->uuid, sizeof s->uuid, "%02X%02X%02X%02X-%02X%02X-4%01X%02X-8%03X-%012llX", rb[0], rb[1], rb[2], rb[3],
+             rb[4], rb[5], rb[6] & 15, rb[7], (unsigned)(mono_ms() & 0xfff),
+             (unsigned long long)mono_ms() & 0xffffffffffffULL);
+    return (s->fd[0] >= 0 || s->fd[1] >= 0 || s->fd[2] >= 0 || s->fd[3] >= 0) ? 0 : -1;
 }
 
 /* One round of searches, to everything (or, `only` != 0, to that address). */
 static void scanner_send(scanner_t *s, uint32_t only)
 {
     uint8_t xm[32], dh[128];
-    char ov[1024];
+    char ov[1024], hk[256];
     size_t xl = disc_netip_search(xm, sizeof xm), dl = disc_dhip_search(dh, sizeof dh);
-    size_t ol = disc_onvif_probe(ov, sizeof ov, s->msgid);
-    const void *pkt[3] = { xm, ov, dh };
-    size_t len[3] = { xl, ol, dl };
-    uint32_t group[3] = { 0, 0, 0 };
+    size_t ol = disc_onvif_probe(ov, sizeof ov, s->msgid), hl = hik_sadp_probe(hk, sizeof hk, s->uuid);
+    const void *pkt[DISC_NPROTO] = { xm, ov, dh, hk };
+    size_t len[DISC_NPROTO] = { xl, ol, dl, hl };
+    uint32_t group[DISC_NPROTO] = { 0, 0, 0, 0 };
     struct in_addr g;
     if (inet_pton(AF_INET, DISC_ONVIF_GROUP, &g) == 1) group[1] = ntohl(g.s_addr);
     if (inet_pton(AF_INET, DISC_DHIP_GROUP, &g) == 1) group[2] = ntohl(g.s_addr);
-    for (int p = 0; p < 3; ++p) {
+    if (inet_pton(AF_INET, HIK_SADP_GROUP, &g) == 1) group[3] = ntohl(g.s_addr);
+    for (int p = 0; p < DISC_NPROTO; ++p) {
         if (s->fd[p] < 0 || !len[p]) continue;
         if (only) {
             send_to(s->fd[p], pkt[p], len[p], only, s->port[p], NULL);
@@ -597,7 +635,7 @@ static void scanner_send(scanner_t *s, uint32_t only)
         for (int i = 0; i < s->nf; ++i) {
             const iface_t *f = &s->f[i];
             if (group[p]) send_to(s->fd[p], pkt[p], len[p], group[p], s->port[p], f);
-            /* ONVIF is multicast only; NETIP and DHIP also by broadcast. */
+            /* ONVIF is multicast only; NETIP, DHIP and SADP also by broadcast. */
             if (p == 1) continue;
             if (f->bcast) send_to(s->fd[p], pkt[p], len[p], f->bcast, s->port[p], f);
             send_to(s->fd[p], pkt[p], len[p], 0xffffffffu, s->port[p], f);
@@ -614,9 +652,9 @@ static void scanner_listen(scanner_t *s, int ms, void (*heard)(const disc_device
     for (;;) {
         long long left = end - mono_ms();
         if (left <= 0 || g_stop) return;
-        struct pollfd pf[3];
-        int map[3], n = 0;
-        for (int i = 0; i < 3; ++i)
+        struct pollfd pf[DISC_NPROTO];
+        int map[DISC_NPROTO], n = 0;
+        for (int i = 0; i < DISC_NPROTO; ++i)
             if (s->fd[i] >= 0) {
                 pf[n] = (struct pollfd){ .fd = s->fd[i], .events = POLLIN };
                 map[n++] = i;
@@ -633,7 +671,8 @@ static void scanner_listen(scanner_t *s, int ms, void (*heard)(const disc_device
                 disc_device_t d;
                 int ok = map[k] == 0 ? disc_netip_parse(buf, (size_t)r, &d)
                        : map[k] == 1 ? disc_onvif_parse((const char *)buf, (size_t)r, &d)
-                                     : disc_dhip_parse(buf, (size_t)r, &d);
+                       : map[k] == 2 ? disc_dhip_parse(buf, (size_t)r, &d)
+                                     : hik_sadp_parse((const char *)buf, (size_t)r, &d);
                 if (ok < 0 || is_self(&d)) continue;
                 /* A reply from a unicast target (or through NAT) gives the
                  * address that answered; devices on another subnet still
@@ -898,14 +937,14 @@ static int reprobe(const disc_device_t *d, const char *new_ip)
 }
 
 /* The protocols to try for `d`, in preference order. */
-static int proto_order(const disc_device_t *d, unsigned only, unsigned out[3])
+static int proto_order(const disc_device_t *d, unsigned only, unsigned out[DISC_NPROTO])
 {
-    unsigned pref[3];
+    unsigned pref[DISC_NPROTO];
     pthread_mutex_lock(&g_lock);
     memcpy(pref, g_prefer, sizeof pref);
     pthread_mutex_unlock(&g_lock);
     int n = 0;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < DISC_NPROTO; ++i)
         if ((d->protos & pref[i]) && (!only || only == pref[i])) out[n++] = pref[i];
     return n;
 }
@@ -991,7 +1030,7 @@ static void run_ip(job_args_t *a)
     }
     if (a->dry_run) {
         for (int i = 0; i < n; ++i) {
-            unsigned order[3];
+            unsigned order[DISC_NPROTO];
             int np = proto_order(&devs[i], 0, order);
             pthread_mutex_lock(&g_lock);
             disc_result_t r = g_job.r[i];
@@ -1017,7 +1056,7 @@ static void run_ip(job_args_t *a)
         }
         job_msg("%s -> %s", r.ip, r.new_ip);
         job_progress(i * 100 / n);
-        unsigned order[3];
+        unsigned order[DISC_NPROTO];
         int np = proto_order(&devs[i], 0, order);
         r.rc = DISC_EUNSUPPORTED;
         snprintf(r.msg, sizeof r.msg, "no protocol to change it with");
@@ -1111,12 +1150,14 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
-    /* What the channel was set to before its camera (Schedule's Record
-     * sub-stream too, kept in its empty slot) goes with the camera. */
+    /* What the channel was set to before its camera (its Record Mode,
+     * kept in its empty slot) goes with the camera. */
     cJSON *was = cJSON_GetArrayItem(arr, ch - 1), *wp = cJSON_GetObjectItemCaseSensitive(was, "protocol");
-    cJSON *sub = cJSON_GetObjectItemCaseSensitive(was, "record_sub");
-    if (cJSON_IsString(wp) && !wp->valuestring[0] && cJSON_IsString(sub))
-        cJSON_AddStringToObject(cam, "record_sub", sub->valuestring);
+    static const char *const keep[] = { "record_main", "record_sub", "snapshots" };
+    for (size_t k = 0; cJSON_IsString(wp) && !wp->valuestring[0] && k < sizeof keep / sizeof keep[0]; ++k) {
+        cJSON *v = cJSON_GetObjectItemCaseSensitive(was, keep[k]);
+        if (cJSON_IsString(v)) cJSON_AddStringToObject(cam, keep[k], v->valuestring);
+    }
     cJSON_ReplaceItemInArray(arr, ch - 1, cam);
     char *text = cJSON_PrintUnformatted(arr);
     cJSON_Delete(arr);
@@ -1162,7 +1203,7 @@ static const char *onvif_xaddr(const disc_device_t *d) { return d->protos & DISC
 static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
                             cam_addr_t *a, disc_rc_t *rc, char *err, size_t errcap, unsigned *tried)
 {
-    unsigned order[3];
+    unsigned order[DISC_NPROTO];
     *tried = 0;
     int np = proto_order(d, proto, order);
     *rc = DISC_EUNSUPPORTED;
@@ -1170,6 +1211,13 @@ static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *
              disc_proto_name(proto));
     for (int p = 0; p < np && !g_stop; ++p) {
         *tried = order[p];
+        if (order[p] == DISC_SADP && d->inactive) {
+            /* Nothing logs in to it before it has a password: activating
+             * it sets one, and vigil never does that on its own. */
+            *rc = DISC_EAUTH;
+            snprintf(err, errcap, "not activated: set its password first (Hikvision SADP Tool or its web page)");
+            break;
+        }
         if (order[p] == DISC_ONVIF) {
             *rc = disc_onvif_stream_uris(d, user, pass, 0, a, err, errcap);
         } else if (disc_addr(d, order[p], user, pass, a) == 0) {
@@ -1408,7 +1456,7 @@ static void with_config(job_args_t *a)
 
 /* ---- a device entered by hand ----------------------------------------------------------- */
 
-static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp" };
+static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp", "hikvision" };
 #define MANUAL_KINDS (int)(sizeof k_manual_names / sizeof k_manual_names[0])
 
 int disc_manual_port(disc_manual_kind_t kind)
@@ -1422,6 +1470,7 @@ int disc_manual_kind(const char *name)
     for (int i = 0; i < MANUAL_KINDS; ++i)
         if (name && !strcasecmp(name, k_manual_names[i])) return i;
     if (name && !strcasecmp(name, "dhip")) return DISC_MANUAL_DAHUA;
+    if (name && (!strcasecmp(name, "hik") || !strcasecmp(name, "sadp"))) return DISC_MANUAL_HIK;
     return -1;
 }
 
@@ -1505,6 +1554,7 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
     snprintf(a->user, sizeof a->user, "%s", user);
     snprintf(a->password, sizeof a->password, "%s", m->pass);
     snprintf(a->stream, sizeof a->stream, "main");
+    snprintf(a->transport, sizeof a->transport, "auto");
     const char *why = NULL;
     switch (m->kind) {
     case DISC_MANUAL_NETIP:
@@ -1513,6 +1563,16 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
         break;
     case DISC_MANUAL_DAHUA_TCP:
         snprintf(a->protocol, sizeof a->protocol, "dahua");
+        snprintf(a->transport, sizeof a->transport, "auto");
+        a->channel = ch - 1;
+        if (m->transport[0] && strcmp(m->transport, "auto") && strcmp(m->transport, "dvrip") &&
+            strcmp(m->transport, "dhip"))
+            why = "the transport is auto, dvrip or dhip";
+        else if (m->transport[0] && strcmp(m->transport, "auto"))
+            snprintf(a->transport, sizeof a->transport, "%s", m->transport);
+        break;
+    case DISC_MANUAL_HIK:
+        snprintf(a->protocol, sizeof a->protocol, "hikvision");
         a->channel = ch - 1;
         break;
     case DISC_MANUAL_DAHUA:
@@ -1662,7 +1722,8 @@ static void run_test(job_args_t *a)
     snprintf(r.key, sizeof r.key, "%.23s", a->manual.host);
     snprintf(r.ip, sizeof r.ip, "%.15s", a->manual.host);
     r.proto = a->manual.kind == DISC_MANUAL_NETIP ? DISC_NETIP : a->manual.kind == DISC_MANUAL_ONVIF ? DISC_ONVIF
-            : a->manual.kind == DISC_MANUAL_DAHUA || a->manual.kind == DISC_MANUAL_DAHUA_TCP ? DISC_DHIP : 0;
+            : a->manual.kind == DISC_MANUAL_DAHUA || a->manual.kind == DISC_MANUAL_DAHUA_TCP ? DISC_DHIP
+            : a->manual.kind == DISC_MANUAL_HIK ? DISC_SADP : 0;
     cam_addr_t addr = { 0 }, sub;
     job_msg("%s", a->manual.kind == DISC_MANUAL_ONVIF ? "asking for the streams" : "connecting");
     r.rc = manual_stored(&a->manual, r.msg, sizeof r.msg);

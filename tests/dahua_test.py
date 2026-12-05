@@ -132,10 +132,11 @@ def main():
 
 def run(vigild, data, tmp, procs):
     h264, h265 = os.path.join(data, "testsrc_640x360.h264"), os.path.join(data, "majestic_1080p.h265")
-    port = {k: free_port() for k in ("a", "b", "c", "api", "rtsp")}
-    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b", "c")}
+    port = {k: free_port() for k in ("a", "b", "c", "d", "e", "api", "rtsp")}
+    port["f"] = 37777                   # F: DVRIP on its standard port, the camera set to DHIP's 5000
+    ctl = {k: free_port(socket.SOCK_DGRAM) for k in ("a", "b", "c", "d", "e", "f")}
     dhip_udp = free_port(socket.SOCK_DGRAM)
-    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c")}
+    log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c", "d", "e", "f")}
 
     def cam(k, host, clip, *extra):
         out = open(os.path.join(tmp, "cam_%s.out" % k), "w")
@@ -147,6 +148,12 @@ def run(vigild, data, tmp, procs):
     cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-ptz",
         "--no-events", "--title", "Yard")
     cam("c", "127.0.0.33", h264, "--dhip-udp", str(dhip_udp), "--title", "Porch", "--mac", "02:00:00:00:00:33")
+    # D: DHIP on its own port (5000, the client's first try) with the Default
+    # login; its video still over DVRIP on the main port. E: DHIP on the main
+    # port beside DVRIP, the OldDigest login, the camera forced to dhip.
+    cam("d", "127.0.0.34", h264, "--dhip-port", "5000", "--title", "Drive", "--version", "6")
+    cam("e", "127.0.0.35", h264, "--dhip-main", "--dhip-enc", "OldDigest", "--title", "Shed")
+    cam("f", "127.0.0.36", h264, "--dhip-port", "5000", "--title", "Barn")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         # CAM1 and CAM3 as fields (the password as YAML quotes it); CAM2 as
@@ -157,11 +164,17 @@ def run(vigild, data, tmp, procs):
                 "  - url: \"dahua://admin:wrong@127.0.0.31:%d/?ch=0\"\n"
                 "  - protocol: dahua\n    host: 127.0.0.32\n    port: %d\n    password: %s\n"
                 "  - url: \"\"\n"
+                "  - protocol: dahua\n    host: 127.0.0.34\n    port: %d\n    password: %s\n"
+                "  - protocol: dahua\n    host: 127.0.0.35\n    port: %d\n    password: %s\n"
+                "    transport: dhip\n"
+                "  - protocol: dahua\n    host: 127.0.0.34\n    port: %d\n    password: nope\n"
+                "  - protocol: dahua\n    host: 127.0.0.36\n    port: 5000\n    password: %s\n"
                 "record:\n  path: \"\"\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "rtsp_server:\n  port: %d\n  auth: false\n"
                 "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\nweb:\n  enabled: false\n"
-                % (port["a"], json.dumps(PW), port["a"], port["b"], json.dumps(PW), port["api"], port["rtsp"]))
+                % (port["a"], json.dumps(PW), port["a"], port["b"], json.dumps(PW), port["d"], json.dumps(PW),
+                   port["e"], json.dumps(PW), port["d"], json.dumps(PW), port["api"], port["rtsp"]))
     vlog = os.path.join(tmp, "vigild.log")
     time.sleep(0.5)
     procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "180"], stdout=open(vlog, "w"),
@@ -221,6 +234,37 @@ def run(vigild, data, tmp, procs):
         check(abs(got - t[0]["t"]) < 3, "... to the recorder's local time (%s)" % t[0]["time"])
     check(not [x for x in lb if x["what"] == "time"], "B (time_sync off): its clock left alone")
     check("audio: G.711A 8000 Hz mono" in said(), "CAM1: its G.711A sound")
+
+    # ---- DHIP: the login and calls over DHIP, the video over DVRIP
+    check(wait_for(lambda: chan(5).get("live") and chan(5).get("codec") == "H.264", 25),
+          "CAM5: live, logged in over DHIP on port 5000 (%s)" % chan(5).get("state"))
+    ld = lines(log["d"])
+    check(any(x["what"] == "dhip-challenge" for x in ld) and
+          any(x["what"] == "login" and x.get("via") == "dhip" and x["ok"] and x.get("authorityType") == "Default"
+              for x in ld),
+          "D: global.login twice, the Default hash accepted")
+    check(any(x["what"] == "login" and x.get("via") != "dhip" and x["ok"] for x in ld),
+          "D: the stream's own DVRIP login on the main port")
+    check(chan(5).get("title") == "Drive", "CAM5: its name asked over DHIP: %s" % chan(5).get("title"))
+    check(wait_for(lambda: "dahua 127.0.0.34: FAKE-DH (serial FAKE456789), logged in over DHIP" in said(), 5),
+          "CAM5: the device's type and serial logged, and DHIP")
+    check(wait_for(lambda: chan(6).get("live"), 25), "CAM6: live, DHIP forced, on the main port (%s)"
+          % chan(6).get("state"))
+    le = lines(log["e"])
+    check(any(x["what"] == "login" and x.get("via") == "dhip" and x["ok"] and x.get("authorityType") == "OldDigest"
+              for x in le), "E: the OldDigest login over DHIP on the main port")
+    check(not [x for x in le if x["what"] == "dhip-refused"], "E: no connection refused for DHIP")
+    check(wait_for(lambda: chan(8).get("live"), 25),
+          "CAM8: port 5000 set: logged in over DHIP there, video over DVRIP on 37777 (%s)" % chan(8).get("state"))
+    check(wait_for(lambda: chan(7).get("status") == "auth", 20),
+          "CAM7, DHIP with a wrong password: auth (%s)" % chan(7).get("state"))
+    check(any(x["what"] == "login" and x.get("via") == "dhip" and not x["ok"] for x in lines(log["d"])) and
+          not any(x["what"] == "login" and x.get("via") != "dhip" and not x["ok"] for x in lines(log["d"])),
+          "D: the wrong password refused over DHIP, and DVRIP not tried on top of it")
+    say("d", "event VideoMotion Start 0")
+    check(wait_for(lambda: events(5) == ["motion"], 5), "CAM5: motion pushed over DHIP")
+    say("d", "event VideoMotion Stop 0")
+    check(wait_for(lambda: events(5) == [], 5), "... and its end")
 
     if shutil.which("ffprobe"):
         base = "rtsp://127.0.0.1:%d" % port["rtsp"]
@@ -307,8 +351,9 @@ def run(vigild, data, tmp, procs):
     st, b = api.call("GET", "/api/v1/channels/3/ptz?wait=5000")
     check(st == 200 and b["state"] == "none" and b["backend"] == "dahua", "CAM3: no PTZ (%s)" % b)
 
-    # ---- discovery: C found by its search; by default to be added by its
-    # RTSP path, with discovery.dahua_native over dahua:// (CAM4)
+    # ---- discovery: C found by its search; by default to be added over
+    # Dahua's own protocol (CAM4), with discovery.dahua_native off by its
+    # RTSP path
     scan = {"targets": ["127.0.0.33"], "broadcast": False, "seconds": 2, "protocols": ["dhip"],
             "ports": {"dhip": dhip_udp}}
     st, doc = api.call("POST", "/api/v1/discovery/scan", scan)
@@ -318,15 +363,16 @@ def run(vigild, data, tmp, procs):
     dev = {d["mac"]: d for d in doc["devices"]}.get("02:00:00:00:00:33", {})
     check(dev.get("protocols") == ["dhip"] and dev.get("ports", {}).get("dahua") == port["c"],
           "the search found C, its port %s" % dev.get("ports"))
-    check(dev.get("urls", {}).get("dhip") == "rtsp://127.0.0.33:554/cam/realmonitor?channel=1&subtype=0",
-          "by default to be added by its RTSP path (%s)" % dev.get("urls"))
+    check(dev.get("urls", {}).get("dhip") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],
+          "by default to be added over dahua:// (%s)" % dev.get("urls"))
     st, disc = api.call("GET", "/api/v1/config/discovery")
-    st, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=True))
-    check(st == 200, "discovery.dahua_native on (%s)" % st)
+    st, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=False))
+    check(st == 200, "discovery.dahua_native off (%s)" % st)
     st, doc = api.call("GET", "/api/v1/discovery")
     dev = {d["mac"]: d for d in doc["devices"]}.get("02:00:00:00:00:33", {})
-    check(dev.get("urls", {}).get("dhip") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],
-          "with dahua_native: to be added over dahua:// (%s)" % dev.get("urls"))
+    check(dev.get("urls", {}).get("dhip") == "rtsp://127.0.0.33:554/cam/realmonitor?channel=1&subtype=0",
+          "with dahua_native off: its RTSP path (%s)" % dev.get("urls"))
+    st, _ = api.call("PUT", "/api/v1/config/discovery", dict(disc, dahua_native=True))
     st, doc = api.job("POST", "/api/v1/channels/4/assign", {"device": "02:00:00:00:00:33", "password": PW})
     r = (doc or {}).get("results", [{}])[0]
     check(r.get("ok") and r.get("url") == "dahua://127.0.0.33:%d/?ch=0&stream=main" % port["c"],

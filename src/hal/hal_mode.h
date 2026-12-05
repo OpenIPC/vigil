@@ -60,6 +60,18 @@ typedef enum {
 
 struct hal_run_mode;                    /* hal_run_mode_t, below */
 
+/* What an IP camera costs the decoder and its media memory: its
+ * sub-stream, decoded wherever its tile is a quarter of the screen or
+ * less, and one camera's main stream at the row's class, the one large
+ * tile or full screen there is at a time (channels_set_tiles,
+ * docs/architecture.md "Main stream and sub-stream"; recording never
+ * decodes). Sub-streams are costed at D1 PAL, 704x576, the largest of
+ * the sizes cameras send (D1 and CIF, architecture.md "the coded
+ * size's"); a camera without one shows its main stream everywhere and
+ * costs more than the Mode counted. */
+#define HAL_SUB_W 704
+#define HAL_SUB_H 576
+
 typedef struct {
     int      analog_inputs;             /* BNC inputs; 0: an NVR */
     /* HAL_FMT_BIT of each format the board's decoder chip(s) take: on an

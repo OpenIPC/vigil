@@ -127,6 +127,58 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
 - **Free chunks first**: a new pool, or chunks freed by deleting a camera's
   recordings, are used before any is reused.
 
+### Segments
+
+What a recording is listed as, and backed up as, is its **segments**:
+what vendors' recorders call files (their "pack duration"). A continuous
+recording is cut into segments of `record.block_min` minutes (1..120,
+default 60; `record.block: time`, the default) or of `record.block_mb`
+MiB (16..8192, default 1024; `block: size`), Storage > Basic's *Block
+size*. A segment also ends where recording stops (the schedule, an
+event's recording over, Record Mode's Stop, a reconnect, the disk held)
+and where it changes kind, from continuous (a continuous half hour,
+Record Mode manual) to recorded for an event or back. Each starts at a
+keyframe: the first one that much time or that many bytes after the
+segment began.
+
+A segment boundary is a mark in the index, not a file: the chunks fill
+whole as before, and a segment runs across as many of them as it
+takes. `rec_store.c` marks the AUs before they are queued, the same for
+every target and every copy (`rec_au_t.seg`: this keyframe starts one;
+`event`: its kind); the writer keeps them in the fragment that keyframe
+starts: two bits of its fragment entry (`REC_FRAG_SEG`, `REC_FRAG_EVENT`;
+in the vgix, the journal and the `vgfr` pad a rebuild reads), and the
+chunk's flags (`RCF_SEGS`: a segment starts inside it; `RCF_EVENT`).
+Reading them (`rec_q_segments`) needs the fragment table of only the
+chunks a segment starts in or with a gap; the others continue the
+segment before them. A segment's bytes are its fragments'.
+
+Where they show: Playback's *Files* on the screen and the web page's
+list under the day's bar (start, end, size, kind; a click plays one, the
+web downloads one), Backup's search results (a row per segment) and its
+jobs (each segment a file of its own at least),
+`GET /api/v1/record/segments` and the backup API's search. The timeline
+still draws the recorded spans whole: segments only divide them. The
+ONVIF recording search keeps its tracks' states over the spans (Profile
+G has no files), and the FTP event clips are cut as before. Recordings
+made before the marks are one segment per span, continuous.
+
+### Estimated depth
+
+Disk Manager (and `GET /api/v1/record/depth`, the web page's Disks)
+shows how many days the disks keep at the rate the cameras send now
+(`rec_depth.c`): for each channel with recording asked for, the
+incoming rate of its recorded streams (the main stream, and the
+sub-stream with `record_sub`), averaged over about 5 minutes
+(`channel_status_t.main_kbps_avg`; a stream not coming counts nothing),
+as megabytes an hour and gigabytes a day, and their total; then for each
+disk group its capacity (its targets' pools, counted at the chunks they
+are to have, not only those made yet) over what its cameras take of it
+a day. A redundant group holds a copy
+of its cameras and has days of its own. The estimate takes every stream
+as recorded all the time: motion-only hours keep more; quotas and the
+sub-streams' share divide the same days, they do not add any.
+
 ### Inside a chunk: fragmented MP4
 
 A chunk is a valid fragmented MP4 (ISO BMFF, the CMAF profile where it
@@ -158,7 +210,7 @@ applies) up to the point written so far:
   durations, keyframe flags, composition offsets for B-frames). Sample
   times are the camera's, smoothed over a reconnect, never going back.
 - **`vgix`** (a `uuid` box): the fragment table, one entry per fragment
-  (time, offset, size, keyframe flag; 16 bytes), and the events inside the
+  (time, offset, size, keyframe, gap and segment flags; 16 bytes), and the events inside the
   chunk's time span (the event records below). Written at close; while a
   chunk is open, the same table lives in RAM and in the journal.
 - **Unused tail**: a `free` box covers the rest of the file, so the file
@@ -236,7 +288,8 @@ from the chunks; it exists to answer queries without reading them.
   id, generation, chunk size, number of chunks, CRC) and one 64-byte
   record per chunk: state (free / open / closed / bad), camera, stream,
   codec, use sequence, start and end time (µs), bytes used, number of
-  fragments, flags (has events, has gaps), CRC. 32 000 chunks (8 TB of 256
+  fragments, flags (has events, has gaps, a segment starts in it, recorded
+  for an event), CRC. 32 000 chunks (8 TB of 256
   MiB) are 2 MiB; the whole table is held in RAM.
 - **Two copies**: a save writes the whole table to the older copy with the
   next generation, `fsync`s, and only then is the save done. At start the
@@ -342,11 +395,14 @@ take it over (or to set up a pool of its own in another directory).
   that waits for an event, and goes on `record.post_s` (default 10 s)
   after it ends ("Pre and post" below: why the buffer is not the GOP
   cache).
-- **Schedule** (`record.schedule`, unchanged): continuous, motion
-  (events) only, or off, per half hour per camera.
-- **Streams**: the main stream as now; the sub-stream too when
-  `cameras[].record_sub` is on, into chunks of its own, for remote
-  playback over slow links (below, and "Sub-streams").
+- **Schedule** (`schedule`, `kind: record`): per half hour per channel,
+  continuous, or on events of the kinds drawn there (motion, alarm, AI,
+  POS), or off ("Pre and post" below).
+- **Streams**: each by its Record Mode (`cameras[].record_main`,
+  `record_sub`: `auto` by the schedule, `manual` always, `stop` never): the
+  main stream as now; the sub-stream too when its mode is not `stop`, into
+  chunks of its own, for remote playback over slow links (below, and
+  "Sub-streams").
 - **Flash media**: `fstrim` weekly on SSDs; the surface scan's Write mode
   refuses flash; SMART wear (percentage used, wear levelling count) shown
   and alarmed, with an estimate of the remaining life from the measured
@@ -443,8 +499,8 @@ without re-encoding:
 
 To a USB stick or a share, exports are **backup jobs** in vigild
 ([management.md](management.md#video-backup), `src/core/bak_jobs.c`): a job reads
-the store through `src/core/bak_rec.c` (the spans, sizes estimated from the
-chunk table; the cut at a size; the export above, fragment by fragment
+the store through `src/core/bak_rec.c` (the segments with their sizes,
+each a file of its own at least: "Segments"; the cut at a size; the export above, fragment by fragment
 into a file), paced to a rate and held back while the writer's queue is
 over half full, so recording never waits for it. A size cut or a format
 change ends a file at a fragment's start, and the next file starts with
@@ -459,6 +515,9 @@ Under `/api/v1/record/` (permission `playback`):
 - `GET days?camera=&stream=&month=YYYY-MM` → days with video.
 - `GET spans?camera=&stream=&from=&to=` → recorded spans, with the events
   in them (types and times).
+- `GET segments?camera=&stream=&from=&to=` → the segments overlapping the
+  range ("Segments"), whole: start, end, bytes, kind (`continuous`,
+  `event`), the event types in each.
 - `GET events?camera=&type=&from=&to=&limit=` → events, newest first or
   oldest first.
 - `GET init?camera=&stream=&at=` and `GET fragments?camera=&stream=&from=&count=`
@@ -479,11 +538,12 @@ and go):
 | Key | Default | Meaning |
 |---|---|---|
 | `chunk_mb` | 256 | Chunk size, MiB (4..1024); set when the pool is made |
+| `block`, `block_min`, `block_mb` | `time`, 60, 1024 | A recording's segments: `block_min` minutes long, or `block_mb` MiB with `size` ("Segments") |
 | `pool_mb` | 0 | The most the pool takes; 0: the target less the reserve. Grows, never shrinks |
 | `fragment_s` | 4 | Longest fragment, seconds |
 | `flush_s` | auto | 2 on disks and shares, 5 on flash |
 | `pre_s`, `post_s` | 5, 10 | Event recording before and after |
-| `cameras[].record_sub` | off | Record the camera's sub-stream too (Storage, Schedule, per channel) |
+| `cameras[].record_main`, `record_sub` | auto, stop | Record Mode of each stream: auto (the schedule), manual, stop (Storage, Record Mode, per channel) |
 | `sub_share` | 0 | Percent of a full pool the sub-streams keep (0: no split); the file and the API only |
 | `index_save_s` | 300 | Chunk table save interval |
 | `images_pct` | 1 | The event images' share of the disk, percent ("Event images"); 0: none kept |
@@ -523,8 +583,13 @@ record_targets:
     disk: label:OLDNVR
     role: read-only                                     # playback only
 record_groups:
+  - name: main
+    cameras: all                                        # main streams
+    sub: "1,2,3,4,7,8"                                  # sub-streams
+    snap: all                                           # snapshots
   - name: yard
     cameras: "5,6"
+    sub: "5,6"
 ```
 
 **A disk by what stays.** Disks are mounted at `/mnt/<device>`, and
@@ -540,11 +605,34 @@ disk is mounted now; a target found at another mount point than before is
 closed there and opened at the new place. A share, or a fixed mount, is a
 `path`.
 
-**Groups.** A group is one ring over its targets for the cameras assigned
-to it (`record_groups[].cameras`; a target's `group`, empty: `main`). A
-camera records in the first group that lists it; a camera in no group
-records in the group of the first record target. With no
-`record_groups`, every camera records into every target.
+**Groups.** A group is one ring over its targets for the streams
+assigned to it (a target's `group`, empty: `main`), each channel's main
+stream, sub-stream and snapshots set on their own:
+
+- `cameras`: the channels whose **main stream** records here. A channel
+  records in the first group that lists it; a channel in no group records
+  in the group of the first record target.
+- `sub`: the channels whose **sub-stream** (when it is recorded) records
+  here. A channel in no group's `sub` records it beside its main stream,
+  so a file written before groups had `sub` records as it did.
+- `snap`: the channels whose **snapshots** are kept on this group's disks,
+  in `snapshots` beside its first record target writing (`/mnt/sdb1/rec`:
+  `/mnt/sdb1/snapshots`, `snap_where.c`). A channel in no group's `snap`,
+  or while its group has no disk writing, keeps them where they went
+  before: `snapshot.path`, else beside the first record target writing.
+  The snapshot API and the AI page look in every such directory, and each
+  is capped by `snapshot.max_mb` on its own; with a group's `snap` set,
+  every pool leaves the snapshots' room. A group's destination of another
+  kind (an FTP share's upload, later) is decided in `snap_where` alone.
+
+Each is a list of channels (`"1,3"`), `all`, or empty. With no
+`record_groups`, everything records into every target. Storage > Disk
+Groups (the screen's and the web page's) makes, renames and deletes the
+groups, puts each disk and share in one, and sets every channel the
+platform has (one without a camera too) in a table: Main stream,
+Sub-stream, Snapshots, and Copy where there is a redundant group; moving a
+channel's main stream takes its sub-stream and snapshots along where they
+were with it.
 
 - **Balance**: when a stream needs a new chunk (the one it fills is full,
   or it starts), the group's target with the most free chunks takes it;
@@ -612,8 +700,9 @@ last target empties `record.path` too. No page shows or sets it.
 
 **With sub-streams** ("Sub-streams" below): a camera's two streams
 are routed each on its own, so its main and its sub-stream may be on
-different targets of its group; both go to the camera's groups (and its
-redundant copy). Each pool keeps `record.sub_share` inside itself, as
+different targets of its group, or in different groups (`sub` above);
+each goes to its own group (and its redundant copy: a redundant group's
+`sub`, else its main stream's copy). Each pool keeps `record.sub_share` inside itself, as
 one pool does; the ring of a kind goes across the group: with the share
 set, a stream that finds no free chunk in the group goes to the target
 whose oldest chunk *of its own kind* is the group's oldest of that kind
@@ -646,7 +735,8 @@ by a disk's speed.
 ([api.md](api.md#recordings)); Storage, Disk Manager shows each target
 with its role, group, state, its disk's SMART verdict, use, and under its
 row the span of its video (`oldest` to `newest`, from the chunk table);
-Disk Groups puts targets and cameras in groups ([ui.md](ui.md)).
+Disk Groups puts targets in groups and each channel's streams and
+snapshots in one ([ui.md](ui.md)).
 
 ## Phases
 
@@ -683,13 +773,14 @@ the sub-stream too costs no connection, only disk. It buys:
 - H.264 for a browser when the main stream is H.265 (the player asks
   `MediaSource.isTypeSupported` and falls back to `stream=sub`).
 
-**Configuration**: `cameras[].record_sub: on` per camera (off by default;
-changed without reconnecting), `record.sub_share` for the pool, and per
-quota `quota[].sub_max_gb` and `sub_max_days` beside the main streams'
-`max_gb` and `max_days`. On the screen: Storage, Schedule (Record
-sub-stream too, per channel, with its week; a channel without a camera
-keeps it in its empty slot) and Disk Quota (the limits); `sub_share` in
-the file or the API only.
+**Configuration**: `cameras[].record_sub` per camera, `auto` (by the
+main stream's Record week), `manual` (always) or `stop` (the default;
+changed without reconnecting; an older file's `on` is `auto`, `off`
+`stop`), `record.sub_share` for the pool, and per quota
+`quota[].sub_max_gb` and `sub_max_days` beside the main streams'
+`max_gb` and `max_days`. On the screen: Storage, Record Mode (Sub stream,
+per channel; a channel without a camera keeps it in its empty slot) and
+Disk Quota (the limits); `sub_share` in the file or the API only.
 
 **Writing**: the sub-stream's session hands its access units to the
 store as stream 1 of the camera, through the same queue, writer, flush,
@@ -815,15 +906,17 @@ Where the code settles what the design leaves open, or differs from it:
   has had, 32..1024); at the next keyframe (or `fragment_s`, or that room
   full) the moof and the mdat header are written into it, and a `free`
   box pads what the moof did not need. The pad begins `vgfr`, the chunk's
-  use and the fragment's key/gap flags, so a tail scan knows a fragment
-  of this use and whether it follows a gap. Writes are not aligned.
+  use and the fragment's flags (key, gap, segment, event), so a tail scan
+  knows a fragment of this use, whether it follows a gap and where a
+  segment starts. Writes are not aligned.
 - **vgch**: its 4 KiB hold the record twice, copy A (written when the
   chunk opens) at 64 and copy B (written when it closes) at 2048, in
   another sector: a torn rewrite of B leaves A. B counts only when it is
   of A's use.
 - **Fragment entries** (16 B): start and duration in ms from the chunk's
-  start, the moof's offset, the size of moof and mdat with two flag bits
-  (starts with a keyframe, follows a gap). Exact times are in the moofs.
+  start, the moof's offset, the size of moof and mdat (28 bits) with four
+  flag bits (starts with a keyframe, follows a gap, starts a segment,
+  recorded for an event: "Segments"). Exact times are in the moofs.
 - **Journal**: records are 32 B with the CRC seeded by the pool id and the
   table's generation; the journal is rewritten from its start at each
   save, never truncated, and a record of another generation never
@@ -1028,10 +1121,15 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
 
 ## Pre and post
 
-Event recording as built (phase 3). In a motion-only slot (`M`) a camera
-records while it reports a detection (motion, a person, a vehicle, a line
-crossed, ...) or an alarm rule's record action says so, and the recording
-reaches back `record.pre_s` before and goes on `record.post_s` after:
+Event recording as built (phase 3). In a half hour of a channel's Record
+week whose event rows are on (`rec_sched.h`), the camera records while an
+event of one of those kinds goes on: motion (`motion`); a person, a face,
+a vehicle, an animal, a line crossed, a field entered (`ai`); its alarm
+input or another alarm it raises, or an alarm rule's record action
+(`alarm`); a POS terminal's sale (`pos`: nothing reports one yet, the row
+never fires). An older file's motion-only slot (`M`) is the motion, AI
+and alarm rows together, as it was. The recording reaches back
+`record.pre_s` before and goes on `record.post_s` after:
 
 - **The buffer** (`src/core/rec_pre.c`, a stage in front of the store's
   queue): a stream that waits for an event hands its AUs to the store
@@ -1051,9 +1149,9 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   against the live AUs' limit (a flush never makes a stream drop), but is
   bounded by `REC_QUEUE_MAX` until the writer takes it (a disk that does
   not keep up loses the buffer, not the live stream).
-- **Post**: after the camera's last detection ends, the slot goes on
-  recording `record.post_s` (default 10; `rec_sched_event_on`, to the
-  second). An alarm rule's record action keeps its own
+- **Post**: after the camera's last event of a kind ends, that kind's
+  rows go on recording `record.post_s` (default 10; `rec_sched_events`,
+  per kind, to the second). An alarm rule's record action keeps its own
   `alarm_actions.record_post` (default 30, for the cameras it names,
   which may not be the one that reported): the two are separate settings
   and the later end counts.
@@ -1104,8 +1202,8 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   a recording takes its sound to its end too. A recording has its sound
   from its first picture.
 - **Sub-streams**: the buffer is per stream (camera and main/sub): a
-  recorded sub-stream (`record_sub`) has its own, with the main stream's
-  schedule, post and events, so both streams' recordings start and end
+  recorded sub-stream (`record_sub` `auto`) has its own, with the main
+  stream's schedule, post and events, so both streams' recordings start and end
   together; its sound goes with it.
 - **Several targets**: the buffers sit in front of the targets' queues.
   A flush goes the way the stream's live AUs go: onto the target the
@@ -1140,6 +1238,103 @@ reaches back `record.pre_s` before and goes on `record.post_s` after:
   events through the API, a continuous camera switched to motion only and
   back).
 
+
+## Uploads to FTP
+
+An FTP share (`nas[]` with `type: ftp`; [management.md](management.md#network-storage))
+is where copies go, not a disk: the boards have no FTP filesystem and no
+FUSE to record onto one. `src/core/nas_up.c` uploads, through vigild's own
+client (`src/core/ftp.c`: EPSV, else PASV to the control connection's
+server whatever address it names; binary; each folder of the path made).
+
+What goes is each share's choice, for video and snapshots apart: the
+channels (`video_cameras`, `snapshot_cameras`: `"1,3"`, `"all"`, or `""`
+for none; every channel the recorder has can be ticked, a camera there
+or not yet) and, of those, the kinds of event, the Schedule's
+(`video_events`, `snapshot_events`: any of `continuous`, `motion`,
+`alarm`, `ai`, `pos`). A new share takes every channel's event clips
+and every snapshot.
+
+```yaml
+nas:
+  - name: cloud
+    type: ftp
+    server: ftp.example.org
+    path: /nvr
+    user: nvr
+    password: "enc:v1:..."
+    video_cameras: "1,3"
+    video_events: continuous,motion,ai
+    snapshot_cameras: all
+    snapshot_events: motion,alarm,ai,pos
+```
+
+- **Snapshots**: each one saved of a ticked channel, read from the
+  snapshot directory when its turn comes, when its cause is ticked:
+  *Continuous*, the Snapshot week's pictures every `snapshot.interval`
+  (named `schedule`); *Motion*, *Alarm*, *AI*, *POS*, the pictures taken
+  for that event, by the Snapshot week's event rows or an alarm rule's
+  snapshot action (a camera's event by its kind as the schedule maps it:
+  a person, a face, a vehicle, an animal, a line crossed, a field entered
+  are AI; a plate is AI; the alarm input, another camera alarm, video
+  loss, tampering and the recorder's own alarms are Alarm). A snapshot
+  taken by hand (the live view, playback, the API) goes for a ticked
+  channel whatever kinds are ticked: someone asked for that picture.
+- **Event clips** (video, the event kinds): when a camera's events have
+  ended and `record.post_s` gone by (and 5 s more for the writer to reach
+  the store), the MP4 of `record.pre_s` before they began to
+  `record.post_s` after they ended, from the main stream, to each share
+  that ticks the channel and one of the kinds in it. The kinds are the
+  Schedule's event rows': Motion the camera's motion, AI what it
+  recognised (a person, a face, a vehicle, an animal, a line crossed, a
+  field entered), Alarm its alarm input or another alarm it raises, and
+  an alarm rule's record action (that clip goes on until the rule's
+  record time ends, if that is later than the post); POS, nothing reports
+  it yet. An event that starts again within the post is the same clip
+  (of every kind in it, named after the first one the share ticks), and
+  one that goes on is cut every 10 minutes. Nothing recorded then (a
+  channel not recording, the ring took it): no file.
+- **Continuous** (video): the recording itself, in pieces cut on the
+  clock, every `record.block_min` minutes when the recording's blocks are
+  by time (`record.block: time`), else every hour, counted from local
+  midnight (on the hour for 60), each sent once it has ended (and 5 s
+  more), for the ticked channels that have a camera. A piece of a channel
+  that recorded nothing then makes no file; one that recorded a part has
+  that part.
+
+Clips are read from the store as a backup reads it (fragmented MP4) and
+written straight into the data connection: never held in memory or
+written to a disk.
+
+An older file's `upload_snapshots` and `upload_events` are read as the
+lists: on is every channel and the kinds they uploaded (snapshots: all
+five; event clips: motion and AI), off is no channel (the kinds kept for
+when one is ticked); the file is written anew with the lists.
+
+Where (local time; `<why>` the snapshot's kind, the event that began the
+clip, or `continuous`):
+
+```
+<path>/chNN/YYYY-MM-DD/HHMMSS-mmm_<why>.jpg       a snapshot
+<path>/chNN/YYYY-MM-DD/HHMMSS-HHMMSS_<why>.mp4    a clip (start-end)
+```
+
+One thread does the uploads, one share's session at a time, from a queue
+of 64 (full: the oldest goes, logged): recording, the screen and the API
+never wait for a server. A server that cannot be reached or will not log
+in holds that share's files, tried again after 5 s, 15 s, 45 s, ... at
+most 5 minutes; a file the server refuses is tried 5 times, 5 s, 10 s,
+15 s ... apart, then given up (logged). A transfer that fails half way
+is deleted on the server. Each share's state (logged in, files sent,
+waiting and given up, the last failure) is its row on Network Storage
+and `upload` in `GET /api/v1/storage/nas`; two sessions in a row that
+cannot get in are the `nas_lost` alarm. Other parts of vigild queue
+their own files with `nas_up_file` and `nas_up_clip` (a file or a range
+of the store, to a share, under a name).
+
+Tests: `test_ftp` (the client, the configuration and the older keys,
+the uploads by channel and kind, the continuous pieces, and the Test
+button against a small FTP server of the test's own).
 
 ## Event images
 
@@ -1221,7 +1416,7 @@ them ([api.md](api.md#event-images)), and the screen shows them
 index is a few hundred KiB for thousands of detections.
 
 **Snapshots stay where they are.** The camera snapshots taken on events
-(`snapshot_on_event`) and by hand keep their own directory, cap and API:
+(the Snapshot weeks) and by hand keep their own directory, cap and API:
 `snapshot.path` may point at another disk or a USB stick, their names
 are the index `GET /api/v1/snapshots` lists and mails attach, and the
 pool already leaves their cap free (`snapshot.max_mb`). Moving them under

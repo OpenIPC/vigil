@@ -397,10 +397,13 @@ static void test_devices(void)
     CHECK(disc_addr(&a, DISC_NETIP, "admin", "pw", &ca) == 0 &&
           !strcmp(cam_s(&ca), "netip://admin:pw@10.0.0.50:34567/?ch=0&stream=main") && !ca.sub_path[0],
           "netip %s", cam_s(&ca));
-    CHECK(!disc_dahua_native() && disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
+    /* discovery.dahua_native, on by default: Dahua's own protocol, on the
+     * port its search gave; off: its RTSP path. */
+    CHECK(disc_dahua_native(), "dahua_native on by default");
+    disc_set_dahua_native(0);
+    CHECK(disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
           !strcmp(cam_s(&ca), "rtsp://admin@10.0.0.50:554/cam/realmonitor?channel=1&subtype=0") &&
-          !strcmp(ca.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dhip %s", cam_s(&ca));
-    /* discovery.dahua_native: Dahua's own protocol, on the port its search gave. */
+          !strcmp(ca.sub_path, "/cam/realmonitor?channel=1&subtype=1"), "dhip, off: %s", cam_s(&ca));
     disc_set_dahua_native(1);
     CHECK(disc_addr(&a, DISC_DHIP, "", NULL, &ca) == 0 &&
           !strcmp(cam_s(&ca), "dahua://admin@10.0.0.50:37777/?ch=0&stream=main") && !ca.sub_path[0],
@@ -464,13 +467,17 @@ static void test_devices(void)
               strstr(t, "\"onvif_port\":8899") && strstr(t, "\"onvif_path\":\"/onvif/device_service\""),
           "replace, with the ONVIF device service %s", t);
     free(t);
-    /* An empty slot's sub-stream recording, set before the camera, stays;
-     * a camera replaced takes nothing of the one before. */
+    /* An empty slot's Record Mode, set before the camera, stays; a
+     * camera replaced takes nothing of the one before. */
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"},"
-                          "{\"protocol\":\"\",\"record_sub\":\"on\"}]", 2, &na, "N");
+                          "{\"protocol\":\"\",\"record_sub\":\"auto\",\"record_main\":\"manual\","
+                          "\"snapshots\":\"off\"}]", 2, &na, "N");
     arr = t ? cJSON_Parse(t) : NULL;
-    cJSON *s2 = cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 1), "record_sub");
-    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "on"), "an empty slot's record_sub kept: %s", t);
+    cJSON *slot2 = cJSON_GetArrayItem(arr, 1), *s2 = cJSON_GetObjectItem(slot2, "record_sub"),
+          *m2 = cJSON_GetObjectItem(slot2, "record_main"), *n2 = cJSON_GetObjectItem(slot2, "snapshots");
+    CHECK(cJSON_IsString(s2) && !strcmp(s2->valuestring, "auto") && cJSON_IsString(m2) &&
+              !strcmp(m2->valuestring, "manual") && cJSON_IsString(n2) && !strcmp(n2->valuestring, "off"),
+          "an empty slot's Record Mode kept: %s", t);
     cJSON_Delete(arr);
     free(t);
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N");
@@ -483,7 +490,9 @@ static void test_devices(void)
           disc_proto_bits("netip,ftp") == 0, "proto bits");
     CHECK(disc_set_prefer("dhip") == 0 && disc_set_prefer("onvif,netip,dhip") == 0 && disc_set_prefer("x") < 0,
           "prefer");
-    disc_set_prefer("netip,onvif,dhip");
+    CHECK(disc_set_prefer("netip,sadp,onvif,dhip") == 0 && disc_set_prefer("hikvision,dhip") == 0,
+          "prefer with sadp");
+    disc_set_prefer("netip,sadp,onvif,dhip");
 }
 
 /* ---- the table, filled as answers come ------------------------------------------------- */

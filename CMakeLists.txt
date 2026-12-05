@@ -127,6 +127,7 @@ add_library(vigil_core STATIC
   src/core/disc_proto.c
   src/core/discovery.c
   src/core/events.c
+  src/core/ftp.c
   src/core/gop_cache.c
   src/core/health.c
   src/core/link_stats.c
@@ -134,10 +135,13 @@ add_library(vigil_core STATIC
   src/core/logs.c
   src/core/md5.c
   src/core/mp4.c
+  src/core/nas_up.c
   src/core/net.c
   src/core/netip_ctl.c
   src/core/dahua_ctl.c
   src/core/dahua_proto.c
+  src/core/hik_isapi.c
+  src/core/hik_proto.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/analog.c
@@ -149,6 +153,7 @@ add_library(vigil_core STATIC
   src/core/ptz.c
   src/core/ptz_netip.c
   src/core/ptz_dahua.c
+  src/core/ptz_hik.c
   src/core/ptz_onvif.c
   src/core/onvif_proto.c
   src/core/qos.c
@@ -169,9 +174,11 @@ add_library(vigil_core STATIC
   src/core/rec_sched.c
   src/core/resample.c
   src/core/rec_store.c
+  src/core/rec_depth.c
   src/core/seg_writer.c
   src/core/snap_cam.c
   src/core/snap_store.c
+  src/core/snap_where.c
   src/core/stream_tap.c
   src/core/zero_stream.c
   src/core/talk.c
@@ -188,6 +195,7 @@ add_library(vigil_core STATIC
   src/core/source/source_capture.c
   src/core/source/source_netip.c
   src/core/source/source_dahua.c
+  src/core/source/source_hik.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
@@ -284,6 +292,7 @@ add_library(vigil_afe STATIC
   src/platform/afe/afe_tw286x_seq.c
   src/platform/afe/afe_tp2802_seq.c
   src/platform/afe/afe_tp2825.c
+  src/platform/afe/afe_tvp5150.c
   src/platform/afe/afe_tp2825_seq.c
   src/platform/afe/afe_tp_rk.c
   src/platform/afe/afe_tp_rk_seq.c

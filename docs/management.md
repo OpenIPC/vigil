@@ -23,13 +23,14 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
 | Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
-| | Schedule | works | A week per camera in half hours: continuous, motion only, off. Motion only records while the camera reports a detection, or an alarm whose rule records ([api.md](api.md#alarms)), from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)). Per camera, too: Record sub-stream too (`cameras[].record_sub`), also for a channel whose camera is not added yet. |
+| | Schedule | works | Per channel (or All), a Record week and a Snapshot week (two tabs), each day a row per kind of event in half hours: Continuous, Motion, Alarm, AI, POS (no POS source yet). An event row records (takes pictures) while that event goes on: from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)); the Snapshot week's continuous half hours take a picture every `snapshot.interval` s, its event rows `snapshot.event_count` pictures. Also for a channel whose camera is not added yet. |
+| | Record Mode | works | Per channel (or All): main stream and sub stream Auto (by the Record week), Manual (always), Stop (never); snapshots On (by the Snapshot week) or Off (`cameras[].record_main`, `record_sub`, `snapshots`), also for a channel whose camera is not added yet. |
 | | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
-| | Disk Groups | works | Which cameras record onto which disks and shares; a group of redundant disks keeps a copy. |
+| | Disk Groups | works | The groups (add, rename, delete), each disk and share in one, and per channel the group of its main stream, its sub-stream and its snapshots; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
 | | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams. Whether a channel's sub-stream is recorded is the Schedule's; the sub-streams' share of a full pool (`record.sub_share`) is the file's and the API's only. |
-| | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. |
+| | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. FTP servers, not mounted: snapshots and recordings uploaded to them, by channel and kind of event (video and snapshots apart); Test logs in, writes and deletes a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
 | Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
@@ -394,6 +395,18 @@ paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
 back in the list's form; a share still mounted at `/mnt/nas` itself is
 unmounted first.
 
+- **FTP**: not mounted (the boards have no FTP filesystem and no FUSE):
+  an upload destination. vigild's own client (`src/core/ftp.c`: passive
+  mode, binary, the folders made as needed) sends saved snapshots and
+  recordings to the server's `path`: the channels and kinds of event its
+  `video_cameras`/`video_events` and `snapshot_cameras`/`snapshot_events`
+  choose ([recording.md](recording.md#uploads-to-ftp)). *Anonymous* logs in as
+  `anonymous`; otherwise the user and the password (sealed in the file
+  like the others). Its state is its uploads': how many went up, or why
+  the last session failed. Test logs in, makes the path, writes a small
+  file there and deletes it. It is never a disk to record onto, and never
+  a backup destination.
+
 ## Video backup
 
 Recordings copied off the recorder (the BACKUP page, [ui.md](ui.md#video-backup);
@@ -417,9 +430,11 @@ flash, RAM or read-only; the root filesystem only with
 `record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less
 64 MiB, for the moov of a classic MP4); a smaller size can be asked for.
 
-**A job** looks the recordings up first (the spans in each range, or the
-windows around the events asked for), plans the files (one per run of
-spans with no other recorded video between them, or one per span), refuses
+**A job** looks the recordings up first (the segments in each range,
+`record.block`: [recording.md](recording.md#segments), or the windows
+around the events asked for), plans the files (each segment a file of its
+own; within one, a file per run of windows with no other recorded video
+between them, or one per window), refuses
 to start when the estimate does not fit in the free room, then writes
 them one after the other: `<name>.part`, synced and renamed when complete.
 A file is cut at a fragment where the size limit or a change of the
@@ -542,27 +557,41 @@ The cameras are recorded into a pool of chunk files used as a ring
   never touched. An older file's per-camera
   entries are read as one quota per channel, named `CAMn`, with the same
   limits.
-- `cameras[].record_sub`: the camera's sub-stream recorded too, into
-  chunks of its own, by the same schedule and the same alarm record
-  action as its main stream. Switched on or off without reconnecting. Set
-  on the Schedule page per channel; a channel without a camera keeps it in
-  its empty slot of `cameras[]` (`protocol: ""`), and a camera added there
-  (the Channels page, a search's Add, `POST /api/v1/channels/N/assign`)
-  keeps it.
+- `cameras[].record_main`, `record_sub` (Record Mode): each stream
+  `auto` (by the channel's Record week, the alarm record action included),
+  `manual` (all the time) or `stop` (never); the main stream `auto` and the
+  sub-stream `stop` by default. A recorded sub-stream goes into chunks of
+  its own. Changed without reconnecting. Set on the Record Mode page per
+  channel; a channel without a camera keeps them in its empty slot of
+  `cameras[]` (`protocol: ""`), and a camera added there (the Channels
+  page, a search's Add, `POST /api/v1/channels/N/assign`) keeps them. An
+  older file's `record_sub: on` is read as `auto`, `off` as `stop`.
 - `record.sub_share` (the file and the API only): when the pool is full, the part of it the recorded
   sub-streams keep (percent); the main streams keep the rest and each
   kind reuses its own oldest chunk inside its part, so the low-resolution
   copy is kept longer ([recording.md](recording.md#sub-streams)). 0 (the
   default): the oldest chunk goes, whichever stream it holds.
-- `schedule`: per camera, 7 strings of 48 letters, one per half hour from
-  00:00 local time, Monday first: `C` continuous, `M` motion only, `-` off.
-  Off, the channel stops handing its stream to the pool (what follows is a
-  new span) and keeps its stream; recording resumes at the next keyframe
-  in an on slot. Motion only between events, the stream goes to the
-  pre-record buffer instead, and an event (or a continuous slot) records
-  it first: `record.pre_s` before the event, `record.post_s` after
-  ([recording.md](recording.md#pre-and-post)). A schedule change restarts
-  nothing.
+- `schedule`: per channel two weeks, `kind: record` and `kind:
+  snapshot`, each made of entries of one kind of event (`event`:
+  `continuous`, `motion`, `alarm`, `ai`, `pos`), 7 strings of 48 letters,
+  one per half hour from 00:00 local time, Monday first: the row's letter
+  (`C`, `M`, `A`, `I`, `P`) on, `-` off. A channel's entries of one week
+  add up; a channel without Record entries records all the time, without
+  Snapshot entries it takes no pictures by the schedule. A half hour
+  records when its continuous row is on, or an event row is on and that
+  event goes on: `motion` the camera's motion; `ai` a person, a face, a
+  vehicle, an animal, a line crossed, a field entered; `alarm` its alarm
+  input or another alarm it raises, or an alarm rule's record action;
+  `pos` a sale at a POS terminal, which nothing reports yet (never on).
+  Not recording, the channel stops handing its stream to the pool (what
+  follows is a new span) and keeps its stream; recording resumes at the
+  next keyframe. In an event half hour between events, the stream goes
+  to the pre-record buffer instead, and an event (or a continuous half
+  hour) records it first: `record.pre_s` before the event, `record.post_s`
+  after ([recording.md](recording.md#pre-and-post)). An older file's
+  entry (no `event`: `C` continuous, `M` motion only, `-` off) is read as
+  it was: `C` the continuous row, `M` the motion, AI and alarm rows. A
+  schedule change restarts nothing.
 - `record.chunk_mb`, `pool_mb`, `fragment_s`, `flush_s`, `index_save_s`,
   `pre_s`, `post_s`: the pool's ([api.md](api.md#the-configuration-file)). A pool keeps the
   chunk size it was made with.
@@ -584,15 +613,22 @@ files' names say the channel, the time and why (`manual`, or the camera
 event: `motion`, `human`, ...). After each picture the oldest go while the
 directory's snapshots take more than `snapshot.max_mb` (1 GiB by default;
 nothing but snapshots' files is touched). While a disk is being unmounted
-or formatted (Disk Manager), no picture is written to it. An event's
-pictures (`cameras[].snapshot_on_event`, `snapshot.event_count`,
-`snapshot.event_interval`) are mailed together through the SMTP settings
+or formatted (Disk Manager), no picture is written to it. By each
+channel's Snapshot week (`schedule`, `kind: snapshot`; its Record Mode's
+`cameras[].snapshots` on): a continuous half hour takes a picture every
+`snapshot.interval` s (named `schedule`), an event half hour
+`snapshot.event_count` pictures `snapshot.event_interval` s apart as an
+event of its kind starts (a licence plate: one, in the AI row's half
+hours). An older file's `cameras[].snapshot_on_event: on` is read as a
+Snapshot week of motion, AI and alarm events all week. An event's
+pictures are mailed together through the SMTP settings
 when `snapshot.mail` is on: a `multipart/mixed` message with the JPEGs as
 base64 attachments, through curl like the other mails. The AI page's Event
 search shows an event's picture beside it (within 30 s of its start, the
-same camera and kind: [ui.md](ui.md#ai)). The settings have no
-page of their own yet (the Alarm page will hold the per-event actions);
-they are in `vigil.yaml` and the API's `snapshot` section.
+same camera and kind: [ui.md](ui.md#ai)). The weeks and the interval are
+set on Storage > Schedule's Snapshot tab, whether a channel takes them on
+Record Mode, the other settings on Alarm > Actions; all are in
+`vigil.yaml` and the API's `snapshot` and `schedule` sections.
 
 ## Time
 
@@ -976,7 +1012,7 @@ OpenIPC firmware (or a test root) only:
 | `login_lockout` | The API's, the web page's and ONVIF's logins (`api.c`) and the NETIP server's: an address locked out after five wrong passwords. |
 | `raid_degraded` | md's sysfs read every 5 s ([RAID](#raid)): an array degraded, rebuilding, failed or not running, named in the detail (`md0 degraded`), for as long as one is. |
 | `disk_warning` | The same cached SMART verdicts, looked at every minute: a disk whose verdict is Warning (Storage > Disk Maintenance's: reallocated, pending or uncorrectable sectors, command timeouts, interface CRC errors, too hot, an SSD worn out, an attribute once at its threshold) is an alarm of its own, its detail the disk and why (`sda: 8 reallocated sectors, ...`), until the verdict is good again, turns failing (then it is `disk_error`'s) or the disk goes. The verdict's changes are the alarm log's `disk_smart`, a disk gone with its warning on too (`sda: gone`); a start is the event `SMART sda warning`. |
-| `nas_lost` | Each share of `nas` that recordings or pictures go to (`record.path`, a recording target that is not read-only, `snapshot.path` under its `/mnt/nas/<name>`), looked at every 2 s: an alarm of its own, its detail the share and why (`office: the server did not answer`), while it is not mounted after its mount failed twice in a row (the first try and the retry 60 s later, so a NAS still booting with the recorder is no alarm), or once after it had been mounted (it dropped), or while it is mounted but its server left two questions in a row unanswered (a TCP connection to its port, 445 for SMB, 2049 for NFS, the options' `port=` when given, every 30 s as a job: the mount itself is never touched, a read on a hard NFS mount whose server went away would wait for ever). Over when it is mounted and answering again, or no longer recorded onto. A share used only for backups raises nothing: a backup says itself that its share is away, and a PC's share that sleeps at night would otherwise be an alarm every night. In the alarm log as `nas_lost` (start with why, stop `office: back`); the events `NAS office lost` and `NAS office back`. |
+| `nas_lost` | Each share of `nas` that recordings or pictures go to (`record.path`, a recording target that is not read-only, `snapshot.path` under its `/mnt/nas/<name>`), looked at every 2 s: an alarm of its own, its detail the share and why (`office: the server did not answer`), while it is not mounted after its mount failed twice in a row (the first try and the retry 60 s later, so a NAS still booting with the recorder is no alarm), or once after it had been mounted (it dropped), or while it is mounted but its server left two questions in a row unanswered (a TCP connection to its port, 445 for SMB, 2049 for NFS, the options' `port=` when given, every 30 s as a job: the mount itself is never touched, a read on a hard NFS mount whose server went away would wait for ever). Over when it is mounted and answering again, or no longer recorded onto. An FTP share that uploads anything (a channel ticked) is one too while its uploads could not connect or log in twice in a row (the first try and its retry), its detail the why (`cloud: cannot connect to 10.0.0.7:21: no answer`); over when a session gets in again. A share used only for backups raises nothing: a backup says itself that its share is away, and a PC's share that sleeps at night would otherwise be an alarm every night. In the alarm log as `nas_lost` (start with why, stop `office: back`); the events `NAS office lost` and `NAS office back`. |
 
 The rules' mails go through the same queue as the test mail (one
 `smtp-test`-like job each, to `alarm_actions.mail_to` when set) and their

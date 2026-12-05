@@ -72,7 +72,7 @@ _Static_assert(HI_CAP_IN_MAX >= HI3521DV100_IN_MAX && HI_CAP_POOLS >= HI3521DV10
 
 void hi_cap_budget(hal_mode_budget_t *b)
 {
-    hi_afe_probe(SOC, I2C_BUS, 1, NULL);
+    hi_afe_probe(SOC, I2C_BUS, NULL, 1, NULL);
     int n;
     const afe_dev_t *devs = hi_afe_chips(&n);
     hi3521dv100_budget(b, k_model, devs, n);
@@ -364,7 +364,7 @@ int hi_cap_start(const hal_run_mode_t *m)
 {
     const char *cls = hi3521dv100_class(m->afmt);
     afe_plan_t p;
-    hi_afe_probe(SOC, I2C_BUS, 1, NULL);
+    hi_afe_probe(SOC, I2C_BUS, NULL, 1, NULL);
     if (!cls ||
         hi_afe_bringup(cls, m->analog, HI3521DV100_PORT_KHZ, HI3521DV100_PORT_KHZ, hi3521dv100_ports(k_model), &p) <
             0 ||

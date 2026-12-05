@@ -204,10 +204,12 @@ int main(void)
     test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 256, "one NVP6134", "4x720p", "4x1080p");
     /* The Hi3520DV400's encoder takes 2x1080P (or 4x1080N) but not four
      * 1080P: 2x1080P stays. */
-    test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 256, "one NVP6134", "2x1080p", NULL);
+    /* 1080P plans for two of the four inputs only (two ports): not offered. */
+    test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 256, "one NVP6134", "4x1080n", "2x1080p");
     test_budget(one, 1, HI3521DV100_MODEL_HI3520DV400, 128, "one NVP6134", "4x1080n", "4x1080p");
     test_budget(NULL, 0, HI3521DV100_MODEL_HI3521DV100, 256, "NVR", "8xip", NULL);
-    test_budget(NULL, 0, HI3521DV100_MODEL_HI3520DV400, 128, "NVR", "4xip", "8xip");
+    /* Sub-streams decoded in the grid, one main stream (hal_mode.h). */
+    test_budget(NULL, 0, HI3521DV100_MODEL_HI3520DV400, 128, "NVR", "8xip", NULL);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

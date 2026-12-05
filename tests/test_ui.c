@@ -42,6 +42,7 @@
 #include "buzzer.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "camset.h"
 #include "detect.h"
 #include "plate.h"
@@ -924,6 +925,30 @@ static int fake_disc_edit_manual(const ui_manual_t *mm, int channel, const char 
     return id;
 }
 
+/* Order: the core's own swap, on the store. */
+static int fake_chan_swap(int from, int to, unsigned gen, char *err, size_t cap)
+{
+    (void)gen;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    int rc = config_swap_channels(c, from, to) == 0 && config_replace(c, NULL) == CONFIG_OK ? 0 : -1;
+    if (rc < 0) snprintf(err, cap, "refused");
+    free(c);
+    return rc;
+}
+
+/* The first switch under `o`, NULL if none. */
+static lv_obj_t *find_switch(lv_obj_t *o)
+{
+    if (lv_obj_check_type(o, &lv_switch_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *f = find_switch(lv_obj_get_child(o, (int32_t)i));
+        if (f) return f;
+    }
+    return NULL;
+}
+
 /* ---- Channels' Diag and Preview: the model's workers, faked ------------------------------ */
 
 static uint32_t g_ms;
@@ -1052,6 +1077,7 @@ static void fake_discovery(ui_model_t *m)
     m->disc_test = fake_disc_test;
     m->disc_assign_manual = fake_disc_assign_manual;
     m->disc_edit_manual = fake_disc_edit_manual;
+    m->chan_swap = fake_chan_swap;
     m->disc_scan = fake_disc_scan;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
@@ -1944,6 +1970,11 @@ static int  fm_nas_states(ui_nas_state_t *o, int max)
             o[n].mounted = o[n].ok = 1;
             o[n].last = 1795702800;
             snprintf(o[n].proto, sizeof o[n].proto, "SMB 2.1");
+        } else if (!strcmp(c.nas[i].type, "ftp")) {
+            o[n].ftp = o[n].ok = o[n].connected = 1;
+            o[n].last = o[n].last_ok = 1795702800;
+            o[n].done = 3;
+            snprintf(o[n].proto, sizeof o[n].proto, "FTP");
         } else if (!strcmp(c.nas[i].type, "nfs")) {
             o[n].last = 1795702800;
             snprintf(o[n].result, sizeof o[n].result, "cannot mount %s:%s: the server did not answer",
@@ -2728,6 +2759,25 @@ static const ui_vbackup_t g_fbk = {
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
 
+/* The estimated depth (rec_depth.h) of a fixed day: CAM1 main and sub,
+ * CAM2 main, CAM4 asked for but not coming; one group of 980 GB. */
+static void fm_rec_depth(ui_rec_depth_t *d)
+{
+    memset(d, 0, sizeof *d);
+    d->n = 3;
+    d->ch[0] = (ui_depth_ch_t){ .ch = 1, .name = "Gate", .rec_main = 1, .rec_sub = 1, .main_kbps = 4096,
+                                .sub_kbps = 512 };
+    d->ch[1] = (ui_depth_ch_t){ .ch = 2, .name = "Yard", .rec_main = 1, .main_kbps = 2048 };
+    d->ch[2] = (ui_depth_ch_t){ .ch = 4, .rec_main = 1 };
+    for (int i = 0; i < d->n; ++i)
+        d->ch[i].bytes_day = ((d->ch[i].rec_main ? d->ch[i].main_kbps : 0) + (d->ch[i].rec_sub ? d->ch[i].sub_kbps : 0)) *
+                             125ull * 86400;
+    d->bytes_day = d->ch[0].bytes_day + d->ch[1].bytes_day;
+    d->ng = 1;
+    d->g[0] = (ui_depth_grp_t){ .name = "main", .cams = 0xB, .size = 980000000000ull, .bytes_day = d->bytes_day };
+    d->g[0].days = (double)d->g[0].size / (double)d->g[0].bytes_day;
+}
+
 /* The recording targets, as the store would show the configuration's:
  * record.path's "main" without record_targets; the stick (sdb1) away
  * while g_fm_stick_gone. */
@@ -3012,6 +3062,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.raid_replace = fm_raid_replace;
     g_mg.raid_delete = fm_raid_delete;
     g_mg.rec_targets = fm_rec_targets;
+    g_mg.rec_depth = fm_rec_depth;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
     g_mg.disk_mount = fm_disk_act;
@@ -3202,6 +3253,8 @@ static void click_chan(int ch, int cell)
 #define CH_OP 3                         /* edit; delete, or + on an empty channel */
 #define CH_DIAG 7
 #define CH_CAMSET 8                     /* the camera's own settings */
+#define CH_ORDER 9                      /* up, down */
+#define CH_ENABLE 10                    /* the switch */
 
 static void click_obj(lv_obj_t *o);
 
@@ -3258,6 +3311,20 @@ static int icon_shown(lv_obj_t *o, const lv_image_dsc_t *img)
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i)
         if (icon_shown(lv_obj_get_child(o, (int32_t)i), img)) return 1;
     return 0;
+}
+
+/* The shown icon `img` under o, or NULL. */
+static lv_obj_t *icon_obj(lv_obj_t *o, const lv_image_dsc_t *img)
+{
+    if (!o) return NULL;
+    if (lv_obj_check_type(o, &lv_image_class) && visible(o) &&
+        (is_icon(lv_image_get_src(o), img) || lv_obj_get_user_data(o) == img))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *f = icon_obj(lv_obj_get_child(o, (int32_t)i), img);
+        if (f) return f;
+    }
+    return NULL;
 }
 
 /* Notification i (0 the newest) is from `who`, says `text`, with `sev`. */
@@ -4039,6 +4106,67 @@ static void test_cameras(void)
           c.cameras[0].name);
     run(VG_DURATION_TOAST);
 
+    /* Order: channel 1's camera down to 2 and back, its name with it. */
+    char b0[64];
+    snprintf(b0, sizeof b0, "%s", c.cameras[1].addr.host);
+    click_chan_icon(0, CH_ORDER, 1);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[1].name, "Gate 1") && !strcmp(c.cameras[0].addr.host, b0) && find("2 checked", 0) == NULL,
+          "down: channel 2 has it now (%s, %s)", c.cameras[1].name, c.cameras[0].addr.host);
+    shot("channels_order");
+    click_chan_icon(1, CH_ORDER, 0);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].name, "Gate 1") && !strcmp(c.cameras[1].addr.host, b0), "up: back on 1");
+    {
+        lv_obj_t *r0 = chan_row(0), *col = r0 ? lv_obj_get_child(r0, CH_ORDER) : NULL;
+        CHECK(col && lv_obj_has_state(lv_obj_get_child(col, 0), LV_STATE_DISABLED), "channel 1: no up");
+    }
+    run(VG_DURATION_TOAST);
+
+    /* Enable: channel 2 off from its row, on again. */
+    {
+        lv_obj_t *r1 = chan_row(1), *col = r1 ? lv_obj_get_child(r1, CH_ENABLE) : NULL;
+        lv_obj_t *sw = col ? lv_obj_get_child(col, 0) : NULL;
+        CHECK(sw && lv_obj_check_type(sw, &lv_switch_class) && lv_obj_has_state(sw, LV_STATE_CHECKED),
+              "channel 2's switch, on");
+        if (sw) click_obj(sw);
+        run(100);
+        config_get(&c);
+        CHECK(!c.cameras[1].enabled && c.cameras[1].addr.host[0], "off: the camera kept, disabled");
+        shot("channels_disabled");
+        r1 = chan_row(1);
+        col = r1 ? lv_obj_get_child(r1, CH_ENABLE) : NULL;
+        sw = col ? lv_obj_get_child(col, 0) : NULL;
+        if (sw) click_obj(sw);
+        run(100);
+        config_get(&c);
+        CHECK(c.cameras[1].enabled, "on again");
+    }
+    run(VG_DURATION_TOAST);
+
+    /* ... and in the edit window. */
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    {
+        lv_obj_t *sw = find_switch(lv_screen_active());
+        CHECK(sw && lv_obj_has_state(sw, LV_STATE_CHECKED) && find("Enable", 0), "edit: Enable, on");
+        if (sw) click_obj(sw);
+        shot("channel_edit_enable");
+        click_text(SAVE);
+        run(400);
+        config_get(&c);
+        CHECK(!c.cameras[0].enabled && !strcmp(c.cameras[0].name, "Gate 1") && find("Search settings", 1),
+              "saved off, the rest kept");
+        click_chan_icon(0, CH_OP, OP_EDIT);
+        sw = find_switch(lv_screen_active());
+        CHECK(sw && !lv_obj_has_state(sw, LV_STATE_CHECKED), "the window shows it off");
+        if (sw) click_obj(sw);
+        click_text(SAVE);
+        run(400);
+        config_get(&c);
+        CHECK(c.cameras[0].enabled, "on again from the window");
+    }
+    run(VG_DURATION_TOAST);
+
     /* Delete: the cameras of the channels checked, asked first. */
     click_chan(1, CH_NUM);
     CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_KEYBOARD "  Title"), "two checked: no Title");
@@ -4537,9 +4665,9 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
-    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, RTSP. */
+    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, Hikvision, RTSP. */
     static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
-                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_RTSP] = 4 };
+                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_HIK] = 4, [UI_MANUAL_RTSP] = 5 };
     lv_obj_t *dd = dd_near("Protocol");
     if (!dd) return;
     lv_dropdown_set_selected(dd, (uint32_t)index[kind]);
@@ -4582,11 +4710,16 @@ static void test_channels_manual(void)
     shot("manual_onvif");
     man_proto(UI_MANUAL_DAHUA_TCP);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "37777") && find("Device channel", 0) && !find("Main stream", 0) &&
-          find("events and PTZ on its TCP port", 1), "Dahua's own protocol: port 37777, a device channel");
+          find("video over DVRIP on this port", 1) && find("Transport", 0),
+          "Dahua's own protocol: port 37777, a device channel, its transport");
     shot("manual_dahua_tcp");
     man_proto(UI_MANUAL_DAHUA);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554"), "Dahua: RTSP port 554");
     shot("manual_dahua");
+    man_proto(UI_MANUAL_HIK);
+    CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554") && find("Device channel", 0) && !find("Main stream", 0) &&
+          find("over ISAPI on port 80", 1), "Hikvision: RTSP port 554, a device channel");
+    shot("manual_hikvision");
     man_proto(UI_MANUAL_RTSP);
     CHECK(find("Main stream", 0) && !find("Device channel", 0), "RTSP: the paths, no channel");
     lv_textarea_set_text(textarea(3), "pw");
@@ -5065,7 +5198,7 @@ static void test_channel_edit(void)
           !strcmp(k->name, "Gate 2") && !k->enabled && !strcmp(k->events, "onvif") &&
           !strcmp(onvif_s(&k->addr), "http://192.168.1.30:8899/onvif/device_service") && !strcmp(k->audio, "off") &&
           !strcmp(k->ptz, "off") && !strcmp(k->talk, "off") && !strcmp(k->metadata, "on") &&
-          !strcmp(k->record_sub, "on") && find("Search settings", 1),
+          !strcmp(k->record_sub, "auto") && find("Search settings", 1),
           "renamed; the URL, password and every other setting kept (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
@@ -5086,7 +5219,7 @@ static void test_channel_edit(void)
     config_get(&c);
     CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") &&
           !k->addr.sub_path[0] && !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
-          !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "on") && !k->enabled,
+          !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "auto") && !k->enabled,
           "the new address and password; ONVIF moved along, the rest kept (%s, %s)", cam_s(&k->addr),
           onvif_s(&k->addr));
     run(VG_DURATION_TOAST);
@@ -5559,8 +5692,56 @@ static void shots_network(void)
 /* The schedule's grid: the object before the legend in its panel. */
 static lv_obj_t *sched_grid(void)
 {
-    lv_obj_t *l = find("Continuous   ", 0);
+    lv_obj_t *l = find(TR(S_EV_CONTINUOUS), 0);
     return l ? lv_obj_get_child(lv_obj_get_parent(lv_obj_get_parent(l)), 0) : NULL;
+}
+
+/* The schedule's grid has a row per kind of event under each day
+ * (ui_week_rows): drag over row `row` (0 continuous .. 4 POS) of `day`. */
+static void drag_row(lv_obj_t *grid, int day, int row, int from, int to)
+{
+    lv_area_t a;
+    lv_obj_get_coords(grid, &a);
+    int cw = (lv_area_get_width(&a) - UI_PX(52) - UI_PX(14)) / 48, rh = UI_PX(12);
+    int y = a.y1 + UI_PX(22) + day * (5 * rh + UI_PX(5)) + row * rh + rh / 2;
+    move_to(a.x1 + UI_PX(52) + from * cw + cw / 2, y);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(40);
+    for (int k = from + 1; k <= to; ++k) move_to(a.x1 + UI_PX(52) + k * cw + cw / 2, y);
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+/* The schedule's entry of channel `cam`, week `kind`, event `event`; NULL. */
+static const config_sched_t *sched_entry(const vigil_config_t *c, int cam, const char *kind, const char *event)
+{
+    for (int i = 0; i < c->n_schedules; ++i)
+        if (c->schedule[i].camera == cam && !strcmp(c->schedule[i].kind, kind) &&
+            !strcmp(c->schedule[i].event, event))
+            return &c->schedule[i];
+    return NULL;
+}
+
+/* Record Mode's table (drawn) and a click on its column `col` (0 All),
+ * row `i` of the eight to choose in (Auto, Manual, Stop of the main
+ * stream, the same of the sub stream, Snapshot On, Off). */
+static lv_obj_t *rm_table(void)
+{
+    lv_obj_t *l = find("Auto: recorded by", 1);
+    if (!l) return NULL;
+    lv_obj_t *panel = lv_obj_get_child(lv_obj_get_parent(l), (int32_t)lv_obj_get_index(l) - 1);
+    return panel ? lv_obj_get_child(panel, 0) : NULL;
+}
+
+static void rm_click(lv_obj_t *t, int ncols, int col, int i)
+{
+    lv_area_t a;
+    lv_obj_get_coords(t, &a);
+    int cw = (lv_area_get_width(&a) - UI_PX(150)) / ncols, part = i < 3 ? 0 : i < 6 ? 1 : 2;
+    click_at(a.x1 + UI_PX(150) + col * cw + cw / 2, a.y1 + UI_PX(30) * (2 + i + part) + UI_PX(15));
+    run(50);
 }
 
 /* The centre of half hour `slot` of day `day` (0 = Monday) on the grid. */
@@ -5719,56 +5900,100 @@ static void test_rec_targets(void)
     }
     click_text(LV_SYMBOL_PLUS "  Add group");
     run(200);
-    /* sdb1 into group2 */
+    /* sdb1 into group2: the second drop-down (the disks' come first) */
     lv_obj_t *dd = nth_of(&lv_dropdown_class, 1);
     CHECK(dd != NULL, "sdb1's group drop-down");
-    if (dd) {
-        lv_dropdown_set_selected(dd, 1);
-        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
-    }
+    dd_pick(dd, 1);
     run(200);
-    /* The second camera into group2: its button in the second row */
-    char second[8];
-    snprintf(second, sizeof second, "%d", ncam > 1 ? chs[1] : 1);
-    lv_obj_t *two = find_nth(lv_screen_active(), second, 1);
-    int x, y;
-    if (two) {
-        center_of(two, &x, &y);
-        click_at(x, y);
-    }
+    /* The channels' table after the two disks: a row of Main, Sub, Snapshots
+     * per channel (no copy group: no Copy column). The second camera's
+     * main stream into group2, its sub-stream and snapshots along with it;
+     * CAM1's sub-stream alone. */
+    int second = ncam > 1 ? chs[1] : 1;
+    CHECK(find("Main stream", 0) && find("Sub-stream", 0) && find("Snapshots", 0) && !find("Copy", 0),
+          "Disk Groups: a column per stream and the snapshots");
+    /* Snapshots in no group show Default (where they went before groups),
+     * not a group: saving does not move them. The second camera's put in
+     * main by hand (Default, main, group2), to go along with its stream. */
+    lv_obj_t *snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
+    CHECK(snap2 && lv_dropdown_get_selected(snap2) == 0, "snapshots in no group: Default");
+    dd_pick(snap2, 1);
+    dd_pick(nth_of(&lv_dropdown_class, 2 + (second - 1) * 3), 1);
+    dd_pick(nth_of(&lv_dropdown_class, 2 + 1), 1);
     run(200);
+    lv_obj_t *sub2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 1);
+    snap2 = nth_of(&lv_dropdown_class, 2 + (second - 1) * 3 + 2);
+    CHECK(sub2 && snap2 && lv_dropdown_get_selected(sub2) == 1 && lv_dropdown_get_selected(snap2) == 2,
+          "a channel's sub-stream and snapshots (set to its group) go along with its main stream");
     /* Every channel offered, those without a camera dimmed. */
     lv_obj_t *no_cam = NULL;
     for (int i = 1; i <= nch && !no_cam; ++i) {
         int has = 0;
         for (int k = 0; k < ncam; ++k) has |= chs[k] == i;
         char t[12];
-        snprintf(t, sizeof t, "%d", i);
+        snprintf(t, sizeof t, "CAM%d", i);
         if (!has) no_cam = find_nth(lv_screen_active(), t, 0);
     }
-    CHECK(nch > ncam && no_cam && dimmed(lv_obj_get_parent(no_cam)),
+    CHECK(nch > ncam && no_cam && lv_color_eq(lv_obj_get_style_text_color(no_cam, 0), UI_C(TEXT2)),
           "Disk Groups: every channel, one without a camera dimmed (%d of %d with one)", ncam, nch);
     shot("storage_groups");
     click_text(SAVE);
     run(300);
     config_get(&c);
-    char rest[96] = "";
-    for (int i = 1; i <= nch; ++i)
-        if (ncam < 2 || i != chs[1]) snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", i);
+    char rest[96] = "", rest_sub[96] = "", both[16];
+    for (int i = 1; i <= nch; ++i) {
+        if (i == second) continue;
+        snprintf(rest + strlen(rest), sizeof rest - strlen(rest), "%s%d", rest[0] ? "," : "", i);
+        if (i != 1) snprintf(rest_sub + strlen(rest_sub), sizeof rest_sub - strlen(rest_sub), "%s%d",
+                             rest_sub[0] ? "," : "", i);
+    }
+    snprintf(both, sizeof both, "1,%d", second);
+    char two[8];
+    snprintf(two, sizeof two, "%d", second);
     CHECK(ncam >= 2 && c.n_rec_groups == 2 && !strcmp(c.rec_group[0].name, "main") &&
-          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[1].name, "group2") &&
-          !strcmp(c.rec_group[1].cameras, second) &&
-          !strcmp(c.rec_target[1].group, "group2"),
-          "groups saved: %d, %s [%s], %s [%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
-          c.rec_group[0].cameras, c.rec_group[1].name, c.rec_group[1].cameras, c.rec_target[1].group);
+          !strcmp(c.rec_group[0].cameras, rest) && !strcmp(c.rec_group[0].sub, rest_sub) &&
+          !strcmp(c.rec_group[0].snap, "") && !strcmp(c.rec_group[1].name, "group2") &&
+          !strcmp(c.rec_group[1].cameras, two) && !strcmp(c.rec_group[1].sub, both) &&
+          !strcmp(c.rec_group[1].snap, two) && !strcmp(c.rec_target[1].group, "group2"),
+          "groups saved: %d, %s [%s|%s|%s], %s [%s|%s|%s], sdb1 in %s", c.n_rec_groups, c.rec_group[0].name,
+          c.rec_group[0].cameras, c.rec_group[0].sub, c.rec_group[0].snap, c.rec_group[1].name,
+          c.rec_group[1].cameras, c.rec_group[1].sub, c.rec_group[1].snap, c.rec_target[1].group);
+
+    /* group2 renamed nas; a third group made and deleted, asked first
+     * with a red button, no word typed. */
+    lv_obj_t *nm = textarea(1);
+    CHECK(nm && !strcmp(lv_textarea_get_text(nm), "group2"), "group2's name field");
+    if (nm) {
+        lv_textarea_set_text(nm, "nas");
+    }
+    run(100);
+    click_text(LV_SYMBOL_PLUS "  Add group");
+    run(200);
+    CHECK(textarea(2) && !strcmp(lv_textarea_get_text(textarea(2)), "group3"),
+          "a third group made");
+    click_obj(find_nth(lv_screen_active(), LV_SYMBOL_TRASH "  Delete", 2));
+    run(100);
+    CHECK(ui_popup_is_open() && find("Delete the group group3?", 1), "Delete asks");
+    shot("storage_groups_delete");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Delete", 0);
+    CHECK(yes != NULL, "the question's red Delete");
+    click_obj(yes);
+    run(200);
+    CHECK(!textarea(2), "group3 gone");
+    click_text(SAVE);
+    run(300);
+    config_get(&c);
+    CHECK(c.n_rec_groups == 2 && !strcmp(c.rec_group[1].name, "nas") && !strcmp(c.rec_target[1].group, "nas") &&
+              !strcmp(c.rec_group[1].cameras, two),
+          "renamed: %d groups, %s, sdb1 in %s", c.n_rec_groups, c.rec_group[1].name, c.rec_target[1].group);
 
     /* The stick pulled out: a row of its own, offline; Read only. */
     g_fm_stick_gone = 1;
     nav_to("Disk Manager");
     run(2200);
     CHECK(disk_row_has("sdb1", "offline") && disk_row_has("sdb1", "not connected") &&
-              disk_row_has("sdb1", "group2") && !disk_row("sdb"),
-          "the stick offline, not connected, in group2");
+              disk_row_has("sdb1", "nas") && !disk_row("sdb"),
+          "the stick offline, not connected, in nas");
     shot("storage_disks_offline");
     disk_mode_set("sdb1", 1);
     config_get(&c);
@@ -5832,14 +6057,14 @@ static void test_nas_page(void)
     click_btn(TR(S_ADD));
     CHECK(find("Add network storage", 0) && win_type() && lv_dropdown_get_selected(win_type()) == 0,
           "the window: SMB first");
-    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(1)) &&
+    CHECK(find("User", 0) && find("Password", 0) && visible(win_cb(0)) && !visible(win_cb(2)) &&
               !find("Mount options", 0), "SMB: user, password, guest; no version, no options");
     win_fill(0, "office");
     win_fill(1, "10.0.0.5");
-    win_fill(2, "video");
-    win_fill(3, "nvr");
+    win_fill(3, "video");
+    win_fill(5, "nvr");
     click_obj(win_cb(0));
-    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(3)) && off(win_ta(4)),
+    CHECK(lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && off(win_ta(5)) && off(win_ta(6)),
           "Guest greys the user and the password");
     nas_shot("storage_nas_add_smb");
     int jobs = g_mg_jobs;
@@ -5858,19 +6083,19 @@ static void test_nas_page(void)
     /* NFS: the type swaps the fields; version 4 by default; 3 refused. */
     click_btn(TR(S_ADD));
     dd_pick(win_type(), 1);
-    CHECK(visible(win_cb(1)) && visible(win_cb(2)) && find("Mount options", 0) && !find("User", 0) &&
+    CHECK(visible(win_cb(2)) && visible(win_cb(3)) && find("Mount options", 0) && !find("User", 0) &&
               !visible(win_cb(0)), "NFS: the version and the options, no user, no guest");
-    CHECK(win_cb(2) && lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(1), LV_STATE_CHECKED),
+    CHECK(win_cb(3) && lv_obj_has_state(win_cb(3), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED),
           "NFSv4 chosen");
     win_fill(0, "lab");
     win_fill(1, "10.0.0.6");
-    win_fill(2, "/export/nvr");
+    win_fill(3, "/export/nvr");
     nas_shot("storage_nas_add_nfs");
-    click_obj(win_cb(1));
-    CHECK(lv_obj_has_state(win_cb(1), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) &&
+    click_obj(win_cb(2));
+    CHECK(lv_obj_has_state(win_cb(2), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(3), LV_STATE_CHECKED) &&
               find("CONFIG_NFS_V3", 1) && off(btn("OK")), "NFSv3: this kernel has none, said; OK refused");
     nas_shot("storage_nas_nfs3");
-    click_obj(win_cb(2));
+    click_obj(win_cb(3));
     CHECK(!find("CONFIG_NFS_V3", 1) && !off(btn("OK")), "NFSv4 again: OK");
     click_btn("OK");
     run(100);
@@ -5878,10 +6103,84 @@ static void test_nas_page(void)
     CHECK(c.n_nas == 2 && !strcmp(c.nas[1].name, "lab") && !strcmp(c.nas[1].type, "nfs") && c.nas[1].nfs_version == 4,
           "saved: lab, NFS 4 (%d)", c.n_nas);
 
+    /* FTP: no share, no guest; a port, a path, Anonymous, and what is
+     * uploaded instead: Video and Snapshots, each the Schedule's channel
+     * picker (every channel, All after them) and its kinds of event, a
+     * box each with the Schedule's dot and name; Anonymous greys the user
+     * and the password. */
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 2);
+    CHECK(visible(win_ta(2)) && !visible(win_ta(3)) && visible(win_ta(4)) && visible(win_ta(5)) &&
+              !visible(win_cb(0)) && visible(win_cb(1)) && !visible(win_cb(2)) && visible(win_cb(4)) &&
+              visible(win_cb(13)) && !find("Mount options", 0) && find("Upload video", 0) &&
+              find("Upload snapshots", 0),
+          "FTP: port, path, user, anonymous, uploads; no share, guest, version or options");
+    lv_obj_t *all_v = find_nth(lv_layer_top(), TR(S_ALL), 0), *all_s = find_nth(lv_layer_top(), TR(S_ALL), 1);
+    lv_obj_t *vrow = all_v ? lv_obj_get_parent(lv_obj_get_parent(all_v)) : NULL;
+    CHECK(vrow && all_s && lv_obj_get_child_count(vrow) == (uint32_t)ui_model()->channels + 1 &&
+              find_nth(lv_layer_top(), TR(S_EV_CONTINUOUS), 1) && find_nth(lv_layer_top(), TR(S_EV_POS), 1),
+          "two pickers of every channel and All; the kinds of event twice");
+    CHECK(!strcmp(lv_textarea_get_text(win_ta(2)), "21") && ui_chan_multi_get(vrow) &&
+              lv_obj_has_state(lv_obj_get_parent(all_v), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) && lv_obj_has_state(win_cb(5), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(8), LV_STATE_CHECKED) && lv_obj_has_state(win_cb(9), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(13), LV_STATE_CHECKED) && !off(btn("OK")),
+          "a new FTP share: port 21; every channel's event clips (not Continuous), every snapshot");
+    win_fill(0, "cloud");
+    win_fill(1, "10.0.0.7");
+    win_fill(4, "/nvr/up");
+    click_obj(win_cb(1));
+    CHECK(off(win_ta(5)) && off(win_ta(6)), "Anonymous greys the user and the password");
+    /* Video: All again ticks none; channels 1 and 3; Continuous on, Alarm
+     * off by its name. Snapshots: Continuous off. */
+    click_obj(lv_obj_get_parent(all_v));
+    CHECK(!ui_chan_multi_get(vrow) && !lv_obj_has_state(lv_obj_get_parent(all_v), LV_STATE_CHECKED),
+          "All when every channel is: none");
+    click_obj(lv_obj_get_child(vrow, 0));
+    click_obj(lv_obj_get_child(vrow, 2));
+    CHECK(ui_chan_multi_get(vrow) == 5u && lv_obj_has_state(lv_obj_get_parent(all_s), LV_STATE_CHECKED),
+          "video: channels 1 and 3 (%llx); the snapshots' still all", (unsigned long long)ui_chan_multi_get(vrow));
+    click_obj(win_cb(4));
+    click_obj(find_nth(lv_layer_top(), TR(S_EV_ALARM), 0));
+    click_obj(win_cb(9));
+    CHECK(lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(6), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(9), LV_STATE_CHECKED),
+          "video Continuous on, Alarm off by a click on its name; snapshots' Continuous off");
+    nas_shot("storage_nas_add_ftp");
+    jobs = g_mg_jobs;
+    click_btn(TR(S_TEST));
+    run(200);
+    CHECK(g_mg_jobs == jobs + 1 && !strcmp(g_mg_nas_tested.type, "ftp") && g_mg_nas_tested.anonymous &&
+              g_mg_nas_tested.port == 21 && !strcmp(g_mg_nas_tested.path, "/nvr/up"),
+          "Test: the FTP share in the window (%s)", g_mg_nas_tested.type);
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_nas == 3 && !strcmp(c.nas[2].type, "ftp") && c.nas[2].anonymous && c.nas[2].port == 21 &&
+              !strcmp(c.nas[2].path, "/nvr/up") && !strcmp(c.nas[2].video_cams, "1,3") &&
+              !strcmp(c.nas[2].video_events, "continuous,motion,ai,pos") && !strcmp(c.nas[2].snap_cams, "all") &&
+              !strcmp(c.nas[2].snap_events, "motion,alarm,ai,pos"),
+          "saved: cloud, FTP, anonymous; video %s: %s; snapshots %s: %s", c.nas[2].video_cams,
+          c.nas[2].video_events, c.nas[2].snap_cams, c.nas[2].snap_events);
+
+    /* Edit shows it so. */
+    click_text("cloud");
+    click_btn(TR(S_EDIT));
+    all_v = find_nth(lv_layer_top(), TR(S_ALL), 0);
+    vrow = all_v ? lv_obj_get_parent(lv_obj_get_parent(all_v)) : NULL;
+    CHECK(vrow && ui_chan_multi_get(vrow) == 5u && lv_obj_has_state(win_cb(4), LV_STATE_CHECKED) &&
+              !lv_obj_has_state(win_cb(6), LV_STATE_CHECKED) && !lv_obj_has_state(win_cb(9), LV_STATE_CHECKED) &&
+              lv_obj_has_state(win_cb(10), LV_STATE_CHECKED),
+          "Edit: the FTP share's channels and kinds as saved");
+    nas_shot("storage_nas_edit_ftp");
+    click_btn(TR(S_CANCEL));
+    run(100);
+
     /* The list: each with its state. */
     run(2200);
     CHECK(find("office", 0) && find("lab", 0) && find("//10.0.0.5/video", 0) && find("10.0.0.6:/export/nvr", 0) &&
-              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1),
+              find("NFSv4", 0) && find("mounted, SMB 2.1", 0) && find("the server did not answer", 1) &&
+              find("ftp://10.0.0.7/nvr/up", 0) && find("3 uploaded", 0),
           "the list: name, type, server and share, state");
     nas_shot("storage_nas");
 
@@ -5892,23 +6191,23 @@ static void test_nas_page(void)
     CHECK(find("Edit network storage", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "office") &&
               lv_obj_has_state(win_cb(0), LV_STATE_CHECKED), "Edit: the window with office's settings");
     click_obj(win_cb(0));
-    CHECK(!off(win_ta(3)) && !off(win_ta(4)), "no guest: the user and password again");
-    win_fill(3, "nvr");
-    win_fill(4, "Secret1");
+    CHECK(!off(win_ta(5)) && !off(win_ta(6)), "no guest: the user and password again");
+    win_fill(5, "nvr");
+    win_fill(6, "Secret1");
     nas_shot("storage_nas_edit");
     click_btn("OK");
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 2 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
+    CHECK(c.n_nas == 3 && !c.nas[0].guest && !strcmp(c.nas[0].user, "nvr") && !strcmp(c.nas[0].password, "Secret1"),
           "office: the user nvr");
     click_text("office");
     click_btn(TR(S_EDIT));
-    CHECK(win_ta(4) && !strcmp(lv_textarea_get_text(win_ta(4)), "***"), "the password shown as set, not itself");
+    CHECK(win_ta(6) && !strcmp(lv_textarea_get_text(win_ta(6)), "***"), "the password shown as set, not itself");
     win_fill(0, "office2");
     click_btn("OK");
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
+    CHECK(c.n_nas == 3 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1"),
           "renamed, its password kept: %s", c.nas[0].name);
     click_text("office2");
     click_btn(TR(S_EDIT));
@@ -5928,7 +6227,7 @@ static void test_nas_page(void)
     click_btn(TR(S_REMOVE));
     run(100);
     config_get(&c);
-    CHECK(c.n_nas == 1 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
+    CHECK(c.n_nas == 2 && !strcmp(c.nas[0].name, "office2") && !strcmp(c.nas[0].password, "Secret1") && !find("lab", 0),
           "lab removed (%d)", c.n_nas);
 
     /* A mounted share can be recorded onto: a Mode of its own in Disk Manager. */
@@ -6212,34 +6511,132 @@ static void test_storage_pages(void)
     config_get(&c);
     CHECK(c.record.segment == seg_was && !strcmp(c.record.on_full, "stop"),
           "saved: on_full %s, segment as it was (%d s)", c.record.on_full, c.record.segment);
+    /* Block size: the segments' length (Time, minutes) or size (Size,
+     * megabytes, record.block_mb); the number shown is the drop-down's;
+     * the pool's chunk_mb is not on the page and stays. */
+    lv_obj_t *bl = find("Block size", 0), *bbox = NULL, *bdd = NULL, *bmb = NULL, *bmin = NULL;
+    if (bl) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bbox) {
+        int seen = 0;
+        bdd = nth_of_in(bbox, &lv_dropdown_class, 0, &seen);
+        seen = 0;
+        bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen);
+        seen = 0;
+        bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen);
+    }
+    int chunk_was = c.record.chunk_mb;
+    CHECK(bdd && bmb && bmin && lv_dropdown_get_selected(bdd) == 0 && !strcmp(lv_textarea_get_text(bmin), "60") &&
+              lv_obj_is_visible(bmin) && !lv_obj_is_visible(bmb) && find("min", 0) && !find("Chunk size", 0),
+          "Block size: Time, 60 min shown, the megabytes hidden, no chunk size");
+    dd_pick(bdd, 1);
+    CHECK(bmb && lv_obj_is_visible(bmb) && !lv_obj_is_visible(bmin) && !strcmp(lv_textarea_get_text(bmb), "1024"),
+          "Size: 1024 MB shown, the minutes hidden");
+    if (bmb) lv_textarea_set_text(bmb, "512");
+    shot("storage_basic_block_size");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.record.block, "size") && c.record.block_mb == 512 && c.record.block_min == 60 &&
+              c.record.chunk_mb == chunk_was,
+          "saved: block %s, %d MB, chunk_mb %d kept", c.record.block, c.record.block_mb, c.record.chunk_mb);
+    if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bl && bbox) {
+        int seen = 0;
+        dd_pick(nth_of_in(bbox, &lv_dropdown_class, 0, &seen), 0);
+        seen = 0;
+        bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen);
+        if (bmin) lv_textarea_set_text(bmin, "15");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.record.block, "time") && c.record.block_min == 15 && c.record.block_mb == 512,
+          "Time again: %d min, the size kept for later (%d)", c.record.block_min, c.record.block_mb);
+    if ((bl = find("Block size", 0))) bbox = lv_obj_get_child(lv_obj_get_child(lv_obj_get_parent(bl), 1), 0);
+    if (bl && bbox) {
+        int seen = 0;
+        if ((bmb = nth_of_in(bbox, &lv_textarea_class, 0, &seen))) lv_textarea_set_text(bmb, "1024");
+        seen = 0;
+        if ((bmin = nth_of_in(bbox, &lv_textarea_class, 1, &seen))) lv_textarea_set_text(bmin, "60");
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.record.block_mb == 1024 && c.record.block_min == 60, "back to 60 min, 1024 MB");
 
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
-    CHECK(grid && find("Motion only records while", 1), "Schedule: the grid and the motion note");
-    click_text("Off");
-    if (grid) drag_slots(grid, 5, 0, 47);
+    CHECK(grid && find(TR(S_RECORD), 0) && find(TR(S_SNAPSHOT), 0) && find(TR(S_EV_POS), 0) &&
+              !find("Record sub-stream too", 1),
+          "Schedule: the grid, Record and Snapshot tabs, the kinds' legend, no sub-stream switch");
+    /* All after the channels. */
+    lv_obj_t *all = find(TR(S_ALL), 0), *sq1 = chan_sq("1", 0);
+    lv_obj_t *pick_row = sq1 ? lv_obj_get_parent(sq1) : NULL;
+    CHECK(all && pick_row && lv_obj_get_parent(lv_obj_get_parent(all)) == pick_row && lv_obj_get_index(sq1) == 0 &&
+              lv_obj_get_index(lv_obj_get_parent(all)) == (int32_t)lv_obj_get_child_count(pick_row) - 1,
+          "All is the last of the channels");
+    click_text(TR(S_ERASE));
+    if (grid) drag_row(grid, 5, 0, 0, 47);
+    click_text(TR(S_DRAW));
+    if (grid) drag_row(grid, 5, 1, 0, 47);
+    if (grid) drag_row(grid, 5, 3, 16, 31);
     shot("storage_schedule");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    int found = 0;
-    for (int i = 0; i < c.n_schedules; ++i)
-        if (c.schedule[i].camera == 1)
-            found = strspn(c.schedule[i].day[5], "-") == 48 && strspn(c.schedule[i].day[0], "C") == 48;
-    CHECK(c.n_schedules == 1 && found, "saved: CAM1 Saturday off (%d entries)", c.n_schedules);
-    /* The day last painted (Saturday) to every day. */
-    click_text("Copy the day to all days");
+    const config_sched_t *ec = sched_entry(&c, 1, "record", "continuous"), *em = sched_entry(&c, 1, "record", "motion"),
+                         *ei = sched_entry(&c, 1, "record", "ai");
+    CHECK(c.n_schedules == 3 && ec && strspn(ec->day[5], "-") == 48 && strspn(ec->day[0], "C") == 48 && em &&
+              strspn(em->day[5], "M") == 48 && strspn(em->day[0], "-") == 48 && ei && ei->day[5][16] == 'I' &&
+              ei->day[5][15] == '-',
+          "saved: CAM1's Saturday not continuous, motion all day, AI 08:00-16:00 (%d entries)", c.n_schedules);
+    /* The day last painted (Saturday) to every day: Copy's day follows the
+     * painting, the kinds' list sits after it. */
+    lv_obj_t *copy_btn = find(TR(S_COPY_DAY), 1), *acts = copy_btn ? lv_obj_get_parent(lv_obj_get_parent(copy_btn)) : NULL;
+    int seen_dd = 0;
+    lv_obj_t *day_dd = acts ? nth_of_in(acts, &lv_dropdown_class, 0, &seen_dd) : NULL;
+    seen_dd = 0;
+    lv_obj_t *kind_dd = acts ? nth_of_in(acts, &lv_dropdown_class, 1, &seen_dd) : NULL;
+    CHECK(day_dd && kind_dd && lv_dropdown_get_selected(day_dd) == 5 && lv_dropdown_get_selected(kind_dd) == 0,
+          "Copy's day is the day last painted (Saturday), the kinds' list on Continuous");
+    click_text(TR(S_COPY_DAY));
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_schedules == 1 && strspn(c.schedule[0].day[0], "-") == 48 && strspn(c.schedule[0].day[6], "-") == 48,
-          "Copy the day: every day off");
-    click_text("Always");
+    em = sched_entry(&c, 1, "record", "motion");
+    CHECK(c.n_schedules == 2 && !sched_entry(&c, 1, "record", "continuous") && em && strspn(em->day[0], "M") == 48 &&
+              strspn(em->day[6], "M") == 48,
+          "Copy the day: motion and AI every day, no continuous row (%d)", c.n_schedules);
+    /* Always and Clear on one kind: Motion, the other rows as they are. */
+    if (kind_dd) dd_pick(kind_dd, 1);
+    click_text(TR(S_CLEAR));
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_schedules == 0, "Always: no entry needed (%d)", c.n_schedules);
-    /* The motion hours' seconds before and after an event. */
+    ei = sched_entry(&c, 1, "record", "ai");
+    CHECK(!sched_entry(&c, 1, "record", "motion") && ei && ei->day[2][16] == 'I',
+          "Clear on Motion: the motion rows empty, AI kept");
+    click_text(TR(S_ALWAYS));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    em = sched_entry(&c, 1, "record", "motion");
+    CHECK(em && strspn(em->day[0], "M") == 48 && strspn(em->day[6], "M") == 48 && sched_entry(&c, 1, "record", "ai"),
+          "Always on Motion: motion all week, AI kept");
+    if (kind_dd) dd_pick(kind_dd, 5);
+    click_text(TR(S_CLEAR));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    ec = sched_entry(&c, 1, "record", "continuous");
+    CHECK(c.n_schedules == 1 && ec && strspn(ec->day[3], "-") == 48, "Clear on All events: an empty week, never recording");
+    if (kind_dd) dd_pick(kind_dd, 0);
+    click_text(TR(S_ALWAYS));
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_schedules == 0, "Always on an empty week: continuous, no entry needed (%d)", c.n_schedules);
+    /* The event rows' seconds before and after an event. */
     lv_obj_t *pre = textarea(0), *post = textarea(1);
     CHECK(find("Before an event (s)", 0) && find("After it ends (s)", 0) && pre && post &&
               !strcmp(lv_textarea_get_text(pre), "5") && !strcmp(lv_textarea_get_text(post), "10"),
@@ -6262,52 +6659,114 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     CHECK(c.record.pre_s == 5 && c.record.post_s == 10, "back to pre_s 5, post_s 10");
-    /* Every channel offered: one without a camera can have its week before it. */
+    /* The Snapshot tab: the same grid, empty by default, its own interval. */
+    click_text(TR(S_SNAPSHOT));
+    CHECK(!find("Before an event (s)", 0) && find(TR(S_SNAP_EVERY), 0), "Snapshot tab: the interval, no pre/post");
+    if (grid) drag_row(grid, 0, 3, 0, 47);
+    lv_obj_t *every = textarea(2);
+    if (every) lv_textarea_set_text(every, "30");
+    shot("storage_schedule_snapshot");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    ei = sched_entry(&c, 1, "snapshot", "ai");
+    CHECK(c.n_schedules == 1 && ei && strspn(ei->day[0], "I") == 48 && strspn(ei->day[1], "-") == 48 &&
+              c.snapshot.interval == 30,
+          "saved: CAM1's Snapshot week, AI on Monday; a picture every %d s", c.snapshot.interval);
+    /* All: what is drawn is every channel's, those without a camera too. */
     lv_obj_t *sq2 = chan_sq("2", 0);
     CHECK(sq2 && dimmed(sq2) && chan_sq("1", 0) && !dimmed(chan_sq("1", 0)) && !find("CAM1: B", 0) &&
               !find("no camera yet", 1),
           "Schedule: channel 2 (no camera) offered, dimmed; the squares alone, no name after them");
-    /* The sub-stream recorded too, per channel: channel 2's before its
-     * camera (kept in its empty slot), CAM1's with its login kept. */
-    lv_obj_t *sub = nth_of(&lv_switch_class, 0);
-    CHECK(sub && !lv_obj_has_state(sub, LV_STATE_CHECKED) && find(TR(S_RECORD_SUB), 0),
-          "Schedule: Record sub-stream too, off for CAM1");
-    if (sq2) click_obj(sq2);
-    if ((sub = nth_of(&lv_switch_class, 0))) click_obj(sub);
-    CHECK(sub && lv_obj_has_state(sub, LV_STATE_CHECKED), "channel 2: on");
-    shot("storage_schedule_sub");
+    if (all) click_obj(all);
+    if (grid) drag_row(grid, 1, 1, 0, 47);
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_cameras >= 2 && !c.cameras[1].addr.protocol[0] && !strcmp(c.cameras[1].record_sub, "on") &&
-              !strcmp(c.cameras[0].record_sub, "off"),
-          "saved: channel 2's sub-stream, in its empty slot (%d slots, %s)", c.n_cameras,
-          c.n_cameras > 1 ? c.cameras[1].record_sub : "");
+    int nch = ui_model()->channels, every_ch = 1;
+    for (int ch = 1; ch <= nch; ++ch) {
+        const config_sched_t *m = sched_entry(&c, ch, "snapshot", "motion"), *a = sched_entry(&c, ch, "snapshot", "ai");
+        every_ch &= m && strspn(m->day[1], "M") == 48 && a && strspn(a->day[0], "I") == 48;
+    }
+    CHECK(nch >= 2 && every_ch && c.n_schedules == 2 * nch,
+          "All: CAM1's week with Tuesday's motion, every channel's (%d entries, %d channels)", c.n_schedules, nch);
+    if (kind_dd) dd_pick(kind_dd, 5);  /* every kind's rows */
+    click_text(TR(S_CLEAR));
+    if (kind_dd) dd_pick(kind_dd, 0);
+    if (every) lv_textarea_set_text(every, "60");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(c.n_schedules == 0 && c.snapshot.interval == 60, "All cleared: no Snapshot week anywhere (%d)",
+          c.n_schedules);
+    if (sq1) click_obj(sq1);
+    click_text(TR(S_RECORD));
+
+    /* Record Mode, after Schedule: a column per channel and All. */
+    nav_to(TR(S_RECORD_MODE));
+    lv_obj_t *rmt = rm_table();
+    CHECK(rmt != NULL && find("Auto: recorded by", 1), "Record Mode: its table");
+    int ncols = nch + 1;
     char url0[700];
     snprintf(url0, sizeof url0, "%s", cam_s(&c.cameras[0].addr));
-    lv_obj_t *sq1 = chan_sq("1", 0);
-    if (sq1) click_obj(sq1);
-    sub = nth_of(&lv_switch_class, 0);
-    CHECK(sub && !lv_obj_has_state(sub, LV_STATE_CHECKED), "CAM1 chosen: its own, off");
-    if (sub) click_obj(sub);
-    /* Copy to all channels takes it along with the week. */
-    click_text(TR(S_COPY_ALL_CHANNELS));
+    if (rmt) {
+        rm_click(rmt, ncols, 2, 3);          /* channel 2's sub stream: Auto, before its camera */
+        rm_click(rmt, ncols, 1, 7);          /* CAM1's snapshots: Off */
+        rm_click(rmt, ncols, 0, 1);          /* every main stream: Manual */
+    }
+    shot("storage_record_mode");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    int all_sub = 1;
-    for (int i = 0; i < c.n_cameras; ++i) all_sub &= !strcmp(c.cameras[i].record_sub, "on");
-    CHECK(all_sub && !strcmp(cam_s(&c.cameras[0].addr), url0),
-          "Copy to all channels: every channel's sub-stream recorded, CAM1's login kept");
-    /* Off again, every one, as the tests after this expect. */
-    if (sub) click_obj(sub);
-    click_text(TR(S_COPY_ALL_CHANNELS));
+    int manual = c.n_cameras >= 2;
+    for (int i = 0; i < c.n_cameras; ++i) manual &= !strcmp(c.cameras[i].record_main, "manual");
+    CHECK(manual && !c.cameras[1].addr.protocol[0] && !strcmp(c.cameras[1].record_sub, "auto") &&
+              !strcmp(c.cameras[0].record_sub, "stop") && !strcmp(c.cameras[0].snapshots, "off") &&
+              !strcmp(c.cameras[1].snapshots, "on") && !strcmp(cam_s(&c.cameras[0].addr), url0),
+          "saved: every main stream manual, channel 2's sub stream auto in its empty slot, CAM1's snapshots off, "
+          "its login kept (%d slots)", c.n_cameras);
+    /* With the keyboard: the arrows over the table, Space chooses. */
+    int kbd = pipe(g_kbd) == 0;                 /* a keyboard, for this */
+    if (kbd) {
+        fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
+        input_evdev_attach_keyboard(g_kbd[0], "test keyboard");
+        run(50);
+    }
+    if (rmt && kbd) {
+        lv_group_focus_obj(rmt);
+        key(KEY_DOWN);                      /* from the last click (All, Manual) down to Stop */
+        key(KEY_SPACE);                     /* every main stream: Stop */
+        key(KEY_UP);
+        key(KEY_UP);
+        key(KEY_RIGHT);
+        key(KEY_SPACE);                     /* CAM1's main stream: Auto */
+    }
+    if (kbd) {
+        close(g_kbd[1]);
+        g_kbd[1] = -1;
+        run(200);
+    }
     click_text(SAVE);
     run(100);
     config_get(&c);
-    all_sub = 1;
-    for (int i = 0; i < c.n_cameras; ++i) all_sub &= !strcmp(c.cameras[i].record_sub, "off");
-    CHECK(all_sub && c.n_schedules == 0, "every sub-stream off again, still no schedule entry (%d)", c.n_schedules);
+    CHECK(!strcmp(c.cameras[0].record_main, "auto") && c.n_cameras >= 2 && !strcmp(c.cameras[1].record_main, "stop"),
+          "keyboard: CAM1 auto, the rest stop (%s, %s)", c.cameras[0].record_main,
+          c.n_cameras >= 2 ? c.cameras[1].record_main : "");
+    /* Back to the defaults, every channel, as the tests after this expect. */
+    if (rmt) {
+        rm_click(rmt, ncols, 0, 0);
+        rm_click(rmt, ncols, 0, 5);
+        rm_click(rmt, ncols, 0, 6);
+    }
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    int defaults = 1;
+    for (int i = 0; i < c.n_cameras; ++i)
+        defaults &= !strcmp(c.cameras[i].record_main, "auto") && !strcmp(c.cameras[i].record_sub, "stop") &&
+                    !strcmp(c.cameras[i].snapshots, "on");
+    CHECK(defaults && c.n_schedules == 0, "every channel back to Auto, Stop, On (%d schedule entries)",
+          c.n_schedules);
 
     nav_to("Disk Manager");
     CHECK(disk_row("sda") && disk_row_has("sda", "WDC WD10PURZ, exfat") && disk_row_has("sda", "recording") &&
@@ -6315,6 +6774,15 @@ static void test_storage_pages(void)
               !find(SAVE, 0) && find("1.0 TB", 0),
           "Disk Manager: a row a disk (its one partition on it), their states, nothing to save");
     shot("storage_disks");
+    /* Estimated depth, under the list: each channel recorded, the total,
+     * the group's days. */
+    lv_obj_t *dep = find("Estimated depth", 0);
+    CHECK(dep && find("CAM1 Gate", 0) && find("main + sub", 0) && find("4.6", 0) && find("no video", 0) &&
+              find("Total", 0) && find("14 days", 0) && find("980.0 GB", 0),
+          "Disk Manager: Estimated depth, CAM1 4.6 Mbit/s, CAM4 no video, 14 days on main");
+    if (dep) lv_obj_scroll_to_view_recursive(dep, LV_ANIM_OFF);
+    run(100);
+    shot("storage_disks_depth");
     /* sdb's Format: the whole disk, a warning naming it and a red button. */
     lv_obj_t *fmt = btn_in(disk_row("sdb") ? disk_row("sdb") : lv_screen_active(), TR(S_FORMAT));
     CHECK(fmt != NULL, "sdb has a Format button");
@@ -6619,22 +7087,33 @@ static void shots_maint(void)
 
 static void shots_storage(void)
 {
-    static const char *const items[] = { "Basic", "Schedule", "Disk Manager", "RAID", "Disk Groups",
+    static const char *const items[] = { "Basic", "Schedule", "Record Mode", "Disk Manager", "RAID", "Disk Groups",
                                          "Disk Maintenance", "Disk Quota", "Network Storage" };
-    shots_settings("STORAGE", "storage", items, 8);
+    shots_settings("STORAGE", "storage", items, 9);
     click_text("STORAGE");
     nav_to("Schedule");
     lv_obj_t *grid = sched_grid();
-    click_text("Off");
+    click_text(TR(S_ERASE));
     if (grid) {
-        drag_slots(grid, 5, 0, 47);
-        drag_slots(grid, 6, 0, 47);
-        for (int d = 0; d < 5; ++d) drag_slots(grid, d, 18, 35);
+        drag_row(grid, 5, 0, 0, 47);
+        drag_row(grid, 6, 0, 0, 47);
+        for (int d = 0; d < 5; ++d) drag_row(grid, d, 0, 18, 35);
     }
-    click_text("Motion only");
-    if (grid) for (int d = 0; d < 5; ++d) drag_slots(grid, d, 0, 11);
+    click_text(TR(S_DRAW));
+    if (grid) {
+        for (int d = 0; d < 7; ++d) drag_row(grid, d, 1, 0, 47);
+        for (int d = 0; d < 5; ++d) drag_row(grid, d, 3, 18, 35);
+        drag_row(grid, 5, 2, 0, 47);
+    }
     shot("storage-schedule-painted");
-    click_text("Always");
+    /* Back to the default week: every kind's rows cleared, Continuous drawn. */
+    lv_obj_t *cb = find(TR(S_COPY_DAY), 1), *ar = cb ? lv_obj_get_parent(lv_obj_get_parent(cb)) : NULL;
+    int sk = 0;
+    lv_obj_t *kdd = ar ? nth_of_in(ar, &lv_dropdown_class, 1, &sk) : NULL;
+    if (kdd) dd_pick(kdd, 5);
+    click_text(TR(S_CLEAR));
+    if (kdd) dd_pick(kdd, 0);
+    click_text(TR(S_ALWAYS));
     nav_to("Disk Manager");
     lv_obj_t *fmt = disk_row("sdb") ? btn_in(disk_row("sdb"), TR(S_FORMAT)) : NULL;
     if (fmt) click_obj(fmt);
@@ -6712,8 +7191,8 @@ static void test_backup_page(void)
     click_text("26");
     click_text(LV_SYMBOL_REFRESH "  Search");
     run(200);
-    CHECK(find("Results: 9 spans", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
-          "the week: 9 spans, all chosen");
+    CHECK(find("Results: 9 segments", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+          "the week: 9 segments, all chosen");
     CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
     bshot("backup-results");
 
@@ -6722,8 +7201,8 @@ static void test_backup_page(void)
     click_text("26");
     click_text(LV_SYMBOL_REFRESH "  Search");
     run(200);
-    CHECK(find("Results: 3 spans", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
-          "today: 3 spans, fits");
+    CHECK(find("Results: 3 segments", 1) && find("14.2 GB free", 1) && !disabled(LV_SYMBOL_DOWNLOAD "  Back up"),
+          "today: 3 segments, fits");
     click_text("09:00:00 - 14:32:05");
     run(100);
     CHECK(find("2 of 3 chosen", 1), "one left out");
@@ -7059,6 +7538,16 @@ static void test_camera_event_icons(void)
     }
     CHECK(seen == 3 && icon_shown(first_tile(), &ui_icon_ev_tamper) && icon_shown(first_tile(), &ui_icon_ev_alarm_in),
           "several at once: their icons, the frame blinking (%d)", seen);
+    /* The briefest left: the events before REC, which stays while the
+     * channel records. */
+    lv_obj_t *ev = icon_obj(first_tile(), &ui_icon_ev_tamper), *rec = icon_obj(first_tile(), &ui_icon_rec);
+    lv_area_t ea, ra;
+    if (ev && rec) {
+        lv_obj_get_coords(ev, &ea);
+        lv_obj_get_coords(rec, &ra);
+    }
+    CHECK(ev && rec && ea.x2 < ra.x1, "the event icons left of REC (%d < %d)", ev && rec ? (int)ea.x2 : -1,
+          ev && rec ? (int)ra.x1 : -1);
     while (!alarm_frame_shown(first_tile())) run(50);
     shot("live_events");
     /* The camera's stop: icons and frame gone. */
@@ -7738,15 +8227,11 @@ static void test_alarm_pages(void)
     run(100);
     CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
           "Yard's motion: a rule of its own, what it does");
-    lv_obj_t *ev = dd_near("Its events from"), *pics = find("Pictures", 0);
-    pics = pics ? lv_obj_get_child(lv_obj_get_parent(pics), (int32_t)lv_obj_get_index(pics) + 1) : NULL;
+    lv_obj_t *ev = dd_near("Its events from");
+    CHECK(!find("Pictures", 0), "a camera's pictures on events are the Snapshot week's, not here");
     if (ev) {
         lv_dropdown_set_selected(ev, 2);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
-    }
-    if (pics) {
-        lv_dropdown_set_selected(pics, 1);
-        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
     }
     static vigil_config_t c, before;
     config_get(&before);
@@ -7765,13 +8250,11 @@ static void test_alarm_pages(void)
     for (int i = 0; same && i < c.n_cameras; ++i)
         same = cam_addr_same(&c.cameras[i].addr, &before.cameras[i].addr) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
                (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
-    CHECK(!strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_on_event, "on") && same,
+    CHECK(!strcmp(c.cameras[1].events, "onvif") && same,
           "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
-    if (ev && pics) {
+    if (ev) {
         lv_dropdown_set_selected(ev, 0);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
-        lv_dropdown_set_selected(pics, 0);
-        lv_obj_send_event(pics, LV_EVENT_VALUE_CHANGED, NULL);
         click_text(SAVE);
         run(100);
     }
@@ -8195,29 +8678,9 @@ static void test_talk_chip(void)
     run(100);
     click_at(300, 200);
     run(400);
-    CHECK(g_tiles[0].w == W && talk_chip_shown("Hold to talk"), "CAM1 full screen: the talk chip");
+    CHECK(g_tiles[0].w == W && !talk_chip_shown("Hold to talk") && !talk_chip_shown("Talk"),
+          "CAM1 full screen: no hint while nobody talks");
     shot("talk_chip");
-    lv_obj_t *chip = find("Hold to talk", 1);
-    int x = 0, y = 0;
-    if (chip) center_of(chip, &x, &y);
-    /* Held: talks while held. */
-    move_to(x, y);
-    press(1);
-    run(500);
-    CHECK(g_talk_ch == 0 && talk_chip_shown("Talking to "), "held: talking to CAM1 (%d)", g_talk_ch);
-    shot("talk_talking");
-    press(0);
-    run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 1 && talk_chip_shown("Hold to talk"), "let go: stopped");
-    /* A click: talks until the next click. */
-    press(1);
-    run(60);
-    press(0);
-    run(500);
-    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "a click: talking, latched");
-    click_at(x, y);
-    run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 2, "a second click: stopped");
     /* T, then T; T, then Esc. */
     if (pipe(g_kbd) < 0) abort();
     fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
@@ -8227,12 +8690,23 @@ static void test_talk_chip(void)
     CHECK(g_talk_ch == 0, "T: talking");
     key(KEY_T);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 3, "T again: stopped");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 1, "T again: stopped");
     key(KEY_T);
     run(300);
     key(KEY_ESC);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 2 && g_tiles[0].w == W, "Esc: stopped, still full screen");
+    /* Talking, the chip is up; a click on it stops. */
+    key(KEY_T);
+    run(500);
+    CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "T: talking, the chip up");
+    shot("talk_talking");
+    lv_obj_t *chip = find("click or T to stop", 1);
+    int x = 0, y = 0;
+    if (chip) center_of(chip, &x, &y);
+    click_at(x, y);
+    run(300);
+    CHECK(g_talk_ch == -1 && g_talk_stops == 3 && !talk_chip_shown("Talking to"), "a click on the chip: stopped, gone");
     /* Talking, and back to the grid, where CAM1 still is: still talking;
      * its toolbar's Talk stops it, and starts it again. */
     key(KEY_T);
@@ -8249,13 +8723,13 @@ static void test_talk_chip(void)
     shot("talk_grid");
     if (tb) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 5 && !talk_chip_shown("Hold to talk"), "its Talk: stopped, no chip in a grid");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 4 && !talk_chip_shown("Talking to"), "its Talk: stopped, no chip in a grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(500);
     CHECK(g_talk_ch == 0 && talk_chip_shown("click or T to stop"), "its Talk again: talking to CAM1 from the grid");
     if ((tb = icon_btn(&ui_icon_talk))) click_obj(tb);
     run(300);
-    CHECK(g_talk_ch == -1 && g_talk_stops == 6, "and stopped");
+    CHECK(g_talk_ch == -1 && g_talk_stops == 5, "and stopped");
     run(VG_DURATION_DOUBLE_CLICK);
     /* CAM2: someone else talks; CAM3: no talk. */
     click_at(900, 200);
@@ -11307,6 +11781,20 @@ static void test_playback_page(void)
     key(KEY_ESC);
     run(100);
 
+    /* Files: the chosen camera's segments of the day (record.block), as a
+     * recorder lists them; recorded before the marks, each span is one,
+     * continuous; a click plays one from its start. */
+    lv_obj_t *fb = find("Files", 1);
+    CHECK(fb != NULL, "the Files button");
+    if (fb) click_obj(lv_obj_get_parent(fb));
+    run(100);
+    lv_obj_t *row = find("Continuous", 1);
+    CHECK(find("CAM1: ", 1) && find(" files", 1) && row, "Files: CAM1's segments, continuous");
+    shot("playback_files");
+    if (row) click_obj(lv_obj_get_parent(row));
+    run(100);
+    CHECK(!ui_popup_is_open(), "a file chosen: the list closes");
+
     /* Digital zoom, as the live view's: the wheel over the tile, Esc; an
      * area drawn in the 1-camera view; 1x when the cameras change and when
      * the page closes. */
@@ -13118,7 +13606,10 @@ static void test_mode_page(void)
         .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
                        HAL_FMT_BIT(HAL_FMT_1080P),
         .analog_fmt = HAL_FMT_720P, .ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P) | HAL_FMT_BIT(HAL_FMT_4M), .mixed = 1,
-        .ip_max = 8, .channels_max = 8, .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
+        /* Two IP cameras at most beside the inputs (the decoder would
+         * take four at their sub-streams): a row where one of the three
+         * cameras below has no room. */
+        .ip_max = 2, .channels_max = 8, .enc_px_s = 4ull * 960 * 1080 * 25 * 5 / 4,
         .dec_px_s = 2ull * 1920 * 1080 * 25,
     };
     static const char *const verified[] = { "4x720p", NULL };

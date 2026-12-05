@@ -8,7 +8,8 @@
  *   DELETE /api/v1/snapshots/<file>                                 (storage)
  *
  * Taking one is the app's (api_set_snapshots); the kept ones are files in
- * the snapshot directory (snap_store.h), read here. */
+ * the snapshot directories (snap_store.h; a channel's in its disk group's,
+ * snap_where.h), read here. */
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -25,6 +26,7 @@
 #include "channel.h"
 #include "config.h"
 #include "snap_store.h"
+#include "snap_where.h"
 #include "rec_store.h"
 
 #define LIST_MAX 2000
@@ -90,8 +92,9 @@ static int take(struct mg_connection *conn, int ch, int keep)
     return rc;
 }
 
-/* The snapshot directory as the settings say: 0, or -1 with the answer sent. */
-static int snap_dir_of(struct mg_connection *conn, char *dir, size_t cap, uint64_t *max_bytes, int *rc)
+/* The snapshot directories as the settings say (snap_where.h): 0, or -1
+ * with the answer sent. */
+static int snap_dirs_of(struct mg_connection *conn, snap_dirs_t *dirs, uint64_t *max_bytes, int *rc)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) {
@@ -99,43 +102,79 @@ static int snap_dir_of(struct mg_connection *conn, char *dir, size_t cap, uint64
         return -1;
     }
     config_get(c);
-    char why[200], main_dir[192];
-    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
-    int r = snap_dir(c->snapshot.path, rp, c->record.allow_rootfs, dir, cap, why, sizeof why);
+    char dir[256], why[200];
+    int n = snap_where_all(c, dirs);
+    if (!n) snap_where(c, -1, dir, sizeof dir, why, sizeof why);
     if (max_bytes) *max_bytes = (uint64_t)c->snapshot.max_mb << 20;
     free(c);
-    if (r < 0) {
+    if (!n) {
         *rc = send_error(conn, 507, why, NULL);
         return -1;
     }
     return 0;
 }
 
+static int newest_first(const void *a, const void *b)
+{
+    const snap_file_t *x = a, *y = b;
+    if (x->time != y->time) return x->time < y->time ? 1 : -1;
+    return x->ms < y->ms ? 1 : x->ms > y->ms ? -1 : strcmp(x->name, y->name);
+}
+
 static int list(struct mg_connection *conn)
 {
-    char dir[256], v[16];
+    char v[16];
+    snap_dirs_t *dirs = malloc(sizeof *dirs);
     uint64_t max_bytes, total = 0;
     int rc;
-    if (snap_dir_of(conn, dir, sizeof dir, &max_bytes, &rc) < 0) return rc;
+    if (!dirs) return send_error(conn, 500, "out of memory", NULL);
+    if (snap_dirs_of(conn, dirs, &max_bytes, &rc) < 0) {
+        free(dirs);
+        return rc;
+    }
     query(conn, "channel", v, sizeof v);
     int only = v[0] ? atoi(v) : 0;
     query(conn, "limit", v, sizeof v);
     int limit = v[0] ? atoi(v) : 500;
     if (limit <= 0 || limit > LIST_MAX) limit = LIST_MAX;
-    snap_file_t *f = malloc(sizeof *f * LIST_MAX);
-    if (!f) return send_error(conn, 500, "out of memory", NULL);
-    int n = snap_list(dir, f, LIST_MAX, &total);
-    if (n < 0) {
+    /* f holds the newest LIST_MAX so far and, after them, a directory's
+     * newest LIST_MAX: merged, the newest LIST_MAX of all stay, so a full
+     * directory listed first does not hide a later one's newer pictures. */
+    snap_file_t *f = malloc(sizeof *f * LIST_MAX * 2);
+    if (!f) {
+        free(dirs);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    /* Every directory's (a channel's go to its disk group's), newest first together. */
+    int n = 0, count = 0, read = 0;
+    for (int d = 0; d < dirs->n; ++d) {
+        uint64_t bytes = 0;
+        int k = snap_list(dirs->d[d], f + n, LIST_MAX, &bytes);
+        if (k < 0) continue;
+        ++read;
+        count += k;
+        total += bytes;
+        n += k < LIST_MAX ? k : LIST_MAX;
+        if (n > LIST_MAX) {
+            qsort(f, (size_t)n, sizeof *f, newest_first);
+            n = LIST_MAX;
+        }
+    }
+    if (!read) {
         free(f);
+        free(dirs);
         return send_error(conn, 500, "cannot read the snapshot directory", NULL);
     }
-    cJSON *doc = cJSON_CreateObject(), *arr = cJSON_CreateArray();
-    cJSON_AddStringToObject(doc, "dir", dir);
-    cJSON_AddNumberToObject(doc, "count", n);
+    qsort(f, (size_t)n, sizeof *f, newest_first);
+    cJSON *doc = cJSON_CreateObject(), *arr = cJSON_CreateArray(), *da = cJSON_CreateArray();
+    cJSON_AddStringToObject(doc, "dir", dirs->d[0]);
+    for (int d = 0; d < dirs->n; ++d) cJSON_AddItemToArray(da, cJSON_CreateString(dirs->d[d]));
+    cJSON_AddItemToObject(doc, "dirs", da);
+    cJSON_AddNumberToObject(doc, "count", count);
     cJSON_AddNumberToObject(doc, "bytes", (double)total);
     cJSON_AddNumberToObject(doc, "max_bytes", (double)max_bytes);
     int shown = 0;
-    for (int i = 0; i < n && i < LIST_MAX && shown < limit; ++i) {
+    for (int i = 0; i < n && shown < limit; ++i) {
         if (only && f[i].ch != only) continue;
         cJSON *e = cJSON_CreateObject();
         char t[32];
@@ -153,6 +192,7 @@ static int list(struct mg_connection *conn)
     }
     cJSON_AddItemToObject(doc, "snapshots", arr);
     free(f);
+    free(dirs);
     return send_json(conn, 200, doc);
 }
 
@@ -160,16 +200,25 @@ static int one(struct mg_connection *conn, const char *name, int del)
 {
     snap_file_t f;
     if (snap_name_parse(name, &f) < 0) return send_error(conn, 404, "no such snapshot", NULL);
-    char dir[256], path[512];
+    char path[512];
+    snap_dirs_t *dirs = malloc(sizeof *dirs);
     int rc;
-    if (snap_dir_of(conn, dir, sizeof dir, NULL, &rc) < 0) return rc;
+    if (!dirs) return send_error(conn, 500, "out of memory", NULL);
+    if (snap_dirs_of(conn, dirs, NULL, &rc) < 0) {
+        free(dirs);
+        return rc;
+    }
+    int found = snap_find(dirs, name, path, sizeof path);
+    free(dirs);
+    if (found < 0) return send_error(conn, 404, "no such snapshot", NULL);
     if (del) {
-        if (snap_delete(dir, name) < 0)
+        char *slash = strrchr(path, '/');
+        *slash = 0;
+        if (snap_delete(path, name) < 0)
             return send_error(conn, errno == ENOENT ? 404 : 500, errno == ENOENT ? "no such snapshot" : strerror(errno),
                               NULL);
         return send_text(conn, 200, "{\"deleted\":true}\n", NULL, NULL);
     }
-    snprintf(path, sizeof path, "%s/%s", dir, name);
     FILE *fp = fopen(path, "rb");
     if (!fp) return send_error(conn, 404, "no such snapshot", NULL);
     unsigned char *b = NULL;

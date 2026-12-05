@@ -270,20 +270,32 @@ class Data:
             pass
 
 
+def dhip_header(session, rid, length):
+    """DHIP's 32-byte header: 0x20, "DHIP", session, id, package length, index,
+    message length, data length (dahua_proto.h)."""
+    return struct.pack("<IIIIIIII", 0x20, 0x50494844, session, rid, length, 0, length, 0)
+
+
 class Main:
-    """A logged-in connection: RPC, text commands, monitor, events."""
-    def __init__(self, conn, session):
-        self.c, self.session = conn, session
+    """A logged-in connection: RPC, text commands, monitor, events. `dhip`: its
+    RPC framed as DHIP (a login over DHIP), else DVRIP's f6."""
+    def __init__(self, conn, session, dhip=False):
+        self.c, self.session, self.dhip = conn, session, dhip
         self.data = {}              # channel -> Data (binary dialect)
         self.events = False
 
     def notify(self, events):
         body = json.dumps({"method": "client.notifyEventStream", "params": {"SID": 77, "eventList": events},
                            "session": self.session, "id": 0}).encode()
-        self.c.send(header(0xF6, len(body), at16=len(body), at24=self.session), body)
+        if self.dhip:
+            self.c.send(dhip_header(self.session, 0, len(body)), body)
+        else:
+            self.c.send(header(0xF6, len(body), at16=len(body), at24=self.session), body)
 
     def reply(self, rid, obj):
         body = json.dumps(obj).encode()
+        if self.dhip:
+            return self.c.send(dhip_header(self.session, rid, len(body)), body)
         n = ARGS.rpc_split if ARGS.rpc_split > 0 else len(body)
         for off in range(0, len(body), n):
             part = body[off:off + n]
@@ -304,11 +316,15 @@ class Main:
         elif method == "global.logout":
             pass
         elif method == "global.getCurrentTime":
-            ok["params"] = {"time": time.strftime("%Y-%m-%d %H:%M:%S")}
+            # as a live camera answers it: the time is the result, params null
+            ok["result"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            ok["params"] = None
         elif method == "global.setCurrentTime":
             log(what="time", time=p.get("time"))
         elif method == "magicBox.getDeviceType":
             ok["params"] = {"type": "FAKE-DH"}
+        elif method == "magicBox.getSerialNo":
+            ok["params"] = {"sn": "FAKE%s" % a.realm[-6:]}
         elif method == "configManager.getConfig" and p.get("name") == "ChannelTitle":
             ok["params"] = {"table": [{"Name": a.title if i == 0 else "CH%d" % (i + 1)} for i in range(a.channels)]}
         elif method == "eventManager.factory.instance":
@@ -393,15 +409,91 @@ class Main:
                 d.stop()
 
 
-def serve(sock, peer):
+def dhip_password(enc, user, password, realm, rnd):
+    if enc == "Default":
+        return md5u("%s:%s:%s" % (user, rnd, md5u("%s:%s:%s" % (user, realm, password))))
+    if enc == "OldDigest":
+        return gen1(password)
+    if enc == "Plain":
+        return password
+    if enc == "Basic":
+        import base64
+        return base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+    return None
+
+
+def dhip_login(c, req, state):
+    """global.login over DHIP: the challenge, then the password as --dhip-enc
+    says. Returns the Main of a logged-in connection, or None."""
+    a = ARGS
+    p, rid = req.get("params") or {}, req.get("id", 0)
+    user = p.get("userName", "")
+    if not p.get("password") or "rnd" not in state:
+        state["rnd"] = str(int(time.time() * 1000) % 100000000)
+        with LOCK:
+            NEXT["session"] += 1
+            state["sid"] = NEXT["session"]
+        ans = {"id": rid, "result": False, "session": state["sid"],
+               "error": {"code": 268632079, "message": "Component error: login challenge!"},
+               "params": {"realm": "Login to " + a.realm, "random": state["rnd"], "encryption": a.dhip_enc}}
+        log(what="dhip-challenge", user=user, encryption=a.dhip_enc, peer=c.peer)
+        c.send(dhip_header(state["sid"], rid, len(json.dumps(ans))), json.dumps(ans).encode())
+        return None
+    sid = state["sid"]
+    if a.locked:
+        code = 268632081
+    elif user != a.user or p.get("password") != dhip_password(a.dhip_enc, user, a.password,
+                                                                  "Login to " + a.realm, state["rnd"]):
+        code = 268632085
+    else:
+        code = 0
+    log(what="login", via="dhip", user=user, ok=code == 0, code=code, peer=c.peer,
+        authorityType=p.get("authorityType"))
+    if code:
+        ans = {"id": rid, "result": False, "session": sid, "error": {"code": code, "message": "refused"}}
+        c.send(dhip_header(sid, rid, len(json.dumps(ans))), json.dumps(ans).encode())
+        state.pop("rnd", None)
+        return None
+    ans = {"id": rid, "result": True, "session": sid, "params": {"keepAliveInterval": 60}}
+    c.send(dhip_header(sid, rid, len(json.dumps(ans))), json.dumps(ans).encode())
+    m = Main(c, sid, dhip=True)
+    with LOCK:
+        SESSIONS[sid] = m
+    return m
+
+
+def serve(sock, peer, dhip_port=False):
+    """One connection. `dhip_port`: the DHIP-only port (--dhip-port); on the
+    main port DHIP is taken only with --dhip-main, else such a connection is
+    closed as an old DVRIP-only device does."""
     a = ARGS
     c = Conn(sock, peer)
     main = None
     data = None
     rnd = None
+    dstate = {}
     try:
         while c.alive:
             h = bytearray(c.recv_exact(32))
+            if h[4:8] == b"DHIP":
+                n = struct.unpack_from("<I", h, 16)[0]
+                body = c.recv_exact(n) if n else b""
+                if not (dhip_port or a.dhip_main):
+                    log(what="dhip-refused", peer=c.peer)
+                    break
+                req = json.loads(body.decode())
+                if req.get("method") == "global.login":
+                    m = dhip_login(c, req, dstate)
+                    if m:
+                        main = m
+                elif main:
+                    main.rpc(req)
+                else:
+                    log(what="dhip-no-session", method=req.get("method"))
+                    break
+                continue
+            if dhip_port:
+                break                       # the DHIP port takes nothing else
             n = struct.unpack_from("<I", h, 4)[0]
             body = c.recv_exact(n) if n else b""
             cmd = h[0]
@@ -415,7 +507,9 @@ def serve(sock, peer):
                 ha1 = md5u("%s:Login to %s:%s" % (user, a.realm, a.password))
                 good = rnd is not None and hashes == md5u("%s:%s:%s" % (user, rnd, ha1)) + md5u(gen1(a.password))
                 r = header(0xB0)
-                if user != a.user:
+                if a.locked:
+                    code = 0x0104
+                elif user != a.user:
                     code = 0x0101
                 elif not good:
                     code = 0x0100
@@ -577,6 +671,10 @@ def main():
     ap.add_argument("--no-events", action="store_true")
     ap.add_argument("--no-factory", action="store_true")
     ap.add_argument("--rpc-split", type=int, default=0)
+    ap.add_argument("--dhip-port", type=int, default=0, help="also serve DHIP (login and RPC) on this TCP port")
+    ap.add_argument("--dhip-main", action="store_true", help="take DHIP on the main port too")
+    ap.add_argument("--dhip-enc", default="Default", choices=["Default", "OldDigest", "Plain", "Basic"])
+    ap.add_argument("--locked", action="store_true", help="refuse every login as a locked account")
     ARGS = ap.parse_args()
     LOGF[0] = ARGS.log or None
     MAIN = load_clip(ARGS.file)
@@ -589,6 +687,17 @@ def main():
         threading.Thread(target=ctl_loop, args=(ARGS.ctl,), daemon=True).start()
     if ARGS.dhip_udp:
         threading.Thread(target=dhip_loop, args=(ARGS.dhip_udp,), daemon=True).start()
+    if ARGS.dhip_port:
+        dsrv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        dsrv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        dsrv.bind((ARGS.host, ARGS.dhip_port))
+        dsrv.listen(16)
+
+        def dhip_accept():
+            while True:
+                s2, peer2 = dsrv.accept()
+                threading.Thread(target=serve, args=(s2, peer2, True), daemon=True).start()
+        threading.Thread(target=dhip_accept, daemon=True).start()
     print("dahua_server: %d frames on %s:%d (version %d)" % (len(MAIN[0]), ARGS.host, ARGS.port, ARGS.version),
           flush=True)
     while True:

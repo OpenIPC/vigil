@@ -79,7 +79,7 @@
 
   // A form over an object section (or some of its fields, or all but `hide`).
   function objForm(sec, doc, only, hide) {
-    const ws = {}, rows = [];
+    const ws = {}, rows = [], rowOf = {};
     const el = h('div.panel');
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
@@ -87,12 +87,12 @@
       if (f.internal) continue;          // vigild's own (cameras[].rec_id): collect() carries it from doc
       const w = ws[f.key] = widget(f, doc[f.key]);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
-      const r = row(f.label || f.key, w.el, help, f.path);
+      const r = rowOf[f.key] = row(f.label || f.key, w.el, help, f.path);
       rows.push(r);
       el.appendChild(r);
     }
     return {
-      el,
+      el, ws, rowOf,
       own() { const o = {}; for (const k in ws) o[k] = ws[k].get(); return o; },
       collect() { return Object.assign({}, doc, this.own()); },
       clear() { rows.forEach((r) => r.err('')); },
@@ -134,6 +134,7 @@
       title(pane, opt.title || s.label, opt.lead || s.help);
       const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
         const f = objForm(s, doc, only, opt.hide);
+        if (opt.tweak) opt.tweak(f);
         if (head) pane.appendChild(h('h4', head));
         pane.appendChild(f.el);
         return f;
@@ -247,8 +248,10 @@
     // The fields a protocol uses; the others are hidden (and kept).
     const uses = {
       host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture',
-      password: (p) => p && p !== 'capture', channel: (p) => p === 'netip' || p === 'dahua' || p === 'capture',
-      stream: (p) => p === 'netip' || p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+      password: (p) => p && p !== 'capture',
+      channel: (p) => p === 'netip' || p === 'dahua' || p === 'hikvision' || p === 'capture',
+      stream: (p) => p === 'netip' || p === 'dahua' || p === 'hikvision', transport: (p) => p === 'dahua',
+      path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
     };
     function edit(i) {
       editor.textContent = '';
@@ -346,88 +349,254 @@
 
   // ---- Recording -------------------------------------------------------------------
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // A day's rows, a kind of event each: its letter, the schedule's event, its name.
+  const EVS = [['C', 'continuous', 'Continuous'], ['M', 'motion', 'Motion'], ['A', 'alarm', 'Alarm'], ['I', 'ai', 'AI'], ['P', 'pos', 'POS']];
+  const KINDS = [['record', 'Record'], ['snapshot', 'Snapshot']];
+  const OFF = '-'.repeat(48);
+
+  // Every channel the recorder has (a setting can be made before its camera), and which have a camera.
+  async function channelList() {
+    const cams = await VG.get('/config/cameras');
+    const st = VG.status || {};
+    const n = Math.max((st.platform && st.platform.max_channels) || 0, (st.channels && st.channels.length) || 0, cams.length, 1);
+    return { cams, n, has: (i) => !!(cams[i] && cams[i].protocol) };
+  }
+
+  // A row of channel buttons with All after them: pick(i) gets 0..n-1, or n for All.
+  function chanPick(ch, cur, pick) {
+    const row = h('span.chpick');
+    const draw = () => {
+      row.textContent = '';
+      for (let i = 0; i <= ch.n; ++i) {
+        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? 'No camera yet' : '', on: { click: () => { cur = i; draw(); pick(i); } } },
+          i < ch.n ? String(i + 1) : 'All');
+        if (i < ch.n && !ch.has(i)) b.classList.add('nocam');
+        if (i === cur) b.classList.add('on');
+        row.appendChild(b);
+      }
+    };
+    draw();
+    return row;
+  }
+
+  // The same row to tick any channels: each on or off by a click; All after
+  // them ticks every one, or none when every one was. `on`: a Set of 0..n-1.
+  function chanTicks(ch, on, changed) {
+    const row = h('span.chpick');
+    const draw = () => {
+      row.textContent = '';
+      const every = ch.n > 0 && on.size === ch.n;
+      for (let i = 0; i <= ch.n; ++i) {
+        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? 'No camera yet' : '', on: { click: () => {
+          if (i === ch.n) { if (every) on.clear(); else for (let k = 0; k < ch.n; ++k) on.add(k); }
+          else if (on.has(i)) on.delete(i); else on.add(i);
+          draw();
+          if (changed) changed();
+        } } }, i < ch.n ? String(i + 1) : 'All');
+        if (i < ch.n && !ch.has(i)) b.classList.add('nocam');
+        if (i < ch.n ? on.has(i) : every) b.classList.add('on');
+        row.appendChild(b);
+      }
+    };
+    draw();
+    return row;
+  }
+  // "all", "1,3", "" and back, for `n` channels.
+  const chansSet = (v, n) => new Set(v === 'all' ? Array.from({ length: n }, (_, i) => i)
+    : String(v || '').split(/[ ,]+/).map(Number).filter((x) => x >= 1 && x <= n).map((x) => x - 1));
+  const chansText = (set, n) => (n && set.size === n ? 'all' : [...set].sort((a, b) => a - b).map((i) => i + 1).join(','));
+
   async function schedule(pane) {
-    let weeks = await VG.get('/config/schedule');
-    title(pane, 'Schedule', 'A week per camera, in half hours: Continuous, Motion only (when the camera reports motion, ' +
-      'from Pre-record seconds before to Post-record seconds after: Recording), or Off. ' +
-      'A camera without a schedule records all the time. Click or drag to paint.');
-    const n = (VG.status && VG.status.channels && VG.status.channels.length) || 4;
-    const cam = h('select', Array.from({ length: Math.max(n, 1) }, (_, i) => h('option', { value: i + 1 }, 'CAM' + (i + 1))));
-    let brush = 'C';
-    const brushes = [['C', 'Continuous'], ['M', 'Motion only'], ['-', 'Off']].map(([b, t]) => {
-      const e = h('button', { type: 'button', on: { click: () => { brush = b; brushes.forEach((x) => x.classList.toggle('on', x === e)); } } }, t);
-      if (b === brush) e.classList.add('on');
-      return e;
-    });
-    const grid = h('div.scroll');
-    // Whether the channel's sub-stream is recorded too (cameras[].record_sub),
-    // by the same week; a channel without a camera keeps it in its empty slot.
-    let cams = await VG.get('/config/cameras');
-    const subs = cams.map((c) => c.record_sub === 'on');
-    const sub = h('input', { type: 'checkbox' });
-    sub.onchange = () => { subs[Number(cam.value) - 1] = sub.checked; };
-    pane.appendChild(h('div.acts', h('label', 'Camera '), cam, h('span', '  '), brushes,
-      h('label', { title: 'The channel\'s sub-stream recorded too, beside the main stream, by this week: for playback over slow links, and kept longer where a disk quota says so.' }, sub, ' Record sub-stream too'),
-      h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = w.mon; draw(); } } }, 'Monday to every day'),
-      h('button', { type: 'button', on: { click: () => { const w = week(); for (const d of DAYS) w[d] = brush.repeat(48); draw(); } } }, 'All week')));
-    pane.appendChild(grid);
-    function week() {
-      const c = Number(cam.value);
-      let w = weeks.find((x) => x.camera === c);
-      if (!w) { w = { camera: c }; for (const d of DAYS) w[d] = 'C'.repeat(48); weeks.push(w); }
-      return w;
+    let list = await VG.get('/config/schedule');
+    let rec = await VG.get('/config/record');
+    let snap = await VG.get('/config/snapshot');
+    const ch = await channelList();
+    title(pane, 'Schedule', 'Per channel, a Record week (when its streams are recorded, by Record mode Auto) and a Snapshot week ' +
+      '(when pictures are taken), each day a row per kind of event. A half hour records (takes pictures) when its Continuous row ' +
+      'is drawn, or the row of an event that goes on (POS: nothing reports it yet). A channel with nothing drawn on Record records ' +
+      'all the time. All: what is drawn is every channel\'s. Click or drag to draw.');
+    // weeks[kind][channel][day * 5 + row]: 48 letters each.
+    const blank = (k) => { const w = []; for (let d = 0; d < 7; ++d) EVS.forEach(([l], r) => w.push(k === 'record' && r === 0 ? l.repeat(48) : OFF)); return w; };
+    let weeks, stored;
+    function load(entries) {
+      weeks = {};
+      for (const [k] of KINDS) weeks[k] = Array.from({ length: ch.n }, () => blank(k));
+      const seen = {};
+      for (const e of entries) {
+        const c = e.camera - 1, k = e.kind === 'snapshot' ? 'snapshot' : 'record';
+        if (c < 0 || c >= ch.n) continue;
+        if (!seen[k + c]) { weeks[k][c] = weeks[k][c].map(() => OFF); seen[k + c] = 1; }
+        DAYS.forEach((d, di) => {
+          const v = e[d] || 'C'.repeat(48);
+          for (let i = 0; i < 48; ++i) {
+            if (v[i] === '-') continue;
+            // An older entry (no event): C continuous; M motion, AI and alarms.
+            const rows = e.event ? [EVS.findIndex((x) => x[1] === e.event)] : v[i] === 'M' ? [1, 2, 3] : [0];
+            for (const r of rows) if (r >= 0) { const w = weeks[k][c]; w[di * 5 + r] = w[di * 5 + r].slice(0, i) + EVS[r][0] + w[di * 5 + r].slice(i + 1); }
+          }
+        });
+      }
+      stored = JSON.stringify(weeks);
     }
+    load(list);
+    let kind = 'record', cur = 0, last = 0, draw_l = true, all = null;
+    const shown = () => (cur >= ch.n ? all : weeks[kind][cur]);
+    const spread = () => { if (cur >= ch.n) for (let c = 0; c < ch.n; ++c) weeks[kind][c] = all.slice(); };
+    const tabs = KINDS.map(([k, t]) => h('button', { type: 'button', on: { click: () => { kind = k; show(); } } }, t));
+    const brushes = [['Draw', true], ['Erase', false]].map(([t, v]) => h('button', { type: 'button', on: { click: () => { draw_l = v; brushes.forEach((b, i) => b.classList.toggle('on', (i === 0) === v)); } } }, t));
+    brushes[0].classList.add('on');
+    const picker = chanPick(ch, 0, (i) => { if (cur < ch.n) last = cur; cur = i; show(); });
+    pane.appendChild(h('div.acts', h('label', 'Channel '), picker));
+    pane.appendChild(h('div.acts', tabs, h('span', '  '), brushes));
+    const grid = h('div.scroll');
+    pane.appendChild(grid);
+    pane.appendChild(h('div.acts', EVS.map(([l, , t]) => h('span', h('span.dot.ev-' + l), t + '  '))));
+    let lastDay = 0;
+    const act = (f) => () => { f(shown()); spread(); render(); };
+    pane.appendChild(h('div.acts',
+      h('button', { type: 'button', on: { click: act((w) => { for (let d = 0; d < 7; ++d) for (let r = 0; r < 5; ++r) w[d * 5 + r] = w[lastDay * 5 + r]; }) } }, 'Copy the day to all days'),
+      h('button', { type: 'button', on: { click: act((w) => { for (let d = 0; d < 7; ++d) w[d * 5] = 'C'.repeat(48); }) } }, 'Always'),
+      h('button', { type: 'button', on: { click: act((w) => { for (let i = 0; i < w.length; ++i) w[i] = OFF; }) } }, 'Clear')));
+    const recBox = h('div.panel'), snapBox = h('div.panel');
+    const pre = h('input', { type: 'number', min: 0, max: 30, value: rec.pre_s }), post = h('input', { type: 'number', min: 0, max: 3600, value: rec.post_s });
+    recBox.appendChild(row('Before an event (s)', pre, 'Event rows: the recording starts this long before the event.', 'record.pre_s'));
+    recBox.appendChild(row('After it ends (s)', post, 'Event rows: the recording goes on this long after the event ends.', 'record.post_s'));
+    const every = h('input', { type: 'number', min: 5, max: 86400, value: snap.interval });
+    snapBox.appendChild(row('Continuous: a picture every (s)', every, 'Event rows take snapshot.event_count pictures as the event starts.', 'snapshot.interval'));
+    pane.appendChild(recBox);
+    pane.appendChild(snapBox);
     let painting = false;
-    function draw() {
-      const w = weeks.find((x) => x.camera === Number(cam.value)) || {};
-      const t = h('table.sched', h('tr', h('th'), Array.from({ length: 24 }, (_, i) => h('th', { colspan: '2', style: { textAlign: 'left' } }, String(i)))));
-      DAYS.forEach((d) => {
-        const s = (w[d] || 'C'.repeat(48)).padEnd(48, 'C');
-        t.appendChild(h('tr', h('th', d), Array.from(s).map((c, i) => {
-          const td = h('td', { class: c === '-' ? 'N' : c, title: d + ' ' + String(i >> 1).padStart(2, '0') + ':' + (i & 1 ? '30' : '00') });
-          const set = () => {
-            const wk = week();
-            wk[d] = wk[d].slice(0, i) + brush + wk[d].slice(i + 1);
-            td.className = brush === '-' ? 'N' : brush;
-          };
-          td.addEventListener('pointerdown', (e) => { painting = true; set(); e.preventDefault(); });
-          td.addEventListener('pointerenter', () => { if (painting) set(); });
-          return td;
-        })));
-      });
+    function render() {
+      const w = shown();
+      const t = h('table.sched', h('tr', h('th'), h('th'), Array.from({ length: 24 }, (_, i) => h('th', { colspan: '2', style: { textAlign: 'left' } }, String(i)))));
+      DAYS.forEach((d, di) => EVS.forEach(([l, , name], r) => {
+        const idx = di * 5 + r;
+        const tr = h('tr.ev', r === 0 ? h('th', { rowspan: '5' }, DAY_NAMES[di]) : null, h('th', { title: name }, h('span.dot.ev-' + l)),
+          Array.from(w[idx]).map((c, i) => {
+            const td = h('td', { class: c === '-' ? 'N' : c, title: DAY_NAMES[di] + ' ' + name + ' ' + String(i >> 1).padStart(2, '0') + ':' + (i & 1 ? '30' : '00') });
+            const set = () => {
+              const s2 = shown(), ch2 = draw_l ? l : '-';
+              s2[idx] = s2[idx].slice(0, i) + ch2 + s2[idx].slice(i + 1);
+              td.className = ch2 === '-' ? 'N' : ch2;
+              lastDay = di;
+              spread();
+            };
+            td.addEventListener('pointerdown', (e) => { painting = true; set(); e.preventDefault(); });
+            td.addEventListener('pointerenter', () => { if (painting) set(); });
+            return td;
+          }));
+        if (r === 0) tr.classList.add('first');
+        t.appendChild(tr);
+      }));
       grid.textContent = '';
       grid.appendChild(t);
     }
+    function show() {
+      if (cur >= ch.n) all = weeks[kind][last].slice();
+      tabs.forEach((b, i) => b.classList.toggle('on', KINDS[i][0] === kind));
+      recBox.style.display = kind === 'record' ? '' : 'none';
+      snapBox.style.display = kind === 'snapshot' ? '' : 'none';
+      render();
+    }
     const up = () => { painting = false; };
     window.addEventListener('pointerup', up);
-    const showSub = () => { sub.checked = !!subs[Number(cam.value) - 1]; };
-    cam.onchange = () => { showSub(); draw(); };
-    showSub();
-    draw();
-    pane.appendChild(saveBar(async () => {
-      // A week that is all Continuous is no entry, as the on-screen page writes it.
-      const body = weeks.filter((w) => DAYS.some((d) => w[d] && w[d] !== 'C'.repeat(48)));
-      const r = await VG.api('PUT', '/config/schedule', body);
-      if (!r.ok) { showErrors(pane, r); return; }
-      weeks = r.data;
-      // The sub-streams, where changed: empty slots made up to a channel set.
-      const list = cams.slice();
-      let changed = false;
-      subs.forEach((on, i) => {
-        if (!!on === (list[i] ? list[i].record_sub === 'on' : false)) return;
-        while (list.length <= i) list.push({ protocol: '' });
-        list[i] = Object.assign({}, list[i], { record_sub: on ? 'on' : 'off' });
-        changed = true;
-      });
-      if (changed) {
-        const rc = await VG.api('PUT', '/config/cameras', list);
-        if (!rc.ok) { showErrors(pane, rc); return; }
-        cams = rc.data;
+    show();
+    // A week as it is by default is no entry; a Record week with nothing drawn is its continuous row, empty.
+    function entries() {
+      const out = list.filter((e) => e.camera > ch.n);
+      for (const [k] of KINDS) for (let c = 0; c < ch.n; ++c) {
+        const w = weeks[k][c];
+        if (JSON.stringify(w) === JSON.stringify(blank(k))) continue;
+        const used = EVS.map((_, r) => DAYS.some((_, d) => w[d * 5 + r] !== OFF));
+        if (!used.some((x) => x)) used[0] = true;
+        EVS.forEach(([, ev], r) => {
+          if (!used[r]) return;
+          const e = { camera: c + 1, kind: k, event: ev };
+          DAYS.forEach((d, di) => { e[d] = w[di * 5 + r]; });
+          out.push(e);
+        });
       }
-      draw();
+      return out;
+    }
+    pane.appendChild(saveBar(async () => {
+      if (JSON.stringify(weeks) !== stored) {
+        const r = await VG.api('PUT', '/config/schedule', entries());
+        if (!r.ok) { showErrors(pane, r); return; }
+        list = r.data;
+        load(list);
+      }
+      if (Number(pre.value) !== rec.pre_s || Number(post.value) !== rec.post_s) {
+        const r = await VG.api('PUT', '/config/record', Object.assign({}, rec, { pre_s: Number(pre.value), post_s: Number(post.value) }));
+        if (!r.ok) { showErrors(pane, r); return; }
+        rec = r.data;
+      }
+      if (Number(every.value) !== snap.interval) {
+        const r = await VG.api('PUT', '/config/snapshot', Object.assign({}, snap, { interval: Number(every.value) }));
+        if (!r.ok) { showErrors(pane, r); return; }
+        snap = r.data;
+      }
+      show();
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
     return () => window.removeEventListener('pointerup', up);
+  }
+
+  // Record mode: per channel, the main and the sub stream Auto (the Record week), Manual (always) or Stop,
+  // and snapshots On (by the Snapshot week) or Off; kept in cameras[], an empty slot made for a channel
+  // without a camera.
+  const RM = [['record_main', 'Main stream', [['auto', 'Auto'], ['manual', 'Manual'], ['stop', 'Stop']], 'auto'],
+    ['record_sub', 'Sub stream', [['auto', 'Auto'], ['manual', 'Manual'], ['stop', 'Stop']], 'stop'],
+    ['snapshots', 'Snapshot', [['on', 'On'], ['off', 'Off']], 'on']];
+  async function recordMode(pane) {
+    const ch = await channelList();
+    let cams = ch.cams;
+    title(pane, 'Record mode', 'Auto: recorded by the schedule\'s Record week; Manual: all the time; Stop: never. The sub stream is ' +
+      'recorded beside the main one, into chunks of its own: for playback over slow links, and kept longer where a disk quota says so. ' +
+      'Snapshot On: pictures by the schedule\'s Snapshot week. All sets every channel; a channel without a camera keeps its own for the ' +
+      'camera added later.');
+    const val = RM.map(([key, , , def]) => Array.from({ length: ch.n }, (_, i) => (cams[i] && cams[i][key]) || def));
+    const t = h('table.rmode');
+    const head = h('tr', h('th'), h('th', 'All'));
+    for (let i = 0; i < ch.n; ++i) head.appendChild(h('th', { class: ch.has(i) ? '' : 'nocam', title: ch.has(i) ? '' : 'No camera yet' }, String(i + 1)));
+    t.appendChild(head);
+    const radios = [];
+    RM.forEach(([key, name, opts], p) => {
+      t.appendChild(h('tr', h('th.sec', { colspan: String(ch.n + 2) }, name)));
+      radios[p] = [];
+      opts.forEach(([v, label]) => {
+        const tr = h('tr', h('td.lbl', label));
+        for (let col = -1; col < ch.n; ++col) {
+          const r = h('input', { type: 'radio', value: v, name: key + (col < 0 ? '-all' : '-' + col), dataset: { path: col < 0 ? '' : 'cameras[' + col + '].' + key } });
+          r.onchange = () => { for (let c = 0; c < ch.n; ++c) if (col < 0 || c === col) val[p][c] = v; sync(); };
+          radios[p].push([r, col, v]);
+          tr.appendChild(h('td', r));
+        }
+        t.appendChild(tr);
+      });
+    });
+    function sync() {
+      radios.forEach((rs, p) => rs.forEach(([r, col, v]) => { r.checked = col < 0 ? val[p].every((x) => x === v) : val[p][col] === v; }));
+    }
+    sync();
+    pane.appendChild(h('div.scroll', t));
+    pane.appendChild(saveBar(async () => {
+      const list = cams.slice();
+      let changed = false;
+      for (let c = 0; c < ch.n; ++c) RM.forEach(([key, , , def], p) => {
+        const was = list[c] ? list[c][key] || def : def;
+        if (val[p][c] === was) return;
+        while (list.length <= c) list.push({ protocol: '' });
+        list[c] = Object.assign({}, list[c], { [key]: val[p][c] });
+        changed = true;
+      });
+      if (changed) {
+        const r = await VG.api('PUT', '/config/cameras', list);
+        if (!r.ok) { showErrors(pane, r); return; }
+        cams = r.data;
+      }
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
   }
 
   // ---- Network -----------------------------------------------------------------------
@@ -670,15 +839,25 @@
   // the form as it is, Remove asks first (DELETE).
   async function nasPage(pane) {
     const s = (await sections()).nas;
-    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share.');
+    const ch = await channelList();
+    title(pane, 'Network storage', 'SMB and NFS shares, each mounted at /mnt/nas/<name>: a recording path under it records onto the share. FTP servers are not mounted: the snapshots and recordings of the channels and events chosen are uploaded to them.');
     const box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
     pane.appendChild(box);
     pane.appendChild(h('div.acts', add));
     pane.appendChild(editor);
     let data = null, timer;
-    const where = (x) => (x.type === 'nfs' ? x.server + ':' + x.share : '//' + x.server + '/' + x.share.replace(/^\/+/, ''));
-    const kind = (x) => (x.type === 'nfs' ? 'NFSv' + x.nfs_version : 'SMB');
+    const where = (x) => (x.type === 'ftp' ? 'ftp://' + x.server + (x.port && x.port !== 21 ? ':' + x.port : '') + '/' + (x.path || '').replace(/^\/+/, '')
+      : x.type === 'nfs' ? x.server + ':' + x.share : '//' + x.server + '/' + x.share.replace(/^\/+/, ''));
+    const kind = (x) => (x.type === 'ftp' ? 'FTP' : x.type === 'nfs' ? 'NFSv' + x.nfs_version : 'SMB');
     function state(x) {
+      if (x.type === 'ftp') {
+        // Not mounted: how its uploads go.
+        const u = x.upload || {};
+        if (u.fails && u.error) return h('span', h('span.dot.bad'), u.error);
+        if (!((x.video_cameras && x.video_events) || (x.snapshot_cameras && x.snapshot_events))) return h('span', h('span.dot.none'), 'uploads off');
+        if (u.done || u.queued) return h('span', h('span.dot.ok'), (u.done || 0) + ' uploaded' + (u.queued ? ', sending...' : ''));
+        return h('span', h('span.dot.none'), 'nothing to upload yet');
+      }
       if (x.mounted) return h('span', h('span.dot.ok'), 'mounted' + (x.protocol ? ', ' + x.protocol : ''));
       if (x.status && x.status.last && !x.status.ok) return h('span', h('span.dot.bad'), x.status.result);
       return h('span', h('span.dot.none'), x.status && x.status.last ? 'not mounted: trying again' : 'mounting...');
@@ -702,20 +881,46 @@
       editor.textContent = '';
       const doc = {};
       for (const f of s.fields) doc[f.key] = x ? x[f.key] : f.default;
-      const f = objForm(s, doc);
+      // FTP's uploads: Video and Snapshots, each the Schedule's channel
+      // picker and its kinds of event (their dots and names).
+      const UPS = [['Upload video', 'video_cameras', 'video_events', 'Recordings of these channels: a clip of each event ticked '
+        + '(record.pre_s before it to record.post_s after it); Continuous: the recording itself, a clip per record.block_min '
+        + 'minutes (blocks by time; else an hour), uploaded as each ends.'],
+      ['Upload snapshots', 'snapshot_cameras', 'snapshot_events', 'Snapshots of these channels: Continuous, the Snapshot '
+        + 'week\'s pictures every interval; an event, the pictures taken for it. One taken by hand goes whatever is ticked.']];
+      const ups = UPS.map(([label, ck, ek, help]) => {
+        const on = chansSet(doc[ck], ch.n), evs = new Set(String(doc[ek] || '').split(/[ ,]+/));
+        const boxes = EVS.map(([l, key, name]) => {
+          const cb = h('input', { type: 'checkbox' });
+          cb.checked = evs.has(key);
+          return [key, cb, h('label', { style: { marginRight: '12px', whiteSpace: 'nowrap' } }, cb, ' ', h('span.dot.ev-' + l), name)];
+        });
+        return { el: row(label, h('div', chanTicks(ch, on), h('div.acts', boxes.map((b) => b[2]))), help, ck),
+          get: () => ({ [ck]: chansText(on, ch.n), [ek]: boxes.filter((b) => b[1].checked).map((b) => b[0]).join(',') }) };
+      });
+      const f = objForm(s, doc, null, UPS.flatMap((u) => [u[1], u[2]]));
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace(/^nas\[\]\./, '');
+      for (const u of ups) f.el.appendChild(u.el);
+      const own = () => Object.assign(f.own(), ...ups.map((u) => u.get()));
+      // Each type's fields; User and Password greyed for a guest or an anonymous login.
+      const only = { smb: ['user', 'password', 'guest', 'share', 'options'], nfs: ['share', 'nfs_version', 'options'],
+        ftp: ['user', 'password', 'anonymous', 'port', 'path', ...UPS.map((u) => u[1])] };
+      const typed = new Set(Object.values(only).flat());
       const show = () => {
-        const v = f.own(), nfs = v.type === 'nfs', sup = data && data.support;
+        const v = f.own(), nfs = v.type === 'nfs', ftp = v.type === 'ftp', sup = data && data.support;
+        const off = ftp ? !!v.anonymous : !nfs && !!v.guest;
         for (const r of f.el.querySelectorAll('.row')) {
           const k = r.dataset.path;
-          r.classList.toggle('hidden', nfs ? ['user', 'password', 'guest'].includes(k) : k === 'nfs_version');
+          r.classList.toggle('hidden', typed.has(k) && !only[v.type || 'smb'].includes(k));
+          if (k === 'user' || k === 'password') for (const i of r.querySelectorAll('input')) i.disabled = off;
         }
-        const ok = !sup || (nfs ? sup['nfs' + v.nfs_version] : sup.smb);
+        const ok = !sup || (ftp ? sup.ftp : nfs ? sup['nfs' + v.nfs_version] : sup.smb);
         warn.textContent = ok && !ok.ok ? ok.why : '';
         save.disabled = !!(ok && !ok.ok);
       };
       const warn = h('p.err'), save = h('button.primary', { type: 'button', on: { click: async () => {
-        const v = f.own();
+        const v = own();
+        if (v.type !== 'ftp') for (const u of UPS) { delete v[u[1]]; delete v[u[2]]; }
         const r = x ? await VG.api('PUT', '/storage/nas/' + encodeURIComponent(x.name), v) : await VG.api('POST', '/storage/nas', v);
         if (!r.ok) { showErrors(editor, r); return; }
         editor.textContent = '';
@@ -728,7 +933,7 @@
       editor.appendChild(warn);
       editor.appendChild(h('div.acts', save,
         h('button', { type: 'button', on: { click: async () => {
-          const r = await VG.api('POST', '/storage/nas/test', Object.assign(f.own(), x ? { stored: x.name } : {}));
+          const r = await VG.api('POST', '/storage/nas/test', Object.assign(own(), x ? { stored: x.name } : {}));
           if (!r.ok && r.status !== 202) { showErrors(editor, r); return; }
           VG.toast('Test: started', 'ok');
           if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast('Test: ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }
@@ -738,7 +943,7 @@
       editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function remove(x) {
-      if (!confirm('Remove ' + x.name + '? It is unmounted; its files stay.')) return;
+      if (!confirm('Remove ' + x.name + '? ' + (x.type === 'ftp' ? 'Nothing more is uploaded to it' : 'It is unmounted') + '; its files stay.')) return;
       const r = await VG.api('DELETE', '/storage/nas/' + encodeURIComponent(x.name));
       if (!r.ok) { VG.toast(VG.why(r), 'bad'); return; }
       VG.toast('Removed', 'ok');
@@ -768,6 +973,29 @@
           h('td', k.system || !d.managed ? '' : [
             k.mount ? act(k, 'unmount', 'Unmount') : (k.fs ? act(k, 'mount', 'Mount') : null),
             act(k, 'format', 'Format', d.formats)]))))));
+      depth(await VG.api('GET', '/record/depth'));
+    }
+    // Estimated depth (record/depth): what each recorded channel brings in
+    // and the days each disk group keeps at that rate. Facts, as the
+    // recorder's Disk Manager shows them under its list.
+    function depth(r) {
+      if (!r.ok || !r.data.cameras.length) return;
+      const p = r.data, n1 = (x) => x.toFixed(1);
+      const mbit = (c) => ((c.main_kbps || 0) + (c.sub_kbps || 0)) / 1000;
+      const days = (x) => (x === undefined ? '-' : (x < 10 ? n1(x) : x.toFixed(0)) + (x === 1 ? ' day' : ' days'));
+      const rec = (c) => (c.main_kbps !== undefined && c.sub_kbps !== undefined ? 'main + sub' : c.sub_kbps !== undefined ? 'sub' : 'main');
+      box.appendChild(h('h4', 'Estimated depth'));
+      box.appendChild(h('table.t.depth', h('thead', h('tr', ['Channel', 'Recorded', 'Mbit/s', 'MB/h', 'GB/day'].map((x) => h('th', x)))),
+        h('tbody', p.cameras.map((c) => h('tr', h('td', 'CAM' + c.camera + (c.name ? ' ' + c.name : '')), h('td', rec(c)),
+          mbit(c) ? [h('td', n1(mbit(c))), h('td', c.mb_per_hour.toFixed(0)), h('td', n1(c.gb_per_day))]
+            : [h('td', 'no video'), h('td', '-'), h('td', '-')])),
+        h('tr', h('th', 'Total'), h('th', ''), h('th', n1(p.gb_per_day * 8000 / 86400)), h('th', p.mb_per_hour.toFixed(0)), h('th', n1(p.gb_per_day))))));
+      box.appendChild(h('table.t.depth', h('thead', h('tr', ['Group', 'Capacity', 'Takes a day', 'Depth'].map((x) => h('th', x)))),
+        h('tbody', p.groups.map((g) => h('tr', h('td', (g.name || 'main') + (g.redundant ? ' (copy)' : '')),
+          h('td', g.size_bytes ? gb(g.size_bytes) : 'no disk'), h('td', g.gb_per_day ? n1(g.gb_per_day) + ' GB' : '-'),
+          h('td', days(g.days)))))));
+      box.appendChild(h('p.muted', 'From what each recorded stream brings in now (over about 5 minutes), as if recorded all the time: '
+        + 'motion-only hours keep more.'));
     }
     function act(k, what, label, formats) {
       return h('button', { type: 'button', on: { click: async () => {
@@ -1201,9 +1429,23 @@
   S('recording', 'record', 'Recording', 'storage', sectionPage('record', {
     lead: 'Recording goes onto the disks, arrays and shares set to Record (on the recorder\'s Disk Manager), each in a directory of its own: there is no directory to set.',
     hide: ['path', 'allow_rootfs', 'sub_share'],
+    // Block size as on the recorder: the drop-down and the number its
+    // choice takes, minutes or MiB, in one row (docs/recording.md "Segments").
+    tweak: (f) => {
+      const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
+      if (!b || !rm || !rs) return;
+      const min = h('span', f.ws.block_min.el, ' min'), mb = h('span', f.ws.block_mb.el, ' MiB');
+      b.el.after(min, mb);
+      rm.remove();
+      rs.remove();
+      const show = () => { min.hidden = b.get() !== 'time'; mb.hidden = b.get() !== 'size'; };
+      b.el.addEventListener('change', show);
+      show();
+    },
   }), 10);
   S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
-  S('recording', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
+  S('recording', 'recmode', 'Record mode', 'storage', recordMode, 25);
+  S('storage', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
     empty: 'No quotas: every channel may use the whole disk.',
     fresh: (o, items) => {
       // A name of its own: quotaN, the first N not taken.
@@ -1211,7 +1453,7 @@
       while (items.some((x) => x.name === 'quota' + k)) ++k;
       o.name = 'quota' + k;
     },
-  }), 30);
+  }), 15);
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
     parts: [[null, ['output', 'ui_scale', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],

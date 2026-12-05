@@ -38,7 +38,8 @@ const char *ptz_state_name(ptz_state_t s) { return (unsigned)s < 5 ? k_state[s] 
 const char *ptz_cap_name(int bit) { return bit >= 0 && bit < PTZ_N_CAPS ? k_caps[bit] : ""; }
 const char *ptz_backend_name(ptz_backend_t b)
 {
-    return b == PTZ_BACKEND_NETIP ? "netip" : b == PTZ_BACKEND_ONVIF ? "onvif" : b == PTZ_BACKEND_DAHUA ? "dahua" : "";
+    return b == PTZ_BACKEND_NETIP ? "netip" : b == PTZ_BACKEND_ONVIF ? "onvif" : b == PTZ_BACKEND_DAHUA ? "dahua"
+         : b == PTZ_BACKEND_HIK ? "hikvision" : "";
 }
 
 const char *ptz_rc_text(int rc)
@@ -62,7 +63,8 @@ static long long mono_ms(void)
 
 /* ---- the backend for a camera --------------------------------------------------------- */
 
-static const ptz_drv_t *g_drv_netip = &ptz_drv_netip, *g_drv_onvif = &ptz_drv_onvif, *g_drv_dahua = &ptz_drv_dahua;
+static const ptz_drv_t *g_drv_netip = &ptz_drv_netip, *g_drv_onvif = &ptz_drv_onvif, *g_drv_dahua = &ptz_drv_dahua,
+                       *g_drv_hik = &ptz_drv_hik;
 
 void ptz_set_drivers(const ptz_drv_t *netip, const ptz_drv_t *onvif)
 {
@@ -75,14 +77,21 @@ void ptz_set_driver_dahua(const ptz_drv_t *dahua)
     g_drv_dahua = dahua ? dahua : &ptz_drv_dahua;
 }
 
+void ptz_set_driver_hik(const ptz_drv_t *hik)
+{
+    g_drv_hik = hik ? hik : &ptz_drv_hik;
+}
+
 ptz_backend_t ptz_backend_for(const ptz_camera_t *cam)
 {
     if (!cam_addr_set(&cam->addr) || !cam->enabled || !strcmp(cam->mode, "off")) return PTZ_BACKEND_NONE;
     if (!strcmp(cam->mode, "netip")) return PTZ_BACKEND_NETIP;
     if (!strcmp(cam->mode, "onvif")) return PTZ_BACKEND_ONVIF;
     if (!strcmp(cam->mode, "dahua")) return PTZ_BACKEND_DAHUA;
+    if (!strcmp(cam->mode, "hikvision")) return PTZ_BACKEND_HIK;
     if (cam_is(&cam->addr, "netip")) return PTZ_BACKEND_NETIP;
     if (cam_is(&cam->addr, "dahua")) return PTZ_BACKEND_DAHUA;
+    if (cam_is(&cam->addr, "hikvision")) return PTZ_BACKEND_HIK;
     if (cam_is(&cam->addr, "rtsp") || cam->addr.onvif_path[0] || cam->addr.onvif_port) return PTZ_BACKEND_ONVIF;
     return PTZ_BACKEND_NONE;
 }
@@ -90,7 +99,7 @@ ptz_backend_t ptz_backend_for(const ptz_camera_t *cam)
 static const ptz_drv_t *drv_of(ptz_backend_t b)
 {
     return b == PTZ_BACKEND_NETIP ? g_drv_netip : b == PTZ_BACKEND_ONVIF ? g_drv_onvif
-         : b == PTZ_BACKEND_DAHUA ? g_drv_dahua : NULL;
+         : b == PTZ_BACKEND_DAHUA ? g_drv_dahua : b == PTZ_BACKEND_HIK ? g_drv_hik : NULL;
 }
 
 /* ---- preset names ------------------------------------------------------------------- */
@@ -321,8 +330,9 @@ static void camera_key(ptz_slot_t *s)
     if (s->backend == PTZ_BACKEND_ONVIF && (a->onvif_path[0] || a->onvif_port)) port = a->onvif_port;
     else if (s->backend == PTZ_BACKEND_NETIP && !cam_is(a, "netip")) port = 34567;
     else if (s->backend == PTZ_BACKEND_DAHUA && !cam_is(a, "dahua")) port = 37777;
-    if ((s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA) &&
-        (cam_is(a, "netip") || cam_is(a, "dahua")))
+    else if (s->backend == PTZ_BACKEND_HIK) port = a->snapshot_port;
+    if ((s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA || s->backend == PTZ_BACKEND_HIK) &&
+        (cam_is(a, "netip") || cam_is(a, "dahua") || cam_is(a, "hikvision")))
         ch = a->channel;
     snprintf(s->key, sizeof s->key, "%s:%s:%d:%d", ptz_backend_name(s->backend), a->host, port, ch);
 }
@@ -851,7 +861,7 @@ int ptz_preset_goto(int ch, const char *token)
     return queue(ch, PTZ_CAP_PRESETS, &op);
 }
 
-/* NETIP and Dahua: the lowest preset number not in the list. Slot locked. */
+/* NETIP, Dahua and Hikvision: the lowest preset number not in the list. Slot locked. */
 static void free_number(const ptz_slot_t *s, char *out, size_t cap)
 {
     for (int n = 1; n <= 255; ++n) {
@@ -881,7 +891,7 @@ int ptz_preset_set(int ch, const char *token, const char *name)
     int rc;
     ptz_slot_t *s = ready(ch, PTZ_CAP_PRESETS, &rc);
     if (!s) return rc;
-    if (s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA) {
+    if (s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA || s->backend == PTZ_BACKEND_HIK) {
         char *end;
         long n = op.token[0] ? strtol(op.token, &end, 10) : 0;
         if (op.token[0] && (*end || n < 1 || n > 255)) rc = PTZ_EINVAL;

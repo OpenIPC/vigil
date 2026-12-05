@@ -515,15 +515,22 @@ the U-Boot environment does not say). The rows that have run on a board are list
 declares nothing is an NVR of its `max_channels`.
 
 **The catalogue** (`src/core/chmode.c`, pure): every row that fits. All the
-analog inputs of a row share one format, and a row has all the inputs,
-half of them, or none; IP cameras come in 1, 2, 4, 8, 16, 32, 36 or 64
+analog inputs of a row share one format, and a row has all the inputs or
+none: a DVR never offers fewer channels than it has inputs, so a row
+without them has at least as many IP cameras; IP cameras come in 1, 2, 4, 8, 16, 32, 36 or 64
 (an NVR's counts are 1, 4, 8, 9, 16, 25, 32, 36, 64); for each analog part the row
 without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a
-quarter-size sub-stream each, at 25 fps), the decoder its IP cameras, the
+quarter-size sub-stream each, at 25 fps), the decoder its IP cameras (each
+at its sub-stream, D1 at most, and one at its main stream: only one large
+tile or full screen decodes a main stream at a time; the decoders' pools
+the same, `hal_mode.h` `HAL_SUB_W`), the
 channels the platform's, and its media memory (in whole MB, or the
-platform's step) leaves Linux at least its least.
+platform's step) leaves Linux at least its least. Where the encoder does
+not take every input at 25 fps, the row caps their frame rate to the most
+it takes (`chmode_analog_fps`, at least 6 fps) instead of dropping inputs,
+and says so ("8x1080N at 15 fps"); the platform encodes at that rate.
 
 **The memory split.** The MMZ a mode needs is what Linux's share leaves of
 the RAM: on OpenIPC, U-Boot boots Linux with `mem=${osmem}` and
@@ -669,7 +676,7 @@ shape of older files' URLs without the credentials
 |---|---|---|
 | `rtsp`: `host`, `port` (554), `path`, `sub_path` | RTSP, RTP interleaved over TCP; Basic and Digest auth; H.264 and H.265; sound: G.711, AAC, Opus | `source_rtsp.c`, `rtsp_client.c`, `rtp_depay.c`, `rtp_audio.c` |
 | `netip`: `host`, `port` (34567), `channel`, `stream` (`main`, `sub`) | Xiongmai NETIP / DVRIP: XM cameras and DVRs, and OpenIPC majestic with `netip` enabled; sound: G.711, AAC, Opus | `source_netip.c` |
-| `dahua`: `host`, `port` (37777), `channel`, `stream` (`main`, `sub`) | Dahua's private protocol ("DVRIP", TCP 37777): Dahua cameras and recorders and their OEMs, both of the dialects their live view comes in; DHAV frames; sound: G.711, AAC; the camera's events, title and clock on the same login | `source_dahua.c`, `dahua_ctl.c`, `dahua_proto.c` |
+| `dahua`: `host`, `port` (37777), `channel`, `stream` (`main`, `sub`), `transport` (`auto`, `dhip`, `dvrip`) | Dahua's private protocol: Dahua cameras and recorders and their OEMs. The login and the JSON-RPC (events, title, clock, PTZ, settings) over DHIP (the newer framing; its own port 5000, or 37777 beside DVRIP) or DVRIP (TCP 37777), `auto` trying DHIP first; the video over DVRIP's second connection, both of the dialects live view comes in (DHIP carries no media); DHAV frames; sound: G.711, AAC | `source_dahua.c`, `dahua_ctl.c`, `dahua_proto.c` |
 | `capture`: `channel` N | Local video input N of the board (DVR) | `source_capture.c` → `hal_capture.h` |
 
 A driver implements `source_ops_t` (`source.h`): `create` checks the address,
@@ -680,8 +687,8 @@ HTTP-FLV, …) means writing one new `source_<name>.c` and listing it in
 `source.c`. Nothing else changes.
 
 **Discovery** is not a source: `discovery.c` finds cameras (NETIP, ONVIF
-WS-Discovery, Dahua DHIP: added by its RTSP path, or over Dahua's own
-protocol with `discovery.dahua_native`), changes their addresses and adds them to the
+WS-Discovery, Dahua DHIP: added over Dahua's own protocol, or by its RTSP
+path with `discovery.dahua_native` off), changes their addresses and adds them to the
 cameras section through the configuration store, as the API and the
 settings pages do. Its network work runs as jobs on a thread of its own;
 the API (`api_disc.c`) and the UI (through `ui_model.h`) start them and
@@ -848,12 +855,16 @@ adding a platform is covered in [porting.md](porting.md).
   restart (the camera's sealed password too); none in the clear in a file,
   the log or the API (`tests/secrets_test.py`).
 - `dahua`: Dahua's private protocol: the login's hashes against published
-  vectors, the packets against captured layouts, the DHAV demuxer on
+  vectors, DHIP's header and its login's password for each encryption
+  (Default, OldDigest, Plain, Basic) against values worked out apart, the
+  `transport=` of a dahua:// URL, the packets against captured layouts, the DHAV demuxer on
   frames cut at every byte with garbage and damaged frames between, the
   events, the PTZ codes, the control connection reading answers in parts
   and the device's own calls. `dahua_e2e`: `vigild` against
   `tests/dahua_server.py`, fake Dahua cameras of both dialects: logins
-  (a wrong password too), both streams through the RTSP server (ffprobe),
+  (a wrong password too), DHIP on its own port and beside DVRIP (Default
+  and OldDigest logins, a wrong password refused over DHIP without a DVRIP
+  try after it, events and the title over DHIP, the video over DVRIP), both streams through the RTSP server (ffprobe),
   the channels' names, the clock, events, PTZ, the LAN search and adding
   over Dahua's own protocol, a test by hand, a camera dropping every connection.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera

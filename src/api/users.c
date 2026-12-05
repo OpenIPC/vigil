@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <mbedtls/sha256.h>
+
 #include "auth.h"
 #include "cJSON.h"
 #include "config.h"
@@ -215,6 +217,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static users_db_t      g_db;
 static char            g_path[192];
 static struct stat     g_st;            /* of the file as loaded; st_ino 0: none */
+static unsigned char   g_hash[32];      /* its contents' SHA-256 */
 static int             g_loaded, g_bad;
 static unsigned        g_gen = 1;
 
@@ -287,6 +290,52 @@ int users_same_file(const struct stat *a, const struct stat *b)
     return a->st_ino == b->st_ino && a->st_dev == b->st_dev && a->st_size == b->st_size &&
            a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
            a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+void users_file_hash(const char *path, unsigned char h[32])
+{
+    memset(h, 0, 32);
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+    if (!f) return;
+    /* The account files are small: read whole (up to 1 MiB; a larger one
+     * hashes as none, so a version check by its contents fails safe, as a
+     * change), hashed in one call, the one mbedTLS 2 and 3 both have. */
+    size_t cap = (1u << 20) + 1, n = 0;
+    unsigned char *buf = malloc(cap);
+    if (buf) {
+        n = fread(buf, 1, cap, f);
+        if (!ferror(f) && n < cap) mbedtls_sha256(buf, n, h, 0);
+        else memset(h, 0xFF, 32);       /* unreadable or too large: matches no stored hash of a read file */
+        secret_wipe(buf, n);
+        free(buf);
+    }
+    fclose(f);
+}
+
+static int whole_seconds(const struct timespec *a, const struct timespec *b)
+{
+    return a->tv_sec == b->tv_sec && (!a->tv_nsec || !b->tv_nsec);
+}
+
+int users_same_version(const char *path, const struct stat *now, const struct stat *was,
+                       const unsigned char was_hash[32])
+{
+    if (now->st_ino != was->st_ino || now->st_size != was->st_size) return 0;
+    if (now->st_mtim.tv_sec == was->st_mtim.tv_sec && now->st_mtim.tv_nsec == was->st_mtim.tv_nsec &&
+        now->st_ctim.tv_sec == was->st_ctim.tv_sec && now->st_ctim.tv_nsec == was->st_ctim.tv_nsec)
+        return 1;
+    int mt = now->st_mtim.tv_nsec == was->st_mtim.tv_nsec ? now->st_mtim.tv_sec == was->st_mtim.tv_sec
+                                                          : whole_seconds(&now->st_mtim, &was->st_mtim);
+    int ct = now->st_ctim.tv_nsec == was->st_ctim.tv_nsec ? now->st_ctim.tv_sec == was->st_ctim.tv_sec
+                                                          : whole_seconds(&now->st_ctim, &was->st_ctim);
+    if (!mt || !ct) return 0;
+    unsigned char h[32], d = 0, all = 0xFF;
+    users_file_hash(path, h);
+    for (int i = 0; i < 32; ++i) {
+        d |= (unsigned char)(h[i] ^ was_hash[i]);
+        all &= h[i];
+    }
+    return d == 0 && all != 0xFF;       /* not hashed (unreadable, too large): a change */
 }
 
 static void wipe(void *p, size_t n) { secret_wipe(p, n); }
@@ -420,6 +469,7 @@ static users_rc_t save_locked(users_db_t *db, users_err_t *e)
     g_db = *db;
     struct stat st;
     if (stat(g_path, &st) == 0) g_st = st;
+    users_file_hash(g_path, g_hash);
     ++g_gen;
     return USERS_OK;
 }
@@ -432,9 +482,16 @@ static int load_locked(const char *path)
     int there = stat(path, &st) == 0;
     if (g_loaded && !strcmp(path, g_path) && (there ? users_same_file(&st, &g_st) : g_st.st_ino == 0))
         return g_bad ? -1 : 0;
+    /* The same file read again without its times' nanoseconds (jffs2,
+     * after its inode left the cache): not a change, nobody signed out. */
+    if (g_loaded && there && g_st.st_ino && !strcmp(path, g_path) && users_same_version(path, &st, &g_st, g_hash)) {
+        g_st = st;
+        return g_bad ? -1 : 0;
+    }
     snprintf(g_path, sizeof g_path, "%s", path);
     g_st = st;
     if (!there) g_st.st_ino = 0;
+    users_file_hash(there ? path : NULL, g_hash);
     g_loaded = 1;
     g_bad = 0;
     ++g_gen;

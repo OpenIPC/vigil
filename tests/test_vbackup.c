@@ -470,6 +470,50 @@ static void test_limits(void)
 /* What a job cannot finish whole: every name taken, more parts than a
  * job may have. It fails saying so; nothing earlier is replaced and no
  * file stands for more than it holds. */
+/* A source that knows segments (record.block): touching ones are rows
+ * and files of their own, with their kinds; two event windows inside one
+ * stay that segment's. */
+static void test_segments(void)
+{
+    bak_req_t *r = malloc(sizeof *r);
+    bak_file_t f[8];
+    bak_job_t j;
+    int nf;
+    fake_reset();
+    g_f.cam[3][0].n = 3;
+    g_f.cam[3][0].s[0] = (bak_span_t){ AT(0), AT(10), 0, AT(0), 0, 0 };
+    g_f.cam[3][0].s[1] = (bak_span_t){ AT(10), AT(20), 0, AT(10), 1, 1u << 1 };
+    g_f.cam[3][0].s[2] = (bak_span_t){ AT(20), AT(30), 0, AT(20), 0, 0 };
+    g_f.cam[3][0].rate = 1000;
+    bak_query_t q = { 1u << 2, 0, AT(5), AT(25), 0, 5, 10 };
+    bak_row_t *rows;
+    int n = bak_search(&q, &rows);
+    CHECK(n == 3 && rows[0].from_us == AT(5) && rows[0].to_us == AT(10) && !rows[0].event && rows[1].event &&
+              rows[1].events == 1u << 1 && rows[1].seg_us == AT(10) && rows[2].to_us == AT(25),
+          "three segments, cut to the range, with their kinds: %d", n);
+    free(rows);
+    req_init(r);
+    add(r, 3, 0, AT(0), AT(30));
+    int st = run_req(r, &j, f, 8, &nf);
+    CHECK(st == BAK_DONE && nf == 3 && !strcmp(f[0].name, "CAM3_20261128-140000-141000.mp4") &&
+              !strcmp(f[1].name, "CAM3_20261128-141000-142000.mp4") && f[2].from_us == AT(20),
+          "a file per segment: %d (%s)", nf, nf ? f[0].name : "");
+    /* Events: two windows in the event segment with video between are two
+     * files; none spans two segments. */
+    g_f.n_ev = 2;
+    g_f.ev[0].cam = 3, g_f.ev[0].e = (bak_event_t){ AT(12), 1000, 1 };
+    g_f.ev[1].cam = 3, g_f.ev[1].e = (bak_event_t){ AT(19) + S(55), 1000, 1 };
+    req_init(r);
+    r->events = 1u << 1;
+    r->pre_s = 5;
+    r->post_s = 10;
+    add(r, 3, 0, AT(0), AT(30));
+    st = run_req(r, &j, f, 8, &nf);
+    CHECK(st == BAK_DONE && nf == 3 && f[1].to_us == AT(20) && f[2].from_us == AT(20),
+          "a window across two segments: a file in each (%d)", nf);
+    free(r);
+}
+
 static void test_ends(void)
 {
     bak_req_t *r = malloc(sizeof *r);
@@ -549,6 +593,7 @@ int main(void)
     test_names();
     test_search();
     test_jobs();
+    test_segments();
     test_limits();
     test_ends();
 

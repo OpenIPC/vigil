@@ -98,7 +98,8 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
 {
     unsigned total = 0;
     chmode_row_t cur;
-    if (chmode_check(b, row, 0, CHANNEL_MAX, err, cap) < 0) return MGMT_EINVAL;
+    /* Checked against the board's RAM (totalmem), not the platform's guess
+     * at it: a 256 MB Hi3520DV300 runs rows its 128 MB guess would not. */
     vigil_config_t *c = current(b, &cur, &total, 0);
     if (!c) {
         snprintf(err, cap, "out of memory");
@@ -237,9 +238,23 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
         char boot[512], bwhy[160];
         env_str("bootargs", boot, sizeof boot);
         if (!mgmt_mode_bootargs_ok(boot, bwhy, sizeof bwhy)) {
-            snprintf(err, cap, "%s: the new memory split (osmem %uM) would not take effect; nothing changed", bwhy, os);
-            free(c);
-            return MGMT_EFAIL;
+            /* bootargs pin the kernel's mem= (a vendor U-Boot's, set by
+             * hand): the split in force stays, and a mode that fits it
+             * runs on it (a 256 MB AHB7004T-MH-V2 at mem=96M has 160 MB of
+             * media memory for 8x1080N's 144). */
+            char cmdline[2048] = "";
+            if (sys_read("/proc/cmdline", cmdline, sizeof cmdline) < 0) cmdline[0] = 0;
+            unsigned pin = (unsigned)(chmode_cmdline_mem_kb(cmdline) >> 10);
+            unsigned tot = total ? total : b->mem_mb;
+            if (pin && pin < tot && tot - pin >= mmz && pin >= b->os_min_mb) {
+                set_os = 0;
+                os = pin;
+            } else {
+                snprintf(err, cap, "%s: the new memory split (osmem %uM) would not take effect; nothing changed", bwhy,
+                         os);
+                free(c);
+                return MGMT_EFAIL;
+            }
         }
     }
     /* The RAM the split was worked out on, where the environment does not

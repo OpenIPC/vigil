@@ -88,6 +88,43 @@ static void remap_list(char *s, size_t cap, const int *map)
         if (out >> c & 1) n += (size_t)snprintf(s + n, cap - n, "%s%d", n ? "," : "", c + 1);
 }
 
+/* Everything that names a channel follows it: `map` old 0-based -> new,
+ * -1 gone (its schedules and alarm rules go too). */
+static void remap_refs(vigil_config_t *c, const int *map)
+{
+    int ns = 0;
+    for (int i = 0; i < c->n_schedules; ++i) {
+        int k = c->schedule[i].camera - 1;
+        if (k < 0 || k >= CHANNEL_MAX || map[k] < 0) continue;
+        c->schedule[ns] = c->schedule[i];
+        c->schedule[ns++].camera = map[k] + 1;
+    }
+    c->n_schedules = ns;
+    for (int i = 0; i < c->n_quotas; ++i) remap_list(c->quota[i].cameras, sizeof c->quota[i].cameras, map);
+    for (int i = 0; i < c->n_rec_groups; ++i) {
+        config_rec_group_t *g = &c->rec_group[i];
+        remap_list(g->cameras, sizeof g->cameras, map);
+        remap_list(g->sub, sizeof g->sub, map);
+        remap_list(g->snap, sizeof g->snap, map);
+    }
+    for (int i = 0; i < c->n_nas; ++i) {
+        remap_list(c->nas[i].video_cams, sizeof c->nas[i].video_cams, map);
+        remap_list(c->nas[i].snap_cams, sizeof c->nas[i].snap_cams, map);
+    }
+    int nr = 0;
+    for (int i = 0; i < c->n_alarm_rules; ++i) {
+        config_alarm_rule_t *r = &c->alarm_rule[i];
+        int k = r->camera - 1;
+        if (r->camera > 0 && (k >= CHANNEL_MAX || map[k] < 0)) continue;
+        if (r->camera > 0) r->camera = map[k] + 1;
+        remap_list(r->record_cameras, sizeof r->record_cameras, map);
+        int pk = r->ptz_camera - 1;
+        r->ptz_camera = pk >= 0 && pk < CHANNEL_MAX && map[pk] >= 0 ? map[pk] + 1 : 0;
+        c->alarm_rule[nr++] = *r;
+    }
+    c->n_alarm_rules = nr;
+}
+
 int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_plan_t *p)
 {
     if (chmode_row_channels(row) > CHANNEL_MAX) return -1;
@@ -163,29 +200,7 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
     free(old);
 
     /* Everything that names a channel follows it. */
-    int ns = 0;
-    for (int i = 0; i < c->n_schedules; ++i) {
-        int k = c->schedule[i].camera - 1;
-        if (k < 0 || k >= CHANNEL_MAX || map[k] < 0) continue;
-        c->schedule[ns] = c->schedule[i];
-        c->schedule[ns++].camera = map[k] + 1;
-    }
-    c->n_schedules = ns;
-    for (int i = 0; i < c->n_quotas; ++i) remap_list(c->quota[i].cameras, sizeof c->quota[i].cameras, map);
-    for (int i = 0; i < c->n_rec_groups; ++i)
-        remap_list(c->rec_group[i].cameras, sizeof c->rec_group[i].cameras, map);
-    int nr = 0;
-    for (int i = 0; i < c->n_alarm_rules; ++i) {
-        config_alarm_rule_t *r = &c->alarm_rule[i];
-        int k = r->camera - 1;
-        if (r->camera > 0 && (k >= CHANNEL_MAX || map[k] < 0)) continue;
-        if (r->camera > 0) r->camera = map[k] + 1;
-        remap_list(r->record_cameras, sizeof r->record_cameras, map);
-        int pk = r->ptz_camera - 1;
-        r->ptz_camera = pk >= 0 && pk < CHANNEL_MAX && map[pk] >= 0 ? map[pk] + 1 : 0;
-        c->alarm_rule[nr++] = *r;
-    }
-    c->n_alarm_rules = nr;
+    remap_refs(c, map);
     config_mode_set(&c->mode, row);
     config_channels_list(retired, c->mode.rec_retired, sizeof c->mode.rec_retired);
     return 0;
@@ -222,6 +237,31 @@ unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int 
 int config_analog_sub(const vigil_config_t *c)
 {
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i)
-        if (cam_is(&c->cameras[i].addr, "capture") && !strcmp(c->cameras[i].record_sub, "on")) return 1;
+        if (cam_is(&c->cameras[i].addr, "capture") && strcmp(c->cameras[i].record_sub, "stop") != 0) return 1;
+    return 0;
+}
+
+int config_swap_channels(vigil_config_t *c, int a, int b)
+{
+    if (a < 0 || b < 0 || a >= CHANNEL_MAX || b >= CHANNEL_MAX || a == b) return -1;
+    if (!strcmp(c->cameras[a].addr.protocol, "capture") || !strcmp(c->cameras[b].addr.protocol, "capture")) return -1;
+    int top = (a > b ? a : b) + 1;
+    if (top > c->n_cameras && !c->cameras[a].addr.protocol[0] && !c->cameras[b].addr.protocol[0]) return -1;
+    /* The recordings go with the camera: each keeps its store number. */
+    int oid[CHANNEL_MAX];
+    config_rec_ids(c, oid);
+    for (int k = c->n_cameras; k < top; ++k) memset(&c->cameras[k], 0, sizeof c->cameras[k]);
+    if (top > c->n_cameras) c->n_cameras = top;
+    config_camera_t t = c->cameras[a];
+    c->cameras[a] = c->cameras[b];
+    c->cameras[b] = t;
+    c->cameras[a].rec_id = c->cameras[a].addr.protocol[0] && oid[b] > 0 ? oid[b] : 0;
+    c->cameras[b].rec_id = c->cameras[b].addr.protocol[0] && oid[a] > 0 ? oid[a] : 0;
+    while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].addr.protocol[0]) --c->n_cameras;
+    int map[CHANNEL_MAX];
+    for (int i = 0; i < CHANNEL_MAX; ++i) map[i] = i;
+    map[a] = b;
+    map[b] = a;
+    remap_refs(c, map);
     return 0;
 }

@@ -114,6 +114,7 @@ typedef struct {
     unsigned       bw_shown[UI_MAX_CHANNELS][2];
     uint32_t       bw_t, bw_shown_t;
     int            bw_seeded;
+    int            focus_ch;        /* the row to focus at the next build (a moved camera), -1 */
 } chans_t;
 
 static chans_t *g_ch;               /* the open page, for the model's job timer */
@@ -122,13 +123,17 @@ static const ui_model_t *M(void) { return ui_model(); }
 
 static const char *proto_word(unsigned p)
 {
-    return p == UI_DISC_NETIP ? "NETIP" : p == UI_DISC_ONVIF ? "ONVIF" : p == UI_DISC_DHIP ? "DHIP" : "-";
+    return p == UI_DISC_NETIP  ? "NETIP"
+         : p == UI_DISC_ONVIF ? "ONVIF"
+         : p == UI_DISC_DHIP  ? "DHIP"
+         : p == UI_DISC_SADP  ? "SADP"
+                              : "-";
 }
 
 static void protos_text(unsigned bits, char *out, size_t cap)
 {
     out[0] = 0;
-    for (unsigned b = UI_DISC_NETIP; b <= UI_DISC_DHIP; b <<= 1)
+    for (unsigned b = UI_DISC_NETIP; b <= UI_DISC_SADP; b <<= 1)
         if (bits & b) {
             size_t n = strlen(out);
             snprintf(out + n, cap - n, "%s%s", n ? ", " : "", proto_word(b));
@@ -601,7 +606,7 @@ static const col_t k_dev_cols[] = {
 #define OP_COL 68
 static const col_t k_ch_cols[] = {
     { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", OP_COL }, { "Protocol", 70 }, { "State", 150 },
-    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 },
+    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 }, { "Order", OP_COL }, { "Enable", 64 },
 };
 
 /* The channel table's State column: 150 px at 100 %, and at a smaller UI
@@ -631,7 +636,8 @@ static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
     for (size_t i = 0; i < n; ++i) {
         lv_obj_t *l = tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
-        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera"))
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera") ||
+            !strcmp(cols[i].t, "Order") || !strcmp(cols[i].t, "Enable"))
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     return h;
@@ -707,10 +713,10 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 static const char *scheme_word(const char *proto)
 {
     if (!strcmp(proto, "netip")) return "NETIP";
-    /* The wire a channel uses: Dahua's own protocol is DVRIP (TCP 37777;
-     * its JSON-RPC rides inside it). DHIP is only discovery's, never a
-     * camera's connection; a Dahua camera added over RTSP says RTSP. */
-    if (!strcmp(proto, "dahua")) return "DVRIP";
+    /* Dahua's own protocol (DVRIP or DHIP underneath, dahua_ctl.h); a
+     * Dahua camera added over RTSP says RTSP. */
+    if (!strcmp(proto, "dahua")) return "Dahua";
+    if (!strcmp(proto, "hikvision")) return "Hikvision";
     if (!strcmp(proto, "rtsp")) return "RTSP";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
@@ -754,11 +760,12 @@ static void plus_on(chans_t *c, int ch)
 
 /* The cameras section saved again, with the channels in `clear` emptied
  * (their slots stay: the cameras after them keep their channels) and
- * channel `rename`'s name set to `name` (-1: none). */
-static ui_save_rc_t slots_save(chans_t *c, const char *clear, int rename, const char *name, ui_errors_t *errs)
+ * channel `set_ch`'s field `key` set to `val` (-1: none). */
+static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const char *key, const char *val,
+                               ui_errors_t *errs)
 {
     const ui_section_t *s = &M()->sections[c->sec];
-    int n = M()->item_count(c->sec), fname = field_of(c->sec, "name");
+    int n = M()->item_count(c->sec), fset = key ? field_of(c->sec, key) : -1;
     memset(errs, 0, sizeof *errs);
     if (n > UI_MAX_ITEMS) return UI_SAVE_FAILED;
     char **v = calloc((size_t)(n * s->n_fields) + 1, sizeof *v);
@@ -770,7 +777,7 @@ static ui_save_rc_t slots_save(chans_t *c, const char *clear, int rename, const 
         origin[i] = gone ? -1 : i;
         for (int f = 0; f < s->n_fields; ++f) {
             if (gone) snprintf(buf, sizeof buf, "%s", f == 0 || !s->fields[f].def ? "" : s->fields[f].def);
-            else if (i == rename && f == fname) snprintf(buf, sizeof buf, "%s", name);
+            else if (i == set_ch && f == fset) snprintf(buf, sizeof buf, "%s", val);
             else M()->get_value(c->sec, i, f, buf, sizeof buf);
             if (!(v[i * s->n_fields + f] = strdup(buf))) ok = 0;
         }
@@ -795,7 +802,7 @@ static void rm_now(void *u)
     rm_t *k = u;
     chans_t *c = k->c;
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, &errs);
+    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, NULL, &errs);
     if (rc == UI_SAVE_OK) {
         for (int ch = 0; ch < UI_MAX_CHANNELS; ++ch)
             if (k->ch[ch]) c->ch_checked[ch] = 0;
@@ -872,6 +879,54 @@ static void camset_cb(lv_event_t *e)
     ui_camset_open(btn_ch(e), UI_CAMSET_IMAGE);
 }
 
+/* Order: the channel's camera trades places with the one above or below
+ * (an empty channel too), its settings and recordings going with it. */
+static void move_ch(chans_t *c, int ch, int to)
+{
+    if (!M()->chan_swap || to < 0 || to >= n_channels() || slot_empty(c, ch)) return;
+    char err[96] = "";
+    if (M()->chan_swap(ch, to, c->gen, err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Not moved: %s", err[0] ? err : "error");
+    } else {
+        char t = c->ch_checked[ch];
+        c->ch_checked[ch] = c->ch_checked[to];
+        c->ch_checked[to] = t;
+        c->focus_ch = to;
+    }
+    chans_build(c);
+    buttons_sync(c);
+}
+
+static void up_cb(lv_event_t *e) { move_ch(lv_event_get_user_data(e), btn_ch(e), btn_ch(e) - 1); }
+
+static void down_cb(lv_event_t *e) { move_ch(lv_event_get_user_data(e), btn_ch(e), btn_ch(e) + 1); }
+
+/* Enable: a camera off keeps its channel and settings, its tile empty. */
+static void enable_set(chans_t *c, int ch, int on)
+{
+    ui_errors_t errs;
+    ui_save_rc_t rc = slots_save(c, NULL, ch, "enabled", on ? "1" : "0", &errs);
+    if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, "Channel %d %s", ch + 1, on ? "enabled" : "disabled");
+    else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, "Not changed: the channels changed meanwhile");
+    else ui_toast(UI_TOAST_BAD, "Not changed: %s", errs.n ? errs.e[0].msg : "error");
+    chans_build(c);
+    buttons_sync(c);
+}
+
+static void enable_cb(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    enable_set(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(sw),
+               lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static int slot_local(chans_t *c, int ch)
+{
+    char buf[16];
+    slot_value(c, ch, "protocol", buf, sizeof buf);
+    return !strcmp(buf, "capture");
+}
+
 /* A channel row's children. */
 enum { CH_NUM, CH_TICK, CH_IP, CH_OP, CH_PROTO, CH_STATE, CH_NAME, CH_DIAG };
 
@@ -927,6 +982,8 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
     else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_IMAGE);
+    else if (k == 'u' || k == 'U') move_ch(c, ch, ch - 1);
+    else if (k == 'j' || k == 'J') move_ch(c, ch, ch + 1);
 }
 
 static void chans_build(chans_t *c)
@@ -938,6 +995,9 @@ static void chans_build(chans_t *c)
     int focus = c->target;
     for (uint32_t i = 0; i < lv_obj_get_child_count(t); ++i)
         if (lv_obj_has_state(lv_obj_get_child(t, (int32_t)i), LV_STATE_FOCUSED)) focus = (int)i;
+    /* A camera moved: the keyboard follows it. */
+    if (c->focus_ch >= 0) focus = c->focus_ch;
+    c->focus_ch = -1;
     lv_obj_clean(t);
     memset(c->state_cell, 0, sizeof c->state_cell);
     memset(c->name_cell, 0, sizeof c->name_cell);
@@ -982,6 +1042,8 @@ static void chans_build(chans_t *c)
             tcell(r, "-", 0, UI_C(TEXT2));
             icon_col(r, 48);
             icon_col(r, 64);
+            icon_col(r, OP_COL);
+            icon_col(r, 64);
             continue;
         }
         slot_value(c, ch, "name", name, sizeof name);
@@ -995,6 +1057,21 @@ static void chans_build(chans_t *c)
         /* A local input has no settings of its own to set. */
         b = ibtn(icon_col(r, 64), &ui_icon_row_camset, VG_COLOR_TEXT, camset_cb, c, ch);
         if (!M()->camset || !strcmp(url, "capture")) lv_obj_add_state(b, LV_STATE_DISABLED);
+        /* Order: not an analog input's (the Mode's place), nor past one. */
+        lv_obj_t *oc = icon_col(r, OP_COL);
+        lv_obj_t *ub = ibtn(oc, &ui_icon_row_up, VG_COLOR_TEXT, up_cb, c, ch);
+        lv_obj_t *db = ibtn(oc, &ui_icon_row_down, VG_COLOR_TEXT, down_cb, c, ch);
+        if (!M()->chan_swap || local || ch == 0 || slot_local(c, ch - 1)) lv_obj_add_state(ub, LV_STATE_DISABLED);
+        if (!M()->chan_swap || local || ch + 1 >= n_channels() || slot_local(c, ch + 1))
+            lv_obj_add_state(db, LV_STATE_DISABLED);
+        char en[8];
+        slot_value(c, ch, "enabled", en, sizeof en);
+        lv_obj_t *sw = lv_switch_create(icon_col(r, 64));
+        lv_obj_set_size(sw, UI_PX(40), UI_PX(22));
+        lv_obj_set_user_data(sw, (void *)(intptr_t)ch);
+        if (strcmp(en, "0")) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        ui_focus_style(sw);
+        lv_obj_add_event_cb(sw, enable_cb, LV_EVENT_VALUE_CHANGED, c);
     }
     if (first) ui_gridnav_focus(t, first);
     lv_obj_scroll_to_y(t, sy, LV_ANIM_OFF);
@@ -1092,7 +1169,7 @@ static void title_save(void)
     snprintf(name, sizeof name, "%s", lv_textarea_get_text(g_title.ta));
     ui_popup_close();
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, NULL, g_title.ch, name, &errs);
+    ui_save_rc_t rc = slots_save(c, NULL, g_title.ch, "name", name, &errs);
     if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, "Channel %d: %s", g_title.ch + 1, name[0] ? name : "the camera's name");
     else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, "Not saved: the channels changed meanwhile");
     else ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
@@ -1716,11 +1793,12 @@ static void search_cb(lv_event_t *e)
         return;
     }
     if (!M()->disc_scan) return;
-    static const unsigned bits[] = { UI_DISC_NETIP | UI_DISC_ONVIF | UI_DISC_DHIP, UI_DISC_NETIP, UI_DISC_ONVIF,
-                                     UI_DISC_DHIP };
+    static const unsigned bits[] = { UI_DISC_NETIP | UI_DISC_ONVIF | UI_DISC_DHIP | UI_DISC_SADP, UI_DISC_NETIP,
+                                     UI_DISC_ONVIF, UI_DISC_DHIP, UI_DISC_SADP };
     uint32_t sel = lv_dropdown_get_selected(c->proto);
     char err[96] = "";
-    if (started(c, M()->disc_scan(bits[sel < 4 ? sel : 0], err, sizeof err), err) == 0) {
+    unsigned n = sizeof bits / sizeof bits[0];
+    if (started(c, M()->disc_scan(bits[sel < n ? sel : 0], err, sizeof err), err) == 0) {
         /* A new search starts from the list in address order; what it
          * finds then goes to the end. */
         devices_load(c, 1);
@@ -1977,6 +2055,7 @@ void ui_channels_open_at(int target)
     chans_t *c = lv_malloc_zeroed(sizeof *c);
     if (!c) return;
     c->jb = lv_malloc_zeroed(sizeof *c->jb);
+    c->focus_ch = -1;
     ui_page_t *p = ui_page_push("Channels");
     if (!p || !c->jb) {
         lv_free(c->jb);
@@ -2004,8 +2083,8 @@ void ui_channels_open_at(int target)
     lv_obj_t *r1 = row_box(sp, VG_SPACE_SM);
     pane_title(r1, &ui_icon_search, "Search");
     c->proto = lv_dropdown_create(r1);
-    lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP");
-    lv_obj_set_width(c->proto, UI_PX(150));
+    lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP (Dahua)\nSADP (Hikvision)");
+    lv_obj_set_width(c->proto, UI_PX(200));
     ui_focus_style(c->proto);
     lv_group_add_obj(p->group, c->proto);
     c->search = toolbar_btn(r1, c, LV_SYMBOL_REFRESH, "Search", search_cb);
@@ -2367,9 +2446,10 @@ static void autoadd_open(chans_t *c)
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
-static const char *const k_manual_opts = "NETIP (XMeye)\nONVIF\nDahua DVRIP (TCP 37777)\nDahua RTSP\nGeneric RTSP";
+static const char *const k_manual_opts =
+    "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
-                                     UI_MANUAL_RTSP };
+                                     UI_MANUAL_HIK, UI_MANUAL_RTSP };
 
 static uint32_t manual_index(int kind)
 {
@@ -2389,6 +2469,7 @@ typedef struct {
     lv_obj_t      *kb;
     lv_obj_t      *proto, *host, *port, *user, *pass, *devch, *mainp, *subp, *target, *name;
     lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint;
+    lv_obj_t      *transport, *row_transport;  /* Dahua's own protocol: Auto, DHIP, DVRIP */
     lv_obj_t      *test, *save, *result, *detail;
     lv_timer_t    *timer;
     unsigned       job;
@@ -2401,6 +2482,8 @@ typedef struct {
     ui_manual_t    orig;            /* editing: the fields as filled, to tell a change */
     unsigned       gen;             /* editing: the configuration's generation they came from */
     lv_obj_t      *more, *pass_hint;
+    lv_obj_t      *enable;          /* editing: the camera on or off */
+    int            was_on;
 } man_t;
 
 static int man_back(ui_page_t *p) { return osk_back(((man_t *)p->user)->kb); }
@@ -2421,6 +2504,8 @@ static void man_rows(man_t *m)
     int rtsp = m->kind == UI_MANUAL_RTSP;
     if (rtsp) lv_obj_add_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
+    if (m->kind == UI_MANUAL_DAHUA_TCP) lv_obj_remove_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *paths[] = { m->row_main, m->row_sub };
     for (int i = 0; i < 2; ++i) {
         if (rtsp) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
@@ -2431,7 +2516,8 @@ static void man_rows(man_t *m)
         "The streams are asked from the camera (GetProfiles, GetStreamUri).",
         "RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.",
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
-        "Dahua's own protocol: main and sub-stream, events and PTZ on its TCP port.",
+        "Dahua's own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.",
+        "RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -2476,6 +2562,11 @@ static void man_read(man_t *m, ui_manual_t *u)
     if (m->kind == UI_MANUAL_RTSP) {
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
         snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
+    }
+    if (m->kind == UI_MANUAL_DAHUA_TCP) {
+        static const char *const tr[] = { "auto", "dhip", "dvrip" };
+        uint32_t i = lv_dropdown_get_selected(m->transport);
+        snprintf(u->transport, sizeof u->transport, "%s", tr[i < 3 ? i : 0]);
     }
     u->stored = m->edit_ch >= 0 ? m->edit_ch + 1 : 0;
 }
@@ -2614,6 +2705,18 @@ static void man_save(man_t *m, int replace)
         ui_page_close(m->page);
         return;
     }
+    if (m->edit_ch >= 0 && m->enable && lv_obj_has_state(m->enable, LV_STATE_CHECKED) != m->was_on) {
+        /* On or off first, through the cameras section; the edit after it
+         * keeps every other setting, this one too. */
+        ui_errors_t errs;
+        int on = !m->was_on;
+        if (slots_save(m->c, NULL, m->edit_ch, "enabled", on ? "1" : "0", &errs) != UI_SAVE_OK) {
+            memset(&u, 0, sizeof u);
+            man_show(m, "Not saved", errs.n ? errs.e[0].msg : "error", UI_C(BAD));
+            return;
+        }
+        m->was_on = on;
+    }
     if (m->edit_ch >= 0) {
         /* Nothing the URLs come from changed: they stay exactly as they
          * are (an ONVIF camera is not asked again, a URL read back with
@@ -2729,6 +2832,13 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     r = man_row(m, "Device channel", &m->row_devch);
     m->devch = field(r, p, m->kb, "1", 120, 0, "0123456789", 3);
     ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
+    r = man_row(m, "Transport", &m->row_transport);
+    m->transport = lv_dropdown_create(r);
+    lv_dropdown_set_options(m->transport, "Auto\nDHIP\nDVRIP");
+    lv_obj_set_width(m->transport, UI_PX(160));
+    ui_focus_style(m->transport);
+    lv_group_add_obj(p->group, m->transport);
+    ui_label(r, "login and calls; video over DVRIP", VG_FONT_SM_LV, UI_C(TEXT2));
     m->mainp = field(man_row(m, "Main stream", &m->row_main), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->mainp, "/stream1");
     m->subp = field(man_row(m, "Sub-stream", &m->row_sub), p, m->kb, "", 520, 0, NULL, 255);
@@ -2774,6 +2884,20 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     if (edit) slot_value(c, at, "name", nm, sizeof nm);
     m->name = field(man_row(m, "Name", NULL), p, m->kb, nm, 320, 0, NULL, 31);
     lv_textarea_set_placeholder_text(m->name, "optional");
+    if (edit) {
+        /* Off: the channel keeps the camera and its settings, its tile
+         * empty, until it is on again. */
+        char en[8];
+        slot_value(c, at, "enabled", en, sizeof en);
+        m->was_on = strcmp(en, "0") != 0;
+        r = man_row(m, "Enable", NULL);
+        m->enable = lv_switch_create(r);
+        lv_obj_set_size(m->enable, UI_PX(56), UI_PX(30));
+        if (m->was_on) lv_obj_add_state(m->enable, LV_STATE_CHECKED);
+        ui_focus_style(m->enable);
+        lv_group_add_obj(p->group, m->enable);
+        ui_label(r, "off: the camera stays on its channel, not connected", VG_FONT_SM_LV, UI_C(TEXT2));
+    }
 
     r = row_box(p->body, VG_SPACE_MD);
     m->test = ui_btn(r, LV_SYMBOL_REFRESH, "Test");
@@ -2798,7 +2922,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     lv_obj_set_width(m->detail, LV_PCT(100));
     lv_label_set_long_mode(m->detail, LV_LABEL_LONG_WRAP);
 
-    lv_obj_t *conn[] = { m->proto, m->host, m->port, m->user, m->pass, m->devch, m->mainp, m->subp };
+    lv_obj_t *conn[] = { m->proto, m->host, m->port, m->user, m->pass, m->devch, m->mainp, m->subp, m->transport };
     for (size_t i = 0; i < sizeof conn / sizeof conn[0]; ++i)
         lv_obj_add_event_cb(conn[i], man_edited_cb, LV_EVENT_VALUE_CHANGED, m);
     m->kind = UI_MANUAL_NETIP;
@@ -2813,6 +2937,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         lv_textarea_set_text(m->devch, num);
         lv_textarea_set_text(m->mainp, edit->main_path);
         lv_textarea_set_text(m->subp, edit->sub_path);
+        lv_dropdown_set_selected(m->transport, !strcmp(edit->transport, "dhip") ? 1 : !strcmp(edit->transport, "dvrip") ? 2 : 0);
         man_read(m, &m->orig);
         m->edited = 0;
         m->gen = M()->config_generation ? M()->config_generation() : 0;
@@ -2847,6 +2972,7 @@ static void edit_open(chans_t *c, int ch)
     slot_value(c, ch, "path", f.path, sizeof f.path);
     slot_value(c, ch, "sub_path", f.sub_path, sizeof f.sub_path);
     slot_value(c, ch, "onvif_path", f.onvif_path, sizeof f.onvif_path);
+    slot_value(c, ch, "transport", f.transport, sizeof f.transport);
     slot_value(c, ch, "port", num, sizeof num);
     f.port = atoi(num);
     slot_value(c, ch, "channel", num, sizeof num);

@@ -123,6 +123,7 @@ typedef struct {
     int         remember;           /* stay signed in: kept in SESS_FILE */
     time_t      until;              /* ... until this wall-clock time */
     struct stat shadow_st, users_st;    /* the files it was checked against */
+    unsigned char shadow_h[32], users_h[32];   /* ... and their contents' SHA-256 */
     unsigned    users_gen;              /* and vigild's users then */
 } sess_t;
 
@@ -171,13 +172,24 @@ static void sess_path(char *out, size_t cap)
     snprintf(out, cap, "%s/%s", slash ? key : ".", SESS_FILE);
 }
 
-/* A file as it is kept across a boot: not its device number, which an
- * overlay mount may get anew. */
-static int same_kept(const struct stat *a, const struct stat *b)
+static void put_hex(FILE *f, const unsigned char *h)
 {
-    return a->st_ino == b->st_ino && a->st_size == b->st_size &&
-           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+    fputc(' ', f);
+    for (int b = 0; b < 32; ++b) fprintf(f, "%02x", h[b]);
+}
+
+static int get_hex(char **p, unsigned char *h)
+{
+    char hex[65];
+    int used = 0;
+    if (sscanf(*p, " %64[0-9a-f]%n", hex, &used) != 1 || strlen(hex) != 64) return -1;
+    for (int b = 0; b < 32; ++b) {
+        unsigned v;
+        sscanf(hex + 2 * b, "%2x", &v);
+        h[b] = (unsigned char)v;
+    }
+    *p += used;
+    return 0;
 }
 
 static void put_stat(FILE *f, const struct stat *st)
@@ -216,6 +228,8 @@ static void sess_save(void)
         fprintf(f, " %lld %x", (long long)s->until, s->perms);
         put_stat(f, &s->shadow_st);
         put_stat(f, &s->users_st);
+        put_hex(f, s->shadow_h);
+        put_hex(f, s->users_h);
         fprintf(f, " %s\n", s->user);
     }
     int ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
@@ -270,9 +284,13 @@ static void sess_load(void)
         if (sscanf(p, "%64s %lld %x%n", hex, &until, &perms, &used) != 3 || strlen(hex) != 64) continue;
         p += used;
         struct stat ksh, kus;
+        unsigned char hsh[32], hus[32];
         char user[USERS_NAME_MAX];
-        if (get_stat(&p, &ksh) < 0 || get_stat(&p, &kus) < 0 || sscanf(p, " %31s", user) != 1) continue;
-        if ((time_t)until <= wall() || !same_kept(&ksh, &sh) || !same_kept(&kus, &us)) {
+        if (get_stat(&p, &ksh) < 0 || get_stat(&p, &kus) < 0 || get_hex(&p, hsh) < 0 || get_hex(&p, hus) < 0 ||
+            sscanf(p, " %31s", user) != 1)
+            continue;
+        if ((time_t)until <= wall() || !users_same_version(api.shadow, &sh, &ksh, hsh) ||
+            !users_same_version(api.users, &us, &kus, hus)) {
             ++dropped;
             continue;
         }
@@ -291,6 +309,8 @@ static void sess_load(void)
         s->until = (time_t)until;
         s->shadow_st = sh;
         s->users_st = us;
+        memcpy(s->shadow_h, hsh, 32);
+        memcpy(s->users_h, hus, 32);
         s->users_gen = users_generation();
     }
     fclose(f);
@@ -334,6 +354,8 @@ static int sess_new(const char *user, unsigned perms, int remember, char tok[65]
     s->until = remember ? wall() + REMEMBER_SECS : 0;
     stat_or_none(api.shadow, &s->shadow_st);
     stat_or_none(api.users, &s->users_st);
+    users_file_hash(api.shadow, s->shadow_h);
+    users_file_hash(api.users, s->users_h);
     s->users_gen = gen;
     if (remember || was_kept) sess_save();
     pthread_mutex_unlock(&g_sess_lock);
@@ -361,11 +383,15 @@ static int sess_find(const char *t, char *user, size_t ucap, unsigned *perms)
         sess_t *s = &g_sess[i];
         if (!s->used || !hash_equal(s->hash, h)) continue;
         int over = s->remember ? wall() >= s->until : mono() - s->made >= SESS_SECS;
-        if (over || !users_same_file(&sh, &s->shadow_st) || !users_same_file(&us, &s->users_st) ||
-            s->users_gen != gen) {
+        if (over || !users_same_version(api.shadow, &sh, &s->shadow_st, s->shadow_h) ||
+            !users_same_version(api.users, &us, &s->users_st, s->users_h) || s->users_gen != gen) {
             sess_clear(s);
             break;
         }
+        /* The same files read back without nanoseconds: kept as they read
+         * now, so the next request compares the stat only. */
+        s->shadow_st = sh;
+        s->users_st = us;
         if (user) snprintf(user, ucap, "%s", s->user);
         if (perms) *perms = s->perms;
         ok = 1;

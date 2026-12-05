@@ -1,26 +1,33 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_set_storage.c — Storage: Basic, Schedule, Disk Manager, RAID
- * (ui_set_raid.c), Disk Maintenance (ui_set_maint.c), Disk Quota, Network Storage
+/* ui_set_storage.c — Storage: Basic, Schedule, Record Mode, Disk Manager, RAID
+ * (ui_set_raid.c), Disk Groups, Disk Quota, Disk Maintenance (ui_set_maint.c), Network Storage
  * (docs/management.md).
  *
- *   Basic            record.on_full, the event images' share; no
+ *   Basic            record.on_full, Block size (record.block: the
+ *                    segments' block_min or block_mb), the event images' share; no
  *                    directory: each disk recorded onto has its own
- *   Schedule         a week per camera, half hours, painted on one grid
- *                    object (drawn, not 336 widgets: the LVGL heap is 1 MiB),
- *                    and whether its sub-stream is recorded too
- *                    (cameras[].record_sub);
- *                    record.pre_s and post_s, the motion hours' seconds
- *                    before and after an event
+ *   Schedule         per channel (or All), a Record week and a Snapshot
+ *                    week (tabs), each day a row per kind of event
+ *                    (continuous, motion, alarm, AI, POS), half hours
+ *                    painted on one grid object (ui_week);
+ *                    record.pre_s and post_s, the event rows' seconds
+ *                    before and after an event; snapshot.interval
+ *   Record Mode      per channel (or All): main stream and sub-stream
+ *                    Auto (the Record week), Manual, Stop; snapshots On
+ *                    or Off (cameras[].record_main, record_sub, snapshots)
  *   Disk Manager     the disks and partitions, Format (the name typed to
  *                    confirm), Mount, Unmount, a surface scan under way;
  *                    what is recorded onto (record_targets: Record, Read
  *                    only, Remove), each with its role, group, state,
  *                    health, use and oldest video; refreshed every 2 s
  *   RAID             arrays of the disks (ui_set_raid.c)
- *   Disk Groups      which cameras record onto which disks and shares
+ *   Disk Groups      the groups (made, renamed, deleted), their disks and
+ *                    shares, and per channel the group of its main stream,
+ *                    its sub-stream and its snapshots
  *   Disk Quota       per camera: the most gigabytes and days of its main
  *                    stream and of its recorded sub-stream
- *   Network Storage  the shares (nas: SMB and NFS), each with its state;
+ *   Disk Maintenance SMART and the surface scan (ui_set_maint.c)
+ *   Network Storage  the shares (nas: SMB, NFS and FTP), each with its state;
  *                    Add and Edit in a window (the type's fields, Test,
  *                    what the kernel cannot mount), Remove asks first
  *
@@ -137,13 +144,34 @@ typedef struct {
     rows_t    rec;
     unsigned  gen;
     int       onfull0, img0;
+    int       blk0, mb0, min0;          /* record.block (0 time, 1 size), block_mb, block_min; -1 not in this build */
     lv_obj_t *onfull, *img;
+    lv_obj_t *blk, *mb, *min;           /* Block size: the drop-down, then the number its choice takes */
 } basic_t;
+
+/* Block size's number: megabytes or minutes, as the drop-down says. */
+static void blk_show(basic_t *b)
+{
+    int time = lv_dropdown_get_selected(b->blk) == 0;
+    lv_obj_t *on = time ? b->min : b->mb, *off = time ? b->mb : b->min;
+    lv_obj_remove_flag(lv_obj_get_parent(on), LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lv_obj_get_parent(off), LV_OBJ_FLAG_HIDDEN);
+}
+
+static void blk_cb(lv_event_t *e) { blk_show(lv_event_get_user_data(e)); }
 
 static void basic_fill(basic_t *b)
 {
     lv_dropdown_set_selected(b->onfull, (uint32_t)b->onfull0);
     char m[16];
+    if (b->blk) {
+        lv_dropdown_set_selected(b->blk, (uint32_t)b->blk0);
+        snprintf(m, sizeof m, "%d", b->mb0);
+        lv_textarea_set_text(b->mb, m);
+        snprintf(m, sizeof m, "%d", b->min0);
+        lv_textarea_set_text(b->min, m);
+        blk_show(b);
+    }
     if (b->img) {
         snprintf(m, sizeof m, "%d", b->img0);
         lv_textarea_set_text(b->img, m);
@@ -159,6 +187,10 @@ static int basic_load(basic_t *b)
     b->onfull0 = of && !strcmp(of, "stop");
     const char *ip = cell(&b->rec, 0, "images_pct");
     b->img0 = ip ? atoi(ip) : -1;
+    const char *bl = cell(&b->rec, 0, "block"), *cm = cell(&b->rec, 0, "block_mb"), *bm = cell(&b->rec, 0, "block_min");
+    b->blk0 = bl && cm && bm ? !strcmp(bl, "size") : -1;
+    b->mb0 = cm ? atoi(cm) : 0;
+    b->min0 = bm ? atoi(bm) : 0;
     return 0;
 }
 
@@ -179,6 +211,20 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
                                               "make room. Stop: nothing is deleted; recording stops with the "
                                               "event \"REC disk full\" until there is room again."),
                                 "Overwrite\nStop", 0, 240);
+    /* The recordings' segments: what playback, search and backup list. */
+    if (b->blk0 >= 0) {
+        lv_obj_t *box = ui_set_row(sec, "Block size",
+                                   "A continuous recording is cut into segments of this length (Time) or "
+                                   "size (Size), each a file in playback's and backup's lists and backed "
+                                   "up as a file of its own. A segment also ends where recording stops "
+                                   "and where it changes from continuous to event recording.");
+        b->blk = ui_set_dropdown(s, box, "Time\nSize", 0, 140);
+        b->mb = ui_set_number(s, box, b->mb0, 16, 8192);
+        b->min = ui_set_number(s, box, b->min0, 1, 120);
+        ui_label(lv_obj_get_parent(b->mb), "MB", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(lv_obj_get_parent(b->min), "min", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_add_event_cb(b->blk, blk_cb, LV_EVENT_VALUE_CHANGED, b);
+    }
     /* The cameras' AI pictures: their share of the recording disk. */
     if (b->img0 >= 0)
         b->img = ui_set_number(s, ui_set_row(sec, "Event images (% of the disk)",
@@ -195,7 +241,9 @@ static int basic_dirty(void *st)
 {
     basic_t *b = st;
     if (!b) return 0;
-    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || (b->img && ui_set_number_get(b->img) != b->img0);
+    return (int)lv_dropdown_get_selected(b->onfull) != b->onfull0 || (b->img && ui_set_number_get(b->img) != b->img0) ||
+           (b->blk && ((int)lv_dropdown_get_selected(b->blk) != b->blk0 || ui_set_number_get(b->mb) != b->mb0 ||
+                       ui_set_number_get(b->min) != b->min0));
 }
 
 static int basic_save(void *st)
@@ -210,6 +258,12 @@ static int basic_save(void *st)
         snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->onfull) ? "stop" : "overwrite");
     if (b->img && (f = field_of(b->rec.sec, "images_pct")) >= 0)
         snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->img));
+    if (b->blk) {
+        if ((f = field_of(b->rec.sec, "block")) >= 0)
+            snprintf(v[f], VAL_MAX, "%s", lv_dropdown_get_selected(b->blk) ? "size" : "time");
+        if ((f = field_of(b->rec.sec, "block_mb")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->mb));
+        if ((f = field_of(b->rec.sec, "block_min")) >= 0) snprintf(v[f], VAL_MAX, "%d", ui_set_number_get(b->min));
+    }
     ui_errors_t errs;
     int rc = save_rows(b->rec.sec, 1, v, b->gen, &errs);
     free(v);
@@ -236,118 +290,168 @@ static void basic_close(void *st)
     free(b);
 }
 
-/* ---- Schedule ---------------------------------------------------------------------- */
+/* ---- Schedule ----------------------------------------------------------------------
+ * Two weeks per channel, Record and Snapshot (a tab each, the same grid):
+ * each day a row per kind of event, painted on one drawn object (not
+ * 1680 widgets: the LVGL heap is 1 MiB). An entry of the schedule is one
+ * such row of one channel's week (rec_sched.h, config_sched_t). */
 
 #define SLOTS   UI_WEEK_SLOTS
+#define EVK     5                       /* kinds of event: a day's rows */
+#define WROWS   (7 * EVK)
 
 static const char *const k_days[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
 #define k_day_names ui_week_day_names
+/* The rows' letters and the schedule's event names, SCHED_EV_* order. */
+static const char        k_ev_letters[EVK + 1] = "CMAIP";
+static const char *const k_ev_keys[EVK] = { "continuous", "motion", "alarm", "ai", "pos" };
+
+enum { TAB_REC, TAB_SNAP, TABS };
+static const char *const k_tab_keys[TABS] = { "record", "snapshot" };
+
+typedef char week_t[WROWS][SLOTS + 1];
 
 typedef struct {
     ui_set_t  *s;
     int        sec;
     unsigned   gen;
-    int        n, cur;
+    int        n, cur, last, tab;       /* cur: a channel's index, or n for All; last: the channel shown before */
     int        ch[CAMS];                /* every channel, 1-based: a week can be set before its camera */
     uint64_t   has_cam;                 /* bit c: channel c + 1 has a camera */
-    char       week[CAMS][7][SLOTS + 1];
-    char       stored[CAMS][7][SLOTS + 1];
-    int        has_sub;                 /* this build has cameras[].record_sub */
-    uint64_t   sub, sub0;               /* record_sub: bit c, channel c + 1 */
+    week_t     week[TABS][CAMS];
+    week_t     stored[TABS][CAMS];
+    week_t     all;                     /* All's: once painted, every channel's */
     ui_week_t *grid;
-    lv_obj_t  *cam, *brush_btn[3], *sub_sw;
-    lv_obj_t  *pre, *post;          /* record.pre_s, post_s; NULL without them */
+    lv_obj_t  *cam, *tab_btn[TABS], *brush_btn[2];
+    lv_obj_t  *day_dd;                  /* the day Copy copies: the day last painted, or picked */
+    lv_obj_t  *kind_dd;                 /* the rows Always and Clear fill: a kind, or every kind */
+    lv_obj_t  *rec_box, *snap_box;      /* what only one tab has */
+    lv_obj_t  *pre, *post;              /* record.pre_s, post_s; NULL without them */
     int        pre0, post0;
+    lv_obj_t  *every;                   /* snapshot.interval; NULL without it */
+    int        every0;
 } sched_t;
 
-static const char k_brushes[3] = { 'C', 'M', '-' };
-
+/* The kinds' colours: the playback's tracks where it has them (the
+ * recording, alarm, motion, a person), a colour of their own for POS. */
 static lv_color_t slot_color(char c)
 {
-    return c == 'C' ? UI_C(OK) : c == 'M' ? UI_C(WARN) : UI_C(PANEL2);
+    switch (c) {
+    case 'C': return UI_C(REC);
+    case 'M': return UI_C(TRACK_MOTION);
+    case 'A': return UI_C(TRACK_ALARM);
+    case 'I': return UI_C(TRACK_HUMAN);
+    case 'P': return UI_C(ICON_DISPLAY);
+    default: return UI_C(PANEL2);
+    }
+}
+
+static void week_default(week_t w, int tab)
+{
+    for (int r = 0; r < WROWS; ++r) {
+        memset(w[r], tab == TAB_REC && r % EVK == 0 ? 'C' : '-', SLOTS);
+        w[r][SLOTS] = 0;
+    }
+}
+
+static int week_is_default(week_t w, int tab)
+{
+    week_t d;
+    week_default(d, tab);
+    return !memcmp(d, w, sizeof d);
+}
+
+static int row_empty(const char *row) { return strspn(row, "-") == SLOTS; }
+
+static char (*shown(sched_t *sc))[SLOTS + 1]
+{
+    return sc->cur >= sc->n ? sc->all : sc->week[sc->tab][sc->cur];
+}
+
+/* All shows the channel shown before it; painted, it is every channel's. */
+static void sched_show(sched_t *sc)
+{
+    if (sc->cur >= sc->n) memcpy(sc->all, sc->week[sc->tab][sc->last], sizeof sc->all);
+    ui_week_show(sc->grid, shown(sc));
+    for (int t = 0; t < TABS; ++t) lv_obj_set_state(sc->tab_btn[t], LV_STATE_CHECKED, t == sc->tab);
+    if (sc->rec_box) lv_obj_update_flag(sc->rec_box, LV_OBJ_FLAG_HIDDEN, sc->tab != TAB_REC);
+    if (sc->snap_box) lv_obj_update_flag(sc->snap_box, LV_OBJ_FLAG_HIDDEN, sc->tab != TAB_SNAP);
+}
+
+static void all_apply(sched_t *sc)
+{
+    if (sc->cur < sc->n) return;
+    for (int c = 0; c < sc->n; ++c) memcpy(sc->week[sc->tab][c], sc->all, sizeof sc->all);
+}
+
+/* A paint: All's week to every channel, and Copy's day follows it. */
+static void painted(void *user)
+{
+    sched_t *sc = user;
+    all_apply(sc);
+    if (sc->day_dd) lv_dropdown_set_selected(sc->day_dd, (uint32_t)(sc->grid->cy / EVK));
 }
 
 static void brush_set(sched_t *sc, int i)
 {
-    sc->grid->brush = k_brushes[i];
-    for (int k = 0; k < 3; ++k) {
-        if (k == i) lv_obj_add_state(sc->brush_btn[k], LV_STATE_CHECKED);
-        else lv_obj_remove_state(sc->brush_btn[k], LV_STATE_CHECKED);
-    }
+    sc->grid->brush = i == 0 ? 'C' : '-';
+    for (int k = 0; k < 2; ++k) lv_obj_set_state(sc->brush_btn[k], LV_STATE_CHECKED, k == i);
 }
 
 static void brush_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     lv_obj_t *b = lv_event_get_target(e);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 2; ++i)
         if (sc->brush_btn[i] == b) brush_set(sc, i);
 }
 
-static int switch_on(lv_obj_t *sw) { return lv_obj_has_state(sw, LV_STATE_CHECKED); }
-
-static void switch_set(lv_obj_t *sw, int on)
-{
-    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
-    else lv_obj_remove_state(sw, LV_STATE_CHECKED);
-}
-
-/* The chosen channel's sub-stream switch as the page has it. */
-static void sched_sub_show(sched_t *sc)
-{
-    if (sc->sub_sw) switch_set(sc->sub_sw, sc->sub >> (sc->ch[sc->cur] - 1) & 1);
-}
-
-static void sub_sw_cb(lv_event_t *e)
+static void tab_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
-    uint64_t bit = 1ull << (sc->ch[sc->cur] - 1);
-    if (switch_on(sc->sub_sw)) sc->sub |= bit;
-    else sc->sub &= ~bit;
+    lv_obj_t *b = lv_event_get_target(e);
+    for (int t = 0; t < TABS; ++t)
+        if (sc->tab_btn[t] == b) sc->tab = t;
+    sched_show(sc);
 }
 
 static void cam_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
+    if (sc->cur < sc->n) sc->last = sc->cur;
     sc->cur = ui_chan_pick_get(sc->cam);
-    sched_sub_show(sc);
-    ui_week_show(sc->grid, sc->week[sc->cur]);
+    sched_show(sc);
 }
 
-enum { ACT_COPY_DAY, ACT_COPY_CAMS, ACT_ALWAYS, ACT_NEVER };
+enum { ACT_COPY_DAY, ACT_ALWAYS, ACT_CLEAR };
 
+/* Copy: the picked day's rows (every kind) to the other six days. Always
+ * and Clear: the picked kind's rows all week, drawn or empty, the other
+ * kinds' as they are; "All events" every kind's (Always: each row its own
+ * letter all week). */
 static void act_cb(lv_event_t *e)
 {
     sched_t *sc = lv_event_get_user_data(e);
     int act = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    char(*w)[SLOTS + 1] = sc->week[sc->cur];
+    char(*w)[SLOTS + 1] = shown(sc);
+    int day = sc->day_dd ? (int)lv_dropdown_get_selected(sc->day_dd) : sc->grid->cy / EVK;
+    int kind = sc->kind_dd ? (int)lv_dropdown_get_selected(sc->kind_dd) : EVK;
+    if (day < 0 || day > 6) day = 0;
     switch (act) {
     case ACT_COPY_DAY:
         for (int d = 0; d < 7; ++d)
-            if (d != sc->grid->cy) memcpy(w[d], w[sc->grid->cy], SLOTS + 1);
-        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[sc->grid->cy]);
-        break;
-    case ACT_COPY_CAMS:
-        for (int c = 0; c < sc->n; ++c)
-            if (c != sc->cur) memcpy(sc->week[c], w, sizeof sc->week[c]);
-        /* the sub-stream's recording with the week: it follows the schedule */
-        if (sc->has_sub) {
-            int on = sc->sub >> (sc->ch[sc->cur] - 1) & 1;
-            for (int c = 0; c < sc->n; ++c) {
-                uint64_t bit = 1ull << (sc->ch[c] - 1);
-                sc->sub = on ? sc->sub | bit : sc->sub & ~bit;
-            }
-        }
-        ui_toast(UI_TOAST_OK, "%s", TR(S_WEEK_COPIED_CHANNELS));
+            if (d != day) memcpy(w[d * EVK], w[day * EVK], (size_t)EVK * (SLOTS + 1));
+        ui_toast(UI_TOAST_OK, "%s copied to every day", k_day_names[day]);
         break;
     case ACT_ALWAYS:
-    case ACT_NEVER:
-        for (int d = 0; d < 7; ++d) {
-            memset(w[d], act == ACT_ALWAYS ? 'C' : '-', SLOTS);
-            w[d][SLOTS] = 0;
-        }
+    case ACT_CLEAR:
+        for (int d = 0; d < 7; ++d)
+            for (int k = 0; k < EVK; ++k)
+                if (kind >= EVK || k == kind)
+                    memset(w[d * EVK + k], act == ACT_ALWAYS ? k_ev_letters[k] : '-', SLOTS);
         break;
     }
+    all_apply(sc);
     lv_obj_invalidate(sc->grid->obj);
 }
 
@@ -359,49 +463,61 @@ static lv_obj_t *act_btn(sched_t *sc, lv_obj_t *row, const char *sym, const char
     return b;
 }
 
+/* The bits an entry's letter stands for: its event's, or an older
+ * entry's C (continuous) and M (motion, AI and alarms). */
+static unsigned entry_bits(const char *event, char l)
+{
+    if (l == '-' || !l) return 0;
+    if (!event || !event[0]) return l == 'M' ? 1u << 1 | 1u << 2 | 1u << 3 : 1u;
+    for (int k = 0; k < EVK; ++k)
+        if (!strcmp(event, k_ev_keys[k])) return 1u << k;
+    return 0;
+}
+
+static int sched_tab_of(const char *kind) { return kind && !strcmp(kind, "snapshot") ? TAB_SNAP : TAB_REC; }
+
 static void sched_load(sched_t *sc)
 {
     sc->gen = generation();
     rows_t r;
-    for (int c = 0; c < sc->n; ++c)
-        for (int d = 0; d < 7; ++d) {
-            memset(sc->week[c][d], 'C', SLOTS);
-            sc->week[c][d][SLOTS] = 0;
-        }
+    for (int t = 0; t < TABS; ++t)
+        for (int c = 0; c < sc->n; ++c) week_default(sc->week[t][c], t);
     if (rows_load(&r, "schedule") == 0) {
+        uint64_t seen[TABS] = { 0 };    /* a channel's week given: its default goes */
         for (int i = 0; i < r.n_items; ++i) {
-            const char *cs = cell(&r, i, "camera");
-            int ch = cs ? atoi(cs) : 0;
+            const char *cs = cell(&r, i, "camera"), *ev = cell(&r, i, "event");
+            int ch = cs ? atoi(cs) : 0, t = sched_tab_of(cell(&r, i, "kind"));
             for (int c = 0; c < sc->n; ++c) {
                 if (sc->ch[c] != ch) continue;
+                if (!(seen[t] >> c & 1))
+                    for (int k = 0; k < WROWS; ++k) memset(sc->week[t][c][k], '-', SLOTS);
+                seen[t] |= 1ull << c;
                 for (int d = 0; d < 7; ++d) {
                     const char *v = cell(&r, i, k_days[d]);
-                    if (v && strlen(v) == SLOTS) memcpy(sc->week[c][d], v, SLOTS + 1);
+                    if (!v || strlen(v) != SLOTS) continue;
+                    for (int h = 0; h < SLOTS; ++h) {
+                        unsigned b = entry_bits(ev, v[h]);
+                        for (int k = 0; k < EVK; ++k)
+                            if (b >> k & 1) sc->week[t][c][d * EVK + k][h] = k_ev_letters[k];
+                    }
                 }
             }
         }
         rows_free(&r);
     }
     memcpy(sc->stored, sc->week, sizeof sc->stored);
-    /* record_sub: a slot of cameras[], a camera's or an empty one's (set
-     * before its camera is added, kept when it is). */
-    sc->sub = 0;
-    sc->has_sub = 0;
-    if (rows_load(&r, "cameras") == 0) {
-        sc->has_sub = field_of(r.sec, "record_sub") >= 0;
-        for (int i = 0; sc->has_sub && i < r.n_items && i < 64; ++i) {
-            const char *v = cell(&r, i, "record_sub");
-            if (v && !strcmp(v, "on")) sc->sub |= 1ull << i;
-        }
-        rows_free(&r);
-    }
-    sc->sub0 = sc->sub;
     sc->pre0 = 5;
     sc->post0 = 10;
     if (rows_load(&r, "record") == 0) {
         const char *pre = cell(&r, 0, "pre_s"), *post = cell(&r, 0, "post_s");
         if (pre) sc->pre0 = atoi(pre);
         if (post) sc->post0 = atoi(post);
+        rows_free(&r);
+    }
+    sc->every0 = 60;
+    if (rows_load(&r, "snapshot") == 0) {
+        const char *iv = cell(&r, 0, "interval");
+        if (iv) sc->every0 = atoi(iv);
         rows_free(&r);
     }
 }
@@ -418,16 +534,23 @@ static void sched_numbers(sched_t *sc)
         snprintf(v, sizeof v, "%d", sc->post0);
         lv_textarea_set_text(sc->post, v);
     }
+    if (sc->every) {
+        snprintf(v, sizeof v, "%d", sc->every0);
+        lv_textarea_set_text(sc->every, v);
+    }
 }
 
+/* A legend's dot and its word. */
 static void legend(lv_obj_t *row, lv_color_t c, const char *text)
 {
     lv_obj_t *sw = lv_obj_create(row);
     ui_plain(sw);
-    lv_obj_set_size(sw, UI_PX(16), UI_PX(16));
+    lv_obj_set_size(sw, UI_PX(12), UI_PX(12));
+    lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(sw, c, 0);
     lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-    ui_label(row, text, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_style_pad_right(l, VG_SPACE_MD, 0);
 }
 
 static void *sched_open(ui_set_t *s, lv_obj_t *pane)
@@ -436,7 +559,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     if (!sc) return NULL;
     sc->s = s;
     sc->sec = ui_set_section_index("schedule");
-    if (sc->sec < 0) {
+    if (sc->sec < 0 || field_of(sc->sec, "event") < 0) {
         ui_set_hide_actions(s);
         ui_set_note(pane, "This build has no recording schedule.", UI_C(TEXT2));
         free(sc);
@@ -446,172 +569,144 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     for (int c = 0; c < sc->n; ++c) ++sc->ch[c];
     sched_load(sc);
 
-    /* The channel on a row of its own (sixteen squares and the brushes do
-     * not fit one). */
+    /* The channels and All after them, on a row of their own (sixteen
+     * squares and the tabs do not fit one). */
     lv_obj_t *top = ui_set_hbox(pane);
     ui_label(top, TR(S_CHANNEL), VG_FONT_MD_LV, UI_C(TEXT));
     sc->cam = ui_set_chan_pick(s, top, NULL, 0, 0);
+    ui_chan_pick_add_last(sc->cam, TR(S_ALL));
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
     top = ui_set_hbox(pane);
-    static const char *const brush_names[3] = { "Continuous", "Motion only", "Off" };
-    for (int i = 0; i < 3; ++i) {
-        sc->brush_btn[i] = ui_set_button(s, top, NULL, brush_names[i]);
-        lv_obj_add_event_cb(sc->brush_btn[i], brush_cb, LV_EVENT_CLICKED, sc);
+    static const ui_str_t tab_text[TABS] = { S_RECORD, S_SNAPSHOT };
+    for (int t = 0; t < TABS; ++t) {
+        sc->tab_btn[t] = ui_set_button(s, top, NULL, TR(tab_text[t]));
+        lv_obj_add_event_cb(sc->tab_btn[t], tab_cb, LV_EVENT_CLICKED, sc);
     }
-    /* Whether the channel's sub-stream is recorded too, by the same week. */
-    if (sc->has_sub) {
-        lv_obj_t *sub = ui_set_hbox(top);
-        lv_obj_set_style_pad_left(sub, VG_SPACE_LG, 0);
-        sc->sub_sw = ui_set_switch(s, sub, 0);
-        lv_obj_add_event_cb(sc->sub_sw, sub_sw_cb, LV_EVENT_VALUE_CHANGED, sc);
-        ui_label(sub, TR(S_RECORD_SUB), VG_FONT_MD_LV, UI_C(TEXT));
-        sched_sub_show(sc);
-    }
+    lv_obj_t *brushes = ui_set_hbox(top);
+    lv_obj_set_style_pad_left(brushes, VG_SPACE_XL, 0);
+    sc->brush_btn[0] = ui_set_button(s, brushes, LV_SYMBOL_EDIT, TR(S_DRAW));
+    sc->brush_btn[1] = ui_set_button(s, brushes, LV_SYMBOL_CLOSE, TR(S_ERASE));
+    for (int i = 0; i < 2; ++i) lv_obj_add_event_cb(sc->brush_btn[i], brush_cb, LV_EVENT_CLICKED, sc);
 
     lv_obj_t *panel = ui_set_section(pane, NULL);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);     /* the legend off the grid's last row */
-    sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0], slot_color);
+    sc->grid = ui_week_create(panel, ui_set_group(s), sc->week[0][0], slot_color);
     if (!sc->grid) {
         free(sc);
         return NULL;
     }
+    ui_week_rows(sc->grid, EVK, k_ev_letters);
+    sc->grid->changed = painted;
+    sc->grid->user = sc;
     brush_set(sc, 0);
     lv_obj_t *leg = ui_set_hbox(panel);
     lv_obj_set_style_pad_column(leg, VG_SPACE_SM, 0);
-    legend(leg, UI_C(OK), "Continuous   ");
-    legend(leg, UI_C(WARN), "Motion only   ");
-    legend(leg, UI_C(PANEL2), "Off");
+    static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
+    for (int k = 0; k < EVK; ++k) legend(leg, slot_color(k_ev_letters[k]), TR(ev_text[k]));
 
+    /* Copy: a day picked (the day last painted, by default) to the other
+     * days. Always and Clear: the rows of the kind picked, or of every one. */
     lv_obj_t *acts = ui_set_hbox(pane);
-    act_btn(sc, acts, LV_SYMBOL_COPY, "Copy the day to all days", ACT_COPY_DAY);
-    act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_ALL_CHANNELS), ACT_COPY_CAMS);
-    act_btn(sc, acts, NULL, "Always", ACT_ALWAYS);
-    act_btn(sc, acts, NULL, "Never", ACT_NEVER);
-    ui_set_note(pane, "Click or drag over the half hours to paint them with the chosen kind; with a "
-                      "keyboard, the arrows move over the grid and Space paints. \"Copy the day\" copies the "
-                      "day last painted.", UI_C(TEXT2));
-    if (sc->has_sub)
-        ui_set_note(pane, "Record sub-stream too: the channel's low-resolution stream is recorded beside the main "
-                          "one, by the same week, into chunks of its own: for playback over slow links and four "
-                          "cameras at once, and kept longer than the main stream where Disk Quota says so. It can "
-                          "be set before the channel's camera is added.", UI_C(TEXT2));
-    ui_set_note(pane, "Motion only records while the camera reports a detection (motion, a person, a vehicle, a "
-                      "line crossed, ...) or an alarm whose rule records (Alarm), with the seconds before and "
-                      "after set here; events closer than both together are one recording.", UI_C(TEXT2));
+    char days[7 * 4] = "";
+    for (int d = 0; d < 7; ++d) {
+        strcat(days, k_day_names[d]);
+        if (d < 6) strcat(days, "\n");
+    }
+    sc->day_dd = ui_set_dropdown(s, acts, days, 0, 110);
+    act_btn(sc, acts, LV_SYMBOL_COPY, TR(S_COPY_DAY), ACT_COPY_DAY);
+    lv_obj_t *fill = ui_set_hbox(acts);
+    lv_obj_set_style_pad_left(fill, VG_SPACE_XL, 0);
+    char kinds[EVK * 16 + 16] = "";
+    for (int k = 0; k < EVK; ++k) {
+        strcat(kinds, TR(ev_text[k]));
+        strcat(kinds, "\n");
+    }
+    strcat(kinds, "All events");
+    sc->kind_dd = ui_set_dropdown(s, fill, kinds, 0, 190);
+    act_btn(sc, fill, NULL, TR(S_ALWAYS), ACT_ALWAYS);
+    act_btn(sc, fill, NULL, TR(S_CLEAR), ACT_CLEAR);
+    ui_set_note(pane, "Each day has a row per kind of event: a half hour records (takes pictures) when its "
+                      "Continuous row is drawn, or the row of an event that goes on. Draw or Erase with a click or "
+                      "a drag; with a keyboard the arrows move over the rows and Space paints. Copy copies the day "
+                      "picked (the day last drawn on) to the other days; Always and Clear fill or empty the rows of "
+                      "the kind picked, or of every kind, all week. All: what is drawn is every channel's. A "
+                      "channel with nothing drawn on Record records all the time.",
+                UI_C(TEXT2));
     rows_t r;
     if (rows_load(&r, "record") == 0) {
         int has = field_of(r.sec, "pre_s") >= 0 && field_of(r.sec, "post_s") >= 0;
         rows_free(&r);
         if (has) {
-            lv_obj_t *sec = ui_set_section(pane, NULL);
-            sc->pre = ui_set_number(s, ui_set_row(sec, "Before an event (s)",
-                                                  "Motion only: the recording starts this long before the "
-                                                  "detection, from the last seconds kept in memory (whole GOPs: "
-                                                  "up to one more)."),
+            sc->rec_box = ui_set_section(pane, NULL);
+            sc->pre = ui_set_number(s, ui_set_row(sc->rec_box, "Before an event (s)",
+                                                  "Event rows: the recording starts this long before the event, "
+                                                  "from the last seconds kept in memory (whole GOPs: up to one "
+                                                  "more)."),
                                     sc->pre0, 0, 30);
-            sc->post = ui_set_number(s, ui_set_row(sec, "After it ends (s)",
-                                                   "Motion only: the recording goes on this long after the last "
-                                                   "detection ends (an alarm keeps its own record time, the longer "
-                                                   "counts)."),
+            sc->post = ui_set_number(s, ui_set_row(sc->rec_box, "After it ends (s)",
+                                                   "Event rows: the recording goes on this long after the event "
+                                                   "ends (an alarm keeps its own record time, the longer counts)."),
                                      sc->post0, 0, 3600);
         }
     }
+    if (rows_load(&r, "snapshot") == 0) {
+        int has = field_of(r.sec, "interval") >= 0;
+        rows_free(&r);
+        if (has) {
+            sc->snap_box = ui_set_section(pane, NULL);
+            sc->every = ui_set_number(s, ui_set_row(sc->snap_box, TR(S_SNAP_EVERY),
+                                                    "Event rows take Pictures per event (Alarm > Actions) as the "
+                                                    "event starts."),
+                                      sc->every0, 5, 86400);
+        }
+    }
+    sched_show(sc);
     return sc;
 }
 
 static int numbers_dirty(const sched_t *sc)
 {
     return (sc->pre && ui_set_number_get(sc->pre) != sc->pre0) ||
-           (sc->post && ui_set_number_get(sc->post) != sc->post0);
+           (sc->post && ui_set_number_get(sc->post) != sc->post0) ||
+           (sc->every && ui_set_number_get(sc->every) != sc->every0);
 }
 
 static int sched_dirty(void *st)
 {
     sched_t *sc = st;
-    return sc && (memcmp(sc->week, sc->stored, sizeof sc->week) != 0 || numbers_dirty(sc) || sc->sub != sc->sub0);
+    return sc && (memcmp(sc->week, sc->stored, sizeof sc->week) != 0 || numbers_dirty(sc));
 }
 
-/* cameras[] again with record_sub as the page has it, every other field
- * as it is read (a redacted password is kept: `origin`). A channel
- * without a camera keeps it in its empty slot, made where there is none
- * yet: the camera added there later is put into that slot. */
-static int subs_save(sched_t *sc)
-{
-    if (!sc->has_sub || sc->sub == sc->sub0) return 0;
-    int sec = ui_set_section_index("cameras");
-    if (sec < 0) return -1;
-    unsigned gen = generation();
-    const ui_section_t *s = &ui_model()->sections[sec];
-    int nf = s->n_fields, items = ui_model()->item_count(sec), fr = field_of(sec, "record_sub"),
-        fp = field_of(sec, "protocol");
-    if (fr < 0 || fp < 0) return -1;
-    if (items > UI_MAX_ITEMS) items = UI_MAX_ITEMS;
-    int n = items, max = s->max_items < UI_MAX_ITEMS ? s->max_items : UI_MAX_ITEMS;
-    for (int c = 0; c < sc->n; ++c)
-        if (sc->sub >> (sc->ch[c] - 1) & 1 && sc->ch[c] > n && sc->ch[c] <= max) n = sc->ch[c];
-    char(*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
-    const char **p = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *p);
-    int origin[UI_MAX_ITEMS];
-    if (!v || !p) {
-        free(v);
-        free(p);
-        return -1;
-    }
-    for (int k = 0; k < n; ++k) {
-        origin[k] = k < items ? k : -1;
-        for (int f = 0; f < nf; ++f) {
-            if (k < items) ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
-            else snprintf(v[k * nf + f], VAL_MAX, "%s", f == fp ? "" : s->fields[f].def ? s->fields[f].def : "");
-            p[k * nf + f] = v[k * nf + f];
-        }
-    }
-    for (int c = 0; c < sc->n; ++c) {
-        int k = sc->ch[c] - 1;
-        if (k < n) snprintf(v[k * nf + fr], VAL_MAX, "%s", sc->sub >> k & 1 ? "on" : "off");
-    }
-    ui_errors_t errs;
-    memset(&errs, 0, sizeof errs);
-    ui_save_rc_t rc = ui_model()->save(sec, n, p, origin, gen, &errs);
-    memset(v, 0, (size_t)(n ? n : 1) * (size_t)nf * VAL_MAX);   /* camera passwords */
-    free(v);
-    free(p);
-    switch (rc) {
-    case UI_SAVE_OK:
-    case UI_SAVE_UNSYNCED:
-        ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
-        return 0;
-    case UI_SAVE_STALE:
-        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile. Showing them now.");
-        return -1;
-    default:
-        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
-        return -1;
-    }
-}
-
-/* record.pre_s and post_s into the record section as it is now (the
- * schedule's save before has changed the generation). */
-static int numbers_save(sched_t *sc)
+/* One number of an object section, saved into it as it is now. */
+static int number_save(const char *section, const char *key, lv_obj_t *ta, int was)
 {
     rows_t r;
-    if (!numbers_dirty(sc)) return 0;
+    if (!ta || ui_set_number_get(ta) == was) return 0;
     unsigned gen = generation();
-    if (rows_load(&r, "record") < 0) return -1;
-    int f;
-    if (sc->pre && (f = field_of(r.sec, "pre_s")) >= 0) snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->pre));
-    if (sc->post && (f = field_of(r.sec, "post_s")) >= 0)
-        snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(sc->post));
-    ui_errors_t errs;
-    int rc = save_rows(r.sec, 1, r.v, gen, &errs);
+    if (rows_load(&r, section) < 0) return -1;
+    int f = field_of(r.sec, key), rc = 0;
+    if (f >= 0) {
+        snprintf(r.v[f], VAL_MAX, "%d", ui_set_number_get(ta));
+        ui_errors_t errs;
+        rc = save_rows(r.sec, 1, r.v, gen, &errs);
+    }
     rows_free(&r);
     return rc;
 }
 
-static int all_on(char w[7][SLOTS + 1])
+/* An entry of the schedule: channel `ch`'s row `k` of week `t`. */
+static void entry_put(sched_t *sc, char (*v)[VAL_MAX], int ch, int t, int k, week_t w)
 {
-    for (int d = 0; d < 7; ++d)
-        if (strspn(w[d], "C") != SLOTS) return 0;
-    return 1;
+    const ui_section_t *sec = &ui_model()->sections[sc->sec];
+    for (int f = 0; f < sec->n_fields; ++f) {
+        const char *key = sec->fields[f].key;
+        snprintf(v[f], VAL_MAX, "%s", sec->fields[f].def ? sec->fields[f].def : "");
+        if (!strcmp(key, "camera")) snprintf(v[f], VAL_MAX, "%d", ch);
+        else if (!strcmp(key, "kind")) snprintf(v[f], VAL_MAX, "%s", k_tab_keys[t]);
+        else if (!strcmp(key, "event")) snprintf(v[f], VAL_MAX, "%s", k_ev_keys[k]);
+        for (int d = 0; d < 7; ++d)
+            if (!strcmp(key, k_days[d])) snprintf(v[f], VAL_MAX, "%s", w[d * EVK + k]);
+    }
 }
 
 static int sched_save(void *st)
@@ -630,36 +725,39 @@ static int sched_save(void *st)
     /* Entries of channels not on this page (a camera removed since) stay. */
     for (int i = 0; i < r.n_items && n < max; ++i) {
         const char *cs = cell(&r, i, "camera");
-        int ch = cs ? atoi(cs) : 0, shown = 0;
-        for (int c = 0; c < sc->n; ++c) shown |= sc->ch[c] == ch;
-        if (shown) continue;
+        int ch = cs ? atoi(cs) : 0, on_page = 0;
+        for (int c = 0; c < sc->n; ++c) on_page |= sc->ch[c] == ch;
+        if (on_page) continue;
         memcpy(v[n * nf], r.v[i * nf], (size_t)nf * VAL_MAX);
         ++n;
     }
-    for (int c = 0; c < sc->n && n < max; ++c) {
-        if (all_on(sc->week[c])) continue;          /* no entry: always on */
-        for (int f = 0; f < nf; ++f) {
-            const char *key = ui_model()->sections[sc->sec].fields[f].key;
-            if (!strcmp(key, "camera")) snprintf(v[n * nf + f], VAL_MAX, "%d", sc->ch[c]);
-            for (int d = 0; d < 7; ++d)
-                if (!strcmp(key, k_days[d])) snprintf(v[n * nf + f], VAL_MAX, "%s", sc->week[c][d]);
-        }
-        ++n;
-    }
     rows_free(&r);
+    /* A week as it is by default is no entry; a Record week with nothing
+     * drawn is its continuous row, empty (without it: always on). */
+    for (int t = 0; t < TABS; ++t)
+        for (int c = 0; c < sc->n; ++c) {
+            if (week_is_default(sc->week[t][c], t)) continue;
+            int used[EVK], any = 0;
+            for (int k = 0; k < EVK; ++k) {
+                used[k] = 0;
+                for (int d = 0; d < 7; ++d) used[k] |= !row_empty(sc->week[t][c][d * EVK + k]);
+                any |= used[k];
+            }
+            if (!any) used[0] = 1;      /* a Record week with nothing drawn (a Snapshot one is the default) */
+            for (int k = 0; k < EVK && n < max; ++k)
+                if (used[k]) entry_put(sc, &v[n++ * nf], sc->ch[c], t, k, sc->week[t][c]);
+        }
     ui_errors_t errs;
     memset(&errs, 0, sizeof errs);
     int rc = memcmp(sc->week, sc->stored, sizeof sc->week) ? save_rows(sc->sec, n, v, sc->gen, &errs) : 0;
     free(v);
-    if (rc == 0) rc = numbers_save(sc);
-    if (rc == 0) rc = subs_save(sc);
+    if (rc == 0) rc = number_save("record", "pre_s", sc->pre, sc->pre0);
+    if (rc == 0) rc = number_save("record", "post_s", sc->post, sc->post0);
+    if (rc == 0) rc = number_save("snapshot", "interval", sc->every, sc->every0);
     if (rc == 0 || !errs.n) {
-        int cur = sc->cur;
         sched_load(sc);
-        sc->cur = cur;
         sched_numbers(sc);
-        sched_sub_show(sc);
-        lv_obj_invalidate(sc->grid->obj);
+        sched_show(sc);
     }
     return rc;
 }
@@ -669,13 +767,341 @@ static void sched_cancel(void *st)
     sched_t *sc = st;
     if (!sc) return;
     memcpy(sc->week, sc->stored, sizeof sc->week);
-    sc->sub = sc->sub0;
     sched_numbers(sc);
-    sched_sub_show(sc);
-    lv_obj_invalidate(sc->grid->obj);
+    sched_show(sc);
 }
 
 static void free_st(void *st) { free(st); }
+
+/* ---- Record Mode ---------------------------------------------------------------------
+ * Per channel, whether the main stream and the sub-stream are recorded by
+ * the Record week (Auto), all the time (Manual) or never (Stop), and
+ * whether pictures are taken by the Snapshot week: radio buttons in a
+ * table, a column per channel and All before them, drawn on one object
+ * as the schedule's grid is. Kept in cameras[] (record_main, record_sub,
+ * snapshots), an empty slot made for a channel without a camera. */
+
+enum { RM_MAIN, RM_SUB, RM_SNAP, RM_PARTS };
+static const char *const k_rm_keys[RM_PARTS] = { "record_main", "record_sub", "snapshots" };
+/* The values, a row each, and their defaults (cameras[]'s). */
+static const char *const k_rm_vals[RM_PARTS][3] = { { "auto", "manual", "stop" },
+                                                    { "auto", "manual", "stop" },
+                                                    { "on", "off", NULL } };
+static const int k_rm_rows[RM_PARTS] = { 3, 3, 2 };
+static const unsigned char k_rm_def[RM_PARTS] = { 0, 2, 0 };
+#define RM_SEL 8                        /* the rows to choose in */
+
+typedef struct {
+    ui_set_t      *s;
+    int            n;
+    int            ch[CAMS];
+    uint64_t       has_cam;
+    int            has[RM_PARTS];       /* the field is in this build */
+    unsigned char  v[RM_PARTS][CAMS], v0[RM_PARTS][CAMS];
+    lv_obj_t      *obj;
+    int            cx, cy;              /* the keyboard's cell: column (0 All), row of RM_SEL */
+    int            label_w, col_w;
+} rmode_t;
+
+#define RM_ROW_H UI_PX(30)
+
+/* Selectable row `i` (of RM_SEL): its part and value. */
+static void rm_row(int i, int *part, int *val)
+{
+    *part = 0;
+    while (*part < RM_PARTS - 1 && i >= k_rm_rows[*part]) i -= k_rm_rows[(*part)++];
+    *val = i;
+}
+
+/* The y of selectable row `i`, under the header and its part's title. */
+static int rm_row_y(int i)
+{
+    int part, val;
+    rm_row(i, &part, &val);
+    return RM_ROW_H * (1 + i + part + 1);
+}
+
+static int rm_chosen(const rmode_t *m, int part, int val, int col)
+{
+    if (col > 0) return m->v[part][col - 1] == val;
+    for (int c = 0; c < m->n; ++c)
+        if (m->v[part][c] != val) return 0;
+    return m->n > 0;
+}
+
+static void rm_draw_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.font = VG_FONT_SM_LV;
+    int lh = lv_font_get_line_height(VG_FONT_SM_LV);
+    char t[8];
+    /* The header: All, then the channels (dimmed without a camera). */
+    for (int col = 0; col <= m->n; ++col) {
+        int x = a.x1 + m->label_w + col * m->col_w;
+        if (col) snprintf(t, sizeof t, "%d", m->ch[col - 1] + 1);
+        ld.text = col ? t : TR(S_ALL);
+        ld.align = LV_TEXT_ALIGN_CENTER;
+        ld.color = !col || m->has_cam >> m->ch[col - 1] & 1 ? UI_C(TEXT) : UI_C(TEXT2);
+        lv_area_t la = { x, a.y1 + (RM_ROW_H - lh) / 2, x + m->col_w - 1, a.y1 + (RM_ROW_H + lh) / 2 };
+        lv_draw_label(layer, &ld, &la);
+    }
+    static const ui_str_t titles[RM_PARTS] = { S_MAIN_STREAM, S_SUB_STREAM, S_SNAPSHOT };
+    static const ui_str_t words[RM_PARTS][3] = { { S_AUTO, S_MANUAL, S_STOP }, { S_AUTO, S_MANUAL, S_STOP },
+                                            { S_ON, S_OFF, S_OFF } };
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    for (int i = 0, part = -1; i < RM_SEL; ++i) {
+        int p, val;
+        rm_row(i, &p, &val);
+        int y = a.y1 + rm_row_y(i);
+        if (p != part) {
+            part = p;
+            ld.font = VG_FONT_MD_LV;
+            ld.color = m->has[p] ? UI_C(TEXT) : UI_C(TEXT2);
+            ld.align = LV_TEXT_ALIGN_LEFT;
+            ld.text = TR(titles[p]);
+            int mh = lv_font_get_line_height(VG_FONT_MD_LV);
+            lv_area_t la = { a.x1, y - RM_ROW_H + (RM_ROW_H - mh) / 2, a.x2, y - RM_ROW_H + (RM_ROW_H + mh) / 2 };
+            lv_draw_label(layer, &ld, &la);
+            ld.font = VG_FONT_SM_LV;
+        }
+        ld.color = UI_C(TEXT2);
+        ld.align = LV_TEXT_ALIGN_LEFT;
+        ld.text = TR(words[p][val]);
+        lv_area_t la = { a.x1 + UI_PX(16), y + (RM_ROW_H - lh) / 2, a.x1 + m->label_w - 1, y + (RM_ROW_H + lh) / 2 };
+        lv_draw_label(layer, &ld, &la);
+        if (!m->has[p]) continue;
+        for (int col = 0; col <= m->n; ++col) {
+            int cx = a.x1 + m->label_w + col * m->col_w + m->col_w / 2, cy = y + RM_ROW_H / 2, r = UI_PX(8);
+            int on = rm_chosen(m, p, val, col);
+            lv_area_t ra = { cx - r, cy - r, cx + r - 1, cy + r - 1 };
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_opa = LV_OPA_TRANSP;
+            rd.border_width = 2;
+            rd.border_opa = LV_OPA_COVER;
+            rd.border_color = on ? UI_C(ACCENT) : UI_C(TEXT2);
+            lv_draw_rect(layer, &rd, &ra);
+            if (on) {
+                int d = UI_PX(4);
+                lv_area_t da = { cx - d, cy - d, cx + d - 1, cy + d - 1 };
+                rd.bg_opa = LV_OPA_COVER;
+                rd.bg_color = UI_C(ACCENT);
+                rd.border_width = 0;
+                lv_draw_rect(layer, &rd, &da);
+            }
+        }
+    }
+    /* The keyboard's cell, while the table has the focus. */
+    if (lv_obj_has_state(o, LV_STATE_FOCUSED) && ui_keyboard_in_use()) {
+        int x = a.x1 + m->label_w + m->cx * m->col_w, y = a.y1 + rm_row_y(m->cy);
+        lv_area_t ca = { x + 1, y + 1, x + m->col_w - 2, y + RM_ROW_H - 2 };
+        rd.radius = 0;
+        rd.bg_opa = LV_OPA_TRANSP;
+        rd.border_color = UI_C(FOCUS);
+        rd.border_width = 2;
+        rd.border_opa = LV_OPA_COVER;
+        lv_draw_rect(layer, &rd, &ca);
+    }
+}
+
+/* Choose row `i`'s value in column `col` (0: every channel). */
+static void rm_choose(rmode_t *m, int col, int i)
+{
+    int p, val;
+    rm_row(i, &p, &val);
+    if (!m->has[p]) return;
+    m->cx = col;
+    m->cy = i;
+    for (int c = 0; c < m->n; ++c)
+        if (!col || c == col - 1) m->v[p][c] = (unsigned char)val;
+    lv_obj_invalidate(m->obj);
+}
+
+static void rm_press_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in || lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) return;
+    lv_point_t pt;
+    lv_indev_get_point(in, &pt);
+    lv_area_t a;
+    lv_obj_get_coords(m->obj, &a);
+    int x = pt.x - a.x1 - m->label_w, y = pt.y - a.y1;
+    if (x < 0 || x / m->col_w > m->n) return;
+    for (int i = 0; i < RM_SEL; ++i)
+        if (y >= rm_row_y(i) && y < rm_row_y(i) + RM_ROW_H) rm_choose(m, x / m->col_w, i);
+}
+
+static void rm_key_cb(lv_event_t *e)
+{
+    rmode_t *m = lv_event_get_user_data(e);
+    switch (lv_event_get_key(e)) {
+    case LV_KEY_LEFT: m->cx = m->cx > 0 ? m->cx - 1 : m->n; break;
+    case LV_KEY_RIGHT: m->cx = m->cx < m->n ? m->cx + 1 : 0; break;
+    case LV_KEY_UP: m->cy = m->cy > 0 ? m->cy - 1 : RM_SEL - 1; break;
+    case LV_KEY_DOWN: m->cy = (m->cy + 1) % RM_SEL; break;
+    case LV_KEY_ENTER:
+    case ' ':
+        rm_choose(m, m->cx, m->cy);
+        break;
+    default:
+        return;
+    }
+    lv_obj_invalidate(m->obj);
+    lv_event_stop_processing(e);
+}
+
+static void rm_focus_cb(lv_event_t *e) { lv_obj_invalidate(lv_event_get_target(e)); }
+
+static void rm_load(rmode_t *m)
+{
+    rows_t r;
+    for (int p = 0; p < RM_PARTS; ++p)
+        for (int c = 0; c < m->n; ++c) m->v[p][c] = k_rm_def[p];
+    if (rows_load(&r, "cameras") == 0) {
+        for (int p = 0; p < RM_PARTS; ++p) m->has[p] = field_of(r.sec, k_rm_keys[p]) >= 0;
+        for (int c = 0; c < m->n; ++c) {
+            int k = m->ch[c];
+            for (int p = 0; k < r.n_items && p < RM_PARTS; ++p) {
+                const char *v = m->has[p] ? cell(&r, k, k_rm_keys[p]) : NULL;
+                for (int val = 0; v && val < k_rm_rows[p]; ++val)
+                    if (!strcmp(v, k_rm_vals[p][val])) m->v[p][c] = (unsigned char)val;
+            }
+        }
+        rows_free(&r);
+    }
+    memcpy(m->v0, m->v, sizeof m->v0);
+}
+
+static void *rmode_open(ui_set_t *s, lv_obj_t *pane)
+{
+    rmode_t *m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->s = s;
+    m->n = ui_set_channels(m->ch, CAMS, &m->has_cam);
+    rm_load(m);
+    if (!m->has[RM_MAIN] && !m->has[RM_SUB] && !m->has[RM_SNAP]) {
+        ui_set_hide_actions(s);
+        ui_set_note(pane, "This build has no Record Mode.", UI_C(TEXT2));
+        free(m);
+        return NULL;
+    }
+    lv_obj_t *panel = ui_set_section(pane, NULL);
+    lv_obj_update_layout(panel);
+    m->label_w = UI_PX(150);
+    int room = (lv_obj_get_content_width(panel) - m->label_w) / (m->n + 1);
+    m->col_w = room < UI_PX(48) ? room : UI_PX(48);
+    if (m->col_w < UI_PX(28)) m->col_w = UI_PX(28);
+    m->obj = lv_obj_create(panel);
+    ui_plain(m->obj);
+    lv_obj_remove_flag(m->obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(m->obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(m->obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_size(m->obj, m->label_w + (m->n + 1) * m->col_w, rm_row_y(RM_SEL - 1) + RM_ROW_H);
+    lv_obj_add_style(m->obj, &ui_st_focus, LV_STATE_FOCUSED);
+    lv_obj_add_flag(m->obj, UI_FLAG_ARROWS);
+    lv_obj_add_event_cb(m->obj, rm_draw_cb, LV_EVENT_DRAW_MAIN, m);
+    lv_obj_add_event_cb(m->obj, rm_press_cb, LV_EVENT_CLICKED, m);
+    lv_obj_add_event_cb(m->obj, rm_key_cb, LV_EVENT_KEY | LV_EVENT_PREPROCESS, m);
+    lv_obj_add_event_cb(m->obj, rm_focus_cb, LV_EVENT_FOCUSED, m);
+    lv_obj_add_event_cb(m->obj, rm_focus_cb, LV_EVENT_DEFOCUSED, m);
+    lv_group_add_obj(ui_set_group(s), m->obj);
+    ui_set_note(pane, "Auto: recorded by the schedule's Record week; Manual: all the time; Stop: never. The sub "
+                      "stream is recorded beside the main one, into chunks of its own: for playback over slow links "
+                      "and four cameras at once, and kept longer where Disk Quota says so. Snapshot On: pictures by "
+                      "the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its "
+                      "own for the camera added later.",
+                UI_C(TEXT2));
+    return m;
+}
+
+static int rmode_dirty(void *st)
+{
+    rmode_t *m = st;
+    return m && memcmp(m->v, m->v0, sizeof m->v) != 0;
+}
+
+/* cameras[] again with the modes as the page has them, every other field
+ * as it is read (a redacted password is kept: `origin`). A channel
+ * without a camera keeps them in its empty slot, made where there is
+ * none yet and they are not the defaults: the camera added there later
+ * is put into that slot. */
+static int rmode_save(void *st)
+{
+    rmode_t *m = st;
+    if (!rmode_dirty(m)) return 0;
+    int sec = ui_set_section_index("cameras");
+    if (sec < 0) return -1;
+    unsigned gen = generation();
+    const ui_section_t *s = &ui_model()->sections[sec];
+    int nf = s->n_fields, items = ui_model()->item_count(sec), fp = field_of(sec, "protocol"), fr[RM_PARTS];
+    if (fp < 0) return -1;
+    for (int p = 0; p < RM_PARTS; ++p) fr[p] = field_of(sec, k_rm_keys[p]);
+    if (items > UI_MAX_ITEMS) items = UI_MAX_ITEMS;
+    int n = items, max = s->max_items < UI_MAX_ITEMS ? s->max_items : UI_MAX_ITEMS;
+    for (int c = 0; c < m->n; ++c) {
+        int k = m->ch[c], other = 0;
+        for (int p = 0; p < RM_PARTS; ++p) other |= fr[p] >= 0 && m->v[p][c] != k_rm_def[p];
+        if (other && k + 1 > n && k < max) n = k + 1;
+    }
+    char(*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
+    const char **pv = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *pv);
+    int origin[UI_MAX_ITEMS];
+    if (!v || !pv) {
+        free(v);
+        free(pv);
+        return -1;
+    }
+    for (int k = 0; k < n; ++k) {
+        origin[k] = k < items ? k : -1;
+        for (int f = 0; f < nf; ++f) {
+            if (k < items) ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
+            else snprintf(v[k * nf + f], VAL_MAX, "%s", f == fp ? "" : s->fields[f].def ? s->fields[f].def : "");
+            pv[k * nf + f] = v[k * nf + f];
+        }
+    }
+    for (int c = 0; c < m->n; ++c) {
+        int k = m->ch[c];
+        for (int p = 0; k < n && p < RM_PARTS; ++p)
+            if (fr[p] >= 0) snprintf(v[k * nf + fr[p]], VAL_MAX, "%s", k_rm_vals[p][m->v[p][c]]);
+    }
+    ui_errors_t errs;
+    memset(&errs, 0, sizeof errs);
+    ui_save_rc_t rc = ui_model()->save(sec, n, pv, origin, gen, &errs);
+    memset(v, 0, (size_t)(n ? n : 1) * (size_t)nf * VAL_MAX);   /* camera passwords */
+    free(v);
+    free(pv);
+    switch (rc) {
+    case UI_SAVE_OK:
+    case UI_SAVE_UNSYNCED:
+        ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
+        rm_load(m);
+        lv_obj_invalidate(m->obj);
+        return 0;
+    case UI_SAVE_STALE:
+        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile. Showing them now.");
+        rm_load(m);
+        lv_obj_invalidate(m->obj);
+        return -1;
+    default:
+        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
+        return -1;
+    }
+}
+
+static void rmode_cancel(void *st)
+{
+    rmode_t *m = st;
+    if (!m) return;
+    memcpy(m->v, m->v0, sizeof m->v);
+    lv_obj_invalidate(m->obj);
+}
 
 /* ---- Disk Manager -------------------------------------------------------------------
  * One list of everything that can hold recordings: a row per disk (its
@@ -714,6 +1140,8 @@ typedef struct {
     lv_obj_t   *fmt, *fmt_title, *fmt_what, *fmt_fs, *fmt_cancel, *fmt_go;
     char        target[32], scan_disk[32];
     lv_timer_t *timer, *later;
+    lv_obj_t   *depth_title, *depth_box, *depth;   /* Estimated depth: its title, panel and table */
+    char       *depth_sig;              /* what the table shows now, to build it only on a change */
 } disks_t;
 
 static void list_build(disks_t *dk);
@@ -732,8 +1160,11 @@ static int has_parts(const disks_t *dk, const char *disk)
     return 0;
 }
 
+static void depth_refresh(disks_t *dk);
+
 static void refresh(disks_t *dk, int force)
 {
+    depth_refresh(dk);
     ui_disk_t now[DISKS];
     memset(now, 0, sizeof now);
     int n = MG() && MG()->disks ? MG()->disks(now, DISKS) : 0;
@@ -829,8 +1260,6 @@ static void fmt_show(disks_t *dk, const ui_disk_t *d)
 /* What a row's control does, with the row: row * DA_N + DA_*. */
 enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_N };
 
-/* The page in ui_storage_open's list that Health leads to. */
-#define PAGE_MAINT 5
 
 static void disk_act_cb(lv_event_t *e)
 {
@@ -1021,6 +1450,7 @@ static void list_rows(disks_t *dk)
     }
     for (int i = 0; i < dk->nns && dk->nrows < ROWS; ++i) {
         const ui_nas_state_t *ns = &dk->ns[i];
+        if (ns->ftp) continue;                  /* uploaded to, never recorded onto */
         int t = target_of(dk, "", "", ns->mount, &taken);
         if (t < 0 && !ns->mounted) continue;
         drow_t *r = &dk->rows[dk->nrows++];
@@ -1238,7 +1668,7 @@ static void health_cb(lv_event_t *e)
     int r = (int)((intptr_t)lv_obj_get_user_data(lv_event_get_target(e)) / DA_N);
     if (r < 0 || r >= dk->nrows || !smart_disk(dk, &dk->rows[r])[0]) return;
     ui_maint_select(smart_disk(dk, &dk->rows[r]));
-    ui_set_goto(dk->s, PAGE_MAINT);
+    ui_set_goto(dk->s, UI_STORAGE_MAINT);
 }
 
 /* "Video 2026-11-11  12:26 ... 2026-12-01  17:40": what a disk recorded
@@ -1377,6 +1807,116 @@ static void list_build(disks_t *dk)
     if (refocus) lv_group_focus_obj(refocus);
 }
 
+/* ---- Disk Manager: Estimated depth ----------------------------------------------------
+ * Under the list: what each recorded channel's streams bring in (their
+ * average over about 5 minutes), in megabytes an hour and gigabytes a day,
+ * the total, and the days each disk group keeps at that rate
+ * (rec_depth.h). Facts, not settings: built again only when what it
+ * shows changes. */
+
+enum { EC_NAME = 250, EC_A = 120, EC_B = 120, EC_C = 120, EC_D = 120 };
+
+static void ecol(lv_obj_t *row, const char *text, int w, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
+    lv_obj_set_width(l, col_w(w, EC_NAME + EC_A + EC_B + EC_C + EC_D));
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+}
+
+static void days_text(double days, char *out, size_t cap)
+{
+    if (days <= 0) snprintf(out, cap, "-");
+    else if (days < 10) snprintf(out, cap, "%.1f %s", days, days == 1.0 ? "day" : "days");
+    else snprintf(out, cap, "%.0f days", days);
+}
+
+/* The table's cells, row by row (5 cells a row, '\t' between them,
+ * '\n' after a row): what is drawn, and what tells a change. */
+static void depth_cells(const ui_rec_depth_t *d, char *out, size_t cap)
+{
+    size_t l = 0;
+#define ADD(...) (l += (size_t)snprintf(out + l, l < cap ? cap - l : 0, __VA_ARGS__))
+    out[0] = 0;
+    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_CHANNEL), "Recorded", "Mbit/s", "MB/h", "GB/day");
+    for (int i = 0; i < d->n; ++i) {
+        const ui_depth_ch_t *c = &d->ch[i];
+        unsigned kbps = (c->rec_main ? c->main_kbps : 0) + (c->rec_sub ? c->sub_kbps : 0);
+        char name[48];
+        snprintf(name, sizeof name, "CAM%d%s%.31s", c->ch, c->name[0] ? " " : "", c->name);
+        const char *what = c->rec_main && c->rec_sub ? "main + sub" : c->rec_sub ? "sub" : "main";
+        if (!kbps) ADD("%s\t%s\tno video\t-\t-\n", name, what);
+        else
+            ADD("%s\t%s\t%.1f\t%.0f\t%.1f\n", name, what, kbps / 1000.0, (double)c->bytes_day / 24 / 1e6,
+                (double)c->bytes_day / 1e9);
+    }
+    ADD("%s\t\t%.1f\t%.0f\t%.1f\n", "Total", (double)d->bytes_day / 86400 * 8 / 1e6, (double)d->bytes_day / 24 / 1e6,
+        (double)d->bytes_day / 1e9);
+    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_GROUP), TR(S_CAPACITY), "Takes a day", "", "Depth");
+    for (int k = 0; k < d->ng; ++k) {
+        char size[24], days[24], day[24];
+        if (d->g[k].size) ui_set_size_text(d->g[k].size, size, sizeof size);
+        else snprintf(size, sizeof size, "no disk");
+        if (d->g[k].bytes_day) ui_set_size_text(d->g[k].bytes_day, day, sizeof day);
+        else snprintf(day, sizeof day, "-");
+        days_text(d->g[k].days, days, sizeof days);
+        ADD("%s%s\t%s\t%s\t\t%s\n", d->g[k].name[0] ? d->g[k].name : "main", d->g[k].redundant ? " (copy)" : "",
+            size, day, days);
+    }
+#undef ADD
+}
+
+static void depth_build(disks_t *dk, const char *cells, const ui_rec_depth_t *d)
+{
+    lv_obj_clean(dk->depth);
+    static const int w[5] = { EC_NAME, EC_A, EC_B, EC_C, EC_D };
+    int row = 0;
+    const char *p = cells;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        if (!e) break;
+        /* The two headers (the channels', the groups') dimmed; the total under a heavier line. */
+        int head = row == 0 || row == d->n + 2, total = row == d->n + 1;
+        lv_obj_t *r = trow(dk->depth, head ? 30 : 28);
+        if (total) lv_obj_set_style_border_width(r, 2, 0);
+        for (int c = 0; c < 5 && p < e; ++c) {
+            const char *t = memchr(p, '\t', (size_t)(e - p));
+            if (!t) t = e;
+            char text[64];
+            snprintf(text, sizeof text, "%.*s", (int)(t - p), p);
+            ecol(r, text, w[c], head ? UI_C(TEXT2) : UI_C(TEXT));
+            p = t < e ? t + 1 : e;
+        }
+        p = e + 1;
+        ++row;
+    }
+}
+
+static void depth_refresh(disks_t *dk)
+{
+    if (!dk->depth || !MG()->rec_depth) return;
+    ui_rec_depth_t *d = malloc(sizeof *d);
+    char *cells = malloc(4096);
+    if (d && cells) {
+        MG()->rec_depth(d);
+        depth_cells(d, cells, 4096);
+        int none = !d->n;
+        lv_obj_t *objs[2] = { dk->depth_title, dk->depth_box };
+        for (int i = 0; i < 2; ++i) {
+            if (none) lv_obj_add_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (!none && (!dk->depth_sig || strcmp(dk->depth_sig, cells))) {
+            depth_build(dk, cells, d);
+            free(dk->depth_sig);
+            dk->depth_sig = cells;
+            cells = NULL;
+        }
+    }
+    free(cells);
+    free(d);
+}
+
 static void *disks_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
@@ -1436,6 +1976,22 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(dk->fmt_go, fmt_go_cb, LV_EVENT_CLICKED, dk);
     fmt_hide(dk);
 
+    /* What the disks keep at the rate the cameras send now: facts, under the list. */
+    if (MG()->rec_depth) {
+        dk->depth_title = ui_label(pane, "Estimated depth", VG_FONT_LG_LV, UI_C(TEXT));
+        lv_obj_t *dp = dk->depth_box = ui_set_section(pane, NULL);
+        lv_obj_set_style_pad_hor(dp, VG_SPACE_SM, 0);
+        dk->depth = lv_obj_create(dp);
+        ui_plain(dk->depth);
+        lv_obj_set_size(dk->depth, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_layout(dk->depth, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(dk->depth, LV_FLEX_FLOW_COLUMN);
+        lv_obj_t *note = ui_set_note(dp, "From what each recorded stream brings in now (over about 5 minutes), "
+                                         "as if recorded all the time: motion-only hours keep more.",
+                                     UI_C(TEXT2));
+        lv_obj_set_style_pad_top(note, VG_SPACE_SM, 0);
+    }
+
     refresh(dk, 1);
     dk->timer = lv_timer_create(disks_tick, REFRESH_MS, dk);
     return dk;
@@ -1447,59 +2003,82 @@ static void disks_close(void *st)
     if (!dk) return;
     lv_timer_delete(dk->timer);
     if (dk->later) lv_timer_delete(dk->later);
+    free(dk->depth_sig);
     free(dk);
 }
 
 /* ---- Disk Groups ---------------------------------------------------------------------
- * Which cameras record onto which targets: each record target belongs to
- * a group (record_targets[].group), each camera to one group
- * (record_groups[].cameras); a group whose targets are all redundant
- * holds a copy of the cameras ticked there. A camera in no group records
- * into the first one, which the page shows ticked there. */
+ * The groups (record_groups), made, renamed and deleted here; each disk,
+ * array and share recorded onto in one (record_targets[].group); and per
+ * channel, the group its main stream, its sub-stream and its snapshots
+ * go to (record_groups[].cameras, sub, snap), every channel the platform
+ * has, one without a camera dimmed. A group whose disks are all redundant
+ * holds a copy: the Copy column, shown when there is one. What the file
+ * leaves unset is shown as the store takes it: a main stream in no group
+ * in the first, a sub-stream beside its main stream, snapshots in the
+ * first group. */
 
 #define GROUPS 8
+enum { GC_MAIN, GC_SUB, GC_SNAP, GC_COPY, GC_COLS };
+
+/* What the page edits, compared whole for Save. */
+typedef struct {
+    int    ng;
+    char   gname[GROUPS][24];
+    int    tgroup[TARGETS];
+    int8_t sel[GC_COLS][CAMS];          /* group per channel; GC_COPY: -1 none */
+} grp_state_t;
 
 typedef struct {
-    ui_set_t *s;
-    int       tsec, gsec;
-    unsigned  gen;
-    int       ncam, ch[CAMS];           /* every channel, 1-based: a group can be set before its camera */
-    uint64_t  has_cam;
-    int       nt;
-    char      tid[TARGETS][24], trole[TARGETS][12];
-    int       tgroup[TARGETS], tgroup0[TARGETS];
-    int       ng, ng0;
-    char      gname[GROUPS][24];
-    uint64_t  gcams[GROUPS], gcams0[GROUPS];
-    lv_obj_t *body;
-    lv_obj_t *cb[GROUPS][CAMS];
-    lv_timer_t *later;              /* the page built again out of the event that changed it */
+    ui_set_t   *s;
+    int         tsec, gsec;
+    unsigned    gen;
+    int         ncam, ch[CAMS];         /* every channel, 1-based: a group can be set before its camera */
+    uint64_t    has_cam;
+    int         nt;
+    char        tid[TARGETS][24], trole[TARGETS][12];
+    grp_state_t st, st0;
+    int         rm;                     /* the group asked about */
+    lv_obj_t   *body;
+    lv_obj_t   *name_ta[GROUPS];
+    lv_obj_t   *dd[GC_COLS][CAMS];
+    lv_obj_t   *tdd[TARGETS];
+    lv_timer_t *later;                  /* the page built again out of the event that changed it */
 } groups_t;
 
 static int grp_index(groups_t *g, const char *name)
 {
     const char *n = name && name[0] ? name : "main";
-    for (int i = 0; i < g->ng; ++i)
-        if (!strcmp(g->gname[i], n)) return i;
-    if (g->ng >= GROUPS) return 0;
-    snprintf(g->gname[g->ng], sizeof g->gname[0], "%.23s", n);
-    g->gcams[g->ng] = 0;
-    return g->ng++;
+    for (int i = 0; i < g->st.ng; ++i)
+        if (!strcmp(g->st.gname[i], n)) return i;
+    if (g->st.ng >= GROUPS) return 0;
+    snprintf(g->st.gname[g->st.ng], sizeof g->st.gname[0], "%.23s", n);
+    return g->st.ng++;
 }
 
 static int grp_redundant(const groups_t *g, int gi)
 {
     int copies = 0, writers = 0;
     for (int t = 0; t < g->nt; ++t) {
-        if (g->tgroup[t] != gi || !strcmp(g->trole[t], "read-only")) continue;
+        if (g->st.tgroup[t] != gi || !strcmp(g->trole[t], "read-only")) continue;
         if (!strcmp(g->trole[t], "redundant")) ++copies;
         else ++writers;
     }
     return copies && !writers;
 }
 
+/* The groups a stream records in (not redundant), or the copy groups: their indexes. */
+static int grp_kind(const groups_t *g, int copy, int *out)
+{
+    int n = 0;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (grp_redundant(g, gi) == copy) out[n++] = gi;
+    return n;
+}
+
 static uint64_t cams_bits(const char *s)
 {
+    if (!s) return 0;
     if (!strcmp(s, "all")) return ~0ull;
     uint64_t m = 0;
     for (const char *p = s; *p;) {
@@ -1515,13 +2094,36 @@ static uint64_t cams_bits(const char *s)
     return m;
 }
 
+/* Every channel's choices among the groups there are now: a record
+ * group for each stream (the first one when its own went or became a
+ * copy), for the snapshots a record group or Default (-1: where they went
+ * before groups, snap_where; never turned into a group by itself), a copy
+ * group or none. */
+static void groups_fix(groups_t *g)
+{
+    int rec[GROUPS], nrec = grp_kind(g, 0, rec);
+    for (int c = 0; c < g->ncam; ++c) {
+        for (int k = GC_MAIN; k <= GC_SUB; ++k) {
+            int v = g->st.sel[k][c];
+            if (v < 0 || v >= g->st.ng || grp_redundant(g, v))
+                g->st.sel[k][c] = (int8_t)(nrec ? (k == GC_SUB ? g->st.sel[GC_MAIN][c] : rec[0]) : -1);
+        }
+        int sv = g->st.sel[GC_SNAP][c];
+        if (sv >= g->st.ng || (sv >= 0 && grp_redundant(g, sv))) g->st.sel[GC_SNAP][c] = -1;
+        int v = g->st.sel[GC_COPY][c];
+        if (v >= g->st.ng || (v >= 0 && !grp_redundant(g, v))) g->st.sel[GC_COPY][c] = -1;
+    }
+}
+
 static void groups_load(groups_t *g)
 {
     g->gen = generation();
-    g->nt = g->ng = 0;
+    g->nt = 0;
+    memset(&g->st, 0, sizeof g->st);
+    memset(g->st.sel, -1, sizeof g->st.sel);
     rows_t r;
     if (rows_load(&r, "record_targets") == 0) {
-        /* The record targets' groups first: the first is where a camera of no group records. */
+        /* The record targets' groups first: the first is where a channel of no group records. */
         for (int pass = 0; pass < 2; ++pass)
             for (int i = 0; i < r.n_items; ++i) {
                 const char *role = cell(&r, i, "role");
@@ -1531,45 +2133,36 @@ static void groups_load(groups_t *g)
         for (int i = 0; i < r.n_items && g->nt < TARGETS; ++i) {
             snprintf(g->tid[g->nt], sizeof g->tid[0], "%.23s", cell(&r, i, "id"));
             snprintf(g->trole[g->nt], sizeof g->trole[0], "%.11s", cell(&r, i, "role"));
-            g->tgroup[g->nt] = grp_index(g, cell(&r, i, "group"));
+            g->st.tgroup[g->nt] = grp_index(g, cell(&r, i, "group"));
             ++g->nt;
         }
         rows_free(&r);
     }
+    uint64_t bits[GROUPS][3] = { { 0 } };
     if (rows_load(&r, "record_groups") == 0) {
         for (int i = 0; i < r.n_items; ++i) {
             int gi = grp_index(g, cell(&r, i, "name"));
-            g->gcams[gi] |= cams_bits(cell(&r, i, "cameras"));
+            bits[gi][GC_MAIN] |= cams_bits(cell(&r, i, "cameras"));
+            bits[gi][GC_SUB] |= cams_bits(cell(&r, i, "sub"));
+            bits[gi][GC_SNAP] |= cams_bits(cell(&r, i, "snap"));
         }
         rows_free(&r);
     }
-    if (!g->ng) grp_index(g, "main");
-    /* Every camera in one group that records: the first that lists it, else the first. */
-    uint64_t seen = 0;
-    for (int gi = 0; gi < g->ng; ++gi) {
-        if (grp_redundant(g, gi)) continue;
-        g->gcams[gi] &= ~seen;
-        seen |= g->gcams[gi];
+    if (!g->st.ng) grp_index(g, "main");
+    /* The first group that lists a channel has it, as the store takes them. */
+    for (int c = 0; c < g->ncam; ++c) {
+        uint64_t bit = 1ull << (g->ch[c] - 1);
+        for (int gi = 0; gi < g->st.ng; ++gi) {
+            int copy = grp_redundant(g, gi);
+            for (int k = GC_MAIN; k <= GC_SNAP; ++k) {
+                if (!(bits[gi][k] & bit)) continue;
+                int col = copy ? (k == GC_MAIN ? GC_COPY : -1) : k;
+                if (col >= 0 && g->st.sel[col][c] < 0) g->st.sel[col][c] = (int8_t)gi;
+            }
+        }
     }
-    for (int gi = 0; gi < g->ng; ++gi)
-        if (!grp_redundant(g, gi)) {
-            g->gcams[gi] |= ~seen;
-            break;
-        }
-    g->ng0 = g->ng;
-    memcpy(g->gcams0, g->gcams, sizeof g->gcams);
-    memcpy(g->tgroup0, g->tgroup, sizeof g->tgroup);
-}
-
-static void groups_marks(groups_t *g)
-{
-    for (int gi = 0; gi < g->ng; ++gi)
-        for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = g->cb[gi][c];
-            if (!b) continue;
-            if (g->gcams[gi] >> (g->ch[c] - 1) & 1) lv_obj_add_state(b, LV_STATE_CHECKED);
-            else lv_obj_remove_state(b, LV_STATE_CHECKED);
-        }
+    groups_fix(g);
+    g->st0 = g->st;
 }
 
 static void groups_build(groups_t *g);
@@ -1590,60 +2183,218 @@ static void groups_rebuild_soon(groups_t *g)
     lv_timer_set_repeat_count(g->later, 1);
 }
 
-static void grp_cam_cb(lv_event_t *e)
-{
-    groups_t *g = lv_event_get_user_data(e);
-    intptr_t code = (intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    int gi = (int)(code / CAMS), c = (int)(code % CAMS);
-    uint64_t bit = 1ull << (g->ch[c] - 1);
-    if (grp_redundant(g, gi)) {
-        g->gcams[gi] ^= bit;
-    } else {
-        /* a camera records in one group */
-        for (int k = 0; k < g->ng; ++k)
-            if (!grp_redundant(g, k)) g->gcams[k] &= ~bit;
-        g->gcams[gi] |= bit;
-    }
-    groups_marks(g);
-}
-
 static void grp_target_cb(lv_event_t *e)
 {
     groups_t *g = lv_event_get_user_data(e);
     lv_obj_t *dd = lv_event_get_target(e);
     int t = (int)(intptr_t)lv_obj_get_user_data(dd);
-    if (t >= 0 && t < g->nt) g->tgroup[t] = (int)lv_dropdown_get_selected(dd);
+    if (t >= 0 && t < g->nt) g->st.tgroup[t] = (int)lv_dropdown_get_selected(dd);
+    groups_fix(g);
     groups_rebuild_soon(g);
+}
+
+static int grp_option_of(const groups_t *g, int col, int gi);
+static const char *grp_none(int col);
+
+/* A channel's drop-down: its column and channel in the user data. Its
+ * sub-stream and snapshots go along with its main stream where they were
+ * in the same group. */
+static void grp_sel_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    lv_obj_t *dd = lv_event_get_target(e);
+    intptr_t code = (intptr_t)lv_obj_get_user_data(dd);
+    int col = (int)(code / CAMS), c = (int)(code % CAMS), list[GROUPS];
+    int n = grp_kind(g, col == GC_COPY, list), sel = (int)lv_dropdown_get_selected(dd);
+    if (grp_none(col)) {
+        g->st.sel[col][c] = (int8_t)(sel > 0 && sel <= n ? list[sel - 1] : -1);
+        return;
+    }
+    if (sel >= n) return;
+    int old = g->st.sel[col][c];
+    g->st.sel[col][c] = (int8_t)list[sel];
+    for (int k = GC_SUB; col == GC_MAIN && k <= GC_SNAP; ++k)
+        if (g->st.sel[k][c] == old) {
+            g->st.sel[k][c] = (int8_t)list[sel];
+            if (g->dd[k][c]) lv_dropdown_set_selected(g->dd[k][c], (uint32_t)grp_option_of(g, k, list[sel]));
+        }
+}
+
+static int grp_name_ok(const char *n)
+{
+    size_t k = strspn(n, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    return k && !n[k] && k <= 23;
+}
+
+static void grp_options(const groups_t *g, int col, char *out, size_t cap);
+
+/* The drop-downs' options again, after a rename, their choices kept. */
+static void grp_relabel(groups_t *g)
+{
+    char all[GROUPS * 26] = "", opts[GC_COLS][GROUPS * 26 + 8];
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        size_t l = strlen(all);
+        snprintf(all + l, sizeof all - l, "%s%s", gi ? "\n" : "", g->st.gname[gi]);
+    }
+    for (int k = 0; k < GC_COLS; ++k) grp_options(g, k, opts[k], sizeof opts[k]);
+    for (int t = 0; t < g->nt; ++t)
+        if (g->tdd[t]) {
+            uint32_t sel = lv_dropdown_get_selected(g->tdd[t]);
+            lv_dropdown_set_options(g->tdd[t], all);
+            lv_dropdown_set_selected(g->tdd[t], sel);
+        }
+    for (int k = 0; k < GC_COLS; ++k)
+        for (int c = 0; c < g->ncam; ++c)
+            if (g->dd[k][c]) {
+                uint32_t sel = lv_dropdown_get_selected(g->dd[k][c]);
+                lv_dropdown_set_options(g->dd[k][c], opts[k]);
+                lv_dropdown_set_selected(g->dd[k][c], sel);
+            }
+}
+
+/* A name typed: taken when it is one (letters, digits, - and _, not
+ * another group's), the drop-downs showing it; Save refuses one that is not. */
+static void grp_name_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    lv_obj_t *ta = lv_event_get_target(e);
+    int gi = (int)(intptr_t)lv_obj_get_user_data(ta);
+    if (gi < 0 || gi >= g->st.ng) return;
+    const char *n = lv_textarea_get_text(ta);
+    int taken = 0;
+    for (int k = 0; k < g->st.ng; ++k) taken |= k != gi && !strcmp(g->st.gname[k], n);
+    if (!grp_name_ok(n) || taken || !strcmp(n, g->st.gname[gi])) return;
+    snprintf(g->st.gname[gi], sizeof g->st.gname[0], "%s", n);
+    grp_relabel(g);
 }
 
 static void grp_add_cb(lv_event_t *e)
 {
     groups_t *g = lv_event_get_user_data(e);
-    if (g->ng >= GROUPS) {
+    if (g->st.ng >= GROUPS) {
         ui_toast(UI_TOAST_WARN, "At most %d groups", GROUPS);
         return;
     }
     char name[24];
-    for (int k = g->ng + 1;; ++k) {
+    for (int k = g->st.ng + 1;; ++k) {
         snprintf(name, sizeof name, "group%d", k % 100);
         int taken = 0;
-        for (int i = 0; i < g->ng; ++i) taken |= !strcmp(g->gname[i], name);
+        for (int i = 0; i < g->st.ng; ++i) taken |= !strcmp(g->st.gname[i], name);
         if (!taken) break;
     }
     grp_index(g, name);
     groups_rebuild_soon(g);
 }
 
+/* The group goes: its disks into the first other group, the channels set
+ * to it into the first group that records (groups_fix). */
+static void grp_delete_yes(void *user)
+{
+    groups_t *g = user;
+    int gi = g->rm;
+    g->rm = -1;
+    if (gi < 0 || gi >= g->st.ng || g->st.ng < 2) return;
+    for (int t = 0; t < g->nt; ++t) {
+        if (g->st.tgroup[t] == gi) g->st.tgroup[t] = 0;     /* the first of the others, once it goes */
+        else if (g->st.tgroup[t] > gi) --g->st.tgroup[t];
+    }
+    for (int k = 0; k < GC_COLS; ++k)
+        for (int c = 0; c < g->ncam; ++c) {
+            int v = g->st.sel[k][c];
+            g->st.sel[k][c] = (int8_t)(v == gi ? (grp_none(k) ? -1 : 0) : v > gi ? v - 1 : v);
+        }
+    memmove(g->st.gname[gi], g->st.gname[gi + 1], (size_t)(g->st.ng - gi - 1) * sizeof g->st.gname[0]);
+    --g->st.ng;
+    groups_fix(g);
+    groups_rebuild_soon(g);
+}
+
+static void grp_delete_cb(lv_event_t *e)
+{
+    groups_t *g = lv_event_get_user_data(e);
+    int gi = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (gi < 0 || gi >= g->st.ng) return;
+    if (g->st.ng < 2) {
+        ui_toast(UI_TOAST_WARN, "The last group stays: every disk recorded onto is in one");
+        return;
+    }
+    g->rm = gi;
+    char text[200];
+    snprintf(text, sizeof text,
+             "Delete the group %s? Its disks go into %s, and the channels set to it record into the first group "
+             "(once saved). The video already recorded stays.",
+             g->st.gname[gi], g->st.gname[gi == 0 ? 1 : 0]);
+    ui_confirm_danger(text, "Delete", grp_delete_yes, g);
+}
+
+/* The drop-down options of the record groups, or of none and the copy groups. */
+/* A column's first option that is no group: the copy's None, the
+ * snapshots' Default (where they went before groups). */
+static const char *grp_none(int col) { return col == GC_COPY ? "None" : col == GC_SNAP ? "Default" : NULL; }
+
+/* Column `col`'s options: its first (grp_none), then the copy groups for
+ * the copy, the record groups for the others. */
+static void grp_options(const groups_t *g, int col, char *out, size_t cap)
+{
+    int list[GROUPS], n = grp_kind(g, col == GC_COPY, list);
+    const char *none = grp_none(col);
+    snprintf(out, cap, "%s", none ? none : n ? "" : "-");
+    for (int i = 0; i < n; ++i) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s", l ? "\n" : "", g->st.gname[list[i]]);
+    }
+}
+
+static int grp_option_of(const groups_t *g, int col, int gi)
+{
+    int list[GROUPS], n = grp_kind(g, col == GC_COPY, list), off = grp_none(col) != NULL;
+    for (int i = 0; i < n; ++i)
+        if (list[i] == gi) return i + off;
+    return 0;
+}
+
+/* The channels' table: its columns at 100 %. */
+enum { GW_CH = 150, GW_DD = 170 };
+
 static void groups_build(groups_t *g)
 {
     lv_obj_clean(g->body);
-    memset(g->cb, 0, sizeof g->cb);
-    char opts[GROUPS * 26] = "";
-    for (int gi = 0; gi < g->ng; ++gi) {
-        size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "%s%s", gi ? "\n" : "", g->gname[gi]);
+    memset(g->name_ta, 0, sizeof g->name_ta);
+    memset(g->dd, 0, sizeof g->dd);
+    memset(g->tdd, 0, sizeof g->tdd);
+    g->rm = -1;
+    char all[GROUPS * 26] = "";
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        size_t l = strlen(all);
+        snprintf(all + l, sizeof all - l, "%s%s", gi ? "\n" : "", g->st.gname[gi]);
     }
-    lv_obj_t *sec = ui_set_section(g->body, "Disks and shares");
+
+    lv_obj_t *sec = ui_set_section(g->body, "Groups");
+    for (int gi = 0; gi < g->st.ng; ++gi) {
+        char label[32], help[96] = "";
+        for (int t = 0; t < g->nt; ++t)
+            if (g->st.tgroup[t] == gi && strcmp(g->trole[t], "read-only")) {
+                size_t l = strlen(help);
+                snprintf(help + l, sizeof help - l, "%s%.20s", l ? ", " : "Disks: ", g->tid[t]);
+            }
+        if (!help[0]) snprintf(help, sizeof help, "No disk: what is set to it is not recorded");
+        else if (grp_redundant(g, gi)) snprintf(help + strlen(help), sizeof help - strlen(help), " (a copy)");
+        snprintf(label, sizeof label, "Group %d", gi + 1);
+        lv_obj_t *box = ui_set_row(sec, label, help);
+        lv_obj_t *row = ui_set_hbox(box);
+        lv_obj_t *ta = ui_set_text(g->s, row, g->st.gname[gi], 23, 240);
+        lv_obj_set_user_data(ta, (void *)(intptr_t)gi);
+        lv_obj_add_event_cb(ta, grp_name_cb, LV_EVENT_VALUE_CHANGED, g);
+        g->name_ta[gi] = ta;
+        lv_obj_t *del = ui_set_button(g->s, row, LV_SYMBOL_TRASH, "Delete");
+        lv_obj_set_style_text_color(del, UI_C(BAD), 0);
+        lv_obj_set_user_data(del, (void *)(intptr_t)gi);
+        lv_obj_add_event_cb(del, grp_delete_cb, LV_EVENT_CLICKED, g);
+    }
+    lv_obj_t *add = ui_set_button(g->s, ui_set_hbox(sec), LV_SYMBOL_PLUS, "Add group");
+    lv_obj_add_event_cb(add, grp_add_cb, LV_EVENT_CLICKED, g);
+
+    sec = ui_set_section(g->body, "Disks and shares");
     for (int t = 0; t < g->nt; ++t) {
         char label[64];
         snprintf(label, sizeof label, "%s (%s)", g->tid[t], g->trole[t]);
@@ -1652,37 +2403,40 @@ static void groups_build(groups_t *g)
             ui_label(box, "playback only: in no group", VG_FONT_SM_LV, UI_C(TEXT2));
             continue;
         }
-        lv_obj_t *dd = ui_set_dropdown(g->s, box, opts, g->tgroup[t], 200);
+        lv_obj_t *dd = ui_set_dropdown(g->s, box, all, g->st.tgroup[t], 240);
         lv_obj_set_user_data(dd, (void *)(intptr_t)t);
         lv_obj_add_event_cb(dd, grp_target_cb, LV_EVENT_VALUE_CHANGED, g);
+        g->tdd[t] = dd;
     }
-    lv_obj_t *add = ui_set_button(g->s, ui_set_hbox(sec), LV_SYMBOL_PLUS, "Add group");
-    lv_obj_add_event_cb(add, grp_add_cb, LV_EVENT_CLICKED, g);
 
+    int copies[GROUPS], ncols = grp_kind(g, 1, copies) ? GC_COLS : GC_COPY;
+    static const char *const heads[GC_COLS] = { "Main stream", "Sub-stream", "Snapshots", "Copy" };
+    char opts[GC_COLS][GROUPS * 26 + 8];
+    for (int k = 0; k < GC_COLS; ++k) grp_options(g, k, opts[k], sizeof opts[k]);
     sec = ui_set_section(g->body, "Channels");
-    for (int gi = 0; gi < g->ng; ++gi) {
-        char label[80], tl[64] = "";
-        for (int t = 0; t < g->nt; ++t)
-            if (g->tgroup[t] == gi && strcmp(g->trole[t], "read-only")) {
-                size_t l = strlen(tl);
-                snprintf(tl + l, sizeof tl - l, "%s%.20s", l ? ", " : "", g->tid[t]);
-            }
-        snprintf(label, sizeof label, "%s%s", g->gname[gi], grp_redundant(g, gi) ? " (copy)" : "");
-        lv_obj_t *box = ui_set_row(sec, label, tl[0] ? tl : "no disk: its cameras are not recorded");
-        lv_obj_t *row = ui_set_hbox(box);
-        lv_obj_set_style_pad_column(row, VG_SPACE_XS, 0);
-        lv_obj_set_style_pad_row(row, VG_SPACE_XS, 0);
-        lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-        for (int c = 0; c < g->ncam; ++c) {
-            lv_obj_t *b = ui_set_chan_btn(row, g->ch[c] - 1, g->has_cam, 0);
-            lv_group_add_obj(ui_set_group(g->s), b);
-            lv_obj_set_user_data(b, (void *)(intptr_t)(gi * CAMS + c));
-            lv_obj_add_event_cb(b, grp_cam_cb, LV_EVENT_CLICKED, g);
-            g->cb[gi][c] = b;
+    lv_obj_set_style_pad_row(sec, 0, 0);
+    lv_obj_t *h = trow(sec, 34);
+    lv_obj_t *l = ui_label(h, TR(S_CHANNEL), VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, UI_PX(GW_CH));
+    for (int k = 0; k < ncols; ++k) {
+        l = ui_label(h, heads[k], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(l, UI_PX(GW_DD));
+    }
+    for (int c = 0; c < g->ncam; ++c) {
+        lv_obj_t *r = trow(sec, 46);
+        char name[16];
+        snprintf(name, sizeof name, "CAM%d", g->ch[c]);
+        int has = g->ch[c] - 1 < 64 && (g->has_cam >> (g->ch[c] - 1) & 1);
+        l = ui_label(r, name, VG_FONT_MD_LV, has ? UI_C(TEXT) : UI_C(TEXT2));
+        lv_obj_set_width(l, UI_PX(GW_CH));
+        for (int k = 0; k < ncols; ++k) {
+            lv_obj_t *dd = ui_set_dropdown(g->s, r, opts[k], grp_option_of(g, k, g->st.sel[k][c]), GW_DD);
+            if (!has) lv_obj_set_style_text_color(dd, UI_C(TEXT2), 0);
+            lv_obj_set_user_data(dd, (void *)(intptr_t)(k * CAMS + c));
+            lv_obj_add_event_cb(dd, grp_sel_cb, LV_EVENT_VALUE_CHANGED, g);
+            g->dd[k][c] = dd;
         }
     }
-    groups_marks(g);
 }
 
 static void *groups_open(ui_set_t *s, lv_obj_t *pane)
@@ -1690,6 +2444,7 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     groups_t *g = calloc(1, sizeof *g);
     if (!g) return NULL;
     g->s = s;
+    g->rm = -1;
     g->tsec = ui_set_section_index("record_targets");
     g->gsec = ui_set_section_index("record_groups");
     g->ncam = ui_set_channels(g->ch, CAMS, &g->has_cam);
@@ -1720,10 +2475,10 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
         free(g);
         return NULL;
     }
-    ui_set_note(pane, "A group's channels record onto its disks: their video goes to the disk with the most room, "
-                      "and when all are full the group's oldest video makes room. A group whose disks are all "
-                      "redundant keeps a second copy of the channels ticked there. A channel can be put in a "
-                      "group before its camera is added (its square dimmed until then).", UI_C(TEXT2));
+    ui_set_note(pane, "Each channel's main stream, sub-stream and snapshots go to a group's disks: the video to the "
+                      "disk with the most room, the oldest of the group making room when all are full; snapshots "
+                      "beside the group's recordings. A group whose disks are all redundant keeps a second copy "
+                      "of the channels set to it (Copy).", UI_C(TEXT2));
     g->body = lv_obj_create(pane);
     ui_plain(g->body);
     lv_obj_set_size(g->body, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1737,51 +2492,73 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
 static int groups_dirty(void *st)
 {
     groups_t *g = st;
-    return g && (g->ng != g->ng0 || memcmp(g->gcams, g->gcams0, sizeof g->gcams) ||
-                 memcmp(g->tgroup, g->tgroup0, sizeof g->tgroup));
+    if (!g) return 0;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (g->name_ta[gi] && strcmp(lv_textarea_get_text(g->name_ta[gi]), g->st.gname[gi])) return 1;
+    return memcmp(&g->st, &g->st0, sizeof g->st) != 0;
 }
 
-static void cams_text(const groups_t *g, uint64_t bits, char *out, size_t cap)
+/* The channels whose column `k` is group `gi` ("all": every one), as a list. */
+static void cams_text(const groups_t *g, int k, int gi, char *out, size_t cap)
 {
+    int n = 0;
     out[0] = 0;
     for (int c = 0; c < g->ncam; ++c)
-        if (bits >> (g->ch[c] - 1) & 1) {
+        if (g->st.sel[k][c] == gi) {
             size_t l = strlen(out);
             snprintf(out + l, cap - l, "%s%d", l ? "," : "", g->ch[c]);
+            ++n;
         }
+    if (n && n == g->ncam) snprintf(out, cap, "all");
 }
 
 static int groups_save(void *st)
 {
     groups_t *g = st;
     if (!g) return 0;
-    rows_t r;
+    for (int gi = 0; gi < g->st.ng; ++gi)
+        if (g->name_ta[gi] && strcmp(lv_textarea_get_text(g->name_ta[gi]), g->st.gname[gi])) {
+            ui_toast(UI_TOAST_BAD, "Not saved: %s is not a group's name (letters, digits, - and _, each once)",
+                     lv_textarea_get_text(g->name_ta[gi]));
+            return -1;
+        }
+    rows_t r, was;
     if (rows_load(&r, "record_targets") < 0) return -1;
+    int have_was = rows_load(&was, "record_targets") == 0;
     for (int t = 0; t < g->nt && t < r.n_items; ++t) {
         char *c = cell(&r, t, "group");
-        if (c) snprintf(c, VAL_MAX, "%s", !strcmp(g->trole[t], "read-only") ? c : g->gname[g->tgroup[t]]);
+        if (c && strcmp(g->trole[t], "read-only")) snprintf(c, VAL_MAX, "%s", g->st.gname[g->st.tgroup[t]]);
     }
     ui_errors_t errs;
     int rc = save_rows(r.sec, r.n_items, r.v, g->gen, &errs);
+    int targets_saved = rc == 0;
     rows_free(&r);
     if (rc == 0 && rows_load(&r, "record_groups") == 0) {
-        int nf = r.n_fields, n = 0;
+        int nf = r.n_fields;
         char(*v)[VAL_MAX] = calloc((size_t)GROUPS * (size_t)nf, VAL_MAX);
-        for (int gi = 0; v && gi < g->ng; ++gi) {
-            int used = 0;
-            for (int t = 0; t < g->nt; ++t) used |= g->tgroup[t] == gi;
-            if (!used && !g->gcams[gi]) continue;
+        for (int gi = 0; v && gi < g->st.ng; ++gi) {
+            int copy = grp_redundant(g, gi);
             for (int f = 0; f < nf; ++f) {
                 const char *key = ui_model()->sections[r.sec].fields[f].key;
-                if (!strcmp(key, "name")) snprintf(v[n * nf + f], VAL_MAX, "%s", g->gname[gi]);
-                else if (!strcmp(key, "cameras")) cams_text(g, g->gcams[gi], v[n * nf + f], VAL_MAX);
+                char *o = v[gi * nf + f];
+                if (!strcmp(key, "name")) snprintf(o, VAL_MAX, "%s", g->st.gname[gi]);
+                /* a copy group copies both streams of the channels set to it */
+                else if (!strcmp(key, "cameras")) cams_text(g, copy ? GC_COPY : GC_MAIN, gi, o, VAL_MAX);
+                else if (!strcmp(key, "sub")) cams_text(g, copy ? GC_COPY : GC_SUB, gi, o, VAL_MAX);
+                else if (!strcmp(key, "snap") && !copy) cams_text(g, GC_SNAP, gi, o, VAL_MAX);
             }
-            ++n;
         }
-        rc = v ? save_rows(r.sec, n, v, generation(), &errs) : -1;
+        rc = v ? save_rows(r.sec, g->st.ng, v, generation(), &errs) : -1;
         free(v);
         rows_free(&r);
     }
+    /* The groups refused: the disks' groups back as they were, not half
+     * of the change. */
+    if (rc != 0 && targets_saved && have_was) {
+        ui_errors_t e2;
+        save_rows(was.sec, was.n_items, was.v, generation(), &e2);
+    }
+    if (have_was) rows_free(&was);
     groups_load(g);
     groups_build(g);
     return rc;
@@ -2245,6 +3022,9 @@ typedef struct {
     int         item;               /* the share edited, -1 a new one */
     char        stored[24];         /* its saved name ("" new) */
     lv_obj_t   *type, *name, *server, *share, *user, *pass, *guest, *v3, *v4, *opts;
+    lv_obj_t   *port, *path, *anon;                       /* FTP */
+    lv_obj_t   *up_cams[2], *up_ev[2][EVK], *up_rows[2][2]; /* FTP: what is uploaded, UP_* */
+    int         up_n;                                      /* the channels the pickers list */
     lv_obj_t   *support, *msg, *ok, *osk;
 } nas_win_t;
 
@@ -2260,6 +3040,7 @@ struct nas_page {
 };
 
 static int is_nfs(const char *type) { return !strcmp(type, "nfs"); }
+static int is_ftp(const char *type) { return !strcmp(type, "ftp"); }
 
 static const char *nas_cell(nas_page_t *p, int i, const char *key)
 {
@@ -2273,6 +3054,25 @@ static void nas_state_text(nas_page_t *p, int i, const ui_nas_state_t *st, int n
     for (int k = 0; k < nst && !s; ++k)
         if (!strcmp(st[k].name, nas_cell(p, i, "name"))) s = &st[k];
     lv_obj_t *l = p->state[i];
+    if (s && s->ftp) {
+        /* Not mounted: how its uploads go. */
+        int on = (cams_bits(nas_cell(p, i, "video_cameras")) && nas_cell(p, i, "video_events")[0]) ||
+                 (cams_bits(nas_cell(p, i, "snapshot_cameras")) && nas_cell(p, i, "snapshot_events")[0]);
+        if (s->fails && s->result[0]) {
+            lv_label_set_text(l, s->result);
+            lv_obj_set_style_text_color(l, UI_C(BAD), 0);
+        } else if (!on) {
+            lv_label_set_text(l, "uploads off");
+            lv_obj_set_style_text_color(l, UI_C(TEXT2), 0);
+        } else if (s->done || s->queued) {
+            lv_label_set_text_fmt(l, "%u uploaded%s", s->done, s->queued ? ", sending..." : "");
+            lv_obj_set_style_text_color(l, UI_C(OK), 0);
+        } else {
+            lv_label_set_text(l, "nothing to upload yet");
+            lv_obj_set_style_text_color(l, UI_C(TEXT2), 0);
+        }
+        return;
+    }
     if (s && s->mounted) {
         lv_label_set_text_fmt(l, "mounted%s%s", s->proto[0] ? ", " : "", s->proto);
         lv_obj_set_style_text_color(l, UI_C(OK), 0);
@@ -2382,12 +3182,18 @@ static void nas_build(nas_page_t *p)
     for (int i = 0; i < p->rows.n_items && i < UI_NAS_MAX; ++i) {
         const char *type = nas_cell(p, i, "type"), *srv = nas_cell(p, i, "server"), *sh = nas_cell(p, i, "share");
         char where[200];
-        if (is_nfs(type)) snprintf(where, sizeof where, "%s:%s", srv, sh);
+        if (is_ftp(type)) {
+            const char *port = nas_cell(p, i, "port"), *path = nas_cell(p, i, "path");
+            snprintf(where, sizeof where, "ftp://%s%s%s/%s", srv, strcmp(port, "21") && port[0] ? ":" : "",
+                     strcmp(port, "21") ? port : "", path[0] == '/' ? path + 1 : path);
+        } else if (is_nfs(type)) snprintf(where, sizeof where, "%s:%s", srv, sh);
         else snprintf(where, sizeof where, "//%s/%s", srv, sh[0] == '/' ? sh + 1 : sh);
         lv_obj_t *r = p->row[i] = nas_trow(p, 0);
         nas_tcell(r, nas_cell(p, i, "name"), pct[0], UI_C(TEXT));
-        nas_tcell(r, is_nfs(type) ? (!strcmp(nas_cell(p, i, "nfs_version"), "3") ? "NFSv3" : "NFSv4") : "SMB", pct[1],
-                  UI_C(TEXT));
+        nas_tcell(r, is_ftp(type)   ? "FTP"
+                     : is_nfs(type) ? (!strcmp(nas_cell(p, i, "nfs_version"), "3") ? "NFSv3" : "NFSv4")
+                                    : "SMB",
+                  pct[1], UI_C(TEXT));
         nas_tcell(r, where, pct[2], UI_C(TEXT));
         p->state[i] = nas_tcell(r, "", pct[3], UI_C(TEXT2));
     }
@@ -2447,12 +3253,46 @@ static int nas_save_list(nas_page_t *p, int n, char (*vals)[VAL_MAX], const int 
 
 /* ---- the Add / Edit window ---- */
 
+/* An FTP share's two uploads: its video (the recordings: event clips,
+ * continuous pieces) and its snapshots, each a channel picker and the
+ * schedule's kinds of event. */
+enum { UP_VIDEO, UP_SNAP };
+static const char *const k_up_keys[2][2] = { { "video_cameras", "video_events" },
+                                             { "snapshot_cameras", "snapshot_events" } };
+
+/* "motion,ai" as SCHED_EV_* bits (k_ev_keys' order). */
+static unsigned events_bits(const char *s)
+{
+    unsigned b = 0;
+    for (const char *p = s; p && *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        for (int k = 0; n && k < EVK; ++k)
+            if (strlen(k_ev_keys[k]) == n && !strncmp(p, k_ev_keys[k], n)) b |= 1u << k;
+        p += n;
+    }
+    return b;
+}
+
+/* A kind of event's box: the box, the schedule's dot and its name (a
+ * click on the name ticks it too). */
+static void ev_name_cb(lv_event_t *e)
+{
+    lv_obj_t *cb = lv_event_get_user_data(e);
+    if (lv_obj_has_state(cb, LV_STATE_CHECKED)) lv_obj_remove_state(cb, LV_STATE_CHECKED);
+    else lv_obj_add_state(cb, LV_STATE_CHECKED);
+    lv_obj_send_event(cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+/* The Type list's order: SMB, NFS, FTP. */
 static int win_nfs(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 1; }
+static int win_ftp(const nas_win_t *w) { return lv_dropdown_get_selected(w->type) == 2; }
+static int checked(lv_obj_t *o) { return lv_obj_has_state(o, LV_STATE_CHECKED); }
 
 static void win_entry(const nas_win_t *w, ui_nas_t *n)
 {
     memset(n, 0, sizeof *n);
-    snprintf(n->type, sizeof n->type, "%s", win_nfs(w) ? "nfs" : "smb");
+    snprintf(n->type, sizeof n->type, "%s", win_ftp(w) ? "ftp" : win_nfs(w) ? "nfs" : "smb");
     snprintf(n->name, sizeof n->name, "%s", lv_textarea_get_text(w->name));
     snprintf(n->server, sizeof n->server, "%s", lv_textarea_get_text(w->server));
     snprintf(n->share, sizeof n->share, "%s", lv_textarea_get_text(w->share));
@@ -2461,6 +3301,31 @@ static void win_entry(const nas_win_t *w, ui_nas_t *n)
     snprintf(n->options, sizeof n->options, "%s", lv_textarea_get_text(w->opts));
     n->guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
     n->nfs_version = lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4;
+    snprintf(n->path, sizeof n->path, "%s", lv_textarea_get_text(w->path));
+    n->port = atoi(lv_textarea_get_text(w->port));
+    n->anonymous = checked(w->anon);
+}
+
+/* What the window's upload `u` (UP_*) says, as the configuration's text. */
+static void win_up_text(const nas_win_t *w, int u, char *cams, size_t ccap, char *events, size_t ecap)
+{
+    uint64_t m = ui_chan_multi_get(w->up_cams[u]);
+    cams[0] = 0;
+    if (w->up_n && (int)__builtin_popcountll(m) == w->up_n) {
+        snprintf(cams, ccap, "all");
+    } else {
+        for (int c = 0; c < w->up_n; ++c)
+            if (m >> c & 1) {
+                size_t l = strlen(cams);
+                snprintf(cams + l, ccap - l, "%s%d", l ? "," : "", c + 1);
+            }
+    }
+    events[0] = 0;
+    for (int k = 0; k < EVK; ++k)
+        if (checked(w->up_ev[u][k])) {
+            size_t l = strlen(events);
+            snprintf(events + l, ecap - l, "%s%s", l ? "," : "", k_ev_keys[k]);
+        }
 }
 
 /* The row (label and widgets) a widget made by ui_set_row's box is in. */
@@ -2481,16 +3346,23 @@ static void enable_if(lv_obj_t *o, int on)
     else lv_obj_add_state(o, LV_STATE_DISABLED);
 }
 
-/* The fields of the type chosen; User and Password greyed for a guest;
- * what the kernel cannot mount said, and OK refused. */
+/* The fields of the type chosen; User and Password greyed for a guest or
+ * an anonymous login; what the kernel cannot mount said, and OK refused. */
 static void win_sync(nas_win_t *w)
 {
-    int nfs = win_nfs(w), guest = lv_obj_has_state(w->guest, LV_STATE_CHECKED);
+    int nfs = win_nfs(w), ftp = win_ftp(w), smb = !nfs && !ftp;
+    int guest = smb ? checked(w->guest) : ftp ? checked(w->anon) : 0;
+    show_if(row_of(w->share), !ftp);
+    show_if(row_of(w->port), ftp);
+    show_if(row_of(w->path), ftp);
     show_if(row_of(w->user), !nfs);
     show_if(row_of(w->pass), !nfs);
-    show_if(row_of(w->guest), !nfs);
+    show_if(row_of(w->guest), smb);
+    show_if(row_of(w->anon), ftp);
     show_if(row_of(w->v3), nfs);
     show_if(row_of(w->opts), nfs);
+    for (int u = 0; u < 2; ++u)
+        for (int r = 0; r < 2; ++r) show_if(w->up_rows[u][r], ftp);
     enable_if(w->user, !guest);
     enable_if(w->pass, !guest);
     lv_obj_t *ul = lv_obj_get_child(row_of(w->user), 0), *pl = lv_obj_get_child(row_of(w->pass), 0);
@@ -2498,7 +3370,7 @@ static void win_sync(nas_win_t *w)
     lv_obj_set_style_text_color(pl, guest ? UI_C(TEXT2) : UI_C(TEXT), 0);
     char why[160] = "";
     int ok = MG() && MG()->nas_support &&
-             MG()->nas_support(nfs ? "nfs" : "smb", nfs ? (lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4) : 0,
+             MG()->nas_support(ftp ? "ftp" : nfs ? "nfs" : "smb", nfs ? (lv_obj_has_state(w->v3, LV_STATE_CHECKED) ? 3 : 4) : 0,
                                why, sizeof why);
     lv_label_set_text_fmt(w->support, LV_SYMBOL_WARNING "  %s", why[0] ? why : "Not available");
     show_if(w->support, !ok);
@@ -2622,12 +3494,18 @@ static void win_ok_cb(lv_event_t *e)
     if (w->item < 0) item_defaults(p->rows.sec, v, at);
     ui_nas_t x;
     win_entry(w, &x);
-    char ver[4], guest[4];
+    char ver[4], guest[4], port[8], anon[4], cams[2][96], evs[2][48];
     snprintf(ver, sizeof ver, "%d", x.nfs_version);
     snprintf(guest, sizeof guest, "%d", x.guest);
+    snprintf(port, sizeof port, "%d", x.port > 0 ? x.port : 21);
+    snprintf(anon, sizeof anon, "%d", x.anonymous);
+    for (int u = 0; u < 2; ++u) win_up_text(w, u, cams[u], sizeof cams[u], evs[u], sizeof evs[u]);
     const char *kv[][2] = { { "name", x.name }, { "type", x.type }, { "server", x.server }, { "share", x.share },
                             { "nfs_version", ver }, { "user", x.user }, { "password", x.password },
-                            { "guest", guest }, { "options", x.options } };
+                            { "guest", guest }, { "options", x.options }, { "port", port },
+                            { "anonymous", anon }, { "path", x.path },
+                            { k_up_keys[UP_VIDEO][0], cams[UP_VIDEO] }, { k_up_keys[UP_VIDEO][1], evs[UP_VIDEO] },
+                            { k_up_keys[UP_SNAP][0], cams[UP_SNAP] }, { k_up_keys[UP_SNAP][1], evs[UP_SNAP] } };
     for (size_t k = 0; k < sizeof kv / sizeof kv[0]; ++k) {
         int f = field_of(p->rows.sec, kv[k][0]);
         if (f >= 0) snprintf(v[at * nf + f], VAL_MAX, "%s", kv[k][1]);
@@ -2649,14 +3527,31 @@ static void nas_window(nas_page_t *p, int item)
     if (!w) return;
     w->p = p;
     w->item = item;
-    const char *val[] = { "name", "type", "server", "share", "nfs_version", "user", "password", "guest", "options" };
-    const char *v[9];
-    for (int k = 0; k < 9; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : "";
+    const char *val[] = { "name",          "type",         "server",           "share",          "nfs_version",
+                          "user",          "password",     "guest",            "options",        "port",
+                          "anonymous",     "path",         "video_cameras",    "video_events",   "snapshot_cameras",
+                          "snapshot_events" };
+    enum { NV = sizeof val / sizeof val[0] };
+    /* A new share: the schema's defaults (port 21; every channel's event
+     * clips, every snapshot). */
+    static const char *const def[NV] = { "", "", "", "", "4", "", "", "0", "", "21", "0", "",
+                                         "all", "motion,alarm,ai,pos", "all", "continuous,motion,alarm,ai,pos" };
+    const char *v[NV];
+    for (int k = 0; k < NV; ++k) v[k] = item >= 0 ? nas_cell(p, item, val[k]) : def[k];
     if (item >= 0) snprintf(w->stored, sizeof w->stored, "%s", v[0]);
-    int nfs = item >= 0 && is_nfs(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"), guest = item >= 0 && !strcmp(v[7], "1");
+    int nfs = item >= 0 && is_nfs(v[1]), ftp = item >= 0 && is_ftp(v[1]), v3 = item >= 0 && !strcmp(v[4], "3"),
+        guest = item >= 0 && !strcmp(v[7], "1");
 
-    lv_obj_t *panel = ui_popup_open(NULL, 720);    /* at 100 %: ui_popup_open scales it */
+    /* Wide enough for the five kinds of event on a line (at 100 %:
+     * ui_popup_open scales it). */
+    lv_obj_t *panel = ui_popup_open(NULL, 1040);
     ui_popup_modal();
+    /* More channels than that, or a small screen: it scrolls, the focused
+     * field kept in view. */
+    lv_obj_set_style_max_height(panel, LV_PCT(96), 0);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(panel, LV_DIR_VER);
+    ui_scrollbar(panel);
     p->win = w;
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
@@ -2667,8 +3562,8 @@ static void nas_window(nas_page_t *p, int item)
 
     lv_obj_t *sec = ui_set_section(panel, NULL);
     w->type = lv_dropdown_create(ui_set_row(sec, "Type", NULL));
-    lv_dropdown_set_options(w->type, "SMB\nNFS");
-    lv_dropdown_set_selected(w->type, nfs);
+    lv_dropdown_set_options(w->type, "SMB\nNFS\nFTP");
+    lv_dropdown_set_selected(w->type, ftp ? 2 : nfs);
     lv_obj_set_width(w->type, LV_PCT(100));
     ui_focus_style(w->type);
     ui_popup_focus_add(w->type);
@@ -2678,12 +3573,18 @@ static void nas_window(nas_page_t *p, int item)
     lv_textarea_set_placeholder_text(w->name, "office");
     w->server = win_text(w, ui_set_row(sec, "Server", NULL), v[2], 63, 0);
     lv_textarea_set_placeholder_text(w->server, "192.168.1.10");
+    w->port = win_text(w, ui_set_row(sec, "Port", NULL), v[9], 5, 0);
+    lv_textarea_set_accepted_chars(w->port, "0123456789");
     w->share = win_text(w, ui_set_row(sec, "Share", NULL), v[3], 127, 0);
     lv_textarea_set_placeholder_text(w->share, nfs ? "/export/nvr" : "video");
+    w->path = win_text(w, ui_set_row(sec, "Path", NULL), v[11], 127, 0);
+    lv_textarea_set_placeholder_text(w->path, "/nvr (empty: the login's folder)");
     w->user = win_text(w, ui_set_row(sec, "User", NULL), v[5], 63, 0);
     w->pass = win_text(w, ui_set_row(sec, "Password", NULL), v[6], 63, 1);
     w->guest = win_check(ui_set_row(sec, "", NULL), "Guest", guest, 0);
     lv_obj_add_event_cb(w->guest, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
+    w->anon = win_check(ui_set_row(sec, "", NULL), "Anonymous", !strcmp(v[10], "1"), 0);
+    lv_obj_add_event_cb(w->anon, win_sync_cb, LV_EVENT_VALUE_CHANGED, w);
     lv_obj_t *vb = ui_set_row(sec, "Version", NULL);
     w->v3 = win_check(vb, "NFSv3", v3, 1);
     w->v4 = win_check(vb, "NFSv4", !v3, 1);
@@ -2692,6 +3593,36 @@ static void nas_window(nas_page_t *p, int item)
     lv_obj_set_style_pad_column(vb, VG_SPACE_XL, 0);
     w->opts = win_text(w, ui_set_row(sec, "Mount options", NULL), v[8], 127, 0);
     lv_textarea_set_placeholder_text(w->opts, "optional");
+    /* What is uploaded: Video and Snapshots, each the Schedule's channel
+     * picker (every channel, All after them) and kinds of event. */
+    int chans[UI_MAX_CHANNELS];
+    w->up_n = ui_set_channels(chans, UI_MAX_CHANNELS, NULL);
+    static const ui_str_t ev_text[EVK] = { S_EV_CONTINUOUS, S_EV_MOTION, S_EV_ALARM, S_EV_AI, S_EV_POS };
+    static const char *const up_label[2] = { "Upload video", "Upload snapshots" };
+    for (int u = 0; u < 2; ++u) {
+        uint64_t cams = cams_bits(v[12 + 2 * u]);
+        uint64_t on = 0;
+        for (int c = 0; c < w->up_n; ++c)
+            if (cams >> c & 1) on |= 1ull << c;
+        w->up_cams[u] = ui_set_chan_multi(ui_popup_group(), ui_set_row(sec, up_label[u], NULL), on, TR(S_ALL));
+        w->up_rows[u][0] = row_of(w->up_cams[u]);
+        lv_obj_t *eb = ui_set_row(sec, "", NULL);
+        w->up_rows[u][1] = lv_obj_get_parent(lv_obj_get_parent(eb));
+        lv_obj_set_style_border_width(w->up_rows[u][1], 0, 0);    /* one block with its channels */
+        lv_obj_set_style_pad_top(w->up_rows[u][1], 0, 0);
+        lv_obj_set_style_pad_column(eb, VG_SPACE_SM, 0);
+        unsigned ev = events_bits(v[13 + 2 * u]);
+        for (int k = 0; k < EVK; ++k) {
+            lv_obj_t *one = ui_set_hbox(eb);
+            lv_obj_set_style_pad_column(one, VG_SPACE_XS, 0);
+            lv_obj_set_flex_align(one, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            w->up_ev[u][k] = win_check(one, "", ev >> k & 1, 0);
+            legend(one, slot_color(k_ev_letters[k]), TR(ev_text[k]));
+            lv_obj_t *name = lv_obj_get_child(one, -1);
+            lv_obj_add_flag(name, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(name, ev_name_cb, LV_EVENT_CLICKED, w->up_ev[u][k]);
+        }
+    }
 
     w->support = ui_set_note(panel, "", UI_C(WARN));
     w->msg = ui_set_note(panel, "", UI_C(TEXT2));
@@ -2769,7 +3700,8 @@ static void nas_remove_cb(lv_event_t *e)
     nas_page_t *p = lv_event_get_user_data(e);
     if (p->sel < 0) return;
     char q[160];
-    snprintf(q, sizeof q, "Remove %s? It is unmounted; its files stay.", nas_cell(p, p->sel, "name"));
+    snprintf(q, sizeof q, "Remove %s? %s; its files stay.", nas_cell(p, p->sel, "name"),
+             is_ftp(nas_cell(p, p->sel, "type")) ? "Nothing more is uploaded to it" : "It is unmounted");
     ui_confirm(q, TR(S_REMOVE), nas_remove_yes, p);
 }
 
@@ -2810,21 +3742,22 @@ static void nas_close(void *st)
 
 /* ---- the screen ------------------------------------------------------------------------ */
 
-static ui_set_item_t g_items[8];
+static ui_set_item_t g_items[9];
 
 void ui_storage_open(int first)
 {
     const ui_set_item_t items[] = {
         { TR(S_BASIC), &ui_icon_nav_basic, basic_open, basic_dirty, basic_save, basic_cancel, basic_close },
         { TR(S_SCHEDULE), &ui_icon_nav_schedule, sched_open, sched_dirty, sched_save, sched_cancel, free_st },
+        { TR(S_RECORD_MODE), &ui_icon_nav_rec_mode, rmode_open, rmode_dirty, rmode_save, rmode_cancel, free_st },
         { TR(S_DISK_MANAGER), &ui_icon_nav_disks, disks_open, NULL, NULL, NULL, disks_close },
         { TR(S_RAID), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
         { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
           groups_close },
-        { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
         { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, quota_close },
+        { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
         { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_STORAGE), g_items, 8, first);
+    ui_settings_open(TR(S_STORAGE), g_items, 9, first);
 }

@@ -56,7 +56,8 @@ static void coax_cache(void)
     }
 }
 
-int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_dev_t *devs, int n))
+int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int hisi,
+                 void (*wire)(afe_dev_t *devs, int n))
 {
     pthread_mutex_lock(&g_afe.lock);
     if (!g_afe.probed) {
@@ -66,7 +67,23 @@ int hi_afe_probe(const char *soc, const char *bus, int hisi, void (*wire)(afe_de
                  : hisi ? afe_i2c_open_hisi(&g_afe.bus, bus) : afe_i2c_open_dev(&g_afe.bus, bus);
         if (rc) fprintf(stderr, "%s: %s: cannot open the decoders' bus\n", g_afe.soc, bus ? bus : "/dev/gpioi2c");
         if (rc == 0) g_afe.n = afe_probe(&g_afe.bus, g_afe.devs, AFE_MAX_CHIPS);
+        if (!bus && fallback && !g_afe.n) {
+            if (rc == 0) {
+                fprintf(stderr, "%s: /dev/gpioi2c: no decoder answers there; trying %s\n", g_afe.soc, fallback);
+                afe_i2c_close(&g_afe.bus);
+            }
+            rc = hisi ? afe_i2c_open_hisi(&g_afe.bus, fallback) : afe_i2c_open_dev(&g_afe.bus, fallback);
+            if (rc) fprintf(stderr, "%s: %s: cannot open the decoders' bus\n", g_afe.soc, fallback);
+            else g_afe.n = afe_probe(&g_afe.bus, g_afe.devs, AFE_MAX_CHIPS);
+        }
         if (wire && g_afe.n) wire(g_afe.devs, g_afe.n);
+        if (rc == 0) {
+            afe_unknown_t u[AFE_MAX_CHIPS * 2];
+            int nu = afe_probe_unknown(u, (int)(sizeof u / sizeof u[0]));
+            for (int i = 0; i < nu; ++i)
+                fprintf(stderr, "%s: analog decoder %s at 0x%02x: found, not driven by vigil\n", g_afe.soc,
+                        u[i].name, u[i].addr << 1);
+        }
         for (int c = 0; c < g_afe.n; ++c) {
             const afe_dev_t *d = &g_afe.devs[c];
             char w[24] = "";

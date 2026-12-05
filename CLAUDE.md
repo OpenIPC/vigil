@@ -61,7 +61,9 @@ comments; options override the file.
 - `src/core/` — channel threads, the access-unit normalizer (`au_norm`), SPS
   parsing, the recording store (`rec_store`, `rec_pool`, `rec_read`, `mp4`:
   `docs/recording.md`), the video backup jobs that copy recordings to files
-  (`bak_jobs.c`, reading the store through `bak_rec.c`), the segment writer (local inputs), events, small net/md5 helpers, the
+  (`bak_jobs.c`, reading the store through `bak_rec.c`), the uploads of
+  snapshots and recordings to FTP shares, by channel and event (`nas_up.c` over the client in
+  `ftp.c`), the segment writer (local inputs), events, small net/md5 helpers, the
   passwords' cipher (`secret.c`, AES-GCM through libmbedcrypto), random
   numbers (`vg_random.c`: strong for keys, nonces and session tokens,
   refused before the kernel's pool is ready; weak only where a value just
@@ -99,7 +101,8 @@ comments; options override the file.
 - `src/core/source/` — camera protocols behind `source_ops_t`: RTSP
   (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
   (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
-  connection in `dahua_ctl.c`), `capture:N`. A new protocol is one
+  connection in `dahua_ctl.c`), Hikvision (`source_hik.c`: RTSP plus ISAPI,
+  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/compat/win32/` — POSIX where Windows (MinGW-w64) differs,

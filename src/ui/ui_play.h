@@ -16,7 +16,9 @@
  *              up, else keyframes, said; 128x and backwards keyframes);
  *              the sound (mute, muted at each opening, and a volume); the
  *              scissors (a start and an end, Save: to BACKUP's jobs); the
- *              chosen tile's stream (Auto, Main, Sub); the events shown;
+ *              chosen tile's stream (Auto, Main, Sub); its files (the
+ *              day's segments, record.block: start, end, size, kind; a
+ *              click plays one); the events shown;
  *              snapshot; the timeline's zoom; the day and the clock
  *   zoom       digital zoom of a tile (ui_zoom.h): the wheel over it, an
  *              area drawn in the 1-camera view, a chip for 1x, Esc
@@ -43,6 +45,7 @@
 #define UI_PLAY_MAX     4               /* cameras at once: the decoders */
 #define UI_PLAY_SPANS   512             /* per camera and stream, in a day */
 #define UI_PLAY_EVENTS  2048            /* in a day, every camera */
+#define UI_PLAY_SEGS    288             /* per camera and stream, in a day: 5-minute segments */
 #define UI_PLAY_Q       4               /* speeds are in quarters: 4 is 1x */
 
 typedef struct {
@@ -53,6 +56,14 @@ typedef struct {
 typedef struct {
     long long from_ms, to_ms;           /* Unix ms */
 } ui_play_span_t;
+
+/* A segment of a recording (record.block): what vendors list as a file. */
+typedef struct {
+    long long          from_ms, to_ms;  /* Unix ms */
+    unsigned long long bytes;
+    int                event;           /* recorded for an event; 0 continuous */
+    unsigned           kinds;           /* bit UI_PLAY_K_*: the kinds of the events during it */
+} ui_play_seg_t;
 
 /* What a track's bar shows, drawn in this order, each over the one
  * before: the recording, then the events' kinds (the bridge maps the
@@ -79,6 +90,8 @@ typedef struct {
     int             ch[UI_PLAY_MAX];
     int             n_spans[UI_PLAY_MAX][2];         /* [camera][stream] */
     ui_play_span_t  spans[UI_PLAY_MAX][2][UI_PLAY_SPANS];
+    int             n_segs[UI_PLAY_MAX][2];          /* the first UI_PLAY_SEGS of the day */
+    ui_play_seg_t   segs[UI_PLAY_MAX][2][UI_PLAY_SEGS];
     int             n_events;
     ui_play_event_t ev[UI_PLAY_EVENTS];
 } ui_play_day_t;
@@ -108,7 +121,7 @@ typedef struct ui_play_src {
     /* The days of year-month with video of any of `chs` (bit per 0-based
      * channel) in `stream` (0 main, 1 sub, -1 either); from RAM. 0, or -1. */
     int  (*days)(uint64_t chs, int stream, int year, int month, uint32_t *mask);
-    /* The spans and events of `chs` (n of them) in [from, to): asked for
+    /* The spans, segments and events of `chs` (n of them) in [from, to): asked for
      * (the answer read off this thread), then day_result gives it once
      * ready: 1 and *out, 0 not yet, -1 failed or another asked since. */
     unsigned (*day_query)(const int *chs, int n, long long from_ms, long long to_ms);

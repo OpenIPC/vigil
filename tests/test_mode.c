@@ -135,11 +135,13 @@ static void test_catalogue(void)
     chmode_row_t rows[CHMODE_ROWS_MAX];
     char ids[1024];
 
-    /* hi3520dv200: every input at one format, or IP only; 1080P only at
-     * two inputs (the encoder), none of IP and analog together. */
+    /* hi3520dv200: every input at one format (never part of them), or IP
+     * only with at least as many cameras; 1080P would be capped to 12 fps
+     * but does not fit the 128 MB; none of IP and analog together. */
     int n = chmode_catalogue(&k_hi3520dv200, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "2x1080p 4x1080n 4x720p 4x960h 4xip1080p"), "hi3520dv200: %s", ids);
+    CHECK(!strcmp(ids, "4x1080n 4x720p 4x960h 4xip1080p"), "hi3520dv200: %s", ids);
+    for (int i = 0; i < n; ++i) CHECK(!rows[i].analog || rows[i].analog == 4, "every input: %d", rows[i].analog);
     chmode_row_t r = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(chmode_verified(&k_hi3520dv200, &r), "4x720P verified");
     r.afmt = HAL_FMT_1080N;
@@ -172,33 +174,64 @@ static void test_catalogue(void)
     chmode_row_t mrows[CHMODE_ROWS_MAX];
     int mn = chmode_catalogue(&k_measured, 0, 16, mrows, CHMODE_ROWS_MAX);
     ids_of(mrows, mn, ids, sizeof ids);
-    CHECK(!strcmp(ids, "4x720p 2x720p+1xip1080p 4x960h"), "the rows that fit as measured: %s", ids);
+    CHECK(!strcmp(ids, "4x720p 4x960h"), "the rows that fit as measured: %s", ids);
     r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
-    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "encoder"), "4x1080P: %s", why);
+    CHECK(chmode_analog_fps(&k_hi3520dv200, &r) == 12, "4x1080P capped to 12 fps: %u", chmode_analog_fps(&k_hi3520dv200, &r));
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "media memory"), "4x1080P: %s", why);
+    CHECK(chmode_check(&k_hi3520dv200, &r, 256, 16, why, sizeof why) == 0, "4x1080P at 12 fps on 256 MB: %s", why);
+    char label[64];
+    chmode_row_label(&k_hi3520dv200, &r, label, sizeof label);
+    CHECK(!strcmp(label, "4x1080P at 12 fps"), "its name: %s", label);
+    r.afmt = HAL_FMT_720P;
+    chmode_row_label(&k_hi3520dv200, &r, label, sizeof label);
+    CHECK(chmode_analog_fps(&k_hi3520dv200, &r) == 25 && !strcmp(label, "4x720P"), "4x720P at 25: %s", label);
+    hal_mode_budget_t slow = k_hi3520dv200;
+    slow.enc_px_s = 4ull * 1920 * 1080 * 5 * 5 / 4;
+    r.afmt = HAL_FMT_1080P;
+    CHECK(chmode_analog_fps(&slow, &r) == 0 && chmode_check(&slow, &r, 256, 16, why, sizeof why) < 0 &&
+              strstr(why, "even at 6 fps"),
+          "below 6 fps not offered: %s", why);
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 2, HAL_FMT_1080P };
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "at least 4"),
+          "fewer IP cameras than the inputs: %s", why);
     r = (chmode_row_t){ 4, HAL_FMT_720P, 1, HAL_FMT_1080P };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "together"), "%s", why);
     r = (chmode_row_t){ 3, HAL_FMT_720P, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0, "3 of 4 inputs: %s", why);
+    r.analog = 2;
+    CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "all 4"), "half: %s", why);
     r = (chmode_row_t){ 4, HAL_FMT_5M, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_hi3520dv200, &r, 0, 16, why, sizeof why) < 0 && strstr(why, "5M"), "%s", why);
     /* Too little RAM for anything but the smallest. */
     n = chmode_catalogue(&k_hi3520dv200, 96, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "2x1080n 2x720p 4x960h 2xip1080p"), "on 96 MB: half the inputs, or 960H: %s", ids);
+    CHECK(!strcmp(ids, "4x960h 4xip1080p"), "on 96 MB: 960H, never half the inputs: %s", ids);
 
     /* A hybrid DVR as Xiongmai sells one: the vendor's table. */
     n = chmode_catalogue(&k_xm_hybrid, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
     printf("xm hybrid: %s\n", ids);
-    CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+2xip1080p") && has_row(rows, n, "4x960h+2xip1080p") &&
-              has_row(rows, n, "4x720p+2xip1080p") && has_row(rows, n, "2x1080p+2xip1080p") &&
-              has_row(rows, n, "4x720p+1xip4mp") && has_row(rows, n, "2xip1080p") && has_row(rows, n, "1xip4mp"),
-          "the vendor's rows: %s", ids);
-    CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "4x720p+1xip1080p") && !has_row(rows, n, "4x1080p"),
-          "beaten or too big rows left out: %s", ids);
+    /* IP cameras costed at their sub-streams and one main stream
+     * (hal_mode.h HAL_SUB_W): four 1080P or two 4MP beside the inputs. */
+    CHECK(has_row(rows, n, "4x1080n") && has_row(rows, n, "4x1080n+4xip1080p") && has_row(rows, n, "4x960h+4xip1080p") &&
+              has_row(rows, n, "4x720p+4xip1080p") && has_row(rows, n, "4x1080p+4xip1080p") &&
+              has_row(rows, n, "4x720p+2xip4mp") && has_row(rows, n, "4xip1080p"),
+          "the vendor's rows, 1080P at a capped rate: %s", ids);
+    CHECK(!has_row(rows, n, "2x720p") && !has_row(rows, n, "2x1080p+2xip1080p") && !has_row(rows, n, "4x720p+1xip1080p") &&
+              !has_row(rows, n, "2xip1080p") && !has_row(rows, n, "1xip4mp"),
+          "half rows, beaten rows and IP rows short of the inputs left out: %s", ids);
+    /* The decoder (two 1080P at 25 fps): four IP 1080P, three sub-streams
+     * and one main stream (as main streams only two); not eight. */
+    hal_mode_budget_t dec = k_xm_hybrid;
+    dec.ip_max = 16;
+    dec.channels_max = 32;
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 4, HAL_FMT_1080P };
+    CHECK(chmode_check(&dec, &r, 256, 32, why, sizeof why) == 0, "4 IP 1080P on two 1080P decoders' worth (%s)", why);
+    r.ip = 8;
+    CHECK(chmode_check(&dec, &r, 256, 32, why, sizeof why) < 0 && strstr(why, "decoder"), "8: %s", why);
     for (int i = 0; i < n; ++i) {
         CHECK(chmode_check(&k_xm_hybrid, &rows[i], 0, 16, why, sizeof why) == 0, "row %d fits: %s", i, why);
-        CHECK(!rows[i].analog || rows[i].analog == 4 || rows[i].analog == 2, "all the inputs or half");
+        CHECK(rows[i].analog == 4 || rows[i].ip >= 4, "all the inputs, or as many IP cameras");
     }
     /* Analog formats from the largest, then IP only. */
     CHECK(n > 2 && rows[0].afmt == HAL_FMT_1080P && rows[n - 1].analog == 0, "the order");
@@ -331,7 +364,7 @@ static void test_config(const char *dir)
     /* A chosen mode the platform cannot run (another board's file). */
     c = load(dir, "version: 2\nmode:\n  analog: 4\n  analog_format: 1080p\n  ip: 0\n");
     char why[128];
-    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, why, sizeof why) == -1 && strstr(why, "encoder") && !r.analog &&
+    CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, why, sizeof why) == -1 && strstr(why, "media memory") && !r.analog &&
               r.ip == 4,
           "4x1080P refused here (%s), today's instead", why);
     free(c);
@@ -512,7 +545,7 @@ static void test_analog_sub(const char *dir)
     chmode_row_t r;
     CHECK(config_mode_row(c, &k_hi3520dv200, 0, &r, NULL, 0) == 0, "no mode chosen");
     CHECK(config_analog_sub(c) == 1, "CAM2's sub-stream: the sub-encoders wanted");
-    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "off");
+    snprintf(c->cameras[1].record_sub, sizeof c->cameras[1].record_sub, "stop");
     CHECK(config_analog_sub(c) == 0, "none recorded: none wanted");
     free(c);
 }
@@ -682,6 +715,43 @@ static void test_auto_split(void)
     CHECK(chmode_auto_split(172, 128, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "other RAM: another target");
 }
 
+/* Order on the Channels page: two channels trade cameras, everything that
+ * names them follows, an analog input does not move. */
+static void test_swap(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\nmode:\n  analog: 2\n  analog_format: 720p\n  ip: 4\ncameras:\n"
+                                  "  - {protocol: capture, channel: 0}\n  - {protocol: capture, channel: 1}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.3, name: A}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.4, name: B, enabled: false}\n");
+    CHECK(c->n_cameras == 4, "loaded (%d)", c->n_cameras);
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    int id2 = ids[2], id3 = ids[3];
+    c->n_schedules = 1;
+    memset(&c->schedule[0], 0, sizeof c->schedule[0]);
+    c->schedule[0].camera = 3;
+    c->n_rec_groups = 1;
+    memset(&c->rec_group[0], 0, sizeof c->rec_group[0]);
+    snprintf(c->rec_group[0].cameras, sizeof c->rec_group[0].cameras, "3");
+    snprintf(c->rec_group[0].snap, sizeof c->rec_group[0].snap, "1,4");
+    CHECK(config_swap_channels(c, 2, 3) == 0, "3 and 4 swapped");
+    CHECK(!strcmp(c->cameras[2].name, "B") && !c->cameras[2].enabled && !strcmp(c->cameras[3].name, "A") &&
+              c->cameras[3].enabled,
+          "the cameras with their settings");
+    config_rec_ids(c, ids);
+    CHECK(ids[3] == id2 && ids[2] == id3, "their recordings follow (%d %d)", ids[2], ids[3]);
+    CHECK(c->schedule[0].camera == 4, "the schedule follows (%d)", c->schedule[0].camera);
+    CHECK(!strcmp(c->rec_group[0].cameras, "4") && !strcmp(c->rec_group[0].snap, "1,3"), "the groups follow (%s, %s)",
+          c->rec_group[0].cameras, c->rec_group[0].snap);
+    CHECK(config_swap_channels(c, 3, 4) == 0 && c->n_cameras == 5 && !c->cameras[3].addr.protocol[0] &&
+              !strcmp(c->cameras[4].name, "A"),
+          "onto an empty channel (%d)", c->n_cameras);
+    CHECK(config_swap_channels(c, 4, 3) == 0 && c->n_cameras == 4, "and back, the list as long as before");
+    CHECK(config_swap_channels(c, 1, 2) < 0 && config_swap_channels(c, 0, 1) < 0, "an analog input stays");
+    CHECK(config_swap_channels(c, 6, 7) < 0, "two empty channels: nothing to move");
+    free(c);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -693,6 +763,7 @@ int main(int argc, char **argv)
     test_auto_split();
     test_config(dir);
     test_retired(dir);
+    test_swap(dir);
     test_analog_sub(dir);
     test_rec_ids();
     test_rec_ids_race();

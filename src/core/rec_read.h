@@ -36,6 +36,22 @@ typedef struct {
  * returns how many, or -1. */
 int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
 
+/* The segments of a stream (record.block, docs/recording.md "Segments"):
+ * what a recording is listed and backed up as, vendors' files. A
+ * segment starts at a fragment marked REC_FRAG_SEG, or after a gap; it
+ * ends where the next starts or at a gap. Those overlapping [from, to),
+ * in time order, whole (one that began more than 6 h before `from` from
+ * there), each with its bytes (from the fragment table, the chunk table
+ * where it was not read), its kind and the event types in it
+ * (*out malloc'ed); how many, or -1. */
+typedef struct {
+    uint64_t from_us, to_us;
+    uint64_t bytes;
+    int      event;                     /* recorded for an event; 0 all the time */
+    unsigned events;                    /* bit t: an event of type t (REC_EV_*) during it */
+} rec_seg_t;
+int rec_q_segments(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_seg_t **out);
+
 /* Events (camera 0 / type 0: any) starting in [from, to), oldest first or
  * newest first, at most `limit` (*out malloc'ed). */
 int rec_q_events(rec_pool_t *p, int cam, int type, uint64_t from_us, uint64_t to_us, int newest_first, int limit,

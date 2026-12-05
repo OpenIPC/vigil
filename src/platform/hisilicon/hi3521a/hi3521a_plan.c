@@ -32,6 +32,23 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
+/* As hi3521a_wire, and an NVP6134 on its port 1 only. Xiongmai's
+ * Hi3520DV300 DVR (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62,
+ * each with its four inputs 4-mux on its port 1, one chip per VI port (its
+ * Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22,
+ * 0xCD = 0x66 on both chips, CH0-3 and CH4-7, 1080N). */
+void hi3520dv300_wire(afe_dev_t *devs, int n)
+{
+    hi3521a_wire(devs, n);
+    for (int c = 0; c < n; ++c) {
+        afe_dev_t *d = &devs[c];
+        if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
+            d->wired[0] = 1;
+            d->nwired = 1;
+        }
+    }
+}
+
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
 
 int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
@@ -82,9 +99,13 @@ uint64_t hi3521a_dec_px_s(hi3521a_model_t model)
 
 unsigned hi3521a_enc_fps(const hi3521a_vi_t *vi, hi3521a_model_t model)
 {
-    if (vi->fps <= HI3521A_ENC_FPS) return vi->fps;
-    uint64_t px = (uint64_t)vi->n * vi->w * vi->h * vi->fps * 5 / 4;
-    return px > hi3521a_enc_px_s(model) ? HI3521A_ENC_FPS : vi->fps;
+    uint64_t load = (uint64_t)vi->n * vi->w * vi->h * 5 / 4;
+    if (!load) return vi->fps;
+    uint64_t cap = hi3521a_enc_px_s(model) / load;
+    if (cap >= vi->fps) return vi->fps;
+    /* Over the encoder: the Mode's rate (it costs rows at HI3521A_ENC_FPS), or what
+     * fits below it, the row's cap (chmode_analog_fps). */
+    return cap >= HI3521A_ENC_FPS ? HI3521A_ENC_FPS : (unsigned)(cap ? cap : 1);
 }
 
 uint32_t hi3521a_pic_bytes(unsigned w, unsigned h) { return ((w + 15) & ~15u) * ((h + 15) & ~15u) * 3 / 2; }
@@ -129,8 +150,13 @@ uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_
     }
     /* A decoder's private pool (VBSource=1): two references, the picture
      * being decoded and the one VPSS holds; and its stream buffer (half a
-     * raw picture, hal_dec_open). */
-    b += (uint64_t)ip * (4ull * hi3521a_pic_bytes(ip_w, ip_h) + (uint64_t)ip_w * ip_h * 3 / 4);
+     * raw picture, hal_dec_open). Sized from the stream it decodes: the
+     * sub-stream's (HAL_SUB_W x HAL_SUB_H) but for the one camera in a
+     * large tile, whose main stream is ip_w x ip_h. */
+    if (ip > 0) {
+        b += (uint64_t)(ip - 1) * (4ull * hi3521a_pic_bytes(HAL_SUB_W, HAL_SUB_H) + (uint64_t)HAL_SUB_W * HAL_SUB_H * 3 / 4);
+        b += 4ull * hi3521a_pic_bytes(ip_w, ip_h) + (uint64_t)ip_w * ip_h * 3 / 4;
+    }
     return b;
 }
 
@@ -140,10 +166,13 @@ uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_
  *    share one codec between encoding and decoding ("4x1080p encoding +
  *    1x1080p decoding"); the Mode budgets them apart, so a row with both
  *    at their most is offered and may not run;
- *  - analog formats a plan exists for with every input, or with half of
- *    them where the encoder could not take them all anyway;
- *  - IP cameras: 720P and 1080P classes, up to eight (the Hi3520DV300's
- *    four) decoded at once;
+ *  - analog formats a plan exists for with every input (a DVR never
+ *    offers fewer channels than it has inputs); where the encoder does
+ *    not take them all at 25 fps the Mode caps the rate (chmode.h);
+ *  - IP cameras: 720P and 1080P classes, as many as the HAL's tables
+ *    (16), each costed at its sub-stream and one of them at its main
+ *    stream (hal_mode.h HAL_SUB_W), for the decoder and its pools: the
+ *    decoder rate and the media memory then decide each row;
  *  - media memory: hifb, the decoders' tile pool and the JPEG channel
  *    (24 MB with room), per analog pixel VI's and VPSS's six blocks (at
  *    least a tile's: a D1 input's are larger than its picture), the
@@ -158,7 +187,7 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     memset(b, 0, sizeof *b);
     int dv300 = model == HI3521A_MODEL_HI3520DV300;
     b->ip_fmts = HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080P);
-    b->ip_max = dv300 ? 4 : HI3521A_IP_MAX;
+    b->ip_max = HI3521A_IP_MAX;
     b->channels_max = b->ip_max;                /* an NVR: its decoders */
     b->dec_px_s = hi3521a_dec_px_s(model);
     b->mem_mb = dv300 ? 128 : 256;
@@ -174,27 +203,15 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     for (int c = 0; c < n; ++c) inputs += devs[c].caps->inputs;
     if (inputs > HI3521A_IN_MAX) inputs = HI3521A_IN_MAX;
     for (int f = 1; f < HAL_FMT_N; ++f) {
-        int counts[2] = { inputs, inputs % 2 ? 0 : inputs / 2 };
-        for (int k = 0; k < 2; ++k) {
-            afe_plan_t p;
-            hi3521a_vi_t vi;
-            if (!counts[k] ||
-                afe_plan_ex(devs, n, k_class[f], counts[k], 0, AFE_SIG_NONE, HI3521A_PORT_KHZ,
-                            HI3521A_PORT_KHZ_DUAL, hi3521a_ports(model), &p) ||
-                hi3521a_vi(&p, model, &vi))
-                continue;
-            /* Only half the inputs plan: the catalogue offers every input
-             * at a format too wherever the encoder takes it, and that row
-             * would have no plan (a chip's two ports at 1080P carry two
-             * inputs of its four). Such a format is left out. */
-            const afe_fmt_info_t *fi = afe_fmt_info(p.pic);
-            if (k == 1 && (uint64_t)inputs * fi->w * fi->h * HI3521A_ENC_FPS * 5 / 4 <= hi3521a_enc_px_s(model))
-                break;
-            b->analog_fmts |= HAL_FMT_BIT(f);
-            for (int c = 0; c < n; ++c)
-                if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
-            break;
-        }
+        afe_plan_t p;
+        hi3521a_vi_t vi;
+        if (afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
+                        hi3521a_ports(model), &p) ||
+            hi3521a_vi(&p, model, &vi))
+            continue;
+        b->analog_fmts |= HAL_FMT_BIT(f);
+        for (int c = 0; c < n; ++c)
+            if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
     }
     if (!b->analog_fmts) return;
     b->analog_inputs = inputs;

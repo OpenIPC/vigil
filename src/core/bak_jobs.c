@@ -178,7 +178,8 @@ static int search_cam(const bak_src_t *src, const bak_query_t *q, int cam, rows_
     int rc = 0;
     if (!q->events) {
         for (int i = 0; i < n && !rc; ++i) {
-            bak_row_t r = { cam, q->stream, sp[i].from_us, sp[i].to_us, sp[i].bytes, 0 };
+            bak_row_t r = { cam, q->stream, sp[i].from_us, sp[i].to_us, sp[i].bytes, sp[i].events, sp[i].seg_us,
+                            sp[i].event };
             if (r.from_us < q->from_us) r.from_us = q->from_us;
             if (r.to_us > q->to_us) r.to_us = q->to_us;
             r.bytes = part_bytes(&sp[i], r.from_us, r.to_us);
@@ -210,7 +211,7 @@ static int search_cam(const bak_src_t *src, const bak_query_t *q, int cam, rows_
         for (int i = 0; i < n && !rc; ++i) {
             uint64_t x = sp[i].from_us > a ? sp[i].from_us : a, y = sp[i].to_us < b ? sp[i].to_us : b;
             if (y <= x) continue;
-            bak_row_t r = { cam, q->stream, x, y, part_bytes(&sp[i], x, y), types };
+            bak_row_t r = { cam, q->stream, x, y, part_bytes(&sp[i], x, y), types, sp[i].seg_us, sp[i].event };
             rc = rows_add(v, &r);
         }
     }
@@ -467,12 +468,14 @@ static int plan(slot_t *s, const bak_src_t *src)
     }
     qsort(v.r, (size_t)v.n, sizeof *v.r, row_cmp);
     bak_file_t cur = { 0 };
+    uint64_t cur_seg = 0;                   /* the segment of cur's last row: another is another file */
     int have = 0, rc = 0;
     uint64_t total = 0;
     for (int i = 0; i <= v.n && !rc; ++i) {
         const bak_row_t *x = i < v.n ? &v.r[i] : NULL;
-        if (have && x && x->cam == cur.cam && x->stream == cur.stream && x->from_us <= cur.to_us) {
-            /* overlapping ranges asked twice */
+        if (have && x && x->cam == cur.cam && x->stream == cur.stream && x->from_us <= cur.to_us &&
+            (x->from_us < cur.to_us || x->seg_us == cur_seg)) {
+            /* overlapping ranges asked twice (the next segment starts where one ends: not that) */
             if (x->to_us > cur.to_us) {
                 cur.est += part_bytes(&(bak_span_t){ x->from_us, x->to_us, x->bytes }, cur.to_us, x->to_us);
                 cur.to_us = x->to_us;
@@ -480,7 +483,7 @@ static int plan(slot_t *s, const bak_src_t *src)
             continue;
         }
         if (have && x && r->gaps != BAK_GAPS_SPLIT && x->cam == cur.cam && x->stream == cur.stream &&
-            !video_between(src, cur.cam, cur.stream, cur.to_us, x->from_us)) {
+            x->seg_us == cur_seg && !video_between(src, cur.cam, cur.stream, cur.to_us, x->from_us)) {
             cur.to_us = x->to_us;
             cur.est += x->bytes;
             continue;
@@ -496,6 +499,7 @@ static int plan(slot_t *s, const bak_src_t *src)
         if (x) {
             cur = (bak_file_t){ .cam = x->cam, .stream = x->stream, .from_us = x->from_us, .to_us = x->to_us,
                                 .est = x->bytes, .state = BAK_F_WAITING };
+            cur_seg = x->seg_us;
             have = 1;
         }
     }

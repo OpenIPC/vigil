@@ -69,6 +69,7 @@
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "nas_up.h"
 #include "net.h"
 #include "source.h"
 #include "onvif.h"
@@ -361,6 +362,17 @@ static void apply_output_adj(const config_display_t *d, int force)
 }
 
 /* vg_qos.h: the values in force, and the open sockets marked again. */
+/* The weeks and Record Modes (rec_sched.h): what the channels record and
+ * the snapshot worker takes, without a restart. */
+static void apply_sched(const vigil_config_t *c)
+{
+    rec_week_t weeks[CHANNEL_MAX];
+    rec_sched_set(REC_SCHED_RECORD, weeks, config_to_schedule(c, REC_SCHED_RECORD, weeks));
+    rec_sched_set(REC_SCHED_SNAP, weeks, config_to_schedule(c, REC_SCHED_SNAP, weeks));
+    rec_mode_t modes[CHANNEL_MAX];
+    rec_sched_set_modes(modes, config_to_rec_modes(c, modes));
+}
+
 static void apply_qos(const vigil_config_t *c)
 {
     static int last[QOS_CLASSES] = { -1 };
@@ -617,6 +629,7 @@ static void alarm_record(void *user, int ch, time_t until)
 {
     (void)user;
     rec_sched_alarm(ch, until);
+    nas_up_alarm(ch, time(NULL), until);
 }
 
 /* The pictures the rules' snapshot action asked for since the last alarm
@@ -708,9 +721,9 @@ static void apply_config_(void)
     unsigned gen = config_get(&c);
     channels_config_t cc;
     config_to_channels(&c, &cc);
-    rec_week_t weeks[CHANNEL_MAX];
-    rec_sched_set(weeks, config_to_schedule(&c, weeks));
+    apply_sched(&c);
     rec_sched_set_post((unsigned)c.record.post_s);
+    nas_up_apply(&c);
     apply_qos(&c);
     apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
@@ -983,11 +996,13 @@ int main(int argc, char **argv)
             cam->addr = cli_cams[i];
             cam_addr_wipe(&cli_cams[i]);
             if (!cam->addr.stream[0]) snprintf(cam->addr.stream, sizeof cam->addr.stream, "main");
+            if (!cam->addr.transport[0]) snprintf(cam->addr.transport, sizeof cam->addr.transport, "auto");
             snprintf(cam->events, sizeof cam->events, "auto");
             snprintf(cam->audio, sizeof cam->audio, "auto");
             snprintf(cam->metadata, sizeof cam->metadata, "auto");
-            snprintf(cam->snapshot_on_event, sizeof cam->snapshot_on_event, "off");
-            snprintf(cam->record_sub, sizeof cam->record_sub, "off");
+            snprintf(cam->record_main, sizeof cam->record_main, "auto");
+            snprintf(cam->record_sub, sizeof cam->record_sub, "stop");
+            snprintf(cam->snapshots, sizeof cam->snapshots, "on");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
             snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
@@ -1073,8 +1088,7 @@ int main(int argc, char **argv)
     g_applied_gen = config_get(&running);
     channels_config_t cc;
     config_to_channels(&running, &cc);
-    rec_week_t weeks[CHANNEL_MAX];
-    rec_sched_set(weeks, config_to_schedule(&running, weeks));
+    apply_sched(&running);
     rec_sched_set_post((unsigned)running.record.post_s);
     apply_qos(&running);
     apply_store(&running);
@@ -1091,6 +1105,9 @@ int main(int argc, char **argv)
         bak_set_source(bak_rec_source());
         mgmt_backup_set_pace(bak_rec_pace);
         mgmt_backup_set_kept(bak_rec_kept);
+        /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
+        nas_up_apply(&running);
+        if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);
@@ -1159,6 +1176,7 @@ int main(int argc, char **argv)
         det_shutdown();
         cs_shutdown();
         snapshot_stop();
+        nas_up_stop();                  /* before the store goes: a clip may be reading it */
         disc_shutdown();
         mgmt_stop();
         channels_stop();

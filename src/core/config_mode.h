@@ -30,6 +30,13 @@ int config_mode_plan(const vigil_config_t *c, const chmode_row_t *cur, const chm
  * there removed), and the mode section set. 0, or -1. */
 int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_plan_t *p);
 
+/* Channels `a` and `b` (0-based) trade cameras, an empty one too: each
+ * camera keeps its settings and its recordings (rec_id), and the
+ * schedules, quotas, disk groups and alarm rules naming either channel
+ * follow its camera. Not an analog input (capture: its place is the
+ * Mode's). 0, or -1. */
+int config_swap_channels(vigil_config_t *c, int a, int b);
+
 /* Channel `ch` (0-based) is an analog input under `row`: a capture camera,
  * or an empty channel among the mode's analog ones. */
 int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch);
@@ -37,7 +44,7 @@ int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch)
 unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int ch);
 /* Channel `ch`'s capture input (0-based), -1 when it is no analog input. */
 int config_chan_input(const vigil_config_t *c, const chmode_row_t *row, int ch);
-/* Does any capture camera record its sub-stream (record_sub on)? The
+/* Does any capture camera record its sub-stream (record_sub not stop)? The
  * platform's analog sub-encoders are set up, or not, when the inputs
  * start: wherever the camera sits, since a mode not chosen yet takes its
  * analog count from the capture cameras anywhere in the list. */

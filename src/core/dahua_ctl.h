@@ -31,9 +31,18 @@ struct cJSON;
  * any call or dahua_ctl_pump. */
 typedef void (*dahua_notify_fn)(void *user, const char *json, size_t len);
 
+/* Which framing carries the login and the JSON-RPC (dahua_proto.h):
+ * auto tries DHIP (its own port, then the DVRIP port) and falls back to
+ * DVRIP; the others take only theirs. */
+enum { DH_TR_AUTO = 0, DH_TR_DVRIP, DH_TR_DHIP };
+
 typedef struct {
     char     user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128];
-    int      port;
+    int      port;                      /* DVRIP's (37777) */
+    int      dhip_port;                 /* DHIP's own (5000) */
+    int      transport;                 /* DH_TR_* asked for */
+    int      dhip;                      /* 1: logged in over DHIP (its framing on this connection) */
+    int      keepalive_s;               /* DHIP: global.keepAlive's interval the device gave */
     int      channel;                   /* 0-based */
     int      stream;                    /* 0 main, 1 sub */
     const volatile int *quit;
@@ -66,7 +75,12 @@ typedef struct {
 int  dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap);
 /* Connect and log in (nothing when connected). 0, or -1 with `err`;
  * *auth (may be NULL) 1 when the device refused the user or password,
- * *unreach 1 when it could not be reached. */
+ * *unreach 1 when it could not be reached. DH_TR_AUTO: DHIP's two-step
+ * global.login first (its first step sends no password, so a device
+ * without DHIP costs no failed attempt), on DH_DHIP_PORT then on the
+ * DVRIP port; a device that does not answer in DHIP gets DVRIP's
+ * realm/random login. A refusal of the user or password stops there: the
+ * next login would count against the account's lockout too. */
 int  dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap);
 /* Close the connection (logged in again on the next call). */
 void dahua_ctl_hangup(dahua_ctl_t *c);

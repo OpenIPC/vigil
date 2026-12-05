@@ -200,9 +200,17 @@ def dvr_mode(vigild):
         api = Api(port)
         st, _, md = api.json("GET", "/api/v1/system/mode")
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
-        check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and "4x720p+8xip1080p" in ids and
-              "8xip1080p" in ids and "4x1080p" not in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"],
+        # Every input or none (and then at least four IP cameras), 1080P
+        # past the encoder capped; IP cameras costed at their sub-streams.
+        check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and
+              any(m["analog"] == 4 and m["ip"] >= 8 and m.get("ip_format") == "1080p" for m in md["modes"]) and
+              "16xip1080p" in ids and "4x1080p" in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"] and
+              all(m["analog"] in (0, 4) and m["analog"] + m["ip"] >= 4 for m in md["modes"]),
               "DVR: its table (%s)" % ids)
+        capped = [m for m in md["modes"] if m["id"] == "4x1080p"]
+        check(capped and capped[0]["fps"] == 12 and capped[0]["name"] == "4x1080P at 12 fps" and
+              all(m["fps"] == 25 for m in md["modes"] if m["id"] == "4x720p"),
+              "DVR: 4x1080P capped to 12 fps, 4x720P at 25 (%s)" % capped)
         st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "4x720p+8xip1080p", "dry_run": True})
         check(st == 200 and [(m["from"], m["to"]) for m in dry["moved"]] == [(1, 5), (2, 6)] and dry["dropped"] == [],
               "DVR: A and B would move to CAM5 and CAM6 (%s)" % dry)
@@ -353,6 +361,21 @@ def main():
         im = rs.get("images", {}) if st == 200 else {}
         check(ok and im.get("percent") == 1 and im.get("detections") == 0 and im.get("path", "").endswith("vigil-images"),
               "record/status: the images share, empty: %s" % im)
+        # The estimated depth: the recorded channels, the groups.
+        st, _, dp = api.json("GET", "/api/v1/record/depth")
+        check(st == 200 and "block" not in dp and isinstance(dp.get("cameras"), list) and
+              isinstance(dp.get("groups"), list) and len(dp["groups"]) >= 1 and "gb_per_day" in dp,
+              "record/depth: %s %s" % (st, dp))
+        # The segments (record.block): the 60-minute default, the query's answer.
+        blk = [f for f in secs.get("record", {}).get("fields", []) if f["key"] in ("block", "block_min", "block_mb")]
+        check(len(blk) == 3 and blk[0]["default"] == "time" and blk[1]["default"] == 60 and blk[1]["max"] == 120 and
+              blk[2]["default"] == 1024, "schema: record.block, block_min, block_mb (%s)" % blk)
+        st, _, sg = api.json("GET", "/api/v1/record/segments?camera=1&from=%d&to=%d" % (time.time() - 3600, time.time()))
+        check(st == 200 and isinstance(sg.get("segments"), list) and sg.get("camera") == 1 and
+              all(set(x) >= {"from", "to", "bytes", "kind", "events"} for x in sg["segments"]),
+              "record/segments: %s %s" % (st, sg))
+        st, _, _ = api.json("GET", "/api/v1/record/segments?camera=1")
+        check(st == 400, "record/segments without a range: 400 (%s)" % st)
         st, _, doc = api.json("GET", "/api/v1/ai/images?from=%d&to=%d" % (time.time() - 60, time.time() + 5))
         check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
         st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")
@@ -477,7 +500,8 @@ def main():
         check(st == 200 and sv["upnp"]["active"] is False and sv["p2p"]["available"] is False,
               "services: UPnP not active, no P2P")
         st, _, n = api.json("GET", "/api/v1/storage/nas")
-        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4"} and
+        check(st == 200 and n["mount"] == "/mnt/nas" and set(n["support"]) == {"smb", "nfs3", "nfs4", "ftp"} and
+              n["support"]["ftp"]["ok"] is True and
               n["shares"] == [] and n["max"] == 8, "network storage: none yet (%s)" % st)
         # ---- network storage: the shares, one at a time
         st, _, o = api.json("POST", "/api/v1/storage/nas",
@@ -519,6 +543,32 @@ def main():
         check(st == 409, "nas: a test of a share not saved, not on a system vigild manages (%s)" % st)
         st, _, err = api.json("POST", "/api/v1/storage/nas/test", {"name": "x", "type": "afp"})
         check(st == 400 and err["errors"][0]["path"] == "type", "nas: a test of an invalid share (%s)" % st)
+        # An FTP share: not mounted, its uploads' state instead; what it
+        # takes per channel and kind of event, video and snapshots apart.
+        st, _, o = api.json("POST", "/api/v1/storage/nas",
+                            {"name": "cloud", "type": "ftp", "server": "10.0.0.8", "path": "/nvr", "user": "up",
+                             "password": "FtpPa55", "video_cameras": "1,3", "video_events": "continuous,motion"})
+        check(st == 201 and o["type"] == "ftp" and o["port"] == 21 and o["password"] == "***" and
+              o["video_cameras"] == "1,3" and o["video_events"] == "continuous,motion" and
+              o["snapshot_cameras"] == "all" and o["snapshot_events"] == "continuous,motion,alarm,ai,pos" and
+              "upload_events" not in o and "mount" not in o and
+              o["upload"]["done"] == 0 and o["upload"]["queued"] == 0 and o["upload"]["connected"] is False,
+              "nas: an FTP share, port 21, its uploads' state (%s %s)" % (st, o))
+        # The older upload_events (deprecated): off is no channel's video.
+        st, _, o = api.json("PUT", "/api/v1/storage/nas/cloud", {"upload_events": False})
+        check(st == 200 and o["video_cameras"] == "" and o["video_events"] == "motion,ai" and
+              o["snapshot_cameras"] == "all" and "upload_events" not in o,
+              "nas: upload_events false read as no channel's video (%s %s)" % (st, o))
+        st, _, err = api.json("PUT", "/api/v1/storage/nas/cloud", {"snapshot_events": "motion,people"})
+        check(st == 400 and err["errors"][0]["path"] == "snapshot_events",
+              "nas: a kind of event that is none refused (%s)" % st)
+        st, _, err = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x"})
+        check(st == 400 and err["errors"][0]["path"] == "user", "nas: FTP needs a user or anonymous (%s)" % st)
+        st, _, o = api.json("POST", "/api/v1/storage/nas", {"name": "anon", "type": "ftp", "server": "x",
+                                                            "anonymous": True})
+        check(st == 201, "nas: an anonymous FTP share, no share needed (%s)" % st)
+        for name in ("cloud", "anon"):
+            api.json("DELETE", "/api/v1/storage/nas/" + name)
         st, _, _ = api.json("DELETE", "/api/v1/storage/nas/lab")
         st, _, _ = api.json("GET", "/api/v1/jobs/999")
         check(st == 404, "unknown job: 404")

@@ -59,10 +59,13 @@ typedef struct {
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
-    char ptz[8];                    /* "auto" | "netip" | "onvif" | "dahua" | "off" (ptz.h) */
+    char ptz[12];                   /* "auto" | "netip" | "onvif" | "dahua" | "hikvision" | "off" (ptz.h) */
     char talk[8];                   /* "auto" | "netip" | "onvif" | "off" (talk.h) */
-    char snapshot_on_event[4];      /* "off" | "on" */
-    char record_sub[4];             /* "off" | "on": its sub-stream recorded too */
+    /* Record Mode (rec_sched.h): "auto" (the Record week), "manual"
+     * (always), "stop" (never); pictures by the Snapshot week "on" | "off". */
+    char record_main[8];
+    char record_sub[8];             /* its sub-stream, beside the main one */
+    char snapshots[4];
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
     char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
     int  rec_id;                    /* its recordings' number in the store; 0: its channel's (config_rec_ids) */
@@ -91,6 +94,9 @@ typedef struct {
     int  allow_rootfs;              /* the root filesystem counts as a disk (rec_place.h) */
     char on_full[12];               /* "overwrite" | "stop" */
     int  chunk_mb;                  /* chunk size of a new pool */
+    char block[8];                  /* "time" | "size": how a recording is cut into segments */
+    int  block_min;                 /* with block "time": a segment's length, minutes */
+    int  block_mb;                  /* with block "size": a segment's size, MiB */
     int  pool_mb;                   /* the most the pool takes; 0: the target less its reserve */
     int  fragment_s;                /* longest fragment */
     int  flush_s;                   /* 0: by the medium */
@@ -115,9 +121,16 @@ typedef struct {
     char group[24];                 /* "": main */
 } config_rec_target_t;
 
+/* A group's channels, a list per stream (docs/recording.md "Several
+ * targets"): a channel's main stream records in the first group that lists
+ * it in `cameras`; its sub-stream in the first that lists it in `sub`,
+ * else beside its main stream; its snapshots go onto the first that lists
+ * it in `snap`, else where they went before groups had them. */
 typedef struct {
     char name[24];
-    char cameras[128];              /* "1,3,5", "all", "": none (every channel listed fits) */
+    char cameras[128];              /* main streams: "1,3,5", "all", "": none (every channel listed fits) */
+    char sub[128];                  /* sub-streams, as cameras */
+    char snap[128];                 /* snapshots, as cameras */
 } config_rec_group_t;
 
 /* Still pictures (snapshot.h, snap_store.h). */
@@ -128,13 +141,20 @@ typedef struct {
     int  quality;                   /* the NVR's own JPEGs, 10..95 */
     int  event_count;               /* pictures per camera event */
     int  event_interval;            /* seconds between them */
+    int  interval;                  /* a Snapshot week's continuous half hours: seconds between pictures */
     int  mail;                      /* send them with smtp */
 } config_snapshot_t;
 
-/* A camera's week: one letter per half hour, 48 a day (rec_sched.h). */
+/* One row of a channel's week (rec_sched.h): the half hours of one kind
+ * of event, a letter each, 48 a day; '-' off. An older file's entry has
+ * no event: its letters are C (continuous), M (motion, AI and alarms)
+ * and - (config_sched_bits). */
 #define CONFIG_DAY_SLOTS 48
+#define CONFIG_SCHED_MAX (CHANNEL_MAX * REC_SCHED_WEEKS * SCHED_EV_KINDS)
 typedef struct {
     int  camera;                    /* 1-based */
+    char kind[12];                  /* "record" | "snapshot" */
+    char event[12];                 /* "continuous" | "motion" | "alarm" | "ai" | "pos"; "": an older entry */
     char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun */
 } config_sched_t;
 
@@ -150,21 +170,31 @@ typedef struct {
     int  sub_max_gb, sub_max_days;  /* the same for their sub-streams */
 } config_quota_t;
 
-/* Network storage: shares mounted at /mnt/nas/<name> (sys_nas.h). An
- * older file's single `nas:` object is read as one share named "nas"
+/* Network storage: SMB and NFS shares mounted at /mnt/nas/<name>
+ * (sys_nas.h); FTP servers, never mounted, that snapshots and recordings
+ * are uploaded to (nas_up.h), by channel and kind of event. An older
+ * file's single `nas:` object is read as one share named "nas", and an
+ * FTP share's upload_snapshots / upload_events as the lists below
  * (config.c, "Older files"). */
 #define CONFIG_NAS_MAX      8
 #define CONFIG_NAS_NAME_MAX 16
 typedef struct {
     char name[CONFIG_NAS_NAME_MAX + 1];    /* [a-z0-9_-]; its mount point's name */
-    char type[8];                   /* "smb" | "nfs" */
+    char type[8];                   /* "smb" | "nfs" | "ftp" */
     char server[64];
     char share[128];
     int  nfs_version;               /* 3 | 4 (4: 4.2, else 4.1, else 4.0) */
-    char user[64];                  /* SMB */
+    char user[64];                  /* SMB, FTP */
     char password[64];
     int  guest;                     /* SMB: the guest login, not user and password */
     char options[128];
+    int  port;                      /* FTP: the control port (21) */
+    int  anonymous;                 /* FTP: the anonymous login, not user and password */
+    char path[128];                 /* FTP: the directory uploads go under ("": the login's) */
+    char video_cams[96];            /* FTP: the channels whose recordings go: "1,3", "all", "": none */
+    char video_events[48];          /* FTP: which: "continuous,motion,alarm,ai,pos" (config_events_bits) */
+    char snap_cams[96];             /* FTP: the channels whose snapshots go, as video_cams */
+    char snap_events[48];           /* FTP: which, as video_events */
 } config_nas_t;
 
 typedef struct {
@@ -370,7 +400,7 @@ typedef struct {
 typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
-    char prefer[32];                /* "netip,onvif,dhip" */
+    char prefer[32];                /* "netip,sadp,onvif,dhip" */
     int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 
@@ -397,7 +427,7 @@ typedef struct {
     config_rec_group_t rec_group[CONFIG_REC_GROUPS];
     config_snapshot_t snapshot;
     int             n_schedules;
-    config_sched_t  schedule[CHANNEL_MAX];
+    config_sched_t  schedule[CONFIG_SCHED_MAX];
     int             n_quotas;
     config_quota_t  quota[CHANNEL_MAX];
     int             n_nas;
@@ -503,20 +533,34 @@ int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */
 uint64_t config_channels_bits(const char *cameras);
+/* The kinds of event of `events` ("continuous,motion,alarm,ai,pos", the
+ * schedule's names) as SCHED_EV_* bits; an unknown word counts nothing. */
+unsigned config_events_bits(const char *events);
 /* The other way: "1,3,5" ("" for none). */
 void config_channels_list(uint64_t bits, char *s, size_t cap);
 
-/* nas: names unique; each with a server and a share; SMB with a user or
- * guest. 0, or -1 with the error at the later one's path. config_put_json
+/* nas: names unique; each with a server; SMB and NFS with a share; SMB
+ * with a user or guest; FTP with a user or anonymous. 0, or -1 with the error at the later one's path. config_put_json
  * checks it. */
 int config_check_nas(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The share named `name` in `c`, or NULL. */
 const config_nas_t *config_nas_find(const vigil_config_t *c, const char *name);
 
-/* The cameras' weeks (record schedule) for rec_sched_set; returns the
- * number of entries (CHANNEL_MAX). A camera listed twice: the last wins. */
-int config_to_schedule(const vigil_config_t *c, rec_week_t weeks[CHANNEL_MAX]);
+/* The channels' week `which` (REC_SCHED_RECORD, REC_SCHED_SNAP) for
+ * rec_sched_set; returns the number of entries (CHANNEL_MAX). A channel's
+ * week is set when the schedule has an entry of that kind for it; its
+ * entries add up. */
+int config_to_schedule(const vigil_config_t *c, int which, rec_week_t weeks[CHANNEL_MAX]);
+/* The SCHED_EV_* bits entry `s` puts in half hour `slot` of day `d`. */
+unsigned config_sched_bits(const config_sched_t *s, int d, int slot);
+/* The week (REC_SCHED_*) entry `s` belongs to. */
+int config_sched_week(const config_sched_t *s);
+/* The channels' Record Modes for rec_sched_set_modes (CHANNEL_MAX of
+ * them; a channel without an entry in cameras[]: the defaults). */
+int config_to_rec_modes(const vigil_config_t *c, rec_mode_t modes[CHANNEL_MAX]);
+/* The event names of the schedule's entries, SCHED_EV_* bit order. */
+extern const char *const config_sched_events[SCHED_EV_KINDS];
 
 /* The DSCP of each class (qos_class_t) that `c.qos` sets: 0 for "off",
  * the fields' defaults for "standard", the fields for "custom". */

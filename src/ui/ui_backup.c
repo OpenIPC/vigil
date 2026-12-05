@@ -5,8 +5,9 @@
  *   Search   left, what to look for: cameras, stream, all recordings or
  *            only events (of a type), the days on a calendar that marks
  *            the days with video, the hours. Right, what was found: one
- *            row per recorded span (camera, start, end, length, size)
- *            to tick, the total, the destination with its free room
+ *            row per segment (record.block: camera, start, end, length,
+ *            size, kind: continuous, or the events) to tick, each one a
+ *            file of its own, the total, the destination with its free room
  *            (a warning when it does not fit), the file layout, what
  *            happens to gaps, unmounting when done; Back up.
  *   Jobs     the backups vigild runs (bak_jobs.h), newest first: progress
@@ -463,8 +464,8 @@ static void results_build(search_t *k)
         char t[24];
         ui_set_size_text(all, t, sizeof t);
         if (g.found > g.n)
-            lv_label_set_text_fmt(k->found, "Results: the first %d of %d spans, about %s", g.n, g.found, t);
-        else lv_label_set_text_fmt(k->found, "Results: %d span%s, about %s", g.n, g.n == 1 ? "" : "s", t);
+            lv_label_set_text_fmt(k->found, "Results: the first %d of %d segments, about %s", g.n, g.found, t);
+        else lv_label_set_text_fmt(k->found, "Results: %d segment%s, about %s", g.n, g.n == 1 ? "" : "s", t);
     }
     /* The lengths' column as wide as the longest ("24:00:00"), at every
      * UI size: the small fonts are a little larger than the scale. */
@@ -512,12 +513,14 @@ static void results_build(search_t *k)
         ui_set_size_text(r->bytes, sz, sizeof sz);
         lv_obj_t *szl = cell_f(b, sz, 64, UI_C(TEXT2), VG_FONT_SM_LV);
         lv_obj_set_style_text_align(szl, LV_TEXT_ALIGN_RIGHT, 0);
-        if (r->events) {
-            char ev[64] = "";
-            for (int t = 1; t < UI_BAK_EV_TYPES; ++t)
+        /* Its kind, and the events in it. */
+        {
+            char ev[80];
+            snprintf(ev, sizeof ev, "%s", r->event ? "Event" : "Continuous");
+            for (int t = 1, n = 0; t < UI_BAK_EV_TYPES; ++t)
                 if (r->events & (1u << t))
-                    snprintf(ev + strlen(ev), sizeof ev - strlen(ev), "%s%s", ev[0] ? ", " : "", EV_NAMES[t]);
-            lv_obj_t *el = small(b, ev, UI_C(WARN));
+                    snprintf(ev + strlen(ev), sizeof ev - strlen(ev), "%s%s", n++ ? ", " : ": ", EV_NAMES[t]);
+            lv_obj_t *el = small(b, ev, r->event || r->events ? UI_C(WARN) : UI_C(TEXT2));
             lv_obj_set_flex_grow(el, 1);
             lv_label_set_long_mode(el, LV_LABEL_LONG_DOT);
         }

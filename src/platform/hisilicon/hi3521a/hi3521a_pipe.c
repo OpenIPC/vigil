@@ -5,7 +5,11 @@
  * hi_afe.c), on the SoC's I2C controller through Linux i2c-dev
  * (/dev/i2c-0: the SDK's decoder drivers sit on that bus too, and the
  * kernel has I2C_CHARDEV), in the transfers its i2c-hisilicon driver
- * takes (afe_i2c_open_hisi). VI takes the chips' ports on its BT.656 devices
+ * takes (afe_i2c_open_hisi) -- or, where the firmware found the decoder
+ * only on two GPIOs it bit-banges and loaded the gpioi2c driver for them
+ * (/dev/gpioi2c: Xiongmai's AHB7004T-MH-V2 crosses SCL and SDA on the I2C0
+ * pads, which the controller then cannot drive), through that driver
+ * (afe_i2c_open_gpioi2c). VI takes the chips' ports on its BT.656 devices
  * as the plan says (hi3521a_plan.c), the bus's bit order found by trying.
  * Per input, as the SDK's sample_venc and sample_vio wire it:
  *
@@ -27,6 +31,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -47,6 +52,7 @@
 
 #define SOC            "hi3521a"
 #define I2C_BUS        "/dev/i2c-0"
+#define GPIO_I2C_DEV   "/dev/gpioi2c"
 #define VPSS_CHN_ENC   0            /* the main encoder's and the snapshots' (user mode, full size) */
 #define VPSS_CHN_SUB   1            /* the sub-stream's (user mode, a quarter) */
 #define VPSS_CHN_TILE  2            /* the tile's (auto: VO's size); VO HD in sample_vio */
@@ -60,9 +66,13 @@ static const hi3521a_model_t k_model = HI3521A_MODEL_HI3521A;
 
 _Static_assert(HI_CAP_IN_MAX >= HI3521A_IN_MAX && HI_CAP_POOLS >= HI3521A_POOLS, "hi_cap.h's room");
 
+/* The decoders' bus: the firmware's bit-banged one when it loaded it, the
+ * I2C0 controller otherwise (NULL is hi_afe_probe's gpioi2c). */
+static const char *afe_bus(void) { return access(GPIO_I2C_DEV, F_OK) == 0 ? NULL : I2C_BUS; }
+
 void hi_cap_budget(hal_mode_budget_t *b)
 {
-    hi_afe_probe(SOC, I2C_BUS, 1, hi3521a_wire);
+    hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     int n;
     const afe_dev_t *devs = hi_afe_chips(&n);
     hi3521a_budget(b, k_model, devs, n);
@@ -349,7 +359,7 @@ int hi_cap_start(const hal_run_mode_t *m)
 {
     const char *cls = hi3521a_class(m->afmt);
     afe_plan_t p;
-    hi_afe_probe(SOC, I2C_BUS, 1, hi3521a_wire);
+    hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     if (!cls || hi_afe_bringup(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0 ||
         hi3521a_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);

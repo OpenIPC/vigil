@@ -24,6 +24,7 @@
 #include "ai_img.h"
 #include "plate.h"
 #include "detect.h"
+#include "snap_where.h"
 #include "jpeg_dec.h"
 #include "log.h"
 #include "ui_ai_bridge.h"
@@ -126,7 +127,7 @@ static int             g_ns[OWNERS], g_worker, g_quit;
 /* Each owner's drops: a decode that finishes after its owner's drop is thrown away. */
 static unsigned        g_drops_of[OWNERS];
 static pthread_t       g_thread;
-static char            g_snap_dir[256];
+static snap_dirs_t     g_snap_dirs;     /* written by the UI's thread under g_mu */
 static ui_ai_jpeg_fn   g_jpeg;
 
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn) { g_jpeg = fn; }
@@ -169,8 +170,8 @@ static void *worker(void *arg)
         }
         pic_t job = g_pics[ow][k];
         unsigned drops = g_drops_of[ow];
-        char dir[256];
-        snprintf(dir, sizeof dir, "%s", g_snap_dir);
+        static snap_dirs_t dirs;        /* the worker's own copy */
+        dirs = g_snap_dirs;
         ui_ai_jpeg_fn jpeg = g_jpeg;
         pthread_mutex_unlock(&g_mu);
 
@@ -198,10 +199,10 @@ static void *worker(void *arg)
                 if (jpeg(ch, nvr, &j, &len) == 0) ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
                 free(j);
             }
-        } else if (dir[0] && !strchr(job.key, '/')) {
+        } else if (!strchr(job.key, '/')) {
             char path[400];
-            snprintf(path, sizeof path, "%s/%s", dir, job.key);
-            ok = read_file(path, &data, &len);
+            ok = snap_find(&dirs, job.key, path, sizeof path);
+            if (ok == 0) ok = read_file(path, &data, &len);
             if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
             free(data);
         }
@@ -289,13 +290,14 @@ static char g_img_root[256];
 
 static void sources(ai_sources_t *src)
 {
-    char dir[256];
-    ai_sources_now(src, dir, sizeof dir);
+    static snap_dirs_t dirs;
+    ai_sources_now(src, &dirs);
     ai_sources_img(src, g_img_root, sizeof g_img_root);
     pthread_mutex_lock(&g_mu);
-    snprintf(g_snap_dir, sizeof g_snap_dir, "%s", src->snap_dir ? dir : "");
+    g_snap_dirs = dirs;
+    if (!src->snap_dirs) g_snap_dirs.n = 0;
     pthread_mutex_unlock(&g_mu);
-    src->snap_dir = src->snap_dir ? g_snap_dir : NULL;
+    src->snap_dirs = src->snap_dirs ? &g_snap_dirs : NULL;
 }
 
 static int search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
@@ -360,7 +362,7 @@ static int stats(uint64_t cams, long long from, long long to, int bucket_s, ui_a
         return -1;
     }
     ai_sources_t src;
-    ai_sources_now(&src, NULL, 0);
+    ai_sources_now(&src, NULL);
     ai_query_t q = { (time_t)from, (time_t)to, cams, 0, 1 };
     int rc = ai_stats_collect(&src, &q, st);
     memset(out, 0, sizeof *out);

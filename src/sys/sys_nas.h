@@ -30,7 +30,8 @@
 /* Where sys_nas_test mounts the share for a moment. */
 #define SYS_NAS_TEST_DIR "/tmp/vigil-nas-test"
 
-/* Can this kernel mount `type` ("smb", "cifs", "nfs"), NFS at
+/* Can this kernel mount `type` ("smb", "cifs", "nfs"; "ftp" always 1:
+ * not mounted, nas_up.h), NFS at
  * `nfs_version` (3, 4; 0 either)? 1; 0 with `why`, one short line naming
  * the kernel option that is missing. */
 int sys_nas_support(const char *type, int nfs_version, char *why, size_t cap);

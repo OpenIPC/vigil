@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "chmode.h"
+#include "nas_up.h"
 #include "config.h"
 #include "sys_alias.h"
 #include "sys_disk.h"
@@ -407,7 +408,9 @@ void mgmt_raid_watch_now(void);
  * is asked every 30 s whether it still answers (a TCP connection to its
  * port), and the share is the nas_lost alarm (alarm.h, one per share)
  * while it is not mounted after the retry, or after it had been, or
- * while its server leaves two questions in a row unanswered. */
+ * while its server leaves two questions in a row unanswered. An FTP
+ * share is not mounted (nas_up.h): it is the nas_lost alarm while its
+ * uploads could not connect or log in twice in a row. */
 
 /* MGMT_NAS_MOUNT/<name>; "" MGMT_NAS_MOUNT. */
 void mgmt_nas_mount_path(const char *name, char *out, size_t cap);
@@ -417,7 +420,9 @@ typedef struct {
     char mount[64];                 /* MGMT_NAS_MOUNT/<name> */
     int  mounted;                   /* now (/proc/mounts) */
     char proto[16];                 /* what the last mount mounted: "SMB 2.1", "NFS 4.1"; "" */
-    mgmt_svc_status_t st;           /* the last attempt: ok, or why not */
+    mgmt_svc_status_t st;           /* the last attempt: ok, or why not (FTP: the last session) */
+    int  ftp;                       /* an FTP share: never mounted, `up` says how its uploads go */
+    nas_up_state_t up;
 } mgmt_nas_status_t;
 
 /* Each share of the settings in force, in their order. How many. */

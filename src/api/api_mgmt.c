@@ -1067,6 +1067,21 @@ static cJSON *nas_entry_json(const vigil_config_t *c, int i, const mgmt_nas_stat
     const mgmt_nas_status_t *s = NULL;
     for (int k = 0; k < nst && !s; ++k)
         if (!strcmp(st[k].name, c->nas[i].name)) s = &st[k];
+    if (s && s->ftp) {
+        /* Not mounted: how its uploads go. */
+        cJSON *u = cJSON_AddObjectToObject(o, "upload");
+        cJSON_AddBoolToObject(u, "connected", s->up.connected);
+        cJSON_AddNumberToObject(u, "fails", s->up.fails);
+        cJSON_AddNumberToObject(u, "queued", s->up.queued);
+        cJSON_AddNumberToObject(u, "done", s->up.done);
+        cJSON_AddNumberToObject(u, "dropped", s->up.dropped);
+        add_time(u, "last_try", s->up.last_try);
+        add_time(u, "last_ok", s->up.last_ok);
+        cJSON_AddStringToObject(u, "last_file", s->up.last_file);
+        cJSON_AddStringToObject(u, "error", s->up.error);
+        cJSON_AddItemToObject(o, "status", svc_json(&s->st, 1));
+        return o;
+    }
     cJSON_AddStringToObject(o, "mount", mnt);
     cJSON_AddBoolToObject(o, "mounted", s && s->mounted);
     cJSON_AddStringToObject(o, "protocol", s && s->mounted ? s->proto : "");
@@ -1082,11 +1097,25 @@ static int nas_index(const vigil_config_t *c, const char *name)
     return -1;
 }
 
+/* The older upload_snapshots / upload_events (deprecated) and the lists
+ * that took their place: one sent without them replaces the stored ones
+ * (config.c reads it as those lists). */
+static const char *const k_up_old[][3] = {
+    { "upload_snapshots", "snapshot_cameras", "snapshot_events" },
+    { "upload_events", "video_cameras", "video_events" },
+};
+
 /* `base` (a share as stored, unredacted; NULL: none) with the body's
  * fields over it. A password sent as "***" keeps base's; "cifs" is smb. */
 static cJSON *nas_merge(const cJSON *base, const cJSON *body)
 {
     cJSON *o = base ? cJSON_Duplicate(base, 1) : cJSON_CreateObject();
+    for (size_t k = 0; o && k < sizeof k_up_old / sizeof k_up_old[0]; ++k)
+        if (cJSON_HasObjectItem(body, k_up_old[k][0]) && !cJSON_HasObjectItem(body, k_up_old[k][1]) &&
+            !cJSON_HasObjectItem(body, k_up_old[k][2])) {
+            cJSON_DeleteItemFromObjectCaseSensitive(o, k_up_old[k][1]);
+            cJSON_DeleteItemFromObjectCaseSensitive(o, k_up_old[k][2]);
+        }
     for (const cJSON *b = body ? body->child : NULL; o && b; b = b->next) {
         if (!strcmp(b->string, "stored")) continue;
         if (!strcmp(b->string, "password") && cJSON_IsString(b) && !strcmp(b->valuestring, SCHEMA_REDACTED) && base)
@@ -1264,6 +1293,10 @@ static int nas(struct mg_connection *conn, const char *m, const char *rest)
     support_json(sup, "smb", "smb", 0);
     support_json(sup, "nfs3", "nfs", 3);
     support_json(sup, "nfs4", "nfs", 4);
+    /* FTP needs nothing of the kernel: a client of vigild's own. */
+    cJSON *ftp = cJSON_AddObjectToObject(sup, "ftp");
+    cJSON_AddBoolToObject(ftp, "ok", 1);
+    cJSON_AddStringToObject(ftp, "why", "");
     cJSON_AddStringToObject(d, "mount", MGMT_NAS_MOUNT);
     cJSON_AddNumberToObject(d, "max", CONFIG_NAS_MAX);
     vigil_config_t *c = malloc(sizeof *c);
@@ -1343,15 +1376,18 @@ static const hal_mode_budget_t *mode_budget(void)
     return chmode_budget(hal_caps(), CHANNEL_MAX, &tmp);
 }
 
-static void mode_fields(cJSON *o, const chmode_row_t *r)
+/* name: with the frame rate a capped row runs at ("8x1080N at 15 fps");
+ * fps: the analog inputs' encode rate, 0 without them. */
+static void mode_fields(const hal_mode_budget_t *b, cJSON *o, const chmode_row_t *r)
 {
     char id[CHMODE_ID_MAX], name[64];
     chmode_row_id(r, id, sizeof id);
-    chmode_row_name(r, name, sizeof name);
+    chmode_row_label(b, r, name, sizeof name);
     cJSON_AddStringToObject(o, "id", id);
     cJSON_AddStringToObject(o, "name", name);
     cJSON_AddNumberToObject(o, "analog", r->analog);
     cJSON_AddStringToObject(o, "analog_format", r->analog ? chmode_fmt_key(r->afmt) : "");
+    cJSON_AddNumberToObject(o, "fps", chmode_analog_fps(b, r));
     cJSON_AddNumberToObject(o, "ip", r->ip);
     cJSON_AddStringToObject(o, "ip_format", r->ip ? chmode_fmt_key(r->ipfmt) : "");
 }
@@ -1383,7 +1419,7 @@ static int mode_get(struct mg_connection *conn)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &cur, why, sizeof why);
     cJSON *o = cJSON_AddObjectToObject(d, "current");
-    mode_fields(o, &cur);
+    mode_fields(b, o, &cur);
     cJSON_AddBoolToObject(o, "chosen", rc == 1);
     if (rc < 0) cJSON_AddStringToObject(o, "refused", why);     /* the file's mode does not fit here */
     o = cJSON_AddObjectToObject(d, "platform");
@@ -1436,7 +1472,7 @@ static int mode_get(struct mg_connection *conn)
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
     for (int i = 0; i < n; ++i) {
         cJSON *m = cJSON_CreateObject();
-        mode_fields(m, &rows[i]);
+        mode_fields(b, m, &rows[i]);
         cJSON_AddBoolToObject(m, "verified", chmode_verified(b, &rows[i]));
         cJSON_AddBoolToObject(m, "current", chmode_row_eq(&rows[i], &cur));
         unsigned mmz = 0, lin = 0;
@@ -1537,7 +1573,7 @@ static int mode_put(struct mg_connection *conn)
     config_get(c);
     cJSON *d = cJSON_CreateObject();
     cJSON *o = cJSON_AddObjectToObject(d, "mode");
-    mode_fields(o, &row);
+    mode_fields(b, o, &row);
     cJSON *mv = cJSON_AddArrayToObject(d, "moved");
     for (int i = 0; i < plan.n_old; ++i) {
         int to = plan.new_of_old[i];

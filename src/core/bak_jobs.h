@@ -11,9 +11,11 @@
  *
  *   plan     the recorded spans inside each range (with `events`, only
  *            the windows around those events: pre_s before, post_s
- *            after), one file per run of spans with no other recorded
- *            video between them (gaps kept on the clock or removed), or
- *            one file per span (BAK_GAPS_SPLIT).
+ *            after), one file per run of spans of the same segment
+ *            (record.block; the source's `seg_us`) with no other
+ *            recorded video between them (gaps kept on the clock or
+ *            removed), or one file per span (BAK_GAPS_SPLIT): each
+ *            segment a file of its own at least.
  *   split    a file larger than `split_bytes` (vfat: under 4 GiB) is cut
  *            at a fragment where the source says, and so is one whose
  *            stream changes format inside it (the export stops there).
@@ -63,6 +65,9 @@ unsigned bak_event_bit(const char *name);                   /* 0: none */
 typedef struct {
     uint64_t from_us, to_us;
     uint64_t bytes;                     /* an estimate (the chunk table's) */
+    uint64_t seg_us;                    /* the segment it is (its start, record.block); 0: each span its own */
+    int      event;                     /* recorded for an event; 0 all the time */
+    unsigned events;                    /* the event types during it (bits), when the source knows */
 } bak_span_t;
 
 typedef struct {
@@ -91,7 +96,7 @@ typedef struct {
     /* Days of `year`-`month` (local) with video: bit d-1 for day d. 0 or -1. */
     int (*days)(void *user, int cam, int stream, int year, int month, uint32_t *mask);
     /* The recorded spans inside [from, to), in time order, *out malloc'ed;
-     * how many, or -1. */
+     * how many, or -1. The recording store's are its segments. */
     int (*spans)(void *user, int cam, int stream, uint64_t from, uint64_t to, bak_span_t **out);
     /* Events of `types` (a mask; 0 any) starting in [from, to), oldest first. */
     int (*events)(void *user, int cam, unsigned types, uint64_t from, uint64_t to, bak_event_t **out);
@@ -113,7 +118,9 @@ typedef struct {
     int      cam, stream;
     uint64_t from_us, to_us;
     uint64_t bytes;                     /* estimate */
-    unsigned events;                    /* the event types inside (with an events search) */
+    unsigned events;                    /* the event types inside (an events search: those asked for) */
+    uint64_t seg_us;                    /* the segment it is part of (bak_span_t) */
+    int      event;                     /* that segment recorded for an event; 0 all the time */
 } bak_row_t;
 
 typedef struct {
