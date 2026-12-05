@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""End-to-end test of vigild as a NETIP device (src/api/netip_srv.c), as
+XM's clients (CMS, VMS, XMEye) and python-dvr talk to it.
+
+    netip_xm_test.py VIGILD CLIP
+
+Two fake NETIP cameras on 127.0.0.1 (netip_server.py): CAM1 with a PTZ
+head (--ptz-log) and a snapshot, CAM2 pushing alarms on command
+(--alarm-ctl). vigild records nothing and serves NETIP; a client logs in
+(the system account, after one API login keeps its password for NETIP),
+reads SystemInfo, StorageInfo and NetWork.ChnStatus, moves CAM1's head
+and stops it, sets and goes to a preset, takes a snapshot, subscribes to
+alarms and gets CAM2's motion as AlarmInfo, and is refused what its
+permissions do not allow (a user with live view only)."""
+import base64
+import hashlib
+import math
+import wave
+import http.client
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+from api_test import HASH, check, failures, free_port, wait_for
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CAM_PASS = "camsecret"
+
+
+def sofia(password):
+    d = hashlib.md5(password.encode()).digest()
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    return "".join(chars[(d[2 * i] + d[2 * i + 1]) % 62] for i in range(8))
+
+
+class Netip:
+    """A NETIP client: the header, JSON bodies, the replies by message id."""
+
+    def __init__(self, port):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.session = 0
+        self.seq = 0
+        self.pushed = []
+
+    def send(self, msgid, body):
+        data = json.dumps(body).encode() + b"\n\0" if body is not None else b""
+        self.s.sendall(struct.pack("<BB2xIIBBHI", 0xFF, 1, self.session, self.seq, 0, 0, msgid, len(data)) + data)
+        self.seq += 1
+
+    def recv(self, timeout=5):
+        self.s.settimeout(timeout)
+        hdr = b""
+        while len(hdr) < 20:
+            c = self.s.recv(20 - len(hdr))
+            if not c:
+                raise EOFError
+            hdr += c
+        _, _, sess, _, _, _, msgid, n = struct.unpack("<BB2xIIBBHI", hdr)
+        body = b""
+        while len(body) < n:
+            c = self.s.recv(n - len(body))
+            if not c:
+                raise EOFError
+            body += c
+        return msgid, body
+
+    def call(self, msgid, body, want=None, timeout=5):
+        """Send, and the reply (msgid + 1, or `want`); pushes met meanwhile are kept."""
+        self.send(msgid, body)
+        want = want or msgid + 1
+        end = time.time() + timeout
+        while time.time() < end:
+            m, b = self.recv(max(0.1, end - time.time()))
+            if m == want:
+                return b
+            self.pushed.append((m, b))
+        raise TimeoutError(msgid)
+
+    def json(self, msgid, body, **kw):
+        b = self.call(msgid, body, **kw)
+        return json.loads(b.rstrip(b"\0\n").decode() or "{}")
+
+    def login(self, user, password):
+        r = self.json(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "PassWord": sofia(password),
+                             "UserName": user})
+        if r.get("Ret") == 100:
+            self.session = int(r["SessionID"], 16)
+        return r
+
+    def sid(self):
+        return "0x%08X" % self.session
+
+
+def ptz(c, cmd, ch=0, preset=65535, step=5):
+    return c.json(1400, {"Name": "OPPTZControl", "SessionID": c.sid(),
+                         "OPPTZControl": {"Command": cmd, "Parameter": {
+                             "AUX": {"Number": 0, "Status": "On"}, "Channel": ch, "MenuOpts": "Enter",
+                             "Pattern": "SetBegin", "Preset": preset, "Step": step, "Tour": 0}}})
+
+
+def main():
+    vigild, clip = sys.argv[1], sys.argv[2]
+    tmp = tempfile.mkdtemp(prefix="vigil-netipsrv-", dir=os.getcwd())
+    api_port, nport, cam1_port, cam2_port = free_port(), free_port(), free_port(), free_port()
+    ctl = free_port(socket.SOCK_DGRAM)
+    shadow = os.path.join(tmp, "shadow")
+    with open(shadow, "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    users = os.path.join(tmp, "users.yaml")
+    cam1 = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam1_port)
+    cam2 = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam2_port)
+    cfg = os.path.join(tmp, "vigil.yaml")
+    with open(cfg, "w") as f:
+        f.write("cameras:\n  - url: %s\n    name: Gate\n  - url: %s\n    name: Yard\n"
+                "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
+                "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
+                "netip_server:\n  enabled: true\n  port: %d\n"
+                "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nweb:\n  listen: \"\"\n"
+                % (json.dumps(cam1), json.dumps(cam2), json.dumps(os.path.join(tmp, "rec")), api_port,
+                   json.dumps(shadow), json.dumps(users), nport))
+    ptz_log = os.path.join(tmp, "ptz.jsonl")
+    talk_wav = os.path.join(tmp, "talk.wav")
+    cs_log = os.path.join(tmp, "camset.jsonl")
+    logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
+    procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
+                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav,
+                               "--camset-log", cs_log], stdout=logs[0],
+                              stderr=subprocess.STDOUT),
+             subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2_port),
+                               "--password", CAM_PASS, "--alarm-ctl", str(ctl)], stdout=logs[1],
+                              stderr=subprocess.STDOUT)]
+    time.sleep(0.5)
+    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=logs[2], stderr=subprocess.STDOUT))
+    vlog = lambda: open(os.path.join(tmp, "vigild.log")).read()
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def api(method, path, body=None, user="root", pw="secret"):
+        h = http.client.HTTPConnection("127.0.0.1", api_port, timeout=5)
+        auth = base64.b64encode(("%s:%s" % (user, pw)).encode()).decode()
+        h.request(method, path, json.dumps(body) if body is not None else None,
+                  {"Authorization": "Basic " + auth, "Content-Type": "application/json"})
+        r = h.getresponse()
+        return r.status, r.read()
+
+    def ptz_lines():
+        try:
+            return [json.loads(l) for l in open(ptz_log) if l.endswith("\n") and l.strip()]
+        except OSError:
+            return []
+
+    try:
+        check(wait_for(lambda: "netip server: listening" in vlog() or "netip server" in vlog(), 15),
+              "vigild serves NETIP")
+        check(wait_for(lambda: api("GET", "/api/v1/status")[0] == 200, 15), "the API (root's password kept for NETIP)")
+        # a user with live view only, for the refusals
+        st, b = api("POST", "/api/v1/users", {"name": "viewer", "password": "viewpass", "group": "user"})
+        check(st < 300, "a live-only user made (%s %s)" % (st, b[:120]))
+        check(wait_for(lambda: "CAM1" in vlog() and "online" in vlog(), 20), "the cameras online")
+
+        c = Netip(nport)
+        r = c.login("root", "secret")
+        check(r.get("Ret") == 100 and c.session, "login as root (%s)" % r)
+        si = c.json(1020, {"Name": "SystemInfo", "SessionID": c.sid()})
+        check(si.get("Ret") == 100 and si["SystemInfo"].get("DigChannel") == 2, "SystemInfo: 2 channels (%s)" % si)
+        sto = c.json(1020, {"Name": "StorageInfo", "SessionID": c.sid()})
+        check(sto.get("Ret") == 100 and isinstance(sto.get("StorageInfo"), list), "StorageInfo: a list (%s)" % sto)
+        cs = c.json(1042, {"Name": "NetWork.ChnStatus", "SessionID": c.sid()})
+        chans = cs.get("NetWork.ChnStatus") or []
+        check(cs.get("Ret") == 100 and len(chans) == 2 and chans[0].get("ChnName") == "Gate",
+              "NetWork.ChnStatus: Gate and Yard (%s)" % cs)
+        check(wait_for(lambda: (c.json(1042, {"Name": "NetWork.ChnStatus", "SessionID": c.sid()})
+                                .get("NetWork.ChnStatus") or [{}])[0].get("Status") == "Connected", 15),
+              "CAM1 Connected")
+
+        # PTZ: a move, its stop, a preset set and gone to
+        n0 = len(ptz_lines())
+        r = ptz(c, "DirectionLeft", step=8)
+        check(r.get("Ret") == 100, "PTZ left: OK (%s)" % r)
+        check(wait_for(lambda: any(l.get("cmd") == "DirectionLeft" and l.get("preset") != -1
+                                   for l in ptz_lines()[n0:]), 5), "CAM1's head moves left")
+        r = ptz(c, "DirectionLeft", preset=-1)
+        check(r.get("Ret") == 100 and wait_for(lambda: any(l.get("preset") == -1 for l in ptz_lines()[n0:]), 5),
+              "... and stops (%s)" % r)
+        r = ptz(c, "GotoPreset", preset=3)
+        check(r.get("Ret") == 100 and wait_for(lambda: any(l.get("cmd") == "GotoPreset" and l.get("preset") == 3
+                                                         for l in ptz_lines()[n0:]), 5), "preset 3 gone to (%s)" % r)
+        r = ptz(c, "DirectionUp", ch=9)
+        check(r.get("Ret") == 103, "no channel 10: refused (%s)" % r)
+
+        # a snapshot: the JPEG as the reply's body
+        c.send(1560, {"Name": "OPSNAP", "SessionID": c.sid(), "OPSNAP": {"Channel": 0}})
+        m, body = c.recv(10)
+        check(m == 1561 and body[:2] == b"\xff\xd8", "OPSNAP: a JPEG (%d, %d bytes)" % (m, len(body)))
+
+        # recordings: the files of today, a download as python-dvr does it,
+        # a playback as XM's clients do it (the claim on a second connection)
+        time.sleep(8)                                   # some recording
+        now = time.time()
+        fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+        fq = c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": {
+            "BeginTime": fmt(now - 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
+            "Event": "*", "StreamType": "0x00000000", "Type": "h264"}})
+        files = fq.get("OPFileQuery") or []
+        check(fq.get("Ret") == 100 and files and files[0]["FileName"].startswith("/idea0/") and
+              files[0]["FileName"].endswith("[0].h264"), "OPFileQuery: CAM1's recording (%s)" % fq)
+        if files:
+            f0 = files[0]
+            par = {"PlayMode": "ByName", "FileName": f0["FileName"], "StreamType": 0, "Value": 0, "TransMode": "TCP"}
+            claim = {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}}
+            r = c.json(1424, claim)
+            check(r.get("Ret") == 100, "playback claimed (%s)" % r)
+            c.send(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "DownloadStart", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            data, ids, end = bytearray(), set(), False
+            t_end = time.time() + 20
+            while time.time() < t_end and not end:
+                m, b = c.recv(5)
+                if m in (1426, 1423):
+                    ids.add(m)
+                    if not b:
+                        end = True
+                    data += b
+            check(end and 1426 in ids and len(data) > 10000 and data[:4] == b"\0\0\x01\xfc",
+                  "the download: XM frames from a keyframe, then the empty end (%d bytes, %s, %s)"
+                  % (len(data), sorted(ids), bytes(data[:4]).hex()))
+            # every frame whole: its XM header's length up to the next one, H.264 inside
+            off, frames, keys, bad = 0, 0, 0, ""
+            while off + 8 <= len(data) and not bad:
+                kind = struct.unpack(">I", data[off:off + 4])[0]
+                if kind == 0x1FC:
+                    n, hl = struct.unpack("<I", data[off + 12:off + 16])[0], 16
+                    keys += 1
+                elif kind == 0x1FD:
+                    n, hl = struct.unpack("<I", data[off + 4:off + 8])[0], 8
+                elif kind == 0x1FA:
+                    n, hl = struct.unpack("<H", data[off + 6:off + 8])[0], 8
+                else:
+                    bad = "unknown frame %#x at %d" % (kind, off)
+                    break
+                if kind != 0x1FA and data[off + hl:off + hl + 4] not in (b"\0\0\0\x01", b"\0\0\x01\x09"[:4]) \
+                        and data[off + hl:off + hl + 3] != b"\0\0\x01":
+                    bad = "no start code in the frame at %d" % off
+                off += hl + n
+                frames += 1
+            check(not bad and off == len(data) and keys >= 1 and frames > 50,
+                  "the download parses: %d frames, %d keyframes, %s" % (frames, keys, bad or "whole"))
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "DownloadStop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "DownloadStop answered (%s)" % r)
+
+            # XM's clients: claim on a new connection with the session id, start on the logged-in one
+            m2 = Netip(nport)
+            m2.session = c.session
+            r = m2.json(1424, claim)
+            check(r.get("Ret") == 100, "a second connection claims the playback (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "Start answered on the logged-in connection (%s)" % r)
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                m, b = m2.recv(5)
+                if m == 1422:
+                    got += len(b)
+            check(got >= 20000, "playback: 1422 data on the claiming connection (%d bytes)" % got)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            check(r.get("Ret") == 100, "Stop answered (%s)" % r)
+
+        # alarms: subscribed, CAM2's motion pushed as AlarmInfo
+        r = c.json(1500, {"Name": "", "SessionID": c.sid()})
+        check(r.get("Ret") == 100, "alarms subscribed (%s)" % r)
+        udp.sendto(b"VideoMotion Start", ("127.0.0.1", ctl))
+        got = None
+        end = time.time() + 10
+        while time.time() < end and not got:
+            for m, b in c.pushed:
+                if m == 1504:
+                    got = json.loads(b.rstrip(b"\0\n"))
+            c.pushed.clear()
+            if not got:
+                try:
+                    m, b = c.recv(1)
+                    if m == 1504:
+                        got = json.loads(b.rstrip(b"\0\n"))
+                except (socket.timeout, TimeoutError):
+                    pass
+        ai = (got or {}).get("AlarmInfo") or {}
+        check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
+              "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
+
+        # talk: the voice as A-law, into CAM1's speaker (the fake camera's WAV)
+        ta = c.json(1360, {"Name": "TalkAudioFormat", "SessionID": c.sid()})
+        check(ta.get("Ret") == 100 and any(f.get("EncodeType") == "G711_ALAW" for f in ta.get("TalkAudioFormat") or []),
+              "TalkAudioFormat: G.711 A-law (%s)" % ta)
+        talk = {"Name": "OPTalk", "SessionID": c.sid(), "OPTalk": {"Action": "Claim", "AudioFormat": {
+            "BitRate": 0, "EncodeType": "G711_ALAW", "SampleBit": 8, "SampleRate": 8}, "Channel": 0}}
+        r = c.json(1434, talk)
+        check(r.get("Ret") == 100, "talk claimed (%s)" % r)
+        talk["OPTalk"]["Action"] = "Start"
+        r = c.json(1430, talk)
+        check(r.get("Ret") == 100, "talk started (%s)" % r)
+
+        def alaw(x):
+            """G.711 A-law of a 16-bit sample (ITU-T G.711)."""
+            sign = 0x80 if x >= 0 else 0
+            x = min(abs(x) >> 3, 0xFFF)
+            if x < 32:
+                code = x >> 1
+            else:
+                e = x.bit_length() - 5
+                code = (e << 4) | ((x >> e) & 0x0F)
+            return (sign | code) ^ 0x55
+
+        tone = bytes(alaw(int(8000 * math.sin(2 * math.pi * 1000 * i / 8000))) for i in range(320))
+        frame = b"\0\0\x01\xfa" + bytes([14, 2]) + struct.pack("<H", 320) + tone
+        for _ in range(50):                                 # 2 s, a frame every 40 ms
+            c.s.sendall(struct.pack("<BB2xIIBBHI", 0xFF, 1, c.session, 0, 0, 0, 1432, len(frame)) + frame)
+            time.sleep(0.04)
+        talk["OPTalk"]["Action"] = "Stop"
+        r = c.json(1430, talk)
+        check(r.get("Ret") == 100, "talk stopped (%s)" % r)
+
+        def heard():
+            try:
+                w = wave.open(talk_wav)
+                n = w.getnframes()
+                w.close()
+                return n
+            except Exception:
+                return 0
+        check(wait_for(lambda: heard() >= 8000, 10), "CAM1's speaker got the voice (%d samples)" % heard())
+
+        def loud():
+            w = wave.open(talk_wav)
+            pcm = w.readframes(w.getnframes())
+            w.close()
+            v = struct.unpack("<%dh" % (len(pcm) // 2), pcm)
+            return max(abs(x) for x in v) if v else 0
+        check(heard() and loud() > 2000, "... the tone, not silence (peak %d)" % (loud() if heard() else 0))
+
+        # the channels' cameras: read, no password in it; written back swapped,
+        # Yard off; renamed through ChannelTitle
+        # the camera's own settings, as an XM NVR passes them through
+        def cs_sets(name):
+            try:
+                return [json.loads(l)["value"] for l in open(cs_log) if json.loads(l)["name"] == name]
+            except OSError:
+                return []
+        de = c.json(1042, {"Name": "NetUse.DigitalEncode.[0]", "SessionID": c.sid()})
+        mv = ((de.get("NetUse.DigitalEncode.[0]") or {}).get("MainFormat") or {}).get("Video") or {}
+        check(de.get("Ret") == 100 and mv.get("Resolution") == "1080P" and mv.get("Compression") == "H.264" and
+              mv.get("BitRate") == 4096, "DigitalEncode.[0]: CAM1's main stream (%s)" % de)
+        mv["BitRate"] = 2048
+        r = c.json(1040, {"Name": "NetUse.DigitalEncode.[0]", "SessionID": c.sid(),
+                          "NetUse.DigitalEncode.[0]": de.get("NetUse.DigitalEncode.[0]")})
+        enc = cs_sets("Simplify.Encode")
+        check(r.get("Ret") == 100 and enc and enc[-1][0]["MainFormat"]["Video"]["BitRate"] == 2048,
+              "DigitalEncode.[0] written: the camera's bitrate 2048 (%s, %s)" % (r, enc[-1:]))
+        mv["Resolution"] = "4K"
+        r = c.json(1040, {"Name": "NetUse.DigitalEncode.[0]", "SessionID": c.sid(),
+                          "NetUse.DigitalEncode.[0]": de.get("NetUse.DigitalEncode.[0]")})
+        check(r.get("Ret") == 103 and len(cs_sets("Simplify.Encode")) == len(enc),
+              "a resolution the camera lacks: refused, nothing written (%s)" % r)
+        cp = c.json(1042, {"Name": "Camera.Param.[0]", "SessionID": c.sid()})
+        pv = cp.get("Camera.Param.[0]") or {}
+        check(cp.get("Ret") == 100 and pv.get("PictureMirror") == "0x00000000" and "DayNightColor" in pv,
+              "Camera.Param.[0] (%s)" % cp)
+        pv["PictureMirror"] = "0x00000001"
+        pv["DayNightColor"] = "0x00000002"
+        r = c.json(1040, {"Name": "Camera.Param.[0]", "SessionID": c.sid(), "Camera.Param.[0]": pv})
+        prm = cs_sets("Camera.Param")
+        check(r.get("Ret") == 100 and prm and prm[-1][0]["PictureMirror"] == "0x00000001" and
+              int(prm[-1][0]["DayNightColor"], 16) == 2, "Camera.Param.[0] written: mirrored, night (%s)" % prm[-1:])
+        vc = c.json(1042, {"Name": "AVEnc.VideoColor.[0]", "SessionID": c.sid()})
+        sec = (vc.get("AVEnc.VideoColor.[0]") or [{}])[0]
+        check(vc.get("Ret") == 100 and sec.get("VideoColorParam", {}).get("Brightness") == 50,
+              "AVEnc.VideoColor.[0] (%s)" % vc)
+        sec["VideoColorParam"]["Brightness"] = 70
+        r = c.json(1040, {"Name": "AVEnc.VideoColor.[0]", "SessionID": c.sid(),
+                          "AVEnc.VideoColor.[0]": vc.get("AVEnc.VideoColor.[0]")})
+        col = cs_sets("AVEnc.VideoColor")
+        check(r.get("Ret") == 100 and col and col[-1][0][0]["VideoColorParam"]["Brightness"] == 70,
+              "AVEnc.VideoColor.[0] written: brightness 70 (%s)" % col[-1:])
+        px = c.json(1042, {"Name": "Camera.ParamEx.[0]", "SessionID": c.sid()})
+        check(px.get("Ret") == 100 and px.get("Camera.ParamEx.[0]", {}).get("BroadTrends", {}).get("AutoGain") == 0,
+              "Camera.ParamEx.[0]: WDR off (%s)" % px)
+        se = c.json(1042, {"Name": "Simplify.Encode", "SessionID": c.sid()})
+        check(se.get("Ret") == 100 and (se.get("Simplify.Encode") or [{}])[0]["MainFormat"]["Video"].get("BitRate") == 2048,
+              "Simplify.Encode: what the camera has now (%s)" % str(se)[:300])
+        # written whole: CAM1 (read before) changed; CAM2 not read yet: said, read in the background, then written
+        arr = se.get("Simplify.Encode") or []
+        if len(arr) >= 2:
+            arr[0]["MainFormat"]["Video"]["BitRate"] = 3072
+            n0 = len(cs_sets("Simplify.Encode"))
+            r = c.json(1040, {"Name": "Simplify.Encode", "SessionID": c.sid(), "Simplify.Encode": arr})
+            enc = cs_sets("Simplify.Encode")
+            check(r.get("Ret") == 103 and len(enc) == n0 + 1 and enc[-1][0]["MainFormat"]["Video"]["BitRate"] == 3072 and
+                  "channel 2: the camera's encoding is not known" in vlog(),
+                  "Simplify.Encode whole: CAM1 written, CAM2 not known yet: said (%s)" % r)
+            ok = wait_for(lambda: c.json(1040, {"Name": "Simplify.Encode", "SessionID": c.sid(),
+                                                "Simplify.Encode": arr}).get("Ret") == 100, 20)
+            check(ok and len(cs_sets("Simplify.Encode")) == n0 + 1,
+                  "... once read in the background: accepted, nothing unchanged written again")
+
+        rd = c.json(1042, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid()})
+        devs = rd.get("NetWork.RemoteDeviceV3") or []
+        d0 = (devs[0].get("Decoder") or [{}])[0] if devs else {}
+        check(rd.get("Ret") == 100 and len(devs) >= 2 and d0.get("IPAddress") == "127.0.0.1" and
+              d0.get("Port") == cam1_port and d0.get("Protocol") == "TCP" and d0.get("PassWord") == "",
+              "RemoteDeviceV3: CAM1 NETIP on its port, no password (%s)" % (devs[:2],))
+        if len(devs) >= 2:
+            new = [devs[1], devs[0]] + devs[2:]
+            new[0] = dict(new[0], Enable=False)
+            r = c.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid(), "NetWork.RemoteDeviceV3": new})
+            check(r.get("Ret") == 100, "RemoteDeviceV3 written: swapped, Yard off (%s)" % r)
+            def cams():
+                st, b = api("GET", "/api/v1/config/cameras")
+                return json.loads(b) if st == 200 else []
+            cs = cams()
+            check(len(cs) >= 2 and cs[0].get("name") == "Yard" and cs[0].get("port") == cam2_port and
+                  cs[0].get("enabled") is False and cs[1].get("name") == "Gate" and cs[1].get("port") == cam1_port,
+                  "the config: Yard (off) on 1, Gate on 2 (%s)" % [(x.get("name"), x.get("port"), x.get("enabled"))
+                                                                   for x in cs[:2]])
+            check(wait_for(lambda: "CAM2 127.0.0.1: online" in vlog()[vlog().rfind("set the channels"):], 20),
+                  "Gate, now CAM2, connects again: its password kept")
+            r = c.json(1046, {"Name": "ChannelTitle", "SessionID": c.sid(), "ChannelTitle": ["Back", "Front"]})
+            cs = cams()
+            check(r.get("Ret") == 100 and cs[0].get("name") == "Back" and cs[1].get("name") == "Front",
+                  "ChannelTitle written (%s, %s)" % (r, [x.get("name") for x in cs[:2]]))
+
+        # the log: root's logins and the alarm are in it, a page at a time
+        lq = c.json(1442, {"Name": "OPLogQuery", "SessionID": c.sid(), "OPLogQuery": {
+            "BeginTime": fmt(now - 3600), "EndTime": fmt(time.time() + 60), "LogPosition": 0, "Type": "LogAll"}})
+        logs = lq.get("OPLogQuery") or []
+        check(lq.get("Ret") == 100 and any(l.get("Type") == "LogIn" and l.get("User") == "root" for l in logs) and
+              any(l.get("Type") == "AlarmStart" for l in logs) and [l["Position"] for l in logs] == list(range(len(logs))),
+              "OPLogQuery: root's login and the alarm, positions in order (%d: %s)" % (len(logs), logs[:4]))
+        if logs:
+            lq2 = c.json(1442, {"Name": "OPLogQuery", "SessionID": c.sid(), "OPLogQuery": {
+                "BeginTime": fmt(now - 3600), "EndTime": fmt(time.time() + 60), "LogPosition": len(logs),
+                "Type": "LogAll"}})
+            check(lq2.get("Ret") == 100 and not lq2.get("OPLogQuery"), "... and nothing past the end (%s)" % lq2)
+
+        # users and groups
+        al = c.json(1470, {"Name": "AuthorityList", "SessionID": c.sid()})
+        check(al.get("Ret") == 100 and "Monitor_01" in al.get("AuthorityList", []) and
+              "Account" in al.get("AuthorityList", []), "AuthorityList (%s)" % str(al)[:200])
+        us = c.json(1472, {"Name": "Users", "SessionID": c.sid()})
+        vw = [u for u in us.get("Users") or [] if u.get("Name") == "viewer"]
+        check(us.get("Ret") == 100 and vw and vw[0].get("Group") == "user" and vw[0].get("Password") == "" and
+              "Monitor_01" in vw[0].get("AuthorityList", []) and "PTZControl" not in vw[0].get("AuthorityList", []),
+              "Users: viewer in group user, live view only, no password (%s)" % vw)
+        gs = c.json(1474, {"Name": "Groups", "SessionID": c.sid()})
+        check(gs.get("Ret") == 100 and any(g.get("Name") == "admin" for g in gs.get("Groups") or []),
+              "Groups (%s)" % str(gs)[:200])
+        r = c.json(1476, {"Name": "AddGroup", "SessionID": c.sid(),
+                          "Group": {"Name": "guards", "Memo": "", "AuthorityList": ["Monitor_01", "PTZControl"]}})
+        check(r.get("Ret") == 100, "AddGroup guards (%s)" % r)
+        r = c.json(1478, {"Name": "ModifyGroup", "SessionID": c.sid(), "GroupName": "guards",
+                          "Group": {"Name": "guards", "Memo": "", "AuthorityList": ["Monitor_01", "Replay_01"]}})
+        check(r.get("Ret") == 100, "ModifyGroup guards (%s)" % r)
+        st, b = api("GET", "/api/v1/groups")
+        check(st == 200 and b'"guards"' in b, "the group in vigil (%s)" % b[:300])
+        r = c.json(1484, {"Name": "ModifyUser", "SessionID": c.sid(), "UserName": "viewer",
+                          "User": {"Name": "viewer", "Group": "guards", "Password": "", "Memo": ""}})
+        check(r.get("Ret") == 100, "ModifyUser viewer -> guards (%s)" % r)
+        us = c.json(1472, {"Name": "Users", "SessionID": c.sid()})
+        vw = [u for u in us.get("Users") or [] if u.get("Name") == "viewer"]
+        check(vw and vw[0].get("Group") == "guards" and "Replay_01" in vw[0].get("AuthorityList", []) and
+              "PTZControl" not in vw[0].get("AuthorityList", []), "... read back (%s)" % vw)
+        r = c.json(1482, {"Name": "AddUser", "SessionID": c.sid(),
+                          "User": {"Name": "x", "Group": "user", "Password": sofia("xpass"), "Memo": ""}})
+        check(r.get("Ret") == 102 and "send only an 8-character hash" in vlog(), "AddUser refused, why logged (%s)" % r)
+        r = c.json(1488, {"Name": "ModifyPassword", "SessionID": c.sid(), "UserName": "viewer",
+                          "PassWord": sofia("viewpass"), "NewPassWord": sofia("x"), "EncryptType": "MD5"})
+        check(r.get("Ret") == 102, "ModifyPassword refused (%s)" % r)
+        r = c.json(1486, {"Name": "root", "SessionID": c.sid()})
+        check(r.get("Ret") == 107, "DelUser root refused (%s)" % r)
+        r = c.json(1480, {"Name": "guards", "SessionID": c.sid()})
+        check(r.get("Ret") == 103, "DelGroup of a group in use refused (%s)" % r)
+        r = c.json(1484, {"Name": "ModifyUser", "SessionID": c.sid(), "UserName": "viewer",
+                          "User": {"Name": "viewer", "Group": "user", "Password": "", "Memo": ""}})
+        r = c.json(1480, {"Name": "guards", "SessionID": c.sid()})
+        check(r.get("Ret") == 100, "DelGroup guards (%s)" % r)
+
+        # the clock on a system vigild does not manage: refused as unsupported, not set
+        r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
+        check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)
+
+        # a user without PTZ or system permissions
+        v = Netip(nport)
+        r = v.login("viewer", "viewpass")
+        check(r.get("Ret") == 100, "login as viewer (%s)" % r)
+        if r.get("Ret") == 100:
+            r = ptz(v, "DirectionRight")
+            check(r.get("Ret") == 107, "viewer: PTZ refused (%s)" % r)
+            r = v.json(1450, {"Name": "OPMachine", "SessionID": v.sid(), "OPMachine": {"Action": "Reboot"}})
+            check(r.get("Ret") == 107, "viewer: reboot refused (%s)" % r)
+            r = v.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": v.sid(), "NetWork.RemoteDeviceV3": []})
+            check(r.get("Ret") == 107, "viewer: the channels' cameras refused (%s)" % r)
+            r = v.json(1472, {"Name": "Users", "SessionID": v.sid()})
+            check(r.get("Ret") == 107, "viewer: the users refused (%s)" % r)
+            r = v.json(1040, {"Name": "Camera.Param.[0]", "SessionID": v.sid(), "Camera.Param.[0]": {}})
+            check(r.get("Ret") == 107, "viewer: the camera's settings refused (%s)" % r)
+        r = Netip(nport).login("root", "wrong")
+        check(r.get("Ret") == 203, "a wrong password: 203 (%s)" % r)
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    if failures:
+        print("vigild log:\n" + vlog()[-4000:])
+        print("FAIL: %d check(s)" % len(failures))
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
