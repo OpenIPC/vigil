@@ -249,7 +249,9 @@ what the next line does.
 - **LVGL** (`third_party/lvgl`, v9.2.2), **cJSON** (`third_party/cJSON`,
   v1.7.19) and **CivetWeb** (`third_party/civetweb`, a master commit after
   v1.16: v1.16 lacks later security fixes) are submodules; clone with
-  `--recursive`. **libyaml** (MIT) comes from the system (`libyaml-dev`; on
+  `--recursive`. So is **hevc-wasm** (`third_party/hevc-wasm`, OpenIPC's,
+  MIT; its `de265.wasm` is libde265's, LGPL-3.0): the web interface's
+  software H.265 decoder, served from vigild (`VIGIL_WEB_HEVC`). **libyaml** (MIT) comes from the system (`libyaml-dev`; on
   OpenIPC images with `yaml-cli`), and so does **libmbedcrypto** (mbedTLS,
   Apache-2.0: `libmbedtls-dev`; on OpenIPC images `mbedtls-openipc`), the
   AES-GCM that seals the passwords in vigil's files (`src/core/secret.c`,
