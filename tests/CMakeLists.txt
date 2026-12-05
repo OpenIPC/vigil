@@ -374,6 +374,12 @@ if(Python3_FOUND)
     add_test(NAME alarm_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # vigild as a NETIP device for XM's clients: login, SystemInfo,
+    # StorageInfo, NetWork.ChnStatus, PTZ into a fake camera's head, a
+    # snapshot, alarms pushed as AlarmInfo, the permissions.
+    add_test(NAME netip_srv_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/netip_srv_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # Talking to the cameras' speakers: a tone through the talk WebSocket
     # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
     # the cameras without talk, one talker at a time, the permission.

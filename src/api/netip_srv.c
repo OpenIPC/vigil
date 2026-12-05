@@ -21,10 +21,15 @@
  *     frames, 0x30 Opus, vigil's own). XM's clients play G.711; what they
  *     make of AAC and Opus is theirs to say, vigil's NETIP source plays
  *     all of them.
- * Everything else is read-only: the few configurations clients read at
- * login are answered from the channels' status, writes are refused
- * (107, no permission), unknown configurations get 607 (no such
- * configuration) and unknown messages a plain OK, each logged once.
+ * Besides live view, by the logged-in user's permissions: PTZ (1400:
+ * moves, presets, tours), the clock and a reboot (1450: OPTimeSetting,
+ * OPMachine), camera alarms pushed as AlarmInfo (1504) after a 1500,
+ * snapshots (1560, the JPEG as the reply's body), the disks
+ * (StorageInfo) and the cameras' state (NetWork.ChnStatus). The other
+ * configurations clients read are answered from the channels' status;
+ * configuration writes are refused (107, no permission), unknown
+ * configurations get 607 (no such configuration) and unknown messages a
+ * plain OK, each logged once.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -47,9 +52,11 @@
 #include <unistd.h>
 
 #include "alarm.h"
+#include "api.h"
 #include "api_int.h"
 #include "audio_fmt.h"
 #include "auth.h"
+#include "cam_events.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "disc_proto.h"
@@ -58,8 +65,11 @@
 #include "log.h"
 #include "logs.h"
 #include "md5.h"
+#include "mgmt.h"
 #include "netip_proto.h"
 #include "netip_srv.h"
+#include "ptz.h"
+#include "rec_store.h"
 #include "vg_qos.h"
 #include "stream_tap.h"
 #include "sys_net.h"
@@ -85,6 +95,9 @@
 #define LOCK_SECS    60                 /* ... lock it out this long */
 #define SEARCH_RATE  20                 /* search answers a second, at most */
 #define TOLD_MAX     64
+#define ALARMS_Q     16                 /* AlarmInfo pushes waiting for a connection's thread */
+#define PTZ_HOLD     10000              /* ms a started PTZ move runs without its stop: XM's
+                                         * clients send the stop when the button is let go */
 
 enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
 
@@ -124,6 +137,10 @@ typedef struct {
     /* The connection's thread only. */
     uint8_t        *rx;
     size_t          rx_len;
+    /* Under g_lock: alarms subscribed (1500), and those to send. */
+    int             guard;
+    int             al_n;
+    struct { int ch; unsigned type; int active; time_t t; } al[ALARMS_Q];
 } conn_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -132,6 +149,7 @@ static size_t          g_ring_used;     /* under g_lock */
 static int             g_streams;       /* under g_lock */
 static pthread_t       g_listen_th;
 static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1, -1 };
+static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
 static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
 static char            g_platform[48], g_serial[24];
@@ -871,15 +889,93 @@ static cJSON *system_function(void)
     if (pre) {
         cJSON_AddBoolToObject(pre, "GUISet", 0);
         cJSON_AddBoolToObject(pre, "Talk", 0);
+        cJSON_AddBoolToObject(pre, "PTZ", 1);
         cJSON_AddBoolToObject(pre, "Tour", 0);
     }
     cJSON *al = cJSON_AddObjectToObject(o, "AlarmFunction");
-    if (al) cJSON_AddBoolToObject(al, "MotionDetect", 0);
+    if (al) {
+        cJSON_AddBoolToObject(al, "MotionDetect", 1);
+        cJSON_AddBoolToObject(al, "VideoLoss", 1);
+        cJSON_AddBoolToObject(al, "BlindDetect", 1);
+        cJSON_AddBoolToObject(al, "AlarmConfig", 0);
+    }
     cJSON_AddObjectToObject(o, "CommFunction");
     cJSON_AddObjectToObject(o, "NetServerFunction");
     cJSON *oth = cJSON_AddObjectToObject(o, "OtherFunction");
     if (oth) cJSON_AddBoolToObject(oth, "SupportNetLocalSearch", 1);
     return o;
+}
+
+/* The recording disks and shares as XM's StorageInfo: one "physical
+ * disk" each, its one partition with sizes in KiB as hex strings, its
+ * type (0 read/write, 1 read-only, 3 redundant) and status (0 normal),
+ * and the time its recordings span. */
+static cJSON *storage_info(void)
+{
+    cJSON *a = cJSON_CreateArray();
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    int n = ts && a ? rec_store_targets(ts, REC_TARGETS) : 0;
+    for (int i = 0; i < n; ++i) {
+        const rec_target_status_t *t = &ts[i];
+        cJSON *d = cJSON_CreateObject(), *parts = cJSON_CreateArray(), *pt = cJSON_CreateObject();
+        if (!d || !parts || !pt) {
+            cJSON_Delete(d);
+            cJSON_Delete(parts);
+            cJSON_Delete(pt);
+            break;
+        }
+        char tot[20], rem[20], b0[24] = "", b1[24] = "";
+        uint64_t free_b = t->size_bytes > t->used_bytes ? t->size_bytes - t->used_bytes : 0;
+        snprintf(tot, sizeof tot, "0x%08llX", (unsigned long long)(t->size_bytes >> 10));
+        snprintf(rem, sizeof rem, "0x%08llX", (unsigned long long)(free_b >> 10));
+        for (int k = 0; k < 2; ++k) {
+            uint64_t us = k ? t->newest_us : t->oldest_us;
+            time_t tt = (time_t)(us / 1000000);
+            struct tm tm;
+            if (us && localtime_r(&tt, &tm)) strftime(k ? b1 : b0, 24, "%Y-%m-%d %H:%M:%S", &tm);
+        }
+        int type = t->role == REC_ROLE_REDUNDANT ? 3 : t->role == REC_ROLE_READONLY ? 1 : 0;
+        int ok = t->state == RP_READY || t->state == RP_READONLY;
+        cJSON_AddNumberToObject(pt, "DirverType", type);   /* sic, XM's */
+        cJSON_AddBoolToObject(pt, "IsCurrent", t->state == RP_READY);
+        cJSON_AddNumberToObject(pt, "LogicSerialNo", 0);
+        cJSON_AddStringToObject(pt, "NewStartTime", b0);
+        cJSON_AddStringToObject(pt, "NewEndTime", b1);
+        cJSON_AddStringToObject(pt, "OldStartTime", b0);
+        cJSON_AddStringToObject(pt, "OldEndTime", b1);
+        cJSON_AddStringToObject(pt, "RemainSpace", rem);
+        cJSON_AddNumberToObject(pt, "Status", ok ? 0 : 1);
+        cJSON_AddStringToObject(pt, "TotalSpace", tot);
+        cJSON_AddItemToArray(parts, pt);
+        cJSON_AddNumberToObject(d, "PartNumber", 1);
+        cJSON_AddItemToObject(d, "Partition", parts);
+        cJSON_AddNumberToObject(d, "PlysicalNo", i);       /* sic */
+        cJSON_AddItemToArray(a, d);
+    }
+    free(ts);
+    return a;
+}
+
+/* NetWork.ChnStatus: each channel's camera, as an XM NVR lists its digital
+ * channels. */
+static cJSON *chn_status(void)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; a && i < channels_count(); ++i) {
+        channel_status_t st;
+        channels_status(i, &st);
+        cJSON *o = cJSON_CreateObject();
+        if (!o) break;
+        char n[48];
+        chan_name(i, n, sizeof n);
+        cJSON_AddStringToObject(o, "ChnName", n);
+        cJSON_AddStringToObject(o, "Status", !st.configured ? "NoConfig" : st.live ? "Connected" : "Disconnected");
+        cJSON_AddStringToObject(o, "MainRes", "");
+        cJSON_AddStringToObject(o, "ExtraRes", "");
+        cJSON_AddBoolToObject(o, "Record", st.recording);
+        cJSON_AddItemToArray(a, o);
+    }
+    return a;
 }
 
 /* A configuration or information by name: NULL when we have no such. */
@@ -888,7 +984,7 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
     if (msgid == NETIP_SYSINFO) {
         if (!strcmp(name, "SystemInfo")) return system_info();
         if (!strcmp(name, "WorkState")) return work_state();
-        if (!strcmp(name, "StorageInfo")) return cJSON_CreateArray();
+        if (!strcmp(name, "StorageInfo")) return storage_info();
         return NULL;
     }
     if (msgid == NETIP_ABILITY_GET) return !strcmp(name, "SystemFunction") ? system_function() : NULL;
@@ -905,6 +1001,7 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
     if (!strcmp(name, "General.Location")) return location();
     if (!strcmp(name, "NetWork.NetCommon")) return net_common(c);
     if (!strcmp(name, "Simplify.Encode")) return simplify_encode();
+    if (!strcmp(name, "NetWork.ChnStatus")) return chn_status();
     if (!strcmp(name, "SystemInfo")) return system_info();
     return NULL;
 }
@@ -1047,15 +1144,206 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     return reply_ret(c, h, "OPMonitor", ret);
 }
 
+/* ---- PTZ (1400, OPPTZControl) ------------------------------------------------------------ */
+
+/* XM's clients start a move with the command and Preset 65535 (or 0) and
+ * stop it with the same command and Preset -1; Step 1..8 is its speed
+ * (ptz_netip.c, the other side of the same commands). Presets and tours
+ * by number. */
+static int ptz_op(int ch, const char *cmd, int preset, int step, int tour)
+{
+    static const struct { const char *name; double pan, tilt; } dirs[] = {
+        { "DirectionUp", 0, 1 }, { "DirectionDown", 0, -1 }, { "DirectionLeft", -1, 0 },
+        { "DirectionRight", 1, 0 }, { "DirectionLeftUp", -1, 1 }, { "DirectionLeftDown", -1, -1 },
+        { "DirectionRightUp", 1, 1 }, { "DirectionRightDown", 1, -1 },
+    };
+    double v = (step < 1 ? 5 : step > 8 ? 8 : step) / 8.0;
+    int stop = preset == -1;
+    char tok[16];
+    snprintf(tok, sizeof tok, "%d", preset);
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
+        if (!strcmp(cmd, dirs[i].name))
+            return stop ? ptz_stop(ch) : ptz_move(ch, dirs[i].pan * v, dirs[i].tilt * v, 0, PTZ_HOLD);
+    if (!strcmp(cmd, "ZoomTile") || !strcmp(cmd, "ZoomWide"))
+        return stop ? ptz_stop(ch) : ptz_move(ch, 0, 0, cmd[4] == 'T' ? v : -v, PTZ_HOLD);
+    if (!strcmp(cmd, "FocusFar") || !strcmp(cmd, "FocusNear"))
+        return stop ? ptz_stop(ch) : ptz_focus(ch, cmd[5] == 'F' ? v : -v, PTZ_HOLD);
+    if (!strcmp(cmd, "IrisLarge") || !strcmp(cmd, "IrisSmall"))
+        return stop ? ptz_stop(ch) : ptz_iris(ch, cmd[4] == 'L' ? v : -v, PTZ_HOLD);
+    if (preset >= 0 && preset < 65535) {
+        if (!strcmp(cmd, "GotoPreset")) return ptz_preset_goto(ch, tok);
+        if (!strcmp(cmd, "SetPreset")) return ptz_preset_set(ch, tok, NULL);
+        if (!strcmp(cmd, "ClearPreset")) return ptz_preset_remove(ch, tok);
+    }
+    if (!strcmp(cmd, "StartTour") || !strcmp(cmd, "StopTour"))
+        return ptz_tour(ch, tour > 0 ? tour : 1, cmd[2] == 'a');
+    return PTZ_ENOTSUP;
+}
+
+static int do_ptz(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(req, "OPPTZControl");
+    const cJSON *par = cJSON_GetObjectItemCaseSensitive(op, "Parameter");
+    const char *cmd = jstr(op, "Command");
+    int ch = jint(par, "Channel", 0);
+    if (!(c->perms & PERM_PTZ)) return reply_ret(c, h, "OPPTZControl", 107);
+    if (!cmd || ch < 0 || ch >= channels_count()) return reply_ret(c, h, "OPPTZControl", 103);
+    int rc = ptz_op(ch, cmd, jint(par, "Preset", 65535), jint(par, "Step", 5), jint(par, "Tour", 0));
+    if (rc == PTZ_ENOTSUP) tell_once(h->msgid, cmd, "PTZ command not served (102)");
+    return reply_ret(c, h, "OPPTZControl", rc == PTZ_OK ? 100 : rc == PTZ_ENOTSUP || rc == PTZ_ENOPTZ ? 102 : 103);
+}
+
+/* ---- system management (1450): the clock, a reboot ----------------------------------- */
+
+static int do_sysmgr(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const char *name = jstr(req, "Name");
+    if (!name) name = "";
+    if (!(c->perms & PERM_SYSTEM)) return reply_ret(c, h, name, 107);
+    char err[200] = "";
+    if (!strcmp(name, "OPTimeSetting")) {
+        /* The client's local time, "YYYY-MM-DD HH:MM:SS", as XM's. */
+        const char *t = jstr(req, "OPTimeSetting");
+        struct tm tm;
+        memset(&tm, 0, sizeof tm);
+        if (!t || sscanf(t, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+                         &tm.tm_sec) != 6)
+            return reply_ret(c, h, name, 103);
+        tm.tm_year -= 1900;
+        tm.tm_mon -= 1;
+        tm.tm_isdst = -1;
+        time_t when = mktime(&tm);
+        if (when == (time_t)-1) return reply_ret(c, h, name, 103);
+        int rc = mgmt_time_set(NULL, "", 1, when, err, sizeof err);
+        if (rc != MGMT_OK) {
+            vg_log("netip server: %s: %s: clock not set: %s", c->peer_s, c->user, err);
+            return reply_ret(c, h, name, rc == MGMT_EUNMANAGED ? 102 : 101);
+        }
+        vg_log("netip server: %s: %s set the clock to %s", c->peer_s, c->user, t);
+        return reply_ret(c, h, name, 100);
+    }
+    if (!strcmp(name, "OPMachine")) {
+        const char *act = jstr(cJSON_GetObjectItemCaseSensitive(req, "OPMachine"), "Action");
+        if (act && !strcasecmp(act, "Reboot")) {
+            /* The reboot is the management's job (it ends vigild first):
+             * asked for, it is answered at once. */
+            int rc = mgmt_power_request(MGMT_POWER_REBOOT);
+            vg_log("netip server: %s: %s asked for a reboot%s", c->peer_s, c->user, rc == MGMT_OK ? "" : ": refused");
+            return reply_ret(c, h, name, rc == MGMT_OK ? 100 : rc == MGMT_EUNMANAGED ? 102 : 101);
+        }
+    }
+    tell_once(h->msgid, name, "system management not served (102)");
+    return reply_ret(c, h, name, 102);
+}
+
+/* ---- alarms (1500 subscribe, 1502 unsubscribe; pushed as 1504 AlarmInfo) ------------------ */
+
+static void on_cam_event(void *user, const cam_event_t *ev)
+{
+    (void)user;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < CONN_MAX; ++i) {
+        conn_t *c = &g_conn[i];
+        if (!c->used || c->done || !c->guard || !c->session || !(c->perms & PERM_LIVE)) continue;
+        if (c->al_n == ALARMS_Q) {                  /* a client that reads nothing: the oldest go */
+            memmove(&c->al[0], &c->al[1], sizeof c->al[0] * (ALARMS_Q - 1));
+            --c->al_n;
+        }
+        c->al[c->al_n].ch = ev->channel;
+        c->al[c->al_n].type = ev->type;
+        c->al[c->al_n].active = ev->active;
+        c->al[c->al_n].t = ev->time;
+        ++c->al_n;
+        wake(c);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Send what on_cam_event queued (the connection's thread). -1: gone. */
+static int alarms_send(conn_t *c)
+{
+    for (;;) {
+        pthread_mutex_lock(&g_lock);
+        if (!c->al_n) {
+            pthread_mutex_unlock(&g_lock);
+            return 0;
+        }
+        int ch = c->al[0].ch, active = c->al[0].active;
+        unsigned type = c->al[0].type;
+        time_t t = c->al[0].t;
+        memmove(&c->al[0], &c->al[1], sizeof c->al[0] * (size_t)(--c->al_n));
+        uint32_t sess = c->session;
+        pthread_mutex_unlock(&g_lock);
+        cJSON *o = cJSON_CreateObject(), *ai = cJSON_CreateObject();
+        if (!o || !ai) {
+            cJSON_Delete(o);
+            cJSON_Delete(ai);
+            return 0;
+        }
+        char ts[24], s[12];
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tm);
+        hex_session(sess, s);
+        cJSON_AddNumberToObject(ai, "Channel", ch);
+        cJSON_AddStringToObject(ai, "Event", netip_alarm_name(type));
+        cJSON_AddStringToObject(ai, "StartTime", ts);
+        cJSON_AddStringToObject(ai, "Status", active ? "Start" : "Stop");
+        cJSON_AddItemToObject(o, "AlarmInfo", ai);
+        cJSON_AddStringToObject(o, "Name", "AlarmInfo");
+        cJSON_AddStringToObject(o, "SessionID", s);
+        /* A push, not a reply: 1504 itself (reply() adds one to the id). */
+        netip_hdr_t r = { .msgid = NETIP_ALARM_INFO - 1 };
+        if (reply(c, &r, o) < 0) return -1;
+    }
+}
+
+static int do_guard(conn_t *c, const netip_hdr_t *h)
+{
+    int on = h->msgid == NETIP_ALARM_SET;
+    if (on && !(c->perms & PERM_LIVE)) return reply_ret(c, h, "", 107);
+    pthread_mutex_lock(&g_lock);
+    c->guard = on;
+    if (!on) c->al_n = 0;
+    pthread_mutex_unlock(&g_lock);
+    return reply_ret(c, h, "", 100);
+}
+
+/* ---- a snapshot (1560, OPSNAP): the JPEG as the reply's body ---------------------------- */
+
+static int do_snap(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    int ch = jint(cJSON_GetObjectItemCaseSensitive(req, "OPSNAP"), "Channel", 0);
+    const api_snapshot_ops_t *ops = api_snapshot_ops();
+    if (!(c->perms & PERM_LIVE)) return reply_ret(c, h, "OPSNAP", 107);
+    if (ch < 0 || ch >= channels_count()) return reply_ret(c, h, "OPSNAP", 103);
+    if (!ops || !ops->take) return reply_ret(c, h, "OPSNAP", 102);
+    unsigned char *jpeg = NULL;
+    size_t len = 0;
+    char used[24], err[160];
+    int status = 0;
+    if (ops->take(ch, "auto", &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0 || !jpeg) {
+        vg_log("netip server: %s: CAM%d snapshot: %s", c->peer_s, ch + 1, err);
+        return reply_ret(c, h, "OPSNAP", 101);
+    }
+    uint8_t hdr[NETIP_HDR_LEN];
+    pthread_mutex_lock(&g_lock);
+    uint32_t sess = c->session;
+    pthread_mutex_unlock(&g_lock);
+    netip_hdr_t r = { .version = 1, .session = sess, .seq = h->seq, .msgid = (uint16_t)(h->msgid + 1),
+                      .len = (uint32_t)len };
+    netip_hdr_put(hdr, &r);
+    int rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, jpeg, len) < 0 ? -1 : 0;
+    free(jpeg);
+    return rc;
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
     case NETIP_CONFIG_SET: case NETIP_TITLE_SET: case 1050:    /* the title's bitmap */
-    case 1400:                                                 /* PTZ */
-    case 1450:                                                 /* reboot, set the time, ... */
     case 1460:                                                 /* disks */
     case 1476: case 1478: case 1480: case 1482: case 1484: case 1486: case 1488:   /* users */
-    case 1500: case 1502:                                      /* arm, disarm */
     case 1520: case 1522:                                      /* upgrade */
     case 1532: case 1540: case 1590:                           /* IP set, config import, time sync */
         return 1;
@@ -1095,6 +1383,14 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     } else if (h->msgid == NETIP_SYSINFO || h->msgid == NETIP_CONFIG_GET || h->msgid == NETIP_DEFAULT_GET ||
                h->msgid == NETIP_TITLE_GET || h->msgid == NETIP_ABILITY_GET || h->msgid == NETIP_TIME_QUERY) {
         rc = do_get(c, h, req);
+    } else if (h->msgid == 1400) {
+        rc = do_ptz(c, h, req);
+    } else if (h->msgid == 1450) {
+        rc = do_sysmgr(c, h, req);
+    } else if (h->msgid == NETIP_ALARM_SET || h->msgid == 1502) {
+        rc = do_guard(c, h);
+    } else if (h->msgid == 1560) {
+        rc = do_snap(c, h, req);
     } else if (is_write(h->msgid)) {
         tell_once(h->msgid, name ? name : "", "refused, read-only (107)");
         rc = reply_ret(c, h, name ? name : "", 107);
@@ -1164,6 +1460,7 @@ static void *conn_main(void *arg)
         }
         if ((pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && receive(c) < 0) break;
         if (queued && mon_send(c) < 0) break;
+        if (logged && alarms_send(c) < 0) break;
     }
     mon_stop(c);
     pthread_mutex_lock(&g_lock);
@@ -1382,6 +1679,7 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
         goto fail;
     }
     g_running = 1;
+    g_evsub = cam_events_subscribe(on_cam_event, NULL);
     disc_set_self_netip(g_serial, cfg->port);
     stream_tap_standby(1);
     vg_log("netip server: on TCP %d%s (serial %s)", cfg->port, g_udp >= 0 ? ", answering searches" : "",
@@ -1420,6 +1718,8 @@ int netip_server_start(const config_netip_server_t *cfg, const char *platform)
 static void halt(void)
 {
     if (!g_running) return;
+    if (g_evsub >= 0) cam_events_unsubscribe(g_evsub);
+    g_evsub = -1;
     atomic_store(&g_stop, 1);
     if (write(g_stop_pipe[1], "s", 1) < 0) { /* the poll's timeout ends it */ }
     pthread_join(g_listen_th, NULL);

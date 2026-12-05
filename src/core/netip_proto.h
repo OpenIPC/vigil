@@ -122,4 +122,10 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a);
  * knows (it is then CH_EV_OTHER). */
 unsigned netip_alarm_type(const char *event);
 
+/* The other way, for a device's own AlarmInfo: XM's Event name for CH_EV_*
+ * type `type` (one bit), the one XM's clients show: VideoMotion,
+ * HumanDetect, FaceDetect, CarShapeDetect, VideoLoss, VideoBlind,
+ * LocalAlarm, and VideoAnalyze for the rules and the rest. */
+const char *netip_alarm_name(unsigned type);
+
 #endif /* NETIP_PROTO_H */

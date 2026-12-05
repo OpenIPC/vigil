@@ -628,7 +628,8 @@ lets go of whatever it held.
 
 `vigild` also speaks Xiongmai's NETIP (DVRIP), as an XM recorder does, so
 that XM's own clients — CMS / VMS on a PC, XMEye on a phone on the same
-LAN (not its cloud P2P) — find it and show its cameras live. It is on by
+LAN (not its cloud P2P) — find it, show its cameras live, move PTZ
+cameras, take snapshots and get the cameras' alarms. It is on by
 default: `netip_server.enabled`, on `netip_server.port` (TCP 34567, XM's),
 with its own threads (`src/api/netip_srv.c`); a change to either applies
 at once ([Ports](#ports)). A build without the API has none, since it logs in as the API's
@@ -650,25 +651,29 @@ this server belongs: five wrong logins from one address lock that address
 out for a minute (`Ret 205`). A wrong password or user answers `Ret 203`
 and ends the connection.
 
-**What they may do.** Live view of every camera, main stream (`Main`)
-and sub-stream (`Extra1`), for users whose group has the `live`
-permission (others get `Ret 107` to their claim). Everything else is
-read-only: configuration writes, PTZ, time setting, user management,
-upgrades get `Ret 107`. Playback, two-way audio, alarms and snapshots are
-not there.
+**What they may do**, each as the user's group allows (otherwise `Ret
+107`): live view of every camera, main stream (`Main`) and sub-stream
+(`Extra1`), snapshots and the cameras' alarms (`live`); PTZ moves,
+presets and tours (`ptz`); setting the clock and a reboot (`system`).
+Configuration writes, user management and upgrades get `Ret 107`.
+Playback and two-way audio are not there yet.
 
 | Message | Answer |
 |---|---|
 | 1000 login | `Ret`, `SessionID`, `AliveInterval` 20, `ChannelNum` (the channels), `"DeviceType "` `DVR` (with the space, as XM devices send it), `ExtraChannel` 0 |
 | 1002 logout | `Ret 100`, the connection and its media connections end |
 | 1006 keepalive | `Ret 100`; a logged-in connection without one for 60 s ends |
-| 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (empty) |
-| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `Simplify.Encode` (codec, resolution and frame rate of both streams), `SystemInfo`; any other name `Ret 607` |
+| 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (each recording disk or share a "physical disk" with one partition: `TotalSpace` and `RemainSpace` in KiB as hex, `DirverType` 0 read/write, 1 read-only, 3 redundant, `Status` 0 working, the span of its recordings) |
+| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `Simplify.Encode` (codec, resolution and frame rate of both streams), `SystemInfo`; any other name `Ret 607` |
 | 1048 `ChannelTitle` | the channels' names (the configured name, else the camera's own) |
-| 1360 `SystemFunction` | a minimal one: two streams, nothing else; other abilities `Ret 607` |
+| 1360 `SystemFunction` | two streams, PTZ, motion, video loss and blind alarms; other abilities `Ret 607` |
+| 1400 `OPPTZControl` | `Direction*`, `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisSmall`/`IrisLarge`: a move from `Preset` 65535 (or 0) at `Step` 1..8 until the same command with `Preset` -1 (10 s at most without it); `GotoPreset`, `SetPreset`, `ClearPreset` by `Preset` number; `StartTour`, `StopTour` by `Tour`. `Ret 103` for a channel there is not, `102` for what the camera cannot do |
+| 1450 system | `OPTimeSetting` (`YYYY-MM-DD hh:mm:ss`, local): the clock set; `OPMachine` `Reboot`: the recorder reboots. `Ret 102` where vigild does not manage the system, and for the other actions |
+| 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `HumanDetect`, `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalAlarm`, else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`); 16 waiting at most, the oldest dropped |
+| 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
-| 1040, 1046, 1400, 1450, 1460, 1476-1488, 1500, 1502, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
+| 1040, 1046, 1460, 1476-1488, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
 | anything else | `Ret 100` and nothing else, so a client does not wait; logged once |
 
 Replies carry the request's msgid + 1 and its sequence number. Each kind

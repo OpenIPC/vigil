@@ -3510,6 +3510,14 @@ static void test_netip_alarm_parse(void)
               rec_event_of_bit(9) == REC_EV_OTHER && !strcmp(rec_event_name(REC_EV_ANIMAL), "animal") &&
               !strcmp(ch_event_name(10), "animal"),
           "names to types");
+    /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
+    for (unsigned t = 0; t < CH_EV_TYPES; ++t) {
+        unsigned bit = 1u << t;
+        const char *n = netip_alarm_name(bit);
+        unsigned back = netip_alarm_type(n);
+        CHECK(n && n[0] && (back == bit || (!strcmp(n, "VideoAnalyze") && back == CH_EV_OTHER)),
+              "CH_EV bit %u: %s, read back as %#x", t, n ? n : "?", back);
+    }
 }
 
 /* ---- AI pushes (ai_push.h) ------------------------------------------------------------------ */

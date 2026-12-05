@@ -1466,8 +1466,9 @@ static const schema_field_t p2p_fields[] = {
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
-              "they find it by its search and play the cameras' live streams, as vigil's users "
-              "with the live permission. Nothing can be changed through it." },
+              "they find it by its search, play the cameras' live streams, move PTZ cameras, take "
+              "snapshots and get the cameras' alarms, each as the logged-in vigil user's permissions "
+              "allow. Settings cannot be changed through it." },
     { .key = "port", INT(config_netip_server_t, port), .def_int = 34567, .min = 1, .max = 65535,
       .live = 1, .label = "TCP port", .help = "NETIP's port, 34567 on XM devices." },
 };

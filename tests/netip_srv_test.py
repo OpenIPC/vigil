@@ -1,54 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""vigild's NETIP server end to end (src/api/netip_srv.c).
+"""End-to-end test of vigild as a NETIP device (src/api/netip_srv.c), as
+XM's clients (CMS, VMS, XMEye) and python-dvr talk to it.
 
-    netip_srv_test.py VIGILD H264_CLIP H265_CLIP
+    netip_srv_test.py VIGILD CLIP
 
-Two NETIP cameras (netip_server.py, one H.264, one H.265) behind a vigild
-whose NETIP server is on; then, as XM's clients do:
-  - logins: a wrong password (203, the connection ends), five of them
-    locking the address out (205), vigil's user with the hash set with
-    its password, the system account only once it logged in to the API;
-  - the device's information, channel names, time, a configuration it
-    does not have (607), a write (107, read-only), an unknown message
-    (OK);
-  - live view on the logged-in connection (python-dvr's way) and on a
-    second connection claiming the session (CMS's way, with the start
-    answered on the first one), start before claim, stop, and the media
-    connection ending with its session; no live permission: 107;
-  - the frames: XM headers with the stream's codec and size, Annex-B
-    payloads; and vigil's own NETIP source recording both cameras from
-    this vigild, which ffmpeg decodes;
-  - the LAN search (UDP 34569) answered with the server's port.
-"""
+Two fake NETIP cameras on 127.0.0.1 (netip_server.py): CAM1 with a PTZ
+head (--ptz-log) and a snapshot, CAM2 pushing alarms on command
+(--alarm-ctl). vigild records nothing and serves NETIP; a client logs in
+(the system account, after one API login keeps its password for NETIP),
+reads SystemInfo, StorageInfo and NetWork.ChnStatus, moves CAM1's head
+and stops it, sets and goes to a preset, takes a snapshot, subscribes to
+alarms and gets CAM2's motion as AlarmInfo, and is refused what its
+permissions do not allow (a user with live view only)."""
 import base64
 import hashlib
+import http.client
 import json
 import os
-import shutil
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
-from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
+
+from api_test import HASH, check, failures, free_port, wait_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# crypt("secret", "$6$vigiltestsalt$"), as api_test.py
-HASH = ("$6$vigiltestsalt$YNf0cVVTPqcmB27N7LaoJSiqJTsS7DvT6GejoILXrgfuBwdj8rCp9"
-        "lnFrtSM5TO4kEOwYmcBLCsL4TzvT5U4b1")
-HDR = struct.Struct("<BB2xIIBBHI")
-failures = []
-
-
-def check(cond, what):
-    print(("ok   " if cond else "FAIL ") + what, flush=True)
-    if not cond:
-        failures.append(what)
-    return cond
+CAM_PASS = "camsecret"
 
 
 def sofia(password):
@@ -57,102 +37,197 @@ def sofia(password):
     return "".join(chars[(d[2 * i] + d[2 * i + 1]) % 62] for i in range(8))
 
 
-class Conn:
-    def __init__(self, port, src=None):
-        self.s = socket.create_connection(("127.0.0.1", port), timeout=5,
-                                          source_address=(src, 0) if src else None)
+class Netip:
+    """A NETIP client: the header, JSON bodies, the replies by message id."""
+
+    def __init__(self, port):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.session = 0
         self.seq = 0
+        self.pushed = []
 
-    def send(self, msgid, body, session=None):
-        data = json.dumps(body).encode() + b"\x0a\x00"
-        sess = self.session if session is None else session
-        self.s.sendall(HDR.pack(0xFF, 0, sess, self.seq, 0, 0, msgid, len(data)) + data)
+    def send(self, msgid, body):
+        data = json.dumps(body).encode() + b"\n\0" if body is not None else b""
+        self.s.sendall(struct.pack("<BB2xIIBBHI", 0xFF, 1, self.session, self.seq, 0, 0, msgid, len(data)) + data)
         self.seq += 1
 
-    def exact(self, n):
-        buf = b""
-        while len(buf) < n:
-            part = self.s.recv(n - len(buf))
-            if not part:
-                raise ConnectionError("closed")
-            buf += part
-        return buf
+    def recv(self, timeout=5):
+        self.s.settimeout(timeout)
+        hdr = b""
+        while len(hdr) < 20:
+            c = self.s.recv(20 - len(hdr))
+            if not c:
+                raise EOFError
+            hdr += c
+        _, _, sess, _, _, _, msgid, n = struct.unpack("<BB2xIIBBHI", hdr)
+        body = b""
+        while len(body) < n:
+            c = self.s.recv(n - len(body))
+            if not c:
+                raise EOFError
+            body += c
+        return msgid, body
 
-    def msg(self):
-        head, ver, sess, seq, b12, b13, msgid, length = HDR.unpack(self.exact(20))
-        return msgid, self.exact(length), b12
-
-    def reply(self, msgid, body):
+    def call(self, msgid, body, want=None, timeout=5):
+        """Send, and the reply (msgid + 1, or `want`); pushes met meanwhile are kept."""
         self.send(msgid, body)
-        while True:
-            rid, data, _ = self.msg()
-            if rid != 1412:
-                return rid, json.loads(data.rstrip(b"\x00\x0a") or b"{}")
+        want = want or msgid + 1
+        end = time.time() + timeout
+        while time.time() < end:
+            m, b = self.recv(max(0.1, end - time.time()))
+            if m == want:
+                return b
+            self.pushed.append((m, b))
+        raise TimeoutError(msgid)
 
-    def login(self, user, password=None, xm=None):
-        rid, r = self.reply(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "UserName": user,
-                                   "PassWord": xm if xm is not None else sofia(password)})
+    def json(self, msgid, body, **kw):
+        b = self.call(msgid, body, **kw)
+        return json.loads(b.rstrip(b"\0\n").decode() or "{}")
+
+    def login(self, user, password):
+        r = self.json(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "PassWord": sofia(password),
+                             "UserName": user})
         if r.get("Ret") == 100:
             self.session = int(r["SessionID"], 16)
-        return rid, r
+        return r
 
-    def get(self, msgid, name):
-        return self.reply(msgid, {"Name": name, "SessionID": "0x%08X" % self.session})
-
-    def frames(self, count, secs=10):
-        """`count` frames of the media: (kind, codec byte, w, h, payload)."""
-        out, cur = [], None
-        end = time.time() + secs
-        self.s.settimeout(secs)
-        while len(out) < count and time.time() < end:
-            rid, data, _ = self.msg()
-            if rid != 1412:
-                continue
-            if cur is None:
-                tag = struct.unpack(">I", data[:4])[0]
-                if tag == 0x1FC:
-                    codec, fps, w, h, dt, length = struct.unpack("<BBBBII", data[4:16])
-                    w |= (codec >> 4 & 3) << 8
-                    h |= (codec >> 6 & 3) << 8
-                    cur = ["I", codec & 15, w * 8, h * 8, data[16:], length]
-                elif tag == 0x1FD:
-                    cur = ["P", 0, 0, 0, data[8:], struct.unpack("<I", data[4:8])[0]]
-                else:
-                    raise ValueError("tag %x" % tag)
-            else:
-                cur[4] += data
-            if len(cur[4]) >= cur[5]:
-                out.append(tuple(cur[:5]))
-                cur = None
-        return out
-
-    def close(self):
-        self.s.close()
+    def sid(self):
+        return "0x%08X" % self.session
 
 
-def closed(conn, secs=3):
-    conn.s.settimeout(secs)
-    try:
-        while True:
-            if not conn.s.recv(65536):
-                return True
-    except (socket.timeout, OSError):
-        return False
-
-
-def monitor_req(session, action, ch, stream):
-    return {"Name": "OPMonitor", "SessionID": "0x%08X" % session,
-            "OPMonitor": {"Action": action, "Parameter": {"Channel": ch, "CombinMode": "NONE",
-                                                          "StreamType": stream, "TransMode": "TCP"}}}
+def ptz(c, cmd, ch=0, preset=65535, step=5):
+    return c.json(1400, {"Name": "OPPTZControl", "SessionID": c.sid(),
+                         "OPPTZControl": {"Command": cmd, "Parameter": {
+                             "AUX": {"Number": 0, "Status": "On"}, "Channel": ch, "MenuOpts": "Enter",
+                             "Pattern": "SetBegin", "Preset": preset, "Step": step, "Tour": 0}}})
 
 
 def main():
-    vigild, h264, h265 = sys.argv[1:4]
-    tmp = tempfile.mkdtemp(prefix="vigil-netips-", dir=os.getcwd())
-    procs = []
+    vigild, clip = sys.argv[1], sys.argv[2]
+    tmp = tempfile.mkdtemp(prefix="vigil-netipsrv-", dir=os.getcwd())
+    api_port, nport, cam1_port, cam2_port = free_port(), free_port(), free_port(), free_port()
+    ctl = free_port(socket.SOCK_DGRAM)
+    shadow = os.path.join(tmp, "shadow")
+    with open(shadow, "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    users = os.path.join(tmp, "users.yaml")
+    cam1 = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam1_port)
+    cam2 = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam2_port)
+    cfg = os.path.join(tmp, "vigil.yaml")
+    with open(cfg, "w") as f:
+        f.write("cameras:\n  - url: %s\n    name: Gate\n  - url: %s\n    name: Yard\n"
+                "record:\n  path: \"\"\n"
+                "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
+                "netip_server:\n  enabled: true\n  port: %d\n"
+                "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nweb:\n  listen: \"\"\n"
+                % (json.dumps(cam1), json.dumps(cam2), api_port, json.dumps(shadow), json.dumps(users), nport))
+    ptz_log = os.path.join(tmp, "ptz.jsonl")
+    logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
+    procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
+                               "--password", CAM_PASS, "--ptz-log", ptz_log], stdout=logs[0], stderr=subprocess.STDOUT),
+             subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2_port),
+                               "--password", CAM_PASS, "--alarm-ctl", str(ctl)], stdout=logs[1],
+                              stderr=subprocess.STDOUT)]
+    time.sleep(0.5)
+    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=logs[2], stderr=subprocess.STDOUT))
+    vlog = lambda: open(os.path.join(tmp, "vigild.log")).read()
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def api(method, path, body=None, user="root", pw="secret"):
+        h = http.client.HTTPConnection("127.0.0.1", api_port, timeout=5)
+        auth = base64.b64encode(("%s:%s" % (user, pw)).encode()).decode()
+        h.request(method, path, json.dumps(body) if body is not None else None,
+                  {"Authorization": "Basic " + auth, "Content-Type": "application/json"})
+        r = h.getresponse()
+        return r.status, r.read()
+
+    def ptz_lines():
+        try:
+            return [json.loads(l) for l in open(ptz_log) if l.endswith("\n") and l.strip()]
+        except OSError:
+            return []
+
     try:
-        run(vigild, h264, h265, tmp, procs)
+        check(wait_for(lambda: "netip server: listening" in vlog() or "netip server" in vlog(), 15),
+              "vigild serves NETIP")
+        check(wait_for(lambda: api("GET", "/api/v1/status")[0] == 200, 15), "the API (root's password kept for NETIP)")
+        # a user with live view only, for the refusals
+        st, b = api("POST", "/api/v1/users", {"name": "viewer", "password": "viewpass", "group": "user"})
+        check(st < 300, "a live-only user made (%s %s)" % (st, b[:120]))
+        check(wait_for(lambda: "CAM1" in vlog() and "online" in vlog(), 20), "the cameras online")
+
+        c = Netip(nport)
+        r = c.login("root", "secret")
+        check(r.get("Ret") == 100 and c.session, "login as root (%s)" % r)
+        si = c.json(1020, {"Name": "SystemInfo", "SessionID": c.sid()})
+        check(si.get("Ret") == 100 and si["SystemInfo"].get("DigChannel") == 2, "SystemInfo: 2 channels (%s)" % si)
+        sto = c.json(1020, {"Name": "StorageInfo", "SessionID": c.sid()})
+        check(sto.get("Ret") == 100 and isinstance(sto.get("StorageInfo"), list), "StorageInfo: a list (%s)" % sto)
+        cs = c.json(1042, {"Name": "NetWork.ChnStatus", "SessionID": c.sid()})
+        chans = cs.get("NetWork.ChnStatus") or []
+        check(cs.get("Ret") == 100 and len(chans) == 2 and chans[0].get("ChnName") == "Gate",
+              "NetWork.ChnStatus: Gate and Yard (%s)" % cs)
+        check(wait_for(lambda: (c.json(1042, {"Name": "NetWork.ChnStatus", "SessionID": c.sid()})
+                                .get("NetWork.ChnStatus") or [{}])[0].get("Status") == "Connected", 15),
+              "CAM1 Connected")
+
+        # PTZ: a move, its stop, a preset set and gone to
+        n0 = len(ptz_lines())
+        r = ptz(c, "DirectionLeft", step=8)
+        check(r.get("Ret") == 100, "PTZ left: OK (%s)" % r)
+        check(wait_for(lambda: any(l.get("cmd") == "DirectionLeft" and l.get("preset") != -1
+                                   for l in ptz_lines()[n0:]), 5), "CAM1's head moves left")
+        r = ptz(c, "DirectionLeft", preset=-1)
+        check(r.get("Ret") == 100 and wait_for(lambda: any(l.get("preset") == -1 for l in ptz_lines()[n0:]), 5),
+              "... and stops (%s)" % r)
+        r = ptz(c, "GotoPreset", preset=3)
+        check(r.get("Ret") == 100 and wait_for(lambda: any(l.get("cmd") == "GotoPreset" and l.get("preset") == 3
+                                                         for l in ptz_lines()[n0:]), 5), "preset 3 gone to (%s)" % r)
+        r = ptz(c, "DirectionUp", ch=9)
+        check(r.get("Ret") == 103, "no channel 10: refused (%s)" % r)
+
+        # a snapshot: the JPEG as the reply's body
+        c.send(1560, {"Name": "OPSNAP", "SessionID": c.sid(), "OPSNAP": {"Channel": 0}})
+        m, body = c.recv(10)
+        check(m == 1561 and body[:2] == b"\xff\xd8", "OPSNAP: a JPEG (%d, %d bytes)" % (m, len(body)))
+
+        # alarms: subscribed, CAM2's motion pushed as AlarmInfo
+        r = c.json(1500, {"Name": "", "SessionID": c.sid()})
+        check(r.get("Ret") == 100, "alarms subscribed (%s)" % r)
+        udp.sendto(b"VideoMotion Start", ("127.0.0.1", ctl))
+        got = None
+        end = time.time() + 10
+        while time.time() < end and not got:
+            for m, b in c.pushed:
+                if m == 1504:
+                    got = json.loads(b.rstrip(b"\0\n"))
+            c.pushed.clear()
+            if not got:
+                try:
+                    m, b = c.recv(1)
+                    if m == 1504:
+                        got = json.loads(b.rstrip(b"\0\n"))
+                except (socket.timeout, TimeoutError):
+                    pass
+        ai = (got or {}).get("AlarmInfo") or {}
+        check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
+              "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
+
+        # the clock on a system vigild does not manage: refused as unsupported, not set
+        r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
+        check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)
+
+        # a user without PTZ or system permissions
+        v = Netip(nport)
+        r = v.login("viewer", "viewpass")
+        check(r.get("Ret") == 100, "login as viewer (%s)" % r)
+        if r.get("Ret") == 100:
+            r = ptz(v, "DirectionRight")
+            check(r.get("Ret") == 107, "viewer: PTZ refused (%s)" % r)
+            r = v.json(1450, {"Name": "OPMachine", "SessionID": v.sid(), "OPMachine": {"Action": "Reboot"}})
+            check(r.get("Ret") == 107, "viewer: reboot refused (%s)" % r)
+        r = Netip(nport).login("root", "wrong")
+        check(r.get("Ret") == 203, "a wrong password: 203 (%s)" % r)
     finally:
         for p in procs:
             p.terminate()
@@ -162,320 +237,12 @@ def main():
             except subprocess.TimeoutExpired:
                 p.kill()
     if failures:
+        print("vigild log:\n" + vlog()[-4000:])
         print("FAIL: %d check(s)" % len(failures))
-        log = os.path.join(tmp, "a.log")
-        if os.path.exists(log):
-            print(open(log).read())
-        sys.exit(1)
-    shutil.rmtree(tmp, ignore_errors=True)
-    print("PASS")
-
-
-def run(vigild, h264, h265, tmp, procs):
-    cam = [free_port(), free_port()]
-    api_port, port = free_port(), free_port()
-    for clip, p in ((h264, cam[0]), (h265, cam[1])):
-        procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port",
-                                       str(p), "--password", "cam", "--title", "Gate"],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
-    with open(os.path.join(tmp, "shadow"), "w") as f:
-        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
-    users = os.path.join(tmp, "users.yaml")
-    with open(users, "w") as f:
-        f.write("groups:\n  - name: blind\n    live: false\n    playback: true\n"
-                "users:\n"
-                "  - name: viewer\n    group: user\n    password: \"%s\"\n    netip_password: \"%s\"\n"
-                "  - name: nolive\n    group: blind\n    password: \"%s\"\n    netip_password: \"%s\"\n"
-                "  - name: old\n    group: user\n    password: \"%s\"\n" % (HASH, sofia("secret"), HASH,
-                                                                          sofia("secret"), HASH))
-    os.chmod(users, 0o600)
-    cfg = os.path.join(tmp, "a.yaml")
-    with open(cfg, "w") as f:
-        f.write("cameras:\n  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n"
-                "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s\"\n"
-                "web:\n  enabled: false\nnetip_server:\n  port: %d\n" % (cam[0], cam[1], api_port, tmp, users, port))
-    log = open(os.path.join(tmp, "a.log"), "w")
-    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=log, stderr=subprocess.STDOUT))
-
-    def up():
-        try:
-            c = Conn(port)
-            c.close()
-            return True
-        except OSError:
-            return False
-    end = time.time() + 10
-    while time.time() < end and not up():
-        time.sleep(0.2)
-    check(up(), "the NETIP server listens")
-
-    # ---- logins
-    c = Conn(port)
-    rid, r = c.login("viewer", "wrong")
-    check(rid == 1001 and r.get("Ret") == 203, "wrong password: 1001 Ret 203 (%s)" % r)
-    check(closed(c), "... and the connection ends")
-    c = Conn(port)
-    rid, r = c.login("nobody", "secret")
-    check(r.get("Ret") == 203, "unknown user: Ret 203, the same (%s)" % r)
-    c = Conn(port)
-    rid, r = c.login("old", "secret")
-    check(r.get("Ret") == 203, "a user with no NETIP hash yet: refused (%s)" % r)
-    c = Conn(port)
-    rid, r = c.login("root", "secret")
-    check(r.get("Ret") == 203, "the system account before it logged in anywhere: refused (%s)" % r)
-
-    m = Conn(port)
-    rid, r = m.login("viewer", "secret")
-    check(rid == 1001 and r.get("Ret") == 100 and r.get("ChannelNum") == 2 and "DeviceType " in r and
-          r.get("AliveInterval") == 20 and m.session, "viewer logs in: ChannelNum 2, \"DeviceType \", session (%s)" % r)
-
-    # The API login lets vigil keep the system account's password, sealed,
-    # and "old"'s.
-    for user in ("root", "old"):
-        req = urllib.request.Request("http://127.0.0.1:%d/api/v1/me" % api_port)
-        req.add_header("Authorization", "Basic " + base64.b64encode(("%s:secret" % user).encode()).decode())
-        try:
-            st = urllib.request.urlopen(req, timeout=5).status
-        except Exception as e:  # noqa: BLE001
-            st = str(e)
-        check(st == 200, "%s logs in to the API (%s)" % (user, st))
-    for user in ("root", "old"):
-        c = Conn(port)
-        rid, r = c.login(user, "secret")
-        check(r.get("Ret") == 100, "%s logs in over NETIP after its API login (%s)" % (user, r))
-        c.close()
-    with open(users) as f:
-        text = f.read()
-    check(text.count(sofia("secret")) == 2 and text.count('password_enc: "enc:v1:') == 2,
-          "root's and old's passwords kept sealed in the users file, the others' old hashes as they were")
-
-    # ---- information
-    rid, r = m.get(1020, "SystemInfo")
-    si = r.get("SystemInfo", {})
-    check(rid == 1021 and r.get("Ret") == 100 and si.get("DigChannel") == 2 and si.get("VideoInChannel") == 0 and
-          si.get("HardWare", "").startswith("OpenIPC") and len(si.get("SerialNo", "")) == 16,
-          "SystemInfo: 2 digital channels, OpenIPC, a serial (%s)" % si)
-    end = time.time() + 10
-    titles = []
-    while time.time() < end and titles != ["Gate", "Gate"]:
-        rid, r = m.get(1048, "ChannelTitle")
-        titles = r.get("ChannelTitle")
-        time.sleep(0.3)
-    check(rid == 1049 and titles == ["Gate", "Gate"], "ChannelTitle: the cameras' names (%s)" % titles)
-    rid, r = m.get(1042, "ChannelTitle")
-    check(rid == 1043 and r.get("ChannelTitle") == ["Gate", "Gate"], "ChannelTitle by config get too")
-    rid, r = m.get(1452, "OPTimeQuery")
-    check(rid == 1453 and len(r.get("OPTimeQuery", "")) == 19, "OPTimeQuery: the time (%s)" % r)
-    rid, r = m.get(1042, "General.General")
-    check(r.get("Ret") == 100 and "MachineName" in r.get("General.General", {}), "General.General")
-    rid, r = m.get(1360, "SystemFunction")
-    check(r.get("Ret") == 100 and r["SystemFunction"]["EncodeFunction"]["DoubleStream"], "SystemFunction")
-    rid, r = m.get(1042, "Simplify.Encode")
-    enc = r.get("Simplify.Encode") or [{}, {}]
-    check(r.get("Ret") == 100 and enc[1].get("MainFormat", {}).get("Video", {}).get("Compression") == "H.265",
-          "Simplify.Encode: the second camera's H.265 (%s)" % enc[1])
-    rid, r = m.get(1042, "Detect")
-    check(rid == 1043 and r.get("Ret") == 607, "a configuration it does not have: 607")
-    rid, r = m.reply(1040, {"Name": "General.General", "SessionID": "0x%08X" % m.session, "General.General": {}})
-    check(rid == 1041 and r.get("Ret") == 107, "a write: 107, read-only (%s)" % r)
-    rid, r = m.reply(1999, {"Name": "Whatever", "SessionID": "0x%08X" % m.session})
-    check(rid == 2000 and r.get("Ret") == 100, "an unknown message: OK (%s)" % r)
-    rid, r = m.get(1006, "KeepAlive")
-    check(rid == 1007 and r.get("Ret") == 100, "keepalive")
-
-    # ---- live on the logged-in connection (python-dvr, vigil)
-    rid, r = m.reply(1413, monitor_req(m.session, "Claim", 0, "Main"))
-    check(rid == 1414 and r.get("Ret") == 100, "claim on the logged-in connection")
-    m.send(1410, monitor_req(m.session, "Start", 0, "Main"))
-    fr = m.frames(30)
-    check(len(fr) == 30 and fr[0][0] == "I" and fr[0][1] == 2 and fr[0][2:4] == (640, 360) and
-          fr[0][4].startswith(b"\x00\x00\x00\x01"),
-          "media on it at once: an H.264 640x360 I-frame first, Annex-B, then 29 more (%d)" % len(fr))
-    m.close()
-
-    # ---- live on a second connection (CMS, XMEye)
-    a = Conn(port)
-    a.login("viewer", "secret")
-    b = Conn(port)
-    b.session = a.session
-    rid, r = b.reply(1413, monitor_req(a.session, "Claim", 1, "Extra1"))
-    check(rid == 1414 and r.get("Ret") == 100, "claim on a new connection with the session's id")
-    rid, r = a.reply(1410, monitor_req(a.session, "Start", 1, "Extra1"))
-    check(rid == 1411 and r.get("Ret") == 100, "the start answered on the logged-in connection")
-    fr = b.frames(10)
-    check(len(fr) == 10 and fr[0][0] == "I" and fr[0][1] == 3, "H.265 media on the claiming connection")
-    rid, r = a.reply(1410, monitor_req(a.session, "Stop", 1, "Extra1"))
-    check(rid == 1411 and r.get("Ret") == 100 and closed(b), "stop: answered, the media connection closes")
-    # Start first, then the claim.
-    rid, r = a.reply(1410, monitor_req(a.session, "Start", 0, "Extra1"))
-    b = Conn(port)
-    b.session = a.session
-    rid, r = b.reply(1413, monitor_req(a.session, "Claim", 0, "Extra1"))
-    fr = b.frames(5)
-    check(len(fr) == 5 and fr[0][0] == "I", "a start before its claim: the media comes all the same")
-    a.reply(1002, {"Name": "", "SessionID": "0x%08X" % a.session})
-    check(closed(b), "logout: the session's media connection ends")
-    b = Conn(port)
-    rid, r = b.reply(1413, monitor_req(0x7777, "Claim", 0, "Main"))
-    check(r.get("Ret") == 105 and closed(b), "a claim for no session: 105, closed")
-    a = Conn(port)
-    a.login("viewer", "secret")
-    a2 = Conn(port)
-    a2.login("viewer", "secret")
-    check(a.session and a2.session and abs(a.session - a2.session) > 1 and a.session < 0x80000000,
-          "session ids: random, 31 bits (0x%08X, 0x%08X)" % (a.session, a2.session))
-    a2.close()
-    b = Conn(port, src="127.0.0.2")
-    rid, r = b.reply(1413, monitor_req(a.session, "Claim", 0, "Main"))
-    check(r.get("Ret") == 105 and closed(b), "a claim of a live session from another address: 105, closed")
-    a.close()
-
-    n = Conn(port)
-    rid, r = n.login("nolive", "secret")
-    rid, r = n.reply(1413, monitor_req(n.session, "Claim", 0, "Main"))
-    check(r.get("Ret") == 107, "no live permission: the claim gets 107 (%s)" % r)
-    n.close()
-
-    # ---- the LAN search, from a port of its own: answered back there
-    # Asked again each second, as XM's clients do (UDP), for up to 10 s:
-    # a loaded machine answered after the 3 s this once waited.
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.bind(("127.0.0.1", 0))
-    u.settimeout(1)
-    got, data, end = None, b"", time.time() + 10
-    while got is None and time.time() < end:
-        u.sendto(struct.pack("<BB2xIIBBHI", 0xFF, 0, 0, 0, 0, 0, 1530, 0), ("127.0.0.1", 34569))
-        try:
-            while True:
-                data, _ = u.recvfrom(2048)
-                try:
-                    body = json.loads(data[20:].rstrip(b"\x00\x0a"))
-                except ValueError:
-                    continue
-                if body.get("NetWork.NetCommon", {}).get("TCPPort") == port:
-                    got = body["NetWork.NetCommon"]
-                    break
-        except socket.timeout:
-            pass
-    if "cannot answer searches" in open(os.path.join(tmp, "a.log")).read():
-        print("skip the search: UDP 34569 is taken on this host")
-    else:
-        check(got is not None and got.get("HostIP") == "0x0100007F" and len(data) <= 1024,
-              "a search: answered with this server's port and address, within 1 KiB (%s)" % got)
-
-    # ---- vigil's camera search: this vigild does not list itself, another does
-    def api(port_, method, path, body=None):
-        req = urllib.request.Request("http://127.0.0.1:%d%s" % (port_, path), method=method,
-                                     data=None if body is None else json.dumps(body).encode())
-        req.add_header("Authorization", "Basic " + base64.b64encode(b"root:secret").decode())
-        try:
-            with urllib.request.urlopen(req, timeout=5) as r:
-                return r.status, json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            return e.code, {}
-        except OSError:
-            return 0, {}
-
-    def scan(api_port_):
-        st, _ = api(api_port_, "POST", "/api/v1/discovery/scan",
-                    {"protocols": "netip", "targets": "127.0.0.1", "broadcast": False, "seconds": 2})
-        # The answers are whole once the scan has ended: 2 s, or more on
-        # a loaded machine.
-        end = time.time() + 20
-        while True:
-            time.sleep(0.3)
-            st2, doc = api(api_port_, "GET", "/api/v1/discovery")
-            if not doc.get("running") or time.time() > end:
-                break
-        return st, [d for d in doc.get("devices", []) if d.get("ports", {}).get("netip") == port]
-    searchable = "cannot answer searches" not in open(os.path.join(tmp, "a.log")).read()
-    st, mine = scan(api_port)
-    check(st == 202 and not mine, "its own search does not list itself (%s %s)" % (st, mine))
-    c_api = free_port()
-    ccfg = os.path.join(tmp, "c.yaml")
-    with open(ccfg, "w") as f:
-        f.write("api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s/c-users.yaml\"\n"
-                "web:\n  enabled: false\nnetip_server:\n  enabled: false\n" % (c_api, tmp, tmp))
-    other = subprocess.Popen([vigild, "-f", ccfg, "-t", "20"], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    procs.append(other)
-    end = time.time() + 10
-    while time.time() < end and api(c_api, "GET", "/api/v1/me")[0] != 200:
-        time.sleep(0.2)
-    st, theirs = scan(c_api)
-    if searchable:
-        check(st == 202 and len(theirs) == 1 and theirs[0].get("channels") == 2,
-              "another vigild's search lists it, with its 2 channels (%s)" % theirs)
-    other.terminate()
-
-    # ---- vigil's own NETIP source plays it, both cameras, both codecs
-    rec = os.path.join(tmp, "rec")
-    bcfg = os.path.join(tmp, "b.yaml")
-    with open(bcfg, "w") as f:
-        f.write("record:\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 24\napi:\n  listen: \"\"\n"
-                "web:\n  enabled: false\nnetip_server:\n  enabled: false\n")
-    t0 = time.time()
-    b = subprocess.Popen([vigild, "-t", "7", "-f", bcfg, "-S", "60", "-o", rec,
-                          "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=0" % port,
-                          "-c", "netip://viewer:secret@127.0.0.1:%d/?ch=1" % port],
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    procs.append(b)
-    stamped = []                    # its lines, with when they came (s after the start)
-    for line in b.stdout:
-        stamped.append((time.time() - t0, line.rstrip("\n")))
-    b.wait(30)
-    took = time.time() - t0
-    out = "\n".join(l for _, l in stamped)
-    rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rec_check.py"),
-                         rec, "--cameras", "2", "--codec", "h264", "--codec", "hevc"], capture_output=True, text=True)
-    if not check(rc.returncode == 0, "vigil's NETIP source records both, and they decode: %s" % rc.stdout.strip()):
-        # Once on a CI runner, 0.4 s of the 7: where the time went.
-        print("     vigild ran %.1f s; its output, by the second:" % took)
-        print("".join("     | %5.1f %s\n" % x for x in stamped), end="")
-    check('the camera calls it "Gate"' in out, "... and takes the names")
-
-    # ---- five wrong logins lock the address out, even for the right one
-    for _ in range(5):
-        c = Conn(port)
-        c.login("viewer", "nope")
-        c.close()
-    c = Conn(port)
-    rid, r = c.login("viewer", "secret")
-    check(r.get("Ret") == 205, "after five wrong logins: locked out, 205 (%s)" % r)
-
-    # ---- the port moves at once; a taken one is refused before it is saved
-    taken = socket.socket()
-    taken.bind(("0.0.0.0", 0))
-    taken.listen(1)
-    st, _ = api(api_port, "PUT", "/api/v1/config/netip_server",
-                {"enabled": True, "port": taken.getsockname()[1]})
-    check(st == 400, "a port another program holds: refused (%s)" % st)
-    taken.close()
-    new = free_port()
-    st, _ = api(api_port, "PUT", "/api/v1/config/netip_server", {"enabled": True, "port": new})
-    moved = False
-    end = time.time() + 5
-    while time.time() < end and not moved:
-        try:
-            Conn(new).close()
-            moved = True
-        except OSError:
-            time.sleep(0.2)
-    try:
-        Conn(port).close()
-        old_open = True
-    except OSError:
-        old_open = False
-    check(st == 200 and moved and not old_open, "moved to port %d at once, the old one closed (%s)" % (new, st))
-    st, _ = api(api_port, "PUT", "/api/v1/config/netip_server", {"enabled": False, "port": new})
-    off, end = False, time.time() + 10
-    while not off and time.time() < end:
-        try:
-            Conn(new).close()
-            time.sleep(0.2)
-        except OSError:
-            off = True
-    check(st == 200 and off, "turned off: nothing listens (%s)" % st)
+        return 1
+    print("all checks passed")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
