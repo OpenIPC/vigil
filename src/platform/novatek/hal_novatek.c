@@ -477,6 +477,10 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
     u.y = (UINT32)ALIGN_FLOOR(r.y, 2);
     u.w = (UINT32)ALIGN_FLOOR(r.w > 16 ? r.w : 16, 16);
     u.h = (UINT32)ALIGN_FLOOR(r.h > 2 ? r.h : 2, 2);
+    /* The minimum width can reach past the plane's edge, which the scaler
+     * refuses (HD_ERR_PARAM): move such a window back inside. */
+    if (u.x + u.w > g_pw) u.x = g_pw > u.w ? ALIGN_FLOOR(g_pw - u.w, 2) : 0;
+    if (u.y + u.h > g_ph) u.y = g_ph > u.h ? ALIGN_FLOOR(g_ph - u.h, 2) : 0;
     return u;
 }
 
