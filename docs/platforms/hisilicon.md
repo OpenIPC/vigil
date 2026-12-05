@@ -33,9 +33,10 @@ the video wherever it sees that colour.
 Up to 16 channels (the video layer's VHD_MAX_CHN_NUM), shown on HDMI and
 VGA together (DHD0 drives both at one timing). How many a board runs is
 the Mode's: Operation > Mode offers 1, 4, 8, 9 and 16 channels as far as
-the media memory its RAM leaves takes them (load_hisilicon's `totalmem`
-and `osmem`; applying a mode sets the split and reboots), counting each
-camera's sub-stream in the grid and one main stream. A user's board,
+the board's RAM can hold them, counting each camera's sub-stream in the
+grid and one main stream. The memory split stays the firmware's
+(load_hisilicon's `totalmem` and `osmem`): the decoders' pools follow what
+each camera sends, which no mode can know ahead. A user's board,
 with OpenIPC's U-Boot and the lite image, offered the 16-channel rows and
 showed vigil on VGA (reported 2026-12-05); the quad view is the row in
 `verified` (256 MiB, split 128/128), the others still show "not

@@ -118,13 +118,14 @@
 
 #ifndef HI_CAPTURE
 /* The Mode (hal_mode.h): an NVR of up to MAX_CH channels, as many as the
- * media memory the board's RAM leaves takes (load_hisilicon's
- * totalmem/osmem; applying a mode sets the split and reboots). The
- * decoders' pools are sized from each stream's SPS (VBSource=1), so the
- * memory is estimated per pixel decoded: the grid's sub-streams and one
- * main stream (chmode). No decoder rate is counted: no rating for the
- * chip was found, and the grid decodes sub-streams. The quad view ran on
- * a 256 MiB board split 128/128; the other rows are "not verified". */
+ * board's RAM can hold. The memory split stays the firmware's
+ * (load_hisilicon's totalmem/osmem): the decoders' pools are sized from
+ * each stream's SPS (VBSource=1), what cameras send is not known ahead,
+ * and an estimate written to osmem could leave less media memory than
+ * the cameras need (two 5 MP streams alone took 87 MiB). The estimate per
+ * pixel decoded (the grid's sub-streams and one main stream, chmode) only
+ * decides which rows the RAM can hold. No decoder rate is counted: no
+ * rating for the chip was found, and the grid decodes sub-streams. */
 static const char *const k_verified[] = { "4xip", NULL };
 static const hal_mode_budget_t g_mode_budget = {
     .ip_max = MAX_CH,
@@ -134,7 +135,6 @@ static const hal_mode_budget_t g_mode_budget = {
     .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
     .mmz_step_mb = 8,
     .os_min_mb = 64,                /* Linux and vigild with the UI */
-    .split = 1,
     .verified = k_verified,
 };
 #else
