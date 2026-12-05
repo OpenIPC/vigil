@@ -1033,7 +1033,11 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   2 s, the clock jumps to the next video of any of them, and says so.
 - **Speeds**: in quarters, 1/4x to 4x every picture at the pace. 8x to
   64x (`PLAY_FULL_MAX`) send every picture too, when the clock reaches
-  it: a timelapse rather than jumps, the decoder decoding 8 to 64 times
+  it, unless the keyframes alone come at 16 a second or more on every
+  track (`PLAY_KEYS_SMOOTH`, each track's GOP as read: from 32x with 2 s
+  between keyframes, 16x with 1 s), which looks as smooth (a timelapse)
+  for a fraction of the decoding and the reading, and then only they are
+  sent; else every picture: a timelapse rather than jumps, the decoder decoding 8 to 64 times
   the camera's rate (at 25 fps, 64x is 1600 pictures a second) and the
   display showing the newest at its own rate. The feeder measures, with
   every picture it sends, how far the pictures trail the clock that speed
@@ -1045,12 +1049,14 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   keyframes" on the page) until the tracks change; a slower speed tries
   every picture again. 128x and -1x to -128x (reverse) send only the
   keyframe each fragment starts with (fragments are GOPs), and of those
-  at most eight a second per track: at 128x with 1 s GOPs, one in 16.
+  at most sixteen a second per track (`PLAY_KEYS_PER_S`): at 128x with
+  1 s GOPs, one in 8.
   Reverse reads windows of time before the clock (2 minutes, widened
   when empty, up to a month) from their end. Reading every picture at
   64x reads 64 s of the stream a second (a 4 Mbit/s main stream: 32 MB/s
-  off the disk beside the recording), one more reason the page plays the
-  sub-stream at 8x and faster where it was recorded.
+  off the disk beside the recording). The speed never changes the
+  stream: the one chosen (or Auto's, by the cameras playing) is played,
+  every picture or keyframes.
 - **Steps**: paused, forward sends the next picture of any track; back
   seeks to just before the newest picture shown, which decodes from the
   GOP's keyframe up to it. The platforms put on the screen what they

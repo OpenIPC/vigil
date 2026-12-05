@@ -114,6 +114,8 @@ typedef struct {
     uint64_t step_prev, step_first;
     int      nodec, sent_any;
     uint64_t frames, shown, last_dur;
+    uint64_t gop_us;                    /* the recording's time between keyframes, as read (0 not yet) */
+    uint64_t last_key_us;               /* the reader's own: the last keyframe it read, every picture */
     vg_codec_t shown_codec;
     unsigned shown_w, shown_h;
 } track_t;
@@ -142,11 +144,26 @@ struct play {
     int             full_fail;          /* the slowest speed every picture fell behind at; 0 none */
 };
 
+/* Keyframes alone come at PLAY_KEYS_SMOOTH a second or more at `speed`
+ * on every track (their GOPs read): a timelapse, not a slideshow, for a
+ * fraction of the decoding and the reading (locked). */
+static int keys_smooth(const play_t *p, int speed)
+{
+    if (speed <= 4 * PLAY_Q || !p->n) return 0;
+    uint64_t gop = 0;
+    for (int i = 0; i < p->n; ++i) {
+        if (!p->t[i].gop_us) return 0;
+        if (p->t[i].gop_us > gop) gop = p->t[i].gop_us;
+    }
+    return (uint64_t)speed * 1000000 / PLAY_Q >= (uint64_t)PLAY_KEYS_SMOOTH * gop;
+}
+
 /* How an epoch at `speed` reads (locked). */
 static int mode_of(const play_t *p, int speed)
 {
     if (speed < 0) return M_KEY_REV;
-    if (play_speed_keys(speed) || (speed > 4 * PLAY_Q && p->full_fail && speed >= p->full_fail)) return M_KEY_FWD;
+    if (play_speed_keys(speed) || keys_smooth(p, speed) || (speed > 4 * PLAY_Q && p->full_fail && speed >= p->full_fail))
+        return M_KEY_FWD;
     return M_NORMAL;
 }
 
@@ -322,6 +339,7 @@ typedef struct {
     pau_t   *ahead, *atail;             /* the sound */
     size_t   bytes;
     uint64_t next_us;
+    uint64_t gop_us;                    /* two keyframes read one after the other this far apart; 0 not */
     int      eos;
     int      offline;                   /* the window read began in an offline target's video */
 } rd_out_t;
@@ -430,6 +448,13 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
                 const rec_piece_t *x = &t->pl.p[t->pi++];
                 uint64_t fs = piece_us(x);
                 if (key && (!x->key || fs < t->want)) continue;
+                if (!key && x->key) {
+                    /* The GOP, from two keyframes in a row (a gap between
+                     * them is not one). */
+                    if (t->last_key_us && fs > t->last_key_us && fs - t->last_key_us < 30000000)
+                        o->gop_us = fs - t->last_key_us;
+                    t->last_key_us = fs;
+                }
                 read_piece(p, t, x, key, o);
                 if (key) {
                     t->want = fs + key_step(speed);
@@ -496,6 +521,7 @@ static void rd_reset(play_t *p, track_t *t)
     t->want = p->seek_us;
     t->win = REV_WINDOW_US;
     t->plan_offline = 0;
+    t->last_key_us = 0;
 }
 
 /* Should the reader read more of track t now (locked)? *ahead: how far
@@ -574,6 +600,7 @@ static void *reader(void *arg)
             a = nx;
         }
         t->next_us = o.next_us;
+        if (o.gop_us) t->gop_us = o.gop_us;
         if (o.eos) {
             t->eos = 1;
             t->replan_at = now_us(p) + REPLAN_US;
@@ -719,6 +746,12 @@ static void *feeder(void *arg)
         if (epoch != p->epoch) {
             epoch = p->epoch;
             for (int i = 0; i < p->n; ++i) p->t[i].need_key = 1;
+        }
+        /* Every picture at a speed where, now that the GOPs are known,
+         * keyframes alone are smooth: keyframes from here. */
+        if (!p->paused && p->mode == M_NORMAL && p->speed > 0 && mode_of(p, p->speed) == M_KEY_FWD) {
+            new_epoch(p, p->pos, M_KEY_FWD);
+            continue;
         }
         int dir = p->mode == M_KEY_REV ? -1 : 1;
         uint64_t now = now_us(p), target = p->pos;
@@ -1057,7 +1090,8 @@ void play_status(play_t *p, play_status_t *st)
     st->paused = p->paused;
     st->speed = p->speed;
     st->keyframes = p->mode != M_NORMAL;
-    st->fell_back = p->mode == M_KEY_FWD && !play_speed_keys(p->speed) && p->speed > 4 * PLAY_Q;
+    st->fell_back = p->mode == M_KEY_FWD && !play_speed_keys(p->speed) && p->speed > 4 * PLAY_Q && p->full_fail &&
+                    p->speed >= p->full_fail;
     st->behind_ms = p->mode == M_NORMAL && p->speed > 4 * PLAY_Q ? (unsigned)(p->behind / 1000) : 0;
     st->pos_us = p->pos;
     st->at_end = p->at_end;

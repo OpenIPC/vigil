@@ -209,10 +209,9 @@ minutes as a file, the time played) and the day's timeline, its spans
 their track colours; a click plays from there (between spans, from the
 next one). The player is Media Source Extensions over the recording
 store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
-`isTypeSupported`: an H.265 recording in a browser without H.265 falls
-back to the camera's recorded sub-stream, `cameras[].record_sub`, when
-that one plays (the stream choice switches to it and says why), else
-says so), then `/record/fragments` eight at a time,
+`isTypeSupported`; an H.265 recording in a browser without H.265 plays
+in software, below, and what cannot be played is said: the stream
+chosen is the one played, never the other), then `/record/fragments` eight at a time,
 from the keyframe before the time asked and on with `cont=1` from
 `X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
 since `X-Vigil-Base` (local midnight), so the clock under the picture is
@@ -220,32 +219,30 @@ since `X-Vigil-Base` (local midnight), so the clock under the picture is
 1, 2, 4, 8, 16x (the browser's `playbackRate`), and "Download 10 min"
 (`/record/export.mp4`).
 
-**Fast.** Speeds 1x to 64x, as smooth as the decoder and the link allow,
-the cheapest smooth way first: every picture of the main stream, else
-of the sub-stream (Auto, the stream choice's default, takes the
-sub-stream first from 8x, as the screen does), while they keep up; and
-keyframes only (`/record/fragments?keys=1`, each fragment's keyframe
-held for the fragment's length, a fraction of the bytes and the
-decoding) once keyframes alone come at 16 or more a second, which looks
-like a timelapse rather than a slideshow, or when nothing else keeps
-up. With 2 s between keyframes that is from 32x; at 4x to 16x every
-picture is decoded when it can be. What each stream costs (pictures and
-bytes a second, the time between keyframes) is measured from the
-fragments as they come, the link from the fetches; when the picture
-moves at less than 60 % of the speed for 2 s with video to play, or the
-software decoder drops pictures, what it managed becomes that stream's
-limit and the next cheaper way is taken, from the time played. The way
-it plays is said beside the speed (every picture, sub-stream,
-keyframes). Browsers' `playbackRate` stops at 16: past it the page
-divides the fragments' times (`tfdt`, `trun` durations) so that the
-browser plays them at 16, the clock multiplying back; the sound is left
-out then and with keyframes only (`audio=0` on the init and the
-fragments), and heard only at 1x anyway. It fetches a few seconds of
-playing ahead (20 s of recording at 1x).
+**Fast.** Speeds 1x to 64x of the stream chosen (the speed never changes
+the stream), as smooth as the decoder and the link allow: every picture
+while they keep up, and keyframes only (`/record/fragments?keys=1`, each
+fragment's keyframe held for the fragment's length, a fraction of the
+bytes and the decoding) once keyframes alone come at 16 or more a
+second, which looks like a timelapse rather than a slideshow, or when
+every picture does not keep up. With 2 s between keyframes that is from
+32x; at 4x to 16x every picture is decoded when it can be. What the
+stream costs (pictures and bytes a second, the time between keyframes)
+is measured from the fragments as they come, the link from the fetches;
+when the picture moves at less than 60 % of the speed for 2 s with
+video to play, or the software decoder drops pictures, what it managed
+becomes the limit and keyframes are taken, from the time played. The
+way it plays is said beside the speed (every picture, keyframes).
+Browsers' `playbackRate` stops at 16: past it the page divides the
+fragments' times (`tfdt`, `trun` durations) so that the browser plays
+them at 16, the clock multiplying back; the sound is left out then and
+with keyframes only (`audio=0` on the init and the fragments), and heard
+only at 1x anyway. It fetches a few seconds of playing ahead (20 s of
+recording at 1x).
 
 **H.265 in software.** An H.265 recording in a browser without H.265
 plays through the same software decoder as the live view (above, "Live
-video"), before any fall back to the sub-stream. The store's fragments
+video"). The store's fragments
 are a GOP each, many pictures in one, and the decoder paints each
 picture as soon as it has it, so the page splits each fragment into its
 pictures (from the `trun`) and hands them over when its own clock

@@ -147,14 +147,14 @@
 
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const SPEEDS = [1, 2, 4, 8, 16, 32, 64];
-  // Smooth as far as it can be, cheapest first (docs/web.md "Fast"):
-  // every picture of the main stream, else of the sub-stream, while the
-  // decoder and the link keep up; keyframes only (fragments keys=1, a
-  // picture a fragment held for its length) once they alone come at
-  // KEYS_SMOOTH a second or more (a timelapse), or when nothing else keeps
-  // up. Measured as it plays: the pictures a second and the bytes a second
-  // of each stream from its fragments, the link from the fetches, the
-  // decoder from how far the picture falls behind the clock.
+  // Smooth as far as it can be (docs/web.md "Fast"), always the stream
+  // chosen: every picture while the decoder and the link keep up;
+  // keyframes only (fragments keys=1, a picture a fragment held for its
+  // length) once they alone come at KEYS_SMOOTH a second or more (a
+  // timelapse), or when every picture does not keep up. Measured as it
+  // plays: the stream's pictures and bytes a second from its fragments,
+  // the link from the fetches, the decoder from how far the picture falls
+  // behind the clock.
   const KEYS_SMOOTH = 16;     // keyframes a second that look like a timelapse, not a slideshow
   const MSE_RATE_MAX = 16;    // browsers' playbackRate stops about there: past it the fragments are re-timed
   const LAG_WIN = 2.0;        // s of wall time a lag is judged over
@@ -172,10 +172,8 @@
     const cam = { get value() { return String(camNo); } };
     const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
       on: { click: () => { camNo = c.camera; reload(); } } }, String(c.camera)));
-    const stream = h('select', { title: 'Stream' }, h('option', { value: 'auto' }, 'Auto'), h('option', { value: 'main' }, 'Main stream'),
-      h('option', { value: 'sub' }, 'Sub-stream'));
-    // The calendar and the timeline show the main stream's recordings in Auto.
-    const shown = () => (stream.value === 'auto' ? 'main' : stream.value);
+    const stream = h('select', { title: 'Stream' }, h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
+    const shown = () => stream.value;
     let day = ymd(new Date()), month = new Date(day + 'T00:00');
     month.setDate(1);
     const calMon = h('span'), calDays = h('div.days');
@@ -220,8 +218,8 @@
     let cur = { stream: 'main', keys: false, k: 1 };
     // Per stream: pictures a second, GOP length (s), bytes a second of the
     // recording, the pictures a second the decoder was seen to keep up
-    // with (cap), whether it is recorded (none) and playable here (codec).
-    const fresh = () => ({ fps: 25, gop: 2, bps: 0, cap: Infinity, none: false, bad: false });
+    // with (cap).
+    const fresh = () => ({ fps: 25, gop: 2, bps: 0, cap: Infinity });
     let meas = { main: fresh(), sub: fresh(), bw: Infinity };
     let lag = null;            // the wall time and the clock a lag is measured from
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
@@ -322,21 +320,12 @@
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     }
 
-    // The mode for speed S: cheapest smooth first.
+    // The way to play the chosen stream at speed S.
     function choose(S) {
-      const pref = stream.value;
-      let order = pref === 'auto' ? (S >= 8 ? ['sub', 'main'] : ['main', 'sub']) : [pref];
-      order = order.filter((x) => !meas[x].none && !meas[x].bad);
-      if (!order.length) order = [pref === 'auto' ? 'main' : pref];
-      const fit = (x) => S * meas[x].fps <= meas[x].cap && (!meas[x].bps || S * meas[x].bps <= meas.bw * 0.8);
-      const denseKeys = () => order.slice().sort((a, b) => meas[a].gop - meas[b].gop)[0];
-      const K = (x) => ({ stream: x, keys: true, k: 1 });
-      if (S > 2) {
-        const x = denseKeys();
-        if (S / meas[x].gop >= KEYS_SMOOTH) return K(x);
-      }
-      for (const x of order) if (S <= 1 || fit(x)) return { stream: x, keys: false, k: 1 };
-      return S <= 1 ? { stream: order[0], keys: false, k: 1 } : K(denseKeys());
+      const x = stream.value, m = meas[x];
+      const fit = S * m.fps <= m.cap && (!m.bps || S * m.bps <= meas.bw * 0.8);
+      const keys = S > 2 && (S / m.gop >= KEYS_SMOOTH || !fit);
+      return { stream: x, keys, k: 1 };
     }
     const sameMode = (a, b) => a.stream === b.stream && a.keys === b.keys;
     // The speed or what was measured changed: the mode again, from where
@@ -355,10 +344,9 @@
     }
     function showMode(m) {
       const S = SPEEDS[speedI];
-      modeL.textContent = S === 1 && m.stream === 'main' ? '' : m.keys ? 'keyframes' + (m.stream === 'sub' ? ', sub' : '')
-        : m.stream === 'sub' ? 'sub-stream' : 'every picture';
+      modeL.textContent = S === 1 ? '' : m.keys ? 'keyframes' : 'every picture';
       modeL.title = m.keys ? 'Keyframes only: a picture each ' + meas[m.stream].gop.toFixed(1) + ' s of recording'
-        : 'Every picture of the ' + (m.stream === 'sub' ? 'sub-stream' : 'main stream');
+        : 'Every picture';
     }
     // What a batch of fragments says about its stream: pictures a second,
     // the GOP, bytes a second.
@@ -410,27 +398,13 @@
       const noAudio = cur.keys || cur.k > 1;
       const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
       if (my !== playGen) return;
-      if (!r || !r.ok) {
-        // A stream not recorded there: the other one, if there is a choice.
-        if (r && r.status === 404 && stream.value === 'auto' && !meas[cur.stream].none) {
-          meas[cur.stream].none = true;
-          if (!meas[cur.stream === 'main' ? 'sub' : 'main'].none) { await play(t); return; }
-        }
-        msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer';
-        return;
-      }
+      if (!r || !r.ok) { msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer'; return; }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       const mime = 'video/mp4; codecs="' + codecs + '"';
       const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
       if (my !== playGen) return;
       if (!playable(codecs) && !softOk) {
-        // A codec this browser cannot play (H.265 with no software
-        // decoder): the other stream if it can be had, else why.
-        meas[cur.stream].bad = true;
-        const other = cur.stream === 'main' ? 'sub' : 'main';
-        if (stream.value === 'auto' && !meas[other].bad && !meas[other].none) { await play(t); return; }
-        msg.textContent = 'This browser cannot play ' + codecName(codecs) +
-          (stream.value === 'auto' ? ', and the camera has no recorded stream it can play there.' : ': try Auto or the other stream.');
+        msg.textContent = 'This browser cannot play ' + codecName(codecs) + ' (and has nothing to decode it in software).';
         return;
       }
       const init = await r.arrayBuffer();

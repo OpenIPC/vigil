@@ -239,7 +239,6 @@ static long long parse_hms(const char *s, long long day0)
 static const int k_mag[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 };
 #define N_MAG   (int)(sizeof k_mag / sizeof k_mag[0])
 #define REV_MIN 2                       /* backwards from 1x (k_mag[2]) */
-#define FAST    (8 * UI_PLAY_Q)         /* from here Auto plays the sub-stream */
 
 static int speed_step(int speed, int dir)
 {
@@ -263,16 +262,15 @@ static void speed_text(int speed, char *out, size_t cap)
 /* ---- the tracks ---------------------------------------------------------------------- */
 
 /* Sub where it was recorded that day when more than one camera plays (a
- * quarter of the video each: what the live view shows small tiles with)
- * or at 8x and faster (every picture from a sub-stream is what a decoder
- * can keep up with, and a quarter of the reading), else main; or what was
- * chosen. */
+ * quarter of the video each: what the live view shows small tiles with),
+ * else main; or what was chosen. The speed never changes the stream: a
+ * fast speed plays the same stream, every picture or keyframes
+ * (playback.h). */
 static int stream_for(const pg_t *g, const sel_t *s)
 {
     if (s->pref == PREF_MAIN) return 0;
     if (s->pref == PREF_SUB) return 1;
-    int a = g->speed < 0 ? -g->speed : g->speed;
-    if ((g->n < 2 && a < FAST) || !g->src->days) return 0;
+    if (g->n < 2 || !g->src->days) return 0;
     time_t t = (time_t)(g->day0 / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
@@ -335,18 +333,6 @@ static void restart(pg_t *g, long long at)
     if (g->src->start && g->src->start(tr, g->n, at, g->speed, paused) == 0) g->started = 1;
     g->st.pos_ms = at;
     g->st.paused = paused;
-}
-
-/* The streams Auto picks changed (another speed): played again from the clock. */
-static void restreams(pg_t *g)
-{
-    for (int i = 0; i < g->n; ++i)
-        if (stream_for(g, &g->sel[i]) != g->stream[i]) {
-            restart(g, g->st.pos_ms);
-            cams_sync(g);
-            lv_obj_invalidate(g->tl);
-            return;
-        }
 }
 
 /* ---- the day ------------------------------------------------------------------------- */
@@ -725,7 +711,6 @@ static void speed_to(pg_t *g, int speed)
     g->speed = speed;
     if (g->started && g->src->speed) g->src->speed(g->speed);
     if (g->st.paused) do_pause(g, 0);
-    restreams(g);
     transport_sync(g);
 }
 

@@ -490,68 +490,77 @@ static int sent_keys(int *keys)
 static void test_full(play_t *p)
 {
     play_track_t tr[1] = { { 3, 0 } };
-    /* A decoder that keeps up: 16x and 64x get every picture, a
-     * timelapse (25 a second of video). */
-    static const struct { int speed, ms; } k[] = { { 16 * PLAY_Q, 1000 }, { 64 * PLAY_Q, 1000 } };
+    /* A decoder that keeps up, the recording a keyframe a second: 8x gets
+     * every picture (200 a second of video: a timelapse, 8 keyframes alone
+     * would be a slideshow); at 16x and 64x the keyframes alone come at
+     * PLAY_KEYS_SMOOTH a second or more, and only they are decoded, once
+     * the GOP has been read (PLAY_KEYS_PER_S at most). */
+    static const struct { int speed, ms, keys; } k[] = {
+        { 8 * PLAY_Q, 1000, 0 }, { 16 * PLAY_Q, 1000, 1 }, { 64 * PLAY_Q, 1000, 1 },
+    };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
         char name[16];
         play_speed_text(k[i].speed, name, sizeof name);
         CHECK(play_start(p, tr, 1, T0 + 2 * S, k[i].speed, 1) == 0, "start %s", name);
         WAIT_FOR(p, count(0) >= 1);
         settle();
+        play_pause(p, 0);
+        /* The GOP read: every picture first, keyframes from there when smooth. */
+        advance_real(300);
         forget();
         uint64_t pos0 = status(p).pos_us;
-        play_pause(p, 0);
         advance_real(k[i].ms);
         play_status_t st = status(p);
         int keys, n = sent_keys(&keys);
         uint64_t want = (uint64_t)k[i].ms * 1000 * (uint64_t)k[i].speed / PLAY_Q;
-        int expect = (int)(want / 40000);
-        CHECK(!st.keyframes && !st.fell_back && n >= expect * 9 / 10 && n <= expect * 11 / 10 && keys < n / 10,
-              "%s with a decoder that keeps up: every picture, %d (about %d, %d keyframes)", name, n, expect, keys);
+        if (!k[i].keys) {
+            int expect = (int)(want / 40000);
+            CHECK(!st.keyframes && !st.fell_back && n >= expect * 9 / 10 && n <= expect * 11 / 10 && keys < n / 10,
+                  "%s with a decoder that keeps up: every picture, %d (about %d, %d keyframes)", name, n, expect, keys);
+        } else {
+            int expect = (int)(want / 1000000);
+            if (expect > PLAY_KEYS_PER_S * k[i].ms / 1000) expect = PLAY_KEYS_PER_S * k[i].ms / 1000;
+            CHECK(st.keyframes && !st.fell_back && n == keys && n >= expect * 8 / 10 && n <= expect * 12 / 10 + 1,
+                  "%s: keyframes alone are smooth: %d keyframes (about %d), not fallen back", name, n, expect);
+        }
         CHECK(dist_ok(st.pos_us - pos0, want), "%s: the clock moved %.1f s of %.1f", name, (st.pos_us - pos0) / 1e6,
               want / 1e6);
         CHECK(st.behind_ms < PLAY_BEHIND_US / 1000, "%s: %u ms behind", name, st.behind_ms);
     }
     play_stop(p);
 
-    /* A decoder that takes 400 pictures a second: 8x (200) keeps up; 64x
-     * (1600) falls behind and goes to keyframes, said; 32x (800) too;
-     * then 64x is keyframes at once, 8x every picture again. */
-    __atomic_store_n(&g_rate, 400, __ATOMIC_SEQ_CST);
+    /* A decoder that takes 100 pictures a second: 4x (100) is paced every
+     * picture; 8x (200) falls behind and goes to keyframes, said; then 8x
+     * is keyframes at once, 4x every picture again. */
+    __atomic_store_n(&g_rate, 100, __ATOMIC_SEQ_CST);
     memset(g_rate_next, 0, sizeof g_rate_next);
-    CHECK(play_start(p, tr, 1, T0 + 2 * S, 8 * PLAY_Q, 0) == 0, "start 8x, the decoder slow");
-    advance_real(1500);
+    CHECK(play_start(p, tr, 1, T0 + 2 * S, 4 * PLAY_Q, 0) == 0, "start 4x, the decoder slow");
+    advance_real(1000);
     play_status_t st = status(p);
-    CHECK(!st.keyframes && !st.fell_back, "8x on a decoder of 400 a second: every picture (%u ms behind)",
-          st.behind_ms);
+    CHECK(!st.keyframes && !st.fell_back, "4x on a decoder of 100 a second: every picture");
     play_seek(p, T0 + 2 * S);
-    play_set_speed(p, 64 * PLAY_Q);
+    play_set_speed(p, 8 * PLAY_Q);
+    settle();
+    CHECK(!status(p).keyframes, "8x: every picture tried");
     for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(100);
     st = status(p);
-    CHECK(st.keyframes && st.fell_back, "64x on it: fell back to keyframes (keyframes %d, fell back %d)",
+    CHECK(st.keyframes && st.fell_back, "8x on it: fell back to keyframes (keyframes %d, fell back %d)",
           st.keyframes, st.fell_back);
     settle();
     forget();
     advance_real(500);
     int keys, n = sent_keys(&keys);
     CHECK(n > 0 && keys == n, "... keyframes only now (%d of %d)", keys, n);
-    play_seek(p, T0 + 2 * S);
-    play_set_speed(p, 32 * PLAY_Q);
+    play_set_speed(p, 4 * PLAY_Q);
     settle();
-    CHECK(!status(p).keyframes, "32x: every picture tried");
-    for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(100);
-    CHECK(status(p).fell_back, "32x: fell back too");
+    CHECK(!status(p).keyframes, "4x again: every picture");
     play_seek(p, T0 + 2 * S);
-    play_set_speed(p, 64 * PLAY_Q);
-    settle();
-    st = status(p);
-    CHECK(st.keyframes && st.fell_back, "64x again: keyframes at once");
     play_set_speed(p, 8 * PLAY_Q);
     settle();
-    CHECK(!status(p).keyframes, "8x again: every picture");
+    st = status(p);
+    CHECK(st.keyframes && st.fell_back, "8x again: keyframes at once");
     /* Other tracks (or the same started again): every picture tried again. */
-    CHECK(play_start(p, tr, 1, T0 + 2 * S, 64 * PLAY_Q, 0) == 0, "64x started again");
+    CHECK(play_start(p, tr, 1, T0 + 2 * S, 8 * PLAY_Q, 0) == 0, "8x started again");
     settle();
     CHECK(!status(p).keyframes, "started again: every picture tried");
     play_stop(p);
