@@ -74,7 +74,7 @@ What a channel can do comes with the status (`channels[].kind` and
 lacks a capability ("CAM2: analog input, no talk"), `VG.chanOptions` makes a
 channel `<select>` with those channels disabled and the reason as their
 title. The live view offers no talk button and no PTZ panel on an analog
-input; the Cameras page lists one as "Local input k", set by the Mode.
+input; the Channels page lists one as "Local input k", set by the Mode.
 
 | Path | |
 |---|---|
@@ -93,27 +93,48 @@ input; the Cameras page lists one as "Local input k", set by the Mode.
 
 The address's fragment is the route: `#/<page>/<args>`.
 
+The pages follow the on-screen UI's menus and look ([ui.md](ui.md)): the
+bar at the top has the live view, the main menu and playback (the
+recorder's clock and the user at its right); the main menu
+(`#/menu`) is the screen's, six cards (Playback, AI, Alarm, Operation,
+Backup, Display) and MANAGEMENT's Camera, Network, Storage, System and
+Account, each a link. A settings screen is drawn as the recorder draws
+it: a header with Back (to the main menu), where this is ("Storage >
+Basic") and, at its right, the page's Cancel and Save; the screen's
+sub-pages down the left with their icons; the page in panels of rows,
+a label at the left, the control with its help under it, a number
+between - and + with its range. What the screen does only with a mouse
+on a television stays the browser's: text is typed in the fields (no
+on-screen keyboard), a page scrolls, every page is an address (the
+browser's Back works), and on a phone the left column is a row of tabs
+and Save sticks to the bottom of the page.
+
 | Route | Page | Needs |
 |---|---|---|
 | `#/live` | Live view | `live` |
+| `#/menu` | The main menu | |
 | `#/playback` | Playback | `playback` |
-| `#/backup` | Backup (placeholder) | `playback` |
-| `#/logs/<alarms \| operations \| system>` | Logs | `live` for the alarms, `system` for the others |
-| `#/settings/<group>/<sub-page>` | Settings | each sub-page its own |
+| `#/backup`, `#/ai`, `#/alarm` | Backup, AI, Alarm (placeholders: on the screen, or the Console) | `playback`, `live` |
+| `#/settings/<screen>/<sub-page>` | A settings screen | each sub-page its own |
 | `#/console` | The zero channel | `remote`, and a screen on this platform |
 
-Settings' groups and sub-pages follow the on-screen UI:
+The routes before the pages followed the screen's menus (`#/logs/...`,
+`#/settings/recording/record`, `#/settings/channels/cameras`,
+`#/settings/accounts/...`, `#/settings/system/mode`, ...) still open the
+page, replaced in the history by its route now.
 
-| Group | Sub-pages |
+Settings' screens and sub-pages are the on-screen UI's, in its order and
+with its names; what only the web has comes after them:
+
+| Screen | Sub-pages |
 |---|---|
-| `channels` | `cameras` (the list with each camera's address, never its user or password, and state; Add/Edit a channel with the schema's form, showing only the fields the protocol uses: no host, port, user or password for `capture`, `channel` for NETIP, Dahua and `capture` only, `stream` for NETIP and Dahua only, `path` and `sub_path` for RTSP only), `search` (discovery: search, Add a device found to the next empty channel, the search settings) |
-| `recording` | `record` (no recording directory, root filesystem or sub-streams' share: recording goes onto the disks set to Record, each in a directory of its own; Block size right after When the disk is full, as on the screen: the drop-down, time or size, and the minutes or MiB its choice takes in the same row, `record.block`), `schedule` (as the screen's: every channel and All after them, the Record and Snapshot tabs, each day a row per kind of event, Continuous, Motion, Alarm, AI, POS, with a dot of its colour, drawn and erased with a click or a drag; the pre/post seconds on Record, the picture interval on Snapshot), `recmode` (Record mode: a table, a column per channel and All, radio buttons Auto, Manual, Stop for the main and the sub stream and On, Off for snapshots: `cameras[].record_main`, `record_sub`, `snapshots`, an empty slot made for a channel without a camera) |
+| `camera` (Channels) | `channels`, one page as the screen's Channels: Search above (search, `0 found`, Add with user and password, Add a device found to the next empty channel, Search settings), the channels' table under it (#, IP address, Edit/Delete or Add, Protocol, State in the screen's colours, Channel name, Enable): never a camera's user or password; Add/Edit a channel with the schema's form, showing only the fields the protocol uses: no host, port, user or password for `capture`, `channel` for NETIP, Dahua and `capture` only, `stream` for NETIP and Dahua only, `path` and `sub_path` for RTSP only |
+| `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `ddns`, `upnp`, `smtp`, `alarm` (Alarm Center), `qos`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove); then `rtsp`, `onvif`, `netip` |
+| `storage` | `basic` (`record`: When the disk is full, Block size and Event images as on the screen, Block size's drop-down, time or size, and the minutes or MiB its choice takes in the same row, `record.block`; under Advanced what the screen does not show; no recording directory, root filesystem or sub-streams' share: recording goes onto the disks set to Record, each in a directory of its own), `schedule` (as the screen's: every channel and All after them, the Record and Snapshot tabs, each day a row per kind of event, Continuous, Motion, Alarm, AI, POS, with a dot of its colour, drawn and erased with a click or a drag; the pre/post seconds on Record, the picture interval on Snapshot), `recmode` (Record Mode: a table, a column per channel and All, radio buttons Auto, Manual, Stop for the main and the sub stream and On, Off for snapshots: `cameras[].record_main`, `record_sub`, `snapshots`, an empty slot made for a channel without a camera), `disks` (Disk Manager: format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs; under the list the estimated depth, `GET /api/v1/record/depth`: each recorded channel's Mbit/s, MB an hour and GB a day, the total, each disk group's capacity and days; shown to a group with `playback` too), `groups` (Disk Groups, `groups.js`, as the screen's: the groups named, added, deleted with a warning and a red button; each disk's and share's group; a table of every channel with its Main stream, Sub-stream, Snapshots and Copy groups), `quota` (Disk Quota, a table), `maintenance` (Disk Maintenance: SMART read now, self-tests, the surface scan's state), `nas` (Network Storage: the shares with their state; Add, Edit with Test, Remove; what this system cannot mount; FTP shares with their uploads' state, each type's fields only, Anonymous greying the user and password; an FTP share's Upload video and Upload snapshots as the screen's, each the Schedule's channel buttons with All after them, any number ticked, and its kinds of event with their dots). The screen's RAID has no web page yet. |
+| `system` | `general` (host name, time zone, NTP, set the clock, sync), `api` (HTTP API), `web` (the web interface and the zero channel), `ui` (On-screen UI) |
+| `account` | `users`, `groups` (a permission per column), `password` (the system account's) |
+| `operation` | `firmware` (Upgrade: placeholder), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `mode` (the recorder's channel mode as on the screen's Operation > Mode: an NVR's channel counts or a DVR's table, a row chosen says what it does through a `dry_run`, then a red Apply; [api.md](api.md#mode)), `export`, `import` (with a check first), `reset` (Factory reset; these three need `system` and `users`), `logs/<system \| alarms \| operations>` (below), `power`. The screen's Status, Information and Bitrate have no web page yet. |
 | `display` | `output` and `osd` (the `display` section: they change the monitor, not the page), `live` (the monitor's layout and page) |
-| `network` | `ethernet` (the address, applied and undone after 60 s unless kept; the addresses in force; IP aliases and VNIC, saved on their own), `wifi` (with its interface's IP aliases), `ports` (each server's port; moving this one reloads the page there), `qos`, `ddns`, `upnp`, `smtp`, `alarm`, `p2p` (the Camex networks with their clients' state, client ID and mesh peers; Add, Edit, Remove), `rtsp`, `onvif`, `netip` |
-| `storage` | `disks` (format, asked in the page with the filesystem, a warning and a red button, never a name typed; mount, unmount; as jobs; under the list the estimated depth, `GET /api/v1/record/depth`: each recorded channel's Mbit/s, MB an hour and GB a day, the total, each disk group's capacity and days; shown to a group with `playback` too), `groups` (Disk groups, `groups.js`, as the screen's: the groups named, added, deleted with a warning and a red button; each disk's and share's group; a table of every channel with its Main stream, Sub-stream, Snapshots and Copy groups), `quota` (a table; before Disk maintenance, as on the screen), `maintenance` (SMART read now, self-tests, the surface scan's state), `nas` (the shares with their state; Add, Edit with Test, Remove; what this system cannot mount; FTP shares with their uploads' state, each type's fields only, Anonymous greying the user and password; an FTP share's Upload video and Upload snapshots as the screen's, each the Schedule's channel buttons with All after them, any number ticked, and its kinds of event with their dots) |
-| `system` | `general` (host name, time zone, NTP, set the clock, sync), `ui`, `api`, `web`, `firmware` (placeholder), `configuration` (export, import with a check first, reset; `system` and `users`), `maintenance` (the scheduled reboot and the watchdog: their state and settings), `mode` (the recorder's channel mode as on the screen's Operation > Mode: an NVR's channel counts or a DVR's table, a row chosen says what it does through a `dry_run`, then a red Apply; [api.md](api.md#mode)), `power` |
-| `accounts` | `users`, `groups` (a permission per column), `password` (the system account's) |
-
 A sub-page that is one section of `vigil.yaml` is a form built from
 `GET /api/v1/schema` (each setting's type, limits, label and help) over
 `GET /api/v1/config/<section>`, saved with `PUT`; a refused value is shown
@@ -136,13 +157,14 @@ it in `_web_serve` (`cmake/api.cmake`) and in a `<script src>` of
 VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback',
           render(el, args) { /* fill el; return a function that stops what runs */ } });
 
-// a sub-page of the settings
-VG.subpage({ group: 'system', id: 'firmware', title: 'Firmware upgrade', perm: 'system', order: 60,
+// a sub-page of a settings screen, at the screen's place for it, with
+// one of the screen's icons (app.js)
+VG.subpage({ group: 'operation', id: 'firmware', title: 'Upgrade', perm: 'system', order: 40, icon: 'download',
              render(pane, args) { /* ... */ } });
 ```
 
 A page registered with the id of a placeholder replaces it (`backup`,
-`system/firmware` are left). Until then the placeholder asks the API
+`ai`, `alarm`, `operation/firmware` are left). Until then the placeholder asks the API
 whether the feature is there: its probe (`GET /api/v1/backup`,
 `/system/firmware`) answering `404` makes it "not available yet" (dimmed),
 `403` hides it (not for this user), anything else says the API has it but
@@ -160,6 +182,8 @@ recorder has no such thing. What the pages may use:
 | `VG.status`, `VG.on('status' \| 'event' \| 'config', fn)` | The API's WebSocket messages (`on` returns what unsubscribes). |
 | `VG.h(sel, props, ...children)`, `VG.icon(name)` | DOM without `innerHTML`: nothing from the recorder is ever parsed as markup. |
 | `VG.toast(text, 'ok' \| 'bad')`, `VG.go(hash)`, `VG.store/load` | |
+| `VG.frame(el, {crumbs, back, side})` | A screen's frame: the header with Back and "Screen > Page", the sub-pages down the left; `{pane}` to fill. A `div.acts.sticky` in the pane (Cancel, Save) is shown in the header. |
+| `VG.aliases.push(fn)` | A route that moved: `fn(parts)` gives the route now, or null. |
 | `VG.playable()` | The codecs this browser's MSE plays (`h264`, `h265`). |
 
 ## Snapshots, PTZ
@@ -213,7 +237,8 @@ the picture plays alone. The export keeps any sound.
 
 ## Logs
 
-The alarm, operation and system logs (`/api/v1/logs/...`) as tables, the
+Operation > Logs, as on the screen: the System, Alarm and Operation logs
+(`/api/v1/logs/...`) as tabs and tables, the
 newest first, 100 at a time (More), filtered by range, event or action,
 camera, level and text; Export saves the log with those filters as CSV or
 text. A request made through the web interface is in the operation log as

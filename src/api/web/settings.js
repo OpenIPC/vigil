@@ -9,15 +9,34 @@
 (function () {
   const { h, icon } = VG;
 
+  // The on-screen UI's settings screens, as its main menu opens them:
+  // MANAGEMENT's Camera (the Channels screen), Network, Storage, System
+  // and Account, and the cards Operation and Display (ui_menu.c).
   const GROUPS = [
-    { id: 'channels', title: 'Channels', icon: 'cctv' },
-    { id: 'recording', title: 'Recording', icon: 'rec' },
-    { id: 'display', title: 'Display', icon: 'display' },
+    { id: 'camera', title: 'Channels', icon: 'cctv' },
     { id: 'network', title: 'Network', icon: 'network' },
     { id: 'storage', title: 'Storage', icon: 'storage' },
     { id: 'system', title: 'System', icon: 'settings' },
-    { id: 'accounts', title: 'Accounts', icon: 'users' },
+    { id: 'account', title: 'Account', icon: 'user' },
+    { id: 'operation', title: 'Operation', icon: 'operation' },
+    { id: 'display', title: 'Display', icon: 'display' },
   ];
+  // Where the pages were before they followed the screen's menus: a
+  // bookmark of one still opens it.
+  const MOVED = {
+    'channels/cameras': 'camera/channels', 'channels/search': 'camera/channels', channels: 'camera/channels',
+    'recording/record': 'storage/basic', 'recording/schedule': 'storage/schedule', 'recording/recmode': 'storage/recmode',
+    recording: 'storage/basic', 'system/firmware': 'operation/firmware', 'system/maintenance': 'operation/maintenance',
+    'system/mode': 'operation/mode', 'system/power': 'operation/power', 'system/configuration': 'operation/export',
+    'accounts/users': 'account/users', 'accounts/groups': 'account/groups', 'accounts/password': 'account/password',
+    accounts: 'account/users', 'camera/search': 'camera/channels',
+  };
+  VG.aliases.push((parts) => {
+    if (parts[0] !== 'settings') return null;
+    if (!parts[1]) return '#/menu';
+    const to = MOVED[parts[1] + '/' + (parts[2] || '')] || (!parts[2] && MOVED[parts[1]]);
+    return to ? '#/settings/' + to + (parts.length > 3 ? '/' + parts.slice(3).map(encodeURIComponent).join('/') : '') : null;
+  });
   const SUB = [];
   // VG.subpage({group, id, title, perm, probe, order, render(pane, args) -> cleanup})
   VG.subpage = function (p) {
@@ -45,7 +64,19 @@
   }
 
   // One setting's widget: {el, get(), set(v)}.
-  function widget(f, v) {
+  // A choice as the screen's drop-downs name it: Overwrite, Time; the
+  // names of things in capitals (HDMI, NFS), a value with digits as it is.
+  const UPPER = new Set(['hdmi', 'vga', 'cvbs', 'nfs', 'smb', 'ftp', 'rtsp', 'onvif', 'netip', 'dhcp', 'ntp', 'tcp', 'udp',
+    'http', 'https', 'ahd', 'tvi', 'cvi', 'pal', 'ntsc', 'osd', 'ip', 'dns', 'ddns', 'upnp', 'smtp', 'ssl', 'tls']);
+  function choice(x) {
+    if (!x) return '—';
+    if (UPPER.has(x)) return x.toUpperCase();
+    return /^[a-z][a-z-]*$/.test(x) ? x[0].toUpperCase() + x.slice(1) : x;
+  }
+
+  // `step`: a number between - and + with its range after it, as the
+  // screen's spin boxes (ui_form.c); in a table's cell, the number alone.
+  function widget(f, v, step) {
     let el;
     if (f.type === 'boolean') {
       el = h('input', { type: 'checkbox' });
@@ -53,14 +84,26 @@
       return { el, get: () => el.checked, set: (x) => { el.checked = !!x; } };
     }
     if (f.type === 'enum') {
-      el = h('select', f.values.map((x) => h('option', { value: x }, x || '—')));
+      el = h('select', f.values.map((x) => h('option', { value: x }, choice(x))));
       el.value = v == null ? f.default : v;
       return { el, get: () => el.value, set: (x) => { el.value = x; } };
     }
     if (f.type === 'integer') {
       el = h('input', { type: 'number', step: '1', min: f.min, max: f.max, inputmode: 'numeric' });
       el.value = v == null ? '' : v;
-      return { el, get: () => (el.value === '' ? null : Number(el.value)), set: (x) => { el.value = x; } };
+      const w = { el, get: () => (el.value === '' ? null : Number(el.value)), set: (x) => { el.value = x; } };
+      if (!step) return w;
+      // The buttons are the mouse's: the keyboard has the arrows in the
+      // field itself, so they are not in the tab order.
+      const by = (d) => () => {
+        try { if (d > 0) el.stepUp(); else el.stepDown(); } catch (e) { return; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: 'Less', on: { click: by(-1) } }, icon('minus')), el,
+        h('button.step', { type: 'button', tabindex: '-1', title: 'More', on: { click: by(1) } }, icon('plus')),
+        f.min != null && f.max != null ? h('span.range', f.min + ' … ' + f.max) : null);
+      return w;
     }
     el = h('input', { type: f.secret === 'password' ? 'password' : 'text', maxlength: f.max_length || null,
                       autocomplete: f.secret ? 'new-password' : 'off', spellcheck: 'false' });
@@ -85,7 +128,7 @@
       if (only && only.indexOf(f.key) < 0) continue;
       if (hide && hide.indexOf(f.key) >= 0) continue;
       if (f.internal) continue;          // vigild's own (cameras[].rec_id): collect() carries it from doc
-      const w = ws[f.key] = widget(f, doc[f.key]);
+      const w = ws[f.key] = widget(f, doc[f.key], true);
       const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
       const r = rowOf[f.key] = row(f.label || f.key, w.el, help, f.path);
       rows.push(r);
@@ -115,13 +158,17 @@
     VG.toast(VG.why(r) + (left.length ? ': ' + left.join('; ') : ''), 'bad');
   }
 
+  // Save and Cancel, which the frame shows in its header (VG.frame).
   function saveBar(onSave, onCancel, extra) {
-    return h('div.acts.sticky', h('button.primary', { type: 'button', on: { click: onSave } }, 'Save'),
-      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, 'Cancel') : null, extra || null);
+    return h('div.acts.sticky', extra || null,
+      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), 'Cancel') : null,
+      h('button.primary', { type: 'button', on: { click: onSave } }, icon('floppy'), 'Save'));
   }
+  VG.saveBar = saveBar;
 
+  // The page's name is in the frame's header ("Storage > Basic"): here
+  // only what it is about, as the screen's help at the top of a page.
   function title(pane, t, lead) {
-    pane.appendChild(h('h2', t));
     if (lead) pane.appendChild(h('p.lead', lead));
   }
 
@@ -140,7 +187,7 @@
         return f;
       });
       if (opt.after) await opt.after(pane, doc);
-      pane.appendChild(saveBar(async () => {
+      const bar = saveBar(async () => {
         let body = Object.assign({}, doc);
         for (const f of parts) body = Object.assign(body, f.own());     // each part its own fields
         const r = await VG.api('PUT', '/config/' + key, body);
@@ -148,7 +195,9 @@
         Object.assign(doc, r.data);
         for (const f of parts) f.clear();
         VG.toast('Saved', 'ok');
-      }, () => VG.route(), opt.action));
+      }, () => VG.route(), opt.action);
+      if (opt.inline) bar.classList.remove('sticky');
+      pane.appendChild(bar);
     };
   }
 
@@ -207,43 +256,71 @@
   const gb = (b) => (b ? (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB' : '—');
 
   // ---- Channels --------------------------------------------------------------------
+  // One screen as the recorder's (ui_channels.c): Search above, the
+  // channels' table under it.
+  async function channelsPage(pane) {
+    const top = h('section.panel.wide'), bot = h('section.panel.wide');
+    pane.appendChild(top);
+    pane.appendChild(bot);
+    const a = await search(top), b = await cameras(bot);
+    return () => { if (a) a(); if (b) b(); };
+  }
+
+  // A pane's heading on the Channels screen: its icon and name, then
+  // what it has at the right.
+  const paneHead = (ic, t, ...rest) => h('div.phead', h('h3', icon(ic), t), ...rest);
+
   async function cameras(pane) {
     const s = (await sections()).cameras;
     let cams = await VG.get('/config/cameras');
-    title(pane, 'Cameras', 'One camera per channel, in tile order: the first is CAM1. Each is its protocol, host, port, user and ' +
-      'password (any characters), and what its protocol needs. Passwords are shown as *** and kept unless changed. ' +
-      'Search finds cameras on the network (the Search page).');
     const box = h('div.scroll'), editor = h('div');
+    pane.appendChild(paneHead('cctv', 'Channels', h('span.muted', 'One camera per channel, in tile order. Passwords are shown as *** and kept unless changed.')));
     pane.appendChild(box);
     pane.appendChild(editor);
     const live = (i) => ((VG.status && VG.status.channels) || [])[i] || {};
+    // The state as the screen's column says it: green live, orange on
+    // the way, red what went wrong.
     function stat(i) {
       const c = live(i), st = c.status || 'empty';
-      const cls = st === 'live' ? 'ok' : st === 'empty' || st === 'disabled' ? '' : st === 'connecting' ? 'warn' : 'bad';
-      const what = st === 'live' ? (c.codec || '') + ' ' + (c.width ? c.width + '×' + c.height : '') + (c.fps ? ' ' + c.fps + ' fps' : '') : (c.state || st);
-      return h('span', h('span.dot.' + (cls || 'none')), what);
+      if (st === 'empty') return h('span.muted', '-');
+      const cls = st === 'live' ? 'lv-good' : st === 'disabled' ? 'muted' : st === 'connecting' ? 'lv-warning' : 'lv-failing';
+      const what = st === 'live' ? 'Live' : st === 'connecting' ? 'Connecting' : st === 'disabled' ? 'Disabled' : (c.state || st);
+      const more = st === 'live' ? [c.codec, c.width ? c.width + '×' + c.height : '', c.fps ? c.fps + ' fps' : ''].filter(Boolean).join(' ') : '';
+      return h('span', { class: cls }, what, more ? h('span.muted', '  ' + more) : null);
     }
     // Where a camera is, for the list: never its user or password.
     function where(c) {
       if (!c.protocol) return '';
       if (c.protocol === 'capture') return 'Local input ' + ((c.channel || 0) + 1);
       const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
-      return c.protocol + '://' + host + (c.port ? ':' + c.port : '') +
-        (c.protocol === 'rtsp' ? c.path || '/' : ' ch ' + ((c.channel || 0) + 1) + (c.stream === 'sub' ? ' sub' : ''));
+      return host + (c.port ? ':' + c.port : '') +
+        (c.protocol === 'rtsp' ? (c.path && c.path !== '/' ? c.path : '') : ' ch ' + ((c.channel || 0) + 1) + (c.stream === 'sub' ? ' sub' : ''));
     }
+    const PROTO = { rtsp: 'RTSP', netip: 'NETIP', dahua: 'Dahua', hikvision: 'Hikvision', onvif: 'ONVIF', capture: 'Analog' };
     function draw() {
       box.textContent = '';
       const n = Math.max(cams.length, (VG.status && VG.status.platform && VG.status.platform.max_channels) || 0);
       const tb = h('tbody');
       for (let i = 0; i < Math.min(n, s.max_items || 16); ++i) {
         const c = cams[i] || {};
-        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', 'CAM' + (i + 1)), h('td', c.name || ''),
-          h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'none')), h('td', stat(i)),
-          // An analog input is the Mode's (System > Mode): nothing to edit here.
-          h('td', c.protocol === 'capture' ? h('span.muted', { title: 'Set by the Mode (System > Mode)' }, 'Mode')
-            : h('button', { type: 'button', on: { click: () => edit(i) } }, c.protocol ? 'Edit' : 'Add'))));
+        // An analog input is the Mode's (Operation > Mode): nothing to edit here.
+        const ops = c.protocol === 'capture' ? h('span.muted', { title: 'Set by the Mode (Operation > Mode)' }, 'Mode')
+          : h('span.ops',
+            h('button.icon-btn', { type: 'button', title: (c.protocol ? 'Edit' : 'Add') + ' CAM' + (i + 1), on: { click: () => edit(i) } }, icon(c.protocol ? 'pencil' : 'plus')),
+            c.protocol ? h('button.icon-btn.bad', { type: 'button', title: 'Delete CAM' + (i + 1), on: { click: () => del(i) } }, icon('trash')) : null);
+        const en = h('input.switch', { type: 'checkbox', title: 'Enable CAM' + (i + 1) });
+        en.checked = c.enabled !== false;
+        en.onchange = () => save(i, Object.assign({}, c, { enabled: en.checked }));
+        tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', String(i + 1)),
+          h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'Empty')), h('td', ops),
+          h('td', c.protocol ? PROTO[c.protocol] || c.protocol : h('span.muted', '-')), h('td', stat(i)),
+          h('td', c.protocol ? c.name || 'CAM' + (i + 1) : h('span.muted', '-')),
+          h('td', c.protocol && c.protocol !== 'capture' ? en : null)));
       }
-      box.appendChild(h('table.t', h('thead', h('tr', ['Channel', 'Name', 'Address', 'State', ''].map((x) => h('th', x)))), tb));
+      box.appendChild(h('table.t', h('thead', h('tr', ['#', 'IP address', '', 'Protocol', 'State', 'Channel name', 'Enable'].map((x) => h('th', x)))), tb));
+    }
+    async function del(i) {
+      if (await VG.ask({ title: 'Delete CAM' + (i + 1) + '?', yes: 'Delete', body: h('p', 'The channel is left empty; its recordings stay on the disk.') })) save(i, null);
     }
     // The fields a protocol uses; the others are hidden (and kept).
     const uses = {
@@ -268,12 +345,11 @@
       };
       if (proto) proto.addEventListener('change', sync);
       sync();
-      editor.appendChild(h('h4', 'CAM' + (i + 1)));
+      editor.appendChild(h('h4', (cams[i] && cams[i].protocol ? 'Edit' : 'Add') + ' CAM' + (i + 1)));
       editor.appendChild(f.el);
       editor.appendChild(h('div.acts',
-        h('button.primary', { type: 'button', on: { click: () => save(i, f.collect()) } }, 'Save'),
-        cams[i] && cams[i].protocol ? h('button.danger', { type: 'button', on: { click: () => { if (confirm('Remove CAM' + (i + 1) + '?')) save(i, null); } } }, 'Remove') : null,
-        h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Close')));
+        h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, icon('x'), 'Close'),
+        h('button.primary', { type: 'button', on: { click: () => save(i, f.collect()) } }, icon('floppy'), 'Save')));
       editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     async function save(i, item) {
@@ -283,7 +359,7 @@
       else if (i === list.length - 1) list.pop();
       else list[i] = { protocol: '' };
       const r = await VG.api('PUT', '/config/cameras', list);
-      if (!r.ok) { showErrors(pane, r); return; }
+      if (!r.ok) { showErrors(pane, r); draw(); return; }
       cams = r.data;
       editor.textContent = '';
       draw();
@@ -295,14 +371,20 @@
   }
 
   async function search(pane) {
-    title(pane, 'Search', 'Cameras on this network that answer NETIP (Xiongmai, OpenIPC), ONVIF or DHIP (Dahua) searches. ' +
-      'Add puts one on a channel with the user and password given here.');
-    const user = h('input', { value: 'admin', autocomplete: 'off', spellcheck: 'false' });
-    const pass = h('input', { type: 'password', autocomplete: 'new-password' });
+    const user = h('input', { value: 'admin', autocomplete: 'off', spellcheck: 'false', size: '10' });
+    const pass = h('input', { type: 'password', autocomplete: 'new-password', size: '10' });
     const go = h('button.primary', { type: 'button' }, icon('search'), ' Search');
     const state = h('span.muted');
-    pane.appendChild(h('div.panel', row('User', user), row('Password', pass, 'For the cameras added: what they log in with.')));
-    pane.appendChild(h('div.acts', go, state));
+    const setBox = h('div.hidden');
+    const setBtn = h('button', { type: 'button', 'aria-expanded': 'false', on: { click: () => {
+      setBox.classList.toggle('hidden');
+      setBtn.setAttribute('aria-expanded', String(!setBox.classList.contains('hidden')));
+    } } }, icon('settings'), ' Search settings');
+    pane.appendChild(paneHead('search', 'Search', go, state, h('span.sp'),
+      h('label.inl', 'Add with user ', user), h('label.inl', 'password ', pass), setBtn));
+    pane.appendChild(h('p.muted', 'Cameras on this network that answer NETIP (Xiongmai, OpenIPC), ONVIF or DHIP (Dahua) searches. ' +
+      'Add puts one on the next empty channel with the user and password given here.'));
+    pane.appendChild(setBox);
     const box = h('div.scroll');
     pane.appendChild(box);
     let timer = null, gen = -1;
@@ -310,7 +392,7 @@
       const r = await VG.api('GET', '/discovery');
       if (!r.ok) { state.textContent = VG.why(r); return; }
       const d = r.data;
-      state.textContent = d.running ? 'Searching… ' + (d.job ? d.job.found + ' found' : '') : d.count + ' device(s)' + (d.job && d.job.message ? ': ' + d.job.message : '');
+      state.textContent = d.running ? 'Searching… ' + (d.job ? d.job.found + ' found' : '') : d.count + ' found' + (d.job && d.job.message ? ': ' + d.job.message : '');
       if (d.generation !== gen) { gen = d.generation; list(d.devices); }
       clearTimeout(timer);
       if (d.running) timer = setTimeout(poll, 500);
@@ -322,11 +404,16 @@
     }
     function list(devs) {
       box.textContent = '';
-      if (!devs.length) return;
-      box.appendChild(h('table.t', h('thead', h('tr', ['Address', 'Device', 'Protocols', 'MAC', 'Channel', ''].map((x) => h('th', x)))),
-        h('tbody', devs.map((d) => h('tr', h('td', d.ip), h('td', [d.vendor, d.model, d.name].filter(Boolean).join(' ')),
-          h('td', (d.protocols || []).join(', ')), h('td', d.mac || ''), h('td', d.channel ? 'CAM' + d.channel : ''),
-          h('td', d.channel ? '' : h('button', { type: 'button', on: { click: () => assign(d) } }, 'Add')))))));
+      const head = h('thead', h('tr', ['#', 'IP address', 'MAC', 'Vendor / model', 'Protocols', 'Status', ''].map((x) => h('th', x))));
+      if (!devs.length) {
+        box.appendChild(h('table.t', head));
+        box.appendChild(h('p.muted', 'No devices yet: Search finds the cameras on the network.'));
+        return;
+      }
+      box.appendChild(h('table.t', head,
+        h('tbody', devs.map((d, i) => h('tr', h('td', String(i + 1)), h('td', d.ip), h('td', d.mac || ''), h('td', [d.vendor, d.model, d.name].filter(Boolean).join(' ')),
+          h('td', (d.protocols || []).join(', ')), h('td', d.channel ? h('span.lv-good', 'CAM' + d.channel) : h('span.muted', 'Not added')),
+          h('td', d.channel ? '' : h('button', { type: 'button', on: { click: () => assign(d) } }, icon('plus'), ' Add')))))));
     }
     async function assign(d) {
       const n = free();
@@ -342,8 +429,7 @@
       poll();
     };
     poll();
-    pane.appendChild(h('h4', 'Search settings'));
-    await sectionPage('discovery', { title: ' ' })(pane.appendChild(h('div')));
+    await sectionPage('discovery', { inline: true })(setBox);
     return () => clearTimeout(timer);
   }
 
@@ -1280,8 +1366,12 @@
   }
 
   // ---- System -> Configuration: export, import, reset --------------------------------------
-  async function configuration(pane) {
-    title(pane, 'Configuration', 'Every setting, the users and the passwords in one file, to keep or to set up another recorder ' +
+  // Operation's Export, Import and Factory reset, as on the screen
+  // (ui_set_backup.c): `part` the one shown.
+  const configPart = (part) => (pane) => configuration(pane, part);
+  async function configuration(pane, part) {
+    title(pane, 'Configuration', part === 'reset' ? 'vigil\'s settings, or the whole firmware overlay, back to the image\'s. Recordings stay.'
+      : 'Every setting, the users and the passwords in one file, to keep or to set up another recorder ' +
       '(docs/management.md). Recordings are not in it.');
     const files = await VG.api('GET', '/system/config/files');
     const dests = files.ok ? files.data.destinations || [] : [];
@@ -1294,7 +1384,7 @@
     const epw = h('input', { type: 'password', autocomplete: 'new-password' });
     const dest = h('select', h('option', { value: '' }, 'Download to this computer'), dests.map((d) => h('option', { value: d.path }, d.label || d.path)));
     secrets.onchange = () => { epw.disabled = secrets.value !== 'password'; };
-    pane.appendChild(h('h4', 'Export'));
+    if (part === 'export') {
     pane.appendChild(h('div.panel', row('Passwords', secrets, 'Left out: the cameras\' and users\' passwords must be typed again after an import.'),
       row('Password of the file', epw, 'At least 4 characters; asked at the import.', 'password'), row('Where', dest)));
     pane.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
@@ -1307,6 +1397,7 @@
       if (dest.value) { const d = await r.json(); VG.toast('Written to ' + d.path, 'ok'); return; }
       VG.save(await r.blob(), fname(r, 'vigil-config.tar'));
     } } }, icon('download'), ' Export')));
+    }
 
     // import
     const file = h('input', { type: 'file', accept: '.tar,application/x-tar' });
@@ -1314,8 +1405,7 @@
     const ipw = h('input', { type: 'password', autocomplete: 'off' });
     const keepHost = h('input', { type: 'checkbox' });
     const sum = h('div');
-    pane.appendChild(h('h4', 'Import'));
-    pane.appendChild(h('div.panel', row('From', from), row('File', file), row('Password of the file', ipw),
+    if (part === 'import') pane.appendChild(h('div.panel', row('From', from), row('File', file), row('Password of the file', ipw),
       row('Keep this recorder\'s host name', keepHost)));
     async function imp(dry) {
       let r;
@@ -1344,12 +1434,14 @@
           h('button.danger', { type: 'button', on: { click: () => VG.api('POST', '/system/reboot') } }, 'Reboot now')));
       }
     }
-    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => imp(true) } }, 'Check the file')));
-    pane.appendChild(sum);
+    if (part === 'import') {
+      pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => imp(true) } }, 'Check the file')));
+      pane.appendChild(sum);
+    }
+    if (part !== 'reset') return;
 
     // reset
     const net = h('input', { type: 'checkbox' });
-    pane.appendChild(h('h4', 'Reset'));
     pane.appendChild(h('div.panel', row('Also the network', net, 'The interfaces and the Wi-Fi network, then a reboot: the recorder may come back at another address.')));
     const reset = async (body, ask) => {
       if (!confirm(ask) || !confirm('Sure? This cannot be undone.')) return;
@@ -1420,21 +1512,26 @@
   }
 
   // ---- the list ---------------------------------------------------------------------------
-  const S = (group, id, t, perm, render, order) => VG.subpage({ group, id, title: t, perm, render, order });
-  S('channels', 'cameras', 'Cameras', 'cameras', cameras, 10);
-  S('channels', 'search', 'Search', 'cameras', search, 20);
+  // Each screen's sub-pages in the screen's order, with its names and
+  // icons (ui_set_*.c, ui_system.c); what only the web has comes last.
+  const S = (group, id, t, perm, render, order, ic) => VG.subpage({ group, id, title: t, perm, render, order, icon: ic });
+  S('camera', 'channels', 'Channels', 'cameras', channelsPage, 10, 'cctv');
   // Where recording goes is automatic (a directory on each disk set to
   // Record), the root filesystem is for the host tests, the sub-streams'
   // share is the file's and the API's: none of them here.
-  S('recording', 'record', 'Recording', 'storage', sectionPage('record', {
-    lead: 'Recording goes onto the disks, arrays and shares set to Record (on the recorder\'s Disk Manager), each in a directory of its own: there is no directory to set.',
-    hide: ['path', 'allow_rootfs', 'sub_share'],
+  S('storage', 'basic', 'Basic', 'storage', sectionPage('record', {
+    lead: 'Recording goes onto the disks, arrays and shares set to Record (on the Disk Manager), each in a directory of its own: there is no directory to set.',
+    hide: ['path', 'allow_rootfs', 'sub_share', 'pre_s', 'post_s'],
+    // The screen's three first (pre_s and post_s are the Schedule's, as
+    // there), then what only the file and the API set on the screen.
+    parts: [[null, ['on_full', 'block', 'block_min', 'block_mb', 'images_pct']],
+      ['Advanced', ['segment', 'keep', 'chunk_mb', 'pool_mb', 'fragment_s', 'flush_s', 'index_save_s']]],
     // Block size as on the recorder: the drop-down and the number its
     // choice takes, minutes or MiB, in one row (docs/recording.md "Segments").
     tweak: (f) => {
       const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
       if (!b || !rm || !rs) return;
-      const min = h('span', f.ws.block_min.el, ' min'), mb = h('span', f.ws.block_mb.el, ' MiB');
+      const min = h('span.unit', f.ws.block_min.el, ' min'), mb = h('span.unit', f.ws.block_mb.el, ' MiB');
       b.el.after(min, mb);
       rm.remove();
       rs.remove();
@@ -1442,10 +1539,12 @@
       b.el.addEventListener('change', show);
       show();
     },
-  }), 10);
-  S('recording', 'schedule', 'Schedule', 'storage', schedule, 20);
-  S('recording', 'recmode', 'Record mode', 'storage', recordMode, 25);
-  S('storage', 'quota', 'Disk quota', 'storage', arrayPage('quota', {
+  }), 10, 'floppy');
+  S('storage', 'schedule', 'Schedule', 'storage', schedule, 20, 'calendar');
+  S('storage', 'recmode', 'Record Mode', 'storage', recordMode, 30, 'adjust');
+  S('storage', 'disks', 'Disk Manager', 'storage', disks, 40, 'server');
+  // Disk Groups (groups.js) at 60, after where the screen has RAID.
+  S('storage', 'quota', 'Disk Quota', 'storage', arrayPage('quota', {
     empty: 'No quotas: every channel may use the whole disk.',
     fresh: (o, items) => {
       // A name of its own: quotaN, the first N not taken.
@@ -1453,82 +1552,80 @@
       while (items.some((x) => x.name === 'quota' + k)) ++k;
       o.name = 'quota' + k;
     },
-  }), 15);
+  }), 70, 'pie');
+  S('storage', 'maintenance', 'Disk Maintenance', 'storage', maintenance, 80, 'stethoscope');
+  S('storage', 'nas', 'Network Storage', 'storage', nasPage, 90, 'share');
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
     parts: [[null, ['output', 'ui_scale', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
-  }), 10);
+  }), 10, 'display');
   S('display', 'osd', 'OSD', 'system', sectionPage('display', {
     title: 'OSD', lead: 'What the monitor draws over the video.',
     parts: [['Clock', ['clock_position', 'clock_size', 'clock_background']], ['Camera names', ['name_position', 'name_size', 'name_background']],
       ['Status icons', ['rec_icon', 'alarm_icons', 'icons_position', 'icons_background']], ['Video and tiles', ['video_aspect', 'tile_dividers', 'alert_frame']]],
-  }), 20);
-  S('display', 'live', 'Live view', 'live', sectionPage('live', { lead: 'The monitor\'s live view: its layout and page.' }), 30);
-  S('network', 'ethernet', 'Ethernet', 'network', ethernet, 10);
-  S('network', 'wifi', 'Wi-Fi', 'network', wifi, 20);
-  S('network', 'ports', 'Ports', 'network', ports, 30);
-  S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 40);
-  S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 50);
-  S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 60);
-  S('network', 'smtp', 'Mail', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 70);
-  S('network', 'alarm', 'Alarm center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 80);
-  S('network', 'p2p', 'P2P', 'network', p2pPage, 85);
-  S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90);
-  S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91);
-  S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92);
-  S('storage', 'disks', 'Disks', 'storage', disks, 10);
-  S('storage', 'maintenance', 'Disk maintenance', 'storage', maintenance, 20);
-  S('storage', 'nas', 'Network storage', 'storage', nasPage, 30);
-  S('system', 'general', 'General', 'system', general, 10);
-  S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 20);
-  S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 30);
-  S('system', 'web', 'Web interface', 'users', sectionPage('web'), 40);
-  S('system', 'maintenance', 'Maintenance', 'system', maintenancePage, 85);
-  S('system', 'mode', 'Mode', 'system', modePage, 87);
-  S('system', 'power', 'Power', 'system', power, 90);
-  // What the firmware-upgrade and configuration-backup branches deliver.
+  }), 20, 'clock');
+  S('display', 'live', 'Live view', 'live', sectionPage('live', { lead: 'The monitor\'s live view: its layout and page.' }), 30, 'cctv');
+  S('network', 'ethernet', 'Ethernet', 'network', ethernet, 10, 'network');
+  S('network', 'wifi', 'Wi-Fi', 'network', wifi, 20, 'wifi');
+  S('network', 'ports', 'Ports', 'network', ports, 30, 'plug');
+  S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 40, 'www');
+  S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
+  S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
+  S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
+  S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
+  S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
+  S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90, 'cctv');
+  S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91, 'server');
+  S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92, 'server');
+  S('system', 'general', 'General', 'system', general, 10, 'settings');
+  S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 20, 'network');
+  S('system', 'web', 'Web interface', 'users', sectionPage('web'), 30, 'desktop');
+  S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 40, 'display');
   // What the firmware-upgrade branch delivers.
   VG.subpage({
-    group: 'system', id: 'firmware', title: 'Firmware upgrade', perm: 'system', probe: '/system/firmware', order: 60, placeholder: true,
+    group: 'operation', id: 'firmware', title: 'Upgrade', perm: 'system', probe: '/system/firmware', order: 40, placeholder: true, icon: 'download',
     render(pane) {
       const p = SUB.find((x) => x.id === 'firmware');
-      title(pane, 'Firmware upgrade', p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
+      title(pane, 'Upgrade', p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
         'Not available yet: upgrading the firmware from a file or online.');
     },
   });
-  VG.subpage({ group: 'system', id: 'configuration', title: 'Configuration', perm: 'system', perms: ['system', 'users'],
-               order: 70, render: configuration });
-  S('accounts', 'users', 'Users', 'users', users, 10);
-  S('accounts', 'groups', 'Groups', 'users', groupsPage, 20);
-  S('accounts', 'password', 'System account', 'users', sysPassword, 30);
+  S('operation', 'maintenance', 'Maintenance', 'system', maintenancePage, 50, 'calendar');
+  S('operation', 'mode', 'Mode', 'system', modePage, 60, 'operation');
+  for (const [id, t, ord, ic] of [['export', 'Export', 70, 'floppy'], ['import', 'Import', 80, 'server'], ['reset', 'Factory reset', 90, 'stethoscope']]) {
+    VG.subpage({ group: 'operation', id, title: t, perm: 'system', perms: ['system', 'users'], order: ord, icon: ic, render: configPart(id) });
+  }
+  // Logs at 100 (logs.js).
+  S('operation', 'power', 'Power', 'system', power, 110, 'alert');
+  S('account', 'users', 'Users', 'users', users, 10, 'users');
+  S('account', 'groups', 'Groups', 'users', groupsPage, 20, 'usersgroup');
+  S('account', 'password', 'System account', 'users', sysPassword, 30, 'user');
 
   // ---- the page -------------------------------------------------------------------------------
+  // #/settings/<screen>/<sub-page>/...: the screen's frame (VG.frame) with
+  // its sub-pages this user may open on the left.
   VG.page({
-    id: 'settings', title: 'Settings', icon: 'settings', order: 80,
+    id: 'settings', title: 'Settings', icon: 'settings', order: 80, nav: false, navAs: 'menu',
     render(el, args) {
-      const mine = SUB.filter((p) => (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x))).sort((a, b) => a.order - b.order);
-      if (!mine.length) { el.appendChild(h('div.na-page', h('h2', 'Settings'), h('p', 'Your group may change none of them.'))); return null; }
-      const cur = mine.find((p) => p.group === args[0] && p.id === args[1]) || mine.find((p) => p.group === args[0]) ||
-        mine.find((p) => p.group === GROUPS.find((g) => mine.some((q) => q.group === g.id)).id);
-      const aside = h('aside');
-      for (const g of GROUPS) {
-        const subs = mine.filter((p) => p.group === g.id);
-        if (!subs.length) continue;
-        aside.appendChild(h('h3', g.title));
-        for (const p of subs) {
-          const a = h('a', { href: '#/settings/' + g.id + '/' + p.id, title: p.avail === false ? 'not available yet' : '' }, p.title);
-          if (p === cur) a.classList.add('cur');
-          if (p.avail === false) a.style.opacity = '.55';
-          aside.appendChild(a);
-        }
+      const g = GROUPS.find((x) => x.id === args[0]);
+      if (!g) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'), h('p', h('a', { href: '#/menu' }, 'Main menu')))); return null; }
+      const mine = SUB.filter((p) => p.group === g.id && (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x)))
+        .sort((a, b) => a.order - b.order);
+      if (!mine.length) {
+        const f = VG.frame(el, { crumbs: [g.title], back: '#/menu' });
+        f.pane.appendChild(h('p.lead', 'Your group may change none of these settings.'));
+        return null;
       }
-      const pane = h('div.pane');
-      el.appendChild(h('div.set', aside, pane));
+      const cur = mine.find((p) => p.id === args[1]) || mine[0];
+      document.title = g.title + ' - ' + cur.title + ' - vigil';
+      const f = VG.frame(el, {
+        crumbs: mine.length > 1 ? [g.title, cur.title] : [cur.title], back: '#/menu',
+        side: mine.map((p) => ({ href: '#/settings/' + g.id + '/' + p.id, title: p.title, icon: p.icon, cur: p === cur, dim: p.avail === false })),
+      });
+      const pane = f.pane;
       let stop = null, gone = false;
       Promise.resolve(cur.render(pane, args.slice(2))).then((r) => { if (gone && typeof r === 'function') r(); else stop = r; })
         .catch((e) => { pane.appendChild(h('p.err', 'Cannot show this page: ' + e.message)); });
-      const cs = aside.querySelector('a.cur');
-      if (cs && cs.scrollIntoView && window.innerWidth <= 720) cs.scrollIntoView({ inline: 'center', block: 'nearest' });
       return () => { gone = true; if (typeof stop === 'function') stop(); };
     },
   });

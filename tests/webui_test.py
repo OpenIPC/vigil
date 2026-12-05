@@ -411,7 +411,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
 
         # a setting through its form
-        c.js("location.hash = '#/settings/recording/record'")
+        c.js("location.hash = '#/settings/storage/basic'")
         check(c.wait("!!document.querySelector('.row[data-path=\"record.segment\"] input')"), "browser: Recording's form")
         c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '5';"
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
@@ -429,7 +429,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(hidden == "" and rp, "browser: no recording directory, root filesystem or sub-streams' share on "
               "Recording (%r), record.path kept as it was (%s)" % (hidden, rp))
         # Record mode: CAM1's sub stream Auto, then Stop again
-        c.js("location.hash = '#/settings/recording/recmode'")
+        c.js("location.hash = '#/settings/storage/recmode'")
         check(c.wait("!!document.querySelector('.pane input[name=\"record_sub-0\"][value=auto]')"),
               "browser: Record mode's table")
         pick = ("(() => { const b = document.querySelector('.pane input[name=\"record_sub-%s\"][value=%s]'); b.checked = true;"
@@ -441,7 +441,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
               "browser: All, Stop: and stop again")
         # the Schedule: CAM1's Saturday erased from its Record week's continuous row
-        c.js("location.hash = '#/settings/recording/schedule'")
+        c.js("location.hash = '#/settings/storage/schedule'")
         check(c.wait("!!document.querySelector('.pane table.sched td[title=\"Sat Continuous 00:00\"]')"),
               "browser: Schedule's grid, a row per kind of event")
         c.js("(() => { [...document.querySelectorAll('.pane button')].find(x => x.textContent === 'Erase').click();"
@@ -531,7 +531,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: not file_config().get("record_targets") and not file_config().get("record_groups"), 5),
               "browser: the groups and targets taken back off")
         # System > Mode: an NVR's channel counts; a row chosen says what it does
-        c.js("location.hash = '#/settings/system/mode'")
+        c.js("location.hash = '#/settings/operation/mode'")
         check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 8 &&"
                      " document.querySelector('tr[data-mode=\"36xip\"] input').checked", 10),
               "browser: Mode, eight channel counts, 36 in force")
@@ -546,13 +546,16 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(caps and json.loads(caps) == ["", "ip"], "browser: CAM1 is an IP camera, it may be talked to (%s)" % caps)
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
-            for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),
-                              ("#/settings/display/osd", "osd"), ("#/playback", "playback")):
+            for hsh, name in (("#/settings/camera/channels", "cameras"), ("#/settings/account/groups", "groups"),
+                              ("#/settings/display/osd", "osd"), ("#/playback", "playback"), ("#/menu", "menu"),
+                              ("#/settings/storage/basic", "storage-basic"), ("#/settings/storage/schedule", "schedule"),
+                              ("#/settings/storage/recmode", "recmode"), ("#/settings/operation/logs/alarms", "logs-alarms"),
+                              ("#/settings/system/general", "system-general")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(1.5)
                 c.shot(os.path.join(shots, "webui-%s-1280x800.png" % name))
             c.size(390, 844)
-            for hsh, name in (("#/live", "live"), ("#/settings/recording/record", "settings")):
+            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))
