@@ -282,11 +282,15 @@ static void api_settings(config_api_t *api)
     free(c);
 }
 
+int users_same_time(const struct timespec *a, const struct timespec *b)
+{
+    return a->tv_sec == b->tv_sec && (a->tv_nsec == b->tv_nsec || !a->tv_nsec || !b->tv_nsec);
+}
+
 int users_same_file(const struct stat *a, const struct stat *b)
 {
     return a->st_ino == b->st_ino && a->st_dev == b->st_dev && a->st_size == b->st_size &&
-           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+           users_same_time(&a->st_mtim, &b->st_mtim) && users_same_time(&a->st_ctim, &b->st_ctim);
 }
 
 static void wipe(void *p, size_t n) { secret_wipe(p, n); }

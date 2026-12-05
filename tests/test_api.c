@@ -815,8 +815,37 @@ static void test_fw_feed(void)
     fq_clear();
 }
 
+/* An account file's version across a reboot on jffs2: its times come
+ * back without the nanoseconds they had in memory, and it is the same
+ * file; a real change (other seconds, other nanoseconds, other size) is
+ * still one. */
+static void test_same_file(void)
+{
+    struct stat a, b;
+    memset(&a, 0, sizeof a);
+    a.st_ino = 42;
+    a.st_size = 300;
+    a.st_mtim.tv_sec = a.st_ctim.tv_sec = 1764900000;
+    a.st_mtim.tv_nsec = a.st_ctim.tv_nsec = 123456789;
+    b = a;
+    CHECK(users_same_file(&a, &b), "the same stat");
+    b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
+    CHECK(users_same_file(&a, &b) && users_same_file(&b, &a), "read back from jffs2: whole seconds, the same file");
+    b = a;
+    b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 223456789;
+    CHECK(!users_same_file(&a, &b), "rewritten within the second: a change");
+    b = a;
+    b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
+    b.st_mtim.tv_sec = b.st_ctim.tv_sec = a.st_mtim.tv_sec + 1;
+    CHECK(!users_same_file(&a, &b), "another second: a change");
+    b = a;
+    b.st_size = 301;
+    CHECK(!users_same_file(&a, &b), "another size: a change");
+}
+
 int main(void)
 {
+    test_same_file();
     test_base64();
     test_basic();
     test_equal();

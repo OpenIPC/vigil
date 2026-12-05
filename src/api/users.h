@@ -120,8 +120,13 @@ struct stat;
 /* The same version of an account file (the users file, the shadow file):
  * inode, size, and modification and change times to the nanosecond, so
  * that an edit within the second, in place and of the same length, is
- * still a change. */
+ * still a change. A time without nanoseconds on either side is compared
+ * to the second: jffs2 (the boards' overlay) keeps whole seconds on flash
+ * but nanoseconds in memory, so the same file read again after a reboot,
+ * or after its inode left the cache, has none. */
 int users_same_file(const struct stat *a, const struct stat *b);
+struct timespec;
+int users_same_time(const struct timespec *a, const struct timespec *b);
 
 /* Every user / group, in file order (built-ins first for groups); returns
  * how many (at most `max`). */
