@@ -494,6 +494,18 @@ def main():
         r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
         check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)
 
+        # netip_server.changes off: every change refused, reading and watching go on
+        st, b = api("PUT", "/api/v1/config/netip_server", {"enabled": True, "port": nport, "changes": False})
+        check(st == 200, "netip_server.changes off (%s %s)" % (st, b[:120]))
+        wait_for(lambda: "changes from XM's clients refused" in vlog(), 10)
+        r = c.json(1040, {"Name": "Camera.Param.[0]", "SessionID": c.sid(), "Camera.Param.[0]": {}})
+        r2 = c.json(1450, {"Name": "OPMachine", "SessionID": c.sid(), "OPMachine": {"Action": "Reboot"}})
+        r3 = c.json(1042, {"Name": "NetWork.ChnStatus", "SessionID": c.sid()})
+        check(r.get("Ret") == 107 and r2.get("Ret") == 107 and r3.get("Ret") == 100,
+              "changes off: a setting and a reboot refused, reading answered (%s %s %s)" % (r.get("Ret"), r2.get("Ret"), r3.get("Ret")))
+        api("PUT", "/api/v1/config/netip_server", {"enabled": True, "port": nport, "changes": True})
+        wait_for(lambda: "changes from XM's clients allowed" in vlog(), 10)
+
         # a user without PTZ or system permissions
         v = Netip(nport)
         r = v.login("viewer", "viewpass")
@@ -507,6 +519,8 @@ def main():
             check(r.get("Ret") == 107, "viewer: the channels' cameras refused (%s)" % r)
             r = v.json(1472, {"Name": "Users", "SessionID": v.sid()})
             check(r.get("Ret") == 107, "viewer: the users refused (%s)" % r)
+            r = v.json(1042, {"Name": "NetWork.RemoteDeviceV3", "SessionID": v.sid()})
+            check(r.get("Ret") == 107, "viewer: the cameras' addresses and logins refused (%s)" % r)
             r = v.json(1040, {"Name": "Camera.Param.[0]", "SessionID": v.sid(), "Camera.Param.[0]": {}})
             check(r.get("Ret") == 107, "viewer: the camera's settings refused (%s)" % r)
         r = Netip(nport).login("root", "wrong")
