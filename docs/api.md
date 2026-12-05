@@ -683,7 +683,12 @@ writes, user management and upgrades get `Ret 107`.
 | 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
-| 1460, 1476-1488, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
+| 1470 `AuthorityList` | the rights XM's clients tick, each standing for one of vigil's permissions: `Monitor_NN` / `Replay_NN` per channel (`live`, `playback`), `PTZControl`, `PtzConfig` (`ptz`), `IPCCamera`, `ChannelTitle`, `EncodeConfig`, `VideoConfig` (`cameras`), `RecordConfig`, `StorageManager` (`storage`), `NetConfig`, `CommConfig` (`network`), `GeneralConfig`, `SysInfo`, `QueryLog`, `DelLog`, `ShutDown`, `AutoMaintain`, `DefaultConfig`, `ImExport`, `SysUpgrade`, `AlarmConfig` (`system`), `Account` (`users`), `Backup` (`backup`), `Talk_01` (`talk`) |
+| 1472 `Users` / 1474 `Groups` | vigil's users (`Name`, `Group`, the group's rights, `Password` always empty, `Reserved` for the system account) and groups (`Name`, rights); `users` permission, else `Ret 107` |
+| 1476 / 1478 / 1480 group | `AddGroup`, `ModifyGroup` (its rights; a group keeps its name), `DelGroup` (`Name`; `Ret 103` while it has users); a right not listed above is ignored, any one of a permission's rights gives the permission; `users` permission |
+| 1484 / 1486 user | `ModifyUser` (the group only: `Ret 102` when the name or a password would change), `DelUser` (`Name`; the system account `Ret 107`); `users` permission |
+| 1482 / 1488 | `AddUser` and `ModifyPassword`: `Ret 102`, logged. XM's clients send only the 8-character hash of a password (above), and vigil keeps passwords of its own (`crypt()`) that a hash cannot make: users are added and passwords set on vigil's screen, its web page or the API |
+| 1460, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
 | anything else | `Ret 100` and nothing else, so a client does not wait; logged once |
 
 Replies carry the request's msgid + 1 and its sequence number. Each kind

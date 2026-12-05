@@ -384,6 +384,48 @@ def main():
                 "Type": "LogAll"}})
             check(lq2.get("Ret") == 100 and not lq2.get("OPLogQuery"), "... and nothing past the end (%s)" % lq2)
 
+        # users and groups
+        al = c.json(1470, {"Name": "AuthorityList", "SessionID": c.sid()})
+        check(al.get("Ret") == 100 and "Monitor_01" in al.get("AuthorityList", []) and
+              "Account" in al.get("AuthorityList", []), "AuthorityList (%s)" % str(al)[:200])
+        us = c.json(1472, {"Name": "Users", "SessionID": c.sid()})
+        vw = [u for u in us.get("Users") or [] if u.get("Name") == "viewer"]
+        check(us.get("Ret") == 100 and vw and vw[0].get("Group") == "user" and vw[0].get("Password") == "" and
+              "Monitor_01" in vw[0].get("AuthorityList", []) and "PTZControl" not in vw[0].get("AuthorityList", []),
+              "Users: viewer in group user, live view only, no password (%s)" % vw)
+        gs = c.json(1474, {"Name": "Groups", "SessionID": c.sid()})
+        check(gs.get("Ret") == 100 and any(g.get("Name") == "admin" for g in gs.get("Groups") or []),
+              "Groups (%s)" % str(gs)[:200])
+        r = c.json(1476, {"Name": "AddGroup", "SessionID": c.sid(),
+                          "Group": {"Name": "guards", "Memo": "", "AuthorityList": ["Monitor_01", "PTZControl"]}})
+        check(r.get("Ret") == 100, "AddGroup guards (%s)" % r)
+        r = c.json(1478, {"Name": "ModifyGroup", "SessionID": c.sid(), "GroupName": "guards",
+                          "Group": {"Name": "guards", "Memo": "", "AuthorityList": ["Monitor_01", "Replay_01"]}})
+        check(r.get("Ret") == 100, "ModifyGroup guards (%s)" % r)
+        st, b = api("GET", "/api/v1/groups")
+        check(st == 200 and b'"guards"' in b, "the group in vigil (%s)" % b[:300])
+        r = c.json(1484, {"Name": "ModifyUser", "SessionID": c.sid(), "UserName": "viewer",
+                          "User": {"Name": "viewer", "Group": "guards", "Password": "", "Memo": ""}})
+        check(r.get("Ret") == 100, "ModifyUser viewer -> guards (%s)" % r)
+        us = c.json(1472, {"Name": "Users", "SessionID": c.sid()})
+        vw = [u for u in us.get("Users") or [] if u.get("Name") == "viewer"]
+        check(vw and vw[0].get("Group") == "guards" and "Replay_01" in vw[0].get("AuthorityList", []) and
+              "PTZControl" not in vw[0].get("AuthorityList", []), "... read back (%s)" % vw)
+        r = c.json(1482, {"Name": "AddUser", "SessionID": c.sid(),
+                          "User": {"Name": "x", "Group": "user", "Password": sofia("xpass"), "Memo": ""}})
+        check(r.get("Ret") == 102 and "send only an 8-character hash" in vlog(), "AddUser refused, why logged (%s)" % r)
+        r = c.json(1488, {"Name": "ModifyPassword", "SessionID": c.sid(), "UserName": "viewer",
+                          "PassWord": sofia("viewpass"), "NewPassWord": sofia("x"), "EncryptType": "MD5"})
+        check(r.get("Ret") == 102, "ModifyPassword refused (%s)" % r)
+        r = c.json(1486, {"Name": "root", "SessionID": c.sid()})
+        check(r.get("Ret") == 107, "DelUser root refused (%s)" % r)
+        r = c.json(1480, {"Name": "guards", "SessionID": c.sid()})
+        check(r.get("Ret") == 103, "DelGroup of a group in use refused (%s)" % r)
+        r = c.json(1484, {"Name": "ModifyUser", "SessionID": c.sid(), "UserName": "viewer",
+                          "User": {"Name": "viewer", "Group": "user", "Password": "", "Memo": ""}})
+        r = c.json(1480, {"Name": "guards", "SessionID": c.sid()})
+        check(r.get("Ret") == 100, "DelGroup guards (%s)" % r)
+
         # the clock on a system vigild does not manage: refused as unsupported, not set
         r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
         check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)
@@ -399,6 +441,8 @@ def main():
             check(r.get("Ret") == 107, "viewer: reboot refused (%s)" % r)
             r = v.json(1040, {"Name": "NetWork.RemoteDeviceV3", "SessionID": v.sid(), "NetWork.RemoteDeviceV3": []})
             check(r.get("Ret") == 107, "viewer: the channels' cameras refused (%s)" % r)
+            r = v.json(1472, {"Name": "Users", "SessionID": v.sid()})
+            check(r.get("Ret") == 107, "viewer: the users refused (%s)" % r)
         r = Netip(nport).login("root", "wrong")
         check(r.get("Ret") == 203, "a wrong password: 203 (%s)" % r)
     finally:

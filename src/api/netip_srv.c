@@ -2096,12 +2096,168 @@ static int do_logquery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     return reply(c, h, ans);
 }
 
+/* ---- users and groups (1470-1488) ------------------------------------------------------- */
+
+/* vigil's permissions as XM's authority names (an XM device lists these
+ * in AuthorityList; per-channel ones, Monitor_NN and Replay_NN, for each
+ * channel). A permission is had when any of its names is listed. */
+static const struct { unsigned perm; const char *name; } k_auth[] = {
+    { PERM_PTZ, "PTZControl" }, { PERM_PTZ, "PtzConfig" },
+    { PERM_CAMERAS, "IPCCamera" }, { PERM_CAMERAS, "ChannelTitle" }, { PERM_CAMERAS, "EncodeConfig" },
+    { PERM_CAMERAS, "VideoConfig" },
+    { PERM_STORAGE, "RecordConfig" }, { PERM_STORAGE, "StorageManager" },
+    { PERM_NETWORK, "NetConfig" }, { PERM_NETWORK, "CommConfig" },
+    { PERM_SYSTEM, "GeneralConfig" }, { PERM_SYSTEM, "SysInfo" }, { PERM_SYSTEM, "QueryLog" },
+    { PERM_SYSTEM, "DelLog" }, { PERM_SYSTEM, "ShutDown" }, { PERM_SYSTEM, "AutoMaintain" },
+    { PERM_SYSTEM, "DefaultConfig" }, { PERM_SYSTEM, "ImExport" }, { PERM_SYSTEM, "SysUpgrade" },
+    { PERM_SYSTEM, "AlarmConfig" },
+    { PERM_USERS, "Account" }, { PERM_BACKUP, "Backup" }, { PERM_TALK, "Talk_01" },
+};
+
+static cJSON *auth_list(unsigned perms)
+{
+    cJSON *a = cJSON_CreateArray();
+    for (size_t i = 0; a && i < sizeof k_auth / sizeof k_auth[0]; ++i)
+        if (perms & k_auth[i].perm) cJSON_AddItemToArray(a, cJSON_CreateString(k_auth[i].name));
+    for (int ch = 0; a && ch < channels_count(); ++ch) {
+        char n[24];
+        if (perms & PERM_LIVE) {
+            snprintf(n, sizeof n, "Monitor_%02d", ch + 1);
+            cJSON_AddItemToArray(a, cJSON_CreateString(n));
+        }
+        if (perms & PERM_PLAYBACK) {
+            snprintf(n, sizeof n, "Replay_%02d", ch + 1);
+            cJSON_AddItemToArray(a, cJSON_CreateString(n));
+        }
+    }
+    return a;
+}
+
+static unsigned auth_perms(const cJSON *list)
+{
+    unsigned p = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, list) {
+        if (!cJSON_IsString(it)) continue;
+        const char *n = it->valuestring;
+        for (size_t i = 0; i < sizeof k_auth / sizeof k_auth[0]; ++i)
+            if (!strcmp(n, k_auth[i].name)) p |= k_auth[i].perm;
+        if (!strncmp(n, "Monitor_", 8) || !strncmp(n, "NetPreview", 10)) p |= PERM_LIVE;
+        if (!strncmp(n, "Replay_", 7) || !strncmp(n, "NetReplay", 9)) p |= PERM_PLAYBACK;
+    }
+    return p;
+}
+
+static unsigned group_perms(const char *group)
+{
+    users_group_t g[GROUPS_MAX];
+    int n = users_groups(g, GROUPS_MAX);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(g[i].name, group)) return g[i].perms;
+    return 0;
+}
+
+static int users_ret(users_rc_t rc)
+{
+    return rc == USERS_OK ? 100 : rc == USERS_EEXIST || rc == USERS_EINUSE ? 103
+         : rc == USERS_ENOENT ? 103 : rc == USERS_EPROTECTED ? 107 : 101;
+}
+
+static int do_users(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    static const char *const names[] = { "AuthorityList", "", "Users", "", "Groups", "", "AddGroup", "",
+                                         "ModifyGroup", "", "DelGroup", "", "AddUser", "", "ModifyUser", "",
+                                         "DelUser", "", "ModifyPassword" };
+    int k = h->msgid - 1470;
+    const char *name = k >= 0 && k < (int)(sizeof names / sizeof names[0]) ? names[k] : "";
+    int read = h->msgid <= 1474;
+    /* Reading the accounts is the users permission's as in the API, the
+     * authority names anyone's. */
+    if (h->msgid != 1470 && !(c->perms & PERM_USERS)) return reply_ret(c, h, name, 107);
+    if (read) {
+        cJSON *o = answer(c, name, 100), *v = NULL;
+        if (h->msgid == 1470) {
+            v = auth_list(PERM_ALL);
+        } else if (h->msgid == 1472) {
+            users_user_t u[USERS_MAX];
+            int n = users_list(u, USERS_MAX);
+            v = cJSON_CreateArray();
+            for (int i = 0; v && i < n; ++i) {
+                cJSON *e = cJSON_CreateObject();
+                if (!e) break;
+                cJSON_AddItemToObject(e, "AuthorityList", auth_list(group_perms(u[i].group)));
+                cJSON_AddStringToObject(e, "Group", u[i].group);
+                cJSON_AddStringToObject(e, "Memo", "");
+                cJSON_AddStringToObject(e, "Name", u[i].name);
+                cJSON_AddStringToObject(e, "Password", "");
+                cJSON_AddBoolToObject(e, "Reserved", users_is_system(u[i].name));
+                cJSON_AddBoolToObject(e, "Sharable", 1);
+                cJSON_AddItemToArray(v, e);
+            }
+        } else {
+            users_group_t g[GROUPS_MAX];
+            int n = users_groups(g, GROUPS_MAX);
+            v = cJSON_CreateArray();
+            for (int i = 0; v && i < n; ++i) {
+                cJSON *e = cJSON_CreateObject();
+                if (!e) break;
+                cJSON_AddItemToObject(e, "AuthorityList", auth_list(g[i].perms));
+                cJSON_AddStringToObject(e, "Memo", "");
+                cJSON_AddStringToObject(e, "Name", g[i].name);
+                cJSON_AddItemToArray(v, e);
+            }
+        }
+        if (!o || !v) {
+            cJSON_Delete(o);
+            cJSON_Delete(v);
+            return -1;
+        }
+        cJSON_AddItemToObject(o, name, v);
+        return reply(c, h, o);
+    }
+    users_err_t e;
+    memset(&e, 0, sizeof e);
+    users_rc_t rc = USERS_OK;
+    oplog_actor(c->user, "netip", c->peer_s);
+    if (h->msgid == 1476 || h->msgid == 1478) {         /* a group made or changed */
+        const cJSON *g = cJSON_GetObjectItemCaseSensitive(req, "Group");
+        const char *gn = jstr(g, "Name"), *old = jstr(req, "GroupName");
+        if (!gn) return reply_ret(c, h, name, 103);
+        if (h->msgid == 1478 && old && strcmp(old, gn)) {
+            vg_log("netip server: %s: renaming group %s refused: vigil's groups keep their names", c->peer_s, old);
+            return reply_ret(c, h, name, 103);
+        }
+        rc = users_group_set(gn, auth_perms(cJSON_GetObjectItemCaseSensitive(g, "AuthorityList")), h->msgid == 1476, &e);
+    } else if (h->msgid == 1480) {
+        const char *gn = jstr(req, "Name");
+        rc = gn ? users_group_delete(gn, &e) : USERS_EINVAL;
+    } else if (h->msgid == 1486) {
+        const char *un = jstr(req, "Name");
+        rc = !un ? USERS_EINVAL : users_is_system(un) ? USERS_EPROTECTED : users_delete(un, &e);
+    } else if (h->msgid == 1484) {                      /* a user's group; not its name or password */
+        const cJSON *u = cJSON_GetObjectItemCaseSensitive(req, "User");
+        const char *un = jstr(req, "UserName"), *nn = jstr(u, "Name"), *gr = jstr(u, "Group"), *pw = jstr(u, "Password");
+        if (!un || (nn && strcmp(nn, un)) || (pw && pw[0])) {
+            vg_log("netip server: %s: changing %s refused: a user's name and password change on vigil's screen or "
+                   "web page (XM's clients send only a hash of the password)", c->peer_s, un ? un : "?");
+            return reply_ret(c, h, name, 102);
+        }
+        rc = users_update(un, gr && gr[0] ? gr : NULL, -1, NULL, &e);
+    } else {                                            /* 1482 a new user, 1488 a password */
+        vg_log("netip server: %s: %s refused: XM's clients send only an 8-character hash of the password, "
+               "and vigil needs the password itself: add users and set passwords on vigil's screen or web page",
+               c->peer_s, name);
+        return reply_ret(c, h, name, 102);
+    }
+    if (rc != USERS_OK) vg_log("netip server: %s: %s: %s", c->peer_s, name, e.msg[0] ? e.msg : "refused");
+    return reply_ret(c, h, name, users_ret(rc));
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
     case NETIP_CONFIG_SET: case NETIP_TITLE_SET: case 1050:    /* the title's bitmap */
     case 1460:                                                 /* disks */
-    case 1476: case 1478: case 1480: case 1482: case 1484: case 1486: case 1488:   /* users */
     case 1520: case 1522:                                      /* upgrade */
     case 1532: case 1540: case 1590:                           /* IP set, config import, time sync */
         return 1;
@@ -2161,6 +2317,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_filequery(c, h, req);
     } else if (h->msgid == 1442) {
         rc = do_logquery(c, h, req);
+    } else if (h->msgid >= 1470 && h->msgid <= 1488 && !(h->msgid & 1)) {
+        rc = do_users(c, h, req);
     } else if (h->msgid == NETIP_CONFIG_SET || h->msgid == NETIP_TITLE_SET) {
         rc = do_set(c, h, req);
     } else if (is_write(h->msgid)) {
