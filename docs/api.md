@@ -579,6 +579,7 @@ runs only where the Mode in force leaves room (`GET
 | hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
 | SigmaStar (SSR621Q), Rockchip | not yet (no writeback on i2m; RK: VOP2 writeback → RGA → MPP not written) | no (software) |
+| Novatek (NA51103) | not yet (no display writeback through the open libhdal) | no (software) |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264) | no |
 
 **The pictures** are composed in software: the UI's pixels and the
@@ -587,7 +588,8 @@ encoder's size, not the screen's). The UI is LVGL's own pixels, copied as
 LVGL flushes what it drew; the video under the UI's holes is each tile's
 newest picture (SigmaStar: the decoder's output, a user queue of one kept
 only while a viewer is connected; HiSilicon: the picture its VO channel
-shows, lent by `HI_MPI_VO_GetChnFrame`) drawn where the display shows it.
+shows, lent by `HI_MPI_VO_GetChnFrame`; Novatek: the tile's window in the
+display's video frame) drawn where the display shows it.
 Each viewer gets only the 16x16 blocks that changed since its last
 picture, gathered into a few rectangles, each a baseline JPEG (a whole
 picture by the platform's JPEG encoder where it has one: past a fifth of
