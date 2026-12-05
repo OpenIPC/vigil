@@ -350,6 +350,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
         if "h265" in codecs:
             lit2 = c.wait("(() => { const v = %s; return v > 0.3 ? v : 0; })()" % (VIDEO_LIT % 2), 20)
             check(lit2, "browser: CAM2 (H.265) plays where the browser decodes H.265 (%s)" % lit2)
+        elif c.js("VG.hevcAvailable()"):
+            # no H.265 in the browser: OpenIPC's hevc-wasm, served by vigild, paints a canvas
+            soft = c.wait("(() => { const t = document.querySelector('.tile[data-cam=\"2\"]');"
+                          " const m = t && t.querySelector('.msg'); return !!(t && t.querySelector('canvas.soft') &&"
+                          " m && m.classList.contains('hidden') && t.querySelector('video').classList.contains('hidden')); })()", 25)
+            check(soft, "browser: CAM2 (H.265) plays through the software decoder (its canvas shown, a picture painted)")
+            fr = c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"2\"] canvas.soft');"
+                        " return v && +v.dataset.frames > 25 ? +v.dataset.frames : 0; })()", 15)
+            check(fr, "browser: ... and goes on decoding (%s pictures)" % fr)
+            note = c.js("document.querySelector('.live .tools').textContent")
+            check("decoded in software" in (note or ""), "browser: ... and the bar says so")
         else:
             msg = c.wait("(() => { const m = document.querySelector('.tile[data-cam=\"2\"] .msg');"
                          " return m && /H\\.265/.test(m.textContent) ? m.textContent : ''; })()", 15)
@@ -396,22 +407,79 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.shot(os.path.join(shots, "webui-logs-1280x800.png"))
         # playback: what was recorded since vigild started
         c.js("location.hash = '#/playback'")
-        c.wait("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]'); return b && b.children.length > 1; })()", 15)
-        c.js("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]');"
-             " const s = [...b.children].filter(x => x.style.background.includes('ok')).pop();"
+        c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
+        c.js("(() => { const b = document.querySelector('.pb-bar');"
+             " const s = [...b.querySelectorAll('.sp-rec')].pop();"
              " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
-        pt = c.wait("(() => { const v = document.querySelector('.pane video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
+        pt = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
         check(pt, "browser: playback plays a recorded span through MSE (at %s s; %s)" % (
-            pt, "" if pt else c.js("[...document.querySelectorAll('.pane .muted')].map(x => x.textContent).join(' | ')")))
-        lit = c.js("(() => { const v = document.querySelector('.pane video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
+            pt, "" if pt else c.js("[...document.querySelectorAll('.pb .muted')].map(x => x.textContent).join(' | ')")))
+        lit = c.js("(() => { const v = document.querySelector('.pb video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
                    " const g = x.getContext('2d'); g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let n = 0;"
                    " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
         check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
+        # 32x through MSE: re-timed past the browser's playbackRate, keyframes (the test camera's GOP is short)
+        clk = lambda: c.js("document.querySelector('.pb .clock').textContent")
+        secs = lambda c_: sum(int(x) * m for x, m in zip(c_.split()[-1].split(":"), (3600, 60, 1)))
+        for _ in range(5):
+            c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
+        c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+        st32 = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.playbackRate > 1 ?"
+                      " JSON.stringify({rate: v.playbackRate, mode: document.querySelector('.ctl .muted').textContent}) : ''; })()", 15)
+        a32 = clk()
+        time.sleep(1)
+        b32 = clk()
+        check(st32 and json.loads(st32)["rate"] <= 16 and a32 and b32 and secs(b32) - secs(a32) >= 8,
+              "browser: 32x through MSE: playbackRate within the browser's, re-timed, fast (%s; %s -> %s in 1 s)" % (st32, a32, b32))
+        for _ in range(5):
+            c.js("document.querySelector('.ctl button[title=\"Slower\"]').click()")
         if shots:
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
+        # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
+        if "h265" not in codecs and c.js("VG.hevcAvailable()"):
+            c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
+            c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
+            c.js("(() => { const b = document.querySelector('.pb-bar');"
+                 " const s = [...b.querySelectorAll('.sp-rec')].pop();"
+                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+            frames = "(() => { const v = document.querySelector('.pb canvas.soft'); return v ? +(v.dataset.frames || 0) : -1; })()"
+            f0 = c.wait("(() => { const n = %s; return n > 5 ? n : 0; })()" % frames, 20)
+            clk0 = c.js("document.querySelector('.pb .clock').textContent")
+            time.sleep(3)
+            f1, clk1 = c.js(frames), c.js("document.querySelector('.pb .clock').textContent")
+            secs = lambda c_: sum(int(x) * m for x, m in zip(c_.split()[-1].split(":"), (3600, 60, 1)))
+            check(f0 and f1 > f0 and 2 <= secs(clk1) - secs(clk0) <= 4,
+                  "browser: CAM2's H.265 recording plays through the software decoder, at its pace (%s more pictures; %s -> %s)" % (
+                      (f1 - f0) if f0 else f0, clk0, clk1))
+            vis = c.js("document.querySelector('.pb video').classList.contains('hidden')")
+            check(vis, "browser: ... its canvas shown in the video's place")
+            if shots:
+                c.shot(os.path.join(shots, "webui-playback-h265-1280x800.png"))
+            c.js("document.querySelector('.ctl button[title=\"Play or pause\"]').click()")
+            time.sleep(2.5)                 # the decoder tells its count every 2 s
+            p0 = c.js(frames)
+            time.sleep(3)
+            check(c.js(frames) - p0 <= 2, "browser: ... and pauses (%s pictures in 3 s paused)" % (c.js(frames) - p0))
+            # fast: 8x is keyframes only (fragments keys=1), from the start of the recording
+            c.js("document.querySelector('.ctl button[title=\"Play or pause\"]').click(); performance.clearResourceTimings()")
+            for _ in range(3):
+                c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
+            c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
+                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+            k0 = c.wait("(() => { const t = document.querySelector('.pb .clock').textContent;"
+                        " return document.querySelector('.pb canvas.soft') && t ? t : ''; })()", 15)
+            time.sleep(2)
+            k1 = c.js("document.querySelector('.pb .clock').textContent")
+            mode8 = c.js("document.querySelector('.ctl .muted').textContent")
+            check(k0 and secs(k1) - secs(k0) >= 6 and mode8,
+                  "browser: 8x in software, fast (%s: %s -> %s in 2 s)" % (mode8, k0, k1))
+            c.js("document.querySelector('.ctl button[title=\"Slower\"]').click();"
+                 " document.querySelector('.ctl button[title=\"Slower\"]').click();"
+                 " document.querySelector('.ctl button[title=\"Slower\"]').click()")
 
         # a setting through its form
-        c.js("location.hash = '#/settings/recording/record'")
+        c.js("location.hash = '#/settings/storage/basic'")
         check(c.wait("!!document.querySelector('.row[data-path=\"record.segment\"] input')"), "browser: Recording's form")
         c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '5';"
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
@@ -429,7 +497,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(hidden == "" and rp, "browser: no recording directory, root filesystem or sub-streams' share on "
               "Recording (%r), record.path kept as it was (%s)" % (hidden, rp))
         # Record mode: CAM1's sub stream Auto, then Stop again
-        c.js("location.hash = '#/settings/recording/recmode'")
+        c.js("location.hash = '#/settings/storage/recmode'")
         check(c.wait("!!document.querySelector('.pane input[name=\"record_sub-0\"][value=auto]')"),
               "browser: Record mode's table")
         pick = ("(() => { const b = document.querySelector('.pane input[name=\"record_sub-%s\"][value=%s]'); b.checked = true;"
@@ -440,8 +508,23 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js(pick % ("all", "stop"))
         check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
               "browser: All, Stop: and stop again")
+        # the Channels' order: CAM1 down to channel 2 and back, its camera and settings with it
+        cam0 = lambda: (file_config().get("cameras") or [{}])[0]
+        port1 = cam0().get("port")
+        c.js("location.hash = '#/settings/camera/channels'")
+        check(c.wait("!!document.querySelector('button[title=\"Move CAM1 down\"]')", 10) and
+              c.js("document.querySelector('button[title=\"Move CAM1 up\"]').disabled") is True,
+              "browser: Channels has the order arrows, CAM1 cannot go up")
+        c.js("document.querySelector('button[title=\"Move CAM1 down\"]').click()")
+        check(wait_for(lambda: cam0().get("port") not in (None, port1) and
+                       (file_config().get("cameras") or [{}, {}])[1].get("port") == port1, 5),
+              "browser: CAM1 moved down: vigil.yaml has its camera second")
+        c.wait("!!document.querySelector('button[title=\"Move CAM2 up\"]')", 5)
+        c.js("document.querySelector('button[title=\"Move CAM2 up\"]').click()")
+        check(wait_for(lambda: cam0().get("port") == port1 and cam0().get("record_sub") == "stop", 5),
+              "browser: and back up, its settings with it")
         # the Schedule: CAM1's Saturday erased from its Record week's continuous row
-        c.js("location.hash = '#/settings/recording/schedule'")
+        c.js("location.hash = '#/settings/storage/schedule'")
         check(c.wait("!!document.querySelector('.pane table.sched td[title=\"Sat Continuous 00:00\"]')"),
               "browser: Schedule's grid, a row per kind of event")
         c.js("(() => { [...document.querySelectorAll('.pane button')].find(x => x.textContent === 'Erase').click();"
@@ -531,7 +614,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: not file_config().get("record_targets") and not file_config().get("record_groups"), 5),
               "browser: the groups and targets taken back off")
         # System > Mode: an NVR's channel counts; a row chosen says what it does
-        c.js("location.hash = '#/settings/system/mode'")
+        c.js("location.hash = '#/settings/operation/mode'")
         check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 8 &&"
                      " document.querySelector('tr[data-mode=\"36xip\"] input').checked", 10),
               "browser: Mode, eight channel counts, 36 in force")
@@ -546,13 +629,16 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(caps and json.loads(caps) == ["", "ip"], "browser: CAM1 is an IP camera, it may be talked to (%s)" % caps)
         if shots:
             c.shot(os.path.join(shots, "webui-settings-1280x800.png"))
-            for hsh, name in (("#/settings/channels/cameras", "cameras"), ("#/settings/accounts/groups", "groups"),
-                              ("#/settings/display/osd", "osd"), ("#/playback", "playback")):
+            for hsh, name in (("#/settings/camera/channels", "cameras"), ("#/settings/account/groups", "groups"),
+                              ("#/settings/display/osd", "osd"), ("#/playback", "playback"), ("#/menu", "menu"),
+                              ("#/settings/storage/basic", "storage-basic"), ("#/settings/storage/schedule", "schedule"),
+                              ("#/settings/storage/recmode", "recmode"), ("#/settings/operation/logs/alarms", "logs-alarms"),
+                              ("#/settings/system/general", "system-general")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(1.5)
                 c.shot(os.path.join(shots, "webui-%s-1280x800.png" % name))
             c.size(390, 844)
-            for hsh, name in (("#/live", "live"), ("#/settings/recording/record", "settings")):
+            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))

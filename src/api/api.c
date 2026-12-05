@@ -662,6 +662,42 @@ int method_not_allowed(struct mg_connection *conn, const char *allow)
     return rc;
 }
 
+/* POST /api/v1/channels/swap {"a": N, "b": M} (1-based): the two channels
+ * trade cameras, each keeping its settings and recordings and what names
+ * it (config_swap_channels), as the Channels screen's arrows do. */
+static int handle_swap(struct mg_connection *conn)
+{
+    size_t len;
+    int st;
+    char *body = read_body(conn, &len, &st);
+    if (!body) return send_error(conn, st, "no body", NULL);
+    cJSON *j = cJSON_ParseWithLength(body, len);
+    free(body);
+    const cJSON *ja = cJSON_GetObjectItemCaseSensitive(j, "a"), *jb = cJSON_GetObjectItemCaseSensitive(j, "b");
+    int a = cJSON_IsNumber(ja) ? ja->valueint : 0, b = cJSON_IsNumber(jb) ? jb->valueint : 0;
+    cJSON_Delete(j);
+    if (a < 1 || b < 1 || a > CHANNEL_MAX || b > CHANNEL_MAX || a > channels_count() || b > channels_count() || a == b)
+        return send_error(conn, 400, "\"a\" and \"b\": two different channels, 1 to the channels there are", NULL);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return send_error(conn, 500, "out of memory", NULL);
+    config_get(c);
+    if (config_swap_channels(c, a - 1, b - 1) < 0) {
+        free(c);
+        return send_error(conn, 409, "an analog input stays where the Mode puts it", NULL);
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace(c, &e);
+    free(c);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) return send_error(conn, 400, "not saved", &e);
+    vg_log("api: channel %d moved to %d", a, b);
+    cJSON *o = cJSON_CreateObject();
+    if (o) {
+        cJSON_AddNumberToObject(o, "a", a);
+        cJSON_AddNumberToObject(o, "b", b);
+    }
+    return send_json(conn, 200, o);
+}
+
 static int handle_config(struct mg_connection *conn, const char *section)
 {
     const char *m = mg_get_request_info(conn)->request_method;
@@ -773,6 +809,10 @@ static int answer(struct mg_connection *conn)
     if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_p2p_request(conn, uri, m)) != 0) return rc;
+    if (!strcmp(uri, "/api/v1/channels/swap")) {
+        if (strcmp(m, "POST")) return send_error(conn, 405, "POST", NULL);
+        return handle_swap(conn);
+    }
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))
         return api_disc_request(conn, uri, m);
