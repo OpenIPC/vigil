@@ -678,6 +678,7 @@ writes, user management and upgrades get `Ret 107`.
 | 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `HumanDetect`, `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalAlarm`, else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`); 16 waiting at most, the oldest dropped |
 | 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or of `R`, `M`, `A`; `Type` `jpg` lists none): each segment (`record.block`) as an XM file, 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
 | 1424 / 1420 `OPPlayBack` | playback and download, below |
+| 1442 `OPLogQuery` | vigil's operations and alarm logs (`system`), newest first, 128 an answer from `LogPosition`; `Type` `LogAll`, `Alarm`, `Account` (logins, users, passwords) or `Config`; each `Time`, `User` (`System` for none), `Type` in XM's names (`LogIn`, `LogOut`, `SaveConfig`, `Reboot`, `ShutDown`, `SetTime`, `AddUser`, `ModifyPassword`, `StorageFormat`, `AlarmStart` / `AlarmEnd`, ...; vigil's own name where XM has none), `Data`, `Position` |
 | 1434 / 1430 / 1432 `OPTalk` | talk, below; `TalkAudioFormat` (1360) offers G.711 A-law and µ-law at 8 kHz |
 | 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |

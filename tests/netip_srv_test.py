@@ -371,6 +371,19 @@ def main():
             check(r.get("Ret") == 100 and cs[0].get("name") == "Back" and cs[1].get("name") == "Front",
                   "ChannelTitle written (%s, %s)" % (r, [x.get("name") for x in cs[:2]]))
 
+        # the log: root's logins and the alarm are in it, a page at a time
+        lq = c.json(1442, {"Name": "OPLogQuery", "SessionID": c.sid(), "OPLogQuery": {
+            "BeginTime": fmt(now - 3600), "EndTime": fmt(time.time() + 60), "LogPosition": 0, "Type": "LogAll"}})
+        logs = lq.get("OPLogQuery") or []
+        check(lq.get("Ret") == 100 and any(l.get("Type") == "LogIn" and l.get("User") == "root" for l in logs) and
+              any(l.get("Type") == "AlarmStart" for l in logs) and [l["Position"] for l in logs] == list(range(len(logs))),
+              "OPLogQuery: root's login and the alarm, positions in order (%d: %s)" % (len(logs), logs[:4]))
+        if logs:
+            lq2 = c.json(1442, {"Name": "OPLogQuery", "SessionID": c.sid(), "OPLogQuery": {
+                "BeginTime": fmt(now - 3600), "EndTime": fmt(time.time() + 60), "LogPosition": len(logs),
+                "Type": "LogAll"}})
+            check(lq2.get("Ret") == 100 and not lq2.get("OPLogQuery"), "... and nothing past the end (%s)" % lq2)
+
         # the clock on a system vigild does not manage: refused as unsupported, not set
         r = c.json(1450, {"Name": "OPTimeSetting", "SessionID": c.sid(), "OPTimeSetting": "2026-01-02 03:04:05"})
         check(r.get("Ret") in (100, 102), "OPTimeSetting answered (%s)" % r)

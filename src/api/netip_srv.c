@@ -65,6 +65,7 @@
 #include "discovery.h"
 #include "cam_addr.h"
 #include "log.h"
+#include "logbook.h"
 #include "logs.h"
 #include "md5.h"
 #include "mgmt.h"
@@ -2011,6 +2012,90 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     return reply_ret(c, h, "OPTalk", ret);
 }
 
+/* ---- the device's log (1442, OPLogQuery) ----------------------------------------------- */
+
+#define LOG_PAGE  128                   /* records an answer, as XM devices: the client asks on */
+#define LOG_DEPTH 4096                  /* how far back a client can page */
+
+/* XM's Type for a record of vigil's operations or alarm log. */
+static void xm_log_type(const logrec_t *r, int alarm, char *type, size_t tcap, char *data, size_t dcap)
+{
+    if (alarm) {
+        snprintf(type, tcap, "%s", r->active == 0 ? "AlarmEnd" : "AlarmStart");
+        snprintf(data, dcap, "%s,%d%s%.80s", r->type, r->ch > 0 ? r->ch - 1 : 0, r->detail[0] ? "," : "", r->detail);
+        return;
+    }
+    static const struct { const char *v, *xm; } map[] = {
+        { "login", "LogIn" }, { "logout", "LogOut" }, { "login_failed", "LogIn" }, { "lockout", "LogIn" },
+        { "config_saved", "SaveConfig" }, { "reboot", "Reboot" }, { "rebooting", "Reboot" },
+        { "scheduled_reboot", "Reboot" }, { "stop", "ShutDown" }, { "start", "PowerOn" },
+        { "time_zone_set", "SetTime" }, { "user_added", "AddUser" }, { "user_deleted", "DelUser" },
+        { "user_changed", "ModifyUser" }, { "password_changed", "ModifyPassword" },
+        { "firmware_upgrade", "Upgrade" }, { "disk_format", "StorageFormat" }, { "format", "StorageFormat" },
+        { "disk_mount", "StorageAdd" }, { "disk_unmount", "StorageRemove" }, { "mode", "SaveConfig" },
+    };
+    const char *xm = NULL;
+    for (size_t i = 0; i < sizeof map / sizeof map[0] && !xm; ++i)
+        if (!strcmp(r->type, map[i].v)) xm = map[i].xm;
+    snprintf(type, tcap, "%s", xm ? xm : r->type);
+    snprintf(data, dcap, "%.120s", r->detail[0] ? r->detail : r->source);
+}
+
+static int do_logquery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, "OPLogQuery");
+    if (!(c->perms & PERM_SYSTEM)) return reply_ret(c, h, "OPLogQuery", 107);
+    const char *type = jstr(q, "Type");
+    int pos = jint(q, "LogPosition", 0);
+    time_t from = netip_time_parse(jstr(q, "BeginTime")), to = netip_time_parse(jstr(q, "EndTime"));
+    if (pos < 0) pos = 0;
+    int want_ops = 1, want_al = 1;
+    const char *ops_types = NULL;
+    if (type && strcasecmp(type, "LogAll") && strcasecmp(type, "All")) {
+        want_al = !strcasecmp(type, "Alarm");
+        want_ops = !want_al;
+        if (!strcasecmp(type, "Account"))
+            ops_types = "login,logout,login_failed,lockout,user_added,user_deleted,user_changed,password_changed";
+        else if (!strcasecmp(type, "Config")) ops_types = "config_saved";
+    }
+    logfilter_t f = { .from = from > 0 ? from : 0, .to = to > 0 ? to : 0, .ch = -1, .type = ops_types };
+    logfilter_t fa = { .from = f.from, .to = f.to, .ch = -1 };
+    /* Both logs' newest records to pos + a page, merged by time, newest first. */
+    int need = pos + LOG_PAGE;
+    if (need > LOG_DEPTH) need = LOG_DEPTH;
+    logrec_t *o = want_ops ? calloc((size_t)need, sizeof *o) : NULL, *a = want_al ? calloc((size_t)need, sizeof *a) : NULL;
+    int no = o ? logbook_query(logs_ops(), &f, 0, need, o, NULL) : 0;
+    int na = a ? logbook_query(logs_alarms(), &fa, 0, need, a, NULL) : 0;
+    cJSON *ans = answer(c, "OPLogQuery", 100), *list = cJSON_CreateArray();
+    for (int i = 0, io = 0, ia = 0; ans && list && i < pos + LOG_PAGE && (io < no || ia < na); ++i) {
+        int from_al = io >= no || (ia < na && a[ia].time > o[io].time);
+        const logrec_t *r = from_al ? &a[ia++] : &o[io++];
+        if (i < pos) continue;
+        char t[24], ty[32], data[160];
+        struct tm tm;
+        localtime_r(&r->time, &tm);
+        strftime(t, sizeof t, "%Y-%m-%d %H:%M:%S", &tm);
+        xm_log_type(r, from_al, ty, sizeof ty, data, sizeof data);
+        cJSON *e = cJSON_CreateObject();
+        if (!e) break;
+        cJSON_AddStringToObject(e, "Data", data);
+        cJSON_AddNumberToObject(e, "Position", i);
+        cJSON_AddStringToObject(e, "Time", t);
+        cJSON_AddStringToObject(e, "Type", ty);
+        cJSON_AddStringToObject(e, "User", r->who[0] ? r->who : "System");
+        cJSON_AddItemToArray(list, e);
+    }
+    free(o);
+    free(a);
+    if (!ans || !list) {
+        cJSON_Delete(ans);
+        cJSON_Delete(list);
+        return -1;
+    }
+    cJSON_AddItemToObject(ans, "OPLogQuery", list);
+    return reply(c, h, ans);
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
@@ -2074,6 +2159,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_snap(c, h, req);
     } else if (h->msgid == 1440) {
         rc = do_filequery(c, h, req);
+    } else if (h->msgid == 1442) {
+        rc = do_logquery(c, h, req);
     } else if (h->msgid == NETIP_CONFIG_SET || h->msgid == NETIP_TITLE_SET) {
         rc = do_set(c, h, req);
     } else if (is_write(h->msgid)) {
