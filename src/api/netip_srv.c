@@ -54,6 +54,7 @@
 #include "alarm.h"
 #include "api.h"
 #include "api_int.h"
+#include "audio_dec.h"
 #include "audio_fmt.h"
 #include "auth.h"
 #include "cam_events.h"
@@ -76,6 +77,7 @@
 #include "rec_store.h"
 #include "vg_qos.h"
 #include "stream_tap.h"
+#include "talk.h"
 #include "sys_net.h"
 #include "users.h"
 #include "vg_random.h"
@@ -105,6 +107,7 @@
 
 enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
 enum { PB_NONE, PB_CLAIMED, PB_START, PB_ON };
+enum { TK_NONE, TK_CLAIMED, TK_START, TK_ON };
 #define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
 #define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
@@ -152,6 +155,10 @@ typedef struct {
     int             pb_speed, pb_pause;     /* asked: 0 nothing, else the speed / 1 pause 2 go on */
     int             pb_stop;
     nplay_t        *play;                   /* the connection's thread only */
+    /* Under g_lock: talk claimed (1434) on this connection and started
+     * (1430); the session itself the connection's thread's. */
+    int             tk, tk_ch, tk_self, tk_stop;
+    talk_sess_t    *talk;
     /* Under g_lock: alarms subscribed (1500), and those to send. */
     int             guard;
     int             al_n;
@@ -740,8 +747,8 @@ static cJSON *system_info(void)
     cJSON_AddStringToObject(o, "HardWareVersion", "Unknown");
     cJSON_AddStringToObject(o, "SerialNo", g_serial);
     cJSON_AddStringToObject(o, "SoftWareVersion", "V" VIGIL_VERSION ".vigil");
-    cJSON_AddNumberToObject(o, "TalkInChannel", 0);
-    cJSON_AddNumberToObject(o, "TalkOutChannel", 0);
+    cJSON_AddNumberToObject(o, "TalkInChannel", 1);
+    cJSON_AddNumberToObject(o, "TalkOutChannel", 1);
     cJSON_AddStringToObject(o, "UpdataTime", "");
     cJSON_AddStringToObject(o, "UpdataType", "0x00000000");
     /* The cameras are network channels (an NVR's): no analog inputs. */
@@ -903,7 +910,7 @@ static cJSON *system_function(void)
     cJSON *pre = cJSON_AddObjectToObject(o, "PreviewFunction");
     if (pre) {
         cJSON_AddBoolToObject(pre, "GUISet", 0);
-        cJSON_AddBoolToObject(pre, "Talk", 0);
+        cJSON_AddBoolToObject(pre, "Talk", 1);
         cJSON_AddBoolToObject(pre, "PTZ", 1);
         cJSON_AddBoolToObject(pre, "Tour", 0);
     }
@@ -1256,6 +1263,21 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
         if (!strcmp(name, "WorkState")) return work_state();
         if (!strcmp(name, "StorageInfo")) return storage_info();
         return NULL;
+    }
+    if (msgid == NETIP_ABILITY_GET && !strcmp(name, "TalkAudioFormat")) {
+        /* What the voice may come in: G.711 at 8 kHz, as XM's devices take it. */
+        cJSON *a = cJSON_CreateArray();
+        const char *const fmts[] = { "G711_ALAW", "G711_ULAW" };
+        for (int i = 0; a && i < 2; ++i) {
+            cJSON *f = cJSON_CreateObject();
+            if (!f) break;
+            cJSON_AddNumberToObject(f, "BitRate", 64);
+            cJSON_AddStringToObject(f, "EncodeType", fmts[i]);
+            cJSON_AddNumberToObject(f, "SampleBit", 8);
+            cJSON_AddNumberToObject(f, "SampleRate", 8);
+            cJSON_AddItemToArray(a, f);
+        }
+        return a;
     }
     if (msgid == NETIP_ABILITY_GET) return !strcmp(name, "SystemFunction") ? system_function() : NULL;
     if (!strcmp(name, "ChannelTitle")) return channel_titles();
@@ -1863,6 +1885,132 @@ static int play_pump(conn_t *c, int *wait_ms)
     }
 }
 
+/* ---- talk (1434 claim, 1430 start / stop, 1432 the voice) -------------------------------- */
+
+/* Which channel's camera a client talks to: OPTalk's Channel (or its
+ * Parameter's) where it says, else the first: XM's own NVR protocol
+ * names none. */
+static int talk_channel(const cJSON *op)
+{
+    int ch = jint(op, "Channel", -1);
+    if (ch < 0) ch = jint(cJSON_GetObjectItemCaseSensitive(op, "Parameter"), "Channel", 0);
+    return ch < 0 ? 0 : ch;
+}
+
+static void talk_end(conn_t *c)
+{
+    if (c->talk) talk_close(c->talk);
+    c->talk = NULL;
+    pthread_mutex_lock(&g_lock);
+    c->tk = TK_NONE;
+    c->tk_stop = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The connection's thread: a start taken, a stop asked for. */
+static void talk_step(conn_t *c)
+{
+    pthread_mutex_lock(&g_lock);
+    int st = c->tk, stop = c->tk_stop, ch = c->tk_ch;
+    if (st == TK_START) c->tk = TK_ON;
+    char who[USERS_NAME_MAX + 24];
+    snprintf(who, sizeof who, "%s (NETIP %s)", c->user, c->peer_s);
+    pthread_mutex_unlock(&g_lock);
+    if (stop) {
+        talk_end(c);
+        return;
+    }
+    if (st != TK_START) return;
+    char holder[64] = "";
+    int rc = talk_open(ch, who, &c->talk, holder, sizeof holder);
+    if (rc != TALK_OK) {
+        vg_log("netip server: %s: talk to CAM%d: %s%s%s", c->peer_s, ch + 1, talk_rc_text(rc), holder[0] ? ", " : "",
+               holder);
+        talk_end(c);
+    } else {
+        vg_log("netip server: %s: %s talks to CAM%d", c->peer_s, c->user, ch + 1);
+    }
+}
+
+/* 1432: one or more XM audio frames (00 00 01 FA, codec, rate, length) of
+ * G.711 at 8 kHz, decoded for the camera's talk. */
+static void talk_data(conn_t *c, const uint8_t *b, size_t len)
+{
+    if (!c->talk) return;
+    int16_t pcm[2048];
+    while (len >= 8 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xFA) {
+        size_t n = (size_t)b[6] | (size_t)b[7] << 8;
+        uint8_t code = b[4];
+        b += 8;
+        len -= 8;
+        if (n > len) n = len;
+        vg_acodec_t ac = netip_audio_codec(code);
+        if ((ac == VG_AUDIO_PCMA || ac == VG_AUDIO_PCMU) && n <= sizeof pcm / sizeof pcm[0]) {
+            for (size_t i = 0; i < n; ++i) pcm[i] = ac == VG_AUDIO_PCMA ? g711_alaw(b[i]) : g711_ulaw(b[i]);
+            talk_write(c->talk, pcm, n, 8000);
+        }
+        b += n;
+        len -= n;
+    }
+}
+
+static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(req, "OPTalk");
+    const char *action = jstr(op, "Action");
+    int claim = h->msgid == 1434;
+    int ch = talk_channel(op);
+    pthread_mutex_lock(&g_lock);
+    int ret = 100;
+    if (claim) {
+        if (!c->session && !c->owner) {
+            uint32_t s = h->session;
+            const char *js = jstr(req, "SessionID");
+            if (js) netip_session_parse(js, &s);
+            conn_t *o = session_conn(s);
+            if (!o || o->peer != c->peer) ret = 105;
+            else {
+                c->owner = s;
+                c->perms = o->perms;
+                snprintf(c->user, sizeof c->user, "%s", o->user);
+            }
+        }
+        if (ret == 100 && !(c->perms & PERM_TALK)) ret = 107;
+        if (ret == 100 && ch >= channels_count()) ret = 103;
+        if (ret == 100 && c->tk != TK_NONE) ret = 503;              /* XM's "talk is already open" */
+        if (ret == 100) {
+            c->tk = TK_CLAIMED;
+            c->tk_ch = ch;
+            c->tk_self = c->session != 0;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (reply_ret(c, h, "OPTalk", ret) < 0) return -1;
+        return ret == 100 || c->session ? 0 : -1;
+    }
+    conn_t *m = c->tk != TK_NONE ? c : NULL;
+    for (int i = 0; i < CONN_MAX && !m; ++i) {
+        conn_t *x = &g_conn[i];
+        if (x->used && !x->done && c->session && x->owner == c->session && x->tk != TK_NONE) m = x;
+    }
+    if (!(c->perms & PERM_TALK)) ret = 107;
+    else if (action && !strcasecmp(action, "Start")) {
+        if (!m) ret = 504;                                          /* XM's "not open": no claim */
+        else if (m->tk == TK_CLAIMED) {
+            m->tk = TK_START;
+            wake(m);
+        }
+    } else if (action && !strcasecmp(action, "Stop")) {
+        if (m) {
+            m->tk_stop = 1;
+            wake(m);
+        }
+    } else {
+        ret = 117;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return reply_ret(c, h, "OPTalk", ret);
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
@@ -1879,6 +2027,10 @@ static int is_write(int msgid)
 /* One request. -1 ends the connection. */
 static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t len)
 {
+    if (h->msgid == 1432) {                         /* the voice: no JSON, no answer */
+        talk_data(c, body, len);
+        return 0;
+    }
     while (len && (body[len - 1] == 0 || body[len - 1] == '\n')) --len;
     cJSON *req = len ? cJSON_ParseWithLength((const char *)body, len) : cJSON_CreateObject();
     if (!req) req = cJSON_CreateObject();
@@ -1895,6 +2047,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_monitor(c, h, req);
     } else if (h->msgid == 1424 || h->msgid == 1420) {
         rc = do_playback(c, h, req);
+    } else if (h->msgid == 1434 || h->msgid == 1430) {
+        rc = do_talk(c, h, req);
     } else if (media) {
         /* A media connection only claims and streams; keepalives and the
          * rest go over the logged-in one. */
@@ -1972,11 +2126,13 @@ static void *conn_main(void *arg)
         time_t now = mono();
         if (owner_gone) break;                              /* its session logged out */
         if (!logged && !owner && now - c->since > LOGIN_SECS) break;
-        if (logged && !(self && state != MON_NONE) && c->pb == PB_NONE && now - c->last_rx > 3 * ALIVE_SECS) {
+        if (logged && !(self && state != MON_NONE) && c->pb == PB_NONE && c->tk == TK_NONE &&
+            now - c->last_rx > 3 * ALIVE_SECS) {
             vg_log("netip server: %s: no keepalive for %d s, closing", c->peer_s, 3 * ALIVE_SECS);
             break;
         }
         if (state == MON_START && mon_start(c) < 0) break;
+        talk_step(c);
         pthread_mutex_lock(&g_lock);
         int pb = c->pb;
         pthread_mutex_unlock(&g_lock);
@@ -2002,6 +2158,7 @@ static void *conn_main(void *arg)
     }
     mon_stop(c);
     play_close(c);
+    talk_end(c);
     pthread_mutex_lock(&g_lock);
     if (c->session) vg_log("netip server: %s: %s logged out", c->peer_s, c->user);
     c->session = c->owner = 0;

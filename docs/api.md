@@ -630,7 +630,8 @@ lets go of whatever it held.
 that XM's own clients — CMS / VMS on a PC, XMEye on a phone on the same
 LAN (not its cloud P2P) — find it, show its cameras live, play back and
 download the recordings, move PTZ cameras, take snapshots, get the
-cameras' alarms, and set which camera is on which channel. It is on by
+cameras' alarms, talk to a camera's speaker, and set which camera is on
+which channel. It is on by
 default: `netip_server.enabled`, on `netip_server.port` (TCP 34567, XM's),
 with its own threads (`src/api/netip_srv.c`); a change to either applies
 at once ([Ports](#ports)). A build without the API has none, since it logs in as the API's
@@ -658,8 +659,8 @@ and ends the connection.
 list, playback and download (`playback`); PTZ moves, presets and tours
 (`ptz`); the channels' cameras (`NetWork.RemoteDeviceV3`) and their
 names (`ChannelTitle`) (`cameras`); setting the clock and a reboot
-(`system`). Other configuration writes, user management and upgrades get
-`Ret 107`. Two-way audio is not there yet.
+(`system`); talking to a camera's speaker (`talk`). Other configuration
+writes, user management and upgrades get `Ret 107`.
 
 | Message | Answer |
 |---|---|
@@ -677,6 +678,7 @@ names (`ChannelTitle`) (`cameras`); setting the clock and a reboot
 | 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `HumanDetect`, `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalAlarm`, else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`); 16 waiting at most, the oldest dropped |
 | 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or of `R`, `M`, `A`; `Type` `jpg` lists none): each segment (`record.block`) as an XM file, 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
 | 1424 / 1420 `OPPlayBack` | playback and download, below |
+| 1434 / 1430 / 1432 `OPTalk` | talk, below; `TalkAudioFormat` (1360) offers G.711 A-law and µ-law at 8 kHz |
 | 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
@@ -752,6 +754,16 @@ new NETIP or RTSP (`MainRtspUrl`, `SubRtspUrl`) camera is written as
 given; a new ONVIF one is asked for its streams first, one at a time (the
 search's manual add). A local input stays where the mode puts it (`Ret
 103` to moving it).
+
+**Talk.** A client claims talk (1434, `OPTalk` `Claim`, `Channel` the
+camera's channel from 0, the first when it names none: XM's own protocol
+has a device's speaker, not a channel's) and starts it (1430, `Start`),
+on the logged-in connection or, as live view, on a second one naming the
+session; its voice comes as 1432 messages of XM audio frames (`00 00 01
+FA`, codec 14 G.711 A-law or 10 µ-law, 8 kHz), decoded and sent to that
+camera's speaker the way the web page's talk is (vigil's talk: one talker
+a channel, `Ret 503` to another's claim while one talks; `talk.h`). `Stop`
+(1430) or the connection's end hangs up.
 
 **The LAN search.** On UDP 34569 it answers XM's search (msgid 1530) as XM
 devices do, with `NetWork.NetCommon`: the address, mask, gateway and MAC

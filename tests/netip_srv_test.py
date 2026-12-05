@@ -15,6 +15,8 @@ alarms and gets CAM2's motion as AlarmInfo, and is refused what its
 permissions do not allow (a user with live view only)."""
 import base64
 import hashlib
+import math
+import wave
 import http.client
 import json
 import os
@@ -123,9 +125,11 @@ def main():
                 % (json.dumps(cam1), json.dumps(cam2), json.dumps(os.path.join(tmp, "rec")), api_port,
                    json.dumps(shadow), json.dumps(users), nport))
     ptz_log = os.path.join(tmp, "ptz.jsonl")
+    talk_wav = os.path.join(tmp, "talk.wav")
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
-                               "--password", CAM_PASS, "--ptz-log", ptz_log], stdout=logs[0], stderr=subprocess.STDOUT),
+                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav], stdout=logs[0],
+                              stderr=subprocess.STDOUT),
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2_port),
                                "--password", CAM_PASS, "--alarm-ctl", str(ctl)], stdout=logs[1],
                               stderr=subprocess.STDOUT)]
@@ -288,6 +292,56 @@ def main():
         ai = (got or {}).get("AlarmInfo") or {}
         check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
               "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
+
+        # talk: the voice as A-law, into CAM1's speaker (the fake camera's WAV)
+        ta = c.json(1360, {"Name": "TalkAudioFormat", "SessionID": c.sid()})
+        check(ta.get("Ret") == 100 and any(f.get("EncodeType") == "G711_ALAW" for f in ta.get("TalkAudioFormat") or []),
+              "TalkAudioFormat: G.711 A-law (%s)" % ta)
+        talk = {"Name": "OPTalk", "SessionID": c.sid(), "OPTalk": {"Action": "Claim", "AudioFormat": {
+            "BitRate": 0, "EncodeType": "G711_ALAW", "SampleBit": 8, "SampleRate": 8}, "Channel": 0}}
+        r = c.json(1434, talk)
+        check(r.get("Ret") == 100, "talk claimed (%s)" % r)
+        talk["OPTalk"]["Action"] = "Start"
+        r = c.json(1430, talk)
+        check(r.get("Ret") == 100, "talk started (%s)" % r)
+
+        def alaw(x):
+            """G.711 A-law of a 16-bit sample (ITU-T G.711)."""
+            sign = 0x80 if x >= 0 else 0
+            x = min(abs(x) >> 3, 0xFFF)
+            if x < 32:
+                code = x >> 1
+            else:
+                e = x.bit_length() - 5
+                code = (e << 4) | ((x >> e) & 0x0F)
+            return (sign | code) ^ 0x55
+
+        tone = bytes(alaw(int(8000 * math.sin(2 * math.pi * 1000 * i / 8000))) for i in range(320))
+        frame = b"\0\0\x01\xfa" + bytes([14, 2]) + struct.pack("<H", 320) + tone
+        for _ in range(50):                                 # 2 s, a frame every 40 ms
+            c.s.sendall(struct.pack("<BB2xIIBBHI", 0xFF, 1, c.session, 0, 0, 0, 1432, len(frame)) + frame)
+            time.sleep(0.04)
+        talk["OPTalk"]["Action"] = "Stop"
+        r = c.json(1430, talk)
+        check(r.get("Ret") == 100, "talk stopped (%s)" % r)
+
+        def heard():
+            try:
+                w = wave.open(talk_wav)
+                n = w.getnframes()
+                w.close()
+                return n
+            except Exception:
+                return 0
+        check(wait_for(lambda: heard() >= 8000, 10), "CAM1's speaker got the voice (%d samples)" % heard())
+
+        def loud():
+            w = wave.open(talk_wav)
+            pcm = w.readframes(w.getnframes())
+            w.close()
+            v = struct.unpack("<%dh" % (len(pcm) // 2), pcm)
+            return max(abs(x) for x in v) if v else 0
+        check(heard() and loud() > 2000, "... the tone, not silence (peak %d)" % (loud() if heard() else 0))
 
         # the channels' cameras: read, no password in it; written back swapped,
         # Yard off; renamed through ChannelTitle
