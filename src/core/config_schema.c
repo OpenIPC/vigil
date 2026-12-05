@@ -1466,10 +1466,20 @@ static const schema_field_t p2p_fields[] = {
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
-              "they find it by its search and play the cameras' live streams, as vigil's users "
-              "with the live permission. Nothing can be changed through it." },
+              "they find it by its search, play live and recorded video, talk, move PTZ cameras, take "
+              "snapshots, get the alarms and read the log; and, as the logged-in vigil user's "
+              "permissions allow, change the channels' cameras and titles and the cameras' own "
+              "settings (cameras), set the clock and reboot (system), and change groups and users "
+              "(users; passwords only here or on the web page), unless Changes is off. Its login is "
+              "XM's 8-character hash over plain TCP: keep it to the LAN, or turn it off." },
     { .key = "port", INT(config_netip_server_t, port), .def_int = 34567, .min = 1, .max = 65535,
       .live = 1, .label = "TCP port", .help = "NETIP's port, 34567 on XM devices." },
+    { .key = "changes", BOOL(config_netip_server_t, changes), .def_int = 1, .live = 1, .label = "Changes",
+      .help = "XM's clients may change what their user's permissions allow: the channels' cameras and "
+              "titles, the cameras' own settings, the clock, a reboot, groups and users. Off: they "
+              "watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. "
+              "NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not "
+              "trusted." },
 };
 
 int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap)

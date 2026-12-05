@@ -23,7 +23,10 @@
  *
  * Speeds are in quarters (PLAY_Q = 1x): 1/4x to 4x are paced decoding of
  * every picture. 8x to PLAY_FULL_MAX (64x) try every picture too, as fast
- * as the clock wants them (a timelapse rather than jumps); the feeder
+ * as the clock wants them (a timelapse rather than jumps), unless the
+ * keyframes alone come at PLAY_KEYS_SMOOTH a second or more on every
+ * track (the GOPs as read: 32x with 2 s between keyframes), which looks
+ * as smooth for a fraction of the decoding and the reading; the feeder
  * measures how far the pictures trail the clock (in real time: the
  * decoders' sends block while they lag, and a reader that cannot keep up
  * holds the clock), and past PLAY_BEHIND_US, or after a few pictures the
@@ -59,7 +62,8 @@
 
 #define PLAY_TRACKS      4
 #define PLAY_Q           4              /* 1x */
-#define PLAY_KEYS_PER_S  8              /* keyframes a second per track at the fast speeds */
+#define PLAY_KEYS_PER_S  16             /* keyframes a second per track at most, at the fast speeds */
+#define PLAY_KEYS_SMOOTH 16             /* keyframes a second that look like a timelapse: from here keyframes only */
 #define PLAY_GAP_US      2000000        /* nothing for this long on any track: jump over it */
 #define PLAY_FULL_MAX    (64 * PLAY_Q)  /* the fastest tried with every picture */
 #define PLAY_BEHIND_US   1000000        /* every picture this far behind the clock (real time): keyframes */

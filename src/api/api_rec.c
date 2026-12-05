@@ -543,6 +543,8 @@ static void hdr_time(struct mg_connection *conn, const char *name, uint64_t us)
     mg_response_header_add(conn, name, v, -1);
 }
 
+/* `len` UINT64_MAX: not known ahead, sent chunked (and the connection
+ * closed after it, so a body cut short is seen as such). */
 static int video_head(struct mg_connection *conn, uint64_t len, const char *codecs)
 {
     char cl[24];
@@ -550,7 +552,12 @@ static int video_head(struct mg_connection *conn, uint64_t len, const char *code
     mg_response_header_start(conn, 200);
     mg_response_header_add(conn, "Content-Type", "video/mp4", -1);
     mg_response_header_add(conn, "Cache-Control", "no-store", -1);
-    mg_response_header_add(conn, "Content-Length", cl, -1);
+    if (len == UINT64_MAX) {
+        mg_response_header_add(conn, "Transfer-Encoding", "chunked", -1);
+        mg_response_header_add(conn, "Connection", "close", -1);
+    } else {
+        mg_response_header_add(conn, "Content-Length", cl, -1);
+    }
     if (codecs && codecs[0]) mg_response_header_add(conn, "X-Vigil-Codecs", codecs, -1);
     return 0;
 }
@@ -566,6 +573,10 @@ static int h_init(struct mg_connection *conn)
     uint64_t at;
     if (cam_stream(conn, &cam, &stream, &rc) < 0) return rc;
     if (qtime(conn, "at", &at) < 0) return send_error(conn, 400, "at: a Unix time required", NULL);
+    /* audio=0: without the sound whatever it is, for keyframes-only
+     * fragments (fragments keys=1), which carry none. */
+    long audio;
+    if (qint(conn, "audio", 1, 0, 1, &audio) < 0) return send_error(conn, 400, "audio: 0 or 1", NULL);
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
     rec_plan_t pl;
@@ -580,13 +591,14 @@ static int h_init(struct mg_connection *conn)
     mp4_buf_t v = { 0 };
     const uint8_t *init = pl.init;
     size_t len = pl.init_len;
-    if (pl.arate && !pl.amse && mp4_init_drop_audio(pl.init, pl.init_len, &v) == 0) {
+    int drop = pl.arate && (!pl.amse || !audio);
+    if (drop && mp4_init_drop_audio(pl.init, pl.init_len, &v) == 0) {
         init = v.p;
         len = v.len;
     }
     video_head(conn, len, pl.codecs);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
-    mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : pl.amse ? "included" : "left out", -1);
+    mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : !drop ? "included" : "left out", -1);
     mg_response_header_send(conn);
     if (!is_head(conn)) mg_write(conn, init, len);
     mp4_buf_free(&v);
@@ -606,6 +618,12 @@ static uint64_t midnight(uint64_t us)
     return m == (time_t)-1 ? 0 : (uint64_t)m * 1000000;
 }
 
+static int chunk_sink(void *user, const void *data, size_t len)
+{
+    sink_t *s = user;
+    return mg_send_chunk(s->conn, data, (unsigned)len) > 0 ? 0 : -1;
+}
+
 static int h_fragments(struct mg_connection *conn)
 {
     int cam, stream, rc;
@@ -615,6 +633,11 @@ static int h_fragments(struct mg_connection *conn)
     if (qtime(conn, "from", &from) < 0) return send_error(conn, 400, "from: a Unix time required", NULL);
     if (qint(conn, "count", 4, 1, FRAGS_MAX, &count) < 0) return send_error(conn, 400, "count: 1..64", NULL);
     if (qint(conn, "cont", 0, 0, 1, &cont) < 0) return send_error(conn, 400, "cont: 0 or 1", NULL);
+    long keys, audio;
+    if (qint(conn, "keys", 0, 0, 1, &keys) < 0) return send_error(conn, 400, "keys: 0 or 1", NULL);
+    /* audio=0: the sound hidden, for an init asked for with audio=0 (a
+     * player re-timing the pictures for fast playback). */
+    if (qint(conn, "audio", 1, 0, 1, &audio) < 0) return send_error(conn, 400, "audio: 0 or 1", NULL);
     if (qtime(conn, "base", &base) < 0) base = midnight(from);
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
@@ -627,7 +650,12 @@ static int h_fragments(struct mg_connection *conn)
         rec_plan_free(&pl);
         return rc;
     }
-    video_head(conn, pl.bytes, pl.codecs);
+    /* Keyframes only (fast playback): a picture a fragment, a fraction of
+     * the bytes. Their size is known only as they are read, and a chunk
+     * the ring takes meanwhile would cut them short: sent chunked, ended
+     * only when all came, so a cut body is never a complete answer. */
+    int how = REC_GAPS_KEEP | (pl.arate && (!pl.amse || !audio) ? REC_SEND_NO_AUDIO : 0) | (keys ? REC_SEND_KEYS : 0);
+    video_head(conn, keys ? UINT64_MAX : pl.bytes, pl.codecs);
     hdr_time(conn, "X-Vigil-Base", base);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
     if (pl.next_us) hdr_time(conn, "X-Vigil-Next", pl.next_us);
@@ -635,8 +663,11 @@ static int h_fragments(struct mg_connection *conn)
     mg_response_header_send(conn);
     if (!is_head(conn)) {
         sink_t s = { conn };
-        rec_q_send(p, &pl, (int64_t)(base * 9 / 100), REC_GAPS_KEEP | (pl.arate && !pl.amse ? REC_SEND_NO_AUDIO : 0),
-                   1, sink, &s);
+        if (!keys) rec_q_send(p, &pl, (int64_t)(base * 9 / 100), how, 1, sink, &s);
+        else if (rec_q_send(p, &pl, (int64_t)(base * 9 / 100), how, 1, chunk_sink, &s) == 0)
+            mg_send_chunk(conn, "", 0);                 /* the end: only when it all came */
+    } else if (keys) {
+        mg_send_chunk(conn, "", 0);
     }
     rec_plan_free(&pl);
     return 200;

@@ -7,3 +7,6 @@
 [submodule "third_party/civetweb"]
 	path = third_party/civetweb
 	url = https://github.com/civetweb/civetweb
+[submodule "third_party/hevc-wasm"]
+	path = third_party/hevc-wasm
+	url = https://github.com/OpenIPC/hevc-wasm

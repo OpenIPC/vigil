@@ -395,6 +395,7 @@ typedef struct {
 typedef struct {
     int  enabled;
     int  port;                      /* TCP; discovery answers on UDP 34569 */
+    int  changes;                   /* XM's clients may change settings (as their permissions allow) */
 } config_netip_server_t;
 
 typedef struct {

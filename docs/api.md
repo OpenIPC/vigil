@@ -630,7 +630,10 @@ lets go of whatever it held.
 
 `vigild` also speaks Xiongmai's NETIP (DVRIP), as an XM recorder does, so
 that XM's own clients — CMS / VMS on a PC, XMEye on a phone on the same
-LAN (not its cloud P2P) — find it and show its cameras live. It is on by
+LAN (not its cloud P2P) — find it, show its cameras live, play back and
+download the recordings, move PTZ cameras, take snapshots, get the
+cameras' alarms, talk to a camera's speaker, and set which camera is on
+which channel. It is on by
 default: `netip_server.enabled`, on `netip_server.port` (TCP 34567, XM's),
 with its own threads (`src/api/netip_srv.c`); a change to either applies
 at once ([Ports](#ports)). A build without the API has none, since it logs in as the API's
@@ -652,25 +655,43 @@ this server belongs: five wrong logins from one address lock that address
 out for a minute (`Ret 205`). A wrong password or user answers `Ret 203`
 and ends the connection.
 
-**What they may do.** Live view of every camera, main stream (`Main`)
-and sub-stream (`Extra1`), for users whose group has the `live`
-permission (others get `Ret 107` to their claim). Everything else is
-read-only: configuration writes, PTZ, time setting, user management,
-upgrades get `Ret 107`. Playback, two-way audio, alarms and snapshots are
-not there.
+**What they may do**, each as the user's group allows (otherwise `Ret
+107`): live view of every camera, main stream (`Main`) and sub-stream
+(`Extra1`), snapshots and the cameras' alarms (`live`); the recordings'
+list, playback and download (`playback`); PTZ moves, presets and tours
+(`ptz`); the channels' cameras (`NetWork.RemoteDeviceV3`) and their
+names (`ChannelTitle`) (`cameras`); setting the clock and a reboot
+(`system`); talking to a camera's speaker (`talk`). Other configuration
+writes, user management and upgrades get `Ret 107`.
 
 | Message | Answer |
 |---|---|
 | 1000 login | `Ret`, `SessionID`, `AliveInterval` 20, `ChannelNum` (the channels), `"DeviceType "` `DVR` (with the space, as XM devices send it), `ExtraChannel` 0 |
 | 1002 logout | `Ret 100`, the connection and its media connections end |
 | 1006 keepalive | `Ret 100`; a logged-in connection without one for 60 s ends |
-| 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (empty) |
-| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `Simplify.Encode` (codec, resolution and frame rate of both streams), `SystemInfo`; any other name `Ret 607` |
+| 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (each recording disk or share a "physical disk" with one partition: `TotalSpace` and `RemainSpace` in KiB as hex, `DirverType` 0 read/write, 1 read-only, 3 redundant, `Status` 0 working, the span of its recordings) |
+| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `NetWork.RemoteDeviceV3` (below), `Simplify.Encode` (each channel's two streams as vigil last read the camera, else the codec, resolution and frame rate it receives), `SystemInfo`; any other name `Ret 607`. `NetWork.RemoteDeviceV3` and the cameras' own settings (below) need the `cameras` permission (`Ret 107`), as in the API |
+| 1040 config set | `NetWork.RemoteDeviceV3` (below), the cameras' own settings (below), `Simplify.Encode` (each channel whose encoding changes); any other name `Ret 107`. All need the `cameras` permission |
+| 1042 / 1040 a camera's settings | what an XM NVR passes through to the camera of channel N (0-based), here vigil's camera settings ([Camera settings](#camera-settings)) whatever the camera's protocol: `NetUse.DigitalEncode.[N]` (as one channel of `Simplify.Encode`: `Compression`, `Resolution` among the camera's, `FPS`, `BitRate`, `BitRateControl`, `GOP` in seconds, `Quality` 1..6), `Camera.Param.[N]` (`DayNightColor` 0 auto / 1 colour / 2 black and white, `PictureMirror`, `PictureFlip`), `Camera.ParamEx.[N]` (`BroadTrends`: `AutoGain` WDR, `Gain` its level), `AVEnc.VideoColor.[N]` (one all-day section: `Brightness`, `Contrast`, `Saturation`, `Hue` 0..100, `Acutance`). Only what the camera offers is there, scaled to XM's ranges; reading asks the camera (seconds). A write changes only what differs, is read back, and an encoding change makes the channel connect again; what the camera cannot take is `Ret 103`, logged. `Ret 607` while the camera cannot be read |
+| 1046 `ChannelTitle` set | the channels' names, in order |
 | 1048 `ChannelTitle` | the channels' names (the configured name, else the camera's own) |
-| 1360 `SystemFunction` | a minimal one: two streams, nothing else; other abilities `Ret 607` |
+| 1360 `SystemFunction` | two streams, PTZ, motion, video loss and blind alarms; other abilities `Ret 607` |
+| 1400 `OPPTZControl` | `Direction*`, `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisSmall`/`IrisLarge`: a move from `Preset` 65535 (or 0) at `Step` 1..8 until the same command with `Preset` -1 (10 s at most without it); `GotoPreset`, `SetPreset`, `ClearPreset` by `Preset` number; `StartTour`, `StopTour` by `Tour`. `Ret 103` for a channel there is not, `102` for what the camera cannot do |
+| 1450 system | `OPTimeSetting` (`YYYY-MM-DD hh:mm:ss`, local): the clock set; `OPMachine` `Reboot`: the recorder reboots. `Ret 102` where vigild does not manage the system, and for the other actions |
+| 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `HumanDetect`, `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalAlarm`, else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`); 16 waiting at most, the oldest dropped |
+| 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or of `R`, `M`, `A`; `Type` `jpg` lists none): each segment (`record.block`) as an XM file, 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
+| 1424 / 1420 `OPPlayBack` | playback and download, below |
+| 1442 `OPLogQuery` | vigil's operations and alarm logs (`system`), newest first, 128 an answer from `LogPosition`; `Type` `LogAll`, `Alarm`, `Account` (logins, users, passwords) or `Config`; each `Time`, `User` (`System` for none), `Type` in XM's names (`LogIn`, `LogOut`, `SaveConfig`, `Reboot`, `ShutDown`, `SetTime`, `AddUser`, `ModifyPassword`, `StorageFormat`, `AlarmStart` / `AlarmEnd`, ...; vigil's own name where XM has none), `Data`, `Position` |
+| 1434 / 1430 / 1432 `OPTalk` | talk, below; `TalkAudioFormat` (1360) offers G.711 A-law and µ-law at 8 kHz |
+| 1560 `OPSNAP` | the channel's snapshot (as `GET /api/v1/channels/N/snapshot.jpg`): 1561 with the JPEG as its body |
 | 1452 `OPTimeQuery` | the local time, `YYYY-MM-DD hh:mm:ss` |
 | 1413 / 1410 `OPMonitor` | live view, below |
-| 1040, 1046, 1400, 1450, 1460, 1476-1488, 1500, 1502, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
+| 1470 `AuthorityList` | the rights XM's clients tick, each standing for one of vigil's permissions: `Monitor_NN` / `Replay_NN` per channel (`live`, `playback`), `PTZControl`, `PtzConfig` (`ptz`), `IPCCamera`, `ChannelTitle`, `EncodeConfig`, `VideoConfig` (`cameras`), `RecordConfig`, `StorageManager` (`storage`), `NetConfig`, `CommConfig` (`network`), `GeneralConfig`, `SysInfo`, `QueryLog`, `DelLog`, `ShutDown`, `AutoMaintain`, `DefaultConfig`, `ImExport`, `SysUpgrade`, `AlarmConfig` (`system`), `Account` (`users`), `Backup` (`backup`), `Talk_01` (`talk`) |
+| 1472 `Users` / 1474 `Groups` | vigil's users (`Name`, `Group`, the group's rights, `Password` always empty, `Reserved` for the system account) and groups (`Name`, rights); `users` permission, else `Ret 107` |
+| 1476 / 1478 / 1480 group | `AddGroup`, `ModifyGroup` (its rights; a group keeps its name), `DelGroup` (`Name`; `Ret 103` while it has users); a right not listed above is ignored, any one of a permission's rights gives the permission; `users` permission |
+| 1484 / 1486 user | `ModifyUser` (the group only: `Ret 102` when the name or a password would change), `DelUser` (`Name`; the system account `Ret 107`); `users` permission |
+| 1482 / 1488 | `AddUser` and `ModifyPassword`: `Ret 102`, logged. XM's clients send only the 8-character hash of a password (above), and vigil keeps passwords of its own (`crypt()`) that a hash cannot make: users are added and passwords set on vigil's screen, its web page or the API |
+| 1460, 1520, 1532, 1540, 1590 | `Ret 107`: read-only |
 | anything else | `Ret 100` and nothing else, so a client does not wait; logged once |
 
 Replies carry the request's msgid + 1 and its sequence number. Each kind
@@ -703,6 +724,58 @@ Each stream has its own queue (1 MiB for a main stream, 256 KiB for a
 sub-stream; 16 streams and 6 MiB at most, claims beyond get `Ret 103`): a
 client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
+
+**Recordings.** `OPFileQuery` lists each segment of a camera's
+recording as XM devices list their files: `BeginTime`, `EndTime` (local),
+`FileLength` (KiB, hex), `DiskNo` 0, `SerialNo` 0 and a `FileName` in
+XM's shape, `/idea0/<day>/<channel 1-based>/<from>-<to>[<kind>][@<start,
+Unix seconds in hex>][<stream>].h264`, the kind `R` (recorded all the
+time), `M` (motion) or `A` (another event). A client plays one by
+claiming it (1424, `OPPlayBack` `Claim`, `Parameter.FileName` and
+`StartTime` / `EndTime`) and starting it (1420, `Start`, or
+`DownloadStart` for a download), the same two ways as live view: XM's
+clients claim on a new connection with the session's id (the start is
+answered, 1421), python-dvr claims and starts on the logged-in one (the
+start gets no answer, the data follow at once). The data are the
+recording's access units as XM frames (the same framing as live view,
+the recorded sound too where XM's frames can carry it): 1422 messages for
+a playback, paced by the recording's own times (`Pause`, `Continue`,
+`Fast` / `Slow` with `Parameter.Value` 2..8 as the speed, a gap in the
+recording not waited through), 1426 for a download, as fast as the client
+takes them; the end is an empty 1423. `Stop` / `DownloadStop` end it.
+Nothing is re-encoded or remuxed; the disk is read on the connection's
+own thread.
+
+**The channels' cameras.** `NetWork.RemoteDeviceV3` is each channel as an
+XM NVR's digital channel: `Enable`, and a `Decoder` with the camera
+(`IPAddress`, `Port`, `Channel` of an NVR/DVR from 0, `UserName`,
+`Protocol` `TCP` for NETIP, `ONVIF` or `RTSP`, `ConfName` the channel's
+name) or `null` for none; a local input of a DVR has no Decoder. The
+password is never sent: `PassWord` is empty, and written back empty (or
+`***`) it keeps the camera's own. Written (1040), the list is the channels
+in the client's order: an entry is the camera with that address and
+device channel (the same address on another port too), and a camera in
+another place moves there with its settings and recordings, what names
+its channel (schedules, disk groups, quotas, FTP uploads, alarm rules)
+following it, as the Channels page's Order does; `Enable` false switches
+it off without deleting it; a `Decoder` of `null` empties the channel, as
+does leaving it out of a shorter list. A camera is its address, device
+channel and `Protocol`: another protocol at the same address is a new
+camera. A new NETIP camera, or an RTSP one (`MainRtspUrl`: its host and
+port; `SubRtspUrl` a path on the same camera, else `Ret 103`), is written
+as given; a new ONVIF one is asked for its streams first, one at a time
+(the search's manual add), its channel keeping what it had until then.
+A local input stays where the mode puts it (`Ret 103` to moving it).
+
+**Talk.** A client claims talk (1434, `OPTalk` `Claim`, `Channel` the
+camera's channel from 0, the first when it names none: XM's own protocol
+has a device's speaker, not a channel's) and starts it (1430, `Start`),
+on the logged-in connection or, as live view, on a second one naming the
+session; its voice comes as 1432 messages of XM audio frames (`00 00 01
+FA`, codec 14 G.711 A-law or 10 µ-law, 8 kHz), decoded and sent to that
+camera's speaker the way the web page's talk is (vigil's talk: one talker
+a channel, `Ret 503` to another's claim while one talks; `talk.h`). `Stop`
+(1430) or the connection's end hangs up.
 
 **The LAN search.** On UDP 34569 it answers XM's search (msgid 1530) as XM
 devices do, with `NetWork.NetCommon`: the address, mask, gateway and MAC
@@ -1269,6 +1342,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/ip` | Change devices' addresses, or (`dry_run`) show the plan. |
 | `POST /api/v1/channels/<n>/assign` | Add a device found to channel n. |
 | `POST /api/v1/channels/<n>/events` | Events of channel n's camera, reported from outside ([below](#post-apiv1channelsnevents)). |
+| `POST /api/v1/channels/swap` | `{"a": 1, "b": 2}`: channels a and b (1-based) trade cameras, an empty channel too, as the Channels screen's order arrows: each camera keeps its settings and recordings, and the schedules, quotas, disk groups, FTP uploads and alarm rules naming its channel follow it. `409` for an analog input (its place is the Mode's). Permission: `cameras`. |
 | `GET /api/v1/channels/<n>/snapshot.jpg` | A picture of channel n now, `image/jpeg` ([Snapshots](#snapshots)). |
 | `POST /api/v1/channels/<n>/snapshot` | A picture of channel n, kept in the snapshot directory. |
 | `GET /api/v1/snapshots` | The kept pictures, newest first. |
@@ -2726,8 +2800,8 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 | `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
 | `GET /api/v1/record/segments?camera=&stream=&from=&to=` | `{"camera", "stream", "from", "to", "segments": [{"from", "to", "bytes", "kind", "events"}]}`: the recording's segments (`record.block`, docs/recording.md "Segments": what a recorder lists as its files) overlapping the range, in time order and whole (one that began more than 6 h before `from` is given from there); `kind` `continuous` or `event` (recorded for an event); `events` the event types during it (`["motion"]`); `bytes` its video's. A segment ends where the next begins or at a gap; the spans' timeline is not cut by them. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events), `disk`, and `plate`: a licence plate read, with its `plate` when the plates' log has it); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
-| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). |
-| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. |
+| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). `audio=0`: the picture alone whatever the sound, for keyframes-only fragments (`keys=1`). |
+| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. `keys=1`: keyframes only, for fast playback: each fragment that starts with a keyframe as a fragment of that picture alone, lasting the whole fragment, with no sound (take the init with `audio=0`); the others left out. `audio=0`: the sound hidden (a `free` box), to go with an init taken with `audio=0`. |
 | `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`, `CAM1_sub_…` for a sub-stream): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |
 | `DELETE /api/v1/record/recordings?camera=&stream=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) and `stream` (`main`, `sub`; none: both) wholly inside the range: `{"freed": n}`. Needs `storage`. |
 | `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only`, not by its role) becomes this one's: every such target, or the one named; answered with the status. `409` when there is none. Needs `storage`. |

@@ -11857,8 +11857,10 @@ static void test_playback_page(void)
     psettle(200);
     CHECK(pstatus().paused && g_fdec[0].sent > sent, "'.': a picture forward");
 
-    /* Speeds: up to 64x every picture (this decoder keeps up), 128x
-     * keyframes; at 8x Auto takes the sub-stream, recorded that day. */
+    /* Speeds: 8x every picture (this decoder keeps up); from 16x this
+     * recording's keyframes alone come at 16 a second or more, smooth, and
+     * only they are decoded; 128x keyframes. The stream stays the one
+     * chosen: the speed never changes it. */
     click_obj(pbtn(&ui_icon_pb_faster));
     CHECK(find("2x", 0) && !pstatus().paused, "Faster: 2x, playing");
     key_with(KEY_LEFTSHIFT, KEY_EQUAL);
@@ -11866,33 +11868,37 @@ static void test_playback_page(void)
     psettle(200);
     st = pstatus();
     CHECK(find("8x", 0) && !st.keyframes && st.speed == 8 * UI_PLAY_Q, "8x: every picture, not said keyframes");
-    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "8x: Auto on the sub-stream (%s)",
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN), "8x: still the main stream (%s)",
           btn_text("Auto ("));
-    static const char *const k_up[] = { "16x", "32x", "64x" };
+    static const char *const k_up[] = { "16x keyframes", "32x keyframes", "64x keyframes" };
     for (int i = 0; i < 3; ++i) {
         key_with(KEY_LEFTSHIFT, KEY_EQUAL);
-        psettle(100);
-        CHECK(find(k_up[i], 0) && !pstatus().keyframes, "%s: every picture", k_up[i]);
+        pplay(300);
+        move_to(300, 200);
+        psettle(200);
+        st = pstatus();
+        CHECK(find(k_up[i], 0) && st.keyframes && !st.fell_back, "%s: keyframes alone, smooth, not fallen back",
+              k_up[i]);
     }
     key_with(KEY_LEFTSHIFT, KEY_EQUAL);
     psettle(100);
     CHECK(find("128x keyframes", 0) && pstatus().keyframes, "128x: keyframes, said");
     key_with(KEY_LEFTSHIFT, KEY_EQUAL);
     CHECK(find("128x keyframes", 0), "128x the fastest");
-    /* 64x on a decoder of 50 pictures a second (the sub-stream has three a second: 192): it falls behind and goes
+    /* 8x on a decoder of 50 pictures a second: it falls behind and goes
      * to keyframes, said. */
     seek_page(AT(14, 26, 10));
-    key(KEY_MINUS);
+    for (int i = 0; i < 4; ++i) key(KEY_MINUS);
     __atomic_store_n(&g_fdec_rate, 50, __ATOMIC_SEQ_CST);
     for (int i = 0; i < 40 && !pstatus().fell_back; ++i) pplay(100);
     st = pstatus();
-    CHECK(st.fell_back && st.keyframes && st.speed == 64 * UI_PLAY_Q, "64x on a slow decoder: fell back (%d %d)",
+    CHECK(st.fell_back && st.keyframes && st.speed == 8 * UI_PLAY_Q, "8x on a slow decoder: fell back (%d %d)",
           st.fell_back, st.keyframes);
     move_to(300, 200);
     psettle(200);
-    CHECK(find("64x keyframes", 0), "said: 64x keyframes");
+    CHECK(find("8x keyframes", 0), "said: 8x keyframes");
     __atomic_store_n(&g_fdec_rate, 0, __ATOMIC_SEQ_CST);
-    for (int i = 0; i < 6; ++i) click_obj(pbtn(&ui_icon_pb_slower));
+    for (int i = 0; i < 3; ++i) click_obj(pbtn(&ui_icon_pb_slower));
     psettle(200);
     CHECK(find("1x", 0) && !pstatus().keyframes && !strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN),
           "Slower: back to 1x, the main stream");
