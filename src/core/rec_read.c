@@ -858,6 +858,64 @@ int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps,
             int64_t r = pl->arate, v = (int64_t)t * r / 90000 + ((int64_t)m.a_tfdt - (int64_t)m.tfdt * r / 90000);
             ta = v > 0 ? (uint64_t)v : 0;
         }
+        if (gaps & REC_SEND_KEYS) {
+            mp4_sample_t k;
+            mp4_moof_sample(mf, &m, 0, &k);
+            uint64_t at = x->off + m.data_offset;
+            free(mf);
+            if (!m.n || (k.flags & 0x10000) || m.data_offset + (uint64_t)k.size > x->size)
+                continue;                               /* not a keyframe first */
+            /* The keyframe lasts its whole GOP: a GOP longer than a
+             * fragment (record.fragment_s, a full fragment) goes on in
+             * fragments that do not start with a keyframe, which are left
+             * out, so it lasts over them too, else the timeline has holes
+             * and a player stops at each. */
+            uint64_t dur = m.dur;
+            int j = i + 1;
+            while (j < pl->n && !pl->p[j].key) ++j;
+            if (j > i + 1) {
+                const rec_piece_t *y = &pl->p[j - 1];
+                rec_frag_data_t yd;
+                uint64_t xs = x->chunk_start_us + (uint64_t)x->t_ms * 1000;
+                uint64_t ys = y->chunk_start_us + (uint64_t)y->t_ms * 1000;
+                if (ys > xs && rec_q_read(view, y, 1, &yd) == 0) {
+                    dur = (ys - xs) * 9 / 100 + yd.m.dur;
+                    rec_frag_data_free(&yd);
+                }
+            }
+            k.dur = dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur;
+            k.cts = 0;
+            k.flags = 0x02000000;                       /* depends on no other */
+            uint8_t head[512];
+            size_t hl = mp4_moof_size(1, 0);
+            if (hl + 8 > sizeof head) {
+                rc = -1;
+                break;
+            }
+            mp4_moof_build(head, seq0 + (uint32_t)i, t, &k, 1, 0);
+            uint32_t ml = 8 + k.size;
+            head[hl] = (uint8_t)(ml >> 24);
+            head[hl + 1] = (uint8_t)(ml >> 16);
+            head[hl + 2] = (uint8_t)(ml >> 8);
+            head[hl + 3] = (uint8_t)ml;
+            memcpy(head + hl + 4, "mdat", 4);
+            if (gaps & REC_SEND_SIZE) {
+                rc = fn(user, NULL, hl + 8 + k.size);
+                continue;
+            }
+            rc = fn(user, head, hl + 8);
+            for (uint32_t done = 0; !rc && done < k.size;) {
+                uint32_t n = k.size - done < COPY_BLOCK ? k.size - done : COPY_BLOCK;
+                if (pread_all(fd, buf, n, (off_t)(at + done)) < 0) {
+                    rc = -1;
+                    break;
+                }
+                rc = fn(user, buf, n);
+                done += n;
+            }
+            if (!rc && !still_there(p, x)) rc = -1;
+            continue;
+        }
         mp4_moof_patch_av(mf, &m, seq0 + (uint32_t)i, t, ta);
         if (gaps & REC_SEND_NO_AUDIO) mp4_moof_hide_audio(mf, &m);
         rc = fn(user, mf, msz);

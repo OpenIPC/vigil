@@ -22,7 +22,6 @@
   async function page(pane) {
     const [targets, groups, cams] = await Promise.all([VG.get('/config/record_targets'), VG.get('/config/record_groups'),
       VG.get('/config/cameras')]);
-    pane.appendChild(h('h2', 'Disk groups'));
     pane.appendChild(h('p.lead', 'Each channel\'s main stream, sub-stream and snapshots go to a group\'s disks: the video to the disk ' +
       'with the most room, the oldest of the group making room when all are full; snapshots beside the group\'s recordings. ' +
       'A group whose disks are all redundant keeps a second copy of the channels set to it (Copy).'));
@@ -99,7 +98,7 @@
           names.splice(gi, 1);
           fix();
           draw();
-        } } }, 'Delete');
+        } } }, VG.icon('trash'), 'Delete');
         return h('tr', h('td', inp), h('td.muted', disks.length ? disks.join(', ') + (redundant(gi) ? ' (a copy)' : '') : 'No disk: what is set to it is not recorded'), h('td', del));
       }));
       const add = h('button', { type: 'button', on: { click: () => {
@@ -156,7 +155,7 @@
       for (let c = 0; c < n; ++c) if (sel[col][c] === gi) chs.push(c + 1);
       return chs.length && chs.length === n ? 'all' : chs.join(',');
     };
-    pane.appendChild(h('div.acts.sticky', h('button.primary', { type: 'button', on: { click: async () => {
+    pane.appendChild(VG.saveBar(async () => {
       const t = targets.map((x, k) => (x.role === 'read-only' ? x : Object.assign({}, x, { group: names[tgroup[k]] })));
       let r = await VG.api('PUT', '/config/record_targets', t);
       if (r.ok) {
@@ -172,9 +171,9 @@
       if (!r.ok) { VG.toast('Not saved: ' + ((r.data && r.data.errors && r.data.errors[0] && r.data.errors[0].message) || VG.why(r)), 'bad'); return; }
       VG.toast('Saved', 'ok');
       VG.route();
-    } } }, 'Save'), h('button', { type: 'button', on: { click: () => VG.route() } }, 'Cancel')));
+    }, () => VG.route()));
     return null;
   }
 
-  VG.subpage({ group: 'storage', id: 'groups', title: 'Disk groups', perm: 'storage', render: page, order: 12 });
+  VG.subpage({ group: 'storage', id: 'groups', title: 'Disk Groups', perm: 'storage', render: page, order: 60, icon: 'storage' });
 })();

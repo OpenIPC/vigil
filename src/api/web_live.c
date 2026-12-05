@@ -354,12 +354,16 @@ static void play(viewer_t *v, const cJSON *o)
     const cJSON *codecs = cJSON_GetObjectItemCaseSensitive(o, "codecs");
     const cJSON *tiles = cJSON_GetObjectItemCaseSensitive(o, "tiles"), *e;
     pthread_mutex_lock(&v->ops);
+    /* What the browser plays changed (its software H.265 decoder came up,
+     * or failed): see `stale` below. */
+    int recodec = 0;
     if (cJSON_IsArray(codecs)) {
         unsigned b = 0;
         cJSON_ArrayForEach(e, codecs) if (cJSON_IsString(e)) {
             if (!strcmp(e->valuestring, "h264")) b |= codec_bit(VG_CODEC_H264);
             if (!strcmp(e->valuestring, "h265")) b |= codec_bit(VG_CODEC_H265);
         }
+        recodec = b != v->codecs;
         v->codecs = b;
     }
     int asked[LIVE_TILES] = { 0 };
@@ -378,7 +382,14 @@ static void play(viewer_t *v, const cJSON *o)
         int ch = cam->valueint ? cam->valueint - 1 : STREAM_TAP_ZERO;
         int sub = ch != STREAM_TAP_ZERO && !(cJSON_IsString(st) && !strcmp(st->valuestring, "main"));
         asked[t->id] = 1;
-        int same = t->want && t->ch == ch && t->sub == sub;
+        /* After a change of what the browser plays: a tile on the other
+         * stream than asked for, or on a codec it no longer plays (its
+         * software decoder failed), is opened again. */
+        vg_codec_t now_c = VG_CODEC_NONE;
+        int stale = recodec && t->tap &&
+                    (t->cur_sub != t->sub ||
+                     (stream_tap_info(t->ch, t->cur_sub, NULL, &now_c) == 0 && !(v->codecs & codec_bit(now_c))));
+        int same = t->want && t->ch == ch && t->sub == sub && !stale;
         pthread_mutex_lock(&g_lock);
         t->keys_only = cJSON_IsTrue(keys);
         pthread_mutex_unlock(&g_lock);

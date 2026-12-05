@@ -1379,6 +1379,98 @@ static void test_power_cut(int all)
     rm_rf(dir);
 }
 
+/* ---- keyframes only (REC_SEND_KEYS: /record/fragments?keys=1) -------------------------- */
+
+typedef struct {
+    uint8_t *b;
+    size_t   n, cap;
+    uint64_t counted;                   /* REC_SEND_SIZE's lengths */
+} msink_t;
+
+static int to_mem(void *user, const void *data, size_t len)
+{
+    msink_t *m = user;
+    if (!data) {
+        m->counted += len;
+        return 0;
+    }
+    if (m->n + len > m->cap) {
+        size_t c = (m->n + len) * 2;
+        uint8_t *nb = realloc(m->b, c);
+        if (!nb) return -1;
+        m->b = nb;
+        m->cap = c;
+    }
+    memcpy(m->b + m->n, data, len);
+    m->n += len;
+    return 0;
+}
+
+/* A 2 s GOP in 1 s fragments (record.fragment_s 1): the GOP goes on in
+ * fragments that do not start with a keyframe. Keyframes only: a moof
+ * and an mdat for each keyframe, its one sample lasting the whole GOP,
+ * so one keyframe ends where the next begins (no holes); the sizes
+ * counted first (REC_SEND_SIZE) are the bytes sent. */
+static void test_send_keys(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/sendkeys", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 4);
+    cfg.fragment_s = 1;
+    mount_full(&p, &cfg);
+    uint64_t t = T0;
+    for (int i = 0; i < 250; ++i, t += FRAME) {
+        int key = i % 50 == 0;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = g_h264.au[key ? 0 : 1 + i % 20].p,
+                       .len = g_h264.au[key ? 0 : 1 + i % 20].len, .pts_us = t, .key = key };
+        rec_au_t *a = rec_au_from(0, 0, &au, t, 0);
+        rec_pool_put(&p, a);
+        free(a);
+        if (i % 25 == 24) rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    }
+    rec_pool_unmount(&p);
+    mount_full(&p, &cfg);
+    rec_plan_t pl;
+    int pr = rec_q_plan(&p, 1, 0, T0, T0 + 10000000, 0, 0, &pl);
+    int nkey = 0, nplain = 0;
+    for (int i = 0; pr == 0 && i < pl.n; ++i) pl.p[i].key ? ++nkey : ++nplain;
+    CHECK(pr == 0 && nkey >= 4 && nplain >= nkey, "keys: a 2 s GOP in 1 s fragments (%d with a keyframe, %d without)",
+          nkey, nplain);
+    msink_t m = { 0 };
+    int s1 = pr == 0 ? rec_q_send(&p, &pl, pl.first_tick, REC_GAPS_KEEP | REC_SEND_KEYS | REC_SEND_SIZE, 1, to_mem, &m)
+                     : -1;
+    int s2 = pr == 0 ? rec_q_send(&p, &pl, pl.first_tick, REC_GAPS_KEEP | REC_SEND_KEYS, 1, to_mem, &m) : -1;
+    CHECK(s1 == 0 && s2 == 0 && m.n && m.counted == m.n, "keys: the size counted is what is sent (%llu, %zu)",
+          (unsigned long long)m.counted, m.n);
+    int frags = 0, one = 1, holes = 0, keyok = 1;
+    uint64_t end = 0;
+    for (size_t at = 0; at + 8 <= m.n;) {
+        uint32_t sz = rec_be32(m.b + at);
+        if (sz < 8 || at + sz > m.n) break;
+        if (!memcmp(m.b + at + 4, "moof", 4)) {
+            mp4_moof_t mf;
+            if (mp4_moof_parse(m.b + at, sz, &mf) < 0) break;
+            mp4_sample_t sm;
+            mp4_moof_sample(m.b + at, &mf, 0, &sm);
+            one &= mf.n == 1;
+            keyok &= !(sm.flags & 0x10000);
+            if (frags && mf.tfdt != end) ++holes;
+            end = mf.tfdt + mf.dur;
+            ++frags;
+        }
+        at += sz;
+    }
+    CHECK(frags == nkey && one && keyok && !holes,
+          "keys: a fragment of one keyframe each (%d of %d), each lasting until the next (%d holes)", frags, nkey, holes);
+    free(m.b);
+    if (pr == 0) rec_plan_free(&pl);
+    rec_pool_unmount(&p);
+    rm_rf(dir);
+}
+
 /* ---- a 24-hour export with gaps --------------------------------------------------------- */
 
 typedef struct {
@@ -3096,6 +3188,7 @@ int main(int argc, char **argv)
     test_sub_streams();
     test_rebuild();
     test_bframes();
+    test_send_keys();
     test_export_day();
     test_pool_audio();
     test_pre_buffer();

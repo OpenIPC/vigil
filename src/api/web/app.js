@@ -45,6 +45,46 @@
     ptz: 'M12 3l3 3h-6z|M12 21l3 -3h-6z|M3 12l3 -3v6z|M21 12l-3 -3v6z|M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
     logs: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2|M9 3h6v4h-6z|M9 12h6|M9 16h6',
     mic: 'M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3z|M5 10a7 7 0 0 0 14 0|M8 21l8 0|M12 17l0 4',
+    // the on-screen UI's own (scripts/gen-icons.py: its main menu, the
+    // settings screens' left panes, the tables' rows, playback's controls)
+    ai: 'M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8|M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8|M17.5 16a3.5 3.5 0 0 0 0 -7h-.5|M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0|M6.5 16a3.5 3.5 0 0 1 0 -7h.5|M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10',
+    alarm: 'M8 16v-4a4 4 0 0 1 8 0v4|M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7|M6 17a1 1 0 0 1 1 -1h10a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1l0 -2',
+    operation: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0|M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M13.41 10.59l2.59 -2.59|M7 12a5 5 0 0 1 5 -5',
+    floppy: 'M6 4h10l4 4v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2|M10 14a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M14 4l0 4l-6 0l0 -4',
+    calendar: 'M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4|M14 18a4 4 0 1 0 8 0a4 4 0 1 0 -8 0|M15 3v4|M7 3v4|M3 11h16|M18 16.496v1.504l1 1',
+    adjust: 'M12 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M4 6l8 0|M16 6l4 0|M6 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M4 12l2 0|M10 12l10 0|M15 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M4 18l11 0|M19 18l1 0',
+    server: 'M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-2|M3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3l0 -2|M7 8l0 .01|M7 16l0 .01|M11 8h6|M11 16h6',
+    stethoscope: 'M6 4h-1a2 2 0 0 0 -2 2v3.5h0a5.5 5.5 0 0 0 11 0v-3.5a2 2 0 0 0 -2 -2h-1|M8 15a6 6 0 1 0 12 0v-3|M11 3v2|M6 3v2|M18 10a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+    pie: 'M10 3.2a9 9 0 1 0 10.8 10.8a1 1 0 0 0 -1 -1h-6.8a2 2 0 0 1 -2 -2v-7a.9 .9 0 0 0 -1 -.8|M15 3.5a9 9 0 0 1 5.5 5.5h-4.5a1 1 0 0 1 -1 -1v-4.5',
+    share: 'M13 19h-8a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v4|M16 22l5 -5|M21 21.5v-4.5h-4.5',
+    stack: 'M12 4l-8 4l8 4l8 -4l-8 -4|M4 12l8 4l8 -4|M4 16l8 4l8 -4',
+    usersgroup: 'M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M8 21v-1a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v1|M15 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M17 10h2a2 2 0 0 1 2 2v1|M5 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M3 13v-1a2 2 0 0 1 2 -2h2',
+    bellring: 'M10 5a2 2 0 0 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6|M9 17v1a3 3 0 0 0 6 0v-1|M21 6.727a11.05 11.05 0 0 0 -2.794 -3.727|M3 6.727a11.05 11.05 0 0 1 2.792 -3.727',
+    www: 'M19.5 7a9 9 0 0 0 -7.5 -4a8.991 8.991 0 0 0 -7.484 4|M11.5 3a16.989 16.989 0 0 0 -1.826 4|M12.5 3a16.989 16.989 0 0 1 1.828 4|M19.5 17a9 9 0 0 1 -7.5 4a8.991 8.991 0 0 1 -7.484 -4|M11.5 21a16.989 16.989 0 0 1 -1.826 -4|M12.5 21a16.989 16.989 0 0 0 1.828 -4|M2 10l1 4l1.5 -4l1.5 4l1 -4|M17 10l1 4l1.5 -4l1.5 4l1 -4|M9.5 10l1 4l1.5 -4l1.5 4l1 -4',
+    router: 'M3 15a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -4|M17 17l0 .01|M13 17l0 .01|M15 13l0 -2|M11.75 8.75a4 4 0 0 1 6.5 0|M8.5 6.5a8 8 0 0 1 13 0',
+    mail: 'M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10|M3 7l9 6l9 -6',
+    cloudnet: 'M3 20h7|M14 20h7|M10 20a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M12 16v2|M8 16.004h-1.343c-2.572 -.004 -4.657 -2.011 -4.657 -4.487c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-2.535',
+    traffic: 'M7 7a5 5 0 0 1 5 -5h0a5 5 0 0 1 5 5v10a5 5 0 0 1 -5 5h0a5 5 0 0 1 -5 -5z|M11 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M11 17a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
+    plug: 'M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5l1.5 -1.5z|M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5l-1.5 1.5z|M3 21l2.5 -2.5|M18.5 5.5l2.5 -2.5|M10 11l-2 2|M13 14l-2 2',
+    wifi: 'M12 18l.01 0|M9.172 15.172a4 4 0 0 1 5.656 0|M6.343 12.343a8 8 0 0 1 11.314 0|M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0',
+    info: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0|M12 9h.01|M11 12h1v4h1',
+    file: 'M14 3v4a1 1 0 0 0 1 1h4|M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z|M9 9l1 0|M9 13l6 0|M9 17l6 0',
+    pencil: 'M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4|M13.5 6.5l4 4',
+    'arrow-up': 'M12 5l0 14|M18 11l-6 -6|M6 11l6 -6',
+    'arrow-down': 'M12 5l0 14|M18 13l-6 6|M6 13l6 6',
+    trash: 'M4 7l16 0|M10 11l0 6|M14 11l0 6|M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12|M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3',
+    x: 'M18 6l-12 12|M6 6l12 12',
+    heartbeat: 'M3 12h4.5l1.5 -6l4 12l2 -9l1.5 3h4.5',
+    minus: 'M5 12l14 0',
+    stop: 'M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10',
+    slower: 'M21 5v14l-8 -7z|M10 5v14l-8 -7z',
+    faster: 'M3 5v14l8 -7z|M14 5v14l8 -7z',
+    antenna: 'M6 18l0 -3|M10 18l0 -6|M14 18l0 -9|M18 18l0 -12',
+    bellbolt: 'M13.5 17h-9.5a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6a2 2 0 1 1 4 0a7 7 0 0 1 4 6v1|M9 17v1a3 3 0 0 0 4.368 2.67|M19 16l-2 3h4l-2 3',
+    chartline: 'M4 19l16 0|M4 15l4 -6l4 2l4 -5l4 4',
+    // drawn here: the main menu's list and the brand's film
+    menu: 'M4 6l16 0|M4 12l16 0|M4 18l16 0',
+    film: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z|M8 4l0 16|M16 4l0 16|M4 8l4 0|M4 16l4 0|M4 12l16 0|M16 8l4 0|M16 16l4 0',
   };
   const SVGNS = 'http://www.w3.org/2000/svg';
   function icon(name, title) {
@@ -193,11 +233,52 @@
     });
   };
 
+  // A screen as the on-screen UI draws its settings (ui_settings.c): a
+  // header with Back and where this is ("Storage > Basic"), a column of
+  // the screen's sub-pages on the left, the page on the right. A page's
+  // Save and Cancel (.acts.sticky) show in the header, at its right, as
+  // the screen's do (app.css). opt: {crumbs: [..], back: '#/...',
+  // side: [{href, title, icon, cur, dim}]}; returns {root, pane, head}.
+  VG.frame = function (el, opt) {
+    const side = opt.side || [];
+    const crumbs = [];
+    (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', c)); });
+    const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), 'Back') : null, h('h1', crumbs));
+    const pane = h('div.pane');
+    const aside = side.length > 1 ? h('aside', side.map((x) => {
+      const a = h('a', { href: x.href, title: x.dim ? 'not available yet' : '' }, x.icon ? icon(x.icon) : null, h('span', x.title));
+      if (x.cur) { a.classList.add('cur'); a.setAttribute('aria-current', 'page'); }
+      if (x.dim) a.classList.add('dim');
+      return a;
+    })) : null;
+    const root = h('div.set' + (aside ? '' : '.wide'), head, aside, pane);
+    el.appendChild(root);
+    if (aside && window.innerWidth <= 720) {
+      const cs = aside.querySelector('a.cur');
+      if (cs && cs.scrollIntoView) cs.scrollIntoView({ inline: 'center', block: 'nearest' });
+    }
+    return { root, pane, head };
+  };
+
   VG.toast = function (text, kind) {
     const t = h('div', { class: kind || '' }, text);
     document.getElementById('toast').appendChild(t);
     setTimeout(() => t.remove(), kind === 'bad' ? 6000 : 3000);
   };
+
+  // ---- the clock -------------------------------------------------------------------
+  // The recorder's, as its screen shows it in every header: the status's
+  // `time` and how far the browser's clock is from it.
+  let skew = 0;
+  const p2 = (n) => String(n).padStart(2, '0');
+  function clock() {
+    const c = document.getElementById('clock');
+    if (!c) return;
+    const d = new Date(Date.now() + skew);
+    c.textContent = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '  ' +
+      p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+  }
+  VG.on('status', (st) => { if (st && st.time) skew = st.time * 1000 - Date.now(); clock(); });
 
   // ---- pushed status and events --------------------------------------------------
   let ws = null, wsRetry = 0;
@@ -251,6 +332,38 @@
     });
   }
   later('backup', 'Backup', 'backup', 'playback', '/backup', 'copying recordings to a disk or a share.', 30);
+  later('ai', 'AI', 'ai', 'live', '/ai/events?limit=1', 'what the cameras detect, the event search and the licence plates.', 31);
+  later('alarm', 'Alarm', 'alarm', 'live', '/alarms', 'the live alarms and the alarm rules and actions.', 32);
+  for (const id of ['backup', 'ai', 'alarm']) VG.pages[id].nav = false;
+
+  // ---- the main menu -----------------------------------------------------------------
+  // As on the screen (ui_menu.c): six cards, then MANAGEMENT's five
+  // settings screens, each a link.
+  const CARDS = [
+    ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
+    ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/ai', 'live', '--vg-color-icon-ai', 'ai'],
+    ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/alarm', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
+    ['backup', 'BACKUP', 'Search and back up video files.', '#/backup', 'playback', '--vg-color-icon-backup', 'backup'],
+    ['display', 'DISPLAY', 'Output resolution and display settings.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
+  ];
+  const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
+    ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];
+  VG.page({
+    id: 'menu', title: 'Main menu', icon: 'menu', order: 15,
+    render(el) {
+      const cards = CARDS.map(([id, t, text, href, perm, color, ic]) => {
+        const p = VG.pages[id];
+        const off = (perm && !VG.can(perm)) || (p && p.avail === false);
+        const a = h('a.card', { href, title: off ? (perm && !VG.can(perm) ? 'Your group has no ' + perm + ' permission' : 'Not in the web interface yet') : '' },
+          h('span.ic', { style: { color: 'var(' + color + ')' } }, icon(ic)), h('span.tx', h('b', t), h('span', text)));
+        if (off) a.classList.add('off');
+        return a;
+      });
+      el.appendChild(h('div.menu', h('div.cards', cards), h('h3', 'MANAGEMENT'),
+        h('div.mgmt', MGMT.map(([t, href, ic]) => h('a', { href }, icon(ic), t)))));
+    },
+  });
 
   const main = () => document.getElementById('main');
 
@@ -265,7 +378,7 @@
       const a = h('a', { href: '#/' + p.id, title: p.title + (p.avail === false ? ': not available yet' : '') },
         icon(p.icon), h('span', p.title));
       if (p.avail === false) a.classList.add('na');
-      if (cur && cur.id === p.id) a.classList.add('cur');
+      if (cur && (cur.id === p.id || cur.navAs === p.id)) a.classList.add('cur');
       nav.appendChild(a);
     }
   }
@@ -277,10 +390,18 @@
     const r = await VG.api('GET', p.probe);
     p.avail = r.status === 404 || r.status === 0 ? false : r.status === 403 ? 'hidden' : true;
     buildNav();
+    if (cur && cur.id === 'menu') route();         // its cards say what is not here
   }
 
+  // Routes that moved (a bookmark of an older page): fn(parts) -> the
+  // route now, or null. The old one is replaced in the history.
+  VG.aliases = [];
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+    for (const fn of VG.aliases) {
+      const to = fn(parts);
+      if (to) { location.replace(to); return; }
+    }
     const p = VG.pages[parts[0]];
     if (!p) {
       // the first page this user may open: the live view, or the settings
@@ -310,6 +431,9 @@
     if (r.status === 401) { location.href = '/login'; return; }
     VG.me = await r.json();
     document.getElementById('user').textContent = VG.me.user;
+    document.getElementById('brand').prepend(icon('film'));
+    document.getElementById('user').before(icon('user'));
+    setInterval(clock, 1000);
     started = true;
     statusWs();
     // The first status, before the WebSocket's.

@@ -39,6 +39,25 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
                ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/src/api/web/talk-worklet.js
                ${CMAKE_SOURCE_DIR}/web/theme.css)
+# H.265 in software for browsers without it (live.js): OpenIPC's
+# hevc-wasm, a submodule, served from the recorder as built there (MIT;
+# its de265.wasm is libde265's, LGPL-3.0: COPYING.libde265 beside it).
+# About 150 KB compressed. Off: no software decoder, H.264 where the
+# camera has it, as before.
+option(VIGIL_WEB_HEVC "Serve OpenIPC's H.265 WebAssembly decoder to browsers without H.265" ON)
+set(_hevc_dist ${CMAKE_SOURCE_DIR}/third_party/hevc-wasm/dist)
+if(VIGIL_WEB_HEVC)
+  if(EXISTS ${_hevc_dist}/de265.wasm)
+    # libde265's licence goes with the WebAssembly made from it, served
+    # beside it (/COPYING.libde265).
+    list(APPEND _web_serve ${_hevc_dist}/decoder-worker.js ${_hevc_dist}/demux.js ${_hevc_dist}/paint.js
+                           ${_hevc_dist}/de265.js ${_hevc_dist}/de265.wasm
+                           ${CMAKE_SOURCE_DIR}/third_party/hevc-wasm/COPYING.libde265)
+  else()
+    message(STATUS "web interface: third_party/hevc-wasm is missing (git submodule update --init); "
+                   "no software H.265 for browsers")
+  endif()
+endif()
 find_program(VIGIL_GZIP gzip)
 set(_web_gz "")
 if(VIGIL_GZIP)

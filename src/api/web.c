@@ -435,7 +435,7 @@ static void common_headers(struct mg_connection *conn, const char *cache)
      * login form, which origin_ok must refuse. */
     mg_response_header_add(conn, "Referrer-Policy", "same-origin", -1);
     mg_response_header_add(conn, "Content-Security-Policy",
-                           "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                           "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; "
                            "img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; "
                            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'", -1);
 }

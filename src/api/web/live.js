@@ -37,13 +37,100 @@
   }
   VG.playable = playable;
 
+  // H.265 in software, for a browser whose own decoder will not take it
+  // (Chrome on Linux, Firefox): OpenIPC's hevc-wasm (libde265 built for
+  // WebAssembly, third_party/hevc-wasm), built into vigild and served from
+  // the recorder, so it works on a network with no way out. Its worker
+  // decodes the same fMP4 this page gets and paints a <canvas> through
+  // WebGL; nothing frame-sized crosses a thread. It needs no secure page
+  // (an OffscreenCanvas, not WebCodecs), but costs the viewer's CPU: a
+  // 1080p main stream is a few ms a picture, 4K much more.
+  let hevcProbe = null;
+  function hevcAvailable() {
+    if (hevcProbe) return hevcProbe;
+    const can = typeof Worker === 'function' && typeof WebAssembly === 'object' && typeof OffscreenCanvas === 'function' &&
+      typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function';
+    hevcProbe = !can ? Promise.resolve(false)
+      : fetch('/decoder-worker.js', { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' }).then((r) => r.ok).catch(() => false);
+    return hevcProbe;
+  }
+  VG.hevcAvailable = hevcAvailable;
+
+  // One tile's software player: the worker in its feed mode, this page
+  // handing it the init segment and the fragments as they come.
+  const PENDING_MAX = 4 << 20;          // bytes a tile holds while its decoder loads
+  class SoftPlayer {
+    constructor(canvas, onState, onPlaying, onFail) {
+      this.ready = false; this.pending = [];
+      const fail = (why) => { onState(why); if (onFail) onFail(why); };
+      this.w = new Worker('/decoder-worker.js', { type: 'module' });
+      this.w.onmessage = (e) => {
+        const m = e.data || {};
+        if (m.type === 'feed') {
+          this.ready = true;
+          for (const [msg, tr] of this.pending) this.w.postMessage(msg, tr);
+          this.pending = [];
+        } else if (m.type === 'state' && m.state === 'playing') onPlaying();
+        else if (m.type === 'state' && m.state === 'mjpeg') fail('The software H.265 decoder stopped (' + (m.detail || 'unknown') + ').');
+        else if (m.type === 'stats' && m.stats) {
+          // on the canvas, for a look in the browser's tools (and the tests)
+          canvas.dataset.frames = m.stats.frames;
+          canvas.dataset.decodeMs = Math.round(m.stats.decodeMs || 0);
+          canvas.dataset.dropped = m.stats.dropped;
+        }
+      };
+      this.timer = setInterval(() => { if (this.ready) this.w.postMessage({ type: 'stats' }); }, 2000);
+      this.w.onerror = () => fail('The software H.265 decoder did not start.');
+      const off = canvas.transferControlToOffscreen();
+      this.w.postMessage({ type: 'start', feed: true, url: '', canvas: off }, [off]);
+    }
+    // The worker drops what comes before it said it takes the feed (it is
+    // still loading the decoder): held here until then, PENDING_MAX bytes
+    // at most a tile; past that the pictures held go (the init stays) and
+    // the next keyframe starts again.
+    send(msg, tr, bytes) {
+      if (this.ready) { this.w.postMessage(msg, tr || []); return; }
+      if (bytes && this.pendingBytes + bytes > PENDING_MAX) {
+        this.pending = this.pending.filter(([m]) => m.kind !== 3);
+        this.pendingBytes = 0;
+        this.wantKey = true;
+        return;
+      }
+      this.pending.push([msg, tr || []]);
+      this.pendingBytes = (this.pendingBytes || 0) + (bytes || 0);
+    }
+    init(buf) { this.send({ type: 'reset' }); this.send({ type: 'msg', data: buf, kind: 2 }, [buf]); }
+    media(buf, key) {
+      if (this.wantKey && !key) return;
+      this.wantKey = false;
+      this.send({ type: 'msg', data: buf, kind: 3 }, [buf], buf.byteLength);
+    }
+    destroy() {
+      clearInterval(this.timer);
+      try { this.w.postMessage({ type: 'destroy' }); } catch (e) { /* gone */ }
+      this.w.terminate();
+    }
+  }
+
   // One tile's player: an init segment, then fragments, appended in order.
   class Player {
-    constructor(video, onState) { this.v = video; this.onState = onState; this.q = []; this.bytes = 0; this.ms = null; }
+    constructor(video, onState, onPlaying) {
+      this.v = video; this.onState = onState; this.onPlaying = onPlaying || (() => {});
+      this.q = []; this.bytes = 0; this.ms = null; this.soft = null; this.canvas = null;
+    }
     track(m) {
       this.reset();
       this.mime = 'video/mp4; codecs="' + m.codecs + '"';
       const MS = window.MediaSource || window.ManagedMediaSource;
+      if (m.codec === 'h265' && this.softOk && !(MS && MS.isTypeSupported(this.mime))) {
+        // A canvas each time: one handed to a worker cannot be taken back.
+        this.canvas = document.createElement('canvas');
+        this.canvas.className = 'soft';
+        this.v.parentNode.insertBefore(this.canvas, this.v);
+        this.v.classList.add('hidden');
+        this.soft = new SoftPlayer(this.canvas, this.onState, this.onPlaying, this.onSoftFail);
+        return;
+      }
       if (!MS || !MS.isTypeSupported(this.mime)) {
         this.onState('This browser cannot play ' + (m.codec === 'h265' ? 'H.265' : m.codecs) + '.');
         return;
@@ -62,8 +149,12 @@
         this.pump();
       }, { once: true });
     }
-    init(buf) { this.initBuf = buf; this.q = []; this.bytes = 0; this.wantKey = false; this.pump(); }
+    init(buf) {
+      if (this.soft) { this.soft.init(buf); return; }
+      this.initBuf = buf; this.q = []; this.bytes = 0; this.wantKey = false; this.pump();
+    }
     media(buf, key) {
+      if (this.soft) { this.soft.media(buf, key); return; }
       if (!this.ms) return;
       // Too much waiting (a tab in the background, a slow decoder): drop
       // it all and start again at a keyframe; the server does the same
@@ -103,12 +194,16 @@
       if (b.start(0) < until - 2) { try { sb.remove(0, until); } catch (e) { /* busy */ } }
     }
     reset() {
+      if (this.soft) { this.soft.destroy(); this.soft = null; }
+      if (this.canvas) { this.canvas.remove(); this.canvas = null; this.v.classList.remove('hidden'); }
       this.q = []; this.bytes = 0; this.initBuf = null; this.sb = null;
       if (this.ms && this.ms.readyState === 'open') { try { this.ms.endOfStream(); } catch (e) { /* closed */ } }
       this.ms = null;
       if (this.v.getAttribute('src')) { this.v.removeAttribute('src'); this.v.load(); }
     }
   }
+
+  VG.SoftPlayer = SoftPlayer;     // playback.js plays recordings with it too
 
   // ---- talking to a camera --------------------------------------------------------------
   // One talk at a time from this page: the microphone (getUserMedia, which
@@ -219,6 +314,7 @@
     let layout = VG.load('layout', 4), page = VG.load('page', 0), big = null;
     if (LAYOUTS.indexOf(layout) < 0) layout = 4;
     const codecs = playable();
+    let soft = false;          // H.265 decoded in software here (hevcAvailable)
     const ev = {};             // camera -> Set of events held now
     const tiles = [];          // shown: {el, video, player, cam, ...}
     let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0, ptzStop = null;
@@ -226,13 +322,17 @@
     const talkCaps = {};       // camera -> GET .../talk's answer
 
     const grid = h('div.grid');
-    const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } }, String(n)));
+    // the screen's bar (ui_live.c): Main menu, the layouts by their grid, the pages
+    const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
+      Math.sqrt(n) + 'x' + Math.sqrt(n)));
     const prev = h('button', { title: 'Previous cameras', on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: 'Next cameras', on: { click: () => setPage(page + 1) } }, icon('next'));
-    const which = h('span.muted');
+    const which = h('span.which');
+    const counts = h('span.muted');
     const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), ' All cameras');
     const note = h('span.muted', codecs.indexOf('h265') < 0 ? 'H.265: not in this browser (H.264 sub-streams shown where there are)' : '');
-    const tools = h('div.tools', backBtn, lbtn, prev, which, next, h('span.sp'), note);
+    const tools = h('div.tools', h('a.btn', { href: '#/menu' }, icon('menu'), 'Main menu'), h('span.sep'), backBtn, lbtn,
+      h('span.sep'), prev, which, next, h('span.sp'), note, counts);
     const root = h('div.live', tools, grid);
     el.appendChild(root);
 
@@ -267,7 +367,9 @@
       t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, t.talkBar,
         h('div.btns', t.mic, sn, en, fs));
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
-      t.player = new Player(video, (why) => { t.why = why; paint(t); });
+      t.player = new Player(video, (why) => { t.why = why; paint(t); }, () => { t.playing = true; t.why = ''; paint(t); });
+      t.player.softOk = soft;
+      t.player.onSoftFail = softFailed;
       video.addEventListener('playing', () => { t.playing = true; t.why = ''; paint(t); });
       video.addEventListener('waiting', () => { /* a late picture: the next one comes */ });
       return t;
@@ -289,7 +391,15 @@
       else if (!t.playing) m = liveMsg;
       t.msg.textContent = m;
       t.msg.classList.toggle('hidden', !m);
-      t.video.classList.toggle('hidden', !wanted(c));
+      // as the screen colours it: on the way orange, lost red
+      t.msg.classList.toggle('warn', !t.why && c.status === 'connecting');
+      t.msg.classList.toggle('bad', !t.why && (c.status === 'error' || c.status === 'offline' || c.status === 'no_video' || c.status === 'auth'));
+      // LIVE n/m: the channels with a camera, how many of them are live
+      const all = channels().filter((x) => x.status !== 'empty');
+      counts.textContent = all.length ? 'LIVE ' + all.filter((x) => x.status === 'live').length + '/' + all.length : '';
+      // the software decoder's canvas, when it plays, in the video's place
+      t.video.classList.toggle('hidden', !wanted(c) || !!t.player.soft);
+      if (t.player.canvas) t.player.canvas.classList.toggle('hidden', !wanted(c));
     }
 
     // The tile's microphone: held, it talks while held; a short click
@@ -381,7 +491,8 @@
       lbtn.forEach((b, i) => b.classList.toggle('on', !big && LAYOUTS[i] === layout));
       backBtn.classList.toggle('hidden', !big);
       const last = Math.min(count(), first + n - 1);
-      which.textContent = big ? 'CAM' + big + ', main stream' : 'Cameras ' + first + (last > first ? '–' + last : '');
+      which.textContent = big ? 'CAM' + big + ', main stream' : (page + 1) + ' / ' + pages();
+      which.title = big ? '' : 'Cameras ' + first + (last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
       play();
       if (big && VG.can('ptz')) ptzPanel(tiles[0]);
@@ -546,6 +657,33 @@
 
     build();
     connect();
+    // The software decoder failed (it would not start, or stopped): not
+    // offered again on this page; the tiles are asked for again without
+    // H.265, so the server gives the other stream where there is one.
+    function softFailed() {
+      if (!soft) return;
+      soft = false;
+      const i = codecs.indexOf('h265');
+      if (i >= 0) codecs.splice(i, 1);
+      for (const t of tiles) {
+        t.player.softOk = false;
+        if (t.player.soft) t.player.reset();
+      }
+      note.textContent = 'H.265: the software decoder failed in this browser (H.264 sub-streams shown where there are)';
+      play();
+    }
+    // No H.265 in the browser: the software decoder, if this browser can
+    // run it; the server is then asked for the H.265 streams again.
+    if (codecs.indexOf('h265') < 0) {
+      hevcAvailable().then((yes) => {
+        if (!yes || closed) return;
+        soft = true;
+        codecs.push('h265');
+        for (const t of tiles) t.player.softOk = true;
+        note.textContent = 'H.265: decoded in software in this browser (uses its CPU)';
+        play();
+      });
+    }
     return () => {
       closed = true;
       if (ptzStop) ptzStop();
