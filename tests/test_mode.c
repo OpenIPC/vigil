@@ -715,6 +715,43 @@ static void test_auto_split(void)
     CHECK(chmode_auto_split(172, 128, 32 * 1024, 172, 256, 8) == CHMODE_AUTO_SET, "other RAM: another target");
 }
 
+/* Order on the Channels page: two channels trade cameras, everything that
+ * names them follows, an analog input does not move. */
+static void test_swap(const char *dir)
+{
+    vigil_config_t *c = load(dir, "version: 2\nmode:\n  analog: 2\n  analog_format: 720p\n  ip: 4\ncameras:\n"
+                                  "  - {protocol: capture, channel: 0}\n  - {protocol: capture, channel: 1}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.3, name: A}\n"
+                                  "  - {protocol: rtsp, host: 10.0.0.4, name: B, enabled: false}\n");
+    CHECK(c->n_cameras == 4, "loaded (%d)", c->n_cameras);
+    int ids[CHANNEL_MAX];
+    config_rec_ids(c, ids);
+    int id2 = ids[2], id3 = ids[3];
+    c->n_schedules = 1;
+    memset(&c->schedule[0], 0, sizeof c->schedule[0]);
+    c->schedule[0].camera = 3;
+    c->n_rec_groups = 1;
+    memset(&c->rec_group[0], 0, sizeof c->rec_group[0]);
+    snprintf(c->rec_group[0].cameras, sizeof c->rec_group[0].cameras, "3");
+    snprintf(c->rec_group[0].snap, sizeof c->rec_group[0].snap, "1,4");
+    CHECK(config_swap_channels(c, 2, 3) == 0, "3 and 4 swapped");
+    CHECK(!strcmp(c->cameras[2].name, "B") && !c->cameras[2].enabled && !strcmp(c->cameras[3].name, "A") &&
+              c->cameras[3].enabled,
+          "the cameras with their settings");
+    config_rec_ids(c, ids);
+    CHECK(ids[3] == id2 && ids[2] == id3, "their recordings follow (%d %d)", ids[2], ids[3]);
+    CHECK(c->schedule[0].camera == 4, "the schedule follows (%d)", c->schedule[0].camera);
+    CHECK(!strcmp(c->rec_group[0].cameras, "4") && !strcmp(c->rec_group[0].snap, "1,3"), "the groups follow (%s, %s)",
+          c->rec_group[0].cameras, c->rec_group[0].snap);
+    CHECK(config_swap_channels(c, 3, 4) == 0 && c->n_cameras == 5 && !c->cameras[3].addr.protocol[0] &&
+              !strcmp(c->cameras[4].name, "A"),
+          "onto an empty channel (%d)", c->n_cameras);
+    CHECK(config_swap_channels(c, 4, 3) == 0 && c->n_cameras == 4, "and back, the list as long as before");
+    CHECK(config_swap_channels(c, 1, 2) < 0 && config_swap_channels(c, 0, 1) < 0, "an analog input stays");
+    CHECK(config_swap_channels(c, 6, 7) < 0, "two empty channels: nothing to move");
+    free(c);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -726,6 +763,7 @@ int main(int argc, char **argv)
     test_auto_split();
     test_config(dir);
     test_retired(dir);
+    test_swap(dir);
     test_analog_sub(dir);
     test_rec_ids();
     test_rec_ids_race();

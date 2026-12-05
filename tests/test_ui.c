@@ -42,6 +42,7 @@
 #include "buzzer.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "camset.h"
 #include "detect.h"
 #include "plate.h"
@@ -924,6 +925,30 @@ static int fake_disc_edit_manual(const ui_manual_t *mm, int channel, const char 
     return id;
 }
 
+/* Order: the core's own swap, on the store. */
+static int fake_chan_swap(int from, int to, unsigned gen, char *err, size_t cap)
+{
+    (void)gen;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    int rc = config_swap_channels(c, from, to) == 0 && config_replace(c, NULL) == CONFIG_OK ? 0 : -1;
+    if (rc < 0) snprintf(err, cap, "refused");
+    free(c);
+    return rc;
+}
+
+/* The first switch under `o`, NULL if none. */
+static lv_obj_t *find_switch(lv_obj_t *o)
+{
+    if (lv_obj_check_type(o, &lv_switch_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *f = find_switch(lv_obj_get_child(o, (int32_t)i));
+        if (f) return f;
+    }
+    return NULL;
+}
+
 /* ---- Channels' Diag and Preview: the model's workers, faked ------------------------------ */
 
 static uint32_t g_ms;
@@ -1052,6 +1077,7 @@ static void fake_discovery(ui_model_t *m)
     m->disc_test = fake_disc_test;
     m->disc_assign_manual = fake_disc_assign_manual;
     m->disc_edit_manual = fake_disc_edit_manual;
+    m->chan_swap = fake_chan_swap;
     m->disc_scan = fake_disc_scan;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
@@ -3227,6 +3253,8 @@ static void click_chan(int ch, int cell)
 #define CH_OP 3                         /* edit; delete, or + on an empty channel */
 #define CH_DIAG 7
 #define CH_CAMSET 8                     /* the camera's own settings */
+#define CH_ORDER 9                      /* up, down */
+#define CH_ENABLE 10                    /* the switch */
 
 static void click_obj(lv_obj_t *o);
 
@@ -4076,6 +4104,67 @@ static void test_cameras(void)
     CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
           c.cameras[0].name);
+    run(VG_DURATION_TOAST);
+
+    /* Order: channel 1's camera down to 2 and back, its name with it. */
+    char b0[64];
+    snprintf(b0, sizeof b0, "%s", c.cameras[1].addr.host);
+    click_chan_icon(0, CH_ORDER, 1);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[1].name, "Gate 1") && !strcmp(c.cameras[0].addr.host, b0) && find("2 checked", 0) == NULL,
+          "down: channel 2 has it now (%s, %s)", c.cameras[1].name, c.cameras[0].addr.host);
+    shot("channels_order");
+    click_chan_icon(1, CH_ORDER, 0);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].name, "Gate 1") && !strcmp(c.cameras[1].addr.host, b0), "up: back on 1");
+    {
+        lv_obj_t *r0 = chan_row(0), *col = r0 ? lv_obj_get_child(r0, CH_ORDER) : NULL;
+        CHECK(col && lv_obj_has_state(lv_obj_get_child(col, 0), LV_STATE_DISABLED), "channel 1: no up");
+    }
+    run(VG_DURATION_TOAST);
+
+    /* Enable: channel 2 off from its row, on again. */
+    {
+        lv_obj_t *r1 = chan_row(1), *col = r1 ? lv_obj_get_child(r1, CH_ENABLE) : NULL;
+        lv_obj_t *sw = col ? lv_obj_get_child(col, 0) : NULL;
+        CHECK(sw && lv_obj_check_type(sw, &lv_switch_class) && lv_obj_has_state(sw, LV_STATE_CHECKED),
+              "channel 2's switch, on");
+        if (sw) click_obj(sw);
+        run(100);
+        config_get(&c);
+        CHECK(!c.cameras[1].enabled && c.cameras[1].addr.host[0], "off: the camera kept, disabled");
+        shot("channels_disabled");
+        r1 = chan_row(1);
+        col = r1 ? lv_obj_get_child(r1, CH_ENABLE) : NULL;
+        sw = col ? lv_obj_get_child(col, 0) : NULL;
+        if (sw) click_obj(sw);
+        run(100);
+        config_get(&c);
+        CHECK(c.cameras[1].enabled, "on again");
+    }
+    run(VG_DURATION_TOAST);
+
+    /* ... and in the edit window. */
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    {
+        lv_obj_t *sw = find_switch(lv_screen_active());
+        CHECK(sw && lv_obj_has_state(sw, LV_STATE_CHECKED) && find("Enable", 0), "edit: Enable, on");
+        if (sw) click_obj(sw);
+        shot("channel_edit_enable");
+        click_text(SAVE);
+        run(400);
+        config_get(&c);
+        CHECK(!c.cameras[0].enabled && !strcmp(c.cameras[0].name, "Gate 1") && find("Search settings", 1),
+              "saved off, the rest kept");
+        click_chan_icon(0, CH_OP, OP_EDIT);
+        sw = find_switch(lv_screen_active());
+        CHECK(sw && !lv_obj_has_state(sw, LV_STATE_CHECKED), "the window shows it off");
+        if (sw) click_obj(sw);
+        click_text(SAVE);
+        run(400);
+        config_get(&c);
+        CHECK(c.cameras[0].enabled, "on again from the window");
+    }
     run(VG_DURATION_TOAST);
 
     /* Delete: the cameras of the channels checked, asked first. */

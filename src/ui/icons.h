@@ -50,6 +50,8 @@ extern const lv_image_dsc_t ui_icon_row_add;    /* 18 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_row_diag;    /* 18 px, activity-heartbeat.svg */
 extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, eye.svg */
 extern const lv_image_dsc_t ui_icon_row_camset;    /* 18 px, adjustments-horizontal.svg */
+extern const lv_image_dsc_t ui_icon_row_up;    /* 18 px, arrow-up.svg */
+extern const lv_image_dsc_t ui_icon_row_down;    /* 18 px, arrow-down.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
 extern const lv_image_dsc_t ui_icon_nav_image;    /* 22 px, aperture.svg */
 extern const lv_image_dsc_t ui_icon_nav_encoding;    /* 22 px, gauge.svg */

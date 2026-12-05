@@ -24,6 +24,7 @@
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
+#include "config_mode.h"
 #include "discovery.h"
 #include "events.h"
 #include "frontend.h"
@@ -846,6 +847,38 @@ static int alarms_note_ui(ui_alarm_note_t *n)
     return 1;
 }
 
+/* Channels `from` and `to` trade cameras (config_swap_channels), if the
+ * settings are still generation `gen`. */
+static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
+{
+    cfg();
+    err[0] = 0;
+    if (gen && g_cfg_gen != gen) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        return -1;
+    }
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    config_get(c);
+    if (config_swap_channels(c, from, to) < 0) {
+        snprintf(err, cap, "an analog input stays where the Mode puts it");
+        free(c);
+        return -1;
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace(c, &e);
+    free(c);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        return -1;
+    }
+    vg_log("channel %d moved to %d", from + 1, to + 1);
+    return 0;
+}
+
 static int alarms_ack_ui(unsigned id, const char *who, long long now)
 {
     int n = alarm_ack_at(id, who, (time_t)now);
@@ -929,6 +962,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
     m->disc_edit_manual = disc_edit_manual_ui;
+    m->chan_swap = chan_swap_ui;
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;

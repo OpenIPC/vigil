@@ -1535,6 +1535,11 @@ typedef struct ui_model {
      * built from `m` (NULL: kept), its name, every other setting kept. A
      * job as above. NULL: cameras are edited in the camera form. */
     int  (*disc_edit_manual)(const ui_manual_t *m, int channel, const char *name, char *err, size_t cap);
+    /* Channels `from` and `to` (0-based) trade cameras, each with its
+     * settings, recordings and the schedules, groups and alarm rules that
+     * name it; only if the settings are still generation `gen`. 0, or -1
+     * with `err`. NULL: no reordering in this build. */
+    int  (*chan_swap)(int from, int to, unsigned gen, char *err, size_t cap);
 
     /* PTZ (NULL: none in this build). Every call returns at once (the
      * core's worker talks to the camera); what came of it shows in

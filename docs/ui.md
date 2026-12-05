@@ -1687,7 +1687,7 @@ src/ui/ui_notes.c       notifications (what came unasked) and the bell that coun
 src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
-src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera)
+src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
 src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
@@ -1812,7 +1812,7 @@ slot)` opens the form for a new item at a position.
 The page CAMERA and the context menu's **Channels** open
 (`ui_channels.c`) has two panes, as an NVR's camera page does.
 
-**Search** (top): the protocol (all, NETIP, ONVIF, DHIP), **Search**
+**Search** (top): the protocol (all, NETIP, ONVIF, DHIP (Dahua), SADP (Hikvision)), **Search**
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
 and model, the protocols that answered, "New" or "On channel N" (the
@@ -1926,6 +1926,8 @@ and its ONVIF device service and snapshot, being on the camera's host,
 follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
+**Enable**, only when editing, switches the camera off or on, as the
+channel table's switch does.
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 
@@ -1946,7 +1948,20 @@ one there) and delete (the camera off the channel, asked first), or on
 an empty channel **+** in place of delete (the one device checked above
 goes there; otherwise Manual add opens with that channel chosen), protocol, state (as the tiles say it;
 "Disabled" for a camera switched off), the channel's name (the configured
-one, else the camera's), **Diag** and **Camera**. A click on a row checks it. The
+one, else the camera's), **Diag**, **Camera**, **Order** and **Enable**. A click on a row checks it.
+**Order**'s arrows (U and J on the keyboard) move the camera up or down a
+channel, trading places with the camera there or onto an empty channel;
+it takes its settings and its recordings with it (`rec_id`), and the
+schedules, disk groups, quotas, FTP uploads and alarm rules that name
+either channel follow their camera (`config_swap_channels`). An analog
+input stays where the Mode puts it: its arrows, and a neighbour's towards
+it, are greyed. **Enable** switches a camera off without deleting it: it
+keeps its channel and settings, its tile empty ("Disabled"), until it is
+switched on again.
+
+![Order and Enable: channel 2 switched off](../tests/ui/channels_disabled.png)
+
+The
 buttons beside the title act on the channels checked: **Clear** deletes
 every channel's camera (asked first), **Delete** the checked channels'
 cameras (asked first), and **Title** (one checked, with a camera) asks
@@ -2309,6 +2324,7 @@ longer opens the on-screen keyboard: type into it.
 | | A, + | an empty channel: the device checked above, else Manual add for it |
 | | D | the camera's link (Diag) |
 | | S | the camera's own settings (Camera) |
+| | U, J | move the camera up, down a channel (Order) |
 
 ![Keyboard shortcuts](../tests/ui/help.png)
 

@@ -102,6 +102,9 @@ ICONS = [
     ("row_diag", "activity-heartbeat.svg", 18, 2),
     ("row_preview", "eye.svg", 18, 2),
     ("row_camset", "adjustments-horizontal.svg", 18, 2),
+    # ... and its order: up, down
+    ("row_up", "arrow-up.svg", 18, 2),
+    ("row_down", "arrow-down.svg", 18, 2),
     # the settings screens' left panes
     ("nav_ethernet", "network.svg", 22, 2),
     ("nav_image", "aperture.svg", 22, 2),

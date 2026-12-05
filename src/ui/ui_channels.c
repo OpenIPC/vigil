@@ -114,6 +114,7 @@ typedef struct {
     unsigned       bw_shown[UI_MAX_CHANNELS][2];
     uint32_t       bw_t, bw_shown_t;
     int            bw_seeded;
+    int            focus_ch;        /* the row to focus at the next build (a moved camera), -1 */
 } chans_t;
 
 static chans_t *g_ch;               /* the open page, for the model's job timer */
@@ -605,7 +606,7 @@ static const col_t k_dev_cols[] = {
 #define OP_COL 68
 static const col_t k_ch_cols[] = {
     { "#", 28 }, { "", 20 }, { "IP address", 150 }, { "", OP_COL }, { "Protocol", 70 }, { "State", 150 },
-    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 },
+    { "Channel name", 0 }, { "Diag", 48 }, { "Camera", 64 }, { "Order", OP_COL }, { "Enable", 64 },
 };
 
 /* The channel table's State column: 150 px at 100 %, and at a smaller UI
@@ -635,7 +636,8 @@ static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
     for (size_t i = 0; i < n; ++i) {
         lv_obj_t *l = tcell(h, cols[i].t, cols[i].w, UI_C(TEXT2));
-        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera"))
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera") ||
+            !strcmp(cols[i].t, "Order") || !strcmp(cols[i].t, "Enable"))
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     return h;
@@ -758,11 +760,12 @@ static void plus_on(chans_t *c, int ch)
 
 /* The cameras section saved again, with the channels in `clear` emptied
  * (their slots stay: the cameras after them keep their channels) and
- * channel `rename`'s name set to `name` (-1: none). */
-static ui_save_rc_t slots_save(chans_t *c, const char *clear, int rename, const char *name, ui_errors_t *errs)
+ * channel `set_ch`'s field `key` set to `val` (-1: none). */
+static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const char *key, const char *val,
+                               ui_errors_t *errs)
 {
     const ui_section_t *s = &M()->sections[c->sec];
-    int n = M()->item_count(c->sec), fname = field_of(c->sec, "name");
+    int n = M()->item_count(c->sec), fset = key ? field_of(c->sec, key) : -1;
     memset(errs, 0, sizeof *errs);
     if (n > UI_MAX_ITEMS) return UI_SAVE_FAILED;
     char **v = calloc((size_t)(n * s->n_fields) + 1, sizeof *v);
@@ -774,7 +777,7 @@ static ui_save_rc_t slots_save(chans_t *c, const char *clear, int rename, const 
         origin[i] = gone ? -1 : i;
         for (int f = 0; f < s->n_fields; ++f) {
             if (gone) snprintf(buf, sizeof buf, "%s", f == 0 || !s->fields[f].def ? "" : s->fields[f].def);
-            else if (i == rename && f == fname) snprintf(buf, sizeof buf, "%s", name);
+            else if (i == set_ch && f == fset) snprintf(buf, sizeof buf, "%s", val);
             else M()->get_value(c->sec, i, f, buf, sizeof buf);
             if (!(v[i * s->n_fields + f] = strdup(buf))) ok = 0;
         }
@@ -799,7 +802,7 @@ static void rm_now(void *u)
     rm_t *k = u;
     chans_t *c = k->c;
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, &errs);
+    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, NULL, &errs);
     if (rc == UI_SAVE_OK) {
         for (int ch = 0; ch < UI_MAX_CHANNELS; ++ch)
             if (k->ch[ch]) c->ch_checked[ch] = 0;
@@ -876,6 +879,54 @@ static void camset_cb(lv_event_t *e)
     ui_camset_open(btn_ch(e), UI_CAMSET_IMAGE);
 }
 
+/* Order: the channel's camera trades places with the one above or below
+ * (an empty channel too), its settings and recordings going with it. */
+static void move_ch(chans_t *c, int ch, int to)
+{
+    if (!M()->chan_swap || to < 0 || to >= n_channels() || slot_empty(c, ch)) return;
+    char err[96] = "";
+    if (M()->chan_swap(ch, to, c->gen, err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Not moved: %s", err[0] ? err : "error");
+    } else {
+        char t = c->ch_checked[ch];
+        c->ch_checked[ch] = c->ch_checked[to];
+        c->ch_checked[to] = t;
+        c->focus_ch = to;
+    }
+    chans_build(c);
+    buttons_sync(c);
+}
+
+static void up_cb(lv_event_t *e) { move_ch(lv_event_get_user_data(e), btn_ch(e), btn_ch(e) - 1); }
+
+static void down_cb(lv_event_t *e) { move_ch(lv_event_get_user_data(e), btn_ch(e), btn_ch(e) + 1); }
+
+/* Enable: a camera off keeps its channel and settings, its tile empty. */
+static void enable_set(chans_t *c, int ch, int on)
+{
+    ui_errors_t errs;
+    ui_save_rc_t rc = slots_save(c, NULL, ch, "enabled", on ? "1" : "0", &errs);
+    if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, "Channel %d %s", ch + 1, on ? "enabled" : "disabled");
+    else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, "Not changed: the channels changed meanwhile");
+    else ui_toast(UI_TOAST_BAD, "Not changed: %s", errs.n ? errs.e[0].msg : "error");
+    chans_build(c);
+    buttons_sync(c);
+}
+
+static void enable_cb(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    enable_set(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(sw),
+               lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static int slot_local(chans_t *c, int ch)
+{
+    char buf[16];
+    slot_value(c, ch, "protocol", buf, sizeof buf);
+    return !strcmp(buf, "capture");
+}
+
 /* A channel row's children. */
 enum { CH_NUM, CH_TICK, CH_IP, CH_OP, CH_PROTO, CH_STATE, CH_NAME, CH_DIAG };
 
@@ -931,6 +982,8 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
     else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_IMAGE);
+    else if (k == 'u' || k == 'U') move_ch(c, ch, ch - 1);
+    else if (k == 'j' || k == 'J') move_ch(c, ch, ch + 1);
 }
 
 static void chans_build(chans_t *c)
@@ -942,6 +995,9 @@ static void chans_build(chans_t *c)
     int focus = c->target;
     for (uint32_t i = 0; i < lv_obj_get_child_count(t); ++i)
         if (lv_obj_has_state(lv_obj_get_child(t, (int32_t)i), LV_STATE_FOCUSED)) focus = (int)i;
+    /* A camera moved: the keyboard follows it. */
+    if (c->focus_ch >= 0) focus = c->focus_ch;
+    c->focus_ch = -1;
     lv_obj_clean(t);
     memset(c->state_cell, 0, sizeof c->state_cell);
     memset(c->name_cell, 0, sizeof c->name_cell);
@@ -986,6 +1042,8 @@ static void chans_build(chans_t *c)
             tcell(r, "-", 0, UI_C(TEXT2));
             icon_col(r, 48);
             icon_col(r, 64);
+            icon_col(r, OP_COL);
+            icon_col(r, 64);
             continue;
         }
         slot_value(c, ch, "name", name, sizeof name);
@@ -999,6 +1057,21 @@ static void chans_build(chans_t *c)
         /* A local input has no settings of its own to set. */
         b = ibtn(icon_col(r, 64), &ui_icon_row_camset, VG_COLOR_TEXT, camset_cb, c, ch);
         if (!M()->camset || !strcmp(url, "capture")) lv_obj_add_state(b, LV_STATE_DISABLED);
+        /* Order: not an analog input's (the Mode's place), nor past one. */
+        lv_obj_t *oc = icon_col(r, OP_COL);
+        lv_obj_t *ub = ibtn(oc, &ui_icon_row_up, VG_COLOR_TEXT, up_cb, c, ch);
+        lv_obj_t *db = ibtn(oc, &ui_icon_row_down, VG_COLOR_TEXT, down_cb, c, ch);
+        if (!M()->chan_swap || local || ch == 0 || slot_local(c, ch - 1)) lv_obj_add_state(ub, LV_STATE_DISABLED);
+        if (!M()->chan_swap || local || ch + 1 >= n_channels() || slot_local(c, ch + 1))
+            lv_obj_add_state(db, LV_STATE_DISABLED);
+        char en[8];
+        slot_value(c, ch, "enabled", en, sizeof en);
+        lv_obj_t *sw = lv_switch_create(icon_col(r, 64));
+        lv_obj_set_size(sw, UI_PX(40), UI_PX(22));
+        lv_obj_set_user_data(sw, (void *)(intptr_t)ch);
+        if (strcmp(en, "0")) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        ui_focus_style(sw);
+        lv_obj_add_event_cb(sw, enable_cb, LV_EVENT_VALUE_CHANGED, c);
     }
     if (first) ui_gridnav_focus(t, first);
     lv_obj_scroll_to_y(t, sy, LV_ANIM_OFF);
@@ -1096,7 +1169,7 @@ static void title_save(void)
     snprintf(name, sizeof name, "%s", lv_textarea_get_text(g_title.ta));
     ui_popup_close();
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, NULL, g_title.ch, name, &errs);
+    ui_save_rc_t rc = slots_save(c, NULL, g_title.ch, "name", name, &errs);
     if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, "Channel %d: %s", g_title.ch + 1, name[0] ? name : "the camera's name");
     else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, "Not saved: the channels changed meanwhile");
     else ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
@@ -1982,6 +2055,7 @@ void ui_channels_open_at(int target)
     chans_t *c = lv_malloc_zeroed(sizeof *c);
     if (!c) return;
     c->jb = lv_malloc_zeroed(sizeof *c->jb);
+    c->focus_ch = -1;
     ui_page_t *p = ui_page_push("Channels");
     if (!p || !c->jb) {
         lv_free(c->jb);
@@ -2408,6 +2482,8 @@ typedef struct {
     ui_manual_t    orig;            /* editing: the fields as filled, to tell a change */
     unsigned       gen;             /* editing: the configuration's generation they came from */
     lv_obj_t      *more, *pass_hint;
+    lv_obj_t      *enable;          /* editing: the camera on or off */
+    int            was_on;
 } man_t;
 
 static int man_back(ui_page_t *p) { return osk_back(((man_t *)p->user)->kb); }
@@ -2629,6 +2705,18 @@ static void man_save(man_t *m, int replace)
         ui_page_close(m->page);
         return;
     }
+    if (m->edit_ch >= 0 && m->enable && lv_obj_has_state(m->enable, LV_STATE_CHECKED) != m->was_on) {
+        /* On or off first, through the cameras section; the edit after it
+         * keeps every other setting, this one too. */
+        ui_errors_t errs;
+        int on = !m->was_on;
+        if (slots_save(m->c, NULL, m->edit_ch, "enabled", on ? "1" : "0", &errs) != UI_SAVE_OK) {
+            memset(&u, 0, sizeof u);
+            man_show(m, "Not saved", errs.n ? errs.e[0].msg : "error", UI_C(BAD));
+            return;
+        }
+        m->was_on = on;
+    }
     if (m->edit_ch >= 0) {
         /* Nothing the URLs come from changed: they stay exactly as they
          * are (an ONVIF camera is not asked again, a URL read back with
@@ -2796,6 +2884,20 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     if (edit) slot_value(c, at, "name", nm, sizeof nm);
     m->name = field(man_row(m, "Name", NULL), p, m->kb, nm, 320, 0, NULL, 31);
     lv_textarea_set_placeholder_text(m->name, "optional");
+    if (edit) {
+        /* Off: the channel keeps the camera and its settings, its tile
+         * empty, until it is on again. */
+        char en[8];
+        slot_value(c, at, "enabled", en, sizeof en);
+        m->was_on = strcmp(en, "0") != 0;
+        r = man_row(m, "Enable", NULL);
+        m->enable = lv_switch_create(r);
+        lv_obj_set_size(m->enable, UI_PX(56), UI_PX(30));
+        if (m->was_on) lv_obj_add_state(m->enable, LV_STATE_CHECKED);
+        ui_focus_style(m->enable);
+        lv_group_add_obj(p->group, m->enable);
+        ui_label(r, "off: the camera stays on its channel, not connected", VG_FONT_SM_LV, UI_C(TEXT2));
+    }
 
     r = row_box(p->body, VG_SPACE_MD);
     m->test = ui_btn(r, LV_SYMBOL_REFRESH, "Test");

@@ -30,6 +30,13 @@ int config_mode_plan(const vigil_config_t *c, const chmode_row_t *cur, const chm
  * there removed), and the mode section set. 0, or -1. */
 int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_plan_t *p);
 
+/* Channels `a` and `b` (0-based) trade cameras, an empty one too: each
+ * camera keeps its settings and its recordings (rec_id), and the
+ * schedules, quotas, disk groups and alarm rules naming either channel
+ * follow its camera. Not an analog input (capture: its place is the
+ * Mode's). 0, or -1. */
+int config_swap_channels(vigil_config_t *c, int a, int b);
+
 /* Channel `ch` (0-based) is an analog input under `row`: a capture camera,
  * or an empty channel among the mode's analog ones. */
 int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch);
