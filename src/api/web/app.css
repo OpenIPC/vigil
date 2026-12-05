@@ -256,7 +256,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
    and the day's timeline under them; the files and pictures below. */
 .pb { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 6px; padding: 6px; }
 .pb .view { position: relative; background: #000; min-height: 240px; height: min(62vh, 640px); }
-.pb .view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.pb .view video, .pb .view canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .pb .view .msg { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 3px 8px; border-radius: 3px;
                  background: rgba(23, 27, 34, .85); color: var(--vg-color-warn); font-size: 13px; max-width: 90%; text-align: center; }
 .pb .view .msg:empty { display: none; }

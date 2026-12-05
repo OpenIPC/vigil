@@ -21,8 +21,137 @@
     face: '--vg-color-track-human', vehicle: '--vg-color-track-vehicle', animal: '--vg-color-track-animal',
     line_crossing: '--vg-color-track-alarm', intrusion: '--vg-color-track-alarm' };
 
+  // ---- H.265 in software (live.js's SoftPlayer, OpenIPC's hevc-wasm) ----
+  // The store's fragments are a GOP each (record.fragment_s), many
+  // pictures in one moof+mdat. The decoder paints each picture as soon as
+  // it has it, so the page splits the fragments into their pictures, each
+  // a bare mdat (all the worker reads of a fragment), and hands them over
+  // when the playback clock reaches them: the speed and pause are the
+  // clock's.
+  const be32 = (u, i) => ((u[i] << 24) | (u[i + 1] << 16) | (u[i + 2] << 8) | u[i + 3]) >>> 0;
+  const four = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
+  function boxes(u, from, end, fn) {
+    for (let at = from; at + 8 <= end;) {
+      const n = be32(u, at);
+      if (n < 8 || at + n > end) return;
+      if (fn(four(u, at + 4), at, at + n) === false) return;
+      at += n;
+    }
+  }
+  function child(u, from, end, type) {
+    let r = null;
+    boxes(u, from, end, (t, a, b) => { if (t === type) { r = [a, b]; return false; } return true; });
+    return r;
+  }
+  // The video track of an init segment: its id and timescale.
+  function initVideo(u) {
+    const moov = child(u, 0, u.length, 'moov');
+    let out = null;
+    if (moov) {
+      boxes(u, moov[0] + 8, moov[1], (t, a, b) => {
+        if (t !== 'trak' || out) return true;
+        const tkhd = child(u, a + 8, b, 'tkhd'), mdia = child(u, a + 8, b, 'mdia');
+        const hdlr = mdia && child(u, mdia[0] + 8, mdia[1], 'hdlr'), mdhd = mdia && child(u, mdia[0] + 8, mdia[1], 'mdhd');
+        if (!tkhd || !hdlr || !mdhd || four(u, hdlr[0] + 16) !== 'vide') return true;
+        const id = be32(u, tkhd[0] + (u[tkhd[0] + 8] === 1 ? 28 : 20));
+        const scale = be32(u, mdhd[0] + (u[mdhd[0] + 8] === 1 ? 28 : 20));
+        out = { id, scale };
+        return false;
+      });
+    }
+    return out;
+  }
+  // Each picture of the video track in a run of moof+mdat: its time (s
+  // since the fragments' base), whether a keyframe, and the picture as a
+  // bare mdat box.
+  function pictures(u, vid) {
+    const out = [];
+    let moof = null;
+    boxes(u, 0, u.length, (t, a, b) => {
+      if (t === 'moof') { moof = [a, b]; return true; }
+      if (t !== 'mdat' || !moof) return true;
+      boxes(u, moof[0] + 8, moof[1], (tt, ta, tb) => {
+        if (tt !== 'traf') return true;
+        const tfhd = child(u, ta + 8, tb, 'tfhd'), tfdt = child(u, ta + 8, tb, 'tfdt'), trun = child(u, ta + 8, tb, 'trun');
+        if (!tfhd || !trun || be32(u, tfhd[0] + 12) !== vid.id) return true;
+        const hf = be32(u, tfhd[0] + 8) & 0xffffff;
+        let at = tfhd[0] + 16, base = moof[0], dDur = 0, dSize = 0, dFlags = 0;
+        if (hf & 1) { base = be32(u, at + 4); at += 8; }                 /* a 64-bit offset: its low half */
+        if (hf & 2) at += 4;
+        if (hf & 8) { dDur = be32(u, at); at += 4; }
+        if (hf & 0x10) { dSize = be32(u, at); at += 4; }
+        if (hf & 0x20) dFlags = be32(u, at);
+        let dts = 0;
+        if (tfdt) dts = u[tfdt[0] + 8] === 1 ? be32(u, tfdt[0] + 12) * 4294967296 + be32(u, tfdt[0] + 16) : be32(u, tfdt[0] + 12);
+        const rf = be32(u, trun[0] + 8) & 0xffffff, n = be32(u, trun[0] + 12);
+        let p = trun[0] + 16, off = base;
+        if (rf & 1) { off = base + (be32(u, p) | 0); p += 4; }
+        let first = -1;
+        if (rf & 4) { first = be32(u, p); p += 4; }
+        for (let i = 0; i < n; ++i) {
+          let dur = dDur, size = dSize, fl = i === 0 && first >= 0 ? first : dFlags;
+          if (rf & 0x100) { dur = be32(u, p); p += 4; }
+          if (rf & 0x200) { size = be32(u, p); p += 4; }
+          if (rf & 0x400) { fl = be32(u, p); p += 4; }
+          if (rf & 0x800) p += 4;
+          if (off + size > u.length) break;
+          const m = new Uint8Array(8 + size);
+          m.set([(8 + size) >>> 24, ((8 + size) >> 16) & 255, ((8 + size) >> 8) & 255, (8 + size) & 255, 0x6d, 0x64, 0x61, 0x74]);
+          m.set(u.subarray(off, off + size), 8);
+          out.push({ t: dts / vid.scale, key: !(fl & 0x10000), buf: m.buffer });
+          dts += dur;
+          off += size;
+        }
+        return true;
+      });
+      moof = null;
+      return true;
+    });
+    return out;
+  }
+  // The playback clock of the software player: seconds since the
+  // fragments' base, moving at the speed unless paused.
+  class SoftPlay {
+    constructor(view, video, onState, onPlaying) {
+      this.video = video;
+      this.canvas = document.createElement('canvas');
+      this.canvas.className = 'soft';
+      view.insertBefore(this.canvas, video);
+      video.classList.add('hidden');
+      this.p = new VG.SoftPlayer(this.canvas, onState, onPlaying);
+      this.q = []; this.end = 0; this.pos = 0; this.rate = 1; this.paused = false; this.wall = performance.now();
+      this.timer = setInterval(() => this.feed(), 15);
+    }
+    init(buf, vid) { this.vid = vid; this.p.init(buf); }
+    get currentTime() { return this.pos + (this.paused ? 0 : (performance.now() - this.wall) / 1000 * this.rate); }
+    set currentTime(t) { this.pos = t; this.wall = performance.now(); }
+    setRate(r) { this.currentTime = this.currentTime; this.rate = r; }
+    pause() { if (!this.paused) { this.currentTime = this.currentTime; this.paused = true; } }
+    play() { if (this.paused) { this.wall = performance.now(); this.paused = false; } }
+    append(buf) {
+      for (const x of pictures(new Uint8Array(buf), this.vid)) { this.q.push(x); this.end = Math.max(this.end, x.t); }
+    }
+    // What is due goes to the decoder; the pictures before the start
+    // (from the keyframe) at once, so the start's picture comes quickly.
+    feed() {
+      const t = this.currentTime;
+      while (this.q.length && this.q[0].t <= t) { const x = this.q.shift(); this.p.media(x.buf); }
+    }
+    destroy() {
+      clearInterval(this.timer);
+      this.p.destroy();
+      this.canvas.remove();
+      this.video.classList.remove('hidden');
+    }
+  }
+
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const SPEEDS = [1, 2, 4, 8];
+  const SPEEDS = [1, 2, 4, 8, 16];
+  // From this speed on, keyframes only (fragments keys=1): a picture a
+  // fragment, held for the fragment's length, as recorders fast-forward.
+  // A fraction of the bytes to fetch and of the pictures to decode, which
+  // is what lets 8x and 16x keep up over a slow link or in software.
+  const KEYS_FROM = 4;
 
   // Laid out as the screen's (ui_play.c): the picture with the month and
   // the channels at its right, the controls and the day's timeline under
@@ -47,7 +176,19 @@
       h('button', { type: 'button', title: 'Next month', on: { click: () => { month.setMonth(month.getMonth() + 1); loadDays(); } } }, icon('next'))), calDays);
     let speedI = 0;
     const speedL = h('span', { style: { minWidth: '2.5em', textAlign: 'center' } }, '1x');
-    const setSpeed = (d) => { speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d)); speedL.textContent = SPEEDS[speedI] + 'x'; video.playbackRate = SPEEDS[speedI]; };
+    const setSpeed = (d) => {
+      const was = keysMode();
+      speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d)); speedL.textContent = SPEEDS[speedI] + 'x';
+      // Into or out of keyframes only: from where it is now, the other way.
+      if (keysMode() !== was && (sb || soft) && base) {
+        const paused = player().paused;
+        play(base + player().currentTime).then(() => { if (paused && player()) player().pause(); });
+        return;
+      }
+      video.playbackRate = SPEEDS[speedI];
+      if (soft) soft.setRate(SPEEDS[speedI]);
+    };
+    const keysMode = () => SPEEDS[speedI] >= KEYS_FROM;
     const clock = h('span.clock');
     const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file', class: 'muted' }, icon('download'), ' 10 min');
     const video = h('video', { muted: true, playsInline: true, controls: false });
@@ -69,6 +210,7 @@
       h('div.tl', hours, bar),
       h('div.below', pics, segs)));
 
+    let soft = null;           // the software H.265 player, when the browser has none
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
 
     // The month as the screen's calendar: Monday first, the days with
@@ -161,6 +303,7 @@
 
     function reset() {
       stop = true;
+      if (soft) { soft.destroy(); soft = null; }
       if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
       ms = sb = null;
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
@@ -173,10 +316,26 @@
       reset();
       stop = false;
       startT = t;
-      const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + stream.value + '&at=' + t);
+      const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + stream.value + '&at=' + t + (keysMode() ? '&audio=0' : ''));
       if (!r || !r.ok) { msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer'; return; }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       const mime = 'video/mp4; codecs="' + codecs + '"';
+      if (!playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable()) {
+        if (stop) return;
+        const init = await r.arrayBuffer();
+        const vid = initVideo(new Uint8Array(init));
+        if (!vid || !vid.scale) { msg.textContent = 'The recording\'s init segment has no video track.'; return; }
+        soft = new SoftPlay(video.parentNode, video, (why) => { msg.textContent = why; }, () => { msg.textContent = ''; });
+        soft.init(init, vid);
+        soft.setRate(SPEEDS[speedI]);
+        next = null;
+        base = 0;
+        msg.textContent = 'H.265 decoded in software in this browser (uses its CPU)…';
+        await more(true);
+        if (!soft) return;
+        soft.currentTime = Math.max(0, t - base);
+        return;
+      }
       if (!playable(codecs)) {
         // The main stream in a codec this browser lacks (H.265, mostly):
         // the camera's recorded sub-stream (cameras[].record_sub), often
@@ -226,17 +385,18 @@
     // A few more fragments: the first time from the keyframe before the
     // start, then on from where the last ones ended (X-Vigil-Next).
     async function more(first) {
-      if (busy || !sb || stop) return;
+      if (busy || !(sb || soft) || stop) return;
       busy = true;
       try {
         const q = first ? '&from=' + startT : '&from=' + next + '&cont=1';
-        const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + stream.value + '&count=8' + q +
+        const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + stream.value +
+          (keysMode() ? '&keys=1&count=32' : '&count=8') + q +
           (base ? '&base=' + base : ''));
         if (!r || !r.ok) { if (first) msg.textContent = 'No video there'; next = null; return; }
         base = Number(r.headers.get('X-Vigil-Base')) || base;
         next = r.headers.get('X-Vigil-Next');
         const buf = await r.arrayBuffer();
-        if (buf.byteLength) await append(buf);
+        if (buf.byteLength) { if (soft) soft.append(buf); else await append(buf); }
         if (r.headers.get('X-Vigil-Format-Change') === '1' && next) {
           // another size or codec from here: a new init segment
           const t = Number(next);
@@ -245,7 +405,7 @@
         }
         // drop what is far behind
         const b = video.buffered;
-        if (b.length && video.currentTime - b.start(0) > 60 && !sb.updating) sb.remove(0, video.currentTime - 30);
+        if (sb && b.length && video.currentTime - b.start(0) > 60 && !sb.updating) sb.remove(0, video.currentTime - 30);
       } catch (e) {
         msg.textContent = 'The player stopped: ' + e.message;
       } finally {
@@ -253,17 +413,18 @@
       }
     }
 
+    const player = () => soft || video;     // the clock: the software player's, else the <video>'s
     const tick = setInterval(() => {
-      if (!sb || !base) return;
-      const t = base + video.currentTime;
+      if (!(sb || soft) || !base) return;
+      const t = base + player().currentTime;
       clock.textContent = day + '  ' + hms(new Date(t * 1000));
       cursor.style.display = t >= dayStart && t < dayStart + 86400 ? '' : 'none';
       cursor.style.left = ((t - dayStart) / 864) + '%';
       const b = video.buffered;
-      const end = b.length ? b.end(b.length - 1) : 0;
-      if (next && end - video.currentTime < AHEAD) more(false);
+      const end = soft ? soft.end : b.length ? b.end(b.length - 1) : 0;
+      if (next && end - player().currentTime < AHEAD * SPEEDS[speedI]) more(false);
       playBtn.textContent = '';
-      playBtn.appendChild(icon(video.paused ? 'play' : 'pause'));
+      playBtn.appendChild(icon(player().paused ? 'play' : 'pause'));
     }, 400);
 
     bar.addEventListener('click', (e) => {
@@ -277,10 +438,13 @@
       if (!s) { play(t); return; }
       play(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
     });
-    playBtn.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+    playBtn.onclick = () => {
+      if (soft) { if (soft.paused) soft.play(); else soft.pause(); return; }
+      if (video.paused) video.play().catch(() => {}); else video.pause();
+    };
     dl.onclick = (e) => {
       e.preventDefault();
-      const t = sb && base ? Math.floor(base + video.currentTime) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
+      const t = (sb || soft) && base ? Math.floor(base + player().currentTime) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
       location.href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + stream.value + '&from=' + t + '&to=' + (t + 600);
     };
     const reload = () => {

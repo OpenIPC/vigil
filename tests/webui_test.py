@@ -420,6 +420,46 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
         if shots:
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
+        # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
+        if "h265" not in codecs and c.js("VG.hevcAvailable()"):
+            c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
+            c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
+            c.js("(() => { const b = document.querySelector('.pb-bar');"
+                 " const s = [...b.querySelectorAll('.sp-rec')].pop();"
+                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+            frames = "(() => { const v = document.querySelector('.pb canvas.soft'); return v ? +(v.dataset.frames || 0) : -1; })()"
+            f0 = c.wait("(() => { const n = %s; return n > 5 ? n : 0; })()" % frames, 20)
+            clk0 = c.js("document.querySelector('.pb .clock').textContent")
+            time.sleep(3)
+            f1, clk1 = c.js(frames), c.js("document.querySelector('.pb .clock').textContent")
+            secs = lambda c_: sum(int(x) * m for x, m in zip(c_.split()[-1].split(":"), (3600, 60, 1)))
+            check(f0 and f1 > f0 and 2 <= secs(clk1) - secs(clk0) <= 4,
+                  "browser: CAM2's H.265 recording plays through the software decoder, at its pace (%s more pictures; %s -> %s)" % (
+                      (f1 - f0) if f0 else f0, clk0, clk1))
+            vis = c.js("document.querySelector('.pb video').classList.contains('hidden')")
+            check(vis, "browser: ... its canvas shown in the video's place")
+            if shots:
+                c.shot(os.path.join(shots, "webui-playback-h265-1280x800.png"))
+            c.js("document.querySelector('.ctl button[title=\"Play or pause\"]').click()")
+            time.sleep(2.5)                 # the decoder tells its count every 2 s
+            p0 = c.js(frames)
+            time.sleep(3)
+            check(c.js(frames) - p0 <= 2, "browser: ... and pauses (%s pictures in 3 s paused)" % (c.js(frames) - p0))
+            # fast: 8x is keyframes only (fragments keys=1), from the start of the recording
+            c.js("document.querySelector('.ctl button[title=\"Play or pause\"]').click(); performance.clearResourceTimings()")
+            for _ in range(3):
+                c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
+            c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
+                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+            k0 = c.wait("(() => { const t = document.querySelector('.pb .clock').textContent;"
+                        " return performance.getEntriesByType('resource').some(e => /keys=1/.test(e.name)) && t ? t : ''; })()", 15)
+            time.sleep(2)
+            k1 = c.js("document.querySelector('.pb .clock').textContent")
+            check(k0 and secs(k1) - secs(k0) >= 6,
+                  "browser: 8x plays keyframes only, fast (%s -> %s in 2 s)" % (k0, k1))
+            c.js("document.querySelector('.ctl button[title=\"Slower\"]').click();"
+                 " document.querySelector('.ctl button[title=\"Slower\"]').click();"
+                 " document.querySelector('.ctl button[title=\"Slower\"]').click()")
 
         # a setting through its form
         c.js("location.hash = '#/settings/storage/basic'")

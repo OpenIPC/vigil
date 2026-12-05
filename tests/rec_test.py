@@ -298,6 +298,32 @@ def run(vigild, data, secs, here, tmp, procs):
     check(len(pieces) == 4 and n >= 50 and not decode_errors(mse),
           "init + 3 x 3 fragments: %d frames, one timeline, no decode error" % n)
 
+    # ---- keyframes only (fast playback): a picture a fragment, held for the fragment's length
+    st, h, kinit = api.call("GET", "/api/v1/record/init?camera=2&at=%.3f&audio=0" % at)
+    st2, h2, kf = api.call("GET", "/api/v1/record/fragments?camera=2&from=%.3f&count=6&keys=1" % at)
+    st3, h3, full = api.call("GET", "/api/v1/record/fragments?camera=2&from=%.3f&count=6" % at)
+    keys = os.path.join(tmp, "keys.mp4")
+    with open(keys, "wb") as f:
+        f.write(kinit + kf)
+    p = ffprobe(keys, "stream=codec_name,nb_read_frames,duration")
+    s0 = (p.get("streams") or [{}])[0]
+    nk = int(s0.get("nb_read_frames", 0))
+    check(st == 200 and st2 == 200 and int(h2.get("Content-Length", -1)) == len(kf) and 1 <= nk <= 6 and
+          len(kf) < len(full) / 3 and not decode_errors(keys),
+          "keys=1: %d keyframes, %d of %d bytes, Content-Length right, decodes" % (nk, len(kf), len(full)))
+    fullf = os.path.join(tmp, "full.mp4")
+    with open(fullf, "wb") as f:
+        f.write(init + full)
+
+    def key_pts(path):
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags",
+                              "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()
+        return ["%.3f" % float(x.split(",")[0]) for x in out if "K" in x.split(",")[-1]]
+    check(key_pts(keys) and key_pts(keys) == key_pts(fullf),
+          "keys=1: the keyframes at their own times, as in the whole fragments (%s)" % key_pts(keys))
+    st, _ = api.json("GET", "/api/v1/record/fragments?camera=2&from=%.3f&keys=2" % at)
+    check(st == 400, "keys=2: 400")
+
     # ---- killed while writing: what was flushed must be there after the restart
     time.sleep(max(0, t_start + secs * 0.85 - time.time()))
     v.send_signal(signal.SIGKILL)

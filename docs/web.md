@@ -217,8 +217,27 @@ from the keyframe before the time asked and on with `cont=1` from
 `X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
 since `X-Vigil-Base` (local midnight), so the clock under the picture is
 `base + currentTime`. A format change starts a new init there. Speeds
-1, 2, 4, 8x (the browser's `playbackRate`), and "Download 10 min"
+1, 2, 4, 8, 16x (the browser's `playbackRate`), and "Download 10 min"
 (`/record/export.mp4`).
+
+**Fast.** From 4x on the page asks for keyframes only
+(`/record/fragments?keys=1`, 32 at a time, and the init with `audio=0`):
+each fragment comes as its keyframe alone, lasting the whole fragment,
+as recorders fast-forward. That is a fraction of the bytes (a quarter
+to a tenth, by the GOP) and of the pictures to decode, so 8x and 16x
+keep up over a slow link and in the software decoder; going over or
+under 4x starts again from the time played, the other way. How far
+ahead it fetches grows with the speed (20 s of playing time).
+
+**H.265 in software.** An H.265 recording in a browser without H.265
+plays through the same software decoder as the live view (above, "Live
+video"), before any fall back to the sub-stream. The store's fragments
+are a GOP each, many pictures in one, and the decoder paints each
+picture as soon as it has it, so the page splits each fragment into its
+pictures (from the `trun`) and hands them over when its own clock
+reaches them; the speed, pause and the clock under the picture are that
+clock's. The pictures from the keyframe to the time asked go over at
+once, so the first picture shown is the one asked for.
 
 Under the bar, the pictures the camera sent with its AI detections that
 day (`/ai/images`, [api.md](api.md#event-images)): each detection's

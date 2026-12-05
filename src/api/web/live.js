@@ -188,6 +188,8 @@
     }
   }
 
+  VG.SoftPlayer = SoftPlayer;     // playback.js plays recordings with it too
+
   // ---- talking to a camera --------------------------------------------------------------
   // One talk at a time from this page: the microphone (getUserMedia, which
   // browsers give only to a secure page: https, or http on localhost), 20 ms
