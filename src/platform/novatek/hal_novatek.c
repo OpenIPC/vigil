@@ -196,8 +196,8 @@ static int pool_of(HD_COMMON_MEM_POOL_TYPE t, HD_COMMON_MEM_POOL_INFO *p)
     return hd_common_mem_get(HD_COMMON_MEM_PARAM_POOL_CONFIG, p) == HD_OK ? 0 : -1;
 }
 
-/* Black (Y 16, Cb Cr 128) over rectangle r of the video plane (4:2:0,
- * Y then CbCr interleaved, as the display's YUV plane is laid out). */
+/* Black (Y 16, Cb Cr 128) over a rectangle of the video plane (4:2:0, Y
+ * then CbCr interleaved, as the display's YUV plane is laid out). */
 static void plane_black(unsigned x, unsigned y, unsigned w, unsigned h)
 {
     if (!g_plane || g_plane_fmt != HD_VIDEO_PXLFMT_YUV420) return;
@@ -288,8 +288,11 @@ static int display_init(int m)
     }
     if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &pf) == HD_OK) g_plane_fmt = pf.fmt;
     hd_videoout_close(ctrl);
+    /* The LCD310's 4:2:0 plane: Y at a stride of the plane's width (a
+     * multiple of 16: the controller fetches 128 bits at a time), its CbCr
+     * right after the plane's rows, at 1080 too (not rounded to 1088). */
     g_stride = ALIGN_CEIL(g_pw, 16);
-    g_luma_h = ALIGN_CEIL(g_ph, 16);
+    g_luma_h = g_ph;
     g_plane_len = (size_t)g_stride * g_luma_h * 3 / 2;
     if (g_plane_len > in_pool.blk_size) g_plane_len = in_pool.blk_size;
     g_plane = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, in_pool.start_addr, (UINT32)g_plane_len);
