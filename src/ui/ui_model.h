@@ -24,7 +24,7 @@
 #define UI_REC_CAMS     36          /* the cameras the recorder records, searches, backs up
                                      * (rec_pool.h's REC_CAMS): masks of them are uint64_t */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    160         /* items of an array section (schedule: CONFIG_SCHED_MAX) */
+#define UI_MAX_ITEMS    360         /* items of an array section, the longest: schedule (ui_bridge.c checks) */
 
 /* ---- live view ------------------------------------------------------------------ */
 

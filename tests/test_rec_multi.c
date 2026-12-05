@@ -509,8 +509,10 @@ static void test_stream_groups(void)
           "CAM1's sub-stream alone in its own group, CAM2's sub-stream beside its main stream");
     rec_group_status_t gs[REC_GROUPS];
     int ng = rec_store_groups(gs, REC_GROUPS);
-    CHECK(ng == 2 && gs[0].cams == 0xFFFF && gs[0].sub == 0xFFFE && !gs[1].cams && gs[1].sub == 0x1,
-          "groups' status per stream: main %#x %#x, sub %#x %#x", gs[0].cams, gs[1].cams, gs[0].sub, gs[1].sub);
+    uint64_t every = (1ull << REC_CAMS) - 1;
+    CHECK(ng == 2 && gs[0].cams == every && gs[0].sub == (every & ~1ull) && !gs[1].cams && gs[1].sub == 0x1,
+          "groups' status per stream: main %#llx %#llx, sub %#llx %#llx", (unsigned long long)gs[0].cams,
+          (unsigned long long)gs[1].cams, (unsigned long long)gs[0].sub, (unsigned long long)gs[1].sub);
     rec_stream_status_t ss;
     rec_store_stream(0, 1, &ss);
     CHECK(!strcmp(ss.target, "b"), "CAM1's sub-stream goes to b (%s)", ss.target);

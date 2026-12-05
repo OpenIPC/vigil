@@ -48,6 +48,8 @@
 #endif
 
 #define FIELDS_MAX 48                   /* per section; sections_build checks */
+_Static_assert(UI_MAX_ITEMS >= CONFIG_SCHED_MAX && UI_MAX_ITEMS >= CHANNEL_MAX,
+               "the UI holds every item of the longest section");
 
 static ui_section_t *g_sections;
 static uint64_t      g_ev_cursor;

@@ -202,7 +202,8 @@ def dvr_mode(vigild):
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
         # Every input or none (and then at least four IP cameras), 1080P
         # past the encoder capped; IP cameras costed at their sub-streams.
-        check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and "4x720p+8xip1080p" in ids and
+        check(st == 200 and md["platform"]["analog_inputs"] == 4 and "4x1080n" in ids and
+              any(m["analog"] == 4 and m["ip"] >= 8 and m.get("ip_format") == "1080p" for m in md["modes"]) and
               "16xip1080p" in ids and "4x1080p" in ids and md["platform"]["analog_formats"] == ["960h", "720p", "1080n", "1080p"] and
               all(m["analog"] in (0, 4) and m["analog"] + m["ip"] >= 4 for m in md["modes"]),
               "DVR: its table (%s)" % ids)

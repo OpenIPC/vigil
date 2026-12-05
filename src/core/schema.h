@@ -81,6 +81,10 @@ typedef struct {
     int                     version;    /* the document's "version" */
     const schema_section_t *sections;
     int                     n_sections;
+    /* The most channels (0: none): a limit that is this, or follows from
+     * it, is described in words in the file's comments, not as a number
+     * that changes with the build. */
+    int                     channels;
 } schema_t;
 
 /* ---- errors ---------------------------------------------------------------- */

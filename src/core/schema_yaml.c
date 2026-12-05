@@ -331,6 +331,7 @@ typedef struct {
     char  *b;
     size_t n, cap;
     int    oom;
+    int    channels;                /* schema_t's */
 } out_t;
 
 static void put(out_t *o, const char *s, size_t n)
@@ -402,7 +403,7 @@ static void comment(out_t *o, int indent, const char *lead, const char *cont, co
 /* "Label: help. Limits." for a setting ("Label. help. Limits." after a
  * key in a list: `sep`); "Label: help." or "Label" for a section. */
 static void describe(char *out, size_t cap, const char *label, const char *sep, const char *help,
-                     const schema_field_t *f)
+                     const schema_field_t *f, int channels)
 {
     size_t n = (size_t)snprintf(out, cap, "%s", label);
     if (help && *help && n < cap) n += (size_t)snprintf(out + n, cap - n, "%s%s", sep, help);
@@ -427,7 +428,10 @@ static void describe(char *out, size_t cap, const char *label, const char *sep, 
         snprintf(out + n, cap - n, " Default %s.", f->def_int ? "true" : "false");
         break;
     case SCHEMA_INT:
-        snprintf(out + n, cap - n, " %d..%d, default %d.", f->min, f->max, f->def_int);
+        if (channels && f->max == channels)
+            snprintf(out + n, cap - n, " %d up to the device's channels, default %d.", f->min, f->def_int);
+        else
+            snprintf(out + n, cap - n, " %d..%d, default %d.", f->min, f->max, f->def_int);
         break;
     }
 }
@@ -514,7 +518,7 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, f->key);
         if (!v) continue;
         if (!item) {
-            describe(text, sizeof text, f->label ? f->label : f->key, ": ", f->help, f);
+            describe(text, sizeof text, f->label ? f->label : f->key, ": ", f->help, f, o->channels);
             comment(o, indent, "", "", text);
         }
         if (item && first) {
@@ -537,6 +541,7 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
 char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header)
 {
     out_t o = { 0 };
+    o.channels = s->channels;
     char text[1024];
     if (header) {
         for (const char *p = header; *p;) {
@@ -555,18 +560,24 @@ char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header)
         const schema_section_t *sec = &s->sections[i];
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, sec->key);
         put(&o, "\n", 1);
-        describe(text, sizeof text, sec->label ? sec->label : sec->key, ": ", sec->help, NULL);
+        describe(text, sizeof text, sec->label ? sec->label : sec->key, ": ", sec->help, NULL, o.channels);
         if (sec->is_array) {
             size_t n = strlen(text);
-            snprintf(text + n, sizeof text - n, "%s At most %d. Each one:", n && text[n - 1] == '.' ? "" : ".",
-                     sec->max_items);
+            const char *dot = n && text[n - 1] == '.' ? "" : ".";
+            /* A list as long as the channels, or a few entries a channel. */
+            if (s->channels && sec->max_items == s->channels)
+                snprintf(text + n, sizeof text - n, "%s One per channel at most. Each one:", dot);
+            else if (s->channels && sec->max_items % s->channels == 0)
+                snprintf(text + n, sizeof text - n, "%s Each one:", dot);
+            else
+                snprintf(text + n, sizeof text - n, "%s At most %d. Each one:", dot, sec->max_items);
         }
         comment(&o, 0, "", "", text);
         if (sec->is_array) {
             for (int k = 0; k < sec->n_fields; ++k) {
                 const schema_field_t *f = &sec->fields[k];
                 char lead[64];
-                describe(text, sizeof text, f->label ? f->label : f->key, ". ", f->help, f);
+                describe(text, sizeof text, f->label ? f->label : f->key, ". ", f->help, f, o.channels);
                 snprintf(lead, sizeof lead, "  %s: ", f->key);
                 comment(&o, 0, lead, "    ", text);
             }

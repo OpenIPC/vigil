@@ -1983,4 +1983,5 @@ const schema_t config_schema = {
     .version = CONFIG_VERSION,
     .sections = sections,
     .n_sections = N(sections),
+    .channels = CHANNEL_MAX,
 };

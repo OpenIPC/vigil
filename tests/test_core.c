@@ -1829,7 +1829,7 @@ static void test_config_file(void)
           strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
                       "  # default 60.\n  segment: 300\n") &&
           strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
-          strstr(raw, "# Cameras: In tile order: the first is CAM1. At most 36. Each one:\n#   protocol: Protocol.") &&
+          strstr(raw, "# Cameras: In tile order: the first is CAM1. One per channel at most. Each\n# one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
     free(raw);
