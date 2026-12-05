@@ -11,6 +11,50 @@ if(NOT _chip)
   message(FATAL_ERROR "'${_inc}' is not Hi3536CV100's headers (hi_defines.h's HICHIP is not HI3536C_V100)")
 endif()
 
+# What the archives call outside themselves, checked against what was
+# audited for the uClibc -> musl ABI (uclibc_abi.c): Hi3536CV100_SDK_V1.0.4.0
+# (Hi3536C_MPP_V1.0.4.0 B040). The same size or opaque on 32-bit ARM, or
+# musl's 32-bit-time compatibility symbols, but for mmap and stat (shimmed
+# below). Another SDK drop that calls anything else stops the build here,
+# to be audited, rather than linking a call whose ABI nobody checked.
+set(_uc_audited
+  __aeabi_l2d __errno_location __stack_chk_fail __stack_chk_guard _GLOBAL_OFFSET_TABLE_ _exit _setjmp calloc close
+  dlclose dlerror dlopen dlsym exit fclose fflush fileno fopen fprintf fputs fread free fseek fsync ftell fwrite getenv
+  gettimeofday ioctl log10 longjmp malloc memcmp memcpy memmove memset mmap munmap nanosleep open perror prctl printf
+  pthread_attr_destroy pthread_attr_init pthread_attr_setdetachstate pthread_create pthread_join pthread_mutex_destroy
+  pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_sigmask puts sem_destroy sem_getvalue sem_init
+  sem_post sem_trywait sem_wait sigaddset sigemptyset snprintf sscanf stat stderr strcmp strerror strlen strncpy usleep
+  vsnprintf)
+find_program(VIGIL_NM NAMES ${CMAKE_NM} ${CROSS_PREFIX}nm nm)
+set(_uc_def "")
+set(_uc_und "")
+foreach(_l ${_libs})
+  if(EXISTS "${_lib}/lib${_l}.a")
+    execute_process(COMMAND ${VIGIL_NM} -g "${_lib}/lib${_l}.a" OUTPUT_VARIABLE _o ERROR_QUIET RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "nm of ${_lib}/lib${_l}.a failed (${_rc})")
+    endif()
+    string(REGEX MATCHALL "[ \t][A-TV-Za-z] [A-Za-z0-9_.$]+" _d "${_o}")
+    string(REGEX MATCHALL "[ \t]U [A-Za-z0-9_.$]+" _u "${_o}")
+    foreach(_x ${_d})
+      string(REGEX REPLACE "^.. " "" _x "${_x}")
+      list(APPEND _uc_def ${_x})
+    endforeach()
+    foreach(_x ${_u})
+      string(REGEX REPLACE "^.U " "" _x "${_x}")
+      list(APPEND _uc_und ${_x})
+    endforeach()
+  endif()
+endforeach()
+list(REMOVE_DUPLICATES _uc_und)
+list(REMOVE_ITEM _uc_und ${_uc_def})
+list(REMOVE_ITEM _uc_und ${_uc_audited})
+if(_uc_und)
+  string(REPLACE ";" " " _new "${_uc_und}")
+  message(FATAL_ERROR "the Hi3536CV100 SDK's archives in ${_lib} call what was not audited for uClibc -> musl "
+                      "(hi3536cv100/uclibc_abi.c, cmake/platforms/hi3536cv100.inc.cmake): ${_new}")
+endif()
+
 # The archives, copied with mmap and stat renamed to uclibc_abi.c's shims:
 # the SDK's objects were built for uClibc's 32-bit off_t and 88-byte
 # struct stat, which musl's mmap and stat do not take.

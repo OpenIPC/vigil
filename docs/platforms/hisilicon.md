@@ -1062,7 +1062,10 @@ wrong words) and `stat` (uClibc's 88-byte struct, which musl's larger one
 would overrun, in `mpi_vdec.o`). The time calls take musl's 32-bit-time
 compatibility symbols; `sem_t`, `pthread_mutex_t`, `pthread_attr_t`,
 `sigset_t`, `jmp_buf` and `FILE` are the same size or opaque. An audio
-object asks for an executable stack: refused (`-z noexecstack`).
+object asks for an executable stack: refused (`-z noexecstack`). The
+audit is of Hi3536CV100_SDK_V1.0.4.0: the build lists what the archives
+call outside themselves (`nm`) and stops when an SDK calls anything not
+in it, to be checked before it links.
 
 **The firmware** loads the modules with `load_hisilicon -i` (the
 Hi3521DV100's list without VI), `open_vdec VBSource=1` and hifb's cursor
