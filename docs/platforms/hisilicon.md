@@ -16,7 +16,7 @@ Four HiSilicon recorder platforms are supported. They share code in
 | | hi3536dv100 | hi3520dv200 | hi3521a | hi3521dv100 |
 |---|---|---|---|---|
 | Role | NVR: decodes network cameras, up to 16 on HDMI and VGA | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (the Hi3520DV300 too, on two ports: Xiongmai's AHB7004T-MH-V2) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
-| `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` | `hi3521a` (`HI3521A_MODEL` hi3521a or hi3520dv300) | `hi3521dv100` (`HI3521DV100_MODEL` hi3521dv100 or hi3520dv400) |
+| `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` | `hi3521a` (`HI3521A_MODEL` hi3521a or hi3520dv300) | `hi3521dv100` (`HI3521DV100_MODEL` hi3521dv100 or hi3520dv400; hi3536cv100: [below](#hi3536cv100-nvr)) |
 | SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain | Hi3521A_SDK_V1.0.5.0, linked statically | Hi3521DV100_SDK_V2.0.4.0, shared, through glibc-compat |
 | C library | glibc | musl | glibc | musl |
 | UI format | ARGB8888 | RGB565 | ARGB8888 | ARGB8888 |
@@ -1032,3 +1032,51 @@ Not run anywhere: decoding to the screen, the zero channel's and
 snapshots' pictures, talk, HDMI sound with a camera's audio, the DVR path
 past the probe (VI, VPSS, VENC, JPEG), the Mode's memory figures, the
 Hi3520DV400 build (cross-built only).
+
+## hi3536cv100 (NVR)
+
+The Hi3521DV100's die with no VI: an NVR decoding network cameras (H.264
+and H.265) into tiles on HDMI and VGA, up to 32 channels (the video layer
+has 36, the decoders 64), as many as the Mode finds the RAM holds. Built
+as the `hi3521dv100` platform's third model, with the shared HAL alone
+(no capture, no AFE), its own `hi_soc.h` in `src/platform/hisilicon/hi3536cv100/`.
+
+```sh
+cmake -B build-3536c --toolchain cmake/toolchains/cross.cmake \
+      -DCROSS_PREFIX=<toolchain>/bin/arm-openipc-linux-musleabi- \
+      -DCMAKE_SYSROOT=<firmware output>/staging \
+      -DVIGIL_PLATFORM=hi3521dv100 -DHI3521DV100_MODEL=hi3536cv100 \
+      -DHI3521DV100_INCLUDE_DIR=<openhisilicon>/kernel/include/hi3536cv100 \
+      -DHI3521DV100_LIB_DIR=<the SDK's static libraries>
+```
+
+**The MPP.** Hi3536C_MPP_V1.0.4.0 (Hi3536CV100_SDK_V1.0.4.0, Linux
+3.18, OSAL): the headers are Hi3521DV100's but for `hi_defines.h`
+(`HICHIP HI3536C_V100`, checked by the build). Its libraries are
+uClibc-built static archives (`libmpi.a`, `libhdmi.a`, `libjpeg.a`, the
+audio ones), linked into the musl vigild. Of the C library calls they
+make, two differ in ABI, and the build copies the archives with them
+renamed to shims (`hi3536cv100/uclibc_abi.c`): `mmap` (uClibc's 32-bit
+`off_t`; musl's mmap takes 64 bits, so the offset would be read from the
+wrong words) and `stat` (uClibc's 88-byte struct, which musl's larger one
+would overrun, in `mpi_vdec.o`). The time calls take musl's 32-bit-time
+compatibility symbols; `sem_t`, `pthread_mutex_t`, `pthread_attr_t`,
+`sigset_t`, `jmp_buf` and `FILE` are the same size or opaque. An audio
+object asks for an executable stack: refused (`-z noexecstack`).
+
+**The firmware** loads the modules with `load_hisilicon -i` (the
+Hi3521DV100's list without VI), `open_vdec VBSource=1` and hifb's cursor
+layer (`vram3`, `/dev/fb3`) when `/usr/bin/vigild` is there.
+
+### Verified
+
+In qemu-bench's `hi3536cv100` machine (`-global hisi-gmac.phy-addr=2`,
+512 MiB, `mem=256M`), with OpenIPC's hi3536cv100_lite image and this
+vigild: the 26 MPP modules load (`Hi3536C_MPP_V1.0.4.0 B040`), vigild
+starts the display at 1280x720 on HDMI with the UI on hifb, offers the
+Mode `32xip`, two NETIP cameras (H.264 and H.265, 640x360) come online
+and their decoders decode (`/proc/umap/vdec`: no stream, size or format
+error, pictures out). The machine has no VPSS: its group takes a picture
+and never ends (`StartErr0`), so the decoders run out of pictures and
+the tiles stay black there. Nothing has run on a board.
+

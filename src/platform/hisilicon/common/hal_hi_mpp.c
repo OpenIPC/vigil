@@ -126,12 +126,24 @@
  * pixel decoded (the grid's sub-streams and one main stream, chmode) only
  * decides which rows the RAM can hold. No decoder rate is counted: no
  * rating for the chip was found, and the grid decodes sub-streams. */
-static const char *const k_verified[] = { "4xip", NULL };
+/* What has run on a board (hi_soc.h's HI_MODE_VERIFIED); a SoC's RAM when
+ * the environment has no totalmem and its fixed media memory (HI_MODE_*). */
+#ifdef HI_MODE_VERIFIED
+static const char *const k_verified[] = { HI_MODE_VERIFIED, NULL };
+#else
+static const char *const k_verified[] = { NULL };
+#endif
+#ifndef HI_MODE_MEM_MB
+#define HI_MODE_MEM_MB 256
+#endif
+#ifndef HI_MODE_BASE_MB
+#define HI_MODE_BASE_MB 40
+#endif
 static const hal_mode_budget_t g_mode_budget = {
     .ip_max = MAX_CH,
     .channels_max = MAX_CH,
-    .mem_mb = 256,                  /* the board that ran, when the environment has no totalmem */
-    .mmz_base_mb = 40,              /* VO at 1080p, the UI layer, the common pool, the zero channel's encoders */
+    .mem_mb = HI_MODE_MEM_MB,
+    .mmz_base_mb = HI_MODE_BASE_MB, /* VO at 1080p, the UI layer, the common pool, the zero channel's encoders */
     .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
     .mmz_step_mb = 8,
     .os_min_mb = 64,                /* Linux and vigild with the UI */

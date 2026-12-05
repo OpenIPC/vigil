@@ -18,6 +18,8 @@
 /* DHD0 drives HDMI and the VGA DAC at one timing, as on Hi3521A. */
 #define HI_VO_INTF       (VO_INTF_HDMI | VO_INTF_VGA)
 #define HI_VB_MAX_POOLS  16
+/* The Mode's rows that have run on a board (256 MiB, split 128/128). */
+#define HI_MODE_VERIFIED "4xip"
 
 /* The zero channel's VENC channels (hi_zero_mpp.c): the stream's and,
  * one after it, its JPEG encoder's; VENC_MAX_CHN_NUM is 16 here: the last two. Its codecs: those the
