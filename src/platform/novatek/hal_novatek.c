@@ -104,9 +104,9 @@ static HD_VIDEO_PXLFMT g_plane_fmt = HD_VIDEO_PXLFMT_YUV420;
 static uint8_t        *g_disp;
 static UINTPTR         g_disp_pa;
 static size_t          g_disp_len;
-static size_t          g_frame;                /* a frame's bytes: Y, then CbCr */
+static size_t          g_frame;                /* a frame's bytes: Y, then the chroma (CrCb) */
 static unsigned        g_nframes;
-static unsigned        g_stride, g_luma_h;     /* Y rows, the CbCr rows after them */
+static unsigned        g_stride, g_luma_h;     /* Y rows, the chroma rows after them */
 static vg_margins_t    g_margins;              /* hal_display_set_margins */
 static int             g_margins_set;          /* the GUI plane scaled for g_margins */
 static vg_rect_t       g_inner;                /* the plane's part the screen shows in (w 0: all) */
@@ -236,8 +236,8 @@ static int pool_of(HD_COMMON_MEM_POOL_TYPE t, HD_COMMON_MEM_POOL_INFO *p)
     return hd_common_mem_get(HD_COMMON_MEM_PARAM_POOL_CONFIG, p) == HD_OK ? 0 : -1;
 }
 
-/* Black (Y 16, Cb Cr 128) over a rectangle of the video plane, in every
- * frame (4:2:0, Y then CbCr interleaved, as the display's YUV plane is
+/* Black (Y 16, Cr Cb 128) over a rectangle of the video plane, in every
+ * frame (4:2:0, Y then CrCb interleaved, as the display's YUV plane is
  * laid out). */
 static void plane_black(unsigned x, unsigned y, unsigned w, unsigned h)
 {
@@ -351,7 +351,7 @@ static int display_init(int m)
     if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &pf) == HD_OK) g_plane_fmt = pf.fmt;
     hd_videoout_close(ctrl);
     /* The LCD310's 4:2:0 plane: Y at a stride of the plane's width (a
-     * multiple of 16: the controller fetches 128 bits at a time), its CbCr
+     * multiple of 16: the controller fetches 128 bits at a time), its chroma
      * right after the plane's rows, at 1080 too (not rounded to 1088). */
     g_stride = ALIGN_CEIL(g_pw, 16);
     g_luma_h = g_ph;
@@ -601,8 +601,9 @@ int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
  * the first frame is read as it is, which the scaler writes like the
  * others, a few display frames behind at most. Nothing is kept aside and
  * nothing changes in the video path, so with no viewer it costs nothing.
- * The frames are 4:2:0 with CbCr interleaved, Cb first, right after the
- * luma rows, read through the pool's uncached mapping a row at a time
+ * The frames are 4:2:0 with the chroma interleaved right after the luma
+ * rows, Cr first (HD_VIDEO_PXLFMT_YUV420 is NV21 on NA51068 and NA51103,
+ * as the silicon writes it; qemu-bench's models follow it), read through the pool's uncached mapping a row at a time
  * (memcpy's bursts, not byte loads).
  */
 typedef struct {
@@ -709,8 +710,9 @@ static void frame_draw(const nvt_frame_t *fr, const HD_URECT *s, const hal_pic_t
         uint8_t *v = pic->v + (size_t)(d->y / 2 + (int)r) * pic->cs + d->x / 2;
         for (unsigned x = 0; x < dw / 2; ++x) {
             unsigned sx = (unsigned)((unsigned long long)2 * x * s->w / dw) & ~1u;
-            u[x] = row[sx];
-            v[x] = row[sx + 1];
+            /* HD_VIDEO_PXLFMT_YUV420 on these chips is NV21: Cr first. */
+            v[x] = row[sx];
+            u[x] = row[sx + 1];
         }
     }
 }
