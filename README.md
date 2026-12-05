@@ -3,7 +3,7 @@
 Open-source DVR/NVR software for cheap recorder hardware running
 [OpenIPC](https://openipc.org). It shows cameras on HDMI with a
 mouse and keyboard UI and records their streams to disk. One code base
-runs on HiSilicon, Rockchip and SigmaStar boards and on x86 boxes with Intel
+runs on HiSilicon, Rockchip, SigmaStar and Novatek boards and on x86 boxes with Intel
 graphics; plain Linux / cloud hosts are part of the design.
 
 - **Network cameras** over RTSP, Xiongmai NETIP (DVRIP) or Dahua's own
@@ -62,6 +62,7 @@ graphics; plain Linux / cloud hosts are part of the design.
 | [`hi3521dv100`](docs/platforms/hisilicon.md#hi3521dv100-hi3521dv100-and-hi3520dv400) | HiSilicon Hi3521DV100 and Hi3520DV400 NVRs and DVRs | decode (H.264, H.265) + HDMI/VGA; analog capture + encode | experimental: cross-built, UI in qemu only; nothing on hardware |
 | [`intel`](docs/platforms/intel.md) | x86 boxes with Intel graphics (Celeron J6412, …) | decode (GPU) + HDMI + record | verified on hardware (J6412 and i3-N300: four cameras decoded on the GPU, composed, recorded, shown on the monitor with the UI and the mouse pointer); up to 36 cameras run only on an earlier revision ([intel.md](docs/platforms/intel.md)) |
 | [`sigmastar`](docs/platforms/sigmastar.md) | SigmaStar SSR621Q NVRs (infinity2m) | decode + HDMI/VGA + record | experimental, qemu only |
+| [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + record | experimental, qemu only (NA51103) |
 | [`generic`](docs/platforms/generic.md) | any Linux host | record only | CI-tested |
 
 ## Quick start (any Linux host)
@@ -105,6 +106,7 @@ For a board, see its page under [docs/platforms](docs/platforms/).
   [Rockchip](docs/platforms/rockchip.md),
   [Intel](docs/platforms/intel.md),
   [SigmaStar](docs/platforms/sigmastar.md),
+  [Novatek](docs/platforms/novatek.md),
   [generic](docs/platforms/generic.md).
 
 ## License

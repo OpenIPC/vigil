@@ -1,0 +1,36 @@
+# Novatek NVR/DVR SoCs: NA51068 (NT98321, NT98323) and NA51103 (NT98331,
+# NT98332). Network cameras decoded into HDMI tiles through HDAL
+# (videodec -> videoproc -> videoout), the UI on the GUI plane /dev/fb1.
+# Kernel modules: OpenIPC's novatek-osdrv-nt9832x (NA51068) or the open
+# modules of OpenIPC/opennovatek (NA51103), loaded by load_novatek.
+#
+#   NOVATEK_HDAL_INCLUDE_DIR  hdal.h and the hd_*.h headers matching the
+#                             library (NA51103's and NA51068's differ, e.g.
+#                             HD_VIDEOOUT_MAX_IN 128 against 32)
+#   NOVATEK_HDAL_LIB          libhdal.a or libhdal.so: the open libhdal
+#                             (opennovatek libraries/hdal), or the NT9832x
+#                             SDK's static libhdal.a
+#   NOVATEK_VOS_LIB           the SDK's libvos.a where its libhdal needs it
+#                             (NA51068's); empty for the open libhdal
+# Each takes -D… first, otherwise the environment.
+set(_doc "Novatek HDAL: see cmake/platforms/novatek.cmake")
+foreach(_v NOVATEK_HDAL_INCLUDE_DIR NOVATEK_HDAL_LIB NOVATEK_VOS_LIB)
+  set(${_v} "" CACHE STRING "${_doc}")
+  if(NOT ${_v} AND NOT "$ENV{${_v}}" STREQUAL "")
+    set(${_v} "$ENV{${_v}}" CACHE STRING "${_doc}" FORCE)
+  endif()
+endforeach()
+if(NOT EXISTS "${NOVATEK_HDAL_INCLUDE_DIR}/hdal.h" OR NOT EXISTS "${NOVATEK_HDAL_LIB}")
+  message(FATAL_ERROR "NOVATEK_HDAL_INCLUDE_DIR must hold hdal.h and NOVATEK_HDAL_LIB name libhdal; now "
+                      "'${NOVATEK_HDAL_INCLUDE_DIR}' and '${NOVATEK_HDAL_LIB}'")
+endif()
+
+set(VIGIL_HAS_UI ON)
+set(VIGIL_UI_COLOR_DEPTH 32)        # the GUI plane is ARGB8888
+set(_nt ${CMAKE_SOURCE_DIR}/src/platform/novatek)
+set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c)
+set(VIGIL_PLATFORM_INCLUDES ${NOVATEK_HDAL_INCLUDE_DIR} ${_nt})
+set(VIGIL_PLATFORM_LIBS ${NOVATEK_HDAL_LIB})
+if(NOVATEK_VOS_LIB)
+  list(APPEND VIGIL_PLATFORM_LIBS ${NOVATEK_VOS_LIB})
+endif()
