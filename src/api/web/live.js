@@ -226,13 +226,17 @@
     const talkCaps = {};       // camera -> GET .../talk's answer
 
     const grid = h('div.grid');
-    const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } }, String(n)));
+    // the screen's bar (ui_live.c): Main menu, the layouts by their grid, the pages
+    const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
+      Math.sqrt(n) + 'x' + Math.sqrt(n)));
     const prev = h('button', { title: 'Previous cameras', on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: 'Next cameras', on: { click: () => setPage(page + 1) } }, icon('next'));
-    const which = h('span.muted');
+    const which = h('span.which');
+    const counts = h('span.muted');
     const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), ' All cameras');
     const note = h('span.muted', codecs.indexOf('h265') < 0 ? 'H.265: not in this browser (H.264 sub-streams shown where there are)' : '');
-    const tools = h('div.tools', backBtn, lbtn, prev, which, next, h('span.sp'), note);
+    const tools = h('div.tools', h('a.btn', { href: '#/menu' }, icon('menu'), 'Main menu'), h('span.sep'), backBtn, lbtn,
+      h('span.sep'), prev, which, next, h('span.sp'), note, counts);
     const root = h('div.live', tools, grid);
     el.appendChild(root);
 
@@ -289,6 +293,12 @@
       else if (!t.playing) m = liveMsg;
       t.msg.textContent = m;
       t.msg.classList.toggle('hidden', !m);
+      // as the screen colours it: on the way orange, lost red
+      t.msg.classList.toggle('warn', !t.why && c.status === 'connecting');
+      t.msg.classList.toggle('bad', !t.why && (c.status === 'error' || c.status === 'offline' || c.status === 'no_video' || c.status === 'auth'));
+      // LIVE n/m: the channels with a camera, how many of them are live
+      const all = channels().filter((x) => x.status !== 'empty');
+      counts.textContent = all.length ? 'LIVE ' + all.filter((x) => x.status === 'live').length + '/' + all.length : '';
       t.video.classList.toggle('hidden', !wanted(c));
     }
 
@@ -381,7 +391,8 @@
       lbtn.forEach((b, i) => b.classList.toggle('on', !big && LAYOUTS[i] === layout));
       backBtn.classList.toggle('hidden', !big);
       const last = Math.min(count(), first + n - 1);
-      which.textContent = big ? 'CAM' + big + ', main stream' : 'Cameras ' + first + (last > first ? '–' + last : '');
+      which.textContent = big ? 'CAM' + big + ', main stream' : (page + 1) + ' / ' + pages();
+      which.title = big ? '' : 'Cameras ' + first + (last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
       play();
       if (big && VG.can('ptz')) ptzPanel(tiles[0]);

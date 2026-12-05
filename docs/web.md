@@ -200,9 +200,13 @@ is not repeated.
 
 ## Playback
 
-One camera and stream, a day: the days of the month with video
-(`/record/days`), the day's spans on a 24-hour bar with the events above
-them (`/record/spans`); a click plays from there (between spans, from the
+Laid out as the screen's Playback: the picture, at its right the month
+(Monday first, the days with video, `/record/days`, in the accent colour,
+the day shown outlined) and the channels' buttons; under them the
+controls (play or pause, stop, slower, faster, the stream, the next 10
+minutes as a file, the time played) and the day's timeline, its spans
+(`/record/spans`) in the recording's colour with the events above them in
+their track colours; a click plays from there (between spans, from the
 next one). The player is Media Source Extensions over the recording
 store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
 `isTypeSupported`: an H.265 recording in a browser without H.265 falls
@@ -246,12 +250,16 @@ its user with the source `web`.
 
 ## Live video
 
-The live view is a grid of 1, 4, 9 or 16 tiles; each tile shows its
+The live view is a grid of 1, 4, 9 or 16 tiles (1x1 to 4x4 on the bar
+under them, as the screen's, with Main menu, the pages and how many
+channels are live); each tile shows its
 camera's sub-stream, and the one enlarged (double-click, or its button)
-its main stream; Full screen is per tile. Over the picture: the name, the
-REC mark, and the camera's events as icons (from the status and the
-`event` messages of `/api/v1/ws`, the camera-events hub's), held while the
-camera says they go on.
+its main stream; Full screen is per tile. Over the picture, as on the
+screen: the name at the bottom left, the REC mark and the camera's events
+as icons at the bottom right (from the status and the `event` messages of
+`/api/v1/ws`, the camera-events hub's), held while the camera says they
+go on, and an orange frame meanwhile; the tile's buttons at its top
+right while the pointer is on it.
 
 **Transport.** One WebSocket per browser window (`/live`,
 `src/api/web_live.c`) carries every tile. The page says what each tile

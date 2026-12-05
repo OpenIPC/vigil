@@ -396,14 +396,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.shot(os.path.join(shots, "webui-logs-1280x800.png"))
         # playback: what was recorded since vigild started
         c.js("location.hash = '#/playback'")
-        c.wait("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]'); return b && b.children.length > 1; })()", 15)
-        c.js("(() => { const b = document.querySelector('.pane div[style*=\"cursor: pointer\"]');"
-             " const s = [...b.children].filter(x => x.style.background.includes('ok')).pop();"
+        c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
+        c.js("(() => { const b = document.querySelector('.pb-bar');"
+             " const s = [...b.querySelectorAll('.sp-rec')].pop();"
              " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
-        pt = c.wait("(() => { const v = document.querySelector('.pane video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
+        pt = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
         check(pt, "browser: playback plays a recorded span through MSE (at %s s; %s)" % (
-            pt, "" if pt else c.js("[...document.querySelectorAll('.pane .muted')].map(x => x.textContent).join(' | ')")))
-        lit = c.js("(() => { const v = document.querySelector('.pane video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
+            pt, "" if pt else c.js("[...document.querySelectorAll('.pb .muted')].map(x => x.textContent).join(' | ')")))
+        lit = c.js("(() => { const v = document.querySelector('.pb video'); const x = document.createElement('canvas'); x.width = 32; x.height = 18;"
                    " const g = x.getContext('2d'); g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let n = 0;"
                    " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
         check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)

@@ -16,56 +16,100 @@
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
   const hms = (d) => pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  // an event's mark on the timeline in the screen's track colour
+  const TRACK = { motion: '--vg-color-track-motion', alarm_input: '--vg-color-track-alarm', human: '--vg-color-track-human',
+    face: '--vg-color-track-human', vehicle: '--vg-color-track-vehicle', animal: '--vg-color-track-animal',
+    line_crossing: '--vg-color-track-alarm', intrusion: '--vg-color-track-alarm' };
 
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const SPEEDS = [1, 2, 4, 8];
+
+  // Laid out as the screen's (ui_play.c): the picture with the month and
+  // the channels at its right, the controls and the day's timeline under
+  // them; the camera's pictures and the day's files below, as a page.
   function render(el) {
     // the cameras with a name where the status says (a user with playback
     // but not live sees none: CAM1 to CAM16 then)
     const chans = ((VG.status && VG.status.channels) || []).filter((c) => c.status !== 'empty');
     const list = chans.length ? chans : Array.from({ length: 16 }, (_, i) => ({ camera: i + 1 }));
-    const cam = h('select', list.map((c) => h('option', { value: c.camera }, 'CAM' + c.camera + (c.name ? ' ' + c.name : ''))));
-    cam.value = String(VG.load('pb-cam', 1));
-    if (!cam.value && cam.options.length) cam.value = cam.options[0].value;
-    const stream = h('select', h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
-    const day = h('input', { type: 'date', value: ymd(new Date()) });
-    const days = h('span.muted');
-    const speed = h('select', [1, 2, 4, 8].map((x) => h('option', { value: x }, x + '×')));
-    const clock = h('span', { style: { fontVariantNumeric: 'tabular-nums', minWidth: '6em' } });
-    const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file' }, 'Download 10 min');
-    const video = h('video', { muted: true, playsInline: true, controls: false, style: { width: '100%', maxHeight: '62vh', background: '#000' } });
+    let camNo = Number(VG.load('pb-cam', 1));
+    if (!list.some((c) => c.camera === camNo)) camNo = list.length ? list[0].camera : 1;
+    const cam = { get value() { return String(camNo); } };
+    const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
+      on: { click: () => { camNo = c.camera; reload(); } } }, String(c.camera)));
+    const stream = h('select', { title: 'Stream' }, h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
+    let day = ymd(new Date()), month = new Date(day + 'T00:00');
+    month.setDate(1);
+    const calMon = h('span'), calDays = h('div.days');
+    const cal = h('div.cal', h('div.mon',
+      h('button', { type: 'button', title: 'Previous month', on: { click: () => { month.setMonth(month.getMonth() - 1); loadDays(); } } }, icon('back')),
+      calMon,
+      h('button', { type: 'button', title: 'Next month', on: { click: () => { month.setMonth(month.getMonth() + 1); loadDays(); } } }, icon('next'))), calDays);
+    let speedI = 0;
+    const speedL = h('span', { style: { minWidth: '2.5em', textAlign: 'center' } }, '1x');
+    const setSpeed = (d) => { speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d)); speedL.textContent = SPEEDS[speedI] + 'x'; video.playbackRate = SPEEDS[speedI]; };
+    const clock = h('span.clock');
+    const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file', class: 'muted' }, icon('download'), ' 10 min');
+    const video = h('video', { muted: true, playsInline: true, controls: false });
     video.muted = true;
-    const msg = h('div.muted', { style: { padding: '8px 0' } });
-    const bar = h('div', { style: { position: 'relative', height: '42px', background: 'var(--vg-color-panel2)', borderRadius: '4px', cursor: 'pointer', margin: '8px 0 4px' } });
-    const hours = h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--vg-color-text2)' } },
-      [0, 3, 6, 9, 12, 15, 18, 21, 24].map((x) => h('span', pad(x) + ':00')));
+    const msg = h('div.msg.muted');
+    const bar = h('div.pb-bar', { title: 'Click to play from there' });
+    const hours = h('div.hours', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map((x) => h('span', { style: { left: (x / 24 * 100) + '%' } }, pad(x) + ':00')));
     const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
-    const pics = h('div', { style: { display: 'flex', gap: '6px', overflowX: 'auto', padding: '8px 0 2px' } });
-    const segs = h('div.scroll', { style: { maxHeight: '40vh', marginTop: '8px' } });
-    el.appendChild(h('div.pane', { style: { padding: '12px 16px' } },
-      h('div.acts', { style: { margin: '0 0 8px' } }, cam, stream, day, days, h('span.sp'), playBtn, speed, clock, dl),
-      video, msg, bar, hours, pics, segs));
+    const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { reset(); msg.textContent = ''; cursor.style.display = 'none'; } } }, icon('stop'));
+    const pics = h('div.pics');
+    const segs = h('div', { style: { marginTop: '8px' } });
+    el.appendChild(h('div.pb',
+      h('div.view', video, msg),
+      h('div.side', cal, h('span.lbl', 'Channel:'), h('div.acts.chpick', { style: { margin: '0' } }, chBtns)),
+      h('div.ctl', playBtn, stopBtn,
+        h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
+        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')),
+        h('span.sep'), stream, h('span.sep'), dl, clock),
+      h('div.tl', hours, bar),
+      h('div.below', pics, segs)));
 
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
 
+    // The month as the screen's calendar: Monday first, the days with
+    // video in the accent colour, the day shown outlined.
+    let daysGen = 0;
     async function loadDays() {
-      const d = new Date(day.value + 'T00:00');
-      const r = await VG.api('GET', '/record/days?camera=' + cam.value + '&stream=' + stream.value + '&month=' + d.getFullYear() + '-' + pad(d.getMonth() + 1));
-      days.textContent = r.ok ? (r.data.days.length ? 'Video on ' + r.data.days.join(', ') : 'No video this month') : VG.why(r);
+      const my = ++daysGen, m = new Date(month);
+      calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
+      const r = await VG.api('GET', '/record/days?camera=' + cam.value + '&stream=' + stream.value + '&month=' + m.getFullYear() + '-' + pad(m.getMonth() + 1));
+      if (my !== daysGen) return;
+      const has = new Set(r.ok ? r.data.days : []);
+      calDays.textContent = '';
+      for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
+      for (let i = (m.getDay() + 6) % 7; i > 0; --i) calDays.appendChild(h('span'));
+      const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+      for (let d = 1; d <= n; ++d) {
+        const v = m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-' + pad(d);
+        const b = h('button', { type: 'button', title: v + (has.has(d) ? ': video' : ': no video'), 'aria-pressed': String(v === day) }, String(d));
+        if (has.has(d)) b.classList.add('has');
+        if (v === day) b.classList.add('sel');
+        b.onclick = () => { day = v; reset(); loadDays(); loadDay(); };
+        calDays.appendChild(b);
+      }
+      if (!r.ok) calDays.appendChild(h('span.muted', { style: { gridColumn: '1 / -1' } }, VG.why(r)));
     }
     async function loadDay() {
-      dayStart = new Date(day.value + 'T00:00').getTime() / 1000;
+      dayStart = new Date(day + 'T00:00').getTime() / 1000;
       const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + stream.value + '&from=' + dayStart + '&to=' + (dayStart + 86400));
       bar.textContent = '';
       spans = r.ok ? r.data.spans : [];
       if (!r.ok) { msg.textContent = VG.why(r); return; }
       const pct = (t) => Math.max(0, Math.min(100, (t - dayStart) / 864)) + '%';
       for (const s of spans) {
-        bar.appendChild(h('div', { style: { position: 'absolute', top: '6px', bottom: '6px', left: pct(s.from), width: 'calc(' + pct(s.to) + ' - ' + pct(s.from) + ' + 1px)', background: 'var(--vg-color-ok)' } }));
+        bar.appendChild(h('div.sp-rec', { style: { left: pct(s.from), width: 'calc(' + pct(s.to) + ' - ' + pct(s.from) + ' + 1px)' } }));
         for (const e of s.events || []) {
-          bar.appendChild(h('div', { title: e.type, style: { position: 'absolute', top: '0', height: '8px', left: pct(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) / 864) + '% + 2px)', background: 'var(--vg-color-warn)' } }));
+          bar.appendChild(h('div.sp-ev', { title: e.type, style: { left: pct(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) / 864) + '% + 2px)',
+            background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
         }
       }
       bar.appendChild(cursor);
-      msg.textContent = spans.length ? spans.length + ' recorded span(s); click the bar to play from there.' : 'No video on this day.';
+      msg.textContent = spans.length ? spans.length + ' recorded span(s): click the timeline to play from there.' : 'No video on this day.';
       loadPics();
       loadSegs();
     }
@@ -82,7 +126,8 @@
       if (my !== segsGen || !r.ok || !r.data.segments.length) return;
       const len = (s) => { const x = Math.round(s); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
       const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
-      segs.appendChild(h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
+      segs.appendChild(h('h4', 'Files'));
+      segs.appendChild(h('div.scroll', { style: { maxHeight: '40vh' } }, h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
         h('tbody', r.data.segments.map((s) => {
           const kind = (s.kind === 'event' ? 'Event' : 'Continuous') + (s.events.length ? ': ' + s.events.join(', ') : '');
           const get = h('a', { href: '/api/v1/record/export.mp4?' + q + '&from=' + s.from + '&to=' + s.to, title: 'This segment as an MP4 file' }, 'Download');
@@ -90,7 +135,7 @@
             h('td', len(s.to - s.from)), h('td', mb(s.bytes)), h('td', kind), h('td', get));
           tr.onclick = (e) => { if (e.target !== get) play(Math.max(dayStart, s.from)); };
           return tr;
-        }))));
+        })))));
     }
     // The day's detections the camera sent pictures with: the target (the
     // plate, the person) else the frame; a click plays from 5 s before.
@@ -112,7 +157,7 @@
         pics.appendChild(card);
       }
     }
-    const cursor = h('div', { style: { position: 'absolute', top: '0', bottom: '0', width: '2px', background: 'var(--vg-color-text)', display: 'none' } });
+    const cursor = h('div.cursor');
 
     function reset() {
       stop = true;
@@ -165,7 +210,7 @@
       await more(true);
       if (!sb) return;
       video.currentTime = Math.max(0, t - base);
-      video.playbackRate = Number(speed.value);
+      video.playbackRate = SPEEDS[speedI];
       video.play().catch(() => { /* muted: allowed */ });
     }
 
@@ -211,7 +256,7 @@
     const tick = setInterval(() => {
       if (!sb || !base) return;
       const t = base + video.currentTime;
-      clock.textContent = hms(new Date(t * 1000));
+      clock.textContent = day + '  ' + hms(new Date(t * 1000));
       cursor.style.display = t >= dayStart && t < dayStart + 86400 ? '' : 'none';
       cursor.style.left = ((t - dayStart) / 864) + '%';
       const b = video.buffered;
@@ -233,14 +278,17 @@
       play(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
     });
     playBtn.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
-    speed.onchange = () => { video.playbackRate = Number(speed.value); };
     dl.onclick = (e) => {
       e.preventDefault();
       const t = sb && base ? Math.floor(base + video.currentTime) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
       location.href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + stream.value + '&from=' + t + '&to=' + (t + 600);
     };
-    const reload = () => { VG.store('pb-cam', Number(cam.value)); reset(); loadDays(); loadDay(); };
-    cam.onchange = stream.onchange = day.onchange = reload;
+    const reload = () => {
+      VG.store('pb-cam', camNo);
+      chBtns.forEach((b, i) => { const on = list[i].camera === camNo; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+      reset(); loadDays(); loadDay();
+    };
+    stream.onchange = reload;
     reload();
     return () => { stop = true; clearInterval(tick); reset(); };
   }
