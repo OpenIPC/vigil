@@ -668,7 +668,7 @@ writes, user management and upgrades get `Ret 107`.
 | 1002 logout | `Ret 100`, the connection and its media connections end |
 | 1006 keepalive | `Ret 100`; a logged-in connection without one for 60 s ends |
 | 1020 `SystemInfo` | `DigChannel` = the channels, `VideoInChannel` 0, `SerialNo` (16 hex digits from the first interface's MAC), `HardWare` `OpenIPC <platform>`, `SoftWareVersion` `V<version>.vigil`; `WorkState` (video loss, motion, recording per channel), `StorageInfo` (each recording disk or share a "physical disk" with one partition: `TotalSpace` and `RemainSpace` in KiB as hex, `DirverType` 0 read/write, 1 read-only, 3 redundant, `Status` 0 working, the span of its recordings) |
-| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `NetWork.RemoteDeviceV3` (below), `Simplify.Encode` (each channel's two streams as vigil last read the camera, else the codec, resolution and frame rate it receives), `SystemInfo`; any other name `Ret 607` |
+| 1042 / 1044 config | `ChannelTitle`, `General.General`, `General.Location`, `General`, `NetWork.NetCommon`, `NetWork.ChnStatus` (each channel's `ChnName` and `Status`: `Connected`, `Disconnected` or `NoConfig`), `NetWork.RemoteDeviceV3` (below), `Simplify.Encode` (each channel's two streams as vigil last read the camera, else the codec, resolution and frame rate it receives), `SystemInfo`; any other name `Ret 607`. `NetWork.RemoteDeviceV3` and the cameras' own settings (below) need the `cameras` permission (`Ret 107`), as in the API |
 | 1040 config set | `NetWork.RemoteDeviceV3` (below), the cameras' own settings (below), `Simplify.Encode` (each channel whose encoding changes); any other name `Ret 107`. All need the `cameras` permission |
 | 1042 / 1040 a camera's settings | what an XM NVR passes through to the camera of channel N (0-based), here vigil's camera settings ([Camera settings](#camera-settings)) whatever the camera's protocol: `NetUse.DigitalEncode.[N]` (as one channel of `Simplify.Encode`: `Compression`, `Resolution` among the camera's, `FPS`, `BitRate`, `BitRateControl`, `GOP` in seconds, `Quality` 1..6), `Camera.Param.[N]` (`DayNightColor` 0 auto / 1 colour / 2 black and white, `PictureMirror`, `PictureFlip`), `Camera.ParamEx.[N]` (`BroadTrends`: `AutoGain` WDR, `Gain` its level), `AVEnc.VideoColor.[N]` (one all-day section: `Brightness`, `Contrast`, `Saturation`, `Hue` 0..100, `Acutance`). Only what the camera offers is there, scaled to XM's ranges; reading asks the camera (seconds). A write changes only what differs, is read back, and an encoding change makes the channel connect again; what the camera cannot take is `Ret 103`, logged. `Ret 607` while the camera cannot be read |
 | 1046 `ChannelTitle` set | the channels' names, in order |
@@ -756,11 +756,14 @@ device channel (the same address on another port too), and a camera in
 another place moves there with its settings and recordings, what names
 its channel (schedules, disk groups, quotas, FTP uploads, alarm rules)
 following it, as the Channels page's Order does; `Enable` false switches
-it off without deleting it; a `Decoder` of `null` empties the channel. A
-new NETIP or RTSP (`MainRtspUrl`, `SubRtspUrl`) camera is written as
-given; a new ONVIF one is asked for its streams first, one at a time (the
-search's manual add). A local input stays where the mode puts it (`Ret
-103` to moving it).
+it off without deleting it; a `Decoder` of `null` empties the channel, as
+does leaving it out of a shorter list. A camera is its address, device
+channel and `Protocol`: another protocol at the same address is a new
+camera. A new NETIP camera, or an RTSP one (`MainRtspUrl`: its host and
+port; `SubRtspUrl` a path on the same camera, else `Ret 103`), is written
+as given; a new ONVIF one is asked for its streams first, one at a time
+(the search's manual add), its channel keeping what it had until then.
+A local input stays where the mode puts it (`Ret 103` to moving it).
 
 **Talk.** A client claims talk (1434, `OPTalk` `Claim`, `Channel` the
 camera's channel from 0, the first when it names none: XM's own protocol
