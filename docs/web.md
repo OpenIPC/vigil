@@ -317,6 +317,29 @@ is H.264 (an H.265 main stream enlarged: the H.264 sub-stream, said under
 the tile), or a message saying why, with the Console (the zero channel,
 which always works) as the way to see it.
 
+**H.265 in software.** Where the browser has no H.265 of its own, the
+page decodes it itself: OpenIPC's [hevc-wasm](https://github.com/OpenIPC/hevc-wasm)
+(libde265 built for WebAssembly, the decoder majestic's page uses), a
+submodule (`third_party/hevc-wasm`, pinned) built into vigild and served
+from the recorder (`/decoder-worker.js`, `/de265.wasm` and three small
+modules, about 150 KB compressed), so it works on a network with no way
+out and the page's Content-Security-Policy stays `'self'` (plus
+`'wasm-unsafe-eval'`, which compiling WebAssembly needs). The page
+checks that the browser can run it (a module Worker, WebAssembly, an
+OffscreenCanvas: no secure page needed) and that vigild serves it, then
+adds `h265` to what it tells vigild it plays; tiles that had fallen back
+to the other stream are opened again with the one asked for. Each H.265
+tile is then a worker in hevc-wasm's feed mode: the page hands it the
+same init segment and fragments it would give Media Source Extensions,
+and the worker decodes and paints a `<canvas>` through WebGL in the
+video's place (its decoded and dropped pictures on the canvas as
+`data-frames`, `data-dropped`). It costs the viewer's CPU, single
+threaded: a few ms a picture at 1080p, about 50 ms at 4K (hevc-wasm's
+measurements), so a wall of H.265 main streams is better served by a
+browser with the hardware decoder. `-DVIGIL_WEB_HEVC=OFF` builds vigild
+without it. libde265 is LGPL-3.0: the WebAssembly is built from the
+published fork by hevc-wasm's published script (its `COPYING.libde265`).
+
 **Sound (not yet).** The live view sends pictures only. Adding the
 camera's sound is not a matter of one more track in the same fragments:
 the tiles' decode times are gapless sums of frame durations (dropped

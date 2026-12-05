@@ -350,6 +350,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
         if "h265" in codecs:
             lit2 = c.wait("(() => { const v = %s; return v > 0.3 ? v : 0; })()" % (VIDEO_LIT % 2), 20)
             check(lit2, "browser: CAM2 (H.265) plays where the browser decodes H.265 (%s)" % lit2)
+        elif c.js("VG.hevcAvailable()"):
+            # no H.265 in the browser: OpenIPC's hevc-wasm, served by vigild, paints a canvas
+            soft = c.wait("(() => { const t = document.querySelector('.tile[data-cam=\"2\"]');"
+                          " const m = t && t.querySelector('.msg'); return !!(t && t.querySelector('canvas.soft') &&"
+                          " m && m.classList.contains('hidden') && t.querySelector('video').classList.contains('hidden')); })()", 25)
+            check(soft, "browser: CAM2 (H.265) plays through the software decoder (its canvas shown, a picture painted)")
+            fr = c.wait("(() => { const v = document.querySelector('.tile[data-cam=\"2\"] canvas.soft');"
+                        " return v && +v.dataset.frames > 25 ? +v.dataset.frames : 0; })()", 15)
+            check(fr, "browser: ... and goes on decoding (%s pictures)" % fr)
+            note = c.js("document.querySelector('.live .tools').textContent")
+            check("decoded in software" in (note or ""), "browser: ... and the bar says so")
         else:
             msg = c.wait("(() => { const m = document.querySelector('.tile[data-cam=\"2\"] .msg');"
                          " return m && /H\\.265/.test(m.textContent) ? m.textContent : ''; })()", 15)

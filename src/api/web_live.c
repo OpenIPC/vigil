@@ -354,12 +354,17 @@ static void play(viewer_t *v, const cJSON *o)
     const cJSON *codecs = cJSON_GetObjectItemCaseSensitive(o, "codecs");
     const cJSON *tiles = cJSON_GetObjectItemCaseSensitive(o, "tiles"), *e;
     pthread_mutex_lock(&v->ops);
+    /* What the browser plays changed (its software H.265 decoder came up):
+     * a tile showing the other stream in place of the one asked for is
+     * opened again; one showing what it asked for goes on. */
+    int recodec = 0;
     if (cJSON_IsArray(codecs)) {
         unsigned b = 0;
         cJSON_ArrayForEach(e, codecs) if (cJSON_IsString(e)) {
             if (!strcmp(e->valuestring, "h264")) b |= codec_bit(VG_CODEC_H264);
             if (!strcmp(e->valuestring, "h265")) b |= codec_bit(VG_CODEC_H265);
         }
+        recodec = b != v->codecs;
         v->codecs = b;
     }
     int asked[LIVE_TILES] = { 0 };
@@ -378,7 +383,7 @@ static void play(viewer_t *v, const cJSON *o)
         int ch = cam->valueint ? cam->valueint - 1 : STREAM_TAP_ZERO;
         int sub = ch != STREAM_TAP_ZERO && !(cJSON_IsString(st) && !strcmp(st->valuestring, "main"));
         asked[t->id] = 1;
-        int same = t->want && t->ch == ch && t->sub == sub;
+        int same = t->want && t->ch == ch && t->sub == sub && !(recodec && t->tap && t->cur_sub != t->sub);
         pthread_mutex_lock(&g_lock);
         t->keys_only = cJSON_IsTrue(keys);
         pthread_mutex_unlock(&g_lock);

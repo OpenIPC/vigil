@@ -218,7 +218,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
                      border-radius: var(--vg-radius-sm); background: var(--vg-color-accent); color: #fff; text-decoration: none; }
 .grid { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--vg-color-line); padding: 0; }
 .tile { position: relative; background: #000; overflow: hidden; min-height: 0; min-width: 0; user-select: none; }
-.tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .tile.fill video { object-fit: fill; }
 .tile .name, .tile .icons { position: absolute; bottom: 4px; display: flex; gap: 6px; align-items: center;
                text-shadow: 0 0 2px #000, 0 0 2px #000; z-index: 2; font-size: 13px; }
