@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* netip_proto.c — NETIP's header and media framing (see netip_proto.h). */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,85 @@ int netip_stream_type(const char *s)
 }
 
 /* ---- alarms -------------------------------------------------------------- */
+
+size_t netip_file_name(char *out, size_t cap, int ch, int stream, time_t from, time_t to, char kind)
+{
+    struct tm a, b;
+    if (!localtime_r(&from, &a) || !localtime_r(&to, &b)) return 0;
+    int n = snprintf(out, cap, "/idea0/%04d-%02d-%02d/%03d/%02d.%02d.%02d-%02d.%02d.%02d[%c][@%llx][%d].h264",
+                     a.tm_year + 1900, a.tm_mon + 1, a.tm_mday, ch + 1, a.tm_hour, a.tm_min, a.tm_sec, b.tm_hour,
+                     b.tm_min, b.tm_sec, kind, (unsigned long long)from, stream);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char *kind)
+{
+    int y, mo, d, c, h1, m1, s1, h2, m2, s2, st, used = 0;
+    char k;
+    unsigned long long at;
+    if (!name || sscanf(name, "/idea0/%d-%d-%d/%d/%d.%d.%d-%d.%d.%d[%c][@%llx][%d].h264%n", &y, &mo, &d, &c, &h1, &m1,
+                        &s1, &h2, &m2, &s2, &k, &at, &st, &used) != 13 ||
+        name[used] || c < 1 || (st != 0 && st != 1))
+        return -1;
+    *ch = c - 1;
+    *stream = st;
+    *from = (time_t)at;
+    *kind = k;
+    return 0;
+}
+
+size_t netip_audio_frame(const uint8_t *buf, size_t len, uint8_t *code, uint8_t *rate, const uint8_t **data,
+                         size_t *n)
+{
+    if (!buf || len < 8 || buf[0] || buf[1] || buf[2] != 1 || buf[3] != 0xFA) return 0;
+    size_t m = (size_t)buf[6] | (size_t)buf[7] << 8;
+    if (m > len - 8) m = len - 8;
+    *code = buf[4];
+    *rate = buf[5];
+    *data = buf + 8;
+    *n = m;
+    return 8 + m;
+}
+
+time_t netip_time_parse(const char *s)
+{
+    struct tm tm;
+    int used = 0;
+    memset(&tm, 0, sizeof tm);
+    /* The whole string, every field: a shorter one or one with more after
+     * it is not a time. */
+    if (!s || sscanf(s, "%4d-%2d-%2d %2d:%2d:%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+                     &tm.tm_sec, &used) != 6 || s[used])
+        return -1;
+    if (tm.tm_year < 1970 || tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour < 0 ||
+        tm.tm_hour > 23 || tm.tm_min < 0 || tm.tm_min > 59 || tm.tm_sec < 0 || tm.tm_sec > 59)
+        return -1;
+    struct tm want = tm;
+    tm.tm_year -= 1900;
+    tm.tm_mon -= 1;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    /* mktime moves a day that does not exist (the 30th of February) or an
+     * hour skipped by summer time to another: not the time asked for. */
+    if (t == (time_t)-1 || tm.tm_year + 1900 != want.tm_year || tm.tm_mon + 1 != want.tm_mon ||
+        tm.tm_mday != want.tm_mday || tm.tm_hour != want.tm_hour || tm.tm_min != want.tm_min)
+        return -1;
+    return t;
+}
+
+const char *netip_alarm_name(unsigned type)
+{
+    switch (type) {
+    case CH_EV_MOTION: return "VideoMotion";
+    case CH_EV_HUMAN: return "HumanDetect";
+    case CH_EV_FACE: return "FaceDetect";
+    case CH_EV_VEHICLE: return "CarShapeDetect";
+    case CH_EV_VIDEO_LOSS: return "VideoLoss";
+    case CH_EV_TAMPER: return "VideoBlind";
+    case CH_EV_ALARM_IN: return "LocalAlarm";
+    default: return "VideoAnalyze";     /* lines, fields, animals, the rest: XM's IVA alarm */
+    }
+}
 
 unsigned netip_alarm_type(const char *event)
 {

@@ -3510,6 +3510,53 @@ static void test_netip_alarm_parse(void)
               rec_event_of_bit(9) == REC_EV_OTHER && !strcmp(rec_event_name(REC_EV_ANIMAL), "animal") &&
               !strcmp(ch_event_name(10), "animal"),
           "names to types");
+    /* A recording's XM file name and back; a name XM's own devices make is not ours. */
+    {
+        char name[96], kind = 0;
+        int ch = -1, st = -1;
+        time_t a = 1764925950, back = 0;
+        size_t n = netip_file_name(name, sizeof name, 4, 1, a, a + 600, 'M');
+        CHECK(n && !strncmp(name, "/idea0/", 7) && strstr(name, "/005/") && strstr(name, "[M][@") &&
+                  !strcmp(name + n - 8, "[1].h264"),
+              "file name: %s", name);
+        CHECK(netip_file_parse(name, &ch, &st, &back, &kind) == 0 && ch == 4 && st == 1 && back == a && kind == 'M',
+              "parsed back: ch %d stream %d start %ld kind %c", ch, st, (long)back, kind);
+        CHECK(netip_file_parse("/idea0/2009-02-16/001/10.08.41-10.23.30[R][@7cb][0].h264x", &ch, &st, &back, &kind) < 0 &&
+                  netip_file_parse("/idea0/2009-02-16/000/10.08.41-10.23.30[R][@7cb][0].h264", &ch, &st, &back, &kind) < 0 &&
+                  netip_file_parse(NULL, &ch, &st, &back, &kind) < 0,
+              "names not ours refused");
+        CHECK(netip_time_parse("2026-12-05 09:12:30") > 0 && netip_time_parse("2026-13-05 09:12:30") < 0 &&
+                  netip_time_parse("yesterday") < 0, "XM's times");
+        CHECK(netip_time_parse("2026-02-30 10:00:00") < 0 && netip_time_parse("2026-04-31 10:00:00") < 0 &&
+                  netip_time_parse("2028-02-29 10:00:00") > 0 && netip_time_parse("2026-12-05 09:12") < 0 &&
+                  netip_time_parse("2026-12-05 09:12:30x") < 0 && netip_time_parse("2026-12-05 24:00:00") < 0 &&
+                  netip_time_parse("2026-12-05 09:60:00") < 0,
+              "XM's times: no day that does not exist, nothing missing or after");
+        /* talk's audio frames (1432) */
+        static const uint8_t two[] = { 0, 0, 1, 0xFA, 14, 2, 3, 0, 0xD5, 0xD5, 0xD5,     /* A-law, 3 bytes */
+                                       0, 0, 1, 0xFA, 10, 2, 2, 0, 0xFF, 0x7F };         /* mu-law, 2 */
+        uint8_t code = 0, rate = 0;
+        const uint8_t *d = NULL;
+        size_t m = 0, t1 = netip_audio_frame(two, sizeof two, &code, &rate, &d, &m);
+        CHECK(t1 == 11 && code == 14 && rate == 2 && m == 3 && d == two + 8, "an A-law frame: %zu, code %u, %zu bytes",
+              t1, code, m);
+        size_t t2 = netip_audio_frame(two + t1, sizeof two - t1, &code, &rate, &d, &m);
+        CHECK(t2 == 10 && code == 10 && m == 2 && d[0] == 0xFF, "a mu-law frame after it: %zu, code %u", t2, code);
+        static const uint8_t cut[] = { 0, 0, 1, 0xFA, 14, 2, 0x40, 0x01, 1, 2, 3 };       /* says 320, has 3 */
+        CHECK(netip_audio_frame(cut, sizeof cut, &code, &rate, &d, &m) == sizeof cut && m == 3,
+              "a frame longer than what came: cut to it (%zu)", m);
+        static const uint8_t video[] = { 0, 0, 1, 0xFC, 0, 0, 0, 0 };
+        CHECK(!netip_audio_frame(video, sizeof video, &code, &rate, &d, &m) && !netip_audio_frame(two, 7, &code, &rate, &d, &m),
+              "not an audio frame, or too short: nothing taken");
+    }
+    /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
+    for (unsigned t = 0; t < CH_EV_TYPES; ++t) {
+        unsigned bit = 1u << t;
+        const char *n = netip_alarm_name(bit);
+        unsigned back = netip_alarm_type(n);
+        CHECK(n && n[0] && (back == bit || (!strcmp(n, "VideoAnalyze") && back == CH_EV_OTHER)),
+              "CH_EV bit %u: %s, read back as %#x", t, n ? n : "?", back);
+    }
 }
 
 /* ---- AI pushes (ai_push.h) ------------------------------------------------------------------ */

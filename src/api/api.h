@@ -43,5 +43,7 @@ typedef struct {
                 char *err, size_t cap);
 } api_snapshot_ops_t;
 void api_set_snapshots(const api_snapshot_ops_t *ops);
+/* The ops set (the NETIP server takes its snapshots the same way); NULL none. */
+const api_snapshot_ops_t *api_snapshot_ops(void);
 
 #endif /* API_H */
