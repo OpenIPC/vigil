@@ -165,6 +165,11 @@ typedef struct {
     int             guard;
     int             al_n;
     struct { int ch; unsigned type; int active; time_t t; } al[ALARMS_Q];
+    /* The last full page of OPFileQuery: the client asks for the next
+     * from its last item's BeginTime, which the files starting in that
+     * second (fq_skip of them were sent) would repeat. */
+    int             fq_valid, fq_ch, fq_sub, fq_skip;
+    time_t          fq_from;
 } conn_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1123,15 +1128,13 @@ static int xc_put(int kind, const cJSON *v, const cs_caps_t *caps, cs_set_t *wan
     return CS_PART_IMAGE;
 }
 
-/* Write XM's `v` of `kind` to channel `ch`'s camera: a NETIP Ret. */
-static int xc_set(conn_t *c, int kind, int ch, const cJSON *v, char *why, size_t cap)
+/* Write XM's `v` of `kind` to channel `ch`'s camera, `cur` what it was
+ * read as: a NETIP Ret. */
+static int xc_apply(conn_t *c, int kind, int ch, const cJSON *v, const cs_info_t *cur, char *why, size_t cap)
 {
-    cs_info_t *cur = xc_read(ch), *out = malloc(sizeof *out);
+    cs_info_t *out = malloc(sizeof *out);
     int ret = 103;
-    if (!cur || !out) {
-        snprintf(why, cap, "channel %d: its camera's settings cannot be read now", ch + 1);
-        goto done;
-    }
+    if (!out) goto done;
     cs_set_t want = cur->set;
     int part = xc_put(kind, v, &cur->caps, &want, why, cap);
     if (part < 0) goto done;
@@ -1151,35 +1154,64 @@ static int xc_set(conn_t *c, int kind, int ch, const cJSON *v, char *why, size_t
     vg_log("netip server: %s: channel %d's camera %s set", c->peer_s, ch + 1, cs_part_name(part == CS_PART_ENC ? CS_ENC : CS_IMAGE));
     ret = 100;
 done:
-    free(cur);
     free(out);
     return ret;
 }
 
-/* Simplify.Encode written whole: each channel whose encoding changes. */
+/* The same, the camera read now (one channel's configuration). */
+static int xc_set(conn_t *c, int kind, int ch, const cJSON *v, char *why, size_t cap)
+{
+    cs_info_t *cur = xc_read(ch);
+    if (!cur) {
+        snprintf(why, cap, "channel %d: its camera's settings cannot be read now", ch + 1);
+        return 103;
+    }
+    int ret = xc_apply(c, kind, ch, v, cur, why, cap);
+    free(cur);
+    return ret;
+}
+
+/* Simplify.Encode written whole: each channel whose encoding changes,
+ * against what was last read of its camera (cs_poll: nothing is read
+ * just to compare, so one write never waits on every camera in turn).
+ * A channel with no camera is passed over; one whose camera has not been
+ * read (offline, not yet) cannot be compared: said, the others written. */
 static int xc_encode_all(conn_t *c, const cJSON *v, char *why, size_t cap)
 {
     if (!cJSON_IsArray(v)) return 103;
     int ret = 100, ch = 0;
+    char unknown[96] = "";
+    size_t ul = 0;
     const cJSON *e;
+    cs_info_t *cur = malloc(sizeof *cur);
+    if (!cur) return 101;
     cJSON_ArrayForEach(e, v) {
         if (ch >= channels_count()) break;
-        cs_info_t *i = malloc(sizeof *i);
-        if (i) cs_poll(ch, i);
-        /* Channels whose camera vigil has not read are written only if
-         * read now; one without a camera is left alone. */
-        int ready = i && i->state == CS_READY;
-        free(i);
-        if (!ready) {
-            cs_info_t *r = xc_read(ch);
-            ready = r != NULL;
-            free(r);
-        }
-        if (ready) {
-            int r = xc_set(c, XC_ENCODE, ch, e, why, cap);
+        cs_poll(ch, cur);
+        /* An entry with no BitRate is what simplify_encode gave before the
+         * camera was read (the stream's codec and size as received, not the
+         * camera's settings): written back unchanged, it is not a change,
+         * and writing it would set the camera to it. */
+        const cJSON *mv = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(e, "MainFormat"), "Video");
+        int placeholder = !cJSON_GetObjectItemCaseSensitive(mv, "BitRate");
+        if (cur->state == CS_READY && placeholder) {
+            /* nothing */
+        } else if (cur->state == CS_READY) {
+            int r = xc_apply(c, XC_ENCODE, ch, e, cur, why, cap);
             if (r != 100) ret = r;
+        } else if (cur->state != CS_OFF) {
+            /* Read in the background (the camset worker), for a next try. */
+            if (cur->state != CS_BUSY) cs_request_read(ch);
+            if (ul < sizeof unknown - 8)
+                ul += (size_t)snprintf(unknown + ul, sizeof unknown - ul, "%s%d", ul ? ", " : "", ch + 1);
         }
         ++ch;
+    }
+    free(cur);
+    if (ul && ret == 100) {
+        snprintf(why, cap, "channel %s: the camera's encoding is not known yet (being read now, or offline): "
+                 "not written, try again", unknown);
+        ret = 103;
     }
     return ret;
 }
@@ -1441,10 +1473,14 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
             }
             if (want[i] != -1) continue;
             int port = jint(d, "Port", 0), dch = jint(d, "Channel", 0);
+            const char *rp = jstr(d, "Protocol");
             for (int j = 0; j < cf->n_cameras && j < CHANNEL_MAX && want[i] == -1; ++j) {
                 const cam_addr_t *a = &cf->cameras[j].addr;
                 if (used[j] || !a->protocol[0] || cam_is(a, "capture") || strcmp(a->host, ip) || a->channel != dch)
                     continue;
+                /* Another protocol at the same address is another camera:
+                 * written as a new one, not moved. */
+                if (rp && rp[0] && strcasecmp(rp, xm_protocol(a))) continue;
                 if (pass == 0 && port && cam_port(a) != port) continue;     /* the same port first */
                 want[i] = j;
                 used[j] = 1;
@@ -1469,6 +1505,9 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
     int onvif_ch = -1;
     disc_manual_t onvif;
     memset(&onvif, 0, sizeof onvif);
+    /* The slots past the cameras configured may hold an older, longer
+     * list's (config_get copies them all): cleared before the list grows. */
+    for (int j = cf->n_cameras; j < n && j < CHANNEL_MAX; ++j) memset(&cf->cameras[j], 0, sizeof cf->cameras[j]);
     for (int i = 0; i < n && rc == 100; ++i) {
         const cJSON *e = cJSON_GetArrayItem(list, i), *d = dec[i];
         if (i >= cf->n_cameras) {
@@ -1490,8 +1529,10 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
         if (!proto) proto = "TCP";
         cam->enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "Enable"));
         if (want[i] == -1) {
-            /* A new camera on this channel. */
-            memset(&cam->addr, 0, sizeof cam->addr);
+            /* A new camera on this channel. An ONVIF one is asked for its
+             * streams first (the search's manual add, which writes it):
+             * the channel keeps what it had until then, so a search that
+             * cannot take it now loses nothing. */
             if (!strcasecmp(proto, "ONVIF")) {
                 onvif.kind = DISC_MANUAL_ONVIF;
                 snprintf(onvif.host, sizeof onvif.host, "%s", jstr(d, "IPAddress"));
@@ -1506,20 +1547,31 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
                 onvif_ch = i;
                 continue;
             }
+            memset(&cam->addr, 0, sizeof cam->addr);
             int rtsp = !strcasecmp(proto, "RTSP");
             const char *url = jstr(d, "MainRtspUrl");
             char uwhy[96];
             if (rtsp && url && url[0] && cam_addr_from_url(url, &cam->addr, uwhy, sizeof uwhy) == 0) {
+                /* The URL says where the camera is (its host and port,
+                 * not IPAddress and XM's Port); a sub-stream URL is a path
+                 * on the same camera, or refused. */
                 const char *sub = jstr(d, "SubRtspUrl");
                 cam_addr_t s2;
-                if (sub && sub[0] && cam_addr_from_url(sub, &s2, uwhy, sizeof uwhy) == 0)
-                    snprintf(cam->addr.sub_path, sizeof cam->addr.sub_path, "%s", s2.path);
+                if (sub && sub[0]) {
+                    if (cam_addr_from_url(sub, &s2, uwhy, sizeof uwhy) < 0 || strcmp(s2.protocol, cam->addr.protocol) ||
+                        strcasecmp(s2.host, cam->addr.host) || cam_port(&s2) != cam_port(&cam->addr)) {
+                        snprintf(why, cap, "channel %d: SubRtspUrl is not a stream of the camera MainRtspUrl names", i + 1);
+                        rc = 103;
+                    } else {
+                        snprintf(cam->addr.sub_path, sizeof cam->addr.sub_path, "%s", s2.path);
+                    }
+                }
                 memset(&s2, 0, sizeof s2);
             } else {
                 snprintf(cam->addr.protocol, sizeof cam->addr.protocol, "%s", rtsp ? "rtsp" : "netip");
+                snprintf(cam->addr.host, sizeof cam->addr.host, "%s", jstr(d, "IPAddress"));
+                cam->addr.port = jint(d, "Port", 0);
             }
-            snprintf(cam->addr.host, sizeof cam->addr.host, "%s", jstr(d, "IPAddress"));
-            cam->addr.port = jint(d, "Port", 0);
             cam->addr.channel = jint(d, "Channel", 0);
         } else {
             /* The camera it was: its address may have moved to another port. */
@@ -1542,7 +1594,8 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
     }
     free(cf);
     if (rc == 100 && onvif_ch >= 0 && disc_assign_manual_job(&onvif, onvif_ch + 1, "", 1) < 0) {
-        snprintf(why, cap, "the new ONVIF camera on channel %d: the search is busy, try again", onvif_ch + 1);
+        snprintf(why, cap, "the new ONVIF camera on channel %d: the search is busy, try again (the other "
+                 "channels are saved, that one is as it was)", onvif_ch + 1);
         rc = 103;
     }
     memset(&onvif, 0, sizeof onvif);
@@ -1776,10 +1829,10 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     } else if (stop && m) {
         atomic_store(&m->kill, 1);
         wake(m);
-    } else if (!start && !stop) {
-        tell_once(h->msgid, action, "OPMonitor action not served (OK)");
     }
     pthread_mutex_unlock(&g_lock);
+    /* tell_once takes g_lock itself. */
+    if (ret == 100 && !start && !stop) tell_once(h->msgid, action, "OPMonitor action not served (OK)");
     return reply_ret(c, h, "OPMonitor", ret);
 }
 
@@ -1843,16 +1896,11 @@ static int do_sysmgr(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (!strcmp(name, "OPTimeSetting")) {
         /* The client's local time, "YYYY-MM-DD HH:MM:SS", as XM's. */
         const char *t = jstr(req, "OPTimeSetting");
-        struct tm tm;
-        memset(&tm, 0, sizeof tm);
-        if (!t || sscanf(t, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-                         &tm.tm_sec) != 6)
+        time_t when = netip_time_parse(t);
+        if (when == (time_t)-1) {
+            vg_log("netip server: %s: %s: clock not set: \"%.40s\" is not a time", c->peer_s, c->user, t ? t : "");
             return reply_ret(c, h, name, 103);
-        tm.tm_year -= 1900;
-        tm.tm_mon -= 1;
-        tm.tm_isdst = -1;
-        time_t when = mktime(&tm);
-        if (when == (time_t)-1) return reply_ret(c, h, name, 103);
+        }
         int rc = mgmt_time_set(NULL, "", 1, when, err, sizeof err);
         if (rc != MGMT_OK) {
             vg_log("netip server: %s: %s: clock not set: %s", c->peer_s, c->user, err);
@@ -2014,11 +2062,19 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     rec_seg_t *sg = NULL;
     int n = pool ? rec_q_segments(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &sg) : 0;
     int put = 0;
+    /* The next page of the last full one: what it ended with is skipped. */
+    int skip = c->fq_valid && c->fq_ch == ch && c->fq_sub == sub && c->fq_from == from ? c->fq_skip : 0;
+    time_t last = 0;
+    int last_n = 0;
     for (int i = 0; i < n && put < FILES_PAGE; ++i) {
         time_t a = (time_t)(sg[i].from_us / 1000000u), b = (time_t)((sg[i].to_us + 999999u) / 1000000u);
-        /* A client pages on from the last item's BeginTime: the one that
-         * starts there it has already. */
-        if (a < from && i > 0) continue;
+        /* A recording that began before the range: the first (the one the
+         * range starts in) only; on a next page, those were sent. */
+        if (a < from && (i > 0 || skip)) continue;
+        if (a == from && skip > 0) {
+            --skip;
+            continue;
+        }
         char kind = !sg[i].event ? 'R' : (sg[i].events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
         if (!kind_wanted(ev, kind)) continue;
         char name[96], ta[24], tb[24], len[24];
@@ -2039,8 +2095,19 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         cJSON_AddNumberToObject(f, "SerialNo", 0);
         cJSON_AddItemToArray(list, f);
         ++put;
+        last_n = a == last ? last_n + 1 : 1;
+        last = a;
     }
     free(sg);
+    /* A full page: the client will ask on from `last`. The files of that
+     * second sent on this page are skipped then (and those of a page
+     * before, if the second is the same). */
+    int carried = c->fq_valid && c->fq_ch == ch && c->fq_sub == sub && c->fq_from == from && last == from ? c->fq_skip : 0;
+    c->fq_valid = put == FILES_PAGE;
+    c->fq_ch = ch;
+    c->fq_sub = sub;
+    c->fq_from = last;
+    c->fq_skip = last_n + carried;
     cJSON_AddItemToObject(o, "OPFileQuery", list);
     return reply(c, h, o);
 }
@@ -2143,7 +2210,7 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         if (x->used && !x->done && x->owner == c->session && c->session && x->pb != PB_NONE) m = x;
     }
     if (!c->session && c->owner && c->pb != PB_NONE) m = c;   /* control on the media connection itself */
-    int ret = !(c->perms & PERM_PLAYBACK) ? 107 : 100, answer_it = 1;
+    int ret = !(c->perms & PERM_PLAYBACK) ? 107 : 100, answer_it = 1, unserved = 0;
     if (ret == 100) {
         if (start && m && m->pb == PB_CLAIMED) {
             m->pb_dl = dl;
@@ -2164,10 +2231,12 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             m->pb_speed = speed;
             wake(m);
         } else if (!start && !stop) {
-            tell_once(h->msgid, action, "OPPlayBack action not served (OK)");
+            unserved = 1;
         }
     }
     pthread_mutex_unlock(&g_lock);
+    /* tell_once takes g_lock itself. */
+    if (unserved) tell_once(h->msgid, action, "OPPlayBack action not served (OK)");
     return answer_it ? reply_ret(c, h, "OPPlayBack", ret) : 0;
 }
 
@@ -2284,19 +2353,17 @@ static void talk_data(conn_t *c, const uint8_t *b, size_t len)
 {
     if (!c->talk) return;
     int16_t pcm[2048];
-    while (len >= 8 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xFA) {
-        size_t n = (size_t)b[6] | (size_t)b[7] << 8;
-        uint8_t code = b[4];
-        b += 8;
-        len -= 8;
-        if (n > len) n = len;
+    uint8_t code, rate;
+    const uint8_t *d;
+    size_t n, took;
+    while ((took = netip_audio_frame(b, len, &code, &rate, &d, &n)) > 0) {
         vg_acodec_t ac = netip_audio_codec(code);
         if ((ac == VG_AUDIO_PCMA || ac == VG_AUDIO_PCMU) && n <= sizeof pcm / sizeof pcm[0]) {
-            for (size_t i = 0; i < n; ++i) pcm[i] = ac == VG_AUDIO_PCMA ? g711_alaw(b[i]) : g711_ulaw(b[i]);
+            for (size_t i = 0; i < n; ++i) pcm[i] = ac == VG_AUDIO_PCMA ? g711_alaw(d[i]) : g711_ulaw(d[i]);
             talk_write(c->talk, pcm, n, 8000);
         }
-        b += n;
-        len -= n;
+        b += took;
+        len -= took;
     }
 }
 
@@ -2572,7 +2639,14 @@ static int do_users(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             vg_log("netip server: %s: renaming group %s refused: vigil's groups keep their names", c->peer_s, old);
             return reply_ret(c, h, name, 103);
         }
-        rc = users_group_set(gn, auth_perms(cJSON_GetObjectItemCaseSensitive(g, "AuthorityList")), h->msgid == 1476, &e);
+        /* The permissions XM has no name for (the zero channel's
+         * screen, remote) are not in the list it sends back: a group
+         * changed keeps them, a new one has them off. */
+        unsigned named = PERM_LIVE | PERM_PLAYBACK;
+        for (size_t k = 0; k < sizeof k_auth / sizeof k_auth[0]; ++k) named |= k_auth[k].perm;
+        unsigned keep = h->msgid == 1478 ? group_perms(gn) & ~named : 0;
+        rc = users_group_set(gn, keep | auth_perms(cJSON_GetObjectItemCaseSensitive(g, "AuthorityList")),
+                             h->msgid == 1476, &e);
     } else if (h->msgid == 1480) {
         const char *gn = jstr(req, "Name");
         rc = gn ? users_group_delete(gn, &e) : USERS_EINVAL;
@@ -2712,12 +2786,16 @@ static void *conn_main(void *arg)
         int state = c->mon, logged = c->session != 0, self = c->mon_self;
         uint32_t owner = c->owner;
         int owner_gone = owner && !session_conn(owner);
+        /* Sending media (live view, playback, talk going on) keeps a
+         * connection without keepalives; a claim that never started does
+         * not, on the logged-in connection or a second one. */
+        int busy = ((self || owner) && state != MON_NONE && state != MON_CLAIMED) || c->pb == PB_START ||
+                   c->pb == PB_ON || c->tk == TK_START || c->tk == TK_ON;
         pthread_mutex_unlock(&g_lock);
         time_t now = mono();
         if (owner_gone) break;                              /* its session logged out */
         if (!logged && !owner && now - c->since > LOGIN_SECS) break;
-        if (logged && !(self && state != MON_NONE) && c->pb == PB_NONE && c->tk == TK_NONE &&
-            now - c->last_rx > 3 * ALIVE_SECS) {
+        if ((logged || owner) && !busy && now - c->last_rx > 3 * ALIVE_SECS) {
             vg_log("netip server: %s: no keepalive for %d s, closing", c->peer_s, 3 * ALIVE_SECS);
             break;
         }

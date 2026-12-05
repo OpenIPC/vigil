@@ -994,10 +994,13 @@ zero_channel:
 # (docs/api.md, NETIP server).
 netip_server:
   # On: Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder
-  # as an XM one: they find it by its search, play the cameras' live streams,
-  # move PTZ cameras, take snapshots and get the cameras' alarms, each as the
-  # logged-in vigil user's permissions allow. Settings cannot be changed
-  # through it. Default true.
+  # as an XM one: they find it by its search, play live and recorded video,
+  # talk, move PTZ cameras, take snapshots, get the alarms and read the log;
+  # and, as the logged-in vigil user's permissions allow, change the channels'
+  # cameras and titles and the cameras' own settings (cameras), set the clock
+  # and reboot (system), and change groups and users (users; passwords only
+  # here or on the web page). Its login is XM's 8-character hash over plain
+  # TCP: keep it to the LAN, or turn it off. Default true.
   enabled: true
   # TCP port: NETIP's port, 34567 on XM devices. 1..65535, default 34567.
   port: 34567

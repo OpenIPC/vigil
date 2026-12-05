@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* netip_play.c — a recording played to a NETIP client (see netip_play.h). */
+/* netip_play.c — a recording played to a NETIP client (see netip_play.h,
+ * where XM's messages and frames come from). */
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>

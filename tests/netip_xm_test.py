@@ -394,6 +394,20 @@ def main():
         se = c.json(1042, {"Name": "Simplify.Encode", "SessionID": c.sid()})
         check(se.get("Ret") == 100 and (se.get("Simplify.Encode") or [{}])[0]["MainFormat"]["Video"].get("BitRate") == 2048,
               "Simplify.Encode: what the camera has now (%s)" % str(se)[:300])
+        # written whole: CAM1 (read before) changed; CAM2 not read yet: said, read in the background, then written
+        arr = se.get("Simplify.Encode") or []
+        if len(arr) >= 2:
+            arr[0]["MainFormat"]["Video"]["BitRate"] = 3072
+            n0 = len(cs_sets("Simplify.Encode"))
+            r = c.json(1040, {"Name": "Simplify.Encode", "SessionID": c.sid(), "Simplify.Encode": arr})
+            enc = cs_sets("Simplify.Encode")
+            check(r.get("Ret") == 103 and len(enc) == n0 + 1 and enc[-1][0]["MainFormat"]["Video"]["BitRate"] == 3072 and
+                  "channel 2: the camera's encoding is not known" in vlog(),
+                  "Simplify.Encode whole: CAM1 written, CAM2 not known yet: said (%s)" % r)
+            ok = wait_for(lambda: c.json(1040, {"Name": "Simplify.Encode", "SessionID": c.sid(),
+                                                "Simplify.Encode": arr}).get("Ret") == 100, 20)
+            check(ok and len(cs_sets("Simplify.Encode")) == n0 + 1,
+                  "... once read in the background: accepted, nothing unchanged written again")
 
         rd = c.json(1042, {"Name": "NetWork.RemoteDeviceV3", "SessionID": c.sid()})
         devs = rd.get("NetWork.RemoteDeviceV3") or []

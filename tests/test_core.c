@@ -3527,6 +3527,27 @@ static void test_netip_alarm_parse(void)
               "names not ours refused");
         CHECK(netip_time_parse("2026-12-05 09:12:30") > 0 && netip_time_parse("2026-13-05 09:12:30") < 0 &&
                   netip_time_parse("yesterday") < 0, "XM's times");
+        CHECK(netip_time_parse("2026-02-30 10:00:00") < 0 && netip_time_parse("2026-04-31 10:00:00") < 0 &&
+                  netip_time_parse("2028-02-29 10:00:00") > 0 && netip_time_parse("2026-12-05 09:12") < 0 &&
+                  netip_time_parse("2026-12-05 09:12:30x") < 0 && netip_time_parse("2026-12-05 24:00:00") < 0 &&
+                  netip_time_parse("2026-12-05 09:60:00") < 0,
+              "XM's times: no day that does not exist, nothing missing or after");
+        /* talk's audio frames (1432) */
+        static const uint8_t two[] = { 0, 0, 1, 0xFA, 14, 2, 3, 0, 0xD5, 0xD5, 0xD5,     /* A-law, 3 bytes */
+                                       0, 0, 1, 0xFA, 10, 2, 2, 0, 0xFF, 0x7F };         /* mu-law, 2 */
+        uint8_t code = 0, rate = 0;
+        const uint8_t *d = NULL;
+        size_t m = 0, t1 = netip_audio_frame(two, sizeof two, &code, &rate, &d, &m);
+        CHECK(t1 == 11 && code == 14 && rate == 2 && m == 3 && d == two + 8, "an A-law frame: %zu, code %u, %zu bytes",
+              t1, code, m);
+        size_t t2 = netip_audio_frame(two + t1, sizeof two - t1, &code, &rate, &d, &m);
+        CHECK(t2 == 10 && code == 10 && m == 2 && d[0] == 0xFF, "a mu-law frame after it: %zu, code %u", t2, code);
+        static const uint8_t cut[] = { 0, 0, 1, 0xFA, 14, 2, 0x40, 0x01, 1, 2, 3 };       /* says 320, has 3 */
+        CHECK(netip_audio_frame(cut, sizeof cut, &code, &rate, &d, &m) == sizeof cut && m == 3,
+              "a frame longer than what came: cut to it (%zu)", m);
+        static const uint8_t video[] = { 0, 0, 1, 0xFC, 0, 0, 0, 0 };
+        CHECK(!netip_audio_frame(video, sizeof video, &code, &rate, &d, &m) && !netip_audio_frame(two, 7, &code, &rate, &d, &m),
+              "not an audio frame, or too short: nothing taken");
     }
     /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
     for (unsigned t = 0; t < CH_EV_TYPES; ++t) {

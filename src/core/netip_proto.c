@@ -138,20 +138,43 @@ int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char 
     return 0;
 }
 
+size_t netip_audio_frame(const uint8_t *buf, size_t len, uint8_t *code, uint8_t *rate, const uint8_t **data,
+                         size_t *n)
+{
+    if (!buf || len < 8 || buf[0] || buf[1] || buf[2] != 1 || buf[3] != 0xFA) return 0;
+    size_t m = (size_t)buf[6] | (size_t)buf[7] << 8;
+    if (m > len - 8) m = len - 8;
+    *code = buf[4];
+    *rate = buf[5];
+    *data = buf + 8;
+    *n = m;
+    return 8 + m;
+}
+
 time_t netip_time_parse(const char *s)
 {
     struct tm tm;
+    int used = 0;
     memset(&tm, 0, sizeof tm);
-    if (!s || sscanf(s, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-                     &tm.tm_sec) != 6)
+    /* The whole string, every field: a shorter one or one with more after
+     * it is not a time. */
+    if (!s || sscanf(s, "%4d-%2d-%2d %2d:%2d:%2d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+                     &tm.tm_sec, &used) != 6 || s[used])
         return -1;
-    if (tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour > 23 || tm.tm_min > 59 ||
-        tm.tm_sec > 60)
+    if (tm.tm_year < 1970 || tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour < 0 ||
+        tm.tm_hour > 23 || tm.tm_min < 0 || tm.tm_min > 59 || tm.tm_sec < 0 || tm.tm_sec > 59)
         return -1;
+    struct tm want = tm;
     tm.tm_year -= 1900;
     tm.tm_mon -= 1;
     tm.tm_isdst = -1;
-    return mktime(&tm);
+    time_t t = mktime(&tm);
+    /* mktime moves a day that does not exist (the 30th of February) or an
+     * hour skipped by summer time to another: not the time asked for. */
+    if (t == (time_t)-1 || tm.tm_year + 1900 != want.tm_year || tm.tm_mon + 1 != want.tm_mon ||
+        tm.tm_mday != want.tm_mday || tm.tm_hour != want.tm_hour || tm.tm_min != want.tm_min)
+        return -1;
+    return t;
 }
 
 const char *netip_alarm_name(unsigned type)

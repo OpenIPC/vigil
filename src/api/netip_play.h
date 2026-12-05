@@ -8,7 +8,14 @@
  * Playback hands the frames out when they are due, by the recording's own
  * times at the speed asked for (1x, faster, slower, paused); a download
  * hands them out as fast as they are read. Disk reads happen in
- * nplay_next, on the caller's thread. */
+ * nplay_next, on the caller's thread.
+ *
+ * Sources for XM's side: OPPlayBack's messages (1420 claim, 1424 control,
+ * 1422 data, 1426 download data, 1423 end) and its Action, Parameter and
+ * speed values from OpenIPC's python-dvr (its file list, download and
+ * playback) and xmdms, as XM's CMS sends them; the frames' headers
+ * (0x1FC/0x1FD video, 0x1FA audio, their codec and rate codes) are
+ * netip_proto.h's, the same as live view and vigil's NETIP camera source. */
 #ifndef NETIP_PLAY_H
 #define NETIP_PLAY_H
 

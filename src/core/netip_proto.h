@@ -140,7 +140,17 @@ size_t netip_file_name(char *out, size_t cap, int ch, int stream, time_t from, t
 /* The other way: 0 with the channel (0-based), stream, start (Unix
  * seconds) and kind; -1 for a name not made by netip_file_name. */
 int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char *kind);
-/* XM's "YYYY-MM-DD hh:mm:ss" (local time) as Unix seconds, -1 if not one. */
+/* One of XM's audio frames at the start of `buf` (talk's 1432 bodies,
+ * a camera's 0x1FA frames): 00 00 01 FA, the codec byte, the rate byte,
+ * the payload's 16-bit length (little-endian), the payload. *code,
+ * *rate, *data and *n are the frame's, a payload longer than what is
+ * left cut to it. The bytes taken, header and payload; 0 when `buf`
+ * does not start with a frame (nothing taken). */
+size_t netip_audio_frame(const uint8_t *buf, size_t len, uint8_t *code, uint8_t *rate, const uint8_t **data,
+                         size_t *n);
+/* XM's "YYYY-MM-DD hh:mm:ss" (local time) as Unix seconds; -1 if not
+ * exactly that, or not a time that exists (a 13th month, the 30th of
+ * February, an hour summer time skips). */
 time_t netip_time_parse(const char *s);
 
 #endif /* NETIP_PROTO_H */
