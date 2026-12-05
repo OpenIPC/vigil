@@ -454,7 +454,8 @@ static int system_info(ui_info_t *info, int max)
 
 /* ---- camera discovery --------------------------------------------------------------- */
 
-_Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_DISC_DHIP == DISC_DHIP,
+_Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_DISC_DHIP == DISC_DHIP &&
+                   UI_DISC_SADP == DISC_SADP,
                "UI_DISC_* are DISC_*");
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&

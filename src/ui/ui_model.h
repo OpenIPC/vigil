@@ -281,7 +281,7 @@ typedef struct {
 
 /* ---- camera discovery ------------------------------------------------------------- */
 
-enum { UI_DISC_NETIP = 1u, UI_DISC_ONVIF = 2u, UI_DISC_DHIP = 4u };
+enum { UI_DISC_NETIP = 1u, UI_DISC_ONVIF = 2u, UI_DISC_DHIP = 4u, UI_DISC_SADP = 8u };
 #define UI_DISC_MAX 64
 
 typedef struct {

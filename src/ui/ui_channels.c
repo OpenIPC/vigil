@@ -122,13 +122,17 @@ static const ui_model_t *M(void) { return ui_model(); }
 
 static const char *proto_word(unsigned p)
 {
-    return p == UI_DISC_NETIP ? "NETIP" : p == UI_DISC_ONVIF ? "ONVIF" : p == UI_DISC_DHIP ? "DHIP" : "-";
+    return p == UI_DISC_NETIP  ? "NETIP"
+         : p == UI_DISC_ONVIF ? "ONVIF"
+         : p == UI_DISC_DHIP  ? "DHIP"
+         : p == UI_DISC_SADP  ? "SADP"
+                              : "-";
 }
 
 static void protos_text(unsigned bits, char *out, size_t cap)
 {
     out[0] = 0;
-    for (unsigned b = UI_DISC_NETIP; b <= UI_DISC_DHIP; b <<= 1)
+    for (unsigned b = UI_DISC_NETIP; b <= UI_DISC_SADP; b <<= 1)
         if (bits & b) {
             size_t n = strlen(out);
             snprintf(out + n, cap - n, "%s%s", n ? ", " : "", proto_word(b));
@@ -710,6 +714,7 @@ static const char *scheme_word(const char *proto)
     /* Dahua's own protocol (DVRIP or DHIP underneath, dahua_ctl.h); a
      * Dahua camera added over RTSP says RTSP. */
     if (!strcmp(proto, "dahua")) return "Dahua";
+    if (!strcmp(proto, "hikvision")) return "Hikvision";
     if (!strcmp(proto, "rtsp")) return "RTSP";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
@@ -1715,11 +1720,12 @@ static void search_cb(lv_event_t *e)
         return;
     }
     if (!M()->disc_scan) return;
-    static const unsigned bits[] = { UI_DISC_NETIP | UI_DISC_ONVIF | UI_DISC_DHIP, UI_DISC_NETIP, UI_DISC_ONVIF,
-                                     UI_DISC_DHIP };
+    static const unsigned bits[] = { UI_DISC_NETIP | UI_DISC_ONVIF | UI_DISC_DHIP | UI_DISC_SADP, UI_DISC_NETIP,
+                                     UI_DISC_ONVIF, UI_DISC_DHIP, UI_DISC_SADP };
     uint32_t sel = lv_dropdown_get_selected(c->proto);
     char err[96] = "";
-    if (started(c, M()->disc_scan(bits[sel < 4 ? sel : 0], err, sizeof err), err) == 0) {
+    unsigned n = sizeof bits / sizeof bits[0];
+    if (started(c, M()->disc_scan(bits[sel < n ? sel : 0], err, sizeof err), err) == 0) {
         /* A new search starts from the list in address order; what it
          * finds then goes to the end. */
         devices_load(c, 1);
@@ -2003,8 +2009,8 @@ void ui_channels_open_at(int target)
     lv_obj_t *r1 = row_box(sp, VG_SPACE_SM);
     pane_title(r1, &ui_icon_search, "Search");
     c->proto = lv_dropdown_create(r1);
-    lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP");
-    lv_obj_set_width(c->proto, UI_PX(150));
+    lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP (Dahua)\nSADP (Hikvision)");
+    lv_obj_set_width(c->proto, UI_PX(200));
     ui_focus_style(c->proto);
     lv_group_add_obj(p->group, c->proto);
     c->search = toolbar_btn(r1, c, LV_SYMBOL_REFRESH, "Search", search_cb);
