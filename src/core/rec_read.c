@@ -865,7 +865,25 @@ int rec_q_send(rec_pool_t *p, const rec_plan_t *pl, int64_t base_tick, int gaps,
             free(mf);
             if (!m.n || (k.flags & 0x10000) || m.data_offset + (uint64_t)k.size > x->size)
                 continue;                               /* not a keyframe first */
-            k.dur = m.dur > UINT32_MAX ? UINT32_MAX : (uint32_t)m.dur;
+            /* The keyframe lasts its whole GOP: a GOP longer than a
+             * fragment (record.fragment_s, a full fragment) goes on in
+             * fragments that do not start with a keyframe, which are left
+             * out, so it lasts over them too, else the timeline has holes
+             * and a player stops at each. */
+            uint64_t dur = m.dur;
+            int j = i + 1;
+            while (j < pl->n && !pl->p[j].key) ++j;
+            if (j > i + 1) {
+                const rec_piece_t *y = &pl->p[j - 1];
+                rec_frag_data_t yd;
+                uint64_t xs = x->chunk_start_us + (uint64_t)x->t_ms * 1000;
+                uint64_t ys = y->chunk_start_us + (uint64_t)y->t_ms * 1000;
+                if (ys > xs && rec_q_read(view, y, 1, &yd) == 0) {
+                    dur = (ys - xs) * 9 / 100 + yd.m.dur;
+                    rec_frag_data_free(&yd);
+                }
+            }
+            k.dur = dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur;
             k.cts = 0;
             k.flags = 0x02000000;                       /* depends on no other */
             uint8_t head[512];

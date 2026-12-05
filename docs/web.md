@@ -367,8 +367,12 @@ video's place (its decoded and dropped pictures on the canvas as
 threaded: a few ms a picture at 1080p, about 50 ms at 4K (hevc-wasm's
 measurements), so a wall of H.265 main streams is better served by a
 browser with the hardware decoder. `-DVIGIL_WEB_HEVC=OFF` builds vigild
-without it. libde265 is LGPL-3.0: the WebAssembly is built from the
-published fork by hevc-wasm's published script (its `COPYING.libde265`).
+without it. libde265 is LGPL-3.0: vigild serves its licence beside the
+WebAssembly (`/COPYING.libde265`); the corresponding source is
+[OpenIPC/libde265](https://github.com/OpenIPC/libde265), built by
+hevc-wasm's published script (`tools/build.sh`, its README) at the
+revision the `third_party/hevc-wasm` submodule pins; hevc-wasm's own code
+is MIT.
 
 **Sound (not yet).** The live view sends pictures only. Adding the
 camera's sound is not a matter of one more track in the same fragments:

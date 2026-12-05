@@ -526,6 +526,13 @@ static void test_full(play_t *p)
         CHECK(dist_ok(st.pos_us - pos0, want), "%s: the clock moved %.1f s of %.1f", name, (st.pos_us - pos0) / 1e6,
               want / 1e6);
         CHECK(st.behind_ms < PLAY_BEHIND_US / 1000, "%s: %u ms behind", name, st.behind_ms);
+        if (k[i].keys) {
+            /* A seek forgets the GOP read (play_seek): read again there
+             * (within milliseconds here, so only the outcome is seen). */
+            play_seek(p, T0 + 3 * S);
+            advance_real(300);
+            CHECK(status(p).keyframes, "%s: after a seek, the GOP read again, keyframes again", name);
+        }
     }
     play_stop(p);
 

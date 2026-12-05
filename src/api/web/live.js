@@ -59,8 +59,9 @@
   // One tile's software player: the worker in its feed mode, this page
   // handing it the init segment and the fragments as they come.
   class SoftPlayer {
-    constructor(canvas, onState, onPlaying) {
+    constructor(canvas, onState, onPlaying, onFail) {
       this.ready = false; this.pending = [];
+      const fail = (why) => { onState(why); if (onFail) onFail(why); };
       this.w = new Worker('/decoder-worker.js', { type: 'module' });
       this.w.onmessage = (e) => {
         const m = e.data || {};
@@ -69,7 +70,7 @@
           for (const [msg, tr] of this.pending) this.w.postMessage(msg, tr);
           this.pending = [];
         } else if (m.type === 'state' && m.state === 'playing') onPlaying();
-        else if (m.type === 'state' && m.state === 'mjpeg') onState('The software H.265 decoder stopped (' + (m.detail || 'unknown') + ').');
+        else if (m.type === 'state' && m.state === 'mjpeg') fail('The software H.265 decoder stopped (' + (m.detail || 'unknown') + ').');
         else if (m.type === 'stats' && m.stats) {
           // on the canvas, for a look in the browser's tools (and the tests)
           canvas.dataset.frames = m.stats.frames;
@@ -78,7 +79,7 @@
         }
       };
       this.timer = setInterval(() => { if (this.ready) this.w.postMessage({ type: 'stats' }); }, 2000);
-      this.w.onerror = () => onState('The software H.265 decoder did not start.');
+      this.w.onerror = () => fail('The software H.265 decoder did not start.');
       const off = canvas.transferControlToOffscreen();
       this.w.postMessage({ type: 'start', feed: true, url: '', canvas: off }, [off]);
     }
@@ -113,7 +114,7 @@
         this.canvas.className = 'soft';
         this.v.parentNode.insertBefore(this.canvas, this.v);
         this.v.classList.add('hidden');
-        this.soft = new SoftPlayer(this.canvas, this.onState, this.onPlaying);
+        this.soft = new SoftPlayer(this.canvas, this.onState, this.onPlaying, this.onSoftFail);
         return;
       }
       if (!MS || !MS.isTypeSupported(this.mime)) {
@@ -354,6 +355,7 @@
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
       t.player = new Player(video, (why) => { t.why = why; paint(t); }, () => { t.playing = true; t.why = ''; paint(t); });
       t.player.softOk = soft;
+      t.player.onSoftFail = softFailed;
       video.addEventListener('playing', () => { t.playing = true; t.why = ''; paint(t); });
       video.addEventListener('waiting', () => { /* a late picture: the next one comes */ });
       return t;
@@ -641,6 +643,21 @@
 
     build();
     connect();
+    // The software decoder failed (it would not start, or stopped): not
+    // offered again on this page; the tiles are asked for again without
+    // H.265, so the server gives the other stream where there is one.
+    function softFailed() {
+      if (!soft) return;
+      soft = false;
+      const i = codecs.indexOf('h265');
+      if (i >= 0) codecs.splice(i, 1);
+      for (const t of tiles) {
+        t.player.softOk = false;
+        if (t.player.soft) t.player.reset();
+      }
+      note.textContent = 'H.265: the software decoder failed in this browser (H.264 sub-streams shown where there are)';
+      play();
+    }
     // No H.265 in the browser: the software decoder, if this browser can
     // run it; the server is then asked for the H.265 streams again.
     if (codecs.indexOf('h265') < 0) {

@@ -222,7 +222,8 @@
     const fresh = () => ({ fps: 25, gop: 2, bps: 0, cap: Infinity });
     let meas = { main: fresh(), sub: fresh(), bw: Infinity };
     let lag = null;            // the wall time and the clock a lag is measured from
-    let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
+    let playGen = 0;           // +1 at every play() and reset()
+    let ms = null, sb = null, base = 0, next = null, busyGen = -1, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
 
     // The month as the screen's calendar: Monday first, the days with
     // video in the accent colour, the day shown outlined.
@@ -312,7 +313,10 @@
     }
     const cursor = h('div.cursor');
 
+    // A new generation: a play() still on its way (waiting for the init,
+    // the decoder, the first fragments) sees it is not wanted any more.
     function reset() {
+      ++playGen;
       stop = true;
       if (soft) { soft.destroy(); soft = null; }
       if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
@@ -336,7 +340,9 @@
       showMode(want);
       if ((sb || soft) && base && (!sameMode(want, cur) || (!soft && k !== cur.k))) {
         const paused = player().paused, t = recNow();
-        play(t).then(() => { if (paused && (sb || soft)) player().pause(); });
+        const p = play(t), g = playGen;
+        // Paused again only if that play is still the one playing.
+        p.then(() => { if (paused && playGen === g && (sb || soft)) player().pause(); });
         return;
       }
       if (soft) soft.setRate(S);
@@ -384,10 +390,9 @@
     const codecName = (codecs) => (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs);
 
     let vidT = null;           // the playing init's video track (id, timescale)
-    let playGen = 0;
     async function play(t) {
-      const my = ++playGen;
       reset();
+      const my = ++playGen;
       stop = false;
       startT = t;
       const S = SPEEDS[speedI];
@@ -492,11 +497,14 @@
     // A few more fragments: the first time from the keyframe before the
     // start, then on from where the last ones ended (X-Vigil-Next).
     async function more(first) {
-      if (busy || !(sb || soft) || stop) return;
-      busy = true;
+      // One request at a time per playback: an older one still on its way
+      // neither holds up this one's nor clears its flag.
+      if (busyGen === playGen || !(sb || soft) || stop) return;
+      const my = playGen;
+      busyGen = my;
       try {
         const q = first ? '&from=' + startT : '&from=' + next + '&cont=1';
-        const S = SPEEDS[speedI], my = playGen;
+        const S = SPEEDS[speedI];
         // Enough a request for a second or two of playing at this speed.
         const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / meas[cur.stream].gop)));
         const t0 = performance.now();
@@ -527,7 +535,7 @@
       } catch (e) {
         msg.textContent = 'The player stopped: ' + e.message;
       } finally {
-        busy = false;
+        if (busyGen === my) busyGen = -1;
       }
     }
 

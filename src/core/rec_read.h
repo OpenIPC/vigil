@@ -119,8 +119,9 @@ enum { REC_GAPS_KEEP = 0, REC_GAPS_REMOVE = 1 };
  * for a player given the init without it (mp4_init_drop_audio). */
 #define REC_SEND_NO_AUDIO 0x10
 /* Keyframes only, for playing fast: each fragment that starts with one
- * as a fragment of that picture alone, lasting the whole fragment (its
- * sound left out); the others left out. */
+ * as a fragment of that picture alone, lasting its whole GOP (the
+ * fragments after it that do not start with a keyframe too; its sound
+ * left out); the others left out. */
 #define REC_SEND_KEYS     0x20
 /* Nothing read but the moofs: `fn` gets NULL and each length, for the
  * size of what REC_SEND_KEYS sends (a Content-Length). */

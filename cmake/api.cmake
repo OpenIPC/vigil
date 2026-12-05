@@ -48,8 +48,11 @@ option(VIGIL_WEB_HEVC "Serve OpenIPC's H.265 WebAssembly decoder to browsers wit
 set(_hevc_dist ${CMAKE_SOURCE_DIR}/third_party/hevc-wasm/dist)
 if(VIGIL_WEB_HEVC)
   if(EXISTS ${_hevc_dist}/de265.wasm)
+    # libde265's licence goes with the WebAssembly made from it, served
+    # beside it (/COPYING.libde265).
     list(APPEND _web_serve ${_hevc_dist}/decoder-worker.js ${_hevc_dist}/demux.js ${_hevc_dist}/paint.js
-                           ${_hevc_dist}/de265.js ${_hevc_dist}/de265.wasm)
+                           ${_hevc_dist}/de265.js ${_hevc_dist}/de265.wasm
+                           ${CMAKE_SOURCE_DIR}/third_party/hevc-wasm/COPYING.libde265)
   else()
     message(STATUS "web interface: third_party/hevc-wasm is missing (git submodule update --init); "
                    "no software H.265 for browsers")

@@ -964,7 +964,10 @@ int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int spe
     pthread_mutex_lock(&p->mu);
     p->stop = 0;
     p->n = n;
-    for (int i = 0; i < n; ++i) p->t[i].tr = tr[i];
+    for (int i = 0; i < n; ++i) {
+        p->t[i].tr = tr[i];
+        p->t[i].gop_us = 0;             /* another stream's GOP: read again */
+    }
     p->speed = speed ? speed : PLAY_Q;
     p->paused = paused;
     p->steps = 0;
@@ -1003,6 +1006,9 @@ void play_seek(play_t *p, uint64_t at_us)
 {
     pthread_mutex_lock(&p->mu);
     steps_forget(p);
+    /* Elsewhere in the recordings the GOPs may differ: read again before
+     * keyframes alone are taken as smooth (every picture until then). */
+    for (int i = 0; i < p->n; ++i) p->t[i].gop_us = 0;
     if (p->n) new_epoch(p, at_us, p->paused ? M_NORMAL : mode_of(p, p->speed));
     pthread_mutex_unlock(&p->mu);
 }
