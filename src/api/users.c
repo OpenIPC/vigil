@@ -297,15 +297,18 @@ void users_file_hash(const char *path, unsigned char h[32])
     memset(h, 0, 32);
     FILE *f = path && *path ? fopen(path, "rb") : NULL;
     if (!f) return;
-    mbedtls_sha256_context x;
-    mbedtls_sha256_init(&x);
-    unsigned char buf[4096];
-    size_t n;
-    int ok = mbedtls_sha256_starts(&x, 0) == 0;
-    while (ok && (n = fread(buf, 1, sizeof buf, f)) > 0) ok = mbedtls_sha256_update(&x, buf, n) == 0;
-    if (ok && !ferror(f)) mbedtls_sha256_finish(&x, h);
-    mbedtls_sha256_free(&x);
-    secret_wipe(buf, sizeof buf);
+    /* The account files are small: read whole (up to 1 MiB; a larger one
+     * hashes as none, so a version check by its contents fails safe, as a
+     * change), hashed in one call, the one mbedTLS 2 and 3 both have. */
+    size_t cap = (1u << 20) + 1, n = 0;
+    unsigned char *buf = malloc(cap);
+    if (buf) {
+        n = fread(buf, 1, cap, f);
+        if (!ferror(f) && n < cap) mbedtls_sha256(buf, n, h, 0);
+        else memset(h, 0xFF, 32);       /* unreadable or too large: matches no stored hash of a read file */
+        secret_wipe(buf, n);
+        free(buf);
+    }
     fclose(f);
 }
 
@@ -326,10 +329,13 @@ int users_same_version(const char *path, const struct stat *now, const struct st
     int ct = now->st_ctim.tv_nsec == was->st_ctim.tv_nsec ? now->st_ctim.tv_sec == was->st_ctim.tv_sec
                                                           : whole_seconds(&now->st_ctim, &was->st_ctim);
     if (!mt || !ct) return 0;
-    unsigned char h[32], d = 0;
+    unsigned char h[32], d = 0, all = 0xFF;
     users_file_hash(path, h);
-    for (int i = 0; i < 32; ++i) d |= (unsigned char)(h[i] ^ was_hash[i]);
-    return d == 0;
+    for (int i = 0; i < 32; ++i) {
+        d |= (unsigned char)(h[i] ^ was_hash[i]);
+        all &= h[i];
+    }
+    return d == 0 && all != 0xFF;       /* not hashed (unreadable, too large): a change */
 }
 
 static void wipe(void *p, size_t n) { secret_wipe(p, n); }
