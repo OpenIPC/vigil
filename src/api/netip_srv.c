@@ -110,6 +110,8 @@
 enum { MON_NONE, MON_CLAIMED, MON_START, MON_ON };
 enum { PB_NONE, PB_CLAIMED, PB_START, PB_ON };
 enum { TK_NONE, TK_CLAIMED, TK_START, TK_ON };
+#define FQ_WINDOW_S  (6 * 3600)        /* a file query reads the store this much at a time */
+#define FQ_WINDOWS   120                /* ... and at most this many times (a month) a request */
 #define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
 #define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
@@ -1584,6 +1586,10 @@ static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t ca
             snprintf(cam->addr.password, sizeof cam->addr.password, "%s", pass);
         if (name && name[0]) snprintf(cam->name, sizeof cam->name, "%.31s", name);
     }
+    /* The list is every channel's state: the channels after a shorter one
+     * have no camera now (a local input stays, the Mode's). */
+    for (int j = n; rc == 100 && j < cf->n_cameras && j < CHANNEL_MAX; ++j)
+        if (!cam_is(&cf->cameras[j].addr, "capture")) memset(&cf->cameras[j].addr, 0, sizeof cf->cameras[j].addr);
     if (rc == 100) {
         schema_errors_t e = { 0 };
         config_rc_t r = config_replace(cf, &e);
@@ -1710,6 +1716,11 @@ static int do_get(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         return reply(c, h, o);
     }
     if (h->msgid == NETIP_TITLE_GET) name = "ChannelTitle";
+    /* The cameras' addresses, logins and own settings are the cameras
+     * permission's, as in the API (GET /api/v1/channels, .../camera). */
+    int xch;
+    if ((!strcmp(name, "NetWork.RemoteDeviceV3") || xc_of(name, &xch) >= 0) && !(c->perms & PERM_CAMERAS))
+        return reply_ret(c, h, name, 107);
     cJSON *v = named(c, h->msgid, name);
     if (!v) {
         tell_once(h->msgid, name, "no such configuration (607)");
@@ -2059,46 +2070,65 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     }
     /* Pictures ("jpg") are not listed: only the recordings. */
     rec_pool_t *pool = type && !strcasecmp(type, "jpg") ? NULL : play_pool();
-    rec_seg_t *sg = NULL;
-    int n = pool ? rec_q_segments(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &sg) : 0;
     int put = 0;
     /* The next page of the last full one: what it ended with is skipped. */
     int skip = c->fq_valid && c->fq_ch == ch && c->fq_sub == sub && c->fq_from == from ? c->fq_skip : 0;
     time_t last = 0;
     int last_n = 0;
-    for (int i = 0; i < n && put < FILES_PAGE; ++i) {
-        time_t a = (time_t)(sg[i].from_us / 1000000u), b = (time_t)((sg[i].to_us + 999999u) / 1000000u);
-        /* A recording that began before the range: the first (the one the
-         * range starts in) only; on a next page, those were sent. */
-        if (a < from && (i > 0 || skip)) continue;
-        if (a == from && skip > 0) {
-            --skip;
-            continue;
+    /* The range a window at a time, until a page is full: a search over
+     * months of recordings reads no more of the store than a page needs.
+     * A recording across a window's start was in the window before. Only
+     * where something was recorded (the spans, from the chunk table): a
+     * range of years with nothing in it is no work; at most FQ_WINDOWS
+     * windows a request (the client asks on), and none once the server
+     * or the connection stops. */
+    rec_span_t *spv = NULL;
+    int nsp = pool ? rec_q_spans(pool, ch + 1, sub, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, &spv) : 0;
+    int si = 0, windows = 0;
+    for (time_t w0 = from; pool && w0 < to && put < FILES_PAGE;) {
+        while (si < nsp && spv[si].to_us <= (uint64_t)w0 * 1000000u) ++si;
+        if (si >= nsp || ++windows > FQ_WINDOWS || atomic_load(&g_stop) || atomic_load(&c->kill)) break;
+        if (spv[si].from_us > (uint64_t)w0 * 1000000u) w0 = (time_t)(spv[si].from_us / 1000000u);
+        time_t w1 = to - w0 > FQ_WINDOW_S ? w0 + FQ_WINDOW_S : to;
+        rec_seg_t *sg = NULL;
+        int n = rec_q_segments(pool, ch + 1, sub, (uint64_t)w0 * 1000000u, (uint64_t)w1 * 1000000u, &sg);
+        for (int i = 0; i < n && put < FILES_PAGE; ++i) {
+            if (w0 != from && sg[i].from_us < (uint64_t)w0 * 1000000u) continue;
+            time_t a = (time_t)(sg[i].from_us / 1000000u), b = (time_t)((sg[i].to_us + 999999u) / 1000000u);
+            /* A recording that began before the range: the first (the one the
+             * range starts in) only; on a next page, those were sent. */
+            if (a < from && (i > 0 || skip)) continue;
+            if (a == from && skip > 0) {
+                --skip;
+                continue;
+            }
+            char kind = !sg[i].event ? 'R' : (sg[i].events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
+            if (!kind_wanted(ev, kind)) continue;
+            char name[96], ta[24], tb[24], len[24];
+            if (!netip_file_name(name, sizeof name, ch, sub, a, b, kind)) continue;
+            struct tm tm;
+            localtime_r(&a, &tm);
+            strftime(ta, sizeof ta, "%Y-%m-%d %H:%M:%S", &tm);
+            localtime_r(&b, &tm);
+            strftime(tb, sizeof tb, "%Y-%m-%d %H:%M:%S", &tm);
+            snprintf(len, sizeof len, "0x%08llX", (unsigned long long)(sg[i].bytes >> 10));
+            cJSON *f = cJSON_CreateObject();
+            if (!f) break;
+            cJSON_AddStringToObject(f, "BeginTime", ta);
+            cJSON_AddNumberToObject(f, "DiskNo", 0);
+            cJSON_AddStringToObject(f, "EndTime", tb);
+            cJSON_AddStringToObject(f, "FileLength", len);
+            cJSON_AddStringToObject(f, "FileName", name);
+            cJSON_AddNumberToObject(f, "SerialNo", 0);
+            cJSON_AddItemToArray(list, f);
+            ++put;
+            last_n = a == last ? last_n + 1 : 1;
+            last = a;
         }
-        char kind = !sg[i].event ? 'R' : (sg[i].events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
-        if (!kind_wanted(ev, kind)) continue;
-        char name[96], ta[24], tb[24], len[24];
-        if (!netip_file_name(name, sizeof name, ch, sub, a, b, kind)) continue;
-        struct tm tm;
-        localtime_r(&a, &tm);
-        strftime(ta, sizeof ta, "%Y-%m-%d %H:%M:%S", &tm);
-        localtime_r(&b, &tm);
-        strftime(tb, sizeof tb, "%Y-%m-%d %H:%M:%S", &tm);
-        snprintf(len, sizeof len, "0x%08llX", (unsigned long long)(sg[i].bytes >> 10));
-        cJSON *f = cJSON_CreateObject();
-        if (!f) break;
-        cJSON_AddStringToObject(f, "BeginTime", ta);
-        cJSON_AddNumberToObject(f, "DiskNo", 0);
-        cJSON_AddStringToObject(f, "EndTime", tb);
-        cJSON_AddStringToObject(f, "FileLength", len);
-        cJSON_AddStringToObject(f, "FileName", name);
-        cJSON_AddNumberToObject(f, "SerialNo", 0);
-        cJSON_AddItemToArray(list, f);
-        ++put;
-        last_n = a == last ? last_n + 1 : 1;
-        last = a;
+        free(sg);
+        w0 = w1;
     }
-    free(sg);
+    free(spv);
     /* A full page: the client will ask on from `last`. The files of that
      * second sent on this page are skipped then (and those of a page
      * before, if the second is the same). */
@@ -2221,6 +2251,11 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         } else if (start && !m) {
             c->pb_pend = 1;
             c->pb_pend_dl = dl;
+        } else if (stop && m && m->pb == PB_CLAIMED) {
+            /* Not started: nothing to end but the claim. */
+            m->pb = PB_NONE;
+            m->pb_stop = 0;
+            wake(m);
         } else if (stop && m) {
             m->pb_stop = 1;
             wake(m);
@@ -2672,6 +2707,21 @@ static int do_users(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     return reply_ret(c, h, name, users_ret(rc));
 }
 
+/* What netip_server.changes off refuses: every change a client can make. */
+static int is_change(int msgid)
+{
+    return msgid == NETIP_CONFIG_SET || msgid == NETIP_TITLE_SET || msgid == 1450 ||
+           (msgid >= 1476 && msgid <= 1488 && !(msgid & 1));
+}
+
+static int changes_on(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int on = g_cfg.changes;
+    pthread_mutex_unlock(&g_lock);
+    return on;
+}
+
 static int is_write(int msgid)
 {
     switch (msgid) {
@@ -2721,6 +2771,9 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     } else if (h->msgid == NETIP_LOGOUT) {
         reply_ret(c, h, "", 100);
         rc = -1;
+    } else if (is_change(h->msgid) && !changes_on()) {
+        tell_once(h->msgid, name ? name : "", "refused: netip_server.changes is off (107)");
+        rc = reply_ret(c, h, name ? name : "", 107);
     } else if (h->msgid == NETIP_SYSINFO || h->msgid == NETIP_CONFIG_GET || h->msgid == NETIP_DEFAULT_GET ||
                h->msgid == NETIP_TITLE_GET || h->msgid == NETIP_ABILITY_GET || h->msgid == NETIP_TIME_QUERY) {
         rc = do_get(c, h, req);
@@ -3120,6 +3173,13 @@ void netip_server_stop(void)
 
 void netip_server_apply(const config_netip_server_t *cfg)
 {
+    /* Changes on or off: no restart, the next request sees it. */
+    if (cfg->changes != g_cfg.changes) {
+        pthread_mutex_lock(&g_lock);
+        g_cfg.changes = cfg->changes;
+        pthread_mutex_unlock(&g_lock);
+        vg_log("netip server: changes from XM's clients %s", cfg->changes ? "allowed" : "refused");
+    }
     if (cfg->enabled == g_cfg.enabled && cfg->port == g_cfg.port && (g_running || !cfg->enabled)) return;
     if (!cfg->enabled) {
         halt();
