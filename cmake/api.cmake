@@ -66,7 +66,7 @@ add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DI
             ${CMAKE_SOURCE_DIR}/src/api/api_users.c ${CMAKE_SOURCE_DIR}/src/api/auth.c
             ${CMAKE_SOURCE_DIR}/src/api/api_logs.c
             ${CMAKE_SOURCE_DIR}/src/api/api_backup.c ${CMAKE_SOURCE_DIR}/src/api/backup.c
-            ${CMAKE_SOURCE_DIR}/src/api/netip_srv.c ${CMAKE_SOURCE_DIR}/src/api/rtsp_server.c
+            ${CMAKE_SOURCE_DIR}/src/api/netip_srv.c ${CMAKE_SOURCE_DIR}/src/api/netip_play.c ${CMAKE_SOURCE_DIR}/src/api/rtsp_server.c
             ${CMAKE_SOURCE_DIR}/src/api/rtsp_play.c
             ${CMAKE_SOURCE_DIR}/src/api/users.c ${CMAKE_SOURCE_DIR}/src/api/onvif.c
             ${CMAKE_SOURCE_DIR}/src/api/onvif_rec.c)

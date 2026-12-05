@@ -122,4 +122,35 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a);
  * knows (it is then CH_EV_OTHER). */
 unsigned netip_alarm_type(const char *event);
 
+/* The other way, for a device's own AlarmInfo: XM's Event name for CH_EV_*
+ * type `type` (one bit), the one XM's clients show: VideoMotion,
+ * HumanDetect, FaceDetect, CarShapeDetect, VideoLoss, VideoBlind,
+ * LocalAlarm, and VideoAnalyze for the rules and the rest. */
+const char *netip_alarm_name(unsigned type);
+
+/* A recording as an XM device lists it (OPFileQuery's FileName), in XM's
+ * shape: "/idea0/2026-12-05/001/10.08.41-10.23.30[R][@6932a8f9][0].h264"
+ * -- the day and the times local, the directory the channel (1-based),
+ * the letter the kind (R all the time, M motion, A alarm, H by hand), @
+ * the start as Unix seconds in hex (the times alone are ambiguous across
+ * a DST change), the last brackets the stream (0 main, 1 sub). XM's
+ * clients hand the name back to play the file. The name's length, 0 when
+ * it did not fit. */
+size_t netip_file_name(char *out, size_t cap, int ch, int stream, time_t from, time_t to, char kind);
+/* The other way: 0 with the channel (0-based), stream, start (Unix
+ * seconds) and kind; -1 for a name not made by netip_file_name. */
+int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char *kind);
+/* One of XM's audio frames at the start of `buf` (talk's 1432 bodies,
+ * a camera's 0x1FA frames): 00 00 01 FA, the codec byte, the rate byte,
+ * the payload's 16-bit length (little-endian), the payload. *code,
+ * *rate, *data and *n are the frame's, a payload longer than what is
+ * left cut to it. The bytes taken, header and payload; 0 when `buf`
+ * does not start with a frame (nothing taken). */
+size_t netip_audio_frame(const uint8_t *buf, size_t len, uint8_t *code, uint8_t *rate, const uint8_t **data,
+                         size_t *n);
+/* XM's "YYYY-MM-DD hh:mm:ss" (local time) as Unix seconds; -1 if not
+ * exactly that, or not a time that exists (a 13th month, the 30th of
+ * February, an hour summer time skips). */
+time_t netip_time_parse(const char *s);
+
 #endif /* NETIP_PROTO_H */
