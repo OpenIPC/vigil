@@ -34,6 +34,7 @@
 static const api_snapshot_ops_t *g_ops;
 
 void api_set_snapshots(const api_snapshot_ops_t *ops) { g_ops = ops; }
+const api_snapshot_ops_t *api_snapshot_ops(void) { return g_ops; }
 
 static void query(struct mg_connection *conn, const char *key, char *out, size_t cap)
 {
