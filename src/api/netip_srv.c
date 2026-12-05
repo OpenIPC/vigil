@@ -58,6 +58,7 @@
 #include "audio_fmt.h"
 #include "auth.h"
 #include "cam_events.h"
+#include "camset.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "disc_proto.h"
@@ -854,11 +855,348 @@ static cJSON *stream_format(int ch, int sub)
     return f;
 }
 
+/* ---- a camera's own settings as XM's configurations ------------------------------------ */
+
+/* What an XM NVR passes through to the camera of digital channel N, here
+ * vigil's camera settings (camset.h) whatever the camera's protocol:
+ * NetUse.DigitalEncode.[N] (one channel's Simplify.Encode), Camera.Param.[N]
+ * (day/night, mirror, flip), Camera.ParamEx.[N] (WDR), AVEnc.VideoColor.[N]
+ * (one time section: brightness, contrast, saturation, hue 0..100,
+ * Acutance). Only what the camera offers is in them; numbers are scaled
+ * between XM's ranges and the camera's. */
+enum { XC_ENCODE, XC_PARAM, XC_PARAMEX, XC_COLOR, XC_N };
+static const char *const k_xc[XC_N] = { "NetUse.DigitalEncode", "Camera.Param", "Camera.ParamEx", "AVEnc.VideoColor" };
+
+/* "Camera.Param.[2]": XC_PARAM, *ch 2 (Simplify.Encode.[N] is an encoding
+ * too); -1 not one of these or no such channel. */
+static int xc_of(const char *name, int *ch)
+{
+    const char *b = strstr(name, ".[");
+    if (!b) return -1;
+    char *end;
+    long n = strtol(b + 2, &end, 10);
+    if (end == b + 2 || strcmp(end, "]") || n < 0 || n >= channels_count()) return -1;
+    size_t l = (size_t)(b - name);
+    *ch = (int)n;
+    if (l == strlen("Simplify.Encode") && !strncmp(name, "Simplify.Encode", l)) return XC_ENCODE;
+    for (int k = 0; k < XC_N; ++k)
+        if (strlen(k_xc[k]) == l && !strncmp(name, k_xc[k], l)) return k;
+    return -1;
+}
+
+static int to_xm(int v, cs_range_t r, int top)
+{
+    if (r.max <= r.min) return v;
+    return (int)(((long)(v - r.min) * top + (r.max - r.min) / 2) / (r.max - r.min));
+}
+
+static int from_xm(int v, cs_range_t r, int top)
+{
+    if (r.max <= r.min) return v;
+    if (v < 0) v = 0;
+    if (v > top) v = top;
+    return r.min + (int)(((long)v * (r.max - r.min) + top / 2) / top);
+}
+
+static void xc_res_text(const cs_res_t *r, char *out, size_t cap)
+{
+    const char *n = r->name[0] ? r->name : res_name((unsigned)r->w, (unsigned)r->h);
+    if (n) snprintf(out, cap, "%s", n);
+    else snprintf(out, cap, "%dx%d", r->w, r->h);
+}
+
+/* XM counts the GOP in seconds; a camera that counts frames has it converted. */
+static int gop_xm(const cs_stream_caps_t *cp, const cs_stream_t *s)
+{
+    if (cp->gop_secs || s->fps <= 0) return s->gop;
+    int g = (s->gop + s->fps / 2) / s->fps;
+    return g < 1 ? 1 : g;
+}
+
+static cJSON *xc_format(const cs_stream_caps_t *cp, const cs_stream_t *s)
+{
+    cJSON *f = cJSON_CreateObject(), *v = cJSON_CreateObject();
+    if (!f || !v) {
+        cJSON_Delete(f);
+        cJSON_Delete(v);
+        return NULL;
+    }
+    char res[32];
+    xc_res_text(&s->res, res, sizeof res);
+    cJSON_AddBoolToObject(f, "AudioEnable", 0);
+    cJSON_AddBoolToObject(f, "VideoEnable", cp->present);
+    cJSON_AddNumberToObject(v, "BitRate", s->bitrate);
+    cJSON_AddStringToObject(v, "BitRateControl", s->rc == CS_RC_CBR ? "CBR" : "VBR");
+    cJSON_AddStringToObject(v, "Compression", s->codec == CS_CODEC_H265 ? "H.265" : "H.264");
+    cJSON_AddNumberToObject(v, "FPS", s->fps);
+    cJSON_AddNumberToObject(v, "GOP", gop_xm(cp, s));
+    cJSON_AddNumberToObject(v, "Quality", CS_OFFERED(cp->quality) ? to_xm(s->quality, cp->quality, 5) + 1 : 4);
+    cJSON_AddStringToObject(v, "Resolution", res);
+    cJSON_AddItemToObject(f, "Video", v);
+    return f;
+}
+
+static cJSON *xc_encode(const cs_info_t *i)
+{
+    cJSON *e = cJSON_CreateObject();
+    if (!e) return NULL;
+    cJSON_AddItemToObject(e, "MainFormat", xc_format(&i->caps.stream[0], &i->set.stream[0]));
+    if (i->caps.stream[1].present)
+        cJSON_AddItemToObject(e, "ExtraFormat", xc_format(&i->caps.stream[1], &i->set.stream[1]));
+    return e;
+}
+
+static const struct { const char *k; size_t c, v; } k_color[] = {
+    { "Brightness", offsetof(cs_image_caps_t, brightness), offsetof(cs_image_t, brightness) },
+    { "Contrast", offsetof(cs_image_caps_t, contrast), offsetof(cs_image_t, contrast) },
+    { "Saturation", offsetof(cs_image_caps_t, saturation), offsetof(cs_image_t, saturation) },
+    { "Hue", offsetof(cs_image_caps_t, hue), offsetof(cs_image_t, hue) },
+};
+#define CAPS_RANGE(ic, off) (*(const cs_range_t *)((const char *)(ic) + (off)))
+#define IMG_VAL(iv, off)    (*(int *)((char *)(iv) + (off)))
+
+static cJSON *xc_json(int kind, const cs_info_t *i)
+{
+    const cs_image_caps_t *ic = &i->caps.image;
+    cs_image_t iv = i->set.image;
+    if (kind == XC_ENCODE) return i->caps.stream[0].present ? xc_encode(i) : NULL;
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return NULL;
+    if (kind == XC_PARAM) {
+        char hx[16];
+        if (!ic->daynight && !ic->mirror && !ic->flip) goto none;
+        if (ic->daynight) {
+            snprintf(hx, sizeof hx, "0x%08X", iv.daynight == CS_DN_DAY ? 1 : iv.daynight == CS_DN_NIGHT ? 2 : 0);
+            cJSON_AddStringToObject(o, "DayNightColor", hx);
+        }
+        if (ic->mirror) cJSON_AddStringToObject(o, "PictureMirror", iv.mirror ? "0x00000001" : "0x00000000");
+        if (ic->flip) cJSON_AddStringToObject(o, "PictureFlip", iv.flip ? "0x00000001" : "0x00000000");
+        return o;
+    }
+    if (kind == XC_PARAMEX) {
+        if (!ic->wdr && !CS_OFFERED(ic->wdr_level)) goto none;
+        cJSON *bt = cJSON_AddObjectToObject(o, "BroadTrends");
+        if (ic->wdr) cJSON_AddNumberToObject(bt, "AutoGain", iv.wdr ? 1 : 0);
+        if (CS_OFFERED(ic->wdr_level)) cJSON_AddNumberToObject(bt, "Gain", to_xm(iv.wdr_level, ic->wdr_level, 100));
+        return o;
+    }
+    /* AVEnc.VideoColor: one section, all day */
+    cJSON *p = cJSON_CreateObject();
+    int any = 0;
+    for (size_t k = 0; p && k < sizeof k_color / sizeof k_color[0]; ++k)
+        if (CS_OFFERED(CAPS_RANGE(ic, k_color[k].c))) {
+            cJSON_AddNumberToObject(p, k_color[k].k, to_xm(IMG_VAL(&iv, k_color[k].v), CAPS_RANGE(ic, k_color[k].c), 100));
+            any = 1;
+        }
+    if (p && CS_OFFERED(ic->sharpness)) {
+        int a = to_xm(iv.sharpness, ic->sharpness, 15);
+        cJSON_AddNumberToObject(p, "Acutance", a << 8 | a);
+        any = 1;
+    }
+    cJSON_Delete(o);
+    if (!p || !any) {
+        cJSON_Delete(p);
+        return NULL;
+    }
+    cJSON *a = cJSON_CreateArray(), *sec = cJSON_CreateObject();
+    if (!a || !sec) {
+        cJSON_Delete(a);
+        cJSON_Delete(sec);
+        cJSON_Delete(p);
+        return NULL;
+    }
+    cJSON_AddBoolToObject(sec, "Enable", 1);
+    cJSON_AddStringToObject(sec, "TimeSection", "0 00:00:00-24:00:00");
+    cJSON_AddItemToObject(sec, "VideoColorParam", p);
+    cJSON_AddItemToArray(a, sec);
+    return a;
+none:
+    cJSON_Delete(o);
+    return NULL;
+}
+
+/* Channel `ch`'s camera read now (blocks): NULL unless it answered. */
+static cs_info_t *xc_read(int ch)
+{
+    cs_info_t *i = malloc(sizeof *i);
+    if (i && (cs_read(ch, i) != 0 || i->state != CS_READY)) {
+        free(i);
+        return NULL;
+    }
+    return i;
+}
+
+static cJSON *xc_get(int kind, int ch)
+{
+    cs_info_t *i = xc_read(ch);
+    cJSON *v = i ? xc_json(kind, i) : NULL;
+    free(i);
+    return v;
+}
+
+static int num_of(const cJSON *o, const char *k, int *out)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (cJSON_IsNumber(v)) *out = v->valueint;
+    else if (cJSON_IsString(v) && v->valuestring[0]) *out = (int)strtol(v->valuestring, NULL, 0);
+    else return 0;
+    return 1;
+}
+
+static int xc_stream_put(const cJSON *f, const cs_stream_caps_t *cp, cs_stream_t *s, char *why, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(f, "Video");
+    if (!cJSON_IsObject(v) || !cp->present) return 0;
+    const char *t = jstr(v, "Compression");
+    if (t) {
+        if (!strcmp(t, "H.264")) s->codec = CS_CODEC_H264;
+        else if (!strcmp(t, "H.265")) s->codec = CS_CODEC_H265;
+        else {
+            snprintf(why, cap, "compression %s: not one vigil sets", t);
+            return -1;
+        }
+    }
+    if ((t = jstr(v, "Resolution"))) {
+        int found = -1;
+        for (int k = 0; k < cp->n_res && found < 0; ++k) {
+            char n[32];
+            xc_res_text(&cp->res[k], n, sizeof n);
+            if (!strcasecmp(n, t) || !strcasecmp(cp->res[k].name, t)) found = k;
+        }
+        if (found < 0) {
+            snprintf(why, cap, "resolution %s: the camera does not offer it", t);
+            return -1;
+        }
+        s->res = cp->res[found];
+    }
+    if ((t = jstr(v, "BitRateControl"))) s->rc = !strcasecmp(t, "CBR") ? CS_RC_CBR : CS_RC_VBR;
+    int n;
+    if (num_of(v, "FPS", &n)) s->fps = n;
+    if (num_of(v, "BitRate", &n)) s->bitrate = n;
+    if (num_of(v, "GOP", &n)) s->gop = cp->gop_secs || s->fps <= 0 ? n : n * s->fps;
+    if (num_of(v, "Quality", &n) && CS_OFFERED(cp->quality)) s->quality = from_xm(n - 1, cp->quality, 5);
+    return 0;
+}
+
+/* `v` (XM's) into `want`: the part it sets, 0 none, -1 refused (`why`). */
+static int xc_put(int kind, const cJSON *v, const cs_caps_t *caps, cs_set_t *want, char *why, size_t cap)
+{
+    cs_image_t *iv = &want->image;
+    const cs_image_caps_t *ic = &caps->image;
+    int n;
+    if (kind == XC_ENCODE) {
+        if (!cJSON_IsObject(v)) return -1;
+        if (xc_stream_put(cJSON_GetObjectItemCaseSensitive(v, "MainFormat"), &caps->stream[0], &want->stream[0], why, cap) < 0 ||
+            xc_stream_put(cJSON_GetObjectItemCaseSensitive(v, "ExtraFormat"), &caps->stream[1], &want->stream[1], why, cap) < 0)
+            return -1;
+        return CS_PART_ENC;
+    }
+    if (kind == XC_PARAM) {
+        if (ic->daynight && num_of(v, "DayNightColor", &n)) iv->daynight = n == 1 ? CS_DN_DAY : n == 2 ? CS_DN_NIGHT : CS_DN_AUTO;
+        if (ic->mirror && num_of(v, "PictureMirror", &n)) iv->mirror = n != 0;
+        if (ic->flip && num_of(v, "PictureFlip", &n)) iv->flip = n != 0;
+        return CS_PART_IMAGE;
+    }
+    if (kind == XC_PARAMEX) {
+        const cJSON *bt = cJSON_GetObjectItemCaseSensitive(v, "BroadTrends");
+        if (ic->wdr && num_of(bt, "AutoGain", &n)) iv->wdr = n != 0;
+        if (CS_OFFERED(ic->wdr_level) && num_of(bt, "Gain", &n)) iv->wdr_level = from_xm(n, ic->wdr_level, 100);
+        return CS_PART_IMAGE;
+    }
+    /* VideoColor: the first enabled section, else the first */
+    const cJSON *sec = NULL, *it;
+    cJSON_ArrayForEach(it, v) {
+        if (!sec) sec = it;
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(it, "Enable"))) {
+            sec = it;
+            break;
+        }
+    }
+    if (cJSON_IsObject(v)) sec = v;
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(sec, "VideoColorParam");
+    if (!p) return 0;
+    for (size_t k = 0; k < sizeof k_color / sizeof k_color[0]; ++k)
+        if (CS_OFFERED(CAPS_RANGE(ic, k_color[k].c)) && num_of(p, k_color[k].k, &n))
+            IMG_VAL(iv, k_color[k].v) = from_xm(n, CAPS_RANGE(ic, k_color[k].c), 100);
+    if (CS_OFFERED(ic->sharpness) && num_of(p, "Acutance", &n))
+        iv->sharpness = from_xm((((n >> 8) & 0xFF) + (n & 0xFF) + 1) / 2, ic->sharpness, 15);
+    return CS_PART_IMAGE;
+}
+
+/* Write XM's `v` of `kind` to channel `ch`'s camera: a NETIP Ret. */
+static int xc_set(conn_t *c, int kind, int ch, const cJSON *v, char *why, size_t cap)
+{
+    cs_info_t *cur = xc_read(ch), *out = malloc(sizeof *out);
+    int ret = 103;
+    if (!cur || !out) {
+        snprintf(why, cap, "channel %d: its camera's settings cannot be read now", ch + 1);
+        goto done;
+    }
+    cs_set_t want = cur->set;
+    int part = xc_put(kind, v, &cur->caps, &want, why, cap);
+    if (part < 0) goto done;
+    if (!part || !cs_differ(&cur->caps, (unsigned)part, &cur->set, &want)) {
+        ret = 100;                      /* nothing changes: the camera is not touched */
+        goto done;
+    }
+    if (cs_write(ch, (unsigned)part, &want, out) != 0) {
+        snprintf(why, cap, "channel %d: %s", ch + 1, out->error);
+        goto done;
+    }
+    if (out->n_refused) {
+        snprintf(why, cap, "channel %d: the camera refused: %s", ch + 1, out->refused[0]);
+        goto done;
+    }
+    if (out->verified == 0) vg_log("netip server: %s: channel %d reads back otherwise: %s", c->peer_s, ch + 1, out->mismatch);
+    vg_log("netip server: %s: channel %d's camera %s set", c->peer_s, ch + 1, cs_part_name(part == CS_PART_ENC ? CS_ENC : CS_IMAGE));
+    ret = 100;
+done:
+    free(cur);
+    free(out);
+    return ret;
+}
+
+/* Simplify.Encode written whole: each channel whose encoding changes. */
+static int xc_encode_all(conn_t *c, const cJSON *v, char *why, size_t cap)
+{
+    if (!cJSON_IsArray(v)) return 103;
+    int ret = 100, ch = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, v) {
+        if (ch >= channels_count()) break;
+        cs_info_t *i = malloc(sizeof *i);
+        if (i) cs_poll(ch, i);
+        /* Channels whose camera vigil has not read are written only if
+         * read now; one without a camera is left alone. */
+        int ready = i && i->state == CS_READY;
+        free(i);
+        if (!ready) {
+            cs_info_t *r = xc_read(ch);
+            ready = r != NULL;
+            free(r);
+        }
+        if (ready) {
+            int r = xc_set(c, XC_ENCODE, ch, e, why, cap);
+            if (r != 100) ret = r;
+        }
+        ++ch;
+    }
+    return ret;
+}
+
 static cJSON *simplify_encode(void)
 {
     cJSON *a = cJSON_CreateArray();
     for (int i = 0; a && i < channels_count(); ++i) {
-        cJSON *e = cJSON_CreateObject();
+        cs_info_t *ci = malloc(sizeof *ci);
+        if (ci) cs_poll(i, ci);
+        cJSON *e = ci && ci->state == CS_READY ? xc_json(XC_ENCODE, ci) : NULL;
+        free(ci);
+        if (e) {
+            cJSON_AddItemToArray(a, e);
+            continue;
+        }
+        e = cJSON_CreateObject();
         if (!e) break;
         cJSON *m = stream_format(i, 0), *x = stream_format(i, 1);
         if (m) cJSON_AddItemToObject(e, "MainFormat", m);
@@ -1242,16 +1580,21 @@ static int do_set(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const char *name = h->msgid == NETIP_TITLE_SET ? "ChannelTitle" : jstr(req, "Name");
     if (!name) name = "";
-    int known = !strcmp(name, "NetWork.RemoteDeviceV3") || !strcmp(name, "ChannelTitle");
+    int xch, xk = xc_of(name, &xch);
+    int known = !strcmp(name, "NetWork.RemoteDeviceV3") || !strcmp(name, "ChannelTitle") ||
+                !strcmp(name, "Simplify.Encode") || xk >= 0;
     if (!known) {
         tell_once(h->msgid, name, "refused, read-only (107)");
         return reply_ret(c, h, name, 107);
     }
     if (!(c->perms & PERM_CAMERAS)) return reply_ret(c, h, name, 107);
-    char why[200] = "";
+    char why[320] = "";
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(req, name);
-    int ret = !strcmp(name, "ChannelTitle") ? titles_set(c, v, why, sizeof why)
-                                            : remote_devices_set(c, v, why, sizeof why);
+    oplog_actor(c->user, "netip", c->peer_s);
+    int ret = xk >= 0                              ? xc_set(c, xk, xch, v, why, sizeof why)
+            : !strcmp(name, "Simplify.Encode")     ? xc_encode_all(c, v, why, sizeof why)
+            : !strcmp(name, "ChannelTitle")        ? titles_set(c, v, why, sizeof why)
+                                                   : remote_devices_set(c, v, why, sizeof why);
     if (ret != 100) vg_log("netip server: %s: %s refused (Ret %d): %s", c->peer_s, name, ret, why);
     return reply_ret(c, h, name, ret);
 }
@@ -1294,6 +1637,8 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
     if (!strcmp(name, "General.Location")) return location();
     if (!strcmp(name, "NetWork.NetCommon")) return net_common(c);
     if (!strcmp(name, "Simplify.Encode")) return simplify_encode();
+    int xch, xk = xc_of(name, &xch);
+    if (xk >= 0) return xc_get(xk, xch);
     if (!strcmp(name, "NetWork.ChnStatus")) return chn_status();
     if (!strcmp(name, "NetWork.RemoteDeviceV3")) return remote_devices();
     if (!strcmp(name, "SystemInfo")) return system_info();
