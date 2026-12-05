@@ -19,10 +19,20 @@
  * the display's planes, which can be set up once only, before the first
  * window exists.
  *
- * Not yet: the display's picture read back (zero channel, stills), audio,
- * the output's margins and colour, digital zoom, analog capture (the
- * NA51068 DVRs' VCAP); each reports so through hal_caps. Nothing here has
- * run on hardware: the open libhdal's qemu-bench model only. */
+ * The scaler also crops (HD_VIDEOPROC_PARAM_IN_CROP): the middle of the
+ * picture in fill, the zoomed part under a digital zoom (aspect_crop,
+ * aspect_zoom, as on HiSilicon). Margins put the UI and the tiles in the
+ * output's inner rectangle: the UI plane by the display's own scaler
+ * (HD_VIDEOOUT_PARAM_FB_DIM), the windows by placing them there. The zero
+ * channel and snapshots read each tile's window back from the display's
+ * frames (the video plane).
+ *
+ * Not yet: the output's colour (HDAL has no parameter for it), audio (the
+ * open libhdal's audio units answer HD_ERR_NOT_SUPPORT), the zero
+ * channel's encoded stream (no display writeback in the open libhdal),
+ * analog capture (the NA51068 DVRs' VCAP); each reports so through
+ * hal_caps. Nothing here has run on hardware: the open libhdal's
+ * qemu-bench model only. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -31,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 
@@ -53,6 +64,7 @@ _Static_assert(NVT_CH_MAX <= HD_VIDEOOUT_MAX_IN, "more channels than the display
 #define DEC_MAX_W    1920
 #define DEC_MAX_H    1088
 #define SEND_MS      200            /* hd_videodec_send_list's wait for room */
+#define STALE_MS     200            /* a window's old place painted black again after */
 
 typedef struct {
     int           open;             /* the three paths opened and bound */
@@ -63,19 +75,42 @@ typedef struct {
     unsigned      ar_w, ar_h;       /* the picture's aspect (hal_display_set_aspect) */
     vg_aspect_t   how;
     HD_URECT      shown;            /* the window shown now; w 0: none */
+    vg_rect_t     zoom;             /* hal_display_set_zoom's; w 0: none */
+    int           pulls;            /* display frames being read through its line */
+    HD_URECT      stale;            /* the window it left, painted black again ... */
+    long long     stale_ms;         /* ... STALE_MS after this */
 } chan_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* A channel's paths stay open while a frame is read through its line:
+ * dec_teardown waits for pulls to reach 0 (g_lock let go meanwhile). */
+static pthread_cond_t  g_pulled = PTHREAD_COND_INITIALIZER;
+/* One frame read at a time (the zero channel's and snapshots'); taken
+ * before g_lock, never under it. */
+static pthread_mutex_t g_pull_lock = PTHREAD_MUTEX_INITIALIZER;
 static chan_t          g_ch[NVT_CH_MAX];
 static int             g_up;
 static unsigned        g_pw, g_ph;  /* the planes' size: the UI's and the tiles' coordinates */
 static vg_mode_t       g_mode;
 static HD_VIDEO_PXLFMT g_plane_fmt = HD_VIDEO_PXLFMT_YUV420;
-/* The video plane mapped, to paint black where no picture is: under the
- * UI's transparent holes it would show what was there (all zero: green). */
-static uint8_t        *g_plane;
-static size_t          g_plane_len;
+/* The display's frames: every frame-sized slot of the DISP0_IN pool, the
+ * first at its start (the plane hal_init gives the display). vpd turns
+ * through several of them (six in qemu-bench at 720p), the scaler writing
+ * each window into each; the open libhdal paints them all black before
+ * the first window. The pool is mapped uncached once, for painting black
+ * where a window was (under the UI's transparent holes it would show what
+ * was there) and for reading the windows back (the zero channel,
+ * snapshots). */
+static uint8_t        *g_disp;
+static UINTPTR         g_disp_pa;
+static size_t          g_disp_len;
+static size_t          g_frame;                /* a frame's bytes: Y, then CbCr */
+static unsigned        g_nframes;
 static unsigned        g_stride, g_luma_h;     /* Y rows, the CbCr rows after them */
+static vg_margins_t    g_margins;              /* hal_display_set_margins */
+static int             g_margins_set;          /* the GUI plane scaled for g_margins */
+static vg_rect_t       g_inner;                /* the plane's part the screen shows in (w 0: all) */
+static int             g_no_lend;              /* the display lends no frame: the plane read as it is */
 
 static const hal_caps_t g_caps = {
     .name = "novatek",
@@ -85,6 +120,8 @@ static const hal_caps_t g_caps = {
     .dec_max_h = DEC_MAX_H,
     .max_channels = NVT_CH_MAX,
     .dec_shown_only = 1,
+    .zoom = 1,                      /* the scaler's input crop */
+    .margins = 1,                   /* the UI plane scaled, the windows placed, in the inner rectangle */
 };
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
@@ -199,27 +236,49 @@ static int pool_of(HD_COMMON_MEM_POOL_TYPE t, HD_COMMON_MEM_POOL_INFO *p)
     return hd_common_mem_get(HD_COMMON_MEM_PARAM_POOL_CONFIG, p) == HD_OK ? 0 : -1;
 }
 
-/* Black (Y 16, Cb Cr 128) over a rectangle of the video plane (4:2:0, Y
- * then CbCr interleaved, as the display's YUV plane is laid out). */
+/* Black (Y 16, Cb Cr 128) over a rectangle of the video plane, in every
+ * frame (4:2:0, Y then CbCr interleaved, as the display's YUV plane is
+ * laid out). */
 static void plane_black(unsigned x, unsigned y, unsigned w, unsigned h)
 {
-    if (!g_plane || g_plane_fmt != HD_VIDEO_PXLFMT_YUV420) return;
+    if (!g_disp || g_plane_fmt != HD_VIDEO_PXLFMT_YUV420) return;
     if (x >= g_pw || y >= g_ph) return;
     if (x + w > g_pw) w = g_pw - x;
     if (y + h > g_ph) h = g_ph - y;
     x &= ~1u;
     y &= ~1u;
     w = (w + 1) & ~1u;
-    for (unsigned r = 0; r < h; ++r) {
-        size_t o = (size_t)(y + r) * g_stride + x;
-        if (o + w <= g_plane_len) memset(g_plane + o, 16, w);
+    h = (h + 1) & ~1u;
+    for (unsigned k = 0; k < g_nframes; ++k) {
+        uint8_t *f = g_disp + (size_t)k * g_frame, *c = f + (size_t)g_stride * g_luma_h;
+        for (unsigned r = 0; r < h && y + r < g_ph; ++r) memset(f + (size_t)(y + r) * g_stride + x, 16, w);
+        for (unsigned r = 0; r < h / 2; ++r) memset(c + (size_t)(y / 2 + r) * g_stride + x, 128, w);
     }
-    size_t uv0 = (size_t)g_stride * g_luma_h;
-    for (unsigned r = 0; r < h / 2; ++r) {
-        size_t o = uv0 + (size_t)(y / 2 + r) * g_stride + x;
-        if (o + w <= g_plane_len) memset(g_plane + o, 128, w);
+}
+
+/* Black over what rectangle o has outside rectangle n (n w 0: all of o):
+ * where a window was and is no more. */
+static void black_outside(const HD_URECT *o, const HD_URECT *n)
+{
+    if (!o->w || !o->h) return;
+    UINT32 ox1 = o->x + o->w, oy1 = o->y + o->h;
+    UINT32 nx0 = n->x, ny0 = n->y, nx1 = n->x + n->w, ny1 = n->y + n->h;
+    if (!n->w || !n->h || nx0 >= ox1 || nx1 <= o->x || ny0 >= oy1 || ny1 <= o->y) {
+        plane_black(o->x, o->y, o->w, o->h);
+        return;
     }
-    hd_common_mem_flush_cache(g_plane, (UINT32)g_plane_len);
+    UINT32 y0 = ny0 > o->y ? ny0 : o->y, y1 = ny1 < oy1 ? ny1 : oy1;
+    if (ny0 > o->y) plane_black(o->x, o->y, o->w, ny0 - o->y);                 /* above */
+    if (ny1 < oy1) plane_black(o->x, ny1, o->w, oy1 - ny1);                     /* below */
+    if (nx0 > o->x) plane_black(o->x, y0, nx0 - o->x, y1 - y0);                 /* left */
+    if (nx1 < ox1) plane_black(nx1, y0, ox1 - nx1, y1 - y0);                    /* right */
+}
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 /* The display at mode m: plane 0 the video (YUV 4:2:0), plane 1 the GUI
@@ -296,9 +355,12 @@ static int display_init(int m)
      * right after the plane's rows, at 1080 too (not rounded to 1088). */
     g_stride = ALIGN_CEIL(g_pw, 16);
     g_luma_h = g_ph;
-    g_plane_len = (size_t)g_stride * g_luma_h * 3 / 2;
-    if (g_plane_len > in_pool.blk_size) g_plane_len = in_pool.blk_size;
-    g_plane = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, in_pool.start_addr, (UINT32)g_plane_len);
+    g_frame = (size_t)g_stride * g_luma_h * 3 / 2;
+    g_disp_pa = in_pool.start_addr;
+    g_disp_len = in_pool.blk_size;
+    g_nframes = (unsigned)(g_disp_len / g_frame);
+    g_disp = g_nframes ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_disp_pa, (UINT32)g_disp_len) : NULL;
+    if (!g_disp) fprintf(stderr, "novatek: the display's frames cannot be mapped: no black, no read-back\n");
     plane_black(0, 0, g_pw, g_ph);
     g_mode = (vg_mode_t){ md->w, md->h, md->hz };
     return 0;
@@ -339,8 +401,10 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    vg_margins_t mg = g_margins;
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: HDMI %ux%u@%u\n", g_mode.w, g_mode.h, g_mode.hz);
+    if (!overscan_none(&mg)) hal_display_set_margins(&mg);     /* asked for before hal_init */
     return 0;
 }
 
@@ -368,16 +432,35 @@ void hal_shutdown(void)
 
 /* ---- tiles -------------------------------------------------------------------------- */
 
-/* Where channel ch's picture goes: its tile, or the picture's shape fitted
- * in it; even, the width a multiple of 16 (the scaler's and the window's
- * alignment), inside the plane. */
-static HD_URECT placed(const chan_t *c)
+/* Where channel ch's picture goes on the plane, and the part of the
+ * decoded picture shown there (*crop, w 0: all of it). The window: the
+ * tile in stretch and fill, the picture's shape fitted in it in fit (the
+ * decoded picture's own before the core says); fill shows the middle of
+ * the picture at the tile's shape (aspect_crop); a digital zoom the
+ * zoomed part of either (aspect_zoom), its window the tile or, where the
+ * part reaches into fit's bars, the part of the tile it takes. The crop
+ * on the scaler's 8 x 2 steps, the window even and its width a multiple
+ * of 16 (the scaler's and the window's alignment), inside the plane; with
+ * margins, the screen's rectangle mapped into the inner one. */
+static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
 {
-    vg_rect_t r = c->tile;
-    if (c->how != VG_ASPECT_STRETCH && c->ar_w && c->ar_h) {
-        vg_ratio_t a = { c->ar_w, c->ar_h };
+    vg_rect_t r = c->tile, src = { 0, 0, (int)c->w, (int)c->h };
+    vg_ratio_t a = c->ar_w && c->ar_h ? (vg_ratio_t){ c->ar_w, c->ar_h } : (vg_ratio_t){ c->w, c->h };
+    *crop = (vg_rect_t){ 0 };
+    if (c->how == VG_ASPECT_FILL && c->w) {
+        src = aspect_crop(c->w, c->h, a, (unsigned)c->tile.w, (unsigned)c->tile.h, 8);
+    } else if (c->how != VG_ASPECT_STRETCH && a.w && a.h) {
         r = aspect_fit(&c->tile, a, 16);
     }
+    if (aspect_zoomed(&c->zoom) && c->w) {
+        vg_rect_t zw, zs;
+        if (aspect_zoom(&c->tile, &r, &src, &c->zoom, 8, &zw, &zs)) {
+            r = zw;
+            src = zs;
+        }
+    }
+    if (c->w && (src.x || src.y || src.w != (int)c->w || src.h != (int)c->h)) *crop = src;
+    if (g_inner.w) r = overscan_map(&r, g_pw, g_ph, &g_inner, 2);
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
     if ((unsigned)(r.x + r.w) > g_pw) r.w = (int)g_pw - r.x;
@@ -399,7 +482,17 @@ static void place(int ch)
     HD_VIDEOOUT_WIN_ATTR win;
     memset(&win, 0, sizeof win);
     if (c->tile.w > 0 && c->tile.h > 0) {
-        HD_URECT u = placed(c);
+        vg_rect_t cr;
+        HD_URECT u = placed(c, &cr);
+        HD_VIDEOPROC_CROP pc;
+        memset(&pc, 0, sizeof pc);
+        if (cr.w) {
+            pc.mode = HD_CROP_ON;
+            pc.win.coord = (HD_DIM){ c->w, c->h };
+            pc.win.rect = (HD_IRECT){ cr.x, cr.y, cr.w, cr.h };
+        }
+        HD_RESULT rc = hd_videoproc_set(c->proc, HD_VIDEOPROC_PARAM_IN_CROP, &pc);
+        if (rc != HD_OK) fprintf(stderr, "novatek: CH%d: scaler crop: %d\n", ch + 1, (int)rc);
         HD_VIDEOPROC_OUT po;
         memset(&po, 0, sizeof po);
         po.rect = u;
@@ -415,12 +508,16 @@ static void place(int ch)
         win.rect = (HD_URECT){ 0, 0, 16, 2 };
         win.visible = 0;
     }
-    if (c->shown.w) {                   /* the picture left where it was: black */
-        HD_URECT o = c->shown;
-        if (!win.visible || o.x != win.rect.x || o.y != win.rect.y || o.w != win.rect.w || o.h != win.rect.h)
-            plane_black(o.x, o.y, o.w, o.h);
+    HD_URECT now = win.visible ? win.rect : (HD_URECT){ 0 };
+    if (c->shown.w && memcmp(&c->shown, &now, sizeof now)) {
+        /* The picture left where it was: black, now and once more a
+         * little later (in qemu-bench a picture or two already on its way
+         * still came out at the old rectangle). */
+        black_outside(&c->shown, &now);
+        c->stale = c->shown;
+        c->stale_ms = now_ms();
     }
-    c->shown = win.visible ? win.rect : (HD_URECT){ 0 };
+    c->shown = now;
     HD_RESULT r = hd_videoout_set(c->out, HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win);
     if (r != HD_OK) fprintf(stderr, "novatek: CH%d: window: %d\n", ch + 1, (int)r);
     /* A running path takes its new rectangles at the next start. */
@@ -452,7 +549,6 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     if (ch < 0 || ch >= NVT_CH_MAX) return;
     pthread_mutex_lock(&g_lock);
     chan_t *c = &g_ch[ch];
-    /* Fill (cover, cut) is not done yet: fitted instead. */
     int changed = c->ar_w != w || c->ar_h != h || c->how != how;
     c->ar_w = w;
     c->ar_h = h;
@@ -461,7 +557,18 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     pthread_mutex_unlock(&g_lock);
 }
 
-void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch, (void)z; }
+void hal_display_set_zoom(int ch, const vg_rect_t *z)
+{
+    if (ch < 0 || ch >= NVT_CH_MAX) return;
+    pthread_mutex_lock(&g_lock);
+    chan_t *c = &g_ch[ch];
+    vg_rect_t n = aspect_zoomed(z) ? *z : (vg_rect_t){ 0 };
+    int changed = memcmp(&n, &c->zoom, sizeof n) != 0;
+    c->zoom = n;
+    if (changed && c->tile.w) place(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
 int  hal_display_settling(int ch) { (void)ch; return 0; }
 
 int hal_display_modes(vg_mode_t *out, int max)
@@ -482,17 +589,269 @@ int hal_display_set_mode(const vg_mode_t *m)
 
 int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
 
+/* ---- the video plane read back: the zero channel and snapshots ---------------------- */
+
+/*
+ * What the display shows of the video is a frame of the plane's size,
+ * the scaler having written each channel's picture into its window: so a
+ * tile's picture is read from a display frame. HDAL lends the one the
+ * display reads now (hd_videoout_pull_out_buf through any running
+ * channel's line, release_out_buf gives it back); where it lends none
+ * (the open libhdal on open_vpd: vpd has no VPD_GET_VG_BUFFER, HD_ERR_SYS)
+ * the first frame is read as it is, which the scaler writes like the
+ * others, a few display frames behind at most. Nothing is kept aside and
+ * nothing changes in the video path, so with no viewer it costs nothing.
+ * The frames are 4:2:0 with CbCr interleaved, Cb first, right after the
+ * luma rows, read through the pool's uncached mapping a row at a time
+ * (memcpy's bursts, not byte loads).
+ */
+typedef struct {
+    const uint8_t *y, *c;
+    unsigned       w, h, stride;
+} nvt_frame_t;
+
+typedef struct {
+    HD_PATH_ID     out;
+    int            ch, pulled;
+    HD_VIDEO_FRAME f;
+} nvt_lend_t;
+
+static int g_told_fmt;
+
+/* A display frame: the one the display reads, lent through channel ch's
+ * line (open, its window shown), waiting up to wait_ms for it, or the
+ * first; *shown the channel's window then. Under g_pull_lock. 0 (give it
+ * back: frame_put), -1. */
+static int frame_get(int ch, int wait_ms, nvt_lend_t *l, nvt_frame_t *fr, HD_URECT *shown)
+{
+    pthread_mutex_lock(&g_lock);
+    chan_t *c = &g_ch[ch];
+    if (!g_disp || !c->open || !c->shown.w) {
+        pthread_mutex_unlock(&g_lock);
+        return -1;
+    }
+    c->pulls++;
+    l->out = c->out;
+    l->ch = ch;
+    if (shown) *shown = c->shown;
+    pthread_mutex_unlock(&g_lock);
+    memset(&l->f, 0, sizeof l->f);
+    HD_RESULT r = g_no_lend ? HD_ERR_NOT_SUPPORT : hd_videoout_pull_out_buf(l->out, &l->f, wait_ms);
+    l->pulled = r == HD_OK;
+    UINTPTR pa = g_disp_pa;
+    unsigned stride = g_stride, rows = g_luma_h;
+    if (l->pulled) {
+        pa = l->f.phy_addr[0];
+        stride = l->f.dim.w;
+        rows = l->f.dim.h;
+        if ((UINT32)l->f.pxlfmt != HD_VIDEO_PXLFMT_YUV420 || stride < g_pw || rows < g_ph) {
+            if (!g_told_fmt++)
+                fprintf(stderr, "novatek: the display's frame is %ux%u format %#x: not the plane's 4:2:0, "
+                        "the zero channel and snapshots get no video\n", (unsigned)l->f.dim.w,
+                        (unsigned)l->f.dim.h, (unsigned)l->f.pxlfmt);
+            pa = 0;
+        }
+    } else if (r == HD_ERR_TIMEDOUT) {
+        pa = 0;
+    } else if (!g_no_lend) {
+        g_no_lend = 1;
+        fprintf(stderr, "novatek: the display lends no frame (%d): the video plane is read as it is\n", (int)r);
+    }
+    size_t len = (size_t)stride * rows * 3 / 2;
+    if (pa && (pa < g_disp_pa || pa - g_disp_pa + len > g_disp_len)) {
+        if (!g_told_fmt++)
+            fprintf(stderr, "novatek: the display's frame at %#lx is outside its pool\n", (unsigned long)pa);
+        pa = 0;
+    }
+    if (!pa) {
+        if (l->pulled) hd_videoout_release_out_buf(l->out, &l->f);
+        pthread_mutex_lock(&g_lock);
+        c->pulls--;
+        pthread_cond_broadcast(&g_pulled);
+        pthread_mutex_unlock(&g_lock);
+        return -1;
+    }
+    fr->y = g_disp + (pa - g_disp_pa);
+    fr->c = fr->y + (size_t)stride * rows;
+    fr->w = g_pw;
+    fr->h = g_ph;
+    fr->stride = stride;
+    return 0;
+}
+
+static void frame_put(nvt_lend_t *l)
+{
+    if (l->pulled) hd_videoout_release_out_buf(l->out, &l->f);
+    pthread_mutex_lock(&g_lock);
+    g_ch[l->ch].pulls--;
+    pthread_cond_broadcast(&g_pulled);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Rectangle s of the frame (plane pixels, even) into rectangle d of the
+ * planar picture (even), nearest pixel; `row` holds a frame row. */
+static void frame_draw(const nvt_frame_t *fr, const HD_URECT *s, const hal_pic_t *pic, const vg_rect_t *d,
+                       uint8_t *row)
+{
+    unsigned dw = (unsigned)d->w, dh = (unsigned)d->h;
+    for (unsigned r = 0; r < dh; ++r) {
+        unsigned sy = s->y + (unsigned)((unsigned long long)r * s->h / dh);
+        memcpy(row, fr->y + (size_t)sy * fr->stride + s->x, s->w);
+        uint8_t *o = pic->y + (size_t)(d->y + (int)r) * pic->ys + d->x;
+        if (dw == s->w) memcpy(o, row, dw);
+        else
+            for (unsigned x = 0; x < dw; ++x) o[x] = row[(unsigned long long)x * s->w / dw];
+    }
+    for (unsigned r = 0; r < dh / 2; ++r) {
+        unsigned sy = (s->y + (unsigned)((unsigned long long)2 * r * s->h / dh)) / 2;
+        memcpy(row, fr->c + (size_t)sy * fr->stride + s->x, s->w);
+        uint8_t *u = pic->u + (size_t)(d->y / 2 + (int)r) * pic->cs + d->x / 2;
+        uint8_t *v = pic->v + (size_t)(d->y / 2 + (int)r) * pic->cs + d->x / 2;
+        for (unsigned x = 0; x < dw / 2; ++x) {
+            unsigned sx = (unsigned)((unsigned long long)2 * x * s->w / dw) & ~1u;
+            u[x] = row[sx];
+            v[x] = row[sx + 1];
+        }
+    }
+}
+
+/* Nothing is kept aside: the frame is read when asked. */
 void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch, (void)pic, (void)timeout_ms; return -1; }
-int  hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
-int  hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
+
+int hal_display_grab(const hal_pic_t *pic)
+{
+    HD_URECT win[NVT_CH_MAX];
+    int any = -1;
+    pthread_mutex_lock(&g_pull_lock);
+    pthread_mutex_lock(&g_lock);
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        win[ch] = g_ch[ch].open ? g_ch[ch].shown : (HD_URECT){ 0 };
+        if (win[ch].w && any < 0) any = ch;
+    }
+    unsigned pw = g_pw, ph = g_ph;
+    vg_rect_t in = g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
+    pthread_mutex_unlock(&g_lock);
+    nvt_lend_t l;
+    nvt_frame_t fr;
+    uint8_t *row = NULL;
+    /* no window: the video plane is black, as the caller's picture is */
+    if (any < 0 || !pw || !ph) {
+        pthread_mutex_unlock(&g_pull_lock);
+        return 0;
+    }
+    if (frame_get(any, 100, &l, &fr, NULL) < 0) {
+        pthread_mutex_unlock(&g_pull_lock);
+        return -1;
+    }
+    if (!(row = malloc(fr.stride))) {
+        frame_put(&l);
+        pthread_mutex_unlock(&g_pull_lock);
+        return -1;
+    }
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        if (!win[ch].w) continue;
+        /* the plane's pixels to the screen's: back through the margins */
+        vg_rect_t w = { (int)win[ch].x, (int)win[ch].y, (int)win[ch].w, (int)win[ch].h };
+        vg_rect_t d = overscan_unmap(&w, &in, pic->w, pic->h);
+        d.x &= ~1;
+        d.y &= ~1;
+        d.w &= ~1;
+        d.h &= ~1;
+        if (d.w > 0 && d.h > 0) frame_draw(&fr, &win[ch], pic, &d, row);
+    }
+    frame_put(&l);
+    pthread_mutex_unlock(&g_pull_lock);
+    free(row);
+    return 0;
+}
+
+/* A snapshot's picture: the channel's window as the display shows it, at
+ * the size the scaler made it for the tile (as HiSilicon's VO channel
+ * picture). A channel off the screen has none. Without a lent frame there
+ * is nothing to wait for: the window as it is now. */
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    if (ch < 0 || ch >= NVT_CH_MAX || !pic) return -1;
+    nvt_lend_t l;
+    nvt_frame_t fr;
+    HD_URECT s;
+    pthread_mutex_lock(&g_pull_lock);
+    if (frame_get(ch, timeout_ms > 0 ? timeout_ms : 1, &l, &fr, &s) < 0) {
+        pthread_mutex_unlock(&g_pull_lock);
+        return -1;
+    }
+    unsigned w = s.w & ~1u, h = s.h & ~1u;
+    uint8_t *y = w >= 2 && h >= 2 ? malloc((size_t)w * h * 3 / 2) : NULL;
+    uint8_t *row = y ? malloc(fr.stride) : NULL;
+    if (row) {
+        *pic = (hal_pic_t){ y, y + (size_t)w * h, y + (size_t)w * h + (size_t)(w / 2) * (h / 2), w, h, w, w / 2 };
+        frame_draw(&fr, &s, pic, &(vg_rect_t){ 0, 0, (int)w, (int)h }, row);
+    }
+    frame_put(&l);
+    pthread_mutex_unlock(&g_pull_lock);
+    free(row);
+    if (!row) {
+        free(y);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the output's margins ----------------------------------------------------------- */
+
+/* The UI plane scaled from the screen into the output's inner rectangle
+ * (the display's channel scaler, HD_VIDEOOUT_PARAM_FB_DIM), the tiles'
+ * windows mapped into it on the video plane, black around them. The
+ * video plane is not scaled the same way: in qemu-bench a FB_DIM on it
+ * was taken (HD_OK) and showed no effect, the windows staying where the
+ * scaler writes them. */
+int hal_display_set_margins(const vg_margins_t *m)
+{
+    if (!m) return -1;
+    pthread_mutex_lock(&g_lock);
+    if (!g_up) {                    /* before hal_init: kept for it */
+        g_margins = *m;
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    if (!memcmp(m, &g_margins, sizeof *m) && g_margins_set) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    vg_rect_t in = overscan_inner(g_pw, g_ph, m, 16);
+    HD_PATH_ID ctrl = 0;
+    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
+    if (r == HD_OK) {
+        HD_FB_DIM d = { .fb_id = HD_FB1, .input_dim = { g_pw, g_ph },
+                        .output_rect = { (UINT32)in.x, (UINT32)in.y, (UINT32)in.w, (UINT32)in.h } };
+        r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_DIM, &d);
+        hd_videoout_close(ctrl);
+    }
+    if (r != HD_OK) {
+        fprintf(stderr, "novatek: the UI plane into %d,%d %dx%d: %d\n", in.x, in.y, in.w, in.h, (int)r);
+        pthread_mutex_unlock(&g_lock);
+        return -1;
+    }
+    g_margins = *m;
+    g_margins_set = 1;
+    g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch)
+        if (g_ch[ch].tile.w) place(ch);
+    pthread_mutex_unlock(&g_lock);
+    fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
+            m->right, in.x, in.y, in.w, in.h);
+    return 0;
+}
+
+/* HDAL has no colour parameter for the display (HD_VIDEOOUT_PARAM_*). */
+int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 
 /* ---- decoders ----------------------------------------------------------------------- */
 
 static void dec_teardown(int ch)
 {
     chan_t *c = &g_ch[ch];
+    while (c->pulls) pthread_cond_wait(&g_pulled, &g_lock);
     if (!c->open) return;
     hd_videodec_stop(c->dec);
     hd_videoproc_stop(c->proc);
@@ -505,6 +864,7 @@ static void dec_teardown(int ch)
     c->open = 0;
     if (c->shown.w) plane_black(c->shown.x, c->shown.y, c->shown.w, c->shown.h);
     c->shown = (HD_URECT){ 0 };
+    c->stale.w = 0;
 }
 
 /* Open, configure and bind channel ch's three paths for `codec` at w x h,
@@ -622,6 +982,17 @@ int hal_dec_send(int ch, const vg_au_t *au)
     l.path_id = c->dec;
     l.user_bs.p_bs_buf = (CHAR *)au->data;
     l.user_bs.bs_buf_size = (UINT32)au->len;
+    if (c->stale.w && now_ms() - c->stale_ms >= STALE_MS) {
+        /* not where another window shows now: that one is its own */
+        int mine = 1;
+        for (int j = 0; j < NVT_CH_MAX && mine; ++j) {
+            const HD_URECT *o = &g_ch[j].shown;
+            mine = j == ch || !o->w || o->x >= c->stale.x + c->stale.w || o->x + o->w <= c->stale.x ||
+                   o->y >= c->stale.y + c->stale.h || o->y + o->h <= c->stale.y;
+        }
+        if (mine) black_outside(&c->stale, &c->shown);
+        c->stale.w = 0;
+    }
     HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
     pthread_mutex_unlock(&g_lock);
     return r < 0 ? -1 : 0;
@@ -681,13 +1052,13 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
-    c->why = "the display's read-back is not written for this platform yet";
+    c->why = "no display writeback through HDAL here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: not in the open libhdal)";
 }
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
     (void)cfg, (void)cb, (void)user;
-    snprintf(why, cap, "the display's read-back is not written for this platform yet");
+    snprintf(why, cap, "no display writeback through HDAL here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: not in the open libhdal)");
     return -1;
 }
 
