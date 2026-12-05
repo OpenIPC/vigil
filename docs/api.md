@@ -1267,6 +1267,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/ip` | Change devices' addresses, or (`dry_run`) show the plan. |
 | `POST /api/v1/channels/<n>/assign` | Add a device found to channel n. |
 | `POST /api/v1/channels/<n>/events` | Events of channel n's camera, reported from outside ([below](#post-apiv1channelsnevents)). |
+| `POST /api/v1/channels/swap` | `{"a": 1, "b": 2}`: channels a and b (1-based) trade cameras, an empty channel too, as the Channels screen's order arrows: each camera keeps its settings and recordings, and the schedules, quotas, disk groups, FTP uploads and alarm rules naming its channel follow it. `409` for an analog input (its place is the Mode's). Permission: `cameras`. |
 | `GET /api/v1/channels/<n>/snapshot.jpg` | A picture of channel n now, `image/jpeg` ([Snapshots](#snapshots)). |
 | `POST /api/v1/channels/<n>/snapshot` | A picture of channel n, kept in the snapshot directory. |
 | `GET /api/v1/snapshots` | The kept pictures, newest first. |

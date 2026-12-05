@@ -440,6 +440,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js(pick % ("all", "stop"))
         check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
               "browser: All, Stop: and stop again")
+        # the Channels' order: CAM1 down to channel 2 and back, its camera and settings with it
+        cam0 = lambda: (file_config().get("cameras") or [{}])[0]
+        port1 = cam0().get("port")
+        c.js("location.hash = '#/settings/camera/channels'")
+        check(c.wait("!!document.querySelector('button[title=\"Move CAM1 down\"]')", 10) and
+              c.js("document.querySelector('button[title=\"Move CAM1 up\"]').disabled") is True,
+              "browser: Channels has the order arrows, CAM1 cannot go up")
+        c.js("document.querySelector('button[title=\"Move CAM1 down\"]').click()")
+        check(wait_for(lambda: cam0().get("port") not in (None, port1) and
+                       (file_config().get("cameras") or [{}, {}])[1].get("port") == port1, 5),
+              "browser: CAM1 moved down: vigil.yaml has its camera second")
+        c.wait("!!document.querySelector('button[title=\"Move CAM2 up\"]')", 5)
+        c.js("document.querySelector('button[title=\"Move CAM2 up\"]').click()")
+        check(wait_for(lambda: cam0().get("port") == port1 and cam0().get("record_sub") == "stop", 5),
+              "browser: and back up, its settings with it")
         # the Schedule: CAM1's Saturday erased from its Record week's continuous row
         c.js("location.hash = '#/settings/storage/schedule'")
         check(c.wait("!!document.querySelector('.pane table.sched td[title=\"Sat Continuous 00:00\"]')"),

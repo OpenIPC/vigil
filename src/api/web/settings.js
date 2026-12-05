@@ -301,13 +301,18 @@
       box.textContent = '';
       const n = Math.max(cams.length, (VG.status && VG.status.platform && VG.status.platform.max_channels) || 0);
       const tb = h('tbody');
-      for (let i = 0; i < Math.min(n, s.max_items || 16); ++i) {
+      const rows = Math.min(n, s.max_items || 16);
+      for (let i = 0; i < rows; ++i) {
         const c = cams[i] || {};
         // An analog input is the Mode's (Operation > Mode): nothing to edit here.
         const ops = c.protocol === 'capture' ? h('span.muted', { title: 'Set by the Mode (Operation > Mode)' }, 'Mode')
           : h('span.ops',
             h('button.icon-btn', { type: 'button', title: (c.protocol ? 'Edit' : 'Add') + ' CAM' + (i + 1), on: { click: () => edit(i) } }, icon(c.protocol ? 'pencil' : 'plus')),
-            c.protocol ? h('button.icon-btn.bad', { type: 'button', title: 'Delete CAM' + (i + 1), on: { click: () => del(i) } }, icon('trash')) : null);
+            c.protocol ? h('button.icon-btn.bad', { type: 'button', title: 'Delete CAM' + (i + 1), on: { click: () => del(i) } }, icon('trash')) : null,
+            // Order, as the screen's arrows: the camera trades places with
+            // its neighbour (an empty channel too), its settings and
+            // recordings going with it; an analog input stays put.
+            c.protocol ? mover(i, -1, rows) : null, c.protocol ? mover(i, 1, rows) : null);
         const en = h('input.switch', { type: 'checkbox', title: 'Enable CAM' + (i + 1) });
         en.checked = c.enabled !== false;
         en.onchange = () => save(i, Object.assign({}, c, { enabled: en.checked }));
@@ -318,6 +323,21 @@
           h('td', c.protocol && c.protocol !== 'capture' ? en : null)));
       }
       box.appendChild(h('table.t', h('thead', h('tr', ['#', 'IP address', '', 'Protocol', 'State', 'Channel name', 'Enable'].map((x) => h('th', x)))), tb));
+    }
+    function mover(i, d, rows) {
+      const j = i + d, other = cams[j] || {};
+      const b = h('button.icon-btn', { type: 'button', title: 'Move CAM' + (i + 1) + (d < 0 ? ' up' : ' down'),
+        on: { click: () => move(i, j) } }, icon(d < 0 ? 'arrow-up' : 'arrow-down'));
+      b.disabled = j < 0 || j >= rows || other.protocol === 'capture';
+      return b;
+    }
+    async function move(i, j) {
+      const r = await VG.api('POST', '/channels/swap', { a: i + 1, b: j + 1 });
+      if (!r.ok) { showErrors(pane, r); return; }
+      cams = await VG.get('/config/cameras');
+      editor.textContent = '';
+      draw();
+      VG.toast('CAM' + (i + 1) + ' moved to ' + (j + 1), 'ok');
     }
     async function del(i) {
       if (await VG.ask({ title: 'Delete CAM' + (i + 1) + '?', yes: 'Delete', body: h('p', 'The channel is left empty; its recordings stay on the disk.') })) save(i, null);
