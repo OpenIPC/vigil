@@ -146,12 +146,18 @@
   }
 
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const SPEEDS = [1, 2, 4, 8, 16];
-  // From this speed on, keyframes only (fragments keys=1): a picture a
-  // fragment, held for the fragment's length, as recorders fast-forward.
-  // A fraction of the bytes to fetch and of the pictures to decode, which
-  // is what lets 8x and 16x keep up over a slow link or in software.
-  const KEYS_FROM = 4;
+  const SPEEDS = [1, 2, 4, 8, 16, 32, 64];
+  // Smooth as far as it can be, cheapest first (docs/web.md "Fast"):
+  // every picture of the main stream, else of the sub-stream, while the
+  // decoder and the link keep up; keyframes only (fragments keys=1, a
+  // picture a fragment held for its length) once they alone come at
+  // KEYS_SMOOTH a second or more (a timelapse), or when nothing else keeps
+  // up. Measured as it plays: the pictures a second and the bytes a second
+  // of each stream from its fragments, the link from the fetches, the
+  // decoder from how far the picture falls behind the clock.
+  const KEYS_SMOOTH = 16;     // keyframes a second that look like a timelapse, not a slideshow
+  const MSE_RATE_MAX = 16;    // browsers' playbackRate stops about there: past it the fragments are re-timed
+  const LAG_WIN = 2.0;        // s of wall time a lag is judged over
 
   // Laid out as the screen's (ui_play.c): the picture with the month and
   // the channels at its right, the controls and the day's timeline under
@@ -166,7 +172,10 @@
     const cam = { get value() { return String(camNo); } };
     const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
       on: { click: () => { camNo = c.camera; reload(); } } }, String(c.camera)));
-    const stream = h('select', { title: 'Stream' }, h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
+    const stream = h('select', { title: 'Stream' }, h('option', { value: 'auto' }, 'Auto'), h('option', { value: 'main' }, 'Main stream'),
+      h('option', { value: 'sub' }, 'Sub-stream'));
+    // The calendar and the timeline show the main stream's recordings in Auto.
+    const shown = () => (stream.value === 'auto' ? 'main' : stream.value);
     let day = ymd(new Date()), month = new Date(day + 'T00:00');
     month.setDate(1);
     const calMon = h('span'), calDays = h('div.days');
@@ -176,19 +185,12 @@
       h('button', { type: 'button', title: 'Next month', on: { click: () => { month.setMonth(month.getMonth() + 1); loadDays(); } } }, icon('next'))), calDays);
     let speedI = 0;
     const speedL = h('span', { style: { minWidth: '2.5em', textAlign: 'center' } }, '1x');
+    const modeL = h('span.muted', { style: { fontSize: '12px' } });
     const setSpeed = (d) => {
-      const was = keysMode();
       speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d)); speedL.textContent = SPEEDS[speedI] + 'x';
-      // Into or out of keyframes only: from where it is now, the other way.
-      if (keysMode() !== was && (sb || soft) && base) {
-        const paused = player().paused;
-        play(base + player().currentTime).then(() => { if (paused && player()) player().pause(); });
-        return;
-      }
-      video.playbackRate = SPEEDS[speedI];
-      if (soft) soft.setRate(SPEEDS[speedI]);
+      lag = null;
+      replan();
     };
-    const keysMode = () => SPEEDS[speedI] >= KEYS_FROM;
     const clock = h('span.clock');
     const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file', class: 'muted' }, icon('download'), ' 10 min');
     const video = h('video', { muted: true, playsInline: true, controls: false });
@@ -205,12 +207,23 @@
       h('div.side', cal, h('span.lbl', 'Channel:'), h('div.acts.chpick', { style: { margin: '0' } }, chBtns)),
       h('div.ctl', playBtn, stopBtn,
         h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
-        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')),
+        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL,
         h('span.sep'), stream, h('span.sep'), dl, clock),
       h('div.tl', hours, bar),
       h('div.below', pics, segs)));
 
     let soft = null;           // the software H.265 player, when the browser has none
+    // What is playing: the stream, keyframes only or every picture, and
+    // the re-timing k (MSE: the fragments' times divided by k so that the
+    // browser's playbackRate stays within MSE_RATE_MAX; the clock is
+    // base + currentTime * k).
+    let cur = { stream: 'main', keys: false, k: 1 };
+    // Per stream: pictures a second, GOP length (s), bytes a second of the
+    // recording, the pictures a second the decoder was seen to keep up
+    // with (cap), whether it is recorded (none) and playable here (codec).
+    const fresh = () => ({ fps: 25, gop: 2, bps: 0, cap: Infinity, none: false, bad: false });
+    let meas = { main: fresh(), sub: fresh(), bw: Infinity };
+    let lag = null;            // the wall time and the clock a lag is measured from
     let ms = null, sb = null, base = 0, next = null, busy = false, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
 
     // The month as the screen's calendar: Monday first, the days with
@@ -219,7 +232,7 @@
     async function loadDays() {
       const my = ++daysGen, m = new Date(month);
       calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
-      const r = await VG.api('GET', '/record/days?camera=' + cam.value + '&stream=' + stream.value + '&month=' + m.getFullYear() + '-' + pad(m.getMonth() + 1));
+      const r = await VG.api('GET', '/record/days?camera=' + cam.value + '&stream=' + shown() + '&month=' + m.getFullYear() + '-' + pad(m.getMonth() + 1));
       if (my !== daysGen) return;
       const has = new Set(r.ok ? r.data.days : []);
       calDays.textContent = '';
@@ -238,7 +251,7 @@
     }
     async function loadDay() {
       dayStart = new Date(day + 'T00:00').getTime() / 1000;
-      const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + stream.value + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+      const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + shown() + '&from=' + dayStart + '&to=' + (dayStart + 86400));
       bar.textContent = '';
       spans = r.ok ? r.data.spans : [];
       if (!r.ok) { msg.textContent = VG.why(r); return; }
@@ -263,7 +276,7 @@
     async function loadSegs() {
       const my = ++segsGen;
       segs.textContent = '';
-      const q = 'camera=' + cam.value + '&stream=' + stream.value;
+      const q = 'camera=' + cam.value + '&stream=' + shown();
       const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
       if (my !== segsGen || !r.ok || !r.data.segments.length) return;
       const len = (s) => { const x = Math.round(s); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
@@ -309,54 +322,135 @@
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     }
 
+    // The mode for speed S: cheapest smooth first.
+    function choose(S) {
+      const pref = stream.value;
+      let order = pref === 'auto' ? (S >= 8 ? ['sub', 'main'] : ['main', 'sub']) : [pref];
+      order = order.filter((x) => !meas[x].none && !meas[x].bad);
+      if (!order.length) order = [pref === 'auto' ? 'main' : pref];
+      const fit = (x) => S * meas[x].fps <= meas[x].cap && (!meas[x].bps || S * meas[x].bps <= meas.bw * 0.8);
+      const denseKeys = () => order.slice().sort((a, b) => meas[a].gop - meas[b].gop)[0];
+      const K = (x) => ({ stream: x, keys: true, k: 1 });
+      if (S > 2) {
+        const x = denseKeys();
+        if (S / meas[x].gop >= KEYS_SMOOTH) return K(x);
+      }
+      for (const x of order) if (S <= 1 || fit(x)) return { stream: x, keys: false, k: 1 };
+      return S <= 1 ? { stream: order[0], keys: false, k: 1 } : K(denseKeys());
+    }
+    const sameMode = (a, b) => a.stream === b.stream && a.keys === b.keys;
+    // The speed or what was measured changed: the mode again, from where
+    // it is now if it is another one, else only the rates.
+    function replan() {
+      const S = SPEEDS[speedI], want = choose(S);
+      const k = soft ? 1 : Math.max(1, S / MSE_RATE_MAX);
+      showMode(want);
+      if ((sb || soft) && base && (!sameMode(want, cur) || (!soft && k !== cur.k))) {
+        const paused = player().paused, t = recNow();
+        play(t).then(() => { if (paused && (sb || soft)) player().pause(); });
+        return;
+      }
+      if (soft) soft.setRate(S);
+      else if (sb) video.playbackRate = Math.min(MSE_RATE_MAX, S / cur.k);
+    }
+    function showMode(m) {
+      const S = SPEEDS[speedI];
+      modeL.textContent = S === 1 && m.stream === 'main' ? '' : m.keys ? 'keyframes' + (m.stream === 'sub' ? ', sub' : '')
+        : m.stream === 'sub' ? 'sub-stream' : 'every picture';
+      modeL.title = m.keys ? 'Keyframes only: a picture each ' + meas[m.stream].gop.toFixed(1) + ' s of recording'
+        : 'Every picture of the ' + (m.stream === 'sub' ? 'sub-stream' : 'main stream');
+    }
+    // What a batch of fragments says about its stream: pictures a second,
+    // the GOP, bytes a second.
+    function learn(x, u, vid, ms_) {
+      let n = 0, dur = 0, frags = 0, bytes = u.length;
+      boxes(u, 0, u.length, (t, a, b) => {
+        if (t !== 'moof') return true;
+        boxes(u, a + 8, b, (tt, ta, tb) => {
+          if (tt !== 'traf') return true;
+          const tfhd = child(u, ta + 8, tb, 'tfhd'), trun = child(u, ta + 8, tb, 'trun');
+          if (!tfhd || !trun || be32(u, tfhd[0] + 12) !== vid.id) return true;
+          const hf = be32(u, tfhd[0] + 8) & 0xffffff, rf = be32(u, trun[0] + 8) & 0xffffff, c = be32(u, trun[0] + 12);
+          let at = tfhd[0] + 16, dd = 0;
+          if (hf & 1) at += 8;
+          if (hf & 2) at += 4;
+          if (hf & 8) dd = be32(u, at);
+          let p = trun[0] + 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0), d = 0;
+          const stride = ((rf & 0x100) ? 4 : 0) + ((rf & 0x200) ? 4 : 0) + ((rf & 0x400) ? 4 : 0) + ((rf & 0x800) ? 4 : 0);
+          for (let i = 0; i < c; ++i, p += stride) d += rf & 0x100 ? be32(u, p) : dd;
+          n += c; dur += d / vid.scale; ++frags;
+          return true;
+        });
+        return true;
+      });
+      if (!frags || dur <= 0) return;
+      const m = meas[x];
+      m.gop = dur / frags;
+      if (!cur.keys) { m.fps = n / dur; m.bps = bytes / dur; }
+      if (ms_ > 50 && bytes > 100e3) meas.bw = bytes / (ms_ / 1000);
+    }
+    // The clock: the recording's time now.
+    const recNow = () => base + (soft ? soft.currentTime : video.currentTime * cur.k);
+
     const playable = (codecs) => !!window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"');
     const codecName = (codecs) => (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs);
 
+    let vidT = null;           // the playing init's video track (id, timescale)
+    let playGen = 0;
     async function play(t) {
+      const my = ++playGen;
       reset();
       stop = false;
       startT = t;
-      const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + stream.value + '&at=' + t + (keysMode() ? '&audio=0' : ''));
-      if (!r || !r.ok) { msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer'; return; }
+      const S = SPEEDS[speedI];
+      cur = choose(S);
+      cur.k = Math.max(1, S / MSE_RATE_MAX);
+      // The sound only where the pictures are neither keyframes only nor
+      // re-timed: it would not go with them (it is never heard but at 1x).
+      const noAudio = cur.keys || cur.k > 1;
+      const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
+      if (my !== playGen) return;
+      if (!r || !r.ok) {
+        // A stream not recorded there: the other one, if there is a choice.
+        if (r && r.status === 404 && stream.value === 'auto' && !meas[cur.stream].none) {
+          meas[cur.stream].none = true;
+          if (!meas[cur.stream === 'main' ? 'sub' : 'main'].none) { await play(t); return; }
+        }
+        msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer';
+        return;
+      }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       const mime = 'video/mp4; codecs="' + codecs + '"';
-      if (!playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable()) {
-        if (stop) return;
-        const init = await r.arrayBuffer();
-        const vid = initVideo(new Uint8Array(init));
-        if (!vid || !vid.scale) { msg.textContent = 'The recording\'s init segment has no video track.'; return; }
+      const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
+      if (my !== playGen) return;
+      if (!playable(codecs) && !softOk) {
+        // A codec this browser cannot play (H.265 with no software
+        // decoder): the other stream if it can be had, else why.
+        meas[cur.stream].bad = true;
+        const other = cur.stream === 'main' ? 'sub' : 'main';
+        if (stream.value === 'auto' && !meas[other].bad && !meas[other].none) { await play(t); return; }
+        msg.textContent = 'This browser cannot play ' + codecName(codecs) +
+          (stream.value === 'auto' ? ', and the camera has no recorded stream it can play there.' : ': try Auto or the other stream.');
+        return;
+      }
+      const init = await r.arrayBuffer();
+      vidT = initVideo(new Uint8Array(init));
+      if (!vidT || !vidT.scale) { msg.textContent = 'The recording\'s init segment has no video track.'; return; }
+      showMode(cur);
+      if (softOk) {
+        cur.k = 1;                     // the software player's clock takes any speed
         soft = new SoftPlay(video.parentNode, video, (why) => { msg.textContent = why; }, () => { msg.textContent = ''; });
-        soft.init(init, vid);
-        soft.setRate(SPEEDS[speedI]);
+        soft.init(init, vidT);
+        soft.setRate(S);
         next = null;
         base = 0;
         msg.textContent = 'H.265 decoded in software in this browser (uses its CPU)…';
         await more(true);
-        if (!soft) return;
+        if (!soft || my !== playGen) return;
         soft.currentTime = Math.max(0, t - base);
+        lag = null;
         return;
       }
-      if (!playable(codecs)) {
-        // The main stream in a codec this browser lacks (H.265, mostly):
-        // the camera's recorded sub-stream (cameras[].record_sub), often
-        // H.264, when it has one there.
-        if (stream.value === 'main') {
-          const s = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=sub&at=' + t);
-          const sc = s && s.ok ? s.headers.get('X-Vigil-Codecs') || '' : '';
-          if (sc && playable(sc)) {
-            stream.value = 'sub';
-            loadDays();
-            await loadDay();
-            await play(t);
-            msg.textContent = 'This browser cannot play ' + codecName(codecs) + ': playing the sub-stream (' + codecName(sc) + ').';
-            return;
-          }
-        }
-        msg.textContent = 'This browser cannot play ' + codecName(codecs) +
-          (stream.value === 'main' ? ', and the camera has no recorded sub-stream it can play there.' : '.');
-        return;
-      }
-      const init = await r.arrayBuffer();
       ms = new MediaSource();
       video.src = URL.createObjectURL(ms);
       await new Promise((res) => ms.addEventListener('sourceopen', res, { once: true }));
@@ -367,10 +461,49 @@
       base = 0;
       msg.textContent = '';
       await more(true);
-      if (!sb) return;
-      video.currentTime = Math.max(0, t - base);
-      video.playbackRate = SPEEDS[speedI];
+      if (!sb || my !== playGen) return;
+      video.currentTime = Math.max(0, t - base) / cur.k;
+      video.playbackRate = S / cur.k;
       video.play().catch(() => { /* muted: allowed */ });
+      lag = null;
+    }
+
+    // Fragments' times divided by k, in place (MSE past MSE_RATE_MAX).
+    function retime(u, k) {
+      if (k === 1) return;
+      boxes(u, 0, u.length, (t, a, b) => {
+        if (t !== 'moof') return true;
+        boxes(u, a + 8, b, (tt, ta, tb) => {
+          if (tt !== 'traf') return true;
+          const tfhd = child(u, ta + 8, tb, 'tfhd'), tfdt = child(u, ta + 8, tb, 'tfdt'), trun = child(u, ta + 8, tb, 'trun');
+          const put = (i, v) => { u[i] = v >>> 24; u[i + 1] = (v >>> 16) & 255; u[i + 2] = (v >>> 8) & 255; u[i + 3] = v & 255; };
+          if (tfdt) {
+            if (u[tfdt[0] + 8] === 1) {
+              const v = Math.round((be32(u, tfdt[0] + 12) * 4294967296 + be32(u, tfdt[0] + 16)) / k);
+              put(tfdt[0] + 12, Math.floor(v / 4294967296)); put(tfdt[0] + 16, v % 4294967296);
+            } else put(tfdt[0] + 12, Math.round(be32(u, tfdt[0] + 12) / k));
+          }
+          if (tfhd) {
+            const hf = be32(u, tfhd[0] + 8) & 0xffffff;
+            let at = tfhd[0] + 16;
+            if (hf & 1) at += 8;
+            if (hf & 2) at += 4;
+            if (hf & 8) put(at, Math.max(1, Math.round(be32(u, at) / k)));
+          }
+          if (trun) {
+            const rf = be32(u, trun[0] + 8) & 0xffffff, c = be32(u, trun[0] + 12);
+            let p = trun[0] + 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0);
+            for (let i = 0; i < c; ++i) {
+              if (rf & 0x100) { put(p, Math.max(1, Math.round(be32(u, p) / k))); p += 4; }
+              if (rf & 0x200) p += 4;
+              if (rf & 0x400) p += 4;
+              if (rf & 0x800) { put(p, Math.round((be32(u, p) | 0) / k)); p += 4; }
+            }
+          }
+          return true;
+        });
+        return true;
+      });
     }
 
     function append(buf) {
@@ -389,14 +522,25 @@
       busy = true;
       try {
         const q = first ? '&from=' + startT : '&from=' + next + '&cont=1';
-        const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + stream.value +
-          (keysMode() ? '&keys=1&count=32' : '&count=8') + q +
+        const S = SPEEDS[speedI], my = playGen;
+        // Enough a request for a second or two of playing at this speed.
+        const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / meas[cur.stream].gop)));
+        const t0 = performance.now();
+        const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + cur.stream +
+          (cur.keys ? '&keys=1' : '') + '&count=' + count + (cur.keys || cur.k > 1 ? '&audio=0' : '') + q +
           (base ? '&base=' + base : ''));
+        if (my !== playGen) return;
         if (!r || !r.ok) { if (first) msg.textContent = 'No video there'; next = null; return; }
         base = Number(r.headers.get('X-Vigil-Base')) || base;
         next = r.headers.get('X-Vigil-Next');
         const buf = await r.arrayBuffer();
-        if (buf.byteLength) { if (soft) soft.append(buf); else await append(buf); }
+        if (my !== playGen) return;
+        if (buf.byteLength) {
+          const u = new Uint8Array(buf);
+          if (vidT) learn(cur.stream, u, vidT, performance.now() - t0);
+          if (soft) soft.append(buf);
+          else { retime(u, cur.k); await append(buf); }
+        }
         if (r.headers.get('X-Vigil-Format-Change') === '1' && next) {
           // another size or codec from here: a new init segment
           const t = Number(next);
@@ -414,15 +558,38 @@
     }
 
     const player = () => soft || video;     // the clock: the software player's, else the <video>'s
+    // Behind: the picture moving at less than 60 % of the speed over
+    // LAG_WIN with video to play (the decoder or the link cannot keep up),
+    // or the software decoder dropping pictures. What it managed is the
+    // stream's cap; the mode is chosen again.
+    function judge(end) {
+      const S = SPEEDS[speedI], now = performance.now() / 1000, t = recNow();
+      const dropped = soft ? +(soft.canvas.dataset.dropped || 0) : 0;
+      if (player().paused || S === 1 || !next) { lag = null; return; }
+      if (!lag) { lag = { w: now, t, dropped }; return; }
+      if (now - lag.w < LAG_WIN) return;
+      const rate = (t - lag.t) / (now - lag.w);
+      const behind = (rate < 0.6 * S && end - t > 1) || dropped - lag.dropped > 5;
+      lag = { w: now, t, dropped };
+      if (!behind) return;
+      const m = meas[cur.stream];
+      if (cur.keys) return;            // nothing cheaper than keyframes
+      m.cap = Math.max(1, Math.min(m.cap, Math.min(rate, S) * m.fps * 0.8));
+      replan();
+    }
     const tick = setInterval(() => {
       if (!(sb || soft) || !base) return;
-      const t = base + player().currentTime;
+      const t = recNow();
       clock.textContent = day + '  ' + hms(new Date(t * 1000));
       cursor.style.display = t >= dayStart && t < dayStart + 86400 ? '' : 'none';
       cursor.style.left = ((t - dayStart) / 864) + '%';
       const b = video.buffered;
-      const end = soft ? soft.end : b.length ? b.end(b.length - 1) : 0;
-      if (next && end - player().currentTime < AHEAD * SPEEDS[speedI]) more(false);
+      const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
+      // Ahead: AHEAD s of recording at 1x, a few seconds of playing faster
+      // (every picture at 16x is a lot of bytes; keyframes few).
+      const S = SPEEDS[speedI];
+      if (next && end - t < (S === 1 ? AHEAD : Math.max(AHEAD, (cur.keys ? 10 : 4) * S))) more(false);
+      judge(end);
       playBtn.textContent = '';
       playBtn.appendChild(icon(player().paused ? 'play' : 'pause'));
     }, 400);
@@ -444,11 +611,12 @@
     };
     dl.onclick = (e) => {
       e.preventDefault();
-      const t = (sb || soft) && base ? Math.floor(base + player().currentTime) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
-      location.href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + stream.value + '&from=' + t + '&to=' + (t + 600);
+      const t = (sb || soft) && base ? Math.floor(recNow()) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
+      location.href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + (sb || soft ? cur.stream : shown()) + '&from=' + t + '&to=' + (t + 600);
     };
     const reload = () => {
       VG.store('pb-cam', camNo);
+      meas = { main: fresh(), sub: fresh(), bw: Infinity };
       chBtns.forEach((b, i) => { const on = list[i].camera === camNo; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
       reset(); loadDays(); loadDay();
     };

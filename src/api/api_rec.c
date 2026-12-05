@@ -627,8 +627,11 @@ static int h_fragments(struct mg_connection *conn)
     if (qtime(conn, "from", &from) < 0) return send_error(conn, 400, "from: a Unix time required", NULL);
     if (qint(conn, "count", 4, 1, FRAGS_MAX, &count) < 0) return send_error(conn, 400, "count: 1..64", NULL);
     if (qint(conn, "cont", 0, 0, 1, &cont) < 0) return send_error(conn, 400, "cont: 0 or 1", NULL);
-    long keys;
+    long keys, audio;
     if (qint(conn, "keys", 0, 0, 1, &keys) < 0) return send_error(conn, 400, "keys: 0 or 1", NULL);
+    /* audio=0: the sound hidden, for an init asked for with audio=0 (a
+     * player re-timing the pictures for fast playback). */
+    if (qint(conn, "audio", 1, 0, 1, &audio) < 0) return send_error(conn, 400, "audio: 0 or 1", NULL);
     if (qtime(conn, "base", &base) < 0) base = midnight(from);
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
@@ -643,7 +646,7 @@ static int h_fragments(struct mg_connection *conn)
     }
     /* Keyframes only (fast playback): a picture a fragment, a fraction of
      * the bytes; their size counted first from the moofs alone. */
-    int how = REC_GAPS_KEEP | (pl.arate && !pl.amse ? REC_SEND_NO_AUDIO : 0) | (keys ? REC_SEND_KEYS : 0);
+    int how = REC_GAPS_KEEP | (pl.arate && (!pl.amse || !audio) ? REC_SEND_NO_AUDIO : 0) | (keys ? REC_SEND_KEYS : 0);
     uint64_t len = pl.bytes;
     if (keys) {
         len = 0;

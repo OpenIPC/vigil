@@ -418,6 +418,22 @@ def browser(port, tmp, cfg_path, file_config, shots):
                    " const g = x.getContext('2d'); g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let n = 0;"
                    " for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 60) ++n; return n / 576; })()")
         check(lit and lit > 0.3, "browser: ... its picture not black (%s)" % lit)
+        # 32x through MSE: re-timed past the browser's playbackRate, keyframes (the test camera's GOP is short)
+        clk = lambda: c.js("document.querySelector('.pb .clock').textContent")
+        secs = lambda c_: sum(int(x) * m for x, m in zip(c_.split()[-1].split(":"), (3600, 60, 1)))
+        for _ in range(5):
+            c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
+        c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+        st32 = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.playbackRate > 1 ?"
+                      " JSON.stringify({rate: v.playbackRate, mode: document.querySelector('.ctl .muted').textContent}) : ''; })()", 15)
+        a32 = clk()
+        time.sleep(1)
+        b32 = clk()
+        check(st32 and json.loads(st32)["rate"] <= 16 and a32 and b32 and secs(b32) - secs(a32) >= 8,
+              "browser: 32x through MSE: playbackRate within the browser's, re-timed, fast (%s; %s -> %s in 1 s)" % (st32, a32, b32))
+        for _ in range(5):
+            c.js("document.querySelector('.ctl button[title=\"Slower\"]').click()")
         if shots:
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
         # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
@@ -452,11 +468,12 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
                  " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
             k0 = c.wait("(() => { const t = document.querySelector('.pb .clock').textContent;"
-                        " return performance.getEntriesByType('resource').some(e => /keys=1/.test(e.name)) && t ? t : ''; })()", 15)
+                        " return document.querySelector('.pb canvas.soft') && t ? t : ''; })()", 15)
             time.sleep(2)
             k1 = c.js("document.querySelector('.pb .clock').textContent")
-            check(k0 and secs(k1) - secs(k0) >= 6,
-                  "browser: 8x plays keyframes only, fast (%s -> %s in 2 s)" % (k0, k1))
+            mode8 = c.js("document.querySelector('.ctl .muted').textContent")
+            check(k0 and secs(k1) - secs(k0) >= 6 and mode8,
+                  "browser: 8x in software, fast (%s: %s -> %s in 2 s)" % (mode8, k0, k1))
             c.js("document.querySelector('.ctl button[title=\"Slower\"]').click();"
                  " document.querySelector('.ctl button[title=\"Slower\"]').click();"
                  " document.querySelector('.ctl button[title=\"Slower\"]').click()")

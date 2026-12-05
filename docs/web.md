@@ -220,14 +220,28 @@ since `X-Vigil-Base` (local midnight), so the clock under the picture is
 1, 2, 4, 8, 16x (the browser's `playbackRate`), and "Download 10 min"
 (`/record/export.mp4`).
 
-**Fast.** From 4x on the page asks for keyframes only
-(`/record/fragments?keys=1`, 32 at a time, and the init with `audio=0`):
-each fragment comes as its keyframe alone, lasting the whole fragment,
-as recorders fast-forward. That is a fraction of the bytes (a quarter
-to a tenth, by the GOP) and of the pictures to decode, so 8x and 16x
-keep up over a slow link and in the software decoder; going over or
-under 4x starts again from the time played, the other way. How far
-ahead it fetches grows with the speed (20 s of playing time).
+**Fast.** Speeds 1x to 64x, as smooth as the decoder and the link allow,
+the cheapest smooth way first: every picture of the main stream, else
+of the sub-stream (Auto, the stream choice's default, takes the
+sub-stream first from 8x, as the screen does), while they keep up; and
+keyframes only (`/record/fragments?keys=1`, each fragment's keyframe
+held for the fragment's length, a fraction of the bytes and the
+decoding) once keyframes alone come at 16 or more a second, which looks
+like a timelapse rather than a slideshow, or when nothing else keeps
+up. With 2 s between keyframes that is from 32x; at 4x to 16x every
+picture is decoded when it can be. What each stream costs (pictures and
+bytes a second, the time between keyframes) is measured from the
+fragments as they come, the link from the fetches; when the picture
+moves at less than 60 % of the speed for 2 s with video to play, or the
+software decoder drops pictures, what it managed becomes that stream's
+limit and the next cheaper way is taken, from the time played. The way
+it plays is said beside the speed (every picture, sub-stream,
+keyframes). Browsers' `playbackRate` stops at 16: past it the page
+divides the fragments' times (`tfdt`, `trun` durations) so that the
+browser plays them at 16, the clock multiplying back; the sound is left
+out then and with keyframes only (`audio=0` on the init and the
+fragments), and heard only at 1x anyway. It fetches a few seconds of
+playing ahead (20 s of recording at 1x).
 
 **H.265 in software.** An H.265 recording in a browser without H.265
 plays through the same software decoder as the live view (above, "Live
