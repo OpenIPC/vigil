@@ -58,6 +58,7 @@
 
   // One tile's software player: the worker in its feed mode, this page
   // handing it the init segment and the fragments as they come.
+  const PENDING_MAX = 4 << 20;          // bytes a tile holds while its decoder loads
   class SoftPlayer {
     constructor(canvas, onState, onPlaying, onFail) {
       this.ready = false; this.pending = [];
@@ -84,13 +85,26 @@
       this.w.postMessage({ type: 'start', feed: true, url: '', canvas: off }, [off]);
     }
     // The worker drops what comes before it said it takes the feed (it is
-    // still loading the decoder): held here until then, a few seconds' worth.
-    send(msg, tr) {
+    // still loading the decoder): held here until then, PENDING_MAX bytes
+    // at most a tile; past that the pictures held go (the init stays) and
+    // the next keyframe starts again.
+    send(msg, tr, bytes) {
       if (this.ready) { this.w.postMessage(msg, tr || []); return; }
-      if (this.pending.length < 600) this.pending.push([msg, tr || []]);
+      if (bytes && this.pendingBytes + bytes > PENDING_MAX) {
+        this.pending = this.pending.filter(([m]) => m.kind !== 3);
+        this.pendingBytes = 0;
+        this.wantKey = true;
+        return;
+      }
+      this.pending.push([msg, tr || []]);
+      this.pendingBytes = (this.pendingBytes || 0) + (bytes || 0);
     }
     init(buf) { this.send({ type: 'reset' }); this.send({ type: 'msg', data: buf, kind: 2 }, [buf]); }
-    media(buf) { this.send({ type: 'msg', data: buf, kind: 3 }, [buf]); }
+    media(buf, key) {
+      if (this.wantKey && !key) return;
+      this.wantKey = false;
+      this.send({ type: 'msg', data: buf, kind: 3 }, [buf], buf.byteLength);
+    }
     destroy() {
       clearInterval(this.timer);
       try { this.w.postMessage({ type: 'destroy' }); } catch (e) { /* gone */ }
@@ -140,7 +154,7 @@
       this.initBuf = buf; this.q = []; this.bytes = 0; this.wantKey = false; this.pump();
     }
     media(buf, key) {
-      if (this.soft) { this.soft.media(buf); return; }
+      if (this.soft) { this.soft.media(buf, key); return; }
       if (!this.ms) return;
       // Too much waiting (a tab in the background, a slow decoder): drop
       // it all and start again at a keyframe; the server does the same

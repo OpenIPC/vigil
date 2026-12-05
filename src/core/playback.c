@@ -116,6 +116,7 @@ typedef struct {
     uint64_t frames, shown, last_dur;
     uint64_t gop_us;                    /* the recording's time between keyframes, as read (0 not yet) */
     uint64_t last_key_us;               /* the reader's own: the last keyframe it read, every picture */
+    uint64_t gop_cand;                  /* ... and the time from the one before it to it */
     vg_codec_t shown_codec;
     unsigned shown_w, shown_h;
 } track_t;
@@ -449,10 +450,15 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
                 uint64_t fs = piece_us(x);
                 if (key && (!x->key || fs < t->want)) continue;
                 if (!key && x->key) {
-                    /* The GOP, from two keyframes in a row (a gap between
-                     * them is not one). */
-                    if (t->last_key_us && fs > t->last_key_us && fs - t->last_key_us < 30000000)
-                        o->gop_us = fs - t->last_key_us;
+                    /* The GOP: two times between keyframes in a row that
+                     * agree (within a third). One alone may span a gap in
+                     * the recording, cut short or long, and keyframes
+                     * would be taken as smooth on it. */
+                    if (t->last_key_us && fs > t->last_key_us && fs - t->last_key_us < 30000000) {
+                        uint64_t g = fs - t->last_key_us;
+                        if (t->gop_cand && g * 4 >= t->gop_cand * 3 && g * 3 <= t->gop_cand * 4) o->gop_us = g;
+                        t->gop_cand = g;
+                    }
                     t->last_key_us = fs;
                 }
                 read_piece(p, t, x, key, o);
@@ -522,6 +528,7 @@ static void rd_reset(play_t *p, track_t *t)
     t->win = REV_WINDOW_US;
     t->plan_offline = 0;
     t->last_key_us = 0;
+    t->gop_cand = 0;
 }
 
 /* Should the reader read more of track t now (locked)? *ahead: how far

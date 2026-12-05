@@ -332,6 +332,11 @@
       return b;
     }
     async function move(i, j) {
+      // A camera being edited and changed: its changes would go with the
+      // editor; asked first.
+      if (editor.childElementCount && editor.dataset.dirty &&
+          !(await VG.ask({ title: 'Move CAM' + (i + 1) + '?', yes: 'Move',
+            body: h('p', 'The camera being edited is not saved: its changes are dropped.') }))) return;
       const r = await VG.api('POST', '/channels/swap', { a: i + 1, b: j + 1 });
       if (!r.ok) { showErrors(pane, r); return; }
       cams = await VG.get('/config/cameras');
@@ -339,6 +344,8 @@
       draw();
       VG.toast('CAM' + (i + 1) + ' moved to ' + (j + 1), 'ok');
     }
+    editor.addEventListener('input', () => { editor.dataset.dirty = '1'; });
+    editor.addEventListener('change', () => { editor.dataset.dirty = '1'; });
     async function del(i) {
       if (await VG.ask({ title: 'Delete CAM' + (i + 1) + '?', yes: 'Delete', body: h('p', 'The channel is left empty; its recordings stay on the disk.') })) save(i, null);
     }
@@ -352,6 +359,7 @@
     };
     function edit(i) {
       editor.textContent = '';
+      editor.dataset.dirty = '';
       const doc = Object.assign({}, cams[i] || {});
       if (!cams[i]) for (const f of s.fields) doc[f.key] = f.default;
       const f = objForm(s, doc);

@@ -308,9 +308,9 @@ def run(vigild, data, secs, here, tmp, procs):
     p = ffprobe(keys, "stream=codec_name,nb_read_frames,duration")
     s0 = (p.get("streams") or [{}])[0]
     nk = int(s0.get("nb_read_frames", 0))
-    check(st == 200 and st2 == 200 and int(h2.get("Content-Length", -1)) == len(kf) and 1 <= nk <= 6 and
+    check(st == 200 and st2 == 200 and h2.get("Transfer-Encoding", "").lower() == "chunked" and 1 <= nk <= 6 and
           len(kf) < len(full) / 3 and not decode_errors(keys),
-          "keys=1: %d keyframes, %d of %d bytes, Content-Length right, decodes" % (nk, len(kf), len(full)))
+          "keys=1: %d keyframes, %d of %d bytes, chunked, decodes" % (nk, len(kf), len(full)))
     fullf = os.path.join(tmp, "full.mp4")
     with open(fullf, "wb") as f:
         f.write(init + full)

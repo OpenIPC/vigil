@@ -135,7 +135,7 @@
     // (from the keyframe) at once, so the start's picture comes quickly.
     feed() {
       const t = this.currentTime;
-      while (this.q.length && this.q[0].t <= t) { const x = this.q.shift(); this.p.media(x.buf); }
+      while (this.q.length && this.q[0].t <= t) { const x = this.q.shift(); this.p.media(x.buf, x.key); }
     }
     destroy() {
       clearInterval(this.timer);
@@ -219,7 +219,8 @@
     // Per stream: pictures a second, GOP length (s), bytes a second of the
     // recording, the pictures a second the decoder was seen to keep up
     // with (cap).
-    const fresh = () => ({ fps: 25, gop: 2, bps: 0, cap: Infinity });
+    // gop 0: not known yet (keyframes are not taken as smooth until it is); lastKey: the last keyframe seen (s).
+    const fresh = () => ({ fps: 25, gop: 0, lastKey: -1, bps: 0, cap: Infinity });
     let meas = { main: fresh(), sub: fresh(), bw: Infinity };
     let lag = null;            // the wall time and the clock a lag is measured from
     let playGen = 0;           // +1 at every play() and reset()
@@ -328,7 +329,7 @@
     function choose(S) {
       const x = stream.value, m = meas[x];
       const fit = S * m.fps <= m.cap && (!m.bps || S * m.bps <= meas.bw * 0.8);
-      const keys = S > 2 && (S / m.gop >= KEYS_SMOOTH || !fit);
+      const keys = S > 2 && ((m.gop > 0 && S / m.gop >= KEYS_SMOOTH) || !fit);
       return { stream: x, keys, k: 1 };
     }
     const sameMode = (a, b) => a.stream === b.stream && a.keys === b.keys;
@@ -351,13 +352,17 @@
     function showMode(m) {
       const S = SPEEDS[speedI];
       modeL.textContent = S === 1 ? '' : m.keys ? 'keyframes' : 'every picture';
-      modeL.title = m.keys ? 'Keyframes only: a picture each ' + meas[m.stream].gop.toFixed(1) + ' s of recording'
+      modeL.title = m.keys ? 'Keyframes only' + (meas[m.stream].gop > 0 ? ': a picture each ' + meas[m.stream].gop.toFixed(1) + ' s of recording' : '')
         : 'Every picture';
     }
     // What a batch of fragments says about its stream: pictures a second,
     // the GOP, bytes a second.
+    // The GOP is the time between keyframes, from the fragments that start
+    // with one (the recorder also cuts a fragment without one, every
+    // record.fragment_s): not a fragment's length.
     function learn(x, u, vid, ms_) {
       let n = 0, dur = 0, frags = 0, bytes = u.length;
+      const keys = [];
       boxes(u, 0, u.length, (t, a, b) => {
         if (t !== 'moof') return true;
         boxes(u, a + 8, b, (tt, ta, tb) => {
@@ -365,10 +370,20 @@
           const tfhd = child(u, ta + 8, tb, 'tfhd'), trun = child(u, ta + 8, tb, 'trun');
           if (!tfhd || !trun || be32(u, tfhd[0] + 12) !== vid.id) return true;
           const hf = be32(u, tfhd[0] + 8) & 0xffffff, rf = be32(u, trun[0] + 8) & 0xffffff, c = be32(u, trun[0] + 12);
-          let at = tfhd[0] + 16, dd = 0;
+          let at = tfhd[0] + 16, dd = 0, dflags = 0;
           if (hf & 1) at += 8;
           if (hf & 2) at += 4;
-          if (hf & 8) dd = be32(u, at);
+          if (hf & 8) { dd = be32(u, at); at += 4; }
+          if (hf & 0x10) at += 4;
+          if (hf & 0x20) dflags = be32(u, at);
+          // the first sample's flags: trun's first_sample_flags, its own, or tfhd's default
+          const p0 = trun[0] + 16 + (rf & 1 ? 4 : 0);
+          const f0 = rf & 4 ? be32(u, p0) : rf & 0x400 ? be32(u, p0 + ((rf & 0x100) ? 4 : 0) + ((rf & 0x200) ? 4 : 0)) : dflags;
+          const tfdt = child(u, ta + 8, tb, 'tfdt');
+          if (tfdt && c && !(f0 & 0x10000)) {
+            const td = u[tfdt[0] + 8] === 1 ? be32(u, tfdt[0] + 12) * 4294967296 + be32(u, tfdt[0] + 16) : be32(u, tfdt[0] + 12);
+            keys.push(td / vid.scale);
+          }
           let p = trun[0] + 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0), d = 0;
           const stride = ((rf & 0x100) ? 4 : 0) + ((rf & 0x200) ? 4 : 0) + ((rf & 0x400) ? 4 : 0) + ((rf & 0x800) ? 4 : 0);
           for (let i = 0; i < c; ++i, p += stride) d += rf & 0x100 ? be32(u, p) : dd;
@@ -379,7 +394,15 @@
       });
       if (!frags || dur <= 0) return;
       const m = meas[x];
-      m.gop = dur / frags;
+      // Two keyframes in a row (in this batch, or the last one before it)
+      // a GOP apart; a gap in the recording (more than 30 s) is not one.
+      let prev = m.lastKey, sum = 0, cnt = 0;
+      for (const k of keys) {
+        if (prev >= 0 && k > prev && k - prev < 30) { sum += k - prev; ++cnt; }
+        prev = k;
+      }
+      if (keys.length) m.lastKey = keys[keys.length - 1];
+      if (cnt) m.gop = sum / cnt;
       if (!cur.keys) { m.fps = n / dur; m.bps = bytes / dur; }
       if (ms_ > 50 && bytes > 100e3) meas.bw = bytes / (ms_ / 1000);
     }
@@ -398,6 +421,7 @@
       const S = SPEEDS[speedI];
       cur = choose(S);
       cur.k = Math.max(1, S / MSE_RATE_MAX);
+      meas[cur.stream].lastKey = -1;            /* from elsewhere: no GOP across the seek */
       // The sound only where the pictures are neither keyframes only nor
       // re-timed: it would not go with them (it is never heard but at 1x).
       const noAudio = cur.keys || cur.k > 1;
@@ -506,7 +530,7 @@
         const q = first ? '&from=' + startT : '&from=' + next + '&cont=1';
         const S = SPEEDS[speedI];
         // Enough a request for a second or two of playing at this speed.
-        const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / meas[cur.stream].gop)));
+        const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / (meas[cur.stream].gop || 2))));
         const t0 = performance.now();
         const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + cur.stream +
           (cur.keys ? '&keys=1' : '') + '&count=' + count + (cur.keys || cur.k > 1 ? '&audio=0' : '') + q +
