@@ -112,12 +112,31 @@
 #define PIC_BLKS_EXTRA     2
 #define SEND_TIMEOUT_MS    20
 
+#ifndef HI_TILE_BLKS
+#define HI_TILE_BLKS       24
+#endif
+
 #ifndef HI_CAPTURE
-/* The Mode (hal_mode.h): an NVR of the quad view's four channels, which
- * ran on hardware. Its memory split stays as the firmware sets it: the
- * decoders' pools are sized from each stream's SPS (VBSource=1). */
+/* The Mode (hal_mode.h): an NVR of up to MAX_CH channels, as many as the
+ * media memory the board's RAM leaves takes (load_hisilicon's
+ * totalmem/osmem; applying a mode sets the split and reboots). The
+ * decoders' pools are sized from each stream's SPS (VBSource=1), so the
+ * memory is estimated per pixel decoded: the grid's sub-streams and one
+ * main stream (chmode). No decoder rate is counted: no rating for the
+ * chip was found, and the grid decodes sub-streams. The quad view ran on
+ * a 256 MiB board split 128/128; the other rows are "not verified". */
 static const char *const k_verified[] = { "4xip", NULL };
-static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
+static const hal_mode_budget_t g_mode_budget = {
+    .ip_max = MAX_CH,
+    .channels_max = MAX_CH,
+    .mem_mb = 256,                  /* the board that ran, when the environment has no totalmem */
+    .mmz_base_mb = 40,              /* VO at 1080p, the UI layer, the common pool, the zero channel's encoders */
+    .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
+    .mmz_step_mb = 8,
+    .os_min_mb = 64,                /* Linux and vigild with the UI */
+    .split = 1,
+    .verified = k_verified,
+};
 #else
 /* The Mode's budgets with the formats the board's decoder chips take
  * (hi_cap_budget): filled at the first hal_caps(). */
@@ -279,7 +298,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
      * sp420); decoded pictures live in each decoder's private pool. */
     VB_CONF_S vb = {
         .u32MaxPoolCnt = HI_VB_MAX_POOLS,
-        .astCommPool   = { { .u32BlkSize = 640 * 320 * 3 / 2, .u32BlkCnt = 24, .acMmzName = "" } },
+        .astCommPool   = { { .u32BlkSize = 640 * 320 * 3 / 2, .u32BlkCnt = HI_TILE_BLKS, .acMmzName = "" } },
     };
 #ifdef HI_CAPTURE
     /* The analog inputs' pictures, as the mode in force needs them
@@ -287,7 +306,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     (void)hal_caps();
     hi_cap_pool_t pools[HI_CAP_POOLS];
     int np = hi_cap_pools(&g_run, pools, HI_CAP_POOLS);
-    unsigned long long kib = 640ull * 320 * 3 / 2 * 24;
+    unsigned long long kib = 640ull * 320 * 3 / 2 * HI_TILE_BLKS;
     for (int i = 0; i < np; ++i) {
         vb.astCommPool[1 + i].u32BlkSize = pools[i].size;
         vb.astCommPool[1 + i].u32BlkCnt = pools[i].count;

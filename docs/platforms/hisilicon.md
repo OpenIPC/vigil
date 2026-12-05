@@ -15,7 +15,7 @@ Four HiSilicon recorder platforms are supported. They share code in
 
 | | hi3536dv100 | hi3520dv200 | hi3521a | hi3521dv100 |
 |---|---|---|---|---|
-| Role | NVR: decodes network cameras | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (the Hi3520DV300 too, on two ports: Xiongmai's AHB7004T-MH-V2) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
+| Role | NVR: decodes network cameras, up to 16 on HDMI and VGA (the quad view verified) | NVR, and DVR: four analog inputs encoded, with network cameras beside them | NVR, and DVR: up to eight analog inputs (the Hi3520DV300 too, on two ports: Xiongmai's AHB7004T-MH-V2) | NVR (H.264 and H.265), and DVR: up to eight analog inputs (Hi3521DV100; four on the Hi3520DV400) |
 | `VIGIL_PLATFORM` | `hi3536dv100` | `hi3520dv200` | `hi3521a` (`HI3521A_MODEL` hi3521a or hi3520dv300) | `hi3521dv100` (`HI3521DV100_MODEL` hi3521dv100 or hi3520dv400) |
 | SDK | Hi3536DV100_SDK_V2.0.2.0, linked statically | MPP V2.0.5.1 from the OpenIPC toolchain | Hi3521A_SDK_V1.0.5.0, linked statically | Hi3521DV100_SDK_V2.0.4.0, shared, through glibc-compat |
 | C library | glibc | musl | glibc | musl |
@@ -29,6 +29,15 @@ colour key: the UI paints them magenta (`0xFF00FF`), and the hardware shows
 the video wherever it sees that colour.
 
 ## hi3536dv100 (NVR)
+
+Up to 16 channels (the video layer's VHD_MAX_CHN_NUM), shown on HDMI and
+VGA together (DHD0 drives both at one timing). How many a board runs is
+the Mode's: Operation > Mode offers 1, 4, 8, 9 and 16 channels as far as
+the media memory its RAM leaves takes them (load_hisilicon's `totalmem`
+and `osmem`; applying a mode sets the split and reboots), counting each
+camera's sub-stream in the grid and one main stream. Only the quad view
+has run on a board (256 MiB, split 128/128); the other rows show "not
+verified", and VGA has not been seen on one yet.
 
 ### What you need (none of it is in this repository)
 

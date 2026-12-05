@@ -1,16 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hi_soc.h — Hi3536DV100 for the shared HAL (common/hal_hi_mpp.c): an NVR,
- * H.264 and H.265 decoded into the quad view on HDMI; no analog capture,
+ * H.264 and H.265 decoded into tiles on HDMI and VGA; no analog capture,
  * no cursor layer. */
 #ifndef HI_SOC_H
 #define HI_SOC_H
 
 #define HI_SOC           "hi3536dv100"
-#define HI_MAX_CH        4                  /* quad view */
+/* The video layer's channels (VHD_MAX_CHN_NUM 16); the decoders (32) and
+ * VPSS groups (32) have room for them. How many run at once is the Mode's
+ * (the media memory the RAM leaves). */
+#define HI_MAX_CH        16
+/* VPSS's tile pictures in the common pool: three a channel. */
+#define HI_TILE_BLKS     (3 * HI_MAX_CH)
 #define HI_DEC_MAX_W     3072               /* VDH_H26xD_MAX_* */
 #define HI_DEC_MAX_H     3072
 #define HI_DEC_H265      1
-#define HI_VO_INTF       VO_INTF_HDMI
+/* DHD0 drives HDMI and the VGA DAC at one timing, as on Hi3521A. */
+#define HI_VO_INTF       (VO_INTF_HDMI | VO_INTF_VGA)
 #define HI_VB_MAX_POOLS  16
 
 /* The zero channel's VENC channels (hi_zero_mpp.c): the stream's and,
