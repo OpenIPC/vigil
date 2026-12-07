@@ -4,7 +4,7 @@
 
     fake_onvif_analytics.py [--host 127.0.0.1] [--port 8899] [--user admin]
                             [--password ''] [--log FILE] [--xm] [--public H:P]
-                            [--no-analytics]
+                            [--no-analytics] [--no-rules]
 
 Answers SOAP 1.2 over HTTP with a checked WS-UsernameToken (as
 fake_onvif_ptz.py does):
@@ -23,8 +23,10 @@ first cell in the top bit, as the Analytics Service Specification says.
 
 --xm behaves as an XM camera was measured to: Analytics only in
 GetCapabilities (not GetServices), ModifyRules and CreateRules answered OK
-and ignored. --no-analytics: no Analytics service at all. Every call that
-changes something is a JSON line in --log: time, op, what it carried.
+and ignored. --no-analytics: no Analytics service at all. --no-rules:
+the service listed, but GetRules answered with a fault ("Method not
+implemented"), as an OpenIPC camera does. Every call that changes
+something is a JSON line in --log: time, op, what it carried.
 """
 import argparse
 import base64
@@ -273,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
             self.record(op, sensitivity=STATE.sens)
             return self.reply(200, "<tan:ModifyAnalyticsModulesResponse/>")
         if op == "GetRules":
+            if a.no_rules:
+                return self.fault("ter:NotImplemented", "Method not implemented", 500)
             return self.reply(200, "<tan:GetRulesResponse>%s</tan:GetRulesResponse>" % STATE.rules_xml())
         if op in ("ModifyRules", "CreateRules"):
             rules = parse_rules(body)
@@ -315,6 +319,7 @@ def main():
     ap.add_argument("--log", default="")
     ap.add_argument("--xm", action="store_true")
     ap.add_argument("--no-analytics", action="store_true")
+    ap.add_argument("--no-rules", action="store_true")
     ap.add_argument("--public", default="", help="HOST:PORT the addresses in the answers name (behind a NAT)")
     args = ap.parse_args()
     srv = Server((args.host, args.port), Handler)

@@ -25,6 +25,9 @@
  *                         first cell in the top bit), LineDetector's
  *                         Segments (tt:Polyline), FieldDetector's Field
  *                         (tt:Polygon)
+ * A camera that answers GetRules with a fault (OpenIPC's lists the
+ * service and answers "Method not implemented") has none (detect.h).
+ *
  * Writing: ModifyAnalyticsModules (Sensitivity, the Layout as read),
  * ModifyRules (ActiveCells with the motion rule's other items as read; a
  * line's or field's points), CreateRules (a new line or field, named
@@ -539,6 +542,7 @@ typedef struct {
     char host[128], user[CAM_USER_MAX], pass[CAM_PASS_MAX], onvif_url[160];
     const volatile int *quit;
     disc_onvif_t dev, an, media;
+    disc_rc_t last;                 /* the last call's result */
 } conn_t;
 
 static void wipe(void *p, size_t n)
@@ -552,7 +556,7 @@ static int call(conn_t *c, disc_onvif_t *svc, const char *body, const char *what
     disc_http_t tmp;
     disc_http_t *rr = r ? r : &tmp;
     disc_rc_t rc = disc_onvif_call(svc, NULL, NULL, body, CALL_MS, rr, what, err, cap);
-    (void)c;
+    c->last = rc;
     if (rc != DISC_OK) return rc == DISC_EUNSUPPORTED ? 1 : -1;
     if (!r) free(tmp.body);
     return 0;
@@ -688,7 +692,16 @@ static int read_all(conn_t *c, det_caps_t *caps, det_set_t *s, det_onvif_state_t
     }
     snprintf(body, sizeof body,
              "<tan:GetRules " TAN "><tan:ConfigurationToken>%s</tan:ConfigurationToken></tan:GetRules>", tok);
-    if ((rc = call(c, &c->an, body, "GetRules", &r, err, cap)) != 0) return rc;
+    if ((rc = call(c, &c->an, body, "GetRules", &r, err, cap)) != 0) {
+        /* A camera that lists the service but answers its rules with a
+         * fault (OpenIPC's: "Method not implemented") has no detection
+         * settings to show: none, not an error. */
+        if (rc < 0 && c->last != DISC_EPROTO) return rc;
+        char why[96];
+        snprintf(why, sizeof why, "%s", err);
+        snprintf(err, cap, "the camera's ONVIF has no detection settings (%s)", why);
+        return 1;
+    }
     det_onvif_rules(r.body, r.len, caps, s, st);
     free(r.body);
     if (caps->cols > 0 && st->module[0] == 0) caps->cols = caps->rows = 0;

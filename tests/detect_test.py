@@ -10,7 +10,8 @@ Fakes only (never a real camera): channel 1 an XM camera over NETIP
 NETIP camera without detection settings (--detect none), channel 3 an ONVIF
 camera with an Analytics service (fake_onvif_analytics.py), channel 4 one
 that behaves as XM's ONVIF does (answers OK, keeps its rules), channel 5 an
-ONVIF camera without analytics. Then, through the API: what each can do and
+ONVIF camera without analytics, channel 6 one that lists the service but
+answers GetRules with a fault (as OpenIPC's does). Then, through the API: what each can do and
 how it is set; a motion region, sensitivity, a line and a field written
 and read back, and what reached the fake cameras (only what was asked;
 XM's EventHandler untouched); a camera that does not take what it is sent
@@ -86,7 +87,7 @@ def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     tmp = tempfile.mkdtemp(prefix="vigil-detect-", dir=os.getcwd())
     api_port, cam1, cam2 = free_port(), free_port(), free_port()
-    onv = [free_port(), free_port(), free_port()]
+    onv = [free_port(), free_port(), free_port(), free_port()]
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
@@ -101,9 +102,11 @@ def main():
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "  - url: \"rtsp://admin:onv@127.0.0.1:9/c\"\n    name: Plain\n    events: \"off\"\n"
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
+                "  - url: \"rtsp://admin:onv@127.0.0.1:9/d\"\n    name: Openipc\n    events: \"off\"\n"
+                "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (cam1, cam2, onv[0], onv[1], onv[2], api_port, json.dumps(shadow),
+                % (cam1, cam2, onv[0], onv[1], onv[2], onv[3], api_port, json.dumps(shadow),
                    json.dumps(os.path.join(tmp, "users.yaml"))))
     dlog = os.path.join(tmp, "detect.log")
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1),
@@ -112,8 +115,8 @@ def main():
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2),
                                "--password", "cam", "--detect", "none"],
                               stdout=open(os.path.join(tmp, "cam2.log"), "w"), stderr=subprocess.STDOUT)]
-    olog = [os.path.join(tmp, "onvif%d.log" % i) for i in range(3)]
-    for i, extra in enumerate(([], ["--xm"], ["--no-analytics"])):
+    olog = [os.path.join(tmp, "onvif%d.log" % i) for i in range(4)]
+    for i, extra in enumerate(([], ["--xm"], ["--no-analytics"], ["--no-rules"])):
         procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_analytics.py"),
                                        "--port", str(onv[i]), "--password", "onv", "--log", olog[i]] + extra,
                                       stdout=open(os.path.join(tmp, "onvif%d.out" % i), "w"),
@@ -121,7 +124,7 @@ def main():
     # The fakes first: vigild answers at once, and a detection read is one
     # connection to the camera, with no retry, so a fake still starting
     # (a loaded CI runner) was "connect: Connection refused".
-    for port, name in [(cam1, "cam1"), (cam2, "cam2")] + [(onv[i], "onvif%d" % i) for i in range(3)]:
+    for port, name in [(cam1, "cam1"), (cam2, "cam2")] + [(onv[i], "onvif%d" % i) for i in range(4)]:
         if not listening(port):
             for pr in procs:
                 pr.kill()
@@ -234,6 +237,9 @@ def main():
         st, d = api(api_port, "GET", "/api/v1/channels/5/detection")
         check(st == 200 and d["state"] == "none" and "analytics" in d.get("error", ""),
               "CAM5: no analytics service: none (%s)" % (d.get("error") if d else st))
+        st, d = api(api_port, "GET", "/api/v1/channels/6/detection")
+        check(st == 200 and d["state"] == "none" and "no detection settings" in d.get("error", ""),
+              "CAM6: GetRules refused: none, not an error (%s)" % (d.get("error") if d else st))
         st, d = api(api_port, "GET", "/api/v1/channels/9/detection")
         check(st == 200 and d["state"] == "off", "an empty channel: off")
         check(api(api_port, "GET", "/api/v1/channels/99/detection")[0] == 404, "no such channel: 404")
