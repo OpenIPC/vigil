@@ -78,8 +78,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
       |                    they go, how) and Jobs (progress, Cancel, Unmount)
-      +-> OPERATION        settings screen: Information (platform, version, uptime,
-      |    |               memory, storage), Upgrade (the firmware), Maintenance
+      +-> OPERATION        settings screen: Status, Bitrate (with Channel info),
+      |    |               Upgrade (the firmware), Maintenance
       |    |               (scheduled reboot, watchdog), Export,
       |    |               Import, Factory reset (the configuration), Logs
       |    |               (System, Alarm and Operation log: filters, 50 rows
@@ -488,7 +488,7 @@ notifications, [above](#screens)), and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
+OPERATION (Status, Bitrate and the firmware Upgrade), BACKUP (the video backup,
 below), DISPLAY (the Display page) and AI ([below](#ai)). Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
@@ -961,7 +961,7 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
-**Operation.** A settings screen: Status, Information, Bitrate, Upgrade,
+**Operation.** A settings screen: Status, Bitrate, Upgrade,
 Maintenance, Mode, then the configuration's Export, Import and Factory reset
 (above), and Logs (below), opening on Status.
 
@@ -1001,13 +1001,11 @@ deleted there: the Mode owns it.
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
-Now (the next reboot, or the one held and by what; the last; the
-watchdog's state, red while it is not fed, and its driver and timeout,
-refreshed every second), then the `reboot` and `watchdog` forms, saved
-together.
+the `reboot` and `watchdog` forms, saved together. What they do now (the
+next reboot, the watchdog's state) is in the API's
+`GET /api/v1/system/maintenance`.
 
 ![Operation, Maintenance](../tests/ui/operation_maintenance.png)
-![Operation, Maintenance: held by an upgrade, the watchdog not fed](../tests/ui/operation_maintenance_held.png)
 
 *Status* (`ui_status.c`): how the box is doing, a tile per part, each
 with its figures and a graph of the last 10 minutes (one sample each
@@ -1044,12 +1042,11 @@ has no P2P service).
 
 ![Operation, Status](../tests/ui/operation_status.png)
 
-*Information*: what the box is and how it is doing, read
-only (platform, version, uptime, memory, storage, refreshed every second),
-and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
+*Bitrate*: a row per channel: its main and sub-stream's
 resolution, its state (Connected, Connecting, Offline, the error), and
 what its streams bring in together (the core's 2 s average, refreshed
-every 2 s), with the sum under the table.
+every 2 s), with the Total under the table, and Channel info (each
+channel's stream, codec, FPS, recording and events).
 
 ![Operation, Bitrate](../tests/ui/operation_bitrate.png)
 

@@ -798,10 +798,10 @@ slower, so the upgrade's screen says "a few minutes".
 
 ## Maintenance: scheduled reboot and watchdog
 
-Operation → Maintenance, the web interface's System → Maintenance and the
-API ([api.md](api.md#management)): what each does now (the next reboot,
-what holds it, the last one; the watchdog's state and driver), above their
-settings, `reboot` and `watchdog` in `vigil.yaml`.
+Operation → Maintenance and the web interface's System → Maintenance: the
+settings, `reboot` and `watchdog` in `vigil.yaml`. What each does now (the
+next reboot, what holds it, the last one; the watchdog's state and
+driver) is in the API ([api.md](api.md#management)).
 
 ### Scheduled reboot
 

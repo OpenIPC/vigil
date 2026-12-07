@@ -1250,27 +1250,10 @@
     }, () => VG.route()));
   }
 
-  // System -> Maintenance: the scheduled reboot and the hardware watchdog,
-  // what they do now (GET /system/maintenance) above their settings (the
-  // reboot and watchdog sections).
+  // System -> Maintenance: the scheduled reboot and the hardware watchdog
+  // (the reboot and watchdog sections).
   async function maintenancePage(pane) {
     title(pane, 'Maintenance', 'A reboot by the clock, and the board\'s hardware watchdog: vigild feeds it while the screen, the cameras and the recording keep turning, so a board that hangs resets itself.');
-    const now = h('div');
-    pane.appendChild(h('h4', 'Now'));
-    pane.appendChild(now);
-    let gone = false;
-    async function fill() {
-      const r = await VG.api('GET', '/system/maintenance');
-      if (gone || !r.ok) return;
-      const b = r.data.reboot, w = r.data.watchdog;
-      const next = !b.scheduled ? 'None: no reboot is scheduled.' :
-        b.held ? b.held_local + ', held: ' + (b.held_by || 'busy') + '. It goes as soon as that ends (2 hours at most).' : b.next_local || '-';
-      now.textContent = '';
-      now.appendChild(kv([['Next reboot', next], ['Last', b.last || '-'], ['Watchdog', w.state || (w.enabled ? 'not started' : 'off')],
-        ['Driver', w.armed ? (w.driver || '/dev/watchdog') + ', ' + w.timeout + ' s' + (w.magic_close ? '' : '; cannot be disarmed') : '-']]));
-    }
-    await fill();
-    const timer = setInterval(fill, 2000);
     const sec = await sections();
     const parts = [];
     for (const key of ['reboot', 'watchdog']) {
@@ -1288,9 +1271,7 @@
         p.f.clear();
       }
       VG.toast('Saved', 'ok');
-      fill();
     }, () => VG.route()));
-    return () => { gone = true; clearInterval(timer); };
   }
 
   function power(pane) {

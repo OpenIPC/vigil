@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_system.c — Operation: what the box is and how it is doing (read-only,
- * refreshed every second: uptime, memory), every channel's state, and the
- * firmware upgrade (ui_set_fwup.c). */
+/* ui_system.c — Operation: its entries; every channel's bitrate and state
+ * (Bitrate, and Channel info from it), the scheduled reboot and the
+ * watchdog (Maintenance), the firmware upgrade (ui_set_fwup.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,37 +13,6 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-#define INFO_MAX 16
-
-typedef struct {
-    lv_obj_t *value[INFO_MAX];
-    int       n;
-    lv_obj_t *panel;
-} sys_t;
-
-/* Label and value rows in `panel`; the value labels into `value` (may be NULL). */
-static void info_rows(lv_obj_t *panel, const ui_info_t *info, int n, lv_obj_t **value)
-{
-    for (int i = 0; i < n; ++i) {
-        lv_obj_t *r = lv_obj_create(panel);
-        ui_plain(r);
-        ui_inert(r);
-        lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_ver(r, VG_SPACE_MD, 0);
-        lv_obj_set_style_border_color(r, UI_C(LINE), 0);
-        lv_obj_set_style_border_side(r, LV_BORDER_SIDE_TOP, 0);
-        lv_obj_set_style_border_width(r, i ? 1 : 0, 0);
-        lv_obj_set_layout(r, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_t *k = ui_label(r, info[i].label, VG_FONT_MD_LV, UI_C(TEXT2));
-        lv_obj_set_width(k, UI_PX(320));
-        lv_obj_t *v = ui_label(r, info[i].value, VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_flex_grow(v, 1);
-        lv_label_set_long_mode(v, LV_LABEL_LONG_WRAP);
-        if (value) value[i] = v;
-    }
-}
-
 static lv_obj_t *info_panel(ui_page_t *p)
 {
     lv_obj_t *panel = lv_obj_create(p->body);
@@ -54,18 +23,6 @@ static lv_obj_t *info_panel(ui_page_t *p)
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(panel, 0, 0);
     return panel;
-}
-
-static void sys_fill(sys_t *s)
-{
-    ui_info_t info[INFO_MAX];
-    int n = ui_model()->system_info ? ui_model()->system_info(info, INFO_MAX) : 0;
-    for (int i = 0; i < n && i < s->n; ++i) lv_label_set_text(s->value[i], info[i].value);
-}
-
-static void sys_tick_cb(lv_timer_t *t)
-{
-    sys_fill(lv_timer_get_user_data(t));
 }
 
 /* ---- Channel info: every channel's state and stream --------------------------------------- */
@@ -229,40 +186,6 @@ static void channel_info_cb(lv_event_t *e)
     ui_channel_info_open();
 }
 
-/* Operation > Information. */
-static void *info_open(ui_set_t *st, lv_obj_t *pane)
-{
-    ui_set_hide_actions(st);
-    sys_t *s = calloc(1, sizeof *s);
-    if (!s) return NULL;
-    lv_obj_t *panel = lv_obj_create(pane);
-    ui_plain(panel);
-    lv_obj_add_style(panel, &ui_st_panel, 0);
-    lv_obj_set_size(panel, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(panel, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(panel, 0, 0);
-    lv_obj_set_style_pad_hor(panel, VG_SPACE_LG, 0);
-    ui_info_t info[INFO_MAX];
-    int n = ui_model()->system_info ? ui_model()->system_info(info, INFO_MAX) : 0;
-    info_rows(panel, info, n, s->value);
-    s->n = n;
-    lv_obj_t *row = ui_set_hbox(pane);
-    lv_obj_t *ci = ui_set_button(st, row, LV_SYMBOL_LIST, "Channel info");
-    lv_obj_add_event_cb(ci, channel_info_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_user_data(panel, lv_timer_create(sys_tick_cb, 1000, s));
-    s->panel = panel;
-    return s;
-}
-
-static void info_close(void *st)
-{
-    sys_t *s = st;
-    if (!s) return;
-    lv_timer_t *t = lv_obj_get_user_data(s->panel);
-    if (t) lv_timer_delete(t);
-    free(s);
-}
 
 /* ---- Operation > Bitrate: every channel's streams and what they bring in ------------------- */
 
@@ -313,7 +236,7 @@ static void br_fill(br_t *b)
     }
     char t[32], line[48];
     kbps_text(t, sizeof t, sum);
-    snprintf(line, sizeof line, "In all: %s", t);
+    snprintf(line, sizeof line, "Total: %s", t);
     if (strcmp(lv_label_get_text(b->total), line)) lv_label_set_text(b->total, line);
 }
 
@@ -347,6 +270,9 @@ static void *bitrate_open(ui_set_t *st, lv_obj_t *pane)
         }
     }
     b->total = ui_label(pane, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *row = ui_set_hbox(pane);
+    lv_obj_t *ci = ui_set_button(st, row, LV_SYMBOL_LIST, "Channel info");
+    lv_obj_add_event_cb(ci, channel_info_cb, LV_EVENT_CLICKED, NULL);
     br_fill(b);
     b->timer = lv_timer_create(br_tick_cb, BR_POLL, b);
     return b;
@@ -364,70 +290,20 @@ static void bitrate_close(void *st)
  * (ui_logs.c), the alarms first. */
 static void *logs_open(ui_set_t *s, lv_obj_t *pane) { return ui_logs_pane_open(s, pane, UI_LOG_ALARMS); }
 
-static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
-
 /* Operation > Maintenance: the scheduled reboot and the hardware
- * watchdog, what they do now (refreshed every second) above their
- * settings (the reboot and watchdog sections). */
+ * watchdog's settings (the reboot and watchdog sections). */
 typedef struct {
-    ui_set_t  *s;
     ui_form_t *reboot, *wd;
-    lv_obj_t  *next, *last, *wd_state, *wd_driver;
-    lv_timer_t *timer;
 } maint_t;
-
-static void set_text(lv_obj_t *l, const char *t)
-{
-    if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
-}
-
-static void maint_fill(maint_t *m)
-{
-    ui_maint_t st;
-    if (!MG() || !MG()->maint) return;
-    MG()->maint(&st);
-    char t[64], line[320];
-    if (!st.reboot_on) {
-        snprintf(line, sizeof line, "None: no reboot is scheduled.");
-    } else if (st.reboot_held) {
-        ui_set_time_text(st.reboot_held, t, sizeof t);
-        snprintf(line, sizeof line, "%s, held: %s. It goes as soon as that ends (2 hours at most).", t,
-                 st.reboot_why[0] ? st.reboot_why : "busy");
-    } else {
-        ui_set_time_text(st.reboot_next, t, sizeof t);
-        snprintf(line, sizeof line, "%s", st.reboot_next ? t : "-");
-    }
-    set_text(m->next, line);
-    set_text(m->last, st.reboot_last[0] ? st.reboot_last : "-");
-    set_text(m->wd_state, st.wd_state[0] ? st.wd_state : (st.wd_enabled ? "not started" : "off"));
-    lv_obj_set_style_text_color(m->wd_state,
-                                st.wd_armed && !st.wd_fed ? UI_C(BAD) : st.wd_armed ? UI_C(OK) : UI_C(TEXT2), 0);
-    if (st.wd_armed)
-        snprintf(line, sizeof line, "%s, %d s%s", st.wd_driver[0] ? st.wd_driver : "/dev/watchdog", st.wd_timeout,
-                 st.wd_magic_close ? "" : "; cannot be disarmed");
-    else
-        snprintf(line, sizeof line, "-");
-    set_text(m->wd_driver, line);
-}
-
-static void maint_tick_cb(lv_timer_t *t) { maint_fill(lv_timer_get_user_data(t)); }
 
 static void *maint_open(ui_set_t *s, lv_obj_t *pane)
 {
     maint_t *m = calloc(1, sizeof *m);
     if (!m) return NULL;
-    m->s = s;
-    lv_obj_t *now = ui_set_section(pane, "Now");
-    m->next = ui_set_info(now, "Next reboot", "");
-    m->last = ui_set_info(now, "Last", "");
-    m->wd_state = ui_set_info(now, "Watchdog", "");
-    m->wd_driver = ui_set_info(now, "Driver", "");
     ui_label(pane, "Scheduled reboot", VG_FONT_LG_LV, UI_C(TEXT));
     m->reboot = ui_set_form(s, pane, "reboot");
     ui_label(pane, "Watchdog", VG_FONT_LG_LV, UI_C(TEXT));
     m->wd = ui_set_form(s, pane, "watchdog");
-    maint_fill(m);
-    m->timer = lv_timer_create(maint_tick_cb, 1000, m);
     return m;
 }
 
@@ -444,7 +320,6 @@ static int maint_save(void *st)
     int rc = 0;
     if (ui_form_embed_dirty(m->reboot) && ui_form_embed_save(m->reboot) < 0) rc = -1;
     if (ui_form_embed_dirty(m->wd) && ui_form_embed_save(m->wd) < 0) rc = -1;
-    maint_fill(m);
     return rc;
 }
 
@@ -460,7 +335,6 @@ static void maint_close(void *st)
 {
     maint_t *m = st;
     if (!m) return;
-    if (m->timer) lv_timer_delete(m->timer);
     ui_form_embed_free(m->reboot);
     ui_form_embed_free(m->wd);
     free(m);
@@ -471,7 +345,6 @@ static void maint_close(void *st)
  * system and users, the accounts being part of it. */
 static const ui_set_item_t g_items[] = {
     { "Status", &ui_icon_nav_status, ui_status_open, NULL, NULL, NULL, ui_status_close },
-    { "Information", &ui_icon_nav_info, info_open, NULL, NULL, NULL, info_close },
     { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
     { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
     { "Maintenance", &ui_icon_nav_schedule, maint_open, maint_dirty, maint_save, maint_cancel, maint_close },

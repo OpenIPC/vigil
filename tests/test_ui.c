@@ -4810,9 +4810,7 @@ static void test_system(void)
     run(UI_STAT_MS + 200);
     CHECK(find("No sensor", 0) && !find("58 C", 0) && find("Load 23 %", 0), "no temperature sensor");
     g_fstat_nosensor = 0;
-    click_text("Information");
-    CHECK(find("vigild 0.1.0", 0) && find("0 d 01:02:03", 0), "system page");
-    shot("system");
+    CHECK(!find("Information", 0), "Operation has no Information entry");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
@@ -9594,7 +9592,7 @@ static void test_empty_slot(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_text("Information");
+    click_text("Bitrate");
     g_xm_chan4 = 1;
     click_text("Channel info");
     run(1100);
@@ -9609,7 +9607,7 @@ static void test_empty_slot(void)
     click_text("Bitrate");
     run(100);
     CHECK(find("1920x1080", 0) && find("704x576", 0) && find("Connected", 0) && find("4.60 Mbit/s", 0) &&
-              find("Connecting", 0) && find("In all: 4.60 Mbit/s", 0),
+              find("Connecting", 0) && find("Total: 4.60 Mbit/s", 0),
           "Bitrate: CAM1's main and sub, connected, 4.60 Mbit/s; CAM2 connecting");
     shot("operation_bitrate");
     button(BTN_RIGHT);
@@ -11063,8 +11061,8 @@ static int shots_4(void)
     click_text("OPERATION");
     run(100);
     shot("operation-status");
-    click_text("Information");
-    shot("system");
+    click_text("Bitrate");
+    shot("operation-bitrate");
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
@@ -11229,7 +11227,7 @@ static int shots_16(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_text("Information");
+    click_text("Bitrate");
     click_text("Channel info");
     shot("channel-info-16");
     shots_playback();
@@ -13493,9 +13491,8 @@ static void shots_camset(void)
     run(100);
 }
 
-/* Operation > Maintenance: the scheduled reboot and the watchdog now,
- * above their two forms; set weekly and saved; then held by an upgrade
- * while a camera's thread has stalled and the watchdog is not fed. */
+/* Operation > Maintenance: the scheduled reboot's and the watchdog's
+ * forms, nothing above them; set weekly and saved; a bad time refused. */
 static void test_maintenance(void)
 {
     memset(&g_fmaint, 0, sizeof g_fmaint);
@@ -13505,9 +13502,9 @@ static void test_maintenance(void)
     snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "fed every second");
     ui_operation_open(UI_OPERATION_MAINT);
     run(300);
-    CHECK(find("None: no reboot is scheduled.", 1) && find("fed every second", 1) &&
-          find("Hisilicon Watchdog, 60 s", 1) && find("Scheduled reboot", 0) && find("Schedule", 0),
-          "Maintenance: the state, then the settings");
+    CHECK(!find("Next reboot", 1) && !find("fed every second", 1) && !find("Hisilicon Watchdog", 1) &&
+          find("Scheduled reboot", 0) && find("Schedule", 0),
+          "Maintenance: the settings only, no Now block");
     lv_obj_t *sched = nth_of(&lv_dropdown_class, 0), *day = nth_of(&lv_dropdown_class, 1);
     CHECK(sched && day, "the schedule and the day");
     if (sched) dd_pick_text(sched, "weekly");
@@ -13526,20 +13523,8 @@ static void test_maintenance(void)
     CHECK(find("must be HH:MM", 1) && find("Not saved", 1), "a bad time: refused, said at the field");
     click_btn("Cancel");
     quiet();
-    g_fmaint.reboot_on = 1;
-    g_fmaint.reboot_next = 1795840200;          /* Sat 2026-11-28 04:30 UTC */
-    run(1100);
-    CHECK(find("2026-11-28", 1) && find("04:30", 1), "the next reboot");
+    run(300);
     shot("operation_maintenance");
-    /* Held by an upgrade; CAM2's session stuck: the watchdog not fed. */
-    g_fmaint.reboot_held = 1795840200;
-    snprintf(g_fmaint.reboot_why, sizeof g_fmaint.reboot_why, "a firmware upgrade is under way");
-    snprintf(g_fmaint.reboot_last, sizeof g_fmaint.reboot_last, "2026-11-28 04:30: held, a firmware upgrade is under way");
-    g_fmaint.wd_fed = 0;
-    snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "not fed: CAM2 main has not turned for 125 s");
-    run(1100);
-    CHECK(find("held: a firmware upgrade is under way", 1) && find("not fed: CAM2 main", 1), "held; not fed");
-    shot("operation_maintenance_held");
     const char *off = "{\"schedule\":\"off\",\"day\":\"sun\",\"time\":\"03:00\"}";
     schema_errors_t e = { 0 };
     config_put_json("reboot", off, strlen(off), &e);
