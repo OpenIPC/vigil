@@ -70,7 +70,7 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
-      |                    UPnP, SMTP, Alarm center, QoS, LLDP, P2P
+      |                    UPnP, SMTP, Telegram, Alarm center, QoS, LLDP, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
       |                    Disk Manager, RAID, Disk Groups, Disk Quota,
       |                    Disk Maintenance, Network Storage
@@ -602,8 +602,9 @@ port (the one changed is marked, both named in a toast) and saves one
 section at a time, those moving onto a port another one leaves last; the
 store refuses a port that is taken, with the reason, and the port typed
 stays there, marked. The web, API and RTSP ports need the users permission
-too, as their sections do. *DDNS*, *SMTP*: the form, the last
-update or mail and its result, and "Update now" / "Send test mail" (which
+too, as their sections do. *DDNS*, *SMTP*, *Telegram*: the form, the last
+update, mail or message and its result, and "Update now" / "Send test
+mail" / "Send test message" (which
 use the saved settings: with unsaved changes they ask to save first).
 *UPnP*: the form, marked not active. *Alarm center*: the form and the last
 post. *QoS*: `qos`, the DSCP vigild marks its packets with: the type (Off,
@@ -1522,7 +1523,7 @@ they are listed and shown, as the other disk alarms.
 
 The **editor** opens in the pane in place of the list: Enabled, Until
 acknowledged, Cooldown; what it does (Show full screen, Message on screen,
-Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
+Buzzer, Record, Also record cameras, Snapshot, Mail, Telegram, Alarm center, a PTZ camera and its preset, with
 the camera's presets listed when it has some); and the arming week, the
 Storage schedule's grid with the brushes Armed (red) and Off, Always,
 Never and Copy the day. Done keeps the edit on the page; Save writes

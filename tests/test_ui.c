@@ -1892,6 +1892,10 @@ static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a)
     *a = (ui_svc_t){ .last = 1795703400, .ok = 1, .result = "sent" };
 }
 static int  fm_job_start(void) { return ++g_mg_jobs; }
+static void fm_tg_state(ui_svc_t *t)
+{
+    *t = (ui_svc_t){ .last = 1795703100, .ok = 0, .result = "111: sendMessage: Bad Request: chat not found" };
+}
 /* The last share tested, and the saved name it was opened from. */
 static ui_nas_t g_mg_nas_tested;
 static char     g_mg_nas_stored[24];
@@ -3073,6 +3077,8 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.p2p_available = fm_p2p_available;
     g_mg.p2p_states = fm_p2p_states;
     g_mg.lldp = fm_lldp;
+    g_mg.telegram_state = fm_tg_state;
+    g_mg.telegram_test = fm_job_start;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -5647,8 +5653,8 @@ static void shots_settings(const char *tile, const char *prefix, const char *con
 
 static void shots_network(void)
 {
-    static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Alarm center",
-                                         "QoS", "LLDP", "P2P" };
+    static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Telegram",
+                                         "Alarm center", "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");

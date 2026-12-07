@@ -371,6 +371,10 @@ if(Python3_FOUND)
     # The alarm rules against fake cameras, a fake SMTP server and a fake
     # alarm center: actions, the latch and acknowledgement, the cooldown,
     # recording kept on, the lockout, through the API and the WebSocket.
+    # The alarms' Telegram messages against a fake Bot API server.
+    add_test(NAME telegram_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/telegram_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     add_test(NAME alarm_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)

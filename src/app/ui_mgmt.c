@@ -301,6 +301,13 @@ static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
     svc(alarm, &s.alarm);
 }
 
+static void telegram_state(ui_svc_t *out)
+{
+    mgmt_services_t s;
+    mgmt_services(&s);
+    svc(out, &s.telegram);
+}
+
 static int nas_test(const ui_nas_t *u, const char *stored)
 {
     config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous };
@@ -1278,6 +1285,7 @@ static const ui_mgmt_t g_mgmt = {
     .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
+    .telegram_state = telegram_state, .telegram_test = mgmt_telegram_test,
     .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,

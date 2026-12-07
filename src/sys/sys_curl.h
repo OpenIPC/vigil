@@ -44,4 +44,17 @@ int http_post_json(const char *url, const char *json, char *msg, size_t cap);
 int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,
                     const char *const *files, int nfiles, int *code, char *body, size_t cap);
 
+/* Telegram's Bot API (core.telegram.org/bots/api), to each chat of
+ * t->chats: the text (sendMessage), or the picture with the text as its
+ * caption (sendPhoto) when `photo` is a JPEG's path; or, when `video` is
+ * an MP4's path, that clip alone with the text as its caption
+ * (sendVideo, else as a file: sendDocument).
+ * The token is in the URL, which goes on curl's stdin, never a command
+ * line or a message. 0 when every chat took everything, -1 with `msg`
+ * (Telegram's own words: "Unauthorized", "Bad Request: chat not found").
+ * `sent` (may be NULL): how many chats took at least the text. */
+#define TG_TEXT_MAX 1000
+int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
+            size_t cap);
+
 #endif /* SYS_CURL_H */

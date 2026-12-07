@@ -4849,6 +4849,11 @@ static void alm_mail(void *u, const char *to, const char *subj, const char *body
 }
 static void alm_post(void *u, const char *json) { (void)u; alm_log("post %s", json); }
 static void alm_ptz(void *u, int ch, const char *preset) { (void)u; alm_log("ptz %d %s", ch, preset); }
+static void alm_tg(void *u, int ch, time_t t, const char *text)
+{
+    (void)u;
+    alm_log("telegram %d %lld %s", ch, (long long)t, text);
+}
 
 static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int camera)
 {
@@ -4873,7 +4878,7 @@ static void test_alarms(void)
     config_defaults(&c);
     alarm_reset();
     memset(&g_alm, 0, sizeof g_alm);
-    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, NULL };
+    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, alm_tg, NULL };
     alarm_set_ops(&ops);
     CHECK(c.alarm_actions.popup_secs == 10 && c.alarm_actions.buzzer_gpio == -1 && c.alarm_actions.record_post == 30 &&
               c.alarm_actions.mail_interval == 60 && c.n_alarm_rules == 0,
@@ -4907,7 +4912,7 @@ static void test_alarms(void)
 
     /* Every camera's motion: everything; CAM2 (ch 1) has its own rule, off. */
     config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
-    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = 1;
+    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = r->telegram = 1;
     snprintf(r->record_cameras, sizeof r->record_cameras, "4");
     r->ptz_camera = 3;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
@@ -4928,8 +4933,15 @@ static void test_alarms(void)
     n = alm_listed(l, 16);
     CHECK(n == 1 && l[0].ch == 0 && l[0].armed && l[0].rule == 0 &&
               l[0].actions == (ALARM_ACT_POPUP | ALARM_ACT_TOAST | ALARM_ACT_BUZZER | ALARM_ACT_RECORD |
-                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ),
+                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ |
+                               ALARM_ACT_TELEGRAM),
           "CAM1: every camera's rule, every action (%d, %x)", n, n ? l[0].actions : 0);
+    {
+        char tg[96];
+        snprintf(tg, sizeof tg, "telegram 0 %lld ", (long long)t);
+        CHECK(alm_count("telegram ") == 1 && alm_count(tg) == 1 && strstr(alm_find("telegram "), "Motion (VideoMotion)"),
+              "telegram: the alarm's line, its channel and start, once: %s", alm_find("telegram "));
+    }
     char want[96];
     snprintf(want, sizeof want, "record 0 %lld", (long long)t + 30);
     CHECK(alm_count(want) == 1 && alm_count("record 3 ") == 1 && alm_count("ptz 2 2") == 1 &&

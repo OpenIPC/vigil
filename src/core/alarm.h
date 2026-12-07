@@ -31,6 +31,7 @@
  *             alarm_actions.mail_interval s
  *   center    the alarm's start and stop POSTed to the alarm center
  *   ptz       a PTZ camera goes to a preset
+ *   telegram  a message through the Telegram bot, each start its own
  *
  * The actions themselves are the app's (alarm_ops_t: mail and the alarm
  * center through src/sys, the buzzer through the HAL, PTZ through ptz.h);
@@ -99,8 +100,8 @@ enum { ALARM_STOP = 0, ALARM_START = 1, ALARM_PULSE = 2 };
 enum {
     ALARM_ACT_POPUP = 1u << 0, ALARM_ACT_TOAST = 1u << 1, ALARM_ACT_BUZZER = 1u << 2,
     ALARM_ACT_RECORD = 1u << 3, ALARM_ACT_SNAPSHOT = 1u << 4, ALARM_ACT_MAIL = 1u << 5,
-    ALARM_ACT_CENTER = 1u << 6, ALARM_ACT_PTZ = 1u << 7,
-    ALARM_N_ACTS = 8
+    ALARM_ACT_CENTER = 1u << 6, ALARM_ACT_PTZ = 1u << 7, ALARM_ACT_TELEGRAM = 1u << 8,
+    ALARM_N_ACTS = 9
 };
 const char *alarm_act_name(int bit);            /* "popup", ...; NULL past the last */
 
@@ -117,6 +118,9 @@ typedef struct {
     /* the alarm as JSON, to the alarm center */
     void (*post)(void *user, const char *json);
     void (*ptz_goto)(void *user, int ch, const char *preset);
+    /* the alarm's line ("CAM2 Gate: Motion") started at `t` on channel
+     * `ch` (-1: the recorder's own), to the Telegram bot */
+    void (*telegram)(void *user, int ch, time_t t, const char *text);
     void *user;
 } alarm_ops_t;
 

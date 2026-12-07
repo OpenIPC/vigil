@@ -189,14 +189,14 @@ static int rule_for(int src, int ch)
 
 /* ---- what the actions do, after g_lock is let go ------------------------------------- */
 
-typedef enum { D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL } dkind_t;
+typedef enum { D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL, D_TELEGRAM } dkind_t;
 
 typedef struct {
     dkind_t kind;
     int     ch, on;
     time_t  until;
     char    a[256];
-    char   *text;                   /* D_POST's JSON, D_MAIL's body (malloc'd) */
+    char   *text;                   /* D_POST's JSON, D_MAIL's body, D_TELEGRAM's line (malloc'd) */
 } deferred_t;
 
 #define DEFERRED_MAX 128
@@ -226,6 +226,7 @@ static void todo_run(todo_t *t)
         case D_POST:     if (g_ops.post && d->text) g_ops.post(g_ops.user, d->text); break;
         case D_PTZ:      if (g_ops.ptz_goto) g_ops.ptz_goto(g_ops.user, d->ch, d->a); break;
         case D_MAIL:     if (g_ops.mail && d->text) g_ops.mail(g_ops.user, d->a, g_mail_subject, d->text); break;
+        case D_TELEGRAM: if (g_ops.telegram && d->text) g_ops.telegram(g_ops.user, d->ch, d->until, d->text); break;
         }
         free(d->text);
     }
@@ -403,6 +404,17 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     if (rule->mail && g_ops.mail) {
         mail_add(k, t, who);
         acts |= ALARM_ACT_MAIL;
+    }
+    if (rule->telegram && g_ops.telegram) {
+        deferred_t *d = todo_add(todo, D_TELEGRAM);
+        char line[200];
+        snprintf(line, sizeof line, "%s%s%s%s%s%s", who, who[0] ? ": " : "", k_labels[src],
+                 k->e.detail[0] ? " (" : "", k->e.detail, k->e.detail[0] ? ")" : "");
+        if (d && (d->text = strdup(line)) != NULL) {
+            d->ch = ch;
+            d->until = t;
+            acts |= ALARM_ACT_TELEGRAM;
+        }
     }
     if (rule->center && g_ops.post) {
         deferred_t *d = todo_add(todo, D_POST);

@@ -924,6 +924,71 @@ static const schema_field_t smtp_fields[] = {
       .label = "To", .help = "Addresses, separated by commas." },
 };
 
+/* A bot's token: digits, a colon, letters, digits, _ and -. */
+static int check_tg_token(const char *v, char *msg, size_t cap)
+{
+    if (!*v || !strcmp(v, "***")) return 0;      /* empty, or kept as it is */
+    size_t id = strspn(v, "0123456789");
+    const char *k = v + id + 1;
+    int ok = id > 0 && v[id] == ':' && *k;
+    for (; ok && *k; ++k) ok = isalnum((unsigned char)*k) || *k == '_' || *k == '-';
+    if (!ok) snprintf(msg, cap, "a bot token is 123456789:ABC... as @BotFather gave it");
+    return ok ? 0 : -1;
+}
+
+/* Chats: ids ("123456", "-1001234567890") or public channels' names
+ * ("@my_channel"), separated by commas. */
+static int check_tg_chats(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        if (!n) break;
+        int ok = 1;
+        if (*p == '@') {
+            ok = n >= 2;
+            for (size_t i = 1; i < n; ++i) ok &= isalnum((unsigned char)p[i]) || p[i] == '_';
+        } else {
+            size_t i = *p == '-';
+            ok = n > i;
+            for (; i < n; ++i) ok &= isdigit((unsigned char)p[i]) != 0;
+        }
+        if (!ok) {
+            snprintf(msg, cap, "chat ids (123456, -1001234567890) or @channel names, separated by commas");
+            return -1;
+        }
+        p += n;
+    }
+    return 0;
+}
+
+static const schema_field_t telegram_fields[] = {
+    { .key = "enabled", BOOL(config_telegram_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
+      .help = "Send the alarms whose rule has Telegram on to the chats below, through a bot: the alarm as a "
+              "text, a picture of the camera and a short clip of its recording." },
+    { .key = "token", STR(config_telegram_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .check = check_tg_token, .label = "Bot token",
+      .help = "The token @BotFather gave the bot (123456789:ABC...). Shown as ***; sent back as *** it is "
+              "kept. Sealed in this file (docs/security.md)." },
+    { .key = "chats", STR(config_telegram_t, chats), .def_str = "", .live = 1, .check = check_tg_chats,
+      .label = "Chats",
+      .help = "Where to send, separated by commas: a person's or a group's chat id (a group's starts with "
+              "-), or a channel's @name. The bot must be in the group or channel; a person must have "
+              "started a chat with it first." },
+    { .key = "photo", BOOL(config_telegram_t, photo), .def_int = 1, .live = 1, .label = "Picture",
+      .help = "A picture of the camera as the alarm starts, with the alarm as its caption (the recorder's "
+              "own alarms, which have no camera, go as text)." },
+    { .key = "clip", INT(config_telegram_t, clip), .def_int = 0, .min = 0, .max = 60, .live = 1,
+      .label = "Clip (s)",
+      .help = "Then this many seconds of the camera's recording from the alarm's start (record.pre_s "
+              "before it too), sent once recorded; only what is recorded can go (a rule with Record "
+              "on, or a schedule that records then). 0: no clip." },
+    { .key = "api", STR(config_telegram_t, api), .def_str = "https://api.telegram.org", .live = 1,
+      .check = check_http_url, .label = "Bot API server",
+      .help = "Telegram's own, or a Bot API server of your own (telegram-bot-api) where the recorder "
+              "cannot reach Telegram directly." },
+};
+
 static const schema_field_t samples_fields[] = {
     { .key = "enabled", BOOL(config_samples_t, enabled), .def_int = 0, .live = 1,
       .label = "Help train the cameras' models",
@@ -1007,6 +1072,9 @@ static const schema_field_t alarm_rule_fields[] = {
     { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
       .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
               "one mail, at most one every alarm_actions.mail_interval s." },
+    { .key = "telegram", BOOL(config_alarm_rule_t, telegram), .def_int = 0, .live = 1, .label = "Telegram",
+      .help = "A message through the Telegram bot (telegram): the alarm, a picture of the camera and a "
+              "clip as telegram.photo and telegram.clip say. Each start sends one, after the cooldown." },
     { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
       .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
     { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
@@ -1947,6 +2015,7 @@ static const schema_section_t sections[] = {
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
+    OBJECT("telegram", telegram, telegram_fields, "Telegram"),
     OBJECT("samples", samples, samples_fields, "Training samples"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),

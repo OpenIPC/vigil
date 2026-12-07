@@ -593,6 +593,33 @@ smtp:
   # To: Addresses, separated by commas.
   to: ""
 
+# Telegram
+telegram:
+  # Enabled: Send the alarms whose rule has Telegram on to the chats below,
+  # through a bot: the alarm as a text, a picture of the camera and a short
+  # clip of its recording. Default false.
+  enabled: false
+  # Bot token: The token @BotFather gave the bot (123456789:ABC...). Shown as
+  # ***; sent back as *** it is kept. Sealed in this file (docs/security.md).
+  token: ""
+  # Chats: Where to send, separated by commas: a person's or a group's chat id
+  # (a group's starts with -), or a channel's @name. The bot must be in the
+  # group or channel; a person must have started a chat with it first.
+  chats: ""
+  # Picture: A picture of the camera as the alarm starts, with the alarm as
+  # its caption (the recorder's own alarms, which have no camera, go as text).
+  # Default true.
+  photo: true
+  # Clip (s): Then this many seconds of the camera's recording from the
+  # alarm's start (record.pre_s before it too), sent once recorded; only what
+  # is recorded can go (a rule with Record on, or a schedule that records
+  # then). 0: no clip. 0..60, default 0.
+  clip: 0
+  # Bot API server: Telegram's own, or a Bot API server of your own
+  # (telegram-bot-api) where the recorder cannot reach Telegram directly.
+  # Default https://api.telegram.org.
+  api: "https://api.telegram.org"
+
 # Training samples
 samples:
   # Help train the cameras' models: Sends the cameras' detections worth
@@ -682,6 +709,10 @@ alarm:
 #   mail: Mail. A mail through smtp to alarm_actions.mail_to (else smtp.to):
 #     alarms that start together go in one mail, at most one every
 #     alarm_actions.mail_interval s. Default false.
+#   telegram: Telegram. A message through the Telegram bot (telegram): the
+#     alarm, a picture of the camera and a clip as telegram.photo and
+#     telegram.clip say. Each start sends one, after the cooldown. Default
+#     false.
 #   center: Alarm center. The alarm's start and stop POSTed as JSON to the
 #     alarm center (alarm.host). Default false.
 #   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
@@ -707,6 +738,7 @@ alarm_rules:
     record_cameras: ""
     snapshot: false
     mail: false
+    telegram: false
     center: false
     ptz_camera: 0
     ptz_preset: ""
@@ -729,6 +761,7 @@ alarm_rules:
     record_cameras: ""
     snapshot: false
     mail: true
+    telegram: false
     center: false
     ptz_camera: 0
     ptz_preset: ""

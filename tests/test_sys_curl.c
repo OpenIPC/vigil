@@ -14,6 +14,26 @@
 
 void test_sys_curl(void);
 
+/* Telegram: every call's curl options kept; "Unauthorized" for a bad
+ * token, sendVideo refused so that sendDocument is tried. */
+static char g_tg_seen[16384];
+static int fake_telegram(const char *const *argv, char *out, size_t cap)
+{
+    (void)argv;
+    size_t n = strlen(g_tg_seen);
+    snprintf(g_tg_seen + n, sizeof g_tg_seen - n, "%s---\n", fake_stdin);
+    if (strstr(fake_stdin, "/botBAD:")) {
+        snprintf(out, cap, "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}");
+        return 0;
+    }
+    if (strstr(fake_stdin, "/sendVideo\"")) {
+        snprintf(out, cap, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: wrong file\"}");
+        return 0;
+    }
+    snprintf(out, cap, "{\"ok\":true,\"result\":{}}");
+    return 0;
+}
+
 /* freedns.afraid.org: the account's list, then the update. */
 static char g_fd_seen[2048];
 static int fake_freedns(const char *const *argv, char *out, size_t cap)
@@ -151,6 +171,47 @@ void test_sys_curl(void)
     snprintf(d.password, sizeof d.password, "p");
     snprintf(d.host, sizeof d.host, "nvr.example.org");
     snprintf(d.provider, sizeof d.provider, "dyndns");
+
+    /* Telegram: a text to two chats, a picture with its caption, a clip
+     * (sendVideo refused: sent as a file), a bad token; the token only
+     * in the URL on stdin, never on the command line or in a message. */
+    config_telegram_t tg = { .enabled = 1, .token = "123456:AAbbCC_dd-ee", .chats = "111, -1002003004005", .photo = 1 };
+    fake_handler("curl", fake_telegram);
+    g_tg_seen[0] = 0;
+    fake_clear_log();
+    int sent = 0;
+    CHECK(tg_send(&tg, "CAM1 Gate: Motion\n\"quoted\"", NULL, NULL, &sent, msg, sizeof msg) == 0 && sent == 2 &&
+          strstr(msg, "2 chats"), "telegram: a text to two chats: %s", msg);
+    CHECK(strstr(g_tg_seen, "url = \"https://api.telegram.org/bot123456:AAbbCC_dd-ee/sendMessage\"") &&
+          strstr(g_tg_seen, "form-string = \"chat_id=111\"") &&
+          strstr(g_tg_seen, "form-string = \"chat_id=-1002003004005\"") &&
+          strstr(g_tg_seen, "form-string = \"text=CAM1 Gate: Motion\\n\\\"quoted\\\"\"") &&
+          !strstr(fake_log, "AAbbCC"), "telegram: the request:\n%s", g_tg_seen);
+    fake_file("/tmp/snap.jpg", "\xff\xd8x\xff\xd9");
+    g_tg_seen[0] = 0;
+    CHECK(tg_send(&tg, "CAM1 Gate: Motion", "/tmp/snap.jpg", NULL, NULL, msg, sizeof msg) == 0 &&
+          strstr(g_tg_seen, "/sendPhoto\"") && strstr(g_tg_seen, "form-string = \"caption=CAM1 Gate: Motion\"") &&
+          strstr(g_tg_seen, "form = \"photo=@/tmp/snap.jpg;type=image/jpeg;filename=alarm.jpg\""),
+          "telegram: a picture with its caption:\n%s", g_tg_seen);
+    {
+        char p[512];
+        snprintf(p, sizeof p, "%s/tmp/snap.jpg", fake_root);
+        unlink(p);
+    }
+    g_tg_seen[0] = 0;
+    CHECK(tg_send(&tg, "CAM1 Gate: Motion (15 s clip)", NULL, "/tmp/clip.mp4", NULL, msg, sizeof msg) == 0 &&
+          strstr(g_tg_seen, "/sendVideo\"") && strstr(g_tg_seen, "/sendDocument\"") &&
+          strstr(g_tg_seen, "form = \"document=@/tmp/clip.mp4;type=video/mp4;filename=alarm.mp4\"") &&
+          !strstr(g_tg_seen, "sendMessage"), "telegram: a clip, as a file when not as a video:\n%s", g_tg_seen);
+    snprintf(tg.token, sizeof tg.token, "BAD:token");
+    CHECK(tg_send(&tg, "x", NULL, NULL, &sent, msg, sizeof msg) < 0 && sent == 0 && strstr(msg, "Unauthorized") &&
+          strstr(msg, "111") && !strstr(msg, "BAD:token"), "telegram: a bad token: %s", msg);
+    tg.token[0] = 0;
+    CHECK(tg_send(&tg, "x", NULL, NULL, NULL, msg, sizeof msg) < 0 && strstr(msg, "no bot token"), "telegram: no token");
+    snprintf(tg.token, sizeof tg.token, "1:a");
+    tg.chats[0] = 0;
+    CHECK(tg_send(&tg, "x", NULL, NULL, NULL, msg, sizeof msg) < 0 && strstr(msg, "no chat"), "telegram: no chat");
+    fake_handler("curl", NULL);
 
     fake_answer("curl", 0, "");
     CHECK(http_post_json("http://10.0.0.5:8000/alarm", "{\"a\":1}", msg, sizeof msg) == 0 &&

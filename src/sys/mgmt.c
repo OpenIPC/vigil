@@ -44,6 +44,7 @@ typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
     J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE, J_SCAN,
+    J_TG_TEST,
 } jkind_t;
 
 /* The jobs that change disks: one at a time for a disk, none during a
@@ -131,7 +132,7 @@ static const char *kind_name(jkind_t k)
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
                                      "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
                                      "raid-create", "raid-replace", "raid-remove", "raid-delete",
-                                     "raid-assemble", "nas-probe", "scan" };
+                                     "raid-assemble", "nas-probe", "scan", "telegram-test" };
     return n[k];
 }
 
@@ -169,7 +170,7 @@ static int submit(slot_t *proto)
     s->pub.started = s->pub.finished = 0;
     s->queue = s->kind == J_NTP_SYNC || s->kind == J_NTP_CHECK || s->kind == J_DDNS || s->kind == J_SMTP_TEST ||
                s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART || s->kind == J_IPCHECK ||
-               s->kind == J_ALIAS ? Q_IO : Q_SLOW;
+               s->kind == J_ALIAS || s->kind == J_TG_TEST ? Q_IO : Q_SLOW;
     int id = s->pub.id;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
@@ -618,6 +619,19 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         svc_set(&g_svc.smtp, rc == 0, err);
         snprintf(msg, cap, "%s", err);
         if (rc < 0) vg_log("mgmt: mail: %s", err);
+        return rc;
+    }
+    case J_TG_TEST: {
+        vigil_config_t *c;
+        cfg_get(&c);
+        char host[64], text[160];
+        host_get(host, sizeof host);
+        snprintf(text, sizeof text, "vigil on %s: a test message. Telegram settings work.", host);
+        rc = c ? tg_send(&c->telegram, text, NULL, NULL, NULL, err, sizeof err) : -1;
+        free(c);
+        svc_set(&g_svc.telegram, rc == 0, err);
+        snprintf(msg, cap, "%s", err);
+        if (rc < 0) vg_log("mgmt: telegram: %s", err);
         return rc;
     }
     case J_ALARM:
@@ -1535,6 +1549,14 @@ int mgmt_smtp_test(void)
     slot_t j = { .kind = J_SMTP_TEST };
     return submit(&j);
 }
+
+int mgmt_telegram_test(void)
+{
+    slot_t j = { .kind = J_TG_TEST };
+    return submit(&j);
+}
+
+void mgmt_telegram_result(int ok, const char *msg) { svc_set(&g_svc.telegram, ok, msg); }
 
 /* ---- disks ------------------------------------------------------------------------- */
 

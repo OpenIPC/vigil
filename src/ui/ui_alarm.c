@@ -51,7 +51,7 @@ typedef struct {
     int  latch, cooldown;
     int  popup, toast, buzzer, record;
     char record_cameras[128];          /* config_alarm_rule_t's: every channel listed */
-    int  snapshot, mail, center;
+    int  snapshot, mail, center, telegram;
     int  ptz_camera;
     char ptz_preset[32];
 } rule_t;
@@ -87,7 +87,7 @@ static const rfield_t k_rfields[] = {
     RS("sat", day[5]), RS("sun", day[6]),
     RI("latch", latch), RI("cooldown", cooldown), RI("popup", popup), RI("toast", toast), RI("buzzer", buzzer),
     RI("record", record), RS("record_cameras", record_cameras), RI("snapshot", snapshot), RI("mail", mail),
-    RI("center", center), RI("ptz_camera", ptz_camera), RS("ptz_preset", ptz_preset),
+    RI("telegram", telegram), RI("center", center), RI("ptz_camera", ptz_camera), RS("ptz_preset", ptz_preset),
 };
 #define N_RFIELDS (int)(sizeof k_rfields / sizeof k_rfields[0])
 
@@ -327,6 +327,7 @@ static void actions_text(const rule_t *r, int with_popup, char *out, size_t cap)
         ADD("Record%s%s%s", r->record_cameras[0] ? " (+" : "", r->record_cameras, r->record_cameras[0] ? ")" : "");
     if (r->snapshot) ADD("Snapshot");
     if (r->mail) ADD("Mail");
+    if (r->telegram) ADD("Telegram");
     if (r->center) ADD("Alarm center");
     if (r->ptz_camera > 0 && r->ptz_preset[0]) ADD("PTZ CAM%d " LV_SYMBOL_RIGHT " %s", r->ptz_camera, r->ptz_preset);
     if (!out[0]) ADD("listed only");
@@ -382,7 +383,7 @@ static void state_text(const ui_alarm_t *a, char *out, size_t cap, lv_color_t *c
 static void acts_names(unsigned acts, char *out, size_t cap)
 {
     static const char *const n[UI_ALARM_N_ACTS] = { "full screen", "message", "buzzer", "record", "snapshot",
-                                                    "mail", "alarm center", "PTZ" };
+                                                    "mail", "alarm center", "PTZ", "Telegram" };
     out[0] = 0;
     for (int b = 0; b < UI_ALARM_N_ACTS; ++b)
         if (acts & (1u << b)) {
@@ -602,7 +603,7 @@ typedef struct {
     int        edit_created;            /* made from another rule on opening: dropped if left the same */
     rule_t     edit_from;
     lv_obj_t  *sw_en, *sw_latch, *num_cool, *sw_popup, *sw_toast, *sw_buzz, *sw_rec, *ta_rec, *sw_snap,
-              *sw_mail, *sw_center, *dd_ptz, *ta_preset, *brush_btn[2];
+              *sw_mail, *sw_tg, *sw_center, *dd_ptz, *ta_preset, *brush_btn[2];
     ui_week_t *week;
 } rules_t;
 
@@ -747,6 +748,7 @@ static void editor_read(rules_t *p)
     snprintf(r->record_cameras, sizeof r->record_cameras, "%s", lv_textarea_get_text(p->ta_rec));
     if (p->sw_snap) r->snapshot = sw_on(p->sw_snap);
     r->mail = sw_on(p->sw_mail);
+    r->telegram = sw_on(p->sw_tg);
     r->center = sw_on(p->sw_center);
     int sel = ui_chan_pick_get(p->dd_ptz);
     r->ptz_camera = sel > 0 && sel <= p->n_cams ? p->cams[sel - 1] + 1 : 0;
@@ -877,6 +879,8 @@ static void editor_open(rules_t *p, const char *src)
     }
     p->sw_mail = switch_row(p, sec, "Mail", "Through Network > SMTP, to the addresses in Actions; alarms "
                                             "together go in one mail.", r->mail);
+    p->sw_tg = switch_row(p, sec, "Telegram", "Through Network > Telegram's bot: the alarm, a picture of the "
+                                              "camera and a clip, as set there.", r->telegram);
     p->sw_center = switch_row(p, sec, "Alarm center", "Its start and stop, to Network > Alarm center.", r->center);
     int sel = 0;
     for (int c = 0; c < p->n_cams; ++c)

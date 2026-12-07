@@ -114,6 +114,7 @@ ICONS = [
     ("nav_ddns", "world-www.svg", 22, 2),
     ("nav_upnp", "router.svg", 22, 2),
     ("nav_smtp", "mail.svg", 22, 2),
+    ("nav_telegram", "brand-telegram.svg", 22, 2),
     ("nav_alarm", "bell-ringing.svg", 22, 2),
     ("nav_p2p", "cloud-network.svg", 22, 2),
     ("nav_qos", "traffic-lights.svg", 22, 2),

@@ -894,7 +894,7 @@
       h('thead', h('tr', ['Interface', 'Neighbour', 'Port', 'Address', 'Is'].map((x) => h('th', x)))),
       h('tbody', d.neighbors.map((n) => h('tr', { title: n.system_description },
         h('td', n.interface), h('td', n.system_name || n.chassis_id), h('td', port(n)),
-        h('td', n.management_address || '—'), h('td', n.enabled_capabilities || n.capabilities))))));
+        h('td', n.management_address || '—'), h('td', n.enabled_capabilities || n.capabilities)))))));
   }
 
   // ---- Storage -------------------------------------------------------------------------
@@ -1619,6 +1619,7 @@
   S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 40, 'www');
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
   S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
+  S('network', 'telegram', 'Telegram', 'network', sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }), 65, 'telegram');
   S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
   S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');

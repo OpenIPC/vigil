@@ -345,10 +345,10 @@ def main():
         secs = {s["key"]: s for s in schema["sections"]} if st == 200 else {}
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
         check(set(secs) == {"mode", "cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
-                              "nas", "ddns", "upnp", "smtp", "samples",
+                              "nas", "ddns", "upnp", "smtp", "telegram", "samples",
                               "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web", "zero_channel",
                               "discovery", "onvif_server",
-                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
+                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
         aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]

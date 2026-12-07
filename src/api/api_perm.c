@@ -19,7 +19,7 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "cameras", PERM_CAMERAS }, { "discovery", PERM_CAMERAS },
     { "record", PERM_STORAGE }, { "snapshot", PERM_STORAGE }, { "schedule", PERM_STORAGE }, { "quota", PERM_STORAGE },
     { "nas", PERM_STORAGE },
-    { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK },
+    { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK }, { "telegram", PERM_NETWORK },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "lldp", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     /* What leaves the recorder for the OpenIPC Club, and its key. */
     { "samples", PERM_NETWORK },

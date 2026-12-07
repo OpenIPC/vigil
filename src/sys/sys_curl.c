@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "cJSON.h"
 #include "sha1.h"
 #include "vg_qos.h"
 #include "sys.h"
@@ -479,6 +480,128 @@ static int cfg_quote(char *out, size_t cap, const char *v)
     }
     out[k] = 0;
     return 0;
+}
+
+/* ---- Telegram -------------------------------------------------------------------------- */
+
+/* A value in a curl config's double quotes: \ and " escaped, a line
+ * break as \n (curl turns it back), other control bytes left out. */
+static void tg_quote(char *out, size_t cap, const char *v)
+{
+    size_t k = 0;
+    for (; *v && k + 3 < cap; ++v) {
+        unsigned char c = (unsigned char)*v;
+        if (c == '\n') {
+            out[k++] = '\\';
+            out[k++] = 'n';
+        } else if (c == '"' || c == '\\') {
+            out[k++] = '\\';
+            out[k++] = (char)c;
+        } else if (c >= 0x20 && c != 0x7f) {
+            out[k++] = (char)c;
+        }
+    }
+    out[k] = 0;
+}
+
+/* One call: `method` with chat_id and, when given, the text field and
+ * the file field. 0 when Telegram said "ok":true; -1 with its
+ * description (or curl's words). */
+static int tg_call(const config_telegram_t *t, const char *chat, const char *method, const char *tkey,
+                   const char *text, const char *fkey, const char *file, const char *type, char *msg, size_t cap)
+{
+    char q[2 * TG_TEXT_MAX + 64], cfg[4096 + 2 * TG_TEXT_MAX];
+    char base[128];
+    snprintf(base, sizeof base, "%s", t->api[0] ? t->api : "https://api.telegram.org");
+    for (size_t b = strlen(base); b && base[b - 1] == '/';) base[--b] = 0;
+    size_t l = (size_t)snprintf(cfg, sizeof cfg, "url = \"%s/bot%s/%s\"\n", base, t->token, method);
+    tg_quote(q, sizeof q, chat);
+    l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form-string = \"chat_id=%s\"\n", q);
+    if (tkey && text && *text) {
+        char cut[TG_TEXT_MAX + 1];
+        snprintf(cut, sizeof cut, "%s", text);
+        tg_quote(q, sizeof q, cut);
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form-string = \"%s=%s\"\n", tkey, q);
+    }
+    if (fkey && file) {
+        tg_quote(q, sizeof q, file);
+        /* The type, and a name Telegram shows instead of the path's. */
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form = \"%s=@%s;type=%s;filename=%s\"\n", fkey,
+                              q, type, strcmp(type, "video/mp4") ? "alarm.jpg" : "alarm.mp4");
+    }
+    base_opts(cfg, sizeof cfg, QOS_ALARM);
+    /* A clip can take a while up a slow line. */
+    if (fkey && !strcmp(type, "video/mp4")) {
+        l = strlen(cfg);
+        snprintf(cfg + l, sizeof cfg - l, "max-time = 300\n");
+    }
+    char out[1024];
+    int rc = run_curl(cfg, out, sizeof out);
+    memset(cfg, 0, sizeof cfg);
+    /* Telegram answers JSON: {"ok":true,...} or {"ok":false,"description":...}. */
+    char desc[200] = "";
+    cJSON *j = cJSON_Parse(out);
+    if (j) {
+        int ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"));
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(j, "description");
+        if (cJSON_IsString(d)) snprintf(desc, sizeof desc, "%s", d->valuestring);
+        cJSON_Delete(j);
+        if (ok) return 0;
+    }
+    /* Whatever curl said never carries the token: it is in the URL only,
+     * which curl's own errors do not repeat; scrubbed all the same. */
+    char *tok = t->token[0] ? strstr(out, t->token) : NULL;
+    if (tok) memset(tok, '*', strlen(t->token));
+    snprintf(msg, cap, "%s: %s", method, desc[0] ? desc : out[0] ? out : rc ? "the request failed" : "no answer");
+    return -1;
+}
+
+int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
+            size_t cap)
+{
+    if (sent) *sent = 0;
+    if (cap) msg[0] = 0;
+    if (!curl_available()) {
+        snprintf(msg, cap, "this firmware has no curl");
+        return -1;
+    }
+    if (!t->token[0] || !strchr(t->token, ':')) {
+        snprintf(msg, cap, "no bot token");
+        return -1;
+    }
+    int n = 0, bad = 0;
+    for (const char *p = t->chats; *p;) {
+        p += strspn(p, ", ");
+        size_t k = strcspn(p, ", ");
+        if (!k) break;
+        char chat[64], err[240] = "";
+        snprintf(chat, sizeof chat, "%.*s", (int)(k < sizeof chat ? k : sizeof chat - 1), p);
+        p += k;
+        ++n;
+        int rc;
+        if (video) {
+            /* A fragmented MP4 Telegram cannot show as a video still
+             * arrives as a file to play. */
+            rc = tg_call(t, chat, "sendVideo", "caption", text, "video", video, "video/mp4", err, sizeof err);
+            if (rc < 0 && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+                rc = tg_call(t, chat, "sendDocument", "caption", text, "document", video, "video/mp4", err,
+                             sizeof err);
+        } else {
+            rc = photo ? tg_call(t, chat, "sendPhoto", "caption", text, "photo", photo, "image/jpeg", err, sizeof err)
+                       : tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
+            /* A picture Telegram refuses (too small, too big): the text alone. */
+            if (rc < 0 && photo && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+                rc = tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
+        }
+        if (rc == 0 && sent) ++*sent;
+        if (rc < 0 && !bad++) snprintf(msg, cap, "%s: %s", chat, err);
+    }
+    if (!n) {
+        snprintf(msg, cap, "no chat to send to");
+        return -1;
+    }
+    if (!bad) snprintf(msg, cap, "sent to %d chat%s", n, n == 1 ? "" : "s");
+    return bad ? -1 : 0;
 }
 
 int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,

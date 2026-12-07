@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_network.c — Network: Ethernet, Wi-Fi, LTE, Ports, DDNS, UPnP,
- * SMTP, Alarm center, QoS, LLDP, P2P (docs/management.md).
+ * SMTP, Telegram, Alarm center, QoS, LLDP, P2P (docs/management.md).
  *
  * Ethernet and Wi-Fi change the system through the model's management
  * calls (jobs); an Ethernet change is undone unless "Keep" is pressed
@@ -979,14 +979,15 @@ typedef struct {
     ui_set_t  *s;
     ui_form_t *form;
     lv_obj_t  *state, *job;
-    int        which;               /* 0 ddns, 1 smtp, 2 alarm, 3 upnp */
+    int        which;               /* 0 ddns, 1 smtp, 2 alarm, 3 upnp, 4 telegram */
 } svc_t;
 
 static void svc_state(svc_t *v)
 {
     if (!v->state || !MG() || !MG()->services) return;
-    ui_svc_t d, m, a, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
+    ui_svc_t d, m, a, t = { 0 }, *x = v->which == 0 ? &d : v->which == 1 ? &m : v->which == 4 ? &t : &a;
     MG()->services(&d, &m, &a);
+    if (v->which == 4 && MG()->telegram_state) MG()->telegram_state(&t);
     char when[48];
     ui_set_time_text(x->last, when, sizeof when);
     if (!x->last) lv_label_set_text(v->state, "Last: never");
@@ -1010,7 +1011,9 @@ static void svc_action_cb(lv_event_t *ev)
         ui_toast(UI_TOAST_WARN, "Save the settings first: the action uses the saved ones");
         return;
     }
-    int id = v->which == 0 ? MG()->ddns_update() : MG()->smtp_test();
+    int id = v->which == 0 ? MG()->ddns_update()
+             : v->which == 4 ? (MG()->telegram_test ? MG()->telegram_test() : -1)
+                             : MG()->smtp_test();
     if (id <= 0) {
         ui_toast(UI_TOAST_BAD, "Cannot start it now");
         return;
@@ -1026,11 +1029,11 @@ static svc_t *svc_open(ui_set_t *s, lv_obj_t *pane, int which, const char *key, 
     v->s = s;
     v->which = which;
     if (note) ui_set_note(pane, note, UI_C(WARN));
-    if (which <= 1 && MG() && MG()->curl && !MG()->curl())
+    if ((which <= 1 || which == 4) && MG() && MG()->curl && !MG()->curl())
         ui_set_note(pane, LV_SYMBOL_WARNING "  This firmware has no curl: nothing can be sent.", UI_C(WARN));
     /* The service's state and action first, where they are seen. */
     lv_obj_t *action_btn = NULL;
-    if (which <= 2) {
+    if (which <= 2 || which == 4) {
         lv_obj_t *row = ui_set_hbox(pane);
         if (action && MG()) action_btn = ui_btn(row, LV_SYMBOL_UPLOAD, action);
         v->state = ui_label(row, "", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -1055,6 +1058,11 @@ static void *ddns_open(ui_set_t *s, lv_obj_t *pane)
 static void *smtp_open(ui_set_t *s, lv_obj_t *pane)
 {
     return svc_open(s, pane, 1, "smtp", NULL, "Send test mail");
+}
+
+static void *telegram_open(ui_set_t *s, lv_obj_t *pane)
+{
+    return svc_open(s, pane, 4, "telegram", NULL, "Send test message");
 }
 
 static void *alarm_open(ui_set_t *s, lv_obj_t *pane)
@@ -1415,7 +1423,7 @@ static void lldp_close(void *st)
 
 static void free_st(void *st) { free(st); }
 
-static ui_set_item_t g_items[11];
+static ui_set_item_t g_items[12];
 
 void ui_network_open(int first)
 {
@@ -1427,6 +1435,7 @@ void ui_network_open(int first)
         { TR(S_DDNS), &ui_icon_nav_ddns, ddns_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_UPNP), &ui_icon_nav_upnp, upnp_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_SMTP), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { TR(S_TELEGRAM), &ui_icon_nav_telegram, telegram_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_ALARM_CENTER), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
         { TR(S_LLDP), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },

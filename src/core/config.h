@@ -224,6 +224,16 @@ typedef struct {
     char to[256];                   /* addresses, separated by commas */
 } config_smtp_t;
 
+/* The Telegram bot the alarms' telegram action sends through (src/app/telegram.c). */
+typedef struct {
+    int  enabled;
+    char token[96];                 /* the bot's, from @BotFather: sealed */
+    char chats[192];                /* chat ids or @channels, separated by commas */
+    int  photo;                     /* a picture of the camera with the message */
+    int  clip;                      /* seconds of video after the alarm's start; 0: none */
+    char api[128];                  /* the Bot API's address: Telegram's, or a server of one's own */
+} config_telegram_t;
+
 /* Samples to train the cameras' models on, sent to the OpenIPC Club
  * (samples.h, docs/samples.md). */
 typedef struct {
@@ -255,6 +265,7 @@ typedef struct {
     int  popup, toast, buzzer, record;
     char record_cameras[128];       /* also these, "1,3" (every channel listed fits) */
     int  snapshot, mail, center;
+    int  telegram;                  /* a message through the Telegram bot */
     int  ptz_camera;                /* 1-based; 0 none */
     char ptz_preset[32];
 } config_alarm_rule_t;
@@ -444,6 +455,7 @@ typedef struct {
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
+    config_telegram_t telegram;
     config_samples_t samples;
     config_alarm_t  alarm;
     int             n_alarm_rules;

@@ -402,6 +402,7 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddItemToObject(d, "ddns", svc_json(&s.ddns, c->ddns.enabled));
     cJSON_AddItemToObject(d, "smtp", svc_json(&s.smtp, c->smtp.enabled));
     cJSON_AddItemToObject(d, "alarm", svc_json(&s.alarm, c->alarm.enabled));
+    cJSON_AddItemToObject(d, "telegram", svc_json(&s.telegram, c->telegram.enabled));
     cJSON *u = cJSON_AddObjectToObject(d, "upnp");
     cJSON_AddBoolToObject(u, "enabled", c->upnp.enabled);
     cJSON_AddBoolToObject(u, "active", 0);
@@ -1701,9 +1702,12 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);
     if (!strcmp(uri, "/api/v1/network/services")) return services(conn, m);
     if (!strcmp(uri, "/api/v1/network/lldp")) return lldp(conn, m);
-    if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test")) {
+    if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test") ||
+        !strcmp(uri, "/api/v1/network/telegram/test")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
-        return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : mgmt_smtp_test(), NULL, "busy");
+        return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : strstr(uri, "telegram") ? mgmt_telegram_test()
+                                                                                              : mgmt_smtp_test(),
+                      NULL, "busy");
     }
     if (!strcmp(uri, "/api/v1/system/time")) return system_time(conn, m);
     if (!strcmp(uri, "/api/v1/system/time/sync")) {

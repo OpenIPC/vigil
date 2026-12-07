@@ -166,7 +166,8 @@ enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
 enum {
     UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
     UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
-    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_N_ACTS = 8,
+    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_ACT_TELEGRAM = 1u << 8,
+    UI_ALARM_N_ACTS = 9,
 };
 #define UI_ALARMS_MAX  64
 #define UI_ALARM_HIST  128
@@ -813,6 +814,9 @@ typedef struct {
     void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm);
     int  (*ddns_update)(void);
     int  (*smtp_test)(void);
+    /* Telegram: the last message's outcome; a test message as a job */
+    void (*telegram_state)(ui_svc_t *out);
+    int  (*telegram_test)(void);
     /* network storage: a test of `n` (not saved; a password "***" is the
      * saved share's named `stored`) as a job; whether the kernel can
      * mount `type` ("smb", "nfs") at `nfs_version` (1, or 0 with why);

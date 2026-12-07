@@ -166,6 +166,10 @@ defaults, commented.
 | `nas[].guest` | boolean | `false` | SMB: the guest login instead of a user (one of the two is required). |
 | `nas[].options` | string | `""` | Added to the mount's own; a `vers=` here is taken as it is. |
 | `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip`, `freedns` (freedns.afraid.org: `user` and `password` of the account, or no `user` and the host's update key as `password`) or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
+| `telegram.enabled`, `token`, `chats` | | off | The Telegram bot the alarm rules' `telegram` action sends through: its token (sealed, `***` in answers), chat ids (`123456`, `-1001234567890`) or `@channel` names separated by commas. |
+| `telegram.photo` | boolean | `true` | A picture of the camera with the message (a camera's alarms). |
+| `telegram.api` | URL | `"https://api.telegram.org"` | The Bot API server: Telegram's, or one of your own (`telegram-bot-api`) where the recorder cannot reach Telegram. |
+| `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
 | `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
@@ -181,7 +185,7 @@ defaults, commented.
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
 | `alarm_rules[].latch` | boolean | `false` | Listed (and the buzzer on) after it ends, until acknowledged. |
 | `alarm_rules[].cooldown` | seconds 0..86400 | 30 | A start this soon after the actions ran runs none. |
-| `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)). |
+| `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `telegram`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)); `telegram`: a message through the `telegram` bot, each start its own. |
 | `alarm_rules[].record_cameras` | `"1,3"` | `""` | Channels recorded too. |
 | `alarm_rules[].ptz_camera`, `ptz_preset` | 0..16, string | 0, `""` | A PTZ camera sent to a preset when the alarm starts. |
 | `alarm_actions.popup_secs` | seconds 3..600 | 10 | How long a popup shows its camera full screen. |
@@ -468,7 +472,7 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `telegram`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
@@ -1117,6 +1121,7 @@ the same share or disk); the alarm is listed either way:
 | `record` | The camera (and `record_cameras`) records in its Record week's alarm half hours (`event: alarm`; an older file's `M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording, from `record.pre_s` before the alarm (the pre-record buffer); a camera's own detection keeps recording `record.post_s` after it, and the later end counts. |
 | `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
 | `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
+| `telegram` | A message through the `telegram` bot to each of its chats, each start its own (the rule's `cooldown` keeps a flapping camera from flooding them): the alarm's line (`CAM2 Gate: Motion`), as the caption of a picture of the camera taken as it starts when `telegram.photo` is on, else as text; then, with `telegram.clip`, that many seconds of the camera's recording from the start (and `record.pre_s` before it) once recorded, as a video (or a file Telegram will not play inline). The last message's outcome is in `GET /api/v1/network/services` (`telegram`). |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
 | `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
 
@@ -1596,10 +1601,10 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/network/wifi/scan` | `{"networks": [{"ssid", "signal", "secured"}]}`; `501` without `iw`. |
 | `GET /api/v1/network/lte` | `{"present", "interface", "driver", "profile", "modems": [{"usb_id", "name", "driver", "profile", "bound"}], "status"}` |
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
-| `GET /api/v1/network/services` | The last DDNS update, mail and alarm post (`{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
+| `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
 | `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
-| `POST /api/v1/network/ddns/update`, `/network/smtp/test` | `202`: an update now, a test mail with the settings in force. |
+| `POST /api/v1/network/ddns/update`, `/network/smtp/test`, `/network/telegram/test` | `202`: an update now, a test mail, a test Telegram message with the settings in force. |
 | `GET /api/v1/system/time` | `{"time", "local", "zone", "tz", "rule": {"std_offset", "dst", "dst_offset", "start": {"month", "week", "wday", "minute"}, "end": {…}}, "rtc", "ntp": {"enabled", "interval", "servers", "last_try", "last_ok", "result"}}`; offsets in minutes east of UTC. |
 | `PUT /api/v1/system/time` | Any of `"zone"` (a name from `/system/zones`), `"tz"` (a POSIX string) or `"rule"` (as above: built into a POSIX string), `"time"` (Unix time: set the clock), `"ntp": {"enabled", "servers", "interval"}`. |
 | `POST /api/v1/system/time/sync` | `202`: synchronise with the NTP servers now. |
