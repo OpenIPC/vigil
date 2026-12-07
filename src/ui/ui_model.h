@@ -971,7 +971,7 @@ typedef struct {
 typedef struct {
     char               id[32], label[64], fs[16];
     unsigned long long total, avail;
-    int                removable, recording, usable;
+    int                removable, usable;
     char               why[96];
 } ui_bak_dest_t;
 
@@ -979,7 +979,7 @@ typedef struct {
     const ui_bak_row_t *rows;           /* the segments chosen */
     int                 n;
     unsigned            events;         /* 0: as they are; else only around these */
-    int                 layout, gaps, eject, force;
+    int                 layout, gaps, eject;
     unsigned            split_mb;       /* files at most this large, MiB; 0 auto (under 4 GiB on vfat) */
     char                dest[32];
     char                user[32];       /* who asked ("" with the login off) */

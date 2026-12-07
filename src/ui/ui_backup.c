@@ -19,7 +19,8 @@
  * What the search found stays (in this file, on the UI thread) while
  * vigild runs: a look at Jobs and back finds it as it was. The live
  * view's context menu backs up the last minutes of one camera to the
- * first destination that is not the recording disk (ui_vbackup_quick).
+ * first destination offered (ui_vbackup_quick); disks and shares that
+ * recording uses are never offered (mgmt_backup.h).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -430,10 +431,9 @@ static void summary_sync(search_t *k)
     } else {
         ui_set_size_text(d->avail, f, sizeof f);
         char extra[160] = "";
-        if (d->recording) snprintf(extra, sizeof extra, "  " LV_SYMBOL_WARNING " %s", d->why);
-        else if (!strcmp(d->fs, "vfat")) snprintf(extra, sizeof extra, "; vfat: files over 4 GB are split");
+        if (!strcmp(d->fs, "vfat")) snprintf(extra, sizeof extra, "; vfat: files over 4 GB are split");
         lv_label_set_text_fmt(k->dest_note, "%s free, about %s needed%s", f, t, extra);
-        lv_obj_set_style_text_color(k->dest_note, d->recording ? UI_C(WARN) : UI_C(TEXT2), 0);
+        lv_obj_set_style_text_color(k->dest_note, UI_C(TEXT2), 0);
     }
     if (is_disk(d)) lv_obj_remove_state(k->eject_sw, LV_STATE_DISABLED);
     else {
@@ -557,12 +557,13 @@ static void dests_load(search_t *k)
         char f[24];
         ui_set_size_text(d->avail, f, sizeof f);
         snprintf(opts + strlen(opts), 140, "%s%s  (%s, %s free)%s", i ? "\n" : "", d->label, d->fs[0] ? d->fs : "?",
-                 f, !d->usable ? ", not usable" : d->recording ? ", recordings" : "");
+                 f, !d->usable ? ", not usable" : "");
         if (!strcmp(d->id, cur)) pick = i;
     }
-    /* The one chosen before, else the first that is not the recording disk. */
+    /* The one chosen before, else the first usable (recording disks are
+     * never offered). */
     for (int i = 0; i < k->nd && pick < 0; ++i)
-        if (k->d[i].usable && !k->d[i].recording) pick = i;
+        if (k->d[i].usable) pick = i;
     lv_dropdown_set_options(k->dest_dd, opts);
     lv_dropdown_set_selected(k->dest_dd, (uint32_t)(pick < 0 ? 0 : pick));
     free(opts);
@@ -585,9 +586,7 @@ static void dest_tick(lv_timer_t *t)
 
 /* -- Back up -- */
 
-static search_t *g_search;              /* the Search sub-page shown, for the question's answer */
-
-static void start_now(search_t *k, int force)
+static void start_now(search_t *k)
 {
     const ui_bak_dest_t *d = dest_cur(k);
     if (!d) return;
@@ -600,7 +599,7 @@ static void start_now(search_t *k, int force)
     g.gaps = (int)lv_dropdown_get_selected(k->gaps_dd);
     g.split = (int)lv_dropdown_get_selected(k->split_dd);
     g.eject = lv_obj_has_state(k->eject_sw, LV_STATE_CHECKED);
-    ui_bak_req_t r = { rows, n, events_of(g.type), g.layout, g.gaps, g.eject && is_disk(d), force, SPLITS[g.split],
+    ui_bak_req_t r = { rows, n, events_of(g.type), g.layout, g.gaps, g.eject && is_disk(d), SPLITS[g.split],
                        "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d->id);
     const char *who = ui_session_user();
@@ -616,23 +615,12 @@ static void start_now(search_t *k, int force)
     ui_set_goto(k->s, PAGE_JOBS);
 }
 
-static void force_cb(void *user)
-{
-    (void)user;
-    if (g_search) start_now(g_search, 1);
-}
-
 static void go_cb(lv_event_t *e)
 {
     search_t *k = lv_event_get_user_data(e);
     const ui_bak_dest_t *d = dest_cur(k);
     if (!d || !d->usable) return;
-    if (d->recording) {
-        ui_confirm("Back up onto the disk that holds the recordings? The files take the room the oldest video "
-                   "would have.", "Back up", force_cb, NULL);
-        return;
-    }
-    start_now(k, 0);
+    start_now(k);
 }
 
 /* -- the sub-page -- */
@@ -652,7 +640,6 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     lv_group_t *grp = ui_set_group(s);
     lv_obj_set_flex_flow(pane, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(pane, VG_SPACE_XL, 0);
-    g_search = k;
 
     /* Left: what to look for. */
     lv_obj_t *left = box(pane, LV_FLEX_FLOW_COLUMN);
@@ -780,7 +767,6 @@ static void search_close(void *st)
     g.split = (int)lv_dropdown_get_selected(k->split_dd);
     g.eject = lv_obj_has_state(k->eject_sw, LV_STATE_CHECKED);
     lv_timer_delete(k->timer);
-    if (g_search == k) g_search = NULL;
     free(k);
 }
 
@@ -1094,7 +1080,7 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
     ui_bak_dest_t d[DESTS];
     int nd = b->dests(d, DESTS), pick = -1;
     for (int i = 0; i < nd && pick < 0; ++i)
-        if (d[i].usable && !d[i].recording) pick = i;
+        if (d[i].usable) pick = i;
     if (pick < 0) {
         ui_toast(UI_TOAST_WARN, "No USB disk or share to back up to: plug one in");
         return -1;
@@ -1110,7 +1096,7 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
         if (rows[i].from_us < from) rows[i].from_us = from;
         if (rows[i].to_us > to) rows[i].to_us = to;
     }
-    ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, 0, "", "" };
+    ui_bak_req_t r = { rows, n < 32 ? n : 32, 0, UI_BAK_LAYOUT_FRAG, UI_BAK_GAPS_KEEP, 0, 0, "", "" };
     snprintf(r.dest, sizeof r.dest, "%s", d[pick].id);
     const char *who = ui_session_user();
     snprintf(r.user, sizeof r.user, "%s", who ? who : "");

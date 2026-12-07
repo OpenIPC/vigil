@@ -20,4 +20,9 @@ unsigned bak_rec_pace(void);
  * pool is on that filesystem, else 0. For mgmt_backup_set_kept. */
 unsigned long long bak_rec_kept(const char *dir);
 
+/* Does a recording target (any role) have its pool at or under `dir`,
+ * or `dir` under its pool? Backups never go there. For
+ * mgmt_backup_set_recorded. */
+int bak_rec_holds(const char *dir);
+
 #endif /* BAK_REC_H */

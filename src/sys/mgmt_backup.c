@@ -36,6 +36,10 @@ static unsigned long long (*volatile g_kept)(const char *dir);
 
 void mgmt_backup_set_kept(unsigned long long (*fn)(const char *dir)) { g_kept = fn; }
 
+static int (*volatile g_recorded)(const char *dir);
+
+void mgmt_backup_set_recorded(int (*fn)(const char *dir)) { g_recorded = fn; }
+
 /* `avail` less what must stay free on the filesystem of `dir`. */
 static unsigned long long usable_room(const char *dir, unsigned long long avail)
 {
@@ -93,14 +97,22 @@ static void dest_dir(bak_dest_t *d)
     snprintf(d->dir, sizeof d->dir, "%.140s/" BAK_DIR, sys_path(p, sizeof p, d->mnt));
 }
 
+/* Does recording use `dir` (`rec`: record.path)? */
+static int recorded(const char *dir, const char *rec)
+{
+    int (*fn)(const char *) = g_recorded;
+    return (rec[0] && (under(rec, dir) || under(dir, rec))) || (fn && fn(dir));
+}
+
 static int order(const void *a, const void *b)
 {
     const bak_dest_t *x = a, *y = b;
-    int kx = x->usable ? x->recording : 2, ky = y->usable ? y->recording : 2;
-    return kx != ky ? kx - ky : strcmp(x->id, y->id);
+    return x->usable != y->usable ? y->usable - x->usable : strcmp(x->id, y->id);
 }
 
-int mgmt_backup_dests(bak_dest_t *out, int max)
+/* The destinations; `taken` (may be NULL): the id of the first disk or
+ * share left out because recording uses it, when it is `want`. */
+static int dests(bak_dest_t *out, int max, const char *want, int *taken)
 {
     vigil_config_t *c = cfg_new();
     const char *rec = c ? c->record.path : "";
@@ -108,6 +120,10 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
     int nd = d ? mgmt_disks(d, SYS_DISK_MAX) : 0, n = 0;
     for (int i = 0; i < nd && n < max; ++i) {
         if (!d[i].mnt[0] || d[i].system) continue;
+        if (recorded(d[i].mnt, rec)) {
+            if (taken && want && !strcmp(want, d[i].name)) *taken = 1;
+            continue;
+        }
         bak_dest_t *x = &out[n++];
         memset(x, 0, sizeof *x);
         snprintf(x->id, sizeof x->id, "%s", d[i].name);
@@ -120,11 +136,9 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
         x->total = d[i].total;
         x->avail = d[i].avail;
         x->removable = 1;
-        x->recording = rec[0] && under(rec, d[i].mnt);
         x->usable = !d[i].ro;
         dest_dir(x);
         if (d[i].ro) snprintf(x->why, sizeof x->why, "mounted read-only");
-        else if (x->recording) snprintf(x->why, sizeof x->why, "the recording disk: a backup takes room from video");
     }
     free(d);
     for (int i = 0; c && i < c->n_nas && n < max; ++i) {
@@ -132,6 +146,12 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
         char mnt[64];
         mgmt_nas_mount_path(s->name, mnt, sizeof mnt);
         if (!sys_nas_mounted(mnt)) continue;
+        if (recorded(mnt, rec)) {
+            char id[40];
+            snprintf(id, sizeof id, "nas:%s", s->name);
+            if (taken && want && !strcmp(want, id)) *taken = 1;
+            continue;
+        }
         bak_dest_t *x = &out[n++];
         memset(x, 0, sizeof *x);
         snprintf(x->id, sizeof x->id, "nas:%s", s->name);
@@ -145,13 +165,10 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
             x->total = (unsigned long long)v.f_blocks * v.f_frsize;
             x->avail = (unsigned long long)v.f_bavail * v.f_frsize;
         }
-        x->recording = rec[0] && under(rec, mnt);
         x->usable = 1;
-        if (x->recording) snprintf(x->why, sizeof x->why, "the recording share: a backup takes room from video");
     }
     free(c);
-    /* On the recording disk, the pool's reserve and its neighbours' room
-     * (logs, snapshots) are not a backup's. */
+    /* Where the logs and snapshots live, their room is not a backup's. */
     for (int i = 0; i < n; ++i) {
         char p[256];
         out[i].avail = usable_room(sys_path(p, sizeof p, out[i].mnt), out[i].avail);
@@ -159,6 +176,8 @@ int mgmt_backup_dests(bak_dest_t *out, int max)
     qsort(out, (size_t)n, sizeof *out, order);
     return n;
 }
+
+int mgmt_backup_dests(bak_dest_t *out, int max) { return dests(out, max, NULL, NULL); }
 
 /* A directory named by its path (the API). */
 static int path_dest(const char *path, bak_dest_t *x, char *err, size_t cap)
@@ -185,8 +204,12 @@ static int path_dest(const char *path, bak_dest_t *x, char *err, size_t cap)
         x->avail = (unsigned long long)v.f_bavail * v.f_frsize;
     }
     x->avail = usable_room(real, x->avail);
-    x->recording = c && c->record.path[0] && (under(c->record.path, real) || under(real, c->record.path));
+    int rec = recorded(real, c ? c->record.path : "");
     free(c);
+    if (rec) {
+        snprintf(err, cap, "%.120s holds recordings: backups never go where recording does", path);
+        return -1;
+    }
     x->usable = pl == REC_PLACE_OK;
     if (!x->usable) {
         snprintf(err, cap, "%.120s: %s (%.80s)", path, rec_place_name(pl), why);
@@ -204,29 +227,25 @@ int mgmt_backup_dest(const char *id, bak_dest_t *out, char *err, size_t cap)
     }
     if (id[0] == '/') return path_dest(id, out, err, cap);
     bak_dest_t *d = calloc(MGMT_DESTS_MAX, sizeof *d);
-    int n = d ? mgmt_backup_dests(d, MGMT_DESTS_MAX) : 0, rc = -1;
+    int taken = 0, n = d ? dests(d, MGMT_DESTS_MAX, id, &taken) : 0, rc = -1;
     for (int i = 0; i < n && rc; ++i)
         if (!strcmp(d[i].id, id)) {
             *out = d[i];
             rc = 0;
         }
     free(d);
-    if (rc) snprintf(err, cap, "%.31s is not mounted (destinations: a mounted disk, \"nas:<share>\")", id);
+    if (rc && taken) snprintf(err, cap, "%.31s holds recordings: backups never go where recording does", id);
+    else if (rc) snprintf(err, cap, "%.31s is not mounted (destinations: a mounted disk, \"nas:<share>\")", id);
     return rc;
 }
 
-int mgmt_backup_start(bak_req_t *r, const char *dest, int force, char *err, size_t cap)
+int mgmt_backup_start(bak_req_t *r, const char *dest, char *err, size_t cap)
 {
     err[0] = 0;
     bak_dest_t d;
     if (mgmt_backup_dest(dest, &d, err, cap) < 0) return MGMT_EINVAL;
     if (!d.usable) {
         snprintf(err, cap, "%.31s: %s", d.id, d.why);
-        return MGMT_EINVAL;
-    }
-    if (d.recording && !force) {
-        snprintf(err, cap, "%.31s holds the recordings: a backup there takes room from them (force to do it anyway)",
-                 d.id);
         return MGMT_EINVAL;
     }
     snprintf(r->dir, sizeof r->dir, "%s", d.dir);

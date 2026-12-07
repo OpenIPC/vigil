@@ -1112,6 +1112,7 @@ int main(int argc, char **argv)
         bak_set_source(bak_rec_source());
         mgmt_backup_set_pace(bak_rec_pace);
         mgmt_backup_set_kept(bak_rec_kept);
+        mgmt_backup_set_recorded(bak_rec_holds);
         /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
         nas_up_apply(&running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");

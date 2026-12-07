@@ -1112,9 +1112,8 @@ Continuous or Event, with the event types in it), all ticked at first;
 each one becomes a file of its own; a click on a row ticks or
 unticks it, Choose all / Choose none. Under the list the total chosen,
 the destination (the mounted disks and the network storage, with their
-filesystem and free room; the recording disk last, and only after a
-question, since a backup there takes the room the oldest video would
-have), a line about it (free room against what is chosen; **Does not fit**
+filesystem and free room; never a disk or share that recording uses),
+a line about it (free room against what is chosen; **Does not fit**
 in red, and Back up stays off; vfat splits files over 4 GB), the files'
 layout (fragmented MP4; classic MP4 once the store makes it), gaps kept
 on the clock, removed, or a file per span, the largest file (auto: under
@@ -1244,7 +1243,7 @@ panel and taller rows, had 960x548).
     clock, **I** and **O** too, and a keyboard (Tab to the field) types
     one (`14:27:00`, `142700`); **Save** (the floppy) sends start..end of
     the chosen tile's camera and stream to the first USB disk or share
-    that is not the recording disk: a job BACKUP's Jobs follows (the
+    offered (never one recording uses): a job BACKUP's Jobs follows (the
     `backup` permission). The range is shaded on the tracks.
   - **Files**: the chosen tile's camera's segments of the day in the
     stream it plays (`record.block`, docs/recording.md "Segments"), as a

@@ -60,7 +60,6 @@ static int dests(ui_bak_dest_t *out, int max)
         u->total = d[i].total;
         u->avail = d[i].avail;
         u->removable = d[i].removable;
-        u->recording = d[i].recording;
         u->usable = d[i].usable;
         CP(u->why, d[i].why);
     }
@@ -87,7 +86,7 @@ static int start(const ui_bak_req_t *u, char *err, size_t cap)
     r->eject = u->eject;
     r->split_bytes = (uint64_t)u->split_mb << 20;
     CP(r->user, u->user[0] ? u->user : "screen");
-    int id = mgmt_backup_start(r, u->dest, u->force, err, cap);
+    int id = mgmt_backup_start(r, u->dest, err, cap);
     free(r);
     return id > 0 ? id : -1;
 }

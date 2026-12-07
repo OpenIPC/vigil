@@ -421,12 +421,13 @@ the last 16 remembered.
 (not a system device), and each network share mounted at
 `/mnt/nas/<name>` (`nas:<name>`, labelled by its name); the files go into
 `vigil-backup/` there. A read-only mount is
-listed, not usable. The disk that holds `record.path` is usable only when
-asked for twice (the screen asks; the API wants `force`): a backup there
-takes the room the oldest video would have. Its free room, as shown and
-as a job counts it, leaves out the pool's reserve and the room the pool
-leaves the logs and the snapshots ([recording.md](recording.md)): a
-backup never takes those. The API may also name a
+listed, not usable. A disk or share that recording uses (a recording
+target of any role, Record, Redundant or Read only in Disk Manager, or
+the one holding `record.path`) is never offered, and named through the
+API it is refused: a backup there would take the room of the video it
+copies. Free room, as shown and as a job counts it, leaves out the room
+kept for the logs and the snapshots ([recording.md](recording.md)): a
+backup never takes that. The API may also name a
 directory by its path, judged as a recording directory is (on a disk, not
 flash, RAM or read-only; the root filesystem only with
 `record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less

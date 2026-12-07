@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "config.h"
 #include "rec_read.h"
 #include "rec_store.h"
 
@@ -219,4 +220,23 @@ unsigned long long bak_rec_kept(const char *dir)
     for (int k = 0; k < nm; ++k)
         if (ms[k]->mounted && stat(ms[k]->dir, &b) == 0 && a.st_dev == b.st_dev) return rec_pool_kept(ms[k]);
     return 0;
+}
+
+/* Is `path` inside `dir` (or the same)? */
+static int path_under(const char *path, const char *dir)
+{
+    size_t l = strlen(dir);
+    while (l > 1 && dir[l - 1] == '/') --l;
+    return l && !strncmp(path, dir, l) && (path[l] == '/' || !path[l]);
+}
+
+int bak_rec_holds(const char *dir)
+{
+    rec_target_status_t *t = calloc(CONFIG_REC_TARGETS, sizeof *t);
+    if (!t) return 0;
+    int n = rec_store_targets(t, CONFIG_REC_TARGETS), hit = 0;
+    for (int i = 0; i < n && !hit; ++i)
+        hit = t[i].path[0] && (path_under(t[i].path, dir) || path_under(dir, t[i].path));
+    free(t);
+    return hit;
 }

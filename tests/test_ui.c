@@ -2649,10 +2649,8 @@ static int fb_search(uint64_t cams, int stream, unsigned long long from, unsigne
 static int fb_dests(ui_bak_dest_t *o, int max)
 {
     static const ui_bak_dest_t d[] = {
-        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
-        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
-        { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
-          "the recording disk: a backup takes room from video" },
+        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 1, "" },
+        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 1, "" },
     };
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
@@ -7233,18 +7231,14 @@ static void test_backup_page(void)
     run(100);
     CHECK(find("2 of 3 chosen", 1), "one left out");
 
-    /* Options: a file per span, unmount when done; the recording disk warns. */
+    /* Options: a file per span, unmount when done; only the stick and the
+     * share are offered (a disk recording uses never is). */
     dd_pick(nth_of(&lv_dropdown_class, 4), UI_BAK_GAPS_SPLIT);
     click_obj(nth_of(&lv_switch_class, 0));
-    dd_pick(nth_of(&lv_dropdown_class, 2), 2);
-    CHECK(find("the recording disk", 1) && lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED) == 0,
-          "the recording disk: a warning");
-    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
-    run(100);
-    CHECK(find("Back up onto the disk that holds the recordings?", 1), "asked first");
+    lv_obj_t *dest_dd = nth_of(&lv_dropdown_class, 2);
+    CHECK(dest_dd && lv_dropdown_get_option_count(dest_dd) == 2 && !strstr(lv_dropdown_get_options(dest_dd), "recording"),
+          "two destinations, no recording disk");
     bshot("backup-options");
-    click_text("Cancel");
-    run(100);
     dd_pick(nth_of(&lv_dropdown_class, 2), 1);
     CHECK(lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED), "a share: nothing to unmount");
     dd_pick(nth_of(&lv_dropdown_class, 2), 0);
@@ -7252,7 +7246,7 @@ static void test_backup_page(void)
     CHECK(find("vfat: files over 4 GB are split", 1), "vfat said");
     click_text(LV_SYMBOL_DOWNLOAD "  Back up");
     run(400);
-    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject && !g_fb_last.force &&
+    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject &&
           !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.rows[0].cam == 1, "the job asked for: %d spans to %s",
           g_fb_last.n, g_fb_last.dest);
     CHECK(find("Backup 1 to SanDisk Ultra sdb1: under way", 0) && find("file 2 of 2", 1) && find("8.5 MB/s", 1) &&
