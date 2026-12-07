@@ -21,6 +21,7 @@
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_backup.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
@@ -1220,6 +1221,7 @@ int mgmt_start(void)
     if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     mgmt_fw_init();
     if (mgmt_p2p_init() < 0) vg_log("mgmt: cannot start the P2P clients' thread");
+    if (mgmt_lldp_init() < 0) vg_log("mgmt: cannot start the LLDP thread");
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -1244,6 +1246,8 @@ void mgmt_stop(void)
     mgmt_fw_shutdown();
     /* The camex clients go with vigild: the next one starts them. */
     mgmt_p2p_shutdown();
+    /* LLDP's shutdown frames: the switches forget this one at once. */
+    mgmt_lldp_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);

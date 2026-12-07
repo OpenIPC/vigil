@@ -1,14 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* sys_curl.c — mail, DDNS and the alarm center through curl (sys_curl.h). */
 #define _DEFAULT_SOURCE
+#include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "sha1.h"
 #include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
@@ -291,6 +295,105 @@ static void expand(const char *tmpl, const config_ddns_t *d, char *out, size_t c
     out[len] = 0;
 }
 
+/* freedns.afraid.org. Its update URL is a key that stands for the host
+ * and the account (http://freedns.afraid.org/dynamic/update.php?KEY):
+ * with no user, the password is that key; with one, the account's list
+ * (the API's getdyndns, signed by the SHA-1 of "user|password") gives
+ * the host's. The update takes the address the request comes from, and
+ * answers "Updated ..." or "... has not changed"; anything else, among
+ * them "ERROR: ...", is a failure. The key never reaches a message. */
+#define FREEDNS "https://freedns.afraid.org"
+
+static int key_ok(const char *k)
+{
+    if (!*k) return 0;
+    for (; *k; ++k)
+        if (!isalnum((unsigned char)*k) && !strchr("=_-.%", *k)) return 0;
+    return 1;
+}
+
+/* The host's key from the account's list, lines of host|address|URL. */
+static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg, size_t cap)
+{
+    char sig[128], hex[41];
+    uint8_t h[20];
+    snprintf(sig, sizeof sig, "%s|%s", d->user, d->password);
+    sha1_raw(sig, strlen(sig), h);
+    memset(sig, 0, sizeof sig);
+    for (int i = 0; i < 20; ++i) snprintf(hex + i * 2, 3, "%02x", h[i]);
+    char cfg[1024], out[4096];
+    snprintf(cfg, sizeof cfg, "url = \"" FREEDNS "/api/?action=getdyndns&v=2&sha=%s\"\nfail\n", hex);
+    base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
+    int rc = run_curl(cfg, out, sizeof out);
+    memset(cfg, 0, sizeof cfg);
+    memset(hex, 0, sizeof hex);
+    if (rc != 0) {
+        snprintf(msg, cap, "%s", out[0] ? out : "the account's list could not be read");
+        return -1;
+    }
+    if (strstr(out, "Failed authenticating") || !strncmp(out, "ERROR", 5)) {
+        snprintf(msg, cap, "freedns.afraid.org refused the user name or password");
+        return -1;
+    }
+    int found = 0;
+    for (char *line = out, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *a = strchr(line, '|'), *u = a ? strchr(a + 1, '|') : NULL, *q = u ? strchr(u + 1, '?') : NULL;
+        if (!q) continue;
+        *a = 0;
+        *u = 0;
+        /* An AAAA record's: this updates IPv4 (the address the request
+         * comes from), as the A record's or a record with none yet. */
+        if (strcasecmp(line, d->host) || strchr(a + 1, ':')) continue;
+        size_t n = strcspn(q + 1, "\r& ");
+        if (n && n < kcap) {
+            memcpy(key, q + 1, n);
+            key[n] = 0;
+            found = key_ok(key);
+        }
+        if (found) break;
+    }
+    memset(out, 0, sizeof out);
+    if (!found) snprintf(msg, cap, "the freedns.afraid.org account has no IPv4 record %s", d->host);
+    return found ? 0 : -1;
+}
+
+static int freedns_update(const config_ddns_t *d, char *msg, size_t cap)
+{
+    char key[160];
+    if (d->user[0]) {
+        if (freedns_key(d, key, sizeof key, msg, cap) < 0) return -1;
+    } else {
+        snprintf(key, sizeof key, "%s", d->password);
+        if (!key_ok(key)) {
+            snprintf(msg, cap, "no update key: the user name and password, or the host's key as the password");
+            return -1;
+        }
+    }
+    char cfg[1024], out[512];
+    snprintf(cfg, sizeof cfg, "url = \"" FREEDNS "/dynamic/update.php?%s\"\nfail\n", key);
+    base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
+    int rc = run_curl(cfg, out, sizeof out);
+    memset(cfg, 0, sizeof cfg);
+    if (rc != 0 || !out[0]) {
+        snprintf(msg, cap, "%s", out[0] ? out : "the update request failed");
+        memset(key, 0, sizeof key);
+        return -1;
+    }
+    /* The answer is about the host, but scrubbed of the key in case it
+     * ever repeats the request. */
+    char *k = strstr(out, key);
+    if (k) memset(k, '*', strlen(key));
+    memset(key, 0, sizeof key);
+    if (strstr(out, "Updated") || strstr(out, "has not changed")) {
+        snprintf(msg, cap, "updated: %.100s", out);
+        return 0;
+    }
+    snprintf(msg, cap, "the service answered: %.100s", out);
+    return -1;
+}
+
 int ddns_update(const config_ddns_t *d, char *msg, size_t cap)
 {
     if (!curl_available()) {
@@ -301,6 +404,7 @@ int ddns_update(const config_ddns_t *d, char *msg, size_t cap)
         snprintf(msg, cap, "no host name to update");
         return -1;
     }
+    if (!strcmp(d->provider, "freedns")) return freedns_update(d, msg, cap);
     char url[512];
     int custom = !strcmp(d->provider, "custom");
     if (custom) {

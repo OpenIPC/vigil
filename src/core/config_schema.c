@@ -406,7 +406,7 @@ static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const block_values[] = { "time", "size", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
 static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
-static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
+static const char *const ddns_providers[] = { "dyndns", "noip", "freedns", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
 static const char *const languages[] = { "en", NULL };
@@ -875,12 +875,14 @@ static const schema_field_t ddns_fields[] = {
       .help = "Tell a dynamic DNS service this recorder's public address." },
     { .key = "provider", ENUM(config_ddns_t, provider, ddns_providers), .def_str = "dyndns", .live = 1,
       .label = "Provider",
-      .help = "dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP; custom: the URL "
-              "below." },
+      .help = "dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP; freedns: "
+              "freedns.afraid.org; custom: the URL below." },
     { .key = "host", STR(config_ddns_t, host), .def_str = "", .live = 1, .check = check_host,
       .label = "Host name", .help = "The name to update (nvr.example.org)." },
     { .key = "user", STR(config_ddns_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "" },
+      .label = "User",
+      .help = "freedns: the account's user name; or empty, with the host's update key as the password "
+              "(the part after the ? of its Direct URL in Dynamic DNS)." },
     { .key = "password", STR(config_ddns_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .check = check_word, .label = "Password",
       .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
@@ -1625,6 +1627,22 @@ void config_to_qos(const vigil_config_t *c, int dscp[QOS_CLASSES])
     }
 }
 
+static const schema_field_t lldp_fields[] = {
+    { .key = "enabled", BOOL(config_lldp_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
+      .help = "Announce this recorder to the switches it is plugged into (LLDP, IEEE 802.1AB): its name, "
+              "interface and address, so that the switch's neighbour table shows where it is; and list "
+              "the switches and other devices that announce themselves here. Needs root (raw Ethernet "
+              "frames)." },
+    { .key = "interval", INT(config_lldp_t, interval), .def_int = 30, .min = 5, .max = 3600, .live = 1,
+      .label = "Send every (s)",
+      .help = "Seconds between announcements. Neighbours keep this recorder for 4 times as long; when "
+              "LLDP is turned off they are told to forget it at once." },
+    { .key = "interfaces", STR(config_lldp_t, interfaces), .def_str = "", .live = 1, .check = check_ifaces,
+      .label = "Interfaces",
+      .help = "Interfaces to announce on, separated by commas. Empty: every wired Ethernet interface that "
+              "is up (not Wi-Fi, bridges or tunnels)." },
+};
+
 /* ---- ports of vigild's servers ---------------------------------------------------- */
 
 int config_listen_port(const char *listen)
@@ -1981,6 +1999,7 @@ static const schema_section_t sections[] = {
               "(a restart, a DHCP renewal)." },
     { .key = "qos", .off = offsetof(vigil_config_t, qos), .fields = qos_fields, .n_fields = N(qos_fields),
       .label = "QoS", .help = "DSCP marking of vigild's packets, so that the network can prioritise them." },
+    OBJECT("lldp", lldp, lldp_fields, "LLDP"),
     OBJECT("rtsp_server", rtsp_server, rtsp_server_fields, "RTSP server"),
     { .key = "p2p", .is_array = 1, .off = offsetof(vigil_config_t, p2p), .count_off = offsetof(vigil_config_t, n_p2ps),
       .item_size = sizeof(config_p2p_t), .max_items = CONFIG_P2P_MAX, .fields = p2p_fields, .n_fields = N(p2p_fields),

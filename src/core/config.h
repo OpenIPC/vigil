@@ -199,7 +199,7 @@ typedef struct {
 
 typedef struct {
     int  enabled;
-    char provider[12];              /* "dyndns" | "noip" | "custom" */
+    char provider[12];              /* "dyndns" | "noip" | "freedns" | "custom" */
     char host[128];
     char user[64];
     char password[64];
@@ -417,6 +417,14 @@ typedef struct {
     int  video, management, camera, alarm;     /* custom: DSCP 0..63 */
 } config_qos_t;
 
+/* LLDP (src/sys/mgmt_lldp.c): announced on the wired interfaces, the
+ * neighbours heard. */
+typedef struct {
+    int  enabled;
+    int  interval;                  /* seconds between frames; their TTL is 4 times it */
+    char interfaces[96];            /* "eth0 eth1"; empty: every wired Ethernet interface that is up */
+} config_lldp_t;
+
 typedef struct {
     config_mode_t   mode;
     int             n_cameras;
@@ -457,6 +465,7 @@ typedef struct {
     config_discovery_t discovery;
     config_onvif_server_t onvif_server;
     config_qos_t    qos;
+    config_lldp_t   lldp;
     config_rtsp_server_t rtsp_server;
     int             n_p2ps;
     config_p2p_t    p2p[CONFIG_P2P_MAX];

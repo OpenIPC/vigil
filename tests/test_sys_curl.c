@@ -14,6 +14,32 @@
 
 void test_sys_curl(void);
 
+/* freedns.afraid.org: the account's list, then the update. */
+static char g_fd_seen[2048];
+static int fake_freedns(const char *const *argv, char *out, size_t cap)
+{
+    (void)argv;
+    size_t n = strlen(g_fd_seen);
+    snprintf(g_fd_seen + n, sizeof g_fd_seen - n, "%s", fake_stdin);
+    if (strstr(fake_stdin, "/api/?action=getdyndns&v=2&sha=")) {
+        /* sha1("u|p") */
+        if (!strstr(fake_stdin, "sha=d69e73bfb901bfc003ce93c17dacd09384dce592")) {
+            snprintf(out, cap, "ERROR: Could not authenticate.");
+            return 0;
+        }
+        snprintf(out, cap, "nvr.mooo.com|2001:db8::1|http://freedns.afraid.org/dynamic/update.php?V6KEY\n"
+                           "other.mooo.com|203.0.113.9|http://freedns.afraid.org/dynamic/update.php?OTHER\n"
+                           "NVR.mooo.com|203.0.113.5|http://freedns.afraid.org/dynamic/update.php?S3cr3tKey%%3D\n");
+        return 0;
+    }
+    if (strstr(fake_stdin, "update.php?S3cr3tKey%3D") || strstr(fake_stdin, "update.php?DirectKey")) {
+        snprintf(out, cap, "Updated 1 host(s) nvr.mooo.com to 203.0.113.7 in 0.2 seconds");
+        return 0;
+    }
+    snprintf(out, cap, "ERROR: Unable to locate this record");
+    return 0;
+}
+
 static int tmp_files(void)
 {
     char p[512];
@@ -91,6 +117,40 @@ void test_sys_curl(void)
     CHECK(ddns_update(&d, msg, sizeof msg) == 0 &&
           strstr(fake_stdin, "url = \"https://dns.example/update?h=nvr.example.org&k=p\"") &&
           !strstr(fake_stdin, "user ="), "custom URL:\n%s", fake_stdin);
+
+    /* freedns.afraid.org: by the account (its list gives the host's key)
+     * or by the key alone, never in a message. */
+    snprintf(d.provider, sizeof d.provider, "freedns");
+    snprintf(d.host, sizeof d.host, "nvr.mooo.com");
+    fake_handler("curl", fake_freedns);
+    g_fd_seen[0] = 0;
+    CHECK(ddns_update(&d, msg, sizeof msg) == 0 && strstr(msg, "Updated 1 host") && !strstr(msg, "S3cr3t") &&
+          strstr(g_fd_seen, "url = \"https://freedns.afraid.org/dynamic/update.php?S3cr3tKey%3D\"") &&
+          !strstr(g_fd_seen, "V6KEY") && !strstr(g_fd_seen, "OTHER") && !strstr(g_fd_seen, "user ="),
+          "freedns by the account: %s\n%s", msg, g_fd_seen);
+    snprintf(d.password, sizeof d.password, "wrong");
+    CHECK(ddns_update(&d, msg, sizeof msg) < 0 && strstr(msg, "refused"), "freedns, a wrong password: %s", msg);
+    snprintf(d.password, sizeof d.password, "p");
+    snprintf(d.host, sizeof d.host, "missing.mooo.com");
+    CHECK(ddns_update(&d, msg, sizeof msg) < 0 && strstr(msg, "no IPv4 record missing.mooo.com"),
+          "freedns, no such record: %s", msg);
+    d.user[0] = 0;
+    snprintf(d.password, sizeof d.password, "DirectKey");
+    g_fd_seen[0] = 0;
+    CHECK(ddns_update(&d, msg, sizeof msg) == 0 && !strstr(g_fd_seen, "getdyndns") &&
+          strstr(g_fd_seen, "update.php?DirectKey\""), "freedns by the key: %s", msg);
+    snprintf(d.password, sizeof d.password, "BadKey");
+    CHECK(ddns_update(&d, msg, sizeof msg) < 0 && strstr(msg, "Unable to locate"), "freedns, a bad key: %s", msg);
+    fake_handler("curl", NULL);
+    fake_answer("curl", 0, "ERROR: Address 203.0.113.7 has not changed.");
+    snprintf(d.password, sizeof d.password, "DirectKey");
+    CHECK(ddns_update(&d, msg, sizeof msg) == 0, "freedns, no change is success: %s", msg);
+    snprintf(d.password, sizeof d.password, "bad key\"x");
+    CHECK(ddns_update(&d, msg, sizeof msg) < 0 && strstr(msg, "no update key"), "freedns, a key curl cannot take");
+    snprintf(d.user, sizeof d.user, "u");
+    snprintf(d.password, sizeof d.password, "p");
+    snprintf(d.host, sizeof d.host, "nvr.example.org");
+    snprintf(d.provider, sizeof d.provider, "dyndns");
 
     fake_answer("curl", 0, "");
     CHECK(http_post_json("http://10.0.0.5:8000/alarm", "{\"a\":1}", msg, sizeof msg) == 0 &&

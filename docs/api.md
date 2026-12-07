@@ -165,7 +165,7 @@ defaults, commented.
 | `nas[].user`, `password` | strings | `""` | SMB; the password is shown as `***` and kept when sent back so (matched by `name`). |
 | `nas[].guest` | boolean | `false` | SMB: the guest login instead of a user (one of the two is required). |
 | `nas[].options` | string | `""` | Added to the mount's own; a `vers=` here is taken as it is. |
-| `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
+| `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip`, `freedns` (freedns.afraid.org: `user` and `password` of the account, or no `user` and the host's update key as `password`) or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
 | `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
@@ -213,6 +213,9 @@ defaults, commented.
 | `qos.management` | integer 0..63 | 16 (CS2) | The HTTP API and the web server's pages and logins, the ONVIF service and WS-Discovery, the RTSP and NETIP servers' requests (and NETIP's search answers), DDNS, camera searches. |
 | `qos.camera` | integer 0..63 | 34 (AF41) | vigild's connections to cameras: RTSP and NETIP control and the ACKs of their video. |
 | `qos.alarm` | integer 0..63 | 18 (AF21) | The API's event WebSocket (`/api/v1/ws`), the alarm center's POSTs, mails. |
+| `lldp.enabled` | boolean | `false` | Announce this recorder over LLDP (IEEE 802.1AB) and list the neighbours (`GET /api/v1/network/lldp`). Needs root. |
+| `lldp.interval` | integer 5..3600 | 30 | Seconds between announcements; their TTL is 4 times it. |
+| `lldp.interfaces` | interface names, comma separated | `""` | Where to announce; empty: every wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels). |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
 | `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
@@ -428,7 +431,7 @@ Permissions: `live` (live view, status, events), `playback` (also the
 detections found again and their statistics, the recordings over RTSP and ONVIF), `ptz`,
 `cameras` (the camera list, discovery, the cameras' detection settings and their own image, encoding and OSD settings), `storage` (recording, schedule,
 quota, disks, network storage), `network` (network, DDNS, UPnP, mail,
-alarm center, QoS), `system` (time, host name, the UI's settings, the whole
+alarm center, QoS, LLDP), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
@@ -465,7 +468,7 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
@@ -1595,6 +1598,7 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
 | `GET /api/v1/network/services` | The last DDNS update, mail and alarm post (`{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
+| `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
 | `POST /api/v1/network/ddns/update`, `/network/smtp/test` | `202`: an update now, a test mail with the settings in force. |
 | `GET /api/v1/system/time` | `{"time", "local", "zone", "tz", "rule": {"std_offset", "dst", "dst_offset", "start": {"month", "week", "wday", "minute"}, "end": {…}}, "rtc", "ntp": {"enabled", "interval", "servers", "last_try", "last_ok", "result"}}`; offsets in minutes east of UTC. |
 | `PUT /api/v1/system/time` | Any of `"zone"` (a name from `/system/zones`), `"tz"` (a POSIX string) or `"rule"` (as above: built into a POSIX string), `"time"` (Unix time: set the clock), `"ntp": {"enabled", "servers", "interval"}`. |

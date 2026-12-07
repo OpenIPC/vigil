@@ -467,6 +467,22 @@ typedef struct {
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
 
+/* LLDP (mgmt_lldp.h): the interfaces announced on, the neighbours heard. */
+#define UI_LLDP_IFS        8
+#define UI_LLDP_NEIGHBORS  32
+typedef struct {
+    int enabled, n_ifs, n_nb;
+    struct {
+        char name[32];
+        int  sending;
+        char error[96];
+    } ifs[UI_LLDP_IFS];
+    struct {
+        char iface[32], name[64], port[64], addr[48], caps[64];
+        int  vlan;
+    } nb[UI_LLDP_NEIGHBORS];
+} ui_lldp_t;
+
 /* A network share as Storage > Network Storage edits it (vigil.yaml's
  * nas list), and its state. */
 #define UI_NAS_MAX 8
@@ -925,6 +941,9 @@ typedef struct {
      * client in their order (the count) */
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
+
+    /* LLDP now (NULL: not in this build) */
+    void (*lldp)(ui_lldp_t *out);
 } ui_mgmt_t;
 
 /* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */

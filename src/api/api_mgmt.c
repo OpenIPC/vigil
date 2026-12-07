@@ -18,6 +18,7 @@
 #include "config_mode.h"
 #include "hal.h"
 #include "mgmt.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
@@ -413,6 +414,50 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddNumberToObject(p, "networks", c->n_p2ps);
     cJSON_AddNumberToObject(p, "connected", up);
     free(c);
+    return send_json(conn, 200, d);
+}
+
+/* LLDP: the interfaces announced on and the neighbours heard. */
+static int lldp(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    mgmt_lldp_status_t *s = malloc(sizeof *s);
+    if (!s) return send_error(conn, 500, "out of memory", NULL);
+    mgmt_lldp_status(s);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddBoolToObject(d, "enabled", s->enabled);
+    cJSON *ifs = cJSON_AddArrayToObject(d, "interfaces");
+    for (int i = 0; i < s->n_ifs; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", s->ifs[i].ifname);
+        cJSON_AddBoolToObject(o, "sending", s->ifs[i].sending);
+        if (s->ifs[i].last_sent) cJSON_AddNumberToObject(o, "last_sent", (double)s->ifs[i].last_sent);
+        if (s->ifs[i].error[0]) cJSON_AddStringToObject(o, "error", s->ifs[i].error);
+        cJSON_AddItemToArray(ifs, o);
+    }
+    cJSON *nbs = cJSON_AddArrayToObject(d, "neighbors");
+    for (int i = 0; i < s->n_neighbors; ++i) {
+        const mgmt_lldp_neighbor_t *x = &s->neighbor[i];
+        cJSON *o = cJSON_CreateObject();
+        char caps[96];
+        cJSON_AddStringToObject(o, "interface", x->ifname);
+        cJSON_AddStringToObject(o, "chassis_id", x->n.chassis);
+        cJSON_AddStringToObject(o, "port_id", x->n.port);
+        cJSON_AddStringToObject(o, "port_description", x->n.port_desc);
+        cJSON_AddStringToObject(o, "system_name", x->n.sysname);
+        cJSON_AddStringToObject(o, "system_description", x->n.sysdesc);
+        cJSON_AddStringToObject(o, "management_address", x->n.mgmt);
+        lldp_caps_text(x->n.caps, caps, sizeof caps);
+        cJSON_AddStringToObject(o, "capabilities", caps);
+        lldp_caps_text(x->n.caps_on, caps, sizeof caps);
+        cJSON_AddStringToObject(o, "enabled_capabilities", caps);
+        if (x->n.vlan) cJSON_AddNumberToObject(o, "vlan", x->n.vlan);
+        cJSON_AddNumberToObject(o, "ttl", x->n.ttl);
+        cJSON_AddNumberToObject(o, "expires_in", x->expires_in);
+        cJSON_AddNumberToObject(o, "first_seen", (double)x->first_seen);
+        cJSON_AddItemToArray(nbs, o);
+    }
+    free(s);
     return send_json(conn, 200, d);
 }
 
@@ -1655,6 +1700,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);
     if (!strcmp(uri, "/api/v1/network/services")) return services(conn, m);
+    if (!strcmp(uri, "/api/v1/network/lldp")) return lldp(conn, m);
     if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
         return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : mgmt_smtp_test(), NULL, "busy");

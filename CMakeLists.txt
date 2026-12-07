@@ -137,6 +137,7 @@ add_library(vigil_core STATIC
   src/core/mp4.c
   src/core/nas_up.c
   src/core/net.c
+  src/core/lldp.c
   src/core/netip_ctl.c
   src/core/dahua_ctl.c
   src/core/dahua_proto.c
@@ -245,6 +246,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
   src/sys/mgmt_p2p.c
+  src/sys/mgmt_lldp.c
   src/sys/mgmt_reboot.c
   src/sys/mgmt_mode.c
   src/sys/wdog.c

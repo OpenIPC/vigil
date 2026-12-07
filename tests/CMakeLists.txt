@@ -393,6 +393,11 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # The cameras' detection settings through the API against fake XM and
     # ONVIF cameras; the AI page's event search and statistics.
+    # LLDP on a veth pair: needs NET_ADMIN and NET_RAW in a network
+    # namespace of its own (a container), skipped without them.
+    add_test(NAME lldp_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lldp_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(lldp_e2e PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME detect_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)

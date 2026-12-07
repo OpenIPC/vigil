@@ -70,7 +70,7 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
-      |                    UPnP, SMTP, Alarm center, QoS, P2P
+      |                    UPnP, SMTP, Alarm center, QoS, LLDP, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
       |                    Disk Manager, RAID, Disk Groups, Disk Quota,
       |                    Disk Maintenance, Network Storage
@@ -614,7 +614,12 @@ searches), Cameras (vigild's connections to them), Alarms and events.
 Standard shows its values greyed; Custom makes them editable. Saved, it
 applies at once: new connections, the cameras' sessions and open
 WebSockets are marked again; an open web page or API connection keeps its
-mark until it reconnects. *P2P*: the Camex networks this recorder joins
+mark until it reconnects. *LLDP*: the form (`lldp`: on, the interval,
+the interfaces), then This recorder (each interface announced on, or
+why not: "raw sockets need root") and Neighbours, a table of what was
+heard: the interface, the neighbour's name, its port (with its
+description and VLAN), its management address and what it is (bridge,
+router, ...), refreshed every 2 s. *P2P*: the Camex networks this recorder joins
 (`p2p`, [p2p.md](p2p.md)): a table of name, server and the state of each
 one's camex client (connected with the tunnel's interface and address,
 connecting, camex's error and the seconds to the next start, off, not

@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,6 +70,7 @@
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "lldp.h"
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "sps.h"
@@ -7037,6 +7039,64 @@ static void test_analog_worker(void)
     CHECK(analog_pic_set(0, 0, 1) == ANALOG_EOFF && analog_coax_protocol(0, "auto") == ANALOG_EOFF, "analog: stopped");
 }
 
+/* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
+ * 802.1 PVID; the shutdown frame; malformed ones refused. */
+static void test_lldp(void)
+{
+    lldp_local_t l = { .mac = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 }, .ifname = "eth0", .sysname = "nvr-hall",
+                       .sysdesc = "vigil 1.0 NVR", .ifindex = 2, .ttl = 120 };
+    l.ipv4 = htonl(0xc0a80105);         /* 192.168.1.5 */
+    uint8_t f[LLDP_FRAME_MAX];
+    size_t n = lldp_build(&l, f, sizeof f);
+    CHECK(n >= 60 && !memcmp(f, lldp_mcast, 6) && !memcmp(f + 6, l.mac, 6) && f[12] == 0x88 && f[13] == 0xcc,
+          "lldp: the frame's header (%zu bytes)", n);
+    lldp_neighbor_t nb;
+    CHECK(lldp_parse(f, n, &nb) == 0 && !strcmp(nb.chassis, "02:11:22:33:44:55") && !strcmp(nb.port, "eth0") &&
+          nb.ttl == 120 && !strcmp(nb.port_desc, "eth0") && !strcmp(nb.sysname, "nvr-hall") &&
+          !strcmp(nb.sysdesc, "vigil 1.0 NVR") && !strcmp(nb.mgmt, "192.168.1.5") &&
+          nb.caps == LLDP_CAP_STATION && nb.caps_on == LLDP_CAP_STATION,
+          "lldp: ours read back: %s %s %u %s %s", nb.chassis, nb.port, nb.ttl, nb.sysname, nb.mgmt);
+    CHECK(lldp_build(&l, f, 40) == 0, "lldp: a buffer too small: 0");
+    l.ttl = 0;
+    n = lldp_build(&l, f, sizeof f);
+    CHECK(n == 60 && lldp_parse(f, n, &nb) == 0 && nb.ttl == 0 && !nb.sysname[0], "lldp: the shutdown frame");
+
+    /* A switch's, behind an 802.1Q tag: chassis by MAC, port by its
+     * local name, a control byte in its description, bridge and router
+     * (bridge on), management 10.0.0.1, PVID 20. */
+    static const uint8_t sw[] = {
+        0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e, 0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc, 0x81, 0x00, 0x00, 0x14, 0x88, 0xcc,
+        0x02, 0x07, 0x04, 0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc,
+        0x04, 0x08, 0x07, 'G', 'i', '1', '/', '0', '/', '3',
+        0x06, 0x02, 0x00, 0x78,
+        0x08, 0x05, 'u', 'p', 0x01, 'l', 'k',
+        0x0a, 0x07, 'c', 'o', 'r', 'e', '-', 's', 'w',
+        0x0e, 0x04, 0x00, 0x14, 0x00, 0x04,
+        0x10, 0x0c, 0x05, 0x01, 10, 0, 0, 1, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00,
+        0xfe, 0x06, 0x00, 0x80, 0xc2, 0x01, 0x00, 0x14,
+        0xfe, 0x05, 0x00, 0x12, 0x0f, 0x01, 0x03,
+        0x00, 0x00,
+    };
+    CHECK(lldp_parse(sw, sizeof sw, &nb) == 0 && !strcmp(nb.chassis, "00:1b:21:aa:bb:cc") &&
+          !strcmp(nb.port, "Gi1/0/3") && nb.ttl == 120 && !strcmp(nb.port_desc, "up?lk") &&
+          !strcmp(nb.sysname, "core-sw") && nb.caps == (LLDP_CAP_BRIDGE | LLDP_CAP_ROUTER) &&
+          nb.caps_on == LLDP_CAP_BRIDGE && !strcmp(nb.mgmt, "10.0.0.1") && nb.vlan == 20,
+          "lldp: a switch's: %s %s %s %s caps %x/%x vlan %d", nb.chassis, nb.port, nb.port_desc, nb.mgmt, nb.caps,
+          nb.caps_on, nb.vlan);
+    char caps[64];
+    lldp_caps_text(nb.caps, caps, sizeof caps);
+    CHECK(!strcmp(caps, "bridge, router"), "lldp: capabilities as text: %s", caps);
+    uint8_t bad[sizeof sw];
+    memcpy(bad, sw, sizeof sw);
+    CHECK(lldp_parse(bad, sizeof sw - 2, &nb) < 0, "lldp: no End: refused");
+    CHECK(lldp_parse(bad, 30, &nb) < 0, "lldp: cut in a TLV: refused");
+    bad[18] = 0x04;                     /* the Port ID first */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: the mandatory TLVs out of order: refused");
+    memcpy(bad, sw, sizeof sw);
+    bad[16] = 0x08;                     /* IPv4, not LLDP */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: another EtherType: refused");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -7123,6 +7183,7 @@ int main(int argc, char **argv)
     test_autoreboot();
     test_health();
     test_analog_worker();
+    test_lldp();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

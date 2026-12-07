@@ -14,6 +14,7 @@
 #include "ai_img.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "rec_depth.h"
 #include "rec_store.h"
@@ -1209,6 +1210,34 @@ static int cfg_poll(ui_cfg_result_t *r)
 }
 #endif
 
+/* ---- LLDP ------------------------------------------------------------------------------ */
+
+static void lldp_now(ui_lldp_t *out)
+{
+    mgmt_lldp_status_t *s = malloc(sizeof *s);
+    memset(out, 0, sizeof *out);
+    if (!s) return;
+    mgmt_lldp_status(s);
+    out->enabled = s->enabled;
+    for (int i = 0; i < s->n_ifs && i < UI_LLDP_IFS; ++i, ++out->n_ifs) {
+        CP(out->ifs[i].name, s->ifs[i].ifname);
+        out->ifs[i].sending = s->ifs[i].sending;
+        CP(out->ifs[i].error, s->ifs[i].error);
+    }
+    for (int i = 0; i < s->n_neighbors && i < UI_LLDP_NEIGHBORS; ++i, ++out->n_nb) {
+        const lldp_neighbor_t *n = &s->neighbor[i].n;
+        CP(out->nb[i].iface, s->neighbor[i].ifname);
+        CP(out->nb[i].name, n->sysname[0] ? n->sysname : n->chassis);
+        if (n->port_desc[0] && strcmp(n->port_desc, n->port))
+            snprintf(out->nb[i].port, sizeof out->nb[i].port, "%.30s (%.30s)", n->port, n->port_desc);
+        else CP(out->nb[i].port, n->port);
+        CP(out->nb[i].addr, n->mgmt);
+        lldp_caps_text(n->caps_on ? n->caps_on : n->caps, out->nb[i].caps, sizeof out->nb[i].caps);
+        out->nb[i].vlan = n->vlan;
+    }
+    free(s);
+}
+
 /* ---- P2P ------------------------------------------------------------------------------- */
 
 static int p2p_states(ui_p2p_state_t *out, int max)
@@ -1273,6 +1302,7 @@ static const ui_mgmt_t g_mgmt = {
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
     .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,
+    .lldp = lldp_now,
 };
 
 const ui_mgmt_t *ui_mgmt_model(void) { return &g_mgmt; }

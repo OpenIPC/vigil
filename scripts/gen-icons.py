@@ -117,6 +117,7 @@ ICONS = [
     ("nav_alarm", "bell-ringing.svg", 22, 2),
     ("nav_p2p", "cloud-network.svg", 22, 2),
     ("nav_qos", "traffic-lights.svg", 22, 2),
+    ("nav_lldp", "sitemap.svg", 22, 2),
     ("nav_ports", "plug-connected.svg", 22, 2),
     ("nav_basic", "device-floppy.svg", 22, 2),
     ("nav_schedule", "calendar-time.svg", 22, 2),

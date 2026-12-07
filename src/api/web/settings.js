@@ -877,6 +877,26 @@
     else if (s && s.note) pane.appendChild(h('p.muted', s.note));
   }
 
+  // LLDP: where this recorder is announced and the neighbours heard (GET
+  // /network/lldp), under the form.
+  async function lldpState(pane) {
+    const r = await VG.api('GET', '/network/lldp');
+    if (!r.ok) return;
+    const d = r.data;
+    pane.appendChild(h('h4', 'This recorder'));
+    pane.appendChild(kv(!d.enabled ? [['LLDP', 'off: nothing is announced']]
+      : d.interfaces.length ? d.interfaces.map((x) => [x.name, x.sending ? 'announced' : (x.error || 'starting')])
+        : [['LLDP', 'no interface to announce on']]));
+    pane.appendChild(h('h4', 'Neighbours'));
+    if (!d.neighbors.length) { pane.appendChild(h('p.muted', d.enabled ? 'No neighbour heard yet.' : 'LLDP is off.')); return; }
+    const port = (n) => n.port_id + (n.port_description && n.port_description !== n.port_id ? ' (' + n.port_description + ')' : '') + (n.vlan ? ', VLAN ' + n.vlan : '');
+    pane.appendChild(h('div.scroll', h('table.t',
+      h('thead', h('tr', ['Interface', 'Neighbour', 'Port', 'Address', 'Is'].map((x) => h('th', x)))),
+      h('tbody', d.neighbors.map((n) => h('tr', { title: n.system_description },
+        h('td', n.interface), h('td', n.system_name || n.chassis_id), h('td', port(n)),
+        h('td', n.management_address || '—'), h('td', n.enabled_capabilities || n.capabilities))))));
+  }
+
   // ---- Storage -------------------------------------------------------------------------
   // P2P: the Camex networks joined (GET /network/p2p) with their clients'
   // state; Add and Edit open the network's form (POST, PUT
@@ -1601,6 +1621,7 @@
   S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
   S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
+  S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');
   S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
   S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90, 'cctv');
   S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91, 'server');

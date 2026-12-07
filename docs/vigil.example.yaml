@@ -543,11 +543,14 @@ ddns:
   # Default false.
   enabled: false
   # Provider: dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP;
-  # custom: the URL below. One of: dyndns, noip, custom. Default dyndns.
+  # freedns: freedns.afraid.org; custom: the URL below. One of: dyndns, noip,
+  # freedns, custom. Default dyndns.
   provider: dyndns
   # Host name: The name to update (nvr.example.org).
   host: ""
-  # User.
+  # User: freedns: the account's user name; or empty, with the host's update
+  # key as the password (the part after the ? of its Direct URL in Dynamic
+  # DNS).
   user: ""
   # Password: Shown as ***; sent back as *** it is kept. Sealed in this file
   # (docs/security.md).
@@ -1090,6 +1093,22 @@ qos:
   # center's POSTs and mails (curl 8.9 or later marks those). 0..63, default
   # 18.
   alarm: 18
+
+# LLDP
+lldp:
+  # Enabled: Announce this recorder to the switches it is plugged into (LLDP,
+  # IEEE 802.1AB): its name, interface and address, so that the switch's
+  # neighbour table shows where it is; and list the switches and other devices
+  # that announce themselves here. Needs root (raw Ethernet frames). Default
+  # false.
+  enabled: false
+  # Send every (s): Seconds between announcements. Neighbours keep this
+  # recorder for 4 times as long; when LLDP is turned off they are told to
+  # forget it at once. 5..3600, default 30.
+  interval: 30
+  # Interfaces: Interfaces to announce on, separated by commas. Empty: every
+  # wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels).
+  interfaces: ""
 
 # RTSP server
 rtsp_server:

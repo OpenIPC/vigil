@@ -1918,6 +1918,27 @@ static int fm_p2p_available(char *path, size_t cap)
     snprintf(path, cap, "%s", g_mg_p2p_none ? "" : "/usr/bin/camex");
     return !g_mg_p2p_none;
 }
+/* LLDP: announced on eth0; a switch and a phone heard. */
+static void fm_lldp(ui_lldp_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->enabled = 1;
+    o->n_ifs = 1;
+    snprintf(o->ifs[0].name, sizeof o->ifs[0].name, "eth0");
+    o->ifs[0].sending = 1;
+    o->n_nb = 2;
+    snprintf(o->nb[0].iface, sizeof o->nb[0].iface, "eth0");
+    snprintf(o->nb[0].name, sizeof o->nb[0].name, "core-sw");
+    snprintf(o->nb[0].port, sizeof o->nb[0].port, "Gi1/0/3 (uplink to NVR)");
+    snprintf(o->nb[0].addr, sizeof o->nb[0].addr, "10.0.0.1");
+    snprintf(o->nb[0].caps, sizeof o->nb[0].caps, "bridge");
+    o->nb[0].vlan = 20;
+    snprintf(o->nb[1].iface, sizeof o->nb[1].iface, "eth0");
+    snprintf(o->nb[1].name, sizeof o->nb[1].name, "SEP001122334455");
+    snprintf(o->nb[1].port, sizeof o->nb[1].port, "Port 1");
+    snprintf(o->nb[1].caps, sizeof o->nb[1].caps, "bridge, telephone");
+}
+
 static int fm_p2p_states(ui_p2p_state_t *o, int max)
 {
     static vigil_config_t c;
@@ -3051,6 +3072,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.nas_states = fm_nas_states;
     g_mg.p2p_available = fm_p2p_available;
     g_mg.p2p_states = fm_p2p_states;
+    g_mg.lldp = fm_lldp;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -3990,7 +4012,7 @@ static void test_menu_and_settings(void)
     CHECK(find("Main menu", 0), "back from the form");
 
     click_text("NETWORK");
-    CHECK(find("Ethernet", 0) && find("Ports", 0) && find("Alarm center", 0) && find("QoS", 0) && find("P2P", 0),
+    CHECK(find("Ethernet", 0) && find("Ports", 0) && find("Alarm center", 0) && find("QoS", 0) && find("LLDP", 0) && find("P2P", 0),
           "NETWORK: the network screen");
     button(BTN_RIGHT);
     open_form("api");
@@ -5626,7 +5648,7 @@ static void shots_settings(const char *tile, const char *prefix, const char *con
 static void shots_network(void)
 {
     static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Alarm center",
-                                         "QoS", "P2P" };
+                                         "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");
