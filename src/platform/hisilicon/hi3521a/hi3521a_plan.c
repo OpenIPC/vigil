@@ -32,15 +32,13 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
-/* As hi3521a_wire, an NVP6134's two ports in order: the vendor's ports 1
- * and 2 (`portsel`, vigil's 0 and 1). Xiongmai's Hi3520DV300 DVR
- * (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62; its Sofia runs
- * eight 1080N inputs as 2MUX_MIX on both ports of each (its port mode 16
- * for CAPTURE_SIZE_1080N), VI on four devices, two inputs each, one edge
- * (Comm_ViPubConfig for the NVP6134, its chip type 18). The registers
- * qemu-bench showed (bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22, 0xCD =
- * 0x66: the first port alone, four inputs) are its idle set-up with no
- * camera, not a mode's. */
+/* As hi3521a_wire, an NVP6134 on its first port alone: the vendor's port
+ * 1 (`portsel` 1, vigil's 0). Xiongmai's Hi3520DV300 DVR (AHB7004T-MH-V2)
+ * carries two NVP6134B, at 0x60 and 0x62, each with its four inputs 4-mux
+ * on that port to one VI device (qemu-bench: bank 1 0xC2/0xC3 =
+ * 0x10/0x32, 0xCA = 0x22, 0xCD = 0x66 on both chips; Sofia's
+ * ViAttrReConfigV3 sets up four channels on one device with its 4-mux
+ * template, one edge for the NVP6134, its chip type 18). */
 void hi3520dv300_wire(afe_dev_t *devs, int n)
 {
     hi3521a_wire(devs, n);
@@ -48,27 +46,24 @@ void hi3520dv300_wire(afe_dev_t *devs, int n)
         afe_dev_t *d = &devs[c];
         if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
             d->wired[0] = 0;
-            d->wired[1] = 1;
-            d->nwired = 2;
+            d->nwired = 1;
         }
     }
 }
 
-/* Four on both: Xiongmai's Sofia runs the AHB7004T-MH-V2's Hi3520DV300
- * with eight 1080N inputs on four VI devices, two a device (its
- * Comm_ViPubConfig's 2-multiplex templates, a channel's device its number
- * / 4, Comm_ViChnConfig), each NVP6134's two ports in 2MUX_MIX; four a
- * port on two devices gave frames on the wrong channels and none on the
- * second device's last two. */
-int hi3521a_ports(hi3521a_model_t model) { (void)model; return HI3521A_VI_DEVS; }
+/* The Hi3520DV300's VI has channels 0-7 alone, two devices of four (a
+ * channel's device its number / 4, as Sofia's Comm_ViChnConfig takes it):
+ * on the AHB7004T-MH-V2 the channels of devices 2 and 3 did not start. */
+int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
 
-int hi3521a_port_limits(hi3521a_model_t model, int k, int single_first, unsigned *max_khz, unsigned *max_khz_dual)
+int hi3521a_port_limits(hi3521a_model_t model, int k, int dual_first, unsigned *max_khz, unsigned *max_khz_dual)
 {
-    /* 0: 148.5 MHz, both edges past it; 1: 297 MHz on one edge
-     * (Hi3520DV300 only); in that order unless single_first. */
+    /* The Hi3520DV300: 297 MHz on one edge first, as Sofia runs its VI
+     * with an NVP6134, then 148.5 MHz with both edges past it (first when
+     * dual_first); the Hi3521A: the latter alone. */
     int kinds = model == HI3521A_MODEL_HI3520DV300 ? 2 : 1;
     if (k < 0 || k >= kinds) return -1;
-    int single = kinds == 2 && (single_first ? k == 0 : k == 1);
+    int single = kinds == 2 && (dual_first ? k == 1 : k == 0);
     *max_khz = single ? HI3521A_PORT_KHZ_DUAL : HI3521A_PORT_KHZ;
     *max_khz_dual = single ? 0 : HI3521A_PORT_KHZ_DUAL;
     return 0;

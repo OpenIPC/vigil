@@ -19,7 +19,7 @@
 #include "hal_mode.h"
 
 #define HI3521A_IN_MAX     8        /* analog inputs: the Hi3521A's 8x720P */
-#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300's too: Sofia uses them) */
+#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300: two, channels 0-7) */
 /* A port's byte clock on one edge: 148.5 MHz carries 2x720P or 1x1080P
  * (the data sheets' "144 MHz/148.5 MHz 2x720p TDM inputs for each 8-bit
  * interface"). Both edges of it carry 297 MHz of data, two 1080P: the
@@ -61,24 +61,22 @@ typedef struct {
  * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
  * 1); every other chip's from its first. hi_afe_probe's `wire`. */
 void hi3521a_wire(afe_dev_t *devs, int n);
-/* hi3521a_wire, an NVP6134's two ports in order (the Hi3520DV300 boards
- * known: Xiongmai AHB7004T-MH-V2, two inputs a port as its Sofia runs
- * them). */
+/* hi3521a_wire, an NVP6134 on its first port alone (the Hi3520DV300
+ * boards known: Xiongmai AHB7004T-MH-V2, four inputs on it). */
 void hi3520dv300_wire(afe_dev_t *devs, int n);
 
 /* The VI ports of a model. */
 int hi3521a_ports(hi3521a_model_t model);
 
 /* A port's clock limits for a plan, the model's choices in order of
- * preference (`k` 0, 1...: 0 and *max_khz set; -1 past the last): 148.5
- * MHz, and 297 on both edges of it (the SDK's SAMPLE_VI_MODE_8_1080P; the
- * NVP6134 driver's own pairing for 4MUX_FHD_X, 0xCC+port = 0x46); on the
- * Hi3520DV300 also 297 MHz on one edge (the chip's commented "single up",
- * 0x66, which Xiongmai's Sofia writes on the AHB7004T-MH-V2: on that board
- * with VI on one edge it gave half-width pictures, green lines and frames
- * on the wrong channels), first only when `single_first` (vigild's
- * VIGIL_VI_CLOCK=single, for bring-up). */
-int hi3521a_port_limits(hi3521a_model_t model, int k, int single_first, unsigned *max_khz, unsigned *max_khz_dual);
+ * preference (`k` 0, 1...: 0 and *max_khz set; -1 past the last). The
+ * Hi3520DV300 first at 297 MHz on one edge: the NVP6134's "single up"
+ * (0x66) with VI on one edge, as Xiongmai's Sofia runs the AHB7004T-MH-V2
+ * (its Comm_ViPubConfig: one edge for the NVP6134; 148.5 MHz on both
+ * edges gave VI no frame there); then 148.5 MHz with 297 on both edges
+ * (the Hi3521A's, the SDK's SAMPLE_VI_MODE_8_1080P), first when
+ * `dual_first` (vigild's VIGIL_VI_CLOCK=dual, for bring-up). */
+int hi3521a_port_limits(hi3521a_model_t model, int k, int dual_first, unsigned *max_khz, unsigned *max_khz_dual);
 
 /* VI's side of an AFE plan: port k of the plan on VI device k; in 2-mux a
  * device's ways 0 and 1 on channels 4k and 4k+2 (the second bound to way
