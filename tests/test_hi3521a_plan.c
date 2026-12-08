@@ -279,6 +279,19 @@ static void test_ahb7004t(void)
               fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
           "set up: bank 1 0xCD = 0x66 on both chips (Sofia's), 0xC2/0xC3 = 0x98/0xBA (H_half) (%02x %02x %02x %02x)",
           fb.regs[0][1][0xCD], fb.regs[1][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
+    /* A smaller camera on an input of the 1080N Mode, as the stock firmware
+     * takes it: its 720P sent whole in its slot (no H_half on it), the
+     * 1080P ones beside it halved, the port's clock the same. */
+    unsigned w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+    CHECK(ok1 && p1.slot_khz == 74250 && afe_set_input(&d[0], 1, AFE_FMT_AHD_720P25) == 0 &&
+              fb.regs[0][1][0xC2] == 0x18 && fb.regs[0][1][0xC3] == 0xBA && fb.regs[0][1][0xCD] == 0x66 &&
+              afe_input_size(&d[0], 0, &w0, &h0) == 0 && afe_input_size(&d[0], 1, &w1, &h1) == 0 && w0 == 960 &&
+              h0 == 1080 && w1 == 1280 && h1 == 720,
+          "a 720P camera beside 1080P ones: slot 74.25 MHz, 0xC2 = 0x18 (input 2 whole), 960x1080 and 1280x720 "
+          "(%u %02x %02x, %ux%u, %ux%u)", p1.slot_khz, fb.regs[0][1][0xC2], fb.regs[0][1][0xC3], w0, h0, w1, h1);
+    CHECK(afe_set_input(&d[0], 2, AFE_FMT_CVI_720P30) == 0 && afe_set_input(&d[0], 3, AFE_FMT_AHD_1080P60) != 0 &&
+              d[0].fmt[3] == AFE_FMT_AHD_1080P25,
+          "CVI 720P30 taken too; 1080P60 refused with nothing changed");
     const char *full = afe_fmt_info(p.in)->name;
     CHECK(!strcmp(full, "1080P") && p.half &&
               afe_fmt_for(d[0].caps, full, 0, AFE_SIG_TVI, NULL) == AFE_FMT_TVI_1080P25 &&

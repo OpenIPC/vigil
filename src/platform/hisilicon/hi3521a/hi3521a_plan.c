@@ -92,6 +92,8 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
             vi->in[in].dev = k;
             vi->in[in].chn = 4 * k + (p->mux == 2 ? 2 * s : s);
             vi->in[in].way = p->mux == 1 ? 0 : s;
+            vi->in[in].w = vi->w;
+            vi->in[in].h = vi->h;
             vi->devs |= 1u << k;
         }
     }

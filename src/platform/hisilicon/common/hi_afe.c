@@ -35,7 +35,7 @@ static struct {
     uint8_t         sig_want[HI_AFE_IN_MAX];
     volatile unsigned sig_caps[HI_AFE_IN_MAX];
     volatile int    sig_now[HI_AFE_IN_MAX];
-    uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];
+    uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];    /* afe_fmt_t seen, times */
     /* The signal thread's second, and per input the one before which
      * auto follows no other kind: after a switch (or one that failed) it
      * waits, so a detector that disagrees with the setting, or a set-up
@@ -46,6 +46,9 @@ static struct {
     /* Per input the camera format last said not to be the Mode's size
      * (AFE_FMT_NONE: none), so that it is said once a change. */
     afe_fmt_t       size_said[HI_AFE_IN_MAX];
+    /* The capture's side told of each input's picture after a change of
+     * its format (hi_afe_on_input). */
+    void          (*on_input)(int in, unsigned w, unsigned h);
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -101,28 +104,72 @@ static afe_fmt_t sig_fmt(const afe_dev_t *d, int sig)
     return g_afe.half && !d->caps->half_width ? AFE_FMT_NONE : f;
 }
 
-/* Under the lock: input `in` (in the plan) set to kind `sig`. 0, or -1. */
-static int sig_apply(int in, int sig, const char *why)
+/* Under the lock: input `in` (in the plan) set to format `f`, the
+ * capture told its picture. 0, or -1 (`quiet`: not said; the chip
+ * refuses one its slot cannot carry, nothing written). */
+static int fmt_apply(int in, afe_fmt_t f, const char *why, int quiet)
 {
     int i;
     afe_dev_t *d = afe_input(in, &i);
-    afe_fmt_t f = d ? sig_fmt(d, sig) : AFE_FMT_NONE;
-    if (f == AFE_FMT_NONE) return -1;
+    if (!d || f == AFE_FMT_NONE) return -1;
     if (d->fmt[i] != f) {
         int e = afe_set_input(d, i, f);
         if (e) {
-            fprintf(stderr, "%s: input %d: %s: %s\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, afe_strerror(e));
+            if (!quiet)
+                fprintf(stderr, "%s: input %d: %s: %s\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, afe_strerror(e));
             return -1;
         }
-        fprintf(stderr, "%s: input %d: %s (%s)\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, why);
+        unsigned w = 0, h = 0;
+        afe_input_size(d, i, &w, &h);
+        fprintf(stderr, "%s: input %d: %s, %ux%u (%s)\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, w, h, why);
         coax_cache();
+        if (g_afe.on_input && w && h) g_afe.on_input(in, w, h);
     }
-    g_afe.sig_now[in] = sig;
+    g_afe.sig_now[in] = afe_fmt_info(f)->signal;
     return 0;
 }
 
+/* Under the lock: input `in`'s camera sends `f`, which its slot cannot
+ * carry (a 1080P camera in a 720P Mode): said once a camera, for the
+ * Mode to be changed. */
+static void size_said(int in, afe_fmt_t f)
+{
+    if (g_afe.size_said[in] == f) return;
+    g_afe.size_said[in] = f;
+    const afe_fmt_info_t *fi = afe_fmt_info(f);
+    fprintf(stderr, "%s: input %d: its camera sends %s, more than the Mode's %s: a Mode of %s shows it\n",
+            g_afe.soc, in + 1, fi->label, g_afe.cls, fi->signal == AFE_SIG_CVBS ? "D1 or 960H" : fi->name);
+}
+
+/* Under the lock: input `in` set as asked, its camera sending `seen`
+ * (AFE_FMT_NONE: not known). The camera's own format where it is of the
+ * kind asked for (any, on auto) and the slot carries it: a smaller
+ * camera than the Mode's is shown whole (a 720P one in a 1080N Mode), as
+ * the stock firmware does; else the Mode's format in that kind. A kind
+ * the Mode has not (CVBS in an HD Mode) leaves the input as it is. */
+static void fmt_settle(int in, afe_fmt_t seen, const char *why)
+{
+    int i;
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d) return;
+    int want = g_afe.sig_want[in], kind = want ? want : seen != AFE_FMT_NONE ? afe_fmt_info(seen)->signal
+                                                                              : afe_fmt_info(d->fmt[i])->signal;
+    if (!(g_afe.sig_caps[in] & (1u << kind))) {
+        if (seen != AFE_FMT_NONE && !want) size_said(in, seen);
+        return;
+    }
+    if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
+        if (fmt_apply(in, seen, why, 1) == 0) {
+            g_afe.size_said[in] = AFE_FMT_NONE;
+            return;
+        }
+        size_said(in, seen);
+    }
+    fmt_apply(in, sig_fmt(d, kind), want ? "chosen" : "the Mode's", 0);
+}
+
 /* Under the lock: after the plan's set-up, each input's kinds and the
- * one it has, then the one asked for, or the one its camera sends. */
+ * one it has, then as asked, its camera's format read now. */
 static void sig_bringup(const afe_plan_t *p)
 {
     g_afe.half = p->half;
@@ -136,14 +183,11 @@ static void sig_bringup(const afe_plan_t *p)
         g_afe.sig_caps[in] = caps;
         g_afe.sig_now[in] = d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE;
         g_afe.sig_seen_n[in] = 0;
+        g_afe.size_said[in] = AFE_FMT_NONE;
         if (!d) continue;
-        int want = g_afe.sig_want[in];
         afe_status_t st;
-        if (want && (caps & (1u << want)))
-            sig_apply(in, want, "chosen");
-        else if (!want && afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE && !st.novideo &&
-                 (caps & (1u << afe_fmt_info(st.fmt)->signal)))
-            sig_apply(in, afe_fmt_info(st.fmt)->signal, "its camera's");
+        afe_fmt_t seen = afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
+        fmt_settle(in, seen, "its camera's");
     }
 }
 
@@ -158,24 +202,38 @@ int hi_afe_signal_set(int in, int sig)
     pthread_mutex_lock(&g_afe.lock);
     int i;
     afe_dev_t *d = afe_input(in, &i);
-    if (!d) rc = -1;
-    else if (in >= g_afe.used || (sig && !(g_afe.sig_caps[in] & (1u << sig)))) {
-        /* For the next set-up, or a Mode that carries it (CVBS in a D1
-         * one): the input stays as it is meanwhile. */
-        g_afe.sig_want[in] = (uint8_t)sig;
-        if (in < g_afe.used)
-            fprintf(stderr, "%s: input %d: %s kept for a Mode that carries it\n", g_afe.soc, in + 1, sig_name(sig));
+    if (!d) {
+        rc = -1;
     } else {
         g_afe.sig_want[in] = (uint8_t)sig;
         g_afe.sig_seen_n[in] = 0;
-        afe_status_t st;
-        if (sig) rc = sig_apply(in, sig, "chosen");
-        else if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE && !st.novideo &&
-                 (g_afe.sig_caps[in] & (1u << afe_fmt_info(st.fmt)->signal)))
-            sig_apply(in, afe_fmt_info(st.fmt)->signal, "its camera's");
+        g_afe.sig_hold[in] = 0;
+        if (in < g_afe.used && sig && !(g_afe.sig_caps[in] & (1u << sig)))
+            fprintf(stderr, "%s: input %d: %s kept for a Mode that carries it\n", g_afe.soc, in + 1, sig_name(sig));
+        else if (in < g_afe.used) {
+            afe_status_t st;
+            afe_fmt_t seen = afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
+            fmt_settle(in, seen, sig ? "chosen" : "its camera's");
+        }
     }
     pthread_mutex_unlock(&g_afe.lock);
-    if (rc) fprintf(stderr, "%s: input %d: %s refused\n", g_afe.soc, in + 1, sig_name(sig));
+    return rc;
+}
+
+void hi_afe_on_input(void (*cb)(int in, unsigned w, unsigned h))
+{
+    pthread_mutex_lock(&g_afe.lock);
+    g_afe.on_input = cb;
+    pthread_mutex_unlock(&g_afe.lock);
+}
+
+int hi_afe_input_size(int in, unsigned *w, unsigned *h)
+{
+    int i, rc = -1;
+    pthread_mutex_lock(&g_afe.lock);
+    afe_dev_t *d = in < g_afe.used ? afe_input(in, &i) : NULL;
+    if (d) rc = afe_input_size(d, i, w, h);
+    pthread_mutex_unlock(&g_afe.lock);
     return rc;
 }
 
@@ -353,38 +411,25 @@ static struct {
     volatile int stop;
 } g_sig;
 
-/* Under the lock: input `in`'s camera sends `f`: said once when that is
- * another picture size than the Mode's input class (a 720P camera in a
- * 1080N Mode: a narrow picture, or none), for the Mode to be changed. */
-static void size_check(int in, afe_fmt_t f)
-{
-    if (in >= g_afe.used || !g_afe.cls[0]) return;
-    const afe_fmt_info_t *fi = afe_fmt_info(f);
-    int same = !strcmp(fi->name, g_afe.cls) ||
-               (fi->signal == AFE_SIG_CVBS && (!strcmp(g_afe.cls, "D1") || !strcmp(g_afe.cls, "960H")));
-    if (same) {
-        g_afe.size_said[in] = AFE_FMT_NONE;
-        return;
-    }
-    if (g_afe.size_said[in] == f) return;
-    g_afe.size_said[in] = f;
-    fprintf(stderr, "%s: input %d: its camera sends %s, the Mode takes %s: a Mode of %s keeps its picture\n",
-            g_afe.soc, in + 1, fi->label, g_afe.cls, fi->signal == AFE_SIG_CVBS ? "D1 or 960H" : fi->name);
-}
-
-/* Under the lock: input `in` on auto, its camera's kind `sig` detected:
- * the input set to it when it is another the plan takes, seen twice in a
- * row (a camera being plugged in reads as anything for a moment). */
+/* Under the lock: input `in`'s camera seen sending `f`: the input set
+ * up for it again (fmt_settle) when that would change what it has, seen
+ * twice in a row (a camera being plugged in reads as anything for a
+ * moment), then not again for a while (a detector that disagrees with
+ * the setting, or a format the slot refuses, costs one set-up, hundreds of
+ * register writes on a bit-banged bus, not one every two seconds). */
 #define SIG_HOLD_S 30
 
-static void sig_follow(int in, int sig)
+static void sig_follow(int in, afe_fmt_t f)
 {
-    if (in >= g_afe.used || g_afe.sig_want[in] || sig == g_afe.sig_now[in] || !(g_afe.sig_caps[in] & (1u << sig))) {
+    int i;
+    afe_dev_t *d = in < g_afe.used ? afe_input(in, &i) : NULL;
+    int want = g_afe.sig_want[in];
+    if (!d || f == d->fmt[i] || f == g_afe.size_said[in] || (want && afe_fmt_info(f)->signal != want)) {
         g_afe.sig_seen_n[in] = 0;
         return;
     }
-    if (g_afe.sig_seen[in] != sig) {
-        g_afe.sig_seen[in] = (uint8_t)sig;
+    if (g_afe.sig_seen[in] != (uint8_t)f) {
+        g_afe.sig_seen[in] = (uint8_t)f;
         g_afe.sig_seen_n[in] = 1;
         return;
     }
@@ -392,7 +437,7 @@ static void sig_follow(int in, int sig)
     g_afe.sig_seen_n[in] = 0;
     if (g_afe.tick < g_afe.sig_hold[in]) return;
     g_afe.sig_hold[in] = g_afe.tick + SIG_HOLD_S;
-    sig_apply(in, sig, "its camera's");
+    fmt_settle(in, f, "its camera's");
 }
 
 /* Once a second: video loss of every chip (one register each); the format
@@ -429,8 +474,7 @@ static void *sig_main(void *arg)
                         snprintf(s->format, sizeof s->format, "%s", fi->label);
                         s->w = fi->w;
                         s->h = fi->h;
-                        sig_follow(base + i, fi->signal);
-                        size_check(base + i, st.fmt);
+                        sig_follow(base + i, st.fmt);
                     }
                 }
             }

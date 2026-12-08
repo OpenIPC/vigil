@@ -167,6 +167,45 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
     return a;
 }
 
+/* The largest picture an input may send in this plan: the plan's, or a
+ * smaller camera's sent whole beside it (a 720P one in a 1080N Mode,
+ * 1280 wide: hi_afe's slots), for VPSS's groups. */
+static unsigned vpss_max_w(void) { return g_vi.h >= 720 && g_vi.w < 1280 ? 1280 : g_vi.w; }
+static unsigned vpss_max_h(void) { return g_vi.h; }
+
+/* Input i's VI channel at its own capture. */
+static VI_CHN_ATTR_S chn_attr(int i)
+{
+    VI_CHN_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.stCapRect.u32Width = a.stDestSize.u32Width = g_vi.in[i].w;
+    a.stCapRect.u32Height = a.stDestSize.u32Height = g_vi.in[i].h;
+    a.enCapSel = VI_CAPSEL_BOTH;
+    a.enScanMode = g_vi.interlaced ? VI_SCAN_INTERLACED : VI_SCAN_PROGRESSIVE;
+    a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
+    a.s32SrcFrameRate = a.s32DstFrameRate = -1;
+    return a;
+}
+
+/* hi_afe: input `in`'s camera's picture changed (its own format in its
+ * slot): its VI channel captures that, VPSS scales it to the encoder's
+ * and the tile's as before. From the signal thread, under hi_afe's lock. */
+static void vi_resize(int in, unsigned w, unsigned h)
+{
+    if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return;
+    if (w > vpss_max_w() || h > vpss_max_h() || (g_vi.in[in].w == w && g_vi.in[in].h == h)) return;
+    g_vi.in[in].w = w;
+    g_vi.in[in].h = h;
+    int chn = g_vi.in[in].chn;
+    VI_CHN_ATTR_S a = chn_attr(in);
+    HI_S32 rc;
+    HI_MPI_VI_DisableChn(chn);
+    if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS || (rc = HI_MPI_VI_EnableChn(chn)) != HI_SUCCESS)
+        fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u: 0x%x\n", in + 1, chn, w, h, rc);
+    else
+        fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u\n", in + 1, chn, w, h);
+}
+
 static int vi_up(int rev)
 {
     HI_S32 rc;
@@ -191,16 +230,14 @@ static int vi_up(int rev)
             if ((rc = HI_MPI_VI_BindChn(chn, &bind)) != HI_SUCCESS)
                 fprintf(stderr, SOC ": VI BindChn(%d -> dev %d way %d) 0x%x\n", chn, dev, g_vi.in[i].way, rc);
         }
-        VI_CHN_ATTR_S a;
-        memset(&a, 0, sizeof a);
-        a.stCapRect.u32Width = a.stDestSize.u32Width = g_vi.w;
-        a.stCapRect.u32Height = a.stDestSize.u32Height = g_vi.h;
-        a.enCapSel = VI_CAPSEL_BOTH;
-        a.enScanMode = g_vi.interlaced ? VI_SCAN_INTERLACED : VI_SCAN_PROGRESSIVE;
-        a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
-        a.s32SrcFrameRate = a.s32DstFrameRate = -1;
+        unsigned w, h;
+        if (hi_afe_input_size(i, &w, &h) == 0 && w && h && w <= vpss_max_w() && h <= vpss_max_h()) {
+            g_vi.in[i].w = w;
+            g_vi.in[i].h = h;
+        }
+        VI_CHN_ATTR_S a = chn_attr(i);
         if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS || (rc = HI_MPI_VI_EnableChn(chn)) != HI_SUCCESS) {
-            fprintf(stderr, SOC ": VI channel %d %ux%u 0x%x\n", chn, g_vi.w, g_vi.h, rc);
+            fprintf(stderr, SOC ": VI channel %d %ux%u 0x%x\n", chn, g_vi.in[i].w, g_vi.in[i].h, rc);
             continue;
         }
         g_up.vi_chns |= 1u << i;
@@ -270,8 +307,8 @@ static int vpss_bringup(void)
         int grp = HI3521A_VPSS_ANALOG + i;
         VPSS_GRP_ATTR_S ga;
         memset(&ga, 0, sizeof ga);
-        ga.u32MaxW = (g_vi.w + 15) & ~15u;
-        ga.u32MaxH = (g_vi.h + 15) & ~15u;
+        ga.u32MaxW = (vpss_max_w() + 15) & ~15u;
+        ga.u32MaxH = (vpss_max_h() + 15) & ~15u;
         ga.enPixFmt = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
         ga.bNrEn = HI_TRUE;
         /* CVBS fields woven by VI: VPSS de-interlaces them (VPSS_MAX_DEI_WIDTH
@@ -408,6 +445,7 @@ int hi_cap_start(const hal_run_mode_t *m)
         g_up.bound_venc |= 1u << i;
     }
     if (!g_up.bound_venc) fprintf(stderr, SOC ": no encoder: the inputs are not recorded\n");
+    hi_afe_on_input(vi_resize);
     hi_afe_signal_start();
     return 0;
 }
@@ -551,6 +589,7 @@ out:
 
 void hi_cap_stop(void)
 {
+    hi_afe_on_input(NULL);
     hi_afe_signal_stop();
     for (int i = 0; i < g_vi.n; ++i) hi_cap_sub_stop(i);
     pthread_mutex_lock(&g_jpeg_lock);

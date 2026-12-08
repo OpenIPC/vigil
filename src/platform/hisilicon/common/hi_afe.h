@@ -63,5 +63,11 @@ int hi_afe_pic_set(int in, int which, int value);
 unsigned hi_afe_signal_caps(int in);
 int hi_afe_signal_now(int in);
 int hi_afe_signal_set(int in, int sig);
+/* The capture told of an input's picture when its format changes (the
+ * camera's own size: 960x1080 for 1080P in a 1080N Mode, 1280x720 for
+ * 720P beside it), from the signal thread or a set; NULL none. */
+void hi_afe_on_input(void (*cb)(int in, unsigned w, unsigned h));
+/* Input `in`'s picture now: 0, or -1 (not in the plan). */
+int hi_afe_input_size(int in, unsigned *w, unsigned *h);
 
 #endif /* HI_AFE_H */

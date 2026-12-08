@@ -52,6 +52,7 @@ typedef struct {
     unsigned devs;                  /* bit per VI device in use */
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
+        unsigned w, h;              /* its capture: the plan's, or its camera's own (hi_afe_on_input) */
     } in[HI3521A_IN_MAX];
 } hi3521a_vi_t;
 

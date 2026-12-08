@@ -422,7 +422,8 @@ static void test_nvp6134(void)
     CHECK(afe_set_inputs(&d, f) == 0, "6134 all 1080P25");
     afe_port_cfg_t x4 = { .mux = 4, .in = { 0, 1, 2, 3 }, .half = 1, .delay = -1 };
     CHECK(afe_port_rate_khz(&d, &x4) == 297000, "4 x 1080N = 297 MHz");
-    CHECK(afe_set_port(&d, 0, &x4) == AFE_EUNSUP, "297 MHz needs dual edge");
+    CHECK(afe_set_port(&d, 0, &x4) == 0 && reg_now(0x30, 1, 0xCD) == 0x66,
+          "297 MHz on one edge: select 6 (\"single up\", Sofia's 0x66 on the AHB7004T)");
     x4.dual_edge = 1;
     CHECK(afe_set_port(&d, 0, &x4) == 0, "297 MHz dual edge");
     /* The vendor's 4MUX_FHD_X: 0x46, the first phase. */

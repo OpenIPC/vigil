@@ -201,6 +201,9 @@ typedef struct {
      * chip), clocks_khz and afe_port_rate_khz() are the lane bit rate, and
      * half, dual_edge, phase and delay do not apply. */
     uint8_t mipi_lanes;
+    /* Its half-width ports halve each slot on its own (afe_port_cfg_t's
+     * slot_khz): inputs of different sizes on one port. */
+    uint8_t mixed_slots;
 } afe_caps_t;
 
 typedef struct {
@@ -214,6 +217,12 @@ typedef struct {
      * where one is known), n > 0 the selector's step n-1. */
     uint8_t phase;
     int8_t delay;               /* clock delay step 0-15, -1: the chip's default */
+    /* A half-width port's slot, kHz (0: every input halved, the port's
+     * clock its inputs'): the port runs at slot_khz x mux whatever its
+     * inputs send, an input faster than the slot halved (1080P: 1080N),
+     * one that fits sent whole (720P beside them), as the vendor's
+     * 4MUX_MIX. Only where caps->mixed_slots. */
+    uint32_t slot_khz;
 } afe_port_cfg_t;
 
 struct afe_driver;
@@ -308,6 +317,9 @@ int afe_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg);
 /* The byte rate a port would run at in kHz (before dual-edge halving),
  * or an error when the chip cannot. */
 int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg);
+/* The picture input `in` sends to its port now: its format's, half as
+ * wide where its port halves it. 0, or -1 (no format, on no port). */
+int afe_input_size(const afe_dev_t *d, int in, unsigned *w, unsigned *h);
 
 typedef struct {
     afe_fmt_t fmt;              /* detected format, AFE_FMT_NONE without one */

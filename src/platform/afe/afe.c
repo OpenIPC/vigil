@@ -266,6 +266,16 @@ int nvp_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
 
 int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rate)
 {
+    if (cfg->slot_khz) {
+        /* Each slot its own: halved past the slot, whole within it. */
+        if (!d->caps->mixed_slots || !cfg->half) return AFE_EUNSUP;
+        for (int s = 0; s < cfg->mux; ++s) {
+            int r = rate(d->fmt[cfg->in[s]]);
+            if (r < 0) return r;
+            if ((unsigned)r > cfg->slot_khz && (unsigned)r / 2 > cfg->slot_khz) return AFE_ECOMBO;
+        }
+        return (int)(cfg->slot_khz * cfg->mux);
+    }
     int max = 0;
     for (int s = 0; s < cfg->mux; ++s) {
         int r = rate(d->fmt[cfg->in[s]]);
@@ -570,6 +580,28 @@ int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg)
     int rc = nvp_port_check(d, 0, cfg);
     if (rc) return rc;
     return d->drv->port_rate(d, cfg);
+}
+
+int afe_input_size(const afe_dev_t *d, int in, unsigned *w, unsigned *h)
+{
+    if (!d || !d->drv || in < 0 || in >= d->caps->inputs || d->fmt[in] == AFE_FMT_NONE) return -1;
+    const afe_fmt_info_t *fi = afe_fmt_info(d->fmt[in]);
+    for (int p = 0; p < d->caps->ports; ++p) {
+        const afe_port_cfg_t *c = &d->port[p];
+        if (!(d->ports_set & (1u << p))) continue;
+        for (int s = 0; s < c->mux; ++s) {
+            if (c->in[s] != in) continue;
+            int half = c->half;
+            if (half && c->slot_khz) {
+                afe_port_cfg_t one = { .mux = 1, .in = { (int8_t)in, -1, -1, -1 }, .delay = -1 };
+                half = d->drv->port_rate(d, &one) > (int)c->slot_khz;
+            }
+            *w = half ? fi->w / 2u : fi->w;
+            *h = fi->h;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int afe_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)

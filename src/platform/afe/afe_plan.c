@@ -79,7 +79,7 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
     static const int muxes[] = { 1, 2, 4 };
     for (int m = 0; m < 3; ++m) {
         int mux = muxes[m], nport = 0, ok = 1, left = inputs, base = 0, dual = 0;
-        unsigned rate = 0;
+        unsigned rate = 0, slot = 0;
         afe_plan_t t;
         memset(&t, 0, sizeof t);
         for (int c = 0; c < n && ok && left > 0; ++c) {
@@ -97,6 +97,9 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
                 afe_port_cfg_t cfg = { .mux = (uint8_t)mux, .half = (uint8_t)half, .delay = -1 };
                 for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * mux + s % mux);
                 int r = afe_port_rate_khz(&copy, &cfg);
+                /* A chip that halves slot by slot gets a port of slots: a
+                 * smaller camera on an input sends its picture whole. */
+                if (r > 0 && half && d->caps->mixed_slots) cfg.slot_khz = (uint32_t)r / (uint32_t)mux;
                 if (r > 0 && max_khz && (unsigned)r > max_khz && max_khz_dual && (unsigned)r <= max_khz_dual)
                     cfg.dual_edge = 1;
                 int chk = r > 0 ? afe_port_check(&copy, wired(d, q), &cfg) : -1;
@@ -110,6 +113,7 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
                 }
                 rate = (unsigned)r;
                 dual = cfg.dual_edge;
+                slot = cfg.slot_khz;
                 t.port[nport].chip = (uint8_t)c;
                 t.port[nport].port = (uint8_t)wired(d, q);
                 t.port[nport].group = (uint8_t)q;
@@ -130,6 +134,7 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
         t.inputs = inputs;
         t.rate_khz = rate;
         t.dual_edge = dual;
+        t.slot_khz = slot;
         t.nport = nport;
         *p = t;
         return 0;
@@ -147,7 +152,7 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
             if (p->port[k].chip != c) continue;
             int q = p->port[k].group;
             afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half, .delay = -1,
-                                   .dual_edge = (uint8_t)p->dual_edge };
+                                   .dual_edge = (uint8_t)p->dual_edge, .slot_khz = p->slot_khz };
             for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * p->mux + s % p->mux);
             rc = afe_set_port(&devs[c], p->port[k].port, &cfg);
         }

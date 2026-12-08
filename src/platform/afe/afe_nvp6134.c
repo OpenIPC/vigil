@@ -64,7 +64,10 @@ int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg)
 static nvp_uni_mode_t prof_6134(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk)
 {
     const afe_fmt_info_t *i = afe_fmt_info(d->fmt[cfg->in[0]]);
-    int sd = i->signal == AFE_SIG_CVBS, hd720 = uni_rate(d->fmt[cfg->in[0]]) == 74250;
+    /* A port of slots (slot_khz): its kind is the slot's, whatever its
+     * first input sends (four 720N: 37.125 a slot). */
+    int sd = i->signal == AFE_SIG_CVBS,
+        hd720 = cfg->slot_khz ? cfg->slot_khz == 37125 : uni_rate(d->fmt[cfg->in[0]]) == 74250;
     nvp_uni_mode_t m = { 0x46, 0x00, 0x00 };
     if (clk == 37125) m.oclk = 0x86;
     else if (clk == 74250) m.oclk = 0x16;
@@ -72,10 +75,19 @@ static nvp_uni_mode_t prof_6134(const afe_dev_t *d, const afe_port_cfg_t *cfg, i
     /* 297 MHz on one edge ("single up", the vendor's commented 0x66 for
      * 4MUX_HD and 4MUX_FHD_X): what Xiongmai's Sofia runs on the
      * AHB7004T-MH-V2's Hi3520DV300 (bank 1 0xCD = 0x66). */
-    if (clk == 297000) m.oclk = 0x66;
+    if (clk == 297000 && cfg->mux == 4) m.oclk = 0x66;
     if ((sd && cfg->mux > 1) || (cfg->mux == 4 && cfg->half && hd720)) m.tm = 0x20;
     if (cfg->mux == 2 && (sd || cfg->half)) m.cif = 0x10;
     return m;
+}
+
+/* Whether input `in` goes halved on port `cfg`: every one on a plain
+ * half-width port; on one of slots, those faster than the slot (the
+ * vendor's 4MUX_MIX: H_half for a 1080P channel, not for a 720P one). */
+static int half_slot(const afe_dev_t *d, const afe_port_cfg_t *cfg, int in)
+{
+    if (!cfg->half) return 0;
+    return !cfg->slot_khz || (unsigned)uni_rate(d->fmt[in]) > cfg->slot_khz;
 }
 
 /* A port as the vendors' set_portmode() sets it; their ports 1 and 2
@@ -102,8 +114,11 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
     default: return AFE_EUNSUP;
     }
     if (cfg->phase > phases) return AFE_EINVAL;
-    if (dry) return 0;
     nvp_uni_mode_t m = prof(d, cfg, rate, clk);
+    /* One edge at 297 only where the chip's profile has it (the NVP6134's
+     * four-input ports, as Sofia runs them). */
+    if (clk == 297000 && m.oclk >> 4 != 0x6) return AFE_EUNSUP;
+    if (dry) return 0;
     int sel = cfg->phase ? base + cfg->phase - 1 : m.oclk >> 4;
     int dly = cfg->delay >= 0 ? cfg->delay : m.oclk & 0x0F;
 
@@ -124,7 +139,7 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
      * over the four slots, as the vendors' 0x10/0x10 and 0x32/0x32. */
     uint8_t seq[4];
     for (int s = 0; s < 4; ++s)
-        seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (cfg->half ? 8 : 0));
+        seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (half_slot(d, cfg, cfg->in[s % cfg->mux]) ? 8 : 0));
     uint8_t reg = (uint8_t)(0xC0 + 2 * psel);
     if ((rc = nvp_wr(d, 1, reg, (uint8_t)(seq[1] << 4 | seq[0]))) ||
         (rc = nvp_wr(d, 1, reg + 1, (uint8_t)(seq[3] << 4 | seq[2]))))
@@ -340,6 +355,7 @@ static const afe_caps_t caps = {
     .half_width = 1,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
+    .mixed_slots = 1,
 };
 #undef FMTS
 #undef B

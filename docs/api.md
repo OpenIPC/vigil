@@ -2483,7 +2483,12 @@ picture adjustments; 409 no camera on the channel. Permission: `cameras`.
 ```
 
 The kind of signal the input's decoder chip is set to: AHD, HD-CVI,
-HD-TVI or CVBS, each input on its own (`cameras[].signal`). `signal` is
+HD-TVI or CVBS, each input on its own (`cameras[].signal`). The Mode's
+size is the most an input takes, not the one it must send: where the
+chip halves a port's slots one by one (the NVP6134), a smaller camera is
+shown whole beside the Mode's (a 720P one in a 1080N Mode: 1280x720 in
+its slot, the 1080P ones beside it 960x1080), as the stock firmwares do;
+a larger one gets the Mode's format and is logged. `signal` is
 the one asked for: `auto` (the default) sets the input to what the chip
 detects on it, at the Mode's start and again when a camera of another
 kind is plugged in (seen twice in a row, a second apart); a kind named
