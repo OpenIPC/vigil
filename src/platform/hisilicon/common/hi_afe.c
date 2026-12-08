@@ -30,7 +30,7 @@ static struct {
      * NONE: what the chip detects), the kinds it can take in the plan
      * and the one it has (read without the lock: hal_signal_caps), and
      * the kind auto saw last and how many times in a row. */
-    char            cls[8];
+    char            cls[8];             /* the input's class: "1080P" for a 1080N plan */
     int             rate30, half;
     uint8_t         sig_want[HI_AFE_IN_MAX];
     volatile unsigned sig_caps[HI_AFE_IN_MAX];
@@ -78,14 +78,17 @@ static const char *sig_name(int s)
     return s >= 0 && s < (int)(sizeof k / sizeof k[0]) ? k[s] : "?";
 }
 
-/* Under the lock: the format of kind `sig` the plan's class takes on
- * chip `d` with the plan's picture (its X-format alike), AFE_FMT_NONE
- * when there is none: CVBS is no 1080N, AHD no 960H. */
+/* Under the lock: the input format of kind `sig` in the plan's input
+ * class on chip `d`, AFE_FMT_NONE when there is none: CVBS is no 1080P,
+ * AHD no 960H. The class is the input's, full width: a 1080N plan's
+ * half width is its ports' (H_half, whatever the input decodes), and
+ * TVI and CVI 1080P run at AHD 1080P's port clock, so an input of any of
+ * them goes in the same slot. */
 static afe_fmt_t sig_fmt(const afe_dev_t *d, int sig)
 {
-    int half = 0;
-    afe_fmt_t f = afe_fmt_for(d->caps, g_afe.cls, g_afe.rate30, sig, &half);
-    return f != AFE_FMT_NONE && afe_fmt_info(f)->signal == sig && half == g_afe.half ? f : AFE_FMT_NONE;
+    afe_fmt_t f = afe_fmt_for(d->caps, g_afe.cls, g_afe.rate30, sig, NULL);
+    if (f == AFE_FMT_NONE || afe_fmt_info(f)->signal != sig) return AFE_FMT_NONE;
+    return g_afe.half && !d->caps->half_width ? AFE_FMT_NONE : f;
 }
 
 /* Under the lock: input `in` (in the plan) set to kind `sig`. 0, or -1. */
@@ -254,7 +257,7 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
             p->inputs, afe_fmt_info(p->pic)->label, votes, votes == 1 ? "" : "s", p->mux, p->nport,
             p->nport == 1 ? "" : "s", p->rate_khz, p->dual_edge ? " on both clock edges" : "");
     g_afe.used = p->inputs;
-    snprintf(g_afe.cls, sizeof g_afe.cls, "%s", cls);
+    snprintf(g_afe.cls, sizeof g_afe.cls, "%s", afe_fmt_info(p->in)->name);
     sig_bringup(p);
     coax_cache();
     rc = 0;

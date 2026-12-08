@@ -252,6 +252,25 @@ static void test_ahb7004t(void)
     CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 1 &&
               p.port[1].chip == 1 && p.port[1].port == 1 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
           "8x1080N: 4-mux, chip 0 port 1 -> VI 0, chip 1 port 1 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
+    /* Each input its own kind (hi_afe.c sig_fmt): the plan's input class,
+     * full width, has AHD, TVI and CVI 1080P on the chip (the ports'
+     * H_half makes their 1080N), no CVBS. */
+    const char *full = afe_fmt_info(p.in)->name;
+    CHECK(!strcmp(full, "1080P") && p.half &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_TVI, NULL) == AFE_FMT_TVI_1080P25 &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_CVI, NULL) == AFE_FMT_CVI_1080P25 &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_AHD, NULL) == AFE_FMT_AHD_1080P25 &&
+              afe_fmt_info(afe_fmt_for(d[0].caps, full, 0, AFE_SIG_CVBS, NULL))->signal != AFE_SIG_CVBS,
+          "8x1080N: its inputs AHD, TVI or CVI 1080P25, not CVBS (class %s)", full);
+    afe_port_cfg_t pc = { .mux = 4, .in = { 0, 1, 2, 3 }, .half = 1, .delay = -1 };
+    afe_fmt_t ahd[4] = { AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25 };
+    afe_fmt_t mixed[4] = { AFE_FMT_AHD_1080P25, AFE_FMT_CVI_1080P25, AFE_FMT_TVI_1080P25, AFE_FMT_AHD_1080P25 };
+    memcpy(d[0].fmt, ahd, sizeof ahd);
+    int r_ahd = afe_port_rate_khz(&d[0], &pc);
+    memcpy(d[0].fmt, mixed, sizeof mixed);
+    int r_mix = afe_port_rate_khz(&d[0], &pc);
+    CHECK(r_ahd == (int)p.rate_khz && r_mix == r_ahd,
+          "AHD, CVI and TVI 1080N 4-mux on one port: the plan's rate (%d, all AHD %d, plan %u)", r_mix, r_ahd, p.rate_khz);
     /* Every one of the eight inputs, always: 960H, 720N and D1 at 25 fps;
      * 1080N past the Hi3520DV300's encoder (8x960H at 30 fps) capped to 15
      * fps, as its Sofia runs 8x1080N; never a 4-input row. */
