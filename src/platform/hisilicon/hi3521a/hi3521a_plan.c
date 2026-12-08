@@ -54,16 +54,15 @@ void hi3520dv300_wire(afe_dev_t *devs, int n)
 
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
 
-int hi3521a_port_limits(hi3521a_model_t model, int k, unsigned *max_khz, unsigned *max_khz_dual)
+int hi3521a_port_limits(hi3521a_model_t model, int k, int single_first, unsigned *max_khz, unsigned *max_khz_dual)
 {
-    if (model == HI3521A_MODEL_HI3520DV300 && k == 0) {
-        *max_khz = HI3521A_PORT_KHZ_DUAL;
-        *max_khz_dual = 0;
-        return 0;
-    }
-    if (k != (model == HI3521A_MODEL_HI3520DV300 ? 1 : 0)) return -1;
-    *max_khz = HI3521A_PORT_KHZ;
-    *max_khz_dual = HI3521A_PORT_KHZ_DUAL;
+    /* 0: 148.5 MHz, both edges past it; 1: 297 MHz on one edge
+     * (Hi3520DV300 only); in that order unless single_first. */
+    int kinds = model == HI3521A_MODEL_HI3520DV300 ? 2 : 1;
+    if (k < 0 || k >= kinds) return -1;
+    int single = kinds == 2 && (single_first ? k == 0 : k == 1);
+    *max_khz = single ? HI3521A_PORT_KHZ_DUAL : HI3521A_PORT_KHZ;
+    *max_khz_dual = single ? 0 : HI3521A_PORT_KHZ_DUAL;
     return 0;
 }
 
@@ -225,7 +224,7 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
         hi3521a_vi_t vi;
         unsigned mk, md;
         int ok = 0;
-        for (int k = 0; !ok && hi3521a_port_limits(model, k, &mk, &md) == 0; ++k)
+        for (int k = 0; !ok && hi3521a_port_limits(model, k, 0, &mk, &md) == 0; ++k)
             ok = !afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, mk, md, hi3521a_ports(model), &p) &&
                  !hi3521a_vi(&p, model, &vi);
         if (!ok) continue;

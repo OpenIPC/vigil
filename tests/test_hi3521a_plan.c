@@ -261,12 +261,13 @@ static void test_ahb7004t(void)
     /* The Hi3520DV300's first clocking: 297 MHz on one edge, as Sofia's
      * VI (0xCD = 0x66); set up, port 1 of each chip says so. */
     unsigned mk, md;
-    CHECK(hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, &mk, &md) == 0 && mk == 297000 && !md &&
-              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 1, &mk, &md) == 0 && mk == 148500 && md == 297000 &&
-              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 2, &mk, &md) < 0 &&
-              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 0, &mk, &md) == 0 && mk == 148500 &&
-              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 1, &mk, &md) < 0,
-          "clockings: Hi3520DV300 297 one edge, then 148.5/297 both; Hi3521A 148.5/297 both");
+    CHECK(hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, 0, &mk, &md) == 0 && mk == 148500 && md == 297000 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 1, 0, &mk, &md) == 0 && mk == 297000 && !md &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, 1, &mk, &md) == 0 && mk == 297000 && !md &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 2, 0, &mk, &md) < 0 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 0, 1, &mk, &md) == 0 && mk == 148500 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 1, 0, &mk, &md) < 0,
+          "clockings: Hi3520DV300 148.5/297 both edges, then 297 one edge (first when asked); Hi3521A 148.5/297 both");
     afe_plan_t p1;
     hi3521a_vi_t vi1;
     int ok1 = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, 297000, 0, 2, &p1) == 0 &&

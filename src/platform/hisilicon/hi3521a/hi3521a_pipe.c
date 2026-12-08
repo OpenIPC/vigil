@@ -85,7 +85,11 @@ const char *hi_cap_class(hal_fmt_t f) { return hi3521a_class(f); }
  * in *mk, *md. 0, or -1. */
 static int plan_clocked(const char *cls, int inputs, afe_plan_t *p, unsigned *mk, unsigned *md)
 {
-    for (int k = 0; cls && hi3521a_port_limits(k_model, k, mk, md) == 0; ++k)
+    /* VIGIL_VI_CLOCK=single: the one-edge 297 MHz first, to try it on a
+     * board without another build. */
+    const char *e = getenv("VIGIL_VI_CLOCK");
+    int single = e && !strcmp(e, "single");
+    for (int k = 0; cls && hi3521a_port_limits(k_model, k, single, mk, md) == 0; ++k)
         if (hi_afe_plan(cls, inputs, *mk, *md, hi3521a_ports(k_model), p) == 0) return 0;
     return -1;
 }

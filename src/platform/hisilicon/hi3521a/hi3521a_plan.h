@@ -69,13 +69,15 @@ void hi3520dv300_wire(afe_dev_t *devs, int n);
 int hi3521a_ports(hi3521a_model_t model);
 
 /* A port's clock limits for a plan, the model's choices in order of
- * preference (`k` 0, 1...: 0 and *max_khz set; -1 past the last). The
- * Hi3520DV300 first at 297 MHz on one edge, as Xiongmai's Sofia runs its
- * VI (the chip's "single up", bank 1 0xCD = 0x66, on the AHB7004T-MH-V2);
- * then, as the Hi3521A, 148.5 MHz and 297 on both edges (the SDK's
- * SAMPLE_VI_MODE_8_1080P). A chip that cannot clock a port so (any but
- * the NVP6134's driver) gets the next. */
-int hi3521a_port_limits(hi3521a_model_t model, int k, unsigned *max_khz, unsigned *max_khz_dual);
+ * preference (`k` 0, 1...: 0 and *max_khz set; -1 past the last): 148.5
+ * MHz, and 297 on both edges of it (the SDK's SAMPLE_VI_MODE_8_1080P; the
+ * NVP6134 driver's own pairing for 4MUX_FHD_X, 0xCC+port = 0x46); on the
+ * Hi3520DV300 also 297 MHz on one edge (the chip's commented "single up",
+ * 0x66, which Xiongmai's Sofia writes on the AHB7004T-MH-V2: on that board
+ * with VI on one edge it gave half-width pictures, green lines and frames
+ * on the wrong channels), first only when `single_first` (vigild's
+ * VIGIL_VI_CLOCK=single, for bring-up). */
+int hi3521a_port_limits(hi3521a_model_t model, int k, int single_first, unsigned *max_khz, unsigned *max_khz_dual);
 
 /* VI's side of an AFE plan: port k of the plan on VI device k; in 2-mux a
  * device's ways 0 and 1 on channels 4k and 4k+2 (the second bound to way
