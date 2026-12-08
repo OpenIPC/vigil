@@ -403,6 +403,16 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddItemToObject(d, "smtp", svc_json(&s.smtp, c->smtp.enabled));
     cJSON_AddItemToObject(d, "alarm", svc_json(&s.alarm, c->alarm.enabled));
     cJSON_AddItemToObject(d, "telegram", svc_json(&s.telegram, c->telegram.enabled));
+    /* Each webhook set, with its last request since vigild started. */
+    cJSON *hs = cJSON_AddArrayToObject(d, "hooks");
+    for (int i = 0; i < c->n_hooks; ++i) {
+        mgmt_svc_status_t none = { 0 }, *st = &none;
+        for (int k = 0; k < s.n_hooks; ++k)
+            if (!strcmp(s.hook_name[k], c->hooks[i].name)) st = &s.hook[k];
+        cJSON *o = svc_json(st, c->hooks[i].enabled);
+        cJSON_AddStringToObject(o, "name", c->hooks[i].name);
+        cJSON_AddItemToArray(hs, o);
+    }
     cJSON *u = cJSON_AddObjectToObject(d, "upnp");
     cJSON_AddBoolToObject(u, "enabled", c->upnp.enabled);
     cJSON_AddBoolToObject(u, "active", 0);
@@ -1708,6 +1718,23 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
         return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : strstr(uri, "telegram") ? mgmt_telegram_test()
                                                                                               : mgmt_smtp_test(),
                       NULL, "busy");
+    }
+    if (!strncmp(uri, "/api/v1/network/hooks/", 22) && strlen(uri) > 27 && !strcmp(uri + strlen(uri) - 5, "/test")) {
+        if (!is(m, "POST")) return method_not_allowed(conn, "POST");
+        char name[32];
+        size_t n = strlen(uri) - 22 - 5;
+        if (n >= sizeof name) return send_error(conn, 404, "no such webhook", NULL);
+        memcpy(name, uri + 22, n);
+        name[n] = 0;
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        int k = 0;
+        while (k < c->n_hooks && strcmp(c->hooks[k].name, name)) ++k;
+        int found = k < c->n_hooks;
+        free(c);
+        if (!found) return send_error(conn, 404, "no such webhook", NULL);
+        return answer(conn, mgmt_hook_test(name), NULL, "busy");
     }
     if (!strcmp(uri, "/api/v1/system/time")) return system_time(conn, m);
     if (!strcmp(uri, "/api/v1/system/time/sync")) {

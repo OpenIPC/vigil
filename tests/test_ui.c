@@ -1896,6 +1896,19 @@ static void fm_tg_state(ui_svc_t *t)
 {
     *t = (ui_svc_t){ .last = 1795703100, .ok = 0, .result = "111: sendMessage: Bad Request: chat not found" };
 }
+/* Webhooks: ha's last request a 200, the others none; the last tested. */
+static char g_mg_hook_tested[24];
+static void fm_hook_state(const char *name, ui_svc_t *t)
+{
+    memset(t, 0, sizeof *t);
+    if (!strcmp(name, "ha")) *t = (ui_svc_t){ .last = 1795703100, .ok = 1, .result = "HTTP 200" };
+    if (!strcmp(name, "nodered")) *t = (ui_svc_t){ .last = 1795703000, .ok = 0, .result = "HTTP 401" };
+}
+static int fm_hook_test(const char *name)
+{
+    snprintf(g_mg_hook_tested, sizeof g_mg_hook_tested, "%s", name);
+    return ++g_mg_jobs;
+}
 /* The last share tested, and the saved name it was opened from. */
 static ui_nas_t g_mg_nas_tested;
 static char     g_mg_nas_stored[24];
@@ -3078,6 +3091,8 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.lldp = fm_lldp;
     g_mg.telegram_state = fm_tg_state;
     g_mg.telegram_test = fm_job_start;
+    g_mg.hook_state = fm_hook_state;
+    g_mg.hook_test = fm_hook_test;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -5369,6 +5384,7 @@ static void nav_to(const char *label)
 }
 
 static void test_p2p_page(void);
+static void test_webhooks_page(void);
 
 /* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
  * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
@@ -5626,6 +5642,7 @@ static void test_network_pages(void)
     CHECK(!strcmp(c.qos.type, "custom") && c.qos.video == 46 && c.qos.management == 16,
           "QoS saved through the store: %s %d %d", c.qos.type, c.qos.video, c.qos.management);
     test_p2p_page();
+    test_webhooks_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -5651,7 +5668,7 @@ static void shots_settings(const char *tile, const char *prefix, const char *con
 static void shots_network(void)
 {
     static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Telegram",
-                                         "Alarm center", "QoS", "LLDP", "P2P" };
+                                         "Webhooks", "Alarm center", "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");
@@ -6286,6 +6303,75 @@ static void test_nas_page(void)
  * and the selected one's peers, one edited (renamed: its network's name,
  * shown as dots, kept), one removed after a question; without camex on
  * the image the page says so. */
+/* Network > Webhooks: a row a hook with its last request, Test as a job,
+ * Edit and Add the section's form, Remove asked first. */
+static void edit_two_hooks(vigil_config_t *c)
+{
+    c->n_hooks = 3;
+    memset(c->hooks, 0, sizeof c->hooks);
+    config_hook_t h = { .enabled = 1, .method = "post", .auth = "none", .timeout = 10, .verify_tls = 1 };
+    c->hooks[0] = c->hooks[1] = c->hooks[2] = h;
+    snprintf(c->hooks[0].name, sizeof c->hooks[0].name, "ha");
+    snprintf(c->hooks[0].url, sizeof c->hooks[0].url, "https://homeassistant.local:8123/api/webhook/vigil-alarm");
+    snprintf(c->hooks[0].auth, sizeof c->hooks[0].auth, "bearer");
+    snprintf(c->hooks[0].token, sizeof c->hooks[0].token, "eyJhbGciOi");
+    snprintf(c->hooks[1].name, sizeof c->hooks[1].name, "nodered");
+    snprintf(c->hooks[1].url, sizeof c->hooks[1].url, "http://192.168.1.20:1880/vigil?e={event}&c={camera}");
+    snprintf(c->hooks[1].method, sizeof c->hooks[1].method, "get");
+    snprintf(c->hooks[2].name, sizeof c->hooks[2].name, "spare");
+    snprintf(c->hooks[2].url, sizeof c->hooks[2].url, "http://10.0.0.9/hook");
+    c->hooks[2].enabled = 0;
+}
+
+static void test_webhooks_page(void)
+{
+    static vigil_config_t c;
+    nav_to("Webhooks");
+    CHECK(find("No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules).", 1) && btn("Add webhook"),
+          "Webhooks: none yet, Add");
+    config_edit("hooks", edit_two_hooks);
+    run(1200);
+    CHECK(find("ha", 0) && find("nodered", 0) && find("spare", 0), "a row each");
+    CHECK(find("HTTP 200", 1) && find("HTTP 401", 1) && find("off", 0), "its last request, spare off");
+    CHECK(find("https://homeassistant.local:8123/api/webhook/", 1), "its URL");
+    shot("network_webhooks");
+    lv_obj_t *row = lv_obj_get_parent(find("nodered", 0));
+    lv_obj_t *tb = row ? btn_in(row, "Test") : NULL;
+    CHECK(tb != NULL, "nodered: Test");
+    if (tb) click_obj(tb);
+    run(100);
+    CHECK(!strcmp(g_mg_hook_tested, "nodered"),
+          "Test: a request to nodered, as a job (%s)", g_mg_hook_tested);
+    run(1200);
+    /* Remove spare, asked first. */
+    row = lv_obj_get_parent(find("spare", 0));
+    lv_obj_t *rb = row ? btn_in(row, TR(S_REMOVE)) : NULL;
+    if (rb) click_obj(rb);
+    run(100);
+    CHECK(find("Remove the webhook spare?", 1), "Remove asks first");
+    click_btn(TR(S_REMOVE));
+    run(1200);
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[1].name, "nodered") && !strcmp(c.hooks[0].token, "eyJhbGciOi") &&
+              !find("spare", 0),
+          "spare removed; ha's token kept (%d, %s)", c.n_hooks, c.hooks[0].token);
+    /* Edit opens the section's form; Add a new item's. */
+    row = lv_obj_get_parent(find("ha", 0));
+    lv_obj_t *eb = row ? btn_in(row, TR(S_EDIT)) : NULL;
+    if (eb) click_obj(eb);
+    run(200);
+    lv_obj_t *url = ta_near("URL");
+    CHECK(url && !strcmp(lv_textarea_get_text(url), "https://homeassistant.local:8123/api/webhook/vigil-alarm") &&
+              find("Token or password", 0),
+          "Edit: ha's form");
+    shot("network_webhooks_edit");
+    button(BTN_RIGHT);
+    run(200);
+    if (ui_popup_is_open()) click_text("Discard");
+    run(200);
+    CHECK(btn("Add webhook") && find("nodered", 0), "back on the list");
+}
+
 static void test_p2p_page(void)
 {
     vigil_config_t c;
@@ -8205,6 +8291,7 @@ static void test_alarm_pages(void)
 {
     while (ui_page_top()) button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
+    config_edit("hooks", edit_two_hooks);       /* the rule editor's Webhook lists them */
     alarm_reset();
     static const alarm_ops_t ops = { .buzzer = alarm_buzz };
     alarm_set_ops(&ops);
@@ -8244,6 +8331,14 @@ static void test_alarm_pages(void)
           "the editor: Yard's motion");
     set_switch(switch_in_row("Show full screen"), 1);
     set_switch(switch_in_row("Mail"), 1);
+    lv_obj_t *hdd = row_with("Webhook") ? first_of(row_with("Webhook"), &lv_dropdown_class) : NULL;
+    {
+        char o[200] = "";
+        if (hdd) snprintf(o, sizeof o, "%s", lv_dropdown_get_options(hdd));
+        CHECK(hdd && !strcmp(o, "None\nAll\nha\nnodered\nspare") && lv_dropdown_get_selected(hdd) == 0,
+              "Webhook: None, All, then each hook (%s)", o);
+        if (hdd) lv_dropdown_set_selected(hdd, 2);
+    }
     lv_obj_t *ptz = pick_near("PTZ camera");
     pick(ptz, 1);
     CHECK(pick_count(ptz) == 4 && find_in(ptz, "None", 0) && ui_chan_pick_get(ptz) == 1,
@@ -8266,7 +8361,7 @@ static void test_alarm_pages(void)
     shot("alarm_editor");
     click_btn("Done");
     run(100);
-    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
+    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, Webhook ha, PTZ", 1),
           "Yard's motion: a rule of its own, what it does");
     lv_obj_t *ev = dd_near("Its events from");
     CHECK(!find("Pictures", 0), "a camera's pictures on events are the Snapshot week's, not here");
@@ -8281,7 +8376,7 @@ static void test_alarm_pages(void)
     config_get(&c);
     const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
     CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
-              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && strspn(r->day[6], "-") == 48 &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && !strcmp(r->hook, "ha") && strspn(r->day[6], "-") == 48 &&
               strspn(r->day[0], "A") == 48,
           "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
           c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
@@ -8415,7 +8510,8 @@ static void test_alarm_pages(void)
     alarm_reset();
     schema_errors_t e;
     memset(&e, 0, sizeof e);
-    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
+    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK && config_put_json("hooks", "[]", 2, &e) == CONFIG_OK,
+          "no rules again, no hooks");
     ui_app_refresh();
     run(VG_DURATION_TOAST);
     ui_notes_clear();                           /* the next screens without the bell's number */

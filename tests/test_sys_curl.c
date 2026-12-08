@@ -10,6 +10,7 @@
 #include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "hook_tmpl.h"
 #include "sys_fake.h"
 
 void test_sys_curl(void);
@@ -212,6 +213,67 @@ void test_sys_curl(void)
     tg.chats[0] = 0;
     CHECK(tg_send(&tg, "x", NULL, NULL, NULL, msg, sizeof msg) < 0 && strstr(msg, "no chat"), "telegram: no chat");
     fake_handler("curl", NULL);
+
+    /* Webhooks: the templates filled, the token on stdin only, the method,
+     * the body as JSON or a form with the picture, the status read. */
+    {
+        config_hook_t h = { .name = "ha", .enabled = 1, .url = "https://ha.local/api/webhook/{event}?cam={camera}",
+                            .method = "post", .auth = "bearer", .token = "LongLivedT0ken", .timeout = 7,
+                            .verify_tls = 1 };
+        hook_vars_t v = { .id = 3, .camera = 1, .name = "Gate", .event = "motion", .label = "Motion",
+                          .state = "start", .time = 1800000000, .detail = "", .device = "nvr" };
+        int code = 0;
+        fake_clear_log();
+        fake_answer("curl", 0, "201");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) == 0 && code == 201 && !strcmp(msg, "HTTP 201") &&
+                  strstr(fake_stdin, "url = \"https://ha.local/api/webhook/motion?cam=1\"") &&
+                  strstr(fake_stdin, "request = \"POST\"") && strstr(fake_stdin, "Content-Type: application/json") &&
+                  strstr(fake_stdin, "data-binary = \"@") &&
+                  strstr(fake_stdin, "header = \"Authorization: Bearer LongLivedT0ken\"") &&
+                  strstr(fake_stdin, "max-time = 7\n") && !strstr(fake_stdin, "insecure") &&
+                  !strstr(fake_log, "LongLivedT0ken") && tmp_files() == 0,
+              "webhook: POST, the alarm as JSON, bearer on stdin (%s):\n%s", msg, fake_stdin);
+        snprintf(h.method, sizeof h.method, "put");
+        snprintf(h.auth, sizeof h.auth, "basic");
+        snprintf(h.user, sizeof h.user, "nvr");
+        snprintf(h.token, sizeof h.token, "pa\"ss");
+        snprintf(h.body, sizeof h.body, "{name} {label}");
+        h.verify_tls = 0;
+        fake_answer("curl", 0, "200");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) == 0 && strstr(fake_stdin, "request = \"PUT\"") &&
+                  strstr(fake_stdin, "user = \"nvr:pa\\\"ss\"") && strstr(fake_stdin, "insecure\n") &&
+                  strstr(fake_stdin, "Content-Type: text/plain") && !strstr(fake_stdin, "Authorization"),
+              "webhook: PUT, basic, a text body, the certificate not checked:\n%s", fake_stdin);
+        snprintf(h.method, sizeof h.method, "get");
+        snprintf(h.auth, sizeof h.auth, "none");
+        fake_answer("curl", 0, "204");
+        CHECK(hook_fire(&h, &v, "/tmp/snap.jpg", &code, msg, sizeof msg) == 0 && !strstr(fake_stdin, "request") &&
+                  !strstr(fake_stdin, "data-binary") && !strstr(fake_stdin, "form =") && !strstr(fake_stdin, "user ="),
+              "webhook: GET, no body, no picture:\n%s", fake_stdin);
+        snprintf(h.method, sizeof h.method, "post");
+        h.body[0] = 0;
+        fake_answer("curl", 0, "200");
+        CHECK(hook_fire(&h, &v, "/tmp/snap.jpg", &code, msg, sizeof msg) == 0 &&
+                  strstr(fake_stdin, "form = \"event=<") && strstr(fake_stdin, ";type=application/json\"") &&
+                  strstr(fake_stdin, "form = \"snapshot=@/tmp/snap.jpg;type=image/jpeg;filename=snapshot.jpg\"") &&
+                  !strstr(fake_stdin, "data-binary"),
+              "webhook: with the picture, a form:\n%s", fake_stdin);
+        fake_answer("curl", 0, "500");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) < 0 && code == 500 && !strcmp(msg, "HTTP 500"),
+              "webhook: a 500: %s", msg);
+        fake_answer("curl", 7, "curl: (7) Failed to connect to ha.local port 443: Connection refused\n000");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) < 0 && code == 0 && strstr(msg, "Connection refused") &&
+                  !strstr(msg, "000"),
+              "webhook: no answer: %s", msg);
+        snprintf(h.url, sizeof h.url, "http://x/%s", "{detail}");
+        char longd[200];
+        memset(longd, '"', sizeof longd - 1);
+        longd[sizeof longd - 1] = 0;
+        v.detail = longd;
+        fake_answer("curl", 0, "200");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) == 0 && strstr(fake_stdin, "http://x/%22%22%22"),
+              "webhook: a detail URL-encoded in the URL");
+    }
 
     fake_answer("curl", 0, "");
     CHECK(http_post_json("http://10.0.0.5:8000/alarm", "{\"a\":1}", msg, sizeof msg) == 0 &&

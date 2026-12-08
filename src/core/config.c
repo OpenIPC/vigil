@@ -1614,6 +1614,21 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             rc = -1;
         }
     }
+    /* A webhook's the same way, by its name. */
+    for (int i = 0; i < nc->n_hooks; ++i) {
+        config_hook_t *h = &nc->hooks[i];
+        if (strcmp(h->token, SCHEMA_REDACTED) != 0) continue;
+        int k = 0;
+        while (k < old->n_hooks && strcmp(old->hooks[k].name, h->name)) ++k;
+        if (k < old->n_hooks) {
+            snprintf(h->token, sizeof h->token, "%s", old->hooks[k].token);
+        } else {
+            char path[64];
+            snprintf(path, sizeof path, "hooks[%d].token", i);
+            schema_error(errs, path, "token \"***\" does not match a stored webhook of that name; send the token");
+            rc = -1;
+        }
+    }
     return rc;
 }
 
@@ -1762,6 +1777,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);
     if (rc == 0) rc = check_listens(np, op, errs);
@@ -1825,6 +1841,7 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);
     if (rc == 0) rc = check_listens(np, op, errs);

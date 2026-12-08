@@ -167,7 +167,8 @@ enum {
     UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
     UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
     UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_ACT_TELEGRAM = 1u << 8,
-    UI_ALARM_N_ACTS = 9,
+    UI_ALARM_ACT_HOOK = 1u << 9,
+    UI_ALARM_N_ACTS = 10,
 };
 #define UI_ALARMS_MAX  64
 #define UI_ALARM_HIST  128
@@ -818,6 +819,10 @@ typedef struct {
     /* Telegram: the last message's outcome; a test message as a job */
     void (*telegram_state)(ui_svc_t *out);
     int  (*telegram_test)(void);
+    /* A webhook (hooks[].name): its last request's outcome (last 0: none
+     * since vigild started); a test request as a job (-1: no such hook) */
+    void (*hook_state)(const char *name, ui_svc_t *out);
+    int  (*hook_test)(const char *name);
     /* network storage: a test of `n` (not saved; a password "***" is the
      * saved share's named `stored`) as a job; whether the kernel can
      * mount `type` ("smb", "nfs") at `nfs_version` (1, or 0 with why);

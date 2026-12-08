@@ -30,6 +30,7 @@
     X(S_QOS, "QoS") \
     X(S_LLDP, "LLDP") \
     X(S_TELEGRAM, "Telegram") \
+    X(S_WEBHOOKS, "Webhooks") \
     X(S_PORTS, "Ports") \
     X(S_BASIC, "Basic") \
     X(S_SCHEDULE, "Schedule") \

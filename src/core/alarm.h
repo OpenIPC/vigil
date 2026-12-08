@@ -32,6 +32,8 @@
  *   center    the alarm's start and stop POSTed to the alarm center
  *   ptz       a PTZ camera goes to a preset
  *   telegram  a message through the Telegram bot, each start its own
+ *   hook      the start (and the stop, as the webhook says) to a webhook,
+ *             or to every one (config hooks[], src/app/hooks.c)
  *
  * The actions themselves are the app's (alarm_ops_t: mail and the alarm
  * center through src/sys, the buzzer through the HAL, PTZ through ptz.h);
@@ -101,9 +103,20 @@ enum {
     ALARM_ACT_POPUP = 1u << 0, ALARM_ACT_TOAST = 1u << 1, ALARM_ACT_BUZZER = 1u << 2,
     ALARM_ACT_RECORD = 1u << 3, ALARM_ACT_SNAPSHOT = 1u << 4, ALARM_ACT_MAIL = 1u << 5,
     ALARM_ACT_CENTER = 1u << 6, ALARM_ACT_PTZ = 1u << 7, ALARM_ACT_TELEGRAM = 1u << 8,
-    ALARM_N_ACTS = 9
+    ALARM_ACT_HOOK = 1u << 9,
+    ALARM_N_ACTS = 10
 };
 const char *alarm_act_name(int bit);            /* "popup", ...; NULL past the last */
+
+/* An alarm's start or stop for a webhook (alarm_ops_t.hook). */
+typedef struct {
+    unsigned id;
+    int      src;                   /* alarm_src_t */
+    int      ch;                    /* 0-based; -1 the recorder's own */
+    int      stop;
+    time_t   time;
+    char     detail[96];
+} alarm_hook_ev_t;
 
 /* The app's side of the actions; NULL members: that action is not in
  * this build. Called on the engine's worker thread; each returns at once. */
@@ -121,6 +134,8 @@ typedef struct {
     /* the alarm's line ("CAM2 Gate: Motion") started at `t` on channel
      * `ch` (-1: the recorder's own), to the Telegram bot */
     void (*telegram)(void *user, int ch, time_t t, const char *text);
+    /* to webhook `hook` (hooks[].name; "all": every one) */
+    void (*hook)(void *user, const char *hook, const alarm_hook_ev_t *ev);
     void *user;
 } alarm_ops_t;
 

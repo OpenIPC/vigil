@@ -994,6 +994,68 @@ static const schema_field_t telegram_fields[] = {
               "cannot reach Telegram directly." },
 };
 
+/* A webhook's body template: any text but control characters other than
+ * a line break or a tab. */
+static int check_hook_body(const char *v, char *msg, size_t cap)
+{
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if ((*p < 0x20 && *p != '\n' && *p != '\t' && *p != '\r') || *p == 0x7f) {
+            snprintf(msg, cap, "no control characters but line breaks and tabs");
+            return -1;
+        }
+    return 0;
+}
+
+/* alarm_rules[].hook: a webhook's name, "all" or empty (config_check_hooks
+ * says whether one by that name exists). */
+static int check_hook_ref(const char *v, char *msg, size_t cap) { return check_name(v, msg, cap); }
+
+static const char *const hook_methods[] = { "post", "put", "get", NULL };
+static const char *const hook_auths[] = { "none", "bearer", "basic", NULL };
+
+static const schema_field_t hook_fields[] = {
+    { .key = "name", STR(config_hook_t, name), .required = 1, .live = 1, .check = check_name, .label = "Name",
+      .help = "What an alarm rule names it by (alarm_rules[].hook): letters, digits, - and _. Not all." },
+    { .key = "enabled", BOOL(config_hook_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Off: nothing is sent to it, whatever the rules say." },
+    { .key = "url", STR(config_hook_t, url), .def_str = "", .required = 1, .live = 1, .check = check_http_url,
+      .label = "URL",
+      .help = "http:// or https://, with placeholders put in, URL-encoded: {camera} (1-based; 0 the recorder's "
+              "own), {name} (the camera's), {event} (motion, camera_offline, ...), {label} (Motion), "
+              "{state} (start, stop), {time} (Unix seconds), {iso_time}, {detail}, {device} (this "
+              "recorder's host name), {id} (the alarm's number)." },
+    { .key = "method", ENUM(config_hook_t, method, hook_methods), .def_str = "post", .live = 1, .label = "Method",
+      .help = "post or put: the body below; get: no body, what it needs goes in the URL." },
+    { .key = "body", STR(config_hook_t, body), .def_str = "", .live = 1, .check = check_hook_body,
+      .label = "Body",
+      .help = "A template with the same placeholders, put in JSON-escaped (inside a JSON string). Empty: the "
+              "alarm as JSON, {\"type\": \"alarm\", \"state\", \"id\", \"event\", \"label\", \"camera\", "
+              "\"name\", \"time\", \"detail\", \"device\"}. Sent as application/json when it starts with { "
+              "or [, else as text/plain." },
+    { .key = "auth", ENUM(config_hook_t, auth, hook_auths), .def_str = "none", .live = 1,
+      .label = "Authentication",
+      .help = "bearer: Authorization: Bearer with the token below (Home Assistant's long-lived token, ...); "
+              "basic: the user, and the password in token." },
+    { .key = "user", STR(config_hook_t, user), .def_str = "", .live = 1, .check = check_word, .label = "User",
+      .help = "basic's user name." },
+    { .key = "token", STR(config_hook_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Token or password",
+      .help = "bearer's token or basic's password. Shown as ***; sent back as *** it is kept. Sealed in this "
+              "file (docs/security.md)." },
+    { .key = "snapshot", BOOL(config_hook_t, snapshot), .def_int = 0, .live = 1, .label = "Picture",
+      .help = "A picture of the camera as the alarm starts, sent with it as multipart/form-data: the body as "
+              "the field event, the JPEG as the file snapshot (post and put; the recorder's own alarms, which "
+              "have no camera, go without)." },
+    { .key = "on_stop", BOOL(config_hook_t, on_stop), .def_int = 0, .live = 1, .label = "Alarm's end too",
+      .help = "Also when the alarm ends ({state} stop); otherwise only its start." },
+    { .key = "timeout", INT(config_hook_t, timeout), .def_int = 10, .min = 1, .max = 60, .live = 1,
+      .label = "Timeout (s)", .help = "A request that takes longer is given up (and tried once more)." },
+    { .key = "verify_tls", BOOL(config_hook_t, verify_tls), .def_int = 1, .live = 1,
+      .label = "Check the certificate",
+      .help = "https: the server's certificate is checked against the firmware's CA bundle. Off for a server "
+              "of your own with a self-signed one." },
+};
+
 static const schema_field_t samples_fields[] = {
     { .key = "enabled", BOOL(config_samples_t, enabled), .def_int = 0, .live = 1,
       .label = "Help train the cameras' models",
@@ -1082,6 +1144,10 @@ static const schema_field_t alarm_rule_fields[] = {
               "clip as telegram.photo and telegram.clip say. Each start sends one, after the cooldown." },
     { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
       .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
+    { .key = "hook", STR(config_alarm_rule_t, hook), .def_str = "", .live = 1, .check = check_hook_ref,
+      .label = "Webhook",
+      .help = "The webhook (hooks[].name) the alarm is sent to as it starts (and ends, as the hook says), "
+              "all for every hook, empty for none. Each start sends, after the cooldown." },
     { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .live = 1, .label = "PTZ camera", .help = "CAMn that goes to ptz_preset when the alarm starts; 0: none." },
     { .key = "ptz_preset", STR(config_alarm_rule_t, ptz_preset), .def_str = "", .live = 1, .check = check_word,
@@ -1892,6 +1958,42 @@ uint64_t config_channels_bits(const char *cameras)
     return m;
 }
 
+int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    char path[48];
+    for (int i = 0; i < c->n_hooks; ++i) {
+        const config_hook_t *h = &c->hooks[i];
+        snprintf(path, sizeof path, "hooks[%d].name", i);
+        if (!strcmp(h->name, "all")) {
+            schema_error(errs, path, "all names every hook in a rule: another name");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->hooks[k].name, h->name)) {
+                schema_error(errs, path, "%s is hooks[%d]'s already", h->name, k);
+                rc = -1;
+            }
+        if (strcmp(h->auth, "none") && !h->token[0]) {
+            snprintf(path, sizeof path, "hooks[%d].token", i);
+            schema_error(errs, path, "%s needs a %s", h->auth, strcmp(h->auth, "basic") ? "token" : "password");
+            rc = -1;
+        }
+    }
+    for (int i = 0; i < c->n_alarm_rules; ++i) {
+        const char *n = c->alarm_rule[i].hook;
+        if (!n[0] || !strcmp(n, "all")) continue;
+        int k = 0;
+        while (k < c->n_hooks && strcmp(c->hooks[k].name, n)) ++k;
+        if (k == c->n_hooks) {
+            snprintf(path, sizeof path, "alarm_rules[%d].hook", i);
+            schema_error(errs, path, "no webhook named %s (hooks)", n);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
@@ -2021,6 +2123,12 @@ static const schema_section_t sections[] = {
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
     OBJECT("telegram", telegram, telegram_fields, "Telegram"),
+    { .key = "hooks", .is_array = 1, .off = offsetof(vigil_config_t, hooks),
+      .count_off = offsetof(vigil_config_t, n_hooks), .item_size = sizeof(config_hook_t),
+      .max_items = CONFIG_HOOKS, .fields = hook_fields, .n_fields = N(hook_fields), .label = "Webhooks",
+      .help = "HTTP requests the alarm rules send (alarm_rules[].hook): Home Assistant, Node-RED, n8n, a "
+              "server of your own. Each alarm's start (and end, with on_stop) to its URL, with the alarm in "
+              "the URL and the body as the templates say." },
     OBJECT("samples", samples, samples_fields, "Training samples"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),

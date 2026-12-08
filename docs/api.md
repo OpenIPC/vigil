@@ -169,6 +169,17 @@ defaults, commented.
 | `telegram.enabled`, `token`, `chats` | | off | The Telegram bot the alarm rules' `telegram` action sends through: its token (sealed, `***` in answers), chat ids (`123456`, `-1001234567890`) or `@channel` names separated by commas. |
 | `telegram.photo` | boolean | `true` | A picture of the camera with the message (a camera's alarms). |
 | `telegram.api` | URL | `"https://api.telegram.org"` | The Bot API server: Telegram's, or one of your own (`telegram-bot-api`) where the recorder cannot reach Telegram. |
+| `hooks[]` | array, at most 8 | `[]` | Webhooks: HTTP requests the alarm rules send ([Webhooks](#webhooks)). |
+| `hooks[].name` | `[A-Za-z0-9_-]`, 1..23, required, unique, not `all` | | What `alarm_rules[].hook` names it by. |
+| `hooks[].enabled` | boolean | `true` | Off: nothing is sent to it. |
+| `hooks[].url` | `http://` or `https://`, required | | With placeholders, URL-encoded ([Webhooks](#webhooks)). |
+| `hooks[].method` | `post`, `put`, `get` | `post` | `get` sends no body. |
+| `hooks[].body` | text (line breaks and tabs, no other control characters) | `""` | A template with the same placeholders, JSON-escaped; empty: the alarm as JSON. `application/json` when it starts with `{` or `[`, else `text/plain`. |
+| `hooks[].auth`, `user`, `token` | `none`, `bearer`, `basic`; string; string | `none` | `bearer`: `Authorization: Bearer <token>`; `basic`: `user` and the password in `token`. `token` sealed, `***` in answers; sent back as `***` it is kept (the stored hook's of that name). `bearer` and `basic` need it. |
+| `hooks[].snapshot` | boolean | `false` | A picture of the camera as the alarm starts, sent with it as `multipart/form-data` (`post`, `put`): the body as the field `event`, the JPEG as the file `snapshot`. |
+| `hooks[].on_stop` | boolean | `false` | The alarm's end too (`state` `stop`). |
+| `hooks[].timeout` | seconds 1..60 | 10 | A request that takes longer is given up (and tried once more). |
+| `hooks[].verify_tls` | boolean | `true` | Off: a server's self-signed certificate is taken. |
 | `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
@@ -186,6 +197,7 @@ defaults, commented.
 | `alarm_rules[].latch` | boolean | `false` | Listed (and the buzzer on) after it ends, until acknowledged. |
 | `alarm_rules[].cooldown` | seconds 0..86400 | 30 | A start this soon after the actions ran runs none. |
 | `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `telegram`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)); `telegram`: a message through the `telegram` bot, each start its own. |
+| `alarm_rules[].hook` | a webhook's name, `all`, or `""` | `""` | The webhook the alarm goes to (`hooks[].name`; `all`: every one), each start (and stop, as the hook says) after the cooldown. A name no hook has is refused, and a hook a rule names cannot be removed. |
 | `alarm_rules[].record_cameras` | `"1,3"` | `""` | Channels recorded too. |
 | `alarm_rules[].ptz_camera`, `ptz_preset` | 0..16, string | 0, `""` | A PTZ camera sent to a preset when the alarm starts. |
 | `alarm_actions.popup_secs` | seconds 3..600 | 10 | How long a popup shows its camera full screen. |
@@ -475,7 +487,7 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `telegram`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `telegram`, `hooks`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
@@ -1125,6 +1137,7 @@ the same share or disk); the alarm is listed either way:
 | `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
 | `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
 | `telegram` | A message through the `telegram` bot to each of its chats, each start its own (the rule's `cooldown` keeps a flapping camera from flooding them): the alarm's line (`CAM2 Gate: Motion`), as the caption of a picture of the camera taken as it starts when `telegram.photo` is on, else as text; then, with `telegram.clip`, that many seconds of the camera's recording from the start (and `record.pre_s` before it) once recorded, as a video (or a file Telegram will not play inline). The last message's outcome is in `GET /api/v1/network/services` (`telegram`). |
+| `hook` | The start to the webhook the rule names (`all`: every one enabled), and the stop to those with `on_stop` ([Webhooks](#webhooks)). |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
 | `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
 
@@ -1140,6 +1153,38 @@ the SigmaStar SSR621Q NVR (Xiongmai's NBD80S16S-KL board) GPIO 34
 and its `SystemBeep` drives it; elsewhere none. A GPIO number drives that
 line through `/sys/class/gpio` (`buzzer_active_low` for one that sounds
 low). The Alarm page's Actions has a one-second test.
+
+### Webhooks
+
+`hooks[]` are HTTP requests the alarm rules send (`alarm_rules[].hook`):
+Home Assistant (`https://ha.local:8123/api/webhook/<id>`), Node-RED,
+n8n, a server of one's own. A worker of its own sends them, so the alarm
+engine never waits on the network; the token goes on curl's standard
+input, never its command line, and is never logged.
+
+Placeholders in `url` and `body`: `{camera}` (1-based; 0 the recorder's
+own alarms), `{name}` (the camera's), `{event}` (`motion`,
+`camera_offline`, ... as in `alarm_rules[].source`), `{label}`
+(`Motion`), `{state}` (`start`, `stop`; `test` from Send test), `{time}`
+(Unix seconds), `{iso_time}` (`2026-12-08T14:03:00+01:00`), `{detail}`,
+`{device}` (the recorder's host name), `{id}` (the alarm's number). In the
+URL they are URL-encoded; in the body JSON-escaped, for the inside of a
+JSON string: `{"text": "{name}: {label}"}`. Braces that start no such
+name are kept. Without a `body`, a `post` or `put` sends the alarm as
+JSON:
+
+```json
+{"type": "alarm", "state": "start", "id": 12, "event": "motion", "label": "Motion", "camera": 1,
+ "name": "Gate", "time": 1796709595, "iso_time": "2026-12-08T14:03:15+01:00", "detail": "", "device": "nvr"}
+```
+
+With `snapshot`, a camera's start waits up to 10 s for its picture and goes
+as `multipart/form-data`: the body as the field `event` (with its content
+type), the JPEG as the file `snapshot` (`snapshot.jpg`); without the
+picture, as it would without `snapshot`. A request that gets no answer
+or a 5xx is tried once more 5 s later; any other status than 2xx is a
+failure. Each hook's last outcome (`HTTP 200`, `HTTP 401`, curl's words)
+is in `GET /api/v1/network/services` (`hooks`), the log has the failures.
 
 ### `GET /api/v1/alarms`
 
@@ -1604,10 +1649,11 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/network/wifi/scan` | `{"networks": [{"ssid", "signal", "secured"}]}`; `501` without `iw`. |
 | `GET /api/v1/network/lte` | `{"present", "interface", "driver", "profile", "modems": [{"usb_id", "name", "driver", "profile", "bound"}], "status"}` |
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
-| `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
+| `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `hooks` (each webhook set: `{"name", "enabled", "last", "ok", "result"}`, `last` 0 when none was sent since vigild started), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
 | `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
 | `POST /api/v1/network/ddns/update`, `/network/smtp/test`, `/network/telegram/test` | `202`: an update now, a test mail, a test Telegram message with the settings in force. |
+| `POST /api/v1/network/hooks/<name>/test` | `202`: a test request to that webhook with the settings in force (`state` and `event` `test`, camera 0); `404` for no such hook. |
 | `GET /api/v1/system/time` | `{"time", "local", "zone", "tz", "rule": {"std_offset", "dst", "dst_offset", "start": {"month", "week", "wday", "minute"}, "end": {…}}, "rtc", "ntp": {"enabled", "interval", "servers", "last_try", "last_ok", "result"}}`; offsets in minutes east of UTC. |
 | `PUT /api/v1/system/time` | Any of `"zone"` (a name from `/system/zones`), `"tz"` (a POSIX string) or `"rule"` (as above: built into a POSIX string), `"time"` (Unix time: set the clock), `"ntp": {"enabled", "servers", "interval"}`. |
 | `POST /api/v1/system/time/sync` | `202`: synchronise with the NTP servers now. |

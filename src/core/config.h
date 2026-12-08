@@ -235,6 +235,24 @@ typedef struct {
     char api[128];                  /* the Bot API's address: Telegram's, or a server of one's own */
 } config_telegram_t;
 
+/* Webhooks: the alarms' hook action sends each alarm to these
+ * (src/app/hooks.c, docs/api.md "Webhooks"). */
+#define CONFIG_HOOKS 8
+typedef struct {
+    char name[24];                  /* what alarm_rules[].hook names it by */
+    int  enabled;
+    char url[256];                  /* http(s), with {placeholders} (hook_tmpl.h) */
+    char method[8];                 /* "post" | "put" | "get" */
+    char body[512];                 /* a template; "": the alarm as JSON */
+    char auth[8];                   /* "none" | "bearer" | "basic" */
+    char user[64];                  /* basic's */
+    char token[128];                /* the bearer token or basic's password: sealed */
+    int  snapshot;                  /* a picture of the camera with it (multipart) */
+    int  on_stop;                   /* the alarm's end too */
+    int  timeout;                   /* s */
+    int  verify_tls;                /* 0: a self-signed certificate is taken */
+} config_hook_t;
+
 /* Samples to train the cameras' models on, sent to the OpenIPC Club
  * (samples.h, docs/samples.md). */
 typedef struct {
@@ -267,6 +285,7 @@ typedef struct {
     char record_cameras[128];       /* also these, "1,3" (every channel listed fits) */
     int  snapshot, mail, center;
     int  telegram;                  /* a message through the Telegram bot */
+    char hook[24];                  /* a webhook's name, "all", or "" none */
     int  ptz_camera;                /* 1-based; 0 none */
     char ptz_preset[32];
 } config_alarm_rule_t;
@@ -457,6 +476,8 @@ typedef struct {
     config_upnp_t   upnp;
     config_smtp_t   smtp;
     config_telegram_t telegram;
+    int             n_hooks;
+    config_hook_t   hooks[CONFIG_HOOKS];
     config_samples_t samples;
     config_alarm_t  alarm;
     int             n_alarm_rules;
@@ -552,6 +573,9 @@ int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
 /* quota: names unique, a channel in one quota at most. 0, or -1 with
  * the error at the later one's path. config_put_json checks it. */
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
+/* The webhooks' names unique (and not "all"), a secret where auth needs
+ * one, each rule's hook one of them. */
+int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */

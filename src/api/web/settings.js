@@ -877,6 +877,84 @@
     else if (s && s.note) pane.appendChild(h('p.muted', s.note));
   }
 
+  // Webhooks (hooks[]): a row each with its last request (GET
+  // /network/services), Edit in a form under the list, Test, Remove asked
+  // first; the alarm rules pick a hook by name (on the recorder's Alarm page).
+  async function hooksPage(pane) {
+    const s = (await sections()).hooks;
+    let items = await VG.get('/config/hooks');
+    title(pane, 'Webhooks', s.help);
+    const list = h('div.scroll'), editor = h('div');
+    const add = h('button', { type: 'button', on: { click: () => edit(items.length) } }, icon('plus'), ' Add webhook');
+    pane.appendChild(list);
+    pane.appendChild(h('div.acts', add));
+    pane.appendChild(editor);
+    async function draw() {
+      const r = await VG.api('GET', '/network/services');
+      const st = (r.ok && r.data.hooks) || [];
+      list.textContent = '';
+      if (r.ok && r.data.curl === false) list.appendChild(h('p.lv-warning', 'This firmware has no curl: nothing can be sent.'));
+      if (!items.length) { list.appendChild(h('p.muted', 'No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules on the recorder).')); return; }
+      list.appendChild(h('table.t', h('thead', h('tr', ['Name', 'URL', 'Last request', ''].map((x) => h('th', x)))),
+        h('tbody', items.map((it, i) => {
+          const x = st.find((y) => y.name === it.name) || {};
+          const last = !it.enabled ? h('span.muted', 'off') : !x.last ? h('span.muted', 'none yet')
+            : h('span', { class: x.ok ? 'lv-good' : 'lv-failing' }, fmtTime(x.last) + ', ' + (x.result || (x.ok ? 'ok' : 'failed')));
+          return h('tr', { dataset: { hook: it.name } }, h('td', { class: it.enabled ? '' : 'muted' }, it.name), h('td.muted', it.url), h('td', last),
+            h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, 'Edit'), ' ',
+              h('button', { type: 'button', on: { click: () => test(it.name) } }, 'Test'), ' ',
+              h('button', { type: 'button', on: { click: () => remove(i) } }, 'Remove')));
+        }))));
+    }
+    function edit(i) {
+      editor.textContent = '';
+      const fresh = i >= items.length;
+      const doc = fresh ? Object.fromEntries(s.fields.map((f) => [f.key, f.default])) : items[i];
+      const f = objForm(s, doc);
+      editor.appendChild(h('h4', fresh ? 'New webhook' : 'Webhook ' + doc.name));
+      editor.appendChild(f.el);
+      editor.appendChild(saveBar(async () => {
+        const next = items.slice();
+        next[i] = f.collect();
+        const r = await VG.api('PUT', '/config/hooks', next);
+        if (!r.ok) {
+          // The errors' paths name the item: hooks[i].url is the form's hooks[].url.
+          showErrors(editor, r);
+          return;
+        }
+        items = r.data;
+        editor.textContent = '';
+        VG.toast('Saved', 'ok');
+        draw();
+      }, () => { editor.textContent = ''; }));
+      editor.scrollIntoView && editor.scrollIntoView({ block: 'nearest' });
+    }
+    async function remove(i) {
+      const ok = await VG.ask({ title: 'Remove the webhook ' + items[i].name + '?', yes: 'Remove',
+        body: h('p', 'An alarm rule that sends to it must be changed first.') });
+      if (!ok) return;
+      const next = items.slice();
+      next.splice(i, 1);
+      const r = await VG.api('PUT', '/config/hooks', next);
+      if (!r.ok) { showErrors(pane, r); return; }
+      items = r.data;
+      editor.textContent = '';
+      draw();
+    }
+    async function test(name) {
+      const r = await VG.api('POST', '/network/hooks/' + encodeURIComponent(name) + '/test');
+      if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
+      if (r.data && r.data.job) {
+        const j = await VG.job(r.data.job);
+        VG.toast(name + ': ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad');
+      }
+      draw();
+    }
+    await draw();
+    const t = setInterval(draw, 5000);
+    return () => clearInterval(t);
+  }
+
   // LLDP: where this recorder is announced and the neighbours heard (GET
   // /network/lldp), under the form.
   async function lldpState(pane) {
@@ -1601,6 +1679,7 @@
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
   S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
   S('network', 'telegram', 'Telegram', 'network', sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }), 65, 'telegram');
+  S('network', 'hooks', 'Webhooks', 'network', hooksPage, 67, 'webhook');
   S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
   S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');

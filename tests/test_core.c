@@ -71,6 +71,7 @@
 #include "schema_yaml.h"
 #include "seg_writer.h"
 #include "lldp.h"
+#include "hook_tmpl.h"
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "sps.h"
@@ -4855,6 +4856,13 @@ static void alm_tg(void *u, int ch, time_t t, const char *text)
     alm_log("telegram %d %lld %s", ch, (long long)t, text);
 }
 
+static void alm_hook(void *u, const char *hook, const alarm_hook_ev_t *ev)
+{
+    (void)u;
+    alm_log("hook %s %s %d %s %u %lld", hook, ev->stop ? "stop" : "start", ev->ch, alarm_src_name(ev->src), ev->id,
+            (long long)ev->time);
+}
+
 static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int camera)
 {
     config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules++];
@@ -4878,7 +4886,7 @@ static void test_alarms(void)
     config_defaults(&c);
     alarm_reset();
     memset(&g_alm, 0, sizeof g_alm);
-    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, alm_tg, NULL };
+    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, alm_tg, alm_hook, NULL };
     alarm_set_ops(&ops);
     CHECK(c.alarm_actions.popup_secs == 10 && c.alarm_actions.buzzer_gpio == -1 && c.alarm_actions.record_post == 30 &&
               c.alarm_actions.mail_interval == 60 && c.n_alarm_rules == 0,
@@ -4914,6 +4922,7 @@ static void test_alarms(void)
     config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
     r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = r->telegram = 1;
     snprintf(r->record_cameras, sizeof r->record_cameras, "4");
+    snprintf(r->hook, sizeof r->hook, "ha");
     r->ptz_camera = 3;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
     config_alarm_rule_t *off = alm_rule(&c, "motion", 2);
@@ -4934,13 +4943,18 @@ static void test_alarms(void)
     CHECK(n == 1 && l[0].ch == 0 && l[0].armed && l[0].rule == 0 &&
               l[0].actions == (ALARM_ACT_POPUP | ALARM_ACT_TOAST | ALARM_ACT_BUZZER | ALARM_ACT_RECORD |
                                ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ |
-                               ALARM_ACT_TELEGRAM),
+                               ALARM_ACT_TELEGRAM | ALARM_ACT_HOOK),
           "CAM1: every camera's rule, every action (%d, %x)", n, n ? l[0].actions : 0);
     {
         char tg[96];
         snprintf(tg, sizeof tg, "telegram 0 %lld ", (long long)t);
         CHECK(alm_count("telegram ") == 1 && alm_count(tg) == 1 && strstr(alm_find("telegram "), "Motion (VideoMotion)"),
               "telegram: the alarm's line, its channel and start, once: %s", alm_find("telegram "));
+    }
+    {
+        char hk[96];
+        snprintf(hk, sizeof hk, "hook ha start 0 motion %u %lld", l[0].id, (long long)t);
+        CHECK(alm_count("hook ") == 1 && alm_count(hk) == 1, "the webhook ha: the start, once: %s", alm_find("hook "));
     }
     char want[96];
     snprintf(want, sizeof want, "record 0 %lld", (long long)t + 30);
@@ -4983,6 +4997,8 @@ static void test_alarms(void)
     CHECK(alm_count(want) == 1 && alm_count("post ") == 3 && strstr(alm_find("post "), "\"state\":\"stop\"") &&
               g_alm.buzzer == 0 && alm_listed(l, 16) == 0,
           "stopped: the center told, recording winds down, the buzzer off, nothing listed");
+    CHECK(alm_count("hook ha stop ") == 3 && alm_count("hook ha stop 0 motion") == 1,
+          "the webhook told of each stop that ran actions (its own on_stop decides): %d", alm_count("hook ha stop "));
 
     /* The cooldown: a start within it runs nothing. */
     g_alm.n = 0;
@@ -7053,6 +7069,97 @@ static void test_analog_worker(void)
 
 /* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
  * 802.1 PVID; the shutdown frame; malformed ones refused. */
+static void test_hook_tmpl(void)
+{
+    hook_vars_t v = { .id = 7, .camera = 2, .name = "Gate \"A\"", .event = "motion", .label = "Motion",
+                      .state = "start", .time = 1800000000, .detail = "line\nbreak & more", .device = "nvr" };
+    char out[512];
+    CHECK(hook_render("https://h/api?cam={camera}&n={name}&e={event}&d={detail}&x={nope}", &v, HOOK_ESC_URL, out,
+                      sizeof out) == 0 &&
+              !strcmp(out, "https://h/api?cam=2&n=Gate%20%22A%22&e=motion&d=line%0Abreak%20%26%20more&x={nope}"),
+          "URL: values URL-encoded, an unknown name kept: %s", out);
+    CHECK(hook_render("{\"text\": \"{name}: {label} ({detail}) #{id} {state} {time}\", \"k\": {camera}}", &v,
+                      HOOK_ESC_JSON, out, sizeof out) == 0 &&
+              !strcmp(out, "{\"text\": \"Gate \\\"A\\\": Motion (line\\nbreak & more) #7 start 1800000000\", \"k\": 2}"),
+          "body: JSON's braces kept, values JSON-escaped: %s", out);
+    char small[8];
+    CHECK(hook_render("{event}{event}", &v, HOOK_ESC_URL, small, sizeof small) < 0 && strlen(small) == 7,
+          "too long: -1, cut: %s", small);
+    CHECK(hook_render("{iso_time}", &v, HOOK_ESC_JSON, out, sizeof out) == 0 && strlen(out) == 25 && out[10] == 'T' &&
+              out[22] == ':',
+          "iso_time with its offset: %s", out);
+    char *b = hook_default_body(&v);
+    cJSON *j = b ? cJSON_Parse(b) : NULL;
+    CHECK(j && !strcmp(cJSON_GetObjectItem(j, "event")->valuestring, "motion") &&
+              cJSON_GetObjectItem(j, "camera")->valueint == 2 && !strcmp(cJSON_GetObjectItem(j, "name")->valuestring, "Gate \"A\"") &&
+              !strcmp(cJSON_GetObjectItem(j, "state")->valuestring, "start") &&
+              cJSON_GetObjectItem(j, "id")->valueint == 7,
+          "the default body: the alarm as JSON: %s", b ? b : "(none)");
+    cJSON_Delete(j);
+    free(b);
+    CHECK(!strcmp(hook_content_type("  {\"a\":1}"), "application/json") && !strcmp(hook_content_type("[1]"),
+              "application/json") && !strcmp(hook_content_type("alarm!"), "text/plain"),
+          "content types");
+
+    /* The configuration: names unique and not all, a secret where auth needs it, rules naming hooks there are. */
+    static vigil_config_t c;
+    schema_errors_t e = { 0 };
+    char dir[] = "/tmp/vigil-hook-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "record:\n  path: \"\"\n");
+    CHECK(config_init(path) == 0, "a store of its own");
+#define PUT(sec, js) (memset(&e, 0, sizeof e), config_put_json(sec, js, strlen(js), &e))
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/api/webhook/{event}\"}]") == CONFIG_OK,
+          "a hook: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].method, "post") && c.hooks[0].enabled && c.hooks[0].timeout == 10 &&
+              c.hooks[0].verify_tls && !strcmp(c.hooks[0].auth, "none") && !c.hooks[0].on_stop,
+          "its defaults");
+    CHECK(PUT("hooks", "[{\"name\":\"all\",\"url\":\"http://x/\"}]") != CONFIG_OK, "all is no hook's name");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"http://x/\"},{\"name\":\"a\",\"url\":\"http://y/\"}]") !=
+              CONFIG_OK && e.n && strstr(e.e[0].path, "hooks[1].name"),
+          "two named the same refused");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"http://x/\",\"auth\":\"bearer\"}]") != CONFIG_OK &&
+              e.n && strstr(e.e[0].path, "token"),
+          "bearer without a token refused");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"ftp://x/\"}]") != CONFIG_OK, "not http(s) refused");
+    CHECK(PUT("alarm_rules", "[{\"source\":\"motion\",\"hook\":\"nope\"}]") != CONFIG_OK, "a rule naming no hook refused");
+    CHECK(PUT("alarm_rules", "[{\"source\":\"human\",\"hook\":\"all\"}]") == CONFIG_OK &&
+              PUT("alarm_rules", "[{\"source\":\"motion\",\"hook\":\"ha\"}]") == CONFIG_OK,
+          "a rule's hook: all, or one there is: %s", e.n ? e.e[0].msg : "");
+    CHECK(PUT("hooks", "[]") != CONFIG_OK && e.n && strstr(e.e[0].path, "alarm_rules[0].hook"),
+          "a hook a rule names cannot go: %s", e.n ? e.e[0].msg : "");
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"tok\"}]") ==
+              CONFIG_OK && PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "the token kept when sent back as ***: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.hooks[0].token, "tok"), "kept: %s", c.hooks[0].token);
+    /* Another hook first: the *** is ha's, found by its name, not its place. */
+    CHECK(PUT("hooks", "[{\"name\":\"nr\",\"url\":\"http://nr/\",\"auth\":\"bearer\",\"token\":\"other\"},"
+                       "{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") == CONFIG_OK,
+          "reordered: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[1].token, "tok") && !strcmp(c.hooks[0].token, "other"),
+          "ha's token followed ha (%s, %s)", c.hooks[0].token, c.hooks[1].token);
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK, "nr removed, ha first");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].token, "tok"), "ha's own token, not nr's (%s)", c.hooks[0].token);
+    CHECK(PUT("hooks", "[{\"name\":\"new\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") !=
+              CONFIG_OK && e.n && strstr(e.e[0].msg, "send the token"),
+          "*** for a hook not stored: refused");
+    char *raw = read_file(path);
+    CHECK(raw && strstr(raw, "token: \"enc:v1:") && !strstr(raw, "\"tok\""), "the token sealed in the file");
+    free(raw);
+    PUT("alarm_rules", "[]");
+    PUT("hooks", "[]");
+#undef PUT
+    unlink(path);
+    rmdir(dir);
+}
+
 static void test_lldp(void)
 {
     lldp_local_t l = { .mac = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 }, .ifname = "eth0", .sysname = "nvr-hall",
@@ -7196,6 +7303,7 @@ int main(int argc, char **argv)
     test_health();
     test_analog_worker();
     test_lldp();
+    test_hook_tmpl();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -17,6 +17,7 @@
 #include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "hook_tmpl.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -648,4 +649,118 @@ bad:
     memset(cfg, 0, ccap);
     free(cfg);
     return -1;
+}
+
+/* ---- webhooks ---------------------------------------------------------------------------- */
+
+int hook_send(const config_hook_t *h, const char *url, const char *body, const char *ctype, const char *photo,
+              int *code, char *msg, size_t cap)
+{
+    *code = 0;
+    if (cap) msg[0] = 0;
+    if (!curl_available()) {
+        snprintf(msg, cap, "this firmware has no curl");
+        return -1;
+    }
+    int get = !strcmp(h->method, "get");
+    char file[512] = "", q[1200], cfg[6144];
+    if (!get && temp_file("hook", body ? body : "", file, sizeof file) < 0) {
+        snprintf(msg, cap, "cannot write to /tmp");
+        return -1;
+    }
+    int rc = -1;
+    size_t l = 0;
+    if (cfg_quote(q, sizeof q, url) < 0) {
+        snprintf(msg, cap, "the URL is too long, or has a line break");
+        goto out;
+    }
+    l += (size_t)snprintf(cfg + l, sizeof cfg - l, "url = \"%s\"\noutput = \"/dev/null\"\n"
+                          "write-out = \"%%{http_code}\"\n", q);
+    if (!get) {
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "request = \"%s\"\n", strcmp(h->method, "put") ? "POST" : "PUT");
+        if (photo && *photo) {
+            if (cfg_quote(q, sizeof q, photo) < 0) goto out;
+            /* `<`: the field's value read from the file, so the body may hold anything. */
+            l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form = \"event=<%s;type=%s\"\n"
+                                  "form = \"snapshot=@%s;type=image/jpeg;filename=snapshot.jpg\"\n",
+                                  file, ctype, q);
+        } else {
+            l += (size_t)snprintf(cfg + l, sizeof cfg - l, "header = \"Content-Type: %s\"\ndata-binary = \"@%s\"\n",
+                                  ctype, file);
+        }
+    }
+    if (!strcmp(h->auth, "bearer") && h->token[0]) {
+        if (cfg_quote(q, sizeof q, h->token) < 0) goto out;
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "header = \"Authorization: Bearer %s\"\n", q);
+    } else if (!strcmp(h->auth, "basic")) {
+        char up[200];
+        snprintf(up, sizeof up, "%s:%s", h->user, h->token);
+        int bad = cfg_quote(q, sizeof q, up);
+        memset(up, 0, sizeof up);
+        if (bad < 0) goto out;
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "user = \"%s\"\n", q);
+    }
+    memset(q, 0, sizeof q);
+    if (!h->verify_tls) l += (size_t)snprintf(cfg + l, sizeof cfg - l, "insecure\n");
+    base_opts(cfg, sizeof cfg, QOS_ALARM);
+    /* After base_opts: the hook's own time, not curl's 60 s. */
+    l = strlen(cfg);
+    int t = h->timeout > 0 ? h->timeout : 10;
+    snprintf(cfg + l, sizeof cfg - l, "max-time = %d\nconnect-timeout = %d\n", t, t < 15 ? t : 15);
+    char out[512];
+    int crc = run_curl(cfg, out, sizeof out);
+    /* write-out's status is the last thing said; curl's error before it. */
+    size_t ol = strlen(out);
+    while (ol && out[ol - 1] >= '0' && out[ol - 1] <= '9') --ol;
+    int c = atoi(out + ol);
+    out[ol] = 0;
+    sys_trim(out);
+    char *sec = h->token[0] ? strstr(out, h->token) : NULL;
+    if (sec) memset(sec, '*', strlen(h->token));
+    if (c >= 100 && c < 600) *code = c;
+    if (c >= 200 && c < 300) {
+        snprintf(msg, cap, "HTTP %d", c);
+        rc = 0;
+    } else if (c >= 100 && c < 600) {
+        snprintf(msg, cap, "HTTP %d", c);
+    } else {
+        snprintf(msg, cap, "%s", out[0] ? out : crc ? "the request failed" : "no answer");
+    }
+out:
+    memset(cfg, 0, sizeof cfg);
+    if (file[0]) unlink(file);
+    if (rc < 0 && !msg[0]) snprintf(msg, cap, "a value has a line break");
+    return rc;
+}
+
+int hook_fire(const config_hook_t *h, const struct hook_vars *v, const char *photo, int *code, char *msg, size_t cap)
+{
+    char url[1024];
+    *code = 0;
+    if (hook_render(h->url, v, HOOK_ESC_URL, url, sizeof url) < 0) {
+        snprintf(msg, cap, "the URL is over %zu bytes with the alarm put in", sizeof url - 1);
+        return -1;
+    }
+    char *body = NULL;
+    if (strcmp(h->method, "get")) {
+        if (h->body[0]) {
+            size_t bcap = strlen(h->body) * 2 + 4096;
+            body = malloc(bcap);
+            if (body && hook_render(h->body, v, HOOK_ESC_JSON, body, bcap) < 0) {
+                free(body);
+                snprintf(msg, cap, "the body is too long with the alarm put in");
+                return -1;
+            }
+        } else {
+            body = hook_default_body(v);
+        }
+        if (!body) {
+            snprintf(msg, cap, "out of memory");
+            return -1;
+        }
+    }
+    int rc = hook_send(h, url, body ? body : "", body ? hook_content_type(body) : "text/plain",
+                       body ? photo : NULL, code, msg, cap);
+    free(body);
+    return rc;
 }

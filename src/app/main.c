@@ -88,6 +88,7 @@
 #include "sys_disk.h"
 #include "snapshot.h"
 #include "telegram.h"
+#include "hooks.h"
 #include "web.h"
 #include "wdog.h"
 #include "hal_zero.h"
@@ -688,9 +689,15 @@ static void alarm_telegram(void *user, int ch, time_t t, const char *text)
     telegram_alarm(ch, t, text);
 }
 
+static void alarm_hook(void *user, const char *hook, const alarm_hook_ev_t *ev)
+{
+    (void)user;
+    hooks_alarm(hook, ev);
+}
+
 static const alarm_ops_t k_alarm_ops = {
     .buzzer = alarm_buzzer, .record = alarm_record, .mail = alarm_mail, .post = alarm_post_center,
-    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot, .telegram = alarm_telegram,
+    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot, .telegram = alarm_telegram, .hook = alarm_hook,
 };
 
 /* The preset names next to the configuration file: /etc/vigil.ptz.json. */
@@ -1132,6 +1139,7 @@ int main(int argc, char **argv)
         cs_set_reconnect(channels_reconnect);
         apply_camset(&running);
         if (telegram_start() < 0) vg_log("telegram: cannot start its worker; no alarm goes to Telegram");
+        if (hooks_start() < 0) vg_log("webhook: cannot start its worker; no alarm goes to a webhook");
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -1179,6 +1187,7 @@ int main(int argc, char **argv)
         api_stop();
         alarm_stop();
         telegram_stop();                /* after the alarms: nothing new is queued */
+        hooks_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
         analog_stop();
         talk_local_shutdown();

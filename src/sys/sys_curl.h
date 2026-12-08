@@ -57,4 +57,18 @@ int http_post_parts(const char *url, const char *bearer, const char *const *fiel
 int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
             size_t cap);
 
+/* A webhook's request (config hooks[], src/app/hooks.c): `url` and
+ * `body` already filled (hook_tmpl.h), `ctype` the body's type; `photo`
+ * (may be NULL; post and put only): the body goes as the form field
+ * event and the JPEG as the file snapshot. The token or password goes
+ * on curl's stdin, never its command line. 0 when the server answered
+ * 2xx; -1 with why ("HTTP 401", curl's words). *code: the status, 0 none. */
+int hook_send(const config_hook_t *h, const char *url, const char *body, const char *ctype, const char *photo,
+              int *code, char *msg, size_t cap);
+/* The same with the hook's templates filled from `v` (hook_tmpl.h): its
+ * URL, and its body or the alarm as JSON. */
+struct hook_vars;
+int hook_fire(const config_hook_t *h, const struct hook_vars *v, const char *photo, int *code, char *msg,
+              size_t cap);
+
 #endif /* SYS_CURL_H */

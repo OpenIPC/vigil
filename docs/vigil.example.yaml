@@ -626,6 +626,46 @@ telegram:
   # Default https://api.telegram.org.
   api: "https://api.telegram.org"
 
+# Webhooks: HTTP requests the alarm rules send (alarm_rules[].hook): Home
+# Assistant, Node-RED, n8n, a server of your own. Each alarm's start (and end,
+# with on_stop) to its URL, with the alarm in the URL and the body as the
+# templates say. At most 8. Each one:
+#   name: Name. What an alarm rule names it by (alarm_rules[].hook): letters,
+#     digits, - and _. Not all. Required.
+#   enabled: Enabled. Off: nothing is sent to it, whatever the rules say.
+#     Default true.
+#   url: URL. http:// or https://, with placeholders put in, URL-encoded:
+#     {camera} (1-based; 0 the recorder's own), {name} (the camera's), {event}
+#     (motion, camera_offline, ...), {label} (Motion), {state} (start, stop),
+#     {time} (Unix seconds), {iso_time}, {detail}, {device} (this recorder's
+#     host name), {id} (the alarm's number). Required.
+#   method: Method. post or put: the body below; get: no body, what it needs
+#     goes in the URL. One of: post, put, get. Default post.
+#   body: Body. A template with the same placeholders, put in JSON-escaped
+#     (inside a JSON string). Empty: the alarm as JSON, {"type": "alarm",
+#     "state", "id", "event", "label", "camera", "name", "time", "detail",
+#     "device"}. Sent as application/json when it starts with { or [, else as
+#     text/plain.
+#   auth: Authentication. bearer: Authorization: Bearer with the token below
+#     (Home Assistant's long-lived token, ...); basic: the user, and the
+#     password in token. One of: none, bearer, basic. Default none.
+#   user: User. basic's user name.
+#   token: Token or password. bearer's token or basic's password. Shown as
+#     ***; sent back as *** it is kept. Sealed in this file
+#     (docs/security.md).
+#   snapshot: Picture. A picture of the camera as the alarm starts, sent with
+#     it as multipart/form-data: the body as the field event, the JPEG as the
+#     file snapshot (post and put; the recorder's own alarms, which have no
+#     camera, go without). Default false.
+#   on_stop: Alarm's end too. Also when the alarm ends ({state} stop);
+#     otherwise only its start. Default false.
+#   timeout: Timeout (s). A request that takes longer is given up (and tried
+#     once more). 1..60, default 10.
+#   verify_tls: Check the certificate. https: the server's certificate is
+#     checked against the firmware's CA bundle. Off for a server of your own
+#     with a self-signed one. Default true.
+hooks: []
+
 # Training samples
 samples:
   # Help train the cameras' models: Sends the cameras' detections worth
@@ -721,6 +761,9 @@ alarm:
 #     false.
 #   center: Alarm center. The alarm's start and stop POSTed as JSON to the
 #     alarm center (alarm.host). Default false.
+#   hook: Webhook. The webhook (hooks[].name) the alarm is sent to as it
+#     starts (and ends, as the hook says), all for every hook, empty for none.
+#     Each start sends, after the cooldown.
 #   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
 #     starts; 0: none. 0 up to the device's channels, default 0.
 #   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
@@ -746,6 +789,7 @@ alarm_rules:
     mail: false
     telegram: false
     center: false
+    hook: ""
     ptz_camera: 0
     ptz_preset: ""
   - source: disk_error
@@ -769,6 +813,7 @@ alarm_rules:
     mail: true
     telegram: false
     center: false
+    hook: ""
     ptz_camera: 0
     ptz_preset: ""
 

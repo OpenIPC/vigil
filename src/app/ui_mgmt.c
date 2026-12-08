@@ -308,6 +308,15 @@ static void telegram_state(ui_svc_t *out)
     svc(out, &s.telegram);
 }
 
+static void hook_state(const char *name, ui_svc_t *out)
+{
+    mgmt_services_t s;
+    mgmt_services(&s);
+    memset(out, 0, sizeof *out);
+    for (int k = 0; k < s.n_hooks; ++k)
+        if (!strcmp(s.hook_name[k], name)) svc(out, &s.hook[k]);
+}
+
 static int nas_test(const ui_nas_t *u, const char *stored)
 {
     config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous };
@@ -1287,6 +1296,7 @@ static const ui_mgmt_t g_mgmt = {
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
     .telegram_state = telegram_state, .telegram_test = mgmt_telegram_test,
+    .hook_state = hook_state, .hook_test = mgmt_hook_test,
     .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
