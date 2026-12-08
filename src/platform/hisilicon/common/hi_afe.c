@@ -36,6 +36,13 @@ static struct {
     volatile unsigned sig_caps[HI_AFE_IN_MAX];
     volatile int    sig_now[HI_AFE_IN_MAX];
     uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];
+    /* The signal thread's second, and per input the one before which
+     * auto follows no other kind: after a switch (or one that failed) it
+     * waits, so a detector that disagrees with the setting, or a set-up
+     * the chip refuses, costs one set-up (hundreds of register writes on
+     * a bit-banged bus) a while, not one every two seconds. A camera
+     * unplugged ends the wait. */
+    unsigned        tick, sig_hold[HI_AFE_IN_MAX];
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -342,6 +349,8 @@ static struct {
 /* Under the lock: input `in` on auto, its camera's kind `sig` detected:
  * the input set to it when it is another the plan takes, seen twice in a
  * row (a camera being plugged in reads as anything for a moment). */
+#define SIG_HOLD_S 30
+
 static void sig_follow(int in, int sig)
 {
     if (in >= g_afe.used || g_afe.sig_want[in] || sig == g_afe.sig_now[in] || !(g_afe.sig_caps[in] & (1u << sig))) {
@@ -355,6 +364,8 @@ static void sig_follow(int in, int sig)
     }
     if (++g_afe.sig_seen_n[in] < 2) return;
     g_afe.sig_seen_n[in] = 0;
+    if (g_afe.tick < g_afe.sig_hold[in]) return;
+    g_afe.sig_hold[in] = g_afe.tick + SIG_HOLD_S;
     sig_apply(in, sig, "its camera's");
 }
 
@@ -383,6 +394,7 @@ static void *sig_main(void *arg)
                 if (!sig) {
                     s->format[0] = 0;
                     s->w = s->h = 0;
+                    g_afe.sig_hold[base + i] = 0;
                 } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[base + i]) {
                     afe_status_t st;
                     if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE) {
@@ -396,8 +408,8 @@ static void *sig_main(void *arg)
             }
             base += d->caps->inputs;
         }
+        g_afe.tick = ++tick;
         pthread_mutex_unlock(&g_afe.lock);
-        ++tick;
         for (int k = 0; k < 10 && !g_sig.stop; ++k) nanosleep(&(struct timespec){ 0, 100 * 1000000L }, NULL);
     }
     return NULL;
