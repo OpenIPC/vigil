@@ -28,6 +28,10 @@ typedef struct {
     int (*protocol)(int in, const char *proto, char *now, unsigned cap);
     int (*send)(int in, int cmd);
     int (*pic_set)(int in, int which, int value);
+    /* hal_analog.h's signal kinds (NULL: none). */
+    unsigned (*sig_caps)(int in);
+    int (*sig_now)(int in);
+    int (*sig_set)(int in, int sig);
 } analog_ops_t;
 
 /* The worker started with the platform's calls (copied). 0, or -1. */
@@ -62,6 +66,17 @@ int analog_coax_send(int ch, int in, int cmd);
 /* Input `in`'s coax protocol ("auto"...), to be given. OK, EOFF or
  * EINVAL; never EBUSY. */
 int analog_coax_protocol(int in, const char *proto);
+/* The signal kinds (HAL_SIG_*): "auto", "cvbs", "ahd", "tvi", "cvi"; and
+ * back (-1: unknown). */
+const char *analog_signal_name(int sig);
+int analog_signal_by_name(const char *name);
+/* The kinds input `in` can be set to now (bit per HAL_SIG_*), the one in
+ * force (HAL_SIG_AUTO: none). 0 before analog_start. Never wait. */
+unsigned analog_signal_caps(int in);
+int analog_signal_now(int in);
+/* Input `in`'s kind (HAL_SIG_*), to be given (the chip set up again for
+ * it). OK, EOFF or EINVAL; never EBUSY. */
+int analog_signal_set(int in, int sig);
 /* Input `in`'s picture adjustment, to be given (only the last of each
  * counts). OK, EOFF or EINVAL; never EBUSY. */
 int analog_pic_set(int in, int which, int value);

@@ -1793,7 +1793,19 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     return r;
 }
 
+static config_rc_t camera_analog(int ch, const int *pic, const char *proto, const char *sig, schema_errors_t *errs);
+
 config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, schema_errors_t *errs)
+{
+    return camera_analog(ch, pic, proto, NULL, errs);
+}
+
+config_rc_t config_camera_signal(int ch, const char *signal, schema_errors_t *errs)
+{
+    return signal ? camera_analog(ch, NULL, NULL, signal, errs) : CONFIG_EINVAL;
+}
+
+static config_rc_t camera_analog(int ch, const int *pic, const char *proto, const char *sig, schema_errors_t *errs)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return CONFIG_EINVAL;
     for (int w = 0; pic && w < 7; ++w)
@@ -1810,11 +1822,12 @@ config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, sche
         config_camera_t *cam = &nc->cameras[ch];
         if (pic) memcpy(cam->pic, pic, sizeof cam->pic);
         if (proto) snprintf(cam->coax_protocol, sizeof cam->coax_protocol, "%s", proto);
+        if (sig) snprintf(cam->signal, sizeof cam->signal, "%s", sig);
         if (schema_validate(&config_schema, nc, errs) < 0) {
             r = CONFIG_EINVAL;
         } else {
             char what[48];
-            snprintf(what, sizeof what, "cameras[%d] picture", ch);
+            snprintf(what, sizeof what, "cameras[%d] %s", ch, sig ? "signal" : "picture");
             r = commit_locked(nc, what, errs);
         }
     }

@@ -391,6 +391,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 /* "": an older file's entry, its letters C, M and - (config_sched_bits). */
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
+static const char *const analog_signals[] = { "auto", "ahd", "cvi", "tvi", "cvbs", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
@@ -599,6 +600,12 @@ static const schema_field_t camera_fields[] = {
       .help = "An analog input: the protocol its camera's controls (UTC: OSD menu, lens) take up the coax. "
               "auto: its format's (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the other "
               "one AHD 720P cameras may take. Set from the UTC Control panel or the API." },
+    { .key = "signal", ENUM(config_camera_t, signal, analog_signals), .def_str = "auto", .live = 1,
+      .internal = 1, .label = "Signal",
+      .help = "An analog input: the kind of signal its camera sends, which its decoder chip is set to. auto: "
+              "the kind the chip detects, followed when another camera is plugged in. ahd, cvi (HD-CVI), "
+              "tvi (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set from the plate "
+              "beside the channel's name in the live view, or the API (/api/v1/channels/N/signal)." },
 };
 
 static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",

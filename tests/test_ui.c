@@ -10234,6 +10234,24 @@ static int ax_pic_save(int ch, const int *v)
     return 0;
 }
 
+/* CAM2's signal kind: AHD, CVI and TVI offered (an HD Mode's), the chip
+ * finding AHD; what is saved, logged. */
+static int g_ax_sig;
+static int ax_sig_get(int ch, int *want, int *now, unsigned *offered)
+{
+    if (ch != 1) return -1;
+    *want = g_ax_sig;
+    *now = g_ax_sig ? g_ax_sig : UI_SIG_AHD;
+    *offered = 1u << UI_SIG_AHD | 1u << UI_SIG_CVI | 1u << UI_SIG_TVI;
+    return 0;
+}
+static int ax_sig_save(int ch, int sig)
+{
+    ax_log("signal %d %d%c", ch, sig, ' ');
+    g_ax_sig = sig;
+    return 0;
+}
+
 static void fake_analog(int on)
 {
     static int (*was_analog)(int);
@@ -10250,11 +10268,54 @@ static void fake_analog(int on)
     g_model.pic_get = on ? ax_pic_get : NULL;
     g_model.pic_preview = on ? ax_pic_preview : NULL;
     g_model.pic_save = on ? ax_pic_save : NULL;
+    g_model.sig_get = on ? ax_sig_get : NULL;
+    g_model.sig_save = on ? ax_sig_save : NULL;
+    g_ax_sig = UI_SIG_AUTO;
     g_ax_log[0] = 0;
     g_ax_seq = 0;
     g_ax_last = -1;
     g_ax_saves = 0;
     for (int w = 0; w < UI_PICS; ++w) g_ax_pic[w] = g_ax_saved[w] = UI_PIC_DEFAULT;
+}
+
+/* The signal's plate beside CAM2's name: the kind the chip found while
+ * on auto; each click the next kind offered, saved; after the last, auto
+ * again. CAM1 (IP) has none. */
+static void test_signal_plate(void)
+{
+    run(VG_DURATION_TOAST);
+    fake_analog(1);
+    run(1100);                                  /* the plates' once a second */
+    lv_obj_t *p = find("AHD", 0);
+    CHECK(p && !find("CVI", 0) && !find("TVI", 0) && !find("CVBS", 0),
+          "CAM2's plate: AHD, the kind found (auto); none on CAM1");
+    lv_obj_t *name = find("CAM2", 1);
+    if (p && name) {
+        lv_area_t a, b;
+        lv_obj_get_coords(lv_obj_get_parent(p), &a);
+        lv_obj_get_coords(name, &b);
+        CHECK(a.x1 > b.x2 && a.x1 - b.x2 < 20 && a.y1 < b.y2 && a.y2 > b.y1,
+              "right of the name, on its line (%d..%d past %d)", (int)a.x1, (int)a.x2, (int)b.x2);
+    }
+    shot("live_signal_auto");
+    g_ax_log[0] = 0;
+    static const char *const want[] = { "AHD", "CVI", "TVI", "AHD" };
+    for (int k = 0; k < 4; ++k) {
+        lv_obj_t *l = find(k ? want[k - 1] : "AHD", 0);
+        if (l) click_obj(lv_obj_get_parent(l));
+        run(100);
+        CHECK(find(want[k], 0) != NULL, "click %d: %s on the plate", k + 1, want[k]);
+        if (k == 1) shot("live_signal_cvi");
+    }
+    CHECK(!strcmp(g_ax_log, "signal 1 2 ;signal 1 4 ;signal 1 3 ;signal 1 0 ;"),
+          "saved: AHD, CVI, TVI, then auto again (%s)", g_ax_log);
+    CHECK(g_tiles[0].w == 640, "the plate's clicks leave the view as it was");
+    fake_analog(0);
+    run(1100);
+    CHECK(!find("AHD", 0), "no plate without the platform's kinds");
+    click_at(300, 200);                         /* CAM1 selected again, as the tests after expect */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    run(VG_DURATION_TOAST);
 }
 
 static void test_utc_color(void)
@@ -13977,6 +14038,7 @@ int main(int argc, char **argv)
     test_keyboard_dropdown();
     test_ptz();
     test_utc_color();
+    test_signal_plate();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

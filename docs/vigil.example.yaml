@@ -177,6 +177,13 @@ mode:
 #     (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the
 #     other one AHD 720P cameras may take. Set from the UTC Control panel or
 #     the API. One of: auto, pelco, acp16, acp8, tvi, cvi. Default auto.
+#   signal: Signal. An analog input: the kind of signal its camera sends,
+#     which its decoder chip is set to. auto: the kind the chip detects,
+#     followed when another camera is plugged in. ahd, cvi (HD-CVI), tvi
+#     (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set
+#     from the plate beside the channel's name in the live view, or the API
+#     (/api/v1/channels/N/signal). One of: auto, ahd, cvi, tvi, cvbs. Default
+#     auto.
 cameras:
   - protocol: rtsp
     host: "192.168.1.10"
@@ -213,6 +220,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
   - protocol: netip
     host: "192.168.1.11"
     port: 34567
@@ -248,6 +256,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
   - protocol: rtsp
     host: "192.168.1.12"
     port: 554
@@ -283,6 +292,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
 
 # Recording
 record:

@@ -1789,6 +1789,7 @@ static void test_config_file(void)
     snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
     for (int k = 0; k < 2; ++k) {
         snprintf(c.cameras[k].coax_protocol, sizeof c.cameras[k].coax_protocol, "auto");
+        snprintf(c.cameras[k].signal, sizeof c.cameras[k].signal, k ? "cvi" : "auto");
         for (int w = 0; w < 7; ++w) c.cameras[k].pic[w] = 50;
     }
     c.cameras[1].pic[0] = 62;               /* an analog input's brightness, kept */
@@ -1817,7 +1818,8 @@ static void test_config_file(void)
     CHECK(config_load_file(path, &d, &e) == 0, "load what was saved: %s", e.n ? e.e[0].msg : "");
     char *a = config_text(&c), *b = config_text(&d);
     CHECK(a && b && !strcmp(a, b), "round trip:\n%s\n%s", a, b);
-    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8"),
+    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8") &&
+              !strcmp(d.cameras[1].signal, "cvi") && !strcmp(d.cameras[0].signal, "auto"),
           "an analog input's picture and coax protocol kept");
     free(b);
     char *raw = read_file(path);
@@ -6962,6 +6964,7 @@ static struct {
     int             sends, allowed;                 /* send k (1-based) returns once allowed >= k */
     int             pic[ANALOG_INPUTS][HAL_PICS], pics;
     char            proto[ANALOG_INPUTS][8];
+    int             sig[ANALOG_INPUTS], sigs, sig_before_pic;
 } g_an = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
 static unsigned an_caps(int in) { (void)in; return HAL_ANALOG_COAX | HAL_ANALOG_PICTURE; }
@@ -6983,6 +6986,24 @@ static int an_protocol(int in, const char *p, char *now, unsigned cap)
     pthread_mutex_lock(&g_an.lock);
     if (p) snprintf(g_an.proto[in], sizeof g_an.proto[in], "%s", p);
     if (now) snprintf(now, cap, "%s", g_an.proto[in][0] ? g_an.proto[in] : "pelco");
+    pthread_mutex_unlock(&g_an.lock);
+    return 0;
+}
+
+static unsigned an_sig_caps(int in) { (void)in; return 1u << HAL_SIG_AHD | 1u << HAL_SIG_CVI; }
+static int an_sig_now(int in)
+{
+    pthread_mutex_lock(&g_an.lock);
+    int s = g_an.sig[in] ? g_an.sig[in] : HAL_SIG_AHD;
+    pthread_mutex_unlock(&g_an.lock);
+    return s;
+}
+
+static int an_sig_set(int in, int sig)
+{
+    pthread_mutex_lock(&g_an.lock);
+    g_an.sig[in] = sig;
+    if (++g_an.sigs == 1 && !g_an.pics) g_an.sig_before_pic = 1;
     pthread_mutex_unlock(&g_an.lock);
     return 0;
 }
@@ -7020,7 +7041,12 @@ static void an_allow(int k)
 static void test_analog_worker(void)
 {
     static const analog_ops_t ops = { .caps = an_caps, .cmds = an_cmds, .protocol = an_protocol, .send = an_send,
-                                      .pic_set = an_pic };
+                                      .pic_set = an_pic, .sig_caps = an_sig_caps, .sig_now = an_sig_now,
+                                      .sig_set = an_sig_set };
+    CHECK(analog_signal_by_name("cvi") == HAL_SIG_CVI && analog_signal_by_name("auto") == HAL_SIG_AUTO &&
+              analog_signal_by_name("hdcvi") < 0 && !strcmp(analog_signal_name(HAL_SIG_CVBS), "cvbs"),
+          "analog: signal names");
+    CHECK(analog_signal_caps(0) == 0 && analog_signal_set(0, HAL_SIG_CVI) == ANALOG_EOFF, "analog: no signal before start");
     CHECK(analog_start(&ops) == 0, "analog: started");
     analog_last_t l;
 
@@ -7048,7 +7074,10 @@ static void test_analog_worker(void)
     for (int in = 0; in < ANALOG_INPUTS; ++in) {
         for (int w = 0; w < HAL_PICS; ++w) refused += analog_pic_set(in, w, 10 + in + w) != ANALOG_OK;
         refused += analog_coax_protocol(in, in & 1 ? "acp16" : "tvi") != ANALOG_OK;
+        refused += analog_signal_set(in, in & 1 ? HAL_SIG_CVI : HAL_SIG_AUTO) != ANALOG_OK;
     }
+    CHECK(analog_signal_set(0, HAL_SIGS) == ANALOG_EINVAL && analog_signal_set(ANALOG_INPUTS, 0) == ANALOG_EINVAL,
+          "analog: a kind or an input out of range refused");
     CHECK(!refused, "analog: %d of %d picture and protocol settings refused at once", refused, ANALOG_INPUTS * 8);
     CHECK(analog_pic_set(3, 0, 77) == ANALOG_OK, "analog: input 4's brightness again");
     an_allow(3);
@@ -7059,8 +7088,13 @@ static void test_analog_worker(void)
         for (int w = 0; w < HAL_PICS; ++w) wrong += g_an.pic[in][w] != (in == 3 && w == 0 ? 77 : 10 + in + w);
         wrong += strcmp(g_an.proto[in], in & 1 ? "acp16" : "tvi") != 0;
     }
-    int pics = g_an.pics;
+    int pics = g_an.pics, sigs = g_an.sigs, first = g_an.sig_before_pic;
+    for (int in = 0; in < ANALOG_INPUTS; ++in) wrong += g_an.sig[in] != (in & 1 ? HAL_SIG_CVI : HAL_SIG_AUTO);
     pthread_mutex_unlock(&g_an.lock);
+    CHECK(sigs == ANALOG_INPUTS && first, "analog: every input's signal kind given once, before the pictures (%d)", sigs);
+    CHECK(analog_signal_caps(1) == (1u << HAL_SIG_AHD | 1u << HAL_SIG_CVI) && analog_signal_now(1) == HAL_SIG_CVI &&
+              analog_signal_now(0) == HAL_SIG_AHD,
+          "analog: the kinds offered and in force, from the platform");
     CHECK(!wrong && pics == ANALOG_INPUTS * HAL_PICS, "analog: every input's given, the last of each once (%d wrong, %d writes)",
           wrong, pics);
     analog_stop();

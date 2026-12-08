@@ -325,6 +325,32 @@ int hal_pic_set(int in, int which, int value)
     return 0;
 }
 
+/* The signal kinds: every capture input offers AHD, CVI and TVI (an HD
+ * Mode's), set to AHD; AUTO keeps the one in force. Logged as "signal IN
+ * NAME". */
+static int g_sig[CAP_MAX];
+
+unsigned hal_signal_caps(int in)
+{
+    return hal_analog_caps(in) ? (1u << HAL_SIG_AHD) | (1u << HAL_SIG_TVI) | (1u << HAL_SIG_CVI) : 0;
+}
+
+int hal_signal_now(int in)
+{
+    if (!hal_analog_caps(in)) return HAL_SIG_AUTO;
+    return g_sig[in] ? g_sig[in] : HAL_SIG_AHD;
+}
+
+int hal_signal_set(int in, int sig)
+{
+    static const char *const k[HAL_SIGS] = { "auto", "cvbs", "ahd", "tvi", "cvi" };
+    if (!hal_analog_caps(in) || sig < 0 || sig >= HAL_SIGS || (sig && !(hal_signal_caps(in) & (1u << sig))))
+        return -1;
+    if (sig) g_sig[in] = sig;
+    analog_log("signal %d %s", in, 0, 0, k[sig]);
+    return 0;
+}
+
 /* The mode does not change what this platform does. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 

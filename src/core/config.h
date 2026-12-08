@@ -74,6 +74,7 @@ typedef struct {
      * camera's controls take up the coax (hal_analog.h). */
     int  pic[7];
     char coax_protocol[8];          /* "auto" | "pelco" | "acp16" | "acp8" | "tvi" | "cvi" */
+    char signal[8];                 /* "auto" | "ahd" | "cvi" | "tvi" | "cvbs": the kind its camera sends */
 } config_camera_t;
 
 /* The recorder's Mode (chmode.h, Operation > Mode): analog inputs and IP
@@ -765,6 +766,9 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
  * and coax protocol (NULL: kept), saved as config_put_json saves a
  * section, every other setting as it is. ENOENT: no camera there. */
 config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, schema_errors_t *errs);
+/* Channel `ch`'s analog signal kind (cameras[].signal: "auto", "ahd"...),
+ * saved as config_camera_analog saves. */
+config_rc_t config_camera_signal(int ch, const char *signal, schema_errors_t *errs);
 
 /* The settings in force as JSON text (malloc'd; NULL for an unknown
  * section). `redact` hides camera passwords. */

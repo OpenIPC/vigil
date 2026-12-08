@@ -57,4 +57,11 @@ int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
 int hi_afe_coax_send(int in, int cmd);
 int hi_afe_pic_set(int in, int which, int value);
 
+/* hal_analog.h's signal kinds through the chips: in the plan's class,
+ * each input AHD, TVI, CVI or CVBS where the chip has that class in it;
+ * on auto the kind the chip detects, followed. */
+unsigned hi_afe_signal_caps(int in);
+int hi_afe_signal_now(int in);
+int hi_afe_signal_set(int in, int sig);
+
 #endif /* HI_AFE_H */

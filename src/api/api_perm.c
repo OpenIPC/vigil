@@ -85,6 +85,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used]) return PERM_PTZ;
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/signal%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     /* Talking to a camera is heard wherever it stands: its own, apart
      * from watching it; asking whether it can, too. */
     used = 0;

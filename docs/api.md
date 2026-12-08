@@ -2427,7 +2427,8 @@ its coax cable ("UTC"): its own OSD menu, its lens and head, where the
 board's decoder chip has a coax transmitter (the NVP6134C,
 [afe.md](afe.md#coax-the-cameras-controls)); and its picture can be
 adjusted in the decoder chip itself (brightness, contrast...). The
-channel's `caps` in `/api/v1/status` say which: `coax`, `picture`. The
+channel's `caps` in `/api/v1/status` say which: `coax`, `picture`, and
+`signal` where the kind of signal its camera sends can be chosen. The
 commands run one at a time on vigild's worker (a quarter of a second each
 on the chip); a request queues and answers at once.
 
@@ -2474,6 +2475,28 @@ here and on the live view's Color panel, not on the camera form) and the
 main thread applies them; the chip keeps them over a format change. 400
 a value out of range or an unknown member; 404 not an analog input with
 picture adjustments; 409 no camera on the channel. Permission: `cameras`.
+
+### `GET`, `PUT /api/v1/channels/<n>/signal`
+
+```json
+{"channel": 3, "input": 3, "signal": "auto", "now": "ahd", "offered": ["ahd", "tvi", "cvi"]}
+```
+
+The kind of signal the input's decoder chip is set to: AHD, HD-CVI,
+HD-TVI or CVBS, each input on its own (`cameras[].signal`). `signal` is
+the one asked for: `auto` (the default) sets the input to what the chip
+detects on it, at the Mode's start and again when a camera of another
+kind is plugged in (seen twice in a row, a second apart); a kind named
+keeps the input at it. `now` is the kind in force (`""` not set up),
+`offered` the kinds the Mode's picture size has on this chip: AHD, CVI
+and TVI in a 720P, 1080N or 1080P Mode, CVBS in a D1 or 960H one (a CVBS
+camera in an HD Mode, or the reverse, needs another Mode). `PUT
+{"signal": "cvi"}` saves it and the main thread applies it (the chip sets
+the input up again: its picture adjustments and coax protocol follow).
+400 an unknown kind or one not offered; 404 not an analog input whose chip
+can choose; 409 no camera on the channel. Permission: `cameras`. Where it
+is in force so far: Hi3521A / Hi3520DV300 boards (`hi3521a`); hi3520dv200
+keeps the kind most of its cameras send.
 
 ## Talk
 

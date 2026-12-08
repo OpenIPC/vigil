@@ -159,6 +159,8 @@ enum { UI_PIC_BRIGHTNESS, UI_PIC_CONTRAST, UI_PIC_SATURATION, UI_PIC_HUE, UI_PIC
        UI_PIC_V_GAIN, UI_PICS };
 #define UI_PIC_DEFAULT 50
 enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
+/* An analog input's signal kind (hal_analog.h's HAL_SIG_* order). */
+enum { UI_SIG_AUTO, UI_SIG_CVBS, UI_SIG_AHD, UI_SIG_TVI, UI_SIG_CVI, UI_SIGS };
 
 /* ---- alarms (the core's alarm.h) ------------------------------------------------ */
 
@@ -1422,6 +1424,7 @@ enum {
     UI_CAP_CAM_EVENTS = 1u << 4,        /* events the camera reports */
     UI_CAP_COAX = 1u << 5,              /* its controls up the coax (UTC) */
     UI_CAP_PICTURE = 1u << 6,           /* its picture in the decoder chip (Color) */
+    UI_CAP_SIGNAL = 1u << 7,            /* its signal kind in the decoder chip (the tile's plate) */
 };
 
 #define UI_MODE_ROWS 96
@@ -1601,6 +1604,11 @@ typedef struct ui_model {
     int  (*pic_get)(int ch, int *vals);
     int  (*pic_preview)(int ch, int which, int value);
     int  (*pic_save)(int ch, const int *vals);
+    /* Its signal kind (NULL: none): the one asked for and the one in
+     * force (UI_SIG_*; now AUTO: not known), the kinds it can be set to
+     * (bit per UI_SIG_*); one asked for, saved (and in force). 0, or < 0. */
+    int  (*sig_get)(int ch, int *want, int *now, unsigned *offered);
+    int  (*sig_save)(int ch, int sig);
 
     /* The management pages (NULL: none in this build). */
     const ui_mgmt_t *mgmt;

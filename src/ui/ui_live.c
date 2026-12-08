@@ -153,6 +153,11 @@ typedef struct {
     int         ch;
     lv_obj_t   *obj;
     lv_obj_t   *name;                  /* a corner (display.name_position); NULL: none */
+    /* An analog input's signal kind beside the name, a plate with the
+     * kind cut into it ("AHD"): a click goes on to the next kind. NULL:
+     * none (no name, an IP channel's tile). sig_want/sig_now as shown. */
+    lv_obj_t   *sig, *sig_l;
+    int         sig_want, sig_now, sig_on;
     lv_obj_t   *icons, *rec;           /* a corner: REC, then the events */
     lv_obj_t   *ev[N_EVENT_ICONS];
     lv_obj_t   *mid, *mid_l1, *mid_l2; /* centre: the state when there is no picture, outlined */
@@ -527,9 +532,17 @@ static void snap_look(cell_t *c)
 /* The name sharing the icons' line gets `room` px (-1: its own width
  * again, the toolbar down): the toolbar's buttons go first, the name is
  * cut, or hidden when that would leave too little of it to read. */
+static void sig_update(cell_t *c);
+
 static void name_room(cell_t *c, int room)
 {
     if (!c->name || !c->name_line || c->ch < 0) return;
+    /* The signal's plate goes with the name: the toolbar leaves room for
+     * both, the name is cut first. */
+    if (c->sig && c->sig_on && room >= 0) {
+        lv_obj_update_layout(c->sig);
+        room -= lv_obj_get_width(c->sig) + VG_SPACE_XS;
+    }
     if (c->name_cut) {
         lv_obj_set_style_max_width(c->name, c->name_max, 0);
         show(c->name, 1);
@@ -558,6 +571,7 @@ static void toolbar_update(cell_t *c)
     if (!up && !fb) {
         show(c->bar, 0);
         name_room(c, -1);
+        sig_update(c);
         return;
     }
     enum { B_QUICK, B_SNAP, B_TALK, B_SPK };
@@ -597,12 +611,14 @@ static void toolbar_update(cell_t *c)
     if (!n) {
         show(c->bar, 0);
         name_room(c, -1);
+        sig_update(c);
         return;
     }
     osd_place_at(c->bar, L.osd.icons, dx, c->line_dy);
     show(c->bar, 1);
     lv_obj_move_foreground(c->bar);
     name_room(c, room - (n * TB_BTN + (n - 1) * VG_SPACE_XS) - VG_SPACE_SM);
+    sig_update(c);
 }
 
 static cell_t *cell_of(int ch)
@@ -655,10 +671,110 @@ static void tb_quick_cb(lv_event_t *e)
 static void tb_snap_cb(lv_event_t *e) { do_action(ACT_SNAPSHOT, ((cell_t *)lv_event_get_user_data(e))->ch); }
 static void tb_talk_cb(lv_event_t *e) { talk_tile(((cell_t *)lv_event_get_user_data(e))->ch); }
 
+/* ---- the signal kind's plate ---------------------------------------------------- */
+
+static const char *sig_text(int s)
+{
+    static const char *const k[UI_SIGS] = { "AUTO", "CVBS", "AHD", "TVI", "CVI" };
+    return s >= 0 && s < UI_SIGS ? k[s] : "?";
+}
+
+/* The plate as the channel has it now: hidden without a kind to choose
+ * (or without its name, which it stands beside). Auto: the kind the chip
+ * found, cut into a light plate; one chosen: the same in the accent. */
+static void sig_update(cell_t *c)
+{
+    if (!c->sig) return;
+    int want = 0, now = 0;
+    unsigned offered = 0;
+    c->sig_on = c->ch >= 0 && c->name && ui_model()->sig_get &&
+                ui_model()->sig_get(c->ch, &want, &now, &offered) == 0 && offered;
+    if (!c->sig_on || lv_obj_has_flag(c->name, LV_OBJ_FLAG_HIDDEN)) {
+        show(c->sig, 0);
+        return;
+    }
+    if (want != c->sig_want || now != c->sig_now || lv_obj_has_flag(c->sig, LV_OBJ_FLAG_HIDDEN)) {
+        c->sig_want = want;
+        c->sig_now = now;
+        lv_label_set_text(c->sig_l, sig_text(want ? want : now));
+        lv_obj_set_style_bg_color(c->sig, want ? UI_C(ACCENT) : UI_C(TEXT), 0);
+    }
+    show(c->sig, 1);
+    /* Beside the name, on the tile's side of it. */
+    lv_obj_update_layout(c->name);
+    if (pos_right(L.osd.name)) lv_obj_align_to(c->sig, c->name, LV_ALIGN_OUT_LEFT_MID, -VG_SPACE_XS, 0);
+    else lv_obj_align_to(c->sig, c->name, LV_ALIGN_OUT_RIGHT_MID, VG_SPACE_XS, 0);
+}
+
+/* The next kind after the one asked for, in the order auto, AHD, CVI,
+ * TVI, CVBS, among those offered; saved (cameras[].signal). */
+static void sig_next_now(void *arg)
+{
+    int ch = (int)(intptr_t)arg, want = 0, now = 0;
+    unsigned offered = 0;
+    const ui_model_t *m = ui_model();
+    if (!m->sig_get || !m->sig_save || m->sig_get(ch, &want, &now, &offered) || !offered) return;
+    static const int order[] = { UI_SIG_AUTO, UI_SIG_AHD, UI_SIG_CVI, UI_SIG_TVI, UI_SIG_CVBS };
+    int at = 0, n = (int)(sizeof order / sizeof order[0]);
+    for (int k = 0; k < n; ++k)
+        if (order[k] == want) at = k;
+    int next = UI_SIG_AUTO;
+    for (int k = 1; k < n; ++k) {
+        int s = order[(at + k) % n];
+        if (s == UI_SIG_AUTO || (offered & (1u << s))) {
+            next = s;
+            break;
+        }
+    }
+    if (m->sig_save(ch, next) < 0) {
+        ui_toast(UI_TOAST_BAD, "Signal not saved");
+        return;
+    }
+    cell_t *c = cell_of(ch);
+    if (c && c->sig) {
+        c->sig_want = -1;                       /* drawn again */
+        sig_update(c);
+    }
+}
+
+static void sig_click_cb(lv_event_t *e)
+{
+    cell_t *c = lv_event_get_user_data(e);
+    if (c->ch >= 0) ui_with_perm(UI_PERM_CAMERAS, sig_next_now, (void *)(intptr_t)c->ch);
+}
+
+static void sig_create(cell_t *c, lv_obj_t *tile, const lv_font_t *f)
+{
+    if (c->ch < 0 || !c->name) return;
+    c->sig = lv_obj_create(tile);
+    ui_plain(c->sig);
+    lv_obj_set_size(c->sig, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(c->sig, VG_RADIUS_SM, 0);
+    lv_obj_set_style_bg_opa(c->sig, LV_OPA_90, 0);
+    lv_obj_set_style_bg_color(c->sig, UI_C(TEXT), 0);
+    /* Cut in: the tile's own dark through a light plate, a dark rim. */
+    lv_obj_set_style_border_width(c->sig, 1, 0);
+    lv_obj_set_style_border_color(c->sig, UI_C(OUTLINE), 0);
+    lv_obj_set_style_border_opa(c->sig, LV_OPA_60, 0);
+    lv_obj_set_style_pad_hor(c->sig, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_ver(c->sig, 0, 0);
+    lv_obj_add_flag(c->sig, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(c->sig, VG_SPACE_XS);
+    lv_obj_set_style_bg_opa(c->sig, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(c->sig, sig_click_cb, LV_EVENT_CLICKED, c);
+    c->sig_l = lv_label_create(c->sig);
+    lv_obj_set_style_text_font(c->sig_l, f, 0);
+    lv_obj_set_style_text_color(c->sig_l, UI_C(BG), 0);
+    lv_obj_set_style_text_letter_space(c->sig_l, 1, 0);
+    c->sig_want = c->sig_now = -1;
+    lv_obj_add_flag(c->sig, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void cell_update(cell_t *c)
 {
     if (c->ch < 0) {                    /* past the platform's channels */
         if (c->name) show(c->name, 0);
+        if (c->sig) show(c->sig, 0);
         show(c->icons, 0);
         show(c->mid, 0);
         show(c->add, 0);
@@ -674,6 +790,7 @@ static void cell_update(cell_t *c)
         ui_outlined_set_text(c->name, buf);
         ui_outlined_set_color(c->name, empty ? UI_C(TEXT2) : UI_C(TEXT));
     }
+    sig_update(c);
 
     int rec = L.osd.rec && st->recording, any = rec;
     show(c->rec, rec);
@@ -963,6 +1080,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         name_h = lv_font_get_line_height(f) + (osd->name_bg == UI_OSD_BOX ? 2 * VG_SPACE_XS : 0);
         name_dy = clock_offset(g, osd->name, LV_MIN(NAME_W, g->w / 2), name_h);
         osd_place(c->name, osd->name, name_dy);
+        sig_create(c, o, VG_FONT_SM_LV);
     }
 
     /* Icons only, small, in the design tokens' colours; past the name
@@ -1614,6 +1732,12 @@ static void nav_poll_cb(lv_timer_t *t)
     arrows_poll();
     hover_poll();
     if (lv_screen_active() != L.scr) return;
+    /* The signal kinds the chips found come and go without the channel's
+     * state moving: their plates once a second. */
+    static unsigned sig_tick;
+    if (++sig_tick % (1000 / NAV_POLL) == 0)
+        for (int i = 0; i < L.n_cells; ++i)
+            if (L.cells[i].sig) sig_update(&L.cells[i]);
     if (ui_ptz_is_open()) {                     /* the PTZ panel has the screen */
         if (L.nav_shown) nav_show(0);
         return;

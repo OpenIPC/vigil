@@ -25,13 +25,27 @@ static struct {
      * must not wait for the lock (a command holds it a quarter second). */
     uint8_t         coax_want[HI_AFE_IN_MAX];
     volatile unsigned coax_cmds[HI_AFE_IN_MAX];
+    /* The plan's class, frame-rate family and X-format, for an input set
+     * to another signal kind; per input the kind asked for (AFE_SIG_*,
+     * NONE: what the chip detects), the kinds it can take in the plan
+     * and the one it has (read without the lock: hal_signal_caps), and
+     * the kind auto saw last and how many times in a row. */
+    char            cls[8];
+    int             rate30, half;
+    uint8_t         sig_want[HI_AFE_IN_MAX];
+    volatile unsigned sig_caps[HI_AFE_IN_MAX];
+    volatile int    sig_now[HI_AFE_IN_MAX];
+    uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
 /* hal_analog.h's numbers are afe.h's. */
 _Static_assert((int)HAL_COAX_CMDS == (int)AFE_COAX_CMDS && (int)HAL_COAX_MENU_CLOSE == (int)AFE_COAX_MENU_CLOSE &&
                (int)HAL_COAX_PRESET3 == (int)AFE_COAX_PRESET3 && (int)HAL_PICS == (int)AFE_PICS &&
                (int)HAL_PIC_V_GAIN == (int)AFE_PIC_V_GAIN &&
-               (int)HAL_PIC_DEFAULT == (int)AFE_PIC_DEFAULT, "hal_analog.h and afe.h number alike");
+               (int)HAL_PIC_DEFAULT == (int)AFE_PIC_DEFAULT && (int)HAL_SIG_AUTO == (int)AFE_SIG_NONE &&
+               (int)HAL_SIG_CVBS == (int)AFE_SIG_CVBS && (int)HAL_SIG_AHD == (int)AFE_SIG_AHD &&
+               (int)HAL_SIG_TVI == (int)AFE_SIG_TVI && (int)HAL_SIG_CVI == (int)AFE_SIG_CVI,
+               "hal_analog.h and afe.h number alike");
 
 /* Input `in` (counted over the chips in address order) as a chip and its
  * own input; NULL when there is none. Under the lock, or after the probe
@@ -54,6 +68,98 @@ static void coax_cache(void)
         afe_dev_t *d = afe_input(in, &i);
         g_afe.coax_cmds[in] = d ? afe_coax_cmds(d, i, g_afe.coax_want[in]) : 0;
     }
+}
+
+/* ---- the signal kind of each input ----------------------------------------- */
+
+static const char *sig_name(int s)
+{
+    static const char *const k[] = { "auto", "CVBS", "AHD", "TVI", "CVI" };
+    return s >= 0 && s < (int)(sizeof k / sizeof k[0]) ? k[s] : "?";
+}
+
+/* Under the lock: the format of kind `sig` the plan's class takes on
+ * chip `d` with the plan's picture (its X-format alike), AFE_FMT_NONE
+ * when there is none: CVBS is no 1080N, AHD no 960H. */
+static afe_fmt_t sig_fmt(const afe_dev_t *d, int sig)
+{
+    int half = 0;
+    afe_fmt_t f = afe_fmt_for(d->caps, g_afe.cls, g_afe.rate30, sig, &half);
+    return f != AFE_FMT_NONE && afe_fmt_info(f)->signal == sig && half == g_afe.half ? f : AFE_FMT_NONE;
+}
+
+/* Under the lock: input `in` (in the plan) set to kind `sig`. 0, or -1. */
+static int sig_apply(int in, int sig, const char *why)
+{
+    int i;
+    afe_dev_t *d = afe_input(in, &i);
+    afe_fmt_t f = d ? sig_fmt(d, sig) : AFE_FMT_NONE;
+    if (f == AFE_FMT_NONE) return -1;
+    if (d->fmt[i] != f) {
+        int e = afe_set_input(d, i, f);
+        if (e) {
+            fprintf(stderr, "%s: input %d: %s: %s\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, afe_strerror(e));
+            return -1;
+        }
+        fprintf(stderr, "%s: input %d: %s (%s)\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, why);
+        coax_cache();
+    }
+    g_afe.sig_now[in] = sig;
+    return 0;
+}
+
+/* Under the lock: after the plan's set-up, each input's kinds and the
+ * one it has, then the one asked for, or the one its camera sends. */
+static void sig_bringup(const afe_plan_t *p)
+{
+    g_afe.half = p->half;
+    g_afe.rate30 = afe_fmt_info(p->in)->fps_num > 25 * afe_fmt_info(p->in)->fps_den + 1;
+    for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
+        int i;
+        afe_dev_t *d = in < p->inputs ? afe_input(in, &i) : NULL;
+        unsigned caps = 0;
+        for (int s = AFE_SIG_CVBS; d && s <= AFE_SIG_CVI; ++s)
+            if (sig_fmt(d, s) != AFE_FMT_NONE) caps |= 1u << s;
+        g_afe.sig_caps[in] = caps;
+        g_afe.sig_now[in] = d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE;
+        g_afe.sig_seen_n[in] = 0;
+        if (!d) continue;
+        int want = g_afe.sig_want[in];
+        afe_status_t st;
+        if (want && (caps & (1u << want)))
+            sig_apply(in, want, "chosen");
+        else if (!want && afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE && !st.novideo &&
+                 (caps & (1u << afe_fmt_info(st.fmt)->signal)))
+            sig_apply(in, afe_fmt_info(st.fmt)->signal, "its camera's");
+    }
+}
+
+unsigned hi_afe_signal_caps(int in) { return in >= 0 && in < HI_AFE_IN_MAX ? g_afe.sig_caps[in] : 0; }
+
+int hi_afe_signal_now(int in) { return in >= 0 && in < HI_AFE_IN_MAX ? g_afe.sig_now[in] : AFE_SIG_NONE; }
+
+int hi_afe_signal_set(int in, int sig)
+{
+    if (in < 0 || in >= HI_AFE_IN_MAX || sig < AFE_SIG_NONE || sig > AFE_SIG_CVI) return -1;
+    int rc = 0;
+    pthread_mutex_lock(&g_afe.lock);
+    int i;
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d) rc = -1;
+    else if (in >= g_afe.used) g_afe.sig_want[in] = (uint8_t)sig;    /* for the next set-up */
+    else if (sig && !(g_afe.sig_caps[in] & (1u << sig))) rc = -1;
+    else {
+        g_afe.sig_want[in] = (uint8_t)sig;
+        g_afe.sig_seen_n[in] = 0;
+        afe_status_t st;
+        if (sig) rc = sig_apply(in, sig, "chosen");
+        else if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE && !st.novideo &&
+                 (g_afe.sig_caps[in] & (1u << afe_fmt_info(st.fmt)->signal)))
+            sig_apply(in, afe_fmt_info(st.fmt)->signal, "its camera's");
+    }
+    pthread_mutex_unlock(&g_afe.lock);
+    if (rc) fprintf(stderr, "%s: input %d: %s refused\n", g_afe.soc, in + 1, sig_name(sig));
+    return rc;
 }
 
 int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int hisi,
@@ -148,6 +254,8 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
             p->inputs, afe_fmt_info(p->pic)->label, votes, votes == 1 ? "" : "s", p->mux, p->nport,
             p->nport == 1 ? "" : "s", p->rate_khz, p->dual_edge ? " on both clock edges" : "");
     g_afe.used = p->inputs;
+    snprintf(g_afe.cls, sizeof g_afe.cls, "%s", cls);
+    sig_bringup(p);
     coax_cache();
     rc = 0;
 out:
@@ -228,6 +336,25 @@ static struct {
     volatile int stop;
 } g_sig;
 
+/* Under the lock: input `in` on auto, its camera's kind `sig` detected:
+ * the input set to it when it is another the plan takes, seen twice in a
+ * row (a camera being plugged in reads as anything for a moment). */
+static void sig_follow(int in, int sig)
+{
+    if (in >= g_afe.used || g_afe.sig_want[in] || sig == g_afe.sig_now[in] || !(g_afe.sig_caps[in] & (1u << sig))) {
+        g_afe.sig_seen_n[in] = 0;
+        return;
+    }
+    if (g_afe.sig_seen[in] != sig) {
+        g_afe.sig_seen[in] = (uint8_t)sig;
+        g_afe.sig_seen_n[in] = 1;
+        return;
+    }
+    if (++g_afe.sig_seen_n[in] < 2) return;
+    g_afe.sig_seen_n[in] = 0;
+    sig_apply(in, sig, "its camera's");
+}
+
 /* Once a second: video loss of every chip (one register each); the format
  * of an input with a signal every few seconds, and at once when one comes. */
 static void *sig_main(void *arg)
@@ -253,13 +380,14 @@ static void *sig_main(void *arg)
                 if (!sig) {
                     s->format[0] = 0;
                     s->w = s->h = 0;
-                } else if (!was || tick % 5 == 0) {
+                } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[base + i]) {
                     afe_status_t st;
                     if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE) {
                         const afe_fmt_info_t *fi = afe_fmt_info(st.fmt);
                         snprintf(s->format, sizeof s->format, "%s", fi->label);
                         s->w = fi->w;
                         s->h = fi->h;
+                        sig_follow(base + i, fi->signal);
                     }
                 }
             }
@@ -288,6 +416,10 @@ void hi_afe_signal_stop(void)
     }
     pthread_mutex_lock(&g_afe.lock);
     g_afe.used = 0;
+    for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
+        g_afe.sig_caps[in] = 0;
+        g_afe.sig_now[in] = AFE_SIG_NONE;
+    }
     pthread_mutex_unlock(&g_afe.lock);
 }
 

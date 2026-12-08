@@ -1664,6 +1664,21 @@ camera's own: Camera settings.)
 
 ![Color](../tests/ui/color_panel.png)
 
+**The signal's plate.** Beside an analog channel's name, where its
+decoder chip can choose (the channel's `signal` capability), a small
+plate says the kind of signal the input is set to, cut into it: **AHD**,
+**CVI**, **TVI** or **CVBS**. Light while on auto (the kind the chip
+detected on the input, followed when another camera is plugged in); in
+the accent colour once one is chosen. A click goes on to the next kind
+the Mode offers, in the order auto, AHD, CVI, TVI, CVBS, and back to auto
+after the last; each is saved (`cameras[].signal`) and the chip set up
+again at once. When the toolbar shares the name's line, the name is cut
+before the plate goes. It asks for the `cameras` permission.
+([api.md](api.md#get-put-apiv1channelsnsignal) has what each Mode offers.)
+
+![The plate on auto](../tests/ui/live_signal_auto.png)
+![CVI chosen](../tests/ui/live_signal_cvi.png)
+
 ## Login and Exit
 
 **Exit**, the context menu's last item, offers Logout, Reboot, Shutdown and

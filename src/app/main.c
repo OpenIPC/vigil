@@ -527,8 +527,10 @@ static void apply_analog(const vigil_config_t *c)
 {
     static int pic[ANALOG_INPUTS][HAL_PICS], seen;
     static char proto[ANALOG_INPUTS][8];
+    static int sig[ANALOG_INPUTS];
     if (!seen) {
         memset(pic, 0xFF, sizeof pic);          /* -1: never applied */
+        memset(sig, 0xFF, sizeof sig);
         seen = 1;
     }
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
@@ -540,12 +542,14 @@ static void apply_analog(const vigil_config_t *c)
         const char *p = cam->coax_protocol[0] ? cam->coax_protocol : "auto";
         if (strcmp(proto[in], p) && analog_coax_protocol(in, p) == ANALOG_OK)
             snprintf(proto[in], sizeof proto[in], "%s", p);
+        int s = analog_signal_by_name(cam->signal[0] ? cam->signal : "auto");
+        if (s >= 0 && sig[in] != s && analog_signal_set(in, s) == ANALOG_OK) sig[in] = s;
     }
 }
 
 static const analog_ops_t k_analog_ops = {
     .caps = hal_analog_caps, .cmds = hal_coax_cmds, .protocol = hal_coax_protocol, .send = hal_coax_send,
-    .pic_set = hal_pic_set,
+    .pic_set = hal_pic_set, .sig_caps = hal_signal_caps, .sig_now = hal_signal_now, .sig_set = hal_signal_set,
 };
 
 /* The cameras as the PTZ core takes them (ptz_apply). */
@@ -1023,6 +1027,7 @@ int main(int argc, char **argv)
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");
             snprintf(cam->coax_protocol, sizeof cam->coax_protocol, "auto");
+            snprintf(cam->signal, sizeof cam->signal, "auto");
             for (int k = 0; k < HAL_PICS; ++k) cam->pic[k] = HAL_PIC_DEFAULT;
         }
     }
