@@ -141,12 +141,11 @@ as if live, and the tile says why until the next picture comes:
 
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
-tile) opens Manual add's window for that channel ("Add channel 7"), over
-the Channels page as the context menu's Channels opens it (and with the
-same `cameras` permission), that channel marked and scrolled into view:
-Back goes there, where a device found goes straight to the channel (Add,
-or "Add checked" on its row). Saving puts the camera at that position,
-the slots before it staying empty. There is a tile for
+tile) opens the Channels page as the context menu's Channels opens it
+(with the same `cameras` permission), that channel marked and scrolled
+into view: a device found goes straight to the channel (Add, or "Add
+checked" on its row), and Manual add adds one there. Saving puts the
+camera at that position, the slots before it staying empty. There is a tile for
 every channel the platform shows (`hal_caps()->max_channels`), paged by
 the layout. A tile flashes when its camera has an event.
 
@@ -2429,7 +2428,7 @@ zone, the user editor),
 `display.png`, `system.png`, `help-f1.png`, and since then the page
 arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
-`camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
+`channels-from-plus.png`, the Channel info page (`channel-info.png`,
 `channel-info-16.png`), the Logs screen (`logs-alarms.png`,
 `logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a

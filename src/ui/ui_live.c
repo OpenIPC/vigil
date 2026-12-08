@@ -753,15 +753,19 @@ static void sig_create(cell_t *c, lv_obj_t *tile, const lv_font_t *f)
     c->sig = lv_obj_create(tile);
     ui_plain(c->sig);
     lv_obj_set_size(c->sig, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(c->sig, VG_RADIUS_SM, 0);
     lv_obj_set_style_bg_opa(c->sig, LV_OPA_90, 0);
     lv_obj_set_style_bg_color(c->sig, UI_C(TEXT), 0);
     /* Cut in: the tile's own dark through a light plate, a dark rim. */
     lv_obj_set_style_border_width(c->sig, 1, 0);
     lv_obj_set_style_border_color(c->sig, UI_C(OUTLINE), 0);
     lv_obj_set_style_border_opa(c->sig, LV_OPA_60, 0);
-    lv_obj_set_style_pad_hor(c->sig, VG_SPACE_XS, 0);
+    lv_obj_set_style_pad_hor(c->sig, UI_PX(3), 0);
     lv_obj_set_style_pad_ver(c->sig, 0, 0);
+    lv_obj_set_style_radius(c->sig, UI_PX(3), 0);
+    /* 75 % of that, its left edge and middle where they were. */
+    lv_obj_set_style_transform_scale(c->sig, 192, 0);
+    lv_obj_set_style_transform_pivot_x(c->sig, 0, 0);
+    lv_obj_set_style_transform_pivot_y(c->sig, LV_PCT(50), 0);
     lv_obj_add_flag(c->sig, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(c->sig, VG_SPACE_XS);
     lv_obj_set_style_bg_opa(c->sig, LV_OPA_COVER, LV_STATE_PRESSED);
@@ -769,7 +773,7 @@ static void sig_create(cell_t *c, lv_obj_t *tile, const lv_font_t *f)
     c->sig_l = lv_label_create(c->sig);
     lv_obj_set_style_text_font(c->sig_l, f, 0);
     lv_obj_set_style_text_color(c->sig_l, UI_C(BG), 0);
-    lv_obj_set_style_text_letter_space(c->sig_l, 1, 0);
+    lv_obj_set_style_text_letter_space(c->sig_l, 0, 0);
     c->sig_want = c->sig_now = -1;
     lv_obj_add_flag(c->sig, LV_OBJ_FLAG_HIDDEN);
 }
@@ -854,11 +858,9 @@ static void toggle_full_screen(int ch)
 /* After the click's event: the new layout deletes the tile clicked. */
 static void full_screen_async(void *ch) { toggle_full_screen((int)(intptr_t)ch); }
 
-/* An empty tile's "+": the window a camera is added in for this channel,
- * over Channels (as the context menu opens it) with the channel marked,
- * where Back goes for a camera the search finds (after the click's
- * event). */
-static void add_now(void *ch) { ui_channels_add_at((int)(intptr_t)ch); }
+/* An empty tile's "+": Channels, the channel's row marked and in view, its
+ * Add and Manual add putting a camera there (after the click's event). */
+static void add_now(void *ch) { ui_channels_open_at((int)(intptr_t)ch); }
 
 static void add_async(void *ch) { ui_with_perm(UI_PERM_CAMERAS, add_now, ch); }
 
@@ -1084,7 +1086,10 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         name_h = lv_font_get_line_height(f) + (osd->name_bg == UI_OSD_BOX ? 2 * VG_SPACE_XS : 0);
         name_dy = clock_offset(g, osd->name, LV_MIN(NAME_W, g->w / 2), name_h);
         osd_place(c->name, osd->name, name_dy);
-        sig_create(c, o, VG_FONT_SM_LV);
+        /* The plate a size below the name, and smaller still beside the
+         * smallest name: a note on it, not a second title. */
+        int nsz = osd->name_size - (small && osd->name_size > 0);
+        sig_create(c, o, osd_font(nsz > 0 ? nsz - 1 : 0));
     }
 
     /* Icons only, small, in the design tokens' colours; past the name

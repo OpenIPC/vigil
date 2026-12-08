@@ -43,6 +43,9 @@ static struct {
      * a bit-banged bus) a while, not one every two seconds. A camera
      * unplugged ends the wait. */
     unsigned        tick, sig_hold[HI_AFE_IN_MAX];
+    /* Per input the camera format last said not to be the Mode's size
+     * (AFE_FMT_NONE: none), so that it is said once a change. */
+    afe_fmt_t       size_said[HI_AFE_IN_MAX];
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -350,6 +353,25 @@ static struct {
     volatile int stop;
 } g_sig;
 
+/* Under the lock: input `in`'s camera sends `f`: said once when that is
+ * another picture size than the Mode's input class (a 720P camera in a
+ * 1080N Mode: a narrow picture, or none), for the Mode to be changed. */
+static void size_check(int in, afe_fmt_t f)
+{
+    if (in >= g_afe.used || !g_afe.cls[0]) return;
+    const afe_fmt_info_t *fi = afe_fmt_info(f);
+    int same = !strcmp(fi->name, g_afe.cls) ||
+               (fi->signal == AFE_SIG_CVBS && (!strcmp(g_afe.cls, "D1") || !strcmp(g_afe.cls, "960H")));
+    if (same) {
+        g_afe.size_said[in] = AFE_FMT_NONE;
+        return;
+    }
+    if (g_afe.size_said[in] == f) return;
+    g_afe.size_said[in] = f;
+    fprintf(stderr, "%s: input %d: its camera sends %s, the Mode takes %s: a Mode of %s keeps its picture\n",
+            g_afe.soc, in + 1, fi->label, g_afe.cls, fi->signal == AFE_SIG_CVBS ? "D1 or 960H" : fi->name);
+}
+
 /* Under the lock: input `in` on auto, its camera's kind `sig` detected:
  * the input set to it when it is another the plan takes, seen twice in a
  * row (a camera being plugged in reads as anything for a moment). */
@@ -399,6 +421,7 @@ static void *sig_main(void *arg)
                     s->format[0] = 0;
                     s->w = s->h = 0;
                     g_afe.sig_hold[base + i] = 0;
+                    g_afe.size_said[base + i] = AFE_FMT_NONE;
                 } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[base + i]) {
                     afe_status_t st;
                     if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE) {
@@ -407,6 +430,7 @@ static void *sig_main(void *arg)
                         s->w = fi->w;
                         s->h = fi->h;
                         sig_follow(base + i, fi->signal);
+                        size_check(base + i, st.fmt);
                     }
                 }
             }
