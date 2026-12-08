@@ -19,7 +19,7 @@
 #include "hal_mode.h"
 
 #define HI3521A_IN_MAX     8        /* analog inputs: the Hi3521A's 8x720P */
-#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300 bonds two) */
+#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300's too: Sofia uses them) */
 /* A port's byte clock on one edge: 148.5 MHz carries 2x720P or 1x1080P
  * (the data sheets' "144 MHz/148.5 MHz 2x720p TDM inputs for each 8-bit
  * interface"). Both edges of it carry 297 MHz of data, two 1080P: the
@@ -61,8 +61,9 @@ typedef struct {
  * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
  * 1); every other chip's from its first. hi_afe_probe's `wire`. */
 void hi3521a_wire(afe_dev_t *devs, int n);
-/* hi3521a_wire, with an NVP6134 on its port 1 only (the Hi3520DV300
- * boards known: Xiongmai AHB7004T-MH-V2). */
+/* hi3521a_wire, an NVP6134's two ports in order (the Hi3520DV300 boards
+ * known: Xiongmai AHB7004T-MH-V2, two inputs a port as its Sofia runs
+ * them). */
 void hi3520dv300_wire(afe_dev_t *devs, int n);
 
 /* The VI ports of a model. */

@@ -32,14 +32,15 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
-/* As hi3521a_wire, and an NVP6134 on its first port only. Xiongmai's
- * Hi3520DV300 DVR (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62,
- * each with its four inputs 4-mux on the vendor's port 1 (`portsel` 1,
- * vigil's port 0: the vendor numbers the 6134B's two ports 1 and 2), one
- * chip per VI port (its Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 =
- * 0x32, 0xCA = 0x22, 0xCD = 0x66 on both chips, CH0-3 and CH4-7). Taken
- * once for vigil's port 1, which set up 0xC4/0xC5/0xCE: VI read the
- * unconfigured port, green noise and no picture. */
+/* As hi3521a_wire, an NVP6134's two ports in order: the vendor's ports 1
+ * and 2 (`portsel`, vigil's 0 and 1). Xiongmai's Hi3520DV300 DVR
+ * (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62; its Sofia runs
+ * eight 1080N inputs as 2MUX_MIX on both ports of each (its port mode 16
+ * for CAPTURE_SIZE_1080N), VI on four devices, two inputs each, one edge
+ * (Comm_ViPubConfig for the NVP6134, its chip type 18). The registers
+ * qemu-bench showed (bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22, 0xCD =
+ * 0x66: the first port alone, four inputs) are its idle set-up with no
+ * camera, not a mode's. */
 void hi3520dv300_wire(afe_dev_t *devs, int n)
 {
     hi3521a_wire(devs, n);
@@ -47,12 +48,19 @@ void hi3520dv300_wire(afe_dev_t *devs, int n)
         afe_dev_t *d = &devs[c];
         if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
             d->wired[0] = 0;
-            d->nwired = 1;
+            d->wired[1] = 1;
+            d->nwired = 2;
         }
     }
 }
 
-int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
+/* Four on both: Xiongmai's Sofia runs the AHB7004T-MH-V2's Hi3520DV300
+ * with eight 1080N inputs on four VI devices, two a device (its
+ * Comm_ViPubConfig's 2-multiplex templates, a channel's device its number
+ * / 4, Comm_ViChnConfig), each NVP6134's two ports in 2MUX_MIX; four a
+ * port on two devices gave frames on the wrong channels and none on the
+ * second device's last two. */
+int hi3521a_ports(hi3521a_model_t model) { (void)model; return HI3521A_VI_DEVS; }
 
 int hi3521a_port_limits(hi3521a_model_t model, int k, int single_first, unsigned *max_khz, unsigned *max_khz_dual)
 {
