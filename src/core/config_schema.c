@@ -763,6 +763,11 @@ static const schema_field_t rec_target_fields[] = {
               "an old pool)." },
     { .key = "group", STR(config_rec_target_t, group), .def_str = "", .live = 1, .check = check_name,
       .label = "Group", .help = "The disk group it belongs to (record_groups); empty: main." },
+    { .key = "size_gb", INT(config_rec_target_t, size_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
+      .label = "Size limit (GB)",
+      .help = "The most its recordings take there, for a share or a disk that holds other things too. "
+              "Lowered below what it takes now, the space is given back at once: the video in the part "
+              "cut off is deleted. 0: record.pool_mb (all of it but a reserve when that is 0)." },
 };
 
 static const schema_field_t rec_group_fields[] = {

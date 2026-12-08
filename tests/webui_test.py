@@ -600,9 +600,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " s.dispatchEvent(new Event('change')); })()")
         moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
         check(moved == "1,1", "browser: CAM2's sub-stream and snapshots go along with its main stream (%s)" % moved)
+        # the second target's size limit
+        c.js("(() => { const i = document.querySelector('input[data-target=\"second\"]'); i.value = '25';"
+             " i.dispatchEvent(new Event('change')); })()")
         if shots:
             c.shot(os.path.join(shots, "webui-disk-groups-1280x800.png"))
         c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        def size_of(tid):
+            t = [x for x in (file_config().get("record_targets") or []) if x.get("id") == tid]
+            return t[0].get("size_gb", 0) if t else None
+        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
+              "browser: second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         def other():
             g = [x for x in (file_config().get("record_groups") or []) if x.get("name") == "other"]
             return g and g[0]

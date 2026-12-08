@@ -824,7 +824,11 @@ window holds, not saved, at a test directory, writes and reads a file and
 unmounts (FTP: logs in, makes the path, writes a small file there and
 deletes it; a password left as it was is the saved one's); **OK** saves,
 **Cancel** closes. A click outside the window does not close it. A mounted
-share is a row of *Disk Manager*, to be set to Record there.
+share is a row of *Disk Manager*, to be set to Record there. There a click
+on its capacity (a link on every disk and share recorded onto) opens its
+**Size limit (GB)** under the list: the most its recordings take there, the
+limit then shown under the capacity; 0 none. Lowered below what they take,
+the video in the part cut off is deleted.
 
 ![Storage, Network Storage: two shares](../tests/ui/storage_nas.png)
 
@@ -851,6 +855,8 @@ share is a row of *Disk Manager*, to be set to Record there.
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
 
 ![Storage, Disk Manager: two disks recorded onto, the oldest and newest video under each](../tests/ui/storage_disks_targets.png)
+
+![Storage, Disk Manager: sdb's size limit, 20 GB, opened from its capacity](../tests/ui/storage_disks_limit.png)
 
 ![Storage, Disk Manager: a long model cut short in its column](../tests/ui/storage_disks_video.png)
 

@@ -935,6 +935,10 @@ static void pool_cfg_of(const tgt_t *t, const rec_target_cfg_t *tc, const char *
     *pc = g.cfg.pool;
     snprintf(pc->path, sizeof pc->path, "%s", path);
     pc->readonly = tc->role == REC_ROLE_READONLY;
+    if (tc->size_mb) {
+        pc->pool_mb = tc->size_mb;
+        pc->shrink = 1;
+    }
     (void)t;
     for (int q = 0; q < REC_QUOTAS; ++q)
         for (int k = 0; k < REC_STREAMS; ++k)
@@ -1841,6 +1845,7 @@ static void target_status(int slot, rec_target_status_t *o)
         for (int l = 0; l < LANES; ++l)
             if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
     o->writing = rec_ids_bits_chan(o->writing);
+    o->limit_bytes = (uint64_t)t->cfg.size_mb << 20;
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
     rec_pool_t *p = &t->pool;

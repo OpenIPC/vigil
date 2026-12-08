@@ -58,6 +58,7 @@ typedef struct {
     char dir[64];                       /* with `disk`: under its mount point ("" rec) */
     int  role;                          /* REC_ROLE_* */
     int  group;                         /* index in groups[] */
+    unsigned size_mb;                   /* the most its pool takes, cut to it when lower (0: pool.pool_mb) */
 } rec_target_cfg_t;
 
 typedef struct {
@@ -233,6 +234,7 @@ typedef struct {
     uint64_t     pool_id;
     uint32_t     chunk_mb, chunks, want, free, open, closed, bad;
     uint64_t     size_bytes, used_bytes;
+    uint64_t     limit_bytes;           /* its own size (record_targets[].size_gb); 0 none */
     int          rebuilding;
     uint32_t     rebuild_done;
     unsigned     rate, flush_s;

@@ -119,6 +119,7 @@ typedef struct {
     char path[192];                 /* without `disk`: the directory (a share's, a fixed mount's) */
     char role[12];                  /* "record" | "redundant" | "read-only" */
     char group[24];                 /* "": main */
+    int  size_gb;                   /* the most its pool takes, GB (10^9); 0: record.pool_mb */
 } config_rec_target_t;
 
 /* A group's channels, a list per stream (docs/recording.md "Several

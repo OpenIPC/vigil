@@ -389,6 +389,11 @@ record:
 #     read-only: playback only (a disk from another recorder, an old pool).
 #     One of: record, redundant, read-only. Default record.
 #   group: Group. The disk group it belongs to (record_groups); empty: main.
+#   size_gb: Size limit (GB). The most its recordings take there, for a share
+#     or a disk that holds other things too. Lowered below what it takes now,
+#     the space is given back at once: the video in the part cut off is
+#     deleted. 0: record.pool_mb (all of it but a reserve when that is 0).
+#     0..1000000, default 0.
 record_targets:
   - id: sata
     disk: "uuid:0b7e5d2a-61c4-4f0e-9d1a-2c3b4d5e6f70"
@@ -396,6 +401,7 @@ record_targets:
     path: ""
     role: record
     group: ""
+    size_gb: 0
 
 # Disk groups: Which channels' main streams, sub-streams and snapshots go onto
 # which targets: a group is one ring over its targets. None: everything onto

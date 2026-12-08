@@ -563,6 +563,7 @@ typedef struct {
     int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
     int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
     unsigned long long size, used;
+    unsigned long long limit;       /* its own size limit (record_targets[].size_gb), bytes; 0 none */
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     uint64_t writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;

@@ -628,6 +628,61 @@ static void test_pool_basic(void)
     rec_pool_free(&p);
 }
 
+/* ---- a target's own size (record_targets[].size_gb) ---------------------------------- */
+
+static void test_pool_target_size(void)
+{
+    char dir[600], path[700];
+    snprintf(dir, sizeof dir, "%s/tsize", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 8, "a pool of 8 chunks: %s", p.why);
+    uint64_t t = record(&p, &g_h264, 0, T0, 120);
+    record(&p, &g_h264, 1, T0, 60);
+    (void)t;
+    rec_pool_unmount(&p);
+    int used = 0;
+    CHECK(mount_full(&p, &cfg) == 0, "mounted again");
+    for (uint32_t i = 0; i < p.n; ++i) used += p.tab[i].state == RC_CLOSED;
+    rec_pool_unmount(&p);
+
+    /* The global size lowered: a pool never shrinks for it. */
+    cfg = pool_cfg(dir, 1, 4);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 8 && p.want == 8, "record.pool_mb lowered: still 8 (%u, %u)", p.n,
+          p.want);
+    rec_pool_unmount(&p);
+
+    /* The target's own size lowered: cut to it, the files past it gone. */
+    cfg = pool_cfg(dir, 1, 4);
+    cfg.shrink = 1;
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 4 && p.want == 4 && p.state == RP_READY,
+          "the target's size, 4 MiB: 4 chunks (%u, want %u): %s", p.n, p.want, p.why);
+    rec_pool_chunk_path(&p, 4, path, sizeof path);
+    struct stat st;
+    CHECK(stat(path, &st) < 0 && errno == ENOENT, "chunk 4's file deleted");
+    int kept = 0;
+    for (uint32_t i = 0; i < p.n; ++i) kept += p.tab[i].state == RC_CLOSED;
+    CHECK(used > 4 && kept >= 1 && kept <= 4, "closed chunks: %d before, %d kept", used, kept);
+    CHECK(verify_pool(&p, "tsize") > 0, "what is kept reads back");
+    record(&p, &g_h264, 0, T0 + 200000000ull, 60);
+    rec_pool_unmount(&p);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 4, "mounted again: still 4 (%u), nothing bad", p.n);
+    int bad = 0;
+    for (uint32_t i = 0; i < p.n; ++i) bad += p.tab[i].state == RC_BAD;
+    CHECK(!bad, "no bad chunk: %d", bad);
+    rec_pool_unmount(&p);
+
+    /* Raised again: it grows. */
+    cfg = pool_cfg(dir, 1, 6);
+    cfg.shrink = 1;
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "raised to 6 MiB: 6 chunks (%u)", p.n);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
+}
+
 /* ---- ring, quotas, on_full ---------------------------------------------------------- */
 
 static void test_ring(void)
@@ -3182,6 +3237,7 @@ int main(int argc, char **argv)
     test_plates_store();
     test_images_store();
     test_pool_images_share();
+    test_pool_target_size();
     test_ring();
     test_segments_pool();
     test_quota_shared();

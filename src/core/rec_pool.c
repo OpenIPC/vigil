@@ -983,10 +983,30 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     if (cfg->chunk_mb != id.chunk_mb && !fresh)
         rec_note("the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
                id.chunk_mb, cfg->chunk_mb);
-    uint32_t files = count_files(p);
+    uint32_t files = count_files(p), cut = 0;
+    if (!readonly && cfg->shrink && cfg->pool_mb) {
+        /* The target's own size, lowered: the space is given back now (a
+         * share's owner asked for it), the chunks past it with their video.
+         * Chunks are numbered files, so it is the last ones that go. */
+        uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
+        if (lim < 2) lim = 2;
+        if (files > lim) {
+            char cp[300];
+            uint32_t from = files;
+            while (files > lim) {
+                rec_pool_chunk_path(p, files - 1, cp, sizeof cp);
+                if (unlink(cp) < 0 && errno != ENOENT) break;
+                --files;
+            }
+            cut = from - files;
+            rec_note("%s: cut to its size, %u MiB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
+        }
+    }
     if (!readonly) {
         uint32_t want = want_of(p, files);
-        if (want < id.want) want = id.want;         /* never smaller than it was set up */
+        /* Never smaller than it was set up, but for the target's own size. */
+        if (want < id.want && !(cfg->shrink && cfg->pool_mb)) want = id.want;
+        if (cfg->shrink && cfg->pool_mb && want < files) want = files;
         if (cfg->pool_mb && want > files) {
             uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
             if (want > lim) want = (uint32_t)(lim > files ? lim : files);
@@ -1025,6 +1045,9 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     int have_table = va || vb;
     rec_table_hdr_t *h = va && (!vb || ha.generation > hb.generation) ? &ha : &hb;
     rec_chunk_t *t = h == &ha ? ta : tb;
+    /* The chunks cut off (now, or by a mount that stopped before the
+     * table was written): out of the table too, not kept as bad ones. */
+    if (have_table && (cut || (cfg->shrink && cfg->pool_mb && !readonly)) && h->n > files) h->n = files;
     if (have_table && h->n > n) n = h->n;
     if (tab_reserve(p, n ? n : 1) < 0) {
         pthread_mutex_unlock(&p->mu);

@@ -2837,6 +2837,7 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
         } else snprintf(u->state, sizeof u->state, "recording");
         u->size = sata ? 980000000000ull : 30000000000ull;
         u->used = sata ? 612000000000ull : 4200000000ull;
+        u->limit = (unsigned long long)t->size_gb * 1000000000ull;
         u->oldest = sata ? 1795290000 : 1795600000;
         u->newest = 1795703100;
         u->writing = sata ? 0x1 : 0x2;
@@ -5909,6 +5910,24 @@ static void test_rec_targets(void)
           "the video on each disk recorded onto, oldest and newest, on a line under its row");
     shot("storage_disks_targets");
 
+    /* Its size limit: the capacity of a row recorded onto is a link to it. */
+    lv_obj_t *lb = disk_row("sdb") ? find_in(disk_row("sdb"), "31.9 GB", 0) : NULL;
+    CHECK(lb && lv_obj_has_flag(lb, LV_OBJ_FLAG_CLICKABLE), "sdb: its capacity a link");
+    if (lb) click_obj(lb);
+    run(200);
+    lv_obj_t *gb = ta_near("Size limit (GB)");
+    CHECK(find("Size limit: sdb1", 0) && gb && !strcmp(lv_textarea_get_text(gb), "0"),
+          "the panel: sdb1's, 0 (none) so far");
+    if (gb) lv_textarea_set_text(gb, "20");
+    shot("storage_disks_limit");
+    click_btn(TR(S_SAVE));
+    run(2400);
+    config_get(&c);
+    CHECK(c.rec_target[1].size_gb == 20 && c.rec_target[0].size_gb == 0, "saved: sdb1's size_gb %d, main's %d",
+          c.rec_target[1].size_gb, c.rec_target[0].size_gb);
+    CHECK(disk_row_has("sdb", "limit 20.0 GB") && !find("Size limit: sdb1", 1),
+          "the row: limit 20.0 GB under its capacity; the panel closed");
+
     nav_to("Disk Groups");
     CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
     int chs[16];
@@ -6816,9 +6835,11 @@ static void test_storage_pages(void)
         click_at(x, y);
     }
     lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format", 0);
-    lv_obj_t *cancel = btn("Cancel");
-    CHECK(find("Format sdb?", 1) && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
-              !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED) && !textarea(0),
+    lv_obj_t *cancel = btn("Cancel"), *q = find("Format sdb?", 1);
+    int seen_ta = 0;
+    CHECK(q && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
+              !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED) &&
+              !find_textarea(lv_obj_get_parent(q), 0, &seen_ta),
           "the question: the disk named, a red Format, no name to type");
     CHECK(cancel && lv_obj_has_state(cancel, LV_STATE_FOCUSED), "Cancel has the focus");
     shot("storage_format");

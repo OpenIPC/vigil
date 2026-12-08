@@ -513,6 +513,7 @@ static int rec_targets(ui_rec_target_t *out, int max)
             u->fault = t->fault;
             u->size = t->size_bytes;
             u->used = t->used_bytes;
+            u->limit = t->limit_bytes;
             u->oldest = (long long)(t->oldest_us / 1000000);
             u->newest = (long long)(t->newest_us / 1000000);
             u->writing = t->writing;
