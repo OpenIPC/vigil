@@ -80,13 +80,24 @@ void hi_cap_budget(hal_mode_budget_t *b)
 
 const char *hi_cap_class(hal_fmt_t f) { return hi3521a_class(f); }
 
+/* The plan for `inputs` at class `cls` from the chips' capabilities, at
+ * the model's first clocking they take (hi3521a_port_limits), its limits
+ * in *mk, *md. 0, or -1. */
+static int plan_clocked(const char *cls, int inputs, afe_plan_t *p, unsigned *mk, unsigned *md)
+{
+    for (int k = 0; cls && hi3521a_port_limits(k_model, k, mk, md) == 0; ++k)
+        if (hi_afe_plan(cls, inputs, *mk, *md, hi3521a_ports(k_model), p) == 0) return 0;
+    return -1;
+}
+
 /* The plan for mode `m`'s analog part from the chips' capabilities. */
 static int plan_for(const hal_run_mode_t *m, hi3521a_vi_t *vi)
 {
     afe_plan_t p;
+    unsigned mk, md;
     const char *cls = hi3521a_class(m->afmt);
     if (m->analog < 1 || !cls) return -1;
-    if (hi_afe_plan(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0) return -1;
+    if (plan_clocked(cls, m->analog, &p, &mk, &md) < 0) return -1;
     return hi3521a_vi(&p, k_model, vi);
 }
 
@@ -360,7 +371,12 @@ int hi_cap_start(const hal_run_mode_t *m)
     const char *cls = hi3521a_class(m->afmt);
     afe_plan_t p;
     hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
-    if (!cls || hi_afe_bringup(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0 ||
+    unsigned mk = HI3521A_PORT_KHZ, md = HI3521A_PORT_KHZ_DUAL;
+    if (cls && plan_clocked(cls, m->analog, &p, &mk, &md) < 0) {
+        mk = HI3521A_PORT_KHZ;
+        md = HI3521A_PORT_KHZ_DUAL;
+    }
+    if (!cls || hi_afe_bringup(cls, m->analog, mk, md, hi3521a_ports(k_model), &p) < 0 ||
         hi3521a_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);
         return -1;

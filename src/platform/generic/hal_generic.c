@@ -344,9 +344,8 @@ int hal_signal_now(int in)
 int hal_signal_set(int in, int sig)
 {
     static const char *const k[HAL_SIGS] = { "auto", "cvbs", "ahd", "tvi", "cvi" };
-    if (!hal_analog_caps(in) || sig < 0 || sig >= HAL_SIGS || (sig && !(hal_signal_caps(in) & (1u << sig))))
-        return -1;
-    if (sig) g_sig[in] = sig;
+    if (!hal_analog_caps(in) || sig < 0 || sig >= HAL_SIGS) return -1;
+    if (sig && (hal_signal_caps(in) & (1u << sig))) g_sig[in] = sig;    /* else kept for another Mode */
     analog_log("signal %d %s", in, 0, 0, k[sig]);
     return 0;
 }

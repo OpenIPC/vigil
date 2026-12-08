@@ -156,9 +156,13 @@ int hi_afe_signal_set(int in, int sig)
     int i;
     afe_dev_t *d = afe_input(in, &i);
     if (!d) rc = -1;
-    else if (in >= g_afe.used) g_afe.sig_want[in] = (uint8_t)sig;    /* for the next set-up */
-    else if (sig && !(g_afe.sig_caps[in] & (1u << sig))) rc = -1;
-    else {
+    else if (in >= g_afe.used || (sig && !(g_afe.sig_caps[in] & (1u << sig)))) {
+        /* For the next set-up, or a Mode that carries it (CVBS in a D1
+         * one): the input stays as it is meanwhile. */
+        g_afe.sig_want[in] = (uint8_t)sig;
+        if (in < g_afe.used)
+            fprintf(stderr, "%s: input %d: %s kept for a Mode that carries it\n", g_afe.soc, in + 1, sig_name(sig));
+    } else {
         g_afe.sig_want[in] = (uint8_t)sig;
         g_afe.sig_seen_n[in] = 0;
         afe_status_t st;

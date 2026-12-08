@@ -32,24 +32,40 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
-/* As hi3521a_wire, and an NVP6134 on its port 1 only. Xiongmai's
+/* As hi3521a_wire, and an NVP6134 on its first port only. Xiongmai's
  * Hi3520DV300 DVR (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62,
- * each with its four inputs 4-mux on its port 1, one chip per VI port (its
- * Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22,
- * 0xCD = 0x66 on both chips, CH0-3 and CH4-7, 1080N). */
+ * each with its four inputs 4-mux on the vendor's port 1 (`portsel` 1,
+ * vigil's port 0: the vendor numbers the 6134B's two ports 1 and 2), one
+ * chip per VI port (its Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 =
+ * 0x32, 0xCA = 0x22, 0xCD = 0x66 on both chips, CH0-3 and CH4-7). Taken
+ * once for vigil's port 1, which set up 0xC4/0xC5/0xCE: VI read the
+ * unconfigured port, green noise and no picture. */
 void hi3520dv300_wire(afe_dev_t *devs, int n)
 {
     hi3521a_wire(devs, n);
     for (int c = 0; c < n; ++c) {
         afe_dev_t *d = &devs[c];
         if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
-            d->wired[0] = 1;
+            d->wired[0] = 0;
             d->nwired = 1;
         }
     }
 }
 
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
+
+int hi3521a_port_limits(hi3521a_model_t model, int k, unsigned *max_khz, unsigned *max_khz_dual)
+{
+    if (model == HI3521A_MODEL_HI3520DV300 && k == 0) {
+        *max_khz = HI3521A_PORT_KHZ_DUAL;
+        *max_khz_dual = 0;
+        return 0;
+    }
+    if (k != (model == HI3521A_MODEL_HI3520DV300 ? 1 : 0)) return -1;
+    *max_khz = HI3521A_PORT_KHZ;
+    *max_khz_dual = HI3521A_PORT_KHZ_DUAL;
+    return 0;
+}
 
 int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
 {
@@ -205,10 +221,12 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     for (int f = 1; f < HAL_FMT_N; ++f) {
         afe_plan_t p;
         hi3521a_vi_t vi;
-        if (afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
-                        hi3521a_ports(model), &p) ||
-            hi3521a_vi(&p, model, &vi))
-            continue;
+        unsigned mk, md;
+        int ok = 0;
+        for (int k = 0; !ok && hi3521a_port_limits(model, k, &mk, &md) == 0; ++k)
+            ok = !afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, mk, md, hi3521a_ports(model), &p) &&
+                 !hi3521a_vi(&p, model, &vi);
+        if (!ok) continue;
         b->analog_fmts |= HAL_FMT_BIT(f);
         for (int c = 0; c < n; ++c)
             if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);

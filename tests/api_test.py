@@ -253,13 +253,14 @@ def dvr_mode(vigild):
               "DVR: CAM3's signal (%s)" % sg)
         st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvi"})
         check(st == 200 and sg["signal"] == "cvi", "DVR: CVI saved (%s %s)" % (st, sg))
-        st, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvbs"})
-        st2, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "hdcvi"})
-        st3, _, _ = api.json("GET", "/api/v1/channels/5/signal")
-        check(st == 400 and st2 == 400 and st3 == 404, "DVR: CVBS (not in this Mode), an unknown kind, an IP camera: "
-              "refused (%s %s %s)" % (st, st2, st3))
         sg = wait_for(lambda: (lambda d: d if d["now"] == "cvi" else None)(api.json("GET", "/api/v1/channels/3/signal")[2]), 5)
         check(sg and "signal 2 cvi" in open(analog_log).read(), "DVR: the chip set to CVI (%s)" % sg)
+        st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvbs"})
+        check(st == 200 and sg["signal"] == "cvbs" and "cvbs" not in sg["offered"],
+              "DVR: CVBS, not in this Mode: kept for one that carries it (%s %s)" % (st, sg))
+        st2, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "hdcvi"})
+        st3, _, _ = api.json("GET", "/api/v1/channels/5/signal")
+        check(st2 == 400 and st3 == 404, "DVR: an unknown kind, an IP camera: refused (%s %s)" % (st2, st3))
         # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
         bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]
                for n in ("0", "-1", "-100000000") for w in ("picture", "coax", "signal")]

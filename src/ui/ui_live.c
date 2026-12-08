@@ -688,8 +688,8 @@ static const char *sig_text(int s)
 }
 
 /* The plate as the channel has it now: hidden without a kind to choose
- * (or without its name, which it stands beside). Auto: the kind the chip
- * found, cut into a light plate; one chosen: the same in the accent. */
+ * (or without its name, which it stands beside); the kind asked for cut
+ * into it, AUTO by default. */
 static void sig_update(cell_t *c)
 {
     if (!c->sig) return;
@@ -701,11 +701,10 @@ static void sig_update(cell_t *c)
         show(c->sig, 0);
         return;
     }
-    if (want != c->sig_want || now != c->sig_now || lv_obj_has_flag(c->sig, LV_OBJ_FLAG_HIDDEN)) {
+    if (want != c->sig_want || lv_obj_has_flag(c->sig, LV_OBJ_FLAG_HIDDEN)) {
         c->sig_want = want;
         c->sig_now = now;
-        lv_label_set_text(c->sig_l, sig_text(want ? want : now));
-        lv_obj_set_style_bg_color(c->sig, want ? UI_C(ACCENT) : UI_C(TEXT), 0);
+        lv_label_set_text(c->sig_l, sig_text(want));
     }
     show(c->sig, 1);
     /* Beside the name, on the tile's side of it. */
@@ -715,7 +714,8 @@ static void sig_update(cell_t *c)
 }
 
 /* The next kind after the one asked for, in the order auto, AHD, CVI,
- * TVI, CVBS, among those offered; saved (cameras[].signal). */
+ * TVI, CVBS, then auto again; saved (cameras[].signal). A kind the Mode
+ * does not carry (CVBS in an HD one) is kept for when one does. */
 static void sig_next_now(void *arg)
 {
     int ch = (int)(intptr_t)arg, want = 0, now = 0;
@@ -726,18 +726,14 @@ static void sig_next_now(void *arg)
     int at = 0, n = (int)(sizeof order / sizeof order[0]);
     for (int k = 0; k < n; ++k)
         if (order[k] == want) at = k;
-    int next = UI_SIG_AUTO;
-    for (int k = 1; k < n; ++k) {
-        int s = order[(at + k) % n];
-        if (s == UI_SIG_AUTO || (offered & (1u << s))) {
-            next = s;
-            break;
-        }
-    }
+    int next = order[(at + 1) % n];
     if (m->sig_save(ch, next) < 0) {
         ui_toast(UI_TOAST_BAD, "Signal not saved");
         return;
     }
+    if (next != UI_SIG_AUTO && !(offered & (1u << next)))
+        ui_toast(UI_TOAST_WARN, "%s: not in this Mode (%s), kept for one that has it", sig_text(next),
+                 next == UI_SIG_CVBS ? "CVBS needs D1 or 960H" : "HD needs 720P or 1080");
     cell_t *c = cell_of(ch);
     if (c && c->sig) {
         c->sig_want = -1;                       /* drawn again */

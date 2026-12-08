@@ -1670,13 +1670,14 @@ camera's own: Camera settings.)
 
 **The signal's plate.** Beside an analog channel's name, where its
 decoder chip can choose (the channel's `signal` capability), a small
-plate says the kind of signal the input is set to, cut into it: **AHD**,
-**CVI**, **TVI** or **CVBS**. Light while on auto (the kind the chip
-detected on the input, followed when another camera is plugged in); in
-the accent colour once one is chosen. A click goes on to the next kind
-the Mode offers, in the order auto, AHD, CVI, TVI, CVBS, and back to auto
-after the last; each is saved (`cameras[].signal`) and the chip set up
-again at once. When the toolbar shares the name's line, the name is cut
+plate says the kind of signal asked for, cut into it: **AUTO** (the
+default: the input set to whatever its camera sends, followed when
+another camera is plugged in), **AHD**, **CVI**, **TVI** or **CVBS**. A
+click goes on to the next, in that order, and back to AUTO after CVBS;
+each is saved (`cameras[].signal`) and the chip set up again at once. A
+kind the Mode does not carry (CVBS in a 720P or 1080N Mode, an HD one in
+a D1 or 960H Mode) is saved and said so, and the input keeps what it has
+until a Mode carries it. When the toolbar shares the name's line, the name is cut
 before the plate goes. It asks for the `cameras` permission.
 ([api.md](api.md#get-put-apiv1channelsnsignal) has what each Mode offers.)
 

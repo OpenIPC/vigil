@@ -10286,9 +10286,9 @@ static void test_signal_plate(void)
     run(VG_DURATION_TOAST);
     fake_analog(1);
     run(1100);                                  /* the plates' once a second */
-    lv_obj_t *p = find("AHD", 0);
-    CHECK(p && !find("CVI", 0) && !find("TVI", 0) && !find("CVBS", 0),
-          "CAM2's plate: AHD, the kind found (auto); none on CAM1");
+    lv_obj_t *p = find("AUTO", 0);
+    CHECK(p && !find("AHD", 0) && !find("CVI", 0) && !find("TVI", 0) && !find("CVBS", 0),
+          "CAM2's plate: AUTO, the default; none on CAM1");
     lv_obj_t *name = find("CAM2", 1);
     if (p && name) {
         lv_area_t a, b;
@@ -10299,20 +10299,21 @@ static void test_signal_plate(void)
     }
     shot("live_signal_auto");
     g_ax_log[0] = 0;
-    static const char *const want[] = { "AHD", "CVI", "TVI", "AHD" };
-    for (int k = 0; k < 4; ++k) {
-        lv_obj_t *l = find(k ? want[k - 1] : "AHD", 0);
+    static const char *const want[] = { "AHD", "CVI", "TVI", "CVBS", "AUTO" };
+    for (int k = 0; k < 5; ++k) {
+        lv_obj_t *l = find(k ? want[k - 1] : "AUTO", 0);
         if (l) click_obj(lv_obj_get_parent(l));
         run(100);
         CHECK(find(want[k], 0) != NULL, "click %d: %s on the plate", k + 1, want[k]);
         if (k == 1) shot("live_signal_cvi");
+        if (k == 3) CHECK(find("not in this Mode", 1) != NULL, "CVBS in an HD Mode: kept, and said so");
     }
-    CHECK(!strcmp(g_ax_log, "signal 1 2 ;signal 1 4 ;signal 1 3 ;signal 1 0 ;"),
-          "saved: AHD, CVI, TVI, then auto again (%s)", g_ax_log);
+    CHECK(!strcmp(g_ax_log, "signal 1 2 ;signal 1 4 ;signal 1 3 ;signal 1 1 ;signal 1 0 ;"),
+          "saved: AHD, CVI, TVI, CVBS, then auto again (%s)", g_ax_log);
     CHECK(g_tiles[0].w == 640, "the plate's clicks leave the view as it was");
     fake_analog(0);
     run(1100);
-    CHECK(!find("AHD", 0), "no plate without the platform's kinds");
+    CHECK(!find("AUTO", 0), "no plate without the platform's kinds");
     click_at(300, 200);                         /* CAM1 selected again, as the tests after expect */
     run(VG_DURATION_DOUBLE_CLICK + 100);
     run(VG_DURATION_TOAST);

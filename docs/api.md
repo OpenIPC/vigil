@@ -2492,8 +2492,9 @@ keeps the input at it. `now` is the kind in force (`""` not set up),
 and TVI in a 720P, 1080N or 1080P Mode, CVBS in a D1 or 960H one (a CVBS
 camera in an HD Mode, or the reverse, needs another Mode). `PUT
 {"signal": "cvi"}` saves it and the main thread applies it (the chip sets
-the input up again: its picture adjustments and coax protocol follow).
-400 an unknown kind or one not offered; 404 not an analog input whose chip
+the input up again: its picture adjustments and coax protocol follow); a
+kind not offered is saved too and kept for a Mode that carries it, the
+input staying as it is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
 can choose; 409 no camera on the channel. Permission: `cameras`. Where it
 is in force so far: Hi3521A / Hi3520DV300 boards (`hi3521a`); hi3520dv200
 keeps the kind most of its cameras send.

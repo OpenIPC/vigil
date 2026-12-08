@@ -213,7 +213,6 @@ static int do_signal(struct mg_connection *conn, int ch, const char *m)
     int k = cJSON_IsString(v) ? analog_signal_by_name(v->valuestring) : -1;
     const char *bad = !b ? (status == 413 ? "body too large" : "the body must be a JSON object")
                     : k < 0 ? "signal: one of auto, ahd, cvi, tvi, cvbs"
-                    : k != HAL_SIG_AUTO && !(analog_signal_caps(in) & (1u << k)) ? "signal: not one the Mode offers here"
                     : NULL;
     for (const cJSON *e = b ? b->child : NULL; e && !bad; e = e->next)
         if (strcmp(e->string, "signal")) bad = "unknown member (signal)";

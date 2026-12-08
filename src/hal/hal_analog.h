@@ -56,9 +56,9 @@ enum { HAL_SIG_AUTO = 0, HAL_SIG_CVBS, HAL_SIG_AHD, HAL_SIG_TVI, HAL_SIG_CVI, HA
  * set to now (HAL_SIG_*; AUTO: not set up). Never wait. */
 unsigned hal_signal_caps(int in);
 int hal_signal_now(int in);
-/* The kind for input `in`: AUTO or one of hal_signal_caps's. Kept by the
- * platform for the next set-up when the input is not up. May wait for
- * the chip (the input set up again). 0, or -1. */
+/* The kind for input `in`: AUTO or any kind. One of hal_signal_caps's is
+ * set up at once (may wait for the chip); another, or any while the input
+ * is not up, is kept for the next set-up whose Mode carries it. 0, or -1. */
 int hal_signal_set(int in, int sig);
 
 /* ---- the picture ------------------------------------------------------------ */

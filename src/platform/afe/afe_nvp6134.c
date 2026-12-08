@@ -69,6 +69,10 @@ static nvp_uni_mode_t prof_6134(const afe_dev_t *d, const afe_port_cfg_t *cfg, i
     if (clk == 37125) m.oclk = 0x86;
     else if (clk == 74250) m.oclk = 0x16;
     else if (rate == 297000 && cfg->mux == 2 && !cfg->half) m.oclk = 0x56;
+    /* 297 MHz on one edge ("single up", the vendor's commented 0x66 for
+     * 4MUX_HD and 4MUX_FHD_X): what Xiongmai's Sofia runs on the
+     * AHB7004T-MH-V2's Hi3520DV300 (bank 1 0xCD = 0x66). */
+    if (clk == 297000) m.oclk = 0x66;
     if ((sd && cfg->mux > 1) || (cfg->mux == 4 && cfg->half && hd720)) m.tm = 0x20;
     if (cfg->mux == 2 && (sd || cfg->half)) m.cif = 0x10;
     return m;
@@ -85,13 +89,16 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
     if (rate == 0) rate = 148500;         /* nothing set: the reset default, 0x46 (p45) */
     int clk = cfg->dual_edge ? rate / 2 : rate;
     /* VPORT_x_OCLK_SEL (p79): 0-3 74.25 MHz, 4-5 148.5 MHz, 8-B 37.125 MHz,
-     * each with a phase. 297 MHz exists only as 148.5 on both edges
-     * (p23, 0xCD[6:4] = 4 with the dual-edge clock). */
+     * each with a phase. 297 MHz is 148.5 on both edges (p23, 0xCD[6:4] =
+     * 4 with the dual-edge clock), or select 6 on one edge (below). */
     int base, phases;
     switch (clk) {
     case 37125: base = 0x8; phases = 4; break;
     case 74250: base = 0x0; phases = 4; break;
     case 148500: base = 0x4; phases = 2; break;
+    /* 297 MHz on one edge: select 6 (the vendor's 0x66, "single up"); not
+     * in the datasheet's table, which stops at 148.5 (p79). */
+    case 297000: base = 0x6; phases = 2; break;
     default: return AFE_EUNSUP;
     }
     if (cfg->phase > phases) return AFE_EINVAL;

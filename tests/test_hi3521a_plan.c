@@ -41,7 +41,10 @@ static int f_write(void *ctx, uint8_t addr, uint8_t reg, uint8_t val)
 {
     (void)ctx;
     int k = addr - 0x30;
-    if (k >= 0 && k <= 3 && fb.present[k] && reg == 0xFF) fb.bank[k] = val;
+    if (k >= 0 && k <= 3 && fb.present[k]) {
+        if (reg == 0xFF) fb.bank[k] = val;
+        else if (fb.bank[k] <= 1) fb.regs[k][fb.bank[k]][reg] = val;   /* banks 0 and 1 kept, for the ports */
+    }
     return 0;
 }
 
@@ -242,19 +245,40 @@ static void test_ahb7004t(void)
     afe_dev_t d[AFE_MAX_CHIPS];
     int n = board(2, d);
     hi3520dv300_wire(d, n);
-    CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 1 && d[1].wired[0] == 1,
-          "two NVP6134, port 1 of each wired");
+    CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 0 && d[1].wired[0] == 0,
+          "two NVP6134, the first port (the vendor's port 1) of each wired");
     afe_plan_t p;
     hi3521a_vi_t vi;
     int ok = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
                          hi3521a_ports(HI3521A_MODEL_HI3520DV300), &p) == 0 &&
              hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) == 0;
-    CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 1 &&
-              p.port[1].chip == 1 && p.port[1].port == 1 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
-          "8x1080N: 4-mux, chip 0 port 1 -> VI 0, chip 1 port 1 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
+    CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 0 &&
+              p.port[1].chip == 1 && p.port[1].port == 0 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
+          "8x1080N: 4-mux, chip 0 port 0 (the vendor's 1) -> VI 0, chip 1 port 0 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
     /* Each input its own kind (hi_afe.c sig_fmt): the plan's input class,
      * full width, has AHD, TVI and CVI 1080P on the chip (the ports'
      * H_half makes their 1080N), no CVBS. */
+    /* The Hi3520DV300's first clocking: 297 MHz on one edge, as Sofia's
+     * VI (0xCD = 0x66); set up, port 1 of each chip says so. */
+    unsigned mk, md;
+    CHECK(hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, &mk, &md) == 0 && mk == 297000 && !md &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 1, &mk, &md) == 0 && mk == 148500 && md == 297000 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 2, &mk, &md) < 0 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 0, &mk, &md) == 0 && mk == 148500 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 1, &mk, &md) < 0,
+          "clockings: Hi3520DV300 297 one edge, then 148.5/297 both; Hi3521A 148.5/297 both");
+    afe_plan_t p1;
+    hi3521a_vi_t vi1;
+    int ok1 = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, 297000, 0, 2, &p1) == 0 &&
+              hi3521a_vi(&p1, HI3521A_MODEL_HI3520DV300, &vi1) == 0;
+    CHECK(ok1 && p1.mux == 4 && p1.rate_khz == 297000 && !p1.dual_edge && !vi1.dual_edge,
+          "8x1080N at 297 MHz on one edge: 4-mux, VI single edge (rate %u, dual %d)", p1.rate_khz, p1.dual_edge);
+    for (int c = 0; c < n; ++c) afe_init(&d[c]);
+    int failed = -1, arc = ok1 ? afe_plan_apply(d, n, &p1, &failed) : -99;
+    CHECK(arc == 0 && fb.regs[0][1][0xCD] == 0x66 && fb.regs[1][1][0xCD] == 0x66 &&
+              fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
+          "set up: bank 1 0xCD = 0x66 on both chips (Sofia's), 0xC2/0xC3 = 0x98/0xBA (H_half) (%02x %02x %02x %02x)",
+          fb.regs[0][1][0xCD], fb.regs[1][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
     const char *full = afe_fmt_info(p.in)->name;
     CHECK(!strcmp(full, "1080P") && p.half &&
               afe_fmt_for(d[0].caps, full, 0, AFE_SIG_TVI, NULL) == AFE_FMT_TVI_1080P25 &&
