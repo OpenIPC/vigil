@@ -256,10 +256,18 @@ static int n_channels(void)
 
 /* A layout is offered when the platform can show that many channels:
  * more windows than channels would only add empty ones. */
+/* Every split up to the channels, and the smallest square one that has
+ * them all, its tiles past them empty: 9 for 8 channels, 36 for 32 (the
+ * 8 and 32 splits, one large tile and small ones, are not everyone's). */
 static int layout_offered(int layout)
 {
     if (ui_model()->fixed_tiles) return layout == 4;
-    return ui_layout_valid(layout) && layout <= n_channels();
+    if (!ui_layout_valid(layout)) return 0;
+    int n = n_channels();
+    if (layout <= n) return 1;
+    int sq = 1;
+    while (sq * sq < n) ++sq;
+    return layout == sq * sq;
 }
 
 int ui_live_layout_offered(int layout) { return layout_offered(layout); }

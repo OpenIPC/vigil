@@ -10507,6 +10507,22 @@ static void test_split16(void)
     CHECK(rect_is(0, 0, 0, 960, 540) && rect_is(1, 960, 0, 320, 180) && rect_is(3, 960, 360, 320, 180) &&
           rect_is(4, 0, 540, 320, 180) && rect_is(7, 960, 540, 320, 180) && g_tiles[8].w == 0,
           "8: one 3x3 window, three down the right, four along the bottom");
+    /* The splits offered: every one up to the channels, and the smallest
+     * square that has them all (its tiles past them empty). */
+    {
+        int was = g_model.channels;
+        g_model.channels = 8;
+        int o8 = ui_live_layout_offered(8) && ui_live_layout_offered(9) && !ui_live_layout_offered(16);
+        g_model.channels = 32;
+        int o32 = ui_live_layout_offered(32) && ui_live_layout_offered(36) && !ui_live_layout_offered(64);
+        g_model.channels = 16;
+        int o16 = ui_live_layout_offered(16) && !ui_live_layout_offered(25);
+        g_model.channels = 2;
+        int o2 = ui_live_layout_offered(4) && !ui_live_layout_offered(8) && !ui_live_layout_offered(9);
+        g_model.channels = was;
+        CHECK(o8 && o32 && o16 && o2, "splits: 9 for 8 channels, 36 for 32, 16 for 16, 4 for 2 (%d %d %d %d)", o8,
+              o32, o16, o2);
+    }
     shot("split8");
     key(KEY_9);
     CHECK(rect_is(0, 0, 0, 416, 240) && rect_is(8, 848, 480, 432, 240), "9: 3x3 on 16-pixel columns");

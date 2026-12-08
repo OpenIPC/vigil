@@ -233,8 +233,12 @@ tiles always show the channels in order (page *p*
 of *n* windows: channels *(p-1)n+1* to *pn*), so there is no window order to
 keep. Set through the API (`PUT /api/v1/config/live`), the layout and page
 are shown at once, over a change of the user's still waiting to be saved.
-A layout larger than the board's channels (a file from another board)
-shows the largest one that fits; a page past the last, the last.
+**The splits offered** are every one up to the board's channels and the
+smallest square one that holds them all, its tiles past the last channel
+empty: 3x3 for 8 channels, 6x6 for 32 (as well as 1+7 and 8x4, one large
+tile and small ones, which not everyone wants), 4x4 for 16. A layout
+offered by neither (a file from another board) shows the largest one
+that is; a page past the last, the last.
 
 The clock, here and on every page's header, has digits of equal width
 (`ui_tnum_font`: the widest digit's advance for each, the glyph centred in
