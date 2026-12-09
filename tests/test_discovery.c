@@ -407,6 +407,16 @@ static void test_devices(void)
                                       .model = "DS-2CD", .dhcp = -1 });
     CHECK(!strcmp(xo.vendor, "Acme") && !strcmp(xo.model, "Cam") && xo.id_proto == DISC_ONVIF,
           "ONVIF, then SADP: the ONVIF camera (%s)", xo.vendor);
+    /* NETIP and DHIP of a camera, either order: DHIP's vendor (NETIP's
+     * "Xiongmai" is no vendor), NETIP's model. */
+    for (int order = 0; order < 2; ++order) {
+        disc_device_t n = { .ip = "10.0.0.9", .protos = DISC_NETIP, .vendor = "Xiongmai", .model = "IPC", .dhcp = -1 };
+        disc_device_t dh = { .ip = "10.0.0.9", .protos = DISC_DHIP, .vendor = "Acme", .model = "DH-1", .dhcp = -1 };
+        disc_device_t m = order ? dh : n;
+        disc_merge(&m, order ? &n : &dh);
+        CHECK(!strcmp(m.vendor, "Acme") && !strcmp(m.model, "IPC"), "NETIP and DHIP, %s first: %s %s",
+              order ? "DHIP" : "NETIP", m.vendor, m.model);
+    }
     disc_device_t moved = { .ip = "10.0.0.50", .mac = "aa:bb:cc:dd:ee:ff", .protos = DISC_NETIP, .seen = 12, .dhcp = -1 };
     disc_merge(&a, &moved);
     CHECK(!strcmp(a.ip, "10.0.0.50") && !a.xaddr[0], "moved: %s xaddr '%s'", a.ip, a.xaddr);

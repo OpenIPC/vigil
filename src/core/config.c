@@ -1614,12 +1614,18 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             rc = -1;
         }
     }
-    /* A webhook's the same way, by its name. */
+    /* A webhook's the same way, by its name; renamed (the web's editor
+     * sends "***" under the new name), by its destination: the same URL,
+     * sign-in and user, so the token goes to the place it went to. */
     for (int i = 0; i < nc->n_hooks; ++i) {
         config_hook_t *h = &nc->hooks[i];
         if (strcmp(h->token, SCHEMA_REDACTED) != 0) continue;
         int k = 0;
         while (k < old->n_hooks && strcmp(old->hooks[k].name, h->name)) ++k;
+        for (int j = 0; k == old->n_hooks && j < old->n_hooks; ++j) {
+            const config_hook_t *o = &old->hooks[j];
+            if (!strcmp(o->url, h->url) && !strcmp(o->auth, h->auth) && !strcmp(o->user, h->user)) k = j;
+        }
         if (k < old->n_hooks) {
             snprintf(h->token, sizeof h->token, "%s", old->hooks[k].token);
         } else {

@@ -698,7 +698,12 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
      * answered: a later answer from a better one replaces them. */
     unsigned did = id_of(d), iid = id_of(in);
     if (iid && (!did || rank_of(iid) < rank_of(did))) {
-        if (in->vendor[0]) copy(d->vendor, sizeof d->vendor, in->vendor);
+        /* XM's NetCommon names no vendor but "Xiongmai" (the parser's):
+         * an ONVIF or DHIP vendor heard before stays, as one heard after
+         * replaces it (below), whichever answers first. */
+        int placeholder = (in->protos & DISC_NETIP) && !strcmp(in->vendor, "Xiongmai") && d->vendor[0] &&
+                          (did & (DISC_ONVIF | DISC_DHIP));
+        if (in->vendor[0] && !placeholder) copy(d->vendor, sizeof d->vendor, in->vendor);
         if (in->model[0]) copy(d->model, sizeof d->model, in->model);
         if (in->name[0]) copy(d->name, sizeof d->name, in->name);
         d->id_proto = iid;

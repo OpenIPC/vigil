@@ -7228,9 +7228,20 @@ static void test_hook_tmpl(void)
               CONFIG_OK, "nr removed, ha first");
     config_get(&c);
     CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].token, "tok"), "ha's own token, not nr's (%s)", c.hooks[0].token);
-    CHECK(PUT("hooks", "[{\"name\":\"new\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") !=
+    CHECK(PUT("hooks", "[{\"name\":\"new\",\"url\":\"https://elsewhere/\",\"auth\":\"bearer\",\"token\":\"***\"}]") !=
               CONFIG_OK && e.n && strstr(e.e[0].msg, "send the token"),
-          "*** for a hook not stored: refused");
+          "*** for a hook not stored (another name and URL): refused");
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://elsewhere/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "*** for the same name at another URL: the name's (%s)", e.n ? e.e[0].msg : "");
+    PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]");
+    PUT("alarm_rules", "[]");
+    CHECK(PUT("hooks", "[{\"name\":\"home\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "renamed, its URL kept: its token kept (%s)", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].name, "home") && !strcmp(c.hooks[0].token, "tok"), "home has ha's token (%s)",
+          c.hooks[0].token);
     char *raw = read_file(path);
     CHECK(raw && strstr(raw, "token: \"enc:v1:") && !strstr(raw, "\"tok\""), "the token sealed in the file");
     free(raw);
