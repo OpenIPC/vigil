@@ -757,9 +757,15 @@ int hook_send(const config_hook_t *h, const char *url, const char *body, const c
     char *sec = h->token[0] ? strstr(out, h->token) : NULL;
     if (sec) memset(sec, '*', strlen(h->token));
     if (c >= 100 && c < 600) *code = c;
-    if (c >= 200 && c < 300) {
+    if (c >= 200 && c < 300 && crc == 0) {
         snprintf(msg, cap, "HTTP %d", c);
         rc = 0;
+    } else if (c >= 200 && c < 300) {
+        /* The status came, the transfer did not end (cut, timed out): it
+         * may have arrived. A failure, with its code, which the worker
+         * does not send again (no duplicate). */
+        snprintf(msg, cap, "HTTP %d, then the transfer failed%s%s: it may have arrived", c, out[0] ? ": " : "",
+                 out);
     } else if (c >= 100 && c < 600) {
         snprintf(msg, cap, "HTTP %d", c);
     } else {

@@ -632,7 +632,8 @@ telegram:
   # then). 0: no clip. 0..60, default 0.
   clip: 0
   # Bot API server: Telegram's own, or a Bot API server of your own
-  # (telegram-bot-api) where the recorder cannot reach Telegram directly.
+  # (telegram-bot-api) where the recorder cannot reach Telegram directly. Over
+  # http:// the bot token travels in the clear: only on a network you trust.
   # Default https://api.telegram.org.
   api: "https://api.telegram.org"
 
@@ -644,11 +645,13 @@ telegram:
 #     digits, - and _. Not all. Required.
 #   enabled: Enabled. Off: nothing is sent to it, whatever the rules say.
 #     Default true.
-#   url: URL. http:// or https://, with placeholders put in, URL-encoded:
-#     {camera} (1-based; 0 the recorder's own), {name} (the camera's), {event}
-#     (motion, camera_offline, ...), {label} (Motion), {state} (start, stop),
-#     {time} (Unix seconds), {iso_time}, {detail}, {device} (this recorder's
-#     host name), {id} (the alarm's number). Required.
+#   url: URL. http:// or https:// (over http:// a token or password travels in
+#     the clear: only on a network you trust), with placeholders put in,
+#     URL-encoded: {camera} (1-based; 0 the recorder's own), {name} (the
+#     camera's), {event} (motion, camera_offline, ...), {label} (Motion),
+#     {state} (start, stop), {time} (Unix seconds), {iso_time}, {detail},
+#     {device} (this recorder's host name), {id} (the alarm's number).
+#     Required.
 #   method: Method. post or put: the body below; get: no body, what it needs
 #     goes in the URL. One of: post, put, get. Default post.
 #   body: Body. A template with the same placeholders, put in JSON-escaped

@@ -178,7 +178,9 @@ static void *worker(void *arg)
         for (int i = 0; i < QUEUE; ++i) busy |= g_q[i].used;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += busy ? 1 : 30;
+        /* At most a second: the stop flag looked at as often, whatever
+         * was missed. */
+        ts.tv_sec += 1;
         pthread_cond_timedwait(&g_wake, &L, &ts);
     }
     pthread_mutex_unlock(&L);

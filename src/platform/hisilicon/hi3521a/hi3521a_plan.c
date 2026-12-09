@@ -35,8 +35,9 @@ void hi3521a_wire(afe_dev_t *devs, int n)
 /* As hi3521a_wire, an NVP6134 on its first port alone: the vendor's port
  * 1 (`portsel` 1, vigil's 0). Xiongmai's Hi3520DV300 DVR (AHB7004T-MH-V2)
  * carries two NVP6134B, at 0x60 and 0x62, each with its four inputs 4-mux
- * on that port to one VI device (qemu-bench: bank 1 0xC2/0xC3 =
- * 0x10/0x32, 0xCA = 0x22, 0xCD = 0x66 on both chips; Sofia's
+ * on that port to one VI device (the stock firmware's writes, run under
+ * emulation: bank 1 0xC2/0xC3 = 0x10/0x32, 0xCA = 0x22, 0xCD = 0x66 on
+ * both chips; Sofia's
  * ViAttrReConfigV3 sets up four channels on one device with its 4-mux
  * template, one edge for the NVP6134, its chip type 18). */
 void hi3520dv300_wire(afe_dev_t *devs, int n)

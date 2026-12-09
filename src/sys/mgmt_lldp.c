@@ -219,6 +219,17 @@ static void forget_neighbors(const char *ifname)
     pthread_mutex_unlock(&L);
 }
 
+/* Its socket closed and its neighbours forgotten, the port kept for
+ * look() to open again: an interface gone down (its socket's error) or
+ * made anew under the same name (another index). */
+static void port_drop(port_t *p, const char *why)
+{
+    if (p->fd >= 0) close(p->fd);
+    p->fd = -1;
+    forget_neighbors(p->ifname);
+    snprintf(p->error, sizeof p->error, "%s", why);
+}
+
 /* Closed, after the shutdown frame when it was sending. */
 static void port_close(port_t *p, int bye)
 {
@@ -250,6 +261,10 @@ static void look(void)
         }
         if (!p) continue;
         p->seen = 1;
+        if (p->fd >= 0 && (int)if_nametoindex(p->ifname) != p->ifindex) {
+            vg_log("lldp: %s is another interface now; opened again", p->ifname);
+            port_drop(p, "made anew");
+        }
         if (p->fd < 0) port_open(p);
         /* A new address or host name goes out at once, not at the next
          * interval: the switch shows where the recorder is now. */
@@ -383,6 +398,13 @@ static void *thread_main(void *arg)
         }
         if (poll(pf, (nfds_t)np, TICK_MS) <= 0) continue;
         for (int k = 0; k < np; ++k) {
+            /* The interface down or gone: its socket errors for good (and
+             * poll returns at once each time). Closed; look() opens it
+             * again when the interface is there. */
+            if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                port_drop(of[k], "the interface went down");
+                continue;
+            }
             if (!(pf[k].revents & POLLIN)) continue;
             uint8_t f[LLDP_FRAME_MAX + 32];
             struct sockaddr_ll from;

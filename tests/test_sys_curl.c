@@ -284,6 +284,9 @@ void test_sys_curl(void)
         fake_answer("curl", 0, "500");
         CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) < 0 && code == 500 && !strcmp(msg, "HTTP 500"),
               "webhook: a 500: %s", msg);
+        fake_answer("curl", 28, "curl: (28) Operation timed out after 7000 milliseconds\n200");
+        CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) < 0 && code == 200 && strstr(msg, "may have arrived"),
+              "webhook: a 200, then curl timed out: not a success (%s)", msg);
         fake_answer("curl", 7, "curl: (7) Failed to connect to ha.local port 443: Connection refused\n000");
         CHECK(hook_fire(&h, &v, NULL, &code, msg, sizeof msg) < 0 && code == 0 && strstr(msg, "Connection refused") &&
                   !strstr(msg, "000"),

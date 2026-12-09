@@ -207,9 +207,15 @@ static void *worker(void *arg)
             busy |= it.used;
         }
         if (g_stop) break;
+        /* An alarm queued into a slot passed while the lock was let go
+         * (its wake-up came before this wait): taken at once. */
+        for (int i = 0; i < QUEUE && !busy; ++i) busy = g_q[i].used && !g_q[i].sent;
+        if (busy) continue;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += busy ? 1 : 30;
+        /* At most a second: the stop flag looked at as often, whatever
+         * was missed. */
+        ts.tv_sec += 1;
         pthread_cond_timedwait(&g_wake, &L, &ts);
     }
     pthread_mutex_unlock(&L);

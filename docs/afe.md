@@ -420,6 +420,22 @@ datasheet was at hand.
     rest), CHID (bank 0 0x55/0x56: the slot in the port), "2mix cif"
     (1:0xE4/E5 0x10 for 2-mux SD or half width), "TM clock" (1:0xA0+port
     0x20 for 2MUX_SD, 4MUX_SD, 4MUX_HD_X).
+  - **Not from the vendor driver, so not in the generated tables:** what
+    the AHB7004T-MH-V2's stock firmware (Xiongmai's Sofia) writes for its
+    8x1080N Mode and the driver has no mode for, taken from its register
+    writes, run under emulation, and kept by hand in `afe_nvp6134.c` as
+    register facts:
+    - four half-width (1080N) inputs a port, 4MUX_MIX: the output clock
+      at 297 MHz on one edge, `0xCD` 0x66 (the driver has 297 MHz only
+      on both edges, its 4MUX_FHD); SEQ 1:0xC2/0xC3 0x10/0x32 with the
+      half bits; 0xC8 bit 7; 0xE4/0xE5 0, 0xA1 0;
+    - the port enables, 1:0xCA (VCLK_x_EN, VDO_x_EN: datasheet p78):
+      only the ports the plan uses, every other off (0x22 for the first
+      port alone), where the driver's init turns both on (0x66) and
+      nothing turns one off.
+    The generator (`scripts/afe/nvp_vendor.py`) reads the driver's source,
+    which has none of these; regenerating the tables leaves them as they
+    are. `tests/test_afe_sofia.c` and `test_afe.c` check them.
   - Detection: NOVID (0:0xA8), H_LOCK (0:0xE2), the classifier (bank 5+ch
     0xF0) through the datasheet's table (p88) and the driver's
     `nvp6134_vfmt_convert` for 3M/4M/5M/TVI/CVI. The driver's own

@@ -998,7 +998,8 @@ static const schema_field_t telegram_fields[] = {
     { .key = "api", STR(config_telegram_t, api), .def_str = "https://api.telegram.org", .live = 1,
       .check = check_http_url, .label = "Bot API server",
       .help = "Telegram's own, or a Bot API server of your own (telegram-bot-api) where the recorder "
-              "cannot reach Telegram directly." },
+              "cannot reach Telegram directly. Over http:// the bot token travels in the clear: "
+              "only on a network you trust." },
 };
 
 /* A webhook's body template: any text but control characters other than
@@ -1027,7 +1028,8 @@ static const schema_field_t hook_fields[] = {
       .help = "Off: nothing is sent to it, whatever the rules say." },
     { .key = "url", STR(config_hook_t, url), .def_str = "", .required = 1, .live = 1, .check = check_http_url,
       .label = "URL",
-      .help = "http:// or https://, with placeholders put in, URL-encoded: {camera} (1-based; 0 the recorder's "
+      .help = "http:// or https:// (over http:// a token or password travels in the clear: only on a "
+              "network you trust), with placeholders put in, URL-encoded: {camera} (1-based; 0 the recorder's "
               "own), {name} (the camera's), {event} (motion, camera_offline, ...), {label} (Motion), "
               "{state} (start, stop), {time} (Unix seconds), {iso_time}, {detail}, {device} (this "
               "recorder's host name), {id} (the alarm's number)." },
