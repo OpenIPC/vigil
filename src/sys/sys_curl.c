@@ -72,12 +72,29 @@ static void base_opts(char *cfg, size_t cap, qos_class_t cls)
     }
 }
 
-static int run_curl(const char *cfg, char *out, size_t cap)
+/* curl with `cfg`, killed after `secs` (its own max-time and a margin
+ * to end by itself), or at once when the calling thread is stopped
+ * (sys_run_cancel_on). */
+static int run_curl_for(const char *cfg, int secs, char *out, size_t cap)
 {
     const char *argv[] = { "curl", "-K", "-", NULL };
-    int rc = sys_ops()->run(argv, cfg, 75, out, cap);
+    if (sys_run_cancelled()) {
+        snprintf(out, cap, "stopped");
+        return 125;
+    }
+    int rc = sys_ops()->run(argv, cfg, secs, out, cap);
     sys_trim(out);
     return rc;
+}
+
+static int run_curl(const char *cfg, char *out, size_t cap) { return run_curl_for(cfg, 75, out, cap); }
+
+/* Every `secret` in `s` starred: a message never carries a token or key. */
+static void scrub(char *s, const char *secret)
+{
+    size_t n = strlen(secret);
+    if (!n) return;
+    for (char *p = strstr(s, secret); p; p = strstr(p + n, secret)) memset(p, '*', n);
 }
 
 /* The message: headers, a blank line, the text; CRLF throughout, as SMTP
@@ -328,9 +345,11 @@ static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg
     base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
     int rc = run_curl(cfg, out, sizeof out);
     memset(cfg, 0, sizeof cfg);
+    scrub(out, hex);                    /* the account's signature, should curl repeat the URL */
     memset(hex, 0, sizeof hex);
     if (rc != 0) {
         snprintf(msg, cap, "%s", out[0] ? out : "the account's list could not be read");
+        memset(out, 0, sizeof out);
         return -1;
     }
     if (strstr(out, "Failed authenticating") || !strncmp(out, "ERROR", 5)) {
@@ -378,16 +397,14 @@ static int freedns_update(const config_ddns_t *d, char *msg, size_t cap)
     base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
     int rc = run_curl(cfg, out, sizeof out);
     memset(cfg, 0, sizeof cfg);
+    /* Whatever is said, scrubbed of the key first (curl's error may
+     * repeat the URL, the answer the request). */
+    scrub(out, key);
+    memset(key, 0, sizeof key);
     if (rc != 0 || !out[0]) {
         snprintf(msg, cap, "%s", out[0] ? out : "the update request failed");
-        memset(key, 0, sizeof key);
         return -1;
     }
-    /* The answer is about the host, but scrubbed of the key in case it
-     * ever repeats the request. */
-    char *k = strstr(out, key);
-    if (k) memset(k, '*', strlen(key));
-    memset(key, 0, sizeof key);
     if (strstr(out, "Updated") || strstr(out, "has not changed")) {
         snprintf(msg, cap, "updated: %.100s", out);
         return 0;
@@ -505,9 +522,12 @@ static void tg_quote(char *out, size_t cap, const char *v)
     out[k] = 0;
 }
 
+#define TG_ANSWER_MAX 16384     /* Telegram's answer kept: a sent video's describes it at length */
+
 /* One call: `method` with chat_id and, when given, the text field and
- * the file field. 0 when Telegram said "ok":true; -1 with its
- * description (or curl's words). */
+ * the file field. 0 when Telegram said "ok":true; -1 when it said
+ * "ok":false, with its description; -2 with no answer from it (curl's
+ * words). */
 static int tg_call(const config_telegram_t *t, const char *chat, const char *method, const char *tkey,
                    const char *text, const char *fkey, const char *file, const char *type, char *msg, size_t cap)
 {
@@ -531,30 +551,47 @@ static int tg_call(const config_telegram_t *t, const char *chat, const char *met
                               q, type, strcmp(type, "video/mp4") ? "alarm.jpg" : "alarm.mp4");
     }
     base_opts(cfg, sizeof cfg, QOS_ALARM);
-    /* A clip can take a while up a slow line. */
-    if (fkey && !strcmp(type, "video/mp4")) {
+    /* A clip can take a while up a slow line: curl's max-time, and the
+     * runner's limit past it. */
+    int video = fkey && !strcmp(type, "video/mp4");
+    if (video) {
         l = strlen(cfg);
         snprintf(cfg + l, sizeof cfg - l, "max-time = 300\n");
     }
-    char out[1024];
-    int rc = run_curl(cfg, out, sizeof out);
+    /* A sent message's answer describes it (a video's runs to kilobytes):
+     * room for it, and its "ok" read from its start when it is cut. */
+    char *out = malloc(TG_ANSWER_MAX);
+    if (!out) {
+        memset(cfg, 0, sizeof cfg);
+        snprintf(msg, cap, "%s: out of memory", method);
+        return -2;
+    }
+    int rc = run_curl_for(cfg, video ? 310 : 75, out, TG_ANSWER_MAX);
     memset(cfg, 0, sizeof cfg);
     /* Telegram answers JSON: {"ok":true,...} or {"ok":false,"description":...}. */
     char desc[200] = "";
+    int ok = -1;
     cJSON *j = cJSON_Parse(out);
     if (j) {
-        int ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"));
+        ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"));
         const cJSON *d = cJSON_GetObjectItemCaseSensitive(j, "description");
         if (cJSON_IsString(d)) snprintf(desc, sizeof desc, "%s", d->valuestring);
         cJSON_Delete(j);
-        if (ok) return 0;
+    } else if (!strncmp(out, "{\"ok\":true", 10)) {
+        ok = 1;
     }
-    /* Whatever curl said never carries the token: it is in the URL only,
-     * which curl's own errors do not repeat; scrubbed all the same. */
-    char *tok = t->token[0] ? strstr(out, t->token) : NULL;
-    if (tok) memset(tok, '*', strlen(t->token));
+    if (ok == 1) {
+        free(out);
+        return 0;
+    }
+    /* What is shown never carries the token, whichever of Telegram's
+     * words or curl's it is. */
+    scrub(desc, t->token);
+    scrub(out, t->token);
     snprintf(msg, cap, "%s: %s", method, desc[0] ? desc : out[0] ? out : rc ? "the request failed" : "no answer");
-    return -1;
+    free(out);
+    /* -1: Telegram refused it ("ok":false); -2: no answer from it. */
+    return ok == 0 ? -1 : -2;
 }
 
 int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
@@ -583,15 +620,17 @@ int tg_send(const config_telegram_t *t, const char *text, const char *photo, con
         if (video) {
             /* A fragmented MP4 Telegram cannot show as a video still
              * arrives as a file to play. */
+            /* The other form only for what Telegram refused (a send that
+             * may have gone is not sent twice). */
             rc = tg_call(t, chat, "sendVideo", "caption", text, "video", video, "video/mp4", err, sizeof err);
-            if (rc < 0 && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+            if (rc == -1 && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
                 rc = tg_call(t, chat, "sendDocument", "caption", text, "document", video, "video/mp4", err,
                              sizeof err);
         } else {
             rc = photo ? tg_call(t, chat, "sendPhoto", "caption", text, "photo", photo, "image/jpeg", err, sizeof err)
                        : tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
             /* A picture Telegram refuses (too small, too big): the text alone. */
-            if (rc < 0 && photo && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+            if (rc == -1 && photo && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
                 rc = tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
         }
         if (rc == 0 && sent) ++*sent;

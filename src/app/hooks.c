@@ -14,6 +14,7 @@
 #include "log.h"
 #include "mgmt.h"
 #include "snapshot.h"
+#include "sys.h"
 #include "sys_curl.h"
 
 #define QUEUE      32
@@ -139,11 +140,13 @@ static int step(item_t *it, const vigil_config_t *c, time_t now)
     return 0;
 }
 
+/* `arg`: its copy of the configuration, allocated before it starts. */
 static void *worker(void *arg)
 {
-    (void)arg;
-    vigil_config_t *c = malloc(sizeof *c);
-    if (!c) return NULL;
+    vigil_config_t *c = arg;
+    /* A stop kills a send under way (a peer that never answers), and
+     * none starts after it: the stop does not wait out curl's limits. */
+    sys_run_cancel_on(&g_stop);
     pthread_mutex_lock(&L);
     while (!g_stop) {
         int busy = 0;
@@ -193,7 +196,13 @@ int hooks_start(void)
     g_stop = 0;
     memset(g_q, 0, sizeof g_q);
     pthread_mutex_unlock(&L);
-    if (pthread_create(&g_thr, NULL, worker, NULL) != 0) return -1;
+    /* What it needs before it runs: a failure is said here, not lost in it. */
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    if (pthread_create(&g_thr, NULL, worker, c) != 0) {
+        free(c);
+        return -1;
+    }
     pthread_mutex_lock(&L);
     g_up = 1;
     pthread_mutex_unlock(&L);
@@ -207,7 +216,7 @@ void hooks_stop(void)
         pthread_mutex_unlock(&L);
         return;
     }
-    g_stop = 1;
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELAXED);
     g_up = 0;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&L);

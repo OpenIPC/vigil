@@ -27,6 +27,19 @@ static int fake_telegram(const char *const *argv, char *out, size_t cap)
         snprintf(out, cap, "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}");
         return 0;
     }
+    /* Chat 222: a video taken, its answer longer than any buffer (cut). */
+    if (strstr(fake_stdin, "chat_id=222") && strstr(fake_stdin, "/sendVideo\"")) {
+        size_t k = (size_t)snprintf(out, cap, "{\"ok\":true,\"result\":{\"video\":\"");
+        while (k + 1 < cap) out[k++] = 'v';
+        out[k] = 0;
+        return 0;
+    }
+    /* Chat 333: a refusal whose description repeats the token. */
+    if (strstr(fake_stdin, "chat_id=333")) {
+        snprintf(out, cap, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: bot123456:AAbbCC_dd-ee "
+                           "and 123456:AAbbCC_dd-ee again\"}");
+        return 0;
+    }
     if (strstr(fake_stdin, "/sendVideo\"")) {
         snprintf(out, cap, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: wrong file\"}");
         return 0;
@@ -204,6 +217,16 @@ void test_sys_curl(void)
           strstr(g_tg_seen, "/sendVideo\"") && strstr(g_tg_seen, "/sendDocument\"") &&
           strstr(g_tg_seen, "form = \"document=@/tmp/clip.mp4;type=video/mp4;filename=alarm.mp4\"") &&
           !strstr(g_tg_seen, "sendMessage"), "telegram: a clip, as a file when not as a video:\n%s", g_tg_seen);
+    /* A video taken whose answer is cut: sent, once (no file after it). */
+    snprintf(tg.chats, sizeof tg.chats, "222");
+    g_tg_seen[0] = 0;
+    CHECK(tg_send(&tg, "clip", NULL, "/tmp/clip.mp4", NULL, msg, sizeof msg) == 0 && !strstr(g_tg_seen, "sendDocument"),
+          "telegram: a video taken, its long answer cut: sent once (%s)", msg);
+    /* A refusal that repeats the token: starred wherever it is. */
+    snprintf(tg.chats, sizeof tg.chats, "333");
+    CHECK(tg_send(&tg, "x", NULL, NULL, NULL, msg, sizeof msg) < 0 && !strstr(msg, "AAbbCC") && strstr(msg, "Bad Request"),
+          "telegram: the token in Telegram's words starred: %s", msg);
+    snprintf(tg.chats, sizeof tg.chats, "111, -1002003004005");
     snprintf(tg.token, sizeof tg.token, "BAD:token");
     CHECK(tg_send(&tg, "x", NULL, NULL, &sent, msg, sizeof msg) < 0 && sent == 0 && strstr(msg, "Unauthorized") &&
           strstr(msg, "111") && !strstr(msg, "BAD:token"), "telegram: a bad token: %s", msg);

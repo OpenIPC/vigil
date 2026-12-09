@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_sys.c — src/sys on a fake system (sys_fake.h): one function per
  * area, each in its own test_sys_<area>.c. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <time.h>
 
 #include "sys.h"
 #include "sys_fake.h"
@@ -31,6 +33,21 @@ void test_sys_raid(void);
 void test_sys_reboot(void);
 void test_sys_mode(void);
 void test_sys_wdog(void);
+
+static long long test_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* A worker's stop, 300 ms on. */
+static void *set_later(void *flag)
+{
+    usleep(300 * 1000);
+    __atomic_store_n((int *)flag, 1, __ATOMIC_RELAXED);
+    return NULL;
+}
 
 void test_sys_seams(void)
 {
@@ -68,6 +85,23 @@ void test_sys_seams(void)
     const char *argv[] = { "cat", NULL };
     CHECK(sys_ops()->run(argv, "in put", 5, out, sizeof out) == 0 && !strcmp(out, "in put"), "stdin: %s", out);
     CHECK(sys_run(out, sizeof out, 1, "sleep", "5", NULL) == 124, "timeout: 124");
+    /* A worker's stop flag: the program killed soon after it is set, and
+     * none started while it is. */
+    {
+        static int stop;
+        pthread_t th;
+        stop = 0;
+        sys_run_cancel_on(&stop);
+        pthread_create(&th, NULL, set_later, &stop);
+        long long t0 = test_ms();
+        int rc = sys_run(out, sizeof out, 30, "sleep", "30", NULL);
+        long long took = test_ms() - t0;
+        pthread_join(th, NULL);
+        CHECK(rc == 125 && took < 2000, "stopped: 125 after %lld ms", took);
+        t0 = test_ms();
+        CHECK(sys_run(out, sizeof out, 30, "sleep", "30", NULL) == 125 && test_ms() - t0 < 100, "stopped: none started");
+        sys_run_cancel_on(NULL);
+    }
     CHECK(sys_run(out, sizeof out, 1, "no-such-program-here", NULL) == 127, "not found: 127");
 
     /* spawn: its own session, the output appended to a fresh log, the

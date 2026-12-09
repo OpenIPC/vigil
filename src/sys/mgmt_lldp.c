@@ -331,11 +331,10 @@ static void publish(long long now)
     pthread_mutex_unlock(&L);
 }
 
+/* `arg`: its copy of the configuration, allocated before it starts. */
 static void *thread_main(void *arg)
 {
-    (void)arg;
-    vigil_config_t *c = malloc(sizeof *c);
-    if (!c) return NULL;
+    vigil_config_t *c = arg;
     for (int i = 0; i < MGMT_LLDP_IFS; ++i) g_port[i].fd = -1;
     unsigned gen = 0;
     int have_gen = 0;
@@ -422,7 +421,13 @@ int mgmt_lldp_init(void)
     memset(g_nb, 0, sizeof g_nb);
     memset(&g_cfg, 0, sizeof g_cfg);
     pthread_mutex_unlock(&L);
-    if (pthread_create(&g_thr, NULL, thread_main, NULL) != 0) return -1;
+    /* What it needs before it runs: a failure is said here, not lost in it. */
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    if (pthread_create(&g_thr, NULL, thread_main, c) != 0) {
+        free(c);
+        return -1;
+    }
     pthread_mutex_lock(&L);
     g_up = 1;
     pthread_mutex_unlock(&L);

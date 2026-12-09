@@ -2,6 +2,7 @@
 /* telegram.c — the alarms' Telegram messages (telegram.h). */
 #include "telegram.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include "log.h"
 #include "mgmt.h"
 #include "snapshot.h"
+#include "sys.h"
 #include "sys_curl.h"
 
 #define QUEUE       16
@@ -39,6 +41,9 @@ static pthread_mutex_t L = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_wake = PTHREAD_COND_INITIALIZER;
 static pthread_t       g_thr;
 static int             g_up, g_stop;
+/* Its own directory (0700) for the clip it cuts: no other user's file is
+ * opened in its place. "" when none could be made: no clip. */
+static char            g_dir[40];
 static item_t          g_q[QUEUE];
 
 void telegram_alarm(int ch, time_t t, const char *text)
@@ -113,9 +118,10 @@ static int cut(const item_t *it, const char *path, char *why, size_t cap)
      * one after. */
     for (int k = 0; k < 4; ++k) {
         int stream = k < 2 ? 1 : 0, cont = k & 1;
-        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) {
             snprintf(why, cap, "cannot write %s", path);
+            unlink(path);
             return -1;
         }
         file_sink_t f = { fd, 0 };
@@ -131,6 +137,7 @@ static int cut(const item_t *it, const char *path, char *why, size_t cap)
         if (rc == 0 && f.len) return 0;
         if (rc == BAK_ESTOP) {
             snprintf(why, cap, "the clip is over 16 MB: a shorter telegram.clip, or record the sub-stream");
+            unlink(path);
             return -1;
         }
         if (err[0] || !why[0]) snprintf(why, cap, "%s", err[0] ? err : "nothing recorded then");
@@ -160,8 +167,10 @@ static void step(item_t *it, const config_telegram_t *tg, time_t now)
     }
     if (it->clip_at && now >= it->clip_at) {
         char path[96], why[160] = "", caption[220];
-        snprintf(path, sizeof path, "/tmp/vigil-telegram-%d.mp4", (int)getpid());
-        if (cut(it, path, why, sizeof why) == 0) {
+        snprintf(path, sizeof path, "%s/clip.mp4", g_dir);
+        if (!g_dir[0]) {
+            vg_log("telegram: %s: no clip: no directory of its own for it", it->text);
+        } else if (cut(it, path, why, sizeof why) == 0) {
             snprintf(caption, sizeof caption, "%s (%d s clip)", it->text, it->clip_s + it->pre_s);
             int rc = tg_send(tg, caption, NULL, path, NULL, msg, sizeof msg);
             outcome(caption, rc, msg);
@@ -174,11 +183,13 @@ static void step(item_t *it, const config_telegram_t *tg, time_t now)
     if (it->sent && !it->clip_at) it->used = 0;
 }
 
+/* `arg`: its copy of the configuration, allocated before it starts. */
 static void *worker(void *arg)
 {
-    (void)arg;
-    vigil_config_t *c = malloc(sizeof *c);
-    if (!c) return NULL;
+    vigil_config_t *c = arg;
+    /* A stop kills a send under way (a peer that never answers), and
+     * none starts after it: the stop does not wait out curl's limits. */
+    sys_run_cancel_on(&g_stop);
     pthread_mutex_lock(&L);
     while (!g_stop) {
         int busy = 0;
@@ -216,7 +227,18 @@ int telegram_start(void)
     g_stop = 0;
     memset(g_q, 0, sizeof g_q);
     pthread_mutex_unlock(&L);
-    if (pthread_create(&g_thr, NULL, worker, NULL) != 0) return -1;
+    /* What it needs before it runs: a failure is said here, not lost in it. */
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    snprintf(g_dir, sizeof g_dir, "/tmp/vigil-telegram-XXXXXX");
+    if (!mkdtemp(g_dir)) {
+        vg_log("telegram: no directory for clips: %s", strerror(errno));
+        g_dir[0] = 0;
+    }
+    if (pthread_create(&g_thr, NULL, worker, c) != 0) {
+        free(c);
+        return -1;
+    }
     pthread_mutex_lock(&L);
     g_up = 1;
     pthread_mutex_unlock(&L);
@@ -230,7 +252,7 @@ void telegram_stop(void)
         pthread_mutex_unlock(&L);
         return;
     }
-    g_stop = 1;
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELAXED);
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&L);
     pthread_join(g_thr, NULL);
@@ -238,4 +260,11 @@ void telegram_stop(void)
     g_up = 0;
     memset(g_q, 0, sizeof g_q);
     pthread_mutex_unlock(&L);
+    if (g_dir[0]) {
+        char path[96];
+        snprintf(path, sizeof path, "%s/clip.mp4", g_dir);
+        unlink(path);
+        rmdir(g_dir);
+        g_dir[0] = 0;
+    }
 }
