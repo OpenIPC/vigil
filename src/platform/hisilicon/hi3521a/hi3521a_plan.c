@@ -79,6 +79,7 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
     vi->n = p->inputs;
     vi->mux = p->mux;
     vi->interlaced = pic->interlaced;
+    vi->half = p->half;
     vi->dual_edge = p->dual_edge;
     vi->w = pic->w;
     vi->h = pic->h;

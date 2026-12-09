@@ -398,6 +398,23 @@ static int venc_h264(int ve, unsigned w, unsigned h)
         fprintf(stderr, SOC ": VENC %d (H.264 %ux%u) 0x%x\n", ve, w, h, rc);
         return -1;
     }
+    /* A half-width picture (1080N: 960x1080) is a 16:9 one at half its
+     * width: its pixels 2:1 in the stream's VUI (aspect_ratio_idc 16,
+     * Table E-1), which the screen's tiles (aspect_of_stream), the web's
+     * player, RTSP clients and the recordings all honour, as the stock
+     * firmware's picture fills its tiles. */
+    if (g_vi.half) {
+        VENC_PARAM_H264_VUI_S vui;
+        memset(&vui, 0, sizeof vui);
+        if (HI_MPI_VENC_GetH264Vui(ve, &vui) == HI_SUCCESS) {
+            vui.stVuiAspectRatio.aspect_ratio_info_present_flag = 1;
+            vui.stVuiAspectRatio.aspect_ratio_idc = 16;
+            vui.stVuiAspectRatio.sar_width = 2;
+            vui.stVuiAspectRatio.sar_height = 1;
+            if ((rc = HI_MPI_VENC_SetH264Vui(ve, &vui)) != HI_SUCCESS)
+                fprintf(stderr, SOC ": VENC %d: the 2:1 pixel shape in the VUI: 0x%x\n", ve, rc);
+        }
+    }
     return 0;
 }
 

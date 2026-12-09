@@ -48,6 +48,7 @@ typedef struct {
     int      dual_edge;             /* VI_CLK_EDGE_DOUBLE: the chips send 297 MHz of data on 148.5 */
     unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
     unsigned sub_w, sub_h;          /* the sub-stream's, a quarter */
+    int half;                       /* half-width pictures (1080N, 720N): 16:9 at a 2:1 pixel shape */
     unsigned fps;                   /* 25 or 30 */
     unsigned devs;                  /* bit per VI device in use */
     /* A 960x1080 (1080N) capture cropped to 944 from x 16, as Sofia's
