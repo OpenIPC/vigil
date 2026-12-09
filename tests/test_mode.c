@@ -730,8 +730,10 @@ static void test_swap(const char *dir)
     c->n_schedules = 1;
     memset(&c->schedule[0], 0, sizeof c->schedule[0]);
     c->schedule[0].camera = 3;
+    snprintf(c->schedule[0].kind, sizeof c->schedule[0].kind, "record");
     c->n_rec_groups = 1;
     memset(&c->rec_group[0], 0, sizeof c->rec_group[0]);
+    snprintf(c->rec_group[0].name, sizeof c->rec_group[0].name, "g");
     snprintf(c->rec_group[0].cameras, sizeof c->rec_group[0].cameras, "3");
     snprintf(c->rec_group[0].snap, sizeof c->rec_group[0].snap, "1,4");
     CHECK(config_swap_channels(c, 2, 3) == 0, "3 and 4 swapped");
@@ -749,6 +751,42 @@ static void test_swap(const char *dir)
     CHECK(config_swap_channels(c, 4, 3) == 0 && c->n_cameras == 4, "and back, the list as long as before");
     CHECK(config_swap_channels(c, 1, 2) < 0 && config_swap_channels(c, 0, 1) < 0, "an analog input stays");
     CHECK(config_swap_channels(c, 6, 7) < 0, "two empty channels: nothing to move");
+
+    /* A whole new order at once: A (channel 3) to 5, B (4) to 3, the
+     * empty 5 to 4; recordings, schedule and groups follow. */
+    config_rec_ids(c, ids);
+    int ida = ids[2], idb = ids[3];
+    c->schedule[0].camera = 3;
+    snprintf(c->rec_group[0].cameras, sizeof c->rec_group[0].cameras, "3,4");
+    const char *na = c->cameras[2].name, *nb = c->cameras[3].name;
+    char a_name[32], b_name[32];
+    snprintf(a_name, sizeof a_name, "%s", na);
+    snprintf(b_name, sizeof b_name, "%s", nb);
+    int order[5] = { 0, 1, 3, 4, 2 };
+    CHECK(config_reorder_channels(c, order, 5) == 0, "reordered");
+    config_rec_ids(c, ids);
+    CHECK(!strcmp(c->cameras[2].name, b_name) && !c->cameras[3].addr.protocol[0] && !strcmp(c->cameras[4].name, a_name) &&
+              c->n_cameras == 5,
+          "3 has B, 4 empty, 5 has A (%s, %s, %d)", c->cameras[2].name, c->cameras[4].name, c->n_cameras);
+    CHECK(ids[2] == idb && ids[4] == ida, "the recordings follow (%d %d)", ids[2], ids[4]);
+    {
+        /* The cameras alone (the test's schedule and groups are made up
+         * by hand, not whole). */
+        vigil_config_t *v = malloc(sizeof *v);
+        schema_errors_t e = { 0 };
+        config_defaults(v);
+        memcpy(v->cameras, c->cameras, sizeof v->cameras);
+        v->n_cameras = c->n_cameras;
+        CHECK(schema_validate(&config_schema, v, &e) == 0, "the empty channel in the middle is a valid entry (%s %s)",
+              e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+        free(v);
+    }
+    CHECK(c->schedule[0].camera == 5 && !strcmp(c->rec_group[0].cameras, "3,5"), "schedule and groups follow (%d, %s)",
+          c->schedule[0].camera, c->rec_group[0].cameras);
+    int bad1[5] = { 2, 1, 0, 3, 4 }, bad2[5] = { 0, 1, 2, 2, 4 }, bad3[3] = { 0, 1, 5 };
+    CHECK(config_reorder_channels(c, bad1, 5) < 0 && config_reorder_channels(c, bad2, 5) < 0 &&
+              config_reorder_channels(c, bad3, 3) < 0 && !strcmp(c->cameras[2].name, b_name),
+          "an analog input moved, a channel twice, one out of range: refused, nothing changed");
     free(c);
 }
 

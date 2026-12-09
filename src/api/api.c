@@ -662,6 +662,60 @@ int method_not_allowed(struct mg_connection *conn, const char *allow)
     return rc;
 }
 
+/* POST /api/v1/channels/order {"order": [3, 1, 2, ...]} (1-based): the
+ * channels 1..n in a new order at once, channel i taking channel
+ * order[i]'s camera, each with its settings and recordings and what names
+ * it (config_reorder_channels), as the Channels screen's Reorder window
+ * does. n channels, 1 to the channels there are; an analog input stays. */
+static int handle_order(struct mg_connection *conn)
+{
+    size_t len;
+    int st;
+    char *body = read_body(conn, &len, &st);
+    if (!body) return send_error(conn, st, "no body", NULL);
+    cJSON *j = cJSON_ParseWithLength(body, len);
+    free(body);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        cJSON_Delete(j);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    config_get(c);
+    /* The channels there are: the Mode's (analog and IP), else the
+     * platform's most; the cameras set up count anyway. */
+    int most = c->mode.analog + c->mode.ip;
+    if (most <= 0) most = hal_caps()->max_channels > 0 ? hal_caps()->max_channels : CHANNEL_MAX;
+    if (most < c->n_cameras) most = c->n_cameras;
+    if (most > CHANNEL_MAX) most = CHANNEL_MAX;
+    const cJSON *jo = cJSON_GetObjectItemCaseSensitive(j, "order");
+    int n = cJSON_IsArray(jo) ? cJSON_GetArraySize(jo) : 0, order[CHANNEL_MAX], ok = n >= 1 && n <= most;
+    char seen[CHANNEL_MAX + 1] = { 0 };
+    for (int i = 0; ok && i < n; ++i) {
+        const cJSON *v = cJSON_GetArrayItem(jo, i);
+        int k = cJSON_IsNumber(v) ? v->valueint : 0;
+        ok = k >= 1 && k <= n && !seen[k];
+        if (ok) seen[k] = 1, order[i] = k - 1;
+    }
+    cJSON_Delete(j);
+    if (!ok) {
+        free(c);
+        return send_error(conn, 400, "\"order\": the channel numbers 1 to n, each once, n at most the channels there are",
+                          NULL);
+    }
+    if (config_reorder_channels(c, order, n) < 0) {
+        free(c);
+        return send_error(conn, 409, "an analog input stays where the Mode puts it", NULL);
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace(c, &e);
+    free(c);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) return send_error(conn, 400, "not saved", &e);
+    vg_log("api: channels reordered");
+    cJSON *o = cJSON_CreateObject(), *a = o ? cJSON_AddArrayToObject(o, "order") : NULL;
+    for (int i = 0; a && i < n; ++i) cJSON_AddItemToArray(a, cJSON_CreateNumber(order[i] + 1));
+    return send_json(conn, 200, o);
+}
+
 /* POST /api/v1/channels/swap {"a": N, "b": M} (1-based): the two channels
  * trade cameras, each keeping its settings and recordings and what names
  * it (config_swap_channels), as the Channels screen's arrows do. */
@@ -812,6 +866,10 @@ static int answer(struct mg_connection *conn)
     if (!strcmp(uri, "/api/v1/channels/swap")) {
         if (strcmp(m, "POST")) return send_error(conn, 405, "POST", NULL);
         return handle_swap(conn);
+    }
+    if (!strcmp(uri, "/api/v1/channels/order")) {
+        if (strcmp(m, "POST")) return send_error(conn, 405, "POST", NULL);
+        return handle_order(conn);
     }
     if (!strncmp(uri, "/api/v1/discovery", 17) || !strncmp(uri, "/api/v1/channels/", 17) ||
         !strncmp(uri, "/api/v1/devices/", 16))

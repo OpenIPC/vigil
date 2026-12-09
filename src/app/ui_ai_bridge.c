@@ -31,8 +31,8 @@
 #include "ui_play.h"
 #include "ui_bridge.h"
 
-#define PICS       24
-#define OWNERS     2
+#define PICS       64              /* the most any owner keeps: the reorder window's, a channel each */
+#define OWNERS     3
 #define FILE_MAX   (8u << 20)
 
 /* ---- detection ----------------------------------------------------------------------------- */
@@ -236,7 +236,10 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
             pthread_mutex_unlock(&g_mu);
             return rc;
         }
-    if (g_ns[owner] < PICS && strlen(key) < sizeof pic[0].key) {
+    /* The AI page and PLAYBACK keep 24 (a page of results); the reorder
+     * window one a channel. */
+    int most = owner == UI_AI_PICS_CHANS ? PICS : 24;
+    if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
         if (!g_worker && pthread_create(&g_thread, NULL, worker, NULL) == 0) g_worker = 1;
         if (g_worker) {
             pic_t *p = &pic[g_ns[owner]++];

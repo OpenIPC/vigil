@@ -261,6 +261,17 @@ def dvr_mode(vigild):
         st2, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "hdcvi"})
         st3, _, _ = api.json("GET", "/api/v1/channels/5/signal")
         check(st2 == 400 and st3 == 404, "DVR: an unknown kind, an IP camera: refused (%s %s)" % (st2, st3))
+        # Reorder: A and B trade channels 5 and 6 in one call, their
+        # recordings with them; an analog input moved, or a channel twice: refused.
+        st, _, od = api.json("POST", "/api/v1/channels/order", {"order": [1, 2, 3, 4, 6, 5]})
+        st2, _, cams = api.json("GET", "/api/v1/config/cameras")
+        check(st == 200 and od["order"] == [1, 2, 3, 4, 6, 5] and cams[4]["name"] == "B" and cams[5]["name"] == "A" and
+              cams[4]["rec_id"] == 2 and cams[5]["rec_id"] == 1,
+              "DVR: order: B on 5, A on 6, their recordings with them (%s %s)" % (st, od))
+        bad = [api.json("POST", "/api/v1/channels/order", {"order": o})[0]
+               for o in ([2, 1, 3, 4, 5, 6], [1, 2, 3, 4, 5, 5], [1, 2, 3, 4, 5, 7], [])]
+        check(bad == [409, 400, 400, 400], "DVR: order: an analog input moved 409, a bad list 400 (%s)" % bad)
+        api.json("POST", "/api/v1/channels/order", {"order": [1, 2, 3, 4, 6, 5]})
         # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
         bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]
                for n in ("0", "-1", "-100000000") for w in ("picture", "coax", "signal")]

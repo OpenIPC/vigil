@@ -940,6 +940,52 @@ static int fake_chan_swap(int from, int to, unsigned gen, char *err, size_t cap)
     return rc;
 }
 
+/* The reorder window's: what Apply gave, and each channel's made-up picture. */
+static int      g_ro_order[UI_MAX_CHANNELS], g_ro_n, g_ro_calls;
+static uint32_t *g_ro_px[UI_MAX_CHANNELS];
+
+static uint32_t scene(double u, double v, int seed);
+
+static int fake_chan_reorder(const int *order, int n, unsigned gen, char *err, size_t cap)
+{
+    (void)gen;
+    ++g_ro_calls;
+    g_ro_n = n;
+    memcpy(g_ro_order, order, sizeof *order * (size_t)n);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    schema_errors_t e = { 0 };
+    int r1 = config_reorder_channels(c, order, n);
+    int rc = r1 == 0 && config_replace(c, &e) == CONFIG_OK ? 0 : -1;
+    if (rc < 0) snprintf(err, cap, "refused (%d: %s %s)", r1, e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    if (rc < 0) fprintf(stderr, "RO reorder: %s\n", err);
+    free(c);
+    return rc;
+}
+
+static int fake_chan_picture(int ch, int max_w, int max_h, ui_pic_t *out)
+{
+    if (ch < 0 || ch >= UI_MAX_CHANNELS) return -1;
+    if (!g_ro_px[ch]) {
+        g_ro_px[ch] = malloc(sizeof(uint32_t) * (size_t)max_w * (size_t)max_h);
+        if (!g_ro_px[ch]) return -1;
+        for (int y = 0; y < max_h; ++y)
+            for (int x = 0; x < max_w; ++x)
+                g_ro_px[ch][y * max_w + x] = scene((double)x / max_w, (double)y / max_h, ch + 1);
+    }
+    *out = (ui_pic_t){ max_w, max_h, g_ro_px[ch] };
+    return 1;
+}
+
+static void fake_chan_pictures_drop(void)
+{
+    for (int i = 0; i < UI_MAX_CHANNELS; ++i) {
+        free(g_ro_px[i]);
+        g_ro_px[i] = NULL;
+    }
+}
+
 /* The first switch under `o`, NULL if none. */
 static lv_obj_t *find_switch(lv_obj_t *o)
 {
@@ -1080,6 +1126,9 @@ static void fake_discovery(ui_model_t *m)
     m->disc_assign_manual = fake_disc_assign_manual;
     m->disc_edit_manual = fake_disc_edit_manual;
     m->chan_swap = fake_chan_swap;
+    m->chan_reorder = fake_chan_reorder;
+    m->chan_picture = fake_chan_picture;
+    m->chan_pictures_drop = fake_chan_pictures_drop;
     m->disc_scan = fake_disc_scan;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
@@ -4168,6 +4217,110 @@ static void test_cameras(void)
         lv_obj_t *r0 = chan_row(0), *col = r0 ? lv_obj_get_child(r0, CH_ORDER) : NULL;
         CHECK(col && lv_obj_has_state(lv_obj_get_child(col, 0), LV_STATE_DISABLED), "channel 1: no up");
     }
+    run(VG_DURATION_TOAST);
+
+    /* Reorder: every channel a tile, with its picture or Empty; channel
+     * 1 dragged onto the empty 4, then 2 and 3 traded by two clicks;
+     * Reset; again, and Apply: the cameras in their new channels, the
+     * recordings with them. */
+    click_text(LV_SYMBOL_SHUFFLE "  Reorder");
+    run(400);
+    CHECK(ui_popup_is_open() && find("Reorder channels", 0), "Reorder: the window");
+    lv_obj_t *rt[4] = { NULL };
+    for (int pos = 0; pos < 4; ++pos) {
+        char pre[8];
+        snprintf(pre, sizeof pre, "%d  ", pos + 1);
+        for (int i = 0; !rt[pos]; ++i) {
+            int seen = 0;
+            lv_obj_t *l = nth_of_in(lv_layer_top(), &lv_label_class, i, &seen);
+            if (!l) break;
+            if (!strncmp(lv_label_get_text(l), pre, strlen(pre))) rt[pos] = lv_obj_get_parent(l);
+        }
+    }
+    CHECK(rt[0] && rt[1] && rt[2] && rt[3], "a tile for each of the 4 channels");
+    CHECK(find("1  Gate 1", 0) && find("3  CAM3", 0) && find("4  Empty", 0), "named (CAMn without a name), or Empty");
+    shot("channels_reorder");
+    if (rt[0] && rt[3]) {
+        int x0, y0, x2, y2;
+        center_of(rt[0], &x0, &y0);
+        center_of(rt[3], &x2, &y2);
+        move_to(x0, y0);
+        ev(EV_KEY, BTN_LEFT, 1);
+        ev(EV_SYN, SYN_REPORT, 0);
+        run(60);
+        move_to((x0 + x2) / 2, (y0 + y2) / 2);
+        move_to(x2, y2);
+        run(60);
+        shot("channels_reorder_drag");
+        ev(EV_KEY, BTN_LEFT, 0);
+        ev(EV_SYN, SYN_REPORT, 0);
+        run(100);
+    }
+    CHECK(find("4  Gate 1", 0) && find("1  Empty", 0) && find("was 1", 0), "dragged: Gate 1 on 4, the empty one on 1");
+    if (rt[1] && rt[2]) {
+        click_obj(rt[1]);
+        click_obj(rt[2]);
+        run(100);
+    }
+    CHECK(find("2  CAM3", 0) && find("3  Yard", 0) && find("Apply saves the order", 1),
+          "two clicks traded 2 and 3: said to Apply");
+    shot("channels_reorder_moved");
+    click_text(LV_SYMBOL_REFRESH "  Reset");
+    CHECK(find("1  Gate 1", 0) && !find("was 1", 0), "Reset: as it was");
+    char cam2[64];
+    snprintf(cam2, sizeof cam2, "%s", c.cameras[1].name);
+    int ids0[CHANNEL_MAX];
+    config_rec_ids(&c, ids0);
+    if (rt[0] && rt[3]) {
+        click_obj(rt[0]);
+        click_obj(rt[3]);
+    }
+    if (rt[1] && rt[2]) {
+        click_obj(rt[1]);
+        click_obj(rt[2]);
+    }
+    click_text(LV_SYMBOL_OK "  Apply");
+    run(200);
+    config_get(&c);
+    int ids1[CHANNEL_MAX];
+    config_rec_ids(&c, ids1);
+    CHECK(g_ro_calls == 1 && g_ro_n == 4 && g_ro_order[0] == 3 && g_ro_order[3] == 0 && g_ro_order[1] == 2 &&
+              g_ro_order[2] == 1,
+          "Apply: the whole order at once (%d %d %d %d)", g_ro_order[0], g_ro_order[1], g_ro_order[2], g_ro_order[3]);
+    CHECK(!ui_popup_is_open() && !strcmp(c.cameras[3].name, "Gate 1") && !strcmp(c.cameras[2].name, cam2) &&
+              !c.cameras[0].addr.protocol[0] && ids1[3] == ids0[0] && ids1[2] == ids0[1],
+          "Gate 1 on channel 4, channel 2's camera on 3, 1 empty, their recordings with them (%d: [%s] [%s] [%s] [%s] %s; ids %d %d / %d %d)",
+          c.n_cameras, c.cameras[0].name, c.cameras[1].name, c.cameras[2].name, c.cameras[3].name, cam2, ids1[3],
+          ids1[2], ids0[0], ids0[1]);
+    run(VG_DURATION_TOAST);
+    /* And back the same way: the same trades again put them home, the
+     * check mark (channel 1's) with Gate 1. */
+    click_text(LV_SYMBOL_SHUFFLE "  Reorder");
+    run(400);
+    lv_obj_t *bt[4] = { NULL };
+    for (int pos = 0; pos < 4; ++pos) {
+        char pre[8];
+        snprintf(pre, sizeof pre, "%d  ", pos + 1);
+        for (int i = 0; !bt[pos]; ++i) {
+            int seen = 0;
+            lv_obj_t *l = nth_of_in(lv_layer_top(), &lv_label_class, i, &seen);
+            if (!l) break;
+            if (!strncmp(lv_label_get_text(l), pre, strlen(pre))) bt[pos] = lv_obj_get_parent(l);
+        }
+    }
+    if (bt[0] && bt[1] && bt[2] && bt[3]) {
+        click_obj(bt[0]);
+        click_obj(bt[3]);
+        click_obj(bt[1]);
+        click_obj(bt[2]);
+    }
+    click_text(LV_SYMBOL_OK "  Apply");
+    run(200);
+    config_get(&c);
+    g_ro_calls = 0;
+    CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") && !strcmp(c.cameras[1].name, cam2) &&
+              find("1 checked", 0),
+          "back home, channel 1 still checked");
     run(VG_DURATION_TOAST);
 
     /* Enable: channel 2 off from its row, on again. */

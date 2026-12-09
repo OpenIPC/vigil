@@ -881,6 +881,47 @@ static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
     return 0;
 }
 
+/* The channels in a new order at once (config_reorder_channels), if the
+ * settings are still generation `gen`. */
+static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, size_t cap)
+{
+    cfg();
+    err[0] = 0;
+    if (gen && g_cfg_gen != gen) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        return -1;
+    }
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    config_get(c);
+    if (config_reorder_channels(c, order, n) < 0) {
+        snprintf(err, cap, "an analog input stays where the Mode puts it");
+        free(c);
+        return -1;
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace(c, &e);
+    free(c);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        return -1;
+    }
+    vg_log("channels reordered");
+    return 0;
+}
+
+static int chan_picture_ui(int ch, int max_w, int max_h, ui_pic_t *out)
+{
+    char key[24];
+    snprintf(key, sizeof key, "live:%d", ch);
+    return ui_ai_picture(UI_AI_PICS_CHANS, key, max_w, max_h, out);
+}
+
+static void chan_pictures_drop_ui(void) { ui_ai_pictures_drop(UI_AI_PICS_CHANS); }
+
 static int alarms_ack_ui(unsigned id, const char *who, long long now)
 {
     int n = alarm_ack_at(id, who, (time_t)now);
@@ -965,6 +1006,9 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_assign_manual = disc_assign_manual_ui;
     m->disc_edit_manual = disc_edit_manual_ui;
     m->chan_swap = chan_swap_ui;
+    m->chan_reorder = chan_reorder_ui;
+    m->chan_picture = chan_picture_ui;
+    m->chan_pictures_drop = chan_pictures_drop_ui;
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;

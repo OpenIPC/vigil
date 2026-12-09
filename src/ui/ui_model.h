@@ -1575,6 +1575,16 @@ typedef struct ui_model {
      * name it; only if the settings are still generation `gen`. 0, or -1
      * with `err`. NULL: no reordering in this build. */
     int  (*chan_swap)(int from, int to, unsigned gen, char *err, size_t cap);
+    /* The channels 0..n-1 in a new order at once: channel i takes channel
+     * order[i]'s camera, as chan_swap does for two (an analog input
+     * stays where it is); only if the settings are still generation
+     * `gen`. 0, or -1 with `err`. NULL: no reorder window. */
+    int  (*chan_reorder)(const int *order, int n, unsigned gen, char *err, size_t cap);
+    /* Channel `ch`'s (0-based) picture now, at most max_w x max_h: 1 with
+     * `out` (the model's until chan_pictures_drop), 0 still coming (ask
+     * again), -1 none (no camera, no picture). NULL: none. */
+    int  (*chan_picture)(int ch, int max_w, int max_h, ui_pic_t *out);
+    void (*chan_pictures_drop)(void);
 
     /* PTZ (NULL: none in this build). Every call returns at once (the
      * core's worker talks to the camera); what came of it shows in

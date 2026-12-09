@@ -37,6 +37,14 @@ int config_mode_apply(vigil_config_t *c, const chmode_row_t *row, const chmode_p
  * Mode's). 0, or -1. */
 int config_swap_channels(vigil_config_t *c, int a, int b);
 
+/* The channels 0..n-1 in a new order: channel i takes channel order[i]'s
+ * camera (an empty one too), each camera with its settings and its
+ * recordings (rec_id), and everything naming a channel follows its
+ * camera, as config_swap_channels does for two. `order` is a permutation
+ * of 0..n-1 (n at most CHANNEL_MAX) that keeps every analog input where
+ * it is. 0, or -1 (nothing changed). */
+int config_reorder_channels(vigil_config_t *c, const int *order, int n);
+
 /* Channel `ch` (0-based) is an analog input under `row`: a capture camera,
  * or an empty channel among the mode's analog ones. */
 int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch);

@@ -2021,6 +2021,27 @@ mouse; an empty name shows the camera's own. A button that does not
 apply is greyed. Deleting empties the slot: the cameras after it keep
 their channels.
 
+**Reorder** opens a window with every channel the device has as a tile,
+in a grid as square as holds them: a configured channel's picture now
+(`chan_picture`: the camera's snapshot, else the decoder's) with its
+number and the name the list shows (CAM*n* without one), an empty channel
+black with "Empty". A tile dragged onto another, or clicked and then the
+other clicked (Enter on the keyboard), trades places with it; a tile
+moved says which channel it came from ("was 3"). An analog input stays
+where the Mode puts it (refused with a note). **Reset** puts everything
+back, **Cancel** closes, **Apply** saves the whole order at once
+(`chan_reorder`, `config_reorder_channels`; `POST /api/v1/channels/order`
+does the same): each camera takes its settings and its recordings
+(`rec_id`) to its new channel, and the schedules, disk groups, quotas,
+FTP uploads and alarm rules naming a channel follow its camera, as with
+the arrows. The recordings stay where they are on disk: they belong to
+the camera's store number, not to the channel. What addresses a camera
+by its channel's number from outside (RTSP's `/chN`, the ONVIF server's
+profiles, a CMS's NETIP channels, a webhook receiver's `{camera}`) gets
+the camera now on that channel: the window says so once a tile is moved.
+
+![Reorder: Gate 1 dragged onto the empty channel 4, Yard and CAM3 traded](../tests/ui/channels_reorder_moved.png)
+
 **Diag** (D on the keyboard) opens a window on the link to that camera,
 "CAM*n*: link diagnostics". The model's worker (`diag_*` in `ui_model.h`,
 `src/app/link_ping.c`) probes the camera's address once a second for as
