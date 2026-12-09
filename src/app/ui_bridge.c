@@ -925,7 +925,8 @@ static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, siz
 static int chan_picture_ui(int ch, int max_w, int max_h, ui_pic_t *out)
 {
     char key[24];
-    snprintf(key, sizeof key, "live:%d", ch);
+    /* The decoder's picture first: at once for a channel on the screen. */
+    snprintf(key, sizeof key, "now:%d", ch);
     return ui_ai_picture(UI_AI_PICS_CHANS, key, max_w, max_h, out);
 }
 

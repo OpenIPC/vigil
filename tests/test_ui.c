@@ -4650,14 +4650,43 @@ static void test_channels_discovery(void)
         run(600);
         CHECK(!find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0), "left: no tip");
     }
-    lv_obj_t *first_row = find("192.168.1.108", 0);
     g_dj_devices = 4;
     g_dj.found = 4;
     run(300);
-    CHECK(find("192.168.1.108", 0) == first_row && find("192.168.1.22", 0), "two more; the rows heard first stay");
+    {
+        /* Two more, in address order (the default): .10, .22, .108, .175. */
+        lv_obj_t *r10 = find("192.168.1.10", 0), *r22 = find("192.168.1.22", 0), *r108 = find("192.168.1.108", 0);
+        lv_area_t a10, a22, a108;
+        if (r10 && r22 && r108) {
+            lv_obj_get_coords(r10, &a10);
+            lv_obj_get_coords(r22, &a22);
+            lv_obj_get_coords(r108, &a108);
+        }
+        CHECK(r10 && r22 && r108 && a10.y1 < a22.y1 && a22.y1 < a108.y1, "two more, in address order");
+    }
     fake_job_end();
     g_dj_hold = 0;
     run(300);
+    {
+        /* A header clicked sorts by it (the address next), again the other
+         * way; the address again: as at first. Port: .108 and .64 have 80. */
+        lv_obj_t *ph = find("Port", 0);
+        lv_area_t x, y;
+        if (ph) click_obj(ph);
+        run(100);
+        lv_obj_t *a = find("192.168.1.64", 0), *b = find("192.168.1.10", 0);
+        if (a && b) lv_obj_get_coords(a, &x), lv_obj_get_coords(b, &y);
+        CHECK(find("Port  " LV_SYMBOL_UP, 0) && a && b && x.y1 < y.y1, "by port: 80 first");
+        if ((ph = find("Port  " LV_SYMBOL_UP, 0))) click_obj(ph);
+        run(100);
+        a = find("192.168.1.64", 0);
+        b = find("192.168.1.10", 0);
+        if (a && b) lv_obj_get_coords(a, &x), lv_obj_get_coords(b, &y);
+        CHECK(find("Port  " LV_SYMBOL_DOWN, 0) && a && b && x.y1 > y.y1, "again: the other way");
+        if ((ph = find("IP address", 0))) click_obj(ph);
+        run(100);
+        CHECK(find("IP address  " LV_SYMBOL_UP, 0), "the address again");
+    }
     CHECK(find("5 found", 0) && find("192.168.1.108", 0) && find("On channel 1", 0) && find("New", 0) &&
           find("NETIP, ONVIF", 0), "the devices found, with their protocols and status");
     lv_obj_t *dh = find("192.168.1.108", 0);
@@ -4688,7 +4717,8 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(find("4 checked", 0), "Select all: the rows shown");
         shot("channels_show_not_added");
-        click_text("Select all");
+        CHECK(find("Select none", 1), "all shown checked: Select none");
+        click_text("Select none");
         run(100);
         lv_dropdown_set_selected(show, 0);
         lv_obj_send_event(show, LV_EVENT_VALUE_CHANGED, NULL);
@@ -4774,37 +4804,45 @@ static void test_channels_discovery(void)
     button(BTN_RIGHT);
     run(100);
 
-    /* Set password on the 5 checked: a confirmation that differs refused;
-     * the eye shows it (the confirmation greyed, not needed); over ONVIF
-     * as chosen; the results, a channel following. */
-    CHECK(!disabled(LV_SYMBOL_EYE_CLOSE "  Set password"), "Set password: on with devices checked");
-    click_text(LV_SYMBOL_EYE_CLOSE "  Set password");
-    CHECK(find("Set password", 0) && find("on the 5 devices checked", 1) && find("Password now", 0),
-          "Set password: its page");
-    lv_textarea_set_text(textarea(0), "N3w-pass");
-    lv_textarea_set_text(textarea(1), "N3w-pasX");
-    click_text(LV_SYMBOL_OK "  Set password");
-    run(100);
-    CHECK(g_pw.calls == 0 && find("differ", 1), "a confirmation that differs: not sent");
-    shot("channels_setpw");
-    lv_obj_t *eye = find_nth(lv_screen_active(), LV_SYMBOL_EYE_OPEN, 0);
-    if (eye) click_obj(lv_obj_get_parent(eye));
-    run(50);
-    CHECK(textarea(0) && !lv_textarea_get_password_mode(textarea(0)) && textarea(1) &&
-              lv_obj_has_state(textarea(1), LV_STATE_DISABLED),
-          "the eye: the new password shown, the confirmation greyed");
-    lv_textarea_set_text(textarea(3), "pw-now");
-    dd_pick(dd_near("Protocol"), 3);
-    click_text(LV_SYMBOL_OK "  Set password");
-    run(400);
-    CHECK(g_pw.calls == 1 && g_pw.n == 5 && g_pw.proto == UI_DISC_ONVIF && !strcmp(g_pw.newpw, "N3w-pass") &&
-              !strcmp(g_pw.pass, "pw-now") && !strcmp(g_pw.user, "admin"),
-          "sent: 5 devices over ONVIF, the new password, the user and its password now (%d %d %u)", g_pw.calls,
-          g_pw.n, g_pw.proto);
-    CHECK(find("channel 1 uses it now", 1), "the results: a channel follows");
-    shot("channels_setpw_done");
-    button(BTN_RIGHT);
-    run(100);
+    /* Set password on the 5 checked, in a popup: a confirmation that
+     * differs refused; the eye shows it (the confirmation greyed, not
+     * needed); over ONVIF as chosen; the results, a channel following. */
+    CHECK(!disabled("Set password"), "Set password: on with devices checked");
+    click_text("Set password");
+    lv_obj_t *pt[4] = { NULL };
+    for (int i = 0; i < 4; ++i) {
+        int seen = 0;
+        pt[i] = find_textarea(lv_layer_top(), i, &seen);
+    }
+    CHECK(ui_popup_is_open() && find_in(lv_layer_top(), "Set password: 5 devices", 0) && pt[3] &&
+              find_in(lv_layer_top(), "Password now", 0),
+          "Set password: its popup");
+    if (pt[3]) {
+        lv_textarea_set_text(pt[0], "N3w-pass");
+        lv_textarea_set_text(pt[1], "N3w-pasX");
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), LV_SYMBOL_OK "  Set password", 0)));
+        run(100);
+        CHECK(g_pw.calls == 0 && find("differ", 1), "a confirmation that differs: not sent");
+        lv_obj_t *eye = find_in(lv_layer_top(), LV_SYMBOL_EYE_OPEN, 0);
+        if (eye) click_obj(lv_obj_get_parent(eye));
+        run(50);
+        CHECK(!lv_textarea_get_password_mode(pt[0]) && lv_obj_has_state(pt[1], LV_STATE_DISABLED),
+              "the eye: the new password shown, the confirmation greyed");
+        lv_textarea_set_text(pt[3], "pw-now");
+        int seen = 0;
+        dd_pick(nth_of_in(lv_layer_top(), &lv_dropdown_class, 0, &seen), 3);
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), LV_SYMBOL_OK "  Set password", 0)));
+        run(400);
+        CHECK(g_pw.calls == 1 && g_pw.n == 5 && g_pw.proto == UI_DISC_ONVIF && !strcmp(g_pw.newpw, "N3w-pass") &&
+                  !strcmp(g_pw.pass, "pw-now") && !strcmp(g_pw.user, "admin"),
+              "sent: 5 devices over ONVIF, the new password, the user and its password now (%d %d %u)", g_pw.calls,
+              g_pw.n, g_pw.proto);
+        CHECK(find_in(lv_layer_top(), "channel 1 uses it now", 1) && find_in(lv_layer_top(), "5 of 5 set", 0),
+              "the results: a channel follows");
+        shot("channels_setpw_done");
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), "Close", 0)));
+        run(100);
+    }
 
     click_text("Auto add all");
     CHECK(find("go to the 2 empty channels", 1), "Auto add: what it will do");
@@ -4816,9 +4854,9 @@ static void test_channels_discovery(void)
     run(100);
 
     /* One device to a channel, from its row's menu. */
-    click_text("Select all");                   /* none checked again */
+    click_text("Select none");                  /* none checked again */
     run(100);
-    CHECK(disabled(LV_SYMBOL_EYE_CLOSE "  Set password"), "Set password: off with none checked");
+    CHECK(disabled("Set password"), "Set password: off with none checked");
     lv_obj_t *add_to = find_nth(lv_screen_active(), LV_SYMBOL_PLUS "  Add to...", 1);
     if (add_to) {
         center_of(add_to, &x, &y);
@@ -11467,7 +11505,7 @@ static int shots_4(void)
     shot("channels-mass-applied");
     button(BTN_RIGHT);
     run(100);
-    click_text("Select all");
+    click_text("Select none");
     run(100);
     click_text("Auto add all");
     shot("channels-autoadd");

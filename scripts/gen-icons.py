@@ -101,6 +101,8 @@ ICONS = [
     ("row_add", "plus.svg", 18, 2.25),
     ("row_diag", "activity-heartbeat.svg", 18, 2),
     ("row_preview", "eye.svg", 18, 2),
+    ("btn_key", "key.svg", 16, 2),       # Set password, on its button
+    ("btn_wand", "wand.svg", 16, 2),     # Auto add all
     ("row_camset", "adjustments-horizontal.svg", 18, 2),
     # ... and its order: up, down
     ("row_up", "arrow-up.svg", 18, 2),

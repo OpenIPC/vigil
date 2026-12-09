@@ -115,7 +115,7 @@ static void det_get_ui(int ch, ui_det_t *out)
 typedef struct {
     char      key[72];
     int       max_w, max_h;
-    int       state;                    /* 0 queued or decoding, 1 ready, -1 none */
+    int       state;                    /* 0 queued, 2 being made, 1 ready, -1 none */
     uint32_t *px;
     int       w, h;
 } pic_t;
@@ -123,10 +123,14 @@ typedef struct {
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static pic_t           g_pics[OWNERS][PICS];
-static int             g_ns[OWNERS], g_worker, g_quit;
+static int             g_ns[OWNERS], g_workers, g_quit;
 /* Each owner's drops: a decode that finishes after its owner's drop is thrown away. */
 static unsigned        g_drops_of[OWNERS];
-static pthread_t       g_thread;
+/* Several at once: a camera's own JPEG is a network round trip (seconds
+ * for a slow one), and a window of every channel's (Channels' Reorder)
+ * would wait for them one by one. */
+#define WORKERS 4
+static pthread_t       g_threads[WORKERS];
 static snap_dirs_t     g_snap_dirs;     /* written by the UI's thread under g_mu */
 static ui_ai_jpeg_fn   g_jpeg;
 
@@ -162,6 +166,7 @@ static void *worker(void *arg)
                 if (g_pics[o][i].state == 0) {
                     k = i;
                     ow = o;
+                    g_pics[o][i].state = 2;     /* this worker's */
                 }
         if (k < 0) {
             if (g_quit) break;
@@ -170,7 +175,7 @@ static void *worker(void *arg)
         }
         pic_t job = g_pics[ow][k];
         unsigned drops = g_drops_of[ow];
-        static snap_dirs_t dirs;        /* the worker's own copy */
+        static __thread snap_dirs_t dirs;   /* each worker's own copy */
         dirs = g_snap_dirs;
         ui_ai_jpeg_fn jpeg = g_jpeg;
         pthread_mutex_unlock(&g_mu);
@@ -191,12 +196,15 @@ static void *worker(void *arg)
                 if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
                 free(data);
             }
-        } else if (sscanf(job.key, "live:%d", &ch) == 1) {
-            /* The camera's own JPEG, else (none, or one TJpgDec cannot
-             * take) the decoder's picture. */
-            for (int nvr = 0; nvr < 2 && ok < 0 && jpeg; ++nvr) {
+        } else if (sscanf(job.key, "live:%d", &ch) == 1 || sscanf(job.key, "now:%d", &ch) == 1) {
+            /* live: the camera's own JPEG (full size), else (none, or one
+             * TJpgDec cannot take) the decoder's picture. now: the
+             * decoder's first (local, at once for a channel on the screen),
+             * else the camera's. */
+            int now = job.key[0] == 'n';
+            for (int t = 0; t < 2 && ok < 0 && jpeg; ++t) {
                 unsigned char *j = NULL;
-                if (jpeg(ch, nvr, &j, &len) == 0) ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
+                if (jpeg(ch, now ? !t : t, &j, &len) == 0) ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
                 free(j);
             }
         } else if (!strchr(job.key, '/')) {
@@ -210,7 +218,7 @@ static void *worker(void *arg)
         pthread_mutex_lock(&g_mu);
         /* Still wanted (no drop meanwhile, the same slot)? */
         pic_t *slot = &g_pics[ow][k];
-        if (drops == g_drops_of[ow] && !strcmp(slot->key, job.key) && slot->state == 0) {
+        if (drops == g_drops_of[ow] && !strcmp(slot->key, job.key) && slot->state == 2) {
             slot->state = ok == 0 ? 1 : -1;
             slot->px = px;
             slot->w = w;
@@ -231,7 +239,7 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
     int rc = -1;
     for (int i = 0; i < g_ns[owner]; ++i)
         if (!strcmp(pic[i].key, key) && pic[i].max_w == max_w && pic[i].max_h == max_h) {
-            rc = pic[i].state;
+            rc = pic[i].state == 2 ? 0 : pic[i].state;
             if (rc == 1) *out = (ui_pic_t){ pic[i].w, pic[i].h, pic[i].px };
             pthread_mutex_unlock(&g_mu);
             return rc;
@@ -240,8 +248,8 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
      * window one a channel. */
     int most = owner == UI_AI_PICS_CHANS ? PICS : 24;
     if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
-        if (!g_worker && pthread_create(&g_thread, NULL, worker, NULL) == 0) g_worker = 1;
-        if (g_worker) {
+        while (g_workers < WORKERS && pthread_create(&g_threads[g_workers], NULL, worker, NULL) == 0) ++g_workers;
+        if (g_workers) {
             pic_t *p = &pic[g_ns[owner]++];
             memset(p, 0, sizeof *p);
             snprintf(p->key, sizeof p->key, "%s", key);
@@ -277,13 +285,13 @@ void ui_ai_stop(void)
 {
     pthread_mutex_lock(&g_mu);
     g_quit = 1;
-    int had = g_worker;
+    int had = g_workers;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
-    if (had) pthread_join(g_thread, NULL);
+    for (int i = 0; i < had; ++i) pthread_join(g_threads[i], NULL);
     for (int o = 0; o < OWNERS; ++o) ui_ai_pictures_drop(o);
     pthread_mutex_lock(&g_mu);
-    g_worker = g_quit = 0;
+    g_workers = g_quit = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
