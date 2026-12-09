@@ -120,7 +120,7 @@ int hi3521a_pools(const hi3521a_vi_t *vi, int sub, hi3521a_pool_t *out);
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h, and
  * the JPEG channel's: the SDK's samples' (SAMPLE_COMM_VENC_Start,
- * SnapStart), two bytes a pixel. */
+ * SnapStart) took two bytes a pixel; one here (hi3521a_plan.c). */
 uint32_t hi3521a_stream_buf(unsigned w, unsigned h);
 
 /* The media memory the mode takes, bytes: hifb's frame buffers, the

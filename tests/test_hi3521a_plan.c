@@ -247,6 +247,8 @@ static void test_ahb7004t(void)
     hi3520dv300_wire(d, n);
     CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 0 && d[1].nwired == 1 && d[1].wired[0] == 0,
           "two NVP6134, the first port of each wired (the vendor's port 1)");
+    CHECK(d[0].ninmap == 4 && d[0].inmap[0] == 2 && d[0].inmap[1] == 3 && d[0].inmap[2] == 0 && d[0].inmap[3] == 1,
+          "the board's input k is the chip's channel (k + 2) %% 4, as the VI ways Sofia maps it to");
     afe_plan_t p;
     hi3521a_vi_t vi;
     unsigned lk, ld;

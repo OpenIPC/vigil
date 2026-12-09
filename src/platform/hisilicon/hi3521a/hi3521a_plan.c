@@ -47,6 +47,14 @@ void hi3520dv300_wire(afe_dev_t *devs, int n)
         if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
             d->wired[0] = 0;
             d->nwired = 1;
+            /* Sofia's channel table puts its input k of a chip on VI way
+             * (k + 2) % 4 (hi3521a_vi), and way w carries the chip's
+             * channel w: its input k is the chip's channel (k + 2) % 4 (a
+             * camera on input 2 showed there with the chip's channel 3
+             * the one with video). */
+            static const uint8_t rot[4] = { 2, 3, 0, 1 };
+            memcpy(d->inmap, rot, sizeof rot);
+            d->ninmap = 4;
         }
     }
 }
@@ -160,7 +168,11 @@ int hi3521a_pools(const hi3521a_vi_t *vi, int sub, hi3521a_pool_t *out)
     return k;
 }
 
-uint32_t hi3521a_stream_buf(unsigned w, unsigned h) { return w * h * 2; }
+/* One byte a pixel: at the main streams' 2-4 Mbit/s that is seconds of
+ * video, and the SDK takes it (VENC_CHN_ATTR's u32BufSize: at least a
+ * picture's luma). Two, the samples', left the AHB7004T-MH-V2's 8x1080N
+ * two encoders short of media memory (HI_ERR_VENC_NOMEM). */
+uint32_t hi3521a_stream_buf(unsigned w, unsigned h) { return w * h; }
 
 /* hifb's video memory as load_hisilicon gives it (vram0 8100, vram1 1620,
  * vram2 128 KiB). */

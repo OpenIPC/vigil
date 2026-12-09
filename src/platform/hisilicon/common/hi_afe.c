@@ -68,10 +68,21 @@ static afe_dev_t *afe_input(int in, int *local)
 {
     for (int c = 0, base = 0; c < g_afe.n && in >= 0; base += g_afe.devs[c].caps->inputs, ++c)
         if (in < base + g_afe.devs[c].caps->inputs) {
-            *local = in - base;
+            const afe_dev_t *d = &g_afe.devs[c];
+            int k = in - base;
+            *local = k < d->ninmap ? d->inmap[k] : k;      /* the board's input k: the chip's channel */
             return &g_afe.devs[c];
         }
     return NULL;
+}
+
+/* The board's input of chip `d`'s channel `ch` (afe_input's inverse), its
+ * inputs counted from `base`. */
+static int board_input(const afe_dev_t *d, int base, int ch)
+{
+    for (int k = 0; k < d->ninmap; ++k)
+        if (d->inmap[k] == ch) return base + k;
+    return base + ch;
 }
 
 /* Under the lock: every input's coax commands as set up now. */
@@ -468,7 +479,9 @@ static void *sig_main(void *arg)
             uint32_t loss = 0;
             int ok = afe_video_loss(d, &loss) == 0;
             for (int i = 0; i < d->caps->inputs && base + i < HI_AFE_IN_MAX; ++i) {
-                hal_cap_status_t *s = &g_afe.st[base + i];
+                int bi = board_input(d, base, i);           /* chip channel i is the board's input bi */
+                if (bi >= HI_AFE_IN_MAX) continue;
+                hal_cap_status_t *s = &g_afe.st[bi];
                 if (!ok) {
                     s->known = 0;
                     continue;
@@ -479,16 +492,16 @@ static void *sig_main(void *arg)
                 if (!sig) {
                     s->format[0] = 0;
                     s->w = s->h = 0;
-                    g_afe.sig_hold[base + i] = 0;
-                    g_afe.size_said[base + i] = AFE_FMT_NONE;
-                } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[base + i]) {
+                    g_afe.sig_hold[bi] = 0;
+                    g_afe.size_said[bi] = AFE_FMT_NONE;
+                } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[bi]) {
                     afe_status_t st;
                     if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE) {
                         const afe_fmt_info_t *fi = afe_fmt_info(st.fmt);
                         snprintf(s->format, sizeof s->format, "%s", fi->label);
                         s->w = fi->w;
                         s->h = fi->h;
-                        sig_follow(base + i, st.fmt);
+                        sig_follow(bi, st.fmt);
                     }
                 }
             }

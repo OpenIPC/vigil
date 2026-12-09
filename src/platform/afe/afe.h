@@ -251,6 +251,12 @@ typedef struct afe_dev {
      * Hi3521A's reference board sends on its ports 3 and 4). */
     uint8_t wired[AFE_MAX_PORTS];
     uint8_t nwired;
+    /* The board's numbering of the chip's inputs: its input k (of this
+     * chip, in the board's order, as its connectors are labelled) is the
+     * chip's channel inmap[k]; ninmap 0: the chip's own order. Set by the
+     * platform after the probe, with `wired`. */
+    uint8_t inmap[AFE_MAX_INPUTS];
+    uint8_t ninmap;
     /* The driver's own state since afe_init (a whole-chip mode in force). */
     uint8_t drv_state;
 } afe_dev_t;
