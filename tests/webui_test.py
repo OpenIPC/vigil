@@ -880,6 +880,33 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         stt = lv.last("stats")
         check(stt and len(stt["tiles"]) == 2 and stt["tiles"][0]["fps"] > 10, "/live: stats (%s)" % stt)
 
+        # a camera whose sub-stream session gives no video: a grid's tile,
+        # opened before either stream was known, goes to the main stream
+        cam3 = free_port()
+        c3 = subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
+                               "--port", str(cam3), "--sub-stall"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+        try:
+            cams_before = file_config()["cameras"]
+            time.sleep(0.5)
+            st, _ = web.api("PUT", "/config/cameras", cams_before + [
+                {"url": "netip://admin:@127.0.0.1:%d/?stream=main" % cam3, "name": "Dvr"}])
+            check(st == 200, "a third camera, its sub-stream without video (%s)" % st)
+            lv.tiles[2] = {"init": None, "frags": [], "msgs": []}
+            lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "main"},
+                     {"id": 2, "camera": 3, "stream": "sub"}], codecs=("h264", "h265"))
+            lv.run(15, lambda l: len(l.tiles[2]["frags"]) > 25)
+            tr = [m for m in lv.tiles[2]["msgs"] if m["type"] == "track"]
+            check(tr and tr[-1]["stream"] == "main" and len(lv.tiles[2]["frags"]) > 25,
+                  "/live: a sub-stream without video: the tile plays the main stream (%s, %d frames)"
+                  % (tr[-1] if tr else None, len(lv.tiles[2]["frags"])))
+            lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "main"}],
+                    codecs=("h264", "h265"))
+            st, _ = web.api("PUT", "/config/cameras", cams_before)
+            check(st == 200, "... and the third camera taken away (%s)" % st)
+        finally:
+            c3.kill()
+
         # the limit of browsers
         st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=1))
         check(st == 200, "web.live_viewers 1 saved (%s)" % st)
