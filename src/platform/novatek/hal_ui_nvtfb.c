@@ -37,6 +37,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
         for (int32_t y = a->y1; y <= a->y2; ++y, px += stride)
             memcpy(F.p + (size_t)y * F.line + (size_t)a->x1 * 4, px, (size_t)w * 4);
     }
+    if (lv_display_flush_is_last(disp)) nvt_stale_sweep();
     lv_display_flush_ready(disp);
 }
 

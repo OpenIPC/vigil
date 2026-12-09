@@ -82,6 +82,25 @@ typedef struct {
 } chan_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* A channel's own: held while its access unit waits for room in its
+ * decoder (up to SEND_MS) without g_lock, so a full queue holds back no
+ * other camera and no display work; its open, reset and close take it
+ * first (then g_lock), so its paths do not go while it sends. */
+static pthread_mutex_t g_send[NVT_CH_MAX];
+static pthread_once_t  g_send_once = PTHREAD_ONCE_INIT;
+
+static void send_locks_init(void)
+{
+    for (int i = 0; i < NVT_CH_MAX; ++i) pthread_mutex_init(&g_send[i], NULL);
+}
+
+static void send_lock(int ch)
+{
+    pthread_once(&g_send_once, send_locks_init);
+    pthread_mutex_lock(&g_send[ch]);
+}
+
+static void send_unlock(int ch) { pthread_mutex_unlock(&g_send[ch]); }
 /* A channel's paths stay open while a frame is read through its line:
  * dec_teardown waits for pulls to reach 0 (g_lock let go meanwhile). */
 static pthread_cond_t  g_pulled = PTHREAD_COND_INITIALIZER;
@@ -582,11 +601,15 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
 
 int  hal_display_settling(int ch) { (void)ch; return 0; }
 
+/* The one it runs (hal_display.h: a platform that cannot change its
+ * output lists that): the display is set up once a process, at the UI's
+ * size, and the GUI plane is not scaled, so another mode would show the
+ * UI in a corner of it. */
 int hal_display_modes(vg_mode_t *out, int max)
 {
-    int n = 0;
-    for (int i = 0; i < N_MODES && n < max; ++i) out[n++] = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
-    return n;
+    if (max < 1 || !g_mode.w) return 0;
+    out[0] = g_mode;
+    return 1;
 }
 
 void hal_display_mode(vg_mode_t *cur) { *cur = g_mode; }
@@ -677,6 +700,13 @@ static int frame_get(int ch, int wait_ms, nvt_lend_t *l, nvt_frame_t *fr, HD_URE
     } else if (!g_no_lend) {
         g_no_lend = 1;
         fprintf(stderr, "novatek: the display lends no frame (%d): the video plane is read as it is\n", (int)r);
+    }
+    /* The tiles moved while it waited: the frame's window is another
+     * camera's now; none rather than the wrong picture. */
+    if (pa && shown) {
+        pthread_mutex_lock(&g_lock);
+        if (memcmp(&c->shown, shown, sizeof *shown)) pa = 0;
+        pthread_mutex_unlock(&g_lock);
     }
     size_t len = (size_t)stride * rows * 3 / 2;
     if (pa && (pa < g_disp_pa || pa - g_disp_pa + len > g_disp_len)) {
@@ -954,7 +984,7 @@ static int picture_apply(void)
         snprintf(v, sizeof v, "%d 0 0\n", pl);
         bad |= iq_write("ygamma", v);
     }
-    g_pic.up = 1;
+    g_pic.up = !bad;                    /* a write that failed: the same values again are tried again */
     fprintf(stderr, "novatek: picture: brightness %d contrast %d hue %d saturation %d (planes 0, 1; contrast "
             "enhancement, sharpness, gamma off)%s\n", b, c, h, s, bad ? ": a write failed" : "");
     return bad ? -1 : 0;
@@ -1023,7 +1053,9 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     dc.max_mem.dim.h = ALIGN_CEIL(h, 64);
     dc.max_mem.frame_rate = 30;
     dc.max_mem.bs_counts = 8;
-    dc.max_mem.max_ref_num = refs ? refs : 1;
+    /* The SPS's count, bounded as the standards bound it (16): a malformed
+     * one asks no more of the decoder's memory than a real stream can. */
+    dc.max_mem.max_ref_num = refs < 1 ? 1 : refs > 16 ? 16 : refs;
     dc.max_mem.max_bitrate = 16 * 1024 * 1024;
     dc.data_pool[0].mode = HD_VIDEODEC_POOL_ENABLE;
     dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(3, 0);
@@ -1082,24 +1114,57 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
                 DEC_MAX_W, DEC_MAX_H);
         return -1;
     }
+    send_lock(ch);
     pthread_mutex_lock(&g_lock);
     if (!g_up) {
         pthread_mutex_unlock(&g_lock);
+        send_unlock(ch);
         return -1;
     }
     dec_teardown(ch);
     int rc = dec_make(ch, codec, si->width, si->height, si->refs);
     pthread_mutex_unlock(&g_lock);
+    send_unlock(ch);
     return rc;
+}
+
+/* Under the lock: channel ch's old window painted black again STALE_MS
+ * after it left it (a picture queued before the move may have drawn
+ * there), but not where another window shows now: that one is its own. */
+static void stale_one(int ch, long long now)
+{
+    chan_t *c = &g_ch[ch];
+    if (!c->stale.w || now - c->stale_ms < STALE_MS) return;
+    int mine = 1;
+    for (int j = 0; j < NVT_CH_MAX && mine; ++j) {
+        const HD_URECT *o = &g_ch[j].shown;
+        mine = j == ch || !o->w || o->x >= c->stale.x + c->stale.w || o->x + o->w <= c->stale.x ||
+               o->y >= c->stale.y + c->stale.h || o->y + o->h <= c->stale.y;
+    }
+    if (mine) black_outside(&c->stale, &c->shown);
+    c->stale.w = 0;
+}
+
+/* Every channel's old window due (nvt_hal.h): from the UI's flushes too,
+ * so a camera that stopped sending after its tile moved leaves no picture
+ * behind. */
+void nvt_stale_sweep(void)
+{
+    if (pthread_mutex_trylock(&g_lock) != 0) return;     /* busy: the next flush */
+    long long now = now_ms();
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) stale_one(ch, now);
+    pthread_mutex_unlock(&g_lock);
 }
 
 int hal_dec_send(int ch, const vg_au_t *au)
 {
     if (ch < 0 || ch >= NVT_CH_MAX || !au || !au->len) return -1;
+    send_lock(ch);
     pthread_mutex_lock(&g_lock);
     chan_t *c = &g_ch[ch];
     if (!c->open) {
         pthread_mutex_unlock(&g_lock);
+        send_unlock(ch);
         return -1;
     }
     HD_VIDEODEC_SEND_LIST l;
@@ -1107,30 +1172,38 @@ int hal_dec_send(int ch, const vg_au_t *au)
     l.path_id = c->dec;
     l.user_bs.p_bs_buf = (CHAR *)au->data;
     l.user_bs.bs_buf_size = (UINT32)au->len;
-    if (c->stale.w && now_ms() - c->stale_ms >= STALE_MS) {
-        /* not where another window shows now: that one is its own */
-        int mine = 1;
-        for (int j = 0; j < NVT_CH_MAX && mine; ++j) {
-            const HD_URECT *o = &g_ch[j].shown;
-            mine = j == ch || !o->w || o->x >= c->stale.x + c->stale.w || o->x + o->w <= c->stale.x ||
-                   o->y >= c->stale.y + c->stale.h || o->y + o->h <= c->stale.y;
-        }
-        if (mine) black_outside(&c->stale, &c->shown);
-        c->stale.w = 0;
-    }
-    HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
+    stale_one(ch, now_ms());
     pthread_mutex_unlock(&g_lock);
+    HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
+    send_unlock(ch);
     return r < 0 ? -1 : 0;
 }
 
-void hal_dec_reset(int ch) { (void)ch; }
+/* After a reconnect: what the decoder holds of the last connection goes
+ * (stopped and started again; the paths stay bound), so no old picture
+ * comes after the new stream's first. */
+void hal_dec_reset(int ch)
+{
+    if (ch < 0 || ch >= NVT_CH_MAX) return;
+    send_lock(ch);
+    pthread_mutex_lock(&g_lock);
+    chan_t *c = &g_ch[ch];
+    if (c->open) {
+        hd_videodec_stop(c->dec);
+        hd_videodec_start(c->dec);
+    }
+    pthread_mutex_unlock(&g_lock);
+    send_unlock(ch);
+}
 
 void hal_dec_close(int ch)
 {
     if (ch < 0 || ch >= NVT_CH_MAX) return;
+    send_lock(ch);
     pthread_mutex_lock(&g_lock);
     dec_teardown(ch);
     pthread_mutex_unlock(&g_lock);
+    send_unlock(ch);
 }
 
 void hal_dec_stats(hal_dec_stats_t *out)
@@ -1211,7 +1284,7 @@ typedef struct {
 static struct {
     pthread_mutex_t lock;           /* below; taken before g_lock, never under it */
     int             on, venc_init;
-    volatile int    stop;
+    int             stop;           /* written and read with __atomic: the worker reads it unlocked */
     pthread_t       th;
     hal_zero_cfg_t  cfg;
     hal_cap_cb      cb;
@@ -1339,7 +1412,10 @@ static void *zs_thread(void *arg)
     (void)arg;
     unsigned told = 0;
     long long step = 1000 / (long long)g_z.cfg.fps, next = now_ms();
-    while (!g_z.stop) {
+    unsigned fails = 0;
+    long long t0 = now_ms();
+    int asked_key = 0;
+    while (!__atomic_load_n(&g_z.stop, __ATOMIC_ACQUIRE)) {
         long long t = now_ms();
         if (t < next) {
             struct timespec ts = { 0, (long)(next - t) * 1000000L };
@@ -1347,7 +1423,32 @@ static void *zs_thread(void *arg)
             continue;
         }
         next = next + step > t ? next + step : t + step;     /* late: no catching up */
-        zs_one(&told);
+        /* A keyframe asked half a second in: the first one may have gone
+         * before the stream's taker was listening (hal_zero_start returns
+         * after the worker starts), and the next would be a GOP away. */
+        if (!asked_key && t - t0 >= 500) {
+            HD_H26XENC_REQUEST_IFRAME rq = { .enable = TRUE };
+            hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME, &rq);
+            asked_key = 1;
+        }
+        if (zs_one(&told) == 0) {
+            /* Back after a silence: a keyframe at once, for whoever waits. */
+            if (fails >= 3 * g_z.cfg.fps) {
+                HD_H26XENC_REQUEST_IFRAME rq = { .enable = TRUE };
+                hd_videoenc_set(g_z.enc, HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME, &rq);
+                fprintf(stderr, "novatek: zero channel: pictures again\n");
+            }
+            fails = 0;
+            continue;
+        }
+        /* Three seconds of nothing: said once (with the failing step, each
+         * logged once since), and said again when pictures come back. The
+         * encoder is not torn down here: how HDAL takes a restart of a
+         * pushed encoder has not run anywhere yet. */
+        if (++fails == 3 * g_z.cfg.fps) {
+            fprintf(stderr, "novatek: zero channel: no picture for 3 s\n");
+            told = 0;
+        }
     }
     return NULL;
 }
@@ -1451,14 +1552,21 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     /* The runtime check: a library or driver without the write-back refuses it now, once for all. */
     HD_VIDEO_FRAME f;
     if ((r = zs_writeback(&f)) != HD_OK) {
-        snprintf(g_z.refused, sizeof g_z.refused,
-                 "the display is not written back here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: %d)", (int)r);
-        snprintf(why, cap, "%s", g_z.refused);
-        fprintf(stderr, "novatek: zero channel: %s: the Console keeps its pictures\n", g_z.refused);
+        /* Not there at all (a library or driver without it): said in the
+         * caps for good. Any other failure is this start's: tried again
+         * at the next. */
+        if (r == HD_ERR_NOT_SUPPORT || r == HD_ERR_SYS) {
+            snprintf(g_z.refused, sizeof g_z.refused,
+                     "the display is not written back here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: %d)", (int)r);
+            snprintf(why, cap, "%s", g_z.refused);
+            fprintf(stderr, "novatek: zero channel: %s: the Console keeps its pictures\n", g_z.refused);
+        } else {
+            snprintf(why, cap, "the display's write-back failed (%d): tried again at the next start", (int)r);
+        }
         goto fail;
     }
     if (zs_enc_up(cfg, why, cap) < 0) goto fail;
-    g_z.stop = 0;
+    __atomic_store_n(&g_z.stop, 0, __ATOMIC_RELEASE);
     if (pthread_create(&g_z.th, NULL, zs_thread, NULL) != 0) {
         snprintf(why, cap, "no thread");
         goto fail;
@@ -1491,7 +1599,7 @@ void hal_zero_stop(void)
         pthread_mutex_unlock(&g_z.lock);
         return;
     }
-    g_z.stop = 1;
+    __atomic_store_n(&g_z.stop, 1, __ATOMIC_RELEASE);
     pthread_join(g_z.th, NULL);
     zs_down();
     g_z.on = 0;
@@ -1595,7 +1703,7 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     *len = 0;
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
-    if (w < 64 || h < 64 || w % ZJ_ALIGN || h % ZJ_ALIGN) return -1;
+    if (w < 64 || h < 64 || w % ZJ_ALIGN || h % ZJ_ALIGN) return -2;     /* not this size; another may do */
     if (!g_j.up || g_j.w != w || g_j.h != h || g_j.quality != quality) {
         if (zj_up(w, h, quality) < 0) return -1;
     }

@@ -6,5 +6,7 @@
 /* The display planes' size (hal_init): the UI plane's and the tiles'. */
 unsigned nvt_plane_w(void);
 unsigned nvt_plane_h(void);
+/* Old windows of moved tiles painted black when due (from the UI's flushes). */
+void nvt_stale_sweep(void);
 
 #endif /* NVT_HAL_H */
