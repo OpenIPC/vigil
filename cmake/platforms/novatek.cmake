@@ -1,15 +1,17 @@
 # Novatek NVR/DVR SoCs: NA51068 (NT98321, NT98323) and NA51103 (NT98331,
 # NT98332). Network cameras decoded into HDMI tiles through HDAL
 # (videodec -> videoproc -> videoout), the UI on the GUI plane /dev/fb1.
-# Kernel modules: OpenIPC's novatek-osdrv-nt9832x (NA51068) or the open
-# modules of OpenIPC/opennovatek (NA51103), loaded by load_novatek.
+# Kernel modules: the open modules of OpenIPC/opennovatek (both families;
+# OpenIPC firmware's opennovatek package), loaded by load_novatek; on
+# NA51068 the boards' own NT9832x modules with the SDK's library still do.
 #
 #   NOVATEK_HDAL_INCLUDE_DIR  hdal.h and the hd_*.h headers matching the
 #                             library (NA51103's and NA51068's differ, e.g.
 #                             HD_VIDEOOUT_MAX_IN 128 against 32)
 #   NOVATEK_HDAL_LIB          libhdal.a or libhdal.so: the open libhdal
-#                             (opennovatek libraries/hdal), or the NT9832x
-#                             SDK's static libhdal.a
+#                             (opennovatek libraries/hdal, built with the
+#                             board's CHIPARCH: na51103 or na51068), or the
+#                             NT9832x SDK's static libhdal.a
 #   NOVATEK_VOS_LIB           the SDK's libvos.a where its libhdal needs it
 #                             (NA51068's); empty for the open libhdal
 # Each takes -D… first, otherwise the environment.

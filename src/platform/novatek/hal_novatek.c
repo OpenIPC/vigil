@@ -1172,6 +1172,10 @@ int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 }
 int  hal_coax_send(int in, int cmd) { (void)in, (void)cmd; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in, (void)which, (void)value; return -1; }
+/* No analog inputs (NVR): no signal kinds. */
+unsigned hal_signal_caps(int in) { (void)in; return 0; }
+int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
+int  hal_signal_set(int in, int sig) { (void)in, (void)sig; return -1; }
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 
 /* ---- the zero channel's stream (hal_zero.h) ------------------------------------------- */

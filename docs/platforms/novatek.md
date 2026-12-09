@@ -5,10 +5,11 @@
 | SoCs | NT98321, NT98323 (DVRs/NVRs) | NT98331, NT98332 (DVRs/NVRs) |
 | Role | NVR: decodes network cameras | NVR: decodes network cameras |
 | `VIGIL_PLATFORM` | `novatek` | `novatek` |
-| HDAL | the NT9832x SDK's `libhdal.a` (+ `libvos.a`), static | the open libhdal ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`) |
+| HDAL | the open libhdal built with `CHIPARCH=na51068` ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`), on the open kernel modules; or the NT9832x SDK's static `libhdal.a` (+ `libvos.a`) | the open libhdal (`CHIPARCH=na51103`), on the open kernel modules |
+| On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
-| Status | **experimental**: not run yet | **experimental**: run only in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, the open kernel modules), not on hardware |
+| Status | **experimental**: builds against the open libhdal (NA51068), not run | **experimental**: run only in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules), not on hardware; not built for AArch64 yet |
 
 Up to 32 channels, decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
@@ -125,12 +126,13 @@ Nothing of this is written or run. Register values come only from the
 decoder chips' tables `src/platform/afe` already has (generated from the
 vendor drivers and datasheets, `docs/afe.md`); none is to be guessed here.
 
-**Which HDAL.** The NT9832x SDK's `libhdal.a` (+ `libvos.a`) on the
-boards' own modules, or the open libhdal once its NA51068 backend lands
-(`src/na51068` in opennovatek: the entity-fd encoding, vpd and trigger
-structure sizes, the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from
-NA51103). `hal_novatek.c` builds against the SDK's headers already
-(checked with `-fsyntax-only`, not linked or run).
+**Which HDAL.** The open libhdal built for NA51068 (opennovatek's
+`src/na51068`: the entity-fd encoding, vpd and trigger structure sizes,
+the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from NA51103), on the open
+modules, as OpenIPC firmware ships it; the SDK's `libhdal.a` (+
+`libvos.a`) on the boards' own modules still links. `hal_novatek.c`
+builds and links against both open builds (opennovatek 2e937ec, not run
+on NA51068).
 
 **The capture host, as a board's module_init sets it up** (the open
 libhdal's `tools/hdal-cap.c`, `init_capture()`, is the worked example on
@@ -198,14 +200,18 @@ cmake -B build-nt --toolchain cmake/toolchains/cross.cmake \
       -DCROSS_PREFIX=<toolchain>/bin/arm-openipc-linux-musleabihf- \
       -DCMAKE_SYSROOT=<firmware output>/staging \
       -DVIGIL_PLATFORM=novatek \
-      -DNOVATEK_HDAL_INCLUDE_DIR=<the library's include dir> \
-      -DNOVATEK_HDAL_LIB=<libhdal.a or libhdal.so>
-#   NA51068 with the SDK's static library also: -DNOVATEK_VOS_LIB=<libvos.a>
+      -DNOVATEK_HDAL_INCLUDE_DIR=<staging>/usr/include/hdal \
+      -DNOVATEK_HDAL_LIB=<staging>/usr/lib/libhdal.so
+#   the open libhdal from the firmware's opennovatek package, either family
+#   (its CHIPARCH follows the board); the NT9832x SDK's static library
+#   instead: its include dir, libhdal.a, and -DNOVATEK_VOS_LIB=<libvos.a>
+#   AArch64 (nt98332-a64): an aarch64 toolchain the same way, not tried yet
 cmake --build build-nt -j --target vigild
 ```
 
 Use the headers that match the library: NA51103's and NA51068's differ
-(`HD_VIDEOOUT_MAX_IN` is 128 on NA51103, 32 in the NA51068 SDK).
+(`HD_VIDEOOUT_MAX_IN` is 128 on NA51103, 32 on NA51068); the open
+library's `make install` writes the built chip into `hd_chip.h`.
 
 ## Verified
 
