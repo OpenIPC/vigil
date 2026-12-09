@@ -638,8 +638,20 @@ static void api_close(void *st)
  * then the stream's (zero_channel: RTSP ch0, the Console's video). */
 
 typedef struct {
-    ui_form_t *web, *zero;
+    ui_form_t  *web, *zero;
+    lv_obj_t   *state;
+    lv_timer_t *timer;
 } zero_t;
+
+/* The stream's state under its heading: whether /ch0 runs, else why not. */
+static void zero_state_cb(lv_timer_t *t)
+{
+    zero_t *z = lv_timer_get_user_data(t);
+    char text[384];
+    int rc = ui_model()->zero_status(text, sizeof text);
+    lv_label_set_text(z->state, text);
+    lv_obj_set_style_text_color(z->state, rc > 0 ? UI_C(OK) : rc < 0 ? UI_C(WARN) : UI_C(TEXT2), 0);
+}
 
 static void *zero_open(ui_set_t *s, lv_obj_t *pane)
 {
@@ -649,6 +661,13 @@ static void *zero_open(ui_set_t *s, lv_obj_t *pane)
     ui_form_embed_hide(z->web, "listen");
     lv_obj_t *h = ui_label(pane, "Video stream", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_style_pad_top(h, VG_SPACE_LG, 0);
+    if (ui_model()->zero_status) {
+        z->state = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(z->state, LV_PCT(100));
+        lv_label_set_long_mode(z->state, LV_LABEL_LONG_WRAP);
+        z->timer = lv_timer_create(zero_state_cb, 1000, z);
+        zero_state_cb(z->timer);
+    }
     z->zero = ui_set_form(s, pane, "zero_channel");
     return z;
 }
@@ -677,6 +696,7 @@ static void zero_cancel(void *st)
 static void zero_close(void *st)
 {
     zero_t *z = st;
+    if (z->timer) lv_timer_delete(z->timer);
     ui_form_embed_free(z->web);
     ui_form_embed_free(z->zero);
     free(z);

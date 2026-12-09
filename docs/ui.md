@@ -926,8 +926,12 @@ sync). Save writes only the parts that changed. *HTTP API*: the API's form.
 as a video stream: the `web` section's form (on or off, the most pictures
 a second, the browsers and streams with live video) without its port,
 which Network -> Ports sets (the zero channel is the web server's), then
-the `zero_channel` section's (the RTSP `ch0` stream). Save writes both
-parts.
+the `zero_channel` section's (the RTSP `ch0` stream), with a line under
+its heading saying how the stream goes, every second: running (its size,
+rate and codec), off, or on but not running and why (the recorder cannot
+encode its screen, as on SigmaStar; no room beside the cameras in the
+mode in force; the encoder did not start). Without a running stream
+`/ch0` answers 404. Save writes both parts.
 
 ![System, General](../tests/ui/system_general.png)
 

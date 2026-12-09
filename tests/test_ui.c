@@ -291,6 +291,12 @@ void hal_ui_cursor_delete(void)
 static ui_model_t g_model;
 static void fake_ai(ui_model_t *m);
 static void fake_camset(ui_model_t *m);
+/* The zero channel's stream, as on a recorder whose display reads nothing back. */
+static int fake_zero_status(char *text, size_t cap)
+{
+    snprintf(text, cap, "Not available on this recorder: the display reads nothing back");
+    return -1;
+}
 static int wait_text(const char *text, int ms);
 static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls);
 static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
@@ -7876,6 +7882,8 @@ static void test_system_pages(void)
     CHECK(find("Pictures a second, at most", 0) && find("Browsers with live video, at most", 0) &&
               find("Video stream", 0) && find("Bit rate, kbit/s", 0) && (!lo || !lv_obj_is_visible(lo)),
           "System -> Zero channel: the browser's and the stream's settings, no port");
+    CHECK(find("Not available on this recorder: the display reads nothing back", 0),
+          "... and why there is no stream, under its heading");
     shot("system_zero_stream");
     {
         /* a form field's label is in the row's left column */
@@ -11110,6 +11118,7 @@ static int setup(int channels, const char *json, char *path, size_t cap)
     fake_ptz(&g_model);
     fake_ai(&g_model);
     fake_camset(&g_model);
+    g_model.zero_status = fake_zero_status;
     ui_app_create(&g_model);
     if (pipe(g_mouse) < 0 || pipe(g_kbd) < 0) return -1;
     fcntl(g_mouse[0], F_SETFL, O_NONBLOCK);
@@ -14406,6 +14415,7 @@ int main(int argc, char **argv)
     fake_ptz(&g_model);
     fake_ai(&g_model);
     fake_camset(&g_model);
+    g_model.zero_status = fake_zero_status;
     ui_app_create(&g_model);
 
     if (pipe(g_mouse) < 0) return 1;

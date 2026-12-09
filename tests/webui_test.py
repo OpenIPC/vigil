@@ -335,6 +335,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
              "document.querySelector('form').submit()")
         check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
+        check(c.wait("location.hash === '#/live'", 10), "browser: a login lands on Live (%s)" % c.js("location.hash"))
         codecs = c.js("VG.playable()")
         check("h264" in codecs, "browser: Media Source Extensions play H.264 (%s)" % codecs)
         c.js("VG.store('layout', 4); location.hash = '#/live'")

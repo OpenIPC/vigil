@@ -16,6 +16,7 @@
 #include <sys/sysinfo.h>
 
 #include "schema.h"
+#include "zero_stream.h"
 #include "audio_fmt.h"
 #include "audio_out.h"
 #include "alarm.h"
@@ -975,6 +976,31 @@ static const ui_alarms_t k_alarms = {
 /* ---- Channels -> Diag ---------------------------------------------------------------- */
 
 /* Channel `ch`'s camera, at its address and port. */
+static int zero_status_ui(char *text, size_t cap)
+{
+    zs_status_t z;
+    zero_stream_status(&z);
+    switch (z.state) {
+    case ZS_RUNNING:
+        snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, rtsp://<this recorder>/ch0", z.w, z.h, z.fps,
+                 z.kbps, z.codec == VG_CODEC_H265 ? "H.265" : "H.264");
+        return 1;
+    case ZS_OFF:
+        snprintf(text, cap, "Off");
+        return 0;
+    case ZS_UNSUPPORTED:
+        snprintf(text, cap, "Not available on this recorder: %s", z.why);
+        return -1;
+    case ZS_OVER_BUDGET:
+        snprintf(text, cap, "Not running: no room beside the cameras in the mode in force (Operation -> Mode): %s",
+                 z.why);
+        return -1;
+    default:
+        snprintf(text, cap, "Not running: %s", z.why[0] ? z.why : "the encoder did not start");
+        return -1;
+    }
+}
+
 static int diag_start_ui(int ch, char *err, size_t cap)
 {
     const vigil_config_t *c = cfg();
@@ -1062,6 +1088,7 @@ int ui_bridge_init(ui_model_t *m)
     m->talk_stop = talk_local_available() ? talk_local_stop : NULL;
     m->talk_get = talk_local_available() ? talk_get_ui : NULL;
     m->diag_start = diag_start_ui;
+    m->zero_status = zero_status_ui;
     m->diag_get = link_ping_get;
     m->diag_stop = link_ping_stop;
     m->preview_start = cam_preview_start;

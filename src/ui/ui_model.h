@@ -1673,6 +1673,11 @@ typedef struct ui_model {
      * -1 (none yet). NULL: no status page. */
     int (*status)(ui_status_t *out);
 
+    /* System -> Zero channel: how its video stream (RTSP /ch0) goes, in
+     * words into `text`: 1 running, 0 off, -1 on but not running (why).
+     * NULL: not shown. */
+    int  (*zero_status)(char *text, size_t cap);
+
     /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
      * camera (0-based) until diag_stop, one at a time; 0, or -1 with
      * `err`. diag_get: how it goes. Each returns at once. */
