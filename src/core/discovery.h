@@ -46,7 +46,9 @@ typedef struct {
     int      port[DISC_NPROTO];     /* where to send: netip, onvif, dhip, sadp; 0 = the standard port */
 } disc_scan_opts_t;
 
-typedef enum { DISC_JOB_NONE, DISC_JOB_SCAN, DISC_JOB_IP, DISC_JOB_ASSIGN, DISC_JOB_AUTOADD, DISC_JOB_TEST } disc_job_kind_t;
+typedef enum {
+    DISC_JOB_NONE, DISC_JOB_SCAN, DISC_JOB_IP, DISC_JOB_ASSIGN, DISC_JOB_AUTOADD, DISC_JOB_TEST, DISC_JOB_PASSWORD
+} disc_job_kind_t;
 
 typedef struct {
     char      key[24];              /* the device: MAC, else address */
@@ -159,6 +161,15 @@ int disc_assign_job(const char *key, int channel, unsigned proto, const char *us
 /* Every device in the table not on a channel yet, into the empty channels
  * in order, with these credentials. */
 int disc_autoadd_job(const char *user, const char *pass);
+
+/* The password of `user` (the one each of `n` devices, `keys`, takes now:
+ * `pass`) set to `newpw` on each, over `proto` (0: the first by preference
+ * among those it answered that can; DISC_NETIP, DISC_DHIP or DISC_ONVIF).
+ * A channel whose camera is that device and that user gets the new
+ * password too (results' msg says which). A wrong password tries no
+ * other protocol. */
+int disc_password_job(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                      const char *newpw);
 
 /* ---- a device entered by hand ------------------------------------------------- */
 

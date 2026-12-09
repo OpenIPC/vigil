@@ -753,6 +753,21 @@ static void apply_config_(void)
     rec_sched_set_post((unsigned)c.record.post_s);
     nas_up_apply(&c);
     apply_qos(&c);
+    /* A channel whose recordings' store number changes (a reorder: the
+     * camera and its number move together) stops before the store takes
+     * the new numbers, so that its old session writes nothing under the
+     * new one; channels_apply starts it again, with its new camera. */
+    {
+        static int prev[CHANNEL_MAX], have;
+        int ids[CHANNEL_MAX];
+        char moved[CHANNEL_MAX] = { 0 };
+        int any = 0;
+        config_rec_ids(&c, ids);
+        for (int i = 0; have && i < CHANNEL_MAX; ++i) any |= moved[i] = ids[i] != prev[i];
+        if (any) channels_stop_slots(moved);
+        memcpy(prev, ids, sizeof prev);
+        have = 1;
+    }
     apply_store(&c);
     onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
     int failed = channels_apply(&cc);

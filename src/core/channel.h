@@ -219,6 +219,12 @@ int  channels_start(const channels_config_t *cfg, const vg_rect_t *tiles);
  * and started again, together. Events say what happened. Returns the
  * number of channels that could not be started. */
 int  channels_apply(const channels_config_t *cfg);
+/* Stop the running channels with which[i] set (their sessions ended,
+ * their segments closed), so that the next channels_apply starts them
+ * again: before their recordings' store numbers change (a reorder), so
+ * that nothing an old session still writes lands under the new number.
+ * From the thread that calls channels_apply. */
+void channels_stop_slots(const char which[CHANNEL_MAX]);
 void channels_stop(void);
 
 /* Show channel i's picture in tiles[i] (CHANNEL_MAX of them; w == 0: not

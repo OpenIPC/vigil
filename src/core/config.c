@@ -1855,7 +1855,9 @@ static config_rc_t camera_analog(int ch, const int *pic, const char *proto, cons
     return r;
 }
 
-config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
+config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs) { return config_replace_at(c, 0, errs); }
+
+config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_errors_t *errs)
 {
     vigil_config_t *two = malloc(2 * sizeof *two);
     if (!two) {
@@ -1865,7 +1867,14 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs)
     vigil_config_t *op = &two[0], *np = &two[1];
     *np = *c;
     pthread_mutex_lock(&g_write);
-    config_get(op);
+    unsigned cur = config_get(op);
+    if (gen && cur != gen) {
+        pthread_mutex_unlock(&g_write);
+        secret_wipe(two, 2 * sizeof *two);
+        free(two);
+        schema_error(errs, "", "the configuration changed meanwhile (generation %u, now %u)", gen, cur);
+        return CONFIG_ESTALE;
+    }
     int rc = schema_check_utf8(&config_schema, NULL, np, errs);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);

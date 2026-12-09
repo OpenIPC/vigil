@@ -8,6 +8,7 @@
  *   GET  /api/v1/discovery/job         the current or last job
  *   POST /api/v1/discovery/ip          change addresses (dry_run: the plan)
  *   POST /api/v1/discovery/autoadd     every new device into the empty channels
+ *   POST /api/v1/discovery/password    set the cameras' password
  *   POST /api/v1/channels/N/assign     one device into channel N
  *   POST /api/v1/channels/N/events     events of channel N's camera, from
  *                                      outside (an alarm input, a test)
@@ -148,7 +149,7 @@ static cJSON *device_json(const disc_device_t *d, time_t now, unsigned last_scan
 static const char *kind_name(disc_job_kind_t k)
 {
     return k == DISC_JOB_SCAN ? "scan" : k == DISC_JOB_IP ? "ip" : k == DISC_JOB_ASSIGN ? "assign"
-         : k == DISC_JOB_AUTOADD ? "autoadd" : k == DISC_JOB_TEST ? "test" : "none";
+         : k == DISC_JOB_AUTOADD ? "autoadd" : k == DISC_JOB_TEST ? "test" : k == DISC_JOB_PASSWORD ? "password" : "none";
 }
 
 static cJSON *job_json(const disc_job_t *j)
@@ -201,7 +202,13 @@ static int answer_job(struct mg_connection *conn, unsigned id, int wait_ms)
         if (j->id != id || !j->running || waited >= wait_ms) break;
         usleep(100 * 1000);
     }
-    int running = j->id == id && j->running;
+    if (j->id != id) {
+        /* Another job (another client's) took its place before it was
+         * read: not that one's results as if they were this one's. */
+        free(j);
+        return send_error(conn, 409, "a newer discovery job took this one's place; its results are gone", NULL);
+    }
+    int running = j->running;
     cJSON *doc = job_json(j);
     free(j);
     return send_json(conn, running ? 202 : 200, doc);
@@ -349,6 +356,39 @@ static int do_ip(struct mg_connection *conn)
     cJSON_Delete(b);
     free(items);
     if (bad) return send_error(conn, 400, "invalid request: devices (or device), mask, start or ip", NULL);
+    if (id == -2) return rate_limited(conn, wait);
+    if (id < 0) return job_refused(conn);
+    return answer_job(conn, (unsigned)id, WAIT_MS);
+}
+
+/* {"devices": [keys], "protocol": "auto"|"netip"|"dhip"|"onvif", "user",
+ * "password" (the one now), "new_password"}: each device's password. */
+static int do_password(struct mg_connection *conn)
+{
+    int rc;
+    cJSON *b = body_object(conn, &rc);
+    if (!b) return rc;
+    const char *keys[DISC_JOB_MAX];
+    int n = 0, bad = 0;
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(b, "devices"), *e;
+    if (!cJSON_IsArray(list)) bad = 1;
+    else cJSON_ArrayForEach(e, list) {
+        if (!cJSON_IsString(e) || n == DISC_JOB_MAX) {
+            bad = 1;
+            break;
+        }
+        keys[n++] = e->valuestring;
+    }
+    const char *pn = jstr(b, "protocol", "auto"), *np = jstr(b, "new_password", "");
+    unsigned proto = !strcmp(pn, "auto") ? 0 : disc_proto_bits(pn);
+    if (!n || !*np || (strcmp(pn, "auto") && (!proto || (proto & (proto - 1))))) bad = 1;
+    int wait = 0, id = -1;
+    if (!bad && (wait = cred_rate()) > 0) id = -2;
+    else if (!bad) id = disc_password_job(keys, n, proto, jstr(b, "user", "admin"), jstr(b, "password", ""), np);
+    wipe_json_secret(b, "password");
+    wipe_json_secret(b, "new_password");
+    cJSON_Delete(b);
+    if (bad) return send_error(conn, 400, "invalid request: devices, protocol (auto, netip, dhip, onvif), new_password", NULL);
     if (id == -2) return rate_limited(conn, wait);
     if (id < 0) return job_refused(conn);
     return answer_job(conn, (unsigned)id, WAIT_MS);
@@ -588,6 +628,7 @@ int api_disc_request(struct mg_connection *conn, const char *uri, const char *m)
         { "/api/v1/discovery/scan", do_scan },
         { "/api/v1/discovery/ip", do_ip },
         { "/api/v1/discovery/autoadd", do_autoadd },
+        { "/api/v1/discovery/password", do_password },
         { "/api/v1/devices/test", do_test },
     };
     for (size_t i = 0; i < sizeof posts / sizeof posts[0]; ++i)

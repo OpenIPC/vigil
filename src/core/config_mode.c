@@ -7,6 +7,7 @@
 #include "config_mode.h"
 
 #include "analog.h"
+#include "cJSON.h"
 
 static int capture_cams(const vigil_config_t *c)
 {
@@ -242,6 +243,74 @@ int config_analog_sub(const vigil_config_t *c)
     return 0;
 }
 
+/* Entries k from c->n_cameras up to `to`: empty slots, every field at its
+ * default (the file's {"protocol": ""}), so one moved into the list is a
+ * valid entry. 0, or -1. */
+static int empty_slots(vigil_config_t *c, int to)
+{
+    if (to <= c->n_cameras) return 0;
+    vigil_config_t *t = malloc(sizeof *t);
+    cJSON *j = cJSON_Parse("[{\"protocol\": \"\"}]");
+    schema_errors_t e = { 0 };
+    int ok = t && j;
+    if (ok) {
+        config_defaults(t);
+        ok = schema_section_from_json(&config_schema, schema_section(&config_schema, "cameras"), j, t, 1, &e) == 0 &&
+             t->n_cameras == 1;
+    }
+    for (int k = c->n_cameras; ok && k < to; ++k) c->cameras[k] = t->cameras[0];
+    if (ok) c->n_cameras = to;
+    cJSON_Delete(j);
+    free(t);
+    return ok ? 0 : -1;
+}
+
+/* Channel k is an analog input's: its capture camera, or empty below the
+ * mode's analog inputs. */
+static int analog_slot(const vigil_config_t *c, int k, int analog)
+{
+    const cam_addr_t *a = &c->cameras[k].addr;
+    if (k < c->n_cameras && a->protocol[0]) return cam_is(a, "capture");
+    return k < analog;
+}
+
+int config_reorder_channels(vigil_config_t *c, const int *order, int n, int analog)
+{
+    if (!order || n < 1 || n > CHANNEL_MAX) return CONFIG_REORDER_EORDER;
+    char used[CHANNEL_MAX] = { 0 };
+    for (int i = 0; i < n; ++i) {
+        int o = order[i];
+        if (o < 0 || o >= n || used[o]) return CONFIG_REORDER_EORDER;
+        used[o] = 1;
+    }
+    /* An analog input's place is the Mode's: it stays, and no other
+     * camera takes it. */
+    for (int i = 0; i < n; ++i)
+        if (order[i] != i && (analog_slot(c, i, analog) || analog_slot(c, order[i], analog)))
+            return CONFIG_REORDER_EANALOG;
+    int oid[CHANNEL_MAX];
+    config_rec_ids(c, oid);
+    config_camera_t *was = malloc(sizeof *was * (size_t)n);
+    if (!was) return CONFIG_REORDER_ENOMEM;
+    if (empty_slots(c, n) < 0) {
+        free(was);
+        return CONFIG_REORDER_ENOMEM;
+    }
+    memcpy(was, c->cameras, sizeof *was * (size_t)n);
+    int map[CHANNEL_MAX];
+    for (int i = 0; i < CHANNEL_MAX; ++i) map[i] = i;
+    for (int i = 0; i < n; ++i) {
+        int o = order[i];
+        c->cameras[i] = was[o];
+        c->cameras[i].rec_id = c->cameras[i].addr.protocol[0] && oid[o] > 0 ? oid[o] : 0;
+        map[o] = i;
+    }
+    free(was);
+    while (c->n_cameras > 0 && !c->cameras[c->n_cameras - 1].addr.protocol[0]) --c->n_cameras;
+    remap_refs(c, map);
+    return 0;
+}
+
 int config_swap_channels(vigil_config_t *c, int a, int b)
 {
     if (a < 0 || b < 0 || a >= CHANNEL_MAX || b >= CHANNEL_MAX || a == b) return -1;
@@ -251,8 +320,7 @@ int config_swap_channels(vigil_config_t *c, int a, int b)
     /* The recordings go with the camera: each keeps its store number. */
     int oid[CHANNEL_MAX];
     config_rec_ids(c, oid);
-    for (int k = c->n_cameras; k < top; ++k) memset(&c->cameras[k], 0, sizeof c->cameras[k]);
-    if (top > c->n_cameras) c->n_cameras = top;
+    if (empty_slots(c, top) < 0) return -1;
     config_camera_t t = c->cameras[a];
     c->cameras[a] = c->cameras[b];
     c->cameras[b] = t;

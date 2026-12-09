@@ -462,7 +462,8 @@ _Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_
                "UI_DISC_* are DISC_*");
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&
-                   (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
+                   (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_JOB_PASSWORD == (int)DISC_JOB_PASSWORD &&
+                   (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
                    (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
                    (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP &&
                    (int)UI_MANUAL_HIK == (int)DISC_MANUAL_HIK,
@@ -577,6 +578,14 @@ static int disc_assign_ui(const char *key, int channel, const char *user, const 
                           char *err, size_t cap)
 {
     int id = disc_assign_job(key, channel, 0, user, pass, "", replace);
+    if (id < 0) job_err(err, cap);
+    return id;
+}
+
+static int disc_password_ui(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                            const char *newpw, char *err, size_t cap)
+{
+    int id = disc_password_job(keys, n, proto, user, pass, newpw);
     if (id < 0) job_err(err, cap);
     return id;
 }
@@ -881,6 +890,59 @@ static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
     return 0;
 }
 
+/* The channels in a new order at once (config_reorder_channels), if the
+ * settings are still generation `gen`. */
+static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, size_t cap)
+{
+    err[0] = 0;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) {
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    /* Over the configuration the window was opened on (gen), checked as
+     * it is saved: a save in between is not undone. */
+    unsigned now = config_get(c);
+    if (gen && now != gen) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        free(c);
+        return -1;
+    }
+    hal_mode_budget_t tmp;
+    chmode_row_t row;
+    config_mode_row(c, chmode_budget(hal_caps(), CHANNEL_MAX, &tmp), 0, &row, NULL, 0);
+    int r = config_reorder_channels(c, order, n, row.analog);
+    if (r < 0) {
+        snprintf(err, cap, "%s", r == CONFIG_REORDER_EANALOG ? "an analog input stays where the Mode puts it"
+                               : r == CONFIG_REORDER_ENOMEM  ? "out of memory" : "not a new order of the channels");
+        free(c);
+        return -1;
+    }
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_replace_at(c, now, &e);
+    free(c);
+    if (rc == CONFIG_ESTALE) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        return -1;
+    }
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        return -1;
+    }
+    vg_log("channels reordered");
+    return 0;
+}
+
+static int chan_picture_ui(int ch, int max_w, int max_h, ui_pic_t *out)
+{
+    char key[24];
+    /* The decoder's picture first: at once for a channel on the screen. */
+    snprintf(key, sizeof key, "now:%d", ch);
+    return ui_ai_picture(UI_AI_PICS_CHANS, key, max_w, max_h, out);
+}
+
+static void chan_pictures_drop_ui(void) { ui_ai_pictures_drop(UI_AI_PICS_CHANS); }
+
 static int alarms_ack_ui(unsigned id, const char *who, long long now)
 {
     int n = alarm_ack_at(id, who, (time_t)now);
@@ -959,12 +1021,16 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_stop = disc_stop_ui;
     m->disc_job = disc_job_ui;
     m->disc_ip = disc_ip_ui;
+    m->disc_password = disc_password_ui;
     m->disc_assign = disc_assign_ui;
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;
     m->disc_assign_manual = disc_assign_manual_ui;
     m->disc_edit_manual = disc_edit_manual_ui;
     m->chan_swap = chan_swap_ui;
+    m->chan_reorder = chan_reorder_ui;
+    m->chan_picture = chan_picture_ui;
+    m->chan_pictures_drop = chan_pictures_drop_ui;
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;

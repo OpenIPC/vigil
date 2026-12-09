@@ -741,6 +741,42 @@ static int fake_disc_stop(void)
 
 static unsigned g_scan_protos;          /* what the last search asked */
 
+/* Set password: what it was asked, each device "set" (the first one's
+ * channel following). */
+static struct {
+    int      n, calls;
+    unsigned proto;
+    char     keys[UI_DISC_MAX][24], user[32], pass[64], newpw[64];
+} g_pw;
+
+static int fake_disc_password(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                              const char *newpw, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    ++g_pw.calls;
+    g_pw.n = n;
+    g_pw.proto = proto;
+    for (int i = 0; i < n && i < UI_DISC_MAX; ++i) snprintf(g_pw.keys[i], sizeof g_pw.keys[0], "%s", keys[i]);
+    snprintf(g_pw.user, sizeof g_pw.user, "%s", user);
+    snprintf(g_pw.pass, sizeof g_pw.pass, "%s", pass);
+    snprintf(g_pw.newpw, sizeof g_pw.newpw, "%s", newpw);
+    int id = fake_job_new(UI_JOB_PASSWORD, 0);
+    g_dj.n = n;
+    for (int i = 0; i < n; ++i) {
+        ui_disc_res_t *r = &g_dj.r[i];
+        snprintf(r->key, sizeof r->key, "%s", keys[i]);
+        snprintf(r->ip, sizeof r->ip, "192.168.1.%d", 10 + i);
+        r->proto = UI_DISC_NETIP;
+        r->done = r->ok = 1;
+        snprintf(r->msg, sizeof r->msg, "%s", i ? "set" : "set; channel 1 uses it now");
+    }
+    g_dj.running = 0;
+    g_dj.progress = 100;
+    snprintf(g_dj.msg, sizeof g_dj.msg, "done");
+    return id;
+}
+
 static int fake_disc_scan(unsigned protos, char *err, size_t cap)
 {
     g_scan_protos = protos;
@@ -940,6 +976,52 @@ static int fake_chan_swap(int from, int to, unsigned gen, char *err, size_t cap)
     return rc;
 }
 
+/* The reorder window's: what Apply gave, and each channel's made-up picture. */
+static int      g_ro_order[UI_MAX_CHANNELS], g_ro_n, g_ro_calls;
+static uint32_t *g_ro_px[UI_MAX_CHANNELS];
+
+static uint32_t scene(double u, double v, int seed);
+
+static int fake_chan_reorder(const int *order, int n, unsigned gen, char *err, size_t cap)
+{
+    (void)gen;
+    ++g_ro_calls;
+    g_ro_n = n;
+    memcpy(g_ro_order, order, sizeof *order * (size_t)n);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    schema_errors_t e = { 0 };
+    int r1 = config_reorder_channels(c, order, n, 0);
+    int rc = r1 == 0 && config_replace(c, &e) == CONFIG_OK ? 0 : -1;
+    if (rc < 0) snprintf(err, cap, "refused (%d: %s %s)", r1, e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    if (rc < 0) fprintf(stderr, "RO reorder: %s\n", err);
+    free(c);
+    return rc;
+}
+
+static int fake_chan_picture(int ch, int max_w, int max_h, ui_pic_t *out)
+{
+    if (ch < 0 || ch >= UI_MAX_CHANNELS) return -1;
+    if (!g_ro_px[ch]) {
+        g_ro_px[ch] = malloc(sizeof(uint32_t) * (size_t)max_w * (size_t)max_h);
+        if (!g_ro_px[ch]) return -1;
+        for (int y = 0; y < max_h; ++y)
+            for (int x = 0; x < max_w; ++x)
+                g_ro_px[ch][y * max_w + x] = scene((double)x / max_w, (double)y / max_h, ch + 1);
+    }
+    *out = (ui_pic_t){ max_w, max_h, g_ro_px[ch] };
+    return 1;
+}
+
+static void fake_chan_pictures_drop(void)
+{
+    for (int i = 0; i < UI_MAX_CHANNELS; ++i) {
+        free(g_ro_px[i]);
+        g_ro_px[i] = NULL;
+    }
+}
+
 /* The first switch under `o`, NULL if none. */
 static lv_obj_t *find_switch(lv_obj_t *o)
 {
@@ -1080,7 +1162,11 @@ static void fake_discovery(ui_model_t *m)
     m->disc_assign_manual = fake_disc_assign_manual;
     m->disc_edit_manual = fake_disc_edit_manual;
     m->chan_swap = fake_chan_swap;
+    m->chan_reorder = fake_chan_reorder;
+    m->chan_picture = fake_chan_picture;
+    m->chan_pictures_drop = fake_chan_pictures_drop;
     m->disc_scan = fake_disc_scan;
+    m->disc_password = fake_disc_password;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
     m->disc_devices = fake_disc_devices;
@@ -4170,6 +4256,110 @@ static void test_cameras(void)
     }
     run(VG_DURATION_TOAST);
 
+    /* Reorder: every channel a tile, with its picture or Empty; channel
+     * 1 dragged onto the empty 4, then 2 and 3 traded by two clicks;
+     * Reset; again, and Apply: the cameras in their new channels, the
+     * recordings with them. */
+    click_text(LV_SYMBOL_SHUFFLE "  Reorder");
+    run(400);
+    CHECK(ui_popup_is_open() && find("Reorder channels", 0), "Reorder: the window");
+    lv_obj_t *rt[4] = { NULL };
+    for (int pos = 0; pos < 4; ++pos) {
+        char pre[8];
+        snprintf(pre, sizeof pre, "%d  ", pos + 1);
+        for (int i = 0; !rt[pos]; ++i) {
+            int seen = 0;
+            lv_obj_t *l = nth_of_in(lv_layer_top(), &lv_label_class, i, &seen);
+            if (!l) break;
+            if (!strncmp(lv_label_get_text(l), pre, strlen(pre))) rt[pos] = lv_obj_get_parent(l);
+        }
+    }
+    CHECK(rt[0] && rt[1] && rt[2] && rt[3], "a tile for each of the 4 channels");
+    CHECK(find("1  Gate 1", 0) && find("3  CAM 3", 0) && find("4  Empty", 0), "named (the camera's title without a name, as the list), or Empty");
+    shot("channels_reorder");
+    if (rt[0] && rt[3]) {
+        int x0, y0, x2, y2;
+        center_of(rt[0], &x0, &y0);
+        center_of(rt[3], &x2, &y2);
+        move_to(x0, y0);
+        ev(EV_KEY, BTN_LEFT, 1);
+        ev(EV_SYN, SYN_REPORT, 0);
+        run(60);
+        move_to((x0 + x2) / 2, (y0 + y2) / 2);
+        move_to(x2, y2);
+        run(60);
+        shot("channels_reorder_drag");
+        ev(EV_KEY, BTN_LEFT, 0);
+        ev(EV_SYN, SYN_REPORT, 0);
+        run(100);
+    }
+    CHECK(find("4  Gate 1", 0) && find("1  Empty", 0) && find("was 1", 0), "dragged: Gate 1 on 4, the empty one on 1");
+    if (rt[1] && rt[2]) {
+        click_obj(rt[1]);
+        click_obj(rt[2]);
+        run(100);
+    }
+    CHECK(find("2  CAM 3", 0) && find("3  Yard", 0) && find("Apply saves the order", 1),
+          "two clicks traded 2 and 3: said to Apply");
+    shot("channels_reorder_moved");
+    click_text(LV_SYMBOL_REFRESH "  Reset");
+    CHECK(find("1  Gate 1", 0) && !find("was 1", 0), "Reset: as it was");
+    char cam2[64];
+    snprintf(cam2, sizeof cam2, "%s", c.cameras[1].name);
+    int ids0[CHANNEL_MAX];
+    config_rec_ids(&c, ids0);
+    if (rt[0] && rt[3]) {
+        click_obj(rt[0]);
+        click_obj(rt[3]);
+    }
+    if (rt[1] && rt[2]) {
+        click_obj(rt[1]);
+        click_obj(rt[2]);
+    }
+    click_text(LV_SYMBOL_OK "  Apply");
+    run(200);
+    config_get(&c);
+    int ids1[CHANNEL_MAX];
+    config_rec_ids(&c, ids1);
+    CHECK(g_ro_calls == 1 && g_ro_n == 4 && g_ro_order[0] == 3 && g_ro_order[3] == 0 && g_ro_order[1] == 2 &&
+              g_ro_order[2] == 1,
+          "Apply: the whole order at once (%d %d %d %d)", g_ro_order[0], g_ro_order[1], g_ro_order[2], g_ro_order[3]);
+    CHECK(!ui_popup_is_open() && !strcmp(c.cameras[3].name, "Gate 1") && !strcmp(c.cameras[2].name, cam2) &&
+              !c.cameras[0].addr.protocol[0] && ids1[3] == ids0[0] && ids1[2] == ids0[1],
+          "Gate 1 on channel 4, channel 2's camera on 3, 1 empty, their recordings with them (%d: [%s] [%s] [%s] [%s] %s; ids %d %d / %d %d)",
+          c.n_cameras, c.cameras[0].name, c.cameras[1].name, c.cameras[2].name, c.cameras[3].name, cam2, ids1[3],
+          ids1[2], ids0[0], ids0[1]);
+    run(VG_DURATION_TOAST);
+    /* And back the same way: the same trades again put them home, the
+     * check mark (channel 1's) with Gate 1. */
+    click_text(LV_SYMBOL_SHUFFLE "  Reorder");
+    run(400);
+    lv_obj_t *bt[4] = { NULL };
+    for (int pos = 0; pos < 4; ++pos) {
+        char pre[8];
+        snprintf(pre, sizeof pre, "%d  ", pos + 1);
+        for (int i = 0; !bt[pos]; ++i) {
+            int seen = 0;
+            lv_obj_t *l = nth_of_in(lv_layer_top(), &lv_label_class, i, &seen);
+            if (!l) break;
+            if (!strncmp(lv_label_get_text(l), pre, strlen(pre))) bt[pos] = lv_obj_get_parent(l);
+        }
+    }
+    if (bt[0] && bt[1] && bt[2] && bt[3]) {
+        click_obj(bt[0]);
+        click_obj(bt[3]);
+        click_obj(bt[1]);
+        click_obj(bt[2]);
+    }
+    click_text(LV_SYMBOL_OK "  Apply");
+    run(200);
+    config_get(&c);
+    g_ro_calls = 0;
+    CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") && !strcmp(c.cameras[1].name, cam2) &&
+              find("1 checked", 0),
+          "back home, channel 1 still checked");
+    run(VG_DURATION_TOAST);
+
     /* Enable: channel 2 off from its row, on again. */
     {
         lv_obj_t *r1 = chan_row(1), *col = r1 ? lv_obj_get_child(r1, CH_ENABLE) : NULL;
@@ -4460,14 +4650,43 @@ static void test_channels_discovery(void)
         run(600);
         CHECK(!find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0), "left: no tip");
     }
-    lv_obj_t *first_row = find("192.168.1.108", 0);
     g_dj_devices = 4;
     g_dj.found = 4;
     run(300);
-    CHECK(find("192.168.1.108", 0) == first_row && find("192.168.1.22", 0), "two more; the rows heard first stay");
+    {
+        /* Two more, in address order (the default): .10, .22, .108, .175. */
+        lv_obj_t *r10 = find("192.168.1.10", 0), *r22 = find("192.168.1.22", 0), *r108 = find("192.168.1.108", 0);
+        lv_area_t a10, a22, a108;
+        if (r10 && r22 && r108) {
+            lv_obj_get_coords(r10, &a10);
+            lv_obj_get_coords(r22, &a22);
+            lv_obj_get_coords(r108, &a108);
+        }
+        CHECK(r10 && r22 && r108 && a10.y1 < a22.y1 && a22.y1 < a108.y1, "two more, in address order");
+    }
     fake_job_end();
     g_dj_hold = 0;
     run(300);
+    {
+        /* A header clicked sorts by it (the address next), again the other
+         * way; the address again: as at first. Port: .108 and .64 have 80. */
+        lv_obj_t *ph = find("Port", 0);
+        lv_area_t x, y;
+        if (ph) click_obj(ph);
+        run(100);
+        lv_obj_t *a = find("192.168.1.64", 0), *b = find("192.168.1.10", 0);
+        if (a && b) lv_obj_get_coords(a, &x), lv_obj_get_coords(b, &y);
+        CHECK(find("Port  " LV_SYMBOL_UP, 0) && a && b && x.y1 < y.y1, "by port: 80 first");
+        if ((ph = find("Port  " LV_SYMBOL_UP, 0))) click_obj(ph);
+        run(100);
+        a = find("192.168.1.64", 0);
+        b = find("192.168.1.10", 0);
+        if (a && b) lv_obj_get_coords(a, &x), lv_obj_get_coords(b, &y);
+        CHECK(find("Port  " LV_SYMBOL_DOWN, 0) && a && b && x.y1 > y.y1, "again: the other way");
+        if ((ph = find("IP address", 0))) click_obj(ph);
+        run(100);
+        CHECK(find("IP address  " LV_SYMBOL_UP, 0), "the address again");
+    }
     CHECK(find("5 found", 0) && find("192.168.1.108", 0) && find("On channel 1", 0) && find("New", 0) &&
           find("NETIP, ONVIF", 0), "the devices found, with their protocols and status");
     lv_obj_t *dh = find("192.168.1.108", 0);
@@ -4498,7 +4717,8 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(find("4 checked", 0), "Select all: the rows shown");
         shot("channels_show_not_added");
-        click_text("Select all");
+        CHECK(find("Select none", 1), "all shown checked: Select none");
+        click_text("Select none");
         run(100);
         lv_dropdown_set_selected(show, 0);
         lv_obj_send_event(show, LV_EVENT_VALUE_CHANGED, NULL);
@@ -4584,6 +4804,46 @@ static void test_channels_discovery(void)
     button(BTN_RIGHT);
     run(100);
 
+    /* Set password on the 5 checked, in a popup: a confirmation that
+     * differs refused; the eye shows it (the confirmation greyed, not
+     * needed); over ONVIF as chosen; the results, a channel following. */
+    CHECK(!disabled("Set password"), "Set password: on with devices checked");
+    click_text("Set password");
+    lv_obj_t *pt[4] = { NULL };
+    for (int i = 0; i < 4; ++i) {
+        int seen = 0;
+        pt[i] = find_textarea(lv_layer_top(), i, &seen);
+    }
+    CHECK(ui_popup_is_open() && find_in(lv_layer_top(), "Set password: 5 devices", 0) && pt[3] &&
+              find_in(lv_layer_top(), "Password now", 0),
+          "Set password: its popup");
+    if (pt[3]) {
+        lv_textarea_set_text(pt[0], "N3w-pass");
+        lv_textarea_set_text(pt[1], "N3w-pasX");
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), LV_SYMBOL_OK "  Set password", 0)));
+        run(100);
+        CHECK(g_pw.calls == 0 && find("differ", 1), "a confirmation that differs: not sent");
+        lv_obj_t *eye = find_in(lv_layer_top(), LV_SYMBOL_EYE_OPEN, 0);
+        if (eye) click_obj(lv_obj_get_parent(eye));
+        run(50);
+        CHECK(!lv_textarea_get_password_mode(pt[0]) && lv_obj_has_state(pt[1], LV_STATE_DISABLED),
+              "the eye: the new password shown, the confirmation greyed");
+        lv_textarea_set_text(pt[3], "pw-now");
+        int seen = 0;
+        dd_pick(nth_of_in(lv_layer_top(), &lv_dropdown_class, 0, &seen), 3);
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), LV_SYMBOL_OK "  Set password", 0)));
+        run(400);
+        CHECK(g_pw.calls == 1 && g_pw.n == 5 && g_pw.proto == UI_DISC_ONVIF && !strcmp(g_pw.newpw, "N3w-pass") &&
+                  !strcmp(g_pw.pass, "pw-now") && !strcmp(g_pw.user, "admin"),
+              "sent: 5 devices over ONVIF, the new password, the user and its password now (%d %d %u)", g_pw.calls,
+              g_pw.n, g_pw.proto);
+        CHECK(find_in(lv_layer_top(), "channel 1 uses it now", 1) && find_in(lv_layer_top(), "5 of 5 set", 0),
+              "the results: a channel follows");
+        shot("channels_setpw_done");
+        click_obj(lv_obj_get_parent(find_in(lv_layer_top(), "Close", 0)));
+        run(100);
+    }
+
     click_text("Auto add all");
     CHECK(find("go to the 2 empty channels", 1), "Auto add: what it will do");
     click_text(LV_SYMBOL_OK "  Add all");
@@ -4594,8 +4854,9 @@ static void test_channels_discovery(void)
     run(100);
 
     /* One device to a channel, from its row's menu. */
-    click_text("Select all");                   /* none checked again */
+    click_text("Select none");                  /* none checked again */
     run(100);
+    CHECK(disabled("Set password"), "Set password: off with none checked");
     lv_obj_t *add_to = find_nth(lv_screen_active(), LV_SYMBOL_PLUS "  Add to...", 1);
     if (add_to) {
         center_of(add_to, &x, &y);
@@ -4786,7 +5047,7 @@ static void test_channels_manual(void)
 {
     quiet();                                    /* the toasts of the steps before */
     click_text("CAMERA");
-    click_text("Manual add");
+    click_chan_icon(2, CH_OP, 1);               /* the + of the empty channel 3 */
     CHECK(find("Add channel 3", 0) && find("Device channel", 0) && !find("Main stream", 0) &&
           textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567") && find("More settings...", 1),
           "Manual add: \"Add channel 3\", NETIP, port 34567");
@@ -4838,7 +5099,7 @@ static void test_channels_manual(void)
     CHECK(g_dj_manual_ch == 3 && !g_dj_manual_replace && g_dj_manual.kind == UI_MANUAL_RTSP &&
           !strcmp(g_dj_manual.main_path, "/live/main") && !strcmp(g_dj_manual.sub_path, "/live/sub") &&
           !find("Device channel", 0) && find("Search settings", 1), "Save: channel 3, the paths; the page closes");
-    click_text("Manual add");
+    click_chan_icon(3, CH_OP, 1);
     lv_obj_t *dd = dd_near("Channel");
     if (dd) {
         lv_dropdown_set_selected(dd, 0);
@@ -11244,7 +11505,7 @@ static int shots_4(void)
     shot("channels-mass-applied");
     button(BTN_RIGHT);
     run(100);
-    click_text("Select all");
+    click_text("Select none");
     run(100);
     click_text("Auto add all");
     shot("channels-autoadd");
@@ -11362,7 +11623,7 @@ static int shots_4(void)
             shot("live-empty-plus-hover");
             click_at(x, y);
             run(100);
-            CHECK(find("Manual add", 1) && !find("Camera address", 1), "the + opens Channels, not the add window");
+            CHECK(find("Set password", 1) && !find("Camera address", 1), "the + opens Channels, not the add window");
             shot("channels-from-plus");
             button(BTN_RIGHT);
             run(100);

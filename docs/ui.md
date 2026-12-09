@@ -62,7 +62,7 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ALARM            settings screen: Live alarms, Camera events, System
       |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
-      |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
+      |    |               Change IP, Mass change, Auto add, Set password; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
       |    |               Camera; Clear, Delete, Title)
       |    +-> Camera      settings screen: the camera's own Image, Encoding,
@@ -1924,7 +1924,21 @@ has no snapshot at all says so.
 
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
-**Manual add** opens a window for a camera that the search does not find:
+**Set password** (with one or more devices checked; greyed with none)
+opens a page that sets the password of a user on each of them: the new
+password and its confirmation (the eye shows the new one as typed and
+greys the confirmation, not needed then), the protocol (Auto: the first
+by preference that the device answered and that can; NETIP, DHIP
+(Dahua), ONVIF), and the user with the password it has now (from the
+Search pane's "Add with user"). A confirmation that differs is refused
+before anything is sent. The results, a row a device, say what came of
+each, and which channels using it took the new password
+(`disc_password`, `POST /api/v1/discovery/password`).
+
+![Set password, done](../tests/ui/channels_setpw_done.png)
+
+**Manual add** (the "+" of an empty channel, or a camera's edit, in the
+Channels table) opens a window for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
 protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
 Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with
@@ -2020,6 +2034,27 @@ for the name the screen shows for it, with the on-screen keyboard for the
 mouse; an empty name shows the camera's own. A button that does not
 apply is greyed. Deleting empties the slot: the cameras after it keep
 their channels.
+
+**Reorder** opens a window with every channel the device has as a tile,
+in a grid as square as holds them: a configured channel's picture now
+(`chan_picture`: the camera's snapshot, else the decoder's) with its
+number and the name the list shows (CAM*n* without one), an empty channel
+black with "Empty". A tile dragged onto another, or clicked and then the
+other clicked (Enter on the keyboard), trades places with it; a tile
+moved says which channel it came from ("was 3"). An analog input stays
+where the Mode puts it (refused with a note). **Reset** puts everything
+back, **Cancel** closes, **Apply** saves the whole order at once
+(`chan_reorder`, `config_reorder_channels`; `POST /api/v1/channels/order`
+does the same): each camera takes its settings and its recordings
+(`rec_id`) to its new channel, and the schedules, disk groups, quotas,
+FTP uploads and alarm rules naming a channel follow its camera, as with
+the arrows. The recordings stay where they are on disk: they belong to
+the camera's store number, not to the channel. What addresses a camera
+by its channel's number from outside (RTSP's `/chN`, the ONVIF server's
+profiles, a CMS's NETIP channels, a webhook receiver's `{camera}`) gets
+the camera now on that channel: the window says so once a tile is moved.
+
+![Reorder: Gate 1 dragged onto the empty channel 4, Yard and CAM3 traded](../tests/ui/channels_reorder_moved.png)
 
 **Diag** (D on the keyboard) opens a window on the link to that camera,
 "CAM*n*: link diagnostics". The model's worker (`diag_*` in `ui_model.h`,

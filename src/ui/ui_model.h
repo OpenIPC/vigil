@@ -300,7 +300,9 @@ typedef struct {
     int      stale;                 /* not heard by the last search (heard by one before) */
 } ui_disc_dev_t;
 
-typedef enum { UI_JOB_NONE, UI_JOB_SCAN, UI_JOB_IP, UI_JOB_ASSIGN, UI_JOB_AUTOADD, UI_JOB_TEST } ui_job_kind_t;
+typedef enum {
+    UI_JOB_NONE, UI_JOB_SCAN, UI_JOB_IP, UI_JOB_ASSIGN, UI_JOB_AUTOADD, UI_JOB_TEST, UI_JOB_PASSWORD
+} ui_job_kind_t;
 
 typedef struct {
     char     key[24], ip[16], new_ip[16];
@@ -1556,6 +1558,13 @@ typedef struct ui_model {
     /* End the running scan now, keeping what it found; -1 if none runs. */
     int  (*disc_stop)(void);
     void (*disc_job)(ui_disc_job_t *job);
+    /* The password of `user` (`pass` the one it has now) set to `newpw`
+     * on each of the `n` devices `keys` over `proto` (0: the first by
+     * preference that can; UI_DISC_NETIP, _DHIP or _ONVIF); the channels
+     * using a device with that user take it too. A job as above
+     * (UI_JOB_PASSWORD). NULL: not in this build. */
+    int  (*disc_password)(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                          const char *newpw, char *err, size_t cap);
     int  (*disc_ip)(const ui_disc_ip_t *items, int n, const char *start, const char *mask, const char *gw,
                     const char *user, const char *pass, int dry_run, char *err, size_t cap);
     int  (*disc_assign)(const char *key, int channel, const char *user, const char *pass, int replace,
@@ -1575,6 +1584,16 @@ typedef struct ui_model {
      * name it; only if the settings are still generation `gen`. 0, or -1
      * with `err`. NULL: no reordering in this build. */
     int  (*chan_swap)(int from, int to, unsigned gen, char *err, size_t cap);
+    /* The channels 0..n-1 in a new order at once: channel i takes channel
+     * order[i]'s camera, as chan_swap does for two (an analog input
+     * stays where it is); only if the settings are still generation
+     * `gen`. 0, or -1 with `err`. NULL: no reorder window. */
+    int  (*chan_reorder)(const int *order, int n, unsigned gen, char *err, size_t cap);
+    /* Channel `ch`'s (0-based) picture now, at most max_w x max_h: 1 with
+     * `out` (the model's until chan_pictures_drop), 0 still coming (ask
+     * again), -1 none (no camera, no picture). NULL: none. */
+    int  (*chan_picture)(int ch, int max_w, int max_h, ui_pic_t *out);
+    void (*chan_pictures_drop)(void);
 
     /* PTZ (NULL: none in this build). Every call returns at once (the
      * core's worker talks to the camera); what came of it shows in

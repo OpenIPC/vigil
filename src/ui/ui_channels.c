@@ -85,10 +85,10 @@ typedef struct {
     int            sec;             /* the cameras section */
     lv_obj_t      *kb;
     lv_obj_t      *proto, *search, *status, *user, *pass, *hint;
-    lv_obj_t      *add, *chip, *mass, *autoadd, *manual, *all, *show;
+    lv_obj_t      *add, *chip, *autoadd, *setpw, *all, *show;
     lv_obj_t      *devs, *chans, *empty;
     lv_obj_t      *bw, *chint;      /* the channel pane's bandwidth and hint */
-    lv_obj_t      *clr, *del, *ttl;
+    lv_obj_t      *clr, *del, *ttl, *reorder;
     lv_obj_t      *ch_all;          /* the channel table's header check box */
     lv_obj_t      *state_cell[UI_MAX_CHANNELS];
     lv_obj_t      *name_cell[UI_MAX_CHANNELS];  /* no name configured: the camera's, when it says */
@@ -100,6 +100,8 @@ typedef struct {
     char           checked[UI_DISC_MAX][24];
     int            n_checked;
     int            filter;          /* Show: 0 all, 1 not added, 2 added */
+    int            sort_col, sort_desc;     /* the devices' order: a k_dev_cols column (DEV_IP ...), its way */
+    lv_obj_t      *devh;            /* the devices' header row */
     int            shown[UI_DISC_MAX];  /* the device table's rows: indexes into dev */
     int            n_shown;
     char           ch_checked[UI_MAX_CHANNELS];
@@ -111,7 +113,8 @@ typedef struct {
     char           queue[QUEUE_MAX][24];
     int            q_n, q_i, q_ok, q_fail, q_ch, q_replace, q_wait;
     char           q_err[96];
-    int            pick_ch;         /* "Add to..." menu: the device's index */
+    int            pick_ch;         /* "Add to..." menu: the device's index when opened */
+    char           pick_key[32];    /* ... and its key: the list may be sorted again meanwhile */
     unsigned       gen;
     /* Each channel's streams (main, sub) in kbit/s: averaged, and as shown. */
     double         bw_avg[UI_MAX_CHANNELS][2];
@@ -468,7 +471,7 @@ static void pick_cb(lv_event_t *e)
     chans_t *c = lv_event_get_user_data(e);
     int ch = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     ui_popup_close();
-    if (c->pick_ch >= 0 && c->pick_ch < c->n_dev) assign_start(c, c->dev[c->pick_ch].key, ch, 0);
+    if (c->pick_key[0]) assign_start(c, c->pick_key, ch, 0);
 }
 
 /* "Add to...": the empty channels, in a small menu by the button. */
@@ -477,6 +480,8 @@ static void add_to_cb(lv_event_t *e)
     chans_t *c = lv_event_get_user_data(e);
     lv_obj_t *btn = lv_event_get_target(e);
     c->pick_ch = (int)(intptr_t)lv_obj_get_user_data(btn);
+    c->pick_key[0] = 0;
+    if (c->pick_ch >= 0 && c->pick_ch < c->n_dev) snprintf(c->pick_key, sizeof c->pick_key, "%s", c->dev[c->pick_ch].key);
     lv_area_t a;
     lv_obj_get_coords(btn, &a);
     lv_point_t at = { a.x1, a.y2 };
@@ -1220,6 +1225,332 @@ static void title_osk_cb(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_READY) title_save();
 }
 
+
+/* ---- Reorder: every channel as a tile, dragged into a new order --------------------- */
+
+/* The window: a tile per channel the device has, in the order being made
+ * (pos i shows the camera of channel order[i] now), its picture or
+ * "Empty"; a tile dragged onto another, or clicked and then the other,
+ * trades places with it; an analog input stays (its place is the Mode's).
+ * Apply saves the whole order at once (chan_reorder): each camera keeps
+ * its settings and recordings, the schedules, groups and rules naming it
+ * follow. */
+#define RO_POLL_MS 300
+
+static struct {
+    chans_t          *c;
+    lv_obj_t         *grid, *hint;
+    lv_obj_t         *tile[UI_MAX_CHANNELS], *img[UI_MAX_CHANNELS], *name[UI_MAX_CHANNELS], *from[UI_MAX_CHANNELS];
+    int               order[UI_MAX_CHANNELS], n, sel, drag, over, tw, th;
+    int               dropped;                  /* a drag just ended on another tile: its click is not one */
+    char              have[UI_MAX_CHANNELS];   /* by channel: its picture is set (1) or will not come (-1) */
+    lv_image_dsc_t    dsc[UI_MAX_CHANNELS];     /* by channel */
+    lv_timer_t       *timer;
+    unsigned  gen;              /* the configuration the window opened on */
+} g_ro;
+
+static int ro_local(int ch) { return g_ro.c && slot_local(g_ro.c, ch); }
+
+/* Tile `pos` shows the camera of channel order[pos]. */
+static void ro_tile_set(int pos)
+{
+    int ch = g_ro.order[pos];
+    lv_obj_t *t = g_ro.tile[pos];
+    char name[64] = "", from[32] = "";
+    int empty = slot_empty(g_ro.c, ch);
+    /* The name the Channels list shows, else CAMn. */
+    if (empty) snprintf(name, sizeof name, "Empty");
+    else slot_value(g_ro.c, ch, "name", name, sizeof name);
+    if (!empty && !name[0]) ui_chan_title(ch, name, sizeof name);    /* the camera's title, else CAMn */
+    char num[96];
+    snprintf(num, sizeof num, "%d  %s%s", pos + 1, ro_local(ch) ? LV_SYMBOL_EYE_CLOSE " " : "", name);
+    label_set(g_ro.name[pos], num, empty ? UI_C(TEXT2) : UI_C(TEXT));
+    if (ch != pos && !empty) snprintf(from, sizeof from, "was %d", ch + 1);
+    label_set(g_ro.from[pos], from, UI_C(ACCENT));
+    if (g_ro.have[ch] == 1) {
+        lv_image_set_src(g_ro.img[pos], &g_ro.dsc[ch]);
+        lv_obj_remove_flag(g_ro.img[pos], LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_ro.img[pos], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_color_t edge = pos == g_ro.sel ? UI_C(ACCENT) : pos == g_ro.over ? UI_C(ACCENT) : UI_C(LINE);
+    lv_obj_set_style_border_color(t, edge, 0);
+    lv_obj_set_style_border_width(t, pos == g_ro.sel || pos == g_ro.over ? 3 : 1, 0);
+    lv_obj_set_style_opa(t, pos == g_ro.drag && g_ro.over >= 0 ? LV_OPA_50 : LV_OPA_COVER, 0);
+}
+
+static void ro_tiles_set(void)
+{
+    for (int i = 0; i < g_ro.n; ++i) ro_tile_set(i);
+    int moved = 0;
+    for (int i = 0; i < g_ro.n; ++i) moved += g_ro.order[i] != i;
+    int local = 0;
+    for (int i = 0; i < g_ro.n; ++i) local |= ro_local(i);
+    char h[240];
+    /* Outside the recorder a camera is its channel's number (RTSP /chN,
+     * ONVIF profiles, a CMS's NETIP channels, a webhook's {camera}). */
+    if (moved) snprintf(h, sizeof h, "%d channel%s in a new place: Apply saves the order. Clients that ask for a "
+                                     "channel by number (RTSP, ONVIF, CMS) then get its new camera.",
+                        moved, moved == 1 ? "" : "s");
+    else snprintf(h, sizeof h, "Drag a channel onto another to trade places, or click one and then the other.%s",
+                  local ? " Analog inputs (" LV_SYMBOL_EYE_CLOSE ") stay where the Mode puts them." : "");
+    label_set(g_ro.hint, h, moved ? UI_C(ACCENT) : UI_C(TEXT2));
+}
+
+/* Positions a and b trade what they show, unless an analog input is in
+ * either. */
+static void ro_trade(int a, int b)
+{
+    if (a == b || a < 0 || b < 0 || a >= g_ro.n || b >= g_ro.n) return;
+    if (ro_local(g_ro.order[a]) || ro_local(g_ro.order[b])) {
+        ui_toast(UI_TOAST_WARN, "An analog input stays where the Mode puts it");
+        return;
+    }
+    int t = g_ro.order[a];
+    g_ro.order[a] = g_ro.order[b];
+    g_ro.order[b] = t;
+}
+
+/* The tile under the pointer, or -1. */
+static int ro_pos_at(void)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return -1;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    for (int i = 0; i < g_ro.n; ++i) {
+        lv_area_t a;
+        lv_obj_get_coords(g_ro.tile[i], &a);
+        if (p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2) return i;
+    }
+    return -1;
+}
+
+static void ro_tile_cb(lv_event_t *e)
+{
+    int pos = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        g_ro.drag = pos;
+        g_ro.over = -1;
+        g_ro.dropped = 0;
+    } else if (code == LV_EVENT_PRESSING && g_ro.drag >= 0) {
+        int at = ro_pos_at();
+        int over = at >= 0 && at != g_ro.drag ? at : -1;
+        if (over != g_ro.over) {
+            int was = g_ro.over;
+            g_ro.over = over;
+            if (was >= 0) ro_tile_set(was);
+            if (over >= 0) ro_tile_set(over);
+            ro_tile_set(g_ro.drag);
+        }
+    } else if (code == LV_EVENT_RELEASED && g_ro.drag >= 0) {
+        int from = g_ro.drag, to = g_ro.over;
+        g_ro.drag = g_ro.over = -1;
+        if (to >= 0) {
+            ro_trade(from, to);
+            g_ro.sel = -1;
+            g_ro.dropped = 1;
+        }
+        ro_tiles_set();
+    } else if (code == LV_EVENT_CLICKED) {
+        /* A click (or Enter): the first picks a tile, the second trades
+         * with it; the same one again lets go. */
+        if (g_ro.dropped) {
+            g_ro.dropped = 0;
+            return;
+        }
+        if (g_ro.sel < 0) g_ro.sel = pos;
+        else {
+            ro_trade(g_ro.sel, pos);
+            g_ro.sel = -1;
+        }
+        ro_tiles_set();
+    }
+}
+
+/* The pictures as they come (each asked of the model at the tile's size). */
+static void ro_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!M()->chan_picture) return;
+    int waiting = 0;
+    for (int ch = 0; ch < g_ro.n; ++ch) {
+        if (g_ro.have[ch] || slot_empty(g_ro.c, ch)) continue;
+        ui_pic_t pic;
+        int rc = M()->chan_picture(ch, g_ro.tw, g_ro.th, &pic);
+        if (rc == 0) {
+            ++waiting;
+            continue;
+        }
+        g_ro.have[ch] = rc == 1 ? 1 : -1;
+        if (rc == 1) {
+            lv_image_dsc_t *d = &g_ro.dsc[ch];
+            memset(d, 0, sizeof *d);
+            d->header.magic = LV_IMAGE_HEADER_MAGIC;
+            d->header.cf = LV_COLOR_FORMAT_XRGB8888;
+            d->header.w = (uint32_t)pic.w;
+            d->header.h = (uint32_t)pic.h;
+            d->header.stride = (uint32_t)pic.w * 4;
+            d->data = (const uint8_t *)pic.px;
+            d->data_size = (uint32_t)pic.w * (uint32_t)pic.h * 4;
+        }
+        for (int pos = 0; pos < g_ro.n; ++pos)
+            if (g_ro.order[pos] == ch) ro_tile_set(pos);
+    }
+    if (!waiting && g_ro.timer) {
+        lv_timer_delete(g_ro.timer);
+        g_ro.timer = NULL;
+    }
+}
+
+static void ro_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_ro.timer) lv_timer_delete(g_ro.timer);
+    g_ro.timer = NULL;
+    if (M()->chan_pictures_drop) M()->chan_pictures_drop();
+    g_ro.c = NULL;
+}
+
+static void ro_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    for (int i = 0; i < g_ro.n; ++i) g_ro.order[i] = i;
+    g_ro.sel = g_ro.drag = g_ro.over = -1;
+    ro_tiles_set();
+}
+
+static void ro_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+static void ro_apply_cb(lv_event_t *e)
+{
+    (void)e;
+    chans_t *c = g_ro.c;
+    int moved = 0;
+    for (int i = 0; i < g_ro.n; ++i) moved += g_ro.order[i] != i;
+    if (!moved || !c) {
+        ui_popup_close();
+        return;
+    }
+    char err[96] = "";
+    /* Over the channels the window opened on: the page may have been
+     * rebuilt meanwhile (c->gen moved), the tiles not. */
+    if (M()->chan_reorder(g_ro.order, g_ro.n, g_ro.gen, err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Not reordered: %s", err[0] ? err : "error");
+        return;
+    }
+    ui_toast(UI_TOAST_OK, "Channels reordered: recordings and settings went with their cameras");
+    /* The check marks go with their cameras, as the Order arrows' do. */
+    char was[sizeof c->ch_checked];
+    memcpy(was, c->ch_checked, sizeof was);
+    for (int i = 0; i < g_ro.n && i < (int)sizeof was; ++i) c->ch_checked[i] = was[g_ro.order[i]];
+    ui_popup_close();
+    chans_build(c);
+    buttons_sync(c);
+}
+
+static void reorder_cb(lv_event_t *e)
+{
+    chans_t *c = lv_event_get_user_data(e);
+    if (!M()->chan_reorder) return;
+    memset(&g_ro, 0, sizeof g_ro);
+    g_ro.gen = M()->config_generation ? M()->config_generation() : 0;
+    g_ro.c = c;
+    g_ro.n = n_channels();
+    g_ro.sel = g_ro.drag = g_ro.over = -1;
+    for (int i = 0; i < g_ro.n; ++i) g_ro.order[i] = i;
+
+    lv_obj_t *panel = ui_popup_open(NULL, 1120);
+    ui_popup_modal();                   /* a stray click outside does not throw the order away */
+    lv_obj_set_style_pad_all(panel, VG_SPACE_LG, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
+    lv_obj_add_event_cb(panel, ro_gone_cb, LV_EVENT_DELETE, NULL);
+    ui_label(panel, "Reorder channels", VG_FONT_LG_LV, UI_C(TEXT));
+    g_ro.hint = ui_label(panel, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(g_ro.hint, LV_PCT(100));
+
+    /* As square a grid as holds them all, 16:9 tiles as large as fit. */
+    int cols = 1;
+    while (cols * cols < g_ro.n) ++cols;
+    int rows = (g_ro.n + cols - 1) / cols, gap = UI_PX(6);
+    int gw = UI_PX(1120) - 2 * VG_SPACE_LG, gh = lv_display_get_vertical_resolution(NULL) - UI_PX(220);
+    int tw = (gw - gap * (cols - 1)) / cols, th = tw * 9 / 16;
+    if (th * rows + gap * (rows - 1) > gh) {
+        th = (gh - gap * (rows - 1)) / rows;
+        tw = th * 16 / 9;
+    }
+    g_ro.tw = tw;
+    g_ro.th = th;
+    g_ro.grid = lv_obj_create(panel);
+    ui_plain(g_ro.grid);
+    lv_obj_remove_flag(g_ro.grid, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(g_ro.grid, tw * cols + gap * (cols - 1), th * rows + gap * (rows - 1));
+    lv_obj_set_layout(g_ro.grid, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(g_ro.grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(g_ro.grid, gap, 0);
+    lv_obj_set_style_pad_column(g_ro.grid, gap, 0);
+    lv_obj_set_style_align(g_ro.grid, LV_ALIGN_CENTER, 0);
+    for (int i = 0; i < g_ro.n; ++i) {
+        lv_obj_t *t = lv_obj_create(g_ro.grid);
+        ui_plain(t);
+        lv_obj_set_size(t, tw, th);
+        lv_obj_set_style_bg_color(t, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(t, 1, 0);
+        lv_obj_set_style_radius(t, VG_RADIUS_SM, 0);
+        lv_obj_set_style_clip_corner(t, true, 0);
+        lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+        ui_focus_style(t);
+        g_ro.img[i] = lv_image_create(t);
+        lv_obj_center(g_ro.img[i]);
+        lv_obj_add_flag(g_ro.img[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(g_ro.img[i], LV_OBJ_FLAG_CLICKABLE);
+        g_ro.name[i] = ui_label(t, "", VG_FONT_SM_LV, UI_C(TEXT));
+        lv_obj_set_width(g_ro.name[i], tw - UI_PX(12));
+        lv_label_set_long_mode(g_ro.name[i], LV_LABEL_LONG_DOT);
+        lv_obj_align(g_ro.name[i], LV_ALIGN_BOTTOM_LEFT, UI_PX(6), -UI_PX(4));
+        lv_obj_set_style_bg_color(g_ro.name[i], lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(g_ro.name[i], LV_OPA_60, 0);
+        g_ro.from[i] = ui_label(t, "", VG_FONT_SM_LV, UI_C(ACCENT));
+        lv_obj_align(g_ro.from[i], LV_ALIGN_TOP_RIGHT, -UI_PX(6), UI_PX(4));
+        lv_obj_set_style_bg_color(g_ro.from[i], lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(g_ro.from[i], LV_OPA_70, 0);
+        lv_obj_set_style_pad_hor(g_ro.from[i], UI_PX(4), 0);
+        static const lv_event_code_t ev[] = { LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED,
+                                              LV_EVENT_CLICKED };
+        for (unsigned k = 0; k < sizeof ev / sizeof ev[0]; ++k)
+            lv_obj_add_event_cb(t, ro_tile_cb, ev[k], (void *)(intptr_t)i);
+        g_ro.tile[i] = t;
+    }
+
+    lv_obj_t *row = row_box(panel, VG_SPACE_SM);
+    lv_obj_t *gapb = lv_obj_create(row);
+    ui_plain(gapb);
+    lv_obj_set_size(gapb, 1, 1);
+    lv_obj_set_flex_grow(gapb, 1);
+    lv_obj_t *reset = ui_btn(row, LV_SYMBOL_REFRESH, "Reset");
+    lv_obj_add_event_cb(reset, ro_reset_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *no = ui_btn(row, NULL, "Cancel");
+    lv_obj_add_event_cb(no, ro_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ok = ui_btn(row, LV_SYMBOL_OK, "Apply");
+    ui_btn_accent(ok);
+    lv_obj_add_event_cb(ok, ro_apply_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus(g_ro.grid, g_ro.tile[0], LV_GRIDNAV_CTRL_NONE);
+    ui_popup_focus(row, ok, LV_GRIDNAV_CTRL_ROLLOVER);
+    ui_popup_focus_obj(g_ro.grid);
+    ro_tiles_set();
+    ui_popup_place(NULL);
+    ro_poll_cb(NULL);
+    g_ro.timer = lv_timer_create(ro_poll_cb, RO_POLL_MS, NULL);
+}
+
 static void title_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
@@ -1863,29 +2194,28 @@ static void change_ip_open(chans_t *c, int dev);
 static void mass_open(chans_t *c);
 static void autoadd_open(chans_t *c);
 
+/* One button for both: one device checked, its address (Change IP);
+ * several, addresses one after another (Mass change). */
 static void change_ip_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
-    int i = c->n_checked == 1 ? device_index(c, c->checked[0]) : -1;
-    if (i < 0) {
-        ui_toast(UI_TOAST_WARN, "Check one device to change its address");
+    if (!c->n_checked) return;
+    scan_out_of_the_way(c);             /* its job starts later, from that page */
+    if (c->n_checked > 1) {
+        mass_open(c);
         return;
     }
-    scan_out_of_the_way(c);             /* its job starts later, from that page */
-    change_ip_open(c, i);
+    int i = device_index(c, c->checked[0]);
+    if (i >= 0) change_ip_open(c, i);
 }
+static void setpw_open(chans_t *c);
 
-static void mass_cb(lv_event_t *e)
+static void setpw_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
+    if (!c->n_checked) return;
     scan_out_of_the_way(c);
-    mass_open(c);
-}
-static void manual_cb(lv_event_t *e)
-{
-    chans_t *c = lv_event_get_user_data(e);
-    scan_out_of_the_way(c);
-    manual_open(c, -1);
+    setpw_open(c);
 }
 static void autoadd_cb(lv_event_t *e)
 {
@@ -1917,9 +2247,18 @@ static void buttons_sync(chans_t *c)
     int busy = 0;
     if (M()->disc_job && c->jb) busy = (c->jb->running && !scan) || (c->job && c->jb->id != c->job) || c->q_wait;
     enable(c->add, !busy && c->n_checked);
-    enable(c->chip, !busy && c->n_checked == 1);
-    enable(c->manual, !busy && M()->disc_assign_manual);
-    enable(c->mass, !busy && M()->disc_scan && c->n_dev);
+    enable(c->chip, !busy && c->n_checked && (c->n_checked == 1 || M()->disc_scan));
+    {
+        const char *w = c->n_checked > 1 ? LV_SYMBOL_EDIT "  Mass change..." : LV_SYMBOL_EDIT "  Change IP...";
+        lv_obj_t *l = ui_btn_label(c->chip);
+        if (strcmp(lv_label_get_text(l), w)) lv_label_set_text(l, w);
+        /* Select all, or Select none while every row shown is checked. */
+        const char *a = c->n_shown && c->n_checked == c->n_shown ? LV_SYMBOL_CLOSE "  Select none"
+                                                                 : LV_SYMBOL_OK "  Select all";
+        l = ui_btn_label(c->all);
+        if (strcmp(lv_label_get_text(l), a)) lv_label_set_text(l, a);
+    }
+    enable(c->setpw, !busy && c->n_checked && M()->disc_password);
     enable(c->autoadd, !busy && M()->disc_scan && c->n_dev);
     enable(c->search, M()->disc_scan && (scan ? M()->disc_stop != NULL : !busy && protos_chosen(c)));
     const char *w = scan ? LV_SYMBOL_STOP "  Stop" : LV_SYMBOL_REFRESH "  Search";
@@ -1969,6 +2308,87 @@ static int same_device(const ui_disc_dev_t *got, int n, const char *used, const 
  * else the rows keep their places: a device listed stays where it is
  * (merged with what it said since), a new one goes to the end, one gone
  * is taken out. */
+/* ---- the devices' order: by any column, the address by default ------------------------ */
+
+static int g_sort_col, g_sort_desc;     /* for dev_cmp (qsort has no user pointer) */
+
+static uint32_t ip_num(const char *ip)
+{
+    unsigned a, b, c, d;
+    return sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 ? a << 24 | b << 16 | c << 8 | d : 0;
+}
+
+static int dev_cmp(const void *x, const void *y)
+{
+    const ui_disc_dev_t *a = x, *b = y;
+    int r = 0;
+    char pa[48], pb[48];
+    switch (g_sort_col) {
+    case DEV_PORT: r = (a->port > b->port) - (a->port < b->port); break;
+    case DEV_MAC: r = strcmp(a->mac, b->mac); break;
+    case DEV_VM:
+        r = strcasecmp(a->vendor, b->vendor);
+        if (!r) r = strcasecmp(a->model[0] ? a->model : a->name, b->model[0] ? b->model : b->name);
+        break;
+    case DEV_PROTOS:
+        protos_text(a->protos, pa, sizeof pa);
+        protos_text(b->protos, pb, sizeof pb);
+        r = strcmp(pa, pb);
+        break;
+    case DEV_STATUS: {
+        /* New, then on a channel (by channel), then no answer. */
+        int ka = a->stale ? 2 : a->channel ? 1 : 0, kb = b->stale ? 2 : b->channel ? 1 : 0;
+        r = ka != kb ? ka - kb : a->channel - b->channel;
+        break;
+    }
+    default: break;
+    }
+    if (g_sort_desc) r = -r;
+    if (!r) {                           /* the address, then: always one order */
+        uint32_t ia = ip_num(a->ip), ib = ip_num(b->ip);
+        r = (ia > ib) - (ia < ib);
+        if (g_sort_col == DEV_IP && g_sort_desc) r = -r;
+    }
+    return r;
+}
+
+static void devices_sort(chans_t *c)
+{
+    g_sort_col = c->sort_col;
+    g_sort_desc = c->sort_desc;
+    qsort(c->dev, (size_t)c->n_dev, sizeof c->dev[0], dev_cmp);
+}
+
+/* The header's sortable columns say which and which way. */
+static void sort_marks(chans_t *c)
+{
+    if (!c->devh) return;
+    for (int col = DEV_IP; col <= DEV_STATUS; ++col) {
+        char t[48];
+        snprintf(t, sizeof t, "%s%s", k_dev_cols[col].t,
+                 col != c->sort_col ? "" : c->sort_desc ? "  " LV_SYMBOL_DOWN : "  " LV_SYMBOL_UP);
+        lv_obj_t *l = lv_obj_get_child(c->devh, col);
+        if (l && strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+    }
+}
+
+static void devs_build(chans_t *c);
+
+/* A header clicked: by that column; again, the other way. */
+static void sort_cb(lv_event_t *e)
+{
+    chans_t *c = lv_event_get_user_data(e);
+    int col = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e));
+    if (col == c->sort_col) c->sort_desc = !c->sort_desc;
+    else {
+        c->sort_col = col;
+        c->sort_desc = 0;
+    }
+    devices_sort(c);
+    sort_marks(c);
+    devs_build(c);
+}
+
 static void devices_load(chans_t *c, int sorted)
 {
     static ui_disc_dev_t got[UI_DISC_MAX], out[UI_DISC_MAX];  /* the UI thread's only */
@@ -1987,6 +2407,7 @@ static void devices_load(chans_t *c, int sorted)
         if (!used[j]) out[k++] = got[j];
     memcpy(c->dev, out, (size_t)k * sizeof *out);
     c->n_dev = k;
+    devices_sort(c);
     /* Forget checks of devices no longer there. */
     int m = 0;
     for (int i = 0; i < c->n_checked; ++i)
@@ -2148,9 +2569,13 @@ void ui_channels_open_at(int target)
     lv_obj_set_flex_grow(gap, 1);
     c->add = toolbar_btn(r1, c, LV_SYMBOL_PLUS, "Add", add_cb);
     c->chip = toolbar_btn(r1, c, LV_SYMBOL_EDIT, "Change IP...", change_ip_cb);
-    c->mass = toolbar_btn(r1, c, LV_SYMBOL_LIST, "Mass change...", mass_cb);
-    c->autoadd = toolbar_btn(r1, c, LV_SYMBOL_SHUFFLE, "Auto add all", autoadd_cb);
-    c->manual = toolbar_btn(r1, c, LV_SYMBOL_KEYBOARD, "Manual add", manual_cb);
+    c->autoadd = toolbar_btn(r1, c, NULL, "Auto add all", autoadd_cb);
+    lv_obj_move_to_index(ui_icon(c->autoadd, &ui_icon_btn_wand, VG_COLOR_TEXT), 0);
+    lv_obj_set_style_pad_column(c->autoadd, VG_SPACE_SM, 0);
+    c->setpw = toolbar_btn(r1, c, NULL, "Set password", setpw_cb);
+    /* A key before the words (the label stays the button's first child). */
+    lv_obj_move_to_index(ui_icon(c->setpw, &ui_icon_btn_key, VG_COLOR_TEXT), 0);
+    lv_obj_set_style_pad_column(c->setpw, VG_SPACE_SM, 0);
 
     lv_obj_t *r2 = row_box(sp, VG_SPACE_SM);
     c->all = toolbar_btn(r2, c, LV_SYMBOL_OK, "Select all", select_all_cb);
@@ -2172,7 +2597,15 @@ void ui_channels_open_at(int target)
     ui_label(r2, "password", VG_FONT_SM_LV, UI_C(TEXT2));
     c->pass = field(r2, p, c->kb, "", 170, 1, NULL, 127);
 
-    header(sp, k_dev_cols, sizeof k_dev_cols / sizeof k_dev_cols[0]);
+    c->devh = header(sp, k_dev_cols, sizeof k_dev_cols / sizeof k_dev_cols[0]);
+    c->sort_col = DEV_IP;
+    for (int col = DEV_IP; col <= DEV_STATUS; ++col) {
+        lv_obj_t *l = lv_obj_get_child(c->devh, col);
+        lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(l, (void *)(intptr_t)col);
+        lv_obj_add_event_cb(l, sort_cb, LV_EVENT_CLICKED, c);
+    }
+    sort_marks(c);
     c->devs = table_rows(sp, 0);
     ui_gridnav(c->devs, LV_GRIDNAV_CTRL_NONE);
     lv_group_add_obj(p->group, c->devs);
@@ -2198,9 +2631,11 @@ void ui_channels_open_at(int target)
     c->clr = toolbar_btn(r3, c, LV_SYMBOL_TRASH, "Clear", clear_all_cb);
     c->del = toolbar_btn(r3, c, LV_SYMBOL_CLOSE, "Delete", delete_cb);
     c->ttl = toolbar_btn(r3, c, LV_SYMBOL_KEYBOARD, "Title", title_cb);
+    c->reorder = toolbar_btn(r3, c, LV_SYMBOL_SHUFFLE, "Reorder", reorder_cb);
+    if (!M()->chan_reorder) lv_obj_add_state(c->reorder, LV_STATE_DISABLED);
     /* A little lower than the search pane's: four channels without scrolling. */
-    lv_obj_t *cb[] = { c->clr, c->del, c->ttl };
-    for (int i = 0; i < 3; ++i) lv_obj_set_height(cb[i], UI_PX(32));
+    lv_obj_t *cb[] = { c->clr, c->del, c->ttl, c->reorder };
+    for (int i = 0; i < 4; ++i) lv_obj_set_height(cb[i], UI_PX(32));
     lv_obj_t *ch_h = header(cp, k_ch_cols, sizeof k_ch_cols / sizeof k_ch_cols[0]);
     lv_obj_set_width(lv_obj_get_child(ch_h, CH_STATE), state_px());
     /* Its check box: every channel, or none. */
@@ -2482,6 +2917,219 @@ static void autoadd_open(chans_t *c)
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     sub_finish(s, "Add all");
+}
+
+/* ---- Set password: a popup over the page ---------------------------------------------------- */
+
+/* The password of a user on the devices checked: the new one and its
+ * confirmation (the eye shows it as typed and greys the confirmation),
+ * the protocol, the user with the password it has now (the Search pane's
+ * "Add with user"); a job sets it on each, the results under it. */
+static struct {
+    chans_t      *c;
+    lv_obj_t     *newpw, *confirm, *eye, *proto, *user, *pass, *run, *status, *table, *osk;
+    lv_timer_t   *timer;
+    unsigned      job;
+    ui_disc_job_t jb;
+    char          keys[UI_DISC_MAX][24];
+    int           n;
+} g_pw;
+
+static void pw_osk_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_pw.osk) ui_osk_hide(g_pw.osk);
+}
+
+static void pw_click_cb(lv_event_t *e)
+{
+    if (!ui_keyboard_in_use() && g_pw.osk) ui_osk_show(g_pw.osk, lv_event_get_target(e), 0);
+}
+
+static lv_obj_t *pw_field(lv_obj_t *panel, const char *label, const char *text, int secret, lv_obj_t **row_out)
+{
+    lv_obj_t *r = row_box(panel, VG_SPACE_MD);
+    lv_obj_t *l = ui_label(r, label, VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(l, UI_PX(170));
+    lv_obj_t *ta = lv_textarea_create(r);
+    lv_textarea_set_one_line(ta, 1);
+    lv_textarea_set_max_length(ta, 127);
+    lv_textarea_set_text(ta, text);
+    if (secret) lv_textarea_set_password_mode(ta, 1);
+    lv_obj_set_width(ta, UI_PX(300));
+    lv_obj_add_event_cb(ta, pw_click_cb, LV_EVENT_CLICKED, NULL);
+    ui_focus_style(ta);
+    ui_popup_focus_add(ta);
+    if (row_out) *row_out = r;
+    return ta;
+}
+
+static void pw_eye_cb(lv_event_t *e)
+{
+    (void)e;
+    int show = lv_textarea_get_password_mode(g_pw.newpw);
+    lv_textarea_set_password_mode(g_pw.newpw, !show);
+    if (show) lv_obj_add_state(g_pw.confirm, LV_STATE_DISABLED);
+    else lv_obj_remove_state(g_pw.confirm, LV_STATE_DISABLED);
+    lv_label_set_text(ui_btn_label(g_pw.eye), show ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN);
+}
+
+static void pw_results(void)
+{
+    lv_obj_t *t = g_pw.table;
+    lv_obj_clean(t);
+    lv_obj_remove_flag(lv_obj_get_parent(t), LV_OBJ_FLAG_HIDDEN);
+    const ui_disc_job_t *j = &g_pw.jb;
+    lv_obj_t *h = trow(t, 1);
+    tcell(h, "Address", 130, UI_C(TEXT2));
+    tcell(h, "Protocol", 80, UI_C(TEXT2));
+    tcell(h, "Result", 0, UI_C(TEXT2));
+    for (int i = 0; i < j->n; ++i) {
+        const ui_disc_res_t *r = &j->r[i];
+        lv_obj_t *row = trow(t, 0);
+        ui_inert(row);
+        tcell(row, r->ip[0] ? r->ip : r->key, 130, UI_C(TEXT));
+        tcell(row, proto_word(r->proto), 80, UI_C(TEXT));
+        tcell(row, !r->done ? "waiting" : r->msg, 0, !r->done ? UI_C(TEXT2) : r->ok ? UI_C(OK) : UI_C(BAD));
+    }
+}
+
+static void pw_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!g_pw.job || !M()->disc_job) return;
+    M()->disc_job(&g_pw.jb);
+    if (g_pw.jb.id != g_pw.job) {
+        /* Another job (a search, another client's) took its place: its
+         * results are gone, the window usable again. */
+        g_pw.job = 0;
+        label_set(g_pw.status, "The results were lost: another search or job started. Check the cameras.", UI_C(WARN));
+        lv_obj_remove_state(g_pw.run, LV_STATE_DISABLED);
+        return;
+    }
+    pw_results();
+    if (g_pw.jb.running) return;
+    g_pw.job = 0;
+    int ok = 0;
+    for (int i = 0; i < g_pw.jb.n; ++i) ok += g_pw.jb.r[i].ok;
+    char m[64];
+    snprintf(m, sizeof m, "%d of %d set", ok, g_pw.jb.n);
+    label_set(g_pw.status, m, ok == g_pw.jb.n ? UI_C(OK) : UI_C(WARN));
+    lv_obj_remove_state(g_pw.run, LV_STATE_DISABLED);
+}
+
+static void pw_run_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *np = lv_textarea_get_text(g_pw.newpw);
+    if (!np[0]) {
+        ui_toast(UI_TOAST_WARN, "Type the new password");
+        return;
+    }
+    if (lv_textarea_get_password_mode(g_pw.newpw) && strcmp(np, lv_textarea_get_text(g_pw.confirm))) {
+        ui_toast(UI_TOAST_WARN, "The new password and its confirmation differ");
+        return;
+    }
+    static const unsigned protos[] = { 0, UI_DISC_NETIP, UI_DISC_DHIP, UI_DISC_ONVIF };
+    uint32_t sel = lv_dropdown_get_selected(g_pw.proto);
+    const char *keys[UI_DISC_MAX];
+    for (int i = 0; i < g_pw.n; ++i) keys[i] = g_pw.keys[i];
+    char err[96] = "";
+    int id = M()->disc_password(keys, g_pw.n, protos[sel < 4 ? sel : 0], lv_textarea_get_text(g_pw.user),
+                                lv_textarea_get_text(g_pw.pass), np, err, sizeof err);
+    if (id < 0) {
+        ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "Cannot start");
+        return;
+    }
+    g_pw.job = (unsigned)id;
+    lv_obj_add_state(g_pw.run, LV_STATE_DISABLED);
+    label_set(g_pw.status, LV_SYMBOL_REFRESH " Setting...", UI_C(TEXT2));
+}
+
+static void pw_close_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+static void pw_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_pw.timer) lv_timer_delete(g_pw.timer);
+    g_pw.timer = NULL;
+    g_pw.osk = NULL;
+    if (g_pw.c) lv_async_call(refresh_async, g_pw.c);
+    g_pw.c = NULL;
+}
+
+static void setpw_open(chans_t *c)
+{
+    memset(&g_pw, 0, sizeof g_pw);
+    g_pw.c = c;
+    for (int i = 0; i < c->n_dev && g_pw.n < UI_DISC_MAX; ++i)
+        if (is_checked(c, c->dev[i].key)) snprintf(g_pw.keys[g_pw.n++], sizeof g_pw.keys[0], "%s", c->dev[i].key);
+    lv_obj_t *panel = ui_popup_open(NULL, 640);
+    ui_popup_modal();                   /* a stray click does not throw the passwords away */
+    lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
+    lv_obj_add_event_cb(panel, pw_gone_cb, LV_EVENT_DELETE, NULL);
+    char t[64], about[240];
+    snprintf(t, sizeof t, "Set password: %d device%s", g_pw.n, g_pw.n == 1 ? "" : "s");
+    ui_label(panel, t, VG_FONT_LG_LV, UI_C(TEXT));
+    snprintf(about, sizeof about, "The user's password on the devices checked, signed in to with the password they "
+             "have now. A channel using one of them with that user takes the new password too.");
+    lv_obj_t *hl = ui_label(panel, about, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_label_set_long_mode(hl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(hl, LV_PCT(100));
+    lv_obj_t *nr;
+    g_pw.newpw = pw_field(panel, "New password", "", 1, &nr);
+    g_pw.eye = ui_btn(nr, LV_SYMBOL_EYE_OPEN, NULL);
+    lv_obj_add_event_cb(g_pw.eye, pw_eye_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus_add(g_pw.eye);
+    g_pw.confirm = pw_field(panel, "Confirm", "", 1, NULL);
+    lv_obj_t *pr = row_box(panel, VG_SPACE_MD);
+    lv_obj_t *pl = ui_label(pr, "Protocol", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(pl, UI_PX(170));
+    g_pw.proto = lv_dropdown_create(pr);
+    lv_dropdown_set_options(g_pw.proto, "Auto (by preference)\nNETIP\nDHIP (Dahua)\nONVIF");
+    lv_obj_set_width(g_pw.proto, UI_PX(300));
+    ui_focus_style(g_pw.proto);
+    ui_popup_focus_add(g_pw.proto);
+    const char *u, *pw;
+    creds(c, &u, &pw);
+    g_pw.user = pw_field(panel, "User", u, 0, NULL);
+    g_pw.pass = pw_field(panel, "Password now", pw, 1, NULL);
+    lv_obj_t *box = lv_obj_create(panel);
+    ui_plain(box);
+    lv_obj_add_style(box, &ui_st_panel, 0);
+    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(box, VG_SPACE_SM, 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);           /* until a job runs */
+    g_pw.table = table_rows(box, -1);
+    lv_obj_set_height(g_pw.table, LV_SIZE_CONTENT);
+    /* A long batch scrolls inside: the window keeps its buttons on the
+     * screen. */
+    lv_obj_set_style_max_height(box, UI_PX(180), 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(box, LV_DIR_VER);
+    lv_obj_t *row = row_box(panel, VG_SPACE_MD);
+    g_pw.status = ui_label(row, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_set_flex_grow(g_pw.status, 1);
+    lv_obj_t *no = ui_btn(row, NULL, "Close");
+    lv_obj_add_event_cb(no, pw_close_cb, LV_EVENT_CLICKED, NULL);
+    g_pw.run = ui_btn(row, LV_SYMBOL_OK, "Set password");
+    ui_btn_accent(g_pw.run);
+    lv_obj_add_event_cb(g_pw.run, pw_run_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus(row, g_pw.run, LV_GRIDNAV_CTRL_ROLLOVER);
+    ui_popup_focus_obj(g_pw.newpw);
+    g_pw.osk = ui_osk_create(lv_obj_get_parent(panel));
+    if (g_pw.osk) {
+        lv_obj_add_event_cb(g_pw.osk, pw_osk_cb, LV_EVENT_READY, NULL);
+        lv_obj_add_event_cb(g_pw.osk, pw_osk_cb, LV_EVENT_CANCEL, NULL);
+    }
+    ui_popup_place(NULL);
+    g_pw.timer = lv_timer_create(pw_poll_cb, POLL_MS, NULL);
 }
 
 /* ---- Manual add: a camera entered by hand, and edited -------------------------------------- */
