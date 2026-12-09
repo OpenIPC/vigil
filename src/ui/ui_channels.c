@@ -2,8 +2,9 @@
 /* ui_channels.c — Channels: finding cameras on the network and putting
  * them on channels, in the two panes of an NVR's camera page.
  *
- *   Search    the protocols to ask (All, NETIP, DHIP, ONVIF, SADP),
- *             Search, the devices found (check one or more):
+ *   Search    the protocols to ask (a list of check marks: All protocols,
+ *             NETIP, DHIP, ONVIF, SADP), Search, the devices found
+ *             (check one or more):
  *             Add, Change IP..., Mass change..., Auto add all, Manual
  *             add; Select all (the rows shown), Show: All, Not added,
  *             Added (on a channel: a camera's address is the device's);
@@ -79,9 +80,11 @@
 
 typedef struct {
     ui_page_t     *page;
+    unsigned       proto_bits;      /* the protocols checked in proto (UI_DISC_*) */
+    char           proto_text[48];  /* proto's own text (LVGL keeps the pointer) */
     int            sec;             /* the cameras section */
     lv_obj_t      *kb;
-    lv_obj_t      *proto_all, *proto_cb[4], *search, *status, *user, *pass, *hint;
+    lv_obj_t      *proto, *search, *status, *user, *pass, *hint;
     lv_obj_t      *add, *chip, *mass, *autoadd, *manual, *all, *show;
     lv_obj_t      *devs, *chans, *empty;
     lv_obj_t      *bw, *chint;      /* the channel pane's bandwidth and hint */
@@ -145,14 +148,10 @@ static void protos_text(unsigned bits, char *out, size_t cap)
         }
 }
 
+#define PROTOS_ALL (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP)
+
 /* The protocols checked for a search. */
-static unsigned protos_chosen(const chans_t *c)
-{
-    unsigned bits = 0;
-    for (int i = 0; i < 4; ++i)
-        if (lv_obj_has_state(c->proto_cb[i], LV_STATE_CHECKED)) bits |= k_protos[i];
-    return bits;
-}
+static unsigned protos_chosen(const chans_t *c) { return c->proto_bits; }
 
 /* ---- small widgets ------------------------------------------------------------------- */
 
@@ -1799,34 +1798,42 @@ static void show_cb(lv_event_t *e)
 static void devices_load(chans_t *c, int sorted);
 static void buttons_sync(chans_t *c);
 
+/* The protocol list: its options with a check mark on those checked
+ * (spaces as wide as the mark on the others, so the names line up), and
+ * its own text: "All protocols", the names checked, or "No protocol". */
+static void proto_sync(chans_t *c, uint32_t sel)
+{
+    static const char *const names[4] = { "NETIP", "DHIP (Dahua)", "ONVIF", "SADP (Hikvision)" };
+    const lv_font_t *f = lv_obj_get_style_text_font(c->proto, LV_PART_MAIN);
+    int32_t mark = lv_font_get_glyph_width(f, 0xF00C, 0), space = lv_font_get_glyph_width(f, ' ', 0);
+    int pad = space > 0 ? (int)((mark + space / 2) / space) : 2;
+    char blank[16];
+    snprintf(blank, sizeof blank, "%.*s", pad < 15 ? pad : 15, "               ");
+    char opts[192];
+    snprintf(opts, sizeof opts, "%s All protocols", c->proto_bits == PROTOS_ALL ? LV_SYMBOL_OK : blank);
+    for (int i = 0; i < 4; ++i) {
+        size_t n = strlen(opts);
+        snprintf(opts + n, sizeof opts - n, "\n%s %s", (c->proto_bits & k_protos[i]) ? LV_SYMBOL_OK : blank, names[i]);
+    }
+    lv_dropdown_set_options(c->proto, opts);
+    lv_dropdown_set_selected(c->proto, sel);
+    if (c->proto_bits == PROTOS_ALL) snprintf(c->proto_text, sizeof c->proto_text, "All protocols");
+    else if (!c->proto_bits) snprintf(c->proto_text, sizeof c->proto_text, "No protocol");
+    else protos_text(c->proto_bits, c->proto_text, sizeof c->proto_text);
+    lv_dropdown_set_text(c->proto, c->proto_text);
+}
+
+/* An option picked: checked or cleared (All protocols: all, or none when
+ * all were), and the list stays open for the next one. */
 static void proto_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
-    lv_obj_t *cb = lv_event_get_target(e);
-    if (cb == c->proto_all) {
-        int on = lv_obj_has_state(cb, LV_STATE_CHECKED);
-        for (int i = 0; i < 4; ++i) {
-            if (on) lv_obj_add_state(c->proto_cb[i], LV_STATE_CHECKED);
-            else lv_obj_remove_state(c->proto_cb[i], LV_STATE_CHECKED);
-        }
-    } else if (protos_chosen(c) == (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP)) {
-        lv_obj_add_state(c->proto_all, LV_STATE_CHECKED);
-    } else {
-        lv_obj_remove_state(c->proto_all, LV_STATE_CHECKED);
-    }
+    uint32_t sel = lv_dropdown_get_selected(c->proto);
+    if (sel == 0) c->proto_bits = c->proto_bits == PROTOS_ALL ? 0 : PROTOS_ALL;
+    else if (sel <= 4) c->proto_bits ^= k_protos[sel - 1];
+    proto_sync(c, sel);
     buttons_sync(c);                    /* none checked: nothing to search */
-}
-
-static lv_obj_t *proto_check(lv_obj_t *row, ui_page_t *p, chans_t *c, const char *text)
-{
-    lv_obj_t *cb = lv_checkbox_create(row);
-    lv_checkbox_set_text(cb, text);
-    lv_obj_set_style_text_font(cb, VG_FONT_SM_LV, 0);
-    lv_obj_add_state(cb, LV_STATE_CHECKED);
-    ui_focus_style(cb);
-    lv_group_add_obj(p->group, cb);
-    lv_obj_add_event_cb(cb, proto_cb, LV_EVENT_VALUE_CHANGED, c);
-    return cb;
+    lv_dropdown_open(c->proto);
 }
 
 /* Search, or Stop while a search runs. */
@@ -2125,11 +2132,14 @@ void ui_channels_open_at(int target)
     lv_obj_set_flex_grow(sp, 1);
     lv_obj_t *r1 = row_box(sp, VG_SPACE_SM);
     pane_title(r1, &ui_icon_search, "Search");
-    /* The protocols asked: all by default; All checks or clears them all,
-     * and is checked while they all are. */
-    static const char *const names[4] = { "NETIP", "DHIP", "ONVIF", "SADP" };
-    c->proto_all = proto_check(r1, p, c, "All");
-    for (int i = 0; i < 4; ++i) c->proto_cb[i] = proto_check(r1, p, c, names[i]);
+    /* The protocols asked: all by default. */
+    c->proto = lv_dropdown_create(r1);
+    lv_obj_set_width(c->proto, UI_PX(220));
+    c->proto_bits = PROTOS_ALL;
+    proto_sync(c, 0);
+    ui_focus_style(c->proto);
+    lv_group_add_obj(p->group, c->proto);
+    lv_obj_add_event_cb(c->proto, proto_cb, LV_EVENT_VALUE_CHANGED, c);
     c->search = toolbar_btn(r1, c, LV_SYMBOL_REFRESH, "Search", search_cb);
     ui_btn_accent(c->search);
     lv_obj_t *gap = lv_obj_create(r1);
@@ -2509,6 +2519,8 @@ static int manual_port(int kind)
 typedef struct {
     chans_t       *c;
     ui_page_t     *page;
+    unsigned       proto_bits;      /* the protocols checked in proto (UI_DISC_*) */
+    char           proto_text[48];  /* proto's own text (LVGL keeps the pointer) */
     lv_obj_t      *kb;
     lv_obj_t      *proto, *host, *port, *user, *pass, *devch, *mainp, *subp, *target, *name;
     lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint;

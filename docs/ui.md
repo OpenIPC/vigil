@@ -1856,9 +1856,12 @@ slot)` opens the form for a new item at a position.
 The page CAMERA and the context menu's **Channels** open
 (`ui_channels.c`) has two panes, as an NVR's camera page does.
 
-**Search** (top): the protocols to ask, check boxes (**All**, the
-default, and NETIP, DHIP, ONVIF, SADP; All checks or clears the four and
-is checked while they all are; none checked: no Search), **Search**
+**Search** (top): the protocols to ask, a list whose options are check
+marks (**All protocols**, the default, and NETIP, DHIP (Dahua), ONVIF,
+SADP (Hikvision)): picking one checks or clears it and the list stays
+open; All protocols checks the four, or clears them when all were; the
+list shows "All protocols", the names checked or "No protocol" (then no
+Search), **Search**
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
 and model (from the most preferred protocol that answered,

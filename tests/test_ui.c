@@ -4386,36 +4386,47 @@ static void test_channels_discovery(void)
     quiet();
     click_text("CAMERA");
     g_dj_hold = 1;
-    /* The protocols asked: All and the four, all checked; one cleared
-     * clears All, All checks them all again; none: no Search. */
-    lv_obj_t *pc[5];
-    int on = 0;
-    for (int i = 0; i < 5; ++i) {
-        int seen = 0;
-        pc[i] = nth_of_in(lv_screen_active(), &lv_checkbox_class, i, &seen);
-        on += pc[i] && lv_obj_has_state(pc[i], LV_STATE_CHECKED);
+    /* The protocols asked, a list of check marks: All protocols and the
+     * four, all checked; one cleared clears All, All checks them all
+     * again, and again clears them; none: no Search. The list stays open
+     * while they are picked. */
+    lv_obj_t *pd = NULL;
+    for (int i = 0; !pd; ++i) {
+        lv_obj_t *d = nth_of(&lv_dropdown_class, i);
+        if (!d) break;
+        if (strstr(lv_dropdown_get_options(d), "All protocols")) pd = d;
     }
-    CHECK(on == 5 && !strcmp(lv_checkbox_get_text(pc[0]), "All") && !strcmp(lv_checkbox_get_text(pc[1]), "NETIP") &&
-              !strcmp(lv_checkbox_get_text(pc[4]), "SADP"),
-          "protocols: All, NETIP, DHIP, ONVIF, SADP, all checked (%d)", on);
-    click_obj(pc[1]);
-    CHECK(!lv_obj_has_state(pc[0], LV_STATE_CHECKED) && !lv_obj_has_state(pc[1], LV_STATE_CHECKED) &&
-              lv_obj_has_state(pc[2], LV_STATE_CHECKED),
-          "NETIP cleared: All cleared, the others kept");
-    click_obj(pc[0]);
-    CHECK(lv_obj_has_state(pc[1], LV_STATE_CHECKED) && lv_obj_has_state(pc[0], LV_STATE_CHECKED), "All: all again");
-    click_obj(pc[0]);
-    CHECK(!lv_obj_has_state(pc[3], LV_STATE_CHECKED) && disabled(LV_SYMBOL_REFRESH "  Search"),
-          "All cleared: none, no Search");
-    click_obj(pc[2]);
-    click_obj(pc[3]);
-    CHECK(!disabled(LV_SYMBOL_REFRESH "  Search"), "DHIP and ONVIF: Search");
-    click_text(LV_SYMBOL_REFRESH "  Search");
-    CHECK(g_scan_protos == (UI_DISC_DHIP | UI_DISC_ONVIF), "searched DHIP and ONVIF (%#x)", g_scan_protos);
-    click_text(LV_SYMBOL_STOP "  Stop");
-    run(300);
-    click_obj(pc[0]);
-    CHECK(lv_obj_has_state(pc[1], LV_STATE_CHECKED) && lv_obj_has_state(pc[4], LV_STATE_CHECKED), "All again");
+    CHECK(pd && !strcmp(lv_dropdown_get_text(pd), "All protocols") &&
+              !strcmp(lv_dropdown_get_options(pd), LV_SYMBOL_OK " All protocols\n" LV_SYMBOL_OK " NETIP\n" LV_SYMBOL_OK
+                                                   " DHIP (Dahua)\n" LV_SYMBOL_OK " ONVIF\n" LV_SYMBOL_OK
+                                                   " SADP (Hikvision)"),
+          "protocols: all checked (%s)", pd ? lv_dropdown_get_options(pd) : "-");
+    if (pd) {
+        dd_pick(pd, 1);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "DHIP, ONVIF, SADP") && lv_dropdown_is_open(pd) &&
+                  !strncmp(lv_dropdown_get_options(pd), " ", 1),
+              "NETIP cleared: All cleared, the list open (%s)", lv_dropdown_get_text(pd));
+        shot("channels_protocols");
+        dd_pick(pd, 0);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "All protocols"), "All: all again");
+        dd_pick(pd, 0);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "No protocol") && disabled(LV_SYMBOL_REFRESH "  Search"),
+              "All again: none, no Search");
+        dd_pick(pd, 2);
+        dd_pick(pd, 3);
+        lv_dropdown_close(pd);
+        run(100);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "DHIP, ONVIF") && !disabled(LV_SYMBOL_REFRESH "  Search"),
+              "DHIP and ONVIF: Search (%s)", lv_dropdown_get_text(pd));
+        click_text(LV_SYMBOL_REFRESH "  Search");
+        CHECK(g_scan_protos == (UI_DISC_DHIP | UI_DISC_ONVIF), "searched DHIP and ONVIF (%#x)", g_scan_protos);
+        click_text(LV_SYMBOL_STOP "  Stop");
+        run(300);
+        dd_pick(pd, 0);
+        lv_dropdown_close(pd);
+        run(100);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "All protocols"), "All again");
+    }
     click_text(LV_SYMBOL_REFRESH "  Search");
     CHECK(g_scan_protos == (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP), "searched all (%#x)",
           g_scan_protos);
