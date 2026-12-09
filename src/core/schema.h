@@ -147,6 +147,11 @@ cJSON *schema_describe(const schema_t *s);
  * continuation byte, an overlong form, a surrogate, beyond U+10FFFF). */
 int schema_utf8_char(const char *s, unsigned *cp);
 
+/* Text a device sent, kept to what can be shown and saved: leading and
+ * trailing spaces and control characters go, bytes that are not UTF-8
+ * (GB2312 from old firmwares) become '?', cut on a character to fit. */
+void schema_clean_text(const char *in, char *out, size_t cap);
+
 /* Field `f` of an object at `base` as text for the outside: a secret
  * redacted (SCHEMA_SECRET_URL, SCHEMA_SECRET), anything else as it is.
  * String and enum fields only. */

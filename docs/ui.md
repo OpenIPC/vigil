@@ -64,7 +64,7 @@ live view                  tiles over the whole screen, clock in a corner
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Set password; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
-      |    |               Camera; Clear, Delete, Title)
+      |    |               Camera; Clear, Delete, Title, Reorder)
       |    +-> Camera      settings screen: the camera's own Image, Encoding,
       |    |               OSD (read from it, written to it)
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
@@ -210,12 +210,23 @@ alarm acknowledged". One at a time (the next takes its place), small, at
 the bottom right just above where the navigation bar comes up, for 2.5 s:
 the middle of the screen stays the user's.
 
-**Cyrillic on the screen.** The UI's fonts (LVGL's Montserrat, compiled
-in) have no Cyrillic. A Russian plate's letters are exactly the twelve
-that have Latin look-alikes (А В Е К М Н О Р С Т У Х), so the screen draws
-a plate with the Latin twins (`plate_latin`): `А123ВС 77` shows as
-`A123BC 77`. Only the drawing: the plate is kept, searched, sent to the
-API and the web page as the camera wrote it.
+**Other scripts on the screen.** Names and plates are drawn as the
+cameras and users wrote them. The UI's fonts (`src/ui/fonts`, made by
+`scripts/gen-fonts.sh` from LVGL's Montserrat) have, at every size, Latin
+with its accents (Latin-1 and Extended-A: the European languages),
+Cyrillic (Russian, Ukrainian, Belarusian, Serbian, Bulgarian...) and
+LVGL's symbols; about 240 KB more in the binary than LVGL's ASCII-only
+fonts. Chinese (the 3755 common characters of GB2312 level 1, from Noto
+Sans SC, SIL OFL 1.1) is their fallback at one size, 16 px, 2 bits a
+pixel, whatever the text's size (next to small Latin it looks larger):
+260 KB in the binary, about 150 KB of flash after the squashfs' xz. A
+build for a small flash leaves it out (`-DVIGIL_UI_CJK=OFF`, Chinese then
+drawn as boxes). A character in none of them is a box too (Vietnamese,
+Japanese kana, Korean, rarer Chinese). The lines are LVGL's Montserrat's
+own height, which the pages are laid out for: an accent over a capital
+may reach a pixel above it. A name from a camera or a search is kept as
+UTF-8 and cut on a character; bytes that are not UTF-8 (GB2312 from an
+old firmware) become `?`.
 
 ![Navigation bar](../tests/ui/navbar.png)
 
@@ -911,8 +922,12 @@ daylight saving time with how far the clocks go forward and the week,
 weekday, month and time it starts and ends, previewed as its POSIX string),
 and NTP (on or off, servers, how often vigild checks, Sync now and the last
 sync). Save writes only the parts that changed. *HTTP API*: the API's form.
-*Zero channel*: the `web` section's form (on or off, where it listens, the
-most pictures a second): this screen in a browser (below, Input).
+*Zero channel*: one page for this screen in a browser (below, Input) and
+as a video stream: the `web` section's form (on or off, the most pictures
+a second, the browsers and streams with live video) without its port,
+which Network -> Ports sets (the zero channel is the web server's), then
+the `zero_channel` section's (the RTSP `ch0` stream). Save writes both
+parts.
 
 ![System, General](../tests/ui/system_general.png)
 
@@ -977,8 +992,9 @@ whole tile, what overflows cut off: the top and bottom of a 4:3 camera in a
 16:9 tile). **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
 Alarm frame (`display.alert_frame`, off).
 Sizes are Small,
-Medium, Large and Extra large (Montserrat 14, 16, 20, 24: the only font
-built in; another family would cost the firmware's flash). Backgrounds are
+Medium, Large and Extra large (Montserrat 14, 16, 20, 24, with the other
+scripts above: the only family built in; another would cost the
+firmware's flash). Backgrounds are
 **Outline** (the default: hard-edged text with a black outline straight on
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
@@ -2029,10 +2045,18 @@ switched on again.
 The
 buttons beside the title act on the channels checked: **Clear** deletes
 every channel's camera (asked first), **Delete** the checked channels'
-cameras (asked first), and **Title** (one checked, with a camera) asks
-for the name the screen shows for it, with the on-screen keyboard for the
-mouse; an empty name shows the camera's own. A button that does not
-apply is greyed. Deleting empties the slot: the cameras after it keep
+cameras (asked first). **Title**, always there, opens every channel's
+name in one window, in columns (two, three or four by how many channels
+the device has): a camera that is online and whose own title can be set
+(NETIP, ONVIF; read first, "reading..." meanwhile) has its field to edit,
+showing vigil's name for the channel or else the camera's; the others are
+greyed with why (empty, off, offline, its title cannot be set). Save
+writes each changed name as vigil's name for the channel and as the
+camera's own title, the one it draws on its picture (the OSD name, as
+Camera settings writes it); the cameras are written one at a time after
+the window closes, and say how it went in a toast. A name longer than the
+camera takes (in bytes: a letter past ASCII is two or three) is refused
+before anything is saved. A button that does not apply is greyed. Deleting empties the slot: the cameras after it keep
 their channels.
 
 **Reorder** opens a window with every channel the device has as a tile,
@@ -2113,7 +2137,7 @@ the cameras permission. A local input has none.
 ![A search running: the first two devices](../tests/ui/channels_searching.png)
 ![Search results, one device checked](../tests/ui/channels_results.png)
 ![Show: Added](../tests/ui/channels_show_added.png)
-![Title of a channel](../tests/ui/channels_title.png)
+![Channel titles](../tests/ui/channels_title.png)
 ![34 devices, scrolled to the end](../tests/ui/channels_scroll_bottom.png)
 ![Opened from channel 4's "+"](../tests/ui/tile_add_channels.png)
 ![Mass change preview](../tests/ui/channels_mass_preview.png)
@@ -2191,7 +2215,9 @@ pixel sizes take:
   spaces, radii and sizes as `UI_PX(value)`.
 - Fonts: the four theme sizes are the Montserrat sizes `theme.json` gives
   for each scale (`font_scaled`): 14/16/20/24 at 100 %, 12/14/18/22 at 90,
-  12/12/16/20 at 80, 10/12/14/16 at 70 (Montserrat 10 to 24 compiled in).
+  12/12/16/20 at 80, 10/12/14/16 at 70 (Montserrat 10 to 24 compiled in,
+`src/ui/fonts/vg_font_<px>.c`, with Latin, Cyrillic and a Chinese
+fallback: "Other scripts on the screen").
 - Icons: rendered again at each size from the same SVGs (`gen-icons.py`),
   picked by `ui_icon_at` (in `ui_icon`), so they stay sharp.
 - LVGL's own widgets (switch, drop-down list, slider) follow through the

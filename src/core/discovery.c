@@ -1251,16 +1251,13 @@ static disc_rc_t save_cameras(const char *text, unsigned gen, char *err, size_t 
     return DISC_EPROTO;
 }
 
-/* The camera's name: given, or the device's, cut to fit. A device's
- * name is kept to printable ASCII: cut in the middle of a UTF-8 sequence
- * it would be text the YAML file cannot hold. */
+/* The camera's name: given, or the device's, cleaned as a camera's title
+ * is (source_clean_name): UTF-8 kept and cut on a character, bytes that
+ * are not UTF-8 '?', so the YAML file can hold it. */
 static void device_name(const disc_device_t *d, const char *given, char *out, size_t cap)
 {
     const char *n = given && *given ? given : d->name[0] ? d->name : d->model[0] ? d->model : d->ip;
-    size_t k = 0;
-    for (; n[k] && k + 1 < cap; ++k)
-        out[k] = n == given || (n[k] >= 0x20 && n[k] < 0x7f) ? n[k] : '?';
-    out[k] = 0;
+    source_clean_name(n, out, cap);
 }
 
 /* The name a new camera's channel gets when none is given. A NETIP or

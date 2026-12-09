@@ -683,6 +683,32 @@ ui_form_t *ui_form_embed(lv_obj_t *parent, lv_group_t *group, lv_obj_t *save_btn
     return (ui_form_t *)f;
 }
 
+void ui_form_embed_rebase(ui_form_t *h)
+{
+    form_t *f = (form_t *)h;
+    if (!f) return;
+    int n;
+    unsigned gen;
+    char **nv = vals_load(f->sec, 0, &n, &gen);
+    if (!nv) return;
+    int same = n == f->n_items;
+    for (int i = 0; same && i < n * f->n_fields; ++i) same = !strcmp(nv[i], f->vals[i]);
+    if (same) f->gen = gen;
+    vals_free(nv, n * f->n_fields);
+}
+
+void ui_form_embed_hide(ui_form_t *h, const char *key)
+{
+    form_t *f = (form_t *)h;
+    if (!f) return;
+    const ui_section_t *s = section(f->sec);
+    for (int i = 0; i < f->n_fields; ++i) {
+        if (strcmp(s->fields[i].key, key) || !f->w[i]) continue;
+        lv_obj_add_flag(lv_obj_get_parent(lv_obj_get_parent(f->err[i])), LV_OBJ_FLAG_HIDDEN);   /* its row */
+        lv_group_remove_obj(f->w[i]);
+    }
+}
+
 int ui_form_embed_dirty(ui_form_t *h)
 {
     form_t *f = (form_t *)h;

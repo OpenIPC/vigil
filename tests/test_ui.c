@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <linux/input.h>
 
+#include "schema.h"
 #include "lvgl.h"
 #include "src/misc/lv_event_private.h"     /* lv_event_dsc_t's filter, for the gap check */
 
@@ -80,6 +81,7 @@
 #include "ui_settings.h"
 #include "ui_i18n.h"
 #include "ui_scale.h"
+#include "fonts/vg_fonts.h"
 #include "ui_zoom.h"
 
 #define W 1280
@@ -289,6 +291,11 @@ void hal_ui_cursor_delete(void)
 static ui_model_t g_model;
 static void fake_ai(ui_model_t *m);
 static void fake_camset(ui_model_t *m);
+static int wait_text(const char *text, int ms);
+static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls);
+static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
+static int       g_fcs_writes, g_fcs_refuse_osd;
+static unsigned  g_fcs_parts;
 static void shots_camset(void);
 static int  wait_text(const char *text, int ms);
 static int        g_channels = 4;       /* the platform's, as the model says */
@@ -343,7 +350,8 @@ static void fake_status_base(int idx, ui_chan_t *st)
                            .events = UI_EV_MOTION | UI_EV_HUMAN, .rec_bytes = 734u << 20, .name = "Gate",
                            .codec = "H.265", .width = 1920, .height = 1080, .fps = 25, .view = "main",
                            .rec_state = "recording", .main_status = UI_CH_LIVE, .main_kbps = 4096,
-                           .sub_kbps = 512, .main_w = 1920, .main_h = 1080, .sub_w = 704, .sub_h = 576 };
+                           .sub_kbps = 512, .main_w = 1920, .main_h = 1080, .sub_w = 704, .sub_h = 576,
+                           .main_fps = 25, .main_codec = "H.265", .sub_fps = 15, .sub_codec = "H.264" };
         break;
     case 1:
         *st = (ui_chan_t){ .configured = 1, .status = UI_CH_CONNECTING, .name = "Yard", .state = "CONNECTING",
@@ -427,13 +435,13 @@ static void push_event(int ch, const char *text)
     snprintf(g_more[g_n_more++].text, sizeof g_more[0].text, "%s", text);
 }
 
-/* A licence plate read, as the bridge hands it: drawn with Latin letters. */
+/* A licence plate read, as the bridge hands it: as the camera wrote it. */
 static void push_plate(int ch, const char *plate)
 {
     if (g_n_more == (int)(sizeof g_more / sizeof g_more[0])) abort();
     g_more[g_n_more] = (ui_event_t){ .ch = ch };
     snprintf(g_more[g_n_more].text, sizeof g_more[0].text, "plate %s", plate);
-    plate_latin(plate, g_more[g_n_more++].plate, sizeof g_more[0].plate);
+    schema_clean_text(plate, g_more[g_n_more++].plate, sizeof g_more[0].plate);
 }
 
 /* ---- PTZ: what the panel asks the camera, recorded --------------------------------------- */
@@ -3776,7 +3784,7 @@ static void test_context_and_full_screen(void)
     /* A plate read: a line of its own (information: not counted). */
     push_plate(2, "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77");        /* А123ВС 77, Cyrillic */
     ui_app_refresh();
-    CHECK(note_is(0, UI_NOTE_INFO, "CAM2", "A123BC 77") && !find("A123BC", 1), "a plate read: CAM2, A123BC 77");
+    CHECK(note_is(0, UI_NOTE_INFO, "CAM2", "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77"), "a plate read: CAM2, as written (Cyrillic)");
     push_plate(2, "B456EK 99");
     push_plate(3, "O001OO 178");
     ui_app_refresh();
@@ -4161,15 +4169,15 @@ static void test_cameras(void)
           "CAMERA: the Channels page, its two panes, channel 4 empty");
     CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream, against the chip's");
     CHECK(!find(LV_SYMBOL_EDIT "  Edit", 0) && disabled(LV_SYMBOL_CLOSE "  Delete") &&
-          disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
-          "nothing checked: Clear only; no Edit button (each row's Op has one)");
+          !disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
+          "nothing checked: Clear and Title (every channel); no Edit button (each row's Op has one)");
     shot("cameras");
     /* The header's check box: every channel, then none. */
     lv_obj_t *all = chan_all();
     CHECK(all && !lv_obj_get_child(all, 0), "the header's check box, not checked");
     click_obj(all);
     CHECK(find("4 checked", 0) && all && lv_obj_get_child(all, 0) && !disabled(LV_SYMBOL_CLOSE "  Delete") &&
-          disabled(LV_SYMBOL_KEYBOARD "  Title"), "the header's check box: every channel checked");
+          !disabled(LV_SYMBOL_KEYBOARD "  Title"), "the header's check box: every channel checked");
     shot("channels_check_all");
     click_obj(all);
     CHECK(!find("4 checked", 0) && all && !lv_obj_get_child(all, 0) && disabled(LV_SYMBOL_CLOSE "  Delete"),
@@ -4219,25 +4227,44 @@ static void test_cameras(void)
     CHECK(find("Search settings", 1) && find("Front gate", 0) && !strcmp(c.cameras[0].name, "Front gate"),
           "back on the Channels page, nothing saved");
 
-    /* Title: channel 1 (still checked) renamed in a dialog. */
-    CHECK(find("1 checked", 0), "channel 1 still checked");
+    /* Title: every channel in one window; a live camera's field opens once
+     * the camera has been read, the others greyed; Save writes vigil's name
+     * and the camera's own title. */
     click_text(LV_SYMBOL_KEYBOARD "  Title");
-    CHECK(ui_popup_is_open() && find("Title of channel 1", 0), "Title: the dialog");
+    CHECK(ui_popup_is_open() && find("Channel titles", 0) && find("CH01", 0) && find("CH02", 0),
+          "Title: every channel in one window");
     lv_obj_t *ta = NULL;
-    {
+    for (int t = 0; t < 60 && !(ta && !lv_obj_has_state(ta, LV_STATE_DISABLED)); ++t) {
+        run(100);
         int seen = 0;
         ta = find_textarea(lv_layer_top(), 0, &seen);
     }
-    CHECK(ta && !strcmp(lv_textarea_get_text(ta), "Front gate"), "... with the name");
+    CHECK(ta && !lv_obj_has_state(ta, LV_STATE_DISABLED) && !strcmp(lv_textarea_get_text(ta), "Front gate"),
+          "... channel 1's camera read: editable, vigil's name in it (%s)", ta ? lv_textarea_get_text(ta) : "-");
+    {
+        int greyed = 0;
+        for (int k = 1; k < 8; ++k) {
+            int seen = 0;
+            lv_obj_t *o = find_textarea(lv_layer_top(), k, &seen);
+            const ui_chan_t *st = ui_channel(k);
+            if (o && st && st->status != UI_CH_LIVE) greyed += lv_obj_has_state(o, LV_STATE_DISABLED) ? 1 : -100;
+        }
+        CHECK(greyed > 0, "... offline, off and empty channels greyed (%d)", greyed);
+    }
     if (ta) lv_textarea_set_text(ta, "Gate 1");
     shot("channels_title");
+    int w0 = g_fcs_writes;
     click_text(LV_SYMBOL_OK "  Save");
     run(100);
     config_get(&c);
     CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
           c.cameras[0].name);
-    run(VG_DURATION_TOAST);
+    for (int t = 0; t < 50 && g_fcs_writes == w0; ++t) run(100);
+    CHECK(g_fcs_writes == w0 + 1 && (g_fcs_parts & CS_PART_OSD) && !strcmp(g_fcs_last.osd.name, "Gate 1"),
+          "... and the camera's own title written (%s)", g_fcs_last.osd.name);
+    CHECK(wait_text("Titles written to 1 camera", 5000), "... and said so");
+    run(VG_DURATION_TOAST + 600);
 
     /* Order: channel 1's camera down to 2 and back, its name with it. */
     char b0[64];
@@ -4406,7 +4433,7 @@ static void test_cameras(void)
 
     /* Delete: the cameras of the channels checked, asked first. */
     click_chan(1, CH_NUM);
-    CHECK(find("2 checked", 0) && disabled(LV_SYMBOL_KEYBOARD "  Title"), "two checked: no Title");
+    CHECK(find("2 checked", 0) && !disabled(LV_SYMBOL_KEYBOARD "  Title"), "two checked: Title still there");
     click_text(LV_SYMBOL_CLOSE "  Delete");
     CHECK(ui_popup_is_open() && find("Delete the cameras of channels 1, 2?", 1), "Delete asks");
     shot("channels_delete");
@@ -5489,12 +5516,13 @@ static void test_same_redacted_urls(void)
 
     /* Changed through the API while the window is open: refused, nothing
      * of the API's change lost, back to the (current) list. */
+    run(VG_DURATION_TOAST + 500);               /* the last toast gone */
     click_chan_icon(1, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(7), "B3");
     static const char cams2[] = "[{\"url\":\"rtsp://admin:two@192.168.1.20/s\",\"name\":\"B\"}]";
     CHECK(config_put_json("cameras", cams2, strlen(cams2), &se) == CONFIG_OK, "API change");
     click_text(SAVE);
-    run(100);
+    wait_text("changed elsewhere", 3000);
     config_get(&c);
     CHECK(c.n_cameras == 1 && !strcmp(c.cameras[0].name, "B"), "stale edit not saved");
     CHECK(find("changed elsewhere", 1) && find("Search settings", 1), "toast, back on Channels");
@@ -7839,12 +7867,32 @@ static void test_system_pages(void)
     run(800);
     CHECK(g_mg_jobs > jobs && find("Clock synchronised", 1), "Sync now: a job");
 
-    /* The zero channel's video stream: its settings from the schema. */
-    click_text("Zero channel stream");
+    /* The zero channel: the web server's settings and the video stream's
+     * on one page, without the port (Network -> Ports has it). */
+    CHECK(!find("Zero channel stream", 0), "one zero channel page");
+    click_text("Zero channel");
     run(100);
-    CHECK(find("Video stream", 0) && find("Bit rate, kbit/s", 0) && find("Codec", 0),
-          "System -> Zero channel stream: its settings");
+    lv_obj_t *lo = find("Listen on", 0);
+    CHECK(find("Pictures a second, at most", 0) && find("Browsers with live video, at most", 0) &&
+              find("Video stream", 0) && find("Bit rate, kbit/s", 0) && (!lo || !lv_obj_is_visible(lo)),
+          "System -> Zero channel: the browser's and the stream's settings, no port");
     shot("system_zero_stream");
+    {
+        /* a form field's label is in the row's left column */
+        lv_obj_t *l1 = find("Pictures a second, at most", 0), *l2 = find("Bit rate, kbit/s", 0);
+        lv_obj_t *fps = l1 ? first_of(lv_obj_get_parent(lv_obj_get_parent(l1)), &lv_textarea_class) : NULL,
+                 *kb = l2 ? first_of(lv_obj_get_parent(lv_obj_get_parent(l2)), &lv_textarea_class) : NULL;
+        if (fps) lv_textarea_set_text(fps, "12");
+        if (kb) lv_textarea_set_text(kb, "2048");
+        if (kb) lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, NULL);
+        run(50);
+        click_btn(TR(S_SAVE));
+        run(200);
+        vigil_config_t zc;
+        config_get(&zc);
+        CHECK(fps && kb && zc.web.fps == 12 && zc.zero_channel.kbps == 2048,
+              "Save: both parts saved (%d fps, %d kbit/s)", zc.web.fps, zc.zero_channel.kbps);
+    }
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
 }
@@ -8047,9 +8095,26 @@ static void test_ui_scale(void)
 {
     run(VG_DURATION_TOAST);
     CHECK(ui_scale_pct == UI_SCALE_DEFAULT && UI_SCALE_DEFAULT == 80, "80 %% by default: %d", ui_scale_pct);
-    CHECK(VG_SIZE_PAGE_HEADER == 38 && VG_FONT_MD_LV == &lv_font_montserrat_12 && VG_SIZE_FOCUS_RING == 3,
+    CHECK(VG_SIZE_PAGE_HEADER == 38 && VG_FONT_MD_LV == &vg_font_12 && VG_SIZE_FOCUS_RING == 3,
           "at 80 %%: a page's header 38 px (48 at 100), Montserrat 12, the focus ring as it is (%d)",
           (int)VG_SIZE_PAGE_HEADER);
+    /* Names in other scripts draw: Latin with accents and Cyrillic in the
+     * font itself, Chinese through its fallback (when built in). */
+    {
+        static const struct { uint32_t cp; const char *what; } k[] = {
+            { 0x00E9, "é" }, { 0x0141, "Ł" }, { 0x0457, "ї" }, { 0x0416, "Ж" }, { 0x044F, "я" }, { 0xF00C, "LV_SYMBOL_OK" },
+#if VG_FONT_CJK_TEST
+            { 0x4E2D, "中" }, { 0x95E8, "门" }, { 0x3002, "。" },
+#endif
+        };
+        for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+            for (int px = 10; px <= 24; px += 2) {
+                lv_font_glyph_dsc_t g;
+                const lv_font_t *f = ui_montserrat(px);
+                CHECK(lv_font_get_glyph_dsc(f, &g, k[i].cp, 0) && g.resolved_font && g.box_w > 0,
+                      "the %d px font draws %s", px, k[i].what);
+            }
+    }
     ui_menu_open();
     run(100);
     click_text("DISPLAY");
@@ -11286,8 +11351,8 @@ static void shots_ai(void)
     shot("ai-plates");
     click_btn(TR(S_SEARCH));
     run(100);
-    CHECK(find("6 plates", 1) && find("A123BC 77", 1) && (g_scale_opt == 100 || find("T321YX 777", 1)),
-          "Licence plates: every plate of today (at 100 %% five a page), Cyrillic drawn in Latin letters");
+    CHECK(find("6 plates", 1) && find("\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", 1) && (g_scale_opt == 100 || find("\xd0\xa2" "321" "\xd0\xa3\xd0\xa5" " 777", 1)),
+          "Licence plates: every plate of today (at 100 %% five a page), Cyrillic as written");
     for (int t = 0; t < 40; ++t) {
         run(50);
         struct timespec ts = { 0, 20 * 1000000L };
@@ -11295,7 +11360,7 @@ static void shots_ai(void)
     }
     shot("ai-plates-all");
     lv_obj_t *cthumb = NULL;
-    for (lv_obj_t *o = find("A123BC 77", 1); o && !cthumb; o = lv_obj_get_parent(o))
+    for (lv_obj_t *o = find("\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", 1); o && !cthumb; o = lv_obj_get_parent(o))
         cthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
     if (cthumb) click_obj(lv_obj_get_parent(cthumb));
     for (int t = 0; t < 30; ++t) {
@@ -11310,7 +11375,7 @@ static void shots_ai(void)
     lv_textarea_set_text(textarea(0), "a123");
     click_btn(TR(S_SEARCH));
     run(100);
-    CHECK(find("2 plates", 1) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 1),
+    CHECK(find("2 plates", 1) && find("\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", 1) && find("A123BC 750", 1) && !find("\xd0\x9a" "777" "\xd0\x9e\xd0\x9e" " 99", 1),
           "Licence plates: a123 finds the Cyrillic and the Latin plate");
     for (int t = 0; t < 40; ++t) {
         run(50);
@@ -13376,7 +13441,7 @@ static int fake_ai_search(uint64_t cams, unsigned types, long long from, long lo
 }
 
 /* Licence plates of the fake day, as cameras wrote them (Cyrillic, one
- * Latin), matched and drawn as the bridge does (plate_match, plate_latin). */
+ * Latin), matched and drawn as the bridge does (plate_match; drawn as written). */
 static int fake_ai_plates(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
 {
     static const struct { int ago, cam; const char *text, *cc; int conf, rec; const char *snap; } P[] = {
@@ -13397,7 +13462,7 @@ static int fake_ai_plates(uint64_t cams, const char *match, long long from, long
             memset(o, 0, sizeof *o);
             o->time = t;
             o->cam = P[i].cam;
-            plate_latin(P[i].text, o->plate, sizeof o->plate);
+            schema_clean_text(P[i].text, o->plate, sizeof o->plate);
             snprintf(o->country, sizeof o->country, "%s", P[i].cc);
             o->conf = P[i].conf;
             o->recorded = P[i].rec;
@@ -13709,16 +13774,16 @@ static void test_ai_pages(void)
     nav_to("Licence plates");
     CHECK(find("Type a plate or part of it", 1), "plates: nothing searched yet");
     click_btn(TR(S_SEARCH));
-    CHECK(find("6 plates", 0) && find("T321YX 777", 1), "plates: six, on one page");
+    CHECK(find("6 plates", 0) && find("\xd0\xa2" "321" "\xd0\xa3\xd0\xa5" " 777", 1), "plates: six, on one page");
     for (int t = 0; t < 60; ++t) {
         run(50);
         struct timespec ts = { 0, 20 * 1000000L };
         nanosleep(&ts, NULL);
     }
     thumb = NULL;
-    for (lv_obj_t *o = find("A123BC 77", 1); o && !thumb; o = lv_obj_get_parent(o))
+    for (lv_obj_t *o = find("\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", 1); o && !thumb; o = lv_obj_get_parent(o))
         thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
-    CHECK(thumb && lv_image_get_src(thumb), "plates: A123BC 77 has its picture");
+    CHECK(thumb && lv_image_get_src(thumb), "plates: А123ВС 77 has its picture");
     {
         lv_obj_t *row = thumb ? lv_obj_get_parent(lv_obj_get_parent(thumb)) : NULL;
         lv_obj_t *second = row && lv_obj_get_child_count(row) > 1 ? first_of(lv_obj_get_child(row, 1), &lv_image_class) : NULL;
@@ -13742,7 +13807,7 @@ static void test_ai_pages(void)
     CHECK(!ui_ai_viewer_open(), "plates: the right button closes the viewer");
     lv_textarea_set_text(textarea(0), "a123 ");
     click_btn(TR(S_SEARCH));
-    CHECK(find("2 plates", 0) && find("A123BC 77", 1) && find("A123BC 750", 1) && !find("K777OO 99", 0),
+    CHECK(find("2 plates", 0) && find("\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77", 1) && find("A123BC 750", 1) && !find("\xd0\x9a" "777" "\xd0\x9e\xd0\x9e" " 99", 0),
           "plates: \"a123\" finds the Cyrillic and the Latin one");
     for (int t = 0; t < 40; ++t) {
         run(50);
@@ -13786,9 +13851,6 @@ static void test_ai_pages(void)
  * profiles, GOP in frames), Imaging, Rotate, OSDs; "netip" for the NETIP
  * one: XM-like (named resolutions, GOP in seconds, no profile). */
 static cs_caps_t g_fcs_oc, g_fcs_nc;
-static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
-static int       g_fcs_writes, g_fcs_refuse_osd;
-static unsigned  g_fcs_parts;
 
 static void fcs_reset(void)
 {

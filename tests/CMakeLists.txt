@@ -166,7 +166,8 @@ if(TARGET vigil_ui)
                  ${CMAKE_SOURCE_DIR}/src/app/ui_status_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
-  target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}" VIGIL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+  target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}" VIGIL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
+                             VG_FONT_CJK_TEST=$<BOOL:${VIGIL_UI_CJK}>)
   target_link_libraries(test_ui PRIVATE vigil_ui vigil_sys vigil_core)
   if(TARGET vigil_api)
     target_link_libraries(test_ui PRIVATE vigil_api)

@@ -15,6 +15,7 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "schema.h"
 #include "audio_fmt.h"
 #include "audio_out.h"
 #include "alarm.h"
@@ -112,6 +113,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->main_h = cs.streams[0].height;
     st->sub_w = cs.streams[1].width;
     st->sub_h = cs.streams[1].height;
+    st->main_fps = cs.streams[0].fps;
+    st->sub_fps = cs.streams[1].fps;
+    snprintf(st->main_codec, sizeof st->main_codec, "%s", cs.streams[0].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[0].codec));
+    snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)
@@ -130,7 +135,7 @@ static int next_event(ui_event_t *ev)
     ev->ch = e.ch;
     ev->time = e.time;
     snprintf(ev->text, sizeof ev->text, "%s", e.text);
-    plate_latin(e.plate, ev->plate, sizeof ev->plate);
+    schema_clean_text(e.plate, ev->plate, sizeof ev->plate);
     return 1;
 }
 

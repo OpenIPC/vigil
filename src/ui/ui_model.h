@@ -73,6 +73,8 @@ typedef struct {
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
+    unsigned main_fps, sub_fps;             /* ... its rate (2 s average) */
+    char     main_codec[8], sub_codec[8];   /* ... "H.264", "H.265"; "" not known */
     char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
 } ui_chan_t;
 
