@@ -1937,14 +1937,17 @@ static int fm_p2p_available(char *path, size_t cap)
     snprintf(path, cap, "%s", g_mg_p2p_none ? "" : "/usr/bin/camex");
     return !g_mg_p2p_none;
 }
-/* LLDP: announced on eth0; a switch and a phone heard. */
+/* LLDP: announced on eth0; a switch and a phone heard. g_lldp_quiet:
+ * none heard; g_lldp_off: off. */
+static int g_lldp_quiet, g_lldp_off;
 static void fm_lldp(ui_lldp_t *o)
 {
     memset(o, 0, sizeof *o);
-    o->enabled = 1;
+    o->enabled = !g_lldp_off;
     o->n_ifs = 1;
     snprintf(o->ifs[0].name, sizeof o->ifs[0].name, "eth0");
     o->ifs[0].sending = 1;
+    if (g_lldp_quiet) return;
     o->n_nb = 2;
     snprintf(o->nb[0].iface, sizeof o->nb[0].iface, "eth0");
     snprintf(o->nb[0].name, sizeof o->nb[0].name, "core-sw");
@@ -5751,6 +5754,15 @@ static void shots_network(void)
     }
     click_text("Cancel");
     run(50);
+    /* LLDP with no neighbour: the empty table follows on and off. */
+    g_lldp_quiet = 1;
+    nav_to("LLDP");
+    run(1100);
+    CHECK(find("No neighbour heard yet.", 0), "LLDP on, none heard");
+    g_lldp_off = 1;
+    run(1100);
+    CHECK(find("LLDP is off.", 0) && !find("No neighbour heard yet.", 0), "LLDP off: the empty table says so");
+    g_lldp_quiet = g_lldp_off = 0;
     nav_to("Ports");
     if (textarea(2)) lv_textarea_set_text(textarea(2), "80");
     click_text(SAVE);

@@ -318,6 +318,10 @@ static disc_rc_t soap_fail(const disc_http_t *r, const char *what, char *err, si
     if (reason[0]) snprintf(err, errcap, "%s: %s", what, reason);
     else snprintf(err, errcap, "%s: HTTP %d", what, r->status);
     if (r->body && (strstr(r->body, "ActionNotSupported") || strstr(r->body, "NoSuchService"))) return DISC_EUNSUPPORTED;
+    /* A method the device does not have (OpenIPC's ONVIF: the subcode
+     * ter:NotImplemented, "Method not implemented"). */
+    if (r->body && (strstr(r->body, "NotImplemented") || strstr(reason, "not implemented") || strstr(reason, "Not implemented")))
+        return DISC_EUNSUPPORTED;
     return DISC_EPROTO;
 }
 

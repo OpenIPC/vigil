@@ -131,6 +131,8 @@ int lldp_parse(const uint8_t *f, size_t len, lldp_neighbor_t *n)
 {
     memset(n, 0, sizeof *n);
     if (len < 14) return -1;
+    static const uint8_t group[5] = { 0x01, 0x80, 0xc2, 0x00, 0x00 };
+    if (memcmp(f, group, 5) || (f[5] != 0x0e && f[5] != 0x03 && f[5] != 0x00)) return -1;
     memcpy(n->src, f + 6, 6);
     size_t at = 12;
     if (f[at] == 0x81 && f[at + 1] == 0x00) at += 4;    /* an 802.1Q tag */

@@ -694,9 +694,10 @@ static int read_all(conn_t *c, det_caps_t *caps, det_set_t *s, det_onvif_state_t
              "<tan:GetRules " TAN "><tan:ConfigurationToken>%s</tan:ConfigurationToken></tan:GetRules>", tok);
     if ((rc = call(c, &c->an, body, "GetRules", &r, err, cap)) != 0) {
         /* A camera that lists the service but answers its rules with a
-         * fault (OpenIPC's: "Method not implemented") has no detection
-         * settings to show: none, not an error. */
-        if (rc < 0 && c->last != DISC_EPROTO) return rc;
+         * fault saying it has no such method (OpenIPC's: ter:NotImplemented,
+         * "Method not implemented") has no detection settings to show:
+         * none, not an error. Any other failure is one. */
+        if (rc < 0 && c->last != DISC_EUNSUPPORTED) return rc;
         char why[96];
         snprintf(why, sizeof why, "%s", err);
         snprintf(err, cap, "the camera's ONVIF has no detection settings (%s)", why);

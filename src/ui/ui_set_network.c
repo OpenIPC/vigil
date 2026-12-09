@@ -1353,7 +1353,9 @@ static void lldp_refresh(lldp_page_t *p)
         }
     }
     lv_label_set_text(p->ifs, t);
+    /* On or off too: the empty table says which. */
     uint32_t sig = fnv(2166136261u, &d->n_nb, sizeof d->n_nb);
+    sig = fnv(sig, &d->enabled, sizeof d->enabled);
     sig = fnv(sig, d->nb, sizeof d->nb[0] * (size_t)d->n_nb);
     if (sig != p->sig || !lv_obj_get_child_count(p->table)) {
         p->sig = sig;

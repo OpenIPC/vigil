@@ -277,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
         if op == "GetRules":
             if a.no_rules:
                 return self.fault("ter:NotImplemented", "Method not implemented", 500)
+            if a.rules_error:
+                return self.fault("ter:InvalidArgVal", "Rules unavailable", 500)
             return self.reply(200, "<tan:GetRulesResponse>%s</tan:GetRulesResponse>" % STATE.rules_xml())
         if op in ("ModifyRules", "CreateRules"):
             rules = parse_rules(body)
@@ -320,6 +322,7 @@ def main():
     ap.add_argument("--xm", action="store_true")
     ap.add_argument("--no-analytics", action="store_true")
     ap.add_argument("--no-rules", action="store_true")
+    ap.add_argument("--rules-error", action="store_true")
     ap.add_argument("--public", default="", help="HOST:PORT the addresses in the answers name (behind a NAT)")
     args = ap.parse_args()
     srv = Server((args.host, args.port), Handler)

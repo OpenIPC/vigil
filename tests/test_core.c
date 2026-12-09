@@ -7265,6 +7265,11 @@ static void test_lldp(void)
     memcpy(bad, sw, sizeof sw);
     CHECK(lldp_parse(bad, sizeof sw - 2, &nb) < 0, "lldp: no End: refused");
     CHECK(lldp_parse(bad, 30, &nb) < 0, "lldp: cut in a TLV: refused");
+    bad[5] = 0x03;                      /* to the nearest non-TPMR bridge: taken */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) == 0, "lldp: to 01-80-C2-00-00-03: taken");
+    bad[0] = 0x02;                      /* unicast */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: sent to a unicast address: refused");
+    memcpy(bad, sw, sizeof sw);
     bad[18] = 0x04;                     /* the Port ID first */
     CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: the mandatory TLVs out of order: refused");
     memcpy(bad, sw, sizeof sw);

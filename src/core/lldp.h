@@ -61,7 +61,10 @@ size_t lldp_build(const lldp_local_t *l, uint8_t *frame, size_t cap);
 
 /* A received frame (Ethernet header first, an 802.1Q tag allowed):
  * 0, or -1 when it is not a well-formed LLDPDU (the three mandatory TLVs
- * first, in order, and an End). */
+ * first, in order, and an End) or not sent to one of LLDP's link-local
+ * multicast addresses (nearest bridge 01-80-C2-00-00-0E, nearest
+ * non-TPMR bridge -03, nearest customer bridge -00): a unicast frame is
+ * nobody's neighbour announcement. */
 int lldp_parse(const uint8_t *frame, size_t len, lldp_neighbor_t *n);
 
 /* "bridge, router" for the capability bits; the text's length. */
