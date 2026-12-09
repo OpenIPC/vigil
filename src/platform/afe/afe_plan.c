@@ -148,6 +148,9 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
     for (int c = 0; c < n; ++c) {
         afe_fmt_t fmts[AFE_MAX_INPUTS];
         for (int i = 0; i < AFE_MAX_INPUTS; ++i) fmts[i] = p->in;
+        /* The plan's ports replace the ones set before (a smaller plan's
+         * chip keeps none of the last one's). */
+        devs[c].ports_set = 0;
         int rc = afe_set_inputs(&devs[c], fmts);
         for (int k = 0; !rc && k < p->nport; ++k) {
             if (p->port[k].chip != c) continue;

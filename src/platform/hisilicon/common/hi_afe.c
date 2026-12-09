@@ -34,8 +34,10 @@ static struct {
     char            cls[8];             /* the input's class: "1080P" for a 1080N plan */
     int             rate30, half;
     uint8_t         sig_want[HI_AFE_IN_MAX];
-    volatile unsigned sig_caps[HI_AFE_IN_MAX];
-    volatile int    sig_now[HI_AFE_IN_MAX];
+    /* Written under the lock, read without it (hal_signal_caps/now never
+     * wait, and the lock is held across the chips' I2C): atomics. */
+    unsigned        sig_caps[HI_AFE_IN_MAX];
+    int             sig_now[HI_AFE_IN_MAX];
     uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];    /* afe_fmt_t seen, times */
     /* The signal thread's second, and per input the one before which
      * auto follows no other kind: after a switch (or one that failed) it
@@ -49,7 +51,7 @@ static struct {
     afe_fmt_t       size_said[HI_AFE_IN_MAX];
     /* The capture's side told of each input's picture after a change of
      * its format (hi_afe_on_input). */
-    void          (*on_input)(int in, unsigned w, unsigned h);
+    int           (*on_input)(int in, unsigned w, unsigned h);   /* 0, or -1: not taken */
     unsigned        max_w, max_h;   /* hi_afe_max */
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
@@ -126,6 +128,7 @@ static int fmt_apply(int in, afe_fmt_t f, const char *why, int quiet)
     afe_dev_t *d = afe_input(in, &i);
     if (!d || f == AFE_FMT_NONE) return -1;
     if (d->fmt[i] != f) {
+        afe_fmt_t was = d->fmt[i];
         int e = afe_set_input(d, i, f);
         if (e) {
             if (!quiet)
@@ -134,11 +137,19 @@ static int fmt_apply(int in, afe_fmt_t f, const char *why, int quiet)
         }
         unsigned w = 0, h = 0;
         afe_input_size(d, i, &w, &h);
+        /* The capture could not take the new picture: the chip back to
+         * what it captured (the caller falls back to the Mode's, which the
+         * capture was set up for), so a later change tries again. */
+        if (g_afe.on_input && w && h && g_afe.on_input(in, w, h) < 0) {
+            if (was != AFE_FMT_NONE) afe_set_input(d, i, was);
+            fprintf(stderr, "%s: input %d: %s, %ux%u not taken by the capture\n", g_afe.soc, in + 1,
+                    afe_fmt_info(f)->label, w, h);
+            return -1;
+        }
         fprintf(stderr, "%s: input %d: %s, %ux%u (%s)\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, w, h, why);
         coax_cache();
-        if (g_afe.on_input && w && h) g_afe.on_input(in, w, h);
     }
-    g_afe.sig_now[in] = afe_fmt_info(f)->signal;
+    __atomic_store_n(&g_afe.sig_now[in], afe_fmt_info(f)->signal, __ATOMIC_RELAXED);
     return 0;
 }
 
@@ -160,16 +171,16 @@ static void size_said(int in, afe_fmt_t f)
  * camera than the Mode's is shown whole (a 720P one in a 1080N Mode), as
  * the stock firmware does; else the Mode's format in that kind. A kind
  * the Mode has not (CVBS in an HD Mode) leaves the input as it is. */
-static void fmt_settle(int in, afe_fmt_t seen, const char *why)
+static int fmt_settle(int in, afe_fmt_t seen, const char *why)
 {
     int i;
     afe_dev_t *d = afe_input(in, &i);
-    if (!d) return;
+    if (!d) return 0;
     int want = g_afe.sig_want[in], kind = want ? want : seen != AFE_FMT_NONE ? afe_fmt_info(seen)->signal
                                                                               : afe_fmt_info(d->fmt[i])->signal;
     if (!(g_afe.sig_caps[in] & (1u << kind))) {
         if (seen != AFE_FMT_NONE && !want) size_said(in, seen);
-        return;
+        return 0;
     }
     if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
         afe_fmt_t was = d->fmt[i];
@@ -178,13 +189,14 @@ static void fmt_settle(int in, afe_fmt_t seen, const char *why)
             afe_input_size(d, i, &w, &h);
             if (!g_afe.max_w || (w <= g_afe.max_w && h <= g_afe.max_h)) {
                 g_afe.size_said[in] = AFE_FMT_NONE;
-                return;
+                return 0;
             }
             fmt_apply(in, was, "the capture's size", 1);    /* larger than the capture takes */
         }
         size_said(in, seen);
     }
-    fmt_apply(in, sig_fmt(d, kind), want ? "chosen" : "the Mode's", 0);
+    /* The chip refused the write (I2C): -2, for the caller to try again. */
+    return fmt_apply(in, sig_fmt(d, kind), want ? "chosen" : "the Mode's", 0) < 0 ? -2 : 0;
 }
 
 /* Under the lock: after the plan's set-up, each input's kinds and the
@@ -199,8 +211,8 @@ static void sig_bringup(const afe_plan_t *p)
         unsigned caps = 0;
         for (int s = AFE_SIG_CVBS; d && s <= AFE_SIG_CVI; ++s)
             if (sig_fmt(d, s) != AFE_FMT_NONE) caps |= 1u << s;
-        g_afe.sig_caps[in] = caps;
-        g_afe.sig_now[in] = d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE;
+        __atomic_store_n(&g_afe.sig_caps[in], caps, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_afe.sig_now[in], d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE, __ATOMIC_RELAXED);
         g_afe.sig_seen_n[in] = 0;
         g_afe.size_said[in] = AFE_FMT_NONE;
         if (!d) continue;
@@ -210,9 +222,15 @@ static void sig_bringup(const afe_plan_t *p)
     }
 }
 
-unsigned hi_afe_signal_caps(int in) { return in >= 0 && in < HI_AFE_IN_MAX ? g_afe.sig_caps[in] : 0; }
+unsigned hi_afe_signal_caps(int in)
+{
+    return in >= 0 && in < HI_AFE_IN_MAX ? __atomic_load_n(&g_afe.sig_caps[in], __ATOMIC_RELAXED) : 0;
+}
 
-int hi_afe_signal_now(int in) { return in >= 0 && in < HI_AFE_IN_MAX ? g_afe.sig_now[in] : AFE_SIG_NONE; }
+int hi_afe_signal_now(int in)
+{
+    return in >= 0 && in < HI_AFE_IN_MAX ? __atomic_load_n(&g_afe.sig_now[in], __ATOMIC_RELAXED) : AFE_SIG_NONE;
+}
 
 int hi_afe_signal_set(int in, int sig)
 {
@@ -232,7 +250,7 @@ int hi_afe_signal_set(int in, int sig)
         else if (in < g_afe.used) {
             afe_status_t st;
             afe_fmt_t seen = afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
-            fmt_settle(in, seen, sig ? "chosen" : "its camera's");
+            rc = fmt_settle(in, seen, sig ? "chosen" : "its camera's");
         }
     }
     pthread_mutex_unlock(&g_afe.lock);
@@ -247,7 +265,7 @@ void hi_afe_max(unsigned w, unsigned h)
     pthread_mutex_unlock(&g_afe.lock);
 }
 
-void hi_afe_on_input(void (*cb)(int in, unsigned w, unsigned h))
+void hi_afe_on_input(int (*cb)(int in, unsigned w, unsigned h))
 {
     pthread_mutex_lock(&g_afe.lock);
     g_afe.on_input = cb;
@@ -546,8 +564,8 @@ void hi_afe_signal_stop(void)
     pthread_mutex_lock(&g_afe.lock);
     g_afe.used = 0;
     for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
-        g_afe.sig_caps[in] = 0;
-        g_afe.sig_now[in] = AFE_SIG_NONE;
+        __atomic_store_n(&g_afe.sig_caps[in], 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_afe.sig_now[in], AFE_SIG_NONE, __ATOMIC_RELAXED);
     }
     pthread_mutex_unlock(&g_afe.lock);
 }

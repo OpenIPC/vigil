@@ -180,7 +180,7 @@ int nvp_uni_ports_only(afe_dev_t *d)
     uint8_t en = 0;
     for (int p = 0; p < d->caps->ports; ++p)
         if (d->ports_set & (1u << p)) en |= (uint8_t)((0x10 << (p + 1)) | (0x01 << (p + 1)));
-    return en ? nvp_wr(d, 1, 0xCA, en) : 0;
+    return nvp_wr(d, 1, 0xCA, en);     /* 0: a chip the plan does not use, all off */
 }
 
 int nvp_uni_restart(afe_dev_t *d, int ch, int sd)

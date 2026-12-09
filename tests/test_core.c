@@ -6965,6 +6965,7 @@ static struct {
     int             pic[ANALOG_INPUTS][HAL_PICS], pics;
     char            proto[ANALOG_INPUTS][8];
     int             sig[ANALOG_INPUTS], sigs, sig_before_pic;
+    int             sig_fail;                       /* the next sig_set calls failing on the chip */
 } g_an = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
 static unsigned an_caps(int in) { (void)in; return HAL_ANALOG_COAX | HAL_ANALOG_PICTURE; }
@@ -7002,8 +7003,14 @@ static int an_sig_now(int in)
 static int an_sig_set(int in, int sig)
 {
     pthread_mutex_lock(&g_an.lock);
+    ++g_an.sigs;
+    if (g_an.sig_fail > 0) {
+        --g_an.sig_fail;
+        pthread_mutex_unlock(&g_an.lock);
+        return -2;
+    }
     g_an.sig[in] = sig;
-    if (++g_an.sigs == 1 && !g_an.pics) g_an.sig_before_pic = 1;
+    if (g_an.sigs == 1 && !g_an.pics) g_an.sig_before_pic = 1;
     pthread_mutex_unlock(&g_an.lock);
     return 0;
 }
@@ -7097,6 +7104,21 @@ static void test_analog_worker(void)
           "analog: the kinds offered and in force, from the platform");
     CHECK(!wrong && pics == ANALOG_INPUTS * HAL_PICS, "analog: every input's given, the last of each once (%d wrong, %d writes)",
           wrong, pics);
+    /* The chip's write failing twice: tried again until it takes. */
+    pthread_mutex_lock(&g_an.lock);
+    g_an.sig_fail = 2;
+    int sigs0 = g_an.sigs;
+    pthread_mutex_unlock(&g_an.lock);
+    CHECK(analog_signal_set(2, HAL_SIG_AHD) == ANALOG_OK, "analog: input 3 to AHD");
+    int took = 0, tries = 0;
+    for (int ms = 0; ms < 8000 && !took; ms += 50) {
+        usleep(50 * 1000);
+        pthread_mutex_lock(&g_an.lock);
+        took = g_an.sig[2] == HAL_SIG_AHD;
+        tries = g_an.sigs - sigs0;
+        pthread_mutex_unlock(&g_an.lock);
+    }
+    CHECK(took && tries == 3, "analog: a failed chip write tried again until it took (%d tries)", tries);
     analog_stop();
     CHECK(analog_pic_set(0, 0, 1) == ANALOG_EOFF && analog_coax_protocol(0, "auto") == ANALOG_EOFF, "analog: stopped");
 }

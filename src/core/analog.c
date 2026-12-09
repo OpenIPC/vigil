@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "analog.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +13,8 @@
 #include "log.h"
 
 #define CHANNELS 64
+#define SIG_TRIES   5               /* a kind the chip's write failed for: tried again that often */
+#define SIG_RETRY_S 2               /* ... this many seconds apart */
 
 /* A coax command: a key press, each one sent. */
 typedef struct {
@@ -40,6 +43,8 @@ static struct {
     unsigned        proto_dirty;                    /* bit `in` */
     int             sig[ANALOG_INPUTS];             /* HAL_SIG_* */
     unsigned        sig_dirty;                      /* bit `in` */
+    unsigned        sig_retry;                      /* bit `in`: its chip write failed, tried again */
+    int             sig_tries[ANALOG_INPUTS];
 } A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER };
 
 static const char *const k_cmd[HAL_COAX_CMDS] = {
@@ -179,6 +184,8 @@ int analog_signal_set(int in, int sig)
     if (rc == ANALOG_OK) {
         A.sig[in] = sig;
         A.sig_dirty |= 1u << in;
+        A.sig_retry &= ~(1u << in);
+        A.sig_tries[in] = 0;
         pthread_cond_signal(&A.cond);
     }
     pthread_mutex_unlock(&A.lock);
@@ -246,9 +253,18 @@ static int run_state(void)
             int sig = A.sig[in];
             A.sig_dirty &= ~(1u << in);
             pthread_mutex_unlock(&A.lock);
-            if (!A.ops.sig_set || A.ops.sig_set(in, sig) < 0)
-                vg_log("analog: input %d: signal %s refused", in + 1, analog_signal_name(sig));
+            int rc = A.ops.sig_set ? A.ops.sig_set(in, sig) : -1;
             pthread_mutex_lock(&A.lock);
+            /* The chip's write failed (I2C): tried again a few times, a
+             * while apart, unless another kind was asked meanwhile. */
+            if (rc == -2 && A.sig[in] == sig && !(A.sig_dirty & (1u << in)) && ++A.sig_tries[in] <= SIG_TRIES) {
+                A.sig_retry |= 1u << in;
+                vg_log("analog: input %d: signal %s not set (the chip's write failed), tried again", in + 1,
+                       analog_signal_name(sig));
+            } else {
+                if (rc < 0) vg_log("analog: input %d: signal %s refused", in + 1, analog_signal_name(sig));
+                A.sig_tries[in] = 0;
+            }
             return 1;
         }
     }
@@ -287,7 +303,17 @@ static void *worker(void *arg)
         while (!A.stop && !A.n && !any_state()) {
             A.busy = 0;
             pthread_cond_broadcast(&A.idle);
-            pthread_cond_wait(&A.cond, &A.lock);
+            if (!A.sig_retry) {
+                pthread_cond_wait(&A.cond, &A.lock);
+                continue;
+            }
+            struct timespec dl;
+            clock_gettime(CLOCK_REALTIME, &dl);
+            dl.tv_sec += SIG_RETRY_S;
+            if (pthread_cond_timedwait(&A.cond, &A.lock, &dl) == ETIMEDOUT) {
+                A.sig_dirty |= A.sig_retry;
+                A.sig_retry = 0;
+            }
         }
         if (A.stop) break;
         A.busy = 1;
@@ -313,7 +339,8 @@ int analog_start(const analog_ops_t *ops)
     A.stop = A.n = A.head = A.busy = 0;
     memset(A.last, 0, sizeof A.last);
     memset(A.pic_dirty, 0, sizeof A.pic_dirty);
-    A.proto_dirty = A.sig_dirty = 0;
+    A.proto_dirty = A.sig_dirty = A.sig_retry = 0;
+    memset(A.sig_tries, 0, sizeof A.sig_tries);
     pthread_mutex_unlock(&A.lock);
     if (pthread_create(&A.thr, NULL, worker, NULL)) return -1;
     A.running = 1;

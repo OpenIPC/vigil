@@ -204,21 +204,33 @@ static VI_CHN_ATTR_S chn_attr(int i)
 
 /* hi_afe: input `in`'s camera's picture changed (its own format in its
  * slot): its VI channel captures that, VPSS scales it to the encoder's
- * and the tile's as before. From the signal thread, under hi_afe's lock. */
-static void vi_resize(int in, unsigned w, unsigned h)
+ * and the tile's as before. From the signal thread, under hi_afe's lock.
+ * -1 when VI refused it: the channel back at its last size, enabled, and
+ * that size kept, for hi_afe to put the chip back. */
+static int vi_resize(int in, unsigned w, unsigned h)
 {
-    if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return;
-    if (w > vpss_max_w() || h > vpss_max_h() || (g_vi.in[in].w == w && g_vi.in[in].h == h)) return;
+    if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return 0;
+    if (g_vi.in[in].w == w && g_vi.in[in].h == h) return 0;
+    if (w > vpss_max_w() || h > vpss_max_h()) return -1;
+    unsigned ow = g_vi.in[in].w, oh = g_vi.in[in].h;
+    int chn = g_vi.in[in].chn;
+    VI_CHN_ATTR_S old = chn_attr(in);
     g_vi.in[in].w = w;
     g_vi.in[in].h = h;
-    int chn = g_vi.in[in].chn;
     VI_CHN_ATTR_S a = chn_attr(in);
     HI_S32 rc;
     HI_MPI_VI_DisableChn(chn);
-    if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS || (rc = HI_MPI_VI_EnableChn(chn)) != HI_SUCCESS)
-        fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u: 0x%x\n", in + 1, chn, w, h, rc);
-    else
+    if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) == HI_SUCCESS && (rc = HI_MPI_VI_EnableChn(chn)) == HI_SUCCESS) {
         fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u\n", in + 1, chn, w, h);
+        return 0;
+    }
+    fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u: 0x%x, back at %ux%u\n", in + 1, chn, w, h, rc, ow, oh);
+    g_vi.in[in].w = ow;
+    g_vi.in[in].h = oh;
+    HI_MPI_VI_DisableChn(chn);
+    HI_MPI_VI_SetChnAttr(chn, &old);
+    HI_MPI_VI_EnableChn(chn);
+    return -1;
 }
 
 static int vi_up(int rev)

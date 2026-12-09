@@ -58,7 +58,9 @@ unsigned hal_signal_caps(int in);
 int hal_signal_now(int in);
 /* The kind for input `in`: AUTO or any kind. One of hal_signal_caps's is
  * set up at once (may wait for the chip); another, or any while the input
- * is not up, is kept for the next set-up whose Mode carries it. 0, or -1. */
+ * is not up, is kept for the next set-up whose Mode carries it. 0; -1
+ * refused (no such input); -2 kept, but the chip's write failed (worth
+ * trying again). */
 int hal_signal_set(int in, int sig);
 
 /* ---- the picture ------------------------------------------------------------ */
