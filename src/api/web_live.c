@@ -305,7 +305,14 @@ static void tile_close(viewer_t *v, tile_t *t)
 static void tile_open(viewer_t *v, tile_t *t)
 {
     if (t->tap || !t->want) return;
-    int sub = t->sub && stream_tap_exists(t->ch, 1) ? 1 : 0;
+    /* The sub-stream where it gives video, or where neither does yet (a
+     * camera connecting): a sub-stream session that runs without video
+     * (an analog input whose platform starts none, "no sub-stream for
+     * capture input") beside a main stream that has it is no stream to
+     * wait for. */
+    int sub = t->sub && stream_tap_exists(t->ch, 1) &&
+                      (stream_tap_info(t->ch, 1, NULL, NULL) == 0 || stream_tap_info(t->ch, 0, NULL, NULL) != 0)
+                  ? 1 : 0;
     vg_codec_t c;
     if (stream_tap_info(t->ch, sub, NULL, &c) == 0 && !(v->codecs & codec_bit(c))) {
         vg_codec_t c2;
