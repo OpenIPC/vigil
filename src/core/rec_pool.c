@@ -910,6 +910,27 @@ static int fail(rec_pool_t *p, rec_pstate_t st, const char *fmt, const char *arg
 }
 
 /* Chunk files present, in a row from c000000, of the pool's size. */
+/* Is chunk `i`'s file there, at its full size? */
+static int chunk_whole(const rec_pool_t *p, uint32_t i)
+{
+    char path[300];
+    struct stat st;
+    rec_pool_chunk_path(p, i, path, sizeof path);
+    return stat(path, &st) == 0 && (uint64_t)st.st_size >= p->chunk_bytes;
+}
+
+/* Is any chunk file there from `from` up to `to`? */
+static int any_file(const rec_pool_t *p, uint32_t from, uint32_t to)
+{
+    char path[300];
+    struct stat st;
+    for (uint32_t i = from; i < to; ++i) {
+        rec_pool_chunk_path(p, i, path, sizeof path);
+        if (stat(path, &st) == 0) return 1;
+    }
+    return 0;
+}
+
 static uint32_t count_files(const rec_pool_t *p)
 {
     char path[300];
@@ -1068,8 +1089,12 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     rec_table_hdr_t *h = va && (!vb || ha.generation > hb.generation) ? &ha : &hb;
     rec_chunk_t *t = h == &ha ? ta : tb;
     /* The chunks cut off (now, or by a mount that stopped before the
-     * table was written): out of the table too, not kept as bad ones. */
-    if (have_table && (cut || (cfg->shrink && cfg->pool_mb && !readonly)) && h->n > files) h->n = files;
+     * table was written): out of the table too, not kept as bad ones.
+     * Only when every file past them is gone: one missing among others
+     * (a hole) is not a cut, and the chunks after it keep their video. */
+    if (have_table && (cut || (cfg->shrink && cfg->pool_mb && !readonly)) && h->n > files &&
+        !any_file(p, files, h->n))
+        h->n = files;
     if (have_table && h->n > n) n = h->n;
     if (tab_reserve(p, n ? n : 1) < 0) {
         pthread_mutex_unlock(&p->mu);
@@ -1084,8 +1109,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         memcpy(p->tab, t, (size_t)h->n * sizeof *t);
         for (uint32_t i = 0; i < h->n; ++i) p->known[i] = 1;
         for (uint32_t i = h->n; i < n; ++i) p->tab[i] = (rec_chunk_t){ .no = i };
-        /* Files gone since the save: their chunks cannot be read. */
-        for (uint32_t i = files; i < h->n; ++i) p->tab[i].state = RC_BAD;
+        /* Files gone since the save: their chunks cannot be read. Only
+         * those: the count of files stops at the first missing one, and
+         * the chunks past it whose files are whole keep their video. */
+        for (uint32_t i = files; i < h->n; ++i)
+            if (!chunk_whole(p, i)) p->tab[i].state = RC_BAD;
     } else {
         p->generation = 0;
         for (uint32_t i = 0; i < n; ++i) p->tab[i] = (rec_chunk_t){ .no = i };

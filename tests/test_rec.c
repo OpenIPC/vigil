@@ -678,6 +678,20 @@ static void test_pool_target_size(void)
     cfg = pool_cfg(dir, 1, 6);
     cfg.shrink = 1;
     CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "raised to 6 MiB: 6 chunks (%u)", p.n);
+    /* A chunk's file gone from the middle (not a cut): the chunks after
+     * it keep their video when it mounts again at its size. */
+    record(&p, &g_h264, 0, T0 + 400000000ull, 120);
+    rec_pool_unmount(&p);
+    int later0 = 0;
+    CHECK(mount_full(&p, &cfg) == 0, "mounted");
+    for (uint32_t i = 3; i < p.n; ++i) later0 += p.tab[i].state == RC_CLOSED;
+    rec_pool_unmount(&p);
+    rec_pool_chunk_path(&p, 2, path, sizeof path);
+    unlink(path);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "chunk 2's file gone: mounted, 6 chunks (%u): %s", p.n, p.why);
+    int later = 0;
+    for (uint32_t i = 3; i < p.n; ++i) later += p.tab[i].state == RC_CLOSED;
+    CHECK(later0 > 0 && later == later0, "the chunks after the hole keep their video (%d of %d)", later, later0);
     rec_pool_unmount(&p);
     rec_pool_free(&p);
     rm_rf(dir);

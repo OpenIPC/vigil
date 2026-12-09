@@ -297,13 +297,30 @@ int mgmt_backup_eject(const char *dest, char *err, size_t cap)
     return mgmt_disk_unmount(disk, err, cap);
 }
 
+/* A job starting: its place checked again, recording may have taken it
+ * since the job was queued. */
+static int check_hook(const char *dir, char *why, size_t cap, void *user)
+{
+    (void)user;
+    int (*fn)(const char *) = g_recorded;
+    if (!fn || !fn(dir)) return 0;
+    snprintf(why, cap, "recording uses %.150s now: backups never go where recording does", dir);
+    return -1;
+}
+
 /* A job ended: say so, and unmount its disk when asked (and no other
- * backup goes there). */
+ * backup goes there, and recording has not taken it meanwhile). */
 static void done_hook(bak_job_t *j, void *user)
 {
     (void)user;
     events_push(0, "backup to %.12s: %s", j->dest, bak_state_name(j->state));
     if (!j->eject || j->state != BAK_DONE || bak_busy(j->dir)) return;
+    int (*fn)(const char *) = g_recorded;
+    if (fn && fn(j->dir)) {
+        size_t l = strlen(j->msg);
+        snprintf(j->msg + l, sizeof j->msg - l, "; not unmounted: recording uses it now");
+        return;
+    }
     char err[200] = "", disk[32];
     int id = eject_disk(j->dest, disk, sizeof disk, err, sizeof err) < 0 ? -1 : mgmt_disk_unmount(disk, err,
                                                                                                     sizeof err);
@@ -325,7 +342,8 @@ static void done_hook(bak_job_t *j, void *user)
 
 int mgmt_backup_init(void)
 {
-    bak_cfg_t cfg = { .thread_init = thread_init, .pace = pace_hook, .done = done_hook, .avail = avail_hook };
+    bak_cfg_t cfg = { .thread_init = thread_init, .pace = pace_hook, .done = done_hook, .check = check_hook,
+                      .avail = avail_hook };
     /* No source here: the recording store sets it (bak_set_source). */
     return bak_start(&cfg);
 }

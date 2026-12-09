@@ -184,6 +184,20 @@ void test_sys_backup(void)
           "unmounted when done: %s (%s)", j.msg, fake_umounted);
     CHECK(mgmt_backup_eject("nas:office", err, sizeof err) == MGMT_EINVAL, "a share is not ejected: %s", err);
 
+    /* Queued behind another, its share taken by recording meanwhile: it
+     * fails as it starts, writing nothing there. */
+    g_f.piece_ms = 20;
+    r->eject = 0;
+    int first = mgmt_backup_start(r, "sdb1", err, sizeof err);
+    id = mgmt_backup_start(r, "nas:office", err, sizeof err);
+    CHECK(first > 0 && id > 0, "two queued: %s", err);
+    mgmt_backup_set_recorded(share_records);
+    g_f.piece_ms = 0;
+    CHECK(wait_bak((unsigned)id, 20, &j) == BAK_FAILED && strstr(j.msg, "recording uses"),
+          "the share taken by recording since: failed at its start (%s)", j.msg);
+    mgmt_backup_set_recorded(NULL);
+    wait_bak((unsigned)first, 20, &j);
+
     mgmt_stop();
     free(r);
     bak_set_source(NULL);

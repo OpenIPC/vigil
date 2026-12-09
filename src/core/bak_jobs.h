@@ -197,6 +197,9 @@ typedef struct {
     /* A job ended (any end), on the worker: eject, events. It may set
      * `ejected` and replace `msg`. */
     void (*done)(bak_job_t *j, void *user);
+    /* As a job starts: 0, or -1 with `why` when its place may not be
+     * written now (recording took it since it was queued). NULL: any. */
+    int (*check)(const char *dir, char *why, size_t cap, void *user);
     /* Free bytes under `dir` (tests); NULL: statvfs. */
     long long (*avail)(const char *dir, void *user);
     /* The writes (tests: a full disk); NULL: write(2). */
