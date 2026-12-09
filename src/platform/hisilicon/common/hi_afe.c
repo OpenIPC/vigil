@@ -50,6 +50,7 @@ static struct {
     /* The capture's side told of each input's picture after a change of
      * its format (hi_afe_on_input). */
     void          (*on_input)(int in, unsigned w, unsigned h);
+    unsigned        max_w, max_h;   /* hi_afe_max */
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -171,9 +172,15 @@ static void fmt_settle(int in, afe_fmt_t seen, const char *why)
         return;
     }
     if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
+        afe_fmt_t was = d->fmt[i];
         if (fmt_apply(in, seen, why, 1) == 0) {
-            g_afe.size_said[in] = AFE_FMT_NONE;
-            return;
+            unsigned w = 0, h = 0;
+            afe_input_size(d, i, &w, &h);
+            if (!g_afe.max_w || (w <= g_afe.max_w && h <= g_afe.max_h)) {
+                g_afe.size_said[in] = AFE_FMT_NONE;
+                return;
+            }
+            fmt_apply(in, was, "the capture's size", 1);    /* larger than the capture takes */
         }
         size_said(in, seen);
     }
@@ -230,6 +237,14 @@ int hi_afe_signal_set(int in, int sig)
     }
     pthread_mutex_unlock(&g_afe.lock);
     return rc;
+}
+
+void hi_afe_max(unsigned w, unsigned h)
+{
+    pthread_mutex_lock(&g_afe.lock);
+    g_afe.max_w = w;
+    g_afe.max_h = h;
+    pthread_mutex_unlock(&g_afe.lock);
 }
 
 void hi_afe_on_input(void (*cb)(int in, unsigned w, unsigned h))

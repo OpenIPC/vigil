@@ -419,6 +419,10 @@ static ASPECT_RATIO_E chn_video(int ch, vg_rect_t *r)
         *r = zw;
         return zw.w == g_ch[ch].tile.w && zw.h == g_ch[ch].tile.h ? ASPECT_RATIO_NONE : ASPECT_RATIO_MANUAL;
     }
+    /* An analog input fills its tile, as the stock DVR firmwares show
+     * them: its picture is the decoder's (1080N half its width, CVBS
+     * 4:3 woven), whose shape says nothing a tile should keep. */
+    if (CH_ANALOG(ch)) return ASPECT_RATIO_NONE;
     if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
         if (g_ch[ch].pic_w) *r = aspect_fit(&g_ch[ch].tile, (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h }, 2);
         return ASPECT_RATIO_AUTO;

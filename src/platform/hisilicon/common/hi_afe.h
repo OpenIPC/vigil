@@ -67,6 +67,9 @@ int hi_afe_signal_set(int in, int sig);
  * camera's own size: 960x1080 for 1080P in a 1080N Mode, 1280x720 for
  * 720P beside it), from the signal thread or a set; NULL none. */
 void hi_afe_on_input(void (*cb)(int in, unsigned w, unsigned h));
+/* The largest picture the capture takes from an input (0: any): a camera
+ * whose own picture is larger gets the Mode's format. */
+void hi_afe_max(unsigned w, unsigned h);
 /* Input `in`'s picture now: 0, or -1 (not in the plan). */
 int hi_afe_input_size(int in, unsigned *w, unsigned *h);
 

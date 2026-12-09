@@ -175,10 +175,11 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
     return a;
 }
 
-/* The largest picture an input may send in this plan: the plan's, or a
- * smaller camera's sent whole beside it (a 720P one in a 1080N Mode,
- * 1280 wide: hi_afe's slots), for VPSS's groups. */
-static unsigned vpss_max_w(void) { return g_vi.h >= 720 && g_vi.w < 1280 ? 1280 : g_vi.w; }
+/* The largest picture an input may send: the plan's. VPSS's groups are
+ * sized for it (a 1280-wide allowance for 720P cameras in a 1080N Mode
+ * left the AHB7004T-MH-V2's eighth encoder short of media memory), and
+ * hi_afe sends a smaller camera whole only within it (hi_afe_max). */
+static unsigned vpss_max_w(void) { return g_vi.w; }
 static unsigned vpss_max_h(void) { return g_vi.h; }
 
 /* Input i's VI channel at its own capture. */
@@ -476,6 +477,7 @@ int hi_cap_start(const hal_run_mode_t *m)
         g_up.bound_venc |= 1u << i;
     }
     if (!g_up.bound_venc) fprintf(stderr, SOC ": no encoder: the inputs are not recorded\n");
+    hi_afe_max(vpss_max_w(), vpss_max_h());
     hi_afe_on_input(vi_resize);
     hi_afe_signal_start();
     return 0;
