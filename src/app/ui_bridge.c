@@ -894,26 +894,37 @@ static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
  * settings are still generation `gen`. */
 static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, size_t cap)
 {
-    cfg();
     err[0] = 0;
-    if (gen && g_cfg_gen != gen) {
-        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
-        return -1;
-    }
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) {
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    config_get(c);
-    if (config_reorder_channels(c, order, n) < 0) {
-        snprintf(err, cap, "an analog input stays where the Mode puts it");
+    /* Over the configuration the window was opened on (gen), checked as
+     * it is saved: a save in between is not undone. */
+    unsigned now = config_get(c);
+    if (gen && now != gen) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        free(c);
+        return -1;
+    }
+    hal_mode_budget_t tmp;
+    chmode_row_t row;
+    config_mode_row(c, chmode_budget(hal_caps(), CHANNEL_MAX, &tmp), 0, &row, NULL, 0);
+    int r = config_reorder_channels(c, order, n, row.analog);
+    if (r < 0) {
+        snprintf(err, cap, "%s", r == CONFIG_REORDER_EANALOG ? "an analog input stays where the Mode puts it"
+                               : r == CONFIG_REORDER_ENOMEM  ? "out of memory" : "not a new order of the channels");
         free(c);
         return -1;
     }
     schema_errors_t e = { 0 };
-    config_rc_t rc = config_replace(c, &e);
+    config_rc_t rc = config_replace_at(c, now, &e);
     free(c);
+    if (rc == CONFIG_ESTALE) {
+        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        return -1;
+    }
     if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
         snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
         return -1;

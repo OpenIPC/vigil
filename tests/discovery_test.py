@@ -354,10 +354,16 @@ def main():
             check(opened[0] == "k33p-Old" and all(v == NEW for v in opened[1:5]),
                   "the channels' passwords are the new one, the other camera's kept: %s" %
                   ["NEW" if v == NEW else "PW" if v == PW else v for v in opened])
+        # And back, device 10 named twice (by MAC and by address): set once,
+        # the second said to be the same, not a failure with the old password.
+        st, doc, raw = api.call("GET", "/api/v1/discovery")
+        ip10 = [d["ip"] for d in doc["devices"] if d["mac"] == "02:00:00:00:00:10"][0]
         st, doc, raw = api.job("POST", "/api/v1/discovery/password",
-                               {"devices": devs4, "password": NEW, "new_password": PW})
+                               {"devices": devs4 + [ip10], "password": NEW, "new_password": PW})
         raw_all += raw
-        check(all(r["ok"] for r in doc["results"]), "and back: %s" % [(r["device"], r.get("message")) for r in doc["results"]])
+        rs = doc["results"]
+        check(len(rs) == 5 and all(r["ok"] for r in rs) and "same device" in rs[4].get("message", ""),
+              "and back, a device named twice set once: %s" % [(r["device"], r.get("message")) for r in rs])
 
         # A device entered by hand: tested, then put on a channel.
         refused = 5                     # the 4 wrong passwords of Change IP, and Set password's

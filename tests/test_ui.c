@@ -992,7 +992,7 @@ static int fake_chan_reorder(const int *order, int n, unsigned gen, char *err, s
     if (!c) return -1;
     config_get(c);
     schema_errors_t e = { 0 };
-    int r1 = config_reorder_channels(c, order, n);
+    int r1 = config_reorder_channels(c, order, n, 0);
     int rc = r1 == 0 && config_replace(c, &e) == CONFIG_OK ? 0 : -1;
     if (rc < 0) snprintf(err, cap, "refused (%d: %s %s)", r1, e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
     if (rc < 0) fprintf(stderr, "RO reorder: %s\n", err);
@@ -4275,7 +4275,7 @@ static void test_cameras(void)
         }
     }
     CHECK(rt[0] && rt[1] && rt[2] && rt[3], "a tile for each of the 4 channels");
-    CHECK(find("1  Gate 1", 0) && find("3  CAM3", 0) && find("4  Empty", 0), "named (CAMn without a name), or Empty");
+    CHECK(find("1  Gate 1", 0) && find("3  CAM 3", 0) && find("4  Empty", 0), "named (the camera's title without a name, as the list), or Empty");
     shot("channels_reorder");
     if (rt[0] && rt[3]) {
         int x0, y0, x2, y2;
@@ -4299,7 +4299,7 @@ static void test_cameras(void)
         click_obj(rt[2]);
         run(100);
     }
-    CHECK(find("2  CAM3", 0) && find("3  Yard", 0) && find("Apply saves the order", 1),
+    CHECK(find("2  CAM 3", 0) && find("3  Yard", 0) && find("Apply saves the order", 1),
           "two clicks traded 2 and 3: said to Apply");
     shot("channels_reorder_moved");
     click_text(LV_SYMBOL_REFRESH "  Reset");

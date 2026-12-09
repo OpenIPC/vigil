@@ -763,7 +763,7 @@ static void test_swap(const char *dir)
     snprintf(a_name, sizeof a_name, "%s", na);
     snprintf(b_name, sizeof b_name, "%s", nb);
     int order[5] = { 0, 1, 3, 4, 2 };
-    CHECK(config_reorder_channels(c, order, 5) == 0, "reordered");
+    CHECK(config_reorder_channels(c, order, 5, 0) == 0, "reordered");
     config_rec_ids(c, ids);
     CHECK(!strcmp(c->cameras[2].name, b_name) && !c->cameras[3].addr.protocol[0] && !strcmp(c->cameras[4].name, a_name) &&
               c->n_cameras == 5,
@@ -784,9 +784,31 @@ static void test_swap(const char *dir)
     CHECK(c->schedule[0].camera == 5 && !strcmp(c->rec_group[0].cameras, "3,5"), "schedule and groups follow (%d, %s)",
           c->schedule[0].camera, c->rec_group[0].cameras);
     int bad1[5] = { 2, 1, 0, 3, 4 }, bad2[5] = { 0, 1, 2, 2, 4 }, bad3[3] = { 0, 1, 5 };
-    CHECK(config_reorder_channels(c, bad1, 5) < 0 && config_reorder_channels(c, bad2, 5) < 0 &&
-              config_reorder_channels(c, bad3, 3) < 0 && !strcmp(c->cameras[2].name, b_name),
-          "an analog input moved, a channel twice, one out of range: refused, nothing changed");
+    CHECK(config_reorder_channels(c, bad1, 5, 0) == CONFIG_REORDER_EANALOG &&
+              config_reorder_channels(c, bad2, 5, 0) == CONFIG_REORDER_EORDER &&
+              config_reorder_channels(c, bad3, 3, 0) == CONFIG_REORDER_EORDER && !strcmp(c->cameras[2].name, b_name),
+          "an analog input moved, a channel twice, one out of range: refused, each said, nothing changed");
+    /* An empty channel the mode gives an analog input (no camera set up
+     * there yet) is the input's too: no IP camera takes it. */
+    {
+        int e = -1;
+        for (int k = 0; k < c->n_cameras && e < 0; ++k)
+            if (!c->cameras[k].addr.protocol[0]) e = k;
+        int ip = -1;
+        for (int k = 0; k < c->n_cameras && ip < 0; ++k)
+            if (c->cameras[k].addr.protocol[0] && !cam_is(&c->cameras[k].addr, "capture")) ip = k;
+        if (e >= 0 && ip >= 0) {
+            int ord[5] = { 0, 1, 2, 3, 4 };
+            ord[e] = ip;
+            ord[ip] = e;
+            CHECK(config_reorder_channels(c, ord, 5, e + 1) == CONFIG_REORDER_EANALOG,
+                  "an IP camera into an empty channel the mode keeps for an analog input: refused");
+            CHECK(config_reorder_channels(c, ord, 5, 0) == 0 && !c->cameras[ip].addr.protocol[0],
+                  "... and into an empty one it does not: done");
+        } else {
+            CHECK(0, "the test's channels: an empty one and an IP camera (%d %d)", e, ip);
+        }
+    }
     free(c);
 }
 

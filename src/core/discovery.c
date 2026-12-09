@@ -8,6 +8,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -319,6 +320,14 @@ static void job_result(int i, const disc_result_t *r)
         g_job.r[i] = *r;
         if (g_job.n < i + 1) g_job.n = i + 1;
     }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void job_result_get(int i, disc_result_t *r)
+{
+    pthread_mutex_lock(&g_lock);
+    if (i >= 0 && i < DISC_JOB_MAX) *r = g_job.r[i];
+    else memset(r, 0, sizeof *r);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1896,56 +1905,119 @@ static void run_edit(job_args_t *a)
     job_msg("%s", r.msg);
 }
 
-/* The cameras whose device is `d` and user `user` take `newpw` (the
- * configuration saved once); the channels changed (1-based) into `chs`.
- * Their count, or -1 (not saved). */
-static int follow_password(const disc_device_t *d, const char *user, const char *newpw, int *chs, int max)
+/* Is the configured host `host` the device at `ip`: the same address, or
+ * a name that resolves to it. */
+static int host_is(const char *host, const char *ip)
+{
+    if (!strcmp(host, ip)) return 1;
+    struct in_addr a;
+    if (!*host || inet_pton(AF_INET, host, &a) == 1) return 0;     /* another address */
+    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res = NULL;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0) return 0;
+    int same = 0;
+    for (const struct addrinfo *r = res; r && !same; r = r->ai_next) {
+        char t[INET_ADDRSTRLEN];
+        same = inet_ntop(AF_INET, &((const struct sockaddr_in *)r->ai_addr)->sin_addr, t, sizeof t) && !strcmp(t, ip);
+    }
+    freeaddrinfo(res);
+    return same;
+}
+
+/* The cameras whose device is `d`, logging in as `user` with the password
+ * just changed (`oldpw`: a channel with another password there logs in
+ * with another account, as Hikvision's ONVIF user beside its admin), take
+ * `newpw`, saved over the configuration they were read from (read again
+ * if another save came between). The channels changed (1-based) into
+ * `chs`; their count, or -1 (not saved). */
+static int follow_password(const disc_device_t *d, const char *user, const char *oldpw, const char *newpw, int *chs,
+                           int max)
 {
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return -1;
-    config_get(c);
-    int n = 0;
-    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
-        cam_addr_t *a = &c->cameras[i].addr;
-        const char *u = a->user[0] ? a->user : "admin";
-        if (!a->protocol[0] || strcmp(a->host, d->ip) || strcmp(u, user)) continue;
-        snprintf(a->password, sizeof a->password, "%s", newpw);
-        if (n < max) chs[n] = i + 1;
-        ++n;
-    }
-    int rc = n;
-    if (n) {
+    int rc = -1;
+    for (int tries = 0; tries < 3; ++tries) {
+        unsigned gen = config_get(c);
+        int n = 0;
+        for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+            cam_addr_t *a = &c->cameras[i].addr;
+            const char *u = a->user[0] ? a->user : "admin";
+            if (!a->protocol[0] || strcmp(u, user) || strcmp(a->password, oldpw) || !host_is(a->host, d->ip)) continue;
+            snprintf(a->password, sizeof a->password, "%s", newpw);
+            if (n < max) chs[n] = i + 1;
+            ++n;
+        }
+        rc = n;
+        if (!n) break;
         schema_errors_t e = { 0 };
-        config_rc_t r = config_replace(c, &e);
+        config_rc_t r = config_replace_at(c, gen, &e);
+        if (r == CONFIG_ESTALE) {
+            rc = -1;
+            continue;
+        }
         if (r != CONFIG_OK && r != CONFIG_EUNSYNCED) rc = -1;
+        break;
     }
     secret_wipe(c, sizeof *c);
     free(c);
     return rc;
 }
 
+/* `secret` (at least 3 bytes) in a device's own words made "***": a
+ * reply may say back what it was sent. */
+static void redact(char *msg, const char *secret)
+{
+    size_t n = secret ? strlen(secret) : 0;
+    if (n < 3) return;
+    for (char *p = strstr(msg, secret); p; p = strstr(p + 3, secret)) {
+        memmove(p + 3, p + n, strlen(p + n) + 1);
+        memcpy(p, "***", 3);
+    }
+}
+
 static void run_password(job_args_t *a)
 {
     static const unsigned can = DISC_NETIP | DISC_DHIP | DISC_ONVIF;
     const char *user = a->user[0] ? a->user : "admin";
+    char done_ip[DISC_JOB_MAX][16];
+    int done_i[DISC_JOB_MAX], n_done = 0;
     for (int i = 0; i < a->n && !g_stop; ++i) {
         disc_result_t r = { 0 };
         disc_device_t d;
         snprintf(r.key, sizeof r.key, "%s", a->items[i].key);
         job_msg("%d of %d", i + 1, a->n);
-        if (!table_find(a->items[i].key, &d)) {
+        if (disc_auth_wait() > 0) {
+            /* As a job started now would be: not one more try (and not
+             * one more refusal counted: EAUTH would be). */
+            r.rc = DISC_EINVAL;
+            snprintf(r.msg, sizeof r.msg, "not tried: too many wrong passwords, try again later");
+        } else if (!table_find(a->items[i].key, &d)) {
             r.rc = DISC_EINVAL;
             snprintf(r.msg, sizeof r.msg, "not found (search again)");
         } else {
             snprintf(r.ip, sizeof r.ip, "%s", d.ip);
+            int dup = -1;
+            for (int k = 0; k < n_done && dup < 0; ++k)
+                if (!strcmp(done_ip[k], d.ip)) dup = done_i[k];
+            if (dup >= 0) {
+                /* Named twice (by address and by MAC): once is enough. */
+                disc_result_t was;
+                job_result_get(dup, &was);
+                r.rc = was.rc == DISC_EAUTH ? DISC_EINVAL : was.rc;    /* one refusal, counted once */
+                r.proto = was.proto;
+                snprintf(r.msg, sizeof r.msg, "the same device as above");
+                r.done = 1;
+                job_result(i, &r);
+                continue;
+            }
+            snprintf(done_ip[n_done], sizeof done_ip[n_done], "%s", d.ip);
+            done_i[n_done++] = i;
             unsigned order[DISC_NPROTO];
-            int no = proto_order(&d, a->proto, order), tried = 0;
+            int no = proto_order(&d, a->proto, order);
             r.rc = DISC_EUNSUPPORTED;
             snprintf(r.msg, sizeof r.msg, "%s", a->proto ? "it did not answer that protocol" : "no protocol it answered can set it");
             for (int p = 0; p < no; ++p) {
                 if (!(order[p] & can)) continue;
                 char err[96] = "";
-                ++tried;
                 r.proto = order[p];
                 r.rc = order[p] == DISC_NETIP  ? disc_netip_set_password(&d, user, a->pass, a->newpw, err, sizeof err)
                      : order[p] == DISC_DHIP   ? disc_dahua_set_password(&d, user, a->pass, a->newpw, err, sizeof err)
@@ -1954,10 +2026,25 @@ static void run_password(job_args_t *a)
                 /* A wrong password is wrong over the others too (and
                  * counts toward a lock-out): no other is tried. */
                 if (r.rc == DISC_OK || r.rc == DISC_EAUTH || r.rc == DISC_EINVAL) break;
+                if (r.rc == DISC_EUNSUPPORTED) continue;
+                /* Failed on the way: the camera may have taken the new
+                 * password before its answer was lost. Whether it is in
+                 * force decides; the old one tried elsewhere only when it
+                 * is not. */
+                char e2[96] = "";
+                disc_rc_t chk = disc_login_check(&d, order[p], user, a->newpw, e2, sizeof e2);
+                if (chk == DISC_OK) {
+                    r.rc = DISC_OK;
+                    break;
+                }
+                if (chk != DISC_EAUTH) {
+                    snprintf(r.msg, sizeof r.msg, "no answer after the change (%.40s): whether it took is not known, log in to see",
+                             err);
+                    break;
+                }
             }
-            (void)tried;
             if (r.rc == DISC_OK) {
-                int chs[4], k = follow_password(&d, user, a->newpw, chs, 4);
+                int chs[4], k = follow_password(&d, user, a->pass, a->newpw, chs, 4);
                 if (k > 0) {
                     size_t l = (size_t)snprintf(r.msg, sizeof r.msg, "set; channel");
                     for (int j = 0; j < k && j < 4 && l < sizeof r.msg; ++j)
@@ -1965,11 +2052,16 @@ static void run_password(job_args_t *a)
                     if (l < sizeof r.msg) snprintf(r.msg + l, sizeof r.msg - l, " uses it now");
                     r.channel = chs[0];
                 } else if (k < 0) {
-                    snprintf(r.msg, sizeof r.msg, "set; its channel's password not saved: change it there");
+                    /* Set on the camera, not here: its channel cannot log in
+                     * any more until it is changed there too. */
+                    r.rc = DISC_EPROTO;
+                    snprintf(r.msg, sizeof r.msg, "set on the camera; its channel's password not saved here: change it there");
                 } else {
                     snprintf(r.msg, sizeof r.msg, "set");
                 }
             }
+            redact(r.msg, a->newpw);
+            redact(r.msg, a->pass);
         }
         r.done = 1;
         job_result(i, &r);

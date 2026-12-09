@@ -113,7 +113,8 @@ typedef struct {
     char           queue[QUEUE_MAX][24];
     int            q_n, q_i, q_ok, q_fail, q_ch, q_replace, q_wait;
     char           q_err[96];
-    int            pick_ch;         /* "Add to..." menu: the device's index */
+    int            pick_ch;         /* "Add to..." menu: the device's index when opened */
+    char           pick_key[32];    /* ... and its key: the list may be sorted again meanwhile */
     unsigned       gen;
     /* Each channel's streams (main, sub) in kbit/s: averaged, and as shown. */
     double         bw_avg[UI_MAX_CHANNELS][2];
@@ -470,7 +471,7 @@ static void pick_cb(lv_event_t *e)
     chans_t *c = lv_event_get_user_data(e);
     int ch = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     ui_popup_close();
-    if (c->pick_ch >= 0 && c->pick_ch < c->n_dev) assign_start(c, c->dev[c->pick_ch].key, ch, 0);
+    if (c->pick_key[0]) assign_start(c, c->pick_key, ch, 0);
 }
 
 /* "Add to...": the empty channels, in a small menu by the button. */
@@ -479,6 +480,8 @@ static void add_to_cb(lv_event_t *e)
     chans_t *c = lv_event_get_user_data(e);
     lv_obj_t *btn = lv_event_get_target(e);
     c->pick_ch = (int)(intptr_t)lv_obj_get_user_data(btn);
+    c->pick_key[0] = 0;
+    if (c->pick_ch >= 0 && c->pick_ch < c->n_dev) snprintf(c->pick_key, sizeof c->pick_key, "%s", c->dev[c->pick_ch].key);
     lv_area_t a;
     lv_obj_get_coords(btn, &a);
     lv_point_t at = { a.x1, a.y2 };
@@ -1243,6 +1246,7 @@ static struct {
     char              have[UI_MAX_CHANNELS];   /* by channel: its picture is set (1) or will not come (-1) */
     lv_image_dsc_t    dsc[UI_MAX_CHANNELS];     /* by channel */
     lv_timer_t       *timer;
+    unsigned  gen;              /* the configuration the window opened on */
 } g_ro;
 
 static int ro_local(int ch) { return g_ro.c && slot_local(g_ro.c, ch); }
@@ -1257,7 +1261,7 @@ static void ro_tile_set(int pos)
     /* The name the Channels list shows, else CAMn. */
     if (empty) snprintf(name, sizeof name, "Empty");
     else slot_value(g_ro.c, ch, "name", name, sizeof name);
-    if (!empty && !name[0]) ui_chan_ref(ch, name, sizeof name);
+    if (!empty && !name[0]) ui_chan_title(ch, name, sizeof name);    /* the camera's title, else CAMn */
     char num[96];
     snprintf(num, sizeof num, "%d  %s%s", pos + 1, ro_local(ch) ? LV_SYMBOL_EYE_CLOSE " " : "", name);
     label_set(g_ro.name[pos], num, empty ? UI_C(TEXT2) : UI_C(TEXT));
@@ -1434,7 +1438,9 @@ static void ro_apply_cb(lv_event_t *e)
         return;
     }
     char err[96] = "";
-    if (M()->chan_reorder(g_ro.order, g_ro.n, c->gen, err, sizeof err) < 0) {
+    /* Over the channels the window opened on: the page may have been
+     * rebuilt meanwhile (c->gen moved), the tiles not. */
+    if (M()->chan_reorder(g_ro.order, g_ro.n, g_ro.gen, err, sizeof err) < 0) {
         ui_toast(UI_TOAST_BAD, "Not reordered: %s", err[0] ? err : "error");
         return;
     }
@@ -1453,6 +1459,7 @@ static void reorder_cb(lv_event_t *e)
     chans_t *c = lv_event_get_user_data(e);
     if (!M()->chan_reorder) return;
     memset(&g_ro, 0, sizeof g_ro);
+    g_ro.gen = M()->config_generation ? M()->config_generation() : 0;
     g_ro.c = c;
     g_ro.n = n_channels();
     g_ro.sel = g_ro.drag = g_ro.over = -1;
@@ -2992,7 +2999,14 @@ static void pw_poll_cb(lv_timer_t *t)
     (void)t;
     if (!g_pw.job || !M()->disc_job) return;
     M()->disc_job(&g_pw.jb);
-    if (g_pw.jb.id != g_pw.job) return;
+    if (g_pw.jb.id != g_pw.job) {
+        /* Another job (a search, another client's) took its place: its
+         * results are gone, the window usable again. */
+        g_pw.job = 0;
+        label_set(g_pw.status, "The results were lost: another search or job started. Check the cameras.", UI_C(WARN));
+        lv_obj_remove_state(g_pw.run, LV_STATE_DISABLED);
+        return;
+    }
     pw_results();
     if (g_pw.jb.running) return;
     g_pw.job = 0;
@@ -3094,6 +3108,11 @@ static void setpw_open(chans_t *c)
     lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);           /* until a job runs */
     g_pw.table = table_rows(box, -1);
     lv_obj_set_height(g_pw.table, LV_SIZE_CONTENT);
+    /* A long batch scrolls inside: the window keeps its buttons on the
+     * screen. */
+    lv_obj_set_style_max_height(box, UI_PX(180), 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(box, LV_DIR_VER);
     lv_obj_t *row = row_box(panel, VG_SPACE_MD);
     g_pw.status = ui_label(row, "", VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(g_pw.status, 1);

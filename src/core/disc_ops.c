@@ -1,6 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disc_ops.c — ONVIF, Dahua RPC2 and NETIP calls on one device (see
- * disc_ops.h). */
+ * disc_ops.h).
+ *
+ * Where the calls come from:
+ *   ONVIF   the Device service's specification (GetUsers, SetUser,
+ *           SetNetworkInterfaces...), with WS-UsernameToken.
+ *   NETIP   XM's protocol as OpenIPC/python-dvr speaks it (login 1000,
+ *           config get/set 1042/1040, ModifyPassword 1488 with the
+ *           "sofia" MD5 of the old and new password, changePasswd
+ *           there); the replies' Ret codes as XM's firmwares answer.
+ *   Dahua   RPC2 as the camera's own web page calls it (global.login's
+ *           two steps, userManager.modifyPassword with the passwords as
+ *           Dahua keeps them, MD5(user:realm:password) in capitals);
+ *           modifyPassword not checked on a camera yet. */
 #define _DEFAULT_SOURCE
 #include <ctype.h>
 #include <errno.h>
@@ -678,6 +690,14 @@ static disc_rc_t dahua_login(const disc_device_t *d, const char *user, const cha
         cJSON_Delete(session);
         return DISC_EUNSUPPORTED;
     }
+    /* The realm goes into the password's hash later (modifyPassword):
+     * one cut short there would be another realm. */
+    if (strlen(realm->valuestring) >= realm_cap) {
+        snprintf(err, errcap, "RPC2_Login: a realm of %zu bytes", strlen(realm->valuestring));
+        cJSON_Delete(a);
+        cJSON_Delete(session);
+        return DISC_EUNSUPPORTED;
+    }
     snprintf(realm_out, realm_cap, "%s", realm->valuestring);
     char hash[33];
     disc_dahua_hash(user, pass, realm->valuestring, rnd->valuestring, hash);
@@ -924,14 +944,13 @@ static disc_rc_t xm_login(xm_t *x, const disc_device_t *d, const char *user, con
 disc_rc_t disc_netip_tcp_set_ip(const disc_device_t *d, const char *ip, const char *mask, const char *gw,
                                 const char *user, const char *pass, char *err, size_t errcap)
 {
-    char hip[16], hmask[16], hgw[16], hash[9], req[512];
+    char hip[16], hmask[16], hgw[16], req[512];
     if (disc_netip_iphex(ip, hip, sizeof hip) < 0 || disc_netip_iphex(mask, hmask, sizeof hmask) < 0 ||
         (gw[0] && disc_netip_iphex(gw, hgw, sizeof hgw) < 0)) {
         snprintf(err, errcap, "bad address, mask or gateway");
         return DISC_EINVAL;
     }
     if (!user || !*user) user = "admin";
-    (void)hash;
     xm_t x;
     disc_rc_t rc = xm_login(&x, d, user, pass, err, errcap);
     if (rc != DISC_OK) return rc;
@@ -1011,8 +1030,13 @@ disc_rc_t disc_netip_set_password(const disc_device_t *d, const char *user, cons
     cJSON_Delete(o);
     wipe(oh, sizeof oh);
     wipe(nh, sizeof nh);
-    cJSON *a = text ? xm_call(&x, 1488, text, &rc, err, errcap) : NULL;
-    if (text) wipe(text, strlen(text));
+    if (!text) {                        /* nothing sent: not the login's "ok" */
+        close(x.fd);
+        snprintf(err, errcap, "out of memory");
+        return DISC_EPROTO;
+    }
+    cJSON *a = xm_call(&x, 1488, text, &rc, err, errcap);
+    wipe(text, strlen(text));
     free(text);
     close(x.fd);
     if (!a) return rc;
@@ -1035,11 +1059,12 @@ disc_rc_t disc_dahua_set_password(const disc_device_t *d, const char *user, cons
 {
     if (!user || !*user) user = "admin";
     if (!pass) pass = "";
-    char realm[96];
+    char realm[256];
     cJSON *session = NULL;
     disc_rc_t rc = dahua_login(d, user, pass, &session, realm, sizeof realm, err, errcap);
     if (rc != DISC_OK) return rc;
-    char buf[512], ho[33], hn[33];
+    /* user (64) + realm (256) + a password (128): always fits */
+    char buf[CAM_USER_MAX + 256 + CAM_PASS_MAX + 4], ho[33], hn[33];
     snprintf(buf, sizeof buf, "%s:%s:%s", user, realm, pass);
     md5_upper(buf, ho);
     snprintf(buf, sizeof buf, "%s:%s:%s", user, realm, newpw);
@@ -1082,20 +1107,28 @@ disc_rc_t disc_onvif_set_password(const disc_device_t *d, const char *user, cons
     disc_rc_t rc = soap(&o, o.path, "<tds:GetUsers/>", 1, &r, "GetUsers", err, errcap);
     if (rc != DISC_OK) return rc;
     /* The user's own entry (each a Username, then its UserLevel): its
-     * level, kept. */
-    char level[32] = "";
+     * level, kept. The name as the reply writes it (XML-escaped); a level
+     * not found, or not one ONVIF has, is not guessed: nothing is set. */
+    char eu[CAM_USER_MAX * 6 + 1], ep[CAM_PASS_MAX * 6 + 1], level[32] = "";
+    xml_escape(user, eu, sizeof eu);
     for (const char *u = strstr(r.body, "Username>"); u && !level[0]; u = strstr(u + 9, "Username>")) {
         const char *v = u + 9, *e = strchr(v, '<');
-        if (!e || (size_t)(e - v) != strlen(user) || strncmp(v, user, strlen(user))) continue;
+        if (!e || (size_t)(e - v) != strlen(eu) || strncmp(v, eu, strlen(eu))) continue;
         const char *l = strstr(e, "UserLevel>");
         const char *le = l ? strchr(l + 10, '<') : NULL;
         if (le && le - (l + 10) < (long)sizeof level) snprintf(level, sizeof level, "%.*s", (int)(le - (l + 10)), l + 10);
     }
     free(r.body);
-    if (!level[0]) snprintf(level, sizeof level, "Administrator");
-    char eu[256], ep[512], body[1024];
-    xml_escape(user, eu, sizeof eu);
+    static const char *const levels[] = { "Administrator", "Operator", "User", "Anonymous", "Extended" };
+    int known = 0;
+    for (size_t i = 0; i < sizeof levels / sizeof levels[0]; ++i) known |= !strcmp(level, levels[i]);
+    if (!known) {
+        snprintf(err, errcap, "GetUsers: %s's level %s; nothing changed", user, level[0] ? "is not ONVIF's" : "not found");
+        return DISC_EPROTO;
+    }
+    char body[sizeof eu + sizeof ep + 256];
     xml_escape(newpw, ep, sizeof ep);
+    /* sized for every character escaped: nothing is cut */
     snprintf(body, sizeof body,
              "<tds:SetUser><tds:User><tt:Username>%s</tt:Username><tt:Password>%s</tt:Password>"
              "<tt:UserLevel>%s</tt:UserLevel></tds:User></tds:SetUser>", eu, ep, level);
@@ -1106,4 +1139,38 @@ disc_rc_t disc_onvif_set_password(const disc_device_t *d, const char *user, cons
     free(r.body);
     err[0] = 0;
     return DISC_OK;
+}
+
+disc_rc_t disc_login_check(const disc_device_t *d, unsigned proto, const char *user, const char *pass, char *err,
+                           size_t errcap)
+{
+    if (!user || !*user) user = "admin";
+    if (!pass) pass = "";
+    if (proto == DISC_NETIP) {
+        xm_t x;
+        disc_rc_t rc = xm_login(&x, d, user, pass, err, errcap);
+        if (rc == DISC_OK) close(x.fd);
+        return rc;
+    }
+    if (proto == DISC_DHIP) {
+        char realm[256];
+        cJSON *session = NULL;
+        disc_rc_t rc = dahua_login(d, user, pass, &session, realm, sizeof realm, err, errcap);
+        cJSON_Delete(session);
+        return rc;
+    }
+    if (proto == DISC_ONVIF) {
+        onvif_t o;
+        if (!d->xaddr[0] || onvif_init(&o, d->xaddr, d, user, pass) < 0) {
+            snprintf(err, errcap, "no ONVIF service address");
+            return DISC_EUNSUPPORTED;
+        }
+        onvif_clock(&o);
+        disc_http_t r;
+        disc_rc_t rc = soap(&o, o.path, "<tds:GetUsers/>", 1, &r, "GetUsers", err, errcap);
+        if (rc == DISC_OK) free(r.body);
+        return rc;
+    }
+    snprintf(err, errcap, "not a protocol to log in with");
+    return DISC_EUNSUPPORTED;
 }

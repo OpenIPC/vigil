@@ -122,6 +122,12 @@ disc_rc_t disc_dahua_set_password(const disc_device_t *d, const char *user, cons
 disc_rc_t disc_onvif_set_password(const disc_device_t *d, const char *user, const char *pass, const char *newpw,
                                   char *err, size_t errcap);
 
+/* Whether `user` logs in with `pass` over `proto` (DISC_NETIP, DISC_DHIP,
+ * DISC_ONVIF): DISC_OK, DISC_EAUTH, or why it could not tell. After a
+ * password change whose answer was lost: whether the new one is in force. */
+disc_rc_t disc_login_check(const disc_device_t *d, unsigned proto, const char *user, const char *pass, char *err,
+                           size_t errcap);
+
 /* Exposed for tests: the WS-Security header for user/pass at `created`
  * ("2026-11-26T12:00:00Z") with the raw 16-byte `nonce`. */
 int disc_wsse_header(const char *user, const char *pass, const char *created, const unsigned char nonce[16],

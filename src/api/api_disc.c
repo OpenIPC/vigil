@@ -202,7 +202,13 @@ static int answer_job(struct mg_connection *conn, unsigned id, int wait_ms)
         if (j->id != id || !j->running || waited >= wait_ms) break;
         usleep(100 * 1000);
     }
-    int running = j->id == id && j->running;
+    if (j->id != id) {
+        /* Another job (another client's) took its place before it was
+         * read: not that one's results as if they were this one's. */
+        free(j);
+        return send_error(conn, 409, "a newer discovery job took this one's place; its results are gone", NULL);
+    }
+    int running = j->running;
     cJSON *doc = job_json(j);
     free(j);
     return send_json(conn, running ? 202 : 200, doc);

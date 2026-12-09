@@ -761,6 +761,9 @@ int config_import_text(const char *text, size_t len, config_secret_fn fn, void *
  * as config_put_json checks a document, saved (the passwords sealed with
  * the key in force), then in force. */
 config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
+/* The same, only over generation `gen` (config_get's): CONFIG_ESTALE,
+ * nothing saved, when another write came after it. 0: whatever is there. */
+config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_errors_t *errs);
 
 /* Channel `ch`'s analog picture (seven values, cameras[].pic; NULL: kept)
  * and coax protocol (NULL: kept), saved as config_put_json saves a

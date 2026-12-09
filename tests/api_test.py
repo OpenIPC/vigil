@@ -269,8 +269,9 @@ def dvr_mode(vigild):
               cams[4]["rec_id"] == 2 and cams[5]["rec_id"] == 1,
               "DVR: order: B on 5, A on 6, their recordings with them (%s %s)" % (st, od))
         bad = [api.json("POST", "/api/v1/channels/order", {"order": o})[0]
-               for o in ([2, 1, 3, 4, 5, 6], [1, 2, 3, 4, 5, 5], [1, 2, 3, 4, 5, 7], [])]
-        check(bad == [409, 400, 400, 400], "DVR: order: an analog input moved 409, a bad list 400 (%s)" % bad)
+               for o in ([2, 1, 3, 4, 5, 6], [1, 2, 3, 4, 5, 5], [1, 2, 3, 4, 5, 7], [], [1, 2, 3, 4, 6, 5.5])]
+        check(bad == [409, 400, 400, 400, 400],
+              "DVR: order: an analog input moved 409, a bad list (one not a whole number too) 400 (%s)" % bad)
         api.json("POST", "/api/v1/channels/order", {"order": [1, 2, 3, 4, 6, 5]})
         # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
         bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]

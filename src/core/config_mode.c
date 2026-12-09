@@ -265,27 +265,36 @@ static int empty_slots(vigil_config_t *c, int to)
     return ok ? 0 : -1;
 }
 
-int config_reorder_channels(vigil_config_t *c, const int *order, int n)
+/* Channel k is an analog input's: its capture camera, or empty below the
+ * mode's analog inputs. */
+static int analog_slot(const vigil_config_t *c, int k, int analog)
 {
-    if (!order || n < 1 || n > CHANNEL_MAX) return -1;
+    const cam_addr_t *a = &c->cameras[k].addr;
+    if (k < c->n_cameras && a->protocol[0]) return cam_is(a, "capture");
+    return k < analog;
+}
+
+int config_reorder_channels(vigil_config_t *c, const int *order, int n, int analog)
+{
+    if (!order || n < 1 || n > CHANNEL_MAX) return CONFIG_REORDER_EORDER;
     char used[CHANNEL_MAX] = { 0 };
     for (int i = 0; i < n; ++i) {
         int o = order[i];
-        if (o < 0 || o >= n || used[o]) return -1;
+        if (o < 0 || o >= n || used[o]) return CONFIG_REORDER_EORDER;
         used[o] = 1;
-        /* An analog input's place is the Mode's: it stays, and no other
-         * camera takes it. */
-        int cap_i = i < c->n_cameras && cam_is(&c->cameras[i].addr, "capture");
-        int cap_o = o < c->n_cameras && cam_is(&c->cameras[o].addr, "capture");
-        if ((cap_i || cap_o) && o != i) return -1;
     }
+    /* An analog input's place is the Mode's: it stays, and no other
+     * camera takes it. */
+    for (int i = 0; i < n; ++i)
+        if (order[i] != i && (analog_slot(c, i, analog) || analog_slot(c, order[i], analog)))
+            return CONFIG_REORDER_EANALOG;
     int oid[CHANNEL_MAX];
     config_rec_ids(c, oid);
     config_camera_t *was = malloc(sizeof *was * (size_t)n);
-    if (!was) return -1;
+    if (!was) return CONFIG_REORDER_ENOMEM;
     if (empty_slots(c, n) < 0) {
         free(was);
-        return -1;
+        return CONFIG_REORDER_ENOMEM;
     }
     memcpy(was, c->cameras, sizeof *was * (size_t)n);
     int map[CHANNEL_MAX];

@@ -160,6 +160,9 @@ static void *worker(void *arg)
     (void)arg;
     pthread_mutex_lock(&g_mu);
     for (;;) {
+        /* Stopping: the pictures still queued would never be shown (a
+         * camera's JPEG is a network round trip each), not taken. */
+        if (g_quit) break;
         int k = -1, ow = 0;
         for (int o = 0; o < OWNERS && k < 0; ++o)
             for (int i = 0; i < g_ns[o] && k < 0; ++i)
@@ -169,7 +172,6 @@ static void *worker(void *arg)
                     g_pics[o][i].state = 2;     /* this worker's */
                 }
         if (k < 0) {
-            if (g_quit) break;
             pthread_cond_wait(&g_cv, &g_mu);
             continue;
         }

@@ -1569,6 +1569,19 @@ static int slot_start(int i, const channels_config_t *cfg)
     return 0;
 }
 
+void channels_stop_slots(const char which[CHANNEL_MAX])
+{
+    pthread_once(&g_once, locks_init);
+    int was[CHANNEL_MAX] = { 0 };
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!which[i] || !g_ch[i].active) continue;
+        was[i] = 1;
+        slot_stop(&g_ch[i]);                /* all at once: each may wait for a source's timeout */
+    }
+    for (int i = 0; i < CHANNEL_MAX; ++i)
+        if (was[i]) slot_teardown(&g_ch[i]);
+}
+
 int channels_apply(const channels_config_t *cfg)
 {
     const hal_caps_t *caps = hal_caps();

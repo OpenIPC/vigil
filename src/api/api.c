@@ -680,7 +680,7 @@ static int handle_order(struct mg_connection *conn)
         cJSON_Delete(j);
         return send_error(conn, 500, "out of memory", NULL);
     }
-    config_get(c);
+    unsigned gen = config_get(c);
     /* The channels there are: the Mode's (analog and IP), else the
      * platform's most; the cameras set up count anyway. */
     int most = c->mode.analog + c->mode.ip;
@@ -692,7 +692,8 @@ static int handle_order(struct mg_connection *conn)
     char seen[CHANNEL_MAX + 1] = { 0 };
     for (int i = 0; ok && i < n; ++i) {
         const cJSON *v = cJSON_GetArrayItem(jo, i);
-        int k = cJSON_IsNumber(v) ? v->valueint : 0;
+        /* a whole number only: 2.5 is not channel 2 */
+        int k = cJSON_IsNumber(v) && v->valuedouble == (double)v->valueint ? v->valueint : 0;
         ok = k >= 1 && k <= n && !seen[k];
         if (ok) seen[k] = 1, order[i] = k - 1;
     }
@@ -702,13 +703,20 @@ static int handle_order(struct mg_connection *conn)
         return send_error(conn, 400, "\"order\": the channel numbers 1 to n, each once, n at most the channels there are",
                           NULL);
     }
-    if (config_reorder_channels(c, order, n) < 0) {
+    hal_mode_budget_t tmp;
+    chmode_row_t row;
+    config_mode_row(c, chmode_budget(hal_caps(), CHANNEL_MAX, &tmp), 0, &row, NULL, 0);
+    int r = config_reorder_channels(c, order, n, row.analog);
+    if (r < 0) {
         free(c);
-        return send_error(conn, 409, "an analog input stays where the Mode puts it", NULL);
+        return r == CONFIG_REORDER_EANALOG ? send_error(conn, 409, "an analog input stays where the Mode puts it", NULL)
+             : r == CONFIG_REORDER_ENOMEM  ? send_error(conn, 500, "out of memory", NULL)
+                                           : send_error(conn, 400, "\"order\": not a new order of the channels", NULL);
     }
     schema_errors_t e = { 0 };
-    config_rc_t rc = config_replace(c, &e);
+    config_rc_t rc = config_replace_at(c, gen, &e);
     free(c);
+    if (rc == CONFIG_ESTALE) return send_error(conn, 409, "the configuration changed meanwhile: ask again", &e);
     if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) return send_error(conn, 400, "not saved", &e);
     vg_log("api: channels reordered");
     cJSON *o = cJSON_CreateObject(), *a = o ? cJSON_AddArrayToObject(o, "order") : NULL;
