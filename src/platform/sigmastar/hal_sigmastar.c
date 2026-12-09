@@ -2117,27 +2117,298 @@ int hal_buzzer(int on)
 
 /* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
  *
- * Not here yet. The i2m display reads nothing back (MI_DISP_GetScreenFrame
- * answers an error without looking: hal_display_grab, above), so a stream
- * of the screen would be the zero channel's own composition (kvm.c) fed
- * to MI_VENC, a picture copied each time; MI_VENC's JPEG encoder could
- * take the zero channel's pictures. Neither is written: no SSR621Q board
- * was at hand to run them. */
+ * The i2m display reads nothing back (MI_DISP_GetScreenFrame answers an
+ * error without looking: hal_display_grab, above), so the stream is the
+ * zero channel's own picture (kvm.c: the decoders' pictures and the UI,
+ * composed on the CPU) handed over through hal_zero_push and encoded by
+ * MI_VENC: each picture copied into an encoder input buffer, as NV12 in
+ * video range, and the access units read back by a thread of its own.
+ *
+ * libmi_venc.so is opened when first wanted, not linked: an image without
+ * it (or without open_mi_venc loaded) has the stream say why, and the rest
+ * of vigild runs as before. MI_VENC's JPEG encoder is not used: the
+ * pictures the zero channel sends are encoded in software. */
+#include <dlfcn.h>
+#include <sys/select.h>
+#include <unistd.h>
+
+#include "mi_venc.h"
+
+#define ZV          0               /* the encoder channel: vigild has no other */
+#define ZV_MAX_W    1920
+#define ZV_MAX_H    1080
+
+static struct {
+    void *lib;
+    const char *why;                /* why it cannot open: "" it can */
+    MI_S32 (*create)(MI_VENC_CHN, MI_VENC_ChnAttr_t *);
+    MI_S32 (*destroy)(MI_VENC_CHN);
+    MI_S32 (*start)(MI_VENC_CHN);
+    MI_S32 (*stop)(MI_VENC_CHN);
+    MI_S32 (*devid)(MI_VENC_CHN, MI_U32 *);
+    MI_S32 (*query)(MI_VENC_CHN, MI_VENC_ChnStat_t *);
+    MI_S32 (*get)(MI_VENC_CHN, MI_VENC_Stream_t *, MI_S32);
+    MI_S32 (*release)(MI_VENC_CHN, MI_VENC_Stream_t *);
+    MI_S32 (*getfd)(MI_VENC_CHN);
+    MI_S32 (*closefd)(MI_VENC_CHN);
+} g_vl;
+
+static struct {
+    int            on;
+    volatile int   quit;
+    hal_zero_cfg_t cfg;
+    hal_cap_cb     cb;
+    void          *user;
+    MI_SYS_ChnPort_t in;            /* the encoder's input port */
+    pthread_t      th;
+    uint8_t       *buf;
+    size_t         cap;
+    int            discont;
+    unsigned char  ly[256], lc[256];    /* full range to video range */
+} g_zs;
+
+static pthread_mutex_t g_zs_lock = PTHREAD_MUTEX_INITIALIZER;   /* push against stop */
+
+static int venc_open(void)
+{
+    if (g_vl.lib) return 0;
+    if (g_vl.why) return -1;
+    void *h = dlopen("libmi_venc.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) {
+        g_vl.why = "libmi_venc.so is not on this image (the SDK's video encoder library)";
+        fprintf(stderr, "sigmastar: zero channel: %s: %s\n", g_vl.why, dlerror());
+        return -1;
+    }
+#define SYM(f, n) (*(void **)&g_vl.f = dlsym(h, n))
+    if (!SYM(create, "MI_VENC_CreateChn") || !SYM(destroy, "MI_VENC_DestroyChn") ||
+        !SYM(start, "MI_VENC_StartRecvPic") || !SYM(stop, "MI_VENC_StopRecvPic") ||
+        !SYM(devid, "MI_VENC_GetChnDevid") || !SYM(query, "MI_VENC_Query") || !SYM(get, "MI_VENC_GetStream") ||
+        !SYM(release, "MI_VENC_ReleaseStream") || !SYM(getfd, "MI_VENC_GetFd") || !SYM(closefd, "MI_VENC_CloseFd")) {
+#undef SYM
+        dlclose(h);
+        memset(&g_vl, 0, sizeof g_vl);
+        g_vl.why = "libmi_venc.so lacks the calls the stream needs";
+        return -1;
+    }
+    g_vl.lib = h;
+    g_vl.why = "";
+    return 0;
+}
 
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
-    c->why = "the i2m display reads nothing back (no writeback); not written for this platform yet";
+    if (venc_open() < 0) {
+        c->why = g_vl.why;
+        return;
+    }
+    c->stream = 1;
+    c->push = 1;
+    c->max_w = ZV_MAX_W;
+    c->max_h = ZV_MAX_H;
+    c->align = 16;                  /* the encoder's macroblocks: no padding to crop */
+    c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
+    c->why = "";
+}
+
+/* One access unit: every pack of the picture, Annex-B as the encoder
+ * writes it. */
+static void zs_read_one(void)
+{
+    MI_VENC_ChnStat_t st;
+    memset(&st, 0, sizeof st);
+    if (g_vl.query(ZV, &st) != MI_SUCCESS || !st.u32CurPacks) return;
+    MI_VENC_Stream_t s;
+    memset(&s, 0, sizeof s);
+    s.pstPack = calloc(st.u32CurPacks, sizeof *s.pstPack);
+    if (!s.pstPack) return;
+    s.u32PackCount = st.u32CurPacks;
+    if (g_vl.get(ZV, &s, 0) != MI_SUCCESS) {
+        free(s.pstPack);
+        return;
+    }
+    size_t len = 0;
+    int whole = 1;
+    for (MI_U32 i = 0; i < s.u32PackCount; ++i) {
+        const MI_VENC_Pack_t *p = &s.pstPack[i];
+        if (p->u32Len <= p->u32Offset) continue;
+        size_t n = p->u32Len - p->u32Offset;
+        if (len + n > g_zs.cap) {
+            size_t c = g_zs.cap ? g_zs.cap : 256 << 10;
+            while (c < len + n) c *= 2;
+            uint8_t *b = c <= (8u << 20) ? realloc(g_zs.buf, c) : NULL;
+            if (!b) {
+                whole = 0;
+                break;
+            }
+            g_zs.buf = b;
+            g_zs.cap = c;
+        }
+        memcpy(g_zs.buf + len, p->pu8Addr + p->u32Offset, n);
+        len += n;
+    }
+    g_vl.release(ZV, &s);
+    free(s.pstPack);
+    if (!whole) {
+        g_zs.discont = 1;
+        return;
+    }
+    if (len) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        vg_au_t au = { .codec = g_zs.cfg.codec, .data = g_zs.buf, .len = len,
+                       .pts_us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u,
+                       .discont = g_zs.discont };
+        g_zs.discont = 0;
+        g_zs.cb(g_zs.user, &au);
+    }
+}
+
+static void *zs_reader(void *arg)
+{
+    (void)arg;
+    int fd = g_vl.getfd(ZV);
+    while (!g_zs.quit) {
+        if (fd >= 0) {
+            fd_set rf;
+            FD_ZERO(&rf);
+            FD_SET(fd, &rf);
+            struct timeval tv = { 0, 100000 };
+            if (select(fd + 1, &rf, NULL, NULL, &tv) <= 0) continue;
+        } else {
+            usleep(10000);
+        }
+        zs_read_one();
+    }
+    if (fd >= 0) g_vl.closefd(ZV);
+    return NULL;
 }
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
-    (void)cfg, (void)cb, (void)user;
-    snprintf(why, cap, "the i2m display reads nothing back (no writeback); not written for this platform yet");
-    return -1;
+    if (venc_open() < 0) {
+        snprintf(why, cap, "%s", g_vl.why);
+        return -1;
+    }
+    if (g_zs.on) hal_zero_stop();
+    if (!cfg->w || !cfg->h || cfg->w > ZV_MAX_W || cfg->h > ZV_MAX_H || (cfg->w & 15) || (cfg->h & 15)) {
+        snprintf(why, cap, "%ux%u: at most %ux%u, each a multiple of 16", cfg->w, cfg->h, ZV_MAX_W, ZV_MAX_H);
+        return -1;
+    }
+    unsigned fps = cfg->fps ? cfg->fps : 10, kbps = cfg->kbps ? cfg->kbps : 1024;
+    int h265 = cfg->codec == VG_CODEC_H265;
+    MI_VENC_ChnAttr_t a;
+    memset(&a, 0, sizeof a);
+    if (h265) {
+        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H265E;
+        a.stVeAttr.stAttrH265e = (MI_VENC_AttrH265_t){ cfg->w, cfg->h, cfg->w * cfg->h, 0, TRUE, cfg->w, cfg->h, 0, 1 };
+        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H265CBR;
+        a.stRcAttr.stAttrH265Cbr = (MI_VENC_AttrH265Cbr_t){ 2 * fps, 1, fps, 1, kbps * 1024, 0 };
+    } else {
+        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H264E;
+        a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ cfg->w, cfg->h, cfg->w * cfg->h, 1, TRUE, cfg->w, cfg->h, 0, 1 };
+        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H264CBR;
+        a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ 2 * fps, 1, fps, 1, kbps * 1024, 0 };
+    }
+    MI_S32 rc = g_vl.create(ZV, &a);
+    if (rc != MI_SUCCESS) {
+        snprintf(why, cap, "MI_VENC_CreateChn: 0x%x (open_mi_venc loaded? media memory left?)", (unsigned)rc);
+        return -1;
+    }
+    MI_U32 dev = 0;
+    if ((rc = g_vl.devid(ZV, &dev)) != MI_SUCCESS || (rc = g_vl.start(ZV)) != MI_SUCCESS) {
+        snprintf(why, cap, "MI_VENC: 0x%x", (unsigned)rc);
+        g_vl.destroy(ZV);
+        return -1;
+    }
+    for (int i = 0; i < 256; ++i) {
+        g_zs.ly[i] = (unsigned char)(16 + (i * 219 + 127) / 255);
+        g_zs.lc[i] = (unsigned char)(128 + ((i - 128) * 224 + (i >= 128 ? 127 : -127)) / 255);
+    }
+    g_zs.cfg = *cfg;
+    g_zs.cfg.fps = fps;
+    g_zs.cfg.kbps = kbps;
+    g_zs.cb = cb;
+    g_zs.user = user;
+    g_zs.in = (MI_SYS_ChnPort_t){ E_MI_MODULE_ID_VENC, dev, ZV, 0 };
+    g_zs.quit = 0;
+    g_zs.discont = 0;
+    if (pthread_create(&g_zs.th, NULL, zs_reader, NULL) != 0) {
+        g_vl.stop(ZV);
+        g_vl.destroy(ZV);
+        snprintf(why, cap, "no thread");
+        return -1;
+    }
+    pthread_mutex_lock(&g_zs_lock);
+    g_zs.on = 1;
+    pthread_mutex_unlock(&g_zs_lock);
+    fprintf(stderr, "sigmastar: zero channel: MI_VENC %s %ux%u %u fps %u kbit/s (device %u)\n", h265 ? "H.265" : "H.264",
+            cfg->w, cfg->h, fps, kbps, (unsigned)dev);
+    return 0;
 }
 
-void hal_zero_stop(void) {}
+void hal_zero_stop(void)
+{
+    pthread_mutex_lock(&g_zs_lock);
+    int on = g_zs.on;
+    g_zs.on = 0;
+    pthread_mutex_unlock(&g_zs_lock);
+    if (!on) return;
+    g_zs.quit = 1;
+    pthread_join(g_zs.th, NULL);
+    g_vl.stop(ZV);
+    g_vl.destroy(ZV);
+    free(g_zs.buf);
+    g_zs.buf = NULL;
+    g_zs.cap = 0;
+}
+
+int hal_zero_push(const hal_pic_t *pic)
+{
+    pthread_mutex_lock(&g_zs_lock);
+    if (!g_zs.on || pic->w != g_zs.cfg.w || pic->h != g_zs.cfg.h) {
+        pthread_mutex_unlock(&g_zs_lock);
+        return -1;
+    }
+    MI_SYS_BufConf_t bc;
+    memset(&bc, 0, sizeof bc);
+    bc.eBufType = E_MI_SYS_BUFDATA_FRAME;
+    MI_SYS_GetCurPts(&bc.u64TargetPts);
+    bc.stFrameCfg.u16Width = (MI_U16)pic->w;
+    bc.stFrameCfg.u16Height = (MI_U16)pic->h;
+    bc.stFrameCfg.eFrameScanMode = E_MI_SYS_FRAME_SCAN_MODE_PROGRESSIVE;
+    bc.stFrameCfg.eFormat = E_MI_SYS_PIXEL_FRAME_YUV_SEMIPLANAR_420;
+    MI_SYS_BufInfo_t bi;
+    MI_SYS_BUF_HANDLE hb;
+    memset(&bi, 0, sizeof bi);
+    /* Not waiting: a busy encoder loses this picture, never holds the
+     * composing up. */
+    if (MI_SYS_ChnInputPortGetBuf(&g_zs.in, &bc, &bi, &hb, 0) != MI_SUCCESS) {
+        pthread_mutex_unlock(&g_zs_lock);
+        return -1;
+    }
+    MI_SYS_FrameData_t *f = &bi.stFrameData;
+    unsigned char *dy = f->pVirAddr[0], *duv = f->pVirAddr[1];
+    MI_U32 sy = f->u32Stride[0], suv = f->u32Stride[1] ? f->u32Stride[1] : sy;
+    for (unsigned r = 0; r < pic->h; ++r) {
+        const unsigned char *s = pic->y + (size_t)r * pic->ys;
+        unsigned char *d = dy + (size_t)r * sy;
+        for (unsigned x = 0; x < pic->w; ++x) d[x] = g_zs.ly[s[x]];
+    }
+    for (unsigned r = 0; r < pic->h / 2; ++r) {
+        const unsigned char *su = pic->u + (size_t)r * pic->cs, *sv = pic->v + (size_t)r * pic->cs;
+        unsigned char *d = duv + (size_t)r * suv;
+        for (unsigned x = 0; x < pic->w / 2; ++x) {
+            d[2 * x] = g_zs.lc[su[x]];
+            d[2 * x + 1] = g_zs.lc[sv[x]];
+        }
+    }
+    MI_SYS_FlushInvCache(dy, sy * pic->h);
+    MI_SYS_FlushInvCache(duv, suv * (pic->h / 2));
+    MI_S32 rc = MI_SYS_ChnInputPortPutBuf(hb, &bi, FALSE);
+    pthread_mutex_unlock(&g_zs_lock);
+    return rc == MI_SUCCESS ? 0 : -1;
+}
 
 int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
                   unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)

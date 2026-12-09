@@ -1607,6 +1607,12 @@ void hal_zero_stop(void)
     fprintf(stderr, "novatek: zero channel: stream stopped\n");
 }
 
+int hal_zero_push(const hal_pic_t *pic)
+{
+    (void)pic;
+    return -1;                          /* the stream reads the output back itself, or there is none */
+}
+
 /* ---- the zero channel's JPEG encoder (hal_zero.h) ------------------------------------ */
 
 /*

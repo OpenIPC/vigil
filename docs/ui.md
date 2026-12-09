@@ -929,7 +929,7 @@ which Network -> Ports sets (the zero channel is the web server's), then
 the `zero_channel` section's (the RTSP `ch0` stream), with a line under
 its heading saying how the stream goes, every second: running (its size,
 rate and codec), off, or on but not running and why (the recorder cannot
-encode its screen, as on SigmaStar; no room beside the cameras in the
+encode its screen, as on Rockchip and Intel; no room beside the cameras in the
 mode in force; the encoder did not start). Without a running stream
 `/ch0` answers 404. Save writes both parts.
 

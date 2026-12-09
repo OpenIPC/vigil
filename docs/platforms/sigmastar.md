@@ -73,9 +73,7 @@ writeback, and `MI_DISP_GetScreenFrame`, though in the SDK's API, is
 answered by the SDK's `mi_disp.ko` with an error without looking (its
 `MI_DISP_IMPL_GetScreenFrame` is `return 31`); the display HAL whose source
 the boot release has (opensigmastar `kernel/disp`) reads nothing back
-either. A JPEG encoder in `MI_VENC` would still need the picture made
-first, and the firmware ships no `libmi_venc`. So the picture is made in
-software: the UI from LVGL's own pixels as it draws them, and each tile
+either. So the picture is made in software: the UI from LVGL's own pixels as it draws them, and each tile
 from its decoder's newest picture (`hal_display_grab`): while a viewer is
 connected each decoder's output port keeps a user queue of one
 (`MI_SYS_SetChnOutputPortDepth(1, 4)`, back to `(0, 4)` when the last
@@ -83,6 +81,28 @@ viewer goes), read with `MI_SYS_ChnOutputPortGetBuf` a row at a time after
 `MI_SYS_FlushInvCache`, scaled to the port's window and handed back at
 once. The decoders' pictures are linear NV12 in emulation; any other
 layout (tiled, compressed) is logged once and the tile stays black.
+
+**The video stream** (`zero_channel.stream`, RTSP `/ch0`) is that same
+picture encoded by `MI_VENC` (`hal_zero.h`: `push`). While it runs, the
+zero channel composes the screen as for a viewer (`kvm_feed_start` in
+`src/app/kvm.c`), at the stream's rate (composing at most half the time,
+as a viewer's pictures) and size (nearest pixel from the screen's
+1280x720), and hands each picture to `hal_zero_push`. That copies it into
+an encoder input buffer (`MI_SYS_ChnInputPortGetBuf` on `VENC` channel 0,
+not waiting: a busy encoder loses the picture), as NV12 in video range,
+flushes the cache and gives it back; a thread reads the access units
+(`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on. H.264 (Main) or
+H.265, CBR at the configured rate, a keyframe every two seconds, the size
+a multiple of 16 (auto: 720x400 for the 16:9 screen), at most 1920x1080.
+
+`libmi_venc.so` is opened when the stream is first asked for, not linked:
+without it (or without `open_mi_venc` loaded) the Zero channel page says
+why and nothing else changes. The firmware loads `open_mi_venc` after the
+other MI modules and ships the library from the same SDK build as the
+other i2m MI libraries. The stream costs the CPU the composing (about
+what one Console viewer costs) for as long as it is on. **Not run on an
+SSR621Q yet**: whether the encoder runs beside 16 decoders, and in the
+media memory the decoders leave, is what a board will show.
 
 ## Picture geometry
 

@@ -101,6 +101,21 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     return -1;
 }
 void hal_zero_stop(void) {}
+
+/* The stream's encoder, as a platform without writeback has it: what the
+ * feed hands over, counted and kept. */
+static int           g_pushes;
+static unsigned      g_push_w, g_push_h;
+static unsigned char g_push_tile, g_push_ui;   /* a luma of the video tile, of the UI */
+int hal_zero_push(const hal_pic_t *pic)
+{
+    ++g_pushes;
+    g_push_w = pic->w;
+    g_push_h = pic->h;
+    g_push_tile = pic->y[(size_t)(pic->h / 8) * pic->ys + pic->w * 7 / 8];
+    g_push_ui = pic->y[(size_t)(pic->h * 7 / 8) * pic->ys + pic->w / 8];
+    return 0;
+}
 int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
                   unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
 {
@@ -505,8 +520,33 @@ static void test_kvm(void)
     kvm_close(a);
     pump(100);
     CHECK(g_clicks == 2 && !g_keep, "kvm: closed: the press ends as a click, the platform lets go (%d)", g_clicks);
-    kvm_detach();
+
+    /* The zero channel's stream where the platform has no writeback: the
+     * screen composed here, at the stream's size and rate, to its encoder. */
+    CHECK(kvm_feed_start(W + 2, H, 10, why, sizeof why) < 0 && strstr(why, "larger"), "feed: not past the screen (%s)",
+          why);
+    g_pushes = 0;
+    CHECK(kvm_feed_start(W / 2, H / 2, 20, why, sizeof why) == 0 && g_keep, "feed: started, the platform keeps pictures (%s)",
+          why);
+    pump(1500);
+    CHECK(g_pushes >= 8 && g_pushes <= 32 && g_push_w == W / 2 && g_push_h == H / 2,
+          "feed: pictures at the stream's size, about its rate (%d of %ux%u)", g_pushes, g_push_w, g_push_h);
+    CHECK(g_push_tile == 74 || g_push_tile == 255, "feed: the video's tile in it, full range (%u)", g_push_tile);
+    a = kvm_open("with the feed", why, sizeof why);
+    CHECK(a != NULL, "feed: a viewer beside it (%s)", why);
+    kvm_close(a);
+    CHECK(g_keep, "feed: the viewer gone, the feed keeps the platform's pictures");
+    kvm_feed_stop();
+    int n = g_pushes;
+    pump(300);
+    CHECK(!g_keep && g_pushes == n, "feed: stopped, nothing more, the platform lets go");
+    CHECK(kvm_feed_start(W, H, 10, why, sizeof why) == 0, "feed: at the screen's own size (%s)", why);
+    pump(400);
+    CHECK(g_push_w == W && g_push_h == H, "feed: ... copied as it is");
+
+    kvm_detach();                       /* stops the feed too */
     CHECK(!kvm_available() && !kvm_open("late", why, sizeof why), "kvm: detached: no screen");
+    CHECK(!g_keep, "feed: stopped with the screen");
 }
 
 /* ---- --serve ---------------------------------------------------------------------------------- */

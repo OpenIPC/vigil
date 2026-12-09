@@ -724,6 +724,7 @@ static void ptz_names_path(char *out, size_t cap)
 
 static void apply_config_(void);
 static void apply_zero(const vigil_config_t *c);
+static void zero_feed_poll(void);
 
 /* On the main thread, which is also the screen's: what applying a
  * configuration changes by itself (a port put back) is the system's. */
@@ -734,6 +735,7 @@ static void apply_config(void)
     oplog_actor("", "system", "");
     apply_config_();
     oplog_actor(user, source, addr);
+    zero_feed_poll();
 }
 
 static void apply_config_(void)
@@ -803,7 +805,27 @@ static void apply_config_(void)
 static struct {
     int            on;
     hal_zero_cfg_t cfg;
+    int            push;            /* the platform encodes what the screen's feed gives it */
+    int            fed;             /* ... and the feed runs (it waits for the UI at start) */
+    int            feed_told;
 } g_zero;
+
+/* Where the platform has no writeback, the screen composed in software
+ * (kvm.c) for its encoder: started once the UI is up (apply_zero runs
+ * before it at start), from the main loop. */
+static void zero_feed_poll(void)
+{
+    if (!g_zero.on || !g_zero.push || g_zero.fed) return;
+    char why[160];
+    if (frontend_zero_feed(g_zero.cfg.w, g_zero.cfg.h, g_zero.cfg.fps, why, sizeof why) == 0) {
+        g_zero.fed = 1;
+        return;
+    }
+    if (!g_zero.feed_told) {
+        g_zero.feed_told = 1;
+        vg_log("zero channel: the screen's feed waits: %s", why);
+    }
+}
 
 /* What zero_channel asks for, at the size the platform would run it:
  * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
@@ -869,8 +891,9 @@ static void apply_zero(const vigil_config_t *c)
     }
     if (want > 0 && g_zero.on && !memcmp(&zc, &g_zero.cfg, sizeof zc)) return;
     if (g_zero.on) {
+        if (g_zero.fed) frontend_zero_feed_stop();
         hal_zero_stop();
-        g_zero.on = 0;
+        g_zero.on = g_zero.fed = g_zero.feed_told = 0;
         vg_log("zero channel: stream stopped");
     }
     if (want <= 0) {
@@ -889,6 +912,12 @@ static void apply_zero(const vigil_config_t *c)
     }
     g_zero.on = 1;
     g_zero.cfg = zc;
+    {
+        hal_zero_caps_t hc;
+        hal_zero_caps(&hc);
+        g_zero.push = hc.push;
+    }
+    zero_feed_poll();
     zero_stream_started(zc.w, zc.h, zc.fps, zc.kbps, zc.codec);
     vg_log("zero channel: stream %ux%u %u fps %u kbit/s %s (rtsp /ch0)", zc.w, zc.h, zc.fps, zc.kbps,
            zc.codec == VG_CODEC_H265 ? "H.265" : "H.264");
@@ -897,8 +926,9 @@ static void apply_zero(const vigil_config_t *c)
 static void stop_zero(void)
 {
     if (!g_zero.on) return;
+    if (g_zero.fed) frontend_zero_feed_stop();
     hal_zero_stop();
-    g_zero.on = 0;
+    g_zero.on = g_zero.fed = g_zero.feed_told = 0;
     zero_stream_stopped(ZS_OFF, "");
 }
 

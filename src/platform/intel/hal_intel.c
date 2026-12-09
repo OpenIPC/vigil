@@ -547,6 +547,12 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
 
 void hal_zero_stop(void) {}
 
+int hal_zero_push(const hal_pic_t *pic)
+{
+    (void)pic;
+    return -1;                          /* the stream reads the output back itself, or there is none */
+}
+
 int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
                   unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
 {

@@ -22,4 +22,10 @@ void frontend_tiles(vg_rect_t *tiles, int n);
  * configuration is applied. Returns 0 or -1. */
 int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void));
 
+/* The screen composed in software for the zero channel's stream, where the
+ * platform has no writeback (hal_zero.h, push): kvm_feed_start with the
+ * UI, -1 headless (no screen). */
+int  frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap);
+void frontend_zero_feed_stop(void);
+
 #endif /* FRONTEND_H */
