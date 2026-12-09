@@ -54,7 +54,7 @@ if(VIGIL_WEB_HEVC)
                            ${_hevc_dist}/de265.js ${_hevc_dist}/de265.wasm
                            ${CMAKE_SOURCE_DIR}/third_party/hevc-wasm/COPYING.libde265)
   else()
-    message(STATUS "web interface: third_party/hevc-wasm is missing (git submodule update --init); "
+    message(WARNING "web interface: third_party/hevc-wasm is missing (git submodule update --init); "
                    "no software H.265 for browsers")
   endif()
 endif()
@@ -73,7 +73,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
                    DEPENDS ${_web_raw} ${_web_serve} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
-            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_analog.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_analog.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c ${CMAKE_SOURCE_DIR}/src/api/api_listen.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ai.c ${CMAKE_SOURCE_DIR}/src/api/api_camset.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
             ${CMAKE_SOURCE_DIR}/src/api/api_p2p.c

@@ -1272,6 +1272,7 @@ void api_mount(struct mg_context *ctx)
     mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
     mg_set_websocket_handler(ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
     api_talk_mount(ctx);
+    api_listen_mount(ctx);
     pthread_mutex_lock(&g_mount_lock);
     if (g_ws_users++ == 0) {
         if (!g_t0) g_t0 = mono();

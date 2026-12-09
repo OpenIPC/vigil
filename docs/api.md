@@ -502,6 +502,7 @@ saved over it until it is fixed or removed.
 | `GET /snapshots…` | `playback` |
 | `DELETE /snapshots/…` | `storage` |
 | `/channels/<n>/ptz` | `ptz` |
+| WebSocket `/channels/<n>/audio` | `live` |
 | `/channels/<n>/talk` (and its WebSocket) | `talk` |
 | `/discovery…`, `/channels/…` (the rest) | `cameras` |
 | `/users…`, `/groups…` | `users` |
@@ -2566,6 +2567,19 @@ later). `supported` is null until known. `busy`, `owner`, `talking`,
 `since_ms`: who talks now (`owner`: the user, and where from: `web`, `api`,
 `screen`, with the address). `?wait=MS` (up to 10000) waits for a camera
 being asked.
+
+### WebSocket `/api/v1/channels/<n>/audio`
+
+The camera's sound (its main stream's) to the client, as it comes. Text
+messages say what comes: `{"state":"audio","codec":"pcma"|"pcmu"|"aac"|"opus",
+"rate":8000,"channels":1,"config":"<hex>"}` (AAC: its
+AudioSpecificConfig), again whenever it changes, or `{"state":"none"}`
+after 3 s with no sound (it may still come). Each frame after it is one
+binary message: G.711 bytes, one AAC access unit (no ADTS), one Opus
+packet. Frames a slow client cannot take are dropped (64 KiB queued at
+most). Up to 8 at once (`503` past them). Permission: `live`; from this
+host's page only, on port 80 as the session's user (closed when it
+ends).
 
 ### WebSocket `/api/v1/channels/<n>/talk`
 

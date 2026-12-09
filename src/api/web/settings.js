@@ -1720,7 +1720,7 @@
     id: 'settings', title: 'Settings', icon: 'settings', order: 80, nav: false, navAs: 'menu',
     render(el, args) {
       const g = GROUPS.find((x) => x.id === args[0]);
-      if (!g) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'), h('p', h('a', { href: '#/menu' }, 'Main menu')))); return null; }
+      if (!g) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'), h('p', h('a', { href: '#/menu' }, 'Menu')))); return null; }
       const mine = SUB.filter((p) => p.group === g.id && (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x)))
         .sort((a, b) => a.order - b.order);
       if (!mine.length) {

@@ -360,7 +360,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                         " return v && +v.dataset.frames > 25 ? +v.dataset.frames : 0; })()", 15)
             check(fr, "browser: ... and goes on decoding (%s pictures)" % fr)
             note = c.js("document.querySelector('.live .tools').textContent")
-            check("decoded in software" in (note or ""), "browser: ... and the bar says so")
+            check("H.265 SW" in (note or ""), "browser: ... and the bar says so (H.265 SW)")
         else:
             msg = c.wait("(() => { const m = document.querySelector('.tile[data-cam=\"2\"] .msg');"
                          " return m && /H\\.265/.test(m.textContent) ? m.textContent : ''; })()", 15)
@@ -384,6 +384,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("VG.go('#/live')")              # the same hash: the page again, the grid
         c.wait("document.querySelectorAll('.tile').length === 4", 10)
         c.js("document.querySelector('.tile[data-cam=\"1\"]').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        # no pad until asked: the tile's PTZ button opens it
+        c.wait("!!document.querySelector('.tile button[title^=\"PTZ\"]')", 10)
+        check(not c.js("!!document.querySelector('.ptz')"), "browser: no PTZ pad on the enlarged tile until asked")
+        c.js("document.querySelector('.tile button[title^=\"PTZ\"]').click()")
         ok = c.wait("!!document.querySelector('.ptz button[title=\"Pan and tilt\"]')", 15)
         check(ok, "browser: the PTZ panel on the enlarged PTZ camera (%s)" % (
             "" if ok else json.dumps(c.js("VG.api('GET', '/channels/1/ptz').then(r => r.data)"))))
@@ -716,7 +720,8 @@ def main():
             return json.load(f)
 
     cams = [subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
-                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log"],
+                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log",
+                              "--audio", "pcma"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
             subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h265",
                               "--port", str(cam2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
@@ -906,6 +911,38 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
             check(st == 200, "... and the third camera taken away (%s)" % st)
         finally:
             c3.kill()
+
+        # a camera's sound: what it is, then its frames
+        aws = viewer.ws("/api/v1/channels/1/audio")
+        first, frames = None, 0
+        if aws.status == 101:
+            aws.s.settimeout(5)
+            try:
+                for _ in range(40):
+                    op, data = aws.recv()
+                    if op == 1 and first is None:
+                        first = json.loads(data)
+                    elif op == 2:
+                        frames += 1
+                        if frames >= 10:
+                            break
+            except (W.WsError, OSError):
+                pass
+            aws.s.close()
+        check(aws.status == 101 and first and first.get("state") == "audio" and first.get("codec") == "pcma" and
+              first.get("rate") == 8000 and frames >= 10,
+              "/api/v1/channels/1/audio: G.711A at 8 kHz, then its frames (%s, %d)" % (first, frames))
+        aws = web.ws("/api/v1/channels/2/audio")
+        none = None
+        if aws.status == 101:
+            aws.s.settimeout(6)
+            try:
+                op, data = aws.recv()
+                none = json.loads(data) if op == 1 else None
+            except (W.WsError, OSError):
+                pass
+            aws.s.close()
+        check(none == {"state": "none"}, "a camera without sound: none (%s)" % none)
 
         # the limit of browsers
         st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=1))

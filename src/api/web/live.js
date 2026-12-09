@@ -310,6 +310,108 @@
     }
   }
 
+
+  // ---- a camera's sound (WebSocket /api/v1/channels/N/audio) -----------------------------
+  // G.711 decoded here; AAC and Opus by the browser's WebCodecs where it has
+  // them. Played as it comes (live, not lined up with the pictures).
+  const G711 = (() => {
+    const a = new Float32Array(256), u = new Float32Array(256);
+    for (let i = 0; i < 256; ++i) {
+      let x = i ^ 0x55, t = (x & 0x0f) << 4, seg = (x & 0x70) >> 4;   // A-law
+      t = seg === 0 ? t + 8 : seg === 1 ? t + 0x108 : (t + 0x108) << (seg - 1);
+      a[i] = ((x & 0x80) ? t : -t) / 32768;
+      x = ~i & 0xff;                                                       // mu-law
+      let v = (((x & 0x0f) << 3) + 0x84) << ((x & 0x70) >> 4);
+      u[i] = ((x & 0x80) ? 0x84 - v : v - 0x84) / 32768;
+    }
+    return { pcma: a, pcmu: u };
+  })();
+
+  class Listener {
+    constructor(cam, onState) { this.cam = cam; this.onState = onState; this.next = 0; this.n = 0; }
+    start() {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/channels/' + this.cam + '/audio');
+      this.ws.binaryType = 'arraybuffer';
+      this.ws.onmessage = (e) => (typeof e.data === 'string' ? this.said(JSON.parse(e.data)) : this.frame(new Uint8Array(e.data)));
+      this.ws.onclose = () => { if (this.ws) this.onState('ended'); };
+    }
+    said(m) {
+      if (m.state === 'none') { this.onState('none'); return; }
+      if (m.state !== 'audio') return;
+      this.fmt = m;
+      if (this.dec) { try { this.dec.close(); } catch (e) { /* closed */ } this.dec = null; }
+      if (m.codec === 'aac' || m.codec === 'opus') {
+        if (!window.AudioDecoder) { this.onState('codec'); return; }
+        const cfg = { codec: m.codec === 'opus' ? 'opus' : 'mp4a.40.' + (m.config ? (parseInt(m.config.slice(0, 2), 16) >> 3) : 2),
+                      sampleRate: m.rate, numberOfChannels: m.channels };
+        if (m.config) cfg.description = new Uint8Array(m.config.match(/../g).map((x) => parseInt(x, 16)));
+        this.dec = new AudioDecoder({ output: (d) => this.pcm(d), error: () => this.onState('codec') });
+        try { this.dec.configure(cfg); } catch (e) { this.onState('codec'); return; }
+      }
+      this.onState('playing');
+    }
+    frame(b) {
+      const f = this.fmt;
+      if (!f) return;
+      if (f.codec === 'pcma' || f.codec === 'pcmu') {
+        const t = G711[f.codec], ch = f.channels || 1, n = Math.floor(b.length / ch);
+        const buf = this.ctx.createBuffer(ch, n, f.rate);
+        for (let c = 0; c < ch; ++c) {
+          const o = buf.getChannelData(c);
+          for (let i = 0; i < n; ++i) o[i] = t[b[i * ch + c]];
+        }
+        this.play(buf);
+      } else if (this.dec && this.dec.state === 'configured') {
+        this.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.n++ * 1000, data: b }));
+      }
+    }
+    pcm(d) {
+      const buf = this.ctx.createBuffer(d.numberOfChannels, d.numberOfFrames, d.sampleRate);
+      for (let c = 0; c < d.numberOfChannels; ++c) d.copyTo(buf.getChannelData(c), { planeIndex: c, format: 'f32-planar' });
+      d.close();
+      this.play(buf);
+    }
+    play(buf) {
+      const now = this.ctx.currentTime;
+      // a little ahead; too far behind or ahead (a gap, a burst): start again
+      if (this.next < now + 0.02 || this.next > now + 0.6) this.next = now + 0.12;
+      const s = this.ctx.createBufferSource();
+      s.buffer = buf;
+      s.connect(this.ctx.destination);
+      s.start(this.next);
+      this.next += buf.duration;
+    }
+    stop() {
+      const ws = this.ws;
+      this.ws = null;
+      if (ws) ws.close();
+      if (this.dec) { try { this.dec.close(); } catch (e) { /* closed */ } }
+      if (this.ctx) this.ctx.close().catch(() => {});
+    }
+  }
+
+  // A layout's button: its grid, n x n squares.
+  function splitIcon(n) {
+    const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('class', 'icon');
+    const gap = 1.5, w = (20 - gap * (n - 1)) / n;
+    for (let y = 0; y < n; ++y)
+      for (let x = 0; x < n; ++x) {
+        const r = document.createElementNS(NS, 'rect');
+        r.setAttribute('x', 2 + x * (w + gap));
+        r.setAttribute('y', 2 + y * (w + gap));
+        r.setAttribute('width', w);
+        r.setAttribute('height', w);
+        r.setAttribute('rx', n > 3 ? 0.5 : 1);
+        r.setAttribute('fill', 'currentColor');
+        r.setAttribute('stroke', 'none');
+        s.appendChild(r);
+      }
+    return s;
+  }
+
   function render(el) {
     let layout = VG.load('layout', 4), page = VG.load('page', 0), big = null;
     if (LAYOUTS.indexOf(layout) < 0) layout = 4;
@@ -319,20 +421,20 @@
     const tiles = [];          // shown: {el, video, player, cam, ...}
     let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0, ptzStop = null;
     let talk = null;           // the one talk going on from this page
+    let listen = null;         // the one tile heard from this page ({t, l})
     const talkCaps = {};       // camera -> GET .../talk's answer
 
     const grid = h('div.grid');
-    // the screen's bar (ui_live.c): Main menu, the layouts by their grid, the pages
-    const lbtn = LAYOUTS.map((n) => h('button', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
-      Math.sqrt(n) + 'x' + Math.sqrt(n)));
+    // the screen's bar (ui_live.c): the layouts, each drawn as its grid, the pages
+    const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
+      splitIcon(Math.sqrt(n))));
     const prev = h('button', { title: 'Previous cameras', on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: 'Next cameras', on: { click: () => setPage(page + 1) } }, icon('next'));
     const which = h('span.which');
-    const counts = h('span.muted');
     const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), ' All cameras');
-    const note = h('span.muted', codecs.indexOf('h265') < 0 ? 'H.265: not in this browser (H.264 sub-streams shown where there are)' : '');
-    const tools = h('div.tools', h('a.btn', { href: '#/menu' }, icon('menu'), 'Main menu'), h('span.sep'), backBtn, lbtn,
-      h('span.sep'), prev, which, next, h('span.sp'), note, counts);
+    // H.265 here: the browser's own decoder (HW), the software one (SW), or none
+    const note = h('span.muted', { title: 'How this browser decodes H.265' }, codecs.indexOf('h265') < 0 ? 'H.265 off' : 'H.265 HW');
+    const tools = h('div.tools', backBtn, lbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
     const root = h('div.live', tools, grid);
     el.appendChild(root);
 
@@ -363,9 +465,16 @@
       const en = h('button', { title: big ? 'All cameras' : 'Enlarge (main stream)', on: { click: (e) => { e.stopPropagation(); enlarge(big ? null : cam); } } }, icon(big ? 'back' : 'expand'));
       const sn = h('button', { title: 'Snapshot (a JPEG from the camera, or the recorder\'s picture)', on: { click: (e) => { e.stopPropagation(); snapshot(cam); } } }, icon('camera'));
       t.mic = VG.can('talk') ? micButton(t) : null;
+      // PTZ on the enlarged (or full-screen) tile, its pad only when asked.
+      // its sound, one tile at a time, as on the recorder's screen
+      const au = h('button.au', { title: 'Sound', on: { click: (e) => { e.stopPropagation(); listenToggle(t); } } }, icon('volume'));
+      const pz = big && VG.can('ptz') && !VG.lacks(cam, 'ptz')
+        ? h('button', { title: 'PTZ: pan, tilt, zoom', on: { click: (e) => { e.stopPropagation(); ptzToggle(t); } } }, icon('ptz'))
+        : null;
       t.talkBar = h('div.talkbar.hidden', h('span.lbl'), h('span.meter', h('i')));
       t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, t.talkBar,
-        h('div.btns', t.mic, sn, en, fs));
+        h('div.btns', au, t.mic, pz, sn, en, fs));
+      t.au = au;
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
       t.player = new Player(video, (why) => { t.why = why; paint(t); }, () => { t.playing = true; t.why = ''; paint(t); });
       t.player.softOk = soft;
@@ -398,9 +507,6 @@
       // as the screen colours it: on the way orange, lost red
       t.msg.classList.toggle('warn', !t.why && c.status === 'connecting');
       t.msg.classList.toggle('bad', !t.why && (c.status === 'error' || c.status === 'offline' || c.status === 'no_video' || c.status === 'auth'));
-      // LIVE n/m: the channels with a camera, how many of them are live
-      const all = channels().filter((x) => x.status !== 'empty');
-      counts.textContent = all.length ? 'LIVE ' + all.filter((x) => x.status === 'live').length + '/' + all.length : '';
       // the software decoder's canvas, when it plays, in the video's place
       t.video.classList.toggle('hidden', !wanted(c) || !!t.player.soft);
       if (t.player.canvas) t.player.canvas.classList.toggle('hidden', !wanted(c));
@@ -498,8 +604,12 @@
       which.textContent = big ? 'CAM' + big + ', main stream' : (page + 1) + ' / ' + pages();
       which.title = big ? '' : 'Cameras ' + first + (last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
+      // the sound goes on in its camera's new tile, if it is still shown
+      if (listen) {
+        const nt = tiles.find((x) => x.cam === listen.t.cam);
+        if (nt) { listen.t = nt; nt.au.classList.add('on'); } else listenStop();
+      }
       play();
-      if (big && VG.can('ptz')) ptzPanel(tiles[0]);
     }
 
     // A still of the camera, saved by the browser: the camera's own JPEG
@@ -519,6 +629,37 @@
     // PTZ on the enlarged tile, for a camera that has it: hold a button to
     // move (the move is sent again while held: vigild stops one that is
     // not, after its timeout), let go to stop.
+    function listenStop() {
+      if (!listen) return;
+      listen.l.stop();
+      listen.t.au.classList.remove('on');
+      listen = null;
+    }
+    function listenToggle(t) {
+      const same = listen && listen.t === t;
+      listenStop();
+      if (same) return;
+      const l = new Listener(t.cam, (s) => {
+        if (!listen || listen.l !== l) return;
+        if (s === 'none') { VG.toast('CAM' + t.cam + ': no sound from the camera', 'warn'); listenStop(); }
+        else if (s === 'codec') { VG.toast('CAM' + t.cam + ': this browser cannot play its sound (' + (l.fmt ? l.fmt.codec : '?') + ')', 'bad'); listenStop(); }
+        else if (s === 'ended') listenStop();
+      });
+      listen = { t, l };
+      t.au.classList.add('on');
+      l.start();
+    }
+
+    function ptzToggle(t) {
+      if (t.ptzPad) {
+        if (ptzStop) { ptzStop(); ptzStop = null; }
+        t.ptzPad.remove();
+        t.ptzPad = null;
+        return;
+      }
+      ptzPanel(t);
+    }
+
     async function ptzPanel(t) {
       const cam = t.cam;
       if (VG.lacks(cam, 'ptz')) return;      // an analog input: no PTZ over a protocol
@@ -561,6 +702,7 @@
       }
       pad.addEventListener('dblclick', (e) => e.stopPropagation());
       t.el.appendChild(pad);
+      t.ptzPad = pad;
     }
 
     // Which camera and stream each tile shows; the server keeps a tile
@@ -673,7 +815,8 @@
         t.player.softOk = false;
         if (t.player.soft) t.player.reset();
       }
-      note.textContent = 'H.265: the software decoder failed in this browser (H.264 sub-streams shown where there are)';
+      note.textContent = 'H.265 off';
+      note.title = 'The software H.265 decoder failed in this browser: H.264 sub-streams where there are';
       play();
     }
     // No H.265 in the browser: the software decoder, if this browser can
@@ -684,7 +827,8 @@
         soft = true;
         codecs.push('h265');
         for (const t of tiles) t.player.softOk = true;
-        note.textContent = 'H.265: decoded in software in this browser (uses its CPU)';
+        note.textContent = 'H.265 SW';
+        note.title = 'H.265 decoded in software in this browser (uses its CPU)';
         play();
       });
     }
@@ -692,6 +836,7 @@
       closed = true;
       if (ptzStop) ptzStop();
       talkStop();
+      listenStop();
       offStatus(); offEvent();
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('keyup', onKeyUp);
