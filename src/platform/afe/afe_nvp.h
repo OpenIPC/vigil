@@ -62,6 +62,9 @@ typedef struct afe_driver {
     int (*set_inputs)(afe_dev_t *d, const afe_fmt_t *fmts);
     /* dry: check that the chip can, write nothing. */
     int (*set_port)(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
+    /* The output ports set up on (d->ports_set), every other one off
+     * (Hi-Z); NULL: the chip leaves them as they are. */
+    int (*ports_only)(afe_dev_t *d);
     int (*port_rate)(const afe_dev_t *d, const afe_port_cfg_t *cfg);
     int (*detect)(afe_dev_t *d, int in, afe_status_t *st);
     int (*video_loss)(afe_dev_t *d, uint32_t *mask);
@@ -182,6 +185,7 @@ int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp
 /* The same at the chip's port number `psel` (nvp_uni_port: port + 1). */
 int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry, nvp_uni_prof_fn prof);
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry);
+int nvp_uni_ports_only(afe_dev_t *d);
 int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg);
 int nvp_uni_video_loss(afe_dev_t *d, uint32_t *mask);
 int nvp_uni_detect(afe_dev_t *d, int in, afe_status_t *st);

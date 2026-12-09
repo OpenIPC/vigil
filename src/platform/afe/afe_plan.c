@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "afe_plan.h"
+#include "afe_nvp.h"
 
 /* 30 or 29.97 fps (NTSC); 25 (PAL). Faster formats are not a class's. */
 static int fps_family(const afe_fmt_info_t *i, int *rate30)
@@ -157,6 +158,8 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
             for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * p->mux + s % p->mux);
             rc = afe_set_port(&devs[c], p->port[k].port, &cfg);
         }
+        /* The ports the plan leaves unused off, as the stock firmware does. */
+        if (!rc && devs[c].drv->ports_only) rc = devs[c].drv->ports_only(&devs[c]);
         if (rc) {
             if (failed) *failed = c;
             return rc;

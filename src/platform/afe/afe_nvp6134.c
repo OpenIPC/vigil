@@ -170,6 +170,19 @@ int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     return nvp_uni_port(d, port, cfg, dry, prof_6134);
 }
 
+/* VCLK_x_EN / VDO_x_EN (bank 1 0xCA, p78) of the ports set up alone.
+ * The vendor's common init turns both on (0x66) and nothing turns one
+ * off; Xiongmai's Sofia leaves the AHB7004T-MH-V2's unused second port
+ * off (0xCA = 0x22 with four inputs on the first): a port driving lines
+ * the board shares fights whatever else drives them. */
+int nvp_uni_ports_only(afe_dev_t *d)
+{
+    uint8_t en = 0;
+    for (int p = 0; p < d->caps->ports; ++p)
+        if (d->ports_set & (1u << p)) en |= (uint8_t)((0x10 << (p + 1)) | (0x01 << (p + 1)));
+    return en ? nvp_wr(d, 1, 0xCA, en) : 0;
+}
+
 int nvp_uni_restart(afe_dev_t *d, int ch, int sd)
 {
     int rc;
@@ -384,7 +397,7 @@ const afe_driver_t afe_nvp6134 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x90, .caps = &caps,
     .rev_name = rev_name,
     .init = init, .set_inputs = set_inputs,
-    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
+    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate, .ports_only = nvp_uni_ports_only,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
     .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
     .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,
@@ -394,7 +407,7 @@ const afe_driver_t afe_nvp6134_91 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x91, .caps = &caps,
     .rev_name = rev_name_6134,
     .init = init, .set_inputs = set_inputs,
-    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
+    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate, .ports_only = nvp_uni_ports_only,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
     .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
     .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,

@@ -261,6 +261,12 @@ static void test_ahb7004t(void)
               vi.in[7].chn == 7,
           "8x1080N: 4-mux on the first port of each chip, 297 MHz one edge, VI devices 0-1 (mux %d, %d ports, %u kHz)",
           p.mux, p.nport, p.rate_khz);
+    for (int c = 0; c < n; ++c) afe_init(&d[c]);
+    int f3 = -1;
+    CHECK(afe_plan_apply(d, n, &p, &f3) == 0 && fb.regs[0][1][0xCA] == 0x22 && fb.regs[1][1][0xCA] == 0x22 &&
+              fb.regs[0][1][0xCD] == 0x66 && fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
+          "set up as Sofia's 4MUX_MIX: 0xCA = 0x22 (the second port off), 0xCD = 0x66, 0xC2/0xC3 = 0x98/0xBA "
+          "(%02x %02x %02x %02x)", fb.regs[0][1][0xCA], fb.regs[0][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
     /* Each input its own kind (hi_afe.c sig_fmt): the plan's input class,
      * full width, has AHD, TVI and CVI 1080P on the chip (the ports'
      * H_half makes their 1080N), no CVBS. */
