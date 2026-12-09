@@ -1645,8 +1645,8 @@ the camera's menu), **Close** (where the protocol has it: CVI; greyed
 otherwise, the camera's menu has its own Exit), **Stop**, and where the
 protocol has them zoom, focus and iris (- and +) and presets 1-3. One
 click is one command (the chip takes a quarter of a second); the status
-line says the protocol and how the last one went ("acp16: Menu sent";
-whether the camera listened, only its picture tells). Keys: the arrows
+line speaks only when one was refused or failed ("acp16: Menu refused"):
+one that went out shows on the camera's picture. Keys: the arrows
 move in the camera's menu (a held key one step each 0.4 s), Enter
 presses the focused button (Set at first), M opens the menu, Backspace
 closes it, + and - zoom, PgUp and PgDn focus, 1-3 the presets, Tab moves

@@ -10354,7 +10354,7 @@ static void test_utc_color(void)
     run(100);
     CHECK(strstr(g_ax_log, "coax 1 1;") != NULL, "Menu: the camera's menu opened (%s)", g_ax_log);
     run(300);
-    CHECK(find("acp16: Menu sent", 1), "the status says how it went");
+    CHECK(!find("Menu sent", 1), "a command that went out is not announced (the camera's picture shows it)");
     g_ax_log[0] = 0;
     kev(g_kbd[1], KEY_DOWN, 1);
     run(100);
