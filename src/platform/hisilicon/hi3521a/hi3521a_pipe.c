@@ -188,6 +188,12 @@ static VI_CHN_ATTR_S chn_attr(int i)
     memset(&a, 0, sizeof a);
     a.stCapRect.u32Width = a.stDestSize.u32Width = g_vi.in[i].w;
     a.stCapRect.u32Height = a.stDestSize.u32Height = g_vi.in[i].h;
+    /* Sofia's 1080N: 944 wide from x 16 (the decoder's first pixels are
+     * not picture); VPSS scales it to the encoder's 960. */
+    if (g_vi.crop_n && g_vi.in[i].w == 960 && g_vi.in[i].h == 1080) {
+        a.stCapRect.s32X = 16;
+        a.stCapRect.u32Width = a.stDestSize.u32Width = 944;
+    }
     a.enCapSel = VI_CAPSEL_BOTH;
     a.enScanMode = g_vi.interlaced ? VI_SCAN_INTERLACED : VI_SCAN_PROGRESSIVE;
     a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;

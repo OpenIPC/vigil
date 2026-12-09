@@ -50,6 +50,9 @@ typedef struct {
     unsigned sub_w, sub_h;          /* the sub-stream's, a quarter */
     unsigned fps;                   /* 25 or 30 */
     unsigned devs;                  /* bit per VI device in use */
+    /* A 960x1080 (1080N) capture cropped to 944 from x 16, as Sofia's
+     * 1080N on the Hi3520DV300 (its ImageSize 19). */
+    int crop_n;
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
         unsigned w, h;              /* its capture: the plan's, or its camera's own (hi_afe_on_input) */

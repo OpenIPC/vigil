@@ -86,17 +86,25 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
     vi->sub_h = (pic->h / 2) & ~1u;
     vi->fps = (pic->fps_num + pic->fps_den / 2) / (pic->fps_den ? pic->fps_den : 1);
     if (vi->fps > 25) vi->fps = 30;
+    /* The Hi3520DV300 with four inputs a port, as Xiongmai's Sofia maps
+     * the AHB7004T-MH-V2's (its HiSplitDevInit channel table, 0x8EEE4C,
+     * for the NVP6134: inputs 1-8 on VI channels 6,7,4,5,2,3,0,1): the
+     * plan's first port on the last VI device, and a port's slot s on the
+     * device's way (s + 2) % 4. */
+    int dv300_4 = model == HI3521A_MODEL_HI3520DV300 && p->mux == 4;
+    vi->crop_n = model == HI3521A_MODEL_HI3520DV300 && pic->w == 960 && pic->h == 1080;
     for (int k = 0; k < p->nport; ++k) {
         for (int s = 0; s < p->mux; ++s) {
             int in = p->port[k].in[s];
             if (in < 0) continue;
             if (in >= HI3521A_IN_MAX) return -1;
-            vi->in[in].dev = k;
-            vi->in[in].chn = 4 * k + (p->mux == 2 ? 2 * s : s);
-            vi->in[in].way = p->mux == 1 ? 0 : s;
+            int dev = dv300_4 ? p->nport - 1 - k : k, way = dv300_4 ? (s + 2) % 4 : p->mux == 1 ? 0 : s;
+            vi->in[in].dev = dev;
+            vi->in[in].chn = 4 * dev + (p->mux == 2 ? 2 * s : way);
+            vi->in[in].way = way;
             vi->in[in].w = vi->w;
             vi->in[in].h = vi->h;
-            vi->devs |= 1u << k;
+            vi->devs |= 1u << vi->in[in].dev;
         }
     }
     return 0;

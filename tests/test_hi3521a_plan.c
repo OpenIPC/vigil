@@ -257,9 +257,10 @@ static void test_ahb7004t(void)
      * one edge, VI devices 0 and 1, channels 0-7. */
     CHECK(ok && p.mux == 4 && p.nport == 2 && p.half && p.rate_khz == 297000 && !p.dual_edge &&
               p.port[0].chip == 0 && p.port[0].port == 0 && p.port[1].chip == 1 && p.port[1].port == 0 &&
-              vi.mux == 4 && !vi.dual_edge && vi.in[3].dev == 0 && vi.in[3].chn == 3 && vi.in[4].dev == 1 &&
-              vi.in[7].chn == 7,
-          "8x1080N: 4-mux on the first port of each chip, 297 MHz one edge, VI devices 0-1 (mux %d, %d ports, %u kHz)",
+              vi.mux == 4 && !vi.dual_edge && vi.crop_n && vi.in[0].dev == 1 && vi.in[0].chn == 6 &&
+              vi.in[0].way == 2 && vi.in[1].chn == 7 && vi.in[2].chn == 4 && vi.in[3].chn == 5 &&
+              vi.in[4].dev == 0 && vi.in[4].chn == 2 && vi.in[6].chn == 0 && vi.in[7].chn == 1 && vi.devs == 3,
+          "8x1080N: 4-mux on the first port of each chip, 297 MHz one edge, inputs 1-8 on VI channels 6,7,4,5,2,3,0,1 as Sofia (mux %d, %d ports, %u kHz)",
           p.mux, p.nport, p.rate_khz);
     for (int c = 0; c < n; ++c) afe_init(&d[c]);
     int f3 = -1;
