@@ -1256,8 +1256,10 @@ static void *writer_main(void *arg)
 
         time_t now = time(NULL);
         if (newcfg) {
+            /* Its own size changed: mounted again, which holds the pool to
+             * it (cut, or grown); rec_pool_update changes neither. */
             if (!want_used || !used || !same_place(&want, &tc) || want_rootfs != allow_rootfs ||
-                strcmp(want.id, tc.id)) {
+                strcmp(want.id, tc.id) || want.size_mb != tc.size_mb) {
                 unmount(t);
                 rec_pool_abandon(&t->pool);         /* nothing of the old place stays in the queries */
                 t->told = 0;
@@ -1883,6 +1885,15 @@ static void target_status(int slot, rec_target_status_t *o)
         }
     }
     pthread_mutex_unlock(&p->mu);
+}
+
+int rec_store_allow_rootfs(void)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int v = g.cfg.allow_rootfs;
+    pthread_mutex_unlock(&g.qmu);
+    return v;
 }
 
 int rec_store_targets(rec_target_status_t *out, int max)

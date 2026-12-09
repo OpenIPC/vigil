@@ -363,6 +363,47 @@ static void test_one_group(void)
     rec_store_shutdown();
 }
 
+/* A mounted target's own size changed live: lowered, its pool cut to it;
+ * raised, grown; cleared, back to the common size. */
+static int wait_chunks(const char *id, unsigned n, int secs)
+{
+    for (int k = 0; k < secs * 20; ++k) {
+        rec_target_status_t t;
+        if (target(id, &t) == 0 && t.state == RP_READY && t.chunks == n && t.want == n) return 0;
+        sleep_ms(50);
+    }
+    return -1;
+}
+
+static void test_size(void)
+{
+    char a[450];
+    dir_of("sz", a, sizeof a);
+    rm_rf(a);
+    rec_store_cfg_t c = base_cfg();
+    add_group(&c, "one", 0x1);
+    add_target(&c, "a", a, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "a" };
+    CHECK(wait_ready(ids, 1, 20) == 0, "size: a ready");
+    feed(0x1, 30);
+    rec_target_status_t t;
+    target("a", &t);
+    CHECK(t.chunks == 4 && t.limit_bytes == 0, "size: four chunks, no limit of its own (%u)", t.chunks);
+    static const unsigned mb[] = { 8, 12, 0 }, want[] = { 2, 3, 4 };
+    for (int k = 0; k < 3; ++k) {
+        c.targets[0].size_mb = mb[k];
+        rec_store_configure(&c);
+        int ok = wait_chunks("a", want[k], 10) == 0;
+        target("a", &t);
+        CHECK(ok && t.limit_bytes == (uint64_t)mb[k] << 20, "size %u MiB while mounted: %u chunks (%u, want %u)", mb[k],
+              want[k], t.chunks, t.want);
+        feed(0x1, 10);
+    }
+    rec_store_shutdown();
+    rm_rf(a);
+}
+
 /* Recording suspended onto two targets for a surface scan: the group
  * with another target carries on there, the one without does not record;
  * a hold for other disk work meanwhile leaves the suspension alone; resumed,
@@ -929,6 +970,7 @@ int main(int argc, char **argv)
     if (!only || strstr(only, "two")) test_two_groups();
     if (!only || strstr(only, "streams")) test_stream_groups();
     if (!only || strstr(only, "suspend")) test_suspend();
+    if (!only || strstr(only, "size")) test_size();
     if (!only || strstr(only, "redundant")) test_redundant();
     if (!only || strstr(only, "sub")) test_sub();
     if (!only || strstr(only, "unplug")) test_unplug();

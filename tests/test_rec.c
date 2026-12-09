@@ -681,6 +681,17 @@ static void test_pool_target_size(void)
     rec_pool_unmount(&p);
     rec_pool_free(&p);
     rm_rf(dir);
+
+    /* A new target whose size is under two chunks: two, as a pool there
+     * already would keep (a 1 MiB size with 4 MiB chunks). */
+    rec_pool_init(&p);
+    cfg = pool_cfg(dir, 4, 1);
+    cfg.shrink = 1;
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 2 && p.state == RP_READY, "a new pool under two chunks: two (%u): %s",
+          p.n, p.why);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
 }
 
 /* ---- ring, quotas, on_full ---------------------------------------------------------- */

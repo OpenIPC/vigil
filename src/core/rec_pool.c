@@ -812,7 +812,9 @@ static uint32_t want_of(const rec_pool_t *p, uint32_t have)
     uint64_t more = avail > res ? (avail - res) / p->chunk_bytes : 0;
     uint64_t want = have + more;
     if (p->cfg.pool_mb) {
+        /* Two chunks at least, whatever the size (cutting one keeps two). */
         uint64_t lim = ((uint64_t)p->cfg.pool_mb << 20) / p->chunk_bytes;
+        if (lim < 2) lim = 2;
         if (want > lim) want = lim > have ? lim : have;
     }
     /* Test runs and development hosts: never the whole disk, whatever a
@@ -993,13 +995,25 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         if (files > lim) {
             char cp[300];
             uint32_t from = files;
+            int err = 0;
             while (files > lim) {
                 rec_pool_chunk_path(p, files - 1, cp, sizeof cp);
-                if (unlink(cp) < 0 && errno != ENOENT) break;
+                if (unlink(cp) < 0 && errno != ENOENT) {
+                    err = errno;
+                    break;
+                }
                 --files;
             }
             cut = from - files;
-            rec_note("%s: cut to its size, %u MiB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
+            /* A chunk the place would not delete: what is left stays the
+             * pool (recording goes on in it), over the size, said, and
+             * cut again at the next mount. */
+            if (err)
+                rec_note("%s: not cut to its size, %u MiB: %s: %u chunks deleted, %u kept, %u MiB over it", p->dir,
+                         cfg->pool_mb, strerror(err), cut, files,
+                         (unsigned)(((uint64_t)files * p->chunk_bytes >> 20) - cfg->pool_mb));
+            else
+                rec_note("%s: cut to its size, %u MiB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
         }
     }
     if (!readonly) {
@@ -1008,7 +1022,15 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         if (want < id.want && !(cfg->shrink && cfg->pool_mb)) want = id.want;
         if (cfg->shrink && cfg->pool_mb && want < files) want = files;
         if (cfg->pool_mb && want > files) {
+            /* A pool is two chunks at least, whatever the size: the same
+             * floor as cutting it, a new pool or one there already. */
             uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
+            if (lim < 2) {
+                if (cfg->shrink)
+                    rec_note("%s: its size, %u MiB, is under two chunks of %u MiB: two are kept", p->dir,
+                             cfg->pool_mb, (unsigned)(p->chunk_bytes >> 20));
+                lim = 2;
+            }
             if (want > lim) want = (uint32_t)(lim > files ? lim : files);
         }
         /* A pool from before the images' share (or a larger one) keeps

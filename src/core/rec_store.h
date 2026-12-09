@@ -250,6 +250,9 @@ typedef struct {
 
 /* The targets, in the configuration's order. Returns how many. */
 int rec_store_targets(rec_target_status_t *out, int max);
+/* record.allow_rootfs in force: recording may be on any filesystem
+ * (development, tests), not only a disk's. */
+int rec_store_allow_rootfs(void);
 
 typedef struct {
     char     name[24];

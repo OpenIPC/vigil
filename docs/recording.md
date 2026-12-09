@@ -616,9 +616,15 @@ lowered below what the pool holds, the pool is cut to it when the target
 opens again (at once: a change remounts it), the chunk files past it
 deleted with the video in them; chunks are numbered files, so the last ones
 go, whichever video they held, and the log says how many
-(`cut to its size, N MiB: n chunks deleted, m kept`). Raised again, the
-pool grows as before. `GET /api/v1/record/status` shows it as the
-target's `limit_bytes`. Disk Manager sets it (a click on the capacity of a
+(`cut to its size, N MiB: n chunks deleted, m kept`; a chunk the place
+would not delete stops the cut, the log says how far over the size the
+pool stays, and the next mount cuts it again). A pool is two chunks at
+least, a size under that too. Raised again, the pool grows as before.
+Once the pool is full at its size it is a ring like any other: the oldest
+chunks are overwritten (on_full, above), so the target's recordings, and
+Playback, reach back only as far as its size holds, and its `oldest` in
+`GET /api/v1/record/status` moves on with them; recording does not stop.
+That status shows the size as the target's `limit_bytes`. Disk Manager sets it (a click on the capacity of a
 disk or share recorded onto), and so does the web's Disk Groups page.
 
 **Groups.** A group is one ring over its targets for the streams
