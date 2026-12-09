@@ -33,6 +33,9 @@ typedef struct {
     unsigned  rate_khz;         /* each port's byte rate */
     int       dual_edge;        /* sampled on both clock edges (rate_khz is twice the clock) */
     unsigned  slot_khz;         /* half-width ports of slots (afe_port_cfg_t), 0: plain */
+    /* The ports' clock delay step (afe_port_cfg_t.delay) when delay_set,
+     * else the chip's default: the board's wiring decides it, measured. */
+    int       delay_set, delay;
     int       nport;            /* ports in use, in the order the capture unit takes them */
     struct {
         uint8_t chip, port;     /* devs[chip]'s port (0-based; its dev->wired[group]) */

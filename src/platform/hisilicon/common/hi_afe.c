@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -318,6 +319,19 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
     if (afe_plan_ex(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
         fprintf(stderr, "%s: %d inputs at %s: no plan the chips and VI take\n", g_afe.soc, inputs, cls);
         goto out;
+    }
+    /* VIGIL_AFE_DELAY=0..15: the ports' clock delay step, for finding the
+     * one a board's wiring needs (VI's code errors, /proc/umap/vi ccErrN,
+     * on a channel with a camera: none at the right one). */
+    const char *dl = getenv("VIGIL_AFE_DELAY");
+    if (dl && *dl) {
+        char *end;
+        long v = strtol(dl, &end, 10);
+        if (!*end && v >= 0 && v <= 15) {
+            p->delay_set = 1;
+            p->delay = (int)v;
+            fprintf(stderr, "%s: the ports' clock delay step %ld (VIGIL_AFE_DELAY)\n", g_afe.soc, v);
+        }
     }
     int failed = -1, e = afe_plan_apply(g_afe.devs, g_afe.n, p, &failed);
     if (e) {

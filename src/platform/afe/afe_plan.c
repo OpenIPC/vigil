@@ -151,7 +151,8 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
         for (int k = 0; !rc && k < p->nport; ++k) {
             if (p->port[k].chip != c) continue;
             int q = p->port[k].group;
-            afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half, .delay = -1,
+            afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half,
+                                   .delay = (int8_t)(p->delay_set ? p->delay : -1),
                                    .dual_edge = (uint8_t)p->dual_edge, .slot_khz = p->slot_khz };
             for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * p->mux + s % p->mux);
             rc = afe_set_port(&devs[c], p->port[k].port, &cfg);

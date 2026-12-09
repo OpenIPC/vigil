@@ -156,7 +156,11 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
     a.au32CompMask[0] = 0xFFu << (8 * (dev % 4));
     /* Two 1080P a port: 297 MHz of data on both edges of 148.5 (the
      * SDK's SAMPLE_VI_MODE_8_1080P, VI_CLK_EDGE_DOUBLE). */
-    a.enClkEdge = g_vi.dual_edge ? VI_CLK_EDGE_DOUBLE : VI_CLK_EDGE_SINGLE_UP;
+    /* VIGIL_VI_EDGE=down: one edge, the falling one (for finding the edge a
+     * board's wiring needs: VI's code errors, /proc/umap/vi ccErrN). */
+    const char *edge = getenv("VIGIL_VI_EDGE");
+    a.enClkEdge = g_vi.dual_edge ? VI_CLK_EDGE_DOUBLE
+                : edge && !strcmp(edge, "down") ? VI_CLK_EDGE_SINGLE_DOWN : VI_CLK_EDGE_SINGLE_UP;
     a.s32AdChnId[0] = a.s32AdChnId[1] = a.s32AdChnId[2] = a.s32AdChnId[3] = -1;
     a.enDataSeq = VI_INPUT_DATA_YVYU;
     a.stSynCfg.enVsync = VI_VSYNC_FIELD;
