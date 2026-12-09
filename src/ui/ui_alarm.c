@@ -907,7 +907,12 @@ static void editor_open(rules_t *p, const char *src)
             ++p->n_hook_names;
         }
         if (r->hook[0] && strcmp(r->hook, "all") && hsel == 0 && p->n_hook_names < 8) {
-            snprintf(p->hook_names[p->n_hook_names], sizeof p->hook_names[0], "%s", r->hook);
+            /* Copied by length: GCC cannot tell the rule's name from the
+             * list (-Wrestrict on snprintf). */
+            char *dst = p->hook_names[p->n_hook_names];
+            size_t len = strnlen(r->hook, sizeof p->hook_names[0] - 1);
+            memmove(dst, r->hook, len);
+            dst[len] = 0;
             hsel = 2 + p->n_hook_names++;
         }
         for (int k = 0; k < p->n_hook_names; ++k) {
