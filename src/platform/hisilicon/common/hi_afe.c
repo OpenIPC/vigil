@@ -507,6 +507,12 @@ static void *sig_main(void *arg)
 {
     (void)arg;
     unsigned tick = 0;
+    /* A new count of seconds: the last thread's hold-offs mean nothing on
+     * it (a deadline at its old uptime would hold an input back that long). */
+    pthread_mutex_lock(&g_afe.lock);
+    g_afe.tick = 0;
+    memset(g_afe.sig_hold, 0, sizeof g_afe.sig_hold);
+    pthread_mutex_unlock(&g_afe.lock);
     while (!g_sig.stop) {
         pthread_mutex_lock(&g_afe.lock);
         int base = 0;

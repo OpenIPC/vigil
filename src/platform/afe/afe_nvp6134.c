@@ -16,6 +16,12 @@
  * register facts are written here as data (afe_nvp6134_seq.c, generated
  * by scripts/afe/nvp_vendor.py), not its code.
  *
+ * A third, for what the vendor driver has no mode for: Xiongmai's Sofia,
+ * the AHB7004T-MH-V2's stock firmware, its register writes read while it
+ * ran under emulation: four 1080N inputs a port at 297 MHz on one edge
+ * (oclk 0x66, select 6) and the output enables of the ports a plan leaves
+ * unused (bank 1 0xCA). Kept by hand here (docs/afe.md says why).
+ *
  * The register layout (status in bank 0, output ports in bank 1) is the
  * NVP6158C's too, so those parts are shared (nvp_uni_*). */
 #include <string.h>

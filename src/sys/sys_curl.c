@@ -340,25 +340,35 @@ static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg
     sha1_raw(sig, strlen(sig), h);
     memset(sig, 0, sizeof sig);
     for (int i = 0; i < 20; ++i) snprintf(hex + i * 2, 3, "%02x", h[i]);
-    char cfg[1024], out[4096];
+    /* An account's list, a line a record: room for thousands. Cut even
+     * so, it says so rather than that the host is not there. */
+    enum { LIST_MAX = 256 * 1024 };
+    char cfg[1024], *out = malloc(LIST_MAX);
+    if (!out) {
+        snprintf(msg, cap, "out of memory");
+        return -1;
+    }
     snprintf(cfg, sizeof cfg, "url = \"" FREEDNS "/api/?action=getdyndns&v=2&sha=%s\"\nfail\n", hex);
     base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
-    int rc = run_curl(cfg, out, sizeof out);
+    int rc = run_curl(cfg, out, LIST_MAX);
+    int cut = strlen(out) >= LIST_MAX - 1;
     memset(cfg, 0, sizeof cfg);
     scrub(out, hex);                    /* the account's signature, should curl repeat the URL */
     memset(hex, 0, sizeof hex);
     if (rc != 0) {
-        snprintf(msg, cap, "%s", out[0] ? out : "the account's list could not be read");
-        memset(out, 0, sizeof out);
+        snprintf(msg, cap, "%.200s", out[0] ? out : "the account's list could not be read");
+        free(out);
         return -1;
     }
     if (strstr(out, "Failed authenticating") || !strncmp(out, "ERROR", 5)) {
         snprintf(msg, cap, "freedns.afraid.org refused the user name or password");
+        free(out);
         return -1;
     }
     int found = 0;
     for (char *line = out, *next; line && *line; line = next) {
         next = strchr(line, '\n');
+        if (!next && cut) break;                /* the last line, cut: not read as a record */
         if (next) *next++ = 0;
         char *a = strchr(line, '|'), *u = a ? strchr(a + 1, '|') : NULL, *q = u ? strchr(u + 1, '?') : NULL;
         if (!q) continue;
@@ -375,8 +385,10 @@ static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg
         }
         if (found) break;
     }
-    memset(out, 0, sizeof out);
-    if (!found) snprintf(msg, cap, "the freedns.afraid.org account has no IPv4 record %s", d->host);
+    free(out);
+    if (!found && cut) snprintf(msg, cap, "the freedns.afraid.org account's list is over %d KiB: %s not found in it",
+                                LIST_MAX / 1024, d->host);
+    else if (!found) snprintf(msg, cap, "the freedns.afraid.org account has no IPv4 record %s", d->host);
     return found ? 0 : -1;
 }
 

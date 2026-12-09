@@ -19,6 +19,7 @@
 #include <linux/if_packet.h>
 
 #include "config.h"
+#include "secret.h"
 #include "log.h"
 #include "sys.h"
 
@@ -170,8 +171,16 @@ static void port_open(port_t *p)
     mr.mr_type = PACKET_MR_MULTICAST;
     mr.mr_alen = 6;
     memcpy(mr.mr_address, lldp_mcast, 6);
-    if (bind(fd, (struct sockaddr *)&sll, sizeof sll) < 0 ||
-        setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr) < 0) {
+    /* The three groups lldp_parse takes (nearest bridge -0E, non-TPMR
+     * bridge -03, customer bridge -00): a NIC that filters multicast
+     * passes only the ones joined. */
+    int joined = bind(fd, (struct sockaddr *)&sll, sizeof sll) == 0 &&
+                 setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr) == 0;
+    for (int g = 0; joined && g < 2; ++g) {
+        mr.mr_address[5] = g ? 0x00 : 0x03;
+        setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr);  /* best effort */
+    }
+    if (!joined) {
         snprintf(p->error, sizeof p->error, "%s", strerror(errno));
         close(fd);
         return;
@@ -420,6 +429,7 @@ static void *thread_main(void *arg)
     }
     for (int i = 0; i < MGMT_LLDP_IFS; ++i)
         if (g_port[i].ifname[0]) port_close(&g_port[i], 1);
+    secret_wipe(c, sizeof *c);           /* its copy held every password and token */
     free(c);
     return NULL;
 }

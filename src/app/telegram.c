@@ -14,6 +14,7 @@
 #include "bak_jobs.h"
 #include "bak_rec.h"
 #include "config.h"
+#include "secret.h"
 #include "log.h"
 #include "mgmt.h"
 #include "snapshot.h"
@@ -54,7 +55,7 @@ void telegram_alarm(int ch, time_t t, const char *text)
     const config_telegram_t *tg = &c->telegram;
     int on = tg->enabled && tg->token[0] && tg->chats[0], photo = tg->photo && ch >= 0;
     int clip = ch >= 0 ? tg->clip : 0, pre = c->record.pre_s;
-    memset(c, 0, sizeof *c);                    /* it held the token */
+    secret_wipe(c, sizeof *c);                  /* it held the token */
     free(c);
     if (!on) {
         vg_log("telegram: %s: not sent (Telegram is off, or has no bot token or chat)", text);
@@ -222,6 +223,7 @@ static void *worker(void *arg)
         pthread_cond_timedwait(&g_wake, &L, &ts);
     }
     pthread_mutex_unlock(&L);
+    secret_wipe(c, sizeof *c);           /* its copy held every password and token */
     free(c);
     return NULL;
 }

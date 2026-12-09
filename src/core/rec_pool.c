@@ -1006,26 +1006,42 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     if (cfg->chunk_mb != id.chunk_mb && !fresh)
         rec_note("the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
                id.chunk_mb, cfg->chunk_mb);
-    uint32_t files = count_files(p), cut = 0;
+    uint32_t files = count_files(p), cut = 0, cut_to = 0;
     if (!readonly && cfg->shrink && cfg->pool_mb) {
         /* The target's own size, lowered: the space is given back now (a
          * share's owner asked for it), the chunks past it with their video.
          * Chunks are numbered files, so it is the last ones that go. */
         uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
         if (lim < 2) lim = 2;
-        if (files > lim) {
+        /* The last chunk file there: past a gap in the numbers too (the
+         * count of files stops at the first missing one). */
+        uint32_t top = files;
+        for (uint32_t i = files, miss = 0; miss < 64; ++i) {
             char cp[300];
-            uint32_t from = files;
+            struct stat st;
+            rec_pool_chunk_path(p, i, cp, sizeof cp);
+            if (stat(cp, &st) == 0) {
+                top = i + 1;
+                miss = 0;
+            } else {
+                ++miss;
+            }
+        }
+        if (top > lim) {
+            char cp[300];
+            uint32_t at = top;
             int err = 0;
-            while (files > lim) {
-                rec_pool_chunk_path(p, files - 1, cp, sizeof cp);
+            while (at > lim) {
+                rec_pool_chunk_path(p, at - 1, cp, sizeof cp);
                 if (unlink(cp) < 0 && errno != ENOENT) {
                     err = errno;
                     break;
                 }
-                --files;
+                --at;
             }
-            cut = from - files;
+            if (files > at) files = at;
+            cut_to = at;
+            cut = top - at;
             /* A chunk the place would not delete: what is left stays the
              * pool (recording goes on in it), over the size, said, and
              * cut again at the next mount. */
@@ -1095,6 +1111,8 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     if (have_table && (cut || (cfg->shrink && cfg->pool_mb && !readonly)) && h->n > files &&
         !any_file(p, files, h->n))
         h->n = files;
+    /* Cut with a gap below the cut: the table ends where the files did. */
+    if (have_table && cut_to && h->n > cut_to) h->n = cut_to;
     if (have_table && h->n > n) n = h->n;
     if (tab_reserve(p, n ? n : 1) < 0) {
         pthread_mutex_unlock(&p->mu);

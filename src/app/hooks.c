@@ -10,6 +10,7 @@
 
 #include "channel.h"
 #include "config.h"
+#include "secret.h"
 #include "hook_tmpl.h"
 #include "log.h"
 #include "mgmt.h"
@@ -74,7 +75,7 @@ void hooks_alarm(const char *hook, const alarm_hook_ev_t *ev)
         any = 1;
         photo |= h->snapshot && strcmp(h->method, "get");
     }
-    memset(c, 0, sizeof *c);                    /* it held the secrets */
+    secret_wipe(c, sizeof *c);                  /* it held the secrets */
     free(c);
     const char *src = alarm_src_name(ev->src);
     if (!any) {
@@ -201,6 +202,7 @@ static void *worker(void *arg)
         pthread_cond_timedwait(&g_wake, &L, &ts);
     }
     pthread_mutex_unlock(&L);
+    secret_wipe(c, sizeof *c);           /* its copy held every password and token */
     free(c);
     return NULL;
 }

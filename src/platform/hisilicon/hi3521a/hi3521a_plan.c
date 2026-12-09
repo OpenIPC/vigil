@@ -4,8 +4,11 @@
  * Where the figures come from: the data sheets (Hi3521A and Hi3520D V300
  * Brief Data Sheets, Issue 04: VI ports and rates, the rated encoding and
  * decoding), the SDK (Hi3521A_SDK_V1.0.5.0: hi_defines.h's limits, the
- * samples' VI channels, pools and stream buffers). Nothing here has been
- * measured on a board; the per-pixel memory figures are estimates from
+ * samples' VI channels, pools and stream buffers), and for the
+ * Hi3520DV300 board AHB7004T-MH-V2 its stock firmware (Xiongmai's Sofia,
+ * read while it ran under emulation): the VI devices, channels and ways
+ * of its 8x1080N, the 944-wide crop, and the board's input rotation
+ * (hi3520dv300_wire). The per-pixel memory figures are estimates from
  * those allocations. */
 #include <string.h>
 

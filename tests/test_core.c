@@ -7254,6 +7254,20 @@ static void test_hook_tmpl(void)
     config_get(&c);
     CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].name, "home") && !strcmp(c.hooks[0].token, "tok"), "home has ha's token (%s)",
           c.hooks[0].token);
+    /* Two hooks to one place with their own tokens: the one renamed takes
+     * its own, not the other's; both renamed at once: refused. */
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"ta\"},"
+                       "{\"name\":\"b\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"tb\"}]") == CONFIG_OK,
+          "two to one place");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"},"
+                       "{\"name\":\"b2\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") == CONFIG_OK,
+          "b renamed b2: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[0].token, "ta") && !strcmp(c.hooks[1].token, "tb"), "b2 has b's token (%s, %s)",
+          c.hooks[0].token, c.hooks[1].token);
+    CHECK(PUT("hooks", "[{\"name\":\"x\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"},"
+                       "{\"name\":\"y\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") != CONFIG_OK,
+          "both renamed at once: whose token is whose is not known, refused");
     char *raw = read_file(path);
     CHECK(raw && strstr(raw, "token: \"enc:v1:") && !strstr(raw, "\"tok\""), "the token sealed in the file");
     free(raw);

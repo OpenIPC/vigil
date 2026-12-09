@@ -545,6 +545,16 @@ static void apply_analog(const vigil_config_t *c)
         int s = analog_signal_by_name(cam->signal[0] ? cam->signal : "auto");
         if (s >= 0 && sig[in] != s && analog_signal_set(in, s) == ANALOG_OK) sig[in] = s;
     }
+    /* An input no camera entry takes any more (removed, or an IP camera
+     * in its place): its kind back to auto, not the last one forced. */
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        int named = 0;
+        for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX && !named; ++i)
+            named = cam_is(&c->cameras[i].addr, "capture") && (int)c->cameras[i].addr.channel == in;
+        if (!named && sig[in] > HAL_SIG_AUTO && analog_caps(in) &&
+            analog_signal_set(in, HAL_SIG_AUTO) == ANALOG_OK)
+            sig[in] = HAL_SIG_AUTO;
+    }
 }
 
 static const analog_ops_t k_analog_ops = {

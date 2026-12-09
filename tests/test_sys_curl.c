@@ -61,7 +61,12 @@ static int fake_freedns(const char *const *argv, char *out, size_t cap)
             snprintf(out, cap, "ERROR: Could not authenticate.");
             return 0;
         }
-        snprintf(out, cap, "nvr.mooo.com|2001:db8::1|http://freedns.afraid.org/dynamic/update.php?V6KEY\n"
+        /* Over 4 KiB of other hosts first: the host's record past them. */
+        size_t k = 0;
+        for (int i = 0; i < 80 && k + 100 < cap; ++i)
+            k += (size_t)snprintf(out + k, cap - k, "host%02d.mooo.com|203.0.113.%d|http://freedns.afraid.org/dynamic/"
+                                                    "update.php?OTHERKEY%02d\n", i, i, i);
+        snprintf(out + k, cap - k, "nvr.mooo.com|2001:db8::1|http://freedns.afraid.org/dynamic/update.php?V6KEY\n"
                            "other.mooo.com|203.0.113.9|http://freedns.afraid.org/dynamic/update.php?OTHER\n"
                            "NVR.mooo.com|203.0.113.5|http://freedns.afraid.org/dynamic/update.php?S3cr3tKey%%3D\n");
         return 0;

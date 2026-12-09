@@ -693,6 +693,19 @@ static void test_pool_target_size(void)
     for (uint32_t i = 3; i < p.n; ++i) later += p.tab[i].state == RC_CLOSED;
     CHECK(later0 > 0 && later == later0, "the chunks after the hole keep their video (%d of %d)", later, later0);
     rec_pool_unmount(&p);
+    /* Lowered to 4 MiB with that hole below it: the files past 4 go too
+     * (the count of files stops at the hole), 3's stays. */
+    cfg = pool_cfg(dir, 1, 4);
+    cfg.shrink = 1;
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 4, "cut to 4 past the hole: 4 chunks (%u): %s", p.n, p.why);
+    rec_pool_chunk_path(&p, 4, path, sizeof path);
+    int gone4 = stat(path, &st) < 0;
+    rec_pool_chunk_path(&p, 5, path, sizeof path);
+    int gone5 = stat(path, &st) < 0;
+    rec_pool_chunk_path(&p, 3, path, sizeof path);
+    CHECK(gone4 && gone5 && stat(path, &st) == 0 && p.tab[3].state == RC_CLOSED,
+          "chunks 4 and 5's files gone, 3 kept with its video");
+    rec_pool_unmount(&p);
     rec_pool_free(&p);
     rm_rf(dir);
 
