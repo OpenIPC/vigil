@@ -159,6 +159,8 @@ enum { UI_PIC_BRIGHTNESS, UI_PIC_CONTRAST, UI_PIC_SATURATION, UI_PIC_HUE, UI_PIC
        UI_PIC_V_GAIN, UI_PICS };
 #define UI_PIC_DEFAULT 50
 enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
+/* An analog input's signal kind (hal_analog.h's HAL_SIG_* order). */
+enum { UI_SIG_AUTO, UI_SIG_CVBS, UI_SIG_AHD, UI_SIG_TVI, UI_SIG_CVI, UI_SIGS };
 
 /* ---- alarms (the core's alarm.h) ------------------------------------------------ */
 
@@ -166,7 +168,9 @@ enum { UI_PTZ_FOCUS, UI_PTZ_IRIS };
 enum {
     UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
     UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
-    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_N_ACTS = 8,
+    UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_ACT_TELEGRAM = 1u << 8,
+    UI_ALARM_ACT_HOOK = 1u << 9,
+    UI_ALARM_N_ACTS = 10,
 };
 #define UI_ALARMS_MAX  64
 #define UI_ALARM_HIST  128
@@ -467,6 +471,22 @@ typedef struct {
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
 
+/* LLDP (mgmt_lldp.h): the interfaces announced on, the neighbours heard. */
+#define UI_LLDP_IFS        8
+#define UI_LLDP_NEIGHBORS  32
+typedef struct {
+    int enabled, n_ifs, n_nb;
+    struct {
+        char name[32];
+        int  sending;
+        char error[96];
+    } ifs[UI_LLDP_IFS];
+    struct {
+        char iface[32], name[64], port[64], addr[48], caps[64];
+        int  vlan;
+    } nb[UI_LLDP_NEIGHBORS];
+} ui_lldp_t;
+
 /* A network share as Storage > Network Storage edits it (vigil.yaml's
  * nas list), and its state. */
 #define UI_NAS_MAX 8
@@ -546,6 +566,7 @@ typedef struct {
     int  fault;                     /* 0, 1 its disk missing, 2 failing (an alarm) */
     int  health;                    /* its disk's SMART verdict: UI_SMART_*; -1 none (a share, not read) */
     unsigned long long size, used;
+    unsigned long long limit;       /* its own size limit (record_targets[].size_gb), bytes; 0 none */
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     uint64_t writing;               /* bit c: CAMc+1 writing there */
 } ui_rec_target_t;
@@ -797,6 +818,13 @@ typedef struct {
     void (*services)(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm);
     int  (*ddns_update)(void);
     int  (*smtp_test)(void);
+    /* Telegram: the last message's outcome; a test message as a job */
+    void (*telegram_state)(ui_svc_t *out);
+    int  (*telegram_test)(void);
+    /* A webhook (hooks[].name): its last request's outcome (last 0: none
+     * since vigild started); a test request as a job (-1: no such hook) */
+    void (*hook_state)(const char *name, ui_svc_t *out);
+    int  (*hook_test)(const char *name);
     /* network storage: a test of `n` (not saved; a password "***" is the
      * saved share's named `stored`) as a job; whether the kernel can
      * mount `type` ("smb", "nfs") at `nfs_version` (1, or 0 with why);
@@ -925,6 +953,9 @@ typedef struct {
      * client in their order (the count) */
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
+
+    /* LLDP now (NULL: not in this build) */
+    void (*lldp)(ui_lldp_t *out);
 } ui_mgmt_t;
 
 /* ---- backup (backup.h, mgmt_backup.h) ------------------------------------------------ */
@@ -948,7 +979,7 @@ typedef struct {
 typedef struct {
     char               id[32], label[64], fs[16];
     unsigned long long total, avail;
-    int                removable, recording, usable;
+    int                removable, usable;
     char               why[96];
 } ui_bak_dest_t;
 
@@ -956,7 +987,7 @@ typedef struct {
     const ui_bak_row_t *rows;           /* the segments chosen */
     int                 n;
     unsigned            events;         /* 0: as they are; else only around these */
-    int                 layout, gaps, eject, force;
+    int                 layout, gaps, eject;
     unsigned            split_mb;       /* files at most this large, MiB; 0 auto (under 4 GiB on vfat) */
     char                dest[32];
     char                user[32];       /* who asked ("" with the login off) */
@@ -1393,6 +1424,7 @@ enum {
     UI_CAP_CAM_EVENTS = 1u << 4,        /* events the camera reports */
     UI_CAP_COAX = 1u << 5,              /* its controls up the coax (UTC) */
     UI_CAP_PICTURE = 1u << 6,           /* its picture in the decoder chip (Color) */
+    UI_CAP_SIGNAL = 1u << 7,            /* its signal kind in the decoder chip (the tile's plate) */
 };
 
 #define UI_MODE_ROWS 96
@@ -1572,6 +1604,11 @@ typedef struct ui_model {
     int  (*pic_get)(int ch, int *vals);
     int  (*pic_preview)(int ch, int which, int value);
     int  (*pic_save)(int ch, const int *vals);
+    /* Its signal kind (NULL: none): the one asked for and the one in
+     * force (UI_SIG_*; now AUTO: not known), the kinds it can be set to
+     * (bit per UI_SIG_*); one asked for, saved (and in force). 0, or < 0. */
+    int  (*sig_get)(int ch, int *want, int *now, unsigned *offered);
+    int  (*sig_save)(int ch, int sig);
 
     /* The management pages (NULL: none in this build). */
     const ui_mgmt_t *mgmt;

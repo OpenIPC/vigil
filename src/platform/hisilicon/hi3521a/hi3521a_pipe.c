@@ -80,13 +80,28 @@ void hi_cap_budget(hal_mode_budget_t *b)
 
 const char *hi_cap_class(hal_fmt_t f) { return hi3521a_class(f); }
 
+/* The plan for `inputs` at class `cls` from the chips' capabilities, at
+ * the model's first clocking they take (hi3521a_port_limits), its limits
+ * in *mk, *md. 0, or -1. */
+static int plan_clocked(const char *cls, int inputs, afe_plan_t *p, unsigned *mk, unsigned *md)
+{
+    /* VIGIL_VI_CLOCK=dual: 148.5 MHz on both edges first, to try it on a
+     * board without another build. */
+    const char *e = getenv("VIGIL_VI_CLOCK");
+    int dual = e && !strcmp(e, "dual");
+    for (int k = 0; cls && hi3521a_port_limits(k_model, k, dual, mk, md) == 0; ++k)
+        if (hi_afe_plan(cls, inputs, *mk, *md, hi3521a_ports(k_model), p) == 0) return 0;
+    return -1;
+}
+
 /* The plan for mode `m`'s analog part from the chips' capabilities. */
 static int plan_for(const hal_run_mode_t *m, hi3521a_vi_t *vi)
 {
     afe_plan_t p;
+    unsigned mk, md;
     const char *cls = hi3521a_class(m->afmt);
     if (m->analog < 1 || !cls) return -1;
-    if (hi_afe_plan(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0) return -1;
+    if (plan_clocked(cls, m->analog, &p, &mk, &md) < 0) return -1;
     return hi3521a_vi(&p, k_model, vi);
 }
 
@@ -141,7 +156,11 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
     a.au32CompMask[0] = 0xFFu << (8 * (dev % 4));
     /* Two 1080P a port: 297 MHz of data on both edges of 148.5 (the
      * SDK's SAMPLE_VI_MODE_8_1080P, VI_CLK_EDGE_DOUBLE). */
-    a.enClkEdge = g_vi.dual_edge ? VI_CLK_EDGE_DOUBLE : VI_CLK_EDGE_SINGLE_UP;
+    /* VIGIL_VI_EDGE=down: one edge, the falling one (for finding the edge a
+     * board's wiring needs: VI's code errors, /proc/umap/vi ccErrN). */
+    const char *edge = getenv("VIGIL_VI_EDGE");
+    a.enClkEdge = g_vi.dual_edge ? VI_CLK_EDGE_DOUBLE
+                : edge && !strcmp(edge, "down") ? VI_CLK_EDGE_SINGLE_DOWN : VI_CLK_EDGE_SINGLE_UP;
     a.s32AdChnId[0] = a.s32AdChnId[1] = a.s32AdChnId[2] = a.s32AdChnId[3] = -1;
     a.enDataSeq = VI_INPUT_DATA_YVYU;
     a.stSynCfg.enVsync = VI_VSYNC_FIELD;
@@ -154,6 +173,64 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
     a.enInputDataType = VI_DATA_TYPE_YUV;
     a.bDataRev = rev ? HI_TRUE : HI_FALSE;
     return a;
+}
+
+/* The largest picture an input may send: the plan's. VPSS's groups are
+ * sized for it (a 1280-wide allowance for 720P cameras in a 1080N Mode
+ * left the AHB7004T-MH-V2's eighth encoder short of media memory), and
+ * hi_afe sends a smaller camera whole only within it (hi_afe_max). */
+static unsigned vpss_max_w(void) { return g_vi.w; }
+static unsigned vpss_max_h(void) { return g_vi.h; }
+
+/* Input i's VI channel at its own capture. */
+static VI_CHN_ATTR_S chn_attr(int i)
+{
+    VI_CHN_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.stCapRect.u32Width = a.stDestSize.u32Width = g_vi.in[i].w;
+    a.stCapRect.u32Height = a.stDestSize.u32Height = g_vi.in[i].h;
+    /* Sofia's 1080N: 944 wide from x 16 (the decoder's first pixels are
+     * not picture); VPSS scales it to the encoder's 960. */
+    if (g_vi.crop_n && g_vi.in[i].w == 960 && g_vi.in[i].h == 1080) {
+        a.stCapRect.s32X = 16;
+        a.stCapRect.u32Width = a.stDestSize.u32Width = 944;
+    }
+    a.enCapSel = VI_CAPSEL_BOTH;
+    a.enScanMode = g_vi.interlaced ? VI_SCAN_INTERLACED : VI_SCAN_PROGRESSIVE;
+    a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
+    a.s32SrcFrameRate = a.s32DstFrameRate = -1;
+    return a;
+}
+
+/* hi_afe: input `in`'s camera's picture changed (its own format in its
+ * slot): its VI channel captures that, VPSS scales it to the encoder's
+ * and the tile's as before. From the signal thread, under hi_afe's lock.
+ * -1 when VI refused it: the channel back at its last size, enabled, and
+ * that size kept, for hi_afe to put the chip back. */
+static int vi_resize(int in, unsigned w, unsigned h)
+{
+    if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return 0;
+    if (g_vi.in[in].w == w && g_vi.in[in].h == h) return 0;
+    if (w > vpss_max_w() || h > vpss_max_h()) return -1;
+    unsigned ow = g_vi.in[in].w, oh = g_vi.in[in].h;
+    int chn = g_vi.in[in].chn;
+    VI_CHN_ATTR_S old = chn_attr(in);
+    g_vi.in[in].w = w;
+    g_vi.in[in].h = h;
+    VI_CHN_ATTR_S a = chn_attr(in);
+    HI_S32 rc;
+    HI_MPI_VI_DisableChn(chn);
+    if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) == HI_SUCCESS && (rc = HI_MPI_VI_EnableChn(chn)) == HI_SUCCESS) {
+        fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u\n", in + 1, chn, w, h);
+        return 0;
+    }
+    fprintf(stderr, SOC ": input %d: VI channel %d at %ux%u: 0x%x, back at %ux%u\n", in + 1, chn, w, h, rc, ow, oh);
+    g_vi.in[in].w = ow;
+    g_vi.in[in].h = oh;
+    HI_MPI_VI_DisableChn(chn);
+    HI_MPI_VI_SetChnAttr(chn, &old);
+    HI_MPI_VI_EnableChn(chn);
+    return -1;
 }
 
 static int vi_up(int rev)
@@ -180,16 +257,14 @@ static int vi_up(int rev)
             if ((rc = HI_MPI_VI_BindChn(chn, &bind)) != HI_SUCCESS)
                 fprintf(stderr, SOC ": VI BindChn(%d -> dev %d way %d) 0x%x\n", chn, dev, g_vi.in[i].way, rc);
         }
-        VI_CHN_ATTR_S a;
-        memset(&a, 0, sizeof a);
-        a.stCapRect.u32Width = a.stDestSize.u32Width = g_vi.w;
-        a.stCapRect.u32Height = a.stDestSize.u32Height = g_vi.h;
-        a.enCapSel = VI_CAPSEL_BOTH;
-        a.enScanMode = g_vi.interlaced ? VI_SCAN_INTERLACED : VI_SCAN_PROGRESSIVE;
-        a.enPixFormat = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
-        a.s32SrcFrameRate = a.s32DstFrameRate = -1;
+        unsigned w, h;
+        if (hi_afe_input_size(i, &w, &h) == 0 && w && h && w <= vpss_max_w() && h <= vpss_max_h()) {
+            g_vi.in[i].w = w;
+            g_vi.in[i].h = h;
+        }
+        VI_CHN_ATTR_S a = chn_attr(i);
         if ((rc = HI_MPI_VI_SetChnAttr(chn, &a)) != HI_SUCCESS || (rc = HI_MPI_VI_EnableChn(chn)) != HI_SUCCESS) {
-            fprintf(stderr, SOC ": VI channel %d %ux%u 0x%x\n", chn, g_vi.w, g_vi.h, rc);
+            fprintf(stderr, SOC ": VI channel %d %ux%u 0x%x\n", chn, g_vi.in[i].w, g_vi.in[i].h, rc);
             continue;
         }
         g_up.vi_chns |= 1u << i;
@@ -259,8 +334,8 @@ static int vpss_bringup(void)
         int grp = HI3521A_VPSS_ANALOG + i;
         VPSS_GRP_ATTR_S ga;
         memset(&ga, 0, sizeof ga);
-        ga.u32MaxW = (g_vi.w + 15) & ~15u;
-        ga.u32MaxH = (g_vi.h + 15) & ~15u;
+        ga.u32MaxW = (vpss_max_w() + 15) & ~15u;
+        ga.u32MaxH = (vpss_max_h() + 15) & ~15u;
         ga.enPixFmt = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
         ga.bNrEn = HI_TRUE;
         /* CVBS fields woven by VI: VPSS de-interlaces them (VPSS_MAX_DEI_WIDTH
@@ -336,6 +411,23 @@ static int venc_h264(int ve, unsigned w, unsigned h)
         fprintf(stderr, SOC ": VENC %d (H.264 %ux%u) 0x%x\n", ve, w, h, rc);
         return -1;
     }
+    /* A half-width picture (1080N: 960x1080) is a 16:9 one at half its
+     * width: its pixels 2:1 in the stream's VUI (aspect_ratio_idc 16,
+     * Table E-1), which the screen's tiles (aspect_of_stream), the web's
+     * player, RTSP clients and the recordings all honour, as the stock
+     * firmware's picture fills its tiles. */
+    if (g_vi.half) {
+        VENC_PARAM_H264_VUI_S vui;
+        memset(&vui, 0, sizeof vui);
+        if (HI_MPI_VENC_GetH264Vui(ve, &vui) == HI_SUCCESS) {
+            vui.stVuiAspectRatio.aspect_ratio_info_present_flag = 1;
+            vui.stVuiAspectRatio.aspect_ratio_idc = 16;
+            vui.stVuiAspectRatio.sar_width = 2;
+            vui.stVuiAspectRatio.sar_height = 1;
+            if ((rc = HI_MPI_VENC_SetH264Vui(ve, &vui)) != HI_SUCCESS)
+                fprintf(stderr, SOC ": VENC %d: the 2:1 pixel shape in the VUI: 0x%x\n", ve, rc);
+        }
+    }
     return 0;
 }
 
@@ -360,7 +452,12 @@ int hi_cap_start(const hal_run_mode_t *m)
     const char *cls = hi3521a_class(m->afmt);
     afe_plan_t p;
     hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
-    if (!cls || hi_afe_bringup(cls, m->analog, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL, hi3521a_ports(k_model), &p) < 0 ||
+    unsigned mk = HI3521A_PORT_KHZ, md = HI3521A_PORT_KHZ_DUAL;
+    if (cls && plan_clocked(cls, m->analog, &p, &mk, &md) < 0) {
+        mk = HI3521A_PORT_KHZ;
+        md = HI3521A_PORT_KHZ_DUAL;
+    }
+    if (!cls || hi_afe_bringup(cls, m->analog, mk, md, hi3521a_ports(k_model), &p) < 0 ||
         hi3521a_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);
         return -1;
@@ -392,6 +489,8 @@ int hi_cap_start(const hal_run_mode_t *m)
         g_up.bound_venc |= 1u << i;
     }
     if (!g_up.bound_venc) fprintf(stderr, SOC ": no encoder: the inputs are not recorded\n");
+    hi_afe_max(vpss_max_w(), vpss_max_h());
+    hi_afe_on_input(vi_resize);
     hi_afe_signal_start();
     return 0;
 }
@@ -535,6 +634,7 @@ out:
 
 void hi_cap_stop(void)
 {
+    hi_afe_on_input(NULL);
     hi_afe_signal_stop();
     for (int i = 0; i < g_vi.n; ++i) hi_cap_sub_stop(i);
     pthread_mutex_lock(&g_jpeg_lock);

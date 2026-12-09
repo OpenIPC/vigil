@@ -132,7 +132,7 @@ defaults, commented.
 | `record.allow_rootfs` | boolean | `false` | Test-only: count the root filesystem as a disk, for the host tests that record into the build tree. Not on the screen or the web page; the recorder records only onto disks (SATA, USB) and network shares, never onto a board's flash. |
 | `record.on_full` | `overwrite` or `stop` | `overwrite` | A full disk: the oldest recordings make room, or recording stops (`REC disk full`) until there is room. |
 | `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MiB, set when the pool is made (an existing pool keeps its own). |
-| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MiB; 0: the target less a reserve (2 %, at least 1 GiB, less on small media). A pool grows to a larger value, never shrinks. |
+| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MiB, on every target; 0: the target less a reserve (2 %, at least 1 GiB, less on small media). A pool grows to a larger value, never shrinks. One target's own: `record_targets[].size_gb`. |
 | `record.fragment_s` | integer 1..10 | 4 | Longest fragment: one starts at every keyframe and at least this often. |
 | `record.flush_s` | integer 0..60 | 0 | How often the recording is forced to the disk (at most this is lost in a power cut); 0: 2 s on disks and shares, 5 s on flash. |
 | `record.index_save_s` | integer 30..3600 | 300 | How often the chunk table is saved whole (and at every chunk closed); the journal covers what is between. |
@@ -165,7 +165,22 @@ defaults, commented.
 | `nas[].user`, `password` | strings | `""` | SMB; the password is shown as `***` and kept when sent back so (matched by `name`). |
 | `nas[].guest` | boolean | `false` | SMB: the guest login instead of a user (one of the two is required). |
 | `nas[].options` | string | `""` | Added to the mount's own; a `vers=` here is taken as it is. |
-| `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip` or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
+| `ddns.enabled`, `provider`, `host`, `user`, `password`, `url`, `interval` | | off, `dyndns`, 10 min | Dynamic DNS: `dyndns`, `noip`, `freedns` (freedns.afraid.org: `user` and `password` of the account, or no `user` and the host's update key as `password`) or `custom` (`url` with `{host}`, `{user}`, `{password}`). |
+| `telegram.enabled`, `token`, `chats` | | off | The Telegram bot the alarm rules' `telegram` action sends through: its token (sealed, `***` in answers), chat ids (`123456`, `-1001234567890`) or `@channel` names separated by commas. |
+| `telegram.photo` | boolean | `true` | A picture of the camera with the message (a camera's alarms). |
+| `telegram.api` | URL | `"https://api.telegram.org"` | The Bot API server: Telegram's, or one of your own (`telegram-bot-api`) where the recorder cannot reach Telegram. |
+| `hooks[]` | array, at most 8 | `[]` | Webhooks: HTTP requests the alarm rules send ([Webhooks](#webhooks)). |
+| `hooks[].name` | `[A-Za-z0-9_-]`, 1..23, required, unique, not `all` | | What `alarm_rules[].hook` names it by. |
+| `hooks[].enabled` | boolean | `true` | Off: nothing is sent to it. |
+| `hooks[].url` | `http://` or `https://`, required | | With placeholders, URL-encoded ([Webhooks](#webhooks)). |
+| `hooks[].method` | `post`, `put`, `get` | `post` | `get` sends no body. |
+| `hooks[].body` | text (line breaks and tabs, no other control characters) | `""` | A template with the same placeholders, JSON-escaped; empty: the alarm as JSON. `application/json` when it starts with `{` or `[`, else `text/plain`. |
+| `hooks[].auth`, `user`, `token` | `none`, `bearer`, `basic`; string; string | `none` | `bearer`: `Authorization: Bearer <token>`; `basic`: `user` and the password in `token`. `token` sealed, `***` in answers; sent back as `***` it is kept (the stored hook's of that name). `bearer` and `basic` need it. |
+| `hooks[].snapshot` | boolean | `false` | A picture of the camera as the alarm starts, sent with it as `multipart/form-data` (`post`, `put`): the body as the field `event`, the JPEG as the file `snapshot`. |
+| `hooks[].on_stop` | boolean | `false` | The alarm's end too (`state` `stop`). |
+| `hooks[].timeout` | seconds 1..60 | 10 | A request that takes longer is given up (and tried once more). |
+| `hooks[].verify_tls` | boolean | `true` | Off: a server's self-signed certificate is taken. |
+| `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
 | `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
@@ -181,7 +196,8 @@ defaults, commented.
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
 | `alarm_rules[].latch` | boolean | `false` | Listed (and the buzzer on) after it ends, until acknowledged. |
 | `alarm_rules[].cooldown` | seconds 0..86400 | 30 | A start this soon after the actions ran runs none. |
-| `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)). |
+| `alarm_rules[].popup`, `toast`, `buzzer`, `record`, `snapshot`, `mail`, `telegram`, `center` | booleans | `toast` on | The actions ([Alarms](#alarms)); `telegram`: a message through the `telegram` bot, each start its own. |
+| `alarm_rules[].hook` | a webhook's name, `all`, or `""` | `""` | The webhook the alarm goes to (`hooks[].name`; `all`: every one), each start (and stop, as the hook says) after the cooldown. A name no hook has is refused, and a hook a rule names cannot be removed. |
 | `alarm_rules[].record_cameras` | `"1,3"` | `""` | Channels recorded too. |
 | `alarm_rules[].ptz_camera`, `ptz_preset` | 0..16, string | 0, `""` | A PTZ camera sent to a preset when the alarm starts. |
 | `alarm_actions.popup_secs` | seconds 3..600 | 10 | How long a popup shows its camera full screen. |
@@ -206,13 +222,16 @@ defaults, commented.
 | `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
-| `discovery.prefer` | `netip`, `sadp`, `onvif`, `dhip`, comma separated | `"netip,sadp,onvif,dhip"` | The protocol a camera that answers several is added with (a list without `sadp` has it before `onvif`). |
+| `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |
 | `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`protocol: dahua`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: Dahua's own protocol is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |
 | `qos.management` | integer 0..63 | 16 (CS2) | The HTTP API and the web server's pages and logins, the ONVIF service and WS-Discovery, the RTSP and NETIP servers' requests (and NETIP's search answers), DDNS, camera searches. |
 | `qos.camera` | integer 0..63 | 34 (AF41) | vigild's connections to cameras: RTSP and NETIP control and the ACKs of their video. |
 | `qos.alarm` | integer 0..63 | 18 (AF21) | The API's event WebSocket (`/api/v1/ws`), the alarm center's POSTs, mails. |
+| `lldp.enabled` | boolean | `false` | Announce this recorder over LLDP (IEEE 802.1AB) and list the neighbours (`GET /api/v1/network/lldp`). Needs root. |
+| `lldp.interval` | integer 5..3600 | 30 | Seconds between announcements; their TTL is 4 times it. |
+| `lldp.interfaces` | interface names, comma separated | `""` | Where to announce; empty: every wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels). |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
 | `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
@@ -291,7 +310,10 @@ configuration is not changed: `record.path` stays what was set.
 judged the same way, every 5 s while it is mounted. A target names a
 directory (`path`) or a disk (`disk`: `uuid:<its filesystem's UUID>`,
 `label:<label>`, `dev:<device>`) with `dir` under wherever that disk is
-mounted; ids are unique, each target has a disk or a path. A `read-only`
+mounted; ids are unique, each target has a disk or a path; `size_gb` (0..1000000,
+default 0) is the most its pool takes there, GB, a pool larger cut to it
+(the video past it deleted; [recording.md](recording.md#several-targets)),
+0: `record.pool_mb`. A `read-only`
 target may be on a filesystem mounted read-only. Without `record_targets`,
 `record.path` is the one target, `main`. A group lists the channels whose
 main stream (`cameras`), sub-stream (`sub`) and snapshots (`snap`) go to
@@ -428,7 +450,7 @@ Permissions: `live` (live view, status, events), `playback` (also the
 detections found again and their statistics, the recordings over RTSP and ONVIF), `ptz`,
 `cameras` (the camera list, discovery, the cameras' detection settings and their own image, encoding and OSD settings), `storage` (recording, schedule,
 quota, disks, network storage), `network` (network, DDNS, UPnP, mail,
-alarm center, QoS), `system` (time, host name, the UI's settings, the whole
+alarm center, QoS, LLDP), `system` (time, host name, the UI's settings, the whole
 configuration), `users` (accounts, and the `api`, `web` and
 `rtsp_server` sections, which decide who gets in at all), `remote` (the [zero
 channel](#zero-channel): the screen, mouse and keyboard from a browser,
@@ -465,11 +487,12 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
-| `/network/…` | `network` |
+| `/network/…` (the rest) | `network` |
 | `/system/config/…`, `/system/reset` | `system` and `users` |
 | `/system/…` | `system` |
 | `/disks…`, `/storage/…` | `storage` |
@@ -1116,6 +1139,8 @@ the same share or disk); the alarm is listed either way:
 | `record` | The camera (and `record_cameras`) records in its Record week's alarm half hours (`event: alarm`; an older file's `M`) while the alarm lasts and `alarm_actions.record_post` s after; hours that record anyway are not changed, hours that are off stay off. It goes into the recording pool ([recording.md](recording.md)) like any recording, from `record.pre_s` before the alarm (the pre-record buffer); a camera's own detection keeps recording `record.post_s` after it, and the later end counts. |
 | `snapshot` | A picture of the camera as the alarm starts ([Snapshots](#snapshots): `snapshot.*`), named after the alarm; the burst's mail attaches those taken by then (at most 4). |
 | `mail` | Through `smtp`, to `alarm_actions.mail_to` (else `smtp.to`): alarms that start within 5 s of each other go in one mail, with the rules' snapshots taken by then attached, and the next waits `alarm_actions.mail_interval` s. |
+| `telegram` | A message through the `telegram` bot to each of its chats, each start its own (the rule's `cooldown` keeps a flapping camera from flooding them): the alarm's line (`CAM2 Gate: Motion`), as the caption of a picture of the camera taken as it starts when `telegram.photo` is on, else as text; then, with `telegram.clip`, that many seconds of the camera's recording from the start (and `record.pre_s` before it) once recorded, as a video (or a file Telegram will not play inline). The last message's outcome is in `GET /api/v1/network/services` (`telegram`). |
+| `hook` | The start to the webhook the rule names (`all`: every one enabled), and the stop to those with `on_stop` ([Webhooks](#webhooks)). |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
 | `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
 
@@ -1131,6 +1156,38 @@ the SigmaStar SSR621Q NVR (Xiongmai's NBD80S16S-KL board) GPIO 34
 and its `SystemBeep` drives it; elsewhere none. A GPIO number drives that
 line through `/sys/class/gpio` (`buzzer_active_low` for one that sounds
 low). The Alarm page's Actions has a one-second test.
+
+### Webhooks
+
+`hooks[]` are HTTP requests the alarm rules send (`alarm_rules[].hook`):
+Home Assistant (`https://ha.local:8123/api/webhook/<id>`), Node-RED,
+n8n, a server of one's own. A worker of its own sends them, so the alarm
+engine never waits on the network; the token goes on curl's standard
+input, never its command line, and is never logged.
+
+Placeholders in `url` and `body`: `{camera}` (1-based; 0 the recorder's
+own alarms), `{name}` (the camera's), `{event}` (`motion`,
+`camera_offline`, ... as in `alarm_rules[].source`), `{label}`
+(`Motion`), `{state}` (`start`, `stop`; `test` from Send test), `{time}`
+(Unix seconds), `{iso_time}` (`2026-12-08T14:03:00+01:00`), `{detail}`,
+`{device}` (the recorder's host name), `{id}` (the alarm's number). In the
+URL they are URL-encoded; in the body JSON-escaped, for the inside of a
+JSON string: `{"text": "{name}: {label}"}`. Braces that start no such
+name are kept. Without a `body`, a `post` or `put` sends the alarm as
+JSON:
+
+```json
+{"type": "alarm", "state": "start", "id": 12, "event": "motion", "label": "Motion", "camera": 1,
+ "name": "Gate", "time": 1796709595, "iso_time": "2026-12-08T14:03:15+01:00", "detail": "", "device": "nvr"}
+```
+
+With `snapshot`, a camera's start waits up to 10 s for its picture and goes
+as `multipart/form-data`: the body as the field `event` (with its content
+type), the JPEG as the file `snapshot` (`snapshot.jpg`); without the
+picture, as it would without `snapshot`. A request that gets no answer
+or a 5xx is tried once more 5 s later; any other status than 2xx is a
+failure. Each hook's last outcome (`HTTP 200`, `HTTP 401`, curl's words)
+is in `GET /api/v1/network/services` (`hooks`), the log has the failures.
 
 ### `GET /api/v1/alarms`
 
@@ -1595,9 +1652,11 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/network/wifi/scan` | `{"networks": [{"ssid", "signal", "secured"}]}`; `501` without `iw`. |
 | `GET /api/v1/network/lte` | `{"present", "interface", "driver", "profile", "modems": [{"usb_id", "name", "driver", "profile", "bound"}], "status"}` |
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
-| `GET /api/v1/network/services` | The last DDNS update, mail and alarm post (`{"enabled", "last", "ok", "result"}`), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
+| `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `hooks` (each webhook set: `{"name", "enabled", "last", "ok", "result"}`, `last` 0 when none was sent since vigild started), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
-| `POST /api/v1/network/ddns/update`, `/network/smtp/test` | `202`: an update now, a test mail with the settings in force. |
+| `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
+| `POST /api/v1/network/ddns/update`, `/network/smtp/test`, `/network/telegram/test` | `202`: an update now, a test mail, a test Telegram message with the settings in force. |
+| `POST /api/v1/network/hooks/<name>/test` | `202`: a test request to that webhook with the settings in force (`state` and `event` `test`, camera 0); `404` for no such hook. |
 | `GET /api/v1/system/time` | `{"time", "local", "zone", "tz", "rule": {"std_offset", "dst", "dst_offset", "start": {"month", "week", "wday", "minute"}, "end": {…}}, "rtc", "ntp": {"enabled", "interval", "servers", "last_try", "last_ok", "result"}}`; offsets in minutes east of UTC. |
 | `PUT /api/v1/system/time` | Any of `"zone"` (a name from `/system/zones`), `"tz"` (a POSIX string) or `"rule"` (as above: built into a POSIX string), `"time"` (Unix time: set the clock), `"ntp": {"enabled", "servers", "interval"}`. |
 | `POST /api/v1/system/time/sync` | `202`: synchronise with the NTP servers now. |
@@ -2371,7 +2430,8 @@ its coax cable ("UTC"): its own OSD menu, its lens and head, where the
 board's decoder chip has a coax transmitter (the NVP6134C,
 [afe.md](afe.md#coax-the-cameras-controls)); and its picture can be
 adjusted in the decoder chip itself (brightness, contrast...). The
-channel's `caps` in `/api/v1/status` say which: `coax`, `picture`. The
+channel's `caps` in `/api/v1/status` say which: `coax`, `picture`, and
+`signal` where the kind of signal its camera sends can be chosen. The
 commands run one at a time on vigild's worker (a quarter of a second each
 on the chip); a request queues and answers at once.
 
@@ -2418,6 +2478,34 @@ here and on the live view's Color panel, not on the camera form) and the
 main thread applies them; the chip keeps them over a format change. 400
 a value out of range or an unknown member; 404 not an analog input with
 picture adjustments; 409 no camera on the channel. Permission: `cameras`.
+
+### `GET`, `PUT /api/v1/channels/<n>/signal`
+
+```json
+{"channel": 3, "input": 3, "signal": "auto", "now": "ahd", "offered": ["ahd", "tvi", "cvi"]}
+```
+
+The kind of signal the input's decoder chip is set to: AHD, HD-CVI,
+HD-TVI or CVBS, each input on its own (`cameras[].signal`). The Mode's
+size is the most an input takes, not the one it must send: where the
+chip halves a port's slots one by one (the NVP6134), a smaller camera is
+shown whole beside the Mode's (a 720P one in a 1080N Mode: 1280x720 in
+its slot, the 1080P ones beside it 960x1080), as the stock firmwares do;
+a larger one gets the Mode's format and is logged. `signal` is
+the one asked for: `auto` (the default) sets the input to what the chip
+detects on it, at the Mode's start and again when a camera of another
+kind is plugged in (seen twice in a row, a second apart); a kind named
+keeps the input at it. `now` is the kind in force (`""` not set up),
+`offered` the kinds the Mode's picture size has on this chip: AHD, CVI
+and TVI in a 720P, 1080N or 1080P Mode, CVBS in a D1 or 960H one (a CVBS
+camera in an HD Mode, or the reverse, needs another Mode). `PUT
+{"signal": "cvi"}` saves it and the main thread applies it (the chip sets
+the input up again: its picture adjustments and coax protocol follow); a
+kind not offered is saved too and kept for a Mode that carries it, the
+input staying as it is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
+can choose; 409 no camera on the channel. Permission: `cameras`. Where it
+is in force so far: Hi3521A / Hi3520DV300 boards (`hi3521a`); hi3520dv200
+keeps the kind most of its cameras send.
 
 ## Talk
 
@@ -2793,7 +2881,7 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras` (the main streams recording there), `sub` (the sub-streams), `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
+| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `limit_bytes` (its `size_gb`, when set), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras` (the main streams recording there), `sub` (the sub-streams), `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
 | `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `pre` (the pre-record buffers: `seconds` is `record.pre_s`, `bytes` held now, `peak`, `max` their cap, `trimmed` GOPs given up for it), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
 | `GET /api/v1/record/depth` | The estimated depth (docs/recording.md, "Estimated depth"): `cameras[]` (each channel with recording asked for: `camera`, `name`, `main_kbps` and `sub_kbps` for the streams recorded, their incoming rate averaged over about 5 minutes, 0 while not coming; `mb_per_hour`, `gb_per_day`), the total `mb_per_hour` and `gb_per_day`, and `groups[]` (`name`, `redundant`, `cameras`, `size_bytes` (its pools made whole), `gb_per_day` (its cameras'), `days` when known). Every stream is taken as recorded all the time. |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
@@ -2824,10 +2912,10 @@ to the browser instead, `GET /api/v1/record/export.mp4` (above,
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "recording", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas:<name>` for each mounted share (labelled by its name); usable ones first, the recording disk after them. `why`: not usable (read-only), or the warning for the recording disk. |
+| `GET /api/v1/backup/destinations` | `{"destinations": [{"id", "label", "mount", "fs", "total", "available", "removable", "usable", "split_4g", "why"}]}`: the mounted disks and partitions (not the system's), and `nas:<name>` for each mounted share (labelled by its name), never one that recording uses (a recording target's, of any role, or `record.path`'s); usable ones first. `why`: not usable (read-only). |
 | `POST /api/v1/backup/destinations/<id>/eject` | Unmount that destination's disk (all its partitions): `202 {"job"}`, a [management job](#management). `409` while a backup writes to it; `400` for the share. |
 | `GET /api/v1/backup/search?cameras=&stream=&from=&to=&events=` | What a backup would hold: `{"spans": [{"camera", "stream", "from", "to", "bytes", "kind", "events"}], "bytes"}`, a row per segment of a recording (`record.block`; each one becomes a file of its own at least), cut to the range; `kind` `continuous` or `event`; `events` the types in it. `cameras` `1,2,5` or `all` (default); `events` `any` or a list of types (`motion,human`): only the windows around them (5 s before, 10 s after), with the types inside; `bytes` its video's (an event window's in proportion). |
-| `POST /api/v1/backup/jobs` | Queue a backup → `202` with the job. The body: `cameras` (a list, or `"all"`) with `from` and `to`, or `spans` (`[{"camera", "from", "to", "stream"}]`, a search's choice); `stream` (`main`, `sub`); `events` (`true` for any, or a list of types) with `pre` and `post` (seconds, default 5 and 10); `layout` (`frag`, the default; `faststart` fails until the store makes classic MP4); `gaps` (`keep`, the default: one file per run of spans with nothing else recorded between them, the gaps on its clock; `remove`; `split`: a file per span); `split_mb` (the largest file, MiB; 0 auto: under 4 GiB on vfat); `dest` (an `id` from `destinations`, or the absolute path of a directory, judged as `record.path` would be); `force` (onto the recording disk); `eject` (unmount the disk when done). `400` with the field; `409` when 8 backups are queued already; `503` without recordings. |
+| `POST /api/v1/backup/jobs` | Queue a backup → `202` with the job. The body: `cameras` (a list, or `"all"`) with `from` and `to`, or `spans` (`[{"camera", "from", "to", "stream"}]`, a search's choice); `stream` (`main`, `sub`); `events` (`true` for any, or a list of types) with `pre` and `post` (seconds, default 5 and 10); `layout` (`frag`, the default; `faststart` fails until the store makes classic MP4); `gaps` (`keep`, the default: one file per run of spans with nothing else recorded between them, the gaps on its clock; `remove`; `split`: a file per span); `split_mb` (the largest file, MiB; 0 auto: under 4 GiB on vfat); `dest` (an `id` from `destinations`, or the absolute path of a directory, judged as `record.path` would be; never one that recording uses: `400` "holds recordings"); `eject` (unmount the disk when done). `400` with the field; `409` when 8 backups are queued already; `503` without recordings. |
 | `GET /api/v1/backup/jobs` | `{"jobs": [...]}`, the last 16, newest first. |
 | `GET /api/v1/backup/jobs/<id>` | One job, with its `files` (`[{"name", "camera", "stream", "from", "to", "bytes", "estimate", "state"}]`, `state` `waiting`, `writing`, `done`, `failed`, `empty`). |
 | `DELETE /api/v1/backup/jobs/<id>` | Cancel it (queued or running: the file being written is removed, the done ones stay), or forget it once it ended (`{"id", "state": "forgotten"}`). |

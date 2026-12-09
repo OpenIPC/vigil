@@ -16,6 +16,12 @@
  * register facts are written here as data (afe_nvp6134_seq.c, generated
  * by scripts/afe/nvp_vendor.py), not its code.
  *
+ * A third, for what the vendor driver has no mode for: Xiongmai's Sofia,
+ * the AHB7004T-MH-V2's stock firmware, its register writes read while it
+ * ran under emulation: four 1080N inputs a port at 297 MHz on one edge
+ * (oclk 0x66, select 6) and the output enables of the ports a plan leaves
+ * unused (bank 1 0xCA). Kept by hand here (docs/afe.md says why).
+ *
  * The register layout (status in bank 0, output ports in bank 1) is the
  * NVP6158C's too, so those parts are shared (nvp_uni_*). */
 #include <string.h>
@@ -64,14 +70,30 @@ int nvp_uni_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg)
 static nvp_uni_mode_t prof_6134(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk)
 {
     const afe_fmt_info_t *i = afe_fmt_info(d->fmt[cfg->in[0]]);
-    int sd = i->signal == AFE_SIG_CVBS, hd720 = uni_rate(d->fmt[cfg->in[0]]) == 74250;
+    /* A port of slots (slot_khz): its kind is the slot's, whatever its
+     * first input sends (four 720N: 37.125 a slot). */
+    int sd = i->signal == AFE_SIG_CVBS,
+        hd720 = cfg->slot_khz ? cfg->slot_khz == 37125 : uni_rate(d->fmt[cfg->in[0]]) == 74250;
     nvp_uni_mode_t m = { 0x46, 0x00, 0x00 };
     if (clk == 37125) m.oclk = 0x86;
     else if (clk == 74250) m.oclk = 0x16;
     else if (rate == 297000 && cfg->mux == 2 && !cfg->half) m.oclk = 0x56;
+    /* 297 MHz on one edge ("single up", the vendor's commented 0x66 for
+     * 4MUX_HD and 4MUX_FHD_X): what Xiongmai's Sofia runs on the
+     * AHB7004T-MH-V2's Hi3520DV300 (bank 1 0xCD = 0x66). */
+    if (clk == 297000 && cfg->mux == 4) m.oclk = 0x66;
     if ((sd && cfg->mux > 1) || (cfg->mux == 4 && cfg->half && hd720)) m.tm = 0x20;
     if (cfg->mux == 2 && (sd || cfg->half)) m.cif = 0x10;
     return m;
+}
+
+/* Whether input `in` goes halved on port `cfg`: every one on a plain
+ * half-width port; on one of slots, those faster than the slot (the
+ * vendor's 4MUX_MIX: H_half for a 1080P channel, not for a 720P one). */
+static int half_slot(const afe_dev_t *d, const afe_port_cfg_t *cfg, int in)
+{
+    if (!cfg->half) return 0;
+    return !cfg->slot_khz || (unsigned)uni_rate(d->fmt[in]) > cfg->slot_khz;
 }
 
 /* A port as the vendors' set_portmode() sets it; their ports 1 and 2
@@ -85,18 +107,24 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
     if (rate == 0) rate = 148500;         /* nothing set: the reset default, 0x46 (p45) */
     int clk = cfg->dual_edge ? rate / 2 : rate;
     /* VPORT_x_OCLK_SEL (p79): 0-3 74.25 MHz, 4-5 148.5 MHz, 8-B 37.125 MHz,
-     * each with a phase. 297 MHz exists only as 148.5 on both edges
-     * (p23, 0xCD[6:4] = 4 with the dual-edge clock). */
+     * each with a phase. 297 MHz is 148.5 on both edges (p23, 0xCD[6:4] =
+     * 4 with the dual-edge clock), or select 6 on one edge (below). */
     int base, phases;
     switch (clk) {
     case 37125: base = 0x8; phases = 4; break;
     case 74250: base = 0x0; phases = 4; break;
     case 148500: base = 0x4; phases = 2; break;
+    /* 297 MHz on one edge: select 6 (the vendor's 0x66, "single up"); not
+     * in the datasheet's table, which stops at 148.5 (p79). */
+    case 297000: base = 0x6; phases = 2; break;
     default: return AFE_EUNSUP;
     }
     if (cfg->phase > phases) return AFE_EINVAL;
-    if (dry) return 0;
     nvp_uni_mode_t m = prof(d, cfg, rate, clk);
+    /* One edge at 297 only where the chip's profile has it (the NVP6134's
+     * four-input ports, as Sofia runs them). */
+    if (clk == 297000 && m.oclk >> 4 != 0x6) return AFE_EUNSUP;
+    if (dry) return 0;
     int sel = cfg->phase ? base + cfg->phase - 1 : m.oclk >> 4;
     int dly = cfg->delay >= 0 ? cfg->delay : m.oclk & 0x0F;
 
@@ -117,7 +145,7 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
      * over the four slots, as the vendors' 0x10/0x10 and 0x32/0x32. */
     uint8_t seq[4];
     for (int s = 0; s < 4; ++s)
-        seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (cfg->half ? 8 : 0));
+        seq[s] = (uint8_t)(cfg->in[s % cfg->mux] + (half_slot(d, cfg, cfg->in[s % cfg->mux]) ? 8 : 0));
     uint8_t reg = (uint8_t)(0xC0 + 2 * psel);
     if ((rc = nvp_wr(d, 1, reg, (uint8_t)(seq[1] << 4 | seq[0]))) ||
         (rc = nvp_wr(d, 1, reg + 1, (uint8_t)(seq[3] << 4 | seq[2]))))
@@ -146,6 +174,19 @@ int nvp_uni_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry, nvp
 int nvp_uni_set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
 {
     return nvp_uni_port(d, port, cfg, dry, prof_6134);
+}
+
+/* VCLK_x_EN / VDO_x_EN (bank 1 0xCA, p78) of the ports set up alone.
+ * The vendor's common init turns both on (0x66) and nothing turns one
+ * off; Xiongmai's Sofia leaves the AHB7004T-MH-V2's unused second port
+ * off (0xCA = 0x22 with four inputs on the first): a port driving lines
+ * the board shares fights whatever else drives them. */
+int nvp_uni_ports_only(afe_dev_t *d)
+{
+    uint8_t en = 0;
+    for (int p = 0; p < d->caps->ports; ++p)
+        if (d->ports_set & (1u << p)) en |= (uint8_t)((0x10 << (p + 1)) | (0x01 << (p + 1)));
+    return nvp_wr(d, 1, 0xCA, en);     /* 0: a chip the plan does not use, all off */
 }
 
 int nvp_uni_restart(afe_dev_t *d, int ch, int sd)
@@ -333,6 +374,7 @@ static const afe_caps_t caps = {
     .half_width = 1,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
+    .mixed_slots = 1,
 };
 #undef FMTS
 #undef B
@@ -361,7 +403,7 @@ const afe_driver_t afe_nvp6134 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x90, .caps = &caps,
     .rev_name = rev_name,
     .init = init, .set_inputs = set_inputs,
-    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
+    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate, .ports_only = nvp_uni_ports_only,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
     .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
     .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,
@@ -371,7 +413,7 @@ const afe_driver_t afe_nvp6134_91 = {
     .chip = AFE_CHIP_NVP6134, .id_bank = 0, .dev_id = 0x91, .caps = &caps,
     .rev_name = rev_name_6134,
     .init = init, .set_inputs = set_inputs,
-    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate,
+    .set_port = nvp_uni_set_port, .port_rate = nvp_uni_port_rate, .ports_only = nvp_uni_ports_only,
     .detect = nvp_uni_detect, .video_loss = nvp_uni_video_loss,
     .coax_auto = nvp6134_coax_auto, .coax_cmds = nvp6134_coax_cmds,
     .coax_init = nvp6134_coax_init, .coax_send = nvp6134_coax_send,

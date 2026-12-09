@@ -87,6 +87,8 @@
 #include "sys.h"
 #include "sys_disk.h"
 #include "snapshot.h"
+#include "telegram.h"
+#include "hooks.h"
 #include "web.h"
 #include "wdog.h"
 #include "hal_zero.h"
@@ -525,8 +527,10 @@ static void apply_analog(const vigil_config_t *c)
 {
     static int pic[ANALOG_INPUTS][HAL_PICS], seen;
     static char proto[ANALOG_INPUTS][8];
+    static int sig[ANALOG_INPUTS];
     if (!seen) {
         memset(pic, 0xFF, sizeof pic);          /* -1: never applied */
+        memset(sig, 0xFF, sizeof sig);
         seen = 1;
     }
     for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
@@ -538,12 +542,24 @@ static void apply_analog(const vigil_config_t *c)
         const char *p = cam->coax_protocol[0] ? cam->coax_protocol : "auto";
         if (strcmp(proto[in], p) && analog_coax_protocol(in, p) == ANALOG_OK)
             snprintf(proto[in], sizeof proto[in], "%s", p);
+        int s = analog_signal_by_name(cam->signal[0] ? cam->signal : "auto");
+        if (s >= 0 && sig[in] != s && analog_signal_set(in, s) == ANALOG_OK) sig[in] = s;
+    }
+    /* An input no camera entry takes any more (removed, or an IP camera
+     * in its place): its kind back to auto, not the last one forced. */
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        int named = 0;
+        for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX && !named; ++i)
+            named = cam_is(&c->cameras[i].addr, "capture") && (int)c->cameras[i].addr.channel == in;
+        if (!named && sig[in] > HAL_SIG_AUTO && analog_caps(in) &&
+            analog_signal_set(in, HAL_SIG_AUTO) == ANALOG_OK)
+            sig[in] = HAL_SIG_AUTO;
     }
 }
 
 static const analog_ops_t k_analog_ops = {
     .caps = hal_analog_caps, .cmds = hal_coax_cmds, .protocol = hal_coax_protocol, .send = hal_coax_send,
-    .pic_set = hal_pic_set,
+    .pic_set = hal_pic_set, .sig_caps = hal_signal_caps, .sig_now = hal_signal_now, .sig_set = hal_signal_set,
 };
 
 /* The cameras as the PTZ core takes them (ptz_apply). */
@@ -681,9 +697,21 @@ static void alarm_ptz(void *user, int ch, const char *preset)
     if (rc < 0) vg_log("alarm: CAM%d to preset %s: %s", ch + 1, preset, ptz_rc_text(rc));
 }
 
+static void alarm_telegram(void *user, int ch, time_t t, const char *text)
+{
+    (void)user;
+    telegram_alarm(ch, t, text);
+}
+
+static void alarm_hook(void *user, const char *hook, const alarm_hook_ev_t *ev)
+{
+    (void)user;
+    hooks_alarm(hook, ev);
+}
+
 static const alarm_ops_t k_alarm_ops = {
     .buzzer = alarm_buzzer, .record = alarm_record, .mail = alarm_mail, .post = alarm_post_center,
-    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot,
+    .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot, .telegram = alarm_telegram, .hook = alarm_hook,
 };
 
 /* The preset names next to the configuration file: /etc/vigil.ptz.json. */
@@ -1009,6 +1037,7 @@ int main(int argc, char **argv)
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
             snprintf(cam->talk, sizeof cam->talk, "auto");
             snprintf(cam->coax_protocol, sizeof cam->coax_protocol, "auto");
+            snprintf(cam->signal, sizeof cam->signal, "auto");
             for (int k = 0; k < HAL_PICS; ++k) cam->pic[k] = HAL_PIC_DEFAULT;
         }
     }
@@ -1105,6 +1134,7 @@ int main(int argc, char **argv)
         bak_set_source(bak_rec_source());
         mgmt_backup_set_pace(bak_rec_pace);
         mgmt_backup_set_kept(bak_rec_kept);
+        mgmt_backup_set_recorded(bak_rec_holds);
         /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
         nas_up_apply(&running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
@@ -1123,6 +1153,8 @@ int main(int argc, char **argv)
         apply_detect(&running);
         cs_set_reconnect(channels_reconnect);
         apply_camset(&running);
+        if (telegram_start() < 0) vg_log("telegram: cannot start its worker; no alarm goes to Telegram");
+        if (hooks_start() < 0) vg_log("webhook: cannot start its worker; no alarm goes to a webhook");
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
@@ -1169,6 +1201,8 @@ int main(int argc, char **argv)
         web_stop();
         api_stop();
         alarm_stop();
+        telegram_stop();                /* after the alarms: nothing new is queued */
+        hooks_stop();
         ptz_shutdown();                 /* every move stopped before the channels go */
         analog_stop();
         talk_local_shutdown();

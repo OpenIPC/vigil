@@ -419,6 +419,10 @@ static ASPECT_RATIO_E chn_video(int ch, vg_rect_t *r)
         *r = zw;
         return zw.w == g_ch[ch].tile.w && zw.h == g_ch[ch].tile.h ? ASPECT_RATIO_NONE : ASPECT_RATIO_MANUAL;
     }
+    /* An analog input fills its tile, as the stock DVR firmwares show
+     * them: its picture is the decoder's (1080N half its width, CVBS
+     * 4:3 woven), whose shape says nothing a tile should keep. */
+    if (CH_ANALOG(ch)) return ASPECT_RATIO_NONE;
     if (!g_ch[ch].asp_set || (g_ch[ch].how == VG_ASPECT_FIT && !a.w)) {
         if (g_ch[ch].pic_w) *r = aspect_fit(&g_ch[ch].tile, (vg_ratio_t){ g_ch[ch].pic_w, g_ch[ch].pic_h }, 2);
         return ASPECT_RATIO_AUTO;
@@ -790,6 +794,10 @@ int  hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 }
 int  hal_coax_send(int in, int cmd) { (void)in; (void)cmd; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
+/* No decoder chip: no signal kinds to choose (hal_analog.h). */
+unsigned hal_signal_caps(int in) { (void)in; return 0; }
+int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
+int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 /* No analog inputs: nothing follows the mode here. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 #else
@@ -969,6 +977,9 @@ int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 }
 int hal_coax_send(int in, int cmd) { return hi_afe_coax_send(in, cmd); }
 int hal_pic_set(int in, int which, int value) { return hi_afe_pic_set(in, which, value); }
+unsigned hal_signal_caps(int in) { return hi_afe_signal_caps(in); }
+int hal_signal_now(int in) { return hi_afe_signal_now(in); }
+int hal_signal_set(int in, int sig) { return hi_afe_signal_set(in, sig); }
 
 void hal_mode_set(const hal_run_mode_t *m)
 {

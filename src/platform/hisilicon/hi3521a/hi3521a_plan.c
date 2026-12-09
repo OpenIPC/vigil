@@ -4,8 +4,11 @@
  * Where the figures come from: the data sheets (Hi3521A and Hi3520D V300
  * Brief Data Sheets, Issue 04: VI ports and rates, the rated encoding and
  * decoding), the SDK (Hi3521A_SDK_V1.0.5.0: hi_defines.h's limits, the
- * samples' VI channels, pools and stream buffers). Nothing here has been
- * measured on a board; the per-pixel memory figures are estimates from
+ * samples' VI channels, pools and stream buffers), and for the
+ * Hi3520DV300 board AHB7004T-MH-V2 its stock firmware (Xiongmai's Sofia,
+ * read while it ran under emulation): the VI devices, channels and ways
+ * of its 8x1080N, the 944-wide crop, and the board's input rotation
+ * (hi3520dv300_wire). The per-pixel memory figures are estimates from
  * those allocations. */
 #include <string.h>
 
@@ -32,24 +35,51 @@ void hi3521a_wire(afe_dev_t *devs, int n)
     }
 }
 
-/* As hi3521a_wire, and an NVP6134 on its port 1 only. Xiongmai's
- * Hi3520DV300 DVR (AHB7004T-MH-V2) carries two NVP6134B, at 0x60 and 0x62,
- * each with its four inputs 4-mux on its port 1, one chip per VI port (its
- * Sofia, qemu-bench: bank 1 0xC2 = 0x10, 0xC3 = 0x32, 0xCA = 0x22,
- * 0xCD = 0x66 on both chips, CH0-3 and CH4-7, 1080N). */
+/* As hi3521a_wire, an NVP6134 on its first port alone: the vendor's port
+ * 1 (`portsel` 1, vigil's 0). Xiongmai's Hi3520DV300 DVR (AHB7004T-MH-V2)
+ * carries two NVP6134B, at 0x60 and 0x62, each with its four inputs 4-mux
+ * on that port to one VI device (the stock firmware's writes, run under
+ * emulation: bank 1 0xC2/0xC3 = 0x10/0x32, 0xCA = 0x22, 0xCD = 0x66 on
+ * both chips; Sofia's
+ * ViAttrReConfigV3 sets up four channels on one device with its 4-mux
+ * template, one edge for the NVP6134, its chip type 18). */
 void hi3520dv300_wire(afe_dev_t *devs, int n)
 {
     hi3521a_wire(devs, n);
     for (int c = 0; c < n; ++c) {
         afe_dev_t *d = &devs[c];
         if (d->caps && d->caps->chip == AFE_CHIP_NVP6134) {
-            d->wired[0] = 1;
+            d->wired[0] = 0;
             d->nwired = 1;
+            /* Sofia's channel table puts its input k of a chip on VI way
+             * (k + 2) % 4 (hi3521a_vi), and way w carries the chip's
+             * channel w: its input k is the chip's channel (k + 2) % 4 (a
+             * camera on input 2 showed there with the chip's channel 3
+             * the one with video). */
+            static const uint8_t rot[4] = { 2, 3, 0, 1 };
+            memcpy(d->inmap, rot, sizeof rot);
+            d->ninmap = 4;
         }
     }
 }
 
+/* The Hi3520DV300's VI has channels 0-7 alone, two devices of four (a
+ * channel's device its number / 4, as Sofia's Comm_ViChnConfig takes it):
+ * on the AHB7004T-MH-V2 the channels of devices 2 and 3 did not start. */
 int hi3521a_ports(hi3521a_model_t model) { return model == HI3521A_MODEL_HI3520DV300 ? 2 : HI3521A_VI_DEVS; }
+
+int hi3521a_port_limits(hi3521a_model_t model, int k, int dual_first, unsigned *max_khz, unsigned *max_khz_dual)
+{
+    /* The Hi3520DV300: 297 MHz on one edge first, as Sofia runs its VI
+     * with an NVP6134, then 148.5 MHz with both edges past it (first when
+     * dual_first); the Hi3521A: the latter alone. */
+    int kinds = model == HI3521A_MODEL_HI3520DV300 ? 2 : 1;
+    if (k < 0 || k >= kinds) return -1;
+    int single = kinds == 2 && (dual_first ? k == 1 : k == 0);
+    *max_khz = single ? HI3521A_PORT_KHZ_DUAL : HI3521A_PORT_KHZ;
+    *max_khz_dual = single ? 0 : HI3521A_PORT_KHZ_DUAL;
+    return 0;
+}
 
 int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
 {
@@ -61,6 +91,7 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
     vi->n = p->inputs;
     vi->mux = p->mux;
     vi->interlaced = pic->interlaced;
+    vi->half = p->half;
     vi->dual_edge = p->dual_edge;
     vi->w = pic->w;
     vi->h = pic->h;
@@ -68,15 +99,25 @@ int hi3521a_vi(const afe_plan_t *p, hi3521a_model_t model, hi3521a_vi_t *vi)
     vi->sub_h = (pic->h / 2) & ~1u;
     vi->fps = (pic->fps_num + pic->fps_den / 2) / (pic->fps_den ? pic->fps_den : 1);
     if (vi->fps > 25) vi->fps = 30;
+    /* The Hi3520DV300 with four inputs a port, as Xiongmai's Sofia maps
+     * the AHB7004T-MH-V2's (its HiSplitDevInit channel table, 0x8EEE4C,
+     * for the NVP6134: inputs 1-8 on VI channels 6,7,4,5,2,3,0,1): the
+     * plan's first port on the last VI device, and a port's slot s on the
+     * device's way (s + 2) % 4. */
+    int dv300_4 = model == HI3521A_MODEL_HI3520DV300 && p->mux == 4;
+    vi->crop_n = model == HI3521A_MODEL_HI3520DV300 && pic->w == 960 && pic->h == 1080;
     for (int k = 0; k < p->nport; ++k) {
         for (int s = 0; s < p->mux; ++s) {
             int in = p->port[k].in[s];
             if (in < 0) continue;
             if (in >= HI3521A_IN_MAX) return -1;
-            vi->in[in].dev = k;
-            vi->in[in].chn = 4 * k + (p->mux == 2 ? 2 * s : s);
-            vi->in[in].way = p->mux == 1 ? 0 : s;
-            vi->devs |= 1u << k;
+            int dev = dv300_4 ? p->nport - 1 - k : k, way = dv300_4 ? (s + 2) % 4 : p->mux == 1 ? 0 : s;
+            vi->in[in].dev = dev;
+            vi->in[in].chn = 4 * dev + (p->mux == 2 ? 2 * s : way);
+            vi->in[in].way = way;
+            vi->in[in].w = vi->w;
+            vi->in[in].h = vi->h;
+            vi->devs |= 1u << vi->in[in].dev;
         }
     }
     return 0;
@@ -131,7 +172,11 @@ int hi3521a_pools(const hi3521a_vi_t *vi, int sub, hi3521a_pool_t *out)
     return k;
 }
 
-uint32_t hi3521a_stream_buf(unsigned w, unsigned h) { return w * h * 2; }
+/* One byte a pixel: at the main streams' 2-4 Mbit/s that is seconds of
+ * video, and the SDK takes it (VENC_CHN_ATTR's u32BufSize: at least a
+ * picture's luma). Two, the samples', left the AHB7004T-MH-V2's 8x1080N
+ * two encoders short of media memory (HI_ERR_VENC_NOMEM). */
+uint32_t hi3521a_stream_buf(unsigned w, unsigned h) { return w * h; }
 
 /* hifb's video memory as load_hisilicon gives it (vram0 8100, vram1 1620,
  * vram2 128 KiB). */
@@ -205,10 +250,12 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     for (int f = 1; f < HAL_FMT_N; ++f) {
         afe_plan_t p;
         hi3521a_vi_t vi;
-        if (afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
-                        hi3521a_ports(model), &p) ||
-            hi3521a_vi(&p, model, &vi))
-            continue;
+        unsigned mk, md;
+        int ok = 0;
+        for (int k = 0; !ok && hi3521a_port_limits(model, k, 0, &mk, &md) == 0; ++k)
+            ok = !afe_plan_ex(devs, n, k_class[f], inputs, 0, AFE_SIG_NONE, mk, md, hi3521a_ports(model), &p) &&
+                 !hi3521a_vi(&p, model, &vi);
+        if (!ok) continue;
         b->analog_fmts |= HAL_FMT_BIT(f);
         for (int c = 0; c < n; ++c)
             if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);

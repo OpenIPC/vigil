@@ -14,6 +14,7 @@
 #include "ai_img.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "rec_depth.h"
 #include "rec_store.h"
@@ -300,6 +301,22 @@ static void services(ui_svc_t *ddns, ui_svc_t *smtp, ui_svc_t *alarm)
     svc(alarm, &s.alarm);
 }
 
+static void telegram_state(ui_svc_t *out)
+{
+    mgmt_services_t s;
+    mgmt_services(&s);
+    svc(out, &s.telegram);
+}
+
+static void hook_state(const char *name, ui_svc_t *out)
+{
+    mgmt_services_t s;
+    mgmt_services(&s);
+    memset(out, 0, sizeof *out);
+    for (int k = 0; k < s.n_hooks; ++k)
+        if (!strcmp(s.hook_name[k], name)) svc(out, &s.hook[k]);
+}
+
 static int nas_test(const ui_nas_t *u, const char *stored)
 {
     config_nas_t n = { .nfs_version = u->nfs_version, .guest = u->guest, .port = u->port, .anonymous = u->anonymous };
@@ -505,6 +522,7 @@ static int rec_targets(ui_rec_target_t *out, int max)
             u->fault = t->fault;
             u->size = t->size_bytes;
             u->used = t->used_bytes;
+            u->limit = t->limit_bytes;
             u->oldest = (long long)(t->oldest_us / 1000000);
             u->newest = (long long)(t->newest_us / 1000000);
             u->writing = t->writing;
@@ -1209,6 +1227,34 @@ static int cfg_poll(ui_cfg_result_t *r)
 }
 #endif
 
+/* ---- LLDP ------------------------------------------------------------------------------ */
+
+static void lldp_now(ui_lldp_t *out)
+{
+    mgmt_lldp_status_t *s = malloc(sizeof *s);
+    memset(out, 0, sizeof *out);
+    if (!s) return;
+    mgmt_lldp_status(s);
+    out->enabled = s->enabled;
+    for (int i = 0; i < s->n_ifs && i < UI_LLDP_IFS; ++i, ++out->n_ifs) {
+        CP(out->ifs[i].name, s->ifs[i].ifname);
+        out->ifs[i].sending = s->ifs[i].sending;
+        CP(out->ifs[i].error, s->ifs[i].error);
+    }
+    for (int i = 0; i < s->n_neighbors && i < UI_LLDP_NEIGHBORS; ++i, ++out->n_nb) {
+        const lldp_neighbor_t *n = &s->neighbor[i].n;
+        CP(out->nb[i].iface, s->neighbor[i].ifname);
+        CP(out->nb[i].name, n->sysname[0] ? n->sysname : n->chassis);
+        if (n->port_desc[0] && strcmp(n->port_desc, n->port))
+            snprintf(out->nb[i].port, sizeof out->nb[i].port, "%.30s (%.30s)", n->port, n->port_desc);
+        else CP(out->nb[i].port, n->port);
+        CP(out->nb[i].addr, n->mgmt);
+        lldp_caps_text(n->caps_on ? n->caps_on : n->caps, out->nb[i].caps, sizeof out->nb[i].caps);
+        out->nb[i].vlan = n->vlan;
+    }
+    free(s);
+}
+
 /* ---- P2P ------------------------------------------------------------------------------- */
 
 static int p2p_states(ui_p2p_state_t *out, int max)
@@ -1249,6 +1295,8 @@ static const ui_mgmt_t g_mgmt = {
     .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
+    .telegram_state = telegram_state, .telegram_test = mgmt_telegram_test,
+    .hook_state = hook_state, .hook_test = mgmt_hook_test,
     .nas_test = nas_test, .nas_support = sys_nas_support, .nas_states = nas_states,
     .curl = curl_available, .job = job,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
@@ -1273,6 +1321,7 @@ static const ui_mgmt_t g_mgmt = {
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
     .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,
+    .lldp = lldp_now,
 };
 
 const ui_mgmt_t *ui_mgmt_model(void) { return &g_mgmt; }

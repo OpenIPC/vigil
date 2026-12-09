@@ -812,7 +812,9 @@ static uint32_t want_of(const rec_pool_t *p, uint32_t have)
     uint64_t more = avail > res ? (avail - res) / p->chunk_bytes : 0;
     uint64_t want = have + more;
     if (p->cfg.pool_mb) {
+        /* Two chunks at least, whatever the size (cutting one keeps two). */
         uint64_t lim = ((uint64_t)p->cfg.pool_mb << 20) / p->chunk_bytes;
+        if (lim < 2) lim = 2;
         if (want > lim) want = lim > have ? lim : have;
     }
     /* Test runs and development hosts: never the whole disk, whatever a
@@ -908,6 +910,27 @@ static int fail(rec_pool_t *p, rec_pstate_t st, const char *fmt, const char *arg
 }
 
 /* Chunk files present, in a row from c000000, of the pool's size. */
+/* Is chunk `i`'s file there, at its full size? */
+static int chunk_whole(const rec_pool_t *p, uint32_t i)
+{
+    char path[300];
+    struct stat st;
+    rec_pool_chunk_path(p, i, path, sizeof path);
+    return stat(path, &st) == 0 && (uint64_t)st.st_size >= p->chunk_bytes;
+}
+
+/* Is any chunk file there from `from` up to `to`? */
+static int any_file(const rec_pool_t *p, uint32_t from, uint32_t to)
+{
+    char path[300];
+    struct stat st;
+    for (uint32_t i = from; i < to; ++i) {
+        rec_pool_chunk_path(p, i, path, sizeof path);
+        if (stat(path, &st) == 0) return 1;
+    }
+    return 0;
+}
+
 static uint32_t count_files(const rec_pool_t *p)
 {
     char path[300];
@@ -983,12 +1006,68 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     if (cfg->chunk_mb != id.chunk_mb && !fresh)
         rec_note("the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
                id.chunk_mb, cfg->chunk_mb);
-    uint32_t files = count_files(p);
+    uint32_t files = count_files(p), cut = 0, cut_to = 0;
+    if (!readonly && cfg->shrink && cfg->pool_mb) {
+        /* The target's own size, lowered: the space is given back now (a
+         * share's owner asked for it), the chunks past it with their video.
+         * Chunks are numbered files, so it is the last ones that go. */
+        uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
+        if (lim < 2) lim = 2;
+        /* The last chunk file there: past a gap in the numbers too (the
+         * count of files stops at the first missing one). */
+        uint32_t top = files;
+        for (uint32_t i = files, miss = 0; miss < 64; ++i) {
+            char cp[300];
+            struct stat st;
+            rec_pool_chunk_path(p, i, cp, sizeof cp);
+            if (stat(cp, &st) == 0) {
+                top = i + 1;
+                miss = 0;
+            } else {
+                ++miss;
+            }
+        }
+        if (top > lim) {
+            char cp[300];
+            uint32_t at = top;
+            int err = 0;
+            while (at > lim) {
+                rec_pool_chunk_path(p, at - 1, cp, sizeof cp);
+                if (unlink(cp) < 0 && errno != ENOENT) {
+                    err = errno;
+                    break;
+                }
+                --at;
+            }
+            if (files > at) files = at;
+            cut_to = at;
+            cut = top - at;
+            /* A chunk the place would not delete: what is left stays the
+             * pool (recording goes on in it), over the size, said, and
+             * cut again at the next mount. */
+            if (err)
+                rec_note("%s: not cut to its size, %u MiB: %s: %u chunks deleted, %u kept, %u MiB over it", p->dir,
+                         cfg->pool_mb, strerror(err), cut, files,
+                         (unsigned)(((uint64_t)files * p->chunk_bytes >> 20) - cfg->pool_mb));
+            else
+                rec_note("%s: cut to its size, %u MiB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
+        }
+    }
     if (!readonly) {
         uint32_t want = want_of(p, files);
-        if (want < id.want) want = id.want;         /* never smaller than it was set up */
+        /* Never smaller than it was set up, but for the target's own size. */
+        if (want < id.want && !(cfg->shrink && cfg->pool_mb)) want = id.want;
+        if (cfg->shrink && cfg->pool_mb && want < files) want = files;
         if (cfg->pool_mb && want > files) {
+            /* A pool is two chunks at least, whatever the size: the same
+             * floor as cutting it, a new pool or one there already. */
             uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
+            if (lim < 2) {
+                if (cfg->shrink)
+                    rec_note("%s: its size, %u MiB, is under two chunks of %u MiB: two are kept", p->dir,
+                             cfg->pool_mb, (unsigned)(p->chunk_bytes >> 20));
+                lim = 2;
+            }
             if (want > lim) want = (uint32_t)(lim > files ? lim : files);
         }
         /* A pool from before the images' share (or a larger one) keeps
@@ -1025,6 +1104,15 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     int have_table = va || vb;
     rec_table_hdr_t *h = va && (!vb || ha.generation > hb.generation) ? &ha : &hb;
     rec_chunk_t *t = h == &ha ? ta : tb;
+    /* The chunks cut off (now, or by a mount that stopped before the
+     * table was written): out of the table too, not kept as bad ones.
+     * Only when every file past them is gone: one missing among others
+     * (a hole) is not a cut, and the chunks after it keep their video. */
+    if (have_table && (cut || (cfg->shrink && cfg->pool_mb && !readonly)) && h->n > files &&
+        !any_file(p, files, h->n))
+        h->n = files;
+    /* Cut with a gap below the cut: the table ends where the files did. */
+    if (have_table && cut_to && h->n > cut_to) h->n = cut_to;
     if (have_table && h->n > n) n = h->n;
     if (tab_reserve(p, n ? n : 1) < 0) {
         pthread_mutex_unlock(&p->mu);
@@ -1039,8 +1127,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         memcpy(p->tab, t, (size_t)h->n * sizeof *t);
         for (uint32_t i = 0; i < h->n; ++i) p->known[i] = 1;
         for (uint32_t i = h->n; i < n; ++i) p->tab[i] = (rec_chunk_t){ .no = i };
-        /* Files gone since the save: their chunks cannot be read. */
-        for (uint32_t i = files; i < h->n; ++i) p->tab[i].state = RC_BAD;
+        /* Files gone since the save: their chunks cannot be read. Only
+         * those: the count of files stops at the first missing one, and
+         * the chunks past it whose files are whole keep their video. */
+        for (uint32_t i = files; i < h->n; ++i)
+            if (!chunk_whole(p, i)) p->tab[i].state = RC_BAD;
     } else {
         p->generation = 0;
         for (uint32_t i = 0; i < n; ++i) p->tab[i] = (rec_chunk_t){ .no = i };

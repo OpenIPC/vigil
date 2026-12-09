@@ -177,6 +177,13 @@ mode:
 #     (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the
 #     other one AHD 720P cameras may take. Set from the UTC Control panel or
 #     the API. One of: auto, pelco, acp16, acp8, tvi, cvi. Default auto.
+#   signal: Signal. An analog input: the kind of signal its camera sends,
+#     which its decoder chip is set to. auto: the kind the chip detects,
+#     followed when another camera is plugged in. ahd, cvi (HD-CVI), tvi
+#     (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set
+#     from the plate beside the channel's name in the live view, or the API
+#     (/api/v1/channels/N/signal). One of: auto, ahd, cvi, tvi, cvbs. Default
+#     auto.
 cameras:
   - protocol: rtsp
     host: "192.168.1.10"
@@ -213,6 +220,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
   - protocol: netip
     host: "192.168.1.11"
     port: 34567
@@ -248,6 +256,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
   - protocol: rtsp
     host: "192.168.1.12"
     port: 554
@@ -283,6 +292,7 @@ cameras:
     u_gain: 50
     v_gain: 50
     coax_protocol: auto
+    signal: auto
 
 # Recording
 record:
@@ -389,6 +399,11 @@ record:
 #     read-only: playback only (a disk from another recorder, an old pool).
 #     One of: record, redundant, read-only. Default record.
 #   group: Group. The disk group it belongs to (record_groups); empty: main.
+#   size_gb: Size limit (GB). The most its recordings take there, for a share
+#     or a disk that holds other things too. Lowered below what it takes now,
+#     the space is given back at once: the video in the part cut off is
+#     deleted. 0: record.pool_mb (all of it but a reserve when that is 0).
+#     0..1000000, default 0.
 record_targets:
   - id: sata
     disk: "uuid:0b7e5d2a-61c4-4f0e-9d1a-2c3b4d5e6f70"
@@ -396,6 +411,7 @@ record_targets:
     path: ""
     role: record
     group: ""
+    size_gb: 0
 
 # Disk groups: Which channels' main streams, sub-streams and snapshots go onto
 # which targets: a group is one ring over its targets. None: everything onto
@@ -543,11 +559,14 @@ ddns:
   # Default false.
   enabled: false
   # Provider: dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP;
-  # custom: the URL below. One of: dyndns, noip, custom. Default dyndns.
+  # freedns: freedns.afraid.org; custom: the URL below. One of: dyndns, noip,
+  # freedns, custom. Default dyndns.
   provider: dyndns
   # Host name: The name to update (nvr.example.org).
   host: ""
-  # User.
+  # User: freedns: the account's user name; or empty, with the host's update
+  # key as the password (the part after the ? of its Direct URL in Dynamic
+  # DNS).
   user: ""
   # Password: Shown as ***; sent back as *** it is kept. Sealed in this file
   # (docs/security.md).
@@ -589,6 +608,76 @@ smtp:
   from: ""
   # To: Addresses, separated by commas.
   to: ""
+
+# Telegram
+telegram:
+  # Enabled: Send the alarms whose rule has Telegram on to the chats below,
+  # through a bot: the alarm as a text, a picture of the camera and a short
+  # clip of its recording. Default false.
+  enabled: false
+  # Bot token: The token @BotFather gave the bot (123456789:ABC...). Shown as
+  # ***; sent back as *** it is kept. Sealed in this file (docs/security.md).
+  token: ""
+  # Chats: Where to send, separated by commas: a person's or a group's chat id
+  # (a group's starts with -), or a channel's @name. The bot must be in the
+  # group or channel; a person must have started a chat with it first.
+  chats: ""
+  # Picture: A picture of the camera as the alarm starts, with the alarm as
+  # its caption (the recorder's own alarms, which have no camera, go as text).
+  # Default true.
+  photo: true
+  # Clip (s): Then this many seconds of the camera's recording from the
+  # alarm's start (record.pre_s before it too), sent once recorded; only what
+  # is recorded can go (a rule with Record on, or a schedule that records
+  # then). 0: no clip. 0..60, default 0.
+  clip: 0
+  # Bot API server: Telegram's own, or a Bot API server of your own
+  # (telegram-bot-api) where the recorder cannot reach Telegram directly. Over
+  # http:// the bot token travels in the clear: only on a network you trust.
+  # Default https://api.telegram.org.
+  api: "https://api.telegram.org"
+
+# Webhooks: HTTP requests the alarm rules send (alarm_rules[].hook): Home
+# Assistant, Node-RED, n8n, a server of your own. Each alarm's start (and end,
+# with on_stop) to its URL, with the alarm in the URL and the body as the
+# templates say. At most 8. Each one:
+#   name: Name. What an alarm rule names it by (alarm_rules[].hook): letters,
+#     digits, - and _. Not all. Required.
+#   enabled: Enabled. Off: nothing is sent to it, whatever the rules say.
+#     Default true.
+#   url: URL. http:// or https:// (over http:// a token or password travels in
+#     the clear: only on a network you trust), with placeholders put in,
+#     URL-encoded: {camera} (1-based; 0 the recorder's own), {name} (the
+#     camera's), {event} (motion, camera_offline, ...), {label} (Motion),
+#     {state} (start, stop), {time} (Unix seconds), {iso_time}, {detail},
+#     {device} (this recorder's host name), {id} (the alarm's number).
+#     Required.
+#   method: Method. post or put: the body below; get: no body, what it needs
+#     goes in the URL. One of: post, put, get. Default post.
+#   body: Body. A template with the same placeholders, put in JSON-escaped
+#     (inside a JSON string). Empty: the alarm as JSON, {"type": "alarm",
+#     "state", "id", "event", "label", "camera", "name", "time", "detail",
+#     "device"}. Sent as application/json when it starts with { or [, else as
+#     text/plain.
+#   auth: Authentication. bearer: Authorization: Bearer with the token below
+#     (Home Assistant's long-lived token, ...); basic: the user, and the
+#     password in token. One of: none, bearer, basic. Default none.
+#   user: User. basic's user name.
+#   token: Token or password. bearer's token or basic's password. Shown as
+#     ***; sent back as *** it is kept. Sealed in this file
+#     (docs/security.md).
+#   snapshot: Picture. A picture of the camera as the alarm starts, sent with
+#     it as multipart/form-data: the body as the field event, the JPEG as the
+#     file snapshot (post and put; the recorder's own alarms, which have no
+#     camera, go without). Default false.
+#   on_stop: Alarm's end too. Also when the alarm ends ({state} stop);
+#     otherwise only its start. Default false.
+#   timeout: Timeout (s). A request that takes longer is given up (and tried
+#     once more). 1..60, default 10.
+#   verify_tls: Check the certificate. https: the server's certificate is
+#     checked against the firmware's CA bundle. Off for a server of your own
+#     with a self-signed one. Default true.
+hooks: []
 
 # Training samples
 samples:
@@ -679,8 +768,15 @@ alarm:
 #   mail: Mail. A mail through smtp to alarm_actions.mail_to (else smtp.to):
 #     alarms that start together go in one mail, at most one every
 #     alarm_actions.mail_interval s. Default false.
+#   telegram: Telegram. A message through the Telegram bot (telegram): the
+#     alarm, a picture of the camera and a clip as telegram.photo and
+#     telegram.clip say. Each start sends one, after the cooldown. Default
+#     false.
 #   center: Alarm center. The alarm's start and stop POSTed as JSON to the
 #     alarm center (alarm.host). Default false.
+#   hook: Webhook. The webhook (hooks[].name) the alarm is sent to as it
+#     starts (and ends, as the hook says), all for every hook, empty for none.
+#     Each start sends, after the cooldown.
 #   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
 #     starts; 0: none. 0 up to the device's channels, default 0.
 #   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
@@ -704,7 +800,9 @@ alarm_rules:
     record_cameras: ""
     snapshot: false
     mail: false
+    telegram: false
     center: false
+    hook: ""
     ptz_camera: 0
     ptz_preset: ""
   - source: disk_error
@@ -726,7 +824,9 @@ alarm_rules:
     record_cameras: ""
     snapshot: false
     mail: true
+    telegram: false
     center: false
+    hook: ""
     ptz_camera: 0
     ptz_preset: ""
 
@@ -1022,11 +1122,12 @@ discovery:
   # by commas: cameras on a routed subnet, which searches by broadcast do not
   # reach.
   targets: ""
-  # Protocol order: Which protocol a camera found is added with when it
-  # answers more than one: NETIP names both streams, SADP adds a Hikvision
-  # device as hikvision (its streams by channel, ISAPI for events and PTZ),
-  # ONVIF asks the camera, Dahua's RTSP path is fixed. A list without sadp has
-  # it before onvif. Default netip,sadp,onvif,dhip.
+  # Protocol order: Which protocol a camera found is added with, and named by
+  # (vendor, model), when it answers more than one: NETIP names both streams,
+  # DHIP is Dahua's own, ONVIF asks the camera, SADP adds a Hikvision device
+  # as hikvision (its streams by channel, ISAPI for events and PTZ). Protocols
+  # the list leaves out come after it in this order. Default
+  # netip,dhip,onvif,sadp.
   prefer: "netip,onvif,dhip"
   # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
   # own protocol (protocol dahua: its login, events, PTZ and clock over DHIP
@@ -1090,6 +1191,22 @@ qos:
   # center's POSTs and mails (curl 8.9 or later marks those). 0..63, default
   # 18.
   alarm: 18
+
+# LLDP
+lldp:
+  # Enabled: Announce this recorder to the switches it is plugged into (LLDP,
+  # IEEE 802.1AB): its name, interface and address, so that the switch's
+  # neighbour table shows where it is; and list the switches and other devices
+  # that announce themselves here. Needs root (raw Ethernet frames). Default
+  # false.
+  enabled: false
+  # Send every (s): Seconds between announcements. Neighbours keep this
+  # recorder for 4 times as long; when LLDP is turned off they are told to
+  # forget it at once. 5..3600, default 30.
+  interval: 30
+  # Interfaces: Interfaces to announce on, separated by commas. Empty: every
+  # wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels).
+  interfaces: ""
 
 # RTSP server
 rtsp_server:

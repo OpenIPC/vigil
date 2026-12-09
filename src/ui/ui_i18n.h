@@ -28,6 +28,9 @@
     X(S_ALARM_CENTER, "Alarm center") \
     X(S_P2P, "P2P") \
     X(S_QOS, "QoS") \
+    X(S_LLDP, "LLDP") \
+    X(S_TELEGRAM, "Telegram") \
+    X(S_WEBHOOKS, "Webhooks") \
     X(S_PORTS, "Ports") \
     X(S_BASIC, "Basic") \
     X(S_SCHEDULE, "Schedule") \
@@ -107,7 +110,8 @@
                     "the group's disks are full its oldest video is overwritten. Read only: its recordings are " \
                     "played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by " \
                     "its filesystem's ID wherever it is plugged in; which channels record onto which disks: " \
-                    "Disk Groups. Health: the disk's SMART, in Disk Maintenance.") \
+                    "Disk Groups. Capacity, of one recorded onto: the most its recordings may take there. " \
+                    "Health: the disk's SMART, in Disk Maintenance.") \
     X(S_NONE, "none") \
     X(S_DAYS, "days") \
     X(S_NO_LIMIT, "no limit") \

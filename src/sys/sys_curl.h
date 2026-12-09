@@ -44,4 +44,31 @@ int http_post_json(const char *url, const char *json, char *msg, size_t cap);
 int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,
                     const char *const *files, int nfiles, int *code, char *body, size_t cap);
 
+/* Telegram's Bot API (core.telegram.org/bots/api), to each chat of
+ * t->chats: the text (sendMessage), or the picture with the text as its
+ * caption (sendPhoto) when `photo` is a JPEG's path; or, when `video` is
+ * an MP4's path, that clip alone with the text as its caption
+ * (sendVideo, else as a file: sendDocument).
+ * The token is in the URL, which goes on curl's stdin, never a command
+ * line or a message. 0 when every chat took everything, -1 with `msg`
+ * (Telegram's own words: "Unauthorized", "Bad Request: chat not found").
+ * `sent` (may be NULL): how many chats took at least the text. */
+#define TG_TEXT_MAX 1000
+int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
+            size_t cap);
+
+/* A webhook's request (config hooks[], src/app/hooks.c): `url` and
+ * `body` already filled (hook_tmpl.h), `ctype` the body's type; `photo`
+ * (may be NULL; post and put only): the body goes as the form field
+ * event and the JPEG as the file snapshot. The token or password goes
+ * on curl's stdin, never its command line. 0 when the server answered
+ * 2xx; -1 with why ("HTTP 401", curl's words). *code: the status, 0 none. */
+int hook_send(const config_hook_t *h, const char *url, const char *body, const char *ctype, const char *photo,
+              int *code, char *msg, size_t cap);
+/* The same with the hook's templates filled from `v` (hook_tmpl.h): its
+ * URL, and its body or the alarm as JSON. */
+struct hook_vars;
+int hook_fire(const config_hook_t *h, const struct hook_vars *v, const char *photo, int *code, char *msg,
+              size_t cap);
+
 #endif /* SYS_CURL_H */

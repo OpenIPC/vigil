@@ -7,7 +7,7 @@ encrypted with AES-256-GCM under one key that lives in a file of its own.
 | What | File | Kept as |
 |---|---|---|
 | The cameras' passwords (`cameras[].password`) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`; never written into a URL |
-| `smtp.password`, `ddns.password`, `nas[].password`, `p2p[].network` (a Camex network's name is its key) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`, `network: "enc:v1:…"` |
+| `smtp.password`, `ddns.password`, `telegram.token`, `hooks[].token`, `nas[].password`, `p2p[].network` (a Camex network's name is its key) | `/etc/vigil.yaml` | sealed: `password: "enc:v1:…"`, `network: "enc:v1:…"` |
 | vigil's users' passwords | `/etc/vigil.users.yaml` (`api.users`) | a `crypt(3)` hash (`password`) **and** sealed (`password_enc`) |
 | The system account's (`root`) password | `/etc/shadow` (`api.shadow`), and `/etc/vigil.users.yaml` | a `crypt(3)` hash in the shadow file; sealed in the users file's `system` section |
 | The key | `/etc/vigil.key` (beside the configuration file: `dirname(-f)/vigil.key`) | 64 hex digits, mode 0600 |

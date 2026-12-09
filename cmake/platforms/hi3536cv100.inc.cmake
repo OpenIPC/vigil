@@ -1,10 +1,20 @@
 # Hi3536CV100: hi3521dv100.cmake with HI3521DV100_MODEL=hi3536cv100 (see
 # there). An NVR: no VI, no AFE, the shared HAL alone (as hi3536dv100).
+# All of them: libmpi.a calls into the audio ones, hi_display.c into libhdmi.a.
 set(_libs mpi hdmi jpeg VoiceEngine upvqe dnvqe)
-if(NOT EXISTS "${_inc}/mpi_vdec.h" OR NOT EXISTS "${_lib}/libmpi.a")
+if(NOT EXISTS "${_inc}/mpi_vdec.h")
   message(FATAL_ERROR "set HI3521DV100_INCLUDE_DIR (mpi_vdec.h of Hi3536C_MPP_V1.0.4.0: openhisilicon's "
-                      "kernel/include/hi3536cv100) and HI3521DV100_LIB_DIR (its libmpi.a and the others); now "
-                      "'${_inc}' and '${_lib}'")
+                      "kernel/include/hi3536cv100); now '${_inc}'")
+endif()
+set(_missing "")
+foreach(_l ${_libs})
+  if(NOT EXISTS "${_lib}/lib${_l}.a")
+    list(APPEND _missing lib${_l}.a)
+  endif()
+endforeach()
+if(_missing)
+  string(REPLACE ";" " " _missing "${_missing}")
+  message(FATAL_ERROR "HI3521DV100_LIB_DIR '${_lib}' lacks the SDK's ${_missing}")
 endif()
 file(STRINGS "${_inc}/hi_defines.h" _chip REGEX "HICHIP[ \t]+HI3536C_V100")
 if(NOT _chip)

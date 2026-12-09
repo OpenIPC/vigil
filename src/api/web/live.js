@@ -377,6 +377,10 @@
 
     function paint(t) {
       const c = chan(t.cam);
+      // An analog input fills its tile, as on the recorder's screen and the
+      // stock DVRs' pages: its picture is the decoder's (1080N half its
+      // width), whose shape says nothing a tile should keep.
+      t.el.classList.toggle('fill', c.kind === 'analog');
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
       if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', 'Recording')));

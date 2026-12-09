@@ -298,25 +298,48 @@ static void tile_close(viewer_t *v, tile_t *t)
     stream_tap_close(tap);              /* after it, on_au is not running for it */
 }
 
-/* Open the stream the tile should show, if it can be: the sub-stream in
- * a grid, the main one enlarged; a camera without a sub-stream gives its
- * main stream; a codec the browser cannot play gives the other stream
- * when that one can be played. Caller holds v->ops. */
+/* The stream tile `t` should show now: the sub-stream in a grid, the
+ * main one enlarged; the sub-stream only where it gives video or neither
+ * does yet (a camera connecting): an analog input whose platform starts
+ * no sub-stream encoder runs a sub-stream session without video. A codec
+ * the browser cannot play: the other stream when that one can be played
+ * (*other set), else -1. *asked: the one it would show but for the
+ * codec. */
+static int stream_for(const viewer_t *v, const tile_t *t, int *other, int *asked)
+{
+    *other = 0;
+    int sub = t->sub && stream_tap_exists(t->ch, 1) &&
+                      (stream_tap_info(t->ch, 1, NULL, NULL) == 0 || stream_tap_info(t->ch, 0, NULL, NULL) != 0)
+                  ? 1 : 0;
+    *asked = sub;
+    vg_codec_t c, c2;
+    if (stream_tap_info(t->ch, sub, NULL, &c) == 0 && !(v->codecs & codec_bit(c))) {
+        if (stream_tap_exists(t->ch, !sub) && stream_tap_info(t->ch, !sub, NULL, &c2) == 0 &&
+            (v->codecs & codec_bit(c2))) {
+            *other = 1;
+            return !sub;
+        }
+        return -1;
+    }
+    return sub;
+}
+
+/* Open the stream the tile should show (stream_for), if it can be.
+ * Caller holds v->ops. */
 static void tile_open(viewer_t *v, tile_t *t)
 {
     if (t->tap || !t->want) return;
-    int sub = t->sub && stream_tap_exists(t->ch, 1) ? 1 : 0;
-    vg_codec_t c;
-    if (stream_tap_info(t->ch, sub, NULL, &c) == 0 && !(v->codecs & codec_bit(c))) {
-        vg_codec_t c2;
-        int other = !sub;
-        if (stream_tap_exists(t->ch, other) && stream_tap_info(t->ch, other, NULL, &c2) == 0 &&
-            (v->codecs & codec_bit(c2))) {
+    int other, asked;
+    int sub = stream_for(v, t, &other, &asked);
+    if (sub < 0 || other) {
+        vg_codec_t c = VG_CODEC_NONE, c2 = VG_CODEC_NONE;
+        stream_tap_info(t->ch, asked, NULL, &c);
+        if (sub >= 0) {
+            stream_tap_info(t->ch, sub, NULL, &c2);
             char m[160];
             snprintf(m, sizeof m, "%s %s stream: this browser cannot play it; the %s stream (%s) instead",
-                     vg_codec_name(c), sub ? "sub" : "main", other ? "sub" : "main", vg_codec_name(c2));
+                     vg_codec_name(c), asked ? "sub" : "main", sub ? "sub" : "main", vg_codec_name(c2));
             tell(v, t, "note", "codec", m);
-            sub = other;
         } else {
             char m[200];
             snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
@@ -633,6 +656,12 @@ static void *writer(void *arg)
             for (int i = 0; i < LIVE_TILES; ++i) {
                 tile_t *t = &v->tiles[i];
                 if (t->tap && t->ch == STREAM_TAP_ZERO && !stream_tap_exists(STREAM_TAP_ZERO, 0)) tile_close(v, t);
+                /* A tile opened before its streams were known: the one it
+                 * should show now (the sub-stream giving video at last, or
+                 * the main one where the sub-stream gives none). */
+                int other, asked;
+                if (t->tap && t->ch != STREAM_TAP_ZERO && stream_for(v, t, &other, &asked) == !t->cur_sub)
+                    tile_close(v, t);
                 if (t->want && !t->tap) tile_open(v, t);
             }
             pthread_mutex_unlock(&v->ops);

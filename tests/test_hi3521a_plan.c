@@ -41,7 +41,10 @@ static int f_write(void *ctx, uint8_t addr, uint8_t reg, uint8_t val)
 {
     (void)ctx;
     int k = addr - 0x30;
-    if (k >= 0 && k <= 3 && fb.present[k] && reg == 0xFF) fb.bank[k] = val;
+    if (k >= 0 && k <= 3 && fb.present[k]) {
+        if (reg == 0xFF) fb.bank[k] = val;
+        else if (fb.bank[k] <= 1) fb.regs[k][fb.bank[k]][reg] = val;   /* banks 0 and 1 kept, for the ports */
+    }
     return 0;
 }
 
@@ -82,7 +85,7 @@ static void test_vi(const afe_dev_t *d, int n)
               vi.in[7].dev == 3 && vi.in[7].chn == 14 && vi.w == 1280 && vi.sub_w == 640,
           "8x720P: 2-mux on four devices, input 2 on channel %d way %d, input 8 on device %d channel %d",
           vi.in[1].chn, vi.in[1].way, vi.in[7].dev, vi.in[7].chn);
-    /* The same plan does not fit the Hi3520DV300's two ports. */
+    /* The same plan does not fit the Hi3520DV300's two VI devices. */
     CHECK(hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) < 0, "8x720P on four ports: not a Hi3520DV300's");
     /* 1080P: one input a port, channels 0, 4 (SAMPLE_VI_MODE_4_1080P's
      * 0, 4, 8, 12); an NVP6134's two ports carry two of its inputs. */
@@ -242,16 +245,85 @@ static void test_ahb7004t(void)
     afe_dev_t d[AFE_MAX_CHIPS];
     int n = board(2, d);
     hi3520dv300_wire(d, n);
-    CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 1 && d[1].wired[0] == 1,
-          "two NVP6134, port 1 of each wired");
+    CHECK(n == 2 && d[0].nwired == 1 && d[0].wired[0] == 0 && d[1].nwired == 1 && d[1].wired[0] == 0,
+          "two NVP6134, the first port of each wired (the vendor's port 1)");
+    CHECK(d[0].ninmap == 4 && d[0].inmap[0] == 2 && d[0].inmap[1] == 3 && d[0].inmap[2] == 0 && d[0].inmap[3] == 1,
+          "the board's input k is the chip's channel (k + 2) %% 4, as the VI ways Sofia maps it to");
     afe_plan_t p;
     hi3521a_vi_t vi;
-    int ok = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, HI3521A_PORT_KHZ, HI3521A_PORT_KHZ_DUAL,
-                         hi3521a_ports(HI3521A_MODEL_HI3520DV300), &p) == 0 &&
+    unsigned lk, ld;
+    hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, 0, &lk, &ld);
+    int ok = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, lk, ld, hi3521a_ports(HI3521A_MODEL_HI3520DV300), &p) == 0 &&
              hi3521a_vi(&p, HI3521A_MODEL_HI3520DV300, &vi) == 0;
-    CHECK(ok && p.mux == 4 && p.nport == 2 && p.port[0].chip == 0 && p.port[0].port == 1 &&
-              p.port[1].chip == 1 && p.port[1].port == 1 && vi.in[3].dev == 0 && vi.in[4].dev == 1,
-          "8x1080N: 4-mux, chip 0 port 1 -> VI 0, chip 1 port 1 -> VI 1 (mux %d, %d ports)", p.mux, p.nport);
+    /* As Sofia: four inputs on the first port of each chip, 297 MHz on
+     * one edge, VI devices 0 and 1, channels 0-7. */
+    CHECK(ok && p.mux == 4 && p.nport == 2 && p.half && p.rate_khz == 297000 && !p.dual_edge &&
+              p.port[0].chip == 0 && p.port[0].port == 0 && p.port[1].chip == 1 && p.port[1].port == 0 &&
+              vi.mux == 4 && !vi.dual_edge && vi.crop_n && vi.in[0].dev == 1 && vi.in[0].chn == 6 &&
+              vi.in[0].way == 2 && vi.in[1].chn == 7 && vi.in[2].chn == 4 && vi.in[3].chn == 5 &&
+              vi.in[4].dev == 0 && vi.in[4].chn == 2 && vi.in[6].chn == 0 && vi.in[7].chn == 1 && vi.devs == 3,
+          "8x1080N: 4-mux on the first port of each chip, 297 MHz one edge, inputs 1-8 on VI channels 6,7,4,5,2,3,0,1 as Sofia (mux %d, %d ports, %u kHz)",
+          p.mux, p.nport, p.rate_khz);
+    for (int c = 0; c < n; ++c) afe_init(&d[c]);
+    int f3 = -1;
+    CHECK(afe_plan_apply(d, n, &p, &f3) == 0 && fb.regs[0][1][0xCA] == 0x22 && fb.regs[1][1][0xCA] == 0x22 &&
+              fb.regs[0][1][0xCD] == 0x66 && fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
+          "set up as Sofia's 4MUX_MIX: 0xCA = 0x22 (the second port off), 0xCD = 0x66, 0xC2/0xC3 = 0x98/0xBA "
+          "(%02x %02x %02x %02x)", fb.regs[0][1][0xCA], fb.regs[0][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
+    /* Each input its own kind (hi_afe.c sig_fmt): the plan's input class,
+     * full width, has AHD, TVI and CVI 1080P on the chip (the ports'
+     * H_half makes their 1080N), no CVBS. */
+    /* The Hi3520DV300's first clocking: 297 MHz on one edge, as Sofia's
+     * VI (0xCD = 0x66); set up, port 1 of each chip says so. */
+    unsigned mk, md;
+    CHECK(hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, 0, &mk, &md) == 0 && mk == 297000 && !md &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 1, 0, &mk, &md) == 0 && mk == 148500 && md == 297000 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 0, 1, &mk, &md) == 0 && mk == 148500 && md == 297000 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3520DV300, 2, 0, &mk, &md) < 0 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 0, 1, &mk, &md) == 0 && mk == 148500 &&
+              hi3521a_port_limits(HI3521A_MODEL_HI3521A, 1, 0, &mk, &md) < 0,
+          "clockings: Hi3520DV300 297 one edge, then 148.5/297 both (first when asked); Hi3521A 148.5/297 both");
+    afe_plan_t p1;
+    hi3521a_vi_t vi1;
+    int ok1 = afe_plan_ex(d, n, "1080N", 8, 0, AFE_SIG_NONE, 297000, 0, 2, &p1) == 0 &&
+              hi3521a_vi(&p1, HI3521A_MODEL_HI3520DV300, &vi1) == 0;
+    CHECK(ok1 && p1.mux == 4 && p1.rate_khz == 297000 && !p1.dual_edge && !vi1.dual_edge,
+          "8x1080N at 297 MHz on one edge: 4-mux, VI single edge (rate %u, dual %d)", p1.rate_khz, p1.dual_edge);
+    for (int c = 0; c < n; ++c) afe_init(&d[c]);
+    int failed = -1, arc = ok1 ? afe_plan_apply(d, n, &p1, &failed) : -99;
+    CHECK(arc == 0 && fb.regs[0][1][0xCD] == 0x66 && fb.regs[1][1][0xCD] == 0x66 &&
+              fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
+          "set up: bank 1 0xCD = 0x66 on both chips (Sofia's), 0xC2/0xC3 = 0x98/0xBA (H_half) (%02x %02x %02x %02x)",
+          fb.regs[0][1][0xCD], fb.regs[1][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
+    /* A smaller camera on an input of the 1080N Mode, as the stock firmware
+     * takes it: its 720P sent whole in its slot (no H_half on it), the
+     * 1080P ones beside it halved, the port's clock the same. */
+    unsigned w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+    CHECK(ok1 && p1.slot_khz == 74250 && afe_set_input(&d[0], 1, AFE_FMT_AHD_720P25) == 0 &&
+              fb.regs[0][1][0xC2] == 0x18 && fb.regs[0][1][0xC3] == 0xBA && fb.regs[0][1][0xCD] == 0x66 &&
+              afe_input_size(&d[0], 0, &w0, &h0) == 0 && afe_input_size(&d[0], 1, &w1, &h1) == 0 && w0 == 960 &&
+              h0 == 1080 && w1 == 1280 && h1 == 720,
+          "a 720P camera beside 1080P ones: slot 74.25 MHz, 0xC2 = 0x18 (input 2 whole), 960x1080 and 1280x720 "
+          "(%u %02x %02x, %ux%u, %ux%u)", p1.slot_khz, fb.regs[0][1][0xC2], fb.regs[0][1][0xC3], w0, h0, w1, h1);
+    CHECK(afe_set_input(&d[0], 2, AFE_FMT_CVI_720P30) == 0 && afe_set_input(&d[0], 3, AFE_FMT_AHD_1080P60) != 0 &&
+              d[0].fmt[3] == AFE_FMT_AHD_1080P25,
+          "CVI 720P30 taken too; 1080P60 refused with nothing changed");
+    const char *full = afe_fmt_info(p.in)->name;
+    CHECK(!strcmp(full, "1080P") && p.half &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_TVI, NULL) == AFE_FMT_TVI_1080P25 &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_CVI, NULL) == AFE_FMT_CVI_1080P25 &&
+              afe_fmt_for(d[0].caps, full, 0, AFE_SIG_AHD, NULL) == AFE_FMT_AHD_1080P25 &&
+              afe_fmt_info(afe_fmt_for(d[0].caps, full, 0, AFE_SIG_CVBS, NULL))->signal != AFE_SIG_CVBS,
+          "8x1080N: its inputs AHD, TVI or CVI 1080P25, not CVBS (class %s)", full);
+    afe_port_cfg_t pc = { .mux = 4, .in = { 0, 1, 2, 3 }, .half = 1, .delay = -1 };
+    afe_fmt_t ahd[4] = { AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25 };
+    afe_fmt_t mixed[4] = { AFE_FMT_AHD_1080P25, AFE_FMT_CVI_1080P25, AFE_FMT_TVI_1080P25, AFE_FMT_AHD_1080P25 };
+    memcpy(d[0].fmt, ahd, sizeof ahd);
+    int r_ahd = afe_port_rate_khz(&d[0], &pc);
+    memcpy(d[0].fmt, mixed, sizeof mixed);
+    int r_mix = afe_port_rate_khz(&d[0], &pc);
+    CHECK(r_ahd == (int)p.rate_khz && r_mix == r_ahd,
+          "AHD, CVI and TVI 1080N 4-mux on one port: the plan's rate (%d, all AHD %d, plan %u)", r_mix, r_ahd, p.rate_khz);
     /* Every one of the eight inputs, always: 960H, 720N and D1 at 25 fps;
      * 1080N past the Hi3520DV300's encoder (8x960H at 30 fps) capped to 15
      * fps, as its Sofia runs 8x1080N; never a 4-input row. */

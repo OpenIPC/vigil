@@ -1138,6 +1138,8 @@ typedef struct {
     int         nrows;
     lv_obj_t   *table, *job, *scan;
     lv_obj_t   *fmt, *fmt_title, *fmt_what, *fmt_fs, *fmt_cancel, *fmt_go;
+    lv_obj_t   *lim, *lim_title, *lim_gb, *lim_cancel;   /* a target's size limit */
+    char        lim_id[24];
     char        target[32], scan_disk[32];
     lv_timer_t *timer, *later;
     lv_obj_t   *depth_title, *depth_box, *depth;   /* Estimated depth: its title, panel and table */
@@ -1258,7 +1260,9 @@ static void fmt_show(disks_t *dk, const ui_disk_t *d)
 }
 
 /* What a row's control does, with the row: row * DA_N + DA_*. */
-enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_N };
+enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_LIMIT, DA_N };
+
+static void lim_show(disks_t *dk, const ui_rec_target_t *t, const char *name);
 
 
 static void disk_act_cb(lv_event_t *e)
@@ -1269,6 +1273,10 @@ static void disk_act_cb(lv_event_t *e)
     int r = (int)(code / DA_N), act = (int)(code % DA_N);
     if (r < 0 || r >= dk->nrows) return;
     const drow_t *row = &dk->rows[r];
+    if (act == DA_LIMIT) {
+        if (row->target >= 0) lim_show(dk, &dk->t[row->target], row->name);
+        return;
+    }
     int i = act == DA_FORMAT ? row->d : row->fs;
     if (i < 0 || i >= dk->n) return;
     const char *name = dk->d[i].name;
@@ -1480,6 +1488,7 @@ static void item_defaults(int sec, char (*v)[VAL_MAX], int item)
         c[0] = 0;
         if (!strcmp(s->fields[f].key, "dir")) snprintf(c, VAL_MAX, "rec");
         else if (!strcmp(s->fields[f].key, "role")) snprintf(c, VAL_MAX, "record");
+        else if (!strcmp(s->fields[f].key, "size_gb")) snprintf(c, VAL_MAX, "0");
     }
 }
 
@@ -1496,6 +1505,50 @@ static void list_rebuild_soon(disks_t *dk)
     if (dk->later) return;
     dk->later = lv_timer_create(list_later_cb, 0, dk);
     lv_timer_set_repeat_count(dk->later, 1);
+}
+
+/* ---- Disk Manager: a target's size limit ----------------------------------------------
+ * record_targets[].size_gb: for a share (or a disk) that holds other
+ * things too, the most its recordings take there. */
+
+static void lim_hide(disks_t *dk)
+{
+    lv_obj_add_flag(dk->lim, LV_OBJ_FLAG_HIDDEN);
+    dk->lim_id[0] = 0;
+}
+
+static void lim_cancel_cb(lv_event_t *e) { lim_hide(lv_event_get_user_data(e)); }
+
+static void lim_save_cb(lv_event_t *e)
+{
+    disks_t *dk = lv_event_get_user_data(e);
+    rows_t r;
+    if (!dk->lim_id[0] || rows_load(&r, "record_targets") < 0) return;
+    unsigned gen = generation();
+    int k = -1;
+    for (int j = 0; j < r.n_items && k < 0; ++j)
+        if (!strcmp(cell(&r, j, "id"), dk->lim_id)) k = j;
+    char gb[16];
+    snprintf(gb, sizeof gb, "%d", ui_set_number_get(dk->lim_gb));
+    ui_errors_t errs;
+    if (k < 0)
+        ui_toast(UI_TOAST_BAD, "%s is not in the settings: set its Mode first", dk->lim_id);
+    else if (field_set(&r, k, "size_gb", gb) == 0 && save_rows(r.sec, r.n_items, r.v, gen, &errs) == 0)
+        lim_hide(dk);
+    rows_free(&r);
+    list_rebuild_soon(dk);
+}
+
+static void lim_show(disks_t *dk, const ui_rec_target_t *t, const char *name)
+{
+    snprintf(dk->lim_id, sizeof dk->lim_id, "%s", t->id);
+    lv_label_set_text_fmt(dk->lim_title, "Size limit: %s", name[0] ? name : t->id);
+    char v[16];
+    snprintf(v, sizeof v, "%llu", t->limit / 1000000000ull);
+    lv_textarea_set_text(dk->lim_gb, v);
+    lv_obj_remove_flag(dk->lim, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_scroll_to_view_recursive(dk->lim, LV_ANIM_OFF);
+    lv_group_focus_obj(dk->lim_gb);
 }
 
 static void set_mode(disks_t *dk, int ri, int act)
@@ -1733,7 +1786,27 @@ static void list_build(disks_t *dk)
         if (d) ui_set_size_text(d->size, size, sizeof size);
         else if (t && t->size) ui_set_size_text(t->size, size, sizeof size);
         else snprintf(size, sizeof size, "-");
-        col(r, size, DC_SIZE, UI_C(TEXT));
+        if (modes && t && strcmp(t->role, "read-only")) {
+            /* Recorded onto: a link to its size limit, the limit under it. */
+            lv_obj_t *cb = cell_box(r, DC_SIZE);
+            lv_obj_t *cl = col(cb, size, DC_SIZE, UI_C(TEXT));
+            lv_obj_add_flag(cl, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_text_decor(cl, LV_TEXT_DECOR_UNDERLINE, 0);
+            ui_focus_style(cl);
+            lv_group_add_obj(ui_set_group(dk->s), cl);
+            intptr_t code = (intptr_t)i * DA_N + DA_LIMIT;
+            lv_obj_set_user_data(cl, (void *)code);
+            lv_obj_add_event_cb(cl, disk_act_cb, LV_EVENT_CLICKED, dk);
+            if (code == foc_code) refocus = cl;
+            if (t->limit) {
+                char lt[32], sz[24];
+                ui_set_size_text(t->limit, sz, sizeof sz);
+                snprintf(lt, sizeof lt, "limit %s", sz);
+                col(cb, lt, DC_SIZE, UI_C(TEXT2));
+            }
+        } else {
+            col(r, size, DC_SIZE, UI_C(TEXT));
+        }
         used_of(dk, rw, used, sizeof used);
         col(r, used, DC_USED, UI_C(TEXT));
 
@@ -1975,6 +2048,25 @@ static void *disks_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_style_bg_opa(dk->fmt_go, LV_OPA_COVER, 0);
     lv_obj_add_event_cb(dk->fmt_go, fmt_go_cb, LV_EVENT_CLICKED, dk);
     fmt_hide(dk);
+
+    /* A target's size limit: in the pane too, as the format question is. */
+    if (MG()->rec_targets) {
+        dk->lim = ui_set_section(pane, NULL);
+        dk->lim_title = ui_label(dk->lim, "", VG_FONT_LG_LV, UI_C(TEXT));
+        dk->lim_gb = ui_set_number(s, ui_set_row(dk->lim, "Size limit (GB)",
+                                                 "The most its recordings take there, for a share or a disk that "
+                                                 "holds other things too. Lowered below what they take now, the "
+                                                 "space is given back at once: the video in the part cut off is "
+                                                 "deleted. 0: no limit (all of it but a reserve)."),
+                                   0, 0, 1000000);
+        lv_obj_t *lb = ui_set_hbox(dk->lim);
+        lv_obj_set_style_pad_ver(lb, VG_SPACE_SM, 0);
+        dk->lim_cancel = ui_set_button(s, lb, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+        lv_obj_add_event_cb(dk->lim_cancel, lim_cancel_cb, LV_EVENT_CLICKED, dk);
+        lv_obj_t *sv = ui_set_button(s, lb, LV_SYMBOL_SAVE, TR(S_SAVE));
+        lv_obj_add_event_cb(sv, lim_save_cb, LV_EVENT_CLICKED, dk);
+        lim_hide(dk);
+    }
 
     /* What the disks keep at the rate the cameras send now: facts, under the list. */
     if (MG()->rec_depth) {

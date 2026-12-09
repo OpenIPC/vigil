@@ -14,6 +14,7 @@
 #include "cam_url.h"
 #include "cJSON.h"
 #include "detect.h"
+#include "disc_ops.h"
 #include "hal_capture.h"
 
 static int g_fail, g_checks;
@@ -446,8 +447,35 @@ static void test_channels(void)
     det_set_ops_for_tests(NULL);
 }
 
+/* A SOAP fault's kind: what makes a camera's GetRules "no detection
+ * settings" (unsupported) and what stays an error. */
+static void test_soap_faults(void)
+{
+    static const struct { int status; const char *body; disc_rc_t want; } k[] = {
+        { 500, "<s:Envelope><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotImplemented"
+               "</s:Value></s:Subcode></s:Code><s:Reason><s:Text>Method not implemented</s:Text></s:Reason>"
+               "</s:Fault></s:Body></s:Envelope>", DISC_EUNSUPPORTED },
+        { 500, "<s:Envelope><s:Body><s:Fault><s:Reason><s:Text>The action is not implemented</s:Text></s:Reason>"
+               "</s:Fault></s:Body></s:Envelope>", DISC_EUNSUPPORTED },
+        { 400, "<s:Envelope><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:ActionNotSupported"
+               "</s:Value></s:Subcode></s:Code></s:Fault></s:Body></s:Envelope>", DISC_EUNSUPPORTED },
+        { 500, "<s:Envelope><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:InvalidArgVal"
+               "</s:Value></s:Subcode></s:Code><s:Reason><s:Text>Rules unavailable</s:Text></s:Reason></s:Fault>"
+               "</s:Body></s:Envelope>", DISC_EPROTO },
+        { 401, "", DISC_EAUTH },
+        { 500, "<html>Internal error</html>", DISC_EUNSUPPORTED },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        disc_http_t r = { .status = k[i].status, .body = (char *)k[i].body, .len = strlen(k[i].body) };
+        char err[160];
+        disc_rc_t rc = disc_soap_fail(&r, "GetRules", err, sizeof err);
+        CHECK(rc == k[i].want, "SOAP fault %u: %s, want %s (%s)", i, disc_rc_name(rc), disc_rc_name(k[i].want), err);
+    }
+}
+
 int main(void)
 {
+    test_soap_faults();
     test_cells();
     test_netip();
     test_onvif();

@@ -45,7 +45,7 @@ int alarm_src_per_camera(int src)
 const char *alarm_act_name(int bit)
 {
     static const char *const n[ALARM_N_ACTS] = { "popup", "toast", "buzzer", "record", "snapshot", "mail",
-                                                 "center", "ptz" };
+                                                 "center", "ptz", "telegram", "hook" };
     return bit >= 0 && bit < ALARM_N_ACTS ? n[bit] : NULL;
 }
 

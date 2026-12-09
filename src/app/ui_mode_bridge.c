@@ -268,7 +268,10 @@ _Static_assert((int)UI_COAX_CMDS == (int)HAL_COAX_CMDS && (int)UI_COAX_MENU_CLOS
                (int)UI_COAX_PRESET3 == (int)HAL_COAX_PRESET3 && (int)UI_PICS == (int)HAL_PICS &&
                (int)UI_PIC_V_GAIN == (int)HAL_PIC_V_GAIN &&
                (int)UI_PIC_DEFAULT == (int)HAL_PIC_DEFAULT && (int)UI_CAP_COAX == (int)CHMODE_CAP_COAX &&
-               (int)UI_CAP_PICTURE == (int)CHMODE_CAP_PICTURE, "ui_model.h numbers as hal_analog.h and chmode.h");
+               (int)UI_CAP_PICTURE == (int)CHMODE_CAP_PICTURE && (int)UI_CAP_SIGNAL == (int)CHMODE_CAP_SIGNAL &&
+               (int)UI_SIGS == (int)HAL_SIGS && (int)UI_SIG_CVI == (int)HAL_SIG_CVI &&
+               (int)UI_SIG_CVBS == (int)HAL_SIG_CVBS,
+               "ui_model.h numbers as hal_analog.h and chmode.h");
 
 /* Channel `ch`'s input when it has capability `need`, else -1. */
 static int chan_input(int ch, unsigned need)
@@ -324,6 +327,28 @@ static int pic_save(int ch, const int *vals)
     return rc == CONFIG_OK || rc == CONFIG_EUNSYNCED ? 0 : -1;
 }
 
+static int sig_get(int ch, int *want, int *now, unsigned *offered)
+{
+    const vigil_config_t *c = cfg();
+    int in = chan_input(ch, CHMODE_CAP_SIGNAL);
+    if (in < 0) return -1;
+    int w = ch < c->n_cameras ? analog_signal_by_name(c->cameras[ch].signal) : HAL_SIG_AUTO;
+    *want = w < 0 ? HAL_SIG_AUTO : w;
+    *now = analog_signal_now(in);
+    *offered = analog_signal_caps(in);
+    return 0;
+}
+
+/* Saved (config_camera_signal); the main thread applies it (main.c
+ * apply_analog). */
+static int sig_save(int ch, int sig)
+{
+    if (chan_input(ch, CHMODE_CAP_SIGNAL) < 0 || sig < 0 || sig >= HAL_SIGS) return -1;
+    schema_errors_t errs = { 0 };
+    config_rc_t rc = config_camera_signal(ch, analog_signal_name(sig), &errs);
+    return rc == CONFIG_OK || rc == CONFIG_EUNSYNCED ? 0 : -1;
+}
+
 void ui_mode_bridge_init(ui_model_t *m)
 {
     g_gen = 0;
@@ -337,4 +362,6 @@ void ui_mode_bridge_init(ui_model_t *m)
     m->pic_get = pic_get;
     m->pic_preview = pic_preview;
     m->pic_save = pic_save;
+    m->sig_get = sig_get;
+    m->sig_save = sig_save;
 }

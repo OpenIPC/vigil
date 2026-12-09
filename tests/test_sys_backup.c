@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_sys_backup.c — backup destinations on a fake system
- * (mgmt_backup.h): the disks mounted, the share, the recording disk
- * only when forced, vfat split, names from the configuration, a disk
+ * (mgmt_backup.h): the disks mounted, the share, never a disk or share
+ * that recording uses, vfat split, names from the configuration, a disk
  * not unmounted under a backup, the unmount when one ends. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
@@ -24,11 +24,14 @@ void test_sys_backup(void);
 
 static bak_fake_t g_f;
 
-/* The recording pool's reserve and its neighbours' room on sda1: all of it. */
-static unsigned long long kept_all_on_sda1(const char *dir)
+/* The logs' and snapshots' room on sdb1: all of it. */
+static unsigned long long kept_all_on_sdb1(const char *dir)
 {
-    return strstr(dir, "/mnt/sda1") ? 1ull << 62 : 0;
+    return strstr(dir, "/mnt/sdb1") ? 1ull << 62 : 0;
 }
+
+/* The recording store: a target on the share. */
+static int share_records(const char *dir) { return strstr(dir, "/mnt/nas/office") != NULL; }
 
 static int wait_bak(unsigned id, int secs, bak_job_t *j)
 {
@@ -98,18 +101,16 @@ void test_sys_backup(void)
     int n = mgmt_backup_dests(d, MGMT_DESTS_MAX);
     const bak_dest_t *usb = dest(d, n, "sdb1"), *rec = dest(d, n, "sda1"), *nas = dest(d, n, "nas:office"),
                      *ro = dest(d, n, "sdc");
-    CHECK(n == 4, "four destinations: %d", n);
-    CHECK(usb && usb->usable && !usb->recording && !strcmp(usb->fs, "vfat") && strstr(usb->label, "Ultra") &&
+    CHECK(n == 3, "three destinations: %d", n);
+    CHECK(usb && usb->usable && !strcmp(usb->fs, "vfat") && strstr(usb->label, "Ultra") &&
           strstr(usb->dir, "/mnt/sdb1/vigil-backup"), "the stick: %s %s", usb ? usb->label : "", usb ? usb->dir : "");
-    CHECK(rec && rec->usable && rec->recording && strstr(rec->why, "recording"), "the recording disk: %s",
-          rec ? rec->why : "");
+    CHECK(!rec, "not the disk record.path is on");
     CHECK(nas && nas->usable && !strcmp(nas->fs, "smb") && strstr(nas->label, "office") &&
               strstr(nas->label, "10.0.0.5") && strstr(nas->dir, "/mnt/nas/office/vigil-backup"),
           "the mounted share, by its name: %s", nas ? nas->label : "");
     CHECK(!dest(d, n, "nas:away"), "not the share that is not mounted");
     CHECK(ro && !ro->usable && strstr(ro->why, "read-only"), "read-only: %s", ro ? ro->why : "");
-    CHECK(n == 4 && d[0].usable && !d[0].recording && !d[1].recording && d[2].recording && !d[3].usable,
-          "usable first, the recording disk after, the unusable last");
+    CHECK(n == 3 && d[0].usable && d[1].usable && !d[2].usable, "usable first, the unusable last");
 
     char err[256];
     bak_req_t *r = calloc(1, sizeof *r);
@@ -117,12 +118,12 @@ void test_sys_backup(void)
     r->items[0] = (bak_item_t){ 1, 0, AT(0), AT(10) };
     r->items[1] = (bak_item_t){ 2, 0, AT(0), AT(10) };
     r->rate = 1u << 30;
-    CHECK(mgmt_backup_start(r, "sda1", 0, err, sizeof err) == MGMT_EINVAL && strstr(err, "holds the recordings"),
-          "not onto the recordings unasked: %s", err);
-    CHECK(mgmt_backup_start(r, "sdc", 0, err, sizeof err) == MGMT_EINVAL && strstr(err, "read-only"), "ro: %s", err);
-    CHECK(mgmt_backup_start(r, "sdx1", 0, err, sizeof err) == MGMT_EINVAL && strstr(err, "not mounted"), "none: %s",
+    CHECK(mgmt_backup_start(r, "sda1", err, sizeof err) == MGMT_EINVAL && strstr(err, "holds recordings"),
+          "not onto the recording disk, even named: %s", err);
+    CHECK(mgmt_backup_start(r, "sdc", err, sizeof err) == MGMT_EINVAL && strstr(err, "read-only"), "ro: %s", err);
+    CHECK(mgmt_backup_start(r, "sdx1", err, sizeof err) == MGMT_EINVAL && strstr(err, "not mounted"), "none: %s",
           err);
-    int id = mgmt_backup_start(r, "sdb1", 0, err, sizeof err);
+    int id = mgmt_backup_start(r, "sdb1", err, sizeof err);
     CHECK(id > 0 && r->split_bytes == BAK_FAT_SPLIT && !strcmp(r->names[0], "Gate") && !r->names[1][0],
           "to the stick, split for vfat, names: %s", err);
     bak_job_t j;
@@ -134,36 +135,41 @@ void test_sys_backup(void)
     CHECK(stat(path, &st) == 0 && st.st_size == 600 * 20000, "the file under the mount: %s", path);
     CHECK(!j.ejected, "not unmounted unasked");
 
-    /* Onto the recording disk when insisted on; to the share; to a path. */
+    /* What the logs and snapshots keep free there is not a backup's. */
     r->split_bytes = 0;
-    id = mgmt_backup_start(r, "sda1", 1, err, sizeof err);
-    CHECK(id > 0 && wait_bak((unsigned)id, 10, &j) == BAK_DONE && r->split_bytes == 0, "forced: %s", err);
-    /* What the pool keeps free there is not a backup's: no room left. */
-    mgmt_backup_set_kept(kept_all_on_sda1);
+    mgmt_backup_set_kept(kept_all_on_sdb1);
     n = mgmt_backup_dests(d, MGMT_DESTS_MAX);
-    rec = dest(d, n, "sda1");
     usb = dest(d, n, "sdb1");
-    CHECK(rec && rec->avail == 0 && usb && usb->avail > 0, "the pool's kept room is off the recording disk's");
-    id = mgmt_backup_start(r, "sda1", 1, err, sizeof err);
+    nas = dest(d, n, "nas:office");
+    CHECK(usb && usb->avail == 0 && nas && nas->avail > 0, "the kept room is off the stick's");
+    id = mgmt_backup_start(r, "sdb1", err, sizeof err);
     CHECK(id > 0 && wait_bak((unsigned)id, 10, &j) == BAK_FAILED && strstr(j.msg, "needs"),
           "a job there fails before writing: %s", j.msg);
     mgmt_backup_set_kept(NULL);
+    /* A recording target on the share (the store says so): not offered,
+     * refused when named. */
+    mgmt_backup_set_recorded(share_records);
+    n = mgmt_backup_dests(d, MGMT_DESTS_MAX);
+    CHECK(n == 2 && !dest(d, n, "nas:office"), "the share recording uses: not offered");
+    CHECK(mgmt_backup_start(r, "nas:office", err, sizeof err) == MGMT_EINVAL && strstr(err, "holds recordings"),
+          "and refused: %s", err);
+    mgmt_backup_set_recorded(NULL);
     r->eject = 1;
-    id = mgmt_backup_start(r, "nas:office", 0, err, sizeof err);
+    id = mgmt_backup_start(r, "nas:office", err, sizeof err);
     CHECK(id > 0 && !r->eject && wait_bak((unsigned)id, 10, &j) == BAK_DONE, "the share, no unmount: %s", err);
     snprintf(abs, sizeof abs, "%s/mnt/sdb1", fake_root);
     /* The fake root is where mkdtemp put it: on a disk the path is taken
      * (allow_rootfs), on tmpfs refused as not a disk. */
-    id = mgmt_backup_start(r, abs, 0, err, sizeof err);
+    id = mgmt_backup_start(r, abs, err, sizeof err);
     CHECK(id > 0 ? wait_bak((unsigned)id, 10, &j) == BAK_DONE : strstr(err, "not a disk") != NULL,
           "a path, judged as a recording directory would be: %s", err);
-    CHECK(mgmt_backup_start(r, "/no/such/dir", 0, err, sizeof err) == MGMT_EINVAL && strstr(err, "no such"),
+    CHECK(mgmt_backup_start(r, "/no/such/dir", err, sizeof err) == MGMT_EINVAL && strstr(err, "no such"),
           "no such path: %s", err);
 
     /* Busy: the stick is not unmounted under a backup. */
     g_f.piece_ms = 20;
     r->eject = 1;
-    id = mgmt_backup_start(r, "sdb1", 0, err, sizeof err);
+    id = mgmt_backup_start(r, "sdb1", err, sizeof err);
     CHECK(id > 0 && r->eject, "with unmount: %s", err);
     usleep(100 * 1000);
     CHECK(mgmt_disk_unmount("sdb", err, sizeof err) == MGMT_EBUSY && strstr(err, "backup"), "busy: %s", err);
@@ -177,6 +183,20 @@ void test_sys_backup(void)
     CHECK(j.ejected && strstr(j.msg, "safe to remove") && strstr(fake_umounted, "/mnt/sdb1"),
           "unmounted when done: %s (%s)", j.msg, fake_umounted);
     CHECK(mgmt_backup_eject("nas:office", err, sizeof err) == MGMT_EINVAL, "a share is not ejected: %s", err);
+
+    /* Queued behind another, its share taken by recording meanwhile: it
+     * fails as it starts, writing nothing there. */
+    g_f.piece_ms = 20;
+    r->eject = 0;
+    int first = mgmt_backup_start(r, "sdb1", err, sizeof err);
+    id = mgmt_backup_start(r, "nas:office", err, sizeof err);
+    CHECK(first > 0 && id > 0, "two queued: %s", err);
+    mgmt_backup_set_recorded(share_records);
+    g_f.piece_ms = 0;
+    CHECK(wait_bak((unsigned)id, 20, &j) == BAK_FAILED && strstr(j.msg, "recording uses"),
+          "the share taken by recording since: failed at its start (%s)", j.msg);
+    mgmt_backup_set_recorded(NULL);
+    wait_bak((unsigned)first, 20, &j);
 
     mgmt_stop();
     free(r);

@@ -877,6 +877,104 @@
     else if (s && s.note) pane.appendChild(h('p.muted', s.note));
   }
 
+  // Webhooks (hooks[]): a row each with its last request (GET
+  // /network/services), Edit in a form under the list, Test, Remove asked
+  // first; the alarm rules pick a hook by name (on the recorder's Alarm page).
+  async function hooksPage(pane) {
+    const s = (await sections()).hooks;
+    let items = await VG.get('/config/hooks');
+    title(pane, 'Webhooks', s.help);
+    const list = h('div.scroll'), editor = h('div');
+    const add = h('button', { type: 'button', on: { click: () => edit(items.length) } }, icon('plus'), ' Add webhook');
+    pane.appendChild(list);
+    pane.appendChild(h('div.acts', add));
+    pane.appendChild(editor);
+    async function draw() {
+      const r = await VG.api('GET', '/network/services');
+      const st = (r.ok && r.data.hooks) || [];
+      list.textContent = '';
+      if (r.ok && r.data.curl === false) list.appendChild(h('p.lv-warning', 'This firmware has no curl: nothing can be sent.'));
+      if (!items.length) { list.appendChild(h('p.muted', 'No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules on the recorder).')); return; }
+      list.appendChild(h('table.t', h('thead', h('tr', ['Name', 'URL', 'Last request', ''].map((x) => h('th', x)))),
+        h('tbody', items.map((it, i) => {
+          const x = st.find((y) => y.name === it.name) || {};
+          const last = !it.enabled ? h('span.muted', 'off') : !x.last ? h('span.muted', 'none yet')
+            : h('span', { class: x.ok ? 'lv-good' : 'lv-failing' }, fmtTime(x.last) + ', ' + (x.result || (x.ok ? 'ok' : 'failed')));
+          return h('tr', { dataset: { hook: it.name } }, h('td', { class: it.enabled ? '' : 'muted' }, it.name), h('td.muted', it.url), h('td', last),
+            h('td', h('button', { type: 'button', on: { click: () => edit(i) } }, 'Edit'), ' ',
+              h('button', { type: 'button', on: { click: () => test(it.name) } }, 'Test'), ' ',
+              h('button', { type: 'button', on: { click: () => remove(i) } }, 'Remove')));
+        }))));
+    }
+    function edit(i) {
+      editor.textContent = '';
+      const fresh = i >= items.length;
+      const doc = fresh ? Object.fromEntries(s.fields.map((f) => [f.key, f.default])) : items[i];
+      const f = objForm(s, doc);
+      editor.appendChild(h('h4', fresh ? 'New webhook' : 'Webhook ' + doc.name));
+      editor.appendChild(f.el);
+      editor.appendChild(saveBar(async () => {
+        const next = items.slice();
+        next[i] = f.collect();
+        const r = await VG.api('PUT', '/config/hooks', next);
+        if (!r.ok) {
+          // The errors' paths name the item: hooks[i].url is the form's hooks[].url.
+          showErrors(editor, r);
+          return;
+        }
+        items = r.data;
+        editor.textContent = '';
+        VG.toast('Saved', 'ok');
+        draw();
+      }, () => { editor.textContent = ''; }));
+      editor.scrollIntoView && editor.scrollIntoView({ block: 'nearest' });
+    }
+    async function remove(i) {
+      const ok = await VG.ask({ title: 'Remove the webhook ' + items[i].name + '?', yes: 'Remove',
+        body: h('p', 'An alarm rule that sends to it must be changed first.') });
+      if (!ok) return;
+      const next = items.slice();
+      next.splice(i, 1);
+      const r = await VG.api('PUT', '/config/hooks', next);
+      if (!r.ok) { showErrors(pane, r); return; }
+      items = r.data;
+      editor.textContent = '';
+      draw();
+    }
+    async function test(name) {
+      const r = await VG.api('POST', '/network/hooks/' + encodeURIComponent(name) + '/test');
+      if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
+      if (r.data && r.data.job) {
+        const j = await VG.job(r.data.job);
+        VG.toast(name + ': ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad');
+      }
+      draw();
+    }
+    await draw();
+    const t = setInterval(draw, 5000);
+    return () => clearInterval(t);
+  }
+
+  // LLDP: where this recorder is announced and the neighbours heard (GET
+  // /network/lldp), under the form.
+  async function lldpState(pane) {
+    const r = await VG.api('GET', '/network/lldp');
+    if (!r.ok) return;
+    const d = r.data;
+    pane.appendChild(h('h4', 'This recorder'));
+    pane.appendChild(kv(!d.enabled ? [['LLDP', 'off: nothing is announced']]
+      : d.interfaces.length ? d.interfaces.map((x) => [x.name, x.sending ? 'announced' : (x.error || 'starting')])
+        : [['LLDP', 'no interface to announce on']]));
+    pane.appendChild(h('h4', 'Neighbours'));
+    if (!d.neighbors.length) { pane.appendChild(h('p.muted', d.enabled ? 'No neighbour heard yet.' : 'LLDP is off.')); return; }
+    const port = (n) => n.port_id + (n.port_description && n.port_description !== n.port_id ? ' (' + n.port_description + ')' : '') + (n.vlan ? ', VLAN ' + n.vlan : '');
+    pane.appendChild(h('div.scroll', h('table.t',
+      h('thead', h('tr', ['Interface', 'Neighbour', 'Port', 'Address', 'Is'].map((x) => h('th', x)))),
+      h('tbody', d.neighbors.map((n) => h('tr', { title: n.system_description },
+        h('td', n.interface), h('td', n.system_name || n.chassis_id), h('td', port(n)),
+        h('td', n.management_address || '—'), h('td', n.enabled_capabilities || n.capabilities)))))));
+  }
+
   // ---- Storage -------------------------------------------------------------------------
   // P2P: the Camex networks joined (GET /network/p2p) with their clients'
   // state; Add and Edit open the network's form (POST, PUT
@@ -1230,27 +1328,10 @@
     }, () => VG.route()));
   }
 
-  // System -> Maintenance: the scheduled reboot and the hardware watchdog,
-  // what they do now (GET /system/maintenance) above their settings (the
-  // reboot and watchdog sections).
+  // System -> Maintenance: the scheduled reboot and the hardware watchdog
+  // (the reboot and watchdog sections).
   async function maintenancePage(pane) {
     title(pane, 'Maintenance', 'A reboot by the clock, and the board\'s hardware watchdog: vigild feeds it while the screen, the cameras and the recording keep turning, so a board that hangs resets itself.');
-    const now = h('div');
-    pane.appendChild(h('h4', 'Now'));
-    pane.appendChild(now);
-    let gone = false;
-    async function fill() {
-      const r = await VG.api('GET', '/system/maintenance');
-      if (gone || !r.ok) return;
-      const b = r.data.reboot, w = r.data.watchdog;
-      const next = !b.scheduled ? 'None: no reboot is scheduled.' :
-        b.held ? b.held_local + ', held: ' + (b.held_by || 'busy') + '. It goes as soon as that ends (2 hours at most).' : b.next_local || '-';
-      now.textContent = '';
-      now.appendChild(kv([['Next reboot', next], ['Last', b.last || '-'], ['Watchdog', w.state || (w.enabled ? 'not started' : 'off')],
-        ['Driver', w.armed ? (w.driver || '/dev/watchdog') + ', ' + w.timeout + ' s' + (w.magic_close ? '' : '; cannot be disarmed') : '-']]));
-    }
-    await fill();
-    const timer = setInterval(fill, 2000);
     const sec = await sections();
     const parts = [];
     for (const key of ['reboot', 'watchdog']) {
@@ -1268,9 +1349,7 @@
         p.f.clear();
       }
       VG.toast('Saved', 'ok');
-      fill();
     }, () => VG.route()));
-    return () => { gone = true; clearInterval(timer); };
   }
 
   function power(pane) {
@@ -1599,8 +1678,13 @@
   S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 40, 'www');
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
   S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
+  // Where the alarms' pictures go: the network's and the system's both (the API asks the same).
+  VG.subpage({ group: 'network', id: 'telegram', title: 'Telegram', perm: 'network', perms: ['network', 'system'], order: 65, icon: 'telegram',
+               render: sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }) });
+  VG.subpage({ group: 'network', id: 'hooks', title: 'Webhooks', perm: 'network', perms: ['network', 'system'], order: 67, icon: 'webhook', render: hooksPage });
   S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
+  S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');
   S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
   S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90, 'cctv');
   S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91, 'server');

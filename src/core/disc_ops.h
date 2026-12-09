@@ -61,6 +61,12 @@ typedef struct {
 int disc_http_post(const char *host, int port, const char *path, const char *ctype, const char *auth,
                    const char *body, int timeout_ms, disc_http_t *r, char *err, size_t errcap);
 
+/* A SOAP call's failed answer `r` (any status, its body when there is
+ * one): DISC_EAUTH, DISC_EUNSUPPORTED (no SOAP at all; ActionNotSupported,
+ * NoSuchService, or a method not implemented: ter:NotImplemented, "not
+ * implemented"), else DISC_EPROTO; `err` says it, after `what`. */
+disc_rc_t disc_soap_fail(const disc_http_t *r, const char *what, char *err, size_t errcap);
+
 /* ---- an ONVIF client (also for onvif_events.c) ----------------------------- */
 
 typedef struct {

@@ -19,7 +19,7 @@
 #include "hal_mode.h"
 
 #define HI3521A_IN_MAX     8        /* analog inputs: the Hi3521A's 8x720P */
-#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300 bonds two) */
+#define HI3521A_VI_DEVS    4        /* VIU_MAX_DEV_NUM: four 8-bit BT.656 ports (the Hi3520DV300: two, channels 0-7) */
 /* A port's byte clock on one edge: 148.5 MHz carries 2x720P or 1x1080P
  * (the data sheets' "144 MHz/148.5 MHz 2x720p TDM inputs for each 8-bit
  * interface"). Both edges of it carry 297 MHz of data, two 1080P: the
@@ -48,10 +48,15 @@ typedef struct {
     int      dual_edge;             /* VI_CLK_EDGE_DOUBLE: the chips send 297 MHz of data on 148.5 */
     unsigned w, h;                  /* each input's picture: VI's capture, the main encoder's */
     unsigned sub_w, sub_h;          /* the sub-stream's, a quarter */
+    int half;                       /* half-width pictures (1080N, 720N): 16:9 at a 2:1 pixel shape */
     unsigned fps;                   /* 25 or 30 */
     unsigned devs;                  /* bit per VI device in use */
+    /* A 960x1080 (1080N) capture cropped to 944 from x 16, as Sofia's
+     * 1080N on the Hi3520DV300 (its ImageSize 19). */
+    int crop_n;
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
+        unsigned w, h;              /* its capture: the plan's, or its camera's own (hi_afe_on_input) */
     } in[HI3521A_IN_MAX];
 } hi3521a_vi_t;
 
@@ -60,12 +65,22 @@ typedef struct {
  * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
  * 1); every other chip's from its first. hi_afe_probe's `wire`. */
 void hi3521a_wire(afe_dev_t *devs, int n);
-/* hi3521a_wire, with an NVP6134 on its port 1 only (the Hi3520DV300
- * boards known: Xiongmai AHB7004T-MH-V2). */
+/* hi3521a_wire, an NVP6134 on its first port alone (the Hi3520DV300
+ * boards known: Xiongmai AHB7004T-MH-V2, four inputs on it). */
 void hi3520dv300_wire(afe_dev_t *devs, int n);
 
 /* The VI ports of a model. */
 int hi3521a_ports(hi3521a_model_t model);
+
+/* A port's clock limits for a plan, the model's choices in order of
+ * preference (`k` 0, 1...: 0 and *max_khz set; -1 past the last). The
+ * Hi3520DV300 first at 297 MHz on one edge: the NVP6134's "single up"
+ * (0x66) with VI on one edge, as Xiongmai's Sofia runs the AHB7004T-MH-V2
+ * (its Comm_ViPubConfig: one edge for the NVP6134; 148.5 MHz on both
+ * edges gave VI no frame there); then 148.5 MHz with 297 on both edges
+ * (the Hi3521A's, the SDK's SAMPLE_VI_MODE_8_1080P), first when
+ * `dual_first` (vigild's VIGIL_VI_CLOCK=dual, for bring-up). */
+int hi3521a_port_limits(hi3521a_model_t model, int k, int dual_first, unsigned *max_khz, unsigned *max_khz_dual);
 
 /* VI's side of an AFE plan: port k of the plan on VI device k; in 2-mux a
  * device's ways 0 and 1 on channels 4k and 4k+2 (the second bound to way
@@ -105,7 +120,7 @@ int hi3521a_pools(const hi3521a_vi_t *vi, int sub, hi3521a_pool_t *out);
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h, and
  * the JPEG channel's: the SDK's samples' (SAMPLE_COMM_VENC_Start,
- * SnapStart), two bytes a pixel. */
+ * SnapStart) took two bytes a pixel; one here (hi3521a_plan.c). */
 uint32_t hi3521a_stream_buf(unsigned w, unsigned h);
 
 /* The media memory the mode takes, bytes: hifb's frame buffers, the

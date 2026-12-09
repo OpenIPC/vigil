@@ -579,6 +579,7 @@ record_targets:
   - id: nas
     path: /mnt/nas/office/rec                           # a directory: the share "office"'s
     group: yard
+    size_gb: 500                                        # the most it takes there
   - id: old
     disk: label:OLDNVR
     role: read-only                                     # playback only
@@ -604,6 +605,27 @@ superblocks (`sys_disk_find`) and records into `dir` under wherever that
 disk is mounted now; a target found at another mount point than before is
 closed there and opened at the new place. A share, or a fixed mount, is a
 `path`.
+
+**A size of its own.** A pool takes all of its filesystem but the reserve
+(or `record.pool_mb`, the same for every target), and makes its chunks
+ahead (pre-allocation above), so on a share or a disk that holds other
+things too it would take all the room there is. A target's `size_gb` (GB,
+10^9 bytes; 0: none) is the most its pool takes there, whatever the
+filesystem reports. Unlike `record.pool_mb` it also shrinks a pool:
+lowered below what the pool holds, the pool is cut to it when the target
+opens again (at once: a change remounts it), the chunk files past it
+deleted with the video in them; chunks are numbered files, so the last ones
+go, whichever video they held, and the log says how many
+(`cut to its size, N MiB: n chunks deleted, m kept`; a chunk the place
+would not delete stops the cut, the log says how far over the size the
+pool stays, and the next mount cuts it again). A pool is two chunks at
+least, a size under that too. Raised again, the pool grows as before.
+Once the pool is full at its size it is a ring like any other: the oldest
+chunks are overwritten (on_full, above), so the target's recordings, and
+Playback, reach back only as far as its size holds, and its `oldest` in
+`GET /api/v1/record/status` moves on with them; recording does not stop.
+That status shows the size as the target's `limit_bytes`. Disk Manager sets it (a click on the capacity of a
+disk or share recorded onto), and so does the web's Disk Groups page.
 
 **Groups.** A group is one ring over its targets for the streams
 assigned to it (a target's `group`, empty: `main`), each channel's main

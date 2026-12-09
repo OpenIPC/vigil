@@ -391,6 +391,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 /* "": an older file's entry, its letters C, M and - (config_sched_bits). */
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
+static const char *const analog_signals[] = { "auto", "ahd", "cvi", "tvi", "cvbs", NULL };
 static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
@@ -406,7 +407,7 @@ static const char *const on_full_values[] = { "overwrite", "stop", NULL };
 static const char *const block_values[] = { "time", "size", NULL };
 static const char *const rec_roles[] = { "record", "redundant", "read-only", NULL };
 static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
-static const char *const ddns_providers[] = { "dyndns", "noip", "custom", NULL };
+static const char *const ddns_providers[] = { "dyndns", "noip", "freedns", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
 static const char *const languages[] = { "en", NULL };
@@ -599,6 +600,12 @@ static const schema_field_t camera_fields[] = {
       .help = "An analog input: the protocol its camera's controls (UTC: OSD menu, lens) take up the coax. "
               "auto: its format's (CVBS pelco, AHD 720P acp16, AHD 1080P acp8, tvi, cvi); acp8 is the other "
               "one AHD 720P cameras may take. Set from the UTC Control panel or the API." },
+    { .key = "signal", ENUM(config_camera_t, signal, analog_signals), .def_str = "auto", .live = 1,
+      .internal = 1, .label = "Signal",
+      .help = "An analog input: the kind of signal its camera sends, which its decoder chip is set to. auto: "
+              "the kind the chip detects, followed when another camera is plugged in. ahd, cvi (HD-CVI), "
+              "tvi (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set from the plate "
+              "beside the channel's name in the live view, or the API (/api/v1/channels/N/signal)." },
 };
 
 static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",
@@ -763,6 +770,11 @@ static const schema_field_t rec_target_fields[] = {
               "an old pool)." },
     { .key = "group", STR(config_rec_target_t, group), .def_str = "", .live = 1, .check = check_name,
       .label = "Group", .help = "The disk group it belongs to (record_groups); empty: main." },
+    { .key = "size_gb", INT(config_rec_target_t, size_gb), .def_int = 0, .min = 0, .max = 1000000, .live = 1,
+      .label = "Size limit (GB)",
+      .help = "The most its recordings take there, for a share or a disk that holds other things too. "
+              "Lowered below what it takes now, the space is given back at once: the video in the part "
+              "cut off is deleted. 0: record.pool_mb (all of it but a reserve when that is 0)." },
 };
 
 static const schema_field_t rec_group_fields[] = {
@@ -875,12 +887,14 @@ static const schema_field_t ddns_fields[] = {
       .help = "Tell a dynamic DNS service this recorder's public address." },
     { .key = "provider", ENUM(config_ddns_t, provider, ddns_providers), .def_str = "dyndns", .live = 1,
       .label = "Provider",
-      .help = "dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP; custom: the URL "
-              "below." },
+      .help = "dyndns: the dyndns2 protocol (Dyn and compatibles); noip: No-IP; freedns: "
+              "freedns.afraid.org; custom: the URL below." },
     { .key = "host", STR(config_ddns_t, host), .def_str = "", .live = 1, .check = check_host,
       .label = "Host name", .help = "The name to update (nvr.example.org)." },
     { .key = "user", STR(config_ddns_t, user), .def_str = "", .live = 1, .check = check_word,
-      .label = "User", .help = "" },
+      .label = "User",
+      .help = "freedns: the account's user name; or empty, with the host's update key as the password "
+              "(the part after the ? of its Direct URL in Dynamic DNS)." },
     { .key = "password", STR(config_ddns_t, password), .def_str = "", .secret = SCHEMA_SECRET,
       .live = 1, .check = check_word, .label = "Password",
       .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
@@ -920,6 +934,135 @@ static const schema_field_t smtp_fields[] = {
       .label = "From", .help = "The sender's address." },
     { .key = "to", STR(config_smtp_t, to), .def_str = "", .live = 1, .check = check_mails,
       .label = "To", .help = "Addresses, separated by commas." },
+};
+
+/* A bot's token: digits, a colon, letters, digits, _ and -. */
+static int check_tg_token(const char *v, char *msg, size_t cap)
+{
+    if (!*v || !strcmp(v, "***")) return 0;      /* empty, or kept as it is */
+    size_t id = strspn(v, "0123456789");
+    const char *k = v + id + 1;
+    int ok = id > 0 && v[id] == ':' && *k;
+    for (; ok && *k; ++k) ok = isalnum((unsigned char)*k) || *k == '_' || *k == '-';
+    if (!ok) snprintf(msg, cap, "a bot token is 123456789:ABC... as @BotFather gave it");
+    return ok ? 0 : -1;
+}
+
+/* Chats: ids ("123456", "-1001234567890") or public channels' names
+ * ("@my_channel"), separated by commas. */
+static int check_tg_chats(const char *v, char *msg, size_t cap)
+{
+    for (const char *p = v; *p;) {
+        p += strspn(p, ", ");
+        size_t n = strcspn(p, ", ");
+        if (!n) break;
+        int ok = 1;
+        if (*p == '@') {
+            ok = n >= 2;
+            for (size_t i = 1; i < n; ++i) ok &= isalnum((unsigned char)p[i]) || p[i] == '_';
+        } else {
+            size_t i = *p == '-';
+            ok = n > i;
+            for (; i < n; ++i) ok &= isdigit((unsigned char)p[i]) != 0;
+        }
+        if (!ok) {
+            snprintf(msg, cap, "chat ids (123456, -1001234567890) or @channel names, separated by commas");
+            return -1;
+        }
+        p += n;
+    }
+    return 0;
+}
+
+static const schema_field_t telegram_fields[] = {
+    { .key = "enabled", BOOL(config_telegram_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
+      .help = "Send the alarms whose rule has Telegram on to the chats below, through a bot: the alarm as a "
+              "text, a picture of the camera and a short clip of its recording." },
+    { .key = "token", STR(config_telegram_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .check = check_tg_token, .label = "Bot token",
+      .help = "The token @BotFather gave the bot (123456789:ABC...). Shown as ***; sent back as *** it is "
+              "kept. Sealed in this file (docs/security.md)." },
+    { .key = "chats", STR(config_telegram_t, chats), .def_str = "", .live = 1, .check = check_tg_chats,
+      .label = "Chats",
+      .help = "Where to send, separated by commas: a person's or a group's chat id (a group's starts with "
+              "-), or a channel's @name. The bot must be in the group or channel; a person must have "
+              "started a chat with it first." },
+    { .key = "photo", BOOL(config_telegram_t, photo), .def_int = 1, .live = 1, .label = "Picture",
+      .help = "A picture of the camera as the alarm starts, with the alarm as its caption (the recorder's "
+              "own alarms, which have no camera, go as text)." },
+    { .key = "clip", INT(config_telegram_t, clip), .def_int = 0, .min = 0, .max = 60, .live = 1,
+      .label = "Clip (s)",
+      .help = "Then this many seconds of the camera's recording from the alarm's start (record.pre_s "
+              "before it too), sent once recorded; only what is recorded can go (a rule with Record "
+              "on, or a schedule that records then). 0: no clip." },
+    { .key = "api", STR(config_telegram_t, api), .def_str = "https://api.telegram.org", .live = 1,
+      .check = check_http_url, .label = "Bot API server",
+      .help = "Telegram's own, or a Bot API server of your own (telegram-bot-api) where the recorder "
+              "cannot reach Telegram directly. Over http:// the bot token travels in the clear: "
+              "only on a network you trust." },
+};
+
+/* A webhook's body template: any text but control characters other than
+ * a line break or a tab. */
+static int check_hook_body(const char *v, char *msg, size_t cap)
+{
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if ((*p < 0x20 && *p != '\n' && *p != '\t' && *p != '\r') || *p == 0x7f) {
+            snprintf(msg, cap, "no control characters but line breaks and tabs");
+            return -1;
+        }
+    return 0;
+}
+
+/* alarm_rules[].hook: a webhook's name, "all" or empty (config_check_hooks
+ * says whether one by that name exists). */
+static int check_hook_ref(const char *v, char *msg, size_t cap) { return check_name(v, msg, cap); }
+
+static const char *const hook_methods[] = { "post", "put", "get", NULL };
+static const char *const hook_auths[] = { "none", "bearer", "basic", NULL };
+
+static const schema_field_t hook_fields[] = {
+    { .key = "name", STR(config_hook_t, name), .required = 1, .live = 1, .check = check_name, .label = "Name",
+      .help = "What an alarm rule names it by (alarm_rules[].hook): letters, digits, - and _. Not all." },
+    { .key = "enabled", BOOL(config_hook_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Off: nothing is sent to it, whatever the rules say." },
+    { .key = "url", STR(config_hook_t, url), .def_str = "", .required = 1, .live = 1, .check = check_http_url,
+      .label = "URL",
+      .help = "http:// or https:// (over http:// a token or password travels in the clear: only on a "
+              "network you trust), with placeholders put in, URL-encoded: {camera} (1-based; 0 the recorder's "
+              "own), {name} (the camera's), {event} (motion, camera_offline, ...), {label} (Motion), "
+              "{state} (start, stop), {time} (Unix seconds), {iso_time}, {detail}, {device} (this "
+              "recorder's host name), {id} (the alarm's number)." },
+    { .key = "method", ENUM(config_hook_t, method, hook_methods), .def_str = "post", .live = 1, .label = "Method",
+      .help = "post or put: the body below; get: no body, what it needs goes in the URL." },
+    { .key = "body", STR(config_hook_t, body), .def_str = "", .live = 1, .check = check_hook_body,
+      .label = "Body",
+      .help = "A template with the same placeholders, put in JSON-escaped (inside a JSON string). Empty: the "
+              "alarm as JSON, {\"type\": \"alarm\", \"state\", \"id\", \"event\", \"label\", \"camera\", "
+              "\"name\", \"time\", \"detail\", \"device\"}. Sent as application/json when it starts with { "
+              "or [, else as text/plain." },
+    { .key = "auth", ENUM(config_hook_t, auth, hook_auths), .def_str = "none", .live = 1,
+      .label = "Authentication",
+      .help = "bearer: Authorization: Bearer with the token below (Home Assistant's long-lived token, ...); "
+              "basic: the user, and the password in token." },
+    { .key = "user", STR(config_hook_t, user), .def_str = "", .live = 1, .check = check_word, .label = "User",
+      .help = "basic's user name." },
+    { .key = "token", STR(config_hook_t, token), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Token or password",
+      .help = "bearer's token or basic's password. Shown as ***; sent back as *** it is kept. Sealed in this "
+              "file (docs/security.md)." },
+    { .key = "snapshot", BOOL(config_hook_t, snapshot), .def_int = 0, .live = 1, .label = "Picture",
+      .help = "A picture of the camera as the alarm starts, sent with it as multipart/form-data: the body as "
+              "the field event, the JPEG as the file snapshot (post and put; the recorder's own alarms, which "
+              "have no camera, go without)." },
+    { .key = "on_stop", BOOL(config_hook_t, on_stop), .def_int = 0, .live = 1, .label = "Alarm's end too",
+      .help = "Also when the alarm ends ({state} stop); otherwise only its start." },
+    { .key = "timeout", INT(config_hook_t, timeout), .def_int = 10, .min = 1, .max = 60, .live = 1,
+      .label = "Timeout (s)", .help = "A request that takes longer is given up (and tried once more)." },
+    { .key = "verify_tls", BOOL(config_hook_t, verify_tls), .def_int = 1, .live = 1,
+      .label = "Check the certificate",
+      .help = "https: the server's certificate is checked against the firmware's CA bundle. Off for a server "
+              "of your own with a self-signed one." },
 };
 
 static const schema_field_t samples_fields[] = {
@@ -1005,8 +1148,15 @@ static const schema_field_t alarm_rule_fields[] = {
     { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
       .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
               "one mail, at most one every alarm_actions.mail_interval s." },
+    { .key = "telegram", BOOL(config_alarm_rule_t, telegram), .def_int = 0, .live = 1, .label = "Telegram",
+      .help = "A message through the Telegram bot (telegram): the alarm, a picture of the camera and a "
+              "clip as telegram.photo and telegram.clip say. Each start sends one, after the cooldown." },
     { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
       .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
+    { .key = "hook", STR(config_alarm_rule_t, hook), .def_str = "", .live = 1, .check = check_hook_ref,
+      .label = "Webhook",
+      .help = "The webhook (hooks[].name) the alarm is sent to as it starts (and ends, as the hook says), "
+              "all for every hook, empty for none. Each start sends, after the cooldown." },
     { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .live = 1, .label = "PTZ camera", .help = "CAMn that goes to ptz_preset when the alarm starts; 0: none." },
     { .key = "ptz_preset", STR(config_alarm_rule_t, ptz_preset), .def_str = "", .live = 1, .check = check_word,
@@ -1554,12 +1704,12 @@ static const schema_field_t discovery_fields[] = {
       .check = check_targets, .label = "Also ask addresses",
       .help = "IPv4 addresses searched by unicast as well, separated by commas: cameras on a "
               "routed subnet, which searches by broadcast do not reach." },
-    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,sadp,onvif,dhip", .live = 1,
+    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,dhip,onvif,sadp", .live = 1,
       .check = check_prefer, .label = "Protocol order",
-      .help = "Which protocol a camera found is added with when it answers more than one: "
-              "NETIP names both streams, SADP adds a Hikvision device as hikvision (its streams by "
-              "channel, ISAPI for events and PTZ), ONVIF asks the camera, Dahua's RTSP path is fixed. A "
-              "list without sadp has it before onvif." },
+      .help = "Which protocol a camera found is added with, and named by (vendor, model), when it "
+              "answers more than one: NETIP names both streams, DHIP is Dahua's own, ONVIF asks the "
+              "camera, SADP adds a Hikvision device as hikvision (its streams by channel, ISAPI for "
+              "events and PTZ). Protocols the list leaves out come after it in this order." },
     { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 1, .live = 1,
       .label = "Dahua's own protocol",
       .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua: its login, "
@@ -1624,6 +1774,22 @@ void config_to_qos(const vigil_config_t *c, int dscp[QOS_CLASSES])
         } else dscp[k] = 0;
     }
 }
+
+static const schema_field_t lldp_fields[] = {
+    { .key = "enabled", BOOL(config_lldp_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
+      .help = "Announce this recorder to the switches it is plugged into (LLDP, IEEE 802.1AB): its name, "
+              "interface and address, so that the switch's neighbour table shows where it is; and list "
+              "the switches and other devices that announce themselves here. Needs root (raw Ethernet "
+              "frames)." },
+    { .key = "interval", INT(config_lldp_t, interval), .def_int = 30, .min = 5, .max = 3600, .live = 1,
+      .label = "Send every (s)",
+      .help = "Seconds between announcements. Neighbours keep this recorder for 4 times as long; when "
+              "LLDP is turned off they are told to forget it at once." },
+    { .key = "interfaces", STR(config_lldp_t, interfaces), .def_str = "", .live = 1, .check = check_ifaces,
+      .label = "Interfaces",
+      .help = "Interfaces to announce on, separated by commas. Empty: every wired Ethernet interface that "
+              "is up (not Wi-Fi, bridges or tunnels)." },
+};
 
 /* ---- ports of vigild's servers ---------------------------------------------------- */
 
@@ -1801,6 +1967,42 @@ uint64_t config_channels_bits(const char *cameras)
     return m;
 }
 
+int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    char path[48];
+    for (int i = 0; i < c->n_hooks; ++i) {
+        const config_hook_t *h = &c->hooks[i];
+        snprintf(path, sizeof path, "hooks[%d].name", i);
+        if (!strcmp(h->name, "all")) {
+            schema_error(errs, path, "all names every hook in a rule: another name");
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->hooks[k].name, h->name)) {
+                schema_error(errs, path, "%s is hooks[%d]'s already", h->name, k);
+                rc = -1;
+            }
+        if (strcmp(h->auth, "none") && !h->token[0]) {
+            snprintf(path, sizeof path, "hooks[%d].token", i);
+            schema_error(errs, path, "%s needs a %s", h->auth, strcmp(h->auth, "basic") ? "token" : "password");
+            rc = -1;
+        }
+    }
+    for (int i = 0; i < c->n_alarm_rules; ++i) {
+        const char *n = c->alarm_rule[i].hook;
+        if (!n[0] || !strcmp(n, "all")) continue;
+        int k = 0;
+        while (k < c->n_hooks && strcmp(c->hooks[k].name, n)) ++k;
+        if (k == c->n_hooks) {
+            snprintf(path, sizeof path, "alarm_rules[%d].hook", i);
+            schema_error(errs, path, "no webhook named %s (hooks)", n);
+            rc = -1;
+        }
+    }
+    return rc;
+}
+
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
@@ -1929,6 +2131,13 @@ static const schema_section_t sections[] = {
     OBJECT("ddns", ddns, ddns_fields, "Dynamic DNS"),
     OBJECT("upnp", upnp, upnp_fields, "UPnP"),
     OBJECT("smtp", smtp, smtp_fields, "Mail (SMTP)"),
+    OBJECT("telegram", telegram, telegram_fields, "Telegram"),
+    { .key = "hooks", .is_array = 1, .off = offsetof(vigil_config_t, hooks),
+      .count_off = offsetof(vigil_config_t, n_hooks), .item_size = sizeof(config_hook_t),
+      .max_items = CONFIG_HOOKS, .fields = hook_fields, .n_fields = N(hook_fields), .label = "Webhooks",
+      .help = "HTTP requests the alarm rules send (alarm_rules[].hook): Home Assistant, Node-RED, n8n, a "
+              "server of your own. Each alarm's start (and end, with on_stop) to its URL, with the alarm in "
+              "the URL and the body as the templates say." },
     OBJECT("samples", samples, samples_fields, "Training samples"),
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
@@ -1981,6 +2190,7 @@ static const schema_section_t sections[] = {
               "(a restart, a DHCP renewal)." },
     { .key = "qos", .off = offsetof(vigil_config_t, qos), .fields = qos_fields, .n_fields = N(qos_fields),
       .label = "QoS", .help = "DSCP marking of vigild's packets, so that the network can prioritise them." },
+    OBJECT("lldp", lldp, lldp_fields, "LLDP"),
     OBJECT("rtsp_server", rtsp_server, rtsp_server_fields, "RTSP server"),
     { .key = "p2p", .is_array = 1, .off = offsetof(vigil_config_t, p2p), .count_off = offsetof(vigil_config_t, n_p2ps),
       .item_size = sizeof(config_p2p_t), .max_items = CONFIG_P2P_MAX, .fields = p2p_fields, .n_fields = N(p2p_fields),

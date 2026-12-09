@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "analog.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +13,8 @@
 #include "log.h"
 
 #define CHANNELS 64
+#define SIG_TRIES   5               /* a kind the chip's write failed for: tried again that often */
+#define SIG_RETRY_S 2               /* ... this many seconds apart */
 
 /* A coax command: a key press, each one sent. */
 typedef struct {
@@ -38,6 +41,10 @@ static struct {
     unsigned        pic_dirty[ANALOG_INPUTS];       /* bit `which` */
     char            proto[ANALOG_INPUTS][8];
     unsigned        proto_dirty;                    /* bit `in` */
+    int             sig[ANALOG_INPUTS];             /* HAL_SIG_* */
+    unsigned        sig_dirty;                      /* bit `in` */
+    unsigned        sig_retry;                      /* bit `in`: its chip write failed, tried again */
+    int             sig_tries[ANALOG_INPUTS];
 } A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER };
 
 static const char *const k_cmd[HAL_COAX_CMDS] = {
@@ -47,6 +54,16 @@ static const char *const k_cmd[HAL_COAX_CMDS] = {
 static const char *const k_pic[HAL_PICS] = { "brightness", "contrast", "saturation", "hue", "sharpness",
                                              "u_gain", "v_gain" };
 static const char *const k_proto[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi" };
+static const char *const k_sig[HAL_SIGS] = { "auto", "cvbs", "ahd", "tvi", "cvi" };
+
+const char *analog_signal_name(int sig) { return sig >= 0 && sig < HAL_SIGS ? k_sig[sig] : "?"; }
+
+int analog_signal_by_name(const char *name)
+{
+    for (int i = 0; name && i < HAL_SIGS; ++i)
+        if (!strcmp(name, k_sig[i])) return i;
+    return -1;
+}
 
 const char *analog_cmd_name(int c) { return c >= 0 && c < HAL_COAX_CMDS ? k_cmd[c] : "?"; }
 const char *analog_pic_name(int w) { return w >= 0 && w < HAL_PICS ? k_pic[w] : "?"; }
@@ -149,6 +166,32 @@ int analog_coax_protocol(int in, const char *proto)
     return rc;
 }
 
+unsigned analog_signal_caps(int in)
+{
+    return A.running && A.ops.sig_caps && in >= 0 && in < ANALOG_INPUTS ? A.ops.sig_caps(in) : 0;
+}
+
+int analog_signal_now(int in)
+{
+    return A.running && A.ops.sig_now && in >= 0 && in < ANALOG_INPUTS ? A.ops.sig_now(in) : HAL_SIG_AUTO;
+}
+
+int analog_signal_set(int in, int sig)
+{
+    if (in < 0 || in >= ANALOG_INPUTS || sig < 0 || sig >= HAL_SIGS) return ANALOG_EINVAL;
+    pthread_mutex_lock(&A.lock);
+    int rc = A.running ? ANALOG_OK : ANALOG_EOFF;
+    if (rc == ANALOG_OK) {
+        A.sig[in] = sig;
+        A.sig_dirty |= 1u << in;
+        A.sig_retry &= ~(1u << in);
+        A.sig_tries[in] = 0;
+        pthread_cond_signal(&A.cond);
+    }
+    pthread_mutex_unlock(&A.lock);
+    return rc;
+}
+
 int analog_pic_set(int in, int which, int value)
 {
     if (in < 0 || in >= ANALOG_INPUTS || which < 0 || which >= HAL_PICS || value < 0 || value > 100)
@@ -194,7 +237,7 @@ static void run(const item_t *it)
 
 static int any_state(void)
 {
-    if (A.proto_dirty) return 1;
+    if (A.proto_dirty || A.sig_dirty) return 1;
     for (int in = 0; in < ANALOG_INPUTS; ++in)
         if (A.pic_dirty[in]) return 1;
     return 0;
@@ -204,6 +247,27 @@ static int any_state(void)
  * protocol or picture value not given yet. 0 when there was none. */
 static int run_state(void)
 {
+    /* The kind first: its set-up rewrites the picture and the protocol. */
+    for (int in = 0; in < ANALOG_INPUTS; ++in) {
+        if (A.sig_dirty & (1u << in)) {
+            int sig = A.sig[in];
+            A.sig_dirty &= ~(1u << in);
+            pthread_mutex_unlock(&A.lock);
+            int rc = A.ops.sig_set ? A.ops.sig_set(in, sig) : -1;
+            pthread_mutex_lock(&A.lock);
+            /* The chip's write failed (I2C): tried again a few times, a
+             * while apart, unless another kind was asked meanwhile. */
+            if (rc == -2 && A.sig[in] == sig && !(A.sig_dirty & (1u << in)) && ++A.sig_tries[in] <= SIG_TRIES) {
+                A.sig_retry |= 1u << in;
+                vg_log("analog: input %d: signal %s not set (the chip's write failed), tried again", in + 1,
+                       analog_signal_name(sig));
+            } else {
+                if (rc < 0) vg_log("analog: input %d: signal %s refused", in + 1, analog_signal_name(sig));
+                A.sig_tries[in] = 0;
+            }
+            return 1;
+        }
+    }
     for (int in = 0; in < ANALOG_INPUTS; ++in) {
         if (A.proto_dirty & (1u << in)) {
             char p[8];
@@ -239,7 +303,17 @@ static void *worker(void *arg)
         while (!A.stop && !A.n && !any_state()) {
             A.busy = 0;
             pthread_cond_broadcast(&A.idle);
-            pthread_cond_wait(&A.cond, &A.lock);
+            if (!A.sig_retry) {
+                pthread_cond_wait(&A.cond, &A.lock);
+                continue;
+            }
+            struct timespec dl;
+            clock_gettime(CLOCK_REALTIME, &dl);
+            dl.tv_sec += SIG_RETRY_S;
+            if (pthread_cond_timedwait(&A.cond, &A.lock, &dl) == ETIMEDOUT) {
+                A.sig_dirty |= A.sig_retry;
+                A.sig_retry = 0;
+            }
         }
         if (A.stop) break;
         A.busy = 1;
@@ -265,7 +339,8 @@ int analog_start(const analog_ops_t *ops)
     A.stop = A.n = A.head = A.busy = 0;
     memset(A.last, 0, sizeof A.last);
     memset(A.pic_dirty, 0, sizeof A.pic_dirty);
-    A.proto_dirty = 0;
+    A.proto_dirty = A.sig_dirty = A.sig_retry = 0;
+    memset(A.sig_tries, 0, sizeof A.sig_tries);
     pthread_mutex_unlock(&A.lock);
     if (pthread_create(&A.thr, NULL, worker, NULL)) return -1;
     A.running = 1;

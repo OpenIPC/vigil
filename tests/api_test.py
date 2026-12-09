@@ -221,7 +221,7 @@ def dvr_mode(vigild):
               cams[4]["rec_id"] == 1 and cams[5]["rec_id"] == 2, "DVR: CAM1-4 analog, A and B after them with their recordings")
         status = wait_for(lambda: (lambda s: s if len(s["channels"]) >= 6 else None)(api.json("GET", "/api/v1/status")[2]), 5)
         chans = status["channels"] if status else []
-        check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == ["coax", "picture"] and
+        check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == ["coax", "picture", "signal"] and
               chans[4]["kind"] == "ip" and "analytics" in chans[4]["caps"] and "coax" not in chans[4]["caps"],
               "DVR: status says which channels are analog and what each can do")
         # UTC control: the fake chip's commands, one queued and sent.
@@ -247,10 +247,24 @@ def dvr_mode(vigild):
               "DVR: CAM1's picture saved (%s %s)" % (st, pic))
         st, _, _ = api.json("PUT", "/api/v1/channels/1/picture", {"brightness": 101})
         check(st == 400, "DVR: 101 refused (%s)" % st)
+        # The signal kind: auto, the chip's AHD; CVI chosen, saved and given to the chip; one not offered refused.
+        st, _, sg = api.json("GET", "/api/v1/channels/3/signal")
+        check(st == 200 and sg["signal"] == "auto" and sg["now"] == "ahd" and sg["offered"] == ["ahd", "tvi", "cvi"],
+              "DVR: CAM3's signal (%s)" % sg)
+        st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvi"})
+        check(st == 200 and sg["signal"] == "cvi", "DVR: CVI saved (%s %s)" % (st, sg))
+        sg = wait_for(lambda: (lambda d: d if d["now"] == "cvi" else None)(api.json("GET", "/api/v1/channels/3/signal")[2]), 5)
+        check(sg and "signal 2 cvi" in open(analog_log).read(), "DVR: the chip set to CVI (%s)" % sg)
+        st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvbs"})
+        check(st == 200 and sg["signal"] == "cvbs" and "cvbs" not in sg["offered"],
+              "DVR: CVBS, not in this Mode: kept for one that carries it (%s %s)" % (st, sg))
+        st2, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "hdcvi"})
+        st3, _, _ = api.json("GET", "/api/v1/channels/5/signal")
+        check(st2 == 400 and st3 == 404, "DVR: an unknown kind, an IP camera: refused (%s %s)" % (st2, st3))
         # A channel number below 1 (the URI's %d takes a sign) indexes no camera.
         bad = [api.json("GET", "/api/v1/channels/%s/%s" % (n, w))[0]
-               for n in ("0", "-1", "-100000000") for w in ("picture", "coax")]
-        check(bad == [404] * 6 and api.json("GET", "/api/v1/status")[0] == 200,
+               for n in ("0", "-1", "-100000000") for w in ("picture", "coax", "signal")]
+        check(bad == [404] * 9 and api.json("GET", "/api/v1/status")[0] == 200,
               "DVR: channels 0 and below: 404, vigild still up (%s)" % bad)
         st, _, cams = api.json("GET", "/api/v1/config/cameras")
         check(st == 200 and cams[0]["brightness"] == 70 and cams[0]["saturation"] == 20, "DVR: in cameras[0]")
@@ -345,10 +359,10 @@ def main():
         secs = {s["key"]: s for s in schema["sections"]} if st == 200 else {}
         seg = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "segment"]
         check(set(secs) == {"mode", "cameras", "record", "record_targets", "record_groups", "snapshot", "schedule", "quota",
-                              "nas", "ddns", "upnp", "smtp", "samples",
+                              "nas", "ddns", "upnp", "smtp", "telegram", "hooks", "samples",
                               "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web", "zero_channel",
                               "discovery", "onvif_server",
-                              "qos", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
+                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
         aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]

@@ -20,7 +20,11 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "record", PERM_STORAGE }, { "snapshot", PERM_STORAGE }, { "schedule", PERM_STORAGE }, { "quota", PERM_STORAGE },
     { "nas", PERM_STORAGE },
     { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK },
-    { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
+    /* Where the alarms' pictures and clips go (and their credentials):
+     * the network's and the alarm rules' (system) both, so a network-only
+     * account cannot send them to a place of its own. */
+    { "telegram", PERM_NETWORK | PERM_SYSTEM }, { "hooks", PERM_NETWORK | PERM_SYSTEM },
+    { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "lldp", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     /* What leaves the recorder for the OpenIPC Club, and its key. */
     { "samples", PERM_NETWORK },
     { "netip_server", PERM_NETWORK }, { "network", PERM_NETWORK }, { "ip_aliases", PERM_NETWORK },
@@ -59,6 +63,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * system and operation logs (addresses, users, who did what) are an
      * administrator's: "system", the default below. */
     if (at(uri, "/api/v1/logs/alarms")) return PERM_LIVE;
+    /* Their tests send a picture there too. */
+    if (at(uri, "/api/v1/network/telegram") || at(uri, "/api/v1/network/hooks")) return PERM_NETWORK | PERM_SYSTEM;
     if (at(uri, "/api/v1/network")) return PERM_NETWORK;
     /* The whole configuration, the accounts with it, in or out; a reset
      * removes every user. */
@@ -84,6 +90,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used]) return PERM_PTZ;
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/signal%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     /* Talking to a camera is heard wherever it stands: its own, apart
      * from watching it; asking whether it can, too. */
     used = 0;

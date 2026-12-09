@@ -299,7 +299,7 @@ static int onvif_init(onvif_t *o, const char *xaddr, const disc_device_t *d, con
     return disc_onvif_init(o, xaddr, d ? d->ip : NULL, user, pass);
 }
 
-static disc_rc_t soap_fail(const disc_http_t *r, const char *what, char *err, size_t errcap)
+disc_rc_t disc_soap_fail(const disc_http_t *r, const char *what, char *err, size_t errcap)
 {
     char reason[160] = "";
     if (r->body) {
@@ -318,6 +318,10 @@ static disc_rc_t soap_fail(const disc_http_t *r, const char *what, char *err, si
     if (reason[0]) snprintf(err, errcap, "%s: %s", what, reason);
     else snprintf(err, errcap, "%s: HTTP %d", what, r->status);
     if (r->body && (strstr(r->body, "ActionNotSupported") || strstr(r->body, "NoSuchService"))) return DISC_EUNSUPPORTED;
+    /* A method the device does not have (OpenIPC's ONVIF: the subcode
+     * ter:NotImplemented, "Method not implemented"). */
+    if (r->body && (strstr(r->body, "NotImplemented") || strstr(reason, "not implemented") || strstr(reason, "Not implemented")))
+        return DISC_EUNSUPPORTED;
     return DISC_EPROTO;
 }
 
@@ -378,7 +382,7 @@ static disc_rc_t soap_ex(onvif_t *o, const char *path, const char *hdr_xml, cons
         return strstr(e2, "no answer") ? DISC_ETIMEOUT : DISC_EPROTO;
     }
     if (r->status != 200 || !r->body || !strstr(r->body, "Envelope")) {
-        disc_rc_t f = soap_fail(r, what, err, errcap);
+        disc_rc_t f = disc_soap_fail(r, what, err, errcap);
         free(r->body);
         r->body = NULL;
         return f;

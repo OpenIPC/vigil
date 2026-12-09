@@ -44,7 +44,7 @@ static volatile int    g_stop;
 static int             g_max_ch = CHANNEL_MAX;
 /* Hikvision's own (SADP: its RTSP by channel, ISAPI) before ONVIF, which
  * its devices answer too. */
-static unsigned        g_prefer[DISC_NPROTO] = { DISC_NETIP, DISC_SADP, DISC_ONVIF, DISC_DHIP };
+static unsigned        g_prefer[DISC_NPROTO] = { DISC_NETIP, DISC_DHIP, DISC_ONVIF, DISC_SADP };
 static disc_scan_opts_t g_last;      /* the last scan's interfaces, targets and ports */
 static unsigned        g_gen;        /* the table's generation: moves with every change */
 static unsigned        g_scan;       /* the id of the last scan job */
@@ -111,6 +111,9 @@ int disc_set_prefer(const char *list)
 {
     unsigned order[DISC_NPROTO] = { 0 }, seen = 0;
     int k = 0;
+    /* The order vigil had by default before SADP went last: read as the
+     * default it is now (a file kept it written out). */
+    if (!strcmp(list, "netip,sadp,onvif,dhip")) list = "netip,dhip,onvif,sadp";
     for (const char *p = list; *p && k < DISC_NPROTO; ) {
         while (*p == ',' || *p == ' ' || *p == '>') ++p;
         size_t n = strcspn(p, ", >");
@@ -125,26 +128,14 @@ int disc_set_prefer(const char *list)
         seen |= b;
         p += n;
     }
-    /* A list without SADP was written before vigil had it: Hikvision's own
-     * goes before ONVIF, which its devices answer too. */
-    if (!(seen & DISC_SADP)) {
-        int at = k;
-        for (int i = 0; i < k; ++i)
-            if (order[i] == DISC_ONVIF) {
-                at = i;
-                break;
-            }
-        memmove(&order[at + 1], &order[at], (size_t)(k - at) * sizeof order[0]);
-        order[at] = DISC_SADP;
-        seen |= DISC_SADP;
-        ++k;
-    }
-    /* What the list leaves out comes after, in the default order. */
-    static const unsigned dflt[DISC_NPROTO] = { DISC_NETIP, DISC_SADP, DISC_ONVIF, DISC_DHIP };
+    /* What the list leaves out comes after, in the default order (SADP
+     * last: what answers it but another protocol too is that one's). */
+    static const unsigned dflt[DISC_NPROTO] = { DISC_NETIP, DISC_DHIP, DISC_ONVIF, DISC_SADP };
     for (int i = 0; i < DISC_NPROTO && k < DISC_NPROTO; ++i)
         if (!(seen & dflt[i])) order[k++] = dflt[i];
     pthread_mutex_lock(&g_lock);
     memcpy(g_prefer, order, sizeof g_prefer);
+    disc_set_order(order);
     pthread_mutex_unlock(&g_lock);
     return 0;
 }
