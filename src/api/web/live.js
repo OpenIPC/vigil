@@ -328,7 +328,7 @@
   })();
 
   class Listener {
-    constructor(cam, onState) { this.cam = cam; this.onState = onState; this.next = 0; this.n = 0; }
+    constructor(cam, onState) { this.cam = cam; this.onState = onState; this.next = 0; this.n = 0; this.queued = new Set(); }
     start() {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/channels/' + this.cam + '/audio');
@@ -338,6 +338,7 @@
     }
     said(m) {
       if (m.state === 'none') { this.onState('none'); return; }
+      if (m.state === 'gap') { this.restart(); return; }       // frames dropped: what is queued is stale
       if (m.state !== 'audio') return;
       this.fmt = m;
       if (this.dec) { try { this.dec.close(); } catch (e) { /* closed */ } this.dec = null; }
@@ -372,13 +373,24 @@
       d.close();
       this.play(buf);
     }
+    // What is scheduled and not yet played, dropped: the next frame starts
+    // the sound again a little ahead of now.
+    restart() {
+      for (const s of this.queued) { try { s.stop(); } catch (e) { /* not started */ } }
+      this.queued.clear();
+      this.next = 0;
+    }
     play(buf) {
       const now = this.ctx.currentTime;
-      // a little ahead; too far behind or ahead (a gap, a burst): start again
-      if (this.next < now + 0.02 || this.next > now + 0.6) this.next = now + 0.12;
+      // a little ahead; too far behind (a stall) or ahead (a burst after
+      // one): start again, the stale sound not played over the new
+      if (this.next > now + 0.6) this.restart();
+      if (this.next < now + 0.02) this.next = now + 0.12;
       const s = this.ctx.createBufferSource();
       s.buffer = buf;
       s.connect(this.ctx.destination);
+      s.onended = () => this.queued.delete(s);
+      this.queued.add(s);
       s.start(this.next);
       this.next += buf.duration;
     }
@@ -387,6 +399,7 @@
       this.ws = null;
       if (ws) ws.close();
       if (this.dec) { try { this.dec.close(); } catch (e) { /* closed */ } }
+      this.queued.clear();
       if (this.ctx) this.ctx.close().catch(() => {});
     }
   }
@@ -657,14 +670,21 @@
         t.ptzPad = null;
         return;
       }
-      ptzPanel(t);
+      if (t.ptzAsking) return;              // one question at a time: one pad
+      t.ptzAsking = true;
+      ptzPanel(t).finally(() => { t.ptzAsking = false; });
     }
 
     async function ptzPanel(t) {
       const cam = t.cam;
       if (VG.lacks(cam, 'ptz')) return;      // an analog input: no PTZ over a protocol
       const r = await VG.api('GET', '/channels/' + cam + '/ptz?wait=3000');
-      if (!r.ok || r.data.state !== 'ready' || big !== cam || !t.el.isConnected) return;
+      if (big !== cam || !t.el.isConnected) return;
+      if (!r.ok || r.data.state !== 'ready') {
+        VG.toast('CAM' + cam + ': PTZ ' + (r.ok ? 'not ready (' + (r.data.state || '?') + (r.data.error ? ': ' + r.data.error : '') + ')'
+                                                : VG.why(r)), 'warn');
+        return;
+      }
       const caps = r.data.capabilities || [];
       const send = (body) => VG.api('POST', '/channels/' + cam + '/ptz', body).then((x) => {
         if (!x.ok) VG.toast('PTZ: ' + VG.why(x), 'bad');

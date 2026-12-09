@@ -7,12 +7,16 @@
  * Text messages say what comes:
  *   {"state":"audio","codec":"pcma"|"pcmu"|"aac"|"opus","rate":8000,
  *    "channels":1,"config":"<hex>"}   (AAC: its AudioSpecificConfig)
- *   {"state":"none"}                   no sound from it (yet; it may come)
+ *   {"state":"none"}                   no sound from it for NONE_MS (at the
+ *                                      start, or since the last frame)
+ *   {"state":"gap"}                    frames were dropped before the next
  * and each frame after it is one binary message: G.711 bytes, one AAC
  * access unit (no ADTS) or one Opus packet. It plays as it comes (live,
  * not lined up with the pictures of /live). A slow browser loses frames,
  * never holds the camera up: they go through a bounded queue to this
- * socket's own writer. Permission: live. */
+ * socket's own writer, and the next frame is told to follow a gap. The
+ * socket closes when the web session that opened it ends. Permission:
+ * live; with the API's authentication off, as every /api/v1 call. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -28,7 +32,9 @@
 #include "stream_tap.h"
 #include "users.h"
 
-#define LWS_MAX    8                /* listening sockets at once */
+/* Listening sockets at once, on both servers: each holds a CivetWeb
+ * worker for as long as it is open (web.c and api.c count them in). */
+#define LWS_MAX    4
 #define QUEUE_MAX  (64u << 10)      /* bytes waiting for a browser; past it, frames are dropped */
 #define NONE_MS    3000             /* no sound that long: said */
 
@@ -49,7 +55,8 @@ typedef struct {
     pthread_cond_t         cv;
     item_t                *head, *tail;
     size_t                 queued;
-    int                    stop, heard;
+    int                    stop, heard, gap;
+    long long              last_ms;     /* the last frame's time */
     vg_audio_info_t        said;    /* the format said last */
     char                   sess[72];
 } lws_t;
@@ -71,12 +78,13 @@ static int channel_of(const char *uri)
     return ch >= 1 && ch <= CHANNEL_MAX ? ch : 0;
 }
 
-/* Under w->mu: one message on the queue, unless it is full. */
-static void enqueue(lws_t *w, int text, const void *data, size_t len)
+/* Under w->mu: one message on the queue: 0, or -1 (full, out of memory:
+ * not queued). */
+static int enqueue(lws_t *w, int text, const void *data, size_t len)
 {
-    if (w->queued + len > QUEUE_MAX) return;
+    if (w->queued + len > QUEUE_MAX) return -1;
     item_t *it = malloc(sizeof *it + len);
-    if (!it) return;
+    if (!it) return -1;
     it->next = NULL;
     it->text = text;
     it->len = len;
@@ -86,6 +94,7 @@ static void enqueue(lws_t *w, int text, const void *data, size_t len)
     w->tail = it;
     w->queued += len;
     pthread_cond_signal(&w->cv);
+    return 0;
 }
 
 static const char *codec_word(vg_acodec_t c)
@@ -94,16 +103,16 @@ static const char *codec_word(vg_acodec_t c)
          : c == VG_AUDIO_OPUS ? "opus" : "none";
 }
 
-static void on_video(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
-{
-    (void)user, (void)au, (void)si, (void)codec;    /* pictures go to /live */
-}
-
 static void on_audio(void *user, const vg_audio_t *a)
 {
     lws_t *w = user;
     if (!a || !a->info || !a->len) return;
     pthread_mutex_lock(&w->mu);
+    if (w->stop) {                      /* the writer has gone: nothing drains the queue */
+        pthread_mutex_unlock(&w->mu);
+        return;
+    }
+    w->last_ms = mono_ms();
     const vg_audio_info_t *i = a->info;
     if (!w->heard || i->codec != w->said.codec || i->rate != w->said.rate || i->channels != w->said.channels ||
         i->config_len != w->said.config_len || memcmp(i->config, w->said.config, i->config_len)) {
@@ -111,23 +120,62 @@ static void on_audio(void *user, const vg_audio_t *a)
         for (size_t k = 0; k < i->config_len && k < VG_AUDIO_CONFIG_MAX; ++k) snprintf(hex + 2 * k, 3, "%02x", i->config[k]);
         int n = snprintf(msg, sizeof msg, "{\"state\":\"audio\",\"codec\":\"%s\",\"rate\":%u,\"channels\":%u,\"config\":\"%s\"}",
                          codec_word(i->codec), i->rate, i->channels ? i->channels : 1, hex);
-        enqueue(w, 1, msg, (size_t)n);
+        /* Not queued: neither is the frame, and the format is said with
+         * the next one (no frame goes out in a format not said). */
+        if (enqueue(w, 1, msg, (size_t)n) < 0) {
+            w->gap = 1;
+            pthread_mutex_unlock(&w->mu);
+            return;
+        }
         w->said = *i;
         w->heard = 1;
     }
-    enqueue(w, 0, a->data, a->len);
+    if (w->gap) {
+        if (enqueue(w, 1, "{\"state\":\"gap\"}", 15) < 0) {
+            pthread_mutex_unlock(&w->mu);
+            return;
+        }
+        w->gap = 0;
+    }
+    if (enqueue(w, 0, a->data, a->len) < 0) w->gap = 1;
     pthread_mutex_unlock(&w->mu);
 }
 
-/* The socket's writer: the queue to the browser; "none" when nothing came. */
+/* The socket's writer: the queue to the browser; "none" when no sound
+ * came for NONE_MS. It ends when the socket fails or the session that
+ * opened it ends, and then closes the socket itself: the browser sends
+ * nothing that would make CivetWeb notice. */
 static void *writer(void *arg)
 {
     lws_t *w = arg;
-    long long t0 = mono_ms(), checked = t0;
-    int told_none = 0;
+    long long checked = mono_ms();
+    int told_none = 0, closing = 0;
     pthread_mutex_lock(&w->mu);
+    w->last_ms = checked;
     while (!w->stop) {
+        long long now = mono_ms();
+        /* The web session that let it in ended: so does this, queued
+         * sound or not. */
+        if (w->sess[0] && now - checked >= 1000) {
+            checked = now;
+            pthread_mutex_unlock(&w->mu);
+            int alive = api_session_alive(w->sess);
+            pthread_mutex_lock(&w->mu);
+            if (!alive) {
+                closing = 1;
+                break;
+            }
+        }
         if (!w->head) {
+            if (now - w->last_ms >= NONE_MS) {
+                if (!told_none) {
+                    told_none = 1;
+                    enqueue(w, 1, "{\"state\":\"none\"}", 16);
+                    continue;
+                }
+            } else {
+                told_none = 0;
+            }
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 250 * 1000000L;
@@ -136,19 +184,6 @@ static void *writer(void *arg)
                 ts.tv_nsec -= 1000000000L;
             }
             pthread_cond_timedwait(&w->cv, &w->mu, &ts);
-            long long now = mono_ms();
-            if (!w->heard && !told_none && now - t0 >= NONE_MS) {
-                told_none = 1;
-                enqueue(w, 1, "{\"state\":\"none\"}", 16);
-            }
-            /* The web session that let it in ended: so does this. */
-            if (w->sess[0] && now - checked >= 1000) {
-                checked = now;
-                pthread_mutex_unlock(&w->mu);
-                int alive = api_session_alive(w->sess);
-                pthread_mutex_lock(&w->mu);
-                if (!alive) break;
-            }
             continue;
         }
         item_t *it = w->head;
@@ -160,9 +195,14 @@ static void *writer(void *arg)
                                     (const char *)it->data, it->len);
         free(it);
         pthread_mutex_lock(&w->mu);
-        if (rc <= 0) break;
+        if (rc <= 0) {
+            closing = 1;
+            break;
+        }
     }
+    w->stop = 1;                        /* on_audio queues nothing more */
     pthread_mutex_unlock(&w->mu);
+    if (closing) mg_websocket_write(w->conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
     return NULL;
 }
 
@@ -213,7 +253,15 @@ static void ws_ready(struct mg_connection *conn, void *cbdata)
     if (!w) return;
     w->conn = conn;
     w->th_up = pthread_create(&w->th, NULL, writer, w) == 0;
-    w->tap = stream_tap_open_av(w->ch, 0, on_video, on_audio, w);
+    if (!w->th_up) {
+        /* Nothing would send: closed now, rather than a socket that only
+         * fills its queue. */
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+        return;
+    }
+    /* Sound only (no video callback): no GOP kept for it, and it does not
+     * wait for a keyframe. */
+    w->tap = stream_tap_open_av(w->ch, 0, NULL, on_audio, w);
     if (!w->tap) {
         pthread_mutex_lock(&w->mu);
         enqueue(w, 1, "{\"state\":\"none\"}", 16);

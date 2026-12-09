@@ -38,7 +38,7 @@
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
 #define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
-#define THREADS         "12"         /* WebSockets here, talk's (api_talk.c) + room for plain requests */
+#define THREADS         "16"         /* WebSockets here, talk's and listening's (api_talk.c, api_listen.c) + room for plain requests */
 #define PUSH_MS         200
 #define STATUS_SECS     1
 #define FAIL_FREE       5            /* failed logins in a row (per address) that start a lockout */

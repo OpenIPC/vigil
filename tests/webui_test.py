@@ -1004,6 +1004,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
 
         # ---- the session's end closes what it opened
         lv2 = Live(viewer.ws("/live"))
+        aws2 = viewer.ws("/api/v1/channels/1/audio")
         st, _, _ = viewer.req("POST", "/logout", "", {"Origin": viewer.origin})
         check(st == 303, "the viewer logs out")
         closed = lv2.run(5, lambda l: l.last("error"))
@@ -1017,6 +1018,17 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         except (W.WsError, OSError):
             gone = True
         check(gone, "... and the status WebSocket closed")
+        # the camera's sound too: closed by the server, its frames or not
+        agone = aws2.status != 101
+        if not agone:
+            aws2.s.settimeout(5)
+            end = time.time() + 8
+            try:
+                while time.time() < end and not agone:
+                    agone = aws2.recv()[0] == 8
+            except (W.WsError, OSError):
+                agone = True
+        check(agone and aws2.status == 101, "... and the camera's sound closed (%s)" % aws2.status)
         st, _ = viewer.api("GET", "/status")
         check(st == 401, "... the old cookie opens no API (%s)" % st)
 
