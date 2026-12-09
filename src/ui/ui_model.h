@@ -300,7 +300,9 @@ typedef struct {
     int      stale;                 /* not heard by the last search (heard by one before) */
 } ui_disc_dev_t;
 
-typedef enum { UI_JOB_NONE, UI_JOB_SCAN, UI_JOB_IP, UI_JOB_ASSIGN, UI_JOB_AUTOADD, UI_JOB_TEST } ui_job_kind_t;
+typedef enum {
+    UI_JOB_NONE, UI_JOB_SCAN, UI_JOB_IP, UI_JOB_ASSIGN, UI_JOB_AUTOADD, UI_JOB_TEST, UI_JOB_PASSWORD
+} ui_job_kind_t;
 
 typedef struct {
     char     key[24], ip[16], new_ip[16];
@@ -1556,6 +1558,13 @@ typedef struct ui_model {
     /* End the running scan now, keeping what it found; -1 if none runs. */
     int  (*disc_stop)(void);
     void (*disc_job)(ui_disc_job_t *job);
+    /* The password of `user` (`pass` the one it has now) set to `newpw`
+     * on each of the `n` devices `keys` over `proto` (0: the first by
+     * preference that can; UI_DISC_NETIP, _DHIP or _ONVIF); the channels
+     * using a device with that user take it too. A job as above
+     * (UI_JOB_PASSWORD). NULL: not in this build. */
+    int  (*disc_password)(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                          const char *newpw, char *err, size_t cap);
     int  (*disc_ip)(const ui_disc_ip_t *items, int n, const char *start, const char *mask, const char *gw,
                     const char *user, const char *pass, int dry_run, char *err, size_t cap);
     int  (*disc_assign)(const char *key, int channel, const char *user, const char *pass, int replace,

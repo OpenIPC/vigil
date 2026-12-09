@@ -1418,6 +1418,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
 | `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
+| `POST /api/v1/discovery/password` | Set the password of devices found ([below](#post-apiv1discoverypassword)). |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
@@ -2423,6 +2424,22 @@ a channel goes to the next empty channel, in address order, with these
 credentials (one camera per device: for an NVR or DVR found this way, its
 first channel). The configuration is saved once, at the end; the results
 say which device went where.
+
+### `POST /api/v1/discovery/password`
+
+`{"devices": ["MAC or address", ...], "protocol": "auto", "user": "admin",
+"password": "the one now", "new_password": "..."}`: the user's password
+on each device, over `protocol`: `netip` (ModifyPassword, 1488), `dhip`
+(Dahua RPC2 `userManager.modifyPassword`), `onvif` (SetUser, the user's
+level kept), or `auto` (the first of those the device answered, in
+`discovery.prefer`'s order). A wrong password now is refused (`error`
+`auth`) and no other protocol is tried. A channel whose camera is that
+device with that user takes the new password too (sealed in the file
+like every password); the result's `message` says which ("set; channel
+3 uses it now"). Neither password is logged or answered back. Hikvision's
+own (ISAPI) and SADP activation are not done yet: a Hikvision device's
+ONVIF password is its ONVIF user's, not its admin's. Permission:
+`cameras`.
 
 ## UTC control and picture (analog inputs)
 

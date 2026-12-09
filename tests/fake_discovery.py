@@ -35,6 +35,7 @@ Prints one line per request.
 import argparse
 import base64
 import hashlib
+import html
 import json
 import os
 import socket
@@ -102,6 +103,11 @@ class Device:
         self.servers = []
         self.realm, self.random = "Login to fake%d" % index, "%d" % (1000 + index)
         self.sessions = set()
+        # Each protocol's own secret, as changed through it: NETIP's sofia
+        # hash, ONVIF's password, Dahua's MD5(user:realm:password).
+        self.netip_hash = sofia(args.password)
+        self.onvif_pw = args.password
+        self.dahua_ha1 = hashlib.md5(("%s:%s:%s" % (args.user, self.realm, args.password)).encode()).hexdigest().upper()
 
     def tcp(self, k):
         """TCP port k (netip, onvif, dahua): with --tcp-bind every device
@@ -242,7 +248,7 @@ def answer_udp(sock, dev, proto, data, peer, a):
             js = json.loads(data[20:].rstrip(b"\x00\n").decode())
             if js.get("DvrMac", "").lower() != dev.mac:
                 return
-            ok = js.get("Username") == a.user and js.get("Password") == sofia(a.password)
+            ok = js.get("Username") == a.user and js.get("Password") == dev.netip_hash
             log("netip set %s -> %s %s" % (dev.mac, hexip(js["HostIP"]), "ok" if ok else "REFUSED"))
             sock.sendto(netip_msg(1533, {"Ret": 100 if ok else 203, "SessionID": "0x00000000"}), to)
             if ok:
@@ -281,7 +287,7 @@ class NetipTcp(socketserver.BaseRequestHandler):
             if msgid is None:
                 return
             if msgid == 1000:
-                authed = js.get("UserName") == a.user and js.get("PassWord") == sofia(a.password)
+                authed = js.get("UserName") == a.user and js.get("PassWord") == dev.netip_hash
                 log("netip tcp login %s" % ("ok" if authed else "REFUSED"))
                 self.request.sendall(netip_msg(1001, {"Ret": 100 if authed else 203, "SessionID": "0x%08X" % session,
                                                       "AliveInterval": 20}, session))
@@ -294,6 +300,12 @@ class NetipTcp(socketserver.BaseRequestHandler):
                 # The name the camera gives its channel, not its host name.
                 self.request.sendall(netip_msg(1049, {"Name": "ChannelTitle", "Ret": 100,
                                                       "ChannelTitle": ["Porch%d" % dev.index]}, session))
+            elif msgid == 1488 and authed:
+                ok = js.get("UserName") == a.user and js.get("PassWord") == dev.netip_hash and js.get("NewPassWord")
+                log("netip password %s" % ("changed" if ok else "REFUSED"))
+                if ok:
+                    dev.netip_hash = js["NewPassWord"]
+                self.request.sendall(netip_msg(1489, {"Ret": 100 if ok else 203}, session))
             elif msgid == 1040 and authed:
                 nc = js.get("NetWork.NetCommon", {})
                 log("netip tcp set -> %s" % hexip(nc["HostIP"]))
@@ -330,13 +342,13 @@ SOAP = ('<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w
 
 class OnvifHttp(Quiet):
     def authorized(self, body):
-        a = self.server.device.args
+        a, dev = self.server.device.args, self.server.device
         user, pw = xml_text(body, "Username"), xml_text(body, "Password")
         nonce, created = xml_text(body, "Nonce"), xml_text(body, "Created")
         if not (user and pw and nonce and created):
             return False
         want = base64.b64encode(hashlib.sha1(base64.b64decode(nonce) + created.encode() +
-                                             a.password.encode()).digest()).decode()
+                                             dev.onvif_pw.encode()).digest()).decode()
         return user == a.user and pw == want
 
     def do_POST(self):
@@ -344,7 +356,8 @@ class OnvifHttp(Quiet):
         body = self.body()
         action = None
         for name in ("GetSystemDateAndTime", "GetCapabilities", "GetProfiles", "GetStreamUri",
-                     "GetNetworkInterfaces", "SetNetworkDefaultGateway", "SetNetworkInterfaces", "SystemReboot"):
+                     "GetNetworkInterfaces", "SetNetworkDefaultGateway", "SetNetworkInterfaces", "SystemReboot",
+                     "GetUsers", "SetUser"):
             if "%s>" % name in body or "%s/>" % name in body:
                 action = name
                 break
@@ -377,6 +390,21 @@ class OnvifHttp(Quiet):
         elif action == "GetNetworkInterfaces":
             out = ('<tds:GetNetworkInterfacesResponse><tds:NetworkInterfaces token="eth0"><tt:Enabled>true'
                    '</tt:Enabled></tds:NetworkInterfaces></tds:GetNetworkInterfacesResponse>')
+        elif action == "GetUsers":
+            out = ("<tds:GetUsersResponse><tds:User><tt:Username>operator</tt:Username><tt:UserLevel>Operator"
+                   "</tt:UserLevel></tds:User><tds:User><tt:Username>%s</tt:Username><tt:UserLevel>Administrator"
+                   "</tt:UserLevel></tds:User></tds:GetUsersResponse>" % dev.args.user)
+        elif action == "SetUser":
+            # The WS-Security header has its own Username and Password: the
+            # User element's are after it.
+            u = body[body.index("SetUser>"):]
+            name, pw, lvl = xml_text(u, "Username"), xml_text(u, "Password"), xml_text(u, "UserLevel")
+            pw = html.unescape(pw) if pw else pw          # sent XML-escaped
+            ok = name == dev.args.user and pw and lvl == "Administrator"
+            log("onvif password %s" % ("changed" if ok else "REFUSED (%s, %s)" % (name, lvl)))
+            if ok:
+                dev.onvif_pw = pw
+            out = "<tds:SetUserResponse/>"
         elif action == "SetNetworkDefaultGateway":
             dev.gw = xml_text(body, "IPv4Address")
             out = "<tds:SetNetworkDefaultGatewayResponse/>"
@@ -407,7 +435,7 @@ class DahuaHttp(Quiet):
                                                    "random": dev.random, "realm": dev.realm}, "result": False,
                                                    "session": "S1"}), "application/json")
             u = lambda s: hashlib.md5(s.encode()).hexdigest().upper()
-            want = u("%s:%s:%s" % (a.user, dev.random, u("%s:%s:%s" % (a.user, dev.realm, a.password))))
+            want = u("%s:%s:%s" % (a.user, dev.random, dev.dahua_ha1))
             ok = p.get("userName") == a.user and p.get("password") == want and js.get("session") == "S1"
             log("dahua login %s" % ("ok" if ok else "REFUSED"))
             if ok:
@@ -418,6 +446,13 @@ class DahuaHttp(Quiet):
             return self.reply(200, json.dumps({"id": js.get("id"), "result": False,
                                                "error": {"code": 287637505, "message": "Invalid session"}}),
                               "application/json")
+        if m == "userManager.modifyPassword":
+            ok = p.get("name") == a.user and p.get("pwdOld") == dev.dahua_ha1 and p.get("pwd")
+            log("dahua password %s" % ("changed" if ok else "REFUSED"))
+            if ok:
+                dev.dahua_ha1 = p["pwd"]
+            return self.reply(200, json.dumps({"id": js.get("id"), "params": None, "result": bool(ok), "session": "S1",
+                                               **({} if ok else {"error": {"code": 268632080}})}), "application/json")
         if m == "configManager.getConfig" and p.get("name") == "Network":
             log("dahua getConfig Network")
             table = {"DefaultInterface": "eth0", "Domain": "dahua", "Hostname": dev.name,

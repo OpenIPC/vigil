@@ -62,7 +62,7 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ALARM            settings screen: Live alarms, Camera events, System
       |                    alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
-      |    |               Change IP, Mass change, Auto add, Manual add; Show; Preview)
+      |    |               Change IP, Mass change, Auto add, Set password; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
       |    |               Camera; Clear, Delete, Title)
       |    +-> Camera      settings screen: the camera's own Image, Encoding,
@@ -1924,7 +1924,21 @@ has no snapshot at all says so.
 
 ![Preview of a device found](../tests/ui/channels_preview.png)
 
-**Manual add** opens a window for a camera that the search does not find:
+**Set password** (with one or more devices checked; greyed with none)
+opens a page that sets the password of a user on each of them: the new
+password and its confirmation (the eye shows the new one as typed and
+greys the confirmation, not needed then), the protocol (Auto: the first
+by preference that the device answered and that can; NETIP, DHIP
+(Dahua), ONVIF), and the user with the password it has now (from the
+Search pane's "Add with user"). A confirmation that differs is refused
+before anything is sent. The results, a row a device, say what came of
+each, and which channels using it took the new password
+(`disc_password`, `POST /api/v1/discovery/password`).
+
+![Set password, done](../tests/ui/channels_setpw_done.png)
+
+**Manual add** (the "+" of an empty channel, or a camera's edit, in the
+Channels table) opens a window for a camera that the search does not find:
 the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
 protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
 Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with

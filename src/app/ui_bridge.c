@@ -462,7 +462,8 @@ _Static_assert(UI_DISC_NETIP == DISC_NETIP && UI_DISC_ONVIF == DISC_ONVIF && UI_
                "UI_DISC_* are DISC_*");
 _Static_assert(UI_DISC_MAX >= DISC_JOB_MAX && UI_DISC_MAX >= DISC_MAX, "the UI holds every result");
 _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == (int)DISC_JOB_AUTOADD &&
-                   (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
+                   (int)UI_JOB_TEST == (int)DISC_JOB_TEST && (int)UI_JOB_PASSWORD == (int)DISC_JOB_PASSWORD &&
+                   (int)UI_MANUAL_RTSP == (int)DISC_MANUAL_RTSP &&
                    (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
                    (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP &&
                    (int)UI_MANUAL_HIK == (int)DISC_MANUAL_HIK,
@@ -577,6 +578,14 @@ static int disc_assign_ui(const char *key, int channel, const char *user, const 
                           char *err, size_t cap)
 {
     int id = disc_assign_job(key, channel, 0, user, pass, "", replace);
+    if (id < 0) job_err(err, cap);
+    return id;
+}
+
+static int disc_password_ui(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                            const char *newpw, char *err, size_t cap)
+{
+    int id = disc_password_job(keys, n, proto, user, pass, newpw);
     if (id < 0) job_err(err, cap);
     return id;
 }
@@ -1000,6 +1009,7 @@ int ui_bridge_init(ui_model_t *m)
     m->disc_stop = disc_stop_ui;
     m->disc_job = disc_job_ui;
     m->disc_ip = disc_ip_ui;
+    m->disc_password = disc_password_ui;
     m->disc_assign = disc_assign_ui;
     m->disc_autoadd = disc_autoadd_ui;
     m->disc_test = disc_test_ui;

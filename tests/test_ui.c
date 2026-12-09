@@ -741,6 +741,42 @@ static int fake_disc_stop(void)
 
 static unsigned g_scan_protos;          /* what the last search asked */
 
+/* Set password: what it was asked, each device "set" (the first one's
+ * channel following). */
+static struct {
+    int      n, calls;
+    unsigned proto;
+    char     keys[UI_DISC_MAX][24], user[32], pass[64], newpw[64];
+} g_pw;
+
+static int fake_disc_password(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                              const char *newpw, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    ++g_pw.calls;
+    g_pw.n = n;
+    g_pw.proto = proto;
+    for (int i = 0; i < n && i < UI_DISC_MAX; ++i) snprintf(g_pw.keys[i], sizeof g_pw.keys[0], "%s", keys[i]);
+    snprintf(g_pw.user, sizeof g_pw.user, "%s", user);
+    snprintf(g_pw.pass, sizeof g_pw.pass, "%s", pass);
+    snprintf(g_pw.newpw, sizeof g_pw.newpw, "%s", newpw);
+    int id = fake_job_new(UI_JOB_PASSWORD, 0);
+    g_dj.n = n;
+    for (int i = 0; i < n; ++i) {
+        ui_disc_res_t *r = &g_dj.r[i];
+        snprintf(r->key, sizeof r->key, "%s", keys[i]);
+        snprintf(r->ip, sizeof r->ip, "192.168.1.%d", 10 + i);
+        r->proto = UI_DISC_NETIP;
+        r->done = r->ok = 1;
+        snprintf(r->msg, sizeof r->msg, "%s", i ? "set" : "set; channel 1 uses it now");
+    }
+    g_dj.running = 0;
+    g_dj.progress = 100;
+    snprintf(g_dj.msg, sizeof g_dj.msg, "done");
+    return id;
+}
+
 static int fake_disc_scan(unsigned protos, char *err, size_t cap)
 {
     g_scan_protos = protos;
@@ -1130,6 +1166,7 @@ static void fake_discovery(ui_model_t *m)
     m->chan_picture = fake_chan_picture;
     m->chan_pictures_drop = fake_chan_pictures_drop;
     m->disc_scan = fake_disc_scan;
+    m->disc_password = fake_disc_password;
     m->disc_stop = fake_disc_stop;
     m->disc_gen = NULL;                 /* the fakes change under it: read on every poll of a search */
     m->disc_devices = fake_disc_devices;
@@ -4737,6 +4774,38 @@ static void test_channels_discovery(void)
     button(BTN_RIGHT);
     run(100);
 
+    /* Set password on the 5 checked: a confirmation that differs refused;
+     * the eye shows it (the confirmation greyed, not needed); over ONVIF
+     * as chosen; the results, a channel following. */
+    CHECK(!disabled(LV_SYMBOL_EYE_CLOSE "  Set password"), "Set password: on with devices checked");
+    click_text(LV_SYMBOL_EYE_CLOSE "  Set password");
+    CHECK(find("Set password", 0) && find("on the 5 devices checked", 1) && find("Password now", 0),
+          "Set password: its page");
+    lv_textarea_set_text(textarea(0), "N3w-pass");
+    lv_textarea_set_text(textarea(1), "N3w-pasX");
+    click_text(LV_SYMBOL_OK "  Set password");
+    run(100);
+    CHECK(g_pw.calls == 0 && find("differ", 1), "a confirmation that differs: not sent");
+    shot("channels_setpw");
+    lv_obj_t *eye = find_nth(lv_screen_active(), LV_SYMBOL_EYE_OPEN, 0);
+    if (eye) click_obj(lv_obj_get_parent(eye));
+    run(50);
+    CHECK(textarea(0) && !lv_textarea_get_password_mode(textarea(0)) && textarea(1) &&
+              lv_obj_has_state(textarea(1), LV_STATE_DISABLED),
+          "the eye: the new password shown, the confirmation greyed");
+    lv_textarea_set_text(textarea(3), "pw-now");
+    dd_pick(dd_near("Protocol"), 3);
+    click_text(LV_SYMBOL_OK "  Set password");
+    run(400);
+    CHECK(g_pw.calls == 1 && g_pw.n == 5 && g_pw.proto == UI_DISC_ONVIF && !strcmp(g_pw.newpw, "N3w-pass") &&
+              !strcmp(g_pw.pass, "pw-now") && !strcmp(g_pw.user, "admin"),
+          "sent: 5 devices over ONVIF, the new password, the user and its password now (%d %d %u)", g_pw.calls,
+          g_pw.n, g_pw.proto);
+    CHECK(find("channel 1 uses it now", 1), "the results: a channel follows");
+    shot("channels_setpw_done");
+    button(BTN_RIGHT);
+    run(100);
+
     click_text("Auto add all");
     CHECK(find("go to the 2 empty channels", 1), "Auto add: what it will do");
     click_text(LV_SYMBOL_OK "  Add all");
@@ -4749,6 +4818,7 @@ static void test_channels_discovery(void)
     /* One device to a channel, from its row's menu. */
     click_text("Select all");                   /* none checked again */
     run(100);
+    CHECK(disabled(LV_SYMBOL_EYE_CLOSE "  Set password"), "Set password: off with none checked");
     lv_obj_t *add_to = find_nth(lv_screen_active(), LV_SYMBOL_PLUS "  Add to...", 1);
     if (add_to) {
         center_of(add_to, &x, &y);
@@ -4939,7 +5009,7 @@ static void test_channels_manual(void)
 {
     quiet();                                    /* the toasts of the steps before */
     click_text("CAMERA");
-    click_text("Manual add");
+    click_chan_icon(2, CH_OP, 1);               /* the + of the empty channel 3 */
     CHECK(find("Add channel 3", 0) && find("Device channel", 0) && !find("Main stream", 0) &&
           textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567") && find("More settings...", 1),
           "Manual add: \"Add channel 3\", NETIP, port 34567");
@@ -4991,7 +5061,7 @@ static void test_channels_manual(void)
     CHECK(g_dj_manual_ch == 3 && !g_dj_manual_replace && g_dj_manual.kind == UI_MANUAL_RTSP &&
           !strcmp(g_dj_manual.main_path, "/live/main") && !strcmp(g_dj_manual.sub_path, "/live/sub") &&
           !find("Device channel", 0) && find("Search settings", 1), "Save: channel 3, the paths; the page closes");
-    click_text("Manual add");
+    click_chan_icon(3, CH_OP, 1);
     lv_obj_t *dd = dd_near("Channel");
     if (dd) {
         lv_dropdown_set_selected(dd, 0);
@@ -11515,7 +11585,7 @@ static int shots_4(void)
             shot("live-empty-plus-hover");
             click_at(x, y);
             run(100);
-            CHECK(find("Manual add", 1) && !find("Camera address", 1), "the + opens Channels, not the add window");
+            CHECK(find("Set password", 1) && !find("Camera address", 1), "the + opens Channels, not the add window");
             shot("channels-from-plus");
             button(BTN_RIGHT);
             run(100);

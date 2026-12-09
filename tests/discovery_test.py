@@ -312,8 +312,55 @@ def main():
         check(ch == {"02:00:00:00:00:10": 2, "02:00:00:00:00:11": 3, "02:00:00:00:00:12": 4, "02:00:00:00:00:13": 5},
               "devices know their channels: %s" % ch)
 
+        # Set password: a wrong password now refused (no other protocol
+        # tried); a protocol the device did not answer said; then every
+        # device over its protocol, the channels using it following; back.
+        NEW = "N3w-pass!"
+        st, doc, raw = api.job("POST", "/api/v1/discovery/password",
+                               {"devices": ["02:00:00:00:00:13"], "protocol": "netip", "password": "wrong",
+                                "new_password": NEW})
+        raw_all += raw
+        r = doc["results"][0]
+        check(not r["ok"] and r.get("error") == "auth" and r.get("protocol") == "netip",
+              "password, wrong one now: refused (%s)" % r)
+        st, doc, raw = api.job("POST", "/api/v1/discovery/password",
+                               {"devices": ["02:00:00:00:00:11"], "protocol": "onvif", "password": PW, "new_password": NEW})
+        raw_all += raw
+        r = doc["results"][0]
+        check(not r["ok"] and "did not answer" in r.get("message", ""), "password over a protocol it did not answer (%s)" % r)
+        devs4 = ["02:00:00:00:00:10", "02:00:00:00:00:11", "02:00:00:00:00:12", "02:00:00:00:00:13"]
+        st, doc, raw = api.job("POST", "/api/v1/discovery/password",
+                               {"devices": devs4, "protocol": "auto", "password": PW, "new_password": NEW})
+        raw_all += raw
+        got = {r["device"]: (r["ok"], r.get("protocol"), r.get("message", "")) for r in doc["results"]}
+        check(got.get("02:00:00:00:00:10", (0, ""))[:2] == (True, "netip") and
+              got.get("02:00:00:00:00:11", (0, ""))[:2] == (True, "dhip") and
+              got.get("02:00:00:00:00:12", (0, ""))[:2] == (True, "onvif") and
+              got.get("02:00:00:00:00:13", (0, ""))[:2] == (True, "netip") and
+              "channel 2 uses it now" in got["02:00:00:00:00:10"][2] and "channel 3 uses it now" in got["02:00:00:00:00:11"][2],
+              "password set on all four, each over its protocol, their channels with it: %s" % got)
+        log1 = open(os.path.join(tmp, "fake1.log")).read() + open(os.path.join(tmp, "fake2.log")).read()
+        check("netip password changed" in log1 and "dahua password changed" in log1 and "onvif password changed" in log1,
+              "the devices took it")
+        with open(cfg) as f:
+            saved = f.read()
+        check(NEW not in saved and NEW.encode() not in raw_all, "the new password nowhere in the file or the answers")
+        if vigil_secret.HAVE:
+            key = vigil_secret.read_key(os.path.join(os.path.dirname(cfg), "vigil.key"))
+            items = re.split(r"^  - ", saved.split("\ncameras:\n", 1)[1].split("\n\n", 1)[0], flags=re.M)[1:]
+            pws = [re.search(r'\n    password: "([^"]*)"\n', it).group(1) for it in items]
+            opened = [vigil_secret.open_value(key, "config:cameras[%d].password" % i, v) if v else ""
+                      for i, v in enumerate(pws)]
+            check(opened[0] == "k33p-Old" and all(v == NEW for v in opened[1:5]),
+                  "the channels' passwords are the new one, the other camera's kept: %s" %
+                  ["NEW" if v == NEW else "PW" if v == PW else v for v in opened])
+        st, doc, raw = api.job("POST", "/api/v1/discovery/password",
+                               {"devices": devs4, "password": NEW, "new_password": PW})
+        raw_all += raw
+        check(all(r["ok"] for r in doc["results"]), "and back: %s" % [(r["device"], r.get("message")) for r in doc["results"]])
+
         # A device entered by hand: tested, then put on a channel.
-        refused = 4
+        refused = 5                     # the 4 wrong passwords of Change IP, and Set password's
         if clip:
             def test(dev):
                 st, doc, raw = api.job("POST", "/api/v1/devices/test", dev)

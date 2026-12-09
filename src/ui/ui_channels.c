@@ -85,7 +85,7 @@ typedef struct {
     int            sec;             /* the cameras section */
     lv_obj_t      *kb;
     lv_obj_t      *proto, *search, *status, *user, *pass, *hint;
-    lv_obj_t      *add, *chip, *mass, *autoadd, *manual, *all, *show;
+    lv_obj_t      *add, *chip, *mass, *autoadd, *setpw, *all, *show;
     lv_obj_t      *devs, *chans, *empty;
     lv_obj_t      *bw, *chint;      /* the channel pane's bandwidth and hint */
     lv_obj_t      *clr, *del, *ttl, *reorder;
@@ -2203,11 +2203,14 @@ static void mass_cb(lv_event_t *e)
     scan_out_of_the_way(c);
     mass_open(c);
 }
-static void manual_cb(lv_event_t *e)
+static void setpw_open(chans_t *c);
+
+static void setpw_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
+    if (!c->n_checked) return;
     scan_out_of_the_way(c);
-    manual_open(c, -1);
+    setpw_open(c);
 }
 static void autoadd_cb(lv_event_t *e)
 {
@@ -2240,7 +2243,7 @@ static void buttons_sync(chans_t *c)
     if (M()->disc_job && c->jb) busy = (c->jb->running && !scan) || (c->job && c->jb->id != c->job) || c->q_wait;
     enable(c->add, !busy && c->n_checked);
     enable(c->chip, !busy && c->n_checked == 1);
-    enable(c->manual, !busy && M()->disc_assign_manual);
+    enable(c->setpw, !busy && c->n_checked && M()->disc_password);
     enable(c->mass, !busy && M()->disc_scan && c->n_dev);
     enable(c->autoadd, !busy && M()->disc_scan && c->n_dev);
     enable(c->search, M()->disc_scan && (scan ? M()->disc_stop != NULL : !busy && protos_chosen(c)));
@@ -2472,7 +2475,7 @@ void ui_channels_open_at(int target)
     c->chip = toolbar_btn(r1, c, LV_SYMBOL_EDIT, "Change IP...", change_ip_cb);
     c->mass = toolbar_btn(r1, c, LV_SYMBOL_LIST, "Mass change...", mass_cb);
     c->autoadd = toolbar_btn(r1, c, LV_SYMBOL_SHUFFLE, "Auto add all", autoadd_cb);
-    c->manual = toolbar_btn(r1, c, LV_SYMBOL_KEYBOARD, "Manual add", manual_cb);
+    c->setpw = toolbar_btn(r1, c, LV_SYMBOL_EYE_CLOSE, "Set password", setpw_cb);
 
     lv_obj_t *r2 = row_box(sp, VG_SPACE_SM);
     c->all = toolbar_btn(r2, c, LV_SYMBOL_OK, "Select all", select_all_cb);
@@ -2568,7 +2571,7 @@ void ui_channels_open_at(int target)
 
 /* ---- Change IP, Mass change, Auto add ------------------------------------------------------ */
 
-typedef enum { SUB_IP, SUB_MASS, SUB_AUTO } sub_kind_t;
+typedef enum { SUB_IP, SUB_MASS, SUB_AUTO, SUB_PASS } sub_kind_t;
 
 typedef struct {
     chans_t      *c;
@@ -2576,6 +2579,7 @@ typedef struct {
     ui_page_t    *page;
     lv_obj_t     *kb;
     lv_obj_t     *ip, *mask, *gw, *user, *pass;
+    lv_obj_t     *newpw, *confirm, *eye, *proto;   /* SUB_PASS */
     lv_obj_t     *run, *preview, *status, *table;
     lv_timer_t   *timer;
     unsigned      job;
@@ -2605,7 +2609,7 @@ static void sub_results(sub_t *s)
     lv_obj_t *h = trow(t, 1);
     tcell(h, "Device", 150, UI_C(TEXT2));
     tcell(h, "Address", 130, UI_C(TEXT2));
-    tcell(h, s->kind == SUB_AUTO ? "Channel" : "New address", 130, UI_C(TEXT2));
+    if (s->kind != SUB_PASS) tcell(h, s->kind == SUB_AUTO ? "Channel" : "New address", 130, UI_C(TEXT2));
     tcell(h, "Protocol", 80, UI_C(TEXT2));
     tcell(h, "Result", 0, UI_C(TEXT2));
     for (int i = 0; i < j->n; ++i) {
@@ -2616,7 +2620,7 @@ static void sub_results(sub_t *s)
         snprintf(ch, sizeof ch, "%d", r->channel);
         tcell(row, r->key, 150, UI_C(TEXT));
         tcell(row, r->ip, 130, UI_C(TEXT));
-        tcell(row, s->kind == SUB_AUTO ? (r->channel ? ch : "-") : r->new_ip, 130, UI_C(TEXT));
+        if (s->kind != SUB_PASS) tcell(row, s->kind == SUB_AUTO ? (r->channel ? ch : "-") : r->new_ip, 130, UI_C(TEXT));
         tcell(row, proto_word(r->proto), 80, UI_C(TEXT));
         const char *word = !r->done ? "waiting" : r->msg;
         lv_color_t col = !r->done ? UI_C(TEXT2) : r->ok ? (j->dry_run ? UI_C(TEXT) : UI_C(OK)) : UI_C(BAD);
@@ -2658,7 +2662,23 @@ static void sub_run(sub_t *s, int dry)
     char err[96] = "";
     const char *user = lv_textarea_get_text(s->user), *pass = lv_textarea_get_text(s->pass);
     int id = -1;
-    if (s->kind == SUB_AUTO) {
+    if (s->kind == SUB_PASS) {
+        const char *np = lv_textarea_get_text(s->newpw);
+        int shown = !lv_textarea_get_password_mode(s->newpw);
+        if (!np[0]) {
+            ui_toast(UI_TOAST_WARN, "Type the new password");
+            return;
+        }
+        if (!shown && strcmp(np, lv_textarea_get_text(s->confirm))) {
+            ui_toast(UI_TOAST_WARN, "The new password and its confirmation differ");
+            return;
+        }
+        static const unsigned protos[] = { 0, UI_DISC_NETIP, UI_DISC_DHIP, UI_DISC_ONVIF };
+        uint32_t sel = lv_dropdown_get_selected(s->proto);
+        const char *keys[UI_DISC_MAX];
+        for (int i = 0; i < s->n; ++i) keys[i] = s->items[i].key;
+        id = M()->disc_password(keys, s->n, protos[sel < 4 ? sel : 0], user, pass, np, err, sizeof err);
+    } else if (s->kind == SUB_AUTO) {
         id = M()->disc_autoadd ? M()->disc_autoadd(user, pass, err, sizeof err) : -1;
     } else {
         const char *start = s->kind == SUB_MASS ? lv_textarea_get_text(s->ip) : "";
@@ -2767,6 +2787,55 @@ static void change_ip_open(chans_t *c, int i)
     s->mask = labelled(p->body, p, s->kb, "Subnet mask", d->mask[0] ? d->mask : "255.255.255.0", 0, IP_CHARS, 15);
     s->gw = labelled(p->body, p, s->kb, "Gateway", d->gateway, 0, IP_CHARS, 15);
     sub_finish(s, "Change");
+}
+
+/* The new password shown as typed (no confirmation needed then, greyed),
+ * or hidden again. */
+static void eye_cb(lv_event_t *e)
+{
+    sub_t *s = lv_event_get_user_data(e);
+    int show = lv_textarea_get_password_mode(s->newpw);
+    lv_textarea_set_password_mode(s->newpw, !show);
+    if (show) lv_obj_add_state(s->confirm, LV_STATE_DISABLED);
+    else lv_obj_remove_state(s->confirm, LV_STATE_DISABLED);
+    lv_label_set_text(ui_btn_label(s->eye), show ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN);
+}
+
+static void setpw_open(chans_t *c)
+{
+    sub_t *s = sub_open(c, SUB_PASS, "Set password");
+    if (!s) return;
+    ui_page_t *p = s->page;
+    for (int i = 0; i < c->n_dev; ++i)
+        if (is_checked(c, c->dev[i].key)) snprintf(s->items[s->n++].key, sizeof s->items[0].key, "%s", c->dev[i].key);
+    char about[240];
+    snprintf(about, sizeof about, "The password of the user below, on the %d device%s checked: they are signed in to "
+             "with that user and the password they have now. A channel using one of them with that user "
+             "takes the new password too.", s->n, s->n == 1 ? "" : "s");
+    lv_obj_t *l = ui_label(p->body, about, VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_t *r = row_box(p->body, VG_SPACE_LG);
+    lv_obj_t *nl = ui_label(r, "New password", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(nl, UI_PX(220));
+    s->newpw = field(r, p, s->kb, "", 320, 1, NULL, 127);
+    s->eye = ui_btn(r, LV_SYMBOL_EYE_OPEN, NULL);
+    lv_obj_add_event_cb(s->eye, eye_cb, LV_EVENT_CLICKED, s);
+    lv_group_add_obj(p->group, s->eye);
+    s->confirm = labelled(p->body, p, s->kb, "Confirm", "", 1, NULL, 127);
+    lv_obj_t *pr = row_box(p->body, VG_SPACE_LG);
+    lv_obj_t *pl = ui_label(pr, "Protocol", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(pl, UI_PX(220));
+    s->proto = lv_dropdown_create(pr);
+    lv_dropdown_set_options(s->proto, "Auto (by preference)\nNETIP\nDHIP (Dahua)\nONVIF");
+    lv_obj_set_width(s->proto, UI_PX(320));
+    ui_focus_style(s->proto);
+    lv_group_add_obj(p->group, s->proto);
+    sub_finish(s, "Set password");
+    /* The user and the password now, from the Search pane's: named so. */
+    lv_obj_t *ur = lv_obj_get_parent(s->user), *wr = lv_obj_get_parent(s->pass);
+    lv_label_set_text(lv_obj_get_child(ur, 0), "User");
+    lv_label_set_text(lv_obj_get_child(wr, 0), "Password now");
 }
 
 static void mass_open(chans_t *c)

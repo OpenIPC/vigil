@@ -26,6 +26,7 @@
 #include "vg_qos.h"
 #include "log.h"
 #include "schema.h"
+#include "secret.h"
 #include "source.h"
 #include "vg_random.h"
 
@@ -339,6 +340,7 @@ typedef struct {
     int              channel, dry_run, replace;
     unsigned         proto;
     disc_manual_t    manual;        /* TEST, and ASSIGN with is_manual */
+    char             newpw[CAM_PASS_MAX];   /* PASSWORD */
     int              is_manual;
     int              is_edit, keep; /* ASSIGN: channel's camera edited; keep: its URLs */
 } job_args_t;
@@ -1894,6 +1896,88 @@ static void run_edit(job_args_t *a)
     job_msg("%s", r.msg);
 }
 
+/* The cameras whose device is `d` and user `user` take `newpw` (the
+ * configuration saved once); the channels changed (1-based) into `chs`.
+ * Their count, or -1 (not saved). */
+static int follow_password(const disc_device_t *d, const char *user, const char *newpw, int *chs, int max)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    int n = 0;
+    for (int i = 0; i < c->n_cameras && i < CHANNEL_MAX; ++i) {
+        cam_addr_t *a = &c->cameras[i].addr;
+        const char *u = a->user[0] ? a->user : "admin";
+        if (!a->protocol[0] || strcmp(a->host, d->ip) || strcmp(u, user)) continue;
+        snprintf(a->password, sizeof a->password, "%s", newpw);
+        if (n < max) chs[n] = i + 1;
+        ++n;
+    }
+    int rc = n;
+    if (n) {
+        schema_errors_t e = { 0 };
+        config_rc_t r = config_replace(c, &e);
+        if (r != CONFIG_OK && r != CONFIG_EUNSYNCED) rc = -1;
+    }
+    secret_wipe(c, sizeof *c);
+    free(c);
+    return rc;
+}
+
+static void run_password(job_args_t *a)
+{
+    static const unsigned can = DISC_NETIP | DISC_DHIP | DISC_ONVIF;
+    const char *user = a->user[0] ? a->user : "admin";
+    for (int i = 0; i < a->n && !g_stop; ++i) {
+        disc_result_t r = { 0 };
+        disc_device_t d;
+        snprintf(r.key, sizeof r.key, "%s", a->items[i].key);
+        job_msg("%d of %d", i + 1, a->n);
+        if (!table_find(a->items[i].key, &d)) {
+            r.rc = DISC_EINVAL;
+            snprintf(r.msg, sizeof r.msg, "not found (search again)");
+        } else {
+            snprintf(r.ip, sizeof r.ip, "%s", d.ip);
+            unsigned order[DISC_NPROTO];
+            int no = proto_order(&d, a->proto, order), tried = 0;
+            r.rc = DISC_EUNSUPPORTED;
+            snprintf(r.msg, sizeof r.msg, "%s", a->proto ? "it did not answer that protocol" : "no protocol it answered can set it");
+            for (int p = 0; p < no; ++p) {
+                if (!(order[p] & can)) continue;
+                char err[96] = "";
+                ++tried;
+                r.proto = order[p];
+                r.rc = order[p] == DISC_NETIP  ? disc_netip_set_password(&d, user, a->pass, a->newpw, err, sizeof err)
+                     : order[p] == DISC_DHIP   ? disc_dahua_set_password(&d, user, a->pass, a->newpw, err, sizeof err)
+                                               : disc_onvif_set_password(&d, user, a->pass, a->newpw, err, sizeof err);
+                snprintf(r.msg, sizeof r.msg, "%s", err);
+                /* A wrong password is wrong over the others too (and
+                 * counts toward a lock-out): no other is tried. */
+                if (r.rc == DISC_OK || r.rc == DISC_EAUTH || r.rc == DISC_EINVAL) break;
+            }
+            (void)tried;
+            if (r.rc == DISC_OK) {
+                int chs[4], k = follow_password(&d, user, a->newpw, chs, 4);
+                if (k > 0) {
+                    size_t l = (size_t)snprintf(r.msg, sizeof r.msg, "set; channel");
+                    for (int j = 0; j < k && j < 4 && l < sizeof r.msg; ++j)
+                        l += (size_t)snprintf(r.msg + l, sizeof r.msg - l, "%s %d", j ? "," : "", chs[j]);
+                    if (l < sizeof r.msg) snprintf(r.msg + l, sizeof r.msg - l, " uses it now");
+                    r.channel = chs[0];
+                } else if (k < 0) {
+                    snprintf(r.msg, sizeof r.msg, "set; its channel's password not saved: change it there");
+                } else {
+                    snprintf(r.msg, sizeof r.msg, "set");
+                }
+            }
+        }
+        r.done = 1;
+        job_result(i, &r);
+    }
+    wipe(a->newpw, sizeof a->newpw);
+    job_msg("done");
+}
+
 static void *job_main(void *arg)
 {
     job_args_t *a = arg;
@@ -1908,6 +1992,7 @@ static void *job_main(void *arg)
         else run_assign(a);
         break;
     case DISC_JOB_AUTOADD: run_autoadd(a); break;
+    case DISC_JOB_PASSWORD: run_password(a); break;
     default: break;
     }
     wipe(a, sizeof *a);
@@ -1968,6 +2053,28 @@ int disc_ip_job(const disc_ip_item_t *items, int n, const char *start, const cha
     snprintf(a->start, sizeof a->start, "%s", start ? start : "");
     snprintf(a->mask, sizeof a->mask, "%s", mask);
     snprintf(a->gw, sizeof a->gw, "%s", gw ? gw : "");
+    return job_start(a);
+}
+
+int disc_password_job(const char *const *keys, int n, unsigned proto, const char *user, const char *pass,
+                      const char *newpw)
+{
+    if (n < 1 || n > DISC_JOB_MAX || !keys || !newpw || !*newpw || strlen(newpw) >= CAM_PASS_MAX ||
+        (proto & (proto - 1)) || (proto && !(proto & (DISC_NETIP | DISC_DHIP | DISC_ONVIF)))) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (int i = 0; i < n; ++i)
+        if (!keys[i] || !*keys[i] || strlen(keys[i]) >= sizeof ((disc_ip_item_t *)0)->key) {
+            errno = EINVAL;
+            return -1;
+        }
+    job_args_t *a = args_new(DISC_JOB_PASSWORD, user, pass);
+    if (!a) return -1;
+    for (int i = 0; i < n; ++i) snprintf(a->items[i].key, sizeof a->items[i].key, "%s", keys[i]);
+    a->n = n;
+    a->proto = proto;
+    snprintf(a->newpw, sizeof a->newpw, "%s", newpw);
     return job_start(a);
 }
 

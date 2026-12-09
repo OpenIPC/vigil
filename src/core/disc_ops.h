@@ -110,6 +110,18 @@ disc_rc_t disc_dahua_set_ip(const disc_device_t *d, const char *ip, const char *
 disc_rc_t disc_netip_tcp_set_ip(const disc_device_t *d, const char *ip, const char *mask, const char *gw,
                                 const char *user, const char *pass, char *err, size_t errcap);
 
+/* A camera's password, for the user logged in as (`user`, `pass`: the
+ * one it has now) to `newpw`: NETIP ModifyPassword, Dahua RPC2
+ * userManager.modifyPassword, ONVIF SetUser. DISC_OK, DISC_EAUTH (the
+ * password now is wrong, or the user may not), or another failure, with
+ * `err`. */
+disc_rc_t disc_netip_set_password(const disc_device_t *d, const char *user, const char *pass, const char *newpw,
+                                  char *err, size_t errcap);
+disc_rc_t disc_dahua_set_password(const disc_device_t *d, const char *user, const char *pass, const char *newpw,
+                                  char *err, size_t errcap);
+disc_rc_t disc_onvif_set_password(const disc_device_t *d, const char *user, const char *pass, const char *newpw,
+                                  char *err, size_t errcap);
+
 /* Exposed for tests: the WS-Security header for user/pass at `created`
  * ("2026-11-26T12:00:00Z") with the raw 16-byte `nonce`. */
 int disc_wsse_header(const char *user, const char *pass, const char *created, const unsigned char nonce[16],
