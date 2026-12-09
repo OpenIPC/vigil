@@ -44,7 +44,8 @@ void hal_zero_stop(void);
 /* One JPEG of the w x h picture in y, u, v (4:2:0 planes, full-range
  * JFIF YCbCr as given: nothing is converted), at `quality` (1..100, IJG's
  * scale, as near as the encoder has it). 0 with *out (malloc'd) and
- * *len, or -1: the caller encodes it itself. The first call may set the
+ * *len; -1: the caller encodes it itself (and may stop asking); -2: not
+ * this size (another may be taken), the caller encodes this one itself. The first call may set the
  * encoder up for that size (a later one of another size sets it up
  * again), hal_zero_jpeg_release gives that back. Any one thread at a time. */
 int  hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,

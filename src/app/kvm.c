@@ -412,7 +412,9 @@ static int hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, siz
 {
     pthread_mutex_lock(&g_hwj);
     int rc = g_hwj_failed ? -1 : hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
-    if (rc < 0 && !g_hwj_failed) {
+    /* -2: not this size (an encoder that takes multiples of 16): this
+     * picture in software, the encoder kept for the others. */
+    if (rc < 0 && rc != -2 && !g_hwj_failed) {
         g_hwj_failed = 1;
         vg_log("kvm: the platform's JPEG encoder refused a %ux%u picture; encoding in software", p->w, p->h);
     }

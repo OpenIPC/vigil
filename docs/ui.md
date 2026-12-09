@@ -306,7 +306,7 @@ rests on the toolbar itself; moving or a click brings it back.
 ### Digital zoom
 
 Where the platform can crop a tile's picture (`hal_caps()->zoom`:
-SigmaStar, hi3536dv100, Rockchip; `model->zoom`), a camera's picture can
+SigmaStar, hi3536dv100, Rockchip, Novatek; `model->zoom`), a camera's picture can
 be enlarged on the screen. It is the display's crop alone: what is
 decoded, recorded and served stays the whole picture.
 
