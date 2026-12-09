@@ -306,10 +306,15 @@ static char *center_json(const akey_t *k, const char *state, time_t t)
     return s;
 }
 
-static void hook_add(todo_t *todo, const akey_t *k, int stop, time_t t)
+/* 0, or -1 when this pass has no room left for it (said in the log). */
+static int hook_add(todo_t *todo, const akey_t *k, int stop, time_t t)
 {
     deferred_t *d = todo_add(todo, D_HOOK);
-    if (!d) return;
+    if (!d) {
+        vg_log("alarm: too many actions at once: webhook %s for %s on CAM%d not sent", k->hook,
+               stop ? "a stop" : "a start", k->e.ch + 1);
+        return -1;
+    }
     snprintf(d->a, sizeof d->a, "%s", k->hook);
     d->ev.id = k->e.id;
     d->ev.src = k->e.src;
@@ -317,6 +322,7 @@ static void hook_add(todo_t *todo, const akey_t *k, int stop, time_t t)
     d->ev.stop = stop;
     d->ev.time = t;
     snprintf(d->ev.detail, sizeof d->ev.detail, "%s", k->e.detail);
+    return 0;
 }
 
 static void mail_add(const akey_t *k, time_t t, const char *who)
@@ -441,10 +447,11 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
             acts |= ALARM_ACT_CENTER;
         }
     }
+    /* The stop is sent only for a start that went out. */
     if (rule->hook[0] && g_ops.hook) {
         snprintf(k->hook, sizeof k->hook, "%s", rule->hook);
-        hook_add(todo, k, 0, t);
-        acts |= ALARM_ACT_HOOK;
+        if (hook_add(todo, k, 0, t) == 0) acts |= ALARM_ACT_HOOK;
+        else k->hook[0] = 0;
     }
     if (rule->ptz_camera > 0 && rule->ptz_preset[0] && g_ops.ptz_goto) {
         deferred_t *d = todo_add(todo, D_PTZ);

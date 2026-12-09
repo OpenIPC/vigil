@@ -4811,7 +4811,7 @@ static int exists_in(const char *dir, const char *name)
 /* ---- alarm rules (alarm.h) ------------------------------------------------------------ */
 
 static struct {
-    char log[64][160];
+    char log[512][160];
     int  n;
     int  buzzer;
 } g_alm;
@@ -4819,7 +4819,7 @@ static struct {
 static void alm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void alm_log(const char *fmt, ...)
 {
-    if (g_alm.n == 64) return;
+    if (g_alm.n == 512) return;
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(g_alm.log[g_alm.n++], sizeof g_alm.log[0], fmt, ap);
@@ -5203,6 +5203,31 @@ static void test_alarms(void)
               strspn(c3.alarm_rule[0].day[6], "A") == CONFIG_DAY_SLOTS,
           "a rule's defaults: enabled, a message, armed all week");
     cJSON_Delete(j);
+
+    /* A pass with more actions than it has room for (every channel's
+     * motion at once, five actions each): a webhook whose start was not
+     * sent sends no stop either; the starts that went out get theirs. */
+    {
+        static vigil_config_t c4;
+        config_defaults(&c4);
+        config_alarm_rule_t *h = alm_rule(&c4, "motion", 0);
+        h->center = h->telegram = h->snapshot = 1;
+        h->ptz_camera = 1;
+        snprintf(h->ptz_preset, sizeof h->ptz_preset, "1");
+        snprintf(h->hook, sizeof h->hook, "ha");
+        alarm_apply(&c4);
+        time_t t4 = t + 100000;
+        g_alm.n = 0;
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_START, NULL, t4);
+        alarm_process(t4);
+        int starts = alm_count("hook ha start ");
+        g_alm.n = 0;
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t4 + 5);
+        alarm_process(t4 + 5);
+        int stops = alm_count("hook ha stop ");
+        CHECK(starts > 0 && starts < CHANNEL_MAX && stops == starts,
+              "a full pass: %d webhook starts sent, %d stops (as many)", starts, stops);
+    }
 
     /* Recording kept on in the motion hours. */
     rec_sched_alarm(5, t + 10);
