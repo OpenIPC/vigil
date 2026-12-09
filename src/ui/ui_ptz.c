@@ -878,10 +878,13 @@ static void utc_status(void)
     if (!P.coax_built) {
         snprintf(t, sizeof t, "No UTC control now: no camera signal, or its format has none");
         c = UI_C(WARN);
-    } else if (l.seq && l.cmd >= 0 && l.cmd < UI_COAX_CMDS) {
+    } else if (l.seq && l.cmd >= 0 && l.cmd < UI_COAX_CMDS &&
+               (!strcmp(l.state, "refused") || !strcmp(l.state, "failed"))) {
+        /* Only what went wrong: a command sent shows on the camera's
+         * picture, and a line for each one was noise. */
         snprintf(t, sizeof t, "%s%s%s %s", l.protocol[0] ? l.protocol : "", l.protocol[0] ? ": " : "",
                  k_coax_word[l.cmd], l.state);
-        if (!strcmp(l.state, "refused") || !strcmp(l.state, "failed")) c = UI_C(BAD);
+        c = UI_C(BAD);
     } else {
         snprintf(t, sizeof t, "Up the coax to the camera: its own menu, lens and presets");
     }

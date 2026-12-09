@@ -562,6 +562,29 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { window.confirm = () => true;"
              " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
         check(wait_for(lambda: file_config().get("p2p") == [], 8), "browser: P2P network removed")
+        # Webhooks: one added through its form, listed; its token sealed; removed after the question
+        c.js("location.hash = '#/settings/network/hooks'")
+        check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No webhook yet/.test(p.textContent))", 10),
+              "browser: Webhooks, none yet")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add webhook').click()")
+        c.wait("!!document.querySelector('.row[data-path=\"hooks[].url\"] input, .row[data-path=\"url\"] input')")
+        c.js("(() => { const q = (k) => document.querySelector('.row[data-path=\"hooks[].' + k + '\"] input, .row[data-path=\"' + k + '\"] input');"
+             " const set = (k, v) => { q(k).value = v; q(k).dispatchEvent(new Event('input')); };"
+             " set('name', 'ha'); set('url', 'http://127.0.0.1:9/api/webhook/{event}'); set('token', 'HaT0kenXyz');"
+             " const a = document.querySelector('.row[data-path=\"hooks[].auth\"] select, .row[data-path=\"auth\"] select');"
+             " a.value = 'bearer'; a.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        listed = c.wait("!!document.querySelector('.pane tr[data-hook=\"ha\"]')", 10)
+        fc = file_config() if listed else {}
+        hk = (fc.get("hooks") or [{}])[0]
+        check(listed and hk.get("name") == "ha" and hk.get("auth") == "bearer" and "HaT0kenXyz" not in open(cfg_path).read(),
+              "browser: a webhook added, listed, its token sealed (%s)" % hk)
+        if shots:
+            c.shot(os.path.join(shots, "webui-webhooks-1280x800.png"))
+        c.js("[...document.querySelectorAll('.pane tr[data-hook=\"ha\"] button')].find(b => b.textContent === 'Remove').click()")
+        c.wait("!!document.querySelector('.ask button.danger')")
+        c.js("document.querySelector('.ask button.danger').click()")
+        check(wait_for(lambda: not file_config().get("hooks"), 8), "browser: the webhook removed after the question")
         # Ethernet's IP aliases: the addresses in force, Add checked, the save refused on a host vigild does not manage
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("[...document.querySelectorAll('h4')].some(x => x.textContent === 'IP aliases') &&"
@@ -600,9 +623,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " s.dispatchEvent(new Event('change')); })()")
         moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
         check(moved == "1,1", "browser: CAM2's sub-stream and snapshots go along with its main stream (%s)" % moved)
+        # the second target's size limit
+        c.js("(() => { const i = document.querySelector('input[data-target=\"second\"]'); i.value = '25';"
+             " i.dispatchEvent(new Event('change')); })()")
         if shots:
             c.shot(os.path.join(shots, "webui-disk-groups-1280x800.png"))
         c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        def size_of(tid):
+            t = [x for x in (file_config().get("record_targets") or []) if x.get("id") == tid]
+            return t[0].get("size_gb", 0) if t else None
+        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
+              "browser: second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         def other():
             g = [x for x in (file_config().get("record_groups") or []) if x.get("name") == "other"]
             return g and g[0]
@@ -848,6 +879,33 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         lv.run(3, lambda l: l.last("stats"))
         stt = lv.last("stats")
         check(stt and len(stt["tiles"]) == 2 and stt["tiles"][0]["fps"] > 10, "/live: stats (%s)" % stt)
+
+        # a camera whose sub-stream session gives no video: a grid's tile,
+        # opened before either stream was known, goes to the main stream
+        cam3 = free_port()
+        c3 = subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
+                               "--port", str(cam3), "--sub-stall"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+        try:
+            cams_before = file_config()["cameras"]
+            time.sleep(0.5)
+            st, _ = web.api("PUT", "/config/cameras", cams_before + [
+                {"url": "netip://admin:@127.0.0.1:%d/?stream=main" % cam3, "name": "Dvr"}])
+            check(st == 200, "a third camera, its sub-stream without video (%s)" % st)
+            lv.tiles[2] = {"init": None, "frags": [], "msgs": []}
+            lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "main"},
+                     {"id": 2, "camera": 3, "stream": "sub"}], codecs=("h264", "h265"))
+            lv.run(15, lambda l: len(l.tiles[2]["frags"]) > 25)
+            tr = [m for m in lv.tiles[2]["msgs"] if m["type"] == "track"]
+            check(tr and tr[-1]["stream"] == "main" and len(lv.tiles[2]["frags"]) > 25,
+                  "/live: a sub-stream without video: the tile plays the main stream (%s, %d frames)"
+                  % (tr[-1] if tr else None, len(lv.tiles[2]["frags"])))
+            lv.play([{"id": 0, "camera": 1, "stream": "sub"}, {"id": 1, "camera": 2, "stream": "main"}],
+                    codecs=("h264", "h265"))
+            st, _ = web.api("PUT", "/config/cameras", cams_before)
+            check(st == 200, "... and the third camera taken away (%s)" % st)
+        finally:
+            c3.kill()
 
         # the limit of browsers
         st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=1))

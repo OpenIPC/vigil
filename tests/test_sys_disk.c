@@ -87,6 +87,8 @@ static void setup(void)
     /* flash, an empty card reader, a blank disk, a 5 TiB disk */
     fake_file("/sys/block/mtdblock0/size", "512\n");
     fake_file("/sys/block/loop0/size", "0\n");
+    fake_file("/sys/block/romblock3/size", "10240\n");     /* OpenIPC's read-only flash partitions */
+    fake_file("/sys/block/romblock3/removable", "0\n");
     fake_file("/sys/block/sdb/size", "0\n");
     fake_file("/sys/block/sdc/size", "262144\n");
     /* A SATA disk: libata's SCSI vendor field is "ATA", padded. */
@@ -111,7 +113,8 @@ static void test_list(void)
     sys_disk_t d[SYS_DISK_MAX];
     int n = sys_disk_list(d, SYS_DISK_MAX, "/mnt/sda1/rec");
     CHECK(n == 8, "8 devices listed (no flash or loop): %d", n);
-    CHECK(!get(d, n, "mtdblock0") && !get(d, n, "loop0"), "flash and loop are not listed");
+    CHECK(!get(d, n, "mtdblock0") && !get(d, n, "romblock3") && !get(d, n, "loop0"),
+          "flash (mtdblock, romblock) and loop are not listed");
     const sys_disk_t *a = get(d, n, "sda"), *a1 = get(d, n, "sda1");
     CHECK(a && !a->is_part && a->size == 262144ull * 512 && !strcmp(a->model, "SanDisk Cruzer Blade") &&
           a->removable && !strcmp(a->state, "recording"), "sda: %s, %s", a ? a->model : "", a ? a->state : "");

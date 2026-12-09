@@ -226,13 +226,14 @@ enum {
     CHMODE_CAP_CAM_EVENTS = 1u << 4,    /* events the camera reports */
     CHMODE_CAP_COAX = 1u << 5,          /* its controls up the coax (UTC: OSD menu, lens) */
     CHMODE_CAP_PICTURE = 1u << 6,       /* its picture adjusted in the decoder chip */
-    CHMODE_CAPS = 7,
+    CHMODE_CAP_SIGNAL = 1u << 7,        /* its signal kind (AHD, CVI, TVI, CVBS) chosen in the chip */
+    CHMODE_CAPS = 8,
     CHMODE_CAP_IP = (1u << 5) - 1,
     CHMODE_CAP_ANALOG = 0,
 };
 
 unsigned    chmode_caps(int analog);
-/* "analytics", "camset", "ptz", "talk", "camera_events", "coax", "picture"
+/* "analytics", "camset", "ptz", "talk", "camera_events", "coax", "picture", "signal"
  * (bit index i). */
 const char *chmode_cap_key(int i);
 /* What a channel without capability bit `cap` lacks, in words: "no camera

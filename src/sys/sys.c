@@ -251,10 +251,20 @@ static long long mono_ms(void)
 
 /* posix_spawn rather than fork: vigild has many threads, and the child
  * of a fork may only call async-signal-safe functions before exec. */
+static __thread const int *t_cancel;
+
+void sys_run_cancel_on(const int *flag) { t_cancel = flag; }
+
+int sys_run_cancelled(void) { return t_cancel && __atomic_load_n(t_cancel, __ATOMIC_RELAXED); }
+
 static int real_run(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap)
 {
     char prog[512];
     if (cap) out[0] = 0;
+    if (sys_run_cancelled()) {
+        snprintf(out, cap, "stopped");
+        return 125;
+    }
     /* Under a test's root the U-Boot tools are that root's own, never the
      * host's: theirs would read and write the build machine's environment. */
     if (sys_root()[0] && (!strcmp(argv[0], "fw_printenv") || !strcmp(argv[0], "fw_setenv"))) {
@@ -311,15 +321,19 @@ static int real_run(const char *const *argv, const char *input, int timeout_s, c
     close(ip[1]);
     size_t got = 0;
     long long deadline = mono_ms() + (long long)(timeout_s > 0 ? timeout_s : 30) * 1000;
-    int timed_out = 0;
+    int timed_out = 0, cancelled = 0;
     for (;;) {
         long long left = deadline - mono_ms();
         if (left <= 0) {
             timed_out = 1;
             break;
         }
+        if (sys_run_cancelled()) {
+            timed_out = cancelled = 1;
+            break;
+        }
         struct pollfd pfd = { op[0], POLLIN, 0 };
-        int pr = poll(&pfd, 1, (int)(left > 1000 ? 1000 : left));
+        int pr = poll(&pfd, 1, (int)(left > 200 ? 200 : left));
         if (pr < 0 && errno == EINTR) continue;
         if (pr <= 0) continue;
         char buf[512];
@@ -345,6 +359,7 @@ static int real_run(const char *const *argv, const char *input, int timeout_s, c
             }
         }
     }
+    if (cancelled) return 125;
     if (timed_out) return 124;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }

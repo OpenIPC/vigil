@@ -36,7 +36,8 @@ typedef struct {
      * `input` on its stdin (NULL: nothing). stdout and stderr go to `out`
      * (cut at `cap`, NUL-terminated). Returns the exit status, 124 after
      * `timeout_s` (the program is killed), 127 when it is not there, -1
-     * when it could not be started. */
+     * when it could not be started; 125 when the calling thread's cancel
+     * flag (sys_run_cancel_on) was set meanwhile (the program is killed). */
     int (*run)(const char *const *argv, const char *input, int timeout_s, char *out, size_t cap);
     /* Is program `name` there (in /sbin, /usr/sbin, /bin, /usr/bin)? */
     int (*have)(const char *name);
@@ -122,5 +123,11 @@ int sys_write(const char *path, const char *data, size_t len, mode_t mode, char 
 
 /* Cut trailing newlines and blanks off `s`. */
 void sys_trim(char *s);
+
+/* The calling thread's programs (run) are killed, and none started, once
+ * *flag is set (read atomically; NULL: never): a worker's stop flag, so
+ * a stop does not wait for a slow peer. sys_run_cancelled: it is set. */
+void sys_run_cancel_on(const int *flag);
+int  sys_run_cancelled(void);
 
 #endif /* SYS_H */

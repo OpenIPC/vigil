@@ -935,6 +935,10 @@ static void pool_cfg_of(const tgt_t *t, const rec_target_cfg_t *tc, const char *
     *pc = g.cfg.pool;
     snprintf(pc->path, sizeof pc->path, "%s", path);
     pc->readonly = tc->role == REC_ROLE_READONLY;
+    if (tc->size_mb) {
+        pc->pool_mb = tc->size_mb;
+        pc->shrink = 1;
+    }
     (void)t;
     for (int q = 0; q < REC_QUOTAS; ++q)
         for (int k = 0; k < REC_STREAMS; ++k)
@@ -1252,8 +1256,10 @@ static void *writer_main(void *arg)
 
         time_t now = time(NULL);
         if (newcfg) {
+            /* Its own size changed: mounted again, which holds the pool to
+             * it (cut, or grown); rec_pool_update changes neither. */
             if (!want_used || !used || !same_place(&want, &tc) || want_rootfs != allow_rootfs ||
-                strcmp(want.id, tc.id)) {
+                strcmp(want.id, tc.id) || want.size_mb != tc.size_mb) {
                 unmount(t);
                 rec_pool_abandon(&t->pool);         /* nothing of the old place stays in the queries */
                 t->told = 0;
@@ -1841,6 +1847,9 @@ static void target_status(int slot, rec_target_status_t *o)
         for (int l = 0; l < LANES; ++l)
             if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
     o->writing = rec_ids_bits_chan(o->writing);
+    /* As set (a whole number of GB, which the editors show back), not the
+     * whole MiB the pool is held to: 1 GB is not 0.999. */
+    o->limit_bytes = t->cfg.size_bytes ? t->cfg.size_bytes : (uint64_t)t->cfg.size_mb << 20;
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
     rec_pool_t *p = &t->pool;
@@ -1878,6 +1887,15 @@ static void target_status(int slot, rec_target_status_t *o)
         }
     }
     pthread_mutex_unlock(&p->mu);
+}
+
+int rec_store_allow_rootfs(void)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int v = g.cfg.allow_rootfs;
+    pthread_mutex_unlock(&g.qmu);
+    return v;
 }
 
 int rec_store_targets(rec_target_status_t *out, int max)

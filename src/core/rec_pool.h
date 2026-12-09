@@ -49,6 +49,10 @@ typedef struct {
     char     path[192];
     unsigned chunk_mb;                  /* for a new pool */
     unsigned pool_mb;                   /* the most the pool may take (0: the target less the reserve) */
+    /* pool_mb is the target's own size (record_targets[].size_gb): a pool
+     * larger than it is cut to it when mounted, the chunks past it deleted
+     * with what they hold. Without it a pool never shrinks. */
+    int      shrink;
     unsigned fragment_s;
     unsigned flush_s;                   /* 0: by the medium (rec_media_flush) */
     unsigned index_save_s;

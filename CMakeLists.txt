@@ -137,6 +137,8 @@ add_library(vigil_core STATIC
   src/core/mp4.c
   src/core/nas_up.c
   src/core/net.c
+  src/core/lldp.c
+  src/core/hook_tmpl.c
   src/core/netip_ctl.c
   src/core/dahua_ctl.c
   src/core/dahua_proto.c
@@ -245,6 +247,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
   src/sys/mgmt_p2p.c
+  src/sys/mgmt_lldp.c
   src/sys/mgmt_reboot.c
   src/sys/mgmt_mode.c
   src/sys/wdog.c
@@ -338,7 +341,7 @@ add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 
-set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/jpeg_enc.c
+set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c
     src/app/talk_local.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.

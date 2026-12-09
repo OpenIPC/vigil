@@ -656,6 +656,30 @@ int disc_same(const disc_device_t *a, const disc_device_t *b)
     return a->ip[0] && !strcmp(a->ip, b->ip);
 }
 
+static unsigned g_order[DISC_NPROTO] = { DISC_NETIP, DISC_DHIP, DISC_ONVIF, DISC_SADP };
+
+void disc_set_order(const unsigned *order)
+{
+    memcpy(g_order, order, sizeof g_order);
+}
+
+/* A protocol's place in the order (lower: preferred); one of several
+ * bits: the best of them. */
+static int rank_of(unsigned bits)
+{
+    for (int i = 0; i < DISC_NPROTO; ++i)
+        if (bits & g_order[i]) return i;
+    return DISC_NPROTO;
+}
+
+/* The answer `x`'s identity is from: its own, else the best it has. */
+static unsigned id_of(const disc_device_t *x)
+{
+    if (x->id_proto) return x->id_proto;
+    int r = rank_of(x->protos);
+    return r < DISC_NPROTO ? g_order[r] : 0;
+}
+
 #define FILL(f) do { if (!d->f[0] && in->f[0]) copy(d->f, sizeof d->f, in->f); } while (0)
 #define FILLN(f) do { if (!d->f && in->f) d->f = in->f; } while (0)
 
@@ -670,14 +694,31 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
         if (in->xaddr[0]) copy(d->xaddr, sizeof d->xaddr, in->xaddr);
         else if (!(in->protos & DISC_ONVIF)) d->xaddr[0] = 0;
     }
+    /* Its vendor, model and name from the most preferred protocol that
+     * answered: a later answer from a better one replaces them. */
+    unsigned did = id_of(d), iid = id_of(in);
+    if (iid && (!did || rank_of(iid) < rank_of(did))) {
+        /* XM's NetCommon names no vendor but "Xiongmai" (the parser's):
+         * an ONVIF or DHIP vendor heard before stays, as one heard after
+         * replaces it (below), whichever answers first. */
+        int placeholder = (in->protos & DISC_NETIP) && !strcmp(in->vendor, "Xiongmai") && d->vendor[0] &&
+                          (did & (DISC_ONVIF | DISC_DHIP));
+        if (in->vendor[0] && !placeholder) copy(d->vendor, sizeof d->vendor, in->vendor);
+        if (in->model[0]) copy(d->model, sizeof d->model, in->model);
+        if (in->name[0]) copy(d->name, sizeof d->name, in->name);
+        d->id_proto = iid;
+    } else if (!d->id_proto) {
+        d->id_proto = did;
+    }
     FILL(mac); FILL(mask); FILL(gateway); FILL(vendor); FILL(model); FILL(name); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
     FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port); FILLN(channels);
     if (in->protos & DISC_SADP) d->inactive = in->inactive;
     if (in->dhcp >= 0) d->dhcp = in->dhcp;
     /* XM's NetCommon names no vendor but "Xiongmai" (set by the parser):
-     * an ONVIF or DHIP vendor is the better word. */
-    if (in->protos & (DISC_ONVIF | DISC_DHIP | DISC_SADP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai"))
+     * an ONVIF or DHIP vendor is the better word. Not SADP's: it says
+     * "Hikvision" for whatever answers it. */
+    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai"))
         copy(d->vendor, sizeof d->vendor, in->vendor);
     d->protos |= in->protos;
     if (in->seen > d->seen) d->seen = in->seen;
@@ -692,7 +733,7 @@ static int same_news(const disc_device_t *a, const disc_device_t *b)
 #define N(f) (a->f == b->f)
     return S(mac) && S(ip) && S(mask) && S(gateway) && N(dhcp) && N(protos) && N(netip_port) && N(http_port) &&
            N(rtsp_port) && N(dh_port) && N(sdk_port) && N(inactive) && N(channels) && S(vendor) && S(model) &&
-           S(name) && S(serial) &&
+           S(name) && S(serial) && N(id_proto) &&
            S(version) && S(xaddr) && S(uuid) && S(iface) && N(scan);
 #undef S
 #undef N

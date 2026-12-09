@@ -180,6 +180,7 @@ static void targets_json(cJSON *d)
         if (t->why[0]) cJSON_AddStringToObject(o, "why", t->why);
         if (t->fault) cJSON_AddStringToObject(o, "alarm", t->fault == 1 ? "no_disk" : "disk_error");
         if (t->since) cJSON_AddNumberToObject(o, "since", (double)t->since);
+        if (t->limit_bytes) cJSON_AddNumberToObject(o, "limit_bytes", (double)t->limit_bytes);
         if (t->pool_id) {
             char id[20];
             snprintf(id, sizeof id, "%016llx", (unsigned long long)t->pool_id);

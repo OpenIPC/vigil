@@ -21,9 +21,11 @@
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_backup.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "hook_tmpl.h"
 #include "sys_disk.h"
 #include "nas_up.h"
 #include "sys_nas.h"
@@ -43,6 +45,7 @@ typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
     J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE, J_SCAN,
+    J_TG_TEST, J_HOOK_TEST,
 } jkind_t;
 
 /* The jobs that change disks: one at a time for a disk, none during a
@@ -130,7 +133,7 @@ static const char *kind_name(jkind_t k)
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
                                      "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
                                      "raid-create", "raid-replace", "raid-remove", "raid-delete",
-                                     "raid-assemble", "nas-probe", "scan" };
+                                     "raid-assemble", "nas-probe", "scan", "telegram-test", "hook-test" };
     return n[k];
 }
 
@@ -168,7 +171,7 @@ static int submit(slot_t *proto)
     s->pub.started = s->pub.finished = 0;
     s->queue = s->kind == J_NTP_SYNC || s->kind == J_NTP_CHECK || s->kind == J_DDNS || s->kind == J_SMTP_TEST ||
                s->kind == J_MAIL || s->kind == J_ALARM || s->kind == J_SMART || s->kind == J_IPCHECK ||
-               s->kind == J_ALIAS ? Q_IO : Q_SLOW;
+               s->kind == J_ALIAS || s->kind == J_TG_TEST || s->kind == J_HOOK_TEST ? Q_IO : Q_SLOW;
     int id = s->pub.id;
     pthread_cond_broadcast(&g_wake);
     pthread_mutex_unlock(&g_lock);
@@ -617,6 +620,38 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         svc_set(&g_svc.smtp, rc == 0, err);
         snprintf(msg, cap, "%s", err);
         if (rc < 0) vg_log("mgmt: mail: %s", err);
+        return rc;
+    }
+    case J_TG_TEST: {
+        vigil_config_t *c;
+        cfg_get(&c);
+        char host[64], text[160];
+        host_get(host, sizeof host);
+        snprintf(text, sizeof text, "vigil on %s: a test message. Telegram settings work.", host);
+        rc = c ? tg_send(&c->telegram, text, NULL, NULL, NULL, err, sizeof err) : -1;
+        free(c);
+        svc_set(&g_svc.telegram, rc == 0, err);
+        snprintf(msg, cap, "%s", err);
+        if (rc < 0) vg_log("mgmt: telegram: %s", err);
+        return rc;
+    }
+    case J_HOOK_TEST: {
+        vigil_config_t *c;
+        cfg_get(&c);
+        const config_hook_t *h = NULL;
+        for (int i = 0; c && i < c->n_hooks && !h; ++i)
+            if (!strcmp(c->hooks[i].name, s->a)) h = &c->hooks[i];
+        char host[64];
+        host_get(host, sizeof host);
+        hook_vars_t v = { .id = 0, .camera = 0, .name = "", .event = "test", .label = "Test", .state = "test",
+                          .time = time(NULL), .detail = "a test request from vigil", .device = host };
+        int code = 0;
+        if (!h) snprintf(err, sizeof err, "no webhook named %s", s->a);
+        rc = h ? hook_fire(h, &v, NULL, &code, err, sizeof err) : -1;
+        free(c);
+        mgmt_hook_result(s->a, rc == 0, err);
+        snprintf(msg, cap, "%s", err);
+        if (rc < 0) vg_log("mgmt: webhook %s: %s", s->a, err);
         return rc;
     }
     case J_ALARM:
@@ -1220,6 +1255,7 @@ int mgmt_start(void)
     if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     mgmt_fw_init();
     if (mgmt_p2p_init() < 0) vg_log("mgmt: cannot start the P2P clients' thread");
+    if (mgmt_lldp_init() < 0) vg_log("mgmt: cannot start the LLDP thread");
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -1244,6 +1280,8 @@ void mgmt_stop(void)
     mgmt_fw_shutdown();
     /* The camex clients go with vigild: the next one starts them. */
     mgmt_p2p_shutdown();
+    /* LLDP's shutdown frames: the switches forget this one at once. */
+    mgmt_lldp_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through
      * would leave the disk without a filesystem. */
     for (int q = 0; q < Q_N; ++q) pthread_join(g_workers[q], NULL);
@@ -1530,6 +1568,44 @@ int mgmt_smtp_test(void)
 {
     slot_t j = { .kind = J_SMTP_TEST };
     return submit(&j);
+}
+
+int mgmt_telegram_test(void)
+{
+    slot_t j = { .kind = J_TG_TEST };
+    return submit(&j);
+}
+
+void mgmt_telegram_result(int ok, const char *msg) { svc_set(&g_svc.telegram, ok, msg); }
+
+int mgmt_hook_test(const char *name)
+{
+    if (!name || !*name || strlen(name) >= 24) return -1;
+    slot_t j = { .kind = J_HOOK_TEST };
+    snprintf(j.a, sizeof j.a, "%s", name);
+    return submit(&j);
+}
+
+void mgmt_hook_result(const char *name, int ok, const char *msg)
+{
+    pthread_mutex_lock(&g_lock);
+    int k = 0;
+    while (k < g_svc.n_hooks && strcmp(g_svc.hook_name[k], name)) ++k;
+    if (k == g_svc.n_hooks) {
+        if (k == CONFIG_HOOKS) {
+            /* More names than hooks: one renamed or removed since; its row goes. */
+            memmove(&g_svc.hook[0], &g_svc.hook[1], sizeof g_svc.hook[0] * (CONFIG_HOOKS - 1));
+            memmove(&g_svc.hook_name[0], &g_svc.hook_name[1], sizeof g_svc.hook_name[0] * (CONFIG_HOOKS - 1));
+            k = CONFIG_HOOKS - 1;
+        } else {
+            ++g_svc.n_hooks;
+        }
+        snprintf(g_svc.hook_name[k], sizeof g_svc.hook_name[k], "%s", name);
+    }
+    g_svc.hook[k].last = time(NULL);
+    g_svc.hook[k].ok = ok;
+    snprintf(g_svc.hook[k].result, sizeof g_svc.hook[k].result, "%s", msg);
+    pthread_mutex_unlock(&g_lock);
 }
 
 /* ---- disks ------------------------------------------------------------------------- */

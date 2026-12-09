@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_network.c — Network: Ethernet, Wi-Fi, LTE, Ports, DDNS, UPnP,
- * SMTP, Alarm center, QoS, P2P (docs/management.md).
+ * SMTP, Telegram, Alarm center, QoS, LLDP, P2P (docs/management.md).
  *
  * Ethernet and Wi-Fi change the system through the model's management
  * calls (jobs); an Ethernet change is undone unless "Keep" is pressed
@@ -979,14 +979,24 @@ typedef struct {
     ui_set_t  *s;
     ui_form_t *form;
     lv_obj_t  *state, *job;
-    int        which;               /* 0 ddns, 1 smtp, 2 alarm, 3 upnp */
+    int        which;               /* 0 ddns, 1 smtp, 2 alarm, 3 upnp, 4 telegram */
 } svc_t;
+
+/* Where the alarms' pictures and clips go (Telegram, webhooks): changed
+ * or tried only with the system permission too, as the API asks. */
+static int alarm_dest_allowed(void)
+{
+    if (ui_allowed(UI_PERM_SYSTEM)) return 1;
+    ui_toast(UI_TOAST_WARN, "Where alarms send their pictures needs the system permission too");
+    return 0;
+}
 
 static void svc_state(svc_t *v)
 {
     if (!v->state || !MG() || !MG()->services) return;
-    ui_svc_t d, m, a, *x = v->which == 0 ? &d : v->which == 1 ? &m : &a;
+    ui_svc_t d, m, a, t = { 0 }, *x = v->which == 0 ? &d : v->which == 1 ? &m : v->which == 4 ? &t : &a;
     MG()->services(&d, &m, &a);
+    if (v->which == 4 && MG()->telegram_state) MG()->telegram_state(&t);
     char when[48];
     ui_set_time_text(x->last, when, sizeof when);
     if (!x->last) lv_label_set_text(v->state, "Last: never");
@@ -1006,11 +1016,14 @@ static void svc_done(void *user, int ok, const char *msg)
 static void svc_action_cb(lv_event_t *ev)
 {
     svc_t *v = lv_event_get_user_data(ev);
+    if (v->which == 4 && !alarm_dest_allowed()) return;
     if (ui_form_embed_dirty(v->form)) {
         ui_toast(UI_TOAST_WARN, "Save the settings first: the action uses the saved ones");
         return;
     }
-    int id = v->which == 0 ? MG()->ddns_update() : MG()->smtp_test();
+    int id = v->which == 0 ? MG()->ddns_update()
+             : v->which == 4 ? (MG()->telegram_test ? MG()->telegram_test() : -1)
+                             : MG()->smtp_test();
     if (id <= 0) {
         ui_toast(UI_TOAST_BAD, "Cannot start it now");
         return;
@@ -1026,11 +1039,11 @@ static svc_t *svc_open(ui_set_t *s, lv_obj_t *pane, int which, const char *key, 
     v->s = s;
     v->which = which;
     if (note) ui_set_note(pane, note, UI_C(WARN));
-    if (which <= 1 && MG() && MG()->curl && !MG()->curl())
+    if ((which <= 1 || which == 4) && MG() && MG()->curl && !MG()->curl())
         ui_set_note(pane, LV_SYMBOL_WARNING "  This firmware has no curl: nothing can be sent.", UI_C(WARN));
     /* The service's state and action first, where they are seen. */
     lv_obj_t *action_btn = NULL;
-    if (which <= 2) {
+    if (which <= 2 || which == 4) {
         lv_obj_t *row = ui_set_hbox(pane);
         if (action && MG()) action_btn = ui_btn(row, LV_SYMBOL_UPLOAD, action);
         v->state = ui_label(row, "", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -1057,6 +1070,11 @@ static void *smtp_open(ui_set_t *s, lv_obj_t *pane)
     return svc_open(s, pane, 1, "smtp", NULL, "Send test mail");
 }
 
+static void *telegram_open(ui_set_t *s, lv_obj_t *pane)
+{
+    return svc_open(s, pane, 4, "telegram", NULL, "Send test message");
+}
+
 static void *alarm_open(ui_set_t *s, lv_obj_t *pane)
 {
     return svc_open(s, pane, 2, "alarm", NULL, NULL);
@@ -1070,7 +1088,12 @@ static void *upnp_open(ui_set_t *s, lv_obj_t *pane)
 }
 
 static int svc_dirty(void *st) { return st && ui_form_embed_dirty(((svc_t *)st)->form); }
-static int svc_save(void *st) { return st ? ui_form_embed_save(((svc_t *)st)->form) : 0; }
+static int svc_save(void *st)
+{
+    if (!st) return 0;
+    if (((svc_t *)st)->which == 4 && !alarm_dest_allowed()) return -1;
+    return ui_form_embed_save(((svc_t *)st)->form);
+}
 static void svc_cancel(void *st)
 {
     if (st) ui_form_embed_reset(((svc_t *)st)->form);
@@ -1275,11 +1298,369 @@ static void qos_cancel(void *st)
     if (st) qos_load(st);
 }
 
+/* ---- LLDP ------------------------------------------------------------------------------ */
+
+/* vigil.yaml's `lldp` as a form; under it where this recorder is
+ * announced and the neighbours heard (mgmt_lldp.h), refreshed while the
+ * page is open. */
+typedef struct {
+    ui_form_t *form;
+    lv_obj_t  *ifs, *table;
+    lv_timer_t *timer;
+    uint32_t   sig;                 /* what the table shows, hashed: rebuilt only when it changes */
+} lldp_page_t;
+
+static uint32_t fnv(uint32_t h, const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    while (n--) h = (h ^ *b++) * 16777619u;
+    return h;
+}
+
+static lv_obj_t *lldp_row(lv_obj_t *table)
+{
+    lv_obj_t *r = lv_obj_create(table);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_ver(r, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_hor(r, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(r, VG_SPACE_MD, 0);
+    lv_obj_set_style_border_color(r, UI_C(LINE), 0);
+    lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(r, 1, 0);
+    lv_obj_set_layout(r, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_inert(r);
+    return r;
+}
+
+static void lldp_cell(lv_obj_t *row, const char *text, int pct, lv_color_t c)
+{
+    lv_obj_t *l = ui_label(row, text, VG_FONT_MD_LV, c);
+    if (pct) {
+        lv_obj_set_width(l, LV_PCT(pct));
+    } else {
+        lv_obj_set_width(l, 0);
+        lv_obj_set_flex_grow(l, 1);
+    }
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_MD_LV));
+}
+
+static void lldp_refresh(lldp_page_t *p)
+{
+    ui_lldp_t *d = calloc(1, sizeof *d);
+    if (!d) return;
+    if (MG() && MG()->lldp) MG()->lldp(d);
+    char t[400] = "";
+    size_t k = 0;
+    if (!d->enabled) {
+        snprintf(t, sizeof t, "Off: nothing is announced.");
+    } else if (!d->n_ifs) {
+        snprintf(t, sizeof t, "No interface to announce on: none is up, or none of those listed is there.");
+    } else {
+        for (int i = 0; i < d->n_ifs && k + 1 < sizeof t; ++i) {
+            int w = snprintf(t + k, sizeof t - k, "%s%s: %s", i ? "\n" : "", d->ifs[i].name,
+                             d->ifs[i].sending ? "announced" : d->ifs[i].error[0] ? d->ifs[i].error : "starting");
+            if (w < 0) break;
+            k += (size_t)w;
+        }
+    }
+    lv_label_set_text(p->ifs, t);
+    /* On or off too: the empty table says which. */
+    uint32_t sig = fnv(2166136261u, &d->n_nb, sizeof d->n_nb);
+    sig = fnv(sig, &d->enabled, sizeof d->enabled);
+    sig = fnv(sig, d->nb, sizeof d->nb[0] * (size_t)d->n_nb);
+    if (sig != p->sig || !lv_obj_get_child_count(p->table)) {
+        p->sig = sig;
+        lv_obj_clean(p->table);
+        if (!d->n_nb) {
+            ui_set_empty(p->table, d->enabled ? "No neighbour heard yet." : "LLDP is off.");
+        } else {
+            static const char *const head[] = { "Interface", "Neighbour", "Port", "Address", "Is" };
+            static const int pct[] = { 12, 26, 24, 16, 0 };
+            lv_obj_t *h = lldp_row(p->table);
+            for (int c = 0; c < 5; ++c) lldp_cell(h, head[c], pct[c], UI_C(TEXT2));
+            for (int i = 0; i < d->n_nb; ++i) {
+                char port[96], caps[96];
+                if (d->nb[i].vlan) snprintf(port, sizeof port, "%s, VLAN %d", d->nb[i].port, d->nb[i].vlan);
+                else snprintf(port, sizeof port, "%s", d->nb[i].port);
+                snprintf(caps, sizeof caps, "%s", d->nb[i].caps);
+                lv_obj_t *r = lldp_row(p->table);
+                lldp_cell(r, d->nb[i].iface, pct[0], UI_C(TEXT));
+                lldp_cell(r, d->nb[i].name, pct[1], UI_C(TEXT));
+                lldp_cell(r, port, pct[2], UI_C(TEXT));
+                lldp_cell(r, d->nb[i].addr[0] ? d->nb[i].addr : "-", pct[3], UI_C(TEXT));
+                lldp_cell(r, caps, pct[4], UI_C(TEXT2));
+            }
+        }
+    }
+    free(d);
+}
+
+static void lldp_tick(lv_timer_t *t) { lldp_refresh(lv_timer_get_user_data(t)); }
+
+static void *lldp_open(ui_set_t *s, lv_obj_t *pane)
+{
+    lldp_page_t *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->form = ui_set_form(s, pane, "lldp");
+    lv_obj_t *sec = ui_set_section(pane, "This recorder");
+    p->ifs = ui_label(sec, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    p->table = ui_set_section(pane, "Neighbours");
+    lv_obj_set_style_pad_row(p->table, 0, 0);
+    lldp_refresh(p);
+    p->timer = lv_timer_create(lldp_tick, 2000, p);
+    return p;
+}
+
+static int lldp_dirty(void *st) { return st && ui_form_embed_dirty(((lldp_page_t *)st)->form); }
+static int lldp_save(void *st)
+{
+    if (!st) return 0;
+    int rc = ui_form_embed_save(((lldp_page_t *)st)->form);
+    lldp_refresh(st);
+    return rc;
+}
+static void lldp_cancel(void *st)
+{
+    if (st) ui_form_embed_reset(((lldp_page_t *)st)->form);
+}
+static void lldp_close(void *st)
+{
+    lldp_page_t *p = st;
+    if (!p) return;
+    lv_timer_delete(p->timer);
+    ui_form_embed_free(p->form);
+    free(p);
+}
+
+/* ---- Webhooks ------------------------------------------------------------------------- */
+
+/* vigil.yaml's hooks[]: a row each, its URL and last request, Edit (the
+ * section's form, a page over this one), Test (a request with state
+ * test, as a job), Remove (asked first). Built again when the settings
+ * or a hook's last outcome change. */
+#define HOOK_ROWS 8
+
+typedef struct {
+    ui_set_t   *s;
+    int         sec;
+    lv_obj_t   *table, *job;
+    lv_timer_t *timer;
+    uint32_t    sig;
+    char        names[HOOK_ROWS][24];
+    int         remove;             /* the row asked about */
+} hooks_page_t;
+
+static int hook_field(int sec, const char *key)
+{
+    const ui_section_t *s = &ui_model()->sections[sec];
+    for (int i = 0; i < s->n_fields; ++i)
+        if (!strcmp(s->fields[i].key, key)) return i;
+    return -1;
+}
+
+static void hook_value(int sec, int item, const char *key, char *buf, size_t cap)
+{
+    int f = hook_field(sec, key);
+    buf[0] = 0;
+    if (f >= 0) ui_model()->get_value(sec, item, f, buf, cap);
+}
+
+static void hooks_build(hooks_page_t *p);
+
+static void hook_job_done(void *user, int ok, const char *msg)
+{
+    hooks_page_t *p = user;
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "Sent" : "Failed");
+    p->sig = 0;
+    hooks_build(p);
+}
+
+static void hook_edit_cb(lv_event_t *e)
+{
+    if (!alarm_dest_allowed()) return;
+    hooks_page_t *p = lv_event_get_user_data(e);
+    ui_form_open(p->sec, (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
+}
+
+static void hook_add_cb(lv_event_t *e)
+{
+    if (!alarm_dest_allowed()) return;
+    hooks_page_t *p = lv_event_get_user_data(e);
+    ui_form_open(p->sec, ui_model()->item_count(p->sec));
+}
+
+static void hook_test_cb(lv_event_t *e)
+{
+    if (!alarm_dest_allowed()) return;
+    hooks_page_t *p = lv_event_get_user_data(e);
+    int k = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    int id = MG() && MG()->hook_test && k >= 0 && k < HOOK_ROWS ? MG()->hook_test(p->names[k]) : -1;
+    if (id <= 0) {
+        ui_toast(UI_TOAST_BAD, "Cannot start it now");
+        return;
+    }
+    lv_label_set_text_fmt(p->job, LV_SYMBOL_REFRESH "  A test request to %s...", p->names[k]);
+    ui_set_follow_job(p->s, id, p->job, hook_job_done, p);
+}
+
+static void hook_remove_now(void *user)
+{
+    hooks_page_t *p = user;
+    const ui_section_t *s = &ui_model()->sections[p->sec];
+    int n = ui_model()->item_count(p->sec), nf = s->n_fields, k = p->remove;
+    unsigned gen = ui_model()->config_generation ? ui_model()->config_generation() : 0;
+    if (k < 0 || k >= n || n > HOOK_ROWS) return;
+    char(*v)[192] = calloc((size_t)(n ? n : 1) * (size_t)nf, 192);
+    const char **pv = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *pv);
+    int origin[HOOK_ROWS], m = 0;
+    if (v && pv) {
+        for (int i = 0; i < n; ++i) {
+            if (i == k) continue;
+            for (int f = 0; f < nf; ++f) {
+                ui_model()->get_value(p->sec, i, f, v[m * nf + f], 192);
+                pv[m * nf + f] = v[m * nf + f];
+            }
+            origin[m++] = i;
+        }
+        ui_errors_t errs;
+        memset(&errs, 0, sizeof errs);
+        ui_save_rc_t rc = ui_model()->save(p->sec, m, pv, origin, gen, &errs);
+        if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) ui_toast(UI_TOAST_OK, "%s removed", p->names[k]);
+        else ui_toast(UI_TOAST_BAD, "Not removed: %s", errs.n ? errs.e[0].msg : "the settings changed meanwhile");
+    }
+    free(v);
+    free(pv);
+    p->sig = 0;
+    hooks_build(p);
+}
+
+static void hook_remove_cb(lv_event_t *e)
+{
+    if (!alarm_dest_allowed()) return;
+    hooks_page_t *p = lv_event_get_user_data(e);
+    int k = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+    if (k < 0 || k >= HOOK_ROWS) return;
+    p->remove = k;
+    char q[160];
+    snprintf(q, sizeof q, "Remove the webhook %s? An alarm rule that sends to it must be changed first.",
+             p->names[k]);
+    ui_confirm(q, TR(S_REMOVE), hook_remove_now, p);
+}
+
+static lv_obj_t *hook_btn(hooks_page_t *p, lv_obj_t *row, const char *text, int k, lv_event_cb_t cb)
+{
+    lv_obj_t *b = ui_set_button(p->s, row, NULL, text);
+    lv_obj_set_height(b, UI_PX(32));
+    lv_obj_set_user_data(b, (void *)(intptr_t)k);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, p);
+    return b;
+}
+
+static void hooks_build(hooks_page_t *p)
+{
+    int n = ui_model()->item_count(p->sec);
+    if (n > HOOK_ROWS) n = HOOK_ROWS;
+    ui_svc_t st[HOOK_ROWS];
+    char url[HOOK_ROWS][192], on[HOOK_ROWS][8];
+    unsigned gen = ui_model()->config_generation ? ui_model()->config_generation() : 0;
+    uint32_t sig = fnv(2166136261u, &gen, sizeof gen);
+    sig = fnv(sig, &n, sizeof n);
+    for (int k = 0; k < n; ++k) {
+        hook_value(p->sec, k, "name", p->names[k], sizeof p->names[k]);
+        hook_value(p->sec, k, "url", url[k], sizeof url[k]);
+        hook_value(p->sec, k, "enabled", on[k], sizeof on[k]);
+        memset(&st[k], 0, sizeof st[k]);
+        if (MG() && MG()->hook_state) MG()->hook_state(p->names[k], &st[k]);
+        sig = fnv(sig, &st[k], sizeof st[k]);
+    }
+    if (sig == p->sig) return;
+    p->sig = sig;
+    lv_obj_t *foc = lv_group_get_focused(ui_set_group(p->s));
+    int refocus = foc && lv_obj_get_parent(foc) && lv_obj_get_parent(lv_obj_get_parent(foc)) == p->table;
+    lv_obj_clean(p->table);
+    if (!n) {
+        ui_set_empty(p->table, "No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules).");
+        return;
+    }
+    static const char *const head[] = { "Name", "URL", "Last request" };
+    static const int pct[] = { 14, 0, 26 };
+    lv_obj_t *h = lldp_row(p->table);
+    for (int c = 0; c < 3; ++c) lldp_cell(h, head[c], pct[c], UI_C(TEXT2));
+    lldp_cell(h, "", 25, UI_C(TEXT2));
+    lv_obj_t *first = NULL;
+    for (int k = 0; k < n; ++k) {
+        lv_obj_t *r = lldp_row(p->table);
+        int enabled = !strcmp(on[k], "1") || !strcmp(on[k], "true") || !strcmp(on[k], "on");
+        lldp_cell(r, p->names[k], pct[0], enabled ? UI_C(TEXT) : UI_C(TEXT2));
+        lldp_cell(r, url[k], pct[1], UI_C(TEXT2));
+        char last[200], when[48];
+        lv_color_t c = UI_C(TEXT2);
+        if (!enabled) {
+            snprintf(last, sizeof last, "off");
+        } else if (!st[k].last) {
+            snprintf(last, sizeof last, "none yet");
+        } else {
+            ui_set_time_text(st[k].last, when, sizeof when);
+            snprintf(last, sizeof last, "%s, %s", when, st[k].result[0] ? st[k].result : st[k].ok ? "ok" : "failed");
+            c = st[k].ok ? UI_C(OK) : UI_C(BAD);
+        }
+        lldp_cell(r, last, pct[2], c);
+        lv_obj_t *bx = ui_set_hbox(r);
+        lv_obj_set_width(bx, LV_PCT(25));
+        lv_obj_t *b = hook_btn(p, bx, TR(S_EDIT), k, hook_edit_cb);
+        if (!first) first = b;
+        hook_btn(p, bx, "Test", k, hook_test_cb);
+        hook_btn(p, bx, TR(S_REMOVE), k, hook_remove_cb);
+    }
+    if (refocus && first) lv_group_focus_obj(first);
+}
+
+static void hooks_tick(lv_timer_t *t) { hooks_build(lv_timer_get_user_data(t)); }
+
+static void *hooks_open(ui_set_t *s, lv_obj_t *pane)
+{
+    hooks_page_t *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->s = s;
+    p->sec = ui_set_section_index("hooks");
+    if (p->sec < 0) {
+        free(p);
+        return NULL;
+    }
+    if (MG() && MG()->curl && !MG()->curl())
+        ui_set_note(pane, LV_SYMBOL_WARNING "  This firmware has no curl: nothing can be sent.", UI_C(WARN));
+    ui_set_note(pane, "HTTP requests the alarm rules send (Alarm > Rules, Webhook): Home Assistant, Node-RED, n8n "
+                      "or a server of your own. Each alarm's start, and its end where a hook says so, with the "
+                      "alarm in the URL and the body as its templates say.", UI_C(TEXT2));
+    p->table = ui_set_section(pane, NULL);
+    lv_obj_set_style_pad_row(p->table, 0, 0);
+    lv_obj_t *row = ui_set_hbox(pane);
+    lv_obj_t *add = ui_set_button(s, row, LV_SYMBOL_PLUS, "Add webhook");
+    lv_obj_add_event_cb(add, hook_add_cb, LV_EVENT_CLICKED, p);
+    p->job = ui_set_note(pane, "", UI_C(TEXT2));
+    ui_set_hide_actions(s);
+    hooks_build(p);
+    p->timer = lv_timer_create(hooks_tick, 1000, p);
+    return p;
+}
+
+static void hooks_close(void *st)
+{
+    hooks_page_t *p = st;
+    if (!p) return;
+    lv_timer_delete(p->timer);
+    free(p);
+}
+
 /* ---- the screen ------------------------------------------------------------------------ */
 
 static void free_st(void *st) { free(st); }
 
-static ui_set_item_t g_items[10];
+static ui_set_item_t g_items[13];
 
 void ui_network_open(int first)
 {
@@ -1291,8 +1672,11 @@ void ui_network_open(int first)
         { TR(S_DDNS), &ui_icon_nav_ddns, ddns_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_UPNP), &ui_icon_nav_upnp, upnp_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_SMTP), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { TR(S_TELEGRAM), &ui_icon_nav_telegram, telegram_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { TR(S_WEBHOOKS), &ui_icon_nav_webhook, hooks_open, NULL, NULL, NULL, hooks_close },
         { TR(S_ALARM_CENTER), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
         { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
+        { TR(S_LLDP), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },
         { TR(S_P2P), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
     };
     memcpy(g_items, items, sizeof items);

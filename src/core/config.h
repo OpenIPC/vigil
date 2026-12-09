@@ -74,6 +74,7 @@ typedef struct {
      * camera's controls take up the coax (hal_analog.h). */
     int  pic[7];
     char coax_protocol[8];          /* "auto" | "pelco" | "acp16" | "acp8" | "tvi" | "cvi" */
+    char signal[8];                 /* "auto" | "ahd" | "cvi" | "tvi" | "cvbs": the kind its camera sends */
 } config_camera_t;
 
 /* The recorder's Mode (chmode.h, Operation > Mode): analog inputs and IP
@@ -119,6 +120,7 @@ typedef struct {
     char path[192];                 /* without `disk`: the directory (a share's, a fixed mount's) */
     char role[12];                  /* "record" | "redundant" | "read-only" */
     char group[24];                 /* "": main */
+    int  size_gb;                   /* the most its pool takes, GB (10^9); 0: record.pool_mb */
 } config_rec_target_t;
 
 /* A group's channels, a list per stream (docs/recording.md "Several
@@ -199,7 +201,7 @@ typedef struct {
 
 typedef struct {
     int  enabled;
-    char provider[12];              /* "dyndns" | "noip" | "custom" */
+    char provider[12];              /* "dyndns" | "noip" | "freedns" | "custom" */
     char host[128];
     char user[64];
     char password[64];
@@ -223,6 +225,34 @@ typedef struct {
     char from[128];
     char to[256];                   /* addresses, separated by commas */
 } config_smtp_t;
+
+/* The Telegram bot the alarms' telegram action sends through (src/app/telegram.c). */
+typedef struct {
+    int  enabled;
+    char token[96];                 /* the bot's, from @BotFather: sealed */
+    char chats[192];                /* chat ids or @channels, separated by commas */
+    int  photo;                     /* a picture of the camera with the message */
+    int  clip;                      /* seconds of video after the alarm's start; 0: none */
+    char api[128];                  /* the Bot API's address: Telegram's, or a server of one's own */
+} config_telegram_t;
+
+/* Webhooks: the alarms' hook action sends each alarm to these
+ * (src/app/hooks.c, docs/api.md "Webhooks"). */
+#define CONFIG_HOOKS 8
+typedef struct {
+    char name[24];                  /* what alarm_rules[].hook names it by */
+    int  enabled;
+    char url[256];                  /* http(s), with {placeholders} (hook_tmpl.h) */
+    char method[8];                 /* "post" | "put" | "get" */
+    char body[512];                 /* a template; "": the alarm as JSON */
+    char auth[8];                   /* "none" | "bearer" | "basic" */
+    char user[64];                  /* basic's */
+    char token[128];                /* the bearer token or basic's password: sealed */
+    int  snapshot;                  /* a picture of the camera with it (multipart) */
+    int  on_stop;                   /* the alarm's end too */
+    int  timeout;                   /* s */
+    int  verify_tls;                /* 0: a self-signed certificate is taken */
+} config_hook_t;
 
 /* Samples to train the cameras' models on, sent to the OpenIPC Club
  * (samples.h, docs/samples.md). */
@@ -255,6 +285,8 @@ typedef struct {
     int  popup, toast, buzzer, record;
     char record_cameras[128];       /* also these, "1,3" (every channel listed fits) */
     int  snapshot, mail, center;
+    int  telegram;                  /* a message through the Telegram bot */
+    char hook[24];                  /* a webhook's name, "all", or "" none */
     int  ptz_camera;                /* 1-based; 0 none */
     char ptz_preset[32];
 } config_alarm_rule_t;
@@ -401,7 +433,7 @@ typedef struct {
 typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
-    char prefer[32];                /* "netip,sadp,onvif,dhip" */
+    char prefer[32];                /* "netip,dhip,onvif,sadp" */
     int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 
@@ -416,6 +448,14 @@ typedef struct {
     char type[12];                  /* "off" | "standard" | "custom" */
     int  video, management, camera, alarm;     /* custom: DSCP 0..63 */
 } config_qos_t;
+
+/* LLDP (src/sys/mgmt_lldp.c): announced on the wired interfaces, the
+ * neighbours heard. */
+typedef struct {
+    int  enabled;
+    int  interval;                  /* seconds between frames; their TTL is 4 times it */
+    char interfaces[96];            /* "eth0 eth1"; empty: every wired Ethernet interface that is up */
+} config_lldp_t;
 
 typedef struct {
     config_mode_t   mode;
@@ -436,6 +476,9 @@ typedef struct {
     config_ddns_t   ddns;
     config_upnp_t   upnp;
     config_smtp_t   smtp;
+    config_telegram_t telegram;
+    int             n_hooks;
+    config_hook_t   hooks[CONFIG_HOOKS];
     config_samples_t samples;
     config_alarm_t  alarm;
     int             n_alarm_rules;
@@ -457,6 +500,7 @@ typedef struct {
     config_discovery_t discovery;
     config_onvif_server_t onvif_server;
     config_qos_t    qos;
+    config_lldp_t   lldp;
     config_rtsp_server_t rtsp_server;
     int             n_p2ps;
     config_p2p_t    p2p[CONFIG_P2P_MAX];
@@ -530,6 +574,9 @@ int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
 /* quota: names unique, a channel in one quota at most. 0, or -1 with
  * the error at the later one's path. config_put_json checks it. */
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
+/* The webhooks' names unique (and not "all"), a secret where auth needs
+ * one, each rule's hook one of them. */
+int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs);
 
 /* The channels of `cameras` ("1,3", "all") as bits: bit c for channel
  * c + 1, up to CHANNEL_MAX. */
@@ -719,6 +766,9 @@ config_rc_t config_replace(const vigil_config_t *c, schema_errors_t *errs);
  * and coax protocol (NULL: kept), saved as config_put_json saves a
  * section, every other setting as it is. ENOENT: no camera there. */
 config_rc_t config_camera_analog(int ch, const int *pic, const char *proto, schema_errors_t *errs);
+/* Channel `ch`'s analog signal kind (cameras[].signal: "auto", "ahd"...),
+ * saved as config_camera_analog saves. */
+config_rc_t config_camera_signal(int ch, const char *signal, schema_errors_t *errs);
 
 /* The settings in force as JSON text (malloc'd; NULL for an unknown
  * section). `redact` hides camera passwords. */

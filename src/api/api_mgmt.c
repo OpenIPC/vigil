@@ -18,6 +18,7 @@
 #include "config_mode.h"
 #include "hal.h"
 #include "mgmt.h"
+#include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
@@ -401,6 +402,17 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddItemToObject(d, "ddns", svc_json(&s.ddns, c->ddns.enabled));
     cJSON_AddItemToObject(d, "smtp", svc_json(&s.smtp, c->smtp.enabled));
     cJSON_AddItemToObject(d, "alarm", svc_json(&s.alarm, c->alarm.enabled));
+    cJSON_AddItemToObject(d, "telegram", svc_json(&s.telegram, c->telegram.enabled));
+    /* Each webhook set, with its last request since vigild started. */
+    cJSON *hs = cJSON_AddArrayToObject(d, "hooks");
+    for (int i = 0; i < c->n_hooks; ++i) {
+        mgmt_svc_status_t none = { 0 }, *st = &none;
+        for (int k = 0; k < s.n_hooks; ++k)
+            if (!strcmp(s.hook_name[k], c->hooks[i].name)) st = &s.hook[k];
+        cJSON *o = svc_json(st, c->hooks[i].enabled);
+        cJSON_AddStringToObject(o, "name", c->hooks[i].name);
+        cJSON_AddItemToArray(hs, o);
+    }
     cJSON *u = cJSON_AddObjectToObject(d, "upnp");
     cJSON_AddBoolToObject(u, "enabled", c->upnp.enabled);
     cJSON_AddBoolToObject(u, "active", 0);
@@ -413,6 +425,50 @@ static int services(struct mg_connection *conn, const char *m)
     cJSON_AddNumberToObject(p, "networks", c->n_p2ps);
     cJSON_AddNumberToObject(p, "connected", up);
     free(c);
+    return send_json(conn, 200, d);
+}
+
+/* LLDP: the interfaces announced on and the neighbours heard. */
+static int lldp(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    mgmt_lldp_status_t *s = malloc(sizeof *s);
+    if (!s) return send_error(conn, 500, "out of memory", NULL);
+    mgmt_lldp_status(s);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddBoolToObject(d, "enabled", s->enabled);
+    cJSON *ifs = cJSON_AddArrayToObject(d, "interfaces");
+    for (int i = 0; i < s->n_ifs; ++i) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", s->ifs[i].ifname);
+        cJSON_AddBoolToObject(o, "sending", s->ifs[i].sending);
+        if (s->ifs[i].last_sent) cJSON_AddNumberToObject(o, "last_sent", (double)s->ifs[i].last_sent);
+        if (s->ifs[i].error[0]) cJSON_AddStringToObject(o, "error", s->ifs[i].error);
+        cJSON_AddItemToArray(ifs, o);
+    }
+    cJSON *nbs = cJSON_AddArrayToObject(d, "neighbors");
+    for (int i = 0; i < s->n_neighbors; ++i) {
+        const mgmt_lldp_neighbor_t *x = &s->neighbor[i];
+        cJSON *o = cJSON_CreateObject();
+        char caps[96];
+        cJSON_AddStringToObject(o, "interface", x->ifname);
+        cJSON_AddStringToObject(o, "chassis_id", x->n.chassis);
+        cJSON_AddStringToObject(o, "port_id", x->n.port);
+        cJSON_AddStringToObject(o, "port_description", x->n.port_desc);
+        cJSON_AddStringToObject(o, "system_name", x->n.sysname);
+        cJSON_AddStringToObject(o, "system_description", x->n.sysdesc);
+        cJSON_AddStringToObject(o, "management_address", x->n.mgmt);
+        lldp_caps_text(x->n.caps, caps, sizeof caps);
+        cJSON_AddStringToObject(o, "capabilities", caps);
+        lldp_caps_text(x->n.caps_on, caps, sizeof caps);
+        cJSON_AddStringToObject(o, "enabled_capabilities", caps);
+        if (x->n.vlan) cJSON_AddNumberToObject(o, "vlan", x->n.vlan);
+        cJSON_AddNumberToObject(o, "ttl", x->n.ttl);
+        cJSON_AddNumberToObject(o, "expires_in", x->expires_in);
+        cJSON_AddNumberToObject(o, "first_seen", (double)x->first_seen);
+        cJSON_AddItemToArray(nbs, o);
+    }
+    free(s);
     return send_json(conn, 200, d);
 }
 
@@ -1655,9 +1711,30 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);
     if (!strcmp(uri, "/api/v1/network/services")) return services(conn, m);
-    if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test")) {
+    if (!strcmp(uri, "/api/v1/network/lldp")) return lldp(conn, m);
+    if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test") ||
+        !strcmp(uri, "/api/v1/network/telegram/test")) {
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
-        return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : mgmt_smtp_test(), NULL, "busy");
+        return answer(conn, strstr(uri, "ddns") ? mgmt_ddns_update() : strstr(uri, "telegram") ? mgmt_telegram_test()
+                                                                                              : mgmt_smtp_test(),
+                      NULL, "busy");
+    }
+    if (!strncmp(uri, "/api/v1/network/hooks/", 22) && strlen(uri) > 27 && !strcmp(uri + strlen(uri) - 5, "/test")) {
+        if (!is(m, "POST")) return method_not_allowed(conn, "POST");
+        char name[32];
+        size_t n = strlen(uri) - 22 - 5;
+        if (n >= sizeof name) return send_error(conn, 404, "no such webhook", NULL);
+        memcpy(name, uri + 22, n);
+        name[n] = 0;
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        int k = 0;
+        while (k < c->n_hooks && strcmp(c->hooks[k].name, name)) ++k;
+        int found = k < c->n_hooks;
+        free(c);
+        if (!found) return send_error(conn, 404, "no such webhook", NULL);
+        return answer(conn, mgmt_hook_test(name), NULL, "busy");
     }
     if (!strcmp(uri, "/api/v1/system/time")) return system_time(conn, m);
     if (!strcmp(uri, "/api/v1/system/time/sync")) {

@@ -389,6 +389,34 @@ static void test_devices(void)
     disc_merge(&a, &b);
     CHECK(a.protos == (DISC_NETIP | DISC_ONVIF) && a.http_port == 8899 && a.seen == 9 && !strcmp(a.vendor, "Acme") &&
           a.xaddr[0], "merge: protos %u vendor %s", a.protos, a.vendor);
+    /* Named by the most preferred protocol that answered (NETIP, DHIP,
+     * ONVIF, SADP), whichever answered first: an XM camera with a SADP
+     * responder is not a Hikvision device. */
+    disc_device_t x = { .ip = "10.0.0.7", .protos = DISC_SADP, .vendor = "Hikvision", .model = "DS-2CD", .dhcp = -1 };
+    disc_device_t xn = { .ip = "10.0.0.7", .protos = DISC_NETIP, .vendor = "Xiongmai", .model = "IPC",
+                         .name = "LocalHost", .dhcp = -1 };
+    disc_device_t xo = { .ip = "10.0.0.7", .protos = DISC_ONVIF, .vendor = "Acme", .model = "Cam", .dhcp = -1 };
+    disc_merge(&x, &xn);
+    CHECK(!strcmp(x.vendor, "Xiongmai") && !strcmp(x.model, "IPC") && !strcmp(x.name, "LocalHost") &&
+              x.id_proto == DISC_NETIP && x.protos == (DISC_SADP | DISC_NETIP),
+          "SADP, then NETIP: the NETIP camera (%s %s)", x.vendor, x.model);
+    disc_merge(&x, &(disc_device_t){ .ip = "10.0.0.7", .protos = DISC_SADP, .vendor = "Hikvision",
+                                     .model = "DS-2CD", .dhcp = -1 });
+    CHECK(!strcmp(x.vendor, "Xiongmai") && !strcmp(x.model, "IPC"), "SADP again: still the NETIP camera");
+    disc_merge(&xo, &(disc_device_t){ .ip = "10.0.0.7", .protos = DISC_SADP, .vendor = "Hikvision",
+                                      .model = "DS-2CD", .dhcp = -1 });
+    CHECK(!strcmp(xo.vendor, "Acme") && !strcmp(xo.model, "Cam") && xo.id_proto == DISC_ONVIF,
+          "ONVIF, then SADP: the ONVIF camera (%s)", xo.vendor);
+    /* NETIP and DHIP of a camera, either order: DHIP's vendor (NETIP's
+     * "Xiongmai" is no vendor), NETIP's model. */
+    for (int order = 0; order < 2; ++order) {
+        disc_device_t n = { .ip = "10.0.0.9", .protos = DISC_NETIP, .vendor = "Xiongmai", .model = "IPC", .dhcp = -1 };
+        disc_device_t dh = { .ip = "10.0.0.9", .protos = DISC_DHIP, .vendor = "Acme", .model = "DH-1", .dhcp = -1 };
+        disc_device_t m = order ? dh : n;
+        disc_merge(&m, order ? &n : &dh);
+        CHECK(!strcmp(m.vendor, "Acme") && !strcmp(m.model, "IPC"), "NETIP and DHIP, %s first: %s %s",
+              order ? "DHIP" : "NETIP", m.vendor, m.model);
+    }
     disc_device_t moved = { .ip = "10.0.0.50", .mac = "aa:bb:cc:dd:ee:ff", .protos = DISC_NETIP, .seen = 12, .dhcp = -1 };
     disc_merge(&a, &moved);
     CHECK(!strcmp(a.ip, "10.0.0.50") && !a.xaddr[0], "moved: %s xaddr '%s'", a.ip, a.xaddr);
@@ -492,7 +520,11 @@ static void test_devices(void)
           "prefer");
     CHECK(disc_set_prefer("netip,sadp,onvif,dhip") == 0 && disc_set_prefer("hikvision,dhip") == 0,
           "prefer with sadp");
-    disc_set_prefer("netip,sadp,onvif,dhip");
+    /* A list that puts SADP first names a device by it. */
+    disc_device_t h = { .ip = "10.0.0.8", .protos = DISC_NETIP, .vendor = "Xiongmai", .dhcp = -1 };
+    disc_merge(&h, &(disc_device_t){ .ip = "10.0.0.8", .protos = DISC_SADP, .vendor = "Hikvision", .dhcp = -1 });
+    CHECK(!strcmp(h.vendor, "Hikvision"), "sadp first: %s", h.vendor);
+    disc_set_prefer("netip,dhip,onvif,sadp");
 }
 
 /* ---- the table, filled as answers come ------------------------------------------------- */

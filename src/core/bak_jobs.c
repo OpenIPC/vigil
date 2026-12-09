@@ -839,6 +839,8 @@ static void run(slot_t *s)
     if (!src.spans || !src.export_mp4) {
         snprintf(msg, sizeof msg, "no recordings here");
         state = BAK_FAILED;
+    } else if (g_cfg.check && g_cfg.check(r->dir, msg, sizeof msg, g_cfg.user) < 0) {
+        state = BAK_FAILED;
     } else if (plan(s, &src) < 0) {
         pthread_mutex_lock(&g_lock);
         snprintf(msg, sizeof msg, "%s", s->pub.msg);

@@ -787,6 +787,11 @@ int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 }
 int hal_coax_send(int in, int cmd) { return hi_video_pipe_coax_send(in, cmd); }
 int hal_pic_set(int in, int which, int value) { return hi_video_pipe_pic_set(in, which, value); }
+/* The signal kind stays the one its set-up voted for (hi_video_pipe.c):
+ * not chosen per input here yet. */
+unsigned hal_signal_caps(int in) { (void)in; return 0; }
+int hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
+int hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 
 int hal_cap_signal(int in)
 {

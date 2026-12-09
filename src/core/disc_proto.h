@@ -88,6 +88,9 @@ typedef struct {
     char     iface[16];             /* where it was heard */
     time_t   seen;                  /* monotonic seconds */
     unsigned scan;                  /* the scan job that heard it last; 0 none */
+    /* The answer its vendor, model and name are from (DISC_*): the most
+     * preferred protocol that answered (disc_set_order); 0 not yet. */
+    unsigned id_proto;
 } disc_device_t;
 
 /* "netip", "onvif", "dhip", "sadp". */
@@ -176,6 +179,11 @@ int disc_same(const disc_device_t *a, const disc_device_t *b);
 /* Fold what `in` says into `d` (same device): fields `d` lacks, the
  * protocols, the newest address and time. */
 void disc_merge(disc_device_t *d, const disc_device_t *in);
+/* The protocols' preference order (DISC_* bits, DISC_NPROTO of them, most
+ * preferred first) disc_merge takes a device's vendor, model and name by:
+ * a camera answering NETIP is the NETIP camera, not the Hikvision device
+ * its SADP answer says. Default NETIP, DHIP, ONVIF, SADP. */
+void disc_set_order(const unsigned *order);
 
 /* One answer into a table of `*n` devices (at most `max`): merged into
  * the entry of the same device, else appended at the end (the entry heard

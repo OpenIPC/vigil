@@ -308,7 +308,7 @@ static void test_caps(void)
     CHECK(chmode_caps(0) == CHMODE_CAP_IP && chmode_caps(1) == 0, "IP all, analog none");
     CHECK(!strcmp(chmode_cap_lack(CHMODE_CAP_ANALYTICS), "no camera analytics") &&
               !strcmp(chmode_cap_key(4), "camera_events") && !strcmp(chmode_cap_key(5), "coax") &&
-              !strcmp(chmode_cap_key(6), "picture") && !chmode_cap_key(7) &&
+              !strcmp(chmode_cap_key(6), "picture") && !strcmp(chmode_cap_key(7), "signal") && !chmode_cap_key(8) &&
               !strcmp(chmode_cap_lack(CHMODE_CAP_COAX), "no UTC control"),
           "words");
     vigil_config_t *c = calloc(1, sizeof *c);

@@ -227,7 +227,9 @@ static void probe_fs(const char *name, char *fs, size_t cap)
 
 static int skipped(const char *name)
 {
-    static const char *const SKIP[] = { "loop", "ram", "zram", "mtdblock", "nbd", "mtd" };
+    /* romblock: the read-only block devices over the board's SPI flash
+     * partitions (OpenIPC's kernels, beside mtdblock): never a disk. */
+    static const char *const SKIP[] = { "loop", "ram", "zram", "mtdblock", "romblock", "nbd", "mtd" };
     for (size_t i = 0; i < sizeof SKIP / sizeof SKIP[0]; ++i)
         if (!strncmp(name, SKIP[i], strlen(SKIP[i]))) return 1;
     return name[0] == '.';

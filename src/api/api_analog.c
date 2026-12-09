@@ -7,6 +7,9 @@
  *   POST /api/v1/channels/N/coax       {"cmd": "menu"}: one command, queued
  *   GET  /api/v1/channels/N/picture    its adjustments, 0..100 (50: the format's)
  *   PUT  /api/v1/channels/N/picture    {"brightness": 60, ...}: saved and applied
+ *   GET  /api/v1/channels/N/signal     the signal kind asked for, the one in force,
+ *                                      the ones the Mode offers
+ *   PUT  /api/v1/channels/N/signal     {"signal": "cvi"}: saved and applied
  *
  * The commands go through analog.c's worker (a quarter of a second each on
  * the chip): a POST answers at once, 202, and the GET shows how it went.
@@ -172,17 +175,73 @@ static int do_picture(struct mg_connection *conn, int ch, const char *m)
     return send_json(conn, 200, doc);
 }
 
+static cJSON *sig_json(int ch, int in, const vigil_config_t *c)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "channel", ch);
+    cJSON_AddNumberToObject(o, "input", in + 1);
+    const char *s = ch - 1 < c->n_cameras ? c->cameras[ch - 1].signal : "";
+    cJSON_AddStringToObject(o, "signal", s[0] ? s : "auto");
+    int now = analog_signal_now(in);
+    cJSON_AddStringToObject(o, "now", now ? analog_signal_name(now) : "");
+    cJSON *off = cJSON_AddArrayToObject(o, "offered");
+    unsigned m = analog_signal_caps(in);
+    for (int k = HAL_SIG_AHD; k < HAL_SIGS; ++k)       /* AHD, TVI, CVI, then CVBS */
+        if (m >> k & 1) cJSON_AddItemToArray(off, cJSON_CreateString(analog_signal_name(k)));
+    if (m >> HAL_SIG_CVBS & 1) cJSON_AddItemToArray(off, cJSON_CreateString(analog_signal_name(HAL_SIG_CVBS)));
+    return o;
+}
+
+static int do_signal(struct mg_connection *conn, int ch, const char *m)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return send_error(conn, 500, "out of memory", NULL);
+    int in = input_of(ch, CHMODE_CAP_SIGNAL, c);
+    int has_cam = ch >= 1 && ch - 1 < c->n_cameras;
+    cJSON *doc = in >= 0 ? sig_json(ch, in, c) : NULL;
+    free(c);
+    if (in < 0)
+        return send_error(conn, 404, "no signal kind to choose on this channel (not an analog input, or no chip for it)",
+                          NULL);
+    if (!strcmp(m, "GET") || !strcmp(m, "HEAD")) return send_json(conn, 200, doc);
+    cJSON_Delete(doc);
+    if (strcmp(m, "PUT")) return method_not_allowed(conn, "GET, HEAD, PUT");
+    if (!has_cam) return send_error(conn, 409, "no camera on this channel", NULL);
+    int status = 0;
+    cJSON *b = body_json(conn, &status);
+    const cJSON *v = b ? cJSON_GetObjectItemCaseSensitive(b, "signal") : NULL;
+    int k = cJSON_IsString(v) ? analog_signal_by_name(v->valuestring) : -1;
+    const char *bad = !b ? (status == 413 ? "body too large" : "the body must be a JSON object")
+                    : k < 0 ? "signal: one of auto, ahd, cvi, tvi, cvbs"
+                    : NULL;
+    for (const cJSON *e = b ? b->child : NULL; e && !bad; e = e->next)
+        if (strcmp(e->string, "signal")) bad = "unknown member (signal)";
+    cJSON_Delete(b);
+    if (bad) return send_error(conn, status == 413 ? 413 : 400, bad, NULL);
+    schema_errors_t errs = { 0 };
+    config_rc_t rc = config_camera_signal(ch - 1, analog_signal_name(k), &errs);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED)
+        return send_error(conn, rc == CONFIG_EIO ? 500 : 400, "not saved", &errs);
+    if (!(c = malloc(sizeof *c))) return send_error(conn, 500, "out of memory", NULL);
+    config_get(c);
+    doc = sig_json(ch, in, c);
+    free(c);
+    return send_json(conn, 200, doc);
+}
+
 int api_analog_request(struct mg_connection *conn, const char *uri, const char *method)
 {
-    int ch, used = 0, coax = 0;
-    if (sscanf(uri, "/api/v1/channels/%d/coax%n", &ch, &used) == 1 && used && !uri[used]) {
-        coax = 1;
-    } else {
+    int ch, used = 0, which = 0;
+    static const char *const k[] = { "/api/v1/channels/%d/coax%n", "/api/v1/channels/%d/picture%n",
+                                     "/api/v1/channels/%d/signal%n" };
+    for (which = 0; which < 3; ++which) {
         used = 0;
-        if (sscanf(uri, "/api/v1/channels/%d/picture%n", &ch, &used) != 1 || !used || uri[used]) return 0;
+        if (sscanf(uri, k[which], &ch, &used) == 1 && used && !uri[used]) break;
     }
+    if (which == 3) return 0;
     /* The handlers index cameras[ch - 1]: a channel 0 or below (%d takes
      * a sign) would read before the array. */
     if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
-    return coax ? do_coax(conn, ch, method) : do_picture(conn, ch, method);
+    return which == 0 ? do_coax(conn, ch, method) : which == 1 ? do_picture(conn, ch, method)
+                                                               : do_signal(conn, ch, method);
 }

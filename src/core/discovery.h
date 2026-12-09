@@ -93,7 +93,7 @@ void disc_set_self(const char *uuid);
  * port its search answer gives ("" / 0: none). Any thread. */
 void disc_set_self_netip(const char *serial, int port);
 
-/* Preference order of protocols for a device's URL, "netip,sadp,onvif,dhip"
+/* Preference order of protocols for a device's URL, "netip,dhip,onvif,sadp"
  * (the default: NETIP names both streams without guessing a path; SADP's
  * Hikvision paths are fixed by channel, a list without sadp has it before
  * onvif; ONVIF

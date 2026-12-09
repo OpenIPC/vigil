@@ -15,7 +15,7 @@
 
 #define NAV_W     UI_PX(260)
 #define LABEL_W   UI_PX(280)
-#define ITEMS_MAX 12
+#define ITEMS_MAX 16
 #define JOB_MS    300
 
 struct ui_set {

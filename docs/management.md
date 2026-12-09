@@ -16,16 +16,19 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Wi-Fi | works | A USB adapter is recognised by its USB id even before its driver is loaded, with the firmware profile that loads it; joining sets `wlandev`, `wlanssid` and `wlanpass`, loads the driver the firmware's way and brings wlan0 up. Scan with `iw`. Without an adapter the page says so. |
 | | LTE | detection | USB modems by their USB id (and the profile of `/etc/wireless/modem` that names them, or by their driver), "Use this profile" sets `wlandev` for the next boot; a modem's network interface and its state once the firmware has brought it up. |
 | | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each with what it listens on now (or why not); the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
-| | DDNS | works | dyndns2 (Dyn and compatibles), No-IP, or a custom URL, every N minutes, through curl. |
+| | DDNS | works | dyndns2 (Dyn and compatibles), No-IP, freedns.afraid.org, or a custom URL, every N minutes, through curl. freedns.afraid.org: the account's user name and password (its API's list gives the host's update key; an IPv4 record), or no user and the host's update key (the part after the `?` of its Direct URL) as the password; "Updated" and "has not changed" are success. The key is never logged or shown. |
 | | UPnP | stored | The settings are kept; vigild has no UPnP client yet. |
 | | SMTP | works | A test mail; trouble (disk full, recording failed, a camera offline) mailed, at most one mail per 10 minutes, through curl. A camera event's snapshots mailed as attachments when `snapshot.mail` is on ([Snapshots](#snapshots)); no page sets that yet. |
+| | Telegram | works | A bot (`telegram`: its token from @BotFather, sealed; chats by id or `@channel`) sends the alarms whose rule has Telegram on: the alarm's line as text, or as the caption of a picture of the camera taken as it starts (`telegram.photo`), then a clip of its recording (`telegram.clip` s from the start, `record.pre_s` before it) once that is on the disk, its sub-stream when recorded, as a video (or a file when Telegram will not show it). Only what is recorded can go: a rule with Record on, or a schedule that records then. "Send test message" with the saved settings; the last message's outcome on the page. Through curl, the token on its stdin. Not verified against Telegram's servers yet. |
+| | Webhooks | works | HTTP requests the alarm rules send (`hooks[]`, at most 8): each a name, a URL and a body with placeholders (`{camera}`, `{name}`, `{event}`, `{state}`, ...), GET, POST or PUT, a bearer token or basic authentication (sealed), a picture of the camera as a form, the alarm's end too. A list with each hook's last request; Edit, Test (a request with state `test`), Remove; an alarm rule picks one, or all ([api.md](api.md#webhooks)). |
 | | Alarm center | works | Every event POSTed as JSON to `http://server:port/path`, and a heartbeat. |
 | | QoS | works | DSCP marking of vigild's own packets (`qos`): off, standard (RFC 4594: video AF41, management CS2, cameras AF41, alarms AF21) or custom values 0..63 per class; applied at once. Other programs (sshd, ntpd) are not marked: the firmware's kernel has no netfilter, so no iptables `DSCP` target. |
+| | LLDP | works | IEEE 802.1AB (`lldp`, off by default): this recorder announced on its wired Ethernet interfaces that are up (or those listed), every `lldp.interval` s (30) with a TTL of 4 times that: chassis ID the interface's MAC, port ID its name, the host name, `vigil <version> NVR, Linux ...`, capabilities station, the IPv4 management address; a new address or host name goes out at once, and turning it off (or an interface going) sends the shutdown frame so the switch forgets it at once. The neighbours heard (switches, phones, other devices) are listed with their name, port and its description, 802.1 port VLAN, management address and capabilities, kept for their TTL. Raw Ethernet frames need root; without it each interface says so. Not verified against a real switch yet. |
 | | P2P | works | Camex networks joined, up to 8 (`p2p`, [p2p.md](p2p.md)): a camex client each, supervised by vigild (started again with growing pauses, only a changed entry restarted), with its state, tunnel address and mesh peers. Needs camex on the image (the firmware's `camex` package, selected by `vigil`); without it the page says so. |
 | Storage | Basic | works | Settings only: when the disk is full: overwrite the oldest recordings, or stop (event `REC disk full`); the event images' share (% of the disk). No recording directory: recording goes onto each disk, array or share set to Record in Disk Manager, into its own directory there (`rec`, [below](#recording-where)). |
 | | Schedule | works | Per channel (or All), a Record week and a Snapshot week (two tabs), each day a row per kind of event in half hours: Continuous, Motion, Alarm, AI, POS (no POS source yet). An event row records (takes pictures) while that event goes on: from `record.pre_s` before to `record.post_s` after ([recording.md](recording.md#pre-and-post)); the Snapshot week's continuous half hours take a picture every `snapshot.interval` s, its event rows `snapshot.event_count` pictures. Also for a channel whose camera is not added yet. |
 | | Record Mode | works | Per channel (or All): main stream and sub stream Auto (by the Record week), Manual (always), Stop (never); snapshots On (by the Snapshot week) or Off (`cameras[].record_main`, `record_sub`, `snapshots`), also for a channel whose camera is not added yet. |
-| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity, use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
+| | Disk Manager | works | One list: a row per disk (its one partition on it; partitions of their own where a disk has several), the arrays, the shares, a disk recorded onto that is not connected; each with capacity (on one recorded onto a link to its size limit, `record_targets[].size_gb`, shown under it when set: the most its recordings take there, for a share or a disk that holds other things too; lowered, the video past it is deleted), use, mode (Record / Read only / Not used: `record_targets`, [recording.md](recording.md#several-targets)), group, state, SMART verdict (a link to the disk's SMART in Disk Maintenance), and under a row holding recordings its oldest and newest video; format (ext4 by default where `mkfs.ext4` exists, else exFAT; FAT32), mount, unmount. |
 | | RAID | works (emulation; no board yet) | Arrays of whole disks through Linux md and mdadm: RAID 1, 0, 10, 5 where the kernel has them; made, formatted and mounted in one go, their state (clean, resyncing, degraded, rebuilding with its progress, failed) and members, a failed disk replaced and rebuilt onto, deleted; the `raid_degraded` alarm. An array is one disk to everything else ([below](#raid)). |
 | | Disk Groups | works | The groups (add, rename, delete), each disk and share in one, and per channel the group of its main stream, its sub-stream and its snapshots; a group of redundant disks keeps a copy. |
 | | Disk Maintenance | works | SMART of a SATA disk or a USB enclosure that passes ATA commands (verdict, identity, attributes with the important ones highlighted, self-tests and their log); a surface scan (Read, Verify, Write) with a sector map. |
@@ -42,7 +45,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 Settings that are vigild's own live in `/etc/vigil.yaml` like every other
 setting ([api.md](api.md#the-configuration-file)): `record.on_full`,
-`snapshot`, `schedule`, `quota`, `nas`, `network.vnic`, `ip_aliases`, `ddns`, `upnp`, `smtp`, `alarm`, `time.ntp`,
+`snapshot`, `schedule`, `quota`, `nas`, `network.vnic`, `ip_aliases`, `ddns`, `upnp`, `smtp`, `alarm`, `lldp`, `time.ntp`,
 `time.ntp_interval`, `ui.language`, `ui.date_format`, `ui.time_format`.
 Users and groups are in `/etc/vigil.users.yaml` (mode 0600). Passwords in
 either file are sealed with the key in `/etc/vigil.key` ([security.md](security.md)). What belongs to
@@ -389,7 +392,10 @@ What the kernel can mount is looked up in `/proc/filesystems` and the
 module tree (`cifs.ko`, `nfsv3.ko`, `nfsv4.ko`); a type it cannot mount is
 said in one line, naming the kernel option. A share set to
 Record in Disk Manager records into `/mnt/nas/<name>/rec` (its
-`record_targets[].path`). An older `vigil.yaml` with one `nas:` object
+`record_targets[].path`), taking all the share's free room but a reserve
+unless its size limit says less (a click on its capacity in Disk Manager,
+`record_targets[].size_gb`; a server-side quota the share's filesystem
+does not report, a per-user quota, is not seen). An older `vigil.yaml` with one `nas:` object
 (mounted at `/mnt/nas` itself) is read as the share `nas`, its recording
 paths moved from `/mnt/nas/...` to `/mnt/nas/nas/...`, logged and written
 back in the list's form; a share still mounted at `/mnt/nas` itself is
@@ -419,12 +425,13 @@ the last 16 remembered.
 (not a system device), and each network share mounted at
 `/mnt/nas/<name>` (`nas:<name>`, labelled by its name); the files go into
 `vigil-backup/` there. A read-only mount is
-listed, not usable. The disk that holds `record.path` is usable only when
-asked for twice (the screen asks; the API wants `force`): a backup there
-takes the room the oldest video would have. Its free room, as shown and
-as a job counts it, leaves out the pool's reserve and the room the pool
-leaves the logs and the snapshots ([recording.md](recording.md)): a
-backup never takes those. The API may also name a
+listed, not usable. A disk or share that recording uses (a recording
+target of any role, Record, Redundant or Read only in Disk Manager, or
+the one holding `record.path`) is never offered, and named through the
+API it is refused: a backup there would take the room of the video it
+copies. Free room, as shown and as a job counts it, leaves out the room
+kept for the logs and the snapshots ([recording.md](recording.md)): a
+backup never takes that. The API may also name a
 directory by its path, judged as a recording directory is (on a disk, not
 flash, RAM or read-only; the root filesystem only with
 `record.allow_rootfs`). On vfat a file stays under 4 GiB (4 GiB less
@@ -796,10 +803,10 @@ slower, so the upgrade's screen says "a few minutes".
 
 ## Maintenance: scheduled reboot and watchdog
 
-Operation → Maintenance, the web interface's System → Maintenance and the
-API ([api.md](api.md#management)): what each does now (the next reboot,
-what holds it, the last one; the watchdog's state and driver), above their
-settings, `reboot` and `watchdog` in `vigil.yaml`.
+Operation → Maintenance and the web interface's System → Maintenance: the
+settings, `reboot` and `watchdog` in `vigil.yaml`. What each does now (the
+next reboot, what holds it, the last one; the watchdog's state and
+driver) is in the API ([api.md](api.md#management)).
 
 ### Scheduled reboot
 

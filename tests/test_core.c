@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,6 +70,8 @@
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "lldp.h"
+#include "hook_tmpl.h"
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "sps.h"
@@ -1786,6 +1789,7 @@ static void test_config_file(void)
     snprintf(c.cameras[1].time_sync, sizeof c.cameras[1].time_sync, "on");
     for (int k = 0; k < 2; ++k) {
         snprintf(c.cameras[k].coax_protocol, sizeof c.cameras[k].coax_protocol, "auto");
+        snprintf(c.cameras[k].signal, sizeof c.cameras[k].signal, k ? "cvi" : "auto");
         for (int w = 0; w < 7; ++w) c.cameras[k].pic[w] = 50;
     }
     c.cameras[1].pic[0] = 62;               /* an analog input's brightness, kept */
@@ -1814,7 +1818,8 @@ static void test_config_file(void)
     CHECK(config_load_file(path, &d, &e) == 0, "load what was saved: %s", e.n ? e.e[0].msg : "");
     char *a = config_text(&c), *b = config_text(&d);
     CHECK(a && b && !strcmp(a, b), "round trip:\n%s\n%s", a, b);
-    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8"),
+    CHECK(d.cameras[1].pic[0] == 62 && d.cameras[1].pic[1] == 50 && !strcmp(d.cameras[1].coax_protocol, "acp8") &&
+              !strcmp(d.cameras[1].signal, "cvi") && !strcmp(d.cameras[0].signal, "auto"),
           "an analog input's picture and coax protocol kept");
     free(b);
     char *raw = read_file(path);
@@ -4806,7 +4811,7 @@ static int exists_in(const char *dir, const char *name)
 /* ---- alarm rules (alarm.h) ------------------------------------------------------------ */
 
 static struct {
-    char log[64][160];
+    char log[512][160];
     int  n;
     int  buzzer;
 } g_alm;
@@ -4814,7 +4819,7 @@ static struct {
 static void alm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void alm_log(const char *fmt, ...)
 {
-    if (g_alm.n == 64) return;
+    if (g_alm.n == 512) return;
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(g_alm.log[g_alm.n++], sizeof g_alm.log[0], fmt, ap);
@@ -4847,6 +4852,18 @@ static void alm_mail(void *u, const char *to, const char *subj, const char *body
 }
 static void alm_post(void *u, const char *json) { (void)u; alm_log("post %s", json); }
 static void alm_ptz(void *u, int ch, const char *preset) { (void)u; alm_log("ptz %d %s", ch, preset); }
+static void alm_tg(void *u, int ch, time_t t, const char *text)
+{
+    (void)u;
+    alm_log("telegram %d %lld %s", ch, (long long)t, text);
+}
+
+static void alm_hook(void *u, const char *hook, const alarm_hook_ev_t *ev)
+{
+    (void)u;
+    alm_log("hook %s %s %d %s %u %lld", hook, ev->stop ? "stop" : "start", ev->ch, alarm_src_name(ev->src), ev->id,
+            (long long)ev->time);
+}
 
 static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int camera)
 {
@@ -4871,7 +4888,7 @@ static void test_alarms(void)
     config_defaults(&c);
     alarm_reset();
     memset(&g_alm, 0, sizeof g_alm);
-    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, NULL };
+    alarm_ops_t ops = { alm_buzzer, alm_record, alm_snapshot, alm_mail, alm_post, alm_ptz, alm_tg, alm_hook, NULL };
     alarm_set_ops(&ops);
     CHECK(c.alarm_actions.popup_secs == 10 && c.alarm_actions.buzzer_gpio == -1 && c.alarm_actions.record_post == 30 &&
               c.alarm_actions.mail_interval == 60 && c.n_alarm_rules == 0,
@@ -4905,8 +4922,9 @@ static void test_alarms(void)
 
     /* Every camera's motion: everything; CAM2 (ch 1) has its own rule, off. */
     config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
-    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = 1;
+    r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = r->telegram = 1;
     snprintf(r->record_cameras, sizeof r->record_cameras, "4");
+    snprintf(r->hook, sizeof r->hook, "ha");
     r->ptz_camera = 3;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
     config_alarm_rule_t *off = alm_rule(&c, "motion", 2);
@@ -4926,8 +4944,20 @@ static void test_alarms(void)
     n = alm_listed(l, 16);
     CHECK(n == 1 && l[0].ch == 0 && l[0].armed && l[0].rule == 0 &&
               l[0].actions == (ALARM_ACT_POPUP | ALARM_ACT_TOAST | ALARM_ACT_BUZZER | ALARM_ACT_RECORD |
-                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ),
+                               ALARM_ACT_SNAPSHOT | ALARM_ACT_MAIL | ALARM_ACT_CENTER | ALARM_ACT_PTZ |
+                               ALARM_ACT_TELEGRAM | ALARM_ACT_HOOK),
           "CAM1: every camera's rule, every action (%d, %x)", n, n ? l[0].actions : 0);
+    {
+        char tg[96];
+        snprintf(tg, sizeof tg, "telegram 0 %lld ", (long long)t);
+        CHECK(alm_count("telegram ") == 1 && alm_count(tg) == 1 && strstr(alm_find("telegram "), "Motion (VideoMotion)"),
+              "telegram: the alarm's line, its channel and start, once: %s", alm_find("telegram "));
+    }
+    {
+        char hk[96];
+        snprintf(hk, sizeof hk, "hook ha start 0 motion %u %lld", l[0].id, (long long)t);
+        CHECK(alm_count("hook ") == 1 && alm_count(hk) == 1, "the webhook ha: the start, once: %s", alm_find("hook "));
+    }
     char want[96];
     snprintf(want, sizeof want, "record 0 %lld", (long long)t + 30);
     CHECK(alm_count(want) == 1 && alm_count("record 3 ") == 1 && alm_count("ptz 2 2") == 1 &&
@@ -4969,6 +4999,8 @@ static void test_alarms(void)
     CHECK(alm_count(want) == 1 && alm_count("post ") == 3 && strstr(alm_find("post "), "\"state\":\"stop\"") &&
               g_alm.buzzer == 0 && alm_listed(l, 16) == 0,
           "stopped: the center told, recording winds down, the buzzer off, nothing listed");
+    CHECK(alm_count("hook ha stop ") == 3 && alm_count("hook ha stop 0 motion") == 1,
+          "the webhook told of each stop that ran actions (its own on_stop decides): %d", alm_count("hook ha stop "));
 
     /* The cooldown: a start within it runs nothing. */
     g_alm.n = 0;
@@ -5172,6 +5204,31 @@ static void test_alarms(void)
           "a rule's defaults: enabled, a message, armed all week");
     cJSON_Delete(j);
 
+    /* A pass with more actions than it has room for (every channel's
+     * motion at once, five actions each): a webhook whose start was not
+     * sent sends no stop either; the starts that went out get theirs. */
+    {
+        static vigil_config_t c4;
+        config_defaults(&c4);
+        config_alarm_rule_t *h = alm_rule(&c4, "motion", 0);
+        h->center = h->telegram = h->snapshot = 1;
+        h->ptz_camera = 1;
+        snprintf(h->ptz_preset, sizeof h->ptz_preset, "1");
+        snprintf(h->hook, sizeof h->hook, "ha");
+        alarm_apply(&c4);
+        time_t t4 = t + 100000;
+        g_alm.n = 0;
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_START, NULL, t4);
+        alarm_process(t4);
+        int starts = alm_count("hook ha start ");
+        g_alm.n = 0;
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) alarm_report_at(0, ch, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t4 + 5);
+        alarm_process(t4 + 5);
+        int stops = alm_count("hook ha stop ");
+        CHECK(starts > 0 && starts < CHANNEL_MAX && stops == starts,
+              "a full pass: %d webhook starts sent, %d stops (as many)", starts, stops);
+    }
+
     /* Recording kept on in the motion hours. */
     rec_sched_alarm(5, t + 10);
     rec_sched_alarm(5, t + 5);
@@ -5342,6 +5399,18 @@ static void test_rec_policies(void)
     config_to_store(&c, &rsc);
     CHECK(q[0].cams == (0x1 | 1ull << 35) && q[1].cams == 0x2, "CAM36 in two quotas is the first's (%llx %llx)",
           (unsigned long long)q[0].cams, (unsigned long long)q[1].cams);
+    /* A target's own size: its bytes as set (an editor shows them back as
+     * the GB they were), the pool held to whole MiB. */
+    config_defaults(&c);
+    c.n_rec_targets = 1;
+    snprintf(c.rec_target[0].id, sizeof c.rec_target[0].id, "a");
+    snprintf(c.rec_target[0].path, sizeof c.rec_target[0].path, "/mnt/a");
+    snprintf(c.rec_target[0].role, sizeof c.rec_target[0].role, "record");
+    c.rec_target[0].size_gb = 1;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.n_targets == 1 && rsc.targets[0].size_bytes == 1000000000ull && rsc.targets[0].size_mb == 953,
+          "size_gb 1: %llu bytes as set, %u MiB held to", (unsigned long long)rsc.targets[0].size_bytes,
+          rsc.targets[0].size_mb);
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -6932,6 +7001,8 @@ static struct {
     int             sends, allowed;                 /* send k (1-based) returns once allowed >= k */
     int             pic[ANALOG_INPUTS][HAL_PICS], pics;
     char            proto[ANALOG_INPUTS][8];
+    int             sig[ANALOG_INPUTS], sigs, sig_before_pic;
+    int             sig_fail;                       /* the next sig_set calls failing on the chip */
 } g_an = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
 static unsigned an_caps(int in) { (void)in; return HAL_ANALOG_COAX | HAL_ANALOG_PICTURE; }
@@ -6953,6 +7024,30 @@ static int an_protocol(int in, const char *p, char *now, unsigned cap)
     pthread_mutex_lock(&g_an.lock);
     if (p) snprintf(g_an.proto[in], sizeof g_an.proto[in], "%s", p);
     if (now) snprintf(now, cap, "%s", g_an.proto[in][0] ? g_an.proto[in] : "pelco");
+    pthread_mutex_unlock(&g_an.lock);
+    return 0;
+}
+
+static unsigned an_sig_caps(int in) { (void)in; return 1u << HAL_SIG_AHD | 1u << HAL_SIG_CVI; }
+static int an_sig_now(int in)
+{
+    pthread_mutex_lock(&g_an.lock);
+    int s = g_an.sig[in] ? g_an.sig[in] : HAL_SIG_AHD;
+    pthread_mutex_unlock(&g_an.lock);
+    return s;
+}
+
+static int an_sig_set(int in, int sig)
+{
+    pthread_mutex_lock(&g_an.lock);
+    ++g_an.sigs;
+    if (g_an.sig_fail > 0) {
+        --g_an.sig_fail;
+        pthread_mutex_unlock(&g_an.lock);
+        return -2;
+    }
+    g_an.sig[in] = sig;
+    if (g_an.sigs == 1 && !g_an.pics) g_an.sig_before_pic = 1;
     pthread_mutex_unlock(&g_an.lock);
     return 0;
 }
@@ -6990,7 +7085,12 @@ static void an_allow(int k)
 static void test_analog_worker(void)
 {
     static const analog_ops_t ops = { .caps = an_caps, .cmds = an_cmds, .protocol = an_protocol, .send = an_send,
-                                      .pic_set = an_pic };
+                                      .pic_set = an_pic, .sig_caps = an_sig_caps, .sig_now = an_sig_now,
+                                      .sig_set = an_sig_set };
+    CHECK(analog_signal_by_name("cvi") == HAL_SIG_CVI && analog_signal_by_name("auto") == HAL_SIG_AUTO &&
+              analog_signal_by_name("hdcvi") < 0 && !strcmp(analog_signal_name(HAL_SIG_CVBS), "cvbs"),
+          "analog: signal names");
+    CHECK(analog_signal_caps(0) == 0 && analog_signal_set(0, HAL_SIG_CVI) == ANALOG_EOFF, "analog: no signal before start");
     CHECK(analog_start(&ops) == 0, "analog: started");
     analog_last_t l;
 
@@ -7018,7 +7118,10 @@ static void test_analog_worker(void)
     for (int in = 0; in < ANALOG_INPUTS; ++in) {
         for (int w = 0; w < HAL_PICS; ++w) refused += analog_pic_set(in, w, 10 + in + w) != ANALOG_OK;
         refused += analog_coax_protocol(in, in & 1 ? "acp16" : "tvi") != ANALOG_OK;
+        refused += analog_signal_set(in, in & 1 ? HAL_SIG_CVI : HAL_SIG_AUTO) != ANALOG_OK;
     }
+    CHECK(analog_signal_set(0, HAL_SIGS) == ANALOG_EINVAL && analog_signal_set(ANALOG_INPUTS, 0) == ANALOG_EINVAL,
+          "analog: a kind or an input out of range refused");
     CHECK(!refused, "analog: %d of %d picture and protocol settings refused at once", refused, ANALOG_INPUTS * 8);
     CHECK(analog_pic_set(3, 0, 77) == ANALOG_OK, "analog: input 4's brightness again");
     an_allow(3);
@@ -7029,12 +7132,225 @@ static void test_analog_worker(void)
         for (int w = 0; w < HAL_PICS; ++w) wrong += g_an.pic[in][w] != (in == 3 && w == 0 ? 77 : 10 + in + w);
         wrong += strcmp(g_an.proto[in], in & 1 ? "acp16" : "tvi") != 0;
     }
-    int pics = g_an.pics;
+    int pics = g_an.pics, sigs = g_an.sigs, first = g_an.sig_before_pic;
+    for (int in = 0; in < ANALOG_INPUTS; ++in) wrong += g_an.sig[in] != (in & 1 ? HAL_SIG_CVI : HAL_SIG_AUTO);
     pthread_mutex_unlock(&g_an.lock);
+    CHECK(sigs == ANALOG_INPUTS && first, "analog: every input's signal kind given once, before the pictures (%d)", sigs);
+    CHECK(analog_signal_caps(1) == (1u << HAL_SIG_AHD | 1u << HAL_SIG_CVI) && analog_signal_now(1) == HAL_SIG_CVI &&
+              analog_signal_now(0) == HAL_SIG_AHD,
+          "analog: the kinds offered and in force, from the platform");
     CHECK(!wrong && pics == ANALOG_INPUTS * HAL_PICS, "analog: every input's given, the last of each once (%d wrong, %d writes)",
           wrong, pics);
+    /* The chip's write failing twice: tried again until it takes. */
+    pthread_mutex_lock(&g_an.lock);
+    g_an.sig_fail = 2;
+    int sigs0 = g_an.sigs;
+    pthread_mutex_unlock(&g_an.lock);
+    CHECK(analog_signal_set(2, HAL_SIG_AHD) == ANALOG_OK, "analog: input 3 to AHD");
+    int took = 0, tries = 0;
+    for (int ms = 0; ms < 8000 && !took; ms += 50) {
+        usleep(50 * 1000);
+        pthread_mutex_lock(&g_an.lock);
+        took = g_an.sig[2] == HAL_SIG_AHD;
+        tries = g_an.sigs - sigs0;
+        pthread_mutex_unlock(&g_an.lock);
+    }
+    CHECK(took && tries == 3, "analog: a failed chip write tried again until it took (%d tries)", tries);
     analog_stop();
     CHECK(analog_pic_set(0, 0, 1) == ANALOG_EOFF && analog_coax_protocol(0, "auto") == ANALOG_EOFF, "analog: stopped");
+}
+
+/* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
+ * 802.1 PVID; the shutdown frame; malformed ones refused. */
+static void test_hook_tmpl(void)
+{
+    hook_vars_t v = { .id = 7, .camera = 2, .name = "Gate \"A\"", .event = "motion", .label = "Motion",
+                      .state = "start", .time = 1800000000, .detail = "line\nbreak & more", .device = "nvr" };
+    char out[512];
+    CHECK(hook_render("https://h/api?cam={camera}&n={name}&e={event}&d={detail}&x={nope}", &v, HOOK_ESC_URL, out,
+                      sizeof out) == 0 &&
+              !strcmp(out, "https://h/api?cam=2&n=Gate%20%22A%22&e=motion&d=line%0Abreak%20%26%20more&x={nope}"),
+          "URL: values URL-encoded, an unknown name kept: %s", out);
+    CHECK(hook_render("{\"text\": \"{name}: {label} ({detail}) #{id} {state} {time}\", \"k\": {camera}}", &v,
+                      HOOK_ESC_JSON, out, sizeof out) == 0 &&
+              !strcmp(out, "{\"text\": \"Gate \\\"A\\\": Motion (line\\nbreak & more) #7 start 1800000000\", \"k\": 2}"),
+          "body: JSON's braces kept, values JSON-escaped: %s", out);
+    char small[8];
+    CHECK(hook_render("{event}{event}", &v, HOOK_ESC_URL, small, sizeof small) < 0 && strlen(small) == 7,
+          "too long: -1, cut: %s", small);
+    CHECK(hook_render("{iso_time}", &v, HOOK_ESC_JSON, out, sizeof out) == 0 && strlen(out) == 25 && out[10] == 'T' &&
+              out[22] == ':',
+          "iso_time with its offset: %s", out);
+    char *b = hook_default_body(&v);
+    cJSON *j = b ? cJSON_Parse(b) : NULL;
+    CHECK(j && !strcmp(cJSON_GetObjectItem(j, "event")->valuestring, "motion") &&
+              cJSON_GetObjectItem(j, "camera")->valueint == 2 && !strcmp(cJSON_GetObjectItem(j, "name")->valuestring, "Gate \"A\"") &&
+              !strcmp(cJSON_GetObjectItem(j, "state")->valuestring, "start") &&
+              cJSON_GetObjectItem(j, "id")->valueint == 7,
+          "the default body: the alarm as JSON: %s", b ? b : "(none)");
+    cJSON_Delete(j);
+    free(b);
+    CHECK(!strcmp(hook_content_type("  {\"a\":1}"), "application/json") && !strcmp(hook_content_type("[1]"),
+              "application/json") && !strcmp(hook_content_type("alarm!"), "text/plain"),
+          "content types");
+
+    /* The configuration: names unique and not all, a secret where auth needs it, rules naming hooks there are. */
+    static vigil_config_t c;
+    schema_errors_t e = { 0 };
+    char dir[] = "/tmp/vigil-hook-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "record:\n  path: \"\"\n");
+    CHECK(config_init(path) == 0, "a store of its own");
+#define PUT(sec, js) (memset(&e, 0, sizeof e), config_put_json(sec, js, strlen(js), &e))
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/api/webhook/{event}\"}]") == CONFIG_OK,
+          "a hook: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].method, "post") && c.hooks[0].enabled && c.hooks[0].timeout == 10 &&
+              c.hooks[0].verify_tls && !strcmp(c.hooks[0].auth, "none") && !c.hooks[0].on_stop,
+          "its defaults");
+    CHECK(PUT("hooks", "[{\"name\":\"all\",\"url\":\"http://x/\"}]") != CONFIG_OK, "all is no hook's name");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"http://x/\"},{\"name\":\"a\",\"url\":\"http://y/\"}]") !=
+              CONFIG_OK && e.n && strstr(e.e[0].path, "hooks[1].name"),
+          "two named the same refused");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"http://x/\",\"auth\":\"bearer\"}]") != CONFIG_OK &&
+              e.n && strstr(e.e[0].path, "token"),
+          "bearer without a token refused");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"ftp://x/\"}]") != CONFIG_OK, "not http(s) refused");
+    CHECK(PUT("alarm_rules", "[{\"source\":\"motion\",\"hook\":\"nope\"}]") != CONFIG_OK, "a rule naming no hook refused");
+    CHECK(PUT("alarm_rules", "[{\"source\":\"human\",\"hook\":\"all\"}]") == CONFIG_OK &&
+              PUT("alarm_rules", "[{\"source\":\"motion\",\"hook\":\"ha\"}]") == CONFIG_OK,
+          "a rule's hook: all, or one there is: %s", e.n ? e.e[0].msg : "");
+    CHECK(PUT("hooks", "[]") != CONFIG_OK && e.n && strstr(e.e[0].path, "alarm_rules[0].hook"),
+          "a hook a rule names cannot go: %s", e.n ? e.e[0].msg : "");
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"tok\"}]") ==
+              CONFIG_OK && PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "the token kept when sent back as ***: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.hooks[0].token, "tok"), "kept: %s", c.hooks[0].token);
+    /* Another hook first: the *** is ha's, found by its name, not its place. */
+    CHECK(PUT("hooks", "[{\"name\":\"nr\",\"url\":\"http://nr/\",\"auth\":\"bearer\",\"token\":\"other\"},"
+                       "{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") == CONFIG_OK,
+          "reordered: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[1].token, "tok") && !strcmp(c.hooks[0].token, "other"),
+          "ha's token followed ha (%s, %s)", c.hooks[0].token, c.hooks[1].token);
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK, "nr removed, ha first");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].token, "tok"), "ha's own token, not nr's (%s)", c.hooks[0].token);
+    CHECK(PUT("hooks", "[{\"name\":\"new\",\"url\":\"https://elsewhere/\",\"auth\":\"bearer\",\"token\":\"***\"}]") !=
+              CONFIG_OK && e.n && strstr(e.e[0].msg, "send the token"),
+          "*** for a hook not stored (another name and URL): refused");
+    CHECK(PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://elsewhere/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "*** for the same name at another URL: the name's (%s)", e.n ? e.e[0].msg : "");
+    PUT("hooks", "[{\"name\":\"ha\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]");
+    PUT("alarm_rules", "[]");
+    CHECK(PUT("hooks", "[{\"name\":\"home\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") ==
+              CONFIG_OK,
+          "renamed, its URL kept: its token kept (%s)", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 1 && !strcmp(c.hooks[0].name, "home") && !strcmp(c.hooks[0].token, "tok"), "home has ha's token (%s)",
+          c.hooks[0].token);
+    /* Two hooks to one place with their own tokens: the one renamed takes
+     * its own, not the other's; both renamed at once: refused. */
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"ta\"},"
+                       "{\"name\":\"b\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"tb\"}]") == CONFIG_OK,
+          "two to one place");
+    CHECK(PUT("hooks", "[{\"name\":\"a\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"},"
+                       "{\"name\":\"b2\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") == CONFIG_OK,
+          "b renamed b2: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[0].token, "ta") && !strcmp(c.hooks[1].token, "tb"), "b2 has b's token (%s, %s)",
+          c.hooks[0].token, c.hooks[1].token);
+    CHECK(PUT("hooks", "[{\"name\":\"x\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"},"
+                       "{\"name\":\"y\",\"url\":\"https://ha.local/\",\"auth\":\"bearer\",\"token\":\"***\"}]") != CONFIG_OK,
+          "both renamed at once: whose token is whose is not known, refused");
+    char *raw = read_file(path);
+    CHECK(raw && strstr(raw, "token: \"enc:v1:") && !strstr(raw, "\"tok\""), "the token sealed in the file");
+    free(raw);
+    PUT("alarm_rules", "[]");
+    PUT("hooks", "[]");
+#undef PUT
+    unlink(path);
+    rmdir(dir);
+}
+
+static void test_lldp(void)
+{
+    lldp_local_t l = { .mac = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 }, .ifname = "eth0", .sysname = "nvr-hall",
+                       .sysdesc = "vigil 1.0 NVR", .ifindex = 2, .ttl = 120 };
+    l.ipv4 = htonl(0xc0a80105);         /* 192.168.1.5 */
+    uint8_t f[LLDP_FRAME_MAX];
+    size_t n = lldp_build(&l, f, sizeof f);
+    CHECK(n >= 60 && !memcmp(f, lldp_mcast, 6) && !memcmp(f + 6, l.mac, 6) && f[12] == 0x88 && f[13] == 0xcc,
+          "lldp: the frame's header (%zu bytes)", n);
+    lldp_neighbor_t nb;
+    CHECK(lldp_parse(f, n, &nb) == 0 && !strcmp(nb.chassis, "02:11:22:33:44:55") && !strcmp(nb.port, "eth0") &&
+          nb.ttl == 120 && !strcmp(nb.port_desc, "eth0") && !strcmp(nb.sysname, "nvr-hall") &&
+          !strcmp(nb.sysdesc, "vigil 1.0 NVR") && !strcmp(nb.mgmt, "192.168.1.5") &&
+          nb.caps == LLDP_CAP_STATION && nb.caps_on == LLDP_CAP_STATION,
+          "lldp: ours read back: %s %s %u %s %s", nb.chassis, nb.port, nb.ttl, nb.sysname, nb.mgmt);
+    CHECK(lldp_build(&l, f, 40) == 0, "lldp: a buffer too small: 0");
+    l.ttl = 0;
+    n = lldp_build(&l, f, sizeof f);
+    CHECK(n == 60 && lldp_parse(f, n, &nb) == 0 && nb.ttl == 0 && !nb.sysname[0], "lldp: the shutdown frame");
+
+    /* A switch's, behind an 802.1Q tag: chassis by MAC, port by its
+     * local name, a control byte in its description, bridge and router
+     * (bridge on), management 10.0.0.1, PVID 20. */
+    static const uint8_t sw[] = {
+        0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e, 0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc, 0x81, 0x00, 0x00, 0x14, 0x88, 0xcc,
+        0x02, 0x07, 0x04, 0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc,
+        0x04, 0x08, 0x07, 'G', 'i', '1', '/', '0', '/', '3',
+        0x06, 0x02, 0x00, 0x78,
+        0x08, 0x05, 'u', 'p', 0x01, 'l', 'k',
+        0x0a, 0x07, 'c', 'o', 'r', 'e', '-', 's', 'w',
+        0x0e, 0x04, 0x00, 0x14, 0x00, 0x04,
+        0x10, 0x0c, 0x05, 0x01, 10, 0, 0, 1, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00,
+        0xfe, 0x06, 0x00, 0x80, 0xc2, 0x01, 0x00, 0x14,
+        0xfe, 0x05, 0x00, 0x12, 0x0f, 0x01, 0x03,
+        0x00, 0x00,
+    };
+    CHECK(lldp_parse(sw, sizeof sw, &nb) == 0 && !strcmp(nb.chassis, "00:1b:21:aa:bb:cc") &&
+          !strcmp(nb.port, "Gi1/0/3") && nb.ttl == 120 && !strcmp(nb.port_desc, "up?lk") &&
+          !strcmp(nb.sysname, "core-sw") && nb.caps == (LLDP_CAP_BRIDGE | LLDP_CAP_ROUTER) &&
+          nb.caps_on == LLDP_CAP_BRIDGE && !strcmp(nb.mgmt, "10.0.0.1") && nb.vlan == 20,
+          "lldp: a switch's: %s %s %s %s caps %x/%x vlan %d", nb.chassis, nb.port, nb.port_desc, nb.mgmt, nb.caps,
+          nb.caps_on, nb.vlan);
+    char caps[64];
+    lldp_caps_text(nb.caps, caps, sizeof caps);
+    CHECK(!strcmp(caps, "bridge, router"), "lldp: capabilities as text: %s", caps);
+    uint8_t bad[sizeof sw];
+    memcpy(bad, sw, sizeof sw);
+    CHECK(lldp_parse(bad, sizeof sw - 2, &nb) < 0, "lldp: no End: refused");
+    CHECK(lldp_parse(bad, 30, &nb) < 0, "lldp: cut in a TLV: refused");
+    /* A second Chassis ID after the three (a TLV of 9 bytes put in
+     * place of the system name's), a TTL of 3 bytes, an End with a
+     * length: refused. */
+    {
+        uint8_t dup[sizeof sw];
+        memcpy(dup, sw, sizeof sw);
+        size_t sn = 18 + 9 + 10 + 4 + 7;  /* the system name TLV: after chassis, port, TTL, port desc */
+        CHECK(dup[sn] == 0x0a && dup[sn + 1] == 0x07, "lldp test: the system name where expected (%02x)", dup[sn]);
+        dup[sn] = 0x02;                   /* type 1, length 7: a Chassis ID again */
+        CHECK(lldp_parse(dup, sizeof sw, &nb) < 0, "lldp: a second Chassis ID: refused");
+        memcpy(dup, sw, sizeof sw);
+        dup[sizeof sw - 1] = 0x01;        /* End with a length */
+        CHECK(lldp_parse(dup, sizeof sw, &nb) < 0, "lldp: an End with a length: refused");
+    }
+    bad[5] = 0x03;                      /* to the nearest non-TPMR bridge: taken */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) == 0, "lldp: to 01-80-C2-00-00-03: taken");
+    bad[0] = 0x02;                      /* unicast */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: sent to a unicast address: refused");
+    memcpy(bad, sw, sizeof sw);
+    bad[18] = 0x04;                     /* the Port ID first */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: the mandatory TLVs out of order: refused");
+    memcpy(bad, sw, sizeof sw);
+    bad[16] = 0x08;                     /* IPv4, not LLDP */
+    CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: another EtherType: refused");
 }
 
 int main(int argc, char **argv)
@@ -7123,6 +7439,8 @@ int main(int argc, char **argv)
     test_autoreboot();
     test_health();
     test_analog_worker();
+    test_lldp();
+    test_hook_tmpl();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

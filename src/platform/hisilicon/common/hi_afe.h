@@ -57,4 +57,22 @@ int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
 int hi_afe_coax_send(int in, int cmd);
 int hi_afe_pic_set(int in, int which, int value);
 
+/* hal_analog.h's signal kinds through the chips: in the plan's class,
+ * each input AHD, TVI, CVI or CVBS where the chip has that class in it;
+ * on auto the kind the chip detects, followed. */
+unsigned hi_afe_signal_caps(int in);
+int hi_afe_signal_now(int in);
+int hi_afe_signal_set(int in, int sig);
+/* The capture told of an input's picture when its format changes (the
+ * camera's own size: 960x1080 for 1080P in a 1080N Mode, 1280x720 for
+ * 720P beside it), from the signal thread or a set; NULL none. It
+ * returns -1 when the capture cannot take it: the input's chip is put
+ * back. */
+void hi_afe_on_input(int (*cb)(int in, unsigned w, unsigned h));
+/* The largest picture the capture takes from an input (0: any): a camera
+ * whose own picture is larger gets the Mode's format. */
+void hi_afe_max(unsigned w, unsigned h);
+/* Input `in`'s picture now: 0, or -1 (not in the plan). */
+int hi_afe_input_size(int in, unsigned *w, unsigned *h);
+
 #endif /* HI_AFE_H */

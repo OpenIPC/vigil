@@ -1,17 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* sys_curl.c — mail, DDNS and the alarm center through curl (sys_curl.h). */
 #define _DEFAULT_SOURCE
+#include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "cJSON.h"
+#include "sha1.h"
 #include "vg_qos.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "hook_tmpl.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -66,12 +72,29 @@ static void base_opts(char *cfg, size_t cap, qos_class_t cls)
     }
 }
 
-static int run_curl(const char *cfg, char *out, size_t cap)
+/* curl with `cfg`, killed after `secs` (its own max-time and a margin
+ * to end by itself), or at once when the calling thread is stopped
+ * (sys_run_cancel_on). */
+static int run_curl_for(const char *cfg, int secs, char *out, size_t cap)
 {
     const char *argv[] = { "curl", "-K", "-", NULL };
-    int rc = sys_ops()->run(argv, cfg, 75, out, cap);
+    if (sys_run_cancelled()) {
+        snprintf(out, cap, "stopped");
+        return 125;
+    }
+    int rc = sys_ops()->run(argv, cfg, secs, out, cap);
     sys_trim(out);
     return rc;
+}
+
+static int run_curl(const char *cfg, char *out, size_t cap) { return run_curl_for(cfg, 75, out, cap); }
+
+/* Every `secret` in `s` starred: a message never carries a token or key. */
+static void scrub(char *s, const char *secret)
+{
+    size_t n = strlen(secret);
+    if (!n) return;
+    for (char *p = strstr(s, secret); p; p = strstr(p + n, secret)) memset(p, '*', n);
 }
 
 /* The message: headers, a blank line, the text; CRLF throughout, as SMTP
@@ -291,6 +314,117 @@ static void expand(const char *tmpl, const config_ddns_t *d, char *out, size_t c
     out[len] = 0;
 }
 
+/* freedns.afraid.org. Its update URL is a key that stands for the host
+ * and the account (http://freedns.afraid.org/dynamic/update.php?KEY):
+ * with no user, the password is that key; with one, the account's list
+ * (the API's getdyndns, signed by the SHA-1 of "user|password") gives
+ * the host's. The update takes the address the request comes from, and
+ * answers "Updated ..." or "... has not changed"; anything else, among
+ * them "ERROR: ...", is a failure. The key never reaches a message. */
+#define FREEDNS "https://freedns.afraid.org"
+
+static int key_ok(const char *k)
+{
+    if (!*k) return 0;
+    for (; *k; ++k)
+        if (!isalnum((unsigned char)*k) && !strchr("=_-.%", *k)) return 0;
+    return 1;
+}
+
+/* The host's key from the account's list, lines of host|address|URL. */
+static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg, size_t cap)
+{
+    char sig[128], hex[41];
+    uint8_t h[20];
+    snprintf(sig, sizeof sig, "%s|%s", d->user, d->password);
+    sha1_raw(sig, strlen(sig), h);
+    memset(sig, 0, sizeof sig);
+    for (int i = 0; i < 20; ++i) snprintf(hex + i * 2, 3, "%02x", h[i]);
+    /* An account's list, a line a record: room for thousands. Cut even
+     * so, it says so rather than that the host is not there. */
+    enum { LIST_MAX = 256 * 1024 };
+    char cfg[1024], *out = malloc(LIST_MAX);
+    if (!out) {
+        snprintf(msg, cap, "out of memory");
+        return -1;
+    }
+    snprintf(cfg, sizeof cfg, "url = \"" FREEDNS "/api/?action=getdyndns&v=2&sha=%s\"\nfail\n", hex);
+    base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
+    int rc = run_curl(cfg, out, LIST_MAX);
+    int cut = strlen(out) >= LIST_MAX - 1;
+    memset(cfg, 0, sizeof cfg);
+    scrub(out, hex);                    /* the account's signature, should curl repeat the URL */
+    memset(hex, 0, sizeof hex);
+    if (rc != 0) {
+        snprintf(msg, cap, "%.200s", out[0] ? out : "the account's list could not be read");
+        free(out);
+        return -1;
+    }
+    if (strstr(out, "Failed authenticating") || !strncmp(out, "ERROR", 5)) {
+        snprintf(msg, cap, "freedns.afraid.org refused the user name or password");
+        free(out);
+        return -1;
+    }
+    int found = 0;
+    for (char *line = out, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (!next && cut) break;                /* the last line, cut: not read as a record */
+        if (next) *next++ = 0;
+        char *a = strchr(line, '|'), *u = a ? strchr(a + 1, '|') : NULL, *q = u ? strchr(u + 1, '?') : NULL;
+        if (!q) continue;
+        *a = 0;
+        *u = 0;
+        /* An AAAA record's: this updates IPv4 (the address the request
+         * comes from), as the A record's or a record with none yet. */
+        if (strcasecmp(line, d->host) || strchr(a + 1, ':')) continue;
+        size_t n = strcspn(q + 1, "\r& ");
+        if (n && n < kcap) {
+            memcpy(key, q + 1, n);
+            key[n] = 0;
+            found = key_ok(key);
+        }
+        if (found) break;
+    }
+    free(out);
+    if (!found && cut) snprintf(msg, cap, "the freedns.afraid.org account's list is over %d KiB: %s not found in it",
+                                LIST_MAX / 1024, d->host);
+    else if (!found) snprintf(msg, cap, "the freedns.afraid.org account has no IPv4 record %s", d->host);
+    return found ? 0 : -1;
+}
+
+static int freedns_update(const config_ddns_t *d, char *msg, size_t cap)
+{
+    char key[160];
+    if (d->user[0]) {
+        if (freedns_key(d, key, sizeof key, msg, cap) < 0) return -1;
+    } else {
+        snprintf(key, sizeof key, "%s", d->password);
+        if (!key_ok(key)) {
+            snprintf(msg, cap, "no update key: the user name and password, or the host's key as the password");
+            return -1;
+        }
+    }
+    char cfg[1024], out[512];
+    snprintf(cfg, sizeof cfg, "url = \"" FREEDNS "/dynamic/update.php?%s\"\nfail\n", key);
+    base_opts(cfg, sizeof cfg, QOS_MANAGEMENT);
+    int rc = run_curl(cfg, out, sizeof out);
+    memset(cfg, 0, sizeof cfg);
+    /* Whatever is said, scrubbed of the key first (curl's error may
+     * repeat the URL, the answer the request). */
+    scrub(out, key);
+    memset(key, 0, sizeof key);
+    if (rc != 0 || !out[0]) {
+        snprintf(msg, cap, "%s", out[0] ? out : "the update request failed");
+        return -1;
+    }
+    if (strstr(out, "Updated") || strstr(out, "has not changed")) {
+        snprintf(msg, cap, "updated: %.100s", out);
+        return 0;
+    }
+    snprintf(msg, cap, "the service answered: %.100s", out);
+    return -1;
+}
+
 int ddns_update(const config_ddns_t *d, char *msg, size_t cap)
 {
     if (!curl_available()) {
@@ -301,6 +435,7 @@ int ddns_update(const config_ddns_t *d, char *msg, size_t cap)
         snprintf(msg, cap, "no host name to update");
         return -1;
     }
+    if (!strcmp(d->provider, "freedns")) return freedns_update(d, msg, cap);
     char url[512];
     int custom = !strcmp(d->provider, "custom");
     if (custom) {
@@ -377,6 +512,150 @@ static int cfg_quote(char *out, size_t cap, const char *v)
     return 0;
 }
 
+/* ---- Telegram -------------------------------------------------------------------------- */
+
+/* A value in a curl config's double quotes: \ and " escaped, a line
+ * break as \n (curl turns it back), other control bytes left out. */
+static void tg_quote(char *out, size_t cap, const char *v)
+{
+    size_t k = 0;
+    for (; *v && k + 3 < cap; ++v) {
+        unsigned char c = (unsigned char)*v;
+        if (c == '\n') {
+            out[k++] = '\\';
+            out[k++] = 'n';
+        } else if (c == '"' || c == '\\') {
+            out[k++] = '\\';
+            out[k++] = (char)c;
+        } else if (c >= 0x20 && c != 0x7f) {
+            out[k++] = (char)c;
+        }
+    }
+    out[k] = 0;
+}
+
+#define TG_ANSWER_MAX 16384     /* Telegram's answer kept: a sent video's describes it at length */
+
+/* One call: `method` with chat_id and, when given, the text field and
+ * the file field. 0 when Telegram said "ok":true; -1 when it said
+ * "ok":false, with its description; -2 with no answer from it (curl's
+ * words). */
+static int tg_call(const config_telegram_t *t, const char *chat, const char *method, const char *tkey,
+                   const char *text, const char *fkey, const char *file, const char *type, char *msg, size_t cap)
+{
+    char q[2 * TG_TEXT_MAX + 64], cfg[4096 + 2 * TG_TEXT_MAX];
+    char base[128];
+    snprintf(base, sizeof base, "%s", t->api[0] ? t->api : "https://api.telegram.org");
+    for (size_t b = strlen(base); b && base[b - 1] == '/';) base[--b] = 0;
+    size_t l = (size_t)snprintf(cfg, sizeof cfg, "url = \"%s/bot%s/%s\"\n", base, t->token, method);
+    tg_quote(q, sizeof q, chat);
+    l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form-string = \"chat_id=%s\"\n", q);
+    if (tkey && text && *text) {
+        char cut[TG_TEXT_MAX + 1];
+        snprintf(cut, sizeof cut, "%s", text);
+        tg_quote(q, sizeof q, cut);
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form-string = \"%s=%s\"\n", tkey, q);
+    }
+    if (fkey && file) {
+        tg_quote(q, sizeof q, file);
+        /* The type, and a name Telegram shows instead of the path's. */
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form = \"%s=@%s;type=%s;filename=%s\"\n", fkey,
+                              q, type, strcmp(type, "video/mp4") ? "alarm.jpg" : "alarm.mp4");
+    }
+    base_opts(cfg, sizeof cfg, QOS_ALARM);
+    /* A clip can take a while up a slow line: curl's max-time, and the
+     * runner's limit past it. */
+    int video = fkey && !strcmp(type, "video/mp4");
+    if (video) {
+        l = strlen(cfg);
+        snprintf(cfg + l, sizeof cfg - l, "max-time = 300\n");
+    }
+    /* A sent message's answer describes it (a video's runs to kilobytes):
+     * room for it, and its "ok" read from its start when it is cut. */
+    char *out = malloc(TG_ANSWER_MAX);
+    if (!out) {
+        memset(cfg, 0, sizeof cfg);
+        snprintf(msg, cap, "%s: out of memory", method);
+        return -2;
+    }
+    int rc = run_curl_for(cfg, video ? 310 : 75, out, TG_ANSWER_MAX);
+    memset(cfg, 0, sizeof cfg);
+    /* Telegram answers JSON: {"ok":true,...} or {"ok":false,"description":...}. */
+    char desc[200] = "";
+    int ok = -1;
+    cJSON *j = cJSON_Parse(out);
+    if (j) {
+        ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"));
+        const cJSON *d = cJSON_GetObjectItemCaseSensitive(j, "description");
+        if (cJSON_IsString(d)) snprintf(desc, sizeof desc, "%s", d->valuestring);
+        cJSON_Delete(j);
+    } else if (!strncmp(out, "{\"ok\":true", 10)) {
+        ok = 1;
+    }
+    if (ok == 1) {
+        free(out);
+        return 0;
+    }
+    /* What is shown never carries the token, whichever of Telegram's
+     * words or curl's it is. */
+    scrub(desc, t->token);
+    scrub(out, t->token);
+    snprintf(msg, cap, "%s: %s", method, desc[0] ? desc : out[0] ? out : rc ? "the request failed" : "no answer");
+    free(out);
+    /* -1: Telegram refused it ("ok":false); -2: no answer from it. */
+    return ok == 0 ? -1 : -2;
+}
+
+int tg_send(const config_telegram_t *t, const char *text, const char *photo, const char *video, int *sent, char *msg,
+            size_t cap)
+{
+    if (sent) *sent = 0;
+    if (cap) msg[0] = 0;
+    if (!curl_available()) {
+        snprintf(msg, cap, "this firmware has no curl");
+        return -1;
+    }
+    if (!t->token[0] || !strchr(t->token, ':')) {
+        snprintf(msg, cap, "no bot token");
+        return -1;
+    }
+    int n = 0, bad = 0;
+    for (const char *p = t->chats; *p;) {
+        p += strspn(p, ", ");
+        size_t k = strcspn(p, ", ");
+        if (!k) break;
+        char chat[64], err[240] = "";
+        snprintf(chat, sizeof chat, "%.*s", (int)(k < sizeof chat ? k : sizeof chat - 1), p);
+        p += k;
+        ++n;
+        int rc;
+        if (video) {
+            /* A fragmented MP4 Telegram cannot show as a video still
+             * arrives as a file to play. */
+            /* The other form only for what Telegram refused (a send that
+             * may have gone is not sent twice). */
+            rc = tg_call(t, chat, "sendVideo", "caption", text, "video", video, "video/mp4", err, sizeof err);
+            if (rc == -1 && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+                rc = tg_call(t, chat, "sendDocument", "caption", text, "document", video, "video/mp4", err,
+                             sizeof err);
+        } else {
+            rc = photo ? tg_call(t, chat, "sendPhoto", "caption", text, "photo", photo, "image/jpeg", err, sizeof err)
+                       : tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
+            /* A picture Telegram refuses (too small, too big): the text alone. */
+            if (rc == -1 && photo && !strstr(err, "Unauthorized") && !strstr(err, "chat not found"))
+                rc = tg_call(t, chat, "sendMessage", "text", text, NULL, NULL, NULL, err, sizeof err);
+        }
+        if (rc == 0 && sent) ++*sent;
+        if (rc < 0 && !bad++) snprintf(msg, cap, "%s: %s", chat, err);
+    }
+    if (!n) {
+        snprintf(msg, cap, "no chat to send to");
+        return -1;
+    }
+    if (!bad) snprintf(msg, cap, "sent to %d chat%s", n, n == 1 ? "" : "s");
+    return bad ? -1 : 0;
+}
+
 int http_post_parts(const char *url, const char *bearer, const char *const *fields, int nfields,
                     const char *const *files, int nfiles, int *code, char *body, size_t cap)
 {
@@ -421,4 +700,124 @@ bad:
     memset(cfg, 0, ccap);
     free(cfg);
     return -1;
+}
+
+/* ---- webhooks ---------------------------------------------------------------------------- */
+
+int hook_send(const config_hook_t *h, const char *url, const char *body, const char *ctype, const char *photo,
+              int *code, char *msg, size_t cap)
+{
+    *code = 0;
+    if (cap) msg[0] = 0;
+    if (!curl_available()) {
+        snprintf(msg, cap, "this firmware has no curl");
+        return -1;
+    }
+    int get = !strcmp(h->method, "get");
+    char file[512] = "", q[1200], cfg[6144];
+    if (!get && temp_file("hook", body ? body : "", file, sizeof file) < 0) {
+        snprintf(msg, cap, "cannot write to /tmp");
+        return -1;
+    }
+    int rc = -1;
+    size_t l = 0;
+    if (cfg_quote(q, sizeof q, url) < 0) {
+        snprintf(msg, cap, "the URL is too long, or has a line break");
+        goto out;
+    }
+    l += (size_t)snprintf(cfg + l, sizeof cfg - l, "url = \"%s\"\noutput = \"/dev/null\"\n"
+                          "write-out = \"%%{http_code}\"\n", q);
+    if (!get) {
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "request = \"%s\"\n", strcmp(h->method, "put") ? "POST" : "PUT");
+        if (photo && *photo) {
+            if (cfg_quote(q, sizeof q, photo) < 0) goto out;
+            /* `<`: the field's value read from the file, so the body may hold anything. */
+            l += (size_t)snprintf(cfg + l, sizeof cfg - l, "form = \"event=<%s;type=%s\"\n"
+                                  "form = \"snapshot=@%s;type=image/jpeg;filename=snapshot.jpg\"\n",
+                                  file, ctype, q);
+        } else {
+            l += (size_t)snprintf(cfg + l, sizeof cfg - l, "header = \"Content-Type: %s\"\ndata-binary = \"@%s\"\n",
+                                  ctype, file);
+        }
+    }
+    if (!strcmp(h->auth, "bearer") && h->token[0]) {
+        if (cfg_quote(q, sizeof q, h->token) < 0) goto out;
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "header = \"Authorization: Bearer %s\"\n", q);
+    } else if (!strcmp(h->auth, "basic")) {
+        char up[200];
+        snprintf(up, sizeof up, "%s:%s", h->user, h->token);
+        int bad = cfg_quote(q, sizeof q, up);
+        memset(up, 0, sizeof up);
+        if (bad < 0) goto out;
+        l += (size_t)snprintf(cfg + l, sizeof cfg - l, "user = \"%s\"\n", q);
+    }
+    memset(q, 0, sizeof q);
+    if (!h->verify_tls) l += (size_t)snprintf(cfg + l, sizeof cfg - l, "insecure\n");
+    base_opts(cfg, sizeof cfg, QOS_ALARM);
+    /* After base_opts: the hook's own time, not curl's 60 s. */
+    l = strlen(cfg);
+    int t = h->timeout > 0 ? h->timeout : 10;
+    snprintf(cfg + l, sizeof cfg - l, "max-time = %d\nconnect-timeout = %d\n", t, t < 15 ? t : 15);
+    char out[512];
+    int crc = run_curl(cfg, out, sizeof out);
+    /* write-out's status is the last thing said; curl's error before it. */
+    size_t ol = strlen(out);
+    while (ol && out[ol - 1] >= '0' && out[ol - 1] <= '9') --ol;
+    int c = atoi(out + ol);
+    out[ol] = 0;
+    sys_trim(out);
+    char *sec = h->token[0] ? strstr(out, h->token) : NULL;
+    if (sec) memset(sec, '*', strlen(h->token));
+    if (c >= 100 && c < 600) *code = c;
+    if (c >= 200 && c < 300 && crc == 0) {
+        snprintf(msg, cap, "HTTP %d", c);
+        rc = 0;
+    } else if (c >= 200 && c < 300) {
+        /* The status came, the transfer did not end (cut, timed out): it
+         * may have arrived. A failure, with its code, which the worker
+         * does not send again (no duplicate). */
+        snprintf(msg, cap, "HTTP %d, then the transfer failed%s%s: it may have arrived", c, out[0] ? ": " : "",
+                 out);
+    } else if (c >= 100 && c < 600) {
+        snprintf(msg, cap, "HTTP %d", c);
+    } else {
+        snprintf(msg, cap, "%s", out[0] ? out : crc ? "the request failed" : "no answer");
+    }
+out:
+    memset(cfg, 0, sizeof cfg);
+    if (file[0]) unlink(file);
+    if (rc < 0 && !msg[0]) snprintf(msg, cap, "a value has a line break");
+    return rc;
+}
+
+int hook_fire(const config_hook_t *h, const struct hook_vars *v, const char *photo, int *code, char *msg, size_t cap)
+{
+    char url[1024];
+    *code = 0;
+    if (hook_render(h->url, v, HOOK_ESC_URL, url, sizeof url) < 0) {
+        snprintf(msg, cap, "the URL is over %zu bytes with the alarm put in", sizeof url - 1);
+        return -1;
+    }
+    char *body = NULL;
+    if (strcmp(h->method, "get")) {
+        if (h->body[0]) {
+            size_t bcap = strlen(h->body) * 2 + 4096;
+            body = malloc(bcap);
+            if (body && hook_render(h->body, v, HOOK_ESC_JSON, body, bcap) < 0) {
+                free(body);
+                snprintf(msg, cap, "the body is too long with the alarm put in");
+                return -1;
+            }
+        } else {
+            body = hook_default_body(v);
+        }
+        if (!body) {
+            snprintf(msg, cap, "out of memory");
+            return -1;
+        }
+    }
+    int rc = hook_send(h, url, body ? body : "", body ? hook_content_type(body) : "text/plain",
+                       body ? photo : NULL, code, msg, cap);
+    free(body);
+    return rc;
 }

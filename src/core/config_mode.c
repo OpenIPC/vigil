@@ -230,6 +230,7 @@ unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int 
         unsigned a = analog_caps(config_chan_input(c, row, ch));
         if (a & HAL_ANALOG_COAX) caps |= CHMODE_CAP_COAX;
         if (a & HAL_ANALOG_PICTURE) caps |= CHMODE_CAP_PICTURE;
+        if (analog_signal_caps(config_chan_input(c, row, ch))) caps |= CHMODE_CAP_SIGNAL;
     }
     return caps;
 }

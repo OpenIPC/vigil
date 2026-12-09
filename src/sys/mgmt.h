@@ -315,7 +315,7 @@ void mgmt_reboot_tick(const vigil_config_t *c);
  * state forgotten. */
 void mgmt_reboot_clock(time_t (*now)(void), time_t (*booted)(void));
 
-/* ---- services (vigil.yaml: ddns, smtp, alarm) --------------------------------------- */
+/* ---- services (vigil.yaml: ddns, smtp, alarm, telegram) ----------------------------- */
 
 typedef struct {
     time_t last;                    /* last attempt, 0: never */
@@ -324,7 +324,11 @@ typedef struct {
 } mgmt_svc_status_t;
 
 typedef struct {
-    mgmt_svc_status_t ddns, smtp, alarm;
+    mgmt_svc_status_t ddns, smtp, alarm, telegram;
+    /* The webhooks' last requests, by name (hooks[]): those sent to since vigild started. */
+    int               n_hooks;
+    char              hook_name[CONFIG_HOOKS][24];
+    mgmt_svc_status_t hook[CONFIG_HOOKS];
 } mgmt_services_t;
 
 void mgmt_services(mgmt_services_t *s);
@@ -346,6 +350,13 @@ int mgmt_alarm_post(const char *json);
 /* For the tests: the next timer tick looks at everything again now. */
 void mgmt_alarm_watch_now(void);
 int mgmt_smtp_test(void);           /* job id: a test mail with the settings in force */
+int mgmt_telegram_test(void);       /* job id: a test message through the bot in force */
+/* The last Telegram message's outcome (src/app/telegram.c's), for the page. */
+void mgmt_telegram_result(int ok, const char *msg);
+/* job id: a test request to webhook `name` (state "test"), -1 none by that name */
+int mgmt_hook_test(const char *name);
+/* A webhook's last request's outcome (src/app/hooks.c's), for the page. */
+void mgmt_hook_result(const char *name, int ok, const char *msg);
 
 /* ---- disks and network storage --------------------------------------------------------- */
 

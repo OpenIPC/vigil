@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // groups.js: Storage > Disk groups (docs/web.md "Settings"), the screen's
 // Disk Groups page: the groups (added, renamed, deleted), the group of each
-// disk, array and share recorded onto (record_targets[].group), and per
+// disk, array and share recorded onto (record_targets[].group) and its size
+// limit (record_targets[].size_gb), and per
 // channel the group of its main stream, its sub-stream and its snapshots,
 // and its copy (record_groups[].cameras, sub, snap), every channel the
 // platform has, one without a camera dimmed. Unset in the file is shown as
@@ -39,6 +40,7 @@
     for (const pass of [0, 1])
       for (const t of targets) if (pass === (t.role === 'redundant' || t.role === 'read-only' ? 1 : 0)) index(t.group);
     const tgroup = targets.map((t) => index(t.group));
+    const tsize = targets.map((t) => t.size_gb || 0);
     const lists = groups.map((g) => ({ i: index(g.name), main: bits(g.cameras), sub: bits(g.sub), snap: bits(g.snap) }));
     if (!names.length) index('main');
     const redundant = (gi) => {
@@ -112,16 +114,24 @@
       body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Name'), h('th', 'Disks'), h('th'))), gt)));
       body.appendChild(h('div.acts', add));
 
-      // Disks and shares: each record target's group.
+      // Disks and shares: each record target's group and size limit
+      // (record_targets[].size_gb: for a share or a disk that holds other things too).
       const opts = (list, none) => (none ? [h('option', { value: '' }, none)] : []).concat(list.map((i) => h('option', { value: String(i) }, names[i])));
       body.appendChild(h('h4', 'Disks and shares'));
-      body.appendChild(h('div.scroll', h('table.t', h('tbody', targets.map((t, k) => {
-        if (t.role === 'read-only') return h('tr', h('td', t.id + ' (read-only)'), h('td.muted', 'playback only: in no group'));
-        const s = h('select', opts(names.map((_, i) => i)));
-        s.value = String(tgroup[k]);
-        s.onchange = () => { tgroup[k] = Number(s.value); fix(); draw(); };
-        return h('tr', h('td', t.id + ' (' + t.role + ')'), h('td', s));
-      })))));
+      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Disk or share'), h('th', 'Group'), h('th', 'Size limit (GB)'))),
+        h('tbody', targets.map((t, k) => {
+          if (t.role === 'read-only') return h('tr', h('td', t.id + ' (read-only)'), h('td.muted', 'playback only: in no group'), h('td'));
+          const s = h('select', opts(names.map((_, i) => i)));
+          s.value = String(tgroup[k]);
+          s.onchange = () => { tgroup[k] = Number(s.value); fix(); draw(); };
+          const lim = h('input', { type: 'number', min: 0, max: 1000000, step: 1, value: String(tsize[k]), dataset: { target: t.id },
+            title: '0: no limit (all of it but a reserve)' });
+          lim.onchange = () => { const v = Math.max(0, Math.floor(Number(lim.value) || 0)); tsize[k] = v; lim.value = String(v); };
+          return h('tr', h('td', t.id + ' (' + t.role + ')'), h('td', s), h('td', lim));
+        })))));
+      body.appendChild(h('p.muted', 'Size limit: the most its recordings take there, for a share or a disk that holds other things too; '
+        + '0: no limit (all of it but a reserve). Lowered below what they take now, the space is given back at once: the video in '
+        + 'the part cut off is deleted.'));
 
       // Channels: a group per stream and the snapshots, the copy when there is a copy group.
       const rec = kind(false), copies = kind(true);
@@ -156,7 +166,7 @@
       return chs.length && chs.length === n ? 'all' : chs.join(',');
     };
     pane.appendChild(VG.saveBar(async () => {
-      const t = targets.map((x, k) => (x.role === 'read-only' ? x : Object.assign({}, x, { group: names[tgroup[k]] })));
+      const t = targets.map((x, k) => (x.role === 'read-only' ? x : Object.assign({}, x, { group: names[tgroup[k]], size_gb: tsize[k] })));
       let r = await VG.api('PUT', '/config/record_targets', t);
       if (r.ok) {
         const g = names.map((nm, gi) => {

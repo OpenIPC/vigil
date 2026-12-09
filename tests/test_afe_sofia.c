@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "afe.h"
+#include "afe_plan.h"
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
@@ -114,6 +115,27 @@ static void test_nvp6134(void)
     CHECK(fb[0x30].regs[0][0x80] == 0x0F && fb[0x30].regs[1][0xCA] == 0x66,
           "NVP6134 init: bank 0 0x80 = 0x0F, bank 1 0xCA = 0x66 as the 6134C's (0x%02X, 0x%02X)",
           fb[0x30].regs[0][0x80], fb[0x30].regs[1][0xCA]);
+
+    /* Two NVP6134C, as on the AHB7004T-MH-V2 (two VI ports): 8x1080N,
+     * four inputs on each chip's first port and its second off (0xCA
+     * 0x22, Sofia's); then four inputs, two a port on the first chip: the
+     * second chip's ports all off; then eight again: its first port back
+     * on. */
+    reset();
+    nvp(0x30, 0, 0x90, 0x01);
+    nvp(0x31, 0, 0x90, 0x01);
+    CHECK(probe() == 2 && afe_init(&devs[0]) == 0 && afe_init(&devs[1]) == 0, "two NVP6134C");
+    static const int plan_in[] = { 8, 4, 8 };
+    static const uint8_t want0[] = { 0x22, 0x66, 0x22 }, want1[] = { 0x22, 0x00, 0x22 };
+    for (int k = 0; k < 3; ++k) {
+        afe_plan_t pl;
+        int failed = -1;
+        int rc = afe_plan(devs, 2, "1080N", plan_in[k], 0, AFE_SIG_AHD, 0, 2, &pl);
+        CHECK(rc == 0 && afe_plan_apply(devs, 2, &pl, &failed) == 0, "%d inputs at 1080N: applied (%d)", plan_in[k], rc);
+        CHECK(fb[0x30].regs[1][0xCA] == want0[k] && fb[0x31].regs[1][0xCA] == want1[k],
+              "%d inputs: port enables 0x%02X 0x%02X, want 0x%02X 0x%02X", plan_in[k], fb[0x30].regs[1][0xCA],
+              fb[0x31].regs[1][0xCA], want0[k], want1[k]);
+    }
 }
 
 /* ---- NVP1114 / NVP1118 ------------------------------------------------------------ */

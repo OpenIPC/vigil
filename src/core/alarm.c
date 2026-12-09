@@ -47,6 +47,7 @@ typedef struct {
     time_t   fired_at;              /* the actions last ran (the cooldown's start); 0 never */
     uint64_t rec_mask;              /* the channels its record action keeps recording */
     int      center;                /* its stop goes to the alarm center too */
+    char     hook[24];              /* the webhook its start went to: its stop too (the hook says if sent) */
     int      buzz;
     time_t   buzz_until;            /* 0: no limit */
 } akey_t;
@@ -189,14 +190,15 @@ static int rule_for(int src, int ch)
 
 /* ---- what the actions do, after g_lock is let go ------------------------------------- */
 
-typedef enum { D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL } dkind_t;
+typedef enum { D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL, D_TELEGRAM, D_HOOK } dkind_t;
 
 typedef struct {
     dkind_t kind;
     int     ch, on;
     time_t  until;
     char    a[256];
-    char   *text;                   /* D_POST's JSON, D_MAIL's body (malloc'd) */
+    char   *text;                   /* D_POST's JSON, D_MAIL's body, D_TELEGRAM's line (malloc'd) */
+    alarm_hook_ev_t ev;             /* D_HOOK's (a: the hook) */
 } deferred_t;
 
 #define DEFERRED_MAX 128
@@ -226,6 +228,8 @@ static void todo_run(todo_t *t)
         case D_POST:     if (g_ops.post && d->text) g_ops.post(g_ops.user, d->text); break;
         case D_PTZ:      if (g_ops.ptz_goto) g_ops.ptz_goto(g_ops.user, d->ch, d->a); break;
         case D_MAIL:     if (g_ops.mail && d->text) g_ops.mail(g_ops.user, d->a, g_mail_subject, d->text); break;
+        case D_TELEGRAM: if (g_ops.telegram && d->text) g_ops.telegram(g_ops.user, d->ch, d->until, d->text); break;
+        case D_HOOK:     if (g_ops.hook) g_ops.hook(g_ops.user, d->a, &d->ev); break;
         }
         free(d->text);
     }
@@ -302,6 +306,25 @@ static char *center_json(const akey_t *k, const char *state, time_t t)
     return s;
 }
 
+/* 0, or -1 when this pass has no room left for it (said in the log). */
+static int hook_add(todo_t *todo, const akey_t *k, int stop, time_t t)
+{
+    deferred_t *d = todo_add(todo, D_HOOK);
+    if (!d) {
+        vg_log("alarm: too many actions at once: webhook %s for %s on CAM%d not sent", k->hook,
+               stop ? "a stop" : "a start", k->e.ch + 1);
+        return -1;
+    }
+    snprintf(d->a, sizeof d->a, "%s", k->hook);
+    d->ev.id = k->e.id;
+    d->ev.src = k->e.src;
+    d->ev.ch = k->e.ch;
+    d->ev.stop = stop;
+    d->ev.time = t;
+    snprintf(d->ev.detail, sizeof d->ev.detail, "%s", k->e.detail);
+    return 0;
+}
+
 static void mail_add(const akey_t *k, time_t t, const char *who)
 {
     char when[32], line[200];
@@ -349,6 +372,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     k->listed = 1;
     k->rec_mask = 0;
     k->center = 0;
+    k->hook[0] = 0;
     k->buzz = 0;
     int r = rule_for(src, ch);
     k->e.rule = r;
@@ -404,6 +428,17 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
         mail_add(k, t, who);
         acts |= ALARM_ACT_MAIL;
     }
+    if (rule->telegram && g_ops.telegram) {
+        deferred_t *d = todo_add(todo, D_TELEGRAM);
+        char line[200];
+        snprintf(line, sizeof line, "%s%s%s%s%s%s", who, who[0] ? ": " : "", k_labels[src],
+                 k->e.detail[0] ? " (" : "", k->e.detail, k->e.detail[0] ? ")" : "");
+        if (d && (d->text = strdup(line)) != NULL) {
+            d->ch = ch;
+            d->until = t;
+            acts |= ALARM_ACT_TELEGRAM;
+        }
+    }
     if (rule->center && g_ops.post) {
         deferred_t *d = todo_add(todo, D_POST);
         if (d) {
@@ -411,6 +446,12 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
             k->center = 1;
             acts |= ALARM_ACT_CENTER;
         }
+    }
+    /* The stop is sent only for a start that went out. */
+    if (rule->hook[0] && g_ops.hook) {
+        snprintf(k->hook, sizeof k->hook, "%s", rule->hook);
+        if (hook_add(todo, k, 0, t) == 0) acts |= ALARM_ACT_HOOK;
+        else k->hook[0] = 0;
     }
     if (rule->ptz_camera > 0 && rule->ptz_preset[0] && g_ops.ptz_goto) {
         deferred_t *d = todo_add(todo, D_PTZ);
@@ -449,6 +490,10 @@ static void stop(akey_t *k, time_t t, todo_t *todo)
         deferred_t *d = todo_add(todo, D_POST);
         if (d) d->text = center_json(k, "stop", t);
         k->center = 0;
+    }
+    if (k->hook[0]) {
+        hook_add(todo, k, 1, t);
+        k->hook[0] = 0;
     }
     if (!k->e.latched || k->e.acked) k->listed = 0;
     ++g_gen;

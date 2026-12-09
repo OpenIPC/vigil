@@ -41,7 +41,9 @@ line a session into --talk-log (peer, bytes, frames, codec bytes seen).
 --no-talk: SystemFunction says Talk false and OPTalk is answered Ret 607
 (majestic without talk).
 A claim for the sub-stream (StreamType "Extra") gets --sub-file when it is
-given (at --sub-fps, 25 by default), else FILE as the main stream does.
+given (at --sub-fps, 25 by default), else FILE as the main stream does;
+--sub-stall: no video on it (a session without pictures, as an analog
+input's without a sub-stream encoder).
 
 Alarms: a client that sends AlarmSet (1500) is answered 1501 and pushed
 AlarmInfo (1504) messages, {"AlarmInfo": {"Channel", "Event", "StartTime",
@@ -605,7 +607,7 @@ class Client(threading.Thread):
         aus, h265, width, height = self.clip()
         w, h = width // 8, height // 8
         codec = (3 if h265 else 2) | (w >> 8 & 3) << 4 | (h >> 8 & 3) << 6
-        if self.args.stall:
+        if self.args.stall or (self.args.sub_stall and self.sub_claimed):
             with self.lock:
                 self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, 1412, 1000) + b"\0" * 10)
             while self.streaming:
@@ -852,6 +854,7 @@ def main():
     ap.add_argument("--height", type=int, default=360)
     ap.add_argument("--chatty", action="store_true")
     ap.add_argument("--stall", action="store_true")
+    ap.add_argument("--sub-stall", action="store_true", help="--stall for the sub-stream only")
     ap.add_argument("--video-frames", type=int, default=0)
     ap.add_argument("--title", default="")
     ap.add_argument("--title-objects", action="store_true")

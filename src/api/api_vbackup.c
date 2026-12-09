@@ -122,7 +122,6 @@ static cJSON *dest_json(const bak_dest_t *x)
     cJSON_AddNumberToObject(o, "total", (double)x->total);
     cJSON_AddNumberToObject(o, "available", (double)x->avail);
     cJSON_AddBoolToObject(o, "removable", x->removable);
-    cJSON_AddBoolToObject(o, "recording", x->recording);
     cJSON_AddBoolToObject(o, "usable", x->usable);
     cJSON_AddBoolToObject(o, "split_4g", !strcmp(x->fs, "vfat"));
     cJSON_AddStringToObject(o, "why", x->why);
@@ -361,7 +360,6 @@ static int create(struct mg_connection *conn)
         else r->split_bytes = (uint64_t)split->valuedouble << 20;
     }
     r->eject = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "eject"));
-    int force = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "force"));
     char dest[160];
     snprintf(dest, sizeof dest, "%s", jstr(b, "dest", ""));
     cJSON_Delete(b);
@@ -372,7 +370,7 @@ static int create(struct mg_connection *conn)
     }
     snprintf(r->user, sizeof r->user, "%s", api_request_user());
     char err[256] = "";
-    int id = mgmt_backup_start(r, dest, force, err, sizeof err);
+    int id = mgmt_backup_start(r, dest, err, sizeof err);
     free(r);
     if (id <= 0) {
         if (strstr(err, "no recordings")) return send_error(conn, 503, err, NULL);

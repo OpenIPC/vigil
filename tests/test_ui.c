@@ -667,7 +667,7 @@ static char          g_dj_last_user[64], g_dj_last_pass[64];
 
 static const ui_disc_dev_t k_ddev[] = {
     { "00:12:31:4f:2a:10", "192.168.1.10", "00:12:31:4f:2a:10", "255.255.255.0", "192.168.1.1", "Xiongmai", "IPC",
-      "LocalHost", UI_DISC_NETIP | UI_DISC_ONVIF, 34567, 1 },
+      "LocalHost", UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP, 34567, 1 },
     { "3c:ef:8c:12:34:56", "192.168.1.108", "3c:ef:8c:12:34:56", "255.255.255.0", "192.168.1.1", "Dahua",
       "IPC-HFW1230S", "Gate", UI_DISC_DHIP, 80, 0 },
     { "b4:c9:b9:8d:0a:1f", "192.168.1.175", "b4:c9:b9:8d:0a:1f", "255.255.255.0", "192.168.1.1", "OpenIPC",
@@ -739,9 +739,11 @@ static int fake_disc_stop(void)
     return (int)g_dj.id;
 }
 
+static unsigned g_scan_protos;          /* what the last search asked */
+
 static int fake_disc_scan(unsigned protos, char *err, size_t cap)
 {
-    (void)protos;
+    g_scan_protos = protos;
     (void)err;
     (void)cap;
     int id = fake_job_new(UI_JOB_SCAN, 0);
@@ -1892,6 +1894,23 @@ static void fm_services(ui_svc_t *d, ui_svc_t *m, ui_svc_t *a)
     *a = (ui_svc_t){ .last = 1795703400, .ok = 1, .result = "sent" };
 }
 static int  fm_job_start(void) { return ++g_mg_jobs; }
+static void fm_tg_state(ui_svc_t *t)
+{
+    *t = (ui_svc_t){ .last = 1795703100, .ok = 0, .result = "111: sendMessage: Bad Request: chat not found" };
+}
+/* Webhooks: ha's last request a 200, the others none; the last tested. */
+static char g_mg_hook_tested[24];
+static void fm_hook_state(const char *name, ui_svc_t *t)
+{
+    memset(t, 0, sizeof *t);
+    if (!strcmp(name, "ha")) *t = (ui_svc_t){ .last = 1795703100, .ok = 1, .result = "HTTP 200" };
+    if (!strcmp(name, "nodered")) *t = (ui_svc_t){ .last = 1795703000, .ok = 0, .result = "HTTP 401" };
+}
+static int fm_hook_test(const char *name)
+{
+    snprintf(g_mg_hook_tested, sizeof g_mg_hook_tested, "%s", name);
+    return ++g_mg_jobs;
+}
 /* The last share tested, and the saved name it was opened from. */
 static ui_nas_t g_mg_nas_tested;
 static char     g_mg_nas_stored[24];
@@ -1918,6 +1937,30 @@ static int fm_p2p_available(char *path, size_t cap)
     snprintf(path, cap, "%s", g_mg_p2p_none ? "" : "/usr/bin/camex");
     return !g_mg_p2p_none;
 }
+/* LLDP: announced on eth0; a switch and a phone heard. g_lldp_quiet:
+ * none heard; g_lldp_off: off. */
+static int g_lldp_quiet, g_lldp_off;
+static void fm_lldp(ui_lldp_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->enabled = !g_lldp_off;
+    o->n_ifs = 1;
+    snprintf(o->ifs[0].name, sizeof o->ifs[0].name, "eth0");
+    o->ifs[0].sending = 1;
+    if (g_lldp_quiet) return;
+    o->n_nb = 2;
+    snprintf(o->nb[0].iface, sizeof o->nb[0].iface, "eth0");
+    snprintf(o->nb[0].name, sizeof o->nb[0].name, "core-sw");
+    snprintf(o->nb[0].port, sizeof o->nb[0].port, "Gi1/0/3 (uplink to NVR)");
+    snprintf(o->nb[0].addr, sizeof o->nb[0].addr, "10.0.0.1");
+    snprintf(o->nb[0].caps, sizeof o->nb[0].caps, "bridge");
+    o->nb[0].vlan = 20;
+    snprintf(o->nb[1].iface, sizeof o->nb[1].iface, "eth0");
+    snprintf(o->nb[1].name, sizeof o->nb[1].name, "SEP001122334455");
+    snprintf(o->nb[1].port, sizeof o->nb[1].port, "Port 1");
+    snprintf(o->nb[1].caps, sizeof o->nb[1].caps, "bridge, telephone");
+}
+
 static int fm_p2p_states(ui_p2p_state_t *o, int max)
 {
     static vigil_config_t c;
@@ -2624,10 +2667,8 @@ static int fb_search(uint64_t cams, int stream, unsigned long long from, unsigne
 static int fb_dests(ui_bak_dest_t *o, int max)
 {
     static const ui_bak_dest_t d[] = {
-        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 0, 1, "" },
-        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 0, 1, "" },
-        { "sda1", "WDC WD10PURZ sda1", "exfat", 1000170000000ull, 612400000000ull, 1, 1, 1,
-          "the recording disk: a backup takes room from video" },
+        { "sdb1", "SanDisk Ultra sdb1", "vfat", 31900000000ull, 14200000000ull, 1, 1, "" },
+        { "nas:office", "office (10.0.0.5:bak)", "smb", 2000000000000ull, 1100000000000ull, 0, 1, "" },
     };
     int n = (int)(sizeof d / sizeof d[0]);
     if (n > max) n = max;
@@ -2814,6 +2855,7 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
         } else snprintf(u->state, sizeof u->state, "recording");
         u->size = sata ? 980000000000ull : 30000000000ull;
         u->used = sata ? 612000000000ull : 4200000000ull;
+        u->limit = (unsigned long long)t->size_gb * 1000000000ull;
         u->oldest = sata ? 1795290000 : 1795600000;
         u->newest = 1795703100;
         u->writing = sata ? 0x1 : 0x2;
@@ -3051,6 +3093,11 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.nas_states = fm_nas_states;
     g_mg.p2p_available = fm_p2p_available;
     g_mg.p2p_states = fm_p2p_states;
+    g_mg.lldp = fm_lldp;
+    g_mg.telegram_state = fm_tg_state;
+    g_mg.telegram_test = fm_job_start;
+    g_mg.hook_state = fm_hook_state;
+    g_mg.hook_test = fm_hook_test;
     g_mg.curl = fm_curl;
     g_mg.listening = fm_listening;
     g_mg.job = fm_job;
@@ -3990,7 +4037,7 @@ static void test_menu_and_settings(void)
     CHECK(find("Main menu", 0), "back from the form");
 
     click_text("NETWORK");
-    CHECK(find("Ethernet", 0) && find("Ports", 0) && find("Alarm center", 0) && find("QoS", 0) && find("P2P", 0),
+    CHECK(find("Ethernet", 0) && find("Ports", 0) && find("Alarm center", 0) && find("QoS", 0) && find("LLDP", 0) && find("P2P", 0),
           "NETWORK: the network screen");
     button(BTN_RIGHT);
     open_form("api");
@@ -4342,7 +4389,50 @@ static void test_channels_discovery(void)
     quiet();
     click_text("CAMERA");
     g_dj_hold = 1;
+    /* The protocols asked, a list of check marks: All protocols and the
+     * four, all checked; one cleared clears All, All checks them all
+     * again, and again clears them; none: no Search. The list stays open
+     * while they are picked. */
+    lv_obj_t *pd = NULL;
+    for (int i = 0; !pd; ++i) {
+        lv_obj_t *d = nth_of(&lv_dropdown_class, i);
+        if (!d) break;
+        if (strstr(lv_dropdown_get_options(d), "All protocols")) pd = d;
+    }
+    CHECK(pd && !strcmp(lv_dropdown_get_text(pd), "All protocols") &&
+              !strcmp(lv_dropdown_get_options(pd), LV_SYMBOL_OK " All protocols\n" LV_SYMBOL_OK " NETIP\n" LV_SYMBOL_OK
+                                                   " DHIP (Dahua)\n" LV_SYMBOL_OK " ONVIF\n" LV_SYMBOL_OK
+                                                   " SADP (Hikvision)"),
+          "protocols: all checked (%s)", pd ? lv_dropdown_get_options(pd) : "-");
+    if (pd) {
+        dd_pick(pd, 1);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "DHIP, ONVIF, SADP") && lv_dropdown_is_open(pd) &&
+                  !strncmp(lv_dropdown_get_options(pd), " ", 1),
+              "NETIP cleared: All cleared, the list open (%s)", lv_dropdown_get_text(pd));
+        shot("channels_protocols");
+        dd_pick(pd, 0);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "All protocols"), "All: all again");
+        dd_pick(pd, 0);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "No protocol") && disabled(LV_SYMBOL_REFRESH "  Search"),
+              "All again: none, no Search");
+        dd_pick(pd, 2);
+        dd_pick(pd, 3);
+        lv_dropdown_close(pd);
+        run(100);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "DHIP, ONVIF") && !disabled(LV_SYMBOL_REFRESH "  Search"),
+              "DHIP and ONVIF: Search (%s)", lv_dropdown_get_text(pd));
+        click_text(LV_SYMBOL_REFRESH "  Search");
+        CHECK(g_scan_protos == (UI_DISC_DHIP | UI_DISC_ONVIF), "searched DHIP and ONVIF (%#x)", g_scan_protos);
+        click_text(LV_SYMBOL_STOP "  Stop");
+        run(300);
+        dd_pick(pd, 0);
+        lv_dropdown_close(pd);
+        run(100);
+        CHECK(!strcmp(lv_dropdown_get_text(pd), "All protocols"), "All again");
+    }
     click_text(LV_SYMBOL_REFRESH "  Search");
+    CHECK(g_scan_protos == (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP), "searched all (%#x)",
+          g_scan_protos);
     run(300);
     CHECK(find("Searching (40%)... 0 found", 1) && find(LV_SYMBOL_STOP "  Stop", 0), "Search: progress, and Stop");
     /* The devices show as they answer, while the search runs. */
@@ -4353,6 +4443,23 @@ static void test_channels_discovery(void)
     CHECK(find("Searching (60%)... 2 found", 1) && find("192.168.1.10", 0) && find("192.168.1.108", 0) &&
           !find("192.168.1.175", 0), "the first two, while it runs");
     shot("channels_searching");
+    /* A cell cut with "...": its whole text in a tip while the pointer
+     * rests on it, gone when it leaves. */
+    lv_obj_t *cut = find("NETIP, DHIP", 1);
+    CHECK(cut && strcmp(lv_label_get_text(cut), "NETIP, DHIP, ONVIF, SADP") != 0, "the Protocols cell is cut (%s)",
+          cut ? lv_label_get_text(cut) : "-");
+    if (cut) {
+        int x, y;
+        center_of(cut, &x, &y);
+        move_to(x, y);
+        run(600);
+        lv_obj_t *tip = find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0);
+        CHECK(tip != NULL, "hovered: the whole text in a tip");
+        shot("channels_cut_tip");
+        move_to(x, y + UI_PX(200));
+        run(600);
+        CHECK(!find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0), "left: no tip");
+    }
     lv_obj_t *first_row = find("192.168.1.108", 0);
     g_dj_devices = 4;
     g_dj.found = 4;
@@ -4782,9 +4889,7 @@ static void test_system(void)
     run(UI_STAT_MS + 200);
     CHECK(find("No sensor", 0) && !find("58 C", 0) && find("Load 23 %", 0), "no temperature sensor");
     g_fstat_nosensor = 0;
-    click_text("Information");
-    CHECK(find("vigild 0.1.0", 0) && find("0 d 01:02:03", 0), "system page");
-    shot("system");
+    CHECK(!find("Information", 0), "Operation has no Information entry");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
     CHECK(!ui_page_top(), "back on the live view");
@@ -5344,6 +5449,7 @@ static void nav_to(const char *label)
 }
 
 static void test_p2p_page(void);
+static void test_webhooks_page(void);
 
 /* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
  * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
@@ -5601,6 +5707,7 @@ static void test_network_pages(void)
     CHECK(!strcmp(c.qos.type, "custom") && c.qos.video == 46 && c.qos.management == 16,
           "QoS saved through the store: %s %d %d", c.qos.type, c.qos.video, c.qos.management);
     test_p2p_page();
+    test_webhooks_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -5625,8 +5732,8 @@ static void shots_settings(const char *tile, const char *prefix, const char *con
 
 static void shots_network(void)
 {
-    static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Alarm center",
-                                         "QoS", "P2P" };
+    static const char *const items[] = { "Ethernet", "Wi-Fi", "LTE", "Ports", "DDNS", "UPnP", "SMTP", "Telegram",
+                                         "Webhooks", "Alarm center", "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
     click_text("NETWORK");
@@ -5647,6 +5754,15 @@ static void shots_network(void)
     }
     click_text("Cancel");
     run(50);
+    /* LLDP with no neighbour: the empty table follows on and off. */
+    g_lldp_quiet = 1;
+    nav_to("LLDP");
+    run(1100);
+    CHECK(find("No neighbour heard yet.", 0), "LLDP on, none heard");
+    g_lldp_off = 1;
+    run(1100);
+    CHECK(find("LLDP is off.", 0) && !find("No neighbour heard yet.", 0), "LLDP off: the empty table says so");
+    g_lldp_quiet = g_lldp_off = 0;
     nav_to("Ports");
     if (textarea(2)) lv_textarea_set_text(textarea(2), "80");
     click_text(SAVE);
@@ -5884,6 +6000,24 @@ static void test_rec_targets(void)
               find("Video 2026-11-25  09:46 ... 2026-11-26  14:25", 0) && find(TR(S_HEALTH), 0),
           "the video on each disk recorded onto, oldest and newest, on a line under its row");
     shot("storage_disks_targets");
+
+    /* Its size limit: the capacity of a row recorded onto is a link to it. */
+    lv_obj_t *lb = disk_row("sdb") ? find_in(disk_row("sdb"), "31.9 GB", 0) : NULL;
+    CHECK(lb && lv_obj_has_flag(lb, LV_OBJ_FLAG_CLICKABLE), "sdb: its capacity a link");
+    if (lb) click_obj(lb);
+    run(200);
+    lv_obj_t *gb = ta_near("Size limit (GB)");
+    CHECK(find("Size limit: sdb1", 0) && gb && !strcmp(lv_textarea_get_text(gb), "0"),
+          "the panel: sdb1's, 0 (none) so far");
+    if (gb) lv_textarea_set_text(gb, "20");
+    shot("storage_disks_limit");
+    click_btn(TR(S_SAVE));
+    run(2400);
+    config_get(&c);
+    CHECK(c.rec_target[1].size_gb == 20 && c.rec_target[0].size_gb == 0, "saved: sdb1's size_gb %d, main's %d",
+          c.rec_target[1].size_gb, c.rec_target[0].size_gb);
+    CHECK(disk_row_has("sdb", "limit 20.0 GB") && !find("Size limit: sdb1", 1),
+          "the row: limit 20.0 GB under its capacity; the panel closed");
 
     nav_to("Disk Groups");
     CHECK(find("Add group", 1) && find("main", 0), "Disk Groups: the targets, the groups");
@@ -6243,6 +6377,75 @@ static void test_nas_page(void)
  * and the selected one's peers, one edited (renamed: its network's name,
  * shown as dots, kept), one removed after a question; without camex on
  * the image the page says so. */
+/* Network > Webhooks: a row a hook with its last request, Test as a job,
+ * Edit and Add the section's form, Remove asked first. */
+static void edit_two_hooks(vigil_config_t *c)
+{
+    c->n_hooks = 3;
+    memset(c->hooks, 0, sizeof c->hooks);
+    config_hook_t h = { .enabled = 1, .method = "post", .auth = "none", .timeout = 10, .verify_tls = 1 };
+    c->hooks[0] = c->hooks[1] = c->hooks[2] = h;
+    snprintf(c->hooks[0].name, sizeof c->hooks[0].name, "ha");
+    snprintf(c->hooks[0].url, sizeof c->hooks[0].url, "https://homeassistant.local:8123/api/webhook/vigil-alarm");
+    snprintf(c->hooks[0].auth, sizeof c->hooks[0].auth, "bearer");
+    snprintf(c->hooks[0].token, sizeof c->hooks[0].token, "eyJhbGciOi");
+    snprintf(c->hooks[1].name, sizeof c->hooks[1].name, "nodered");
+    snprintf(c->hooks[1].url, sizeof c->hooks[1].url, "http://192.168.1.20:1880/vigil?e={event}&c={camera}");
+    snprintf(c->hooks[1].method, sizeof c->hooks[1].method, "get");
+    snprintf(c->hooks[2].name, sizeof c->hooks[2].name, "spare");
+    snprintf(c->hooks[2].url, sizeof c->hooks[2].url, "http://10.0.0.9/hook");
+    c->hooks[2].enabled = 0;
+}
+
+static void test_webhooks_page(void)
+{
+    static vigil_config_t c;
+    nav_to("Webhooks");
+    CHECK(find("No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules).", 1) && btn("Add webhook"),
+          "Webhooks: none yet, Add");
+    config_edit("hooks", edit_two_hooks);
+    run(1200);
+    CHECK(find("ha", 0) && find("nodered", 0) && find("spare", 0), "a row each");
+    CHECK(find("HTTP 200", 1) && find("HTTP 401", 1) && find("off", 0), "its last request, spare off");
+    CHECK(find("https://homeassistant.local:8123/api/webhook/", 1), "its URL");
+    shot("network_webhooks");
+    lv_obj_t *row = lv_obj_get_parent(find("nodered", 0));
+    lv_obj_t *tb = row ? btn_in(row, "Test") : NULL;
+    CHECK(tb != NULL, "nodered: Test");
+    if (tb) click_obj(tb);
+    run(100);
+    CHECK(!strcmp(g_mg_hook_tested, "nodered"),
+          "Test: a request to nodered, as a job (%s)", g_mg_hook_tested);
+    run(1200);
+    /* Remove spare, asked first. */
+    row = lv_obj_get_parent(find("spare", 0));
+    lv_obj_t *rb = row ? btn_in(row, TR(S_REMOVE)) : NULL;
+    if (rb) click_obj(rb);
+    run(100);
+    CHECK(find("Remove the webhook spare?", 1), "Remove asks first");
+    click_btn(TR(S_REMOVE));
+    run(1200);
+    config_get(&c);
+    CHECK(c.n_hooks == 2 && !strcmp(c.hooks[1].name, "nodered") && !strcmp(c.hooks[0].token, "eyJhbGciOi") &&
+              !find("spare", 0),
+          "spare removed; ha's token kept (%d, %s)", c.n_hooks, c.hooks[0].token);
+    /* Edit opens the section's form; Add a new item's. */
+    row = lv_obj_get_parent(find("ha", 0));
+    lv_obj_t *eb = row ? btn_in(row, TR(S_EDIT)) : NULL;
+    if (eb) click_obj(eb);
+    run(200);
+    lv_obj_t *url = ta_near("URL");
+    CHECK(url && !strcmp(lv_textarea_get_text(url), "https://homeassistant.local:8123/api/webhook/vigil-alarm") &&
+              find("Token or password", 0),
+          "Edit: ha's form");
+    shot("network_webhooks_edit");
+    button(BTN_RIGHT);
+    run(200);
+    if (ui_popup_is_open()) click_text("Discard");
+    run(200);
+    CHECK(btn("Add webhook") && find("nodered", 0), "back on the list");
+}
+
 static void test_p2p_page(void)
 {
     vigil_config_t c;
@@ -6792,9 +6995,11 @@ static void test_storage_pages(void)
         click_at(x, y);
     }
     lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format", 0);
-    lv_obj_t *cancel = btn("Cancel");
-    CHECK(find("Format sdb?", 1) && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
-              !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED) && !textarea(0),
+    lv_obj_t *cancel = btn("Cancel"), *q = find("Format sdb?", 1);
+    int seen_ta = 0;
+    CHECK(q && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
+              !lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED) &&
+              !find_textarea(lv_obj_get_parent(q), 0, &seen_ta),
           "the question: the disk named, a red Format, no name to type");
     CHECK(cancel && lv_obj_has_state(cancel, LV_STATE_FOCUSED), "Cancel has the focus");
     shot("storage_format");
@@ -7207,18 +7412,14 @@ static void test_backup_page(void)
     run(100);
     CHECK(find("2 of 3 chosen", 1), "one left out");
 
-    /* Options: a file per span, unmount when done; the recording disk warns. */
+    /* Options: a file per span, unmount when done; only the stick and the
+     * share are offered (a disk recording uses never is). */
     dd_pick(nth_of(&lv_dropdown_class, 4), UI_BAK_GAPS_SPLIT);
     click_obj(nth_of(&lv_switch_class, 0));
-    dd_pick(nth_of(&lv_dropdown_class, 2), 2);
-    CHECK(find("the recording disk", 1) && lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED) == 0,
-          "the recording disk: a warning");
-    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
-    run(100);
-    CHECK(find("Back up onto the disk that holds the recordings?", 1), "asked first");
+    lv_obj_t *dest_dd = nth_of(&lv_dropdown_class, 2);
+    CHECK(dest_dd && lv_dropdown_get_option_count(dest_dd) == 2 && !strstr(lv_dropdown_get_options(dest_dd), "recording"),
+          "two destinations, no recording disk");
     bshot("backup-options");
-    click_text("Cancel");
-    run(100);
     dd_pick(nth_of(&lv_dropdown_class, 2), 1);
     CHECK(lv_obj_has_state(nth_of(&lv_switch_class, 0), LV_STATE_DISABLED), "a share: nothing to unmount");
     dd_pick(nth_of(&lv_dropdown_class, 2), 0);
@@ -7226,7 +7427,7 @@ static void test_backup_page(void)
     CHECK(find("vfat: files over 4 GB are split", 1), "vfat said");
     click_text(LV_SYMBOL_DOWNLOAD "  Back up");
     run(400);
-    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject && !g_fb_last.force &&
+    CHECK(g_fb_last.n == 2 && g_fb_last.gaps == UI_BAK_GAPS_SPLIT && g_fb_last.eject &&
           !strcmp(g_fb_last.dest, "sdb1") && g_fb_last.rows[0].cam == 1, "the job asked for: %d spans to %s",
           g_fb_last.n, g_fb_last.dest);
     CHECK(find("Backup 1 to SanDisk Ultra sdb1: under way", 0) && find("file 2 of 2", 1) && find("8.5 MB/s", 1) &&
@@ -8164,6 +8365,7 @@ static void test_alarm_pages(void)
 {
     while (ui_page_top()) button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
+    config_edit("hooks", edit_two_hooks);       /* the rule editor's Webhook lists them */
     alarm_reset();
     static const alarm_ops_t ops = { .buzzer = alarm_buzz };
     alarm_set_ops(&ops);
@@ -8203,6 +8405,14 @@ static void test_alarm_pages(void)
           "the editor: Yard's motion");
     set_switch(switch_in_row("Show full screen"), 1);
     set_switch(switch_in_row("Mail"), 1);
+    lv_obj_t *hdd = row_with("Webhook") ? first_of(row_with("Webhook"), &lv_dropdown_class) : NULL;
+    {
+        char o[200] = "";
+        if (hdd) snprintf(o, sizeof o, "%s", lv_dropdown_get_options(hdd));
+        CHECK(hdd && !strcmp(o, "None\nAll\nha\nnodered\nspare") && lv_dropdown_get_selected(hdd) == 0,
+              "Webhook: None, All, then each hook (%s)", o);
+        if (hdd) lv_dropdown_set_selected(hdd, 2);
+    }
     lv_obj_t *ptz = pick_near("PTZ camera");
     pick(ptz, 1);
     CHECK(pick_count(ptz) == 4 && find_in(ptz, "None", 0) && ui_chan_pick_get(ptz) == 1,
@@ -8225,7 +8435,7 @@ static void test_alarm_pages(void)
     shot("alarm_editor");
     click_btn("Done");
     run(100);
-    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, PTZ", 1),
+    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, Webhook ha, PTZ", 1),
           "Yard's motion: a rule of its own, what it does");
     lv_obj_t *ev = dd_near("Its events from");
     CHECK(!find("Pictures", 0), "a camera's pictures on events are the Snapshot week's, not here");
@@ -8240,7 +8450,7 @@ static void test_alarm_pages(void)
     config_get(&c);
     const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
     CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
-              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && strspn(r->day[6], "-") == 48 &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && !strcmp(r->hook, "ha") && strspn(r->day[6], "-") == 48 &&
               strspn(r->day[0], "A") == 48,
           "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
           c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
@@ -8374,7 +8584,8 @@ static void test_alarm_pages(void)
     alarm_reset();
     schema_errors_t e;
     memset(&e, 0, sizeof e);
-    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK, "no rules again");
+    CHECK(config_put_json("alarm_rules", "[]", 2, &e) == CONFIG_OK && config_put_json("hooks", "[]", 2, &e) == CONFIG_OK,
+          "no rules again, no hooks");
     ui_app_refresh();
     run(VG_DURATION_TOAST);
     ui_notes_clear();                           /* the next screens without the bell's number */
@@ -9450,8 +9661,8 @@ static lv_obj_t *osk(void)
     return kb && lv_obj_check_type(kb, &lv_keyboard_class) ? kb : NULL;
 }
 
-/* An empty slot's "+": Channels with that channel marked; its row's Add
- * opens the camera form for it; the on-screen keyboard (mouse only) next
+/* An empty slot's "+": Channels with that channel marked; its row's "+"
+ * opens the add window for it; the on-screen keyboard (mouse only) next
  * to the field; a camera added at channel 4 with 2 and 3 left empty. Then
  * Channel info. */
 static void test_empty_slot(void)
@@ -9472,14 +9683,9 @@ static void test_empty_slot(void)
     click_at(x, y);
     run(100);
     char sel[32] = "";
-    lv_obj_t *dd = dd_near("Channel");
-    if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
-    CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty") && !strcmp(lv_textarea_get_text(textarea(1)), "34567"),
-          "\"+\": the add window, for channel 4 (%s)", sel);
-    shot("tile_add");
-    button(BTN_RIGHT);
-    run(100);
-    CHECK(find("Channel 4: check a device above", 1), "Back: Channels, for channel 4");
+    lv_obj_t *dd;
+    CHECK(find("Channel 4: check a device above", 1) && !find("Add channel 4", 0),
+          "\"+\": Channels, for channel 4 (not the add window)");
     shot("tile_add_channels");
     /* Its row's "+", nothing checked above: the same window, channel 4. */
     click_chan_icon(3, CH_OP, OP_DEL);
@@ -9566,7 +9772,7 @@ static void test_empty_slot(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_text("Information");
+    click_text("Bitrate");
     g_xm_chan4 = 1;
     click_text("Channel info");
     run(1100);
@@ -9581,7 +9787,7 @@ static void test_empty_slot(void)
     click_text("Bitrate");
     run(100);
     CHECK(find("1920x1080", 0) && find("704x576", 0) && find("Connected", 0) && find("4.60 Mbit/s", 0) &&
-              find("Connecting", 0) && find("In all: 4.60 Mbit/s", 0),
+              find("Connecting", 0) && find("Total: 4.60 Mbit/s", 0),
           "Bitrate: CAM1's main and sub, connected, 4.60 Mbit/s; CAM2 connecting");
     shot("operation_bitrate");
     button(BTN_RIGHT);
@@ -10097,6 +10303,24 @@ static int ax_pic_save(int ch, const int *v)
     return 0;
 }
 
+/* CAM2's signal kind: AHD, CVI and TVI offered (an HD Mode's), the chip
+ * finding AHD; what is saved, logged. */
+static int g_ax_sig;
+static int ax_sig_get(int ch, int *want, int *now, unsigned *offered)
+{
+    if (ch != 1) return -1;
+    *want = g_ax_sig;
+    *now = g_ax_sig ? g_ax_sig : UI_SIG_AHD;
+    *offered = 1u << UI_SIG_AHD | 1u << UI_SIG_CVI | 1u << UI_SIG_TVI;
+    return 0;
+}
+static int ax_sig_save(int ch, int sig)
+{
+    ax_log("signal %d %d%c", ch, sig, ' ');
+    g_ax_sig = sig;
+    return 0;
+}
+
 static void fake_analog(int on)
 {
     static int (*was_analog)(int);
@@ -10113,11 +10337,55 @@ static void fake_analog(int on)
     g_model.pic_get = on ? ax_pic_get : NULL;
     g_model.pic_preview = on ? ax_pic_preview : NULL;
     g_model.pic_save = on ? ax_pic_save : NULL;
+    g_model.sig_get = on ? ax_sig_get : NULL;
+    g_model.sig_save = on ? ax_sig_save : NULL;
+    g_ax_sig = UI_SIG_AUTO;
     g_ax_log[0] = 0;
     g_ax_seq = 0;
     g_ax_last = -1;
     g_ax_saves = 0;
     for (int w = 0; w < UI_PICS; ++w) g_ax_pic[w] = g_ax_saved[w] = UI_PIC_DEFAULT;
+}
+
+/* The signal's plate beside CAM2's name: the kind the chip found while
+ * on auto; each click the next kind offered, saved; after the last, auto
+ * again. CAM1 (IP) has none. */
+static void test_signal_plate(void)
+{
+    run(VG_DURATION_TOAST);
+    fake_analog(1);
+    run(1100);                                  /* the plates' once a second */
+    lv_obj_t *p = find("AUTO", 0);
+    CHECK(p && !find("AHD", 0) && !find("CVI", 0) && !find("TVI", 0) && !find("CVBS", 0),
+          "CAM2's plate: AUTO, the default; none on CAM1");
+    lv_obj_t *name = find("CAM2", 1);
+    if (p && name) {
+        lv_area_t a, b;
+        lv_obj_get_coords(lv_obj_get_parent(p), &a);
+        lv_obj_get_coords(name, &b);
+        CHECK(a.x1 > b.x2 && a.x1 - b.x2 < 20 && a.y1 < b.y2 && a.y2 > b.y1,
+              "right of the name, on its line (%d..%d past %d)", (int)a.x1, (int)a.x2, (int)b.x2);
+    }
+    shot("live_signal_auto");
+    g_ax_log[0] = 0;
+    static const char *const want[] = { "AHD", "CVI", "TVI", "CVBS", "AUTO" };
+    for (int k = 0; k < 5; ++k) {
+        lv_obj_t *l = find(k ? want[k - 1] : "AUTO", 0);
+        if (l) click_obj(lv_obj_get_parent(l));
+        run(100);
+        CHECK(find(want[k], 0) != NULL, "click %d: %s on the plate", k + 1, want[k]);
+        if (k == 1) shot("live_signal_cvi");
+        if (k == 3) CHECK(find("not in this Mode", 1) != NULL, "CVBS in an HD Mode: kept, and said so");
+    }
+    CHECK(!strcmp(g_ax_log, "signal 1 2 ;signal 1 4 ;signal 1 3 ;signal 1 1 ;signal 1 0 ;"),
+          "saved: AHD, CVI, TVI, CVBS, then auto again (%s)", g_ax_log);
+    CHECK(g_tiles[0].w == 640, "the plate's clicks leave the view as it was");
+    fake_analog(0);
+    run(1100);
+    CHECK(!find("AUTO", 0), "no plate without the platform's kinds");
+    click_at(300, 200);                         /* CAM1 selected again, as the tests after expect */
+    run(VG_DURATION_DOUBLE_CLICK + 100);
+    run(VG_DURATION_TOAST);
 }
 
 static void test_utc_color(void)
@@ -10160,7 +10428,7 @@ static void test_utc_color(void)
     run(100);
     CHECK(strstr(g_ax_log, "coax 1 1;") != NULL, "Menu: the camera's menu opened (%s)", g_ax_log);
     run(300);
-    CHECK(find("acp16: Menu sent", 1), "the status says how it went");
+    CHECK(!find("Menu sent", 1), "a command that went out is not announced (the camera's picture shows it)");
     g_ax_log[0] = 0;
     kev(g_kbd[1], KEY_DOWN, 1);
     run(100);
@@ -10309,6 +10577,22 @@ static void test_split16(void)
     CHECK(rect_is(0, 0, 0, 960, 540) && rect_is(1, 960, 0, 320, 180) && rect_is(3, 960, 360, 320, 180) &&
           rect_is(4, 0, 540, 320, 180) && rect_is(7, 960, 540, 320, 180) && g_tiles[8].w == 0,
           "8: one 3x3 window, three down the right, four along the bottom");
+    /* The splits offered: every one up to the channels, and the smallest
+     * square that has them all (its tiles past them empty). */
+    {
+        int was = g_model.channels;
+        g_model.channels = 8;
+        int o8 = ui_live_layout_offered(8) && ui_live_layout_offered(9) && !ui_live_layout_offered(16);
+        g_model.channels = 32;
+        int o32 = ui_live_layout_offered(32) && ui_live_layout_offered(36) && !ui_live_layout_offered(64);
+        g_model.channels = 16;
+        int o16 = ui_live_layout_offered(16) && !ui_live_layout_offered(25);
+        g_model.channels = 2;
+        int o2 = ui_live_layout_offered(4) && !ui_live_layout_offered(8) && !ui_live_layout_offered(9);
+        g_model.channels = was;
+        CHECK(o8 && o32 && o16 && o2, "splits: 9 for 8 channels, 36 for 32, 16 for 16, 4 for 2 (%d %d %d %d)", o8,
+              o32, o16, o2);
+    }
     shot("split8");
     key(KEY_9);
     CHECK(rect_is(0, 0, 0, 416, 240) && rect_is(8, 848, 480, 432, 240), "9: 3x3 on 16-pixel columns");
@@ -11035,8 +11319,8 @@ static int shots_4(void)
     click_text("OPERATION");
     run(100);
     shot("operation-status");
-    click_text("Information");
-    shot("system");
+    click_text("Bitrate");
+    shot("operation-bitrate");
     click_text("Channel info");
     shot("channel-info");
     button(BTN_RIGHT);
@@ -11068,8 +11352,7 @@ static int shots_4(void)
     shot("osk-above");
     button(BTN_RIGHT);
 
-    /* An empty channel's "+": Manual add's window for that channel, over
-     * Channels. */
+    /* An empty channel's "+": Channels, that channel's row marked. */
     lv_obj_t *t4 = tile("CAM 4");
     for (uint32_t i = 0; t4 && i < lv_obj_get_child_count(t4); ++i) {
         lv_obj_t *o = lv_obj_get_child(t4, (int32_t)i);
@@ -11079,10 +11362,10 @@ static int shots_4(void)
             shot("live-empty-plus-hover");
             click_at(x, y);
             run(100);
-            shot("camera-add-channel-4");
+            CHECK(find("Manual add", 1) && !find("Camera address", 1), "the + opens Channels, not the add window");
+            shot("channels-from-plus");
             button(BTN_RIGHT);
             run(100);
-            button(BTN_RIGHT);
             break;
         }
     }
@@ -11201,7 +11484,7 @@ static int shots_16(void)
     run(300);
     click_text("Main menu");
     click_text("OPERATION");
-    click_text("Information");
+    click_text("Bitrate");
     click_text("Channel info");
     shot("channel-info-16");
     shots_playback();
@@ -13465,9 +13748,8 @@ static void shots_camset(void)
     run(100);
 }
 
-/* Operation > Maintenance: the scheduled reboot and the watchdog now,
- * above their two forms; set weekly and saved; then held by an upgrade
- * while a camera's thread has stalled and the watchdog is not fed. */
+/* Operation > Maintenance: the scheduled reboot's and the watchdog's
+ * forms, nothing above them; set weekly and saved; a bad time refused. */
 static void test_maintenance(void)
 {
     memset(&g_fmaint, 0, sizeof g_fmaint);
@@ -13477,9 +13759,9 @@ static void test_maintenance(void)
     snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "fed every second");
     ui_operation_open(UI_OPERATION_MAINT);
     run(300);
-    CHECK(find("None: no reboot is scheduled.", 1) && find("fed every second", 1) &&
-          find("Hisilicon Watchdog, 60 s", 1) && find("Scheduled reboot", 0) && find("Schedule", 0),
-          "Maintenance: the state, then the settings");
+    CHECK(!find("Next reboot", 1) && !find("fed every second", 1) && !find("Hisilicon Watchdog", 1) &&
+          find("Scheduled reboot", 0) && find("Schedule", 0),
+          "Maintenance: the settings only, no Now block");
     lv_obj_t *sched = nth_of(&lv_dropdown_class, 0), *day = nth_of(&lv_dropdown_class, 1);
     CHECK(sched && day, "the schedule and the day");
     if (sched) dd_pick_text(sched, "weekly");
@@ -13498,20 +13780,8 @@ static void test_maintenance(void)
     CHECK(find("must be HH:MM", 1) && find("Not saved", 1), "a bad time: refused, said at the field");
     click_btn("Cancel");
     quiet();
-    g_fmaint.reboot_on = 1;
-    g_fmaint.reboot_next = 1795840200;          /* Sat 2026-11-28 04:30 UTC */
-    run(1100);
-    CHECK(find("2026-11-28", 1) && find("04:30", 1), "the next reboot");
+    run(300);
     shot("operation_maintenance");
-    /* Held by an upgrade; CAM2's session stuck: the watchdog not fed. */
-    g_fmaint.reboot_held = 1795840200;
-    snprintf(g_fmaint.reboot_why, sizeof g_fmaint.reboot_why, "a firmware upgrade is under way");
-    snprintf(g_fmaint.reboot_last, sizeof g_fmaint.reboot_last, "2026-11-28 04:30: held, a firmware upgrade is under way");
-    g_fmaint.wd_fed = 0;
-    snprintf(g_fmaint.wd_state, sizeof g_fmaint.wd_state, "not fed: CAM2 main has not turned for 125 s");
-    run(1100);
-    CHECK(find("held: a firmware upgrade is under way", 1) && find("not fed: CAM2 main", 1), "held; not fed");
-    shot("operation_maintenance_held");
     const char *off = "{\"schedule\":\"off\",\"day\":\"sun\",\"time\":\"03:00\"}";
     schema_errors_t e = { 0 };
     config_put_json("reboot", off, strlen(off), &e);
@@ -13853,6 +14123,7 @@ int main(int argc, char **argv)
     test_keyboard_dropdown();
     test_ptz();
     test_utc_color();
+    test_signal_plate();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

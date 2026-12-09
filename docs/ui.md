@@ -70,7 +70,7 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
-      |                    UPnP, SMTP, Alarm center, QoS, P2P
+      |                    UPnP, SMTP, Telegram, Webhooks, Alarm center, QoS, LLDP, P2P
       +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
       |                    Disk Manager, RAID, Disk Groups, Disk Quota,
       |                    Disk Maintenance, Network Storage
@@ -78,8 +78,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> ACCOUNT          settings screen: Users, Groups
       +-> BACKUP           Search (cameras, days, events; the spans to tick, where
       |                    they go, how) and Jobs (progress, Cancel, Unmount)
-      +-> OPERATION        settings screen: Information (platform, version, uptime,
-      |    |               memory, storage), Upgrade (the firmware), Maintenance
+      +-> OPERATION        settings screen: Status, Bitrate (with Channel info),
+      |    |               Upgrade (the firmware), Maintenance
       |    |               (scheduled reboot, watchdog), Export,
       |    |               Import, Factory reset (the configuration), Logs
       |    |               (System, Alarm and Operation log: filters, 50 rows
@@ -89,6 +89,11 @@ live view                  tiles over the whole screen, clock in a corner
       +-> DISPLAY          settings screen: Output, OSD (Clock, Camera names,
                            Status icons, Video, Tiles on one page)
 ```
+
+**Text cut short.** On every screen, a label cut with "..." to fit (a
+table's column, a model, a channel's name) shows its whole text in a tip
+under it while the pointer rests on it (`ui_app.c`: labels take no
+pointer events, so a timer looks at the label under the pointer).
 
 **Live view.** The tiles take the whole screen (2x2 on a 1280x720 output:
 four 640x360 tiles); there is no header or footer bar. Each tile is a
@@ -141,12 +146,11 @@ as if live, and the tile says why until the next picture comes:
 
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
-tile) opens Manual add's window for that channel ("Add channel 7"), over
-the Channels page as the context menu's Channels opens it (and with the
-same `cameras` permission), that channel marked and scrolled into view:
-Back goes there, where a device found goes straight to the channel (Add,
-or "Add checked" on its row). Saving puts the camera at that position,
-the slots before it staying empty. There is a tile for
+tile) opens the Channels page as the context menu's Channels opens it
+(with the same `cameras` permission), that channel marked and scrolled
+into view: a device found goes straight to the channel (Add, or "Add
+checked" on its row), and Manual add adds one there. Saving puts the
+camera at that position, the slots before it staying empty. There is a tile for
 every channel the platform shows (`hal_caps()->max_channels`), paged by
 the layout. A tile flashes when its camera has an event.
 
@@ -233,8 +237,12 @@ tiles always show the channels in order (page *p*
 of *n* windows: channels *(p-1)n+1* to *pn*), so there is no window order to
 keep. Set through the API (`PUT /api/v1/config/live`), the layout and page
 are shown at once, over a change of the user's still waiting to be saved.
-A layout larger than the board's channels (a file from another board)
-shows the largest one that fits; a page past the last, the last.
+**The splits offered** are every one up to the board's channels and the
+smallest square one that holds them all, its tiles past the last channel
+empty: 3x3 for 8 channels, 6x6 for 32 (as well as 1+7 and 8x4, one large
+tile and small ones, which not everyone wants), 4x4 for 16. A layout
+offered by neither (a file from another board) shows the largest one
+that is; a page past the last, the last.
 
 The clock, here and on every page's header, has digits of equal width
 (`ui_tnum_font`: the widest digit's advance for each, the glyph centred in
@@ -488,7 +496,7 @@ notifications, [above](#screens)), and the account icon, muted: the
 on-screen UI does not log in yet, so there is no log-out either), six function cards
 (3 x 2, a large icon, an upper-case title and what it is for), and the
 **MANAGEMENT** row of the settings. The cards: PLAYBACK, AI, ALARM,
-OPERATION (Information and the firmware Upgrade), BACKUP (the video backup,
+OPERATION (Status, Bitrate and the firmware Upgrade), BACKUP (the video backup,
 below), DISPLAY (the Display page) and AI ([below](#ai)). Six cards fill one page at 1280x720, so there are no page
 dots. The management row: CAMERA (the Channels page), NETWORK, STORAGE,
 SYSTEM and ACCOUNT, each a settings screen (below). The arrows move over
@@ -602,10 +610,15 @@ port (the one changed is marked, both named in a toast) and saves one
 section at a time, those moving onto a port another one leaves last; the
 store refuses a port that is taken, with the reason, and the port typed
 stays there, marked. The web, API and RTSP ports need the users permission
-too, as their sections do. *DDNS*, *SMTP*: the form, the last
-update or mail and its result, and "Update now" / "Send test mail" (which
+too, as their sections do. *DDNS*, *SMTP*, *Telegram*: the form, the last
+update, mail or message and its result, and "Update now" / "Send test
+mail" / "Send test message" (which
 use the saved settings: with unsaved changes they ask to save first).
-*UPnP*: the form, marked not active. *Alarm center*: the form and the last
+*Webhooks*: a row a hook (`hooks[]`) with its URL and its last request
+(green when it was answered 2xx, red with the status or curl's words),
+and on each row Edit (the hook's form, a page over this one), Test (a
+request with state `test`, as a job) and Remove (asked first; refused
+while an alarm rule sends to it); Add webhook under the list. *UPnP*: the form, marked not active. *Alarm center*: the form and the last
 post. *QoS*: `qos`, the DSCP vigild marks its packets with: the type (Off,
 Standard (RFC 4594), Custom) and, unless off, a number 0..63 per traffic
 class with its name beside it (AF41, CS2, EF, ...): Video (the zero
@@ -614,7 +627,12 @@ searches), Cameras (vigild's connections to them), Alarms and events.
 Standard shows its values greyed; Custom makes them editable. Saved, it
 applies at once: new connections, the cameras' sessions and open
 WebSockets are marked again; an open web page or API connection keeps its
-mark until it reconnects. *P2P*: the Camex networks this recorder joins
+mark until it reconnects. *LLDP*: the form (`lldp`: on, the interval,
+the interfaces), then This recorder (each interface announced on, or
+why not: "raw sockets need root") and Neighbours, a table of what was
+heard: the interface, the neighbour's name, its port (with its
+description and VLAN), its management address and what it is (bridge,
+router, ...), refreshed every 2 s. *P2P*: the Camex networks this recorder joins
 (`p2p`, [p2p.md](p2p.md)): a table of name, server and the state of each
 one's camex client (connected with the tunnel's interface and address,
 connecting, camex's error and the seconds to the next start, off, not
@@ -624,6 +642,10 @@ Remove, Remove asked first. Add and Edit open a window: Name, Server,
 Port, Network name (dots; left as it is, the stored one is kept), Server
 key, Client ID (both optional), Enabled. Without camex on the image the
 page says P2P is not available.
+
+![Network, Webhooks: three hooks, their last requests, one off](../tests/ui/network_webhooks.png)
+
+![Network, Webhooks: a hook's form](../tests/ui/network_webhooks_edit.png)
 
 **Storage** (also the context menu's Record). *Basic*: when the disk is
 full (Overwrite: the oldest recordings make room; Stop: recording stops
@@ -818,7 +840,11 @@ window holds, not saved, at a test directory, writes and reads a file and
 unmounts (FTP: logs in, makes the path, writes a small file there and
 deletes it; a password left as it was is the saved one's); **OK** saves,
 **Cancel** closes. A click outside the window does not close it. A mounted
-share is a row of *Disk Manager*, to be set to Record there.
+share is a row of *Disk Manager*, to be set to Record there. There a click
+on its capacity (a link on every disk and share recorded onto) opens its
+**Size limit (GB)** under the list: the most its recordings take there, the
+limit then shown under the capacity; 0 none. Lowered below what they take,
+the video in the part cut off is deleted.
 
 ![Storage, Network Storage: two shares](../tests/ui/storage_nas.png)
 
@@ -845,6 +871,8 @@ share is a row of *Disk Manager*, to be set to Record there.
 ![Storage, Disk Manager: a disk, an array, a disk of two partitions and a share in one list](../tests/ui/storage_disks_mixed.png)
 
 ![Storage, Disk Manager: two disks recorded onto, the oldest and newest video under each](../tests/ui/storage_disks_targets.png)
+
+![Storage, Disk Manager: sdb's size limit, 20 GB, opened from its capacity](../tests/ui/storage_disks_limit.png)
 
 ![Storage, Disk Manager: a long model cut short in its column](../tests/ui/storage_disks_video.png)
 
@@ -955,7 +983,7 @@ built in; another family would cost the firmware's flash). Backgrounds are
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
 
-**Operation.** A settings screen: Status, Information, Bitrate, Upgrade,
+**Operation.** A settings screen: Status, Bitrate, Upgrade,
 Maintenance, Mode, then the configuration's Export, Import and Factory reset
 (above), and Logs (below), opening on Status.
 
@@ -995,13 +1023,11 @@ deleted there: the Mode owns it.
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
-Now (the next reboot, or the one held and by what; the last; the
-watchdog's state, red while it is not fed, and its driver and timeout,
-refreshed every second), then the `reboot` and `watchdog` forms, saved
-together.
+the `reboot` and `watchdog` forms, saved together. What they do now (the
+next reboot, the watchdog's state) is in the API's
+`GET /api/v1/system/maintenance`.
 
 ![Operation, Maintenance](../tests/ui/operation_maintenance.png)
-![Operation, Maintenance: held by an upgrade, the watchdog not fed](../tests/ui/operation_maintenance_held.png)
 
 *Status* (`ui_status.c`): how the box is doing, a tile per part, each
 with its figures and a graph of the last 10 minutes (one sample each
@@ -1038,12 +1064,11 @@ has no P2P service).
 
 ![Operation, Status](../tests/ui/operation_status.png)
 
-*Information*: what the box is and how it is doing, read
-only (platform, version, uptime, memory, storage, refreshed every second),
-and Channel info. *Bitrate*: a row per channel: its main and sub-stream's
+*Bitrate*: a row per channel: its main and sub-stream's
 resolution, its state (Connected, Connecting, Offline, the error), and
 what its streams bring in together (the core's 2 s average, refreshed
-every 2 s), with the sum under the table.
+every 2 s), with the Total under the table, and Channel info (each
+channel's stream, codec, FPS, recording and events).
 
 ![Operation, Bitrate](../tests/ui/operation_bitrate.png)
 
@@ -1109,9 +1134,8 @@ Continuous or Event, with the event types in it), all ticked at first;
 each one becomes a file of its own; a click on a row ticks or
 unticks it, Choose all / Choose none. Under the list the total chosen,
 the destination (the mounted disks and the network storage, with their
-filesystem and free room; the recording disk last, and only after a
-question, since a backup there takes the room the oldest video would
-have), a line about it (free room against what is chosen; **Does not fit**
+filesystem and free room; never a disk or share that recording uses),
+a line about it (free room against what is chosen; **Does not fit**
 in red, and Back up stays off; vfat splits files over 4 GB), the files'
 layout (fragmented MP4; classic MP4 once the store makes it), gaps kept
 on the clock, removed, or a file per span, the largest file (auto: under
@@ -1241,7 +1265,7 @@ panel and taller rows, had 960x548).
     clock, **I** and **O** too, and a keyboard (Tab to the field) types
     one (`14:27:00`, `142700`); **Save** (the floppy) sends start..end of
     the chosen tile's camera and stream to the first USB disk or share
-    that is not the recording disk: a job BACKUP's Jobs follows (the
+    offered (never one recording uses): a job BACKUP's Jobs follows (the
     `backup` permission). The range is shaded on the tracks.
   - **Files**: the chosen tile's camera's segments of the day in the
     stream it plays (`record.block`, docs/recording.md "Segments"), as a
@@ -1517,7 +1541,8 @@ they are listed and shown, as the other disk alarms.
 
 The **editor** opens in the pane in place of the list: Enabled, Until
 acknowledged, Cooldown; what it does (Show full screen, Message on screen,
-Buzzer, Record, Also record cameras, Snapshot, Mail, Alarm center, a PTZ camera and its preset, with
+Buzzer, Record, Also record cameras, Snapshot, Mail, Telegram, Alarm center, Webhook (None, All, or one of
+Network > Webhooks), a PTZ camera and its preset, with
 the camera's presets listed when it has some); and the arming week, the
 Storage schedule's grid with the brushes Armed (red) and Off, Always,
 Never and Copy the day. Done keeps the edit on the page; Save writes
@@ -1625,8 +1650,8 @@ the camera's menu), **Close** (where the protocol has it: CVI; greyed
 otherwise, the camera's menu has its own Exit), **Stop**, and where the
 protocol has them zoom, focus and iris (- and +) and presets 1-3. One
 click is one command (the chip takes a quarter of a second); the status
-line says the protocol and how the last one went ("acp16: Menu sent";
-whether the camera listened, only its picture tells). Keys: the arrows
+line speaks only when one was refused or failed ("acp16: Menu refused"):
+one that went out shows on the camera's picture. Keys: the arrows
 move in the camera's menu (a held key one step each 0.4 s), Enter
 presses the focused button (Set at first), M opens the menu, Backspace
 closes it, + and - zoom, PgUp and PgDn focus, 1-3 the presets, Tab moves
@@ -1646,6 +1671,22 @@ for the `cameras` permission. (An IP camera's image settings are the
 camera's own: Camera settings.)
 
 ![Color](../tests/ui/color_panel.png)
+
+**The signal's plate.** Beside an analog channel's name, where its
+decoder chip can choose (the channel's `signal` capability), a small
+plate says the kind of signal asked for, cut into it: **AUTO** (the
+default: the input set to whatever its camera sends, followed when
+another camera is plugged in), **AHD**, **CVI**, **TVI** or **CVBS**. A
+click goes on to the next, in that order, and back to AUTO after CVBS;
+each is saved (`cameras[].signal`) and the chip set up again at once. A
+kind the Mode does not carry (CVBS in a 720P or 1080N Mode, an HD one in
+a D1 or 960H Mode) is saved and said so, and the input keeps what it has
+until a Mode carries it. When the toolbar shares the name's line, the name is cut
+before the plate goes. It asks for the `cameras` permission.
+([api.md](api.md#get-put-apiv1channelsnsignal) has what each Mode offers.)
+
+![The plate on auto](../tests/ui/live_signal_auto.png)
+![CVI chosen](../tests/ui/live_signal_cvi.png)
 
 ## Login and Exit
 
@@ -1815,10 +1856,17 @@ slot)` opens the form for a new item at a position.
 The page CAMERA and the context menu's **Channels** open
 (`ui_channels.c`) has two panes, as an NVR's camera page does.
 
-**Search** (top): the protocol (all, NETIP, ONVIF, DHIP (Dahua), SADP (Hikvision)), **Search**
+**Search** (top): the protocols to ask, a list whose options are check
+marks (**All protocols**, the default, and NETIP, DHIP (Dahua), ONVIF,
+SADP (Hikvision)): picking one checks or clears it and the list stays
+open; All protocols checks the four, or clears them when all were; the
+list shows "All protocols", the names checked or "No protocol" (then no
+Search), **Search**
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
-and model, the protocols that answered, "New" or "On channel N" (the
+and model (from the most preferred protocol that answered,
+`discovery.prefer`: NETIP, DHIP, ONVIF, SADP by default; a camera that
+answers NETIP and SADP is the NETIP camera), the protocols that answered, "New" or "On channel N" (the
 channel whose camera's host is that address), **Preview** and **Add
 to...**. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
@@ -2392,7 +2440,7 @@ zone, the user editor),
 `display.png`, `system.png`, `help-f1.png`, and since then the page
 arrows (`live-page-arrow-next.png`, `-prev`), every tile state and the
 empty slots' "+" (`live-16.png`), `live-empty-plus-hover.png`,
-`camera-add-channel-4.png`, the Channel info page (`channel-info.png`,
+`channels-from-plus.png`, the Channel info page (`channel-info.png`,
 `channel-info-16.png`), the Logs screen (`logs-alarms.png`,
 `logs-alarms-page2.png`, `logs-operations.png`, `logs-system.png`) and the on-screen keyboard (`osk-letters.png`,
 `osk-shifted.png`, `osk-symbols.png`, `osk-above.png`), the text over a

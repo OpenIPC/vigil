@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "config.h"
 #include "rec_read.h"
 #include "rec_store.h"
 
@@ -219,4 +220,48 @@ unsigned long long bak_rec_kept(const char *dir)
     for (int k = 0; k < nm; ++k)
         if (ms[k]->mounted && stat(ms[k]->dir, &b) == 0 && a.st_dev == b.st_dev) return rec_pool_kept(ms[k]);
     return 0;
+}
+
+/* Is `path` inside `dir` (or the same)? */
+static int path_under(const char *path, const char *dir)
+{
+    size_t l = strlen(dir);
+    while (l > 1 && dir[l - 1] == '/') --l;
+    return l && !strncmp(path, dir, l) && (path[l] == '/' || !path[l]);
+}
+
+/* The filesystem `path` is on: its own, or its nearest ancestor's that
+ * is there (a backup's directory made later). 0, or -1. */
+static int dev_of(const char *path, dev_t *dev)
+{
+    char b[512];
+    snprintf(b, sizeof b, "%s", path);
+    struct stat st;
+    while (stat(b, &st) < 0) {
+        char *sl = strrchr(b, '/');
+        if (!sl || sl == b) return -1;
+        *sl = 0;
+    }
+    *dev = st.st_dev;
+    return 0;
+}
+
+int bak_rec_holds(const char *dir)
+{
+    rec_target_status_t *t = calloc(CONFIG_REC_TARGETS, sizeof *t);
+    if (!t) return 0;
+    int n = rec_store_targets(t, CONFIG_REC_TARGETS), hit = 0;
+    /* By the path (one inside the other), and by the filesystem: a
+     * directory beside a pool, or reached through a link, takes the same
+     * room. Not with record.allow_rootfs: recording then is on whatever
+     * filesystem a development set-up or a test has, everything else too. */
+    dev_t dd, td;
+    int by_fs = !rec_store_allow_rootfs() && dev_of(dir, &dd) == 0;
+    for (int i = 0; i < n && !hit; ++i) {
+        if (!t[i].path[0]) continue;
+        hit = path_under(t[i].path, dir) || path_under(dir, t[i].path) ||
+              (by_fs && dev_of(t[i].path, &td) == 0 && td == dd);
+    }
+    free(t);
+    return hit;
 }

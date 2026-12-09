@@ -371,6 +371,13 @@ if(Python3_FOUND)
     # The alarm rules against fake cameras, a fake SMTP server and a fake
     # alarm center: actions, the latch and acknowledgement, the cooldown,
     # recording kept on, the lockout, through the API and the WebSocket.
+    # The alarms' Telegram messages against a fake Bot API server.
+    add_test(NAME telegram_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/telegram_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    add_test(NAME hooks_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hooks_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     add_test(NAME alarm_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alarm_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
@@ -393,6 +400,11 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     # The cameras' detection settings through the API against fake XM and
     # ONVIF cameras; the AI page's event search and statistics.
+    # LLDP on a veth pair: needs NET_ADMIN and NET_RAW in a network
+    # namespace of its own (a container), skipped without them.
+    add_test(NAME lldp_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lldp_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(lldp_e2e PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME detect_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/detect_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
