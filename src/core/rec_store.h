@@ -59,6 +59,7 @@ typedef struct {
     int  role;                          /* REC_ROLE_* */
     int  group;                         /* index in groups[] */
     unsigned size_mb;                   /* the most its pool takes, cut to it when lower (0: pool.pool_mb) */
+    uint64_t size_bytes;                /* that limit as set (size_gb's bytes), shown as limit_bytes */
 } rec_target_cfg_t;
 
 typedef struct {

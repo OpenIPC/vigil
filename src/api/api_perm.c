@@ -19,8 +19,11 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "cameras", PERM_CAMERAS }, { "discovery", PERM_CAMERAS },
     { "record", PERM_STORAGE }, { "snapshot", PERM_STORAGE }, { "schedule", PERM_STORAGE }, { "quota", PERM_STORAGE },
     { "nas", PERM_STORAGE },
-    { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK }, { "telegram", PERM_NETWORK },
-    { "hooks", PERM_NETWORK },
+    { "ddns", PERM_NETWORK }, { "upnp", PERM_NETWORK }, { "smtp", PERM_NETWORK },
+    /* Where the alarms' pictures and clips go (and their credentials):
+     * the network's and the alarm rules' (system) both, so a network-only
+     * account cannot send them to a place of its own. */
+    { "telegram", PERM_NETWORK | PERM_SYSTEM }, { "hooks", PERM_NETWORK | PERM_SYSTEM },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "lldp", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     /* What leaves the recorder for the OpenIPC Club, and its key. */
     { "samples", PERM_NETWORK },
@@ -60,6 +63,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * system and operation logs (addresses, users, who did what) are an
      * administrator's: "system", the default below. */
     if (at(uri, "/api/v1/logs/alarms")) return PERM_LIVE;
+    /* Their tests send a picture there too. */
+    if (at(uri, "/api/v1/network/telegram") || at(uri, "/api/v1/network/hooks")) return PERM_NETWORK | PERM_SYSTEM;
     if (at(uri, "/api/v1/network")) return PERM_NETWORK;
     /* The whole configuration, the accounts with it, in or out; a reset
      * removes every user. */

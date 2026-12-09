@@ -487,11 +487,12 @@ saved over it until it is fixed or removed.
 | `PUT /config` | every permission but `remote` and `talk` |
 | `/config/cameras`, `discovery` | `cameras` |
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
-| `/config/ddns`, `upnp`, `smtp`, `telegram`, `hooks`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
+| `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
-| `/network/…` | `network` |
+| `/network/…` (the rest) | `network` |
 | `/system/config/…`, `/system/reset` | `system` and `users` |
 | `/system/…` | `system` |
 | `/disks…`, `/storage/…` | `storage` |

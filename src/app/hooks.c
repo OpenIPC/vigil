@@ -141,6 +141,17 @@ static int step(item_t *it, const vigil_config_t *c, time_t now)
 }
 
 /* `arg`: its copy of the configuration, allocated before it starts. */
+/* Under L: is the start of item i's alarm, for the same hooks, still
+ * queued? */
+static int start_queued(int i)
+{
+    for (int j = 0; j < QUEUE; ++j)
+        if (j != i && g_q[j].used && !g_q[j].ev.stop && g_q[j].ev.id == g_q[i].ev.id &&
+            g_q[j].ev.src == g_q[i].ev.src && !strcmp(g_q[j].hook, g_q[i].hook))
+            return 1;
+    return 0;
+}
+
 static void *worker(void *arg)
 {
     vigil_config_t *c = arg;
@@ -154,6 +165,12 @@ static void *worker(void *arg)
         for (int i = 0; i < QUEUE && !g_stop; ++i) {
             if (!g_q[i].used) continue;
             if (g_q[i].due > now) {
+                busy = 1;
+                continue;
+            }
+            /* An alarm's stop after its start, whose picture may hold it
+             * back: the receiver's last word is the stop. */
+            if (g_q[i].ev.stop && start_queued(i)) {
                 busy = 1;
                 continue;
             }

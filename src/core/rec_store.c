@@ -1847,7 +1847,9 @@ static void target_status(int slot, rec_target_status_t *o)
         for (int l = 0; l < LANES; ++l)
             if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
     o->writing = rec_ids_bits_chan(o->writing);
-    o->limit_bytes = (uint64_t)t->cfg.size_mb << 20;
+    /* As set (a whole number of GB, which the editors show back), not the
+     * whole MiB the pool is held to: 1 GB is not 0.999. */
+    o->limit_bytes = t->cfg.size_bytes ? t->cfg.size_bytes : (uint64_t)t->cfg.size_mb << 20;
     int used = t->used;
     pthread_mutex_unlock(&g.qmu);
     rec_pool_t *p = &t->pool;

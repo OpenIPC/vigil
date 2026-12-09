@@ -192,9 +192,10 @@ static void *worker(void *arg)
     sys_run_cancel_on(&g_stop);
     pthread_mutex_lock(&L);
     while (!g_stop) {
-        int busy = 0;
+        unsigned char passed[QUEUE] = { 0 };
         for (int i = 0; i < QUEUE && !g_stop; ++i) {
             if (!g_q[i].used) continue;
+            passed[i] = 1;
             item_t it = g_q[i];
             pthread_mutex_unlock(&L);
             config_get(c);
@@ -204,13 +205,15 @@ static void *worker(void *arg)
             memset(&c->telegram, 0, sizeof c->telegram);
             pthread_mutex_lock(&L);
             g_q[i] = it;
-            busy |= it.used;
         }
         if (g_stop) break;
         /* An alarm queued into a slot passed while the lock was let go
-         * (its wake-up came before this wait): taken at once. */
-        for (int i = 0; i < QUEUE && !busy; ++i) busy = g_q[i].used && !g_q[i].sent;
-        if (busy) continue;
+         * (its wake-up came before this wait): taken at once. One this
+         * pass looked at and kept (its picture or its clip not ready)
+         * waits the second below, which is its next look. */
+        int fresh = 0;
+        for (int i = 0; i < QUEUE && !fresh; ++i) fresh = g_q[i].used && !passed[i];
+        if (fresh) continue;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         /* At most a second: the stop flag looked at as often, whatever
@@ -243,6 +246,8 @@ int telegram_start(void)
     }
     if (pthread_create(&g_thr, NULL, worker, c) != 0) {
         free(c);
+        if (g_dir[0]) rmdir(g_dir);
+        g_dir[0] = 0;
         return -1;
     }
     pthread_mutex_lock(&L);

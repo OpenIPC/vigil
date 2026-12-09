@@ -982,6 +982,15 @@ typedef struct {
     int        which;               /* 0 ddns, 1 smtp, 2 alarm, 3 upnp, 4 telegram */
 } svc_t;
 
+/* Where the alarms' pictures and clips go (Telegram, webhooks): changed
+ * or tried only with the system permission too, as the API asks. */
+static int alarm_dest_allowed(void)
+{
+    if (ui_allowed(UI_PERM_SYSTEM)) return 1;
+    ui_toast(UI_TOAST_WARN, "Where alarms send their pictures needs the system permission too");
+    return 0;
+}
+
 static void svc_state(svc_t *v)
 {
     if (!v->state || !MG() || !MG()->services) return;
@@ -1007,6 +1016,7 @@ static void svc_done(void *user, int ok, const char *msg)
 static void svc_action_cb(lv_event_t *ev)
 {
     svc_t *v = lv_event_get_user_data(ev);
+    if (v->which == 4 && !alarm_dest_allowed()) return;
     if (ui_form_embed_dirty(v->form)) {
         ui_toast(UI_TOAST_WARN, "Save the settings first: the action uses the saved ones");
         return;
@@ -1078,7 +1088,12 @@ static void *upnp_open(ui_set_t *s, lv_obj_t *pane)
 }
 
 static int svc_dirty(void *st) { return st && ui_form_embed_dirty(((svc_t *)st)->form); }
-static int svc_save(void *st) { return st ? ui_form_embed_save(((svc_t *)st)->form) : 0; }
+static int svc_save(void *st)
+{
+    if (!st) return 0;
+    if (((svc_t *)st)->which == 4 && !alarm_dest_allowed()) return -1;
+    return ui_form_embed_save(((svc_t *)st)->form);
+}
 static void svc_cancel(void *st)
 {
     if (st) ui_form_embed_reset(((svc_t *)st)->form);
@@ -1466,18 +1481,21 @@ static void hook_job_done(void *user, int ok, const char *msg)
 
 static void hook_edit_cb(lv_event_t *e)
 {
+    if (!alarm_dest_allowed()) return;
     hooks_page_t *p = lv_event_get_user_data(e);
     ui_form_open(p->sec, (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e)));
 }
 
 static void hook_add_cb(lv_event_t *e)
 {
+    if (!alarm_dest_allowed()) return;
     hooks_page_t *p = lv_event_get_user_data(e);
     ui_form_open(p->sec, ui_model()->item_count(p->sec));
 }
 
 static void hook_test_cb(lv_event_t *e)
 {
+    if (!alarm_dest_allowed()) return;
     hooks_page_t *p = lv_event_get_user_data(e);
     int k = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     int id = MG() && MG()->hook_test && k >= 0 && k < HOOK_ROWS ? MG()->hook_test(p->names[k]) : -1;
@@ -1522,6 +1540,7 @@ static void hook_remove_now(void *user)
 
 static void hook_remove_cb(lv_event_t *e)
 {
+    if (!alarm_dest_allowed()) return;
     hooks_page_t *p = lv_event_get_user_data(e);
     int k = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     if (k < 0 || k >= HOOK_ROWS) return;

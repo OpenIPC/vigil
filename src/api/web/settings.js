@@ -1678,8 +1678,10 @@
   S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 40, 'www');
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
   S('network', 'smtp', 'SMTP', 'network', sectionPage('smtp', { after: (p) => serviceState(p, 'smtp'), action: serviceAction('/network/smtp/test', 'Send test mail') }), 60, 'mail');
-  S('network', 'telegram', 'Telegram', 'network', sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }), 65, 'telegram');
-  S('network', 'hooks', 'Webhooks', 'network', hooksPage, 67, 'webhook');
+  // Where the alarms' pictures go: the network's and the system's both (the API asks the same).
+  VG.subpage({ group: 'network', id: 'telegram', title: 'Telegram', perm: 'network', perms: ['network', 'system'], order: 65, icon: 'telegram',
+               render: sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }) });
+  VG.subpage({ group: 'network', id: 'hooks', title: 'Webhooks', perm: 'network', perms: ['network', 'system'], order: 67, icon: 'webhook', render: hooksPage });
   S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
   S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');

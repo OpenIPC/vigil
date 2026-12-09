@@ -5399,6 +5399,18 @@ static void test_rec_policies(void)
     config_to_store(&c, &rsc);
     CHECK(q[0].cams == (0x1 | 1ull << 35) && q[1].cams == 0x2, "CAM36 in two quotas is the first's (%llx %llx)",
           (unsigned long long)q[0].cams, (unsigned long long)q[1].cams);
+    /* A target's own size: its bytes as set (an editor shows them back as
+     * the GB they were), the pool held to whole MiB. */
+    config_defaults(&c);
+    c.n_rec_targets = 1;
+    snprintf(c.rec_target[0].id, sizeof c.rec_target[0].id, "a");
+    snprintf(c.rec_target[0].path, sizeof c.rec_target[0].path, "/mnt/a");
+    snprintf(c.rec_target[0].role, sizeof c.rec_target[0].role, "record");
+    c.rec_target[0].size_gb = 1;
+    config_to_store(&c, &rsc);
+    CHECK(rsc.n_targets == 1 && rsc.targets[0].size_bytes == 1000000000ull && rsc.targets[0].size_mb == 953,
+          "size_gb 1: %llu bytes as set, %u MiB held to", (unsigned long long)rsc.targets[0].size_bytes,
+          rsc.targets[0].size_mb);
     e = (schema_errors_t){ 0 };
     doc = cJSON_Parse("{\"schedule\":[{\"camera\":1,\"mon\":\"CCX\"}]}");
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
@@ -7301,6 +7313,20 @@ static void test_lldp(void)
     memcpy(bad, sw, sizeof sw);
     CHECK(lldp_parse(bad, sizeof sw - 2, &nb) < 0, "lldp: no End: refused");
     CHECK(lldp_parse(bad, 30, &nb) < 0, "lldp: cut in a TLV: refused");
+    /* A second Chassis ID after the three (a TLV of 9 bytes put in
+     * place of the system name's), a TTL of 3 bytes, an End with a
+     * length: refused. */
+    {
+        uint8_t dup[sizeof sw];
+        memcpy(dup, sw, sizeof sw);
+        size_t sn = 18 + 9 + 10 + 4 + 7;  /* the system name TLV: after chassis, port, TTL, port desc */
+        CHECK(dup[sn] == 0x0a && dup[sn + 1] == 0x07, "lldp test: the system name where expected (%02x)", dup[sn]);
+        dup[sn] = 0x02;                   /* type 1, length 7: a Chassis ID again */
+        CHECK(lldp_parse(dup, sizeof sw, &nb) < 0, "lldp: a second Chassis ID: refused");
+        memcpy(dup, sw, sizeof sw);
+        dup[sizeof sw - 1] = 0x01;        /* End with a length */
+        CHECK(lldp_parse(dup, sizeof sw, &nb) < 0, "lldp: an End with a length: refused");
+    }
     bad[5] = 0x03;                      /* to the nearest non-TPMR bridge: taken */
     CHECK(lldp_parse(bad, sizeof sw, &nb) == 0, "lldp: to 01-80-C2-00-00-03: taken");
     bad[0] = 0x02;                      /* unicast */

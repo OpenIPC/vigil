@@ -145,10 +145,12 @@ int lldp_parse(const uint8_t *f, size_t len, lldp_neighbor_t *n)
         if (at + l > len) return -1;
         const uint8_t *v = f + at;
         at += l;
-        if (i < 3 && type != (unsigned)(i + 1)) return -1;  /* Chassis, Port, TTL first */
+        /* Chassis, Port, TTL first, once each (802.1AB 8.2): a later one
+         * would replace the identity or the time the frame began with. */
+        if (i < 3 ? type != (unsigned)(i + 1) : type >= T_CHASSIS && type <= T_TTL) return -1;
         switch (type) {
         case T_END:
-            return 0;
+            return l == 0 ? 0 : -1;
         case T_CHASSIS:
         case T_PORT:
             if (l < 2 || l > 256) return -1;
@@ -156,7 +158,7 @@ int lldp_parse(const uint8_t *f, size_t len, lldp_neighbor_t *n)
                     type == T_CHASSIS ? sizeof n->chassis : sizeof n->port);
             break;
         case T_TTL:
-            if (l < 2) return -1;
+            if (l != 2) return -1;
             n->ttl = (unsigned)(v[0] << 8 | v[1]);
             break;
         case T_PORT_DESC: text_of(v, l, n->port_desc, sizeof n->port_desc); break;

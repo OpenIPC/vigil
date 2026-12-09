@@ -220,7 +220,8 @@ static void config_rec_targets(const vigil_config_t *c, rec_store_cfg_t *rc)
         o->role = !strcmp(t->role, "redundant") ? REC_ROLE_REDUNDANT
                 : !strcmp(t->role, "read-only") ? REC_ROLE_READONLY : REC_ROLE_RECORD;
         o->group = group_index(rc, t->group);
-        uint64_t mb = (uint64_t)(t->size_gb > 0 ? t->size_gb : 0) * 1000000000ull >> 20;
+        o->size_bytes = (uint64_t)(t->size_gb > 0 ? t->size_gb : 0) * 1000000000ull;
+        uint64_t mb = o->size_bytes >> 20;
         o->size_mb = mb > 0xffffffffu ? 0xffffffffu : (unsigned)mb;
     }
 }

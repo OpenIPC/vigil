@@ -182,7 +182,10 @@ static int fmt_settle(int in, afe_fmt_t seen, const char *why)
         if (seen != AFE_FMT_NONE && !want) size_said(in, seen);
         return 0;
     }
-    if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
+    /* The camera's own format only where the capture follows its size
+     * (hi_afe_on_input set: the Hi3521A's pipeline); a capture fixed at
+     * the Mode's (the Hi3521DV100's) keeps the Mode's format. */
+    if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind && g_afe.on_input) {
         afe_fmt_t was = d->fmt[i];
         if (fmt_apply(in, seen, why, 1) == 0) {
             unsigned w = 0, h = 0;
