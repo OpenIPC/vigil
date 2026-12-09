@@ -244,6 +244,72 @@ void ui_tip_show(lv_obj_t *anchor, const char *text)
     lv_obj_set_pos(g_tip, x, y);
 }
 
+/* ---- the whole text of a label cut short ------------------------------------------------ */
+
+/* Any label cut with "..." (LV_LABEL_LONG_DOT) shows its whole text in a
+ * tip while the pointer rests on it, on every page: a table's column,
+ * a device's model, a channel's name. Labels take no pointer events (not
+ * clickable: the row under them does), so a timer looks at what is
+ * under the pointer itself. */
+#define CUT_TIP_MS 200
+
+static lv_obj_t *g_cut_under, *g_cut_shown;
+
+/* The deepest object at `p` in `o` that is not hidden, clickable or not. */
+static lv_obj_t *under(lv_obj_t *o, const lv_point_t *p)
+{
+    if (!o || o == g_tip || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (p->x < a.x1 || p->x > a.x2 || p->y < a.y1 || p->y > a.y2) return NULL;
+    for (int i = (int)lv_obj_get_child_count(o) - 1; i >= 0; --i) {
+        lv_obj_t *c = under(lv_obj_get_child(o, i), p);
+        if (c) return c;
+    }
+    return o;
+}
+
+/* The whole text of `l` into `out` when the label shows less of it; 0
+ * when it shows all. LVGL writes the dots into the label's own text and
+ * puts it back when the long mode changes: read it there. */
+static int cut_text(lv_obj_t *l, char *out, size_t cap)
+{
+    if (lv_label_get_long_mode(l) != LV_LABEL_LONG_DOT) return 0;
+    lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+    snprintf(out, cap, "%s", lv_label_get_text(l));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    return out[0] && strcmp(out, lv_label_get_text(l)) != 0;
+}
+
+static void cut_tip_cb(lv_timer_t *t)
+{
+    (void)t;
+    lv_indev_t *in = NULL;
+    while ((in = lv_indev_get_next(in)) && lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) {}
+    lv_obj_t *l = NULL;
+    if (in) {
+        lv_point_t p;
+        lv_indev_get_point(in, &p);
+        /* The top layer first: a popup or a menu covers the page. */
+        lv_obj_t *o = under(lv_layer_top(), &p);
+        if (o == lv_layer_top()) o = NULL;
+        if (!o) o = under(lv_screen_active(), &p);
+        if (o && lv_obj_check_type(o, &lv_label_class)) l = o;
+    }
+    if (l != g_cut_under) {                     /* moved: wait for it to rest */
+        g_cut_under = l;
+        if (g_cut_shown && g_tip_anchor == g_cut_shown) ui_tip_hide();
+        g_cut_shown = NULL;
+        return;
+    }
+    if (!l || l == g_cut_shown) return;
+    /* Looked at once while it rests there, cut or not (changing its
+     * long mode redraws it). */
+    char text[512];
+    g_cut_shown = l;
+    if (cut_text(l, text, sizeof text)) ui_tip_show(l, text);
+}
+
 typedef struct {
     char why[96];
 } refuse_t;
@@ -1415,5 +1481,6 @@ void ui_app_create(const ui_model_t *m)
     focus_sync();
     ui_app_refresh();
     lv_timer_create(refresh_cb, REFRESH_MS, NULL);
+    lv_timer_create(cut_tip_cb, CUT_TIP_MS, NULL);
     ui_session_init();
 }

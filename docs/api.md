@@ -222,7 +222,7 @@ defaults, commented.
 | `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
-| `discovery.prefer` | `netip`, `sadp`, `onvif`, `dhip`, comma separated | `"netip,sadp,onvif,dhip"` | The protocol a camera that answers several is added with (a list without `sadp` has it before `onvif`). |
+| `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |
 | `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`protocol: dahua`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: Dahua's own protocol is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |

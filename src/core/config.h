@@ -433,7 +433,7 @@ typedef struct {
 typedef struct {
     char interfaces[128];           /* "eth0,eth1"; "" = every IPv4 interface */
     char targets[256];              /* unicast addresses also searched */
-    char prefer[32];                /* "netip,sadp,onvif,dhip" */
+    char prefer[32];                /* "netip,dhip,onvif,sadp" */
     int  dahua_native;              /* a Dahua device added over its own protocol (disc_set_dahua_native) */
 } config_discovery_t;
 

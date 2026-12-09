@@ -1702,12 +1702,12 @@ static const schema_field_t discovery_fields[] = {
       .check = check_targets, .label = "Also ask addresses",
       .help = "IPv4 addresses searched by unicast as well, separated by commas: cameras on a "
               "routed subnet, which searches by broadcast do not reach." },
-    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,sadp,onvif,dhip", .live = 1,
+    { .key = "prefer", STR(config_discovery_t, prefer), .def_str = "netip,dhip,onvif,sadp", .live = 1,
       .check = check_prefer, .label = "Protocol order",
-      .help = "Which protocol a camera found is added with when it answers more than one: "
-              "NETIP names both streams, SADP adds a Hikvision device as hikvision (its streams by "
-              "channel, ISAPI for events and PTZ), ONVIF asks the camera, Dahua's RTSP path is fixed. A "
-              "list without sadp has it before onvif." },
+      .help = "Which protocol a camera found is added with, and named by (vendor, model), when it "
+              "answers more than one: NETIP names both streams, DHIP is Dahua's own, ONVIF asks the "
+              "camera, SADP adds a Hikvision device as hikvision (its streams by channel, ISAPI for "
+              "events and PTZ). Protocols the list leaves out come after it in this order." },
     { .key = "dahua_native", BOOL(config_discovery_t, dahua_native), .def_int = 1, .live = 1,
       .label = "Dahua's own protocol",
       .help = "A Dahua camera found (DHIP) is added over Dahua's own protocol (protocol dahua: its login, "

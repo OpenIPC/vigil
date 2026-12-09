@@ -90,6 +90,11 @@ live view                  tiles over the whole screen, clock in a corner
                            Status icons, Video, Tiles on one page)
 ```
 
+**Text cut short.** On every screen, a label cut with "..." to fit (a
+table's column, a model, a channel's name) shows its whole text in a tip
+under it while the pointer rests on it (`ui_app.c`: labels take no
+pointer events, so a timer looks at the label under the pointer).
+
 **Live view.** The tiles take the whole screen (2x2 on a 1280x720 output:
 four 640x360 tiles); there is no header or footer bar. Each tile is a
 *hole*: LVGL paints it in the colour the platform keys out (or fully
@@ -1851,10 +1856,14 @@ slot)` opens the form for a new item at a position.
 The page CAMERA and the context menu's **Channels** open
 (`ui_channels.c`) has two panes, as an NVR's camera page does.
 
-**Search** (top): the protocol (all, NETIP, ONVIF, DHIP (Dahua), SADP (Hikvision)), **Search**
+**Search** (top): the protocols to ask, check boxes (**All**, the
+default, and NETIP, DHIP, ONVIF, SADP; All checks or clears the four and
+is checked while they all are; none checked: no Search), **Search**
 (its progress and how many have answered beside it), and a table of the
 devices found: the row's number, a check box, address, port, MAC, vendor
-and model, the protocols that answered, "New" or "On channel N" (the
+and model (from the most preferred protocol that answered,
+`discovery.prefer`: NETIP, DHIP, ONVIF, SADP by default; a camera that
+answers NETIP and SADP is the NETIP camera), the protocols that answered, "New" or "On channel N" (the
 channel whose camera's host is that address), **Preview** and **Add
 to...**. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**

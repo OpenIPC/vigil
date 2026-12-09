@@ -1119,11 +1119,12 @@ discovery:
   # by commas: cameras on a routed subnet, which searches by broadcast do not
   # reach.
   targets: ""
-  # Protocol order: Which protocol a camera found is added with when it
-  # answers more than one: NETIP names both streams, SADP adds a Hikvision
-  # device as hikvision (its streams by channel, ISAPI for events and PTZ),
-  # ONVIF asks the camera, Dahua's RTSP path is fixed. A list without sadp has
-  # it before onvif. Default netip,sadp,onvif,dhip.
+  # Protocol order: Which protocol a camera found is added with, and named by
+  # (vendor, model), when it answers more than one: NETIP names both streams,
+  # DHIP is Dahua's own, ONVIF asks the camera, SADP adds a Hikvision device
+  # as hikvision (its streams by channel, ISAPI for events and PTZ). Protocols
+  # the list leaves out come after it in this order. Default
+  # netip,dhip,onvif,sadp.
   prefer: "netip,onvif,dhip"
   # Dahua's own protocol: A Dahua camera found (DHIP) is added over Dahua's
   # own protocol (protocol dahua: its login, events, PTZ and clock over DHIP

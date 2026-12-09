@@ -2,7 +2,8 @@
 /* ui_channels.c — Channels: finding cameras on the network and putting
  * them on channels, in the two panes of an NVR's camera page.
  *
- *   Search    protocol, Search, the devices found (check one or more):
+ *   Search    the protocols to ask (All, NETIP, DHIP, ONVIF, SADP),
+ *             Search, the devices found (check one or more):
  *             Add, Change IP..., Mass change..., Auto add all, Manual
  *             add; Select all (the rows shown), Show: All, Not added,
  *             Added (on a channel: a camera's address is the device's);
@@ -80,7 +81,7 @@ typedef struct {
     ui_page_t     *page;
     int            sec;             /* the cameras section */
     lv_obj_t      *kb;
-    lv_obj_t      *proto, *search, *status, *user, *pass, *hint;
+    lv_obj_t      *proto_all, *proto_cb[4], *search, *status, *user, *pass, *hint;
     lv_obj_t      *add, *chip, *mass, *autoadd, *manual, *all, *show;
     lv_obj_t      *devs, *chans, *empty;
     lv_obj_t      *bw, *chint;      /* the channel pane's bandwidth and hint */
@@ -130,14 +131,27 @@ static const char *proto_word(unsigned p)
                               : "-";
 }
 
+/* The protocols in the order a device answering several is named and
+ * added by (discovery.prefer's default): NETIP, DHIP, ONVIF, SADP. */
+static const unsigned k_protos[4] = { UI_DISC_NETIP, UI_DISC_DHIP, UI_DISC_ONVIF, UI_DISC_SADP };
+
 static void protos_text(unsigned bits, char *out, size_t cap)
 {
     out[0] = 0;
-    for (unsigned b = UI_DISC_NETIP; b <= UI_DISC_SADP; b <<= 1)
-        if (bits & b) {
+    for (int i = 0; i < 4; ++i)
+        if (bits & k_protos[i]) {
             size_t n = strlen(out);
-            snprintf(out + n, cap - n, "%s%s", n ? ", " : "", proto_word(b));
+            snprintf(out + n, cap - n, "%s%s", n ? ", " : "", proto_word(k_protos[i]));
         }
+}
+
+/* The protocols checked for a search. */
+static unsigned protos_chosen(const chans_t *c)
+{
+    unsigned bits = 0;
+    for (int i = 0; i < 4; ++i)
+        if (lv_obj_has_state(c->proto_cb[i], LV_STATE_CHECKED)) bits |= k_protos[i];
+    return bits;
 }
 
 /* ---- small widgets ------------------------------------------------------------------- */
@@ -1783,6 +1797,37 @@ static void show_cb(lv_event_t *e)
 }
 
 static void devices_load(chans_t *c, int sorted);
+static void buttons_sync(chans_t *c);
+
+static void proto_cb(lv_event_t *e)
+{
+    chans_t *c = lv_event_get_user_data(e);
+    lv_obj_t *cb = lv_event_get_target(e);
+    if (cb == c->proto_all) {
+        int on = lv_obj_has_state(cb, LV_STATE_CHECKED);
+        for (int i = 0; i < 4; ++i) {
+            if (on) lv_obj_add_state(c->proto_cb[i], LV_STATE_CHECKED);
+            else lv_obj_remove_state(c->proto_cb[i], LV_STATE_CHECKED);
+        }
+    } else if (protos_chosen(c) == (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP)) {
+        lv_obj_add_state(c->proto_all, LV_STATE_CHECKED);
+    } else {
+        lv_obj_remove_state(c->proto_all, LV_STATE_CHECKED);
+    }
+    buttons_sync(c);                    /* none checked: nothing to search */
+}
+
+static lv_obj_t *proto_check(lv_obj_t *row, ui_page_t *p, chans_t *c, const char *text)
+{
+    lv_obj_t *cb = lv_checkbox_create(row);
+    lv_checkbox_set_text(cb, text);
+    lv_obj_set_style_text_font(cb, VG_FONT_SM_LV, 0);
+    lv_obj_add_state(cb, LV_STATE_CHECKED);
+    ui_focus_style(cb);
+    lv_group_add_obj(p->group, cb);
+    lv_obj_add_event_cb(cb, proto_cb, LV_EVENT_VALUE_CHANGED, c);
+    return cb;
+}
 
 /* Search, or Stop while a search runs. */
 static void search_cb(lv_event_t *e)
@@ -1793,12 +1838,10 @@ static void search_cb(lv_event_t *e)
         return;
     }
     if (!M()->disc_scan) return;
-    static const unsigned bits[] = { UI_DISC_NETIP | UI_DISC_ONVIF | UI_DISC_DHIP | UI_DISC_SADP, UI_DISC_NETIP,
-                                     UI_DISC_ONVIF, UI_DISC_DHIP, UI_DISC_SADP };
-    uint32_t sel = lv_dropdown_get_selected(c->proto);
+    unsigned bits = protos_chosen(c);
+    if (!bits) return;
     char err[96] = "";
-    unsigned n = sizeof bits / sizeof bits[0];
-    if (started(c, M()->disc_scan(bits[sel < n ? sel : 0], err, sizeof err), err) == 0) {
+    if (started(c, M()->disc_scan(bits, err, sizeof err), err) == 0) {
         /* A new search starts from the list in address order; what it
          * finds then goes to the end. */
         devices_load(c, 1);
@@ -1871,7 +1914,7 @@ static void buttons_sync(chans_t *c)
     enable(c->manual, !busy && M()->disc_assign_manual);
     enable(c->mass, !busy && M()->disc_scan && c->n_dev);
     enable(c->autoadd, !busy && M()->disc_scan && c->n_dev);
-    enable(c->search, M()->disc_scan && (scan ? M()->disc_stop != NULL : !busy));
+    enable(c->search, M()->disc_scan && (scan ? M()->disc_stop != NULL : !busy && protos_chosen(c)));
     const char *w = scan ? LV_SYMBOL_STOP "  Stop" : LV_SYMBOL_REFRESH "  Search";
     lv_obj_t *l = ui_btn_label(c->search);
     if (strcmp(lv_label_get_text(l), w)) lv_label_set_text(l, w);
@@ -2082,11 +2125,11 @@ void ui_channels_open_at(int target)
     lv_obj_set_flex_grow(sp, 1);
     lv_obj_t *r1 = row_box(sp, VG_SPACE_SM);
     pane_title(r1, &ui_icon_search, "Search");
-    c->proto = lv_dropdown_create(r1);
-    lv_dropdown_set_options(c->proto, "All protocols\nNETIP\nONVIF\nDHIP (Dahua)\nSADP (Hikvision)");
-    lv_obj_set_width(c->proto, UI_PX(200));
-    ui_focus_style(c->proto);
-    lv_group_add_obj(p->group, c->proto);
+    /* The protocols asked: all by default; All checks or clears them all,
+     * and is checked while they all are. */
+    static const char *const names[4] = { "NETIP", "DHIP", "ONVIF", "SADP" };
+    c->proto_all = proto_check(r1, p, c, "All");
+    for (int i = 0; i < 4; ++i) c->proto_cb[i] = proto_check(r1, p, c, names[i]);
     c->search = toolbar_btn(r1, c, LV_SYMBOL_REFRESH, "Search", search_cb);
     ui_btn_accent(c->search);
     lv_obj_t *gap = lv_obj_create(r1);

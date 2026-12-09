@@ -667,7 +667,7 @@ static char          g_dj_last_user[64], g_dj_last_pass[64];
 
 static const ui_disc_dev_t k_ddev[] = {
     { "00:12:31:4f:2a:10", "192.168.1.10", "00:12:31:4f:2a:10", "255.255.255.0", "192.168.1.1", "Xiongmai", "IPC",
-      "LocalHost", UI_DISC_NETIP | UI_DISC_ONVIF, 34567, 1 },
+      "LocalHost", UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP, 34567, 1 },
     { "3c:ef:8c:12:34:56", "192.168.1.108", "3c:ef:8c:12:34:56", "255.255.255.0", "192.168.1.1", "Dahua",
       "IPC-HFW1230S", "Gate", UI_DISC_DHIP, 80, 0 },
     { "b4:c9:b9:8d:0a:1f", "192.168.1.175", "b4:c9:b9:8d:0a:1f", "255.255.255.0", "192.168.1.1", "OpenIPC",
@@ -739,9 +739,11 @@ static int fake_disc_stop(void)
     return (int)g_dj.id;
 }
 
+static unsigned g_scan_protos;          /* what the last search asked */
+
 static int fake_disc_scan(unsigned protos, char *err, size_t cap)
 {
-    (void)protos;
+    g_scan_protos = protos;
     (void)err;
     (void)cap;
     int id = fake_job_new(UI_JOB_SCAN, 0);
@@ -4384,7 +4386,39 @@ static void test_channels_discovery(void)
     quiet();
     click_text("CAMERA");
     g_dj_hold = 1;
+    /* The protocols asked: All and the four, all checked; one cleared
+     * clears All, All checks them all again; none: no Search. */
+    lv_obj_t *pc[5];
+    int on = 0;
+    for (int i = 0; i < 5; ++i) {
+        int seen = 0;
+        pc[i] = nth_of_in(lv_screen_active(), &lv_checkbox_class, i, &seen);
+        on += pc[i] && lv_obj_has_state(pc[i], LV_STATE_CHECKED);
+    }
+    CHECK(on == 5 && !strcmp(lv_checkbox_get_text(pc[0]), "All") && !strcmp(lv_checkbox_get_text(pc[1]), "NETIP") &&
+              !strcmp(lv_checkbox_get_text(pc[4]), "SADP"),
+          "protocols: All, NETIP, DHIP, ONVIF, SADP, all checked (%d)", on);
+    click_obj(pc[1]);
+    CHECK(!lv_obj_has_state(pc[0], LV_STATE_CHECKED) && !lv_obj_has_state(pc[1], LV_STATE_CHECKED) &&
+              lv_obj_has_state(pc[2], LV_STATE_CHECKED),
+          "NETIP cleared: All cleared, the others kept");
+    click_obj(pc[0]);
+    CHECK(lv_obj_has_state(pc[1], LV_STATE_CHECKED) && lv_obj_has_state(pc[0], LV_STATE_CHECKED), "All: all again");
+    click_obj(pc[0]);
+    CHECK(!lv_obj_has_state(pc[3], LV_STATE_CHECKED) && disabled(LV_SYMBOL_REFRESH "  Search"),
+          "All cleared: none, no Search");
+    click_obj(pc[2]);
+    click_obj(pc[3]);
+    CHECK(!disabled(LV_SYMBOL_REFRESH "  Search"), "DHIP and ONVIF: Search");
     click_text(LV_SYMBOL_REFRESH "  Search");
+    CHECK(g_scan_protos == (UI_DISC_DHIP | UI_DISC_ONVIF), "searched DHIP and ONVIF (%#x)", g_scan_protos);
+    click_text(LV_SYMBOL_STOP "  Stop");
+    run(300);
+    click_obj(pc[0]);
+    CHECK(lv_obj_has_state(pc[1], LV_STATE_CHECKED) && lv_obj_has_state(pc[4], LV_STATE_CHECKED), "All again");
+    click_text(LV_SYMBOL_REFRESH "  Search");
+    CHECK(g_scan_protos == (UI_DISC_NETIP | UI_DISC_DHIP | UI_DISC_ONVIF | UI_DISC_SADP), "searched all (%#x)",
+          g_scan_protos);
     run(300);
     CHECK(find("Searching (40%)... 0 found", 1) && find(LV_SYMBOL_STOP "  Stop", 0), "Search: progress, and Stop");
     /* The devices show as they answer, while the search runs. */
@@ -4395,6 +4429,23 @@ static void test_channels_discovery(void)
     CHECK(find("Searching (60%)... 2 found", 1) && find("192.168.1.10", 0) && find("192.168.1.108", 0) &&
           !find("192.168.1.175", 0), "the first two, while it runs");
     shot("channels_searching");
+    /* A cell cut with "...": its whole text in a tip while the pointer
+     * rests on it, gone when it leaves. */
+    lv_obj_t *cut = find("NETIP, DHIP", 1);
+    CHECK(cut && strcmp(lv_label_get_text(cut), "NETIP, DHIP, ONVIF, SADP") != 0, "the Protocols cell is cut (%s)",
+          cut ? lv_label_get_text(cut) : "-");
+    if (cut) {
+        int x, y;
+        center_of(cut, &x, &y);
+        move_to(x, y);
+        run(600);
+        lv_obj_t *tip = find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0);
+        CHECK(tip != NULL, "hovered: the whole text in a tip");
+        shot("channels_cut_tip");
+        move_to(x, y + UI_PX(200));
+        run(600);
+        CHECK(!find_in(lv_layer_top(), "NETIP, DHIP, ONVIF, SADP", 0), "left: no tip");
+    }
     lv_obj_t *first_row = find("192.168.1.108", 0);
     g_dj_devices = 4;
     g_dj.found = 4;
