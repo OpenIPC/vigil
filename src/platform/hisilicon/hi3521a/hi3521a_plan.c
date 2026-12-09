@@ -177,17 +177,12 @@ uint32_t hi3521a_stream_buf(unsigned w, unsigned h) { return w * h; }
 /* hifb's video memory as load_hisilicon gives it (vram0 8100, vram1 1620,
  * vram2 128 KiB). */
 #define HIFB_BYTES ((8100u + 1620 + 128) * 1024)
-/* The zero channel's JPEG encoder (hi_zero_mpp.c jpeg_setup): a 1080p
- * screen's picture (w*h*3/2), its stream buffer (w*h) and the 2 MB of MMZ
- * it leaves free. */
-#define ZERO_JPEG_BYTES (1920u * 1080 * 5 / 2 + 2048u * 1024)
 
 uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h)
 {
     hi3521a_pool_t pools[HI3521A_POOLS];
     int np = hi3521a_pools(vi, sub, pools);
-    uint64_t b = HIFB_BYTES + (uint64_t)HI3521A_TILE_POOL_SIZE * HI3521A_TILE_POOL_COUNT +
-                 ZERO_JPEG_BYTES;
+    uint64_t b = HIFB_BYTES + (uint64_t)HI3521A_TILE_POOL_SIZE * HI3521A_TILE_POOL_COUNT;
     for (int i = 0; i < np; ++i) b += (uint64_t)pools[i].size * pools[i].count;
     if (vi && vi->n) {
         b += (uint64_t)vi->n * hi3521a_stream_buf(vi->w, vi->h);
@@ -219,11 +214,8 @@ uint64_t hi3521a_mmz_bytes(const hi3521a_vi_t *vi, int sub, int ip, unsigned ip_
  *    (16), each costed at its sub-stream and one of them at its main
  *    stream (hal_mode.h HAL_SUB_W), for the decoder and its pools: the
  *    decoder rate and the media memory then decide each row;
- *  - media memory: hifb, the decoders' tile pool, the JPEG channel and
- *    the zero channel's JPEG encoder with the 2 MB it leaves free
- *    (hi_zero_mpp.c: a 1080p screen's picture and stream buffer, ~5 MB;
- *    without room for it the zero channel encodes in software, which the
- *    AHB7004T-MH-V2's 8x1080N did) (32 MB with room), per analog pixel VI's and VPSS's six blocks (at
+ *  - media memory: hifb, the decoders' tile pool and the JPEG channel
+ *    (24 MB with room), per analog pixel VI's and VPSS's six blocks (at
  *    least a tile's: a D1 input's are larger than its picture), the
  *    sub-stream's two and the stream buffers (15 bytes), per IP pixel the
  *    decoder's pool and stream buffer (7), in steps of 8 MB (so that a
@@ -240,7 +232,7 @@ void hi3521a_budget(hal_mode_budget_t *b, hi3521a_model_t model, const afe_dev_t
     b->channels_max = b->ip_max;                /* an NVR: its decoders */
     b->dec_px_s = hi3521a_dec_px_s(model);
     b->mem_mb = dv300 ? 128 : 256;
-    b->mmz_base_mb = 32;
+    b->mmz_base_mb = 24;
     b->mmz_analog_bpp = 15;
     b->mmz_ip_bpp = 7;
     b->mmz_step_mb = 8;
