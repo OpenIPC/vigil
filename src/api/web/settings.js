@@ -167,10 +167,26 @@
   }
 
   // Save and Cancel, which the frame shows in its header (VG.frame).
+  // Save: one at a time. A Save clicked while the one before is still
+  // being sent runs after it, so it compares against what that one saved
+  // (two quick Saves on Record Mode, Auto then Stop, sent only the first:
+  // the second still saw the old value as Stop, nothing changed).
+  // A Save that never ends (a request the recorder never answers) holds
+  // the next one SAVE_WAIT_MS at most; the button says one is being sent.
+  const SAVE_WAIT_MS = 30000;
   function saveBar(onSave, onCancel, extra) {
+    let busy = Promise.resolve(), pending = 0;
+    const btn = h('button.primary', { type: 'button' }, icon('floppy'), 'Save');
+    const mark = (d) => { pending += d; btn.classList.toggle('busy', pending > 0); btn.setAttribute('aria-busy', String(pending > 0)); };
+    btn.onclick = () => {
+      mark(1);
+      const before = Promise.race([busy, new Promise((res) => setTimeout(res, SAVE_WAIT_MS))]);
+      const mine = before.then(() => onSave()).catch((e) => { VG.toast('Not saved: ' + e.message, 'bad'); }).finally(() => mark(-1));
+      busy = mine;
+      return mine;
+    };
     return h('div.acts.sticky', extra || null,
-      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), 'Cancel') : null,
-      h('button.primary', { type: 'button', on: { click: onSave } }, icon('floppy'), 'Save'));
+      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), 'Cancel') : null, btn);
   }
   VG.saveBar = saveBar;
   // For the pages in their own files (alarm.js).
