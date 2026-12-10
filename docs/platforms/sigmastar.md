@@ -109,8 +109,8 @@ why and nothing else changes. The firmware loads `open_mi_venc` after the
 other MI modules and ships the library from the same SDK build as the
 other i2m MI libraries. The stream costs the CPU the composing (about
 what one Console viewer costs) for as long as it is on. On an SSR621Q the
-module and library load and the encoder answers; **the MJPEG stream has
-not run on one yet**.
+module and library load, and `/ch0` plays as MJPEG over RTSP (with
+OpenIPC/firmware#3181's image).
 
 ## Picture geometry
 

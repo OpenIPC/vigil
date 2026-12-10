@@ -63,6 +63,7 @@
 #include "logs.h"
 #include "md5.h"
 #include "vg_qos.h"
+#include "jpeg_std.h"
 #include "rtsp_int.h"
 #include "rtsp_server.h"
 #include "sha1.h"
@@ -379,6 +380,7 @@ int rs_jpeg_parse(const uint8_t *b, size_t len, jpeg_rtp_t *j)
     if (len < 4 || b[0] != 0xFF || b[1] != 0xD8) return -1;
     size_t i = 2;
     int have_sof = 0;
+    unsigned cid[3] = { 0 }, ytq = 0, ctq = 0;
     uint8_t q[4][64];
     int qset[4] = { 0 };
     while (i + 4 <= len) {
@@ -396,16 +398,21 @@ int rs_jpeg_parse(const uint8_t *b, size_t len, jpeg_rtp_t *j)
         if (seg < 2 || i + 2 + seg > len) return -1;
         const uint8_t *d = b + i + 4;
         size_t dl = seg - 2;
-        if (m == 0xC0) {                        /* SOF0: baseline only */
+        if (m == 0xC0) {                        /* SOF0: baseline, three components */
             if (dl < 6 + 3 * 3 || d[0] != 8 || d[5] != 3) return -1;
             j->h = be16(d + 1);
             j->w = be16(d + 3);
+            for (int k = 0; k < 3; ++k) cid[k] = d[6 + 3 * k];
             unsigned ys = d[7], cbs = d[10], crs = d[13];
             if (cbs != 0x11 || crs != 0x11) return -1;
             if (ys == 0x21) j->type = 0;        /* 4:2:2 */
             else if (ys == 0x22) j->type = 1;   /* 4:2:0 */
             else return -1;
-            if (d[8] != 0 || d[11] != 1 || d[14] != 1) return -1;   /* tables: Y 0, chroma 1 */
+            /* RTP/JPEG carries one luma and one chroma table: Cb and Cr
+             * must share theirs, whatever their numbers */
+            ytq = d[8];
+            ctq = d[11];
+            if (ytq > 3 || ctq > 3 || d[14] != ctq) return -1;
             have_sof = 1;
         } else if (m == 0xC1 || m == 0xC2 || m == 0xC3 || (m >= 0xC5 && m <= 0xCF && m != 0xC8 && m != 0xCC)) {
             return -1;                          /* not baseline */
@@ -418,23 +425,53 @@ int rs_jpeg_parse(const uint8_t *b, size_t len, jpeg_rtp_t *j)
                 qset[tq] = 1;
                 k += 65;
             }
+        } else if (m == 0xC4) {                 /* DHT: the receiver knows only the standard ones */
+            size_t k = 0;
+            while (k + 17 <= dl) {
+                size_t n = 0;
+                for (int l = 0; l < 16; ++l) n += d[k + 1 + l];
+                if (k + 17 + n > dl || !jpeg_std_table(d[k] >> 4, d[k] & 15, d + k + 1, d + k + 17, n)) return -1;
+                k += 17 + n;
+            }
         } else if (m == 0xDD) {                 /* DRI */
             if (dl < 2) return -1;
             j->dri = be16(d);
-        } else if (m == 0xDA) {                 /* SOS: the scan runs to EOI */
-            size_t s0 = i + 2 + seg, e = len;
-            while (e >= s0 + 2 && !(b[e - 2] == 0xFF && b[e - 1] == 0xD9)) --e;
-            if (e < s0 + 2) return -1;
+        } else if (m == 0xDA) {                 /* SOS: one scan of the three, in order, all of it */
+            if (!have_sof || dl < 1 + 3 * 2 + 3 || d[0] != 3) return -1;
+            for (int k = 0; k < 3; ++k) {
+                unsigned tables = d[2 + 2 * k];   /* DC << 4 | AC: luma 0, chroma 1, as the receiver has them */
+                if (d[1 + 2 * k] != cid[k] || tables != (k ? 0x11u : 0x00u)) return -1;
+            }
+            const uint8_t *ss = d + 1 + 3 * 2;
+            if (ss[0] != 0 || ss[1] != 63 || ss[2] != 0) return -1;
+            /* the entropy-coded data, to the EOI: only stuffed bytes and
+             * restart markers in it (another marker: a second scan) */
+            size_t s0 = i + 2 + seg, e = s0;
+            for (;;) {
+                if (e + 1 >= len) return -1;
+                if (b[e] == 0xFF && b[e + 1] == 0xFF) {     /* fill before a marker */
+                    ++e;
+                    continue;
+                }
+                if (b[e] == 0xFF && b[e + 1] != 0x00 && !(b[e + 1] >= 0xD0 && b[e + 1] <= 0xD7)) {
+                    if (b[e + 1] != 0xD9) return -1;
+                    break;
+                }
+                e += b[e] == 0xFF ? 2 : 1;
+            }
             j->scan = b + s0;
-            j->scan_len = e - 2 - s0;
+            j->scan_len = e - s0;
+            /* the fill before the EOI is no part of it (a 0xFF of the
+             * data itself is always followed by its stuffed 0x00) */
+            while (j->scan_len && j->scan[j->scan_len - 1] == 0xFF) --j->scan_len;
             break;
         }
         i += 2 + seg;
     }
-    if (!have_sof || !j->scan || !qset[0] || !qset[1]) return -1;
+    if (!have_sof || !j->scan || !qset[ytq] || !qset[ctq]) return -1;
     if (!j->w || !j->h || j->w > 2040 || j->h > 2040 || (j->w & 7) || (j->h & 7)) return -1;
-    memcpy(j->qt, q[0], 64);
-    memcpy(j->qt + 64, q[1], 64);
+    memcpy(j->qt, q[ytq], 64);
+    memcpy(j->qt + 64, q[ctq], 64);
     j->qt_len = 128;
     return 0;
 }
@@ -448,8 +485,8 @@ static void jpeg_put(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, si
     if (rs_jpeg_parse(b, len, &j) < 0) {
         static atomic_int told;
         if (!atomic_exchange(&told, 1))
-            vg_log("rtsp: a JPEG picture RTP/JPEG cannot carry (baseline 4:2:0 or 4:2:2, sizes in 8s, at most "
-                   "2040x2040): not sent");
+            vg_log("rtsp: a JPEG picture RTP/JPEG cannot carry (it takes baseline 4:2:0 or 4:2:2, one scan, "
+                   "the standard Huffman tables, sizes in 8s up to 2040x2040): not sent");
         return;
     }
     unsigned flags = R_AU | (key ? R_KEY : 0);
@@ -513,11 +550,10 @@ void rs_put_video(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, size_
 
 size_t rs_room(size_t len)
 {
-    /* per packet a record header, RTP, the extension, a FU header (or
-     * RTP/JPEG's 12) and padding; per NAL unit a packet more at most;
-     * RTP/JPEG's tables once; a wrap of the ring */
-    return len + (len / (RTP_PAYLOAD - 12 - 132) + 64) * (4 + 12 + RS_EXT_LEN + 12 + 3) + 132 +
-           REC_SIZE(12 + RS_EXT_LEN + RTP_PAYLOAD);
+    /* per packet a record header, RTP, the extension, a FU header and
+     * padding; per NAL unit a packet more at most; a wrap of the ring
+     * (recordings only: never MJPEG, the screen not being recorded) */
+    return len + (len / (RTP_PAYLOAD - 3) + 64) * (4 + 12 + RS_EXT_LEN + 3 + 3) + REC_SIZE(12 + RS_EXT_LEN + RTP_PAYLOAD);
 }
 
 void rs_wake(void) { wake(); }
