@@ -312,15 +312,17 @@
     }
     // Preview: the device's own picture with the login Add would use.
     function preview(d) {
-      let t = null, url = null;
+      let t = null, url = null, closed = false;
       const img = h('img.pv', { alt: '' }), line = h('p.muted');
-      const w = win('Preview: ' + d.ip, { onclose: () => { clearTimeout(t); if (url) URL.revokeObjectURL(url); VG.api('DELETE', '/discovery/preview'); } });
+      const w = win('Preview: ' + d.ip, { onclose: () => { closed = true; clearTimeout(t); if (url) URL.revokeObjectURL(url); VG.api('DELETE', '/discovery/preview'); } });
       w.body.appendChild(img);
       w.body.appendChild(line);
       w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, 'Close')));
       let gen = -1;
       const tick = async () => {
+        if (closed) return;
         const r = await VG.api('GET', '/discovery/preview');
+        if (closed) return;
         if (r.ok) {
           const s = r.data;
           line.textContent = s.state === 'live' ? s.how + (s.message ? ': ' + s.message : '') : s.message || s.state;
@@ -336,10 +338,11 @@
           }
           if (s.state === 'failed' || s.state === 'off') return;
         }
-        t = setTimeout(tick, 500);
+        if (!closed) t = setTimeout(tick, 500);
       };
       (async () => {
         const r = await VG.api('POST', '/discovery/preview', { device: d.device, user: user.value, password: pass.value });
+        if (closed) { if (r.ok) VG.api('DELETE', '/discovery/preview'); return; }
         if (!r.ok) { line.textContent = errText(r); line.className = 'st-bad'; return; }
         tick();
       })();
@@ -665,8 +668,8 @@
 
     // Diag: the link to a channel's camera, probed once a second.
     function diag(i) {
-      let t = null;
-      const w = win('CAM' + (i + 1) + ': link diagnostics', { onclose: () => { clearTimeout(t); VG.api('DELETE', '/channels/' + (i + 1) + '/diag'); } });
+      let t = null, closed = false;
+      const w = win('CAM' + (i + 1) + ': link diagnostics', { onclose: () => { closed = true; clearTimeout(t); VG.api('DELETE', '/channels/' + (i + 1) + '/diag'); } });
       const how = h('p.muted'), note = h('p.st-warn'), err = h('p.st-bad');
       const vals = ['RTT min', 'avg', 'max', 'Jitter', 'Loss'].map((n) => { const v = h('b', '-'); return [h('span.stat', h('span.muted', n + ' '), v), v]; });
       const graph = h('div.dgraph'), rate = h('span'), ms = h('span'), ss = h('span');
@@ -689,9 +692,13 @@
       };
       (async () => {
         const r = await VG.api('POST', '/channels/' + (i + 1) + '/diag');
+        // closed before the probe started: it is stopped, not left running
+        if (closed) { if (r.ok) VG.api('DELETE', '/channels/' + (i + 1) + '/diag'); return; }
         if (!r.ok) { err.textContent = 'Diag: ' + errText(r); return; }
         const tick = async () => {
+          if (closed) return;
           const q = await VG.api('GET', '/channels/' + (i + 1) + '/diag');
+          if (closed) return;
           if (q.ok) draw(q.data);
           t = setTimeout(tick, 1000);
         };

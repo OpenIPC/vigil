@@ -30,6 +30,11 @@
 int  link_ping_start(const char *host, int port, char *err, size_t cap);
 void link_ping_get(ui_diag_t *out);
 void link_ping_stop(void);
+/* The probe running's number (each start its own; 0: none), and a stop of
+ * that one only: the API ends its own when no client asks any more, never
+ * one the screen started since (cam_tools.c). */
+unsigned link_ping_seq(void);
+void link_ping_stop_seq(unsigned seq);
 
 /* Tests: 0, TCP only (as a build without the right to ICMP); 1, ICMP when
  * it can (the default). */

@@ -158,6 +158,8 @@ void api_set_buzzer(int (*fn)(int on, char *err, size_t cap)) { g_buzzer = fn; }
 static int do_buzzer_test(struct mg_connection *conn)
 {
     if (!g_buzzer) return send_error(conn, 503, "this vigild has no buzzer", NULL);
+    /* An alarm's buzzer is not the test's to start or stop. */
+    if (alarm_buzzing()) return send_error(conn, 409, "an alarm sounds the buzzer now: acknowledge it first", NULL);
     if (pthread_mutex_trylock(&g_buzz_lock) != 0) return send_error(conn, 409, "the buzzer is being tested", NULL);
     char err[160] = "";
     int rc = g_buzzer(1, err, sizeof err);
@@ -166,8 +168,11 @@ static int do_buzzer_test(struct mg_connection *conn)
         return send_error(conn, 409, err[0] ? err : "no buzzer: set the GPIO it is on", NULL);
     }
     usleep(1000 * 1000);
-    g_buzzer(0, err, sizeof err);
+    /* An alarm that began meanwhile keeps it sounding (the alarm worker
+     * set it on and does not set it again). */
+    int off = alarm_buzzing() ? 0 : g_buzzer(0, err, sizeof err);
     pthread_mutex_unlock(&g_buzz_lock);
+    if (off < 0) return send_error(conn, 500, err[0] ? err : "the buzzer could not be turned off", NULL);
     cJSON *out = cJSON_CreateObject();
     cJSON_AddBoolToObject(out, "ok", 1);
     return send_json(conn, 200, out);

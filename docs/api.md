@@ -1226,7 +1226,9 @@ values (the web's Alarm pages list them).
 
 The buzzer for a second, as Alarm > Actions tests it, with the saved
 `alarm_actions`: `200 {"ok": true}` after the second; `409` when there is no
-buzzer (the message says to set `buzzer_gpio`) or a test is sounding;
+buzzer (the message says to set `buzzer_gpio`), a test is sounding, or an
+alarm sounds it (acknowledge it first; an alarm that begins during the
+second keeps it on);
 `503` in a vigild without one. Needs `system`.
 
 ### `POST /api/v1/alarms/ack`
@@ -2469,7 +2471,10 @@ longer listed), `429` like the other requests with credentials. `GET`:
 `{"state": "off" | "waiting" | "live" | "failed", "how", "message",
 "pictures", "generation"}` (`generation` moves with each picture); `GET
 /api/v1/discovery/preview.jpg`: the newest, as the device sent it, `404`
-before one. Needs `cameras`.
+before one. A preview that gave up stays `failed` with its `message` until
+the next start or `DELETE`. One the API started ends 15 s after its last
+`GET` (a page left without closing its window); one started on the screen
+since is not ended. Needs `cameras`.
 
 ### `/api/v1/channels/<n>/diag`
 
@@ -2478,7 +2483,8 @@ else the time a TCP connection to its port takes), one link at a time,
 shared with the screen's Diag; `409` without a network camera there.
 `GET`: `{"running", "method", "note", "target", "error", "sent", "lost",
 "loss_percent", "min_ms", "avg_ms", "max_ms", "jitter_ms", "rtt_ms":
-[the last 120, oldest first, null lost], "generation"}`. `DELETE` stops.
+[the last 120, oldest first, null lost], "generation"}`. `DELETE` stops;
+a probe the API started also ends 15 s after its last `GET`.
 Needs `cameras`.
 
 ### `POST /api/v1/devices/test`

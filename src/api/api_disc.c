@@ -470,13 +470,14 @@ static int do_edit(struct mg_connection *conn, int ch)
     cJSON *b = body_object(conn, &rc);
     if (!b) return rc;
     disc_manual_t m;
+    memset(&m, 0, sizeof m);
     const cJSON *man = cJSON_GetObjectItemCaseSensitive(b, "manual");
     const char *name = jstr(b, "name", "");
     int bad = (man && !cJSON_IsNull(man) && manual_from(man, &m) < 0) || strlen(name) >= 32;
     int have = man && !cJSON_IsNull(man) && !bad, wait = 0, id = -1;
     if (!bad && have && (wait = cred_rate()) > 0) id = -2;
     else if (!bad) id = disc_edit_manual_job(have ? &m : NULL, ch, name);
-    if (have) manual_wipe(&m);
+    manual_wipe(&m);                    /* whatever manual_from copied, refused or not */
     wipe_json_secret((cJSON *)man, "password");
     cJSON_Delete(b);
     if (bad) return send_error(conn, 400, "invalid request: manual (protocol, address, ...) or null, name", NULL);

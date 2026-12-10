@@ -1481,19 +1481,22 @@ static int camera_empty(config_camera_t *cam)
  * with the reason in `why`. */
 static int remote_devices_set(conn_t *c, const cJSON *list, char *why, size_t cap)
 {
-    /* Up to the channels the recorder has, not those running now: with
-     * every camera emptied or off none runs, and a client must still be
-     * able to give them back (the configuration refuses what does not fit). */
-    int nch = channels_count(), n = cJSON_GetArraySize(list);
-    if (hal_caps()->max_channels > nch) nch = hal_caps()->max_channels;
-    if (nch > CHANNEL_MAX) nch = CHANNEL_MAX;
-    if (!cJSON_IsArray(list) || n < 1 || n > nch) {
-        snprintf(why, cap, "%d entries for %d channels", n, nch);
-        return 103;
-    }
     vigil_config_t *cf = malloc(sizeof *cf);
     if (!cf) return 101;
     config_get(cf);
+    /* Up to the channels the recorder has, not those running now (with
+     * every camera emptied or off none runs, and a client must still be
+     * able to give them back): the Mode's, analog and IP, else the
+     * platform's most, as the Channels page's Reorder (api.c). */
+    int nch = cf->mode.analog + cf->mode.ip, n = cJSON_GetArraySize(list);
+    if (nch <= 0) nch = hal_caps()->max_channels > 0 ? hal_caps()->max_channels : CHANNEL_MAX;
+    if (nch < cf->n_cameras) nch = cf->n_cameras;
+    if (nch > CHANNEL_MAX) nch = CHANNEL_MAX;
+    if (!cJSON_IsArray(list) || n < 1 || n > nch) {
+        snprintf(why, cap, "%d entries for %d channels", n, nch);
+        free(cf);
+        return 103;
+    }
     int want[CHANNEL_MAX], pos[CHANNEL_MAX], used[CHANNEL_MAX] = { 0 };
     const cJSON *dec[CHANNEL_MAX];
     /* What each entry is: -2 no camera, -1 a new one, else the camera it was. */

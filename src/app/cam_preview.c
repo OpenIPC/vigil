@@ -48,6 +48,11 @@ void cam_preview_set_decoder(int (*dec)(const unsigned char *, size_t, int, int,
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pv_t           *g_cur;
+static unsigned        g_seq;           /* +1 a start */
+/* A preview that gave up (a refused password, no picture): its state and
+ * why, kept until the next start or stop, so a reader that comes after
+ * the worker ended still learns why. */
+static ui_preview_t    g_last;
 
 static long long mono_ms(void)
 {
@@ -194,7 +199,15 @@ static void *worker(void *arg)
         while (!s->stop && mono_ms() < next) usleep(20000);
     }
     pthread_mutex_lock(&g_mu);
-    if (g_cur == s) g_cur = NULL;
+    if (g_cur == s) {
+        g_cur = NULL;
+        memset(&g_last, 0, sizeof g_last);
+        g_last.state = s->state == UI_PREVIEW_FAILED ? UI_PREVIEW_FAILED : UI_PREVIEW_OFF;
+        snprintf(g_last.how, sizeof g_last.how, "%s", s->how);
+        snprintf(g_last.msg, sizeof g_last.msg, "%s", s->msg);
+        g_last.frames = s->frames;
+        g_last.gen = s->gen;
+    }
     pthread_mutex_unlock(&g_mu);
     free(s->px);
     free(s->jpg);
@@ -209,6 +222,25 @@ void cam_preview_stop(void)
     pthread_mutex_lock(&g_mu);
     if (g_cur) g_cur->stop = 1;         /* the worker frees it */
     g_cur = NULL;
+    memset(&g_last, 0, sizeof g_last);
+    pthread_mutex_unlock(&g_mu);
+}
+
+unsigned cam_preview_seq(void)
+{
+    pthread_mutex_lock(&g_mu);
+    unsigned v = g_cur ? g_seq : 0;
+    pthread_mutex_unlock(&g_mu);
+    return v;
+}
+
+void cam_preview_stop_seq(unsigned seq)
+{
+    pthread_mutex_lock(&g_mu);
+    if (g_cur && g_seq == seq) {
+        g_cur->stop = 1;
+        g_cur = NULL;
+    }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -257,6 +289,8 @@ int cam_preview_start(const char *key, const char *user, const char *pass, int m
     pthread_t t;
     pthread_mutex_lock(&g_mu);
     g_cur = s;
+    ++g_seq;
+    memset(&g_last, 0, sizeof g_last);
     int rc = pthread_create(&t, &at, worker, s);
     if (rc != 0) g_cur = NULL;
     pthread_mutex_unlock(&g_mu);
@@ -276,6 +310,7 @@ int cam_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap)
     int copied = 0;
     pthread_mutex_lock(&g_mu);
     pv_t *s = g_cur;
+    if (!s) *st = g_last;
     if (s) {
         st->state = s->state;
         snprintf(st->how, sizeof st->how, "%s", s->how);

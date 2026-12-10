@@ -21,6 +21,7 @@
     ['line_crossing', 'Line crossing'], ['intrusion', 'Intrusion'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other']];
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const pad = (n) => String(n).padStart(2, '0');
+  const SPANS_MAX = 256;
   const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
   const hm = (t) => { const d = new Date(t * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const dt = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm(t) + ':' + pad(d.getSeconds()); };
@@ -192,6 +193,8 @@
     };
     back.onclick = async () => {
       const spans = G.spans.filter((_, i) => G.ticked.has(i)).map((s) => ({ camera: s.camera, from: s.from, to: s.to, stream: s.stream || G.stream }));
+      // One backup takes at most SPANS_MAX ranges (the API's, bak_jobs.h).
+      if (spans.length > SPANS_MAX) { VG.toast(spans.length + ' spans chosen: one backup takes at most ' + SPANS_MAX + '. Untick some, or back up fewer days at a time.', 'bad'); return; }
       const body = { spans, stream: G.stream, layout: 'frag', gaps: G.gaps, split_mb: G.split, dest: dest.value, eject: G.eject };
       if (G.ev) { body.events = G.ev === 'any' ? true : [G.ev]; }
       const r = await VG.api('POST', '/backup/jobs', body);

@@ -428,9 +428,12 @@
     }, () => VG.route()));
   }
 
-  const P = (id, t, render, order, ic) => VG.subpage({ group: 'alarm', id, title: t, perm: 'live', render, order, icon: ic });
-  P('live', 'Live alarms', livePage, 10, 'alarm');
-  P('camera', 'Camera events', rulesPage(false), 20, 'cctv');
-  P('system', 'System alarms', rulesPage(true), 30, 'server');
-  P('actions', 'Actions', actionsPage, 40, 'bellbolt');
+  // Live alarms is whoever watches (live); the rules and actions are read
+  // and written with system, as the API keeps them (alarm_rules,
+  // alarm_actions), so only a user with it is shown those pages.
+  const P = (id, t, perm, render, order, ic) => VG.subpage({ group: 'alarm', id, title: t, perm, render, order, icon: ic });
+  P('live', 'Live alarms', 'live', livePage, 10, 'alarm');
+  P('camera', 'Camera events', 'system', rulesPage(false), 20, 'cctv');
+  P('system', 'System alarms', 'system', rulesPage(true), 30, 'server');
+  P('actions', 'Actions', 'system', actionsPage, 40, 'bellbolt');
 }());
