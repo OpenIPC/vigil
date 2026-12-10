@@ -2,6 +2,7 @@
 /* snapshot.c — still pictures of the cameras (snapshot.h). */
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -376,6 +377,7 @@ static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size
 
 #define MAIN_KEY_MS  5000           /* the camera's next keyframe, its GOP being two seconds or so */
 #define MAIN_DEC_MS  2000
+#define MAIN_INFLIGHT 2             /* main-stream pictures being made at once */
 
 typedef struct {
     pthread_mutex_t  lock;
@@ -416,6 +418,15 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
         snprintf(err, cap, "this platform decodes no picture on the side");
         return -1;
     }
+    /* each one in flight holds a keyframe's copy (and waits for the one
+     * decoder): a few at once, the rest take the tile's picture or the
+     * camera's (every caller: API, web, events, NETIP) */
+    static atomic_int inflight;
+    if (atomic_fetch_add(&inflight, 1) >= MAIN_INFLIGHT) {
+        atomic_fetch_sub(&inflight, 1);
+        snprintf(err, cap, "the main stream's picture: busy with others");
+        return -1;
+    }
     key_wait_t k = { .lock = PTHREAD_MUTEX_INITIALIZER };
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
@@ -442,7 +453,11 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
             hal_pic_t pic;
             char why[160];
             pthread_mutex_lock(&g_main_lock);
-            if (hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why) < 0)
+            int drc = hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why);
+            /* its decoder given back: a tile that could not get one
+             * tries again now, not after its retry time */
+            channels_decoder_freed();
+            if (drc < 0)
                 snprintf(err, cap, "the main stream's picture: %s", why);
             else
                 rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
@@ -452,6 +467,7 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
     free(k.data);
     pthread_cond_destroy(&k.cv);
     pthread_mutex_destroy(&k.lock);
+    atomic_fetch_sub(&inflight, 1);
     return rc;
 }
 
@@ -511,19 +527,23 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     pthread_mutex_lock(&g_onvif_lock);
     long none_for = !strcmp(g_nocam[ch].key, key) && g_nocam[ch].until > now ? (long)(g_nocam[ch].until - now) : 0;
     pthread_mutex_unlock(&g_onvif_lock);
-    if (dec >= 0)
+    /* the channel's own choice (cameras[].snapshot_source): camera, the
+     * camera's only; nvr, the recorder's first and the camera's when the
+     * recorder has none (a still decoder busy, no room), as a size does */
+    int rec_first = 0;
+    if (dec >= 0) {
         src = SNAPSHOT_NVR;
-    else if (src == SNAPSHOT_AUTO) {
-        /* the channel's own choice (cameras[].snapshot_source) */
+    } else if (src == SNAPSHOT_AUTO) {
         int own = snapshot_src(c->cameras[ch].snapshot_source);
-        if (own > SNAPSHOT_AUTO) src = (snapshot_src_t)own;
+        if (own == SNAPSHOT_CAMERA) src = SNAPSHOT_CAMERA;
+        rec_first = own == SNAPSHOT_NVR;
     }
     /* A size or a quality asked for: the decoder's picture first, the
      * only one that can be scaled or encoded here; the camera's (or a
      * local input's) as it is only without one. */
     char nerr[420] = "";
     int sized = sz && sz->asked, nvr_tried = 0;   /* the recorder asked once, not twice */
-    if (sized && src == SNAPSHOT_AUTO && dec < 0) {
+    if ((sized || rec_first) && src == SNAPSHOT_AUTO && dec < 0) {
         nvr_tried = 1;
         if (by_recorder(c, ch, -1, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
             snprintf(used, ucap, "nvr");
@@ -857,6 +877,9 @@ static void run_job(job_t *j)
     char name[SNAP_NAME_MAX] = "", used[24], err[160], path[320];
     int status;
     int src = snapshot_src(c->snapshot.source);
+    /* a channel's own choice comes first (take_cfg reads it under auto) */
+    if (j->dec < 0 && j->ch >= 0 && j->ch < c->n_cameras && snapshot_src(c->cameras[j->ch].snapshot_source) > SNAPSHOT_AUTO)
+        src = SNAPSHOT_AUTO;
     int rc = save_cfg(c, j->ch, j->dec, j->at_ms, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, j->kind, name, sizeof name, used,
                       sizeof used, path, sizeof path, &status, err, sizeof err);
     if (rc < 0) vg_log("CAM%d: %s snapshot failed: %s", j->ch + 1, j->kind, err);

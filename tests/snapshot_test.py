@@ -190,6 +190,10 @@ class Smtp(threading.Thread):
             c.close()
 
 
+class MainDone(Exception):
+    """main mode's checks ran: on to the result, like the full run."""
+
+
 def main_checks(api_port, web_port):
     """The recorder's own picture at the main stream's size: its keyframe
     decoded on the side (the generic platform's VIGIL_GENERIC_STILL makes
@@ -304,7 +308,7 @@ def main():
 
         if main_mode:
             main_checks(api_port, web_port)
-            return
+            raise MainDone()
 
         # ---- the camera's own JPEG, each way
         want = {1: "camera/netip", 2: "camera/netip", 3: "camera/netip", 5: "camera/onvif", 6: "camera/url"}
@@ -380,6 +384,20 @@ def main():
         for q in ("ch=" + "1" * 40, "width=" + "9" * 40, "width=-4294967295", "qfactor=-1"):
             st, _, b = req(web_port, "GET", "/image.jpg?" + q, basic())
             check(st == 400, "/image.jpg?%s...: too long, 400, not taken as absent (%s %s)" % (q[:10], st, b[:60]))
+        # a channel set to nvr with no recorder's picture here: the camera's still
+        st, _, cb = req(api_port, "GET", "/api/v1/config/cameras", basic())
+        cams = json.loads(cb) if st == 200 else []
+        if isinstance(cams, dict):
+            cams = cams.get("cameras", cams)
+        if isinstance(cams, list) and cams:
+            cams[1]["snapshot_source"] = "nvr"
+            st, _, _ = req(api_port, "PUT", "/api/v1/config/cameras", basic(), json.dumps(cams).encode(),
+                           {"Content-Type": "application/json"})
+        time.sleep(1)
+        st2, hdr, b = req(api_port, "GET", "/api/v1/channels/2/snapshot.jpg", basic())
+        check(st == 200 and st2 == 200 and hdr.get("X-Vigil-Source") == "camera/netip",
+              "CAM2 set to nvr, no recorder's picture here: the camera's still instead (%s %s %s)"
+              % (st, st2, hdr.get("X-Vigil-Source")))
         st, _, _ = req(web_port, "POST", "/image.jpg", basic())
         check(st == 405, "/image.jpg POST: 405 (%s)" % st)
         # this platform decodes nothing: a size falls back to the camera's own
@@ -499,6 +517,8 @@ def main():
         left = os.listdir(snapdir)
         check(st == 201 and old[0] not in left and old[1] in left,
               "max_mb 1: the oldest went to make room, the next one stayed")
+    except MainDone:
+        pass
     finally:
         vd.terminate()
         try:

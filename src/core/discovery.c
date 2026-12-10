@@ -1152,8 +1152,10 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
-    /* XM's cameras give their sub-stream's size as their snapshot: the
-     * recorder's own picture (the main stream's) instead. */
+    /* XM's cameras give their sub-stream's size as their own snapshot
+     * (seen on XM NVR-paired cameras in the field, and others may do the
+     * same): the recorder's own picture (the main stream's) first, the
+     * camera's still taken when the recorder has none. */
     if (cam_is(a, "netip")) cJSON_AddStringToObject(cam, "snapshot_source", "nvr");
     /* What the channel was set to before its camera (its Record Mode,
      * kept in its empty slot) goes with the camera. */
