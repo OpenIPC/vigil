@@ -617,7 +617,7 @@
         const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), paused: () => pagePaused,
           mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
         tiles.push(t);
-        dzBind(holder, t);
+        VG.zoomable(holder, { allowed: () => sel.length < 2 || !matchMedia('(hover: none) and (pointer: coarse)').matches });
       });
       soundSync();
       chBtns.forEach((b, k) => { const on = sel.some((s) => s.cam === list[k].camera); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
@@ -746,7 +746,9 @@
       }
       bar.appendChild(cursor);
       hours.textContent = '';
-      const step = view.len >= 86400 ? 7200 : view.len >= 21600 ? 1800 : view.len >= 3600 ? 600 : 60;
+      // a label every so often that they stay apart (about 56 px a label: a phone's narrow timeline has fewer)
+      const px = bar.clientWidth || 800;
+      const step = [60, 300, 600, 1800, 3600, 7200, 10800, 21600].find((x) => px * x / view.len >= 56) || 21600;
       for (let t = Math.ceil(view.v0 / step) * step; t < view.v0 + view.len; t += step) {
         const d = new Date(t * 1000);
         hours.appendChild(h('span', { style: { left: pctOf(t) + '%' } }, pad(d.getHours()) + ':' + pad(d.getMinutes())));
@@ -971,22 +973,16 @@
       const name = 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg';
       c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     };
-    // Digital zoom, each tile its own: the wheel, dragged, a double click back.
-    function dzBind(holder, t) {
-      const dz = { s: 1, x: 0, y: 0 };
-      const apply = () => { const sf = t.soft(); for (const e of [t.video, sf && sf.canvas].filter(Boolean)) e.style.transform = dz.s > 1 ? 'translate(' + dz.x + 'px,' + dz.y + 'px) scale(' + dz.s + ')' : ''; };
-      holder.addEventListener('wheel', (e) => { e.preventDefault(); dz.s = Math.max(1, Math.min(8, dz.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); if (dz.s === 1) dz.x = dz.y = 0; apply(); }, { passive: false });
-      let drag = null;
-      holder.addEventListener('pointerdown', (e) => { if (dz.s > 1) drag = { x: e.clientX - dz.x, y: e.clientY - dz.y }; });
-      holder.addEventListener('pointermove', (e) => { if (drag) { dz.x = e.clientX - drag.x; dz.y = e.clientY - drag.y; apply(); } });
-      for (const ev of ['pointerup', 'pointerleave']) holder.addEventListener(ev, () => { drag = null; });
-      holder.addEventListener('dblclick', () => { dz.s = 1; dz.x = dz.y = 0; apply(); });
-    }
+    // Digital zoom: VG.zoomable (app.js), each tile its own, as Live's.
+    // the hour labels' spacing follows the timeline's width (a phone turned, a window narrowed)
+    let barW = 0;
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (bar.clientWidth !== barW) { barW = bar.clientWidth; drawBar(); } }) : null;
+    if (ro) ro.observe(bar);
     buildTiles();
     loadDays();
     const g0 = cmd;
     loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
-    return () => { closed = true; clearInterval(tick); for (const t of tiles) t.destroy(); };
+    return () => { closed = true; clearInterval(tick); if (ro) ro.disconnect(); for (const t of tiles) t.destroy(); };
   }
 
   VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback', probe: '/record/status', render });

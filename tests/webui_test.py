@@ -880,6 +880,99 @@ def browser(port, tmp, cfg_path, file_config, shots):
         p1 = json.loads(c.js(tt) or "null")
         check(p0 and p1 and abs(p1[0] - p0[0]) < 0.3, "browser: ... paused, a camera taken out: the other stays paused (%s -> %s)" % (p0, p1))
         c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
+        # Digital zoom, as the screen's: the wheel over a tile zooms about the
+        # point under the pointer (3 notches double), a drag moves the
+        # picture, the chip shows it and a click on it is the whole picture
+        c.js("location.hash = '#/live'")
+        c.wait("!!document.querySelector('.grid .tile:not(.empty)')", 10)
+        tile = "document.querySelector('.grid .tile:not(.empty)')"
+        c.js("(() => { const t = %s, r = t.getBoundingClientRect();"
+             " for (let i = 0; i < 3; ++i) t.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: -100,"
+             " clientX: r.left + r.width / 4, clientY: r.top + r.height / 4})); })()" % tile)
+        # the matrix: 2x, and the quarter point (under the pointer) still there: moved by -1/4 of the tile
+        mx = "(() => { const t = %s, v = t.querySelector('video'), m = new DOMMatrix(getComputedStyle(v).transform);" \
+             " return JSON.stringify([m.a, m.e / v.offsetWidth, m.f / v.offsetHeight, t.querySelector('.dzchip').textContent]); })()" % tile
+        zm = json.loads(c.js(mx) or "[0,0,0,\"\"]")
+        check(abs(zm[0] - 2) < 0.01 and abs(zm[1] + 0.25) < 0.01 and abs(zm[2] + 0.25) < 0.01 and zm[3] == "2.0x",
+              "browser: zoom: three notches of the wheel over a tile's quarter point, 2x with that point still under the pointer (%s)" % zm)
+        before = c.js("%s.style.getPropertyValue('--dz')" % tile)
+        c.js("(() => { const t = %s, r = t.getBoundingClientRect(), o = (x, y, b) => ({bubbles: true, pointerId: 7, pointerType: 'mouse', button: 0, buttons: b,"
+             " clientX: r.left + x, clientY: r.top + y}); t.dispatchEvent(new PointerEvent('pointerdown', o(60, 60, 1)));"
+             " t.dispatchEvent(new PointerEvent('pointermove', o(80, 70, 1))); t.dispatchEvent(new PointerEvent('pointerup', o(80, 70, 0))); })()" % tile)
+        after = c.js("%s.style.getPropertyValue('--dz')" % tile)
+        check(before != after and "scale(2)" in (after or ""), "browser: zoom: dragged, the picture moves (%s -> %s)" % (before, after))
+        c.js("%s.querySelector('.dzchip').click()" % tile)
+        check(c.js("%s.style.getPropertyValue('--dz')" % tile) == "none" and c.js("%s.querySelector('.dzchip').classList.contains('hidden')" % tile),
+              "browser: zoom: the chip is the whole picture again")
+        # a touchpad's small steps add up (none is lost to the snap back at 1x)
+        c.js("(() => { const t = %s, r = t.getBoundingClientRect();"
+             " for (let i = 0; i < 30; ++i) t.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: -4,"
+             " clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()" % tile)
+        small = json.loads(c.js(mx) or "[0,0,0,\"\"]")
+        check(small[0] > 1.2, "browser: zoom: a touchpad's small wheel steps add up (%s)" % small)
+        c.js("%s.querySelector('.dzchip').click()" % tile)
+        # two fingers spreading off-centre: the picture point under their middle stays under it
+        c.js("(() => { const t = %s, r = t.getBoundingClientRect(), ev = (k, id, x, y) => t.dispatchEvent(new PointerEvent(k,"
+             " {bubbles: true, pointerId: id, pointerType: 'touch', isPrimary: id === 11, clientX: r.left + x, clientY: r.top + y}));"
+             " ev('pointerdown', 11, 60, 50); ev('pointerdown', 12, 100, 50); ev('pointermove', 12, 101, 50); ev('pointermove', 12, 140, 50);"
+             " ev('pointerup', 11, 60, 50); ev('pointerup', 12, 140, 50); })()" % tile)
+        pz = json.loads(c.js("(() => { const t = %s, v = t.querySelector('video'), m = new DOMMatrix(getComputedStyle(v).transform);"
+                             " return JSON.stringify([m.a, m.e, m.f]); })()" % tile) or "[0,0,0]")
+        # spread from 41 to 80 px about 80.5 -> 100 px: s = 80/41; the point under 80.5 (and y 50) comes to 100 (and 50)
+        sc = 80 / 41.0
+        check(abs(pz[0] - sc) < 0.02 and abs((100 - pz[1]) / pz[0] - 80.5) < 1.5 and abs((50 - pz[2]) / pz[0] - 50) < 1.5,
+              "browser: zoom: a pinch moving as it spreads keeps the picture under the fingers' middle (%s)" % pz)
+        c.js("%s.querySelector('.dzchip').click()" % tile)
+        # A touch screen: a tile's tools hidden in a split (taps on them do
+        # nothing), shown for a few seconds after a tap on one camera
+        c.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+        c.js("location.hash = '#/live'")
+        c.wait("document.querySelectorAll('.grid .tile').length > 1 && !!document.querySelector('.grid .tile .btns')", 10)
+        def tap_tile():
+            r = json.loads(c.js("(() => { const r = document.querySelector('.grid .tile:not(.empty)').getBoundingClientRect();"
+                                " return JSON.stringify([r.left + r.width / 2, r.top + r.height / 2]); })()"))
+            pt = [{"x": r[0], "y": r[1]}]
+            c.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=pt)
+            c.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        pe = "getComputedStyle(document.querySelector('.grid .tile:not(.empty) .btns')).pointerEvents"
+        hov = c.js("matchMedia('(hover: none) and (pointer: coarse)').matches")
+        tap_tile()
+        time.sleep(0.5)
+        split = c.js(pe)
+        c.js("document.querySelector('.grid .tile:not(.empty)').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        c.wait("document.querySelector('.grid').classList.contains('one')", 5)
+        tap_tile()
+        time.sleep(0.5)
+        shown = c.js(pe)
+        time.sleep(4.5)
+        later = c.js(pe)
+        check(hov is True and split == "none" and shown == "auto" and later == "none",
+              "browser: touch: tools hidden in a split, shown after a tap on one camera, gone after 4 s (hover none %s; %s, %s, %s)" % (hov, split, shown, later))
+        # ... two fingers on that one camera zoom its picture (not the page:
+        # touch-action none there), in a split nothing
+        def pinch(spread):
+            r = json.loads(c.js("(() => { const r = document.querySelector('.grid .tile:not(.empty)').getBoundingClientRect();"
+                                " return JSON.stringify([r.left + r.width / 2, r.top + r.height / 2]); })()"))
+            pts = lambda d: [{"x": r[0] - d, "y": r[1], "id": 1}, {"x": r[0] + d, "y": r[1], "id": 2}]
+            c.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=pts(20))
+            for d in (40, 60, 80, 20 + spread):
+                c.call("Input.dispatchTouchEvent", type="touchMove", touchPoints=pts(d))
+            c.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        ta = c.js("getComputedStyle(document.querySelector('.grid .tile:not(.empty)')).touchAction")
+        pinch(80)
+        one = c.js("document.querySelector('.grid .tile:not(.empty) .dzchip').textContent")
+        vv = c.js("visualViewport.scale")
+        check(ta == "none" and one and one != "1.0x" and float(one.rstrip("x")) > 1.5 and vv == 1,
+              "browser: touch: a pinch on one camera zooms its picture, not the page (touch-action %s, %s, page %s)" % (ta, one, vv))
+        c.js("document.querySelector('.grid .tile:not(.empty) .dzchip').click()")
+        c.js("[...document.querySelectorAll('.live .tools button')].find(b => /All cameras/.test(b.textContent))?.click()")
+        c.wait("!document.querySelector('.grid').classList.contains('one')", 5)
+        pinch(80)
+        split = c.js("JSON.stringify([getComputedStyle(document.querySelector('.grid .tile:not(.empty)')).touchAction,"
+                     " document.querySelector('.grid .tile:not(.empty)').style.getPropertyValue('--dz') || 'none', visualViewport.scale])")
+        check(split and json.loads(split)[1] == "none" and json.loads(split)[2] == 1,
+              "browser: touch: in a split a pinch zooms neither the tile nor the page (%s)" % split)
+        c.call("Emulation.setTouchEmulationEnabled", enabled=False)
         # Menu after a long page scrolled to its end: Menu's cards at the top
         c.js("location.hash = '#/settings/operation/logs/alarms'")
         time.sleep(1.5)
@@ -910,7 +1003,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 time.sleep(1.5)
                 c.shot(os.path.join(shots, "webui-%s-1280x800.png" % name))
             c.size(390, 844)
-            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu")):
+            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu"),
+                              ("#/playback", "playback"), ("#/settings/camera/channels", "channels"), ("#/settings/storage/disks", "disks"),
+                              ("#/settings/alarm/live", "alarm"), ("#/settings/ai/events", "ai"), ("#/settings/operation/status", "status"),
+                              ("#/settings/backup/search", "backup"), ("#/settings/network/ethernet", "ethernet")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))

@@ -200,6 +200,7 @@ table.t tr.bad td { background: rgba(237, 64, 20, .08); }
 .sched td.A, .ev-A { background: var(--vg-color-track-alarm); } .sched td.I, .ev-I { background: var(--vg-color-track-human); }
 .sched td.P, .ev-P { background: var(--vg-color-icon-display); } .sched td.N { background: var(--vg-color-panel2); }
 .sched th .dot { margin: 0; width: 7px; height: 7px; }
+span.chpick { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chpick button { min-width: 30px; padding-left: 6px; padding-right: 6px; } .chpick button.nocam { opacity: .6; }
 table.rmode { border-collapse: collapse; } table.rmode td, table.rmode th { padding: 3px 6px; text-align: center; }
 table.rmode th.sec { text-align: left; padding-top: 12px; color: var(--vg-color-text); font-weight: 500; }
@@ -219,7 +220,12 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
                      border-radius: var(--vg-radius-sm); background: var(--vg-color-accent); color: #fff; text-decoration: none; }
 .grid { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--vg-color-line); padding: 0; }
 .tile { position: relative; background: #000; overflow: hidden; min-height: 0; min-width: 0; user-select: none; }
-.tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
+  transform: var(--dz, none); transform-origin: 0 0; }
+/* the digital zoom's chip (VG.zoomable): "2.0x", a click the whole picture;
+   under Live's toolbar (a row at the top), clear of it on a narrow tile */
+.dzchip { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 2px 8px; min-height: 0;
+  font-size: 12px; background: rgba(0, 0, 0, .6); color: #fff; border-color: rgba(255, 255, 255, .35); }
 .tile.fill video { object-fit: fill; }
 .tile .name, .tile .icons { position: absolute; bottom: 4px; display: flex; gap: 6px; align-items: center;
                text-shadow: 0 0 2px #000, 0 0 2px #000; z-index: 2; font-size: 13px; }
@@ -241,7 +247,24 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .tile:hover .info, .tile:focus-within .info { opacity: 1; }
 .tile.alarm { outline: 3px solid var(--vg-color-warn); outline-offset: -3px; }
 .tile.empty .msg { color: var(--vg-color-line); }
-@media (hover: none) { .tile .btns { opacity: 1; } }
+/* A touch screen: no pointer rests on a tile, and a tap leaves :hover and
+   the focus on it. The tools are hidden there (and take no taps), shown
+   for a few seconds after a tap (.touched, live.js) on one camera only
+   (enlarged, or a one-camera layout), never in a split; and while
+   talking or with a tile's panel open. */
+@media (hover: none) and (pointer: coarse) {
+  /* the page is not zoomed by a pinch on a tile: one camera's tile is
+     zoomed by it, a split's scrolls (VG.zoomable) */
+  .grid .tile, .pbgrid.four .ptile { touch-action: pan-y; }
+  .grid.one .tile, .pbgrid:not(.four) .ptile { touch-action: none; }
+  /* hidden, not only transparent: out of the keyboard's Tab order too */
+  .tile .btns, .tile:hover .btns, .tile:focus-within .btns, .tile .info, .tile:hover .info, .tile:focus-within .info,
+  .tile select.sig { visibility: hidden; opacity: 0; pointer-events: none; }
+  /* shown: after a tap on one camera; while talking; while a panel or the
+     PTZ pad is open (its toolbar button closes it) */
+  .grid.one .tile.touched .btns, .grid.one .tile.touched .info, .grid.one .tile.touched select.sig,
+  .tile.talking .btns, .tile:has(.tpanel) .btns, .tile:has(.ptz) .btns { visibility: visible; opacity: 1; pointer-events: auto; }
+}
 .tile .btns button.mic { touch-action: none; -webkit-user-select: none; user-select: none; }
 .tile .btns button.mic.on { background: var(--vg-color-bad); opacity: 1; }
 .tile .btns button.au.on { background: var(--vg-color-accent); opacity: 1; }
@@ -268,7 +291,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .cal { background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); padding: 6px; }
 .cal .mon { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 13px; }
 .cal .mon button { min-height: 22px; width: 32px; padding: 0; }
-.cal .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; font-size: 13px; }
+.cal .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; text-align: center; font-size: 13px; }
 .cal .days .wd { color: var(--vg-color-text2); }
 .cal .days button { min-height: 22px; padding: 0; color: var(--vg-color-text2); }
 .cal .days button.has { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; }
@@ -329,7 +352,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
   .menu { padding: var(--vg-space-md); }
   .menu .card { min-height: 0; padding: 14px 16px; gap: 16px; }
   .menu .card .ic .icon { width: 40px; height: 40px; }
-  .pb { grid-template-columns: 1fr; }
+  .pb { grid-template-columns: minmax(0, 1fr); }
   .pb .view { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
 }
 td.bad input, td.bad select { border-color: var(--vg-color-bad); }
@@ -438,7 +461,8 @@ tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
 .pbgrid { display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; gap: 2px; background: #000; }
 .pbgrid.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .pbgrid .ptile { position: relative; overflow: hidden; background: #000; min-height: 0; }
-.pbgrid .ptile video, .pbgrid .ptile canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pbgrid .ptile video, .pbgrid .ptile canvas { width: 100%; height: 100%; object-fit: contain; display: block;
+  transform: var(--dz, none); transform-origin: 0 0; }
 .pbgrid .ptile.cur { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
 .pbgrid .ptile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
 .pbgrid .ptile .tname { position: absolute; left: 6px; bottom: 4px; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
