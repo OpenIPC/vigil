@@ -222,8 +222,9 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .tile { position: relative; background: #000; overflow: hidden; min-height: 0; min-width: 0; user-select: none; }
 .tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
   transform: var(--dz, none); transform-origin: 0 0; }
-/* the digital zoom's chip (VG.zoomable): "2.0x", a click the whole picture */
-.dzchip { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 2px 8px; min-height: 0;
+/* the digital zoom's chip (VG.zoomable): "2.0x", a click the whole picture;
+   under Live's toolbar (a row at the top), clear of it on a narrow tile */
+.dzchip { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 2px 8px; min-height: 0;
   font-size: 12px; background: rgba(0, 0, 0, .6); color: #fff; border-color: rgba(255, 255, 255, .35); }
 .tile.fill video { object-fit: fill; }
 .tile .name, .tile .icons { position: absolute; bottom: 4px; display: flex; gap: 6px; align-items: center;
@@ -256,10 +257,13 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
      zoomed by it, a split's scrolls (VG.zoomable) */
   .grid .tile, .pbgrid.four .ptile { touch-action: pan-y; }
   .grid.one .tile, .pbgrid:not(.four) .ptile { touch-action: none; }
+  /* hidden, not only transparent: out of the keyboard's Tab order too */
   .tile .btns, .tile:hover .btns, .tile:focus-within .btns, .tile .info, .tile:hover .info, .tile:focus-within .info,
-  .tile select.sig { opacity: 0; pointer-events: none; }
+  .tile select.sig { visibility: hidden; opacity: 0; pointer-events: none; }
+  /* shown: after a tap on one camera; while talking; while a panel or the
+     PTZ pad is open (its toolbar button closes it) */
   .grid.one .tile.touched .btns, .grid.one .tile.touched .info, .grid.one .tile.touched select.sig,
-  .tile.talking .btns, .tile:has(.tpanel) .btns { opacity: 1; pointer-events: auto; }
+  .tile.talking .btns, .tile:has(.tpanel) .btns, .tile:has(.ptz) .btns { visibility: visible; opacity: 1; pointer-events: auto; }
 }
 .tile .btns button.mic { touch-action: none; -webkit-user-select: none; user-select: none; }
 .tile .btns button.mic.on { background: var(--vg-color-bad); opacity: 1; }

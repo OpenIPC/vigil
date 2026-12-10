@@ -212,73 +212,79 @@
   const DZ_MAX = 8, DZ_NOTCH = 3;
   VG.zoomable = function (el, o) {
     o = o || {};
+    // the scale, and the picture's corner in fractions of the tile (0 .. 1 - s):
+    // a tile resized (a phone turned) keeps the same part in view
     const z = { s: 1, x: 0, y: 0 };
     const chip = h('button.dzchip.hidden', { type: 'button', title: 'The whole picture again' });
     chip.addEventListener('click', (e) => { e.stopPropagation(); set(1, 0, 0); });
     chip.addEventListener('dblclick', (e) => e.stopPropagation());
     chip.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.appendChild(chip);
-    // kept inside: the picture's edges never come inside the tile
+    // kept inside: the picture's edges never come inside the tile; back to
+    // 1x only when zooming out near it (small steps in add up)
     function set(s, x, y) {
-      const w = el.clientWidth, hh = el.clientHeight;
       s = Math.max(1, Math.min(DZ_MAX, s));
-      if (s < 1.02) { s = 1; x = 0; y = 0; }
+      if (s < 1.02 && s < z.s) { s = 1; x = 0; y = 0; }
       z.s = s;
-      z.x = Math.min(0, Math.max(w - w * s, x));
-      z.y = Math.min(0, Math.max(hh - hh * s, y));
-      el.style.setProperty('--dz', s === 1 ? 'none' : 'translate(' + z.x + 'px, ' + z.y + 'px) scale(' + s + ')');
+      z.x = Math.min(0, Math.max(1 - s, x));
+      z.y = Math.min(0, Math.max(1 - s, y));
+      // percentages of the video's box, the tile's size
+      el.style.setProperty('--dz', s === 1 ? 'none' : 'translate(' + (z.x * 100) + '%, ' + (z.y * 100) + '%) scale(' + s + ')');
       chip.textContent = s.toFixed(1) + 'x';
-      chip.classList.toggle('hidden', s === 1);
+      chip.classList.toggle('hidden', s < 1.05);
       el.classList.toggle('zoomed', s > 1);
     }
-    // f times about px, py (tile pixels), which stays where it is
-    function about(f, px, py) {
-      const s = Math.max(1, Math.min(DZ_MAX, z.s * f)), k = s / z.s;
-      set(s, px - (px - z.x) * k, py - (py - z.y) * k);
+    // the picture point under a (tile fractions) at scale s comes under b, now at scale s2
+    function move(a, b, s2) {
+      const ix = (a[0] - z.x) / z.s, iy = (a[1] - z.y) / z.s;
+      set(s2, b[0] - ix * s2, b[1] - iy * s2);
     }
-    const local = (e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const local = (e) => { const r = el.getBoundingClientRect(); return [(e.clientX - r.left) / (r.width || 1), (e.clientY - r.top) / (r.height || 1)]; };
     const ok = () => !o.allowed || o.allowed();
     el.addEventListener('wheel', (e) => {
       if (!ok()) return;
       e.preventDefault();
-      const [px, py] = local(e);
+      const p = local(e);
       // a notch is 100 pixels, 3 lines or 0.3 of a page (a touchpad's are smaller)
       const notches = -e.deltaY / (e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 0.3 : 100);
-      about(Math.pow(2, notches / DZ_NOTCH), px, py);
+      move(p, p, Math.max(1, Math.min(DZ_MAX, z.s * Math.pow(2, notches / DZ_NOTCH))));
     }, { passive: false });
     const pts = new Map();
     let pinch = null, moved = 0;
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.target.closest('button, select, input, a, .tpanel, .btns')) return;
+      if (e.target.closest('button, select, input, a, .tpanel, .btns, .ptz')) return;
       pts.set(e.pointerId, local(e));
       if (pts.size === 1) moved = 0;
       pinch = null;
+      // a zoomed picture dragged by the mouse follows it out of the tile and back
+      if (e.pointerType === 'mouse' && z.s > 1) { try { el.setPointerCapture(e.pointerId); } catch (x) { /* not a live pointer */ } }
     });
     el.addEventListener('pointermove', (e) => {
       const was = pts.get(e.pointerId);
       if (!was) return;
       const p = local(e);
       pts.set(e.pointerId, p);
+      const r = el.getBoundingClientRect();
       if (pts.size >= 2) {
         if (!ok()) return;
         const [a, b] = [...pts.values()];
-        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-        if (pinch && pinch.d > 0) {
-          about(d / pinch.d, mid[0], mid[1]);
-          set(z.s, z.x + mid[0] - pinch.mid[0], z.y + mid[1] - pinch.mid[1]);
-        }
+        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d = Math.hypot((a[0] - b[0]) * r.width, (a[1] - b[1]) * r.height);
+        // the picture point under the fingers' middle stays under it as they spread and move
+        if (pinch && pinch.d > 0) move(pinch.mid, mid, z.s * d / pinch.d);
         pinch = { d, mid };
         moved += 10;
         return;
       }
       if (z.s > 1 && ok()) {
-        moved += Math.abs(p[0] - was[0]) + Math.abs(p[1] - was[1]);
+        moved += Math.abs(p[0] - was[0]) * r.width + Math.abs(p[1] - was[1]) * r.height;
         set(z.s, z.x + p[0] - was[0], z.y + p[1] - was[1]);
       }
     });
     const up = (e) => { pts.delete(e.pointerId); pinch = null; };
-    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, up);
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, up);
+    // a pointer leaving the tile is let go unless it is held (captured, a drag)
+    el.addEventListener('pointerleave', (e) => { if (!el.hasPointerCapture || !el.hasPointerCapture(e.pointerId)) up(e); });
     // a drag's or a pinch's end is not a click on the tile (a button's click, the chip's, still is)
     el.addEventListener('click', (e) => {
       if (moved > 8 && !e.target.closest('button, select, input, a')) { e.stopPropagation(); e.preventDefault(); }

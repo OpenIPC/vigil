@@ -974,11 +974,15 @@
       c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     };
     // Digital zoom: VG.zoomable (app.js), each tile its own, as Live's.
+    // the hour labels' spacing follows the timeline's width (a phone turned, a window narrowed)
+    let barW = 0;
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (bar.clientWidth !== barW) { barW = bar.clientWidth; drawBar(); } }) : null;
+    if (ro) ro.observe(bar);
     buildTiles();
     loadDays();
     const g0 = cmd;
     loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
-    return () => { closed = true; clearInterval(tick); for (const t of tiles) t.destroy(); };
+    return () => { closed = true; clearInterval(tick); if (ro) ro.disconnect(); for (const t of tiles) t.destroy(); };
   }
 
   VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback', probe: '/record/status', render });
