@@ -35,6 +35,8 @@ set(_web_raw ${CMAKE_SOURCE_DIR}/src/api/web/login.html)
 set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/src/api/web/app.css
                ${CMAKE_SOURCE_DIR}/src/api/web/app.js ${CMAKE_SOURCE_DIR}/src/api/web/live.js
                ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/groups.js
+               ${CMAKE_SOURCE_DIR}/src/api/web/storage.js ${CMAKE_SOURCE_DIR}/src/api/web/network.js
+               ${CMAKE_SOURCE_DIR}/src/api/web/system.js
                ${CMAKE_SOURCE_DIR}/src/api/web/alarm.js
                ${CMAKE_SOURCE_DIR}/src/api/web/channels.js
                ${CMAKE_SOURCE_DIR}/src/api/web/backup.js

@@ -909,6 +909,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))
+        # Every settings page of every screen opens (each file's pages, with
+        # the helpers they take from settings.js): none says it cannot.
+        hrefs = []
+        for g in ("camera", "network", "storage", "system", "account", "operation", "display", "alarm", "backup", "ai"):
+            c.js("location.hash = '#/settings/%s'" % g)
+            c.wait("document.querySelectorAll('.set aside a').length > 0 || !!document.querySelector('.set .pane')", 5)
+            hrefs += json.loads(c.js("JSON.stringify([...document.querySelectorAll('.set aside a')].map(a => a.getAttribute('href')))") or "[]")
+        bad = []
+        for hr in hrefs:
+            c.js("location.hash = %s" % json.dumps(hr))
+            time.sleep(1.2)
+            msg = c.js("(() => { const e = [...document.querySelectorAll('.set .pane .err')].find(x => /Cannot show/.test(x.textContent)); return e ? e.textContent : ''; })()")
+            if msg:
+                bad.append("%s: %s" % (hr, msg))
+        check(len(hrefs) > 30 and not bad, "browser: all %d settings pages open (%s)" % (len(hrefs), bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
@@ -1013,7 +1028,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         st, hdr, _ = web.req("GET", "/")
         check(st == 302 and hdr.get("location") == "/login", "no session: / goes to /login")
         total = 0
-        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "groups.js", "kvm.js", "theme.css"):
+        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "storage.js", "network.js", "system.js", "groups.js", "kvm.js", "theme.css"):
             pth = "/" + n if n != "index.html" else None
             if pth:
                 st, hdr, body = web.req("GET", pth, headers={"Accept-Encoding": "gzip"})
