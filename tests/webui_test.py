@@ -522,6 +522,11 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js(pick % ("all", "stop"))
         check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
               "browser: All, Stop: and stop again")
+        # two Saves at once (Auto, then Stop before the first is back): the second is not lost
+        c.js("(%s, %s)" % (pick % ("all", "auto"), pick % ("all", "stop")))
+        time.sleep(1.5)
+        check(wait_for(lambda: (file_config().get("cameras") or [{}])[0].get("record_sub") == "stop", 5),
+              "browser: two quick Saves, Auto then Stop: Stop kept (%s)" % (file_config().get("cameras") or [{}])[0].get("record_sub"))
         # the Channels' order: CAM1 down to channel 2 and back, its camera and settings with it
         cam0 = lambda: (file_config().get("cameras") or [{}])[0]
         port1 = cam0().get("port")

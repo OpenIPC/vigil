@@ -167,10 +167,16 @@
   }
 
   // Save and Cancel, which the frame shows in its header (VG.frame).
+  // Save: one at a time. A Save clicked while the one before is still
+  // being sent runs after it, so it compares against what that one saved
+  // (two quick Saves on Record Mode, Auto then Stop, sent only the first:
+  // the second still saw the old value as Stop, nothing changed).
   function saveBar(onSave, onCancel, extra) {
+    let busy = Promise.resolve();
+    const save = () => { busy = busy.then(() => onSave()).catch((e) => { VG.toast('Not saved: ' + e.message, 'bad'); }); return busy; };
     return h('div.acts.sticky', extra || null,
       onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), 'Cancel') : null,
-      h('button.primary', { type: 'button', on: { click: onSave } }, icon('floppy'), 'Save'));
+      h('button.primary', { type: 'button', on: { click: save } }, icon('floppy'), 'Save'));
   }
   VG.saveBar = saveBar;
   // For the pages in their own files (alarm.js).
