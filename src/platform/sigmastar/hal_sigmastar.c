@@ -2184,6 +2184,15 @@ static pthread_mutex_t g_vl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the main thre
 
 static int venc_open_(void);
 
+/* An encoder's output room for one JPEG of w x h: the picture at a high
+ * Q factor (noise) can pass w * h, and a small one needs its headers and
+ * tables (about 600 bytes) whatever its size. */
+static unsigned zj_buf(unsigned w, unsigned h)
+{
+    unsigned n = w * h * 3 / 2 + 16384;
+    return n < 65536 ? 65536 : n;
+}
+
 static int venc_open(void)
 {
     pthread_mutex_lock(&g_vl_lock);
@@ -2328,7 +2337,7 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     memset(&a, 0, sizeof a);
     a.stVeAttr.eType = E_MI_VENC_MODTYPE_JPEGE;
     a.stVeAttr.stAttrJpeg = (MI_VENC_AttrJpeg_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
-                                                  .u32BufSize = cfg->w * cfg->h, .bByFrame = TRUE,
+                                                  .u32BufSize = zj_buf(cfg->w, cfg->h), .bByFrame = TRUE,
                                                   .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
                                                   .bSupportDCF = FALSE, .u32RestartMakerPerRowCnt = 0 };
     a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_MJPEGCBR;
@@ -2466,7 +2475,7 @@ static int zj_open(unsigned w, unsigned h, int q)
     MI_VENC_ChnAttr_t a;
     memset(&a, 0, sizeof a);
     a.stVeAttr.eType = E_MI_VENC_MODTYPE_JPEGE;
-    a.stVeAttr.stAttrJpeg = (MI_VENC_AttrJpeg_t){ .u32MaxPicWidth = w, .u32MaxPicHeight = h, .u32BufSize = w * h,
+    a.stVeAttr.stAttrJpeg = (MI_VENC_AttrJpeg_t){ .u32MaxPicWidth = w, .u32MaxPicHeight = h, .u32BufSize = zj_buf(w, h),
                                                   .bByFrame = TRUE, .u32PicWidth = w, .u32PicHeight = h };
     a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_MJPEGFIXQP;
     a.stRcAttr.stAttrMjpegFixQp = (MI_VENC_AttrMjpegFixQp_t){ .u32SrcFrmRateNum = 30, .u32SrcFrmRateDen = 1,
@@ -2519,21 +2528,33 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     MI_SYS_FlushInvCache(dy, sy * h);
     MI_SYS_FlushInvCache(duv, suv * (h / 2));
     if (MI_SYS_ChnInputPortPutBuf(hb, &bi, FALSE) != MI_SUCCESS) return -2;
-    /* the picture back: one second is many times what the engine takes */
+    /* The picture back: one second is many times what the engine takes.
+     * Not back, or not readable: the channel goes, so a late picture is
+     * never the next request's. */
     if (g_zj.fd >= 0) {
         struct pollfd pf = { .fd = g_zj.fd, .events = POLLIN };
-        if (poll(&pf, 1, 1000) <= 0) return -2;
+        if (poll(&pf, 1, 1000) <= 0) {
+            zj_close();
+            return -2;
+        }
     }
     MI_VENC_ChnStat_t st;
     memset(&st, 0, sizeof st);
-    if (g_vl.query(ZJ, &st) != MI_SUCCESS || !st.u32CurPacks) return -2;
+    if (g_vl.query(ZJ, &st) != MI_SUCCESS || !st.u32CurPacks) {
+        zj_close();
+        return -2;
+    }
     MI_VENC_Stream_t sm;
     memset(&sm, 0, sizeof sm);
     sm.pstPack = calloc(st.u32CurPacks, sizeof *sm.pstPack);
-    if (!sm.pstPack) return -2;
+    if (!sm.pstPack) {
+        zj_close();
+        return -2;
+    }
     sm.u32PackCount = st.u32CurPacks;
     if (g_vl.get(ZJ, &sm, 1000) != MI_SUCCESS) {
         free(sm.pstPack);
+        zj_close();
         return -2;
     }
     size_t n = 0;

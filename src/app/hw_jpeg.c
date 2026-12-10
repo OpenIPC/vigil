@@ -36,9 +36,23 @@ void hw_jpeg_drop(void)
     pthread_mutex_unlock(&g_lock);
 }
 
+static int encode_locked(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len);
+
 int hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
 {
     pthread_mutex_lock(&g_lock);
+    return encode_locked(p, quality, out, len);
+}
+
+int hw_jpeg_try(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
+{
+    if (pthread_mutex_trylock(&g_lock) != 0) return -2;
+    return encode_locked(p, quality, out, len);
+}
+
+/* Called with g_lock held; returns with it released. */
+static int encode_locked(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
+{
     int rc = g_failed ? -1 : hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
     /* -2: not this size (an encoder that takes multiples of 16): this
      * picture in software, the encoder kept for the others. */

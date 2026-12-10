@@ -176,9 +176,11 @@ int main(int argc, char **argv)
         { 0, 144, 176, 144, "height alone" },
         { 1920, 1080, 704, 396, "larger than the picture: that shape, as large as fits" },
         { 8, 8, 16, 16, "below 16x16: 16x16" },
+        { 16, 0, 18, 16, "width 16 alone: still the picture's shape, 16 its short side" },
+        { 0, 0, 704, 576, "width=0 (given): as it is, encoded here" },
     };
     for (size_t i = 0; i < sizeof sz / sizeof sz[0]; ++i) {
-        snapshot_size_t want = { sz[i].w, sz[i].h, 60 };
+        snapshot_size_t want = { sz[i].w, sz[i].h, 60, 1 };
         unsigned ow = 0, oh = 0;
         int ok = snapshot_take_sized(0, SNAPSHOT_NVR, &want, &jpeg, &len, &ow, &oh, used, sizeof used, &status, err,
                                      sizeof err) == 0;
@@ -192,7 +194,7 @@ int main(int argc, char **argv)
         if (ok) free(jpeg);
     }
     before = g_stills;
-    snapshot_size_t s320 = { 320, 0, 0 };
+    snapshot_size_t s320 = { 320, 0, 0, 1 };
     CHECK(snapshot_take_sized(0, SNAPSHOT_AUTO, &s320, &jpeg, &len, NULL, NULL, used, sizeof used, &status, err,
                               sizeof err) == 0 && !strcmp(used, "nvr") && g_stills == before + 1,
           "sized auto: the decoder's picture first, the camera not asked (%s)", used);

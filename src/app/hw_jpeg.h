@@ -14,8 +14,10 @@
  * set, for measuring one against the other). */
 int  hw_jpeg_available(void);
 
-/* A user of the encoder: while any holds it, it keeps its set-up; the
- * last drop gives it back (hal_zero_jpeg_release). */
+/* A user of the encoder (the Console's viewers): while any holds it, it
+ * keeps its set-up; the last drop gives it back (hal_zero_jpeg_release).
+ * The snapshots do not hold it: what they set up stays for the next one
+ * until a viewer's last drop. */
 void hw_jpeg_hold(void);
 void hw_jpeg_drop(void);
 
@@ -23,5 +25,9 @@ void hw_jpeg_drop(void);
  * -2: not this size, encode this one in software; -1: in software from
  * now on (refused, logged once; a hold after the last drop tries again). */
 int  hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len);
+/* As hw_jpeg, but -2 at once while another picture is being encoded: a
+ * snapshot does not keep the Console's pictures (and the zero channel's
+ * composing, which they hold up) waiting; it encodes in software then. */
+int  hw_jpeg_try(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len);
 
 #endif /* HW_JPEG_H */

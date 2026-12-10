@@ -47,6 +47,7 @@ int snapshot_take(int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len,
 typedef struct {
     unsigned w, h;
     int      quality;               /* 1..100; 0: snapshot.quality */
+    int      asked;                 /* any of the three given (width=0 too): the recorder encodes it */
 } snapshot_size_t;
 
 /* snapshot_take at a size or quality: the decoder's picture scaled down to

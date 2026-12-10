@@ -329,6 +329,9 @@ def main():
                        ("width=abc", "width not a number"), ("qfactor=0", "qfactor 0"), ("qfactor=100", "qfactor 100")):
             st, _, b = req(web_port, "GET", "/image.jpg?" + q, basic())
             check(st == 400, "/image.jpg?%s: 400, %s (%s %s)" % (q, why, st, b[:60]))
+        for q in ("ch=" + "1" * 40, "width=" + "9" * 40):
+            st, _, b = req(web_port, "GET", "/image.jpg?" + q, basic())
+            check(st == 400, "/image.jpg?%s...: too long, 400, not taken as absent (%s %s)" % (q[:10], st, b[:60]))
         st, _, _ = req(web_port, "POST", "/image.jpg", basic())
         check(st == 405, "/image.jpg POST: 405 (%s)" % st)
         # this platform decodes nothing: a size falls back to the camera's own

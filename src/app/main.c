@@ -117,7 +117,7 @@ static int api_snap_take_sized(int ch, const char *source, unsigned w, unsigned 
                                char *err, size_t cap)
 {
     int src = snapshot_src(source);
-    snapshot_size_t sz = { w, h, quality };
+    snapshot_size_t sz = { w, h, quality, 1 };      /* asked: only called with a parameter given */
     return snapshot_take_sized(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, &sz, jpeg, len, ow, oh, used, ucap,
                                status, err, cap);
 }

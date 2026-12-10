@@ -39,11 +39,17 @@ static const api_snapshot_ops_t *g_ops;
 void api_set_snapshots(const api_snapshot_ops_t *ops) { g_ops = ops; }
 const api_snapshot_ops_t *api_snapshot_ops(void) { return g_ops; }
 
-static void query(struct mg_connection *conn, const char *key, char *out, size_t cap)
+/* The query's `key` in `out`: 0 (empty when not given), or -1 when its
+ * value does not fit `out` (a value too long for any of ours: refused,
+ * not taken as absent). */
+static int query(struct mg_connection *conn, const char *key, char *out, size_t cap)
 {
     const char *q = mg_get_request_info(conn)->query_string;
     out[0] = 0;
-    if (q && mg_get_var(q, strlen(q), key, out, cap) < 0) out[0] = 0;
+    int n = q ? mg_get_var(q, strlen(q), key, out, cap) : -1;
+    if (n >= 0) return 0;
+    out[0] = 0;
+    return n == -2 ? -1 : 0;
 }
 
 static int send_jpeg_sized(struct mg_connection *conn, const unsigned char *p, size_t len, const char *source,
@@ -86,7 +92,10 @@ static int size_of(struct mg_connection *conn, unsigned *w, unsigned *h, int *q,
     int any = 0;
     for (int i = 0; i < 3; ++i) {
         char b[16];
-        query(conn, p[i].name, b, sizeof b);
+        if (query(conn, p[i].name, b, sizeof b) < 0) {
+            snprintf(err, cap, "%s: too long", p[i].name);
+            return -1;
+        }
         if (!b[0]) continue;
         char *end;
         unsigned long n = strtoul(b, &end, 10);
@@ -127,13 +136,13 @@ static int send_now(struct mg_connection *conn, int ch, const char *src)
 int api_image_jpg(struct mg_connection *conn)
 {
     char b[16];
-    query(conn, "ch", b, sizeof b);
-    if (!b[0]) query(conn, "channel", b, sizeof b);
-    char *end;
+    int bad = query(conn, "ch", b, sizeof b) < 0;
+    if (!bad && !b[0]) bad = query(conn, "channel", b, sizeof b) < 0;
+    char *end = b;
     long ch = b[0] ? strtol(b, &end, 10) : 1;
     int max = hal_caps()->max_channels > 0 && hal_caps()->max_channels < CHANNEL_MAX ? hal_caps()->max_channels
                                                                                       : CHANNEL_MAX;
-    if ((b[0] && *end) || ch < 1 || ch > max) {
+    if (bad || (b[0] && *end) || ch < 1 || ch > max) {
         char e[64];
         snprintf(e, sizeof e, "ch: 1..%d (this recorder's channels)", max);
         return send_error(conn, 400, e, NULL);

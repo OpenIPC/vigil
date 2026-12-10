@@ -212,12 +212,19 @@ static void fit_size(unsigned w, unsigned h, const snapshot_size_t *sz, unsigned
             th = h;
         }
     }
-    tw &= ~1u;
-    th &= ~1u;
-    *ow = tw < 16 ? 16 : tw;
-    *oh = th < 16 ? 16 : th;
-    if (*ow > w) *ow = w & ~1u;
-    if (*oh > h) *oh = h & ~1u;
+    if (tw < 16 || th < 16) {                   /* below 16: the smallest of that shape, 16 its short side */
+        if (tw <= th) {
+            th = (unsigned)((unsigned long long)th * 16 / (tw ? tw : 1));
+            tw = 16;
+        } else {
+            tw = (unsigned)((unsigned long long)tw * 16 / (th ? th : 1));
+            th = 16;
+        }
+        if (tw > w) tw = w;
+        if (th > h) th = h;
+    }
+    *ow = tw & ~1u;
+    *oh = th & ~1u;
 }
 
 /* One plane scaled down by averaging the source pixels each output
@@ -249,9 +256,7 @@ static long encode(const jpeg_planes_t *pl, int quality, jpeg_buf_t *out, int *h
     if (hw_jpeg_available()) {
         unsigned char *p = NULL;
         size_t n = 0;
-        hw_jpeg_hold();
-        int rc = hw_jpeg(pl, quality, &p, &n);
-        hw_jpeg_drop();
+        int rc = hw_jpeg_try(pl, quality, &p, &n);
         if (rc == 0) {
             *hw = 1;
             out->p = p;
@@ -274,26 +279,43 @@ static int by_nvr(const vigil_config_t *c, int ch, const snapshot_size_t *sz, un
     long long t0 = mono_ms();
     unsigned w, h;
     fit_size(pic.w, pic.h, sz, &w, &h);
-    unsigned char *buf = malloc((size_t)w * h * 3 / 2);
-    if (!buf) {
+    unsigned char *buf = NULL;
+    jpeg_planes_t pl;
+    if (w == pic.w && h == pic.h) {
+        /* as it is: video range -> full range in place, no second frame
+         * (a 4K picture is 12 MiB) */
+        for (unsigned r = 0; r < h; ++r)
+            for (unsigned x = 0; x < w; ++x) pic.y[(size_t)r * pic.ys + x] = g_lut_y[pic.y[(size_t)r * pic.ys + x]];
+        for (unsigned r = 0; r < h / 2; ++r)
+            for (unsigned x = 0; x < w / 2; ++x) {
+                pic.u[(size_t)r * pic.cs + x] = g_lut_c[pic.u[(size_t)r * pic.cs + x]];
+                pic.v[(size_t)r * pic.cs + x] = g_lut_c[pic.v[(size_t)r * pic.cs + x]];
+            }
+        pl = (jpeg_planes_t){ pic.y, pic.u, pic.v, w, h, pic.ys, pic.cs };
+    } else {
+        buf = malloc((size_t)w * h * 3 / 2);
+        if (!buf) {
+            free(pic.y);
+            snprintf(err, cap, "out of memory");
+            return -1;
+        }
+        /* scaled into video range -> full range at once */
+        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+        plane_down(pic.y, pic.w, pic.h, pic.ys, y, w, h, w, g_lut_y);
+        plane_down(pic.u, pic.w / 2, pic.h / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
+        plane_down(pic.v, pic.w / 2, pic.h / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
         free(pic.y);
-        snprintf(err, cap, "out of memory");
-        return -1;
+        pic.y = NULL;
+        pl = (jpeg_planes_t){ y, u, v, w, h, w, w / 2 };
     }
-    /* scaled (or copied) into video range -> full range at once */
-    unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
-    plane_down(pic.y, pic.w, pic.h, pic.ys, y, w, h, w, g_lut_y);
-    plane_down(pic.u, pic.w / 2, pic.h / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
-    plane_down(pic.v, pic.w / 2, pic.h / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
     unsigned pw = pic.w, ph = pic.h;
-    free(pic.y);
     int q = sz && sz->quality ? sz->quality : c->snapshot.quality;
-    jpeg_planes_t pl = { y, u, v, w, h, w, w / 2 };
     jpeg_buf_t out = { 0 };
     int hw = 0;
     long n = encode(&pl, q, &out, &hw);
     long long ms = mono_ms() - t0;
     free(buf);
+    free(pic.y);
     if (n < 0) {
         free(out.p);
         snprintf(err, cap, "out of memory");
@@ -356,6 +378,17 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     pthread_mutex_unlock(&g_onvif_lock);
     if (dec >= 0)
         src = SNAPSHOT_NVR;
+    /* A size or a quality asked for: the decoder's picture first, the
+     * only one that can be scaled or encoded here; the camera's (or a
+     * local input's) as it is only without one. */
+    char nerr[160] = "";
+    int sized = sz && sz->asked;
+    if (sized && src == SNAPSHOT_AUTO && dec < 0) {
+        if (by_nvr(c, ch, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+            snprintf(used, ucap, "nvr");
+            return 0;
+        }
+    }
     /* A local input has no camera to ask: "camera" and "auto" are the
      * input's own picture, "nvr" what its tile shows. */
     char ierr[160] = "";
@@ -370,17 +403,6 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
             return -1;
         }
         src = SNAPSHOT_NVR;
-    }
-    /* A size or a quality asked for: the decoder's picture first, the
-     * only one that can be scaled or encoded here; the camera's (as it
-     * is) only without one. */
-    char nerr[160] = "";
-    int sized = sz && (sz->w || sz->h || sz->quality);
-    if (sized && src == SNAPSHOT_AUTO && dec < 0) {
-        if (by_nvr(c, ch, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
-            snprintf(used, ucap, "nvr");
-            return 0;
-        }
     }
     if (src == SNAPSHOT_AUTO && none_for)
         snprintf(cerr, sizeof cerr, "it has no snapshot of its own (asked again in %ld s)", none_for);
