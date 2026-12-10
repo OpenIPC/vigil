@@ -340,8 +340,10 @@ static void test_dhip(void)
      * (GB2312 from an old firmware) is '?', and a control byte goes. */
     {
         static const struct { const char *sent, *want; } N[] = {
-            { "\u041a\u0430\u043c\u0435\u0440\u0430 \u4e2d\u95e8", "Камера 中门" },
-            { "Caf\u00e9\u0007", "Café" },
+            /* JSON escapes, as a device may send them (the C source has
+             * the backslash itself) */
+            { "\\u041a\\u0430\\u043c\\u0435\\u0440\\u0430 \\u4e2d\\u95e8", "Камера 中门" },
+            { "Caf\\u00e9\\u0007", "Café" },
         };
         for (size_t i = 0; i < sizeof N / sizeof N[0]; ++i) {
             char js[2048];
