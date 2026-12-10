@@ -240,8 +240,7 @@ filter, before or after), the sound's volume, a clip (its start, its end,
 Save: backed up to a disk or share of the recorder, or downloaded), a
 snapshot of the picture shown (a JPEG file), the filter (All, Continuous,
 Event, a kind), the timeline's span (24h, 6h, 1h, 10m, following the
-playhead), a time typed to go to, and the picture zoomed with the wheel,
-dragged, a double click back.
+playhead), a time typed to go to, and the digital zoom (below).
 
 As the screen's, up to four cameras at once: a camera's button adds it or
 takes it out (four at most), one tile or 2x2, a track a camera on the
@@ -363,6 +362,16 @@ resting on a tile: in a split the buttons, the info line and the signal
 select are hidden (and take no taps; a double tap enlarges a camera);
 on one camera a tap shows them for 4 s (and they stay while talking or
 with a tile's panel open).
+
+Digital zoom, as the screen's (`ui_zoom.c`), on Live's tiles and
+Playback's alike (`VG.zoomable`): the wheel over a tile zooms about the
+point under the pointer, which stays there (3 notches double, up to 8x);
+dragged while zoomed, the picture follows; a chip at the top ("2.0x")
+shows it, a click on it is the whole picture again. On a touch screen
+two fingers pinch it (and move it), one finger moves it while zoomed, on
+one camera only: a pinch on a split's tile zooms neither it nor the page
+(`touch-action`), and the page itself is never zoomed by a pinch on a
+tile.
 
 **Transport.** One WebSocket per browser window (`/live`,
 `src/api/web_live.c`) carries every tile. The page says what each tile

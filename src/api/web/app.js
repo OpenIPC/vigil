@@ -199,6 +199,93 @@
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   };
+  // A video tile's digital zoom, as the screen's (ui_zoom.c), for Live
+  // and Playback alike: the wheel zooms about the point under the
+  // pointer, which stays there (3 notches double, up to 8x); dragged while
+  // zoomed, the picture follows; two fingers pinch (and move it); one
+  // finger moves it while zoomed; a chip ("2.0x") shows it, a click on it
+  // is the whole picture again. The zoom is the tile's CSS variable --dz,
+  // which its video and the software decoder's canvas take (app.css), so
+  // a canvas made later is zoomed too. o.allowed(): whether it may zoom
+  // now (on a touch screen: one camera only). A press that moved is not
+  // a click on the tile.
+  const DZ_MAX = 8, DZ_NOTCH = 3;
+  VG.zoomable = function (el, o) {
+    o = o || {};
+    const z = { s: 1, x: 0, y: 0 };
+    const chip = h('button.dzchip.hidden', { type: 'button', title: 'The whole picture again' });
+    chip.addEventListener('click', (e) => { e.stopPropagation(); set(1, 0, 0); });
+    chip.addEventListener('dblclick', (e) => e.stopPropagation());
+    chip.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.appendChild(chip);
+    // kept inside: the picture's edges never come inside the tile
+    function set(s, x, y) {
+      const w = el.clientWidth, hh = el.clientHeight;
+      s = Math.max(1, Math.min(DZ_MAX, s));
+      if (s < 1.02) { s = 1; x = 0; y = 0; }
+      z.s = s;
+      z.x = Math.min(0, Math.max(w - w * s, x));
+      z.y = Math.min(0, Math.max(hh - hh * s, y));
+      el.style.setProperty('--dz', s === 1 ? 'none' : 'translate(' + z.x + 'px, ' + z.y + 'px) scale(' + s + ')');
+      chip.textContent = s.toFixed(1) + 'x';
+      chip.classList.toggle('hidden', s === 1);
+      el.classList.toggle('zoomed', s > 1);
+    }
+    // f times about px, py (tile pixels), which stays where it is
+    function about(f, px, py) {
+      const s = Math.max(1, Math.min(DZ_MAX, z.s * f)), k = s / z.s;
+      set(s, px - (px - z.x) * k, py - (py - z.y) * k);
+    }
+    const local = (e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const ok = () => !o.allowed || o.allowed();
+    el.addEventListener('wheel', (e) => {
+      if (!ok()) return;
+      e.preventDefault();
+      const [px, py] = local(e);
+      // a notch is 100 pixels, 3 lines or 0.3 of a page (a touchpad's are smaller)
+      const notches = -e.deltaY / (e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 0.3 : 100);
+      about(Math.pow(2, notches / DZ_NOTCH), px, py);
+    }, { passive: false });
+    const pts = new Map();
+    let pinch = null, moved = 0;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('button, select, input, a, .tpanel, .btns')) return;
+      pts.set(e.pointerId, local(e));
+      if (pts.size === 1) moved = 0;
+      pinch = null;
+    });
+    el.addEventListener('pointermove', (e) => {
+      const was = pts.get(e.pointerId);
+      if (!was) return;
+      const p = local(e);
+      pts.set(e.pointerId, p);
+      if (pts.size >= 2) {
+        if (!ok()) return;
+        const [a, b] = [...pts.values()];
+        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (pinch && pinch.d > 0) {
+          about(d / pinch.d, mid[0], mid[1]);
+          set(z.s, z.x + mid[0] - pinch.mid[0], z.y + mid[1] - pinch.mid[1]);
+        }
+        pinch = { d, mid };
+        moved += 10;
+        return;
+      }
+      if (z.s > 1 && ok()) {
+        moved += Math.abs(p[0] - was[0]) + Math.abs(p[1] - was[1]);
+        set(z.s, z.x + p[0] - was[0], z.y + p[1] - was[1]);
+      }
+    });
+    const up = (e) => { pts.delete(e.pointerId); pinch = null; };
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, up);
+    // a drag's or a pinch's end is not a click on the tile (a button's click, the chip's, still is)
+    el.addEventListener('click', (e) => {
+      if (moved > 8 && !e.target.closest('button, select, input, a')) { e.stopPropagation(); e.preventDefault(); }
+      moved = 0;
+    }, true);
+    return { reset: () => set(1, 0, 0), factor: () => z.s };
+  };
   // Local time as the recorder's files name it: 20261128-153101.
   VG.stamp = (d) => { const p = (n) => String(n).padStart(2, '0'); d = d || new Date();
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };

@@ -492,6 +492,7 @@
     function wanted(c) { return c.status !== 'empty' && c.status !== 'disabled'; }
 
     const TOUCH_SHOW_MS = 4000;
+    const coarse = matchMedia('(hover: none) and (pointer: coarse)');
     function makeTile(cam) {
       const video = h('video', { muted: true, autoplay: true, playsInline: true });
       video.muted = true;
@@ -522,6 +523,9 @@
       t.el.addEventListener('contextmenu', (e) => { e.preventDefault(); ctxMenu(e, t); });
       t.au = au;
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
+      // digital zoom, as the screen's; on a touch screen one camera only
+      // (in a split a pinch is neither the tile's nor the page's)
+      t.zoom = VG.zoomable(t.el, { allowed: () => !!t.cam && (!coarse.matches || grid.classList.contains('one')) });
       // A touch screen has no pointer resting on a tile: a tap shows the
       // toolbar for a few seconds, and only on one camera (in a split it
       // stays hidden: a double tap enlarges the camera first).

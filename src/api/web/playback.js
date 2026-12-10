@@ -617,7 +617,7 @@
         const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), paused: () => pagePaused,
           mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
         tiles.push(t);
-        dzBind(holder, t);
+        VG.zoomable(holder, { allowed: () => sel.length < 2 || !matchMedia('(hover: none) and (pointer: coarse)').matches });
       });
       soundSync();
       chBtns.forEach((b, k) => { const on = sel.some((s) => s.cam === list[k].camera); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
@@ -973,17 +973,7 @@
       const name = 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg';
       c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     };
-    // Digital zoom, each tile its own: the wheel, dragged, a double click back.
-    function dzBind(holder, t) {
-      const dz = { s: 1, x: 0, y: 0 };
-      const apply = () => { const sf = t.soft(); for (const e of [t.video, sf && sf.canvas].filter(Boolean)) e.style.transform = dz.s > 1 ? 'translate(' + dz.x + 'px,' + dz.y + 'px) scale(' + dz.s + ')' : ''; };
-      holder.addEventListener('wheel', (e) => { e.preventDefault(); dz.s = Math.max(1, Math.min(8, dz.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); if (dz.s === 1) dz.x = dz.y = 0; apply(); }, { passive: false });
-      let drag = null;
-      holder.addEventListener('pointerdown', (e) => { if (dz.s > 1) drag = { x: e.clientX - dz.x, y: e.clientY - dz.y }; });
-      holder.addEventListener('pointermove', (e) => { if (drag) { dz.x = e.clientX - drag.x; dz.y = e.clientY - drag.y; apply(); } });
-      for (const ev of ['pointerup', 'pointerleave']) holder.addEventListener(ev, () => { drag = null; });
-      holder.addEventListener('dblclick', () => { dz.s = 1; dz.x = dz.y = 0; apply(); });
-    }
+    // Digital zoom: VG.zoomable (app.js), each tile its own, as Live's.
     buildTiles();
     loadDays();
     const g0 = cmd;

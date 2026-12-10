@@ -220,7 +220,11 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
                      border-radius: var(--vg-radius-sm); background: var(--vg-color-accent); color: #fff; text-decoration: none; }
 .grid { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--vg-color-line); padding: 0; }
 .tile { position: relative; background: #000; overflow: hidden; min-height: 0; min-width: 0; user-select: none; }
-.tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.tile video, .tile canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
+  transform: var(--dz, none); transform-origin: 0 0; }
+/* the digital zoom's chip (VG.zoomable): "2.0x", a click the whole picture */
+.dzchip { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 2px 8px; min-height: 0;
+  font-size: 12px; background: rgba(0, 0, 0, .6); color: #fff; border-color: rgba(255, 255, 255, .35); }
 .tile.fill video { object-fit: fill; }
 .tile .name, .tile .icons { position: absolute; bottom: 4px; display: flex; gap: 6px; align-items: center;
                text-shadow: 0 0 2px #000, 0 0 2px #000; z-index: 2; font-size: 13px; }
@@ -248,7 +252,10 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
    (enlarged, or a one-camera layout), never in a split; and while
    talking or with a tile's panel open. */
 @media (hover: none) and (pointer: coarse) {
-  .tile { touch-action: manipulation; }
+  /* the page is not zoomed by a pinch on a tile: one camera's tile is
+     zoomed by it, a split's scrolls (VG.zoomable) */
+  .grid .tile, .pbgrid.four .ptile { touch-action: pan-y; }
+  .grid.one .tile, .pbgrid:not(.four) .ptile { touch-action: none; }
   .tile .btns, .tile:hover .btns, .tile:focus-within .btns, .tile .info, .tile:hover .info, .tile:focus-within .info,
   .tile select.sig { opacity: 0; pointer-events: none; }
   .grid.one .tile.touched .btns, .grid.one .tile.touched .info, .grid.one .tile.touched select.sig,
@@ -450,7 +457,8 @@ tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
 .pbgrid { display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; gap: 2px; background: #000; }
 .pbgrid.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .pbgrid .ptile { position: relative; overflow: hidden; background: #000; min-height: 0; }
-.pbgrid .ptile video, .pbgrid .ptile canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pbgrid .ptile video, .pbgrid .ptile canvas { width: 100%; height: 100%; object-fit: contain; display: block;
+  transform: var(--dz, none); transform-origin: 0 0; }
 .pbgrid .ptile.cur { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
 .pbgrid .ptile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
 .pbgrid .ptile .tname { position: absolute; left: 6px; bottom: 4px; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
