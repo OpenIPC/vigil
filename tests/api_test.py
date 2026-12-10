@@ -368,6 +368,19 @@ def main():
               "alarms: every source with its name (%s)" % len(al.get("sources", [])))
         st, _, bz = api.json("POST", "/api/v1/alarms/buzzer_test", {})
         check(st in (200, 409), "alarms/buzzer_test: sounded, or no buzzer here (%s %s)" % (st, bz))
+        # Channels' Preview and Diag (cam_tools.c)
+        st, _, pv = api.json("GET", "/api/v1/discovery/preview")
+        check(st == 200 and pv.get("state") == "off", "discovery/preview: off (%s %s)" % (st, pv))
+        st, _, _ = api.json("POST", "/api/v1/discovery/preview", {})
+        check(st == 400, "discovery/preview: no device, 400 (%s)" % st)
+        st, _, pv = api.json("POST", "/api/v1/discovery/preview", {"device": "00:11:22:33:44:55", "password": "x"})
+        check(st == 409 and "no longer" in pv.get("error", ""), "discovery/preview: a device not found, 409 (%s %s)" % (st, pv))
+        st, _, _ = api.call("GET", "/api/v1/discovery/preview.jpg")
+        check(st == 404, "discovery/preview.jpg: none yet, 404 (%s)" % st)
+        st, _, dg = api.json("POST", "/api/v1/channels/1/diag", {})
+        check(st == 409 and "no camera" in dg.get("error", ""), "channels/1/diag: no camera, 409 (%s %s)" % (st, dg))
+        st, _, dg = api.json("GET", "/api/v1/channels/1/diag")
+        check(st == 200 and dg.get("running") is False and isinstance(dg.get("rtt_ms"), list), "channels/1/diag: not probing (%s)" % dg)
         # Operation -> Status's samples (status_json.c), headless too
         stats = wait_for(lambda: (lambda r: r[2] if r[0] == 200 else None)(api.json("GET", "/api/v1/system/stats")), 8)
         check(stats and stats["interval_ms"] == 2000 and stats["memory"]["total"] > 0 and
@@ -691,6 +704,18 @@ def main():
         check(st == 200 and body[0]["password"] == "***" and body[0]["host"] == "127.0.0.1" and
               body[0]["port"] == cam_port and body[0]["protocol"] == "netip" and "url" not in body[0],
               "PUT a camera: 200, its fields, password redacted in the answer (%s)" % body)
+        # Channels' Edit window: the name only, everything else kept (disc_edit_camera)
+        st, _, ej = api.json("POST", "/api/v1/channels/1/edit", {"manual": None, "name": "Edited"})
+        rs = (ej or {}).get("results") or [{}]
+        cam1 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st in (200, 202) and rs[0].get("ok") is not False and cam1.get("name") == "Edited" and cam1.get("password") == "***" and
+              cam1.get("protocol") == "netip", "channels/1/edit: renamed, the rest kept (%s %s %s)" % (st, rs, cam1.get("name")))
+        api.json("POST", "/api/v1/channels/1/edit", {"manual": None, "name": "Emulator"})
+        st, _, ej = api.json("POST", "/api/v1/channels/1/edit", {"manual": {"protocol": "netip", "address": "10.9.9.9", "password": "***", "stored": 1}})
+        rs = (ej or {}).get("results") or [{}]
+        check(st in (200, 202) and rs[0].get("ok") is False and
+              (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0].get("host") == "127.0.0.1",
+              "channels/1/edit: the stored password is not taken to another address (%s %s)" % (st, rs))
 
         def live():
             s, _, d = api.json("GET", "/api/v1/status")

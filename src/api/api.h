@@ -59,6 +59,20 @@ void api_set_stats(int (*fill)(struct cJSON *doc));
 /* The buzzer (src/app/buzzer.c's app_buzzer) for POST
  * /api/v1/alarms/buzzer_test; without it that answers 503. */
 void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));
+
+/* Channels' Preview and Diag, the app's (src/app/cam_tools.c): one of
+ * each at a time, shared with the screen. Without them their endpoints
+ * answer 503. */
+typedef struct {
+    int  (*preview_start)(const char *device, const char *user, const char *pass, char *err, size_t cap);
+    void (*preview_state)(struct cJSON *o);
+    int  (*preview_jpeg)(unsigned char **out, size_t *len);    /* malloc'd; -1 none yet */
+    void (*preview_stop)(void);
+    int  (*diag_start)(int ch, char *err, size_t cap);         /* 0-based */
+    void (*diag_state)(struct cJSON *o);
+    void (*diag_stop)(void);
+} api_cam_tools_t;
+void api_set_cam_tools(const api_cam_tools_t *t);
 /* The ops set (the NETIP server takes its snapshots the same way); NULL none. */
 const api_snapshot_ops_t *api_snapshot_ops(void);
 

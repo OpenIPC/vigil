@@ -10,7 +10,9 @@
 
 #include "lvgl.h"
 
+#include "cam_preview.h"
 #include "frontend.h"
+#include "jpeg_dec.h"
 #include "hal_ui.h"
 #include "health.h"
 #include "input_evdev.h"
@@ -61,6 +63,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     model.snapshot_result = snapshot_result;
     model.status = ui_status_get;
     ui_status_start();
+    cam_preview_set_decoder(jpeg_dec_xrgb);     /* Preview's pixels for the screen's popup */
     ui_ai_set_jpeg(ai_jpeg);
     ui_app_create(&model);
     static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };

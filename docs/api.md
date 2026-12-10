@@ -1463,6 +1463,9 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/discovery/password` | Set the password of devices found ([below](#post-apiv1discoverypassword)). |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
+| `POST /api/v1/channels/<n>/edit` | Channel n's camera edited in place: its address and login (or none) and its name, every other setting kept ([below](#post-apiv1channelsnedit)). |
+| `/api/v1/discovery/preview` | A device found, its picture with a login: `POST` starts, `GET` its state, `GET …/preview.jpg` the picture, `DELETE` stops ([below](#apiv1discoverypreview)). |
+| `/api/v1/channels/<n>/diag` | Channel n's link to its camera probed once a second: `POST` starts, `GET` how it goes, `DELETE` stops ([below](#apiv1channelsndiag)). |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
@@ -2441,6 +2444,42 @@ refuses the Timeout gets none), and `Stop`; focus is the Imaging service's
 `RemovePreset`; `GotoHomePosition`; tours `GetPresetTours` and
 `OperatePresetTour` (tour N is the camera's Nth). ONVIF has no continuous
 iris move, so there is no iris.
+
+### `POST /api/v1/channels/<n>/edit`
+
+`{"manual": {...} | null, "name": "Gate"}`: channel n's camera edited as
+the Channels screen's Edit window does: the address and login from
+`manual` (as `assign`'s; `null` keeps them), its name, and every other
+setting of the camera kept (enabled, events, the ONVIF service, audio,
+PTZ, talk, recording...). In `manual`, `"stored": n` with
+`"password": "***"` stands for channel n's stored password, which is
+used only at the address that camera is at (another address: `ok`
+false, "the address changed: type the password again"; it is never sent
+there). The same `stored` works in `POST /api/v1/devices/test`. A job,
+as `assign`. Needs `cameras`.
+
+### `/api/v1/discovery/preview`
+
+`POST {"device", "user", "password"}`: the picture of a device found, with
+the login `assign` would use (NETIP's snapshot, else ONVIF's, Dahua's or
+Hikvision's), fetched again every half second until `DELETE` or another
+preview starts (one at a time, shared with the screen's Preview). `202`
+and the state; `400` without `device`, `409` with why (the device is no
+longer listed), `429` like the other requests with credentials. `GET`:
+`{"state": "off" | "waiting" | "live" | "failed", "how", "message",
+"pictures", "generation"}` (`generation` moves with each picture); `GET
+/api/v1/discovery/preview.jpg`: the newest, as the device sent it, `404`
+before one. Needs `cameras`.
+
+### `/api/v1/channels/<n>/diag`
+
+`POST`: channel n's link to its camera probed once a second (ICMP echo,
+else the time a TCP connection to its port takes), one link at a time,
+shared with the screen's Diag; `409` without a network camera there.
+`GET`: `{"running", "method", "note", "target", "error", "sent", "lost",
+"loss_percent", "min_ms", "avg_ms", "max_ms", "jitter_ms", "rtt_ms":
+[the last 120, oldest first, null lost], "generation"}`. `DELETE` stops.
+Needs `cameras`.
 
 ### `POST /api/v1/devices/test`
 

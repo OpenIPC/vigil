@@ -732,6 +732,35 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("[...document.querySelectorAll('.pane button')].some(b => /Test the buzzer/.test(b.textContent)) &&"
                      " !!document.querySelector('.row[data-path=\"alarm_actions.buzzer_secs\"]')", 10),
               "browser: Actions, the buzzer's test and alarm_actions")
+        # Channels' tools, as the screen's (channels.js)
+        c.js("location.hash = '#/settings/camera/channels'")
+        check(c.wait("['Change IP...', 'Auto add all', 'Set password', 'Select all', 'Title', 'Reorder', 'Clear', 'Delete']"
+                     ".every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent.trim() === t)) &&"
+                     " /Bandwidth/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Channels, the screen's toolbars and the bandwidth")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Title').click()")
+        check(c.wait("document.querySelectorAll('.ask.win .ttl input').length >= 2", 10), "browser: Title, a field per channel")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("document.querySelector('button[title=\"Diag CAM1\"]').click()")
+        check(c.wait("/link diagnostics/.test((document.querySelector('.ask.win h3') || {}).textContent || '') &&"
+                     " /TCP connect|ICMP/.test(document.querySelector('.ask.win').textContent)", 15),
+              "browser: Diag on CAM1, its link probed")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Close').click()")
+        c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+        check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1' &&"
+                     " document.querySelector('.ask.win select').value === 'netip'", 10),
+              "browser: Edit CAM1, the Manual add window filled (NETIP)")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
+        check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
+              "browser: ... Test with the stored password connects")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
+        check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("location.hash = '#/camset/1/image'")
+        check(c.wait("/Camera settings: CAM1/.test(document.querySelector('.shead h1').textContent) &&"
+                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD'", 15),
+              "browser: CAM1's camera settings: Image, Encoding, OSD")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

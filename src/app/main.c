@@ -48,6 +48,7 @@
 #include "api.h"
 #include "audio_out.h"
 #include "buzzer.h"
+#include "cam_tools.h"
 #ifdef VIGIL_HAVE_USERS
 #include "backup.h"
 #endif
@@ -1218,6 +1219,7 @@ int main(int argc, char **argv)
         api_set_snapshots(&g_snap_ops);
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
+        api_set_cam_tools(&cam_tools);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);

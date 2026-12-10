@@ -12,6 +12,9 @@
  *   POST /api/v1/channels/N/assign     one device into channel N
  *   POST /api/v1/channels/N/events     events of channel N's camera, from
  *                                      outside (an alarm input, a test)
+ *   /api/v1/discovery/preview          a device's picture (POST starts, GET,
+ *                                      .jpg, DELETE), as Channels' Preview
+ *   /api/v1/channels/N/diag            its link probed (POST, GET, DELETE)
  *
  * The work is a job on discovery.c's thread; these handlers start it and,
  * except for a scan, wait up to WAIT_MS for it to end, so a short change
@@ -32,6 +35,7 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "api.h"
 #include "api_int.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -420,9 +424,14 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
     }
     const cJSON *port = cJSON_GetObjectItemCaseSensitive(o, "port");
     const cJSON *ch = cJSON_GetObjectItemCaseSensitive(o, "channel");
+    /* The channel whose camera this edits: a password "***" is its stored
+     * one, which discovery sends only to the address that camera is at. */
+    const cJSON *st = cJSON_GetObjectItemCaseSensitive(o, "stored");
     if ((port && (!cJSON_IsNumber(port) || port->valuedouble < 1 || port->valuedouble > 65535)) ||
-        (ch && (!cJSON_IsNumber(ch) || ch->valuedouble < 1 || ch->valuedouble > 256)))
+        (ch && (!cJSON_IsNumber(ch) || ch->valuedouble < 1 || ch->valuedouble > 256)) ||
+        (st && (!cJSON_IsNumber(st) || st->valuedouble < 1 || st->valuedouble > CHANNEL_MAX)))
         return -1;
+    m->stored = st ? (int)st->valuedouble : 0;
     m->port = port ? (int)port->valuedouble : 0;
     m->dev_channel = ch ? (int)ch->valuedouble : 1;
     return m->host[0] ? 0 : -1;
@@ -447,6 +456,30 @@ static int do_test(struct mg_connection *conn)
     if ((wait = cred_rate()) > 0) id = -2;
     else id = disc_test_job(&m);
     manual_wipe(&m);
+    if (id == -2) return rate_limited(conn, wait);
+    if (id < 0) return job_refused(conn);
+    return answer_job(conn, (unsigned)id, WAIT_MS);
+}
+
+/* {"manual": {...}, "name"}: channel ch's camera edited as the screen's
+ * Edit window does (disc_edit_camera): its address and login from manual
+ * (none: kept), its name, every other setting kept. */
+static int do_edit(struct mg_connection *conn, int ch)
+{
+    int rc;
+    cJSON *b = body_object(conn, &rc);
+    if (!b) return rc;
+    disc_manual_t m;
+    const cJSON *man = cJSON_GetObjectItemCaseSensitive(b, "manual");
+    const char *name = jstr(b, "name", "");
+    int bad = (man && !cJSON_IsNull(man) && manual_from(man, &m) < 0) || strlen(name) >= 32;
+    int have = man && !cJSON_IsNull(man) && !bad, wait = 0, id = -1;
+    if (!bad && have && (wait = cred_rate()) > 0) id = -2;
+    else if (!bad) id = disc_edit_manual_job(have ? &m : NULL, ch, name);
+    if (have) manual_wipe(&m);
+    wipe_json_secret((cJSON *)man, "password");
+    cJSON_Delete(b);
+    if (bad) return send_error(conn, 400, "invalid request: manual (protocol, address, ...) or null, name", NULL);
     if (id == -2) return rate_limited(conn, wait);
     if (id < 0) return job_refused(conn);
     return answer_job(conn, (unsigned)id, WAIT_MS);
@@ -598,6 +631,70 @@ static int list_devices(struct mg_connection *conn)
     return send_json(conn, 200, doc);
 }
 
+/* ---- Preview and Diag (the app's: api_set_cam_tools) ---------------------------------- */
+
+static const api_cam_tools_t *g_tools;
+void api_set_cam_tools(const api_cam_tools_t *t) { g_tools = t; }
+
+static int tool_state(struct mg_connection *conn, int status, void (*fill)(cJSON *))
+{
+    cJSON *d = cJSON_CreateObject();
+    if (!d) return send_error(conn, 500, "out of memory", NULL);
+    fill(d);
+    return send_json(conn, status, d);
+}
+
+/* {"device", "user", "password"}: the device's picture with the login Add
+ * would use, fetched again and again until stopped (or another starts). */
+static int do_preview(struct mg_connection *conn)
+{
+    int rc, wait = 0;
+    cJSON *b = body_object(conn, &rc);
+    if (!b) return rc;
+    const char *key = jstr(b, "device", "");
+    char err[160] = "";
+    int r = -2;
+    if (!key[0]) snprintf(err, sizeof err, "device: the key of a device found (its MAC, else its address)");
+    else if ((wait = cred_rate()) > 0) r = -3;
+    else r = g_tools->preview_start(key, jstr(b, "user", "admin"), jstr(b, "password", ""), err, sizeof err);
+    wipe_json_secret(b, "password");
+    cJSON_Delete(b);
+    if (r == -3) return rate_limited(conn, wait);
+    if (r < 0 && disc_auth_wait() > 0) return rate_limited(conn, disc_auth_wait());
+    if (r < 0) return send_error(conn, r == -2 ? 400 : 409, err, NULL);
+    return tool_state(conn, 202, g_tools->preview_state);
+}
+
+/* The device's bytes, as it sent them: never taken for anything but a
+ * picture (nosniff, and a sandbox should a browser open it on its own). */
+static int preview_jpg(struct mg_connection *conn)
+{
+    unsigned char *p = NULL;
+    size_t n = 0;
+    if (g_tools->preview_jpeg(&p, &n) < 0) return send_error(conn, 404, "no picture yet", NULL);
+    mg_printf(conn, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n"
+                    "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                    "Content-Security-Policy: sandbox\r\nConnection: close\r\n\r\n", n);
+    mg_write(conn, p, n);
+    free(p);
+    return 200;
+}
+
+static int do_diag(struct mg_connection *conn, const char *m, int ch)
+{
+    if (!strcmp(m, "POST")) {
+        char err[160] = "";
+        if (g_tools->diag_start(ch - 1, err, sizeof err) < 0) return send_error(conn, 409, err, NULL);
+        return tool_state(conn, 202, g_tools->diag_state);
+    }
+    if (!strcmp(m, "GET") || !strcmp(m, "HEAD")) return tool_state(conn, 200, g_tools->diag_state);
+    if (!strcmp(m, "DELETE")) {
+        g_tools->diag_stop();
+        return tool_state(conn, 200, g_tools->diag_state);
+    }
+    return method_not_allowed(conn, "GET, HEAD, POST, DELETE");
+}
+
 int api_disc_request(struct mg_connection *conn, const char *uri, const char *m)
 {
     int get = !strcmp(m, "GET") || !strcmp(m, "HEAD"), post = !strcmp(m, "POST");
@@ -624,6 +721,17 @@ int api_disc_request(struct mg_connection *conn, const char *uri, const char *m)
         free(j);
         return send_json(conn, 200, doc);
     }
+    if (!strcmp(uri, "/api/v1/discovery/preview") || !strcmp(uri, "/api/v1/discovery/preview.jpg")) {
+        if (!g_tools) return send_error(conn, 503, "this vigild has no preview", NULL);
+        if (uri[25]) return get ? preview_jpg(conn) : method_not_allowed(conn, "GET, HEAD");
+        if (post) return do_preview(conn);
+        if (get) return tool_state(conn, 200, g_tools->preview_state);
+        if (!strcmp(m, "DELETE")) {
+            g_tools->preview_stop();
+            return tool_state(conn, 200, g_tools->preview_state);
+        }
+        return method_not_allowed(conn, "GET, HEAD, POST, DELETE");
+    }
     static const struct { const char *path; int (*fn)(struct mg_connection *); } posts[] = {
         { "/api/v1/discovery/scan", do_scan },
         { "/api/v1/discovery/ip", do_ip },
@@ -639,6 +747,19 @@ int api_disc_request(struct mg_connection *conn, const char *uri, const char *m)
         if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
         return do_assign(conn, ch);
     }
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/edit%n", &ch, &used) == 1 && used && !uri[used]) {
+        if (!post) return method_not_allowed(conn, "POST");
+        if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
+        return do_edit(conn, ch);
+    }
+    used = 0;
+    if (sscanf(uri, "/api/v1/channels/%d/diag%n", &ch, &used) == 1 && used && !uri[used]) {
+        if (!g_tools) return send_error(conn, 503, "this vigild has no link probe", NULL);
+        if (ch < 1 || ch > CHANNEL_MAX) return send_error(conn, 404, "no such channel", NULL);
+        return do_diag(conn, m, ch);
+    }
+    used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/events%n", &ch, &used) == 1 && used && !uri[used]) {
         if (!post) return method_not_allowed(conn, "POST");
         if (ch < 1 || ch > channels_count()) return send_error(conn, 404, "no such channel", NULL);

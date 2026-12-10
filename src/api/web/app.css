@@ -363,3 +363,25 @@ table.wk td.arm { background: var(--vg-color-bad); }
 table.wk td.hr { background: none; border: 0; height: auto; font-size: .75em; color: var(--vg-color-text2); cursor: default; }
 table.wk th { font-weight: normal; color: var(--vg-color-text2); padding-right: 6px; cursor: pointer; text-align: left; }
 table.wk th.on { color: var(--vg-color-accent); }
+/* Channels (channels.js): its windows, the protocol menu, the tables' extras */
+.ask.win { border-color: var(--vg-color-accent); width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
+.ask.win h3 { color: var(--vg-color-text); }
+.rel { position: relative; }
+.menu { position: absolute; z-index: 20; top: 100%; left: 0; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
+  border-radius: var(--vg-radius-md); padding: 6px 10px; min-width: 200px; }
+.grow { flex: 1 1 auto; min-width: 0; }
+tr.dim td { opacity: .55; }
+th.sort { cursor: pointer; user-select: none; }
+a.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; min-height: 24px; color: var(--vg-color-text); }
+a.icon-btn.dim { opacity: .4; }
+img.pv { max-width: 100%; max-height: 60vh; display: block; margin: 0 auto; background: #000; }
+.dgraph { display: flex; align-items: flex-end; gap: 1px; height: 80px; background: var(--vg-color-panel2); padding: 2px; }
+.dgraph i { flex: 1; background: var(--vg-color-accent); min-width: 1px; }
+.dgraph i.lost { background: var(--vg-color-bad); }
+.stat { margin-right: 12px; }
+.ttl { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 12px; }
+.ttl label { display: flex; gap: 6px; align-items: center; } .ttl label span { width: 2em; text-align: right; color: var(--vg-color-text2); }
+.ttl input { flex: 1; min-width: 0; }
+ol.reo { list-style: none; padding: 0; margin: 0; max-height: 60vh; overflow: auto; }
+ol.reo li { display: flex; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--vg-color-line); cursor: grab; }
+ol.reo li.fixed { cursor: default; opacity: .6; } ol.reo li b { width: 2em; text-align: right; }
