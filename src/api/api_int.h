@@ -135,6 +135,7 @@ int api_analog_request(struct mg_connection *conn, const char *uri, const char *
  * on each server's context. */
 int  api_talk_request(struct mg_connection *conn, const char *uri, const char *method);
 void api_talk_mount(struct mg_context *ctx);
+void api_listen_mount(struct mg_context *ctx);
 
 /* /api/v1/channels/N/camera (api_camset.c); 0 when `uri` is not that. */
 int api_camset_request(struct mg_connection *conn, const char *uri, const char *method);

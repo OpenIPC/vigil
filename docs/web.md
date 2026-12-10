@@ -21,7 +21,7 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `index.html` | The frame: the bar, the navigation, the page. |
 | `app.js` | Routes, the API client, the status and events, the page registry, placeholders. |
 | `app.css` | Styles over `theme.css`. |
-| `live.js` | The live view, with snapshots, PTZ and talk. |
+| `live.js` | The live view, with snapshots, PTZ, sound and talk. |
 | `talk-worklet.js` | The microphone's AudioWorklet for talk (20 ms blocks of 16-bit PCM). |
 | `playback.js` | Playback. |
 | `logs.js` | The logs. |
@@ -94,8 +94,9 @@ input; the Channels page lists one as "Local input k", set by the Mode.
 The address's fragment is the route: `#/<page>/<args>`.
 
 The pages follow the on-screen UI's menus and look ([ui.md](ui.md)): the
-bar at the top has the live view, the main menu and playback (the
-recorder's clock and the user at its right); the main menu
+bar at the top has Menu, Live, Playback, Events (the alarm log, as
+Operation > Logs shows it) and Console (the recorder's clock and the user
+at its right); the menu
 (`#/menu`) is the screen's, six cards (Playback, AI, Alarm, Operation,
 Backup, Display) and MANAGEMENT's Camera, Network, Storage, System and
 Account, each a link. A settings screen is drawn as the recorder draws
@@ -191,8 +192,9 @@ recorder has no such thing. What the pages may use:
 Each tile has a Snapshot button: `GET /api/v1/channels/<n>/snapshot.jpg`
 (the camera's own JPEG when it has one, else the recorder's decoded
 picture), saved by the browser as `CAM<n>_<date>-<time>.jpg`; why there is
-none is said in a toast. A user with `ptz` sees, on an enlarged tile of a
-camera whose PTZ is `ready`, a panel: eight directions (and home where the
+none is said in a toast. A user with `ptz` has, on an enlarged (or full
+screen) tile, a PTZ button; it opens, for a camera whose PTZ is `ready`, a
+panel (not shown until asked, and closed by the button again): eight directions (and home where the
 camera has one), zoom, focus and iris where it has them, its presets. A
 button held sends the move (`timeout` 1 s) again every 0.4 s and a stop
 when let go; leaving the view stops it too, and vigild stops a move that
@@ -280,9 +282,11 @@ its user with the source `web`.
 
 ## Live video
 
-The live view is a grid of 1, 4, 9 or 16 tiles (1x1 to 4x4 on the bar
-under them, as the screen's, with Main menu, the pages and how many
-channels are live); each tile shows its
+The live view is a grid of 1, 4, 9 or 16 tiles (the bar under them has
+the layouts, each button drawn as its grid, the pages, and how this
+browser decodes H.265: "H.265 HW" its own decoder, "H.265 SW" the
+software one, "H.265 off" none; the long story in its tooltip); each tile
+shows its
 camera's sub-stream, and the one enlarged (double-click, or its button)
 its main stream; Full screen is per tile. Over the picture, as on the
 screen: the name at the bottom left, the REC mark and the camera's events
@@ -374,8 +378,14 @@ hevc-wasm's published script (`tools/build.sh`, its README) at the
 revision the `third_party/hevc-wasm` submodule pins; hevc-wasm's own code
 is MIT.
 
-**Sound (not yet).** The live view sends pictures only. Adding the
-camera's sound is not a matter of one more track in the same fragments:
+**Sound.** A tile's speaker button plays its camera's sound, one tile at
+a time (another tile's button moves it there; the same again stops it):
+WebSocket `/api/v1/channels/<n>/audio` ([api.md](api.md)), the main
+stream's sound as the camera sends it, G.711 decoded in the page, AAC and
+Opus by the browser's WebCodecs (`AudioDecoder`; a browser without it is
+told). It plays as it comes, about 0.1 s behind, not lined up with the
+pictures; a slow browser loses sound, never holds the camera up. Lining
+the two up would take more than one more track in the same fragments:
 the tiles' decode times are gapless sums of frame durations (dropped
 pictures leave no hole, a tile on keyframes only compresses its clock),
 which a sound track would drift from at once. The way it is meant to go:
@@ -442,9 +452,9 @@ round it today:
   in `about:config` (not tried here): a user's own setting, not something
   the recorder can do for its users.
 
-The camera's own sound is not played in the page yet ([Live
-video](#live-video), "Sound"): talking is half of two-way audio here; the
-other half is the HDMI output's ([ui.md](ui.md#sound)).
+The camera's answer is heard with the tile's speaker button ([Live
+video](#live-video), "Sound"), or on the HDMI output's
+([ui.md](ui.md#sound)): talk and listen together make two-way audio.
 
 **TLS on the web interface** is the real fix and is not built yet. What it
 would take: CivetWeb has an mbedTLS backend (`USE_MBEDTLS`,

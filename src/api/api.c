@@ -38,7 +38,7 @@
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
 #define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
-#define THREADS         "12"         /* WebSockets here, talk's (api_talk.c) + room for plain requests */
+#define THREADS         "16"         /* WebSockets here, talk's and listening's (api_talk.c, api_listen.c) + room for plain requests */
 #define PUSH_MS         200
 #define STATUS_SECS     1
 #define FAIL_FREE       5            /* failed logins in a row (per address) that start a lockout */
@@ -1272,6 +1272,7 @@ void api_mount(struct mg_context *ctx)
     mg_set_request_handler(ctx, "/api/v1", request_handler, NULL);
     mg_set_websocket_handler(ctx, "/api/v1/ws", ws_connect, ws_ready, ws_data, ws_close, NULL);
     api_talk_mount(ctx);
+    api_listen_mount(ctx);
     pthread_mutex_lock(&g_mount_lock);
     if (g_ws_users++ == 0) {
         if (!g_t0) g_t0 = mono();

@@ -9,6 +9,7 @@
   // Tabler Icons (MIT, src/ui/icons/): each a list of path data; "F": filled.
   const ICONS = {
     motion: 'M3 12h4l3 8l4 -16l3 8h4',
+    volume: 'M15 8a5 5 0 0 1 0 8|M17.7 5a9 9 0 0 1 0 14|M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5',
     human: 'M12 4a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M7 21l3 -4|M16 21l-2 -4l-3 -3l1 -6|M6 12l2 -3l4 -1l3 3l3 1',
     face: 'M4 8v-2a2 2 0 0 1 2 -2h2|M4 16v2a2 2 0 0 0 2 2h2|M16 4h2a2 2 0 0 1 2 2v2|M16 20h2a2 2 0 0 0 2 -2v-2|M9 10l.01 0|M15 10l.01 0|M9.5 15a3.5 3.5 0 0 0 5 0',
     vehicle: 'M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M15 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0|M5 17h-2v-6l2 -5h9l4 5h1a2 2 0 0 1 2 2v4h-2m-4 0h-6m-6 -6h15m-6 0v-5',
@@ -353,7 +354,7 @@
   const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
     ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];
   VG.page({
-    id: 'menu', title: 'Main menu', icon: 'menu', order: 15,
+    id: 'menu', title: 'Menu', icon: 'menu', order: 5,
     render(el) {
       const cards = CARDS.map(([id, t, text, href, perm, color, ic]) => {
         const p = VG.pages[id];

@@ -243,6 +243,8 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 @media (hover: none) { .tile .btns { opacity: 1; } }
 .tile .btns button.mic { touch-action: none; -webkit-user-select: none; user-select: none; }
 .tile .btns button.mic.on { background: var(--vg-color-bad); opacity: 1; }
+.tile .btns button.au.on { background: var(--vg-color-accent); opacity: 1; }
+.live .tools button.split .icon { width: 18px; height: 18px; }
 .tile.talking .btns { opacity: 1; }
 .tile.talking { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
 .tile .talkbar { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); z-index: 3; display: flex;
