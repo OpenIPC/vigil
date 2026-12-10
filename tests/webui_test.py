@@ -937,7 +937,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 time.sleep(1.5)
                 c.shot(os.path.join(shots, "webui-%s-1280x800.png" % name))
             c.size(390, 844)
-            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu")):
+            for hsh, name in (("#/live", "live"), ("#/settings/storage/basic", "settings"), ("#/menu", "menu"),
+                              ("#/playback", "playback"), ("#/settings/camera/channels", "channels"), ("#/settings/storage/disks", "disks"),
+                              ("#/settings/alarm/live", "alarm"), ("#/settings/ai/events", "ai"), ("#/settings/operation/status", "status"),
+                              ("#/settings/backup/search", "backup"), ("#/settings/network/ethernet", "ethernet")):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))

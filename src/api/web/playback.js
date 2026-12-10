@@ -746,7 +746,9 @@
       }
       bar.appendChild(cursor);
       hours.textContent = '';
-      const step = view.len >= 86400 ? 7200 : view.len >= 21600 ? 1800 : view.len >= 3600 ? 600 : 60;
+      // a label every so often that they stay apart (about 56 px a label: a phone's narrow timeline has fewer)
+      const px = bar.clientWidth || 800;
+      const step = [60, 300, 600, 1800, 3600, 7200, 10800, 21600].find((x) => px * x / view.len >= 56) || 21600;
       for (let t = Math.ceil(view.v0 / step) * step; t < view.v0 + view.len; t += step) {
         const d = new Date(t * 1000);
         hours.appendChild(h('span', { style: { left: pctOf(t) + '%' } }, pad(d.getHours()) + ':' + pad(d.getMinutes())));
