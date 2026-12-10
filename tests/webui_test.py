@@ -923,6 +923,9 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
                     if op == 1 and first is None:
                         first = json.loads(data)
                     elif op == 2:
+                        if first is None:       # a frame before its format: the page would drop it
+                            first = {"state": "a frame before the format"}
+                            break
                         frames += 1
                         if frames >= 10:
                             break

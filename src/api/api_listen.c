@@ -137,7 +137,19 @@ static void on_audio(void *user, const vg_audio_t *a)
         }
         w->gap = 0;
     }
-    if (enqueue(w, 0, a->data, a->len) < 0) w->gap = 1;
+    if (enqueue(w, 0, a->data, a->len) < 0) {
+        /* A slow browser: what is queued is the oldest sound, and the
+         * newest is what it should hear. All of it goes, the format is
+         * said again, then a gap, then this frame. */
+        for (item_t *it = w->head, *n; it; it = n) {
+            n = it->next;
+            free(it);
+        }
+        w->head = w->tail = NULL;
+        w->queued = 0;
+        w->heard = 0;
+        w->gap = 1;
+    }
     pthread_mutex_unlock(&w->mu);
 }
 
@@ -177,7 +189,7 @@ static void *writer(void *arg)
                 told_none = 0;
             }
             struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
+            clock_gettime(CLOCK_MONOTONIC, &ts);
             ts.tv_nsec += 250 * 1000000L;
             if (ts.tv_nsec >= 1000000000L) {
                 ++ts.tv_sec;
@@ -206,11 +218,13 @@ static void *writer(void *arg)
     return NULL;
 }
 
+/* Checked only: nothing is claimed here. CivetWeb calls no close handler
+ * when the handshake after this fails, so the slot and the state are
+ * taken in ws_ready, once the socket is one. */
 static int ws_connect(const struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
     const struct mg_request_info *ri = mg_get_request_info(conn);
-    int ch = channel_of(ri->local_uri);
     if (!(api_request_perms() & PERM_LIVE)) {
         send_error((struct mg_connection *)conn, 403, "permission denied: needs live", NULL);
         return 1;
@@ -219,39 +233,49 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
         send_error((struct mg_connection *)conn, 403, "not from this host's page", NULL);
         return 1;
     }
-    if (!ch) {
+    if (!channel_of(ri->local_uri)) {
         send_error((struct mg_connection *)conn, 404, "no such channel", NULL);
         return 1;
     }
     pthread_mutex_lock(&g_lock);
     int full = g_open >= LWS_MAX;
-    if (!full) ++g_open;
     pthread_mutex_unlock(&g_lock);
     if (full) {
         send_error((struct mg_connection *)conn, 503, "too many listening connections", NULL);
         return 1;
     }
-    lws_t *w = calloc(1, sizeof *w);
-    if (!w) {
-        pthread_mutex_lock(&g_lock);
-        --g_open;
-        pthread_mutex_unlock(&g_lock);
-        return 1;
-    }
-    w->ch = ch - 1;
-    pthread_mutex_init(&w->mu, NULL);
-    pthread_cond_init(&w->cv, NULL);
-    snprintf(w->sess, sizeof w->sess, "%s", api_request_session());
-    mg_set_user_connection_data(conn, w);
     return 0;
 }
 
 static void ws_ready(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
-    lws_t *w = mg_get_user_connection_data(conn);
-    if (!w) return;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    pthread_mutex_lock(&g_lock);
+    int full = g_open >= LWS_MAX;           /* another came between */
+    if (!full) ++g_open;
+    pthread_mutex_unlock(&g_lock);
+    lws_t *w = full ? NULL : calloc(1, sizeof *w);
+    if (!w) {
+        if (!full) {
+            pthread_mutex_lock(&g_lock);
+            --g_open;
+            pthread_mutex_unlock(&g_lock);
+        }
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, "{\"state\":\"busy\"}", 16);
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+        return;
+    }
+    w->ch = channel_of(ri->local_uri) - 1;
+    pthread_mutex_init(&w->mu, NULL);
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);   /* the waits do not follow the wall clock */
+    pthread_cond_init(&w->cv, &ca);
+    pthread_condattr_destroy(&ca);
+    snprintf(w->sess, sizeof w->sess, "%s", api_request_session());
     w->conn = conn;
+    mg_set_user_connection_data(conn, w);
     w->th_up = pthread_create(&w->th, NULL, writer, w) == 0;
     if (!w->th_up) {
         /* Nothing would send: closed now, rather than a socket that only

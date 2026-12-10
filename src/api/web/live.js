@@ -313,7 +313,10 @@
 
   // ---- a camera's sound (WebSocket /api/v1/channels/N/audio) -----------------------------
   // G.711 decoded here; AAC and Opus by the browser's WebCodecs where it has
-  // them. Played as it comes (live, not lined up with the pictures).
+  // them (a secure context only: over plain HTTP the browser withholds it).
+  // Played as it comes (live, not lined up with the pictures). The G.711
+  // tables are ITU-T G.711's expansion of A-law and mu-law (its reference
+  // decoder's alaw2linear and ulaw2linear), scaled to [-1, 1).
   const G711 = (() => {
     const a = new Float32Array(256), u = new Float32Array(256);
     for (let i = 0; i < 256; ++i) {
@@ -333,17 +336,27 @@
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/channels/' + this.cam + '/audio');
       this.ws.binaryType = 'arraybuffer';
-      this.ws.onmessage = (e) => (typeof e.data === 'string' ? this.said(JSON.parse(e.data)) : this.frame(new Uint8Array(e.data)));
-      this.ws.onclose = () => { if (this.ws) this.onState('ended'); };
+      this.ws.onmessage = (e) => {
+        this.heard = true;
+        if (typeof e.data === 'string') this.said(JSON.parse(e.data));
+        else this.frame(new Uint8Array(e.data));
+      };
+      // closed before a word: refused (no permission, busy); after: ended
+      this.ws.onclose = () => { if (this.ws) this.onState(this.heard ? 'ended' : 'refused'); };
     }
     said(m) {
       if (m.state === 'none') { this.onState('none'); return; }
-      if (m.state === 'gap') { this.restart(); return; }       // frames dropped: what is queued is stale
+      if (m.state === 'busy') { this.onState('busy'); return; }
+      if (m.state === 'gap') {                                  // frames dropped: what is queued is stale
+        this.restart();
+        if (this.dec && this.fmt) this.said(this.fmt);          // the decoder's pending work too
+        return;
+      }
       if (m.state !== 'audio') return;
       this.fmt = m;
       if (this.dec) { try { this.dec.close(); } catch (e) { /* closed */ } this.dec = null; }
       if (m.codec === 'aac' || m.codec === 'opus') {
-        if (!window.AudioDecoder) { this.onState('codec'); return; }
+        if (!window.AudioDecoder) { this.onState(window.isSecureContext ? 'codec' : 'insecure'); return; }
         const cfg = { codec: m.codec === 'opus' ? 'opus' : 'mp4a.40.' + (m.config ? (parseInt(m.config.slice(0, 2), 16) >> 3) : 2),
                       sampleRate: m.rate, numberOfChannels: m.channels };
         if (m.config) cfg.description = new Uint8Array(m.config.match(/../g).map((x) => parseInt(x, 16)));
@@ -446,7 +459,18 @@
     const which = h('span.which');
     const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), ' All cameras');
     // H.265 here: the browser's own decoder (HW), the software one (SW), or none
-    const note = h('span.muted', { title: 'How this browser decodes H.265' }, codecs.indexOf('h265') < 0 ? 'H.265 off' : 'H.265 HW');
+    // HW only where the browser says its decoding is power-efficient (its
+    // hardware); its own software decoder is SW too
+    const note = h('span.muted', { title: 'How this browser decodes H.265' }, codecs.indexOf('h265') < 0 ? 'H.265 off' : 'H.265');
+    if (codecs.indexOf('h265') >= 0) {
+      const mc = navigator.mediaCapabilities;
+      const ask = mc && mc.decodingInfo ? mc.decodingInfo({ type: 'media-source', video: { contentType: 'video/mp4; codecs="hvc1.1.6.L120.B0"',
+        width: 1920, height: 1080, bitrate: 4000000, framerate: 25 } }) : Promise.resolve(null);
+      ask.then((r) => {
+        note.textContent = r && r.powerEfficient ? 'H.265 HW' : 'H.265 SW';
+        note.title = r && r.powerEfficient ? 'H.265 decoded by this computer\'s hardware' : 'H.265 decoded by the browser in software (uses its CPU)';
+      }).catch(() => { note.textContent = 'H.265 SW'; });
+    }
     const tools = h('div.tools', backBtn, lbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
     const root = h('div.live', tools, grid);
     el.appendChild(root);
@@ -654,9 +678,15 @@
       if (same) return;
       const l = new Listener(t.cam, (s) => {
         if (!listen || listen.l !== l) return;
-        if (s === 'none') { VG.toast('CAM' + t.cam + ': no sound from the camera', 'warn'); listenStop(); }
-        else if (s === 'codec') { VG.toast('CAM' + t.cam + ': this browser cannot play its sound (' + (l.fmt ? l.fmt.codec : '?') + ')', 'bad'); listenStop(); }
-        else if (s === 'ended') listenStop();
+        const who = 'CAM' + t.cam + ': ';
+        // no sound now: said once, still listening (it may come)
+        if (s === 'none') { if (!l.toldNone) VG.toast(who + 'no sound from the camera now', 'warn'); l.toldNone = true; }
+        else if (s === 'playing') l.toldNone = false;
+        else if (s === 'codec') { VG.toast(who + 'this browser cannot play its sound (' + (l.fmt ? l.fmt.codec : '?') + ')', 'bad'); listenStop(); }
+        else if (s === 'insecure') { VG.toast(who + 'its sound (' + l.fmt.codec.toUpperCase() + ') plays only over HTTPS in this browser', 'bad'); listenStop(); }
+        else if (s === 'refused') { VG.toast(who + 'no sound: not allowed, or too many listening', 'bad'); listenStop(); }
+        else if (s === 'busy') { VG.toast(who + 'no sound: too many listening', 'bad'); listenStop(); }
+        else if (s === 'ended') { VG.toast(who + 'sound ended', 'warn'); listenStop(); }
       });
       listen = { t, l };
       t.au.classList.add('on');

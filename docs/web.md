@@ -452,9 +452,9 @@ round it today:
   in `about:config` (not tried here): a user's own setting, not something
   the recorder can do for its users.
 
-The camera's own sound is not played in the page yet ([Live
-video](#live-video), "Sound"): talking is half of two-way audio here; the
-other half is the HDMI output's ([ui.md](ui.md#sound)).
+The camera's answer is heard with the tile's speaker button ([Live
+video](#live-video), "Sound"), or on the HDMI output's
+([ui.md](ui.md#sound)): talk and listen together make two-way audio.
 
 **TLS on the web interface** is the real fix and is not built yet. What it
 would take: CivetWeb has an mbedTLS backend (`USE_MBEDTLS`,
