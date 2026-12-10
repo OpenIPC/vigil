@@ -31,7 +31,9 @@
         'With two or more, the channels can be put in groups, each recording onto its own disks.'));
       return null;
     }
-    const n = Math.max((VG.status && VG.status.channels && VG.status.channels.length) || 0, cams.length, 1);
+    // every channel the platform has, as the screen's (a setting can be made before its camera)
+    const st = VG.status || {};
+    const n = Math.max((st.platform && st.platform.max_channels) || 0, (st.channels && st.channels.length) || 0, cams.length, 1);
     const hasCam = (ch) => !!(cams[ch - 1] && cams[ch - 1].protocol);
 
     // The groups: the record targets' first (the first is where a channel of no group records).

@@ -367,15 +367,13 @@
       },
     });
   }
-  later('ai', 'AI', 'ai', 'live', '/ai/events?limit=1', 'what the cameras detect, the event search and the licence plates.', 31);
-  for (const id of ['ai']) VG.pages[id].nav = false;
 
   // ---- the main menu -----------------------------------------------------------------
   // As on the screen (ui_menu.c): six cards, then MANAGEMENT's five
   // settings screens, each a link.
   const CARDS = [
     ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
-    ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/ai', 'live', '--vg-color-icon-ai', 'ai'],
+    ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
     ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
     ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
     ['backup', 'BACKUP', 'Search and back up video files.', '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
@@ -432,6 +430,8 @@
   VG.aliases = [];
   // Alarm is a settings screen as on the recorder (alarm.js).
   VG.aliases.push((parts) => (parts[0] === 'alarm' ? '#/settings/alarm/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'live') : null));
+  // ... AI (ai.js) ...
+  VG.aliases.push((parts) => (parts[0] === 'ai' ? '#/settings/ai/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'events') : null));
   // ... and Backup (backup.js).
   VG.aliases.push((parts) => (parts[0] === 'backup' ? '#/settings/backup/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'search') : null));
   function route() {

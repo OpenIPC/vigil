@@ -368,6 +368,12 @@ def main():
               "alarms: every source with its name (%s)" % len(al.get("sources", [])))
         st, _, bz = api.json("POST", "/api/v1/alarms/buzzer_test", {})
         check(st in (200, 409), "alarms/buzzer_test: sounded, or no buzzer here (%s %s)" % (st, bz))
+        st, _, ps = api.json("GET", "/api/v1/network/ports")
+        check(st == 200 and set(ps) == {"web", "api", "onvif", "rtsp", "netip"} and ps["api"]["listening"] is True and ps["api"]["listen"],
+              "network/ports: each server's listening, the API's on (%s)" % (ps.get("api") if st == 200 else st))
+        st, _, dk = api.json("GET", "/api/v1/disks")
+        check(st == 200 and all("health" in x for x in dk.get("disks", []) if not x.get("partition")),
+              "disks: each whole disk's cached SMART verdict, or null (%s)" % [x.get("health") for x in dk.get("disks", [])][:4])
         # Channels' Preview and Diag (cam_tools.c)
         st, _, pv = api.json("GET", "/api/v1/discovery/preview")
         check(st == 200 and pv.get("state") == "off", "discovery/preview: off (%s %s)" % (st, pv))
