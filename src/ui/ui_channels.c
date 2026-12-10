@@ -1543,8 +1543,8 @@ typedef struct {
     unsigned short polls[UI_MAX_CHANNELS];      /* ticks spent asking, then waiting */
     unsigned     gen[UI_MAX_CHANNELS];
     int          name_len[UI_MAX_CHANNELS];
-    char         orig[UI_MAX_CHANNELS][UI_CS_NAME];
-    ui_cs_set_t *set;               /* each camera's settings as read, [UI_MAX_CHANNELS] */
+    char         orig[UI_MAX_CHANNELS][UI_CS_NAME];  /* as shown when read */
+    char         cam[UI_MAX_CHANNELS][UI_CS_NAME];   /* the camera's own, as read */
     lv_timer_t  *timer;
     unsigned     cfg_gen;           /* the configuration the window opened on */
 } tt_t;
@@ -1628,7 +1628,7 @@ static void tt_poll_cb(lv_timer_t *t)
             continue;
         }
         g_tt.name_len[ch] = info->caps.osd.name_len;
-        g_tt.set[ch] = info->set;
+        snprintf(g_tt.cam[ch], sizeof g_tt.cam[ch], "%s", info->set.osd.name);
         lv_obj_t *ta = g_tt.ta[ch];
         /* vigil's name where one is set, else the camera's */
         if (!lv_textarea_get_text(ta)[0]) lv_textarea_set_text(ta, info->set.osd.name);
@@ -1652,8 +1652,6 @@ static void tt_gone_cb(lv_event_t *e)
     (void)e;
     if (g_tt.timer) lv_timer_delete(g_tt.timer);
     g_tt.timer = NULL;
-    free(g_tt.set);
-    g_tt.set = NULL;
     g_tt.osk = NULL;
 }
 
@@ -1729,7 +1727,11 @@ static void tt_save_cb(lv_event_t *e)
     int changed = 0, too_long = -1;
     for (int ch = 0; ch < g_tt.n; ++ch) {
         if (g_tt.state[ch] != TT_EDIT) continue;
-        if (!strcmp(lv_textarea_get_text(g_tt.ta[ch]), g_tt.orig[ch])) continue;
+        /* unchanged, and the camera has it too: a title the camera
+         * refused before is written again */
+        if (!strcmp(lv_textarea_get_text(g_tt.ta[ch]), g_tt.orig[ch]) &&
+            !strcmp(g_tt.orig[ch], g_tt.cam[ch]))
+            continue;
         /* bytes, before any copy: the camera's limit and vigil's own
          * (a channel's name, 31); a letter past ASCII is 2 or 3 */
         const char *text = lv_textarea_get_text(g_tt.ta[ch]);
@@ -1811,8 +1813,6 @@ static void title_cb(lv_event_t *e)
     g_tt.c = c;
     g_tt.n = n_channels();
     g_tt.cfg_gen = M()->config_generation ? M()->config_generation() : 0;
-    g_tt.set = calloc(UI_MAX_CHANNELS, sizeof *g_tt.set);
-    if (!g_tt.set) return;
     int cols = g_tt.n <= 8 ? 2 : g_tt.n <= 24 ? 3 : 4;
     lv_obj_t *panel = ui_popup_open(NULL, UI_PX(cols == 2 ? 560 : cols == 3 ? 820 : 1000));
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);

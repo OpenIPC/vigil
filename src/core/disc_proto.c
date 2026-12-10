@@ -67,8 +67,6 @@ static int jint(const cJSON *o, const char *key, int dflt)
     return dflt;
 }
 
-/* Printable text only: names come from devices and end up on the screen
- * and in JSON. Control bytes become '?'. */
 /* A name a device sends: UTF-8 kept, cut on a character, control bytes
  * and bytes that are not UTF-8 dropped or '?' (schema_clean_text). */
 static void copy_text(char *dst, size_t cap, const char *src)

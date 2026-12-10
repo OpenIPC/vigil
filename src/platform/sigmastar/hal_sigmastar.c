@@ -44,6 +44,7 @@
  * and mi_vdec its firmware from /config/vdec_fw (paths built into the
  * modules); OpenIPC's sigmastar-osdrv-infinity2m installs them.
  */
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -2130,7 +2131,6 @@ int hal_buzzer(int on)
  * of vigild runs as before. MI_VENC's JPEG encoder is not used: the
  * pictures the zero channel sends are encoded in software. */
 #include <dlfcn.h>
-#include <sys/select.h>
 #include <unistd.h>
 
 #include "mi_venc.h"
@@ -2244,6 +2244,7 @@ static void zs_read_one(void)
     }
     size_t len = 0;
     int whole = 1;
+    uint64_t pts = s.u32PackCount ? s.pstPack[0].u64PTS : 0;   /* the picture's, set at the push */
     for (MI_U32 i = 0; i < s.u32PackCount; ++i) {
         const MI_VENC_Pack_t *p = &s.pstPack[i];
         if (p->u32Len <= p->u32Offset) continue;
@@ -2269,10 +2270,12 @@ static void zs_read_one(void)
         return;
     }
     if (len) {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        vg_au_t au = { .codec = g_zs.cfg.codec, .data = g_zs.buf, .len = len,
-                       .pts_us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u,
+        if (!pts) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            pts = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+        }
+        vg_au_t au = { .codec = g_zs.cfg.codec, .data = g_zs.buf, .len = len, .pts_us = pts,
                        .discont = g_zs.discont };
         g_zs.discont = 0;
         g_zs.cb(g_zs.user, &au);
@@ -2285,11 +2288,8 @@ static void *zs_reader(void *arg)
     int fd = g_vl.getfd(ZV);
     while (!atomic_load(&g_zs.quit)) {
         if (fd >= 0) {
-            fd_set rf;
-            FD_ZERO(&rf);
-            FD_SET(fd, &rf);
-            struct timeval tv = { 0, 100000 };
-            if (select(fd + 1, &rf, NULL, NULL, &tv) <= 0) continue;
+            struct pollfd pf = { .fd = fd, .events = POLLIN };
+            if (poll(&pf, 1, 100) <= 0) continue;
         } else {
             usleep(10000);
         }

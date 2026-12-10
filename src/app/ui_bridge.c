@@ -979,10 +979,23 @@ static int zero_status_ui(char *text, size_t cap)
     zs_status_t z;
     zero_stream_status(&z);
     switch (z.state) {
-    case ZS_RUNNING:
-        snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, rtsp://<this recorder>/ch0", z.w, z.h, z.fps,
-                 z.kbps, z.codec == VG_CODEC_H265 ? "H.265" : "H.264");
+    case ZS_RUNNING: {
+        /* Where RTSP clients find it, as the RTSP server is set: /ch0
+         * needs a login, so it is not offered with authentication off. */
+        const config_rtsp_server_t *r = &cfg()->rtsp_server;
+        char at[64];
+        if (!r->enabled)
+            snprintf(at, sizeof at, "the RTSP server is off");
+        else if (!r->auth)
+            snprintf(at, sizeof at, "RTSP needs its login on (rtsp_server.auth)");
+        else if (r->port == 554)
+            snprintf(at, sizeof at, "rtsp://<this recorder>/ch0");
+        else
+            snprintf(at, sizeof at, "rtsp://<this recorder>:%d/ch0", r->port);
+        snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, %s", z.w, z.h, z.fps, z.kbps,
+                 z.codec == VG_CODEC_H265 ? "H.265" : "H.264", at);
         return 1;
+    }
     case ZS_OFF:
         snprintf(text, cap, "Off");
         return 0;

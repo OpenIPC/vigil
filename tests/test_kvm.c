@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,9 +105,10 @@ void hal_zero_stop(void) {}
 
 /* The stream's encoder, as a platform without writeback has it: what the
  * feed hands over, counted and kept. */
-static int           g_pushes;
-static unsigned      g_push_w, g_push_h;
-static unsigned char g_push_tile, g_push_ui;   /* a luma of the video tile, of the UI */
+/* atomic: written by the feed's thread, read here while it runs */
+static atomic_int              g_pushes;
+static _Atomic unsigned        g_push_w, g_push_h;
+static _Atomic unsigned char   g_push_tile, g_push_ui;   /* a luma of the video tile, of the UI */
 int hal_zero_push(const hal_pic_t *pic)
 {
     ++g_pushes;
