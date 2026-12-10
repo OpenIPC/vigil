@@ -611,7 +611,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
         check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === '10.9.9.9/24')"),
               "browser: the alias listed, to be saved")
-        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save IP aliases').click()")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")      # the page's Save, as on the screen
         msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(d => /manage/.test(d.textContent));"
                      " return d && d.textContent; })()", 10)
         check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
@@ -637,22 +637,26 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " s.dispatchEvent(new Event('change')); })()")
         moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
         check(moved == "1,1", "browser: CAM2's sub-stream and snapshots go along with its main stream (%s)" % moved)
-        # the second target's size limit
-        c.js("(() => { const i = document.querySelector('input[data-target=\"second\"]'); i.value = '25';"
-             " i.dispatchEvent(new Event('change')); })()")
         if shots:
             c.shot(os.path.join(shots, "webui-disk-groups-1280x800.png"))
         c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
         def size_of(tid):
             t = [x for x in (file_config().get("record_targets") or []) if x.get("id") == tid]
             return t[0].get("size_gb", 0) if t else None
-        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
-              "browser: second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         def other():
             g = [x for x in (file_config().get("record_groups") or []) if x.get("name") == "other"]
             return g and g[0]
         check(wait_for(lambda: other() and other().get("cameras") == "2" and other().get("sub") == "2" and
                        other().get("snap") == "2", 5), "browser: saved, CAM2's streams and snapshots in other (%s)" % other())
+        # a target's size limit: Disk Manager's Capacity link, as on the screen
+        c.js("location.hash = '#/settings/storage/disks'")
+        c.wait("[...document.querySelectorAll('.pane tbody tr')].some(r => r.firstChild && /^second/.test(r.firstChild.textContent) && r.querySelector('a'))", 10)
+        c.js("[...document.querySelectorAll('.pane tbody tr')].find(r => r.firstChild && /^second/.test(r.firstChild.textContent)).querySelector('td:nth-child(2) a').click()")
+        c.wait("[...document.querySelectorAll('.pane h4')].some(x => /Size limit: second/.test(x.textContent))", 5)
+        c.js("(() => { const i = [...document.querySelectorAll('.pane .row')].find(r => /Size limit \\(GB\\)/.test(r.textContent)).querySelector('input');"
+             " i.value = '25'; [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
+              "browser: Disk Manager, second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         mg = [x for x in (file_config().get("record_groups") or []) if x.get("name") != "other"]
         check(mg and mg[0].get("snap") == "", "browser: the other channels' snapshots left at Default (%s)" % mg)
         c.js("VG.api('PUT', '/config/record_groups', []).then(() => VG.api('PUT', '/config/record_targets', []))")
