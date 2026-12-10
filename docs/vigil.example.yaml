@@ -117,6 +117,13 @@ mode:
 #   snapshot_port: HTTP port. Its HTTP port, for snapshot_path and a hikvision
 #     camera's ISAPI (snapshots, PTZ, events, clock); 0: 80. 0..65535, default
 #     0.
+#   snapshot_source: Snapshot source. Where this channel's pictures come from.
+#     auto: the camera's own JPEG, else the recorder's; camera: the camera's
+#     only; nvr: the recorder's own, the main stream's keyframe decoded at its
+#     full size where the platform can (else the picture on screen). Cameras
+#     that give their sub-stream's size as their snapshot (XM's) want nvr; a
+#     NETIP camera added by a search gets it. One of: auto, camera, nvr.
+#     Default auto.
 #   record_main: Main stream. Record Mode of its main stream. auto: by the
 #     schedule's Record week (a channel without one: all the time); manual:
 #     all the time; stop: never. Set per channel on the Record Mode page; an
@@ -206,6 +213,7 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
+    snapshot_source: auto
     record_main: auto
     record_sub: stop
     snapshots: "on"
@@ -242,6 +250,7 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
+    snapshot_source: auto
     record_main: auto
     record_sub: stop
     snapshots: "on"
@@ -278,6 +287,7 @@ cameras:
     talk: auto
     snapshot_path: ""
     snapshot_port: 0
+    snapshot_source: auto
     record_main: auto
     record_sub: stop
     snapshots: "on"
@@ -442,10 +452,12 @@ snapshot:
   # never the flash. Empty: beside the recordings (/mnt/sda1/rec:
   # /mnt/sda1/snapshots).
   path: ""
-  # Source: auto: the camera's own JPEG (NETIP, ONVIF,
-  # cameras[].snapshot_path: full size), else the picture the recorder decodes
-  # for the screen; camera; nvr (only a channel on screen has one). One of:
-  # auto, camera, nvr. Default auto.
+  # Source: Of the event pictures. auto: the camera's own JPEG (NETIP, ONVIF,
+  # cameras[].snapshot_path), else the recorder's; camera; nvr: the recorder's
+  # own (the main stream's keyframe at its full size where the platform
+  # decodes one on the side, else the picture on screen). A channel's
+  # cameras[].snapshot_source, when not auto, comes first. One of: auto,
+  # camera, nvr. Default auto.
   source: auto
   # Space (MB): The oldest snapshots go when they take more. 0: no limit.
   # 0..1000000, default 1024.

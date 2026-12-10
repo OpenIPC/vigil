@@ -66,6 +66,7 @@ typedef struct {
     char record_main[8];
     char record_sub[8];             /* its sub-stream, beside the main one */
     char snapshots[4];
+    char snapshot_source[8];        /* "auto" | "camera" | "nvr" (snapshot.h) */
     char ai_push[8];                /* "auto" | "plates" | "people" | "faces" | "all" | "off" (ai_push.h) */
     char time_sync[4];              /* "off" | "on": the camera's clock set to the recorder's */
     int  rec_id;                    /* its recordings' number in the store; 0: its channel's (config_rec_ids) */

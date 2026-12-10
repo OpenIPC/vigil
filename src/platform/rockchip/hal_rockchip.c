@@ -168,6 +168,16 @@ void hal_dec_close(int ch)
 /* An MPP context per channel; their buffers come from the system's
  * memory (DMA heaps), not a heap of their own. A context is made and
  * dropped on its channel's thread: the count may be a moment behind. */
+
+/* A picture decoded on the side (hal_decoder.h): not here yet; the
+ * snapshot takes the tile's picture. */
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
+    snprintf(why, cap, "this platform decodes no picture on the side yet");
+    return -1;
+}
 void hal_dec_stats(hal_dec_stats_t *out)
 {
     *out = (hal_dec_stats_t){ 0, MAX_CH, -1, -1 };

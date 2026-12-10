@@ -94,6 +94,13 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     return -1;
 }
 void hal_zero_jpeg_release(void) {}
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
+    snprintf(why, cap, "no decoder on the side here");
+    return -1;
+}
 
 #define W 1280
 #define H 720

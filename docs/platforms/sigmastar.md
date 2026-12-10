@@ -103,6 +103,14 @@ in 16s (the engine takes 8 by 2, from 16x16), at most 1280x720 (auto:
 1280x720). The browser's Live view cannot show it; the Console shows the
 screen there.
 
+**A keyframe decoded on the side** (`hal_dec_still`: a snapshot at the
+main stream's size while the tile decodes the sub-stream, or a channel
+off screen, which has no decoder here: `dec_shown_only`): a spare
+`MI_VDEC` channel and its share of the heap's account (`dec_footprint`),
+the keyframe sent with `bEndOfStream` so the picture comes out at once,
+copied, and the channel given back. Refused, with why, when the heap has
+no room for it beside the channels' decoders. Not run on a board yet.
+
 **Single JPEGs** (`hal_zero_jpeg`: the Console's pictures, the snapshots
 and `/image.jpg` at a size) come from the same JPEG engine on a channel of
 their own (`VENC` channel 1, fixed Q factor), set up for one size and

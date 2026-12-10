@@ -1103,6 +1103,7 @@ int main(int argc, char **argv)
             snprintf(cam->record_sub, sizeof cam->record_sub, "stop");
             snprintf(cam->snapshots, sizeof cam->snapshots, "on");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
+            snprintf(cam->snapshot_source, sizeof cam->snapshot_source, "auto");
             snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");

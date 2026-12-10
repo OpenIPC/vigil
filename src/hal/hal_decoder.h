@@ -4,6 +4,9 @@
 #ifndef HAL_DECODER_H
 #define HAL_DECODER_H
 
+#include <stddef.h>
+
+#include "hal_display.h"
 #include "vg_types.h"
 
 /* (Re)create channel `ch`'s decoder for `codec` at the stream's size and
@@ -20,6 +23,19 @@ int  hal_dec_send(int ch, const vg_au_t *au);
 /* Drop queued data after a reconnect; keep the decoder. */
 void hal_dec_reset(int ch);
 void hal_dec_close(int ch);
+
+/* One picture decoded on the side, for a snapshot at the stream's own
+ * size (the tile's decoder puts out what the tile shows: the sub-stream
+ * in a grid): `key`, a keyframe with its parameter sets in front
+ * (au_norm.h), decoded on a decoder of its own, made and given back here,
+ * the channels' decoders left alone. On success 0 with *pic as
+ * hal_display_still's (4:2:0, video range, one malloc'd block at pic->y);
+ * -1 with `why` (no room in the media memory or no decoder number free
+ * now, nothing in time, or the platform cannot: then the caller takes the
+ * tile's picture). Any thread; one at a time is enough (the caller
+ * serialises). */
+int  hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms,
+                   hal_pic_t *pic, char *why, size_t cap);
 
 /* What the decoders take now (Operation -> Status): decoders open and the
  * most the platform runs at once (0: not known), and the media memory they

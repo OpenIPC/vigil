@@ -57,6 +57,8 @@ static void caps_init(void)
         split_init(&g_nvr, mb);
         split_init(&g_dvr, mb);
     }
+    const char *ds = getenv("VIGIL_GENERIC_STILL");
+    g_caps.dec_still = ds && atoi(ds) > 0;
     const char *e = getenv("VIGIL_GENERIC_ANALOG");
     int n = e ? atoi(e) : 0;
     if (n <= 0 || n > 16) return;
@@ -91,6 +93,32 @@ int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
 void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
+
+/* A picture decoded on the side (hal_decoder.h). This platform decodes
+ * nothing; for the tests, VIGIL_GENERIC_STILL=1 makes one at the stream's
+ * size: a grey ramp left to right, video range, as a decoder's. */
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    (void)codec, (void)timeout_ms;
+    const char *e = getenv("VIGIL_GENERIC_STILL");
+    if (!e || atoi(e) <= 0 || !key || !key->key || !si->width || !si->height) {
+        snprintf(why, cap, "this platform decodes nothing");
+        return -1;
+    }
+    unsigned w = si->width & ~1u, h = si->height & ~1u;
+    unsigned char *y = malloc((size_t)w * h * 3 / 2);
+    if (!y) {
+        snprintf(why, cap, "out of memory");
+        return -1;
+    }
+    unsigned char *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned x = 0; x < w; ++x) y[(size_t)r * w + x] = (unsigned char)(16 + x * 219 / (w - 1));
+    memset(u, 128, (size_t)(w / 2) * (h / 2) * 2);
+    *pic = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
+    return 0;
+}
 
 /* ---- a made-up DVR's inputs, for the host tests -------------------------------------
  *

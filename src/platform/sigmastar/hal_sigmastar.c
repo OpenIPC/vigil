@@ -144,6 +144,7 @@ static const hal_caps_t g_caps = {
     .dec_shown_only = 1,
     .margins = 1, .picture = 1,
     .zoom = 1,                      /* the zoom-in window (port_zoom) */
+    .dec_still = 1,                 /* a spare MI_VDEC channel for one keyframe */
     /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
     /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
@@ -862,11 +863,12 @@ static unsigned buf_for(const vg_stream_info_t *si)
 static void refuse(int ch, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void refuse(int ch, const char *fmt, ...)
 {
-    if (g_ch[ch].refused) return;
-    g_ch[ch].refused = 1;
+    if (ch >= 0 && g_ch[ch].refused) return;
+    if (ch >= 0) g_ch[ch].refused = 1;
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "sigmastar: decoder %d: ", ch);
+    if (ch >= 0) fprintf(stderr, "sigmastar: decoder %d: ", ch);
+    else fprintf(stderr, "sigmastar: still decoder: ");
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
@@ -1579,6 +1581,127 @@ int hal_display_grab(const hal_pic_t *pic)
  * channel wants it afterwards), copied whole at the size the decoder
  * scales to (the tile's on the output: decoders are scarce here, four on
  * the SSR621Q, and a channel off the screen has none to read). */
+/* A decoder's output picture (linear NV12) as hal_pic_t's 4:2:0 planes,
+ * copied: 0, or -1 (another layout, or out of memory). */
+static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
+{
+    const MI_SYS_FrameData_t *f = &bi->stFrameData;
+    unsigned w = f->u16Width & ~1u, h = f->u16Height & ~1u;
+    if (bi->eBufType != E_MI_SYS_BUFDATA_FRAME || f->ePixelFormat != E_MI_SYS_PIXEL_FRAME_YUV_SEMIPLANAR_420 ||
+        f->eTileMode != E_MI_SYS_FRAME_TILE_MODE_NONE || f->eCompressMode != E_MI_SYS_COMPRESS_MODE_NONE ||
+        !f->pVirAddr[0] || !f->pVirAddr[1] || w < 2 || h < 2)
+        return -1;
+    unsigned char *y = malloc((size_t)w * h * 3 / 2);
+    if (!y) return -1;
+    unsigned char *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+    MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
+    MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
+    for (unsigned r = 0; r < h; ++r)
+        memcpy(y + (size_t)r * w, (unsigned char *)f->pVirAddr[0] + (size_t)r * f->u32Stride[0], w);
+    for (unsigned r = 0; r < h / 2; ++r) {
+        const unsigned char *sp = (unsigned char *)f->pVirAddr[1] + (size_t)r * f->u32Stride[1];
+        unsigned char *du = u + (size_t)r * (w / 2), *dv = v + (size_t)r * (w / 2);
+        for (unsigned x = 0; x < w / 2; ++x) {
+            du[x] = sp[2 * x];
+            dv[x] = sp[2 * x + 1];
+        }
+    }
+    *pic = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
+    return 0;
+}
+
+/* ---- a picture decoded on the side (hal_dec_still) ----------------------------------
+ *
+ * A decoder number and its share of the media heap taken for one
+ * keyframe, sent with the end of the stream so the decoder gives the
+ * picture at once, and given back: the main stream's picture at its own
+ * size while the tile decodes the sub-stream. */
+
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
+        snprintf(why, cap, "not H.264 or H.265");
+        return -1;
+    }
+    if (!si->width || !si->height || !key || !key->len) {
+        snprintf(why, cap, "no picture size or keyframe");
+        return -1;
+    }
+    unsigned buf = key->len * 2 < VDEC_BUF_MIN ? VDEC_BUF_MIN : key->len * 2 > VDEC_BUF_MAX ? VDEC_BUF_MAX
+                                                                                          : (unsigned)key->len * 2;
+    if (key->len > buf) {
+        snprintf(why, cap, "a %zu-byte keyframe", key->len);
+        return -1;
+    }
+    pthread_mutex_lock(&g_still_lock);
+    pthread_mutex_lock(&g_lock);
+    unsigned ow = si->width, oh = si->height;
+    unsigned long long need = dec_footprint(si, buf, ow, oh);
+    if (g_mem_known && g_mem_used + need > g_mem_budget) {
+        unsigned long long left = g_mem_budget > g_mem_used ? g_mem_budget - g_mem_used : 0;
+        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_still_lock);
+        snprintf(why, cap, "%ux%u needs ~%llu MiB of the media heap, %llu MiB free now", si->width, si->height,
+                 need >> 20, left >> 20);
+        return -1;
+    }
+    int id = vdec_make(-1, codec, si, buf, &ow, &oh);
+    if (id < 0) {
+        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_still_lock);
+        snprintf(why, cap, "no decoder free now");
+        return -1;
+    }
+    g_mem_used += need;
+    MI_SYS_ChnPort_t port = vdec_port(id);
+    MI_SYS_SetChnOutputPortDepth(&port, 1, 2);
+    pthread_mutex_unlock(&g_lock);
+
+    MI_VDEC_VideoStream_t st;
+    memset(&st, 0, sizeof st);
+    st.pu8Addr = (MI_U8 *)key->data;
+    st.u32Len = (MI_U32)key->len;
+    st.u64PTS = key->pts_us;
+    st.bEndOfFrame = 1;
+    st.bEndOfStream = 1;                    /* the picture out now, not held for the next */
+    MI_S32 rc = MI_VDEC_SendStream(id, &st, SEND_TIMEOUT_MS);
+    int out = -1;
+    if (rc != MI_SUCCESS) {
+        snprintf(why, cap, "MI_VDEC_SendStream 0x%x", (unsigned)rc);
+    } else {
+        struct timespec t0;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        MI_SYS_BufInfo_t bi;
+        MI_SYS_BUF_HANDLE hb;
+        for (;;) {
+            memset(&bi, 0, sizeof bi);
+            if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) {
+                out = nv12_pic(&bi, pic);
+                MI_SYS_ChnOutputPortPutBuf(hb);
+                if (out < 0) snprintf(why, cap, "the decoder's picture is not linear NV12");
+                break;
+            }
+            if (ms_since(&t0) >= timeout_ms) {
+                snprintf(why, cap, "no picture in %d ms", timeout_ms);
+                break;
+            }
+            struct timespec nap = { 0, 10 * 1000000 };
+            nanosleep(&nap, NULL);
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    vdec_free(id);
+    g_mem_used -= need;
+    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_still_lock);
+    if (out == 0)
+        fprintf(stderr, "sigmastar: still: %s %ux%u decoded on vdec %d\n", vg_codec_name(codec), pic->w, pic->h, id);
+    return out;
+}
+
 int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
 {
     if (ch < 0 || ch >= MAX_CH) return -1;
@@ -1615,33 +1738,10 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         nanosleep(&nap, NULL);
     }
     if (have) {
-        const MI_SYS_FrameData_t *f = &bi.stFrameData;
-        unsigned w = f->u16Width & ~1u, h = f->u16Height & ~1u;
-        if (bi.eBufType == E_MI_SYS_BUFDATA_FRAME && f->ePixelFormat == E_MI_SYS_PIXEL_FRAME_YUV_SEMIPLANAR_420 &&
-            f->eTileMode == E_MI_SYS_FRAME_TILE_MODE_NONE && f->eCompressMode == E_MI_SYS_COMPRESS_MODE_NONE &&
-            f->pVirAddr[0] && f->pVirAddr[1] && w >= 2 && h >= 2) {
-            unsigned char *y = malloc((size_t)w * h * 3 / 2);
-            if (y) {
-                unsigned char *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
-                MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
-                MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
-                for (unsigned r = 0; r < h; ++r)
-                    memcpy(y + (size_t)r * w, (unsigned char *)f->pVirAddr[0] + (size_t)r * f->u32Stride[0], w);
-                for (unsigned r = 0; r < h / 2; ++r) {
-                    const unsigned char *s = (unsigned char *)f->pVirAddr[1] + (size_t)r * f->u32Stride[1];
-                    unsigned char *du = u + (size_t)r * (w / 2), *dv = v + (size_t)r * (w / 2);
-                    for (unsigned x = 0; x < w / 2; ++x) {
-                        du[x] = s[2 * x];
-                        dv[x] = s[2 * x + 1];
-                    }
-                }
-                *pic = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
-                rc = 0;
-            }
-        } else {
+        rc = nv12_pic(&bi, pic);
+        if (rc < 0)
             fprintf(stderr, "sigmastar: snapshot: decoder %d gives format %d tile %d compress %d, not linear NV12\n",
-                    ch, f->ePixelFormat, f->eTileMode, f->eCompressMode);
-        }
+                    ch, bi.stFrameData.ePixelFormat, bi.stFrameData.eTileMode, bi.stFrameData.eCompressMode);
         MI_SYS_ChnOutputPortPutBuf(hb);
     }
     pthread_mutex_lock(&g_lock);
