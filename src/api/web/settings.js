@@ -27,9 +27,14 @@
     'channels/cameras': 'camera/channels', 'channels/search': 'camera/channels', channels: 'camera/channels',
     'recording/record': 'storage/basic', 'recording/schedule': 'storage/schedule', 'recording/recmode': 'storage/recmode',
     recording: 'storage/basic', 'system/firmware': 'operation/firmware', 'system/maintenance': 'operation/maintenance',
-    'system/mode': 'operation/mode', 'system/power': 'operation/power', 'system/configuration': 'operation/export',
+    'system/mode': 'operation/mode', 'system/power': 'operation/status', 'system/configuration': 'operation/export',
     'accounts/users': 'account/users', 'accounts/groups': 'account/groups', 'accounts/password': 'account/password',
     accounts: 'account/users', 'camera/search': 'camera/channels',
+    // pages only the web had, gone to follow the screen's menus: where
+    // what they set is on the screen (or nowhere but the API)
+    'system/web': 'system/zero', 'system/ui': 'system/general', 'display/live': 'display/osd',
+    'operation/power': 'operation/status', 'network/rtsp': 'network/ports', 'network/onvif': 'network/ports',
+    'network/netip': 'network/ports', 'account/password': 'account/users',
   };
   VG.aliases.push((parts) => {
     if (parts[0] !== 'settings') return null;
@@ -825,6 +830,43 @@
     if (d.interface) await aliasesPanel(pane, d.interface, false);
   }
 
+  // Network -> LTE, as the screen's (ui_set_network.c): each USB modem,
+  // its driver and the firmware profile, Use this profile; the interface.
+  async function ltePage(pane) {
+    const d = await VG.get('/network/lte');
+    title(pane, 'LTE', 'A USB LTE modem: the firmware starts it at boot from its profile (wlandev).');
+    const mods = d.modems || [];
+    if (!d.interface && !mods.length) {
+      pane.appendChild(h('h4', 'No modem found'));
+      pane.appendChild(h('p.muted', 'No LTE modem\'s network interface (RNDIS, ECM, NCM or QMI) and no USB modem this firmware has a driver or a profile for. ' +
+        'Plug one in: it shows up here.'));
+      if (d.profile) pane.appendChild(kv([['wlandev', d.profile]]));
+      return;
+    }
+    mods.forEach((m, k) => {
+      if (!k) pane.appendChild(h('h4', 'Modem'));
+      pane.appendChild(kv([['Device', (m.name || 'unnamed') + ' (USB ' + m.usb_id + ')'],
+        ['Driver', m.driver ? m.driver + (m.bound ? ', loaded' : ', not loaded yet') : 'none in this firmware'],
+        ['Firmware profile', m.profile || 'none for it']]));
+      if (!m.profile) pane.appendChild(h('p.muted', 'No profile of /etc/wireless/modem names this modem: the firmware loads its driver only if the device\'s class matches (RNDIS, ECM, NCM).'));
+      else if (m.profile === d.profile) pane.appendChild(h('p.st-ok', 'wlandev names this profile: the firmware starts the modem at boot.'));
+      else {
+        pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: async () => {
+          const r = await VG.api('PUT', '/network/lte', { profile: m.profile });
+          VG.toast(r.ok ? (r.data && r.data.message) || 'Saved: the modem starts at the next boot' : r.status === 409 ? 'Not changed: vigild does not manage this system' : VG.why(r), r.ok ? 'ok' : 'bad');
+          if (r.ok) VG.route();
+        } } }, 'Use this profile')));
+        pane.appendChild(h('p.muted', 'Sets wlandev; the modem starts at the next boot. Wi-Fi and the modem share wlandev: a Wi-Fi profile set there is replaced.'));
+      }
+    });
+    if (d.interface) {
+      pane.appendChild(h('h4', 'Interface'));
+      const st = d.status || {};
+      pane.appendChild(kv([['Interface', d.interface], ['Driver', d.driver || '-'], ['wlandev', d.profile || '-'],
+        ['State', st.up ? 'up ' + (st.address || '') : 'down'], st.addresses ? ['Addresses in force', addrsText(st.addresses)] : null]));
+    }
+  }
+
   // Network -> Ports: each server's port, in its own section.
   async function ports(pane) {
     title(pane, 'Ports', 'Where vigild\'s servers listen. A port another one uses, or one that is taken, is refused. ' +
@@ -1167,6 +1209,151 @@
     return () => clearInterval(timer);
   }
 
+  // Storage > RAID, as the screen's (ui_set_raid.c): the arrays' table with
+  // Replace disk and Delete, the replace form, New array, the note.
+  const RAID_LEVEL = { raid1: 'RAID 1 (mirror)', raid0: 'RAID 0 (stripe)', raid10: 'RAID 10 (mirrored pairs)', raid5: 'RAID 5 (parity)' };
+  const raidState = (a) => {
+    const s = { inactive: 'not running' }[a.state] || a.state;
+    if (a.progress == null) return s;
+    const p = a.progress.toFixed(1) + ' %';
+    return a.eta == null ? s + ' ' + p : a.eta >= 3600 ? s + ' ' + p + ', ' + Math.floor(a.eta / 3600) + ' h ' + Math.floor(a.eta / 60) % 60 + ' min left'
+      : s + ' ' + p + ', ' + Math.ceil(a.eta / 60) + ' min left';
+  };
+  async function raidPage(pane) {
+    title(pane, 'RAID');
+    const note = h('div'), table = h('div'), job = h('p.muted'), rep = h('div'), fresh = h('div');
+    pane.appendChild(note);
+    pane.appendChild(table);
+    pane.appendChild(job);
+    pane.appendChild(rep);
+    pane.appendChild(fresh);
+    pane.appendChild(h('p.muted', 'An array is one disk to the rest: record onto it in Disk Manager. For a second copy of chosen cameras on another disk or a ' +
+      'network share, use a redundant group in Disk Groups instead; the two combine.'));
+    let d = null, sig = '', dsig = '', busy = false, level = '';
+    const ticked = new Set();
+    const diskText = (k) => k.name + '  ' + gb(k.size) + '  ' + (k.model || 'disk').slice(0, 40) + (k.usb ? ' (USB)' : '');
+    async function follow(r, what) {
+      if (!r.ok) { VG.toast(r.status === 409 && /manage/.test(VG.why(r)) ? 'vigild does not manage this system' : VG.why(r), 'bad'); return; }
+      busy = true;
+      job.textContent = what + '...';
+      const end = r.data && r.data.job ? await VG.job(r.data.job, (j) => { if (j.message) job.textContent = what + ': ' + j.message; }) : { state: 'done' };
+      busy = false;
+      job.textContent = '';
+      VG.toast(end.message || (end.state === 'done' ? 'Done' : 'Failed'), end.state === 'done' ? 'ok' : 'bad');
+      look(true);
+    }
+    function repShow(a) {
+      rep.textContent = '';
+      if (!d.disks.length) { VG.toast('No free disk to put in: connect one (its contents are erased)', 'bad'); return; }
+      const bad = a.members.some((m) => m.state === 'failed' || m.state === 'missing');
+      const mem = h('select', (bad ? [['', 'the failed and missing ones']] : []).concat(
+        a.members.filter((m) => m.disk && m.state !== 'failed').map((m) => [m.disk, m.disk + ' (' + m.state + ')'])).map(([v, t]) => h('option', { value: v }, t)));
+      const nd = h('select', d.disks.map((k) => h('option', { value: k.name }, diskText(k))));
+      rep.appendChild(h('div.panel', h('h4', 'Replace a disk of ' + a.name),
+        h('p.muted', 'md rebuilds the array onto the new disk while recording goes on; everything on the new disk is erased. A good member chosen here is taken out first.'),
+        row('In place of', mem), row('New disk', nd),
+        h('div.acts', h('button', { type: 'button', on: { click: () => { rep.textContent = ''; } } }, 'Cancel'),
+          h('button.primary', { type: 'button', on: { click: async () => {
+            const body = { disk: nd.value };
+            if (mem.value) body.member = mem.value;
+            const r = await VG.api('POST', '/storage/raid/' + encodeURIComponent(a.name) + '/replace', body);
+            if (r.ok) rep.textContent = '';
+            follow(r, a.name + ': ' + nd.value + ' going in');
+          } } }, 'Replace and rebuild'))));
+      rep.scrollIntoView({ block: 'nearest' });
+    }
+    function drawTable() {
+      table.textContent = '';
+      if (!d.arrays.length) { table.appendChild(h('p.muted', 'No array yet: tick two disks or more below to make one.')); return; }
+      table.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Array', 'Level', 'Size', 'State', 'Disks', ''].map((x) => h('th', x)))),
+        h('tbody', d.arrays.map((a) => {
+          const failed = a.members.filter((m) => m.state === 'failed').length, missing = a.members.filter((m) => m.state === 'missing').length;
+          const disks = a.members.filter((m) => m.disk).map((m) => m.disk + ' ' + m.state).concat(missing > failed ? [(missing - failed) + ' missing'] : []).join(', ');
+          const canRep = a.level !== 'raid0' && a.state !== 'failed' && a.state !== 'inactive';
+          return h('tr', h('td', a.name), h('td', 'RAID ' + a.level.replace(/^raid/, '')), h('td', a.size ? gb(a.size) : '-'),
+            h('td.st-' + (a.state === 'clean' ? 'ok' : a.state === 'failed' || a.state === 'inactive' ? 'bad' : 'warn'), raidState(a)),
+            h('td' + (failed || missing ? '.st-warn' : ''), disks),
+            h('td', canRep ? h('button', { type: 'button', disabled: !d.managed, on: { click: () => repShow(a) } }, 'Replace disk') : null, ' ',
+              h('button.danger', { type: 'button', disabled: !d.managed, on: { click: async () => {
+                const list = a.members.filter((m) => m.disk).map((m) => m.disk).join(', ');
+                if (!await VG.ask({ title: 'Delete ' + a.name + '?', yes: 'Delete',
+                  body: h('p', 'Everything on it is lost, its recordings too; ' + (list || 'its disks') + ' become free disks.') })) return;
+                follow(await VG.api('POST', '/storage/raid/' + encodeURIComponent(a.name) + '/delete', { confirm: a.name }), 'Deleting ' + a.name);
+              } } }, 'Delete')));
+        })))));
+    }
+    function drawNew() {
+      fresh.textContent = '';
+      if (!d.supported || !(d.levels || []).length) return;
+      const lv = h('select', d.levels.map((l) => h('option', { value: l.level }, RAID_LEVEL[l.level] || l.level)));
+      const box = h('div');
+      const info = h('p.muted'), create = h('button.primary', { type: 'button' }, icon('plus'), ' Create array');
+      const upd = () => {
+        const l = lv.value, min = (d.levels.find((x) => x.level === l) || {}).min_disks || 2;
+        const sel = d.disks.filter((k) => ticked.has(k.name)), n = sel.length, small = Math.min(...sel.map((k) => k.size));
+        let t, ok = false;
+        if (n < min) t = (RAID_LEVEL[l] || l) + ' takes ' + min + ' disks or more: ' + n + ' ticked.';
+        else if (l === 'raid10' && n % 2) t = 'RAID 10 takes an even number of disks (mirrored pairs): ' + n + ' ticked.';
+        else {
+          const cap = l === 'raid1' ? small : l === 'raid5' ? small * (n - 1) : l === 'raid10' ? small * n / 2 : small * n;
+          t = l === 'raid0' ? n + ' disks: ' + gb(cap) + ', and no copy: one disk failing loses all its video.'
+            : l === 'raid1' ? n + ' disks: ' + gb(cap) + '; recording goes on while ' + (n - 1) + ' of them fail' + (n - 1 > 1 ? '' : 's') + '.'
+            : l === 'raid10' ? n + ' disks: ' + gb(cap) + '; recording goes on while one disk of each pair fails.'
+            : n + ' disks: ' + gb(cap) + '; recording goes on while one of them fails.';
+          ok = true;
+        }
+        info.textContent = t;
+        info.className = ok ? 'muted' : 'st-warn';
+        create.disabled = !ok || !d.managed;
+      };
+      if (!d.disks.length) box.appendChild(h('p.muted', 'No free disk: an array takes whole disks that are in no other array.'));
+      for (const k of d.disks) {
+        const cb = h('input', { type: 'checkbox' });
+        cb.checked = ticked.has(k.name);
+        cb.onchange = () => { if (cb.checked) ticked.add(k.name); else ticked.delete(k.name); upd(); };
+        box.appendChild(h('label.chk', cb, ' ' + diskText(k)));
+      }
+      if (level && d.levels.some((x) => x.level === level)) lv.value = level;
+      lv.onchange = () => { level = lv.value; upd(); };
+      create.onclick = async () => {
+        const names = d.disks.filter((k) => ticked.has(k.name)).map((k) => k.name);
+        const list = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
+        if (!await VG.ask({ title: 'Create array', yes: 'Create', body: h('p', 'Make a ' + (RAID_LEVEL[lv.value] || lv.value) + ' of ' + list + '? Everything on ' +
+          (names.length > 2 ? 'them' : 'both') + ' is erased. The array is formatted and mounted; record onto it in Disk Manager.') })) return;
+        const r = await VG.api('POST', '/storage/raid', { level: lv.value, disks: names, confirm: names.join(',') });
+        if (r.ok) ticked.clear();
+        follow(r, 'Making a ' + (RAID_LEVEL[lv.value] || lv.value));
+      };
+      fresh.appendChild(h('h4', 'New array'));
+      fresh.appendChild(h('div.panel', row('Level', lv, 'RAID 1 keeps a copy on each disk; RAID 10 stripes over mirrored pairs; RAID 5 keeps parity, one disk\'s room; RAID 0 keeps none.'),
+        row('Disks', box, 'Whole disks; the smallest sets the size of each part.'), info, h('div.acts', create)));
+      upd();
+    }
+    async function look(force) {
+      const r = await VG.api('GET', '/storage/raid');
+      if (!r.ok) { if (!d) table.textContent = VG.why(r); return; }
+      d = r.data;
+      d.arrays = d.arrays || [];
+      d.disks = d.disks || [];
+      // Redrawn when it changed, the new array's form only when the free
+      // disks did: what is being ticked there is not lost to a refresh.
+      const now = JSON.stringify([d.arrays, d.managed, d.supported]), dnow = JSON.stringify(d.disks);
+      if (!force && now === sig && dnow === dsig) return;
+      const disksChanged = dnow !== dsig;
+      sig = now;
+      dsig = dnow;
+      note.textContent = '';
+      if (!d.managed) note.appendChild(h('p.st-warn', '⚠ vigild does not manage this system (it is not OpenIPC firmware): arrays are shown, not changed.'));
+      else if (!d.supported) note.appendChild(h('p.st-warn', d.why || 'RAID is not supported here.'));
+      drawTable();
+      for (const n of [...ticked]) if (!d.disks.some((k) => k.name === n)) ticked.delete(n);
+      if (force || disksChanged) drawNew();
+    }
+    await look(true);
+    const t = setInterval(() => { if (!busy) look(false); }, 2000);
+    return () => clearInterval(t);
+  }
+
   async function disks(pane) {
     title(pane, 'Disks', 'The disks and their partitions. Format erases a disk; nothing that holds the system is offered.');
     const box = h('div.scroll');
@@ -1289,31 +1476,56 @@
   }
 
   // ---- System ---------------------------------------------------------------------------
+  // System > General, in the screen's sections (ui_set_system.c):
+  // Device, Language and formats, Date and time, Time zone, NTP, Log in.
+  const LANGS = { en: 'English' };
   async function general(pane) {
-    title(pane, 'General', 'The device name and the clock.');
+    title(pane, 'General', 'The device name, the language, the clock and logging in on the screen.');
     const host = await VG.get('/system/hostname');
     const tm = await VG.get('/system/time');
     const zones = await VG.get('/system/zones').catch(() => []);
+    const uis = (await sections()).ui, uidoc = await VG.get('/config/ui');
     const name = h('input', { value: host.hostname, spellcheck: 'false' });
     if (tm.zone && !zones.some((z) => z.name === tm.zone)) zones.unshift({ name: tm.zone });
     const zone = h('select', [h('option', { value: '' }, 'Custom (' + (tm.tz || 'POSIX string') + ')')].concat(zones.map((z) => h('option', { value: z.name }, z.name))));
     zone.value = zones.some((z) => z.name === tm.zone) ? tm.zone : '';
     const ntp = h('input', { type: 'checkbox' });
     ntp.checked = tm.ntp.enabled;
-    const servers = h('input', { value: (tm.ntp.servers || []).join(' '), spellcheck: 'false', placeholder: 'the firmware\'s' });
+    const servers = h('input', { value: (tm.ntp.servers || []).join(', '), spellcheck: 'false', placeholder: 'the firmware\'s' });
     const interval = h('input', { type: 'number', value: tm.ntp.interval, min: '1' });
     const now = h('input', { type: 'datetime-local', step: '1' });
-    pane.appendChild(kv([['Time now', tm.local + ' (' + tm.zone + ')'], ['Last NTP sync', fmtTime(tm.ntp.last_ok) + (tm.ntp.result ? ': ' + tm.ntp.result : '')]]));
     if (!tm.managed) pane.appendChild(h('p.muted', 'vigild does not manage this system\'s time: shown, not changed.'));
-    pane.appendChild(h('div.panel', row('Device name', name, 'The host name: in the menu bar and the API\'s status.', 'hostname'),
-      row('Time zone', zone, null, 'zone'), row('NTP', ntp, 'Set the clock from time servers.', 'ntp.enabled'),
-      row('NTP servers', servers, 'Separated by spaces; empty: the firmware\'s.', 'ntp.servers'),
-      row('Check every (minutes)', interval, null, 'ntp.interval'),
+
+    pane.appendChild(h('h4', 'Device'));
+    pane.appendChild(h('div.panel', row('Device name', name, 'The host name: on the network, in the HTTP API\'s status.', 'hostname')));
+
+    pane.appendChild(h('h4', 'Language and formats'));
+    const fmt = objForm(uis, uidoc, ['language', 'date_format', 'time_format']);
+    for (const o of fmt.ws.language.el.options) o.textContent = LANGS[o.value] || o.value;
+    pane.appendChild(fmt.el);
+
+    pane.appendChild(h('h4', 'Date and time'));
+    pane.appendChild(h('div.panel', row('Now', h('span', tm.local + ' (' + (tm.zone || tm.tz || '') + ')')),
       row('Set the clock', h('div.acts', now, h('button', { type: 'button', on: { click: async () => {
         if (!now.value) return;
         const r = await VG.api('PUT', '/system/time', { time: Math.floor(new Date(now.value).getTime() / 1000) });
         VG.toast(r.ok ? 'Clock set' : VG.why(r), r.ok ? 'ok' : 'bad');
-      } } }, 'Set'), serviceAction('/system/time/sync', 'Sync now')), null, 'time')));
+      } } }, 'Set')), null, 'time')));
+
+    pane.appendChild(h('h4', 'Time zone'));
+    pane.appendChild(h('div.panel', row('Time zone', zone, null, 'zone')));
+
+    pane.appendChild(h('h4', 'NTP'));
+    pane.appendChild(h('div.panel', row('Synchronise with NTP', ntp, 'Set the clock from time servers.', 'ntp.enabled'),
+      row('Servers', servers, 'Up to four, separated by commas.', 'ntp.servers'),
+      row('Check every (min)', interval, 'How often vigild checks the clock itself.', 'ntp.interval'),
+      row('Sync now', h('div.acts', serviceAction('/system/time/sync', 'Sync now'),
+        h('span.muted', 'Last: ' + fmtTime(tm.ntp.last_ok) + (tm.ntp.result ? ': ' + tm.ntp.result : ''))))));
+
+    pane.appendChild(h('h4', 'Log in'));
+    const login = objForm(uis, uidoc, ['login', 'idle_logout']);
+    pane.appendChild(login.el);
+
     pane.appendChild(saveBar(async () => {
       if (name.value !== host.hostname) {
         const r = await VG.api('PUT', '/system/hostname', { hostname: name.value });
@@ -1322,14 +1534,362 @@
       }
       const body = { ntp: { enabled: ntp.checked, servers: servers.value.split(/[\s,]+/).filter(Boolean), interval: Number(interval.value) } };
       if (zone.value && zone.value !== tm.zone) body.zone = zone.value;
-      const r = await VG.api('PUT', '/system/time', body);
+      let r = await VG.api('PUT', '/system/time', body);
       if (!r.ok) { showErrors(pane, r); return; }
+      r = await VG.api('PUT', '/config/ui', Object.assign({}, uidoc, fmt.own(), login.own()));
+      if (!r.ok) { showErrors(pane, r); return; }
+      Object.assign(uidoc, r.data);
+      fmt.clear();
+      login.clear();
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
   }
 
-  // System -> Maintenance: the scheduled reboot and the hardware watchdog
-  // (the reboot and watchdog sections).
+  // System > Zero channel, as the screen's one page (ui_set_system.c):
+  // the browser's pictures (web, its port being the Ports page's) and the
+  // video stream (zero_channel), the stream's state under them.
+  function zeroStatus(z) {
+    if (!z) return '';
+    if (z.state === 'running')
+      return 'Running: ' + z.width + 'x' + z.height + ', ' + z.fps + ' fps, ' + z.kbps + ' kbit/s, ' +
+        String(z.codec || '').toUpperCase().replace('H26', 'H.26') + ', rtsp://<this recorder>' + (z.rtsp || '/ch0');
+    if (z.state === 'off') return 'Off';
+    if (z.state === 'unsupported') return 'Not available on this recorder: ' + (z.why || '');
+    if (z.state === 'over budget') return 'Not running: no room beside the cameras in the mode in force (Operation -> Mode): ' + (z.why || '');
+    return 'Not running: ' + (z.why || 'the encoder did not start');
+  }
+  async function zeroPage(pane) {
+    title(pane, 'Zero channel', 'The recorder\'s own screen for the web interface\'s Console, and as a video stream.');
+    const secs = await sections();
+    const wdoc = await VG.get('/config/web'), zdoc = await VG.get('/config/zero_channel');
+    pane.appendChild(h('h4', 'Web interface'));
+    const wf = objForm(secs.web, wdoc, null, ['listen']);
+    pane.appendChild(wf.el);
+    pane.appendChild(h('h4', 'Video stream'));
+    const zf = objForm(secs.zero_channel, zdoc);
+    pane.appendChild(zf.el);
+    const st = h('p.muted');
+    pane.appendChild(st);
+    const look = async () => {
+      const r = await VG.api('GET', '/system/zero_stream');
+      st.textContent = r.ok ? zeroStatus(r.data) : '';
+    };
+    await look();
+    const tick = setInterval(look, 2000);
+    pane.appendChild(saveBar(async () => {
+      let r = await VG.api('PUT', '/config/web', wf.collect());
+      if (!r.ok) { showErrors(pane, r); return; }
+      Object.assign(wdoc, r.data);
+      r = await VG.api('PUT', '/config/zero_channel', zf.collect());
+      if (!r.ok) { showErrors(pane, r); return; }
+      Object.assign(zdoc, r.data);
+      wf.clear();
+      zf.clear();
+      VG.toast('Saved', 'ok');
+      look();
+    }, () => VG.route()));
+    return () => clearInterval(tick);
+  }
+
+  // ---- Operation > Status and Bitrate (ui_status.c, ui_system.c) ----------------
+  // The screen's tiles over GET /api/v1/system/stats (its own samples,
+  // every 2 s) and /status, coloured at the screen's limits.
+  const LIM = { load: [850, 950], temp: [80, 95], mem: [850, 950], dtemp: [50, 60], full: [900, 970], in: [900, 1000] };
+  const lvl = (v, [w, b]) => (v == null ? '' : v >= b ? 'bad' : v >= w ? 'warn' : 'ok');
+  const mib = (b) => (b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + ' GiB' : Math.round(b / (1 << 20)) + ' MiB');
+  const kbit = (k) => (k >= 1000 ? (k / 1000).toFixed(1) + ' Mbit/s' : Math.round(k) + ' kbit/s');
+  const dur = (sec) => { const d = Math.floor(sec / 86400), hh = Math.floor(sec / 3600) % 24, mm = Math.floor(sec / 60) % 60;
+    return (d ? d + ' d ' : '') + hh + ' h ' + mm + ' min'; };
+  function spark(vals, max) {
+    const w = 160, hgt = 32, v = (vals || []).slice(-80);
+    if (v.length < 2) return h('span');
+    const top = max || Math.max(1, ...v.filter((x) => x != null));
+    const pts = v.map((x, i) => (x == null ? null : (i * w / (v.length - 1)).toFixed(1) + ',' + (hgt - Math.min(1, x / top) * hgt).toFixed(1)));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + hgt);
+    svg.setAttribute('class', 'spark');
+    const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    pl.setAttribute('points', pts.filter(Boolean).join(' '));
+    svg.appendChild(pl);
+    return svg;
+  }
+  function tile(name, ic, main, level, lines, graph) {
+    return h('div.stile' + (level ? '.' + level : ''), h('div.shead', icon(ic), name), h('div.sbig', main),
+      (lines || []).filter(Boolean).map((x) => h('div.sline', x)), graph || null);
+  }
+  async function statusPage(pane) {
+    title(pane, 'Status', 'The recorder now, sampled every 2 seconds, as the screen\'s Status page.');
+    const grid = h('div.stiles');
+    pane.appendChild(grid);
+    const draw = async () => {
+      const [r, sr] = await Promise.all([VG.api('GET', '/system/stats'), VG.api('GET', '/status')]);
+      grid.textContent = '';
+      if (!r.ok) { grid.appendChild(h('p.muted', r.status === 503 ? 'No samples yet.' : VG.why(r))); return; }
+      const d = r.data, st = sr.ok ? sr.data : { channels: [], platform: {} };
+      const c = d.cpu, m = d.memory;
+      grid.appendChild(tile('CPU', 'chartline', c.load == null ? '—' : Math.round(c.load) + ' %',
+        lvl(c.load == null ? null : c.load * 10, LIM.load) || lvl(c.temperature, LIM.temp),
+        [c.temperature == null ? 'No temperature sensor' : c.temperature + ' °C'], spark(c.load_hist, 1000)));
+      const pm = m.total ? Math.round(m.used * 1000 / m.total) : null;
+      const heapFree = m.heap_total ? Math.round(m.heap_free * 1000 / m.heap_total) : null;
+      grid.appendChild(tile('Memory', 'server', mib(m.used) + ' / ' + mib(m.total), lvl(pm, LIM.mem) ||
+        (heapFree == null ? '' : heapFree <= 30 ? 'bad' : heapFree <= 100 ? 'warn' : ''),
+        [m.heap_total ? 'Media heap: ' + mib(m.heap_total - m.heap_free) + ' / ' + mib(m.heap_total) + ' used' : null], spark(m.used_hist, 1000)));
+      const chans = (st.channels || []).filter((x) => x.enabled && (x.url || x.host));
+      const live = chans.filter((x) => x.live).length;
+      const inK = chans.reduce((a, x) => a + (x.main_kbps || 0) + (x.sub_kbps || 0), 0), rate = st.platform && st.platform.max_in_kbps;
+      grid.appendChild(tile('Cameras', 'cctv', live + ' / ' + chans.length + ' live', live < chans.length ? 'warn' : 'ok',
+        [kbit(inK) + ' in' + (rate ? ' of ' + kbit(rate) : '')], spark(d.network.cameras_in_hist, rate || null)));
+      grid.appendChild(tile('Decoders', 'film', d.decoders.open + (d.decoders.max ? ' / ' + d.decoders.max : '') + ' open', '', [], spark(d.decoders.open_hist, d.decoders.max || null)));
+      grid.appendChild(tile('Network', 'network', d.network.interfaces.length ? '' : '—', '',
+        d.network.interfaces.map((x) => x.name + ': ' + kbit(x.rx * 8 / 1000) + ' in, ' + kbit(x.tx * 8 / 1000) + ' out')));
+      grid.appendChild(tile('Disks', 'storage', d.disks.length ? d.disks.length + '' : 'None',
+        d.disks.some((x) => x.fault || x.health === 'failing') ? 'bad' : d.disks.some((x) => x.health === 'warning' || lvl(x.temperature, LIM.dtemp) === 'warn') ? 'warn' : '',
+        d.disks.map((x) => x.name + (x.model ? ' (' + x.model + ')' : '') + ': ' + (x.size ? mib(x.used) + ' / ' + mib(x.size) : x.state || 'not mounted') +
+          (x.temperature != null ? ', ' + x.temperature + ' °C' : '') + (x.health ? ', ' + x.health : '') + (x.state && x.size ? ', ' + x.state : ''))));
+      grid.appendChild(tile('Network shares', 'share', d.shares.length ? d.shares.filter((x) => x.mounted).length + ' / ' + d.shares.length + ' mounted' : 'None',
+        d.shares.some((x) => !x.mounted) ? 'warn' : '', d.shares.map((x) => x.name + ': ' + (x.size ? mib(x.used) + ' / ' + mib(x.size) : x.mounted ? 'mounted' : 'not mounted'))));
+      const rc = d.recording;
+      grid.appendChild(tile('Recording', 'rec', kbit(rc.rate * 8 / 1000), rc.targets.some((x) => x.fault) ? 'bad' : '',
+        rc.targets.map((x) => x.id + ': ' + x.state + (x.oldest ? ', since ' + new Date(x.oldest * 1000).toLocaleDateString() : '')).concat(
+          rc.images.ready ? ['Event images: ' + rc.images.count + ', ' + mib(rc.images.used) + (rc.images.limit ? ' / ' + mib(rc.images.limit) : '')] : []),
+        spark(rc.rate_hist)));
+      grid.appendChild(tile('Alarms', 'alarm', d.alarms.active + ' active', d.alarms.active ? 'bad' : 'ok', [], spark(d.alarms.active_hist)));
+      grid.appendChild(tile('System', 'info', st.version || '', '', ['Up ' + dur(d.uptime), 'vigild ' + dur(d.running),
+        d.p2p.enabled ? 'P2P: ' + d.p2p.connected + ' / ' + d.p2p.enabled + ' connected' : null]));
+    };
+    await draw();
+    const t = setInterval(draw, 2000);
+    return () => clearInterval(t);
+  }
+
+  // Operation > Bitrate: the screen's table (ui_system.c), every channel,
+  // the total under it; Channel info opens the screen's second table.
+  const STATE_WORD = { empty: '-', disabled: 'Disabled', connecting: 'Connecting', live: 'Live', no_video: 'No video',
+    offline: 'Offline', auth: 'Authentication error', codec: 'Unsupported codec' };
+  const stateWord = (status, state, noDec) => (status === 'live' && noDec ? 'Live, no decoder' : STATE_WORD[status] || state || 'Error');
+  const stateLvl = (s) => (s === 'live' ? 'ok' : s === 'empty' || s === 'disabled' ? '' : s === 'connecting' ? 'warn' : 'bad');
+  async function bitratePage(pane) {
+    title(pane, 'Bitrate', 'What each channel\'s streams bring in now.');
+    const box = h('div'), info = h('div');
+    pane.appendChild(box);
+    let infoOn = false;
+    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => { infoOn = !infoOn; draw(); } } }, icon('info'), ' Channel info')));
+    pane.appendChild(info);
+    const res = (s) => (s && s.width ? s.width + 'x' + s.height : '-');
+    const cell = (txt, lv) => h('td' + (lv ? '.st-' + lv : ''), txt);
+    async function draw() {
+      const r = await VG.api('GET', '/status');
+      if (!r.ok) { box.textContent = VG.why(r); return; }
+      const chans = r.data.channels || [];
+      let sum = 0;
+      box.textContent = '';
+      box.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['#', 'Main res', 'Sub res', 'State', 'Bitrate'].map((x) => h('th', x)))),
+        h('tbody', chans.map((x) => {
+          const on = x.running && x.status !== 'empty';
+          const s = on && x.main ? x.main.status : 'empty', k = (x.main_kbps || 0) + (x.sub_kbps || 0);
+          sum += k;
+          const st = x.streams || [];
+          return h('tr', h('td', String(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
+            cell(s === 'live' ? 'Connected' : stateWord(s, x.main && x.main.state), stateLvl(s)), h('td', on && k ? kbit(k) : '-'));
+        })))));
+      box.appendChild(h('p', 'Total: ' + kbit(sum)));
+      info.textContent = '';
+      if (!infoOn) return;
+      info.appendChild(h('h4', 'Channel info'));
+      info.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['#', 'Name', 'State', 'Stream', 'Codec', 'Resolution', 'FPS', 'Main stream', 'Recording', 'Events'].map((x) => h('th', x)))),
+        h('tbody', chans.map((x) => {
+          const live = x.status === 'live', hasMain = x.running && x.status !== 'disabled' && x.main;
+          return h('tr', h('td', String(x.camera)), h('td', x.status === 'empty' ? '-' : x.name || x.title || 'CAM' + x.camera),
+            cell(stateWord(x.status, x.state, x.no_decoder), stateLvl(x.status)), h('td', live && x.view ? x.view : '-'),
+            h('td', live && x.codec ? x.codec : '-'), h('td', live && x.width ? x.width + 'x' + x.height : '-'), h('td', live ? String(x.fps) : '-'),
+            h('td', hasMain ? stateWord(x.main.status, x.main.state) : '-'), h('td', x.rec_state || 'off'),
+            h('td', (x.events || []).map((e) => e.replace(/_/g, ' ')).join(', ') || '-'));
+        })))));
+    }
+    await draw();
+    const t = setInterval(draw, 2000);
+    return () => clearInterval(t);
+  }
+
+  // Operation > Upgrade, as the screen's (ui_set_fwup.c): the firmware that
+  // runs, Online, From a USB stick or disk, After the upgrade; the upgrade
+  // stops at ready and asks, then the steps while it writes. A browser
+  // also sends a file of its own (the screen's note: "an archive can also
+  // be sent from a computer").
+  const fwMB = (b) => (b >= 100 << 20 ? mib(b) : (b / (1 << 20)).toFixed(1) + ' MB');
+  const fwDay = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '-');
+  const fwFrom = (c) => (c && c.version ? (c.build || '?') + ' (' + c.version + ')' : (c && c.build) || 'unknown');
+  const fwTo = (u) => (u.to && u.to.text ? u.to.text : u.to && u.to.kernel ? 'not known before writing (kernel ' + u.to.kernel + ', built ' + fwDay(u.to.kernel_time) + ')'
+    : 'not known before writing');
+  const FW_BUSY = ['receiving', 'downloading', 'verifying'], FW_FLASH = ['stopping', 'flashing'];
+  const fwWhy = (st, d) => VG.why({ status: st, data: d }) + (d && d.errors && d.errors.length ? ': ' + d.errors.map((e) => e.message || String(e)).join(', ') : '');
+  async function upgradePage(pane) {
+    title(pane, 'Upgrade');
+    const body = h('div');
+    pane.appendChild(body);
+    let fw = null, wipe = false, ver = 0, asked = false, sig = '', gone = false;
+    const start = async (req) => {
+      req.wipe = wipe;
+      req.confirm = false;
+      const r = await VG.api('POST', '/system/firmware/upgrade', req);
+      if (!r.ok) { VG.toast(fwWhy(r.status, r.data), 'bad'); return; }
+      asked = false;
+      look(true);
+    };
+    async function sendFile(file) {
+      if (!file) return;
+      const r = await VG.raw('POST', '/system/firmware/upgrade?confirm=0&wipe=' + (wipe ? 1 : 0), file, { 'Content-Type': 'application/gzip' });
+      if (!r) { VG.toast('the recorder does not answer', 'bad'); return; }
+      if (!r.ok) {
+        let d = null;
+        try { d = await r.json(); } catch (e) { /* none */ }
+        VG.toast(fwWhy(r.status, d), 'bad');
+      }
+      asked = false;
+      look(true);
+    }
+    async function ask() {
+      const u = fw.upgrade;
+      const yes = await VG.ask({ title: 'Upgrade the firmware?', yes: u.wipe ? 'Reset and upgrade' : 'Upgrade',
+        body: [kv([['Running now', fwFrom(fw.current)], ['New firmware', fwTo(u)],
+          ['From', u.source === 'file' ? u.what + ' (' + fwMB(u.size || (u.to && u.to.size) || 0) + ')'
+            : u.source === 'online' ? 'downloaded from the build index' + (u.what === 'nightly' || u.what === 'latest' ? ', the ' + u.what + ' channel' : '')
+            : 'uploaded: ' + (u.what || '')],
+          ['Settings', u.wipe ? 'RESET to the factory defaults: every camera, user, password and setting is erased' : 'kept (cameras, users, recordings)']]),
+        h('p.muted', 'Recording stops, the flash is written and the recorder restarts by itself in a few minutes. ' +
+          'Do not power it off meanwhile. The boot loader is not touched.')] });
+      const r = await VG.api('POST', '/system/firmware/upgrade/' + (yes ? 'confirm' : 'cancel'));
+      if (!yes) VG.toast('Upgrade cancelled: nothing was changed', 'ok');
+      else if (!r.ok) VG.toast(VG.why(r), 'bad');
+      look(true);
+    }
+    function steps(u) {
+      const got = u.source === 'upload' ? 'Received the file' : u.source === 'online' ? 'Downloaded' : 'Read from the disk';
+      const DONE = [got, 'Checked', 'Recording stopped', 'Written', ''];
+      const STEP = ['Get the firmware', 'Check it', 'Stop recording', 'Write it to the flash', 'Restart on the new firmware'];
+      const cur = u.state === 'stopping' ? 2 : 3, pct = Math.max(0, Math.min(100, u.percent || 0));
+      return h('div.panel',
+        h('h3', icon('download'), ' Firmware upgrade'), h('p.muted', fwFrom(fw.current) + '  →  ' + fwTo(u)),
+        STEP.map((x, k) => h('div' + (k < cur ? '.st-ok' : k === cur ? '' : '.muted'), (k < cur ? '✓ ' : k === cur ? '→ ' : '   ') + (k < cur ? DONE[k] : x))),
+        h('progress', { max: 100, value: pct, style: 'width:100%' }), h('p', (u.stage || '') + '  ' + pct + ' %'),
+        h('p.st-warn', 'Do not power off or unplug the recorder.'),
+        h('p', 'The recording has stopped. While the flash is written vigil is not running: this page waits, and the recorder ' +
+          'restarts by itself on the new firmware when it is done, in a few minutes.'),
+        h('p' + (u.wipe ? '.st-bad' : '.muted'), u.wipe ? 'The settings are reset to the factory defaults: cameras, users and passwords are erased.' : 'The settings are kept.'));
+    }
+    function build() {
+      body.textContent = '';
+      if (!fw) return;
+      const u = fw.upgrade || { state: 'idle' }, c = fw.current || {};
+      if (gone) {
+        body.appendChild(steps(u));
+        return;
+      }
+      if (!fw.managed) body.appendChild(h('p.st-warn', 'vigild does not manage this system (it is not OpenIPC firmware): there is no firmware to upgrade here.'));
+      body.appendChild(kv([['Firmware', c.build || 'unknown'], ['Version', c.version || '-'],
+        ['Platform', (c.platform || '-') + (c.soc ? '   SoC ' + c.soc : '')], ['Built', fwDay(c.date)]]));
+      if (FW_BUSY.includes(u.state) || u.state === 'ready') {
+        const sec = h('div.panel');
+        sec.appendChild(h('h4', u.state === 'ready' ? 'Ready to upgrade' : 'Getting the firmware'));
+        if (u.state === 'ready') {
+          sec.appendChild(h('p', fwFrom(c) + '  →  ' + fwTo(u)));
+          sec.appendChild(h('p' + (u.wipe ? '.st-bad' : '.muted'), u.wipe ? 'The settings will be reset to the factory defaults.' : 'The settings are kept.'));
+        } else {
+          const v = u.state === 'verifying' ? (u.percent - 40) * 10 : u.total ? u.bytes * 100 / u.total : 0;
+          sec.appendChild(h('progress', { max: 100, value: Math.max(0, Math.min(100, v)), style: 'width:100%' }));
+          sec.appendChild(h('p.muted', (u.state === 'downloading' || u.state === 'receiving') && u.total ? u.stage + ': ' + fwMB(u.bytes) + ' of ' + fwMB(u.total)
+            : u.state === 'receiving' ? u.stage + ': ' + fwMB(u.bytes) : u.stage || ''));
+        }
+        sec.appendChild(h('div.acts', h('button', { type: 'button', on: { click: async () => { await VG.api('POST', '/system/firmware/upgrade/cancel'); look(true); } } }, 'Cancel'),
+          u.state === 'ready' ? h('button.primary', { type: 'button', on: { click: ask } }, icon('download'), ' Upgrade...') : null));
+        body.appendChild(sec);
+        if (u.state === 'ready' && !asked) { asked = true; ask(); }
+        return;
+      }
+      if (FW_FLASH.includes(u.state)) { body.appendChild(steps(u)); return; }
+      if (u.state === 'failed' || u.state === 'done') {
+        const ok = u.state === 'done';
+        body.appendChild(h('div.panel.' + (ok ? 'st-ok' : 'st-bad'), h('h3', ok ? '✓ Upgraded' : '⚠ The upgrade did not happen'), h('p', u.message || '-'),
+          h('div.acts', h('button', { type: 'button', on: { click: async () => { await VG.api('POST', '/system/firmware/upgrade/dismiss'); look(true); } } }, 'OK'))));
+      }
+      // Online
+      const on = fw.online || {};
+      body.appendChild(h('h4', 'Online'));
+      const chk = h('button', { type: 'button', disabled: !!on.running || !fw.managed, on: { click: async () => {
+        const r = await VG.api('POST', '/system/firmware/check');
+        if (!r.ok) VG.toast(VG.why(r), 'bad');
+        look(true);
+      } } }, on.running ? 'Checking...' : 'Check online');
+      const when = on.checked ? new Date(on.checked * 1000).toLocaleString() : '';
+      const builds = on.builds || [];
+      if (!on.checked) body.appendChild(h('div.acts', chk, h('span.muted', ' The OpenIPC build index: which builds exist for this recorder.')));
+      else if (!on.ok) body.appendChild(h('div', h('div.acts', chk), h('p.st-warn', '⚠ The check at ' + when + ' failed: ' + (on.error || ''))));
+      else if (!builds.length) body.appendChild(h('div', h('div.acts', chk), h('p.muted', 'Checked ' + when + ': the build index has no builds for ' +
+        (on.platform || 'this board') + ' yet. Upgrade from a file instead (below, or through the API).')));
+      else {
+        const n = on.nightly, newer = n && !n.current && n.date > (c.date || 0);
+        body.appendChild(h('div.acts', chk));
+        body.appendChild(h('p' + (newer ? '.st-ok' : '.muted'), 'Checked ' + when + ': ' + (n && n.current ? 'this is the newest nightly build.'
+          : newer ? 'a newer build is out.' : builds.length + ' build(s) for ' + on.platform + '.')));
+        const txt = (o) => o.build + '  (' + fwDay(o.date) + ', ' + fwMB(o.size || 0) + (o.current ? ', running now' : '') + ')';
+        const opts = [];
+        if (on.nightly) opts.push([{ channel: 'nightly' }, 'Nightly: ' + txt(on.nightly)]);
+        if (on.latest) opts.push([{ channel: 'latest' }, 'Latest: ' + txt(on.latest)]);
+        for (const b of builds) opts.push([{ build: b.build }, txt(b)]);
+        const sel = h('select', opts.map(([, t], k) => h('option', { value: String(k) }, t)));
+        sel.value = String(ver < opts.length ? ver : 0);
+        sel.onchange = () => { ver = Number(sel.value); };
+        body.appendChild(h('div.panel', row('Version', h('div.acts', sel, h('button.primary', { type: 'button', on: { click: () => start(Object.assign({}, opts[Number(sel.value)][0])) } },
+          icon('download'), ' Upgrade...')))));
+        if (!on.listed && c.build) body.appendChild(h('p.muted', c.build + ' is not in the index (a local build, or an old one): a build chosen here cannot take you back to it.'));
+      }
+      // From a USB stick or disk (and, in a browser, a file from this computer)
+      body.appendChild(h('h4', 'From a USB stick or disk'));
+      const files = fw.archives || [];
+      if (!files.length) body.appendChild(h('p.muted', 'No firmware archive found. Copy openipc.' + (c.soc || '<soc>') + '-nor-lite-split.tgz (from the OpenIPC ' +
+        'release for this board) to a USB stick, in its top folder, and plug it in.' + (fw.other_archives ? ' (Other .tgz files are there, not named like a release archive.)' : '')));
+      else body.appendChild(h('div.panel', files.map((f) => {
+        const name = f.path.slice(f.path.lastIndexOf('/') + 1), dir = f.path.slice(0, Math.max(1, f.path.lastIndexOf('/')));
+        return row(name, h('div.acts', h('span.muted', fwMB(f.size) + '   ' + new Date(f.mtime * 1000).toLocaleString() + '   in ' + dir),
+          f.ours ? h('button', { type: 'button', on: { click: () => start({ path: f.path }) } }, icon('download'), ' Upgrade...') : h('span.st-warn', 'for ' + f.soc)));
+      })));
+      const pick = h('input', { type: 'file', accept: '.tgz,application/gzip' });
+      body.appendChild(h('div.panel', row('A file from this computer', h('div.acts', pick, h('button', { type: 'button', on: { click: () => sendFile(pick.files[0]) } },
+        icon('download'), ' Upgrade...')), 'The release archive for this board, as on a USB stick.')));
+      // After the upgrade
+      body.appendChild(h('h4', 'After the upgrade'));
+      const wd = h('select', h('option', { value: '0' }, 'Keep them'), h('option', { value: '1' }, 'Reset to the factory defaults'));
+      wd.value = wipe ? '1' : '0';
+      wd.onchange = () => { wipe = wd.value === '1'; build(); };
+      body.appendChild(h('div.panel', row('Settings', wd)));
+      body.appendChild(h('p' + (wipe ? '.st-bad' : '.muted'), wipe ? '⚠ Every camera, user, password and setting is erased: the recorder starts as from the factory. Recordings on the disks stay.'
+        : 'Cameras, users, passwords and every setting carry over to the new firmware.'));
+      body.appendChild(h('p.muted', 'The upgrade writes the kernel and the system (OpenIPC\'s sysupgrade); the boot loader is never touched.'));
+    }
+    // Rebuilt when what it shows changes (the screen's tick), not every
+    // second: a choice being made is not lost under the mouse.
+    async function look(force) {
+      const r = await VG.api('GET', '/system/firmware');
+      if (!r.ok) {
+        // While sysupgrade writes the flash vigild is not running: the
+        // page waits for it to answer again.
+        if (fw && fw.upgrade && FW_FLASH.includes(fw.upgrade.state)) { if (!gone) { gone = true; build(); } return; }
+        if (!fw) body.textContent = VG.why(r);
+        return;
+      }
+      gone = false;
+      fw = r.data;
+      const u = fw.upgrade || {}, on = fw.online || {};
+      const now = [u.state, on.running, on.checked, (fw.archives || []).map((a) => a.path + a.mtime).join()].join('|');
+      if (u.state === 'cancelled') { await VG.api('POST', '/system/firmware/upgrade/dismiss'); return look(true); }
+      if (force || now !== sig || FW_BUSY.includes(u.state) || FW_FLASH.includes(u.state)) { sig = now; if (u.state !== 'ready') asked = false; build(); }
+    }
+    await look(true);
+    const t = setInterval(() => look(false), 1000);
+    return () => clearInterval(t);
+  }
+
   async function maintenancePage(pane) {
     title(pane, 'Maintenance', 'A reboot by the clock, and the board\'s hardware watchdog: vigild feeds it while the screen, the cameras and the recording keep turning, so a board that hangs resets itself.');
     const sec = await sections();
@@ -1352,15 +1912,6 @@
     }, () => VG.route()));
   }
 
-  function power(pane) {
-    title(pane, 'Power', 'vigild closes the recordings, syncs the disks, then the board reboots or turns off. This page goes with it.');
-    const b = (what, label) => h('button.danger', { type: 'button', on: { click: async () => {
-      if (!confirm(label + ' the recorder?')) return;
-      const r = await VG.api('POST', '/system/' + what);
-      VG.toast(r.ok ? label + '…' : VG.why(r), r.ok ? 'ok' : 'bad');
-    } } }, label);
-    pane.appendChild(h('div.acts', b('reboot', 'Reboot'), b('shutdown', 'Shut down')));
-  }
 
   // ---- Accounts ---------------------------------------------------------------------------
   const PERMS = [['live', 'Live'], ['playback', 'Playback'], ['ptz', 'PTZ'], ['cameras', 'Cameras'], ['storage', 'Storage'],
@@ -1369,9 +1920,28 @@
   async function users(pane) {
     title(pane, 'Users', 'vigil\'s own users, each in a group that says what it may do. The system account (root) always logs in, as an administrator.');
     const box = h('div'), ed = h('div');
-    pane.appendChild(box);
-    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => edit(null) } }, icon('plus'), ' Add')));
+    // as the screen's (ui_set_account.c): Add user and the system
+    // account's password above the list, each opening its editor here
+    pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => edit(null) } }, icon('plus'), ' Add user'),
+      h('button', { type: 'button', on: { click: () => rootPw() } }, 'System account password')));
     pane.appendChild(ed);
+    pane.appendChild(h('h4', 'Users'));
+    pane.appendChild(box);
+    function rootPw() {
+      ed.textContent = '';
+      const a = h('input', { type: 'password', autocomplete: 'new-password' }), b = h('input', { type: 'password', autocomplete: 'new-password' });
+      ed.appendChild(h('h4', 'The system account\'s password (root)'));
+      ed.appendChild(h('p.muted', 'The board\'s console and SSH login too, and what RTSP, ONVIF and NETIP clients log in with as root. ' +
+        'Only the system account itself may change it.'));
+      ed.appendChild(h('div.panel', row('New password', a, null, 'user.password'), row('Again', b)));
+      ed.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+        if (a.value !== b.value) { VG.toast('The two passwords differ', 'bad'); return; }
+        const r = await VG.api('PUT', '/users/root', { password: a.value });
+        if (!r.ok) { showErrors(ed, r); return; }
+        ed.textContent = '';
+        VG.toast('Password changed: log in again', 'ok');
+      } } }, 'Change password'), h('button', { type: 'button', on: { click: () => { ed.textContent = ''; } } }, 'Cancel')));
+    }
     let groups = [];
     async function draw() {
       const list = await VG.get('/users');
@@ -1396,7 +1966,7 @@
       const en = h('input', { type: 'checkbox' });
       en.checked = u ? u.enabled : true;
       const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: u ? 'unchanged' : '' });
-      ed.appendChild(h('h4', u ? u.name : 'New user'));
+      ed.appendChild(h('h4', u ? 'Change the user' : 'A new user'));
       const f = h('div.panel', row('Name', name, '1 to 31 of a-z 0-9 _ . -', 'user.name'), row('Group', grp, null, 'user.group'),
         row('Enabled', en, null, 'user.enabled'), row('Password', pw, u ? 'Empty: kept.' : 'At least 4 characters.', 'user.password'));
       ed.appendChild(f);
@@ -1409,7 +1979,7 @@
         VG.toast('Saved', 'ok');
         ed.textContent = '';
         draw();
-      } } }, 'Save'), h('button', { type: 'button', on: { click: () => { ed.textContent = ''; } } }, 'Cancel')));
+      } } }, u ? 'Save user' : 'Add user'), h('button', { type: 'button', on: { click: () => { ed.textContent = ''; } } }, 'Cancel')));
     }
     await draw();
   }
@@ -1459,18 +2029,6 @@
     }, () => draw()));
   }
 
-  async function sysPassword(pane) {
-    title(pane, 'System account password', 'root\'s password: the board\'s console and SSH login too, and what RTSP, ONVIF and NETIP clients log in with as root. ' +
-      'Only the system account itself may change it.');
-    const a = h('input', { type: 'password', autocomplete: 'new-password' }), b = h('input', { type: 'password', autocomplete: 'new-password' });
-    pane.appendChild(h('div.panel', row('New password', a, null, 'user.password'), row('Again', b)));
-    pane.appendChild(saveBar(async () => {
-      if (a.value !== b.value) { VG.toast('The two passwords differ', 'bad'); return; }
-      const r = await VG.api('PUT', '/users/root', { password: a.value });
-      if (!r.ok) { showErrors(pane, r); return; }
-      VG.toast('Password changed: log in again', 'ok');
-    }));
-  }
 
   // ---- System -> Configuration: export, import, reset --------------------------------------
   // Operation's Export, Import and Factory reset, as on the screen
@@ -1620,7 +2178,8 @@
 
   // ---- the list ---------------------------------------------------------------------------
   // Each screen's sub-pages in the screen's order, with its names and
-  // icons (ui_set_*.c, ui_system.c); what only the web has comes last.
+  // icons (ui_set_*.c, ui_system.c): the same pages as the screen, no
+  // others (docs/web.md "Settings").
   const S = (group, id, t, perm, render, order, ic) => VG.subpage({ group, id, title: t, perm, render, order, icon: ic });
   S('camera', 'channels', 'Channels', 'cameras', channelsPage, 10, 'cctv');
   // Where recording goes is automatic (a directory on each disk set to
@@ -1650,6 +2209,7 @@
   S('storage', 'schedule', 'Schedule', 'storage', schedule, 20, 'calendar');
   S('storage', 'recmode', 'Record Mode', 'storage', recordMode, 30, 'adjust');
   S('storage', 'disks', 'Disk Manager', 'storage', disks, 40, 'server');
+  S('storage', 'raid', 'RAID', 'storage', raidPage, 50, 'stack');
   // Disk Groups (groups.js) at 60, after where the screen has RAID.
   S('storage', 'quota', 'Disk Quota', 'storage', arrayPage('quota', {
     empty: 'No quotas: every channel may use the whole disk.',
@@ -1662,18 +2222,29 @@
   }), 70, 'pie');
   S('storage', 'maintenance', 'Disk Maintenance', 'storage', maintenance, 80, 'stethoscope');
   S('storage', 'nas', 'Network Storage', 'storage', nasPage, 90, 'share');
+  // The screen's sections (ui_set_display.c): Output (and its volume),
+  // Menus, Picture, Margins (overscan) with No margins.
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [[null, ['output', 'ui_scale', 'picture', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'hdmi_volume', 'hdmi_mute']]],
+    parts: [['Output', ['output', 'hdmi_volume']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
+      ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']]],
+    tweak: (f) => {
+      if (!f.ws.margin_top) return;
+      const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
+      f.el.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => {
+        for (const k of keys) f.ws[k].set(0);
+      } } }, 'No margins')));
+    },
   }), 10, 'display');
   S('display', 'osd', 'OSD', 'system', sectionPage('display', {
     title: 'OSD', lead: 'What the monitor draws over the video.',
     parts: [['Clock', ['clock_position', 'clock_size', 'clock_background']], ['Camera names', ['name_position', 'name_size', 'name_background']],
-      ['Status icons', ['rec_icon', 'alarm_icons', 'icons_position', 'icons_background']], ['Video and tiles', ['video_aspect', 'tile_dividers', 'alert_frame']]],
+      ['Status icons', ['rec_icon', 'alarm_icons', 'icons_position', 'icons_background']], ['Video', ['video_aspect']],
+      ['Tiles', ['tile_dividers', 'alert_frame']]],
   }), 20, 'clock');
-  S('display', 'live', 'Live view', 'live', sectionPage('live', { lead: 'The monitor\'s live view: its layout and page.' }), 30, 'cctv');
   S('network', 'ethernet', 'Ethernet', 'network', ethernet, 10, 'network');
   S('network', 'wifi', 'Wi-Fi', 'network', wifi, 20, 'wifi');
+  S('network', 'lte', 'LTE', 'network', ltePage, 25, 'antenna');
   S('network', 'ports', 'Ports', 'network', ports, 30, 'plug');
   S('network', 'ddns', 'DDNS', 'network', sectionPage('ddns', { after: (p) => serviceState(p, 'ddns'), action: serviceAction('/network/ddns/update', 'Update now') }), 40, 'www');
   S('network', 'upnp', 'UPnP', 'network', sectionPage('upnp', { after: (p) => serviceState(p, 'upnp') }), 50, 'router');
@@ -1682,36 +2253,25 @@
   VG.subpage({ group: 'network', id: 'telegram', title: 'Telegram', perm: 'network', perms: ['network', 'system'], order: 65, icon: 'telegram',
                render: sectionPage('telegram', { after: (p) => serviceState(p, 'telegram'), action: serviceAction('/network/telegram/test', 'Send test message') }) });
   VG.subpage({ group: 'network', id: 'hooks', title: 'Webhooks', perm: 'network', perms: ['network', 'system'], order: 67, icon: 'webhook', render: hooksPage });
-  S('network', 'alarm', 'Alarm Center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
+  S('network', 'alarm', 'Alarm center', 'network', sectionPage('alarm', { after: (p) => serviceState(p, 'alarm') }), 70, 'bellring');
   S('network', 'qos', 'QoS', 'network', sectionPage('qos'), 80, 'traffic');
   S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');
   S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
-  S('network', 'rtsp', 'RTSP server', 'users', sectionPage('rtsp_server'), 90, 'cctv');
-  S('network', 'onvif', 'ONVIF server', 'network', sectionPage('onvif_server'), 91, 'server');
-  S('network', 'netip', 'NETIP server', 'network', sectionPage('netip_server'), 92, 'server');
   S('system', 'general', 'General', 'system', general, 10, 'settings');
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 20, 'network');
-  S('system', 'web', 'Web interface', 'users', sectionPage('web'), 30, 'desktop');
-  S('system', 'ui', 'On-screen UI', 'system', sectionPage('ui'), 40, 'display');
-  // What the firmware-upgrade branch delivers.
-  VG.subpage({
-    group: 'operation', id: 'firmware', title: 'Upgrade', perm: 'system', probe: '/system/firmware', order: 40, placeholder: true, icon: 'download',
-    render(pane) {
-      const p = SUB.find((x) => x.id === 'firmware');
-      title(pane, 'Upgrade', p.avail ? 'This recorder\'s API has it; its web page is not built in yet.' :
-        'Not available yet: upgrading the firmware from a file or online.');
-    },
-  });
+  VG.subpage({ group: 'system', id: 'zero', title: 'Zero channel', perm: 'users', perms: ['users', 'system'], order: 30, icon: 'desktop', render: zeroPage });
+  S('operation', 'status', 'Status', 'system', statusPage, 10, 'chartline');
+  // its figures are /status's (live)
+  VG.subpage({ group: 'operation', id: 'bitrate', title: 'Bitrate', perm: 'system', perms: ['system', 'live'], order: 20, icon: 'traffic', render: bitratePage });
+  VG.subpage({ group: 'operation', id: 'firmware', title: 'Upgrade', perm: 'system', order: 30, icon: 'download', render: upgradePage });
   S('operation', 'maintenance', 'Maintenance', 'system', maintenancePage, 50, 'calendar');
   S('operation', 'mode', 'Mode', 'system', modePage, 60, 'operation');
   for (const [id, t, ord, ic] of [['export', 'Export', 70, 'floppy'], ['import', 'Import', 80, 'server'], ['reset', 'Factory reset', 90, 'stethoscope']]) {
     VG.subpage({ group: 'operation', id, title: t, perm: 'system', perms: ['system', 'users'], order: ord, icon: ic, render: configPart(id) });
   }
   // Logs at 100 (logs.js).
-  S('operation', 'power', 'Power', 'system', power, 110, 'alert');
   S('account', 'users', 'Users', 'users', users, 10, 'users');
   S('account', 'groups', 'Groups', 'users', groupsPage, 20, 'usersgroup');
-  S('account', 'password', 'System account', 'users', sysPassword, 30, 'user');
 
   // ---- the page -------------------------------------------------------------------------------
   // #/settings/<screen>/<sub-page>/...: the screen's frame (VG.frame) with

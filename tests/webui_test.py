@@ -666,6 +666,48 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: 8 channels chosen: the warning and a red Apply")
         if shots:
             c.shot(os.path.join(shots, "webui-mode-1280x800.png"))
+        # The menus as the screen's (docs/web.md): the pages it has, merged
+        # as it merges them; the ones it does not have send to where it went.
+        c.js("location.hash = '#/settings/operation/status'")
+        check(c.wait("document.querySelectorAll('.stiles .stile').length >= 9 &&"
+                     " [...document.querySelectorAll('.stile .shead')].some(e => e.textContent === 'CPU')", 10),
+              "browser: Operation > Status, the screen's tiles from /system/stats")
+        c.js("location.hash = '#/settings/operation/bitrate'")
+        check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Sub res') &&"
+                     " [...document.querySelectorAll('.pane p')].some(e => /^Total: /.test(e.textContent))", 10),
+              "browser: Operation > Bitrate, every channel and the total")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => /Channel info/.test(b.textContent)).click()")
+        check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Events')", 10),
+              "browser: ... Channel info's table")
+        c.js("location.hash = '#/settings/system/zero'")
+        check(c.wait("[...document.querySelectorAll('.pane h4')].map(e => e.textContent).join() === 'Web interface,Video stream' &&"
+                     " !document.querySelector('.row[data-path=\"web.listen\"]')", 10),
+              "browser: System > Zero channel: the web's pictures and the stream, the port left to Ports")
+        c.js("location.hash = '#/settings/account/users'")
+        check(c.wait("[...document.querySelectorAll('.pane button')].some(b => b.textContent === 'System account password')", 10),
+              "browser: Account > Users has the system account's password")
+        c.js("location.hash = '#/settings/operation/firmware'")
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'After the upgrade') &&"
+                     " /does not manage this system/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Operation > Upgrade, the screen's sections, not managed here")
+        c.js("location.hash = '#/settings/storage/raid'")
+        check(c.wait("/record onto it in Disk Manager/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Storage > RAID")
+        c.js("location.hash = '#/settings/network/lte'")
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'No modem found')", 10),
+              "browser: Network > LTE, no modem")
+        c.js("location.hash = '#/settings/system/general'")
+        check(c.wait("[...document.querySelectorAll('.pane')].some(e => /Synchronise with NTP/.test(e.textContent))", 10),
+              "browser: System > General has NTP, as the screen's")
+        for old, new in (("display/live", "display/osd"), ("system/web", "system/zero"), ("network/rtsp", "network/ports"),
+                         ("account/password", "account/users"), ("operation/power", "operation/status")):
+            c.js("location.hash = %s" % json.dumps("#/settings/" + old))
+            check(c.wait("location.hash === %s" % json.dumps("#/settings/" + new), 5),
+                  "browser: %s, gone from the screen's menus, opens %s" % (old, new))
+        c.js("document.getElementById('exit').click()")
+        check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
+              "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")
+        c.js("[...document.querySelectorAll('.ask.exit button')].find(b => b.textContent === 'Cancel').click()")
         caps = c.js("JSON.stringify([VG.lacks(1, 'talk'), VG.status.channels[0] && VG.status.channels[0].kind])")
         check(caps and json.loads(caps) == ["", "ip"], "browser: CAM1 is an IP camera, it may be talked to (%s)" % caps)
         if shots:

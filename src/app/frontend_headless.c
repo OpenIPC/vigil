@@ -11,6 +11,7 @@
 #include "frontend.h"
 #include "health.h"
 #include "log.h"
+#include "ui_bridge.h"
 
 #define STATUS_SECS 10
 
@@ -27,6 +28,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
 {
     time_t t0 = time(NULL), last = t0;
     uint64_t cursor = events_head();
+    ui_status_start();                  /* Operation -> Status's samples, for the API (status_json.c) */
     int hb = health_add("main loop", HEALTH_MAIN_MS);
     while (!*stop) {
         health_beat(hb);
@@ -49,5 +51,6 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
         if (run_secs > 0 && now - t0 >= run_secs) break;
     }
     health_del(hb);
+    ui_status_stop();
     return 0;
 }

@@ -592,6 +592,21 @@ static cJSON *status_json(void)
         cJSON_AddNumberToObject(o, "fps", st.fps);
         cJSON_AddNumberToObject(o, "main_kbps", st.main_kbps);
         cJSON_AddNumberToObject(o, "sub_kbps", st.sub_kbps);
+        /* Each stream's own, shown or not: [main, sub], null until known
+         * (Operation -> Bitrate's Main res and Sub res). */
+        cJSON *sa = cJSON_AddArrayToObject(o, "streams");
+        for (int k = 0; sa && k < 2; ++k) {
+            if (st.streams[k].codec == VG_CODEC_NONE || !st.streams[k].width) {
+                cJSON_AddItemToArray(sa, cJSON_CreateNull());
+                continue;
+            }
+            cJSON *x = cJSON_CreateObject();
+            cJSON_AddStringToObject(x, "codec", vg_codec_name(st.streams[k].codec));
+            cJSON_AddNumberToObject(x, "width", st.streams[k].width);
+            cJSON_AddNumberToObject(x, "height", st.streams[k].height);
+            cJSON_AddNumberToObject(x, "fps", st.streams[k].fps);
+            cJSON_AddItemToArray(sa, x);
+        }
         /* The camera's sound while it arrives: {codec, rate, channels}, or null. */
         if (st.audio.codec != VG_AUDIO_NONE) {
             cJSON *a = cJSON_AddObjectToObject(o, "audio");
