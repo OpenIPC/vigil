@@ -294,7 +294,7 @@
   async function quotaPage(pane) {
     const s = (await sections()).quota;
     const ch = await channelList();
-    let items = await VG.get('/config/quota'), stored = JSON.stringify(items);
+    let items = await VG.get('/config/quota');
     const hasSub = s.fields.some((f) => f.key === 'sub_max_gb');
     const box = h('div');
     pane.appendChild(box);
@@ -357,7 +357,6 @@
       const r = await VG.api('PUT', '/config/quota', items);
       if (!r.ok) { showErrors(pane, r); VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
       items = r.data;
-      stored = JSON.stringify(items);
       list();
       VG.toast('Saved', 'ok');
     }, () => VG.route()));
@@ -618,10 +617,12 @@
     }
     // DHCP on: the address fields greyed, showing what the lease gave.
     const lease = { address: st.address, netmask: st.netmask, gateway: st.gateway, dns1: (st.dns || [])[0], dns2: (st.dns || [])[1] };
+    const typed = {};                       // the static values, as stored or as typed since
+    for (const k of ['address', 'netmask', 'gateway', 'dns1', 'dns2']) { typed[k] = c[k] || ''; F[k].addEventListener('input', () => { if (!dhcp.checked) typed[k] = F[k].value; }); }
     const syncDhcp = () => {
       for (const k of ['address', 'netmask', 'gateway', 'dns1', 'dns2']) {
         F[k].disabled = dhcp.checked;
-        F[k].value = dhcp.checked ? lease[k] || '' : c[k] || '';
+        F[k].value = dhcp.checked ? lease[k] || '' : typed[k];
       }
     };
     dhcp.onchange = syncDhcp;
@@ -849,20 +850,30 @@
         const x = P[a][0], y = P[b][0];
         if (want[x] && want[x] === want[y]) { VG.toast(P[b][2] + ' and ' + P[a][2] + ' cannot both be on port ' + want[x], 'bad'); return; }
       }
-      // One at a time, those whose new port no other holds now first, so
-      // that one can move onto a port another leaves; this page's own last.
+      // The order, planned before anything is sent: a server goes once no
+      // other holds its new port any more. Two that would trade ports wait
+      // on each other: a free port in between, as the screen says. This
+      // page's own moves last (the page goes with it), so another that
+      // wants its port now is refused, not half saved.
+      const plan = [], cur = Object.assign({}, port);
       let left = P.filter(([sec]) => want[sec] !== port[sec] && sec !== 'web');
-      for (let pass = 0; left.length && pass < P.length; ++pass) {
-        for (const p of left.slice()) {
-          const [sec, k, label] = p;
-          const held = P.some(([o]) => o !== sec && port[o] === want[sec]);
-          if (held && pass < P.length - 1) continue;
-          const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, docs[sec], { [k]: withPort(docs[sec][k], k, want[sec]) }));
-          if (!r.ok) { VG.toast(label + ' port not saved: ' + VG.why(r), 'bad'); showErrors(pane, r); return; }
-          docs[sec] = r.data;
-          port[sec] = want[sec];
-          left = left.filter((x) => x !== p);
+      while (left.length) {
+        const p = left.find(([sec]) => !P.some(([o]) => o !== sec && cur[o] === want[sec]));
+        if (!p) {
+          const [a] = left, holder = P.find(([o]) => o !== a[0] && cur[o] === want[a[0]]);
+          VG.toast(holder && holder[0] === 'web' ? a[2] + ' wants the web server\'s port: move the web server first and save, then ' + a[2]
+            : 'Not saved: swapping two ports takes a free port in between', 'bad');
+          return;
         }
+        plan.push(p);
+        cur[p[0]] = want[p[0]];
+        left = left.filter((x) => x !== p);
+      }
+      for (const [sec, k, label] of plan) {
+        const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, docs[sec], { [k]: withPort(docs[sec][k], k, want[sec]) }));
+        if (!r.ok) { VG.toast(label + ' port not saved: ' + VG.why(r), 'bad'); showErrors(pane, r); return; }
+        docs[sec] = r.data;
+        port[sec] = want[sec];
       }
       if (want.web && want.web !== port.web) {
         const r = await VG.api('PUT', '/config/web', Object.assign({}, docs.web, { listen: withPort(docs.web.listen, 'listen', want.web) }));
@@ -1417,19 +1428,25 @@
       const [d, st, nas, rt, rec, sc] = await Promise.all([VG.api('GET', '/disks'), VG.api('GET', '/record/status'), VG.api('GET', '/storage/nas'),
         VG.api('GET', '/config/record_targets'), VG.api('GET', '/config/record'), VG.api('GET', '/storage/scan')]);
       if (!d.ok) { box.textContent = VG.why(d); return null; }
-      return { d: d.data, targets: (st.ok && st.data.targets) || [], shares: (nas.ok && nas.data.shares) || [], rt: rt.ok ? rt.data : [], rec: rec.ok ? rec.data : {},
+      // The targets' state is playback's (/record/status): without it they
+      // are the configuration's, so none is taken for Not used.
+      const targets = st.ok ? st.data.targets || [] : (rt.ok ? rt.data : []).map((x) => ({ id: x.id, disk: x.disk, path: x.path ? x.path + '/' + (x.dir || 'rec') : '',
+        role: x.role, group: x.group, state: '', limit_bytes: (x.size_gb || 0) * 1e9 }));
+      return { d: d.data, targets, shares: (nas.ok && nas.data.shares) || [], rt: rt.ok ? rt.data : [], rec: rec.ok ? rec.data : {},
         scan: sc.ok ? sc.data : {} };
     }
     // The rows, as the screen lists them: a target taken by one row only.
     function rows(X) {
       const all = X.d.disks, taken = new Set(), out = [];
       const target = (dev, ident, mnt) => {
-        const i = X.targets.findIndex((t, k) => !taken.has(k) && ((t.disk && ident && t.disk.toLowerCase() === ident.toLowerCase()) ||
+        const i = X.targets.findIndex((t, k) => !taken.has(k) && ((t.disk && ident && ident.includes(t.disk.toLowerCase())) ||
           (!t.disk && mnt && t.path && (t.path === mnt || t.path.startsWith(mnt + '/')))));
         if (i >= 0) taken.add(i);
         return i >= 0 ? X.targets[i] : null;
       };
-      const add = (d, f, part) => out.push({ d, f, part, t: f && !f.system ? target(f.name, identOf(f), f.mount) : null, name: (f || d).name, ident: f ? identOf(f) : '' });
+      // every name a target may know it by: its filesystem's uuid, its label, its device
+      const names = (f) => [f.uuid && 'uuid:' + f.uuid, f.label && 'label:' + f.label, 'dev:' + f.name].filter(Boolean).map((x) => x.toLowerCase());
+      const add = (d, f, part) => out.push({ d, f, part, t: f && !f.system ? target(f.name, names(f), f.mount) : null, name: (f || d).name, ident: f ? identOf(f) : '' });
       for (const d of all) {
         if (d.partition && d.parent) { if (!all.some((x) => !x.partition && x.name === d.parent)) add(d, d, false); continue; }
         if (d.partition) continue;
@@ -1440,7 +1457,7 @@
       }
       for (const sh of X.shares) {
         if (sh.type === 'ftp') continue;                    // uploaded to, never recorded onto
-        const t = target('', '', sh.mount);
+        const t = target('', [], sh.mount);
         if (!t && !sh.mounted) continue;
         out.push({ share: sh, t, name: sh.name, ident: sh.mount + '/rec' });
       }
@@ -1510,9 +1527,9 @@
       let msg = '';
       if (r.t) {
         const k = list.findIndex((x) => x.id === r.t.id);
-        if (k < 0) { VG.toast(what + ' is not in the settings any more', 'bad'); return reload(); }
+        if (k < 0) { VG.toast(what + ' is not in the settings any more', 'bad'); return reload(true); }
         if (role === 'none') { list.splice(k, 1); msg = what + ': no longer recorded onto'; }
-        else if (role === 'redundant') return reload();
+        else if (role === 'redundant') return reload(true);
         else { list[k].role = role; msg = what + ': ' + (role === 'read-only' ? 'read only (playback)' : 'recorded onto'); }
       } else if (role !== 'none') {
         let id = r.name.slice(0, 20), n = 2;
@@ -1521,13 +1538,13 @@
         if (r.ident[0] === '/') o.path = r.ident; else o.disk = r.ident;
         list.push(o);
         msg = what + ': ' + (role === 'read-only' ? 'read only (playback)' : 'recorded onto');
-      } else return reload();
+      } else return reload(true);
       const q = await VG.api('PUT', '/config/record_targets', list);
-      if (!q.ok) { VG.toast('Not saved: ' + VG.why(q), 'bad'); return reload(); }
+      if (!q.ok) { VG.toast('Not saved: ' + VG.why(q), 'bad'); return reload(true); }
       // the last one taken out: record.path would be it again
       if (!list.length && D.rec.path) await VG.api('PUT', '/config/record', Object.assign({}, D.rec, { path: '' }));
       VG.toast(msg, 'ok');
-      reload();
+      reload(true);
     }
     // A target's size limit (record_targets[].size_gb), opened from its capacity.
     function limit(t, name) {
@@ -1546,14 +1563,14 @@
           } } }, 'Save'))));
       gbIn.focus();
     }
-    async function reload() {
+    async function reload(force) {
       if (busy) return;
       busy = true;
       const X = await load();
       busy = false;
       if (!X) return;
-      // not redrawn under a choice being made
-      if (box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+      // not redrawn under a choice being made (the timer's), but after one
+      if (!force && box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
       draw(X);
       dbox.textContent = '';
       const r = await VG.api('GET', '/record/depth');
@@ -1635,8 +1652,8 @@
       for (const [t, label] of [['smart', 'SMART'], ['scan', 'Surface scan']])
         tabs.appendChild(h('button' + (tab === t ? '.on' : ''), { type: 'button', on: { click: () => { tab = t; show(); } } }, label));
     };
-    let timer = null, smartGen = 0;
-    function show() { drawTabs(); clearInterval(timer); timer = null; body.textContent = ''; if (tab === 'smart') smart(); else scanPage(); }
+    let timer = null, smartGen = 0, scanGen = 0;
+    function show() { drawTabs(); clearInterval(timer); clearTimeout(timer); timer = null; ++smartGen; ++scanGen; body.textContent = ''; if (tab === 'smart') smart(); else scanPage(); }
     sel.onchange = show;
 
     // ---- SMART ----
@@ -1699,8 +1716,10 @@
 
     // ---- the surface scan ----
     async function scanPage() {
-      const disk = sel.value;
+      const disk = sel.value, my = ++scanGen;
       const im = (await VG.api('GET', '/storage/scan/impact?disk=' + encodeURIComponent(disk))).data || {};
+      // another disk or tab chosen while asking: this one is not drawn
+      if (my !== scanGen || tab !== 'scan' || sel.value !== disk || !body.isConnected) return;
       const mode = h('select', [['read', 'Read'], ['verify', 'Verify (no data transfer)'], ['write', 'Write (erases the disk)']].map(([v, t]) => h('option', { value: v }, t)));
       const block = h('select', [64, 128, 256, 512, 1024, 2048].map((n) => h('option', { value: String(n) }, n + ' sectors')));
       block.value = '256';
@@ -1731,8 +1750,20 @@
       // what stops or moves while recording onto the disk is suspended
       const eff = () => [im.cameras_move && im.cameras_move.length ? camsList(im.cameras_move) + ' carr' + (im.cameras_move.length > 1 ? 'y' : 'ies') + ' on onto ' + (im.cameras_move.length > 1 ? 'their' : 'its') + ' group\'s other disks.' : '',
         im.cameras_stop && im.cameras_stop.length ? camsList(im.cameras_stop) + ' STOP' + (im.cameras_stop.length > 1 ? '' : 'S') + ' RECORDING meanwhile: ' + (im.cameras_stop.length > 1 ? 'their' : 'its') + ' group has no other disk.' : ''].filter(Boolean).join(' ');
+      // The range as typed: whole numbers, the end after the start; empty: the
+      // disk's start or end. Anything else is refused, never taken for 0.
+      const range = () => {
+        const a = start.value.trim(), b = end.value.trim();
+        if ((a && !/^\d+$/.test(a)) || (b && !/^\d+$/.test(b))) return null;
+        const s0 = a ? Number(a) : 0, e0 = b ? Number(b) : 0;
+        if (e0 && e0 <= s0) return null;
+        return { start: s0, end: e0 };
+      };
+      const rangeText = (r) => 'LBA ' + r.start.toLocaleString() + ' to ' + (r.end ? r.end.toLocaleString() : 'the end');
       async function begin(extra) {
-        const body2 = Object.assign({ disk, mode: mode.value, start: Number(start.value) || 0, end: Number(end.value) || 0, block: Number(block.value) }, extra);
+        const rg = range();
+        if (!rg) { VG.toast('Start and End LBA: whole numbers, the end after the start (empty: the disk\'s start, its end)', 'bad'); return; }
+        const body2 = Object.assign({ disk, mode: mode.value, start: rg.start, end: rg.end, block: Number(block.value) }, extra);
         if (mode.value === 'write') body2.compare = compare.checked;
         const r = await VG.api('POST', '/storage/scan', body2);
         if (!r.ok && r.status !== 202) { VG.toast('Not started: ' + VG.why(r), 'bad'); return; }
@@ -1745,8 +1776,9 @@
         if (d.managed === false) { VG.toast('Not started: vigild does not manage this system', 'bad'); return; }
         if (mode.value === 'write') {
           if (im.system || im.array || im.raid_member) { VG.toast(im.system ? disk + ' holds the system: it is never written' : disk + ' is in a RAID array: take it out of the array first', 'bad'); return; }
-          const k = whole.find((x) => x.name === disk) || {};
-          if (!await VG.ask({ title: 'Erase this disk and test it?', yes: 'Erase and test', body: h('p', disk + ': ' + (k.model || 'model unknown') + ', ' + gb(k.size) + '.' +
+          const k = whole.find((x) => x.name === disk) || {}, rg = range();
+          if (!rg) { VG.toast('Start and End LBA: whole numbers, the end after the start (empty: the disk\'s start, its end)', 'bad'); return; }
+          if (!await VG.ask({ title: 'Erase this disk and test it?', yes: 'Erase and test', body: h('p', disk + ': ' + (k.model || 'model unknown') + ', ' + gb(k.size) + ', ' + rangeText(rg) + '.' +
             ' Everything on it is lost: its partitions, files and recordings.' + (im.recorded ? ' Recording onto it stops now. ' + eff() : '') + (im.mounted ? ' It is unmounted first.' : '') +
             ' Afterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be undone.') })) return;
           begin({ confirm: disk });

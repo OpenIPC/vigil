@@ -165,7 +165,11 @@
   // #/playback/<camera>/<time> opens on that camera and day and plays from
   // then (AI's Play, a detection a few seconds before).
   function render(el, args) {
-    const want = args && /^\d+$/.test(args[0] || '') && /^\d+$/.test(args[1] || '') ? { cam: Number(args[0]), t: Number(args[1]) } : null;
+    // a link's camera one there is, its time one a recording can have (2001 to 2100)
+    const linkCam = Number(args && args[0]), linkT = Number(args && args[1]);
+    const maxCh = Math.max(16, ((VG.status && VG.status.channels) || []).length);
+    const want = args && /^\d+$/.test(args[0] || '') && /^\d+$/.test(args[1] || '') && linkCam >= 1 && linkCam <= maxCh &&
+      linkT >= 978307200 && linkT < 4102444800 ? { cam: linkCam, t: linkT } : null;
     // the cameras with a name where the status says (a user with playback
     // but not live sees none: CAM1 to CAM16 then)
     const chans = ((VG.status && VG.status.channels) || []).filter((c) => c.status !== 'empty');
@@ -212,7 +216,7 @@
     const zoomSel = h('select', { title: 'The timeline\'s span' }, [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']].map(([v, t]) => h('option', { value: String(v) }, t)));
     const goto = h('input', { placeholder: 'HH:MM[:SS]', size: 8, title: 'Go to a time of this day' });
     const snapBtn = h('button', { type: 'button', title: 'Snapshot: the picture now, as a file' }, icon('camera'));
-    const clip = { a: null, b: null };
+    const clip = { a: null, b: null, cam: 0, stream: '' };
     const pics = h('div.pics');
     const segs = h('div', { style: { marginTop: '8px' } });
     el.appendChild(h('div.pb',
@@ -275,8 +279,10 @@
       const p = (t) => pctOf(t) + '%';
       for (const s of spans) {
         if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
-        if (filter.value === 'event' && !(s.events || []).length) continue;
-        bar.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
+        // as the screen's filter: the recording for All and Continuous,
+        // the events of the kinds chosen, nothing else
+        if (filter.value === 'all' || filter.value === 'continuous')
+          bar.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
         if (filter.value === 'continuous') continue;
         for (const e of (s.events || []).filter(evShown)) {
           bar.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
@@ -512,7 +518,8 @@
       if (!sb || my !== playGen) return;
       video.currentTime = Math.max(0, t - base) / cur.k;
       video.playbackRate = S / cur.k;
-      video.play().catch(() => { /* muted: allowed */ });
+      // with sound where the browser lets a page start it so, else muted
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
       lag = null;
     }
 
@@ -668,6 +675,8 @@
     };
     const reload = () => {
       VG.store('pb-cam', camNo);
+      clip.a = clip.b = null;                 // the clip was another camera's or stream's
+      saveBtn.classList.add('hidden');
       meas = { main: fresh(), sub: fresh(), bw: Infinity };
       chBtns.forEach((b, i) => { const on = list[i].camera === camNo; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
       reset(); loadDays(); loadDay();
@@ -706,27 +715,28 @@
     const volSet = () => { VG.store('pb-vol', Number(vol.value)); video.volume = Number(vol.value) / 100; video.muted = Number(vol.value) === 0; };
     vol.oninput = volSet;
     video.volume = Number(vol.value) / 100;
+    video.muted = Number(vol.value) === 0;
     // The clip: its start, then its end; Save backs it up to a disk or a
     // share of the recorder (as the screen's), or downloads it here.
     clipBtn.onclick = () => {
       const t = (sb || soft) && base ? Math.floor(recNow()) : null;
       if (t == null) { VG.toast('Play first: the clip starts and ends where it plays', 'bad'); return; }
-      if (clip.a == null || clip.b != null) { clip.a = t; clip.b = null; } else clip.b = t;
+      if (clip.a == null || clip.b != null || clip.cam !== Number(cam.value) || clip.stream !== shown()) { clip.a = t; clip.b = null; clip.cam = Number(cam.value); clip.stream = shown(); } else clip.b = t;
       clipBtn.classList.toggle('on', clip.b == null);
       saveBtn.classList.toggle('hidden', clip.b == null);
       drawBar();
     };
     saveBtn.onclick = async () => {
       if (clip.a == null || clip.b == null) { VG.toast('Save: set the start and the end first', 'bad'); return; }
-      const from = Math.min(clip.a, clip.b), to = Math.max(clip.a, clip.b) + 1;
+      const from = Math.min(clip.a, clip.b), to = Math.max(clip.a, clip.b) + 1, ccam = clip.cam, cst = clip.stream;
       const d = await VG.api('GET', '/backup/destinations');
       const dest = d.ok && (d.data.destinations || []).find((x) => x.usable);
-      const href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + shown() + '&from=' + from + '&to=' + to;
+      const href = '/api/v1/record/export.mp4?camera=' + ccam + '&stream=' + cst + '&from=' + from + '&to=' + to;
       const yes = dest && VG.can('backup') && await VG.ask({ title: 'Save the clip?', yes: 'Back up', body: h('div',
-        h('p', 'CAM' + cam.value + ', ' + hms(new Date(from * 1000)) + ' to ' + hms(new Date(to * 1000)) + ', to ' + dest.label + '.'),
+        h('p', 'CAM' + ccam + ', ' + hms(new Date(from * 1000)) + ' to ' + hms(new Date(to * 1000)) + ', to ' + dest.label + '.'),
         h('p', 'Or ', h('a', { href }, 'download it to this computer'), '.')) });
       if (yes) {
-        const r = await VG.api('POST', '/backup/jobs', { cameras: [Number(cam.value)], from, to, stream: shown(), dest: dest.id });
+        const r = await VG.api('POST', '/backup/jobs', { cameras: [ccam], from, to, stream: cst, dest: dest.id });
         VG.toast(r.ok ? 'Backing up a range from here: Backup > Jobs' : 'The backup cannot start: ' + VG.why(r), r.ok ? 'ok' : 'bad');
       } else if (!dest || !VG.can('backup')) location.href = href;
       clip.a = clip.b = null;

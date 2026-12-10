@@ -28,7 +28,6 @@
   const when = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length ? ': ' + r.data.errors.map((e) => e.message).join('; ') : '');
   const nCh = () => { const s = VG.status || {}; return Math.max((s.platform && s.platform.max_channels) || 0, (s.channels || []).length, 1); };
-  const ipCams = () => ((VG.status || {}).channels || []).map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.kind !== 'analog' && (x.c.url || x.c.host));
   // The ranges the screen offers, ending now.
   function range(sel) {
     const now = Math.floor(Date.now() / 1000), mid = new Date(); mid.setHours(0, 0, 0, 0);
@@ -39,20 +38,26 @@
 
   // ---- Detection ----------------------------------------------------------------------------
   async function detPage(pane) {
-    const cams = ipCams();
-    if (!cams.length) { pane.appendChild(h('p.muted', (VG.status && (VG.status.channels || []).some((c) => c.kind === 'analog')) ? 'No IP camera yet: analog inputs have no camera detection.' : 'No camera yet: add one under Camera.')); return; }
+    // The cameras set up (the configuration: this page's permission, not
+    // the live status, which a user without live does not get); an analog
+    // input has no camera detection.
+    const cfg = await VG.get('/config/cameras');
+    const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol && x.c.protocol !== 'capture');
+    if (!cams.length) { pane.appendChild(h('p.muted', cfg.some((c) => c.protocol === 'capture') ? 'No IP camera yet: analog inputs have no camera detection.' : 'No camera yet: add one under Camera.')); return; }
     const pick = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
     const line = h('span.muted');
     const left = h('div.ai-kinds'), right = h('div.ai-draw');
     pane.appendChild(h('div.acts', h('span.muted', 'Camera'), pick, h('button', { type: 'button', on: { click: () => reread() } }, icon('search'), ' Read again'), line));
     pane.appendChild(h('div.ai-det', left, right));
     pane.appendChild(h('p.muted', 'The cameras detect on their own chips; the recorder only sets them and takes their events. Save writes to the camera (after asking) and reads it back.'));
-    let cur = null, want = null, read = null, tool = 'motion', sel = -1, img = null, gen = 0;
+    let cur = null, want = null, read = null, tool = 'motion', sel = -1, img = null, gen = 0, readCh = 0;
     const dirty = () => want && read && JSON.stringify(want) !== JSON.stringify(read);
     async function load(cached) {
       const my = ++gen, ch = Number(pick.value);
       line.textContent = 'Asking the camera...';
       left.textContent = right.textContent = '';
+      cur = want = read = null;
+      readCh = 0;
       const r = await VG.api('GET', '/channels/' + ch + '/detection' + (cached ? '?cached=1' : ''));
       if (my !== gen) return;
       if (!r.ok) { line.textContent = errText(r); cur = null; return; }
@@ -64,6 +69,7 @@
           ? 'This camera has no detection settings vigil can set.' + (cur.error ? ' ' + cur.error : '') : 'The camera could not be read.' + (cur.error ? ' ' + cur.error : '')));
         return;
       }
+      readCh = ch;
       read = JSON.parse(JSON.stringify(cur.settings || {}));
       want = JSON.parse(JSON.stringify(read));
       want.enabled = want.enabled || [];
@@ -248,14 +254,19 @@
       row[c] = drag.on ? '1' : '0';
       want.motion_region[r] = row.join('');
     }
+    // The move a whole shape may make: no point past the picture's edges.
+    const inside = (pts, dx, dy) => {
+      const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+      return [Math.max(-Math.min(...xs), Math.min(1 - Math.max(...xs), dx)), Math.max(-Math.min(...ys), Math.min(1 - Math.max(...ys), dy))];
+    };
     cv.onmousemove = (e) => {
       if (!drag) return;
       const p = at(e);
       if (drag.kind === 'cells') cellSet(p);
       else if (drag.kind === 'end') drag.l[drag.end] = p;
-      else if (drag.kind === 'line') { const dx = p[0] - drag.from[0], dy = p[1] - drag.from[1]; drag.l.a = [drag.a[0] + dx, drag.a[1] + dy]; drag.l.b = [drag.b[0] + dx, drag.b[1] + dy]; }
+      else if (drag.kind === 'line') { const [dx, dy] = inside([drag.a, drag.b], p[0] - drag.from[0], p[1] - drag.from[1]); drag.l.a = [drag.a[0] + dx, drag.a[1] + dy]; drag.l.b = [drag.b[0] + dx, drag.b[1] + dy]; }
       else if (drag.kind === 'corner') drag.f[drag.k] = p;
-      else if (drag.kind === 'field') { const dx = p[0] - drag.from[0], dy = p[1] - drag.from[1]; drag.pts.forEach((q, k) => { drag.f[k] = [q[0] + dx, q[1] + dy]; }); }
+      else if (drag.kind === 'field') { const [dx, dy] = inside(drag.pts, p[0] - drag.from[0], p[1] - drag.from[1]); drag.pts.forEach((q, k) => { drag.f[k] = [q[0] + dx, q[1] + dy]; }); }
       paint();
     };
     const up = () => {
@@ -266,9 +277,10 @@
     pane.appendChild(F.saveBar(async () => {
       if (!want || !dirty()) { VG.toast('Nothing changed', 'ok'); return; }
       if (!VG.can('cameras')) { VG.toast('Changing a camera\'s detection needs the cameras permission', 'bad'); return; }
-      if (!await VG.ask({ title: 'Write to the camera?', yes: 'Write to the camera', body: h('p', 'CAM' + pick.value + '\'s own detection settings change.') })) return;
+      if (!await VG.ask({ title: 'Write to the camera?', yes: 'Write to the camera', body: h('p', 'CAM' + readCh + '\'s own detection settings change.') })) return;
       line.textContent = 'Writing...';
-      const r = await VG.api('PUT', '/channels/' + pick.value + '/detection', { settings: want });
+      if (!readCh || readCh !== Number(pick.value)) { VG.toast('Still reading the camera', 'bad'); return; }
+      const r = await VG.api('PUT', '/channels/' + readCh + '/detection', { settings: want });
       if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.why(r)) ? 'The camera is busy: try again' : errText(r), 'bad'); line.textContent = ''; return; }
       VG.toast(r.data.verified === false ? 'Written; the camera kept its own: ' + (r.data.mismatch || []).join(', ') : 'Saved', r.data.verified === false ? 'bad' : 'ok');
       load(true);
@@ -326,11 +338,14 @@
   async function searchPage(pane) {
     const all = Array.from({ length: nCh() }, (_, i) => i + 1).filter((n) => (((VG.status || {}).channels || [])[n - 1] || {}).running !== false);
     const chips = camChips(all);
-    const kinds = new Set(KINDS.map((k) => k[0]).concat(['plate']));
+    // every kind a camera reports (the search's), not only those set here
+    const SK = [['motion', 'Motion'], ['human', 'Person'], ['face', 'Face'], ['vehicle', 'Vehicle'], ['line_crossing', 'Line crossed'], ['intrusion', 'Intrusion'],
+      ['animal', 'Animal'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other'], ['plate', 'Plate']];
+    const kinds = new Set(SK.map((k) => k[0]));
     const kb = h('span.chpick');
     const drawK = () => {
       kb.textContent = '';
-      for (const [k, t] of KINDS.concat([['plate', 'Plate']])) kb.appendChild(h('button' + (kinds.has(k) ? '.on' : ''), { type: 'button', on: { click: () => { if (kinds.has(k)) kinds.delete(k); else kinds.add(k); drawK(); } } }, t));
+      for (const [k, t] of SK) kb.appendChild(h('button' + (kinds.has(k) ? '.on' : ''), { type: 'button', on: { click: () => { if (kinds.has(k)) kinds.delete(k); else kinds.add(k); drawK(); } } }, t));
     };
     drawK();
     const rng = h('select', RANGES.map(([v, t]) => h('option', { value: v }, t)));
@@ -345,8 +360,11 @@
       const [from, to] = range(rng.value), cams = chips.list();
       out.textContent = '';
       found = [];
+      bk.disabled = true;
+      if (!kinds.size) { out.appendChild(h('p.st-warn', 'Choose a kind first.')); return; }
+      if (!cams.length) { out.appendChild(h('p.st-warn', 'Choose a camera first.')); return; }
       for (const c of chips.every() ? [null] : cams) {
-        const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + to + (c ? '&camera=' + c : '') + (kinds.size < KINDS.length + 1 ? '&type=' + [...kinds].join(',') : '') + '&limit=210');
+        const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + to + (c ? '&camera=' + c : '') + (kinds.size < SK.length ? '&type=' + [...kinds].join(',') : '') + '&limit=210');
         if (!r.ok) { out.appendChild(h('p.st-bad', r.status === 503 ? 'The events cannot be read here.' : VG.why(r))); return; }
         found = found.concat(r.data.events || []);
       }
@@ -388,10 +406,12 @@
     const rng = h('select', [['today', 'Today, by hour', 'hour'], ['day', 'Last 24 hours, by hour', 'hour'], ['week', 'Last 7 days', 'day'], ['month', 'Last 30 days', 'day']]
       .map(([v, t, b]) => h('option', { value: v, dataset: { b } }, t)));
     const out = h('div');
-    pane.append(h('div.acts', rng, h('button', { type: 'button', on: { click: () => draw() } }, icon('search'), ' Refresh')), out);
+    const camSel = h('select', h('option', { value: '' }, 'All cameras'), Array.from({ length: nCh() }, (_, i) => h('option', { value: String(i + 1) }, 'CAM' + (i + 1))));
+    camSel.onchange = () => draw();
+    pane.append(h('div.acts', rng, camSel, h('button', { type: 'button', on: { click: () => draw() } }, icon('search'), ' Refresh')), out);
     async function draw() {
       const [from, to] = range(rng.value), b = rng.selectedOptions[0].dataset.b;
-      const r = await VG.api('GET', '/ai/stats?from=' + from + '&to=' + to + '&bucket=' + b);
+      const r = await VG.api('GET', '/ai/stats?from=' + from + '&to=' + to + '&bucket=' + b + (camSel.value ? '&camera=' + camSel.value : ''));
       out.textContent = '';
       if (!r.ok) { out.appendChild(h('p.st-bad', r.status === 503 ? 'The events cannot be counted here.' : VG.why(r))); return; }
       const d = r.data;

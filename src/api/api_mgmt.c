@@ -688,10 +688,11 @@ static int disks(struct mg_connection *conn, const char *m)
         cJSON_AddBoolToObject(o, "raid", d[i].raid);
         cJSON_AddStringToObject(o, "array", d[i].array);
         /* A whole disk's SMART verdict as last read (Disk Manager's Health:
-         * nothing is read from the drive here), null when never read. */
+         * nothing is read from the drive here): "unknown" for a drive read
+         * that has no SMART, null when never read. */
         time_t when;
-        if (!d[i].is_part && si && mgmt_smart_cached(d[i].name, si, &when) == 0 && si->available)
-            cJSON_AddStringToObject(o, "health", smart_verdict_name(si->verdict));
+        if (!d[i].is_part && si && mgmt_smart_cached(d[i].name, si, &when) == 0)
+            cJSON_AddStringToObject(o, "health", si->available ? smart_verdict_name(si->verdict) : "unknown");
         else if (!d[i].is_part)
             cJSON_AddNullToObject(o, "health");
         cJSON_AddItemToArray(a, o);

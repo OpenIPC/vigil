@@ -628,7 +628,7 @@
     function build() {
       if (ptzStop) { ptzStop(); ptzStop = null; }
       talkStop();
-      for (const t of tiles) t.player.reset();
+      for (const t of tiles) { t.player.reset(); if (t.panelClose) t.panelClose(); }
       tiles.length = 0;
       grid.textContent = '';
       builtCount = count();
@@ -757,14 +757,15 @@
 
     // A panel over a tile (UTC Control, Color), closed by its Close or Esc.
     function tilePanel(t, title) {
-      if (t.panel) t.panel.remove();
+      if (t.panelClose) t.panelClose();       // the one before, its Escape listener with it
       const body = h('div');
-      const close = () => { if (t.panel === p) t.panel = null; p.remove(); document.removeEventListener('keydown', key); };
+      const close = () => { if (t.panel === p) { t.panel = null; t.panelClose = null; } p.remove(); document.removeEventListener('keydown', key); };
       const key = (e) => { if (e.key === 'Escape') close(); };
       const p = h('div.tpanel', { on: { dblclick: (e) => e.stopPropagation(), click: (e) => e.stopPropagation(), contextmenu: (e) => e.stopPropagation() } },
         h('div.acts', h('b', title + ': CAM' + t.cam), h('span.sp'), h('button', { type: 'button', on: { click: close } }, 'Close')), body);
       document.addEventListener('keydown', key);
       t.panel = p;
+      t.panelClose = close;
       t.el.appendChild(p);
       return { body, close };
     }
@@ -1009,6 +1010,7 @@
     }
     return () => {
       menuClose();
+      for (const t of tiles) if (t.panelClose) t.panelClose();
       closed = true;
       if (ptzStop) ptzStop();
       talkStop();
