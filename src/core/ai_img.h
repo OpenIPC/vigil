@@ -132,6 +132,13 @@ void ai_img_save(ai_img_store_t *s, int force, int64_t now_ms);
  * pictures hold already. *share (may be NULL): the whole share. */
 uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share);
 
+/* Whether "only `limit` of the share's `share` free beside the pool" is
+ * worth logging again after it was told with `told_limit` and
+ * `told_share` (0: not told): the share changed (images_pct, or the disk
+ * did), or the room moved by a tenth or more; the free space moves by a
+ * MiB from one look to the next, and those are not. */
+int ai_img_retell(uint64_t told_limit, uint64_t told_share, uint64_t limit, uint64_t share);
+
 /* ---- the running vigild ------------------------------------------------------------------- */
 
 typedef struct {

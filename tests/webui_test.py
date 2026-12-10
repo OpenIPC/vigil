@@ -448,7 +448,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
         # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
         if "h265" not in codecs and c.js("VG.hevcAvailable()"):
+            # the buttons add and take out cameras (up to four, as the screen's): CAM2 alone
             c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
             c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
             c.js("(() => { const b = document.querySelector('.pb-bar');"
                  " const s = [...b.querySelectorAll('.sp-rec')].pop();"
@@ -609,7 +611,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
         check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === '10.9.9.9/24')"),
               "browser: the alias listed, to be saved")
-        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save IP aliases').click()")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")      # the page's Save, as on the screen
         msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(d => /manage/.test(d.textContent));"
                      " return d && d.textContent; })()", 10)
         check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
@@ -635,22 +637,26 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " s.dispatchEvent(new Event('change')); })()")
         moved = c.js("['sub', 'snap'].map(k => document.querySelector('select[data-ch=\"2\"][data-col=\"' + k + '\"]').value).join(',')")
         check(moved == "1,1", "browser: CAM2's sub-stream and snapshots go along with its main stream (%s)" % moved)
-        # the second target's size limit
-        c.js("(() => { const i = document.querySelector('input[data-target=\"second\"]'); i.value = '25';"
-             " i.dispatchEvent(new Event('change')); })()")
         if shots:
             c.shot(os.path.join(shots, "webui-disk-groups-1280x800.png"))
         c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
         def size_of(tid):
             t = [x for x in (file_config().get("record_targets") or []) if x.get("id") == tid]
             return t[0].get("size_gb", 0) if t else None
-        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
-              "browser: second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         def other():
             g = [x for x in (file_config().get("record_groups") or []) if x.get("name") == "other"]
             return g and g[0]
         check(wait_for(lambda: other() and other().get("cameras") == "2" and other().get("sub") == "2" and
                        other().get("snap") == "2", 5), "browser: saved, CAM2's streams and snapshots in other (%s)" % other())
+        # a target's size limit: Disk Manager's Capacity link, as on the screen
+        c.js("location.hash = '#/settings/storage/disks'")
+        c.wait("[...document.querySelectorAll('.pane tbody tr')].some(r => r.firstChild && /^second/.test(r.firstChild.textContent) && r.querySelector('a'))", 10)
+        c.js("[...document.querySelectorAll('.pane tbody tr')].find(r => r.firstChild && /^second/.test(r.firstChild.textContent)).querySelector('td:nth-child(2) a').click()")
+        c.wait("[...document.querySelectorAll('.pane h4')].some(x => /Size limit: second/.test(x.textContent))", 5)
+        c.js("(() => { const i = [...document.querySelectorAll('.pane .row')].find(r => /Size limit \\(GB\\)/.test(r.textContent)).querySelector('input');"
+             " i.value = '25'; [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: size_of("second") == 25, 5) and not size_of("main"),
+              "browser: Disk Manager, second's size limit saved, 25 GB; main none (%s, %s)" % (size_of("second"), size_of("main")))
         mg = [x for x in (file_config().get("record_groups") or []) if x.get("name") != "other"]
         check(mg and mg[0].get("snap") == "", "browser: the other channels' snapshots left at Default (%s)" % mg)
         c.js("VG.api('PUT', '/config/record_groups', []).then(() => VG.api('PUT', '/config/record_targets', []))")
@@ -838,6 +844,50 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
               "browser: Ethernet's Status and Settings")
+        # Playback of two cameras at once, the screen's 2x2 (up to four)
+        c.js("location.hash = '#/playback'")
+        c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
+        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').classList.contains('on');"
+             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
+              "browser: Playback, two cameras: two tiles, a track each")
+        c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
+        c.js("(() => { const b = document.querySelector('.pb-bar'); const s = [...b.querySelectorAll('.sp-rec')].pop();"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+        # each tile's recording time (data-t, the page's tick): both there,
+        # within 2 s of each other, both moving on
+        tt = "JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => t.dataset.t === undefined || t.dataset.t === '' ? null : +t.dataset.t))"
+        both = lambda: (lambda v: v and len(v) == 2 and None not in v and abs(v[0] - v[1]) <= 2)(json.loads(c.js(tt) or "null"))
+        t0 = json.loads(c.js(tt) or "null") if wait_for(both, 25) else None
+        time.sleep(3)
+        t1 = json.loads(c.js(tt) or "null")
+        check(t0 and t1 and both() and all(y > x + 0.5 for x, y in zip(t0, t1)),
+              "browser: ... both play from the same time, on one clock (%s -> %s)" % (t0, t1))
+        c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
+        check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
+        # Paused, a camera taken out: the one left stays paused (Pause is the page's)
+        c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
+        time.sleep(1)
+        c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+        one = lambda: (lambda v: v and len(v) == 1 and v[0] is not None)(json.loads(c.js(tt) or "null"))
+        p0 = json.loads(c.js(tt) or "null") if wait_for(one, 15) else None
+        time.sleep(3)
+        p1 = json.loads(c.js(tt) or "null")
+        check(p0 and p1 and abs(p1[0] - p0[0]) < 0.3, "browser: ... paused, a camera taken out: the other stays paused (%s -> %s)" % (p0, p1))
+        c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
+        # Menu after a long page scrolled to its end: Menu's cards at the top
+        c.js("location.hash = '#/settings/operation/logs/alarms'")
+        time.sleep(1.5)
+        c.js("(() => { document.getElementById('main').scrollTop = 1e6; for (const x of document.querySelectorAll('.pane')) x.scrollTop = 1e6;"
+             " window.scrollTo(0, 1e6); })()")
+        c.js("[...document.querySelectorAll('#nav a')].find(a => a.getAttribute('href') === '#/menu').click()")
+        c.wait("!!document.querySelector('.menu .card')", 5)
+        time.sleep(0.5)
+        top = c.js("JSON.stringify([Math.round(document.querySelector('.menu .card').getBoundingClientRect().top),"
+                   " document.getElementById('main').scrollTop, window.scrollY,"
+                   " Math.round(document.getElementById('main').getBoundingClientRect().top)])")
+        t = json.loads(top) if top else [9999, 0, 0, 0]
+        check(t[0] < 300 and t[2] == 0, "browser: Menu after a page scrolled down: its cards at the top (card %s, main %s, window %s, main at %s)" % tuple(t))
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

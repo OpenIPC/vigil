@@ -159,258 +159,95 @@
   const MSE_RATE_MAX = 16;    // browsers' playbackRate stops about there: past it the fragments are re-timed
   const LAG_WIN = 2.0;        // s of wall time a lag is judged over
 
-  // Laid out as the screen's (ui_play.c): the picture with the month and
-  // the channels at its right, the controls and the day's timeline under
-  // them; the camera's pictures and the day's files below, as a page.
-  // #/playback/<camera>/<time> opens on that camera and day and plays from
-  // then (AI's Play, a detection a few seconds before).
-  function render(el, args) {
-    // a link's camera one there is, its time one a recording can have (2001 to 2100)
-    const linkCam = Number(args && args[0]), linkT = Number(args && args[1]);
-    const maxCh = Math.max(16, ((VG.status && VG.status.channels) || []).length);
-    const want = args && /^\d+$/.test(args[0] || '') && /^\d+$/.test(args[1] || '') && linkCam >= 1 && linkCam <= maxCh &&
-      linkT >= 978307200 && linkT < 4102444800 ? { cam: linkCam, t: linkT } : null;
-    // the cameras with a name where the status says (a user with playback
-    // but not live sees none: CAM1 to CAM16 then)
-    const chans = ((VG.status && VG.status.channels) || []).filter((c) => c.status !== 'empty');
-    const list = chans.length ? chans : Array.from({ length: 16 }, (_, i) => ({ camera: i + 1 }));
-    let camNo = Number(VG.load('pb-cam', 1));
-    if (want) camNo = want.cam;
-    else if (!list.some((c) => c.camera === camNo)) camNo = list.length ? list[0].camera : 1;
-    const cam = { get value() { return String(camNo); } };
-    const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
-      on: { click: () => { camNo = c.camera; reload(); } } }, String(c.camera)));
-    const stream = h('select', { title: 'Stream' }, h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
-    const shown = () => stream.value;
-    let day = ymd(want ? new Date(want.t * 1000) : new Date()), month = new Date(day + 'T00:00');
-    month.setDate(1);
-    const calMon = h('span'), calDays = h('div.days');
-    const cal = h('div.cal', h('div.mon',
-      h('button', { type: 'button', title: 'Previous month', on: { click: () => { month.setMonth(month.getMonth() - 1); loadDays(); } } }, icon('back')),
-      calMon,
-      h('button', { type: 'button', title: 'Next month', on: { click: () => { month.setMonth(month.getMonth() + 1); loadDays(); } } }, icon('next'))), calDays);
-    let speedI = 0;
-    const speedL = h('span', { style: { minWidth: '2.5em', textAlign: 'center' } }, '1x');
-    const modeL = h('span.muted', { style: { fontSize: '12px' } });
-    const setSpeed = (d) => {
-      speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d)); speedL.textContent = SPEEDS[speedI] + 'x';
-      lag = null;
-      replan();
-    };
-    const clock = h('span.clock');
-    const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file', class: 'muted' }, icon('download'), ' 10 min');
+  // Fragments' times divided by k, in place (MSE past MSE_RATE_MAX).
+  function retime(u, k) {
+    if (k === 1) return;
+    boxes(u, 0, u.length, (t, a, b) => {
+      if (t !== 'moof') return true;
+      boxes(u, a + 8, b, (tt, ta, tb) => {
+        if (tt !== 'traf') return true;
+        const tfhd = child(u, ta + 8, tb, 'tfhd'), tfdt = child(u, ta + 8, tb, 'tfdt'), trun = child(u, ta + 8, tb, 'trun');
+        const put = (i, v) => { u[i] = v >>> 24; u[i + 1] = (v >>> 16) & 255; u[i + 2] = (v >>> 8) & 255; u[i + 3] = v & 255; };
+        if (tfdt) {
+          if (u[tfdt[0] + 8] === 1) {
+            const v = Math.round((be32(u, tfdt[0] + 12) * 4294967296 + be32(u, tfdt[0] + 16)) / k);
+            put(tfdt[0] + 12, Math.floor(v / 4294967296)); put(tfdt[0] + 16, v % 4294967296);
+          } else put(tfdt[0] + 12, Math.round(be32(u, tfdt[0] + 12) / k));
+        }
+        if (tfhd) {
+          const hf = be32(u, tfhd[0] + 8) & 0xffffff;
+          let at = tfhd[0] + 16;
+          if (hf & 1) at += 8;
+          if (hf & 2) at += 4;
+          if (hf & 8) put(at, Math.max(1, Math.round(be32(u, at) / k)));
+        }
+        if (trun) {
+          const rf = be32(u, trun[0] + 8) & 0xffffff, c = be32(u, trun[0] + 12);
+          let p = trun[0] + 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0);
+          for (let i = 0; i < c; ++i) {
+            if (rf & 0x100) { put(p, Math.max(1, Math.round(be32(u, p) / k))); p += 4; }
+            if (rf & 0x200) p += 4;
+            if (rf & 0x400) p += 4;
+            if (rf & 0x800) { put(p, Math.round((be32(u, p) | 0) / k)); p += 4; }
+          }
+        }
+        return true;
+      });
+      return true;
+    });
+  }
+
+
+  const fresh = () => ({ fps: 25, gop: 0, lastKey: -1, bps: 0, cap: Infinity });
+  const playable = (codecs) => !!window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"');
+  const codecName = (codecs) => (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs);
+
+  // One tile's player: a camera's recording into its <video> (MSE) or the
+  // software decoder's canvas, from a time, at the page's speed. Its own
+  // measures (pictures a second, GOP, bytes a second, what the decoder
+  // keeps up with) choose every picture or keyframes, as one camera did.
+  // o: { speed() -> S, stream() -> 'main' | 'sub', paused() -> the page's
+  // Pause, mode(m), say(text) }
+  function Tile(cam, holder, o) {
+    const T = { cam, holder };
     const video = h('video', { muted: true, playsInline: true, controls: false });
     video.muted = true;
     const msg = h('div.msg.muted');
-    const bar = h('div.pb-bar', { title: 'Click to play from there' });
-    const hours = h('div.hours', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map((x) => h('span', { style: { left: (x / 24 * 100) + '%' } }, pad(x) + ':00')));
-    const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
-    const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { reset(); msg.textContent = ''; cursor.style.display = 'none'; } } }, icon('stop'));
-    const prevBtn = h('button', { type: 'button', title: 'Previous: the recording before' }, '|◀');
-    const nextBtn = h('button', { type: 'button', title: 'Next: the recording after' }, '▶|');
-    const vol = h('input', { type: 'range', min: 0, max: 100, value: VG.load('pb-vol', 80), title: 'Sound (at 1x)', style: { width: '80px' } });
-    const clipBtn = h('button', { type: 'button', title: 'Clip: the start here, then the end; Save keeps it' }, '✂');
-    const saveBtn = h('button.hidden', { type: 'button', title: 'Save the clip' }, icon('floppy'), ' Save');
-    const filter = h('select', { title: 'What the timeline shows' }, [['all', 'All'], ['continuous', 'Continuous'], ['event', 'Event'], ['motion', 'Motion'],
-      ['human', 'Human'], ['vehicle', 'Vehicle'], ['animal', 'Animal'], ['alarm_input', 'Alarm']].map(([v, t]) => h('option', { value: v }, t)));
-    const zoomSel = h('select', { title: 'The timeline\'s span' }, [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']].map(([v, t]) => h('option', { value: String(v) }, t)));
-    const goto = h('input', { placeholder: 'HH:MM[:SS]', size: 8, title: 'Go to a time of this day' });
-    const snapBtn = h('button', { type: 'button', title: 'Snapshot: the picture now, as a file' }, icon('camera'));
-    const clip = { a: null, b: null, cam: 0, stream: '' };
-    const pics = h('div.pics');
-    const segs = h('div', { style: { marginTop: '8px' } });
-    el.appendChild(h('div.pb',
-      h('div.view', video, msg),
-      h('div.side', cal, h('span.lbl', 'Channel:'), h('div.acts.chpick', { style: { margin: '0' } }, chBtns)),
-      h('div.ctl', playBtn, stopBtn,
-        h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
-        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL, prevBtn, nextBtn,
-        h('span.sep'), icon('volume'), vol, h('span.sep'), clipBtn, saveBtn, snapBtn,
-        h('span.sep'), stream, filter, zoomSel, goto, h('span.sep'), dl, clock),
-      h('div.tl', hours, bar),
-      h('div.below', pics, segs)));
-
-    let soft = null;           // the software H.265 player, when the browser has none
+    holder.append(video, msg, h('span.tname', 'CAM' + cam));
+    T.video = video;
+    T.msg = msg;
+    let soft = null;
     // What is playing: the stream, keyframes only or every picture, and
     // the re-timing k (MSE: the fragments' times divided by k so that the
     // browser's playbackRate stays within MSE_RATE_MAX; the clock is
     // base + currentTime * k).
     let cur = { stream: 'main', keys: false, k: 1 };
-    // Per stream: pictures a second, GOP length (s), bytes a second of the
-    // recording, the pictures a second the decoder was seen to keep up
-    // with (cap).
-    // gop 0: not known yet (keyframes are not taken as smooth until it is); lastKey: the last keyframe seen (s).
-    const fresh = () => ({ fps: 25, gop: 0, lastKey: -1, bps: 0, cap: Infinity });
-    let meas = { main: fresh(), sub: fresh(), bw: Infinity };
-    let lag = null;            // the wall time and the clock a lag is measured from
-    let playGen = 0;           // +1 at every play() and reset()
-    let ms = null, sb = null, base = 0, next = null, busyGen = -1, stop = false, dayStart = 0, spans = [], startT = 0, segsGen = 0, picsGen = 0;
-
-    // The month as the screen's calendar: Monday first, the days with
-    // video in the accent colour, the day shown outlined.
-    let daysGen = 0;
-    async function loadDays() {
-      const my = ++daysGen, m = new Date(month);
-      calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
-      const r = await VG.api('GET', '/record/days?camera=' + cam.value + '&stream=' + shown() + '&month=' + m.getFullYear() + '-' + pad(m.getMonth() + 1));
-      if (my !== daysGen) return;
-      const has = new Set(r.ok ? r.data.days : []);
-      calDays.textContent = '';
-      for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
-      for (let i = (m.getDay() + 6) % 7; i > 0; --i) calDays.appendChild(h('span'));
-      const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
-      for (let d = 1; d <= n; ++d) {
-        const v = m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-' + pad(d);
-        const b = h('button', { type: 'button', title: v + (has.has(d) ? ': video' : ': no video'), 'aria-pressed': String(v === day) }, String(d));
-        if (has.has(d)) b.classList.add('has');
-        if (v === day) b.classList.add('sel');
-        b.onclick = () => { day = v; reset(); loadDays(); loadDay(); };
-        calDays.appendChild(b);
-      }
-      if (!r.ok) calDays.appendChild(h('span.muted', { style: { gridColumn: '1 / -1' } }, VG.why(r)));
-    }
-    // The timeline as the screen's: a window of the day (24h, 6h, 1h, 10m,
-    // around the playhead), the events the filter lets through, the clip.
-    const view = { v0: 0, len: 86400 };
-    const pctOf = (t) => Math.max(0, Math.min(100, (t - view.v0) * 100 / view.len));
-    const evShown = (e) => filter.value === 'all' || (filter.value === 'event' ? true : filter.value === 'continuous' ? false : e.type === filter.value);
-    function drawBar() {
-      bar.textContent = '';
-      const p = (t) => pctOf(t) + '%';
-      for (const s of spans) {
-        if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
-        // as the screen's filter: the recording for All and Continuous,
-        // the events of the kinds chosen, nothing else
-        if (filter.value === 'all' || filter.value === 'continuous')
-          bar.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
-        if (filter.value === 'continuous') continue;
-        for (const e of (s.events || []).filter(evShown)) {
-          bar.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
-            background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
-        }
-      }
-      if (clip.a != null) {
-        const a = clip.a, b = clip.b != null ? clip.b : a;
-        bar.appendChild(h('div.sp-clip', { style: { left: p(Math.min(a, b)), width: 'calc(' + p(Math.max(a, b)) + ' - ' + p(Math.min(a, b)) + ' + 2px)' } }));
-      }
-      bar.appendChild(cursor);
-      hours.textContent = '';
-      const step = view.len >= 86400 ? 7200 : view.len >= 21600 ? 1800 : view.len >= 3600 ? 600 : 60;
-      for (let t = Math.ceil(view.v0 / step) * step; t < view.v0 + view.len; t += step) {
-        const d = new Date(t * 1000);
-        hours.appendChild(h('span', { style: { left: pctOf(t) + '%' } }, pad(d.getHours()) + ':' + pad(d.getMinutes())));
-      }
-    }
-    function zoomTo(len) {
-      const at = (sb || soft) && base ? recNow() : view.v0 + view.len / 2;
-      view.len = len;
-      view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - len, at - len / 2));
-      drawBar();
-    }
-    async function loadDay() {
-      dayStart = new Date(day + 'T00:00').getTime() / 1000;
-      const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + shown() + '&from=' + dayStart + '&to=' + (dayStart + 86400));
-      spans = r.ok ? r.data.spans : [];
-      if (!r.ok) { bar.textContent = ''; msg.textContent = VG.why(r); return; }
-      view.v0 = dayStart;
-      view.len = Math.min(view.len, 86400);
-      drawBar();
-      msg.textContent = spans.length ? spans.length + ' recorded span(s): click the timeline to play from there.' : 'No video on this day.';
-      loadPics();
-      loadSegs();
-    }
-    // The day's segments, as a recorder lists its files: a click plays
-    // one, the link downloads it as an MP4 file.
-    // A list asked for and overtaken by a newer choice (another day,
-    // camera or stream) while on its way is dropped, not shown over it
-    // (segsGen, picsGen).
-    async function loadSegs() {
-      const my = ++segsGen;
-      segs.textContent = '';
-      const q = 'camera=' + cam.value + '&stream=' + shown();
-      const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
-      if (my !== segsGen || !r.ok || !r.data.segments.length) return;
-      const len = (s) => { const x = Math.round(s); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
-      const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
-      segs.appendChild(h('h4', 'Files'));
-      segs.appendChild(h('div.scroll', { style: { maxHeight: '40vh' } }, h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
-        h('tbody', r.data.segments.map((s) => {
-          const kind = (s.kind === 'event' ? 'Event' : 'Continuous') + (s.events.length ? ': ' + s.events.join(', ') : '');
-          const get = h('a', { href: '/api/v1/record/export.mp4?' + q + '&from=' + s.from + '&to=' + s.to, title: 'This segment as an MP4 file' }, 'Download');
-          const tr = h('tr', { style: { cursor: 'pointer' } }, h('td', hms(new Date(s.from * 1000))), h('td', hms(new Date(s.to * 1000))),
-            h('td', len(s.to - s.from)), h('td', mb(s.bytes)), h('td', kind), h('td', get));
-          tr.onclick = (e) => { if (e.target !== get) play(Math.max(dayStart, s.from)); };
-          return tr;
-        })))));
-    }
-    // The day's detections the camera sent pictures with: the target (the
-    // plate, the person) else the frame; a click plays from 5 s before.
-    async function loadPics() {
-      const my = ++picsGen;
-      pics.textContent = '';
-      const r = await VG.api('GET', '/ai/images?camera=' + cam.value + '&from=' + dayStart + '&to=' + (dayStart + 86400) + '&limit=60');
-      if (my !== picsGen || !r.ok || !r.data.images.length) return;
-      for (const im of r.data.images) {
-        const t = new Date(im.time * 1000);
-        const what = im.plate ? 'Plate ' + im.plate : im.kind === 'human' ? 'Person' : im.kind === 'face' ? 'Face' : 'Vehicle';
-        const pic = im.pictures.target ? 'target' : 'full';
-        const img = h('img', { src: '/api/v1/ai/images/' + im.id + '/image?kind=' + pic, alt: what, loading: 'lazy',
-          style: { height: '64px', maxWidth: '120px', objectFit: 'contain', background: '#000', display: 'block' } });
-        const card = h('a', { href: '#', title: hms(t) + '  ' + what + (im.confidence >= 0 ? '  ' + im.confidence + ' %' : ''),
-          style: { flex: '0 0 auto', textAlign: 'center', fontSize: '11px', color: 'var(--vg-color-text2)', textDecoration: 'none' } },
-          img, h('div', hms(t)));
-        card.onclick = (e) => { e.preventDefault(); play(Math.max(dayStart, Math.floor(im.time) - 5)); };
-        pics.appendChild(card);
-      }
-    }
-    const cursor = h('div.cursor');
-
-    // A new generation: a play() still on its way (waiting for the init,
-    // the decoder, the first fragments) sees it is not wanted any more.
+    const meas = { main: fresh(), sub: fresh(), bw: Infinity };
+    let lag = null, playGen = 0, ms = null, sb = null, base = 0, next = null, busyGen = -1, stop = false, startT = 0, vidT = null;
+    // The camera's video starts after the time asked (it recorded later):
+    // the tile shows that and waits, out of the clock, until the page's
+    // clock comes to it (wake).
+    let waitFrom = null, firstAt = 0;
+    const say = (t) => { msg.textContent = t; };
     function reset() {
       ++playGen;
       stop = true;
+      waitFrom = null;
       if (soft) { soft.destroy(); soft = null; }
       if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
       ms = sb = null;
+      base = 0;
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     }
-
-    // The way to play the chosen stream at speed S.
     function choose(S) {
-      const x = stream.value, m = meas[x];
+      const x = o.stream(), m = meas[x];
       const fit = S * m.fps <= m.cap && (!m.bps || S * m.bps <= meas.bw * 0.8);
       const keys = S > 2 && ((m.gop > 0 && S / m.gop >= KEYS_SMOOTH) || !fit);
       return { stream: x, keys, k: 1 };
     }
     const sameMode = (a, b) => a.stream === b.stream && a.keys === b.keys;
-    // The speed or what was measured changed: the mode again, from where
-    // it is now if it is another one, else only the rates.
-    function replan() {
-      const S = SPEEDS[speedI], want = choose(S);
-      const k = soft ? 1 : Math.max(1, S / MSE_RATE_MAX);
-      showMode(want);
-      if ((sb || soft) && base && (!sameMode(want, cur) || (!soft && k !== cur.k))) {
-        const paused = player().paused, t = recNow();
-        const p = play(t), g = playGen;
-        // Paused again only if that play is still the one playing.
-        p.then(() => { if (paused && playGen === g && (sb || soft)) player().pause(); });
-        return;
-      }
-      if (soft) soft.setRate(S);
-      else if (sb) video.playbackRate = Math.min(MSE_RATE_MAX, S / cur.k);
-    }
-    function showMode(m) {
-      const S = SPEEDS[speedI];
-      modeL.textContent = S === 1 ? '' : m.keys ? 'keyframes' : 'every picture';
-      modeL.title = m.keys ? 'Keyframes only' + (meas[m.stream].gop > 0 ? ': a picture each ' + meas[m.stream].gop.toFixed(1) + ' s of recording' : '')
-        : 'Every picture';
-    }
-    // What a batch of fragments says about its stream: pictures a second,
-    // the GOP, bytes a second.
-    // The GOP is the time between keyframes, from the fragments that start
-    // with one (the recorder also cuts a fragment without one, every
-    // record.fragment_s): not a fragment's length.
+    const player = () => soft || video;
+    const recNow = () => base + (soft ? soft.currentTime : video.currentTime * cur.k);
     function learn(x, u, vid, ms_) {
       let n = 0, dur = 0, frags = 0, bytes = u.length;
       const keys = [];
@@ -457,110 +294,22 @@
       if (!cur.keys) { m.fps = n / dur; m.bps = bytes / dur; }
       if (ms_ > 50 && bytes > 100e3) meas.bw = bytes / (ms_ / 1000);
     }
-    // The clock: the recording's time now.
-    const recNow = () => base + (soft ? soft.currentTime : video.currentTime * cur.k);
 
-    const playable = (codecs) => !!window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="' + codecs + '"');
-    const codecName = (codecs) => (codecs.startsWith('hvc1') || codecs.startsWith('hev1') ? 'H.265' : codecs);
-
-    let vidT = null;           // the playing init's video track (id, timescale)
-    async function play(t) {
-      reset();
-      const my = ++playGen;
-      stop = false;
-      startT = t;
-      const S = SPEEDS[speedI];
-      cur = choose(S);
-      cur.k = Math.max(1, S / MSE_RATE_MAX);
-      meas[cur.stream].lastKey = -1;            /* from elsewhere: no GOP across the seek */
-      // The sound only where the pictures are neither keyframes only nor
-      // re-timed: it would not go with them (it is never heard but at 1x).
-      const noAudio = cur.keys || cur.k > 1;
-      const r = await VG.raw('GET', '/record/init?camera=' + cam.value + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
-      if (my !== playGen) return;
-      if (!r || !r.ok) { msg.textContent = r ? 'No video there (' + r.status + ')' : 'The recorder does not answer'; return; }
-      const codecs = r.headers.get('X-Vigil-Codecs') || '';
-      const mime = 'video/mp4; codecs="' + codecs + '"';
-      const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
-      if (my !== playGen) return;
-      if (!playable(codecs) && !softOk) {
-        msg.textContent = 'This browser cannot play ' + codecName(codecs) + ' (and has nothing to decode it in software).';
+    // The speed or the stream changed: the mode again, from where it is now
+    // if it is another one, else only the rates.
+    function replan() {
+      const S = o.speed(), want = choose(S);
+      const k = soft ? 1 : Math.max(1, S / MSE_RATE_MAX);
+      if ((sb || soft) && base && (!sameMode(want, cur) || (!soft && k !== cur.k))) {
+        const paused = player().paused, t = recNow();
+        const p = play(t), g = playGen;
+        p.then(() => { if (paused && playGen === g && (sb || soft)) player().pause(); });
         return;
       }
-      const init = await r.arrayBuffer();
-      vidT = initVideo(new Uint8Array(init));
-      if (!vidT || !vidT.scale) { msg.textContent = 'The recording\'s init segment has no video track.'; return; }
-      showMode(cur);
-      if (softOk) {
-        cur.k = 1;                     // the software player's clock takes any speed
-        soft = new SoftPlay(video.parentNode, video, (why) => { msg.textContent = why; }, () => { msg.textContent = ''; });
-        soft.init(init, vidT);
-        soft.setRate(S);
-        next = null;
-        base = 0;
-        msg.textContent = 'H.265 decoded in software in this browser (uses its CPU)…';
-        await more(true);
-        if (!soft || my !== playGen) return;
-        soft.currentTime = Math.max(0, t - base);
-        lag = null;
-        return;
-      }
-      ms = new MediaSource();
-      video.src = URL.createObjectURL(ms);
-      await new Promise((res) => ms.addEventListener('sourceopen', res, { once: true }));
-      URL.revokeObjectURL(video.src);
-      sb = ms.addSourceBuffer(mime);
-      await append(init);
-      next = null;
-      base = 0;
-      msg.textContent = '';
-      await more(true);
-      if (!sb || my !== playGen) return;
-      video.currentTime = Math.max(0, t - base) / cur.k;
-      video.playbackRate = S / cur.k;
-      // with sound where the browser lets a page start it so, else muted
-      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
-      lag = null;
+      o.mode(want);
+      if (soft) soft.setRate(S);
+      else if (sb) video.playbackRate = Math.min(MSE_RATE_MAX, S / cur.k);
     }
-
-    // Fragments' times divided by k, in place (MSE past MSE_RATE_MAX).
-    function retime(u, k) {
-      if (k === 1) return;
-      boxes(u, 0, u.length, (t, a, b) => {
-        if (t !== 'moof') return true;
-        boxes(u, a + 8, b, (tt, ta, tb) => {
-          if (tt !== 'traf') return true;
-          const tfhd = child(u, ta + 8, tb, 'tfhd'), tfdt = child(u, ta + 8, tb, 'tfdt'), trun = child(u, ta + 8, tb, 'trun');
-          const put = (i, v) => { u[i] = v >>> 24; u[i + 1] = (v >>> 16) & 255; u[i + 2] = (v >>> 8) & 255; u[i + 3] = v & 255; };
-          if (tfdt) {
-            if (u[tfdt[0] + 8] === 1) {
-              const v = Math.round((be32(u, tfdt[0] + 12) * 4294967296 + be32(u, tfdt[0] + 16)) / k);
-              put(tfdt[0] + 12, Math.floor(v / 4294967296)); put(tfdt[0] + 16, v % 4294967296);
-            } else put(tfdt[0] + 12, Math.round(be32(u, tfdt[0] + 12) / k));
-          }
-          if (tfhd) {
-            const hf = be32(u, tfhd[0] + 8) & 0xffffff;
-            let at = tfhd[0] + 16;
-            if (hf & 1) at += 8;
-            if (hf & 2) at += 4;
-            if (hf & 8) put(at, Math.max(1, Math.round(be32(u, at) / k)));
-          }
-          if (trun) {
-            const rf = be32(u, trun[0] + 8) & 0xffffff, c = be32(u, trun[0] + 12);
-            let p = trun[0] + 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0);
-            for (let i = 0; i < c; ++i) {
-              if (rf & 0x100) { put(p, Math.max(1, Math.round(be32(u, p) / k))); p += 4; }
-              if (rf & 0x200) p += 4;
-              if (rf & 0x400) p += 4;
-              if (rf & 0x800) { put(p, Math.round((be32(u, p) | 0) / k)); p += 4; }
-            }
-          }
-          return true;
-        });
-        return true;
-      });
-    }
-
     function append(buf) {
       return new Promise((res, rej) => {
         if (!sb) { res(); return; }
@@ -569,27 +318,107 @@
         try { sb.appendBuffer(buf); } catch (e) { rej(e); }
       });
     }
-
+    async function play(t) {
+      reset();
+      const my = ++playGen;
+      stop = false;
+      startT = t;
+      firstAt = 0;
+      const S = o.speed();
+      cur = choose(S);
+      cur.k = Math.max(1, S / MSE_RATE_MAX);
+      meas[cur.stream].lastKey = -1;            /* from elsewhere: no GOP across the seek */
+      // The sound only where the pictures are neither keyframes only nor
+      // re-timed: it would not go with them (it is never heard but at 1x).
+      const noAudio = cur.keys || cur.k > 1;
+      const r = await VG.raw('GET', '/record/init?camera=' + cam + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
+      if (my !== playGen) return;
+      if (!r || !r.ok) { say(r ? (r.status === 404 ? 'No recording from here' : 'No video there (' + r.status + ')') : 'The recorder does not answer'); return; }
+      const codecs = r.headers.get('X-Vigil-Codecs') || '';
+      const mime = 'video/mp4; codecs="' + codecs + '"';
+      const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
+      if (my !== playGen) return;
+      if (!playable(codecs) && !softOk) { say('This browser cannot play ' + codecName(codecs) + ' (and has nothing to decode it in software).'); return; }
+      const init = await r.arrayBuffer();
+      if (my !== playGen) return;                // taken away or played elsewhere meanwhile
+      vidT = initVideo(new Uint8Array(init));
+      if (!vidT || !vidT.scale) { say('The recording\'s init segment has no video track.'); return; }
+      o.mode(cur);
+      if (softOk) {
+        cur.k = 1;                     // the software player's clock takes any speed
+        soft = new SoftPlay(holder, video, say, () => say(''));
+        soft.init(init, vidT);
+        soft.setRate(S);
+        next = null;
+        base = 0;
+        say('H.265 decoded in software in this browser (uses its CPU)…');
+        await more(true);
+        if (!soft || my !== playGen) return;
+        const at = later(t);
+        soft.currentTime = Math.max(0, at - base);
+        if (waitFrom != null || o.paused()) soft.pause();
+        lag = null;
+        return;
+      }
+      const mse = new MediaSource(), url = URL.createObjectURL(mse);
+      ms = mse;
+      video.src = url;
+      await new Promise((res) => mse.addEventListener('sourceopen', res, { once: true }));
+      URL.revokeObjectURL(url);
+      if (my !== playGen) return;
+      sb = mse.addSourceBuffer(mime);
+      await append(init);
+      if (my !== playGen) return;
+      next = null;
+      base = 0;
+      say('');
+      await more(true);
+      if (!sb || my !== playGen) return;
+      video.currentTime = Math.max(0, later(t) - base) / cur.k;
+      video.playbackRate = S / cur.k;
+      if (waitFrom == null && !o.paused()) start();
+      lag = null;
+    }
+    // with sound where the browser lets a page start it so, else muted
+    function start() {
+      if (soft) { soft.play(); return; }
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    }
+    // Where the tile starts: t, or where its camera's video starts when
+    // that is later (it then waits for the page's clock).
+    function later(t) {
+      if (firstAt > t + 1) {
+        waitFrom = firstAt;
+        say('No video here until ' + hms(new Date(firstAt * 1000)));
+        return firstAt;
+      }
+      return t;
+    }
+    // The page's clock came to where this tile's video starts.
+    function wake() {
+      if (waitFrom == null) return;
+      waitFrom = null;
+      say('');
+      lag = null;
+      if (!o.paused()) start();
+    }
     // A few more fragments: the first time from the keyframe before the
     // start, then on from where the last ones ended (X-Vigil-Next).
     async function more(first) {
-      // One request at a time per playback: an older one still on its way
-      // neither holds up this one's nor clears its flag.
       if (busyGen === playGen || !(sb || soft) || stop) return;
       const my = playGen;
       busyGen = my;
       try {
         const q = first ? '&from=' + startT : '&from=' + next + '&cont=1';
-        const S = SPEEDS[speedI];
-        // Enough a request for a second or two of playing at this speed.
+        const S = o.speed();
         const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / (meas[cur.stream].gop || 2))));
         const t0 = performance.now();
-        const r = await VG.raw('GET', '/record/fragments?camera=' + cam.value + '&stream=' + cur.stream +
-          (cur.keys ? '&keys=1' : '') + '&count=' + count + (cur.keys || cur.k > 1 ? '&audio=0' : '') + q +
-          (base ? '&base=' + base : ''));
+        const r = await VG.raw('GET', '/record/fragments?camera=' + cam + '&stream=' + cur.stream +
+          (cur.keys ? '&keys=1' : '') + '&count=' + count + (cur.keys || cur.k > 1 ? '&audio=0' : '') + q + (base ? '&base=' + base : ''));
         if (my !== playGen) return;
-        if (!r || !r.ok) { if (first) msg.textContent = 'No video there'; next = null; return; }
+        if (!r || !r.ok) { if (first) say('No recording'); next = null; return; }
         base = Number(r.headers.get('X-Vigil-Base')) || base;
+        if (first) firstAt = Number(r.headers.get('X-Vigil-Start')) || 0;
         next = r.headers.get('X-Vigil-Next');
         const buf = await r.arrayBuffer();
         if (my !== playGen) return;
@@ -605,25 +434,21 @@
           setTimeout(() => { if (!stop) play(t); }, 0);
           next = null;
         }
-        // drop what is far behind
         const b = video.buffered;
         if (sb && b.length && video.currentTime - b.start(0) > 60 && !sb.updating) sb.remove(0, video.currentTime - 30);
       } catch (e) {
-        msg.textContent = 'The player stopped: ' + e.message;
+        say('The player stopped: ' + e.message);
       } finally {
         if (busyGen === my) busyGen = -1;
       }
     }
-
-    const player = () => soft || video;     // the clock: the software player's, else the <video>'s
     // Behind: the picture moving at less than 60 % of the speed over
-    // LAG_WIN with video to play (the decoder or the link cannot keep up),
-    // or the software decoder dropping pictures. What it managed is the
-    // stream's cap; the mode is chosen again.
+    // LAG_WIN with video to play, or the software decoder dropping
+    // pictures: what it managed is the stream's cap; the mode again.
     function judge(end) {
-      const S = SPEEDS[speedI], now = performance.now() / 1000, t = recNow();
+      const S = o.speed(), now = performance.now() / 1000, t = recNow();
       const dropped = soft ? +(soft.canvas.dataset.dropped || 0) : 0;
-      if (player().paused || S === 1 || !next) { lag = null; return; }
+      if (player().paused || waitFrom != null || S === 1 || !next) { lag = null; return; }
       if (!lag) { lag = { w: now, t, dropped }; return; }
       if (now - lag.w < LAG_WIN) return;
       const rate = (t - lag.t) / (now - lag.w);
@@ -631,143 +456,537 @@
       lag = { w: now, t, dropped };
       if (!behind) return;
       const m = meas[cur.stream];
-      if (cur.keys) return;            // nothing cheaper than keyframes
+      if (cur.keys) return;
       m.cap = Math.max(1, Math.min(m.cap, Math.min(rate, S) * m.fps * 0.8));
       replan();
     }
-    const tick = setInterval(() => {
+    // The page's tick: more fragments ahead, the speed kept up.
+    function tick() {
       if (!(sb || soft) || !base) return;
-      const t = recNow();
+      const t = recNow(), b = video.buffered, S = o.speed();
+      // a gap in the recording (kept, as the recorder keeps it): the
+      // browser stops at its start; on to the video after it
+      if (sb && !video.paused && waitFrom == null)
+        for (let i = 0; i + 1 < b.length; ++i)
+          if (video.currentTime >= b.end(i) - 0.3 && video.currentTime < b.start(i + 1)) { video.currentTime = b.start(i + 1); break; }
+      const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
+      if (next && end - t < (S === 1 ? AHEAD : Math.max(AHEAD, (cur.keys ? 10 : 4) * S))) more(false);
+      judge(end);
+    }
+    Object.assign(T, {
+      play, reset, replan, tick, recNow, player,
+      active: () => !!(sb || soft) && !!base && waitFrom == null,
+      waiting: () => (waitFrom != null && (sb || soft) ? waitFrom : null),
+      wake,
+      paused: () => player().paused,
+      pause: () => { if (soft) soft.pause(); else video.pause(); },
+      resume: () => { if (waitFrom == null) start(); },
+      soft: () => soft,
+      stream: () => cur.stream,
+      destroy: () => { stop = true; reset(); },
+    });
+    return T;
+  }
+
+  // Laid out as the screen's (ui_play.c): up to four cameras' recordings
+  // at once (one, or 2x2), the month and the cameras at their right, the
+  // controls and a track a camera under them; the chosen tile's pictures
+  // and files below. A click on a camera's button adds it or takes it out
+  // (four at most: the screen's decoders); a click on a tile chooses it:
+  // Stream, Snapshot, the sound and Save take it, and its clock is the
+  // others'. #/playback/<camera>/<time> opens on that camera and day and
+  // plays from then (AI's Play, Live's Quick playback).
+  const MAX_TILES = 4;
+  function render(el, args) {
+    // a link's camera one there is, its time one a recording can have (2001 to 2100)
+    const linkCam = Number(args && args[0]), linkT = Number(args && args[1]);
+    const maxCh = Math.max(16, ((VG.status && VG.status.channels) || []).length);
+    const want = args && /^\d+$/.test(args[0] || '') && /^\d+$/.test(args[1] || '') && linkCam >= 1 && linkCam <= maxCh &&
+      linkT >= 978307200 && linkT < 4102444800 ? { cam: linkCam, t: linkT } : null;
+    // the cameras with a name where the status says (a user with playback
+    // but not live sees none: CAM1 to CAM16 then)
+    const chans = ((VG.status && VG.status.channels) || []).filter((c) => c.status !== 'empty');
+    const list = chans.length ? chans : Array.from({ length: 16 }, (_, i) => ({ camera: i + 1 }));
+    // the cameras chosen, each with its stream preference
+    let sel = [];
+    if (want) sel = [{ cam: want.cam, pref: 'auto' }];
+    else {
+      const kept = VG.load('pb-cams', null);
+      // the browser's copy: cameras there are, each once, a stream of the three
+      if (Array.isArray(kept))
+        for (const x of kept)
+          if (x && list.some((c) => c.camera === x.cam) && !sel.some((y) => y.cam === x.cam) && sel.length < MAX_TILES)
+            sel.push({ cam: x.cam, pref: ['auto', 'main', 'sub'].includes(x.pref) ? x.pref : 'auto' });
+      if (!sel.length) { const one = Number(VG.load('pb-cam', 1)); sel = [{ cam: list.some((c) => c.camera === one) ? one : (list[0] || { camera: 1 }).camera, pref: 'auto' }]; }
+    }
+    let curI = 0;
+    // The page's transport: Pause as last asked (a tile started or rebuilt
+    // takes it), and a count of the operator's commands (a play from a
+    // camera or stream change, the link's, waits on loads: one a later
+    // command or leaving the page has made stale is dropped).
+    let pagePaused = false, cmd = 0, closed = false;
+    const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
+      on: { click: () => toggleCam(c.camera) } }, String(c.camera)));
+    const stream = h('select', { title: 'Stream (the chosen tile\'s)' }, h('option', { value: 'auto' }, 'Auto'), h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
+    let day = ymd(want ? new Date(want.t * 1000) : new Date()), month = new Date(day + 'T00:00');
+    month.setDate(1);
+    const calMon = h('span'), calDays = h('div.days');
+    const cal = h('div.cal', h('div.mon',
+      h('button', { type: 'button', title: 'Previous month', on: { click: () => { month.setMonth(month.getMonth() - 1); loadDays(); } } }, icon('back')),
+      calMon,
+      h('button', { type: 'button', title: 'Next month', on: { click: () => { month.setMonth(month.getMonth() + 1); loadDays(); } } }, icon('next'))), calDays);
+    let speedI = 0;
+    const speedL = h('span', { style: { minWidth: '2.5em', textAlign: 'center' } }, '1x');
+    const modeL = h('span.muted', { style: { fontSize: '12px' } });
+    const setSpeed = (d) => {
+      speedI = Math.max(0, Math.min(SPEEDS.length - 1, speedI + d));
+      speedL.textContent = SPEEDS[speedI] + 'x';
+      for (const t of tiles) t.replan();
+    };
+    const clock = h('span.clock');
+    const dl = h('a', { href: '#', title: 'The next 10 minutes as an MP4 file', class: 'muted' }, icon('download'), ' 10 min');
+    const viewEl = h('div.view.pbgrid');
+    const bar = h('div.pb-bar', { title: 'Click to play from there' });
+    const hours = h('div.hours');
+    const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
+    const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { ++cmd; pagePaused = false; for (const t of tiles) { t.reset(); t.msg.textContent = ''; } cursor.style.display = 'none'; } } }, icon('stop'));
+    const prevBtn = h('button', { type: 'button', title: 'Previous: the recording before' }, '|◀');
+    const nextBtn = h('button', { type: 'button', title: 'Next: the recording after' }, '▶|');
+    const vol = h('input', { type: 'range', min: 0, max: 100, value: VG.load('pb-vol', 80), title: 'Sound (at 1x, the chosen tile\'s)', style: { width: '80px' } });
+    const clipBtn = h('button', { type: 'button', title: 'Clip: the start here, then the end; Save keeps it' }, '✂');
+    const saveBtn = h('button.hidden', { type: 'button', title: 'Save the clip' }, icon('floppy'), ' Save');
+    const filter = h('select', { title: 'What the timeline shows' }, [['all', 'All'], ['continuous', 'Continuous'], ['event', 'Event'], ['motion', 'Motion'],
+      ['human', 'Human'], ['vehicle', 'Vehicle'], ['animal', 'Animal'], ['alarm_input', 'Alarm']].map(([v, t]) => h('option', { value: v }, t)));
+    const zoomSel = h('select', { title: 'The timeline\'s span' }, [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']].map(([v, t]) => h('option', { value: String(v) }, t)));
+    const goto = h('input', { placeholder: 'HH:MM[:SS]', size: 8, title: 'Go to a time of this day' });
+    const snapBtn = h('button', { type: 'button', title: 'Snapshot: the chosen tile\'s picture now, as a file' }, icon('camera'));
+    const clip = { a: null, b: null, cam: 0, stream: '' };
+    const clipDrop = () => { clip.a = clip.b = null; saveBtn.classList.add('hidden'); clipBtn.classList.remove('on'); };
+    const pics = h('div.pics');
+    const segs = h('div', { style: { marginTop: '8px' } });
+    const pageMsg = h('div.pbmsg.muted');
+    el.appendChild(h('div.pb',
+      h('div.viewwrap', viewEl, pageMsg),
+      h('div.side', cal, h('span.lbl', 'Channel:'), h('div.acts.chpick', { style: { margin: '0' } }, chBtns)),
+      h('div.ctl', playBtn, stopBtn,
+        h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
+        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL, prevBtn, nextBtn,
+        h('span.sep'), icon('volume'), vol, h('span.sep'), clipBtn, saveBtn, snapBtn,
+        h('span.sep'), stream, filter, zoomSel, goto, h('span.sep'), dl, clock),
+      h('div.tl', hours, bar),
+      h('div.below', pics, segs)));
+
+    // ---- the tiles ----
+    let tiles = [];
+    // The days with a sub-stream, a month and camera at a time ('2026-12/3'
+    // -> Set of days), as read; Auto looks up the day played, not the month shown.
+    const subKnown = new Map();
+    async function subsFor(ym, cams) {
+      await Promise.all(cams.filter((c) => !subKnown.has(ym + '/' + c)).map(async (c) => {
+        const b = await VG.api('GET', '/record/days?camera=' + c + '&stream=sub&month=' + ym);
+        subKnown.set(ym + '/' + c, new Set(b.ok ? b.data.days : []));
+      }));
+    }
+    const curT = () => tiles[curI] || tiles[0];
+    const curCam = () => (curT() ? curT().cam : (sel[0] || {}).cam);
+    // Auto: the sub-stream when more than one camera plays and it was
+    // recorded that day (a quarter of the picture each), else the main.
+    const streamOf = (s) => (s.pref === 'main' ? 'main' : s.pref === 'sub' ? 'sub'
+      : sel.length < 2 ? 'main' : (subKnown.get(day.slice(0, 7) + '/' + s.cam) || new Set()).has(Number(day.slice(8))) ? 'sub' : 'main');
+    // The clock: the chosen tile's while its video moves, else another's
+    // that does (the chosen one at its video's end, or at a gap); a tile
+    // whose clock has not moved for 1.5 s while playing has stalled.
+    const moved = new Map();            // tile -> { t, w }: its clock, when it last moved
+    const stalled = (x) => { const m = moved.get(x); return !pagePaused && !!m && performance.now() - m.w > 1500; };
+    const master = () => {
+      const ok = tiles.filter((x) => x.active());
+      const c = curT();
+      return (c && ok.includes(c) && !stalled(c) ? c : ok.find((x) => !stalled(x))) || (c && c.active() ? c : ok[0]);
+    };
+    function buildTiles() {
+      for (const t of tiles) t.destroy();
+      tiles = [];
+      moved.clear();
+      viewEl.textContent = '';
+      viewEl.classList.toggle('four', sel.length > 1);
+      if (curI >= sel.length) curI = 0;
+      sel.forEach((s, i) => {
+        const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { dataset: { cam: String(s.cam) } });
+        holder.addEventListener('click', () => chooseTile(i));
+        viewEl.appendChild(holder);
+        const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), paused: () => pagePaused,
+          mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
+        tiles.push(t);
+        dzBind(holder, t);
+      });
+      soundSync();
+      chBtns.forEach((b, k) => { const on = sel.some((s) => s.cam === list[k].camera); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+      stream.value = (sel[curI] || {}).pref || 'auto';
+      VG.store('pb-cams', sel);
+      VG.store('pb-cam', curCam());
+    }
+    function chooseTile(i) {
+      if (i === curI || i >= tiles.length) return;
+      curI = i;
+      clipDrop();                             // the clip was the other tile's
+      [...viewEl.children].forEach((c, k) => c.classList.toggle('cur', k === curI && sel.length > 1));
+      stream.value = sel[curI].pref;
+      soundSync();
+      loadPics();
+      loadSegs();
+      drawBar();
+    }
+    function toggleCam(cam) {
+      const at = master() ? master().recNow() : null, i = sel.findIndex((s) => s.cam === cam);
+      if (i >= 0) {
+        if (sel.length === 1) return;         // one camera is always played
+        // the chosen camera stays chosen; when it is the one taken out, its neighbour
+        const keep = (sel[curI] || {}).cam;
+        sel.splice(i, 1);
+        const k = sel.findIndex((s) => s.cam === keep);
+        curI = k >= 0 ? k : Math.min(i, sel.length - 1);
+      } else if (sel.length >= MAX_TILES) {
+        VG.toast('At most ' + MAX_TILES + ' cameras at once (the decoders)', 'bad');
+        return;
+      } else sel.push({ cam, pref: 'auto' });
+      clipDrop();
+      buildTiles();
+      loadDays();
+      const g = cmd;
+      loadDay().then((ok) => { if (ok && at != null && g === cmd && !closed) playAll(at, false); });
+    }
+    function showMode(m) {
+      const S = SPEEDS[speedI];
+      modeL.textContent = S === 1 ? '' : m.keys ? 'keyframes' : 'every picture';
+      modeL.title = m.keys ? 'Keyframes only' : 'Every picture';
+    }
+    // The sound follows the chosen tile (one at a time, as on the screen).
+    function soundSync() {
+      tiles.forEach((t, i) => {
+        t.video.muted = i !== curI || Number(vol.value) === 0;
+        t.video.volume = Number(vol.value) / 100;
+      });
+    }
+    vol.oninput = () => { VG.store('pb-vol', Number(vol.value)); soundSync(); };
+    // Every tile from t; a camera without video there says so in its tile.
+    // The operator's (user): a command, playing; the page's own (a camera
+    // or a stream changed) keeps Pause as it was.
+    function playAll(t, user = true) {
+      if (user) { ++cmd; pagePaused = false; }
+      pageMsg.textContent = '';
+      moved.clear();
+      for (const x of tiles) x.play(t);
+    }
+
+    // ---- the month, the day, the tracks ----
+    const cursor = h('div.cursor');
+    let daysGen = 0, dayStart = 0, spansBy = {}, segsGen = 0, picsGen = 0;
+    const allSpans = () => Object.values(spansBy).flat().sort((a, b) => a.from - b.from);
+    // The days a tile can play: its stream's (Auto, with more than one
+    // camera: the sub-stream's days too, which it plays there).
+    async function loadDays() {
+      const my = ++daysGen, m = new Date(month), ym = m.getFullYear() + '-' + pad(m.getMonth() + 1), cams = sel.map((s) => ({ ...s }));
+      calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
+      const has = new Set();
+      let err = null;
+      for (const s of cams) {
+        const [a, b] = await Promise.all([VG.api('GET', '/record/days?camera=' + s.cam + '&stream=main&month=' + ym),
+          VG.api('GET', '/record/days?camera=' + s.cam + '&stream=sub&month=' + ym)]);
+        if (!a.ok) err = a;
+        const sub = new Set(b.ok ? b.data.days : []);
+        subKnown.set(ym + '/' + s.cam, sub);                // read again: the latest
+        if (s.pref !== 'sub') for (const d of (a.ok ? a.data.days : [])) has.add(d);
+        if (s.pref === 'sub' || (s.pref === 'auto' && cams.length > 1)) for (const d of sub) has.add(d);
+      }
+      if (my !== daysGen || closed) return;
+      calDays.textContent = '';
+      for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
+      for (let i = (m.getDay() + 6) % 7; i > 0; --i) calDays.appendChild(h('span'));
+      const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+      for (let d = 1; d <= n; ++d) {
+        const v = ym + '-' + pad(d);
+        const b = h('button', { type: 'button', title: v + (has.has(d) ? ': video' : ': no video'), 'aria-pressed': String(v === day) }, String(d));
+        if (has.has(d)) b.classList.add('has');
+        if (v === day) b.classList.add('sel');
+        b.onclick = () => { day = v; ++cmd; for (const t of tiles) t.reset(); loadDays(); loadDay(); };
+        calDays.appendChild(b);
+      }
+      if (err) calDays.appendChild(h('span.muted', { style: { gridColumn: '1 / -1' } }, VG.why(err)));
+    }
+    // The timeline as the screen's: a track a camera, a window of the day
+    // (24h, 6h, 1h, 10m, around the playhead), the events the filter lets
+    // through, the clip.
+    const view = { v0: 0, len: 86400 };
+    const pctOf = (t) => Math.max(0, Math.min(100, (t - view.v0) * 100 / view.len));
+    const evShown = (e) => filter.value === 'all' || (filter.value === 'event' ? true : filter.value === 'continuous' ? false : e.type === filter.value);
+    function drawBar() {
+      bar.textContent = '';
+      const p = (t) => pctOf(t) + '%';
+      const n = Math.max(1, sel.length);
+      sel.forEach((sv, k) => {
+        const track = h('div.track' + (k === curI && n > 1 ? '.cur' : ''), { style: { top: (k * 100 / n) + '%', height: (100 / n) + '%' }, title: 'CAM' + sv.cam });
+        if (n > 1) track.appendChild(h('span.tnum', String(sv.cam)));
+        for (const s of spansBy[sv.cam] || []) {
+          if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
+          // as the screen's filter: the recording for All and Continuous,
+          // the events of the kinds chosen, nothing else
+          if (filter.value === 'all' || filter.value === 'continuous')
+            track.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
+          if (filter.value === 'continuous') continue;
+          for (const e of (s.events || []).filter(evShown)) {
+            track.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
+              background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
+          }
+        }
+        bar.appendChild(track);
+      });
+      if (clip.a != null) {
+        const a = clip.a, b = clip.b != null ? clip.b : a;
+        bar.appendChild(h('div.sp-clip', { style: { left: p(Math.min(a, b)), width: 'calc(' + p(Math.max(a, b)) + ' - ' + p(Math.min(a, b)) + ' + 2px)' } }));
+      }
+      bar.appendChild(cursor);
+      hours.textContent = '';
+      const step = view.len >= 86400 ? 7200 : view.len >= 21600 ? 1800 : view.len >= 3600 ? 600 : 60;
+      for (let t = Math.ceil(view.v0 / step) * step; t < view.v0 + view.len; t += step) {
+        const d = new Date(t * 1000);
+        hours.appendChild(h('span', { style: { left: pctOf(t) + '%' } }, pad(d.getHours()) + ':' + pad(d.getMinutes())));
+      }
+    }
+    function zoomTo(len) {
+      const m = master(), at = m ? m.recNow() : view.v0 + view.len / 2;
+      view.len = len;
+      view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - len, at - len / 2));
+      drawBar();
+    }
+    // The day's tracks; false when a later load (another day, cameras,
+    // stream) or leaving the page made this one stale.
+    let dayGen = 0;
+    async function loadDay() {
+      const my = ++dayGen, d0 = new Date(day + 'T00:00').getTime() / 1000, cams = sel.slice();
+      dayStart = d0;
+      // which stream Auto plays that day is known before the tracks and the tiles ask
+      await subsFor(day.slice(0, 7), cams.map((s) => s.cam));
+      if (my !== dayGen || closed) return false;
+      const out = {};
+      let err = null;
+      await Promise.all(cams.map(async (s) => {
+        const r = await VG.api('GET', '/record/spans?camera=' + s.cam + '&stream=' + streamOf(s) + '&from=' + d0 + '&to=' + (d0 + 86400));
+        if (!r.ok) err = r;
+        out[s.cam] = r.ok ? r.data.spans : [];
+      }));
+      if (my !== dayGen || closed) return false;
+      spansBy = out;
+      view.v0 = dayStart;
+      view.len = Math.min(view.len, 86400);
+      drawBar();
+      const n = allSpans().length;
+      pageMsg.textContent = err && !n ? VG.why(err) : n ? n + ' recorded span(s): click the timeline to play from there.' : 'No video on this day.';
+      loadPics();
+      loadSegs();
+      return true;
+    }
+    // The chosen tile's camera's segments, as a recorder lists its files.
+    async function loadSegs() {
+      const my = ++segsGen, s = sel[curI];
+      segs.textContent = '';
+      if (!s) return;
+      const q = 'camera=' + s.cam + '&stream=' + streamOf(s);
+      const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+      if (my !== segsGen || !r.ok || !r.data.segments.length) return;
+      const len = (x0) => { const x = Math.round(x0); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
+      const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
+      segs.appendChild(h('h4', 'Files: CAM' + s.cam));
+      segs.appendChild(h('div.scroll', { style: { maxHeight: '40vh' } }, h('table.t', h('thead', h('tr', ['Start', 'End', 'Length', 'Size', 'Kind', ''].map((x) => h('th', x)))),
+        h('tbody', r.data.segments.map((g) => {
+          const kind = (g.kind === 'event' ? 'Event' : 'Continuous') + (g.events.length ? ': ' + g.events.join(', ') : '');
+          const get = h('a', { href: '/api/v1/record/export.mp4?' + q + '&from=' + g.from + '&to=' + g.to, title: 'This segment as an MP4 file' }, 'Download');
+          const tr = h('tr', { style: { cursor: 'pointer' } }, h('td', hms(new Date(g.from * 1000))), h('td', hms(new Date(g.to * 1000))),
+            h('td', len(g.to - g.from)), h('td', mb(g.bytes)), h('td', kind), h('td', get));
+          tr.onclick = (e) => { if (e.target !== get) playAll(Math.max(dayStart, g.from)); };
+          return tr;
+        })))));
+    }
+    // The chosen tile's camera's detections with pictures that day.
+    async function loadPics() {
+      const my = ++picsGen, s = sel[curI];
+      pics.textContent = '';
+      if (!s) return;
+      const r = await VG.api('GET', '/ai/images?camera=' + s.cam + '&from=' + dayStart + '&to=' + (dayStart + 86400) + '&limit=60');
+      if (my !== picsGen || !r.ok || !r.data.images.length) return;
+      for (const im of r.data.images) {
+        const t = new Date(im.time * 1000);
+        const what = im.plate ? 'Plate ' + im.plate : im.kind === 'human' ? 'Person' : im.kind === 'face' ? 'Face' : 'Vehicle';
+        const pic = im.pictures.target ? 'target' : 'full';
+        const img = h('img', { src: '/api/v1/ai/images/' + im.id + '/image?kind=' + pic, alt: what, loading: 'lazy',
+          style: { height: '64px', maxWidth: '120px', objectFit: 'contain', background: '#000', display: 'block' } });
+        const card = h('a', { href: '#', title: hms(t) + '  ' + what + (im.confidence >= 0 ? '  ' + im.confidence + ' %' : ''),
+          style: { flex: '0 0 auto', textAlign: 'center', fontSize: '11px', color: 'var(--vg-color-text2)', textDecoration: 'none' } },
+          img, h('div', hms(t)));
+        card.onclick = (e) => { e.preventDefault(); playAll(Math.max(dayStart, Math.floor(im.time) - 5)); };
+        pics.appendChild(card);
+      }
+    }
+
+    // ---- the clock: the chosen tile's, the others kept to it ----
+    const resyncAt = new Map();
+    const tick = setInterval(() => {
+      const wall = performance.now();
+      for (const t of tiles) {
+        t.tick();
+        const now = t.active() ? t.recNow() : null, was = moved.get(t);
+        if (now == null) moved.delete(t);
+        else if (!was || Math.abs(now - was.t) > 0.05 || t.paused()) moved.set(t, { t: now, w: wall });
+        t.holder.dataset.t = now == null ? '' : now.toFixed(2);       // for a look, and the tests
+      }
+      const m = master();
+      playBtn.textContent = '';
+      playBtn.appendChild(icon(pagePaused || !m ? 'play' : 'pause'));
+      if (!m) {
+        // every tile waits for its camera's video: no clock comes to it;
+        // the earliest starts (as one camera starts where its video does)
+        const ws = tiles.filter((x) => x.waiting() != null).sort((a, b) => a.waiting() - b.waiting());
+        if (ws.length) ws[0].wake();
+        return;
+      }
+      const t = m.recNow(), S = SPEEDS[speedI];
       clock.textContent = day + '  ' + hms(new Date(t * 1000));
       if (view.len < 86400 && (t < view.v0 || t > view.v0 + view.len)) { view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - view.len, t - view.len / 10)); drawBar(); }
       cursor.style.display = t >= view.v0 && t < view.v0 + view.len ? '' : 'none';
       cursor.style.left = pctOf(t) + '%';
-      const b = video.buffered;
-      const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
-      // Ahead: AHEAD s of recording at 1x, a few seconds of playing faster
-      // (every picture at 16x is a lot of bytes; keyframes few).
-      const S = SPEEDS[speedI];
-      if (next && end - t < (S === 1 ? AHEAD : Math.max(AHEAD, (cur.keys ? 10 : 4) * S))) more(false);
-      judge(end);
-      playBtn.textContent = '';
-      playBtn.appendChild(icon(player().paused ? 'play' : 'pause'));
+      // A tile waiting for its camera's video starts when the clock comes
+      // to it; one drifted from the clock (a slower decoder, a gap, the end
+      // of its video) is set to it again, not more than every few seconds;
+      // each takes the page's Pause.
+      for (const x of tiles) {
+        const w = x.waiting();
+        if (w != null) { if (t >= w) x.wake(); continue; }
+        if (x === m || !x.active()) continue;
+        const d = Math.abs(x.recNow() - t);
+        if (d > Math.max(2, S) && wall - (resyncAt.get(x) || 0) > 5000) { resyncAt.set(x, wall); moved.delete(x); x.play(t); }
+        else if (pagePaused !== x.paused()) { if (pagePaused) x.pause(); else x.resume(); }
+      }
+      if (pagePaused !== m.paused()) { if (pagePaused) m.pause(); else m.resume(); }
     }, 400);
 
     bar.addEventListener('click', (e) => {
       const r = bar.getBoundingClientRect();
       const t = view.v0 + Math.floor((e.clientX - r.left) / r.width * view.len);
-      // A pixel of the bar is 86 s, wider than a short span: a click
-      // between spans plays from the next one, one past the last from the
-      // last one, and never in a span's last seconds, which the store may
-      // not have indexed yet (the span being recorded now).
-      const s = spans.find((x) => x.to > t) || spans[spans.length - 1];
-      if (!s) { play(t); return; }
-      play(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
+      // A click between spans plays from the next one (of any camera), one
+      // past the last from the last one, and never in a span's last
+      // seconds, which the store may not have indexed yet.
+      const sp = allSpans(), s = sp.find((x) => x.to > t) || sp[sp.length - 1];
+      if (!s) { playAll(t); return; }
+      playAll(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
     });
     playBtn.onclick = () => {
-      if (soft) { if (soft.paused) soft.play(); else soft.pause(); return; }
-      if (video.paused) video.play().catch(() => {}); else video.pause();
+      if (!master()) return;
+      ++cmd;
+      pagePaused = !pagePaused;
+      for (const t of tiles) if (t.active()) { if (pagePaused) t.pause(); else t.resume(); }
     };
     dl.onclick = (e) => {
       e.preventDefault();
-      const t = (sb || soft) && base ? Math.floor(recNow()) : (spans[0] ? Math.floor(spans[0].from) : dayStart);
-      location.href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + (sb || soft ? cur.stream : shown()) + '&from=' + t + '&to=' + (t + 600);
+      const m = curT(), sp = spansBy[curCam()] || [];
+      const t = m && m.active() ? Math.floor(m.recNow()) : (sp[0] ? Math.floor(sp[0].from) : dayStart);
+      location.href = '/api/v1/record/export.mp4?camera=' + curCam() + '&stream=' + (m && m.active() ? m.stream() : streamOf(sel[curI] || { pref: 'main' })) + '&from=' + t + '&to=' + (t + 600);
     };
-    const reload = () => {
-      VG.store('pb-cam', camNo);
-      clip.a = clip.b = null;                 // the clip was another camera's or stream's
-      saveBtn.classList.add('hidden');
-      meas = { main: fresh(), sub: fresh(), bw: Infinity };
-      chBtns.forEach((b, i) => { const on = list[i].camera === camNo; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
-      reset(); loadDays(); loadDay();
+    stream.onchange = () => {
+      const s = sel[curI];
+      if (!s) return;
+      s.pref = stream.value;
+      clipDrop();
+      VG.store('pb-cams', sel);
+      const t = curT(), m = master(), at = m ? m.recNow() : null, g = cmd;
+      loadDays();
+      loadDay().then((ok) => { if (ok && t && at != null && g === cmd && !closed && tiles.includes(t)) { moved.delete(t); t.play(at); } });
     };
-    stream.onchange = reload;
     filter.onchange = drawBar;
     zoomSel.onchange = () => zoomTo(Number(zoomSel.value));
-    // Previous and Next: the recorded span before or after now (an event
-    // with the filter on one), as the screen's |< and >|.
+    // Previous and Next: the recorded span (of any camera playing) before or
+    // after now, or the event of the filter, as the screen's |< and >|.
     const marks = () => {
       const l = [];
-      for (const s of spans) {
+      for (const s of allSpans()) {
         if (filter.value === 'all' || filter.value === 'continuous') l.push(s.from);
         else for (const e of (s.events || []).filter(evShown)) l.push(Math.max(s.from, e.time - 5));
       }
       return l.sort((a, b) => a - b);
     };
     prevBtn.onclick = () => {
-      const now = (sb || soft) && base ? recNow() : dayStart + 86400;
+      const m = master(), now = m ? m.recNow() : dayStart + 86400;
       const l = marks().filter((t) => t < now - 2);
-      if (!l.length) { msg.textContent = 'Nothing before this day'; return; }
-      play(l[l.length - 1]);
+      if (!l.length) { pageMsg.textContent = 'Nothing before this day'; return; }
+      playAll(l[l.length - 1]);
     };
     nextBtn.onclick = () => {
-      const now = (sb || soft) && base ? recNow() : dayStart - 1;
+      const m = master(), now = m ? m.recNow() : dayStart - 1;
       const t = marks().find((x) => x > now + 1);
-      if (t == null) { msg.textContent = 'Nothing more this day'; return; }
-      play(t);
+      if (t == null) { pageMsg.textContent = 'Nothing more this day'; return; }
+      playAll(t);
     };
     goto.onkeydown = (e) => {
       if (e.key !== 'Enter') return;
       const m = /^(\d{1,2}):?(\d{2}):?(\d{2})?$/.exec(goto.value.trim());
       if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3] || 0) > 59) { VG.toast('A time is HH:MM:SS', 'bad'); return; }
-      play(dayStart + Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0));
+      playAll(dayStart + Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0));
     };
-    const volSet = () => { VG.store('pb-vol', Number(vol.value)); video.volume = Number(vol.value) / 100; video.muted = Number(vol.value) === 0; };
-    vol.oninput = volSet;
-    video.volume = Number(vol.value) / 100;
-    video.muted = Number(vol.value) === 0;
-    // The clip: its start, then its end; Save backs it up to a disk or a
-    // share of the recorder (as the screen's), or downloads it here.
+    // The clip: its start, then its end (the clock's); Save backs up the
+    // chosen tile's camera to a disk or a share (as the screen's), or
+    // downloads it here.
     clipBtn.onclick = () => {
-      const t = (sb || soft) && base ? Math.floor(recNow()) : null;
+      const m = master(), t = m ? Math.floor(m.recNow()) : null;
       if (t == null) { VG.toast('Play first: the clip starts and ends where it plays', 'bad'); return; }
-      if (clip.a == null || clip.b != null || clip.cam !== Number(cam.value) || clip.stream !== shown()) { clip.a = t; clip.b = null; clip.cam = Number(cam.value); clip.stream = shown(); } else clip.b = t;
+      const st = streamOf(sel[curI] || { pref: 'main' });
+      if (clip.a == null || clip.b != null || clip.cam !== curCam() || clip.stream !== st) { clip.a = t; clip.b = null; clip.cam = curCam(); clip.stream = st; } else clip.b = t;
       clipBtn.classList.toggle('on', clip.b == null);
       saveBtn.classList.toggle('hidden', clip.b == null);
       drawBar();
     };
     saveBtn.onclick = async () => {
       if (clip.a == null || clip.b == null) { VG.toast('Save: set the start and the end first', 'bad'); return; }
-      const from = Math.min(clip.a, clip.b), to = Math.max(clip.a, clip.b) + 1, ccam = clip.cam, cst = clip.stream;
+      const from = Math.min(clip.a, clip.b), to = Math.max(clip.a, clip.b) + 1, cam = clip.cam, st = clip.stream;
       const d = await VG.api('GET', '/backup/destinations');
       const dest = d.ok && (d.data.destinations || []).find((x) => x.usable);
-      const href = '/api/v1/record/export.mp4?camera=' + ccam + '&stream=' + cst + '&from=' + from + '&to=' + to;
+      const href = '/api/v1/record/export.mp4?camera=' + cam + '&stream=' + st + '&from=' + from + '&to=' + to;
       const yes = dest && VG.can('backup') && await VG.ask({ title: 'Save the clip?', yes: 'Back up', body: h('div',
-        h('p', 'CAM' + ccam + ', ' + hms(new Date(from * 1000)) + ' to ' + hms(new Date(to * 1000)) + ', to ' + dest.label + '.'),
+        h('p', 'CAM' + cam + ', ' + hms(new Date(from * 1000)) + ' to ' + hms(new Date(to * 1000)) + ', to ' + dest.label + '.'),
         h('p', 'Or ', h('a', { href }, 'download it to this computer'), '.')) });
       if (yes) {
-        const r = await VG.api('POST', '/backup/jobs', { cameras: [ccam], from, to, stream: cst, dest: dest.id });
+        const r = await VG.api('POST', '/backup/jobs', { cameras: [cam], from, to, stream: st, dest: dest.id });
         VG.toast(r.ok ? 'Backing up a range from here: Backup > Jobs' : 'The backup cannot start: ' + VG.why(r), r.ok ? 'ok' : 'bad');
       } else if (!dest || !VG.can('backup')) location.href = href;
       clip.a = clip.b = null;
       saveBtn.classList.add('hidden');
       drawBar();
     };
-    // Snapshot: the picture shown now, as a JPEG file.
+    // Snapshot: the chosen tile's picture now, as a JPEG file.
     snapBtn.onclick = () => {
-      const src = soft && soft.canvas ? soft.canvas : video;
-      const w = src.videoWidth || src.width, hh = src.videoHeight || src.height;
-      if (!w || !(sb || soft)) { VG.toast('Snapshot: nothing playing', 'bad'); return; }
+      const t = curT(), sf = t && t.soft(), src = sf && sf.canvas ? sf.canvas : t && t.video;
+      const w = src && (src.videoWidth || src.width), hh = src && (src.videoHeight || src.height);
+      if (!t || !w || !t.active()) { VG.toast('Snapshot: nothing playing', 'bad'); return; }
       const c = document.createElement('canvas');
       c.width = w; c.height = hh;
       c.getContext('2d').drawImage(src, 0, 0, w, hh);
-      const t = new Date(recNow() * 1000);
-      c.toBlob((b) => VG.save(b, 'CAM' + cam.value + '_' + VG.stamp(t) + '.jpg'), 'image/jpeg', 0.92);
+      // its name the picture's time, read with it (the encoding comes later)
+      const name = 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg';
+      c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     };
-    // Digital zoom: the wheel on the picture, dragged to look around,
-    // a double click back to the whole picture.
-    const dz = { s: 1, x: 0, y: 0 };
-    const viewEl = video.parentNode;
-    const dzApply = () => { for (const el of [video, soft && soft.canvas].filter(Boolean)) el.style.transform = dz.s > 1 ? 'translate(' + dz.x + 'px,' + dz.y + 'px) scale(' + dz.s + ')' : ''; };
-    viewEl.addEventListener('wheel', (e) => { e.preventDefault(); dz.s = Math.max(1, Math.min(8, dz.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); if (dz.s === 1) dz.x = dz.y = 0; dzApply(); }, { passive: false });
-    let dzDrag = null;
-    viewEl.addEventListener('pointerdown', (e) => { if (dz.s > 1) dzDrag = { x: e.clientX - dz.x, y: e.clientY - dz.y }; });
-    viewEl.addEventListener('pointermove', (e) => { if (dzDrag) { dz.x = e.clientX - dzDrag.x; dz.y = e.clientY - dzDrag.y; dzApply(); } });
-    for (const ev of ['pointerup', 'pointerleave']) viewEl.addEventListener(ev, () => { dzDrag = null; });
-    viewEl.addEventListener('dblclick', () => { dz.s = 1; dz.x = dz.y = 0; dzApply(); });
-    reload();
-    if (want) setTimeout(() => play(want.t), 0);
-    return () => { stop = true; clearInterval(tick); reset(); };
+    // Digital zoom, each tile its own: the wheel, dragged, a double click back.
+    function dzBind(holder, t) {
+      const dz = { s: 1, x: 0, y: 0 };
+      const apply = () => { const sf = t.soft(); for (const e of [t.video, sf && sf.canvas].filter(Boolean)) e.style.transform = dz.s > 1 ? 'translate(' + dz.x + 'px,' + dz.y + 'px) scale(' + dz.s + ')' : ''; };
+      holder.addEventListener('wheel', (e) => { e.preventDefault(); dz.s = Math.max(1, Math.min(8, dz.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); if (dz.s === 1) dz.x = dz.y = 0; apply(); }, { passive: false });
+      let drag = null;
+      holder.addEventListener('pointerdown', (e) => { if (dz.s > 1) drag = { x: e.clientX - dz.x, y: e.clientY - dz.y }; });
+      holder.addEventListener('pointermove', (e) => { if (drag) { dz.x = e.clientX - drag.x; dz.y = e.clientY - drag.y; apply(); } });
+      for (const ev of ['pointerup', 'pointerleave']) holder.addEventListener(ev, () => { drag = null; });
+      holder.addEventListener('dblclick', () => { dz.s = 1; dz.x = dz.y = 0; apply(); });
+    }
+    buildTiles();
+    loadDays();
+    const g0 = cmd;
+    loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
+    return () => { closed = true; clearInterval(tick); for (const t of tiles) t.destroy(); };
   }
 
   VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback', probe: '/record/status', render });

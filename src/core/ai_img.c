@@ -558,6 +558,13 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     return 0;
 }
 
+int ai_img_retell(uint64_t told_limit, uint64_t told_share, uint64_t limit, uint64_t share)
+{
+    if (!told_limit || share != told_share) return 1;
+    uint64_t d = limit > told_limit ? limit - told_limit : told_limit - limit;
+    return d >= told_limit / 10;
+}
+
 uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share)
 {
     if (share) *share = 0;
@@ -599,6 +606,8 @@ static struct {
     uint64_t        force_limit;
     time_t          looked;
     char            told[160];
+    uint64_t        told_limit;     /* the room told of with it, 0 none */
+    uint64_t        told_share;     /* and the share */
     /* the store's figures as the writer last left them (the status) */
     uint64_t        pub_used;
     unsigned        pub_days, pub_records;
@@ -627,10 +636,16 @@ static void publish(void)
 }
 
 /* Said once while it stays so. */
-static void tell(const char *msg)
+/* Said once, and again when it changes; the room left beside the pool
+ * (`limit` of `share`, 0 for another message) as ai_img_retell says:
+ * the free space moves by a MiB with every look, every 5 s. */
+static void tell(const char *msg, uint64_t limit, uint64_t share)
 {
     if (!strcmp(G.told, msg)) return;
+    if (limit && G.told_limit && !ai_img_retell(G.told_limit, G.told_share, limit, share)) return;
     snprintf(G.told, sizeof G.told, "%s", msg);
+    G.told_limit = limit;
+    G.told_share = limit ? share : 0;
     if (msg[0]) vg_log("event images: %s", msg);
 }
 
@@ -685,18 +700,20 @@ static void look(void)
         snprintf(G.root, sizeof G.root, "%s", open ? root : "");
         pthread_mutex_unlock(&G.mu);
     }
-    uint64_t share = 0, limit = 0;
+    uint64_t share = 0, limit = 0, short_of = 0;
     if (G.open) {
         pthread_mutex_lock(&G.mu);
         uint64_t fl = G.force_limit;
         pthread_mutex_unlock(&G.mu);
         limit = fl ? fl : ai_img_limit(G.st.root, pct, G.st.used, &share);
         if (fl) share = fl;
-        if (!fl && limit < share)
+        if (!fl && limit < share) {
+            short_of = limit ? limit : 1;
             snprintf(why, sizeof why, "only %llu of the share's %llu MiB free beside the recording pool (an older "
                      "pool is not made smaller)", (unsigned long long)(limit >> 20), (unsigned long long)(share >> 20));
+        }
     }
-    tell(why);
+    tell(why, short_of, share);
     publish();
     pthread_mutex_lock(&G.mu);
     G.pct = pct;
@@ -787,6 +804,8 @@ int ai_img_start(void)
     G.stop = 0;
     G.looked = 0;
     G.told[0] = 0;
+    G.told_limit = 0;
+    G.told_share = 0;
     G.up = pthread_create(&G.th, NULL, writer, NULL) == 0;
     int up = G.up;
     pthread_mutex_unlock(&G.mu);
