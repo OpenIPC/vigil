@@ -909,6 +909,38 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))
+        # Every settings page of every screen opens, each the page asked for
+        # (not its screen's first), its render finished without an error
+        # (a helper a page's file does not import, say). The pages listed
+        # here, not read from the sidebar: one that is no longer registered
+        # is missed.
+        pages = {
+            "camera": [("channels", "Channels")],
+            "network": [("ethernet", "Ethernet"), ("wifi", "Wi-Fi"), ("lte", "LTE"), ("ports", "Ports"), ("ddns", "DDNS"), ("upnp", "UPnP"),
+                        ("smtp", "SMTP"), ("telegram", "Telegram"), ("hooks", "Webhooks"), ("alarm", "Alarm center"), ("qos", "QoS"),
+                        ("lldp", "LLDP"), ("p2p", "P2P")],
+            "storage": [("basic", "Basic"), ("schedule", "Schedule"), ("recmode", "Record Mode"), ("disks", "Disk Manager"), ("raid", "RAID"),
+                        ("groups", "Disk Groups"), ("quota", "Disk Quota"), ("maintenance", "Disk Maintenance"), ("nas", "Network Storage")],
+            "system": [("general", "General"), ("api", "HTTP API"), ("zero", "Zero channel")],
+            "account": [("users", "Users"), ("groups", "Groups")],
+            "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
+                          ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
+            "display": [("output", "Output"), ("osd", "OSD")],
+            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("system", "System alarms"), ("actions", "Actions")],
+            "backup": [("search", "Search"), ("jobs", "Jobs")],
+            "ai": [("detection", "Detection"), ("events", "Event search"), ("plates", "Licence plates"), ("stats", "Statistics")],
+        }
+        bad, n = [], 0
+        for g, subs in pages.items():
+            for sid, title in subs:
+                n += 1
+                c.js("location.hash = %s" % json.dumps("#/settings/%s/%s" % (g, sid)))
+                st = c.wait("(() => { const p = document.querySelector('.set .pane');"
+                            " return document.title.endsWith(%s) && p && p.dataset.rendered ? p.dataset.rendered : ''; })()"
+                            % json.dumps(" - " + title + " - vigil"), 10)
+                if st != "ok":
+                    bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
+        check(n == 49 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
@@ -1013,7 +1045,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         st, hdr, _ = web.req("GET", "/")
         check(st == 302 and hdr.get("location") == "/login", "no session: / goes to /login")
         total = 0
-        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "groups.js", "kvm.js", "theme.css"):
+        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "storage.js", "network.js", "system.js", "groups.js", "kvm.js", "theme.css"):
             pth = "/" + n if n != "index.html" else None
             if pth:
                 st, hdr, body = web.req("GET", pth, headers={"Accept-Encoding": "gzip"})

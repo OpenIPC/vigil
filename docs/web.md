@@ -25,7 +25,10 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `talk-worklet.js` | The microphone's AudioWorklet for talk (20 ms blocks of 16-bit PCM). |
 | `playback.js` | Playback. |
 | `logs.js` | The logs. |
-| `settings.js` | The settings: the schema forms and the special pages. |
+| `settings.js` | The settings: the screens and their frame, the schema forms, the helpers the pages share (`VG.set`), Display. |
+| `storage.js` | Storage's pages (Disk Groups is `groups.js`). |
+| `network.js` | Network's pages. |
+| `system.js` | System's, Operation's and Account's pages. |
 | `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
 | `login.html` | The login form (sent as it is: vigild puts its message in). |
 
