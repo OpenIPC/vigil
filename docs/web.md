@@ -358,7 +358,11 @@ screen: the name at the bottom left, the REC mark and the camera's events
 as icons at the bottom right (from the status and the `event` messages of
 `/api/v1/ws`, the camera-events hub's), held while the camera says they
 go on, and an orange frame meanwhile; the tile's buttons at its top
-right while the pointer is on it.
+right while the pointer is on it. On a touch screen there is no pointer
+resting on a tile: in a split the buttons, the info line and the signal
+select are hidden (and take no taps; a double tap enlarges a camera);
+on one camera a tap shows them for 4 s (and they stay while talking or
+with a tile's panel open).
 
 **Transport.** One WebSocket per browser window (`/live`,
 `src/api/web_live.c`) carries every tile. The page says what each tile

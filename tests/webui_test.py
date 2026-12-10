@@ -880,6 +880,33 @@ def browser(port, tmp, cfg_path, file_config, shots):
         p1 = json.loads(c.js(tt) or "null")
         check(p0 and p1 and abs(p1[0] - p0[0]) < 0.3, "browser: ... paused, a camera taken out: the other stays paused (%s -> %s)" % (p0, p1))
         c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
+        # A touch screen: a tile's tools hidden in a split (taps on them do
+        # nothing), shown for a few seconds after a tap on one camera
+        c.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+        c.js("location.hash = '#/live'")
+        c.wait("document.querySelectorAll('.grid .tile').length > 1 && !!document.querySelector('.grid .tile .btns')", 10)
+        def tap_tile():
+            r = json.loads(c.js("(() => { const r = document.querySelector('.grid .tile:not(.empty)').getBoundingClientRect();"
+                                " return JSON.stringify([r.left + r.width / 2, r.top + r.height / 2]); })()"))
+            pt = [{"x": r[0], "y": r[1]}]
+            c.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=pt)
+            c.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        pe = "getComputedStyle(document.querySelector('.grid .tile:not(.empty) .btns')).pointerEvents"
+        hov = c.js("matchMedia('(hover: none) and (pointer: coarse)').matches")
+        tap_tile()
+        time.sleep(0.5)
+        split = c.js(pe)
+        c.js("document.querySelector('.grid .tile:not(.empty)').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+        c.wait("document.querySelector('.grid').classList.contains('one')", 5)
+        tap_tile()
+        time.sleep(0.5)
+        shown = c.js(pe)
+        time.sleep(4.5)
+        later = c.js(pe)
+        check(hov is True and split == "none" and shown == "auto" and later == "none",
+              "browser: touch: tools hidden in a split, shown after a tap on one camera, gone after 4 s (hover none %s; %s, %s, %s)" % (hov, split, shown, later))
+        c.call("Emulation.setTouchEmulationEnabled", enabled=False)
+        c.js("[...document.querySelectorAll('.live .tools button')].find(b => /All cameras|Back/.test(b.title || ''))?.click()")
         # Menu after a long page scrolled to its end: Menu's cards at the top
         c.js("location.hash = '#/settings/operation/logs/alarms'")
         time.sleep(1.5)

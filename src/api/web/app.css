@@ -241,7 +241,18 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .tile:hover .info, .tile:focus-within .info { opacity: 1; }
 .tile.alarm { outline: 3px solid var(--vg-color-warn); outline-offset: -3px; }
 .tile.empty .msg { color: var(--vg-color-line); }
-@media (hover: none) { .tile .btns { opacity: 1; } }
+/* A touch screen: no pointer rests on a tile, and a tap leaves :hover and
+   the focus on it. The tools are hidden there (and take no taps), shown
+   for a few seconds after a tap (.touched, live.js) on one camera only
+   (enlarged, or a one-camera layout), never in a split; and while
+   talking or with a tile's panel open. */
+@media (hover: none) and (pointer: coarse) {
+  .tile { touch-action: manipulation; }
+  .tile .btns, .tile:hover .btns, .tile:focus-within .btns, .tile .info, .tile:hover .info, .tile:focus-within .info,
+  .tile select.sig { opacity: 0; pointer-events: none; }
+  .grid.one .tile.touched .btns, .grid.one .tile.touched .info, .grid.one .tile.touched select.sig,
+  .tile.talking .btns, .tile:has(.tpanel) .btns { opacity: 1; pointer-events: auto; }
+}
 .tile .btns button.mic { touch-action: none; -webkit-user-select: none; user-select: none; }
 .tile .btns button.mic.on { background: var(--vg-color-bad); opacity: 1; }
 .tile .btns button.au.on { background: var(--vg-color-accent); opacity: 1; }

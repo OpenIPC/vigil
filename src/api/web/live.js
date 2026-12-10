@@ -491,6 +491,7 @@
     function chan(cam) { return channels()[cam - 1] || { camera: cam, status: 'empty', name: '' }; }
     function wanted(c) { return c.status !== 'empty' && c.status !== 'disabled'; }
 
+    const TOUCH_SHOW_MS = 4000;
     function makeTile(cam) {
       const video = h('video', { muted: true, autoplay: true, playsInline: true });
       video.muted = true;
@@ -521,6 +522,15 @@
       t.el.addEventListener('contextmenu', (e) => { e.preventDefault(); ctxMenu(e, t); });
       t.au = au;
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
+      // A touch screen has no pointer resting on a tile: a tap shows the
+      // toolbar for a few seconds, and only on one camera (in a split it
+      // stays hidden: a double tap enlarges the camera first).
+      t.el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch' || !grid.classList.contains('one')) return;
+        t.el.classList.add('touched');
+        clearTimeout(t.touchT);
+        t.touchT = setTimeout(() => t.el.classList.remove('touched'), TOUCH_SHOW_MS);
+      });
       t.player = new Player(video, (why) => { t.why = why; paint(t); }, () => { t.playing = true; t.why = ''; paint(t); });
       t.player.softOk = soft;
       t.player.onSoftFail = softFailed;
@@ -633,6 +643,7 @@
       grid.textContent = '';
       builtCount = count();
       const n = big ? 1 : layout, cols = Math.sqrt(n);
+      grid.classList.toggle('one', n === 1);        // one camera: a touch shows its tools (app.css)
       grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
       grid.style.gridTemplateRows = 'repeat(' + cols + ', minmax(0, 1fr))';
       if (page >= pages()) page = 0;
