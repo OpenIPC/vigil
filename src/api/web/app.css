@@ -385,3 +385,14 @@ img.pv { max-width: 100%; max-height: 60vh; display: block; margin: 0 auto; back
 ol.reo { list-style: none; padding: 0; margin: 0; max-height: 60vh; overflow: auto; }
 ol.reo li { display: flex; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--vg-color-line); cursor: grab; }
 ol.reo li.fixed { cursor: default; opacity: .6; } ol.reo li b { width: 2em; text-align: right; }
+/* Backup (backup.js): the screen's two columns */
+.bk { display: grid; grid-template-columns: 336px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 720px) { .bk { grid-template-columns: 1fr; } }
+.bk-left { display: flex; flex-direction: column; gap: 8px; }
+.bk-right { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bk-list { max-height: 50vh; overflow: auto; border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); padding: 4px; }
+.cal .days button.today { box-shadow: inset 0 -2px 0 var(--vg-color-accent); }
+span.lab { width: 4.5em; display: inline-block; }
+button.wide { width: 100%; justify-content: center; }
+.bk-job { margin-bottom: 8px; border-left: 4px solid var(--vg-color-line); }
+.bk-job.ok { border-left-color: var(--vg-color-ok); } .bk-job.bad { border-left-color: var(--vg-color-bad); }

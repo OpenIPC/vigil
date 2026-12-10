@@ -761,6 +761,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("/Camera settings: CAM1/.test(document.querySelector('.shead h1').textContent) &&"
                      " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD'", 15),
               "browser: CAM1's camera settings: Image, Encoding, OSD")
+        # Backup, the screen's Search and Jobs (backup.js)
+        c.js("location.hash = '#/backup'")
+        check(c.wait("location.hash === '#/settings/backup/search' && document.querySelectorAll('.bk .cal .days button').length >= 28", 10),
+              "browser: #/backup opens Backup > Search, its calendar")
+        c.js("[...document.querySelectorAll('.bk button')].find(b => b.textContent.trim() === 'Search').click()")
+        check(c.wait("document.querySelectorAll('.bk-list tbody tr').length >= 1 && /chosen/.test(document.querySelector('.bk-right').textContent)", 15),
+              "browser: ... Search finds today's recordings, every span chosen")
+        c.js("location.hash = '#/settings/backup/jobs'")
+        check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")
