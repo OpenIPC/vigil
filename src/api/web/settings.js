@@ -350,8 +350,9 @@
       });
       const pane = f.pane;
       let stop = null, gone = false;
-      Promise.resolve(cur.render(pane, args.slice(2))).then((r) => { if (gone && typeof r === 'function') r(); else stop = r; })
-        .catch((e) => { pane.appendChild(h('p.err', 'Cannot show this page: ' + e.message)); });
+      // pane.dataset.rendered: done or failed, for a look and the tests
+      Promise.resolve(cur.render(pane, args.slice(2))).then((r) => { pane.dataset.rendered = 'ok'; if (gone && typeof r === 'function') r(); else stop = r; })
+        .catch((e) => { pane.dataset.rendered = 'err'; pane.appendChild(h('p.err', 'Cannot show this page: ' + e.message)); });
       return () => { gone = true; if (typeof stop === 'function') stop(); };
     },
   });

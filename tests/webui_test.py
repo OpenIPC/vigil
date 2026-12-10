@@ -909,21 +909,38 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 c.js("location.hash = %s" % json.dumps(hsh))
                 time.sleep(4 if name == "live" else 1.5)
                 c.shot(os.path.join(shots, "webui-%s-phone-390x844.png" % name))
-        # Every settings page of every screen opens (each file's pages, with
-        # the helpers they take from settings.js): none says it cannot.
-        hrefs = []
-        for g in ("camera", "network", "storage", "system", "account", "operation", "display", "alarm", "backup", "ai"):
-            c.js("location.hash = '#/settings/%s'" % g)
-            c.wait("document.querySelectorAll('.set aside a').length > 0 || !!document.querySelector('.set .pane')", 5)
-            hrefs += json.loads(c.js("JSON.stringify([...document.querySelectorAll('.set aside a')].map(a => a.getAttribute('href')))") or "[]")
-        bad = []
-        for hr in hrefs:
-            c.js("location.hash = %s" % json.dumps(hr))
-            time.sleep(1.2)
-            msg = c.js("(() => { const e = [...document.querySelectorAll('.set .pane .err')].find(x => /Cannot show/.test(x.textContent)); return e ? e.textContent : ''; })()")
-            if msg:
-                bad.append("%s: %s" % (hr, msg))
-        check(len(hrefs) > 30 and not bad, "browser: all %d settings pages open (%s)" % (len(hrefs), bad[:3]))
+        # Every settings page of every screen opens, each the page asked for
+        # (not its screen's first), its render finished without an error
+        # (a helper a page's file does not import, say). The pages listed
+        # here, not read from the sidebar: one that is no longer registered
+        # is missed.
+        pages = {
+            "camera": [("channels", "Channels")],
+            "network": [("ethernet", "Ethernet"), ("wifi", "Wi-Fi"), ("lte", "LTE"), ("ports", "Ports"), ("ddns", "DDNS"), ("upnp", "UPnP"),
+                        ("smtp", "SMTP"), ("telegram", "Telegram"), ("hooks", "Webhooks"), ("alarm", "Alarm center"), ("qos", "QoS"),
+                        ("lldp", "LLDP"), ("p2p", "P2P")],
+            "storage": [("basic", "Basic"), ("schedule", "Schedule"), ("recmode", "Record Mode"), ("disks", "Disk Manager"), ("raid", "RAID"),
+                        ("groups", "Disk Groups"), ("quota", "Disk Quota"), ("maintenance", "Disk Maintenance"), ("nas", "Network Storage")],
+            "system": [("general", "General"), ("api", "HTTP API"), ("zero", "Zero channel")],
+            "account": [("users", "Users"), ("groups", "Groups")],
+            "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
+                          ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
+            "display": [("output", "Output"), ("osd", "OSD")],
+            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("system", "System alarms"), ("actions", "Actions")],
+            "backup": [("search", "Search"), ("jobs", "Jobs")],
+            "ai": [("detection", "Detection"), ("events", "Event search"), ("plates", "Licence plates"), ("stats", "Statistics")],
+        }
+        bad, n = [], 0
+        for g, subs in pages.items():
+            for sid, title in subs:
+                n += 1
+                c.js("location.hash = %s" % json.dumps("#/settings/%s/%s" % (g, sid)))
+                st = c.wait("(() => { const p = document.querySelector('.set .pane');"
+                            " return document.title.endsWith(%s) && p && p.dataset.rendered ? p.dataset.rendered : ''; })()"
+                            % json.dumps(" - " + title + " - vigil"), 10)
+                if st != "ok":
+                    bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
+        check(n == 49 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
