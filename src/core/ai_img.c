@@ -558,6 +558,13 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     return 0;
 }
 
+int ai_img_retell(uint64_t told_limit, uint64_t told_share, uint64_t limit, uint64_t share)
+{
+    if (!told_limit || share != told_share) return 1;
+    uint64_t d = limit > told_limit ? limit - told_limit : told_limit - limit;
+    return d >= told_limit / 10;
+}
+
 uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share)
 {
     if (share) *share = 0;
@@ -600,6 +607,7 @@ static struct {
     time_t          looked;
     char            told[160];
     uint64_t        told_limit;     /* the room told of with it, 0 none */
+    uint64_t        told_share;     /* and the share */
     /* the store's figures as the writer last left them (the status) */
     uint64_t        pub_used;
     unsigned        pub_days, pub_records;
@@ -629,17 +637,15 @@ static void publish(void)
 
 /* Said once while it stays so. */
 /* Said once, and again when it changes; the room left beside the pool
- * (`limit`, 0 for another message) again only when it moved by a tenth:
+ * (`limit` of `share`, 0 for another message) as ai_img_retell says:
  * the free space moves by a MiB with every look, every 5 s. */
-static void tell(const char *msg, uint64_t limit)
+static void tell(const char *msg, uint64_t limit, uint64_t share)
 {
     if (!strcmp(G.told, msg)) return;
-    if (limit && G.told_limit) {
-        uint64_t d = limit > G.told_limit ? limit - G.told_limit : G.told_limit - limit;
-        if (d < G.told_limit / 10) return;
-    }
+    if (limit && G.told_limit && !ai_img_retell(G.told_limit, G.told_share, limit, share)) return;
     snprintf(G.told, sizeof G.told, "%s", msg);
     G.told_limit = limit;
+    G.told_share = limit ? share : 0;
     if (msg[0]) vg_log("event images: %s", msg);
 }
 
@@ -707,7 +713,7 @@ static void look(void)
                      "pool is not made smaller)", (unsigned long long)(limit >> 20), (unsigned long long)(share >> 20));
         }
     }
-    tell(why, short_of);
+    tell(why, short_of, share);
     publish();
     pthread_mutex_lock(&G.mu);
     G.pct = pct;
@@ -799,6 +805,7 @@ int ai_img_start(void)
     G.looked = 0;
     G.told[0] = 0;
     G.told_limit = 0;
+    G.told_share = 0;
     G.up = pthread_create(&G.th, NULL, writer, NULL) == 0;
     int up = G.up;
     pthread_mutex_unlock(&G.mu);

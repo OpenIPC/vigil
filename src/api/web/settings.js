@@ -634,9 +634,11 @@
       const body = { dhcp: dhcp.checked };
       for (const k in F) if (!(dhcp.checked && k !== 'mtu')) body[k] = k === 'mtu' ? Number(F[k].value || 0) : F[k].value;
       const ethDirty = body.dhcp !== !!c.dhcp || Object.keys(F).some((k) => !(dhcp.checked && k !== 'mtu') && String(body[k]) !== String(k === 'mtu' ? c.mtu || 0 : c[k] || ''));
-      // the aliases first: on their own, they need no countdown
-      if (al && al.dirty() && !await al.save()) return;
-      if (!ethDirty) { if (pane.isConnected) VG.route(); return; }
+      const alDirty = !!(al && al.dirty());
+      // Aliases alone: saved on their own, no countdown.
+      if (!ethDirty) { if (alDirty && await al.save() && pane.isConnected) VG.route(); return; }
+      // The interface first: refused or not applied, nothing is saved (the
+      // aliases typed stay to be saved again); applied, the aliases after it.
       if (!d.managed) { VG.toast('Not changed: vigild does not manage this system', 'bad'); return; }
       const r = await VG.api('PUT', '/network/ethernet', body);
       if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
@@ -645,6 +647,7 @@
         const j = await VG.job(r.data.job);
         if (j.state !== 'done') { VG.toast('Not applied: ' + (j.message || j.state), 'bad'); return; }
       }
+      if (alDirty) await al.save('Ethernet changed;');
       keepAsk(() => { if (pane.isConnected) VG.route(); });
     }, () => VG.route()));
     al = await aliasesPanel(pane, 'eth0', true);
@@ -700,13 +703,16 @@
     // the interface's countdown): the page asks whether they changed.
     const body = () => ({ vnic: withVnic ? vnic.checked : d.vnic,
       aliases: list.filter((a) => !a.auto).map((a) => ({ interface: a.interface, address: a.address })) });
-    const stored = JSON.stringify(body());
+    let stored = JSON.stringify(body());
     return {
       dirty: () => JSON.stringify(body()) !== stored,
-      save: async () => {
-        const r = await VG.api('PUT', '/network/aliases', body());
-        if (!r.ok) { showErrors(panel, r); VG.toast('IP aliases not saved: ' + VG.why(r), 'bad'); return false; }
-        VG.toast('IP aliases saved', 'ok');
+      // what: the page's other change saved before ('Ethernet changed;'), for the toast
+      save: async (what) => {
+        const sent = JSON.stringify(body());
+        const r = await VG.api('PUT', '/network/aliases', JSON.parse(sent));
+        if (!r.ok) { showErrors(panel, r); VG.toast((what ? what + ' ' : '') + 'IP aliases not saved: ' + VG.why(r), 'bad'); return false; }
+        stored = sent;                         // saved: a change back is one again
+        VG.toast((what ? what + ' ' : '') + 'IP aliases saved', 'ok');
         return true;
       },
     };
@@ -767,13 +773,15 @@
       row('Password', pw, d.password_set ? 'Set. Type a new one to change it; empty: an open network.' : 'Empty: an open network.', 'password')));
     let al = null;
     pane.appendChild(saveBar(async () => {
-      if (al && al.dirty() && !await al.save()) return;
-      if (ssid.value === (d.ssid || '') && !pw.value) return;
+      const alDirty = !!(al && al.dirty());
+      if (ssid.value === (d.ssid || '') && !pw.value) { if (alDirty) await al.save(); return; }
+      // the network first; refused, nothing is saved
       const body = { ssid: ssid.value };
       if (pw.value) body.password = pw.value;
       const r = await VG.api('PUT', '/network/wifi', body);
       if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
-      VG.toast('Saved', 'ok');
+      if (alDirty) await al.save('Wi-Fi saved;');
+      else VG.toast('Saved', 'ok');
     }, () => VG.route()));
     if (d.interface) al = await aliasesPanel(pane, d.interface, false);
   }

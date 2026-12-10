@@ -21,6 +21,7 @@
 
 #include <pthread.h>
 
+#include "ai_img.h"
 #include "ai_push.h"
 #include "cam_url.h"
 #include "alarm.h"
@@ -5239,6 +5240,21 @@ static void test_alarms(void)
     alarm_reset();
 }
 
+/* The event images' "only ... free beside the pool" line: not again for
+ * the MiB the free space moves by between looks, again when the room
+ * moved by a tenth or the share changed (images_pct raised, the room the
+ * same). */
+static void test_ai_img_retell(void)
+{
+    const uint64_t M = 1ull << 20;
+    CHECK(ai_img_retell(0, 0, 1058 * M, 18766 * M), "ai_img_retell: told the first time");
+    CHECK(!ai_img_retell(1058 * M, 18766 * M, 1059 * M, 18766 * M) && !ai_img_retell(1059 * M, 18766 * M, 1058 * M, 18766 * M),
+          "ai_img_retell: not again for a MiB either way");
+    CHECK(ai_img_retell(1058 * M, 18766 * M, 900 * M, 18766 * M) && ai_img_retell(1058 * M, 18766 * M, 1200 * M, 18766 * M),
+          "ai_img_retell: again when the room moved by a tenth");
+    CHECK(ai_img_retell(1058 * M, 18766 * M, 1058 * M, 30000 * M), "ai_img_retell: again when the share changed, the room the same");
+}
+
 static void test_rec_policies(void)
 {
     char dir[] = "/tmp/vigil-pol-XXXXXX";
@@ -7421,6 +7437,7 @@ int main(int argc, char **argv)
     test_plate_majestic();
     test_events_plate();
     test_alarms();
+    test_ai_img_retell();
     test_rec_policies();
     test_secrets();
     test_config_quota();

@@ -206,9 +206,10 @@
   // software decoder's canvas, from a time, at the page's speed. Its own
   // measures (pictures a second, GOP, bytes a second, what the decoder
   // keeps up with) choose every picture or keyframes, as one camera did.
-  // o: { speed() -> S, stream() -> 'main' | 'sub', mode(m), say(text) }
+  // o: { speed() -> S, stream() -> 'main' | 'sub', paused() -> the page's
+  // Pause, mode(m), say(text) }
   function Tile(cam, holder, o) {
-    const T = { cam };
+    const T = { cam, holder };
     const video = h('video', { muted: true, playsInline: true, controls: false });
     video.muted = true;
     const msg = h('div.msg.muted');
@@ -223,10 +224,15 @@
     let cur = { stream: 'main', keys: false, k: 1 };
     const meas = { main: fresh(), sub: fresh(), bw: Infinity };
     let lag = null, playGen = 0, ms = null, sb = null, base = 0, next = null, busyGen = -1, stop = false, startT = 0, vidT = null;
+    // The camera's video starts after the time asked (it recorded later):
+    // the tile shows that and waits, out of the clock, until the page's
+    // clock comes to it (wake).
+    let waitFrom = null, firstAt = 0;
     const say = (t) => { msg.textContent = t; };
     function reset() {
       ++playGen;
       stop = true;
+      waitFrom = null;
       if (soft) { soft.destroy(); soft = null; }
       if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
       ms = sb = null;
@@ -317,6 +323,7 @@
       const my = ++playGen;
       stop = false;
       startT = t;
+      firstAt = 0;
       const S = o.speed();
       cur = choose(S);
       cur.k = Math.max(1, S / MSE_RATE_MAX);
@@ -326,13 +333,14 @@
       const noAudio = cur.keys || cur.k > 1;
       const r = await VG.raw('GET', '/record/init?camera=' + cam + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
       if (my !== playGen) return;
-      if (!r || !r.ok) { say(r ? (r.status === 404 ? 'No recording' : 'No video there (' + r.status + ')') : 'The recorder does not answer'); return; }
+      if (!r || !r.ok) { say(r ? (r.status === 404 ? 'No recording from here' : 'No video there (' + r.status + ')') : 'The recorder does not answer'); return; }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       const mime = 'video/mp4; codecs="' + codecs + '"';
       const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
       if (my !== playGen) return;
       if (!playable(codecs) && !softOk) { say('This browser cannot play ' + codecName(codecs) + ' (and has nothing to decode it in software).'); return; }
       const init = await r.arrayBuffer();
+      if (my !== playGen) return;                // taken away or played elsewhere meanwhile
       vidT = initVideo(new Uint8Array(init));
       if (!vidT || !vidT.scale) { say('The recording\'s init segment has no video track.'); return; }
       o.mode(cur);
@@ -346,27 +354,53 @@
         say('H.265 decoded in software in this browser (uses its CPU)…');
         await more(true);
         if (!soft || my !== playGen) return;
-        soft.currentTime = Math.max(0, t - base);
+        const at = later(t);
+        soft.currentTime = Math.max(0, at - base);
+        if (waitFrom != null || o.paused()) soft.pause();
         lag = null;
         return;
       }
-      ms = new MediaSource();
-      video.src = URL.createObjectURL(ms);
-      await new Promise((res) => ms.addEventListener('sourceopen', res, { once: true }));
-      URL.revokeObjectURL(video.src);
+      const mse = new MediaSource(), url = URL.createObjectURL(mse);
+      ms = mse;
+      video.src = url;
+      await new Promise((res) => mse.addEventListener('sourceopen', res, { once: true }));
+      URL.revokeObjectURL(url);
       if (my !== playGen) return;
-      sb = ms.addSourceBuffer(mime);
+      sb = mse.addSourceBuffer(mime);
       await append(init);
+      if (my !== playGen) return;
       next = null;
       base = 0;
       say('');
       await more(true);
       if (!sb || my !== playGen) return;
-      video.currentTime = Math.max(0, t - base) / cur.k;
+      video.currentTime = Math.max(0, later(t) - base) / cur.k;
       video.playbackRate = S / cur.k;
-      // with sound where the browser lets a page start it so, else muted
-      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+      if (waitFrom == null && !o.paused()) start();
       lag = null;
+    }
+    // with sound where the browser lets a page start it so, else muted
+    function start() {
+      if (soft) { soft.play(); return; }
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    }
+    // Where the tile starts: t, or where its camera's video starts when
+    // that is later (it then waits for the page's clock).
+    function later(t) {
+      if (firstAt > t + 1) {
+        waitFrom = firstAt;
+        say('No video here until ' + hms(new Date(firstAt * 1000)));
+        return firstAt;
+      }
+      return t;
+    }
+    // The page's clock came to where this tile's video starts.
+    function wake() {
+      if (waitFrom == null) return;
+      waitFrom = null;
+      say('');
+      lag = null;
+      if (!o.paused()) start();
     }
     // A few more fragments: the first time from the keyframe before the
     // start, then on from where the last ones ended (X-Vigil-Next).
@@ -384,6 +418,7 @@
         if (my !== playGen) return;
         if (!r || !r.ok) { if (first) say('No recording'); next = null; return; }
         base = Number(r.headers.get('X-Vigil-Base')) || base;
+        if (first) firstAt = Number(r.headers.get('X-Vigil-Start')) || 0;
         next = r.headers.get('X-Vigil-Next');
         const buf = await r.arrayBuffer();
         if (my !== playGen) return;
@@ -413,7 +448,7 @@
     function judge(end) {
       const S = o.speed(), now = performance.now() / 1000, t = recNow();
       const dropped = soft ? +(soft.canvas.dataset.dropped || 0) : 0;
-      if (player().paused || S === 1 || !next) { lag = null; return; }
+      if (player().paused || waitFrom != null || S === 1 || !next) { lag = null; return; }
       if (!lag) { lag = { w: now, t, dropped }; return; }
       if (now - lag.w < LAG_WIN) return;
       const rate = (t - lag.t) / (now - lag.w);
@@ -429,16 +464,23 @@
     function tick() {
       if (!(sb || soft) || !base) return;
       const t = recNow(), b = video.buffered, S = o.speed();
+      // a gap in the recording (kept, as the recorder keeps it): the
+      // browser stops at its start; on to the video after it
+      if (sb && !video.paused && waitFrom == null)
+        for (let i = 0; i + 1 < b.length; ++i)
+          if (video.currentTime >= b.end(i) - 0.3 && video.currentTime < b.start(i + 1)) { video.currentTime = b.start(i + 1); break; }
       const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
       if (next && end - t < (S === 1 ? AHEAD : Math.max(AHEAD, (cur.keys ? 10 : 4) * S))) more(false);
       judge(end);
     }
     Object.assign(T, {
       play, reset, replan, tick, recNow, player,
-      active: () => !!(sb || soft) && !!base,
+      active: () => !!(sb || soft) && !!base && waitFrom == null,
+      waiting: () => (waitFrom != null && (sb || soft) ? waitFrom : null),
+      wake,
       paused: () => player().paused,
       pause: () => { if (soft) soft.pause(); else video.pause(); },
-      resume: () => { if (soft) soft.play(); else video.play().catch(() => {}); },
+      resume: () => { if (waitFrom == null) start(); },
       soft: () => soft,
       stream: () => cur.stream,
       destroy: () => { stop = true; reset(); },
@@ -478,6 +520,11 @@
       if (!sel.length) { const one = Number(VG.load('pb-cam', 1)); sel = [{ cam: list.some((c) => c.camera === one) ? one : (list[0] || { camera: 1 }).camera, pref: 'auto' }]; }
     }
     let curI = 0;
+    // The page's transport: Pause as last asked (a tile started or rebuilt
+    // takes it), and a count of the operator's commands (a play from a
+    // camera or stream change, the link's, waits on loads: one a later
+    // command or leaving the page has made stale is dropped).
+    let pagePaused = false, cmd = 0, closed = false;
     const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
       on: { click: () => toggleCam(c.camera) } }, String(c.camera)));
     const stream = h('select', { title: 'Stream (the chosen tile\'s)' }, h('option', { value: 'auto' }, 'Auto'), h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
@@ -502,7 +549,7 @@
     const bar = h('div.pb-bar', { title: 'Click to play from there' });
     const hours = h('div.hours');
     const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
-    const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { for (const t of tiles) { t.reset(); t.msg.textContent = ''; } cursor.style.display = 'none'; } } }, icon('stop'));
+    const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { ++cmd; pagePaused = false; for (const t of tiles) { t.reset(); t.msg.textContent = ''; } cursor.style.display = 'none'; } } }, icon('stop'));
     const prevBtn = h('button', { type: 'button', title: 'Previous: the recording before' }, '|◀');
     const nextBtn = h('button', { type: 'button', title: 'Next: the recording after' }, '▶|');
     const vol = h('input', { type: 'range', min: 0, max: 100, value: VG.load('pb-vol', 80), title: 'Sound (at 1x, the chosen tile\'s)', style: { width: '80px' } });
@@ -531,17 +578,35 @@
 
     // ---- the tiles ----
     let tiles = [];
-    let subDays = {};                   // camera -> Set of this month's days with a sub-stream
+    // The days with a sub-stream, a month and camera at a time ('2026-12/3'
+    // -> Set of days), as read; Auto looks up the day played, not the month shown.
+    const subKnown = new Map();
+    async function subsFor(ym, cams) {
+      await Promise.all(cams.filter((c) => !subKnown.has(ym + '/' + c)).map(async (c) => {
+        const b = await VG.api('GET', '/record/days?camera=' + c + '&stream=sub&month=' + ym);
+        subKnown.set(ym + '/' + c, new Set(b.ok ? b.data.days : []));
+      }));
+    }
     const curT = () => tiles[curI] || tiles[0];
     const curCam = () => (curT() ? curT().cam : (sel[0] || {}).cam);
     // Auto: the sub-stream when more than one camera plays and it was
     // recorded that day (a quarter of the picture each), else the main.
     const streamOf = (s) => (s.pref === 'main' ? 'main' : s.pref === 'sub' ? 'sub'
-      : sel.length < 2 ? 'main' : (subDays[s.cam] || new Set()).has(Number(day.slice(8))) ? 'sub' : 'main');
-    const master = () => (curT() && curT().active() ? curT() : tiles.find((t) => t.active()));
+      : sel.length < 2 ? 'main' : (subKnown.get(day.slice(0, 7) + '/' + s.cam) || new Set()).has(Number(day.slice(8))) ? 'sub' : 'main');
+    // The clock: the chosen tile's while its video moves, else another's
+    // that does (the chosen one at its video's end, or at a gap); a tile
+    // whose clock has not moved for 1.5 s while playing has stalled.
+    const moved = new Map();            // tile -> { t, w }: its clock, when it last moved
+    const stalled = (x) => { const m = moved.get(x); return !pagePaused && !!m && performance.now() - m.w > 1500; };
+    const master = () => {
+      const ok = tiles.filter((x) => x.active());
+      const c = curT();
+      return (c && ok.includes(c) && !stalled(c) ? c : ok.find((x) => !stalled(x))) || (c && c.active() ? c : ok[0]);
+    };
     function buildTiles() {
       for (const t of tiles) t.destroy();
       tiles = [];
+      moved.clear();
       viewEl.textContent = '';
       viewEl.classList.toggle('four', sel.length > 1);
       if (curI >= sel.length) curI = 0;
@@ -549,7 +614,8 @@
         const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { dataset: { cam: String(s.cam) } });
         holder.addEventListener('click', () => chooseTile(i));
         viewEl.appendChild(holder);
-        const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
+        const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), paused: () => pagePaused,
+          mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
         tiles.push(t);
         dzBind(holder, t);
       });
@@ -574,8 +640,11 @@
       const at = master() ? master().recNow() : null, i = sel.findIndex((s) => s.cam === cam);
       if (i >= 0) {
         if (sel.length === 1) return;         // one camera is always played
+        // the chosen camera stays chosen; when it is the one taken out, its neighbour
+        const keep = (sel[curI] || {}).cam;
         sel.splice(i, 1);
-        if (curI >= sel.length) curI = Math.max(0, sel.length - 1);
+        const k = sel.findIndex((s) => s.cam === keep);
+        curI = k >= 0 ? k : Math.min(i, sel.length - 1);
       } else if (sel.length >= MAX_TILES) {
         VG.toast('At most ' + MAX_TILES + ' cameras at once (the decoders)', 'bad');
         return;
@@ -583,7 +652,8 @@
       clipDrop();
       buildTiles();
       loadDays();
-      loadDay().then(() => { if (at != null) playAll(at); });
+      const g = cmd;
+      loadDay().then((ok) => { if (ok && at != null && g === cmd && !closed) playAll(at, false); });
     }
     function showMode(m) {
       const S = SPEEDS[speedI];
@@ -599,8 +669,12 @@
     }
     vol.oninput = () => { VG.store('pb-vol', Number(vol.value)); soundSync(); };
     // Every tile from t; a camera without video there says so in its tile.
-    function playAll(t) {
+    // The operator's (user): a command, playing; the page's own (a camera
+    // or a stream changed) keeps Pause as it was.
+    function playAll(t, user = true) {
+      if (user) { ++cmd; pagePaused = false; }
       pageMsg.textContent = '';
+      moved.clear();
       for (const x of tiles) x.play(t);
     }
 
@@ -608,21 +682,23 @@
     const cursor = h('div.cursor');
     let daysGen = 0, dayStart = 0, spansBy = {}, segsGen = 0, picsGen = 0;
     const allSpans = () => Object.values(spansBy).flat().sort((a, b) => a.from - b.from);
+    // The days a tile can play: its stream's (Auto, with more than one
+    // camera: the sub-stream's days too, which it plays there).
     async function loadDays() {
-      const my = ++daysGen, m = new Date(month), ym = m.getFullYear() + '-' + pad(m.getMonth() + 1);
+      const my = ++daysGen, m = new Date(month), ym = m.getFullYear() + '-' + pad(m.getMonth() + 1), cams = sel.map((s) => ({ ...s }));
       calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
-      const has = new Set(), subs = {};
+      const has = new Set();
       let err = null;
-      for (const s of sel) {
+      for (const s of cams) {
         const [a, b] = await Promise.all([VG.api('GET', '/record/days?camera=' + s.cam + '&stream=main&month=' + ym),
           VG.api('GET', '/record/days?camera=' + s.cam + '&stream=sub&month=' + ym)]);
         if (!a.ok) err = a;
-        for (const d of (a.ok ? a.data.days : [])) has.add(d);
-        subs[s.cam] = new Set(b.ok ? b.data.days : []);
-        if (s.pref === 'sub') for (const d of subs[s.cam]) has.add(d);
+        const sub = new Set(b.ok ? b.data.days : []);
+        subKnown.set(ym + '/' + s.cam, sub);                // read again: the latest
+        if (s.pref !== 'sub') for (const d of (a.ok ? a.data.days : [])) has.add(d);
+        if (s.pref === 'sub' || (s.pref === 'auto' && cams.length > 1)) for (const d of sub) has.add(d);
       }
-      if (my !== daysGen) return;
-      subDays = subs;
+      if (my !== daysGen || closed) return;
       calDays.textContent = '';
       for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
       for (let i = (m.getDay() + 6) % 7; i > 0; --i) calDays.appendChild(h('span'));
@@ -632,7 +708,7 @@
         const b = h('button', { type: 'button', title: v + (has.has(d) ? ': video' : ': no video'), 'aria-pressed': String(v === day) }, String(d));
         if (has.has(d)) b.classList.add('has');
         if (v === day) b.classList.add('sel');
-        b.onclick = () => { day = v; for (const t of tiles) t.reset(); loadDays(); loadDay(); };
+        b.onclick = () => { day = v; ++cmd; for (const t of tiles) t.reset(); loadDays(); loadDay(); };
         calDays.appendChild(b);
       }
       if (err) calDays.appendChild(h('span.muted', { style: { gridColumn: '1 / -1' } }, VG.why(err)));
@@ -682,15 +758,23 @@
       view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - len, at - len / 2));
       drawBar();
     }
+    // The day's tracks; false when a later load (another day, cameras,
+    // stream) or leaving the page made this one stale.
+    let dayGen = 0;
     async function loadDay() {
-      dayStart = new Date(day + 'T00:00').getTime() / 1000;
+      const my = ++dayGen, d0 = new Date(day + 'T00:00').getTime() / 1000, cams = sel.slice();
+      dayStart = d0;
+      // which stream Auto plays that day is known before the tracks and the tiles ask
+      await subsFor(day.slice(0, 7), cams.map((s) => s.cam));
+      if (my !== dayGen || closed) return false;
       const out = {};
       let err = null;
-      await Promise.all(sel.map(async (s) => {
-        const r = await VG.api('GET', '/record/spans?camera=' + s.cam + '&stream=' + streamOf(s) + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+      await Promise.all(cams.map(async (s) => {
+        const r = await VG.api('GET', '/record/spans?camera=' + s.cam + '&stream=' + streamOf(s) + '&from=' + d0 + '&to=' + (d0 + 86400));
         if (!r.ok) err = r;
         out[s.cam] = r.ok ? r.data.spans : [];
       }));
+      if (my !== dayGen || closed) return false;
       spansBy = out;
       view.v0 = dayStart;
       view.len = Math.min(view.len, 86400);
@@ -699,6 +783,7 @@
       pageMsg.textContent = err && !n ? VG.why(err) : n ? n + ' recorded span(s): click the timeline to play from there.' : 'No video on this day.';
       loadPics();
       loadSegs();
+      return true;
     }
     // The chosen tile's camera's segments, as a recorder lists its files.
     async function loadSegs() {
@@ -745,24 +830,42 @@
     // ---- the clock: the chosen tile's, the others kept to it ----
     const resyncAt = new Map();
     const tick = setInterval(() => {
-      for (const t of tiles) t.tick();
+      const wall = performance.now();
+      for (const t of tiles) {
+        t.tick();
+        const now = t.active() ? t.recNow() : null, was = moved.get(t);
+        if (now == null) moved.delete(t);
+        else if (!was || Math.abs(now - was.t) > 0.05 || t.paused()) moved.set(t, { t: now, w: wall });
+        t.holder.dataset.t = now == null ? '' : now.toFixed(2);       // for a look, and the tests
+      }
       const m = master();
-      if (!m) return;
-      const t = m.recNow(), S = SPEEDS[speedI], wall = performance.now();
+      playBtn.textContent = '';
+      playBtn.appendChild(icon(pagePaused || !m ? 'play' : 'pause'));
+      if (!m) {
+        // every tile waits for its camera's video: no clock comes to it;
+        // the earliest starts (as one camera starts where its video does)
+        const ws = tiles.filter((x) => x.waiting() != null).sort((a, b) => a.waiting() - b.waiting());
+        if (ws.length) ws[0].wake();
+        return;
+      }
+      const t = m.recNow(), S = SPEEDS[speedI];
       clock.textContent = day + '  ' + hms(new Date(t * 1000));
       if (view.len < 86400 && (t < view.v0 || t > view.v0 + view.len)) { view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - view.len, t - view.len / 10)); drawBar(); }
       cursor.style.display = t >= view.v0 && t < view.v0 + view.len ? '' : 'none';
       cursor.style.left = pctOf(t) + '%';
-      // A tile drifted from the clock (a slower decoder, a gap it jumped)
-      // is set to it again, not more than every few seconds.
+      // A tile waiting for its camera's video starts when the clock comes
+      // to it; one drifted from the clock (a slower decoder, a gap, the end
+      // of its video) is set to it again, not more than every few seconds;
+      // each takes the page's Pause.
       for (const x of tiles) {
+        const w = x.waiting();
+        if (w != null) { if (t >= w) x.wake(); continue; }
         if (x === m || !x.active()) continue;
         const d = Math.abs(x.recNow() - t);
-        if (d > Math.max(2, S) && wall - (resyncAt.get(x) || 0) > 5000) { resyncAt.set(x, wall); x.play(t).then(() => { if (m.paused()) x.pause(); }); }
-        else if (m.paused() !== x.paused()) { if (m.paused()) x.pause(); else x.resume(); }
+        if (d > Math.max(2, S) && wall - (resyncAt.get(x) || 0) > 5000) { resyncAt.set(x, wall); moved.delete(x); x.play(t); }
+        else if (pagePaused !== x.paused()) { if (pagePaused) x.pause(); else x.resume(); }
       }
-      playBtn.textContent = '';
-      playBtn.appendChild(icon(m.paused() ? 'play' : 'pause'));
+      if (pagePaused !== m.paused()) { if (pagePaused) m.pause(); else m.resume(); }
     }, 400);
 
     bar.addEventListener('click', (e) => {
@@ -776,10 +879,10 @@
       playAll(Math.max(s.from, Math.min(t < s.from ? s.from : t, s.to - 3)));
     });
     playBtn.onclick = () => {
-      const m = master();
-      if (!m) return;
-      const paused = m.paused();
-      for (const t of tiles) if (t.active()) { if (paused) t.resume(); else t.pause(); }
+      if (!master()) return;
+      ++cmd;
+      pagePaused = !pagePaused;
+      for (const t of tiles) if (t.active()) { if (pagePaused) t.pause(); else t.resume(); }
     };
     dl.onclick = (e) => {
       e.preventDefault();
@@ -793,8 +896,9 @@
       s.pref = stream.value;
       clipDrop();
       VG.store('pb-cams', sel);
-      const t = curT(), at = t && t.active() ? t.recNow() : null;
-      loadDay().then(() => { if (t && at != null) t.play(at); });
+      const t = curT(), m = master(), at = m ? m.recNow() : null, g = cmd;
+      loadDays();
+      loadDay().then((ok) => { if (ok && t && at != null && g === cmd && !closed && tiles.includes(t)) { moved.delete(t); t.play(at); } });
     };
     filter.onchange = drawBar;
     zoomSel.onchange = () => zoomTo(Number(zoomSel.value));
@@ -863,7 +967,9 @@
       const c = document.createElement('canvas');
       c.width = w; c.height = hh;
       c.getContext('2d').drawImage(src, 0, 0, w, hh);
-      c.toBlob((b) => VG.save(b, 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg'), 'image/jpeg', 0.92);
+      // its name the picture's time, read with it (the encoding comes later)
+      const name = 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg';
+      c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     };
     // Digital zoom, each tile its own: the wheel, dragged, a double click back.
     function dzBind(holder, t) {
@@ -878,8 +984,9 @@
     }
     buildTiles();
     loadDays();
-    loadDay().then(() => { if (want) playAll(want.t); });
-    return () => { clearInterval(tick); for (const t of tiles) t.destroy(); };
+    const g0 = cmd;
+    loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
+    return () => { closed = true; clearInterval(tick); for (const t of tiles) t.destroy(); };
   }
 
   VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback', probe: '/record/status', render });

@@ -854,11 +854,27 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
         c.js("(() => { const b = document.querySelector('.pb-bar'); const s = [...b.querySelectorAll('.sp-rec')].pop();"
              " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
-        check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')].every(t => { const v = t.querySelector('video'), s = t.querySelector('canvas.soft');"
-                     " return (v && v.currentTime > 0) || (s && +(s.dataset.frames || 0) > 0) || /No recording|cannot play/.test(t.textContent); })", 25),
-              "browser: ... both play from the same time (or say why not)")
+        # each tile's recording time (data-t, the page's tick): both there,
+        # within 2 s of each other, both moving on
+        tt = "JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => t.dataset.t === undefined || t.dataset.t === '' ? null : +t.dataset.t))"
+        both = lambda: (lambda v: v and len(v) == 2 and None not in v and abs(v[0] - v[1]) <= 2)(json.loads(c.js(tt) or "null"))
+        t0 = json.loads(c.js(tt) or "null") if wait_for(both, 25) else None
+        time.sleep(3)
+        t1 = json.loads(c.js(tt) or "null")
+        check(t0 and t1 and both() and all(y > x + 0.5 for x, y in zip(t0, t1)),
+              "browser: ... both play from the same time, on one clock (%s -> %s)" % (t0, t1))
         c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
         check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
+        # Paused, a camera taken out: the one left stays paused (Pause is the page's)
+        c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
+        time.sleep(1)
+        c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+        one = lambda: (lambda v: v and len(v) == 1 and v[0] is not None)(json.loads(c.js(tt) or "null"))
+        p0 = json.loads(c.js(tt) or "null") if wait_for(one, 15) else None
+        time.sleep(3)
+        p1 = json.loads(c.js(tt) or "null")
+        check(p0 and p1 and abs(p1[0] - p0[0]) < 0.3, "browser: ... paused, a camera taken out: the other stays paused (%s -> %s)" % (p0, p1))
+        c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
         # Menu after a long page scrolled to its end: Menu's cards at the top
         c.js("location.hash = '#/settings/operation/logs/alarms'")
         time.sleep(1.5)

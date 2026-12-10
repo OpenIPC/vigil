@@ -245,9 +245,14 @@ takes it out (four at most), one tile or 2x2, a track a camera on the
 timeline. A click on a tile chooses it: Stream (Auto: the sub-stream when
 more than one camera plays and it was recorded that day, else the main;
 or Main, Sub), Snapshot, the sound, Save, the pictures and the files are
-its. The chosen tile's clock is the others': a tile that drifts more than
-2 s (or a second of the speed) from it is set to it again; a camera with
-no video at that time says so in its tile.
+its. The chosen tile's clock is the others' while its video moves (at the
+end of its video, or stalled, another tile's is): a tile that drifts more
+than 2 s (or a second of the speed) from it is set to it again. A camera
+with no video at that time says so in its tile; one whose video starts
+later waits ("No video here until ...") and starts when the clock comes
+to it (when every tile waits, the earliest starts). Pause is the page's:
+a tile started again (another camera added or taken out, another stream)
+stays paused.
 
 Laid out as the screen's Playback: the picture, at its right the month
 (Monday first, the days with video, `/record/days`, in the accent colour,
