@@ -91,18 +91,23 @@ as a viewer's pictures) and size (nearest pixel from the screen's
 an encoder input buffer (`MI_SYS_ChnInputPortGetBuf` on `VENC` channel 0,
 not waiting: a busy encoder loses the picture), as NV12 in video range,
 flushes the cache and gives it back; a thread reads the access units
-(`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on. H.264 (Main) or
-H.265, CBR at the configured rate, a keyframe every two seconds, the size
-a multiple of 16 (auto: 720x400 for the 16:9 screen), at most 1280x720 (the screen the zero channel composes).
+(`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on, each with the
+time its picture was pushed. H.264 (Main) only, CBR at the configured
+rate, a keyframe every two seconds, the size a multiple of 32, at most
+1280x704 (auto: 1248x704 for the 16:9 screen). The SSR621Q's encoder
+refuses anything else: "W and H must be multiples of 32" for 1280x720,
+and "DevID not found" for H.265, which it has no device for. A
+configured `h265` runs as H.264.
 
 `libmi_venc.so` is opened when the stream is first asked for, not linked:
 without it (or without `open_mi_venc` loaded) the Zero channel page says
 why and nothing else changes. The firmware loads `open_mi_venc` after the
 other MI modules and ships the library from the same SDK build as the
 other i2m MI libraries. The stream costs the CPU the composing (about
-what one Console viewer costs) for as long as it is on. **Not run on an
-SSR621Q yet**: whether the encoder runs beside 16 decoders, and in the
-media memory the decoders leave, is what a board will show.
+what one Console viewer costs) for as long as it is on. On an SSR621Q the
+module and library load and the encoder answers; **not yet seen
+streaming**: whether it runs beside 16 decoders, and in the media memory
+the decoders leave, is still to be shown.
 
 ## Picture geometry
 

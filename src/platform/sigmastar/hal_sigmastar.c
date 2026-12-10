@@ -2139,7 +2139,11 @@ int hal_buzzer(int on)
 /* The pictures are the zero channel's composition of the UI's screen
  * (frontend.h's 1280x720): nothing larger to encode. */
 #define ZV_MAX_W    1280
-#define ZV_MAX_H    720
+#define ZV_MAX_H    704             /* 720 is not a multiple of ZV_ALIGN */
+/* i2m's MI_VENC takes H.264 only at multiples of 32 ("W and H must be
+ * multiples of 32"), and has no H.265 device ("DevID not found"): both
+ * seen on an SSR621Q. */
+#define ZV_ALIGN    32
 
 static struct {
     void *lib;
@@ -2221,8 +2225,8 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->push = 1;
     c->max_w = ZV_MAX_W;
     c->max_h = ZV_MAX_H;
-    c->align = 16;                  /* the encoder's macroblocks: no padding to crop */
-    c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
+    c->align = ZV_ALIGN;
+    c->codecs = 1u << VG_CODEC_H264;
     c->why = "";
 }
 
@@ -2306,38 +2310,30 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
         return -1;
     }
     if (g_zs.on) hal_zero_stop();
-    if (!cfg->w || !cfg->h || cfg->w > ZV_MAX_W || cfg->h > ZV_MAX_H || (cfg->w & 15) || (cfg->h & 15)) {
-        snprintf(why, cap, "%ux%u: at most %ux%u, each a multiple of 16", cfg->w, cfg->h, ZV_MAX_W, ZV_MAX_H);
+    if (!cfg->w || !cfg->h || cfg->w > ZV_MAX_W || cfg->h > ZV_MAX_H || cfg->w % ZV_ALIGN || cfg->h % ZV_ALIGN) {
+        snprintf(why, cap, "%ux%u: at most %ux%u, each a multiple of %u", cfg->w, cfg->h, ZV_MAX_W, ZV_MAX_H,
+                 ZV_ALIGN);
+        return -1;
+    }
+    if (cfg->codec != VG_CODEC_H264) {
+        snprintf(why, cap, "this chip's encoder makes H.264 only");
         return -1;
     }
     unsigned fps = cfg->fps ? cfg->fps : 10, kbps = cfg->kbps ? cfg->kbps : 1024;
-    int h265 = cfg->codec == VG_CODEC_H265;
     MI_VENC_ChnAttr_t a;
     memset(&a, 0, sizeof a);
-    if (h265) {
-        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H265E;
-        a.stVeAttr.stAttrH265e = (MI_VENC_AttrH265_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
-                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 0, .bByFrame = TRUE,
-                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
-                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
-        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H265CBR;
-        a.stRcAttr.stAttrH265Cbr = (MI_VENC_AttrH265Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
-                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
-                                                            .u32FluctuateLevel = 0 };
-    } else {
-        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H264E;
-        a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
-                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 1, .bByFrame = TRUE,
-                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
-                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
-        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H264CBR;
-        a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
-                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
-                                                            .u32FluctuateLevel = 0 };
-    }
+    a.stVeAttr.eType = E_MI_VENC_MODTYPE_H264E;
+    a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
+                                                   .u32BufSize = cfg->w * cfg->h, .u32Profile = 1, .bByFrame = TRUE,
+                                                   .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
+                                                   .u32BFrameNum = 0, .u32RefNum = 1 };
+    a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H264CBR;
+    a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
+                                                        .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
+                                                        .u32FluctuateLevel = 0 };
     MI_S32 rc = g_vl.create(ZV, &a);
     if (rc != MI_SUCCESS) {
-        snprintf(why, cap, "MI_VENC_CreateChn: 0x%x (open_mi_venc loaded? media memory left?)", (unsigned)rc);
+        snprintf(why, cap, "MI_VENC_CreateChn %ux%u: 0x%x (the kernel's log says why)", cfg->w, cfg->h, (unsigned)rc);
         return -1;
     }
     MI_U32 dev = 0;
@@ -2367,7 +2363,7 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     pthread_mutex_lock(&g_zs_lock);
     g_zs.on = 1;
     pthread_mutex_unlock(&g_zs_lock);
-    fprintf(stderr, "sigmastar: zero channel: MI_VENC %s %ux%u %u fps %u kbit/s (device %u)\n", h265 ? "H.265" : "H.264",
+    fprintf(stderr, "sigmastar: zero channel: MI_VENC %s %ux%u %u fps %u kbit/s (device %u)\n", "H.264",
             cfg->w, cfg->h, fps, kbps, (unsigned)dev);
     return 0;
 }
