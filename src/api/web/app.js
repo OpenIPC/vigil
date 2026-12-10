@@ -237,6 +237,38 @@
     });
   };
 
+  // Exit, as the screen's (ui_session.c): Logout; Reboot and Shutdown
+  // for a group with the system permission, each asked first; Cancel.
+  VG.exit = function () {
+    const veil = h('div.veil');
+    const end = () => { veil.remove(); document.removeEventListener('keydown', key); };
+    const key = (e) => { if (e.key === 'Escape') end(); };
+    const power = (what, label) => async () => {
+      end();
+      if (!(await VG.ask({ title: label + ' the recorder?', yes: label,
+        body: h('p', 'vigild closes the recordings, syncs the disks, then the board ' +
+          (what === 'reboot' ? 'starts again' : 'turns off') + '. This page goes with it.') }))) return;
+      const r = await VG.api('POST', '/system/' + what);
+      VG.toast(r.ok ? label + '…' : VG.why(r), r.ok ? 'ok' : 'bad');
+    };
+    const logout = async () => {
+      end();
+      await fetch('/logout', { method: 'POST', headers: { 'X-Vigil-Request': '1' } }).catch(() => null);
+      location.href = '/login';
+    };
+    const sys = VG.can('system');
+    const box = h('div.ask.exit', { role: 'dialog', 'aria-modal': 'true' }, h('h3', 'Exit'),
+      h('div.acts',
+        h('button', { type: 'button', on: { click: logout } }, 'Logout'),
+        sys ? h('button', { type: 'button', on: { click: power('reboot', 'Reboot') } }, 'Reboot') : null,
+        sys ? h('button.danger', { type: 'button', on: { click: power('shutdown', 'Shutdown') } }, 'Shutdown') : null,
+        h('button', { type: 'button', on: { click: end } }, 'Cancel')));
+    veil.appendChild(box);
+    document.addEventListener('keydown', key);
+    document.body.appendChild(veil);
+    box.querySelector('button').focus();
+  };
+
   // A screen as the on-screen UI draws its settings (ui_settings.c): a
   // header with Back and where this is ("Storage > Basic"), a column of
   // the screen's sub-pages on the left, the page on the right. A page's
@@ -438,6 +470,7 @@
     document.getElementById('user').textContent = VG.me.user;
     document.getElementById('brand').prepend(icon('film'));
     document.getElementById('user').before(icon('user'));
+    document.getElementById('exit').onclick = VG.exit;
     setInterval(clock, 1000);
     started = true;
     statusWs();

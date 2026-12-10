@@ -474,7 +474,13 @@ def main():
                 "Type": "LogAll"}})
             check(lq2.get("Ret") == 100 and not lq2.get("OPLogQuery"), "... and nothing past the end (%s)" % lq2)
 
-        # users and groups
+        # users and groups. The per-channel rights are the channels in force:
+        # the cameras just given back are applied by the main thread a moment
+        # after the write (a new configuration's generation), so wait for them.
+        def running():
+            st, body = api("GET", "/api/v1/status")
+            return st == 200 and any(ch.get("running") for ch in json.loads(body).get("channels", []))
+        wait_for(running, 15)
         al = c.json(1470, {"Name": "AuthorityList", "SessionID": c.sid()})
         check(al.get("Ret") == 100 and "Monitor_01" in al.get("AuthorityList", []) and
               "Account" in al.get("AuthorityList", []), "AuthorityList (%s)" % str(al)[:200])

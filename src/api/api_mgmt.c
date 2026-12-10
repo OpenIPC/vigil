@@ -1663,6 +1663,22 @@ static int mode_put(struct mg_connection *conn)
 
 /* ---- the zero channel's stream: GET /api/v1/system/zero_stream -------------------------- */
 
+/* GET /api/v1/system/stats: Operation -> Status's samples (api_set_stats). */
+static int (*g_stats_fill)(cJSON *doc);
+void api_set_stats(int (*fill)(struct cJSON *doc)) { g_stats_fill = fill; }
+
+static int stats_get(struct mg_connection *conn, const char *m)
+{
+    if (strcmp(m, "GET") != 0) return send_error(conn, 405, "GET only", NULL);
+    cJSON *d = cJSON_CreateObject();
+    if (!d) return send_error(conn, 500, "out of memory", NULL);
+    if (!g_stats_fill || g_stats_fill(d) < 0) {
+        cJSON_Delete(d);
+        return send_error(conn, 503, "no samples yet", NULL);
+    }
+    return send_json(conn, 200, d);
+}
+
 static int zero_stream_get(struct mg_connection *conn, const char *m)
 {
     if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
@@ -1698,6 +1714,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
     if (!strcmp(uri, "/api/v1/system/mode")) return mode_req(conn, m);
     if (!strcmp(uri, "/api/v1/system/zero_stream")) return zero_stream_get(conn, m);
+    if (!strcmp(uri, "/api/v1/system/stats")) return stats_get(conn, m);
     if (!strncmp(uri, "/api/v1/system/firmware", 23) && (!uri[23] || uri[23] == '/')) return api_fw_request(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/ethernet")) return ethernet(conn, m);
     if (!strcmp(uri, "/api/v1/network/ethernet/confirm") || !strcmp(uri, "/api/v1/network/ethernet/revert")) {

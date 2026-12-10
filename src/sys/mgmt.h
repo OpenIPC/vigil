@@ -584,6 +584,10 @@ int  mgmt_fw_upload_progress(unsigned long long bytes);    /* 0, or -1: stop (ca
 void mgmt_fw_upload_end(int ok, const char *why);
 int  mgmt_fw_confirm(char *err, size_t cap);        /* at ready: go on */
 int  mgmt_fw_cancel(void);          /* before stopping: MGMT_OK; MGMT_EINVAL past it, or nothing to cancel */
+/* The same for the upgrade that started at `started` (its status's) only,
+ * 0 any: a question asked about one does not act on another. */
+int  mgmt_fw_confirm_at(long long started, char *err, size_t cap);
+int  mgmt_fw_cancel_at(long long started);
 void mgmt_fw_dismiss(void);         /* a failure, a cancel or a done one forgotten: idle */
 
 /* The online check: the manifest fetched and read for this board, in the

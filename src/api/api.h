@@ -49,6 +49,12 @@ typedef struct {
                       size_t cap);
 } api_snapshot_ops_t;
 void api_set_snapshots(const api_snapshot_ops_t *ops);
+
+/* Operation -> Status's samples (src/app/status_json.c) for GET
+ * /api/v1/system/stats: fills a JSON object, 0 or -1 (none yet). Set
+ * before api_start; without it the endpoint answers 503. */
+struct cJSON;
+void api_set_stats(int (*fill)(struct cJSON *doc));
 /* The ops set (the NETIP server takes its snapshots the same way); NULL none. */
 const api_snapshot_ops_t *api_snapshot_ops(void);
 

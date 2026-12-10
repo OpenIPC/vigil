@@ -477,10 +477,27 @@ int api_fw_request(struct mg_connection *conn, const char *uri, const char *m)
         if (!is(m, "POST")) return method_not_allowed(conn, "POST");
         char err[256] = "";
         int rc;
-        if (!strcmp(a, "confirm")) rc = mgmt_fw_confirm(err, sizeof err);
+        /* {"started": t}: only the upgrade whose status says so (the one a
+         * client asked about); no body or none: whichever waits. */
+        long long started = 0;
+        if (!strcmp(a, "confirm") || !strcmp(a, "cancel")) {
+            size_t len;
+            int status;
+            char *b = read_body(conn, &len, &status);
+            if (!b) return send_error(conn, status, status == 413 ? "body too large" : "cannot read the body", NULL);
+            cJSON *doc = len ? cJSON_ParseWithLength(b, len) : NULL;
+            free(b);
+            const cJSON *s = doc ? cJSON_GetObjectItemCaseSensitive(doc, "started") : NULL;
+            int bad = (len && !cJSON_IsObject(doc)) || (s && (!cJSON_IsNumber(s) || s->valuedouble < 0 || s->valuedouble > 4e12));
+            if (s && !bad) started = (long long)s->valuedouble;
+            cJSON_Delete(doc);
+            if (bad) return send_error(conn, 400, "a JSON object: {\"started\": the upgrade's started}, or none", NULL);
+        }
+        if (!strcmp(a, "confirm")) rc = mgmt_fw_confirm_at(started, err, sizeof err);
         else if (!strcmp(a, "cancel")) {
-            rc = mgmt_fw_cancel();
-            if (rc != MGMT_OK) snprintf(err, sizeof err, "nothing to cancel (sysupgrade cannot be stopped)");
+            rc = mgmt_fw_cancel_at(started);
+            if (rc != MGMT_OK) snprintf(err, sizeof err, started ? "nothing to cancel: that upgrade is past its question, or another waits"
+                                                                 : "nothing to cancel (sysupgrade cannot be stopped)");
         } else if (!strcmp(a, "dismiss")) {
             mgmt_fw_dismiss();
             rc = MGMT_OK;

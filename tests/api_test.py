@@ -363,6 +363,11 @@ def main():
         check(st == 200 and hdr.get("Content-Type") == "application/json", "status: 200 JSON")
         check(status and status["platform"]["name"] == "generic" and status["channels"] == [],
               "status: generic platform, no channels")
+        # Operation -> Status's samples (status_json.c), headless too
+        stats = wait_for(lambda: (lambda r: r[2] if r[0] == 200 else None)(api.json("GET", "/api/v1/system/stats")), 8)
+        check(stats and stats["interval_ms"] == 2000 and stats["memory"]["total"] > 0 and
+              isinstance(stats["cpu"]["load_hist"], list) and isinstance(stats["disks"], list),
+              "system/stats: the Status page's samples (%s)" % (sorted(stats) if stats else None))
         st, _, cfg = api.json("GET", "/api/v1/config")
         check(st == 200 and cfg["version"] == 2 and cfg["record"]["path"] == rec and
               cfg["record"]["allow_rootfs"] is True and cfg["api"]["auth"] is True,

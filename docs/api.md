@@ -1452,6 +1452,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
+| `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`: `name`, `rx`, `tx` bytes/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
 | `GET /api/v1/system/zero_stream` | The zero channel's video stream ([Zero channel](#zero-channel)): `state` `off`, `running`, `unsupported`, `failed` or `over budget` (with `why`); running, its `codec`, `width`, `height`, `fps`, `kbps`, the pictures and bytes since it started, `fps_now`, `kbps_now`, `clients`, `rtsp` (`/ch0`). |
 | `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run ([Mode](#mode)). |
 | `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
@@ -1522,6 +1523,7 @@ For example:
       "rec_bytes": 73400320, "sub_recording": false, "sub_rec_state": "off", "sub_rec_bytes": 0,
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
       "main_kbps": 4096, "sub_kbps": 0,
+      "streams": [ { "codec": "H.265", "width": 1920, "height": 1080, "fps": 25 }, null ],
       "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
   ]
 }
@@ -1599,6 +1601,9 @@ channel is not on screen or nothing decodes it); `codec`, `width`,
 `height` and `fps` (averaged over 2 s) are that stream's; `codec` is `null`
 until the stream says. `main_kbps` and `sub_kbps` are what each stream
 brings in, kbit/s of video averaged over 2 s (0 while it does not run);
+`streams` is each stream's own `codec`, `width`, `height` and `fps`,
+`[main, sub]`, shown on screen or not, `null` until it is known
+(Operation > Bitrate's resolutions);
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
 page shows their sum against. `audio` is the camera's sound while it
@@ -1724,7 +1729,7 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `GET /api/v1/system/firmware` | The build that runs, the online check's result, release archives on the disks, the upgrade's state and the upgrades this board has been through ([below](#firmware-upgrade)). |
 | `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
 | `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
-| `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. |
+| `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. `confirm` and `cancel` take `{"started": t}`, the upgrade's `started`: only that upgrade, `409` when another waits (a question asked about one never acts on another); without it, whichever waits. |
 
 ### P2P
 

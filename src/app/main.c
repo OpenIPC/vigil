@@ -57,6 +57,7 @@
 #include "channel.h"
 #include "config.h"
 #include "hw_jpeg.h"
+#include "status_json.h"
 #include "config_mode.h"
 #include "events.h"
 #include "discovery.h"
@@ -1215,6 +1216,7 @@ int main(int argc, char **argv)
         disc_set_max_channels(caps->max_channels);
         if (snapshot_start() < 0) vg_log("snapshots: cannot start the worker; none on events or from the screen");
         api_set_snapshots(&g_snap_ops);
+        api_set_stats(status_json);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
