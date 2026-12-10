@@ -73,6 +73,34 @@ void schema_defaults(const schema_t *s, void *root)
 
 /* ---- checks shared by JSON input and schema_validate ------------------------ */
 
+/* Text from a device (a name, a title), made fit to show and save. */
+void schema_clean_text(const char *in, char *out, size_t cap)
+{
+    if (!cap) return;
+    size_t k = 0;
+    while (*in == ' ') ++in;
+    /* Each character as the configuration's own check reads it
+     * (schema_utf8_char: no overlong form, surrogate or code point past
+     * U+10FFFF), so what passes here passes there. */
+    for (const char *p = in; *p && k + 1 < cap;) {
+        unsigned cp;
+        int len = schema_utf8_char(p, &cp);
+        if (!len) {
+            out[k++] = '?';
+            ++p;
+            continue;
+        }
+        if ((size_t)len >= cap - k) break;
+        if (cp >= 0x20 && cp != 0x7f) {
+            memcpy(out + k, p, (size_t)len);
+            k += (size_t)len;
+        }
+        p += len;
+    }
+    while (k && out[k - 1] == ' ') --k;
+    out[k] = 0;
+}
+
 int schema_utf8_char(const char *s, unsigned *cp)
 {
     const unsigned char *u = (const unsigned char *)s;

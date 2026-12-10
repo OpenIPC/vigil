@@ -73,6 +73,8 @@ typedef struct {
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
+    unsigned main_fps, sub_fps;             /* ... its rate (2 s average) */
+    char     main_codec[8], sub_codec[8];   /* ... "H.264", "H.265"; "" not known */
     char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
 } ui_chan_t;
 
@@ -1670,6 +1672,11 @@ typedef struct ui_model {
     /* Operation -> Status: the samples so far into `out` (~40 KB): 0, or
      * -1 (none yet). NULL: no status page. */
     int (*status)(ui_status_t *out);
+
+    /* System -> Zero channel: how its video stream (RTSP /ch0) goes, in
+     * words into `text`: 1 running, 0 off, -1 on but not running (why).
+     * NULL: not shown. */
+    int  (*zero_status)(char *text, size_t cap);
 
     /* Channels -> Diag (NULL: none in this build): probe channel `ch`'s
      * camera (0-based) until diag_stop, one at a time; 0, or -1 with

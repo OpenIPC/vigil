@@ -39,6 +39,13 @@ static uint32_t tick_ms(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
+int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+{
+    return kvm_feed_start(w, h, fps, why, cap);
+}
+
+void frontend_zero_feed_stop(void) { kvm_feed_stop(); }
+
 int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
 {
     static ui_model_t model;

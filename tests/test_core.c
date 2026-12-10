@@ -4403,8 +4403,6 @@ static void test_plate_text(void)
     CHECK(!plate_match(PLATE_RU, "a124"), "match: another plate does not");
     CHECK(!plate_match(CYR_ZH "123", "X123"), "match: Ж is not X");
     CHECK(plate_match("A123BC 750", CYR_A "123"), "match: a Cyrillic search finds a Latin plate");
-    CHECK(plate_latin(PLATE_RU, o, sizeof o) && !strcmp(o, "A123BC 77"), "latin: drawn with Latin letters: %s", o);
-    CHECK(plate_latin(CYR_ZH "1" CYR_a, o, sizeof o) && !strcmp(o, CYR_ZH "1a"), "latin: others as they are");
     /* The alarm's list: whole plates. */
     CHECK(plate_listed(PLATE_RU, "K777OO, a123bc77"), "listed: by its Latin spelling");
     CHECK(!plate_listed(PLATE_RU, "a123bc"), "listed: a part is not the plate");

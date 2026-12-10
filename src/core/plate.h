@@ -82,10 +82,6 @@ int plate_match(const char *plate, const char *query);
  * plate_match compares them, '?' any one character; "*" every plate)? */
 int plate_listed(const char *plate, const char *list);
 
-/* The plate with its Cyrillic look-alikes drawn as their Latin twins
- * (for a screen whose font has no Cyrillic); everything else as it is. */
-size_t plate_latin(const char *in, char *out, size_t cap);
-
 /* ---- one event per plate (pure) --------------------------------------------- */
 
 typedef struct {

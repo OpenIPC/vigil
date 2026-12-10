@@ -2,6 +2,7 @@
 /* ui_scale.c — the on-screen UI's size (see ui_scale.h). */
 #include <stdlib.h>
 
+#include "fonts/vg_fonts.h"
 #include "theme_tokens.h"
 #include "ui_scale.h"
 
@@ -34,35 +35,13 @@ int ui_scale_set(int pct)
 
 const lv_font_t *ui_montserrat(int px)
 {
-    /* The compiled-in sizes (lv_conf.h), smallest first. */
+    /* The generated sizes (vg_fonts.h), smallest first. */
     static const struct {
         int              px;
         const lv_font_t *font;
     } k[] = {
-#if LV_FONT_MONTSERRAT_10
-        { 10, &lv_font_montserrat_10 },
-#endif
-#if LV_FONT_MONTSERRAT_12
-        { 12, &lv_font_montserrat_12 },
-#endif
-#if LV_FONT_MONTSERRAT_14
-        { 14, &lv_font_montserrat_14 },
-#endif
-#if LV_FONT_MONTSERRAT_16
-        { 16, &lv_font_montserrat_16 },
-#endif
-#if LV_FONT_MONTSERRAT_18
-        { 18, &lv_font_montserrat_18 },
-#endif
-#if LV_FONT_MONTSERRAT_20
-        { 20, &lv_font_montserrat_20 },
-#endif
-#if LV_FONT_MONTSERRAT_22
-        { 22, &lv_font_montserrat_22 },
-#endif
-#if LV_FONT_MONTSERRAT_24
-        { 24, &lv_font_montserrat_24 },
-#endif
+        { 10, &vg_font_10 }, { 12, &vg_font_12 }, { 14, &vg_font_14 }, { 16, &vg_font_16 },
+        { 18, &vg_font_18 }, { 20, &vg_font_20 }, { 22, &vg_font_22 }, { 24, &vg_font_24 },
     };
     int best = 0;
     for (int i = 1; i < (int)(sizeof k / sizeof k[0]); ++i)

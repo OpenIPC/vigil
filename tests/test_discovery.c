@@ -175,7 +175,7 @@ static void test_netip(void)
                              "\"TCPPort\":\"x\",\"HttpPort\":1e300,\"MAC\":5,\"HostName\":\"a\\u0001b\","
                              "\"DeviceType\":\"NVR-16\",\"ChannelNum\":-4}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && d.netip_port == 34567 && d.http_port == 80 && !d.mac[0] &&
-          !strcmp(d.name, "a?b") && !strcmp(d.model, "NVR-16") && d.channels == 0,
+          !strcmp(d.name, "ab") && !strcmp(d.model, "NVR-16") && d.channels == 0,
           "odd types: port %d http %d name %s", d.netip_port, d.http_port, d.name);
     /* A huge body is not parsed at all. */
     char *big = malloc(40000);
@@ -333,6 +333,26 @@ static void test_dhip(void)
             n = dhip_pkt(buf, js, 0, 0x50494844);
             CHECK(disc_dhip_parse(buf, n, &d) == 0 && !strcmp(d.vendor, V[i].want), "vendor %s/%s -> %s (%s)",
                   V[i].vendor, V[i].maker, V[i].want, d.vendor);
+        }
+    }
+
+    /* A name in another script stays UTF-8; a byte that is not UTF-8
+     * (GB2312 from an old firmware) is '?', and a control byte goes. */
+    {
+        static const struct { const char *sent, *want; } N[] = {
+            /* JSON escapes, as a device may send them (the C source has
+             * the backslash itself) */
+            { "\\u041a\\u0430\\u043c\\u0435\\u0440\\u0430 \\u4e2d\\u95e8", "Камера 中门" },
+            { "Caf\\u00e9\\u0007", "Café" },
+            /* raw bytes: an overlong '/' and a surrogate are no UTF-8 */
+            { "A\xc0\xaf" "B\xed\xa0\x80" "C", "A??B???C" },
+        };
+        for (size_t i = 0; i < sizeof N / sizeof N[0]; ++i) {
+            char js[2048];
+            const char *a = strstr(DEVINFO, "\"MachineName\":\"Gate\""), *b = a + strlen("\"MachineName\":\"Gate\"");
+            snprintf(js, sizeof js, "%.*s\"MachineName\":\"%s\"%s", (int)(a - DEVINFO), DEVINFO, N[i].sent, b);
+            n = dhip_pkt(buf, js, 0, 0x50494844);
+            CHECK(disc_dhip_parse(buf, n, &d) == 0 && !strcmp(d.name, N[i].want), "name %s (%s)", N[i].want, d.name);
         }
     }
 

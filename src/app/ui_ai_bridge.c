@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "schema.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "plate.h"
@@ -330,7 +331,7 @@ static int search(uint64_t cams, unsigned types, long long from, long long to, u
         o->recorded = ev[i].recorded;
         o->from_log = ev[i].from_log;
         snprintf(o->snapshot, sizeof o->snapshot, "%s", ev[i].snapshot);
-        plate_latin(ev[i].plate, o->plate, sizeof o->plate);
+        schema_clean_text(ev[i].plate, o->plate, sizeof o->plate);
         o->img = ev[i].img;
         o->img_pics = ev[i].img_pics;
     }
@@ -350,7 +351,7 @@ static int plates(uint64_t cams, const char *match, long long from, long long to
         memset(o, 0, sizeof *o);
         o->time = pl[i].time;
         o->cam = pl[i].cam;
-        plate_latin(pl[i].text, o->plate, sizeof o->plate);
+        schema_clean_text(pl[i].text, o->plate, sizeof o->plate);
         snprintf(o->country, sizeof o->country, "%s", pl[i].country);
         snprintf(o->kind, sizeof o->kind, "%s", pl[i].kind);
         o->conf = pl[i].conf;
@@ -414,7 +415,7 @@ static int image(unsigned long long id, ui_ai_image_t *out)
     out->box_h = r.box.h;
     out->conf = r.conf;
     snprintf(out->color, sizeof out->color, "%s", ai_plate_color(r.color));
-    plate_latin(r.plate, out->plate, sizeof out->plate);
+    schema_clean_text(r.plate, out->plate, sizeof out->plate);
     snprintf(out->object, sizeof out->object, "%s", r.object);
     snprintf(out->detect, sizeof out->detect, "%s", r.detect);
     return 0;

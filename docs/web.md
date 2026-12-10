@@ -96,7 +96,8 @@ The address's fragment is the route: `#/<page>/<args>`.
 The pages follow the on-screen UI's menus and look ([ui.md](ui.md)): the
 bar at the top has Menu, Live, Playback, Events (the alarm log, as
 Operation > Logs shows it) and Console (the recorder's clock and the user
-at its right); the menu
+at its right); a login lands on Live (on the first page the user may open
+when Live is not one); the menu
 (`#/menu`) is the screen's, six cards (Playback, AI, Alarm, Operation,
 Backup, Display) and MANAGEMENT's Camera, Network, Storage, System and
 Account, each a link. A settings screen is drawn as the recorder draws

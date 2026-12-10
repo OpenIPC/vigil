@@ -10,4 +10,13 @@
 void kvm_attach(lv_display_t *disp);
 void kvm_detach(void);
 
+/* The zero channel's video stream where the platform encodes pictures
+ * given to it (hal_zero.h, push): the screen composed here at `fps`,
+ * w x h (at most the screen's, even), each handed to hal_zero_push from a
+ * thread of its own until kvm_feed_stop. 0; -2 no screen yet (the UI not
+ * up: ask again); -1 with `why`, not to be asked again as it is. The
+ * main thread. */
+int  kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap);
+void kvm_feed_stop(void);
+
 #endif /* KVM_APP_H */

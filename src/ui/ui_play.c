@@ -25,6 +25,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "fonts/vg_fonts.h"
 #include "hal_ui.h"
 #include "icons.h"
 #include "ui_app.h"
@@ -467,7 +468,7 @@ static void text(lv_layer_t *layer, int x, int y, int w, const char *s, lv_color
 }
 
 /* The tracks' numbers: a font no taller than a track. */
-static const lv_font_t *num_font(void) { return ui_scale_pct >= 100 ? &lv_font_montserrat_12 : &lv_font_montserrat_10; }
+static const lv_font_t *num_font(void) { return ui_scale_pct >= 100 ? &vg_font_12 : &vg_font_10; }
 
 /* The axis' ticks: the step between labelled ones and between plain ones. */
 static void axis_steps(long long len, long long *label, long long *tick)

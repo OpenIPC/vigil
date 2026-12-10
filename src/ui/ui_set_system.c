@@ -633,34 +633,87 @@ static void api_close(void *st)
     free(st);
 }
 
-/* ---- the zero channel: this screen in a browser (web.c) ------------------------------- */
+/* ---- the zero channel: this screen in a browser (web.c), and as a video stream ---------
+ * One page: the web server's settings (its port is Network -> Ports'),
+ * then the stream's (zero_channel: RTSP ch0, the Console's video). */
 
-static void *web_open(ui_set_t *s, lv_obj_t *pane)
+typedef struct {
+    ui_form_t  *web, *zero;
+    lv_obj_t   *state;
+    lv_timer_t *timer;
+} zero_t;
+
+/* The stream's state under its heading: whether /ch0 runs, else why not. */
+static void zero_state_cb(lv_timer_t *t)
 {
-    api_t *a = calloc(1, sizeof *a);
-    if (a) a->form = ui_set_form(s, pane, "web");
-    return a;
+    zero_t *z = lv_timer_get_user_data(t);
+    char text[384];
+    int rc = ui_model()->zero_status(text, sizeof text);
+    lv_label_set_text(z->state, text);
+    lv_obj_set_style_text_color(z->state, rc > 0 ? UI_C(OK) : rc < 0 ? UI_C(WARN) : UI_C(TEXT2), 0);
 }
-
-/* ---- the zero channel's video stream (zero_channel: RTSP ch0) --------------------------- */
 
 static void *zero_open(ui_set_t *s, lv_obj_t *pane)
 {
-    api_t *a = calloc(1, sizeof *a);
-    if (a) a->form = ui_set_form(s, pane, "zero_channel");
-    return a;
+    zero_t *z = calloc(1, sizeof *z);
+    if (!z) return NULL;
+    z->web = ui_set_form(s, pane, "web");
+    ui_form_embed_hide(z->web, "listen");
+    lv_obj_t *h = ui_label(pane, "Video stream", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_style_pad_top(h, VG_SPACE_LG, 0);
+    if (ui_model()->zero_status) {
+        z->state = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(z->state, LV_PCT(100));
+        lv_label_set_long_mode(z->state, LV_LABEL_LONG_WRAP);
+        z->timer = lv_timer_create(zero_state_cb, 1000, z);
+        zero_state_cb(z->timer);
+    }
+    z->zero = ui_set_form(s, pane, "zero_channel");
+    return z;
+}
+static int zero_dirty(void *st)
+{
+    zero_t *z = st;
+    return ui_form_embed_dirty(z->web) || ui_form_embed_dirty(z->zero);
+}
+static int zero_save(void *st)
+{
+    zero_t *z = st;
+    int rc = 0;
+    if (ui_form_embed_dirty(z->web)) {
+        if (ui_form_embed_save(z->web) < 0) rc = -1;
+        else ui_form_embed_rebase(z->zero);     /* the web part's save moved the store's generation */
+    }
+    if (ui_form_embed_dirty(z->zero)) {
+        if (ui_form_embed_save(z->zero) < 0) rc = -1;
+        else ui_form_embed_rebase(z->web);      /* and the other way: a later edit there is not stale */
+    }
+    return rc;
+}
+static void zero_cancel(void *st)
+{
+    zero_t *z = st;
+    ui_form_embed_reset(z->web);
+    ui_form_embed_reset(z->zero);
+}
+static void zero_close(void *st)
+{
+    zero_t *z = st;
+    if (z->timer) lv_timer_delete(z->timer);
+    ui_form_embed_free(z->web);
+    ui_form_embed_free(z->zero);
+    free(z);
 }
 
-static ui_set_item_t g_items[4];
+static ui_set_item_t g_items[3];
 
 void ui_sysset_open(int first)
 {
     const ui_set_item_t items[] = {
         { TR(S_GENERAL), &ui_icon_nav_general, gen_open, gen_dirty, gen_save, gen_cancel, gen_close },
         { "HTTP API", &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
-        { "Zero channel", &ui_icon_nav_output, web_open, api_dirty, api_save, api_cancel, api_close },
-        { "Zero channel stream", &ui_icon_nav_output, zero_open, api_dirty, api_save, api_cancel, api_close },
+        { "Zero channel", &ui_icon_nav_output, zero_open, zero_dirty, zero_save, zero_cancel, zero_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_SYSTEM), g_items, 4, first);
+    ui_settings_open(TR(S_SYSTEM), g_items, 3, first);
 }

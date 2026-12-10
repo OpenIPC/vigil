@@ -25,8 +25,8 @@
  *             protocol, state, name, Diag (the link to its camera in a
  *             window: round trips, loss, a graph, its bitrate and
  *             streams). Clear (every camera), Delete (the checked
- *             channels') and Title (one checked: its name on the screen,
- *             in a dialog) act on the channels checked
+ *             channels') act on the channels checked; Title opens every
+ *             channel's name in one window (the cameras' own titles)
  *
  * A search shows each device the moment it answers: the page polls the
  * model's generation (disc_gen) and reads the devices only when it moved.
@@ -806,6 +806,31 @@ static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const 
     return rc;
 }
 
+/* Several channels' names at once (vals[ch], NULL: as it is). */
+static ui_save_rc_t slots_save_names(chans_t *c, const char *const *vals, unsigned gen, ui_errors_t *errs)
+{
+    const ui_section_t *s = &M()->sections[c->sec];
+    int n = M()->item_count(c->sec), fname = field_of(c->sec, "name");
+    memset(errs, 0, sizeof *errs);
+    if (n > UI_MAX_ITEMS || fname < 0) return UI_SAVE_FAILED;
+    char **v = calloc((size_t)(n * s->n_fields) + 1, sizeof *v);
+    int origin[UI_MAX_ITEMS];
+    char buf[1024];
+    int ok = v != NULL;
+    for (int i = 0; ok && i < n; ++i) {
+        origin[i] = i;
+        for (int f = 0; f < s->n_fields; ++f) {
+            if (f == fname && i < UI_MAX_CHANNELS && vals[i]) snprintf(buf, sizeof buf, "%s", vals[i]);
+            else M()->get_value(c->sec, i, f, buf, sizeof buf);
+            if (!(v[i * s->n_fields + f] = strdup(buf))) ok = 0;
+        }
+    }
+    ui_save_rc_t rc = ok ? M()->save(c->sec, n, (const char *const *)v, origin, gen, errs) : UI_SAVE_FAILED;
+    for (int i = 0; v && i < n * s->n_fields; ++i) free(v[i]);
+    free(v);
+    return rc;
+}
+
 /* Deleting cameras: the channels' (X, Delete) or every one (Clear). */
 typedef struct {
     chans_t *c;
@@ -1173,59 +1198,6 @@ static void delete_cb(lv_event_t *e)
     rm_ask(c, c->ch_checked);
 }
 
-/* Title: the channel's name on the screen, in a small dialog. */
-static struct {
-    chans_t  *c;
-    int       ch;
-    lv_obj_t *ta, *osk;
-} g_title;
-
-static void title_save(void)
-{
-    chans_t *c = g_title.c;
-    char name[32];
-    snprintf(name, sizeof name, "%s", lv_textarea_get_text(g_title.ta));
-    ui_popup_close();
-    ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, NULL, g_title.ch, "name", name, &errs);
-    if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, "Channel %d: %s", g_title.ch + 1, name[0] ? name : "the camera's name");
-    else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, "Not saved: the channels changed meanwhile");
-    else ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "error");
-    chans_build(c);
-}
-
-static void title_ok_cb(lv_event_t *e)
-{
-    (void)e;
-    title_save();
-}
-
-static void title_cancel_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_popup_close();
-}
-
-static void title_ready_cb(lv_event_t *e)
-{
-    (void)e;
-    lv_indev_t *in = lv_indev_active();
-    if (in) lv_indev_wait_release(in);
-    title_save();
-}
-
-static void title_click_cb(lv_event_t *e)
-{
-    if (!ui_keyboard_in_use() && g_title.osk) ui_osk_show(g_title.osk, lv_event_get_target(e), 0);
-}
-
-static void title_osk_cb(lv_event_t *e)
-{
-    ui_osk_hide(lv_event_get_target(e));
-    if (lv_event_get_code(e) == LV_EVENT_READY) title_save();
-}
-
-
 /* ---- Reorder: every channel as a tile, dragged into a new order --------------------- */
 
 /* The window: a tile per channel the device has, in the order being made
@@ -1551,35 +1523,357 @@ static void reorder_cb(lv_event_t *e)
     g_ro.timer = lv_timer_create(ro_poll_cb, RO_POLL_MS, NULL);
 }
 
+/* ---- Title: every channel's name in one window ----------------------------------------
+ *
+ * A field per channel, in columns. Editable: a camera that is online and
+ * whose own title can be changed (its OSD name, camset over NETIP or
+ * ONVIF), once it has been read; the others are greyed (empty, off,
+ * offline, a camera with no title to set). Save writes the camera's title
+ * and vigil's name for the channel; the cameras' answers come as toasts
+ * after the window closes (the worker takes them one at a time). */
+#define TT_POLL_MS 250
+
+enum { TT_GREY, TT_READING, TT_EDIT };
+
+typedef struct {
+    chans_t     *c;
+    int          n;
+    lv_obj_t    *ta[UI_MAX_CHANNELS], *osk, *note;
+    char         state[UI_MAX_CHANNELS], asked[UI_MAX_CHANNELS];
+    unsigned short polls[UI_MAX_CHANNELS];      /* ticks spent asking, then waiting */
+    unsigned     gen[UI_MAX_CHANNELS];
+    int          name_len[UI_MAX_CHANNELS];
+    char         orig[UI_MAX_CHANNELS][UI_CS_NAME];  /* as shown when read */
+    char         cam[UI_MAX_CHANNELS][UI_CS_NAME];   /* the camera's own, as read */
+    lv_timer_t  *timer;
+    unsigned     cfg_gen;           /* the configuration the window opened on */
+} tt_t;
+
+static tt_t g_tt;
+
+/* The writes after Save: what is left, polled until each camera answers. */
+static struct {
+    char        want[UI_MAX_CHANNELS], queued[UI_MAX_CHANNELS];
+    unsigned    gen[UI_MAX_CHANNELS];
+    unsigned short tries[UI_MAX_CHANNELS];
+    char        name[UI_MAX_CHANNELS][UI_CS_NAME];      /* the title to write */
+    ui_cs_set_t *set;
+    int         ok, bad;
+    lv_timer_t  *timer;
+} g_tw;
+
+/* The most bytes a title may have: the camera's and vigil's own (a
+ * channel's name: 31). */
+static int tt_limit(int ch)
+{
+    return g_tt.name_len[ch] < 31 ? g_tt.name_len[ch] : 31;
+}
+
+static int tt_live(int ch)
+{
+    const ui_chan_t *st = ui_channel(ch);
+    return st && st->status == UI_CH_LIVE;
+}
+
+static void tt_grey(int ch, const char *why)
+{
+    lv_obj_t *ta = g_tt.ta[ch];
+    lv_obj_add_state(ta, LV_STATE_DISABLED);
+    lv_obj_remove_flag(ta, LV_OBJ_FLAG_CLICKABLE);
+    if (!lv_textarea_get_text(ta)[0]) lv_textarea_set_placeholder_text(ta, why);
+    g_tt.state[ch] = TT_GREY;
+}
+
+static void tt_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    const ui_camset_t *cs = M()->camset;
+    ui_cs_t *info = malloc(sizeof *info);
+    if (!info) return;
+    int reading = 0;
+    for (int ch = 0; ch < g_tt.n; ++ch) {
+        if (g_tt.state[ch] != TT_READING) continue;
+        ++reading;
+        /* Not taken in 10 s, or not answered in 30 s after: greyed, not
+         * "reading..." for ever (a camera the worker does not know, a
+         * queue that stays full). */
+        ++g_tt.polls[ch];
+        if (!g_tt.asked[ch]) {                  /* the worker's queue is short: asked as it empties */
+            cs->get(ch, info);
+            g_tt.gen[ch] = info->gen;
+            if (cs->read(ch) == 0) {
+                g_tt.asked[ch] = 1;
+                g_tt.polls[ch] = 0;
+            } else if (g_tt.polls[ch] > 10000 / TT_POLL_MS) {
+                --reading;
+                tt_grey(ch, "not read (the camera settings are busy)");
+            }
+            continue;
+        }
+        cs->get(ch, info);
+        if (info->gen == g_tt.gen[ch] || info->state == UI_CS_BUSY) {
+            if (g_tt.polls[ch] > 30000 / TT_POLL_MS) {
+                --reading;
+                tt_grey(ch, "no answer from the camera");
+            }
+            continue;
+        }
+        --reading;
+        if (info->state != UI_CS_READY) {
+            tt_grey(ch, info->error[0] ? "not read" : "no camera settings");
+            continue;
+        }
+        if (info->caps.osd.name_len <= 0) {
+            tt_grey(ch, "its title cannot be set");
+            continue;
+        }
+        g_tt.name_len[ch] = info->caps.osd.name_len;
+        snprintf(g_tt.cam[ch], sizeof g_tt.cam[ch], "%s", info->set.osd.name);
+        lv_obj_t *ta = g_tt.ta[ch];
+        /* vigil's name where one is set, else the camera's */
+        if (!lv_textarea_get_text(ta)[0]) lv_textarea_set_text(ta, info->set.osd.name);
+        snprintf(g_tt.orig[ch], sizeof g_tt.orig[ch], "%s", lv_textarea_get_text(ta));
+        lv_textarea_set_max_length(ta, (uint32_t)tt_limit(ch));    /* characters: bytes checked on Save */
+        lv_obj_remove_state(ta, LV_STATE_DISABLED);
+        lv_obj_add_flag(ta, LV_OBJ_FLAG_CLICKABLE);
+        ui_popup_focus_add(ta);
+        g_tt.state[ch] = TT_EDIT;
+    }
+    free(info);
+    lv_label_set_text(g_tt.note, reading ? "Reading the cameras' titles..." : "");
+    if (!reading && g_tt.timer) {
+        lv_timer_delete(g_tt.timer);
+        g_tt.timer = NULL;
+    }
+}
+
+static void tt_gone_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_tt.timer) lv_timer_delete(g_tt.timer);
+    g_tt.timer = NULL;
+    g_tt.osk = NULL;
+}
+
+static void tw_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    const ui_camset_t *cs = M()->camset;
+    ui_cs_t *info = malloc(sizeof *info);
+    if (!info) return;
+    int left = 0;
+    for (int ch = 0; ch < UI_MAX_CHANNELS; ++ch) {
+        if (!g_tw.want[ch]) continue;
+        ++left;
+        cs->get(ch, info);
+        if (!g_tw.queued[ch]) {
+            /* The camera's OSD as it is now (another page may have changed
+             * it since the window read it), only its name ours. */
+            const char *why = NULL;
+            if (++g_tw.tries[ch] > 10000 / TT_POLL_MS) why = "not taken (the camera settings are busy)";
+            else if (info->state == UI_CS_BUSY) continue;
+            else if (info->state != UI_CS_READY) why = "its settings could not be read";
+            if (!why) {
+                g_tw.set[ch] = info->set;
+                snprintf(g_tw.set[ch].osd.name, sizeof g_tw.set[ch].osd.name, "%s", g_tw.name[ch]);
+                g_tw.gen[ch] = info->gen;
+                if (cs->write(ch, UI_CS_PART_OSD, &g_tw.set[ch]) == 0) {
+                    g_tw.queued[ch] = 1;
+                    g_tw.tries[ch] = 0;
+                }
+                continue;
+            }
+            g_tw.want[ch] = 0;
+            --left;
+            ++g_tw.bad;
+            ui_toast(UI_TOAST_BAD, "CAM%d: title not written to the camera: %s", ch + 1, why);
+            continue;
+        }
+        if (info->gen == g_tw.gen[ch] || info->state == UI_CS_BUSY) {
+            if (++g_tw.tries[ch] <= 60000 / TT_POLL_MS) continue;
+        }
+        g_tw.want[ch] = 0;
+        --left;
+        /* Written only when it reads back as that title: a result that is
+         * not this write's (another read or write came first) does not
+         * count as one. */
+        if (info->state == UI_CS_READY && !info->n_refused && info->verified == 1 &&
+            !strcmp(info->set.osd.name, g_tw.name[ch]))
+            ++g_tw.ok;
+        else {
+            ++g_tw.bad;
+            ui_toast(UI_TOAST_BAD, "CAM%d: title not written to the camera: %s", ch + 1,
+                     info->n_refused ? info->refused[0] : info->error[0] ? info->error
+                     : info->mismatch[0] ? info->mismatch : "it does not read back as written");
+        }
+    }
+    free(info);
+    if (left) return;
+    if (g_tw.ok) ui_toast(g_tw.bad ? UI_TOAST_WARN : UI_TOAST_OK, "Titles written to %d camera%s", g_tw.ok, g_tw.ok == 1 ? "" : "s");
+    lv_timer_delete(g_tw.timer);
+    g_tw.timer = NULL;
+    free(g_tw.set);
+    g_tw.set = NULL;
+}
+
+/* Save: the changed names into the channels' configuration at once, then
+ * the cameras' titles through the worker. */
+static void tt_save_cb(lv_event_t *e)
+{
+    (void)e;
+    chans_t *c = g_tt.c;
+    const char *vals[UI_MAX_CHANNELS] = { 0 };
+    char names[UI_MAX_CHANNELS][UI_CS_NAME];
+    int changed = 0, too_long = -1;
+    for (int ch = 0; ch < g_tt.n; ++ch) {
+        if (g_tt.state[ch] != TT_EDIT) continue;
+        /* unchanged, and the camera has it too: a title the camera
+         * refused before is written again */
+        if (!strcmp(lv_textarea_get_text(g_tt.ta[ch]), g_tt.orig[ch]) &&
+            !strcmp(g_tt.orig[ch], g_tt.cam[ch]))
+            continue;
+        /* bytes, before any copy: the camera's limit and vigil's own
+         * (a channel's name, 31); a letter past ASCII is 2 or 3 */
+        const char *text = lv_textarea_get_text(g_tt.ta[ch]);
+        if ((int)strlen(text) > tt_limit(ch)) {
+            too_long = ch;
+            break;
+        }
+        snprintf(names[ch], sizeof names[ch], "%s", text);
+        vals[ch] = names[ch];
+        ++changed;
+    }
+    if (too_long >= 0) {
+        ui_toast(UI_TOAST_WARN, "CAM%d: %d bytes at most (a letter past ASCII is 2 or 3)", too_long + 1,
+                 tt_limit(too_long));
+        ui_popup_focus_obj(g_tt.ta[too_long]);
+        return;
+    }
+    if (!changed) {
+        ui_popup_close();
+        return;
+    }
+    /* Room for the cameras' writes first: nothing is saved without it. */
+    if (!g_tw.set) {
+        g_tw.set = calloc(UI_MAX_CHANNELS, sizeof *g_tw.set);
+        g_tw.ok = g_tw.bad = 0;
+        if (!g_tw.set) {
+            ui_toast(UI_TOAST_BAD, "Not saved: out of memory");
+            return;
+        }
+    }
+    /* Over the configuration the window was opened on: the page may have
+     * been rebuilt meanwhile, another camera on a channel. */
+    ui_errors_t errs;
+    ui_save_rc_t rc = slots_save_names(c, vals, g_tt.cfg_gen, &errs);
+    if (rc != UI_SAVE_OK) {
+        ui_toast(rc == UI_SAVE_STALE ? UI_TOAST_WARN : UI_TOAST_BAD, "Not saved: %s",
+                 rc == UI_SAVE_STALE ? "the channels changed meanwhile" : errs.n ? errs.e[0].msg : "error");
+        if (!g_tw.timer) {
+            free(g_tw.set);
+            g_tw.set = NULL;
+        }
+        return;
+    }
+    /* the cameras' own titles: queued after any writes still going */
+    for (int ch = 0; ch < g_tt.n; ++ch) {
+        if (!vals[ch]) continue;
+        snprintf(g_tw.name[ch], sizeof g_tw.name[ch], "%s", vals[ch]);
+        g_tw.want[ch] = 1;
+        g_tw.queued[ch] = 0;
+        g_tw.tries[ch] = 0;
+    }
+    if (!g_tw.timer) g_tw.timer = lv_timer_create(tw_poll_cb, TT_POLL_MS, NULL);
+    ui_toast(UI_TOAST_OK, "%d title%s saved; writing to the camera%s", changed, changed == 1 ? "" : "s",
+             changed == 1 ? "" : "s");
+    ui_popup_close();
+    chans_build(c);
+}
+
+static void tt_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+static void tt_click_cb(lv_event_t *e)
+{
+    if (!ui_keyboard_in_use() && g_tt.osk) ui_osk_show(g_tt.osk, lv_event_get_target(e), 0);
+}
+
+static void tt_osk_cb(lv_event_t *e)
+{
+    ui_osk_hide(lv_event_get_target(e));
+}
+
 static void title_cb(lv_event_t *e)
 {
     chans_t *c = lv_event_get_user_data(e);
-    int ch, cams;
-    if (chans_checked(c, &cams, &ch) != 1 || !cams) return;
-    g_title.c = c;
-    g_title.ch = ch;
-    char name[64], q[64];
-    slot_value(c, ch, "name", name, sizeof name);
-    lv_obj_t *panel = ui_popup_open(NULL, 480);
+    memset(&g_tt, 0, sizeof g_tt);
+    g_tt.c = c;
+    g_tt.n = n_channels();
+    g_tt.cfg_gen = M()->config_generation ? M()->config_generation() : 0;
+    int cols = g_tt.n <= 8 ? 2 : g_tt.n <= 24 ? 3 : 4;
+    lv_obj_t *panel = ui_popup_open(NULL, UI_PX(cols == 2 ? 560 : cols == 3 ? 820 : 1000));
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
-    snprintf(q, sizeof q, "Title of channel %d", ch + 1);
-    ui_label(panel, q, VG_FONT_LG_LV, UI_C(TEXT));
-    lv_obj_t *hl = ui_label(panel, "The name the screen shows. Empty: the camera's own.", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_add_event_cb(panel, tt_gone_cb, LV_EVENT_DELETE, NULL);
+    ui_label(panel, "Channel titles", VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_t *hl = ui_label(panel, "The name each camera draws on its picture and the screen shows. "
+                                   "Only online cameras that let it be changed can be edited.",
+                            VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(hl, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(hl, LV_PCT(100));
-    g_title.ta = lv_textarea_create(panel);
-    lv_textarea_set_one_line(g_title.ta, 1);
-    lv_textarea_set_max_length(g_title.ta, 31);
-    lv_textarea_set_text(g_title.ta, name);
-    char cam[32];
-    ui_chan_title(ch, cam, sizeof cam);
-    lv_textarea_set_placeholder_text(g_title.ta, cam);
-    lv_obj_set_width(g_title.ta, LV_PCT(100));
-    lv_obj_add_event_cb(g_title.ta, title_ready_cb, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(g_title.ta, title_click_cb, LV_EVENT_CLICKED, NULL);
-    ui_focus_style(g_title.ta);
+    lv_obj_t *grid = lv_obj_create(panel);
+    ui_plain(grid);
+    ui_ring_room(grid);
+    lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(grid, UI_PX(440), 0);
+    lv_obj_set_layout(grid, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(grid, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(grid, VG_SPACE_LG, 0);
+    int reading = 0;
+    for (int ch = 0; ch < g_tt.n; ++ch) {
+        lv_obj_t *cell = lv_obj_create(grid);
+        ui_plain(cell);
+        lv_obj_set_size(cell, lv_pct(100 / cols - 2), LV_SIZE_CONTENT);
+        lv_obj_set_layout(cell, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(cell, VG_SPACE_SM, 0);
+        char lab[12], name[64];
+        snprintf(lab, sizeof lab, "CH%02d", ch + 1);
+        lv_obj_t *l = ui_label(cell, lab, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_width(l, UI_PX(44));
+        lv_obj_t *ta = lv_textarea_create(cell);
+        g_tt.ta[ch] = ta;
+        lv_textarea_set_one_line(ta, 1);
+        lv_obj_set_flex_grow(ta, 1);
+        lv_obj_set_style_text_font(ta, VG_FONT_SM_LV, 0);
+        lv_obj_add_event_cb(ta, tt_click_cb, LV_EVENT_CLICKED, NULL);
+        ui_focus_style(ta);
+        int empty = slot_empty(c, ch);
+        name[0] = 0;
+        if (!empty) {
+            slot_value(c, ch, "name", name, sizeof name);
+            if (!name[0] && !tt_live(ch)) ui_chan_title(ch, name, sizeof name);
+        }
+        lv_textarea_set_text(ta, name);
+        const ui_chan_t *st = ui_channel(ch);
+        if (empty) tt_grey(ch, "empty");
+        else if (!tt_live(ch)) tt_grey(ch, st ? ui_chan_status_word(st) : "offline");
+        else if (!M()->camset || (M()->chan_analog && M()->chan_analog(ch))) tt_grey(ch, "its title cannot be set");
+        else {
+            lv_obj_add_state(ta, LV_STATE_DISABLED);
+            lv_obj_remove_flag(ta, LV_OBJ_FLAG_CLICKABLE);
+            lv_textarea_set_placeholder_text(ta, "reading...");
+            g_tt.state[ch] = TT_READING;
+            ++reading;
+        }
+    }
+    g_tt.note = ui_label(panel, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *row = lv_obj_create(panel);
     ui_plain(row);
     ui_ring_room(row);
@@ -1589,21 +1883,21 @@ static void title_cb(lv_event_t *e)
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
     lv_obj_t *no = ui_btn(row, NULL, "Cancel");
-    lv_obj_add_event_cb(no, title_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(no, tt_cancel_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *ok = ui_btn(row, LV_SYMBOL_OK, "Save");
     ui_btn_accent(ok);
-    lv_obj_add_event_cb(ok, title_ok_cb, LV_EVENT_CLICKED, NULL);
-    /* The keyboard's order: the name, then the buttons. */
-    ui_popup_focus_add(g_title.ta);
+    lv_obj_add_event_cb(ok, tt_save_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(row, ok, LV_GRIDNAV_CTRL_ROLLOVER);
-    ui_popup_focus_obj(g_title.ta);
-    /* The on-screen keyboard over the popup, gone with it. */
-    g_title.osk = ui_osk_create(lv_obj_get_parent(panel));
-    if (g_title.osk) {
-        lv_obj_add_event_cb(g_title.osk, title_osk_cb, LV_EVENT_READY, NULL);
-        lv_obj_add_event_cb(g_title.osk, title_osk_cb, LV_EVENT_CANCEL, NULL);
+    g_tt.osk = ui_osk_create(lv_obj_get_parent(panel));
+    if (g_tt.osk) {
+        lv_obj_add_event_cb(g_tt.osk, tt_osk_cb, LV_EVENT_READY, NULL);
+        lv_obj_add_event_cb(g_tt.osk, tt_osk_cb, LV_EVENT_CANCEL, NULL);
     }
     ui_popup_place(NULL);
+    if (reading) {
+        g_tt.timer = lv_timer_create(tt_poll_cb, TT_POLL_MS, NULL);
+        tt_poll_cb(NULL);
+    }
 }
 
 static void creds(const chans_t *c, const char **user, const char **pass);
@@ -1716,9 +2010,15 @@ static void stream_text(const ui_chan_t *st, int sub, char *out, size_t cap)
         snprintf(out, cap, "not running");
         return;
     }
-    int shown = !strcmp(st->view, sub ? "sub" : "main");
-    if (one.status == UI_CH_LIVE && shown && st->width)
-        snprintf(out, cap, "%s, %s %ux%u %u fps", ui_chan_status_word(&one), st->codec, st->width, st->height, st->fps);
+    /* Each stream's own codec, size and rate, on the screen or not. */
+    unsigned w = sub ? st->sub_w : st->main_w, h = sub ? st->sub_h : st->main_h, fps = sub ? st->sub_fps : st->main_fps;
+    const char *codec = sub ? st->sub_codec : st->main_codec;
+    if (!strcmp(st->view, sub ? "sub" : "main")) {      /* the one on the screen: what its decoder saw */
+        if (!codec[0]) codec = st->codec;
+        if (!fps) fps = st->fps;
+    }
+    if (one.status == UI_CH_LIVE && w)
+        snprintf(out, cap, "%s, %s %ux%u %u fps", ui_chan_status_word(&one), codec[0] ? codec : "?", w, h, fps);
     else snprintf(out, cap, "%s", ui_chan_status_word(&one));
 }
 
@@ -1870,7 +2170,7 @@ static void diag_open(chans_t *c, int ch)
     g_diag.err = ui_label(panel, "", VG_FONT_SM_LV, UI_C(BAD));
     g_diag.rate = kv(panel, "Bitrate");
     g_diag.main_s = kv(panel, "Main stream");
-    g_diag.sub_s = kv(panel, "Sub-stream");
+    g_diag.sub_s = kv(panel, "Sub stream");
     lv_obj_t *br = row_box(panel, VG_SPACE_MD);
     lv_obj_set_flex_align(br, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_t *close = ui_btn(br, LV_SYMBOL_CLOSE, "Close");
@@ -2283,7 +2583,7 @@ static void buttons_sync(chans_t *c)
     int n = chans_checked(c, &cams, &first);
     enable(c->clr, cams_all > 0);
     enable(c->del, cams > 0);
-    enable(c->ttl, n == 1 && cams == 1);
+    enable(c->ttl, 1);                  /* every channel, in its window */
     all_sync(c);
     char t[96];
     if (n) snprintf(t, sizeof t, "%d checked", n);

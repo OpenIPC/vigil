@@ -1075,8 +1075,9 @@ zero_channel:
   # rtsp://<this recorder>/ch0, and the Console page plays it instead of the
   # pictures it puts together itself. Never recorded. On a DVR it takes
   # encoder time and media memory from the analog inputs (Operation -> Mode).
-  # Only where the platform reads its output back (docs/web.md, Zero channel).
-  # Default false.
+  # Only where the platform encodes its screen: its output read back
+  # (HiSilicon), or composed on the CPU as for the Console (SigmaStar;
+  # docs/api.md, Zero channel). Default false.
   stream: false
   # Size: The stream's picture: auto, the screen's shape at the largest size
   # the platform encodes it (720x400 for a 16:9 screen on hi3520dv200), or

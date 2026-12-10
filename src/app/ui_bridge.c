@@ -15,6 +15,8 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "schema.h"
+#include "zero_stream.h"
 #include "audio_fmt.h"
 #include "audio_out.h"
 #include "alarm.h"
@@ -112,6 +114,10 @@ static void chan_status(int idx, ui_chan_t *st)
     st->main_h = cs.streams[0].height;
     st->sub_w = cs.streams[1].width;
     st->sub_h = cs.streams[1].height;
+    st->main_fps = cs.streams[0].fps;
+    st->sub_fps = cs.streams[1].fps;
+    snprintf(st->main_codec, sizeof st->main_codec, "%s", cs.streams[0].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[0].codec));
+    snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)
@@ -130,7 +136,7 @@ static int next_event(ui_event_t *ev)
     ev->ch = e.ch;
     ev->time = e.time;
     snprintf(ev->text, sizeof ev->text, "%s", e.text);
-    plate_latin(e.plate, ev->plate, sizeof ev->plate);
+    schema_clean_text(e.plate, ev->plate, sizeof ev->plate);
     return 1;
 }
 
@@ -967,6 +973,45 @@ static const ui_alarms_t k_alarms = {
     .snapshots = 1,
 };
 
+/* System -> Zero channel: the stream's state in words (ui_model.h). */
+static int zero_status_ui(char *text, size_t cap)
+{
+    zs_status_t z;
+    zero_stream_status(&z);
+    switch (z.state) {
+    case ZS_RUNNING: {
+        /* Where RTSP clients find it, as the RTSP server is set: /ch0
+         * needs a login, so it is not offered with authentication off. */
+        const config_rtsp_server_t *r = &cfg()->rtsp_server;
+        char at[64];
+        if (!r->enabled)
+            snprintf(at, sizeof at, "the RTSP server is off");
+        else if (!r->auth)
+            snprintf(at, sizeof at, "RTSP needs its login on (rtsp_server.auth)");
+        else if (r->port == 554)
+            snprintf(at, sizeof at, "rtsp://<this recorder>/ch0");
+        else
+            snprintf(at, sizeof at, "rtsp://<this recorder>:%d/ch0", r->port);
+        snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, %s", z.w, z.h, z.fps, z.kbps,
+                 z.codec == VG_CODEC_H265 ? "H.265" : "H.264", at);
+        return 1;
+    }
+    case ZS_OFF:
+        snprintf(text, cap, "Off");
+        return 0;
+    case ZS_UNSUPPORTED:
+        snprintf(text, cap, "Not available on this recorder: %s", z.why);
+        return -1;
+    case ZS_OVER_BUDGET:
+        snprintf(text, cap, "Not running: no room beside the cameras in the mode in force (Operation -> Mode): %s",
+                 z.why);
+        return -1;
+    default:
+        snprintf(text, cap, "Not running: %s", z.why[0] ? z.why : "the encoder did not start");
+        return -1;
+    }
+}
+
 /* ---- Channels -> Diag ---------------------------------------------------------------- */
 
 /* Channel `ch`'s camera, at its address and port. */
@@ -1057,6 +1102,7 @@ int ui_bridge_init(ui_model_t *m)
     m->talk_stop = talk_local_available() ? talk_local_stop : NULL;
     m->talk_get = talk_local_available() ? talk_get_ui : NULL;
     m->diag_start = diag_start_ui;
+    m->zero_status = zero_status_ui;
     m->diag_get = link_ping_get;
     m->diag_stop = link_ping_stop;
     m->preview_start = cam_preview_start;

@@ -1429,7 +1429,8 @@ static const schema_field_t zero_fields[] = {
               "the recorder's own video encoder: rtsp://<this recorder>/ch0, and the Console page plays "
               "it instead of the pictures it puts together itself. Never recorded. On a DVR it takes "
               "encoder time and media memory from the analog inputs (Operation -> Mode). Only where the "
-              "platform reads its output back (docs/web.md, Zero channel)." },
+              "platform encodes its screen: its output read back (HiSilicon), or composed on the CPU "
+              "as for the Console (SigmaStar; docs/api.md, Zero channel)." },
     { .key = "size", STR(config_zero_t, size), .def_str = "auto", .check = check_zero_size, .live = 1,
       .label = "Size",
       .help = "The stream's picture: auto, the screen's shape at the largest size the platform encodes "

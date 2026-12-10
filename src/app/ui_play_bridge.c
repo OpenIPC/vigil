@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "schema.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "aspect.h"
@@ -395,7 +396,7 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
             rec_plate_t pl;
             if (plate && rec_q_plate_of(p, &ev[i], &pl) == 0) {
                 snprintf(e->plate, sizeof e->plate, "%s", pl.text);
-                plate_latin(pl.text, d->ev[d->n_events].text, sizeof d->ev[d->n_events].text);
+                schema_clean_text(pl.text, d->ev[d->n_events].text, sizeof d->ev[d->n_events].text);
             }
             at[n_ai++] = d->n_events;
         }

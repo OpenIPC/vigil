@@ -223,6 +223,12 @@ void hal_zero_stop(void)
     fprintf(stderr, "hi3520dv200: zero channel: stream stopped\n");
 }
 
+int hal_zero_push(const hal_pic_t *pic)
+{
+    (void)pic;
+    return -1;                          /* the stream reads the output back itself, or there is none */
+}
+
 /* VO's device goes down for a new output mode, and up again: WBC must be
  * off while it is (the SDK: disable WBC before the device). */
 void hi_zero_vo(int up)

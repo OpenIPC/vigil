@@ -147,31 +147,6 @@ size_t plate_norm(const char *in, char *out, size_t cap)
     return o;
 }
 
-size_t plate_latin(const char *in, char *out, size_t cap)
-{
-    size_t o = 0, n = in ? strlen(in) : 0;
-    if (!cap) return 0;
-    for (size_t i = 0; i < n;) {
-        uint32_t cp;
-        size_t l = utf8_at((const unsigned char *)in + i, n - i, &cp);
-        if (!l) {
-            ++i;
-            continue;
-        }
-        i += l;
-        uint32_t lat = lookalike(cp);
-        /* A lower-case look-alike stays lower case. */
-        if (lat && cp >= 0x430) lat += 32;
-        char b[4];
-        size_t bl = utf8_put(lat ? lat : cp, b);
-        if (o + bl + 1 > cap) break;
-        memcpy(out + o, b, bl);
-        o += bl;
-    }
-    out[o] = 0;
-    return o;
-}
-
 /* The code points of a normalized string, at most `max`. */
 static int cps(const char *s, uint32_t *out, int max)
 {

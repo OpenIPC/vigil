@@ -408,9 +408,10 @@
     }
     const p = VG.pages[parts[0]];
     if (!p) {
-      // the first page this user may open: the live view, or the settings
-      const first = Object.values(VG.pages).filter((x) => x.nav && allowed(x) && !x.placeholder)
-        .sort((x, y) => x.order - y.order)[0];
+      // the live view when this user may open it (the bar puts Menu first,
+      // but Live is where a login lands), else the first page in the bar
+      const open = Object.values(VG.pages).filter((x) => x.nav && allowed(x) && !x.placeholder);
+      const first = open.find((x) => x.id === 'live') || open.sort((x, y) => x.order - y.order)[0];
       if (first) { location.replace('#/' + first.id); return; }
     }
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }

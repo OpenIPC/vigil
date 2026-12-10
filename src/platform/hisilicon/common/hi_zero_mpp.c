@@ -311,6 +311,12 @@ void hal_zero_stop(void)
     fprintf(stderr, HI_SOC ": zero channel: stream stopped\n");
 }
 
+int hal_zero_push(const hal_pic_t *pic)
+{
+    (void)pic;
+    return -1;                          /* the stream reads the output back itself, or there is none */
+}
+
 void hi_zero_vo(int up)
 {
     pthread_mutex_lock(&g_s.lock);

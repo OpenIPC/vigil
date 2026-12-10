@@ -14,6 +14,15 @@
 
 #define STATUS_SECS 10
 
+int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+{
+    (void)w, (void)h, (void)fps;
+    snprintf(why, cap, "no screen (vigild runs without its UI)");
+    return -1;
+}
+
+void frontend_zero_feed_stop(void) {}
+
 int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
 {
     time_t t0 = time(NULL), last = t0;

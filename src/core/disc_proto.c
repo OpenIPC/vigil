@@ -11,6 +11,7 @@
 
 #include "cJSON.h"
 #include "disc_proto.h"
+#include "schema.h"
 #include "md5.h"
 
 #define JSON_MAX (16u << 10)        /* a NetCommon or a deviceInfo is ~1-2 KiB */
@@ -66,13 +67,11 @@ static int jint(const cJSON *o, const char *key, int dflt)
     return dflt;
 }
 
-/* Printable text only: names come from devices and end up on the screen
- * and in JSON. Control bytes become '?'. */
+/* A name a device sends: UTF-8 kept, cut on a character, control bytes
+ * and bytes that are not UTF-8 dropped or '?' (schema_clean_text). */
 static void copy_text(char *dst, size_t cap, const char *src)
 {
-    copy(dst, cap, src);
-    for (char *p = dst; *p; ++p)
-        if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = '?';
+    schema_clean_text(src ? src : "", dst, cap);
 }
 
 static cJSON *parse_json(const uint8_t *p, size_t n)
@@ -539,7 +538,9 @@ int disc_onvif_parse(const char *xml, size_t len, disc_device_t *d)
     disc_xml_text(m, ml, "Address", d->uuid, sizeof d->uuid, NULL);
     if (disc_xml_text(m, ml, "Scopes", scopes, sizeof scopes, NULL) == 0) {
         char mac[32] = "";
-        scope_value(scopes, "name", d->name, sizeof d->name);
+        char raw[sizeof d->name] = "";
+        scope_value(scopes, "name", raw, sizeof raw);
+        copy_text(d->name, sizeof d->name, raw);
         scope_value(scopes, "hardware", d->model, sizeof d->model);
         scope_value(scopes, "manufacturer", d->vendor, sizeof d->vendor);
         scope_value(scopes, "mac", mac, sizeof mac);

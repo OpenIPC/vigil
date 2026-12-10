@@ -300,6 +300,11 @@ int        ui_form_embed_dirty(ui_form_t *f);
 int        ui_form_embed_save(ui_form_t *f);       /* 0 saved; errors shown under the fields */
 void       ui_form_embed_reset(ui_form_t *f);      /* the widgets show what is stored */
 void       ui_form_embed_free(ui_form_t *f);
+/* After another form of the same page saved (the store's generation
+ * moved): this one's section unchanged, it saves over the new one. */
+void       ui_form_embed_rebase(ui_form_t *f);
+/* Field `key` not shown (kept and saved as it is): set on another page. */
+void       ui_form_embed_hide(ui_form_t *f, const char *key);
 void      ui_system_open(void);     /* Operation */
 /* The firmware upgrade's screen over everything while vigild hands over
  * to sysupgrade (ui_set_fwup.c): kept up to date from the refresh, and

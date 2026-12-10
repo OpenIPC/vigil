@@ -21,7 +21,10 @@
  *
  * Nothing runs while no viewer is connected: the flush hook returns at
  * once, the buffers (about 9 MiB at 1280x720) are freed, and the platform
- * stops keeping pictures aside. A viewer's mouse and keyboard are pipes
+ * stops keeping pictures aside. The zero channel's video stream on a
+ * platform without writeback (hal_zero.h, push) is one more user: a
+ * thread composing at the stream's rate, scaled to its size, for the
+ * encoder (kvm_feed_start). A viewer's mouse and keyboard are pipes
  * the evdev reader takes as one more pointer (absolute) and keyboard, so
  * its input goes through the same code as a USB mouse's and keyboard's,
  * and the monitor shows its pointer.
@@ -30,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +81,7 @@ static struct {
     pthread_cond_t  cond;           /* the UI changed, a client woken */
     kvm_client_t    c[KVM_CLIENTS];
     int             n;
+    int             feed;           /* the stream's feed is a user too (g_feed) */
     volatile int    active;         /* buffers allocated: the flush hook copies */
     int             pend[2 * KVM_CLIENTS], pend_kbd[2 * KVM_CLIENTS], n_pend;
     int             want_full, full_pending, primed;
@@ -244,6 +249,7 @@ void kvm_attach(lv_display_t *disp)
 void kvm_detach(void)
 {
     if (!g.disp) return;
+    kvm_feed_stop();
     lv_display_remove_event_cb_with_user_data(g.disp, flush_ev, NULL);
     lv_display_remove_event_cb_with_user_data(g.disp, refr_ev, NULL);
     lv_timer_delete(g.timer);
@@ -454,7 +460,7 @@ static int pipe_pair(int fd[2])
     return 0;
 }
 
-kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
+static kvm_client_t *kvm_open_(const char *who, char *why, size_t cap)
 {
     int p[2], k[2];
     if (pipe_pair(p) < 0) {
@@ -477,7 +483,7 @@ kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
             if (!g.c[i].used) c = &g.c[i];
         if (!c) snprintf(why, cap, "%d viewers are connected already", KVM_CLIENTS);
     }
-    if (c && !g.n) {
+    if (c && !g.n && !g.feed) {
         if (buffers_alloc() < 0) {
             buffers_free();
             snprintf(why, cap, "out of memory");
@@ -518,7 +524,23 @@ kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
     return c;
 }
 
-void kvm_close(kvm_client_t *c)
+/* The last user gone (g.active already 0): the buffers and the
+ * platform's pictures given back. */
+static void users_gone(void)
+{
+    pthread_mutex_lock(&g.comp);
+    pthread_mutex_lock(&g.lock);
+    if (!g.n && !g.feed) buffers_free();
+    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g.comp);
+    hal_display_grab_keep(0);
+    pthread_mutex_lock(&g_hwj);
+    hal_zero_jpeg_release();
+    g_hwj_failed = 0;
+    pthread_mutex_unlock(&g_hwj);
+}
+
+static void kvm_close_(kvm_client_t *c)
 {
     if (!c) return;
     vg_log("kvm: %s disconnected", c->who);
@@ -530,20 +552,11 @@ void kvm_close(kvm_client_t *c)
     kvm_enc_free(&c->enc);
     free(c->half);
     memset(c, 0, sizeof *c);
-    int last = --g.n == 0;
+    int last = --g.n == 0 && !g.feed;
     if (last) g.active = 0;
     pthread_mutex_unlock(&g.lock);
     if (!last) return;
-    pthread_mutex_lock(&g.comp);
-    pthread_mutex_lock(&g.lock);
-    if (!g.n) buffers_free();
-    pthread_mutex_unlock(&g.lock);
-    pthread_mutex_unlock(&g.comp);
-    hal_display_grab_keep(0);
-    pthread_mutex_lock(&g_hwj);
-    hal_zero_jpeg_release();
-    g_hwj_failed = 0;
-    pthread_mutex_unlock(&g_hwj);
+    users_gone();
 }
 
 void kvm_options(kvm_client_t *c, int scale, int quality)
@@ -683,4 +696,214 @@ int kvm_input(kvm_client_t *c, const char *msg, size_t len)
     if (nk && write(c->kbd_fd, ke, sizeof ke[0] * (size_t)nk) < 0) { /* dropped */ }
     pthread_mutex_unlock(&g.lock);
     return 0;
+}
+
+/* ---- the stream's feed: the picture for the platform's encoder ---------------------------- */
+
+static struct {
+    pthread_t      th;
+    int            on;
+    atomic_int     stop;
+    unsigned       w, h, fps;
+    unsigned char *pic;             /* w x h, 4:2:0 planes */
+    unsigned      *xmap;            /* source column of each output column (luma) */
+} g_feed;
+
+/* The picture at the stream's size: nearest pixel (the stream is a view of
+ * the screen, not a copy of it; a filter would cost the CPU each picture). */
+static void feed_scale(void)
+{
+    unsigned w = g_feed.w, h = g_feed.h, cw = w / 2, ch = h / 2;
+    unsigned char *y = g_feed.pic, *u = y + (size_t)w * h, *v = u + (size_t)cw * ch;
+    if (w == g.w && h == g.h) {
+        memcpy(y, g.cy, (size_t)w * h);
+        memcpy(u, g.cu, (size_t)cw * ch);
+        memcpy(v, g.cv, (size_t)cw * ch);
+        return;
+    }
+    const unsigned *xm = g_feed.xmap;
+    for (unsigned r = 0; r < h; ++r) {
+        const unsigned char *s = g.cy + (size_t)(r * g.h / h) * g.w;
+        unsigned char *d = y + (size_t)r * w;
+        for (unsigned x = 0; x < w; ++x) d[x] = s[xm[x]];
+    }
+    for (unsigned r = 0; r < ch; ++r) {
+        size_t so = (size_t)(r * (g.h / 2) / ch) * (g.w / 2);
+        unsigned char *du = u + (size_t)r * cw, *dv = v + (size_t)r * cw;
+        for (unsigned x = 0; x < cw; ++x) {
+            unsigned sx = xm[2 * x] / 2;
+            du[x] = g.cu[so + sx];
+            dv[x] = g.cv[so + sx];
+        }
+    }
+}
+
+static void *feed_main(void *arg)
+{
+    (void)arg;
+    struct timespec prime_by = ms_from_now(PRIME_WAIT_MS);
+    unsigned long n = 0, dropped = 0;
+    while (!atomic_load(&g_feed.stop)) {
+        /* A first picture waits for the whole UI, as a viewer's does. */
+        pthread_mutex_lock(&g.lock);
+        int primed = g.primed;
+        pthread_mutex_unlock(&g.lock);
+        if (!primed && ms_until(&prime_by) > 0) {
+            usleep(20000);
+            continue;
+        }
+        struct timespec t0;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        pthread_mutex_lock(&g.comp);
+        int have = g.cy != NULL;
+        if (have) {
+            compose();
+            feed_scale();
+        }
+        pthread_mutex_unlock(&g.comp);
+        if (have) {
+            unsigned w = g_feed.w, h = g_feed.h;
+            hal_pic_t pic = { g_feed.pic, g_feed.pic + (size_t)w * h, g_feed.pic + (size_t)w * h * 5 / 4, w, h, w, w / 2 };
+            if (hal_zero_push(&pic) < 0 && !(dropped++ % 100))
+                vg_log("kvm: the stream's encoder took no picture (%lu so far)", dropped);
+            ++n;
+        }
+        /* At its rate, and composing at most half the time (as a viewer). */
+        long cost = -ms_until(&t0), gap = 1000 / (long)g_feed.fps;
+        if (gap < 2 * cost) gap = 2 * cost;
+        long left = gap - cost;
+        while (left > 0 && !atomic_load(&g_feed.stop)) {
+            long step = left > 50 ? 50 : left;
+            usleep((useconds_t)step * 1000);
+            left -= step;
+        }
+    }
+    vg_log("kvm: the stream's feed stopped after %lu pictures", n);
+    return NULL;
+}
+
+static void feed_release(void);
+
+static void kvm_feed_stop_(void);
+
+static int kvm_feed_start_(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+{
+    if (g_feed.on) kvm_feed_stop_();
+    if (!w || !h || (w & 1) || (h & 1) || !fps) {
+        snprintf(why, cap, "the stream's size %ux%u or rate %u", w, h, fps);
+        return -1;
+    }
+    pthread_mutex_lock(&g.lock);
+    if (!g.disp) {
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "no screen yet");
+        return -2;
+    }
+    if (w > g.w || h > g.h) {
+        unsigned sw = g.w, sh = g.h;
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "%ux%u is larger than the screen (%ux%u)", w, h, sw, sh);
+        return -1;
+    }
+    int first = !g.n;
+    if (first && buffers_alloc() < 0) {
+        buffers_free();
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "out of memory");
+        return -1;
+    }
+    g_feed.w = w;
+    g_feed.h = h;
+    g_feed.fps = fps;
+    g_feed.pic = malloc((size_t)w * h * 3 / 2);
+    g_feed.xmap = malloc(w * sizeof *g_feed.xmap);
+    if (!g_feed.pic || !g_feed.xmap) {
+        free(g_feed.pic);
+        free(g_feed.xmap);
+        g_feed.pic = NULL;
+        g_feed.xmap = NULL;
+        if (first) buffers_free();
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "out of memory");
+        return -1;
+    }
+    for (unsigned x = 0; x < w; ++x) g_feed.xmap[x] = x * g.w / w;
+    g.feed = 1;
+    if (first) {
+        g.active = 1;
+        g.want_full = 1;
+        g.primed = 0;
+        g.video = 1;
+    }
+    pthread_mutex_unlock(&g.lock);
+    if (first) hal_display_grab_keep(1);
+    atomic_store(&g_feed.stop, 0);
+    if (pthread_create(&g_feed.th, NULL, feed_main, NULL) != 0) {
+        snprintf(why, cap, "no thread");
+        feed_release();
+        return -1;
+    }
+    g_feed.on = 1;
+    vg_log("kvm: the zero channel's stream composed here, %ux%u at %u fps", w, h, fps);
+    return 0;
+}
+
+static void kvm_feed_stop_(void)
+{
+    if (!g_feed.on) return;
+    atomic_store(&g_feed.stop, 1);
+    pthread_join(g_feed.th, NULL);
+    feed_release();
+}
+
+/* The feed's user gone (its thread not running). */
+static void feed_release(void)
+{
+    pthread_mutex_lock(&g.lock);
+    g.feed = 0;
+    int last = !g.n;
+    if (last) g.active = 0;
+    pthread_mutex_unlock(&g.lock);
+    free(g_feed.pic);
+    free(g_feed.xmap);
+    memset(&g_feed, 0, sizeof g_feed);
+    if (last) users_gone();
+}
+
+/* ---- who uses the picture: one at a time through its first and last ---------------------- */
+
+/* A viewer or the feed coming as the first user, or going as the last,
+ * is one step: buffers, the platform's pictures kept or let go. Without
+ * this, a viewer opening while the feed leaves could allocate over the
+ * buffers being freed and then lose the pictures to the feed's release. */
+static pthread_mutex_t g_users = PTHREAD_MUTEX_INITIALIZER;
+
+kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_client_t *c = kvm_open_(who, why, cap);
+    pthread_mutex_unlock(&g_users);
+    return c;
+}
+
+void kvm_close(kvm_client_t *c)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_close_(c);
+    pthread_mutex_unlock(&g_users);
+}
+
+int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+{
+    pthread_mutex_lock(&g_users);
+    int rc = kvm_feed_start_(w, h, fps, why, cap);
+    pthread_mutex_unlock(&g_users);
+    return rc;
+}
+
+void kvm_feed_stop(void)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_feed_stop_();
+    pthread_mutex_unlock(&g_users);
 }
