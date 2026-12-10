@@ -369,8 +369,7 @@
   }
   later('backup', 'Backup', 'backup', 'playback', '/backup', 'copying recordings to a disk or a share.', 30);
   later('ai', 'AI', 'ai', 'live', '/ai/events?limit=1', 'what the cameras detect, the event search and the licence plates.', 31);
-  later('alarm', 'Alarm', 'alarm', 'live', '/alarms', 'the live alarms and the alarm rules and actions.', 32);
-  for (const id of ['backup', 'ai', 'alarm']) VG.pages[id].nav = false;
+  for (const id of ['backup', 'ai']) VG.pages[id].nav = false;
 
   // ---- the main menu -----------------------------------------------------------------
   // As on the screen (ui_menu.c): six cards, then MANAGEMENT's five
@@ -378,7 +377,7 @@
   const CARDS = [
     ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
     ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/ai', 'live', '--vg-color-icon-ai', 'ai'],
-    ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/alarm', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
     ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
     ['backup', 'BACKUP', 'Search and back up video files.', '#/backup', 'playback', '--vg-color-icon-backup', 'backup'],
     ['display', 'DISPLAY', 'Output resolution and display settings.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
@@ -432,6 +431,8 @@
   // Routes that moved (a bookmark of an older page): fn(parts) -> the
   // route now, or null. The old one is replaced in the history.
   VG.aliases = [];
+  // Alarm is a settings screen as on the recorder (alarm.js).
+  VG.aliases.push((parts) => (parts[0] === 'alarm' ? '#/settings/alarm/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'live') : null));
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     for (const fn of VG.aliases) {

@@ -363,6 +363,11 @@ def main():
         check(st == 200 and hdr.get("Content-Type") == "application/json", "status: 200 JSON")
         check(status and status["platform"]["name"] == "generic" and status["channels"] == [],
               "status: generic platform, no channels")
+        st, _, al = api.json("GET", "/api/v1/alarms?recent=0")
+        check(st == 200 and {"key": "disk_full", "label": "Disk full"} in al.get("sources", []),
+              "alarms: every source with its name (%s)" % len(al.get("sources", [])))
+        st, _, bz = api.json("POST", "/api/v1/alarms/buzzer_test", {})
+        check(st in (200, 409), "alarms/buzzer_test: sounded, or no buzzer here (%s %s)" % (st, bz))
         # Operation -> Status's samples (status_json.c), headless too
         stats = wait_for(lambda: (lambda r: r[2] if r[0] == 200 else None)(api.json("GET", "/api/v1/system/stats")), 8)
         check(stats and stats["interval_ms"] == 2000 and stats["memory"]["total"] > 0 and

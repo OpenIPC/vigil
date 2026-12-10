@@ -506,6 +506,8 @@ saved over it until it is fixed or removed.
 | `/channels/<n>/talk` (and its WebSocket) | `talk` |
 | `/discovery…`, `/channels/…` (the rest) | `cameras` |
 | `/users…`, `/groups…` | `users` |
+| `/alarms`, `/alarms/ack` | `live` |
+| `/alarms/buzzer_test` | `system` |
 | `/logs/alarms…` | `live` |
 | `/logs`, `/logs/operations…`, `/logs/system…` | `system` |
 | anything else | `system` |
@@ -1209,12 +1211,23 @@ is in `GET /api/v1/network/services` (`hooks`), the log has the failures.
   "recent": [ { "seq": 31, "state": "start", "id": 12, "source": "motion", "label": "Motion", "camera": 2,
                 "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false,
                 "actions": ["popup", "toast", "mail", "ptz"] }, … ],
-  "buzzer": true }
+  "buzzer": true,
+  "sources": [ { "key": "motion", "label": "Motion" }, … ] }
 ```
 
 `camera` 0 is the recorder's own; `rule` the index in `alarm_rules` (-1
 none); `cooldown` true when the actions were held back. The history keeps
 the last 128 starts, stops and acknowledgements since vigild started.
+
+`sources` is every alarm source with its name, in `alarm_rules[].source`'s
+values (the web's Alarm pages list them).
+
+### `POST /api/v1/alarms/buzzer_test`
+
+The buzzer for a second, as Alarm > Actions tests it, with the saved
+`alarm_actions`: `200 {"ok": true}` after the second; `409` when there is no
+buzzer (the message says to set `buzzer_gpio`) or a test is sounding;
+`503` in a vigild without one. Needs `system`.
 
 ### `POST /api/v1/alarms/ack`
 
@@ -1420,6 +1433,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
 | `GET /api/v1/alarms` | The alarms listed now and the latest history ([Alarms](#alarms)). |
 | `POST /api/v1/alarms/ack` | Acknowledge one alarm, or every one (the buzzer stops). |
+| `POST /api/v1/alarms/buzzer_test` | The buzzer for a second (`system`). |
 | `POST /api/v1/discovery/scan` | Search the LAN for cameras ([Discovery](#discovery)). |
 | `GET /api/v1/discovery` | The devices found (so far, while a scan runs), and the current or last discovery job. |
 | `POST /api/v1/discovery/stop` | End a running scan now, keeping what it found. |

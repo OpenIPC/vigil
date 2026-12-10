@@ -20,6 +20,7 @@
     { id: 'account', title: 'Account', icon: 'user' },
     { id: 'operation', title: 'Operation', icon: 'operation' },
     { id: 'display', title: 'Display', icon: 'display' },
+    { id: 'alarm', title: 'Alarm', icon: 'alarm' },
   ];
   // Where the pages were before they followed the screen's menus: a
   // bookmark of one still opens it.
@@ -170,6 +171,9 @@
       h('button.primary', { type: 'button', on: { click: onSave } }, icon('floppy'), 'Save'));
   }
   VG.saveBar = saveBar;
+  // For the pages in their own files (alarm.js).
+  VG.set = { objForm: (...a) => objForm(...a), row: (...a) => row(...a), sections: () => sections(), showErrors: (...a) => showErrors(...a),
+    channelList: () => channelList(), saveBar };
 
   // The page's name is in the frame's header ("Storage > Basic"): here
   // only what it is about, as the screen's help at the top of a page.

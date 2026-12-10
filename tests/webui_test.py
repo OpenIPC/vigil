@@ -704,6 +704,34 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.js("location.hash = %s" % json.dumps("#/settings/" + old))
             check(c.wait("location.hash === %s" % json.dumps("#/settings/" + new), 5),
                   "browser: %s, gone from the screen's menus, opens %s" % (old, new))
+        # Alarm, the screen's four pages (alarm.js)
+        c.js("location.hash = '#/alarm'")
+        check(c.wait("location.hash === '#/settings/alarm/live' &&"
+                     " [...document.querySelectorAll('.pane button')].some(b => /Acknowledge all/.test(b.textContent))", 10),
+              "browser: #/alarm opens Alarm > Live alarms, Acknowledge all")
+        c.js("location.hash = '#/settings/alarm/camera'")
+        check(c.wait("document.querySelectorAll('.pane table.t tbody tr').length === 11 &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Motion')", 10),
+              "browser: Camera events, a row per event type")
+        c.js("[...document.querySelectorAll('.pane tr')].find(r => r.firstChild && r.firstChild.textContent === 'Motion')"
+             ".querySelector('button').click()")
+        check(c.wait("!!document.querySelector('.row[data-path=\"alarm_rules.mail\"] input') && !!document.querySelector('table.wk')", 10),
+              "browser: Motion's rule in the editor, its armed week")
+        c.js("(() => { const m = document.querySelector('.row[data-path=\"alarm_rules.mail\"] input'); m.checked = true;"
+             " m.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Done').click();"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 0 and r.get("mail")
+                                   for r in (file_config().get("alarm_rules") or [])), 8),
+              "browser: Done, Save: every camera's Motion mails (alarm_rules)")
+        c.js("location.hash = '#/settings/alarm/system'")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
+                     " !document.querySelector('.pane select')", 10),
+              "browser: System alarms, the recorder's own, no camera picker")
+        c.js("location.hash = '#/settings/alarm/actions'")
+        check(c.wait("[...document.querySelectorAll('.pane button')].some(b => /Test the buzzer/.test(b.textContent)) &&"
+                     " !!document.querySelector('.row[data-path=\"alarm_actions.buzzer_secs\"]')", 10),
+              "browser: Actions, the buzzer's test and alarm_actions")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

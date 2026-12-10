@@ -116,3 +116,4 @@ int netip_server_listening(char *listen, size_t cap, char *why, size_t wcap)
 
 void api_set_snapshots(const api_snapshot_ops_t *ops) { (void)ops; }
 void api_set_stats(int (*fill)(struct cJSON *doc)) { (void)fill; }
+void api_set_buzzer(int (*fn)(int on, char *err, size_t cap)) { (void)fn; }

@@ -4,15 +4,18 @@
  *   GET  /api/v1/alarms[?recent=N]   the alarms listed now, the latest
  *                                    N of the history (newest first), the buzzer
  *   POST /api/v1/alarms/ack          {"id": N} one, {} every one
+ *   POST /api/v1/alarms/buzzer_test  the buzzer for a second (system)
  *
  * The rules are the configuration's alarm_rules and alarm_actions (GET and
  * PUT /api/v1/config/<section>); the WebSocket sends each start, stop and
  * acknowledgement as an "alarm" message (api_alarm_rec_json). Permission:
  * live, for both: whoever watches the screen may silence it. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "alarm.h"
 #include "api_int.h"
@@ -102,6 +105,14 @@ static int do_get(struct mg_connection *conn)
     for (int i = 0; i < recent && i < k && i < ALARM_HISTORY; ++i)
         cJSON_AddItemToArray(rec, api_alarm_rec_json(&h[(k - 1 - i) % ALARM_HISTORY]));
     cJSON_AddBoolToObject(doc, "buzzer", alarm_buzzing());
+    /* Every source with its name, for the rules' pages (Alarm's). */
+    cJSON *ss = cJSON_AddArrayToObject(doc, "sources");
+    for (int s = 0; ss && s < ALARM_SRC_N; ++s) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "key", alarm_src_name(s));
+        cJSON_AddStringToObject(o, "label", alarm_src_label(s));
+        cJSON_AddItemToArray(ss, o);
+    }
     free(l);
     free(h);
     return send_json(conn, 200, doc);
@@ -136,11 +147,39 @@ static int do_ack(struct mg_connection *conn)
     return send_json(conn, 200, out);
 }
 
+/* The buzzer for a second, as the screen's Actions page tests it: the
+ * app drives it (buzzer.c), set before api_start (main.c). One test at a
+ * time; the request holds its server thread for that second. */
+static int (*g_buzzer)(int on, char *err, size_t cap);
+static pthread_mutex_t g_buzz_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void api_set_buzzer(int (*fn)(int on, char *err, size_t cap)) { g_buzzer = fn; }
+
+static int do_buzzer_test(struct mg_connection *conn)
+{
+    if (!g_buzzer) return send_error(conn, 503, "this vigild has no buzzer", NULL);
+    if (pthread_mutex_trylock(&g_buzz_lock) != 0) return send_error(conn, 409, "the buzzer is being tested", NULL);
+    char err[160] = "";
+    int rc = g_buzzer(1, err, sizeof err);
+    if (rc < 0) {
+        pthread_mutex_unlock(&g_buzz_lock);
+        return send_error(conn, 409, err[0] ? err : "no buzzer: set the GPIO it is on", NULL);
+    }
+    usleep(1000 * 1000);
+    g_buzzer(0, err, sizeof err);
+    pthread_mutex_unlock(&g_buzz_lock);
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddBoolToObject(out, "ok", 1);
+    return send_json(conn, 200, out);
+}
+
 int api_alarm_request(struct mg_connection *conn, const char *uri, const char *method)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
     if (!strcmp(uri, "/api/v1/alarms")) return get ? do_get(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/alarms/ack"))
         return !strcmp(method, "POST") ? do_ack(conn) : method_not_allowed(conn, "POST");
+    if (!strcmp(uri, "/api/v1/alarms/buzzer_test"))
+        return !strcmp(method, "POST") ? do_buzzer_test(conn) : method_not_allowed(conn, "POST");
     return 0;
 }

@@ -55,6 +55,10 @@ void api_set_snapshots(const api_snapshot_ops_t *ops);
  * before api_start; without it the endpoint answers 503. */
 struct cJSON;
 void api_set_stats(int (*fill)(struct cJSON *doc));
+
+/* The buzzer (src/app/buzzer.c's app_buzzer) for POST
+ * /api/v1/alarms/buzzer_test; without it that answers 503. */
+void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));
 /* The ops set (the NETIP server takes its snapshots the same way); NULL none. */
 const api_snapshot_ops_t *api_snapshot_ops(void);
 
