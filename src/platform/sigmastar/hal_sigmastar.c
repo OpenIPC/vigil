@@ -2123,13 +2123,14 @@ int hal_buzzer(int on)
  * error without looking: hal_display_grab, above), so the stream is the
  * zero channel's own picture (kvm.c: the decoders' pictures and the UI,
  * composed on the CPU) handed over through hal_zero_push and encoded by
- * MI_VENC: each picture copied into an encoder input buffer, as NV12 in
- * video range, and the access units read back by a thread of its own.
+ * MI_VENC's JPEG engine: each picture copied into an encoder input
+ * buffer, as NV12 in full range (JFIF's), and the pictures read back by a
+ * thread of its own.
  *
  * libmi_venc.so is opened when first wanted, not linked: an image without
  * it (or without open_mi_venc loaded) has the stream say why, and the rest
- * of vigild runs as before. MI_VENC's JPEG encoder is not used: the
- * pictures the zero channel sends are encoded in software. */
+ * of vigild runs as before. The Console's own JPEG pictures are still
+ * encoded in software (kvm_enc.c), as before. */
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -2140,6 +2141,13 @@ int hal_buzzer(int on)
  * (frontend.h's 1280x720): nothing larger to encode. */
 #define ZV_MAX_W    1280
 #define ZV_MAX_H    720
+/* i2m's MI_VENC has the JPEG engine only: open_mi_venc's table of the
+ * chips' encoders gives infinity2m no H.264 or H.265 device, and asked
+ * for one on an SSR621Q it says "DevID not found" (H.265) or fails every
+ * size (H.264). So the stream is MJPEG (RTSP's RTP/JPEG). The engine
+ * takes widths in 8s and heights in 2s, from 16x16; 16 for both keeps
+ * the NV12 input's planes aligned. */
+#define ZV_ALIGN    16
 
 static struct {
     void *lib;
@@ -2167,7 +2175,6 @@ static struct {
     uint8_t       *buf;
     size_t         cap;
     int            discont;
-    unsigned char  ly[256], lc[256];    /* full range to video range */
 } g_zs;
 
 static pthread_mutex_t g_zs_lock = PTHREAD_MUTEX_INITIALIZER;   /* push against stop */
@@ -2221,13 +2228,12 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->push = 1;
     c->max_w = ZV_MAX_W;
     c->max_h = ZV_MAX_H;
-    c->align = 16;                  /* the encoder's macroblocks: no padding to crop */
-    c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
+    c->align = ZV_ALIGN;
+    c->codecs = 1u << VG_CODEC_MJPEG;
     c->why = "";
 }
 
-/* One access unit: every pack of the picture, Annex-B as the encoder
- * writes it. */
+/* One picture: every pack of it, the JPEG file as the encoder writes it. */
 static void zs_read_one(void)
 {
     MI_VENC_ChnStat_t st;
@@ -2275,8 +2281,8 @@ static void zs_read_one(void)
             clock_gettime(CLOCK_MONOTONIC, &ts);
             pts = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
         }
-        vg_au_t au = { .codec = g_zs.cfg.codec, .data = g_zs.buf, .len = len, .pts_us = pts,
-                       .discont = g_zs.discont };
+        vg_au_t au = { .codec = VG_CODEC_MJPEG, .data = g_zs.buf, .len = len, .pts_us = pts,
+                       .key = 1, .discont = g_zs.discont };
         g_zs.discont = 0;
         g_zs.cb(g_zs.user, &au);
     }
@@ -2306,38 +2312,29 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
         return -1;
     }
     if (g_zs.on) hal_zero_stop();
-    if (!cfg->w || !cfg->h || cfg->w > ZV_MAX_W || cfg->h > ZV_MAX_H || (cfg->w & 15) || (cfg->h & 15)) {
-        snprintf(why, cap, "%ux%u: at most %ux%u, each a multiple of 16", cfg->w, cfg->h, ZV_MAX_W, ZV_MAX_H);
+    if (!cfg->w || !cfg->h || cfg->w > ZV_MAX_W || cfg->h > ZV_MAX_H || cfg->w % ZV_ALIGN || cfg->h % ZV_ALIGN) {
+        snprintf(why, cap, "%ux%u: at most %ux%u, each a multiple of %u", cfg->w, cfg->h, ZV_MAX_W, ZV_MAX_H,
+                 ZV_ALIGN);
+        return -1;
+    }
+    if (cfg->codec != VG_CODEC_MJPEG) {
+        snprintf(why, cap, "this chip's encoder makes JPEG only (no H.264 or H.265)");
         return -1;
     }
     unsigned fps = cfg->fps ? cfg->fps : 10, kbps = cfg->kbps ? cfg->kbps : 1024;
-    int h265 = cfg->codec == VG_CODEC_H265;
     MI_VENC_ChnAttr_t a;
     memset(&a, 0, sizeof a);
-    if (h265) {
-        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H265E;
-        a.stVeAttr.stAttrH265e = (MI_VENC_AttrH265_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
-                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 0, .bByFrame = TRUE,
-                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
-                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
-        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H265CBR;
-        a.stRcAttr.stAttrH265Cbr = (MI_VENC_AttrH265Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
-                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
-                                                            .u32FluctuateLevel = 0 };
-    } else {
-        a.stVeAttr.eType = E_MI_VENC_MODTYPE_H264E;
-        a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
-                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 1, .bByFrame = TRUE,
-                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
-                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
-        a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H264CBR;
-        a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
-                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
-                                                            .u32FluctuateLevel = 0 };
-    }
+    a.stVeAttr.eType = E_MI_VENC_MODTYPE_JPEGE;
+    a.stVeAttr.stAttrJpeg = (MI_VENC_AttrJpeg_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
+                                                  .u32BufSize = cfg->w * cfg->h, .bByFrame = TRUE,
+                                                  .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
+                                                  .bSupportDCF = FALSE, .u32RestartMakerPerRowCnt = 0 };
+    a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_MJPEGCBR;
+    a.stRcAttr.stAttrMjpegCbr = (MI_VENC_AttrMjpegCbr_t){ .u32BitRate = kbps * 1024, .u32SrcFrmRateNum = fps,
+                                                          .u32SrcFrmRateDen = 1 };
     MI_S32 rc = g_vl.create(ZV, &a);
     if (rc != MI_SUCCESS) {
-        snprintf(why, cap, "MI_VENC_CreateChn: 0x%x (open_mi_venc loaded? media memory left?)", (unsigned)rc);
+        snprintf(why, cap, "MI_VENC_CreateChn %ux%u: 0x%x (the kernel's log says why)", cfg->w, cfg->h, (unsigned)rc);
         return -1;
     }
     MI_U32 dev = 0;
@@ -2345,10 +2342,6 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
         snprintf(why, cap, "MI_VENC: 0x%x", (unsigned)rc);
         g_vl.destroy(ZV);
         return -1;
-    }
-    for (int i = 0; i < 256; ++i) {
-        g_zs.ly[i] = (unsigned char)(16 + (i * 219 + 127) / 255);
-        g_zs.lc[i] = (unsigned char)(128 + ((i - 128) * 224 + (i >= 128 ? 127 : -127)) / 255);
     }
     g_zs.cfg = *cfg;
     g_zs.cfg.fps = fps;
@@ -2367,7 +2360,7 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     pthread_mutex_lock(&g_zs_lock);
     g_zs.on = 1;
     pthread_mutex_unlock(&g_zs_lock);
-    fprintf(stderr, "sigmastar: zero channel: MI_VENC %s %ux%u %u fps %u kbit/s (device %u)\n", h265 ? "H.265" : "H.264",
+    fprintf(stderr, "sigmastar: zero channel: MI_VENC MJPEG %ux%u %u fps %u kbit/s (device %u)\n",
             cfg->w, cfg->h, fps, kbps, (unsigned)dev);
     return 0;
 }
@@ -2418,14 +2411,14 @@ int hal_zero_push(const hal_pic_t *pic)
     for (unsigned r = 0; r < pic->h; ++r) {
         const unsigned char *s = pic->y + (size_t)r * pic->ys;
         unsigned char *d = dy + (size_t)r * sy;
-        for (unsigned x = 0; x < pic->w; ++x) d[x] = g_zs.ly[s[x]];
+        memcpy(d, s, pic->w);           /* full range, as JPEG (JFIF) has it */
     }
     for (unsigned r = 0; r < pic->h / 2; ++r) {
         const unsigned char *su = pic->u + (size_t)r * pic->cs, *sv = pic->v + (size_t)r * pic->cs;
         unsigned char *d = duv + (size_t)r * suv;
         for (unsigned x = 0; x < pic->w / 2; ++x) {
-            d[2 * x] = g_zs.lc[su[x]];
-            d[2 * x + 1] = g_zs.lc[sv[x]];
+            d[2 * x] = su[x];
+            d[2 * x + 1] = sv[x];
         }
     }
     MI_SYS_FlushInvCache(dy, sy * pic->h);

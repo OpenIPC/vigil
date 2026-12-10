@@ -200,6 +200,7 @@ static void params_of(const vg_au_t *au, stream_tap_ps_t *ps)
 {
     memset(ps, 0, sizeof *ps);
     ps->codec = au->codec;
+    if (au->codec != VG_CODEC_H264 && au->codec != VG_CODEC_H265) return;    /* MJPEG: none */
     int h265 = au->codec == VG_CODEC_H265;
     size_t i = after_start_code(au->data, au->len, 0);
     while (i < au->len) {

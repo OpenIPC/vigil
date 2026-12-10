@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The zero channel's stream end to end (src/core/zero_stream.c, docs/rtsp.md "ch0").
 
-    zero_stream_test.py VIGILD
+    zero_stream_test.py VIGILD [mjpeg]
 
 The generic platform with VIGIL_GENERIC_ZERO=1 says it encodes its screen
 (hal_generic.c: grey bars and a moving white band as I_PCM H.264). Checked:
@@ -16,6 +16,12 @@ RTSP /ch0 does (403 for one without it, and for anyone with RTSP logins
 off); rtsp_server.auth counts at once, off and on; a size the platform
 does not take is refused with a reason, and a /live viewer is told the
 stream stopped; switched off it is gone.
+
+With "mjpeg" the platform encodes JPEG only (VIGIL_GENERIC_ZERO=2, as
+SigmaStar's i2m): the stream runs as MJPEG whatever codec is set, RTSP
+/ch0 is RTP/JPEG (RFC 2435) that ffmpeg decodes at that size with the
+band in it, a size not in 16s is refused with why, and /live tells a
+browser it is for RTSP players.
 """
 import json
 import os
@@ -155,8 +161,50 @@ def run(tmp, wport, rport):
     check(rc != 0 and "404" in out, "rtsp /ch0 gone (%s)" % out)
 
 
+def run_mjpeg(tmp, wport, rport):
+    w = Web(wport)
+    check(w.login("root", "testpw") == 303, "root logs in to the web interface")
+    st, d = w.api("PUT", "/config/zero_channel", {"stream": True, "size": "320x176", "fps": 10, "codec": "h264"})
+    check(st == 200, "switched on, H.264 asked for (%s %s)" % (st, d))
+    d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "running" and r[1].get("frames", 0) > 5
+                          else None)(w.api("GET", "/system/zero_stream")), 15)
+    check(d is not None and d["width"] == 320 and d["height"] == 176 and d["codec"] == "mjpeg",
+          "running at 320x176 as MJPEG, what the platform makes (%s)" % d)
+    rc, out = rtsp_status("rtsp://root:testpw@127.0.0.1:%d/ch0" % rport)
+    check(rc == 0 and out == "mjpeg,320,176", "rtsp /ch0: ffprobe sees MJPEG 320x176 (%s)" % out)
+    frame = tmp + "/ch0.gray"
+    r = subprocess.run(["ffmpeg", "-v", "error", "-rtsp_transport", "tcp", "-i", "rtsp://root:testpw@127.0.0.1:%d/ch0" % rport,
+                        "-frames:v", "3", "-f", "rawvideo", "-pix_fmt", "gray", "-y", frame],
+                       capture_output=True, text=True, timeout=30)
+    ok = r.returncode == 0 and os.path.getsize(frame) == 3 * 320 * 176
+    if ok:
+        with open(frame, "rb") as f:
+            y = f.read()[-320 * 176:]
+        row = y[88 * 320:89 * 320]
+        band = [x for x in range(320) if row[x] > 200]
+        ok = 1 <= len(band) <= 24 and min(row) < 48
+    check(ok, "rtsp /ch0 (RTP/JPEG) decodes, the platform's picture in it (%s)"
+          % (r.stderr.strip()[-200:] or "band %s" % (band if ok else "")))
+    lv = Live(w.ws("/live"))
+    lv.play([{"id": 0, "camera": 0, "stream": "main"}])
+    lv.run(4, until=lambda l: any(m.get("type") == "error" for m in l.tiles.get(0, {}).get("msgs", [])))
+    err = next((m for m in lv.tiles.get(0, {}).get("msgs", []) if m.get("type") == "error"), None)
+    check(err is not None and "MJPEG" in err.get("message", "") and not lv.tiles.get(0, {}).get("frags"),
+          "/live camera 0: MJPEG is for RTSP players, the browser is told (%s)" % err)
+    lv.ws.close()
+    st, d = w.api("PUT", "/config/zero_channel", {"stream": True, "size": "320x180", "fps": 10})
+    d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "failed" else None)(
+        w.api("GET", "/system/zero_stream")), 10)
+    check(d is not None and "multiple of 16" in d.get("why", ""), "320x180: not in 16s, refused, why (%s)" % d)
+    st, d = w.api("PUT", "/config/zero_channel", {"stream": False, "size": "auto"})
+    d = wait_for(lambda: (lambda r: r[1] if r[1] and r[1].get("state") == "off" else None)(
+        w.api("GET", "/system/zero_stream")), 10)
+    check(d is not None, "switched off: off")
+
+
 def main():
     vigild = sys.argv[1]
+    mjpeg = len(sys.argv) > 2 and sys.argv[2] == "mjpeg"
     for tool in ("ffmpeg", "ffprobe", "openssl"):
         if not shutil.which(tool):
             print("skip: no %s" % tool)
@@ -180,13 +228,13 @@ def main():
                 "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n" % (tmp, tmp, wport, rport))
     log_path = tmp + "/vigild.log"
     log = open(log_path, "w")
-    env = dict(os.environ, VIGIL_GENERIC_ZERO="1")
+    env = dict(os.environ, VIGIL_GENERIC_ZERO="2" if mjpeg else "1")
     vd = subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT, env=env)
     try:
         if not wait_for(lambda: "web" in open(log_path).read() or vd.poll() is not None, 10):
             check(False, "vigild starts")
         time.sleep(1)
-        run(tmp, wport, rport)
+        (run_mjpeg if mjpeg else run)(tmp, wport, rport)
     except Exception as e:                  # noqa: BLE001
         import traceback
         traceback.print_exc()

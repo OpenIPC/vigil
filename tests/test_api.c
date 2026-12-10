@@ -17,6 +17,8 @@
 #include "md5.h"
 #include "rtsp_client.h"
 #include "rtsp_server.h"
+#include "rtsp_int.h"
+#include "jpeg_std.h"
 #include "secret.h"
 #include "users.h"
 
@@ -859,6 +861,65 @@ static void test_same_file(void)
     unlink(path);
 }
 
+/* A JPEG built by hand for rs_jpeg_parse: SOF0 with `ytq`/`ctq` as the
+ * components' tables, the standard DHTs (or a changed AC one), one scan
+ * of `ns` components, an entropy-coded part with a stuffed byte, a
+ * restart marker and fill before the EOI, then (`second`) another scan. */
+static size_t mk_jpeg(uint8_t *o, unsigned ytq, unsigned ctq, int custom, int ns, int second)
+{
+    size_t n = 0;
+#define B(x) (o[n++] = (uint8_t)(x))
+    B(0xFF); B(0xD8);
+    unsigned qs[2] = { ytq, ctq };
+    for (int t = 0; t < 2; ++t) {                   /* DQT: table qs[t], all t + 2 */
+        B(0xFF); B(0xDB); B(0); B(67); B(qs[t]);
+        for (int k = 0; k < 64; ++k) B(t + 2);
+    }
+    B(0xFF); B(0xC0); B(0); B(17); B(8); B(0); B(64); B(0); B(96); B(3);     /* 96x64 */
+    B(1); B(0x22); B(ytq); B(2); B(0x11); B(ctq); B(3); B(0x11); B(ctq);
+    static const struct { unsigned tc, th; } tabs[] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } };
+    for (int t = 0; t < 4; ++t) {
+        const unsigned char *bits = tabs[t].tc ? (tabs[t].th ? k_ac_chroma_bits : k_ac_luma_bits)
+                                               : (tabs[t].th ? k_dc_chroma_bits : k_dc_luma_bits);
+        const unsigned char *vals = tabs[t].tc ? (tabs[t].th ? k_ac_chroma_vals : k_ac_luma_vals) : k_dc_vals;
+        size_t nv = tabs[t].tc ? 162 : 12;
+        B(0xFF); B(0xC4); B((2 + 17 + nv) >> 8); B((2 + 17 + nv) & 255); B(tabs[t].tc << 4 | tabs[t].th);
+        for (int l = 0; l < 16; ++l) B(bits[l]);
+        for (size_t k = 0; k < nv; ++k) B(custom && t == 1 && k == 0 ? 0x02 : vals[k]);
+    }
+    B(0xFF); B(0xDA); B(0); B(6 + 2 * ns); B(ns);
+    for (int k = 0; k < ns; ++k) { B(k + 1); B(k ? 0x11 : 0x00); }
+    B(0); B(63); B(0);
+    B(0x12); B(0xFF); B(0x00); B(0x34); B(0xFF); B(0xD0); B(0x56);           /* data, a stuffed 0xFF, RST0 */
+    if (second) {
+        B(0xFF); B(0xDA); B(0); B(8); B(1); B(2); B(0x11); B(0); B(63); B(0); B(0x77);
+    }
+    B(0xFF); B(0xFF); B(0xFF); B(0xD9);             /* fill, then EOI */
+#undef B
+    return n;
+}
+
+static void test_rtsp_jpeg(void)
+{
+    static uint8_t b[4096];
+    jpeg_rtp_t j;
+    size_t n = mk_jpeg(b, 0, 1, 0, 3, 0);
+    CHECK(rs_jpeg_parse(b, n, &j) == 0 && j.w == 96 && j.h == 64 && j.type == 1 && j.qt[0] == 2 && j.qt[64] == 3 &&
+              j.scan_len == 7 && j.scan[0] == 0x12 && j.scan[6] == 0x56,
+          "RTP/JPEG: a baseline 4:2:0 JPEG, its scan to the EOI (stuffed byte, restart marker, fill)");
+    n = mk_jpeg(b, 1, 0, 0, 3, 0);
+    CHECK(rs_jpeg_parse(b, n, &j) == 0 && j.qt[0] == 2 && j.qt[64] == 3,
+          "RTP/JPEG: the tables the components name (luma 1, chroma 0), luma first");
+    n = mk_jpeg(b, 0, 1, 1, 3, 0);
+    CHECK(rs_jpeg_parse(b, n, &j) < 0, "RTP/JPEG: a Huffman table not the standard one: refused");
+    n = mk_jpeg(b, 0, 1, 0, 1, 0);
+    CHECK(rs_jpeg_parse(b, n, &j) < 0, "RTP/JPEG: a scan of one component: refused");
+    n = mk_jpeg(b, 0, 1, 0, 3, 1);
+    CHECK(rs_jpeg_parse(b, n, &j) < 0, "RTP/JPEG: a second scan: refused");
+    n = mk_jpeg(b, 0, 1, 0, 3, 0);
+    CHECK(rs_jpeg_parse(b, n - 2, &j) < 0, "RTP/JPEG: no EOI: refused");
+}
+
 int main(void)
 {
     test_same_file();
@@ -872,6 +933,7 @@ int main(void)
     test_rtsp_server_play();
     test_rtsp_server_sdp();
     test_rtsp_server_digest();
+    test_rtsp_jpeg();
     test_fw_feed();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

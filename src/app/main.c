@@ -863,8 +863,11 @@ static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st,
                  hc.max_w, hc.max_h, hc.align > 1 ? hc.align : 2);
         return -1;
     }
+    /* the codec asked for, else the other one, else what the platform
+     * makes (MJPEG where its encoder makes nothing else) */
     vg_codec_t codec = !strcmp(z->codec, "h265") ? VG_CODEC_H265 : VG_CODEC_H264;
     if (!(hc.codecs & (1u << codec))) codec = codec == VG_CODEC_H265 ? VG_CODEC_H264 : VG_CODEC_H265;
+    if (!(hc.codecs & (1u << codec))) codec = VG_CODEC_MJPEG;
     *zc = (hal_zero_cfg_t){ w, h, (unsigned)z->fps, (unsigned)z->kbps, codec };
     return 1;
 }
@@ -932,7 +935,7 @@ static void apply_zero(const vigil_config_t *c)
     zero_feed_poll();
     if (!g_zero.on) return;
     vg_log("zero channel: stream %ux%u %u fps %u kbit/s %s (rtsp /ch0)", zc.w, zc.h, zc.fps, zc.kbps,
-           zc.codec == VG_CODEC_H265 ? "H.265" : "H.264");
+           vg_codec_name(zc.codec));
 }
 
 static void stop_zero(void)

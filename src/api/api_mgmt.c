@@ -1672,7 +1672,7 @@ static int zero_stream_get(struct mg_connection *conn, const char *m)
     cJSON_AddStringToObject(d, "state", zs_state_name(st.state));
     if (st.why[0]) cJSON_AddStringToObject(d, "why", st.why);
     if (st.state == ZS_RUNNING) {
-        cJSON_AddStringToObject(d, "codec", st.codec == VG_CODEC_H265 ? "h265" : "h264");
+        cJSON_AddStringToObject(d, "codec", st.codec == VG_CODEC_H265 ? "h265" : st.codec == VG_CODEC_MJPEG ? "mjpeg" : "h264");
         cJSON_AddNumberToObject(d, "width", st.w);
         cJSON_AddNumberToObject(d, "height", st.h);
         cJSON_AddNumberToObject(d, "fps", st.fps);

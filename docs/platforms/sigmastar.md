@@ -89,20 +89,28 @@ zero channel composes the screen as for a viewer (`kvm_feed_start` in
 as a viewer's pictures) and size (nearest pixel from the screen's
 1280x720), and hands each picture to `hal_zero_push`. That copies it into
 an encoder input buffer (`MI_SYS_ChnInputPortGetBuf` on `VENC` channel 0,
-not waiting: a busy encoder loses the picture), as NV12 in video range,
-flushes the cache and gives it back; a thread reads the access units
-(`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on. H.264 (Main) or
-H.265, CBR at the configured rate, a keyframe every two seconds, the size
-a multiple of 16 (auto: 720x400 for the 16:9 screen), at most 1280x720 (the screen the zero channel composes).
+not waiting: a busy encoder loses the picture), as NV12 in full range
+(JFIF's), flushes the cache and gives it back; a thread reads the
+pictures (`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on, each
+with the time it was pushed. **MJPEG only**: i2m's MI_VENC has the JPEG
+engine and no H.264 or H.265 one. `open_mi_venc.ko` keeps a table of
+each chip's encoders, and the infinity2m entry has only JPEG (its boot
+log says just `create dev:2`). Asked for H.265 it answers "DevID not
+found"; asked for H.264 it fails every size ("should align with 0x0").
+So the stream is MJPEG whatever `zero_channel.codec` says, sent over
+RTSP as RTP/JPEG (`docs/rtsp.md`), CBR at the configured rate, the size
+in 16s (the engine takes 8 by 2, from 16x16), at most 1280x720 (auto:
+1280x720). The browser's Live view cannot show it; the Console shows the
+screen there.
 
 `libmi_venc.so` is opened when the stream is first asked for, not linked:
 without it (or without `open_mi_venc` loaded) the Zero channel page says
 why and nothing else changes. The firmware loads `open_mi_venc` after the
 other MI modules and ships the library from the same SDK build as the
 other i2m MI libraries. The stream costs the CPU the composing (about
-what one Console viewer costs) for as long as it is on. **Not run on an
-SSR621Q yet**: whether the encoder runs beside 16 decoders, and in the
-media memory the decoders leave, is what a board will show.
+what one Console viewer costs) for as long as it is on. On an SSR621Q the
+module and library load, and `/ch0` plays as MJPEG over RTSP (with
+OpenIPC/firmware#3181's image).
 
 ## Picture geometry
 

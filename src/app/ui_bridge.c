@@ -993,7 +993,7 @@ static int zero_status_ui(char *text, size_t cap)
         else
             snprintf(at, sizeof at, "rtsp://<this recorder>:%d/ch0", r->port);
         snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, %s", z.w, z.h, z.fps, z.kbps,
-                 z.codec == VG_CODEC_H265 ? "H.265" : "H.264", at);
+                 vg_codec_name(z.codec), at);
         return 1;
     }
     case ZS_OFF:

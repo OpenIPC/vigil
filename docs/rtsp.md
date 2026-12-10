@@ -36,7 +36,11 @@ refused). While it is off, or on a platform that cannot encode its screen,
 `/ch0` answers `404`; `GET /api/v1/system/zero_stream` says why. It shows
 the menus as much as the video, so it needs the **`remote`** permission
 besides `live`, as the web interface's Console does, and therefore a login:
-with `rtsp_server.auth: false` it answers `403` to everyone.
+with `rtsp_server.auth: false` it answers `403` to everyone. Where the
+SoC's encoder makes JPEG and nothing else (SigmaStar's i2m, the SSR621Q),
+it is MJPEG: RTP/JPEG (RFC 2435, payload type 26, the quantisation tables
+in each picture), which ffmpeg, mpv and VLC play; a client that takes only
+H.264 cannot.
 
 ## What it serves
 

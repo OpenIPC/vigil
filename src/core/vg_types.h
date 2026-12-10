@@ -6,10 +6,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { VG_CODEC_NONE = 0, VG_CODEC_H264, VG_CODEC_H265 } vg_codec_t;
+/* VG_CODEC_MJPEG: whole JPEG pictures, each one a keyframe; only the zero
+ * channel's stream on a platform whose encoder makes nothing else. */
+typedef enum { VG_CODEC_NONE = 0, VG_CODEC_H264, VG_CODEC_H265, VG_CODEC_MJPEG } vg_codec_t;
 
 /* One access unit (a picture, with any parameter sets / SEI before it),
- * Annex-B with start codes. */
+ * Annex-B with start codes; for MJPEG one JPEG file, SOI to EOI. */
 typedef struct {
     vg_codec_t     codec;
     const uint8_t *data;
@@ -66,7 +68,7 @@ typedef struct { unsigned w, h, hz; } vg_mode_t;
 
 static inline const char *vg_codec_name(vg_codec_t c)
 {
-    return c == VG_CODEC_H264 ? "H.264" : c == VG_CODEC_H265 ? "H.265" : "?";
+    return c == VG_CODEC_H264 ? "H.264" : c == VG_CODEC_H265 ? "H.265" : c == VG_CODEC_MJPEG ? "MJPEG" : "?";
 }
 
 #endif /* VG_TYPES_H */

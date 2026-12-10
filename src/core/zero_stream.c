@@ -102,7 +102,18 @@ void zero_stream_au(void *user, const vg_au_t *au)
             g.win_frames = g.win_bytes = 0;
             clock_gettime(CLOCK_MONOTONIC, &g.win_t0);
         }
-        if (!g.norm_up || g.codec != au->codec) {
+        if (au->codec == VG_CODEC_MJPEG) {
+            /* whole pictures: nothing to normalise; the stream's size as
+             * the encoder was set up (norm unused, its info ours) */
+            if (g.norm_up) au_norm_free(&g.norm);
+            g.norm_up = 0;
+            g.codec = au->codec;
+            if (g.norm.info.width != g.st.w || g.norm.info.height != g.st.h) {
+                g.norm.info.width = g.st.w;
+                g.norm.info.height = g.st.h;
+                ++g.norm.info_gen;
+            }
+        } else if (!g.norm_up || g.codec != au->codec) {
             if (g.norm_up) au_norm_free(&g.norm);
             g.norm_up = au_norm_init(&g.norm, au->codec) == 0;
             g.codec = au->codec;
@@ -112,7 +123,8 @@ void zero_stream_au(void *user, const vg_au_t *au)
     /* The encoder's thread alone feeds the normaliser and the cache;
      * zero_stream_stopped frees them only after the platform has
      * stopped that thread. */
-    if (run && g.norm_up) au_norm_push(&g.norm, au, emit, NULL);
+    if (run && au->codec == VG_CODEC_MJPEG) emit(NULL, au);
+    else if (run && g.norm_up) au_norm_push(&g.norm, au, emit, NULL);
 }
 
 void zero_stream_status(zs_status_t *st)

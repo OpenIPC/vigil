@@ -73,6 +73,20 @@ void   rs_put_video(rs_stream_t *st, uint32_t ts, int key, const uint8_t *au, si
 void   rs_put_audio(rs_stream_t *st, uint32_t ts, const uint8_t *d, size_t len, const uint8_t *ext);
 /* The ring bytes an access unit or frame of `len` bytes takes, at most. */
 size_t rs_room(size_t len);
+
+/* What RTP/JPEG carries of a JPEG file: the scan, and from the headers
+ * the type, size, quantisation tables and restart interval. The receiver
+ * rebuilds the rest with the standard Huffman tables (RFC 2435
+ * appendix A), as baseline encoders write them. */
+typedef struct {
+    unsigned       type, w, h, dri;
+    uint8_t        qt[128];
+    size_t         qt_len;
+    const uint8_t *scan;
+    size_t         scan_len;
+} jpeg_rtp_t;
+
+int rs_jpeg_parse(const uint8_t *b, size_t len, jpeg_rtp_t *j);
 /* Wake the server thread: there are packets. */
 void   rs_wake(void);
 /* A new SSRC (and the sequence from it). */

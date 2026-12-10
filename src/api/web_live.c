@@ -167,6 +167,7 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
 {
     tile_t *t = user;
     viewer_t *v = t->v;
+    if (codec == VG_CODEC_MJPEG) return;    /* no browser track for it: the writer closes the tile, says why */
     pthread_mutex_lock(&g_lock);
     unsigned gen = t->gen;
     int skip = v->stop || (!au->key && (t->skipping || t->keys_only));
@@ -342,8 +343,11 @@ static void tile_open(viewer_t *v, tile_t *t)
             tell(v, t, "note", "codec", m);
         } else {
             char m[200];
-            snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
-                     "the Console (zero channel) shows it", vg_codec_name(c));
+            if (c == VG_CODEC_MJPEG)    /* the zero channel where the platform encodes only JPEG */
+                snprintf(m, sizeof m, "MJPEG: for RTSP players (rtsp://<recorder>/ch0); the Console shows the screen");
+            else
+                snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
+                         "the Console (zero channel) shows it", vg_codec_name(c));
             tell(v, t, "error", "codec", m);
             return;
         }
@@ -656,6 +660,13 @@ static void *writer(void *arg)
             for (int i = 0; i < LIVE_TILES; ++i) {
                 tile_t *t = &v->tiles[i];
                 if (t->tap && t->ch == STREAM_TAP_ZERO && !stream_tap_exists(STREAM_TAP_ZERO, 0)) tile_close(v, t);
+                /* opened before the screen's stream had a picture: once its
+                 * codec is one this browser cannot play (MJPEG), closed and
+                 * opened again, which tells the viewer why */
+                vg_codec_t zc;
+                if (t->tap && t->ch == STREAM_TAP_ZERO && stream_tap_info(STREAM_TAP_ZERO, 0, NULL, &zc) == 0 &&
+                    !(v->codecs & codec_bit(zc)))
+                    tile_close(v, t);
                 /* A tile opened before its streams were known: the one it
                  * should show now (the sub-stream giving video at last, or
                  * the main one where the sub-stream gives none). */
