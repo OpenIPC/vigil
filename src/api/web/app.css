@@ -19,6 +19,7 @@ button { background: var(--vg-color-panel2); border: 1px solid var(--vg-color-li
 button:hover:not(:disabled) { background: var(--vg-color-hover); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; }
+button.primary.busy { cursor: progress; filter: saturate(.6); }
 button.primary:hover:not(:disabled) { background: var(--vg-color-accent); filter: brightness(1.12); }
 button.danger { border-color: var(--vg-color-bad); color: var(--vg-color-bad); }
 button.danger.solid { background: var(--vg-color-bad); color: #fff; font-weight: 600; }
