@@ -704,6 +704,72 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.js("location.hash = %s" % json.dumps("#/settings/" + old))
             check(c.wait("location.hash === %s" % json.dumps("#/settings/" + new), 5),
                   "browser: %s, gone from the screen's menus, opens %s" % (old, new))
+        # Alarm, the screen's four pages (alarm.js)
+        c.js("location.hash = '#/alarm'")
+        check(c.wait("location.hash === '#/settings/alarm/live' &&"
+                     " [...document.querySelectorAll('.pane button')].some(b => /Acknowledge all/.test(b.textContent))", 10),
+              "browser: #/alarm opens Alarm > Live alarms, Acknowledge all")
+        c.js("location.hash = '#/settings/alarm/camera'")
+        check(c.wait("document.querySelectorAll('.pane table.t tbody tr').length === 11 &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Motion')", 10),
+              "browser: Camera events, a row per event type")
+        c.js("[...document.querySelectorAll('.pane tr')].find(r => r.firstChild && r.firstChild.textContent === 'Motion')"
+             ".querySelector('button').click()")
+        check(c.wait("!!document.querySelector('.row[data-path=\"alarm_rules.mail\"] input') && !!document.querySelector('table.wk')", 10),
+              "browser: Motion's rule in the editor, its armed week")
+        c.js("(() => { const m = document.querySelector('.row[data-path=\"alarm_rules.mail\"] input'); m.checked = true;"
+             " m.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Done').click();"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 0 and r.get("mail")
+                                   for r in (file_config().get("alarm_rules") or [])), 8),
+              "browser: Done, Save: every camera's Motion mails (alarm_rules)")
+        c.js("location.hash = '#/settings/alarm/system'")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
+                     " !document.querySelector('.pane select')", 10),
+              "browser: System alarms, the recorder's own, no camera picker")
+        c.js("location.hash = '#/settings/alarm/actions'")
+        check(c.wait("[...document.querySelectorAll('.pane button')].some(b => /Test the buzzer/.test(b.textContent)) &&"
+                     " !!document.querySelector('.row[data-path=\"alarm_actions.buzzer_secs\"]')", 10),
+              "browser: Actions, the buzzer's test and alarm_actions")
+        # Channels' tools, as the screen's (channels.js)
+        c.js("location.hash = '#/settings/camera/channels'")
+        check(c.wait("['Change IP...', 'Auto add all', 'Set password', 'Select all', 'Title', 'Reorder', 'Clear', 'Delete']"
+                     ".every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent.trim() === t)) &&"
+                     " /Bandwidth/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Channels, the screen's toolbars and the bandwidth")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Title').click()")
+        check(c.wait("document.querySelectorAll('.ask.win .ttl input').length >= 2", 10), "browser: Title, a field per channel")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("document.querySelector('button[title=\"Diag CAM1\"]').click()")
+        check(c.wait("/link diagnostics/.test((document.querySelector('.ask.win h3') || {}).textContent || '') &&"
+                     " /TCP connect|ICMP/.test(document.querySelector('.ask.win').textContent)", 15),
+              "browser: Diag on CAM1, its link probed")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Close').click()")
+        c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+        check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1' &&"
+                     " document.querySelector('.ask.win select').value === 'netip'", 10),
+              "browser: Edit CAM1, the Manual add window filled (NETIP)")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
+        check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
+              "browser: ... Test with the stored password connects")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
+        check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("location.hash = '#/camset/1/image'")
+        check(c.wait("/Camera settings: CAM1/.test(document.querySelector('.shead h1').textContent) &&"
+                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD'", 15),
+              "browser: CAM1's camera settings: Image, Encoding, OSD")
+        # Backup, the screen's Search and Jobs (backup.js)
+        c.js("location.hash = '#/backup'")
+        check(c.wait("location.hash === '#/settings/backup/search' && document.querySelectorAll('.bk .cal .days button').length >= 28", 10),
+              "browser: #/backup opens Backup > Search, its calendar")
+        c.js("[...document.querySelectorAll('.bk button')].find(b => b.textContent.trim() === 'Search').click()")
+        check(c.wait("document.querySelectorAll('.bk-list tbody tr').length >= 1 && /chosen/.test(document.querySelector('.bk-right').textContent)", 15),
+              "browser: ... Search finds today's recordings, every span chosen")
+        c.js("location.hash = '#/settings/backup/jobs'")
+        check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

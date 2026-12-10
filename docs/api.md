@@ -506,6 +506,8 @@ saved over it until it is fixed or removed.
 | `/channels/<n>/talk` (and its WebSocket) | `talk` |
 | `/discovery…`, `/channels/…` (the rest) | `cameras` |
 | `/users…`, `/groups…` | `users` |
+| `/alarms`, `/alarms/ack` | `live` |
+| `/alarms/buzzer_test` | `system` |
 | `/logs/alarms…` | `live` |
 | `/logs`, `/logs/operations…`, `/logs/system…` | `system` |
 | anything else | `system` |
@@ -1209,12 +1211,25 @@ is in `GET /api/v1/network/services` (`hooks`), the log has the failures.
   "recent": [ { "seq": 31, "state": "start", "id": 12, "source": "motion", "label": "Motion", "camera": 2,
                 "detail": "VideoMotion", "time": 1795700820, "armed": true, "cooldown": false,
                 "actions": ["popup", "toast", "mail", "ptz"] }, … ],
-  "buzzer": true }
+  "buzzer": true,
+  "sources": [ { "key": "motion", "label": "Motion" }, … ] }
 ```
 
 `camera` 0 is the recorder's own; `rule` the index in `alarm_rules` (-1
 none); `cooldown` true when the actions were held back. The history keeps
 the last 128 starts, stops and acknowledgements since vigild started.
+
+`sources` is every alarm source with its name, in `alarm_rules[].source`'s
+values (the web's Alarm pages list them).
+
+### `POST /api/v1/alarms/buzzer_test`
+
+The buzzer for a second, as Alarm > Actions tests it, with the saved
+`alarm_actions`: `200 {"ok": true}` after the second; `409` when there is no
+buzzer (the message says to set `buzzer_gpio`), a test is sounding, or an
+alarm sounds it (acknowledge it first; an alarm that begins during the
+second keeps it on);
+`503` in a vigild without one. Needs `system`.
 
 ### `POST /api/v1/alarms/ack`
 
@@ -1420,6 +1435,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
 | `GET /api/v1/alarms` | The alarms listed now and the latest history ([Alarms](#alarms)). |
 | `POST /api/v1/alarms/ack` | Acknowledge one alarm, or every one (the buzzer stops). |
+| `POST /api/v1/alarms/buzzer_test` | The buzzer for a second (`system`). |
 | `POST /api/v1/discovery/scan` | Search the LAN for cameras ([Discovery](#discovery)). |
 | `GET /api/v1/discovery` | The devices found (so far, while a scan runs), and the current or last discovery job. |
 | `POST /api/v1/discovery/stop` | End a running scan now, keeping what it found. |
@@ -1449,6 +1465,9 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
 | `POST /api/v1/discovery/password` | Set the password of devices found ([below](#post-apiv1discoverypassword)). |
 | `POST /api/v1/devices/test` | Connect to a camera described by hand: codec and size, or why not. |
+| `POST /api/v1/channels/<n>/edit` | Channel n's camera edited in place: its address and login (or none) and its name, every other setting kept ([below](#post-apiv1channelsnedit)). |
+| `/api/v1/discovery/preview` | A device found, its picture with a login: `POST` starts, `GET` its state, `GET …/preview.jpg` the picture, `DELETE` stops ([below](#apiv1discoverypreview)). |
+| `/api/v1/channels/<n>/diag` | Channel n's link to its camera probed once a second: `POST` starts, `GET` how it goes, `DELETE` stops ([below](#apiv1channelsndiag)). |
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
@@ -2427,6 +2446,46 @@ refuses the Timeout gets none), and `Stop`; focus is the Imaging service's
 `RemovePreset`; `GotoHomePosition`; tours `GetPresetTours` and
 `OperatePresetTour` (tour N is the camera's Nth). ONVIF has no continuous
 iris move, so there is no iris.
+
+### `POST /api/v1/channels/<n>/edit`
+
+`{"manual": {...} | null, "name": "Gate"}`: channel n's camera edited as
+the Channels screen's Edit window does: the address and login from
+`manual` (as `assign`'s; `null` keeps them), its name, and every other
+setting of the camera kept (enabled, events, the ONVIF service, audio,
+PTZ, talk, recording...). In `manual`, `"stored": n` with
+`"password": "***"` stands for channel n's stored password, which is
+used only at the address that camera is at (another address: `ok`
+false, "the address changed: type the password again"; it is never sent
+there). The same `stored` works in `POST /api/v1/devices/test`. A job,
+as `assign`. Needs `cameras`.
+
+### `/api/v1/discovery/preview`
+
+`POST {"device", "user", "password"}`: the picture of a device found, with
+the login `assign` would use (NETIP's snapshot, else ONVIF's, Dahua's or
+Hikvision's), fetched again every half second until `DELETE` or another
+preview starts (one at a time, shared with the screen's Preview). `202`
+and the state; `400` without `device`, `409` with why (the device is no
+longer listed), `429` like the other requests with credentials. `GET`:
+`{"state": "off" | "waiting" | "live" | "failed", "how", "message",
+"pictures", "generation"}` (`generation` moves with each picture); `GET
+/api/v1/discovery/preview.jpg`: the newest, as the device sent it, `404`
+before one. A preview that gave up stays `failed` with its `message` until
+the next start or `DELETE`. One the API started ends 15 s after its last
+`GET` (a page left without closing its window); one started on the screen
+since is not ended. Needs `cameras`.
+
+### `/api/v1/channels/<n>/diag`
+
+`POST`: channel n's link to its camera probed once a second (ICMP echo,
+else the time a TCP connection to its port takes), one link at a time,
+shared with the screen's Diag; `409` without a network camera there.
+`GET`: `{"running", "method", "note", "target", "error", "sent", "lost",
+"loss_percent", "min_ms", "avg_ms", "max_ms", "jitter_ms", "rtt_ms":
+[the last 120, oldest first, null lost], "generation"}`. `DELETE` stops;
+a probe the API started also ends 15 s after its last `GET`.
+Needs `cameras`.
 
 ### `POST /api/v1/devices/test`
 

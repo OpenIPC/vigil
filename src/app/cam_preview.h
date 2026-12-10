@@ -35,5 +35,17 @@ int  cam_preview_start(const char *key, const char *user, const char *pass, int 
                        size_t cap);
 int  cam_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap);
 void cam_preview_stop(void);
+/* The preview running's number (each start its own; 0: none), and a stop
+ * of that one only (cam_tools.c's, as link_ping's). */
+unsigned cam_preview_seq(void);
+void cam_preview_stop_seq(unsigned seq);
+
+/* max_w and max_h 0: no pixels, the device's JPEG kept as it came, for a
+ * browser (the API's preview); cam_preview_jpeg copies the newest out (to
+ * free), 0, or -1 when there is none yet. */
+int  cam_preview_jpeg(unsigned char **out, size_t *len, unsigned *gen);
+
+/* The screen's JPEG decoder (jpeg_dec_xrgb), set by its front end. */
+void cam_preview_set_decoder(int (*dec)(const unsigned char *, size_t, int, int, uint32_t **, int *, int *));
 
 #endif /* CAM_PREVIEW_H */

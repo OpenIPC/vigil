@@ -19,7 +19,6 @@
 #include "disc_proto.h"
 #include "discovery.h"
 #include "hik_proto.h"
-#include "jpeg_dec.h"
 #include "log.h"
 #include "snap_cam.h"
 
@@ -38,10 +37,22 @@ typedef struct {
     unsigned      frames, gen;
     uint32_t     *px;
     int           w, h;
+    unsigned char *jpg;                 /* the newest picture as the device sent it (the web's) */
+    size_t        jlen;
 } pv_t;
+
+/* The screen's decoder (jpeg_dec.c, LVGL's), set by its front end: a
+ * build without a screen previews for the web only, the JPEG as it came. */
+static int (*g_dec)(const unsigned char *, size_t, int, int, uint32_t **, int *, int *);
+void cam_preview_set_decoder(int (*dec)(const unsigned char *, size_t, int, int, uint32_t **, int *, int *)) { g_dec = dec; }
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pv_t           *g_cur;
+static unsigned        g_seq;           /* +1 a start */
+/* A preview that gave up (a refused password, no picture): its state and
+ * why, kept until the next start or stop, so a reader that comes after
+ * the worker ended still learns why. */
+static ui_preview_t    g_last;
 
 static long long mono_ms(void)
 {
@@ -129,19 +140,36 @@ static void *worker(void *arg)
         snap_rc_t rc = fetch(s, way, uri, sizeof uri, &j, err, sizeof err);
         uint32_t *px = NULL;
         int w = 0, h = 0;
-        if (rc == SNAP_OK && jpeg_dec_xrgb(j.p, j.len, s->max_w, s->max_h, &px, &w, &h) < 0) {
+        /* Pixels for the screen (max_w: its popup), the JPEG for a browser. */
+        if (rc == SNAP_OK && s->max_w && (!g_dec || g_dec((const unsigned char *)j.p, j.len, s->max_w, s->max_h, &px, &w, &h) < 0)) {
             rc = SNAP_EUNSUPPORTED;
             snprintf(err, sizeof err, "its JPEG is one the screen cannot decode");
+        }
+        unsigned char *jpg = NULL;
+        size_t jlen = 0;
+        if (rc == SNAP_OK && !s->max_w) {
+            jpg = malloc(j.len ? j.len : 1);
+            if (jpg) {
+                memcpy(jpg, j.p, j.len);
+                jlen = j.len;
+            } else {
+                rc = SNAP_EUNSUPPORTED;
+                snprintf(err, sizeof err, "out of memory");
+            }
         }
         snap_jpeg_free(&j);
         if (s->stop) {
             free(px);
+            free(jpg);
             break;
         }
         if (rc == SNAP_OK) {
             pthread_mutex_lock(&g_mu);
             free(s->px);
             s->px = px;
+            free(s->jpg);
+            s->jpg = jpg;
+            s->jlen = jlen;
             s->w = w;
             s->h = h;
             ++s->frames;
@@ -171,9 +199,18 @@ static void *worker(void *arg)
         while (!s->stop && mono_ms() < next) usleep(20000);
     }
     pthread_mutex_lock(&g_mu);
-    if (g_cur == s) g_cur = NULL;
+    if (g_cur == s) {
+        g_cur = NULL;
+        memset(&g_last, 0, sizeof g_last);
+        g_last.state = s->state == UI_PREVIEW_FAILED ? UI_PREVIEW_FAILED : UI_PREVIEW_OFF;
+        snprintf(g_last.how, sizeof g_last.how, "%s", s->how);
+        snprintf(g_last.msg, sizeof g_last.msg, "%s", s->msg);
+        g_last.frames = s->frames;
+        g_last.gen = s->gen;
+    }
     pthread_mutex_unlock(&g_mu);
     free(s->px);
+    free(s->jpg);
     memset(s->pass, 0, sizeof s->pass);
     memset(uri, 0, sizeof uri);
     free(s);
@@ -185,6 +222,25 @@ void cam_preview_stop(void)
     pthread_mutex_lock(&g_mu);
     if (g_cur) g_cur->stop = 1;         /* the worker frees it */
     g_cur = NULL;
+    memset(&g_last, 0, sizeof g_last);
+    pthread_mutex_unlock(&g_mu);
+}
+
+unsigned cam_preview_seq(void)
+{
+    pthread_mutex_lock(&g_mu);
+    unsigned v = g_cur ? g_seq : 0;
+    pthread_mutex_unlock(&g_mu);
+    return v;
+}
+
+void cam_preview_stop_seq(unsigned seq)
+{
+    pthread_mutex_lock(&g_mu);
+    if (g_cur && g_seq == seq) {
+        g_cur->stop = 1;
+        g_cur = NULL;
+    }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -204,7 +260,7 @@ int cam_preview_start(const char *key, const char *user, const char *pass, int m
         snprintf(err, cap, "Too many refused passwords: try again in %d s", disc_auth_wait());
         return -1;
     }
-    if (max_w < 16 || max_h < 16) {
+    if (max_w || max_h ? max_w < 16 || max_h < 16 : 0) {
         snprintf(err, cap, "no room for a picture");
         return -1;
     }
@@ -233,6 +289,8 @@ int cam_preview_start(const char *key, const char *user, const char *pass, int m
     pthread_t t;
     pthread_mutex_lock(&g_mu);
     g_cur = s;
+    ++g_seq;
+    memset(&g_last, 0, sizeof g_last);
     int rc = pthread_create(&t, &at, worker, s);
     if (rc != 0) g_cur = NULL;
     pthread_mutex_unlock(&g_mu);
@@ -252,6 +310,7 @@ int cam_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap)
     int copied = 0;
     pthread_mutex_lock(&g_mu);
     pv_t *s = g_cur;
+    if (!s) *st = g_last;
     if (s) {
         st->state = s->state;
         snprintf(st->how, sizeof st->how, "%s", s->how);
@@ -267,4 +326,24 @@ int cam_preview_get(ui_preview_t *st, unsigned have, uint32_t *px, size_t cap)
     }
     pthread_mutex_unlock(&g_mu);
     return copied;
+}
+
+int cam_preview_jpeg(unsigned char **out, size_t *len, unsigned *gen)
+{
+    *out = NULL;
+    *len = 0;
+    int rc = -1;
+    pthread_mutex_lock(&g_mu);
+    pv_t *s = g_cur;
+    if (s && s->jpg && s->jlen) {
+        *out = malloc(s->jlen);
+        if (*out) {
+            memcpy(*out, s->jpg, s->jlen);
+            *len = s->jlen;
+            if (gen) *gen = s->gen;
+            rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return rc;
 }

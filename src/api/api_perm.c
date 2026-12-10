@@ -44,6 +44,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
     if (!strcmp(uri, "/api/v1/status") || !strcmp(uri, "/api/v1/ws")) return PERM_LIVE;
     /* The alarms listed, and acknowledging them: whoever watches the screen. */
+    /* ... but the buzzer's test sounds at the recorder: Actions' (system). */
+    if (!strcmp(uri, "/api/v1/alarms/buzzer_test")) return PERM_SYSTEM;
     if (at(uri, "/api/v1/alarms")) return PERM_LIVE;
     if (!strcmp(uri, "/api/v1/schema") || !strcmp(uri, "/api/v1/me") || at(uri, "/api/v1/jobs")) return 0;
     /* Every permission over the configuration: "remote" (the zero

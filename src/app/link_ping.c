@@ -246,6 +246,26 @@ out:
     return NULL;
 }
 
+static unsigned g_seq;                  /* +1 a start, under g_mu */
+
+unsigned link_ping_seq(void)
+{
+    pthread_mutex_lock(&g_mu);
+    unsigned v = g_cur ? g_seq : 0;
+    pthread_mutex_unlock(&g_mu);
+    return v;
+}
+
+void link_ping_stop_seq(unsigned seq)
+{
+    pthread_mutex_lock(&g_mu);
+    if (g_cur && g_seq == seq) {
+        g_cur->stop = 1;
+        g_cur = NULL;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 void link_ping_stop(void)
 {
     pthread_mutex_lock(&g_mu);
@@ -277,6 +297,7 @@ int link_ping_start(const char *host, int port, char *err, size_t cap)
     pthread_t t;
     pthread_mutex_lock(&g_mu);
     g_cur = s;
+    ++g_seq;
     int rc = pthread_create(&t, &at, worker, s);
     if (rc != 0) g_cur = NULL;
     pthread_mutex_unlock(&g_mu);

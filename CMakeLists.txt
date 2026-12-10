@@ -342,7 +342,8 @@ target_include_directories(vigil_platform PRIVATE src/core src/core/source src/h
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 
 set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
-    src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c)
+    src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
+    src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
 set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c
@@ -363,7 +364,7 @@ set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
                             ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
 if(VIGIL_HAS_UI)
   list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_mode_bridge.c src/app/ui_logs_bridge.c src/app/ui_bak.c
-       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_cam_bridge.c src/app/jpeg_dec.c src/app/link_ping.c src/app/cam_preview.c
+       src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_cam_bridge.c src/app/jpeg_dec.c
        src/app/input_evdev.c ${VIGIL_KVM_SOURCES})
   target_link_libraries(vigil_platform PRIVATE lvgl)
 else()
