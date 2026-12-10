@@ -367,7 +367,7 @@ table.wk th.on { color: var(--vg-color-accent); }
 .ask.win { border-color: var(--vg-color-accent); width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
 .ask.win h3 { color: var(--vg-color-text); }
 .rel { position: relative; }
-.menu { position: absolute; z-index: 20; top: 100%; left: 0; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
+.dropmenu { position: absolute; z-index: 20; top: 100%; left: 0; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
   border-radius: var(--vg-radius-md); padding: 6px 10px; min-width: 200px; }
 .grow { flex: 1 1 auto; min-width: 0; }
 tr.dim td { opacity: .55; }

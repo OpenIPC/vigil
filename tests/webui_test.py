@@ -859,6 +859,19 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... both play from the same time (or say why not)")
         c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
         check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
+        # Menu after a long page scrolled to its end: Menu's cards at the top
+        c.js("location.hash = '#/settings/operation/logs/alarms'")
+        time.sleep(1.5)
+        c.js("(() => { document.getElementById('main').scrollTop = 1e6; for (const x of document.querySelectorAll('.pane')) x.scrollTop = 1e6;"
+             " window.scrollTo(0, 1e6); })()")
+        c.js("[...document.querySelectorAll('#nav a')].find(a => a.getAttribute('href') === '#/menu').click()")
+        c.wait("!!document.querySelector('.menu .card')", 5)
+        time.sleep(0.5)
+        top = c.js("JSON.stringify([Math.round(document.querySelector('.menu .card').getBoundingClientRect().top),"
+                   " document.getElementById('main').scrollTop, window.scrollY,"
+                   " Math.round(document.getElementById('main').getBoundingClientRect().top)])")
+        t = json.loads(top) if top else [9999, 0, 0, 0]
+        check(t[0] < 300 and t[2] == 0, "browser: Menu after a page scrolled down: its cards at the top (card %s, main %s, window %s, main at %s)" % tuple(t))
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

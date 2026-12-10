@@ -100,7 +100,7 @@
     pane.appendChild(top);
     pane.appendChild(bot);
     const protoBtn = h('button', { type: 'button' });
-    const protoBox = h('div.menu.hidden');
+    const protoBox = h('div.dropmenu.hidden');
     const syncProto = () => {
       protoBtn.textContent = S.protos.size === PROTOS.length ? 'All protocols ▾' : !S.protos.size ? 'No protocol ▾'
         : PROTOS.filter(([k]) => S.protos.has(k)).map(([, t]) => t.split(' ')[0]).join(', ') + ' ▾';

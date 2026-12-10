@@ -470,7 +470,11 @@
     if (want) sel = [{ cam: want.cam, pref: 'auto' }];
     else {
       const kept = VG.load('pb-cams', null);
-      if (Array.isArray(kept)) sel = kept.filter((x) => x && list.some((c) => c.camera === x.cam)).slice(0, MAX_TILES);
+      // the browser's copy: cameras there are, each once, a stream of the three
+      if (Array.isArray(kept))
+        for (const x of kept)
+          if (x && list.some((c) => c.camera === x.cam) && !sel.some((y) => y.cam === x.cam) && sel.length < MAX_TILES)
+            sel.push({ cam: x.cam, pref: ['auto', 'main', 'sub'].includes(x.pref) ? x.pref : 'auto' });
       if (!sel.length) { const one = Number(VG.load('pb-cam', 1)); sel = [{ cam: list.some((c) => c.camera === one) ? one : (list[0] || { camera: 1 }).camera, pref: 'auto' }]; }
     }
     let curI = 0;
@@ -569,6 +573,7 @@
     function toggleCam(cam) {
       const at = master() ? master().recNow() : null, i = sel.findIndex((s) => s.cam === cam);
       if (i >= 0) {
+        if (sel.length === 1) return;         // one camera is always played
         sel.splice(i, 1);
         if (curI >= sel.length) curI = Math.max(0, sel.length - 1);
       } else if (sel.length >= MAX_TILES) {
