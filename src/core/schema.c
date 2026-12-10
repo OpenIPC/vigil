@@ -76,21 +76,24 @@ void schema_defaults(const schema_t *s, void *root)
 /* Text from a device (a name, a title), made fit to show and save. */
 void schema_clean_text(const char *in, char *out, size_t cap)
 {
+    if (!cap) return;
     size_t k = 0;
     while (*in == ' ') ++in;
-    for (const unsigned char *p = (const unsigned char *)in; *p && k + 1 < cap;) {
-        size_t len = *p < 0x80 ? 1 : (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 0;
-        for (size_t i = 1; i < len; ++i)
-            if ((p[i] & 0xC0) != 0x80) len = 0;
-        if (len == 0) {
+    /* Each character as the configuration's own check reads it
+     * (schema_utf8_char: no overlong form, surrogate or code point past
+     * U+10FFFF), so what passes here passes there. */
+    for (const char *p = in; *p && k + 1 < cap;) {
+        unsigned cp;
+        int len = schema_utf8_char(p, &cp);
+        if (!len) {
             out[k++] = '?';
             ++p;
             continue;
         }
-        if (k + len >= cap) break;
-        if (len > 1 || (*p >= 0x20 && *p != 0x7f)) {
-            memcpy(out + k, p, len);
-            k += len;
+        if ((size_t)len >= cap - k) break;
+        if (cp >= 0x20 && cp != 0x7f) {
+            memcpy(out + k, p, (size_t)len);
+            k += (size_t)len;
         }
         p += len;
     }

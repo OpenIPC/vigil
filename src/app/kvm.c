@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -459,7 +460,7 @@ static int pipe_pair(int fd[2])
     return 0;
 }
 
-kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
+static kvm_client_t *kvm_open_(const char *who, char *why, size_t cap)
 {
     int p[2], k[2];
     if (pipe_pair(p) < 0) {
@@ -539,7 +540,7 @@ static void users_gone(void)
     pthread_mutex_unlock(&g_hwj);
 }
 
-void kvm_close(kvm_client_t *c)
+static void kvm_close_(kvm_client_t *c)
 {
     if (!c) return;
     vg_log("kvm: %s disconnected", c->who);
@@ -702,7 +703,7 @@ int kvm_input(kvm_client_t *c, const char *msg, size_t len)
 static struct {
     pthread_t      th;
     int            on;
-    volatile int   stop;
+    atomic_int     stop;
     unsigned       w, h, fps;
     unsigned char *pic;             /* w x h, 4:2:0 planes */
     unsigned      *xmap;            /* source column of each output column (luma) */
@@ -742,7 +743,7 @@ static void *feed_main(void *arg)
     (void)arg;
     struct timespec prime_by = ms_from_now(PRIME_WAIT_MS);
     unsigned long n = 0, dropped = 0;
-    while (!g_feed.stop) {
+    while (!atomic_load(&g_feed.stop)) {
         /* A first picture waits for the whole UI, as a viewer's does. */
         pthread_mutex_lock(&g.lock);
         int primed = g.primed;
@@ -771,7 +772,7 @@ static void *feed_main(void *arg)
         long cost = -ms_until(&t0), gap = 1000 / (long)g_feed.fps;
         if (gap < 2 * cost) gap = 2 * cost;
         long left = gap - cost;
-        while (left > 0 && !g_feed.stop) {
+        while (left > 0 && !atomic_load(&g_feed.stop)) {
             long step = left > 50 ? 50 : left;
             usleep((useconds_t)step * 1000);
             left -= step;
@@ -783,9 +784,11 @@ static void *feed_main(void *arg)
 
 static void feed_release(void);
 
-int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+static void kvm_feed_stop_(void);
+
+static int kvm_feed_start_(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
 {
-    if (g_feed.on) kvm_feed_stop();
+    if (g_feed.on) kvm_feed_stop_();
     if (!w || !h || (w & 1) || (h & 1) || !fps) {
         snprintf(why, cap, "the stream's size %ux%u or rate %u", w, h, fps);
         return -1;
@@ -834,7 +837,7 @@ int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
     }
     pthread_mutex_unlock(&g.lock);
     if (first) hal_display_grab_keep(1);
-    g_feed.stop = 0;
+    atomic_store(&g_feed.stop, 0);
     if (pthread_create(&g_feed.th, NULL, feed_main, NULL) != 0) {
         snprintf(why, cap, "no thread");
         feed_release();
@@ -845,10 +848,10 @@ int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
     return 0;
 }
 
-void kvm_feed_stop(void)
+static void kvm_feed_stop_(void)
 {
     if (!g_feed.on) return;
-    g_feed.stop = 1;
+    atomic_store(&g_feed.stop, 1);
     pthread_join(g_feed.th, NULL);
     feed_release();
 }
@@ -865,4 +868,42 @@ static void feed_release(void)
     free(g_feed.xmap);
     memset(&g_feed, 0, sizeof g_feed);
     if (last) users_gone();
+}
+
+/* ---- who uses the picture: one at a time through its first and last ---------------------- */
+
+/* A viewer or the feed coming as the first user, or going as the last,
+ * is one step: buffers, the platform's pictures kept or let go. Without
+ * this, a viewer opening while the feed leaves could allocate over the
+ * buffers being freed and then lose the pictures to the feed's release. */
+static pthread_mutex_t g_users = PTHREAD_MUTEX_INITIALIZER;
+
+kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_client_t *c = kvm_open_(who, why, cap);
+    pthread_mutex_unlock(&g_users);
+    return c;
+}
+
+void kvm_close(kvm_client_t *c)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_close_(c);
+    pthread_mutex_unlock(&g_users);
+}
+
+int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+{
+    pthread_mutex_lock(&g_users);
+    int rc = kvm_feed_start_(w, h, fps, why, cap);
+    pthread_mutex_unlock(&g_users);
+    return rc;
+}
+
+void kvm_feed_stop(void)
+{
+    pthread_mutex_lock(&g_users);
+    kvm_feed_stop_();
+    pthread_mutex_unlock(&g_users);
 }

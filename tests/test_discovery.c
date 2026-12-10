@@ -344,6 +344,8 @@ static void test_dhip(void)
              * the backslash itself) */
             { "\\u041a\\u0430\\u043c\\u0435\\u0440\\u0430 \\u4e2d\\u95e8", "Камера 中门" },
             { "Caf\\u00e9\\u0007", "Café" },
+            /* raw bytes: an overlong '/' and a surrogate are no UTF-8 */
+            { "A\xc0\xaf" "B\xed\xa0\x80" "C", "A??B???C" },
         };
         for (size_t i = 0; i < sizeof N / sizeof N[0]; ++i) {
             char js[2048];

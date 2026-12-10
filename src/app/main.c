@@ -927,8 +927,10 @@ static void apply_zero(const vigil_config_t *c)
         hal_zero_caps(&hc);
         g_zero.push = hc.push;
     }
-    zero_feed_poll();
+    /* Running, then the feed (which may stop it again, and says why). */
     zero_stream_started(zc.w, zc.h, zc.fps, zc.kbps, zc.codec);
+    zero_feed_poll();
+    if (!g_zero.on) return;
     vg_log("zero channel: stream %ux%u %u fps %u kbit/s %s (rtsp /ch0)", zc.w, zc.h, zc.fps, zc.kbps,
            zc.codec == VG_CODEC_H265 ? "H.265" : "H.264");
 }

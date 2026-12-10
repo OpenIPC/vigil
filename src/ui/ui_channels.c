@@ -807,7 +807,7 @@ static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const 
 }
 
 /* Several channels' names at once (vals[ch], NULL: as it is). */
-static ui_save_rc_t slots_save_names(chans_t *c, const char *const *vals, ui_errors_t *errs)
+static ui_save_rc_t slots_save_names(chans_t *c, const char *const *vals, unsigned gen, ui_errors_t *errs)
 {
     const ui_section_t *s = &M()->sections[c->sec];
     int n = M()->item_count(c->sec), fname = field_of(c->sec, "name");
@@ -825,7 +825,7 @@ static ui_save_rc_t slots_save_names(chans_t *c, const char *const *vals, ui_err
             if (!(v[i * s->n_fields + f] = strdup(buf))) ok = 0;
         }
     }
-    ui_save_rc_t rc = ok ? M()->save(c->sec, n, (const char *const *)v, origin, c->gen, errs) : UI_SAVE_FAILED;
+    ui_save_rc_t rc = ok ? M()->save(c->sec, n, (const char *const *)v, origin, gen, errs) : UI_SAVE_FAILED;
     for (int i = 0; v && i < n * s->n_fields; ++i) free(v[i]);
     free(v);
     return rc;
@@ -1546,6 +1546,7 @@ typedef struct {
     char         orig[UI_MAX_CHANNELS][UI_CS_NAME];
     ui_cs_set_t *set;               /* each camera's settings as read, [UI_MAX_CHANNELS] */
     lv_timer_t  *timer;
+    unsigned     cfg_gen;           /* the configuration the window opened on */
 } tt_t;
 
 static tt_t g_tt;
@@ -1554,10 +1555,19 @@ static tt_t g_tt;
 static struct {
     char        want[UI_MAX_CHANNELS], queued[UI_MAX_CHANNELS];
     unsigned    gen[UI_MAX_CHANNELS];
+    unsigned short tries[UI_MAX_CHANNELS];
+    char        name[UI_MAX_CHANNELS][UI_CS_NAME];      /* the title to write */
     ui_cs_set_t *set;
     int         ok, bad;
     lv_timer_t  *timer;
 } g_tw;
+
+/* The most bytes a title may have: the camera's and vigil's own (a
+ * channel's name: 31). */
+static int tt_limit(int ch)
+{
+    return g_tt.name_len[ch] < 31 ? g_tt.name_len[ch] : 31;
+}
 
 static int tt_live(int ch)
 {
@@ -1623,7 +1633,7 @@ static void tt_poll_cb(lv_timer_t *t)
         /* vigil's name where one is set, else the camera's */
         if (!lv_textarea_get_text(ta)[0]) lv_textarea_set_text(ta, info->set.osd.name);
         snprintf(g_tt.orig[ch], sizeof g_tt.orig[ch], "%s", lv_textarea_get_text(ta));
-        lv_textarea_set_max_length(ta, (uint32_t)(info->caps.osd.name_len < UI_CS_NAME - 1 ? info->caps.osd.name_len : UI_CS_NAME - 1));
+        lv_textarea_set_max_length(ta, (uint32_t)tt_limit(ch));    /* characters: bytes checked on Save */
         lv_obj_remove_state(ta, LV_STATE_DISABLED);
         lv_obj_add_flag(ta, LV_OBJ_FLAG_CLICKABLE);
         ui_popup_focus_add(ta);
@@ -1659,18 +1669,44 @@ static void tw_poll_cb(lv_timer_t *t)
         ++left;
         cs->get(ch, info);
         if (!g_tw.queued[ch]) {
-            g_tw.gen[ch] = info->gen;
-            if (cs->write(ch, UI_CS_PART_OSD, &g_tw.set[ch]) == 0) g_tw.queued[ch] = 1;
+            /* The camera's OSD as it is now (another page may have changed
+             * it since the window read it), only its name ours. */
+            const char *why = NULL;
+            if (++g_tw.tries[ch] > 10000 / TT_POLL_MS) why = "not taken (the camera settings are busy)";
+            else if (info->state == UI_CS_BUSY) continue;
+            else if (info->state != UI_CS_READY) why = "its settings could not be read";
+            if (!why) {
+                g_tw.set[ch] = info->set;
+                snprintf(g_tw.set[ch].osd.name, sizeof g_tw.set[ch].osd.name, "%s", g_tw.name[ch]);
+                g_tw.gen[ch] = info->gen;
+                if (cs->write(ch, UI_CS_PART_OSD, &g_tw.set[ch]) == 0) {
+                    g_tw.queued[ch] = 1;
+                    g_tw.tries[ch] = 0;
+                }
+                continue;
+            }
+            g_tw.want[ch] = 0;
+            --left;
+            ++g_tw.bad;
+            ui_toast(UI_TOAST_BAD, "CAM%d: title not written to the camera: %s", ch + 1, why);
             continue;
         }
-        if (info->gen == g_tw.gen[ch] || info->state == UI_CS_BUSY) continue;
+        if (info->gen == g_tw.gen[ch] || info->state == UI_CS_BUSY) {
+            if (++g_tw.tries[ch] <= 60000 / TT_POLL_MS) continue;
+        }
         g_tw.want[ch] = 0;
         --left;
-        if (info->state == UI_CS_READY && !info->n_refused && info->verified != 0) ++g_tw.ok;
+        /* Written only when it reads back as that title: a result that is
+         * not this write's (another read or write came first) does not
+         * count as one. */
+        if (info->state == UI_CS_READY && !info->n_refused && info->verified == 1 &&
+            !strcmp(info->set.osd.name, g_tw.name[ch]))
+            ++g_tw.ok;
         else {
             ++g_tw.bad;
             ui_toast(UI_TOAST_BAD, "CAM%d: title not written to the camera: %s", ch + 1,
-                     info->n_refused ? info->refused[0] : info->error[0] ? info->error : info->mismatch);
+                     info->n_refused ? info->refused[0] : info->error[0] ? info->error
+                     : info->mismatch[0] ? info->mismatch : "it does not read back as written");
         }
     }
     free(info);
@@ -1693,18 +1729,21 @@ static void tt_save_cb(lv_event_t *e)
     int changed = 0, too_long = -1;
     for (int ch = 0; ch < g_tt.n; ++ch) {
         if (g_tt.state[ch] != TT_EDIT) continue;
-        snprintf(names[ch], sizeof names[ch], "%s", lv_textarea_get_text(g_tt.ta[ch]));
-        if (!strcmp(names[ch], g_tt.orig[ch])) continue;
-        if ((int)strlen(names[ch]) > g_tt.name_len[ch]) {  /* bytes: a character past ASCII is more than one */
+        if (!strcmp(lv_textarea_get_text(g_tt.ta[ch]), g_tt.orig[ch])) continue;
+        /* bytes, before any copy: the camera's limit and vigil's own
+         * (a channel's name, 31); a letter past ASCII is 2 or 3 */
+        const char *text = lv_textarea_get_text(g_tt.ta[ch]);
+        if ((int)strlen(text) > tt_limit(ch)) {
             too_long = ch;
             break;
         }
+        snprintf(names[ch], sizeof names[ch], "%s", text);
         vals[ch] = names[ch];
         ++changed;
     }
     if (too_long >= 0) {
-        ui_toast(UI_TOAST_WARN, "CAM%d: the camera takes %d bytes at most (a letter past ASCII is 2 or 3)", too_long + 1,
-                 g_tt.name_len[too_long]);
+        ui_toast(UI_TOAST_WARN, "CAM%d: %d bytes at most (a letter past ASCII is 2 or 3)", too_long + 1,
+                 tt_limit(too_long));
         ui_popup_focus_obj(g_tt.ta[too_long]);
         return;
     }
@@ -1712,28 +1751,37 @@ static void tt_save_cb(lv_event_t *e)
         ui_popup_close();
         return;
     }
-    ui_errors_t errs;
-    ui_save_rc_t rc = slots_save_names(c, vals, &errs);
-    if (rc != UI_SAVE_OK) {
-        ui_toast(rc == UI_SAVE_STALE ? UI_TOAST_WARN : UI_TOAST_BAD, "Not saved: %s",
-                 rc == UI_SAVE_STALE ? "the channels changed meanwhile" : errs.n ? errs.e[0].msg : "error");
-        return;
-    }
-    /* the cameras' own titles: queued after any writes still going */
+    /* Room for the cameras' writes first: nothing is saved without it. */
     if (!g_tw.set) {
         g_tw.set = calloc(UI_MAX_CHANNELS, sizeof *g_tw.set);
         g_tw.ok = g_tw.bad = 0;
-    }
-    if (g_tw.set) {
-        for (int ch = 0; ch < g_tt.n; ++ch) {
-            if (!vals[ch]) continue;
-            g_tw.set[ch] = g_tt.set[ch];
-            snprintf(g_tw.set[ch].osd.name, sizeof g_tw.set[ch].osd.name, "%s", vals[ch]);
-            g_tw.want[ch] = 1;
-            g_tw.queued[ch] = 0;
+        if (!g_tw.set) {
+            ui_toast(UI_TOAST_BAD, "Not saved: out of memory");
+            return;
         }
-        if (!g_tw.timer) g_tw.timer = lv_timer_create(tw_poll_cb, TT_POLL_MS, NULL);
     }
+    /* Over the configuration the window was opened on: the page may have
+     * been rebuilt meanwhile, another camera on a channel. */
+    ui_errors_t errs;
+    ui_save_rc_t rc = slots_save_names(c, vals, g_tt.cfg_gen, &errs);
+    if (rc != UI_SAVE_OK) {
+        ui_toast(rc == UI_SAVE_STALE ? UI_TOAST_WARN : UI_TOAST_BAD, "Not saved: %s",
+                 rc == UI_SAVE_STALE ? "the channels changed meanwhile" : errs.n ? errs.e[0].msg : "error");
+        if (!g_tw.timer) {
+            free(g_tw.set);
+            g_tw.set = NULL;
+        }
+        return;
+    }
+    /* the cameras' own titles: queued after any writes still going */
+    for (int ch = 0; ch < g_tt.n; ++ch) {
+        if (!vals[ch]) continue;
+        snprintf(g_tw.name[ch], sizeof g_tw.name[ch], "%s", vals[ch]);
+        g_tw.want[ch] = 1;
+        g_tw.queued[ch] = 0;
+        g_tw.tries[ch] = 0;
+    }
+    if (!g_tw.timer) g_tw.timer = lv_timer_create(tw_poll_cb, TT_POLL_MS, NULL);
     ui_toast(UI_TOAST_OK, "%d title%s saved; writing to the camera%s", changed, changed == 1 ? "" : "s",
              changed == 1 ? "" : "s");
     ui_popup_close();
@@ -1762,6 +1810,7 @@ static void title_cb(lv_event_t *e)
     memset(&g_tt, 0, sizeof g_tt);
     g_tt.c = c;
     g_tt.n = n_channels();
+    g_tt.cfg_gen = M()->config_generation ? M()->config_generation() : 0;
     g_tt.set = calloc(UI_MAX_CHANNELS, sizeof *g_tt.set);
     if (!g_tt.set) return;
     int cols = g_tt.n <= 8 ? 2 : g_tt.n <= 24 ? 3 : 4;

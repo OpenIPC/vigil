@@ -604,7 +604,7 @@ runs only where the Mode in force leaves room (`GET
 |---|---|---|
 | hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
-| SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` H.264 or H.265 by user push, at most 1920x1080, multiples of 16 (720x400 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; not run on a board | no (software) |
+| SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` H.264 or H.265 by user push, at most 1280x720 (the composed screen), multiples of 16 (720x400 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; not run on a board | no (software) |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written) | no (software) |
 | Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most 1280x720, multiples of 16; where the library or driver refuses the write-back, no stream (`why` says so); run only in qemu-bench | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264) | no |

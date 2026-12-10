@@ -45,6 +45,7 @@
  * modules); OpenIPC's sigmastar-osdrv-infinity2m installs them.
  */
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2135,8 +2136,10 @@ int hal_buzzer(int on)
 #include "mi_venc.h"
 
 #define ZV          0               /* the encoder channel: vigild has no other */
-#define ZV_MAX_W    1920
-#define ZV_MAX_H    1080
+/* The pictures are the zero channel's composition of the UI's screen
+ * (frontend.h's 1280x720): nothing larger to encode. */
+#define ZV_MAX_W    1280
+#define ZV_MAX_H    720
 
 static struct {
     void *lib;
@@ -2155,7 +2158,7 @@ static struct {
 
 static struct {
     int            on;
-    volatile int   quit;
+    atomic_int     quit;
     hal_zero_cfg_t cfg;
     hal_cap_cb     cb;
     void          *user;
@@ -2169,7 +2172,19 @@ static struct {
 
 static pthread_mutex_t g_zs_lock = PTHREAD_MUTEX_INITIALIZER;   /* push against stop */
 
+static pthread_mutex_t g_vl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the main thread and the Console's */
+
+static int venc_open_(void);
+
 static int venc_open(void)
+{
+    pthread_mutex_lock(&g_vl_lock);
+    int rc = venc_open_();
+    pthread_mutex_unlock(&g_vl_lock);
+    return rc;
+}
+
+static int venc_open_(void)
 {
     if (g_vl.lib) return 0;
     if (g_vl.why) return -1;
@@ -2268,7 +2283,7 @@ static void *zs_reader(void *arg)
 {
     (void)arg;
     int fd = g_vl.getfd(ZV);
-    while (!g_zs.quit) {
+    while (!atomic_load(&g_zs.quit)) {
         if (fd >= 0) {
             fd_set rf;
             FD_ZERO(&rf);
@@ -2301,14 +2316,24 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     memset(&a, 0, sizeof a);
     if (h265) {
         a.stVeAttr.eType = E_MI_VENC_MODTYPE_H265E;
-        a.stVeAttr.stAttrH265e = (MI_VENC_AttrH265_t){ cfg->w, cfg->h, cfg->w * cfg->h, 0, TRUE, cfg->w, cfg->h, 0, 1 };
+        a.stVeAttr.stAttrH265e = (MI_VENC_AttrH265_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
+                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 0, .bByFrame = TRUE,
+                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
+                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
         a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H265CBR;
-        a.stRcAttr.stAttrH265Cbr = (MI_VENC_AttrH265Cbr_t){ 2 * fps, 1, fps, 1, kbps * 1024, 0 };
+        a.stRcAttr.stAttrH265Cbr = (MI_VENC_AttrH265Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
+                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
+                                                            .u32FluctuateLevel = 0 };
     } else {
         a.stVeAttr.eType = E_MI_VENC_MODTYPE_H264E;
-        a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ cfg->w, cfg->h, cfg->w * cfg->h, 1, TRUE, cfg->w, cfg->h, 0, 1 };
+        a.stVeAttr.stAttrH264e = (MI_VENC_AttrH264_t){ .u32MaxPicWidth = cfg->w, .u32MaxPicHeight = cfg->h,
+                                                       .u32BufSize = cfg->w * cfg->h, .u32Profile = 1, .bByFrame = TRUE,
+                                                       .u32PicWidth = cfg->w, .u32PicHeight = cfg->h,
+                                                       .u32BFrameNum = 0, .u32RefNum = 1 };
         a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_H264CBR;
-        a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ 2 * fps, 1, fps, 1, kbps * 1024, 0 };
+        a.stRcAttr.stAttrH264Cbr = (MI_VENC_AttrH264Cbr_t){ .u32Gop = 2 * fps, .u32StatTime = 1, .u32SrcFrmRateNum = fps,
+                                                            .u32SrcFrmRateDen = 1, .u32BitRate = kbps * 1024,
+                                                            .u32FluctuateLevel = 0 };
     }
     MI_S32 rc = g_vl.create(ZV, &a);
     if (rc != MI_SUCCESS) {
@@ -2331,7 +2356,7 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     g_zs.cb = cb;
     g_zs.user = user;
     g_zs.in = (MI_SYS_ChnPort_t){ E_MI_MODULE_ID_VENC, dev, ZV, 0 };
-    g_zs.quit = 0;
+    atomic_store(&g_zs.quit, 0);
     g_zs.discont = 0;
     if (pthread_create(&g_zs.th, NULL, zs_reader, NULL) != 0) {
         g_vl.stop(ZV);
@@ -2354,7 +2379,7 @@ void hal_zero_stop(void)
     g_zs.on = 0;
     pthread_mutex_unlock(&g_zs_lock);
     if (!on) return;
-    g_zs.quit = 1;
+    atomic_store(&g_zs.quit, 1);
     pthread_join(g_zs.th, NULL);
     g_vl.stop(ZV);
     g_vl.destroy(ZV);

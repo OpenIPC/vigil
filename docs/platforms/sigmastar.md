@@ -93,7 +93,7 @@ not waiting: a busy encoder loses the picture), as NV12 in video range,
 flushes the cache and gives it back; a thread reads the access units
 (`MI_VENC_GetFd`, `MI_VENC_GetStream`) and hands them on. H.264 (Main) or
 H.265, CBR at the configured rate, a keyframe every two seconds, the size
-a multiple of 16 (auto: 720x400 for the 16:9 screen), at most 1920x1080.
+a multiple of 16 (auto: 720x400 for the 16:9 screen), at most 1280x720 (the screen the zero channel composes).
 
 `libmi_venc.so` is opened when the stream is first asked for, not linked:
 without it (or without `open_mi_venc` loaded) the Zero channel page says

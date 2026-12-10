@@ -973,9 +973,7 @@ static const ui_alarms_t k_alarms = {
     .snapshots = 1,
 };
 
-/* ---- Channels -> Diag ---------------------------------------------------------------- */
-
-/* Channel `ch`'s camera, at its address and port. */
+/* System -> Zero channel: the stream's state in words (ui_model.h). */
 static int zero_status_ui(char *text, size_t cap)
 {
     zs_status_t z;
@@ -1001,6 +999,9 @@ static int zero_status_ui(char *text, size_t cap)
     }
 }
 
+/* ---- Channels -> Diag ---------------------------------------------------------------- */
+
+/* Channel `ch`'s camera, at its address and port. */
 static int diag_start_ui(int ch, char *err, size_t cap)
 {
     const vigil_config_t *c = cfg();

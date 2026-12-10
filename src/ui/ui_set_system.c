@@ -684,7 +684,10 @@ static int zero_save(void *st)
         if (ui_form_embed_save(z->web) < 0) rc = -1;
         else ui_form_embed_rebase(z->zero);     /* the web part's save moved the store's generation */
     }
-    if (ui_form_embed_dirty(z->zero) && ui_form_embed_save(z->zero) < 0) rc = -1;
+    if (ui_form_embed_dirty(z->zero)) {
+        if (ui_form_embed_save(z->zero) < 0) rc = -1;
+        else ui_form_embed_rebase(z->web);      /* and the other way: a later edit there is not stale */
+    }
     return rc;
 }
 static void zero_cancel(void *st)
