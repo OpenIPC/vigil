@@ -14,6 +14,7 @@
 #include "events.h"
 #include "hal_capture.h"
 #include "hal_display.h"
+#include "hw_jpeg.h"
 #include "jpeg_enc.h"
 #include "log.h"
 #include "hik_proto.h"
@@ -189,36 +190,168 @@ static void lut_init(void)
     }
 }
 
-static int by_nvr(const vigil_config_t *c, int ch, unsigned char **jpeg, size_t *len, char *err, size_t cap)
+/* The size to make of a w x h picture: what `sz` asks, never larger than
+ * the picture (scaled down only: the decoder's picture is all there is),
+ * one side alone keeping its shape; even, at least 16x16. */
+static void fit_size(unsigned w, unsigned h, const snapshot_size_t *sz, unsigned *ow, unsigned *oh)
 {
+    unsigned tw = sz ? sz->w : 0, th = sz ? sz->h : 0;
+    if (!tw && !th) {
+        *ow = w;
+        *oh = h;
+        return;
+    }
+    if ((!tw && th < 16) || (!th && tw < 16)) {     /* one side, below 16: the picture's shape, 16 its short side */
+        if (w <= h) {
+            tw = 16;
+            th = (unsigned)((unsigned long long)h * 16 / w);
+        } else {
+            th = 16;
+            tw = (unsigned)((unsigned long long)w * 16 / h);
+        }
+    }
+    if (!tw) tw = (unsigned)((unsigned long long)w * th / h);
+    if (!th) th = (unsigned)((unsigned long long)h * tw / w);
+    if (tw > w || th > h) {                     /* too large: the largest of that shape that fits */
+        if ((unsigned long long)tw * h > (unsigned long long)th * w) {
+            th = (unsigned)((unsigned long long)th * w / tw);
+            tw = w;
+        } else {
+            tw = (unsigned)((unsigned long long)tw * h / th);
+            th = h;
+        }
+    }
+    if (tw < 16 || th < 16) {                   /* below 16: the smallest of that shape, 16 its short side */
+        if (tw <= th) {
+            th = (unsigned)((unsigned long long)th * 16 / (tw ? tw : 1));
+            tw = 16;
+        } else {
+            tw = (unsigned)((unsigned long long)tw * 16 / (th ? th : 1));
+            th = 16;
+        }
+        if (tw > w) tw = w;
+        if (th > h) th = h;
+    }
+    *ow = tw & ~1u;
+    *oh = th & ~1u;
+}
+
+/* One plane scaled down by averaging the source pixels each output
+ * pixel covers (no aliasing at any ratio), through `lut`. */
+static void plane_down(const unsigned char *src, unsigned sw, unsigned sh, unsigned ss, unsigned char *dst,
+                       unsigned dw, unsigned dh, unsigned ds, const unsigned char *lut)
+{
+    for (unsigned y = 0; y < dh; ++y) {
+        unsigned y0 = (unsigned)((unsigned long long)y * sh / dh), y1 = (unsigned)((unsigned long long)(y + 1) * sh / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (unsigned x = 0; x < dw; ++x) {
+            unsigned x0 = (unsigned)((unsigned long long)x * sw / dw), x1 = (unsigned)((unsigned long long)(x + 1) * sw / dw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned sum = 0;
+            for (unsigned yy = y0; yy < y1; ++yy) {
+                const unsigned char *r = src + (size_t)yy * ss;
+                for (unsigned xx = x0; xx < x1; ++xx) sum += r[xx];
+            }
+            dst[(size_t)y * ds + x] = lut[sum / ((y1 - y0) * (x1 - x0))];
+        }
+    }
+}
+
+/* JPEG of `pl` at `quality`: the platform's encoder where it has one,
+ * else (or where it refuses this one) ours. */
+static long encode(const jpeg_planes_t *pl, int quality, jpeg_buf_t *out, int *hw)
+{
+    *hw = 0;
+    if (hw_jpeg_available()) {
+        unsigned char *p = NULL;
+        size_t n = 0;
+        int rc = hw_jpeg_try(pl, quality, &p, &n);
+        if (rc == 0) {
+            *hw = 1;
+            out->p = p;
+            out->len = out->cap = n;
+            return (long)n;
+        }
+    }
+    return jpeg_encode(pl, 0, 0, pl->w, pl->h, quality, out);
+}
+
+static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size_t *sz, unsigned char **jpeg,
+                  size_t *len, unsigned *ow, unsigned *oh, char *err, size_t cap)
+{
+    /* a decoder lent to playback shows a recording, not the camera now:
+     * not for a live picture (a user may have live but not playback) */
+    if (live && channels_lent(ch)) {
+        snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
+        return -1;
+    }
     hal_pic_t pic;
     if (hal_display_still(ch, &pic, STILL_MS) < 0) {
         snprintf(err, cap, "no picture: the channel is not being decoded (not on the screen, or no decoder free)");
         return -1;
     }
+    /* lent while the picture was taken: it may be the recording's */
+    if (live && channels_lent(ch)) {
+        free(pic.y);
+        snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
+        return -1;
+    }
     pthread_once(&g_lut_once, lut_init);
     long long t0 = mono_ms();
-    for (unsigned y = 0; y < pic.h; ++y)
-        for (unsigned x = 0; x < pic.w; ++x) pic.y[(size_t)y * pic.ys + x] = g_lut_y[pic.y[(size_t)y * pic.ys + x]];
-    for (unsigned y = 0; y < pic.h / 2; ++y)
-        for (unsigned x = 0; x < pic.w / 2; ++x) {
-            pic.u[(size_t)y * pic.cs + x] = g_lut_c[pic.u[(size_t)y * pic.cs + x]];
-            pic.v[(size_t)y * pic.cs + x] = g_lut_c[pic.v[(size_t)y * pic.cs + x]];
+    unsigned w, h;
+    fit_size(pic.w, pic.h, sz, &w, &h);
+    unsigned char *buf = NULL;
+    jpeg_planes_t pl;
+    if (w == pic.w && h == pic.h) {
+        /* as it is: video range -> full range in place, no second frame
+         * (a 4K picture is 12 MiB) */
+        for (unsigned r = 0; r < h; ++r)
+            for (unsigned x = 0; x < w; ++x) pic.y[(size_t)r * pic.ys + x] = g_lut_y[pic.y[(size_t)r * pic.ys + x]];
+        for (unsigned r = 0; r < h / 2; ++r)
+            for (unsigned x = 0; x < w / 2; ++x) {
+                pic.u[(size_t)r * pic.cs + x] = g_lut_c[pic.u[(size_t)r * pic.cs + x]];
+                pic.v[(size_t)r * pic.cs + x] = g_lut_c[pic.v[(size_t)r * pic.cs + x]];
+            }
+        pl = (jpeg_planes_t){ pic.y, pic.u, pic.v, w, h, pic.ys, pic.cs };
+    } else {
+        buf = malloc((size_t)w * h * 3 / 2);
+        if (!buf) {
+            free(pic.y);
+            snprintf(err, cap, "out of memory");
+            return -1;
         }
-    jpeg_planes_t pl = { pic.y, pic.u, pic.v, pic.w, pic.h, pic.ys, pic.cs };
+        /* scaled into video range -> full range at once */
+        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+        plane_down(pic.y, pic.w, pic.h, pic.ys, y, w, h, w, g_lut_y);
+        plane_down(pic.u, pic.w / 2, pic.h / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
+        plane_down(pic.v, pic.w / 2, pic.h / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
+        free(pic.y);
+        pic.y = NULL;
+        pl = (jpeg_planes_t){ y, u, v, w, h, w, w / 2 };
+    }
+    unsigned pw = pic.w, ph = pic.h;
+    int q = sz && sz->quality ? sz->quality : c->snapshot.quality;
     jpeg_buf_t out = { 0 };
-    long n = jpeg_encode(&pl, 0, 0, pic.w, pic.h, c->snapshot.quality, &out);
+    int hw = 0;
+    long n = encode(&pl, q, &out, &hw);
     long long ms = mono_ms() - t0;
+    free(buf);
     free(pic.y);
     if (n < 0) {
         free(out.p);
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    vg_log("CAM%d: snapshot %ux%u encoded here in %lld ms (%ld KiB, quality %d)", ch + 1, pic.w, pic.h, ms, n >> 10,
-           c->snapshot.quality);
+    if (w != pw || h != ph)
+        vg_log("CAM%d: snapshot %ux%u (of %ux%u) encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h, pw, ph,
+               hw ? "by the platform" : "here", ms, n >> 10, q);
+    else
+        vg_log("CAM%d: snapshot %ux%u encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h,
+               hw ? "by the platform" : "here", ms, n >> 10, q);
     *jpeg = out.p;
     *len = out.len;
+    if (ow) *ow = w;
+    if (oh) *oh = h;
     return 0;
 }
 
@@ -242,9 +375,12 @@ static int by_input(const config_camera_t *cam, unsigned char **jpeg, size_t *le
 
 /* `dec` >= 0: the picture of that decoder (the platform's channel),
  * not of the channel's own (playback's, which plays the camera there). */
-static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src, unsigned char **jpeg, size_t *len,
-                    char *used, size_t ucap, int *status, char *err, size_t cap)
+static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src, const snapshot_size_t *sz,
+                    unsigned char **jpeg, size_t *len, unsigned *ow, unsigned *oh, char *used, size_t ucap,
+                    int *status, char *err, size_t cap)
 {
+    if (ow) *ow = 0;
+    if (oh) *oh = 0;
     *jpeg = NULL;
     *len = 0;
     if (ucap) used[0] = 0;
@@ -263,6 +399,18 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     pthread_mutex_unlock(&g_onvif_lock);
     if (dec >= 0)
         src = SNAPSHOT_NVR;
+    /* A size or a quality asked for: the decoder's picture first, the
+     * only one that can be scaled or encoded here; the camera's (or a
+     * local input's) as it is only without one. */
+    char nerr[160] = "";
+    int sized = sz && sz->asked, nvr_tried = 0;   /* the decoder asked once, not twice */
+    if (sized && src == SNAPSHOT_AUTO && dec < 0) {
+        nvr_tried = 1;
+        if (by_nvr(c, ch, 1, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+            snprintf(used, ucap, "nvr");
+            return 0;
+        }
+    }
     /* A local input has no camera to ask: "camera" and "auto" are the
      * input's own picture, "nvr" what its tile shows. */
     char ierr[160] = "";
@@ -298,8 +446,13 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
             return -1;
         }
     }
-    char nerr[160];
-    if (by_nvr(c, dec >= 0 ? dec : ch, jpeg, len, nerr, sizeof nerr) == 0) {
+    if (nvr_tried) {    /* the decoder tried first, above: the camera too now */
+        *status = 503;
+        snprintf(err, cap, "%s%s%s", cerr[0] ? "the camera: " : "", cerr, cerr[0] ? "; " : "");
+        snprintf(err + strlen(err), cap - strlen(err), "%s", nerr);
+        return -1;
+    }
+    if (!nvr_tried && by_nvr(c, dec >= 0 ? dec : ch, dec < 0, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
         snprintf(used, ucap, "nvr");
         return 0;
     }
@@ -319,7 +472,21 @@ int snapshot_take(int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len,
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    int rc = take_cfg(c, ch, -1, src, jpeg, len, used, ucap, status, err, cap);
+    int rc = take_cfg(c, ch, -1, src, NULL, jpeg, len, NULL, NULL, used, ucap, status, err, cap);
+    free(c);
+    return rc;
+}
+
+int snapshot_take_sized(int ch, snapshot_src_t src, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
+                        unsigned *w, unsigned *h, char *used, size_t ucap, int *status, char *err, size_t cap)
+{
+    vigil_config_t *c = cfg_get();
+    if (!c) {
+        *status = 500;
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    int rc = take_cfg(c, ch, -1, src, sz, jpeg, len, w, h, used, ucap, status, err, cap);
     free(c);
     return rc;
 }
@@ -343,7 +510,7 @@ static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, s
     }
     unsigned char *jpeg;
     size_t len;
-    if (take_cfg(c, ch, dec, src, &jpeg, &len, used, ucap, status, err, cap) < 0) return -1;
+    if (take_cfg(c, ch, dec, src, NULL, &jpeg, &len, NULL, NULL, used, ucap, status, err, cap) < 0) return -1;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     if (dec >= 0 && at_ms > 0) {

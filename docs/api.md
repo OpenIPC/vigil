@@ -606,7 +606,7 @@ runs only where the Mode in force leaves room (`GET
 |---|---|---|
 | hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
-| SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | no (software) |
+| SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written) | no (software) |
 | Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most 1280x720, multiples of 16; where the library or driver refuses the write-back, no stream (`why` says so); run only in qemu-bench | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264; `=2`: MJPEG only) | no |
@@ -1321,6 +1321,18 @@ decoded ..."}`, both reasons); `502` the camera failed with `source=camera`;
 ```sh
 curl -s --digest -u admin:PASSWORD -o cam1.jpg "$NVR/api/v1/channels/1/snapshot.jpg"
 ```
+
+**At a size**, as OpenIPC majestic's `image.jpg` (and the web port's
+[`/image.jpg`](web.md#snapshots-ptz)): `width`, `height` (pixels; one alone
+keeps the picture's shape) and `qfactor` (1..99; else `snapshot.quality`).
+The picture is the recorder's decoded one, scaled down (never up: asked
+for more, it is the largest of that shape that fits), and encoded by the
+platform's JPEG encoder where it has one (SigmaStar's JPEG engine;
+HiSilicon's VENC), else in software. `X-Vigil-Size` says the size made.
+With `source=auto` and any of the three the decoded picture comes first; a
+channel not being decoded gives the camera's own JPEG as it is (no
+`X-Vigil-Size`). `400`
+for a bad value (`{"error": "width: 0..8192"}`).
 
 ### `POST /api/v1/channels/<n>/snapshot`
 

@@ -343,7 +343,7 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
 {
     *out = NULL;
     *len = 0;
-    if (w < 64 || h < 64 || (w | h) & 1) return -1;
+    if (w < 64 || h < 64 || (w | h) & 1) return -2;    /* not this size; another may do */
     if ((!g_j.up || g_j.w != w || g_j.h != h) && jpeg_setup(w, h) < 0) {
         hal_zero_jpeg_release();
         return -1;

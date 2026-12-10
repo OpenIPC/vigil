@@ -41,6 +41,12 @@ typedef struct {
                 int *status, char *err, size_t cap);
     int (*save)(int ch, const char *source, char *name, size_t ncap, char *used, size_t ucap, int *status,
                 char *err, size_t cap);
+    /* take at a size (w, h: 0 as it is; one alone keeps the shape) and
+     * quality (1..100, 0 the configured one), as snapshot_take_sized:
+     * *ow, *oh the size made (0 when unknown: the camera's own). */
+    int (*take_sized)(int ch, const char *source, unsigned w, unsigned h, int quality, unsigned char **jpeg,
+                      size_t *len, unsigned *ow, unsigned *oh, char *used, size_t ucap, int *status, char *err,
+                      size_t cap);
 } api_snapshot_ops_t;
 void api_set_snapshots(const api_snapshot_ops_t *ops);
 /* The ops set (the NETIP server takes its snapshots the same way); NULL none. */

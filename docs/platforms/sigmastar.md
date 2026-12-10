@@ -103,6 +103,16 @@ in 16s (the engine takes 8 by 2, from 16x16), at most 1280x720 (auto:
 1280x720). The browser's Live view cannot show it; the Console shows the
 screen there.
 
+**Single JPEGs** (`hal_zero_jpeg`: the Console's pictures, the snapshots
+and `/image.jpg` at a size) come from the same JPEG engine on a channel of
+their own (`VENC` channel 1, fixed Q factor), set up for one size and
+quality and kept (`src/app/hw_jpeg.c`: given back when the Console's last
+viewer leaves; a snapshot leaves it set up for the next, and encodes in
+software rather than wait while the Console's picture is on it). vigild scales the picture
+first; a size the engine does not take (width not in 8s, height odd,
+below 16x16, past 2688 wide or 7225344 pixels) is encoded in software.
+Not run on a board yet.
+
 `libmi_venc.so` is opened when the stream is first asked for, not linked:
 without it (or without `open_mi_venc` loaded) the Zero channel page says
 why and nothing else changes. The firmware loads `open_mi_venc` after the

@@ -190,6 +190,19 @@ recorder has no such thing. What the pages may use:
 
 ## Snapshots, PTZ
 
+**`GET /image.jpg?ch=N`** (`&width=W&height=H&qfactor=Q`) is OpenIPC
+majestic's still, for scripts and other recorders: channel N's picture now
+(`ch` 1 when not given), at a size if one is asked
+([api.md](api.md#get-apiv1channelsnsnapshotjpg): scaled down from the
+decoded picture, the platform's JPEG encoder where there is one). Unlike
+the pages it takes the request's own login, HTTP Basic or Digest against
+vigil's users (and a `401` offers both), as well as a session; it needs
+`live` (`403` otherwise).
+
+```sh
+curl -s -u admin:PASSWORD -o cam3.jpg "http://$NVR/image.jpg?ch=3&width=640&qfactor=80"
+```
+
 Each tile has a Snapshot button: `GET /api/v1/channels/<n>/snapshot.jpg`
 (the camera's own JPEG when it has one, else the recorder's decoded
 picture), saved by the browser as `CAM<n>_<date>-<time>.jpg`; why there is

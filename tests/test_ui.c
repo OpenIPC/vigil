@@ -52,6 +52,7 @@
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "hal_zero.h"
 #include "audio_out.h"
 #include "hal_audio.h"
 #include "hal_ui.h"
@@ -83,6 +84,16 @@
 #include "ui_scale.h"
 #include "fonts/vg_fonts.h"
 #include "ui_zoom.h"
+
+/* No JPEG encoder of the platform's: snapshots in software (hw_jpeg.c). */
+void hal_zero_caps(hal_zero_caps_t *c) { memset(c, 0, sizeof *c); }
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality, (void)out, (void)len;
+    return -1;
+}
+void hal_zero_jpeg_release(void) {}
 
 #define W 1280
 #define H 720

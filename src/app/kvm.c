@@ -45,6 +45,7 @@
 #include "hal_display.h"
 #include "hal_ui.h"
 #include "hal_zero.h"
+#include "hw_jpeg.h"
 #include "input_evdev.h"
 #include "jpeg_enc.h"
 #include "kvm.h"
@@ -64,6 +65,7 @@ struct kvm_client {
     int            reinit;          /* options changed: a new encoder, a whole picture */
     kvm_enc_t      enc;
     unsigned char *half;            /* the picture at half size (scale 2) */
+    int            hw_held;         /* holds the platform JPEG encoder (hw_jpeg_hold) */
     unsigned       ui_seen;         /* the UI generation of its last picture */
     struct timespec next;           /* not before */
     unsigned       last_ms;
@@ -408,33 +410,9 @@ static void halve(kvm_client_t *c)
     }
 }
 
-/* ---- the platform's JPEG encoder (hal_zero.h) --------------------------------------------- */
+/* ---- the platform's JPEG encoder (hw_jpeg.h) ------------------------------------------- */
 
-/* One encoder, set up for one size at a time: the viewers take turns. */
-static pthread_mutex_t g_hwj = PTHREAD_MUTEX_INITIALIZER;
-static int             g_hwj_failed;    /* refused once: software from then on */
-
-static int hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
-{
-    pthread_mutex_lock(&g_hwj);
-    int rc = g_hwj_failed ? -1 : hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
-    /* -2: not this size (an encoder that takes multiples of 16): this
-     * picture in software, the encoder kept for the others. */
-    if (rc < 0 && rc != -2 && !g_hwj_failed) {
-        g_hwj_failed = 1;
-        vg_log("kvm: the platform's JPEG encoder refused a %ux%u picture; encoding in software", p->w, p->h);
-    }
-    pthread_mutex_unlock(&g_hwj);
-    return rc;
-}
-
-static kvm_jpeg_hw_fn hw_jpeg_fn(void)
-{
-    hal_zero_caps_t zc;
-    hal_zero_caps(&zc);
-    if (getenv("VIGIL_KVM_SOFT_JPEG")) zc.jpeg = 0;     /* for measuring one against the other */
-    return zc.jpeg ? hw_jpeg : NULL;
-}
+static kvm_jpeg_hw_fn hw_jpeg_fn(void) { return hw_jpeg_available() ? hw_jpeg : NULL; }
 
 /* ---- kvm.h -------------------------------------------------------------------------------- */
 
@@ -534,10 +512,6 @@ static void users_gone(void)
     pthread_mutex_unlock(&g.lock);
     pthread_mutex_unlock(&g.comp);
     hal_display_grab_keep(0);
-    pthread_mutex_lock(&g_hwj);
-    hal_zero_jpeg_release();
-    g_hwj_failed = 0;
-    pthread_mutex_unlock(&g_hwj);
 }
 
 static void kvm_close_(kvm_client_t *c)
@@ -549,12 +523,16 @@ static void kvm_close_(kvm_client_t *c)
      * buttons and keys they held. */
     close(c->ptr_fd);
     close(c->kbd_fd);
+    int held = c->hw_held;
     kvm_enc_free(&c->enc);
     free(c->half);
     memset(c, 0, sizeof *c);
     int last = --g.n == 0 && !g.feed;
     if (last) g.active = 0;
     pthread_mutex_unlock(&g.lock);
+    /* after g.lock: the encoder's lock may be held for a whole picture
+     * (seconds on a slow one), and the other viewers need g.lock */
+    if (held) hw_jpeg_drop();
     if (!last) return;
     users_gone();
 }
@@ -640,6 +618,10 @@ int kvm_next(kvm_client_t *c, int max_fps, unsigned char **msg, size_t *len, int
             c->half = scale == 2 ? malloc((size_t)sw * sh * 3 / 2) : NULL;
             if ((scale == 2 && !c->half) || kvm_enc_init(&c->enc, sw, sh) < 0) goto out;
             c->enc.hw = hw_jpeg_fn();
+            if (c->enc.hw && !c->hw_held) {     /* the encoder kept set up while this viewer is here */
+                hw_jpeg_hold();
+                c->hw_held = 1;
+            }
         }
         if (!g.cy) goto out;            /* the last viewer went meanwhile */
         unsigned gen = compose();
