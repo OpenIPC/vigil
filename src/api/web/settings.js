@@ -1337,7 +1337,9 @@
       d.disks = d.disks || [];
       // Redrawn when it changed, the new array's form only when the free
       // disks did: what is being ticked there is not lost to a refresh.
-      const now = JSON.stringify([d.arrays, d.managed, d.supported]), dnow = JSON.stringify(d.disks);
+      // The form's own signature: its disks, and what may be made (levels,
+      // md being there, vigild managing the system).
+      const now = JSON.stringify([d.arrays, d.managed, d.supported]), dnow = JSON.stringify([d.disks, d.levels, d.supported, d.managed]);
       if (!force && now === sig && dnow === dsig) return;
       const disksChanged = dnow !== dsig;
       sig = now;
@@ -1532,10 +1534,19 @@
         if (!r.ok) { showErrors(pane, r); return; }
         host.hostname = name.value;
       }
-      const body = { ntp: { enabled: ntp.checked, servers: servers.value.split(/[\s,]+/).filter(Boolean), interval: Number(interval.value) } };
+      // The time's part only when it changed: a recorder vigild does not
+      // manage refuses any, which must not keep the rest from saving.
+      const nt = { enabled: ntp.checked, servers: servers.value.split(/[\s,]+/).filter(Boolean), interval: Number(interval.value) };
+      const body = {};
+      if (nt.enabled !== !!tm.ntp.enabled || nt.interval !== tm.ntp.interval || nt.servers.join() !== (tm.ntp.servers || []).join()) body.ntp = nt;
       if (zone.value && zone.value !== tm.zone) body.zone = zone.value;
-      let r = await VG.api('PUT', '/system/time', body);
-      if (!r.ok) { showErrors(pane, r); return; }
+      let r;
+      if (Object.keys(body).length) {
+        r = await VG.api('PUT', '/system/time', body);
+        if (!r.ok) { showErrors(pane, r); return; }
+        if (body.ntp) Object.assign(tm.ntp, body.ntp);
+        if (body.zone) tm.zone = body.zone;
+      }
       r = await VG.api('PUT', '/config/ui', Object.assign({}, uidoc, fmt.own(), login.own()));
       if (!r.ok) { showErrors(pane, r); return; }
       Object.assign(uidoc, r.data);
@@ -1561,13 +1572,15 @@
   async function zeroPage(pane) {
     title(pane, 'Zero channel', 'The recorder\'s own screen for the web interface\'s Console, and as a video stream.');
     const secs = await sections();
-    const wdoc = await VG.get('/config/web'), zdoc = await VG.get('/config/zero_channel');
+    // Each part as its section's permission has it: the web's is users',
+    // the stream's system's.
+    const wdoc = await VG.get('/config/web'), zdoc = VG.can('system') ? await VG.get('/config/zero_channel') : null;
     pane.appendChild(h('h4', 'Web interface'));
     const wf = objForm(secs.web, wdoc, null, ['listen']);
     pane.appendChild(wf.el);
     pane.appendChild(h('h4', 'Video stream'));
-    const zf = objForm(secs.zero_channel, zdoc);
-    pane.appendChild(zf.el);
+    const zf = zdoc ? objForm(secs.zero_channel, zdoc) : null;
+    pane.appendChild(zf ? zf.el : h('p.muted', 'Its settings need the system permission.'));
     const st = h('p.muted');
     pane.appendChild(st);
     const look = async () => {
@@ -1577,14 +1590,17 @@
     await look();
     const tick = setInterval(look, 2000);
     pane.appendChild(saveBar(async () => {
-      let r = await VG.api('PUT', '/config/web', wf.collect());
+      // The stream first: the web's part may turn this interface off.
+      if (zf) {
+        const r = await VG.api('PUT', '/config/zero_channel', zf.collect());
+        if (!r.ok) { showErrors(pane, r); return; }
+        Object.assign(zdoc, r.data);
+        zf.clear();
+      }
+      const r = await VG.api('PUT', '/config/web', wf.collect());
       if (!r.ok) { showErrors(pane, r); return; }
       Object.assign(wdoc, r.data);
-      r = await VG.api('PUT', '/config/zero_channel', zf.collect());
-      if (!r.ok) { showErrors(pane, r); return; }
-      Object.assign(zdoc, r.data);
       wf.clear();
-      zf.clear();
       VG.toast('Saved', 'ok');
       look();
     }, () => VG.route()));
@@ -1596,20 +1612,31 @@
   // every 2 s) and /status, coloured at the screen's limits.
   const LIM = { load: [850, 950], temp: [80, 95], mem: [850, 950], dtemp: [50, 60], full: [900, 970], in: [900, 1000] };
   const lvl = (v, [w, b]) => (v == null ? '' : v >= b ? 'bad' : v >= w ? 'warn' : 'ok');
+  // The worse of several (the screen colours each figure on its own).
+  const RANK = { '': 0, ok: 1, warn: 2, bad: 3 };
+  const worst = (...l) => l.reduce((a, x) => (RANK[x || ''] > RANK[a] ? x : a), '');
   const mib = (b) => (b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + ' GiB' : Math.round(b / (1 << 20)) + ' MiB');
   const kbit = (k) => (k >= 1000 ? (k / 1000).toFixed(1) + ' Mbit/s' : Math.round(k) + ' kbit/s');
   const dur = (sec) => { const d = Math.floor(sec / 86400), hh = Math.floor(sec / 3600) % 24, mm = Math.floor(sec / 60) % 60;
     return (d ? d + ' d ' : '') + hh + ' h ' + mm + ' min'; };
+  // The whole history (the screen's graph: up to 300 samples), a missed
+  // sample a gap in the line, never joined across.
   function spark(vals, max) {
-    const w = 160, hgt = 32, v = (vals || []).slice(-80);
+    const w = 300, hgt = 32, v = vals || [];
     if (v.length < 2) return h('span');
     const top = max || Math.max(1, ...v.filter((x) => x != null));
-    const pts = v.map((x, i) => (x == null ? null : (i * w / (v.length - 1)).toFixed(1) + ',' + (hgt - Math.min(1, x / top) * hgt).toFixed(1)));
+    let d = '', pen = false;
+    v.forEach((x, i) => {
+      if (x == null) { pen = false; return; }
+      d += (pen ? 'L' : 'M') + (i * w / (v.length - 1)).toFixed(1) + ' ' + (hgt - Math.min(1, x / top) * hgt).toFixed(1);
+      pen = true;
+    });
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 ' + w + ' ' + hgt);
+    svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('class', 'spark');
-    const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-    pl.setAttribute('points', pts.filter(Boolean).join(' '));
+    const pl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    pl.setAttribute('d', d);
     svg.appendChild(pl);
     return svg;
   }
@@ -1628,23 +1655,30 @@
       const d = r.data, st = sr.ok ? sr.data : { channels: [], platform: {} };
       const c = d.cpu, m = d.memory;
       grid.appendChild(tile('CPU', 'chartline', c.load == null ? '—' : Math.round(c.load) + ' %',
-        lvl(c.load == null ? null : c.load * 10, LIM.load) || lvl(c.temperature, LIM.temp),
+        worst(lvl(c.load == null ? null : c.load * 10, LIM.load), lvl(c.temperature, LIM.temp)),
         [c.temperature == null ? 'No temperature sensor' : c.temperature + ' °C'], spark(c.load_hist, 1000)));
       const pm = m.total ? Math.round(m.used * 1000 / m.total) : null;
       const heapFree = m.heap_total ? Math.round(m.heap_free * 1000 / m.heap_total) : null;
-      grid.appendChild(tile('Memory', 'server', mib(m.used) + ' / ' + mib(m.total), lvl(pm, LIM.mem) ||
-        (heapFree == null ? '' : heapFree <= 30 ? 'bad' : heapFree <= 100 ? 'warn' : ''),
+      grid.appendChild(tile('Memory', 'server', mib(m.used) + ' / ' + mib(m.total), worst(lvl(pm, LIM.mem),
+        heapFree == null ? '' : heapFree <= 30 ? 'bad' : heapFree <= 100 ? 'warn' : 'ok'),
         [m.heap_total ? 'Media heap: ' + mib(m.heap_total - m.heap_free) + ' / ' + mib(m.heap_total) + ' used' : null], spark(m.used_hist, 1000)));
-      const chans = (st.channels || []).filter((x) => x.enabled && (x.url || x.host));
-      const live = chans.filter((x) => x.live).length;
-      const inK = chans.reduce((a, x) => a + (x.main_kbps || 0) + (x.sub_kbps || 0), 0), rate = st.platform && st.platform.max_in_kbps;
-      grid.appendChild(tile('Cameras', 'cctv', live + ' / ' + chans.length + ' live', live < chans.length ? 'warn' : 'ok',
-        [kbit(inK) + ' in' + (rate ? ' of ' + kbit(rate) : '')], spark(d.network.cameras_in_hist, rate || null)));
+      // The cameras are /status's (live): without it, not known, never "0 / 0".
+      if (sr.ok) {
+        const chans = (st.channels || []).filter((x) => x.enabled && (x.url || x.host));
+        const live = chans.filter((x) => x.live).length;
+        const inK = chans.reduce((a, x) => a + (x.main_kbps || 0) + (x.sub_kbps || 0), 0), rate = st.platform && st.platform.max_in_kbps;
+        grid.appendChild(tile('Cameras', 'cctv', live + ' / ' + chans.length + ' live',
+          worst(live < chans.length ? 'warn' : 'ok', rate ? lvl(Math.round(inK * 1000 / rate), LIM.in) : ''),
+          [kbit(inK) + ' in' + (rate ? ' of ' + kbit(rate) : '')], spark(d.network.cameras_in_hist, rate || null)));
+      } else {
+        grid.appendChild(tile('Cameras', 'cctv', '—', '', [sr.status === 403 ? 'Needs the live permission' : VG.why(sr)], spark(d.network.cameras_in_hist)));
+      }
       grid.appendChild(tile('Decoders', 'film', d.decoders.open + (d.decoders.max ? ' / ' + d.decoders.max : '') + ' open', '', [], spark(d.decoders.open_hist, d.decoders.max || null)));
       grid.appendChild(tile('Network', 'network', d.network.interfaces.length ? '' : '—', '',
         d.network.interfaces.map((x) => x.name + ': ' + kbit(x.rx * 8 / 1000) + ' in, ' + kbit(x.tx * 8 / 1000) + ' out')));
       grid.appendChild(tile('Disks', 'storage', d.disks.length ? d.disks.length + '' : 'None',
-        d.disks.some((x) => x.fault || x.health === 'failing') ? 'bad' : d.disks.some((x) => x.health === 'warning' || lvl(x.temperature, LIM.dtemp) === 'warn') ? 'warn' : '',
+        worst(...d.disks.map((x) => worst(x.fault || x.health === 'failing' ? 'bad' : x.health === 'warning' ? 'warn' : '', lvl(x.temperature, LIM.dtemp),
+          x.size && !x.pool ? lvl(Math.round(x.used * 1000 / x.size), LIM.full) : ''))),
         d.disks.map((x) => x.name + (x.model ? ' (' + x.model + ')' : '') + ': ' + (x.size ? mib(x.used) + ' / ' + mib(x.size) : x.state || 'not mounted') +
           (x.temperature != null ? ', ' + x.temperature + ' °C' : '') + (x.health ? ', ' + x.health : '') + (x.state && x.size ? ', ' + x.state : ''))));
       grid.appendChild(tile('Network shares', 'share', d.shares.length ? d.shares.filter((x) => x.mounted).length + ' / ' + d.shares.length + ' mounted' : 'None',
@@ -1759,9 +1793,12 @@
           ['Settings', u.wipe ? 'RESET to the factory defaults: every camera, user, password and setting is erased' : 'kept (cameras, users, recordings)']]),
         h('p.muted', 'Recording stops, the flash is written and the recorder restarts by itself in a few minutes. ' +
           'Do not power it off meanwhile. The boot loader is not touched.')] });
-      const r = await VG.api('POST', '/system/firmware/upgrade/' + (yes ? 'confirm' : 'cancel'));
-      if (!yes) VG.toast('Upgrade cancelled: nothing was changed', 'ok');
-      else if (!r.ok) VG.toast(VG.why(r), 'bad');
+      // About this upgrade only (its start): another one waiting meanwhile
+      // is looked at again, never confirmed or cancelled unseen.
+      const r = await VG.api('POST', '/system/firmware/upgrade/' + (yes ? 'confirm' : 'cancel'), u.started ? { started: u.started } : {});
+      if (!r.ok) VG.toast(VG.why(r), 'bad');
+      else if (!yes) VG.toast('Upgrade cancelled: nothing was changed', 'ok');
+      asked = false;
       look(true);
     }
     function steps(u) {
@@ -1772,7 +1809,7 @@
       return h('div.panel',
         h('h3', icon('download'), ' Firmware upgrade'), h('p.muted', fwFrom(fw.current) + '  →  ' + fwTo(u)),
         STEP.map((x, k) => h('div' + (k < cur ? '.st-ok' : k === cur ? '' : '.muted'), (k < cur ? '✓ ' : k === cur ? '→ ' : '   ') + (k < cur ? DONE[k] : x))),
-        h('progress', { max: 100, value: pct, style: 'width:100%' }), h('p', (u.stage || '') + '  ' + pct + ' %'),
+        h('progress', { max: 100, value: pct, style: { width: '100%' } }), h('p', (u.stage || '') + '  ' + pct + ' %'),
         h('p.st-warn', 'Do not power off or unplug the recorder.'),
         h('p', 'The recording has stopped. While the flash is written vigil is not running: this page waits, and the recorder ' +
           'restarts by itself on the new firmware when it is done, in a few minutes.'),
@@ -1797,11 +1834,15 @@
           sec.appendChild(h('p' + (u.wipe ? '.st-bad' : '.muted'), u.wipe ? 'The settings will be reset to the factory defaults.' : 'The settings are kept.'));
         } else {
           const v = u.state === 'verifying' ? (u.percent - 40) * 10 : u.total ? u.bytes * 100 / u.total : 0;
-          sec.appendChild(h('progress', { max: 100, value: Math.max(0, Math.min(100, v)), style: 'width:100%' }));
+          sec.appendChild(h('progress', { max: 100, value: Math.max(0, Math.min(100, v)), style: { width: '100%' } }));
           sec.appendChild(h('p.muted', (u.state === 'downloading' || u.state === 'receiving') && u.total ? u.stage + ': ' + fwMB(u.bytes) + ' of ' + fwMB(u.total)
             : u.state === 'receiving' ? u.stage + ': ' + fwMB(u.bytes) : u.stage || ''));
         }
-        sec.appendChild(h('div.acts', h('button', { type: 'button', on: { click: async () => { await VG.api('POST', '/system/firmware/upgrade/cancel'); look(true); } } }, 'Cancel'),
+        sec.appendChild(h('div.acts', h('button', { type: 'button', on: { click: async () => {
+          const r = await VG.api('POST', '/system/firmware/upgrade/cancel', u.started ? { started: u.started } : {});
+          VG.toast(r.ok ? 'Upgrade cancelled: nothing was changed' : VG.why(r), r.ok ? 'ok' : 'bad');
+          look(true);
+        } } }, 'Cancel'),
           u.state === 'ready' ? h('button.primary', { type: 'button', on: { click: ask } }, icon('download'), ' Upgrade...') : null));
         body.appendChild(sec);
         if (u.state === 'ready' && !asked) { asked = true; ask(); }
@@ -2226,7 +2267,7 @@
   // Menus, Picture, Margins (overscan) with No margins.
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [['Output', ['output', 'hdmi_volume']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
+    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
       ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']]],
     tweak: (f) => {
       if (!f.ws.margin_top) return;
@@ -2259,7 +2300,7 @@
   S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
   S('system', 'general', 'General', 'system', general, 10, 'settings');
   S('system', 'api', 'HTTP API', 'users', sectionPage('api'), 20, 'network');
-  VG.subpage({ group: 'system', id: 'zero', title: 'Zero channel', perm: 'users', perms: ['users', 'system'], order: 30, icon: 'desktop', render: zeroPage });
+  VG.subpage({ group: 'system', id: 'zero', title: 'Zero channel', perm: 'users', order: 30, icon: 'desktop', render: zeroPage });
   S('operation', 'status', 'Status', 'system', statusPage, 10, 'chartline');
   // its figures are /status's (live)
   VG.subpage({ group: 'operation', id: 'bitrate', title: 'Bitrate', perm: 'system', perms: ['system', 'live'], order: 20, icon: 'traffic', render: bitratePage });

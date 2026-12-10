@@ -1011,7 +1011,9 @@ void mgmt_fw_upload_end(int ok, const char *why)
     }
 }
 
-int mgmt_fw_confirm(char *err, size_t cap)
+int mgmt_fw_confirm(char *err, size_t cap) { return mgmt_fw_confirm_at(0, err, cap); }
+
+int mgmt_fw_confirm_at(long long started, char *err, size_t cap)
 {
     err[0] = 0;
     pthread_mutex_lock(&L);
@@ -1023,6 +1025,13 @@ int mgmt_fw_confirm(char *err, size_t cap)
     }
     if (busy(err, cap)) return MGMT_EBUSY;
     pthread_mutex_lock(&L);
+    /* Checked again here, with the confirmation: what was asked about is
+     * still the upgrade waiting (another may have taken its place since). */
+    if (g_st.state != FWU_READY || (started && (long long)g_st.started != started)) {
+        unlock();
+        snprintf(err, cap, "the upgrade waiting is not the one confirmed: look at it again");
+        return MGMT_EINVAL;
+    }
     take_actor();
     g_confirmed = 1;
     pthread_cond_broadcast(&C);
@@ -1030,10 +1039,13 @@ int mgmt_fw_confirm(char *err, size_t cap)
     return MGMT_OK;
 }
 
-int mgmt_fw_cancel(void)
+int mgmt_fw_cancel(void) { return mgmt_fw_cancel_at(0); }
+
+int mgmt_fw_cancel_at(long long started)
 {
     pthread_mutex_lock(&L);
-    int can = g_st.state >= FWU_RECEIVING && g_st.state <= FWU_READY;
+    int can = g_st.state >= FWU_RECEIVING && g_st.state <= FWU_READY &&
+              (!started || (long long)g_st.started == started);
     if (can) {
         g_cancel = 1;
         if (g_child > 0) kill(-g_child, SIGTERM);

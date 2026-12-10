@@ -332,7 +332,15 @@ static void test_job(const char *ap)
     unsetenv("FAKE_SU_FAIL");
     CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 0, 0, err, sizeof err) == MGMT_OK, "start: %s", err);
     CHECK(wait_fw(FWU_READY, 20, &st) == FWU_READY, "ready");
-    CHECK(mgmt_fw_cancel() == MGMT_OK && wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED, "cancelled at ready");
+    /* A question asked about one upgrade acts on that one only (its started). */
+    long long other = (long long)st.started + 1;
+    CHECK(mgmt_fw_confirm_at(other, err, sizeof err) == MGMT_EINVAL && strstr(err, "not the one"),
+          "confirming another upgrade's start: refused (%s)", err);
+    CHECK(mgmt_fw_cancel_at(other) == MGMT_EINVAL, "cancelling another's: refused");
+    mgmt_fw_status(&st);
+    CHECK(st.state == FWU_READY, "... and this one still waits (%d)", st.state);
+    CHECK(mgmt_fw_cancel_at((long long)st.started) == MGMT_OK && wait_fw(FWU_CANCELLED, 5, &st) == FWU_CANCELLED,
+          "cancelled at ready, by its own start");
     CHECK(mgmt_fw_cancel() == MGMT_EINVAL, "nothing to cancel");
 
     /* A sysupgrade that knows --vigil gets it. */

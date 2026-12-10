@@ -78,6 +78,7 @@ int status_json(cJSON *d)
         cJSON_AddStringToObject(o, "name", x->name);
         cJSON_AddStringToObject(o, "model", x->what);
         cJSON_AddBoolToObject(o, "usb", x->usb);
+        cJSON_AddBoolToObject(o, "pool", x->pool);              /* holds a recording pool: full by design */
         cJSON_AddNumberToObject(o, "size", (double)x->size);
         cJSON_AddNumberToObject(o, "used", (double)x->used);
         const char *hv = health(x->health);

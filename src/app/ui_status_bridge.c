@@ -12,6 +12,7 @@
  * reading (cached by mgmt: never a new read, never a scan). */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 #include "alarm.h"
 #include "channel.h"
 #include "hal_decoder.h"
+#include "log.h"
 #include "mgmt.h"
 #include "mgmt_p2p.h"
 #include "rec_store.h"
@@ -51,7 +53,10 @@ typedef struct {
 static struct {
     pthread_mutex_t lock;
     pthread_t       thread;
-    int             running, stop;
+    int             running;
+    /* Set by stop, read by the sampler (atomic: no lock between them);
+     * done set by the sampler as it returns. */
+    atomic_int      stop, done;
     int             have;                   /* a sample was taken */
     ui_status_t     cur;                    /* the figures (its graphs unused) */
     stat_hist_t     load, temp, mem, heap, in, rec, dec, alarm, share;
@@ -364,22 +369,25 @@ static void *sampler(void *arg)
 {
     (void)arg;
     time_t started = time(NULL), disks_at = 0;
-    while (!g.stop) {
+    while (!atomic_load(&g.stop)) {
         time_t t = time(NULL);
         if (!disks_at || t - disks_at >= DISKS_EVERY || t < disks_at) {
             disks_at = t;
             disks_look(&g.cur);
         }
+        if (atomic_load(&g.stop)) break;        /* a slow look outlived the stop: nothing more */
         sample(started);
-        for (int i = 0; i < UI_STAT_MS / 100 && !g.stop; ++i) usleep(100 * 1000);
+        for (int i = 0; i < UI_STAT_MS / 100 && !atomic_load(&g.stop); ++i) usleep(100 * 1000);
     }
+    atomic_store(&g.done, 1);
     return NULL;
 }
 
 void ui_status_start(void)
 {
     if (g.running) return;
-    g.stop = 0;
+    atomic_store(&g.stop, 0);
+    atomic_store(&g.done, 0);
     g.cur.temp = STAT_NONE;
     if (pthread_create(&g.thread, NULL, sampler, NULL) == 0) g.running = 1;
 }
@@ -387,8 +395,17 @@ void ui_status_start(void)
 void ui_status_stop(void)
 {
     if (!g.running) return;
-    g.stop = 1;
-    pthread_join(g.thread, NULL);
+    atomic_store(&g.stop, 1);
+    /* Waited for a while only: a network share that stopped answering can
+     * hold its statvfs() for minutes, and shutdown (the recordings closed
+     * after this) must not wait on it. Left behind, the thread ends with
+     * the process; it touches only this file's state. */
+    for (int i = 0; i < 30 && !atomic_load(&g.done); ++i) usleep(100 * 1000);
+    if (atomic_load(&g.done)) pthread_join(g.thread, NULL);
+    else {
+        vg_log("status: the sampler is still in a disk or share's statistics; not waited for");
+        pthread_detach(g.thread);
+    }
     g.running = 0;
 }
 
