@@ -793,8 +793,8 @@ int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
     pthread_mutex_lock(&g.lock);
     if (!g.disp) {
         pthread_mutex_unlock(&g.lock);
-        snprintf(why, cap, "no screen");
-        return -1;
+        snprintf(why, cap, "no screen yet");
+        return -2;
     }
     if (w > g.w || h > g.h) {
         unsigned sw = g.w, sh = g.h;

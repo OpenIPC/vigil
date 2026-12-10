@@ -817,14 +817,24 @@ static void zero_feed_poll(void)
 {
     if (!g_zero.on || !g_zero.push || g_zero.fed) return;
     char why[160];
-    if (frontend_zero_feed(g_zero.cfg.w, g_zero.cfg.h, g_zero.cfg.fps, why, sizeof why) == 0) {
+    int rc = frontend_zero_feed(g_zero.cfg.w, g_zero.cfg.h, g_zero.cfg.fps, why, sizeof why);
+    if (rc == 0) {
         g_zero.fed = 1;
         return;
     }
-    if (!g_zero.feed_told) {
-        g_zero.feed_told = 1;
-        vg_log("zero channel: the screen's feed waits: %s", why);
+    if (rc == -2) {                     /* the UI is not up yet: asked again at the next tick */
+        if (!g_zero.feed_told) {
+            g_zero.feed_told = 1;
+            vg_log("zero channel: the screen's feed waits: %s", why);
+        }
+        return;
     }
+    /* Not to be had as configured: the stream stops and says why, until
+     * the configuration changes (apply_zero). */
+    vg_log("zero channel: the stream does not start: %s", why);
+    hal_zero_stop();
+    g_zero.on = g_zero.fed = g_zero.feed_told = 0;
+    zero_stream_stopped(ZS_FAILED, why);
 }
 
 /* What zero_channel asks for, at the size the platform would run it:

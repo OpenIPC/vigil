@@ -1540,6 +1540,7 @@ typedef struct {
     int          n;
     lv_obj_t    *ta[UI_MAX_CHANNELS], *osk, *note;
     char         state[UI_MAX_CHANNELS], asked[UI_MAX_CHANNELS];
+    unsigned short polls[UI_MAX_CHANNELS];      /* ticks spent asking, then waiting */
     unsigned     gen[UI_MAX_CHANNELS];
     int          name_len[UI_MAX_CHANNELS];
     char         orig[UI_MAX_CHANNELS][UI_CS_NAME];
@@ -1583,14 +1584,30 @@ static void tt_poll_cb(lv_timer_t *t)
     for (int ch = 0; ch < g_tt.n; ++ch) {
         if (g_tt.state[ch] != TT_READING) continue;
         ++reading;
+        /* Not taken in 10 s, or not answered in 30 s after: greyed, not
+         * "reading..." for ever (a camera the worker does not know, a
+         * queue that stays full). */
+        ++g_tt.polls[ch];
         if (!g_tt.asked[ch]) {                  /* the worker's queue is short: asked as it empties */
             cs->get(ch, info);
             g_tt.gen[ch] = info->gen;
-            if (cs->read(ch) == 0) g_tt.asked[ch] = 1;
+            if (cs->read(ch) == 0) {
+                g_tt.asked[ch] = 1;
+                g_tt.polls[ch] = 0;
+            } else if (g_tt.polls[ch] > 10000 / TT_POLL_MS) {
+                --reading;
+                tt_grey(ch, "not read (the camera settings are busy)");
+            }
             continue;
         }
         cs->get(ch, info);
-        if (info->gen == g_tt.gen[ch] || info->state == UI_CS_BUSY) continue;
+        if (info->gen == g_tt.gen[ch] || info->state == UI_CS_BUSY) {
+            if (g_tt.polls[ch] > 30000 / TT_POLL_MS) {
+                --reading;
+                tt_grey(ch, "no answer from the camera");
+            }
+            continue;
+        }
         --reading;
         if (info->state != UI_CS_READY) {
             tt_grey(ch, info->error[0] ? "not read" : "no camera settings");
