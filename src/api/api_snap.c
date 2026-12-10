@@ -15,6 +15,7 @@
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@
 #include "rec_store.h"
 
 #define LIST_MAX 2000
+#define SIZED_MAX 2                 /* pictures at a size being made at once */
 
 static const api_snapshot_ops_t *g_ops;
 
@@ -121,12 +123,21 @@ static int send_now(struct mg_connection *conn, int ch, const char *src)
     int sized = size_of(conn, &w, &h, &q, err, sizeof err);
     if (sized < 0) return send_error(conn, 400, err, NULL);
     if (!g_ops) return send_error(conn, 503, "snapshots are not available in this vigild", NULL);
+    /* Each one holds a whole decoded picture for a while: a few at once,
+     * the rest told to come back (both ports, any channel). */
+    static atomic_int busy;
+    if (sized && atomic_fetch_add(&busy, 1) >= SIZED_MAX) {
+        atomic_fetch_sub(&busy, 1);
+        return send_text(conn, 503, "{\"error\":\"busy: other pictures at a size are being made\"}\n", "Retry-After",
+                         "1");
+    }
     unsigned char *jpeg;
     size_t len;
     int rc = sized && g_ops->take_sized
                  ? g_ops->take_sized(ch - 1, src, w, h, q, &jpeg, &len, &ow, &oh, used, sizeof used, &status, err,
                                      sizeof err)
                  : g_ops->take(ch - 1, src, &jpeg, &len, used, sizeof used, &status, err, sizeof err);
+    if (sized) atomic_fetch_sub(&busy, 1);
     if (rc < 0) return send_error(conn, status, err, NULL);
     rc = send_jpeg_sized(conn, jpeg, len, used, NULL, ow, oh);
     free(jpeg);

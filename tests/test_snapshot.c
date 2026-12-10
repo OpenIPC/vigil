@@ -177,6 +177,7 @@ int main(int argc, char **argv)
         { 1920, 1080, 704, 396, "larger than the picture: that shape, as large as fits" },
         { 8, 8, 16, 16, "below 16x16: 16x16" },
         { 16, 0, 18, 16, "width 16 alone: still the picture's shape, 16 its short side" },
+        { 8, 0, 18, 16, "width 8 alone: the picture's shape, not rounded off" },
         { 0, 0, 704, 576, "width=0 (given): as it is, encoded here" },
     };
     for (size_t i = 0; i < sizeof sz / sizeof sz[0]; ++i) {

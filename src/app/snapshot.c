@@ -201,6 +201,15 @@ static void fit_size(unsigned w, unsigned h, const snapshot_size_t *sz, unsigned
         *oh = h;
         return;
     }
+    if ((!tw && th < 16) || (!th && tw < 16)) {     /* one side, below 16: the picture's shape, 16 its short side */
+        if (w <= h) {
+            tw = 16;
+            th = (unsigned)((unsigned long long)h * 16 / w);
+        } else {
+            th = 16;
+            tw = (unsigned)((unsigned long long)w * 16 / h);
+        }
+    }
     if (!tw) tw = (unsigned)((unsigned long long)w * th / h);
     if (!th) th = (unsigned)((unsigned long long)h * tw / w);
     if (tw > w || th > h) {                     /* too large: the largest of that shape that fits */
@@ -279,6 +288,12 @@ static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size
     hal_pic_t pic;
     if (hal_display_still(ch, &pic, STILL_MS) < 0) {
         snprintf(err, cap, "no picture: the channel is not being decoded (not on the screen, or no decoder free)");
+        return -1;
+    }
+    /* lent while the picture was taken: it may be the recording's */
+    if (live && channels_lent(ch)) {
+        free(pic.y);
+        snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
         return -1;
     }
     pthread_once(&g_lut_once, lut_init);

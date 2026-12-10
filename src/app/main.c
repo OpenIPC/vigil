@@ -56,6 +56,7 @@
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
+#include "hw_jpeg.h"
 #include "config_mode.h"
 #include "events.h"
 #include "discovery.h"
@@ -1290,6 +1291,7 @@ int main(int argc, char **argv)
     rec_store_shutdown();               /* the open chunks closed, the index saved */
     alarm_feed_stop();
     cam_events_stop();
+    hw_jpeg_stop();                     /* no VENC call once the platform goes */
     hal_shutdown();
     if (mgmt_power_pending() == MGMT_POWER_NONE) oplog_push("", "system", "stop", NULL);
     logs_stop();                        /* written out: the disk, the flash copies */

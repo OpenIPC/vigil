@@ -30,4 +30,9 @@ int  hw_jpeg(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *l
  * composing, which they hold up) waiting; it encodes in software then. */
 int  hw_jpeg_try(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len);
 
+/* Before hal_shutdown, after everything that encodes has stopped: the
+ * idle thread joined, the encoder given back; later calls encode in
+ * software (-2). */
+void hw_jpeg_stop(void);
+
 #endif /* HW_JPEG_H */
