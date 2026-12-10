@@ -85,7 +85,9 @@
         h('td' + (!x.done ? '.muted' : x.ok ? (j.dry_run ? '' : '.st-ok') : '.st-bad'), !x.done ? 'waiting' : x.message || ''))))));
   }
 
-  async function channelsPage(pane) {
+  // #/settings/camera/channels/add/<n>: opened for that channel (an empty
+  // tile's Add camera), its Manual add window on top.
+  async function channelsPage(pane, args) {
     const secs = await F.sections();
     const S = { devs: [], checked: new Set(), cams: [], chk: new Set(), sort: 'ip', desc: false, show: 'all', protos: new Set(PROTOS.map((p) => p[0])), gen: -1, running: false };
     const st = () => VG.status || {};
@@ -753,6 +755,12 @@
     S.cams = await VG.get('/config/cameras');
     drawChans();
     poll();
+    const at = args && args[0] === 'add' ? Number(args[1]) : 0;
+    if (at >= 1 && at <= nCh()) {
+      const row = chBox.querySelectorAll('tbody tr')[at - 1];
+      if (row) row.classList.add('target');
+      manual(at - 1, null);
+    }
     await F.sectionPage('discovery', { inline: true })(setBox);
     const off = VG.on('status', () => { drawChans(); drawDevs(); });
     return () => { clearTimeout(timer); off(); };

@@ -202,6 +202,17 @@
     const hours = h('div.hours', [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map((x) => h('span', { style: { left: (x / 24 * 100) + '%' } }, pad(x) + ':00')));
     const playBtn = h('button', { type: 'button', title: 'Play or pause' }, icon('play'));
     const stopBtn = h('button', { type: 'button', title: 'Stop', on: { click: () => { reset(); msg.textContent = ''; cursor.style.display = 'none'; } } }, icon('stop'));
+    const prevBtn = h('button', { type: 'button', title: 'Previous: the recording before' }, '|◀');
+    const nextBtn = h('button', { type: 'button', title: 'Next: the recording after' }, '▶|');
+    const vol = h('input', { type: 'range', min: 0, max: 100, value: VG.load('pb-vol', 80), title: 'Sound (at 1x)', style: { width: '80px' } });
+    const clipBtn = h('button', { type: 'button', title: 'Clip: the start here, then the end; Save keeps it' }, '✂');
+    const saveBtn = h('button.hidden', { type: 'button', title: 'Save the clip' }, icon('floppy'), ' Save');
+    const filter = h('select', { title: 'What the timeline shows' }, [['all', 'All'], ['continuous', 'Continuous'], ['event', 'Event'], ['motion', 'Motion'],
+      ['human', 'Human'], ['vehicle', 'Vehicle'], ['animal', 'Animal'], ['alarm_input', 'Alarm']].map(([v, t]) => h('option', { value: v }, t)));
+    const zoomSel = h('select', { title: 'The timeline\'s span' }, [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']].map(([v, t]) => h('option', { value: String(v) }, t)));
+    const goto = h('input', { placeholder: 'HH:MM[:SS]', size: 8, title: 'Go to a time of this day' });
+    const snapBtn = h('button', { type: 'button', title: 'Snapshot: the picture now, as a file' }, icon('camera'));
+    const clip = { a: null, b: null };
     const pics = h('div.pics');
     const segs = h('div', { style: { marginTop: '8px' } });
     el.appendChild(h('div.pb',
@@ -209,8 +220,9 @@
       h('div.side', cal, h('span.lbl', 'Channel:'), h('div.acts.chpick', { style: { margin: '0' } }, chBtns)),
       h('div.ctl', playBtn, stopBtn,
         h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
-        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL,
-        h('span.sep'), stream, h('span.sep'), dl, clock),
+        h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL, prevBtn, nextBtn,
+        h('span.sep'), icon('volume'), vol, h('span.sep'), clipBtn, saveBtn, snapBtn,
+        h('span.sep'), stream, filter, zoomSel, goto, h('span.sep'), dl, clock),
       h('div.tl', hours, bar),
       h('div.below', pics, segs)));
 
@@ -253,21 +265,50 @@
       }
       if (!r.ok) calDays.appendChild(h('span.muted', { style: { gridColumn: '1 / -1' } }, VG.why(r)));
     }
-    async function loadDay() {
-      dayStart = new Date(day + 'T00:00').getTime() / 1000;
-      const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + shown() + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+    // The timeline as the screen's: a window of the day (24h, 6h, 1h, 10m,
+    // around the playhead), the events the filter lets through, the clip.
+    const view = { v0: 0, len: 86400 };
+    const pctOf = (t) => Math.max(0, Math.min(100, (t - view.v0) * 100 / view.len));
+    const evShown = (e) => filter.value === 'all' || (filter.value === 'event' ? true : filter.value === 'continuous' ? false : e.type === filter.value);
+    function drawBar() {
       bar.textContent = '';
-      spans = r.ok ? r.data.spans : [];
-      if (!r.ok) { msg.textContent = VG.why(r); return; }
-      const pct = (t) => Math.max(0, Math.min(100, (t - dayStart) / 864)) + '%';
+      const p = (t) => pctOf(t) + '%';
       for (const s of spans) {
-        bar.appendChild(h('div.sp-rec', { style: { left: pct(s.from), width: 'calc(' + pct(s.to) + ' - ' + pct(s.from) + ' + 1px)' } }));
-        for (const e of s.events || []) {
-          bar.appendChild(h('div.sp-ev', { title: e.type, style: { left: pct(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) / 864) + '% + 2px)',
+        if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
+        if (filter.value === 'event' && !(s.events || []).length) continue;
+        bar.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
+        if (filter.value === 'continuous') continue;
+        for (const e of (s.events || []).filter(evShown)) {
+          bar.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
             background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
         }
       }
+      if (clip.a != null) {
+        const a = clip.a, b = clip.b != null ? clip.b : a;
+        bar.appendChild(h('div.sp-clip', { style: { left: p(Math.min(a, b)), width: 'calc(' + p(Math.max(a, b)) + ' - ' + p(Math.min(a, b)) + ' + 2px)' } }));
+      }
       bar.appendChild(cursor);
+      hours.textContent = '';
+      const step = view.len >= 86400 ? 7200 : view.len >= 21600 ? 1800 : view.len >= 3600 ? 600 : 60;
+      for (let t = Math.ceil(view.v0 / step) * step; t < view.v0 + view.len; t += step) {
+        const d = new Date(t * 1000);
+        hours.appendChild(h('span', { style: { left: pctOf(t) + '%' } }, pad(d.getHours()) + ':' + pad(d.getMinutes())));
+      }
+    }
+    function zoomTo(len) {
+      const at = (sb || soft) && base ? recNow() : view.v0 + view.len / 2;
+      view.len = len;
+      view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - len, at - len / 2));
+      drawBar();
+    }
+    async function loadDay() {
+      dayStart = new Date(day + 'T00:00').getTime() / 1000;
+      const r = await VG.api('GET', '/record/spans?camera=' + cam.value + '&stream=' + shown() + '&from=' + dayStart + '&to=' + (dayStart + 86400));
+      spans = r.ok ? r.data.spans : [];
+      if (!r.ok) { bar.textContent = ''; msg.textContent = VG.why(r); return; }
+      view.v0 = dayStart;
+      view.len = Math.min(view.len, 86400);
+      drawBar();
       msg.textContent = spans.length ? spans.length + ' recorded span(s): click the timeline to play from there.' : 'No video on this day.';
       loadPics();
       loadSegs();
@@ -591,8 +632,9 @@
       if (!(sb || soft) || !base) return;
       const t = recNow();
       clock.textContent = day + '  ' + hms(new Date(t * 1000));
-      cursor.style.display = t >= dayStart && t < dayStart + 86400 ? '' : 'none';
-      cursor.style.left = ((t - dayStart) / 864) + '%';
+      if (view.len < 86400 && (t < view.v0 || t > view.v0 + view.len)) { view.v0 = Math.max(dayStart, Math.min(dayStart + 86400 - view.len, t - view.len / 10)); drawBar(); }
+      cursor.style.display = t >= view.v0 && t < view.v0 + view.len ? '' : 'none';
+      cursor.style.left = pctOf(t) + '%';
       const b = video.buffered;
       const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
       // Ahead: AHEAD s of recording at 1x, a few seconds of playing faster
@@ -606,7 +648,7 @@
 
     bar.addEventListener('click', (e) => {
       const r = bar.getBoundingClientRect();
-      const t = dayStart + Math.floor((e.clientX - r.left) / r.width * 86400);
+      const t = view.v0 + Math.floor((e.clientX - r.left) / r.width * view.len);
       // A pixel of the bar is 86 s, wider than a short span: a click
       // between spans plays from the next one, one past the last from the
       // last one, and never in a span's last seconds, which the store may
@@ -631,6 +673,88 @@
       reset(); loadDays(); loadDay();
     };
     stream.onchange = reload;
+    filter.onchange = drawBar;
+    zoomSel.onchange = () => zoomTo(Number(zoomSel.value));
+    // Previous and Next: the recorded span before or after now (an event
+    // with the filter on one), as the screen's |< and >|.
+    const marks = () => {
+      const l = [];
+      for (const s of spans) {
+        if (filter.value === 'all' || filter.value === 'continuous') l.push(s.from);
+        else for (const e of (s.events || []).filter(evShown)) l.push(Math.max(s.from, e.time - 5));
+      }
+      return l.sort((a, b) => a - b);
+    };
+    prevBtn.onclick = () => {
+      const now = (sb || soft) && base ? recNow() : dayStart + 86400;
+      const l = marks().filter((t) => t < now - 2);
+      if (!l.length) { msg.textContent = 'Nothing before this day'; return; }
+      play(l[l.length - 1]);
+    };
+    nextBtn.onclick = () => {
+      const now = (sb || soft) && base ? recNow() : dayStart - 1;
+      const t = marks().find((x) => x > now + 1);
+      if (t == null) { msg.textContent = 'Nothing more this day'; return; }
+      play(t);
+    };
+    goto.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      const m = /^(\d{1,2}):?(\d{2}):?(\d{2})?$/.exec(goto.value.trim());
+      if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3] || 0) > 59) { VG.toast('A time is HH:MM:SS', 'bad'); return; }
+      play(dayStart + Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0));
+    };
+    const volSet = () => { VG.store('pb-vol', Number(vol.value)); video.volume = Number(vol.value) / 100; video.muted = Number(vol.value) === 0; };
+    vol.oninput = volSet;
+    video.volume = Number(vol.value) / 100;
+    // The clip: its start, then its end; Save backs it up to a disk or a
+    // share of the recorder (as the screen's), or downloads it here.
+    clipBtn.onclick = () => {
+      const t = (sb || soft) && base ? Math.floor(recNow()) : null;
+      if (t == null) { VG.toast('Play first: the clip starts and ends where it plays', 'bad'); return; }
+      if (clip.a == null || clip.b != null) { clip.a = t; clip.b = null; } else clip.b = t;
+      clipBtn.classList.toggle('on', clip.b == null);
+      saveBtn.classList.toggle('hidden', clip.b == null);
+      drawBar();
+    };
+    saveBtn.onclick = async () => {
+      if (clip.a == null || clip.b == null) { VG.toast('Save: set the start and the end first', 'bad'); return; }
+      const from = Math.min(clip.a, clip.b), to = Math.max(clip.a, clip.b) + 1;
+      const d = await VG.api('GET', '/backup/destinations');
+      const dest = d.ok && (d.data.destinations || []).find((x) => x.usable);
+      const href = '/api/v1/record/export.mp4?camera=' + cam.value + '&stream=' + shown() + '&from=' + from + '&to=' + to;
+      const yes = dest && VG.can('backup') && await VG.ask({ title: 'Save the clip?', yes: 'Back up', body: h('div',
+        h('p', 'CAM' + cam.value + ', ' + hms(new Date(from * 1000)) + ' to ' + hms(new Date(to * 1000)) + ', to ' + dest.label + '.'),
+        h('p', 'Or ', h('a', { href }, 'download it to this computer'), '.')) });
+      if (yes) {
+        const r = await VG.api('POST', '/backup/jobs', { cameras: [Number(cam.value)], from, to, stream: shown(), dest: dest.id });
+        VG.toast(r.ok ? 'Backing up a range from here: Backup > Jobs' : 'The backup cannot start: ' + VG.why(r), r.ok ? 'ok' : 'bad');
+      } else if (!dest || !VG.can('backup')) location.href = href;
+      clip.a = clip.b = null;
+      saveBtn.classList.add('hidden');
+      drawBar();
+    };
+    // Snapshot: the picture shown now, as a JPEG file.
+    snapBtn.onclick = () => {
+      const src = soft && soft.canvas ? soft.canvas : video;
+      const w = src.videoWidth || src.width, hh = src.videoHeight || src.height;
+      if (!w || !(sb || soft)) { VG.toast('Snapshot: nothing playing', 'bad'); return; }
+      const c = document.createElement('canvas');
+      c.width = w; c.height = hh;
+      c.getContext('2d').drawImage(src, 0, 0, w, hh);
+      const t = new Date(recNow() * 1000);
+      c.toBlob((b) => VG.save(b, 'CAM' + cam.value + '_' + VG.stamp(t) + '.jpg'), 'image/jpeg', 0.92);
+    };
+    // Digital zoom: the wheel on the picture, dragged to look around,
+    // a double click back to the whole picture.
+    const dz = { s: 1, x: 0, y: 0 };
+    const viewEl = video.parentNode;
+    const dzApply = () => { for (const el of [video, soft && soft.canvas].filter(Boolean)) el.style.transform = dz.s > 1 ? 'translate(' + dz.x + 'px,' + dz.y + 'px) scale(' + dz.s + ')' : ''; };
+    viewEl.addEventListener('wheel', (e) => { e.preventDefault(); dz.s = Math.max(1, Math.min(8, dz.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); if (dz.s === 1) dz.x = dz.y = 0; dzApply(); }, { passive: false });
+    let dzDrag = null;
+    viewEl.addEventListener('pointerdown', (e) => { if (dz.s > 1) dzDrag = { x: e.clientX - dz.x, y: e.clientY - dz.y }; });
+    viewEl.addEventListener('pointermove', (e) => { if (dzDrag) { dz.x = e.clientX - dzDrag.x; dz.y = e.clientY - dzDrag.y; dzApply(); } });
+    for (const ev of ['pointerup', 'pointerleave']) viewEl.addEventListener(ev, () => { dzDrag = null; });
+    viewEl.addEventListener('dblclick', () => { dz.s = 1; dz.x = dz.y = 0; dzApply(); });
     reload();
     if (want) setTimeout(() => play(want.t), 0);
     return () => { stop = true; clearInterval(tick); reset(); };

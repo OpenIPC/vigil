@@ -508,9 +508,17 @@
       const pz = big && VG.can('ptz') && !VG.lacks(cam, 'ptz')
         ? h('button', { title: 'PTZ: pan, tilt, zoom', on: { click: (e) => { e.stopPropagation(); ptzToggle(t); } } }, icon('ptz'))
         : null;
+      // Quick playback, as the tile toolbar's: the camera's last five
+      // minutes, here in Playback (the browser's player is the page's).
+      const qp = VG.can('playback') ? h('button', { title: 'Quick playback: the last five minutes', on: { click: (e) => {
+        e.stopPropagation(); VG.go('#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300)); } } }, icon('play')) : null;
       t.talkBar = h('div.talkbar.hidden', h('span.lbl'), h('span.meter', h('i')));
-      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.name, t.icons, t.info, t.talkBar,
-        h('div.btns', au, t.mic, pz, sn, en, fs));
+      t.sig = h('select.sig.hidden', { title: 'The kind of signal this input takes' });
+      t.add = VG.can('cameras') ? h('button.add.hidden', { type: 'button', title: 'Add camera', on: { click: (e) => {
+        e.stopPropagation(); VG.go('#/settings/camera/channels/add/' + cam); } } }, icon('plus'), ' Add camera') : null;
+      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, h('div.nameline', t.name, t.sig), t.icons, t.info, t.talkBar, t.add,
+        h('div.btns', au, t.mic, pz, qp, sn, en, fs));
+      t.el.addEventListener('contextmenu', (e) => { e.preventDefault(); ctxMenu(e, t); });
       t.au = au;
       t.el.addEventListener('dblclick', () => enlarge(big ? null : cam));
       t.player = new Player(video, (why) => { t.why = why; paint(t); }, () => { t.playing = true; t.why = ''; paint(t); });
@@ -534,6 +542,8 @@
       for (const e of held) t.icons.appendChild(h('span.ev', icon(e in EVENTS ? e : 'other', EVENTS[e] || e)));
       t.el.classList.toggle('alarm', held.size > 0);
       t.el.classList.toggle('empty', c.status === 'empty');
+      if (t.add) t.add.classList.toggle('hidden', c.status !== 'empty' || c.kind === 'analog');
+      sigPlate(t, c);
       let m = '';
       if (!wanted(c)) m = STATES[c.status];
       else if (t.why) m = t.why;
@@ -691,6 +701,121 @@
       listen = { t, l };
       t.au.classList.add('on');
       l.start();
+    }
+
+    // ---- the screen's context menu (ui_live.c), on a tile's right button ----
+    let menuEl = null;
+    const menuClose = () => { if (menuEl) { menuEl.remove(); menuEl = null; document.removeEventListener('mousedown', menuOut, true); } };
+    const menuOut = (e) => { if (menuEl && !menuEl.contains(e.target)) menuClose(); };
+    function ctxMenu(e, t) {
+      menuClose();
+      const cam = t.cam, c = cam ? chan(cam) : {};
+      const item = (ic, label, fn, off) => h('button' + (off ? '.dim' : ''), { type: 'button', disabled: !!off, title: off || '', on: { click: () => { menuClose(); fn(); } } }, icon(ic), ' ' + label);
+      const need = (p) => (VG.can(p) ? '' : 'Your group has no ' + p + ' permission');
+      const items = [item('menu', 'Main menu', () => VG.go('#/menu')),
+        item('cctv', 'Channels', () => VG.go('#/settings/camera/channels'), need('cameras')),
+        item('play', 'Playback', () => VG.go(cam && c.status !== 'empty' ? '#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300) : '#/playback'), need('playback')),
+        item('floppy', 'Record', () => VG.go('#/settings/storage/basic'), need('storage'))];
+      if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz')) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
+      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', 'UTC Control', () => utcPanel(t), need('ptz')));
+      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', 'Color', () => colorPanel(t), need('cameras')));
+      items.push(item('display', 'Display', () => VG.go('#/settings/display/output'), need('system')));
+      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(Math.sqrt(n)), ' ' + (n === 1 ? 'One camera' : n + ' cameras'))));
+      items.push(h('div.split', h('button', { type: 'button' }, splitIcon(2), ' Split ▸'), split));
+      items.push(item('x', 'Exit', () => VG.exit()));
+      menuEl = h('div.ctxmenu', items);
+      menuEl.style.left = Math.min(e.clientX, window.innerWidth - 240) + 'px';
+      menuEl.style.top = Math.min(e.clientY, window.innerHeight - 380) + 'px';
+      document.body.appendChild(menuEl);
+      setTimeout(() => document.addEventListener('mousedown', menuOut, true), 0);
+    }
+
+    // The signal kind's plate beside an analog tile's name (AUTO, CVBS,
+    // AHD, TVI, CVI): where its decoder chip can choose.
+    function sigPlate(t, c) {
+      if (!t.sig) return;
+      const on = c.kind === 'analog' && c.status !== 'empty' && !VG.lacks(t.cam, 'signal');
+      t.sig.classList.toggle('hidden', !on);
+      if (!on || t.sigAsked) return;
+      t.sigAsked = true;
+      VG.api('GET', '/channels/' + t.cam + '/signal').then((r) => {
+        if (!r.ok) { t.sig.classList.add('hidden'); return; }
+        const d = r.data, kinds = ['auto'].concat(['cvbs', 'ahd', 'tvi', 'cvi'].filter((k) => (d.offered || []).includes(k) || d.signal === k));
+        t.sig.textContent = '';
+        for (const k of kinds) t.sig.appendChild(h('option', { value: k }, k.toUpperCase()));
+        t.sig.value = d.signal || 'auto';
+        t.sig.disabled = !VG.can('cameras');
+        t.sig.onclick = (e) => e.stopPropagation();
+        t.sig.onchange = async () => {
+          const q = await VG.api('PUT', '/channels/' + t.cam + '/signal', { signal: t.sig.value });
+          if (!q.ok) { VG.toast('Signal not saved: ' + VG.why(q), 'bad'); t.sig.value = d.signal || 'auto'; return; }
+          d.signal = t.sig.value;
+          if (t.sig.value !== 'auto' && !(d.offered || []).includes(t.sig.value)) VG.toast(t.sig.value === 'cvbs' ? 'CVBS needs D1 or 960H' : 'HD needs 720P or 1080', 'bad');
+        };
+      });
+    }
+
+    // A panel over a tile (UTC Control, Color), closed by its Close or Esc.
+    function tilePanel(t, title) {
+      if (t.panel) t.panel.remove();
+      const body = h('div');
+      const close = () => { if (t.panel === p) t.panel = null; p.remove(); document.removeEventListener('keydown', key); };
+      const key = (e) => { if (e.key === 'Escape') close(); };
+      const p = h('div.tpanel', { on: { dblclick: (e) => e.stopPropagation(), click: (e) => e.stopPropagation(), contextmenu: (e) => e.stopPropagation() } },
+        h('div.acts', h('b', title + ': CAM' + t.cam), h('span.sp'), h('button', { type: 'button', on: { click: close } }, 'Close')), body);
+      document.addEventListener('keydown', key);
+      t.panel = p;
+      t.el.appendChild(p);
+      return { body, close };
+    }
+    // UTC Control: the camera's own menu, lens and presets up the coax.
+    async function utcPanel(t) {
+      const cam = t.cam;
+      const { body } = tilePanel(t, 'UTC');
+      body.appendChild(h('p.muted', 'Up the coax to the camera: its own menu, lens and presets'));
+      const st = h('p.muted');
+      const r = await VG.api('GET', '/channels/' + cam + '/coax');
+      if (!r.ok) { body.appendChild(h('p.st-warn', VG.why(r))); return; }
+      const have = new Set(r.data.commands || []);
+      if (!have.size) { body.appendChild(h('p.st-warn', 'No UTC control now: no camera signal, or its format has none')); return; }
+      const send = async (cmd) => {
+        const q = await VG.api('POST', '/channels/' + cam + '/coax', { cmd });
+        st.textContent = q.ok ? cmd + ': sent' : 'UTC: ' + (q.status === 503 ? 'busy, try again' : VG.why(q));
+      };
+      const b = (cmd, label) => (have.has(cmd) ? h('button', { type: 'button', on: { click: () => send(cmd) } }, label) : null);
+      body.append(h('div.utc', h('span'), b('up', 'Up'), h('span'), b('left', 'Left'), b('enter', 'Set'), b('right', 'Right'), h('span'), b('down', 'Down'), h('span')),
+        h('div.acts', b('menu', 'Menu'), b('menu_close', 'Close'), b('stop', 'Stop')),
+        h('div.acts', b('zoom_tele', 'Zoom in'), b('zoom_wide', 'Zoom out'), b('focus_near', 'Focus near'), b('focus_far', 'Focus far'), b('iris_open', 'Iris open'), b('iris_close', 'Iris close')),
+        h('div.acts', b('preset1', 'Preset 1'), b('preset2', 'Preset 2'), b('preset3', 'Preset 3')), st);
+    }
+    // Color: the picture in the recorder's decoder chip, for this input.
+    async function colorPanel(t) {
+      const cam = t.cam;
+      const { body } = tilePanel(t, 'Color');
+      body.appendChild(h('p.muted', 'The picture in the recorder\'s decoder, for this input'));
+      const r = await VG.api('GET', '/channels/' + cam + '/picture');
+      if (!r.ok) { body.appendChild(h('p.st-warn', r.status === 404 ? 'Color: no adjustments for this channel' : VG.why(r))); return; }
+      const d = r.data, F = [['brightness', 'Brightness'], ['contrast', 'Contrast'], ['saturation', 'Saturation'], ['hue', 'Hue'], ['sharpness', 'Sharpness'], ['u_gain', 'U gain'], ['v_gain', 'V gain']];
+      let timer = null, pending = {};
+      const flush = async () => {
+        const body2 = pending;
+        pending = {};
+        const q = await VG.api('PUT', '/channels/' + cam + '/picture', body2);
+        if (!q.ok) VG.toast('Color: not saved: ' + VG.why(q), 'bad');
+      };
+      const sliders = {};
+      for (const [k, label] of F) {
+        if (d[k] == null) continue;
+        const v = h('span.muted', String(d[k]));
+        const sl = h('input', { type: 'range', min: 0, max: 100, value: d[k], disabled: !VG.can('cameras') });
+        sl.oninput = () => { v.textContent = sl.value; pending[k] = Number(sl.value); clearTimeout(timer); timer = setTimeout(flush, 250); };
+        sliders[k] = [sl, v];
+        body.appendChild(h('div.row', h('label', label), h('div.ctl', sl, ' ', v)));
+      }
+      body.appendChild(h('div.acts', h('button', { type: 'button', disabled: !VG.can('cameras'), on: { click: () => {
+        for (const k of Object.keys(sliders)) { sliders[k][0].value = d.default || 50; sliders[k][1].textContent = String(d.default || 50); pending[k] = d.default || 50; }
+        clearTimeout(timer); flush();
+      } } }, 'Default')));
     }
 
     function ptzToggle(t) {
@@ -883,6 +1008,7 @@
       });
     }
     return () => {
+      menuClose();
       closed = true;
       if (ptzStop) ptzStop();
       talkStop();

@@ -785,6 +785,32 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
                      " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
+        # Live's context menu and tools, Playback's controls (live.js, playback.js)
+        c.js("location.hash = '#/live'")
+        c.wait("!!document.querySelector('.grid .tile[data-cam=\"1\"]')", 10)
+        c.js("(() => { const t = document.querySelector('.grid .tile[data-cam=\"1\"]'); const r = t.getBoundingClientRect();"
+             " t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20})); })()")
+        check(c.wait("['Main menu', 'Channels', 'Playback', 'Record', 'Display', 'Split ▸', 'Exit'].every(w =>"
+                     " [...document.querySelectorAll('.ctxmenu button')].some(b => b.textContent.trim() === w))", 10),
+              "browser: Live, a tile's right button: the screen's context menu")
+        c.js("[...document.querySelectorAll('.ctxmenu button')].find(b => b.textContent.trim() === 'Channels').click()")
+        check(c.wait("location.hash === '#/settings/camera/channels'", 10), "browser: ... Channels opens the Channels page")
+        c.js("location.hash = '#/settings/camera/channels/add/2'")
+        check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Add channel 2'", 10),
+              "browser: an empty tile's Add camera opens Manual add for its channel")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
+        check(c.wait("(() => { const v = document.querySelector('.pb video'); return (v && v.currentTime > 0) || !!document.querySelector('.pb canvas'); })()", 20),
+              "browser: Playback plays (for its controls)")
+        c.js("(() => { const z = [...document.querySelectorAll('.pb select')].find(s => [...s.options].some(o => o.text === '10m')); z.value = '600';"
+             " z.dispatchEvent(new Event('change')); })()")
+        check(c.wait("[...document.querySelectorAll('.pb .hours span')].length >= 5 &&"
+                     " /:\\d[1-9]|:[1-5]\\d/.test([...document.querySelectorAll('.pb .hours span')].map(x => x.textContent).join(' '))", 5),
+              "browser: Playback's timeline zoomed to 10 minutes")
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click()")
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click()")
+        check(c.wait("!!document.querySelector('.pb-bar .sp-clip') && ![...document.querySelectorAll('.pb button')].find(b => b.title === 'Save the clip').classList.contains('hidden')", 5),
+              "browser: ... a clip marked, Save offered")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")
