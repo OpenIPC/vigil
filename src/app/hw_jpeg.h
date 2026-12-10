@@ -16,8 +16,8 @@ int  hw_jpeg_available(void);
 
 /* A user of the encoder (the Console's viewers): while any holds it, it
  * keeps its set-up; the last drop gives it back (hal_zero_jpeg_release).
- * The snapshots do not hold it: what they set up stays for the next one
- * until a viewer's last drop. */
+ * The snapshots do not hold it: what they set up stays for the next one,
+ * given back after 30 s unused while no viewer holds it. */
 void hw_jpeg_hold(void);
 void hw_jpeg_drop(void);
 

@@ -523,13 +523,16 @@ static void kvm_close_(kvm_client_t *c)
      * buttons and keys they held. */
     close(c->ptr_fd);
     close(c->kbd_fd);
-    if (c->hw_held) hw_jpeg_drop();
+    int held = c->hw_held;
     kvm_enc_free(&c->enc);
     free(c->half);
     memset(c, 0, sizeof *c);
     int last = --g.n == 0 && !g.feed;
     if (last) g.active = 0;
     pthread_mutex_unlock(&g.lock);
+    /* after g.lock: the encoder's lock may be held for a whole picture
+     * (seconds on a slow one), and the other viewers need g.lock */
+    if (held) hw_jpeg_drop();
     if (!last) return;
     users_gone();
 }

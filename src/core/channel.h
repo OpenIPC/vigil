@@ -249,6 +249,9 @@ void channels_set_tiles(const vg_rect_t *tiles);
  * now too: hide the live tiles first (channels_set_tiles). From the
  * thread that calls channels_apply. */
 void channels_lend(uint64_t mask);
+/* 1 while HAL channel i's decoder is lent (its pictures are not the live
+ * camera's). Any thread. */
+int  channels_lent(int i);
 
 /* 1 while channel i's tile does not show its picture as it will be: the
  * stream the tile wants has not taken the decoder over yet (a switch

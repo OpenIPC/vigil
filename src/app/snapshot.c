@@ -267,9 +267,15 @@ static long encode(const jpeg_planes_t *pl, int quality, jpeg_buf_t *out, int *h
     return jpeg_encode(pl, 0, 0, pl->w, pl->h, quality, out);
 }
 
-static int by_nvr(const vigil_config_t *c, int ch, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
-                  unsigned *ow, unsigned *oh, char *err, size_t cap)
+static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size_t *sz, unsigned char **jpeg,
+                  size_t *len, unsigned *ow, unsigned *oh, char *err, size_t cap)
 {
+    /* a decoder lent to playback shows a recording, not the camera now:
+     * not for a live picture (a user may have live but not playback) */
+    if (live && channels_lent(ch)) {
+        snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
+        return -1;
+    }
     hal_pic_t pic;
     if (hal_display_still(ch, &pic, STILL_MS) < 0) {
         snprintf(err, cap, "no picture: the channel is not being decoded (not on the screen, or no decoder free)");
@@ -382,9 +388,10 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
      * only one that can be scaled or encoded here; the camera's (or a
      * local input's) as it is only without one. */
     char nerr[160] = "";
-    int sized = sz && sz->asked;
+    int sized = sz && sz->asked, nvr_tried = 0;   /* the decoder asked once, not twice */
     if (sized && src == SNAPSHOT_AUTO && dec < 0) {
-        if (by_nvr(c, ch, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+        nvr_tried = 1;
+        if (by_nvr(c, ch, 1, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
             snprintf(used, ucap, "nvr");
             return 0;
         }
@@ -424,13 +431,13 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
             return -1;
         }
     }
-    if (sized && src == SNAPSHOT_AUTO && dec < 0) {    /* tried first, above */
+    if (nvr_tried) {    /* the decoder tried first, above: the camera too now */
         *status = 503;
         snprintf(err, cap, "%s%s%s", cerr[0] ? "the camera: " : "", cerr, cerr[0] ? "; " : "");
         snprintf(err + strlen(err), cap - strlen(err), "%s", nerr);
         return -1;
     }
-    if (by_nvr(c, dec >= 0 ? dec : ch, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+    if (!nvr_tried && by_nvr(c, dec >= 0 ? dec : ch, dec < 0, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
         snprintf(used, ucap, "nvr");
         return 0;
     }

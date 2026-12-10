@@ -99,7 +99,7 @@ static int size_of(struct mg_connection *conn, unsigned *w, unsigned *h, int *q,
         if (!b[0]) continue;
         char *end;
         unsigned long n = strtoul(b, &end, 10);
-        if (*end || n > p[i].max || (i == 2 && n < 1)) {
+        if (b[0] < '0' || b[0] > '9' || *end || n > p[i].max || (i == 2 && n < 1)) {    /* "-1" wraps */
             snprintf(err, cap, "%s: %s..%u", p[i].name, i == 2 ? "1" : "0", p[i].max);
             return -1;
         }
