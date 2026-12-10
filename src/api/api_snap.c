@@ -2,6 +2,8 @@
 /* api_snap.c — snapshots over the API (docs/api.md, Snapshots):
  *
  *   GET  /api/v1/channels/N/snapshot.jpg[?source=auto|camera|nvr]   a picture now (live)
+ *        [&width=W&height=H&qfactor=Q]                              at a size, a quality
+ *   GET  /image.jpg?ch=N[&width=W&height=H&qfactor=Q]   majestic's, on the web port (api_image_jpg)
  *   POST /api/v1/channels/N/snapshot[?source=...]                   one kept (live)
  *   GET  /api/v1/snapshots[?channel=N&limit=M]                      the kept ones (playback)
  *   GET  /api/v1/snapshots/<file>                                   one of them (playback)
@@ -25,6 +27,7 @@
 #include "api_int.h"
 #include "channel.h"
 #include "config.h"
+#include "hal.h"
 #include "snap_store.h"
 #include "snap_where.h"
 #include "rec_store.h"
@@ -43,16 +46,20 @@ static void query(struct mg_connection *conn, const char *key, char *out, size_t
     if (q && mg_get_var(q, strlen(q), key, out, cap) < 0) out[0] = 0;
 }
 
-static int send_jpeg(struct mg_connection *conn, const unsigned char *p, size_t len, const char *source,
-                     const char *filename)
+static int send_jpeg_sized(struct mg_connection *conn, const unsigned char *p, size_t len, const char *source,
+                           const char *filename, unsigned w, unsigned h)
 {
-    char cl[24], disp[96];
+    char cl[24], disp[96], wh[24];
     snprintf(cl, sizeof cl, "%zu", len);
     mg_response_header_start(conn, 200);
     mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
     mg_response_header_add(conn, "Content-Length", cl, -1);
     mg_response_header_add(conn, "Cache-Control", "no-store", -1);
     if (source) mg_response_header_add(conn, "X-Vigil-Source", source, -1);
+    if (w && h) {
+        snprintf(wh, sizeof wh, "%ux%u", w, h);
+        mg_response_header_add(conn, "X-Vigil-Size", wh, -1);
+    }
     if (filename) {
         snprintf(disp, sizeof disp, "inline; filename=\"%s\"", filename);
         mg_response_header_add(conn, "Content-Disposition", disp, -1);
@@ -60,6 +67,78 @@ static int send_jpeg(struct mg_connection *conn, const unsigned char *p, size_t 
     mg_response_header_send(conn);
     if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, p, len);
     return 200;
+}
+
+static int send_jpeg(struct mg_connection *conn, const unsigned char *p, size_t len, const char *source,
+                     const char *filename)
+{
+    return send_jpeg_sized(conn, p, len, source, filename, 0, 0);
+}
+
+/* majestic's image.jpg parameters: width, height (pixels, 0 or absent as
+ * it is), qfactor (1..99). 1 when any was given, 0 none, -1 a bad one
+ * (`err` says which). */
+static int size_of(struct mg_connection *conn, unsigned *w, unsigned *h, int *q, char *err, size_t cap)
+{
+    static const struct { const char *name; unsigned max; } p[] = { { "width", 8192 }, { "height", 8192 },
+                                                                    { "qfactor", 99 } };
+    unsigned v[3] = { 0, 0, 0 };
+    int any = 0;
+    for (int i = 0; i < 3; ++i) {
+        char b[16];
+        query(conn, p[i].name, b, sizeof b);
+        if (!b[0]) continue;
+        char *end;
+        unsigned long n = strtoul(b, &end, 10);
+        if (*end || n > p[i].max || (i == 2 && n < 1)) {
+            snprintf(err, cap, "%s: %s..%u", p[i].name, i == 2 ? "1" : "0", p[i].max);
+            return -1;
+        }
+        v[i] = (unsigned)n;
+        any = 1;
+    }
+    *w = v[0];
+    *h = v[1];
+    *q = (int)v[2];
+    return any;
+}
+
+/* A picture now, at a size if one was asked for. */
+static int send_now(struct mg_connection *conn, int ch, const char *src)
+{
+    char used[32] = "", err[300];
+    unsigned w, h, ow = 0, oh = 0;
+    int q, status = 500;
+    int sized = size_of(conn, &w, &h, &q, err, sizeof err);
+    if (sized < 0) return send_error(conn, 400, err, NULL);
+    if (!g_ops) return send_error(conn, 503, "snapshots are not available in this vigild", NULL);
+    unsigned char *jpeg;
+    size_t len;
+    int rc = sized && g_ops->take_sized
+                 ? g_ops->take_sized(ch - 1, src, w, h, q, &jpeg, &len, &ow, &oh, used, sizeof used, &status, err,
+                                     sizeof err)
+                 : g_ops->take(ch - 1, src, &jpeg, &len, used, sizeof used, &status, err, sizeof err);
+    if (rc < 0) return send_error(conn, status, err, NULL);
+    rc = send_jpeg_sized(conn, jpeg, len, used, NULL, ow, oh);
+    free(jpeg);
+    return rc;
+}
+
+int api_image_jpg(struct mg_connection *conn)
+{
+    char b[16];
+    query(conn, "ch", b, sizeof b);
+    if (!b[0]) query(conn, "channel", b, sizeof b);
+    char *end;
+    long ch = b[0] ? strtol(b, &end, 10) : 1;
+    int max = hal_caps()->max_channels > 0 && hal_caps()->max_channels < CHANNEL_MAX ? hal_caps()->max_channels
+                                                                                      : CHANNEL_MAX;
+    if ((b[0] && *end) || ch < 1 || ch > max) {
+        char e[64];
+        snprintf(e, sizeof e, "ch: 1..%d (this recorder's channels)", max);
+        return send_error(conn, 400, e, NULL);
+    }
+    return send_now(conn, (int)ch, "auto");
 }
 
 static int source_of(struct mg_connection *conn, char *src, size_t cap)
@@ -84,13 +163,7 @@ static int take(struct mg_connection *conn, int ch, int keep)
         cJSON_AddStringToObject(doc, "source", used);
         return send_json(conn, 201, doc);
     }
-    unsigned char *jpeg;
-    size_t len;
-    if (g_ops->take(ch - 1, src, &jpeg, &len, used, sizeof used, &status, err, sizeof err) < 0)
-        return send_error(conn, status, err, NULL);
-    int rc = send_jpeg(conn, jpeg, len, used, NULL);
-    free(jpeg);
-    return rc;
+    return send_now(conn, ch, src);
 }
 
 /* The snapshot directories as the settings say (snap_where.h): 0, or -1

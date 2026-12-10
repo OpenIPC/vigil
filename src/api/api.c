@@ -434,6 +434,16 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
         return 1;
     }
 
+    char user[128];
+    unsigned perms = 0;
+    if (!api_http_login(conn, user, sizeof user, &perms)) return 0;
+    t_perms = perms;
+    snprintf(t_user, sizeof t_user, "%s", user);
+    return 1;
+}
+
+int api_http_login(struct mg_connection *conn, char *user_out, size_t ucap, unsigned *perms_out)
+{
     const char *hdr = mg_get_header(conn, "Authorization");
     if (!hdr) {
         send_401(conn, 0);
@@ -461,8 +471,8 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
         return 0;
     }
     if (rc == 1) {
-        t_perms = perms;
-        snprintf(t_user, sizeof t_user, "%s", user);
+        *perms_out = perms;
+        snprintf(user_out, ucap, "%s", user);
         return 1;
     }
     send_401(conn, rc == -3);

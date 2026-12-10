@@ -123,6 +123,14 @@ int api_users_request(struct mg_connection *conn, const char *uri, const char *m
 /* /api/v1/channels/N/snapshot(.jpg), /api/v1/snapshots... (api_snap.c); 0
  * when `uri` is not one of them. */
 int api_snap_request(struct mg_connection *conn, const char *uri, const char *method);
+/* GET /image.jpg?ch=N[&width=W&height=H&qfactor=Q], majestic's still (the
+ * web port's, docs/web.md); the caller has checked the login and `live`. */
+int api_image_jpg(struct mg_connection *conn);
+/* A request's own login, HTTP Basic or Digest (realm vigil) against
+ * vigil's users, as the API port takes it: 1 with *user and *perms; 0
+ * when the answer has been sent (401 with both challenges, 429 locked
+ * out). Ignores api.auth: the caller decides whether a login is needed. */
+int api_http_login(struct mg_connection *conn, char *user, size_t ucap, unsigned *perms);
 
 /* /api/v1/logs... (api_logs.c). */
 int api_logs_request(struct mg_connection *conn, const char *uri, const char *method);

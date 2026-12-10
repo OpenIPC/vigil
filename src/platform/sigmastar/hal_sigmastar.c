@@ -2129,8 +2129,9 @@ int hal_buzzer(int on)
  *
  * libmi_venc.so is opened when first wanted, not linked: an image without
  * it (or without open_mi_venc loaded) has the stream say why, and the rest
- * of vigild runs as before. The Console's own JPEG pictures are still
- * encoded in software (kvm_enc.c), as before. */
+ * of vigild runs as before. The same engine makes single JPEGs on a
+ * channel of its own (hal_zero_jpeg, below): the Console's pictures and
+ * the snapshots, scaled first by vigild. */
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -2230,6 +2231,7 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->max_h = ZV_MAX_H;
     c->align = ZV_ALIGN;
     c->codecs = 1u << VG_CODEC_MJPEG;
+    c->jpeg = 1;                    /* single pictures on a channel of their own (ZJ) */
     c->why = "";
 }
 
@@ -2428,13 +2430,131 @@ int hal_zero_push(const hal_pic_t *pic)
     return rc == MI_SUCCESS ? 0 : -1;
 }
 
+/* ---- single JPEGs (hal_zero_jpeg): the Console's pictures, the snapshots ----
+ *
+ * A second VENC channel on the same JPEG engine as the stream, set up for
+ * one size and quality (fixed Q factor) and kept until another is asked
+ * for or hw_jpeg.c gives it back: a picture in, its JPEG read at once. */
+
+#define ZJ          1               /* the stills' channel; the stream's is ZV */
+/* What the JPEG engine takes (open_mhal's JPE: widths in 8s, heights in
+ * 2s, 16x16 up to 2688 wide and 7225344 pixels). */
+#define ZJ_MAX_W    2688
+#define ZJ_MAX_PIX  7225344u
+
+static struct {
+    int              on;
+    unsigned         w, h;
+    int              q;
+    MI_SYS_ChnPort_t in;
+    int              fd;
+} g_zj = { .fd = -1 };
+
+static void zj_close(void)
+{
+    if (!g_zj.on) return;
+    if (g_zj.fd >= 0) g_vl.closefd(ZJ);
+    g_vl.stop(ZJ);
+    g_vl.destroy(ZJ);
+    g_zj.on = 0;
+    g_zj.fd = -1;
+}
+
+static int zj_open(unsigned w, unsigned h, int q)
+{
+    zj_close();
+    MI_VENC_ChnAttr_t a;
+    memset(&a, 0, sizeof a);
+    a.stVeAttr.eType = E_MI_VENC_MODTYPE_JPEGE;
+    a.stVeAttr.stAttrJpeg = (MI_VENC_AttrJpeg_t){ .u32MaxPicWidth = w, .u32MaxPicHeight = h, .u32BufSize = w * h,
+                                                  .bByFrame = TRUE, .u32PicWidth = w, .u32PicHeight = h };
+    a.stRcAttr.eRcMode = E_MI_VENC_RC_MODE_MJPEGFIXQP;
+    a.stRcAttr.stAttrMjpegFixQp = (MI_VENC_AttrMjpegFixQp_t){ .u32SrcFrmRateNum = 30, .u32SrcFrmRateDen = 1,
+                                                              .u32Qfactor = (MI_U32)q };
+    MI_S32 rc = g_vl.create(ZJ, &a);
+    MI_U32 dev = 0;
+    if (rc == MI_SUCCESS && ((rc = g_vl.devid(ZJ, &dev)) != MI_SUCCESS || (rc = g_vl.start(ZJ)) != MI_SUCCESS))
+        g_vl.destroy(ZJ);
+    if (rc != MI_SUCCESS) {
+        fprintf(stderr, "sigmastar: JPEG %ux%u: MI_VENC 0x%x\n", w, h, (unsigned)rc);
+        return -1;
+    }
+    g_zj = (typeof(g_zj)){ 1, w, h, q, { E_MI_MODULE_ID_VENC, dev, ZJ, 0 }, g_vl.getfd(ZJ) };
+    return 0;
+}
+
 int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
                   unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
 {
-    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
     *out = NULL;
     *len = 0;
-    return -1;
+    if (venc_open() < 0) return -1;
+    if (w < 16 || h < 16 || (w & 7) || (h & 1) || w > ZJ_MAX_W || w * h > ZJ_MAX_PIX) return -2;
+    int q = quality < 1 ? 1 : quality > 99 ? 99 : quality;
+    if ((!g_zj.on || g_zj.w != w || g_zj.h != h || g_zj.q != q) && zj_open(w, h, q) < 0) return -1;
+    MI_SYS_BufConf_t bc;
+    memset(&bc, 0, sizeof bc);
+    bc.eBufType = E_MI_SYS_BUFDATA_FRAME;
+    MI_SYS_GetCurPts(&bc.u64TargetPts);
+    bc.stFrameCfg.u16Width = (MI_U16)w;
+    bc.stFrameCfg.u16Height = (MI_U16)h;
+    bc.stFrameCfg.eFrameScanMode = E_MI_SYS_FRAME_SCAN_MODE_PROGRESSIVE;
+    bc.stFrameCfg.eFormat = E_MI_SYS_PIXEL_FRAME_YUV_SEMIPLANAR_420;
+    MI_SYS_BufInfo_t bi;
+    MI_SYS_BUF_HANDLE hb;
+    memset(&bi, 0, sizeof bi);
+    if (MI_SYS_ChnInputPortGetBuf(&g_zj.in, &bc, &bi, &hb, 1000) != MI_SUCCESS) return -2;
+    MI_SYS_FrameData_t *f = &bi.stFrameData;
+    unsigned char *dy = f->pVirAddr[0], *duv = f->pVirAddr[1];
+    MI_U32 sy = f->u32Stride[0], suv = f->u32Stride[1] ? f->u32Stride[1] : sy;
+    for (unsigned r = 0; r < h; ++r) memcpy(dy + (size_t)r * sy, y + (size_t)r * ys, w);
+    for (unsigned r = 0; r < h / 2; ++r) {
+        const unsigned char *su = u + (size_t)r * cs, *sv = v + (size_t)r * cs;
+        unsigned char *d = duv + (size_t)r * suv;
+        for (unsigned x = 0; x < w / 2; ++x) {
+            d[2 * x] = su[x];
+            d[2 * x + 1] = sv[x];
+        }
+    }
+    MI_SYS_FlushInvCache(dy, sy * h);
+    MI_SYS_FlushInvCache(duv, suv * (h / 2));
+    if (MI_SYS_ChnInputPortPutBuf(hb, &bi, FALSE) != MI_SUCCESS) return -2;
+    /* the picture back: one second is many times what the engine takes */
+    if (g_zj.fd >= 0) {
+        struct pollfd pf = { .fd = g_zj.fd, .events = POLLIN };
+        if (poll(&pf, 1, 1000) <= 0) return -2;
+    }
+    MI_VENC_ChnStat_t st;
+    memset(&st, 0, sizeof st);
+    if (g_vl.query(ZJ, &st) != MI_SUCCESS || !st.u32CurPacks) return -2;
+    MI_VENC_Stream_t sm;
+    memset(&sm, 0, sizeof sm);
+    sm.pstPack = calloc(st.u32CurPacks, sizeof *sm.pstPack);
+    if (!sm.pstPack) return -2;
+    sm.u32PackCount = st.u32CurPacks;
+    if (g_vl.get(ZJ, &sm, 1000) != MI_SUCCESS) {
+        free(sm.pstPack);
+        return -2;
+    }
+    size_t n = 0;
+    for (MI_U32 i = 0; i < sm.u32PackCount; ++i)
+        if (sm.pstPack[i].u32Len > sm.pstPack[i].u32Offset) n += sm.pstPack[i].u32Len - sm.pstPack[i].u32Offset;
+    unsigned char *b = n ? malloc(n) : NULL;
+    if (b) {
+        size_t o = 0;
+        for (MI_U32 i = 0; i < sm.u32PackCount; ++i) {
+            const MI_VENC_Pack_t *pk = &sm.pstPack[i];
+            if (pk->u32Len <= pk->u32Offset) continue;
+            memcpy(b + o, pk->pu8Addr + pk->u32Offset, pk->u32Len - pk->u32Offset);
+            o += pk->u32Len - pk->u32Offset;
+        }
+    }
+    g_vl.release(ZJ, &sm);
+    free(sm.pstPack);
+    if (!b) return -2;
+    *out = b;
+    *len = n;
+    return 0;
 }
 
-void hal_zero_jpeg_release(void) {}
+void hal_zero_jpeg_release(void) { zj_close(); }

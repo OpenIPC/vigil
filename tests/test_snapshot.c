@@ -21,10 +21,21 @@
 #include "hal_capture.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
+#include "hal_zero.h"
 #include "jpeg_enc.h"
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "snapshot.h"
+
+/* No JPEG encoder of the platform's: snapshots in software (hw_jpeg.c). */
+void hal_zero_caps(hal_zero_caps_t *c) { memset(c, 0, sizeof *c); }
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality, (void)out, (void)len;
+    return -1;
+}
+void hal_zero_jpeg_release(void) {}
 
 static int g_fail, g_checks;
 #define CHECK(c, ...)                                                                \
@@ -146,7 +157,7 @@ int main(int argc, char **argv)
     unsigned char *jpeg;
     size_t len;
     char used[32], err[300];
-    int status = 0;
+    int status = 0, before;
     unsigned w, h;
 
     CHECK(snapshot_take(0, SNAPSHOT_NVR, &jpeg, &len, used, sizeof used, &status, err, sizeof err) == 0 &&
@@ -158,7 +169,36 @@ int main(int argc, char **argv)
     write_file(path, jpeg, len);
     free(jpeg);
 
-    int before = g_stills;
+    /* At a size (majestic's image.jpg): scaled down, never up. */
+    static const struct { unsigned w, h, ew, eh; const char *what; } sz[] = {
+        { 352, 288, 352, 288, "the size asked" },
+        { 320, 0, 320, 260, "width alone: the picture's shape (704x576), even" },
+        { 0, 144, 176, 144, "height alone" },
+        { 1920, 1080, 704, 396, "larger than the picture: that shape, as large as fits" },
+        { 8, 8, 16, 16, "below 16x16: 16x16" },
+    };
+    for (size_t i = 0; i < sizeof sz / sizeof sz[0]; ++i) {
+        snapshot_size_t want = { sz[i].w, sz[i].h, 60 };
+        unsigned ow = 0, oh = 0;
+        int ok = snapshot_take_sized(0, SNAPSHOT_NVR, &want, &jpeg, &len, &ow, &oh, used, sizeof used, &status, err,
+                                     sizeof err) == 0;
+        n = len;
+        CHECK(ok && snap_jpeg_check(jpeg, &n, &w, &h) == 0 && w == sz[i].ew && h == sz[i].eh && ow == w && oh == h,
+              "sized %ux%u: %s (%ux%u, said %ux%u)", sz[i].w, sz[i].h, sz[i].what, ok ? w : 0, ok ? h : 0, ow, oh);
+        if (ok && i == 0) {
+            snprintf(path, sizeof path, "%s/nvr_352.jpg", out);
+            write_file(path, jpeg, len);
+        }
+        if (ok) free(jpeg);
+    }
+    before = g_stills;
+    snapshot_size_t s320 = { 320, 0, 0 };
+    CHECK(snapshot_take_sized(0, SNAPSHOT_AUTO, &s320, &jpeg, &len, NULL, NULL, used, sizeof used, &status, err,
+                              sizeof err) == 0 && !strcmp(used, "nvr") && g_stills == before + 1,
+          "sized auto: the decoder's picture first, the camera not asked (%s)", used);
+    if (!strcmp(used, "nvr")) free(jpeg);
+
+    before = g_stills;
     CHECK(snapshot_take(0, SNAPSHOT_AUTO, &jpeg, &len, used, sizeof used, &status, err, sizeof err) == 0 &&
               !strcmp(used, "nvr") && g_stills == before + 1,
           "auto: the camera has no snapshot (refused), the decoder's then (%s)", used);

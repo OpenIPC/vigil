@@ -112,7 +112,17 @@ static int api_snap_save(int ch, const char *source, char *name, size_t ncap, ch
                          err, cap);
 }
 
-static const api_snapshot_ops_t g_snap_ops = { api_snap_take, api_snap_save };
+static int api_snap_take_sized(int ch, const char *source, unsigned w, unsigned h, int quality, unsigned char **jpeg,
+                               size_t *len, unsigned *ow, unsigned *oh, char *used, size_t ucap, int *status,
+                               char *err, size_t cap)
+{
+    int src = snapshot_src(source);
+    snapshot_size_t sz = { w, h, quality };
+    return snapshot_take_sized(ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, &sz, jpeg, len, ow, oh, used, ucap,
+                               status, err, cap);
+}
+
+static const api_snapshot_ops_t g_snap_ops = { api_snap_take, api_snap_save, api_snap_take_sized };
 
 static void on_signal(int s) { (void)s; g_stop = 1; }
 

@@ -193,7 +193,7 @@ class Smtp(threading.Thread):
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     tmp = tempfile.mkdtemp(prefix="vigil-snap-", dir=os.getcwd())
-    api_port, onvif_port, snap_port = free_port(), free_port(), free_port()
+    api_port, onvif_port, snap_port, web_port = free_port(), free_port(), free_port(), free_port()
     wsd_port = free_port(socket.SOCK_DGRAM)
     modes = ["one", "split", "framed", "refuse"]
     netip_ports = [free_port() for _ in modes]
@@ -224,10 +224,11 @@ def main():
                 "smtp:\n  enabled: true\n  server: 127.0.0.1\n  port: %d\n  security: none\n"
                 "  from: nvr@example.org\n  to: owner@example.org\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
+                "web:\n  listen: 127.0.0.1:%d\n"
                 "onvif_server:\n  enabled: true\n  port: %d\n"
                 "netip_server:\n  enabled: false\nrtsp_server:\n  enabled: false\n"
                 % (cams, json.dumps(rec), smtp.port, api_port, json.dumps(shadow),
-                   json.dumps(os.path.join(tmp, "users.yaml")), onvif_port))
+                   json.dumps(os.path.join(tmp, "users.yaml")), web_port, onvif_port))
     procs = []
     for mode, p in zip(modes, netip_ports):
         procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(p),
@@ -297,6 +298,49 @@ def main():
         check(st == 200, "live permission: a snapshot (%s)" % st)
         st, _, _ = req(api_port, "GET", "/api/v1/snapshots", basic("olga", "olgapw"))
         check(st == 403, "live permission alone: the kept ones are not listed (%s)" % st)
+
+        # ---- majestic's /image.jpg on the web port: its own login (Basic,
+        # Digest) or a session, the live permission, ch, width/height/qfactor
+        st, hdr, _ = req(web_port, "GET", "/image.jpg")
+        www = hdr.get_all("WWW-Authenticate") or []
+        check(st == 401 and any(w.startswith("Basic ") for w in www) and any(w.startswith("Digest ") for w in www),
+              "/image.jpg without a login: 401 offering Basic and Digest (%s)" % www)
+        st, hdr, b = req(web_port, "GET", "/image.jpg", basic())
+        h = dict((k.lower(), v) for k, v in hdr.items())
+        check(st == 200 and h.get("content-type") == "image/jpeg" and jpeg_size(b) and
+              h.get("x-vigil-source") == "camera/netip", "/image.jpg, Basic: channel 1's picture (%s %s)"
+              % (st, h.get("x-vigil-source")))
+        st, hdr, b = req(web_port, "GET", "/image.jpg?ch=6", basic())
+        h = dict((k.lower(), v) for k, v in hdr.items())
+        check(st == 200 and h.get("x-vigil-source") == "camera/url", "/image.jpg?ch=6: channel 6's (%s %s)"
+              % (st, h.get("x-vigil-source")))
+        st, _, b, _ = digest_get(web_port, "/image.jpg?ch=2", "olga", "olgapw")
+        check(st == 200 and jpeg_size(b), "/image.jpg, Digest, the live permission alone: 200 (%s)" % st)
+        st, _, _ = req(api_port, "POST", "/api/v1/groups", basic(),
+                        json.dumps({"name": "players", "permissions": {"playback": True}}).encode())
+        st2, _, _ = req(api_port, "POST", "/api/v1/users", basic(),
+                         json.dumps({"name": "pete", "group": "players", "password": "petepw"}).encode())
+        st, _, b = req(web_port, "GET", "/image.jpg", basic("pete", "petepw"))
+        check(st2 in (200, 201) and st == 403 and b"live" in b, "/image.jpg without the live permission: 403 (%s %s)"
+              % (st, b[:60]))
+        st, _, _ = req(web_port, "GET", "/image.jpg", basic("root", "wrong"))
+        check(st == 401, "/image.jpg, a wrong password: 401 (%s)" % st)
+        for q, why in (("ch=0", "ch 0"), ("ch=99", "ch past the channels"), ("ch=x", "ch not a number"),
+                       ("width=abc", "width not a number"), ("qfactor=0", "qfactor 0"), ("qfactor=100", "qfactor 100")):
+            st, _, b = req(web_port, "GET", "/image.jpg?" + q, basic())
+            check(st == 400, "/image.jpg?%s: 400, %s (%s %s)" % (q, why, st, b[:60]))
+        st, _, _ = req(web_port, "POST", "/image.jpg", basic())
+        check(st == 405, "/image.jpg POST: 405 (%s)" % st)
+        # this platform decodes nothing: a size falls back to the camera's own
+        st, hdr, b = req(web_port, "GET", "/image.jpg?ch=1&width=320&qfactor=50", basic())
+        h = dict((k.lower(), v) for k, v in hdr.items())
+        check(st == 200 and h.get("x-vigil-source") == "camera/netip" and "x-vigil-size" not in h,
+              "/image.jpg at a size, the channel not decoded: the camera's own, as it is (%s %s)"
+              % (st, h.get("x-vigil-source")))
+        st, hdr, b = req(api_port, "GET", "/api/v1/channels/1/snapshot.jpg?width=320", basic())
+        check(st == 200 and jpeg_size(b), "the API's snapshot.jpg takes width too (%s)" % st)
+        st, _, _ = req(api_port, "GET", "/api/v1/channels/1/snapshot.jpg?height=x", basic())
+        check(st == 400, "... and refuses a bad one: 400 (%s)" % st)
 
         # ---- kept: POST, list, read, delete
         st, _, b = req(api_port, "POST", "/api/v1/channels/6/snapshot", basic("anna", "annapw"))

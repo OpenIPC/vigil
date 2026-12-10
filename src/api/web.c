@@ -651,6 +651,20 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     unsigned perms = 0;
     int in = web_session(conn, user, sizeof user, &perms, tok);
 
+    /* majestic's still, for scripts and other recorders as much as pages:
+     * the session's login, else the request's own (Basic or Digest, as
+     * the API port takes), with a challenge, unlike the pages. */
+    if (!strcmp(uri, "/image.jpg")) {
+        if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
+        if (!in && !api_http_login(conn, user, sizeof user, &perms)) return 1;
+        if (!(perms & PERM_LIVE)) {
+            static const char no[] = "{\"error\":\"permission denied\",\"needs\":\"live\"}\n";
+            return send_body(conn, 403, "application/json", no, sizeof no - 1, NULL, NULL, NULL, NULL);
+        }
+        api_image_jpg(conn);
+        return 1;
+    }
+
     if (!strcmp(uri, "/") || !strcmp(uri, "/console")) {
         if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
         if (!in) return redirect(conn, 302, "/login", NULL);

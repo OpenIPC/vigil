@@ -42,6 +42,23 @@ int snapshot_src(const char *s);
 int snapshot_take(int ch, snapshot_src_t src, unsigned char **jpeg, size_t *len, char *used, size_t ucap,
                   int *status, char *err, size_t cap);
 
+/* A size and quality asked for (majestic's image.jpg: width, height,
+ * qfactor): 0 for "as it is", "the configured quality". */
+typedef struct {
+    unsigned w, h;
+    int      quality;               /* 1..100; 0: snapshot.quality */
+} snapshot_size_t;
+
+/* snapshot_take at a size or quality: the decoder's picture scaled down to
+ * it (never up; one side alone keeps the shape) and encoded at
+ * sz->quality, by the
+ * platform's JPEG encoder where it has one. With SNAPSHOT_AUTO the
+ * decoder's picture comes first; the camera's own JPEG, as it is, only
+ * when the channel is not being decoded. *w and *h: the size made (0 when
+ * it is the camera's, unknown here). */
+int snapshot_take_sized(int ch, snapshot_src_t src, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
+                        unsigned *w, unsigned *h, char *used, size_t ucap, int *status, char *err, size_t cap);
+
 /* ... and kept, as `kind` ("manual", an event's name): 0 with `name` (the
  * file's, in the snapshot directory) and `used`; -1 as above (507 when
  * there is no disk for it). */
