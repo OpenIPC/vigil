@@ -422,7 +422,6 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
     pthread_cond_init(&k.cv, &ca);
     pthread_condattr_destroy(&ca);
-    pthread_mutex_lock(&g_main_lock);
     int rc = -1;
     stream_tap_t *t = stream_tap_open(ch, 0, key_cb, &k);
     if (!t) {
@@ -438,15 +437,18 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
         if (!k.done || !k.data) {
             snprintf(err, cap, k.done ? "out of memory" : "no keyframe from the main stream in %d s", MAIN_KEY_MS / 1000);
         } else {
+            /* one picture on the side at a time (a decoder, a whole
+             * picture's memory), not the keyframe's wait above */
             hal_pic_t pic;
             char why[160];
+            pthread_mutex_lock(&g_main_lock);
             if (hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why) < 0)
                 snprintf(err, cap, "the main stream's picture: %s", why);
             else
                 rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
+            pthread_mutex_unlock(&g_main_lock);
         }
     }
-    pthread_mutex_unlock(&g_main_lock);
     free(k.data);
     pthread_cond_destroy(&k.cv);
     pthread_mutex_destroy(&k.lock);
