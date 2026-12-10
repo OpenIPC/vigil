@@ -3,7 +3,8 @@
  *
  * Each stream being served has a tap (stream_tap.h) and a ring of RTP
  * packets, written by the camera's session thread: an AU is packetized
- * there once (RFC 6184 FU-A, RFC 7798 FU), whatever the number of
+ * there once (RFC 6184 FU-A, RFC 7798 FU; the zero channel's MJPEG on a
+ * platform that encodes nothing else, RFC 2435), whatever the number of
  * clients, with one sequence number and SSRC per stream. A client is a
  * position in that ring; the server thread copies the packets from its
  * position into the client's output (framed for interleaved TCP, or sent
@@ -97,6 +98,7 @@
 #define FAIL_FREE       5           /* failed logins in a row before an address waits */
 #define LOCKOUT_MAX     300
 #define PT              96
+#define PT_JPEG         26          /* RFC 3551's static JPEG */
 #define PT_AUDIO        97          /* AAC, Opus, G.711 other than 8 kHz mono */
 
 /* Ring records: [len lo, len hi, flags, 0] + an RTP packet, padded to 4
@@ -282,7 +284,7 @@ static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, co
     uint8_t *p = ring_put(st, 12 + xl + pre_len + len, flags, &at);
     int audio = (flags & R_AUDIO) != 0;
     p[0] = ext ? 0x90 : 0x80;
-    p[1] = (uint8_t)((marker ? 0x80 : 0) | (audio ? audio_pt(&st->ai) : PT));
+    p[1] = (uint8_t)((marker ? 0x80 : 0) | (audio ? audio_pt(&st->ai) : st->codec == VG_CODEC_MJPEG ? PT_JPEG : PT));
     put16(p + 2, audio ? st->aseq++ : st->seq++);
     put32(p + 4, ts);
     put32(p + 8, audio ? st->assrc : st->ssrc);
@@ -367,8 +369,132 @@ static uint32_t rtp_ts(rs_stream_t *st, const vg_au_t *au)
     return st->last_ts;
 }
 
+/* ---- RFC 2435: a JPEG picture as RTP/JPEG -------------------------------------- */
+
+static unsigned be16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
+
+int rs_jpeg_parse(const uint8_t *b, size_t len, jpeg_rtp_t *j)
+{
+    memset(j, 0, sizeof *j);
+    if (len < 4 || b[0] != 0xFF || b[1] != 0xD8) return -1;
+    size_t i = 2;
+    int have_sof = 0;
+    uint8_t q[4][64];
+    int qset[4] = { 0 };
+    while (i + 4 <= len) {
+        if (b[i] != 0xFF) return -1;
+        unsigned m = b[i + 1];
+        if (m == 0xFF) {                        /* fill */
+            ++i;
+            continue;
+        }
+        if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7)) {
+            i += 2;
+            continue;
+        }
+        unsigned seg = be16(b + i + 2);
+        if (seg < 2 || i + 2 + seg > len) return -1;
+        const uint8_t *d = b + i + 4;
+        size_t dl = seg - 2;
+        if (m == 0xC0) {                        /* SOF0: baseline only */
+            if (dl < 6 + 3 * 3 || d[0] != 8 || d[5] != 3) return -1;
+            j->h = be16(d + 1);
+            j->w = be16(d + 3);
+            unsigned ys = d[7], cbs = d[10], crs = d[13];
+            if (cbs != 0x11 || crs != 0x11) return -1;
+            if (ys == 0x21) j->type = 0;        /* 4:2:2 */
+            else if (ys == 0x22) j->type = 1;   /* 4:2:0 */
+            else return -1;
+            if (d[8] != 0 || d[11] != 1 || d[14] != 1) return -1;   /* tables: Y 0, chroma 1 */
+            have_sof = 1;
+        } else if (m == 0xC1 || m == 0xC2 || m == 0xC3 || (m >= 0xC5 && m <= 0xCF && m != 0xC8 && m != 0xCC)) {
+            return -1;                          /* not baseline */
+        } else if (m == 0xDB) {                 /* DQT: 8-bit tables */
+            size_t k = 0;
+            while (k + 65 <= dl) {
+                unsigned pq = d[k] >> 4, tq = d[k] & 15;
+                if (pq || tq > 3) return -1;
+                memcpy(q[tq], d + k + 1, 64);
+                qset[tq] = 1;
+                k += 65;
+            }
+        } else if (m == 0xDD) {                 /* DRI */
+            if (dl < 2) return -1;
+            j->dri = be16(d);
+        } else if (m == 0xDA) {                 /* SOS: the scan runs to EOI */
+            size_t s0 = i + 2 + seg, e = len;
+            while (e >= s0 + 2 && !(b[e - 2] == 0xFF && b[e - 1] == 0xD9)) --e;
+            if (e < s0 + 2) return -1;
+            j->scan = b + s0;
+            j->scan_len = e - 2 - s0;
+            break;
+        }
+        i += 2 + seg;
+    }
+    if (!have_sof || !j->scan || !qset[0] || !qset[1]) return -1;
+    if (!j->w || !j->h || j->w > 2040 || j->h > 2040 || (j->w & 7) || (j->h & 7)) return -1;
+    memcpy(j->qt, q[0], 64);
+    memcpy(j->qt + 64, q[1], 64);
+    j->qt_len = 128;
+    return 0;
+}
+
+/* One picture: the scan in fragments, each with the RTP/JPEG header (and
+ * the restart marker header with a restart interval), the first with the
+ * tables (Q 255: in-band). */
+static void jpeg_put(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, size_t len, const uint8_t *ext)
+{
+    jpeg_rtp_t j;
+    if (rs_jpeg_parse(b, len, &j) < 0) {
+        static atomic_int told;
+        if (!atomic_exchange(&told, 1))
+            vg_log("rtsp: a JPEG picture RTP/JPEG cannot carry (baseline 4:2:0 or 4:2:2, sizes in 8s, at most "
+                   "2040x2040): not sent");
+        return;
+    }
+    unsigned flags = R_AU | (key ? R_KEY : 0);
+    uint8_t pre[8 + 4 + 4 + 128];
+    size_t off = 0;
+    while (off < j.scan_len || !off) {
+        size_t hl = 0;
+        pre[hl++] = 0;                          /* type-specific */
+        pre[hl++] = (uint8_t)(off >> 16);
+        pre[hl++] = (uint8_t)(off >> 8);
+        pre[hl++] = (uint8_t)off;
+        pre[hl++] = (uint8_t)(j.type + (j.dri ? 64 : 0));
+        pre[hl++] = 255;                        /* Q: tables in the packet */
+        pre[hl++] = (uint8_t)(j.w / 8);
+        pre[hl++] = (uint8_t)(j.h / 8);
+        if (j.dri) {                            /* RFC 2435 3.1.7: F=1 L=1, count 0x3FFF */
+            pre[hl++] = (uint8_t)(j.dri >> 8);
+            pre[hl++] = (uint8_t)j.dri;
+            pre[hl++] = 0xFF;
+            pre[hl++] = 0xFF;
+        }
+        if (!off) {                             /* 3.1.8: MBZ, precision 0, length 128 */
+            pre[hl++] = 0;
+            pre[hl++] = 0;
+            pre[hl++] = 0;
+            pre[hl++] = (uint8_t)j.qt_len;
+            memcpy(pre + hl, j.qt, j.qt_len);
+            hl += j.qt_len;
+        }
+        size_t room = RTP_PAYLOAD - hl, n = j.scan_len - off < room ? j.scan_len - off : room;
+        int last = off + n >= j.scan_len;
+        rtp_put(st, ts, last, flags, ext, pre, hl, j.scan + off, n);
+        flags = 0;
+        ext = NULL;
+        off += n;
+        if (!n) break;
+    }
+}
+
 void rs_put_video(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, size_t len, const uint8_t *ext)
 {
+    if (st->codec == VG_CODEC_MJPEG) {
+        jpeg_put(st, ts, key, b, len, ext);
+        return;
+    }
     unsigned flags = R_AU | (key ? R_KEY : 0);
     const uint8_t *pend = NULL;
     size_t i = after_sc(b, len, 0), pend_len = 0;
@@ -387,9 +513,11 @@ void rs_put_video(rs_stream_t *st, uint32_t ts, int key, const uint8_t *b, size_
 
 size_t rs_room(size_t len)
 {
-    /* per packet a record header, RTP, the extension, a FU header and
-     * padding; per NAL unit a packet more at most; a wrap of the ring */
-    return len + (len / (RTP_PAYLOAD - 3) + 64) * (4 + 12 + RS_EXT_LEN + 3 + 3) + REC_SIZE(12 + RS_EXT_LEN + RTP_PAYLOAD);
+    /* per packet a record header, RTP, the extension, a FU header (or
+     * RTP/JPEG's 12) and padding; per NAL unit a packet more at most;
+     * RTP/JPEG's tables once; a wrap of the ring */
+    return len + (len / (RTP_PAYLOAD - 12 - 132) + 64) * (4 + 12 + RS_EXT_LEN + 12 + 3) + 132 +
+           REC_SIZE(12 + RS_EXT_LEN + RTP_PAYLOAD);
 }
 
 void rs_wake(void) { wake(); }
@@ -1369,7 +1497,10 @@ static int sdp_build(char *out, size_t cap, vg_codec_t codec, const stream_tap_p
     char fmtp[1400] = "", b64[3][AU_NORM_PS_BYTES * 4 / 3 + 8];
     for (int i = 0; i < ps->n && i < AU_NORM_PS_MAX; ++i)
         if (base64_encode(ps->ps[i], ps->len[i], b64[i], sizeof b64[i]) < 0) return -1;
-    if (codec == VG_CODEC_H264) {
+    int pt = codec == VG_CODEC_MJPEG ? PT_JPEG : PT;
+    if (codec == VG_CODEC_MJPEG) {
+        /* RTP/JPEG: the size and tables are in each picture */
+    } else if (codec == VG_CODEC_H264) {
         int n = snprintf(fmtp, sizeof fmtp, "a=fmtp:%d packetization-mode=1", PT);
         if (ps->n == 2 && ps->len[0] >= 4)
             snprintf(fmtp + n, sizeof fmtp - (size_t)n, ";profile-level-id=%02X%02X%02X;sprop-parameter-sets=%s,%s",
@@ -1392,7 +1523,8 @@ static int sdp_build(char *out, size_t cap, vg_codec_t codec, const stream_tap_p
                      "a=control:trackID=0\r\n"
                      "%s"
                      "%s",
-                     id, local_ip, title, range, PT, PT, codec == VG_CODEC_H265 ? "H265" : "H264", fmtp,
+                     id, local_ip, title, range, pt, pt,
+                     codec == VG_CODEC_MJPEG ? "JPEG" : codec == VG_CODEC_H265 ? "H265" : "H264", fmtp,
                      fmtp[0] ? "\r\n" : "", onvif ? "a=x-onvif-track:VIDEO001\r\n" : "", audio);
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }

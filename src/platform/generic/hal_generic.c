@@ -379,10 +379,14 @@ int hal_buzzer(int on) { (void)on; return -1; }
  * one anyway, for the host tests of what serves the stream (RTSP /ch0,
  * the web interface's fMP4, the API's status): a picture of grey bars
  * with a white band that moves a step each picture, as I_PCM H.264
- * (fake_h264.c), at most 640x360, H.264 only. No JPEG encoder. */
+ * (fake_h264.c), at most 640x360, H.264 only. VIGIL_GENERIC_ZERO=2: the
+ * same picture as MJPEG only (jpeg_enc.c, vigild's own), as a platform
+ * whose encoder makes JPEG and nothing else (SigmaStar's i2m). No JPEG
+ * encoder for the Console (hal_zero_jpeg). */
 
 #include "hal_zero.h"
 #include "fake_h264.h"
+#include "../../app/jpeg_enc.h"
 
 #define ZERO_MAX_W 640
 #define ZERO_MAX_H 360
@@ -402,6 +406,12 @@ static int zero_on(void)
     return e && atoi(e) > 0;
 }
 
+static vg_codec_t zero_codec(void)
+{
+    const char *e = getenv("VIGIL_GENERIC_ZERO");
+    return e && atoi(e) == 2 ? VG_CODEC_MJPEG : VG_CODEC_H264;
+}
+
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -412,7 +422,8 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->stream = 1;
     c->max_w = ZERO_MAX_W;
     c->max_h = ZERO_MAX_H;
-    c->codecs = 1u << VG_CODEC_H264;
+    c->codecs = 1u << zero_codec();
+    c->align = zero_codec() == VG_CODEC_MJPEG ? 16 : 0;
     c->why = "";
 }
 
@@ -434,9 +445,18 @@ static void *zero_main(void *arg)
         memset(u, 128, (size_t)w * h / 4);
         memset(v, 128, (size_t)w * h / 4);
         fake_pic_t p = { y, u, v, w, h, w, w / 2 };
-        uint8_t *au;
-        size_t len;
-        if (fake_h264_frame(&p, n, &au, &len) == 0) {
+        uint8_t *au = NULL;
+        size_t len = 0;
+        if (g_zero.cfg.codec == VG_CODEC_MJPEG) {
+            jpeg_planes_t jp = { y, u, v, w, h, w, w / 2 };
+            jpeg_buf_t jb = { 0 };
+            if (jpeg_encode(&jp, 0, 0, w, h, 80, &jb) > 0) {
+                vg_au_t a = { .codec = VG_CODEC_MJPEG, .data = jb.p, .len = jb.len,
+                              .pts_us = t0 + (uint64_t)n * 1000000u / g_zero.cfg.fps, .key = 1 };
+                g_zero.cb(g_zero.user, &a);
+            }
+            free(jb.p);
+        } else if (fake_h264_frame(&p, n, &au, &len) == 0) {
             vg_au_t a = { .codec = VG_CODEC_H264, .data = au, .len = len,
                           .pts_us = t0 + (uint64_t)n * 1000000u / g_zero.cfg.fps, .key = 1 };
             g_zero.cb(g_zero.user, &a);
@@ -460,9 +480,9 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
         snprintf(why, cap, "running already");
         return -1;
     }
-    if (cfg->codec != VG_CODEC_H264 || cfg->w < 16 || cfg->h < 16 || cfg->w > ZERO_MAX_W || cfg->h > ZERO_MAX_H ||
+    if (cfg->codec != zero_codec() || cfg->w < 16 || cfg->h < 16 || cfg->w > ZERO_MAX_W || cfg->h > ZERO_MAX_H ||
         !cfg->fps) {
-        snprintf(why, cap, "the encoder takes H.264 up to %ux%u", ZERO_MAX_W, ZERO_MAX_H);
+        snprintf(why, cap, "the encoder takes %s up to %ux%u", vg_codec_name(zero_codec()), ZERO_MAX_W, ZERO_MAX_H);
         return -1;
     }
     g_zero.cfg = *cfg;

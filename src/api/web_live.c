@@ -342,8 +342,11 @@ static void tile_open(viewer_t *v, tile_t *t)
             tell(v, t, "note", "codec", m);
         } else {
             char m[200];
-            snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
-                     "the Console (zero channel) shows it", vg_codec_name(c));
+            if (c == VG_CODEC_MJPEG)    /* the zero channel where the platform encodes only JPEG */
+                snprintf(m, sizeof m, "MJPEG: for RTSP players (rtsp://<recorder>/ch0); the Console shows the screen");
+            else
+                snprintf(m, sizeof m, "%s: this browser cannot play it, and the camera has no stream it can; "
+                         "the Console (zero channel) shows it", vg_codec_name(c));
             tell(v, t, "error", "codec", m);
             return;
         }
