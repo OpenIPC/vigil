@@ -490,17 +490,19 @@ def browser(port, tmp, cfg_path, file_config, shots):
 
         # a setting through its form
         c.js("location.hash = '#/settings/storage/basic'")
-        check(c.wait("!!document.querySelector('.row[data-path=\"record.segment\"] input')"), "browser: Recording's form")
-        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '5';"
+        check(c.wait("!!document.querySelector('.row[data-path=\"record.images_pct\"] input')"), "browser: Recording's form")
+        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.images_pct\"] input'); i.value = '50';"
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
-        err = c.wait("(() => { const e = document.querySelector('.row[data-path=\"record.segment\"] .err');"
+        err = c.wait("(() => { const e = document.querySelector('.row[data-path=\"record.images_pct\"] .err');"
                      " return e && e.textContent; })()", 10)
         check(err and "out of range" in err, "browser: a bad value: the API's error at its field (%s)" % err)
-        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.segment\"] input'); i.value = '240';"
+        c.js("(() => { const i = document.querySelector('.row[data-path=\"record.images_pct\"] input'); i.value = '2';"
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
         ok = c.wait("[...document.querySelectorAll('#toast div')].some(d => d.textContent === 'Saved')", 10)
-        check(ok and wait_for(lambda: file_config().get("record", {}).get("segment") == 240, 5),
-              "browser: saved through the form: vigil.yaml has record.segment 240")
+        check(ok and wait_for(lambda: file_config().get("record", {}).get("images_pct") == 2, 5),
+              "browser: saved through the form: vigil.yaml has record.images_pct 2")
+        check(not c.js("['segment', 'keep', 'chunk_mb', 'pool_mb'].some(k => document.querySelector('.row[data-path=\"record.' + k + '\"]'))"),
+              "browser: Storage > Basic shows what the screen's does, no Advanced part")
         hidden = c.js("['path', 'allow_rootfs', 'sub_share'].filter(k => document.querySelector("
                       "'.row[data-path=\"record.' + k + '\"]')).join(',')")
         rp = file_config().get("record", {}).get("path")
@@ -811,6 +813,31 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click()")
         check(c.wait("!!document.querySelector('.pb-bar .sp-clip') && ![...document.querySelectorAll('.pb button')].find(b => b.title === 'Save the clip').classList.contains('hidden')", 5),
               "browser: ... a clip marked, Save offered")
+        # Storage and Network details, as the screen's
+        c.js("location.hash = '#/settings/network/qos'")
+        check(c.wait("(() => { const t = [...document.querySelectorAll('.pane select')][0]; return t && t.value === 'off' &&"
+                     " [...document.querySelectorAll('.pane h4')].find(x => x.textContent === 'DSCP per traffic class').hidden; })()", 10),
+              "browser: QoS Off: no classes shown, as the screen's")
+        c.js("location.hash = '#/settings/storage/quota'")
+        c.wait("[...document.querySelectorAll('.pane button')].some(b => /Add quota/.test(b.textContent))", 10)
+        c.js("[...document.querySelectorAll('.pane button')].find(b => /Add quota/.test(b.textContent)).click()")
+        c.js("(() => { [...document.querySelectorAll('.pane .chpick button')][0].click();"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Done').click();"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: any(q.get("cameras") == "1" for q in (file_config().get("quota") or [])), 8),
+              "browser: Disk Quota, a quota added in its editor (channel 1), Done, Save (%s)" % file_config().get("quota"))
+        c.js("location.hash = '#/settings/storage/disks'")
+        check(c.wait("[...document.querySelectorAll('.pane th')].map(x => x.textContent).slice(0, 7).join() === 'Disk,Capacity,Used,Mode,Group,State,Health'", 10),
+              "browser: Disk Manager's columns, as the screen's")
+        c.js("location.hash = '#/settings/storage/maintenance'")
+        check(c.wait("['SMART', 'Surface scan'].every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent === t)) ||"
+                     " /No disk/.test(document.querySelector('.pane').textContent)", 10), "browser: Disk Maintenance, SMART and Surface scan")
+        c.js("location.hash = '#/settings/network/ports'")
+        check(c.wait("[...document.querySelectorAll('.pane .help')].some(e => /^Listening on /.test(e.textContent))", 10),
+              "browser: Ports, each server's listening line")
+        c.js("location.hash = '#/settings/network/ethernet'")
+        check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
+              "browser: Ethernet's Status and Settings")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

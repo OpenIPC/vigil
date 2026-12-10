@@ -12,7 +12,12 @@
 #include "civetweb.h"
 #include "cJSON.h"
 
+#include "api.h"
 #include "api_int.h"
+#include "netip_srv.h"
+#include "onvif.h"
+#include "rtsp_server.h"
+#include "web.h"
 #include "zero_stream.h"
 #include "config.h"
 #include "config_mode.h"
@@ -363,6 +368,27 @@ static int wifi_scan_req(struct mg_connection *conn, const char *m)
     return send_json(conn, 200, d);
 }
 
+/* GET /api/v1/network/ports: each server's listening now, or why not
+ * (Network -> Ports' line under each port, as the screen's). */
+static int ports_state(struct mg_connection *conn, const char *m)
+{
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+    static const struct { const char *key; int (*fn)(char *, size_t, char *, size_t); } S[] = {
+        { "web", web_listening }, { "api", api_listening }, { "onvif", onvif_listening },
+        { "rtsp", rtsp_server_listening }, { "netip", netip_server_listening },
+    };
+    cJSON *d = cJSON_CreateObject();
+    for (size_t i = 0; d && i < sizeof S / sizeof S[0]; ++i) {
+        char listen[96] = "", why[160] = "";
+        int on = S[i].fn(listen, sizeof listen, why, sizeof why);
+        cJSON *o = cJSON_AddObjectToObject(d, S[i].key);
+        cJSON_AddBoolToObject(o, "listening", on);
+        cJSON_AddStringToObject(o, "listen", listen);
+        cJSON_AddStringToObject(o, "why", why);
+    }
+    return send_json(conn, 200, d);
+}
+
 static int lte(struct mg_connection *conn, const char *m)
 {
     if (is(m, "PUT")) {
@@ -638,6 +664,7 @@ static int disks(struct mg_connection *conn, const char *m)
     sys_disk_t *d = calloc(SYS_DISK_MAX, sizeof *d);
     if (!d) return send_error(conn, 500, "out of memory", NULL);
     int n = mgmt_disks(d, SYS_DISK_MAX);
+    smart_info_t *si = malloc(sizeof *si);
     cJSON *doc = cJSON_CreateObject();
     cJSON_AddBoolToObject(doc, "managed", sys_managed());
     cJSON *a = cJSON_AddArrayToObject(doc, "disks");
@@ -660,8 +687,16 @@ static int disks(struct mg_connection *conn, const char *m)
         cJSON_AddStringToObject(o, "label", d[i].label);
         cJSON_AddBoolToObject(o, "raid", d[i].raid);
         cJSON_AddStringToObject(o, "array", d[i].array);
+        /* A whole disk's SMART verdict as last read (Disk Manager's Health:
+         * nothing is read from the drive here), null when never read. */
+        time_t when;
+        if (!d[i].is_part && si && mgmt_smart_cached(d[i].name, si, &when) == 0 && si->available)
+            cJSON_AddStringToObject(o, "health", smart_verdict_name(si->verdict));
+        else if (!d[i].is_part)
+            cJSON_AddNullToObject(o, "health");
         cJSON_AddItemToArray(a, o);
     }
+    free(si);
     free(d);
     char fss[4][8];
     int nf = sys_disk_formats(fss, 4);
@@ -1727,6 +1762,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
     if (!strcmp(uri, "/api/v1/network/wifi")) return wifi(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);
     if (!strcmp(uri, "/api/v1/network/lte")) return lte(conn, m);
+    if (!strcmp(uri, "/api/v1/network/ports")) return ports_state(conn, m);
     if (!strcmp(uri, "/api/v1/network/services")) return services(conn, m);
     if (!strcmp(uri, "/api/v1/network/lldp")) return lldp(conn, m);
     if (!strcmp(uri, "/api/v1/network/ddns/update") || !strcmp(uri, "/api/v1/network/smtp/test") ||
