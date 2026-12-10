@@ -216,7 +216,11 @@ def probe(path):
 
 
 def decode_errors(path):
-    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True)
+    # passthrough: the null output at a constant rate rounds two pictures
+    # that came a few ms apart onto one tick and calls their times
+    # non-monotonic, which is ffmpeg's muxer, not the stream
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-fps_mode", "passthrough", "-f", "null", "-"],
+                         capture_output=True, text=True)
     return out.stderr.strip()
 
 
