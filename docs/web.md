@@ -238,8 +238,16 @@ Save: backed up to a disk or share of the recorder, or downloaded), a
 snapshot of the picture shown (a JPEG file), the filter (All, Continuous,
 Event, a kind), the timeline's span (24h, 6h, 1h, 10m, following the
 playhead), a time typed to go to, and the picture zoomed with the wheel,
-dragged, a double click back. The screen plays up to four cameras at
-once; the web plays one.
+dragged, a double click back.
+
+As the screen's, up to four cameras at once: a camera's button adds it or
+takes it out (four at most), one tile or 2x2, a track a camera on the
+timeline. A click on a tile chooses it: Stream (Auto: the sub-stream when
+more than one camera plays and it was recorded that day, else the main;
+or Main, Sub), Snapshot, the sound, Save, the pictures and the files are
+its. The chosen tile's clock is the others': a tile that drifts more than
+2 s (or a second of the speed) from it is set to it again; a camera with
+no video at that time says so in its tile.
 
 Laid out as the screen's Playback: the picture, at its right the month
 (Monday first, the days with video, `/record/days`, in the accent colour,

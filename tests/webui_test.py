@@ -448,7 +448,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.shot(os.path.join(shots, "webui-playback-playing-1280x800.png"))
         # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
         if "h265" not in codecs and c.js("VG.hevcAvailable()"):
+            # the buttons add and take out cameras (up to four, as the screen's): CAM2 alone
             c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
             c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
             c.js("(() => { const b = document.querySelector('.pb-bar');"
                  " const s = [...b.querySelectorAll('.sp-rec')].pop();"
@@ -838,6 +840,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
               "browser: Ethernet's Status and Settings")
+        # Playback of two cameras at once, the screen's 2x2 (up to four)
+        c.js("location.hash = '#/playback'")
+        c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
+        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').classList.contains('on');"
+             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
+              "browser: Playback, two cameras: two tiles, a track each")
+        c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
+        c.js("(() => { const b = document.querySelector('.pb-bar'); const s = [...b.querySelectorAll('.sp-rec')].pop();"
+             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+        check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')].every(t => { const v = t.querySelector('video'), s = t.querySelector('canvas.soft');"
+                     " return (v && v.currentTime > 0) || (s && +(s.dataset.frames || 0) > 0) || /No recording|cannot play/.test(t.textContent); })", 25),
+              "browser: ... both play from the same time (or say why not)")
+        c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
+        check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

@@ -432,3 +432,17 @@ tr.target td { background: var(--vg-color-hover); }
 canvas.scanmap { width: 100%; max-width: 800px; height: 200px; display: block; background: var(--vg-color-bg); }
 pre.bad { white-space: pre-wrap; font-size: 12px; color: var(--vg-color-text2); }
 tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
+/* Playback (playback.js): up to four tiles, a track a camera */
+.pb .viewwrap { position: relative; }
+.pbgrid { display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; gap: 2px; background: #000; }
+.pbgrid.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.pbgrid .ptile { position: relative; overflow: hidden; background: #000; min-height: 0; }
+.pbgrid .ptile video, .pbgrid .ptile canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pbgrid .ptile.cur { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
+.pbgrid .ptile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
+.pbgrid .ptile .tname { position: absolute; left: 6px; bottom: 4px; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
+.pb .pbmsg { padding: 4px 0; }
+.pb-bar .track { position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--vg-color-bg); }
+.pb-bar .track.cur { background: rgba(255, 255, 255, .06); }
+.pb-bar .track .tnum { position: absolute; left: 2px; top: 0; font-size: 10px; color: var(--vg-color-text2); z-index: 1; pointer-events: none; }
+.pb-bar .track .sp-rec, .pb-bar .track .sp-ev { top: 0; bottom: 0; }
