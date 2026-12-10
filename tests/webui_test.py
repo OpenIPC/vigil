@@ -770,6 +770,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... Search finds today's recordings, every span chosen")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
+        # AI, the screen's four pages (ai.js)
+        c.js("location.hash = '#/ai'")
+        check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
+                     " 'Detection,Event search,Licence plates,Statistics'", 10), "browser: #/ai opens AI > Event search, the screen's four pages")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Search').click()")
+        check(c.wait("document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
+              "browser: ... a search answers")
+        c.js("location.hash = '#/settings/ai/detection'")
+        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent)", 20),
+              "browser: AI > Detection reads CAM1's camera")
+        c.js("location.hash = '#/settings/ai/stats'")
+        check(c.wait("/events|No events in that time/.test(document.querySelector('.pane').textContent)", 15), "browser: AI > Statistics")
+        c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
+        check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
+                     " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
         c.js("document.getElementById('exit').click()")
         check(c.wait("[...document.querySelectorAll('.ask.exit button')].map(b => b.textContent).join() === 'Logout,Reboot,Shutdown,Cancel'", 5),
               "browser: Exit asks Logout, Reboot, Shutdown, as the screen's")

@@ -22,6 +22,7 @@
     { id: 'display', title: 'Display', icon: 'display' },
     { id: 'alarm', title: 'Alarm', icon: 'alarm' },
     { id: 'backup', title: 'Backup', icon: 'backup' },
+    { id: 'ai', title: 'AI', icon: 'ai' },
   ];
   // Where the pages were before they followed the screen's menus: a
   // bookmark of one still opens it.

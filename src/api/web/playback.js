@@ -162,19 +162,23 @@
   // Laid out as the screen's (ui_play.c): the picture with the month and
   // the channels at its right, the controls and the day's timeline under
   // them; the camera's pictures and the day's files below, as a page.
-  function render(el) {
+  // #/playback/<camera>/<time> opens on that camera and day and plays from
+  // then (AI's Play, a detection a few seconds before).
+  function render(el, args) {
+    const want = args && /^\d+$/.test(args[0] || '') && /^\d+$/.test(args[1] || '') ? { cam: Number(args[0]), t: Number(args[1]) } : null;
     // the cameras with a name where the status says (a user with playback
     // but not live sees none: CAM1 to CAM16 then)
     const chans = ((VG.status && VG.status.channels) || []).filter((c) => c.status !== 'empty');
     const list = chans.length ? chans : Array.from({ length: 16 }, (_, i) => ({ camera: i + 1 }));
     let camNo = Number(VG.load('pb-cam', 1));
-    if (!list.some((c) => c.camera === camNo)) camNo = list.length ? list[0].camera : 1;
+    if (want) camNo = want.cam;
+    else if (!list.some((c) => c.camera === camNo)) camNo = list.length ? list[0].camera : 1;
     const cam = { get value() { return String(camNo); } };
     const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
       on: { click: () => { camNo = c.camera; reload(); } } }, String(c.camera)));
     const stream = h('select', { title: 'Stream' }, h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
     const shown = () => stream.value;
-    let day = ymd(new Date()), month = new Date(day + 'T00:00');
+    let day = ymd(want ? new Date(want.t * 1000) : new Date()), month = new Date(day + 'T00:00');
     month.setDate(1);
     const calMon = h('span'), calDays = h('div.days');
     const cal = h('div.cal', h('div.mon',
@@ -628,6 +632,7 @@
     };
     stream.onchange = reload;
     reload();
+    if (want) setTimeout(() => play(want.t), 0);
     return () => { stop = true; clearInterval(tick); reset(); };
   }
 

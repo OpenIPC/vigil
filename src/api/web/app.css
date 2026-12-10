@@ -396,3 +396,14 @@ span.lab { width: 4.5em; display: inline-block; }
 button.wide { width: 100%; justify-content: center; }
 .bk-job { margin-bottom: 8px; border-left: 4px solid var(--vg-color-line); }
 .bk-job.ok { border-left-color: var(--vg-color-ok); } .bk-job.bad { border-left-color: var(--vg-color-bad); }
+/* AI (ai.js) */
+.ai-det { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .ai-det { grid-template-columns: 1fr; } }
+.ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
+img.ai-th, span.ai-th { width: 96px; height: 54px; object-fit: cover; display: block; background: var(--vg-color-panel2); }
+table.ai-res tbody tr { cursor: pointer; }
+img.ai-big { max-width: 100%; max-height: 50vh; } img.ai-tgt { max-height: 30vh; }
+i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; }
+.ai-chart { display: flex; align-items: flex-end; gap: 2px; height: 190px; border-bottom: 1px solid var(--vg-color-line); }
+.ai-col { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; min-width: 3px; }
+.ai-col i { display: block; }
