@@ -43,6 +43,8 @@ typedef struct {
     /* What it runs at once, for the recorder's Mode (hal_mode.h); NULL:
      * an NVR of max_channels channels (chmode_budget). */
     const hal_mode_budget_t *mode;
+    int      dec_still;         /* hal_dec_still decodes a keyframe on the side
+                                 * (a snapshot at the main stream's size) */
 } hal_caps_t;
 
 /* Bring up the media system and the display: a w x h screen (the UI's

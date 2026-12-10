@@ -2,6 +2,7 @@
 /* snapshot.c — still pictures of the cameras (snapshot.h). */
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@
 #include "config.h"
 #include "events.h"
 #include "hal_capture.h"
+#include "hal.h"
+#include "hal_decoder.h"
 #include "hal_display.h"
 #include "hw_jpeg.h"
 #include "jpeg_enc.h"
@@ -24,6 +27,7 @@
 #include "snap_where.h"
 #include "plate.h"
 #include "snapshot.h"
+#include "stream_tap.h"
 #include "sys_curl.h"
 #include "rec_sched.h"
 #include "rec_store.h"
@@ -276,11 +280,75 @@ static long encode(const jpeg_planes_t *pl, int quality, jpeg_buf_t *out, int *h
     return jpeg_encode(pl, 0, 0, pl->w, pl->h, quality, out);
 }
 
+/* `pic` (the decoder's, video range; freed here) scaled and encoded:
+ * 0 with *jpeg, *len and the size made in *ow, *oh. `what` says where the
+ * picture came from, for the log. */
+static int pic_encode(const vigil_config_t *c, int ch, hal_pic_t *pic, const snapshot_size_t *sz, const char *what,
+                      unsigned char **jpeg, size_t *len, unsigned *ow, unsigned *oh, char *err, size_t cap)
+{
+    pthread_once(&g_lut_once, lut_init);
+    long long t0 = mono_ms();
+    unsigned w, h;
+    fit_size(pic->w, pic->h, sz, &w, &h);
+    unsigned char *buf = NULL;
+    jpeg_planes_t pl;
+    if (w == pic->w && h == pic->h) {
+        /* as it is: video range -> full range in place, no second frame
+         * (a 4K picture is 12 MiB) */
+        for (unsigned r = 0; r < h; ++r)
+            for (unsigned x = 0; x < w; ++x) pic->y[(size_t)r * pic->ys + x] = g_lut_y[pic->y[(size_t)r * pic->ys + x]];
+        for (unsigned r = 0; r < h / 2; ++r)
+            for (unsigned x = 0; x < w / 2; ++x) {
+                pic->u[(size_t)r * pic->cs + x] = g_lut_c[pic->u[(size_t)r * pic->cs + x]];
+                pic->v[(size_t)r * pic->cs + x] = g_lut_c[pic->v[(size_t)r * pic->cs + x]];
+            }
+        pl = (jpeg_planes_t){ pic->y, pic->u, pic->v, w, h, pic->ys, pic->cs };
+    } else {
+        buf = malloc((size_t)w * h * 3 / 2);
+        if (!buf) {
+            free(pic->y);
+            snprintf(err, cap, "out of memory");
+            return -1;
+        }
+        /* scaled into video range -> full range at once */
+        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+        plane_down(pic->y, pic->w, pic->h, pic->ys, y, w, h, w, g_lut_y);
+        plane_down(pic->u, pic->w / 2, pic->h / 2, pic->cs, u, w / 2, h / 2, w / 2, g_lut_c);
+        plane_down(pic->v, pic->w / 2, pic->h / 2, pic->cs, v, w / 2, h / 2, w / 2, g_lut_c);
+        free(pic->y);
+        pic->y = NULL;
+        pl = (jpeg_planes_t){ y, u, v, w, h, w, w / 2 };
+    }
+    unsigned pw = pic->w, ph = pic->h;
+    int q = sz && sz->quality ? sz->quality : c->snapshot.quality;
+    jpeg_buf_t out = { 0 };
+    int hw = 0;
+    long n = encode(&pl, q, &out, &hw);
+    long long ms = mono_ms() - t0;
+    free(buf);
+    free(pic->y);
+    if (n < 0) {
+        free(out.p);
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    char of[32] = "";
+    if (w != pw || h != ph) snprintf(of, sizeof of, " (of %ux%u)", pw, ph);
+    vg_log("CAM%d: snapshot %ux%u%s from %s, encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h, of, what,
+           hw ? "by the platform" : "here", ms, n >> 10, q);
+    *jpeg = out.p;
+    *len = out.len;
+    if (ow) *ow = w;
+    if (oh) *oh = h;
+    return 0;
+}
+
+/* The tile's decoder's picture (the sub-stream in a grid, where it decodes
+ * one). `live`: for a live picture, not a decoder lent to playback (a
+ * user may have live but not playback). */
 static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size_t *sz, unsigned char **jpeg,
                   size_t *len, unsigned *ow, unsigned *oh, char *err, size_t cap)
 {
-    /* a decoder lent to playback shows a recording, not the camera now:
-     * not for a live picture (a user may have live but not playback) */
     if (live && channels_lent(ch)) {
         snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
         return -1;
@@ -296,63 +364,125 @@ static int by_nvr(const vigil_config_t *c, int ch, int live, const snapshot_size
         snprintf(err, cap, "no picture: the channel's decoder is playing a recording");
         return -1;
     }
-    pthread_once(&g_lut_once, lut_init);
-    long long t0 = mono_ms();
-    unsigned w, h;
-    fit_size(pic.w, pic.h, sz, &w, &h);
-    unsigned char *buf = NULL;
-    jpeg_planes_t pl;
-    if (w == pic.w && h == pic.h) {
-        /* as it is: video range -> full range in place, no second frame
-         * (a 4K picture is 12 MiB) */
-        for (unsigned r = 0; r < h; ++r)
-            for (unsigned x = 0; x < w; ++x) pic.y[(size_t)r * pic.ys + x] = g_lut_y[pic.y[(size_t)r * pic.ys + x]];
-        for (unsigned r = 0; r < h / 2; ++r)
-            for (unsigned x = 0; x < w / 2; ++x) {
-                pic.u[(size_t)r * pic.cs + x] = g_lut_c[pic.u[(size_t)r * pic.cs + x]];
-                pic.v[(size_t)r * pic.cs + x] = g_lut_c[pic.v[(size_t)r * pic.cs + x]];
-            }
-        pl = (jpeg_planes_t){ pic.y, pic.u, pic.v, w, h, pic.ys, pic.cs };
-    } else {
-        buf = malloc((size_t)w * h * 3 / 2);
-        if (!buf) {
-            free(pic.y);
-            snprintf(err, cap, "out of memory");
-            return -1;
+    return pic_encode(c, ch, &pic, sz, "the tile's decoder", jpeg, len, ow, oh, err, cap);
+}
+
+/* ---- the main stream's keyframe, decoded on the side ------------------------------
+ *
+ * XM's cameras (and others) give their sub-stream's size as their own
+ * snapshot, and the tile decodes the sub-stream in a grid: the picture at
+ * the camera's full size is the main stream's. Its next keyframe (or the
+ * one the session keeps, gop_cache.h) through a tap, decoded once by the
+ * platform on a decoder of its own (hal_dec_still). */
+
+#define MAIN_KEY_MS  5000           /* the camera's next keyframe, its GOP being two seconds or so */
+#define MAIN_DEC_MS  2000
+#define MAIN_INFLIGHT 2             /* main-stream pictures being made at once */
+
+typedef struct {
+    pthread_mutex_t  lock;
+    pthread_cond_t   cv;
+    int              done;
+    unsigned char   *data;
+    vg_au_t          au;
+    vg_stream_info_t si;
+    vg_codec_t       codec;
+} key_wait_t;
+
+static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
+{
+    key_wait_t *k = user;
+    if (!au->key) return;
+    pthread_mutex_lock(&k->lock);
+    if (!k->done) {
+        k->data = malloc(au->len);
+        if (k->data) {
+            memcpy(k->data, au->data, au->len);
+            k->au = *au;
+            k->au.data = k->data;
+            k->si = *si;
+            k->codec = codec;
         }
-        /* scaled into video range -> full range at once */
-        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
-        plane_down(pic.y, pic.w, pic.h, pic.ys, y, w, h, w, g_lut_y);
-        plane_down(pic.u, pic.w / 2, pic.h / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
-        plane_down(pic.v, pic.w / 2, pic.h / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
-        free(pic.y);
-        pic.y = NULL;
-        pl = (jpeg_planes_t){ y, u, v, w, h, w, w / 2 };
+        k->done = 1;
+        pthread_cond_signal(&k->cv);
     }
-    unsigned pw = pic.w, ph = pic.h;
-    int q = sz && sz->quality ? sz->quality : c->snapshot.quality;
-    jpeg_buf_t out = { 0 };
-    int hw = 0;
-    long n = encode(&pl, q, &out, &hw);
-    long long ms = mono_ms() - t0;
-    free(buf);
-    free(pic.y);
-    if (n < 0) {
-        free(out.p);
-        snprintf(err, cap, "out of memory");
+    pthread_mutex_unlock(&k->lock);
+}
+
+static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;     /* one decoder on the side at a time */
+
+static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
+                   unsigned *ow, unsigned *oh, char *err, size_t cap)
+{
+    if (!hal_caps()->dec_still) {
+        snprintf(err, cap, "this platform decodes no picture on the side");
         return -1;
     }
-    if (w != pw || h != ph)
-        vg_log("CAM%d: snapshot %ux%u (of %ux%u) encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h, pw, ph,
-               hw ? "by the platform" : "here", ms, n >> 10, q);
-    else
-        vg_log("CAM%d: snapshot %ux%u encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h,
-               hw ? "by the platform" : "here", ms, n >> 10, q);
-    *jpeg = out.p;
-    *len = out.len;
-    if (ow) *ow = w;
-    if (oh) *oh = h;
-    return 0;
+    /* each one in flight holds a keyframe's copy (and waits for the one
+     * decoder): a few at once, the rest take the tile's picture or the
+     * camera's (every caller: API, web, events, NETIP) */
+    static atomic_int inflight;
+    if (atomic_fetch_add(&inflight, 1) >= MAIN_INFLIGHT) {
+        atomic_fetch_sub(&inflight, 1);
+        snprintf(err, cap, "the main stream's picture: busy with others");
+        return -1;
+    }
+    key_wait_t k = { .lock = PTHREAD_MUTEX_INITIALIZER };
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&k.cv, &ca);
+    pthread_condattr_destroy(&ca);
+    int rc = -1;
+    stream_tap_t *t = stream_tap_open(ch, 0, key_cb, &k);
+    if (!t) {
+        snprintf(err, cap, "the main stream is not connected");
+    } else {
+        struct timespec until;
+        clock_gettime(CLOCK_MONOTONIC, &until);
+        until.tv_sec += MAIN_KEY_MS / 1000;
+        pthread_mutex_lock(&k.lock);
+        while (!k.done && pthread_cond_timedwait(&k.cv, &k.lock, &until) == 0) {}
+        pthread_mutex_unlock(&k.lock);
+        stream_tap_close(t);                /* no callback after this */
+        if (!k.done || !k.data) {
+            snprintf(err, cap, k.done ? "out of memory" : "no keyframe from the main stream in %d s", MAIN_KEY_MS / 1000);
+        } else {
+            /* one picture on the side at a time (a decoder, a whole
+             * picture's memory), not the keyframe's wait above */
+            hal_pic_t pic;
+            char why[160];
+            pthread_mutex_lock(&g_main_lock);
+            int drc = hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why);
+            /* its decoder given back: a tile that could not get one
+             * tries again now, not after its retry time */
+            channels_decoder_freed();
+            if (drc < 0)
+                snprintf(err, cap, "the main stream's picture: %s", why);
+            else
+                rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
+            pthread_mutex_unlock(&g_main_lock);
+        }
+    }
+    free(k.data);
+    pthread_cond_destroy(&k.cv);
+    pthread_mutex_destroy(&k.lock);
+    atomic_fetch_sub(&inflight, 1);
+    return rc;
+}
+
+/* The recorder's own picture: the main stream's, else the tile's. `dec`
+ * >= 0: that decoder's (playback's), never the main stream's. */
+static int by_recorder(const vigil_config_t *c, int ch, int dec, const snapshot_size_t *sz, unsigned char **jpeg,
+                       size_t *len, unsigned *ow, unsigned *oh, char *err, size_t cap)
+{
+    char merr[200] = "";
+    if (dec < 0 && by_main(c, ch, sz, jpeg, len, ow, oh, merr, sizeof merr) == 0) return 0;
+    char nerr[200];
+    if (by_nvr(c, dec >= 0 ? dec : ch, dec < 0, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) return 0;
+    if (merr[0] && hal_caps()->dec_still) snprintf(err, cap, "%s; %s", merr, nerr);
+    else snprintf(err, cap, "%s", nerr);
+    return -1;
 }
 
 /* ---- from a local input ------------------------------------------------------------ */
@@ -397,16 +527,25 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
     pthread_mutex_lock(&g_onvif_lock);
     long none_for = !strcmp(g_nocam[ch].key, key) && g_nocam[ch].until > now ? (long)(g_nocam[ch].until - now) : 0;
     pthread_mutex_unlock(&g_onvif_lock);
-    if (dec >= 0)
+    /* the channel's own choice (cameras[].snapshot_source): camera, the
+     * camera's only; nvr, the recorder's first and the camera's when the
+     * recorder has none (a still decoder busy, no room), as a size does */
+    int rec_first = 0;
+    if (dec >= 0) {
         src = SNAPSHOT_NVR;
+    } else if (src == SNAPSHOT_AUTO) {
+        int own = snapshot_src(c->cameras[ch].snapshot_source);
+        if (own == SNAPSHOT_CAMERA) src = SNAPSHOT_CAMERA;
+        rec_first = own == SNAPSHOT_NVR;
+    }
     /* A size or a quality asked for: the decoder's picture first, the
      * only one that can be scaled or encoded here; the camera's (or a
      * local input's) as it is only without one. */
-    char nerr[160] = "";
-    int sized = sz && sz->asked, nvr_tried = 0;   /* the decoder asked once, not twice */
-    if (sized && src == SNAPSHOT_AUTO && dec < 0) {
+    char nerr[420] = "";
+    int sized = sz && sz->asked, nvr_tried = 0;   /* the recorder asked once, not twice */
+    if ((sized || rec_first) && src == SNAPSHOT_AUTO && dec < 0) {
         nvr_tried = 1;
-        if (by_nvr(c, ch, 1, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+        if (by_recorder(c, ch, -1, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
             snprintf(used, ucap, "nvr");
             return 0;
         }
@@ -452,7 +591,7 @@ static int take_cfg(const vigil_config_t *c, int ch, int dec, snapshot_src_t src
         snprintf(err + strlen(err), cap - strlen(err), "%s", nerr);
         return -1;
     }
-    if (!nvr_tried && by_nvr(c, dec >= 0 ? dec : ch, dec < 0, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
+    if (!nvr_tried && by_recorder(c, ch, dec, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) {
         snprintf(used, ucap, "nvr");
         return 0;
     }
@@ -738,6 +877,9 @@ static void run_job(job_t *j)
     char name[SNAP_NAME_MAX] = "", used[24], err[160], path[320];
     int status;
     int src = snapshot_src(c->snapshot.source);
+    /* a channel's own choice comes first (take_cfg reads it under auto) */
+    if (j->dec < 0 && j->ch >= 0 && j->ch < c->n_cameras && snapshot_src(c->cameras[j->ch].snapshot_source) > SNAPSHOT_AUTO)
+        src = SNAPSHOT_AUTO;
     int rc = save_cfg(c, j->ch, j->dec, j->at_ms, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, j->kind, name, sizeof name, used,
                       sizeof used, path, sizeof path, &status, err, sizeof err);
     if (rc < 0) vg_log("CAM%d: %s snapshot failed: %s", j->ch + 1, j->kind, err);

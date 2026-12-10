@@ -233,6 +233,8 @@ static int lent(int i) { return (atomic_load(&g_lent) >> i) & 1; }
 
 int channels_lent(int i) { return i >= 0 && i < 64 && lent(i); }
 
+void channels_decoder_freed(void) { atomic_fetch_add(&g_dec_frees, 1); }
+
 static void locks_init(void)
 {
     for (int i = 0; i < CHANNEL_MAX; ++i) {

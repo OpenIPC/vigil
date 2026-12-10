@@ -1322,6 +1322,17 @@ decoded ..."}`, both reasons); `502` the camera failed with `source=camera`;
 curl -s --digest -u admin:PASSWORD -o cam1.jpg "$NVR/api/v1/channels/1/snapshot.jpg"
 ```
 
+**The recorder's own picture** (`source=nvr`, and `auto` when the camera
+has none or the channel's `cameras[].snapshot_source` is `nvr`) is the
+main stream's latest keyframe decoded on the side, at the camera's full
+size, where the platform can (`hal_dec_still`: SigmaStar so far): a
+decoder and its share of the media memory taken for a moment and given
+back. It waits for the next keyframe when the session keeps none (up to 5
+s). Elsewhere, or without room for that decoder now, it is the picture the
+channel's tile decodes (the sub-stream in a grid). XM's cameras give
+their sub-stream's size as their own snapshot: a NETIP camera added by a
+search gets `snapshot_source: nvr`.
+
 **At a size**, as OpenIPC majestic's `image.jpg` (and the web port's
 [`/image.jpg`](web.md#snapshots-ptz)): `width`, `height` (pixels; one alone
 keeps the picture's shape) and `qfactor` (1..99; else `snapshot.quality`).

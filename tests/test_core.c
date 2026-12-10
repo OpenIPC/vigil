@@ -1775,6 +1775,8 @@ static void test_config_file(void)
     snprintf(c.cameras[1].record_sub, sizeof c.cameras[1].record_sub, "auto");
     snprintf(c.cameras[0].ai_push, sizeof c.cameras[0].ai_push, "auto");
     snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
+    snprintf(c.cameras[0].snapshot_source, sizeof c.cameras[0].snapshot_source, "auto");
+    snprintf(c.cameras[1].snapshot_source, sizeof c.cameras[1].snapshot_source, "nvr");
     c.cameras[1].addr.onvif_port = 8899;
     snprintf(c.cameras[1].addr.onvif_path, sizeof c.cameras[1].addr.onvif_path, "/onvif/device_service");
     snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");

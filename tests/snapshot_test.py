@@ -190,8 +190,54 @@ class Smtp(threading.Thread):
             c.close()
 
 
+class MainDone(Exception):
+    """main mode's checks ran: on to the result, like the full run."""
+
+
+def main_checks(api_port, web_port):
+    """The recorder's own picture at the main stream's size: its keyframe
+    decoded on the side (the generic platform's VIGIL_GENERIC_STILL makes
+    one at the stream's size), the channel's snapshot_source."""
+    st, hdr, b = req(api_port, "GET", "/api/v1/channels/1/snapshot.jpg?source=nvr", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "nvr" and jpeg_size(b) in ((640, 360), (-1, -1)),
+          "source=nvr: the main stream's keyframe decoded, 640x360 (%s %s %s)"
+          % (st, hdr.get("X-Vigil-Source"), jpeg_size(b)))
+    st, hdr, b = req(web_port, "GET", "/image.jpg?ch=1&width=320", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "nvr" and hdr.get("X-Vigil-Size") == "320x180" and
+          jpeg_size(b) in ((320, 180), (-1, -1)),
+          "/image.jpg?width=320: the main stream's picture scaled, 320x180 (%s %s %s)"
+          % (st, hdr.get("X-Vigil-Source"), hdr.get("X-Vigil-Size")))
+    st, hdr, b = req(web_port, "GET", "/image.jpg?ch=2&qfactor=40", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "nvr" and hdr.get("X-Vigil-Size") == "640x360",
+          "/image.jpg?qfactor=40 alone: encoded here, at full size (%s %s)" % (st, hdr.get("X-Vigil-Size")))
+    st, hdr, b = req(api_port, "GET", "/api/v1/channels/4/snapshot.jpg", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "nvr",
+          "CAM4 (refuses its own snapshot), auto: the recorder's picture instead (%s %s)"
+          % (st, hdr.get("X-Vigil-Source")))
+    # the channel's own choice: CAM1 set to nvr gives the recorder's picture on a plain request
+    st, cfg_hdr, cb = req(api_port, "GET", "/api/v1/config/cameras", basic())
+    cams = json.loads(cb) if st == 200 else []
+    if isinstance(cams, dict):
+        cams = cams.get("cameras", cams)
+    ok = st == 200 and isinstance(cams, list) and cams
+    if ok:
+        cams[0]["snapshot_source"] = "nvr"
+        st, _, b = req(api_port, "PUT", "/api/v1/config/cameras", basic(), json.dumps(cams).encode(),
+                       {"Content-Type": "application/json"})
+        ok = st == 200
+    check(ok, "CAM1's snapshot_source set to nvr (%s)" % st)
+    time.sleep(1)
+    st, hdr, b = req(api_port, "GET", "/api/v1/channels/1/snapshot.jpg", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "nvr",
+          "CAM1, a plain request: its own choice, the recorder's picture (%s %s)" % (st, hdr.get("X-Vigil-Source")))
+    st, hdr, b = req(api_port, "GET", "/api/v1/channels/2/snapshot.jpg", basic())
+    check(st == 200 and hdr.get("X-Vigil-Source") == "camera/netip",
+          "CAM2, auto: the camera's own as before (%s %s)" % (st, hdr.get("X-Vigil-Source")))
+
+
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
+    main_mode = len(sys.argv) > 3 and sys.argv[3] == "main"
     tmp = tempfile.mkdtemp(prefix="vigil-snap-", dir=os.getcwd())
     api_port, onvif_port, snap_port, web_port = free_port(), free_port(), free_port(), free_port()
     wsd_port = free_port(socket.SOCK_DGRAM)
@@ -241,6 +287,8 @@ def main():
         wait_port(p)
     log_path = os.path.join(tmp, "vigild.log")
     env = dict(os.environ, VIGIL_ONVIF_WSD_PORT=str(wsd_port))
+    if main_mode:
+        env["VIGIL_GENERIC_STILL"] = "1"      # the platform decodes a keyframe on the side
     vd = subprocess.Popen([vigild, "-f", cfg, "-t", "120"], stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
                           env=env)
     try:
@@ -257,6 +305,10 @@ def main():
         st2, _, _ = req(api_port, "POST", "/api/v1/users", basic(),
                          json.dumps({"name": "olga", "group": "lookers", "password": "olgapw"}).encode())
         check(st in (200, 201) and st2 in (200, 201), "user olga (live only)")
+
+        if main_mode:
+            main_checks(api_port, web_port)
+            raise MainDone()
 
         # ---- the camera's own JPEG, each way
         want = {1: "camera/netip", 2: "camera/netip", 3: "camera/netip", 5: "camera/onvif", 6: "camera/url"}
@@ -332,6 +384,20 @@ def main():
         for q in ("ch=" + "1" * 40, "width=" + "9" * 40, "width=-4294967295", "qfactor=-1"):
             st, _, b = req(web_port, "GET", "/image.jpg?" + q, basic())
             check(st == 400, "/image.jpg?%s...: too long, 400, not taken as absent (%s %s)" % (q[:10], st, b[:60]))
+        # a channel set to nvr with no recorder's picture here: the camera's still
+        st, _, cb = req(api_port, "GET", "/api/v1/config/cameras", basic())
+        cams = json.loads(cb) if st == 200 else []
+        if isinstance(cams, dict):
+            cams = cams.get("cameras", cams)
+        if isinstance(cams, list) and cams:
+            cams[1]["snapshot_source"] = "nvr"
+            st, _, _ = req(api_port, "PUT", "/api/v1/config/cameras", basic(), json.dumps(cams).encode(),
+                           {"Content-Type": "application/json"})
+        time.sleep(1)
+        st2, hdr, b = req(api_port, "GET", "/api/v1/channels/2/snapshot.jpg", basic())
+        check(st == 200 and st2 == 200 and hdr.get("X-Vigil-Source") == "camera/netip",
+              "CAM2 set to nvr, no recorder's picture here: the camera's still instead (%s %s %s)"
+              % (st, st2, hdr.get("X-Vigil-Source")))
         st, _, _ = req(web_port, "POST", "/image.jpg", basic())
         check(st == 405, "/image.jpg POST: 405 (%s)" % st)
         # this platform decodes nothing: a size falls back to the camera's own
@@ -451,6 +517,8 @@ def main():
         left = os.listdir(snapdir)
         check(st == 201 and old[0] not in left and old[1] in left,
               "max_mb 1: the oldest went to make room, the next one stayed")
+    except MainDone:
+        pass
     finally:
         vd.terminate()
         try:

@@ -549,6 +549,13 @@ static const schema_field_t camera_fields[] = {
       .live = 1, .label = "HTTP port",
       .help = "Its HTTP port, for snapshot_path and a hikvision camera's ISAPI (snapshots, PTZ, events, "
               "clock); 0: 80." },
+    { .key = "snapshot_source", ENUM(config_camera_t, snapshot_source, snapshot_sources), .def_str = "auto",
+      .live = 1, .label = "Snapshot source",
+      .help = "Where this channel's pictures come from. auto: the camera's own JPEG, else the recorder's; "
+              "camera: the camera's only; nvr: the recorder's own, the main stream's keyframe decoded at "
+              "its full size where the platform can (else the picture on screen). Cameras that give "
+              "their sub-stream's size as their snapshot (XM's) want nvr; a NETIP camera added by a "
+              "search gets it." },
     { .key = "record_main", ENUM(config_camera_t, record_main, rec_modes), .def_str = "auto", .live = 1,
       .label = "Main stream",
       .help = "Record Mode of its main stream. auto: by the schedule's Record week (a channel without one: "
@@ -640,8 +647,10 @@ static const schema_field_t snapshot_fields[] = {
               "recordings (/mnt/sda1/rec: /mnt/sda1/snapshots)." },
     { .key = "source", ENUM(config_snapshot_t, source, snapshot_sources), .def_str = "auto", .live = 1,
       .label = "Source",
-      .help = "auto: the camera's own JPEG (NETIP, ONVIF, cameras[].snapshot_path: full size), else the picture the "
-              "recorder decodes for the screen; camera; nvr (only a channel on screen has one)." },
+      .help = "Of the event pictures. auto: the camera's own JPEG (NETIP, ONVIF, cameras[].snapshot_path), "
+              "else the recorder's; camera; nvr: the recorder's own (the main stream's keyframe at its full "
+              "size where the platform decodes one on the side, else the picture on screen). A channel's "
+              "cameras[].snapshot_source, when not auto, comes first." },
     { .key = "max_mb", INT(config_snapshot_t, max_mb), .def_int = 1024, .min = 0, .max = 1000000, .live = 1,
       .label = "Space (MB)", .help = "The oldest snapshots go when they take more. 0: no limit." },
     { .key = "quality", INT(config_snapshot_t, quality), .def_int = 85, .min = 10, .max = 95, .live = 1,

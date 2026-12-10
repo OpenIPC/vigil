@@ -504,8 +504,20 @@ static void test_devices(void)
           !strcmp(cJSON_GetObjectItem(c2, "password")->valuestring, odd) &&
           !strcmp(cJSON_GetObjectItem(c2, "user")->valuestring, "u") && !cJSON_GetObjectItem(c2, "url"),
           "cameras_with %s", t);
+    cJSON *ss = cJSON_GetObjectItem(c2, "snapshot_source");
+    CHECK(cJSON_IsString(ss) && !strcmp(ss->valuestring, "nvr"),
+          "a NETIP camera added: the recorder's own snapshots (XM's are the sub-stream's size)");
     cJSON_Delete(arr);
     free(t);
+    {
+        cam_addr_t ra = cam_url("rtsp://h/live");
+        t = disc_cameras_with("[]", 1, &ra, "R");
+        arr = t ? cJSON_Parse(t) : NULL;
+        CHECK(arr && !cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "snapshot_source"),
+              "an RTSP camera added: its snapshot source left to the default (%s)", t ? t : "");
+        cJSON_Delete(arr);
+        free(t);
+    }
     na = cam_url("netip://h/");
     na.onvif_port = 8899;
     snprintf(na.onvif_path, sizeof na.onvif_path, "/onvif/device_service");

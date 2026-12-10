@@ -366,6 +366,11 @@ if(Python3_FOUND)
     add_test(NAME snapshot_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/snapshot_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # ... the recorder's own picture at the main stream's size (a keyframe
+    # decoded on the side) and each channel's snapshot_source.
+    add_test(NAME snapshot_main_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/snapshot_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264 main)
     # Configuration export and import between two vigild with keys of
     # their own, and the reset of vigil's settings, through the API.
     add_test(NAME backup_e2e
