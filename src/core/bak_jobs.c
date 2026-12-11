@@ -466,7 +466,7 @@ static int plan(slot_t *s, const bak_src_t *src)
         for (int k = 0; k < n; ++k) rows_add(&v, &rows[k]);
         free(rows);
     }
-    qsort(v.r, (size_t)v.n, sizeof *v.r, row_cmp);
+    if (v.n > 1) qsort(v.r, (size_t)v.n, sizeof *v.r, row_cmp);   /* none: v.r is NULL */
     bak_file_t cur = { 0 };
     uint64_t cur_seg = 0;                   /* the segment of cur's last row: another is another file */
     int have = 0, rc = 0;
