@@ -80,6 +80,35 @@ void vdec_h265_reset(vdec_h265_t *d)
     if (d) h265_reset(&d->ctx);
 }
 
+/* The first few runs that fail, kept for a look at what the core was
+ * given: /tmp/vigil-vdec-fail-N.regs (the register image pushed, then the
+ * one read back, 437 little-endian words each) and .au (the access unit),
+ * and a line in the log. While the decoder is being brought up on boards. */
+static void dump_failure(const vdec_h265_t *d, const h265_pic_t *p, const vc8kd_h265_in_t *in,
+                         const uint32_t *pushed, const uint32_t *pulled, const uint8_t *au, size_t len)
+{
+    static int n;
+    fprintf(stderr, "xiongmai: CAM%d decoder: POC %d (NAL %u, %u ref), %ux%u into %ux%u, %zu bytes\n", d->ch + 1,
+            (int)p->poc, p->nal_type, p->n_st_before + p->n_st_after + p->n_lt_curr, p->sps->width, p->sps->height,
+            in->out.w, in->out.h, len);
+    if (n >= 4) return;
+    char path[64];
+    snprintf(path, sizeof path, "/tmp/vigil-vdec-fail-%d.regs", n);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fwrite(pushed, 4, VC8KD_REGS, f);
+        fwrite(pulled, 4, VC8KD_REGS, f);
+        fclose(f);
+    }
+    snprintf(path, sizeof path, "/tmp/vigil-vdec-fail-%d.au", n);
+    f = fopen(path, "wb");
+    if (f) {
+        fwrite(au, 1, len, f);
+        fclose(f);
+    }
+    ++n;
+}
+
 /* The next NAL unit at or after *at in buf (Annex-B): its start and length
  * (without its start code), *at moved past it. 0 or -1 at the end. */
 static int next_nal(const uint8_t *buf, size_t len, size_t *at, const uint8_t **nal, size_t *n)
@@ -142,11 +171,14 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         in.out.h = b.h;
     }
     int rc = vc8kd_h265_regs(regs, &in, d->tab.map, d->tab.phys);
+    uint32_t pushed[VC8KD_REGS];
     if (rc == 0) {
         d->mem.flush(&d->tab, VC8KD_TAB_SIZE);
+        memcpy(pushed, regs, sizeof pushed);
         /* the QEMU model tells instances apart by the tile table's address,
          * which is already the channel's own (swreg167) */
         rc = vc8kd_run(regs);
+        if (rc < 0) dump_failure(d, p, &in, pushed, regs, au, len);
     }
     if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
     vo_video_unlock();

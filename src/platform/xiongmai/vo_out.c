@@ -275,7 +275,20 @@ static void cur_output(unsigned w, unsigned h);
 /* The part of its tile a channel covers. The VO cannot crop: fill fits. */
 static vg_rect_t tile_window(const tile_t *t)
 {
-    return aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+    vg_rect_t w = aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+    /* The decoder's post-processor writes the window's size: on an
+     * NBD88X09S-KL it broke off pictures 426 wide (3x3) or 180 and 540 high
+     * (1+7), and ran into timeouts, where 640x360 and 320x180 came out
+     * whole. The window is cut to a multiple of 16 across and 8 down,
+     * centred in what it would have been. */
+    int aw = w.w & ~15, ah = w.h & ~7;
+    if (aw >= 16 && ah >= 8) {
+        w.x += (w.w - aw) / 2 & ~1;
+        w.y += (w.h - ah) / 2 & ~1;
+        w.w = aw;
+        w.h = ah;
+    }
+    return w;
 }
 
 /* Channel ch enabled and shown, so a decoder can take its buffers; a
