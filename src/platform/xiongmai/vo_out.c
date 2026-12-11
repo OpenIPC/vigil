@@ -66,9 +66,10 @@ struct vo_edid {
 };
 _Static_assert(sizeof(struct vo_edid) == 0x24c, "open_vo's EDID record is the ioctl's size");
 
-/* The cursor plane: 32 x 32 ARGB1555 held in the VO's registers, placed
- * in the output's pixels (it is not scaled with the layers). A 0 pixel is
- * transparent: open_vo sets bit 15, which hides it. */
+/* The cursor plane: up to 32 x 32 ARGB1555 held in the VO's registers,
+ * placed in the output's pixels (it is not scaled with the layers), its
+ * rows as long as its window is wide. A 0 pixel is transparent: open_vo
+ * sets bit 15, which hides it. */
 #define CUR_SIDE 32
 
 #define INTF_VGA  0x04u
@@ -151,6 +152,8 @@ static struct {
     int      pend;                          /* a move or show not on the plane yet (atomic) */
     unsigned sx, sy;                        /* the output (0 x 0: none) */
     int      cw, ch;                        /* the arrow's size there */
+    uint16_t pic[CUR_SIDE * CUR_SIDE];      /* that arrow, ARGB1555, 32 pixels a row */
+    int      packed;                        /* the row length on the plane; 0: none */
 } g_cur;
 
 /* The colour controls (Display -> Picture), kept across output modes:
@@ -591,54 +594,76 @@ int hal_display_set_picture(const vg_picture_t *p)
 
 /* ---- the pointer ----------------------------------------------------------------- */
 
-/* The arrow at the output's scale, put on the plane. g_clock held. 0 or -1. */
-static int cur_upload(void)
+/* The arrow at the output's scale (into g_cur.pic, 32 pixels a row), as
+ * the plane will show it. g_clock held. */
+static void cur_scale(void)
 {
-    uint16_t bmp[CUR_SIDE * CUR_SIDE];
     unsigned cw = (unsigned)g_cur.w * g_cur.sx / g_w, ch = (unsigned)g_cur.h * g_cur.sy / g_h;
+    cw = (cw + 1) & ~1u;                        /* rows of whole 32-bit words */
     if (cw > CUR_SIDE) cw = CUR_SIDE;
     if (ch > CUR_SIDE) ch = CUR_SIDE;
-    if (!cw) cw = 1;
+    if (cw < 2) cw = 2;
     if (!ch) ch = 1;
-    memset(bmp, 0, sizeof bmp);
+    memset(g_cur.pic, 0, sizeof g_cur.pic);
     for (unsigned y = 0; y < ch; ++y)
         for (unsigned x = 0; x < cw; ++x) {
             uint32_t s = g_cur.argb[(y * (unsigned)g_cur.h / ch) * CUR_SIDE + x * (unsigned)g_cur.w / cw];
             if (s >> 24 < 128) continue;
             uint16_t p = (uint16_t)((s >> 9 & 0x7c00) | (s >> 6 & 0x03e0) | (s >> 3 & 0x001f));
-            bmp[y * CUR_SIDE + x] = p ? p : 1;         /* 0 would be transparent: black is 1 */
+            g_cur.pic[y * CUR_SIDE + x] = p ? p : 1;   /* 0 would be transparent: black is 1 */
         }
+    g_cur.cw = (int)cw;
+    g_cur.ch = (int)ch;
+    g_cur.packed = 0;                           /* to be put on the plane again */
+}
+
+/* The bitmap on the plane, its rows `w` pixels long: the plane reads them
+ * as long as its window is wide (on the NBD88X09S-KL a 32-pixel row with an
+ * 18-pixel window garbled the arrow). g_clock held. 0 or -1. */
+static int cur_pack(unsigned w)
+{
+    uint16_t bmp[CUR_SIDE * CUR_SIDE];
+    memset(bmp, 0, sizeof bmp);
+    for (int y = 0; y < g_cur.ch; ++y) memcpy(bmp + y * w, g_cur.pic + y * CUR_SIDE, w * 2);
     uint32_t r[21];
     memset(r, 0, sizeof r);
     r[4] = (uint32_t)(uintptr_t)bmp;
-    r[5] = sizeof bmp;
-    g_cur.cw = (int)cw;
-    g_cur.ch = (int)ch;
-    if (ioctl(g_fd, VO_CUR_PIC, r) == 0) return 0;
-    fprintf(stderr, "xiongmai: the pointer's picture: %s\n", strerror(errno));
-    return -1;
+    r[5] = (uint32_t)(w * (unsigned)g_cur.ch * 2 + 3) & ~3u;
+    if (ioctl(g_fd, VO_CUR_PIC, r) != 0) {
+        fprintf(stderr, "xiongmai: the pointer's picture: %s\n", strerror(errno));
+        g_cur.packed = 0;
+        return -1;
+    }
+    g_cur.packed = (int)w;
+    return 0;
 }
 
-/* The pointer where it is now, on or off. The plane reads its bitmap 32
- * pixels a row whatever the window, so near the right or bottom edge the
- * window is cut down: the arrow is clipped there and its tip stays on the
- * pointer (open_vo would otherwise move a window that runs past the width
- * back inside it). g_clock held. 0 or -1. */
+/* The pointer where it is now, on or off. Near the right or bottom edge the
+ * window is cut down, and the bitmap packed at the narrower width: the
+ * arrow is clipped there and its tip stays on the pointer (open_vo would
+ * move a window that runs past the width back inside it). The effect
+ * word's +0x902c byte is the plane's opacity: with 0 nothing shows.
+ * g_clock held. 0 or -1. */
 static int cur_put(void)
 {
     if (g_fd < 0 || !g_cur.w || !g_cur.sx || !g_cur.sy) return 0;
-    uint32_t r[21], x, y;
+    uint32_t r[21], x, y, w, h;
     x = (uint32_t)__atomic_load_n(&g_cur.x, __ATOMIC_RELAXED) * g_cur.sx / g_w;
     y = (uint32_t)__atomic_load_n(&g_cur.y, __ATOMIC_RELAXED) * g_cur.sy / g_h;
-    if (x >= g_cur.sx) x = g_cur.sx - 1;
+    if (x >= g_cur.sx - 1) x = g_cur.sx - 2;
     if (y >= g_cur.sy) y = g_cur.sy - 1;
+    w = (uint32_t)g_cur.cw < g_cur.sx - x ? (uint32_t)g_cur.cw : (g_cur.sx - x) & ~1u;
+    h = (uint32_t)g_cur.ch < g_cur.sy - y ? (uint32_t)g_cur.ch : g_cur.sy - y;
+    int rc = 0;
+    if ((uint32_t)g_cur.packed != w) rc = cur_pack(w);
     memset(r, 0, sizeof r);
     r[4] = 0;                                   /* ARGB1555 */
     r[5] = x;
     r[6] = y;
-    r[7] = (uint32_t)g_cur.cw < g_cur.sx - x ? (uint32_t)g_cur.cw : g_cur.sx - x;
-    r[8] = (uint32_t)g_cur.ch < g_cur.sy - y ? (uint32_t)g_cur.ch : g_cur.sy - y;
-    int rc = ioctl(g_fd, VO_CUR_ATTR, r);
+    r[7] = w;
+    r[8] = h;
+    r[9] = 0xff00;                              /* opaque */
+    rc |= ioctl(g_fd, VO_CUR_ATTR, r);
     memset(r, 0, sizeof r);
     rc |= ioctl(g_fd, __atomic_load_n(&g_cur.on, __ATOMIC_RELAXED) ? VO_CUR_ON : VO_CUR_OFF, r);
     return rc ? -1 : 0;
@@ -662,7 +687,8 @@ static void cur_output(unsigned w, unsigned h)
     g_cur.sx = w;
     g_cur.sy = h;
     if (w && g_cur.w) {
-        if (cur_upload() == 0) cur_put();
+        cur_scale();
+        cur_put();
     } else if (!w && g_cur.w && g_fd >= 0) {
         uint32_t r[21];
         memset(r, 0, sizeof r);
@@ -684,7 +710,10 @@ int vo_cursor_create(const uint32_t *argb, int w, int h)
     __atomic_store_n(&g_cur.y, (int)g_h / 2, __ATOMIC_RELAXED);
     __atomic_store_n(&g_cur.on, 0, __ATOMIC_RELAXED);
     int rc = 0;
-    if (g_cur.sx) rc = cur_upload() || cur_put() ? -1 : 0;
+    if (g_cur.sx) {
+        cur_scale();
+        rc = cur_put();
+    }
     if (rc) {
         uint32_t r[21];
         memset(r, 0, sizeof r);

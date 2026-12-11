@@ -29,8 +29,12 @@ the tiles are black. What `open_vo` allows, for the decoder to come:
   layout sets the whole video layer up again.
 
 The UI has two cached MMZ blocks, flushed before they are shown. The mouse
-pointer is on the VO's cursor plane (32x32 ARGB1555, in the output's pixels),
-scaled with the output mode, so it moves without the UI being redrawn.
+pointer is on the VO's cursor plane (up to 32x32 ARGB1555, in the output's
+pixels), scaled with the output mode, so it moves without the UI being
+redrawn. The plane reads the bitmap's rows as long as its window is wide,
+and shows nothing until its opacity (the effect word's +0x902c byte) is
+set; near the right and bottom edges the window is cut down and the bitmap
+packed again, so the arrow's tip reaches the last pixel.
 
 Display → Picture sets `open_vo`'s colour controls (luma, contrast, hue,
 saturation) on HDMI and VGA alike; sharpness is not there. Until a setting
