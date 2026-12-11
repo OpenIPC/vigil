@@ -2,7 +2,17 @@
 /* netip_srv.c — vigild as a NETIP device (see netip_srv.h).
  *
  * The protocol as XM's documents give it (netip_proto.h) and as XM
- * devices behave towards their clients:
+ * devices behave towards their clients. Its sources, besides XM's 2013
+ * protocol document (DVRIP/NETIP 1.0, which has none of the analytics):
+ * XM's NetSDK of 2020 (netsdk.h: SDK_SearchByTimeResult for 1444, the
+ * file subtype letters, the event and capability names) and the NetSdk of
+ * XM's VMS client (2024-25: the 1362 channel abilities, OPBreviaryPic's
+ * replies, SetIntelligentType's names, the AlarmInfo names it knows), both
+ * read as binaries; OpenIPC/majestic#375 for OPIntelAnalysePushImg's
+ * records; OpenIPC/vigil#60's stock captures (OPSCalendar's Mask, the
+ * 2062 claim). Inferred, not seen on the wire: the 0x1FE frame of
+ * OPBreviaryPic's pictures (how VMS reads them) and 1444's nibble order.
+ * As XM devices behave:
  *   - login (1000) with the 8-character hash of the password; the reply
  *     says "DeviceType " (with the space: python-dvr reads that key),
  *     the channels and the keepalive interval;
@@ -112,6 +122,9 @@
 #define TOLD_MAX     64
 #define ALARMS_Q     16                 /* AlarmInfo pushes waiting for a connection's thread */
 #define AIQ_MAX      8                  /* AI push records waiting for one (the oldest dropped) */
+#define AIQ_BYTES    (6u << 20)         /* ... their bytes at most, a connection */
+#define AIQ_ALL      (24u << 20)        /* ... and all connections' together: a recorder's RAM is small */
+#define AIQ_BURST    2                  /* records sent a turn of the connection's loop */
 #define AI_CHUNK     (32u << 10)        /* a record's bytes a 2064 message, the rest in the next */
 #define PTZ_HOLD     10000              /* ms a started PTZ move runs without its stop: XM's
                                          * clients send the stop when the button is let go */
@@ -190,10 +203,12 @@ typedef struct {
      * (AI_SUB_*) and the pictures (ImgTypeMsk: 1 whole, 2 target); a
      * second connection that claimed a session's pushes; the records
      * waiting for this connection's thread. */
-    uint8_t         ai_k[CHANNEL_MAX], ai_m[CHANNEL_MAX];
+    uint8_t         ai_k[CHANNEL_MAX], ai_m[CHANNEL_MAX][3];   /* ai_m: per kind (plate, human, face) */
     int             ai_claim;
     struct { uint8_t *b; size_t n; } aq[AIQ_MAX];
     int             aq_n;
+    size_t          aq_bytes;
+    int             aq_sending;             /* aq[0] is being sent: not to be dropped */
     time_t          fq_from;
 } conn_t;
 
@@ -206,6 +221,7 @@ static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1,
 static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
 static int             g_platesub = -1; /* the plate hub's: PlateDetect */
 static int             g_shotsub = -1;  /* ai_img's: OPIntelAnalysePushImg */
+static size_t          g_aq_all;        /* the AI records waiting in all queues, bytes (under g_lock) */
 static atomic_int      g_plates_seen;   /* a confirmed plate read since the server started */
 static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
@@ -1812,21 +1828,36 @@ static unsigned ai_sub_of(ai_kind_t k)
     return k == AI_KIND_PLATE ? AI_SUB_PLATE : k == AI_KIND_HUMAN ? AI_SUB_HUMAN : k == AI_KIND_FACE ? AI_SUB_FACE : 0;
 }
 
+/* ai_m's index of AI_SUB_* bit `k`. */
+static int ai_ix(unsigned k) { return k == AI_SUB_PLATE ? 0 : k == AI_SUB_HUMAN ? 1 : 2; }
+
+/* Under g_lock: queue entry `i` of `c` freed and taken out. */
+static void ai_unqueue(conn_t *c, int i)
+{
+    free(c->aq[i].b);
+    c->aq_bytes -= c->aq[i].n;
+    g_aq_all -= c->aq[i].n;
+    memmove(&c->aq[i], &c->aq[i + 1], sizeof c->aq[0] * (size_t)(c->aq_n - i - 1));
+    --c->aq_n;
+}
+
 /* Under g_lock: a copy of record `b` into `c`'s queue (the oldest dropped
  * when it is full). */
 static void ai_enqueue(conn_t *c, const uint8_t *b, size_t n)
 {
+    /* room: this connection's oldest go first; past what all may hold, the new one is not kept */
+    int first = c->aq_sending ? 1 : 0;
+    while (c->aq_n > first && (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > AIQ_ALL))
+        ai_unqueue(c, first);
+    if (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > AIQ_ALL) return;
     uint8_t *x = malloc(n);
     if (!x) return;
     memcpy(x, b, n);
-    if (c->aq_n == AIQ_MAX) {
-        free(c->aq[0].b);
-        memmove(&c->aq[0], &c->aq[1], sizeof c->aq[0] * (AIQ_MAX - 1));
-        --c->aq_n;
-    }
     c->aq[c->aq_n].b = x;
     c->aq[c->aq_n].n = n;
     ++c->aq_n;
+    c->aq_bytes += n;
+    g_aq_all += n;
     wake(c);
 }
 
@@ -1848,10 +1879,11 @@ static void on_shot(void *user, int ch, const ai_shot_t *sh)
     (void)user;
     unsigned k = ai_sub_of(sh->meta.kind);
     if (!k || ch < 0 || ch >= CHANNEL_MAX || sh->meta.unconfirmed) return;
+    int ix = ai_ix(k);
     pthread_mutex_lock(&g_lock);
     int want = 0;
     for (int i = 0; i < CONN_MAX; ++i)
-        if (g_conn[i].used && !g_conn[i].done && g_conn[i].session && (g_conn[i].ai_k[ch] & k)) want |= g_conn[i].ai_m[ch];
+        if (g_conn[i].used && !g_conn[i].done && g_conn[i].session && (g_conn[i].ai_k[ch] & k)) want |= g_conn[i].ai_m[ch][ix];
     pthread_mutex_unlock(&g_lock);
     if (!want) return;
     size_t fl = 0, tl = 0;
@@ -1861,8 +1893,8 @@ static void on_shot(void *user, int ch, const ai_shot_t *sh)
         conn_t *c = &g_conn[i];
         if (!c->used || c->done || !c->session || !(c->ai_k[ch] & k) || !(c->perms & PERM_LIVE)) continue;
         conn_t *d = ai_dest(c);
-        if (full && (c->ai_m[ch] & 1)) ai_enqueue(d, full, fl);
-        if (tgt && (c->ai_m[ch] & 2)) ai_enqueue(d, tgt, tl);
+        if (full && (c->ai_m[ch][ix] & 1)) ai_enqueue(d, full, fl);
+        if (tgt && (c->ai_m[ch][ix] & 2)) ai_enqueue(d, tgt, tl);
     }
     pthread_mutex_unlock(&g_lock);
     free(full);
@@ -1873,15 +1905,22 @@ static void on_shot(void *user, int ch, const ai_shot_t *sh)
  * messages of AI_CHUNK bytes at most, the rest in the next. -1: gone. */
 static int ai_send(conn_t *c)
 {
-    for (;;) {
+    for (int sent = 0;; ++sent) {
         pthread_mutex_lock(&g_lock);
         if (!c->aq_n) {
             pthread_mutex_unlock(&g_lock);
             return 0;
         }
+        if (sent == AIQ_BURST || atomic_load(&g_stop) || atomic_load(&c->kill)) {
+            /* the rest next turn: the requests and the other streams between */
+            wake(c);
+            pthread_mutex_unlock(&g_lock);
+            return 0;
+        }
         uint8_t *b = c->aq[0].b;
         size_t n = c->aq[0].n;
-        memmove(&c->aq[0], &c->aq[1], sizeof c->aq[0] * (size_t)(--c->aq_n));
+        c->aq[0].b = NULL;                      /* sent from here: its bytes still counted until freed */
+        c->aq_sending = 1;
         uint32_t sess = c->owner ? c->owner : c->session;
         pthread_mutex_unlock(&g_lock);
         int rc = 0;
@@ -1893,6 +1932,10 @@ static int ai_send(conn_t *c)
             rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, b + at, part) < 0 ? -1 : 0;
         }
         free(b);
+        pthread_mutex_lock(&g_lock);
+        ai_unqueue(c, 0);
+        c->aq_sending = 0;
+        pthread_mutex_unlock(&g_lock);
         if (rc < 0) return -1;
     }
 }
@@ -1900,8 +1943,7 @@ static int ai_send(conn_t *c)
 /* Under g_lock: the queue emptied (the connection ends). */
 static void ai_drop(conn_t *c)
 {
-    for (int i = 0; i < c->aq_n; ++i) free(c->aq[i].b);
-    c->aq_n = 0;
+    while (c->aq_n) ai_unqueue(c, 0);
     memset(c->ai_k, 0, sizeof c->ai_k);
 }
 
@@ -1919,22 +1961,29 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     pthread_mutex_lock(&g_lock);
     if (claim) {
         int ret = 100;
-        if (!c->session && !c->owner) {
+        if (!c->session && (!c->owner || c->ai_claim)) {
             uint32_t s = h->session;
             const char *js = jstr(req, "SessionID");
             if (js) netip_session_parse(js, &s);
             conn_t *o = session_conn(s);
             if (!o || o->peer != c->peer) ret = 105;
+            else if (!(o->perms & PERM_LIVE)) ret = 107;
             else {
+                /* one connection takes a session's pushes: the last to claim them */
+                for (int i = 0; i < CONN_MAX; ++i)
+                    if (&g_conn[i] != c && g_conn[i].used && g_conn[i].ai_claim && g_conn[i].owner == s) g_conn[i].ai_claim = 0;
                 c->owner = s;
                 c->perms = o->perms;
                 c->ai_claim = 1;
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
         } else if (c->session) {
-            ret = 100;                          /* the logged-in connection: its pushes are its own anyway */
+            /* the logged-in connection: the pushes come back to it */
+            for (int i = 0; i < CONN_MAX; ++i)
+                if (g_conn[i].used && g_conn[i].ai_claim && g_conn[i].owner == c->session) g_conn[i].ai_claim = 0;
+        } else {
+            ret = 103;                          /* a connection already carrying live view or playback */
         }
-        if (ret == 100 && !(c->perms & PERM_LIVE)) ret = 107;
         pthread_mutex_unlock(&g_lock);
         if (ret != 100) vg_log("netip server: %s: AI push claim refused (Ret %d)", c->peer_s, ret);
         if (reply_ret(c, h, "", ret) < 0) return -1;
@@ -1950,7 +1999,7 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (ret == 100) {
         if (!strcasecmp(opr, "Start")) {
             c->ai_k[ch] |= (uint8_t)k;
-            c->ai_m[ch] = (uint8_t)(mask ? mask : 1);
+            c->ai_m[ch][ai_ix(k)] = (uint8_t)(mask ? mask : 1);
         } else if (!strcasecmp(opr, "Stop")) {
             c->ai_k[ch] &= (uint8_t)~k;
         } else if (strcasecmp(opr, "Request")) {
@@ -1971,7 +2020,9 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 enum { XD_MOTION, XD_HUMAN, XD_FACE, XD_CAR, XD_N };
 static const char *const k_xd[XD_N] = { "Detect.MotionDetect", "Detect.HumanDetection", "Detect.FaceDetection",
                                         "Detect.CarShapeDetection" };
-/* the CH_EV_* each one carries */
+/* XM's HumanDetection holds the tripwire and perimeter rules (PedRule),
+ * which vigil has as line and intrusion events: its kind carries those
+ * bits as well as CH_EV_HUMAN. */
 static const unsigned k_xd_ev[XD_N] = { CH_EV_MOTION, CH_EV_HUMAN | CH_EV_LINE | CH_EV_INTRUSION, CH_EV_FACE,
                                         CH_EV_VEHICLE };
 
@@ -1992,6 +2043,10 @@ static int xd_of(const char *name, int *ch)
     return -1;
 }
 
+/* XM's motion grid is 22 columns (Region's hex rows); a camera's wider one
+ * (ONVIF's, up to 32) cannot be said in it and is left out, not cut. */
+#define XD_COLS 22
+
 /* XM's shape of kind `k`, to be filled by det_netip_apply: the motion grid's
  * rows, the rule slots (a line or a field each). */
 static cJSON *xd_template(int k, const det_caps_t *caps)
@@ -2001,7 +2056,7 @@ static cJSON *xd_template(int k, const det_caps_t *caps)
     cJSON_AddBoolToObject(o, "Enable", 0);
     if (k == XD_MOTION) {
         cJSON_AddNumberToObject(o, "Level", 3);
-        cJSON *reg = cJSON_AddArrayToObject(o, "Region");
+        cJSON *reg = caps->cols <= XD_COLS ? cJSON_AddArrayToObject(o, "Region") : NULL;
         for (int r = 0; reg && r < caps->rows; ++r) cJSON_AddItemToArray(reg, cJSON_CreateString("0x00000000"));
     } else if (k == XD_HUMAN) {
         cJSON_AddNumberToObject(o, "Sensitivity", 2);
@@ -2035,54 +2090,109 @@ static cJSON *xd_get(conn_t *c, int k, int ch)
     return o;
 }
 
-/* The client's object for kind `k` over what the camera has now: only that
- * kind's switches, sensitivity, grid and rules change. */
+/* Whether XM's PedRule `rules` can be written as vigil writes rules: the
+ * lines first, then the fields, then the empty slots; one switch for all
+ * the lines and one for all the fields. A camera's own layout outside
+ * that is refused, not rewritten. */
+static int xd_rules_fit(const cJSON *rules, const det_set_t *in, char *why, size_t cap)
+{
+    int phase = 0, nl = 0, nf = 0, len = -1, fen = -1;
+    const cJSON *r;
+    cJSON_ArrayForEach(r, rules) {
+        const cJSON *t = cJSON_GetObjectItemCaseSensitive(r, "RuleType");
+        int type = cJSON_IsNumber(t) ? t->valueint : 0, en = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "Enable"));
+        const cJSON *pts = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(r, "RuleLine"), "Pts");
+        const cJSON *pn = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(r, "RuleRegion"), "PtsNum");
+        int used = type == 0 ? (jint(pts, "StartX", 0) || jint(pts, "StopX", 0) || jint(pts, "StartY", 0) ||
+                                jint(pts, "StopY", 0))
+                             : cJSON_IsNumber(pn) && pn->valueint > 0;
+        if (!used) {
+            if (en) { snprintf(why, cap, "a rule switched on with no line or field"); return 0; }
+            phase = 2;
+            continue;
+        }
+        if (phase == 2 || (type == 0 && phase == 1)) { snprintf(why, cap, "the rules are not lines first, then fields"); return 0; }
+        if (type == 0) {
+            if (len >= 0 && len != en) { snprintf(why, cap, "the lines are not all on or all off"); return 0; }
+            len = en;
+            ++nl;
+        } else {
+            phase = 1;
+            if (fen >= 0 && fen != en) { snprintf(why, cap, "the fields are not all on or all off"); return 0; }
+            fen = en;
+            ++nf;
+        }
+    }
+    if (nl != in->n_lines || nf != in->n_fields) { snprintf(why, cap, "more lines or fields than the camera takes, or one it cannot read"); return 0; }
+    return 1;
+}
+
+typedef struct {
+    int          k;
+    const cJSON *v;
+} xd_ctx_t;
+
+/* det_update's merge: the client's object for kind `k` over what the
+ * camera has now (read under the channel's lock): only the switches,
+ * sensitivity, grid and rules the object holds change. */
+static int xd_merge(void *ctx, const det_caps_t *caps, det_set_t *want, char *why, size_t cap)
+{
+    const xd_ctx_t *x = ctx;
+    int k = x->k;
+    const cJSON *v = x->v;
+    det_set_t in;
+    det_caps_t icaps;
+    memset(&in, 0, sizeof in);
+    det_netip_parse(k == XD_MOTION ? v : NULL, k == XD_HUMAN ? v : NULL, k == XD_FACE ? v : NULL, k == XD_CAR ? v : NULL,
+                    NULL, &icaps, &in);
+    unsigned main = k == XD_MOTION ? CH_EV_MOTION : k == XD_HUMAN ? CH_EV_HUMAN : k == XD_FACE ? CH_EV_FACE : CH_EV_VEHICLE;
+    if (cJSON_GetObjectItemCaseSensitive(v, "Enable")) want->enabled = (want->enabled & ~main) | (in.enabled & main);
+    if (k == XD_MOTION) {
+        if (in.sens[0] >= 0) want->sens[0] = in.sens[0];
+        if (cJSON_GetObjectItemCaseSensitive(v, "Region")) {
+            if (caps->cols > XD_COLS) {
+                snprintf(why, cap, "the camera's grid is %d columns, wider than XM's %d", caps->cols, XD_COLS);
+                return -1;
+            }
+            for (int r = 0; r < icaps.rows && r < caps->rows; ++r) want->grid[r] = in.grid[r];
+        }
+    } else if (k == XD_HUMAN) {
+        if (in.sens[1] >= 0) want->sens[1] = in.sens[1];
+        const cJSON *rules = cJSON_GetObjectItemCaseSensitive(v, "PedRule");
+        if (cJSON_IsArray(rules)) {
+            if (!xd_rules_fit(rules, &in, why, cap)) return -1;
+            want->n_lines = in.n_lines;
+            memcpy(want->lines, in.lines, sizeof want->lines);
+            want->n_fields = in.n_fields;
+            memcpy(want->fields, in.fields, sizeof want->fields);
+            unsigned rb = CH_EV_LINE | CH_EV_INTRUSION;
+            want->enabled = (want->enabled & ~rb) | (in.enabled & rb);
+        }
+    }
+    return 0;
+}
+
 static int xd_set(conn_t *c, int k, int ch, const cJSON *v, char *why, size_t cap)
 {
     if (!cJSON_IsObject(v)) {
         snprintf(why, cap, "no %s object", k_xd[k]);
         return 103;
     }
-    det_info_t *cur = malloc(sizeof *cur), *out = malloc(sizeof *out);
-    det_set_t *in = malloc(sizeof *in);
-    det_caps_t *icaps = malloc(sizeof *icaps);
-    int ret = 103;
-    if (!cur || !out || !in || !icaps) goto done;
-    if (det_read(ch, cur) != 0 || cur->state != DET_READY || !(cur->caps.supported & k_xd_ev[k])) {
-        snprintf(why, cap, "%s", cur->error[0] ? cur->error : "the camera has no such detection");
-        ret = 607;
-        goto done;
-    }
-    memset(in, 0, sizeof *in);
-    det_netip_parse(k == XD_MOTION ? v : NULL, k == XD_HUMAN ? v : NULL, k == XD_FACE ? v : NULL, k == XD_CAR ? v : NULL,
-                    NULL, icaps, in);
-    det_set_t want = cur->set;
-    unsigned mine = k_xd_ev[k];
-    want.enabled = (want.enabled & ~mine) | (in->enabled & mine);
-    if (k == XD_MOTION) {
-        if (in->sens[0] >= 0) want.sens[0] = in->sens[0];
-        if (icaps->rows > 0) memcpy(want.grid, in->grid, sizeof want.grid);
-    } else if (k == XD_HUMAN) {
-        if (in->sens[1] >= 0) want.sens[1] = in->sens[1];
-        if (icaps->max_lines > 0 || icaps->max_fields > 0) {
-            want.n_lines = in->n_lines;
-            memcpy(want.lines, in->lines, sizeof want.lines);
-            want.n_fields = in->n_fields;
-            memcpy(want.fields, in->fields, sizeof want.fields);
-        }
-    }
+    det_info_t *out = malloc(sizeof *out);
+    if (!out) return 103;
+    xd_ctx_t x = { k, v };
     oplog_actor(c->user, "netip", c->peer_s);
-    if (det_write(ch, &want, out) != 0) {
+    int ret = 100;
+    if (det_update(ch, xd_merge, &x, out) != 0) {
         snprintf(why, cap, "%s", out->error[0] ? out->error : "not written");
-        goto done;
+        ret = out->state == DET_READY ? 103 : 607;
+    } else if (out->verified == 0) {
+        /* XM has no answer for written but read back otherwise: the write
+         * stands (100), the difference is logged */
+        vg_log("netip server: %s: %s.[%d] written, the camera reads back otherwise: %s", c->peer_s, k_xd[k], ch,
+               out->mismatch);
     }
-    if (out->verified == 0) snprintf(why, cap, "written, read back otherwise: %s", out->mismatch);
-    ret = 100;
-done:
-    free(cur);
     free(out);
-    free(in);
-    free(icaps);
     return ret;
 }
 
@@ -2112,20 +2222,32 @@ static int do_set(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 
 /* ---- each channel's camera's abilities (1362, as VMS asks an NVR) -------------------------- */
 
-/* What vigil knows of channel `ch`'s camera, without waiting on it: the
- * detection (det_poll, a read queued when none was done yet) and talk. */
-static void chan_caps(int ch, unsigned *det, int *talk)
+#define CAPS_WAIT_MS 3000               /* a reply waits this long at most for cameras not asked yet */
+
+/* What vigil knows of channel `ch`'s camera: the detection (det_poll) and
+ * talk. One not asked yet is asked (a read queued, talk's probe) and
+ * waited for while *budget_ms lasts, so that a client asking once after
+ * vigild started is not told "no" for a camera that has it. */
+static void chan_caps(int ch, unsigned *det, int *talk, int *budget_ms)
 {
     det_info_t *i = malloc(sizeof *i);
-    *det = 0;
-    if (i) {
-        det_poll(ch, i);
-        if (i->state == DET_IDLE) det_request_read(ch);
-        if (i->state == DET_READY) *det = i->caps.supported;
-        free(i);
-    }
     talk_info_t t;
-    *talk = talk_info(ch, &t, 1) == 0 && t.state == TALK_READY;
+    *det = 0;
+    *talk = 0;
+    if (!i) return;
+    det_poll(ch, i);
+    if (i->state == DET_IDLE) det_request_read(ch);
+    int tk = talk_info(ch, &t, 1);
+    while (*budget_ms > 0 && (i->state == DET_IDLE || i->state == DET_BUSY ||
+                              (tk == 0 && (t.state == TALK_UNKNOWN || t.state == TALK_PROBING)))) {
+        usleep(100 * 1000);
+        *budget_ms -= 100;
+        det_poll(ch, i);
+        tk = talk_info(ch, &t, 0);
+    }
+    if (i->state == DET_READY) *det = i->caps.supported;
+    *talk = tk == 0 && t.state == TALK_READY;
+    free(i);
 }
 
 /* ChannelSystemFunction@<key>'s value for one channel: 1, 0. */
@@ -2183,10 +2305,11 @@ static int do_chan_ability(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         return reply_ret(c, h, name, 607);
     }
     cJSON *a = cJSON_CreateArray();
+    int budget = CAPS_WAIT_MS;
     for (int ch = 0; a && ch < channels_count(); ++ch) {
         unsigned det;
         int talk;
-        chan_caps(ch, &det, &talk);
+        chan_caps(ch, &det, &talk, &budget);
         cJSON_AddItemToArray(a, sysfn ? chan_sysfn(det, talk) : cJSON_CreateNumber(chan_key(key, det, talk)));
     }
     cJSON *o = answer(c, name, 100);
@@ -2628,44 +2751,103 @@ static char pic_letter(ai_kind_t k)
     return k == AI_KIND_PLATE ? 'N' : k == AI_KIND_HUMAN ? 'U' : k == AI_KIND_FACE ? 'F' : k == AI_KIND_VEHICLE ? 'T' : 'A';
 }
 
-/* Camera `ch`'s detections with a picture in [from, to), oldest first,
+/* The next local midnight after `t`'s day (a day is 23 or 25 hours across
+ * a change of daylight saving time). */
+static time_t next_midnight(time_t t)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    tm.tm_mday += 1;
+    tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
+
+static time_t day_start(time_t t)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
+
+#define PICS_DAYS_MAX 400               /* days of pictures one search reads at most */
+
+static int pic_cmp(const void *a, const void *b)
+{
+    const ai_img_rec_t *x = a, *y = b;
+    if (x->time_ms != y->time_ms) return x->time_ms < y->time_ms ? -1 : 1;
+    return x->id < y->id ? -1 : x->id > y->id;
+}
+
+/* Whether detection `r` is one of camera `ch`'s in [from, to) with its
+ * whole picture, of the letters `ev` asks and a plate holding `pmatch`. */
+static int pic_wanted(const ai_img_rec_t *r, int ch, time_t from, time_t to, const char *ev, const char *pmatch)
+{
+    int64_t t = r->time_ms / 1000;
+    if (r->cam != ch + 1 || t < from || t >= to || !(r->pics & AI_PIC_FULL)) return 0;
+    char l = pic_letter(r->kind);
+    if (ev && ev[0] && !strchr(ev, '*') && !strchr(ev, l)) return 0;
+    return !pmatch || (r->kind == AI_KIND_PLATE && plate_match(r->plate, pmatch));
+}
+
+/* Each day the store holds in [from, to), local, in order, its detections
+ * to `fn` (a day's in the order kept). Stops when fn returns nonzero, at
+ * PICS_DAYS_MAX days, or when the server stops. */
+static void pics_days(time_t from, time_t to, const char *root, int (*fn)(void *u, ai_img_rec_t *r, int n), void *u)
+{
+    ai_img_status_t st;
+    ai_img_status(&st);
+    int days = 0;
+    for (time_t d = day_start(from); d < to && days < PICS_DAYS_MAX && !atomic_load(&g_stop); d = next_midnight(d), ++days) {
+        int ymd = ai_img_day_of((int64_t)d * 1000);
+        if ((st.oldest_day && ymd < st.oldest_day) || (st.newest_day && ymd > st.newest_day)) continue;
+        ai_img_rec_t *r = NULL;
+        int n = ai_img_day_read(root, ymd, &r);
+        int stop = n > 0 && fn(u, r, n);
+        free(r);
+        if (stop) break;
+    }
+}
+
+typedef struct {
+    int ch; time_t from, to; const char *ev, *pmatch;
+    ai_img_rec_t *res; int n, max;
+} pq_t;
+
+static int pq_day(void *u, ai_img_rec_t *r, int n)
+{
+    pq_t *q = u;
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+        if (pic_wanted(&r[i], q->ch, q->from, q->to, q->ev, q->pmatch)) r[k++] = r[i];
+    qsort(r, (size_t)k, sizeof *r, pic_cmp);    /* kept order is not time order: cameras report late */
+    for (int i = 0; i < k && q->n < q->max; ++i) q->res[q->n++] = r[i];
+    return q->n >= q->max;
+}
+
+/* Camera `ch`'s detections with a picture in [from, to), by time (then id),
  * of the letters `ev` asks ("*", none: all) and a plate holding `pmatch`
- * (NULL any): at most `max` into *out (malloc'ed), their number; *root
- * where they are. */
+ * (NULL any): the first `max` into *out (malloc'ed), their number. */
 static int pics_query(int ch, time_t from, time_t to, const char *ev, const char *pmatch, int max,
                       ai_img_rec_t **out, char *root, size_t rcap)
 {
     *out = NULL;
     if (ai_img_root(root, rcap) != 0 || max <= 0) return 0;
-    ai_img_rec_t *res = malloc(sizeof *res * (size_t)max);
-    if (!res) return 0;
-    int n = 0;
-    for (time_t d = from; d < to + 86400 && n < max; d += 86400) {
-        if (atomic_load(&g_stop)) break;
-        ai_img_rec_t *r = NULL;
-        int k = ai_img_day_read(root, ai_img_day_of((int64_t)d * 1000), &r);
-        for (int i = 0; i < k && n < max; ++i) {
-            int64_t t = r[i].time_ms / 1000;
-            if (r[i].cam != ch + 1 || t < from || t >= to || !(r[i].pics & AI_PIC_FULL)) continue;
-            char l = pic_letter(r[i].kind);
-            if (ev && ev[0] && !strchr(ev, '*') && !strchr(ev, l)) continue;
-            if (pmatch && (r[i].kind != AI_KIND_PLATE || !plate_match(r[i].plate, pmatch))) continue;
-            if (n && r[i].id == res[n - 1].id) continue;      /* a day read twice (the range's last) */
-            res[n++] = r[i];
-        }
-        free(r);
-        if (ai_img_day_of((int64_t)d * 1000) == ai_img_day_of((int64_t)to * 1000)) break;
-    }
-    *out = res;
-    return n;
+    pq_t q = { ch, from, to, ev, pmatch, malloc(sizeof(ai_img_rec_t) * (size_t)max), 0, max };
+    if (!q.res) return 0;
+    pics_days(from, to, root, pq_day, &q);
+    *out = q.res;
+    return q.n;
 }
 
 /* A detection's picture file: 0 with its JPEG (*jpg malloc'ed), -1. */
-static int pic_read(uint64_t id, int pic, uint8_t **jpg, size_t *len, ai_img_rec_t *rec)
+static int pic_read(uint64_t id, int pic, uint8_t **jpg, size_t *len)
 {
     char root[256], path[512];
     *jpg = NULL;
-    if (ai_img_root(root, sizeof root) != 0 || ai_img_get(root, id, rec) != 0 ||
+    if (ai_img_root(root, sizeof root) != 0 ||
         ai_img_path(root, id, pic == 2 ? AI_PIC_TARGET : AI_PIC_FULL, path, sizeof path) != 0)
         return -1;
     FILE *f = fopen(path, "rb");
@@ -2818,9 +3000,10 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (!letters_known(ev)) return reply_ret(c, h, "OPFileQuery", 119);
     /* The search a next page continues: the same channel, stream, start,
      * end, kinds, plate and file type. */
+    /* (not its start: a next page starts where the last one ended, c->fq_from) */
     char key[sizeof c->fq_key];
-    snprintf(key, sizeof key, "%d|%d|%lld|%lld|%s|%s|%s", ch, sub, (long long)from, (long long)to, ev ? ev : "",
-             pmatch ? pmatch : "", type ? type : "");
+    snprintf(key, sizeof key, "%d|%d|%lld|%s|%s|%s", ch, sub, (long long)to, ev ? ev : "", pmatch ? pmatch : "",
+             type ? type : "");
     cJSON *o = answer(c, "OPFileQuery", 100), *list = cJSON_CreateArray();
     if (!o || !list) {
         cJSON_Delete(o);
@@ -2968,6 +3151,29 @@ static int do_calendar(conn_t *c, const netip_hdr_t *h, const cJSON *req)
  * playback reads them so). NumJpg spread over what the range has. */
 #define BREVIARY_MAX 64
 
+typedef struct {
+    int ch; time_t from, to; const char *ev;
+    int want;
+    ai_img_rec_t pick[BREVIARY_MAX];
+    int has[BREVIARY_MAX];
+} bq_t;
+
+/* A thumbnail a slice of the range (want slices): the first picture in each. */
+static int bq_day(void *u, ai_img_rec_t *r, int n)
+{
+    bq_t *q = u;
+    for (int i = 0; i < n; ++i) {
+        if (!pic_wanted(&r[i], q->ch, q->from, q->to, q->ev, NULL)) continue;
+        int b = (int)(((int64_t)(r[i].time_ms / 1000) - q->from) * q->want / (q->to - q->from));
+        if (b < 0 || b >= q->want) continue;
+        if (!q->has[b] || pic_cmp(&r[i], &q->pick[b]) < 0) {
+            q->pick[b] = r[i];
+            q->has[b] = 1;
+        }
+    }
+    return 0;
+}
+
 static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, "OPBreviaryPic");
@@ -2977,19 +3183,29 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     time_t from = netip_time_parse(jstr(q, "StartTime")), to = netip_time_parse(jstr(q, "EndTime"));
     if (ch < 0 || ch >= channels_count() || from < 0 || to <= from) return reply_ret(c, h, "OPBreviaryPic", 103);
     if (want <= 0 || want > BREVIARY_MAX) want = want <= 0 ? 24 : BREVIARY_MAX;
-    ai_img_rec_t *r = NULL;
+    bq_t *bq = calloc(1, sizeof *bq);
     char root[256];
-    int n = pics_query(ch, from, to, type && type[0] && strcmp(type, "*") ? type : NULL, NULL, 1024, &r, root,
-                       sizeof root);
-    int take = n < want ? n : want;
+    if (!bq) return -1;
+    *bq = (bq_t){ .ch = ch, .from = from, .to = to, .ev = type && type[0] && strcmp(type, "*") ? type : NULL, .want = want };
+    if (ai_img_root(root, sizeof root) == 0) pics_days(from, to, root, bq_day, bq);
+    /* the slices' pictures in time order, those whose file is still there
+     * (counted before JpgNum is said: none announced and then missing) */
+    ai_img_rec_t *sel = malloc(sizeof *sel * (size_t)want);
+    int take = 0;
+    for (int b = 0; sel && b < want; ++b) {
+        char path[512];
+        if (bq->has[b] && ai_img_path(root, bq->pick[b].id, AI_PIC_FULL, path, sizeof path) == 0 && access(path, R_OK) == 0)
+            sel[take++] = bq->pick[b];
+    }
+    free(bq);
     cJSON *o = answer(c, "OPBreviaryPic", 100);
     if (!o) {
-        free(r);
+        free(sel);
         return -1;
     }
     cJSON_AddNumberToObject(o, "JpgNum", take);
     if (reply(c, h, o) < 0) {
-        free(r);
+        free(sel);
         return -1;
     }
     pthread_mutex_lock(&g_lock);
@@ -2997,13 +3213,13 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     pthread_mutex_unlock(&g_lock);
     int rc = 0;
     for (int k = 0; k < take && rc == 0; ++k) {
-        const ai_img_rec_t *x = &r[take < n ? (int)((long)k * n / take) : k];
-        uint8_t *jpg;
-        size_t jl;
-        ai_img_rec_t rec;
-        if (pic_read(x->id, 1, &jpg, &jl, &rec) != 0) {
-            jpg = NULL;
-            jl = 0;
+        const ai_img_rec_t *x = &sel[k];
+        uint8_t *jpg = NULL;
+        size_t jl = 0;
+        if (pic_read(x->id, 1, &jpg, &jl) != 0) {
+            /* gone since it was counted (the oldest day dropped meanwhile): XM
+             * has no way to take a count back; an empty frame, said in the log */
+            vg_log("netip server: %s: thumbnail %llx went before it was sent", c->peer_s, (unsigned long long)x->id);
         }
         time_t t = (time_t)(x->time_ms / 1000);
         struct tm tm;
@@ -3016,7 +3232,7 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
              ? -1 : 0;
         free(jpg);
     }
-    free(r);
+    free(sel);
     return rc;
 }
 
@@ -3033,24 +3249,34 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 #define BYTIME_MAP   720
 #define BYTIME_MAX   64                 /* 46340 bytes at most: 4 + 64 x 724 */
 
+/* A 32-bit mask a JSON number (to 4294967295) or a string ("0xFFFFFFFF")
+ * says; 0 none. */
+static uint32_t mask32(const cJSON *o, const char *k)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (cJSON_IsNumber(v)) return v->valuedouble >= 0 && v->valuedouble <= 4294967295.0 ? (uint32_t)(uint64_t)v->valuedouble : 0;
+    if (cJSON_IsString(v)) {
+        char *end;
+        unsigned long long x = strtoull(v->valuestring, &end, 0);
+        return end != v->valuestring && x <= 0xFFFFFFFFull ? (uint32_t)x : 0;
+    }
+    return 0;
+}
+
 static int do_bytime(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const char *nm = jstr(req, "Name");
     const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, nm ? nm : "OPFileQuery");
     if (!cJSON_IsObject(q)) q = req;
     if (!(c->perms & PERM_PLAYBACK)) return reply_ret(c, h, nm ? nm : "", 107);
-    uint64_t chans = (uint64_t)(uint32_t)jint(q, "LowChannel", 0) | (uint64_t)(uint32_t)jint(q, "HighChannel", 0) << 32;
-    const cJSON *ls = cJSON_GetObjectItemCaseSensitive(q, "LowStreamType"), *hs = cJSON_GetObjectItemCaseSensitive(q, "HighStreamType");
-    uint64_t subs = (cJSON_IsString(ls) ? strtoull(ls->valuestring, NULL, 0) : 0) |
-                    (cJSON_IsString(hs) ? strtoull(hs->valuestring, NULL, 0) : 0) << 32;
+    uint64_t chans = mask32(q, "LowChannel") | (uint64_t)mask32(q, "HighChannel") << 32;
+    uint64_t subs = mask32(q, "LowStreamType") | (uint64_t)mask32(q, "HighStreamType") << 32;
     time_t t = netip_time_parse(jstr(q, "BeginTime"));
     const char *ev = jstr(q, "Event"), *type = jstr(q, "Type");
     if (t < 0 || !letters_known(ev)) return reply_ret(c, h, nm ? nm : "", t < 0 ? 103 : 119);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
-    tm.tm_isdst = -1;
-    time_t day = mktime(&tm);
+    /* the local day: to the next local midnight (23 or 25 hours across a
+     * change of daylight saving time), each minute its wall-clock slot */
+    time_t day = day_start(t), day_end = next_midnight(day);
     rec_pool_t *pool = (type && !strcasecmp(type, "jpg")) || !letters_any(ev) ? NULL : play_pool();
     size_t cap = 4 + (size_t)BYTIME_MAX * (4 + BYTIME_MAP);
     uint8_t *body = calloc(1, cap);
@@ -3063,13 +3289,19 @@ static int do_bytime(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         uint8_t *map = e + 4;
         rec_seg_t *sg = NULL;
         int ns = pool ? rec_q_segments(pool, ch + 1, (subs >> ch) & 1, (uint64_t)day * 1000000u,
-                                       (uint64_t)(day + 86400) * 1000000u, &sg) : 0;
+                                       (uint64_t)day_end * 1000000u, &sg) : 0;
         for (int i = 0; i < ns; ++i) {
             char k = seg_wanted(ev, &sg[i]);
             if (!k) continue;
             int code = k == 'R' ? 1 : k == 'M' ? 3 : 2;      /* plates, people ...: alarm recordings */
-            long a = (long)(sg[i].from_us / 1000000u) - (long)day, b = (long)((sg[i].to_us + 999999u) / 1000000u) - (long)day;
-            for (long m = a < 0 ? 0 : a / 60; m < 1440 && m * 60 < b; ++m) {
+            time_t a = (time_t)(sg[i].from_us / 1000000u), b = (time_t)((sg[i].to_us + 999999u) / 1000000u);
+            if (a < day) a = day;
+            if (b > day_end) b = day_end;
+            for (time_t ts = a - (a - day) % 60; ts < b; ts += 60) {
+                struct tm lt;
+                localtime_r(&ts, &lt);
+                int m = lt.tm_hour * 60 + lt.tm_min;   /* a repeated hour's minutes share their slots */
+                if (m < 0 || m >= 1440) continue;
                 int sh = (m & 1) * 4, cur = (map[m / 2] >> sh) & 15;
                 /* an alarm over motion over regular, as XM's types rank */
                 int rank = code == 2 ? 3 : code == 3 ? 2 : 1, crank = cur == 2 ? 3 : cur == 3 ? 2 : cur == 1 ? 1 : 0;
@@ -3137,7 +3369,7 @@ static unsigned smart_mask(const char *names)
         { "VEHICLE", 1u << REC_EV_VEHICLE }, { "PLATE", 1u << REC_EV_PLATE }, { "ANIMAL", 1u << REC_EV_ANIMAL },
         { "IPC", (1u << REC_EV_MOTION) | (1u << REC_EV_HUMAN) | (1u << REC_EV_FACE) | (1u << REC_EV_VEHICLE) |
                  (1u << REC_EV_LINE) | (1u << REC_EV_INTRUSION) | (1u << REC_EV_OTHER) | (1u << REC_EV_PLATE) |
-                 (1u << REC_EV_ANIMAL) },
+                 (1u << REC_EV_ANIMAL) | (1u << REC_EV_VIDEO_LOSS) | (1u << REC_EV_TAMPER) | (1u << REC_EV_ALARM_IN) },
         { "ALLALARM", ~0u },
     };
     unsigned m = 0;
@@ -3150,36 +3382,65 @@ static unsigned smart_mask(const char *names)
     return m & ~(1u << REC_EV_DISK);
 }
 
-/* The events of `mask` on camera `ch` in [from, to) as playback's
- * intervals (each at least a second, from two seconds before it, merged);
- * *iv malloc'ed, their number. */
+#define SMART_EVENTS   20000            /* events of a type one playback reads at most */
+#define SMART_LOOKBACK 3600             /* s before the range: an event still going on at its start */
+
+static int iv_cmp(const void *a, const void *b)
+{
+    const uint64_t *x = a, *y = b;
+    return x[0] < y[0] ? -1 : x[0] > y[0];
+}
+
+/* The events of `mask` on camera `ch` over [from, to) as playback's
+ * intervals (each at least a second, from two seconds before it, merged):
+ * a type at a time (a busy type does not crowd out another), and those
+ * begun up to SMART_LOOKBACK before the range and lasting into it. *iv
+ * malloc'ed, their number. */
 static int smart_intervals(int ch, time_t from, time_t to, unsigned mask, uint64_t **iv)
 {
     *iv = NULL;
     rec_pool_t *pool = play_pool();
-    rec_event_t *ev = NULL;
-    int n = pool && mask ? rec_q_events(pool, ch + 1, 0, (uint64_t)from * 1000000u, (uint64_t)to * 1000000u, 0, 20000, &ev) : 0;
-    uint64_t *v = n > 0 ? malloc(sizeof *v * 2 * (size_t)n) : NULL;
-    int k = 0;
-    for (int i = 0; v && i < n; ++i) {
-        if (ev[i].type >= 32 || !(mask & (1u << ev[i].type))) continue;
-        uint64_t a = ev[i].time_us > 2000000u ? ev[i].time_us - 2000000u : 0;
-        uint64_t b = ev[i].time_us + (uint64_t)(ev[i].dur_ms > 1000 ? ev[i].dur_ms : 1000) * 1000u;
-        if (k && a <= v[2 * k - 1]) {           /* events oldest first: joined to the one before */
-            if (b > v[2 * k - 1]) v[2 * k - 1] = b;
-            continue;
+    uint64_t *v = NULL;
+    size_t k = 0, cap = 0;
+    for (int ty = 1; pool && ty < REC_EV_TYPES && ty < 32; ++ty) {
+        if (!(mask & (1u << ty))) continue;
+        rec_event_t *ev = NULL;
+        int n = rec_q_events(pool, ch + 1, ty, (uint64_t)(from > SMART_LOOKBACK ? from - SMART_LOOKBACK : 0) * 1000000u,
+                             (uint64_t)to * 1000000u, 0, SMART_EVENTS, &ev);
+        for (int i = 0; i < n; ++i) {
+            uint64_t a = ev[i].time_us > 2000000u ? ev[i].time_us - 2000000u : 0;
+            uint64_t b = ev[i].time_us + (uint64_t)(ev[i].dur_ms > 1000 ? ev[i].dur_ms : 1000) * 1000u;
+            if (b <= (uint64_t)from * 1000000u) continue;          /* over before the range */
+            if (k == cap) {
+                size_t nc = cap ? cap * 2 : 256;
+                uint64_t *nv = realloc(v, sizeof *v * 2 * nc);
+                if (!nv) break;
+                v = nv;
+                cap = nc;
+            }
+            v[2 * k] = a;
+            v[2 * k + 1] = b;
+            ++k;
         }
-        v[2 * k] = a;
-        v[2 * k + 1] = b;
-        ++k;
+        free(ev);
     }
-    free(ev);
     if (!k) {
         free(v);
-        v = NULL;
+        return 0;
+    }
+    qsort(v, k, sizeof *v * 2, iv_cmp);
+    size_t m = 0;
+    for (size_t i = 0; i < k; ++i) {
+        if (m && v[2 * i] <= v[2 * m - 1]) {   /* overlapping: joined */
+            if (v[2 * i + 1] > v[2 * m - 1]) v[2 * m - 1] = v[2 * i + 1];
+            continue;
+        }
+        v[2 * m] = v[2 * i];
+        v[2 * m + 1] = v[2 * i + 1];
+        ++m;
     }
     *iv = v;
-    return k;
+    return (int)m;
 }
 
 static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
@@ -3321,7 +3582,9 @@ static int play_pump(conn_t *c, int *wait_ms)
     unsigned smask = c->pb_smart_mask;
     time_t from = c->pb_from, to = c->pb_to;
     uint32_t sess = c->owner ? c->owner : c->session;
-    c->pb_speed = c->pb_pause = c->pb_smart = 0;
+    c->pb_speed = c->pb_pause = 0;
+    /* a SetIntelligentType before Start stays until the playback is open */
+    if (state == PB_START || state == PB_ON) c->pb_smart = 0;
     if (state == PB_START) c->pb = PB_ON;
     pthread_mutex_unlock(&g_lock);
     if (stop) {
@@ -3329,8 +3592,7 @@ static int play_pump(conn_t *c, int *wait_ms)
         return 0;
     }
     if (state == PB_START && c->pb_pic_id) {
-        ai_img_rec_t rec;
-        if (pic_read(c->pb_pic_id, c->pb_pic_n, &c->pb_pic, &c->pb_pic_len, &rec) != 0) c->pb_pic = NULL;
+        if (pic_read(c->pb_pic_id, c->pb_pic_n, &c->pb_pic, &c->pb_pic_len) != 0) c->pb_pic = NULL;
         vg_log("netip server: %s: picture %llx of CAM%d%s", c->peer_s, (unsigned long long)c->pb_pic_id, ch + 1,
                c->pb_pic ? "" : ": not kept any more");
     } else if (state == PB_START) {
@@ -3344,7 +3606,7 @@ static int play_pump(conn_t *c, int *wait_ms)
     if (c->play && smart) {
         uint64_t *iv;
         int n = smart_intervals(ch, from, to, smask, &iv);
-        nplay_smart(c->play, iv, n, sspeed);
+        nplay_smart(c->play, smask != 0, iv, n, sspeed);
         vg_log("netip server: %s: smart playback of CAM%d: %d event stretch%s at the speed set, the rest at %dx", c->peer_s,
                ch + 1, n, n == 1 ? "" : "es", sspeed > 0 && sspeed <= 16 ? sspeed : 16);
         free(iv);

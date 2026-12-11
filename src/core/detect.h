@@ -148,6 +148,14 @@ int det_read(int ch, det_info_t *out);
  * -2 no such channel. `want` is checked first (det_check). Blocks. */
 int det_write(int ch, const det_set_t *want, det_info_t *out);
 
+/* The same as a read-modify-write under the channel's lock: `merge` gets
+ * what the camera has now in `s` (its caps in `caps`) and changes only
+ * what its caller means to; -1 refuses (`why` says why: nothing is
+ * written). So two clients setting different things do not undo each
+ * other. Returns as det_write. Blocks. */
+typedef int (*det_merge_fn)(void *ctx, const det_caps_t *caps, det_set_t *s, char *why, size_t cap);
+int det_update(int ch, det_merge_fn merge, void *ctx, det_info_t *out);
+
 /* The same off the caller's thread (the UI's): queued for the worker,
  * which runs one at a time. 0, or -1 (no channel, the queue is full).
  * det_poll: what is known now (state BUSY while one is queued or runs). */

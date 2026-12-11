@@ -31,7 +31,7 @@ struct nplay {
     /* smart playback: the events' intervals, the quiet parts' speed, the
      * speed asked for (the events'), the one in force now */
     uint64_t *smart_iv;
-    int       smart_n, smart_at, smart_fast, user_speed;
+    int       smart_on, smart_n, smart_at, smart_fast, user_speed;
 };
 
 static uint64_t mono_us(void)
@@ -86,18 +86,19 @@ void nplay_speed(nplay_t *p, int speed)
     rebase(p);
 }
 
-void nplay_smart(nplay_t *p, const uint64_t *iv, int n, int fast)
+void nplay_smart(nplay_t *p, int on, const uint64_t *iv, int n, int fast)
 {
     if (!p) return;
     free(p->smart_iv);
     p->smart_iv = NULL;
     p->smart_n = p->smart_at = 0;
-    if (n > 0 && iv && (p->smart_iv = malloc(sizeof *iv * 2 * (size_t)n)) != NULL) {
+    p->smart_on = on;
+    if (on && n > 0 && iv && (p->smart_iv = malloc(sizeof *iv * 2 * (size_t)n)) != NULL) {
         memcpy(p->smart_iv, iv, sizeof *iv * 2 * (size_t)n);
         p->smart_n = n;
     }
     p->smart_fast = fast <= 0 || fast > 16 ? 16 : fast < 2 ? 2 : fast;
-    if (!p->smart_n) p->speed = p->user_speed;
+    if (!on) p->speed = p->user_speed;
     rebase(p);
 }
 
@@ -204,7 +205,7 @@ int nplay_next(nplay_t *p, const uint8_t **frame, size_t *len, int *wait_ms)
         }
         if (p->paced) {
             uint64_t now = mono_us();
-            if (p->smart_n) {
+            if (p->smart_on) {
                 int want = smart_speed(p, p->u.t_us);
                 if (want != p->speed) {             /* into an event or out of one: on from here */
                     p->speed = want;

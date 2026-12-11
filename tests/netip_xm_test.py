@@ -333,6 +333,17 @@ def main():
         check(hs.get("Ret") == 100 and wrote, "Detect.HumanDetection.[0] set: written to CAM1 (%s, %d writes)" % (hs, len(wrote)))
         hd2 = c.json(1042, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid()})
         check((hd2.get("Detect.HumanDetection.[0]") or {}).get("Enable") is False, "... and reads back off (%s)" % str(hd2)[:160])
+        # only what a set holds changes: a sensitivity alone leaves the switch as it is (off here)
+        ss = c.json(1040, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid(), "Detect.HumanDetection.[0]": {"Sensitivity": 3}})
+        hd3 = c.json(1042, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid()}).get("Detect.HumanDetection.[0]") or {}
+        check(ss.get("Ret") == 100 and hd3.get("Enable") is False and hd3.get("Sensitivity") == 3,
+              "a set of the sensitivity alone: the switch kept (%s, %s)" % (ss, str(hd3)[:120]))
+        # rules vigil cannot write as sent (a field before a line): refused, not rewritten
+        bad = dict(hu)
+        bad["PedRule"] = [{"Enable": True, "RuleType": 1, "RuleRegion": {"PtsNum": 3, "Pts": [{"X": 100, "Y": 100}, {"X": 900, "Y": 100}, {"X": 500, "Y": 900}]}},
+                          {"Enable": True, "RuleType": 0, "RuleLine": {"AlarmDirect": 0, "Pts": {"StartX": 100, "StartY": 500, "StopX": 900, "StopY": 500}}}]
+        br = c.json(1040, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid(), "Detect.HumanDetection.[0]": bad})
+        check(br.get("Ret") == 103, "rules in an order vigil cannot write: refused (%s)" % br)
         nd = c.json(1042, {"Name": "Detect.HumanDetection.[9]", "SessionID": c.sid()})
         check(nd.get("Ret") == 607, "a channel there is not: 607 (%s)" % nd)
 
@@ -503,9 +514,10 @@ def main():
               "OPFileQuery N: the recordings with a plate, its text, named [N] (%s)" % nf)
         check(fu.get("Ret") == 100 and not fu.get("OPFileQuery"), "OPFileQuery U: none, no people recorded (%s)" % fu)
         fp, fx = q("*", Plate="ab 123c"), q("*", Plate="ZZ999")
-        check(len(fp.get("OPFileQuery") or []) == len(nf) and not fx.get("OPFileQuery"),
-              "OPFileQuery with a Plate: the recordings with it (look-alikes, case, spaces), none for another (%d, %s)"
-              % (len(fp.get("OPFileQuery") or []), fx))
+        fpl = fp.get("OPFileQuery") or []
+        check(fpl and all(f.get("CarPlate") == "AB123C" for f in fpl) and not fx.get("OPFileQuery"),
+              "OPFileQuery with a Plate: the recordings with it (look-alikes, case, spaces), none for another (%s, %s)"
+              % ([f.get("CarPlate") for f in fpl], fx))
         # OPSCalendar: today's bit (bit 0 day 1), for * and N, not for U
         lt = time.localtime(plate_t0)
         cal = lambda ev: c.json(1446, {"Name": "OPSCalendar", "SessionID": c.sid(), "OPSCalendar": {

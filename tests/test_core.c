@@ -5311,6 +5311,9 @@ static void test_rec_policies(void)
     seg_init(&w, dir, "CAM1", 3600, 0);
     seg_set_ext(&w, "h264");
     seg_set_overwrite(&w, 0);
+    /* the reserve is a tenth of the disk (seg_init): the test's own, so that
+     * it passes on a host whose /tmp disk has less than that free */
+    w.reserve = 0;
     CHECK(seg_write(&w, data, sizeof data, 1) == 0 && w.f, "writes while there is room");
     w.reserve = UINT64_MAX;
     w.space_checked = 0;
