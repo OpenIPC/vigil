@@ -559,7 +559,7 @@ int backup_files(backup_file_t *out, int max)
         }
         closedir(dir);
     }
-    qsort(out, (size_t)n, sizeof *out, newest_first);
+    if (n > 1) qsort(out, (size_t)n, sizeof *out, newest_first);
     return n;
 }
 

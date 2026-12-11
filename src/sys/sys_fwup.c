@@ -892,7 +892,7 @@ int fw_find_archives(const char *soc, fw_file_t *out, int max, int *others)
         }
         closedir(d);
     }
-    qsort(out, (size_t)n, sizeof *out, file_order);
+    if (n > 1) qsort(out, (size_t)n, sizeof *out, file_order);
     if (others) *others = o;
     return n;
 }

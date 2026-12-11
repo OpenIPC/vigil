@@ -254,7 +254,7 @@ static int names(const char *dir, char out[][32], int max, int (*keep)(const cha
     while ((e = readdir(d)) != NULL && n < max)
         if (strlen(e->d_name) < 32 && keep(dir, e->d_name)) snprintf(out[n++], 32, "%.31s", e->d_name);
     closedir(d);
-    qsort(out, (size_t)n, 32, by_name);
+    if (n > 1) qsort(out, (size_t)n, 32, by_name);
     return n;
 }
 

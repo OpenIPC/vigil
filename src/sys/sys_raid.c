@@ -285,7 +285,7 @@ static int read_array(const char *md, sys_raid_t *a)
         else x->state = RAID_M_SPARE;
     }
     closedir(d);
-    qsort(m, (size_t)nm, sizeof m[0], by_slot);
+    if (nm > 1) qsort(m, (size_t)nm, sizeof m[0], by_slot);
     /* Each slot in order, a missing one too; then the rest (spares, the
      * failed ones md took out of their slot). */
     for (int s = 0; s < a->raid_disks && a->n_members < SYS_RAID_MEMBERS; ++s) {
@@ -338,7 +338,7 @@ int sys_raid_list(sys_raid_t *out, int max)
         ++n;
     }
     closedir(d);
-    qsort(out, (size_t)n, sizeof out[0], by_md);
+    if (n > 1) qsort(out, (size_t)n, sizeof out[0], by_md);
     return n;
 }
 

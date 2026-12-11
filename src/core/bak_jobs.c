@@ -375,7 +375,7 @@ int bak_jobs(bak_job_t *out, int max)
     for (int i = 0; i < BAK_JOBS; ++i)
         if (g_jobs[i].pub.id) all[n++] = g_jobs[i].pub;
     pthread_mutex_unlock(&g_lock);
-    qsort(all, (size_t)n, sizeof all[0], newer_first);
+    if (n > 1) qsort(all, (size_t)n, sizeof all[0], newer_first);
     if (n > max) n = max;
     if (n > 0) memcpy(out, all, (size_t)n * sizeof all[0]);
     return n;

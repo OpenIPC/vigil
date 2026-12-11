@@ -1577,7 +1577,7 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
         return;
     }
     for (uint32_t i = 0; i < n; ++i) s[i] = w->smp[i].p;
-    qsort(s, n, sizeof *s, cmp_i64);
+    if (n > 1) qsort(s, n, sizeof *s, cmp_i64);
     int64_t minp = s[0];
     /* A B-frame of an open GOP shown before the chunk began: shift. */
     int64_t shift = minp < w->start_tick ? w->start_tick - minp : 0;

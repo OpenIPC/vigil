@@ -188,8 +188,10 @@ void mgmt_reboot_tick(const vigil_config_t *c)
     if (go) {
         long late = (long)(now - due);
         vg_log("scheduled reboot (%s, %s)%s", plan, when, late > 1 ? " after it was held" : "");
+        /* asked for before it is logged: whoever reads the log finds it pending */
+        int rc = mgmt_power_request(MGMT_POWER_REBOOT);
         oplog_pushf("", "system", "scheduled_reboot", "%s%s", plan, late > 60 ? ", after it was held" : "");
-        if (mgmt_power_request(MGMT_POWER_REBOOT) != MGMT_OK) vg_log("scheduled reboot: refused");
+        if (rc != MGMT_OK) vg_log("scheduled reboot: refused");
     }
 }
 

@@ -290,8 +290,8 @@ static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, co
     put32(p + 4, ts);
     put32(p + 8, audio ? st->assrc : st->ssrc);
     if (ext) memcpy(p + 12, ext, xl);
-    memcpy(p + 12 + xl, pre, pre_len);
-    memcpy(p + 12 + xl + pre_len, data, len);
+    if (pre_len) memcpy(p + 12 + xl, pre, pre_len);    /* a whole NAL unit: no FU headers, pre NULL */
+    if (len) memcpy(p + 12 + xl + pre_len, data, len);
     if (flags & R_KEY) {
         st->key = at;
         st->have_key = 1;
