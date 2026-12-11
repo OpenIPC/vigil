@@ -65,6 +65,23 @@ jobs:
       - name: Build
         run: cmake -S . -B build -DVIGIL_PLATFORM=intel -DBUILD_TESTING=OFF && cmake --build build -j
 
+  xiongmai:
+    # The xiongmai platform (openxiongmai's open_vo, open_mmz, open_i2s,
+    # called through their ioctls: no vendor library to link) builds on any
+    # host. Compile-only — no XM8536D here.
+    name: Xiongmai build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev
+      - name: Build
+        run: cmake -S . -B build -DVIGIL_PLATFORM=xiongmai -DBUILD_TESTING=OFF && cmake --build build -j
+
   rockchip:
     # The rockchip platform (MPP + RGA + DRM + LVGL UI) on an arm64 runner:
     # the libraries are built from source by the same script the boards use.

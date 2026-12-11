@@ -24,10 +24,11 @@
 #include "hal_zero.h"
 #include "vo_out.h"
 
-static const hal_caps_t g_caps = {
+static hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
     .max_channels = VO_TILES,
     .audio_out = 1,
+    .picture = 1,                       /* open_vo's colour controls on HDMI and VGA */
 };
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
@@ -37,6 +38,8 @@ const hal_caps_t *hal_caps(void) { return &g_caps; }
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
+    /* the codec's input, where open_i2s has it */
+    g_caps.audio_in = access("/dev/ai", R_OK) == 0;
     return 0;
 }
 
@@ -94,7 +97,6 @@ void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
-int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 
 /* ---- sound: open_i2s ------------------------------------------------------------------- */
 
@@ -370,10 +372,50 @@ void hal_audio_close(void)
     g_ao = -1;
 }
 
-/* No microphone yet. */
-int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
-int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
-void hal_audio_in_close(void) {}
+/* The codec's input (/dev/ai): 16-bit mono at the codec's rate, which
+ * open_acodec sets up at 8 kHz, as the line out. Its FIFO holds 3200 bytes
+ * (200 ms) and open_i2s has no poll: a read that finds nothing waits a
+ * little and tries again, up to the caller's timeout. */
+#define AI_RATE 8000
+
+static int g_ai = -1;
+
+int hal_audio_in_open(unsigned rate)
+{
+    if (rate != AI_RATE || !g_caps.audio_in) return -1;
+    hal_audio_in_close();
+    g_ai = open("/dev/ai", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (g_ai < 0) {
+        perror("xiongmai: /dev/ai");
+        return -1;
+    }
+    return 0;
+}
+
+int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
+{
+    if (g_ai < 0) return -1;
+    uint64_t until = now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0);
+    for (;;) {
+        ssize_t n = read(g_ai, pcm, (size_t)frames * 2);
+        if (n > 1) return (int)(n / 2);
+        if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            perror("xiongmai: /dev/ai");
+            return -1;
+        }
+        uint64_t now = now_ms();
+        if (now >= until) return 0;
+        /* 10 ms (80 samples) at most, and never past the caller's time */
+        uint64_t nap = until - now < 10 ? until - now : 10;
+        nanosleep(&(struct timespec){ 0, (long)nap * 1000000 }, NULL);
+    }
+}
+
+void hal_audio_in_close(void)
+{
+    if (g_ai >= 0) close(g_ai);
+    g_ai = -1;
+}
 
 int hal_buzzer(int on) { (void)on; return -1; }
 
