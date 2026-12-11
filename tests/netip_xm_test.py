@@ -312,7 +312,7 @@ def main():
         # (CAM1 accepts plate pushes, CAM2 refuses them: the keys are what a camera accepted)
         sfn = lambda: c.json(1360, {"Name": "SystemFunction", "SessionID": c.sid()}).get("SystemFunction") or {}
         sf = {}
-        end = time.time() + 15
+        end = time.time() + 30                          # the camera's subscription: after it connects
         while time.time() < end:
             sf = sfn()
             if (sf.get("OtherFunction") or {}).get("SupportPlateDetect"):
@@ -351,7 +351,9 @@ def main():
             "BeginTime": fmt(now - 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
             "Event": ev, "StreamType": "0x00000000", "Type": "h264"}, **kw)})
         fn, fu, ft = q("N"), q("U"), q("T")
-        check(ft.get("Ret") == 119, "OPFileQuery T: not one of XM's letters, 119 as a stock XVR (%s)" % ft)
+        fx2 = q("X")
+        check(ft.get("Ret") == 100 and not ft.get("OPFileQuery") and fx2.get("Ret") == 119,
+              "OPFileQuery T (car shape, XMApp's): taken, none with no vehicle recorded; X: 119 as a stock XVR (%s, %s)" % (ft, fx2))
         nf = fn.get("OPFileQuery") or []
         check(fn.get("Ret") == 100 and nf and all(f.get("CarPlate") == "AB123C" and f.get("PlateCode") == "AB123C" and "[N]" in f["FileName"] for f in nf),
               "OPFileQuery N: the recording with the plate, its text, named [N] (%s)" % nf)

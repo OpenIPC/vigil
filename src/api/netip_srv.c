@@ -2150,22 +2150,24 @@ static int stream_sel(const cJSON *q)
     return cJSON_IsNumber(v) && v->valueint ? 1 : 0;
 }
 
-/* XM's file subtype letters (* A M H K V R P I S U F N G): 0 when `ev`
- * holds another (T: a stock XVR answers OPFileQuery 119). */
+/* XM's file subtype letters (* A M H K V R P I S U F N G) and T, a car
+ * shape (XMApp's and the XM timeline's, not in the SDK's enum: stock
+ * clients do not send it): 0 when `ev` holds another (a stock XVR
+ * answers OPFileQuery 119). */
 static int letters_known(const char *ev)
 {
     for (const char *p = ev ? ev : ""; *p; ++p)
-        if (!strchr("*AMHKVRPISUFNG", *p)) return 0;
+        if (!strchr("*AMHKVRPISUFNGT", *p)) return 0;
     return 1;
 }
 
-/* Whether `ev` asks for a kind vigil records (R M A N U F I, or all):
+/* Whether `ev` asks for a kind vigil records (R M A N U F I T, or all):
  * H K V P S G alone are none, answered without reading the store. */
 static int letters_any(const char *ev)
 {
     if (!ev || !ev[0]) return 1;
     for (const char *p = ev; *p; ++p)
-        if (strchr("*RMANUFI", *p)) return 1;
+        if (strchr("*RMANUFIT", *p)) return 1;
     return 0;
 }
 
@@ -2178,9 +2180,9 @@ static char seg_kind(const rec_seg_t *g)
 
 /* Which XM file subtype letters a recording has (XM's codes: * A M H K V
  * R P I S U F N G): R, M or A as seg_kind, and those of its events N a
- * plate, U a person, F a face, I an intrusion or a line. H (manual), K,
- * V, P, S (linger) and G (scene change): none here. No T: XM has no car
- * shape subtype (a stock XVR answers it empty). */
+ * plate, U a person, F a face, I an intrusion or a line, T a vehicle (car
+ * shape: XMApp's, not in the SDK's enum). H (manual), K, V, P, S
+ * (linger) and G (scene change): none here. */
 static int seg_has(const rec_seg_t *g, char k)
 {
     switch (k) {
@@ -2188,6 +2190,7 @@ static int seg_has(const rec_seg_t *g, char k)
     case 'U': return !!(g->events & (1u << REC_EV_HUMAN));
     case 'F': return !!(g->events & (1u << REC_EV_FACE));
     case 'I': return !!(g->events & ((1u << REC_EV_INTRUSION) | (1u << REC_EV_LINE)));
+    case 'T': return !!(g->events & (1u << REC_EV_VEHICLE));
     case 'R': case 'M': case 'A': return seg_kind(g) == k;
     default: return 0;
     }
