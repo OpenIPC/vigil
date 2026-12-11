@@ -27,6 +27,14 @@ typedef struct {
 vo_ui_buf_t *vo_ui_buf(int i);
 int          vo_ui_show(int i);
 
+/* The pointer on the VO's cursor plane (hal_ui.h's cursor calls): the
+ * arrow, w x h ARGB8888 (alpha 0 or 255); a position in the screen's
+ * coordinates; shown or not. */
+int  vo_cursor_create(const uint32_t *argb, int w, int h);
+void vo_cursor_move(int x, int y);
+void vo_cursor_show(int on);
+void vo_cursor_delete(void);
+
 /* A condition whose timed waits are on CLOCK_MONOTONIC: the user sets the
  * other clock. 0, or an errno. */
 static inline int cond_init_monotonic(pthread_cond_t *c)

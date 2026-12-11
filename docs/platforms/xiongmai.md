@@ -13,7 +13,10 @@
 HDMI and VGA carry the same picture at the same time (one VO device), at
 1920x1080 (60 or 30 Hz), 1440x900, 1280x1024 or 1280x720 (60 Hz). On HDMI,
 1440x900 and 1280x1024 need an `open_vo` that sets it up for the VESA modes.
-The monitor's EDID is not read, so "auto" is 1280x720.
+"auto" is the monitor's own mode, from the EDID `open_vo` reads on a hot-plug
+(it needs `hdmi=1`, the XM8536D's default): its native timing when that is
+one of these, else the largest of them the EDID lists (a 4K television gets
+1920x1080). Without a monitor's EDID (VGA alone), "auto" is 1280x720.
 
 Each tile is a channel of its own on the VO's video layer, the UI above them
 on the image layer. Both layers are vigil's 1280x720 screen, which the VO
@@ -25,8 +28,13 @@ the tiles are black. What `open_vo` allows, for the decoder to come:
 - A channel that has buffers moves only while no other has any. So a new
   layout sets the whole video layer up again.
 
-The UI has two cached MMZ blocks, flushed before they are shown. LVGL draws
-the mouse pointer; there is no hardware cursor.
+The UI has two cached MMZ blocks, flushed before they are shown. The mouse
+pointer is on the VO's cursor plane (32x32 ARGB1555, in the output's pixels),
+scaled with the output mode, so it moves without the UI being redrawn.
+
+Display → Picture sets `open_vo`'s colour controls (luma, contrast, hue,
+saturation) on HDMI and VGA alike; sharpness is not there. Until a setting
+other than standard, the controls are left as the driver set them.
 
 ## Sound
 
@@ -34,7 +42,10 @@ One camera's sound plays on both outputs: HDMI (`/dev/hdmi`, 32 kHz stereo) and
 the line out (`/dev/ao`, 8 kHz mono). vigil's 48 kHz comes down to each, and
 the volume is applied to the samples. HDMI needs an `open_vo` that sends the
 audio InfoFrame. If `/dev/hdmi` fails, the line out plays on and HDMI is tried
-again every 5 seconds. There is no microphone input yet.
+again every 5 seconds.
+
+The codec's input (`/dev/ai`, 8 kHz mono), where the board has `open_i2s`'s
+`ai`, is the microphone for talking to a camera from the recorder.
 
 ## Build
 

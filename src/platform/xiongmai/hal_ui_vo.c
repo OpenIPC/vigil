@@ -131,8 +131,8 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
     *opa = LV_OPA_TRANSP;
 }
 
-/* No hardware pointer: LVGL draws it into the UI. */
-int  hal_ui_cursor_create(const uint32_t *argb, int w, int h) { (void)argb; (void)w; (void)h; return -1; }
-void hal_ui_cursor_move(int x, int y) { (void)x; (void)y; }
-void hal_ui_cursor_show(int on) { (void)on; }
-void hal_ui_cursor_delete(void) {}
+/* The pointer on the VO's cursor plane (vo_out.c). */
+int  hal_ui_cursor_create(const uint32_t *argb, int w, int h) { return vo_cursor_create(argb, w, h); }
+void hal_ui_cursor_move(int x, int y) { vo_cursor_move(x, y); }
+void hal_ui_cursor_show(int on) { vo_cursor_show(on); }
+void hal_ui_cursor_delete(void) { vo_cursor_delete(); }

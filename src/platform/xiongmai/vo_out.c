@@ -47,6 +47,29 @@
 #define VO_SET_IMG   0x40504f06u
 #define VO_IMG_ON    0x40504f07u
 #define VO_IMG_OFF   0x40504f08u
+#define VO_CUR_ATTR  0x40504f09u
+#define VO_CUR_ON    0x40504f0au
+#define VO_CUR_OFF   0x40504f0bu
+#define VO_CUR_PIC   0x40504f0cu
+#define VO_CSC_HDMI  0x40504f19u
+#define VO_CSC_VGA   0x40504f1au
+#define VO_EDID      0x824c4f1eu
+
+/* open_vo's struct vo_edid, 0x24c bytes (the ioctl's size): the EDID as
+ * read on the last hot-plug, all zero without a monitor. */
+struct vo_edid {
+    uint8_t  raw[256];
+    uint32_t w64[64];
+    uint32_t max_clk, vsdb, uhd[4];
+    uint32_t vact[4], hact[4], pclk[4];
+    uint32_t plug;
+};
+_Static_assert(sizeof(struct vo_edid) == 0x24c, "open_vo's EDID record is the ioctl's size");
+
+/* The cursor plane: 32 x 32 ARGB1555 held in the VO's registers, placed
+ * in the output's pixels (it is not scaled with the layers). A 0 pixel is
+ * transparent: open_vo sets bit 15, which hides it. */
+#define CUR_SIDE 32
 
 #define INTF_VGA  0x04u
 #define INTF_HDMI 0x20u
@@ -117,6 +140,22 @@ static ui_buf_t  g_ui[2];
 static int       g_mmz = -1;
 static int       g_ui_on;
 static uint64_t  g_ui_at;                   /* when the image layer's buffer last changed, ns */
+
+/* The pointer: the arrow as given, and where. Its own lock, so a move
+ * never waits for a mode switch (g_lock); taken after g_lock. */
+static pthread_mutex_t g_clock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint32_t argb[CUR_SIDE * CUR_SIDE];
+    int      w, h;                          /* 0: no cursor */
+    int      x, y, on;                      /* the screen's coordinates */
+    unsigned sx, sy;                        /* the output (0 x 0: none) */
+    int      cw, ch;                        /* the arrow's size there */
+} g_cur;
+
+/* The colour controls (Display -> Picture), kept across output modes:
+ * left as open_vo set them until a setting other than standard. g_lock. */
+static vg_picture_t g_pic;
+static int       g_pic_set;
 
 static uint64_t now_ns(void)
 {
@@ -211,6 +250,8 @@ static int mode_index(const vg_mode_t *m)
 }
 
 static int ui_set_img(int i, unsigned m);
+static int picture_apply(void);
+static void cur_output(unsigned w, unsigned h);
 
 /* The part of its tile a channel covers. The VO cannot crop: fill fits. */
 static vg_rect_t tile_window(const tile_t *t)
@@ -288,6 +329,9 @@ static int output_up(unsigned m)
     g_out_w = k_modes[m].w;
     g_out_h = k_modes[m].h;
     g_out_hz = k_modes[m].hz;
+    /* a new timing may set the colour and the cursor plane back */
+    picture_apply();
+    cur_output(g_out_w, g_out_h);
     fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
             g_out_hz, g_w, g_h);
     return 0;
@@ -300,6 +344,7 @@ static void output_down(void)
     memset(r, 0, sizeof r);
     ioctl(g_fd, VO_IMG_OFF, r);
     g_ui_on = 0;
+    cur_output(0, 0);
     g_mode = -1;
     g_no_layer = 0;
     g_missing = 0;
@@ -377,7 +422,235 @@ int hal_display_set_mode(const vg_mode_t *m)
     return rc;
 }
 
-int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }   /* the EDID is not read */
+/* A detailed timing descriptor's mode, 18 bytes at d: 0, or -1 for a
+ * monitor descriptor or an interlaced one. */
+static int dtd_mode(const uint8_t *d, vg_mode_t *m)
+{
+    unsigned pclk = d[0] | d[1] << 8;                       /* 10 kHz */
+    if (!pclk || d[17] & 0x80) return -1;
+    unsigned hact = d[2] | (d[4] & 0xf0u) << 4, hbl = d[3] | (d[4] & 0x0fu) << 8;
+    unsigned vact = d[5] | (d[7] & 0xf0u) << 4, vbl = d[6] | (d[7] & 0x0fu) << 8;
+    unsigned long tot = (unsigned long)(hact + hbl) * (vact + vbl);
+    if (!hact || !vact || !tot) return -1;
+    /* 59.94 Hz counts as 60 */
+    *m = (vg_mode_t){ hact, vact, (unsigned)((pclk * 10000ul + tot / 2) / tot) };
+    return 0;
+}
+
+/* The offered mode for w x h at hz, give or take one: a k_modes index or -1. */
+static int offered(unsigned w, unsigned h, unsigned hz)
+{
+    for (unsigned i = 0; i < sizeof k_modes / sizeof k_modes[0]; ++i)
+        if (k_modes[i].w == w && k_modes[i].h == h && k_modes[i].hz + 1 >= hz && k_modes[i].hz <= hz + 1)
+            return (int)i;
+    return -1;
+}
+
+/* The CEA-861 short video descriptors k_modes has (VIC: 720p60, 1080p60,
+ * 1080p30). */
+static int vic_mode(unsigned vic)
+{
+    switch (vic & 0x7f) {
+    case 4:  return offered(1280, 720, 60);
+    case 16: return offered(1920, 1080, 60);
+    case 34: return offered(1920, 1080, 30);
+    }
+    return -1;
+}
+
+/* The monitor's own mode from the EDID open_vo read on its last hot-plug:
+ * the first detailed timing, the native one. A monitor whose native mode
+ * is not offered (a 4K or 1366x768 one) gets the largest offered mode it
+ * lists, in its other timings or the CEA extension's video modes, as that
+ * is what it says it takes. */
+int hal_display_preferred(vg_mode_t *m)
+{
+    static const uint8_t head[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
+    struct vo_edid e;
+    int fd = g_fd, own = 0;
+    if (fd < 0) {
+        fd = open("/dev/vo", O_RDWR | O_CLOEXEC);
+        own = fd >= 0;
+    }
+    memset(&e, 0, sizeof e);
+    int rc = fd >= 0 ? ioctl(fd, VO_EDID, &e) : -1;
+    if (own) close(fd);
+    if (rc != 0 || memcmp(e.raw, head, sizeof head)) return -1;
+    vg_mode_t d;
+    if (dtd_mode(e.raw + 54, &d) == 0) {
+        int i = offered(d.w, d.h, d.hz);
+        if (i >= 0) {
+            *m = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
+            return 0;
+        }
+    }
+    int best = -1;
+#define BETTER(i) ((i) >= 0 && (best < 0 || k_modes[i].w * k_modes[i].h * k_modes[i].hz > \
+                   k_modes[best].w * k_modes[best].h * k_modes[best].hz))
+    for (int k = 1; k < 4; ++k)
+        if (dtd_mode(e.raw + 54 + 18 * k, &d) == 0) {
+            int i = offered(d.w, d.h, d.hz);
+            if (BETTER(i)) best = i;
+        }
+    const uint8_t *x = e.raw + 128;
+    if (x[0] == 2 && x[2] >= 4 && x[2] <= 127) {               /* a CEA-861 extension */
+        for (unsigned at = 4; at < x[2] && at < 127; at += 1u + (x[at] & 31)) {
+            unsigned tag = x[at] >> 5, len = x[at] & 31;
+            for (unsigned k = 1; tag == 2 && k <= len && at + k < 127; ++k) {
+                int i = vic_mode(x[at + k]);
+                if (BETTER(i)) best = i;
+            }
+        }
+        for (unsigned at = x[2]; at + 18 <= 127; at += 18)
+            if (dtd_mode(x + at, &d) == 0) {
+                int i = offered(d.w, d.h, d.hz);
+                if (BETTER(i)) best = i;
+            }
+    }
+#undef BETTER
+    if (best < 0) return -1;
+    *m = (vg_mode_t){ k_modes[best].w, k_modes[best].h, k_modes[best].hz };
+    return 0;
+}
+
+/* ---- the colour controls (Display -> Picture) ------------------------------------ */
+
+/* HDMI's and VGA's, open_vo's order {luma, saturation, contrast, hue},
+ * each 0..100 with 50 as it was. g_lock held. */
+static int picture_apply(void)
+{
+    if (!g_pic_set || g_fd < 0) return 0;
+    uint32_t r[21];
+    int rc = 0;
+    for (int k = 0; k < 2; ++k) {
+        memset(r, 0, sizeof r);
+        r[4] = g_pic.luma;
+        r[5] = g_pic.saturation;
+        r[6] = g_pic.contrast;
+        r[7] = g_pic.hue;
+        rc |= vo_cmd(k ? VO_CSC_VGA : VO_CSC_HDMI, r);
+    }
+    return rc ? -1 : 0;
+}
+
+static unsigned pct(unsigned v) { return v > 100 ? 100 : v; }
+
+int hal_display_set_picture(const vg_picture_t *p)
+{
+    pthread_mutex_lock(&g_lock);
+    g_pic = (vg_picture_t){ pct(p->luma), pct(p->contrast), pct(p->hue), pct(p->saturation), p->sharpness };
+    g_pic_set |= g_pic.luma != 50 || g_pic.contrast != 50 || g_pic.hue != 50 || g_pic.saturation != 50;
+    int rc = picture_apply();
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+/* ---- the pointer ----------------------------------------------------------------- */
+
+/* The arrow at the output's scale, put on the plane. g_clock held. */
+static void cur_upload(void)
+{
+    uint16_t bmp[CUR_SIDE * CUR_SIDE];
+    unsigned cw = (unsigned)g_cur.w * g_cur.sx / g_w, ch = (unsigned)g_cur.h * g_cur.sy / g_h;
+    if (cw > CUR_SIDE) cw = CUR_SIDE;
+    if (ch > CUR_SIDE) ch = CUR_SIDE;
+    if (!cw) cw = 1;
+    if (!ch) ch = 1;
+    memset(bmp, 0, sizeof bmp);
+    for (unsigned y = 0; y < ch; ++y)
+        for (unsigned x = 0; x < cw; ++x) {
+            uint32_t s = g_cur.argb[(y * (unsigned)g_cur.h / ch) * CUR_SIDE + x * (unsigned)g_cur.w / cw];
+            if (s >> 24 < 128) continue;
+            uint16_t p = (uint16_t)((s >> 9 & 0x7c00) | (s >> 6 & 0x03e0) | (s >> 3 & 0x001f));
+            bmp[y * CUR_SIDE + x] = p ? p : 1;         /* 0 would be transparent: black is 1 */
+        }
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[4] = (uint32_t)(uintptr_t)bmp;
+    r[5] = sizeof bmp;
+    if (ioctl(g_fd, VO_CUR_PIC, r) != 0) fprintf(stderr, "xiongmai: the pointer's picture: %s\n", strerror(errno));
+    g_cur.cw = (int)cw;
+    g_cur.ch = (int)ch;
+}
+
+/* The pointer where g_cur says, on or off. g_clock held. */
+static void cur_put(void)
+{
+    if (g_fd < 0 || !g_cur.w || !g_cur.sx || !g_cur.sy) return;
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[4] = 0;                                   /* ARGB1555 */
+    r[5] = (uint32_t)g_cur.x * g_cur.sx / g_w;
+    r[6] = (uint32_t)g_cur.y * g_cur.sy / g_h;
+    if (r[6] > g_cur.sy - (uint32_t)g_cur.ch) r[6] = g_cur.sy - (uint32_t)g_cur.ch;
+    r[7] = (uint32_t)g_cur.cw;
+    r[8] = (uint32_t)g_cur.ch;
+    ioctl(g_fd, VO_CUR_ATTR, r);                /* open_vo keeps it inside the width itself */
+    memset(r, 0, sizeof r);
+    ioctl(g_fd, g_cur.on ? VO_CUR_ON : VO_CUR_OFF, r);
+}
+
+/* The output at w x h (0 x 0: none): the arrow scaled to it. g_lock held. */
+static void cur_output(unsigned w, unsigned h)
+{
+    pthread_mutex_lock(&g_clock);
+    g_cur.sx = w;
+    g_cur.sy = h;
+    if (w && g_cur.w) {
+        cur_upload();
+        cur_put();
+    } else if (!w && g_cur.w && g_fd >= 0) {
+        uint32_t r[21];
+        memset(r, 0, sizeof r);
+        ioctl(g_fd, VO_CUR_OFF, r);
+    }
+    pthread_mutex_unlock(&g_clock);
+}
+
+int vo_cursor_create(const uint32_t *argb, int w, int h)
+{
+    if (!argb || w <= 0 || h <= 0 || w > CUR_SIDE || h > CUR_SIDE || g_fd < 0) return -1;
+    pthread_mutex_lock(&g_clock);
+    memset(g_cur.argb, 0, sizeof g_cur.argb);
+    for (int y = 0; y < h; ++y) memcpy(g_cur.argb + y * CUR_SIDE, argb + y * w, (size_t)w * 4);
+    g_cur.w = w;
+    g_cur.h = h;
+    g_cur.x = (int)g_w / 2;
+    g_cur.y = (int)g_h / 2;
+    g_cur.on = 0;
+    if (g_cur.sx) {
+        cur_upload();
+        cur_put();
+    }
+    pthread_mutex_unlock(&g_clock);
+    return 0;
+}
+
+void vo_cursor_move(int x, int y)
+{
+    pthread_mutex_lock(&g_clock);
+    g_cur.x = x < 0 ? 0 : x >= (int)g_w ? (int)g_w - 1 : x;
+    g_cur.y = y < 0 ? 0 : y >= (int)g_h ? (int)g_h - 1 : y;
+    cur_put();
+    pthread_mutex_unlock(&g_clock);
+}
+
+void vo_cursor_show(int on)
+{
+    pthread_mutex_lock(&g_clock);
+    g_cur.on = on != 0;
+    cur_put();
+    pthread_mutex_unlock(&g_clock);
+}
+
+void vo_cursor_delete(void)
+{
+    pthread_mutex_lock(&g_clock);
+    g_cur.on = 0;
+    cur_put();
+    g_cur.w = 0;
+    pthread_mutex_unlock(&g_clock);
+}
 
 /* ---- hal_display.h: tiles -------------------------------------------------------- */
 
@@ -435,9 +708,12 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
 {
     unsigned m = 0;
     uint32_t r[21];
-    /* "auto": the monitor's own mode is not known, so the screen's (hal.h) */
+    /* NULL: the screen's; "auto" (all zero): the monitor's own, or the
+     * screen's without one (hal.h) */
     const vg_mode_t screen = { w, h, 60 };
-    if (!out || !out->w) out = &screen;
+    vg_mode_t mon;
+    if (out && !out->w) out = hal_display_preferred(&mon) == 0 ? &mon : &screen;
+    if (!out) out = &screen;
     int found = mode_index(out);
     if (found < 0)
         fprintf(stderr, "xiongmai: output %ux%u@%u not offered; 1920x1080@60\n", out->w, out->h, out->hz);

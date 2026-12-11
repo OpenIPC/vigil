@@ -204,8 +204,8 @@ parser or protocol change comes with a test in `tests/test_core.c` that
 fails without it.
 
 CI (`.github/workflows/ci.yml`): the generic build + ctest on x86, a
-compile-only Rockchip build on an arm64 runner, a compile-only Intel
-build on x86, and a compile-only Windows build (MinGW-w64) of the core and
+compile-only Rockchip build on an arm64 runner, compile-only Intel and
+Xiongmai builds on x86, and a compile-only Windows build (MinGW-w64) of the core and
 its unit tests. The HiSilicon platforms are not
 built in CI (the SDK is not redistributable here); cross-build them locally
 before pushing a change that touches them.
