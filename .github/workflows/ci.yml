@@ -77,7 +77,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           cd build
-          ctest --output-on-failure -j4 -E '_e2e$|^netip_|^fault_|^rtsp_h26|^ui_|^cli_|^theme_'
+          ctest --output-on-failure -j4 -E '_e2e$|^netip_|^fault_|^rtsp_h26|^cli_|^theme_'
           ctest --output-on-failure -R '^rtsp_server_e2e$'
 
   intel:

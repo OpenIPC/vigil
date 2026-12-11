@@ -157,6 +157,11 @@ def main():
     try:
         run(vigild, data, tmp, procs)
     finally:
+        # The server's vigild must still run here and stop cleanly: a
+        # sanitizer that stops it after it served what the checks wanted
+        # would otherwise pass unseen (its report is in its log).
+        daemon = getattr(run, "daemon", None)
+        early = daemon.poll() if daemon else None
         for p in procs:
             p.terminate()
         for p in procs:
@@ -164,6 +169,14 @@ def main():
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
+        if daemon:
+            rc = early if early is not None else daemon.returncode
+            if not check(early is None and rc == 0, "the server's vigild ran to the end and stopped cleanly "
+                         "(%s %s)" % ("exited early with" if early is not None else "exit", rc)):
+                try:
+                    print(open(os.path.join(tmp, "vigild.log")).read()[-4000:])
+                except OSError:
+                    pass
         shutil.rmtree(tmp, ignore_errors=True)
     print("%d failure(s)" % len(failures))
     return 1 if failures else 0
@@ -200,6 +213,7 @@ def run(vigild, data, tmp, procs):
                 % (cams[0], cams[1], os.path.join(tmp, "shadow"), os.path.join(tmp, "users.yaml"), port))
     log = open(os.path.join(tmp, "vigild.log"), "w")
     procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT))
+    run.daemon = procs[-1]
     base = "rtsp://127.0.0.1:%d" % port
 
     # Up when both cameras' streams are known.
@@ -311,8 +325,10 @@ def run(vigild, data, tmp, procs):
                        capture_output=True, text=True, timeout=30)
     rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rec_check.py"),
                          rec, "--codec", "h264"], capture_output=True, text=True)
-    if not check(rc.returncode == 0, "a second vigild records it over RTSP, and it decodes: %s" % rc.stdout.strip()):
-        print(r.stderr[-2000:])
+    ok = check(r.returncode == 0, "the second vigild ran its 6 s and exited 0 (%d)" % r.returncode)
+    if not check(rc.returncode == 0, "a second vigild records it over RTSP, and it decodes: %s" % rc.stdout.strip()) \
+            or not ok:
+        print(r.stderr[-4000:])
     log.flush()
     text = open(os.path.join(tmp, "vigild.log")).read()
     check("rtsp: 127.0.0.1 anna plays CH1 main over TCP" in text and "login failed from 127.0.0.1" in text,
