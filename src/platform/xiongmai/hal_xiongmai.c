@@ -140,12 +140,13 @@ int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 
 /* /dev/hdmi takes 32 kHz stereo and /dev/ao, the codec's line out, 8 kHz
  * mono, both 16-bit and at no other rate; the core's 48 kHz comes down to
- * them here. /dev/ao sets the pace (200 ms of FIFO). /dev/hdmi's FIFO holds
+ * them here. /dev/ao sets the pace (256 ms of FIFO). /dev/hdmi's FIFO holds
  * 32 ms, less than one packet of some cameras (40 ms), so a thread feeds
- * it from a queue as long as /dev/ao's FIFO. The volume is applied to the
+ * it from a queue longer than /dev/ao's FIFO, which takes that much at
+ * once when sound comes in a burst. The volume is applied to the
  * samples: the driver's ioctls only mute. */
 #define HDMI_RATE  32000
-#define HDMI_QUEUE (HDMI_RATE / 5)      /* frames: 200 ms */
+#define HDMI_QUEUE (HDMI_RATE * 3 / 10) /* frames: 300 ms */
 
 static int      g_ao = -1, g_hdmi = -1;
 static unsigned g_gain = 256;           /* of 256 (atomic) */
@@ -161,6 +162,8 @@ static struct {
     int             failed;             /* the device: the line out plays on */
     int16_t         pcm[HDMI_QUEUE][2];
     unsigned        at, n;              /* the first frame queued, how many */
+    unsigned        lost;               /* frames with no room, not yet logged */
+    time_t          told;               /* when they last were */
 } g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
 /* All of `len` bytes, waiting for room: /dev/hdmi is open O_NONBLOCK, so a
@@ -209,16 +212,27 @@ static void *hdmi_thread(void *arg)
 }
 
 /* What the queue has no room for is lost: a display slower than the line
- * out must not hold it up. */
+ * out must not hold it up. Logged once a minute, as it may last. */
 static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
 {
+    unsigned lost = 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
     pthread_mutex_lock(&g_hq.lock);
     if (!g_hq.failed) {
-        for (unsigned i = 0; i < n && g_hq.n < HDMI_QUEUE; ++i, ++g_hq.n)
+        unsigned i = 0;
+        for (; i < n && g_hq.n < HDMI_QUEUE; ++i, ++g_hq.n)
             memcpy(g_hq.pcm[(g_hq.at + g_hq.n) % HDMI_QUEUE], pcm[i], sizeof pcm[i]);
+        g_hq.lost += n - i;
         pthread_cond_signal(&g_hq.cond);
+        if (g_hq.lost && (!g_hq.told || t.tv_sec - g_hq.told >= 60)) {
+            lost = g_hq.lost;
+            g_hq.lost = 0;
+            g_hq.told = t.tv_sec;
+        }
     }
     pthread_mutex_unlock(&g_hq.lock);
+    if (lost) fprintf(stderr, "xiongmai: /dev/hdmi is behind: %u ms of sound lost\n", (lost + 31) / (HDMI_RATE / 1000));
 }
 
 static void hdmi_start(void)
@@ -266,7 +280,7 @@ int hal_audio_open(unsigned rate, unsigned channels)
 {
     if (rate != 48000 || channels != 2) return -1;
     hal_audio_close();
-    g_ao = open("/dev/ao", O_WRONLY | O_CLOEXEC);
+    g_ao = open("/dev/ao", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (g_ao < 0) {
         perror("xiongmai: /dev/ao");
         return -1;
@@ -278,22 +292,35 @@ int hal_audio_open(unsigned rate, unsigned channels)
     return 0;
 }
 
-/* All of `len` bytes to the line out. The driver takes all or waits; a
- * signal ends the wait, a short write only if somebody else writes too. */
+/* All of `len` bytes to the line out, waiting for room. Its FIFO holds a
+ * quarter of a second: no byte taken in twice that and the device is stuck,
+ * which must not hold the audio thread, and vigild's stop with it. */
 static int ao_send(const void *buf, size_t len)
 {
     const char *p = buf;
-    for (int stuck = 0; len; ) {
+    uint64_t since = 0;                         /* since when it takes nothing, ms */
+    while (len) {
         ssize_t n = write(g_ao, p, len);
         if (n > 0) {
             p += n;
             len -= (size_t)n;
-            stuck = 0;
-        } else if ((n < 0 && errno != EINTR) || ++stuck == 100) {
-            if (n == 0) errno = EIO;
+            since = 0;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno != EAGAIN) {
             perror("xiongmai: /dev/ao");
             return -1;
         }
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        uint64_t now = (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+        if (!since) since = now;
+        if (now - since >= 500) {
+            fprintf(stderr, "xiongmai: /dev/ao takes no sound\n");
+            return -1;
+        }
+        nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
     }
     return 0;
 }

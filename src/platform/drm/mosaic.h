@@ -49,6 +49,10 @@ void mosaic_put(int ch, void *frame);
  * one held, paint its tile black. */
 void mosaic_drop(int ch);
 
+/* The mosaic composed and flipped again, until a flip succeeds: the output
+ * lost its picture (a mode switch). Any thread. */
+void mosaic_repaint(void);
+
 /* The screen mosaic_start was given, at 60 Hz (all zero before). */
 void mosaic_screen(vg_mode_t *m);
 

@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "kms.h"
+#include "mosaic.h"
 #include "vo_out.h"
 
 #define VO_RESET     0x4f00u
@@ -94,6 +95,9 @@ static int       g_ui_front = -1;           /* the UI buffer on the image layer 
 static kms_buf_t g_buf[2];
 static int       g_back;
 static int       g_shown;
+static int       g_sent;                    /* a picture went to the channel since it is on */
+static uint32_t  g_held[21];                /* a buffer the driver gave, not filled */
+static int       g_holds;
 static map_t     g_maps[3];
 static unsigned  g_out_w, g_out_h, g_out_hz;
 /* The last flipped mosaic, for a snapshot (kms_request_shot). */
@@ -272,11 +276,19 @@ static void output_down(void)
     uint32_t r[21];
     memset(r, 0, sizeof r);
     r[1] = CHN;
-    if (g_shown) ioctl(g_fd, VO_CHN_HIDE, r);
+    /* Whatever g_shown says: the driver counts a channel as shown even
+     * when its VO_CHN_SHOW timed out, and then changes no layer. */
+    ioctl(g_fd, VO_CHN_HIDE, r);
+    /* Nor does it while a buffer is out: back, now that it is not seen. */
+    if (g_holds) ioctl(g_fd, VO_PUT_BUF, g_held);
+    g_holds = 0;
+    memset(r, 0, sizeof r);
+    r[1] = CHN;
     ioctl(g_fd, VO_CHN_OFF, r);
     memset(r, 0, sizeof r);
     ioctl(g_fd, VO_IMG_OFF, r);
     g_shown = 0;
+    g_sent = 0;
     g_ui_on = 0;
     g_mode = -1;
     g_out_w = g_out_h = g_out_hz = 0;
@@ -295,7 +307,7 @@ int vo_out_modes(vg_mode_t *out, int max)
 
 int vo_out_set_mode(const vg_mode_t *m)
 {
-    int i = mode_index(m), rc = 0;
+    int i = mode_index(m), rc = 0, unseen = 0;
     if (i < 0 || g_fd < 0) return -1;
     pthread_mutex_lock(&g_lock);
     if (i != g_mode) {
@@ -312,9 +324,12 @@ int vo_out_set_mode(const vg_mode_t *m)
         }
         /* The channel's buffers are new and the compositor flips only what
          * changes: the mosaic on screen is put there again. */
-        if (g_mode >= 0) show_locked(&g_buf[!g_back]);
+        unseen = g_mode >= 0 && show_locked(&g_buf[!g_back]);
     }
     pthread_mutex_unlock(&g_lock);
+    /* Not there: the compositor, which would sleep on a still screen,
+     * flips until it is. */
+    if (unseen) mosaic_repaint();
     return rc;
 }
 
@@ -337,14 +352,14 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
         memset(g_buf[i].map, 16, (size_t)w * h);
         memset(g_buf[i].map + (size_t)w * h, 128, (size_t)w * h / 2);
     }
-    g_fd = open("/dev/vo", O_RDWR);
+    g_fd = open("/dev/vo", O_RDWR | O_CLOEXEC);
     if (g_fd < 0) { perror("xiongmai: /dev/vo"); goto fail; }
-    g_mem = open("/dev/mem", O_RDWR | O_SYNC);
+    g_mem = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
     if (g_mem < 0) { perror("xiongmai: /dev/mem"); goto fail; }
 
     memset(r, 0, sizeof r);
     if (vo_cmd(VO_RESET, r)) goto fail;
-    g_mmz = open("/dev/mmz", O_RDWR);
+    g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
     if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
     if (output_up(m)) goto fail;
@@ -363,24 +378,12 @@ void vo_out_mode(vg_mode_t *m)
 
 void vo_out_close(void)
 {
-    uint32_t r[21];
     if (g_fd >= 0) {
-        memset(r, 0, sizeof r);
-        r[1] = CHN;
-        if (g_shown) ioctl(g_fd, VO_CHN_HIDE, r);
-        ioctl(g_fd, VO_CHN_OFF, r);
-        memset(r, 0, sizeof r);
-        ioctl(g_fd, VO_IMG_OFF, r);
+        output_down();
         close(g_fd);
         g_fd = -1;
     }
-    g_shown = 0;
-    g_ui_on = 0;
     g_ui_front = -1;
-    g_mode = -1;
-    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i)
-        if (g_maps[i].base) munmap(g_maps[i].base, g_maps[i].len);
-    memset(g_maps, 0, sizeof g_maps);
     ui_free();
     if (g_mem >= 0) close(g_mem);
     g_mem = -1;
@@ -413,47 +416,61 @@ static void save_shot(const kms_buf_t *b, const char *path)
     fprintf(stderr, "xiongmai: snapshot %ux%u NV12 in %s\n", b->width, b->height, path);
 }
 
-/* Mosaic b into a channel buffer and on the screen. g_lock held. */
-static int show_locked(const kms_buf_t *b)
+/* The channel shown, once it has a picture. g_lock held. */
+static int show_chn(void)
 {
     uint32_t r[21];
+    if (g_shown) return 0;
+    memset(r, 0, sizeof r);
+    r[1] = CHN;
+    if (vo_frame_cmd(VO_CHN_SHOW, r)) return -1;
+    g_shown = 1;
+    return 0;
+}
+
+/* Mosaic b into a channel buffer and on the screen; -1 when it is not
+ * there, and the caller tries again. g_lock held. */
+static int show_locked(const kms_buf_t *b)
+{
     if (g_mode < 0) return -1;
+    /* Showing the channel failed at the last picture: that first, it takes
+     * no other buffer. */
+    if (g_sent && show_chn()) return -1;
     /* A free buffer: all three are taken while one is shown and two wait,
      * for at most a frame or two at 60 Hz. */
-    for (int tries = 0;; ++tries) {
-        memset(r, 0, sizeof r);
-        r[1] = CHN;
-        if (ioctl(g_fd, VO_GET_BUF, r) == 0) break;
-        if (tries == 250) {
+    for (uint64_t until = now_ns() + 500000000u; !g_holds;) {
+        memset(g_held, 0, sizeof g_held);
+        g_held[1] = CHN;
+        if (ioctl(g_fd, VO_GET_BUF, g_held) == 0) {
+            g_holds = 1;
+        } else if (now_ns() >= until) {
             if (may_log()) fprintf(stderr, "xiongmai: no free channel buffer for 0.5 s\n");
             return -1;
+        } else {
+            nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
         }
-        nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
     }
-    uint32_t stride = r[8], rows = r[10];
+    /* From here to VO_PUT_BUF a failure keeps the buffer for the next try:
+     * the driver shows every buffer it gets back, written or not. */
+    uint32_t stride = g_held[8], rows = g_held[10], luma = g_held[5] - g_held[4];
     if (stride < b->width || rows < b->height) {
         if (may_log())
             fprintf(stderr, "xiongmai: channel buffer %ux%u for a %ux%u mosaic\n", stride, rows, b->width, b->height);
-        vo_frame_cmd(VO_PUT_BUF, r);
         return -1;
     }
-    uint8_t *dst = map_buf(r[4], r[5] - r[4] + stride * rows / 2);
-    if (dst) {
-        uint8_t *dc = dst + (r[5] - r[4]);
-        const uint8_t *uv = b->map + (size_t)b->pitch * b->height;
-        for (uint32_t y = 0; y < b->height; ++y)
-            memcpy(dst + (size_t)y * stride, b->map + (size_t)y * b->pitch, b->width);
-        for (uint32_t y = 0; y < b->height / 2; ++y)
-            memcpy(dc + (size_t)y * stride, uv + (size_t)y * b->pitch, b->width);
-    }
-    /* r[14] is the buffer's handle: back to the driver, filled. */
-    if (vo_frame_cmd(VO_PUT_BUF, r)) return -1;
-    if (!g_shown) {
-        memset(r, 0, sizeof r);
-        r[1] = CHN;
-        if (vo_frame_cmd(VO_CHN_SHOW, r) == 0) g_shown = 1;
-    }
-    return dst ? 0 : -1;
+    uint8_t *dst = map_buf(g_held[4], luma + stride * rows / 2);
+    if (!dst) return -1;
+    uint8_t *dc = dst + luma;
+    const uint8_t *uv = b->map + (size_t)b->pitch * b->height;
+    for (uint32_t y = 0; y < b->height; ++y)
+        memcpy(dst + (size_t)y * stride, b->map + (size_t)y * b->pitch, b->width);
+    for (uint32_t y = 0; y < b->height / 2; ++y)
+        memcpy(dc + (size_t)y * stride, uv + (size_t)y * b->pitch, b->width);
+    /* word 14 is the buffer's handle: back to the driver, filled. */
+    if (vo_frame_cmd(VO_PUT_BUF, g_held)) return -1;
+    g_holds = 0;
+    g_sent = 1;
+    return show_chn();
 }
 
 static int flip_locked(void)

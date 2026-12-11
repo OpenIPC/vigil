@@ -408,5 +408,11 @@ void hal_display_clear_tile(int ch)
     wake();
 }
 
+void mosaic_repaint(void)
+{
+    __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
+    wake();
+}
+
 /* The screen's size, for the output mode (mosaic_mode.c). */
 void mosaic_screen(vg_mode_t *m) { *m = g_mode; }
