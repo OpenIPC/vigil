@@ -1,0 +1,408 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hal_xiongmai.c — Xiongmai NVRs (XM8536D) on OpenIPC with openxiongmai's
+ * open modules: the screen on HDMI and VGA (open_vo: vo_out.c) and one
+ * camera's sound on HDMI and the line out (open_i2s, open_acodec).
+ *
+ * No decoder yet, so no picture in the tiles: the cameras are recorded,
+ * listened to and set up on the screen (docs/platforms/xiongmai.md).
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "hal.h"
+#include "hal_analog.h"
+#include "hal_audio.h"
+#include "hal_capture.h"
+#include "hal_decoder.h"
+#include "hal_display.h"
+#include "hal_zero.h"
+#include "vo_out.h"
+
+static const hal_caps_t g_caps = {
+    .name = "xiongmai", .display = 1,
+    .max_channels = VO_TILES,
+    .audio_out = 1,
+};
+
+const hal_caps_t *hal_caps(void) { return &g_caps; }
+
+/* ---- platform ---------------------------------------------------------------------- */
+
+int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
+{
+    if (vo_out_open(w, h, out) < 0) return -1;
+    return 0;
+}
+
+static int g_keep_screen;
+
+void hal_keep_screen(void) { g_keep_screen = 1; }
+
+void hal_shutdown(void)
+{
+    if (!g_keep_screen) vo_out_close();
+}
+
+/* ---- decoder: none yet --------------------------------------------------------------- */
+
+int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
+int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
+void hal_dec_reset(int ch) { (void)ch; }
+void hal_dec_close(int ch) { (void)ch; }
+void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
+    snprintf(why, cap, "this platform decodes nothing");
+    return -1;
+}
+
+/* ---- capture: none (an NVR) ---------------------------------------------------------- */
+
+int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)ch; (void)cb; (void)user; return -1; }
+void hal_cap_stop(int in) { (void)in; }
+int  hal_cap_signal(int in) { (void)in; return 0; }
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
+int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
+unsigned hal_analog_caps(int in) { (void)in; return 0; }
+unsigned hal_coax_cmds(int in) { (void)in; return 0; }
+int  hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    (void)in; (void)proto;
+    if (now && cap) now[0] = 0;
+    return -1;
+}
+int  hal_coax_send(int in, int cmd) { (void)in; (void)cmd; return -1; }
+unsigned hal_signal_caps(int in) { (void)in; return 0; }
+int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
+int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
+int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
+void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
+
+/* ---- display ------------------------------------------------------------------------- */
+
+void hal_display_grab_keep(int on) { (void)on; }
+int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
+int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
+int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
+
+/* ---- sound: open_i2s ------------------------------------------------------------------- */
+
+/* /dev/hdmi takes 32 kHz stereo and /dev/ao, the codec's line out, 8 kHz
+ * mono, both 16-bit and at no other rate; the core's 48 kHz comes down to
+ * them here. /dev/ao sets the pace (256 ms of FIFO). /dev/hdmi's FIFO holds
+ * 32 ms, less than one packet of some cameras (40 ms), so a thread feeds
+ * it from a queue longer than /dev/ao's FIFO, which takes that much at
+ * once when sound comes in a burst. The volume is applied to the
+ * samples: the driver's ioctls only mute. */
+#define HDMI_RATE  32000
+#define HDMI_QUEUE (HDMI_RATE * 3 / 10) /* frames: 300 ms */
+
+static int      g_ao = -1, g_hdmi = -1;
+static unsigned g_gain = 256;           /* of 256 (atomic) */
+static unsigned g_ao_n, g_hdmi_at;      /* frames of 48 kHz left over */
+static int      g_ao_sum;
+static int64_t  g_ao_late;              /* ms, see ao_send */
+static int16_t  g_hdmi_prev[2];
+#define HDMI_RETRY_S 5                  /* after an error, /dev/hdmi again */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;               /* while up */
+    pthread_t       th;
+    int             up;                 /* the thread was started */
+    int             stop;
+    int             ok;                 /* the device is open; else the line out plays alone */
+    int16_t         pcm[HDMI_QUEUE][2];
+    unsigned        at, n;              /* the first frame queued, how many */
+    unsigned        lost;               /* frames with no room, not yet logged */
+    time_t          told;               /* when they last were */
+} g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static uint64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
+/* All of `len` bytes, waiting for room: /dev/hdmi is open O_NONBLOCK, so a
+ * display that takes no sound cannot hold hal_audio_close. Its FIFO holds
+ * 32 ms: no byte taken in half a second and the device is stuck. */
+static int hdmi_send(const void *buf, size_t len)
+{
+    const char *p = buf;
+    uint64_t since = now_ms();
+    while (len && !__atomic_load_n(&g_hq.stop, __ATOMIC_RELAXED)) {
+        ssize_t n = write(g_hdmi, p, len);
+        if (n > 0) {
+            p += n;
+            len -= (size_t)n;
+            since = now_ms();
+        } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            return -1;
+        } else if (now_ms() - since >= 500) {
+            errno = ETIMEDOUT;
+            return -1;
+        } else {
+            nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
+        }
+    }
+    return 0;
+}
+
+/* g_hq.lock held, or no thread yet. */
+static int hdmi_open(void)
+{
+    g_hq.n = 0;                                 /* what was queued before is stale */
+    g_hdmi = open("/dev/hdmi", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    g_hq.ok = g_hdmi >= 0;
+    return g_hq.ok ? 0 : -1;
+}
+
+/* /dev/hdmi closed, and open again after HDMI_RETRY_S and as often as it
+ * takes, or until the sound stops. g_hq.lock held. */
+static void hdmi_reopen(void)
+{
+    if (g_hdmi >= 0) close(g_hdmi);
+    g_hdmi = -1;
+    g_hq.ok = 0;
+    do {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        t.tv_sec += HDMI_RETRY_S;
+        while (!g_hq.stop && pthread_cond_timedwait(&g_hq.cond, &g_hq.lock, &t) != ETIMEDOUT) {}
+    } while (!g_hq.stop && hdmi_open() < 0);
+}
+
+static void *hdmi_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_hq.lock);
+    int told = !g_hq.ok;                        /* a failure, logged once until sound goes out again */
+    if (!g_hq.ok) hdmi_reopen();
+    for (;;) {
+        while (!g_hq.n && !g_hq.stop) pthread_cond_wait(&g_hq.cond, &g_hq.lock);
+        if (g_hq.stop) break;
+        int16_t part[160][2];
+        unsigned n = g_hq.n < 160 ? g_hq.n : 160;
+        if (n > HDMI_QUEUE - g_hq.at) n = HDMI_QUEUE - g_hq.at;
+        memcpy(part, g_hq.pcm[g_hq.at], n * sizeof part[0]);
+        g_hq.at = (g_hq.at + n) % HDMI_QUEUE;
+        g_hq.n -= n;
+        pthread_mutex_unlock(&g_hq.lock);
+        int rc = hdmi_send(part, n * sizeof part[0]);
+        if (rc && !told) perror("xiongmai: /dev/hdmi, sound on the line out alone");
+        if (!rc && told && !__atomic_load_n(&g_hq.stop, __ATOMIC_RELAXED)) fprintf(stderr, "xiongmai: /dev/hdmi plays again\n");
+        told = rc != 0;
+        pthread_mutex_lock(&g_hq.lock);
+        if (rc) hdmi_reopen();
+    }
+    if (g_hdmi >= 0) close(g_hdmi);
+    g_hdmi = -1;
+    g_hq.ok = 0;
+    pthread_mutex_unlock(&g_hq.lock);
+    return NULL;
+}
+
+/* What the queue has no room for is lost: a display slower than the line
+ * out must not hold it up. Logged once a minute, as it may last. */
+static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
+{
+    unsigned lost = 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    pthread_mutex_lock(&g_hq.lock);
+    if (g_hq.ok) {
+        unsigned i = 0;
+        for (; i < n && g_hq.n < HDMI_QUEUE; ++i, ++g_hq.n)
+            memcpy(g_hq.pcm[(g_hq.at + g_hq.n) % HDMI_QUEUE], pcm[i], sizeof pcm[i]);
+        g_hq.lost += n - i;
+        pthread_cond_signal(&g_hq.cond);
+        if (g_hq.lost && (!g_hq.told || t.tv_sec - g_hq.told >= 60)) {
+            lost = g_hq.lost;
+            g_hq.lost = 0;
+            g_hq.told = t.tv_sec;
+        }
+    }
+    pthread_mutex_unlock(&g_hq.lock);
+    if (lost) fprintf(stderr, "xiongmai: /dev/hdmi is behind: %u ms of sound lost\n", (lost + 31) / (HDMI_RATE / 1000));
+}
+
+static void hdmi_start(void)
+{
+    g_hq.at = g_hq.n = 0;
+    g_hq.stop = 0;
+    if (hdmi_open() < 0) perror("xiongmai: /dev/hdmi, sound on the line out alone");
+    int rc = cond_init_monotonic(&g_hq.cond);
+    if (!rc) {
+        rc = pthread_create(&g_hq.th, NULL, hdmi_thread, NULL);
+        if (rc) pthread_cond_destroy(&g_hq.cond);
+    }
+    if (rc) {
+        fprintf(stderr, "xiongmai: no thread for HDMI's sound: %s\n", strerror(rc));
+        if (g_hdmi >= 0) close(g_hdmi);
+        g_hdmi = -1;
+        g_hq.ok = 0;
+    }
+    g_hq.up = !rc;
+}
+
+static void hdmi_stop(void)
+{
+    if (g_hq.up) {
+        pthread_mutex_lock(&g_hq.lock);
+        __atomic_store_n(&g_hq.stop, 1, __ATOMIC_RELAXED);
+        pthread_cond_signal(&g_hq.cond);
+        pthread_mutex_unlock(&g_hq.lock);
+        pthread_join(g_hq.th, NULL);
+        pthread_cond_destroy(&g_hq.cond);
+        g_hq.up = 0;
+    }
+}
+
+int hal_audio_set_volume(unsigned volume, int mute)
+{
+    if (volume > 100) volume = 100;
+    /* squared: half way is a quarter as strong, about half as loud */
+    __atomic_store_n(&g_gain, mute ? 0 : volume * volume * 256 / 10000, __ATOMIC_RELAXED);
+    return 0;
+}
+
+int hal_audio_open(unsigned rate, unsigned channels)
+{
+    if (rate != 48000 || channels != 2) return -1;
+    hal_audio_close();
+    g_ao = open("/dev/ao", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (g_ao < 0) {
+        perror("xiongmai: /dev/ao");
+        return -1;
+    }
+    hdmi_start();
+    g_ao_n = g_hdmi_at = 0;
+    g_ao_sum = 0;
+    g_ao_late = 0;
+    g_hdmi_prev[0] = g_hdmi_prev[1] = 0;
+    return 0;
+}
+
+/* All of `len` bytes to the line out, waiting for room. A device that is
+ * stuck, or plays at less than half speed, must not hold the audio thread,
+ * and vigild's stop with it: it may fall half a second behind twice the
+ * time the sound lasts. Its FIFO holds a quarter of a second. */
+static int ao_send(const void *buf, size_t len)
+{
+    const char *p = buf;
+    int64_t due = (int64_t)now_ms() + (int64_t)len / 16 * 2; /* 16 bytes a ms */
+    while (len) {
+        ssize_t n = write(g_ao, p, len);
+        if (n > 0) {
+            p += n;
+            len -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno != EAGAIN) {
+            perror("xiongmai: /dev/ao");
+            return -1;
+        }
+        if (g_ao_late + (int64_t)now_ms() - due >= 500) {
+            fprintf(stderr, "xiongmai: /dev/ao is stuck or too slow\n");
+            return -1;
+        }
+        nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
+    }
+    g_ao_late += (int64_t)now_ms() - due;
+    if (g_ao_late < 0) g_ao_late = 0;
+    return 0;
+}
+
+int hal_audio_write(const int16_t *pcm, unsigned frames)
+{
+    if (g_ao < 0) return -1;
+    int gain = (int)__atomic_load_n(&g_gain, __ATOMIC_RELAXED);
+    for (unsigned done = 0; done < frames; ) {
+        int16_t ao[80], hd[320][2];
+        unsigned n = frames - done < 480 ? frames - done : 480, na = 0, nh = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            int l = pcm[2 * (done + i)] * gain >> 8, r = pcm[2 * (done + i) + 1] * gain >> 8;
+            /* The line out is 8 kHz, a sixth of the core's 48: averaged, as
+             * what 8 kHz cannot hold would come back as noise. */
+            g_ao_sum += l + r;
+            if (++g_ao_n == 6) {
+                ao[na++] = (int16_t)(g_ao_sum / 12);
+                g_ao_n = 0;
+                g_ao_sum = 0;
+            }
+            /* two out of three: the first as it is, the second half way
+             * between the other two */
+            if (g_hdmi_at == 0) {
+                hd[nh][0] = (int16_t)l;
+                hd[nh++][1] = (int16_t)r;
+            } else if (g_hdmi_at == 2) {
+                hd[nh][0] = (int16_t)((g_hdmi_prev[0] + l) / 2);
+                hd[nh++][1] = (int16_t)((g_hdmi_prev[1] + r) / 2);
+            }
+            g_hdmi_prev[0] = (int16_t)l;
+            g_hdmi_prev[1] = (int16_t)r;
+            if (++g_hdmi_at == 3) g_hdmi_at = 0;
+        }
+        hdmi_queue((const int16_t (*)[2])hd, nh);
+        if (ao_send(ao, na * sizeof ao[0]) < 0) return -1;
+        done += n;
+    }
+    return (int)frames;
+}
+
+void hal_audio_close(void)
+{
+    hdmi_stop();
+    if (g_ao >= 0) close(g_ao);
+    g_ao = -1;
+}
+
+/* No microphone yet. */
+int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
+int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
+void hal_audio_in_close(void) {}
+
+int hal_buzzer(int on) { (void)on; return -1; }
+
+/* ---- the zero channel in hardware: none (no encoder on an NVR) ------------------------- */
+
+void hal_zero_caps(hal_zero_caps_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->why = "the XM8536D has no video encoder";
+}
+
+int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
+{
+    (void)cfg, (void)cb, (void)user;
+    snprintf(why, cap, "the XM8536D has no video encoder");
+    return -1;
+}
+
+void hal_zero_stop(void) {}
+
+int hal_zero_push(const hal_pic_t *pic) { (void)pic; return -1; }
+
+int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned char *v, unsigned w, unsigned h,
+                  unsigned ys, unsigned cs, int quality, unsigned char **out, size_t *len)
+{
+    (void)y, (void)u, (void)v, (void)w, (void)h, (void)ys, (void)cs, (void)quality;
+    *out = NULL;
+    *len = 0;
+    return -1;
+}
+
+void hal_zero_jpeg_release(void) {}

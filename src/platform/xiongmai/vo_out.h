@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* vo_out.h — the Xiongmai NVRs' display (vo_out.c, which is also
+ * hal_display.h's tiles and output mode). */
+#ifndef VO_OUT_H
+#define VO_OUT_H
+
+#include <pthread.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "vg_types.h"
+
+#define VO_TILES 9                      /* up to 3x3 */
+
+/* A w x h screen (the UI and the VO's video layer) shown at `out` (all
+ * zero: w x h at 60 Hz) on HDMI and VGA. */
+int  vo_out_open(unsigned w, unsigned h, const vg_mode_t *out);
+void vo_out_close(void);
+
+/* The UI's two ARGB8888 buffers, the screen's size: buffer i to draw into
+ * (waits until it has left the screen), NULL without an output; buffer i
+ * to the screen, 0 or -1. */
+typedef struct {
+    uint8_t *map;
+    unsigned pitch, width, height;
+} vo_ui_buf_t;
+vo_ui_buf_t *vo_ui_buf(int i);
+int          vo_ui_show(int i);
+
+/* A condition whose timed waits are on CLOCK_MONOTONIC: the user sets the
+ * other clock. 0, or an errno. */
+static inline int cond_init_monotonic(pthread_cond_t *c)
+{
+    pthread_condattr_t a;
+    int rc = pthread_condattr_init(&a);
+    if (rc) return rc;
+    rc = pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    if (!rc) rc = pthread_cond_init(c, &a);
+    pthread_condattr_destroy(&a);
+    return rc;
+}
+
+#endif /* VO_OUT_H */
