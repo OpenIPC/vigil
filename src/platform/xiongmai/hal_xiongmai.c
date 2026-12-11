@@ -403,8 +403,11 @@ int hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms)
             perror("xiongmai: /dev/ai");
             return -1;
         }
-        if (now_ms() >= until) return 0;
-        nanosleep(&(struct timespec){ 0, 10000000 }, NULL);   /* 80 samples */
+        uint64_t now = now_ms();
+        if (now >= until) return 0;
+        /* 10 ms (80 samples) at most, and never past the caller's time */
+        uint64_t nap = until - now < 10 ? until - now : 10;
+        nanosleep(&(struct timespec){ 0, (long)nap * 1000000 }, NULL);
     }
 }
 

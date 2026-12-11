@@ -147,7 +147,8 @@ static pthread_mutex_t g_clock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     uint32_t argb[CUR_SIDE * CUR_SIDE];
     int      w, h;                          /* 0: no cursor */
-    int      x, y, on;                      /* the screen's coordinates */
+    int      x, y, on;                      /* the screen's coordinates (atomic) */
+    int      pend;                          /* a move or show not on the plane yet (atomic) */
     unsigned sx, sy;                        /* the output (0 x 0: none) */
     int      cw, ch;                        /* the arrow's size there */
 } g_cur;
@@ -446,11 +447,19 @@ static int offered(unsigned w, unsigned h, unsigned hz)
     return -1;
 }
 
-/* The CEA-861 short video descriptors k_modes has (VIC: 720p60, 1080p60,
- * 1080p30). */
+/* A CTA-861 short video descriptor's VIC, and whether the monitor marks it
+ * native (an SVD of 129..192 is VIC 1..64 so marked; CTA-861-F 7.5.1). */
+static unsigned svd_vic(unsigned svd, int *native)
+{
+    *native = svd >= 129 && svd <= 192;
+    return *native ? svd - 128 : svd;
+}
+
+/* The offered mode of CTA-861 VIC `vic` (720p60, 1080p60, 1080p30): a
+ * k_modes index or -1. */
 static int vic_mode(unsigned vic)
 {
-    switch (vic & 0x7f) {
+    switch (vic) {
     case 4:  return offered(1280, 720, 60);
     case 16: return offered(1920, 1080, 60);
     case 34: return offered(1920, 1080, 30);
@@ -458,11 +467,51 @@ static int vic_mode(unsigned vic)
     return -1;
 }
 
-/* The monitor's own mode from the EDID open_vo read on its last hot-plug:
- * the first detailed timing, the native one. A monitor whose native mode
- * is not offered (a 4K or 1366x768 one) gets the largest offered mode it
- * lists, in its other timings or the CEA extension's video modes, as that
- * is what it says it takes. */
+/* A standard timing's mode (EDID 3.9), 2 bytes at t: 0, or -1 unused. */
+static int std_mode(const uint8_t *t, int v13, vg_mode_t *m)
+{
+    if ((t[0] == 1 && t[1] == 1) || !t[0]) return -1;
+    unsigned w = (t[0] + 31u) * 8, h;
+    switch (t[1] >> 6) {
+    case 0:  h = v13 ? w : w * 10 / 16; break;          /* 1:1 before EDID 1.3, then 16:10 */
+    case 1:  h = w * 3 / 4; break;
+    case 2:  h = w * 4 / 5; break;
+    default: h = w * 9 / 16; break;
+    }
+    *m = (vg_mode_t){ w, h, (t[1] & 63u) + 60 };
+    return 0;
+}
+
+static int sum_ok(const uint8_t *b)
+{
+    uint8_t s = 0;
+    for (int i = 0; i < 128; ++i) s = (uint8_t)(s + b[i]);
+    return s == 0;
+}
+
+/* Mode i better than mode best: more pixels, then a higher rate. */
+static int better(int i, int best)
+{
+    if (i < 0) return 0;
+    if (best < 0) return 1;
+    unsigned a = k_modes[i].w * k_modes[i].h, b = k_modes[best].w * k_modes[best].h;
+    return a != b ? a > b : k_modes[i].hz > k_modes[best].hz;
+}
+
+static int mode_of(int i, vg_mode_t *m)
+{
+    if (i < 0) return -1;
+    *m = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
+    return 0;
+}
+
+/* The monitor's own mode, from the EDID open_vo read on its last hot-plug,
+ * when it is an offered one: the preferred detailed timing (the first one,
+ * marked so in EDID 1.3, always in 1.4), else a CTA video mode marked
+ * native, else the first detailed timing. A monitor whose native mode is not
+ * offered (a 4K or 1366x768 one) gets the largest offered mode it lists, in
+ * its timings, standard timings or CTA video modes, as what it says it
+ * takes. Blocks whose checksum is wrong are not read. */
 int hal_display_preferred(vg_mode_t *m)
 {
     static const uint8_t head[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
@@ -475,42 +524,37 @@ int hal_display_preferred(vg_mode_t *m)
     memset(&e, 0, sizeof e);
     int rc = fd >= 0 ? ioctl(fd, VO_EDID, &e) : -1;
     if (own) close(fd);
-    if (rc != 0 || memcmp(e.raw, head, sizeof head)) return -1;
+    const uint8_t *b = e.raw;
+    if (rc != 0 || memcmp(b, head, sizeof head) || !sum_ok(b)) return -1;
+    int v14 = b[18] == 1 && b[19] >= 4, v13 = b[18] == 1 && b[19] >= 3;
     vg_mode_t d;
-    if (dtd_mode(e.raw + 54, &d) == 0) {
-        int i = offered(d.w, d.h, d.hz);
-        if (i >= 0) {
-            *m = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
-            return 0;
+    int first = dtd_mode(b + 54, &d) == 0 ? offered(d.w, d.h, d.hz) : -1;
+    if (first >= 0 && (v14 || b[24] & 0x02)) return mode_of(first, m);
+    const uint8_t *x = b[126] >= 1 && b[128] == 2 && sum_ok(b + 128) ? b + 128 : NULL;
+    unsigned dtds = x ? x[2] : 0;                           /* where the extension's timings start */
+    if (x && (dtds < 4 || dtds > 127)) x = NULL;
+    int best = -1, native = -1;
+    if (x)
+        for (unsigned at = 4; at < dtds; at += 1u + (x[at] & 31u)) {
+            unsigned tag = x[at] >> 5, len = x[at] & 31u;
+            for (unsigned k = 1; tag == 2 && k <= len && at + k < dtds; ++k) {
+                int nat, i = vic_mode(svd_vic(x[at + k], &nat));
+                if (nat && native < 0) native = i;
+                if (better(i, best)) best = i;
+            }
         }
-    }
-    int best = -1;
-#define BETTER(i) ((i) >= 0 && (best < 0 || k_modes[i].w * k_modes[i].h * k_modes[i].hz > \
-                   k_modes[best].w * k_modes[best].h * k_modes[best].hz))
+    if (native >= 0) return mode_of(native, m);
+    if (first >= 0) return mode_of(first, m);
     for (int k = 1; k < 4; ++k)
-        if (dtd_mode(e.raw + 54 + 18 * k, &d) == 0) {
-            int i = offered(d.w, d.h, d.hz);
-            if (BETTER(i)) best = i;
-        }
-    const uint8_t *x = e.raw + 128;
-    if (x[0] == 2 && x[2] >= 4 && x[2] <= 127) {               /* a CEA-861 extension */
-        for (unsigned at = 4; at < x[2] && at < 127; at += 1u + (x[at] & 31)) {
-            unsigned tag = x[at] >> 5, len = x[at] & 31;
-            for (unsigned k = 1; tag == 2 && k <= len && at + k < 127; ++k) {
-                int i = vic_mode(x[at + k]);
-                if (BETTER(i)) best = i;
-            }
-        }
-        for (unsigned at = x[2]; at + 18 <= 127; at += 18)
-            if (dtd_mode(x + at, &d) == 0) {
-                int i = offered(d.w, d.h, d.hz);
-                if (BETTER(i)) best = i;
-            }
-    }
-#undef BETTER
-    if (best < 0) return -1;
-    *m = (vg_mode_t){ k_modes[best].w, k_modes[best].h, k_modes[best].hz };
-    return 0;
+        if (dtd_mode(b + 54 + 18 * k, &d) == 0 && better(offered(d.w, d.h, d.hz), best))
+            best = offered(d.w, d.h, d.hz);
+    for (int k = 0; k < 8; ++k)
+        if (std_mode(b + 38 + 2 * k, v13, &d) == 0 && better(offered(d.w, d.h, d.hz), best))
+            best = offered(d.w, d.h, d.hz);
+    for (unsigned at = dtds; x && at + 18 <= 127; at += 18)
+        if (dtd_mode(x + at, &d) == 0 && better(offered(d.w, d.h, d.hz), best))
+            best = offered(d.w, d.h, d.hz);
+    return mode_of(best, m);
 }
 
 /* ---- the colour controls (Display -> Picture) ------------------------------------ */
@@ -547,8 +591,8 @@ int hal_display_set_picture(const vg_picture_t *p)
 
 /* ---- the pointer ----------------------------------------------------------------- */
 
-/* The arrow at the output's scale, put on the plane. g_clock held. */
-static void cur_upload(void)
+/* The arrow at the output's scale, put on the plane. g_clock held. 0 or -1. */
+static int cur_upload(void)
 {
     uint16_t bmp[CUR_SIDE * CUR_SIDE];
     unsigned cw = (unsigned)g_cur.w * g_cur.sx / g_w, ch = (unsigned)g_cur.h * g_cur.sy / g_h;
@@ -568,26 +612,47 @@ static void cur_upload(void)
     memset(r, 0, sizeof r);
     r[4] = (uint32_t)(uintptr_t)bmp;
     r[5] = sizeof bmp;
-    if (ioctl(g_fd, VO_CUR_PIC, r) != 0) fprintf(stderr, "xiongmai: the pointer's picture: %s\n", strerror(errno));
     g_cur.cw = (int)cw;
     g_cur.ch = (int)ch;
+    if (ioctl(g_fd, VO_CUR_PIC, r) == 0) return 0;
+    fprintf(stderr, "xiongmai: the pointer's picture: %s\n", strerror(errno));
+    return -1;
 }
 
-/* The pointer where g_cur says, on or off. g_clock held. */
-static void cur_put(void)
+/* The pointer where it is now, on or off. The plane reads its bitmap 32
+ * pixels a row whatever the window, so near the right or bottom edge the
+ * window is cut down: the arrow is clipped there and its tip stays on the
+ * pointer (open_vo would otherwise move a window that runs past the width
+ * back inside it). g_clock held. 0 or -1. */
+static int cur_put(void)
 {
-    if (g_fd < 0 || !g_cur.w || !g_cur.sx || !g_cur.sy) return;
-    uint32_t r[21];
+    if (g_fd < 0 || !g_cur.w || !g_cur.sx || !g_cur.sy) return 0;
+    uint32_t r[21], x, y;
+    x = (uint32_t)__atomic_load_n(&g_cur.x, __ATOMIC_RELAXED) * g_cur.sx / g_w;
+    y = (uint32_t)__atomic_load_n(&g_cur.y, __ATOMIC_RELAXED) * g_cur.sy / g_h;
+    if (x >= g_cur.sx) x = g_cur.sx - 1;
+    if (y >= g_cur.sy) y = g_cur.sy - 1;
     memset(r, 0, sizeof r);
     r[4] = 0;                                   /* ARGB1555 */
-    r[5] = (uint32_t)g_cur.x * g_cur.sx / g_w;
-    r[6] = (uint32_t)g_cur.y * g_cur.sy / g_h;
-    if (r[6] > g_cur.sy - (uint32_t)g_cur.ch) r[6] = g_cur.sy - (uint32_t)g_cur.ch;
-    r[7] = (uint32_t)g_cur.cw;
-    r[8] = (uint32_t)g_cur.ch;
-    ioctl(g_fd, VO_CUR_ATTR, r);                /* open_vo keeps it inside the width itself */
+    r[5] = x;
+    r[6] = y;
+    r[7] = (uint32_t)g_cur.cw < g_cur.sx - x ? (uint32_t)g_cur.cw : g_cur.sx - x;
+    r[8] = (uint32_t)g_cur.ch < g_cur.sy - y ? (uint32_t)g_cur.ch : g_cur.sy - y;
+    int rc = ioctl(g_fd, VO_CUR_ATTR, r);
     memset(r, 0, sizeof r);
-    ioctl(g_fd, g_cur.on ? VO_CUR_ON : VO_CUR_OFF, r);
+    rc |= ioctl(g_fd, __atomic_load_n(&g_cur.on, __ATOMIC_RELAXED) ? VO_CUR_ON : VO_CUR_OFF, r);
+    return rc ? -1 : 0;
+}
+
+/* g_clock let go, after putting on the plane a move or a show that found it
+ * taken (they never wait for it: hal_ui.h). */
+static void cur_release(void)
+{
+    for (;;) {
+        if (__atomic_exchange_n(&g_cur.pend, 0, __ATOMIC_ACQ_REL)) cur_put();
+        pthread_mutex_unlock(&g_clock);
+        if (!__atomic_load_n(&g_cur.pend, __ATOMIC_ACQUIRE) || pthread_mutex_trylock(&g_clock)) return;
+    }
 }
 
 /* The output at w x h (0 x 0: none): the arrow scaled to it. g_lock held. */
@@ -597,16 +662,16 @@ static void cur_output(unsigned w, unsigned h)
     g_cur.sx = w;
     g_cur.sy = h;
     if (w && g_cur.w) {
-        cur_upload();
-        cur_put();
+        if (cur_upload() == 0) cur_put();
     } else if (!w && g_cur.w && g_fd >= 0) {
         uint32_t r[21];
         memset(r, 0, sizeof r);
         ioctl(g_fd, VO_CUR_OFF, r);
     }
-    pthread_mutex_unlock(&g_clock);
+    cur_release();
 }
 
+/* -1 (LVGL draws the pointer then) when open_vo refuses the plane. */
 int vo_cursor_create(const uint32_t *argb, int w, int h)
 {
     if (!argb || w <= 0 || h <= 0 || w > CUR_SIDE || h > CUR_SIDE || g_fd < 0) return -1;
@@ -615,41 +680,49 @@ int vo_cursor_create(const uint32_t *argb, int w, int h)
     for (int y = 0; y < h; ++y) memcpy(g_cur.argb + y * CUR_SIDE, argb + y * w, (size_t)w * 4);
     g_cur.w = w;
     g_cur.h = h;
-    g_cur.x = (int)g_w / 2;
-    g_cur.y = (int)g_h / 2;
-    g_cur.on = 0;
-    if (g_cur.sx) {
-        cur_upload();
-        cur_put();
+    __atomic_store_n(&g_cur.x, (int)g_w / 2, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_cur.y, (int)g_h / 2, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_cur.on, 0, __ATOMIC_RELAXED);
+    int rc = 0;
+    if (g_cur.sx) rc = cur_upload() || cur_put() ? -1 : 0;
+    if (rc) {
+        uint32_t r[21];
+        memset(r, 0, sizeof r);
+        ioctl(g_fd, VO_CUR_OFF, r);
+        g_cur.w = 0;
     }
-    pthread_mutex_unlock(&g_clock);
-    return 0;
+    cur_release();
+    return rc;
+}
+
+/* The newest position or state, put on the plane now unless the plane is
+ * being set up (a mode switch): then by whoever is doing that. */
+static void cur_poke(void)
+{
+    __atomic_store_n(&g_cur.pend, 1, __ATOMIC_RELEASE);
+    if (pthread_mutex_trylock(&g_clock) == 0) cur_release();
 }
 
 void vo_cursor_move(int x, int y)
 {
-    pthread_mutex_lock(&g_clock);
-    g_cur.x = x < 0 ? 0 : x >= (int)g_w ? (int)g_w - 1 : x;
-    g_cur.y = y < 0 ? 0 : y >= (int)g_h ? (int)g_h - 1 : y;
-    cur_put();
-    pthread_mutex_unlock(&g_clock);
+    __atomic_store_n(&g_cur.x, x < 0 ? 0 : x >= (int)g_w ? (int)g_w - 1 : x, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_cur.y, y < 0 ? 0 : y >= (int)g_h ? (int)g_h - 1 : y, __ATOMIC_RELAXED);
+    cur_poke();
 }
 
 void vo_cursor_show(int on)
 {
-    pthread_mutex_lock(&g_clock);
-    g_cur.on = on != 0;
-    cur_put();
-    pthread_mutex_unlock(&g_clock);
+    __atomic_store_n(&g_cur.on, on != 0, __ATOMIC_RELAXED);
+    cur_poke();
 }
 
 void vo_cursor_delete(void)
 {
     pthread_mutex_lock(&g_clock);
-    g_cur.on = 0;
+    __atomic_store_n(&g_cur.on, 0, __ATOMIC_RELAXED);
     cur_put();
     g_cur.w = 0;
-    pthread_mutex_unlock(&g_clock);
+    cur_release();
 }
 
 /* ---- hal_display.h: tiles -------------------------------------------------------- */
