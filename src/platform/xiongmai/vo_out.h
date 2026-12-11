@@ -4,7 +4,9 @@
 #ifndef VO_OUT_H
 #define VO_OUT_H
 
+#include <pthread.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "vg_types.h"
 
@@ -24,5 +26,18 @@ typedef struct {
 } vo_ui_buf_t;
 vo_ui_buf_t *vo_ui_buf(int i);
 int          vo_ui_show(int i);
+
+/* A condition whose timed waits are on CLOCK_MONOTONIC: the user sets the
+ * other clock. 0, or an errno. */
+static inline int cond_init_monotonic(pthread_cond_t *c)
+{
+    pthread_condattr_t a;
+    int rc = pthread_condattr_init(&a);
+    if (rc) return rc;
+    rc = pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    if (!rc) rc = pthread_cond_init(c, &a);
+    pthread_condattr_destroy(&a);
+    return rc;
+}
 
 #endif /* VO_OUT_H */

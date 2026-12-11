@@ -85,12 +85,10 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             u.front = back;
             u.prev_dirty = u.dirty;
             u.have_prev = 1;
-        } else {
-            /* Not shown: the back buffer stays behind by both areas. */
-            u.prev_dirty = all;
-            u.have_prev = 1;
+            u.have_dirty = 0;
         }
-        u.have_dirty = 0;
+        /* Not shown: this refresh's changes stay pending, as once the next
+         * one shows them, the other buffer lacks them too. */
     }
     lv_display_flush_ready(disp);
 }

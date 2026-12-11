@@ -99,9 +99,10 @@ static unsigned  g_out_w, g_out_h, g_out_hz;
 
 /* The tiles, set by the core's threads. Taken after g_lock. */
 static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_tcond = PTHREAD_COND_INITIALIZER;    /* CLOCK_MONOTONIC's, from vo_out_open */
+static pthread_cond_t  g_tcond;             /* while g_tup */
 static pthread_t g_tthread;
-static int       g_tup, g_tstop, g_tdirty;
+static int       g_tup;                     /* tiles_thread runs */
+static int       g_tstop, g_tdirty;
 static tile_t    g_tile[VO_TILES];
 /* What the driver refused, for another try (g_lock). */
 static int       g_no_layer;
@@ -326,9 +327,11 @@ static void *tiles_thread(void *arg)
         int up = g_mode >= 0;
         if (up && (dirty || g_no_layer)) place_tiles();
         else if (up && g_missing) place_channels(g_missing);
-        pthread_mutex_unlock(&g_lock);
         pthread_mutex_lock(&g_tlock);
-        if (!up) g_tdirty = 0;                  /* output_up places them */
+        /* output_up places them: not after g_lock, or a change since then
+         * would be forgotten */
+        if (!up) g_tdirty = 0;
+        pthread_mutex_unlock(&g_lock);
     }
     pthread_mutex_unlock(&g_tlock);
     return NULL;
@@ -384,7 +387,7 @@ static void tile_unlock(int changed)
 {
     if (changed) {
         g_tdirty = 1;
-        pthread_cond_signal(&g_tcond);
+        if (g_tup) pthread_cond_signal(&g_tcond);
     }
     pthread_mutex_unlock(&g_tlock);
 }
@@ -456,19 +459,16 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
         output_down();
         if (safe < 0 || (unsigned)safe == m || output_up((unsigned)safe)) goto fail;
     }
-    static int clocked;
-    if (!clocked) {
-        pthread_condattr_t ca;
-        pthread_condattr_init(&ca);
-        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-        pthread_cond_init(&g_tcond, &ca);
-        pthread_condattr_destroy(&ca);
-        clocked = 1;
-    }
+    pthread_mutex_lock(&g_tlock);
     g_tstop = 0;
-    int rc = pthread_create(&g_tthread, NULL, tiles_thread, NULL);
+    int rc = cond_init_monotonic(&g_tcond);
+    if (!rc) {
+        rc = pthread_create(&g_tthread, NULL, tiles_thread, NULL);
+        if (rc) pthread_cond_destroy(&g_tcond);
+    }
+    g_tup = !rc;
+    pthread_mutex_unlock(&g_tlock);
     if (rc) { fprintf(stderr, "xiongmai: no thread for the tiles: %s\n", strerror(rc)); goto fail; }
-    g_tup = 1;
     return 0;
 fail:
     vo_out_close();
@@ -483,7 +483,10 @@ void vo_out_close(void)
         pthread_cond_signal(&g_tcond);
         pthread_mutex_unlock(&g_tlock);
         pthread_join(g_tthread, NULL);
-        g_tup = 0;
+        pthread_mutex_lock(&g_tlock);
+        g_tup = 0;                              /* no signal after this */
+        pthread_mutex_unlock(&g_tlock);
+        pthread_cond_destroy(&g_tcond);
     }
     if (g_fd >= 0) {
         output_down();

@@ -117,7 +117,7 @@ static int16_t  g_hdmi_prev[2];
 #define HDMI_RETRY_S 5                  /* after an error, /dev/hdmi again */
 static struct {
     pthread_mutex_t lock;
-    pthread_cond_t  cond;
+    pthread_cond_t  cond;               /* while up */
     pthread_t       th;
     int             up;                 /* the thread was started */
     int             stop;
@@ -126,7 +126,7 @@ static struct {
     unsigned        at, n;              /* the first frame queued, how many */
     unsigned        lost;               /* frames with no room, not yet logged */
     time_t          told;               /* when they last were */
-} g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+} g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static uint64_t now_ms(void)
 {
@@ -240,19 +240,14 @@ static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
 
 static void hdmi_start(void)
 {
-    static int clocked;
-    if (!clocked) {                             /* hdmi_reopen's waits: not the clock the user sets */
-        pthread_condattr_t ca;
-        pthread_condattr_init(&ca);
-        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-        pthread_cond_init(&g_hq.cond, &ca);
-        pthread_condattr_destroy(&ca);
-        clocked = 1;
-    }
     g_hq.at = g_hq.n = 0;
     g_hq.stop = 0;
     if (hdmi_open() < 0) perror("xiongmai: /dev/hdmi, sound on the line out alone");
-    int rc = pthread_create(&g_hq.th, NULL, hdmi_thread, NULL);
+    int rc = cond_init_monotonic(&g_hq.cond);
+    if (!rc) {
+        rc = pthread_create(&g_hq.th, NULL, hdmi_thread, NULL);
+        if (rc) pthread_cond_destroy(&g_hq.cond);
+    }
     if (rc) {
         fprintf(stderr, "xiongmai: no thread for HDMI's sound: %s\n", strerror(rc));
         if (g_hdmi >= 0) close(g_hdmi);
@@ -270,6 +265,7 @@ static void hdmi_stop(void)
         pthread_cond_signal(&g_hq.cond);
         pthread_mutex_unlock(&g_hq.lock);
         pthread_join(g_hq.th, NULL);
+        pthread_cond_destroy(&g_hq.cond);
         g_hq.up = 0;
     }
 }
@@ -339,7 +335,8 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
         unsigned n = frames - done < 480 ? frames - done : 480, na = 0, nh = 0;
         for (unsigned i = 0; i < n; ++i) {
             int l = pcm[2 * (done + i)] * gain >> 8, r = pcm[2 * (done + i) + 1] * gain >> 8;
-            /* six frames averaged to one */
+            /* The line out is 8 kHz, a sixth of the core's 48: averaged, as
+             * what 8 kHz cannot hold would come back as noise. */
             g_ao_sum += l + r;
             if (++g_ao_n == 6) {
                 ao[na++] = (int16_t)(g_ao_sum / 12);
