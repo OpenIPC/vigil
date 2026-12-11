@@ -9,9 +9,10 @@
 #include "h265_hdr.h"
 #include "vc8kd.h"
 
-/* A DPB slot's buffers: luma, chroma, motion vectors (physical). */
+/* A DPB slot's buffers (physical): luma, chroma, motion vectors, and the
+ * reference compression tables of luma and chroma. */
 typedef struct {
-    uint32_t y, c, mv;
+    uint32_t y, c, mv, ty, tc;
 } vc8kd_slot_t;
 
 typedef struct {
@@ -20,6 +21,7 @@ typedef struct {
     const int32_t *slot_poc;            /* each slot's picture's POC */
     unsigned cur;                       /* the slot decoded into */
     uint32_t strm, strm_len;            /* the access unit (physical, bytes) */
+    uint32_t strm_buf;                  /* the stream buffer's length from strm */
     struct {
         uint32_t y, c, stride, w, h;    /* the post-processor's NV12 output; y 0: none */
     } out;
@@ -37,6 +39,6 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
 
 /* A slot's size for a w x h picture with 2^log2_ctb CTBs, and where its
  * chroma and motion vectors start in it. */
-uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, uint32_t *c_off, uint32_t *mv_off);
+uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, vc8kd_slot_t *off);
 
 #endif /* VC8KD_H265_H */

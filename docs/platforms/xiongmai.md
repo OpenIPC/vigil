@@ -102,11 +102,11 @@ black:
 
 Both run in qemu-bench's `xm8520d` machine (two cameras at once, layout
 changes while decoding), whose decoder model decodes with libavcodec and
-does not check the registers it does not read. Not run on a board. What is
-inferred and to be confirmed there (or against a working decoder's register
-images): the order of the reference list behind `INIT_RLIST_*` and
-`CUR_POC_*`, `REFER_LTERM_E`'s bit order, the scaling lists' buffer, the
-post-processor's scale ratios and its NV12 format, and the slots' layout.
+does not check the registers it does not read. Not run on a board yet. The
+`h265` register images were set against those of a decoder that works on an
+NBD88X09S-KL (six pictures, IDR and P, at the coded size and scaled down):
+vigil's are the same, register for register. Not covered by those records
+yet: long-term reference pictures, scaling lists, tiles, cropping, PCM.
 
 What an NBD88X09S-KL showed (core 0x80017030, build 0x1f52): IRQ 108 is the
 decoder's; H.264 decodes only in mode 15 (High 10), a mode 0 run hanging the

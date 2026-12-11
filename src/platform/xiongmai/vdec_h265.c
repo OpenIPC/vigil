@@ -7,6 +7,7 @@
  * The post-processor runs inline, so a picture reaches the screen in
  * decoding order: a stream that reorders (B-frames with max_num_reorder >
  * 0) is refused, and the core then takes the camera's other stream. */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +45,8 @@ vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     d->n_slots = si->refs + 2;
     if (d->n_slots < 3) d->n_slots = 3;
     if (d->n_slots > H265_MAX_DPB) d->n_slots = H265_MAX_DPB;
-    uint32_t c_off, mv_off, sz = vc8kd_h265_slot_size(d->w, d->h, WORST_LOG2_CTB, &c_off, &mv_off);
+    vc8kd_slot_t off;
+    uint32_t sz = vc8kd_h265_slot_size(d->w, d->h, WORST_LOG2_CTB, &off);
     char name[32];
     snprintf(name, sizeof name, "vigil_vdec_dpb%d", ch);
     if (d->mem.get(&d->dpb, name, sz * d->n_slots)) {
@@ -59,7 +61,7 @@ vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     }
     for (unsigned i = 0; i < d->n_slots; ++i) {
         uint32_t at = d->dpb.phys + i * sz;
-        d->slot[i] = (vc8kd_slot_t){ at, at + c_off, at + mv_off };
+        d->slot[i] = (vc8kd_slot_t){ at, at + off.c, at + off.mv, at + off.ty, at + off.tc };
     }
     h265_init(&d->ctx, d->n_slots);
     return d;
@@ -127,7 +129,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     uint32_t regs[VC8KD_REGS];
     vc8kd_h265_in_t in = {
         .pic = p, .slot = d->slot, .slot_poc = d->slot_poc, .cur = (unsigned)d->ctx.dpb.cur,
-        .strm = strm->phys + pad, .strm_len = (uint32_t)len,
+        .strm = strm->phys + pad, .strm_len = (uint32_t)len, .strm_buf = strm->size - pad,
     };
     vo_chn_buf_t b;
     vo_video_lock();

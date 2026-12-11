@@ -4,15 +4,23 @@
  * derived, and the buffers the platform gave it.
  *
  * Written from the H.265 specification and the register fields' positions
- * (vc8kd_regs.h). How the core wants some values is not documented and was
- * inferred; each such place says so, and a board run (or a register image
- * of a working decoder for the same stream) is to confirm it:
- *   - the reference list: the current picture's references in the order
- *     StCurrBefore, StCurrAfter, LtCurr, then the current picture itself;
- *     REFERi_* and CUR_POC_i index that list, INIT_RLIST_* name entries of it;
- *   - REFER_LTERM_E's bit order;
- *   - the scaling-list buffer's layout;
- *   - the post-processor's scale ratios and its NV12 format code. */
+ * (vc8kd_regs.h), then set against the register images of a decoder that
+ * works on an NBD88X09S-KL (core 0x80017030, build 0x1f52: lexleite's
+ * records of six pictures, IDR and P, on OpenIPC/vigil#71). Matching them:
+ *   - the reference list: the references in the order StCurrBefore,
+ *     StCurrAfter, LtCurr, then the current picture, the rest 0; CUR_POC_i
+ *     the current POC less each one's, 0 for the current picture and the
+ *     current POC for the rest; INIT_RLIST_* entries of the list, cycled;
+ *   - the sizes' fields as log2 values (CB, TB, the merge level);
+ *   - the constants: tiled references, the bus, the timeouts, the
+ *     post-processor's formats (in 1, NV12 out 3);
+ *   - the post-processor: its formats (in 1, NV12 out 3), the output size in
+ *     swreg331 and 332, scaling down by the inverse ratios alone;
+ *   - bits no published field names, written as the working decoder writes
+ *     them (swreg7 [29], swreg7 [2:0] 7 unscaled and 1 scaled, swreg8 [17]).
+ * Still inferred, no record having them: REFER_LTERM_E's bit order (no
+ * long-term pictures), the scaling-list buffer (no lists), the tile table
+ * with tiles, cropping (the records' pictures need none), PCM's sizes. */
 #include <string.h>
 
 #include "vc8kd_h265.h"
@@ -33,6 +41,8 @@ typedef struct { uint16_t reg; uint8_t lsb, width; } field_t;
 /* REFERi_{Y,C,D}BASE_LSB of list entry i (the MSBs stay 0 on a 32-bit SoC) */
 static const field_t k_ref_y[16] = { { VF_REFER0_YBASE_LSB }, { VF_REFER1_YBASE_LSB }, { VF_REFER2_YBASE_LSB }, { VF_REFER3_YBASE_LSB }, { VF_REFER4_YBASE_LSB }, { VF_REFER5_YBASE_LSB }, { VF_REFER6_YBASE_LSB }, { VF_REFER7_YBASE_LSB }, { VF_REFER8_YBASE_LSB }, { VF_REFER9_YBASE_LSB }, { VF_REFER10_YBASE_LSB }, { VF_REFER11_YBASE_LSB }, { VF_REFER12_YBASE_LSB }, { VF_REFER13_YBASE_LSB }, { VF_REFER14_YBASE_LSB }, { VF_REFER15_YBASE_LSB } };
 static const field_t k_ref_c[16] = { { VF_REFER0_CBASE_LSB }, { VF_REFER1_CBASE_LSB }, { VF_REFER2_CBASE_LSB }, { VF_REFER3_CBASE_LSB }, { VF_REFER4_CBASE_LSB }, { VF_REFER5_CBASE_LSB }, { VF_REFER6_CBASE_LSB }, { VF_REFER7_CBASE_LSB }, { VF_REFER8_CBASE_LSB }, { VF_REFER9_CBASE_LSB }, { VF_REFER10_CBASE_LSB }, { VF_REFER11_CBASE_LSB }, { VF_REFER12_CBASE_LSB }, { VF_REFER13_CBASE_LSB }, { VF_REFER14_CBASE_LSB }, { VF_REFER15_CBASE_LSB } };
+static const field_t k_ref_ty[16] = { { VF_REFER0_TYBASE_LSB }, { VF_REFER1_TYBASE_LSB }, { VF_REFER2_TYBASE_LSB }, { VF_REFER3_TYBASE_LSB }, { VF_REFER4_TYBASE_LSB }, { VF_REFER5_TYBASE_LSB }, { VF_REFER6_TYBASE_LSB }, { VF_REFER7_TYBASE_LSB }, { VF_REFER8_TYBASE_LSB }, { VF_REFER9_TYBASE_LSB }, { VF_REFER10_TYBASE_LSB }, { VF_REFER11_TYBASE_LSB }, { VF_REFER12_TYBASE_LSB }, { VF_REFER13_TYBASE_LSB }, { VF_REFER14_TYBASE_LSB }, { VF_REFER15_TYBASE_LSB } };
+static const field_t k_ref_tc[16] = { { VF_REFER0_TCBASE_LSB }, { VF_REFER1_TCBASE_LSB }, { VF_REFER2_TCBASE_LSB }, { VF_REFER3_TCBASE_LSB }, { VF_REFER4_TCBASE_LSB }, { VF_REFER5_TCBASE_LSB }, { VF_REFER6_TCBASE_LSB }, { VF_REFER7_TCBASE_LSB }, { VF_REFER8_TCBASE_LSB }, { VF_REFER9_TCBASE_LSB }, { VF_REFER10_TCBASE_LSB }, { VF_REFER11_TCBASE_LSB }, { VF_REFER12_TCBASE_LSB }, { VF_REFER13_TCBASE_LSB }, { VF_REFER14_TCBASE_LSB }, { VF_REFER15_TCBASE_LSB } };
 static const field_t k_ref_d[16] = { { VF_REFER0_DBASE_LSB }, { VF_REFER1_DBASE_LSB }, { VF_REFER2_DBASE_LSB }, { VF_REFER3_DBASE_LSB }, { VF_REFER4_DBASE_LSB }, { VF_REFER5_DBASE_LSB }, { VF_REFER6_DBASE_LSB }, { VF_REFER7_DBASE_LSB }, { VF_REFER8_DBASE_LSB }, { VF_REFER9_DBASE_LSB }, { VF_REFER10_DBASE_LSB }, { VF_REFER11_DBASE_LSB }, { VF_REFER12_DBASE_LSB }, { VF_REFER13_DBASE_LSB }, { VF_REFER14_DBASE_LSB }, { VF_REFER15_DBASE_LSB } };
 static const field_t k_cur_poc[16] = { { VF_CUR_POC_00 }, { VF_CUR_POC_01 }, { VF_CUR_POC_02 }, { VF_CUR_POC_03 }, { VF_CUR_POC_04 }, { VF_CUR_POC_05 }, { VF_CUR_POC_06 }, { VF_CUR_POC_07 }, { VF_CUR_POC_08 }, { VF_CUR_POC_09 }, { VF_CUR_POC_10 }, { VF_CUR_POC_11 }, { VF_CUR_POC_12 }, { VF_CUR_POC_13 }, { VF_CUR_POC_14 }, { VF_CUR_POC_15 } };
 static const field_t k_rlist_f[16] = { { VF_INIT_RLIST_F0 }, { VF_INIT_RLIST_F1 }, { VF_INIT_RLIST_F2 }, { VF_INIT_RLIST_F3 }, { VF_INIT_RLIST_F4 }, { VF_INIT_RLIST_F5 }, { VF_INIT_RLIST_F6 }, { VF_INIT_RLIST_F7 }, { VF_INIT_RLIST_F8 }, { VF_INIT_RLIST_F9 }, { VF_INIT_RLIST_F10 }, { VF_INIT_RLIST_F11 }, { VF_INIT_RLIST_F12 }, { VF_INIT_RLIST_F13 }, { VF_INIT_RLIST_F14 }, { VF_INIT_RLIST_F15 } };
@@ -94,11 +104,24 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
 
     unsigned ctb = 1u << s->log2_ctb, mincb = 1u << s->log2_min_cb;
     SET(r, VF_DEC_MODE, 12);
-    SET(r, VF_DEC_OUT_EC_BYPASS, 1);            /* references uncompressed: no tables (inferred) */
+    SET(r, VF_DEC_OUT_EC_BYPASS, 1);
     SET(r, VF_DEC_CLK_GATE_E, 1);
-    SET(r, VF_DEC_TIMEOUT_E, 1);
+    SET(r, VF_TILED_MODE_LSB, 1);               /* references in 4x4 tiles */
+    SET(r, VF_BUFFER_EMPTY_INT_E, 1);
+    SET(r, VF_PICORD_COUNT_E, 1);
+    SET(r, VF_PIC_TOPFIELD_E, 1);
     SET(r, VF_WRITE_MVS_E, 1);
     SET(r, VF_START_CODE_E, 1);
+    SET(r, VF_APF_THRESHOLD, 8);
+    SET(r, VF_DEC_BUSWIDTH, 2);
+    SET(r, VF_DEC_MAX_BURST, 16);
+    SET(r, VF_DEC_AXI_RD_ID, 16);
+    SET(r, VF_TIMEOUT_OVERRIDE_E, 1);
+    SET(r, VF_TIMEOUT_CYCLES, 0x5000000);
+    SET(r, VF_EXT_TIMEOUT_OVERRIDE_E, 1);
+    SET(r, VF_EXT_TIMEOUT_CYCLES, 0x5000000);
+    r[7] |= 1u << 29;                           /* as the working decoder writes it */
+    r[8] |= 1u << 17;
 
     /* the picture */
     SET(r, VF_PIC_WIDTH_IN_CBS, (s->width + mincb - 1) / mincb);
@@ -107,18 +130,18 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_PIC_HEIGHT_4X4, s->height / 4);
     SET(r, VF_PARTIAL_CTB_X, s->width % ctb != 0);
     SET(r, VF_PARTIAL_CTB_Y, s->height % ctb != 0);
-    SET(r, VF_MIN_CB_SIZE, s->log2_min_cb - 3);
-    SET(r, VF_MAX_CB_SIZE, s->log2_ctb - 3);
-    SET(r, VF_MIN_TRB_SIZE, s->log2_min_tb - 2);
-    SET(r, VF_MAX_TRB_SIZE, s->log2_max_tb - 2);
+    SET(r, VF_MIN_CB_SIZE, s->log2_min_cb);
+    SET(r, VF_MAX_CB_SIZE, s->log2_ctb);
+    SET(r, VF_MIN_TRB_SIZE, s->log2_min_tb);
+    SET(r, VF_MAX_TRB_SIZE, s->log2_max_tb);
     SET(r, VF_MAX_INTRA_HIERDEPTH, s->max_transform_hierarchy_depth_intra);
     SET(r, VF_MAX_INTER_HIERDEPTH, s->max_transform_hierarchy_depth_inter);
     SET(r, VF_BIT_DEPTH_Y_MINUS8, s->bit_depth_luma - 8);
     SET(r, VF_BIT_DEPTH_C_MINUS8, s->bit_depth_chroma - 8);
     if (s->pcm_enabled) {
         SET(r, VF_PCM_E, 1);
-        SET(r, VF_MIN_PCM_SIZE, s->log2_min_pcm_cb - 3);
-        SET(r, VF_MAX_PCM_SIZE, s->log2_max_pcm_cb - 3);
+        SET(r, VF_MIN_PCM_SIZE, s->log2_min_pcm_cb);   /* log2, as the CB sizes (inferred) */
+        SET(r, VF_MAX_PCM_SIZE, s->log2_max_pcm_cb);
         SET(r, VF_PCM_BITDEPTH_Y, s->pcm_bit_depth_luma - 1);
         SET(r, VF_PCM_BITDEPTH_C, s->pcm_bit_depth_chroma - 1);
         SET(r, VF_PCM_FILT_DISABLE, s->pcm_loop_filter_disabled);
@@ -139,7 +162,7 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_WEIGHT_PRED_E, q->weighted_pred);
     SET(r, VF_WEIGHT_BIPR_IDC, q->weighted_bipred);
     SET(r, VF_FILT_SLICE_BORDER, q->loop_filter_across_slices);
-    SET(r, VF_FILT_TILE_BORDER, q->loop_filter_across_tiles);
+    SET(r, VF_FILT_TILE_BORDER, q->tiles_enabled && q->loop_filter_across_tiles);
     SET(r, VF_SLICE_CHQP_FLAG, q->slice_chroma_qp_offsets_present);
     SET(r, VF_DEPEND_SLICE_E, q->dependent_slice_segments_enabled);
     SET(r, VF_FILT_CTRL_PRES, q->deblocking_control_present);
@@ -153,7 +176,7 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_TRANSFORM_SKIP_E, q->transform_skip_enabled);
     SET(r, VF_TRANSQ_BYPASS_E, q->transquant_bypass_enabled);
     SET(r, VF_REFPICLIST_MOD_E, q->lists_modification_present);
-    SET(r, VF_PARALLEL_MERGE, q->log2_parallel_merge_level - 2);
+    SET(r, VF_PARALLEL_MERGE, q->log2_parallel_merge_level);
     SET(r, VF_REFIDX0_ACTIVE, q->num_ref_idx_l0_default);
     SET(r, VF_REFIDX1_ACTIVE, q->num_ref_idx_l1_default);
     SET(r, VF_ENTR_CODE_SYNCH_E, q->entropy_coding_sync_enabled);
@@ -177,11 +200,16 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_REF_FRAMES, n ? n : 1);
     uint32_t lterm = 0;
     for (unsigned i = 0; i < 16; ++i) {
-        const vc8kd_slot_t *b = i < n ? &in->slot[list[i]] : &in->slot[in->cur];
-        putf(r, &k_ref_y[i], b->y);
-        putf(r, &k_ref_c[i], b->c);
-        putf(r, &k_ref_d[i], b->mv);
-        int32_t d = i < n ? p->poc - in->slot_poc[list[i]] : 0;
+        /* the references, the current picture after them, nothing after it */
+        const vc8kd_slot_t *b = i < n ? &in->slot[list[i]] : i == n ? &in->slot[in->cur] : NULL;
+        if (b) {
+            putf(r, &k_ref_y[i], b->y);
+            putf(r, &k_ref_c[i], b->c);
+            putf(r, &k_ref_d[i], b->mv);
+            putf(r, &k_ref_ty[i], b->ty);
+            putf(r, &k_ref_tc[i], b->tc);
+        }
+        int32_t d = i < n ? p->poc - in->slot_poc[list[i]] : i == n ? 0 : p->poc;
         putf(r, &k_cur_poc[i], (uint32_t)d & 0xff);
         if (i >= lt0 && i < n) lterm |= 1u << (31 - i);   /* bit order inferred */
     }
@@ -201,6 +229,10 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_DEC_OUT_YBASE_LSB, cur->y);
     SET(r, VF_DEC_OUT_CBASE_LSB, cur->c);
     SET(r, VF_DEC_OUT_DBASE_LSB, cur->mv);
+    SET(r, VF_DEC_OUT_TYBASE_LSB, cur->ty);
+    SET(r, VF_DEC_OUT_TCBASE_LSB, cur->tc);
+    SET(r, VF_DEC_OUT_Y_STRIDE, ((s->width + 3) & ~3u) * 4);   /* a row of 4x4 tiles */
+    SET(r, VF_DEC_OUT_C_STRIDE, ((s->width + 3) & ~3u) * 4);
 
     /* tables: tile sizes (one entry, the picture, without tiles), then the
      * scaling lists at +256 */
@@ -227,7 +259,7 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_STREAM_BASE_LSB, base);
     SET(r, VF_STRM_START_BIT, skip * 8);
     SET(r, VF_STREAM_LEN, in->strm_len + skip);
-    SET(r, VF_STRM_BUFFER_LEN, in->strm_len + skip);
+    SET(r, VF_STRM_BUFFER_LEN, (in->strm_buf ? in->strm_buf : in->strm_len) + skip);
 
     /* the post-processor: the picture, cropped by the conformance window,
      * scaled down to the output (it cannot scale up: inferred from the
@@ -236,22 +268,24 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
         unsigned iw = s->width - s->conf_left - s->conf_right, ih = s->height - s->conf_top - s->conf_bottom;
         unsigned ow = in->out.w < iw ? in->out.w : iw, oh = in->out.h < ih ? in->out.h : ih;
         SET(r, VF_PP_OUT_E_U, 1);
+        SET(r, VF_PP_IN_FORMAT_U, 1);
+        SET(r, VF_PP_OUT_FORMAT_U, 3);          /* NV12 */
         SET(r, VF_CROP_STARTX_U, s->conf_left);
         SET(r, VF_CROP_STARTY_U, s->conf_top);
-        SET(r, VF_PP_IN_WIDTH_U, iw);
-        SET(r, VF_PP_IN_HEIGHT_U, ih);
+        /* as the working decoder sets them: swreg331 (the table's
+         * PP_IN size) and 332 both the output's size; scaling down by the
+         * inverse ratios alone (out / in in 16.16; the ratio fields 0); and
+         * swreg7's low bits 7 at the coded size, 1 when scaling */
+        SET(r, VF_PP_IN_WIDTH_U, ow);
+        SET(r, VF_PP_IN_HEIGHT_U, oh);
         SET(r, VF_PP_OUT_WIDTH_U, ow);
         SET(r, VF_PP_OUT_HEIGHT_U, oh);
-        if (ow < iw) {
-            SET(r, VF_HOR_SCALE_MODE_U, 2);    /* down; ratios inferred */
-            SET(r, VF_SCALE_WRATIO_U, (iw << 16) / ow);
-            SET(r, VF_WSCALE_INVRA_U, (ow << 16) / iw);
-        }
-        if (oh < ih) {
-            SET(r, VF_VER_SCALE_MODE_U, 2);
-            SET(r, VF_SCALE_HRATIO_U, (ih << 16) / oh);
-            SET(r, VF_HSCALE_INVRA_U, (oh << 16) / ih);
-        }
+        int scaled = ow < iw || oh < ih;
+        r[7] |= scaled ? 1u : 7u;
+        if (ow < iw) SET(r, VF_HOR_SCALE_MODE_U, 2);
+        if (oh < ih) SET(r, VF_VER_SCALE_MODE_U, 2);
+        SET(r, VF_WSCALE_INVRA_U, (ow << 16) / iw);
+        SET(r, VF_HSCALE_INVRA_U, (oh << 16) / ih);
         SET(r, VF_PP_OUT_LU_BASE_U_LSB, in->out.y);
         SET(r, VF_PP_OUT_CH_BASE_U_LSB, in->out.c);
         SET(r, VF_PP_OUT_Y_STRIDE, in->out.stride);
@@ -260,15 +294,20 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     return 0;
 }
 
-/* One slot's sizes for a w x h picture in 2^log2_ctb CTBs: luma, chroma
- * after it, the motion vectors after both (inferred from the G2 layout). */
-uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, uint32_t *c_off, uint32_t *mv_off)
+/* One slot's layout for a w x h picture in 2^log2_ctb CTBs, as the
+ * working decoder lays it out: luma, chroma, the motion vectors (16 bytes
+ * a 16x16 block), then the compression tables of luma and chroma. Offsets
+ * into *off, the size returned. */
+uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, vc8kd_slot_t *off)
 {
     unsigned ctb = 1u << log2_ctb;
     uint32_t aw = (w + 63) & ~63u, ah = (h + 63) & ~63u;
     uint32_t luma = aw * ah;
-    *c_off = luma;
-    *mv_off = (luma + luma / 2 + 15) & ~15u;
     uint32_t ctbs = ((w + ctb - 1) / ctb) * ((h + ctb - 1) / ctb);
-    return *mv_off + ctbs * (ctb / 16) * (ctb / 16) * 16;
+    off->y = 0;
+    off->c = luma;
+    off->mv = (luma + luma / 2 + 15) & ~15u;
+    off->ty = (off->mv + ctbs * (ctb / 16) * (ctb / 16) * 16 + 15) & ~15u;
+    off->tc = (off->ty + luma / 64 + 15) & ~15u;
+    return (off->tc + luma / 64 + 4095) & ~4095u;
 }

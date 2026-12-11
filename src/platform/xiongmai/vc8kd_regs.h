@@ -11,7 +11,6 @@
 
 #define VF_DEC_E                          1,  0,  1
 #define VF_DEC_IRQ_DIS                    1,  4,  1
-#define VF_DEC_TIMEOUT_E                  0,  0, 32
 #define VF_DEC_MODE                       3, 27,  5
 #define VF_DEC_STRM_SWAP                  2, 28,  4
 #define VF_DEC_PIC_SWAP                   2, 24,  4
@@ -277,5 +276,47 @@
 #define VF_REFER15_CBASE_LSB            131,  0, 32
 #define VF_REFER15_DBASE_MSB            164,  0, 32
 #define VF_REFER15_DBASE_LSB            165,  0, 32
+#define VF_DEC_OUT_TYBASE_LSB           190,  0, 32
+#define VF_DEC_OUT_TCBASE_LSB           224,  0, 32
+#define VF_DEC_OUT_Y_STRIDE             314, 16, 16
+#define VF_DEC_OUT_C_STRIDE             314,  0, 16
+#define VF_TILED_MODE_LSB                 2,  7,  1
+#define VF_BUFFER_EMPTY_INT_E             3,  2,  1
+#define VF_PICORD_COUNT_E                 3,  9,  1
+#define VF_PIC_TOPFIELD_E                 3, 19,  1
+#define VF_APF_THRESHOLD                 55,  0, 16
+#define VF_DEC_AXI_RD_ID                 60,  0, 16
+#define VF_REFER0_TYBASE_LSB            192,  0, 32
+#define VF_REFER0_TCBASE_LSB            226,  0, 32
+#define VF_REFER1_TYBASE_LSB            194,  0, 32
+#define VF_REFER1_TCBASE_LSB            228,  0, 32
+#define VF_REFER2_TYBASE_LSB            196,  0, 32
+#define VF_REFER2_TCBASE_LSB            230,  0, 32
+#define VF_REFER3_TYBASE_LSB            198,  0, 32
+#define VF_REFER3_TCBASE_LSB            232,  0, 32
+#define VF_REFER4_TYBASE_LSB            200,  0, 32
+#define VF_REFER4_TCBASE_LSB            234,  0, 32
+#define VF_REFER5_TYBASE_LSB            202,  0, 32
+#define VF_REFER5_TCBASE_LSB            236,  0, 32
+#define VF_REFER6_TYBASE_LSB            204,  0, 32
+#define VF_REFER6_TCBASE_LSB            238,  0, 32
+#define VF_REFER7_TYBASE_LSB            206,  0, 32
+#define VF_REFER7_TCBASE_LSB            240,  0, 32
+#define VF_REFER8_TYBASE_LSB            208,  0, 32
+#define VF_REFER8_TCBASE_LSB            242,  0, 32
+#define VF_REFER9_TYBASE_LSB            210,  0, 32
+#define VF_REFER9_TCBASE_LSB            244,  0, 32
+#define VF_REFER10_TYBASE_LSB           212,  0, 32
+#define VF_REFER10_TCBASE_LSB           246,  0, 32
+#define VF_REFER11_TYBASE_LSB           214,  0, 32
+#define VF_REFER11_TCBASE_LSB           248,  0, 32
+#define VF_REFER12_TYBASE_LSB           216,  0, 32
+#define VF_REFER12_TCBASE_LSB           250,  0, 32
+#define VF_REFER13_TYBASE_LSB           218,  0, 32
+#define VF_REFER13_TCBASE_LSB           252,  0, 32
+#define VF_REFER14_TYBASE_LSB           220,  0, 32
+#define VF_REFER14_TCBASE_LSB           254,  0, 32
+#define VF_REFER15_TYBASE_LSB           222,  0, 32
+#define VF_REFER15_TCBASE_LSB           256,  0, 32
 
 #endif /* VC8KD_REGS_H */
