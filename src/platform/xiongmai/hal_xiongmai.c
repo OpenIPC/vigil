@@ -4,11 +4,7 @@
  * camera's sound on HDMI and the line out (open_i2s, open_acodec).
  *
  * No decoder yet, so no picture in the tiles: the cameras are recorded,
- * listened to and set up on the screen (docs/platforms/xiongmai.md). The
- * mosaic (src/platform/drm/mosaic.c) keeps the tiles and paints them black.
- *
- * Snapshot of the video layer: SIGUSR1 saves the next flipped mosaic as
- * raw NV12 into $VIGIL_SNAPSHOT (mosaic.c's default name otherwise).
+ * listened to and set up on the screen (docs/platforms/xiongmai.md).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -26,48 +22,21 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_zero.h"
-#include "kms.h"
-#include "mosaic.h"
 #include "vo_out.h"
-
-#define MAX_CH     9                    /* up to 3x3 */
-#define COMPOSE_HZ 30
 
 static const hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
-    .max_channels = MAX_CH,
+    .max_channels = VO_TILES,
     .audio_out = 1,
 };
 
-static int g_up;
-
 const hal_caps_t *hal_caps(void) { return &g_caps; }
-
-/* ---- the mosaic's engine: the CPU ---------------------------------------------------- */
-
-static void cpu_clear(int buf, const vg_rect_t *r)
-{
-    kms_buf_t *b = kms_mosaic_buf(buf);
-    for (int y = 0; y < r->h; ++y)
-        memset(b->map + (size_t)(r->y + y) * b->pitch + r->x, 16, (size_t)r->w);
-    uint8_t *uv = b->map + (size_t)b->pitch * b->height;
-    for (int y = 0; y < r->h / 2; ++y)
-        memset(uv + (size_t)(r->y / 2 + y) * b->pitch + (r->x & ~1), 128, (size_t)r->w);
-}
-
-/* Nothing puts a picture in (mosaic_put): only the clearing runs. */
-static const mosaic_ops_t k_cpu = { .clear = cpu_clear };
 
 /* ---- platform ---------------------------------------------------------------------- */
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
-    if (mosaic_start(&k_cpu, MAX_CH, w, h, COMPOSE_HZ) < 0) {
-        vo_out_close();
-        return -1;
-    }
-    g_up = 1;
     return 0;
 }
 
@@ -77,8 +46,6 @@ void hal_keep_screen(void) { g_keep_screen = 1; }
 
 void hal_shutdown(void)
 {
-    if (g_up) mosaic_stop();
-    g_up = 0;
     if (!g_keep_screen) vo_out_close();
 }
 
@@ -126,13 +93,6 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
-/* The output's mode: the VO's own timings, the screen (the video layer
- * and the UI) scaled to whichever runs. */
-int  hal_display_modes(vg_mode_t *out, int max) { return g_up ? vo_out_modes(out, max) : 0; }
-void hal_display_mode(vg_mode_t *cur) { vo_out_mode(cur); }
-int  hal_display_set_mode(const vg_mode_t *m) { return g_up ? vo_out_set_mode(m) : -1; }
-int  hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }   /* the EDID is not read */
-
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 
@@ -153,13 +113,14 @@ static unsigned g_gain = 256;           /* of 256 (atomic) */
 static unsigned g_ao_n, g_hdmi_at;      /* frames of 48 kHz left over */
 static int      g_ao_sum;
 static int16_t  g_hdmi_prev[2];
+#define HDMI_RETRY_S 5                  /* after an error, /dev/hdmi again */
 static struct {
     pthread_mutex_t lock;
     pthread_cond_t  cond;
     pthread_t       th;
     int             up;                 /* the thread was started */
     int             stop;
-    int             failed;             /* the device: the line out plays on */
+    int             ok;                 /* the device is open; else the line out plays alone */
     int16_t         pcm[HDMI_QUEUE][2];
     unsigned        at, n;              /* the first frame queued, how many */
     unsigned        lost;               /* frames with no room, not yet logged */
@@ -185,10 +146,36 @@ static int hdmi_send(const void *buf, size_t len)
     return 0;
 }
 
+/* g_hq.lock held, or no thread yet. */
+static int hdmi_open(void)
+{
+    g_hq.n = 0;                                 /* what was queued before is stale */
+    g_hdmi = open("/dev/hdmi", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    g_hq.ok = g_hdmi >= 0;
+    return g_hq.ok ? 0 : -1;
+}
+
+/* /dev/hdmi closed, and open again after HDMI_RETRY_S and as often as it
+ * takes, or until the sound stops. g_hq.lock held. */
+static void hdmi_reopen(void)
+{
+    if (g_hdmi >= 0) close(g_hdmi);
+    g_hdmi = -1;
+    g_hq.ok = 0;
+    do {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_sec += HDMI_RETRY_S;
+        while (!g_hq.stop && pthread_cond_timedwait(&g_hq.cond, &g_hq.lock, &t) != ETIMEDOUT) {}
+    } while (!g_hq.stop && hdmi_open() < 0);
+}
+
 static void *hdmi_thread(void *arg)
 {
     (void)arg;
     pthread_mutex_lock(&g_hq.lock);
+    int told = !g_hq.ok;                        /* a failure, logged once until sound goes out again */
+    if (!g_hq.ok) hdmi_reopen();
     for (;;) {
         while (!g_hq.n && !g_hq.stop) pthread_cond_wait(&g_hq.cond, &g_hq.lock);
         if (g_hq.stop) break;
@@ -200,13 +187,15 @@ static void *hdmi_thread(void *arg)
         g_hq.n -= n;
         pthread_mutex_unlock(&g_hq.lock);
         int rc = hdmi_send(part, n * sizeof part[0]);
-        if (rc) perror("xiongmai: /dev/hdmi, sound on the line out alone");
+        if (rc && !told) perror("xiongmai: /dev/hdmi, sound on the line out alone");
+        if (!rc && told && !__atomic_load_n(&g_hq.stop, __ATOMIC_RELAXED)) fprintf(stderr, "xiongmai: /dev/hdmi plays again\n");
+        told = rc != 0;
         pthread_mutex_lock(&g_hq.lock);
-        if (rc) {
-            g_hq.failed = 1;
-            break;
-        }
+        if (rc) hdmi_reopen();
     }
+    if (g_hdmi >= 0) close(g_hdmi);
+    g_hdmi = -1;
+    g_hq.ok = 0;
     pthread_mutex_unlock(&g_hq.lock);
     return NULL;
 }
@@ -219,7 +208,7 @@ static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     pthread_mutex_lock(&g_hq.lock);
-    if (!g_hq.failed) {
+    if (g_hq.ok) {
         unsigned i = 0;
         for (; i < n && g_hq.n < HDMI_QUEUE; ++i, ++g_hq.n)
             memcpy(g_hq.pcm[(g_hq.at + g_hq.n) % HDMI_QUEUE], pcm[i], sizeof pcm[i]);
@@ -237,21 +226,17 @@ static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
 
 static void hdmi_start(void)
 {
-    g_hdmi = open("/dev/hdmi", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (g_hdmi < 0) {
-        perror("xiongmai: /dev/hdmi, sound on the line out alone");
-        return;
-    }
     g_hq.at = g_hq.n = 0;
-    g_hq.stop = g_hq.failed = 0;
+    g_hq.stop = 0;
+    if (hdmi_open() < 0) perror("xiongmai: /dev/hdmi, sound on the line out alone");
     int rc = pthread_create(&g_hq.th, NULL, hdmi_thread, NULL);
     if (rc) {
         fprintf(stderr, "xiongmai: no thread for HDMI's sound: %s\n", strerror(rc));
-        close(g_hdmi);
+        if (g_hdmi >= 0) close(g_hdmi);
         g_hdmi = -1;
-        return;
+        g_hq.ok = 0;
     }
-    g_hq.up = 1;
+    g_hq.up = !rc;
 }
 
 static void hdmi_stop(void)
@@ -264,8 +249,6 @@ static void hdmi_stop(void)
         pthread_join(g_hq.th, NULL);
         g_hq.up = 0;
     }
-    if (g_hdmi >= 0) close(g_hdmi);
-    g_hdmi = -1;
 }
 
 int hal_audio_set_volume(unsigned volume, int mute)
@@ -354,7 +337,7 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
             g_hdmi_prev[1] = (int16_t)r;
             if (++g_hdmi_at == 3) g_hdmi_at = 0;
         }
-        if (g_hdmi >= 0) hdmi_queue((const int16_t (*)[2])hd, nh);
+        hdmi_queue((const int16_t (*)[2])hd, nh);
         if (ao_send(ao, na * sizeof ao[0]) < 0) return -1;
         done += n;
     }

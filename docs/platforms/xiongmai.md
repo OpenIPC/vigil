@@ -13,18 +13,28 @@
 HDMI and VGA carry the same picture at the same time (one VO device), at
 1920x1080 (60 or 30 Hz), 1440x900, 1280x1024 or 1280x720 (60 Hz). On HDMI,
 1440x900 and 1280x1024 need an `open_vo` that sets it up for the VESA modes.
-The monitor's EDID is not read, so "auto" is 1280x720. vigil draws its 1280x720 screen and the VO scales
-it up: the video mosaic (`src/platform/drm/mosaic.c`, black here) on the video
-layer, the UI above it on the image layer, in two cached MMZ blocks flushed
-before they are shown. LVGL draws the mouse pointer; there is no hardware
-cursor.
+The monitor's EDID is not read, so "auto" is 1280x720.
+
+Each tile is a channel of its own on the VO's video layer, the UI above them
+on the image layer. Both layers are vigil's 1280x720 screen, which the VO
+scales to the output. Until there is a decoder the channels stay hidden and
+the tiles are black. What `open_vo` allows, for the decoder to come:
+
+- A channel has no scaler: pictures must arrive at their tile's size, and
+  there is no digital zoom.
+- A channel that has buffers moves only while no other has any. So a new
+  layout sets the whole video layer up again.
+
+The UI has two cached MMZ blocks, flushed before they are shown. LVGL draws
+the mouse pointer; there is no hardware cursor.
 
 ## Sound
 
 One camera's sound plays on both outputs: HDMI (`/dev/hdmi`, 32 kHz stereo) and
 the line out (`/dev/ao`, 8 kHz mono). vigil's 48 kHz comes down to each, and
 the volume is applied to the samples. HDMI needs an `open_vo` that sends the
-audio InfoFrame. There is no microphone input yet.
+audio InfoFrame. If `/dev/hdmi` fails, the line out plays on and HDMI is tried
+again every 5 seconds. There is no microphone input yet.
 
 ## Build
 

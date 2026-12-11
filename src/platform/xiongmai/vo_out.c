@@ -1,19 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* vo_out.c — the mosaic's output on the Xiongmai NVRs' display, through
- * openxiongmai's open_vo (/dev/vo): kms.h's back buffer and flip, the
- * parts mosaic.c uses, without DRM.
+/* vo_out.c — the Xiongmai NVRs' display, through openxiongmai's open_vo
+ * (/dev/vo): the output's modes, the tiles (hal_display.h) and the UI's
+ * layer (hal_ui_vo.c).
  *
- * The VO's video layer is the screen's size (1280x720) and its scaler
- * stretches it to the output mode. One channel covers the layer; it has
- * three NV12 buffers in the layer's MMZ block that the driver hands out
- * and takes back (0x1b / 0x1c), showing the older of the next two filled
- * ones at the frame interrupt. They rotate in the driver's order, so the
- * mosaic is composed in two buffers of our own (cached memory: the CPU
- * draws and reads them) and each flip copies the whole picture into the
- * channel buffer the driver gives.
+ *   tile ch -> VO channel ch on the video layer; the UI -> the image layer
  *
- * The UI (ui_plane.c) is on the image layer above, ARGB8888 in two MMZ
- * blocks, scaled to the output like the video layer.
+ * The video layer is the screen's size (1280x720) and its scaler stretches
+ * it to the output mode, so a tile's coordinates are its channel's. A
+ * channel is a window anywhere on the layer with three NV12 buffers of the
+ * window's size: it has no scaler of its own, so a decoder is to put its
+ * pictures out at the window's size. There is no decoder yet: the channels
+ * are placed and stay hidden, the background showing through.
+ *
+ * The driver moves a channel that has buffers only when no other has any.
+ * So a tile that changes has the layer set up again and all of them placed
+ * (place_tiles), once for all the tiles of a new layout (tiles_thread).
+ *
+ * The UI is ARGB8888 in two MMZ blocks, scaled to the output like the
+ * video layer: vigil's screen is 1280x720 on every platform.
  *
  * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. */
 #define _GNU_SOURCE
@@ -28,29 +32,22 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "kms.h"
-#include "mosaic.h"
+#include "aspect.h"
+#include "hal_display.h"
 #include "vo_out.h"
 
 #define VO_RESET     0x4f00u
 #define VO_SET_DEV   0x40504f01u
 #define VO_SET_CHN   0x40504f02u
-#define VO_CHN_ON    0x40504f03u
-#define VO_CHN_OFF   0x40504f04u
 #define VO_SET_LAYER 0x40504f05u
 #define VO_SET_IMG   0x40504f06u
 #define VO_IMG_ON    0x40504f07u
 #define VO_IMG_OFF   0x40504f08u
-#define VO_CHN_SHOW  0x40504f0du
-#define VO_CHN_HIDE  0x40504f0eu
-#define VO_GET_BUF   0x40504f1bu
-#define VO_PUT_BUF   0x40504f1cu
 
 #define INTF_VGA  0x04u
 #define INTF_HDMI 0x20u
 /* Where no channel is: 0x00YYUUVV (0 is green). */
 #define BACKGROUND 0x00108080u
-#define CHN 0
 
 /* /dev/mmz's 44-byte record (open_mmz, the list allocator on these NVRs:
  * a block frees, and names may repeat). */
@@ -65,7 +62,7 @@ struct mmz_rec {
 #define MMZ_CACHED 0x402c4d06u
 
 typedef struct {
-    kms_buf_t buf;
+    vo_ui_buf_t buf;
     uint32_t  phys;
     void     *base;
     size_t    len;
@@ -79,29 +76,30 @@ static const struct { unsigned w, h, hz, sync; } k_modes[] = {
     { 1920, 1080, 60, 0x0c }, { 1920, 1080, 30, 0x06 }, { 1440, 900, 60, 0x14 },
     { 1280, 1024, 60, 0x12 }, { 1280, 720, 60, 0x08 },
 };
-typedef struct {
-    uint32_t phys, size;
-    uint8_t *virt;
-    void    *base;
-    size_t   len;
-} map_t;
 
-/* The output's state, against a mode switch (the main thread) under the
- * compositor's and the UI's flips. */
+/* A tile, as the core placed it; w 0: none. */
+typedef struct {
+    vg_rect_t   at;
+    vg_ratio_t  asp;                        /* 0:0: the whole tile */
+    vg_aspect_t how;
+} tile_t;
+
+/* The output's state: the main thread's (a mode switch, the UI) and
+ * tiles_thread's. */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static int       g_fd = -1, g_mem = -1;
+static int       g_fd = -1;
 static int       g_mode = -1;               /* k_modes index; -1 no output */
-static int       g_ui_front = -1;           /* the UI buffer on the image layer */
-static kms_buf_t g_buf[2];
-static int       g_back;
-static int       g_shown;
-static int       g_sent;                    /* a picture went to the channel since it is on */
-static uint32_t  g_held[21];                /* a buffer the driver gave, not filled */
-static int       g_holds;
-static map_t     g_maps[3];
+static unsigned  g_w, g_h;                  /* the screen: the video layer */
 static unsigned  g_out_w, g_out_h, g_out_hz;
-/* The last flipped mosaic, for a snapshot (kms_request_shot). */
-static const char *volatile g_shot;
+
+/* The tiles, set by the core's threads. Taken after g_lock. */
+static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_tcond = PTHREAD_COND_INITIALIZER;
+static pthread_t g_tthread;
+static int       g_tup, g_tstop, g_tdirty;
+static tile_t    g_tile[VO_TILES];
+
+static int       g_ui_front = -1;           /* the UI buffer on the image layer */
 /* The UI: two ARGB8888 buffers in MMZ for the VO's image layer, which is
  * blended over the video layer and scaled to the output as it is. */
 static ui_buf_t  g_ui[2];
@@ -143,30 +141,6 @@ static int vo_cmd(uint32_t cmd, uint32_t *r)
     return -1;
 }
 
-/* The channel's buffers stay where the channel put them: their mappings
- * are kept for the life of the output. */
-static uint8_t *map_buf(uint32_t phys, uint32_t size)
-{
-    map_t *free_slot = NULL;
-    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i) {
-        if (g_maps[i].base && g_maps[i].phys == phys && g_maps[i].size >= size) return g_maps[i].virt;
-        if (!g_maps[i].base && !free_slot) free_slot = &g_maps[i];
-    }
-    if (!free_slot) return NULL;
-    uint32_t off = phys & 0xfff;
-    free_slot->len = (size + off + 0xfff) & ~0xfffu;
-    free_slot->base = mmap(NULL, free_slot->len, PROT_READ | PROT_WRITE, MAP_SHARED, g_mem, (off_t)(phys - off));
-    if (free_slot->base == MAP_FAILED) {
-        if (may_log()) perror("xiongmai: mmap /dev/mem");
-        memset(free_slot, 0, sizeof *free_slot);
-        return NULL;
-    }
-    free_slot->phys = phys;
-    free_slot->size = size;
-    free_slot->virt = (uint8_t *)free_slot->base + off;
-    return free_slot->virt;
-}
-
 /* A block of `size` in MMZ named `name`, mapped write-back through
  * /dev/mmz (the CPU writes it pixel by pixel: uncached, the UI crawled)
  * and flushed before it is shown. A block of that name left by an
@@ -196,7 +170,7 @@ static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
         u->base = NULL;
         return -1;
     }
-    u->buf = (kms_buf_t){ .fd = -1, .map = u->base, .pitch = w * 4, .width = w, .height = h };
+    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * 4, .width = w, .height = h };
     memset(u->base, 0, size);                   /* transparent */
     return 0;
 }
@@ -226,16 +200,58 @@ static int mode_index(const vg_mode_t *m)
 }
 
 static int ui_set_img(int i, unsigned m);
-static int show_locked(const kms_buf_t *b);
 
-/* The device at mode m, the video layer (the screen) scaled to it, the
- * channel on, and the UI's buffer shown again at the new size. The
- * channel is shown at the next flip. 0, or -1 and no output is up:
- * output_down clears what was. g_lock held. */
+/* The part of its tile a channel covers. The VO cannot crop: fill fits. */
+static vg_rect_t tile_window(const tile_t *t)
+{
+    return aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+}
+
+/* The video layer set up, which frees every channel, and a channel in each
+ * tile's window. 0, or -1 without a layer. g_lock held. */
+static int place_tiles(void)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[4] = g_w;
+    r[5] = g_h;
+    r[8] = k_modes[g_mode].w;
+    r[9] = k_modes[g_mode].h;
+    if (vo_cmd(VO_SET_LAYER, r)) return -1;
+    tile_t t[VO_TILES];
+    pthread_mutex_lock(&g_tlock);
+    memcpy(t, g_tile, sizeof t);
+    g_tdirty = 0;
+    pthread_mutex_unlock(&g_tlock);
+    /* The layer's block, as the driver sizes it: three screens, the width
+     * rounded up. Tiles that overlap may not all fit. */
+    uint32_t room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
+    for (unsigned ch = 0; ch < VO_TILES; ++ch) {
+        if (t[ch].at.w <= 0) continue;
+        vg_rect_t w = tile_window(&t[ch]);
+        if (w.w <= 0 || w.h <= 0) continue;
+        uint32_t need = (((uint32_t)w.w + 31) & ~31u) * (uint32_t)w.h * 3 / 2 * 3;
+        if (need > room) {
+            fprintf(stderr, "xiongmai: no buffers for tile %u (%dx%d)\n", ch + 1, w.w, w.h);
+            continue;
+        }
+        memset(r, 0, sizeof r);
+        r[1] = ch;
+        r[5] = (uint32_t)w.x;
+        r[6] = (uint32_t)w.y;
+        r[7] = (uint32_t)w.w;
+        r[8] = (uint32_t)w.h;
+        if (vo_cmd(VO_SET_CHN, r) == 0) room -= need;
+    }
+    return 0;
+}
+
+/* The device at mode m, the video layer (the screen) scaled to it with the
+ * tiles on it, and the UI's buffer shown again at the new size. 0, or -1
+ * and no output is up: output_down clears what was. g_lock held. */
 static int output_up(unsigned m)
 {
     uint32_t r[21];
-    unsigned w = g_buf[0].width, h = g_buf[0].height;
     memset(r, 0, sizeof r);
     r[4] = BACKGROUND;
     r[5] = INTF_HDMI | INTF_VGA;
@@ -244,70 +260,71 @@ static int output_up(unsigned m)
     memset(r, 0, sizeof r);
     vo_cmd(VO_IMG_OFF, r);
     g_ui_on = 0;
-    memset(r, 0, sizeof r);
-    r[4] = w;
-    r[5] = h;
-    r[8] = k_modes[m].w;
-    r[9] = k_modes[m].h;
-    if (vo_cmd(VO_SET_LAYER, r)) return -1;
-    memset(r, 0, sizeof r);
-    r[1] = CHN;
-    r[7] = w;
-    r[8] = h;
-    if (vo_cmd(VO_SET_CHN, r)) return -1;
-    memset(r, 0, sizeof r);
-    r[1] = CHN;
-    if (vo_cmd(VO_CHN_ON, r)) return -1;
-    if (g_ui_front >= 0 && ui_set_img(g_ui_front, m)) return -1;
     g_mode = (int)m;
+    if (place_tiles()) return -1;
+    if (g_ui_front >= 0 && ui_set_img(g_ui_front, m)) return -1;
     g_out_w = k_modes[m].w;
     g_out_h = k_modes[m].h;
     g_out_hz = k_modes[m].hz;
     fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
-            g_out_hz, w, h);
+            g_out_hz, g_w, g_h);
     return 0;
 }
 
-/* The channel and the UI off, and no mode: the driver changes no layer
- * under a channel that is on. The channel's buffers may move: their
- * mappings go. g_lock held. */
+/* The UI off, and no mode. g_lock held. */
 static void output_down(void)
 {
     uint32_t r[21];
     memset(r, 0, sizeof r);
-    r[1] = CHN;
-    /* Whatever g_shown says: the driver counts a channel as shown even
-     * when its VO_CHN_SHOW timed out, and then changes no layer. */
-    ioctl(g_fd, VO_CHN_HIDE, r);
-    /* Nor does it while a buffer is out: back, now that it is not seen. */
-    if (g_holds) ioctl(g_fd, VO_PUT_BUF, g_held);
-    g_holds = 0;
-    memset(r, 0, sizeof r);
-    r[1] = CHN;
-    ioctl(g_fd, VO_CHN_OFF, r);
-    memset(r, 0, sizeof r);
     ioctl(g_fd, VO_IMG_OFF, r);
-    g_shown = 0;
-    g_sent = 0;
     g_ui_on = 0;
     g_mode = -1;
     g_out_w = g_out_h = g_out_hz = 0;
-    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i)
-        if (g_maps[i].base) munmap(g_maps[i].base, g_maps[i].len);
-    memset(g_maps, 0, sizeof g_maps);
 }
 
-int vo_out_modes(vg_mode_t *out, int max)
+/* The tiles' changes, put on the display: a new layout is one call after
+ * another, so a moment after the first. */
+static void *tiles_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_tlock);
+    for (;;) {
+        while (!g_tdirty && !g_tstop) pthread_cond_wait(&g_tcond, &g_tlock);
+        if (g_tstop) break;
+        pthread_mutex_unlock(&g_tlock);
+        nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
+        pthread_mutex_lock(&g_lock);
+        int up = g_mode >= 0;
+        if (up) place_tiles();
+        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_lock(&g_tlock);
+        if (!up) g_tdirty = 0;                  /* output_up places them */
+    }
+    pthread_mutex_unlock(&g_tlock);
+    return NULL;
+}
+
+/* ---- hal_display.h: the output mode ---------------------------------------------- */
+
+int hal_display_modes(vg_mode_t *out, int max)
 {
     int n = 0;
+    if (g_fd < 0) return 0;
     for (unsigned i = 0; i < sizeof k_modes / sizeof k_modes[0] && n < max; ++i)
         out[n++] = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
     return n;
 }
 
-int vo_out_set_mode(const vg_mode_t *m)
+void hal_display_mode(vg_mode_t *cur)
 {
-    int i = mode_index(m), rc = 0, unseen = 0;
+    pthread_mutex_lock(&g_lock);
+    *cur = (vg_mode_t){ g_out_w, g_out_h, g_out_hz };
+    pthread_mutex_unlock(&g_lock);
+}
+
+int hal_display_set_mode(const vg_mode_t *m)
+{
+    int i = mode_index(m), rc = 0;
     if (i < 0 || g_fd < 0) return -1;
     pthread_mutex_lock(&g_lock);
     if (i != g_mode) {
@@ -322,16 +339,64 @@ int vo_out_set_mode(const vg_mode_t *m)
                 output_down();
             }
         }
-        /* The channel's buffers are new and the compositor flips only what
-         * changes: the mosaic on screen is put there again. */
-        unseen = g_mode >= 0 && show_locked(&g_buf[!g_back]);
     }
     pthread_mutex_unlock(&g_lock);
-    /* Not there: the compositor, which would sleep on a still screen,
-     * flips until it is. */
-    if (unseen) mosaic_repaint();
     return rc;
 }
+
+int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }   /* the EDID is not read */
+
+/* ---- hal_display.h: tiles -------------------------------------------------------- */
+
+static void tile_lock(void) { pthread_mutex_lock(&g_tlock); }
+
+static void tile_unlock(int changed)
+{
+    if (changed) {
+        g_tdirty = 1;
+        pthread_cond_signal(&g_tcond);
+    }
+    pthread_mutex_unlock(&g_tlock);
+}
+
+int hal_display_set_tile(int ch, const vg_rect_t *r)
+{
+    if (ch < 0 || ch >= VO_TILES || r->w <= 0 || r->h <= 0) return -1;
+    tile_lock();
+    vg_rect_t *o = &g_tile[ch].at;
+    int changed = o->x != r->x || o->y != r->y || o->w != r->w || o->h != r->h;
+    *o = *r;
+    tile_unlock(changed);
+    return 0;
+}
+
+void hal_display_clear_tile(int ch)
+{
+    if (ch < 0 || ch >= VO_TILES) return;
+    tile_lock();
+    int changed = g_tile[ch].at.w > 0;
+    g_tile[ch].at.w = 0;
+    tile_unlock(changed);
+}
+
+void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
+{
+    if (ch < 0 || ch >= VO_TILES) return;
+    vg_ratio_t a = w && h ? (vg_ratio_t){ w, h } : (vg_ratio_t){ 0, 0 };
+    tile_lock();
+    tile_t *t = &g_tile[ch];
+    int changed = t->at.w > 0 && (t->asp.w != a.w || t->asp.h != a.h || t->how != how);
+    t->asp = a;
+    t->how = how;
+    tile_unlock(changed);
+}
+
+/* The VO has no scaler per channel: hal_caps()->zoom is 0. */
+void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch; (void)z; }
+
+int hal_display_settling(int ch) { (void)ch; return 0; }
+
+/* ---- start, stop ----------------------------------------------------------------- */
 
 int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
 {
@@ -345,39 +410,36 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
         fprintf(stderr, "xiongmai: output %ux%u@%u not offered; 1920x1080@60\n", out->w, out->h, out->hz);
     else
         m = (unsigned)found;
-    for (int i = 0; i < 2; ++i) {
-        g_buf[i] = (kms_buf_t){ .fd = -1, .pitch = w, .width = w, .height = h };
-        g_buf[i].map = malloc((size_t)w * h * 3 / 2);
-        if (!g_buf[i].map) goto fail;
-        memset(g_buf[i].map, 16, (size_t)w * h);
-        memset(g_buf[i].map + (size_t)w * h, 128, (size_t)w * h / 2);
-    }
+    g_w = w;
+    g_h = h;
     g_fd = open("/dev/vo", O_RDWR | O_CLOEXEC);
     if (g_fd < 0) { perror("xiongmai: /dev/vo"); goto fail; }
-    g_mem = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
-    if (g_mem < 0) { perror("xiongmai: /dev/mem"); goto fail; }
-
     memset(r, 0, sizeof r);
     if (vo_cmd(VO_RESET, r)) goto fail;
     g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
     if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
     if (output_up(m)) goto fail;
+    g_tstop = 0;
+    int rc = pthread_create(&g_tthread, NULL, tiles_thread, NULL);
+    if (rc) { fprintf(stderr, "xiongmai: no thread for the tiles: %s\n", strerror(rc)); goto fail; }
+    g_tup = 1;
     return 0;
 fail:
     vo_out_close();
     return -1;
 }
 
-void vo_out_mode(vg_mode_t *m)
-{
-    pthread_mutex_lock(&g_lock);
-    *m = (vg_mode_t){ g_out_w, g_out_h, g_out_hz };
-    pthread_mutex_unlock(&g_lock);
-}
-
 void vo_out_close(void)
 {
+    if (g_tup) {
+        pthread_mutex_lock(&g_tlock);
+        g_tstop = 1;
+        pthread_cond_signal(&g_tcond);
+        pthread_mutex_unlock(&g_tlock);
+        pthread_join(g_tthread, NULL);
+        g_tup = 0;
+    }
     if (g_fd >= 0) {
         output_down();
         close(g_fd);
@@ -385,123 +447,16 @@ void vo_out_close(void)
     }
     g_ui_front = -1;
     ui_free();
-    if (g_mem >= 0) close(g_mem);
-    g_mem = -1;
-    for (int i = 0; i < 2; ++i) {
-        free(g_buf[i].map);
-        g_buf[i].map = NULL;
-    }
 }
 
-/* ---- kms.h, the parts mosaic.c uses ------------------------------------------ */
-
-kms_buf_t *kms_mosaic_buf(int i) { return i == 0 || i == 1 ? &g_buf[i] : NULL; }
-
-int kms_back(void) { return g_back; }
-
-void kms_request_shot(const char *path) { g_shot = path; }
-
-/* The raw NV12 mosaic (w x h, Y then UV), for checking without a monitor. */
-static void save_shot(const kms_buf_t *b, const char *path)
-{
-    FILE *f = fopen(path, "wb");
-    if (!f) { perror(path); return; }
-    size_t len = (size_t)b->pitch * b->height * 3 / 2;
-    int ok = fwrite(b->map, 1, len, f) == len;
-    if (fclose(f) != 0) ok = 0;
-    if (!ok) {
-        fprintf(stderr, "xiongmai: snapshot in %s: not all written\n", path);
-        return;
-    }
-    fprintf(stderr, "xiongmai: snapshot %ux%u NV12 in %s\n", b->width, b->height, path);
-}
-
-/* The channel shown, once it has a picture. g_lock held. */
-static int show_chn(void)
-{
-    uint32_t r[21];
-    if (g_shown) return 0;
-    memset(r, 0, sizeof r);
-    r[1] = CHN;
-    if (vo_frame_cmd(VO_CHN_SHOW, r)) return -1;
-    g_shown = 1;
-    return 0;
-}
-
-/* Mosaic b into a channel buffer and on the screen; -1 when it is not
- * there, and the caller tries again. g_lock held. */
-static int show_locked(const kms_buf_t *b)
-{
-    if (g_mode < 0) return -1;
-    /* Showing the channel failed at the last picture: that first, it takes
-     * no other buffer. */
-    if (g_sent && show_chn()) return -1;
-    /* A free buffer: all three are taken while one is shown and two wait,
-     * for at most a frame or two at 60 Hz. */
-    for (uint64_t until = now_ns() + 500000000u; !g_holds;) {
-        memset(g_held, 0, sizeof g_held);
-        g_held[1] = CHN;
-        if (ioctl(g_fd, VO_GET_BUF, g_held) == 0) {
-            g_holds = 1;
-        } else if (now_ns() >= until) {
-            if (may_log()) fprintf(stderr, "xiongmai: no free channel buffer for 0.5 s\n");
-            return -1;
-        } else {
-            nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
-        }
-    }
-    /* From here to VO_PUT_BUF a failure keeps the buffer for the next try:
-     * the driver shows every buffer it gets back, written or not. */
-    uint32_t stride = g_held[8], rows = g_held[10], luma = g_held[5] - g_held[4];
-    if (stride < b->width || rows < b->height) {
-        if (may_log())
-            fprintf(stderr, "xiongmai: channel buffer %ux%u for a %ux%u mosaic\n", stride, rows, b->width, b->height);
-        return -1;
-    }
-    uint8_t *dst = map_buf(g_held[4], luma + stride * rows / 2);
-    if (!dst) return -1;
-    uint8_t *dc = dst + luma;
-    const uint8_t *uv = b->map + (size_t)b->pitch * b->height;
-    for (uint32_t y = 0; y < b->height; ++y)
-        memcpy(dst + (size_t)y * stride, b->map + (size_t)y * b->pitch, b->width);
-    for (uint32_t y = 0; y < b->height / 2; ++y)
-        memcpy(dc + (size_t)y * stride, uv + (size_t)y * b->pitch, b->width);
-    /* word 14 is the buffer's handle: back to the driver, filled. */
-    if (vo_frame_cmd(VO_PUT_BUF, g_held)) return -1;
-    g_holds = 0;
-    g_sent = 1;
-    return show_chn();
-}
-
-static int flip_locked(void)
-{
-    const kms_buf_t *b = &g_buf[g_back];
-    if (show_locked(b)) return -1;
-    const char *shot = g_shot;
-    if (shot) {
-        g_shot = NULL;
-        save_shot(b, shot);
-    }
-    g_back ^= 1;
-    return 0;
-}
-
-int kms_flip(void)
-{
-    pthread_mutex_lock(&g_lock);
-    int rc = flip_locked();
-    pthread_mutex_unlock(&g_lock);
-    return rc;
-}
-
-/* ---- kms.h, the parts ui_plane.c uses ---------------------------------------------- */
+/* ---- the UI's buffers (hal_ui_vo.c) ---------------------------------------------- */
 
 /* A buffer to draw into. The driver takes a new image address at once and
  * says nothing of the frame start it is shown from, so the buffer just
  * left may be on the screen for another frame: it is given after that.
- * Waited here and not in kms_ui_show, the time the UI spends drawing
+ * Waited here and not in vo_ui_show, the time the UI spends drawing
  * counts. */
-kms_buf_t *kms_ui_buf(int i)
+vo_ui_buf_t *vo_ui_buf(int i)
 {
     if ((i != 0 && i != 1) || !g_ui[i].base) return NULL;
     uint64_t free_at = 0;
@@ -514,8 +469,7 @@ kms_buf_t *kms_ui_buf(int i)
     return &g_ui[i].buf;
 }
 
-/* The whole buffer: 7 ms for 1280x720 on an XM8536D. ui_plane.c does not
- * say which rows it wrote. */
+/* The whole buffer: 7 ms for 1280x720 on an XM8536D. */
 static int ui_flush(ui_buf_t *u)
 {
     struct mmz_rec m;
@@ -549,7 +503,7 @@ static int ui_set_img(int i, unsigned m)
     return 0;
 }
 
-int kms_ui_show(int i)
+int vo_ui_show(int i)
 {
     if (g_fd < 0 || (i != 0 && i != 1) || !g_ui[i].base) return -1;
     int rc = ui_flush(&g_ui[i]);
@@ -564,10 +518,3 @@ int kms_ui_show(int i)
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
-
-/* No hardware cursor: LVGL draws the pointer into the UI. */
-void kms_cursor_enable(int on) { (void)on; }
-int  kms_cursor_create(const uint32_t *argb, int w, int h) { (void)argb; (void)w; (void)h; return -1; }
-void kms_cursor_move(int x, int y) { (void)x; (void)y; }
-void kms_cursor_show(int on) { (void)on; }
-void kms_cursor_delete(void) {}

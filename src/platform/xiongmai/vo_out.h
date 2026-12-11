@@ -1,18 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* vo_out.h — the Xiongmai NVRs' video output for mosaic.c (vo_out.c). */
+/* vo_out.h — the Xiongmai NVRs' display (vo_out.c, which is also
+ * hal_display.h's tiles and output mode). */
 #ifndef VO_OUT_H
 #define VO_OUT_H
 
+#include <stdint.h>
+
 #include "vg_types.h"
 
-/* A w x h screen (the mosaic and the VO's video layer) shown at `out`
- * (all zero: w x h at 60 Hz) on HDMI and VGA. */
+#define VO_TILES 9                      /* up to 3x3 */
+
+/* A w x h screen (the UI and the VO's video layer) shown at `out` (all
+ * zero: w x h at 60 Hz) on HDMI and VGA. */
 int  vo_out_open(unsigned w, unsigned h, const vg_mode_t *out);
-/* The output's mode; the modes it can be switched to (hal_display.h);
- * a switch, 0 or -1 with the last mode back. */
-void vo_out_mode(vg_mode_t *m);
-int  vo_out_modes(vg_mode_t *out, int max);
-int  vo_out_set_mode(const vg_mode_t *m);
 void vo_out_close(void);
+
+/* The UI's two ARGB8888 buffers, the screen's size: buffer i to draw into
+ * (waits until it has left the screen), NULL without an output; buffer i
+ * to the screen, 0 or -1. */
+typedef struct {
+    uint8_t *map;
+    unsigned pitch, width, height;
+} vo_ui_buf_t;
+vo_ui_buf_t *vo_ui_buf(int i);
+int          vo_ui_show(int i);
 
 #endif /* VO_OUT_H */

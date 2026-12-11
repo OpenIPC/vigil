@@ -408,11 +408,21 @@ void hal_display_clear_tile(int ch)
     wake();
 }
 
-void mosaic_repaint(void)
+/* ---- hal_display.h: the output mode, the one hal_init started ------------------ */
+
+int hal_display_modes(vg_mode_t *out, int max)
 {
-    __atomic_store_n(&g_repaint, 2, __ATOMIC_RELEASE);
-    wake();
+    if (max < 1 || !g_mode.w) return 0;
+    *out = g_mode;
+    return 1;
 }
 
-/* The screen's size, for the output mode (mosaic_mode.c). */
-void mosaic_screen(vg_mode_t *m) { *m = g_mode; }
+void hal_display_mode(vg_mode_t *cur) { *cur = g_mode; }
+
+int hal_display_set_mode(const vg_mode_t *m)
+{
+    return m->w == g_mode.w && m->h == g_mode.h && m->hz == g_mode.hz ? 0 : -1;
+}
+
+/* The output keeps the screen's mode: the monitor's own is not asked. */
+int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
