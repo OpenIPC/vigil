@@ -3557,6 +3557,25 @@ static void test_netip_alarm_parse(void)
         CHECK(!netip_audio_frame(video, sizeof video, &code, &rate, &d, &m) && !netip_audio_frame(two, 7, &code, &rate, &d, &m),
               "not an audio frame, or too short: nothing taken");
     }
+    {
+        /* an event picture as an XM picture file, and back; its 0x1FE frame header */
+        char pn[128];
+        int pch = -1, ppic = 0;
+        uint64_t pid = 0;
+        time_t pt = 1796930000;
+        size_t pl = netip_pic_name(pn, sizeof pn, 2, pt, 'N', 0x126d6e48ccc0ull, 1);
+        CHECK(pl > 0 && netip_pic_parse(pn, &pch, &pid, &ppic) == 0 && pch == 2 && pid == 0x126d6e48ccc0ull && ppic == 1 &&
+              strstr(pn, "[N][@126d6e48ccc0][1].jpg") && netip_pic_parse("/idea0/2026-12-11/001/x.h264", &pch, &pid, &ppic) < 0,
+              "an event picture's XM file name, and back (%s)", pn);
+        uint8_t fh[16];
+        struct tm ptm;
+        localtime_r(&pt, &ptm);
+        netip_pic_head(fh, 1920, 1080, &ptm, 1234);
+        struct tm back;
+        netip_time_unpack(fh[8] | fh[9] << 8 | fh[10] << 16 | (uint32_t)fh[11] << 24, &back);
+        CHECK(fh[3] == 0xfe && fh[6] == 240 && fh[7] == 135 && (fh[12] | fh[13] << 8) == 1234 && back.tm_min == ptm.tm_min &&
+              back.tm_hour == ptm.tm_hour, "a picture's 0x1FE frame header: its size, length and time");
+    }
     /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
     for (unsigned t = 0; t < CH_EV_TYPES; ++t) {
         unsigned bit = 1u << t;
@@ -5292,6 +5311,9 @@ static void test_rec_policies(void)
     seg_init(&w, dir, "CAM1", 3600, 0);
     seg_set_ext(&w, "h264");
     seg_set_overwrite(&w, 0);
+    /* the reserve is a tenth of the disk (seg_init): the test's own, so that
+     * it passes on a host whose /tmp disk has less than that free */
+    w.reserve = 0;
     CHECK(seg_write(&w, data, sizeof data, 1) == 0 && w.f, "writes while there is room");
     w.reserve = UINT64_MAX;
     w.space_checked = 0;

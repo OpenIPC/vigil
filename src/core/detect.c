@@ -356,7 +356,21 @@ int det_read(int ch, det_info_t *out)
     return 0;
 }
 
+/* det_write and det_update: `want` written, or `merge` run on what the
+ * camera has now (read under the channel's lock) and that written. */
+static int write_with(int ch, const det_set_t *want, det_merge_fn merge, void *ctx, det_info_t *out);
+
 int det_write(int ch, const det_set_t *want, det_info_t *out)
+{
+    return write_with(ch, want, NULL, NULL, out);
+}
+
+int det_update(int ch, det_merge_fn merge, void *ctx, det_info_t *out)
+{
+    return write_with(ch, NULL, merge, ctx, out);
+}
+
+static int write_with(int ch, const det_set_t *want, det_merge_fn merge, void *ctx, det_info_t *out)
 {
     pthread_once(&g_once, init_once);
     det_camera_t cam;
@@ -377,9 +391,10 @@ int det_write(int ch, const det_set_t *want, det_info_t *out)
     if (before.state != DET_READY) {
         *out = before;
     } else {
-        det_set_t w = *want;
-        char why[160];
-        int c = det_check(&before.caps, &before.set, &w, why, sizeof why);
+        det_set_t w = want ? *want : before.set;
+        char why[160] = "";
+        int c = merge && merge(ctx, &before.caps, &w, why, sizeof why) < 0 ? -1
+              : det_check(&before.caps, &before.set, &w, why, sizeof why);
         if (c < 0) {
             *out = before;
             snprintf(out->error, sizeof out->error, "%s", why);

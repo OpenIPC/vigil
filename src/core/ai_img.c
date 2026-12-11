@@ -892,9 +892,39 @@ static uint8_t *dup_bytes(const uint8_t *p, size_t n)
     return c;
 }
 
+static pthread_mutex_t g_subs_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { ai_shot_sub_fn fn; void *user; } g_subs[AI_SHOT_SUBS];
+
+int ai_shot_subscribe(ai_shot_sub_fn fn, void *user)
+{
+    pthread_mutex_lock(&g_subs_mu);
+    int id = -1;
+    for (int i = 0; i < AI_SHOT_SUBS && id < 0; ++i)
+        if (!g_subs[i].fn) {
+            g_subs[i].fn = fn;
+            g_subs[i].user = user;
+            id = i;
+        }
+    pthread_mutex_unlock(&g_subs_mu);
+    return id;
+}
+
+/* Under g_subs_mu as the calls are: once it returns, none runs. */
+void ai_shot_unsubscribe(int id)
+{
+    if (id < 0 || id >= AI_SHOT_SUBS) return;
+    pthread_mutex_lock(&g_subs_mu);
+    g_subs[id].fn = NULL;
+    pthread_mutex_unlock(&g_subs_mu);
+}
+
 void ai_img_report(int ch, const ai_shot_t *shot)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return;
+    pthread_mutex_lock(&g_subs_mu);
+    for (int i = 0; i < AI_SHOT_SUBS; ++i)
+        if (g_subs[i].fn) g_subs[i].fn(g_subs[i].user, ch, shot);
+    pthread_mutex_unlock(&g_subs_mu);
     const ai_push_t *m = &shot->meta;
     int64_t now = wall_ms();
     char key[AI_TEXT * 2] = "";
