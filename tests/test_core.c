@@ -3560,10 +3560,18 @@ static void test_netip_alarm_parse(void)
     /* ... and back, for vigild's own AlarmInfo: each name read as the type it came from. */
     for (unsigned t = 0; t < CH_EV_TYPES; ++t) {
         unsigned bit = 1u << t;
-        const char *n = netip_alarm_name(bit);
-        unsigned back = netip_alarm_type(n);
+        const char *n = netip_alarm_name(bit), *obj = netip_alarm_object(bit);
+        unsigned back = obj ? netip_alarm_type(obj) : netip_alarm_type(n);
         CHECK(n && n[0] && (back == bit || (!strcmp(n, "VideoAnalyze") && back == CH_EV_OTHER)),
               "CH_EV bit %u: %s, read back as %#x", t, n ? n : "?", back);
+    }
+    {
+        /* an animal: VideoMotion for stock clients, its ObjectType read back as an animal */
+        static const char animal[] = "{\"Name\":\"AlarmInfo\",\"AlarmInfo\":{\"Channel\":0,\"Event\":\"VideoMotion\","
+                                     "\"ObjectType\":\"animal\",\"Status\":\"Start\"}}";
+        netip_alarm_t a;
+        CHECK(!strcmp(netip_alarm_name(CH_EV_ANIMAL), "VideoMotion") && netip_alarm_parse(animal, sizeof animal - 1, &a) == 0 &&
+              a.type == CH_EV_ANIMAL && a.what == CAM_EV_START, "an animal's AlarmInfo: VideoMotion with ObjectType animal, read as one (%#x)", a.type);
     }
 }
 

@@ -23,7 +23,9 @@
  *     all of them.
  * Besides live view, by the logged-in user's permissions: PTZ (1400:
  * moves, presets, tours), the clock and a reboot (1450: OPTimeSetting,
- * OPMachine), camera alarms pushed as AlarmInfo (1504) after a 1500,
+ * OPMachine), camera alarms and licence plate reads pushed as AlarmInfo
+ * (1504) after a 1500, recordings by XM's event letters (OPFileQuery 1440)
+ * and the month's days with them (OPSCalendar 1446),
  * snapshots (1560, the JPEG as the reply's body), the disks
  * (StorageInfo) and the cameras' state (NetWork.ChnStatus). The other
  * configurations clients read are answered from the channels' status;
@@ -76,6 +78,8 @@
 #include "netip_proto.h"
 #include "rec_read.h"
 #include "netip_srv.h"
+#include "ai_push.h"
+#include "plate.h"
 #include "ptz.h"
 #include "rec_store.h"
 #include "vg_qos.h"
@@ -166,7 +170,7 @@ typedef struct {
     /* Under g_lock: alarms subscribed (1500), and those to send. */
     int             guard;
     int             al_n;
-    struct { int ch; unsigned type; int active; time_t t; } al[ALARMS_Q];
+    struct { int ch; unsigned type; int active; time_t t; char plate[PLATE_TEXT]; } al[ALARMS_Q];
     /* The last full page of OPFileQuery: the client asks for the next
      * from its last item's BeginTime, which the files starting in that
      * second (fq_skip of them were sent) would repeat. */
@@ -181,6 +185,7 @@ static int             g_streams;       /* under g_lock */
 static pthread_t       g_listen_th;
 static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1, -1 };
 static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
+static int             g_platesub = -1; /* the plate hub's: PlateDetect */
 static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
 static char            g_platform[48], g_serial[24];
@@ -1270,10 +1275,26 @@ static cJSON *location(void)
     return o;
 }
 
+/* What the cameras send (AI_SUB_* bits of their ai_push): the AI keys of
+ * SystemFunction, so that a client hides the filters nothing fills. */
+static unsigned ai_kinds(void)
+{
+    vigil_config_t *cf = malloc(sizeof *cf);
+    if (!cf) return 0;
+    config_get(cf);
+    unsigned k = 0;
+    for (int i = 0; i < cf->n_cameras; ++i)
+        if (cf->cameras[i].enabled) k |= config_ai_push(cf->cameras[i].ai_push, cf->cameras[i].addr.protocol);
+    memset(cf, 0, sizeof *cf);                  /* the cameras' passwords */
+    free(cf);
+    return k;
+}
+
 static cJSON *system_function(void)
 {
     cJSON *o = cJSON_CreateObject();
     if (!o) return NULL;
+    unsigned ai = ai_kinds();
     cJSON *enc = cJSON_AddObjectToObject(o, "EncodeFunction");
     if (enc) {
         cJSON_AddBoolToObject(enc, "DoubleStream", 1);
@@ -1293,11 +1314,18 @@ static cJSON *system_function(void)
         cJSON_AddBoolToObject(al, "VideoLoss", 1);
         cJSON_AddBoolToObject(al, "BlindDetect", 1);
         cJSON_AddBoolToObject(al, "AlarmConfig", 0);
+        /* XM's spellings (HumanDection) */
+        if (ai & AI_SUB_HUMAN) cJSON_AddBoolToObject(al, "HumanDection", 1);
+        if (ai & AI_SUB_PLATE) cJSON_AddBoolToObject(al, "CarShapeDetection", 1);
     }
     cJSON_AddObjectToObject(o, "CommFunction");
     cJSON_AddObjectToObject(o, "NetServerFunction");
     cJSON *oth = cJSON_AddObjectToObject(o, "OtherFunction");
-    if (oth) cJSON_AddBoolToObject(oth, "SupportNetLocalSearch", 1);
+    if (oth) {
+        cJSON_AddBoolToObject(oth, "SupportNetLocalSearch", 1);
+        if (ai & AI_SUB_PLATE) cJSON_AddBoolToObject(oth, "SupportPlateDetect", 1);
+        if (ai & AI_SUB_FACE) cJSON_AddBoolToObject(oth, "SupportFaceDetect", 1);
+    }
     return o;
 }
 
@@ -1978,10 +2006,13 @@ static int do_sysmgr(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 
 /* ---- alarms (1500 subscribe, 1502 unsubscribe; pushed as 1504 AlarmInfo) ------------------ */
 
-static void on_cam_event(void *user, const cam_event_t *ev)
+/* A plate read, among the CH_EV_* types queued: XM's PlateDetect, its own
+ * event (not CarShapeDetect), a moment: Start then Stop. */
+#define AL_PLATE (1u << 31)
+
+/* Under g_lock. */
+static void alarm_queue(int ch, unsigned type, int active, time_t t, const char *plate)
 {
-    (void)user;
-    pthread_mutex_lock(&g_lock);
     for (int i = 0; i < CONN_MAX; ++i) {
         conn_t *c = &g_conn[i];
         if (!c->used || c->done || !c->guard || !c->session || !(c->perms & PERM_LIVE)) continue;
@@ -1989,13 +2020,33 @@ static void on_cam_event(void *user, const cam_event_t *ev)
             memmove(&c->al[0], &c->al[1], sizeof c->al[0] * (ALARMS_Q - 1));
             --c->al_n;
         }
-        c->al[c->al_n].ch = ev->channel;
-        c->al[c->al_n].type = ev->type;
-        c->al[c->al_n].active = ev->active;
-        c->al[c->al_n].t = ev->time;
+        c->al[c->al_n].ch = ch;
+        c->al[c->al_n].type = type;
+        c->al[c->al_n].active = active;
+        c->al[c->al_n].t = t;
+        snprintf(c->al[c->al_n].plate, sizeof c->al[c->al_n].plate, "%s", plate ? plate : "");
         ++c->al_n;
         wake(c);
     }
+}
+
+static void on_cam_event(void *user, const cam_event_t *ev)
+{
+    (void)user;
+    pthread_mutex_lock(&g_lock);
+    alarm_queue(ev->channel, ev->type, ev->active, ev->time, NULL);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The plate hub's thread: a confirmed read only (a guess raises no alarm, as alarm.c's). */
+static void on_plate(void *user, const plate_t *p)
+{
+    (void)user;
+    if (p->unconfirmed || p->ch < 0 || p->ch >= channels_count()) return;
+    time_t t = (time_t)(p->time_us / 1000000u);
+    pthread_mutex_lock(&g_lock);
+    alarm_queue(p->ch, AL_PLATE, 1, t, p->text);
+    alarm_queue(p->ch, AL_PLATE, 0, t, p->text);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -2011,6 +2062,8 @@ static int alarms_send(conn_t *c)
         int ch = c->al[0].ch, active = c->al[0].active;
         unsigned type = c->al[0].type;
         time_t t = c->al[0].t;
+        char plate[PLATE_TEXT];
+        snprintf(plate, sizeof plate, "%s", c->al[0].plate);
         memmove(&c->al[0], &c->al[1], sizeof c->al[0] * (size_t)(--c->al_n));
         uint32_t sess = c->session;
         pthread_mutex_unlock(&g_lock);
@@ -2026,7 +2079,11 @@ static int alarms_send(conn_t *c)
         strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tm);
         hex_session(sess, s);
         cJSON_AddNumberToObject(ai, "Channel", ch);
-        cJSON_AddStringToObject(ai, "Event", netip_alarm_name(type));
+        cJSON_AddStringToObject(ai, "Event", type == AL_PLATE ? "PlateDetect" : netip_alarm_name(type));
+        /* extra keys stock clients ignore: what a VideoMotion is, a plate's text */
+        const char *obj = type == AL_PLATE ? NULL : netip_alarm_object(type);
+        if (obj) cJSON_AddStringToObject(ai, "ObjectType", obj);
+        if (type == AL_PLATE && plate[0]) cJSON_AddStringToObject(ai, "CarPlate", plate);
         cJSON_AddStringToObject(ai, "StartTime", ts);
         cJSON_AddStringToObject(ai, "Status", active ? "Start" : "Stop");
         cJSON_AddItemToObject(o, "AlarmInfo", ai);
@@ -2087,10 +2144,50 @@ static rec_pool_t *play_pool(void)
     return st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE ? rec_store_pool() : NULL;
 }
 
-/* "AMRH" (or "*", none): which kinds a query wants. */
-static int kind_wanted(const char *ev, char kind)
+/* A recording's XM kind letter: R a continuous one, M one with motion,
+ * A another event's. */
+static char seg_kind(const rec_seg_t *g)
 {
-    return !ev || !ev[0] || strchr(ev, '*') || strchr(ev, kind);
+    return !g->event ? 'R' : (g->events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
+}
+
+/* Which XM file subtype letters a recording has (XM's codes: * A M H K V
+ * R P I S U F N G): R, M or A as seg_kind, and those of its events N a
+ * plate, U a person, F a face, I an intrusion or a line. H (manual), K,
+ * V, P, S (linger) and G (scene change): none here. No T: XM has no car
+ * shape subtype (a stock XVR answers it empty). */
+static int seg_has(const rec_seg_t *g, char k)
+{
+    switch (k) {
+    case 'N': return !!(g->events & (1u << REC_EV_PLATE));
+    case 'U': return !!(g->events & (1u << REC_EV_HUMAN));
+    case 'F': return !!(g->events & (1u << REC_EV_FACE));
+    case 'I': return !!(g->events & ((1u << REC_EV_INTRUSION) | (1u << REC_EV_LINE)));
+    case 'R': case 'M': case 'A': return seg_kind(g) == k;
+    default: return 0;
+    }
+}
+
+/* The letters a query asks for ("*", none: all); the first of them the
+ * recording has (its name's letter), or 0 when it has none. */
+static char seg_wanted(const char *ev, const rec_seg_t *g)
+{
+    if (!ev || !ev[0] || strchr(ev, '*')) return seg_kind(g);
+    for (const char *p = ev; *p; ++p)
+        if (seg_has(g, *p)) return *p;
+    return 0;
+}
+
+/* Recording `g`'s first plate (camera `cam`, 1-based) whose text holds
+ * `match` (NULL: any), into `out`: 1, or 0 none. */
+static int seg_plate(rec_pool_t *pool, int cam, const rec_seg_t *g, const char *match, char *out, size_t cap)
+{
+    if (!(g->events & (1u << REC_EV_PLATE))) return 0;
+    rec_plate_q_t *q = NULL;
+    int n = rec_q_plates(pool, cam, g->from_us, g->to_us + 1, match, 0, 1, &q);
+    if (n > 0) snprintf(out, cap, "%s", q[0].pl.text);
+    free(q);
+    return n > 0;
 }
 
 static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
@@ -2100,6 +2197,9 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     int ch = jint(q, "Channel", 0);
     time_t from = netip_time_parse(jstr(q, "BeginTime")), to = netip_time_parse(jstr(q, "EndTime"));
     const char *type = jstr(q, "Type"), *ev = jstr(q, "Event");
+    /* vigil's: a plate's text (plate_match: look-alikes, case, spaces) */
+    const char *pmatch = jstr(q, "Plate");
+    if (pmatch && !pmatch[0]) pmatch = NULL;
     int sub = jint(q, "StreamType", 0) ? 1 : 0;
     const cJSON *stv = cJSON_GetObjectItemCaseSensitive(q, "StreamType");
     if (cJSON_IsString(stv)) sub = strtoul(stv->valuestring, NULL, 0) ? 1 : 0;
@@ -2145,8 +2245,13 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
                 --skip;
                 continue;
             }
-            char kind = !sg[i].event ? 'R' : (sg[i].events & (1u << REC_EV_MOTION)) ? 'M' : 'A';
-            if (!kind_wanted(ev, kind)) continue;
+            char kind = seg_wanted(ev, &sg[i]);
+            if (!kind) continue;
+            /* N's plate text (CarPlate, PlateCode: keys stock clients ignore);
+             * a Plate asked for, only the recordings with it */
+            char ptext[PLATE_TEXT] = "";
+            int has_plate = (kind == 'N' || pmatch) && seg_plate(pool, ch + 1, &sg[i], pmatch, ptext, sizeof ptext);
+            if (pmatch && !has_plate) continue;
             char name[96], ta[24], tb[24], len[24];
             if (!netip_file_name(name, sizeof name, ch, sub, a, b, kind)) continue;
             struct tm tm;
@@ -2163,6 +2268,10 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             cJSON_AddStringToObject(f, "FileLength", len);
             cJSON_AddStringToObject(f, "FileName", name);
             cJSON_AddNumberToObject(f, "SerialNo", 0);
+            if (has_plate) {
+                cJSON_AddStringToObject(f, "CarPlate", ptext);
+                cJSON_AddStringToObject(f, "PlateCode", ptext);
+            }
             cJSON_AddItemToArray(list, f);
             ++put;
             last_n = a == last ? last_n + 1 : 1;
@@ -2182,6 +2291,50 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     c->fq_from = last;
     c->fq_skip = last_n + carried;
     cJSON_AddItemToObject(o, "OPFileQuery", list);
+    return reply(c, h, o);
+}
+
+/* ---- OPSCalendar (1446): the days of a month with recordings ----------------------------- */
+
+/* Its Mask: bit 0 day 1 (a stock XVR: 2047, days 1 to 11). With an Event
+ * other than "*" (or none, R), only the days with a recording of those
+ * kinds; letters vigil has none of, 0, as a stock XVR answers them. */
+static int do_calendar(conn_t *c, const netip_hdr_t *h, const cJSON *req)
+{
+    const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, "OPSCalendar");
+    if (!(c->perms & PERM_PLAYBACK)) return reply_ret(c, h, "OPSCalendar", 107);
+    int ch = jint(q, "Channel", 0), year = jint(q, "Year", 0), month = jint(q, "Month", 0);
+    const char *ev = jstr(q, "Event"), *ft = jstr(q, "FileType");
+    int sub = jint(q, "StreamType", 0) ? 1 : 0;
+    if (ch < 0 || ch >= channels_count() || year < 1970 || year > 2100 || month < 1 || month > 12)
+        return reply_ret(c, h, "OPSCalendar", 103);
+    uint32_t mask = 0;
+    rec_pool_t *pool = ft && !strcasecmp(ft, "jpg") ? NULL : play_pool();
+    if (pool && rec_q_days(pool, ch + 1, sub, year, month, &mask) != 0) mask = 0;
+    if (mask && ev && ev[0] && !strchr(ev, '*')) {
+        /* only the days with a recording of the kinds asked (a day at a time) */
+        uint32_t any = mask;
+        mask = 0;
+        for (int d = 1; d <= 31 && !atomic_load(&g_stop) && !atomic_load(&c->kill); ++d) {
+            if (!(any & (1u << (d - 1)))) continue;
+            struct tm tm = { .tm_year = year - 1900, .tm_mon = month - 1, .tm_mday = d, .tm_isdst = -1 };
+            time_t a = mktime(&tm);
+            tm = (struct tm){ .tm_year = year - 1900, .tm_mon = month - 1, .tm_mday = d + 1, .tm_isdst = -1 };
+            time_t b = mktime(&tm);
+            rec_seg_t *sg = NULL;
+            int n = rec_q_segments(pool, ch + 1, sub, (uint64_t)a * 1000000u, (uint64_t)b * 1000000u, &sg);
+            for (int i = 0; i < n; ++i)
+                if (seg_wanted(ev, &sg[i])) {
+                    mask |= 1u << (d - 1);
+                    break;
+                }
+            free(sg);
+        }
+    }
+    cJSON *o = answer(c, "OPSCalendar", 100);
+    if (!o) return -1;
+    cJSON *cal = cJSON_AddObjectToObject(o, "OPSCalendar");
+    if (cal) cJSON_AddNumberToObject(cal, "Mask", mask);
     return reply(c, h, o);
 }
 
@@ -2830,6 +2983,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_snap(c, h, req);
     } else if (h->msgid == 1440) {
         rc = do_filequery(c, h, req);
+    } else if (h->msgid == 1446) {
+        rc = do_calendar(c, h, req);
     } else if (h->msgid == 1442) {
         rc = do_logquery(c, h, req);
     } else if (h->msgid >= 1470 && h->msgid <= 1488 && !(h->msgid & 1)) {
@@ -3140,6 +3295,7 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
     }
     g_running = 1;
     g_evsub = cam_events_subscribe(on_cam_event, NULL);
+    g_platesub = plate_subscribe(on_plate, NULL);
     disc_set_self_netip(g_serial, cfg->port);
     stream_tap_standby(1);
     vg_log("netip server: on TCP %d%s (serial %s)", cfg->port, g_udp >= 0 ? ", answering searches" : "",
@@ -3180,6 +3336,8 @@ static void halt(void)
     if (!g_running) return;
     if (g_evsub >= 0) cam_events_unsubscribe(g_evsub);
     g_evsub = -1;
+    if (g_platesub >= 0) plate_unsubscribe(g_platesub);
+    g_platesub = -1;
     atomic_store(&g_stop, 1);
     if (write(g_stop_pipe[1], "s", 1) < 0) { /* the poll's timeout ends it */ }
     pthread_join(g_listen_th, NULL);

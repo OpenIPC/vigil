@@ -117,7 +117,7 @@ def main():
     cam2 = "netip://admin:%s@127.0.0.1:%d/" % (CAM_PASS, cam2_port)
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
-        f.write("cameras:\n  - url: %s\n    name: Gate\n  - url: %s\n    name: Yard\n"
+        f.write("cameras:\n  - url: %s\n    name: Gate\n    ai_push: plates\n  - url: %s\n    name: Yard\n"
                 "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
                 "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
                 "netip_server:\n  enabled: true\n  port: %d\n"
@@ -307,6 +307,58 @@ def main():
         ai = (got or {}).get("AlarmInfo") or {}
         check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
               "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
+
+        # issue #60: what the cameras send in SystemFunction (CAM1 ai_push: plates)
+        sf = c.json(1360, {"Name": "SystemFunction", "SessionID": c.sid()}).get("SystemFunction") or {}
+        oth, alf = sf.get("OtherFunction") or {}, sf.get("AlarmFunction") or {}
+        check(oth.get("SupportPlateDetect") is True and alf.get("CarShapeDetection") is True and "SupportFaceDetect" not in oth,
+              "SystemFunction: SupportPlateDetect and CarShapeDetection with a camera sending plates, no faces (%s, %s)" % (oth, alf))
+        # a plate read: PlateDetect (its own event, not CarShapeDetect), Start then Stop, its text
+        plate_t0 = time.time()
+        st, _ = api("POST", "/api/v1/channels/1/plates", {"plate": "AB123C", "confidence": 93})
+        pd = []
+        end = time.time() + 10
+        while time.time() < end and len(pd) < 2:
+            for m, b in c.pushed:
+                if m == 1504:
+                    x = (json.loads(b.rstrip(b"\0\n")).get("AlarmInfo") or {})
+                    if x.get("Event") == "PlateDetect":
+                        pd.append(x)
+            c.pushed.clear()
+            try:
+                m, b = c.recv(1)
+                if m == 1504:
+                    x = (json.loads(b.rstrip(b"\0\n")).get("AlarmInfo") or {})
+                    if x.get("Event") == "PlateDetect":
+                        pd.append(x)
+            except (socket.timeout, TimeoutError):
+                pass
+        check(st == 200 and [x.get("Status") for x in pd] == ["Start", "Stop"] and all(x.get("Channel") == 0 and x.get("CarPlate") == "AB123C" for x in pd),
+              "AlarmInfo: a plate read is PlateDetect, Start then Stop, with its text (%s)" % pd)
+        # the archive's filters: N the recordings with a plate (its text), U none (no people), a Plate asked for
+        time.sleep(2)
+        now = time.time()
+        q = lambda ev, **kw: c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": dict({
+            "BeginTime": fmt(now - 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
+            "Event": ev, "StreamType": "0x00000000", "Type": "h264"}, **kw)})
+        fn, fu = q("N"), q("U")
+        nf = fn.get("OPFileQuery") or []
+        check(fn.get("Ret") == 100 and nf and all(f.get("CarPlate") == "AB123C" and f.get("PlateCode") == "AB123C" and "[N]" in f["FileName"] for f in nf),
+              "OPFileQuery N: the recording with the plate, its text, named [N] (%s)" % nf)
+        check(fu.get("Ret") == 100 and not fu.get("OPFileQuery"), "OPFileQuery U: none, no people recorded (%s)" % fu)
+        fp, fx = q("*", Plate="ab 123c"), q("*", Plate="ZZ999")
+        check(len(fp.get("OPFileQuery") or []) == len(nf) and not fx.get("OPFileQuery"),
+              "OPFileQuery with a Plate: the recordings with it (look-alikes, case, spaces), none for another (%d, %s)"
+              % (len(fp.get("OPFileQuery") or []), fx))
+        # OPSCalendar: today's bit (bit 0 day 1), for * and N, not for U
+        lt = time.localtime(plate_t0)
+        cal = lambda ev: c.json(1446, {"Name": "OPSCalendar", "SessionID": c.sid(), "OPSCalendar": {
+            "Event": ev, "FileType": "h264", "Month": lt.tm_mon, "Rev": "", "Year": lt.tm_year}})
+        ca, cn, cu = cal("*"), cal("N"), cal("U")
+        bit = 1 << (lt.tm_mday - 1)
+        mask = lambda r: (r.get("OPSCalendar") or {}).get("Mask")
+        check(ca.get("Ret") == 100 and mask(ca) is not None and mask(ca) & bit and mask(cn) & bit and mask(cu) == 0,
+              "OPSCalendar: today in the Mask for * and N, not for U (%s, %s, %s)" % (mask(ca), mask(cn), mask(cu)))
 
         # talk: the voice as A-law, into CAM1's speaker (the fake camera's WAV)
         ta = c.json(1360, {"Name": "TalkAudioFormat", "SessionID": c.sid()})

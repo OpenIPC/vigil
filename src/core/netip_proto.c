@@ -187,9 +187,12 @@ const char *netip_alarm_name(unsigned type)
     case CH_EV_VIDEO_LOSS: return "VideoLoss";
     case CH_EV_TAMPER: return "VideoBlind";
     case CH_EV_ALARM_IN: return "LocalAlarm";
-    default: return "VideoAnalyze";     /* lines, fields, animals, the rest: XM's IVA alarm */
+    case CH_EV_ANIMAL: return "VideoMotion"; /* XM has no animal alarm: motion, its ObjectType says */
+    default: return "VideoAnalyze";     /* lines, fields, the rest: XM's IVA alarm */
     }
 }
+
+const char *netip_alarm_object(unsigned type) { return type == CH_EV_ANIMAL ? "animal" : NULL; }
 
 unsigned netip_alarm_type(const char *event)
 {
@@ -254,6 +257,10 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a)
     if (cJSON_IsString(ev) && ev->valuestring[0]) {
         snprintf(a->event, sizeof a->event, "%s", ev->valuestring);
         a->type = netip_alarm_type(ev->valuestring);
+        /* an ObjectType vigil knows says more than the Event (an animal's VideoMotion) */
+        const cJSON *ot = cJSON_GetObjectItemCaseSensitive(o, "ObjectType");
+        unsigned ot_type = cJSON_IsString(ot) ? netip_alarm_type(ot->valuestring) : 0;
+        if (ot_type) a->type = ot_type;
         a->known = a->type != 0;
         if (!a->type) a->type = CH_EV_OTHER;
         a->what = CAM_EV_PULSE;
