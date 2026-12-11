@@ -89,7 +89,7 @@ typedef struct {
  * compositor's and the UI's flips. */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int       g_fd = -1, g_mem = -1;
-static int       g_mode = -1;               /* k_modes index */
+static int       g_mode = -1;               /* k_modes index; -1 no output */
 static int       g_ui_front = -1;           /* the UI buffer on the image layer */
 static kms_buf_t g_buf[2];
 static int       g_back;
@@ -103,6 +103,35 @@ static const char *volatile g_shot;
 static ui_buf_t  g_ui[2];
 static int       g_mmz = -1;
 static int       g_ui_on;
+static uint64_t  g_ui_at;                   /* when the image layer's buffer last changed, ns */
+
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+/* Whether a failure on a path that runs every frame is to be logged: one
+ * in ten seconds, or a lasting one fills the log. g_lock held. */
+static int may_log(void)
+{
+    static uint64_t last;
+    uint64_t now = now_ns();
+    if (last && now - last < 10000000000u) return 0;
+    last = now;
+    return 1;
+}
+
+/* An ioctl that runs every frame, and one that does not. */
+static int vo_frame_cmd(uint32_t cmd, uint32_t *r)
+{
+    if (ioctl(g_fd, cmd, r) == 0) return 0;
+    int e = errno;
+    if (may_log()) fprintf(stderr, "xiongmai: vo ioctl 0x%08x: %s\n", cmd, strerror(e));
+    return -1;
+}
+
 static int vo_cmd(uint32_t cmd, uint32_t *r)
 {
     if (ioctl(g_fd, cmd, r) == 0) return 0;
@@ -124,7 +153,7 @@ static uint8_t *map_buf(uint32_t phys, uint32_t size)
     free_slot->len = (size + off + 0xfff) & ~0xfffu;
     free_slot->base = mmap(NULL, free_slot->len, PROT_READ | PROT_WRITE, MAP_SHARED, g_mem, (off_t)(phys - off));
     if (free_slot->base == MAP_FAILED) {
-        perror("xiongmai: mmap /dev/mem");
+        if (may_log()) perror("xiongmai: mmap /dev/mem");
         memset(free_slot, 0, sizeof *free_slot);
         return NULL;
     }
@@ -192,11 +221,13 @@ static int mode_index(const vg_mode_t *m)
     return -1;
 }
 
-static int ui_set_img(int i);
+static int ui_set_img(int i, unsigned m);
+static int show_locked(const kms_buf_t *b);
 
 /* The device at mode m, the video layer (the screen) scaled to it, the
  * channel on, and the UI's buffer shown again at the new size. The
- * channel is shown at the next flip. g_lock held. */
+ * channel is shown at the next flip. 0, or -1 and no output is up:
+ * output_down clears what was. g_lock held. */
 static int output_up(unsigned m)
 {
     uint32_t r[21];
@@ -223,19 +254,19 @@ static int output_up(unsigned m)
     memset(r, 0, sizeof r);
     r[1] = CHN;
     if (vo_cmd(VO_CHN_ON, r)) return -1;
+    if (g_ui_front >= 0 && ui_set_img(g_ui_front, m)) return -1;
     g_mode = (int)m;
     g_out_w = k_modes[m].w;
     g_out_h = k_modes[m].h;
     g_out_hz = k_modes[m].hz;
-    if (g_ui_front >= 0) ui_set_img(g_ui_front);
     fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
             g_out_hz, w, h);
     return 0;
 }
 
-/* The channel and the UI off: the driver changes no layer under a
- * channel that is on. The channel's buffers may move: their mappings go.
- * g_lock held. */
+/* The channel and the UI off, and no mode: the driver changes no layer
+ * under a channel that is on. The channel's buffers may move: their
+ * mappings go. g_lock held. */
 static void output_down(void)
 {
     uint32_t r[21];
@@ -247,6 +278,8 @@ static void output_down(void)
     ioctl(g_fd, VO_IMG_OFF, r);
     g_shown = 0;
     g_ui_on = 0;
+    g_mode = -1;
+    g_out_w = g_out_h = g_out_hz = 0;
     for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i)
         if (g_maps[i].base) munmap(g_maps[i].base, g_maps[i].len);
     memset(g_maps, 0, sizeof g_maps);
@@ -269,11 +302,17 @@ int vo_out_set_mode(const vg_mode_t *m)
         int old = g_mode;
         output_down();
         rc = output_up((unsigned)i);
-        if (rc && old >= 0) {
-            fprintf(stderr, "xiongmai: output %ux%u@%u failed; back to the last\n", m->w, m->h, m->hz);
+        if (rc) {
+            fprintf(stderr, "xiongmai: output %ux%u@%u failed\n", m->w, m->h, m->hz);
             output_down();
-            output_up((unsigned)old);
+            if (old >= 0 && output_up((unsigned)old)) {
+                fprintf(stderr, "xiongmai: the last output failed too: no output\n");
+                output_down();
+            }
         }
+        /* The channel's buffers are new and the compositor flips only what
+         * changes: the mosaic on screen is put there again. */
+        if (g_mode >= 0) show_locked(&g_buf[!g_back]);
     }
     pthread_mutex_unlock(&g_lock);
     return rc;
@@ -364,15 +403,21 @@ static void save_shot(const kms_buf_t *b, const char *path)
 {
     FILE *f = fopen(path, "wb");
     if (!f) { perror(path); return; }
-    fwrite(b->map, 1, (size_t)b->pitch * b->height * 3 / 2, f);
-    fclose(f);
+    size_t len = (size_t)b->pitch * b->height * 3 / 2;
+    int ok = fwrite(b->map, 1, len, f) == len;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) {
+        fprintf(stderr, "xiongmai: snapshot in %s: not all written\n", path);
+        return;
+    }
     fprintf(stderr, "xiongmai: snapshot %ux%u NV12 in %s\n", b->width, b->height, path);
 }
 
-static int flip_locked(void)
+/* Mosaic b into a channel buffer and on the screen. g_lock held. */
+static int show_locked(const kms_buf_t *b)
 {
-    const kms_buf_t *b = &g_buf[g_back];
     uint32_t r[21];
+    if (g_mode < 0) return -1;
     /* A free buffer: all three are taken while one is shown and two wait,
      * for at most a frame or two at 60 Hz. */
     for (int tries = 0;; ++tries) {
@@ -380,15 +425,16 @@ static int flip_locked(void)
         r[1] = CHN;
         if (ioctl(g_fd, VO_GET_BUF, r) == 0) break;
         if (tries == 250) {
-            fprintf(stderr, "xiongmai: no free channel buffer for 0.5 s\n");
+            if (may_log()) fprintf(stderr, "xiongmai: no free channel buffer for 0.5 s\n");
             return -1;
         }
         nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
     }
     uint32_t stride = r[8], rows = r[10];
     if (stride < b->width || rows < b->height) {
-        fprintf(stderr, "xiongmai: channel buffer %ux%u for a %ux%u mosaic\n", stride, rows, b->width, b->height);
-        vo_cmd(VO_PUT_BUF, r);
+        if (may_log())
+            fprintf(stderr, "xiongmai: channel buffer %ux%u for a %ux%u mosaic\n", stride, rows, b->width, b->height);
+        vo_frame_cmd(VO_PUT_BUF, r);
         return -1;
     }
     uint8_t *dst = map_buf(r[4], r[5] - r[4] + stride * rows / 2);
@@ -401,19 +447,26 @@ static int flip_locked(void)
             memcpy(dc + (size_t)y * stride, uv + (size_t)y * b->pitch, b->width);
     }
     /* r[14] is the buffer's handle: back to the driver, filled. */
-    if (vo_cmd(VO_PUT_BUF, r)) return -1;
+    if (vo_frame_cmd(VO_PUT_BUF, r)) return -1;
     if (!g_shown) {
         memset(r, 0, sizeof r);
         r[1] = CHN;
-        if (vo_cmd(VO_CHN_SHOW, r) == 0) g_shown = 1;
+        if (vo_frame_cmd(VO_CHN_SHOW, r) == 0) g_shown = 1;
     }
+    return dst ? 0 : -1;
+}
+
+static int flip_locked(void)
+{
+    const kms_buf_t *b = &g_buf[g_back];
+    if (show_locked(b)) return -1;
     const char *shot = g_shot;
     if (shot) {
         g_shot = NULL;
         save_shot(b, shot);
     }
     g_back ^= 1;
-    return dst ? 0 : -1;
+    return 0;
 }
 
 int kms_flip(void)
@@ -426,25 +479,39 @@ int kms_flip(void)
 
 /* ---- kms.h, the parts ui_plane.c uses ---------------------------------------------- */
 
-kms_buf_t *kms_ui_buf(int i) { return (i == 0 || i == 1) && g_ui[i].base ? &g_ui[i].buf : NULL; }
+/* A buffer to draw into. The driver takes a new image address at once and
+ * says nothing of the frame start it is shown from, so the buffer just
+ * left may be on the screen for another frame: it is given after that.
+ * Waited here and not in kms_ui_show, the time the UI spends drawing
+ * counts. */
+kms_buf_t *kms_ui_buf(int i)
+{
+    if ((i != 0 && i != 1) || !g_ui[i].base) return NULL;
+    uint64_t free_at = 0;
+    pthread_mutex_lock(&g_lock);
+    if (g_ui_front >= 0 && i != g_ui_front && g_out_hz)
+        free_at = g_ui_at + 1000000000u / g_out_hz + 2000000u;
+    pthread_mutex_unlock(&g_lock);
+    uint64_t now = now_ns();
+    if (free_at > now) nanosleep(&(struct timespec){ 0, (long)(free_at - now) }, NULL);
+    return &g_ui[i].buf;
+}
 
 /* The whole buffer: 7 ms for 1280x720 on an XM8536D. ui_plane.c does not
  * say which rows it wrote. */
-static void ui_flush(ui_buf_t *u)
+static int ui_flush(ui_buf_t *u)
 {
     struct mmz_rec m;
     memset(&m, 0, sizeof m);
     m.size = u->buf.pitch * u->buf.height;
     m.phys = u->phys;
     m.vaddr = (uint32_t)(uintptr_t)u->base;
-    ioctl(g_mmz, MMZ_FLUSH, &m);
+    return ioctl(g_mmz, MMZ_FLUSH, &m);
 }
 
-/* The image layer to buffer i (its writes flushed out of the cache first).
- * The driver writes the address at once and the hardware takes it at the
- * next frame start; the buffer just left is drawn into again only at the
- * UI's next refresh, later than that. */
-static int ui_set_img(int i)
+/* The image layer to buffer i, flushed out of the cache before, at mode
+ * m's size. g_lock held. */
+static int ui_set_img(int i, unsigned m)
 {
     uint32_t r[21];
     memset(r, 0, sizeof r);
@@ -452,13 +519,14 @@ static int ui_set_img(int i)
     r[5] = g_ui[i].phys;
     r[6] = g_ui[i].buf.width;
     r[7] = g_ui[i].buf.height;
-    r[10] = g_out_w;
-    r[11] = g_out_h;
+    r[10] = k_modes[m].w;
+    r[11] = k_modes[m].h;
     /* r[12], the effect word, 0: per-pixel alpha */
-    if (vo_cmd(VO_SET_IMG, r)) return -1;
+    if (vo_frame_cmd(VO_SET_IMG, r)) return -1;
+    g_ui_at = now_ns();
     if (!g_ui_on) {
         memset(r, 0, sizeof r);
-        if (vo_cmd(VO_IMG_ON, r)) return -1;
+        if (vo_frame_cmd(VO_IMG_ON, r)) return -1;
         g_ui_on = 1;
     }
     return 0;
@@ -466,10 +534,15 @@ static int ui_set_img(int i)
 
 int kms_ui_show(int i)
 {
-    if (g_fd < 0 || !kms_ui_buf(i)) return -1;
-    ui_flush(&g_ui[i]);
+    if (g_fd < 0 || (i != 0 && i != 1) || !g_ui[i].base) return -1;
+    int rc = ui_flush(&g_ui[i]);
+    int e = errno;
     pthread_mutex_lock(&g_lock);
-    int rc = ui_set_img(i);
+    if (rc) {
+        if (may_log()) fprintf(stderr, "xiongmai: flushing the UI: %s\n", strerror(e));
+    } else {
+        rc = g_mode < 0 ? -1 : ui_set_img(i, (unsigned)g_mode);
+    }
     if (rc == 0) g_ui_front = i;
     pthread_mutex_unlock(&g_lock);
     return rc;

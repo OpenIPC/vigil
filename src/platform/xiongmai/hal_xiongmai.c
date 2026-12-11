@@ -13,8 +13,10 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hal.h"
@@ -138,17 +140,119 @@ int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
 
 /* /dev/hdmi takes 32 kHz stereo and /dev/ao, the codec's line out, 8 kHz
  * mono, both 16-bit and at no other rate; the core's 48 kHz comes down to
- * them here. /dev/ao sets the pace (200 ms of FIFO); /dev/hdmi, whose FIFO
- * holds 25 ms, is fed beside it and loses what it has no room for. The
- * volume is applied to the samples: the driver's ioctls only mute. */
-#define AO_RATE   8000
-#define HDMI_RATE 32000
+ * them here. /dev/ao sets the pace (200 ms of FIFO). /dev/hdmi's FIFO holds
+ * 32 ms, less than one packet of some cameras (40 ms), so a thread feeds
+ * it from a queue as long as /dev/ao's FIFO. The volume is applied to the
+ * samples: the driver's ioctls only mute. */
+#define HDMI_RATE  32000
+#define HDMI_QUEUE (HDMI_RATE / 5)      /* frames: 200 ms */
 
 static int      g_ao = -1, g_hdmi = -1;
 static unsigned g_gain = 256;           /* of 256 (atomic) */
 static unsigned g_ao_n, g_hdmi_at;      /* frames of 48 kHz left over */
 static int      g_ao_sum;
 static int16_t  g_hdmi_prev[2];
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       th;
+    int             up;                 /* the thread was started */
+    int             stop;
+    int             failed;             /* the device: the line out plays on */
+    int16_t         pcm[HDMI_QUEUE][2];
+    unsigned        at, n;              /* the first frame queued, how many */
+} g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+
+/* All of `len` bytes, waiting for room: /dev/hdmi is open O_NONBLOCK, so a
+ * display that takes no sound cannot hold hal_audio_close. */
+static int hdmi_send(const void *buf, size_t len)
+{
+    const char *p = buf;
+    while (len && !__atomic_load_n(&g_hq.stop, __ATOMIC_RELAXED)) {
+        ssize_t n = write(g_hdmi, p, len);
+        if (n > 0) {
+            p += n;
+            len -= (size_t)n;
+        } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            return -1;
+        } else {
+            nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
+        }
+    }
+    return 0;
+}
+
+static void *hdmi_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_hq.lock);
+    for (;;) {
+        while (!g_hq.n && !g_hq.stop) pthread_cond_wait(&g_hq.cond, &g_hq.lock);
+        if (g_hq.stop) break;
+        int16_t part[160][2];
+        unsigned n = g_hq.n < 160 ? g_hq.n : 160;
+        if (n > HDMI_QUEUE - g_hq.at) n = HDMI_QUEUE - g_hq.at;
+        memcpy(part, g_hq.pcm[g_hq.at], n * sizeof part[0]);
+        g_hq.at = (g_hq.at + n) % HDMI_QUEUE;
+        g_hq.n -= n;
+        pthread_mutex_unlock(&g_hq.lock);
+        int rc = hdmi_send(part, n * sizeof part[0]);
+        if (rc) perror("xiongmai: /dev/hdmi, sound on the line out alone");
+        pthread_mutex_lock(&g_hq.lock);
+        if (rc) {
+            g_hq.failed = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_hq.lock);
+    return NULL;
+}
+
+/* What the queue has no room for is lost: a display slower than the line
+ * out must not hold it up. */
+static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
+{
+    pthread_mutex_lock(&g_hq.lock);
+    if (!g_hq.failed) {
+        for (unsigned i = 0; i < n && g_hq.n < HDMI_QUEUE; ++i, ++g_hq.n)
+            memcpy(g_hq.pcm[(g_hq.at + g_hq.n) % HDMI_QUEUE], pcm[i], sizeof pcm[i]);
+        pthread_cond_signal(&g_hq.cond);
+    }
+    pthread_mutex_unlock(&g_hq.lock);
+}
+
+static void hdmi_start(void)
+{
+    g_hdmi = open("/dev/hdmi", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (g_hdmi < 0) {
+        perror("xiongmai: /dev/hdmi, sound on the line out alone");
+        return;
+    }
+    g_hq.at = g_hq.n = 0;
+    g_hq.stop = g_hq.failed = 0;
+    int rc = pthread_create(&g_hq.th, NULL, hdmi_thread, NULL);
+    if (rc) {
+        fprintf(stderr, "xiongmai: no thread for HDMI's sound: %s\n", strerror(rc));
+        close(g_hdmi);
+        g_hdmi = -1;
+        return;
+    }
+    g_hq.up = 1;
+}
+
+static void hdmi_stop(void)
+{
+    if (g_hq.up) {
+        pthread_mutex_lock(&g_hq.lock);
+        __atomic_store_n(&g_hq.stop, 1, __ATOMIC_RELAXED);
+        pthread_cond_signal(&g_hq.cond);
+        pthread_mutex_unlock(&g_hq.lock);
+        pthread_join(g_hq.th, NULL);
+        g_hq.up = 0;
+    }
+    if (g_hdmi >= 0) close(g_hdmi);
+    g_hdmi = -1;
+}
 
 int hal_audio_set_volume(unsigned volume, int mute)
 {
@@ -167,10 +271,30 @@ int hal_audio_open(unsigned rate, unsigned channels)
         perror("xiongmai: /dev/ao");
         return -1;
     }
-    g_hdmi = open("/dev/hdmi", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    hdmi_start();
     g_ao_n = g_hdmi_at = 0;
     g_ao_sum = 0;
     g_hdmi_prev[0] = g_hdmi_prev[1] = 0;
+    return 0;
+}
+
+/* All of `len` bytes to the line out. The driver takes all or waits; a
+ * signal ends the wait, a short write only if somebody else writes too. */
+static int ao_send(const void *buf, size_t len)
+{
+    const char *p = buf;
+    for (int stuck = 0; len; ) {
+        ssize_t n = write(g_ao, p, len);
+        if (n > 0) {
+            p += n;
+            len -= (size_t)n;
+            stuck = 0;
+        } else if ((n < 0 && errno != EINTR) || ++stuck == 100) {
+            if (n == 0) errno = EIO;
+            perror("xiongmai: /dev/ao");
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -179,7 +303,7 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
     if (g_ao < 0) return -1;
     int gain = (int)__atomic_load_n(&g_gain, __ATOMIC_RELAXED);
     for (unsigned done = 0; done < frames; ) {
-        int16_t ao[80], hd[2 * 320];
+        int16_t ao[80], hd[320][2];
         unsigned n = frames - done < 480 ? frames - done : 480, na = 0, nh = 0;
         for (unsigned i = 0; i < n; ++i) {
             int l = pcm[2 * (done + i)] * gain >> 8, r = pcm[2 * (done + i) + 1] * gain >> 8;
@@ -193,25 +317,18 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
             /* two out of three: the first as it is, the second half way
              * between the other two */
             if (g_hdmi_at == 0) {
-                hd[nh++] = (int16_t)l;
-                hd[nh++] = (int16_t)r;
+                hd[nh][0] = (int16_t)l;
+                hd[nh++][1] = (int16_t)r;
             } else if (g_hdmi_at == 2) {
-                hd[nh++] = (int16_t)((g_hdmi_prev[0] + l) / 2);
-                hd[nh++] = (int16_t)((g_hdmi_prev[1] + r) / 2);
+                hd[nh][0] = (int16_t)((g_hdmi_prev[0] + l) / 2);
+                hd[nh++][1] = (int16_t)((g_hdmi_prev[1] + r) / 2);
             }
             g_hdmi_prev[0] = (int16_t)l;
             g_hdmi_prev[1] = (int16_t)r;
             if (++g_hdmi_at == 3) g_hdmi_at = 0;
         }
-        if (g_hdmi >= 0) {
-            ssize_t lost = write(g_hdmi, hd, nh * sizeof hd[0]);
-            (void)lost;
-        }
-        /* at most its FIFO (3200 bytes) a call: the driver takes all or waits */
-        if (na && write(g_ao, ao, na * sizeof ao[0]) < 0 && errno != EINTR) {
-            perror("xiongmai: /dev/ao");
-            return -1;
-        }
+        if (g_hdmi >= 0) hdmi_queue((const int16_t (*)[2])hd, nh);
+        if (ao_send(ao, na * sizeof ao[0]) < 0) return -1;
         done += n;
     }
     return (int)frames;
@@ -219,9 +336,9 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
 
 void hal_audio_close(void)
 {
+    hdmi_stop();
     if (g_ao >= 0) close(g_ao);
-    if (g_hdmi >= 0) close(g_hdmi);
-    g_ao = g_hdmi = -1;
+    g_ao = -1;
 }
 
 /* No microphone yet. */
