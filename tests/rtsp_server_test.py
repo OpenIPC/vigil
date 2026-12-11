@@ -79,7 +79,12 @@ class Rtsp:
                 cl = re.search(r"Content-Length: *(\d+)", hdr, re.I)
                 n = i + 4 + (int(cl.group(1)) if cl else 0)
                 while len(self.buf) < n:
-                    self.buf += self.s.recv(65536)
+                    d = self.s.recv(65536)
+                    if not d:
+                        # the server went away mid-body (a sanitizer stopping
+                        # it): fail here, not spin, so teardown shows its log
+                        raise EOFError("a %d-byte body cut off at %d" % (n - i - 4, len(self.buf) - i - 4))
+                    self.buf += d
                 body = self.buf[i + 4:n].decode(errors="replace")
                 self.buf = self.buf[n:]
                 return int(hdr.split()[1]), hdr, body
