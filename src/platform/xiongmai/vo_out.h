@@ -35,6 +35,17 @@ void vo_cursor_move(int x, int y);
 void vo_cursor_show(int on);
 void vo_cursor_delete(void);
 
+/* The channels' buffers, for the decoder: NV12 at y (luma) and c (chroma),
+ * `stride` bytes a row, w x h, the size of the channel's window. */
+typedef struct {
+    uint32_t y, c, stride, w, h, cookie;
+} vo_chn_buf_t;
+void vo_chn_decoding(int ch, int on);
+void vo_video_lock(void);
+void vo_video_unlock(void);
+int  vo_chn_buf_get(int ch, vo_chn_buf_t *b);
+void vo_chn_buf_put(int ch, const vo_chn_buf_t *b);
+
 /* A condition whose timed waits are on CLOCK_MONOTONIC: the user sets the
  * other clock. 0, or an errno. */
 static inline int cond_init_monotonic(pthread_cond_t *c)

@@ -7,5 +7,7 @@ set(_xm ${CMAKE_SOURCE_DIR}/src/platform/xiongmai)
 set(VIGIL_PLATFORM_SOURCES
   ${_xm}/hal_xiongmai.c
   ${_xm}/hal_ui_vo.c
-  ${_xm}/vo_out.c)
+  ${_xm}/vo_out.c
+  ${_xm}/vc8kd.c
+  ${_xm}/vdec_xm.c)
 set(VIGIL_PLATFORM_INCLUDES ${_xm})

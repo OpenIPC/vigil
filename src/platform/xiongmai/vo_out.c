@@ -55,6 +55,12 @@
 #define VO_CSC_HDMI  0x40504f19u
 #define VO_CSC_VGA   0x40504f1au
 #define VO_EDID      0x824c4f1eu
+#define VO_CHN_ON    0x40504f03u
+#define VO_CHN_OFF   0x40504f04u
+#define VO_CHN_SHOW  0x40504f0du
+#define VO_CHN_HIDE  0x40504f0eu
+#define VO_BUF_GET   0x40504f1bu
+#define VO_BUF_PUT   0x40504f1cu
 
 /* open_vo's struct vo_edid, 0x24c bytes (the ioctl's size): the EDID as
  * read on the last hot-plug, all zero without a monitor. */
@@ -156,6 +162,14 @@ static struct {
     uint16_t pic[CUR_SIDE * CUR_SIDE];      /* that arrow, ARGB1555, 32 pixels a row */
     int      packed;                        /* the row length on the plane; 0: none */
 } g_cur;
+
+/* The channels' buffers, for the decoder (vdec_xm.c): a layer set up
+ * again frees them, so the decoder holds this while it has one. Taken
+ * after g_lock; the decoder takes it alone. */
+static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned  g_dec_on;                  /* bit ch: a decoder puts pictures there */
+static unsigned  g_chn_up;                  /* bit ch: enabled and shown in open_vo */
+static vg_rect_t g_win[VO_TILES];           /* each channel's window, as placed */
 
 /* The colour controls (Display -> Picture), kept across output modes:
  * left as open_vo set them until a setting other than standard. g_lock. */
@@ -264,7 +278,31 @@ static vg_rect_t tile_window(const tile_t *t)
     return aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
 }
 
-/* A channel in the window of each tile in `which` (bit ch). g_lock held. */
+/* Channel ch enabled and shown, so a decoder can take its buffers; a
+ * channel's buffers are black until the first picture. g_vlock held. */
+static void chn_up(unsigned ch)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[1] = ch;
+    if (ioctl(g_fd, VO_CHN_ON, r) == 0 && ioctl(g_fd, VO_CHN_SHOW, r) == 0) g_chn_up |= 1u << ch;
+}
+
+/* Channel ch hidden and disabled: open_vo sets a layer up again only with
+ * none enabled. g_vlock held. */
+static void chn_down(unsigned ch)
+{
+    uint32_t r[21];
+    if (!(g_chn_up & 1u << ch)) return;
+    memset(r, 0, sizeof r);
+    r[1] = ch;
+    ioctl(g_fd, VO_CHN_HIDE, r);
+    ioctl(g_fd, VO_CHN_OFF, r);
+    g_chn_up &= ~(1u << ch);
+}
+
+/* A channel in the window of each tile in `which` (bit ch). g_lock and
+ * g_vlock held. */
 static void place_channels(unsigned which)
 {
     for (unsigned ch = 0; ch < VO_TILES; ++ch) {
@@ -285,8 +323,13 @@ static void place_channels(unsigned which)
         r[6] = (uint32_t)w.y;
         r[7] = (uint32_t)w.w;
         r[8] = (uint32_t)w.h;
-        if (vo_frame_cmd(VO_SET_CHN, r) == 0) g_room -= need;
-        else g_missing |= 1u << ch;
+        if (vo_frame_cmd(VO_SET_CHN, r) == 0) {
+            g_room -= need;
+            g_win[ch] = w;
+            if (g_dec_on & 1u << ch) chn_up(ch);
+        } else {
+            g_missing |= 1u << ch;
+        }
     }
 }
 
@@ -305,13 +348,17 @@ static int place_tiles(void)
     r[8] = k_modes[g_mode].w;
     r[9] = k_modes[g_mode].h;
     g_missing = 0;
+    pthread_mutex_lock(&g_vlock);
+    for (unsigned ch = 0; ch < VO_TILES; ++ch) chn_down(ch);
     g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
-    if (g_no_layer) return -1;
-    /* The layer's block, as the driver sizes it: three screens, the width
-     * rounded up. Tiles that overlap may not all fit. */
-    g_room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
-    place_channels((1u << VO_TILES) - 1);
-    return 0;
+    if (!g_no_layer) {
+        /* The layer's block, as the driver sizes it: three screens, the
+         * width rounded up. Tiles that overlap may not all fit. */
+        g_room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
+        place_channels((1u << VO_TILES) - 1);
+    }
+    pthread_mutex_unlock(&g_vlock);
+    return g_no_layer ? -1 : 0;
 }
 
 /* The device at mode m, the video layer (the screen) scaled to it with the
@@ -350,6 +397,9 @@ static void output_down(void)
     ioctl(g_fd, VO_IMG_OFF, r);
     g_ui_on = 0;
     cur_output(0, 0);
+    pthread_mutex_lock(&g_vlock);
+    for (unsigned ch = 0; ch < VO_TILES; ++ch) chn_down(ch);
+    pthread_mutex_unlock(&g_vlock);
     g_mode = -1;
     g_no_layer = 0;
     g_missing = 0;
@@ -376,8 +426,13 @@ static void *tiles_thread(void *arg)
         if (dirty) nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
         pthread_mutex_lock(&g_lock);
         int up = g_mode >= 0;
-        if (up && (dirty || g_no_layer)) place_tiles();
-        else if (up && g_missing) place_channels(g_missing);
+        if (up && (dirty || g_no_layer)) {
+            place_tiles();
+        } else if (up && g_missing) {
+            pthread_mutex_lock(&g_vlock);
+            place_channels(g_missing);
+            pthread_mutex_unlock(&g_vlock);
+        }
         pthread_mutex_lock(&g_tlock);
         /* output_up places them: not after g_lock, or a change since then
          * would be forgotten */
@@ -955,3 +1010,62 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
 }
 
 void hal_display_set_ui_depth(int bits) { (void)bits; }
+
+/* ---- the channels' buffers, for the decoder (vdec_xm.c) -------------------------- */
+
+void vo_video_lock(void) { pthread_mutex_lock(&g_vlock); }
+void vo_video_unlock(void) { pthread_mutex_unlock(&g_vlock); }
+
+/* A decoder on channel ch (or none): its channel enabled and shown where
+ * its tile is placed, hidden (the background shows) without one. */
+void vo_chn_decoding(int ch, int on)
+{
+    if (ch < 0 || ch >= VO_TILES || g_fd < 0) return;
+    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_vlock);
+    if (on) {
+        g_dec_on |= 1u << ch;
+        if (g_mode >= 0 && !g_no_layer && g_on[ch].at.w > 0 && !(g_missing & 1u << ch) &&
+            !(g_chn_up & 1u << ch))
+            chn_up((unsigned)ch);
+    } else {
+        g_dec_on &= ~(1u << ch);
+        chn_down((unsigned)ch);
+    }
+    pthread_mutex_unlock(&g_vlock);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* A free buffer of channel ch's (vo_video_lock held): 0, or -1 when the
+ * channel is not up or all three are taken or on screen. */
+int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
+{
+    uint32_t r[21];
+    if (ch < 0 || ch >= VO_TILES || !(g_chn_up & 1u << ch)) return -1;
+    memset(r, 0, sizeof r);
+    r[1] = (uint32_t)ch;
+    if (ioctl(g_fd, VO_BUF_GET, r) != 0) return -1;
+    /* open_vo gives the stride and the height, not the width (its buffers
+     * never have one set): the window's, as placed */
+    *b = (vo_chn_buf_t){ .y = r[4], .c = r[5], .stride = r[8], .w = (uint32_t)g_win[ch].w, .h = r[10],
+                         .cookie = r[14] };
+    if (!b->y || !b->h || !b->w || b->w > b->stride) {
+        /* taken all the same: it has to go back, or open_vo never sets a
+         * layer up again (it waits for buffers taken) */
+        vo_chn_buf_put(ch, b);
+        return -1;
+    }
+    return 0;
+}
+
+/* The buffer filled, shown from the next frame (vo_video_lock held, the
+ * same hold as its vo_chn_buf_get). open_vo has no way to give a buffer
+ * back unshown. */
+void vo_chn_buf_put(int ch, const vo_chn_buf_t *b)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[1] = (uint32_t)ch;
+    r[14] = b->cookie;
+    ioctl(g_fd, VO_BUF_PUT, r);
+}

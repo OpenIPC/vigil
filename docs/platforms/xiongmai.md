@@ -76,6 +76,33 @@ Known issues, on an NBD88X09S-KL:
 - After an overload on the audio input (a cable plugged in while it is on),
   `/dev/ai` gave only silence until `open_acodec` was loaded again.
 
+## Decoder
+
+The decoder is the XM8536D's VeriSilicon VC8000D (`open_h265d`, `/dev/h265d`),
+driven by vigil's own code: `vc8kd.c` runs one picture at a time from a
+register image, and `vdec_xm.c` feeds every channel from one worker thread.
+The core's post-processor writes each picture at its tile's size straight
+into a buffer of the tile's VO channel (`open_vo` hands them out and shows
+what it is given back), so no picture passes through the CPU.
+
+So far this is the plumbing, checked in qemu-bench's `xm8520d` machine,
+whose decoder model decodes with libavcodec and reads only the mode, the
+stream and the post-processor's output: H.265 and H.264 cameras show in
+their tiles, two at once, and a change of layout while they decode sets
+the channels up again at their new size. What the chip needs to decode a picture (the
+parameter sets' and the slice header's fields, the reference pictures and
+their order) is not written yet, so the decoder is off unless vigild runs
+with `VIGIL_XM_DECODER=plumbing` in its environment, and the tiles stay black
+on a board. Not run on a board.
+
+What `open_vo`'s buffers mean for the decoder:
+
+- A buffer it gives out must be given back, filled or not: it shows it, and
+  a layer is set up again only when none is out.
+- A channel must be enabled and shown to give buffers, and hidden and
+  disabled before the layer is set up again.
+- The buffers have no width of their own: the channel's window is it.
+
 ## Build
 
 With OpenIPC's toolchain for `xm8536d_lite`:

@@ -3,8 +3,10 @@
  * open modules: the screen on HDMI and VGA (open_vo: vo_out.c) and one
  * camera's sound on HDMI and the line out (open_i2s, open_acodec).
  *
- * No decoder yet, so no picture in the tiles: the cameras are recorded,
- * listened to and set up on the screen (docs/platforms/xiongmai.md).
+ * The decoder (vdec_xm.c, the VC8000D through open_h265d) is the plumbing
+ * so far and off by default, so no picture in the tiles: the cameras are
+ * recorded, listened to and set up on the screen
+ * (docs/platforms/xiongmai.md, "Decoder").
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -22,6 +24,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_zero.h"
+#include "vdec_xm.h"
 #include "vo_out.h"
 #include "vg_thread.h"
 
@@ -39,6 +42,7 @@ const hal_caps_t *hal_caps(void) { return &g_caps; }
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
+    vdec_xm_init(&g_caps);
     /* the codec's input, where open_i2s has it */
     g_caps.audio_in = access("/dev/ai", R_OK) == 0;
     return 0;
@@ -50,22 +54,8 @@ void hal_keep_screen(void) { g_keep_screen = 1; }
 
 void hal_shutdown(void)
 {
+    vdec_xm_shutdown();
     if (!g_keep_screen) vo_out_close();
-}
-
-/* ---- decoder: none yet --------------------------------------------------------------- */
-
-int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
-int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
-void hal_dec_reset(int ch) { (void)ch; }
-void hal_dec_close(int ch) { (void)ch; }
-void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
-{
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes nothing");
-    return -1;
 }
 
 /* ---- capture: none (an NVR) ---------------------------------------------------------- */
