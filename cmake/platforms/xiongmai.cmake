@@ -9,5 +9,7 @@ set(VIGIL_PLATFORM_SOURCES
   ${_xm}/hal_ui_vo.c
   ${_xm}/vo_out.c
   ${_xm}/vc8kd.c
-  ${_xm}/vdec_xm.c)
+  ${_xm}/vdec_xm.c
+  ${_xm}/vdec_h265.c
+  ${_xm}/vc8kd_h265.c)
 set(VIGIL_PLATFORM_INCLUDES ${_xm})

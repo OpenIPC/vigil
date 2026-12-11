@@ -8,13 +8,15 @@
  *   hal_dec_send -> channel queue -> worker: stream buffer (MMZ) ->
  *       VC8000D run -> PP -> VO channel buffer -> shown at the next frame
  *
- * The stage so far is the plumbing, checked in qemu-bench's xm8520d: the
- * registers a run is given are those the QEMU model reads (the mode, the
- * stream, the post-processor's output), not yet what the chip needs to
- * decode (the SPS/PPS and slice fields, the references and their POCs).
- * So it is off unless VIGIL_XM_DECODER=plumbing is in the environment:
- * on a board it would program the core with a picture it cannot decode.
- * docs/platforms/xiongmai.md, "Decoder".
+ * VIGIL_XM_DECODER in the environment picks what runs, while it is being
+ * brought up (docs/platforms/xiongmai.md, "Decoder"):
+ *   unset      no decoder offered (the tiles stay black)
+ *   h265       H.265 decoded for real (vdec_h265.c): the stream parsed, the
+ *              references kept, every register the picture needs; H.264
+ *              not offered yet
+ *   plumbing   both codecs with only the registers qemu-bench's model
+ *              reads (the mode, the stream, the post-processor's output):
+ *              a board cannot decode from that
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -30,6 +32,7 @@
 #include "hal.h"
 #include "hal_decoder.h"
 #include "vc8kd.h"
+#include "vdec_h265.h"
 #include "vdec_xm.h"
 #include "vo_out.h"
 
@@ -51,11 +54,9 @@ struct mmz_rec {
 #define MMZ_FLUSH        0x402c4d05u
 #define MMZ_CACHED       0x402c4d06u
 
-typedef struct {
-    uint32_t phys, size;
-    uint8_t *map;
-    size_t   len;
-} mmz_t;
+typedef vdec_mem_t mmz_t;
+
+enum { MODE_OFF, MODE_PLUMBING, MODE_H265 };
 
 typedef struct {
     uint8_t *data;
@@ -69,7 +70,10 @@ typedef struct {
     qau_t            q[QDEPTH];
     unsigned         qh, qn;
     int              need_key;      /* dropping until a keyframe */
+    int              refused;       /* the decoder will never take this stream (hal_dec_send -2) */
+    int              reinit;        /* the worker is to start the channel's decoder afresh */
     mmz_t            tab;
+    vdec_h265_t     *h265;          /* MODE_H265: the worker's alone */
 } vch_t;
 
 static struct {
@@ -77,6 +81,7 @@ static struct {
     pthread_cond_t  cond;           /* work queued, or stop */
     pthread_t       th;
     int             on;             /* the decoder is offered (hal_caps) */
+    int             mode;
     int             up, stop;       /* the worker runs; it is to end */
     unsigned        next;           /* the channel looked at first */
     int             mmz;
@@ -182,11 +187,22 @@ static int decode_one(int ch, vg_codec_t codec, const vg_stream_info_t *si, uint
     return rc;
 }
 
+static const vdec_mem_ops_t k_mem = { mmz_get, mmz_put, mmz_flush };
+
 static void *worker(void *arg)
 {
     (void)arg;
     pthread_mutex_lock(&g.lock);
     while (!g.stop) {
+        /* a closed channel's decoder gives its media memory back */
+        for (int i = 0; i < VO_TILES; ++i)
+            if (!g.ch[i].open && g.ch[i].h265) {
+                vdec_h265_t *h = g.ch[i].h265;
+                g.ch[i].h265 = NULL;
+                pthread_mutex_unlock(&g.lock);
+                vdec_h265_free(h);
+                pthread_mutex_lock(&g.lock);
+            }
         int ch = -1;
         for (unsigned k = 0; k < VO_TILES && ch < 0; ++k) {
             unsigned i = (g.next + k) % VO_TILES;
@@ -204,11 +220,33 @@ static void *worker(void *arg)
         vg_codec_t codec = c->codec;
         vg_stream_info_t si = c->si;
         uint32_t tab = c->tab.phys;
+        int reinit = c->reinit;
+        c->reinit = 0;
+        vdec_h265_t *h = c->h265, *old = NULL;
+        if (reinit) {
+            old = h;
+            c->h265 = h = NULL;
+        }
         pthread_mutex_unlock(&g.lock);
-        int rc = decode_one(ch, codec, &si, tab, &au);
+        int rc;
+        if (g.mode == MODE_H265) {
+            if (reinit) {
+                vdec_h265_free(old);
+                h = vdec_h265_new(ch, &si, &k_mem);
+                if (!h) fprintf(stderr, "xiongmai: no media memory for CAM%d's decoder (%ux%u)\n", ch + 1,
+                                si.width, si.height);
+            }
+            rc = h ? vdec_h265_au(h, ch, au.data, au.len, &g.stream, STREAM_PAD) : -1;
+        } else {
+            rc = decode_one(ch, codec, &si, tab, &au);
+        }
         free(au.data);
         pthread_mutex_lock(&g.lock);
-        if (rc < 0) {
+        if (reinit) c->h265 = h;                /* freed above if the channel closed meanwhile */
+        if (rc == -2) {
+            c->refused = 1;                     /* hal_dec_send says so: the core takes another stream */
+            q_clear(c);
+        } else if (rc < 0) {
             /* the references are gone: what follows waits for a keyframe */
             q_clear(c);
             c->need_key = 1;
@@ -223,11 +261,12 @@ static void *worker(void *arg)
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (!g.on || ch < 0 || ch >= VO_TILES || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265)) return -1;
+    if (g.mode == MODE_H265 && codec != VG_CODEC_H265) return -1;      /* H.264 is not written yet */
     if (!si->width || !si->height || si->width > hal_caps()->dec_max_w || si->height > hal_caps()->dec_max_h)
         return -1;
     vch_t *c = &g.ch[ch];
     pthread_mutex_lock(&g.lock);
-    if (!c->tab.phys) {
+    if (g.mode == MODE_PLUMBING && !c->tab.phys) {
         char name[32];
         snprintf(name, sizeof name, "vigil_vdec_tab%d", ch);
         if (mmz_get(&c->tab, name, TAB_SIZE)) {
@@ -240,6 +279,8 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     c->codec = codec;
     c->si = *si;
     c->need_key = 1;
+    c->refused = 0;
+    c->reinit = 1;
     c->open = 1;
     if (!g.up) {
         g.stop = 0;
@@ -261,7 +302,9 @@ int hal_dec_send(int ch, const vg_au_t *au)
     vch_t *c = &g.ch[ch];
     pthread_mutex_lock(&g.lock);
     int rc = -1;
-    if (!c->open || (c->need_key && !au->key) || au->len > STREAM_MAX) {
+    if (c->open && c->refused) {
+        rc = -2;
+    } else if (!c->open || (c->need_key && !au->key) || au->len > STREAM_MAX) {
         if (c->open && au->len > STREAM_MAX) c->need_key = 1;
     } else if (c->qn == QDEPTH) {
         /* behind: what is queued depends on what is dropped, so all of it
@@ -325,7 +368,10 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
 void vdec_xm_init(hal_caps_t *caps)
 {
     const char *want = getenv("VIGIL_XM_DECODER");
-    if (!want || strcmp(want, "plumbing")) return;
+    if (!want) return;
+    if (!strcmp(want, "plumbing")) g.mode = MODE_PLUMBING;
+    else if (!strcmp(want, "h265")) g.mode = MODE_H265;
+    else return;
     vc8kd_info_t info;
     if (vc8kd_open(&info)) return;
     g.mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
@@ -334,8 +380,8 @@ void vdec_xm_init(hal_caps_t *caps)
         vdec_xm_shutdown();
         return;
     }
-    fprintf(stderr, "xiongmai: decoder 0x%08x build 0x%08x: the plumbing only (VIGIL_XM_DECODER)\n",
-            info.id, info.build);
+    fprintf(stderr, "xiongmai: decoder 0x%08x build 0x%08x: %s (VIGIL_XM_DECODER)\n", info.id, info.build,
+            g.mode == MODE_H265 ? "H.265" : "the plumbing only");
     g.on = 1;
     caps->decoder = 1;
     caps->dec_shown_only = 1;
@@ -357,6 +403,8 @@ void vdec_xm_shutdown(void)
     for (int i = 0; i < VO_TILES; ++i) {
         g.ch[i].open = 0;
         q_clear(&g.ch[i]);
+        vdec_h265_free(g.ch[i].h265);
+        g.ch[i].h265 = NULL;
         if (g.mmz >= 0) mmz_put(&g.ch[i].tab);
     }
     pthread_mutex_unlock(&g.lock);

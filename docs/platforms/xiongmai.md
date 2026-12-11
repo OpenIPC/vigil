@@ -85,15 +85,32 @@ The core's post-processor writes each picture at its tile's size straight
 into a buffer of the tile's VO channel (`open_vo` hands them out and shows
 what it is given back), so no picture passes through the CPU.
 
-So far this is the plumbing, checked in qemu-bench's `xm8520d` machine,
-whose decoder model decodes with libavcodec and reads only the mode, the
-stream and the post-processor's output: H.265 and H.264 cameras show in
-their tiles, two at once, and a change of layout while they decode sets
-the channels up again at their new size. What the chip needs to decode a picture (the
-parameter sets' and the slice header's fields, the reference pictures and
-their order) is not written yet, so the decoder is off unless vigild runs
-with `VIGIL_XM_DECODER=plumbing` in its environment, and the tiles stay black
-on a board. Not run on a board.
+`VIGIL_XM_DECODER` in vigild's environment picks what runs while the
+decoder is brought up; without it there is no decoder and the tiles stay
+black:
+
+- `h265`: H.265 decoded for real. The stream side (`src/core/h265_hdr.c`)
+  parses the parameter sets and each picture's first slice header up to its
+  reference picture set, derives the picture order count and the reference
+  pictures, and keeps the decoded picture buffer's slots; `vc8kd_h265.c`
+  writes every register the picture needs from that (the field positions in
+  `vc8kd_regs.h`). Streams that reorder pictures (B-frames) are refused,
+  as the post-processor puts pictures out in decoding order: the core then
+  takes the camera's other stream. H.264 is not offered yet.
+- `plumbing`: both codecs with only the registers qemu-bench's model reads
+  (the mode, the stream, the post-processor's output).
+
+Both run in qemu-bench's `xm8520d` machine (two cameras at once, layout
+changes while decoding), whose decoder model decodes with libavcodec and
+does not check the registers it does not read. Not run on a board. What is
+inferred and to be confirmed there (or against a working decoder's register
+images): the order of the reference list behind `INIT_RLIST_*` and
+`CUR_POC_*`, `REFER_LTERM_E`'s bit order, the scaling lists' buffer, the
+post-processor's scale ratios and its NV12 format, and the slots' layout.
+
+What an NBD88X09S-KL showed (core 0x80017030, build 0x1f52): IRQ 108 is the
+decoder's; H.264 decodes only in mode 15 (High 10), a mode 0 run hanging the
+core until a reboot.
 
 What `open_vo`'s buffers mean for the decoder:
 
