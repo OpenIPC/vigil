@@ -92,6 +92,46 @@ size_t netip_frame_head(uint8_t out[NETIP_FRAME_HEAD], int key, vg_codec_t codec
     return 16;
 }
 
+size_t netip_pic_name(char *out, size_t cap, int ch, time_t t, char kind, uint64_t id, int pic)
+{
+    struct tm a;
+    if (!localtime_r(&t, &a)) return 0;
+    int n = snprintf(out, cap, "/idea0/%04d-%02d-%02d/%03d/%02d.%02d.%02d-%02d.%02d.%02d[%c][@%llx][%d].jpg",
+                     a.tm_year + 1900, a.tm_mon + 1, a.tm_mday, ch + 1, a.tm_hour, a.tm_min, a.tm_sec, a.tm_hour,
+                     a.tm_min, a.tm_sec, kind, (unsigned long long)id, pic);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+int netip_pic_parse(const char *name, int *ch, uint64_t *id, int *pic)
+{
+    int y, mo, d, c, h1, m1, s1, h2, m2, s2, p, used = 0;
+    char k;
+    unsigned long long v;
+    if (!name || sscanf(name, "/idea0/%d-%d-%d/%d/%d.%d.%d-%d.%d.%d[%c][@%llx][%d].jpg%n", &y, &mo, &d, &c, &h1, &m1,
+                        &s1, &h2, &m2, &s2, &k, &v, &p, &used) != 13 ||
+        name[used] || c < 1 || (p != 1 && p != 2))
+        return -1;
+    *ch = c - 1;
+    *id = v;
+    *pic = p;
+    return 0;
+}
+
+size_t netip_pic_head(uint8_t out[16], unsigned width, unsigned height, const struct tm *t, uint32_t len)
+{
+    unsigned w = width / 8, h = height / 8;
+    out[0] = out[1] = 0;
+    out[2] = 1;
+    out[3] = 0xfe;
+    out[4] = (uint8_t)((w >> 8 & 3) << 4 | (h >> 8 & 3) << 6);
+    out[5] = 1;
+    out[6] = (uint8_t)(w & 255);
+    out[7] = (uint8_t)(h & 255);
+    put32(out + 8, t ? netip_time_pack(t) : 0);
+    put32(out + 12, len);
+    return 16;
+}
+
 int netip_session_parse(const char *s, uint32_t *v)
 {
     if (!s || !*s) return -1;
@@ -181,15 +221,18 @@ const char *netip_alarm_name(unsigned type)
 {
     switch (type) {
     case CH_EV_MOTION: return "VideoMotion";
-    case CH_EV_HUMAN: return "HumanDetect";
+    case CH_EV_HUMAN: return "appEventHumanDetectAlarm"; /* the name in XM clients' table (no HumanDetect) */
     case CH_EV_FACE: return "FaceDetect";
     case CH_EV_VEHICLE: return "CarShapeDetect";
     case CH_EV_VIDEO_LOSS: return "VideoLoss";
     case CH_EV_TAMPER: return "VideoBlind";
-    case CH_EV_ALARM_IN: return "LocalAlarm";
-    default: return "VideoAnalyze";     /* lines, fields, animals, the rest: XM's IVA alarm */
+    case CH_EV_ALARM_IN: return "LocalIO";  /* XM clients' name for the alarm input (not LocalAlarm) */
+    case CH_EV_ANIMAL: return "VideoMotion"; /* XM has no animal alarm: motion, its ObjectType says */
+    default: return "VideoAnalyze";     /* lines, fields, the rest: XM's IVA alarm */
     }
 }
+
+const char *netip_alarm_object(unsigned type) { return type == CH_EV_ANIMAL ? "animal" : NULL; }
 
 unsigned netip_alarm_type(const char *event)
 {
@@ -202,7 +245,7 @@ unsigned netip_alarm_type(const char *event)
         { "PlateDetect", CH_EV_VEHICLE }, { "CarPlateDetect", CH_EV_VEHICLE }, { "VehicleDetection", CH_EV_VEHICLE },
         { "VideoLoss", CH_EV_VIDEO_LOSS },
         { "VideoBlind", CH_EV_TAMPER },
-        { "LocalAlarm", CH_EV_ALARM_IN }, { "AlarmIn", CH_EV_ALARM_IN },
+        { "LocalAlarm", CH_EV_ALARM_IN }, { "LocalIO", CH_EV_ALARM_IN }, { "AlarmIn", CH_EV_ALARM_IN },
         /* XM's IVA rules (tripwire and perimeter alike), a client's
          * OPNetAlarm, the device's own trouble. */
         { "VideoAnalyze", CH_EV_OTHER }, { "NetAlarm", CH_EV_OTHER },
@@ -254,12 +297,25 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a)
     if (cJSON_IsString(ev) && ev->valuestring[0]) {
         snprintf(a->event, sizeof a->event, "%s", ev->valuestring);
         a->type = netip_alarm_type(ev->valuestring);
+        /* An animal is VideoMotion with ObjectType "animal" (XM has no animal
+         * alarm); other labels on other events leave the event's type (a
+         * person on a line crossed is still a line crossed). */
+        const cJSON *ot = cJSON_GetObjectItemCaseSensitive(o, "ObjectType");
+        if (a->type == CH_EV_MOTION && cJSON_IsString(ot) && netip_alarm_type(ot->valuestring) == CH_EV_ANIMAL)
+            a->type = CH_EV_ANIMAL;
         a->known = a->type != 0;
         if (!a->type) a->type = CH_EV_OTHER;
         a->what = CAM_EV_PULSE;
         if (cJSON_IsString(st) && !strcasecmp(st->valuestring, "Start")) a->what = CAM_EV_START;
         else if (cJSON_IsString(st) && !strcasecmp(st->valuestring, "Stop")) a->what = CAM_EV_STOP;
         if (cJSON_IsNumber(ch)) a->channel = ch->valueint;
+        /* A plate read (PlateDetect, a vigil's Start then Stop at once) is a
+         * moment of a vehicle: its Stop must not end a vehicle alarm the
+         * camera holds, so it is a pulse and its Stop is none. */
+        if (!strcasecmp(ev->valuestring, "PlateDetect") || !strcasecmp(ev->valuestring, "CarPlateDetect")) {
+            if (a->what == CAM_EV_STOP) a->plate_stop = 1;
+            a->what = CAM_EV_PULSE;
+        }
         else if (cJSON_IsString(ch)) a->channel = atoi(ch->valuestring);
         rc = 0;
     }

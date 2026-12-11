@@ -857,17 +857,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
-        c.js("(() => { const b = document.querySelector('.pb-bar'); const s = [...b.querySelectorAll('.sp-rec')].pop();"
-             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+        # a time both cameras recorded: the middle of where their last spans overlap
+        # (one whose video starts later would wait for it, rightly, with no time yet)
+        c.wait("[...document.querySelectorAll('.pb-bar .track')].every(t => t.querySelector('.sp-rec'))", 15)
+        c.js("(() => { const b = document.querySelector('.pb-bar');"
+             " const last = [...b.querySelectorAll('.track')].map(t => [...t.querySelectorAll('.sp-rec')].pop().getBoundingClientRect());"
+             " const l = Math.max(...last.map(r => r.left)), rr = Math.min(...last.map(r => r.right));"
+             " const x = rr > l ? (l + rr) / 2 : last[0].left + last[0].width / 2;"
+             " b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: x, clientY: last[0].top + 2})); })()")
         # each tile's recording time (data-t, the page's tick): both there,
         # within 2 s of each other, both moving on
         tt = "JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => t.dataset.t === undefined || t.dataset.t === '' ? null : +t.dataset.t))"
         both = lambda: (lambda v: v and len(v) == 2 and None not in v and abs(v[0] - v[1]) <= 2)(json.loads(c.js(tt) or "null"))
-        t0 = json.loads(c.js(tt) or "null") if wait_for(both, 25) else None
+        t0 = json.loads(c.js(tt) or "null") if wait_for(both, 40) else None
         time.sleep(3)
         t1 = json.loads(c.js(tt) or "null")
         check(t0 and t1 and both() and all(y > x + 0.5 for x, y in zip(t0, t1)),
-              "browser: ... both play from the same time, on one clock (%s -> %s)" % (t0, t1))
+              "browser: ... both play from the same time, on one clock (%s -> %s; tiles: %s)" % (t0, t1,
+              c.js("JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => [t.dataset.cam, t.dataset.t, (t.querySelector('.msg') || {}).textContent, !!t.querySelector('canvas.soft'), (t.querySelector('video') || {}).currentTime]))")))
         c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
         check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
         # Paused, a camera taken out: the one left stays paused (Pause is the page's)
