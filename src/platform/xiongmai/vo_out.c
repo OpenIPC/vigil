@@ -19,7 +19,11 @@
  * The UI is ARGB8888 in two MMZ blocks, scaled to the output like the
  * video layer: vigil's screen is 1280x720 on every platform.
  *
- * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. */
+ * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. They are
+ * read from openxiongmai's sources, at commit ec3b6f3, and go with them:
+ *   https://github.com/OpenIPC/openxiongmai
+ *   /dev/vo   drivers/xm_dvr_vo/xm8520d_vo.c (built with VO_CHIP=xm8536d)
+ *   /dev/mmz  drivers/xm_mmz */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -48,6 +52,7 @@
 #define INTF_HDMI 0x20u
 /* Where no channel is: 0x00YYUUVV (0 is green). */
 #define BACKGROUND 0x00108080u
+#define TILES_RETRY_S 5
 
 /* /dev/mmz's 44-byte record (open_mmz, the list allocator on these NVRs:
  * a block frees, and names may repeat). */
@@ -94,10 +99,15 @@ static unsigned  g_out_w, g_out_h, g_out_hz;
 
 /* The tiles, set by the core's threads. Taken after g_lock. */
 static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_tcond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_tcond = PTHREAD_COND_INITIALIZER;    /* CLOCK_MONOTONIC's, from vo_out_open */
 static pthread_t g_tthread;
 static int       g_tup, g_tstop, g_tdirty;
 static tile_t    g_tile[VO_TILES];
+/* What the driver refused, for another try (g_lock). */
+static int       g_no_layer;
+static unsigned  g_missing;                 /* bit ch: that channel */
+static tile_t    g_on[VO_TILES];            /* the tiles the layer is set up for */
+static uint32_t  g_room;                    /* bytes left in its block */
 
 static int       g_ui_front = -1;           /* the UI buffer on the image layer */
 /* The UI: two ARGB8888 buffers in MMZ for the VO's image layer, which is
@@ -207,42 +217,53 @@ static vg_rect_t tile_window(const tile_t *t)
     return aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
 }
 
-/* The video layer set up, which frees every channel, and a channel in each
- * tile's window. 0, or -1 without a layer. g_lock held. */
-static int place_tiles(void)
+/* A channel in the window of each tile in `which` (bit ch). g_lock held. */
+static void place_channels(unsigned which)
 {
-    uint32_t r[21];
-    memset(r, 0, sizeof r);
-    r[4] = g_w;
-    r[5] = g_h;
-    r[8] = k_modes[g_mode].w;
-    r[9] = k_modes[g_mode].h;
-    if (vo_cmd(VO_SET_LAYER, r)) return -1;
-    tile_t t[VO_TILES];
-    pthread_mutex_lock(&g_tlock);
-    memcpy(t, g_tile, sizeof t);
-    g_tdirty = 0;
-    pthread_mutex_unlock(&g_tlock);
-    /* The layer's block, as the driver sizes it: three screens, the width
-     * rounded up. Tiles that overlap may not all fit. */
-    uint32_t room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
     for (unsigned ch = 0; ch < VO_TILES; ++ch) {
-        if (t[ch].at.w <= 0) continue;
-        vg_rect_t w = tile_window(&t[ch]);
+        if (!(which & 1u << ch)) continue;
+        g_missing &= ~(1u << ch);
+        if (g_on[ch].at.w <= 0) continue;
+        vg_rect_t w = tile_window(&g_on[ch]);
         if (w.w <= 0 || w.h <= 0) continue;
         uint32_t need = (((uint32_t)w.w + 31) & ~31u) * (uint32_t)w.h * 3 / 2 * 3;
-        if (need > room) {
+        if (need > g_room) {
             fprintf(stderr, "xiongmai: no buffers for tile %u (%dx%d)\n", ch + 1, w.w, w.h);
             continue;
         }
+        uint32_t r[21];
         memset(r, 0, sizeof r);
         r[1] = ch;
         r[5] = (uint32_t)w.x;
         r[6] = (uint32_t)w.y;
         r[7] = (uint32_t)w.w;
         r[8] = (uint32_t)w.h;
-        if (vo_cmd(VO_SET_CHN, r) == 0) room -= need;
+        if (vo_frame_cmd(VO_SET_CHN, r) == 0) g_room -= need;
+        else g_missing |= 1u << ch;
     }
+}
+
+/* The video layer set up, which frees every channel, and a channel for
+ * each tile. 0, or -1 without a layer. g_lock held. */
+static int place_tiles(void)
+{
+    uint32_t r[21];
+    pthread_mutex_lock(&g_tlock);
+    memcpy(g_on, g_tile, sizeof g_on);
+    g_tdirty = 0;
+    pthread_mutex_unlock(&g_tlock);
+    memset(r, 0, sizeof r);
+    r[4] = g_w;
+    r[5] = g_h;
+    r[8] = k_modes[g_mode].w;
+    r[9] = k_modes[g_mode].h;
+    g_missing = 0;
+    g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
+    if (g_no_layer) return -1;
+    /* The layer's block, as the driver sizes it: three screens, the width
+     * rounded up. Tiles that overlap may not all fit. */
+    g_room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
+    place_channels((1u << VO_TILES) - 1);
     return 0;
 }
 
@@ -279,23 +300,32 @@ static void output_down(void)
     ioctl(g_fd, VO_IMG_OFF, r);
     g_ui_on = 0;
     g_mode = -1;
+    g_no_layer = 0;
+    g_missing = 0;
     g_out_w = g_out_h = g_out_hz = 0;
 }
 
 /* The tiles' changes, put on the display: a new layout is one call after
- * another, so a moment after the first. */
+ * another, so a moment after the first. What the driver refuses is tried
+ * again every TILES_RETRY_S; a channel without the others, which then
+ * stay as they are. */
 static void *tiles_thread(void *arg)
 {
     (void)arg;
     pthread_mutex_lock(&g_tlock);
-    for (;;) {
-        while (!g_tdirty && !g_tstop) pthread_cond_wait(&g_tcond, &g_tlock);
+    while (!g_tstop) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        t.tv_sec += TILES_RETRY_S;
+        while (!g_tdirty && !g_tstop && pthread_cond_timedwait(&g_tcond, &g_tlock, &t) != ETIMEDOUT) {}
         if (g_tstop) break;
+        int dirty = g_tdirty;
         pthread_mutex_unlock(&g_tlock);
-        nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
+        if (dirty) nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
         pthread_mutex_lock(&g_lock);
         int up = g_mode >= 0;
-        if (up) place_tiles();
+        if (up && (dirty || g_no_layer)) place_tiles();
+        else if (up && g_missing) place_channels(g_missing);
         pthread_mutex_unlock(&g_lock);
         pthread_mutex_lock(&g_tlock);
         if (!up) g_tdirty = 0;                  /* output_up places them */
@@ -419,7 +449,22 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
     g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
     if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
-    if (output_up(m)) goto fail;
+    if (output_up(m)) {
+        /* Without a display vigild does not start, and records nothing. */
+        int safe = mode_index(&screen);
+        fprintf(stderr, "xiongmai: output %ux%u@%u failed\n", k_modes[m].w, k_modes[m].h, k_modes[m].hz);
+        output_down();
+        if (safe < 0 || (unsigned)safe == m || output_up((unsigned)safe)) goto fail;
+    }
+    static int clocked;
+    if (!clocked) {
+        pthread_condattr_t ca;
+        pthread_condattr_init(&ca);
+        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_tcond, &ca);
+        pthread_condattr_destroy(&ca);
+        clocked = 1;
+    }
     g_tstop = 0;
     int rc = pthread_create(&g_tthread, NULL, tiles_thread, NULL);
     if (rc) { fprintf(stderr, "xiongmai: no thread for the tiles: %s\n", strerror(rc)); goto fail; }

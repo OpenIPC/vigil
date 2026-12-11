@@ -112,6 +112,7 @@ static int      g_ao = -1, g_hdmi = -1;
 static unsigned g_gain = 256;           /* of 256 (atomic) */
 static unsigned g_ao_n, g_hdmi_at;      /* frames of 48 kHz left over */
 static int      g_ao_sum;
+static int64_t  g_ao_late;              /* ms, see ao_send */
 static int16_t  g_hdmi_prev[2];
 #define HDMI_RETRY_S 5                  /* after an error, /dev/hdmi again */
 static struct {
@@ -127,17 +128,30 @@ static struct {
     time_t          told;               /* when they last were */
 } g_hq = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
 
+static uint64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
 /* All of `len` bytes, waiting for room: /dev/hdmi is open O_NONBLOCK, so a
- * display that takes no sound cannot hold hal_audio_close. */
+ * display that takes no sound cannot hold hal_audio_close. Its FIFO holds
+ * 32 ms: no byte taken in half a second and the device is stuck. */
 static int hdmi_send(const void *buf, size_t len)
 {
     const char *p = buf;
+    uint64_t since = now_ms();
     while (len && !__atomic_load_n(&g_hq.stop, __ATOMIC_RELAXED)) {
         ssize_t n = write(g_hdmi, p, len);
         if (n > 0) {
             p += n;
             len -= (size_t)n;
+            since = now_ms();
         } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            return -1;
+        } else if (now_ms() - since >= 500) {
+            errno = ETIMEDOUT;
             return -1;
         } else {
             nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
@@ -164,7 +178,7 @@ static void hdmi_reopen(void)
     g_hq.ok = 0;
     do {
         struct timespec t;
-        clock_gettime(CLOCK_REALTIME, &t);
+        clock_gettime(CLOCK_MONOTONIC, &t);
         t.tv_sec += HDMI_RETRY_S;
         while (!g_hq.stop && pthread_cond_timedwait(&g_hq.cond, &g_hq.lock, &t) != ETIMEDOUT) {}
     } while (!g_hq.stop && hdmi_open() < 0);
@@ -226,6 +240,15 @@ static void hdmi_queue(const int16_t (*pcm)[2], unsigned n)
 
 static void hdmi_start(void)
 {
+    static int clocked;
+    if (!clocked) {                             /* hdmi_reopen's waits: not the clock the user sets */
+        pthread_condattr_t ca;
+        pthread_condattr_init(&ca);
+        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_hq.cond, &ca);
+        pthread_condattr_destroy(&ca);
+        clocked = 1;
+    }
     g_hq.at = g_hq.n = 0;
     g_hq.stop = 0;
     if (hdmi_open() < 0) perror("xiongmai: /dev/hdmi, sound on the line out alone");
@@ -271,23 +294,24 @@ int hal_audio_open(unsigned rate, unsigned channels)
     hdmi_start();
     g_ao_n = g_hdmi_at = 0;
     g_ao_sum = 0;
+    g_ao_late = 0;
     g_hdmi_prev[0] = g_hdmi_prev[1] = 0;
     return 0;
 }
 
-/* All of `len` bytes to the line out, waiting for room. Its FIFO holds a
- * quarter of a second: no byte taken in twice that and the device is stuck,
- * which must not hold the audio thread, and vigild's stop with it. */
+/* All of `len` bytes to the line out, waiting for room. A device that is
+ * stuck, or plays at less than half speed, must not hold the audio thread,
+ * and vigild's stop with it: it may fall half a second behind twice the
+ * time the sound lasts. Its FIFO holds a quarter of a second. */
 static int ao_send(const void *buf, size_t len)
 {
     const char *p = buf;
-    uint64_t since = 0;                         /* since when it takes nothing, ms */
+    int64_t due = (int64_t)now_ms() + (int64_t)len / 16 * 2; /* 16 bytes a ms */
     while (len) {
         ssize_t n = write(g_ao, p, len);
         if (n > 0) {
             p += n;
             len -= (size_t)n;
-            since = 0;
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
@@ -295,16 +319,14 @@ static int ao_send(const void *buf, size_t len)
             perror("xiongmai: /dev/ao");
             return -1;
         }
-        struct timespec t;
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        uint64_t now = (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
-        if (!since) since = now;
-        if (now - since >= 500) {
-            fprintf(stderr, "xiongmai: /dev/ao takes no sound\n");
+        if (g_ao_late + (int64_t)now_ms() - due >= 500) {
+            fprintf(stderr, "xiongmai: /dev/ao is stuck or too slow\n");
             return -1;
         }
         nanosleep(&(struct timespec){ 0, 5000000 }, NULL);
     }
+    g_ao_late += (int64_t)now_ms() - due;
+    if (g_ao_late < 0) g_ao_late = 0;
     return 0;
 }
 
