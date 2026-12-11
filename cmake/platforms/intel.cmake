@@ -14,6 +14,7 @@ set(VIGIL_PLATFORM_SOURCES
   ${_x86}/av_dec.c
   ${_drm}/kms.c
   ${_drm}/mosaic.c
+  ${_drm}/mosaic_mode.c
   ${_drm}/ui_plane.c)
 set(VIGIL_PLATFORM_INCLUDES ${INTEL_INCLUDE_DIRS} ${_drm} ${_x86})
 set(VIGIL_PLATFORM_LIBS PkgConfig::INTEL)

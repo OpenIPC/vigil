@@ -1,0 +1,483 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* vo_out.c — the mosaic's output on the Xiongmai NVRs' display, through
+ * openxiongmai's open_vo (/dev/vo): kms.h's back buffer and flip, the
+ * parts mosaic.c uses, without DRM.
+ *
+ * The VO's video layer is the screen's size (1280x720) and its scaler
+ * stretches it to the output mode. One channel covers the layer; it has
+ * three NV12 buffers in the layer's MMZ block that the driver hands out
+ * and takes back (0x1b / 0x1c), showing the older of the next two filled
+ * ones at the frame interrupt. They rotate in the driver's order, so the
+ * mosaic is composed in two buffers of our own (cached memory: the CPU
+ * draws and reads them) and each flip copies the whole picture into the
+ * channel buffer the driver gives.
+ *
+ * The UI (ui_plane.c) is on the image layer above, ARGB8888 in two MMZ
+ * blocks, scaled to the output like the video layer.
+ *
+ * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "kms.h"
+#include "vo_out.h"
+
+#define VO_RESET     0x4f00u
+#define VO_SET_DEV   0x40504f01u
+#define VO_SET_CHN   0x40504f02u
+#define VO_CHN_ON    0x40504f03u
+#define VO_CHN_OFF   0x40504f04u
+#define VO_SET_LAYER 0x40504f05u
+#define VO_SET_IMG   0x40504f06u
+#define VO_IMG_ON    0x40504f07u
+#define VO_IMG_OFF   0x40504f08u
+#define VO_CHN_SHOW  0x40504f0du
+#define VO_CHN_HIDE  0x40504f0eu
+#define VO_GET_BUF   0x40504f1bu
+#define VO_PUT_BUF   0x40504f1cu
+
+#define INTF_VGA  0x04u
+#define INTF_HDMI 0x20u
+/* Where no channel is: 0x00YYUUVV (0 is green). */
+#define BACKGROUND 0x00108080u
+#define CHN 0
+
+/* /dev/mmz's 44-byte record (open_mmz, the list allocator on these NVRs:
+ * a block frees, and names may repeat). */
+struct mmz_rec {
+    char     name[32];
+    uint32_t size, phys, vaddr;
+};
+#define MMZ_FREE   0x402c4d02u
+#define MMZ_GET    0x802c4d03u
+#define MMZ_ALLOC_CACHED 0xc02c4d04u
+#define MMZ_FLUSH  0x402c4d05u
+#define MMZ_CACHED 0x402c4d06u
+
+typedef struct {
+    kms_buf_t buf;
+    uint32_t  phys;
+    void     *base;
+    size_t    len;
+} ui_buf_t;
+
+/* The output modes, with the driver's sync indices (open_vo, xm8520d_vo.c's
+ * timings). 1440x900 and 1280x1024 need the open_vo that sets HDMI up for
+ * the VESA modes too. 1024x768 and 800x600, narrower than the 1280x720
+ * screen, are not displayed correctly. */
+static const struct { unsigned w, h, hz, sync; } k_modes[] = {
+    { 1920, 1080, 60, 0x0c }, { 1920, 1080, 30, 0x06 }, { 1440, 900, 60, 0x14 },
+    { 1280, 1024, 60, 0x12 }, { 1280, 720, 60, 0x08 },
+};
+typedef struct {
+    uint32_t phys, size;
+    uint8_t *virt;
+    void    *base;
+    size_t   len;
+} map_t;
+
+/* The output's state, against a mode switch (the main thread) under the
+ * compositor's and the UI's flips. */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int       g_fd = -1, g_mem = -1;
+static int       g_mode = -1;               /* k_modes index */
+static int       g_ui_front = -1;           /* the UI buffer on the image layer */
+static kms_buf_t g_buf[2];
+static int       g_back;
+static int       g_shown;
+static map_t     g_maps[3];
+static unsigned  g_out_w, g_out_h, g_out_hz;
+/* The last flipped mosaic, for a snapshot (kms_request_shot). */
+static const char *volatile g_shot;
+/* The UI: two ARGB8888 buffers in MMZ for the VO's image layer, which is
+ * blended over the video layer and scaled to the output as it is. */
+static ui_buf_t  g_ui[2];
+static int       g_mmz = -1;
+static int       g_ui_on;
+static int vo_cmd(uint32_t cmd, uint32_t *r)
+{
+    if (ioctl(g_fd, cmd, r) == 0) return 0;
+    fprintf(stderr, "xiongmai: vo ioctl 0x%08x: %s\n", cmd, strerror(errno));
+    return -1;
+}
+
+/* The channel's buffers stay where the channel put them: their mappings
+ * are kept for the life of the output. */
+static uint8_t *map_buf(uint32_t phys, uint32_t size)
+{
+    map_t *free_slot = NULL;
+    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i) {
+        if (g_maps[i].base && g_maps[i].phys == phys && g_maps[i].size >= size) return g_maps[i].virt;
+        if (!g_maps[i].base && !free_slot) free_slot = &g_maps[i];
+    }
+    if (!free_slot) return NULL;
+    uint32_t off = phys & 0xfff;
+    free_slot->len = (size + off + 0xfff) & ~0xfffu;
+    free_slot->base = mmap(NULL, free_slot->len, PROT_READ | PROT_WRITE, MAP_SHARED, g_mem, (off_t)(phys - off));
+    if (free_slot->base == MAP_FAILED) {
+        perror("xiongmai: mmap /dev/mem");
+        memset(free_slot, 0, sizeof *free_slot);
+        return NULL;
+    }
+    free_slot->phys = phys;
+    free_slot->size = size;
+    free_slot->virt = (uint8_t *)free_slot->base + off;
+    return free_slot->virt;
+}
+
+/* A block of `size` in MMZ named `name`, mapped write-back through
+ * /dev/mmz (the CPU writes it pixel by pixel: uncached, the UI crawled)
+ * and flushed before it is shown. A block of that name left by an
+ * earlier vigild that was killed (open_mmz keeps it) is taken again
+ * rather than leaked. */
+static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
+{
+    struct mmz_rec r;
+    uint32_t size = w * h * 4;
+    memset(&r, 0, sizeof r);
+    snprintf(r.name, sizeof r.name, "%s", name);
+    if (ioctl(g_mmz, MMZ_GET, &r) != 0 || !r.phys || r.size < size) {
+        memset(&r, 0, sizeof r);
+        snprintf(r.name, sizeof r.name, "%s", name);
+        r.size = size;
+        if (ioctl(g_mmz, MMZ_ALLOC_CACHED, &r) != 0 || !r.phys) {
+            fprintf(stderr, "xiongmai: no MMZ block of %u bytes for the UI\n", size);
+            return -1;
+        }
+    }
+    u->phys = r.phys;
+    ioctl(g_mmz, MMZ_CACHED, &r);              /* a reused block may not be */
+    u->len = (size + 0xfff) & ~0xfffu;
+    u->base = mmap(NULL, u->len, PROT_READ | PROT_WRITE, MAP_SHARED, g_mmz, (off_t)r.phys);
+    if (u->base == MAP_FAILED) {
+        perror("xiongmai: mmap the UI");
+        u->base = NULL;
+        return -1;
+    }
+    u->buf = (kms_buf_t){ .fd = -1, .map = u->base, .pitch = w * 4, .width = w, .height = h };
+    memset(u->base, 0, size);                   /* transparent */
+    return 0;
+}
+
+static void ui_free(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        ui_buf_t *u = &g_ui[i];
+        if (u->base) munmap(u->base, u->len);
+        if (u->phys && g_mmz >= 0) {
+            struct mmz_rec r;
+            memset(&r, 0, sizeof r);
+            r.phys = u->phys;
+            ioctl(g_mmz, MMZ_FREE, &r);
+        }
+        memset(u, 0, sizeof *u);
+    }
+    if (g_mmz >= 0) close(g_mmz);
+    g_mmz = -1;
+}
+
+static int mode_index(const vg_mode_t *m)
+{
+    for (unsigned i = 0; i < sizeof k_modes / sizeof k_modes[0]; ++i)
+        if (k_modes[i].w == m->w && k_modes[i].h == m->h && (!m->hz || k_modes[i].hz == m->hz)) return (int)i;
+    return -1;
+}
+
+static int ui_set_img(int i);
+
+/* The device at mode m, the video layer (the screen) scaled to it, the
+ * channel on, and the UI's buffer shown again at the new size. The
+ * channel is shown at the next flip. g_lock held. */
+static int output_up(unsigned m)
+{
+    uint32_t r[21];
+    unsigned w = g_buf[0].width, h = g_buf[0].height;
+    memset(r, 0, sizeof r);
+    r[4] = BACKGROUND;
+    r[5] = INTF_HDMI | INTF_VGA;
+    r[6] = k_modes[m].sync;
+    if (vo_cmd(VO_SET_DEV, r)) return -1;
+    memset(r, 0, sizeof r);
+    vo_cmd(VO_IMG_OFF, r);
+    g_ui_on = 0;
+    memset(r, 0, sizeof r);
+    r[4] = w;
+    r[5] = h;
+    r[8] = k_modes[m].w;
+    r[9] = k_modes[m].h;
+    if (vo_cmd(VO_SET_LAYER, r)) return -1;
+    memset(r, 0, sizeof r);
+    r[1] = CHN;
+    r[7] = w;
+    r[8] = h;
+    if (vo_cmd(VO_SET_CHN, r)) return -1;
+    memset(r, 0, sizeof r);
+    r[1] = CHN;
+    if (vo_cmd(VO_CHN_ON, r)) return -1;
+    g_mode = (int)m;
+    g_out_w = k_modes[m].w;
+    g_out_h = k_modes[m].h;
+    g_out_hz = k_modes[m].hz;
+    if (g_ui_front >= 0) ui_set_img(g_ui_front);
+    fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
+            g_out_hz, w, h);
+    return 0;
+}
+
+/* The channel and the UI off: the driver changes no layer under a
+ * channel that is on. The channel's buffers may move: their mappings go.
+ * g_lock held. */
+static void output_down(void)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[1] = CHN;
+    if (g_shown) ioctl(g_fd, VO_CHN_HIDE, r);
+    ioctl(g_fd, VO_CHN_OFF, r);
+    memset(r, 0, sizeof r);
+    ioctl(g_fd, VO_IMG_OFF, r);
+    g_shown = 0;
+    g_ui_on = 0;
+    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i)
+        if (g_maps[i].base) munmap(g_maps[i].base, g_maps[i].len);
+    memset(g_maps, 0, sizeof g_maps);
+}
+
+int vo_out_modes(vg_mode_t *out, int max)
+{
+    int n = 0;
+    for (unsigned i = 0; i < sizeof k_modes / sizeof k_modes[0] && n < max; ++i)
+        out[n++] = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
+    return n;
+}
+
+int vo_out_set_mode(const vg_mode_t *m)
+{
+    int i = mode_index(m), rc = 0;
+    if (i < 0 || g_fd < 0) return -1;
+    pthread_mutex_lock(&g_lock);
+    if (i != g_mode) {
+        int old = g_mode;
+        output_down();
+        rc = output_up((unsigned)i);
+        if (rc && old >= 0) {
+            fprintf(stderr, "xiongmai: output %ux%u@%u failed; back to the last\n", m->w, m->h, m->hz);
+            output_down();
+            output_up((unsigned)old);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
+{
+    unsigned m = 0;
+    uint32_t r[21];
+    /* "auto": the monitor's own mode is not known, so the screen's (hal.h) */
+    const vg_mode_t screen = { w, h, 60 };
+    if (!out || !out->w) out = &screen;
+    int found = mode_index(out);
+    if (found < 0)
+        fprintf(stderr, "xiongmai: output %ux%u@%u not offered; 1920x1080@60\n", out->w, out->h, out->hz);
+    else
+        m = (unsigned)found;
+    for (int i = 0; i < 2; ++i) {
+        g_buf[i] = (kms_buf_t){ .fd = -1, .pitch = w, .width = w, .height = h };
+        g_buf[i].map = malloc((size_t)w * h * 3 / 2);
+        if (!g_buf[i].map) goto fail;
+        memset(g_buf[i].map, 16, (size_t)w * h);
+        memset(g_buf[i].map + (size_t)w * h, 128, (size_t)w * h / 2);
+    }
+    g_fd = open("/dev/vo", O_RDWR);
+    if (g_fd < 0) { perror("xiongmai: /dev/vo"); goto fail; }
+    g_mem = open("/dev/mem", O_RDWR | O_SYNC);
+    if (g_mem < 0) { perror("xiongmai: /dev/mem"); goto fail; }
+
+    memset(r, 0, sizeof r);
+    if (vo_cmd(VO_RESET, r)) goto fail;
+    g_mmz = open("/dev/mmz", O_RDWR);
+    if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
+    if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
+    if (output_up(m)) goto fail;
+    return 0;
+fail:
+    vo_out_close();
+    return -1;
+}
+
+void vo_out_mode(vg_mode_t *m)
+{
+    pthread_mutex_lock(&g_lock);
+    *m = (vg_mode_t){ g_out_w, g_out_h, g_out_hz };
+    pthread_mutex_unlock(&g_lock);
+}
+
+void vo_out_close(void)
+{
+    uint32_t r[21];
+    if (g_fd >= 0) {
+        memset(r, 0, sizeof r);
+        r[1] = CHN;
+        if (g_shown) ioctl(g_fd, VO_CHN_HIDE, r);
+        ioctl(g_fd, VO_CHN_OFF, r);
+        memset(r, 0, sizeof r);
+        ioctl(g_fd, VO_IMG_OFF, r);
+        close(g_fd);
+        g_fd = -1;
+    }
+    g_shown = 0;
+    g_ui_on = 0;
+    g_ui_front = -1;
+    g_mode = -1;
+    for (unsigned i = 0; i < sizeof g_maps / sizeof g_maps[0]; ++i)
+        if (g_maps[i].base) munmap(g_maps[i].base, g_maps[i].len);
+    memset(g_maps, 0, sizeof g_maps);
+    ui_free();
+    if (g_mem >= 0) close(g_mem);
+    g_mem = -1;
+    for (int i = 0; i < 2; ++i) {
+        free(g_buf[i].map);
+        g_buf[i].map = NULL;
+    }
+}
+
+/* ---- kms.h, the parts mosaic.c uses ------------------------------------------ */
+
+kms_buf_t *kms_mosaic_buf(int i) { return i == 0 || i == 1 ? &g_buf[i] : NULL; }
+
+int kms_back(void) { return g_back; }
+
+void kms_request_shot(const char *path) { g_shot = path; }
+
+/* The raw NV12 mosaic (w x h, Y then UV), for checking without a monitor. */
+static void save_shot(const kms_buf_t *b, const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror(path); return; }
+    fwrite(b->map, 1, (size_t)b->pitch * b->height * 3 / 2, f);
+    fclose(f);
+    fprintf(stderr, "xiongmai: snapshot %ux%u NV12 in %s\n", b->width, b->height, path);
+}
+
+static int flip_locked(void)
+{
+    const kms_buf_t *b = &g_buf[g_back];
+    uint32_t r[21];
+    /* A free buffer: all three are taken while one is shown and two wait,
+     * for at most a frame or two at 60 Hz. */
+    for (int tries = 0;; ++tries) {
+        memset(r, 0, sizeof r);
+        r[1] = CHN;
+        if (ioctl(g_fd, VO_GET_BUF, r) == 0) break;
+        if (tries == 250) {
+            fprintf(stderr, "xiongmai: no free channel buffer for 0.5 s\n");
+            return -1;
+        }
+        nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
+    }
+    uint32_t stride = r[8], rows = r[10];
+    if (stride < b->width || rows < b->height) {
+        fprintf(stderr, "xiongmai: channel buffer %ux%u for a %ux%u mosaic\n", stride, rows, b->width, b->height);
+        vo_cmd(VO_PUT_BUF, r);
+        return -1;
+    }
+    uint8_t *dst = map_buf(r[4], r[5] - r[4] + stride * rows / 2);
+    if (dst) {
+        uint8_t *dc = dst + (r[5] - r[4]);
+        const uint8_t *uv = b->map + (size_t)b->pitch * b->height;
+        for (uint32_t y = 0; y < b->height; ++y)
+            memcpy(dst + (size_t)y * stride, b->map + (size_t)y * b->pitch, b->width);
+        for (uint32_t y = 0; y < b->height / 2; ++y)
+            memcpy(dc + (size_t)y * stride, uv + (size_t)y * b->pitch, b->width);
+    }
+    /* r[14] is the buffer's handle: back to the driver, filled. */
+    if (vo_cmd(VO_PUT_BUF, r)) return -1;
+    if (!g_shown) {
+        memset(r, 0, sizeof r);
+        r[1] = CHN;
+        if (vo_cmd(VO_CHN_SHOW, r) == 0) g_shown = 1;
+    }
+    const char *shot = g_shot;
+    if (shot) {
+        g_shot = NULL;
+        save_shot(b, shot);
+    }
+    g_back ^= 1;
+    return dst ? 0 : -1;
+}
+
+int kms_flip(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int rc = flip_locked();
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+/* ---- kms.h, the parts ui_plane.c uses ---------------------------------------------- */
+
+kms_buf_t *kms_ui_buf(int i) { return (i == 0 || i == 1) && g_ui[i].base ? &g_ui[i].buf : NULL; }
+
+/* The whole buffer: 7 ms for 1280x720 on an XM8536D. ui_plane.c does not
+ * say which rows it wrote. */
+static void ui_flush(ui_buf_t *u)
+{
+    struct mmz_rec m;
+    memset(&m, 0, sizeof m);
+    m.size = u->buf.pitch * u->buf.height;
+    m.phys = u->phys;
+    m.vaddr = (uint32_t)(uintptr_t)u->base;
+    ioctl(g_mmz, MMZ_FLUSH, &m);
+}
+
+/* The image layer to buffer i (its writes flushed out of the cache first).
+ * The driver writes the address at once and the hardware takes it at the
+ * next frame start; the buffer just left is drawn into again only at the
+ * UI's next refresh, later than that. */
+static int ui_set_img(int i)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[4] = 1;                                   /* ARGB8888 */
+    r[5] = g_ui[i].phys;
+    r[6] = g_ui[i].buf.width;
+    r[7] = g_ui[i].buf.height;
+    r[10] = g_out_w;
+    r[11] = g_out_h;
+    /* r[12], the effect word, 0: per-pixel alpha */
+    if (vo_cmd(VO_SET_IMG, r)) return -1;
+    if (!g_ui_on) {
+        memset(r, 0, sizeof r);
+        if (vo_cmd(VO_IMG_ON, r)) return -1;
+        g_ui_on = 1;
+    }
+    return 0;
+}
+
+int kms_ui_show(int i)
+{
+    if (g_fd < 0 || !kms_ui_buf(i)) return -1;
+    ui_flush(&g_ui[i]);
+    pthread_mutex_lock(&g_lock);
+    int rc = ui_set_img(i);
+    if (rc == 0) g_ui_front = i;
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+/* No hardware cursor: LVGL draws the pointer into the UI. */
+void kms_cursor_enable(int on) { (void)on; }
+int  kms_cursor_create(const uint32_t *argb, int w, int h) { (void)argb; (void)w; (void)h; return -1; }
+void kms_cursor_move(int x, int y) { (void)x; (void)y; }
+void kms_cursor_show(int on) { (void)on; }
+void kms_cursor_delete(void) {}

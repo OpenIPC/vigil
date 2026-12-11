@@ -12,6 +12,7 @@ set(VIGIL_PLATFORM_SOURCES
   ${_rk}/hal_rockchip.c
   ${_drm}/kms.c
   ${_drm}/mosaic.c
+  ${_drm}/mosaic_mode.c
   ${_drm}/ui_plane.c)
 set(VIGIL_PLATFORM_INCLUDES ${RK_INCLUDE_DIRS} ${_rk} ${_drm})
 set(VIGIL_PLATFORM_LIBS PkgConfig::RK stdc++)
