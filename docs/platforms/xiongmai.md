@@ -51,6 +51,13 @@ again every 5 seconds.
 The codec's input (`/dev/ai`, 8 kHz mono), where the board has `open_i2s`'s
 `ai`, is the microphone for talking to a camera from the recorder.
 
+Known issues, on an NBD88X09S-KL:
+
+- `open_vo` saw the HDMI plug but read an EDID of all zeros with every
+  monitor tried, so "auto" falls back to 1280x720.
+- After an overload on the audio input (a cable plugged in while it is on),
+  `/dev/ai` gave only silence until `open_acodec` was loaded again.
+
 ## Build
 
 With OpenIPC's toolchain for `xm8536d_lite`:
