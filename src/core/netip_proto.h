@@ -145,6 +145,19 @@ size_t netip_file_name(char *out, size_t cap, int ch, int stream, time_t from, t
 /* The other way: 0 with the channel (0-based), stream, start (Unix
  * seconds) and kind; -1 for a name not made by netip_file_name. */
 int netip_file_parse(const char *name, int *ch, int *stream, time_t *from, char *kind);
+
+/* An event picture (ai_img.h) as an XM picture file: channel `ch`
+ * (0-based), its time, kind letter (N, U, F), the detection's `id` and
+ * picture (1 whole, 2 target): "/idea0/2026-12-11/001/06.16.45-06.16.45
+ * [N][@<id hex>][1].jpg". Its length, 0 when it does not fit. */
+size_t netip_pic_name(char *out, size_t cap, int ch, time_t t, char kind, uint64_t id, int pic);
+/* ... and back: 0 with the channel, id and picture; -1 another name. */
+int netip_pic_parse(const char *name, int *ch, uint64_t *id, int *pic);
+
+/* The 16-byte header of a picture as an XM media frame (0x1FE, as an
+ * I-frame's: its size in 8-pixel units, the time `t`, local, packed, its
+ * length), the frame a JPEG is sent in (OPBreviaryPic's pictures). */
+size_t netip_pic_head(uint8_t out[16], unsigned width, unsigned height, const struct tm *t, uint32_t len);
 /* One of XM's audio frames at the start of `buf` (talk's 1432 bodies,
  * a camera's 0x1FA frames): 00 00 01 FA, the codec byte, the rate byte,
  * the payload's 16-bit length (little-endian), the payload. *code,

@@ -162,6 +162,16 @@ void ai_img_stop(void);
  * thread; it does not wait. */
 void ai_img_report(int ch, const ai_shot_t *shot);
 
+/* Those told of each detection ai_img_report has, before it is kept (the
+ * NETIP server's pushes): `fn` on the reporting thread, quick, its
+ * pointers the shot's for the call only. An id (>= 0), or -1 when
+ * AI_SHOT_SUBS are taken; after unsubscribe returns, `fn` is not running
+ * and is not called again. */
+#define AI_SHOT_SUBS 4
+typedef void (*ai_shot_sub_fn)(void *user, int ch, const ai_shot_t *shot);
+int  ai_shot_subscribe(ai_shot_sub_fn fn, void *user);
+void ai_shot_unsubscribe(int id);
+
 /* Where the pictures are now: 0 with `out`, or -1 (none kept: no disk,
  * record.images_pct 0). */
 int  ai_img_root(char *out, size_t cap);

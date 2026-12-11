@@ -38,5 +38,10 @@ int nplay_next(nplay_t *p, const uint8_t **frame, size_t *len, int *wait_ms);
  * the clock. */
 void nplay_speed(nplay_t *p, int speed);
 void nplay_pause(nplay_t *p, int on);
+/* Smart playback (XM's "intelligent", OPPlayBack SetIntelligentType): the
+ * recording inside `n` intervals ([iv[2k], iv[2k+1]) UTC us, sorted, the
+ * events asked for) at the speed set, the rest at `fast` (2..16; 0: as
+ * fast as it goes, 16). n 0: off. The intervals are copied. */
+void nplay_smart(nplay_t *p, const uint64_t *iv, int n, int fast);
 
 #endif /* NETIP_PLAY_H */

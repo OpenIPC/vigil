@@ -92,6 +92,46 @@ size_t netip_frame_head(uint8_t out[NETIP_FRAME_HEAD], int key, vg_codec_t codec
     return 16;
 }
 
+size_t netip_pic_name(char *out, size_t cap, int ch, time_t t, char kind, uint64_t id, int pic)
+{
+    struct tm a;
+    if (!localtime_r(&t, &a)) return 0;
+    int n = snprintf(out, cap, "/idea0/%04d-%02d-%02d/%03d/%02d.%02d.%02d-%02d.%02d.%02d[%c][@%llx][%d].jpg",
+                     a.tm_year + 1900, a.tm_mon + 1, a.tm_mday, ch + 1, a.tm_hour, a.tm_min, a.tm_sec, a.tm_hour,
+                     a.tm_min, a.tm_sec, kind, (unsigned long long)id, pic);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+int netip_pic_parse(const char *name, int *ch, uint64_t *id, int *pic)
+{
+    int y, mo, d, c, h1, m1, s1, h2, m2, s2, p, used = 0;
+    char k;
+    unsigned long long v;
+    if (!name || sscanf(name, "/idea0/%d-%d-%d/%d/%d.%d.%d-%d.%d.%d[%c][@%llx][%d].jpg%n", &y, &mo, &d, &c, &h1, &m1,
+                        &s1, &h2, &m2, &s2, &k, &v, &p, &used) != 13 ||
+        name[used] || c < 1 || (p != 1 && p != 2))
+        return -1;
+    *ch = c - 1;
+    *id = v;
+    *pic = p;
+    return 0;
+}
+
+size_t netip_pic_head(uint8_t out[16], unsigned width, unsigned height, const struct tm *t, uint32_t len)
+{
+    unsigned w = width / 8, h = height / 8;
+    out[0] = out[1] = 0;
+    out[2] = 1;
+    out[3] = 0xfe;
+    out[4] = (uint8_t)((w >> 8 & 3) << 4 | (h >> 8 & 3) << 6);
+    out[5] = 1;
+    out[6] = (uint8_t)(w & 255);
+    out[7] = (uint8_t)(h & 255);
+    put32(out + 8, t ? netip_time_pack(t) : 0);
+    put32(out + 12, len);
+    return 16;
+}
+
 int netip_session_parse(const char *s, uint32_t *v)
 {
     if (!s || !*s) return -1;
