@@ -181,12 +181,12 @@ const char *netip_alarm_name(unsigned type)
 {
     switch (type) {
     case CH_EV_MOTION: return "VideoMotion";
-    case CH_EV_HUMAN: return "HumanDetect";
+    case CH_EV_HUMAN: return "appEventHumanDetectAlarm"; /* the name in XM clients' table (no HumanDetect) */
     case CH_EV_FACE: return "FaceDetect";
     case CH_EV_VEHICLE: return "CarShapeDetect";
     case CH_EV_VIDEO_LOSS: return "VideoLoss";
     case CH_EV_TAMPER: return "VideoBlind";
-    case CH_EV_ALARM_IN: return "LocalAlarm";
+    case CH_EV_ALARM_IN: return "LocalIO";  /* XM clients' name for the alarm input (not LocalAlarm) */
     case CH_EV_ANIMAL: return "VideoMotion"; /* XM has no animal alarm: motion, its ObjectType says */
     default: return "VideoAnalyze";     /* lines, fields, the rest: XM's IVA alarm */
     }
@@ -205,7 +205,7 @@ unsigned netip_alarm_type(const char *event)
         { "PlateDetect", CH_EV_VEHICLE }, { "CarPlateDetect", CH_EV_VEHICLE }, { "VehicleDetection", CH_EV_VEHICLE },
         { "VideoLoss", CH_EV_VIDEO_LOSS },
         { "VideoBlind", CH_EV_TAMPER },
-        { "LocalAlarm", CH_EV_ALARM_IN }, { "AlarmIn", CH_EV_ALARM_IN },
+        { "LocalAlarm", CH_EV_ALARM_IN }, { "LocalIO", CH_EV_ALARM_IN }, { "AlarmIn", CH_EV_ALARM_IN },
         /* XM's IVA rules (tripwire and perimeter alike), a client's
          * OPNetAlarm, the device's own trouble. */
         { "VideoAnalyze", CH_EV_OTHER }, { "NetAlarm", CH_EV_OTHER },

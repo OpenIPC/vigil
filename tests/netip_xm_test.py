@@ -130,6 +130,7 @@ def main():
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
                                "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav, "--ai", "CarPlate",
+                               "--detect-log", os.path.join(tmp, "detect.jsonl"),
                                "--camset-log", cs_log], stdout=logs[0],
                               stderr=subprocess.STDOUT),
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2_port),
@@ -307,6 +308,25 @@ def main():
         ai = (got or {}).get("AlarmInfo") or {}
         check(ai.get("Channel") == 1 and ai.get("Event") == "VideoMotion" and ai.get("Status") == "Start",
               "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
+
+        # a camera's detection through vigil, as an XM NVR passes it through: read, and set
+        md = c.json(1042, {"Name": "Detect.MotionDetect.[0]", "SessionID": c.sid()})
+        mo = md.get("Detect.MotionDetect.[0]") or {}
+        check(md.get("Ret") == 100 and len(mo.get("Region") or []) == 18 and "Enable" in mo and "Level" in mo,
+              "Detect.MotionDetect.[0]: CAM1's motion detection, its 18-row grid (%s)" % str(md)[:200])
+        hd = c.json(1042, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid()})
+        hu = hd.get("Detect.HumanDetection.[0]") or {}
+        check(hd.get("Ret") == 100 and hu.get("Enable") is True and isinstance(hu.get("PedRule"), list),
+              "Detect.HumanDetection.[0]: on, with its rules (%s)" % str(hd)[:200])
+        hu["Enable"] = False
+        hs = c.json(1040, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid(), "Detect.HumanDetection.[0]": hu})
+        dl = [json.loads(x) for x in open(os.path.join(tmp, "detect.jsonl"))] if os.path.exists(os.path.join(tmp, "detect.jsonl")) else []
+        wrote = [x for x in dl if x.get("name") == "Detect.HumanDetection"]
+        check(hs.get("Ret") == 100 and wrote, "Detect.HumanDetection.[0] set: written to CAM1 (%s, %d writes)" % (hs, len(wrote)))
+        hd2 = c.json(1042, {"Name": "Detect.HumanDetection.[0]", "SessionID": c.sid()})
+        check((hd2.get("Detect.HumanDetection.[0]") or {}).get("Enable") is False, "... and reads back off (%s)" % str(hd2)[:160])
+        nd = c.json(1042, {"Name": "Detect.HumanDetection.[9]", "SessionID": c.sid()})
+        check(nd.get("Ret") == 607, "a channel there is not: 607 (%s)" % nd)
 
         # issue #60: what the cameras send in SystemFunction (CAM1 ai_push: plates)
         # (CAM1 accepts plate pushes, CAM2 refuses them: the keys are what a camera accepted)

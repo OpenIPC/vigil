@@ -80,6 +80,7 @@
 #include "netip_srv.h"
 #include "ai_push.h"
 #include "plate.h"
+#include "detect.h"
 #include "ptz.h"
 #include "rec_store.h"
 #include "vg_qos.h"
@@ -1701,13 +1702,138 @@ static int titles_set(conn_t *c, const cJSON *list, char *why, size_t cap)
     return 100;
 }
 
+/* ---- a camera's detection as XM's Detect.* (detect.h, whatever the camera's protocol) ----- */
+
+/* Detect.MotionDetect.[N], Detect.HumanDetection.[N] (with its tripwire and
+ * perimeter rules, PedRule), Detect.FaceDetection.[N],
+ * Detect.CarShapeDetection.[N]: what an XM client sets on the camera of
+ * channel N, read from and written to the camera (det_read, det_write,
+ * which block: the connection's thread). */
+enum { XD_MOTION, XD_HUMAN, XD_FACE, XD_CAR, XD_N };
+static const char *const k_xd[XD_N] = { "Detect.MotionDetect", "Detect.HumanDetection", "Detect.FaceDetection",
+                                        "Detect.CarShapeDetection" };
+/* the CH_EV_* each one carries */
+static const unsigned k_xd_ev[XD_N] = { CH_EV_MOTION, CH_EV_HUMAN | CH_EV_LINE | CH_EV_INTRUSION, CH_EV_FACE,
+                                        CH_EV_VEHICLE };
+
+/* "Detect.HumanDetection.[2]": XD_HUMAN, *ch 2; -1 not one or no such channel. */
+static int xd_of(const char *name, int *ch)
+{
+    const char *b = strstr(name, ".[");
+    if (!b) return -1;
+    char *end;
+    long n = strtol(b + 2, &end, 10);
+    if (end == b + 2 || strcmp(end, "]") || n < 0 || n >= channels_count()) return -1;
+    size_t l = (size_t)(b - name);
+    for (int k = 0; k < XD_N; ++k)
+        if (strlen(k_xd[k]) == l && !strncmp(name, k_xd[k], l)) {
+            *ch = (int)n;
+            return k;
+        }
+    return -1;
+}
+
+/* XM's shape of kind `k`, to be filled by det_netip_apply: the motion grid's
+ * rows, the rule slots (a line or a field each). */
+static cJSON *xd_template(int k, const det_caps_t *caps)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return NULL;
+    cJSON_AddBoolToObject(o, "Enable", 0);
+    if (k == XD_MOTION) {
+        cJSON_AddNumberToObject(o, "Level", 3);
+        cJSON *reg = cJSON_AddArrayToObject(o, "Region");
+        for (int r = 0; reg && r < caps->rows; ++r) cJSON_AddItemToArray(reg, cJSON_CreateString("0x00000000"));
+    } else if (k == XD_HUMAN) {
+        cJSON_AddNumberToObject(o, "Sensitivity", 2);
+        cJSON_AddBoolToObject(o, "ShowRule", 0);
+        cJSON_AddBoolToObject(o, "ShowTrack", 0);
+        int slots = caps->max_shapes ? caps->max_shapes : caps->max_lines + caps->max_fields;
+        cJSON *rules = slots > 0 ? cJSON_AddArrayToObject(o, "PedRule") : NULL;
+        for (int i = 0; rules && i < slots; ++i) {
+            cJSON *r = cJSON_CreateObject();
+            if (!r) break;
+            cJSON_AddBoolToObject(r, "Enable", 0);
+            cJSON_AddNumberToObject(r, "RuleType", 0);
+            cJSON_AddItemToArray(rules, r);
+        }
+    }
+    return o;
+}
+
+static cJSON *xd_get(conn_t *c, int k, int ch)
+{
+    (void)c;
+    det_info_t *i = malloc(sizeof *i);
+    if (!i) return NULL;
+    cJSON *o = NULL;
+    if (det_read(ch, i) == 0 && i->state == DET_READY && (i->caps.supported & k_xd_ev[k])) {
+        o = xd_template(k, &i->caps);
+        det_netip_apply(k == XD_MOTION ? o : NULL, k == XD_HUMAN ? o : NULL, k == XD_FACE ? o : NULL,
+                        k == XD_CAR ? o : NULL, &i->caps, &i->set);
+    }
+    free(i);
+    return o;
+}
+
+/* The client's object for kind `k` over what the camera has now: only that
+ * kind's switches, sensitivity, grid and rules change. */
+static int xd_set(conn_t *c, int k, int ch, const cJSON *v, char *why, size_t cap)
+{
+    if (!cJSON_IsObject(v)) {
+        snprintf(why, cap, "no %s object", k_xd[k]);
+        return 103;
+    }
+    det_info_t *cur = malloc(sizeof *cur), *out = malloc(sizeof *out);
+    det_set_t *in = malloc(sizeof *in);
+    det_caps_t *icaps = malloc(sizeof *icaps);
+    int ret = 103;
+    if (!cur || !out || !in || !icaps) goto done;
+    if (det_read(ch, cur) != 0 || cur->state != DET_READY || !(cur->caps.supported & k_xd_ev[k])) {
+        snprintf(why, cap, "%s", cur->error[0] ? cur->error : "the camera has no such detection");
+        ret = 607;
+        goto done;
+    }
+    memset(in, 0, sizeof *in);
+    det_netip_parse(k == XD_MOTION ? v : NULL, k == XD_HUMAN ? v : NULL, k == XD_FACE ? v : NULL, k == XD_CAR ? v : NULL,
+                    NULL, icaps, in);
+    det_set_t want = cur->set;
+    unsigned mine = k_xd_ev[k];
+    want.enabled = (want.enabled & ~mine) | (in->enabled & mine);
+    if (k == XD_MOTION) {
+        if (in->sens[0] >= 0) want.sens[0] = in->sens[0];
+        if (icaps->rows > 0) memcpy(want.grid, in->grid, sizeof want.grid);
+    } else if (k == XD_HUMAN) {
+        if (in->sens[1] >= 0) want.sens[1] = in->sens[1];
+        if (icaps->max_lines > 0 || icaps->max_fields > 0) {
+            want.n_lines = in->n_lines;
+            memcpy(want.lines, in->lines, sizeof want.lines);
+            want.n_fields = in->n_fields;
+            memcpy(want.fields, in->fields, sizeof want.fields);
+        }
+    }
+    oplog_actor(c->user, "netip", c->peer_s);
+    if (det_write(ch, &want, out) != 0) {
+        snprintf(why, cap, "%s", out->error[0] ? out->error : "not written");
+        goto done;
+    }
+    if (out->verified == 0) snprintf(why, cap, "written, read back otherwise: %s", out->mismatch);
+    ret = 100;
+done:
+    free(cur);
+    free(out);
+    free(in);
+    free(icaps);
+    return ret;
+}
+
 static int do_set(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const char *name = h->msgid == NETIP_TITLE_SET ? "ChannelTitle" : jstr(req, "Name");
     if (!name) name = "";
-    int xch, xk = xc_of(name, &xch);
+    int xch, xk = xc_of(name, &xch), dch, dk = xd_of(name, &dch);
     int known = !strcmp(name, "NetWork.RemoteDeviceV3") || !strcmp(name, "ChannelTitle") ||
-                !strcmp(name, "Simplify.Encode") || xk >= 0;
+                !strcmp(name, "Simplify.Encode") || xk >= 0 || dk >= 0;
     if (!known) {
         tell_once(h->msgid, name, "refused, read-only (107)");
         return reply_ret(c, h, name, 107);
@@ -1716,7 +1842,8 @@ static int do_set(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     char why[320] = "";
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(req, name);
     oplog_actor(c->user, "netip", c->peer_s);
-    int ret = xk >= 0                              ? xc_set(c, xk, xch, v, why, sizeof why)
+    int ret = dk >= 0                              ? xd_set(c, dk, dch, v, why, sizeof why)
+            : xk >= 0                              ? xc_set(c, xk, xch, v, why, sizeof why)
             : !strcmp(name, "Simplify.Encode")     ? xc_encode_all(c, v, why, sizeof why)
             : !strcmp(name, "ChannelTitle")        ? titles_set(c, v, why, sizeof why)
                                                    : remote_devices_set(c, v, why, sizeof why);
@@ -1764,6 +1891,8 @@ static cJSON *named(conn_t *c, int msgid, const char *name)
     if (!strcmp(name, "Simplify.Encode")) return simplify_encode();
     int xch, xk = xc_of(name, &xch);
     if (xk >= 0) return xc_get(xk, xch);
+    int dch, dk = xd_of(name, &dch);
+    if (dk >= 0) return xd_get(c, dk, dch);
     if (!strcmp(name, "NetWork.ChnStatus")) return chn_status();
     if (!strcmp(name, "NetWork.RemoteDeviceV3")) return remote_devices();
     if (!strcmp(name, "SystemInfo")) return system_info();
@@ -1785,7 +1914,8 @@ static int do_get(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     /* The cameras' addresses, logins and own settings are the cameras
      * permission's, as in the API (GET /api/v1/channels, .../camera). */
     int xch;
-    if ((!strcmp(name, "NetWork.RemoteDeviceV3") || xc_of(name, &xch) >= 0) && !(c->perms & PERM_CAMERAS))
+    if ((!strcmp(name, "NetWork.RemoteDeviceV3") || xc_of(name, &xch) >= 0 || xd_of(name, &xch) >= 0) &&
+        !(c->perms & PERM_CAMERAS))
         return reply_ret(c, h, name, 107);
     cJSON *v = named(c, h->msgid, name);
     if (!v) {

@@ -125,8 +125,8 @@ unsigned netip_alarm_type(const char *event);
 
 /* The other way, for a device's own AlarmInfo: XM's Event name for CH_EV_*
  * type `type` (one bit), the one XM's clients show: VideoMotion,
- * HumanDetect, FaceDetect, CarShapeDetect, VideoLoss, VideoBlind,
- * LocalAlarm, and VideoAnalyze for the rules and the rest. An animal is
+ * appEventHumanDetectAlarm, FaceDetect, CarShapeDetect, VideoLoss,
+ * VideoBlind, LocalIO (the names in XM clients' table), and VideoAnalyze for the rules and the rest. An animal is
  * VideoMotion for a stock client, told apart by its ObjectType. */
 const char *netip_alarm_name(unsigned type);
 /* The AlarmInfo's optional ObjectType for `type` ("animal"), NULL none:
