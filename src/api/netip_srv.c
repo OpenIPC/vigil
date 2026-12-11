@@ -174,7 +174,8 @@ typedef struct {
     /* The last full page of OPFileQuery: the client asks for the next
      * from its last item's BeginTime, which the files starting in that
      * second (fq_skip of them were sent) would repeat. */
-    int             fq_valid, fq_ch, fq_sub, fq_skip;
+    int             fq_valid, fq_skip;
+    char            fq_key[160];        /* the search: channel, stream, range, kinds, plate, type */
     time_t          fq_from;
 } conn_t;
 
@@ -186,6 +187,7 @@ static pthread_t       g_listen_th;
 static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1, -1 };
 static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
 static int             g_platesub = -1; /* the plate hub's: PlateDetect */
+static atomic_int      g_plates_seen;   /* a confirmed plate read since the server started */
 static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
 static char            g_platform[48], g_serial[24];
@@ -1275,19 +1277,13 @@ static cJSON *location(void)
     return o;
 }
 
-/* What the cameras send (AI_SUB_* bits of their ai_push): the AI keys of
- * SystemFunction, so that a client hides the filters nothing fills. */
+/* What vigil has (AI_SUB_* bits): the pushes the cameras accepted, and
+ * plates when one was read (any source: a camera's push, ONVIF, the API).
+ * The AI keys of SystemFunction, so that a client hides the filters
+ * nothing fills. */
 static unsigned ai_kinds(void)
 {
-    vigil_config_t *cf = malloc(sizeof *cf);
-    if (!cf) return 0;
-    config_get(cf);
-    unsigned k = 0;
-    for (int i = 0; i < cf->n_cameras; ++i)
-        if (cf->cameras[i].enabled) k |= config_ai_push(cf->cameras[i].ai_push, cf->cameras[i].addr.protocol);
-    memset(cf, 0, sizeof *cf);                  /* the cameras' passwords */
-    free(cf);
-    return k;
+    return ai_push_accepted() | (atomic_load(&g_plates_seen) ? AI_SUB_PLATE : 0);
 }
 
 static cJSON *system_function(void)
@@ -2044,6 +2040,7 @@ static void on_plate(void *user, const plate_t *p)
     (void)user;
     if (p->unconfirmed || p->ch < 0 || p->ch >= channels_count()) return;
     time_t t = (time_t)(p->time_us / 1000000u);
+    atomic_store(&g_plates_seen, 1);
     pthread_mutex_lock(&g_lock);
     alarm_queue(p->ch, AL_PLATE, 1, t, p->text);
     alarm_queue(p->ch, AL_PLATE, 0, t, p->text);
@@ -2144,6 +2141,34 @@ static rec_pool_t *play_pool(void)
     return st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE ? rec_store_pool() : NULL;
 }
 
+/* OPFileQuery's and OPSCalendar's StreamType: 0 main, 1 sub, a number or a
+ * string ("0x00000001"). */
+static int stream_sel(const cJSON *q)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(q, "StreamType");
+    if (cJSON_IsString(v)) return strtoul(v->valuestring, NULL, 0) ? 1 : 0;
+    return cJSON_IsNumber(v) && v->valueint ? 1 : 0;
+}
+
+/* XM's file subtype letters (* A M H K V R P I S U F N G): 0 when `ev`
+ * holds another (T: a stock XVR answers OPFileQuery 119). */
+static int letters_known(const char *ev)
+{
+    for (const char *p = ev ? ev : ""; *p; ++p)
+        if (!strchr("*AMHKVRPISUFNG", *p)) return 0;
+    return 1;
+}
+
+/* Whether `ev` asks for a kind vigil records (R M A N U F I, or all):
+ * H K V P S G alone are none, answered without reading the store. */
+static int letters_any(const char *ev)
+{
+    if (!ev || !ev[0]) return 1;
+    for (const char *p = ev; *p; ++p)
+        if (strchr("*RMANUFI", *p)) return 1;
+    return 0;
+}
+
 /* A recording's XM kind letter: R a continuous one, M one with motion,
  * A another event's. */
 static char seg_kind(const rec_seg_t *g)
@@ -2184,7 +2209,7 @@ static int seg_plate(rec_pool_t *pool, int cam, const rec_seg_t *g, const char *
 {
     if (!(g->events & (1u << REC_EV_PLATE))) return 0;
     rec_plate_q_t *q = NULL;
-    int n = rec_q_plates(pool, cam, g->from_us, g->to_us + 1, match, 0, 1, &q);
+    int n = rec_q_plates(pool, cam, g->from_us, g->to_us, match, 0, 1, &q);
     if (n > 0) snprintf(out, cap, "%s", q[0].pl.text);
     free(q);
     return n > 0;
@@ -2200,10 +2225,14 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     /* vigil's: a plate's text (plate_match: look-alikes, case, spaces) */
     const char *pmatch = jstr(q, "Plate");
     if (pmatch && !pmatch[0]) pmatch = NULL;
-    int sub = jint(q, "StreamType", 0) ? 1 : 0;
-    const cJSON *stv = cJSON_GetObjectItemCaseSensitive(q, "StreamType");
-    if (cJSON_IsString(stv)) sub = strtoul(stv->valuestring, NULL, 0) ? 1 : 0;
+    int sub = stream_sel(q);
     if (ch < 0 || ch >= channels_count() || from < 0 || to <= from) return reply_ret(c, h, "OPFileQuery", 103);
+    if (!letters_known(ev)) return reply_ret(c, h, "OPFileQuery", 119);
+    /* The search a next page continues: the same channel, stream, start,
+     * end, kinds, plate and file type. */
+    char key[sizeof c->fq_key];
+    snprintf(key, sizeof key, "%d|%d|%lld|%lld|%s|%s|%s", ch, sub, (long long)from, (long long)to, ev ? ev : "",
+             pmatch ? pmatch : "", type ? type : "");
     cJSON *o = answer(c, "OPFileQuery", 100), *list = cJSON_CreateArray();
     if (!o || !list) {
         cJSON_Delete(o);
@@ -2214,7 +2243,8 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     rec_pool_t *pool = type && !strcasecmp(type, "jpg") ? NULL : play_pool();
     int put = 0;
     /* The next page of the last full one: what it ended with is skipped. */
-    int skip = c->fq_valid && c->fq_ch == ch && c->fq_sub == sub && c->fq_from == from ? c->fq_skip : 0;
+    int same = c->fq_valid && !strcmp(c->fq_key, key);
+    int skip = same && c->fq_from == from ? c->fq_skip : 0;
     time_t last = 0;
     int last_n = 0;
     /* The range a window at a time, until a page is full: a search over
@@ -2241,10 +2271,6 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             /* A recording that began before the range: the first (the one the
              * range starts in) only; on a next page, those were sent. */
             if (a < from && (i > 0 || skip)) continue;
-            if (a == from && skip > 0) {
-                --skip;
-                continue;
-            }
             char kind = seg_wanted(ev, &sg[i]);
             if (!kind) continue;
             /* N's plate text (CarPlate, PlateCode: keys stock clients ignore);
@@ -2252,6 +2278,11 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             char ptext[PLATE_TEXT] = "";
             int has_plate = (kind == 'N' || pmatch) && seg_plate(pool, ch + 1, &sg[i], pmatch, ptext, sizeof ptext);
             if (pmatch && !has_plate) continue;
+            /* the files of that second the page before sent: those that pass, counted */
+            if (a == from && skip > 0) {
+                --skip;
+                continue;
+            }
             char name[96], ta[24], tb[24], len[24];
             if (!netip_file_name(name, sizeof name, ch, sub, a, b, kind)) continue;
             struct tm tm;
@@ -2284,10 +2315,9 @@ static int do_filequery(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     /* A full page: the client will ask on from `last`. The files of that
      * second sent on this page are skipped then (and those of a page
      * before, if the second is the same). */
-    int carried = c->fq_valid && c->fq_ch == ch && c->fq_sub == sub && c->fq_from == from && last == from ? c->fq_skip : 0;
+    int carried = same && c->fq_from == from && last == from ? c->fq_skip : 0;
     c->fq_valid = put == FILES_PAGE;
-    c->fq_ch = ch;
-    c->fq_sub = sub;
+    snprintf(c->fq_key, sizeof c->fq_key, "%s", key);
     c->fq_from = last;
     c->fq_skip = last_n + carried;
     cJSON_AddItemToObject(o, "OPFileQuery", list);
@@ -2305,11 +2335,13 @@ static int do_calendar(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (!(c->perms & PERM_PLAYBACK)) return reply_ret(c, h, "OPSCalendar", 107);
     int ch = jint(q, "Channel", 0), year = jint(q, "Year", 0), month = jint(q, "Month", 0);
     const char *ev = jstr(q, "Event"), *ft = jstr(q, "FileType");
-    int sub = jint(q, "StreamType", 0) ? 1 : 0;
+    int sub = stream_sel(q);
     if (ch < 0 || ch >= channels_count() || year < 1970 || year > 2100 || month < 1 || month > 12)
         return reply_ret(c, h, "OPSCalendar", 103);
     uint32_t mask = 0;
-    rec_pool_t *pool = ft && !strcasecmp(ft, "jpg") ? NULL : play_pool();
+    /* kinds vigil never records (H K V P S G), or letters not XM's (T, as a
+     * stock XVR answers it): an empty Mask, the store not read */
+    rec_pool_t *pool = (ft && !strcasecmp(ft, "jpg")) || !letters_any(ev) || !letters_known(ev) ? NULL : play_pool();
     if (pool && rec_q_days(pool, ch + 1, sub, year, month, &mask) != 0) mask = 0;
     if (mask && ev && ev[0] && !strchr(ev, '*')) {
         /* only the days with a recording of the kinds asked (a day at a time) */

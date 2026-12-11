@@ -112,6 +112,7 @@ typedef struct {
     unsigned type;                  /* CH_EV_* (CH_EV_OTHER for one vigil does not know) */
     int      what;                  /* CAM_EV_START, CAM_EV_STOP, CAM_EV_PULSE (no Status) */
     int      known;                 /* the name was recognised */
+    int      plate_stop;            /* a plate read's Stop: nothing to report (a pulse was) */
 } netip_alarm_t;
 
 /* An AlarmInfo message's body (JSON, with or without the trailing

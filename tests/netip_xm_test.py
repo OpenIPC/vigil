@@ -129,7 +129,7 @@ def main():
     cs_log = os.path.join(tmp, "camset.jsonl")
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
-                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav,
+                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav, "--ai", "CarPlate",
                                "--camset-log", cs_log], stdout=logs[0],
                               stderr=subprocess.STDOUT),
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2_port),
@@ -309,10 +309,19 @@ def main():
               "AlarmInfo: CAM2 VideoMotion Start (%s)" % got)
 
         # issue #60: what the cameras send in SystemFunction (CAM1 ai_push: plates)
-        sf = c.json(1360, {"Name": "SystemFunction", "SessionID": c.sid()}).get("SystemFunction") or {}
+        # (CAM1 accepts plate pushes, CAM2 refuses them: the keys are what a camera accepted)
+        sfn = lambda: c.json(1360, {"Name": "SystemFunction", "SessionID": c.sid()}).get("SystemFunction") or {}
+        sf = {}
+        end = time.time() + 15
+        while time.time() < end:
+            sf = sfn()
+            if (sf.get("OtherFunction") or {}).get("SupportPlateDetect"):
+                break
+            time.sleep(0.5)
         oth, alf = sf.get("OtherFunction") or {}, sf.get("AlarmFunction") or {}
-        check(oth.get("SupportPlateDetect") is True and alf.get("CarShapeDetection") is True and "SupportFaceDetect" not in oth,
-              "SystemFunction: SupportPlateDetect and CarShapeDetection with a camera sending plates, no faces (%s, %s)" % (oth, alf))
+        check(oth.get("SupportPlateDetect") is True and alf.get("CarShapeDetection") is True and "SupportFaceDetect" not in oth
+              and "HumanDection" not in alf,
+              "SystemFunction: plates from the camera that accepted them, no people or faces (refused, not asked) (%s, %s)" % (oth, alf))
         # a plate read: PlateDetect (its own event, not CarShapeDetect), Start then Stop, its text
         plate_t0 = time.time()
         st, _ = api("POST", "/api/v1/channels/1/plates", {"plate": "AB123C", "confidence": 93})
@@ -341,7 +350,8 @@ def main():
         q = lambda ev, **kw: c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": dict({
             "BeginTime": fmt(now - 3600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(now + 60),
             "Event": ev, "StreamType": "0x00000000", "Type": "h264"}, **kw)})
-        fn, fu = q("N"), q("U")
+        fn, fu, ft = q("N"), q("U"), q("T")
+        check(ft.get("Ret") == 119, "OPFileQuery T: not one of XM's letters, 119 as a stock XVR (%s)" % ft)
         nf = fn.get("OPFileQuery") or []
         check(fn.get("Ret") == 100 and nf and all(f.get("CarPlate") == "AB123C" and f.get("PlateCode") == "AB123C" and "[N]" in f["FileName"] for f in nf),
               "OPFileQuery N: the recording with the plate, its text, named [N] (%s)" % nf)

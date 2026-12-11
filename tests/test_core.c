@@ -3570,8 +3570,24 @@ static void test_netip_alarm_parse(void)
         static const char animal[] = "{\"Name\":\"AlarmInfo\",\"AlarmInfo\":{\"Channel\":0,\"Event\":\"VideoMotion\","
                                      "\"ObjectType\":\"animal\",\"Status\":\"Start\"}}";
         netip_alarm_t a;
-        CHECK(!strcmp(netip_alarm_name(CH_EV_ANIMAL), "VideoMotion") && netip_alarm_parse(animal, sizeof animal - 1, &a) == 0 &&
-              a.type == CH_EV_ANIMAL && a.what == CAM_EV_START, "an animal's AlarmInfo: VideoMotion with ObjectType animal, read as one (%#x)", a.type);
+        memset(&a, 0, sizeof a);
+        int prc = netip_alarm_parse(animal, sizeof animal - 1, &a);
+        CHECK(!strcmp(netip_alarm_name(CH_EV_ANIMAL), "VideoMotion") && prc == 0 && a.type == CH_EV_ANIMAL && a.what == CAM_EV_START,
+              "an animal's AlarmInfo: VideoMotion with ObjectType animal, read as one (%#x)", a.type);
+        /* another label on another event: the event's type (a person on a line crossed) */
+        static const char line[] = "{\"AlarmInfo\":{\"Channel\":0,\"Event\":\"CrossLineDetect\",\"ObjectType\":\"human\",\"Status\":\"Start\"}}";
+        memset(&a, 0, sizeof a);
+        prc = netip_alarm_parse(line, sizeof line - 1, &a);
+        CHECK(prc == 0 && a.type == CH_EV_LINE, "an ObjectType on a line crossed leaves it a line crossed (%#x)", a.type);
+        /* a plate read: a pulse of a vehicle, its Stop nothing (a vehicle alarm held stays) */
+        static const char ps[] = "{\"AlarmInfo\":{\"Channel\":0,\"Event\":\"PlateDetect\",\"CarPlate\":\"AB123C\",\"Status\":\"Start\"}}";
+        static const char pe[] = "{\"AlarmInfo\":{\"Channel\":0,\"Event\":\"PlateDetect\",\"CarPlate\":\"AB123C\",\"Status\":\"Stop\"}}";
+        netip_alarm_t b;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        int r1 = netip_alarm_parse(ps, sizeof ps - 1, &a), r2 = netip_alarm_parse(pe, sizeof pe - 1, &b);
+        CHECK(r1 == 0 && r2 == 0 && a.type == CH_EV_VEHICLE && a.what == CAM_EV_PULSE && !a.plate_stop && b.plate_stop,
+              "a plate read's PlateDetect: a vehicle's pulse, its Stop none (%d %d %d)", a.what, a.plate_stop, b.plate_stop);
     }
 }
 

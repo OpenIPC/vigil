@@ -418,7 +418,7 @@ static void alarm_info(source_t *s, const uint8_t *body, size_t len)
 {
     netip_t *n = s->priv;
     netip_alarm_t a;
-    if (!s->events || netip_alarm_parse((const char *)body, len, &a) < 0) return;
+    if (!s->events || netip_alarm_parse((const char *)body, len, &a) < 0 || a.plate_stop) return;
     /* A DVR or NVR says every channel's alarms on each connection. */
     if (a.channel >= 0 && a.channel != n->channel) return;
     if (!a.known) {
@@ -471,6 +471,7 @@ static void ai_reset(source_t *s)
     ai_pair_flush(&n->pair, shot_cb, s);
     push_reset(n);
     n->ai_on = n->ai_asked = 0;
+    ai_push_set_accepted(s->index, 0);
     n->ai_wait = -1;
 }
 
@@ -574,6 +575,7 @@ static int ai_tick(source_t *s)
     for (int e = 0; gone && e < AI_ENTRIES; ++e)
         if ((gone & k_ai[e].bit) && (n->ai_asked & 1u << e) && ai_send(s, e, "Stop") < 0) return -1;
     n->ai_on &= want;
+    ai_push_set_accepted(s->index, n->ai_on);
     if (gone)
         for (int e = 0; e < AI_ENTRIES; ++e)
             if (gone & k_ai[e].bit) n->ai_asked &= ~(1u << e);
@@ -600,6 +602,7 @@ static void ai_answer(source_t *s, const uint8_t *body, size_t len)
     int ret = ai_push_ret((const char *)body, len);
     if (ret == 100) {
         n->ai_on |= k_ai[e].bit;
+        ai_push_set_accepted(s->index, n->ai_on);
         n->ai_retry[e] = 0;
     } else {
         n->ai_retry[e] = time(NULL) + AI_RETRY_S;

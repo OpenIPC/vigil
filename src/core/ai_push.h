@@ -165,4 +165,10 @@ void ai_pair_due(ai_pair_t *p, int64_t now_ms, ai_shot_fn fn, void *user);
 /* All of them now (a connection closed), or forgotten when `fn` is NULL. */
 void ai_pair_flush(ai_pair_t *p, ai_shot_fn fn, void *user);
 
+/* The pushes channel `ch`'s camera accepted (AI_SUB_* bits; its source
+ * sets them, 0 when it lost the connection), and all channels' together
+ * (the NETIP server's abilities). Any thread. */
+void     ai_push_set_accepted(int ch, unsigned kinds);
+unsigned ai_push_accepted(void);
+
 #endif /* AI_PUSH_H */

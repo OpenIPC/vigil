@@ -7,6 +7,8 @@
 #include <string.h>
 #include <strings.h>
 
+#include <stdatomic.h>
+
 #include "ai_push.h"
 #include "cJSON.h"
 
@@ -444,4 +446,21 @@ void ai_pair_flush(ai_pair_t *p, ai_shot_fn fn, void *user)
             if (fn) emit(p, k, fn, user);
             else slot_free(p, k);
         }
+}
+
+/* ---- what the cameras accepted (not pure: a table for all threads) ----------------------- */
+
+#define AI_CH_MAX 64
+static _Atomic unsigned g_accepted[AI_CH_MAX];
+
+void ai_push_set_accepted(int ch, unsigned kinds)
+{
+    if (ch >= 0 && ch < AI_CH_MAX) atomic_store(&g_accepted[ch], kinds);
+}
+
+unsigned ai_push_accepted(void)
+{
+    unsigned k = 0;
+    for (int i = 0; i < AI_CH_MAX; ++i) k |= atomic_load(&g_accepted[i]);
+    return k;
 }
