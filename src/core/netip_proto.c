@@ -187,9 +187,12 @@ const char *netip_alarm_name(unsigned type)
     case CH_EV_VIDEO_LOSS: return "VideoLoss";
     case CH_EV_TAMPER: return "VideoBlind";
     case CH_EV_ALARM_IN: return "LocalAlarm";
-    default: return "VideoAnalyze";     /* lines, fields, animals, the rest: XM's IVA alarm */
+    case CH_EV_ANIMAL: return "VideoMotion"; /* XM has no animal alarm: motion, its ObjectType says */
+    default: return "VideoAnalyze";     /* lines, fields, the rest: XM's IVA alarm */
     }
 }
+
+const char *netip_alarm_object(unsigned type) { return type == CH_EV_ANIMAL ? "animal" : NULL; }
 
 unsigned netip_alarm_type(const char *event)
 {
@@ -254,12 +257,25 @@ int netip_alarm_parse(const char *body, size_t len, netip_alarm_t *a)
     if (cJSON_IsString(ev) && ev->valuestring[0]) {
         snprintf(a->event, sizeof a->event, "%s", ev->valuestring);
         a->type = netip_alarm_type(ev->valuestring);
+        /* An animal is VideoMotion with ObjectType "animal" (XM has no animal
+         * alarm); other labels on other events leave the event's type (a
+         * person on a line crossed is still a line crossed). */
+        const cJSON *ot = cJSON_GetObjectItemCaseSensitive(o, "ObjectType");
+        if (a->type == CH_EV_MOTION && cJSON_IsString(ot) && netip_alarm_type(ot->valuestring) == CH_EV_ANIMAL)
+            a->type = CH_EV_ANIMAL;
         a->known = a->type != 0;
         if (!a->type) a->type = CH_EV_OTHER;
         a->what = CAM_EV_PULSE;
         if (cJSON_IsString(st) && !strcasecmp(st->valuestring, "Start")) a->what = CAM_EV_START;
         else if (cJSON_IsString(st) && !strcasecmp(st->valuestring, "Stop")) a->what = CAM_EV_STOP;
         if (cJSON_IsNumber(ch)) a->channel = ch->valueint;
+        /* A plate read (PlateDetect, a vigil's Start then Stop at once) is a
+         * moment of a vehicle: its Stop must not end a vehicle alarm the
+         * camera holds, so it is a pulse and its Stop is none. */
+        if (!strcasecmp(ev->valuestring, "PlateDetect") || !strcasecmp(ev->valuestring, "CarPlateDetect")) {
+            if (a->what == CAM_EV_STOP) a->plate_stop = 1;
+            a->what = CAM_EV_PULSE;
+        }
         else if (cJSON_IsString(ch)) a->channel = atoi(ch->valuestring);
         rc = 0;
     }
