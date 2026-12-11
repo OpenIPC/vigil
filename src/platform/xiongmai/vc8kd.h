@@ -12,7 +12,10 @@
 /* The run's mode (swreg3 [31:27]) and the client type a core is reserved
  * for (VeriSilicon's DWL client types, which open_h265d matches against
  * what the core has). */
-#define VC8KD_MODE_H264 0
+/* H.264 runs in mode 15 (High 10), which takes 8-bit streams too: on an
+ * NBD88X09S-KL (core 0x80017030, build 0x1f52) a mode 0 run hung the core
+ * until a reboot. */
+#define VC8KD_MODE_H264 15
 #define VC8KD_MODE_HEVC 12
 
 typedef struct {
