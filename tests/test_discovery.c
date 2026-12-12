@@ -590,10 +590,31 @@ static void test_devices(void)
                                      .model = "DS-2CD", .dhcp = -1 });
     CHECK(!strcmp(h.vendor, "Xiongmai") && !h.model[0] && h.id_proto == DISC_NETIP, "sadp first: %s %s", h.vendor,
           h.model);
-    /* Between ONVIF and SADP, the list still decides. */
-    disc_device_t ho = { .ip = "10.0.0.9", .protos = DISC_ONVIF, .vendor = "Acme", .dhcp = -1 };
+    /* SADP named first (no DeviceName), ONVIF fills the name in, NETIP
+     * (no HostName) takes over: SADP's vendor and model go, the ONVIF
+     * name stays, in either order of the last two. */
+    for (int order = 0; order < 2; ++order) {
+        disc_device_t t[2];
+        int n = 0;
+        disc_device_t sa = { .ip = "10.0.0.13", .protos = DISC_SADP, .vendor = "Hikvision", .model = "DS-2CD",
+                             .dhcp = -1 };
+        disc_device_t ov = { .ip = "10.0.0.13", .protos = DISC_ONVIF, .name = "Porch", .dhcp = -1 };
+        disc_device_t xm = { .ip = "10.0.0.13", .protos = DISC_NETIP, .vendor = "Xiongmai", .dhcp = -1 };
+        disc_table_add(t, &n, 2, &sa);
+        disc_table_add(t, &n, 2, order ? &xm : &ov);
+        disc_table_add(t, &n, 2, order ? &ov : &xm);
+        disc_table_add(t, &n, 2, &sa);
+        CHECK(n == 1 && !strcmp(t[0].vendor, "Xiongmai") && !t[0].model[0] && !strcmp(t[0].name, "Porch") &&
+                  t[0].id_proto == DISC_NETIP,
+              "SADP, %s: '%s' '%s' '%s'", order ? "NETIP, ONVIF" : "ONVIF, NETIP", t[0].vendor, t[0].model,
+              t[0].name);
+    }
+    /* Between ONVIF and SADP, the list still decides; ONVIF's name fills
+     * a SADP answer's gap. */
+    disc_device_t ho = { .ip = "10.0.0.9", .protos = DISC_ONVIF, .vendor = "Acme", .name = "Hall", .dhcp = -1 };
     disc_merge(&ho, &(disc_device_t){ .ip = "10.0.0.9", .protos = DISC_SADP, .vendor = "Hikvision", .dhcp = -1 });
-    CHECK(!strcmp(ho.vendor, "Hikvision") && ho.id_proto == DISC_SADP, "sadp before onvif: %s", ho.vendor);
+    CHECK(!strcmp(ho.vendor, "Hikvision") && !strcmp(ho.name, "Hall") && ho.id_proto == DISC_SADP,
+          "sadp before onvif: %s %s", ho.vendor, ho.name);
     disc_set_prefer("netip,dhip,onvif,sadp");
 }
 

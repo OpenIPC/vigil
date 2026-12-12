@@ -93,6 +93,9 @@ typedef struct {
      * preferred protocol that answered (disc_set_order: NETIP and DHIP
      * first); 0 not yet. */
     unsigned id_proto;
+    /* Which of vendor (1), model (2) and name (4) SADP said: dropped when
+     * NETIP, DHIP or ONVIF takes the device over, the others' kept. */
+    unsigned sadp_id;
 } disc_device_t;
 
 /* "netip", "onvif", "dhip", "sadp". */

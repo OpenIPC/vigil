@@ -846,6 +846,24 @@ static unsigned id_of(const disc_device_t *x)
     return r < DISC_NPROTO ? g_order[r] : 0;
 }
 
+#define SADP_VENDOR 1u
+#define SADP_MODEL  2u
+#define SADP_NAME   4u
+
+/* Which of x's vendor, model and name are SADP's: an answer heard over
+ * SADP alone is all SADP's; a merged entry keeps count (sadp_id). */
+static unsigned sadp_bits(const disc_device_t *x)
+{
+    if (x->protos != DISC_SADP) return x->sadp_id;
+    return (x->vendor[0] ? SADP_VENDOR : 0) | (x->model[0] ? SADP_MODEL : 0) | (x->name[0] ? SADP_NAME : 0);
+}
+
+/* An identity field taken from `in`, and whether SADP said it. */
+#define ID_TAKE(f, bit) do { \
+        copy(d->f, sizeof d->f, in->f); \
+        d->sadp_id = (in_sadp & (bit)) ? d->sadp_id | (bit) : d->sadp_id & ~(bit); \
+    } while (0)
+
 #define FILL(f) do { if (!d->f[0] && in->f[0]) copy(d->f, sizeof d->f, in->f); } while (0)
 #define FILLN(f) do { if (!d->f && in->f) d->f = in->f; } while (0)
 
@@ -863,19 +881,27 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     /* Its vendor, model and name from the most preferred protocol that
      * answered: a later answer from a better one replaces them. */
     unsigned did = id_of(d), iid = id_of(in);
+    d->sadp_id = sadp_bits(d);
+    unsigned in_sadp = sadp_bits(in);
     if (iid && (!did || id_rank(iid) < id_rank(did))) {
         /* What SADP said goes with it: an answer that does not name a
          * model (XM's NetCommon often has no DeviceType) must not leave
-         * the responder's DS-... one behind. */
-        if (did == DISC_SADP) d->vendor[0] = d->model[0] = d->name[0] = 0;
+         * the responder's DS-... one behind. What another protocol filled
+         * in meanwhile (an ONVIF name) stays. */
+        if (did == DISC_SADP) {
+            if (d->sadp_id & SADP_VENDOR) d->vendor[0] = 0;
+            if (d->sadp_id & SADP_MODEL) d->model[0] = 0;
+            if (d->sadp_id & SADP_NAME) d->name[0] = 0;
+            d->sadp_id = 0;
+        }
         /* XM's NetCommon names no vendor but "Xiongmai" (the parser's):
          * an ONVIF or DHIP vendor heard before stays, as one heard after
          * replaces it (below), whichever answers first. */
         int placeholder = (in->protos & DISC_NETIP) && !strcmp(in->vendor, "Xiongmai") && d->vendor[0] &&
                           (did & (DISC_ONVIF | DISC_DHIP));
-        if (in->vendor[0] && !placeholder) copy(d->vendor, sizeof d->vendor, in->vendor);
-        if (in->model[0]) copy(d->model, sizeof d->model, in->model);
-        if (in->name[0]) copy(d->name, sizeof d->name, in->name);
+        if (in->vendor[0] && !placeholder) ID_TAKE(vendor, SADP_VENDOR);
+        if (in->model[0]) ID_TAKE(model, SADP_MODEL);
+        if (in->name[0]) ID_TAKE(name, SADP_NAME);
         d->id_proto = iid;
     } else if (!d->id_proto) {
         d->id_proto = did;
@@ -884,7 +910,9 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
      * fill no gaps in another protocol's (Hikvision's own cameras answer
      * ONVIF with all three). */
     if (iid != DISC_SADP || d->id_proto == DISC_SADP) {
-        FILL(vendor); FILL(model); FILL(name);
+        if (!d->vendor[0] && in->vendor[0]) ID_TAKE(vendor, SADP_VENDOR);
+        if (!d->model[0] && in->model[0]) ID_TAKE(model, SADP_MODEL);
+        if (!d->name[0] && in->name[0]) ID_TAKE(name, SADP_NAME);
     }
     FILL(mac); FILL(mask); FILL(gateway); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
@@ -897,8 +925,10 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     /* XM's NetCommon names no vendor but "Xiongmai" (set by the parser):
      * an ONVIF or DHIP vendor is the better word. Not SADP's: it says
      * "Hikvision" for whatever answers it. */
-    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai"))
+    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai")) {
         copy(d->vendor, sizeof d->vendor, in->vendor);
+        d->sadp_id &= ~SADP_VENDOR;
+    }
     d->protos |= in->protos;
     if (in->seen > d->seen) d->seen = in->seen;
     if (in->scan > d->scan) d->scan = in->scan;      /* scan ids only grow */
@@ -912,7 +942,7 @@ static int same_news(const disc_device_t *a, const disc_device_t *b)
 #define N(f) (a->f == b->f)
     return S(mac) && S(ip) && S(mask) && S(gateway) && N(dhcp) && N(protos) && N(netip_port) && N(http_port) &&
            N(rtsp_port) && N(dh_port) && N(sdk_port) && N(inactive) && N(channels) && S(vendor) && S(model) &&
-           S(name) && S(serial) && N(id_proto) &&
+           S(name) && S(serial) && N(id_proto) && N(sadp_id) &&
            S(version) && S(xaddr) && S(uuid) && S(iface) && N(scan);
 #undef S
 #undef N

@@ -4765,6 +4765,15 @@ static void test_channels_discovery(void)
         const char *nm = nr ? lv_label_get_text(lv_obj_get_child(nr, DEV_MODEL)) : "";
         const char *nh = nr ? lv_label_get_text(lv_obj_get_child(nr, DEV_HOST)) : "";
         CHECK(!strcmp(nm, "-") && !strncmp(nh, "warehouse-nvr", 13), "no model: '%s'; a long host name: '%s'", nm, nh);
+        /* The headings whole (LVGL would have cut the label's text), with
+         * the sort mark too. */
+        lv_obj_t *hh = find("Hostname", 0);
+        if (hh) click_obj(hh);
+        run(100);
+        CHECK(hh && find("Hostname  " LV_SYMBOL_UP, 0) && find("Model", 0), "Hostname sorts, its heading whole");
+        if ((hh = find("IP address", 0))) click_obj(hh);
+        run(100);
+        CHECK(find("IP address  " LV_SYMBOL_UP, 0), "by address again");
     }
     lv_obj_t *dh = find("192.168.1.108", 0);
     int x, y;

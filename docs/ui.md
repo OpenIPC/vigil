@@ -1894,11 +1894,15 @@ NETIP's HostName, DHIP's MachineName, the ONVIF name scope, SADP's
 DeviceName), the protocols that answered, **Status**: "New", or the
 channel whose camera's host is that address as the Title window numbers
 it ("CH03"), **Preview** and **Add to...**. Vendor, model and host name
-come from one answer: NETIP or DHIP when the device answers either (they
-name its own make: an XM camera also runs a small SADP responder that
-says Hikvision and a DS-... model), else ONVIF or SADP, each pair in the
-order of `discovery.prefer` (NETIP, DHIP, ONVIF, SADP by default); SADP's
-fill no gaps in another protocol's. **Show** (after Select all) narrows
+are first of all the preferred answer's: NETIP or DHIP when the device
+answers either (they name its own make: an XM camera also runs a small
+SADP responder that says Hikvision and a DS-... model), else ONVIF or
+SADP, each pair in the order of `discovery.prefer` (NETIP, DHIP, ONVIF,
+SADP by default). Another protocol's answer fills what that one left
+empty, and an ONVIF or DHIP vendor replaces NETIP's "Xiongmai" (NETIP
+names none; that word is vigil's), but SADP's fill no gaps in another
+protocol's, and what SADP said is dropped once NETIP, DHIP or ONVIF
+names the device. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
 (a channel in Status), or shows **All**; the count beside it says "N
 found, M shown", **Select all** checks the rows shown, and a device the

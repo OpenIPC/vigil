@@ -2248,9 +2248,12 @@ is worse than one not started).
 `device` is the key the other requests take (the MAC, else the address).
 `vendor`, `model` and `name` (the host name the search answer carries:
 NETIP HostName, DHIP MachineName, the ONVIF name scope, SADP DeviceName;
-`""` when none) come from one answer: NETIP or DHIP when the device
-answered either, else ONVIF or SADP (`discovery.prefer`); SADP's fill no
-gaps in another protocol's, so an XM camera that also answers SADP is
+`""` when none) are first of all the preferred answer's: NETIP or DHIP
+when the device answered either, else ONVIF or SADP (`discovery.prefer`).
+Another protocol's answer fills what that one left empty, and an ONVIF or
+DHIP vendor replaces NETIP's `"Xiongmai"` (NETIP names no vendor), but
+SADP's fill no gaps in another protocol's and are dropped once NETIP,
+DHIP or ONVIF names the device: an XM camera that also answers SADP is
 `"Xiongmai"` with its own model (or `""`), never a Hikvision `DS-...` one.
 A device found by SADP has `"protocols": [..., "sadp"]`, `ports`
 `hikvision_sdk` (its SDK port, 8000, which vigil does not use) and `http`,
