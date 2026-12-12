@@ -218,6 +218,18 @@ static const struct {
 #define ENC_REF_1080P_KB 28800u
 static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
 
+/* Pool i's block at the decoders' multiplier `scale` and the encoder's
+ * reference pool `enc_kb`, as hd_common_mem_init is given it. */
+static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
+{
+    HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
+    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb : k_pools[i].kb) << 10;
+    if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
+        t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
+        sz *= scale;
+    return ALIGN_CEIL(sz, 4096);
+}
+
 static int pools_init(void)
 {
     struct nvtmem_hdal_base hb;
@@ -230,19 +242,20 @@ static int pools_init(void)
     }
     close(fd);
     unsigned long long want = 0;
-    unsigned enc_ref_kb = 0;
+    unsigned enc_kb = 0;
     for (int i = 0; i < N_POOLS; ++i) {
         want += (unsigned long long)k_pools[i].kb << 10;
-        if (k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) enc_ref_kb = k_pools[i].kb;
+        if (k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) enc_kb = k_pools[i].kb;
     }
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
     unsigned long long have = hb.size[0];
     unsigned scale = have > want ? (unsigned)(have / want) : 1;
-    unsigned long long want_big = want + ((unsigned long long)(ENC_REF_1080P_KB - enc_ref_kb) << 10);
-    int big = have >= want_big && have / want_big >= scale;
-    if (big) {
-        want = want_big;
+    /* the 1080p encoder pool where the layout at that multiplier still fits */
+    unsigned long long big = 0;
+    for (int i = 0; i < N_POOLS; ++i) big += pool_bytes(i, scale, ENC_REF_1080P_KB);
+    if (big <= have) {
+        enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
         g_zs_pool_h = 1080;
     }
@@ -250,15 +263,8 @@ static int pools_init(void)
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = hb.base[0];
     for (int i = 0; i < N_POOLS; ++i) {
-        unsigned long long sz = (unsigned long long)k_pools[i].kb << 10;
-        if (big && k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) sz = (unsigned long long)ENC_REF_1080P_KB << 10;
-        int grows = k_pools[i].type == HD_COMMON_MEM_DISP_DEC_IN_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DEC_TILE_POOL;
-        if (grows) sz *= scale;
         cfg.pool_info[i].type = k_pools[i].type;
-        cfg.pool_info[i].blk_size = (UINT32)ALIGN_CEIL(sz, 4096);
+        cfg.pool_info[i].blk_size = (UINT32)pool_bytes(i, scale, enc_kb);
         cfg.pool_info[i].blk_cnt = 1;
         cfg.pool_info[i].ddr_id = DDR_ID0;
         cfg.pool_info[i].start_addr = next;
@@ -343,7 +349,20 @@ static long long now_ms(void)
  * rectangle or all of it. */
 static vg_rect_t ui_rect(void)
 {
-    return g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
+    if (g_inner.w) return g_inner;
+    /* A screen of another shape than the UI (1024x768 for 1280x720): the UI
+     * at its own shape in the middle, bars around, so that the UI and a
+     * picture fitted in a tile are not squashed on the screen. */
+    vg_rect_t r = { 0, 0, (int)g_pw, (int)g_ph };
+    unsigned long long a = (unsigned long long)g_pw * g_uh, b = (unsigned long long)g_ph * g_uw;
+    if (g_uw && g_uh && a > b) {
+        r.w = (int)ALIGN_FLOOR(b / g_uh, 2);
+        r.x = (int)ALIGN_FLOOR((g_pw - (unsigned)r.w) / 2, 2);
+    } else if (g_uw && g_uh && a < b) {
+        r.h = (int)ALIGN_FLOOR(a / g_uw, 2);
+        r.y = (int)ALIGN_FLOOR((g_ph - (unsigned)r.h) / 2, 2);
+    }
+    return r;
 }
 
 /* Under the lock: is a UI point somewhere else on the desktop (margins, or
@@ -477,6 +496,10 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
      * else 1080p. The UI keeps its own size: the display scales its plane
      * and vigil maps the tiles and the pointer, as for margins. */
     int m = out && out->w ? mode_of(out->w, out->h) : -1;
+    if (m >= 0 && out->hz && out->hz != k_modes[m].hz) m = -1;    /* another refresh: not this mode */
+    if (out && out->w && m < 0)
+        fprintf(stderr, "novatek: display.output %ux%u@%u is not a mode here: the UI's size\n", out->w, out->h,
+                out->hz);
     if (m < 0) m = mode_of(w, h);
     if (m < 0) m = 0;
     g_uw = w;
@@ -886,7 +909,7 @@ int hal_display_grab(const hal_pic_t *pic)
         if (win[ch].w && any < 0) any = ch;
     }
     unsigned pw = g_pw, ph = g_ph;
-    vg_rect_t in = g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
+    vg_rect_t in = ui_rect();
     pthread_mutex_unlock(&g_lock);
     nvt_lend_t l;
     nvt_frame_t fr;

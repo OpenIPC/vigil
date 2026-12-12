@@ -9,7 +9,7 @@
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
-| Status | **experimental**: builds against the open libhdal (NA51068), not run | **experimental**: run only in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules), not on hardware; not built for AArch64 yet |
+| Status | **experimental**: builds against the open libhdal (NA51068), not run | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 Up to 32 channels, decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
@@ -27,11 +27,13 @@ plane is painted black.
 At start vigild does what a board's own application does first: it lays
 the memory pools out in the HDAL memory the kernel was given (asked of
 `/dev/nvtmem0`; the decoders' pools grow with that memory), then sets the
-display up at 1920x1080, 1280x720 or 1024x768: `display.output`'s mode, or
-with `auto` the UI's size (1280x720). The UI keeps its size: the GUI plane
-is the screen's and vigil scales the UI into it (bilinear, from a copy of
-what LVGL drew), the tiles and the hardware cursor mapped from the UI's
-coordinates; LCD310's own input scaler widened the ARGB8888 plane but did
+display up at 1920x1080, 1280x720 or 1024x768, each at 60 Hz:
+`display.output`'s mode, or with `auto` (or a mode not among those, another
+refresh included) the UI's size (1280x720). The UI keeps its size: the GUI
+plane is the screen's and vigil scales the UI into it (bilinear, from a
+copy of what LVGL drew), the tiles and the hardware cursor mapped from the
+UI's coordinates; on a screen of another shape (1024x768) the UI keeps its
+own in the middle, black bars around; LCD310's own input scaler widened the ARGB8888 plane but did
 not heighten it (an NT98332 at 1920x1080). The display is set up once a
 boot: another output mode takes effect after a restart of the board.
 
