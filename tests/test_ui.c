@@ -11092,6 +11092,20 @@ static void test_split64(void)
     click_text("36 windows");
     CHECK(rect_is(0, 0, 0, 208, 120) && rect_is(35, 1056, 600, 224, 120), "36: 6x6");
     shot("split36");
+    /* A saved 8x4 (32 windows, from a board of up to 32 channels) is this
+     * board's 6x6 of 36, not 25 windows: CAM26-CAM36 stay on page 1. */
+    {
+        schema_errors_t e;
+        memset(&e, 0, sizeof e);
+        const char *j = "{\"layout\":\"4x4\",\"page\":1}";
+        config_put_json("live", j, strlen(j), &e);
+        run(300);
+        j = "{\"layout\":\"8x4\",\"page\":1}";
+        CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live 8x4");
+        run(300);
+        CHECK(rect_is(0, 0, 0, 208, 120) && rect_is(35, 1056, 600, 224, 120) && g_tiles[36].w == 0,
+              "8x4 on 64 channels: the 6x6 of 36");
+    }
     button(BTN_RIGHT);
     click_text("Split");
     click_text("64 windows");

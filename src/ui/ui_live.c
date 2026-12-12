@@ -1246,6 +1246,9 @@ static void cells_build(ui_rect_t *tiles)
     int sel = 0;
     for (int i = 0; i < L.n_cells; ++i) {
         cell_build(&L.cells[i], &g[i]);
+        /* the 32 windows' spare cells: no channel ever, so the arrows and
+         * clicks pass them by (a focused one would leave nothing selected) */
+        if (i >= L.layout) ui_inert(L.cells[i].obj);
         if (g[i].ch >= 0) tiles[g[i].ch] = (ui_rect_t){ g[i].x, g[i].y, g[i].w, g[i].h };
         if (g[i].ch == L.sel_ch) sel = i;
     }
@@ -1364,6 +1367,9 @@ static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ?
  * that is not larger (a file from a board with more channels). */
 static int layout_fit(int layout)
 {
+    /* the 32 windows of a file from a smaller board are this board's 6x6:
+     * 36, not the 25 that are fewer */
+    if (layout == 32 && !layout_offered(32) && layout_offered(36)) return 36;
     int best = 0;
     for (int i = 0; i < ui_n_layouts; ++i)
         if (ui_layouts[i] <= layout && layout_offered(ui_layouts[i])) best = ui_layouts[i];
