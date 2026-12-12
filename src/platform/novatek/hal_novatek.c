@@ -198,7 +198,7 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
-    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder, up to 1280x720 (hdal-play's 3 MiB at 640x352) */
+    { HD_COMMON_MEM_ENC_REF_POOL, 28800 },  /* the zero channel's encoder, up to 1920x1080 (12800 KiB held 1280x720) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
@@ -1283,9 +1283,14 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
  * stays on its pictures). The encoder's reference frames come from
  * ENC_REF_POOL, sized for ZS_MAX_W x ZS_MAX_H.
  */
-#define ZS_MAX_W    1280
-#define ZS_MAX_H    720
-#define ZS_ALIGN    16
+/* The display's write-back is at most 1920x1080 (LCD310's WB_SIZE) and
+ * scales down only: asked for more than the screen, the stream's picture
+ * came out garbled (NT98332 board, 1920x1080 from a 1280x720 screen), so
+ * the screen's size bounds it too (zs_max). 8-aligned so 1080 lines are
+ * a size. The encoder itself takes more. */
+#define ZS_MAX_W    1920
+#define ZS_MAX_H    1080
+#define ZS_ALIGN    8
 #define ZS_GOP_S    2
 
 typedef struct {
@@ -1310,6 +1315,16 @@ static struct {
     char            refused[160];   /* the write-back refused: why, for the caps */
 } g_z = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
+/* The largest stream: the write-back's, and no larger than the screen. */
+static void zs_max(unsigned *w, unsigned *h)
+{
+    pthread_mutex_lock(&g_lock);
+    unsigned mw = g_mode.w, mh = g_mode.h;
+    pthread_mutex_unlock(&g_lock);
+    *w = mw && mw < ZS_MAX_W ? mw : ZS_MAX_W;
+    *h = mh && mh < ZS_MAX_H ? mh : ZS_MAX_H;
+}
+
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -1318,8 +1333,7 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->why = g_z.refused[0] ? g_z.refused : "";
     c->jpeg = 1;                    /* refused at the first picture: kvm.c encodes in software from then on */
     pthread_mutex_unlock(&g_z.lock);
-    c->max_w = ZS_MAX_W;
-    c->max_h = ZS_MAX_H;
+    zs_max(&c->max_w, &c->max_h);
     c->align = ZS_ALIGN;
     c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
 }
@@ -1532,9 +1546,12 @@ static int zs_enc_up(const hal_zero_cfg_t *cfg, char *why, size_t cap)
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
-    if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > ZS_MAX_W || cfg->h > ZS_MAX_H || cfg->w % ZS_ALIGN ||
+    unsigned mw, mh;
+    zs_max(&mw, &mh);
+    if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > mw || cfg->h > mh || cfg->w % ZS_ALIGN ||
         cfg->h % ZS_ALIGN || !cfg->fps || cfg->fps > 60 || !cfg->kbps) {
-        snprintf(why, cap, "at most %ux%u, each a multiple of %d, 1..60 fps, here", ZS_MAX_W, ZS_MAX_H, ZS_ALIGN);
+        snprintf(why, cap, "at most %ux%u (the screen's size), each a multiple of %d, 1..60 fps, here", mw, mh,
+                 ZS_ALIGN);
         return -1;
     }
     pthread_mutex_lock(&g_lock);
