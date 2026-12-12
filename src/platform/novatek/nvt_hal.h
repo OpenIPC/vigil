@@ -6,6 +6,9 @@
 /* The display planes' size (hal_init): the UI plane's and the tiles'. */
 unsigned nvt_plane_w(void);
 unsigned nvt_plane_h(void);
+/* UI point x,y on the screen: where the margins put the UI plane (the
+ * hardware cursor's place, which the display does not scale). */
+void nvt_ui_point(int x, int y, int *sx, int *sy);
 /* Old windows of moved tiles painted black when due (from the UI's flushes). */
 void nvt_stale_sweep(void);
 
