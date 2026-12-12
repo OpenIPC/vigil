@@ -2,13 +2,23 @@
 /* hal_ui_nvtfb.c — the UI layer on Novatek: LVGL drawing into the display's
  * GUI plane, /dev/fb1 (plane 1, ARGB8888, hal_novatek.c's display_init),
  * above the video plane. A tile is a hole: pixels of alpha 0, through
- * which the video plane shows. The pointer is LVGL's own (no cursor
- * plane is used yet: hal_ui_cursor_create declines). */
+ * which the video plane shows. The pointer is the display controller's
+ * hardware cursor (LCD300_IOC_SET_IOCURSOR on the same device): it is in
+ * neither plane, so the zero channel's picture does not carry it (the web
+ * console's viewer has its own) and it moves without LVGL redrawing.
+ * Sources for the cursor's ioctl: the command and its 64x64 4-bit image
+ * from OpenIPC/opennovatek's drivers/na51103/include/videoout/lcd300.h and
+ * flcd300-pip/flcd300_fb.c (the vendor's flcd300 alike); the argument is
+ * the kernel's struct fb_cursor and its FB_CUR_SET* flags, as in
+ * include/uapi/linux/fb.h, laid out at the kernel's word size. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -92,7 +102,264 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
     *opa = LV_OPA_TRANSP;
 }
 
-int  hal_ui_cursor_create(const uint32_t *argb, int w, int h) { (void)argb, (void)w, (void)h; return -1; }
-void hal_ui_cursor_move(int x, int y) { (void)x, (void)y; }
-void hal_ui_cursor_show(int on) { (void)on; }
-void hal_ui_cursor_delete(void) {}
+/* The display driver's cursor ioctl (opennovatek's and the vendor's
+ * flcd300: LCD300_IOC_SET_IOCURSOR). Its argument, despite the int in the
+ * command, is the kernel's struct fb_cursor as the kernel lays it out (72
+ * bytes on 32-bit ARM, 104 on AArch64), so userland of the kernel's width.
+ * The image: 64 x 64 at 4 bits a pixel, the first pixel in a byte's high
+ * nibble; value 0 transparent, k the colour map's entry k - 1 (15 at most).
+ * No hot spot: the place is the image's top left, as vigil's arrow's tip. */
+#define NVT_IOC_SET_IOCURSOR _IOW('g', 7, unsigned int)
+#define CUR_SETIMAGE 0x01
+#define CUR_SETPOS   0x02
+#define CUR_SETCMAP  0x08
+#define CUR_SIZE     64
+#define CUR_COLOURS  15
+
+typedef struct {
+    unsigned short set, enable, rop, pad;
+    unsigned long  mask;
+    unsigned short hot_x, hot_y;
+    struct {
+        unsigned int  dx, dy, width, height, fg_color, bg_color;
+        unsigned char depth;
+        unsigned long data;
+        struct {
+            unsigned int  start, len;
+            unsigned long red, green, blue, transp;
+        } cmap;
+    } image;
+} nvt_cursor_t;
+_Static_assert(sizeof(nvt_cursor_t) == (sizeof(long) == 8 ? 104 : 72), "struct fb_cursor's layout");
+
+/*
+ * The cursor's state, written by the callers (the mouse reader, the UI) and
+ * sent to the driver by a thread of its own: move and show only record the
+ * newest state and wake it, so they never wait on the driver while the
+ * input lock is held (hal_ui.h). The thread maps the UI point to the screen
+ * when it writes, so a margin change (nvt_cursor_remap) moves it too, and
+ * it tries a failed write again until the driver takes the newest state,
+ * at most once a retry period however often the mouse moves meanwhile.
+ * The condition variable runs on the monotonic clock: a clock set by the
+ * recorder must not stretch a retry's wait.
+ */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       thread;
+    int             running, stop;
+    int             done;           /* the thread has returned (or is about to) */
+    int             abandoned;      /* left in a stuck write at delete */
+    int             ux, uy;         /* in UI coordinates */
+    int             show;
+    int             dirty;          /* a state not yet written */
+} C = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+#define CUR_RETRY_MS 200            /* after a failed write */
+#define CUR_STOP_MS  1000           /* delete's wait for the final hide */
+
+/* now + ms on the monotonic clock, for pthread_cond_timedwait on C.cond */
+static struct timespec cur_deadline(long ms)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += ms % 1000 * 1000000L;
+    if (t.tv_nsec >= 1000000000L) t.tv_sec++, t.tv_nsec -= 1000000000L;
+    return t;
+}
+
+/* The place and the shown state, which every write sets (the driver turns
+ * the cursor on or off with each). */
+static int cursor_write(int ux, int uy, int show)
+{
+    int sx, sy;
+    nvt_ui_point(ux, uy, &sx, &sy);
+    nvt_cursor_t c;
+    memset(&c, 0, sizeof c);
+    c.set = CUR_SETPOS;
+    c.enable = (unsigned short)show;
+    c.image.dx = (unsigned)(sx < 0 ? 0 : sx);
+    c.image.dy = (unsigned)(sy < 0 ? 0 : sy);
+    return ioctl(F.fd, NVT_IOC_SET_IOCURSOR, &c);
+}
+
+static void *cursor_thread(void *arg)
+{
+    (void)arg;
+    int failed = 0, retry = 0;
+    pthread_mutex_lock(&C.lock);
+    for (;;) {
+        if (retry) {
+            /* after a failure only the period or the stop ends the wait:
+             * moves meanwhile coalesce into the one retry */
+            struct timespec t = cur_deadline(CUR_RETRY_MS);
+            while (!C.stop && pthread_cond_timedwait(&C.cond, &C.lock, &t) == 0) {}
+            C.dirty = 1;
+        }
+        while (!C.dirty && !C.stop) pthread_cond_wait(&C.cond, &C.lock);
+        if (C.abandoned) break;     /* woke after delete gave up: write nothing */
+        if (C.stop && !C.dirty) break;
+        int ux = C.ux, uy = C.uy, show = C.show, last = C.stop;
+        C.dirty = 0;
+        pthread_mutex_unlock(&C.lock);
+        int rc = cursor_write(ux, uy, show);
+        if (rc < 0 && last) /* reported whatever came before: the pointer may stay on screen */
+            fprintf(stderr, "%s: cursor: the final hide: %s\n", FB_DEV, strerror(errno));
+        else if (rc < 0 && !failed++)
+            fprintf(stderr, "%s: cursor: %s\n", FB_DEV, strerror(errno));
+        pthread_mutex_lock(&C.lock);
+        if (C.abandoned) break;     /* delete gave up on this write: no more */
+        if (rc == 0) failed = 0;
+        retry = rc < 0 && !last;
+        if (last) break;            /* the final hide went out (or is reported) */
+    }
+    C.done = 1;
+    pthread_cond_broadcast(&C.cond);
+    pthread_mutex_unlock(&C.lock);
+    return NULL;
+}
+
+int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
+{
+    if (F.fd < 0 || !argb || w <= 0 || h <= 0 || w > CUR_SIZE || h > CUR_SIZE || C.running || C.abandoned)
+        return -1;
+    /* the arrow's colours into the map, the first 15 kept and any further
+     * one drawn in its nearest (vigil's arrow has two) */
+    static uint8_t img[CUR_SIZE * CUR_SIZE / 2];
+    uint16_t red[CUR_COLOURS], green[CUR_COLOURS], blue[CUR_COLOURS];
+    uint32_t pal[CUR_COLOURS];
+    unsigned n = 0;
+    memset(img, 0, sizeof img);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            uint32_t p = argb[y * w + x];
+            if (p >> 24 < 0x80) continue;
+            p &= 0xffffff;
+            unsigned k = 0, best = 0;
+            long dbest = -1;
+            for (k = 0; k < n && pal[k] != p; ++k) {
+                long dr = (long)(p >> 16) - (long)(pal[k] >> 16), dg = (long)(p >> 8 & 0xff) - (long)(pal[k] >> 8 & 0xff),
+                     db = (long)(p & 0xff) - (long)(pal[k] & 0xff), d = dr * dr + dg * dg + db * db;
+                if (dbest < 0 || d < dbest) dbest = d, best = k;
+            }
+            if (k == n && n < CUR_COLOURS) pal[n++] = p;
+            else if (k == n) k = best;
+            uint8_t v = (uint8_t)(k + 1);
+            img[y * (CUR_SIZE / 2) + x / 2] |= x & 1 ? v : (uint8_t)(v << 4);
+        }
+    for (unsigned k = 0; k < n; ++k) {
+        red[k] = (uint16_t)(pal[k] >> 16);
+        green[k] = (uint16_t)(pal[k] >> 8 & 0xff);
+        blue[k] = (uint16_t)(pal[k] & 0xff);
+    }
+    nvt_cursor_t c;
+    memset(&c, 0, sizeof c);
+    c.set = CUR_SETIMAGE | CUR_SETCMAP;
+    c.image.width = c.image.height = CUR_SIZE;
+    c.image.depth = 4;
+    c.image.data = (unsigned long)(uintptr_t)img;
+    c.image.cmap.len = n;
+    c.image.cmap.red = (unsigned long)(uintptr_t)red;
+    c.image.cmap.green = (unsigned long)(uintptr_t)green;
+    c.image.cmap.blue = (unsigned long)(uintptr_t)blue;
+    /* Synchronous, before the thread: a driver without the cursor leaves the
+     * pointer to LVGL. */
+    int rc = n ? ioctl(F.fd, NVT_IOC_SET_IOCURSOR, &c) : -1;
+    if (rc == 0) rc = cursor_write((int)F.w / 2, (int)F.h / 2, 0);
+    if (rc) {
+        fprintf(stderr, "%s: no hardware cursor (%s): the pointer is drawn with the UI\n", FB_DEV, strerror(errno));
+        return -1;
+    }
+    /* the waits' deadlines are monotonic: without such a condition variable
+     * no thread, and the pointer stays LVGL's */
+    pthread_condattr_t ca;
+    int e = pthread_condattr_init(&ca);
+    if (!e) {
+        e = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        if (!e) e = pthread_cond_init(&C.cond, &ca);
+        pthread_condattr_destroy(&ca);
+    }
+    if (e) {
+        fprintf(stderr, "%s: cursor: no monotonic condition variable (%s): the pointer is drawn with the UI\n",
+                FB_DEV, strerror(e));
+        return -1;
+    }
+    pthread_mutex_lock(&C.lock);
+    C.ux = (int)F.w / 2;
+    C.uy = (int)F.h / 2;
+    C.show = 0;
+    C.dirty = 0;
+    C.stop = 0;
+    C.done = 0;
+    C.running = pthread_create(&C.thread, NULL, cursor_thread, NULL) == 0;
+    pthread_mutex_unlock(&C.lock);
+    if (!C.running) pthread_cond_destroy(&C.cond);
+    return C.running ? 0 : -1;
+}
+
+void hal_ui_cursor_move(int x, int y)
+{
+    pthread_mutex_lock(&C.lock);
+    if (C.running && (x != C.ux || y != C.uy)) {
+        C.ux = x;
+        C.uy = y;
+        C.dirty = 1;
+        pthread_cond_broadcast(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
+
+void hal_ui_cursor_show(int on)
+{
+    pthread_mutex_lock(&C.lock);
+    if (C.running && !on != !C.show) {
+        C.show = on != 0;
+        C.dirty = 1;
+        pthread_cond_broadcast(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
+
+/* The margins moved the UI plane (hal_novatek.c): the same UI point is
+ * somewhere else on the screen now. */
+void nvt_cursor_remap(void)
+{
+    pthread_mutex_lock(&C.lock);
+    if (C.running) {
+        C.dirty = 1;
+        pthread_cond_broadcast(&C.cond);
+    }
+    pthread_mutex_unlock(&C.lock);
+}
+
+/* Hidden: vigild gone, no pointer is left standing over the picture (the
+ * thread writes the hide last, and reports it if the driver refuses). The
+ * wait is bounded: a write stuck in the driver must not keep shutdown from
+ * closing the recordings. Such a thread is left detached; it touches only
+ * the cursor's state and the framebuffer, both kept, and writes no more. */
+void hal_ui_cursor_delete(void)
+{
+    pthread_mutex_lock(&C.lock);
+    if (!C.running) {
+        pthread_mutex_unlock(&C.lock);
+        return;
+    }
+    C.show = 0;
+    C.dirty = 1;
+    C.stop = 1;
+    pthread_cond_broadcast(&C.cond);
+    struct timespec t = cur_deadline(CUR_STOP_MS);
+    while (!C.done && pthread_cond_timedwait(&C.cond, &C.lock, &t) == 0) {}
+    int done = C.done;
+    if (!done) C.abandoned = 1;
+    C.running = 0;
+    pthread_mutex_unlock(&C.lock);
+    if (done) {
+        pthread_join(C.thread, NULL);
+        pthread_cond_destroy(&C.cond);
+    } else {
+        pthread_detach(C.thread);
+        fprintf(stderr, "%s: cursor: the driver didn't return in %d ms, not waiting\n", FB_DEV, CUR_STOP_MS);
+    }
+}
