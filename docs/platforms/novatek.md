@@ -32,8 +32,11 @@ display up at 1920x1080, 1280x720 or 1024x768, each at 60 Hz:
 refresh included) the UI's size (1280x720). The UI keeps its size: the GUI
 plane is the screen's and vigil scales the UI into it (bilinear, from a
 copy of what LVGL drew), the tiles and the hardware cursor mapped from the
-UI's coordinates; on a screen of another shape (1024x768) the UI keeps its
-own in the middle, black bars around; LCD310's own input scaler widened the ARGB8888 plane but did
+UI's coordinates; on a screen of another shape (1024x768) the UI is
+stretched over all of it, no bars (the Console maps a click over the whole
+picture); camera windows start and end on 4-pixel steps, as libhdal places
+the scaler's output, so scaled tiles meet at their dividers. LCD310's own
+input scaler widened the ARGB8888 plane but did
 not heighten it (an NT98332 at 1920x1080). The display is set up once a
 boot: another output mode takes effect after a restart of the board.
 
@@ -111,11 +114,11 @@ picture (`aspect_zoom`), or in fill its middle at the tile's shape
 (`aspect_crop`), enlarged into the window. A crop changed while the line
 runs is sent at once.
 
-**Margins** (`display.margin_*`): the UI plane is scaled into the
-output's inner rectangle by the display (`HD_VIDEOOUT_PARAM_FB_DIM` on
-plane 1), and the tiles' windows are placed in it. The video plane is not
-scaled the same way: in qemu-bench `FB_DIM` on plane 0 was taken and
-showed no effect.
+**Margins** (`display.margin_*`): vigil scales the UI into the output's
+inner rectangle itself, as it scales it to the screen (the GUI plane stays
+the screen's size, `nvt_ui_redraw`), and the tiles' windows are placed in
+the same rectangle, black around them. The display's own scaler is not
+used for either plane.
 
 Not yet:
 
