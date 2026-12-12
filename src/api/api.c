@@ -497,6 +497,12 @@ static cJSON *status_json(void)
     char host[64];
     host_get(host, sizeof host);
     cJSON_AddStringToObject(doc, "hostname", host);
+    /* display.video_aspect as the channels take it, for the web's Live */
+    {
+        vg_aspect_t how = channels_aspect();
+        cJSON_AddStringToObject(doc, "video_aspect",
+                                how == VG_ASPECT_FIT ? "fit" : how == VG_ASPECT_FILL ? "fill" : "stretch");
+    }
     cJSON_AddNumberToObject(doc, "uptime", (double)(mono() - g_t0));
     cJSON_AddNumberToObject(doc, "time", (double)time(NULL));
     cJSON *cfg = cJSON_AddObjectToObject(doc, "config");
@@ -606,6 +612,17 @@ static cJSON *status_json(void)
             cJSON_AddNumberToObject(x, "height", st.streams[k].height);
             cJSON_AddNumberToObject(x, "fps", st.streams[k].fps);
             cJSON_AddItemToArray(sa, x);
+        }
+        /* The camera's shape, [w, h] (its main stream's, as the screen
+         * shows a sub-stream), or null until known. */
+        if (st.aspect_w && st.aspect_h) {
+            cJSON *ar = cJSON_AddArrayToObject(o, "aspect");
+            if (ar) {
+                cJSON_AddItemToArray(ar, cJSON_CreateNumber(st.aspect_w));
+                cJSON_AddItemToArray(ar, cJSON_CreateNumber(st.aspect_h));
+            }
+        } else {
+            cJSON_AddNullToObject(o, "aspect");
         }
         /* The camera's sound while it arrives: {codec, rate, channels}, or null. */
         if (st.audio.codec != VG_AUDIO_NONE) {

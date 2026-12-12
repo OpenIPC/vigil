@@ -225,6 +225,10 @@ def decode_errors(path):
     return out.stderr.strip()
 
 
+# the digital zoom at 1x (app.js, VG.zoomable): an identity, which Live's
+# camera-shape transform follows (app.css), or nothing set yet
+DZ_NONE = ("none", "translate(0px, 0px)")
+
 # ---- Chrome over the DevTools protocol ------------------------------------------------------
 
 def find_chrome():
@@ -909,7 +913,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         after = c.js("%s.style.getPropertyValue('--dz')" % tile)
         check(before != after and "scale(2)" in (after or ""), "browser: zoom: dragged, the picture moves (%s -> %s)" % (before, after))
         c.js("%s.querySelector('.dzchip').click()" % tile)
-        check(c.js("%s.style.getPropertyValue('--dz')" % tile) == "none" and c.js("%s.querySelector('.dzchip').classList.contains('hidden')" % tile),
+        check(c.js("%s.style.getPropertyValue('--dz')" % tile) in DZ_NONE and c.js("%s.querySelector('.dzchip').classList.contains('hidden')" % tile),
               "browser: zoom: the chip is the whole picture again")
         # a touchpad's small steps add up (none is lost to the snap back at 1x)
         c.js("(() => { const t = %s, r = t.getBoundingClientRect();"
@@ -977,7 +981,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         pinch(80)
         split = c.js("JSON.stringify([getComputedStyle(document.querySelector('.grid .tile:not(.empty)')).touchAction,"
                      " document.querySelector('.grid .tile:not(.empty)').style.getPropertyValue('--dz') || 'none', visualViewport.scale])")
-        check(split and json.loads(split)[1] == "none" and json.loads(split)[2] == 1,
+        check(split and json.loads(split)[1] in DZ_NONE and json.loads(split)[2] == 1,
               "browser: touch: in a split a pinch zooms neither the tile nor the page (%s)" % split)
         c.call("Emulation.setTouchEmulationEnabled", enabled=False)
         # Menu after a long page scrolled to its end: Menu's cards at the top

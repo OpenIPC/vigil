@@ -209,6 +209,12 @@
   // a canvas made later is zoomed too. o.allowed(): whether it may zoom
   // now (on a touch screen: one camera only). A press that moved is not
   // a click on the tile.
+  // display.video_aspect (the status' video_aspect) on <body>, for the
+  // pictures that follow it in CSS (Playback's; Live's tiles set their own)
+  function aspectMark(s) {
+    const a = s && s.video_aspect;
+    if (a && document.body.dataset.aspect !== a) document.body.dataset.aspect = a;
+  }
   const DZ_MAX = 8, DZ_NOTCH = 3;
   VG.zoomable = function (el, o) {
     o = o || {};
@@ -229,7 +235,8 @@
       z.x = Math.min(0, Math.max(1 - s, x));
       z.y = Math.min(0, Math.max(1 - s, y));
       // percentages of the video's box, the tile's size
-      el.style.setProperty('--dz', s === 1 ? 'none' : 'translate(' + (z.x * 100) + '%, ' + (z.y * 100) + '%) scale(' + s + ')');
+      // (at 1x an identity, not 'none': Live puts the camera's shape after it, app.css)
+      el.style.setProperty('--dz', s === 1 ? 'translate(0px, 0px)' : 'translate(' + (z.x * 100) + '%, ' + (z.y * 100) + '%) scale(' + s + ')');
       chip.textContent = s.toFixed(1) + 'x';
       chip.classList.toggle('hidden', s < 1.05);
       el.classList.toggle('zoomed', s > 1);
@@ -420,6 +427,7 @@
       try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === 'status') {
         VG.status = m.data;
+        aspectMark(m.data);
         const host = document.getElementById('host');
         if (host) host.textContent = m.data.hostname || '';
       }
@@ -570,7 +578,7 @@
     started = true;
     statusWs();
     // The first status, before the WebSocket's.
-    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; VG.emit('status', s.data); document.getElementById('host').textContent = s.data.hostname || ''; } });
+    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; aspectMark(s.data); VG.emit('status', s.data); document.getElementById('host').textContent = s.data.hostname || ''; } });
     window.addEventListener('hashchange', route);
     route();
     for (const p of Object.values(VG.pages)) probe(p);

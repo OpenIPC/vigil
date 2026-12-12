@@ -991,13 +991,13 @@ names**: position (off or a tile corner), size (a step smaller in tiles
 under 400 pixels wide), background. **Status icons**: REC and Alarms
 (`display.rec_icon`, `display.alarm_icons`, switches, on by default), the
 corner, background. **Video**:
-`display.video_aspect`, Fit (the default: each picture at its camera's
-shape inside its tile or the full screen, black bars where the shapes
-differ, a sub-stream at its main stream's shape; see
-[architecture](architecture.md)), Stretch (the picture fills the tile,
-whatever its shape) or Fill (the picture keeps its shape and covers the
+`display.video_aspect`, Stretch (the default, as recorders show it: the
+whole picture fills its tile or the full screen, whatever its shape, not a
+pixel of border), Fit (each picture at its camera's shape inside its tile,
+black bars where the shapes differ, a sub-stream at its main stream's
+shape; see [architecture](architecture.md)) or Fill (the picture keeps its shape and covers the
 whole tile, what overflows cut off: the top and bottom of a 4:3 camera in a
-16:9 tile). **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
+16:9 tile); the web interface's Live page follows it. **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
 Alarm frame (`display.alert_frame`, off).
 Sizes are Small,
 Medium, Large and Extra large (Montserrat 14, 16, 20, 24, with the other

@@ -1537,6 +1537,7 @@ For example:
   "version": "0.1.0",
   "uptime": 3605,
   "time": 1795700819,
+  "video_aspect": "stretch",
   "config": { "generation": 7, "applied": 7 },
   "platform": { "name": "sigmastar", "display": true, "decoder": true,
                 "decoder_max_width": 2592, "decoder_max_height": 2592,
@@ -1551,6 +1552,7 @@ For example:
       "codec": "H.265", "width": 1920, "height": 1080, "fps": 25,
       "main_kbps": 4096, "sub_kbps": 0,
       "streams": [ { "codec": "H.265", "width": 1920, "height": 1080, "fps": 25 }, null ],
+      "aspect": [ 16, 9 ],
       "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
   ]
 }
@@ -1630,7 +1632,14 @@ until the stream says. `main_kbps` and `sub_kbps` are what each stream
 brings in, kbit/s of video averaged over 2 s (0 while it does not run);
 `streams` is each stream's own `codec`, `width`, `height` and `fps`,
 `[main, sub]`, shown on screen or not, `null` until it is known
-(Operation > Bitrate's resolutions);
+(Operation > Bitrate's resolutions); `video_aspect` (top level) is
+`display.video_aspect` as the live view takes it, `stretch` by default,
+which the web interface's Live page follows too; `aspect` is the camera's display
+aspect ratio, `[w, h]` from its main stream's size and SAR (`[4, 3]` for
+2592x1944), `null` until that stream has been seen: the screen shows a
+sub-stream at it whatever the sub-stream's own size (an 800x448 one of
+that camera is shown 4:3) in `fit` and `fill`, and so does the web
+interface's Live page;
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
 page shows their sum against. `audio` is the camera's sound while it

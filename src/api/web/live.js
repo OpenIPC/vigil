@@ -540,15 +540,54 @@
       t.player.onSoftFail = softFailed;
       video.addEventListener('playing', () => { t.playing = true; t.why = ''; paint(t); });
       video.addEventListener('waiting', () => { /* a late picture: the next one comes */ });
+      // a new picture size (another stream), the software decoder's first picture
+      video.addEventListener('resize', () => arfix(t));
+      if (window.ResizeObserver) new ResizeObserver(() => arfix(t)).observe(t.el);
       return t;
+    }
+
+    // How pictures fill their tiles, as on the recorder's screen
+    // (display.video_aspect, the status' `video_aspect`): stretch (the
+    // default) the whole picture over the whole tile; fit at the camera's
+    // shape, bars around; fill at its shape covering the tile, cut off.
+    // An analog input always fills its tile (its picture is the decoder's,
+    // 1080N half its width, whose shape says nothing a tile should keep).
+    function how(c) {
+      if (c.kind === 'analog') return 'stretch';
+      const m = VG.status && VG.status.video_aspect;
+      return m === 'fit' || m === 'fill' ? m : 'stretch';
+    }
+
+    // In fit and fill, the camera's shape (the status' `aspect`, its main
+    // stream's, as the screen shows a sub-stream at): a stream coded at
+    // another shape (an 800x448 sub-stream of a 2592x1944 camera, a 704x576
+    // one of a 16:9 camera) shown at the camera's, not its own. A transform
+    // of the picture as the browser fits (covers) it, about the tile's
+    // middle, under the digital zoom's (app.css): the video's box stays the
+    // tile's.
+    function arfix(t) {
+      const c = chan(t.cam), a = c.aspect, mode = how(c);
+      const p = t.player, m = p && p.soft && p.canvas ? p.canvas : t.video;
+      const cw = m.videoWidth || m.width || 0, chh = m.videoHeight || m.height || 0;
+      const tw = t.el.clientWidth, th = t.el.clientHeight;
+      let v = '';
+      if (mode !== 'stretch' && Array.isArray(a) && a[0] > 0 && a[1] > 0 && cw > 0 && chh > 0 && tw > 0 && th > 0) {
+        const wide = (r) => (mode === 'fit' ? r > tw / th : r < tw / th);
+        const fit = (r) => (wide(r) ? [tw, tw / r] : [th * r, th]);
+        const [w0, h0] = fit(cw / chh), [w1, h1] = fit(a[0] / a[1]);
+        const sx = w1 / w0, sy = h1 / h0;
+        if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01)
+          v = 'translate(' + ((1 - sx) * 50) + '%, ' + ((1 - sy) * 50) + '%) scale(' + sx + ', ' + sy + ')';
+      }
+      if (t.arfix !== v) { t.arfix = v; t.el.style.setProperty('--arfix', v || 'translate(0px, 0px)'); }
     }
 
     function paint(t) {
       const c = chan(t.cam);
-      // An analog input fills its tile, as on the recorder's screen and the
-      // stock DVRs' pages: its picture is the decoder's (1080N half its
-      // width), whose shape says nothing a tile should keep.
-      t.el.classList.toggle('fill', c.kind === 'analog');
+      arfix(t);
+      // stretched, fitted or covering, as the recorder's screen (how)
+      t.el.classList.toggle('fill', how(c) === 'stretch');
+      t.el.classList.toggle('cover', how(c) === 'fill');
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
       if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', 'Recording')));

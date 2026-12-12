@@ -945,14 +945,15 @@ display:
   # view's tiles fill it at every size. The web interface keeps its own.
   # 70..100, default 80.
   ui_scale: 80
-  # Video aspect: fit: each picture keeps its shape inside its tile or the
-  # full screen, with black bars where the shapes differ; a sub-stream
-  # (704x576, 352x288, ...) is shown at its main stream's shape. stretch: the
-  # picture fills the tile, whatever its shape. fill: the picture keeps its
-  # shape and covers the whole tile, what overflows cut off (a 4:3 camera in a
-  # 16:9 tile loses a strip at the top and at the bottom). One of: fit,
-  # stretch, fill. Default fit.
-  video_aspect: fit
+  # Video aspect: stretch (the default, as recorders show it): the whole
+  # picture fills its tile or the full screen, whatever its shape, no bars.
+  # fit: each picture keeps its shape, with black bars where the shapes
+  # differ; a sub-stream (704x576, 800x448, ...) is shown at its main stream's
+  # shape. fill: the picture keeps its shape and covers the whole tile, what
+  # overflows cut off (a 4:3 camera in a 16:9 tile loses a strip at the top
+  # and at the bottom). The web interface's Live page follows it. One of: fit,
+  # stretch, fill. Default stretch.
+  video_aspect: stretch
   # Clock: Where the date and time are on the live view; their format is
   # ui.date_format and ui.time_format. One of: off, top-left, top-center,
   # top-right, bottom-left, bottom-center, bottom-right. Default top-right.

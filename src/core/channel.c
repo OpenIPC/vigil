@@ -189,6 +189,9 @@ struct channel {
      * changes. */
     vg_stream_info_t main_info;
     int             main_known;
+    /* The camera's shape from it (aspect_of_stream: w << 32 | h, 0
+     * unknown), for channels_status without the decoder's lock. */
+    _Atomic uint64_t cam_aspect;
     vg_ratio_t      aspect;         /* what the platform was told ... */
     vg_aspect_t     aspect_how;
     int             aspect_told;    /* ... if anything yet */
@@ -363,6 +366,9 @@ void channels_status(int idx, channel_status_t *st)
         st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
         st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
+        uint64_t ca = atomic_load(&c->cam_aspect);
+        st->aspect_w = (unsigned)(ca >> 32);
+        st->aspect_h = (unsigned)ca;
         for (int i = 0; i < S_N; ++i) {
             const sess_t *si = &c->s[i];
             if (i == S_SUB && !sub_up) continue;
@@ -599,6 +605,8 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
         pthread_mutex_lock(c->dec_lock);
         c->main_info = s->norm.info;
         c->main_known = 1;
+        vg_ratio_t a = aspect_of_stream(&c->main_info);
+        atomic_store(&c->cam_aspect, (uint64_t)a.w << 32 | a.h);
         aspect_update(c);
         pthread_mutex_unlock(c->dec_lock);
     }
