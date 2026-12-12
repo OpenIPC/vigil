@@ -5,7 +5,12 @@
  * which the video plane shows. The pointer is the display controller's
  * hardware cursor (LCD300_IOC_SET_IOCURSOR on the same device): it is in
  * neither plane, so the zero channel's picture does not carry it (the web
- * console's viewer has its own) and it moves without LVGL redrawing. */
+ * console's viewer has its own) and it moves without LVGL redrawing.
+ * Sources for the cursor's ioctl: the command and its 64x64 4-bit image
+ * from OpenIPC/opennovatek's drivers/na51103/include/videoout/lcd300.h and
+ * flcd300-pip/flcd300_fb.c (the vendor's flcd300 alike); the argument is
+ * the kernel's struct fb_cursor and its FB_CUR_SET* flags, as in
+ * include/uapi/linux/fb.h, laid out at the kernel's word size. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
