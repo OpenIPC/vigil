@@ -591,26 +591,31 @@ void hal_shutdown(void)
  * an 8-pixel black strip by every divider on an NT98332. */
 static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
 {
-    vg_rect_t r = c->tile, src = { 0, 0, (int)c->w, (int)c->h };
+    /* The tile on the screen first, then the picture's shape in it: the
+     * UI's mapping can scale x and y differently (1280x720 stretched over
+     * 1024x768), and a window fitted or cropped before it would come out
+     * squashed (a 4:3 picture square). */
+    vg_rect_t t = c->tile;
+    if (ui_mapped()) {
+        vg_rect_t in = ui_rect();
+        t = overscan_map(&t, g_uw, g_uh, &in, 2);
+    }
+    vg_rect_t r = t, src = { 0, 0, (int)c->w, (int)c->h };
     vg_ratio_t a = c->ar_w && c->ar_h ? (vg_ratio_t){ c->ar_w, c->ar_h } : (vg_ratio_t){ c->w, c->h };
     *crop = (vg_rect_t){ 0 };
     if (c->how == VG_ASPECT_FILL && c->w) {
-        src = aspect_crop(c->w, c->h, a, (unsigned)c->tile.w, (unsigned)c->tile.h, 8);
+        src = aspect_crop(c->w, c->h, a, (unsigned)t.w, (unsigned)t.h, 8);
     } else if (c->how != VG_ASPECT_STRETCH && a.w && a.h) {
-        r = aspect_fit(&c->tile, a, 16);
+        r = aspect_fit(&t, a, 4);
     }
     if (aspect_zoomed(&c->zoom) && c->w) {
         vg_rect_t zw, zs;
-        if (aspect_zoom(&c->tile, &r, &src, &c->zoom, 8, &zw, &zs)) {
+        if (aspect_zoom(&t, &r, &src, &c->zoom, 8, &zw, &zs)) {
             r = zw;
             src = zs;
         }
     }
     if (c->w && (src.x || src.y || src.w != (int)c->w || src.h != (int)c->h)) *crop = src;
-    if (ui_mapped()) {
-        vg_rect_t in = ui_rect();
-        r = overscan_map(&r, g_uw, g_uh, &in, 2);
-    }
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
     if ((unsigned)(r.x + r.w) > g_pw) r.w = (int)g_pw - r.x;
