@@ -926,6 +926,7 @@ int hal_display_set_margins(const vg_margins_t *m)
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
+    nvt_cursor_remap();
     return 0;
 }
 
