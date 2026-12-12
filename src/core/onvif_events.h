@@ -99,4 +99,8 @@ void onvif_ev_join(onvif_ev_t *w);
  * are not tried (a camera on 127.0.0.1 would find vigild itself). */
 void onvif_ev_set_self_port(int port);
 
+/* Whether an event's Source items ("Name=Value;...") name another channel
+ * of its device: a value among `others` and none among `mine`. */
+int onvif_ev_source_other(const char *items, char mine[][64], int nmine, char others[][64], int nothers);
+
 #endif /* ONVIF_EVENTS_H */

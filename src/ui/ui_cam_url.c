@@ -75,6 +75,7 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
     if (f->onvif_path[0] || f->onvif_port) {
         m->kind = UI_MANUAL_ONVIF;
         m->port = f->onvif_port > 0 ? f->onvif_port : 80;
+        m->dev_channel = f->channel + 1;          /* the device's channel it was added as */
     } else {
         m->kind = UI_MANUAL_RTSP;
     }

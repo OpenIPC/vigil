@@ -41,6 +41,8 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "disc_proto.h"
+#include "detect.h"
+#include "ptz.h"
 #include "mp4.h"
 #include "link_stats.h"
 #include "net.h"
@@ -3422,6 +3424,35 @@ static void test_channel_rec_word(void)
 }
 
 /* ---- NETIP: the camera's quirks, the stream on screen -------------------------------- */
+
+/* An ONVIF device's channels are its video sources: a channel's profiles,
+ * and the PTZ and analytics configuration it uses, are its own source's --
+ * never the device's first profile, which is another lens's on a camera with
+ * several (and listed whether or not a sub-stream is on). */
+static void test_onvif_channel_profiles(void)
+{
+#define P(tok, src, extra) "<trt:Profiles token=\"" tok "\"><tt:VideoSourceConfiguration token=\"c" src "\">" \
+    "<tt:SourceToken>" src "</tt:SourceToken></tt:VideoSourceConfiguration>" extra "</trt:Profiles>"
+    static const char x[] = "<trt:GetProfilesResponse>"
+        P("PROFILE_000", "V_SRC_000", "<tt:VideoAnalyticsConfiguration token=\"VAC0\"/>")
+        P("PROFILE_002", "V_SRC_001", "<tt:VideoAnalyticsConfiguration token=\"VAC1\"/>")
+        P("PROFILE_004", "V_SRC_002", "<tt:PTZConfiguration token=\"pz\"><tt:NodeToken>N</tt:NodeToken>"
+                                      "</tt:PTZConfiguration>")
+        "</trt:GetProfilesResponse>";
+#undef P
+    char tok[2][64], prof[64], vs[64], node[64], vac[64];
+    int nch = 0;
+    CHECK(disc_onvif_channel_profiles(x, sizeof x - 1, 2, tok, &nch) == 1 && !strcmp(tok[0], "PROFILE_004") && nch == 3,
+          "channel 2: its source's profile (%s), 3 channels (%d)", tok[0], nch);
+    CHECK(disc_onvif_channel_profiles(x, sizeof x - 1, 3, tok, NULL) == 0, "no channel 3");
+    CHECK(ptz_onvif_profile(x, sizeof x - 1, 1, prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "PROFILE_004") &&
+          !strcmp(vs, "V_SRC_001") && !strcmp(node, "N"),
+          "PTZ on channel 1: the device's head, channel 1's source focused (%s %s %s)", prof, vs, node);
+    CHECK(ptz_onvif_profile(x, sizeof x - 1, 3, prof, vs, node, sizeof prof) < 0, "PTZ: no channel 3, no profile");
+    CHECK(det_onvif_vac(x, sizeof x - 1, 1, vac, sizeof vac) == 0 && !strcmp(vac, "VAC1"),
+          "detection on channel 1: its own analytics (%s)", vac);
+    CHECK(det_onvif_vac(x, sizeof x - 1, 2, vac, sizeof vac) < 0, "detection on channel 2: none, never channel 0's");
+}
 
 static void test_netip_title_parse(void)
 {
@@ -7468,6 +7499,7 @@ int main(int argc, char **argv)
     test_channel_rec_word();
     test_netip_title_parse();
     test_netip_server_proto();
+    test_onvif_channel_profiles();
     test_netip_ctl();
     test_channel_stream_states();
     test_camera_slots();

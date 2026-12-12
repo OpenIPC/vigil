@@ -12,7 +12,9 @@
  *   host, port the camera (port 0: the protocol's own, cam_default_port)
  *   user, password   one login for everything vigil asks of the camera
  *   channel    NETIP, Dahua and Hikvision: the device's channel (an NVR's
- *              or an encoder's input); capture: the local input
+ *              or an encoder's input, a multi-sensor camera's picture);
+ *              rtsp: the same channel's ONVIF profiles (snapshot, PTZ,
+ *              detection, settings); capture: the local input
  *   stream     NETIP, Dahua and Hikvision: "main" or "sub", the stream of
  *              `channel` taken as this camera's main stream ("" is "main")
  *   path       RTSP: the request path and query of the main stream

@@ -2279,7 +2279,24 @@ above) and `name` are optional. Without a `name`, a camera added over NETIP
 itself (it is asked for its ChannelTitle; `""` when it does not say, and
 the channel then shows the title it gives when it connects); any other,
 the device's name. A channel with a camera is refused unless `replace`; a
-device already on a channel is refused.
+device whose first channel is already on a channel is refused.
+
+A device with several channels -- an NVR's or encoder's inputs, a
+multi-sensor camera's pictures -- brings all of them: its first on channel n,
+each other on the next empty channel, so every one is recorded. Its channels
+are the most its search answers say (NETIP's `ChannelNum`) or, over ONVIF,
+its video sources (each profile's `SourceToken`, in the order they appear; a
+device that names none is one channel, though a channel asked for by number
+then takes its profiles two at a time). The one result says where they all
+went and which were not added, and why; channels already on a channel are
+left where they are. A refused login, or a device that stops answering, ends
+it; a channel the device no longer has is `nochannel`.
+
+Over ONVIF a camera's `channel` also picks its snapshot, PTZ, detection and
+settings profiles, and its events: on a device with several channels each
+camera takes only the events whose source names its own channel (its
+profiles, video source or their configurations); events naming no channel
+(an alarm input) are every camera's.
 
 A camera that discovery does not find (another subnet, a host name, a
 plain RTSP camera) is described by hand instead of `device`:
@@ -2519,11 +2536,12 @@ passwords count against the limit.
 
 ### `POST /api/v1/discovery/autoadd`
 
-`{"user": "admin", "password": "..."}`: every device found that is not on
-a channel goes to the next empty channel, in address order, with these
-credentials (one camera per device: for an NVR or DVR found this way, its
-first channel). The configuration is saved once, at the end; the results
-say which device went where.
+`{"user": "admin", "password": "..."}`: every channel of every device found
+that is not on a channel yet goes to the next empty channel, in address
+order, with these credentials -- all of an NVR's, a DVR's or a multi-sensor
+camera's channels, as `assign` adds them, and the ones still missing of a
+device already on a channel. The configuration is saved once, at the end;
+one result per device says where its channels went.
 
 ### `POST /api/v1/discovery/password`
 

@@ -484,6 +484,16 @@ static void test_events_parse(void)
 }
 
 /* Recording Search's arguments: KeepAliveTime, the event filter's topics. */
+static void test_events_channel(void)
+{
+    char mine[2][64] = { "V_SRC_001", "PROFILE_002" }, others[2][64] = { "V_SRC_000", "V_SRC_002" };
+    CHECK(onvif_ev_source_other("VideoSourceConfigurationToken=V_SRC_002;Rule=MyMotion;", mine, 2, others, 2),
+          "another lens's");
+    CHECK(!onvif_ev_source_other("VideoSourceConfigurationToken=V_SRC_001;", mine, 2, others, 2), "this lens's");
+    CHECK(!onvif_ev_source_other("InputToken=DI_0;", mine, 2, others, 2), "the device's: every channel's");
+    CHECK(!onvif_ev_source_other("", mine, 2, others, 2), "no source: every channel's");
+}
+
 static void test_search_args(void)
 {
     CHECK(onvif_duration("PT10S", 0) == 10 && onvif_duration("PT1M30S", 0) == 90 &&
@@ -520,6 +530,7 @@ int main(int argc, char **argv)
     test_digest();
     test_probe();
     test_events_parse();
+    test_events_channel();
     test_search_args();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

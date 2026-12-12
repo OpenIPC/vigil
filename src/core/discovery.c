@@ -256,12 +256,14 @@ static void device_key(const disc_device_t *d, char *out, size_t cap)
     snprintf(out, cap, "%s", d->mac[0] ? d->mac : d->ip);
 }
 
-static int channel_of(const vigil_config_t *c, const char *ip)
+/* The channel a camera at `ip` is on (on its device channel `dev_ch`;
+ * -1: any of them), or 0 */
+static int channel_of(const vigil_config_t *c, const char *ip, int dev_ch)
 {
     for (int i = 0; i < c->n_cameras; ++i) {
         char host[128];
         snprintf(host, sizeof host, "%s", c->cameras[i].addr.host);
-        if (host[0] && !strcmp(host, ip)) return i + 1;
+        if (host[0] && !strcmp(host, ip) && (dev_ch < 0 || c->cameras[i].addr.channel == dev_ch)) return i + 1;
     }
     return 0;
 }
@@ -271,7 +273,7 @@ int disc_device_channel(const disc_device_t *d)
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return 0;
     config_get(c);
-    int ch = d->ip[0] ? channel_of(c, d->ip) : 0;
+    int ch = d->ip[0] ? channel_of(c, d->ip, -1) : 0;
     free(c);
     return ch;
 }
@@ -809,7 +811,7 @@ static int ip_used(const char *ip, void *u)
         if (c->f[i].addr == v) return 1;
     for (int i = 0; i < c->ndev; ++i)
         if (!strcmp(c->dev[i].ip, ip)) return 1;
-    if (c->cfg && channel_of(c->cfg, ip)) return 1;
+    if (c->cfg && channel_of(c->cfg, ip, -1)) return 1;
     /* The loopback network always answers; no camera lives there but a
      * test's. */
     if (v >> 24 == 127) return 0;
@@ -1206,9 +1208,55 @@ static void onvif_from(cam_addr_t *a, const char *xaddr)
 
 static const char *onvif_xaddr(const disc_device_t *d) { return d->protos & DISC_ONVIF ? d->xaddr : ""; }
 
-/* The camera for `d` over `proto` (0: by preference); the protocol used. */
-static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *user, const char *pass,
-                            cam_addr_t *a, disc_rc_t *rc, char *err, size_t errcap, unsigned *tried)
+/* `a`, a device's channel 0 as disc_addr makes it, as its channel `dev_ch` */
+static void on_device_channel(cam_addr_t *a, int dev_ch)
+{
+    if (!dev_ch) return;
+    if (cam_is(a, "netip") || cam_is(a, "dahua") || cam_is(a, "hikvision")) {
+        a->channel = dev_ch;
+    } else if (cam_is(a, "rtsp") && strstr(a->path, "/cam/realmonitor?channel=1&")) {
+        snprintf(a->path, sizeof a->path, "/cam/realmonitor?channel=%d&subtype=0", dev_ch + 1);
+        snprintf(a->sub_path, sizeof a->sub_path, "/cam/realmonitor?channel=%d&subtype=1", dev_ch + 1);
+        a->channel = dev_ch;
+    }
+}
+
+/* How many channels `d` has over `proto`: the most its search answers said
+ * (an NVR's inputs, a multi-sensor camera's pictures) or, over ONVIF, what
+ * its media profiles name (`onvif_n`, disc_onvif_channel_profiles); one
+ * at least. */
+#define DEVICE_CHANNELS_MAX 64
+static int device_channels(const disc_device_t *d, unsigned proto, int onvif_n)
+{
+    int n = d->channels > 1 ? d->channels : 1;
+    if (proto == DISC_ONVIF && onvif_n > n) n = onvif_n;
+    return n < DEVICE_CHANNELS_MAX ? n : DEVICE_CHANNELS_MAX;
+}
+
+/* A failure that is the device's, not one channel's: asking its other
+ * channels would only fail the same way */
+static int device_failure(disc_rc_t rc)
+{
+    return rc == DISC_EAUTH || rc == DISC_ETIMEOUT || rc == DISC_EUNREACHABLE || rc == DISC_EINVAL;
+}
+
+/* The protocol a camera already added went over, for its device's other
+ * channels (0: by preference) */
+static unsigned camera_proto(const cam_addr_t *a)
+{
+    if (cam_is(a, "netip")) return DISC_NETIP;
+    if (cam_is(a, "dahua")) return DISC_DHIP;
+    if (cam_is(a, "hikvision")) return DISC_SADP;
+    if (cam_is(a, "rtsp") && strstr(a->path, "/cam/realmonitor?")) return DISC_DHIP;
+    if (cam_is(a, "rtsp") && (a->onvif_path[0] || a->onvif_port)) return DISC_ONVIF;
+    return 0;
+}
+
+/* The camera for `d`'s channel `dev_ch` over `proto` (0: by preference);
+ * the protocol used. Over ONVIF, *onvif_n (may be NULL) is how many
+ * channels its profiles name. */
+static unsigned device_addr(const disc_device_t *d, unsigned proto, int dev_ch, const char *user, const char *pass,
+                            cam_addr_t *a, disc_rc_t *rc, char *err, size_t errcap, unsigned *tried, int *onvif_n)
 {
     unsigned order[DISC_NPROTO];
     *tried = 0;
@@ -1226,8 +1274,9 @@ static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *
             break;
         }
         if (order[p] == DISC_ONVIF) {
-            *rc = disc_onvif_stream_uris(d, user, pass, 0, a, err, errcap);
+            *rc = disc_onvif_stream_uris_ex(d, user, pass, dev_ch, &g_stop, onvif_n, a, err, errcap);
         } else if (disc_addr(d, order[p], user, pass, a) == 0) {
+            on_device_channel(a, dev_ch);
             *rc = DISC_OK;
         } else {
             *rc = DISC_EINVAL;
@@ -1238,7 +1287,7 @@ static unsigned device_addr(const disc_device_t *d, unsigned proto, const char *
             onvif_from(a, onvif_xaddr(d));
             return order[p];
         }
-        if (*rc == DISC_EAUTH || *rc == DISC_EINVAL) break;
+        if (*rc == DISC_EAUTH || *rc == DISC_EINVAL || *rc == DISC_ENOCHANNEL) break;
     }
     return 0;
 }
@@ -1289,6 +1338,73 @@ static int first_empty(const vigil_config_t *c, int after)
     return 0;
 }
 
+static void appendf(char *buf, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void appendf(char *buf, size_t cap, const char *fmt, ...)
+{
+    size_t l = strlen(buf);
+    if (l + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf + l, cap - l, fmt, ap);
+    va_end(ap);
+}
+
+/* Device `d`'s channels from `dc0` on that are not on a channel yet -- an
+ * NVR's inputs, a multi-sensor camera's pictures -- each onto the first
+ * empty channel, into `*cams` (the cameras section, JSON text) and `c`.
+ * `proto` is the protocol its first went over, `onvif_n` what that said.
+ * The channels taken go into `where` (", 3, 4"), what was not into `notes`
+ * ("; its channel 3: ..."); *bad is the first failure. Returns how many
+ * were added. */
+static int add_more(vigil_config_t *c, const disc_device_t *d, unsigned proto, int onvif_n, const char *user,
+                    const char *pass, int dc0, char **cams, char *where, size_t wcap, char *notes, size_t ncap,
+                    disc_rc_t *bad)
+{
+    int added = 0;
+    for (int dc = dc0; dc < device_channels(d, proto, onvif_n) && !g_stop; ++dc) {
+        if (channel_of(c, d->ip, dc)) continue;
+        int at = first_empty(c, 0);
+        if (!at) {
+            appendf(notes, ncap, "; no empty channel for its channel %d", dc + 1);
+            if (*bad == DISC_OK) *bad = DISC_EINVAL;
+            break;
+        }
+        cam_addr_t a = { 0 };
+        disc_rc_t rc;
+        char e[96];
+        unsigned used;
+        job_msg("%s: its channel %d", d->ip, dc + 1);
+        device_addr(d, proto, dc, user, pass, &a, &rc, e, sizeof e, &used, NULL);
+        if (rc != DISC_OK) {
+            wipe(&a, sizeof a);
+            if (rc == DISC_ENOCHANNEL) break;           /* the device's last channel was the one before */
+            appendf(notes, ncap, "; its channel %d: %s", dc + 1, e);
+            if (*bad == DISC_OK) *bad = rc;
+            if (device_failure(rc)) break;
+            continue;
+        }
+        char name[32];
+        channel_name(d, NULL, &a, name, sizeof name);
+        char *t = disc_cameras_with(*cams, at, &a, name);
+        if (!t) {
+            wipe(&a, sizeof a);
+            appendf(notes, ncap, "; out of memory");
+            if (*bad == DISC_OK) *bad = DISC_EPROTO;
+            break;
+        }
+        wipe(*cams, strlen(*cams));
+        free(*cams);
+        *cams = t;
+        /* the channel is taken now, for first_empty */
+        if (at > c->n_cameras) c->n_cameras = at;
+        c->cameras[at - 1].addr = a;
+        wipe(&a, sizeof a);
+        appendf(where, wcap, ", %d", at);
+        ++added;
+    }
+    return added;
+}
+
 static void run_assign(job_args_t *a)
 {
     disc_result_t r = { 0 };
@@ -1310,7 +1426,7 @@ static void run_assign(job_args_t *a)
     }
     snprintf(r.ip, sizeof r.ip, "%s", d.ip);
     unsigned gen = config_get(c);
-    int on = channel_of(c, d.ip);
+    int on = channel_of(c, d.ip, 0);
     int ch = a->channel ? a->channel : first_empty(c, 0);
     if (on && on != ch) {
         r.rc = DISC_EINVAL;
@@ -1329,7 +1445,8 @@ static void run_assign(job_args_t *a)
     }
     r.channel = ch;
     job_msg("adding %s to channel %d", d.ip, ch);
-    device_addr(&d, a->proto, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto);
+    int onvif_n = 0;
+    device_addr(&d, a->proto, 0, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto, &onvif_n);
     if (r.rc != DISC_OK) goto out;
     char name[32];
     channel_name(&d, a->name, &addr, name, sizeof name);
@@ -1341,9 +1458,19 @@ static void run_assign(job_args_t *a)
         snprintf(r.msg, sizeof r.msg, "out of memory");
         goto out;
     }
+    /* And its other channels -- an NVR's inputs, a multi-sensor camera's
+     * pictures -- onto the empty channels, every one recorded. One result
+     * says where all of them went, and which did not. */
+    if (ch > c->n_cameras) c->n_cameras = ch;
+    c->cameras[ch - 1].addr = addr;
+    char where[96] = "", notes[160] = "";
+    disc_rc_t bad = DISC_OK;
+    add_more(c, &d, r.proto, onvif_n, a->user, a->pass, 1, &text, where, sizeof where, notes, sizeof notes, &bad);
     r.rc = save_cameras(text, gen, r.msg, sizeof r.msg);
     cam_addr_str(&addr, r.url, sizeof r.url);
-    if (r.rc == DISC_OK) snprintf(r.msg, sizeof r.msg, "added to channel %d", ch);
+    if (r.rc == DISC_OK)
+        snprintf(r.msg, sizeof r.msg, "added to channel %d%s%s%s", ch, where[0] ? "; its other channels to " : "",
+                 where[0] ? where + 2 : "", notes);
 out:
     job_result(0, &r);
     job_msg("%s", r.msg);
@@ -1366,50 +1493,81 @@ static void run_autoadd(job_args_t *a)
         goto out;
     }
     unsigned gen = config_get(c);
-    int n = disc_devices(list, DISC_MAX), k = 0, added = 0, ch = 0;
+    int n = disc_devices(list, DISC_MAX), k = 0, added = 0;
     cams = config_get_json("cameras", 0);
     for (int i = 0; i < n && !g_stop && cams; ++i) {
         disc_device_t *d = &list[i];
-        if (channel_of(c, d->ip)) continue;               /* on a channel already */
         disc_result_t r = { .done = 1 };
         device_key(d, r.key, sizeof r.key);
         snprintf(r.ip, sizeof r.ip, "%s", d->ip);
-        ch = first_empty(c, ch);
-        if (!ch) {
-            r.rc = DISC_EINVAL;
-            snprintf(r.msg, sizeof r.msg, "no empty channel left");
-            job_result(k++, &r);
-            continue;
-        }
         job_msg("%s", d->ip);
         job_progress(i * 100 / n);
-        cam_addr_t addr = { 0 };
-        char name[32];
-        device_addr(d, 0, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto);
-        if (r.rc == DISC_OK) {
-            channel_name(d, NULL, &addr, name, sizeof name);
-            char *t = disc_cameras_with(cams, ch, &addr, name);
-            if (t) {
-                wipe(cams, strlen(cams));
-                free(cams);
-                cams = t;
-                r.channel = ch;
-                cam_addr_str(&addr, r.url, sizeof r.url);
-                snprintf(r.msg, sizeof r.msg, "channel %d", ch);
-                /* the channel is taken now, for first_empty */
-                if (ch > c->n_cameras) c->n_cameras = ch;
-                c->cameras[ch - 1].addr = addr;
-                ++added;
-            } else {
-                r.rc = DISC_EPROTO;
-                snprintf(r.msg, sizeof r.msg, "out of memory");
-                --ch;
+        /* Every channel of it -- an NVR's inputs, a multi-sensor camera's
+         * pictures -- each onto a channel of its own; one result for the
+         * device, saying where they went */
+        unsigned proto = 0;
+        int onvif_n = 0, on = channel_of(c, d->ip, 0), first = 0;
+        char where[96] = "", notes[160] = "";
+        disc_rc_t bad = DISC_OK;
+        if (!first_empty(c, 0)) {
+            if (on) continue;                             /* on a channel, and nowhere for more */
+            r.rc = DISC_EINVAL;
+            snprintf(r.msg, sizeof r.msg, "no empty channel left");
+            if (k < DISC_JOB_MAX) job_result(k++, &r);
+            continue;
+        }
+        if (on) {
+            /* Its first channel is on one already: its others by the same
+             * protocol, which over ONVIF has to be asked how many it has */
+            proto = camera_proto(&c->cameras[on - 1].addr);
+            if (proto == DISC_ONVIF && d->channels <= 1) {
+                cam_addr_t probe = { 0 };
+                char e[96];
+                unsigned used;
+                device_addr(d, proto, 0, a->user, a->pass, &probe, &r.rc, e, sizeof e, &used, &onvif_n);
+                wipe(&probe, sizeof probe);
             }
         } else {
-            --ch;                                         /* the channel is still free */
+            cam_addr_t addr = { 0 };
+            char name[32];
+            device_addr(d, 0, 0, a->user, a->pass, &addr, &r.rc, r.msg, sizeof r.msg, &r.proto, &onvif_n);
+            if (r.rc != DISC_OK) {
+                wipe(&addr, sizeof addr);
+                if (k < DISC_JOB_MAX) job_result(k++, &r);
+                continue;
+            }
+            proto = r.proto;
+            first = first_empty(c, 0);
+            channel_name(d, NULL, &addr, name, sizeof name);
+            char *t = disc_cameras_with(cams, first, &addr, name);
+            if (!t) {
+                wipe(&addr, sizeof addr);
+                r.rc = DISC_EPROTO;
+                snprintf(r.msg, sizeof r.msg, "out of memory");
+                if (k < DISC_JOB_MAX) job_result(k++, &r);
+                continue;
+            }
+            wipe(cams, strlen(cams));
+            free(cams);
+            cams = t;
+            if (first > c->n_cameras) c->n_cameras = first;
+            c->cameras[first - 1].addr = addr;
+            cam_addr_str(&addr, r.url, sizeof r.url);
+            wipe(&addr, sizeof addr);
+            ++added;
         }
-        wipe(&addr, sizeof addr);
-        job_result(k++, &r);
+        int more = add_more(c, d, proto, onvif_n, a->user, a->pass, 1, &cams, where, sizeof where, notes,
+                            sizeof notes, &bad);
+        added += more;
+        if (on && !more && !notes[0]) continue;           /* nothing new on this device */
+        r.rc = first || more ? DISC_OK : bad;
+        r.channel = first ? first : more ? atoi(where + 2) : 0;
+        if (first)
+            snprintf(r.msg, sizeof r.msg, "channel %d%s%s%s", first, where[0] ? ", its other channels " : "",
+                     where[0] ? where + 2 : "", notes);
+        else
+            snprintf(r.msg, sizeof r.msg, "its other channels %s%s", where[0] ? where + 2 : "none", notes);
+        if (k < DISC_JOB_MAX) job_result(k++, &r);
     }
     if (added) {
         char err[96];
@@ -1426,7 +1584,7 @@ static void run_autoadd(job_args_t *a)
             goto out;
         }
     }
-    job_msg("%d added, %d not", added, k - added);
+    job_msg("%d added", added);
 out:
     if (cams) wipe(cams, strlen(cams));
     free(cams);
