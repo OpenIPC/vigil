@@ -68,8 +68,8 @@ static void test_sadp(void)
     CHECK(!strcmp(d.mac, "c0:56:e3:fe:42:92"), "mac %s", d.mac);
     CHECK(d.dhcp == 0 && d.http_port == 80 && d.sdk_port == 8000 && d.channels == 1 && !d.inactive,
           "dhcp %d http %d sdk %d ch %d", d.dhcp, d.http_port, d.sdk_port, d.channels);
-    CHECK(!strcmp(d.vendor, "Hikvision") && !strcmp(d.model, "DS-2CD2432F-IW") && !strcmp(d.name, "DS-2CD2432F-IW"),
-          "vendor %s model %s name %s", d.vendor, d.model, d.name);
+    CHECK(!strcmp(d.vendor, "Hikvision") && !strcmp(d.model, "DS-2CD2432F-IW") && !d.name[0],
+          "vendor %s model %s name '%s' (no DeviceName: no host name)", d.vendor, d.model, d.name);
     CHECK(!strcmp(d.serial, "DS-2CD2432F-IW20150126CCCH502126167") && !strcmp(d.version, "V5.2.5build 141201"),
           "serial %s version %s", d.serial, d.version);
     CHECK(d.protos == DISC_SADP, "protos %u", d.protos);

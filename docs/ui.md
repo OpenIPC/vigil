@@ -1887,14 +1887,20 @@ open; All protocols checks the four, or clears them when all were; the
 list shows "All protocols", the names checked or "No protocol" (then no
 Search), **Search**
 (its progress and how many have answered beside it), and a table of the
-devices found: the row's number, a check box, address, port, MAC, vendor
-and model (from the most preferred protocol that answered,
-`discovery.prefer`: NETIP, DHIP, ONVIF, SADP by default; a camera that
-answers NETIP and SADP is the NETIP camera), the protocols that answered, "New" or "On channel N" (the
-channel whose camera's host is that address), **Preview** and **Add
-to...**. **Show** (after Select all) narrows
+devices found: the row's number, a check box, address, port, MAC,
+**Vendor**, **Model** and **Hostname**, each its own column ("-" when the
+answers named none; the host name is what the search answer carries:
+NETIP's HostName, DHIP's MachineName, the ONVIF name scope, SADP's
+DeviceName), the protocols that answered, **Status**: "New", or the
+channel whose camera's host is that address as the Title window numbers
+it ("CH03"), **Preview** and **Add to...**. Vendor, model and host name
+come from one answer: NETIP or DHIP when the device answers either (they
+name its own make: an XM camera also runs a small SADP responder that
+says Hikvision and a DS-... model), else ONVIF or SADP, each pair in the
+order of `discovery.prefer` (NETIP, DHIP, ONVIF, SADP by default); SADP's
+fill no gaps in another protocol's. **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
-(as "On channel N" says), or shows **All**; the count beside it says "N
+(a channel in Status), or shows **All**; the count beside it says "N
 found, M shown", **Select all** checks the rows shown, and a device the
 filter hides is not checked. Devices show **as they answer**: the
 page polls the model's generation (`disc_gen`, moved by the core with each

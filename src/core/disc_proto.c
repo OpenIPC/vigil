@@ -821,11 +821,28 @@ static int rank_of(unsigned bits)
     return DISC_NPROTO;
 }
 
+/* NETIP and DHIP name the device's own make; ONVIF and SADP are what a
+ * device may answer besides: XM cameras run a small SADP responder on
+ * 8000 that says "Hikvision" and a DS-... model. So for a device's
+ * identity (vendor, model, host name) those two come first whatever
+ * discovery.prefer says (the order among them and among the others is
+ * still the preference's); the protocol a camera is added with stays
+ * the preference's alone. */
+#define DISC_OWN (DISC_NETIP | DISC_DHIP)
+
+static int id_rank(unsigned bits)
+{
+    if (bits & DISC_OWN) return rank_of(bits & DISC_OWN);
+    int r = rank_of(bits);
+    return r < DISC_NPROTO ? DISC_NPROTO + r : 2 * DISC_NPROTO;
+}
+
 /* The answer `x`'s identity is from: its own, else the best it has. */
 static unsigned id_of(const disc_device_t *x)
 {
     if (x->id_proto) return x->id_proto;
-    int r = rank_of(x->protos);
+    unsigned bits = x->protos & DISC_OWN ? x->protos & DISC_OWN : x->protos;
+    int r = rank_of(bits);
     return r < DISC_NPROTO ? g_order[r] : 0;
 }
 
@@ -846,7 +863,11 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     /* Its vendor, model and name from the most preferred protocol that
      * answered: a later answer from a better one replaces them. */
     unsigned did = id_of(d), iid = id_of(in);
-    if (iid && (!did || rank_of(iid) < rank_of(did))) {
+    if (iid && (!did || id_rank(iid) < id_rank(did))) {
+        /* What SADP said goes with it: an answer that does not name a
+         * model (XM's NetCommon often has no DeviceType) must not leave
+         * the responder's DS-... one behind. */
+        if (did == DISC_SADP) d->vendor[0] = d->model[0] = d->name[0] = 0;
         /* XM's NetCommon names no vendor but "Xiongmai" (the parser's):
          * an ONVIF or DHIP vendor heard before stays, as one heard after
          * replaces it (below), whichever answers first. */
@@ -859,7 +880,13 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     } else if (!d->id_proto) {
         d->id_proto = did;
     }
-    FILL(mac); FILL(mask); FILL(gateway); FILL(vendor); FILL(model); FILL(name); FILL(serial);
+    /* SADP's vendor, model and name only for a device it names: they
+     * fill no gaps in another protocol's (Hikvision's own cameras answer
+     * ONVIF with all three). */
+    if (iid != DISC_SADP || d->id_proto == DISC_SADP) {
+        FILL(vendor); FILL(model); FILL(name);
+    }
+    FILL(mac); FILL(mask); FILL(gateway); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
     FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port);
     /* the most any protocol said: one that counts fewer inputs is not the

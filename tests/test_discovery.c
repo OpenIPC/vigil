@@ -427,6 +427,36 @@ static void test_devices(void)
                                       .model = "DS-2CD", .dhcp = -1 });
     CHECK(!strcmp(xo.vendor, "Acme") && !strcmp(xo.model, "Cam") && xo.id_proto == DISC_ONVIF,
           "ONVIF, then SADP: the ONVIF camera (%s)", xo.vendor);
+    /* An XM camera's own NETIP answer often has no DeviceType (no model)
+     * and its SADP responder says Hikvision, a DS-... model and a name:
+     * whichever answers first, the row is the XM camera's, with no model
+     * and no host name of SADP's (a field failure: "Xiongmai / DS-2CD...").
+     * The same for a Dahua camera answering SADP. */
+    for (int order = 0; order < 2; ++order) {
+        disc_device_t sa = { .ip = "10.0.0.11", .mac = "00:12:31:aa:bb:cc", .protos = DISC_SADP,
+                             .vendor = "Hikvision", .model = "DS-2CD2032-I", .name = "HIKCAM", .sdk_port = 8000,
+                             .dhcp = -1 };
+        disc_device_t xm = { .ip = "10.0.0.11", .mac = "00:12:31:aa:bb:cc", .protos = DISC_NETIP,
+                             .vendor = "Xiongmai", .name = "XM-Yard", .netip_port = 34567, .dhcp = -1 };
+        disc_device_t t[2];
+        int n = 0;
+        disc_table_add(t, &n, 2, order ? &sa : &xm);
+        disc_table_add(t, &n, 2, order ? &xm : &sa);
+        disc_table_add(t, &n, 2, &sa);              /* SADP heard again */
+        CHECK(n == 1 && !strcmp(t[0].vendor, "Xiongmai") && !t[0].model[0] && !strcmp(t[0].name, "XM-Yard") &&
+                  t[0].id_proto == DISC_NETIP && t[0].protos == (DISC_NETIP | DISC_SADP) && t[0].sdk_port == 8000,
+              "XM camera with SADP, %s first: '%s' '%s' '%s' id %u", order ? "SADP" : "NETIP", t[0].vendor,
+              t[0].model, t[0].name, t[0].id_proto);
+        disc_device_t dh = { .ip = "10.0.0.12", .protos = DISC_DHIP, .vendor = "Dahua", .model = "IPC-HFW1230S",
+                             .dhcp = -1 };
+        disc_device_t sb = sa;
+        snprintf(sb.ip, sizeof sb.ip, "10.0.0.12");
+        sb.mac[0] = 0;
+        disc_device_t m = order ? sb : dh;
+        disc_merge(&m, order ? &dh : &sb);
+        CHECK(!strcmp(m.vendor, "Dahua") && !strcmp(m.model, "IPC-HFW1230S") && !m.name[0] && m.id_proto == DISC_DHIP,
+              "Dahua camera with SADP, %s first: '%s' '%s' '%s'", order ? "SADP" : "DHIP", m.vendor, m.model, m.name);
+    }
     /* NETIP and DHIP of a camera, either order: DHIP's vendor (NETIP's
      * "Xiongmai" is no vendor), NETIP's model. */
     for (int order = 0; order < 2; ++order) {
@@ -552,10 +582,18 @@ static void test_devices(void)
           "prefer");
     CHECK(disc_set_prefer("netip,sadp,onvif,dhip") == 0 && disc_set_prefer("hikvision,dhip") == 0,
           "prefer with sadp");
-    /* A list that puts SADP first names a device by it. */
+    /* A list that puts SADP first adds a camera over it, but a NETIP
+     * camera is still named by NETIP: its SADP answer is a responder's. */
+    disc_set_prefer("sadp,onvif");
     disc_device_t h = { .ip = "10.0.0.8", .protos = DISC_NETIP, .vendor = "Xiongmai", .dhcp = -1 };
-    disc_merge(&h, &(disc_device_t){ .ip = "10.0.0.8", .protos = DISC_SADP, .vendor = "Hikvision", .dhcp = -1 });
-    CHECK(!strcmp(h.vendor, "Hikvision"), "sadp first: %s", h.vendor);
+    disc_merge(&h, &(disc_device_t){ .ip = "10.0.0.8", .protos = DISC_SADP, .vendor = "Hikvision",
+                                     .model = "DS-2CD", .dhcp = -1 });
+    CHECK(!strcmp(h.vendor, "Xiongmai") && !h.model[0] && h.id_proto == DISC_NETIP, "sadp first: %s %s", h.vendor,
+          h.model);
+    /* Between ONVIF and SADP, the list still decides. */
+    disc_device_t ho = { .ip = "10.0.0.9", .protos = DISC_ONVIF, .vendor = "Acme", .dhcp = -1 };
+    disc_merge(&ho, &(disc_device_t){ .ip = "10.0.0.9", .protos = DISC_SADP, .vendor = "Hikvision", .dhcp = -1 });
+    CHECK(!strcmp(ho.vendor, "Hikvision") && ho.id_proto == DISC_SADP, "sadp before onvif: %s", ho.vendor);
     disc_set_prefer("netip,dhip,onvif,sadp");
 }
 
