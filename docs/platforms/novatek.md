@@ -333,9 +333,10 @@ and a 1280x720 H.265 test picture):
 - the UI in the 2x2 view at 1280x720, and after a restart of the board at
   `display.output: 1920x1080@60`, the pointer on the display's cursor;
 - two cameras decoded into their tiles at once, H.264 640x360 with H.264
-  1280x720, and with H.265 1280x720, in their colours; before vigild
-  asked the decoder for no reduced copy, the 1280x720 tile stayed black
-  (`property 0x1 = 0x1010` / `0x1013`) and the display stopped;
+  1280x720, and with H.265 1280x720, in their colours. Before this
+  change the decoder was still asked for its reduced copy, and then the
+  1280x720 tile stayed black (`property 0x1 = 0x1010` / `0x1013`) and the
+  display stopped;
 - `GET /api/v1/channels/1/snapshot.jpg?source=nvr`: the tile's 640x360
   picture in its colours ("the display lends its frames");
 - the Console over its WebSocket: the screen with the tile's video under

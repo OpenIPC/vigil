@@ -234,11 +234,19 @@ static int hdal_base68(int fd, uintptr_t *base, unsigned long long *size)
  * should answer. */
 static int hdal_base(int fd, uintptr_t *base, unsigned long long *size)
 {
+    typedef int (*hdal_base_fn)(int, uintptr_t *, unsigned long long *);
 #if NVT_NA51068
-    return hdal_base68(fd, base, size) == 0 || hdal_base103(fd, base, size) == 0 ? 0 : -1;
+    hdal_base_fn first = hdal_base68, second = hdal_base103;
 #else
-    return hdal_base103(fd, base, size) == 0 || hdal_base68(fd, base, size) == 0 ? 0 : -1;
+    hdal_base_fn first = hdal_base103, second = hdal_base68;
 #endif
+    if (first(fd, base, size) == 0) return 0;
+    int err = errno;
+    if (second(fd, base, size) == 0) return 0;
+    /* The first layout's error is the one to report, unless the kernel did
+     * not know that command at all (then the second's says more). */
+    if (err != ENOTTY) errno = err;
+    return -1;
 }
 
 /* One block per pool, the units carving their buffers out of it: the
