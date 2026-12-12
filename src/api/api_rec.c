@@ -583,16 +583,25 @@ static int init_info(const uint8_t *init, size_t len, vg_stream_info_t *si)
 
 /* The camera's shape, for the web's player to fit or fill as the
  * recorder's own does (ui_play_bridge.c): a sub-stream's is its main
- * stream's, from the main recording near the time. 0:0 not known. */
+ * stream's, from the main recording holding the footage played (the later
+ * of the time asked and the sub-stream's first piece, so its keyframe
+ * does not move it back), else, as the recorder's player, the next main
+ * recording within a day (the sub-stream is often kept longer), else the
+ * sub-stream's own. 0:0 not known. */
 static vg_ratio_t rec_shape(rec_pool_t *p, int cam, int stream, uint64_t at, const rec_plan_t *pl)
 {
     vg_stream_info_t si, m;
     if (init_info(pl->init, pl->init_len, &si) < 0) return (vg_ratio_t){ 0, 0 };
     int have_main = 0;
     if (stream == 1) {
+        uint64_t t = pl->p[0].chunk_start_us + (uint64_t)pl->p[0].t_ms * 1000;
+        if (t < at) t = at;
         rec_plan_t mp;
         memset(&mp, 0, sizeof mp);
-        if (rec_q_plan(p, cam, 0, at, at + 86400ull * 1000000, 1, 1, &mp) == 0 && mp.n)
+        if (rec_q_plan(p, cam, 0, t, t + 1000000, 1, 0, &mp) == 0 && mp.n)
+            have_main = init_info(mp.init, mp.init_len, &m) == 0;
+        rec_plan_free(&mp);
+        if (!have_main && rec_q_plan(p, cam, 0, t, t + 86400ull * 1000000, 1, 1, &mp) == 0 && mp.n)
             have_main = init_info(mp.init, mp.init_len, &m) == 0;
         rec_plan_free(&mp);
     }

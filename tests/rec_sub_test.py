@@ -157,6 +157,10 @@ def run(vigild, data, secs, here, tmp, procs):
     # main stream's (1920x1080), as the recorder's player does
     check(h.get("X-Vigil-Aspect") == "fit" and h.get("X-Vigil-Shape") == "16:9",
           "init stream=sub: fit at the main stream's shape (%s %s)" % (h.get("X-Vigil-Aspect"), h.get("X-Vigil-Shape")))
+    # ... also inside the latest main fragment, which no later one follows
+    st, h, _ = api.call("GET", "/api/v1/record/init?camera=1&stream=sub&at=%.3f" % (t_now - 4))
+    check(st == 200 and h.get("X-Vigil-Shape") == "16:9",
+          "init stream=sub near the end: the main stream's shape (%s %s)" % (st, h.get("X-Vigil-Shape")))
     st, h, frag = api.call("GET", "/api/v1/record/fragments?camera=1&stream=sub&from=%.3f&count=4" % at)
     mse = os.path.join(tmp, "mse_sub.mp4")
     with open(mse, "wb") as f:

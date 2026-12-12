@@ -13,12 +13,13 @@
 Up to 16 channels. Channel *i* is shown through input port *i* of
 `MI_DISP` video layer 0, which the display scans out on HDMI and VGA at the
 same timing; its decoder is whichever `MI_VDEC` channel is free when it
-opens (see below). The picture goes into a window fitted inside the tile at
-the camera's display aspect ratio (a sub-stream at its main stream's; see
-[architecture](../architecture.md), "The picture's shape"), centred, with
-black bars in the rest of the tile (`display.video_aspect: stretch`: the
-whole tile), and the decoder shrinks it to about the window's size (below,
-"Picture geometry"). In `fill` the window is the whole tile, the decoder
+opens (see below). By default (`display.video_aspect: stretch`) the
+picture's window is the whole tile. In `fit` it is a window fitted inside
+the tile at the camera's display aspect ratio (a sub-stream at its main
+stream's; see [architecture](../architecture.md), "The picture's shape"),
+centred, with black bars in the rest of the tile. Either way the decoder
+shrinks the picture to about the window's size (below, "Picture
+geometry"). In `fill` the window is the whole tile, the decoder
 shrinks the picture to about the size that covers it, and the display's
 zoom-in window shows the middle of that (below).
 
@@ -133,9 +134,9 @@ OpenIPC/firmware#3181's image).
 ## Picture geometry
 
 Each tile is mapped from the UI's 1280x720 to the output's own size, edge by
-edge (`aspect_map`, even pixels), and the picture's window is fitted inside
-the mapped tile (`aspect_fit`), so on a 5:4 or 16:10 output, where the UI is
-stretched, the picture keeps its shape: a 16:9 camera full screen at
+edge (`aspect_map`, even pixels), and in `fit` the picture's window is
+fitted inside the mapped tile (`aspect_fit`), so on a 5:4 or 16:10 output,
+where the UI is stretched, the picture keeps its shape: a 16:9 camera full screen at
 1280x1024 is 1280x720 with bars above and below. What the SDK's modules do,
 read off them:
 
