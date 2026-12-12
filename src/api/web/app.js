@@ -199,6 +199,48 @@
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   };
+  // How a picture fills its box (a Live or Playback tile), as on the
+  // recorder's screen (display.video_aspect): 'stretch' the whole picture
+  // over the whole box; 'fit' at the camera's shape r (width / height),
+  // bars around; 'fill' at it covering the box, cut off. With r known the
+  // picture is stretched over its box (.fill) and --arfix, a transform under
+  // the digital zoom's (app.css), scales it to the camera's shape about the
+  // box's middle: a stream coded at another shape (an 800x448 sub-stream of
+  // a 2592x1944 camera) is shown at the camera's, and nothing is cut before
+  // the tile cuts it. The box stays the tile's, so the zoom's fractions still
+  // hold. r not known (0): the browser fits (covers) it at its own shape.
+  // The box is watched for its size until VG.aspectForget(box).
+  const arState = new WeakMap();
+  let arWatch = null;
+  function arApply(box, how, r) {
+    const bw = box.clientWidth, bh = box.clientHeight;
+    const keep = how === 'fit' || how === 'fill', known = keep && r > 0 && bw > 0 && bh > 0;
+    let v = '';
+    if (known) {
+      const wide = how === 'fit' ? r > bw / bh : r < bw / bh;
+      const sx = wide ? 1 : bh * r / bw, sy = wide ? bw / r / bh : 1;
+      if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005)
+        v = 'translate(' + ((1 - sx) * 50) + '%, ' + ((1 - sy) * 50) + '%) scale(' + sx + ', ' + sy + ')';
+    }
+    box.classList.toggle('fill', !keep || known);
+    box.classList.toggle('cover', keep && !known && how === 'fill');
+    const val = v || 'translate(0px, 0px)';
+    if (box.style.getPropertyValue('--arfix') !== val) box.style.setProperty('--arfix', val);
+  }
+  VG.aspectFix = function (box, how, r) {
+    arState.set(box, { how, r });
+    if (window.ResizeObserver) {
+      arWatch = arWatch || new ResizeObserver((es) => {
+        for (const e of es) { const st = arState.get(e.target); if (st) arApply(e.target, st.how, st.r); }
+      });
+      arWatch.observe(box);
+    }
+    arApply(box, how, r);
+  };
+  VG.aspectForget = function (box) {
+    if (arWatch) arWatch.unobserve(box);
+    arState.delete(box);
+  };
   // A video tile's digital zoom, as the screen's (ui_zoom.c), for Live
   // and Playback alike: the wheel zooms about the point under the
   // pointer, which stays there (3 notches double, up to 8x); dragged while
@@ -229,7 +271,8 @@
       z.x = Math.min(0, Math.max(1 - s, x));
       z.y = Math.min(0, Math.max(1 - s, y));
       // percentages of the video's box, the tile's size
-      el.style.setProperty('--dz', s === 1 ? 'none' : 'translate(' + (z.x * 100) + '%, ' + (z.y * 100) + '%) scale(' + s + ')');
+      // (at 1x an identity, not 'none': the camera's shape comes after it, app.css)
+      el.style.setProperty('--dz', s === 1 ? 'translate(0px, 0px)' : 'translate(' + (z.x * 100) + '%, ' + (z.y * 100) + '%) scale(' + s + ')');
       chip.textContent = s.toFixed(1) + 'x';
       chip.classList.toggle('hidden', s < 1.05);
       el.classList.toggle('zoomed', s > 1);

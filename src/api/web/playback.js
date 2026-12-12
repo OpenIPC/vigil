@@ -335,6 +335,11 @@
       if (my !== playGen) return;
       if (!r || !r.ok) { say(r ? (r.status === 404 ? 'No recording from here' : 'No video there (' + r.status + ')') : 'The recorder does not answer'); return; }
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
+      // stretched, fitted or covering as the recorder's player (app.js,
+      // VG.aspectFix): a sub-stream at its main stream's shape, the recorder
+      // says which (X-Vigil-Shape), Playback's own (no live status needed)
+      const shape = (r.headers.get('X-Vigil-Shape') || '').split(':').map(Number);
+      VG.aspectFix(holder, r.headers.get('X-Vigil-Aspect') || 'stretch', shape[0] > 0 && shape[1] > 0 ? shape[0] / shape[1] : 0);
       const mime = 'video/mp4; codecs="' + codecs + '"';
       const softOk = !playable(codecs) && codecName(codecs) === 'H.265' && await VG.hevcAvailable();
       if (my !== playGen) return;
@@ -483,7 +488,7 @@
       resume: () => { if (waitFrom == null) start(); },
       soft: () => soft,
       stream: () => cur.stream,
-      destroy: () => { stop = true; reset(); },
+      destroy: () => { stop = true; reset(); VG.aspectForget(holder); },
     });
     return T;
   }

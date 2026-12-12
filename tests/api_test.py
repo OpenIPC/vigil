@@ -735,6 +735,12 @@ def main():
                   "status: name, host, codec, size; no password")
             check(status["config"]["applied"] == status["config"]["generation"], "status: config applied")
             check(status["platform"]["max_in_kbps"] == 0 and "sub_kbps" in ch, "status: no rated bandwidth here; sub_kbps")
+            # the camera's shape from its main stream, here where nothing is
+            # decoded too (the web's Live fits a sub-stream at it)
+            ar = ch.get("aspect")
+            check(status.get("video_aspect") == "stretch" and isinstance(ar, list) and len(ar) == 2 and
+                  ar[0] > 0 and ar[0] * ch.get("height", 0) == ar[1] * ch["width"],
+                  "status: video_aspect stretch, the camera's shape %s (%sx%s)" % (ar, ch["width"], ch.get("height")))
 
         def bitrate():
             s, _, d = api.json("GET", "/api/v1/status")

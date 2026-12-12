@@ -189,6 +189,10 @@ struct channel {
      * changes. */
     vg_stream_info_t main_info;
     int             main_known;
+    /* The camera's shape from the main stream (aspect_of_stream: w << 32
+     * | h, 0 unknown), at its keyframes (on_au, decoded here or not), for
+     * channels_status without a lock. */
+    _Atomic uint64_t cam_aspect;
     vg_ratio_t      aspect;         /* what the platform was told ... */
     vg_aspect_t     aspect_how;
     int             aspect_told;    /* ... if anything yet */
@@ -363,6 +367,9 @@ void channels_status(int idx, channel_status_t *st)
         st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
         st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
+        uint64_t ca = atomic_load(&c->cam_aspect);
+        st->aspect_w = (unsigned)(ca >> 32);
+        st->aspect_h = (unsigned)ca;
         for (int i = 0; i < S_N; ++i) {
             const sess_t *si = &c->s[i];
             if (i == S_SUB && !sub_up) continue;
@@ -946,6 +953,12 @@ static void on_au(void *user, const vg_au_t *au)
         s->width = s->norm.info.width;
         s->height = s->norm.info.height;
         pthread_mutex_unlock(c->lock);
+        /* The camera's shape for the status (the web's Live): also where
+         * nothing is decoded here (dec_feed keeps the screen's own). */
+        if (s->id == S_MAIN) {
+            vg_ratio_t a = aspect_of_stream(&s->norm.info);
+            atomic_store(&c->cam_aspect, (uint64_t)a.w << 32 | a.h);
+        }
     }
     ++s->frames;
     if (c->store) {

@@ -1301,13 +1301,14 @@ static const schema_field_t display_fields[] = {
               "90, 80 or 70 (another number is taken as the nearest of them). Smaller leaves more of "
               "the screen to the video; the live view's tiles fill it at every size. The web "
               "interface keeps its own." },
-    { .key = "video_aspect", ENUM(config_display_t, video_aspect, video_aspects), .def_str = "fit", .live = 1,
+    { .key = "video_aspect", ENUM(config_display_t, video_aspect, video_aspects), .def_str = "stretch", .live = 1,
       .label = "Video aspect",
-      .help = "fit: each picture keeps its shape inside its tile or the full screen, with black bars "
-              "where the shapes differ; a sub-stream (704x576, 352x288, ...) is shown at its main "
-              "stream's shape. stretch: the picture fills the tile, whatever its shape. fill: the picture "
-              "keeps its shape and covers the whole tile, what overflows cut off (a 4:3 camera in a 16:9 "
-              "tile loses a strip at the top and at the bottom)." },
+      .help = "stretch (the default, as recorders show it): the whole picture fills its tile or the full "
+              "screen, whatever its shape, no bars. fit: each picture keeps its shape, with black bars "
+              "where the shapes differ; a sub-stream (704x576, 800x448, ...) is shown at its main "
+              "stream's shape. fill: the picture keeps its shape and covers the whole tile, what "
+              "overflows cut off (a 4:3 camera in a 16:9 tile loses a strip at the top and at the "
+              "bottom). The web interface's Live and Playback follow it." },
     { .key = "clock_position", ENUM(config_display_t, clock_position, clock_positions), .def_str = "top-right",
       .live = 1, .label = "Clock",
       .help = "Where the date and time are on the live view; their format is ui.date_format and "

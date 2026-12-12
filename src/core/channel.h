@@ -198,6 +198,10 @@ typedef struct {
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
     struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];
+    /* The camera's display aspect ratio: its main stream's (size and SAR,
+     * aspect_of_stream), which the screen shows a sub-stream at too; 0:0
+     * until the main stream's SPS has been seen. */
+    unsigned   aspect_w, aspect_h;
     /* The camera's sound (its main stream's), while it arrives (within the
      * last 3 s): codec VG_AUDIO_NONE when it has none, or audio is off. */
     vg_audio_info_t audio;

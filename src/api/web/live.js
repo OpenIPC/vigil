@@ -543,12 +543,24 @@
       return t;
     }
 
+    // How pictures fill their tiles, as on the recorder's screen
+    // (display.video_aspect, the status' `video_aspect`): stretch (the
+    // default) the whole picture over the whole tile; fit at the camera's
+    // shape, bars around; fill at its shape covering the tile, cut off.
+    // An analog input always fills its tile (its picture is the decoder's,
+    // 1080N half its width, whose shape says nothing a tile should keep).
+    function how(c) {
+      if (c.kind === 'analog') return 'stretch';
+      const m = VG.status && VG.status.video_aspect;
+      return m === 'fit' || m === 'fill' ? m : 'stretch';
+    }
+
     function paint(t) {
-      const c = chan(t.cam);
-      // An analog input fills its tile, as on the recorder's screen and the
-      // stock DVRs' pages: its picture is the decoder's (1080N half its
-      // width), whose shape says nothing a tile should keep.
-      t.el.classList.toggle('fill', c.kind === 'analog');
+      const c = chan(t.cam), a = c.aspect;
+      // stretched, fitted or covering, as the recorder's screen (how); in
+      // fit and fill at the camera's shape (the status' `aspect`, its main
+      // stream's, as the screen shows a sub-stream at), not the stream's own
+      VG.aspectFix(t.el, how(c), Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
       if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', 'Recording')));
@@ -642,7 +654,7 @@
     function build() {
       if (ptzStop) { ptzStop(); ptzStop = null; }
       talkStop();
-      for (const t of tiles) { t.player.reset(); if (t.panelClose) t.panelClose(); }
+      for (const t of tiles) { t.player.reset(); if (t.panelClose) t.panelClose(); VG.aspectForget(t.el); }
       tiles.length = 0;
       grid.textContent = '';
       builtCount = count();
@@ -1034,7 +1046,7 @@
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('keyup', onKeyUp);
       if (ws) ws.close();
-      for (const t of tiles) t.player.reset();
+      for (const t of tiles) { t.player.reset(); VG.aspectForget(t.el); }
     };
   }
 
