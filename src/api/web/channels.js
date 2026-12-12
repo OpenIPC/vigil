@@ -137,12 +137,13 @@
     const devBox = h('div.scroll');
     top.appendChild(devBox);
 
-    const COLS = [['#', null], ['', null], ['IP address', 'ip'], ['Port', 'port'], ['MAC', 'mac'], ['Vendor / model', 'model'],
-      ['Protocols', 'protocols'], ['Status', 'status'], ['Preview', null], ['', null]];
+    const COLS = [['#', null], ['', null], ['IP address', 'ip'], ['Port', 'port'], ['MAC', 'mac'], ['Vendor', 'vendor'],
+      ['Model', 'model'], ['Hostname', 'name'], ['Protocols', 'protocols'], ['Status', 'status'], ['Preview', null], ['', null]];
     const portOf = (d) => { const p = d.ports || {}; return p.netip || p.onvif || p.dhip || p.http || ''; };
     const ipNum = (ip) => String(ip || '').split('.').reduce((a, x) => a * 256 + (Number(x) || 0), 0);
     const key = {
-      ip: (d) => ipNum(d.ip), port: (d) => Number(portOf(d)) || 0, mac: (d) => d.mac || '', model: (d) => [d.vendor, d.model].join(' '),
+      ip: (d) => ipNum(d.ip), port: (d) => Number(portOf(d)) || 0, mac: (d) => d.mac || '',
+      vendor: (d) => (d.vendor || '').toLowerCase(), model: (d) => (d.model || '').toLowerCase(), name: (d) => (d.name || '').toLowerCase(),
       protocols: (d) => (d.protocols || []).join(','), status: (d) => (d.channel ? 'a' + String(d.channel).padStart(3, '0') : 'b'),
     };
     const shown = () => S.devs.filter((d) => S.show === 'all' || (S.show === 'new' ? !d.channel : !!d.channel))
@@ -168,9 +169,9 @@
           to.disabled = !!d.channel || !free.length;
           to.onchange = () => { if (to.value) assign([d], [Number(to.value)]); };
           return h('tr' + (d.answered === false ? '.dim' : ''), h('td', String(i + 1)), h('td', cb), h('td', d.ip), h('td', String(portOf(d))),
-            h('td', d.mac || ''), h('td', [d.vendor, d.model].filter(Boolean).join(' ') || d.name || ''),
+            h('td', d.mac || ''), h('td', d.vendor || '-'), h('td.cut', { title: d.model || '' }, d.model || '-'), h('td.cut', { title: d.name || '' }, d.name || '-'),
             h('td', (d.protocols || []).map((p) => PROTO_WORD[p] || p).join(', ')),
-            h('td', d.channel ? h('span.st-ok', 'On channel ' + d.channel) : d.answered === false ? h('span.muted', 'No answer') : 'New'),
+            h('td', d.channel ? h('span.st-ok', 'CH' + String(d.channel).padStart(2, '0')) : d.answered === false ? h('span.muted', 'No answer') : 'New'),
             h('td', h('button.icon-btn', { type: 'button', title: 'Preview ' + d.ip, on: { click: () => preview(d) } }, icon('camera'))), h('td', to));
         }))));
       }

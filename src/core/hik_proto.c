@@ -104,8 +104,10 @@ int hik_sadp_parse(const char *xml, size_t len, disc_device_t *d)
     if (text(xml, len, "Activated", v, sizeof v) == 0 && v[0] && !is_true(v)) d->inactive = 1;
     snprintf(d->vendor, sizeof d->vendor, "Hikvision");
     text(xml, len, "DeviceDescription", d->model, sizeof d->model);
-    if (text(xml, len, "DeviceName", d->name, sizeof d->name) < 0 || !d->name[0])
-        snprintf(d->name, sizeof d->name, "%s", d->model);
+    /* Only the name it was given: the Channels page shows it as the host
+     * name beside the model, and a channel's name falls back to the model
+     * by itself (device_name, discovery.c). */
+    if (text(xml, len, "DeviceName", d->name, sizeof d->name) < 0) d->name[0] = 0;
     text(xml, len, "DeviceSN", d->serial, sizeof d->serial);
     text(xml, len, "SoftwareVersion", d->version, sizeof d->version);
     text(xml, len, "Uuid", d->uuid, sizeof d->uuid);

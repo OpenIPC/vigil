@@ -704,8 +704,8 @@ static const ui_disc_dev_t k_ddev[] = {
       "IPC-HFW1230S", "Gate", UI_DISC_DHIP, 80, 0 },
     { "b4:c9:b9:8d:0a:1f", "192.168.1.175", "b4:c9:b9:8d:0a:1f", "255.255.255.0", "192.168.1.1", "OpenIPC",
       "SigmaStar", "ssc325de", UI_DISC_ONVIF | UI_DISC_NETIP, 34567, 0 },
-    { "00:12:31:00:00:22", "192.168.1.22", "00:12:31:00:00:22", "255.255.255.0", "192.168.1.1", "Xiongmai", "NVR",
-      "NVR-8", UI_DISC_NETIP, 34567, 0 },
+    { "00:12:31:00:00:22", "192.168.1.22", "00:12:31:00:00:22", "255.255.255.0", "192.168.1.1", "Xiongmai", "",
+      "warehouse-nvr-8-backup-east-wing-rack-2", UI_DISC_NETIP, 34567, 0 },
     { "e0:50:8b:00:00:01", "192.168.1.64", "e0:50:8b:00:00:01", "255.255.255.0", "192.168.1.1", "Acme",
       "DS-2CD", "Lobby", UI_DISC_ONVIF, 80, 0 },
 };
@@ -3412,7 +3412,9 @@ static void click_chan(int ch, int cell)
     click_at(x, y);
     run(50);
 }
-#define DEV_PREVIEW 8                   /* a device row's Preview column */
+#define DEV_MODEL 6                     /* a device row's Model column; Hostname after it */
+#define DEV_HOST 7
+#define DEV_PREVIEW 10                  /* a device row's Preview column */
 #define CH_NUM 0                        /* the number: a click checks the row */
 #define CH_TICK 1
 #define CH_OP 3                         /* edit; delete, or + on an empty channel */
@@ -4746,8 +4748,24 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(find("IP address  " LV_SYMBOL_UP, 0), "the address again");
     }
-    CHECK(find("5 found", 0) && find("192.168.1.108", 0) && find("On channel 1", 0) && find("New", 0) &&
+    CHECK(find("5 found", 0) && find("192.168.1.108", 0) && find("CH01", 0) && find("New", 0) &&
           find("NETIP, ONVIF", 0), "the devices found, with their protocols and status");
+    {
+        /* Vendor, model and host name each in its own column; a device
+         * without a model (XM's NETIP answer often names none) shows "-". */
+        lv_obj_t *dv = find("Dahua", 0), *dm = find("IPC-HFW1230S", 0), *dn = find("Gate", 0);
+        lv_area_t av, am, an;
+        if (dv && dm && dn) lv_obj_get_coords(dv, &av), lv_obj_get_coords(dm, &am), lv_obj_get_coords(dn, &an);
+        CHECK(find("Vendor", 0) && find("Model", 0) && find("Hostname", 0) && dv && dm && dn && av.x2 < am.x1 &&
+                  am.x2 < an.x1 && av.y1 == am.y1 && am.y1 == an.y1,
+              "vendor, model and host name: three cells of one row");
+        /* LVGL cuts a long label's own text with "...": the host name's
+         * start is what is left of it. */
+        lv_obj_t *nv = find("192.168.1.22", 0), *nr = nv ? lv_obj_get_parent(nv) : NULL;
+        const char *nm = nr ? lv_label_get_text(lv_obj_get_child(nr, DEV_MODEL)) : "";
+        const char *nh = nr ? lv_label_get_text(lv_obj_get_child(nr, DEV_HOST)) : "";
+        CHECK(!strcmp(nm, "-") && !strncmp(nh, "warehouse-nvr", 13), "no model: '%s'; a long host name: '%s'", nm, nh);
+    }
     lv_obj_t *dh = find("192.168.1.108", 0);
     int x, y;
     if (!dh) return;
@@ -4764,13 +4782,13 @@ static void test_channels_discovery(void)
         lv_dropdown_set_selected(show, 2);
         lv_obj_send_event(show, LV_EVENT_VALUE_CHANGED, NULL);
         run(100);
-        CHECK(find("5 found, 1 shown", 0) && find("On channel 1", 0) && !find("192.168.1.108", 0),
+        CHECK(find("5 found, 1 shown", 0) && find("CH01", 0) && !find("192.168.1.108", 0),
               "Show Added: the device on channel 1 only; the hidden one unchecked");
         shot("channels_show_added");
         lv_dropdown_set_selected(show, 1);
         lv_obj_send_event(show, LV_EVENT_VALUE_CHANGED, NULL);
         run(100);
-        CHECK(find("5 found, 4 shown", 0) && !find("On channel 1", 0) && find("192.168.1.108", 0),
+        CHECK(find("5 found, 4 shown", 0) && !find("CH01", 0) && find("192.168.1.108", 0),
               "Show Not added: the other four");
         click_text("Select all");
         run(100);
@@ -4782,7 +4800,7 @@ static void test_channels_discovery(void)
         lv_dropdown_set_selected(show, 0);
         lv_obj_send_event(show, LV_EVENT_VALUE_CHANGED, NULL);
         run(100);
-        CHECK(find("5 found", 0) && find("On channel 1", 0), "Show All");
+        CHECK(find("5 found", 0) && find("CH01", 0), "Show All");
     }
 
     /* Preview: a device's picture in a popup, fetched by the model with

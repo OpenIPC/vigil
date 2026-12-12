@@ -745,6 +745,26 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("[...document.querySelectorAll('.pane button')].some(b => /Test the buzzer/.test(b.textContent)) &&"
                      " !!document.querySelector('.row[data-path=\"alarm_actions.buzzer_secs\"]')", 10),
               "browser: Actions, the buzzer's test and alarm_actions")
+        # The devices found, in the screen's columns: a canned /discovery
+        # answer (an XM camera with no model and a long host name, one on
+        # channel 3), so the table shows without devices on the network.
+        c.js("location.hash = '#/settings/storage/schedule'")
+        c.js("(() => { VG._api = VG.api; VG.api = (m, p, b) => m === 'GET' && p === '/discovery' ? Promise.resolve({ ok: true, status: 200,"
+             " data: { running: false, count: 2, generation: 4242, devices: ["
+             " { device: '00:12:31:00:00:22', ip: '192.0.2.22', mac: '00:12:31:00:00:22', protocols: ['netip', 'sadp'],"
+             " vendor: 'Xiongmai', model: '', name: 'warehouse-nvr-8-backup-east-wing-rack-2', ports: { netip: 34567 }, answered: true },"
+             " { device: '3c:ef:8c:12:34:56', ip: '192.0.2.108', mac: '3c:ef:8c:12:34:56', protocols: ['dhip'], vendor: 'Dahua',"
+             " model: 'IPC-HFW1230S', name: 'Gate', ports: { http: 80 }, answered: true, channel: 3 } ] } }) : VG._api(m, p, b); })()")
+        c.js("location.hash = '#/settings/camera/channels'")
+        check(c.wait("!!document.querySelector('table.devs tbody tr')", 10), "browser: Channels shows the devices found")
+        heads = c.js("JSON.stringify([...document.querySelectorAll('table.devs th')].map(t => t.textContent.replace(/ [\u25b2\u25bc]$/, '')))")
+        check(json.loads(heads or "null") == (["#", "", "IP address", "Port", "MAC", "Vendor", "Model", "Hostname", "Protocols", "Status",
+                                   "Preview", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
+        rows = c.js("JSON.stringify([...document.querySelectorAll('table.devs tbody tr')].map(r => [...r.cells].slice(5, 10).map(t => t.textContent)))")
+        check(json.loads(rows or "null") == ([["Xiongmai", "-", "warehouse-nvr-8-backup-east-wing-rack-2", "NETIP, SADP", "New"],
+                                  ["Dahua", "IPC-HFW1230S", "Gate", "DHIP", "CH03"]]),
+              "browser: vendor, model, host name each its own; the channel as CH03 (%s)" % rows)
+        c.js("VG.api = VG._api")
         # Channels' tools, as the screen's (channels.js)
         c.js("location.hash = '#/settings/camera/channels'")
         check(c.wait("['Change IP...', 'Auto add all', 'Set password', 'Select all', 'Title', 'Reorder', 'Clear', 'Delete']"
