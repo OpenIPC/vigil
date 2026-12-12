@@ -148,6 +148,16 @@ def is_key(payload, h265):
     return t in (5, 7, 8)
 
 
+def report(text):
+    """What to print of a vigild's output that failed: from a sanitizer's
+    report if there is one (its location is at the top), else the tail."""
+    at = [i for i in (text.find("ERROR: AddressSanitizer"), text.find("runtime error:")) if i >= 0]
+    if at:
+        start = text.rfind("\n", 0, min(at)) + 1
+        return text[start:start + 20000]
+    return text[-4000:]
+
+
 def ffprobe(url, transport):
     r = subprocess.run(["ffprobe", "-v", "error", "-rtsp_transport", transport, "-show_entries",
                         "stream=codec_name,width,height", "-of", "csv=p=0", url],
@@ -179,7 +189,7 @@ def main():
             if not check(early is None and rc == 0, "the server's vigild ran to the end and stopped cleanly "
                          "(%s %s)" % ("exited early with" if early is not None else "exit", rc)):
                 try:
-                    print(open(os.path.join(tmp, "vigild.log")).read()[-4000:])
+                    print(report(open(os.path.join(tmp, "vigild.log")).read()))
                 except OSError:
                     pass
         shutil.rmtree(tmp, ignore_errors=True)
@@ -333,7 +343,7 @@ def run(vigild, data, tmp, procs):
     ok = check(r.returncode == 0, "the second vigild ran its 6 s and exited 0 (%d)" % r.returncode)
     if not check(rc.returncode == 0, "a second vigild records it over RTSP, and it decodes: %s" % rc.stdout.strip()) \
             or not ok:
-        print(r.stderr[-4000:])
+        print(report(r.stderr))
     log.flush()
     text = open(os.path.join(tmp, "vigild.log")).read()
     check("rtsp: 127.0.0.1 anna plays CH1 main over TCP" in text and "login failed from 127.0.0.1" in text,
