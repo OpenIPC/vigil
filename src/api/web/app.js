@@ -232,7 +232,7 @@
   // before nothing is measured again; the observer follows the box's size.
   VG.aspectFix = function (box, how, r) {
     const st = arState.get(box);
-    if (st && st.how === how && st.r === r) return;
+    if (st && st.how === how && st.r === r && window.ResizeObserver) return;   // else a repaint is the only resize
     arState.set(box, { how, r });
     if (!st && window.ResizeObserver) {
       arWatch = arWatch || new ResizeObserver((es) => {
