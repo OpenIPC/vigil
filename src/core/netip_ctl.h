@@ -42,6 +42,7 @@ typedef struct {
     int      fd;
     uint32_t session, seq;
     int      alive;                     /* keepalive interval, s (the login's AliveInterval) */
+    int      channels;                  /* the login's ChannelNum; 0: it did not say */
     time_t   last_sent;
     /* A message netip_ctl_drain has begun to drop: the header's bytes so
      * far, or (once whole) the body's bytes still to come. The next drain

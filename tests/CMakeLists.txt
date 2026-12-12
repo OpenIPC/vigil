@@ -251,6 +251,9 @@ if(Python3_FOUND)
     add_test(NAME discovery_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/discovery_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # A device with several channels added by hand: all of them, or the one asked for.
+    add_test(NAME manual_channels_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/manual_channels_test.py $<TARGET_FILE:vigild>)
     if(TARGET test_kvm)
       # The zero channel's web server end to end: logins, the WebSocket,
       # pictures (decoded with PIL when it is there) and input.

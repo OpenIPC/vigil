@@ -492,7 +492,7 @@
       const port = h('input', { type: 'number', min: 1, max: 65535, style: { width: '7em' } }), portHint = h('div.help');
       const u = h('input', { value: ed ? ed.user : user.value, autocomplete: 'off', spellcheck: 'false' });
       const p = h('input', { type: 'password', autocomplete: 'new-password', value: ed ? ed.password : pass.value });
-      const devch = h('input', { type: 'number', min: 1, max: 256, value: 1, style: { width: '5em' } });
+      const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: 'all', style: { width: '5em' } });
       const tr = h('select', [['auto', 'Auto'], ['dhip', 'DHIP'], ['dvrip', 'DVRIP']].map(([v, t]) => h('option', { value: v }, t)));
       const mainp = h('input', { placeholder: '/stream1', spellcheck: 'false' }), subp = h('input', { placeholder: 'optional', spellcheck: 'false' });
       const target = h('select');
@@ -505,7 +505,7 @@
       const en = h('input.switch', { type: 'checkbox' });
       en.checked = ed ? (S.cams[at] || {}).enabled !== false : true;
       const rows = {
-        devch: F.row('Device channel', h('span', devch, h('span.muted', '  of an NVR or DVR; 1 for a camera'))),
+        devch: F.row('Device channel', h('span', devch, h('span.muted', '  of an NVR or DVR; empty: all of a NETIP or ONVIF device\'s'))),
         tr: F.row('Transport', h('span', tr, h('span.muted', '  login and calls; video over DVRIP'))),
         main: F.row('Main stream', mainp), sub: F.row('Sub-stream', subp),
       };
@@ -548,7 +548,8 @@
       const result = h('span'), detail = h('div.help');
       const read = () => {
         const m = { protocol: kind(), address: host.value.trim(), port: Number(port.value) || undefined, user: u.value, password: p.value };
-        if (kind() !== 'rtsp') m.channel = Number(devch.value) || 1;
+        // empty: all its channels (NETIP, ONVIF), or 1 (the others, and an edit)
+        if (kind() !== 'rtsp' && (Number(devch.value) || ed)) m.channel = Number(devch.value) || 1;
         if (kind() === 'rtsp') { m.main = mainp.value; m.sub = subp.value; }
         if (kind() === 'dahua_tcp') m.transport = tr.value;
         if (ed) m.stored = at + 1;

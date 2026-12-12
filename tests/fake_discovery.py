@@ -181,7 +181,7 @@ class Device:
 
     # -- answers -------------------------------------------------------------
     def netcommon(self):
-        return {"BuildDate": "2024-01-01 00:00:00", "ChannelNum": 1, "DeviceType": 1,
+        return {"BuildDate": "2024-01-01 00:00:00", "ChannelNum": self.args.channels, "DeviceType": 1,
                 "GateWay": iphex(self.gw), "HostIP": iphex(self.ip), "HostName": self.name,
                 "HttpPort": 80, "MAC": self.mac, "MaxBps": 0, "MonMode": "TCP", "SN": "SN" + self.mac[-5:],
                 "SSLPort": 8443, "Submask": iphex(self.mask), "TCPMaxConn": 10, "TCPPort": self.tcp(0),
@@ -290,7 +290,7 @@ class NetipTcp(socketserver.BaseRequestHandler):
                 authed = js.get("UserName") == a.user and js.get("PassWord") == dev.netip_hash
                 log("netip tcp login %s" % ("ok" if authed else "REFUSED"))
                 self.request.sendall(netip_msg(1001, {"Ret": 100 if authed else 203, "SessionID": "0x%08X" % session,
-                                                      "AliveInterval": 20}, session))
+                                                      "AliveInterval": 20, "ChannelNum": a.channels}, session))
                 if not authed:
                     return
             elif msgid == 1042 and authed:
@@ -379,6 +379,13 @@ class OnvifHttp(Quiet):
         if action == "GetCapabilities":
             out = ("<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>http://%s:%d/onvif/media"
                    "</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>" % (dev.ip, dev.tcp(1)))
+        elif action == "GetProfiles" and dev.args.channels > 1:
+            # A video source a channel, each with a main and a sub profile.
+            out = "<trt:GetProfilesResponse>" + "".join(
+                '<trt:Profiles token="%s%d"><tt:Name>%s</tt:Name><tt:VideoSourceConfiguration token="VSC_%d">'
+                '<tt:Name>vs</tt:Name><tt:SourceToken>VS_%d</tt:SourceToken></tt:VideoSourceConfiguration>'
+                '</trt:Profiles>' % (kind, k, kind, k, k)
+                for k in range(dev.args.channels) for kind in ("main", "sub")) + "</trt:GetProfilesResponse>"
         elif action == "GetProfiles":
             out = ('<trt:GetProfilesResponse><trt:Profiles token="main" fixed="true"><tt:Name>main</tt:Name>'
                    '</trt:Profiles><trt:Profiles token="sub"><tt:Name>sub</tt:Name></trt:Profiles>'
@@ -475,6 +482,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--device", action="append", required=True, help="PROTOS@IP[/MAC]")
     ap.add_argument("--user", default="admin")
+    ap.add_argument("--channels", type=int, default=1,
+                    help="video channels: NETIP's ChannelNum, ONVIF's video sources (two profiles each)")
     ap.add_argument("--password", default="")
     ap.add_argument("--ports", default="34569,3702,37810", help="UDP ports: netip,onvif,dhip")
     ap.add_argument("--tcp-ports", default="34567,8899,8080", help="TCP ports: netip, onvif http, dahua http")

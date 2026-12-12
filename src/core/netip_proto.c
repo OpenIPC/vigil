@@ -132,6 +132,15 @@ size_t netip_pic_head(uint8_t out[16], unsigned width, unsigned height, const st
     return 16;
 }
 
+int netip_login_channels(const char *body, size_t len)
+{
+    cJSON *doc = body ? cJSON_ParseWithLength(body, len) : NULL;
+    const cJSON *n = cJSON_GetObjectItemCaseSensitive(doc, "ChannelNum");
+    double v = cJSON_IsNumber(n) ? n->valuedouble : cJSON_IsString(n) && n->valuestring[0] ? atof(n->valuestring) : 0;
+    cJSON_Delete(doc);
+    return v >= 1 && v <= 256 && v == (int)v ? (int)v : 0;
+}
+
 int netip_session_parse(const char *s, uint32_t *v)
 {
     if (!s || !*s) return -1;
