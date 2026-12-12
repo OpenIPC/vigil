@@ -2279,7 +2279,16 @@ above) and `name` are optional. Without a `name`, a camera added over NETIP
 itself (it is asked for its ChannelTitle; `""` when it does not say, and
 the channel then shows the title it gives when it connects); any other,
 the device's name. A channel with a camera is refused unless `replace`; a
-device already on a channel is refused.
+device whose first channel is already on a channel is refused.
+
+A device with several channels -- an NVR's or encoder's inputs, a
+multi-sensor camera's pictures -- brings all of them: its first on channel n,
+each other on the next empty channel, so every one is recorded. Its channels
+are what its search answer says (NETIP's `ChannelNum`) or, over ONVIF, its
+video sources (each profile's `SourceToken`, in the order they appear; a
+device that names none has its profiles two to a channel). The results list
+each channel added, or why one was not; channels already on a channel are
+left where they are.
 
 A camera that discovery does not find (another subnet, a host name, a
 plain RTSP camera) is described by hand instead of `device`:
@@ -2519,11 +2528,11 @@ passwords count against the limit.
 
 ### `POST /api/v1/discovery/autoadd`
 
-`{"user": "admin", "password": "..."}`: every device found that is not on
-a channel goes to the next empty channel, in address order, with these
-credentials (one camera per device: for an NVR or DVR found this way, its
-first channel). The configuration is saved once, at the end; the results
-say which device went where.
+`{"user": "admin", "password": "..."}`: every channel of every device found
+that is not on a channel yet goes to the next empty channel, in address
+order, with these credentials -- all of an NVR's, a DVR's or a multi-sensor
+camera's channels, as `assign` adds them. The configuration is saved once,
+at the end; the results say which channel went where.
 
 ### `POST /api/v1/discovery/password`
 

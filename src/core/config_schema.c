@@ -477,8 +477,9 @@ static const schema_field_t camera_fields[] = {
               "file it is sealed (enc:v1:..., docs/security.md)." },
     { .key = "channel", INT(config_camera_t, addr.channel), .def_int = 0, .min = 0, .max = 255, .live = 1,
       .label = "Channel",
-      .help = "NETIP, Dahua and Hikvision: the device's channel, counted from 0 (an NVR's or an encoder's inputs); "
-              "capture: the local input." },
+      .help = "NETIP, Dahua and Hikvision: the device's channel, counted from 0 (an NVR's or an encoder's inputs, "
+              "a multi-sensor camera's pictures); rtsp: the same channel's ONVIF profiles, for the snapshot, PTZ, "
+              "detection and settings; capture: the local input." },
     { .key = "stream", ENUM(config_camera_t, addr.stream, cam_streams), .def_str = "main", .live = 1,
       .label = "Stream",
       .help = "NETIP, Dahua and Hikvision: the channel's stream taken as this camera's main stream; sub leaves it "

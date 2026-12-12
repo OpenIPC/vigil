@@ -437,6 +437,69 @@ int disc_xml_attr(const char *xml, size_t len, const char *local, const char *at
     return -1;
 }
 
+#define ONVIF_SOURCES_MAX 64
+
+/* A profile's video source token (profile content [p, p+n)) into `out`, or "" */
+static void profile_source(const char *p, size_t n, char *out, size_t cap)
+{
+    size_t v0, v1;
+    out[0] = 0;
+    if (disc_xml_elem(p, n, "VideoSourceConfiguration", 0, NULL, &v0, &v1, NULL) == 0 ||
+        disc_xml_elem(p, n, "VideoSource", 0, NULL, &v0, &v1, NULL) == 0)
+        disc_xml_text(p + v0, v1 - v0, "SourceToken", out, cap, NULL);
+}
+
+int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char tok[2][64], int *channels)
+{
+    char src[ONVIF_SOURCES_MAX][64];
+    int ns = 0, named = 0, profiles = 0, n = 0;
+    size_t tag, c0, c1, after, from = 0;
+    tok[0][0] = tok[1][0] = 0;
+    /* the sources, in the order they first appear */
+    while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
+        char t[64] = "", s[64];
+        size_t at = tag;
+        disc_xml_attr(xml, len, "Profiles", "token", t, sizeof t, &at);
+        profile_source(xml + c0, c1 - c0, s, sizeof s);
+        if (t[0]) ++profiles;
+        if (s[0]) {
+            int k = 0;
+            named = 1;
+            while (k < ns && strcmp(src[k], s)) ++k;
+            if (k == ns && ns < ONVIF_SOURCES_MAX) snprintf(src[ns++], sizeof src[0], "%s", s);
+        }
+        from = after;
+    }
+    if (channels) *channels = named ? ns : (profiles + 1) / 2;
+    from = 0;
+    int pos = 0;
+    while (n < 2 && channel >= 0 && disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
+        char t[64] = "", s[64];
+        size_t at = tag;
+        disc_xml_attr(xml, len, "Profiles", "token", t, sizeof t, &at);
+        from = after;
+        if (!t[0]) continue;
+        int ch = pos++ / 2;
+        if (named) {
+            profile_source(xml + c0, c1 - c0, s, sizeof s);
+            ch = -1;
+            for (int k = 0; s[0] && k < ns; ++k)
+                if (!strcmp(src[k], s)) ch = k;
+        }
+        if (ch == channel) snprintf(tok[n++], 64, "%s", t);
+    }
+    return n;
+}
+
+int disc_onvif_profile_of(const char *xml, size_t len, int channel, const char *token)
+{
+    char tok[2][64];
+    int n = disc_onvif_channel_profiles(xml, len, channel, tok, NULL);
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(tok[i], token)) return 1;
+    return 0;
+}
+
 size_t disc_onvif_probe(char *buf, size_t cap, const char *msgid)
 {
     int n = snprintf(buf, cap,

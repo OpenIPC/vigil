@@ -775,11 +775,52 @@ static void test_edit(void)
           !disc_cameras_edit("{}", 1, NULL, "", 0), "cameras_edit: no camera there");
 }
 
+/* A device's channels in its GetProfiles answer: by video source, whatever
+ * else is in the list; two to a channel where no source is named. */
+#define PROF(tok, src) "<trt:Profiles fixed=\"true\" token=\"" tok "\"><tt:Name>" tok "</tt:Name>" \
+    "<tt:VideoSourceConfiguration token=\"" src "\"><tt:SourceToken>" src "</tt:SourceToken>" \
+    "</tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token=\"E" tok "\"/></trt:Profiles>"
+static void test_onvif_channels(void)
+{
+    char tok[2][64];
+    int nch = -1;
+    /* A camera with three pictures and its sub-streams off: a profile each */
+    static const char three[] = "<trt:GetProfilesResponse>" PROF("PROFILE_000", "V_SRC_000")
+        PROF("PROFILE_002", "V_SRC_001") PROF("PROFILE_004", "V_SRC_002") "</trt:GetProfilesResponse>";
+    CHECK(disc_onvif_channel_profiles(three, sizeof three - 1, 1, tok, &nch) == 1 && !strcmp(tok[0], "PROFILE_002") &&
+          nch == 3, "channel 1 of three: %s, %d channels", tok[0], nch);
+    CHECK(disc_onvif_channel_profiles(three, sizeof three - 1, 2, tok, NULL) == 1 && !strcmp(tok[0], "PROFILE_004"),
+          "channel 2 of three: %s", tok[0]);
+    CHECK(disc_onvif_channel_profiles(three, sizeof three - 1, 3, tok, NULL) == 0, "no channel 3");
+    CHECK(disc_onvif_profile_of(three, sizeof three - 1, 2, "PROFILE_004") &&
+          !disc_onvif_profile_of(three, sizeof three - 1, 2, "PROFILE_000"), "profile_of");
+    /* Main and sub of one source, the sources interleaved */
+    static const char mixed[] = "<x>" PROF("a", "S1") PROF("b", "S2") PROF("c", "S1") PROF("d", "S2") "</x>";
+    CHECK(disc_onvif_channel_profiles(mixed, sizeof mixed - 1, 1, tok, &nch) == 2 && !strcmp(tok[0], "b") &&
+          !strcmp(tok[1], "d") && nch == 2, "interleaved: %s %s, %d", tok[0], tok[1], nch);
+    /* Media2's VideoSource */
+    static const char m2[] = "<tr2:GetProfilesResponse><tr2:Profiles token=\"p0\"><tr2:Configurations>"
+        "<tr2:VideoSource token=\"vs\"><tt:SourceToken>A</tt:SourceToken></tr2:VideoSource></tr2:Configurations>"
+        "</tr2:Profiles><tr2:Profiles token=\"p1\"><tr2:Configurations><tr2:VideoSource token=\"vs2\">"
+        "<tt:SourceToken>B</tt:SourceToken></tr2:VideoSource></tr2:Configurations></tr2:Profiles>"
+        "</tr2:GetProfilesResponse>";
+    CHECK(disc_onvif_channel_profiles(m2, sizeof m2 - 1, 1, tok, &nch) == 1 && !strcmp(tok[0], "p1") && nch == 2,
+          "media2: %s, %d", tok[0], nch);
+    /* No source named: two to a channel, in order */
+    static const char bare[] = "<x><trt:Profiles token=\"1\"/><trt:Profiles token=\"2\"/><trt:Profiles token=\"3\"/>"
+                               "</x>";
+    CHECK(disc_onvif_channel_profiles(bare, sizeof bare - 1, 1, tok, &nch) == 1 && !strcmp(tok[0], "3") && nch == 2,
+          "positional: %s, %d", tok[0], nch);
+    CHECK(disc_onvif_channel_profiles(bare, sizeof bare - 1, 0, tok, NULL) == 2 && !strcmp(tok[1], "2"),
+          "positional channel 0");
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
     test_netip();
     test_onvif();
+    test_onvif_channels();
     test_dhip();
     test_devices();
     test_table();

@@ -206,7 +206,7 @@ static void test_onvif(void)
     memset(&c, 0, sizeof c);
     memset(&s, 0, sizeof s);
     for (int k = 0; k < DET_KINDS; ++k) s.sens[k] = -1, c.sens_step[k] = 1;
-    CHECK(det_onvif_vac(k_profiles, sizeof k_profiles - 1, st.vac, sizeof st.vac) == 0 && !strcmp(st.vac, "VAC_1"),
+    CHECK(det_onvif_vac(k_profiles, sizeof k_profiles - 1, 0, st.vac, sizeof st.vac) == 0 && !strcmp(st.vac, "VAC_1"),
           "the profile's analytics configuration (%s)", st.vac);
     det_onvif_supported(k_supported, sizeof k_supported - 1, &c, &st);
     CHECK(c.supported == (CH_EV_MOTION | CH_EV_HUMAN | CH_EV_LINE | CH_EV_INTRUSION), "supported %#x", c.supported);

@@ -484,16 +484,14 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
 
     rc = soap(&m, m.path, "<trt:GetProfiles/>", 1, &r, "GetProfiles", err, errcap);
     if (rc != DISC_OK) return rc;
-    /* Main and sub of channel `channel`: an NVR or encoder lists its
-     * channels' profiles in order, two to a channel. */
+    /* Main and sub of channel `channel`: its video source's profiles, or
+     * two to a channel where the device names no source. */
     char tokens[2][64];
-    int nt = 0, seen = 0;
-    size_t from = 0;
-    while (nt < 2 && disc_xml_attr(r.body, r.len, "Profiles", "token", tokens[nt], sizeof tokens[nt], &from) == 0)
-        if (tokens[nt][0] && seen++ >= 2 * channel) ++nt;
+    int seen = 0;
+    int nt = disc_onvif_channel_profiles(r.body, r.len, channel, tokens, &seen);
     free(r.body);
     if (!nt) {
-        if (channel && seen) snprintf(err, errcap, "GetProfiles: no channel %d (%d profiles)", channel + 1, seen);
+        if (channel && seen) snprintf(err, errcap, "GetProfiles: no channel %d (%d channels)", channel + 1, seen);
         else snprintf(err, errcap, "GetProfiles: no media profile");
         return DISC_EUNSUPPORTED;
     }
@@ -527,6 +525,8 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
         }
         if (!i) {
             *a = u;
+            /* the device's channel, which its ONVIF profiles are found by */
+            a->channel = channel;
             snprintf(a->user, sizeof a->user, "%s", o.user);
             snprintf(a->password, sizeof a->password, "%s", o.pass);
         } else if (!strcasecmp(u.host, a->host) && cam_port(&u) == cam_port(a)) {

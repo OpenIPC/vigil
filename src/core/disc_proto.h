@@ -148,6 +148,21 @@ int disc_onvif_parse(const char *xml, size_t len, disc_device_t *d);
 int disc_xml_text(const char *xml, size_t len, const char *local, char *out, size_t cap,
                   size_t *from);
 
+/* Device channel `channel`'s media profiles in a GetProfiles answer (Media
+ * or Media2): the tokens of its main and sub stream, up to two, into `tok`.
+ * A channel is a video source: the profiles whose VideoSourceConfiguration
+ * (Media2: VideoSource) names the same SourceToken, the sources counted in
+ * the order they first appear -- an NVR's inputs, a multi-sensor camera's
+ * pictures. An answer that names no source has its profiles two to a
+ * channel, in order. Returns how many tokens (0: no such channel); with
+ * `channels`, how many channels the answer has. */
+int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char tok[2][64], int *channels);
+
+/* Whether profile `token` is one of device channel `channel`'s in a
+ * GetProfiles answer (disc_onvif_channel_profiles); an answer with no such
+ * channel has none. */
+int disc_onvif_profile_of(const char *xml, size_t len, int channel, const char *token);
+
 /* The value of attribute `attr` of the first element `local`, as above. */
 int disc_xml_attr(const char *xml, size_t len, const char *local, const char *attr, char *out,
                   size_t cap, size_t *from);

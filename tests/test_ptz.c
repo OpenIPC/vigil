@@ -168,12 +168,12 @@ static void test_onvif_wire(void)
     static const char only_media[] = "<tt:Media><tt:XAddr>http://h/m</tt:XAddr></tt:Media>";
     CHECK(ptz_onvif_services(only_media, strlen(only_media), m, p, i, sizeof m) < 0, "media alone: no PTZ");
     char prof[64], vs[64], node[64];
-    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "Main&1") &&
+    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), 0, prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "Main&1") &&
               !strcmp(vs, "VS_B") && !strcmp(node, "NODE_1"),
           "the first profile with PTZ: '%s' '%s' '%s'", prof, vs, node);
     static const char nopt[] = "<trt:Profiles token=\"A\"><tt:VideoSourceConfiguration><tt:SourceToken>S</tt:SourceToken>"
                                "</tt:VideoSourceConfiguration></trt:Profiles>";
-    CHECK(ptz_onvif_profile(nopt, strlen(nopt), prof, vs, node, sizeof prof) == 1 && !strcmp(prof, "A") && !node[0],
+    CHECK(ptz_onvif_profile(nopt, strlen(nopt), 0, prof, vs, node, sizeof prof) == 1 && !strcmp(prof, "A") && !node[0],
           "no PTZ configuration: the first profile, 1");
     int tours = 0;
     unsigned caps = ptz_onvif_node_caps(NODE, strlen(NODE), &tours);
@@ -200,7 +200,7 @@ static void test_onvif_wire(void)
             char *b = malloc(len ? len : 1);
             memcpy(b, all[k], len);
             ptz_onvif_services(b, len, m, p, i, sizeof m);
-            ptz_onvif_profile(b, len, prof, vs, node, sizeof prof);
+            ptz_onvif_profile(b, len, 0, prof, vs, node, sizeof prof);
             ptz_onvif_node_caps(b, len, &tours);
             ptz_onvif_presets(b, len, pr, 4);
             free(b);

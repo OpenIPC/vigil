@@ -603,6 +603,7 @@ typedef struct {
     int has_media, has_media2, has_imaging;
     /* What GetProfiles said. */
     char prof[CS_STREAMS][64], venc[CS_STREAMS][64], vsc[64], source[64];
+    int  channel;                   /* the device's channel, its profiles' */
 } conn_t;
 
 static void wipe(void *p, size_t n)
@@ -712,6 +713,7 @@ static int conn_init(conn_t *c, const cs_camera_t *cam, const volatile int *quit
         return -1;
     }
     cam_addr_onvif_url(&cam->addr, c->onvif_url, sizeof c->onvif_url);
+    c->channel = cam->addr.channel;
     c->quit = quit;
     return 0;
 }
@@ -730,6 +732,10 @@ static int profiles(conn_t *c, char *err, size_t cap)
     const char *vsc_el = m2 ? "VideoSource" : "VideoSourceConfiguration";
     size_t tag, c0, c1, after, from = 0;
     int n = 0;
+    /* device channel c->channel's streams (every profile's where the answer
+     * has no such channel) */
+    char mine[2][64];
+    const int only = disc_onvif_channel_profiles(r.body, r.len, c->channel, mine, NULL) > 0;
     while (n < CS_STREAMS && disc_xml_elem(r.body, r.len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
         const char *p = r.body + c0;
         size_t pl = c1 - c0;
@@ -737,6 +743,7 @@ static int profiles(conn_t *c, char *err, size_t cap)
         size_t at = tag;
         disc_xml_attr(r.body, r.len, "Profiles", "token", ptok, sizeof ptok, &at);
         from = after;
+        if (only && strcmp(ptok, mine[0]) && strcmp(ptok, mine[1])) continue;
         if (attr(p, pl, venc_el, "token", vtok, sizeof vtok) < 0 || !vtok[0]) continue;
         if (n == 1 && !strcmp(vtok, c->venc[0])) continue;
         if (!c->vsc[0]) {

@@ -1912,7 +1912,8 @@ change...** (the checked ones, or all) open a page with the address, mask,
 gateway and the credentials; the mass change's **Preview** shows which
 device gets which address (addresses in use skipped) and **Apply** applies
 exactly that. **Auto add all** asks for the credentials and fills the empty
-channels with every new device, showing where each went or why not.
+channels with every new device's channels (all of an NVR's or a multi-sensor
+camera's), showing where each went or why not.
 **Add with user / password** are the credentials Add uses (admin, empty
 password by default); they are not kept, except as the login of a camera
 added. Discovery itself is in the core ([api.md](api.md#discovery)); the
