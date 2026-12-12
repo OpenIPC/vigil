@@ -250,8 +250,12 @@ keep. Set through the API (`PUT /api/v1/config/live`), the layout and page
 are shown at once, over a change of the user's still waiting to be saved.
 **The splits offered** are every one up to the board's channels and the
 smallest square one that holds them all, its tiles past the last channel
-empty: 3x3 for 8 channels, 6x6 for 32 (as well as 1+7 and 8x4, one large
-tile and small ones, which not everyone wants), 4x4 for 16. A layout
+empty: 3x3 for 8 channels (as well as 1+7, one large tile and small
+ones, which not everyone wants), 4x4 for 16. The two 6x6 splits are
+offered one at a time: **32** windows on a board of up to 32 channels
+(26 or more), its last 4 cells kept empty for the grid's shape, and
+**36** on a larger one; the bar calls them 32 and 36, the Split menu
+"32 windows (6x6)" and "36 windows (6x6)". A layout
 offered by neither (a file from another board) shows the largest one
 that is; a page past the last, the last.
 

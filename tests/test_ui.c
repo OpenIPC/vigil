@@ -3670,8 +3670,16 @@ static void test_layout_math(void)
             inside &= c[i].x >= 0 && c[i].y >= 0 && c[i].x + c[i].w <= W && c[i].y + c[i].h <= H &&
                       c[i].x % 16 == 0 && c[i].y % 2 == 0;
         }
-        CHECK(n == layouts[k] && a == (long)W * H && inside, "%d windows cover the screen, aligned", layouts[k]);
+        int want = layouts[k] == 32 ? 36 : layouts[k];
+        CHECK(n == want && a == (long)W * H && inside, "%d windows cover the screen, aligned", layouts[k]);
     }
+    /* 32: a 6x6 grid, 32 channels a page, the last 4 cells spare */
+    int n32 = ui_layout_cells(W, H, 32, 0, 64, c);
+    CHECK(n32 == 36 && c[31].ch == 31 && c[32].ch == -1 && c[35].ch == -1 && c[6].y == c[0].h &&
+              c[0].w == c[1].w && c[35].x + c[35].w == W && c[35].y + c[35].h == H,
+          "32: 6x6, CAM1-CAM32, 4 spare cells (%d cells, %d %d)", n32, c[31].ch, c[32].ch);
+    ui_layout_cells(W, H, 32, 1, 64, c);
+    CHECK(c[0].ch == 32 && c[31].ch == 63 && c[32].ch == -1, "32: page 2 starts at CAM33 (%d)", c[0].ch);
 }
 
 static void test_live(void)
@@ -10936,14 +10944,21 @@ static void test_split16(void)
         g_model.channels = 8;
         int o8 = ui_live_layout_offered(8) && ui_live_layout_offered(9) && !ui_live_layout_offered(16);
         g_model.channels = 32;
-        int o32 = ui_live_layout_offered(32) && ui_live_layout_offered(36) && !ui_live_layout_offered(64);
+        int o32 = ui_live_layout_offered(32) && !ui_live_layout_offered(36) && !ui_live_layout_offered(64);
+        g_model.channels = 36;
+        int o36 = ui_live_layout_offered(36) && !ui_live_layout_offered(32);
+        g_model.channels = 64;
+        int o64 = ui_live_layout_offered(36) && ui_live_layout_offered(64) && !ui_live_layout_offered(32);
+        g_model.channels = 30;
+        int o30 = ui_live_layout_offered(32) && !ui_live_layout_offered(36);
         g_model.channels = 16;
         int o16 = ui_live_layout_offered(16) && !ui_live_layout_offered(25);
         g_model.channels = 2;
         int o2 = ui_live_layout_offered(4) && !ui_live_layout_offered(8) && !ui_live_layout_offered(9);
         g_model.channels = was;
-        CHECK(o8 && o32 && o16 && o2, "splits: 9 for 8 channels, 36 for 32, 16 for 16, 4 for 2 (%d %d %d %d)", o8,
-              o32, o16, o2);
+        CHECK(o8 && o32 && o16 && o2, "splits: 9 for 8 channels, 32 (no 36) for 32, 16 for 16, 4 for 2 (%d %d %d %d)",
+              o8, o32, o16, o2);
+        CHECK(o36 && o64 && o30, "splits: 36 (no 32) for 36 and 64 channels, 32 for 30 (%d %d %d)", o36, o64, o30);
     }
     shot("split8");
     key(KEY_9);
@@ -11065,17 +11080,18 @@ static void test_layout_restart(void)
     shot("layout_restart");
 }
 
-/* 64 channels: 32 (8x4) and 64 (8x8) too. */
+/* 64 channels: 36 (6x6) and 64 (8x8) too; 32 is a smaller board's 6x6. */
 static void test_split64(void)
 {
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Split");
-    CHECK(find("32 windows", 1) && find("64 windows", 1), "64 channels: every layout");
+    CHECK(find("36 windows", 1) && find("64 windows", 1) && !find("32 windows", 1),
+          "64 channels: 36 and 64, not 32");
     shot("split_menu64");
-    click_text("32 windows");
-    CHECK(rect_is(0, 0, 0, 160, 180) && rect_is(31, 1120, 540, 160, 180), "32: 8x4");
-    shot("split32");
+    click_text("36 windows");
+    CHECK(rect_is(0, 0, 0, 208, 120) && rect_is(35, 1056, 600, 224, 120), "36: 6x6");
+    shot("split36");
     button(BTN_RIGHT);
     click_text("Split");
     click_text("64 windows");

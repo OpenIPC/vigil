@@ -8,12 +8,14 @@
  *   1, 4, 9, 16, 64   N x N grids
  *   8                 a 4 x 4 grid: one window 3 x 3 cells at the top
  *                     left, three down the right, four along the bottom
- *   32                an 8 x 4 grid (equal windows on a 16:9 screen)
+ *   32                a 6 x 6 grid, the last 4 cells left without a
+ *                     channel (kept for the grid's aspect; offered
+ *                     instead of 36 where the board has up to 32 channels)
  */
 #ifndef UI_LAYOUT_H
 #define UI_LAYOUT_H
 
-#define UI_LAYOUT_MAX 64
+#define UI_LAYOUT_MAX 64             /* cells of a page at most */
 
 typedef struct {
     int ch;                 /* channel shown in this cell (0-based), -1: none */
@@ -27,15 +29,25 @@ extern const int ui_n_layouts;
 /* Is `layout` (windows per page) one of ui_layouts? */
 int ui_layout_valid(int layout);
 
-/* A short name of the grid: "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8". */
+/* A short name of the grid: "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8".
+ * The configuration's value; "8x4" is the 32 windows' (drawn 6 x 6 now,
+ * the name kept so files and API clients keep working). */
 const char *ui_layout_name(int layout);
+
+/* What the screen calls it: the name, except "32" and "36" for the two
+ * drawn 6 x 6 (the Split menu adds the grid). */
+const char *ui_layout_label(int layout);
+
+/* The grid a layout is drawn on, "6x6" for 32 and 36 ("1+7" for 8). */
+const char *ui_layout_grid(int layout);
 
 /* Pages needed to show `n_ch` channels `layout` at a time (at least 1). */
 int ui_layout_pages(int layout, int n_ch);
 
 /* The cells of page `page` (clamped to the pages there are) on a sw x sh
- * screen: `layout` of them, the large window of 8 first and then row by
- * row, channel page * layout + i in cell i (-1 past n_ch). The cells
+ * screen: `layout` of them (36 for 32: its spare cells, always -1), the
+ * large window of 8 first and then row by row, channel page * layout + i
+ * in cell i (-1 past n_ch). The cells
  * cover the screen exactly, with no gaps; vertical edges are on multiples
  * of 16 pixels and horizontal ones even, which every platform's video
  * layer can place exactly (SigmaStar's display windows start on 16-pixel
