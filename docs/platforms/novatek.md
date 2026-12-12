@@ -27,9 +27,13 @@ plane is painted black.
 At start vigild does what a board's own application does first: it lays
 the memory pools out in the HDAL memory the kernel was given (asked of
 `/dev/nvtmem0`; the decoders' pools grow with that memory), then sets the
-display up at 1920x1080, 1280x720 or 1024x768 (the UI's size). The display
-is set up once a process: another output mode takes effect at the next
-start.
+display up at 1920x1080, 1280x720 or 1024x768: `display.output`'s mode, or
+with `auto` the UI's size (1280x720). The UI keeps its size: the GUI plane
+is the screen's and vigil scales the UI into it (bilinear, from a copy of
+what LVGL drew), the tiles and the hardware cursor mapped from the UI's
+coordinates; LCD310's own input scaler widened the ARGB8888 plane but did
+not heighten it (an NT98332 at 1920x1080). The display is set up once a
+boot: another output mode takes effect after a restart of the board.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
@@ -61,9 +65,12 @@ control path), pushed into an encoder path of its own
 (`hd_videoenc_push_in_buf`, H.264 High or H.265 Main, CBR at
 `zero_channel.kbps`, a keyframe every two seconds) and its bitstream
 pulled, `zero_channel.fps` times a second, from a thread; RTSP `/ch0` and
-the Console's video as on the other platforms. At most 1280x720 (the
-encoder's reference pool, `ENC_REF_POOL`, is laid out for that), width
-and height multiples of 16. A library or driver without the write-back
+the Console's video as on the other platforms. At most the screen's size
+and 1920x1080 (the write-back's limit; it only shrinks the desktop), width
+and height multiples of 8, the encoder's reference pool (`ENC_REF_POOL`)
+laid out for 1920x1080. At 1920x1080 the write-back needs open_flcd300-drv
+sharing LCD310's line FIFO among the planes (OpenIPC/opennovatek#27):
+before that it wrote nothing. A library or driver without the write-back
 refuses the first one (the vendor's NA51103 library answers -10; the open
 libhdal before its write-back too): vigild then logs "the display is not
 written back here", `GET /api/v1/system/zero_stream` says so, and the

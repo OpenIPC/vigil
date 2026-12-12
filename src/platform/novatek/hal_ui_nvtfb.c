@@ -2,7 +2,10 @@
 /* hal_ui_nvtfb.c — the UI layer on Novatek: LVGL drawing into the display's
  * GUI plane, /dev/fb1 (plane 1, ARGB8888, hal_novatek.c's display_init),
  * above the video plane. A tile is a hole: pixels of alpha 0, through
- * which the video plane shows. The pointer is the display controller's
+ * which the video plane shows. The plane is the screen's size and shown as
+ * it is; the UI, drawn at its own size into a copy, is scaled into its
+ * place here (the screen, or the margins' inner rectangle): the display's
+ * own scaler does not heighten this plane (hal_novatek.c, fb_dim). The pointer is the display controller's
  * hardware cursor (LCD300_IOC_SET_IOCURSOR on the same device): it is in
  * neither plane, so the zero channel's picture does not carry it (the web
  * console's viewer has its own) and it moves without LVGL redrawing.
@@ -17,6 +20,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,10 +37,65 @@
 
 static struct {
     int       fd;
-    uint8_t  *p;
+    uint8_t  *p;                /* the plane: pw x ph */
     size_t    len;
-    unsigned  w, h, line;
-} F = { .fd = -1 };
+    unsigned  w, h, line;       /* the UI's size; the plane's line */
+    unsigned  pw, ph;
+    uint32_t *ui;               /* the UI as drawn, w x h */
+    pthread_mutex_t lock;       /* the plane and ui: the flushes, nvt_ui_redraw */
+} F = { .fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* One channel of the bilinear mix, weights in 1/256 */
+static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
+{
+    uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
+    uint32_t u = ((c >> sh) & 255) * (256 - fx) + ((d >> sh) & 255) * fx;
+    return ((t * (256 - fy) + u * fy + 32768) >> 16) << sh;
+}
+
+/* Under F.lock: the UI's x0..x1, y0..y1 (inclusive) into the plane at
+ * `to`, scaled bilinearly; copied when to is the UI's size. A plane pixel
+ * reads the UI pixels around its centre, so the plane's part redone is
+ * the one around the UI's, a pixel wider on each side. */
+static void put(const vg_rect_t *to, int x0, int y0, int x1, int y1)
+{
+    if (to->w <= 0 || to->h <= 0) return;
+    if ((unsigned)to->w == F.w && (unsigned)to->h == F.h) {
+        for (int y = y0; y <= y1; ++y)
+            memcpy(F.p + (size_t)(to->y + y) * F.line + (size_t)(to->x + x0) * 4, F.ui + (size_t)y * F.w + x0,
+                   (size_t)(x1 - x0 + 1) * 4);
+        return;
+    }
+    int dx0 = (int)((int64_t)(x0 - 1) * to->w / (int)F.w) - 1, dx1 = (int)((int64_t)(x1 + 2) * to->w / (int)F.w) + 1;
+    int dy0 = (int)((int64_t)(y0 - 1) * to->h / (int)F.h) - 1, dy1 = (int)((int64_t)(y1 + 2) * to->h / (int)F.h) + 1;
+    if (dx0 < 0) dx0 = 0;
+    if (dy0 < 0) dy0 = 0;
+    if (dx1 > to->w - 1) dx1 = to->w - 1;
+    if (dy1 > to->h - 1) dy1 = to->h - 1;
+    /* the UI's coordinate of a plane pixel's centre, in 1/256 */
+    int64_t sx = ((int64_t)F.w << 8) / to->w, sy = ((int64_t)F.h << 8) / to->h;
+    for (int dy = dy0; dy <= dy1; ++dy) {
+        int64_t fy = ((2 * dy + 1) * sy >> 1) - 128;
+        if (fy < 0) fy = 0;
+        unsigned yi = (unsigned)(fy >> 8), wy = (unsigned)(fy & 255);
+        if (yi >= F.h - 1) yi = F.h - 1, wy = 0;
+        const uint32_t *r0 = F.ui + (size_t)yi * F.w, *r1 = yi + 1 < F.h ? r0 + F.w : r0;
+        uint32_t *o = (uint32_t *)(F.p + (size_t)(to->y + dy) * F.line) + to->x;
+        for (int dx = dx0; dx <= dx1; ++dx) {
+            int64_t fx = ((2 * dx + 1) * sx >> 1) - 128;
+            if (fx < 0) fx = 0;
+            unsigned xi = (unsigned)(fx >> 8), wx = (unsigned)(fx & 255);
+            if (xi >= F.w - 1) xi = F.w - 1, wx = 0;
+            unsigned xj = xi + 1 < F.w ? xi + 1 : xi;
+            uint32_t a = r0[xi], b = r0[xj], c = r1[xi], d = r1[xj];
+            o[dx] = a == b && a == c && a == d ? a
+                    : mix(a, b, c, d, wx, wy, 24) | mix(a, b, c, d, wx, wy, 16) | mix(a, b, c, d, wx, wy, 8) |
+                          mix(a, b, c, d, wx, wy, 0);
+        }
+    }
+}
+
+static vg_rect_t g_to;          /* under F.lock: where the plane has the UI now */
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
 {
@@ -44,11 +103,29 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
         (unsigned)a->y2 < F.h) {
         int32_t w = lv_area_get_width(a);
         uint32_t stride = lv_draw_buf_width_to_stride((uint32_t)w, lv_display_get_color_format(disp));
+        pthread_mutex_lock(&F.lock);
         for (int32_t y = a->y1; y <= a->y2; ++y, px += stride)
-            memcpy(F.p + (size_t)y * F.line + (size_t)a->x1 * 4, px, (size_t)w * 4);
+            memcpy(F.ui + (size_t)y * F.w + a->x1, px, (size_t)w * 4);
+        put(&g_to, a->x1, a->y1, a->x2, a->y2);
+        pthread_mutex_unlock(&F.lock);
     }
     if (lv_display_flush_is_last(disp)) nvt_stale_sweep();
     lv_display_flush_ready(disp);
+}
+
+void nvt_ui_redraw(void)
+{
+    vg_rect_t to;
+    unsigned uw, uh;
+    nvt_ui_place(&to, &uw, &uh);
+    pthread_mutex_lock(&F.lock);
+    if (F.p && F.ui && uw == F.w && uh == F.h && to.x >= 0 && to.y >= 0 && (unsigned)(to.x + to.w) <= F.pw &&
+        (unsigned)(to.y + to.h) <= F.ph) {
+        memset(F.p, 0, (size_t)F.line * F.ph);      /* outside the place: the video plane's black */
+        g_to = to;
+        put(&g_to, 0, 0, (int)F.w - 1, (int)F.h - 1);
+    }
+    pthread_mutex_unlock(&F.lock);
 }
 
 lv_display_t *hal_ui_create(unsigned w, unsigned h)
@@ -65,8 +142,9 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
         return NULL;
     }
     /* The plane is set up at the display's mode (hal_init); the UI draws
-     * at its size. */
-    if (var.bits_per_pixel != 32 || var.xres < w || var.yres < h) {
+     * at its size, scaled into the plane. */
+    if (var.bits_per_pixel != 32 || !var.xres || !var.yres || (size_t)var.yres * fix.line_length > fix.smem_len ||
+        var.xres * 4 > fix.line_length) {
         fprintf(stderr, "%s is %ux%u at %u bpp; the UI needs %ux%u at 32\n", FB_DEV, var.xres, var.yres,
                 var.bits_per_pixel, w, h);
         return NULL;
@@ -75,6 +153,18 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
     F.line = fix.line_length;
     F.w = w;
     F.h = h;
+    F.pw = var.xres;
+    F.ph = var.yres;
+    vg_rect_t to;
+    unsigned uw, uh;
+    nvt_ui_place(&to, &uw, &uh);
+    if (uw != w || uh != h || to.x < 0 || to.y < 0 || (unsigned)(to.x + to.w) > F.pw || (unsigned)(to.y + to.h) > F.ph)
+        to = (vg_rect_t){ 0, 0, (int)F.pw, (int)F.ph };
+    g_to = to;
+    if (!(F.ui = calloc((size_t)w * h, 4))) return NULL;
+    if ((unsigned)to.w != w || (unsigned)to.h != h)
+        fprintf(stderr, "%s: the UI %ux%u scaled to %dx%d at %d,%d of %ux%u\n", FB_DEV, w, h, to.w, to.h, to.x, to.y,
+                F.pw, F.ph);
     void *p = mmap(NULL, F.len, PROT_READ | PROT_WRITE, MAP_SHARED, F.fd, 0);
     if (p == MAP_FAILED) {
         fprintf(stderr, "mmap %s: %s\n", FB_DEV, strerror(errno));

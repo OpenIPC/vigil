@@ -120,7 +120,8 @@ static vg_rect_t       g_map_inner;
 static unsigned        g_map_w, g_map_h;
 static chan_t          g_ch[NVT_CH_MAX];
 static int             g_up;
-static unsigned        g_pw, g_ph;  /* the planes' size: the UI's and the tiles' coordinates */
+static unsigned        g_pw, g_ph;  /* the planes' size: the desktop the screen shows */
+static unsigned        g_uw, g_uh;  /* the UI's size: the tiles' and the pointer's coordinates */
 static vg_mode_t       g_mode;
 static HD_VIDEO_PXLFMT g_plane_fmt = HD_VIDEO_PXLFMT_YUV420;
 /* The display's frames: every frame-sized slot of the DISP0_IN pool, the
@@ -319,13 +320,43 @@ static long long now_ms(void)
  * read back by the caller). */
 /* Under g_lock, or before any thread: the plane's size and the margins'
  * rectangle copied for nvt_ui_point. */
+/* Under the lock: where on the desktop the UI shows, the margins' inner
+ * rectangle or all of it. */
+static vg_rect_t ui_rect(void)
+{
+    return g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
+}
+
+/* Under the lock: is a UI point somewhere else on the desktop (margins, or
+ * a screen larger than the UI)? */
+static int ui_mapped(void) { return g_inner.w || g_uw != g_pw || g_uh != g_ph; }
+
 static void map_publish(void)
 {
     pthread_mutex_lock(&g_map_lock);
-    g_map_inner = g_inner;
-    g_map_w = g_pw;
-    g_map_h = g_ph;
+    g_map_inner = ui_mapped() ? ui_rect() : (vg_rect_t){ 0 };
+    g_map_w = g_uw;
+    g_map_h = g_uh;
     pthread_mutex_unlock(&g_map_lock);
+}
+
+/* Under the lock: the UI plane (fb1) the desktop's size, shown as it is.
+ * The UI is scaled into it by vigil (hal_ui_nvtfb.c, at nvt_ui_place),
+ * not by the display: LCD310's input scaler widened the ARGB8888 UI
+ * plane but did not heighten it (an NT98332 board, 1280x720 UI on a
+ * 1920x1080 screen: the UI across the screen's width, in its top 720
+ * lines, with step, divisor and averaging as the vendor's for 720 to
+ * 1080). */
+static HD_RESULT fb_dim(void)
+{
+    HD_PATH_ID ctrl = 0;
+    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
+    if (r == HD_OK) {
+        HD_FB_DIM d = { .fb_id = HD_FB1, .input_dim = { g_pw, g_ph }, .output_rect = { 0, 0, g_pw, g_ph } };
+        r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_DIM, &d);
+        hd_videoout_close(ctrl);
+    }
+    return r;
 }
 
 static int display_init(int m)
@@ -406,6 +437,10 @@ static int display_init(int m)
     if (!g_disp) fprintf(stderr, "novatek: the display's frames cannot be mapped: no black, no read-back\n");
     plane_black(0, 0, g_pw, g_ph);
     g_mode = (vg_mode_t){ md->w, md->h, md->hz };
+    /* set up by an earlier run at another mode (the display is set up once
+     * a boot): the mode is the one it kept */
+    int km = mode_of(g_pw, g_ph);
+    if (km >= 0 && km != m) g_mode = (vg_mode_t){ k_modes[km].w, k_modes[km].h, k_modes[km].hz };
     return 0;
 }
 
@@ -418,11 +453,15 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
-    /* The planes are the screen's size: the UI's w x h when it is one of
-     * the modes, else the output asked for, else 1080p. */
-    int m = mode_of(w, h);
-    if (m < 0 && out && out->w) m = mode_of(out->w, out->h);
+    /* The planes are the screen's size: the output asked for (display.output)
+     * when it is one of the modes, else (auto) the UI's w x h when it is one,
+     * else 1080p. The UI keeps its own size: the display scales its plane
+     * and vigil maps the tiles and the pointer, as for margins. */
+    int m = out && out->w ? mode_of(out->w, out->h) : -1;
+    if (m < 0) m = mode_of(w, h);
     if (m < 0) m = 0;
+    g_uw = w;
+    g_uh = h;
     HD_RESULT r = hd_common_init(1);
     if (r != HD_OK) {
         fprintf(stderr, "novatek: hd_common_init: %d\n", (int)r);
@@ -446,6 +485,8 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    if (fb_dim() != HD_OK) fprintf(stderr, "novatek: the UI plane not set to the screen's %ux%u\n", g_pw, g_ph);
+    map_publish();
     picture_apply();                /* neutral, or what was asked for before */
     vg_margins_t mg = g_margins;
     pthread_mutex_unlock(&g_lock);
@@ -455,6 +496,15 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 }
 
 unsigned nvt_plane_w(void) { return g_pw; }
+
+void nvt_ui_place(vg_rect_t *r, unsigned *uw, unsigned *uh)
+{
+    pthread_mutex_lock(&g_map_lock);
+    *r = g_map_inner.w ? g_map_inner : (vg_rect_t){ 0, 0, (int)g_map_w, (int)g_map_h };
+    *uw = g_map_w;
+    *uh = g_map_h;
+    pthread_mutex_unlock(&g_map_lock);
+}
 
 void nvt_ui_point(int x, int y, int *sx, int *sy)
 {
@@ -519,7 +569,10 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
         }
     }
     if (c->w && (src.x || src.y || src.w != (int)c->w || src.h != (int)c->h)) *crop = src;
-    if (g_inner.w) r = overscan_map(&r, g_pw, g_ph, &g_inner, 2);
+    if (ui_mapped()) {
+        vg_rect_t in = ui_rect();
+        r = overscan_map(&r, g_uw, g_uh, &in, 2);
+    }
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
     if ((unsigned)(r.x + r.w) > g_pw) r.w = (int)g_pw - r.x;
@@ -904,19 +957,6 @@ int hal_display_set_margins(const vg_margins_t *m)
         return 0;
     }
     vg_rect_t in = overscan_inner(g_pw, g_ph, m, 16);
-    HD_PATH_ID ctrl = 0;
-    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
-    if (r == HD_OK) {
-        HD_FB_DIM d = { .fb_id = HD_FB1, .input_dim = { g_pw, g_ph },
-                        .output_rect = { (UINT32)in.x, (UINT32)in.y, (UINT32)in.w, (UINT32)in.h } };
-        r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_DIM, &d);
-        hd_videoout_close(ctrl);
-    }
-    if (r != HD_OK) {
-        fprintf(stderr, "novatek: the UI plane into %d,%d %dx%d: %d\n", in.x, in.y, in.w, in.h, (int)r);
-        pthread_mutex_unlock(&g_lock);
-        return -1;
-    }
     g_margins = *m;
     g_margins_set = 1;
     g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
@@ -926,6 +966,7 @@ int hal_display_set_margins(const vg_margins_t *m)
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
+    nvt_ui_redraw();
     nvt_cursor_remap();
     return 0;
 }
