@@ -1126,7 +1126,9 @@ static void *sess_thread(void *arg)
         /* A change said before this connection starts is in what it gets;
          * one said while it connects may not be (the camera described its
          * stream first): that one stays for the loop below. */
-        atomic_store(&s->kick, 0);
+        /* ... and the camera's shape of before goes with it (also for a
+         * change said while waiting to reconnect) */
+        if (atomic_exchange(&s->kick, 0) && main) atomic_store(&c->cam_aspect, 0);
         if (s->src->ops->open(s->src) < 0) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
             if (!told_fail) {
@@ -1184,6 +1186,10 @@ static void *sess_thread(void *arg)
                  * describes it afresh. */
                 vg_log("CAM%d%s %s: the camera's encoding changed: connecting again", ch, tag, s->src->host);
                 set_state(s, 0, CH_CONNECTING, "CONNECTING");
+                /* the old shape no longer holds: unknown until the new
+                 * stream's first keyframe (on_au), the web meanwhile at
+                 * the picture's own */
+                if (main) atomic_store(&c->cam_aspect, 0);
                 break;
             }
             if (rc < 0) {

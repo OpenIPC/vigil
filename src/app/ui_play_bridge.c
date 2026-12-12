@@ -94,13 +94,24 @@ static rec_pool_t *pool_now(void) { return g_pool(); }
 /* ---- the player's decoders: the HAL's, on the channels lent ---------------------------- */
 
 /* A sub-stream is shown at its camera's shape (aspect.h): the main
- * stream's, from its recording near the clock. */
+ * stream's, from its recording holding the clock, else the next one
+ * within a day (the sub-stream is often kept longer); as the web's
+ * player has it (api_rec.c, rec_shape). */
 static int main_shape(int cam, vg_stream_info_t *si)
 {
     rec_pool_t *p = pool_now();
     rec_plan_t pl;
     uint64_t at = g_pos_hint > 0 ? (uint64_t)g_pos_hint * 1000 : 0;
-    if (!p || rec_q_plan(p, cam, 0, at, at + 86400ull * 1000000, 1, 1, &pl) < 0 || !pl.init) return -1;
+    if (!p) return -1;
+    memset(&pl, 0, sizeof pl);
+    if (rec_q_plan(p, cam, 0, at, at + 1000000, 1, 0, &pl) < 0 || !pl.n) {
+        rec_plan_free(&pl);
+        if (rec_q_plan(p, cam, 0, at, at + 86400ull * 1000000, 1, 1, &pl) < 0) return -1;
+    }
+    if (!pl.init) {
+        rec_plan_free(&pl);
+        return -1;
+    }
     mp4_track_t t;
     int sps = 0, rc = -1;
     if (mp4_init_track(pl.init, pl.init_len, &t) == 0) {
