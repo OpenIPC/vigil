@@ -334,6 +334,9 @@ static void camera_key(ptz_slot_t *s)
     if ((s->backend == PTZ_BACKEND_NETIP || s->backend == PTZ_BACKEND_DAHUA || s->backend == PTZ_BACKEND_HIK) &&
         (cam_is(a, "netip") || cam_is(a, "dahua") || cam_is(a, "hikvision")))
         ch = a->channel;
+    /* an ONVIF camera's channel picks its profiles (ptz_onvif_profile): two
+     * lenses of one device keep their presets' names apart */
+    if (s->backend == PTZ_BACKEND_ONVIF) ch = a->channel;
     snprintf(s->key, sizeof s->key, "%s:%s:%d:%d", ptz_backend_name(s->backend), a->host, port, ch);
 }
 

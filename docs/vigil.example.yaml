@@ -55,8 +55,10 @@ mode:
 #     kept when sent back so; in this file it is sealed (enc:v1:...,
 #     docs/security.md).
 #   channel: Channel. NETIP, Dahua and Hikvision: the device's channel,
-#     counted from 0 (an NVR's or an encoder's inputs); capture: the local
-#     input. 0..255, default 0.
+#     counted from 0 (an NVR's or an encoder's inputs, a multi-sensor camera's
+#     pictures); rtsp: the same channel's ONVIF profiles, for the snapshot,
+#     PTZ, detection and settings; capture: the local input. 0..255, default
+#     0.
 #   stream: Stream. NETIP, Dahua and Hikvision: the channel's stream taken as
 #     this camera's main stream; sub leaves it without a sub-stream. One of:
 #     main, sub. Default main.

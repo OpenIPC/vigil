@@ -249,9 +249,11 @@ typedef struct {
     char             motion_items[8][2][96];    /* the motion rule's other SimpleItems: name, value */
 } det_onvif_state_t;
 
-/* The token of the first profile's VideoAnalyticsConfiguration in a
- * GetProfiles answer. 0, or -1 (none). */
-int det_onvif_vac(const char *xml, size_t len, char *out, size_t cap);
+/* The token of the VideoAnalyticsConfiguration of device channel
+ * `channel`'s first profile that has one, in a GetProfiles answer (any
+ * profile's where it has no such channel: disc_onvif_channel_profiles). 0,
+ * or -1 (none). */
+int det_onvif_vac(const char *xml, size_t len, int channel, char *out, size_t cap);
 /* What GetSupportedRules says the camera can do. */
 void det_onvif_supported(const char *xml, size_t len, det_caps_t *caps, det_onvif_state_t *st);
 /* GetAnalyticsModules: the cell motion engine's sensitivity and layout. */

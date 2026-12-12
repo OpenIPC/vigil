@@ -321,8 +321,16 @@ int onvif_ev_service(const char *xml, size_t len, char *out, size_t cap)
 
 /* ---- the watcher ------------------------------------------------------------ */
 
+#define CH_TOKENS 16                /* a channel's tokens, and its siblings', kept */
+
 struct onvif_ev {
     int           ch;
+    int           channel;          /* the device's channel (cam_addr.h) */
+    /* What names this channel in an event's Source, and what names its
+     * device's other channels (disc_onvif_channel_tokens); none: every
+     * event is this channel's, as on a device with one picture */
+    char          mine[CH_TOKENS][64], others[CH_TOKENS][64];
+    int           n_mine, n_others;
     int           quiet;
     char          host[128];
     char          user[CAM_USER_MAX], pass[CAM_PASS_MAX];
@@ -387,10 +395,35 @@ static void topic_short(const char *topic, char *out, size_t cap)
     out[o] = 0;
 }
 
+int onvif_ev_source_other(const char *items, char mine[][64], int nmine, char others[][64], int nothers)
+{
+    /* "Name=Value;..." (note_parse): a value that is one of this channel's
+     * tokens makes it ours, one of a sibling's not; neither, the device's */
+    int other = 0;
+    for (const char *p = items; p && *p;) {
+        const char *eq = strchr(p, '='), *end = strchr(p, ';');
+        if (!eq || !end || eq > end) break;
+        char v[64];
+        size_t vl = (size_t)(end - eq - 1);
+        if (vl < sizeof v) {
+            memcpy(v, eq + 1, vl);
+            v[vl] = 0;
+            for (int i = 0; i < nmine; ++i)
+                if (!strcmp(mine[i], v)) return 0;
+            for (int i = 0; i < nothers; ++i)
+                if (!strcmp(others[i], v)) other = 1;
+        }
+        p = end + 1;
+    }
+    return other;
+}
+
 static void note_cb(void *user, const onvif_note_t *n)
 {
     onvif_ev_t *w = user;
     char detail[CAM_EV_DETAIL];
+    /* another lens's, on a device whose channels are several */
+    if (w->n_others && onvif_ev_source_other(n->source, w->mine, w->n_mine, w->others, w->n_others)) return;
     topic_short(n->topic, detail, sizeof detail);
     if (!n->type) {
         int told = 0;
@@ -496,9 +529,37 @@ static int find_events(onvif_ev_t *w, disc_onvif_t *dev, char *evx, size_t cap)
     return -1;
 }
 
+/* Which tokens name this channel and which its siblings, from the
+ * device's media profiles; left empty where it cannot say */
+static void learn_channel(onvif_ev_t *w, const disc_onvif_t *dev)
+{
+    disc_http_t r;
+    char err[128], xa[192];
+    disc_onvif_t m = *dev;
+    w->n_mine = w->n_others = 0;
+    if (disc_onvif_call(&m, NULL, NULL, "<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>",
+                        CALL_MS, &r, "GetCapabilities", err, sizeof err) != DISC_OK)
+        return;
+    const char *mp = NULL;
+    for (const char *q = r.body; (q = strstr(q, "Media")) != NULL; ++q)
+        if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
+    int got = mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0];
+    free(r.body);
+    if (!got || disc_onvif_init(&m, xa, dev->host, w->user, w->pass) < 0) return;
+    m.clock_offset = dev->clock_offset;
+    m.stop = &w->stop;
+    if (disc_onvif_call(&m, NULL, NULL, "<trt:GetProfiles/>", CALL_MS, &r, "GetProfiles", err, sizeof err) != DISC_OK)
+        return;
+    int channels = disc_onvif_channel_tokens(r.body, r.len, w->channel, w->mine, &w->n_mine, w->others,
+                                             &w->n_others, CH_TOKENS);
+    free(r.body);
+    if (channels < 2) w->n_mine = w->n_others = 0;
+}
+
 /* One subscription, from creating it to losing it (or the stop). */
 static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx)
 {
+    learn_channel(w, dev);
     disc_onvif_t ev, sub;
     char err[160], addr[256], refs[512], hdr[1024];
     disc_http_t r;
@@ -632,6 +693,7 @@ onvif_ev_t *onvif_ev_start(int ch, const cam_addr_t *cam, const char *onvif_url,
         return NULL;
     }
     w->ch = ch;
+    w->channel = cam->channel;
     w->quiet = quiet;
     snprintf(w->onvif_url, sizeof w->onvif_url, "%s", onvif_url ? onvif_url : "");
     if (pthread_create(&w->thread, NULL, watch, w) != 0) {

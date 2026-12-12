@@ -53,6 +53,7 @@ typedef struct {
     disc_onvif_t dev, ptz, img, media;
     int  have_ptz, have_img;
     char profile[64], vsrc[64], node[64];
+    int  channel;                   /* the device's channel, its profiles' */
     unsigned caps;
     int  no_timeout;                /* the camera refused ContinuousMove's Timeout */
     char tours[PTZ_TOURS_MAX][64];
@@ -112,28 +113,48 @@ int ptz_onvif_services(const char *xml, size_t len, char *media, char *ptz, char
     return m == 0 && (p == 0 || i == 0) ? 0 : -1;
 }
 
-int ptz_onvif_profile(const char *xml, size_t len, char *profile, char *vsrc, char *node, size_t cap)
+/* One pass of ptz_onvif_profile over the profiles `only` admits (NULL: all) */
+static int profile_pass(const char *xml, size_t len, char mine[2][64], int only, int first_too, char *profile,
+                        char *vsrc, char *node, size_t cap)
 {
     size_t tag, c0, c1, after, from = 0;
-    int first = 1;
-    profile[0] = vsrc[0] = node[0] = 0;
     while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
         char tok[64] = "", src[64] = "", nd[64] = "";
-        size_t at = tag;
+        size_t at = tag, v0, v1;
         disc_xml_attr(xml, len, "Profiles", "token", tok, sizeof tok, &at);
-        size_t v0, v1;
+        from = after;
+        if (!tok[0] || (only && strcmp(tok, mine[0]) && strcmp(tok, mine[1]))) continue;
         if (disc_xml_elem(xml + c0, c1 - c0, "VideoSourceConfiguration", 0, NULL, &v0, &v1, NULL) == 0)
             disc_xml_text(xml + c0 + v0, v1 - v0, "SourceToken", src, sizeof src, NULL);
         int has_ptz = disc_xml_elem(xml + c0, c1 - c0, "PTZConfiguration", 0, NULL, &v0, &v1, NULL) == 0;
         if (has_ptz) disc_xml_text(xml + c0 + v0, v1 - v0, "NodeToken", nd, sizeof nd, NULL);
-        if (tok[0] && (first || has_ptz)) {
+        if (has_ptz || (first_too && !profile[0])) {
             snprintf(profile, cap, "%s", tok);
             snprintf(vsrc, cap, "%s", src);
             snprintf(node, cap, "%s", nd);
-            first = 0;
             if (has_ptz) return 0;
         }
-        from = after;
+    }
+    return -1;
+}
+
+int ptz_onvif_profile(const char *xml, size_t len, int channel, char *profile, char *vsrc, char *node, size_t cap)
+{
+    char mine[2][64];
+    const int only = disc_onvif_channel_profiles(xml, len, channel, mine, NULL) > 0;
+    profile[0] = vsrc[0] = node[0] = 0;
+    if (!only && channel > 0) return -1;            /* no such channel: never another's */
+    /* The channel's own profile with a PTZ node; else any profile's (a
+     * device's one head, on another source) to move, the channel's own
+     * source still the one focused; else the channel's first */
+    if (profile_pass(xml, len, mine, only, 1, profile, vsrc, node, cap) == 0) return 0;
+    if (only) {
+        char p[64] = "", v[64] = "", n[64] = "";
+        if (profile_pass(xml, len, mine, 0, 0, p, v, n, sizeof p) == 0) {
+            snprintf(profile, cap, "%s", p);
+            snprintf(node, cap, "%s", n);
+            return 0;
+        }
     }
     return profile[0] ? 1 : -1;
 }
@@ -289,6 +310,7 @@ static void *create(const ptz_camera_t *cam, const volatile int *quit, char *err
         return NULL;
     }
     cam_addr_onvif_url(&cam->addr, o->onvif_url, sizeof o->onvif_url);
+    o->channel = cam->addr.channel;
     o->quit = quit;
     return o;
 }
@@ -324,7 +346,7 @@ static int probe(void *v, unsigned *caps, int *tours, ptz_preset_t *p, int *n_pr
     if (rc) return rc;
     disc_http_t r;
     if (call(o, &o->media, "<trt:GetProfiles/>", "GetProfiles", &r, err, cap) != 0) return -1;
-    int has_ptz_cfg = ptz_onvif_profile(r.body, r.len, o->profile, o->vsrc, o->node, sizeof o->profile) == 0;
+    int has_ptz_cfg = ptz_onvif_profile(r.body, r.len, o->channel, o->profile, o->vsrc, o->node, sizeof o->profile) == 0;
     free(r.body);
     if (!o->profile[0]) {
         snprintf(err, cap, "GetProfiles: no media profile");

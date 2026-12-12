@@ -713,7 +713,7 @@ static snap_rc_t from_disc(disc_rc_t rc)
 }
 
 /* GetSnapshotUri of the device whose service `dev` answered. */
-static snap_rc_t snapshot_uri(disc_onvif_t *dev, char *uri, size_t ucap, char *err, size_t cap)
+static snap_rc_t snapshot_uri(disc_onvif_t *dev, int channel, char *uri, size_t ucap, char *err, size_t cap)
 {
     disc_http_t r;
     disc_onvif_t m = *dev;
@@ -738,9 +738,17 @@ static snap_rc_t snapshot_uri(disc_onvif_t *dev, char *uri, size_t ucap, char *e
     }
     rc = disc_onvif_call(&m, NULL, NULL, "<trt:GetProfiles/>", ONVIF_MS, &r, "GetProfiles", err, cap);
     if (rc != DISC_OK) return from_disc(rc);
-    char tok[64];
-    int got = disc_xml_attr(r.body, r.len, "Profiles", "token", tok, sizeof tok, NULL) == 0 && tok[0];
+    /* device channel `channel`'s main stream, else the first profile */
+    char tok[64], mine[2][64];
+    int got = disc_onvif_channel_profiles(r.body, r.len, channel, mine, NULL) > 0;
+    if (got) snprintf(tok, sizeof tok, "%s", mine[0]);
+    else if (!channel) got = disc_xml_attr(r.body, r.len, "Profiles", "token", tok, sizeof tok, NULL) == 0 && tok[0];
     free(r.body);
+    if (!got && channel) {
+        /* never another channel's picture */
+        snprintf(err, cap, "the camera has no channel %d now", channel + 1);
+        return SNAP_EUNSUPPORTED;
+    }
     if (!got) {
         snprintf(err, cap, "the camera lists no media profile");
         return SNAP_EUNSUPPORTED;
@@ -789,7 +797,7 @@ snap_rc_t snap_onvif_uri(const cam_addr_t *cam, int self_port, const volatile in
         if (disc_onvif_init(&dev, cand[i], onvif_url[0] ? NULL : host, user, pass) < 0) continue;
         dev.stop = stop;
         disc_onvif_clock(&dev);
-        rc = snapshot_uri(&dev, uri, ucap, err, cap);
+        rc = snapshot_uri(&dev, cam->channel, uri, ucap, err, cap);
         if (rc == SNAP_OK || rc == SNAP_EAUTH) break;
     }
     wipe(pass, sizeof pass);

@@ -190,13 +190,27 @@ static int is_std(const char *type, const char *local)
     return !strcmp(t, local);
 }
 
-int det_onvif_vac(const char *xml, size_t len, char *out, size_t cap)
+int det_onvif_vac(const char *xml, size_t len, int channel, char *out, size_t cap)
 {
-    size_t tag;
+    size_t tag, c0, c1, after, from = 0;
+    char mine[2][64];
+    const int only = disc_onvif_channel_profiles(xml, len, channel, mine, NULL) > 0;
     out[0] = 0;
-    if (disc_xml_elem(xml, len, "VideoAnalyticsConfiguration", 0, &tag, NULL, NULL, NULL) < 0) return -1;
-    size_t at = tag;
-    return disc_xml_attr(xml, len, "VideoAnalyticsConfiguration", "token", out, cap, &at) == 0 && out[0] ? 0 : -1;
+    if (!only && channel > 0) return -1;            /* no such channel: never another's */
+    /* the first of device channel `channel`'s profiles that has one (any
+     * profile's where the answer has no such channel) */
+    while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
+        char tok[64] = "";
+        size_t at = tag, vt;
+        disc_xml_attr(xml, len, "Profiles", "token", tok, sizeof tok, &at);
+        from = after;
+        if (only && strcmp(tok, mine[0]) && strcmp(tok, mine[1])) continue;
+        if (disc_xml_elem(xml + c0, c1 - c0, "VideoAnalyticsConfiguration", 0, &vt, NULL, NULL, NULL) < 0) continue;
+        size_t va = vt;
+        if (disc_xml_attr(xml + c0, c1 - c0, "VideoAnalyticsConfiguration", "token", out, cap, &va) == 0 && out[0])
+            return 0;
+    }
+    return -1;
 }
 
 void det_onvif_supported(const char *xml, size_t len, det_caps_t *caps, det_onvif_state_t *st)
@@ -543,6 +557,7 @@ typedef struct {
     const volatile int *quit;
     disc_onvif_t dev, an, media;
     disc_rc_t last;                 /* the last call's result */
+    int  channel;                   /* the device's channel, its profiles' */
 } conn_t;
 
 static void wipe(void *p, size_t n)
@@ -650,6 +665,7 @@ static int conn_init(conn_t *c, const det_camera_t *cam, const volatile int *qui
         return -1;
     }
     cam_addr_onvif_url(&cam->addr, c->onvif_url, sizeof c->onvif_url);
+    c->channel = cam->addr.channel;
     c->quit = quit;
     return 0;
 }
@@ -668,7 +684,7 @@ static int read_all(conn_t *c, det_caps_t *caps, det_set_t *s, det_onvif_state_t
     if (rc) return rc;
     disc_http_t r;
     if ((rc = call(c, &c->media, "<trt:GetProfiles/>", "GetProfiles", &r, err, cap)) != 0) return rc;
-    int ok = det_onvif_vac(r.body, r.len, st->vac, sizeof st->vac) == 0;
+    int ok = det_onvif_vac(r.body, r.len, c->channel, st->vac, sizeof st->vac) == 0;
     free(r.body);
     if (!ok) {
         snprintf(err, cap, "no video analytics configuration in the camera's media profile");
