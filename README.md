@@ -63,7 +63,7 @@ graphics; plain Linux / cloud hosts are part of the design.
 | [`hi3521dv100`, model `hi3536cv100`](docs/platforms/hisilicon.md#hi3536cv100-nvr) | HiSilicon Hi3536CV100 NVRs | decode (H.264, H.265) + HDMI/VGA | experimental: cross-built; in qemu the decoders decode, no VPSS there to show them; nothing on hardware |
 | [`intel`](docs/platforms/intel.md) | x86 boxes with Intel graphics (Celeron J6412, …) | decode (GPU) + HDMI + record | verified on hardware (J6412 and i3-N300: four cameras decoded on the GPU, composed, recorded, shown on the monitor with the UI and the mouse pointer); up to 36 cameras run only on an earlier revision ([intel.md](docs/platforms/intel.md)) |
 | [`sigmastar`](docs/platforms/sigmastar.md) | SigmaStar SSR621Q NVRs (infinity2m) | decode + HDMI/VGA + record | experimental, qemu only |
-| [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + record | experimental, qemu only (NA51103) |
+| [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + record | experimental, qemu only (NA51103, NA51068) |
 | [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D NVRs | HDMI/VGA menus + sound + record; no decoder yet | experimental |
 | [`generic`](docs/platforms/generic.md) | any Linux host | record only | CI-tested |
 

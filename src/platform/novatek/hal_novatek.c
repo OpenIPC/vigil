@@ -11,8 +11,9 @@
  * (plane 0, YUV 4:2:0), the display showing that window. The UI is the
  * GUI plane above it (plane 1, /dev/fb1, ARGB8888; hal_ui_nvtfb.c).
  *
- * HDAL itself: the SDK's libhdal on NA51068, the open libhdal
- * (OpenIPC/opennovatek, libraries/hdal) on NA51103; the same API. What a
+ * HDAL itself: the open libhdal (OpenIPC/opennovatek, libraries/hdal),
+ * built for the board's family, or the NT9832x SDK's on NA51068; the same
+ * API. What it does not hide differs by NVT_NA51068. What a
  * board's "module_init" does first is done here (hdal_setup): the memory
  * pools laid out in the HDAL memory the kernel was given (the nvtmem
  * driver's NVTMEM_GET_DTS_HDAL_BASE; the kernel refuses a pool at 0), then
@@ -62,6 +63,11 @@
 /* Each channel is one input of the display: the family's headers say how
  * many there are (32 on NA51068, 128 on NA51103). */
 _Static_assert(NVT_CH_MAX <= HD_VIDEOOUT_MAX_IN, "more channels than the display has inputs");
+/* Built for NA51068: its headers (the open libhdal's for CHIPARCH na51068,
+ * and the NT9832x SDK's) have 32 display inputs, NA51103's 128. What
+ * differs underneath that HDAL does not hide is chosen by it: the nvtmem
+ * driver's layout, the JPEG encoder's input. */
+#define NVT_NA51068 (HD_VIDEOOUT_MAX_IN == 32)
 /* The decoder's own limit, not 1080p: NA51103 decodes 12 MP cameras
  * (4000x3000) and 4K ones. What a stream takes is sized from its own
  * SPS (dec_make's max_mem); one the media memory cannot hold is refused
@@ -182,14 +188,58 @@ static int mode_of(unsigned w, unsigned h)
 /* ---- "module_init": the pools and the display --------------------------------------- */
 
 /* The HDAL memory of each DDR (the device tree's hdal-memory), as the
- * vendor's nvtmem driver reports it: ddr_id[8], base[8], size[8], the
- * fields pointer- and long-sized. */
+ * nvtmem driver reports it. NA51103's answer: ddr_id[8], base[8], size[8],
+ * the fields pointer- and long-sized (96 bytes on AArch32, 192 on
+ * AArch64). NA51068's: base[8], size[8] of 32 bits each (64 bytes;
+ * opennovatek's drivers/na51068/include/comm/nvtmem_if.h). The size is in
+ * the command, so each kernel refuses the other's with ENOTTY (an
+ * NT98321 board: "nvtmem: unknown cmd 0x80604d08"). */
 struct nvtmem_hdal_base {
     uintptr_t     ddr_id[8];
     uintptr_t     base[8];
     unsigned long size[8];
 };
 #define NVTMEM_GET_DTS_HDAL_BASE _IOR('M', 8, struct nvtmem_hdal_base)
+
+struct nvtmem_hdal_base68 {
+    uint32_t base[8];
+    uint32_t size[8];
+};
+#define NVTMEM_GET_DTS_HDAL_BASE68 _IOR('M', 8, struct nvtmem_hdal_base68)
+_Static_assert(sizeof(struct nvtmem_hdal_base68) == 64, "NA51068's nvtmem_hdal_base");
+
+static int hdal_base103(int fd, uintptr_t *base, unsigned long long *size)
+{
+    struct nvtmem_hdal_base hb;
+    memset(&hb, 0, sizeof hb);
+    if (ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb) < 0) return -1;
+    *base = hb.base[0];
+    *size = hb.size[0];
+    return 0;
+}
+
+static int hdal_base68(int fd, uintptr_t *base, unsigned long long *size)
+{
+    struct nvtmem_hdal_base68 hb;
+    memset(&hb, 0, sizeof hb);
+    if (ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE68, &hb) < 0) return -1;
+    *base = hb.base[0];
+    *size = hb.size[0];
+    return 0;
+}
+
+/* DDR 0's HDAL memory: the layout of the chip built for first, the other
+ * one after it (a library and kernel of different families). The kernel
+ * logs every command it does not know, so the first guess is the one that
+ * should answer. */
+static int hdal_base(int fd, uintptr_t *base, unsigned long long *size)
+{
+#if NVT_NA51068
+    return hdal_base68(fd, base, size) == 0 || hdal_base103(fd, base, size) == 0 ? 0 : -1;
+#else
+    return hdal_base103(fd, base, size) == 0 || hdal_base68(fd, base, size) == 0 ? 0 : -1;
+#endif
+}
 
 /* One block per pool, the units carving their buffers out of it: the
  * proportions of a 4-window 1080p playback (the open libhdal's
@@ -201,7 +251,9 @@ static const struct {
     { HD_COMMON_MEM_COMMON_POOL, 6120 },
     { HD_COMMON_MEM_DISP_DEC_IN_POOL, 8164 },
     { HD_COMMON_MEM_DISP_DEC_OUT_POOL, 51008 },
+#if !NVT_NA51068                            /* the decoders' reduced copies: none there (dec_make) */
     { HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL, 12240 },
+#endif
     { HD_COMMON_MEM_DEC_TILE_POOL, 3312 },
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
@@ -232,10 +284,10 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 
 static int pools_init(void)
 {
-    struct nvtmem_hdal_base hb;
-    memset(&hb, 0, sizeof hb);
+    uintptr_t base = 0;
+    unsigned long long have = 0;
     int fd = open("/dev/nvtmem0", O_RDWR | O_CLOEXEC);
-    if (fd < 0 || ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb) < 0) {
+    if (fd < 0 || hdal_base(fd, &base, &have) < 0) {
         fprintf(stderr, "novatek: /dev/nvtmem0: no HDAL memory base: %s\n", strerror(errno));
         if (fd >= 0) close(fd);
         return -1;
@@ -249,7 +301,6 @@ static int pools_init(void)
     }
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
-    unsigned long long have = hb.size[0];
     unsigned scale = have > want ? (unsigned)(have / want) : 1;
     /* the 1080p encoder pool where the layout at that multiplier still fits */
     unsigned long long big = 0;
@@ -261,7 +312,7 @@ static int pools_init(void)
     }
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
-    uintptr_t next = hb.base[0];
+    uintptr_t next = base;
     for (int i = 0; i < N_POOLS; ++i) {
         cfg.pool_info[i].type = k_pools[i].type;
         cfg.pool_info[i].blk_size = (UINT32)pool_bytes(i, scale, enc_kb);
@@ -270,9 +321,9 @@ static int pools_init(void)
         cfg.pool_info[i].start_addr = next;
         next += cfg.pool_info[i].blk_size;
     }
-    if (next - hb.base[0] > have) {
+    if (next - base > have) {
         fprintf(stderr, "novatek: the pools need %#llx bytes, the HDAL memory is %#llx\n",
-                (unsigned long long)(next - hb.base[0]), have);
+                (unsigned long long)(next - base), have);
         return -1;
     }
     HD_RESULT r = hd_common_mem_init(&cfg);
@@ -281,7 +332,7 @@ static int pools_init(void)
         return -1;
     }
     fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
-            (unsigned long)hb.base[0], (unsigned long)hb.size[0], scale, g_zs_pool_w, g_zs_pool_h);
+            (unsigned long)base, (unsigned long)have, scale, g_zs_pool_w, g_zs_pool_h);
     return 0;
 }
 
@@ -1178,9 +1229,18 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     dc.data_pool[0].mode = HD_VIDEODEC_POOL_ENABLE;
     dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(3, 0);
     dc.data_pool[0].max_counts = HD_VIDEODEC_SET_COUNT(3, 0);
+#if NVT_NA51068
+    /* No reduced copy of each picture (the decoder's "ratio" output): on
+     * NA51068 the scaler never reads it (libhdal's sub_ratio_thld 0, as the
+     * SDK's), and open_kflow_vpe refuses a job whose source names one (a
+     * stream 720 or more wide, "property 0x1 = 0x1010"), so the tile
+     * stayed black and the display stalled. */
+    dc.data_pool[1].mode = HD_VIDEODEC_POOL_DISABLE;
+#else
     dc.data_pool[1].mode = HD_VIDEODEC_POOL_ENABLE;
     dc.data_pool[1].counts = HD_VIDEODEC_SET_COUNT(3, 0);
     dc.data_pool[1].max_counts = HD_VIDEODEC_SET_COUNT(3, 0);
+#endif
     dc.data_pool[2].mode = HD_VIDEODEC_POOL_DISABLE;
     dc.data_pool[3].mode = HD_VIDEODEC_POOL_DISABLE;
     if ((r = hd_videodec_set(c->dec, HD_VIDEODEC_PARAM_PATH_CONFIG, &dc)) != HD_OK) {
@@ -1771,7 +1831,18 @@ int hal_zero_push(const hal_pic_t *pic)
  * pulled. The samples are encoded as given (full range from kvm.c).
  */
 #define ZJ_PATH     1
-#define ZJ_ALIGN    16              /* the encoder's (as the stream's) */
+#define ZJ_ALIGN    16              /* the encoder's (as the stream's); a macroblock */
+/* NA51068's JPEG encoder (FTMCP100) reads its picture only in 16x16
+ * macroblock tiles (HD_VIDEO_PXLFMT_YUV420_MB; its kflow_videoenc refuses
+ * a raster YUV420 job, which the pull then reports as HD_ERR_NG): a
+ * macroblock is 256 bytes of luma, its 16 rows in order, and at w x h on
+ * its 128 bytes of chroma pairs, 8 rows of 16, both in raster order of
+ * the macroblocks. */
+#if NVT_NA51068
+#define ZJ_FMT      HD_VIDEO_PXLFMT_YUV420_MB
+#else
+#define ZJ_FMT      HD_VIDEO_PXLFMT_YUV420
+#endif
 
 static struct {
     int        up;
@@ -1819,7 +1890,7 @@ static int zj_up(unsigned w, unsigned h, int quality)
     pc.data_pool[0].counts = HD_VIDEOENC_SET_COUNT(3, 0);
     pc.data_pool[0].max_counts = HD_VIDEOENC_SET_COUNT(3, 0);
     for (int i = 1; i < HD_VIDEOENC_MAX_DATA_TYPE; ++i) pc.data_pool[i].mode = HD_VIDEOENC_POOL_DISABLE;
-    HD_VIDEOENC_IN in = { .dim = { w, h }, .pxl_fmt = HD_VIDEO_PXLFMT_YUV420 };
+    HD_VIDEOENC_IN in = { .dim = { w, h }, .pxl_fmt = ZJ_FMT };
     HD_VIDEOENC_OUT out;
     memset(&out, 0, sizeof out);
     out.codec_type = HD_CODEC_TYPE_JPEG;
@@ -1862,8 +1933,23 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
         if (zj_up(w, h, quality) < 0) return -1;
     }
     uint8_t *d = g_j.fr.va;
-    for (unsigned r = 0; r < h; ++r) memcpy(d + (size_t)r * w, y + (size_t)r * ys, w);
     uint8_t *c = d + (size_t)w * h;
+#if NVT_NA51068
+    for (unsigned r = 0; r < h; ++r) {
+        uint8_t *o = d + (size_t)(r / 16) * w * 16 + (r % 16) * 16;
+        for (unsigned x = 0; x < w; x += 16) memcpy(o + (size_t)x * 16, y + (size_t)r * ys + x, 16);
+    }
+    for (unsigned r = 0; r < h / 2; ++r) {
+        const unsigned char *ur = u + (size_t)r * cs, *vr = v + (size_t)r * cs;
+        uint8_t *o = c + (size_t)(r / 8) * w * 8 + (r % 8) * 16;
+        for (unsigned x = 0; x < w / 2; ++x) {
+            uint8_t *p = o + (size_t)(2 * x / 16) * 128 + 2 * x % 16;
+            p[0] = vr[x];
+            p[1] = ur[x];
+        }
+    }
+#else
+    for (unsigned r = 0; r < h; ++r) memcpy(d + (size_t)r * w, y + (size_t)r * ys, w);
     for (unsigned r = 0; r < h / 2; ++r) {
         const unsigned char *ur = u + (size_t)r * cs, *vr = v + (size_t)r * cs;
         uint8_t *o = c + (size_t)r * w;
@@ -1872,12 +1958,13 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
             o[2 * x + 1] = ur[x];
         }
     }
+#endif
     hd_common_mem_flush_cache(g_j.fr.va, g_j.fr.size);
     HD_VIDEO_FRAME f;
     memset(&f, 0, sizeof f);
     f.sign = MAKEFOURCC('V', 'F', 'R', 'M');
     f.ddr_id = DDR_ID0;
-    f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    f.pxlfmt = ZJ_FMT;
     f.dim.w = w;
     f.dim.h = h;
     f.loff[0] = f.loff[1] = w;
