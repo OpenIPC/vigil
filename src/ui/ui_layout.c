@@ -21,7 +21,7 @@ static int grid_of(int layout, int *cols, int *rows)
     case 9:  *cols = *rows = 3; return 1;
     case 16: *cols = *rows = 4; return 1;
     case 25: *cols = *rows = 5; return 1;
-    case 32: *cols = 8; *rows = 4; return 1;
+    case 32: *cols = *rows = 6; return 1;   /* 4 spare cells */
     case 36: *cols = *rows = 6; return 1;
     case 64: *cols = *rows = 8; return 1;
     }
@@ -50,6 +50,16 @@ const char *ui_layout_name(int layout)
     return "?";
 }
 
+const char *ui_layout_label(int layout)
+{
+    return layout == 32 ? "32" : layout == 36 ? "36" : ui_layout_name(layout);
+}
+
+const char *ui_layout_grid(int layout)
+{
+    return layout == 32 || layout == 36 ? "6x6" : ui_layout_name(layout);
+}
+
 int ui_layout_pages(int layout, int n_ch)
 {
     if (!ui_layout_valid(layout) || n_ch <= 0) return 1;
@@ -76,7 +86,8 @@ int ui_layout_cells(int sw, int sh, int layout, int page, int n_ch, ui_cell_t *c
     int pages = ui_layout_pages(layout, n_ch);
     if (page < 0) page = 0;
     if (page >= pages) page = pages - 1;
-    for (int i = 0; i < layout; ++i) {
+    int n = layout == 8 ? 8 : cols * rows;
+    for (int i = 0; i < n; ++i) {
         int c = i % cols, r = i / cols, w = 1, h = 1;
         if (layout == 8) {
             c = k_eight[i][0];
@@ -87,11 +98,11 @@ int ui_layout_cells(int sw, int sh, int layout, int page, int n_ch, ui_cell_t *c
         int x0 = edge(c, cols, sw, 16), x1 = edge(c + w, cols, sw, 16);
         int y0 = edge(r, rows, sh, 2), y1 = edge(r + h, rows, sh, 2);
         int ch = page * layout + i;
-        cells[i].ch = ch < n_ch ? ch : -1;
+        cells[i].ch = i < layout && ch < n_ch ? ch : -1;
         cells[i].x = x0;
         cells[i].y = y0;
         cells[i].w = x1 - x0;
         cells[i].h = y1 - y0;
     }
-    return layout;
+    return n;
 }

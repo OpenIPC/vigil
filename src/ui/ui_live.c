@@ -264,6 +264,10 @@ static int layout_offered(int layout)
     if (ui_model()->fixed_tiles) return layout == 4;
     if (!ui_layout_valid(layout)) return 0;
     int n = n_channels();
+    /* the two 6 x 6 splits, one at a time: 32 windows (4 cells spare) on a
+     * board of up to 32 channels, 36 on a larger one */
+    if (layout == 32) return n > 25 && n <= 32;
+    if (layout == 36) return n > 32;
     if (layout <= n) return 1;
     int sq = 1;
     while (sq * sq < n) ++sq;
@@ -1242,6 +1246,9 @@ static void cells_build(ui_rect_t *tiles)
     int sel = 0;
     for (int i = 0; i < L.n_cells; ++i) {
         cell_build(&L.cells[i], &g[i]);
+        /* the 32 windows' spare cells: no channel ever, so the arrows and
+         * clicks pass them by (a focused one would leave nothing selected) */
+        if (i >= L.layout) ui_inert(L.cells[i].obj);
         if (g[i].ch >= 0) tiles[g[i].ch] = (ui_rect_t){ g[i].x, g[i].y, g[i].w, g[i].h };
         if (g[i].ch == L.sel_ch) sel = i;
     }
@@ -1360,6 +1367,9 @@ static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ?
  * that is not larger (a file from a board with more channels). */
 static int layout_fit(int layout)
 {
+    /* the 32 windows of a file from a smaller board are this board's 6x6:
+     * 36, not the 25 that are fewer */
+    if (layout == 32 && !layout_offered(32) && layout_offered(36)) return 36;
     int best = 0;
     for (int i = 0; i < ui_n_layouts; ++i)
         if (ui_layouts[i] <= layout && layout_offered(ui_layouts[i])) best = ui_layouts[i];
@@ -1837,7 +1847,7 @@ static void make_nav(void)
     int any = 0;
     for (int i = 0; i < ui_n_layouts && i < N_LAYOUTS; ++i) {
         if (!layout_offered(ui_layouts[i]) || ui_model()->fixed_tiles) continue;
-        L.layout_btn[i] = nav_btn(NULL, ui_layout_name(ui_layouts[i]), ACT_LAYOUT + ui_layouts[i]);
+        L.layout_btn[i] = nav_btn(NULL, ui_layout_label(ui_layouts[i]), ACT_LAYOUT + ui_layouts[i]);
         any = 1;
     }
     if (any) nav_sep();
@@ -1929,7 +1939,7 @@ static void split_open(lv_obj_t *item)
         int n = ui_layouts[i];
         if (!layout_offered(n)) continue;
         char text[40];
-        snprintf(text, sizeof text, "%d window%s  (%s)", n, n == 1 ? "" : "s", ui_layout_name(n));
+        snprintf(text, sizeof text, "%d window%s  (%s)", n, n == 1 ? "" : "s", ui_layout_grid(n));
         lv_obj_t *b = menu_item(sub, n == L.layout ? LV_SYMBOL_OK : NULL, text, 0, -1);
         lv_obj_add_event_cb(b, split_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)n);
         if (n == L.layout) {

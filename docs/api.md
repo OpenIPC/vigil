@@ -1494,7 +1494,9 @@ replaced the old one but its directory could not be synced, so it may not
 survive a power cut.
 
 `live` is what the screen's live view shows: `layout` (`1x1`, `2x2`, `1+7`,
-`3x3`, `4x4`, `5x5`, `8x4`, `6x6`, `8x8`) and `page` (1 the first cameras, 2 the next
+`3x3`, `4x4`, `5x5`, `8x4`, `6x6`, `8x8`; `8x4` is the 32 windows, drawn
+on a 6x6 grid with its last 4 cells empty, the name kept from when it was
+8 by 4) and `page` (1 the first cameras, 2 the next
 ...). The on-screen UI saves it itself a few seconds after the user stops
 changing it, and when vigild stops, so a restart comes back to it; a `PUT`
 shows it at once (`curl -X PUT .../config/live -d '{"layout":"3x3","page":2}'`).
