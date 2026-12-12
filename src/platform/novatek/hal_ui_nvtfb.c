@@ -133,19 +133,36 @@ _Static_assert(sizeof(nvt_cursor_t) == (sizeof(long) == 8 ? 104 : 72), "struct f
  * newest state and wake it, so they never wait on the driver while the
  * input lock is held (hal_ui.h). The thread maps the UI point to the screen
  * when it writes, so a margin change (nvt_cursor_remap) moves it too, and
- * it tries a failed write again until the driver takes the newest state.
+ * it tries a failed write again until the driver takes the newest state,
+ * at most once a retry period however often the mouse moves meanwhile.
+ * The condition variable runs on the monotonic clock: a clock set by the
+ * recorder must not stretch a retry's wait.
  */
 static struct {
     pthread_mutex_t lock;
     pthread_cond_t  cond;
     pthread_t       thread;
     int             running, stop;
+    int             done;           /* the thread has returned (or is about to) */
+    int             abandoned;      /* left in a stuck write at delete */
     int             ux, uy;         /* in UI coordinates */
     int             show;
     int             dirty;          /* a state not yet written */
-} C = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+} C = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 #define CUR_RETRY_MS 200            /* after a failed write */
+#define CUR_STOP_MS  1000           /* delete's wait for the final hide */
+
+/* now + ms on the monotonic clock, for pthread_cond_timedwait on C.cond */
+static struct timespec cur_deadline(long ms)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += ms % 1000 * 1000000L;
+    if (t.tv_nsec >= 1000000000L) t.tv_sec++, t.tv_nsec -= 1000000000L;
+    return t;
+}
 
 /* The place and the shown state, which every write sets (the driver turns
  * the cursor on or off with each). */
@@ -168,17 +185,14 @@ static void *cursor_thread(void *arg)
     int failed = 0, retry = 0;
     pthread_mutex_lock(&C.lock);
     for (;;) {
-        while (!C.dirty && !C.stop) {
-            if (!retry) {
-                pthread_cond_wait(&C.cond, &C.lock);
-                continue;
-            }
-            struct timespec t;
-            clock_gettime(CLOCK_REALTIME, &t);
-            t.tv_nsec += CUR_RETRY_MS * 1000000L;
-            if (t.tv_nsec >= 1000000000L) t.tv_sec++, t.tv_nsec -= 1000000000L;
-            if (pthread_cond_timedwait(&C.cond, &C.lock, &t) != 0) C.dirty = 1;   /* time to try again */
+        if (retry) {
+            /* after a failure only the period or the stop ends the wait:
+             * moves meanwhile coalesce into the one retry */
+            struct timespec t = cur_deadline(CUR_RETRY_MS);
+            while (!C.stop && pthread_cond_timedwait(&C.cond, &C.lock, &t) == 0) {}
+            C.dirty = 1;
         }
+        while (!C.dirty && !C.stop) pthread_cond_wait(&C.cond, &C.lock);
         if (C.stop && !C.dirty) break;
         int ux = C.ux, uy = C.uy, show = C.show, last = C.stop;
         C.dirty = 0;
@@ -186,17 +200,21 @@ static void *cursor_thread(void *arg)
         int rc = cursor_write(ux, uy, show);
         if (rc < 0 && !failed++) fprintf(stderr, "%s: cursor: %s\n", FB_DEV, strerror(errno));
         pthread_mutex_lock(&C.lock);
+        if (C.abandoned) break;     /* delete gave up on this write: no more */
         if (rc == 0) failed = 0;
         retry = rc < 0 && !last;
         if (last) break;            /* the final hide went out (or is reported) */
     }
+    C.done = 1;
+    pthread_cond_broadcast(&C.cond);
     pthread_mutex_unlock(&C.lock);
     return NULL;
 }
 
 int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
 {
-    if (F.fd < 0 || !argb || w <= 0 || h <= 0 || w > CUR_SIZE || h > CUR_SIZE || C.running) return -1;
+    if (F.fd < 0 || !argb || w <= 0 || h <= 0 || w > CUR_SIZE || h > CUR_SIZE || C.running || C.abandoned)
+        return -1;
     /* the arrow's colours into the map, the first 15 kept and any further
      * one drawn in its nearest (vigil's arrow has two) */
     static uint8_t img[CUR_SIZE * CUR_SIZE / 2];
@@ -244,14 +262,21 @@ int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
         fprintf(stderr, "%s: no hardware cursor (%s): the pointer is drawn with the UI\n", FB_DEV, strerror(errno));
         return -1;
     }
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&C.cond, &ca);
+    pthread_condattr_destroy(&ca);
     pthread_mutex_lock(&C.lock);
     C.ux = (int)F.w / 2;
     C.uy = (int)F.h / 2;
     C.show = 0;
     C.dirty = 0;
     C.stop = 0;
+    C.done = 0;
     C.running = pthread_create(&C.thread, NULL, cursor_thread, NULL) == 0;
     pthread_mutex_unlock(&C.lock);
+    if (!C.running) pthread_cond_destroy(&C.cond);
     return C.running ? 0 : -1;
 }
 
@@ -262,7 +287,7 @@ void hal_ui_cursor_move(int x, int y)
         C.ux = x;
         C.uy = y;
         C.dirty = 1;
-        pthread_cond_signal(&C.cond);
+        pthread_cond_broadcast(&C.cond);
     }
     pthread_mutex_unlock(&C.lock);
 }
@@ -273,7 +298,7 @@ void hal_ui_cursor_show(int on)
     if (C.running && !on != !C.show) {
         C.show = on != 0;
         C.dirty = 1;
-        pthread_cond_signal(&C.cond);
+        pthread_cond_broadcast(&C.cond);
     }
     pthread_mutex_unlock(&C.lock);
 }
@@ -285,13 +310,16 @@ void nvt_cursor_remap(void)
     pthread_mutex_lock(&C.lock);
     if (C.running) {
         C.dirty = 1;
-        pthread_cond_signal(&C.cond);
+        pthread_cond_broadcast(&C.cond);
     }
     pthread_mutex_unlock(&C.lock);
 }
 
 /* Hidden: vigild gone, no pointer is left standing over the picture (the
- * thread writes the hide last, and reports it if the driver refuses). */
+ * thread writes the hide last, and reports it if the driver refuses). The
+ * wait is bounded: a write stuck in the driver must not keep shutdown from
+ * closing the recordings. Such a thread is left detached; it touches only
+ * the cursor's state and the framebuffer, both kept, and writes no more. */
 void hal_ui_cursor_delete(void)
 {
     pthread_mutex_lock(&C.lock);
@@ -302,8 +330,18 @@ void hal_ui_cursor_delete(void)
     C.show = 0;
     C.dirty = 1;
     C.stop = 1;
-    pthread_cond_signal(&C.cond);
-    pthread_mutex_unlock(&C.lock);
-    pthread_join(C.thread, NULL);
+    pthread_cond_broadcast(&C.cond);
+    struct timespec t = cur_deadline(CUR_STOP_MS);
+    while (!C.done && pthread_cond_timedwait(&C.cond, &C.lock, &t) == 0) {}
+    int done = C.done;
+    if (!done) C.abandoned = 1;
     C.running = 0;
+    pthread_mutex_unlock(&C.lock);
+    if (done) {
+        pthread_join(C.thread, NULL);
+        pthread_cond_destroy(&C.cond);
+    } else {
+        pthread_detach(C.thread);
+        fprintf(stderr, "%s: cursor: the driver didn't return in %d ms, not waiting\n", FB_DEV, CUR_STOP_MS);
+    }
 }
