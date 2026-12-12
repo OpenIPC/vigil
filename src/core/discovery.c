@@ -1929,18 +1929,39 @@ static void manual_onvif(const disc_manual_t *m, cam_addr_t *a)
 /* How many channels the device `m` describes has, `first` its first
  * channel's address: what ONVIF's answer named (`onvif_n`), or NETIP's
  * login's ChannelNum; 1 when it does not say. */
-static int manual_channels(const disc_manual_t *m, const cam_addr_t *first, int onvif_n)
+static int manual_channels(const disc_manual_t *m, const cam_addr_t *first, int onvif_n, char *notes,
+                           size_t ncap)
 {
-    if (m->kind == DISC_MANUAL_ONVIF) return onvif_n > 1 ? onvif_n : 1;
-    if (m->kind != DISC_MANUAL_NETIP) return 1;
-    netip_ctl_t c;
-    char e[96];
     int n = 1;
-    if (netip_ctl_init(&c, first, &g_stop, e, sizeof e) == 0) {
-        if (netip_ctl_login(&c, e, sizeof e) == 0 && c.channels > 1) n = c.channels;
-        netip_ctl_close(&c);
+    if (m->kind == DISC_MANUAL_ONVIF) {
+        n = onvif_n > 1 ? onvif_n : 1;
+    } else if (m->kind == DISC_MANUAL_NETIP) {
+        netip_ctl_t c;
+        char e[96] = "";
+        int ok = 0;
+        if (netip_ctl_init(&c, first, &g_stop, e, sizeof e) == 0) {
+            ok = netip_ctl_login(&c, e, sizeof e) == 0;
+            if (ok && c.channels > 1) n = c.channels;
+            netip_ctl_close(&c);
+        }
+        /* the first is added either way; say why the others are not */
+        if (!ok) appendf(notes, ncap, "; its other channels not asked: %s", e[0] ? e : "no answer");
     }
     return n < DEVICE_CHANNELS_MAX ? n : DEVICE_CHANNELS_MAX;
+}
+
+/* The channel camera `a` -- this protocol, host, port and device channel,
+ * and for RTSP its path -- is on already, or 0 */
+static int channel_of_addr(const vigil_config_t *c, const cam_addr_t *a)
+{
+    for (int i = 0; i < c->n_cameras; ++i) {
+        const cam_addr_t *b = &c->cameras[i].addr;
+        if (b->protocol[0] && !strcmp(b->protocol, a->protocol) && !strcasecmp(b->host, a->host) &&
+            cam_port(b) == cam_port(a) && b->channel == a->channel &&
+            (!cam_is(a, "rtsp") || !strcmp(b->path, a->path)))
+            return i + 1;
+    }
+    return 0;
 }
 
 /* The other `n` - 1 channels of the device `m` describes (`first` its
@@ -1952,7 +1973,6 @@ static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr
 {
     int added = 0;
     for (int dc = 1; dc < n && !g_stop; ++dc) {
-        if (channel_of(c, first->host, dc)) continue;
         int at = first_empty(c, 0);
         if (!at) {
             appendf(notes, ncap, "; no empty channel for its channel %d", dc + 1);
@@ -1972,10 +1992,21 @@ static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr
             if (device_failure(rc)) break;
             continue;
         }
+        /* The login goes only where the first channel's went: an ONVIF
+         * answer naming another host for this one does not get it */
+        if (strcasecmp(a.host, first->host) || cam_port(&a) != cam_port(first)) {
+            wipe(&a, sizeof a);
+            appendf(notes, ncap, "; its channel %d: its stream is on another host", dc + 1);
+            continue;
+        }
+        if (channel_of_addr(c, &a)) {               /* on a channel already */
+            wipe(&a, sizeof a);
+            continue;
+        }
         manual_onvif(m, &a);
-        char name[32];
-        channel_name(NULL, NULL, &a, name, sizeof name);
-        char *t = disc_cameras_with(*cams, at, &a, name);
+        /* No name asked for: a NETIP channel shows the title it gives when
+         * it connects, and asking each would hold the job a login apiece */
+        char *t = disc_cameras_with(*cams, at, &a, "");
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -2038,13 +2069,18 @@ static void run_assign_manual(job_args_t *a)
      * multi-sensor camera's pictures, an NVR's inputs -- each other onto
      * the next empty channel. A channel asked for is that one alone. */
     char where[96] = "", notes[160] = "";
-    if (!a->manual.dev_channel) {
-        int n = manual_channels(&a->manual, &addr, onvif_n);
+    if (!a->manual.dev_channel && !a->manual.stored) {
+        int n = manual_channels(&a->manual, &addr, onvif_n, notes, sizeof notes);
         if (n > 1) {
             if (ch > c->n_cameras) c->n_cameras = ch;
             c->cameras[ch - 1].addr = addr;
             manual_more(c, &a->manual, &addr, n, &text, where, sizeof where, notes, sizeof notes);
         }
+    }
+    if (g_stop) {                                   /* vigild is stopping: half a device is not saved */
+        r.rc = DISC_EPROTO;
+        snprintf(r.msg, sizeof r.msg, "stopped");
+        goto out;
     }
     r.rc = save_cameras(text, gen, r.msg, sizeof r.msg);
     cam_addr_str(&addr, r.url, sizeof r.url);
@@ -2052,9 +2088,11 @@ static void run_assign_manual(job_args_t *a)
         cam_addr_str(&sub, r.sub_url, sizeof r.sub_url);
         wipe(&sub, sizeof sub);
     }
+    /* What was not added first: the message is short, and a long list of
+     * channels must not push it out */
     if (r.rc == DISC_OK)
-        snprintf(r.msg, sizeof r.msg, "added to channel %d%s%s%s", ch, where[0] ? "; its other channels to " : "",
-                 where[0] ? where + 2 : "", notes);
+        snprintf(r.msg, sizeof r.msg, "added to channel %d%s%s%s", ch, notes, where[0] ? "; its other channels to " : "",
+                 where[0] ? where + 2 : "");
 out:
     job_result(0, &r);
     job_msg("%s", r.msg);

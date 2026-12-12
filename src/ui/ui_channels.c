@@ -3657,6 +3657,9 @@ static void man_poll_cb(lv_timer_t *t)
             char ref[16];
             if (m->edit_ch >= 0) ui_chan_ref(m->edit_ch, ref, sizeof ref);
             if (m->edit_ch >= 0) ui_toast(UI_TOAST_OK, "%s saved", ref);
+            else if (strchr(r->msg, ';'))
+                /* other channels, or some not added and why */
+                ui_toast(UI_TOAST_OK, "Added to channel %d%s", r->channel, strchr(r->msg, ';'));
             else ui_toast(UI_TOAST_OK, "Added to channel %d", r->channel);
             ui_page_close(m->page);
         } else {
