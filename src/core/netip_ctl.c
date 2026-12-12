@@ -251,6 +251,9 @@ int netip_ctl_login(netip_ctl_t *c, char *err, size_t cap)
     int ret = netip_ctl_ret(r);
     const cJSON *a = cJSON_GetObjectItemCaseSensitive(r, "AliveInterval");
     c->alive = cJSON_IsNumber(a) && a->valueint > 0 ? a->valueint : 20;
+    char *txt = cJSON_PrintUnformatted(r);
+    c->channels = txt ? netip_login_channels(txt, strlen(txt)) : 0;
+    free(txt);
     const cJSON *sid = cJSON_GetObjectItemCaseSensitive(r, "SessionID");
     uint32_t sv;
     if (cJSON_IsString(sid) && netip_session_parse(sid->valuestring, &sv) == 0) c->session = sv;

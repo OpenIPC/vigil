@@ -1691,6 +1691,27 @@ static void test_cam_addr(void)
     CHECK(netip_login_body("admin", odd, body, 20) < 0, "netip login: too long for the buffer");
 }
 
+/* The channels a NETIP login's answer says the device has: a two-lens
+ * camera's three pictures, an NVR's inputs; 0 when it does not say. */
+static void test_netip_login_channels(void)
+{
+    static const char *const ok[] = {
+        "{\"Ret\":100,\"SessionID\":\"0x0B\",\"ChannelNum\":3}",
+        "{\"ChannelNum\":\"16\",\"Ret\":100}",
+        "{\"ChannelNum\":1}",
+    };
+    static const int want[] = { 3, 16, 1 };
+    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; ++i)
+        CHECK(netip_login_channels(ok[i], strlen(ok[i])) == want[i], "netip login channels: %s", ok[i]);
+    static const char *const none[] = {
+        "{\"Ret\":100}", "{\"ChannelNum\":0}", "{\"ChannelNum\":-2}", "{\"ChannelNum\":257}",
+        "{\"ChannelNum\":2.5}", "{\"ChannelNum\":\"x\"}", "{\"ChannelNum\":null}", "not json", "",
+    };
+    for (size_t i = 0; i < sizeof none / sizeof none[0]; ++i)
+        CHECK(netip_login_channels(none[i], strlen(none[i])) == 0, "netip login channels, none: %s", none[i]);
+    CHECK(netip_login_channels(NULL, 0) == 0, "netip login channels: no answer");
+}
+
 /* ---- configuration file and store ---------------------------------------------------------- */
 
 static void write_file(const char *path, const char *text)
@@ -7504,6 +7525,7 @@ int main(int argc, char **argv)
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();
+    test_netip_login_channels();
     test_netip_alarm_parse();
     test_ai_push_parse();
     test_ai_push_pair();

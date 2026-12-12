@@ -186,7 +186,9 @@ typedef struct {
     char host[128];                 /* IPv4 address or host name */
     int  port;                      /* 0: the protocol's (34567, 80, 554, 554) */
     char user[CAM_USER_MAX], pass[CAM_PASS_MAX];    /* any characters */
-    int  dev_channel;               /* 1-based channel of an NVR/DVR; 0 = 1 */
+    int  dev_channel;               /* 1-based channel of an NVR/DVR; 0: all of a NETIP or
+                                     * ONVIF device's, the first on the channel asked for and
+                                     * the others on empty ones; 1 for the other protocols */
     char main_path[256];            /* RTSP: path ("/stream1"), or an rtsp:// URL on host:port
                                      * without credentials (its path taken) */
     char sub_path[256];             /* RTSP: the same for the sub-stream; "" none */

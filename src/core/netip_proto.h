@@ -85,6 +85,11 @@ int netip_login_body(const char *user, const char *pass, char *out, size_t cap);
 /* "0x0000000B" (or decimal) -> 11. 0, or -1. */
 int netip_session_parse(const char *s, uint32_t *v);
 
+/* The channels a login's answer (JSON, `len` bytes) says the device has:
+ * its ChannelNum, a number from 1 to 256 or the same as text; 0 when it
+ * does not say, or says something else. */
+int netip_login_channels(const char *body, size_t len);
+
 /* OPMonitor's StreamType: "Main" 0, "Extra1"/"Extra"/"Sub" 1, -1 other. */
 int netip_stream_type(const char *s);
 
