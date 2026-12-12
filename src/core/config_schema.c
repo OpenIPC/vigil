@@ -1308,7 +1308,7 @@ static const schema_field_t display_fields[] = {
               "where the shapes differ; a sub-stream (704x576, 800x448, ...) is shown at its main "
               "stream's shape. fill: the picture keeps its shape and covers the whole tile, what "
               "overflows cut off (a 4:3 camera in a 16:9 tile loses a strip at the top and at the "
-              "bottom). The web interface's Live page follows it." },
+              "bottom). The web interface's Live and Playback follow it." },
     { .key = "clock_position", ENUM(config_display_t, clock_position, clock_positions), .def_str = "top-right",
       .live = 1, .label = "Clock",
       .help = "Where the date and time are on the live view; their format is ui.date_format and "

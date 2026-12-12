@@ -31,9 +31,13 @@
 
 #include "ai_img.h"
 #include "api_int.h"
+#include "aspect.h"
+#include "channel.h"
+#include "mp4.h"
 #include "rec_depth.h"
 #include "rec_read.h"
 #include "rec_store.h"
+#include "sps.h"
 
 #define PLAN_MAX   400000               /* fragments in one export: days of a camera */
 #define FRAGS_MAX  64                   /* fragments in one MSE request */
@@ -568,6 +572,33 @@ static int is_head(const struct mg_connection *conn)
     return !strcmp(mg_get_request_info(conn)->request_method, "HEAD");
 }
 
+/* A recording's video format, from its init segment's parameter sets. */
+static int init_info(const uint8_t *init, size_t len, vg_stream_info_t *si)
+{
+    mp4_track_t t;
+    if (!init || mp4_init_track(init, len, &t) < 0) return -1;
+    int sps = t.codec == VG_CODEC_H265 ? 1 : 0;     /* H.265's VPS comes first */
+    return sps_parse(t.codec, t.ps[sps], t.ps_len[sps], si);
+}
+
+/* The camera's shape, for the web's player to fit or fill as the
+ * recorder's own does (ui_play_bridge.c): a sub-stream's is its main
+ * stream's, from the main recording near the time. 0:0 not known. */
+static vg_ratio_t rec_shape(rec_pool_t *p, int cam, int stream, uint64_t at, const rec_plan_t *pl)
+{
+    vg_stream_info_t si, m;
+    if (init_info(pl->init, pl->init_len, &si) < 0) return (vg_ratio_t){ 0, 0 };
+    int have_main = 0;
+    if (stream == 1) {
+        rec_plan_t mp;
+        memset(&mp, 0, sizeof mp);
+        if (rec_q_plan(p, cam, 0, at, at + 86400ull * 1000000, 1, 1, &mp) == 0 && mp.n)
+            have_main = init_info(mp.init, mp.init_len, &m) == 0;
+        rec_plan_free(&mp);
+    }
+    return aspect_of_camera(&si, stream == 1, have_main ? &m : NULL);
+}
+
 static int h_init(struct mg_connection *conn)
 {
     int cam, stream, rc;
@@ -600,6 +631,17 @@ static int h_init(struct mg_connection *conn)
     video_head(conn, len, pl.codecs);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
     mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : !drop ? "included" : "left out", -1);
+    /* display.video_aspect and the camera's shape, for the web's player:
+     * Playback's own, without the live status (a Playback-only user) */
+    vg_aspect_t how = channels_aspect();
+    mg_response_header_add(conn, "X-Vigil-Aspect",
+                           how == VG_ASPECT_FIT ? "fit" : how == VG_ASPECT_FILL ? "fill" : "stretch", -1);
+    vg_ratio_t shape = how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : rec_shape(p, cam, stream, at, &pl);
+    if (shape.w && shape.h) {
+        char v[24];
+        snprintf(v, sizeof v, "%u:%u", shape.w, shape.h);
+        mg_response_header_add(conn, "X-Vigil-Shape", v, -1);
+    }
     mg_response_header_send(conn);
     if (!is_head(conn)) mg_write(conn, init, len);
     mp4_buf_free(&v);

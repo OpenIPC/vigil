@@ -73,7 +73,7 @@ def run(vigild, data, secs, here, tmp, procs):
                 "  sub_share: 50\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "web:\n  enabled: false\nrtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\n"
-                "netip_server:\n  enabled: false\n" % (json.dumps(rec), api_port))
+                "netip_server:\n  enabled: false\ndisplay:\n  video_aspect: fit\n" % (json.dumps(rec), api_port))
 
     def camera(port, clip, fps, sub=None, sub_fps=25):
         # CAM1 with sound (AAC) on both of its streams, as XM cameras send it
@@ -95,7 +95,7 @@ def run(vigild, data, secs, here, tmp, procs):
     # CAM1: an H.265 main stream at ~1.7 Mbit/s, an H.264 sub-stream at a
     # tenth of it; CAM2 the H.264 clip as both (~1.6 Mbit/s), its
     # sub-stream not recorded: 24 MiB go round in about a minute.
-    cams = [camera(c1, "majestic_1080p.h265", 100, "testsrc_640x360.h264", 10),
+    cams = [camera(c1, "majestic_1080p.h265", 100, "testsrc_704x576.h264", 10),
             camera(c2, "testsrc_640x360.h264", 100)]
     time.sleep(0.5)
     t_start = time.time()
@@ -153,14 +153,18 @@ def run(vigild, data, secs, here, tmp, procs):
     st, h, init = api.call("GET", "/api/v1/record/init?camera=1&stream=sub&at=%.3f" % at)
     codecs = h.get("X-Vigil-Codecs", "")
     check(st == 200 and init[4:8] == b"ftyp" and codecs.startswith("avc1."), "init stream=sub: %s" % codecs)
+    # the web's player fits the 704x576 sub-stream at the camera's shape, its
+    # main stream's (1920x1080), as the recorder's player does
+    check(h.get("X-Vigil-Aspect") == "fit" and h.get("X-Vigil-Shape") == "16:9",
+          "init stream=sub: fit at the main stream's shape (%s %s)" % (h.get("X-Vigil-Aspect"), h.get("X-Vigil-Shape")))
     st, h, frag = api.call("GET", "/api/v1/record/fragments?camera=1&stream=sub&from=%.3f&count=4" % at)
     mse = os.path.join(tmp, "mse_sub.mp4")
     with open(mse, "wb") as f:
         f.write(init + frag)
     p = ffprobe(mse, "stream=codec_name,width,nb_read_frames")
     s0 = (p.get("streams") or [{}])[0]
-    check(st == 200 and s0.get("codec_name") == "h264" and s0.get("width") == 640 and not decode_errors(mse),
-          "fragments stream=sub: %s frames of H.264 640 wide" % s0.get("nb_read_frames"))
+    check(st == 200 and s0.get("codec_name") == "h264" and s0.get("width") == 704 and not decode_errors(mse),
+          "fragments stream=sub: %s frames of H.264 704 wide" % s0.get("nb_read_frames"))
     st, h, _ = api.call("GET", "/api/v1/record/init?camera=1&at=%.3f" % (t_now - 5))
     check(st == 200 and h.get("X-Vigil-Codecs", "").startswith("hvc1."), "and the main stream is H.265 (%s)" %
           h.get("X-Vigil-Codecs"))
@@ -179,7 +183,7 @@ def run(vigild, data, secs, here, tmp, procs):
     print("  sub export: %d bytes, %s %sx%s, %d frames, %.1f s of %.1f" % (len(body), s0.get("codec_name"),
           s0.get("width"), s0.get("height"), frames, dur, to - frm))
     check(st == 200 and "CAM1_sub_" in h.get("Content-Disposition", "") and s0.get("codec_name") == "h264" and
-          s0.get("width") == 640 and not errs, "export stream=sub: H.264, CAM1_sub_..., decodes %s" % errs[:200])
+          s0.get("width") == 704 and not errs, "export stream=sub: H.264, CAM1_sub_..., decodes %s" % errs[:200])
     pa = ffprobe_audio(out)
     check(pa.get("codec_name") == "aac", "export stream=sub: the sub-stream's sound as its second track (%s)" %
           pa.get("codec_name"))
@@ -229,7 +233,7 @@ def run(vigild, data, secs, here, tmp, procs):
         f.write(body)
     check(st == 200 and not decode_errors(out2), "the recovered sub-stream chunk exports and plays")
 
-    cams = [camera(c1, "majestic_1080p.h265", 100, "testsrc_640x360.h264", 10),
+    cams = [camera(c1, "majestic_1080p.h265", 100, "testsrc_704x576.h264", 10),
             camera(c2, "testsrc_640x360.h264", 100)]
     check(wait_for(both_recording, 25), "recording both again")
     time.sleep(8)                       # enough of the sub-stream for rec_check's 50 frames

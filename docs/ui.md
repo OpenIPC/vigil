@@ -997,7 +997,7 @@ pixel of border), Fit (each picture at its camera's shape inside its tile,
 black bars where the shapes differ, a sub-stream at its main stream's
 shape; see [architecture](architecture.md)) or Fill (the picture keeps its shape and covers the
 whole tile, what overflows cut off: the top and bottom of a 4:3 camera in a
-16:9 tile); the web interface's Live page follows it. **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
+16:9 tile); the web interface's Live and Playback follow it. **Tiles**: Lines between tiles (`display.tile_dividers`, on) and
 Alarm frame (`display.alert_frame`, off).
 Sizes are Small,
 Medium, Large and Extra large (Montserrat 14, 16, 20, 24, with the other

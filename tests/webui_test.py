@@ -897,6 +897,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/live'")
         c.wait("!!document.querySelector('.grid .tile:not(.empty)')", 10)
         tile = "document.querySelector('.grid .tile:not(.empty)')"
+        # display.video_aspect in a 320x180 box (app.js, VG.aspectFix): the
+        # picture stretched over it, then scaled to the camera's shape (4:3)
+        # about its middle; fill cuts nothing before the box does; with the
+        # shape not known the browser fits or covers the picture itself
+        ar = json.loads(c.js(
+            "(() => { const b = document.createElement('div'); b.style.cssText = 'position:fixed;width:320px;height:180px';"
+            " document.body.appendChild(b); const o = [];"
+            " for (const [m, r] of [['fit', 4 / 3], ['fill', 4 / 3], ['stretch', 4 / 3], ['fill', 0]]) {"
+            "   VG.aspectFix(b, m, r); o.push([b.className, b.style.getPropertyValue('--arfix')]); }"
+            " VG.aspectForget(b); b.remove(); return JSON.stringify(o); })()") or "[]")
+        check(ar == [["fill", "translate(12.5%, 0%) scale(0.75, 1)"],
+                     ["fill", "translate(0%, -16.666666666666664%) scale(1, 1.3333333333333333)"],
+                     ["fill", "translate(0px, 0px)"], ["cover", "translate(0px, 0px)"]],
+              "browser: video_aspect: fit, fill, stretch at the camera's shape; fill not known: covered (%s)" % ar)
         c.js("(() => { const t = %s, r = t.getBoundingClientRect();"
              " for (let i = 0; i < 3; ++i) t.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: -100,"
              " clientX: r.left + r.width / 4, clientY: r.top + r.height / 4})); })()" % tile)
