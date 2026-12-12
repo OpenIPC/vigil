@@ -12,8 +12,11 @@
 #define HI_MAX_CH        16
 /* VPSS's tile pictures in the common pool: three a channel. */
 #define HI_TILE_BLKS     (3 * HI_MAX_CH)
-#define HI_DEC_MAX_W     3072               /* VDH_H26xD_MAX_* */
-#define HI_DEC_MAX_H     3072
+/* The vdec module's own MaxPicWidth/Height (/proc/umap/vdec on a board
+ * decoding an 8 MP camera with its stock firmware); the SDK header's
+ * VDH_H26xD_MAX_* say 3072. */
+#define HI_DEC_MAX_W     4096
+#define HI_DEC_MAX_H     4096
 #define HI_DEC_H265      1
 /* DHD0 drives HDMI and the VGA DAC at one timing, as on Hi3521A. */
 #define HI_VO_INTF       (VO_INTF_HDMI | VO_INTF_VGA)
