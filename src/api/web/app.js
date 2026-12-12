@@ -213,8 +213,9 @@
   const arState = new WeakMap();
   let arWatch = null;
   function arApply(box, how, r) {
-    const bw = box.clientWidth, bh = box.clientHeight;
-    const keep = how === 'fit' || how === 'fill', known = keep && r > 0 && bw > 0 && bh > 0;
+    const keep = how === 'fit' || how === 'fill';
+    const bw = keep && r > 0 ? box.clientWidth : 0, bh = bw ? box.clientHeight : 0;   // measured only when needed
+    const known = keep && r > 0 && bw > 0 && bh > 0;
     let v = '';
     if (known) {
       const wide = how === 'fit' ? r > bw / bh : r < bw / bh;
@@ -227,11 +228,15 @@
     const val = v || 'translate(0px, 0px)';
     if (box.style.getPropertyValue('--arfix') !== val) box.style.setProperty('--arfix', val);
   }
+  // Called at every status (Live's paint): with the mode and the shape as
+  // before nothing is measured again; the observer follows the box's size.
   VG.aspectFix = function (box, how, r) {
+    const st = arState.get(box);
+    if (st && st.how === how && st.r === r) return;
     arState.set(box, { how, r });
-    if (window.ResizeObserver) {
+    if (!st && window.ResizeObserver) {
       arWatch = arWatch || new ResizeObserver((es) => {
-        for (const e of es) { const st = arState.get(e.target); if (st) arApply(e.target, st.how, st.r); }
+        for (const e of es) { const s = arState.get(e.target); if (s) arApply(e.target, s.how, s.r); }
       });
       arWatch.observe(box);
     }

@@ -677,10 +677,11 @@ static const char *const k_aspect_keys[] = { "fit", "stretch", "fill" };
 static const char *const k_aspect_names[] = { "Fit (keep its shape)", "Stretch to the tile", "Fill (crop to the tile)" };
 static const drow_t k_video_rows[] = {
     { "display", "video_aspect", "Video aspect",
-      "Fit: each camera's picture keeps its shape in its tile and full screen, with black bars where "
-      "the shapes differ; a sub-stream is shown at its main stream's shape. Stretch: the picture fills "
-      "the tile, whatever its shape. Fill: the picture keeps its shape and covers the whole tile, the "
-      "part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).",
+      "Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its "
+      "shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars "
+      "where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture "
+      "keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a "
+      "4:3 camera in a 16:9 tile).",
       k_aspect_keys, k_aspect_names, 3 },
 };
 

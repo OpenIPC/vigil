@@ -1184,6 +1184,10 @@ static void *sess_thread(void *arg)
                  * describes it afresh. */
                 vg_log("CAM%d%s %s: the camera's encoding changed: connecting again", ch, tag, s->src->host);
                 set_state(s, 0, CH_CONNECTING, "CONNECTING");
+                /* the old shape no longer holds: unknown until the new
+                 * stream's first keyframe (on_au), the web meanwhile at
+                 * the picture's own */
+                if (main) atomic_store(&c->cam_aspect, 0);
                 break;
             }
             if (rc < 0) {

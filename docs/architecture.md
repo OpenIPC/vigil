@@ -281,9 +281,12 @@ like PTZ's (`cameras[].talk`). [api.md](api.md#talk) has the wire formats.
 
 ### The picture's shape
 
-A picture is shown at its camera's display aspect ratio, fitted inside its
-tile (or the full screen) and centred, with black bars where the shapes
-differ (`aspect.c`, the same geometry on every platform). The ratio is not
+By default (`display.video_aspect: stretch`) a picture is stretched over
+its whole tile (or the full screen), whatever its shape. With `fit` it is
+shown at its camera's display aspect ratio, fitted inside its tile and
+centred, with black bars where the shapes differ, and with `fill` at that
+ratio covering the tile (`aspect.c`, the same geometry on every platform).
+In `fit` and `fill` the ratio is not
 the coded size's: D1 and CIF sub-streams (704x576, 720x576, 704x480,
 352x288) are anamorphic, so a sub-stream is shown at its **main stream's**
 ratio, which the main session (always running) knows from its SPS; then
@@ -295,8 +298,8 @@ within 2 % of a common one (16:9, 4:3, 16:10, 5:4, 3:2, 1:1, 2:1, 32:9) is
 taken as that one: 800x448 or an uncropped 1920x1088 is 16:9. The core
 tells the platform the ratio before a decoder opens and whenever it
 changes (`hal_display_set_aspect`), with how the picture fills the tile:
-`display.video_aspect: stretch` stretches it over the tile whatever its
-shape, and `fill` keeps its shape and covers the whole tile, the part that
+`stretch` (no ratio) over the tile whatever its shape, `fit` inside it,
+and `fill` keeping its shape and covering the whole tile, the part that
 overflows cut off, centred (`aspect_crop`: a 4:3 camera in a 16:9 tile
 loses a strip at the top and at the bottom).
 
