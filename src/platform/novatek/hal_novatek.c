@@ -48,6 +48,7 @@
 #include "hdal.h"
 
 #include "aspect.h"
+#include "overscan.h"
 #include "hal.h"
 #include "hal_analog.h"
 #include "hal_audio.h"
@@ -111,6 +112,12 @@ static pthread_cond_t  g_pulled = PTHREAD_COND_INITIALIZER;
 /* One frame read at a time (the zero channel's and snapshots'); taken
  * before g_lock, never under it. */
 static pthread_mutex_t g_pull_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The UI plane's place on the screen for the cursor (nvt_ui_point), under
+ * a lock of its own: g_lock is held through a decoder's set-up, and a
+ * pointer move must not wait for one. */
+static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
+static vg_rect_t       g_map_inner;
+static unsigned        g_map_w, g_map_h;
 static chan_t          g_ch[NVT_CH_MAX];
 static int             g_up;
 static unsigned        g_pw, g_ph;  /* the planes' size: the UI's and the tiles' coordinates */
@@ -310,6 +317,17 @@ static long long now_ms(void)
  * memory can only be given before the frame buffers exist; where the
  * display driver made them at load, its set-up is kept (and its size
  * read back by the caller). */
+/* Under g_lock, or before any thread: the plane's size and the margins'
+ * rectangle copied for nvt_ui_point. */
+static void map_publish(void)
+{
+    pthread_mutex_lock(&g_map_lock);
+    g_map_inner = g_inner;
+    g_map_w = g_pw;
+    g_map_h = g_ph;
+    pthread_mutex_unlock(&g_map_lock);
+}
+
 static int display_init(int m)
 {
     HD_PATH_ID ctrl;
@@ -374,6 +392,7 @@ static int display_init(int m)
     }
     if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &pf) == HD_OK) g_plane_fmt = pf.fmt;
     hd_videoout_close(ctrl);
+    map_publish();
     /* The LCD310's 4:2:0 plane: Y at a stride of the plane's width (a
      * multiple of 16: the controller fetches 128 bits at a time), its chroma
      * right after the plane's rows, at 1080 too (not rounded to 1088). */
@@ -436,6 +455,16 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 }
 
 unsigned nvt_plane_w(void) { return g_pw; }
+
+void nvt_ui_point(int x, int y, int *sx, int *sy)
+{
+    pthread_mutex_lock(&g_map_lock);
+    if (g_map_inner.w && g_map_w && g_map_h)
+        overscan_point(x, y, g_map_w, g_map_h, &g_map_inner, sx, sy);
+    else
+        *sx = x, *sy = y;
+    pthread_mutex_unlock(&g_map_lock);
+}
 unsigned nvt_plane_h(void) { return g_ph; }
 
 static void dec_teardown(int ch);
@@ -891,11 +920,13 @@ int hal_display_set_margins(const vg_margins_t *m)
     g_margins = *m;
     g_margins_set = 1;
     g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
+    map_publish();
     for (int ch = 0; ch < NVT_CH_MAX; ++ch)
         if (g_ch[ch].tile.w) place(ch);
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
+    nvt_cursor_remap();
     return 0;
 }
 

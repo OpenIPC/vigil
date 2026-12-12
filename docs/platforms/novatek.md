@@ -180,18 +180,20 @@ tile in qemu-bench's `nt98321` machine; (2) all inputs of a mode; (3)
 recording through `hal_cap_start`; (4) sub-streams and `hal_cap_jpeg`;
 (5) the Mode table's budgets for NA51068.
 
-**The hardware cursor.** LVGL draws the pointer into the UI plane now.
-LCD310 has a cursor plane (plane 2, `/dev/fb2`: 64x64, 4 bits a pixel,
-15 colours and transparent). HDAL has no call for it; the driver's
-`LCD300_IOC_SET_IOCURSOR` on `/dev/fb2` takes a pointer to a 32-bit
-`struct fb_cursor` (`FB_CUR_SETPOS` to place it, the image and colour
-map to set it, enable 1 / 0 to show and hide it; the vendor's and
-`open_flcd300-pip`'s alike). The plan: an optional `hal_ui` hook that
-the UI's pointer code calls with its position (and, once, its image,
-converted to the 15-colour map), LVGL's own pointer kept where the hook
-is absent or refused; on Novatek that hook writes `/dev/fb2`. Margins
-move the cursor plane like the UI plane (its position mapped through
-the inner rectangle). Not on HDAL's path, so it needs no library change.
+**The hardware cursor.** LCD310's cursor plane (64x64, 4 bits a
+pixel, 15 colours and transparent) carries the pointer
+(`hal_ui_cursor_*` in `hal_ui_nvtfb.c`). HDAL has no call for it; the
+display driver's `LCD300_IOC_SET_IOCURSOR` (the vendor's and
+`open_flcd300-pip`'s alike) is issued on the GUI framebuffer vigil
+already has open, `/dev/fb1`. Its argument, despite the `int` in the
+command, is the kernel's `struct fb_cursor` at the kernel's word size
+(72 bytes on 32-bit ARM, 104 on AArch64), so vigil must be built for
+the kernel's width. The image and colour map are set once, then
+`FB_CUR_SETPOS` with enable 1 / 0 places, shows and hides it. Positions
+are mapped through the margins like the UI plane. A driver that refuses
+the cursor leaves the pointer to LVGL, drawn in the UI plane. Run so
+far on NT98332 (AArch64, opennovatek's driver), where vigild reports
+the cursor plane in use; NA51068 and the vendor's driver not yet tried.
 
 ## Build
 
