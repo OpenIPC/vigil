@@ -1,0 +1,499 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* recdet.c — the recorder's own detection (recdet.h). */
+#include "recdet.h"
+
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "cam_events.h"
+#include "hal_detect.h"
+#include "log.h"
+#include "stream_tap.h"
+
+/* AUs queued per channel between the worker's rounds, at most: a decoder
+ * fed late shows an old picture, so past this the queue is dropped and
+ * feeding starts again at the next keyframe. */
+#define Q_AUS        24
+#define Q_BYTES      (2u << 20)
+#define CREDIT_MAX   2.0            /* looks a camera may be owed: past it they are "behind" */
+#define WINDOW_S     5              /* the rates and the load are over the last this */
+#define LOOKS_KEPT   64
+#define RETRY_S      30             /* a decoder that failed is tried again after */
+#define TAPS_EVERY_MS 1000
+
+typedef struct {
+    uint8_t         *data;
+    size_t           len;
+    int              key;
+    vg_codec_t       codec;
+    vg_stream_info_t si;
+    uint64_t         pts_us;
+} qau_t;
+
+typedef struct {
+    /* settings (recdet_apply) */
+    int              rate;
+    int              min_score;
+    int              camera;        /* a camera is set up and enabled on it */
+    /* the stream, under g_lock */
+    stream_tap_t    *tap;
+    int              tap_sub;
+    qau_t            q[Q_AUS];
+    int              qn;
+    size_t           qbytes;
+    int              need_key;
+    /* the worker's own */
+    int              dec_open;
+    vg_codec_t       dec_codec;
+    vg_stream_info_t dec_si;
+    time_t           dec_failed_at;
+    double           credit;
+    long long        looks_ms[LOOKS_KEPT];
+    int              looks_n, looks_i;
+    unsigned         found;
+    char             why[48];
+} rch_t;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
+static rch_t           g_ch[CHANNEL_MAX];
+static hal_det_caps_t  g_caps;
+static pthread_t       g_thread;
+static int             g_running, g_stop;
+static unsigned long long g_looks, g_behind;
+/* the engine's busy time a second ago, ..., WINDOW_S seconds ago */
+static unsigned long long g_busy_hist[WINDOW_S + 1];
+static long long       g_busy_ms[WINDOW_S + 1];
+static int             g_actual_pct;
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static const char *const k_rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
+
+int recdet_rate_of(const char *s)
+{
+    for (int r = 0; s && r < RECDET_RATES; ++r)
+        if (!strcmp(s, k_rates[r])) return r;
+    return RECDET_OFF;
+}
+
+int recdet_rate_looks(int r)
+{
+    static const int looks[RECDET_RATES] = { 0, 1, 4, 8, 4 };
+    return r >= 0 && r < RECDET_RATES ? looks[r] : 0;
+}
+
+int recdet_min_score(const char *s)
+{
+    /* the network's class scores: below 30 it guesses, above 60 it misses far
+     * and partly hidden ones (measured on COCO's people with nvtnpu-models'
+     * yolov8n) */
+    if (s && !strcmp(s, "low")) return 60;
+    if (s && !strcmp(s, "high")) return 30;
+    return 45;
+}
+
+static unsigned look_kinds(void)
+{
+    return g_caps.kinds & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL);
+}
+
+/* The worker's state of a channel that recdet_status reads. */
+static void set_state(rch_t *c, int dec_open, const char *why)
+{
+    pthread_mutex_lock(&g_lock);
+    c->dec_open = dec_open;
+    snprintf(c->why, sizeof c->why, "%s", why ? why : "");
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void q_drop(rch_t *c)
+{
+    for (int i = 0; i < c->qn; ++i) free(c->q[i].data);
+    c->qn = 0;
+    c->qbytes = 0;
+}
+
+/* ---- the stream (a tap's callback: the channel's session thread) ---------------------- */
+
+static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
+{
+    int ch = (int)(intptr_t)user;
+    if (ch < 0 || ch >= CHANNEL_MAX || !au || !au->len) return;
+    pthread_mutex_lock(&g_lock);
+    rch_t *c = &g_ch[ch];
+    if (c->need_key && !au->key) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    if (c->qn == Q_AUS || c->qbytes + au->len > Q_BYTES) {
+        /* behind: what is queued is old, start again at a keyframe */
+        q_drop(c);
+        c->need_key = 1;
+        if (!au->key) {
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
+    }
+    uint8_t *d = malloc(au->len);
+    if (d) {
+        memcpy(d, au->data, au->len);
+        qau_t *q = &c->q[c->qn++];
+        q->data = d;
+        q->len = au->len;
+        q->key = au->key;
+        q->codec = codec;
+        q->si = si ? *si : (vg_stream_info_t){ 0 };
+        q->pts_us = au->pts_us;
+        c->qbytes += au->len;
+        c->need_key = 0;
+        pthread_cond_signal(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The taps as the settings want them: open on the cameras looked at (their
+ * sub-stream, else the main one), closed on the rest. Worker thread, not
+ * under g_lock (a tap's close waits for its callback). */
+static void taps_reconcile(void)
+{
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        pthread_mutex_lock(&g_lock);
+        rch_t *c = &g_ch[ch];
+        int want = c->camera && c->rate != RECDET_OFF && look_kinds();
+        int sub = stream_tap_exists(ch, 1) ? 1 : 0;
+        stream_tap_t *old = NULL;
+        if (c->tap && (!want || c->tap_sub != sub)) {
+            old = c->tap;
+            c->tap = NULL;
+        }
+        int open_now = want && !c->tap && !old;
+        if (!want) snprintf(c->why, sizeof c->why, "%s", !c->camera ? "no camera" : "off");
+        pthread_mutex_unlock(&g_lock);
+        if (old) {
+            stream_tap_close(old);
+            pthread_mutex_lock(&g_lock);
+            q_drop(c);
+            pthread_mutex_unlock(&g_lock);
+            if (c->dec_open) {
+                hal_det_close(ch);
+                set_state(c, 0, want ? "" : !c->camera ? "no camera" : "off");
+            }
+            if (want) open_now = 1;
+        }
+        if (open_now) {
+            if (!stream_tap_exists(ch, 0) && !sub) {
+                pthread_mutex_lock(&g_lock);
+                snprintf(c->why, sizeof c->why, "no stream yet");
+                pthread_mutex_unlock(&g_lock);
+                continue;
+            }
+            pthread_mutex_lock(&g_lock);
+            c->need_key = 1;
+            c->tap_sub = sub;
+            pthread_mutex_unlock(&g_lock);
+            stream_tap_t *t = stream_tap_open(ch, sub, on_au, (void *)(intptr_t)ch);
+            pthread_mutex_lock(&g_lock);
+            c->tap = t;
+            if (!t) snprintf(c->why, sizeof c->why, "no stream yet");
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+}
+
+/* ---- feeding the detection decoders (worker) ------------------------------------------ */
+
+static void feed(int ch)
+{
+    rch_t *c = &g_ch[ch];
+    qau_t q[Q_AUS];
+    pthread_mutex_lock(&g_lock);
+    int n = c->qn;
+    memcpy(q, c->q, sizeof q[0] * (size_t)n);
+    c->qn = 0;
+    c->qbytes = 0;
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < n; ++i) {
+        qau_t *a = &q[i];
+        if (a->key && a->si.width &&
+            (!c->dec_open || a->codec != c->dec_codec || memcmp(&a->si, &c->dec_si, sizeof a->si))) {
+            if (c->dec_failed_at && time(NULL) - c->dec_failed_at < RETRY_S) {
+                free(a->data);
+                continue;
+            }
+            if (hal_det_open(ch, a->codec, &a->si) < 0) {
+                if (c->dec_open) hal_det_close(ch);
+                set_state(c, 0, "no decoder for it");
+                c->dec_failed_at = time(NULL);
+                vg_log("CAM%d: recorder detection: no decoder for %s %ux%u; tried again in %d s", ch + 1,
+                       vg_codec_name(a->codec), a->si.width, a->si.height, RETRY_S);
+                free(a->data);
+                continue;
+            }
+            set_state(c, 1, NULL);
+            c->dec_codec = a->codec;
+            c->dec_si = a->si;
+            c->dec_failed_at = 0;
+        }
+        if (c->dec_open) {
+            vg_au_t au = { a->codec, a->data, a->len, a->pts_us, a->key, 0 };
+            if (hal_det_send(ch, &au) == -2) {
+                hal_det_close(ch);
+                set_state(c, 0, "the decoder cannot take it");
+                c->dec_failed_at = time(NULL);
+            }
+        }
+        free(a->data);
+    }
+}
+
+/* ---- the looks (worker) ------------------------------------------------------------- */
+
+static double rate_now(int ch, time_t now, int *min_score)
+{
+    rch_t *c = &g_ch[ch];
+    pthread_mutex_lock(&g_lock);
+    int rate = c->camera ? c->rate : RECDET_OFF, open = c->dec_open;
+    *min_score = c->min_score;
+    pthread_mutex_unlock(&g_lock);
+    if (!open) return 0;
+    if (rate == RECDET_MOTION && !(cam_events_held(ch, now) & CH_EV_MOTION)) return 0;
+    return recdet_rate_looks(rate);
+}
+
+static void report(int ch, const hal_det_result_t *r)
+{
+    static const unsigned ev_of[HAL_DET_KINDS] = { CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, 0 };
+    unsigned found = 0;
+    const char *label[HAL_DET_KINDS] = { 0 };
+    int best[HAL_DET_KINDS] = { 0 };
+    for (int i = 0; i < r->n; ++i) {
+        int k = __builtin_ctz(r->obj[i].kind | 0x80000000u);
+        if (k >= HAL_DET_KINDS || !ev_of[k]) continue;
+        found |= ev_of[k];
+        if (r->obj[i].score > best[k]) {
+            best[k] = r->obj[i].score;
+            label[k] = r->obj[i].label;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].found = found;
+    pthread_mutex_unlock(&g_lock);
+    for (int k = 0; k < HAL_DET_KINDS; ++k)
+        if (found & ev_of[k]) {
+            char detail[CAM_EV_DETAIL];
+            snprintf(detail, sizeof detail, "%s %d%%", label[k] && label[k][0] ? label[k] : "object", best[k]);
+            cam_event_report(ch, ev_of[k], CAM_EV_PULSE, CAM_EV_SRC_RECORDER, detail);
+        }
+}
+
+static void load_sample(long long now)
+{
+    if (g_busy_ms[0] && now - g_busy_ms[0] < 1000) return;
+    hal_det_stats_t st;
+    hal_det_stats(&st);
+    memmove(&g_busy_hist[1], &g_busy_hist[0], sizeof g_busy_hist[0] * WINDOW_S);
+    memmove(&g_busy_ms[1], &g_busy_ms[0], sizeof g_busy_ms[0] * WINDOW_S);
+    g_busy_hist[0] = st.busy_us;
+    g_busy_ms[0] = now;
+    int o = WINDOW_S;
+    while (o > 0 && !g_busy_ms[o]) --o;
+    int pct = 0;
+    if (o > 0 && g_caps.budget_us && g_busy_ms[0] > g_busy_ms[o]) {
+        double busy = (double)(g_busy_hist[0] - g_busy_hist[o]);
+        double span = (double)(g_busy_ms[0] - g_busy_ms[o]) * 1000.0;
+        pct = (int)(busy / (span * g_caps.budget_us / 1e6) * 100.0 + 0.5);
+    }
+    pthread_mutex_lock(&g_lock);
+    g_actual_pct = pct;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void *worker(void *arg)
+{
+    (void)arg;
+    long long last = now_ms(), taps_at = 0;
+    unsigned kinds = look_kinds();
+    for (;;) {
+        pthread_mutex_lock(&g_lock);
+        int stop = g_stop;
+        pthread_mutex_unlock(&g_lock);
+        if (stop) break;
+        long long now = now_ms();
+        if (now - taps_at >= TAPS_EVERY_MS) {
+            taps_reconcile();
+            taps_at = now;
+        }
+        load_sample(now);
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) feed(ch);
+        /* credits: each camera earns its looks a second */
+        double dt = (double)(now - last) / 1000.0;
+        last = now;
+        time_t wall = time(NULL);
+        int pick = -1, pick_score = 0;
+        double best = 0;
+        for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+            rch_t *c = &g_ch[ch];
+            int score;
+            double r = rate_now(ch, wall, &score);
+            if (r <= 0) {
+                c->credit = 0;
+                continue;
+            }
+            c->credit += r * dt;
+            if (c->credit > CREDIT_MAX) {
+                pthread_mutex_lock(&g_lock);
+                g_behind += (unsigned long long)(c->credit - CREDIT_MAX + 0.5);
+                pthread_mutex_unlock(&g_lock);
+                c->credit = CREDIT_MAX;
+            }
+            if (c->credit >= 1 && c->credit > best) {
+                best = c->credit;
+                pick = ch;
+                pick_score = score;
+            }
+        }
+        if (pick < 0) {
+            /* nothing owed: wait for AUs or the next credit (a tenth of a second at most) */
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 100 * 1000 * 1000;
+            if (ts.tv_nsec >= 1000000000) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000;
+            }
+            pthread_mutex_lock(&g_lock);
+            if (!g_stop) pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
+        rch_t *c = &g_ch[pick];
+        hal_det_result_t r;
+        int rc = hal_det_look(pick, kinds, pick_score, &r);
+        if (rc == 1) {
+            /* no new picture yet: owed still, but not before one comes */
+            struct timespec d = { 0, 10 * 1000 * 1000 };
+            nanosleep(&d, NULL);
+            continue;
+        }
+        c->credit -= 1;
+        if (rc < 0) continue;
+        long long t = now_ms();
+        pthread_mutex_lock(&g_lock);
+        c->looks_ms[c->looks_i] = t;
+        c->looks_i = (c->looks_i + 1) % LOOKS_KEPT;
+        if (c->looks_n < LOOKS_KEPT) ++c->looks_n;
+        ++g_looks;
+        pthread_mutex_unlock(&g_lock);
+        report(pick, &r);
+    }
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        pthread_mutex_lock(&g_lock);
+        stream_tap_t *t = g_ch[ch].tap;
+        g_ch[ch].tap = NULL;
+        pthread_mutex_unlock(&g_lock);
+        if (t) stream_tap_close(t);
+        pthread_mutex_lock(&g_lock);
+        q_drop(&g_ch[ch]);
+        pthread_mutex_unlock(&g_lock);
+        if (g_ch[ch].dec_open) hal_det_close(ch);
+        set_state(&g_ch[ch], 0, "stopped");
+    }
+    return NULL;
+}
+
+/* ---- the API -------------------------------------------------------------------------- */
+
+void recdet_apply(const vigil_config_t *c)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        const config_camera_t *k = ch < c->n_cameras ? &c->cameras[ch] : NULL;
+        rch_t *r = &g_ch[ch];
+        r->camera = k && k->addr.protocol[0] && k->enabled;
+        r->rate = k ? recdet_rate_of(k->rec_detect) : RECDET_OFF;
+        r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
+    }
+    pthread_cond_signal(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+}
+
+int recdet_start(void)
+{
+    hal_det_caps(&g_caps);
+    if (!look_kinds()) {
+        vg_log("recorder detection: none on this platform");
+        return 0;
+    }
+    pthread_mutex_lock(&g_lock);
+    g_stop = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) return -1;
+    g_running = 1;
+    vg_log("recorder detection: a look takes %u us of the engine's %u a second", g_caps.look_us[0],
+           g_caps.budget_us);
+    return 0;
+}
+
+void recdet_stop(void)
+{
+    if (!g_running) return;
+    pthread_mutex_lock(&g_lock);
+    g_stop = 1;
+    pthread_cond_signal(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    pthread_join(g_thread, NULL);
+    g_running = 0;
+}
+
+void recdet_status(recdet_status_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    hal_det_caps_t caps;
+    hal_det_caps(&caps);
+    out->kinds = caps.kinds;
+    out->look_us = caps.look_us[0];
+    out->budget_us = caps.budget_us;
+    long long now = now_ms();
+    time_t wall = time(NULL);
+    double planned = 0, planned_min = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        const rch_t *c = &g_ch[ch];
+        recdet_ch_t *o = &out->ch[ch];
+        o->rate = c->camera ? c->rate : RECDET_OFF;
+        o->looking = c->dec_open;
+        int on = c->camera && c->rate != RECDET_OFF;
+        double most = on ? recdet_rate_looks(c->rate) : 0;
+        planned += most;
+        if (c->rate != RECDET_MOTION) planned_min += most;
+        o->want_ps = (float)(c->rate == RECDET_MOTION && !(cam_events_held(ch, wall) & CH_EV_MOTION) ? 0 : most);
+        int n = 0;
+        for (int i = 0; i < c->looks_n; ++i)
+            if (now - c->looks_ms[i] <= WINDOW_S * 1000) ++n;
+        o->got_ps = (float)n / WINDOW_S;
+        o->found = c->found;
+        snprintf(o->why, sizeof o->why, "%s", on && c->dec_open ? "" : c->why);
+    }
+    out->actual_pct = g_actual_pct;
+    out->looks = g_looks;
+    out->behind = g_behind;
+    pthread_mutex_unlock(&g_lock);
+    if (caps.budget_us && caps.look_us[0]) {
+        double per = (double)caps.look_us[0] / caps.budget_us * 100.0;
+        out->planned_pct = (int)(planned * per + 0.5);
+        out->planned_min_pct = (int)(planned_min * per + 0.5);
+        double left = caps.budget_us - planned * caps.look_us[0];
+        out->room_normal = left > 0 ? (int)(left / (recdet_rate_looks(RECDET_NORMAL) * (double)caps.look_us[0])) : 0;
+    }
+}

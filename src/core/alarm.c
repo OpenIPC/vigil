@@ -772,6 +772,14 @@ static void on_cam_event(void *user, const cam_event_t *ev)
 {
     (void)user;
     int b = __builtin_ctz(ev->type);
+    /* The recorder's own detection goes to its own rules (Recorder events);
+     * the event is the camera's all the same (recorded, searched, shown). */
+    if (ev->source == CAM_EV_SRC_RECORDER) {
+        if (ev->type == CH_EV_HUMAN) b = ALARM_SRC_REC_HUMAN;
+        else if (ev->type == CH_EV_VEHICLE) b = ALARM_SRC_REC_VEHICLE;
+        else if (ev->type == CH_EV_ANIMAL) b = ALARM_SRC_REC_ANIMAL;
+        else return;
+    }
     alarm_report_at(b, ev->channel, ALARM_ORIG_CAMERA, ev->active ? ALARM_START : ALARM_STOP, ev->detail, ev->time);
 }
 

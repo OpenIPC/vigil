@@ -276,6 +276,7 @@ static const struct {
  * a board whose memory held the 720p layout still starts, and its decoder
  * pools are not made smaller for a stream that may never run. */
 #define ENC_REF_1080P_KB 28800u
+static unsigned g_user_kb = 32768;   /* the user pool: k_pools' and the detection's (pools_init) */
 static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
 
 /* Pool i's block at the decoders' multiplier `scale` and the encoder's
@@ -283,7 +284,9 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb : k_pools[i].kb) << 10;
+    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb
+                                                 : t == HD_COMMON_MEM_USER_BLK ? g_user_kb
+                                                                                : k_pools[i].kb) << 10;
     if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
@@ -317,6 +320,19 @@ static int pools_init(void)
         enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
         g_zs_pool_h = 1080;
+    }
+    /* The recorder's detection (nvt_detect.c): its model and pictures come
+     * from the user pool, made larger out of what is left over once the
+     * decoders' multiplier is set, never at their expense. */
+    unsigned det_kb = nvt_det_reserve_kb();
+    if (det_kb) {
+        unsigned long long all = 0;
+        g_user_kb += det_kb;
+        for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
+        if (all > have) {
+            g_user_kb -= det_kb;
+            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB)\n", det_kb);
+        }
     }
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);

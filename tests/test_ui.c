@@ -649,6 +649,8 @@ static int fake_stat(ui_status_t *st)
     fake_wave(&st->rec_h, UI_STAT_N, 1900, 500, 60, 0);
     st->dec_open = 3;
     st->dec_max = 4;
+    st->npu = 1;                        /* a board with a detection engine: its line under Decoders */
+    st->npu_pct = 37;
     fake_wave(&st->dec_h, UI_STAT_N, 2, 2, 150, 0);
     st->alarms = 0;
     st->alarm_h.n = UI_STAT_N;
@@ -5230,6 +5232,7 @@ static void test_system(void)
               find("3 d 04:05", 0) && find("vigild running 1 d 02:00", 0),
           "Status: the shares, uptime");
     CHECK(find("P2P: 1 / 2 connected", 0), "Status: the P2P networks connected of those set");
+    CHECK(find("Detection engine: 37 % used", 0), "Status: the recorder's detection engine, under Decoders");
     shot("operation_status");
     /* Refreshed every 2 s; a kernel without a sensor says so. */
     g_fstat_nosensor = 1;
@@ -8867,6 +8870,44 @@ static void test_alarm_pages(void)
     CHECK(c.n_alarm_rules == 2 && !strcmp(c.alarm_rule[1].source, "tamper") && c.alarm_rule[1].camera == 0 &&
               c.alarm_rule[1].enabled, "tamper for every camera");
 
+    /* Recorder events: none on a board without an engine; with one (the
+     * generic platform's fake, VIGIL_FAKE_DETECT), Camera events' layout,
+     * the recorder's own kinds, per camera how often it looks. */
+    unsetenv("VIGIL_FAKE_DETECT");
+    nav_to("Recorder events");
+    CHECK(find("no neural-network engine", 1), "Recorder events: says when the board has no engine");
+    nav_to("System alarms");
+    setenv("VIGIL_FAKE_DETECT", "1", 1);
+    nav_to("Recorder events");
+    CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && !find("Motion", 0) &&
+              !find("Plate read", 0) && find("Engine:", 1),
+          "Recorder events: the engine's bar and the recorder's kinds only (no plates on this engine)");
+    lv_obj_t *rcam = pick_near("Camera");
+    pick(rcam, 1);
+    lv_obj_t *rate = dd_near("Looks"), *sens = dd_near("Sensitivity");
+    CHECK(rate && sens && lv_dropdown_get_selected(rate) == 0, "a camera: how often it looks (off)");
+    if (rate && sens) {
+        lv_dropdown_set_selected(rate, 2);
+        lv_obj_send_event(rate, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_dropdown_set_selected(sens, 2);
+        lv_obj_send_event(sens, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    set_switch(switch_in_row("Person"), 1);
+    run(1100);
+    shot("alarm_recorder");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].rec_detect, "normal") && !strcmp(c.cameras[0].rec_sensitivity, "high") &&
+              !strcmp(c.cameras[1].rec_detect, "off"),
+          "saved: the first camera looks 4 times a second, high sensitivity (%s, %s)", c.cameras[0].rec_detect,
+          c.cameras[0].rec_sensitivity);
+    int rh = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "rec_human")) rh = i;
+    CHECK(rh >= 0 && c.alarm_rule[rh].camera == 1 && c.alarm_rule[rh].enabled, "the recorder's person rule, armed");
+    unsetenv("VIGIL_FAKE_DETECT");
+
     /* System alarms: disk full with the buzzer, latched. */
     nav_to("System alarms");
     CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
@@ -8883,8 +8924,8 @@ static void test_alarm_pages(void)
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_alarm_rules == 3 && !strcmp(c.alarm_rule[2].source, "disk_full") && c.alarm_rule[2].buzzer &&
-              c.alarm_rule[2].latch, "disk full: buzzer, latched");
+    CHECK(c.n_alarm_rules == 4 && !strcmp(c.alarm_rule[3].source, "disk_full") && c.alarm_rule[3].buzzer &&
+              c.alarm_rule[3].latch, "disk full: buzzer, latched");
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");

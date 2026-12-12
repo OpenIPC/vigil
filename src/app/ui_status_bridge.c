@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "recdet.h"
 #include "ai_img.h"
 #include "alarm.h"
 #include "channel.h"
@@ -286,6 +287,16 @@ static void sample(time_t started)
                                 : STAT_NONE);
     s->dec_open = dec.open;
     s->dec_max = dec.max;
+    {
+        recdet_status_t *rs = calloc(1, sizeof *rs);
+        s->npu = 0;
+        if (rs) {
+            recdet_status(rs);
+            s->npu = rs->kinds != 0;
+            s->npu_pct = rs->actual_pct;
+            free(rs);
+        }
+    }
     stat_hist_push(&g.dec, dec.open);
 
     rekey(g.ik, s->n_ifs, (const char (*)[32])if_names, n_if);

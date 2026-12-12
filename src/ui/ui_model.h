@@ -209,6 +209,21 @@ typedef struct {
     char text[96];                  /* TOAST */
 } ui_alarm_note_t;
 
+/* The recorder's own detection (Alarm > Recorder events; recdet.h): what
+ * the board can look for and how busy its engine is. */
+enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8 };
+typedef struct {
+    unsigned kinds;                 /* UI_DET_*; 0: no engine, nothing to show */
+    int      planned_pct, planned_min_pct;  /* the engine asked for by the settings (motion: at its most / least) */
+    int      actual_pct;            /* used over the last seconds */
+    int      room_normal;           /* more cameras at Normal that fit what is left */
+    struct {
+        int   looking;              /* its stream is being decoded for detection */
+        float want_ps, got_ps;      /* looks a second asked for now and had */
+        char  why[48];              /* not looking: why */
+    } ch[UI_MAX_CHANNELS];
+} ui_rec_det_t;
+
 typedef struct {
     int                n_sources;
     const char *const *source_keys;         /* alarm_rules[].source */
@@ -224,6 +239,8 @@ typedef struct {
      * -1 when there is none to sound. */
     int  (*buzzer_test)(int on);
     int  snapshots;                         /* the snapshot action works in this build */
+    /* Recorder events' figures now; NULL: none in this build. */
+    void (*rec_status)(ui_rec_det_t *out);
 } ui_alarms_t;
 
 /* ---- settings -------------------------------------------------------------------- */
@@ -1376,6 +1393,7 @@ typedef struct {
     unsigned img_count;
     ui_hist_t rec_h;                /* kbit/s */
     int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
+    int  npu, npu_pct;              /* the recorder's detection engine (recdet.h): there is one, its use % */
     ui_hist_t dec_h;
     int  alarms;                    /* active now */
     ui_hist_t alarm_h;

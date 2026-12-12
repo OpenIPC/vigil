@@ -1,0 +1,775 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* nvt_detect.c — hal_detect.h on Novatek NA51103 (NT98331/NT98332): the
+ * CNN engine runs OpenIPC/nvtnpu-models' YOLOv8n (.nvtm, its FORMAT.md)
+ * through open_kdrv_ai's user link-list commands on /dev/nvt_ai_module0,
+ * NUE2 turning each picture into the network's input
+ * (docs/platforms/novatek.md, "Recorder detection").
+ *
+ * A channel looked at has a decoder of its own (path NVT_DET_DEC_BASE +
+ * ch, past the display's), unbound: a thread of its own here decodes
+ * each access unit hal_det_send queued into a picture block (HDAL's user
+ * trigger: push_in_buf, pull_out_buf) and keeps the latest one. A look
+ * scales that picture to 640x384 (one videoproc device, user trigger
+ * too), NUE2 converts it to the network's planar R, G, B in the arena,
+ * the CNN runs (15.3 ms measured on NT98332 silicon) and yolo.h decodes
+ * its six output maps.
+ *
+ * The arena and the pictures come from the user pool, which hal_novatek's
+ * pools_init makes larger by nvt_det_reserve_kb when there is a model.
+ * Without the model file or the engine's device there is no detection
+ * (hal_det_caps' kinds 0). */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "hdal.h"
+#include "hal_detect.h"
+#include "nvt_hal.h"
+#include "yolo.h"
+
+/* ---- the engine's user link-list commands (opennovatek kflow_ai_net_abi.h) ---- */
+
+#define AI_IOC_OPEN         _IOWR('M', 7, uint32_t)
+#define AI_IOC_SET_MODE     _IOWR('M', 10, uint32_t)
+#define AI_IOC_SET_LL       _IOWR('M', 12, uint32_t)
+#define AI_IOC_TRIGGER      _IOWR('M', 16, uint32_t)
+#define AI_IOC_SET_MAP_ADDR _IOWR('M', 19, uint32_t)
+#define AI_IOC_ENG_INIT     _IOWR('M', 21, uint32_t)
+
+typedef struct { uint32_t user_pa, user_va, kerl_pa, kerl_va, net_id; } ai_map_t;
+typedef struct { uint32_t mode, engine, net_id; } ai_mode_t;
+typedef struct { uint32_t mode, parm_addr, parm_size, eng; } ai_head_t;
+typedef struct { uint32_t p_head, head_cnt, engine, net_id; } ai_ll32_t;
+typedef struct { unsigned long long p_head; uint32_t head_cnt, engine, net_id, pad; } ai_ll64_t;
+typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_id; } ai_trig_t;
+
+#define ENG_CNN  0
+#define ENG_NUE2 2
+
+/* ---- sizes ---- */
+
+#define DET_CH          32                      /* channels looked at, at most (decoder paths) */
+#define NVT_DET_DEC_BASE 32                     /* their decoder paths: past the display's */
+#define DET_PROC_DEV    120                     /* the videoproc device that scales for looks */
+#define IN_W            640
+#define IN_H            384
+#define BS_MAX          (1u << 20)              /* an access unit of a sub-stream, at most */
+#define DEC_MAX_W       1920                    /* a stream looked at, at most: its sub-stream */
+#define DEC_MAX_H       1088
+#define Q_MAX           16
+#define LOOK_US_DEFAULT 15300u                  /* until measured: NT98332, nvtnpu-models yolov8n */
+#define MODEL_NAME      "yolov8n.nvtm"
+#ifndef VIGIL_MODELS_DIR
+#define VIGIL_MODELS_DIR "/usr/share/vigil/models"
+#endif
+
+/* nvtnpu-models' yolov8n classes, in its order: person, bicycle, car,
+ * motorcycle, bus, truck, cat, dog */
+static const struct { unsigned kind; const char *label; } k_cls[8] = {
+    { HAL_DET_PERSON, "person" }, { HAL_DET_VEHICLE, "bicycle" }, { HAL_DET_VEHICLE, "car" },
+    { HAL_DET_VEHICLE, "motorcycle" }, { HAL_DET_VEHICLE, "bus" }, { HAL_DET_VEHICLE, "truck" },
+    { HAL_DET_ANIMAL, "cat" }, { HAL_DET_ANIMAL, "dog" },
+};
+
+/* ---- the model ---- */
+
+typedef struct {
+    char     name[33];
+    uint32_t off;
+    unsigned c, h, w, bytes, flags;
+    float    scale;
+} tensor_t;
+
+static struct {
+    int       loaded, failed;
+    UINTPTR   pa;
+    uint8_t  *va;                   /* cached: what the CPU writes (cleaned before a run) */
+    const uint8_t *va_nc;           /* uncached: what the engines wrote, read without invalidating
+                                     * (NA51068's HDAL has no invalidate, both have flush) */
+    uint32_t  size;                 /* the allocation: arena, then the NUE2 list */
+    uint32_t  arena, prog_off, prog_size;
+    tensor_t  in, out[6];           /* p0b, p0c, p1b, p1c, p2b, p2c */
+    uint32_t  nue2_off;             /* the NUE2 list, past the arena */
+    int       fd;
+    unsigned  look_us;
+} g_m = { .fd = -1 };
+
+static pthread_mutex_t g_look_lock = PTHREAD_MUTEX_INITIALIZER;   /* the engines, the model */
+static unsigned long long g_busy_us, g_looks;
+
+static uint32_t rd32(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static long long now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+static void model_path(char *out, size_t cap)
+{
+    const char *d = getenv("VIGIL_MODELS");
+    snprintf(out, cap, "%s/%s", d && *d ? d : VIGIL_MODELS_DIR, MODEL_NAME);
+}
+
+/* Whether this board can detect at all: the engine's device and the model
+ * file (pools_init asks before HDAL is up). */
+static int det_possible(void)
+{
+    char p[256];
+    struct stat st;
+    model_path(p, sizeof p);
+    return access("/dev/nvt_ai_module0", R_OK | W_OK) == 0 && stat(p, &st) == 0 && st.st_size > 32;
+}
+
+unsigned nvt_det_reserve_kb(void)
+{
+    /* the arena (7.8 MB), the scaled picture, and per channel looked at a
+     * bitstream block and two decoded pictures of a D1 / 720p sub-stream */
+    return det_possible() ? 96u * 1024u : 0;
+}
+
+/* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
+static int model_load(void)
+{
+    if (g_m.loaded) return 0;
+    if (g_m.failed) return -1;
+    g_m.failed = 1;
+    char path[256];
+    model_path(path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *m = len > 32 ? malloc((size_t)len) : NULL;
+    if (!m || fread(m, 1, (size_t)len, f) != (size_t)len) {
+        fclose(f);
+        free(m);
+        return -1;
+    }
+    fclose(f);
+    int rc = -1;
+    if (memcmp(m, "NVTM", 4) || rd32(m + 4) != 1) {
+        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
+        goto out;
+    }
+    g_m.arena = rd32(m + 8), g_m.prog_off = rd32(m + 12), g_m.prog_size = rd32(m + 16);
+    uint32_t nt = rd32(m + 20), nb = rd32(m + 24), nr = rd32(m + 28);
+    size_t o = 32;
+    int nin = 0, nout = 0;
+    for (uint32_t i = 0; i < nt; ++i, o += 48) {
+        if (o + 48 > (size_t)len) goto out;
+        tensor_t t;
+        memcpy(t.name, m + o, 32);
+        t.name[32] = 0;
+        t.off = rd32(m + o + 32);
+        t.c = m[o + 36] | m[o + 37] << 8;
+        t.h = m[o + 38] | m[o + 39] << 8;
+        t.w = m[o + 40] | m[o + 41] << 8;
+        t.bytes = m[o + 42];
+        t.flags = m[o + 43];
+        memcpy(&t.scale, m + o + 44, 4);
+        if ((uint64_t)t.off + (uint64_t)t.c * t.h * t.w * t.bytes > g_m.arena) goto out;
+        if (t.flags & 1) {
+            g_m.in = t;
+            ++nin;
+        } else if (nout < 6) {
+            g_m.out[nout++] = t;
+        }
+    }
+    /* the network this file holds: 640x384 planar uint8 R, G, B in (flags 1 | 4), six maps out */
+    if (nin != 1 || nout != 6 || g_m.in.c != 3 || g_m.in.w != IN_W || g_m.in.h != IN_H || g_m.in.bytes != 1 ||
+        !(g_m.in.flags & 4) || (uint64_t)g_m.prog_off + g_m.prog_size > g_m.arena) {
+        fprintf(stderr, "novatek: %s: not the 640x384 YOLOv8n this expects\n", path);
+        goto out;
+    }
+    g_m.nue2_off = (g_m.arena + 63u) & ~63u;
+    g_m.size = (g_m.nue2_off + 512u + 4095u) & ~4095u;
+    void *va = NULL;
+    if (hd_common_mem_alloc("vigil-det", &g_m.pa, &va, g_m.size, DDR_ID0) != HD_OK || !va) {
+        fprintf(stderr, "novatek: no %u bytes of HDAL memory for the detection model\n", g_m.size);
+        goto out;
+    }
+    if ((uint64_t)g_m.pa + g_m.size > 0x100000000ull) {
+        /* the relocations and the engines' list addresses are 32-bit */
+        fprintf(stderr, "novatek: the detection model's memory is above 4 GiB\n");
+        hd_common_mem_free(g_m.pa, va);
+        goto out;
+    }
+    g_m.va = va;
+    memset(g_m.va, 0, g_m.size);
+    for (uint32_t i = 0; i < nb; ++i) {
+        if (o + 8 > (size_t)len) goto bad;
+        uint32_t off = rd32(m + o), sz = rd32(m + o + 4);
+        o += 8;
+        if (o + sz > (size_t)len || (uint64_t)off + sz > g_m.arena) goto bad;
+        memcpy(g_m.va + off, m + o, sz);
+        o += (sz + 3) & ~3u;
+    }
+    for (uint32_t i = 0; i < nr; ++i, o += 4) {
+        if (o + 4 > (size_t)len) goto bad;
+        uint32_t e = rd32(m + o), off = e & 0x7fffffff;
+        if ((uint64_t)off + 8 > g_m.arena) goto bad;
+        if (e & 0x80000000u) {          /* a jump: its address at bit 8 of the 64-bit command */
+            uint64_t v;
+            memcpy(&v, g_m.va + off, 8);
+            v += (uint64_t)g_m.pa << 8;
+            memcpy(g_m.va + off, &v, 8);
+        } else {                        /* an update: the low word is the address */
+            uint32_t v;
+            memcpy(&v, g_m.va + off, 4);
+            v += (uint32_t)g_m.pa;
+            memcpy(g_m.va + off, &v, 4);
+        }
+    }
+    hd_common_mem_flush_cache(g_m.va, g_m.size);
+    g_m.va_nc = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_m.pa, g_m.size);
+    if (!g_m.va_nc) {
+        fprintf(stderr, "novatek: no uncached mapping of the detection model's memory\n");
+        goto bad;
+    }
+    g_m.fd = open("/dev/nvt_ai_module0", O_RDWR | O_CLOEXEC);
+    if (g_m.fd < 0) {
+        fprintf(stderr, "novatek: /dev/nvt_ai_module0: %s\n", strerror(errno));
+        goto bad;
+    }
+    {
+        /* the program's addresses are physical (relocated); the heads' go
+         * through this mapping, the identity */
+        ai_map_t map = { (uint32_t)g_m.pa, 0, (uint32_t)g_m.pa, (uint32_t)g_m.pa, 0 };
+        uint32_t eng = ENG_CNN;
+        if (ioctl(g_m.fd, AI_IOC_SET_MAP_ADDR, &map) || ioctl(g_m.fd, AI_IOC_ENG_INIT, &eng) ||
+            ioctl(g_m.fd, AI_IOC_OPEN, &eng)) {
+            fprintf(stderr, "novatek: the engine's link-list commands: %s (open_kdrv_ai with them, "
+                            "OpenIPC/opennovatek#28)\n", strerror(errno));
+            goto bad;
+        }
+    }
+    g_m.look_us = LOOK_US_DEFAULT;
+    g_m.loaded = 1;
+    g_m.failed = 0;
+    fprintf(stderr, "novatek: detection model %s, %u bytes at %#lx\n", path, g_m.arena, (unsigned long)g_m.pa);
+    rc = 0;
+    goto out;
+bad:
+    if (g_m.fd >= 0) close(g_m.fd);
+    g_m.fd = -1;
+    if (g_m.va_nc) hd_common_mem_munmap((void *)g_m.va_nc, g_m.size);
+    g_m.va_nc = NULL;
+    hd_common_mem_free(g_m.pa, g_m.va);
+    g_m.va = NULL;
+out:
+    free(m);
+    return rc;
+}
+
+/* One list on engine `eng` from `head`'s program; blocks till its end. */
+static int engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
+{
+    ai_mode_t mode = { 1, eng, 0 };
+    ai_head_t head = { 1, prog_pa, prog_size, eng };
+    ai_trig_t trig = { 0, 1000, 0, eng, 0 };
+    int r;
+    if (sizeof(void *) == 8) {
+        ai_ll64_t ll = { (uintptr_t)&head, 1, eng, 0, 0 };
+        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
+    } else {
+        ai_ll32_t ll = { (uint32_t)(uintptr_t)&head, 1, eng, 0 };
+        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
+    }
+    if (r || ioctl(g_m.fd, AI_IOC_TRIGGER, &trig)) return -1;
+    return 0;
+}
+
+static uint64_t upd(uint32_t reg, uint32_t val)
+{
+    return (uint64_t)8 << 60 | (uint64_t)0xF << 44 | (uint64_t)reg << 32 | val;
+}
+
+/* NUE2: the scaled picture (YUV 4:2:0, Cr first: this platform's YUV420)
+ * into the network's input, planar uint8 R, G, B, no mean. The same size
+ * in and out: a step of 1 (rate 0, fraction 0). */
+static void nue2_list(const HD_VIDEO_FRAME *f)
+{
+    uint64_t l[24];
+    int n = 0;
+    uint32_t in = (uint32_t)g_m.pa + g_m.in.off, plane = IN_W * IN_H;
+    l[n++] = upd(0x008, (uint32_t)f->phy_addr[0]);
+    l[n++] = upd(0x00C, (uint32_t)f->phy_addr[1]);
+    l[n++] = upd(0x010, 0);
+    l[n++] = upd(0x018, in);
+    l[n++] = upd(0x01C, in + plane);
+    l[n++] = upd(0x020, in + 2 * plane);
+    l[n++] = upd(0x004, 1u | 1u << 21);         /* YUV to RGB, NV21 (YUV mode 1) */
+    l[n++] = upd(0x024, f->loff[0] ? f->loff[0] : IN_W);
+    l[n++] = upd(0x028, f->loff[1] ? f->loff[1] : IN_W);
+    l[n++] = upd(0x030, IN_W);
+    l[n++] = upd(0x034, IN_W);
+    l[n++] = upd(0x038, IN_W);
+    l[n++] = upd(0x044, IN_W | IN_H << 16);
+    l[n++] = upd(0x058, IN_W | IN_H << 16);
+    l[n++] = upd(0x048, 0);
+    l[n++] = upd(0x04C, 0);
+    l[n++] = upd(0x050, 0);
+    l[n++] = upd(0x054, 0);
+    l[n++] = upd(0x05C, 0x00010001);
+    l[n++] = upd(0x060, 0);
+    l[n++] = 0;
+    memcpy(g_m.va + g_m.nue2_off, l, (size_t)n * 8);
+    hd_common_mem_flush_cache(g_m.va + g_m.nue2_off, (unsigned)n * 8);
+}
+
+/* ---- the detection decoders ---- */
+
+typedef struct {
+    uint8_t *data;
+    size_t   len;
+} dq_t;
+
+typedef struct {
+    int               open, failed;
+    vg_codec_t        codec;
+    unsigned          w, h;
+    HD_PATH_ID        path;
+    HD_COMMON_MEM_VB_BLK bs_blk;
+    UINTPTR           bs_pa;
+    void             *bs_va;
+    dq_t              q[Q_MAX];
+    int               qn;
+    /* the latest picture, and whether a look holds it */
+    HD_VIDEO_FRAME    pic;
+    int               have, held;
+    HD_VIDEO_FRAME    stale;        /* replaced while held: freed after the look */
+    int               have_stale;
+    unsigned long long seq, seq_looked;
+} dch_t;
+
+static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_dcond = PTHREAD_COND_INITIALIZER;
+static dch_t           g_d[DET_CH];
+static pthread_t       g_dthread;
+static int             g_dthread_up;
+
+static UINT32 dec_sign(vg_codec_t c)
+{
+    return c == VG_CODEC_H265 ? MAKEFOURCC('2', '6', '5', 'D') : MAKEFOURCC('2', '6', '4', 'D');
+}
+
+static void pic_free(dch_t *d, HD_VIDEO_FRAME *f)
+{
+    if (!f->phy_addr[0]) return;
+    if (hd_videodec_release_out_buf(d->path, f) != HD_OK) hd_common_mem_release_block(f->blk);
+    memset(f, 0, sizeof *f);
+}
+
+/* Decodes one access unit of channel ch into a new picture. Decoder thread. */
+static void dec_one(int ch, const dq_t *a)
+{
+    dch_t *d = &g_d[ch];
+    if (a->len > BS_MAX) return;
+    memcpy(d->bs_va, a->data, a->len);
+    hd_common_mem_flush_cache(d->bs_va, (unsigned)a->len);
+    HD_VIDEODEC_BS in;
+    memset(&in, 0, sizeof in);
+    in.sign = MAKEFOURCC('V', 'S', 'T', 'M');
+    in.vcodec_format = d->codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
+    in.ddr_id = DDR_ID0;
+    in.phy_addr = d->bs_pa;
+    in.size = (UINT32)a->len;
+    in.blk = d->bs_blk;
+    HD_VIDEO_FRAME f;
+    memset(&f, 0, sizeof f);
+    f.sign = dec_sign(d->codec);
+    f.ddr_id = DDR_ID0;
+    f.dim.w = ALIGN_CEIL(d->w, 64);
+    f.dim.h = ALIGN_CEIL(d->h, 64);
+    UINT32 sz = hd_common_mem_calc_buf_size(&f);
+    HD_COMMON_MEM_VB_BLK blk = sz ? hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, sz, DDR_ID0)
+                                  : HD_COMMON_MEM_VB_INVALID_BLK;
+    if (blk == HD_COMMON_MEM_VB_INVALID_BLK) return;
+    f.phy_addr[0] = hd_common_mem_blk2pa(blk);
+    f.blk = blk;
+    if (hd_videodec_push_in_buf(d->path, &in, &f, 500) != HD_OK ||
+        hd_videodec_pull_out_buf(d->path, &f, 500) != HD_OK) {
+        hd_common_mem_release_block(blk);
+        return;
+    }
+    pthread_mutex_lock(&g_dlock);
+    if (d->have) {
+        if (d->held) {
+            /* a look reads the old one: it frees it when done (one at most) */
+            if (d->have_stale) pic_free(d, &d->stale);
+            d->stale = d->pic;
+            d->have_stale = 1;
+        } else {
+            pic_free(d, &d->pic);
+        }
+    }
+    d->pic = f;
+    d->have = 1;
+    ++d->seq;
+    pthread_mutex_unlock(&g_dlock);
+}
+
+static void *dec_thread(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_dlock);
+    for (;;) {
+        int any = 0;
+        for (int ch = 0; ch < DET_CH; ++ch) {
+            dch_t *d = &g_d[ch];
+            if (!d->open || !d->qn) continue;
+            dq_t a = d->q[0];
+            memmove(&d->q[0], &d->q[1], sizeof d->q[0] * (size_t)--d->qn);
+            any = 1;
+            pthread_mutex_unlock(&g_dlock);
+            dec_one(ch, &a);
+            free(a.data);
+            pthread_mutex_lock(&g_dlock);
+        }
+        if (!any) pthread_cond_wait(&g_dcond, &g_dlock);
+    }
+    return NULL;
+}
+
+/* ---- hal_detect.h ---- */
+
+void hal_det_caps(hal_det_caps_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!det_possible()) return;
+    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL;
+    unsigned us = g_m.look_us ? g_m.look_us : LOOK_US_DEFAULT;
+    for (int i = 0; i < 3; ++i) out->look_us[i] = us;
+    out->budget_us = 1000000;
+    out->max_channels = DET_CH;
+    out->in_w = IN_W;
+    out->in_h = IN_H;
+}
+
+static void det_teardown(int ch)
+{
+    dch_t *d = &g_d[ch];
+    if (!d->open) return;
+    for (int i = 0; i < d->qn; ++i) free(d->q[i].data);
+    d->qn = 0;
+    while (d->held) {
+        pthread_mutex_unlock(&g_dlock);
+        usleep(2000);
+        pthread_mutex_lock(&g_dlock);
+    }
+    if (d->have) pic_free(d, &d->pic);
+    if (d->have_stale) pic_free(d, &d->stale);
+    d->have = d->have_stale = 0;
+    hd_videodec_stop(d->path);
+    hd_videodec_close(d->path);
+    if (d->bs_va) hd_common_mem_munmap(d->bs_va, BS_MAX);
+    if (d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(d->bs_blk);
+    d->bs_va = NULL;
+    d->bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    d->open = 0;
+}
+
+int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
+{
+    if (ch < 0 || ch >= DET_CH || !si || !det_possible() || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265))
+        return -1;
+    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H || !si->width || !si->height) return -1;
+    pthread_mutex_lock(&g_look_lock);
+    int ml = model_load();
+    pthread_mutex_unlock(&g_look_lock);
+    if (ml < 0) return -1;
+    pthread_mutex_lock(&g_dlock);
+    if (!g_dthread_up) {
+        for (int i = 0; i < DET_CH; ++i) g_d[i].bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+        if (pthread_create(&g_dthread, NULL, dec_thread, NULL) != 0) {
+            pthread_mutex_unlock(&g_dlock);
+            return -1;
+        }
+        pthread_detach(g_dthread);
+        g_dthread_up = 1;
+    }
+    dch_t *d = &g_d[ch];
+    det_teardown(ch);
+    int p = NVT_DET_DEC_BASE + ch;
+    HD_RESULT r = hd_videodec_open(HD_VIDEODEC_IN(0, p), HD_VIDEODEC_OUT(0, p), &d->path);
+    if (r != HD_OK) goto bad;
+    HD_VIDEODEC_PATH_CONFIG dc;
+    memset(&dc, 0, sizeof dc);
+    dc.max_mem.codec_type = codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
+    dc.max_mem.dim.w = ALIGN_CEIL(si->width, 64);
+    dc.max_mem.dim.h = ALIGN_CEIL(si->height, 64);
+    dc.max_mem.frame_rate = 30;
+    dc.max_mem.bs_counts = 8;
+    dc.max_mem.max_ref_num = si->refs < 1 ? 1 : si->refs > 16 ? 16 : si->refs;
+    dc.max_mem.max_bitrate = 8 * 1024 * 1024;
+    dc.data_pool[0].mode = HD_VIDEODEC_POOL_ENABLE;
+    dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(3, 0);
+    dc.data_pool[0].max_counts = HD_VIDEODEC_SET_COUNT(3, 0);
+    dc.data_pool[1].mode = HD_VIDEODEC_POOL_DISABLE;
+    dc.data_pool[2].mode = HD_VIDEODEC_POOL_DISABLE;
+    dc.data_pool[3].mode = HD_VIDEODEC_POOL_DISABLE;
+    HD_VIDEODEC_IN din = { .codec_type = dc.max_mem.codec_type };
+    if ((r = hd_videodec_set(d->path, HD_VIDEODEC_PARAM_PATH_CONFIG, &dc)) != HD_OK ||
+        (r = hd_videodec_set(d->path, HD_VIDEODEC_PARAM_IN, &din)) != HD_OK ||
+        (r = hd_videodec_start(d->path)) != HD_OK) {
+        hd_videodec_close(d->path);
+        goto bad;
+    }
+    d->bs_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, BS_MAX, DDR_ID0);
+    d->bs_pa = d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(d->bs_blk) : 0;
+    d->bs_va = d->bs_pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, d->bs_pa, BS_MAX) : NULL;
+    d->open = 1;
+    if (!d->bs_va) {
+        det_teardown(ch);
+        r = HD_ERR_NOMEM;
+        goto bad;
+    }
+    d->codec = codec;
+    d->w = si->width;
+    d->h = si->height;
+    d->seq = d->seq_looked = 0;
+    pthread_mutex_unlock(&g_dlock);
+    return 0;
+bad:
+    pthread_mutex_unlock(&g_dlock);
+    fprintf(stderr, "novatek: CH%d detection decoder %s %ux%u: %d\n", ch + 1, vg_codec_name(codec), si->width,
+            si->height, (int)r);
+    return -1;
+}
+
+int hal_det_send(int ch, const vg_au_t *au)
+{
+    if (ch < 0 || ch >= DET_CH || !au || !au->len || au->len > BS_MAX) return -1;
+    pthread_mutex_lock(&g_dlock);
+    dch_t *d = &g_d[ch];
+    if (!d->open) {
+        pthread_mutex_unlock(&g_dlock);
+        return -1;
+    }
+    if (d->qn == Q_MAX) {
+        /* behind: drop what waits, as the core's own queue does */
+        for (int i = 0; i < d->qn; ++i) free(d->q[i].data);
+        d->qn = 0;
+        if (!au->key) {
+            pthread_mutex_unlock(&g_dlock);
+            return -1;
+        }
+    }
+    uint8_t *b = malloc(au->len);
+    if (b) {
+        memcpy(b, au->data, au->len);
+        d->q[d->qn++] = (dq_t){ b, au->len };
+        pthread_cond_signal(&g_dcond);
+    }
+    pthread_mutex_unlock(&g_dlock);
+    return b ? 0 : -1;
+}
+
+void hal_det_reset(int ch)
+{
+    if (ch < 0 || ch >= DET_CH) return;
+    pthread_mutex_lock(&g_dlock);
+    dch_t *d = &g_d[ch];
+    for (int i = 0; i < d->qn; ++i) free(d->q[i].data);
+    d->qn = 0;
+    if (d->open) {
+        hd_videodec_stop(d->path);
+        hd_videodec_start(d->path);
+    }
+    pthread_mutex_unlock(&g_dlock);
+}
+
+void hal_det_close(int ch)
+{
+    if (ch < 0 || ch >= DET_CH) return;
+    pthread_mutex_lock(&g_dlock);
+    det_teardown(ch);
+    pthread_mutex_unlock(&g_dlock);
+}
+
+/* The scaler for looks: opened once, its input set for each picture. */
+static HD_PATH_ID g_proc;
+static int        g_proc_open;
+static HD_COMMON_MEM_VB_BLK g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+static UINTPTR    g_out_pa;
+static UINT32     g_out_size;
+
+static int proc_ready(void)
+{
+    if (g_proc_open) return 0;
+    if (hd_videoproc_open(HD_VIDEOPROC_IN(DET_PROC_DEV, 0), HD_VIDEOPROC_OUT(DET_PROC_DEV, 0), &g_proc) != HD_OK)
+        return -1;
+    HD_VIDEOPROC_DEV_CONFIG pc;
+    memset(&pc, 0, sizeof pc);
+    pc.data_pool[0].mode = HD_VIDEOPROC_POOL_ENABLE;
+    pc.data_pool[0].counts = HD_VIDEOPROC_SET_COUNT(1, 0);
+    pc.data_pool[1].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[2].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
+    HD_VIDEOPROC_OUT po;
+    memset(&po, 0, sizeof po);
+    po.rect = (HD_URECT){ 0, 0, IN_W, IN_H };
+    po.bg = (HD_DIM){ IN_W, IN_H };
+    po.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    po.dir = HD_VIDEO_DIR_NONE;
+    HD_VIDEO_FRAME t;
+    memset(&t, 0, sizeof t);
+    t.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    t.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    t.dim = (HD_DIM){ IN_W, IN_H };
+    g_out_size = hd_common_mem_calc_buf_size(&t);
+    if (hd_videoproc_set(g_proc, HD_VIDEOPROC_PARAM_DEV_CONFIG, &pc) != HD_OK ||
+        hd_videoproc_set(g_proc, HD_VIDEOPROC_PARAM_OUT, &po) != HD_OK || !g_out_size) {
+        hd_videoproc_close(g_proc);
+        return -1;
+    }
+    g_out_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, g_out_size, DDR_ID0);
+    if (g_out_blk == HD_COMMON_MEM_VB_INVALID_BLK) {
+        hd_videoproc_close(g_proc);
+        return -1;
+    }
+    g_out_pa = hd_common_mem_blk2pa(g_out_blk);
+    g_proc_open = 1;
+    return 0;
+}
+
+/* Channel ch's picture scaled into the look's frame *s. Under g_look_lock. */
+static int scale(const HD_VIDEO_FRAME *dec, HD_VIDEO_FRAME *s)
+{
+    if (proc_ready() < 0) return -1;
+    unsigned bw = (unsigned)dec->reserved[0], bh = (unsigned)dec->reserved[1];
+    if (!bw || !bh || bw >= 0x10000) {
+        bw = dec->dim.w;
+        bh = dec->dim.h;
+    }
+    HD_VIDEOPROC_IN pin;
+    memset(&pin, 0, sizeof pin);
+    pin.dim = (HD_DIM){ bw, bh };
+    pin.pxlfmt = dec->pxlfmt;
+    pin.dir = HD_VIDEO_DIR_NONE;
+    HD_VIDEOPROC_CROP crop;
+    memset(&crop, 0, sizeof crop);
+    crop.mode = HD_CROP_ON;
+    crop.win.coord = (HD_DIM){ bw, bh };
+    crop.win.rect = (HD_IRECT){ 0, 0, dec->dim.w, dec->dim.h };
+    if (hd_videoproc_set(g_proc, HD_VIDEOPROC_PARAM_IN, &pin) != HD_OK ||
+        hd_videoproc_set(g_proc, HD_VIDEOPROC_PARAM_IN_CROP, &crop) != HD_OK)
+        return -1;
+    memset(s, 0, sizeof *s);
+    s->sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    s->ddr_id = DDR_ID0;
+    s->pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    s->dim = (HD_DIM){ IN_W, IN_H };
+    s->phy_addr[0] = g_out_pa;
+    s->blk = g_out_blk;
+    HD_VIDEO_FRAME in = *dec;
+    HD_VIDEO_FRAME out = *s;
+    if (hd_videoproc_push_in_buf(g_proc, &in, &out, 500) != HD_OK) return -1;
+    memset(&out, 0, sizeof out);
+    if (hd_videoproc_pull_out_buf(g_proc, &out, 500) != HD_OK || out.phy_addr[0] != g_out_pa) return -1;
+    *s = out;
+    if (!s->phy_addr[1]) s->phy_addr[1] = g_out_pa + (UINTPTR)IN_W * IN_H;     /* chroma after luma */
+    return 0;
+}
+
+int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (ch < 0 || ch >= DET_CH) return -1;
+    pthread_mutex_lock(&g_dlock);
+    dch_t *d = &g_d[ch];
+    if (!d->open || !d->have) {
+        int rc = d->open ? 1 : -1;
+        pthread_mutex_unlock(&g_dlock);
+        return rc;
+    }
+    if (d->seq == d->seq_looked) {
+        pthread_mutex_unlock(&g_dlock);
+        return 1;
+    }
+    d->seq_looked = d->seq;
+    d->held = 1;
+    HD_VIDEO_FRAME pic = d->pic;
+    pthread_mutex_unlock(&g_dlock);
+
+    int rc = -1;
+    long long t0 = now_us();
+    pthread_mutex_lock(&g_look_lock);
+    HD_VIDEO_FRAME s;
+    if (g_m.loaded && scale(&pic, &s) == 0) {
+        nue2_list(&s);
+        uint32_t in_bytes = 3u * IN_W * IN_H;
+        if (engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
+            engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
+            (void)in_bytes;
+            yolo_level_t lv[3];
+            for (int i = 0; i < 3; ++i) {
+                const tensor_t *b = &g_m.out[2 * i], *c = &g_m.out[2 * i + 1];
+                lv[i] = (yolo_level_t){ (const int16_t *)(g_m.va_nc + b->off), (const int16_t *)(g_m.va_nc + c->off),
+                                        (int)b->w, (int)b->h, b->scale, c->scale };
+            }
+            yolo_det_t det[HAL_DET_OBJS];
+            float conf = (min_score > 0 && min_score < 100 ? min_score : 45) / 100.f;
+            int n = yolo_decode(lv, 3, 8, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
+            for (int i = 0; i < n && out->n < HAL_DET_OBJS; ++i) {
+                if (det[i].cls < 0 || det[i].cls >= 8 || !(k_cls[det[i].cls].kind & kinds)) continue;
+                hal_det_obj_t *o = &out->obj[out->n++];
+                o->kind = k_cls[det[i].cls].kind;
+                o->score = (int)(det[i].score * 100.f + 0.5f);
+                o->x = det[i].x1 / IN_W;
+                o->y = det[i].y1 / IN_H;
+                o->w = (det[i].x2 - det[i].x1) / IN_W;
+                o->h = (det[i].y2 - det[i].y1) / IN_H;
+                snprintf(o->label, sizeof o->label, "%s", k_cls[det[i].cls].label);
+            }
+            rc = 0;
+        }
+    }
+    long long took = now_us() - t0;
+    if (rc == 0) {
+        /* the engines' time: the look less the scaler's share, near enough
+         * the whole (the scaler takes well under a millisecond) */
+        g_busy_us += (unsigned long long)took;
+        ++g_looks;
+        g_m.look_us = (unsigned)((g_m.look_us * 7 + (unsigned)took) / 8);
+        out->engine_us = (unsigned)took;
+    }
+    pthread_mutex_unlock(&g_look_lock);
+
+    pthread_mutex_lock(&g_dlock);
+    d->held = 0;
+    if (d->have_stale) {
+        pic_free(d, &d->stale);
+        d->have_stale = 0;
+    }
+    pthread_mutex_unlock(&g_dlock);
+    return rc;
+}
+
+void hal_det_stats(hal_det_stats_t *out)
+{
+    if (!out) return;
+    pthread_mutex_lock(&g_look_lock);
+    out->busy_us = g_busy_us;
+    out->looks = g_looks;
+    pthread_mutex_unlock(&g_look_lock);
+}

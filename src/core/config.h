@@ -57,6 +57,11 @@ typedef struct {
     char name[32];
     int  enabled;
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
+    /* The recorder's own detection of it (recdet.h, Alarm > Recorder events):
+     * how often it looks, "off" | "low" | "normal" | "high" | "motion", and
+     * how sure it must be, "low" | "normal" | "high". */
+    char rec_detect[8];
+    char rec_sensitivity[8];
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[12];                   /* "auto" | "netip" | "onvif" | "dahua" | "hikvision" | "off" (ptz.h) */

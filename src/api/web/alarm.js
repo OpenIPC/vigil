@@ -7,6 +7,11 @@
 //   Camera events   per camera or for every camera: where its events come
 //                   from (cameras[].events) and, per event type, whether it
 //                   is armed and what it does (alarm_rules)
+//   Recorder events on a board with a neural-network engine, the recorder
+//                   looking at the cameras itself: the engine's load, per
+//                   camera how often it looks and how sure it must be
+//                   (cameras[].rec_detect, rec_sensitivity), and the
+//                   person, vehicle, animal events it reports, the same way
 //   System alarms   the recorder's own, the same way
 //   Actions         alarm_actions and the snapshots' settings, the buzzer's
 //                   test
@@ -23,6 +28,10 @@
   // The storage's alarms together (the disks', RAID's, the shares'), then the rest.
   const SYS_SOURCES = ['camera_offline', 'disk_full', 'disk_error', 'disk_warning', 'no_disk', 'raid_degraded', 'nas_lost',
     'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
+  // What the recorder finds itself (plates only where the engine reads them).
+  const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_plate'];
+  const REC_RATES = [['off', 'Off'], ['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)'], ['motion', 'With motion']];
+  const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
   const EV_MODES = [['auto', 'Auto'], ['netip', 'NETIP'], ['onvif', 'ONVIF'], ['off', 'Off'], ['majestic', 'majestic']];
   const ACT_NAMES = { popup: 'full screen', toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
     center: 'alarm center', ptz: 'PTZ', telegram: 'Telegram', hook: 'webhook' };
@@ -150,22 +159,37 @@
     return { el, draw, done: () => document.removeEventListener('mouseup', up) };
   }
 
-  function rulesPage(system) {
+  // mode: 'camera' (Camera events), 'system' (System alarms), 'recorder' (Recorder events)
+  function rulesPage(mode) {
+    const system = mode === 'system', rec = mode === 'recorder';
     return async function (pane) {
       const secs = await F.sections();
       const sec = secs.alarm_rules;
       if (!sec) { pane.appendChild(h('p.muted', 'This vigild has no alarm rules.')); return; }
+      let recSt = null;
+      if (rec) {
+        const r = await VG.api('GET', '/ai/recorder');
+        recSt = r.ok ? r.data : null;
+        if (!recSt || !(recSt.kinds || []).length) {
+          pane.appendChild(h('p.muted', 'This recorder has no neural-network engine (or no detection model): it cannot look at the ' +
+            'cameras itself. What the cameras detect on their own is in Camera events.'));
+          return;
+        }
+      }
       await loadLabels();
       const ch = await F.channelList();
       let rules = await VG.get('/config/alarm_rules'), stored = JSON.stringify(rules);
       let cams = ch.cams, evStored = JSON.stringify(cams.map((c) => c.events || 'auto'));
       let ev = cams.map((c) => c.events || 'auto');
+      const recOf = (cs) => cs.map((c) => [c.rec_detect || 'off', c.rec_sensitivity || 'normal']);
+      let rd = recOf(cams), rdStored = JSON.stringify(rd);
       let hooks = [];
       try { hooks = (await VG.get('/config/hooks')).map((x) => x.name).filter(Boolean); } catch (e) { /* not this user's */ }
       const def = {};
       for (const f of sec.fields) def[f.key] = f.default;
       const fresh = (src, camera) => Object.assign({}, def, { source: src, camera });
-      const srcs = system ? SYS_SOURCES : CAM_SOURCES;
+      const srcs = system ? SYS_SOURCES
+        : rec ? REC_SOURCES.filter((x) => x !== 'rec_plate' || (recSt.kinds || []).includes('plate')) : CAM_SOURCES;
       let cam = 0, edit = -1, made = false, from = null;
 
       const find = (src, c) => rules.findIndex((r) => r.camera === c && r.source === src);
@@ -185,33 +209,83 @@
       if (!VG.can('system')) pane.appendChild(h('p.st-warn', '⚠ Changing what alarms do needs the system permission.'));
       const head = h('div.acts');
       const list = h('div'), editor = h('div');
+      // the engine: its use now (the bar), where the settings put it (the mark)
+      let barFill = null, barMark = null, barText = null, nowText = null, timer = 0;
+      if (rec) {
+        barFill = h('div', { style: 'height:100%;width:0;border-radius:4px' });
+        barMark = h('div', { style: 'position:absolute;top:0;height:100%;width:2px;background:var(--vg-color-text)' });
+        barText = h('p');
+        pane.appendChild(h('div.card', h('div', { style: 'position:relative;height:14px;border-radius:4px;background:var(--vg-color-panel2);overflow:hidden' },
+          barFill, barMark), barText));
+      }
       pane.appendChild(head);
       pane.appendChild(editor);
       pane.appendChild(list);
-      pane.appendChild(h('p.muted', system
+      if (rec) {
+        pane.appendChild(h('p.muted', 'The recorder looks at each camera itself, on its own engine, and reports people, vehicles and animals ' +
+          'as that camera\'s events: recorded, searched and shown like the camera\'s own, with the rules here. Pick a camera to set how ' +
+          'often it looks; the engine is shared, and when the cameras ask for more than it has each gets its share.'));
+      } else pane.appendChild(h('p.muted', system
         ? 'The recorder\'s own alarms. Video loss is a camera\'s (Camera events): the camera\'s report, or a stream with no picture for 3 s. ' +
           'Disk health warning: SMART\'s early signs of a failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: ' +
           'a share that recordings or pictures go to, not mounted or not answering, one per share.'
         : 'Every camera\'s rule applies to a camera without one of its own. An alarm without a rule (or with its rule off, or outside its ' +
           'armed hours) is still shown on its tile and listed in Live alarms.'));
 
-      let evSel = null, evBox = null;
+      let evSel = null, evBox = null, rateSel = null, sensSel = null;
       if (!system) {
         const pick = h('select', h('option', { value: '0' }, 'All'), VG.chanOptions(ch.n, 'camera_events'));
-        pick.onchange = () => { closeEditor(); cam = Number(pick.value); evShow(); drawList(); };
-        evSel = h('select', EV_MODES.map(([v, t]) => h('option', { value: v }, t)));
-        evSel.onchange = () => { if (cam > 0 && cam <= ev.length) ev[cam - 1] = evSel.value; };
-        evBox = h('span', ' Its events from ', evSel);
+        pick.onchange = () => { closeEditor(); cam = Number(pick.value); evShow(); tick(); drawList(); };
         head.appendChild(h('label', 'Camera '));
         head.appendChild(pick);
+        if (rec) {
+          rateSel = h('select', REC_RATES.map(([v, t]) => h('option', { value: v }, t)));
+          rateSel.onchange = () => { if (cam > 0 && cam <= rd.length) rd[cam - 1][0] = rateSel.value; };
+          sensSel = h('select', REC_SENS.map(([v, t]) => h('option', { value: v }, t)));
+          sensSel.onchange = () => { if (cam > 0 && cam <= rd.length) rd[cam - 1][1] = sensSel.value; };
+          nowText = h('span.muted');
+          evBox = h('span', ' Looks ', rateSel, ' Sensitivity ', sensSel, ' ', nowText);
+        } else {
+          evSel = h('select', EV_MODES.map(([v, t]) => h('option', { value: v }, t)));
+          evSel.onchange = () => { if (cam > 0 && cam <= ev.length) ev[cam - 1] = evSel.value; };
+          evBox = h('span', ' Its events from ', evSel);
+        }
         head.appendChild(evBox);
       }
       function evShow() {
         if (!evBox) return;
-        const on = cam > 0 && cam <= ev.length;
+        const on = cam > 0 && cam <= (rec ? rd.length : ev.length);
         evBox.style.display = on ? '' : 'none';
-        if (on) evSel.value = ev[cam - 1];
+        if (!on) return;
+        if (rec) { rateSel.value = rd[cam - 1][0]; sensSel.value = rd[cam - 1][1]; } else evSel.value = ev[cam - 1];
       }
+      // the engine's figures, as the screen's (once a second)
+      async function tick() {
+        if (!rec) return;
+        const r = await VG.api('GET', '/ai/recorder');
+        if (!r.ok) return;
+        const st = r.data, used = Math.max(0, Math.min(100, st.actual_pct)), plan = Math.min(100, st.planned_pct);
+        barFill.style.width = used + '%';
+        barFill.style.background = st.planned_pct > 100 ? 'var(--vg-color-bad)' : used >= 80 ? 'var(--vg-color-warn)' : 'var(--vg-color-ok)';
+        barMark.style.left = 'calc(' + plan + '% - 1px)';
+        const planT = st.planned_min_pct < st.planned_pct ? st.planned_min_pct + '-' + st.planned_pct + ' %' : st.planned_pct + ' %';
+        barText.textContent = st.planned_pct > 100
+          ? 'Engine: ' + st.actual_pct + ' % used now. The settings ask for ' + planT + ': each camera gets its share, fewer looks than set.'
+          : 'Engine: ' + st.actual_pct + ' % used now; the settings ask for ' + planT + '. Room left: ' + st.room_normal + ' more camera' +
+            (st.room_normal === 1 ? '' : 's') + ' at Normal.';
+        if (nowText) {
+          const c = (st.channels || []).find((x) => x.channel === cam);
+          let t = '';
+          if (c && cam > 0 && rd[cam - 1] && rd[cam - 1][0] !== 'off') {
+            if (!c.looking) t = 'Not looking: ' + (c.why || 'starting');
+            else if (!c.want_per_s) t = 'Waiting for motion';
+            else t = 'Now ' + c.got_per_s.toFixed(1) + ' looks a second of ' + c.want_per_s;
+            nowText.className = c.looking && c.want_per_s && c.got_per_s < c.want_per_s * 0.8 ? 'st-warn' : 'muted';
+          }
+          nowText.textContent = t;
+        }
+      }
+      if (rec) { tick(); timer = setInterval(tick, 1000); }
 
       function drawList() {
         list.textContent = '';
@@ -230,7 +304,7 @@
               what = actionsText(r, !system);
               if (!allOf(r, 'A')) what += '; ' + (allOf(r, '-') ? 'never armed' : 'armed part of the week');
             }
-            return h('tr', h('td', label(src)), h('td', sw),
+            return h('tr', h('td', rec ? label(src).replace(' (recorder)', '') : label(src)), h('td', sw),
               h('td' + (r ? '' : '.muted'), !r ? 'none' : cam ? (own ? 'this camera\'s' : 'every camera\'s') : system ? 'set' : 'every camera'),
               h('td' + (r && r.enabled ? '' : '.muted'), what),
               h('td', h('button', { type: 'button', on: { click: () => openEditor(src) } }, icon('pencil'), ' Edit')));
@@ -354,17 +428,23 @@
       pane.appendChild(F.saveBar(async () => {
         closeEditor();
         const rulesChanged = JSON.stringify(rules) !== stored, evChanged = JSON.stringify(ev) !== evStored;
+        const rdChanged = rec && JSON.stringify(rd) !== rdStored;
         if (rulesChanged && !VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
         if (evChanged && !VG.can('cameras')) { VG.toast('Changing where a camera\'s events come from needs the cameras permission', 'bad'); return; }
+        if (rdChanged && !VG.can('cameras')) { VG.toast('Changing how the recorder looks at a camera needs the cameras permission', 'bad'); return; }
         if (rulesChanged) {
           const r = await VG.api('PUT', '/config/alarm_rules', rules);
           if (!r.ok) { F.showErrors(pane, r); VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
         }
-        if (evChanged) {
-          // cameras[] again with each one's events: every other field as
-          // read (passwords come back *** and are kept).
+        if (evChanged || rdChanged) {
+          // cameras[] again with each one's events (or the recorder's
+          // looking at it): every other field as read (passwords come back
+          // *** and are kept).
           const now = await VG.get('/config/cameras');
-          now.forEach((c, k) => { if (k < ev.length) c.events = ev[k]; });
+          now.forEach((c, k) => {
+            if (evChanged && k < ev.length) c.events = ev[k];
+            if (rdChanged && k < rd.length) { c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; }
+          });
           const r = await VG.api('PUT', '/config/cameras', now);
           if (!r.ok) { VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
         }
@@ -374,12 +454,14 @@
         cams = await VG.get('/config/cameras');
         ev = cams.map((c) => c.events || 'auto');
         evStored = JSON.stringify(ev);
+        rd = recOf(cams);
+        rdStored = JSON.stringify(rd);
         evShow();
         drawList();
       }, () => VG.route()));
       evShow();
       drawList();
-      return () => { if (grid) grid.done(); };
+      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); };
     };
   }
 
@@ -433,7 +515,8 @@
   // alarm_actions), so only a user with it is shown those pages.
   const P = (id, t, perm, render, order, ic) => VG.subpage({ group: 'alarm', id, title: t, perm, render, order, icon: ic });
   P('live', 'Live alarms', 'live', livePage, 10, 'alarm');
-  P('camera', 'Camera events', 'system', rulesPage(false), 20, 'cctv');
-  P('system', 'System alarms', 'system', rulesPage(true), 30, 'server');
+  P('camera', 'Camera events', 'system', rulesPage('camera'), 20, 'cctv');
+  P('recorder', 'Recorder events', 'system', rulesPage('recorder'), 25, 'cctv');
+  P('system', 'System alarms', 'system', rulesPage('system'), 30, 'server');
   P('actions', 'Actions', 'system', actionsPage, 40, 'bellbolt');
 }());

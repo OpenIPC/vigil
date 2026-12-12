@@ -52,6 +52,7 @@
 #include "overscan.h"
 #include "picture.h"
 #include "plate.h"
+#include "yolo.h"
 #include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
@@ -118,6 +119,50 @@ static const uint8_t *find_nal(const uint8_t *b, size_t len, vg_codec_t c, int t
 }
 
 /* ---- SPS ----------------------------------------------------------------- */
+
+/* yolo.h: a strong cell's class and its DFL box; NMS within a class only;
+ * a threshold that keeps nothing. Checked against nvtnpu-models' decode on
+ * a real YOLOv8n output (an NT98332's) when written. */
+static void test_yolo(void)
+{
+    enum { GW = 4, GH = 2, CELLS = GW * GH, NC = 3 };
+    static int16_t box[64 * CELLS], cls[NC * CELLS];
+    for (size_t i = 0; i < sizeof cls / sizeof cls[0]; ++i) cls[i] = -1000;  /* x 0.01: logit -10 */
+    memset(box, 0, sizeof box);
+    /* a side's distribution: bin `b` far above the rest, so its expectation is b */
+    #define SIDE(cell, s, b) (box[((s) * 16 + (b)) * CELLS + (cell)] = 3000)    /* x 0.01: logit 30 */
+    /* cell (1, 0): class 2, sides 1, 2, 3, 4 bins */
+    cls[2 * CELLS + 1] = 300;                                   /* logit 3: 0.95 */
+    SIDE(1, 0, 1); SIDE(1, 1, 2); SIDE(1, 2, 3); SIDE(1, 3, 4);
+    /* cell (2, 0): the same class, overlapping the first a lot, weaker */
+    cls[2 * CELLS + 2] = 200;                                   /* 0.88 */
+    SIDE(2, 0, 2); SIDE(2, 1, 2); SIDE(2, 2, 2); SIDE(2, 3, 4);
+    /* cell (2, 1): another class at the same place: kept */
+    cls[0 * CELLS + 6] = 100;                                   /* 0.73 */
+    SIDE(6, 0, 1); SIDE(6, 1, 1); SIDE(6, 2, 1); SIDE(6, 3, 1);
+    #undef SIDE
+    yolo_level_t lv = { box, cls, GW, GH, 0.01f, 0.01f };
+    yolo_det_t d[8];
+    /* input 32 x 16: stride 8 */
+    int n = yolo_decode(&lv, 1, NC, 32, 16, 0.5f, 0.3f, d, 8);
+    CHECK(n == 2, "yolo: %d detections, want 2 (the weaker overlap of class 2 suppressed)", n);
+    if (n == 2) {
+        /* cell (1, 0)'s centre (12, 4), sides 1, 2, 3, 4 strides of 8 */
+        CHECK(d[0].cls == 2 && fabsf(d[0].score - 0.9526f) < 1e-3f, "yolo: first cls %d score %f", d[0].cls,
+              (double)d[0].score);
+        CHECK(fabsf(d[0].x1 - 4) < 0.01f && fabsf(d[0].y1 - 0) < 0.01f && fabsf(d[0].x2 - 32) < 0.01f &&
+              fabsf(d[0].y2 - 16) < 0.01f, "yolo: box %.2f %.2f %.2f %.2f, want 4 0 32 16 (clipped)",
+              (double)d[0].x1, (double)d[0].y1, (double)d[0].x2, (double)d[0].y2);
+        CHECK(d[1].cls == 0, "yolo: the other class at the same place kept (cls %d)", d[1].cls);
+        CHECK(fabsf(d[1].x1 - 12) < 0.01f && fabsf(d[1].y1 - 4) < 0.01f && fabsf(d[1].x2 - 28) < 0.01f &&
+              fabsf(d[1].y2 - 16) < 0.01f, "yolo: second box %.2f %.2f %.2f %.2f", (double)d[1].x1,
+              (double)d[1].y1, (double)d[1].x2, (double)d[1].y2);
+    }
+    CHECK(yolo_decode(&lv, 1, NC, 32, 16, 0.97f, 0.3f, d, 8) == 0, "yolo: nothing reaches 0.97");
+    CHECK(yolo_decode(&lv, 1, NC, 32, 16, 0.5f, 0.3f, d, 1) == 1, "yolo: at most max");
+    yolo_det_t a = { 0, 0, 10, 10, 1, 0 }, b = { 5, 0, 15, 10, 1, 0 };
+    CHECK(fabsf(yolo_iou(&a, &b) - 1.f / 3) < 1e-4f, "yolo: iou %f", (double)yolo_iou(&a, &b));
+}
 
 static void test_sps(void)
 {
@@ -1802,6 +1847,11 @@ static void test_config_file(void)
     snprintf(c.cameras[1].ai_push, sizeof c.cameras[1].ai_push, "plates");
     snprintf(c.cameras[0].snapshot_source, sizeof c.cameras[0].snapshot_source, "auto");
     snprintf(c.cameras[1].snapshot_source, sizeof c.cameras[1].snapshot_source, "nvr");
+    /* the recorder's detection of them (recdet.h): saved and read back */
+    snprintf(c.cameras[0].rec_detect, sizeof c.cameras[0].rec_detect, "off");
+    snprintf(c.cameras[1].rec_detect, sizeof c.cameras[1].rec_detect, "motion");
+    snprintf(c.cameras[0].rec_sensitivity, sizeof c.cameras[0].rec_sensitivity, "normal");
+    snprintf(c.cameras[1].rec_sensitivity, sizeof c.cameras[1].rec_sensitivity, "high");
     c.cameras[1].addr.onvif_port = 8899;
     snprintf(c.cameras[1].addr.onvif_path, sizeof c.cameras[1].addr.onvif_path, "/onvif/device_service");
     snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
@@ -7559,6 +7609,7 @@ int main(int argc, char **argv)
     test_analog_worker();
     test_lldp();
     test_hook_tmpl();
+    test_yolo();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

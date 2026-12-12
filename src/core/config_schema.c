@@ -399,6 +399,8 @@ static const char *const zero_codecs[] = { "h264", "h265", NULL };
 static const char *const snapshot_sources[] = { "auto", "camera", "nvr", NULL };
 static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic", "off", NULL };
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
+static const char *const rec_detect_modes[] = { "off", "low", "normal", "high", "motion", NULL };
+static const char *const rec_sens_modes[] = { "low", "normal", "high", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "hikvision", "off", NULL };
@@ -511,6 +513,18 @@ static const schema_field_t camera_fields[] = {
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
               "format not confirmed yet); off." },
+    { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
+      .label = "Recorder detection",
+      .help = "The recorder looking at this camera itself for people, vehicles and animals, on a board "
+              "with a neural-network engine (Alarm > Recorder events): how often. low: once a second; "
+              "normal: 4 times; high: 8 times; motion: 4 times while the camera reports motion, else "
+              "not at all; off. The engine is shared by every camera: when they ask for more than it "
+              "has, each gets its share of what there is." },
+    { .key = "rec_sensitivity", ENUM(config_camera_t, rec_sensitivity, rec_sens_modes), .def_str = "normal",
+      .live = 1, .label = "Recorder detection sensitivity",
+      .help = "How sure the recorder's detection must be before it reports something: low (fewer false "
+              "reports, may miss far or partly hidden ones), normal, high (finds more, also more "
+              "mistakes)." },
     { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "ONVIF port",
       .help = "Its ONVIF device service, for the events and PTZ: the HTTP port on the camera's host (0: 80 "

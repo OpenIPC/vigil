@@ -228,6 +228,48 @@ the cursor plane in use, and in qemu-bench's `nt98321` (NA51068,
 opennovatek's driver), where the pointer shows on the screen dump; the
 vendor's driver not yet tried.
 
+## Recorder detection
+
+On NA51103 (NT98331, NT98332) the recorder looks at the cameras itself
+([detection.md](../detection.md)): `nvt_detect.c`.
+
+**What a board needs:**
+- open_kdrv_ai with the user link-list commands and the CNN's shared SRAM
+  given to the CNN (OpenIPC/opennovatek#28);
+- OpenIPC/nvtnpu-models' `yolov8n.nvtm` in `/usr/share/vigil/models`
+  (`VIGIL_MODELS` overrides the directory).
+
+Without either, Recorder events says there is no engine.
+
+**The pictures:**
+- **Decoding:** a channel looked at gets a decoder of its own, path 32 +
+  channel (past the display's 32), unbound. A thread decodes each access unit
+  into a block of HDAL's user pool (user trigger: `push_in_buf`,
+  `pull_out_buf`) and keeps the latest picture.
+- **A look:**
+  1. scales that picture to 640x384 (one videoproc device, user trigger
+     too);
+  2. NUE2 makes it the network's planar R, G, B in the model's arena
+     (YUV mode 1, this platform's YUV420; the same size in and out);
+  3. the CNN runs the network;
+  4. `yolo.c` decodes the outputs.
+- **Decoder channels:** the decoders count against open_h26xdec's
+  `max_total_cam_ch` (32 by default): with every channel shown and looked
+  at, the module wants 64.
+
+**The memory:** the arena (7.8 MB), the scaled picture and per channel a
+bitstream block and two pictures come from the user pool. `pools_init`
+makes that pool 96 MiB larger when the board has the engine and the model,
+out of the HDAL memory left over once the decoders' multiplier is set,
+never at their expense.
+
+**Measured on an NT98332** (AArch64, open modules, real cameras: three of
+the board's eight streaming, at Normal):
+- the CNN 15.4 ms a look (908 looks), NUE2 0.53 ms (911);
+- 13 looks a second for the 12 asked;
+- people found on two cameras, reported as their `human` events (origin
+  `recorder`) and to `rec_human`'s rule.
+
 ## Build
 
 ```sh

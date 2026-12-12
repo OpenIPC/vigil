@@ -435,6 +435,12 @@ def main():
         check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
         st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")
         check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
+        # the recorder's own detection: none on this platform (no engine), its figures still there
+        st, _, rd = api.json("GET", "/api/v1/ai/recorder")
+        check(st == 200 and rd.get("kinds") == [] and rd.get("channels") == [] and "actual_pct" in rd and
+              "room_normal" in rd, "ai/recorder: no engine here (%s %s)" % (st, rd))
+        st, _, _ = api.json("POST", "/api/v1/ai/recorder", {})
+        check(st == 405, "ai/recorder: GET only (%s)" % st)
         st, _, _ = api.json("GET", "/api/v1/nothing")
         check(st == 404, "unknown endpoint: 404")
         st, hdr, _ = api.json("DELETE", "/api/v1/config")

@@ -45,6 +45,7 @@
 #include "ai_img.h"
 #include "samples_relay.h"
 #include "alarm.h"
+#include "recdet.h"
 #include "api.h"
 #include "audio_out.h"
 #include "buzzer.h"
@@ -792,6 +793,7 @@ static void apply_config_(void)
     apply_detect(&c);
     apply_camset(&c);
     alarm_apply(&c);
+    recdet_apply(&c);
     wdog_apply(c.watchdog.enabled, c.watchdog.timeout);
     apply_output(c.display.output);
     apply_output_adj(&c.display, 0);
@@ -1106,6 +1108,8 @@ int main(int argc, char **argv)
             snprintf(cam->snapshots, sizeof cam->snapshots, "on");
             snprintf(cam->ai_push, sizeof cam->ai_push, "auto");
             snprintf(cam->snapshot_source, sizeof cam->snapshot_source, "auto");
+            snprintf(cam->rec_detect, sizeof cam->rec_detect, "off");
+            snprintf(cam->rec_sensitivity, sizeof cam->rec_sensitivity, "normal");
             snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
@@ -1235,6 +1239,8 @@ int main(int argc, char **argv)
         alarm_set_ops(&k_alarm_ops);
         alarm_apply(&running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
+        recdet_apply(&running);
+        if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -1277,6 +1283,7 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        recdet_stop();                  /* before the alarms: it reports into them */
         alarm_stop();
         telegram_stop();                /* after the alarms: nothing new is queued */
         hooks_stop();
