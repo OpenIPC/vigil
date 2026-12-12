@@ -94,7 +94,7 @@ typedef struct {
      * first); 0 not yet. */
     unsigned id_proto;
     /* Which of vendor (1), model (2) and name (4) SADP said: dropped when
-     * NETIP, DHIP or ONVIF takes the device over, the others' kept. */
+     * NETIP or DHIP names the device, the others' kept. */
     unsigned sadp_id;
 } disc_device_t;
 
@@ -219,8 +219,9 @@ void disc_merge(disc_device_t *d, const disc_device_t *in);
  * a camera answering NETIP is the NETIP camera, not the Hikvision device
  * its SADP answer says. Default NETIP, DHIP, ONVIF, SADP. NETIP and DHIP
  * name a device before ONVIF and SADP whatever the order (each pair in
- * its order), and SADP's vendor, model and name are kept only while SADP
- * names the device: they fill no gaps in another protocol's. */
+ * its order); SADP's vendor, model and name fill no gaps in theirs and
+ * are dropped once one of them names the device (ONVIF's gaps they do
+ * fill). */
 void disc_set_order(const unsigned *order);
 
 /* One answer into a table of `*n` devices (at most `max`): merged into

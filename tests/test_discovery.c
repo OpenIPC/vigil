@@ -390,6 +390,8 @@ static int used_odd(const char *ip, void *u)
     return last % 2 == 1 || last == 20;
 }
 
+static int find_ip(const disc_device_t *t, int n, const char *ip);
+
 static void test_devices(void)
 {
     char m[32];
@@ -456,6 +458,23 @@ static void test_devices(void)
         disc_merge(&m, order ? &dh : &sb);
         CHECK(!strcmp(m.vendor, "Dahua") && !strcmp(m.model, "IPC-HFW1230S") && !m.name[0] && m.id_proto == DISC_DHIP,
               "Dahua camera with SADP, %s first: '%s' '%s' '%s'", order ? "SADP" : "DHIP", m.vendor, m.model, m.name);
+    }
+    /* A Hikvision camera whose ONVIF scopes name no manufacturer: SADP's
+     * "Hikvision" fills that gap, either order (only NETIP and DHIP keep
+     * SADP out). */
+    for (int order = 0; order < 2; ++order) {
+        disc_device_t ov = { .ip = "10.0.0.14", .protos = DISC_ONVIF, .model = "DS-2CD2143G2-I", .name = "Hall",
+                             .dhcp = -1 };
+        disc_device_t sa = { .ip = "10.0.0.14", .protos = DISC_SADP, .vendor = "Hikvision", .model = "DS-2CD2143G2-I",
+                             .dhcp = -1 };
+        disc_device_t t[2];
+        int n = 0;
+        disc_table_add(t, &n, 2, order ? &sa : &ov);
+        disc_table_add(t, &n, 2, order ? &ov : &sa);
+        CHECK(n == 1 && !strcmp(t[0].vendor, "Hikvision") && !strcmp(t[0].model, "DS-2CD2143G2-I") &&
+                  !strcmp(t[0].name, "Hall") && t[0].id_proto == DISC_ONVIF,
+              "ONVIF without a manufacturer and SADP, %s first: '%s' '%s' '%s'", order ? "SADP" : "ONVIF",
+              t[0].vendor, t[0].model, t[0].name);
     }
     /* NETIP and DHIP of a camera, either order: DHIP's vendor (NETIP's
      * "Xiongmai" is no vendor), NETIP's model. */
@@ -608,6 +627,28 @@ static void test_devices(void)
                   t[0].id_proto == DISC_NETIP,
               "SADP, %s: '%s' '%s' '%s'", order ? "NETIP, ONVIF" : "ONVIF, NETIP", t[0].vendor, t[0].model,
               t[0].name);
+    }
+    /* An address change: the camera's answers at its new address, SADP
+     * and ONVIF without a MAC (one entry, named by SADP, its name
+     * ONVIF's), fold into its NETIP row when NETIP tells the MAC there:
+     * the row stays Xiongmai with no SADP model, the ONVIF name comes. */
+    {
+        disc_device_t t[3];
+        int n = 0;
+        disc_device_t xm = { .ip = "10.0.0.15", .mac = "00:12:31:aa:bb:dd", .protos = DISC_NETIP,
+                             .vendor = "Xiongmai", .seen = 1, .dhcp = -1 };
+        disc_table_add(t, &n, 3, &xm);
+        disc_table_add(t, &n, 3, &(disc_device_t){ .ip = "10.0.0.16", .protos = DISC_SADP, .vendor = "Hikvision",
+                                                     .model = "DS-2CD", .seen = 2, .dhcp = -1 });
+        disc_table_add(t, &n, 3, &(disc_device_t){ .ip = "10.0.0.16", .protos = DISC_ONVIF, .name = "Porch",
+                                                     .seen = 3, .dhcp = -1 });
+        snprintf(xm.ip, sizeof xm.ip, "10.0.0.16");
+        xm.seen = 4;
+        disc_table_add(t, &n, 3, &xm);
+        int k = find_ip(t, n, "10.0.0.16");
+        CHECK(n == 1 && k == 0 && !strcmp(t[0].vendor, "Xiongmai") && !t[0].model[0] && !strcmp(t[0].name, "Porch") &&
+                  t[0].protos == (DISC_NETIP | DISC_SADP | DISC_ONVIF),
+              "moved: %d rows, '%s' '%s' '%s'", n, n ? t[0].vendor : "", n ? t[0].model : "", n ? t[0].name : "");
     }
     /* Between ONVIF and SADP, the list still decides; ONVIF's name fills
      * a SADP answer's gap. */
