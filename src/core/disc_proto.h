@@ -80,7 +80,8 @@ typedef struct {
     int      channels;              /* video inputs (NVRs and DVRs: more than 1) */
     char     vendor[32];
     char     model[64];             /* device type / hardware */
-    char     name[64];              /* host name, machine name, ONVIF name */
+    char     name[64];              /* host name: NETIP HostName, DHIP MachineName, ONVIF name scope,
+                                     * SADP DeviceName; "" none */
     char     serial[48];
     char     version[48];
     char     xaddr[160];            /* ONVIF device service URL */
@@ -89,8 +90,12 @@ typedef struct {
     time_t   seen;                  /* monotonic seconds */
     unsigned scan;                  /* the scan job that heard it last; 0 none */
     /* The answer its vendor, model and name are from (DISC_*): the most
-     * preferred protocol that answered (disc_set_order); 0 not yet. */
+     * preferred protocol that answered (disc_set_order: NETIP and DHIP
+     * first); 0 not yet. */
     unsigned id_proto;
+    /* Which of vendor (1), model (2) and name (4) SADP said: dropped when
+     * NETIP or DHIP names the device, the others' kept. */
+    unsigned sadp_id;
 } disc_device_t;
 
 /* "netip", "onvif", "dhip", "sadp". */
@@ -212,7 +217,11 @@ void disc_merge(disc_device_t *d, const disc_device_t *in);
 /* The protocols' preference order (DISC_* bits, DISC_NPROTO of them, most
  * preferred first) disc_merge takes a device's vendor, model and name by:
  * a camera answering NETIP is the NETIP camera, not the Hikvision device
- * its SADP answer says. Default NETIP, DHIP, ONVIF, SADP. */
+ * its SADP answer says. Default NETIP, DHIP, ONVIF, SADP. NETIP and DHIP
+ * name a device before ONVIF and SADP whatever the order (each pair in
+ * its order); SADP's vendor, model and name fill no gaps in theirs and
+ * are dropped once one of them names the device (ONVIF's gaps they do
+ * fill). */
 void disc_set_order(const unsigned *order);
 
 /* One answer into a table of `*n` devices (at most `max`): merged into

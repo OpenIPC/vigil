@@ -9,8 +9,9 @@
  *             add; Select all (the rows shown), Show: All, Not added,
  *             Added (on a channel: a camera's address is the device's);
  *             the user and password Add uses. Each device: its number,
- *             a check box, address, port, MAC, vendor and model,
- *             protocols, status, Preview (its picture in a popup, the
+ *             a check box, address, port, MAC, vendor, model, host
+ *             name (what the search answers said), protocols, status
+ *             ("CH03": on that channel), Preview (its picture in a popup, the
  *             model's worker fetching it with those credentials) and
  *             Add to... (a menu of the empty channels)
  *   Channels  the bandwidth the cameras bring in, every stream, averaged
@@ -436,7 +437,7 @@ static void check_toggle(chans_t *c, int i)
 }
 
 /* Show: All, Not added, Added (a device is added when a channel's camera
- * has its address: "On channel N"). */
+ * has its address: "CH03"). */
 static int dev_shown(const chans_t *c, int i)
 {
     return c->filter == 0 || (c->filter == 1 ? !c->dev[i].channel : c->dev[i].channel != 0);
@@ -515,7 +516,10 @@ static void dev_preview_cb(lv_event_t *e)
 }
 
 /* A device row's children. */
-enum { DEV_NUM, DEV_TICK, DEV_IP, DEV_PORT, DEV_MAC, DEV_VM, DEV_PROTOS, DEV_STATUS, DEV_PREVIEW, DEV_ADD };
+enum {
+    DEV_NUM, DEV_TICK, DEV_IP, DEV_PORT, DEV_MAC, DEV_VENDOR, DEV_MODEL, DEV_HOST, DEV_PROTOS, DEV_STATUS, DEV_PREVIEW,
+    DEV_ADD
+};
 
 /* A device row: its cells, empty until dev_row_set fills them. */
 static lv_obj_t *dev_row_new(chans_t *c, int i)
@@ -526,7 +530,7 @@ static lv_obj_t *dev_row_new(chans_t *c, int i)
     lv_obj_add_event_cb(r, dev_key_cb, LV_EVENT_KEY, c);
     tcell(r, "", 28, UI_C(TEXT2));
     tick(r);
-    static const int w[] = { 130, 56, 150, 0, 150, 140 };
+    static const int w[] = { 130, 56, 150, 110, 0, 0, 200, 90 };
     for (size_t k = 0; k < sizeof w / sizeof w[0]; ++k) tcell(r, "", w[k], UI_C(TEXT));
     lv_obj_t *pv = ibtn(icon_col(r, 64), &ui_icon_row_preview, VG_COLOR_TEXT, dev_preview_cb, c, i);
     if (!M()->preview_start) lv_obj_add_state(pv, LV_STATE_DISABLED);
@@ -542,13 +546,13 @@ static void dev_row_set(chans_t *c, lv_obj_t *r, int k, int i)
     lv_obj_set_user_data(r, (void *)(intptr_t)i);                     /* the filter moves rows */
     lv_obj_set_user_data(lv_obj_get_child(r, DEV_ADD), (void *)(intptr_t)i);
     lv_obj_set_user_data(lv_obj_get_child(lv_obj_get_child(r, DEV_PREVIEW), 0), (void *)(intptr_t)i);
-    char num[8], port[16], vm[160], pr[48], st[32];
+    char num[8], port[16], pr[48], st[32];
     snprintf(num, sizeof num, "%d", k + 1);
     snprintf(port, sizeof port, "%d", d->port);
-    const char *who = d->model[0] ? d->model : d->name;
-    snprintf(vm, sizeof vm, "%s%s%s", d->vendor, d->vendor[0] && who[0] ? " / " : "", who);
     protos_text(d->protos, pr, sizeof pr);
-    if (d->channel) snprintf(st, sizeof st, "On channel %d", d->channel);
+    /* The channel as the Title window numbers it: short, so the column
+     * leaves the room to the model and host name. */
+    if (d->channel) snprintf(st, sizeof st, "CH%02d", d->channel);
     else snprintf(st, sizeof st, "%s", d->stale ? "No answer" : "New");
     /* Not heard by the last search: dimmed until it answers. */
     lv_color_t text = d->stale ? UI_C(TEXT2) : UI_C(TEXT);
@@ -557,7 +561,9 @@ static void dev_row_set(chans_t *c, lv_obj_t *r, int k, int i)
     label_set(lv_obj_get_child(r, DEV_IP), d->ip, text);
     label_set(lv_obj_get_child(r, DEV_PORT), d->port ? port : "-", text);
     label_set(lv_obj_get_child(r, DEV_MAC), d->mac[0] ? d->mac : "-", text);
-    label_set(lv_obj_get_child(r, DEV_VM), vm[0] ? vm : "-", text);
+    label_set(lv_obj_get_child(r, DEV_VENDOR), d->vendor[0] ? d->vendor : "-", text);
+    label_set(lv_obj_get_child(r, DEV_MODEL), d->model[0] ? d->model : "-", text);
+    label_set(lv_obj_get_child(r, DEV_HOST), d->name[0] ? d->name : "-", text);
     label_set(lv_obj_get_child(r, DEV_PROTOS), pr, text);
     label_set(lv_obj_get_child(r, DEV_STATUS), st, d->stale ? UI_C(TEXT2) : d->channel ? UI_C(OK) : UI_C(ACCENT));
     lv_obj_t *b = lv_obj_get_child(r, DEV_ADD);
@@ -617,8 +623,8 @@ typedef struct {
 } col_t;
 
 static const col_t k_dev_cols[] = {
-    { "#", 28 }, { "", 20 }, { "IP address", 130 }, { "Port", 56 }, { "MAC", 150 }, { "Vendor / model", 0 },
-    { "Protocols", 150 }, { "Status", 140 }, { "Preview", 64 }, { "", 96 },
+    { "#", 28 }, { "", 20 }, { "IP address", 130 }, { "Port", 56 }, { "MAC", 150 }, { "Vendor", 110 },
+    { "Model", 0 }, { "Hostname", 0 }, { "Protocols", 200 }, { "Status", 90 }, { "Preview", 64 }, { "", 96 },
 };
 /* The Op column: two icon buttons (edit; delete, or + on an empty channel). */
 #define OP_COL 68
@@ -2626,10 +2632,9 @@ static int dev_cmp(const void *x, const void *y)
     switch (g_sort_col) {
     case DEV_PORT: r = (a->port > b->port) - (a->port < b->port); break;
     case DEV_MAC: r = strcmp(a->mac, b->mac); break;
-    case DEV_VM:
-        r = strcasecmp(a->vendor, b->vendor);
-        if (!r) r = strcasecmp(a->model[0] ? a->model : a->name, b->model[0] ? b->model : b->name);
-        break;
+    case DEV_VENDOR: r = strcasecmp(a->vendor, b->vendor); break;
+    case DEV_MODEL: r = strcasecmp(a->model, b->model); break;
+    case DEV_HOST: r = strcasecmp(a->name, b->name); break;
     case DEV_PROTOS:
         protos_text(a->protos, pa, sizeof pa);
         protos_text(b->protos, pb, sizeof pb);
@@ -2780,7 +2785,7 @@ static void config_cb(lv_observer_t *o, lv_subject_t *s)
 {
     (void)s;
     chans_t *c = lv_observer_get_user_data(o);
-    devices_load(c, 0);             /* "On channel N" follows the cameras */
+    devices_load(c, 0);             /* the Status column ("CH03") follows the cameras */
     devs_build(c);
     chans_build(c);
 }
