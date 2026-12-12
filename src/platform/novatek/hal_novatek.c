@@ -120,7 +120,8 @@ static vg_rect_t       g_map_inner;
 static unsigned        g_map_w, g_map_h;
 static chan_t          g_ch[NVT_CH_MAX];
 static int             g_up;
-static unsigned        g_pw, g_ph;  /* the planes' size: the UI's and the tiles' coordinates */
+static unsigned        g_pw, g_ph;  /* the planes' size: the desktop the screen shows */
+static unsigned        g_uw, g_uh;  /* the UI's size: the tiles' and the pointer's coordinates */
 static vg_mode_t       g_mode;
 static HD_VIDEO_PXLFMT g_plane_fmt = HD_VIDEO_PXLFMT_YUV420;
 /* The display's frames: every frame-sized slot of the DISP0_IN pool, the
@@ -205,10 +206,29 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
-    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder, up to 1280x720 (hdal-play's 3 MiB at 640x352) */
+    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
+
+/* The zero channel's encoder at up to 1920x1080 needs 16000 KiB more
+ * reference pool than at 1280x720. Taken only from HDAL memory left over:
+ * a board whose memory held the 720p layout still starts, and its decoder
+ * pools are not made smaller for a stream that may never run. */
+#define ENC_REF_1080P_KB 28800u
+static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
+
+/* Pool i's block at the decoders' multiplier `scale` and the encoder's
+ * reference pool `enc_kb`, as hd_common_mem_init is given it. */
+static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
+{
+    HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
+    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb : k_pools[i].kb) << 10;
+    if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
+        t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
+        sz *= scale;
+    return ALIGN_CEIL(sz, 4096);
+}
 
 static int pools_init(void)
 {
@@ -222,23 +242,29 @@ static int pools_init(void)
     }
     close(fd);
     unsigned long long want = 0;
-    for (int i = 0; i < N_POOLS; ++i) want += (unsigned long long)k_pools[i].kb << 10;
+    unsigned enc_kb = 0;
+    for (int i = 0; i < N_POOLS; ++i) {
+        want += (unsigned long long)k_pools[i].kb << 10;
+        if (k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) enc_kb = k_pools[i].kb;
+    }
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
     unsigned long long have = hb.size[0];
     unsigned scale = have > want ? (unsigned)(have / want) : 1;
+    /* the 1080p encoder pool where the layout at that multiplier still fits */
+    unsigned long long big = 0;
+    for (int i = 0; i < N_POOLS; ++i) big += pool_bytes(i, scale, ENC_REF_1080P_KB);
+    if (big <= have) {
+        enc_kb = ENC_REF_1080P_KB;
+        g_zs_pool_w = 1920;
+        g_zs_pool_h = 1080;
+    }
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = hb.base[0];
     for (int i = 0; i < N_POOLS; ++i) {
-        unsigned long long sz = (unsigned long long)k_pools[i].kb << 10;
-        int grows = k_pools[i].type == HD_COMMON_MEM_DISP_DEC_IN_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL ||
-                    k_pools[i].type == HD_COMMON_MEM_DEC_TILE_POOL;
-        if (grows) sz *= scale;
         cfg.pool_info[i].type = k_pools[i].type;
-        cfg.pool_info[i].blk_size = (UINT32)ALIGN_CEIL(sz, 4096);
+        cfg.pool_info[i].blk_size = (UINT32)pool_bytes(i, scale, enc_kb);
         cfg.pool_info[i].blk_cnt = 1;
         cfg.pool_info[i].ddr_id = DDR_ID0;
         cfg.pool_info[i].start_addr = next;
@@ -254,8 +280,8 @@ static int pools_init(void)
         fprintf(stderr, "novatek: hd_common_mem_init: %d\n", (int)r);
         return -1;
     }
-    fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u\n", (unsigned long)hb.base[0],
-            (unsigned long)hb.size[0], scale);
+    fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
+            (unsigned long)hb.base[0], (unsigned long)hb.size[0], scale, g_zs_pool_w, g_zs_pool_h);
     return 0;
 }
 
@@ -319,13 +345,56 @@ static long long now_ms(void)
  * read back by the caller). */
 /* Under g_lock, or before any thread: the plane's size and the margins'
  * rectangle copied for nvt_ui_point. */
+/* Under the lock: where on the desktop the UI shows, the margins' inner
+ * rectangle or all of it. */
+static vg_rect_t ui_rect(void)
+{
+    if (g_inner.w) return g_inner;
+    /* A screen of another shape than the UI (1024x768 for 1280x720): the UI
+     * at its own shape in the middle, bars around, so that the UI and a
+     * picture fitted in a tile are not squashed on the screen. */
+    vg_rect_t r = { 0, 0, (int)g_pw, (int)g_ph };
+    unsigned long long a = (unsigned long long)g_pw * g_uh, b = (unsigned long long)g_ph * g_uw;
+    if (g_uw && g_uh && a > b) {
+        r.w = (int)ALIGN_FLOOR(b / g_uh, 2);
+        r.x = (int)ALIGN_FLOOR((g_pw - (unsigned)r.w) / 2, 2);
+    } else if (g_uw && g_uh && a < b) {
+        r.h = (int)ALIGN_FLOOR(a / g_uw, 2);
+        r.y = (int)ALIGN_FLOOR((g_ph - (unsigned)r.h) / 2, 2);
+    }
+    return r;
+}
+
+/* Under the lock: is a UI point somewhere else on the desktop (margins, or
+ * a screen larger than the UI)? */
+static int ui_mapped(void) { return g_inner.w || g_uw != g_pw || g_uh != g_ph; }
+
 static void map_publish(void)
 {
     pthread_mutex_lock(&g_map_lock);
-    g_map_inner = g_inner;
-    g_map_w = g_pw;
-    g_map_h = g_ph;
+    g_map_inner = ui_mapped() ? ui_rect() : (vg_rect_t){ 0 };
+    g_map_w = g_uw;
+    g_map_h = g_uh;
     pthread_mutex_unlock(&g_map_lock);
+}
+
+/* Under the lock: the UI plane (fb1) the desktop's size, shown as it is.
+ * The UI is scaled into it by vigil (hal_ui_nvtfb.c, at nvt_ui_place),
+ * not by the display: LCD310's input scaler widened the ARGB8888 UI
+ * plane but did not heighten it (an NT98332 board, 1280x720 UI on a
+ * 1920x1080 screen: the UI across the screen's width, in its top 720
+ * lines, with step, divisor and averaging as the vendor's for 720 to
+ * 1080). */
+static HD_RESULT fb_dim(void)
+{
+    HD_PATH_ID ctrl = 0;
+    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
+    if (r == HD_OK) {
+        HD_FB_DIM d = { .fb_id = HD_FB1, .input_dim = { g_pw, g_ph }, .output_rect = { 0, 0, g_pw, g_ph } };
+        r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_DIM, &d);
+        hd_videoout_close(ctrl);
+    }
+    return r;
 }
 
 static int display_init(int m)
@@ -406,6 +475,10 @@ static int display_init(int m)
     if (!g_disp) fprintf(stderr, "novatek: the display's frames cannot be mapped: no black, no read-back\n");
     plane_black(0, 0, g_pw, g_ph);
     g_mode = (vg_mode_t){ md->w, md->h, md->hz };
+    /* set up by an earlier run at another mode (the display is set up once
+     * a boot): the mode is the one it kept */
+    int km = mode_of(g_pw, g_ph);
+    if (km >= 0 && km != m) g_mode = (vg_mode_t){ k_modes[km].w, k_modes[km].h, k_modes[km].hz };
     return 0;
 }
 
@@ -418,11 +491,19 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
-    /* The planes are the screen's size: the UI's w x h when it is one of
-     * the modes, else the output asked for, else 1080p. */
-    int m = mode_of(w, h);
-    if (m < 0 && out && out->w) m = mode_of(out->w, out->h);
+    /* The planes are the screen's size: the output asked for (display.output)
+     * when it is one of the modes, else (auto) the UI's w x h when it is one,
+     * else 1080p. The UI keeps its own size: the display scales its plane
+     * and vigil maps the tiles and the pointer, as for margins. */
+    int m = out && out->w ? mode_of(out->w, out->h) : -1;
+    if (m >= 0 && out->hz && out->hz != k_modes[m].hz) m = -1;    /* another refresh: not this mode */
+    if (out && out->w && m < 0)
+        fprintf(stderr, "novatek: display.output %ux%u@%u is not a mode here: the UI's size\n", out->w, out->h,
+                out->hz);
+    if (m < 0) m = mode_of(w, h);
     if (m < 0) m = 0;
+    g_uw = w;
+    g_uh = h;
     HD_RESULT r = hd_common_init(1);
     if (r != HD_OK) {
         fprintf(stderr, "novatek: hd_common_init: %d\n", (int)r);
@@ -446,6 +527,8 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    if (fb_dim() != HD_OK) fprintf(stderr, "novatek: the UI plane not set to the screen's %ux%u\n", g_pw, g_ph);
+    map_publish();
     picture_apply();                /* neutral, or what was asked for before */
     vg_margins_t mg = g_margins;
     pthread_mutex_unlock(&g_lock);
@@ -455,6 +538,15 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 }
 
 unsigned nvt_plane_w(void) { return g_pw; }
+
+void nvt_ui_place(vg_rect_t *r, unsigned *uw, unsigned *uh)
+{
+    pthread_mutex_lock(&g_map_lock);
+    *r = g_map_inner.w ? g_map_inner : (vg_rect_t){ 0, 0, (int)g_map_w, (int)g_map_h };
+    *uw = g_map_w;
+    *uh = g_map_h;
+    pthread_mutex_unlock(&g_map_lock);
+}
 
 void nvt_ui_point(int x, int y, int *sx, int *sy)
 {
@@ -519,7 +611,10 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
         }
     }
     if (c->w && (src.x || src.y || src.w != (int)c->w || src.h != (int)c->h)) *crop = src;
-    if (g_inner.w) r = overscan_map(&r, g_pw, g_ph, &g_inner, 2);
+    if (ui_mapped()) {
+        vg_rect_t in = ui_rect();
+        r = overscan_map(&r, g_uw, g_uh, &in, 2);
+    }
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
     if ((unsigned)(r.x + r.w) > g_pw) r.w = (int)g_pw - r.x;
@@ -814,7 +909,7 @@ int hal_display_grab(const hal_pic_t *pic)
         if (win[ch].w && any < 0) any = ch;
     }
     unsigned pw = g_pw, ph = g_ph;
-    vg_rect_t in = g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
+    vg_rect_t in = ui_rect();
     pthread_mutex_unlock(&g_lock);
     nvt_lend_t l;
     nvt_frame_t fr;
@@ -904,19 +999,6 @@ int hal_display_set_margins(const vg_margins_t *m)
         return 0;
     }
     vg_rect_t in = overscan_inner(g_pw, g_ph, m, 16);
-    HD_PATH_ID ctrl = 0;
-    HD_RESULT r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
-    if (r == HD_OK) {
-        HD_FB_DIM d = { .fb_id = HD_FB1, .input_dim = { g_pw, g_ph },
-                        .output_rect = { (UINT32)in.x, (UINT32)in.y, (UINT32)in.w, (UINT32)in.h } };
-        r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_DIM, &d);
-        hd_videoout_close(ctrl);
-    }
-    if (r != HD_OK) {
-        fprintf(stderr, "novatek: the UI plane into %d,%d %dx%d: %d\n", in.x, in.y, in.w, in.h, (int)r);
-        pthread_mutex_unlock(&g_lock);
-        return -1;
-    }
     g_margins = *m;
     g_margins_set = 1;
     g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
@@ -926,6 +1008,7 @@ int hal_display_set_margins(const vg_margins_t *m)
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
+    nvt_ui_redraw();
     nvt_cursor_remap();
     return 0;
 }
@@ -1312,11 +1395,15 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
  * A library or driver without the write-back refuses the first one: the
  * stream does not start, and the caps say so from then on (the Console
  * stays on its pictures). The encoder's reference frames come from
- * ENC_REF_POOL, sized for ZS_MAX_W x ZS_MAX_H.
+ * ENC_REF_POOL, sized for 1920x1080 where the HDAL memory has room for
+ * it, else for 1280x720 (pools_init).
  */
-#define ZS_MAX_W    1280
-#define ZS_MAX_H    720
-#define ZS_ALIGN    16
+/* The display's write-back is at most 1920x1080 (LCD310's WB_SIZE) and
+ * scales down only: asked for more than the screen, the stream's picture
+ * came out garbled (NT98332 board, 1920x1080 from a 1280x720 screen), so
+ * the screen's size bounds it too (zs_max). 8-aligned so 1080 lines are
+ * a size. The encoder itself takes more. */
+#define ZS_ALIGN    8
 #define ZS_GOP_S    2
 
 typedef struct {
@@ -1341,6 +1428,20 @@ static struct {
     char            refused[160];   /* the write-back refused: why, for the caps */
 } g_z = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
+/* The largest stream: the write-back's, no larger than the encoder's
+ * reference pool, and no larger than the desktop the display shows (the
+ * planes' size read back from it: a display set up by an earlier run keeps
+ * its own mode, whatever was asked for). */
+static void zs_max(unsigned *w, unsigned *h)
+{
+    pthread_mutex_lock(&g_lock);
+    unsigned mw = g_pw ? g_pw : g_mode.w, mh = g_ph ? g_ph : g_mode.h;
+    unsigned pw = g_zs_pool_w, ph = g_zs_pool_h;    /* 1920x1080 at most: the write-back's */
+    pthread_mutex_unlock(&g_lock);
+    *w = mw && mw < pw ? mw : pw;
+    *h = mh && mh < ph ? mh : ph;
+}
+
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -1349,8 +1450,7 @@ void hal_zero_caps(hal_zero_caps_t *c)
     c->why = g_z.refused[0] ? g_z.refused : "";
     c->jpeg = 1;                    /* refused at the first picture: kvm.c encodes in software from then on */
     pthread_mutex_unlock(&g_z.lock);
-    c->max_w = ZS_MAX_W;
-    c->max_h = ZS_MAX_H;
+    zs_max(&c->max_w, &c->max_h);
     c->align = ZS_ALIGN;
     c->codecs = 1u << VG_CODEC_H264 | 1u << VG_CODEC_H265;
 }
@@ -1563,9 +1663,12 @@ static int zs_enc_up(const hal_zero_cfg_t *cfg, char *why, size_t cap)
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
-    if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > ZS_MAX_W || cfg->h > ZS_MAX_H || cfg->w % ZS_ALIGN ||
+    unsigned mw, mh;
+    zs_max(&mw, &mh);
+    if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > mw || cfg->h > mh || cfg->w % ZS_ALIGN ||
         cfg->h % ZS_ALIGN || !cfg->fps || cfg->fps > 60 || !cfg->kbps) {
-        snprintf(why, cap, "at most %ux%u, each a multiple of %d, 1..60 fps, here", ZS_MAX_W, ZS_MAX_H, ZS_ALIGN);
+        snprintf(why, cap, "at most %ux%u (the screen's size and the encoder's memory), each a multiple of %d, "
+                 "1..60 fps, here", mw, mh, ZS_ALIGN);
         return -1;
     }
     pthread_mutex_lock(&g_lock);
