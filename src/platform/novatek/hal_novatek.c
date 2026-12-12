@@ -349,20 +349,12 @@ static long long now_ms(void)
  * rectangle or all of it. */
 static vg_rect_t ui_rect(void)
 {
-    if (g_inner.w) return g_inner;
-    /* A screen of another shape than the UI (1024x768 for 1280x720): the UI
-     * at its own shape in the middle, bars around, so that the UI and a
-     * picture fitted in a tile are not squashed on the screen. */
-    vg_rect_t r = { 0, 0, (int)g_pw, (int)g_ph };
-    unsigned long long a = (unsigned long long)g_pw * g_uh, b = (unsigned long long)g_ph * g_uw;
-    if (g_uw && g_uh && a > b) {
-        r.w = (int)ALIGN_FLOOR(b / g_uh, 2);
-        r.x = (int)ALIGN_FLOOR((g_pw - (unsigned)r.w) / 2, 2);
-    } else if (g_uw && g_uh && a < b) {
-        r.h = (int)ALIGN_FLOOR(a / g_uw, 2);
-        r.y = (int)ALIGN_FLOOR((g_ph - (unsigned)r.h) / 2, 2);
-    }
-    return r;
+    /* On a screen of another shape (1024x768 for the 1280x720 UI) the UI
+     * fills it too, stretched as the pictures are by default: no bars. The
+     * Console's picture is the display's write-back of the whole screen and
+     * maps a click over all of it (kvm.c), so bars around the UI put every
+     * click off by them. */
+    return g_inner.w ? g_inner : (vg_rect_t){ 0, 0, (int)g_pw, (int)g_ph };
 }
 
 /* Under the lock: is a UI point somewhere else on the desktop (margins, or
@@ -590,43 +582,53 @@ void hal_shutdown(void)
  * the picture at the tile's shape (aspect_crop); a digital zoom the
  * zoomed part of either (aspect_zoom), its window the tile or, where the
  * part reaches into fit's bars, the part of the tile it takes. The crop
- * on the scaler's 8 x 2 steps, the window even and its width a multiple
- * of 16 (the scaler's and the window's alignment), inside the plane; with
- * margins, the screen's rectangle mapped into the inner one. */
+ * on the scaler's 8 x 2 steps; the window's left and right edges each on
+ * 4-pixel steps and its top and bottom even (libhdal places the scaler's
+ * output so), 16 wide at least, inside the plane: a tile's window ends
+ * where its neighbour's begins. With the UI scaled to the screen (and with
+ * margins) the UI's rectangle is mapped first: at 1920x1080 a tile edge
+ * 208 lands on 312, and a width rounded down to 16 on its own (304) left
+ * an 8-pixel black strip by every divider on an NT98332. */
 static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
 {
-    vg_rect_t r = c->tile, src = { 0, 0, (int)c->w, (int)c->h };
+    /* The tile on the screen first, then the picture's shape in it: the
+     * UI's mapping can scale x and y differently (1280x720 stretched over
+     * 1024x768), and a window fitted or cropped before it would come out
+     * squashed (a 4:3 picture square). */
+    vg_rect_t t = c->tile;
+    if (ui_mapped()) {
+        vg_rect_t in = ui_rect();
+        t = overscan_map(&t, g_uw, g_uh, &in, 2);
+    }
+    vg_rect_t r = t, src = { 0, 0, (int)c->w, (int)c->h };
     vg_ratio_t a = c->ar_w && c->ar_h ? (vg_ratio_t){ c->ar_w, c->ar_h } : (vg_ratio_t){ c->w, c->h };
     *crop = (vg_rect_t){ 0 };
     if (c->how == VG_ASPECT_FILL && c->w) {
-        src = aspect_crop(c->w, c->h, a, (unsigned)c->tile.w, (unsigned)c->tile.h, 8);
+        src = aspect_crop(c->w, c->h, a, (unsigned)t.w, (unsigned)t.h, 8);
     } else if (c->how != VG_ASPECT_STRETCH && a.w && a.h) {
-        r = aspect_fit(&c->tile, a, 16);
+        r = aspect_fit(&t, a, 4);
     }
     if (aspect_zoomed(&c->zoom) && c->w) {
         vg_rect_t zw, zs;
-        if (aspect_zoom(&c->tile, &r, &src, &c->zoom, 8, &zw, &zs)) {
+        if (aspect_zoom(&t, &r, &src, &c->zoom, 8, &zw, &zs)) {
             r = zw;
             src = zs;
         }
     }
     if (c->w && (src.x || src.y || src.w != (int)c->w || src.h != (int)c->h)) *crop = src;
-    if (ui_mapped()) {
-        vg_rect_t in = ui_rect();
-        r = overscan_map(&r, g_uw, g_uh, &in, 2);
-    }
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
     if ((unsigned)(r.x + r.w) > g_pw) r.w = (int)g_pw - r.x;
     if ((unsigned)(r.y + r.h) > g_ph) r.h = (int)g_ph - r.y;
     HD_URECT u;
-    u.x = (UINT32)ALIGN_FLOOR(r.x, 2);
+    int x1 = ALIGN_FLOOR(r.x + r.w, 4), y1 = ALIGN_FLOOR(r.y + r.h, 2);
+    u.x = (UINT32)ALIGN_FLOOR(r.x, 4);
     u.y = (UINT32)ALIGN_FLOOR(r.y, 2);
-    u.w = (UINT32)ALIGN_FLOOR(r.w > 16 ? r.w : 16, 16);
-    u.h = (UINT32)ALIGN_FLOOR(r.h > 2 ? r.h : 2, 2);
+    u.w = x1 - (int)u.x >= 16 ? (UINT32)(x1 - (int)u.x) : 16;
+    u.h = y1 - (int)u.y >= 2 ? (UINT32)(y1 - (int)u.y) : 2;
     /* The minimum width can reach past the plane's edge, which the scaler
      * refuses (HD_ERR_PARAM): move such a window back inside. */
-    if (u.x + u.w > g_pw) u.x = g_pw > u.w ? ALIGN_FLOOR(g_pw - u.w, 2) : 0;
+    if (u.x + u.w > g_pw) u.x = g_pw > u.w ? ALIGN_FLOOR(g_pw - u.w, 4) : 0;
     if (u.y + u.h > g_ph) u.y = g_ph > u.h ? ALIGN_FLOOR(g_ph - u.h, 2) : 0;
     return u;
 }
@@ -979,12 +981,10 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
 
 /* ---- the output's margins ----------------------------------------------------------- */
 
-/* The UI plane scaled from the screen into the output's inner rectangle
- * (the display's channel scaler, HD_VIDEOOUT_PARAM_FB_DIM), the tiles'
- * windows mapped into it on the video plane, black around them. The
- * video plane is not scaled the same way: in qemu-bench a FB_DIM on it
- * was taken (HD_OK) and showed no effect, the windows staying where the
- * scaler writes them. */
+/* The UI drawn again by vigil into the output's inner rectangle
+ * (nvt_ui_redraw: the GUI plane stays the screen's size, the display's
+ * channel scaler unused) and the tiles' windows mapped into it on the
+ * video plane, black around them. */
 int hal_display_set_margins(const vg_margins_t *m)
 {
     if (!m) return -1;
