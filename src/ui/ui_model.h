@@ -345,7 +345,7 @@ typedef struct {
     char host[128];                 /* address or host name */
     int  port;                      /* 0: the protocol's */
     char user[64], pass[128];       /* any characters */
-    int  dev_channel;               /* 1-based, of an NVR/DVR */
+    int  dev_channel;               /* 1-based, of an NVR/DVR; 0: all of them (NETIP, ONVIF; else 1) */
     char main_path[256], sub_path[256];     /* RTSP: paths (or URLs on host:port, no credentials) */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */

@@ -24,6 +24,7 @@
 #include "config.h"
 #include "discovery.h"
 #include "hik_proto.h"
+#include "netip_ctl.h"
 #include "vg_qos.h"
 #include "log.h"
 #include "schema.h"
@@ -1681,8 +1682,11 @@ static int rtsp_path(const disc_manual_t *m, int port, const char *in, char *out
     return n > 0 && (size_t)n < cap ? 0 : (*why = "the path is too long", -1);
 }
 
-disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, size_t errcap)
+/* disc_manual_addr, saying in *channels (may be NULL; ONVIF only) how many
+ * channels the device's answer names */
+static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channels, char *err, size_t errcap)
 {
+    if (channels) *channels = 0;
     memset(a, 0, sizeof *a);
     err[0] = 0;
     const char *user = m->user[0] || m->kind == DISC_MANUAL_RTSP ? m->user : "admin";
@@ -1709,7 +1713,7 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
         if (hl < sizeof d.ip) memcpy(d.ip, m->host, hl + 1);
         snprintf(d.xaddr, sizeof d.xaddr, "http://%s:%d/onvif/device_service", m->host, port);
         d.protos = DISC_ONVIF;
-        return disc_onvif_stream_uris(&d, user, m->pass, ch - 1, a, err, errcap);
+        return disc_onvif_stream_uris_ex(&d, user, m->pass, ch - 1, &g_stop, channels, a, err, errcap);
     }
     snprintf(a->host, sizeof a->host, "%s", m->host);
     a->port = port;
@@ -1762,6 +1766,11 @@ disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, siz
     }
     source_destroy(t);
     return DISC_OK;
+}
+
+disc_rc_t disc_manual_addr(const disc_manual_t *m, cam_addr_t *a, char *err, size_t errcap)
+{
+    return manual_addr(m, a, NULL, err, errcap);
 }
 
 /* The first keyframe, through the channel's own normalizer: it knows a
@@ -1917,6 +1926,73 @@ static void manual_onvif(const disc_manual_t *m, cam_addr_t *a)
     snprintf(a->onvif_path, sizeof a->onvif_path, "/onvif/device_service");
 }
 
+/* How many channels the device `m` describes has, `first` its first
+ * channel's address: what ONVIF's answer named (`onvif_n`), or NETIP's
+ * login's ChannelNum; 1 when it does not say. */
+static int manual_channels(const disc_manual_t *m, const cam_addr_t *first, int onvif_n)
+{
+    if (m->kind == DISC_MANUAL_ONVIF) return onvif_n > 1 ? onvif_n : 1;
+    if (m->kind != DISC_MANUAL_NETIP) return 1;
+    netip_ctl_t c;
+    char e[96];
+    int n = 1;
+    if (netip_ctl_init(&c, first, &g_stop, e, sizeof e) == 0) {
+        if (netip_ctl_login(&c, e, sizeof e) == 0 && c.channels > 1) n = c.channels;
+        netip_ctl_close(&c);
+    }
+    return n < DEVICE_CHANNELS_MAX ? n : DEVICE_CHANNELS_MAX;
+}
+
+/* The other `n` - 1 channels of the device `m` describes (`first` its
+ * first's address), each onto the first empty channel, as add_more does
+ * for a device found: into `*cams` and `c`, where they went into `where`,
+ * what was not into `notes`. Returns how many were added. */
+static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr_t *first, int n, char **cams,
+                       char *where, size_t wcap, char *notes, size_t ncap)
+{
+    int added = 0;
+    for (int dc = 1; dc < n && !g_stop; ++dc) {
+        if (channel_of(c, first->host, dc)) continue;
+        int at = first_empty(c, 0);
+        if (!at) {
+            appendf(notes, ncap, "; no empty channel for its channel %d", dc + 1);
+            break;
+        }
+        disc_manual_t mm = *m;
+        cam_addr_t a = { 0 };
+        char e[96];
+        mm.dev_channel = dc + 1;
+        job_msg("%s: its channel %d", m->host, dc + 1);
+        disc_rc_t rc = manual_addr(&mm, &a, NULL, e, sizeof e);
+        wipe(&mm, sizeof mm);
+        if (rc != DISC_OK) {
+            wipe(&a, sizeof a);
+            if (rc == DISC_ENOCHANNEL) break;           /* the device's last channel was the one before */
+            appendf(notes, ncap, "; its channel %d: %s", dc + 1, e);
+            if (device_failure(rc)) break;
+            continue;
+        }
+        manual_onvif(m, &a);
+        char name[32];
+        channel_name(NULL, NULL, &a, name, sizeof name);
+        char *t = disc_cameras_with(*cams, at, &a, name);
+        if (!t) {
+            wipe(&a, sizeof a);
+            appendf(notes, ncap, "; out of memory");
+            break;
+        }
+        wipe(*cams, strlen(*cams));
+        free(*cams);
+        *cams = t;
+        if (at > c->n_cameras) c->n_cameras = at;
+        c->cameras[at - 1].addr = a;
+        wipe(&a, sizeof a);
+        appendf(where, wcap, ", %d", at);
+        ++added;
+    }
+    return added;
+}
+
 static void run_assign_manual(job_args_t *a)
 {
     disc_result_t r = { .done = 1 };
@@ -1945,7 +2021,8 @@ static void run_assign_manual(job_args_t *a)
     }
     r.channel = ch;
     job_msg("adding %s to channel %d", a->manual.host, ch);
-    r.rc = disc_manual_addr(&a->manual, &addr, r.msg, sizeof r.msg);
+    int onvif_n = 0;
+    r.rc = manual_addr(&a->manual, &addr, &onvif_n, r.msg, sizeof r.msg);
     if (r.rc != DISC_OK) goto out;
     manual_onvif(&a->manual, &addr);
     char name[32];
@@ -1957,13 +2034,27 @@ static void run_assign_manual(job_args_t *a)
         snprintf(r.msg, sizeof r.msg, "out of memory");
         goto out;
     }
+    /* No channel asked for: all of them, as a device found brings -- a
+     * multi-sensor camera's pictures, an NVR's inputs -- each other onto
+     * the next empty channel. A channel asked for is that one alone. */
+    char where[96] = "", notes[160] = "";
+    if (!a->manual.dev_channel) {
+        int n = manual_channels(&a->manual, &addr, onvif_n);
+        if (n > 1) {
+            if (ch > c->n_cameras) c->n_cameras = ch;
+            c->cameras[ch - 1].addr = addr;
+            manual_more(c, &a->manual, &addr, n, &text, where, sizeof where, notes, sizeof notes);
+        }
+    }
     r.rc = save_cameras(text, gen, r.msg, sizeof r.msg);
     cam_addr_str(&addr, r.url, sizeof r.url);
     if (cam_is(&addr, "rtsp") && cam_addr_sub(&addr, &sub) == 0) {
         cam_addr_str(&sub, r.sub_url, sizeof r.sub_url);
         wipe(&sub, sizeof sub);
     }
-    if (r.rc == DISC_OK) snprintf(r.msg, sizeof r.msg, "added to channel %d", ch);
+    if (r.rc == DISC_OK)
+        snprintf(r.msg, sizeof r.msg, "added to channel %d%s%s%s", ch, where[0] ? "; its other channels to " : "",
+                 where[0] ? where + 2 : "", notes);
 out:
     job_result(0, &r);
     job_msg("%s", r.msg);

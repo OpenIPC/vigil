@@ -2301,7 +2301,11 @@ profiles, video source or their configurations); events naming no channel
 (an alarm input) are every camera's.
 
 A camera that discovery does not find (another subnet, a host name, a
-plain RTSP camera) is described by hand instead of `device`:
+plain RTSP camera) is described by hand instead of `device`. Over NETIP or
+ONVIF without a `channel`, it brings all of its channels as a device found
+does: as many as its NETIP login says (`ChannelNum`) or its ONVIF video
+sources, its first on channel n and each other on the next empty one; with
+a `channel`, that one alone (an NVR's input picked by hand):
 
 ```json
 { "manual": { "protocol": "netip", "address": "192.168.5.20", "port": 34567,
@@ -2315,7 +2319,7 @@ plain RTSP camera) is described by hand instead of `device`:
 | `address` | IPv4 address or host name |
 | `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters |
-| `channel` | the device's video channel, 1-based: an NVR's or DVR's; default 1 |
+| `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
 | `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream's paths (`/stream1`); an `rtsp://` URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
 

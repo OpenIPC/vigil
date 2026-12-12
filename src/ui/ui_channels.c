@@ -3560,8 +3560,9 @@ static void man_read(man_t *m, ui_manual_t *u)
     u->port = atoi(lv_textarea_get_text(m->port));
     snprintf(u->user, sizeof u->user, "%s", lv_textarea_get_text(m->user));
     snprintf(u->pass, sizeof u->pass, "%s", lv_textarea_get_text(m->pass));
+    /* empty: all of the device's channels (NETIP, ONVIF) */
     u->dev_channel = atoi(lv_textarea_get_text(m->devch));
-    if (u->dev_channel < 1) u->dev_channel = 1;
+    if (u->dev_channel < 1) u->dev_channel = 0;
     if (m->kind == UI_MANUAL_RTSP) {
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
         snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
@@ -3833,7 +3834,8 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         lv_obj_add_event_cb(m->pass, man_pass_cb, LV_EVENT_VALUE_CHANGED, m);
     }
     r = man_row(m, "Device channel", &m->row_devch);
-    m->devch = field(r, p, m->kb, "1", 120, 0, "0123456789", 3);
+    m->devch = field(r, p, m->kb, "", 120, 0, "0123456789", 3);
+    lv_textarea_set_placeholder_text(m->devch, "All");
     ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
     r = man_row(m, "Transport", &m->row_transport);
     m->transport = lv_dropdown_create(r);

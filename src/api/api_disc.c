@@ -433,7 +433,7 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
         return -1;
     m->stored = st ? (int)st->valuedouble : 0;
     m->port = port ? (int)port->valuedouble : 0;
-    m->dev_channel = ch ? (int)ch->valuedouble : 1;
+    m->dev_channel = ch ? (int)ch->valuedouble : 0;     /* 0: all of them (NETIP, ONVIF), else 1 */
     return m->host[0] ? 0 : -1;
 }
 
