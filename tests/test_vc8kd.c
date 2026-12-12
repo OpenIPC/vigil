@@ -86,10 +86,28 @@ static void run(const vc_run_t *rec)
     }
 }
 
+/* The post-processor's fields alone, at the ratios of the second set of
+ * records (1.1 to 2.7, per axis), against what the board's decoder wrote. */
+static void pp(void)
+{
+    for (unsigned i = 0; i < sizeof k_vc_pp / sizeof k_vc_pp[0]; ++i) {
+        const vc_pp_t *c = &k_vc_pp[i];
+        uint32_t r[VC8KD_REGS];
+        memset(r, 0, sizeof r);
+        vc8kd_pp(r, c->vw, c->vh, 0, 0, c->ow, c->oh);
+        static const unsigned reg[5] = { 322, 324, 330, 331, 332 };
+        const uint32_t want[5] = { c->r322, c->r324, c->r330, c->r331, c->r332 };
+        for (int k = 0; k < 5; ++k)
+            CHECK(r[reg[k]] == want[k], "%ux%u into %ux%u swreg%u: 0x%08x, the board's decoder 0x%08x", c->vw,
+                  c->vh, c->ow, c->oh, reg[k], r[reg[k]], want[k]);
+    }
+}
+
 int main(void)
 {
     run(&k_vc_640x360);
     run(&k_vc_320x180);
+    pp();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }

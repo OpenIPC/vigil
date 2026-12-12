@@ -7,11 +7,21 @@ pictures of an H.265 test stream, IDR then P, decoded at the coded size
 runNN-regs.txt) and its buffers. Recorded by lexleite on OpenIPC/vigil#71,
 given for vigil's tests under GPL-3.0-or-later.
 
-usage: vc8kd_vectors.py <records dir> > tests/vc8kd_vectors.h"""
+A second set (vc8000d-pp-ratio-records: four ratios from 1.1 to 2.7, two
+synthetic streams) gives the post-processor's fields alone, its streams'
+parameter sets not being in it.
+
+The first records' images carry bits no field names (swreg2 [7], swreg3
+[19,9,2], swreg7 [29,2:0], swreg8 [17]) that the second set's, decoding as
+well, has none of: the NVR's own decoder shares the core and left them.
+They are taken out of the expected values.
+
+usage: vc8kd_vectors.py <records dir> [<ratio records dir>] > tests/vc8kd_vectors.h"""
 import os
 import sys
 
 d = sys.argv[1]
+LEFTOVER = {2: 1 << 7, 3: (1 << 19) | (1 << 9) | (1 << 2), 7: (1 << 29) | 7, 8: 1 << 17}
 
 
 def arr(name, data):
@@ -64,7 +74,8 @@ for name, w, h in runs:
         for line in open(os.path.join(d, name, 'run%02d-regs.txt' % r)):
             p = line.split()
             if len(p) >= 4 and p[0].isdigit() and p[3] == 'W':
-                rows.append((int(p[0]), int(p[1], 16)))
+                reg = int(p[0])
+                rows.append((reg, int(p[1], 16) & ~LEFTOVER.get(reg, 0)))
         print('static const vc_reg_t %s_%d[] = {' % (tag, r))
         for i in range(0, len(rows), 4):
             print('    ' + ' '.join('{ %d, 0x%08x },' % x for x in rows[i:i + 4]))
@@ -72,3 +83,22 @@ for name, w, h in runs:
     print('static const vc_run_t %s = { %d, %d, { %s }, { %s } };\n' % (
         tag, w, h, ', '.join('%s_%d' % (tag, r) for r in range(1, 7)),
         ', '.join('sizeof %s_%d / sizeof %s_%d[0]' % (tag, r, tag, r) for r in range(1, 7))))
+
+# the post-processor's fields at other ratios: visible size, output, and
+# swreg322, 324, 330, 331, 332 as written (run 1; all six alike)
+print('typedef struct { unsigned vw, vh, ow, oh; uint32_t r322, r324, r330, r331, r332; } vc_pp_t;')
+print('static const vc_pp_t k_vc_pp[] = {')
+if len(sys.argv) > 2:
+    for case in sorted(os.listdir(sys.argv[2])):
+        f = os.path.join(sys.argv[2], case, 'run01-regs.txt')
+        if not os.path.exists(f):
+            continue
+        v = {}
+        for line in open(f):
+            p = line.split()
+            if len(p) >= 2 and p[0].isdigit():
+                v[int(p[0])] = int(p[1], 16)
+        vw, vh = (int(x) for x in case.split('-to-')[0].split('x'))
+        print('    { %d, %d, %d, %d, 0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x },' % (
+            vw, vh, v[332] >> 16, v[332] & 0xffff, v[322], v[324], v[330], v[331], v[332]))
+print('};')

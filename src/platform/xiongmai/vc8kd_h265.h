@@ -39,6 +39,10 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
 
 /* A slot's size for a w x h picture with 2^log2_ctb CTBs, and where its
  * chroma and motion vectors start in it. */
+/* The post-processor's fields into r: the visible (cropped) picture
+ * vw x vh at cx, cy scaled down to ow x oh (no further than the picture). */
+void vc8kd_pp(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh);
+
 uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, vc8kd_slot_t *off);
 
 #endif /* VC8KD_H265_H */

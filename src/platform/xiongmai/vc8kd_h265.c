@@ -14,10 +14,12 @@
  *   - the sizes' fields as log2 values (CB, TB, the merge level);
  *   - the constants: tiled references, the bus, the timeouts, the
  *     post-processor's formats (in 1, NV12 out 3);
- *   - the post-processor: its formats (in 1, NV12 out 3), the output size in
- *     swreg331 and 332, scaling down by the inverse ratios alone;
- *   - bits no published field names, written as the working decoder writes
- *     them (swreg7 [29], swreg7 [2:0] 7 unscaled and 1 scaled, swreg8 [17]).
+ *   - the post-processor (vc8kd_pp): its formats (in 1, NV12 out 3), half
+ *     the visible size in swreg331 when scaling, the inverse ratios.
+ * The first records also had bits no field names set (swreg2 [7], swreg3
+ * [19,9,2], swreg7 [29,2:0], swreg8 [17]); later ones, decoding as well,
+ * had none: the core is shared with the NVR's own decoder, and they were
+ * its leftovers. They are not written.
  * Still inferred, no record having them: REFER_LTERM_E's bit order (no
  * long-term pictures), the scaling-list buffer (no lists), the tile table
  * with tiles, cropping (the records' pictures need none), PCM's sizes. */
@@ -106,10 +108,6 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_DEC_MODE, 12);
     SET(r, VF_DEC_OUT_EC_BYPASS, 1);
     SET(r, VF_DEC_CLK_GATE_E, 1);
-    SET(r, VF_TILED_MODE_LSB, 1);               /* references in 4x4 tiles */
-    SET(r, VF_BUFFER_EMPTY_INT_E, 1);
-    SET(r, VF_PICORD_COUNT_E, 1);
-    SET(r, VF_PIC_TOPFIELD_E, 1);
     SET(r, VF_WRITE_MVS_E, 1);
     SET(r, VF_START_CODE_E, 1);
     SET(r, VF_APF_THRESHOLD, 8);
@@ -120,8 +118,6 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_TIMEOUT_CYCLES, 0x5000000);
     SET(r, VF_EXT_TIMEOUT_OVERRIDE_E, 1);
     SET(r, VF_EXT_TIMEOUT_CYCLES, 0x5000000);
-    r[7] |= 1u << 29;                           /* as the working decoder writes it */
-    r[8] |= 1u << 17;
 
     /* the picture */
     SET(r, VF_PIC_WIDTH_IN_CBS, (s->width + mincb - 1) / mincb);
@@ -262,36 +258,48 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
     SET(r, VF_STRM_BUFFER_LEN, (in->strm_buf ? in->strm_buf : in->strm_len) + skip);
 
     /* the post-processor: the picture, cropped by the conformance window,
-     * scaled down to the output (it cannot scale up: inferred from the
-     * feature table, build 0x1f52 not in it) */
+     * scaled down to the output */
     if (in->out.y) {
-        unsigned iw = s->width - s->conf_left - s->conf_right, ih = s->height - s->conf_top - s->conf_bottom;
-        unsigned ow = in->out.w < iw ? in->out.w : iw, oh = in->out.h < ih ? in->out.h : ih;
-        SET(r, VF_PP_OUT_E_U, 1);
-        SET(r, VF_PP_IN_FORMAT_U, 1);
-        SET(r, VF_PP_OUT_FORMAT_U, 3);          /* NV12 */
-        SET(r, VF_CROP_STARTX_U, s->conf_left);
-        SET(r, VF_CROP_STARTY_U, s->conf_top);
-        /* as the working decoder sets them: swreg331 (the table's
-         * PP_IN size) and 332 both the output's size; scaling down by the
-         * inverse ratios alone (out / in in 16.16; the ratio fields 0); and
-         * swreg7's low bits 7 at the coded size, 1 when scaling */
-        SET(r, VF_PP_IN_WIDTH_U, ow);
-        SET(r, VF_PP_IN_HEIGHT_U, oh);
-        SET(r, VF_PP_OUT_WIDTH_U, ow);
-        SET(r, VF_PP_OUT_HEIGHT_U, oh);
-        int scaled = ow < iw || oh < ih;
-        r[7] |= scaled ? 1u : 7u;
-        if (ow < iw) SET(r, VF_HOR_SCALE_MODE_U, 2);
-        if (oh < ih) SET(r, VF_VER_SCALE_MODE_U, 2);
-        SET(r, VF_WSCALE_INVRA_U, (ow << 16) / iw);
-        SET(r, VF_HSCALE_INVRA_U, (oh << 16) / ih);
+        vc8kd_pp(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top - s->conf_bottom,
+                 s->conf_left, s->conf_top, in->out.w, in->out.h);
         SET(r, VF_PP_OUT_LU_BASE_U_LSB, in->out.y);
         SET(r, VF_PP_OUT_CH_BASE_U_LSB, in->out.c);
         SET(r, VF_PP_OUT_Y_STRIDE, in->out.stride);
         SET(r, VF_PP_OUT_C_STRIDE, in->out.stride);
     }
     return 0;
+}
+
+/* The post-processor's fields, as a decoder that works on the board sets
+ * them (lexleite's records at ratios from 1.1 to 2.7 and unscaled):
+ *   swreg331 half the visible size when either axis shrinks, the visible
+ *   size when neither does; swreg332 the output; swreg330 the crop offset
+ *   in steps of two; for each axis that shrinks its scale-down mode and
+ *   ceil(out * 65536 / visible) in swreg324 (horizontal above), 0 for an
+ *   axis that does not. It does not scale up: a window larger than the
+ *   picture gets the picture's size. */
+void vc8kd_pp(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh)
+{
+    if (ow > vw) ow = vw;
+    if (oh > vh) oh = vh;
+    int sx = ow < vw, sy = oh < vh;
+    SET(r, VF_PP_OUT_E_U, 1);
+    SET(r, VF_PP_IN_FORMAT_U, 1);
+    SET(r, VF_PP_OUT_FORMAT_U, 3);              /* NV12 */
+    SET(r, VF_CROP_STARTX_U, cx / 2);
+    SET(r, VF_CROP_STARTY_U, cy / 2);
+    SET(r, VF_PP_IN_WIDTH_U, sx || sy ? vw / 2 : vw);
+    SET(r, VF_PP_IN_HEIGHT_U, sx || sy ? vh / 2 : vh);
+    SET(r, VF_PP_OUT_WIDTH_U, ow);
+    SET(r, VF_PP_OUT_HEIGHT_U, oh);
+    if (sx) {
+        SET(r, VF_HOR_SCALE_MODE_U, 2);
+        SET(r, VF_WSCALE_INVRA_U, ((uint64_t)ow * 65536 + vw - 1) / vw);
+    }
+    if (sy) {
+        SET(r, VF_VER_SCALE_MODE_U, 2);
+        SET(r, VF_HSCALE_INVRA_U, ((uint64_t)oh * 65536 + vh - 1) / vh);
+    }
 }
 
 /* One slot's layout for a w x h picture in 2^log2_ctb CTBs, as the
