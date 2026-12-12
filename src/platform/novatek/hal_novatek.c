@@ -206,10 +206,17 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
-    { HD_COMMON_MEM_ENC_REF_POOL, 28800 },  /* the zero channel's encoder, up to 1920x1080 (12800 KiB held 1280x720) */
+    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
+
+/* The zero channel's encoder at up to 1920x1080 needs 16000 KiB more
+ * reference pool than at 1280x720. Taken only from HDAL memory left over:
+ * a board whose memory held the 720p layout still starts, and its decoder
+ * pools are not made smaller for a stream that may never run. */
+#define ENC_REF_1080P_KB 28800u
+static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
 
 static int pools_init(void)
 {
@@ -223,16 +230,28 @@ static int pools_init(void)
     }
     close(fd);
     unsigned long long want = 0;
-    for (int i = 0; i < N_POOLS; ++i) want += (unsigned long long)k_pools[i].kb << 10;
+    unsigned enc_ref_kb = 0;
+    for (int i = 0; i < N_POOLS; ++i) {
+        want += (unsigned long long)k_pools[i].kb << 10;
+        if (k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) enc_ref_kb = k_pools[i].kb;
+    }
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
     unsigned long long have = hb.size[0];
     unsigned scale = have > want ? (unsigned)(have / want) : 1;
+    unsigned long long want_big = want + ((unsigned long long)(ENC_REF_1080P_KB - enc_ref_kb) << 10);
+    int big = have >= want_big && have / want_big >= scale;
+    if (big) {
+        want = want_big;
+        g_zs_pool_w = 1920;
+        g_zs_pool_h = 1080;
+    }
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = hb.base[0];
     for (int i = 0; i < N_POOLS; ++i) {
         unsigned long long sz = (unsigned long long)k_pools[i].kb << 10;
+        if (big && k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) sz = (unsigned long long)ENC_REF_1080P_KB << 10;
         int grows = k_pools[i].type == HD_COMMON_MEM_DISP_DEC_IN_POOL ||
                     k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
                     k_pools[i].type == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL ||
@@ -255,8 +274,8 @@ static int pools_init(void)
         fprintf(stderr, "novatek: hd_common_mem_init: %d\n", (int)r);
         return -1;
     }
-    fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u\n", (unsigned long)hb.base[0],
-            (unsigned long)hb.size[0], scale);
+    fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
+            (unsigned long)hb.base[0], (unsigned long)hb.size[0], scale, g_zs_pool_w, g_zs_pool_h);
     return 0;
 }
 
@@ -1353,15 +1372,14 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
  * A library or driver without the write-back refuses the first one: the
  * stream does not start, and the caps say so from then on (the Console
  * stays on its pictures). The encoder's reference frames come from
- * ENC_REF_POOL, sized for ZS_MAX_W x ZS_MAX_H.
+ * ENC_REF_POOL, sized for 1920x1080 where the HDAL memory has room for
+ * it, else for 1280x720 (pools_init).
  */
 /* The display's write-back is at most 1920x1080 (LCD310's WB_SIZE) and
  * scales down only: asked for more than the screen, the stream's picture
  * came out garbled (NT98332 board, 1920x1080 from a 1280x720 screen), so
  * the screen's size bounds it too (zs_max). 8-aligned so 1080 lines are
  * a size. The encoder itself takes more. */
-#define ZS_MAX_W    1920
-#define ZS_MAX_H    1080
 #define ZS_ALIGN    8
 #define ZS_GOP_S    2
 
@@ -1387,14 +1405,18 @@ static struct {
     char            refused[160];   /* the write-back refused: why, for the caps */
 } g_z = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
-/* The largest stream: the write-back's, and no larger than the screen. */
+/* The largest stream: the write-back's, no larger than the encoder's
+ * reference pool, and no larger than the desktop the display shows (the
+ * planes' size read back from it: a display set up by an earlier run keeps
+ * its own mode, whatever was asked for). */
 static void zs_max(unsigned *w, unsigned *h)
 {
     pthread_mutex_lock(&g_lock);
-    unsigned mw = g_mode.w, mh = g_mode.h;
+    unsigned mw = g_pw ? g_pw : g_mode.w, mh = g_ph ? g_ph : g_mode.h;
+    unsigned pw = g_zs_pool_w, ph = g_zs_pool_h;    /* 1920x1080 at most: the write-back's */
     pthread_mutex_unlock(&g_lock);
-    *w = mw && mw < ZS_MAX_W ? mw : ZS_MAX_W;
-    *h = mh && mh < ZS_MAX_H ? mh : ZS_MAX_H;
+    *w = mw && mw < pw ? mw : pw;
+    *h = mh && mh < ph ? mh : ph;
 }
 
 void hal_zero_caps(hal_zero_caps_t *c)
@@ -1622,8 +1644,8 @@ int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *w
     zs_max(&mw, &mh);
     if (!cfg || !cb || cfg->w < 64 || cfg->h < 64 || cfg->w > mw || cfg->h > mh || cfg->w % ZS_ALIGN ||
         cfg->h % ZS_ALIGN || !cfg->fps || cfg->fps > 60 || !cfg->kbps) {
-        snprintf(why, cap, "at most %ux%u (the screen's size), each a multiple of %d, 1..60 fps, here", mw, mh,
-                 ZS_ALIGN);
+        snprintf(why, cap, "at most %ux%u (the screen's size and the encoder's memory), each a multiple of %d, "
+                 "1..60 fps, here", mw, mh, ZS_ALIGN);
         return -1;
     }
     pthread_mutex_lock(&g_lock);

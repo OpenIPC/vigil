@@ -67,10 +67,12 @@ control path), pushed into an encoder path of its own
 pulled, `zero_channel.fps` times a second, from a thread; RTSP `/ch0` and
 the Console's video as on the other platforms. At most the screen's size
 and 1920x1080 (the write-back's limit; it only shrinks the desktop), width
-and height multiples of 8, the encoder's reference pool (`ENC_REF_POOL`)
-laid out for 1920x1080. At 1920x1080 the write-back needs open_flcd300-drv
-sharing LCD310's line FIFO among the planes (OpenIPC/opennovatek#27):
-before that it wrote nothing. A library or driver without the write-back
+and height multiples of 8. The encoder's reference pool (`ENC_REF_POOL`)
+is laid out for 1920x1080 when the HDAL memory has room for it without
+making the decoders' pools smaller, else for 1280x720, which then bounds
+the stream too (vigild logs which at start). At 1920x1080 the write-back
+needs open_flcd300-drv sharing LCD310's line FIFO among the planes
+(OpenIPC/opennovatek#27): before that it wrote nothing. A library or driver without the write-back
 refuses the first one (the vendor's NA51103 library answers -10; the open
 libhdal before its write-back too): vigild then logs "the display is not
 written back here", `GET /api/v1/system/zero_stream` says so, and the
