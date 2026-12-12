@@ -222,7 +222,7 @@ defaults, commented.
 | `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
-| `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |
+| `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model, host name), except that NETIP and DHIP name a device before ONVIF and SADP whatever the list (an XM camera's SADP responder says Hikvision); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |
 | `discovery.dahua_native` | boolean | `false` | A Dahua device found (DHIP) is added over Dahua's own protocol (`protocol: dahua`, its TCP port, events and PTZ over it) rather than its RTSP path. Off by default: Dahua's own protocol is not confirmed on a real camera yet, the RTSP path is. |
 | `qos.type` | `off`, `standard`, `custom` | `"off"` | DSCP marking of vigild's packets ([QoS](#qos-dscp-marking)). `off`: DSCP 0 everywhere; `standard`: the defaults below; `custom`: the four values below. |
 | `qos.video` | integer 0..63 | 34 (AF41) | The zero channel's picture (`web.listen`'s WebSocket); the RTSP server's video (its RTP over UDP, an interleaved connection from its `PLAY`); the NETIP server's live streams. |
@@ -610,7 +610,7 @@ runs only where the Mode in force leaves room (`GET
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
 | SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written) | no (software) |
-| Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most 1280x720, multiples of 16; where the library or driver refuses the write-back, no stream (`why` says so); run only in qemu-bench | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
+| Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most the screen's size and 1920x1080 (1280x720 where the HDAL memory has no room for the larger encoder pool), multiples of 8; where the library or driver refuses the write-back, no stream (`why` says so); H.265 streamed on an NT98332 board at 1280x720 and 1920x1080, the latter with open_flcd300-drv sharing LCD310's line FIFO (OpenIPC/opennovatek#27; before it the write-back wrote nothing at 1080p) | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264; `=2`: MJPEG only) | no |
 
 **The pictures** are composed in software: the UI's pixels and the
@@ -2256,6 +2256,15 @@ is worse than one not started).
 ```
 
 `device` is the key the other requests take (the MAC, else the address).
+`vendor`, `model` and `name` (the host name the search answer carries:
+NETIP HostName, DHIP MachineName, the ONVIF name scope, SADP DeviceName;
+`""` when none) are first of all the preferred answer's: NETIP or DHIP
+when the device answered either, else ONVIF or SADP (`discovery.prefer`).
+Another protocol's answer fills what that one left empty, and an ONVIF or
+DHIP vendor replaces NETIP's `"Xiongmai"` (NETIP names no vendor), but
+SADP's fill no gaps in NETIP's or DHIP's and are dropped once one of
+them names the device (they may fill ONVIF's): an XM camera that also answers SADP is
+`"Xiongmai"` with its own model (or `""`), never a Hikvision `DS-...` one.
 A device found by SADP has `"protocols": [..., "sadp"]`, `ports`
 `hikvision_sdk` (its SDK port, 8000, which vigil does not use) and `http`,
 `activated` (false: no password set yet, not added) and the URL

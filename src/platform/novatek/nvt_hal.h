@@ -3,7 +3,9 @@
 #ifndef NVT_HAL_H
 #define NVT_HAL_H
 
-/* The display planes' size (hal_init): the UI plane's and the tiles'. */
+#include "vg_types.h"
+
+/* The display planes' size (hal_init): the screen's, the UI plane's too. */
 unsigned nvt_plane_w(void);
 unsigned nvt_plane_h(void);
 /* UI point x,y on the screen: where the margins put the UI plane (the
@@ -12,6 +14,12 @@ void nvt_ui_point(int x, int y, int *sx, int *sy);
 /* The hardware cursor placed again after the margins moved the UI plane
  * (hal_ui_nvtfb.c; nothing when there is none). */
 void nvt_cursor_remap(void);
+/* Where the UI (uw x uh) goes in the UI plane: the margins' inner
+ * rectangle, or the whole screen (hal_ui_nvtfb.c scales it there). */
+void nvt_ui_place(vg_rect_t *r, unsigned *uw, unsigned *uh);
+/* The UI drawn again into its place after the margins moved it
+ * (hal_ui_nvtfb.c; nothing before the UI is up). */
+void nvt_ui_redraw(void);
 /* Old windows of moved tiles painted black when due (from the UI's flushes). */
 void nvt_stale_sweep(void);
 

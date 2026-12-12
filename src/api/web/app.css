@@ -185,6 +185,7 @@ table.t tbody tr:hover td { background: rgba(255, 255, 255, .02); }
 table.t td input:not([type=checkbox]):not([type=radio]), table.t td select { width: 100%; min-width: 90px; max-width: 240px; }
 table.t td input.switch { width: 34px; }
 table.t tr.bad td { background: rgba(237, 64, 20, .08); }
+table.t td.cut { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scroll { overflow-x: auto; max-width: 100%; }
 .dot { display: inline-block; width: var(--vg-size-icon-dot); height: var(--vg-size-icon-dot); border-radius: 50%;
        background: var(--vg-color-text2); margin-right: 6px; }
