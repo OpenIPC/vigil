@@ -9,7 +9,7 @@
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
-| Status | **experimental**: builds against the open libhdal (NA51068), not run | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
+| Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console); not run on a board | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 Up to 32 channels, decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
@@ -26,7 +26,12 @@ plane is painted black.
 
 At start vigild does what a board's own application does first: it lays
 the memory pools out in the HDAL memory the kernel was given (asked of
-`/dev/nvtmem0`; the decoders' pools grow with that memory), then sets the
+`/dev/nvtmem0`, whose answer each family lays out its own way: NA51103's
+`ddr_id`, `base`, `size` of eight pointer- and long-sized words each,
+NA51068's `base`, `size` of eight 32-bit words; the size is in the
+command, so a kernel refuses the other family's with ENOTTY, and vigild
+asks in the layout of the family it was built for first; the decoders'
+pools grow with that memory), then sets the
 display up at 1920x1080, 1280x720 or 1024x768, each at 60 Hz:
 `display.output`'s mode, or with `auto` (or a mode not among those, another
 refresh included) the UI's size (1280x720). The UI keeps its size: the GUI
@@ -79,14 +84,26 @@ the stream too (vigild logs which at start). At 1920x1080 the write-back
 needs open_flcd300-drv sharing LCD310's line FIFO among the planes
 (OpenIPC/opennovatek#27): before that it wrote nothing. A library or driver without the write-back
 refuses the first one (the vendor's NA51103 library answers -10; the open
-libhdal before its write-back too): vigild then logs "the display is not
+libhdal before its write-back too; on NA51068 the open display driver has
+no write-back and the open libhdal answers -11): vigild then logs "the display is not
 written back here", `GET /api/v1/system/zero_stream` says so, and the
 Console keeps its pictures.
 
 **The Console's JPEG encoder** (`hal_zero_jpeg`): kvm.c's whole pictures
 through `hd_videoenc`'s JPEG on a second encoder path, the picture copied
-into a user block as 4:2:0 with the chroma Cr first. Refused once (an
+into a user block as 4:2:0 with the chroma Cr first; on NA51068, whose
+JPEG encoder reads nothing else, in 16x16 macroblock tiles
+(`HD_VIDEO_PXLFMT_YUV420_MB`: each macroblock's 256 bytes of luma, then
+after the luma its 128 bytes of chroma pairs). Refused once (an
 encoder without user pushes), kvm.c encodes in software from then on.
+
+**The decoder's reduced copy.** On NA51103 each decoder also writes a
+reduced copy of its pictures (its second pool), which the scaler may read
+for a small window. On NA51068 the scaler never reads it (libhdal's
+`sub_ratio_thld` 0, as the SDK's) and open_kflow_vpe refuses a job that
+names one (a stream 720 or more wide: `kflow_vpe: vpe_putjob: ...
+property 0x1 = 0x1010`, the tile black), so there vigild asks for none
+and lays out no pool for it.
 
 **Colour** (`display.picture`): HDAL has no colour parameter for the
 display, in the vendor's library either; a board's own application
@@ -145,8 +162,8 @@ vendor drivers and datasheets, `docs/afe.md`); none is to be guessed here.
 the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from NA51103), on the open
 modules, as OpenIPC firmware ships it; the SDK's `libhdal.a` (+
 `libvos.a`) on the boards' own modules still links. `hal_novatek.c`
-builds and links against both open builds (opennovatek 2e937ec, not run
-on NA51068).
+builds and links against both open builds, and has run on NA51068's in
+qemu-bench (below).
 
 **The capture host, as a board's module_init sets it up** (the open
 libhdal's `tools/hdal-cap.c`, `init_capture()`, is the worked example on
@@ -207,7 +224,9 @@ the kernel's width. The image and colour map are set once, then
 are mapped through the margins like the UI plane. A driver that refuses
 the cursor leaves the pointer to LVGL, drawn in the UI plane. Run so
 far on NT98332 (AArch64, opennovatek's driver), where vigild reports
-the cursor plane in use; NA51068 and the vendor's driver not yet tried.
+the cursor plane in use, and in qemu-bench's `nt98321` (NA51068,
+opennovatek's driver), where the pointer shows on the screen dump; the
+vendor's driver not yet tried.
 
 ## Build
 
@@ -296,3 +315,34 @@ With the display pulls, the write-back and NV21:
 - twice of about ten boots, the kernel panicked as the two decoders
   opened (`open_h26xdec`'s `kdrv_videodec_h26x_open` calls `vzalloc`
   from the job callback's tasklet): an open-module bug, not vigild's.
+
+### NA51068 (qemu-bench)
+
+Not run on a board. In qemu-bench's `nt98321` machine (`-m 512M`), an
+OpenIPC `nt98321_lite` image (its 4.9 kernel, opennovatek's open modules
+and the open libhdal built for NA51068) behind OpenIPC's U-Boot, vigild
+started by `S95vigil` with the defaults it writes, then with RTSP cameras
+from qemu-bench's `fake-ipcam.py` (640x360 H.264 bars; a 1280x720 H.264
+and a 1280x720 H.265 test picture):
+
+- the HDAL memory read from `/dev/nvtmem0` in NA51068's layout ("HDAL
+  memory 0xa000000 + 0x16000000, decoder pools x2, zero channel up to
+  1920x1080"), with no "unknown cmd" from the kernel; before, vigild
+  stopped at "no HDAL memory base: Not a tty" (`nvtmem: unknown cmd
+  0x80604d08`), as on an NT98321 board;
+- the UI in the 2x2 view at 1280x720, and after a restart of the board at
+  `display.output: 1920x1080@60`, the pointer on the display's cursor;
+- two cameras decoded into their tiles at once, H.264 640x360 with H.264
+  1280x720, and with H.265 1280x720, in their colours. Before this
+  change the decoder was still asked for its reduced copy, and then the
+  1280x720 tile stayed black (`property 0x1 = 0x1010` / `0x1013`) and the
+  display stopped;
+- `GET /api/v1/channels/1/snapshot.jpg?source=nvr`: the tile's 640x360
+  picture in its colours ("the display lends its frames");
+- the Console over its WebSocket: the screen with the tile's video under
+  the UI, its pictures from the JPEG encoder in macroblock tiles (no
+  refusal logged; before, "JPEG encoder 1280x720: -10" and kvm.c encoded
+  in software);
+- `zero_channel.stream` on: refused, "the display is not written back
+  here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: -11)", the Console keeping its
+  pictures.
