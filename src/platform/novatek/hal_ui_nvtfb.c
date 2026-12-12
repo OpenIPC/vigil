@@ -199,7 +199,10 @@ static void *cursor_thread(void *arg)
         C.dirty = 0;
         pthread_mutex_unlock(&C.lock);
         int rc = cursor_write(ux, uy, show);
-        if (rc < 0 && !failed++) fprintf(stderr, "%s: cursor: %s\n", FB_DEV, strerror(errno));
+        if (rc < 0 && last) /* reported whatever came before: the pointer may stay on screen */
+            fprintf(stderr, "%s: cursor: the final hide: %s\n", FB_DEV, strerror(errno));
+        else if (rc < 0 && !failed++)
+            fprintf(stderr, "%s: cursor: %s\n", FB_DEV, strerror(errno));
         pthread_mutex_lock(&C.lock);
         if (C.abandoned) break;     /* delete gave up on this write: no more */
         if (rc == 0) failed = 0;
