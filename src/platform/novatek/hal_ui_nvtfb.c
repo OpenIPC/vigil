@@ -193,6 +193,7 @@ static void *cursor_thread(void *arg)
             C.dirty = 1;
         }
         while (!C.dirty && !C.stop) pthread_cond_wait(&C.cond, &C.lock);
+        if (C.abandoned) break;     /* woke after delete gave up: write nothing */
         if (C.stop && !C.dirty) break;
         int ux = C.ux, uy = C.uy, show = C.show, last = C.stop;
         C.dirty = 0;
@@ -262,11 +263,20 @@ int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
         fprintf(stderr, "%s: no hardware cursor (%s): the pointer is drawn with the UI\n", FB_DEV, strerror(errno));
         return -1;
     }
+    /* the waits' deadlines are monotonic: without such a condition variable
+     * no thread, and the pointer stays LVGL's */
     pthread_condattr_t ca;
-    pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-    pthread_cond_init(&C.cond, &ca);
-    pthread_condattr_destroy(&ca);
+    int e = pthread_condattr_init(&ca);
+    if (!e) {
+        e = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        if (!e) e = pthread_cond_init(&C.cond, &ca);
+        pthread_condattr_destroy(&ca);
+    }
+    if (e) {
+        fprintf(stderr, "%s: cursor: no monotonic condition variable (%s): the pointer is drawn with the UI\n",
+                FB_DEV, strerror(e));
+        return -1;
+    }
     pthread_mutex_lock(&C.lock);
     C.ux = (int)F.w / 2;
     C.uy = (int)F.h / 2;
