@@ -62,7 +62,7 @@ int snap_jpeg_put(snap_jpeg_t *j, const void *p, size_t n)
         j->p = np;
         j->cap = cap;
     }
-    memcpy(j->p + j->len, p, n);
+    if (n) memcpy(j->p + j->len, p, n);         /* nothing yet: j->p may be NULL */
     j->len += n;
     return 0;
 }

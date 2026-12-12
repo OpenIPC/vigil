@@ -134,7 +134,7 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
             if (push(a, &e) < 0) break;
         }
         free(ev);
-        qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
+        if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);   /* none: a->ev is NULL */
         a->store_n = a->n;
     }
     if (src->alarms) {
@@ -153,7 +153,7 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
         f.type = types;
         logbook_each(src->alarms, &f, log_rec, a);
     }
-    qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
+    if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
     return 0;
 }
 

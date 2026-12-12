@@ -205,8 +205,9 @@ fails without it.
 
 CI (`.github/workflows/ci.yml`): the generic build + ctest on x86, a
 compile-only Rockchip build on an arm64 runner, compile-only Intel and
-Xiongmai builds on x86, and a compile-only Windows build (MinGW-w64) of the core and
-its unit tests. The HiSilicon platforms are not
+Xiongmai builds on x86, a compile-only Windows build (MinGW-w64) of the core and
+its unit tests, and the unit tests (with the RTSP server's end-to-end run)
+under AddressSanitizer and UBSan. The HiSilicon platforms are not
 built in CI (the SDK is not redistributable here); cross-build them locally
 before pushing a change that touches them.
 

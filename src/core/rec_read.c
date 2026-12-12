@@ -205,7 +205,7 @@ static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t t
     if (p->members && n > 1) {
         /* Chunks of several targets overlap (a copy, a hand-over): the
          * spans in order, joined. */
-        qsort(*out, (size_t)n, sizeof **out, cmp_span);
+        if (n > 1) qsort(*out, (size_t)n, sizeof **out, cmp_span);
         int k = 0;
         for (int i = 1; i < n; ++i) {
             if ((*out)[i].from_us <= (*out)[k].to_us + SPAN_JOIN_US) {
@@ -451,7 +451,7 @@ static int q_events(rec_pool_t *p, int cam, int type, uint64_t from, uint64_t to
         free(e);
     }
     if (n < 2) return n;
-    qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_ev_desc : cmp_ev_asc);
+    if (n > 1) qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_ev_desc : cmp_ev_asc);
     int k = 0;
     for (int i = 1; i < n; ++i) {
         rec_event_t *a = &(*out)[k], *b = &(*out)[i];
@@ -605,7 +605,7 @@ static int q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const ch
         free(e);
     }
     if (n < 2) return n;
-    qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_pl_desc : cmp_pl_asc);
+    if (n > 1) qsort(*out, (size_t)n, sizeof **out, newest_first ? cmp_pl_desc : cmp_pl_asc);
     /* A plate logged on several targets: once, recorded when any recorded it. */
     int k = 0;
     for (int i = 1; i < n; ++i) {

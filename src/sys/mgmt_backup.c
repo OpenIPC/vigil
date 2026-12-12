@@ -173,7 +173,7 @@ static int dests(bak_dest_t *out, int max, const char *want, int *taken)
         char p[256];
         out[i].avail = usable_room(sys_path(p, sizeof p, out[i].mnt), out[i].avail);
     }
-    qsort(out, (size_t)n, sizeof *out, order);
+    if (n > 1) qsort(out, (size_t)n, sizeof *out, order);
     return n;
 }
 

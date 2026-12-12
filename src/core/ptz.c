@@ -234,7 +234,7 @@ static int names_merge(const char *key, const ptz_preset_t *cam, int n, ptz_pres
         }
     }
     pthread_mutex_unlock(&g_names_lock);
-    qsort(out, (size_t)k, sizeof *out, token_cmp);
+    if (k > 1) qsort(out, (size_t)k, sizeof *out, token_cmp);
     return k;
 }
 

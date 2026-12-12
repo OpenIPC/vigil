@@ -48,6 +48,38 @@ jobs:
             build/tests/vigil-*/**/*.mkv
             build/tests/vigil-*/**/*.txt
 
+  sanitizers:
+    # The unit tests and the RTSP server's end-to-end run under AddressSanitizer
+    # and UBSan, vigild sanitized: out-of-bounds reads and undefined calls
+    # (memcpy or qsort at NULL) that pass silently in the plain build stop the
+    # test here. The other end-to-end runs take too long sanitized for CI;
+    # run them locally with the same flags.
+    name: Sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libyaml-dev libmbedtls-dev ffmpeg python3-cryptography python3-gi \
+            gir1.2-gst-rtsp-server-1.0 \
+            gstreamer1.0-plugins-ugly gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Build
+        run: >-
+          cmake -S . -B build -DVIGIL_PLATFORM=generic
+          "-DCMAKE_C_FLAGS=-g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          && cmake --build build -j
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          cd build
+          ctest --output-on-failure -j4 -E '_e2e$|^netip_|^fault_|^rtsp_h26|^cli_|^theme_'
+          ctest --output-on-failure -R '^rtsp_server_e2e$'
+
   intel:
     # The intel platform (libavcodec vaapi + VA-VPP + DRM + LVGL UI), its
     # libraries from the distribution. Compile-only — no Intel GPU here.

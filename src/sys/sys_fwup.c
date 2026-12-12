@@ -90,8 +90,10 @@ void fw_current(fw_build_t *b)
 time_t fw_id_date(const char *id)
 {
     for (const char *p = id ? strchr(id, '-') : NULL; p; p = strchr(p + 1, '-')) {
+        /* eight digits, stopping at the first that is not one: an id
+         * that ends sooner ends there, and nothing past it is read */
         int ok = 1;
-        for (int i = 1; i <= 8; ++i) ok &= isdigit((unsigned char)p[i]) != 0;
+        for (int i = 1; i <= 8 && ok; ++i) ok = isdigit((unsigned char)p[i]) != 0;
         if (!ok || isdigit((unsigned char)p[9])) continue;
         struct tm tm;
         memset(&tm, 0, sizeof tm);
@@ -890,7 +892,7 @@ int fw_find_archives(const char *soc, fw_file_t *out, int max, int *others)
         }
         closedir(d);
     }
-    qsort(out, (size_t)n, sizeof *out, file_order);
+    if (n > 1) qsort(out, (size_t)n, sizeof *out, file_order);
     if (others) *others = o;
     return n;
 }

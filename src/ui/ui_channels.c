@@ -2656,7 +2656,7 @@ static void devices_sort(chans_t *c)
 {
     g_sort_col = c->sort_col;
     g_sort_desc = c->sort_desc;
-    qsort(c->dev, (size_t)c->n_dev, sizeof c->dev[0], dev_cmp);
+    if (c->n_dev > 1) qsort(c->dev, (size_t)c->n_dev, sizeof c->dev[0], dev_cmp);
 }
 
 /* The header's sortable columns say which and which way. */

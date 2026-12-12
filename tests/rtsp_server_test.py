@@ -79,7 +79,12 @@ class Rtsp:
                 cl = re.search(r"Content-Length: *(\d+)", hdr, re.I)
                 n = i + 4 + (int(cl.group(1)) if cl else 0)
                 while len(self.buf) < n:
-                    self.buf += self.s.recv(65536)
+                    d = self.s.recv(65536)
+                    if not d:
+                        # the server went away mid-body (a sanitizer stopping
+                        # it): fail here, not spin, so teardown shows its log
+                        raise EOFError("a %d-byte body cut off at %d" % (n - i - 4, len(self.buf) - i - 4))
+                    self.buf += d
                 body = self.buf[i + 4:n].decode(errors="replace")
                 self.buf = self.buf[n:]
                 return int(hdr.split()[1]), hdr, body
@@ -143,6 +148,16 @@ def is_key(payload, h265):
     return t in (5, 7, 8)
 
 
+def report(text):
+    """What to print of a vigild's output that failed: from a sanitizer's
+    report if there is one (its location is at the top), else the tail."""
+    at = [i for i in (text.find("ERROR: AddressSanitizer"), text.find("runtime error:")) if i >= 0]
+    if at:
+        start = text.rfind("\n", 0, min(at)) + 1
+        return text[start:start + 20000]
+    return text[-4000:]
+
+
 def ffprobe(url, transport):
     r = subprocess.run(["ffprobe", "-v", "error", "-rtsp_transport", transport, "-show_entries",
                         "stream=codec_name,width,height", "-of", "csv=p=0", url],
@@ -157,6 +172,11 @@ def main():
     try:
         run(vigild, data, tmp, procs)
     finally:
+        # The server's vigild must still run here and stop cleanly: a
+        # sanitizer that stops it after it served what the checks wanted
+        # would otherwise pass unseen (its report is in its log).
+        daemon = getattr(run, "daemon", None)
+        early = daemon.poll() if daemon else None
         for p in procs:
             p.terminate()
         for p in procs:
@@ -164,6 +184,14 @@ def main():
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
+        if daemon:
+            rc = early if early is not None else daemon.returncode
+            if not check(early is None and rc == 0, "the server's vigild ran to the end and stopped cleanly "
+                         "(%s %s)" % ("exited early with" if early is not None else "exit", rc)):
+                try:
+                    print(report(open(os.path.join(tmp, "vigild.log")).read()))
+                except OSError:
+                    pass
         shutil.rmtree(tmp, ignore_errors=True)
     print("%d failure(s)" % len(failures))
     return 1 if failures else 0
@@ -200,6 +228,7 @@ def run(vigild, data, tmp, procs):
                 % (cams[0], cams[1], os.path.join(tmp, "shadow"), os.path.join(tmp, "users.yaml"), port))
     log = open(os.path.join(tmp, "vigild.log"), "w")
     procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT))
+    run.daemon = procs[-1]
     base = "rtsp://127.0.0.1:%d" % port
 
     # Up when both cameras' streams are known.
@@ -311,8 +340,10 @@ def run(vigild, data, tmp, procs):
                        capture_output=True, text=True, timeout=30)
     rc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rec_check.py"),
                          rec, "--codec", "h264"], capture_output=True, text=True)
-    if not check(rc.returncode == 0, "a second vigild records it over RTSP, and it decodes: %s" % rc.stdout.strip()):
-        print(r.stderr[-2000:])
+    ok = check(r.returncode == 0, "the second vigild ran its 6 s and exited 0 (%d)" % r.returncode)
+    if not check(rc.returncode == 0, "a second vigild records it over RTSP, and it decodes: %s" % rc.stdout.strip()) \
+            or not ok:
+        print(report(r.stderr))
     log.flush()
     text = open(os.path.join(tmp, "vigild.log")).read()
     check("rtsp: 127.0.0.1 anna plays CH1 main over TCP" in text and "login failed from 127.0.0.1" in text,

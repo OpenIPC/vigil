@@ -158,7 +158,7 @@ int seg_quota_enforce(const char *dir, const char *prefix, uint64_t max_bytes, t
         ++n;
     }
     closedir(d);
-    qsort(f, n, sizeof *f, by_name);
+    if (n > 1) qsort(f, n, sizeof *f, by_name);
     int deleted = 0;
     for (size_t i = 0; i < n; ++i) {
         int over = max_bytes && total > max_bytes;

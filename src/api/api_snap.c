@@ -250,7 +250,7 @@ static int list(struct mg_connection *conn)
         total += bytes;
         n += k < LIST_MAX ? k : LIST_MAX;
         if (n > LIST_MAX) {
-            qsort(f, (size_t)n, sizeof *f, newest_first);
+            if (n > 1) qsort(f, (size_t)n, sizeof *f, newest_first);
             n = LIST_MAX;
         }
     }
@@ -259,7 +259,7 @@ static int list(struct mg_connection *conn)
         free(dirs);
         return send_error(conn, 500, "cannot read the snapshot directory", NULL);
     }
-    qsort(f, (size_t)n, sizeof *f, newest_first);
+    if (n > 1) qsort(f, (size_t)n, sizeof *f, newest_first);
     cJSON *doc = cJSON_CreateObject(), *arr = cJSON_CreateArray(), *da = cJSON_CreateArray();
     cJSON_AddStringToObject(doc, "dir", dirs->d[0]);
     for (int d = 0; d < dirs->n; ++d) cJSON_AddItemToArray(da, cJSON_CreateString(dirs->d[d]));

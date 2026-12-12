@@ -2822,7 +2822,7 @@ static int pq_day(void *u, ai_img_rec_t *r, int n)
     int k = 0;
     for (int i = 0; i < n; ++i)
         if (pic_wanted(&r[i], q->ch, q->from, q->to, q->ev, q->pmatch)) r[k++] = r[i];
-    qsort(r, (size_t)k, sizeof *r, pic_cmp);    /* kept order is not time order: cameras report late */
+    if (k > 1) qsort(r, (size_t)k, sizeof *r, pic_cmp);    /* kept order is not time order: cameras report late */
     for (int i = 0; i < k && q->n < q->max; ++i) q->res[q->n++] = r[i];
     return q->n >= q->max;
 }
@@ -3428,7 +3428,7 @@ static int smart_intervals(int ch, time_t from, time_t to, unsigned mask, uint64
         free(v);
         return 0;
     }
-    qsort(v, k, sizeof *v * 2, iv_cmp);
+    if (k > 1) qsort(v, k, sizeof *v * 2, iv_cmp);
     size_t m = 0;
     for (size_t i = 0; i < k; ++i) {
         if (m && v[2 * i] <= v[2 * m - 1]) {   /* overlapping: joined */

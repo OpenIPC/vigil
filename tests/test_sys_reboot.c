@@ -90,6 +90,9 @@ void test_sys_reboot(void)
     g_now = T + 1;
     char d[200] = "";
     CHECK(wait_op("scheduled_reboot", "Sunday at 03:00", 4, d, sizeof d), "rebooted on the schedule: %s", d);
+    /* logged before it is asked for (scheduled_reboot, then reboot, as the
+     * docs give the order): a loaded runner may see the log a moment early */
+    for (int i = 0; i < 200 && mgmt_power_pending() != MGMT_POWER_REBOOT; ++i) usleep(10 * 1000);
     CHECK(mgmt_power_pending() == MGMT_POWER_REBOOT, "a reboot asked for");
     char *done = fake_read("/tmp/vigil-reboot.done");
     CHECK(done && atoll(done) == (long long)T, "the instant kept in /tmp: %s", done ? done : "-");

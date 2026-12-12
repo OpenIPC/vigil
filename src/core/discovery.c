@@ -204,7 +204,7 @@ int disc_devices_job(disc_device_t *out, int max, disc_job_t *job)
     memcpy(out, g_dev, (size_t)n * sizeof *out);
     if (job) job_locked(job);
     pthread_mutex_unlock(&g_lock);
-    qsort(out, (size_t)n, sizeof *out, cmp_ip);
+    if (n > 1) qsort(out, (size_t)n, sizeof *out, cmp_ip);
     return n;
 }
 

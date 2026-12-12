@@ -1230,7 +1230,8 @@ static void csink(void *user, const vg_au_t *au)
 {
     csink_t *s = user;
     if (au->discont && s->first_discont_at < 0) s->first_discont_at = s->n;
-    if (s->n == 0) memcpy(s->first, au->data, 4);
+    /* no more than the unit has: the sub-stream's test sends a 1-byte one */
+    if (s->n == 0) memcpy(s->first, au->data, au->len < sizeof s->first ? au->len : sizeof s->first);
     s->discont += au->discont;
     ++s->n;
 }
