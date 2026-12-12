@@ -884,11 +884,11 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     d->sadp_id = sadp_bits(d);
     unsigned in_sadp = sadp_bits(in);
     if (iid && (!did || id_rank(iid) < id_rank(did))) {
-        /* What SADP said goes with it: an answer that does not name a
-         * model (XM's NetCommon often has no DeviceType) must not leave
-         * the responder's DS-... one behind. What another protocol filled
-         * in meanwhile (an ONVIF name) stays. */
-        if (did == DISC_SADP) {
+        /* NETIP or DHIP naming it: what SADP said goes (XM cameras' SADP
+         * responder), so an answer that names no model (XM's NetCommon
+         * often has no DeviceType) does not leave a DS-... one behind.
+         * What ONVIF filled in meanwhile (a name) stays. */
+        if (iid & DISC_OWN) {
             if (d->sadp_id & SADP_VENDOR) d->vendor[0] = 0;
             if (d->sadp_id & SADP_MODEL) d->model[0] = 0;
             if (d->sadp_id & SADP_NAME) d->name[0] = 0;
@@ -906,14 +906,18 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     } else if (!d->id_proto) {
         d->id_proto = did;
     }
-    /* SADP's vendor, model and name only for a device it names: they
-     * fill no gaps in another protocol's (Hikvision's own cameras answer
-     * ONVIF with all three). */
-    if (iid != DISC_SADP || d->id_proto == DISC_SADP) {
-        if (!d->vendor[0] && in->vendor[0]) ID_TAKE(vendor, SADP_VENDOR);
-        if (!d->model[0] && in->model[0]) ID_TAKE(model, SADP_MODEL);
-        if (!d->name[0] && in->name[0]) ID_TAKE(name, SADP_NAME);
-    }
+    /* What the naming answer left empty, from the others; SADP's never
+     * for a device NETIP or DHIP names. ONVIF's is welcome: a Hikvision
+     * camera's ONVIF scopes often carry no manufacturer, which its SADP
+     * answer gives. Field by field: an entry merged after an address
+     * change carries both kinds. */
+#define ID_FILL(f, bit) do { \
+        if (!d->f[0] && in->f[0] && (!(in_sadp & (bit)) || !(d->id_proto & DISC_OWN))) ID_TAKE(f, bit); \
+    } while (0)
+    ID_FILL(vendor, SADP_VENDOR);
+    ID_FILL(model, SADP_MODEL);
+    ID_FILL(name, SADP_NAME);
+#undef ID_FILL
     FILL(mac); FILL(mask); FILL(gateway); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
     FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port);
@@ -925,7 +929,8 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     /* XM's NetCommon names no vendor but "Xiongmai" (set by the parser):
      * an ONVIF or DHIP vendor is the better word. Not SADP's: it says
      * "Hikvision" for whatever answers it. */
-    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !strcmp(d->vendor, "Xiongmai")) {
+    if (in->protos & (DISC_ONVIF | DISC_DHIP) && in->vendor[0] && !(in_sadp & SADP_VENDOR) &&
+        !strcmp(d->vendor, "Xiongmai")) {
         copy(d->vendor, sizeof d->vendor, in->vendor);
         d->sadp_id &= ~SADP_VENDOR;
     }

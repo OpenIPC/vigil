@@ -2252,8 +2252,8 @@ NETIP HostName, DHIP MachineName, the ONVIF name scope, SADP DeviceName;
 when the device answered either, else ONVIF or SADP (`discovery.prefer`).
 Another protocol's answer fills what that one left empty, and an ONVIF or
 DHIP vendor replaces NETIP's `"Xiongmai"` (NETIP names no vendor), but
-SADP's fill no gaps in another protocol's and are dropped once NETIP,
-DHIP or ONVIF names the device: an XM camera that also answers SADP is
+SADP's fill no gaps in NETIP's or DHIP's and are dropped once one of
+them names the device (they may fill ONVIF's): an XM camera that also answers SADP is
 `"Xiongmai"` with its own model (or `""`), never a Hikvision `DS-...` one.
 A device found by SADP has `"protocols": [..., "sadp"]`, `ports`
 `hikvision_sdk` (its SDK port, 8000, which vigil does not use) and `http`,

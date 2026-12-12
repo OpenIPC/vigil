@@ -1900,9 +1900,10 @@ SADP responder that says Hikvision and a DS-... model), else ONVIF or
 SADP, each pair in the order of `discovery.prefer` (NETIP, DHIP, ONVIF,
 SADP by default). Another protocol's answer fills what that one left
 empty, and an ONVIF or DHIP vendor replaces NETIP's "Xiongmai" (NETIP
-names none; that word is vigil's), but SADP's fill no gaps in another
-protocol's, and what SADP said is dropped once NETIP, DHIP or ONVIF
-names the device. **Show** (after Select all) narrows
+names none; that word is vigil's), but SADP's fill no gaps in NETIP's or
+DHIP's, and what SADP said is dropped once one of them names the device
+(it may fill ONVIF's: a Hikvision camera's ONVIF scopes often name no
+manufacturer). **Show** (after Select all) narrows
 the table to the devices **Not added** to a channel or those **Added**
 (a channel in Status), or shows **All**; the count beside it says "N
 found, M shown", **Select all** checks the rows shown, and a device the
