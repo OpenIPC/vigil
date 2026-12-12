@@ -742,8 +742,13 @@ static snap_rc_t snapshot_uri(disc_onvif_t *dev, int channel, char *uri, size_t 
     char tok[64], mine[2][64];
     int got = disc_onvif_channel_profiles(r.body, r.len, channel, mine, NULL) > 0;
     if (got) snprintf(tok, sizeof tok, "%s", mine[0]);
-    else got = disc_xml_attr(r.body, r.len, "Profiles", "token", tok, sizeof tok, NULL) == 0 && tok[0];
+    else if (!channel) got = disc_xml_attr(r.body, r.len, "Profiles", "token", tok, sizeof tok, NULL) == 0 && tok[0];
     free(r.body);
+    if (!got && channel) {
+        /* never another channel's picture */
+        snprintf(err, cap, "the camera has no channel %d now", channel + 1);
+        return SNAP_EUNSUPPORTED;
+    }
     if (!got) {
         snprintf(err, cap, "the camera lists no media profile");
         return SNAP_EUNSUPPORTED;

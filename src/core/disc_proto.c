@@ -444,9 +444,17 @@ static void profile_source(const char *p, size_t n, char *out, size_t cap)
 {
     size_t v0, v1;
     out[0] = 0;
-    if (disc_xml_elem(p, n, "VideoSourceConfiguration", 0, NULL, &v0, &v1, NULL) == 0 ||
-        disc_xml_elem(p, n, "VideoSource", 0, NULL, &v0, &v1, NULL) == 0)
-        disc_xml_text(p + v0, v1 - v0, "SourceToken", out, cap, NULL);
+    if ((disc_xml_elem(p, n, "VideoSourceConfiguration", 0, NULL, &v0, &v1, NULL) == 0 ||
+         disc_xml_elem(p, n, "VideoSource", 0, NULL, &v0, &v1, NULL) == 0) &&
+        disc_xml_text(p + v0, v1 - v0, "SourceToken", out, cap, NULL) < 0)
+        out[0] = 0;                               /* too long to be a token we keep */
+}
+
+/* A profile's token, or "" (none, or too long) */
+static void profile_token(const char *xml, size_t len, size_t tag, char *out, size_t cap)
+{
+    size_t at = tag;
+    if (disc_xml_attr(xml, len, "Profiles", "token", out, cap, &at) < 0) out[0] = 0;
 }
 
 int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char tok[2][64], int *channels)
@@ -457,9 +465,8 @@ int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char t
     tok[0][0] = tok[1][0] = 0;
     /* the sources, in the order they first appear */
     while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
-        char t[64] = "", s[64];
-        size_t at = tag;
-        disc_xml_attr(xml, len, "Profiles", "token", t, sizeof t, &at);
+        char t[64], s[64];
+        profile_token(xml, len, tag, t, sizeof t);
         profile_source(xml + c0, c1 - c0, s, sizeof s);
         if (t[0]) ++profiles;
         if (s[0]) {
@@ -470,13 +477,14 @@ int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char t
         }
         from = after;
     }
-    if (channels) *channels = named ? ns : (profiles + 1) / 2;
+    /* Channels the answer names; one where it names no source (a camera's
+     * main, sub and third stream are one picture, not two channels) */
+    if (channels) *channels = named ? ns : profiles > 0;
     from = 0;
     int pos = 0;
     while (n < 2 && channel >= 0 && disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
-        char t[64] = "", s[64];
-        size_t at = tag;
-        disc_xml_attr(xml, len, "Profiles", "token", t, sizeof t, &at);
+        char t[64], s[64];
+        profile_token(xml, len, tag, t, sizeof t);
         from = after;
         if (!t[0]) continue;
         int ch = pos++ / 2;
@@ -489,6 +497,83 @@ int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char t
         if (ch == channel) snprintf(tok[n++], 64, "%s", t);
     }
     return n;
+}
+
+int disc_onvif_channel_source(const char *xml, size_t len, int channel, char *out, size_t cap)
+{
+    char tok[2][64];
+    size_t tag, c0, c1, after, from = 0;
+    out[0] = 0;
+    if (disc_onvif_channel_profiles(xml, len, channel, tok, NULL) <= 0) return -1;
+    while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
+        char t[64];
+        profile_token(xml, len, tag, t, sizeof t);
+        from = after;
+        if (strcmp(t, tok[0])) continue;
+        profile_source(xml + c0, c1 - c0, out, cap);
+        return out[0] ? 0 : -1;
+    }
+    return -1;
+}
+
+static int has_token(char list[][64], int n, const char *t)
+{
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(list[i], t)) return 1;
+    return 0;
+}
+
+static void add_token(char list[][64], int *n, int max, const char *t)
+{
+    if (t[0] && !has_token(list, *n, t) && *n < max) snprintf(list[(*n)++], 64, "%s", t);
+}
+
+int disc_onvif_channel_tokens(const char *xml, size_t len, int channel, char mine[][64], int *nmine,
+                              char others[][64], int *nothers, int max)
+{
+    static const char *const cfgs[] = { "VideoSourceConfiguration", "VideoSource", "VideoAnalyticsConfiguration",
+                                        "VideoEncoderConfiguration", "VideoEncoder" };
+    *nmine = *nothers = 0;
+    char src[ONVIF_SOURCES_MAX][64];
+    int ns = 0;
+    size_t tag, c0, c1, after, from = 0;
+    while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
+        char t[64], s[64];
+        from = after;
+        profile_token(xml, len, tag, t, sizeof t);
+        profile_source(xml + c0, c1 - c0, s, sizeof s);
+        if (!s[0]) continue;
+        int ch = 0;
+        while (ch < ns && strcmp(src[ch], s)) ++ch;
+        if (ch == ns) {
+            if (ns == ONVIF_SOURCES_MAX) continue;
+            snprintf(src[ns++], sizeof src[0], "%s", s);
+        }
+        char (*list)[64] = ch == channel ? mine : others;
+        int *n = ch == channel ? nmine : nothers;
+        add_token(list, n, max, t);
+        add_token(list, n, max, s);
+        for (size_t k = 0; k < sizeof cfgs / sizeof cfgs[0]; ++k) {
+            size_t ct, at;
+            char v[64];
+            if (disc_xml_elem(xml + c0, c1 - c0, cfgs[k], 0, &ct, NULL, NULL, NULL) < 0) continue;
+            at = ct;
+            if (disc_xml_attr(xml + c0, c1 - c0, cfgs[k], "token", v, sizeof v, &at) == 0) add_token(list, n, max, v);
+        }
+    }
+    /* shared by several channels: names none of them */
+    for (int i = 0; i < *nothers;)
+        if (has_token(mine, *nmine, others[i])) {
+            for (int j = 0; j < *nmine; ++j)
+                if (!strcmp(mine[j], others[i])) {
+                    snprintf(mine[j], 64, "%s", mine[--*nmine]);
+                    break;
+                }
+            snprintf(others[i], 64, "%s", others[--*nothers]);
+        } else {
+            ++i;
+        }
+    return ns;
 }
 
 int disc_onvif_profile_of(const char *xml, size_t len, int channel, const char *token)
@@ -776,7 +861,10 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     }
     FILL(mac); FILL(mask); FILL(gateway); FILL(vendor); FILL(model); FILL(name); FILL(serial);
     FILL(version); FILL(xaddr); FILL(uuid); FILL(iface);
-    FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port); FILLN(channels);
+    FILLN(netip_port); FILLN(http_port); FILLN(rtsp_port); FILLN(dh_port); FILLN(sdk_port);
+    /* the most any protocol said: one that counts fewer inputs is not the
+     * device having fewer */
+    if (in->channels > d->channels) d->channels = in->channels;
     if (in->protos & DISC_SADP) d->inactive = in->inactive;
     if (in->dhcp >= 0) d->dhcp = in->dhcp;
     /* XM's NetCommon names no vendor but "Xiongmai" (set by the parser):

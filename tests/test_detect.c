@@ -206,6 +206,15 @@ static void test_onvif(void)
     memset(&c, 0, sizeof c);
     memset(&s, 0, sizeof s);
     for (int k = 0; k < DET_KINDS; ++k) s.sens[k] = -1, c.sens_step[k] = 1;
+    static const char two[] =
+        "<trt:Profiles token=\"a\"><tt:VideoSourceConfiguration><tt:SourceToken>S0</tt:SourceToken>"
+        "</tt:VideoSourceConfiguration><tt:VideoAnalyticsConfiguration token=\"VAC_0\"/></trt:Profiles>"
+        "<trt:Profiles token=\"b\"><tt:VideoSourceConfiguration><tt:SourceToken>S1</tt:SourceToken>"
+        "</tt:VideoSourceConfiguration><tt:VideoAnalyticsConfiguration token=\"VAC_1\"/></trt:Profiles>";
+    char vac[64];
+    CHECK(det_onvif_vac(two, sizeof two - 1, 1, vac, sizeof vac) == 0 && !strcmp(vac, "VAC_1"), "channel 1's: %s", vac);
+    CHECK(det_onvif_vac(two, sizeof two - 1, 0, vac, sizeof vac) == 0 && !strcmp(vac, "VAC_0"), "channel 0's: %s", vac);
+    CHECK(det_onvif_vac(two, sizeof two - 1, 2, vac, sizeof vac) < 0, "no channel 2: none, never another's");
     CHECK(det_onvif_vac(k_profiles, sizeof k_profiles - 1, 0, st.vac, sizeof st.vac) == 0 && !strcmp(st.vac, "VAC_1"),
           "the profile's analytics configuration (%s)", st.vac);
     det_onvif_supported(k_supported, sizeof k_supported - 1, &c, &st);

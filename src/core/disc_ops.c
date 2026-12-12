@@ -40,7 +40,7 @@
 const char *disc_rc_name(disc_rc_t rc)
 {
     static const char *names[] = { "ok", "auth", "unsupported", "timeout", "unreachable", "protocol", "invalid",
-                                   "codec" };
+                                   "codec", "nochannel" };
     return (unsigned)rc < sizeof names / sizeof names[0] ? names[rc] : "error";
 }
 
@@ -455,8 +455,16 @@ static void onvif_clock(onvif_t *o)
 disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const char *pass, int channel,
                                  cam_addr_t *a, char *err, size_t errcap)
 {
+    return disc_onvif_stream_uris_ex(d, user, pass, channel, NULL, NULL, a, err, errcap);
+}
+
+disc_rc_t disc_onvif_stream_uris_ex(const disc_device_t *d, const char *user, const char *pass, int channel,
+                                    const volatile int *stop, int *channels, cam_addr_t *a, char *err,
+                                    size_t errcap)
+{
     onvif_t o, m;
     memset(a, 0, sizeof *a);
+    if (channels) *channels = 0;
     if (!d->xaddr[0] || onvif_init(&o, d->xaddr, d, user, pass) < 0) {
         snprintf(err, errcap, "no ONVIF service address");
         return DISC_EUNSUPPORTED;
@@ -465,6 +473,7 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
         snprintf(err, errcap, "the user or the password is too long");
         return DISC_EINVAL;
     }
+    o.stop = stop;
     onvif_clock(&o);
     disc_http_t r;
     disc_rc_t rc = soap(&o, o.path, "<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>",
@@ -479,6 +488,7 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
     if (mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0]) {
         if (onvif_init(&m, xa, d, user, pass) < 0) m = o;
         m.clock_offset = o.clock_offset;
+        m.stop = stop;
     }
     free(r.body);
 
@@ -490,9 +500,13 @@ disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const
     int seen = 0;
     int nt = disc_onvif_channel_profiles(r.body, r.len, channel, tokens, &seen);
     free(r.body);
+    if (channels) *channels = seen;
     if (!nt) {
-        if (channel && seen) snprintf(err, errcap, "GetProfiles: no channel %d (%d channels)", channel + 1, seen);
-        else snprintf(err, errcap, "GetProfiles: no media profile");
+        if (channel && seen) {
+            snprintf(err, errcap, "GetProfiles: no channel %d (%d channels)", channel + 1, seen);
+            return DISC_ENOCHANNEL;
+        }
+        snprintf(err, errcap, "GetProfiles: no media profile");
         return DISC_EUNSUPPORTED;
     }
     for (int i = 0; i < nt; ++i) {

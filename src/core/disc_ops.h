@@ -45,6 +45,7 @@ typedef enum {
     DISC_EPROTO,                    /* an answer we could not use */
     DISC_EINVAL,                    /* bad arguments */
     DISC_ECODEC,                    /* video, but neither H.264 nor H.265 */
+    DISC_ENOCHANNEL,                /* the device has no such channel */
 } disc_rc_t;
 
 const char *disc_rc_name(disc_rc_t rc);   /* "ok", "auth", "unsupported", ... */
@@ -97,6 +98,13 @@ disc_rc_t disc_onvif_call(disc_onvif_t *o, const char *path, const char *hdr_xml
  * same host and port, else none; user and password the login). */
 disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const char *pass, int channel,
                                  cam_addr_t *a, char *err, size_t errcap);
+/* The same, giving up at *stop (may be NULL), and saying in *channels (may
+ * be NULL) how many channels the device's answer names
+ * (disc_onvif_channel_profiles; 0 when it did not get that far). A channel
+ * the device does not have is DISC_ENOCHANNEL. */
+disc_rc_t disc_onvif_stream_uris_ex(const disc_device_t *d, const char *user, const char *pass, int channel,
+                                    const volatile int *stop, int *channels, cam_addr_t *a, char *err,
+                                    size_t errcap);
 
 /* ONVIF: the device's address to ip/mask (static) and the default gateway. */
 disc_rc_t disc_onvif_set_ip(const disc_device_t *d, const char *ip, const char *mask, const char *gw,

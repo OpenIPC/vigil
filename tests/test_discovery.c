@@ -809,10 +809,27 @@ static void test_onvif_channels(void)
     /* No source named: two to a channel, in order */
     static const char bare[] = "<x><trt:Profiles token=\"1\"/><trt:Profiles token=\"2\"/><trt:Profiles token=\"3\"/>"
                                "</x>";
-    CHECK(disc_onvif_channel_profiles(bare, sizeof bare - 1, 1, tok, &nch) == 1 && !strcmp(tok[0], "3") && nch == 2,
+    /* by number, two to a channel; but a camera's three streams are one
+     * channel when the device is asked how many it has */
+    CHECK(disc_onvif_channel_profiles(bare, sizeof bare - 1, 1, tok, &nch) == 1 && !strcmp(tok[0], "3") && nch == 1,
           "positional: %s, %d", tok[0], nch);
     CHECK(disc_onvif_channel_profiles(bare, sizeof bare - 1, 0, tok, NULL) == 2 && !strcmp(tok[1], "2"),
           "positional channel 0");
+    /* an overlong token is no token */
+    char huge[600];
+    const char *lt = "0123456789012345678901234567890123456789012345678901234567890123456789";
+    snprintf(huge, sizeof huge, "<x>" PROF("%s", "S") "</x>", lt, lt, lt);
+    CHECK(disc_onvif_channel_profiles(huge, strlen(huge), 0, tok, &nch) == 0, "overlong token: none, %d", nch);
+    char src[64];
+    CHECK(disc_onvif_channel_source(three, sizeof three - 1, 2, src, sizeof src) == 0 && !strcmp(src, "V_SRC_002"),
+          "channel 2's source: %s", src);
+    CHECK(disc_onvif_channel_source(bare, sizeof bare - 1, 0, src, sizeof src) < 0, "no source named");
+    /* the tokens that say which channel an event is about */
+    char mine[8][64], others[8][64];
+    int nm, no;
+    CHECK(disc_onvif_channel_tokens(three, sizeof three - 1, 1, mine, &nm, others, &no, 8) == 3 && nm == 3 &&
+          !strcmp(mine[0], "PROFILE_002") && !strcmp(mine[1], "V_SRC_001") && no == 6,
+          "channel 1's tokens: %d mine, %d others", nm, no);
 }
 
 int main(int argc, char **argv)

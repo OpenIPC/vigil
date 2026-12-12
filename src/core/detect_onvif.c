@@ -196,6 +196,7 @@ int det_onvif_vac(const char *xml, size_t len, int channel, char *out, size_t ca
     char mine[2][64];
     const int only = disc_onvif_channel_profiles(xml, len, channel, mine, NULL) > 0;
     out[0] = 0;
+    if (!only && channel > 0) return -1;            /* no such channel: never another's */
     /* the first of device channel `channel`'s profiles that has one (any
      * profile's where the answer has no such channel) */
     while (disc_xml_elem(xml, len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {

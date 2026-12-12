@@ -143,14 +143,15 @@ int ptz_onvif_profile(const char *xml, size_t len, int channel, char *profile, c
     char mine[2][64];
     const int only = disc_onvif_channel_profiles(xml, len, channel, mine, NULL) > 0;
     profile[0] = vsrc[0] = node[0] = 0;
+    if (!only && channel > 0) return -1;            /* no such channel: never another's */
     /* The channel's own profile with a PTZ node; else any profile's (a
-     * device's one head, on another source); else the channel's first */
+     * device's one head, on another source) to move, the channel's own
+     * source still the one focused; else the channel's first */
     if (profile_pass(xml, len, mine, only, 1, profile, vsrc, node, cap) == 0) return 0;
     if (only) {
         char p[64] = "", v[64] = "", n[64] = "";
         if (profile_pass(xml, len, mine, 0, 0, p, v, n, sizeof p) == 0) {
             snprintf(profile, cap, "%s", p);
-            snprintf(vsrc, cap, "%s", v);
             snprintf(node, cap, "%s", n);
             return 0;
         }

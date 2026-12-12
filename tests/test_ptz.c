@@ -168,9 +168,17 @@ static void test_onvif_wire(void)
     static const char only_media[] = "<tt:Media><tt:XAddr>http://h/m</tt:XAddr></tt:Media>";
     CHECK(ptz_onvif_services(only_media, strlen(only_media), m, p, i, sizeof m) < 0, "media alone: no PTZ");
     char prof[64], vs[64], node[64];
-    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), 0, prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "Main&1") &&
+    /* Channel 1 (VS_B) has the head itself */
+    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), 1, prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "Main&1") &&
               !strcmp(vs, "VS_B") && !strcmp(node, "NODE_1"),
-          "the first profile with PTZ: '%s' '%s' '%s'", prof, vs, node);
+          "channel 1's own profile with PTZ: '%s' '%s' '%s'", prof, vs, node);
+    /* Channel 0 (VS_A) has none: the device's one head moves, its own
+     * source stays the one focused */
+    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), 0, prof, vs, node, sizeof prof) == 0 && !strcmp(prof, "Main&1") &&
+              !strcmp(vs, "VS_A") && !strcmp(node, "NODE_1"),
+          "channel 0: the shared head, its own source: '%s' '%s' '%s'", prof, vs, node);
+    /* A channel the device does not have is no profile, never another's */
+    CHECK(ptz_onvif_profile(PROFILES, strlen(PROFILES), 2, prof, vs, node, sizeof prof) < 0, "no channel 2");
     static const char nopt[] = "<trt:Profiles token=\"A\"><tt:VideoSourceConfiguration><tt:SourceToken>S</tt:SourceToken>"
                                "</tt:VideoSourceConfiguration></trt:Profiles>";
     CHECK(ptz_onvif_profile(nopt, strlen(nopt), 0, prof, vs, node, sizeof prof) == 1 && !strcmp(prof, "A") && !node[0],

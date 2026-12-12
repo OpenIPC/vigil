@@ -732,10 +732,26 @@ static int profiles(conn_t *c, char *err, size_t cap)
     const char *vsc_el = m2 ? "VideoSource" : "VideoSourceConfiguration";
     size_t tag, c0, c1, after, from = 0;
     int n = 0;
-    /* device channel c->channel's streams (every profile's where the answer
-     * has no such channel) */
-    char mine[2][64];
-    const int only = disc_onvif_channel_profiles(r.body, r.len, c->channel, mine, NULL) > 0;
+    /* Device channel c->channel's streams (every profile's where the answer
+     * names no source). Its number counts the sources of Media's answer,
+     * which is how its stream was found: Media2's may list them in another
+     * order, so there it is its source token that picks them. */
+    char mine[2][64], src[64] = "";
+    int only = disc_onvif_channel_profiles(r.body, r.len, c->channel, mine, NULL) > 0;
+    if (m2 && c->has_media) {
+        disc_http_t r1;
+        char e1[96];
+        if (call(&c->media, "<trt:GetProfiles/>", "GetProfiles", &r1, e1, sizeof e1) == 0) {
+            if (disc_onvif_channel_source(r1.body, r1.len, c->channel, src, sizeof src) < 0) src[0] = 0;
+            free(r1.body);
+        }
+        if (src[0]) only = 0;
+    }
+    if (!only && !src[0] && c->channel > 0) {
+        free(r.body);
+        snprintf(err, cap, "the camera has no channel %d now", c->channel + 1);
+        return 1;
+    }
     while (n < CS_STREAMS && disc_xml_elem(r.body, r.len, "Profiles", from, &tag, &c0, &c1, &after) == 0) {
         const char *p = r.body + c0;
         size_t pl = c1 - c0;
@@ -744,6 +760,13 @@ static int profiles(conn_t *c, char *err, size_t cap)
         disc_xml_attr(r.body, r.len, "Profiles", "token", ptok, sizeof ptok, &at);
         from = after;
         if (only && strcmp(ptok, mine[0]) && strcmp(ptok, mine[1])) continue;
+        if (src[0]) {
+            char s1[64] = "";
+            const char *v;
+            size_t vl;
+            if (inside(p, pl, vsc_el, &v, &vl) == 0) text(v, vl, "SourceToken", s1, sizeof s1);
+            if (strcmp(s1, src)) continue;
+        }
         if (attr(p, pl, venc_el, "token", vtok, sizeof vtok) < 0 || !vtok[0]) continue;
         if (n == 1 && !strcmp(vtok, c->venc[0])) continue;
         if (!c->vsc[0]) {

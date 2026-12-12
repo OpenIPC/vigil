@@ -154,9 +154,24 @@ int disc_xml_text(const char *xml, size_t len, const char *local, char *out, siz
  * (Media2: VideoSource) names the same SourceToken, the sources counted in
  * the order they first appear -- an NVR's inputs, a multi-sensor camera's
  * pictures. An answer that names no source has its profiles two to a
- * channel, in order. Returns how many tokens (0: no such channel); with
- * `channels`, how many channels the answer has. */
+ * channel, in order, for a channel asked for by number. Returns how many
+ * tokens (0: no such channel); with `channels`, how many channels the
+ * answer names (one where it names no source). A token too long to keep is
+ * no token. */
 int disc_onvif_channel_profiles(const char *xml, size_t len, int channel, char tok[2][64], int *channels);
+
+/* The tokens that name device channel `channel` in a GetProfiles answer
+ * (its profiles', video source's and their configurations') into `mine`,
+ * and those that name the device's other channels into `others`, up to
+ * `max` each, a token both have in neither (an analytics configuration the
+ * channels share names no one channel). Returns how many channels the
+ * answer names by source (0: none, and nothing is filled). */
+int disc_onvif_channel_tokens(const char *xml, size_t len, int channel, char mine[][64], int *nmine,
+                              char others[][64], int *nothers, int max);
+
+/* Device channel `channel`'s video source token in a GetProfiles answer: 0,
+ * or -1 (no such channel, or the answer names no source). */
+int disc_onvif_channel_source(const char *xml, size_t len, int channel, char *out, size_t cap);
 
 /* Whether profile `token` is one of device channel `channel`'s in a
  * GetProfiles answer (disc_onvif_channel_profiles); an answer with no such

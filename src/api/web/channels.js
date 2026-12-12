@@ -212,18 +212,24 @@
     async function assign(devs, at) {
       const fresh = devs.filter((d) => !d.channel);
       if (!fresh.length) { VG.toast(devs.length ? 'The devices checked are on channels already' : 'Check the devices to add first', 'bad'); return; }
-      const free = at || emptyChannels();
-      if (!free.length) { VG.toast('No empty channel', 'bad'); return; }
-      let ok = 0;
-      for (let k = 0; k < fresh.length && k < free.length; ++k) {
-        status.textContent = 'Adding ' + fresh[k].ip + ' as CAM' + free[k] + '...';
-        const r = await VG.api('POST', '/channels/' + free[k] + '/assign', { device: fresh[k].device, user: user.value, password: pass.value });
+      if (!(at || emptyChannels()).length) { VG.toast('No empty channel', 'bad'); return; }
+      let ok = 0, left = 0;
+      for (let k = 0; k < fresh.length; ++k) {
+        // A device may take several channels (an NVR's, a multi-sensor
+        // camera's), so the empty ones are read again for each.
+        const free = at || emptyChannels();
+        if (!free.length) { left = fresh.length - k; break; }
+        const to = at ? at[k] : free[0];
+        if (!to) { left = fresh.length - k; break; }
+        status.textContent = 'Adding ' + fresh[k].ip + ' as CAM' + to + '...';
+        const r = await VG.api('POST', '/channels/' + to + '/assign', { device: fresh[k].device, user: user.value, password: pass.value });
         const j = await follow(r);
         const res = (j.results || [])[0] || {};
         if (j.failed || res.ok === false || (!r.ok && r.status !== 202)) VG.toast(fresh[k].ip + ': ' + (res.message || j.message || errText(r)), 'bad');
         else ++ok;
+        if (!at) await reload();
       }
-      if (fresh.length > free.length) VG.toast((fresh.length - free.length) + ' left out: no empty channel', 'bad');
+      if (left) VG.toast(left + ' left out: no empty channel', 'bad');
       if (ok) VG.toast(ok + ' added', 'ok');
       S.checked.clear();
       await reload();
@@ -476,7 +482,7 @@
       if (d0 > 0 && dh(c.sub_path, 1) === d0) { m.protocol = 'dahua'; m.channel = d0; return m; }
       m.main = c.path || '/';
       m.sub = c.sub_path || '';
-      if (c.onvif_path || c.onvif_port) { m.protocol = 'onvif'; m.port = c.onvif_port || 80; } else m.protocol = 'rtsp';
+      if (c.onvif_path || c.onvif_port) { m.protocol = 'onvif'; m.port = c.onvif_port || 80; m.channel = (c.channel || 0) + 1; } else m.protocol = 'rtsp';
       return m;
     }
     function manual(at, ed) {
