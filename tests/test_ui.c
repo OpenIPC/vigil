@@ -12558,9 +12558,12 @@ static void play_fill(void)
         if (i + 1 < nrec && rec[i + 1].cam == c) rec_pool_close_stream(&g_ppool, c, 0);
     }
     /* Their sub-streams (record_sub) for part of it: a picture every
-     * 320 ms, so the pool stays under its cap. CAM1 14:26-14:31, CAM2
-     * 13:01-13:04 and 14:27-14:31. */
-    static const struct { int cam, h, m, secs; } k_sub[] = { { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 } };
+     * 320 ms, so the pool stays under its cap. CAM1 13:31-13:31:30 (inside
+     * its main stream's 13:30-13:32) and 14:26-14:31, CAM2 13:01-13:04
+     * and 14:27-14:31. */
+    static const struct { int cam, h, m, secs; } k_sub[] = {
+        { 0, 13, 31, 30 }, { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 },
+    };
     for (size_t i = 0; !g_shots && i < sizeof k_sub / sizeof k_sub[0]; ++i) {
         uint64_t t = AT(k_sub[i].h, k_sub[i].m, 0);
         for (int f = 0; f < k_sub[i].secs * 25 / 8; ++f, t += 8 * FRAME) {
@@ -13104,12 +13107,35 @@ static void test_playback_page(void)
     /* Two cameras: 2x2, two tracks. */
     click_obj(play_cam(2));
     for (int i = 0; i < 100 && !__atomic_load_n(&g_fdec[1].opens, __ATOMIC_SEQ_CST); ++i) psettle(20);
+    psettle(300);
     st = pstatus();
-    /* Two cameras: Auto takes the sub-streams, recorded that day. */
-    CHECK(st.n == 2 && !strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "CAM2 added: two tracks, sub");
-    CHECK(wait_pixel(AT(13, 2, 0), 1, VG_COLOR_REC), "CAM2's sub-stream recording on the second track");
-    CHECK(blended(tl_pixel(AT(13, 0, 1), 0), VG_COLOR_REC, VG_COLOR_PANEL2, LV_OPA_40),
-          "CAM1 at 13:00: no sub-stream, its main stream's dim (%06x)", tl_pixel(AT(13, 0, 1), 0));
+    /* Two cameras: Auto plays a camera's sub-stream where it has video at
+     * the clock, its main stream where only that has: CAM1 at 13:30 has
+     * only its main stream (its sub-stream from 13:31). */
+    CHECK(st.n == 2 && st.pos_ms < (long long)(AT(13, 31, 0) / 1000) &&
+              !strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN),
+          "CAM2 added at 13:30: two tracks, CAM1 on its main stream there (%s)", btn_text("Auto ("));
+    CHECK(wait_pixel(AT(13, 2, 0), 1, VG_COLOR_REC), "CAM2's recording on the second track");
+    CHECK(tl_pixel(AT(13, 0, 1), 0) == VG_COLOR_REC,
+          "CAM1 at 13:00: no sub-stream, its main stream full, which Auto plays (%06x)", tl_pixel(AT(13, 0, 1), 0));
+    /* Played into CAM1's sub-stream at 13:31, and out of it at 13:31:30. */
+    ui_play_source()->seek((long long)(AT(13, 30, 55) / 1000));
+    key(KEY_SPACE);
+    for (int i = 0; i < 40 && strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN); ++i) pplay(400);
+    st = pstatus();
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN) && st.t[0].sub &&
+              st.t[0].state == UI_PLAY_T_SHOWING && st.pos_ms >= (long long)(AT(13, 31, 0) / 1000),
+          "played past 13:31: CAM1's sub-stream (%s, %lld)", btn_text("Auto ("), st.pos_ms);
+    for (int i = 0; i < 60 && strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN); ++i) pplay(1000);
+    st = pstatus();
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN) && !st.t[0].sub &&
+              st.t[0].state == UI_PLAY_T_SHOWING && st.pos_ms >= (long long)(AT(13, 31, 30) / 1000),
+          "and past 13:31:30: its main stream again, still a picture (%s, %d)", btn_text("Auto ("), st.t[0].state);
+    key(KEY_SPACE);
+    /* A seek into the sub-stream: it at once. */
+    ui_play_source()->seek((long long)(AT(13, 31, 10) / 1000));
+    for (int i = 0; i < 40 && strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN); ++i) psettle(50);
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "a seek to 13:31:10: CAM1's sub-stream");
     CHECK(tl_pixel(AT(14, 27, 0), 1) == VG_COLOR_TRACK_VEHICLE, "CAM2's vehicle at 14:27: blue");
     CHECK(tl_pixel(AT(14, 28, 10), 1) == VG_COLOR_TRACK_VEHICLE, "its plate at 14:28:10: a vehicle");
     CHECK(tl_pixel(AT(13, 3, 0), 1) == VG_COLOR_TRACK_HUMAN, "CAM2's person at 13:03");

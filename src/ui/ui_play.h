@@ -48,9 +48,14 @@
 #define UI_PLAY_SEGS    288             /* per camera and stream, in a day: 5-minute segments */
 #define UI_PLAY_Q       4               /* speeds are in quarters: 4 is 1x */
 
+/* A track's stream: 0 main, 1 sub, or Auto: the sub-stream where it has
+ * video at the clock, else the main one (the core's PLAY_AUTO; the track
+ * goes over from one to the other as it plays). */
+#define UI_PLAY_AUTO 2
+
 typedef struct {
     int ch;                             /* 0-based channel */
-    int stream;                         /* 0 main, 1 sub */
+    int stream;                         /* 0 main, 1 sub, UI_PLAY_AUTO */
 } ui_play_track_t;
 
 typedef struct {
@@ -108,6 +113,7 @@ typedef struct {
     int       n;
     struct {
         int      state;                 /* UI_PLAY_T_* */
+        int      sub;                   /* its pictures are the sub-stream's (Auto: the last shown) */
         char     codec[8];
         unsigned width, height;
         char     acodec[8];             /* its recorded sound ("G.711A", "AAC", ...), "" none */
@@ -186,7 +192,8 @@ int  ui_play_card_shown(void);
 
 /* Camera `k` of `day` as a track's bar draws it, on x0..x1, y0..y1 (screen
  * pixels) showing [v0, v0 + len): `stream`'s video in the recording's
- * colour over the other stream's, dim; then the events of the kinds in
+ * colour over the other stream's, dim (UI_PLAY_AUTO: both, which it
+ * plays); then the events of the kinds in
  * `filter` (bit UI_PLAY_K_*) in theirs. PLAYBACK's tracks and the live
  * view's quick playback seekbar. */
 void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long long v0, long long len,

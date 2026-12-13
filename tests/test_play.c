@@ -93,6 +93,7 @@ static void fill(const char *dir)
 typedef struct {
     uint64_t pts;
     int      key, ok;
+    int      sub;                       /* its decoder opened for a sub-stream */
 } sent_t;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -158,7 +159,8 @@ static int f_send(void *u, int slot, const vg_au_t *au)
     }
     (void)u;
     pthread_mutex_lock(&g_mu);
-    if (g_dec[slot].n < MAXAU) g_dec[slot].au[g_dec[slot].n++] = (sent_t){ au->pts_us, au->key, au_ok(au) };
+    if (g_dec[slot].n < MAXAU)
+        g_dec[slot].au[g_dec[slot].n++] = (sent_t){ au->pts_us, au->key, au_ok(au), g_dec[slot].sub };
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
@@ -228,7 +230,7 @@ static int count(int slot)
 static sent_t last(int slot)
 {
     pthread_mutex_lock(&g_mu);
-    sent_t s = g_dec[slot].n ? g_dec[slot].au[g_dec[slot].n - 1] : (sent_t){ 0, 0, 0 };
+    sent_t s = g_dec[slot].n ? g_dec[slot].au[g_dec[slot].n - 1] : (sent_t){ 0, 0, 0, 0 };
     pthread_mutex_unlock(&g_mu);
     return s;
 }
@@ -771,6 +773,140 @@ static void test_offline(const char *work)
     rm_rf(db);
 }
 
+/* ---- Auto: the sub-stream where it has video, else the main one ---------------------------- */
+
+static rec_pool_t g_ap;
+static rec_pool_t *auto_get(void) { return &g_ap; }
+
+/* CAM7 main H.265 T0..+60 s; its sub-stream H.264 +10..+20 s, one
+ * keyframe at +40 s (a 40 ms span: Record Mode on and off at once), and
+ * +70..+80 s, after the main stream ended. */
+static void test_auto(const char *work)
+{
+    char d[500];
+    snprintf(d, sizeof d, "%s/auto", work);
+    rm_rf(d);
+    rec_pool_init(&g_ap);
+    rec_pool_cfg_t cfg = pool_cfg(d, 4, 48);
+    CHECK(mount_full(&g_ap, &cfg) == 0, "a pool for Auto");
+    record(&g_ap, &g_h265, 6, T0, 60);
+    record_s(&g_ap, &g_h264, 6, 1, T0 + 10 * S, 10);
+    rec_pool_break(&g_ap, 6, 1);
+    feed_s(&g_ap, &g_h264, 0, 6, 1, T0 + 40 * S);
+    rec_pool_break(&g_ap, 6, 1);
+    record_s(&g_ap, &g_h264, 6, 1, T0 + 70 * S, 10);
+    rec_pool_tick(&g_ap, (time_t)((T0 + 81 * S) / S), T0 + 81 * S);
+    rec_pool_close_stream(&g_ap, 6, 0);
+    rec_pool_close_stream(&g_ap, 6, 1);
+    rec_pool_flush(&g_ap);
+
+    /* The choice, forward and back, and where it changes. */
+    static const struct { uint64_t at; int dir, want; uint64_t bound; const char *what; } k[] = {
+        { T0 + 5 * S, 1, 0, T0 + 10 * S, "+5 s: main until the sub-stream's +10 s" },
+        { T0 + 10 * S, 1, 1, 0, "+10 s: the sub-stream from its start" },
+        { T0 + 15 * S, 1, 1, 0, "+15 s: the sub-stream, to its end" },
+        { T0 + 25 * S, 1, 0, T0 + 40 * S, "+25 s: main until the 40 ms span" },
+        { T0 + 40 * S, 1, 1, T0 + 40 * S + 40000, "+40 s: the 40 ms span, 40 ms of it" },
+        { T0 + 41 * S, 1, 0, T0 + 70 * S, "+41 s: main again, until +70 s" },
+        { T0 + 65 * S, 1, 1, T0 + 80 * S, "+65 s, nothing: the sub-stream's +70 s comes first" },
+        { T0 + 90 * S, 1, -1, 0, "+90 s: nothing on" },
+        { T0 + 15 * S, -1, 1, T0 + 10 * S, "back from +15 s: the sub-stream to +10 s" },
+        { T0 + 25 * S, -1, 0, T0 + 20 * S, "back from +25 s: main to the sub-stream's end" },
+        { T0 + 65 * S, -1, 0, T0 + 40 * S + 40000, "back from +65 s: main (it ended last) to the 40 ms span" },
+        { T0 + 90 * S, -1, 1, T0 + 70 * S, "back from +90 s: the sub-stream, recorded last" },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        uint64_t b = 0;
+        int got = rec_q_auto(&g_ap, 7, k[i].at, k[i].dir, &b);
+        int bok = k[i].want < 0 || !k[i].bound || (b + 1000 >= k[i].bound && b <= k[i].bound + 1000);
+        if (k[i].want == 1 && !k[i].bound) bok = b >= T0 + 20 * S - 1000 && b <= T0 + 20 * S + 1000;
+        CHECK(got == k[i].want && bok, "Auto %s (%d, to +%.3f s)", k[i].what, got, b > T0 ? (double)(b - T0) / 1e6 : 0);
+    }
+    rec_span_t *sp;
+    int n = rec_q_spans(&g_ap, 7, REC_AUTO, T0 - 10 * S, T0 + 100 * S, &sp);
+    CHECK(n == 2 && sp[0].from_us == T0 && sp[0].to_us >= T0 + 60 * S - 1000 && sp[1].from_us == T0 + 70 * S &&
+              sp[1].to_us >= T0 + 80 * S - 1000,
+          "the spans Auto plays: both streams' joined (%d)", n);
+    free(sp);
+
+    /* Played: main, over to the sub-stream at +10 s and back at +20 s. */
+    play_t *p = play_new(auto_get, &k_ops);
+    play_track_t tr[1] = { { 7, PLAY_AUTO } };
+    forget();
+    int opens = g_dec[0].opens;
+    CHECK(play_start(p, tr, 1, T0 + 8 * S, PLAY_Q, 0) == 0, "Auto from +8 s");
+    advance(1000);
+    play_status_t st = status(p);
+    CHECK(st.t[0].state == PLAY_T_SHOWING && !st.t[0].sub && !last(0).sub && g_dec[0].codec == VG_CODEC_H265 &&
+              st.t[0].tr.stream == PLAY_AUTO,
+          "+9 s: the main stream (sub %d, codec %d)", st.t[0].sub, g_dec[0].codec);
+    advance(2500);
+    st = status(p);
+    sent_t l = last(0);
+    CHECK(st.t[0].sub && l.sub && l.pts >= T0 + 10 * S && g_dec[0].codec == VG_CODEC_H264 && g_dec[0].opens > opens + 1,
+          "played on past +10 s: the sub-stream, its decoder opened for it (+%.2f s, %d opens)",
+          (double)(l.pts - T0) / 1e6, g_dec[0].opens - opens);
+    pthread_mutex_lock(&g_mu);
+    int order = 1, wrong = 0;
+    for (int i = 0; i < g_dec[0].n; ++i) {
+        const sent_t *a = &g_dec[0].au[i];
+        if (a->sub != (a->pts >= T0 + 10 * S && a->pts < T0 + 20 * S)) ++wrong;
+        if (i && a->pts <= g_dec[0].au[i - 1].pts) order = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
+    CHECK(!wrong && order, "each picture of the stream recorded at its time (%d not), in order %d", wrong, order);
+    play_seek(p, T0 + 19 * S);
+    advance(2000);
+    st = status(p);
+    l = last(0);
+    CHECK(!st.t[0].sub && !l.sub && l.pts >= T0 + 20 * S && g_dec[0].codec == VG_CODEC_H265,
+          "past the sub-stream's end at +20 s: the main stream again (+%.2f s)", (double)(l.pts - T0) / 1e6);
+    /* The 40 ms span: its picture, then the main stream on. */
+    play_seek(p, T0 + 39 * S);
+    advance(2500);
+    st = status(p);
+    l = last(0);
+    CHECK(st.t[0].state == PLAY_T_SHOWING && !l.sub && l.pts >= T0 + 41 * S,
+          "over the 40 ms span: the main stream on after it (+%.2f s)", (double)(l.pts - T0) / 1e6);
+    /* The main stream's end at +60 s: on to the sub-stream's +70 s. */
+    play_seek(p, T0 + 59 * S);
+    advance(3000);
+    st = status(p);
+    l = last(0);
+    CHECK(st.pos_us >= T0 + 70 * S && l.sub && l.pts >= T0 + 70 * S && st.t[0].sub,
+          "the main stream's end: on to the sub-stream's video at +70 s (+%.2f s)", (double)(st.pos_us - T0) / 1e6);
+    /* Seeking into the main stream only / the sub-stream: each at once. */
+    forget();
+    play_seek(p, T0 + 30 * S);
+    WAIT_FOR(p, count(0) && last(0).pts + 40000 > T0 + 30 * S);
+    CHECK(!last(0).sub && status(p).t[0].state != PLAY_T_NONE, "a seek to +30 s: the main stream at once");
+    forget();
+    play_seek(p, T0 + 15 * S);
+    WAIT_FOR(p, count(0) && last(0).pts + 40000 > T0 + 15 * S);
+    CHECK(last(0).sub, "a seek to +15 s: the sub-stream at once");
+    /* Backwards (keyframes) from +25 s: main, then the sub-stream's below +20 s. */
+    CHECK(play_start(p, tr, 1, T0 + 25 * S, -8 * PLAY_Q, 0) == 0, "Auto at -8x from +25 s");
+    settle();
+    forget();
+    advance(1000);
+    pthread_mutex_lock(&g_mu);
+    wrong = 0;
+    int subs = 0;
+    for (int i = 0; i < g_dec[0].n; ++i) {
+        const sent_t *a = &g_dec[0].au[i];
+        if (a->sub != (a->pts >= T0 + 10 * S && a->pts < T0 + 20 * S)) ++wrong;
+        subs += a->sub;
+    }
+    n = g_dec[0].n;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(n >= 4 && subs >= 2 && !wrong, "backwards: into the sub-stream below +20 s (%d keyframes, %d sub, %d wrong)",
+          n, subs, wrong);
+    play_free(p);
+    rec_pool_unmount(&g_ap);
+    rec_pool_free(&g_ap);
+    rm_rf(d);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -794,6 +930,7 @@ int main(int argc, char **argv)
     test_steps(p);
     test_audio(p);
     test_offline(work);
+    test_auto(work);
     play_free(p);
     rec_pool_unmount(&g_pool);
     rec_pool_free(&g_pool);

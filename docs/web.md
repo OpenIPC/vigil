@@ -244,9 +244,12 @@ playhead), a time typed to go to, and the digital zoom (below).
 
 As the screen's, up to four cameras at once: a camera's button adds it or
 takes it out (four at most), one tile or 2x2, a track a camera on the
-timeline. A click on a tile chooses it: Stream (Auto: the sub-stream when
-more than one camera plays and it was recorded that day, else the main;
-or Main, Sub), Snapshot, the sound, Save, the pictures and the files are
+timeline. A click on a tile chooses it: Stream (Auto: with more than one
+camera, the sub-stream where it has video at the time and the main stream
+where only that has, the recorder's choice at each time, docs/recording.md
+"Auto": a seek, a start and playing on from one into the other alike, its
+track both streams' spans; with one camera the main; or Main, Sub; the
+files, a download and a clip are of the stream it plays then), Snapshot, the sound, Save, the pictures and the files are
 its. The chosen tile's clock is the others' while its video moves (at the
 end of its video, or stalled, another tile's is): a tile that drifts more
 than 2 s (or a second of the speed) from it is set to it again. A camera

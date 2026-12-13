@@ -58,6 +58,7 @@
 #include <stdint.h>
 
 #include "rec_pool.h"
+#include "rec_read.h"
 #include "vg_types.h"
 
 #define PLAY_TRACKS      4
@@ -88,9 +89,15 @@ typedef struct {
     void *user;
 } play_ops_t;
 
+/* Auto (rec_q_auto): the sub-stream where it has video at the clock,
+ * else the main stream; the track goes from one to the other as the
+ * clock crosses where it changes, forward and back (its decoder opened
+ * again for the other's format). */
+#define PLAY_AUTO REC_AUTO
+
 typedef struct {
     int cam;                            /* 1-based, as the pool's */
-    int stream;                         /* 0 main, 1 sub */
+    int stream;                         /* 0 main, 1 sub, PLAY_AUTO */
 } play_track_t;
 
 typedef enum {
@@ -115,6 +122,7 @@ typedef struct {
     int      n;
     struct {
         play_track_t  tr;
+        int           sub;              /* its pictures are the sub-stream's (Auto: the last one sent) */
         play_tstate_t state;
         vg_codec_t    codec;
         unsigned      width, height;

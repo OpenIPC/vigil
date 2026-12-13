@@ -1006,18 +1006,34 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
-        # The clock with both cameras on their main streams, kept by the
-        # browser (pb-cams) and the page opened again: Auto plays a camera's
-        # sub-stream all day once that day has any of it (docs/web.md), and
-        # Record Mode's Auto above records a keyframe of CAM1's or CAM2's
-        # sub-stream, or none, by the timing: a 40 ms span, nothing at the
-        # time both main streams recorded ("No recording from here").
-        c.js("VG.store('pb-cams', [{cam: 1, pref: 'main'}, {cam: 2, pref: 'main'}]); location.hash = '#/live'")
+        # The clock on Auto, with a short sub-stream span of CAM1 that day
+        # and its main stream recorded at the time played: Record Mode's
+        # Auto above records a keyframe of CAM1's sub-stream (a 40 ms span)
+        # or none, by the timing; with none, its sub-stream is recorded
+        # until a span shows and stopped again. Auto plays the sub-stream
+        # only where it has video at the time, the main stream elsewhere
+        # (docs/web.md): a picture, never "No recording from here".
+        subs = ("(() => { const d = new Date(); d.setHours(0, 0, 0, 0); const a = d.getTime() / 1000;"
+                " return VG.api('GET', '/record/spans?camera=1&stream=sub&from=' + a + '&to=' + (a + 86400))"
+                ".then(r => JSON.stringify(r.ok ? r.data.spans.map(x => [x.from, x.to]) : null)); })()")
+        sub_mode = ("VG.get('/config/cameras').then(l => { l[0].record_sub = '%s';"
+                    " return VG.api('PUT', '/config/cameras', l).then(r => r.ok); })")
+        stray = json.loads(c.js(subs) or "null") or []
+        made = None
+        if not stray:
+            c.js(sub_mode % "manual")
+            made = wait_for(lambda: json.loads(c.js(subs) or "null"), 30, 0.1)
+            c.js(sub_mode % "stop")
+        sp = json.loads(c.js(subs) or "null") or []
+        check(sp and c.wait("VG.get('/config/cameras').then(l => l[0].record_sub === 'stop')", 5),
+              "browser: CAM1's sub-stream recorded a moment that day, then stopped (%s; %s)" %
+              ("from Record Mode's Auto" if stray else "made", ", ".join("%.3f s" % (b - a) for a, b in sp)))
+        c.js("VG.store('pb-cams', [{cam: 1, pref: 'auto'}, {cam: 2, pref: 'auto'}]); location.hash = '#/live'")
         c.wait("!!document.querySelector('.grid .tile')", 10)
         c.js("location.hash = '#/playback'")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2 &&"
-                     " [...document.querySelectorAll('.pb select')].find(s => s.title.startsWith('Stream')).value === 'main'", 10),
-              "browser: ... opened again: the two cameras kept, each on its main stream")
+                     " [...document.querySelectorAll('.pb select')].find(s => s.title.startsWith('Stream')).value === 'auto'", 10),
+              "browser: ... opened again: the two cameras kept, each on Auto")
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
         # a time both cameras recorded: the middle of where their last spans overlap
         # (one whose video starts later would wait for it, rightly, with no time yet)
@@ -1033,10 +1049,45 @@ def browser(port, tmp, cfg_path, file_config, shots):
         both = lambda: (lambda v: v and len(v) == 2 and None not in v and abs(v[0] - v[1]) <= 2)(json.loads(c.js(tt) or "null"))
         t0 = json.loads(c.js(tt) or "null") if wait_for(both, 40) else None
         time.sleep(3)
+        # a tile going over to its other stream (Auto) takes a new init: a
+        # moment without a time
+        wait_for(both, 5)
         t1 = json.loads(c.js(tt) or "null")
         check(t0 and t1 and both() and all(y > x + 0.5 for x, y in zip(t0, t1)),
               "browser: ... both play from the same time, on one clock (%s -> %s; tiles: %s)" % (t0, t1,
               c.js("JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => [t.dataset.cam, t.dataset.t, (t.querySelector('.msg') || {}).textContent, !!t.querySelector('canvas.soft'), (t.querySelector('video') || {}).currentTime]))")))
+        msgs = c.js("JSON.stringify([...document.querySelectorAll('.pbgrid .ptile .msg')].map(m => m.textContent))")
+        check("No recording" not in (msgs or ""), "browser: ... on Auto, CAM1's short sub-stream span that day: both show a picture (%s)" % msgs)
+        # the recorder's Auto: the main stream at the time played, the
+        # sub-stream inside its span
+        sp = json.loads(c.js(subs) or "null") or sp         # as recorded by now
+        at = (t0 or [0])[0]
+        ask = ("VG.raw('GET', '/record/init?camera=1&stream=auto&at=%s').then(r => r.ok ? r.headers.get('X-Vigil-Stream') : 'HTTP ' + r.status)")
+        on_main = c.js(ask % at) if at else None
+        on_sub = c.js(ask % ("%.3f" % ((sp[-1][0] + sp[-1][1]) / 2))) if sp else None     # its middle: the times are to the ms
+        check(on_main == "main" or (sp and any(a <= at < b for a, b in sp) and on_main == "sub"),
+              "browser: record/init stream=auto at the time played: CAM1's main stream (%s)" % on_main)
+        check(on_sub == "sub", "browser: ... at its sub-stream's span: the sub-stream (%s)" % on_sub)
+        # played on into it: the main stream's fragments end where the
+        # sub-stream's video starts (a new init there), and from there on
+        # the sub-stream's, and after it the main stream's again
+        frag = ("VG.raw('GET', '/record/fragments?camera=1&stream=auto&count=64&from=%s%s').then(r => JSON.stringify(r.ok ?"
+                " [r.headers.get('X-Vigil-Stream'), +r.headers.get('X-Vigil-Next'), r.headers.get('X-Vigil-Format-Change')] : r.status))")
+        walk, nx = [], ("%.3f" % (sp[-1][0] - 5)) if sp else None
+        for i in range(12 if nx else 0):
+            # on (cont=1), or from a new init (a player's play there): from the fragment holding it
+            v = json.loads(c.js(frag % (nx, "&cont=1" if i and walk[-1][2] != "1" else "")) or "null")
+            walk.append(v)
+            if not isinstance(v, list) or not v[1]:
+                break
+            if v[2] == "1" and len([w for w in walk if isinstance(w, list) and w[2] == "1"]) >= 2:
+                break
+            nx = "%.3f" % v[1]
+        kinds = [w[0] for w in walk if isinstance(w, list)]
+        check(sp and "sub" in kinds and kinds[0] == "main" and kinds.index("sub") > 0 and
+              all(isinstance(w, list) for w in walk) and walk[kinds.index("sub") - 1][2] == "1" and
+              sp[-1][0] - 0.001 <= walk[kinds.index("sub") - 1][1] <= sp[-1][0] + 0.002,
+              "browser: record/fragments stream=auto played on: main, a new init where the sub-stream starts, then it (%s)" % walk)
         c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
         check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
         # Paused, a camera taken out: the one left stays paused (Pause is the page's)

@@ -206,8 +206,11 @@
   // software decoder's canvas, from a time, at the page's speed. Its own
   // measures (pictures a second, GOP, bytes a second, what the decoder
   // keeps up with) choose every picture or keyframes, as one camera did.
-  // o: { speed() -> S, stream() -> 'main' | 'sub', paused() -> the page's
-  // Pause, mode(m), say(text) }
+  // o: { speed() -> S, stream() -> 'main' | 'sub' | 'auto', paused() -> the
+  // page's Pause, mode(m), say(text) }. Auto is the recorder's (stream=auto,
+  // docs/api.md): the sub-stream where it has video, else the main one; the
+  // recorder says which (X-Vigil-Stream) and where the other takes over (a
+  // format change there: a new init segment).
   function Tile(cam, holder, o) {
     const T = { cam, holder };
     const video = h('video', { muted: true, playsInline: true, controls: false });
@@ -221,18 +224,23 @@
     // the re-timing k (MSE: the fragments' times divided by k so that the
     // browser's playbackRate stays within MSE_RATE_MAX; the clock is
     // base + currentTime * k).
-    let cur = { stream: 'main', keys: false, k: 1 };
+    let cur = { pref: 'main', stream: 'main', keys: false, k: 1 };
     const meas = { main: fresh(), sub: fresh(), bw: Infinity };
     let lag = null, playGen = 0, ms = null, sb = null, base = 0, next = null, busyGen = -1, stop = false, startT = 0, vidT = null;
     // The camera's video starts after the time asked (it recorded later):
     // the tile shows that and waits, out of the clock, until the page's
     // clock comes to it (wake).
     let waitFrom = null, firstAt = 0;
+    // A new init segment from this time (another format, or Auto's other
+    // stream), taken when the picture gets there, not when the reading
+    // ahead does.
+    let pend = null;
     const say = (t) => { msg.textContent = t; };
     function reset() {
       ++playGen;
       stop = true;
       waitFrom = null;
+      pend = null;
       if (soft) { soft.destroy(); soft = null; }
       if (ms && ms.readyState === 'open') { try { ms.endOfStream(); } catch (e) { /* closed */ } }
       ms = sb = null;
@@ -240,12 +248,13 @@
       if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
     }
     function choose(S) {
-      const x = o.stream(), m = meas[x];
+      // Auto: measured on the stream it played last (the sub-stream at first)
+      const pref = o.stream(), x = pref !== 'auto' ? pref : cur.pref === 'auto' ? cur.stream : 'sub', m = meas[x];
       const fit = S * m.fps <= m.cap && (!m.bps || S * m.bps <= meas.bw * 0.8);
       const keys = S > 2 && ((m.gop > 0 && S / m.gop >= KEYS_SMOOTH) || !fit);
-      return { stream: x, keys, k: 1 };
+      return { pref, stream: x, keys, k: 1 };
     }
-    const sameMode = (a, b) => a.stream === b.stream && a.keys === b.keys;
+    const sameMode = (a, b) => a.pref === b.pref && a.keys === b.keys;
     const player = () => soft || video;
     const recNow = () => base + (soft ? soft.currentTime : video.currentTime * cur.k);
     function learn(x, u, vid, ms_) {
@@ -327,13 +336,14 @@
       const S = o.speed();
       cur = choose(S);
       cur.k = Math.max(1, S / MSE_RATE_MAX);
-      meas[cur.stream].lastKey = -1;            /* from elsewhere: no GOP across the seek */
       // The sound only where the pictures are neither keyframes only nor
       // re-timed: it would not go with them (it is never heard but at 1x).
       const noAudio = cur.keys || cur.k > 1;
-      const r = await VG.raw('GET', '/record/init?camera=' + cam + '&stream=' + cur.stream + '&at=' + t + (noAudio ? '&audio=0' : ''));
+      const r = await VG.raw('GET', '/record/init?camera=' + cam + '&stream=' + cur.pref + '&at=' + t + (noAudio ? '&audio=0' : ''));
       if (my !== playGen) return;
       if (!r || !r.ok) { say(r ? (r.status === 404 ? 'No recording from here' : 'No video there (' + r.status + ')') : 'The recorder does not answer'); return; }
+      cur.stream = r.headers.get('X-Vigil-Stream') || cur.stream;     /* Auto: the one it plays from t */
+      meas[cur.stream].lastKey = -1;            /* from elsewhere: no GOP across the seek */
       const codecs = r.headers.get('X-Vigil-Codecs') || '';
       // stretched, fitted or covering as the recorder's player (app.js,
       // VG.aspectFix): a sub-stream at its main stream's shape, the recorder
@@ -418,10 +428,18 @@
         const S = o.speed();
         const count = Math.min(64, Math.max(8, Math.ceil(S * (cur.keys ? 1 : 2) / (meas[cur.stream].gop || 2))));
         const t0 = performance.now();
-        const r = await VG.raw('GET', '/record/fragments?camera=' + cam + '&stream=' + cur.stream +
+        const r = await VG.raw('GET', '/record/fragments?camera=' + cam + '&stream=' + (cur.pref === 'auto' ? 'auto' : cur.stream) +
           (cur.keys ? '&keys=1' : '') + '&count=' + count + (cur.keys || cur.k > 1 ? '&audio=0' : '') + q + (base ? '&base=' + base : ''));
         if (my !== playGen) return;
         if (!r || !r.ok) { if (first) say('No recording'); next = null; return; }
+        const xs = r.headers.get('X-Vigil-Stream');
+        if (xs && xs !== cur.stream) {
+          // Auto: the other stream's from here (recorded meanwhile): its init first
+          const t = first ? startT : Number(next);
+          next = null;
+          setTimeout(() => { if (!stop && my === playGen) play(t); }, 0);
+          return;
+        }
         base = Number(r.headers.get('X-Vigil-Base')) || base;
         if (first) firstAt = Number(r.headers.get('X-Vigil-Start')) || 0;
         next = r.headers.get('X-Vigil-Next');
@@ -434,9 +452,10 @@
           else { retime(u, cur.k); await append(buf); }
         }
         if (r.headers.get('X-Vigil-Format-Change') === '1' && next) {
-          // another size or codec from here: a new init segment
+          // another size or codec from here (Auto: the other stream): a
+          // new init segment, on from there (never where this one began)
           const t = Number(next);
-          setTimeout(() => { if (!stop) play(t); }, 0);
+          if (t > startT) pend = t;
           next = null;
         }
         const b = video.buffered;
@@ -475,6 +494,8 @@
         for (let i = 0; i + 1 < b.length; ++i)
           if (video.currentTime >= b.end(i) - 0.3 && video.currentTime < b.start(i + 1)) { video.currentTime = b.start(i + 1); break; }
       const end = base + (soft ? soft.end : b.length ? b.end(b.length - 1) * cur.k : 0);
+      // the picture at the new format's time, or at the end of what came before it
+      if (pend != null && (t >= pend - 0.05 || end - t < 0.25)) { const x = pend; pend = null; play(x); return; }
       if (next && end - t < (S === 1 ? AHEAD : Math.max(AHEAD, (cur.keys ? 10 : 4) * S))) more(false);
       judge(end);
     }
@@ -583,21 +604,18 @@
 
     // ---- the tiles ----
     let tiles = [];
-    // The days with a sub-stream, a month and camera at a time ('2026-12/3'
-    // -> Set of days), as read; Auto looks up the day played, not the month shown.
-    const subKnown = new Map();
-    async function subsFor(ym, cams) {
-      await Promise.all(cams.filter((c) => !subKnown.has(ym + '/' + c)).map(async (c) => {
-        const b = await VG.api('GET', '/record/days?camera=' + c + '&stream=sub&month=' + ym);
-        subKnown.set(ym + '/' + c, new Set(b.ok ? b.data.days : []));
-      }));
-    }
     const curT = () => tiles[curI] || tiles[0];
     const curCam = () => (curT() ? curT().cam : (sel[0] || {}).cam);
-    // Auto: the sub-stream when more than one camera plays and it was
-    // recorded that day (a quarter of the picture each), else the main.
-    const streamOf = (s) => (s.pref === 'main' ? 'main' : s.pref === 'sub' ? 'sub'
-      : sel.length < 2 ? 'main' : (subKnown.get(day.slice(0, 7) + '/' + s.cam) || new Set()).has(Number(day.slice(8))) ? 'sub' : 'main');
+    // Auto, when more than one camera plays: the recorder's choice at each
+    // time, the sub-stream where it has video (a quarter of the picture
+    // each), else the main one; with one camera the main.
+    const streamOf = (s) => (s.pref === 'main' ? 'main' : s.pref === 'sub' ? 'sub' : sel.length < 2 ? 'main' : 'auto');
+    // The chosen tile's stream as it plays now (Auto: the one at the clock),
+    // for the files, a download, the clip.
+    const curStream = () => {
+      const x = streamOf(sel[curI] || { pref: 'main' }), t = tiles[curI];
+      return x !== 'auto' ? x : t ? t.stream() : 'main';
+    };
     // The clock: the chosen tile's while its video moves, else another's
     // that does (the chosen one at its video's end, or at a gap); a tile
     // whose clock has not moved for 1.5 s while playing has stalled.
@@ -699,7 +717,6 @@
           VG.api('GET', '/record/days?camera=' + s.cam + '&stream=sub&month=' + ym)]);
         if (!a.ok) err = a;
         const sub = new Set(b.ok ? b.data.days : []);
-        subKnown.set(ym + '/' + s.cam, sub);                // read again: the latest
         if (s.pref !== 'sub') for (const d of (a.ok ? a.data.days : [])) has.add(d);
         if (s.pref === 'sub' || (s.pref === 'auto' && cams.length > 1)) for (const d of sub) has.add(d);
       }
@@ -771,9 +788,6 @@
     async function loadDay() {
       const my = ++dayGen, d0 = new Date(day + 'T00:00').getTime() / 1000, cams = sel.slice();
       dayStart = d0;
-      // which stream Auto plays that day is known before the tracks and the tiles ask
-      await subsFor(day.slice(0, 7), cams.map((s) => s.cam));
-      if (my !== dayGen || closed) return false;
       const out = {};
       let err = null;
       await Promise.all(cams.map(async (s) => {
@@ -792,12 +806,15 @@
       loadSegs();
       return true;
     }
-    // The chosen tile's camera's segments, as a recorder lists its files.
+    // The chosen tile's camera's segments, as a recorder lists its files
+    // (of the stream it plays: Auto's at the clock, again when that changes).
+    let segsStream = '';
     async function loadSegs() {
       const my = ++segsGen, s = sel[curI];
       segs.textContent = '';
       if (!s) return;
-      const q = 'camera=' + s.cam + '&stream=' + streamOf(s);
+      segsStream = curStream();
+      const q = 'camera=' + s.cam + '&stream=' + segsStream;
       const r = await VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400));
       if (my !== segsGen || !r.ok || !r.data.segments.length) return;
       const len = (x0) => { const x = Math.round(x0); return Math.floor(x / 3600) + ':' + pad(Math.floor(x / 60) % 60) + ':' + pad(x % 60); };
@@ -845,6 +862,7 @@
         else if (!was || Math.abs(now - was.t) > 0.05 || t.paused()) moved.set(t, { t: now, w: wall });
         t.holder.dataset.t = now == null ? '' : now.toFixed(2);       // for a look, and the tests
       }
+      if (curT() && sel[curI] && curStream() !== segsStream) loadSegs();
       const m = master();
       playBtn.textContent = '';
       playBtn.appendChild(icon(pagePaused || !m ? 'play' : 'pause'));
@@ -895,7 +913,7 @@
       e.preventDefault();
       const m = curT(), sp = spansBy[curCam()] || [];
       const t = m && m.active() ? Math.floor(m.recNow()) : (sp[0] ? Math.floor(sp[0].from) : dayStart);
-      location.href = '/api/v1/record/export.mp4?camera=' + curCam() + '&stream=' + (m && m.active() ? m.stream() : streamOf(sel[curI] || { pref: 'main' })) + '&from=' + t + '&to=' + (t + 600);
+      location.href = '/api/v1/record/export.mp4?camera=' + curCam() + '&stream=' + curStream() + '&from=' + t + '&to=' + (t + 600);
     };
     stream.onchange = () => {
       const s = sel[curI];
@@ -943,8 +961,9 @@
     clipBtn.onclick = () => {
       const m = master(), t = m ? Math.floor(m.recNow()) : null;
       if (t == null) { VG.toast('Play first: the clip starts and ends where it plays', 'bad'); return; }
-      const st = streamOf(sel[curI] || { pref: 'main' });
-      if (clip.a == null || clip.b != null || clip.cam !== curCam() || clip.stream !== st) { clip.a = t; clip.b = null; clip.cam = curCam(); clip.stream = st; } else clip.b = t;
+      const st = curStream();
+      // the clip's stream its start's (a change of Stream drops the clip)
+      if (clip.a == null || clip.b != null || clip.cam !== curCam()) { clip.a = t; clip.b = null; clip.cam = curCam(); clip.stream = st; } else clip.b = t;
       clipBtn.classList.toggle('on', clip.b == null);
       saveBtn.classList.toggle('hidden', clip.b == null);
       drawBar();
