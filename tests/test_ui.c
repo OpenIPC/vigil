@@ -368,12 +368,27 @@ static unsigned g_kbps0;
 /* CAM1 and CAM2 send sound (test_audio_selection). */
 static int g_fake_audio;
 
+/* CAM2's status and signal, when set (test_analog_tile: an analog input). */
+static int            g_an_set;
+static ui_ch_status_t g_an_status;
+static int            g_an_signal;
+static char           g_an_label[24];
+static unsigned       g_an_seq;
+
 static void fake_status_base(int idx, ui_chan_t *st);
 static void fake_status(int idx, ui_chan_t *st)
 {
     fake_status_base(idx, st);
     if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
     if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
+    if (g_an_set && idx == 1) {
+        st->status = st->main_status = g_an_status;
+        snprintf(st->state, sizeof st->state, "%s", g_an_status == UI_CH_NO_VIDEO ? "no signal" : "waiting for video");
+        st->live = g_an_status == UI_CH_LIVE;
+        st->signal = g_an_signal;
+        snprintf(st->sig_label, sizeof st->sig_label, "%s", g_an_label);
+        st->sig_seq = g_an_seq;
+    }
 }
 
 static void fake_status_base(int idx, ui_chan_t *st)
@@ -10826,6 +10841,83 @@ static void test_signal_plate(void)
     run(VG_DURATION_TOAST);
 }
 
+/* An analog input's tile (CAM2): never "Connecting...", "No video"
+ * without a camera's signal and nothing with one, whatever its encoder
+ * does; its format a moment in the middle when the signal comes or the
+ * format changes. An IP camera still connects. */
+static void an_set(ui_ch_status_t status, int signal, const char *label, unsigned seq)
+{
+    g_an_set = 1;
+    g_an_status = status;
+    g_an_signal = signal;
+    snprintf(g_an_label, sizeof g_an_label, "%s", label);
+    g_an_seq = seq;
+    run(300);
+}
+
+/* A visible label `text` in CAM2's tile (CAM3's error says "No video" too). */
+static lv_obj_t *in_cam2(const char *text)
+{
+    lv_obj_t *o;
+    for (int n = 0; (o = find_nth(lv_screen_active(), text, n)) != NULL; ++n) {
+        int x, y;
+        center_of(o, &x, &y);
+        const ui_rect_t *t = &g_tiles[1];
+        if (x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) return o;
+    }
+    return NULL;
+}
+
+static void test_analog_tile(void)
+{
+    run(VG_DURATION_TOAST);
+    CHECK(in_cam2("Connecting...") != NULL, "CAM2 an IP camera: Connecting...");
+    fake_analog(1);
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_UNKNOWN, "", 0);
+    CHECK(!in_cam2("Connecting...") && in_cam2("No video"), "analog, the capture starting, signal not known: No video");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 0);
+    CHECK(!in_cam2("Connecting...") && in_cam2("No video"), "analog, no signal: No video");
+    shot("live_analog_no_signal");
+
+    /* A camera plugged in: its encoder has no frame yet, the chip says a
+     * signal. Nothing but its format, a moment, in the tile's middle. */
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    lv_obj_t *f = in_cam2("1080P (AHD)");
+    CHECK(f && !in_cam2("Connecting...") && !in_cam2("No video"), "analog, a signal: no state, its format shown");
+    if (f) {
+        int x, y;
+        center_of(f, &x, &y);
+        CHECK(abs(x - g_tiles[1].x - g_tiles[1].w / 2) <= 2 && abs(y - g_tiles[1].y - g_tiles[1].h / 2) <= 2,
+              "the format in the middle of CAM2's tile (%d,%d)", x, y);
+    }
+    shot("live_analog_format");
+    an_set(UI_CH_LIVE, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    CHECK(in_cam2("1080P (AHD)") != NULL, "live: still shown, under 3 s");
+    run(3000);
+    CHECK(!in_cam2("1080P (AHD)") && !in_cam2("No video"), "gone after 3 s; nothing over the picture");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    CHECK(!in_cam2("No video") && !in_cam2("1080P (AHD)"), "the encoder late (no video for 5 s), a signal: nothing");
+
+    /* Another format: named again. */
+    an_set(UI_CH_LIVE, UI_SIGNAL_ON, "720P (TVI)", 8);
+    CHECK(in_cam2("720P (TVI)") != NULL, "a new format: shown");
+    shot("live_analog_format_change");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 8);
+    CHECK(in_cam2("No video") && !in_cam2("720P (TVI)"), "unplugged: No video, the format gone at once");
+    run(3000);
+
+    /* A platform that cannot tell: the picture arriving says. */
+    an_set(UI_CH_LIVE, UI_SIGNAL_UNKNOWN, "", 8);
+    CHECK(!in_cam2("No video") && !in_cam2("Connecting..."), "not known, live: nothing");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_UNKNOWN, "", 8);
+    CHECK(in_cam2("No video") != NULL, "not known, no video: No video");
+    g_an_set = 0;
+    fake_analog(0);
+    run(300);
+    CHECK(in_cam2("Connecting...") != NULL, "an IP camera again: Connecting...");
+    run(VG_DURATION_TOAST);
+}
+
 static void test_utc_color(void)
 {
     run(VG_DURATION_TOAST);
@@ -14583,6 +14675,7 @@ int main(int argc, char **argv)
     test_ptz();
     test_utc_color();
     test_signal_plate();
+    test_analog_tile();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

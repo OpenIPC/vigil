@@ -242,6 +242,9 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .tile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
              padding: 12px; color: var(--vg-color-text2); z-index: 1; font-size: 17px; }
 .tile .msg.warn { color: var(--vg-color-warn); } .tile .msg.bad { color: var(--vg-color-bad); }
+/* an analog input's format, a moment in the middle (live.js fmtPaint) */
+.tile .fmt { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1; font-size: 17px;
+             color: var(--vg-color-text); text-shadow: 0 0 2px #000, 0 0 2px #000; pointer-events: none; white-space: nowrap; }
 /* the tile's toolbar while the pointer is on it, at its top */
 .tile .btns { position: absolute; right: 6px; top: 6px; display: flex; gap: 4px; z-index: 3; opacity: 0;
               transition: opacity var(--vg-duration-fast); }

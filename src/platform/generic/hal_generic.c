@@ -262,16 +262,25 @@ void hal_cap_status(int in, hal_cap_status_t *st)
 {
     memset(st, 0, sizeof *st);
     if (in < 0 || in >= g_caps.capture) return;
-    char buf[CAP_MAX + 2] = "";
+    /* $VIGIL_GENERIC_SIGNAL: a line of a 1 or 0 per input (its signal),
+     * then a line per input of what the chip detects there ("AHD
+     * 1080P25"; none or empty: "test input"). */
+    char buf[CAP_MAX + 2] = "", fmt[64] = "";
     FILE *f = getenv("VIGIL_GENERIC_SIGNAL") ? fopen(getenv("VIGIL_GENERIC_SIGNAL"), "r") : NULL;
     if (f) {
         if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+        for (int i = 0; i <= in; ++i)
+            if (!fgets(fmt, sizeof fmt, f)) {
+                fmt[0] = 0;
+                break;
+            }
         fclose(f);
     }
+    fmt[strcspn(fmt, "\r\n")] = 0;
     st->known = 1;
     st->signal = (int)strlen(buf) <= in || buf[in] != '0';
     if (st->signal) {
-        snprintf(st->format, sizeof st->format, "test input");
+        snprintf(st->format, sizeof st->format, "%.23s", fmt[0] ? fmt : "test input");
         st->w = 640;
         st->h = 360;
     }

@@ -2761,6 +2761,69 @@ static void test_capture_tiles(void)
     CHECK(g_tile_clears[0] > clears && g_tile_at[0].w == 0, "capture: tile cleared at stop");
 }
 
+/* A local input's signal in the channel's status: whether a camera is on
+ * it, its format for people, and a signal_seq that moves when a signal
+ * comes (the first look too) or its format changes, not while it stays. */
+static int cap_sig_wait(channel_status_t *st, int sig, unsigned not_seq, const char *label)
+{
+    for (int i = 0; i < 40; ++i) {
+        channels_status(0, st);
+        if (st->signal == sig && st->signal_seq != not_seq && !strcmp(st->signal_label, label)) return 1;
+        usleep(100 * 1000);
+    }
+    return 0;
+}
+
+static void test_capture_signal(void)
+{
+    char lb[24];
+    static const char *const fmts[][2] = {
+        { "AHD 1080P25", "1080P (AHD)" }, { "TVI 720P30", "720P (TVI)" }, { "CVBS PAL 960H", "960H (CVBS)" },
+        { "CVBS NTSC D1", "D1 (CVBS)" }, { "AHD 5M12.5", "5MP (AHD)" }, { "TVI 3M18.75", "3MP (TVI)" },
+        { "AHD 1080N25", "1080N (AHD)" }, { "CVI 8M12.5", "8MP (CVI)" }, { "AHD 5M-N20", "5M-N (AHD)" },
+        { "test input", "test input" }, { "", "" },
+    };
+    for (size_t i = 0; i < sizeof fmts / sizeof fmts[0]; ++i) {
+        analog_format_label(fmts[i][0], lb, sizeof lb);
+        CHECK(!strcmp(lb, fmts[i][1]), "format label: '%s' -> '%s' ('%s')", fmts[i][0], fmts[i][1], lb);
+    }
+    analog_format_label("AHD 1080P25", lb, 6);
+    CHECK(!strcmp(lb, "1080P"), "format label: cut to its room ('%s')", lb);
+
+    vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 } };
+    channel_status_t st;
+    channels_status(1, &st);
+    CHECK(st.signal == CH_SIG_UNKNOWN && !st.signal_seq, "signal: none for a slot not running");
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "AHD 1080P25", .w = 1920, .h = 1080 };
+    channels_config_t cc = { .cams = { CAM("capture:0") }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, quad) == 0, "signal: start");
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, 0, "1080P (AHD)") && !strcmp(st.signal_format, "AHD 1080P25"),
+          "signal: there at start, its format named once (%d '%s' %u)", st.signal, st.signal_label, st.signal_seq);
+    unsigned seq = st.signal_seq;
+    usleep(1500 * 1000);
+    channels_status(0, &st);
+    CHECK(st.signal == CH_SIG_ON && st.signal_seq == seq, "signal: the same format, the same seq (%u)", st.signal_seq);
+
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "TVI 720P30", .w = 1280, .h = 720 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, seq, "720P (TVI)") && st.signal_seq > seq,
+          "signal: another format, a new seq (%u '%s')", st.signal_seq, st.signal_label);
+    seq = st.signal_seq;
+
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 0 };
+    CHECK(cap_sig_wait(&st, CH_SIG_NONE, 0, "") && st.signal_seq == seq && !st.signal_format[0],
+          "signal: gone, no format (%d %u)", st.signal, st.signal_seq);
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "TVI 720P30", .w = 1280, .h = 720 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, seq, "720P (TVI)"), "signal: back, the same format named again (%u)",
+          st.signal_seq);
+    seq = st.signal_seq;
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, 0, "") && st.signal_seq == seq,
+          "signal: a format not known (yet): nothing new to name (%u)", st.signal_seq);
+    g_cap_st = (hal_cap_status_t){ 0 };
+    CHECK(cap_sig_wait(&st, CH_SIG_UNKNOWN, 0, ""), "signal: a platform that cannot tell (%d)", st.signal);
+    channels_stop();
+}
+
 /* ---- channels: decoders only for the tiles on screen ------------------------------ */
 
 /* A NETIP camera on loopback: logs anyone in and streams a clip, one
@@ -7579,6 +7642,7 @@ int main(int argc, char **argv)
     test_hi_mmz();
     test_channel_tiles();
     test_capture_tiles();
+    test_capture_signal();
     test_channel_decode();
     test_channel_dec_refused();
     test_channel_kick_while_opening();

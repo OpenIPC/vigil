@@ -1556,7 +1556,8 @@ For example:
       "main_kbps": 4096, "sub_kbps": 0,
       "streams": [ { "codec": "H.265", "width": 1920, "height": 1080, "fps": 25 }, null ],
       "aspect": [ 16, 9 ],
-      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
+      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 },
+      "signal": null, "signal_format": "", "signal_label": "", "signal_seq": 0 }
   ]
 }
 ```
@@ -1577,7 +1578,14 @@ reports it, read about once a second (`hal_cap_status`): without a camera
 on the input, `status` is `no_video` and `state` "no signal", though the
 platform's encoder still sends (and records) its blank picture; with
 one, `main.state` is the format detected on it (`"AHD 720P25"`), and the
-events say `no signal` and `signal` as it goes and comes.
+events say `no signal` and `signal` as it goes and comes. `signal` says
+it on its own: `true`, `false`, or `null` (an IP camera, or a platform
+that cannot tell); `signal_format` is the format as the chip says it
+(`""` without a signal), `signal_label` the same for people
+(`"720P (AHD)"`: the Mode's class, then the kind), and `signal_seq` a
+number that moves whenever a signal comes, its format changes, or the
+channel first sees one (never back, never another channel's number): the
+live views name the format for 3 s then.
 
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera

@@ -99,6 +99,7 @@ static int cap_poll(source_t *s, au_emit_fn emit, void *user)
     cap_t *c = s->priv;
     hal_cap_status_t st;
     hal_cap_status(c->input, &st);
+    s->signal_known = st.known;
     s->no_signal = st.known && !st.signal;
     snprintf(s->signal, sizeof s->signal, "%s", st.known && st.signal ? st.format : "");
     pthread_mutex_lock(&c->lock);
@@ -134,7 +135,7 @@ static void cap_close(source_t *s)
         else hal_cap_stop(c->input);
     }
     c->started = 0;
-    s->no_signal = 0;
+    s->no_signal = s->signal_known = 0;
     s->signal[0] = 0;
     pthread_mutex_lock(&c->lock);
     while (c->n) {

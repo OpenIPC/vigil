@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "analog.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -63,6 +64,41 @@ int analog_signal_by_name(const char *name)
     for (int i = 0; name && i < HAL_SIGS; ++i)
         if (!strcmp(name, k_sig[i])) return i;
     return -1;
+}
+
+void analog_format_label(const char *format, char *out, size_t cap)
+{
+    static const char *const kinds[] = { "AHD", "TVI", "CVI", "CVBS" };
+    if (!cap) return;
+    out[0] = 0;
+    if (!format || !format[0]) return;
+    const char *p = format, *kind = NULL;
+    size_t n = strcspn(p, " ");
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i)
+        if (n == strlen(kinds[i]) && !strncmp(p, kinds[i], n)) kind = kinds[i];
+    if (!kind) {
+        snprintf(out, cap, "%s", format);
+        return;
+    }
+    p += n;
+    while (*p == ' ') ++p;
+    if (!strncmp(p, "PAL ", 4)) p += 4;
+    else if (!strncmp(p, "NTSC ", 5)) p += 5;
+    /* The class: the size without its rate ("1080P25": "1080P", "5M12.5":
+     * "5M", then "5MP" as the Mode says it); a size with no digits first
+     * ("D1") as it is. */
+    char cls[12];
+    size_t k = 0;
+    if (isdigit((unsigned char)*p)) {
+        while (isdigit((unsigned char)*p) && k + 1 < sizeof cls) cls[k++] = *p++;
+        while (*p && *p != ' ' && !isdigit((unsigned char)*p) && k + 1 < sizeof cls) cls[k++] = *p++;
+        if (k && cls[k - 1] == 'M' && k + 1 < sizeof cls) cls[k++] = 'P';
+    } else {
+        while (*p && *p != ' ' && k + 1 < sizeof cls) cls[k++] = *p++;
+    }
+    cls[k] = 0;
+    if (k) snprintf(out, cap, "%s (%s)", cls, kind);
+    else snprintf(out, cap, "%s", kind);
 }
 
 const char *analog_cmd_name(int c) { return c >= 0 && c < HAL_COAX_CMDS ? k_cmd[c] : "?"; }

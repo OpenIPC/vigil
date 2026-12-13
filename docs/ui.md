@@ -144,6 +144,33 @@ as if live, and the tile says why until the next picture comes:
 | `live`, but no decoder free | No decoder |
 | `empty`: no camera in this slot | a small "+" |
 
+An **analog input** (`protocol: capture`, CAM1..) never connects: a
+camera's signal is on it or not, as its decoder chip says
+(`hal_cap_status`, read about once a second, the status' `signal`). With
+a signal the tile says nothing over the picture, whatever its encoder does
+(the capture starting, "waiting for video", "no video for 5 s"); without
+one it says **No video**. Where the platform cannot tell (no chip status),
+the picture arriving says: live, nothing; otherwise No video. Disabled and
+an error ("no capture input") are said as for any channel.
+
+When an input's signal comes (a camera turned on or plugged in), its
+format changes, or the channel starts with a signal already there, the
+middle of its tile names the format for 3 s, white and outlined like the
+name: the picture's class as the Mode's table names it, then the kind of
+signal as the name's plate says it, `1080P (AHD)`, `720P (TVI)`,
+`960H (CVBS)`, `5MP (AHD)` (the rate and PAL/NTSC left out: the class and
+the kind are what tell one camera from another, and the label stays short
+in a small tile). It goes at once rather than fading (a translucent text
+over a colour-keyed hole would show the key), at once too if the signal
+goes, and gives way to any state the middle has to say. The core gives
+each such moment a number (`channel_status_t.signal_seq`); the live view
+watches every channel's, so a camera plugged in while its tile is on
+another page is not named later when that page comes up.
+
+![An analog input without a signal](../tests/ui/live_analog_no_signal.png)
+![A camera plugged in: its format a moment](../tests/ui/live_analog_format.png)
+![Another format](../tests/ui/live_analog_format_change.png)
+
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
 tile) opens the Channels page as the context menu's Channels opens it
