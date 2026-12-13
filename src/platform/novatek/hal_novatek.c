@@ -542,6 +542,22 @@ static HD_RESULT fb_dim(void)
     return r;
 }
 
+/* LCD310's outputs, HDMI and VGA, as DEV_CONFIG sets them (its homology),
+ * straight to the driver: LCD300_IOC_SET_DISPDEV on its video plane's frame
+ * buffer, which re-applies the mode to both encoders. HDAL has no
+ * parameter for it outside the set-up. */
+#define LCD300_IOC_SET_DISPDEV _IOW('g', 32, int)
+#define LCD300_HDMI 0x1
+#define LCD300_VGA  0x10
+static void lcd310_outputs(void)
+{
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    int d = LCD300_HDMI | LCD300_VGA;
+    if (fd < 0 || ioctl(fd, LCD300_IOC_SET_DISPDEV, &d) < 0)
+        fprintf(stderr, "novatek: HDMI and VGA outputs: %s\n", strerror(errno));
+    if (fd >= 0) close(fd);
+}
+
 static int display_init(int m)
 {
     HD_PATH_ID ctrl;
@@ -563,7 +579,11 @@ static int display_init(int m)
     nvr->mode.output_type = HD_COMMON_VIDEO_OUT_HDMI;
     nvr->mode.input_dim = md->dim;
     nvr->mode.output_mode.hdmi = md->hdmi;
-    nvr->homology = HD_COMMON_VIDEO_OUT_VGA;
+    /* A mask of outputs that show the same picture: bit 4 (1 << VGA), not
+     * VGA's number, whose bit (2) is MIPI DSI. With the number LCD310 drove
+     * HDMI alone and the VGA DAC stayed off, on LCD210 (an NT98321 board:
+     * no picture on VGA). */
+    nvr->homology = 1 << HD_COMMON_VIDEO_OUT_VGA;
     nvr->chip_state = 1;
     nvr->plane[0].max_w = md->w;
     nvr->plane[0].max_h = md->h;
@@ -584,7 +604,12 @@ static int display_init(int m)
         return -1;
     }
     r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_DEV_CONFIG, &dev);
-    if (r != HD_OK) fprintf(stderr, "novatek: display already set up (%d): kept\n", (int)r);
+    if (r != HD_OK) {
+        fprintf(stderr, "novatek: display already set up (%d): kept\n", (int)r);
+        /* the set-up is not redone, so its outputs are not either: a
+         * previous vigild's may have left VGA off (see homology above) */
+        lcd310_outputs();
+    }
     for (int i = 0; i < 2; ++i) {
         HD_FB_FMT f = { .fb_id = i, .fmt = i == 0 ? HD_VIDEO_PXLFMT_YUV420 : HD_VIDEO_PXLFMT_ARGB8888 };
         HD_FB_ENABLE e = { .fb_id = i, .enable = 1 };
