@@ -10,10 +10,9 @@
  * NT98332 silicon) and yunet.h decodes its twelve maps; the faces are
  * mapped back to the picture and those two crops found alike kept once.
  *
- * The model is loaded the way nvt_detect.c loads the detector's (one HDAL
- * allocation, the program relocated, FORMAT.md): face_net_load has the
- * shape of OpenIPC/vigil#88's nvt_net_load, which replaces it when that
- * lands. Where the file is comes from models_path (models.h): the user's
+ * The model is loaded and run as the detector's is, through nvt_net.h (one
+ * HDAL allocation, the program relocated, FORMAT.md). Where the file is
+ * comes from models_path (models.h): the user's
  * models directory, the recording disk's vigil-models, the firmware's.
  *
  * The whole-frame model (yunet-320x192) is not run: a face big enough to
@@ -34,6 +33,7 @@
 #include <time.h>
 
 #include "models.h"
+#include "nvt_net.h"
 #include "yunet.h"
 
 #define FACE_MODEL      "yunet-160x160.nvtm"
@@ -46,170 +46,14 @@
 #define FACE_CONF       0.5f                    /* the decode's floor; recdet holds each camera's own threshold */
 #define FACE_NMS        0.3f                    /* the reference's (yunet_eval.py) */
 #define FACE_US_DEFAULT 3600u                   /* a stage until measured: two persons, NUE2 and the CNN each */
-#define FACE_ARENA_MAX  (8u << 20)
 #define FACE_TAIL       512u                    /* the NUE2 list, past the arena */
-/* a file's most: its arena's contents and a relocation word per 4 bytes of
- * it, the tensors' table and headers besides */
-#define FACE_FILE_MAX   (2ull * FACE_ARENA_MAX + (64u << 10))
 #define FACE_RESERVE_KB 2048u                   /* the arena (1.0 MB), the list, the crop */
-
-/* ---- the model: face_net_load, the shape of #88's nvt_net_load ---- */
-
-typedef struct {
-    char     name[33];
-    uint32_t off;
-    unsigned c, h, w, bytes, flags;
-    float    scale;
-} fnet_tensor_t;
-
-#define FNET_MAX_T 16
-
-typedef struct {
-    int            nt;
-    fnet_tensor_t  t[FNET_MAX_T];
-    uint32_t       arena, prog_off, prog_size;
-    UINTPTR        pa;
-    uint8_t       *va;              /* cached: what the CPU writes */
-    const uint8_t *va_nc;           /* uncached: what the engines wrote, where it cannot be invalidated */
-    uint32_t       size, tail_off;
-} fnet_t;
-
-static uint32_t rd32(const uint8_t *p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
-
-static void face_net_free(fnet_t *n)
-{
-    if (n->va_nc) hd_common_mem_munmap((void *)n->va_nc, n->size);
-    if (n->va) hd_common_mem_free(n->pa, n->va);
-    memset(n, 0, sizeof *n);
-}
-
-/* `path` into one HDAL allocation named `who` with `tail` bytes past the
- * arena, relocated and flushed out. 0, or -1 saying why. */
-static int face_net_load(const char *path, uint32_t tail, const char *who, fnet_t *n)
-{
-    memset(n, 0, sizeof *n);
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    /* A plain file whose header is an NVTM v1's and whose length the arena
-     * can account for, before its length is allocated: whatever else lies
-     * in the models directory is refused without reading it all. */
-    struct stat st;
-    uint8_t hd[32];
-    if (fstat(fileno(f), &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 32 || fread(hd, 1, 32, f) != 32 ||
-        memcmp(hd, "NVTM", 4) || rd32(hd + 4) != 1) {
-        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
-        fclose(f);
-        return -1;
-    }
-    if (!rd32(hd + 8) || rd32(hd + 8) > FACE_ARENA_MAX || (unsigned long long)st.st_size > FACE_FILE_MAX) {
-        fprintf(stderr, "novatek: %s: %lld bytes, an arena of %u: refused\n", path, (long long)st.st_size, rd32(hd + 8));
-        fclose(f);
-        return -1;
-    }
-    long len = (long)st.st_size;
-    uint8_t *m = malloc((size_t)len);
-    if (!m || fseek(f, 0, SEEK_SET) != 0 || fread(m, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f);
-        free(m);
-        return -1;
-    }
-    fclose(f);
-    int rc = -1;
-    if (memcmp(m, "NVTM", 4) || rd32(m + 4) != 1) {
-        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
-        goto out;
-    }
-    n->arena = rd32(m + 8), n->prog_off = rd32(m + 12), n->prog_size = rd32(m + 16);
-    if (!n->arena || n->arena > FACE_ARENA_MAX || (uint64_t)n->prog_off + n->prog_size > n->arena) {
-        fprintf(stderr, "novatek: %s: arena of %u bytes refused\n", path, n->arena);
-        goto out;
-    }
-    uint32_t nt = rd32(m + 20), nb = rd32(m + 24), nr = rd32(m + 28);
-    size_t o = 32;
-    for (uint32_t i = 0; i < nt; ++i, o += 48) {
-        if (o + 48 > (size_t)len || n->nt == FNET_MAX_T) goto out;
-        fnet_tensor_t *t = &n->t[n->nt++];
-        memcpy(t->name, m + o, 32);
-        t->name[32] = 0;
-        t->off = rd32(m + o + 32);
-        t->c = m[o + 36] | m[o + 37] << 8;
-        t->h = m[o + 38] | m[o + 39] << 8;
-        t->w = m[o + 40] | m[o + 41] << 8;
-        t->bytes = m[o + 42];
-        t->flags = m[o + 43];
-        memcpy(&t->scale, m + o + 44, 4);
-        if ((uint64_t)t->off + (uint64_t)t->c * t->h * t->w * t->bytes > n->arena) goto out;
-    }
-    n->tail_off = (n->arena + 63u) & ~63u;
-    n->size = (n->tail_off + tail + 4095u) & ~4095u;
-    void *va = NULL;
-    if (hd_common_mem_alloc((char *)who, &n->pa, &va, n->size, DDR_ID0) != HD_OK || !va) {
-        fprintf(stderr, "novatek: no %u bytes of HDAL memory for %s\n", n->size, path);
-        n->pa = 0;
-        goto out;
-    }
-    n->va = va;
-    if ((uint64_t)n->pa + n->size > 0x100000000ull) {
-        fprintf(stderr, "novatek: %s's memory is above 4 GiB\n", path);
-        goto bad;
-    }
-    memset(n->va, 0, n->size);
-    for (uint32_t i = 0; i < nb; ++i) {
-        if (o + 8 > (size_t)len) goto bad;
-        uint32_t off = rd32(m + o), sz = rd32(m + o + 4);
-        o += 8;
-        if (o + sz > (size_t)len || (uint64_t)off + sz > n->arena) goto bad;
-        memcpy(n->va + off, m + o, sz);
-        o += (sz + 3) & ~3u;
-    }
-    for (uint32_t i = 0; i < nr; ++i, o += 4) {
-        if (o + 4 > (size_t)len) goto bad;
-        uint32_t e = rd32(m + o), off = e & 0x7fffffff;
-        if ((uint64_t)off + 8 > n->arena) goto bad;
-        if (e & 0x80000000u) {
-            uint64_t v;
-            memcpy(&v, n->va + off, 8);
-            v += (uint64_t)n->pa << 8;
-            memcpy(n->va + off, &v, 8);
-        } else {
-            uint32_t v;
-            memcpy(&v, n->va + off, 4);
-            v += (uint32_t)n->pa;
-            memcpy(n->va + off, &v, 4);
-        }
-    }
-    hd_common_mem_flush_cache(n->va, n->size);
-    n->va_nc = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, n->pa, n->size);
-    if (!n->va_nc) {
-        fprintf(stderr, "novatek: no uncached mapping of %s's memory\n", path);
-        goto bad;
-    }
-    rc = 0;
-    goto out;
-bad:
-    face_net_free(n);
-out:
-    free(m);
-    return rc;
-}
-
-static int fnet_find(const fnet_t *n, const char *name)
-{
-    for (int i = 0; i < n->nt; ++i)
-        if (!strcmp(n->t[i].name, name)) return i;
-    return -1;
-}
 
 /* ---- the face model in vigil ---- */
 
 static struct {
     int      loaded, failed;        /* failed: refused, no faces until vigild starts again */
-    fnet_t   net;
+    nvt_net_t   net;
     int      in;                    /* the input tensor */
     int      out[3][4];             /* per stride 8, 16, 32: cls, obj, bbox, kps */
     unsigned stage_us;              /* moving average, when it ran */
@@ -249,7 +93,7 @@ static void probe(void)
     if (!dir || !*dir) return;
     DIR *dd = opendir(dir);
     if (!dd) return;
-    const fnet_tensor_t *in = &g_f.net.t[g_f.in];
+    const nvt_tensor_t *in = &g_f.net.t[g_f.in];
     size_t bytes = 3u * FACE_IN * FACE_IN;
     for (struct dirent *e; (e = readdir(dd));) {
         size_t len = strlen(e->d_name);
@@ -296,17 +140,9 @@ static void dump_crop(int ch, int k, const uint8_t *nv21)
 /* The twelve maps as yunet.h reads them. */
 static void levels(yunet_level_t lv[3])
 {
-    uint32_t lo = g_f.net.arena, hi = 0;
-    for (int l = 0; l < 3; ++l)
-        for (int k = 0; k < 4; ++k) {
-            const fnet_tensor_t *t = &g_f.net.t[g_f.out[l][k]];
-            uint32_t end = t->off + t->c * t->h * t->w * t->bytes;
-            if (t->off < lo) lo = t->off;
-            if (end > hi) hi = end;
-        }
-    const uint8_t *ov = nvt_engine_out(g_f.net.va, g_f.net.va_nc, lo, hi);
+    const uint8_t *ov = nvt_net_outputs(&g_f.net);
     for (int l = 0; l < 3; ++l) {
-        const fnet_tensor_t *T[4];
+        const nvt_tensor_t *T[4];
         for (int k = 0; k < 4; ++k) T[k] = &g_f.net.t[g_f.out[l][k]];
         lv[l] = (yunet_level_t){ (const int16_t *)(ov + T[0]->off),
                                  (const int16_t *)(ov + T[1]->off),
@@ -323,7 +159,7 @@ static int face_load(void)
     if (g_f.failed) return -1;
     char path[MODELS_PATH + MODELS_FILE];
     if (face_model_path(path, sizeof path) < 0) return -1;     /* not there (yet): asked again next look */
-    if (face_net_load(path, FACE_TAIL, "vigil-face", &g_f.net) < 0) {
+    if (nvt_net_load(path, FACE_TAIL, "vigil-face", &g_f.net) < 0) {
         __atomic_store_n(&g_f.failed, 1, __ATOMIC_RELAXED);
         return -1;
     }
@@ -331,7 +167,7 @@ static int face_load(void)
      * twelve int16 maps out by name, each at the input's size over its stride */
     static const char *const kind[4] = { "cls", "obj", "bbox", "kps" };
     static const unsigned ch[4] = { 1, 1, 4, 10 };
-    const fnet_t *n = &g_f.net;
+    const nvt_net_t *n = &g_f.net;
     int ok = 0;
     for (int i = 0; i < n->nt; ++i)
         if (n->t[i].flags & 1) {
@@ -343,15 +179,15 @@ static int face_load(void)
         for (int k = 0; ok && k < 4; ++k) {
             char name[16];
             snprintf(name, sizeof name, "%s_%d", kind[k], 8 << l);
-            int t = fnet_find(n, name);
-            const fnet_tensor_t *T = t >= 0 ? &n->t[t] : NULL;
+            int t = nvt_net_named(n, name);
+            const nvt_tensor_t *T = t >= 0 ? &n->t[t] : NULL;
             ok = T && T->c == ch[k] && T->bytes == 2 && T->w == FACE_IN >> (3 + l) && T->h == FACE_IN >> (3 + l) &&
                  T->scale > 0 && isfinite(T->scale);
             g_f.out[l][k] = t;
         }
     if (!ok) {
         fprintf(stderr, "novatek: %s: not the 160x160 YuNet this expects\n", path);
-        face_net_free(&g_f.net);
+        nvt_net_free(&g_f.net);
         __atomic_store_n(&g_f.failed, 1, __ATOMIC_RELAXED);
         return -1;
     }
@@ -701,7 +537,7 @@ void nvt_face_shutdown(void)
     if (g_fout_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_fout_blk);
     g_fout_blk = HD_COMMON_MEM_VB_INVALID_BLK;
     if (g_f.loaded) {
-        face_net_free(&g_f.net);
+        nvt_net_free(&g_f.net);
         g_f.loaded = 0;
     }
 }

@@ -15,19 +15,17 @@
  * the CNN runs (15.3 ms measured on NT98332 silicon) and yolo.h decodes
  * its six output maps.
  *
- * The arena and the pictures come from the user pool, which hal_novatek's
+ * The network is loaded and run through nvt_net.h. The arena and the
+ * pictures come from the user pool, which hal_novatek's
  * pools_init makes larger by nvt_det_reserve_kb when there is a model.
  * Without the model file or the engine's device there is no detection
  * (hal_det_caps' kinds 0). */
 #define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,26 +35,8 @@
 #include "channel.h"
 #include "nvt_face.h"
 #include "nvt_hal.h"
+#include "nvt_net.h"
 #include "yolo.h"
-
-/* ---- the engine's user link-list commands (opennovatek kflow_ai_net_abi.h) ---- */
-
-#define AI_IOC_OPEN         _IOWR('M', 7, uint32_t)
-#define AI_IOC_SET_MODE     _IOWR('M', 10, uint32_t)
-#define AI_IOC_SET_LL       _IOWR('M', 12, uint32_t)
-#define AI_IOC_TRIGGER      _IOWR('M', 16, uint32_t)
-#define AI_IOC_SET_MAP_ADDR _IOWR('M', 19, uint32_t)
-#define AI_IOC_ENG_INIT     _IOWR('M', 21, uint32_t)
-
-typedef struct { uint32_t user_pa, user_va, kerl_pa, kerl_va, net_id; } ai_map_t;
-typedef struct { uint32_t mode, engine, net_id; } ai_mode_t;
-typedef struct { uint32_t mode, parm_addr, parm_size, eng; } ai_head_t;
-typedef struct { uint32_t p_head, head_cnt, engine, net_id; } ai_ll32_t;
-typedef struct { unsigned long long p_head; uint32_t head_cnt, engine, net_id, pad; } ai_ll64_t;
-typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_id; } ai_trig_t;
-
-#define ENG_CNN  0
-#define ENG_NUE2 2
 
 /* ---- sizes ---- */
 
@@ -71,7 +51,6 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 #define Q_BYTES         (2u << 20)              /* queued per channel, at most: past it, to the next keyframe */
 #define LOOK_US_DEFAULT 15300u                  /* until measured: NT98332, nvtnpu-models yolov8n */
 #define MODEL_NAME      "yolov8n.nvtm"
-#define ARENA_MAX       (64u << 20)
 #define DET_MIN_KB      (24u * 1024u)           /* the shared part (10.3 MB) and a 1080p channel (10.4 MB) */
 #ifndef VIGIL_MODELS_DIR
 #define VIGIL_MODELS_DIR "/usr/share/vigil/models"
@@ -83,37 +62,16 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 
 /* ---- the model ---- */
 
-typedef struct {
-    char     name[33];
-    uint32_t off;
-    unsigned c, h, w, bytes, flags;
-    float    scale;
-} tensor_t;
-
 static struct {
     int       loaded, failed;
     int       failed_for_good;      /* tried and refused: no detection until vigild starts again */
-    UINTPTR   pa;
-    uint8_t  *va;                   /* cached: what the CPU writes (cleaned before a run) */
-    const uint8_t *va_nc;           /* uncached: what the engines wrote, where it cannot be invalidated */
-    uint32_t  size;                 /* the allocation: arena, then the NUE2 list */
-    uint32_t  arena, prog_off, prog_size;
-    tensor_t  in, out[6];           /* p0b, p0c, p1b, p1c, p2b, p2c */
-    uint32_t  out_lo, out_hi;       /* the six outputs' span in the arena */
-    uint32_t  nue2_off;             /* the NUE2 list, past the arena */
-    int       fd;
+    nvt_net_t net;
+    const nvt_tensor_t *in, *out[6]; /* p0b, p0c, p1b, p1c, p2b, p2c */
     unsigned  look_us;
-} g_m = { .fd = -1 };
+} g_m;
 
 static pthread_mutex_t g_look_lock = PTHREAD_MUTEX_INITIALIZER;   /* the engines, the model */
 static unsigned long long g_busy_us, g_looks;
-
-static uint32_t rd32(const uint8_t *p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
 
 static long long now_us(void)
 {
@@ -187,7 +145,7 @@ static unsigned long long chan_bytes(vg_codec_t c, unsigned w, unsigned h)
  * the scaled picture, the face stage's. */
 static unsigned long long shared_bytes(void)
 {
-    return (unsigned long long)g_m.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
+    return (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
            ((unsigned long long)nvt_face_reserve_kb() << 10);
 }
 
@@ -199,51 +157,16 @@ static int model_load(void)
     g_m.failed = 1;
     char path[256];
     model_path(path, sizeof path);
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *m = len > 32 ? malloc((size_t)len) : NULL;
-    if (!m || fread(m, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f);
-        free(m);
-        return -1;
-    }
-    fclose(f);
-    int rc = -1;
-    if (memcmp(m, "NVTM", 4) || rd32(m + 4) != 1) {
-        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
-        goto out;
-    }
-    g_m.arena = rd32(m + 8), g_m.prog_off = rd32(m + 12), g_m.prog_size = rd32(m + 16);
-    /* a YOLOv8n arena is 7.8 MB: far past that the file is not one (and the
-     * sizes below must not wrap) */
-    if (!g_m.arena || g_m.arena > ARENA_MAX) {
-        fprintf(stderr, "novatek: %s: arena of %u bytes refused\n", path, g_m.arena);
-        goto out;
-    }
-    uint32_t nt = rd32(m + 20), nb = rd32(m + 24), nr = rd32(m + 28);
-    size_t o = 32;
+    /* the NUE2 list lives past the arena, in the same allocation */
+    if (nvt_net_load(path, 512, "vigil-det", &g_m.net) < 0) return -1;
+    const nvt_net_t *n = &g_m.net;
     int nin = 0, nout = 0;
-    for (uint32_t i = 0; i < nt; ++i, o += 48) {
-        if (o + 48 > (size_t)len) goto out;
-        tensor_t t;
-        memcpy(t.name, m + o, 32);
-        t.name[32] = 0;
-        t.off = rd32(m + o + 32);
-        t.c = m[o + 36] | m[o + 37] << 8;
-        t.h = m[o + 38] | m[o + 39] << 8;
-        t.w = m[o + 40] | m[o + 41] << 8;
-        t.bytes = m[o + 42];
-        t.flags = m[o + 43];
-        memcpy(&t.scale, m + o + 44, 4);
-        if ((uint64_t)t.off + (uint64_t)t.c * t.h * t.w * t.bytes > g_m.arena) goto out;
-        if (t.flags & 1) {
-            g_m.in = t;
+    for (int i = 0; i < n->nt; ++i) {
+        if (n->t[i].flags & NVT_T_INPUT) {
+            g_m.in = &n->t[i];
             ++nin;
         } else if (nout < 6) {
-            g_m.out[nout++] = t;
+            g_m.out[nout++] = &n->t[i];
         }
     }
     /* the network this file holds: 640x384 planar uint8 R, G, B in (flags 1 | 4), six maps out */
@@ -251,134 +174,25 @@ static int model_load(void)
      * 64 and a class map of 8 channels, int16, at the input's size over the stride */
     int shapes_ok = nout == 6;
     for (int l = 0; shapes_ok && l < 3; ++l) {
-        const tensor_t *b = &g_m.out[2 * l], *c = &g_m.out[2 * l + 1];
+        const nvt_tensor_t *b = g_m.out[2 * l], *c = g_m.out[2 * l + 1];
         unsigned st = 8u << l;
         shapes_ok = b->c == 64 && c->c == 8 && b->bytes == 2 && c->bytes == 2 && b->w == IN_W / st &&
                     b->h == IN_H / st && c->w == b->w && c->h == b->h && b->scale > 0 && c->scale > 0;
     }
-    if (nin != 1 || !shapes_ok || g_m.in.c != 3 || g_m.in.w != IN_W || g_m.in.h != IN_H || g_m.in.bytes != 1 ||
-        !(g_m.in.flags & 4) || (uint64_t)g_m.prog_off + g_m.prog_size > g_m.arena) {
+    if (nin != 1 || !shapes_ok || g_m.in->c != 3 || g_m.in->w != IN_W || g_m.in->h != IN_H || g_m.in->bytes != 1 ||
+        !(g_m.in->flags & NVT_T_IMAGE)) {
         fprintf(stderr, "novatek: %s: not the 640x384 YOLOv8n this expects\n", path);
-        goto out;
+        nvt_net_free(&g_m.net);
+        return -1;
     }
-    g_m.out_lo = g_m.arena, g_m.out_hi = 0;
-    for (int i = 0; i < 6; ++i) {
-        uint32_t end = g_m.out[i].off + g_m.out[i].c * g_m.out[i].h * g_m.out[i].w * g_m.out[i].bytes;
-        if (g_m.out[i].off < g_m.out_lo) g_m.out_lo = g_m.out[i].off;
-        if (end > g_m.out_hi) g_m.out_hi = end;
-    }
-    g_m.nue2_off = (g_m.arena + 63u) & ~63u;
-    g_m.size = (g_m.nue2_off + 512u + 4095u) & ~4095u;
-    void *va = NULL;
-    if (hd_common_mem_alloc("vigil-det", &g_m.pa, &va, g_m.size, DDR_ID0) != HD_OK || !va) {
-        fprintf(stderr, "novatek: no %u bytes of HDAL memory for the detection model\n", g_m.size);
-        goto out;
-    }
-    if ((uint64_t)g_m.pa + g_m.size > 0x100000000ull) {
-        /* the relocations and the engines' list addresses are 32-bit */
-        fprintf(stderr, "novatek: the detection model's memory is above 4 GiB\n");
-        hd_common_mem_free(g_m.pa, va);
-        goto out;
-    }
-    g_m.va = va;
-    memset(g_m.va, 0, g_m.size);
-    for (uint32_t i = 0; i < nb; ++i) {
-        if (o + 8 > (size_t)len) goto bad;
-        uint32_t off = rd32(m + o), sz = rd32(m + o + 4);
-        o += 8;
-        if (o + sz > (size_t)len || (uint64_t)off + sz > g_m.arena) goto bad;
-        memcpy(g_m.va + off, m + o, sz);
-        o += (sz + 3) & ~3u;
-    }
-    for (uint32_t i = 0; i < nr; ++i, o += 4) {
-        if (o + 4 > (size_t)len) goto bad;
-        uint32_t e = rd32(m + o), off = e & 0x7fffffff;
-        if ((uint64_t)off + 8 > g_m.arena) goto bad;
-        if (e & 0x80000000u) {          /* a jump: its address at bit 8 of the 64-bit command */
-            uint64_t v;
-            memcpy(&v, g_m.va + off, 8);
-            v += (uint64_t)g_m.pa << 8;
-            memcpy(g_m.va + off, &v, 8);
-        } else {                        /* an update: the low word is the address */
-            uint32_t v;
-            memcpy(&v, g_m.va + off, 4);
-            v += (uint32_t)g_m.pa;
-            memcpy(g_m.va + off, &v, 4);
-        }
-    }
-    hd_common_mem_flush_cache(g_m.va, g_m.size);
-    g_m.va_nc = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_m.pa, g_m.size);
-    if (!g_m.va_nc) {
-        fprintf(stderr, "novatek: no uncached mapping of the detection model's memory\n");
-        goto bad;
-    }
-    g_m.fd = open("/dev/nvt_ai_module0", O_RDWR | O_CLOEXEC);
-    if (g_m.fd < 0) {
-        fprintf(stderr, "novatek: /dev/nvt_ai_module0: %s\n", strerror(errno));
-        goto bad;
-    }
-    {
-        /* the program's addresses are physical (relocated); the heads' go
-         * through this mapping, the identity from 0: open_kdrv_ai refuses a
-         * head below the mapping's start, and the face model's allocation
-         * (nvt_face.c) may lie below the detector's */
-        ai_map_t map = { 0, 0, 0, 0, 0 };
-        uint32_t eng = ENG_CNN;
-        if (ioctl(g_m.fd, AI_IOC_SET_MAP_ADDR, &map) || ioctl(g_m.fd, AI_IOC_ENG_INIT, &eng) ||
-            ioctl(g_m.fd, AI_IOC_OPEN, &eng)) {
-            fprintf(stderr, "novatek: the engine's link-list commands: %s (open_kdrv_ai with them, "
-                            "OpenIPC/opennovatek#28)\n", strerror(errno));
-            goto bad;
-        }
+    if (nvt_engine_open() < 0) {
+        nvt_net_free(&g_m.net);
+        return -1;
     }
     __atomic_store_n(&g_m.look_us, LOOK_US_DEFAULT, __ATOMIC_RELAXED);
     __atomic_store_n(&g_m.loaded, 1, __ATOMIC_RELEASE);
     g_m.failed = 0;
-    fprintf(stderr, "novatek: detection model %s, %u bytes at %#lx\n", path, g_m.arena, (unsigned long)g_m.pa);
-    rc = 0;
-    goto out;
-bad:
-    if (g_m.fd >= 0) close(g_m.fd);
-    g_m.fd = -1;
-    if (g_m.va_nc) hd_common_mem_munmap((void *)g_m.va_nc, g_m.size);
-    g_m.va_nc = NULL;
-    hd_common_mem_free(g_m.pa, g_m.va);
-    g_m.va = NULL;
-out:
-    free(m);
-    return rc;
-}
-
-/* The outputs are read through the cached mapping, invalidated first: an
- * uncached read is slow on these CPUs (NA51068's Cortex-A9: 0.35 us an
- * int16, 13 ms for the detector's class maps alone, the YOLO decode 1.1 ms
- * from cached memory). The arena's lines around them hold nothing the CPU
- * wrote since its flush, so the span is widened to whole lines. */
-const uint8_t *nvt_engine_out(uint8_t *va, const uint8_t *va_nc, uint32_t lo, uint32_t hi)
-{
-    lo &= ~63u;
-    hi = (hi + 63u) & ~63u;
-    if (va && hi > lo && hd_common_mem_cache_sync(va + lo, hi - lo, HD_COMMON_MEM_DMA_FROM_DEVICE) == HD_OK)
-        return va;
-    return va_nc;
-}
-
-/* One list on engine `eng` from `head`'s program; blocks till its end
- * (nvt_face.h: the face stage runs its networks through it too). */
-int nvt_engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
-{
-    ai_mode_t mode = { 1, eng, 0 };
-    ai_head_t head = { 1, prog_pa, prog_size, eng };
-    ai_trig_t trig = { 0, 1000, 0, eng, 0 };
-    int r;
-    if (sizeof(void *) == 8) {
-        ai_ll64_t ll = { (uintptr_t)&head, 1, eng, 0, 0 };
-        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
-    } else {
-        ai_ll32_t ll = { (uint32_t)(uintptr_t)&head, 1, eng, 0 };
-        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
-    }
-    if (r || ioctl(g_m.fd, AI_IOC_TRIGGER, &trig)) return -1;
+    fprintf(stderr, "novatek: detection model %s, %u bytes at %#lx\n", path, n->arena, (unsigned long)n->pa);
     return 0;
 }
 
@@ -397,7 +211,7 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
 {
     uint64_t l[24];
     int n = 0;
-    uint32_t in = (uint32_t)g_m.pa + g_m.in.off, plane = IN_W * IN_H;
+    uint32_t in = (uint32_t)g_m.net.pa + g_m.in->off, plane = IN_W * IN_H;
     l[n++] = upd(0x008, (uint32_t)f->phy_addr[0]);
     l[n++] = upd(0x00C, (uint32_t)f->phy_addr[1]);
     l[n++] = upd(0x010, 0);
@@ -419,8 +233,8 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
     l[n++] = upd(0x05C, 0x00010001);
     l[n++] = upd(0x060, 0);
     l[n++] = 0;
-    memcpy(g_m.va + g_m.nue2_off, l, (size_t)n * 8);
-    hd_common_mem_flush_cache(g_m.va + g_m.nue2_off, (unsigned)n * 8);
+    memcpy(g_m.net.va + g_m.net.tail_off, l, (size_t)n * 8);
+    hd_common_mem_flush_cache(g_m.net.va + g_m.net.tail_off, (unsigned)n * 8);
 }
 
 /* ---- the detection decoders ---- */
@@ -908,13 +722,13 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     if (g_m.loaded && scale(&pic, &s) == 0) {
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
-        if (nvt_engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
-            nvt_engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
+        if (nvt_engine_run(NVT_ENG_NUE2, (uint32_t)g_m.net.pa + g_m.net.tail_off, 21 * 8) == 0 &&
+            nvt_engine_run(NVT_ENG_CNN, (uint32_t)g_m.net.pa + g_m.net.prog_off, g_m.net.prog_size) == 0) {
             (void)in_bytes;
             yolo_level_t lv[3];
-            const uint8_t *ov = nvt_engine_out(g_m.va, g_m.va_nc, g_m.out_lo, g_m.out_hi);
+            const uint8_t *ov = nvt_net_outputs(&g_m.net);
             for (int i = 0; i < 3; ++i) {
-                const tensor_t *b = &g_m.out[2 * i], *c = &g_m.out[2 * i + 1];
+                const nvt_tensor_t *b = g_m.out[2 * i], *c = g_m.out[2 * i + 1];
                 lv[i] = (yolo_level_t){ (const int16_t *)(ov + b->off), (const int16_t *)(ov + c->off),
                                         (int)b->w, (int)b->h, b->scale, c->scale };
             }
@@ -1014,12 +828,8 @@ void nvt_det_shutdown(void)
     if (g_out_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_out_blk);
     g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
     if (g_m.loaded) {
-        close(g_m.fd);
-        g_m.fd = -1;
-        if (g_m.va_nc) hd_common_mem_munmap((void *)g_m.va_nc, g_m.size);
-        g_m.va_nc = NULL;
-        hd_common_mem_free(g_m.pa, g_m.va);
-        g_m.va = NULL;
+        nvt_engine_close();
+        nvt_net_free(&g_m.net);
         g_m.loaded = 0;
     }
     pthread_mutex_unlock(&g_look_lock);
