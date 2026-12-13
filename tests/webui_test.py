@@ -721,7 +721,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.js("location.hash = %s" % json.dumps("#/settings/" + old))
             check(c.wait("location.hash === %s" % json.dumps("#/settings/" + new), 5),
                   "browser: %s, gone from the screen's menus, opens %s" % (old, new))
-        # Alarm, the screen's four pages (alarm.js)
+        # Alarm, the screen's five pages (alarm.js)
         c.js("location.hash = '#/alarm'")
         check(c.wait("location.hash === '#/settings/alarm/live' &&"
                      " [...document.querySelectorAll('.pane button')].some(b => /Acknowledge all/.test(b.textContent))", 10),
@@ -741,6 +741,30 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 0 and r.get("mail")
                                    for r in (file_config().get("alarm_rules") or [])), 8),
               "browser: Done, Save: every camera's Motion mails (alarm_rules)")
+        # Recorder events, on the generic platform's fake engine
+        # (VIGIL_FAKE_DETECT, set for this vigild): the engine's figures, a
+        # camera's Looks saved to cameras[].rec_detect.
+        c.js("location.hash = '#/settings/alarm/recorder'")
+        check(c.wait("document.querySelector('.set .pane').dataset.rendered === 'ok' &&"
+                     " /Engine: \\d+ % used now/.test(document.querySelector('.pane').textContent) &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Person')", 10),
+              "browser: Recorder events opens, the engine's figures and the recorder's events (%s)"
+              % c.js("(document.querySelector('.set .pane') || document.body).textContent.slice(0, 160)"))
+        c.js("(() => { const s = document.querySelector('.pane .acts select'); if (!s) return; s.value = '1'; s.dispatchEvent(new Event('change')); })()")
+        check(c.wait("(() => { const s = document.querySelectorAll('.pane .acts select');"
+                     " return s.length === 3 && !!s[1].offsetParent && s[1].value === 'off' && s[2].value === 'normal'; })()", 5),
+              "browser: Recorder events, CAM1 picked: its Looks (off) and Sensitivity")
+        c.js("(() => { const s = document.querySelectorAll('.pane .acts select')[1]; if (!s) return; s.value = 'high'; s.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'high,off')", 8),
+              "browser: Recorder events, CAM1's Looks High saved (cameras[].rec_detect)")
+        check(c.wait("(() => { const t = document.querySelector('.pane .acts span.muted, .pane .acts span.st-warn');"
+                     " return !!t && /Now|Not looking|Waiting/.test(t.textContent); })()", 8),
+              "browser: Recorder events, how CAM1 is looked at now")
+        c.js("(() => { const s = document.querySelectorAll('.pane .acts select')[1]; if (!s) return; s.value = 'off'; s.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'off,off')", 8),
+              "browser: Recorder events, CAM1 not looked at again")
         c.js("location.hash = '#/settings/alarm/system'")
         check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
                      " !document.querySelector('.pane select')", 10),
@@ -1072,7 +1096,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
                           ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
             "display": [("output", "Output"), ("osd", "OSD")],
-            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("system", "System alarms"), ("actions", "Actions")],
+            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
+                      ("system", "System alarms"), ("actions", "Actions")],
             "backup": [("search", "Search"), ("jobs", "Jobs")],
             "ai": [("detection", "Detection"), ("events", "Event search"), ("plates", "Licence plates"), ("stats", "Statistics")],
         }
@@ -1086,7 +1111,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 49 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 50 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
@@ -1137,7 +1162,9 @@ def main():
                               "--port", str(cam2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
     log_path = tmp + "/vigild.log"
     log = open(log_path, "w")
-    vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT)
+    # the generic platform's fake engine: Recorder events has one to show
+    vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, VIGIL_FAKE_DETECT="1"))
     try:
         run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
     except Exception as e:                  # noqa: BLE001 - a failure, with the log below
