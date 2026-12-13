@@ -188,7 +188,11 @@ static hal_run_mode_t    g_run;
 static struct {
     int on;
     int ch;
+    long long failed_ms;    /* its live view's last failure (cap_make), 0: none */
 } g_in[NVT_CAP_IN_MAX];
+/* Input in's camera changed (cap_resized, from afe_host's signal thread,
+ * which g_lock must not be taken under): its next start is tried at once. */
+static int g_in_changed[NVT_CAP_IN_MAX];
 static int      g_cap_up;   /* nvt_cap_up done, under g_lock */
 static unsigned g_cap_w, g_cap_h, g_cap_fps;
 
@@ -1595,6 +1599,12 @@ void hal_audio_in_close(void) {}
 
 #define CAP_LV_BUFS 4       /* a live view's capture pool keeps one of its count for the display */
 #define CAP_RETRY_MS 30000
+/* An input whose live view failed is tried again this long after, or as
+ * soon as its camera changes or the mode does: each try opens, binds and
+ * closes a display input, which re-lays the display, and every window
+ * went dark for half a second at the core's retries (every 18 s, chip 1's
+ * four inputs of an AHB8008R-LME-NVT failing to start). */
+#define CAP_REFUSE_MS 600000
 
 
 /* Input `in`'s live view into channel ch: videocap OUT(in, 0) -> videoproc
@@ -1693,6 +1703,7 @@ static struct {
 
 static void cap_resized(int in)
 {
+    __atomic_store_n(&g_in_changed[in], 1, __ATOMIC_RELAXED);
     pthread_mutex_lock(&g_rs.lock);
     g_rs.pending |= 1u << in;
     pthread_cond_signal(&g_rs.cond);
@@ -1809,6 +1820,9 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
         fprintf(stderr, "novatek: capture:%d refused: the mode has %d analog inputs\n", in, g_run.analog);
     } else if (g_in[in].on) {
         fprintf(stderr, "novatek: capture:%d is shown in CH%d already\n", in, g_in[in].ch + 1);
+    } else if (g_in[in].failed_ms && !__atomic_exchange_n(&g_in_changed[in], 0, __ATOMIC_RELAXED) &&
+               now_ms() - g_in[in].failed_ms < CAP_REFUSE_MS) {
+        /* failed before, nothing changed since: not again yet (CAP_REFUSE_MS) */
     } else if (cap_pipe_up() == 0) {
         chan_t *c = &g_ch[ch];
         if (c->open && !c->cap) {       /* a decoder (playback) has it: back when it closes */
@@ -1817,7 +1831,10 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
         } else {
             dec_teardown(ch);
             rc = cap_make(ch, in);
+            if (rc < 0) fprintf(stderr, "novatek: input %d: tried again in %d min, or when its camera changes\n",
+                                in + 1, CAP_REFUSE_MS / 60000);
         }
+        g_in[in].failed_ms = rc == 0 ? 0 : now_ms();
         if (rc == 0) {
             g_in[in].on = 1;
             g_in[in].ch = ch;
@@ -1888,6 +1905,7 @@ void hal_mode_set(const hal_run_mode_t *m)
     pthread_mutex_lock(&g_lock);
     g_run = *m;
     if (g_run.analog > NVT_CAP_IN_MAX) g_run.analog = NVT_CAP_IN_MAX;
+    for (int in = 0; in < NVT_CAP_IN_MAX; ++in) g_in[in].failed_ms = 0;     /* a new mode: all tried */
     pthread_mutex_unlock(&g_lock);
 }
 
