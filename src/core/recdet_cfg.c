@@ -177,17 +177,38 @@ static void rule_defaults(config_alarm_rule_t *r)
     }
 }
 
-/* Kind `t` on or off for camera ch: its own rule, made from the one in
- * force (or, switched on where there was none, a rule that does nothing
- * but list it, as the event was before). 0, or -1 with no room for it. */
-static int kind_set(vigil_config_t *c, int t, int ch, int on)
+/* Does the rule do anything when it goes off (alarm.c's actions)? */
+static int rule_acts(const config_alarm_rule_t *r)
+{
+    return r->popup || r->toast || r->buzzer || r->record || r->record_cameras[0] || r->snapshot || r->mail ||
+           r->center || r->telegram || r->hook[0] || r->ptz_camera;
+}
+
+/* What switching kind `t` on or off for camera ch takes: 0 nothing, 1 a
+ * rule of its own made, -1 not done here: a rule of its own that is off
+ * and has actions. The rate is the cameras' to write and a file loaded is
+ * no one's choice; arming what a rule does is the alarm rules' (system)
+ * alone, so neither switches such a rule on. */
+static int kind_need(const vigil_config_t *c, int t, int ch, int on)
 {
     int own, i = in_force(c, k_kinds[t].src, ch, &own);
     if (i >= 0 ? !c->alarm_rule[i].enabled == !on : !on) return 0;
+    if (on && own && rule_acts(&c->alarm_rule[i])) return -1;
+    return i < 0 || !own;
+}
+
+/* Kind `t` on or off for camera ch (kind_need said it can be): its own
+ * rule, made from the one in force when that does nothing more than it
+ * did, else (switched on where there was none, or from an every-camera
+ * rule that is off with actions) a rule that does nothing but list it, as
+ * the event was before. */
+static void kind_set(vigil_config_t *c, int t, int ch, int on)
+{
+    int own, i = in_force(c, k_kinds[t].src, ch, &own);
+    if (i >= 0 ? !c->alarm_rule[i].enabled == !on : !on) return;
     if (i < 0 || !own) {
-        if (c->n_alarm_rules >= ALARM_RULES_MAX) return -1;
         config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules];
-        if (i >= 0) {
+        if (i >= 0 && !(on && rule_acts(&c->alarm_rule[i]))) {
             *r = c->alarm_rule[i];
         } else {
             rule_defaults(r);
@@ -198,13 +219,22 @@ static int kind_set(vigil_config_t *c, int t, int ch, int on)
         i = c->n_alarm_rules++;
     }
     c->alarm_rule[i].enabled = on;
-    return 0;
 }
 
+/* The first n kinds on or off for camera ch, all of them or none: 0, -1
+ * no room for their rules, -2 a rule of its own with actions in the way
+ * (kind_need). A part done would leave some kinds on, and recdet would
+ * look for only those instead of all three. */
 static int kinds_set(vigil_config_t *c, int ch, int on, int n)
 {
-    for (int t = 0; t < n; ++t)
-        if (kind_set(c, t, ch, on) < 0) return -1;
+    int rows = 0;
+    for (int t = 0; t < n; ++t) {
+        int k = kind_need(c, t, ch, on);
+        if (k < 0) return -2;
+        rows += k;
+    }
+    if (c->n_alarm_rules + rows > ALARM_RULES_MAX) return -1;
+    for (int t = 0; t < n; ++t) kind_set(c, t, ch, on);
     return 0;
 }
 
@@ -232,8 +262,16 @@ int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_
              * file from before the kinds were switches, whose camera did
              * not look): the kinds go off with it. Else a kind just
              * switched on: the camera starts looking. */
-            if ((!old || (ro != RECDET_OFF && ko == kn)) && kinds_set(nc, ch, 0, N_KINDS) == 0) {
+            if (!old || (ro != RECDET_OFF && ko == kn)) {
+                if (kinds_set(nc, ch, 0, N_KINDS) < 0) {
+                    /* no room for its own rules: it does not look (the
+                     * rate is off), its switches stay as they are */
+                    note_add(note, cap, ch, "not looked at; no room for alarm rules to switch its kinds off");
+                    continue;
+                }
                 note_add(note, cap, ch, "not looked at: its switches off");
+            } else if (ro == RECDET_OFF && ko == kn) {
+                continue;               /* so already (no room above): as it was */
             } else {
                 snprintf(k->rec_detect, sizeof k->rec_detect, "normal");
                 note_add(note, cap, ch, "looked at, normal: a kind switched on");
@@ -246,12 +284,16 @@ int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_
             if (old && ko) {
                 snprintf(k->rec_detect, sizeof k->rec_detect, "off");
                 note_add(note, cap, ch, "not looked at: no kind switched on");
-            } else if (kinds_set(nc, ch, 1, N_FIRST) == 0) {
-                note_add(note, cap, ch, "looks for people, vehicles and animals, as it did");
             } else {
-                /* no room for its rules: recdet looks for all three still */
-                note_add(note, cap, ch, "looks for all three; no room for their alarm rules");
-                continue;
+                int rc = kinds_set(nc, ch, 1, N_FIRST);
+                if (rc < 0) {
+                    /* recdet looks for all three still (none on), and
+                     * nothing a rule does is armed by it */
+                    note_add(note, cap, ch, rc == -1 ? "looks for all three; no room for their alarm rules"
+                                                     : "looks for all three; its rules that are off stay off");
+                    continue;
+                }
+                note_add(note, cap, ch, "looks for people, vehicles and animals, as it did");
             }
             ++changed;
         }

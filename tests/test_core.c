@@ -2323,13 +2323,30 @@ static void test_recdet_sync(void)
     CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 2) == 0 && !c->alarm_rule[v1].enabled &&
               !strcmp(c->cameras[2].rec_detect, "off"), "CAM3 off: its vehicle switch off");
 
-    /* a rate written for a camera with no kind on: all three, rules of its
-     * own that only list the events (no rule was there before) */
+    /* a rate written for a camera with no kind on: all three. CAM2's own
+     * Person rule is off and puts a message on screen: a rate (the
+     * cameras' to write) does not arm it, nor the other kinds alone (one
+     * kind on would make recdet look for it only); recdet looks for all
+     * three by itself (none on) */
     *o = *c;
-    int n0 = c->n_alarm_rules;
+    int n0 = c->n_alarm_rules, own2 = -1;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 2 && !strcmp(c->alarm_rule[i].source, "rec_human")) own2 = i;
+    CHECK(own2 >= 0 && !c->alarm_rule[own2].enabled && c->alarm_rule[own2].toast, "CAM2's own Person rule: off, with a message");
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && recdet_kinds(c, 1) == 0 && c->n_alarm_rules == n0 &&
+              own2 >= 0 && !c->alarm_rule[own2].enabled && !strcmp(c->cameras[1].rec_detect, "motion") &&
+              strstr(note, "stay off"),
+          "CAM2 set to motion: its rule with actions stays off, no kind on alone (%s)", note);
+    /* the same rule without actions: switched on with the rest, rules of
+     * its own that only list the events (none was there before) */
+    if (own2 >= 0) c->alarm_rule[own2].toast = 0;
+    *o = *c;
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "off");
+    *o = *c;
     snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
     CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == (H | V | A) &&
-              !strcmp(c->cameras[1].rec_detect, "motion"), "CAM2 set to motion: looks for all three");
+              !strcmp(c->cameras[1].rec_detect, "motion"), "CAM2 set to motion: looks for all three (%s)", note);
     int quiet = 1;
     for (int i = n0; i < c->n_alarm_rules; ++i)
         if (c->alarm_rule[i].camera != 2 || c->alarm_rule[i].toast) quiet = 0;
@@ -2364,6 +2381,40 @@ static void test_recdet_sync(void)
     while (c->n_alarm_rules < ALARM_RULES_MAX) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
     CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "normal") &&
               strstr(note, "no room"), "no room for the rules: still normal (%s)", note);
+    /* room for one of the three: none made (Person alone would leave
+     * vehicles and animals unlooked for) */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    while (c->n_alarm_rules < ALARM_RULES_MAX - 1) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && recdet_kinds(c, 0) == 0 &&
+              c->n_alarm_rules == ALARM_RULES_MAX - 1 && strstr(note, "no room"),
+          "room for one rule of three: none made, all three looked for (%x %s)", recdet_kinds(c, 0), note);
+    /* full, every camera's Person on: CAM1 set to off stays off (its own
+     * rule cannot be made), and stays so on the next write */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    rule_add(c, "rec_human", 0, 1);
+    while (c->n_alarm_rules < ALARM_RULES_MAX) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    *o = *c;
+    snprintf(c->cameras[0].rec_detect, sizeof c->cameras[0].rec_detect, "off");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "off") && strstr(note, "no room"),
+          "full: CAM1 set to off is not looked at (%s, %s)", c->cameras[0].rec_detect, note);
+    *o = *c;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "off"),
+          "full: and stays off on the next write (%s)", c->cameras[0].rec_detect);
+    /* a file whose every-camera Person rule is off and mails: a camera
+     * that looked keeps looking, through a quiet rule of its own; the
+     * mailing rule stays off */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    int rm = rule_add(c, "rec_human", 0, 0);
+    c->alarm_rule[rm].mail = 1;
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 1 && recdet_kinds(c, 0) == (H | V | A) &&
+              !c->alarm_rule[rm].enabled, "loaded: the every-camera rule that mails stays off (%s)", note);
+    int armed = 0;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].enabled && (c->alarm_rule[i].mail || c->alarm_rule[i].toast)) armed = 1;
+    CHECK(!armed, "loaded: the rules switched on do nothing but list the events");
 
     /* Face, a kind like the others: switched on alone, the camera looks
      * (the person stage runs for it); its last switch off stops it; a rate

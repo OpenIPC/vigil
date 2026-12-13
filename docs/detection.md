@@ -29,8 +29,20 @@ the configuration store, so the screen, the web and the API alike):
 - `rec_detect: off` written while kinds are on switches them off (the
   camera's own rules, disabled);
 - a rate written for a camera with no kind on switches Person, Vehicle and
-  Animal on (not Face: it costs engine time of its own);
+  Animal on (not Face: it costs engine time of its own), all three or
+  none;
 - any other rate stays the one chosen.
+
+A rule this switches on never arms more than listing the event: a rate is
+the cameras' to write (`cameras` permission) and what a rule does is the
+alarm rules' (`system`). A kind switched on through a rate gets a rule of
+its own that only lists it, and where the camera's own rule for it is off
+with actions (a message, a mail, a recording, ...) nothing is switched on:
+the camera looks for all three anyway, as with no kind on, and the rule
+stays off until it is switched on in Alarm > Recorder events. Where the
+rules are full, nothing is half done either: none of the three, or (a rate
+set to `off`) the camera stops looking with its switches left as they
+are.
 
 A whole configuration (an import, a whole document) and a file loaded are
 put in step with themselves. A file from before the switches chose the
@@ -38,8 +50,8 @@ kinds:
 
 - a camera that looked (`rec_detect` not `off`) with no kind on keeps
   looking for all three: it gets rules of its own for them, which only list
-  the events, as they were (if the 64 rules are full, it still looks for all
-  three, without them);
+  the events, as they were (if the 64 rules are full, or its own rule for
+  one is off with actions, it still looks for all three, without them);
 - a camera that did not look but had a kind on (say every camera's Person)
   keeps not looking: those kinds are switched off for it.
 
