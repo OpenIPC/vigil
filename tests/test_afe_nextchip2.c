@@ -189,7 +189,7 @@ static void test_6168_init(void)
         CHECK(now(0x30, (uint8_t)(5 + ch), 0x58) == 0x47 && now(0x30, (uint8_t)(5 + ch), 0xB8) == 0xB8 &&
               now(0x30, 0, (uint8_t)(0x21 + 4 * ch)) == 0x82, "no-video ch%d", ch);
     CHECK(now(0x30, 0, 0x7A) == 0xFF && now(0x30, 0, 0x7B) == 0xFF, "background colour shown");
-    CHECK(now(0x30, 0, 0x78) == 0xAA && now(0x30, 0, 0x79) == 0xAA, "colour pattern (:255-261)");
+    CHECK(now(0x30, 0, 0x78) == 0x88 && now(0x30, 0, 0x79) == 0x88, "background black, not the colour bars");
 }
 
 static void test_6168_fmt(void)
