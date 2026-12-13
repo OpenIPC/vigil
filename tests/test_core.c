@@ -4109,6 +4109,59 @@ static void test_netip_server_proto(void)
     CHECK(e.n == 1 && e.au[0].codec == VG_CODEC_H264 && e.au[0].key && e.au[0].len == 9000 &&
           !memcmp(e.au[0].data, key, 9000), "H.264 read back as sent");
     for (int i = 0; i < e.n; ++i) free(e.data[i]);
+
+    /* A frame header inside a picture: OpenIPC majestic before
+     * OpenIPC/majestic#470 could send an audio frame between two of a
+     * picture's 8 KiB messages under CPU load. The source has no audio
+     * consumer here; what matters is the picture. */
+    {
+        enum { PIC = 20000 };
+        uint8_t *f = malloc(16 + PIC), am[8 + 600];
+        hl = netip_frame_head(f, 1, VG_CODEC_H265, 800, 448, 25, &t, PIC);
+        key[4] = 0x40;
+        memcpy(f + hl, key, PIC);
+        const size_t fl = hl + PIC;
+        memset(am, 0xD5, sizeof am);
+        memcpy(am, "\0\0\1\xFA\x0E\x02", 6);
+        /* an audio frame that fits its message, after the second chunk:
+         * taken out, the picture whole and not flagged */
+        memset(&e, 0, sizeof e);
+        am[6] = 320 & 255;
+        am[7] = 320 >> 8;
+        netip_media_feed(src, f, 8192, collect, &e);
+        netip_media_feed(src, f + 8192, 8192, collect, &e);
+        netip_media_feed(src, am, 8 + 320, collect, &e);
+        netip_media_feed(src, f + 16384, fl - 16384, collect, &e);
+        CHECK(e.n == 1 && e.au[0].key && e.au[0].len == PIC && !memcmp(e.au[0].data, key, PIC) &&
+                  !e.au[0].discont, "audio inside a picture: the picture whole (%d)", e.n);
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        /* cut by the next picture's header: the cut one dropped, the next
+         * flagged (au_norm then waits for a keyframe), the one after not */
+        memset(&e, 0, sizeof e);
+        netip_media_feed(src, f, 8192, collect, &e);
+        hl = netip_frame_head(head, 0, VG_CODEC_H265, 800, 448, 25, &t, 5000);
+        send_frame(src, head, hl, p, 5000, &e);
+        send_frame(src, head, hl, p, 5000, &e);
+        CHECK(e.n == 2 && !e.au[0].key && e.au[0].len == 5000 && e.au[0].discont && !e.au[1].discont,
+              "a cut picture dropped, the next flagged (%d)", e.n);
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        /* an audio frame longer than its message inside a picture: its rest
+         * cannot be told from the picture's, so the picture is given up,
+         * its leftovers skipped, and the next picture flagged */
+        memset(&e, 0, sizeof e);
+        am[6] = 600 & 255;
+        am[7] = 600 >> 8;
+        netip_media_feed(src, f, 8192, collect, &e);
+        netip_media_feed(src, am, 308, collect, &e);
+        netip_media_feed(src, am + 308, sizeof am - 308, collect, &e);
+        netip_media_feed(src, f + 8192, 8192, collect, &e);
+        netip_media_feed(src, f + 16384, fl - 16384, collect, &e);
+        CHECK(e.n == 0, "split audio inside a picture: the picture not emitted (%d)", e.n);
+        send_frame(src, head, hl, p, 5000, &e);
+        CHECK(e.n == 1 && e.au[0].len == 5000 && e.au[0].discont, "and the next picture flagged");
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        free(f);
+    }
     source_destroy(src);
     free(key);
     free(p);
