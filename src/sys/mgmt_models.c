@@ -16,6 +16,19 @@
 #include <unistd.h>
 
 #include <mbedtls/sha256.h>
+#include <mbedtls/version.h>
+
+/* mbedTLS 2 (Debian's and Ubuntu's 2.28, CI's) returns the steps' results
+ * from the _ret functions, the plain ones void; 3 renamed _ret to plain. */
+#if MBEDTLS_VERSION_MAJOR < 3
+#define sha256_starts mbedtls_sha256_starts_ret
+#define sha256_update mbedtls_sha256_update_ret
+#define sha256_finish mbedtls_sha256_finish_ret
+#else
+#define sha256_starts mbedtls_sha256_starts
+#define sha256_update mbedtls_sha256_update
+#define sha256_finish mbedtls_sha256_finish
+#endif
 
 #include "cJSON.h"
 #include "config.h"
@@ -285,10 +298,10 @@ static int sha256_file(const char *path, char out[65])
     mbedtls_sha256_init(&c);
     unsigned char buf[16384], h[32];
     size_t n;
-    int rc = mbedtls_sha256_starts(&c, 0);
-    while (!rc && (n = fread(buf, 1, sizeof buf, f)) > 0) rc = mbedtls_sha256_update(&c, buf, n);
+    int rc = sha256_starts(&c, 0);
+    while (!rc && (n = fread(buf, 1, sizeof buf, f)) > 0) rc = sha256_update(&c, buf, n);
     if (!rc && ferror(f)) rc = -1;
-    if (!rc) rc = mbedtls_sha256_finish(&c, h);
+    if (!rc) rc = sha256_finish(&c, h);
     mbedtls_sha256_free(&c);
     fclose(f);
     if (rc) return -1;
