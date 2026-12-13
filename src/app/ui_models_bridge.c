@@ -4,9 +4,11 @@
  * GET /api/v1/ai/models says, as C. */
 #include "ui_models_bridge.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "config.h"
@@ -85,6 +87,65 @@ out:
     free(inst);
 }
 
+/* The screen asks once a second from LVGL's thread; the answer walks the
+ * models directories (stat, statvfs, the manifests), and one of them may
+ * be an NFS share that stopped answering. So a thread of its own looks and
+ * the screen takes the last answer: it shows a share that hangs as one
+ * that has not answered yet, and its input and drawing go on. */
+static pthread_mutex_t g_scan_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_scan_cv = PTHREAD_COND_INITIALIZER;
+static ui_models_st_t  g_scan;               /* the last answer */
+static int             g_scan_have, g_scan_busy;
+
+static void *scan_main(void *arg)
+{
+    (void)arg;
+    ui_models_st_t *st = malloc(sizeof *st);
+    if (st) status_ui(st);
+    pthread_mutex_lock(&g_scan_mu);
+    if (st) {
+        g_scan = *st;
+        g_scan_have = 1;
+    }
+    g_scan_busy = 0;
+    pthread_cond_broadcast(&g_scan_cv);
+    pthread_mutex_unlock(&g_scan_mu);
+    free(st);
+    return NULL;
+}
+
+static void status_async(ui_models_st_t *out)
+{
+    pthread_mutex_lock(&g_scan_mu);
+    int started = 0;
+    if (!g_scan_busy) {
+        pthread_t th;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &at, scan_main, NULL) == 0) g_scan_busy = started = 1;
+        pthread_attr_destroy(&at);
+    }
+    /* the look just started is waited for a moment (the page's first, an
+     * action's outcome); one still running from before (a share that
+     * hangs) is not */
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 300 * 1000 * 1000;
+    if (ts.tv_nsec >= 1000000000) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000;
+    }
+    while (started && g_scan_busy && pthread_cond_timedwait(&g_scan_cv, &g_scan_mu, &ts) == 0) {}
+    if (g_scan_have) {
+        *out = g_scan;
+    } else {
+        memset(out, 0, sizeof *out);
+        snprintf(out->install_error, sizeof out->install_error, "the models directories have not answered yet");
+    }
+    pthread_mutex_unlock(&g_scan_mu);
+}
+
 static int set_ui(const char *path, const char *plates, char *err, size_t cap)
 {
     cJSON *o = cJSON_CreateObject();
@@ -105,7 +166,7 @@ static int set_ui(const char *path, const char *plates, char *err, size_t cap)
 }
 
 static const ui_models_t k_models = {
-    .status = status_ui,
+    .status = status_async,
     .check = mgmt_models_check,
     .download = mgmt_models_download,
     .cancel = mgmt_models_cancel,
