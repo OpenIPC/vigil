@@ -742,29 +742,63 @@ def browser(port, tmp, cfg_path, file_config, shots):
                                    for r in (file_config().get("alarm_rules") or [])), 8),
               "browser: Done, Save: every camera's Motion mails (alarm_rules)")
         # Recorder events, on the generic platform's fake engine
-        # (VIGIL_FAKE_DETECT, set for this vigild): the engine's figures, a
-        # camera's Looks saved to cameras[].rec_detect.
+        # (VIGIL_FAKE_DETECT, set for this vigild): the engine's figures; the
+        # cameras' table, each camera's rate beside its switches; a switch
+        # turns the camera's looking on (cameras[].rec_detect, the kinds it
+        # looks for, the engine's load follow), the last one off again; a
+        # kind's classes (cameras[].rec_ignore).
         c.js("location.hash = '#/settings/alarm/recorder'")
         check(c.wait("document.querySelector('.set .pane').dataset.rendered === 'ok' &&"
                      " /Engine: \\d+ % used now/.test(document.querySelector('.pane').textContent) &&"
                      " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Person')", 10),
               "browser: Recorder events opens, the engine's figures and the recorder's events (%s)"
               % c.js("(document.querySelector('.set .pane') || document.body).textContent.slice(0, 160)"))
-        c.js("(() => { const s = document.querySelector('.pane .acts select'); if (!s) return; s.value = '1'; s.dispatchEvent(new Event('change')); })()")
-        check(c.wait("(() => { const s = document.querySelectorAll('.pane .acts select');"
-                     " return s.length === 3 && !!s[1].offsetParent && s[1].value === 'off' && s[2].value === 'normal'; })()", 5),
-              "browser: Recorder events, CAM1 picked: its Looks (off) and Sensitivity")
-        c.js("(() => { const s = document.querySelectorAll('.pane .acts select')[1]; if (!s) return; s.value = 'high'; s.dispatchEvent(new Event('change'));"
-             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
-        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'high,off')", 8),
-              "browser: Recorder events, CAM1's Looks High saved (cameras[].rec_detect)")
-        check(c.wait("(() => { const t = document.querySelector('.pane .acts span.muted, .pane .acts span.st-warn');"
-                     " return !!t && /Now|Not looking|Waiting/.test(t.textContent); })()", 8),
+        row = "document.querySelector('.pane table.cams tr[data-cam=\"%d\"]')"
+        check(c.wait("(() => { const r = %s, r2 = %s; return !!r && !!r2 && r.querySelectorAll('input').length === 3 &&"
+                     " r.cells[4].textContent === 'Off' && r.querySelectorAll('select').length === 1; })()" % (row % 1, row % 2), 5),
+              "browser: Recorder events, every camera in the table: no kind on, Looks Off, its Sensitivity")
+        c.js("(() => { const i = %s.querySelector('input'); i.checked = true; i.dispatchEvent(new Event('change')); })()" % (row % 1))
+        check(c.wait("(() => { const s = %s.querySelectorAll('select'); return s.length === 2 && s[0].value === 'normal'; })()" % (row % 1), 5),
+              "browser: CAM1's Person switched on: it looks, Normal")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'normal,off')", 8),
+              "browser: saved, CAM1 looks (cameras[].rec_detect normal)")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct > 0 &&"
+                     " JSON.stringify(r.data.channels[0].kinds) === '[\"person\"]' && r.data.channels[0].rate === 'normal' &&"
+                     " !r.data.channels[1].kinds.length && r.data.classes.some(x => x.name === 'truck' && x.kind === 'vehicle'))", 8),
+              "browser: the engine plans for CAM1, for people only (%s)"
+              % c.js("VG.api('GET', '/ai/recorder').then(r => JSON.stringify(r.data).slice(0, 300))"))
+        check(c.wait("VG.api('GET', '/system/stats').then(r => r.ok && r.data.decoders.detection_pct > 0)", 15),
+              "browser: the detection engine works for it (Status: Detection engine %s %%)"
+              % c.js("VG.api('GET', '/system/stats').then(r => String(r.data.decoders.detection_pct))"))
+        check(c.wait("(() => { const t = %s.cells[6]; return !!t && /of 4 a second|Not looking|Waiting/.test(t.textContent); })()" % (row % 1), 8),
               "browser: Recorder events, how CAM1 is looked at now")
-        c.js("(() => { const s = document.querySelectorAll('.pane .acts select')[1]; if (!s) return; s.value = 'off'; s.dispatchEvent(new Event('change'));"
+        # its rate chosen in its row
+        c.js("(() => { const s = %s.querySelector('select'); s.value = 'high'; s.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'high,off')", 8),
+              "browser: CAM1's Looks High saved")
+        # Vehicle's classes, for every camera: no buses
+        c.js("[...document.querySelectorAll('.pane tr')].find(r => r.firstChild && /^Vehicle/.test(r.firstChild.textContent))"
+             ".querySelector('button').click()")
+        check(c.wait("[...document.querySelectorAll('.pane .panel .acts label')].map(l => l.textContent.trim()).join() === 'bicycle,car,motorcycle,bus,truck'", 5),
+              "browser: the Vehicle editor, its classes (%s)"
+              % c.js("[...document.querySelectorAll('.pane .panel .acts label')].map(l => l.textContent.trim()).join()"))
+        c.js("(() => { const l = [...document.querySelectorAll('.pane .panel .acts label')].find(l => l.textContent.trim() === 'bus');"
+             " const i = l.querySelector('input'); i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Done').click();"
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_ignore).join() === 'bus,bus')", 8),
+              "browser: every camera leaves out buses (cameras[].rec_ignore)")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Vehicle: bicycle, car, motorcycle, truck')", 5),
+              "browser: the list says the vehicles reported")
+        # the last kind off: not looked at, the engine's plan back to nothing
+        c.js("(() => { const i = %s.querySelector('input'); i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
         check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'off,off')", 8),
-              "browser: Recorder events, CAM1 not looked at again")
+              "browser: CAM1's Person off: not looked at again")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct === 0 && !r.data.channels[0].kinds.length)", 8),
+              "browser: the engine plans for nothing")
         c.js("location.hash = '#/settings/alarm/system'")
         check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
                      " !document.querySelector('.pane select')", 10),

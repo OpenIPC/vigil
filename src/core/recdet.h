@@ -4,12 +4,16 @@
  * (hal_detect.h), the recorder looks at the cameras itself and reports
  * people, vehicles and animals as the cameras' own events would be.
  *
- * Per camera (cameras[].rec_detect, rec_sensitivity) how often it looks:
- * low once a second, normal 4 times, high 8 times, motion 4 times while
- * the camera reports motion. The stream it looks at is the camera's
- * sub-stream (its main stream when it has none), taken through a stream
- * tap (stream_tap.h) and decoded by the platform on a decoder of its own,
- * so what the screen shows does not matter.
+ * Per camera, what it looks for: the kinds whose Recorder events rule
+ * (rec_human, rec_vehicle, rec_animal) is enabled for that camera, its
+ * own rule or every camera's; how often (cameras[].rec_detect): low once
+ * a second, normal 4 times, high 8 times, motion 4 times while the camera
+ * reports motion; how sure (rec_sensitivity). recdet_sync keeps the two
+ * in step: a camera looks exactly when one of its kinds is switched on.
+ * The stream it looks at is the camera's sub-stream (its main stream when
+ * it has none), taken through a stream tap (stream_tap.h) and decoded by
+ * the platform on a decoder of its own, so what the screen shows does not
+ * matter.
  *
  * One thread shares the engine: each camera earns looks at its rate and
  * the one owed most goes next, so when the cameras ask for more than the
@@ -35,6 +39,42 @@ int recdet_rate_looks(int r);
 /* The score a find needs at sensitivity "low" | "normal" | "high" (0..100). */
 int recdet_min_score(const char *sensitivity);
 
+/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL) camera `ch`
+ * (0-based) is looked at for: those whose rule in force is enabled. */
+unsigned recdet_kinds(const vigil_config_t *c, int ch);
+
+/* cameras[].rec_detect and Recorder events' rules in step, in `nc`, each
+ * camera compared with `old` (the settings before this write; NULL for a
+ * file loaded, or a whole configuration replaced):
+ *   - a kind switched on for a camera that does not look: it looks, at
+ *     normal;
+ *   - its last kind switched off: it does not look (off);
+ *   - looking set to off with its kinds left on: they go off (its own
+ *     rules, disabled);
+ *   - looking at some rate with no kind on (a file from before the kinds
+ *     were switches, or a rate written alone): all three kinds on (its
+ *     own rules; one made from nothing does nothing but list the event,
+ *     as it was);
+ *   - a loaded file's camera with kinds on that does not look: its kinds
+ *     off, so it goes on not looking.
+ * Another rate stays the one chosen. How many cameras changed; `note`
+ * says how (may be NULL). */
+int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_t cap);
+
+/* cameras[].rec_ignore, the classes (yolo_classes) a camera's kinds leave
+ * out: "bus,truck" a bit per class index; a name not in the table counts
+ * as none. */
+unsigned recdet_ignore_mask(const char *list);
+/* A find labelled `label` (its class's name) reported on a camera whose
+ * classes left out are `ignore`: 1, or 0. A label not in the table (a
+ * plate, another network's) is reported. */
+int recdet_class_reported(unsigned ignore, const char *label);
+/* The list of `mask`'s classes, in the table's order. */
+void recdet_ignore_text(unsigned mask, char *out, size_t cap);
+/* The setting's check (schema_check_fn): only the classes of a kind that
+ * has several (a vehicle's, an animal's), never every class of one. */
+int recdet_ignore_check(const char *value, char *msg, size_t cap);
+
 /* The configuration's new generation (main thread). */
 void recdet_apply(const vigil_config_t *c);
 
@@ -45,6 +85,7 @@ void recdet_stop(void);
 
 typedef struct {
     int      rate;                  /* RECDET_* asked for */
+    unsigned kinds;                 /* HAL_DET_* it looks for (0: none) */
     int      looking;               /* its stream is being decoded for detection */
     float    want_ps, got_ps;       /* looks a second asked for now and had (over the last seconds) */
     unsigned found;                 /* CH_EV_* it found in the last look */

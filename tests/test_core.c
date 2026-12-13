@@ -61,6 +61,7 @@
 #include "rec_place.h"
 #include "rec_sched.h"
 #include "rec_store.h"
+#include "recdet.h"
 #include "secret.h"
 #include "sha1.h"
 #include "tar.h"
@@ -2167,6 +2168,184 @@ static void test_config_file(void)
     free(raw);
 
     fs_rm_rf(dir);
+}
+
+/* Recorder events' switches choose what the recorder looks for, and
+ * cameras[].rec_detect follows them (recdet_sync): the derivation, every
+ * write's cases, and a file from before the switches chose the kinds. */
+static int rule_add(vigil_config_t *c, const char *src, int camera, int enabled)
+{
+    config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules];
+    memset(r, 0, sizeof *r);
+    snprintf(r->source, sizeof r->source, "%s", src);
+    r->camera = camera;
+    r->enabled = enabled;
+    r->toast = 1;
+    for (int d = 0; d < 7; ++d) memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
+    return c->n_alarm_rules++;
+}
+
+static void cam_set(vigil_config_t *c, int n, const char *rate)
+{
+    config_camera_t *k = &c->cameras[n];
+    snprintf(k->addr.protocol, sizeof k->addr.protocol, "rtsp");
+    snprintf(k->addr.host, sizeof k->addr.host, "10.0.0.%d", n + 2);
+    k->enabled = 1;
+    snprintf(k->rec_detect, sizeof k->rec_detect, "%s", rate);
+    if (c->n_cameras <= n) c->n_cameras = n + 1;
+}
+
+static void test_recdet_sync(void)
+{
+    enum { H = CH_EV_HUMAN, V = CH_EV_VEHICLE, A = CH_EV_ANIMAL };
+    vigil_config_t *two = calloc(2, sizeof *two);
+    if (!two) return;
+    vigil_config_t *o = &two[0], *c = &two[1];
+    config_defaults(c);
+    for (int i = 0; i < 3; ++i) cam_set(c, i, "off");
+    char note[400];
+
+    /* the kinds: the rule in force, the camera's own before every camera's */
+    CHECK(recdet_kinds(c, 0) == 0, "no rules: nothing looked for");
+    rule_add(c, "rec_human", 0, 1);
+    int v1 = rule_add(c, "rec_vehicle", 3, 1);
+    rule_add(c, "rec_human", 3, 0);
+    rule_add(c, "human", 2, 1);                 /* a camera's own event: not the recorder's */
+    CHECK(recdet_kinds(c, 0) == H && recdet_kinds(c, 1) == H && recdet_kinds(c, 2) == V,
+          "kinds from the rules in force: %x %x %x", recdet_kinds(c, 0), recdet_kinds(c, 1), recdet_kinds(c, 2));
+
+    /* a file loaded (old NULL): CAM1 and CAM2 have Person on (every
+     * camera's) but did not look: their kinds go off, they keep not
+     * looking; CAM3 looks for vehicles, at normal */
+    snprintf(c->cameras[2].rec_detect, sizeof c->cameras[2].rec_detect, "high");
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 2 && recdet_kinds(c, 0) == 0 && recdet_kinds(c, 1) == 0 &&
+              recdet_kinds(c, 2) == V && !strcmp(c->cameras[0].rec_detect, "off") &&
+              !strcmp(c->cameras[2].rec_detect, "high") && strstr(note, "CAM1"),
+          "loaded: switches on where nothing looked go off (%s)", note);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0, "in step: nothing more to do (%s)", note);
+    vigil_config_t fresh = *c;
+
+    /* a write switching Person on for CAM1: it looks, at normal */
+    *o = *c;
+    int i0 = -1;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 1 && !strcmp(c->alarm_rule[i].source, "rec_human")) i0 = i;
+    CHECK(i0 >= 0, "CAM1's own person rule, off");
+    if (i0 >= 0) c->alarm_rule[i0].enabled = 1;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              recdet_kinds(c, 0) == H, "Person on: CAM1 looks, normal (%s)", c->cameras[0].rec_detect);
+
+    /* its rate chosen stays when another kind goes on or off */
+    snprintf(c->cameras[0].rec_detect, sizeof c->cameras[0].rec_detect, "low");
+    *o = *c;
+    rule_add(c, "rec_animal", 1, 1);
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "low") &&
+              recdet_kinds(c, 0) == (H | A), "another kind: the rate stays low");
+
+    /* the last kind off: not looked at */
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 1) c->alarm_rule[i].enabled = 0;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[0].rec_detect, "off"),
+          "every kind off: CAM1 off (%s)", c->cameras[0].rec_detect);
+
+    /* looking set to off with its kinds on: they go off */
+    *o = *c;
+    snprintf(c->cameras[2].rec_detect, sizeof c->cameras[2].rec_detect, "off");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 2) == 0 && !c->alarm_rule[v1].enabled &&
+              !strcmp(c->cameras[2].rec_detect, "off"), "CAM3 off: its vehicle switch off");
+
+    /* a rate written for a camera with no kind on: all three, rules of its
+     * own that only list the events (no rule was there before) */
+    *o = *c;
+    int n0 = c->n_alarm_rules;
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == (H | V | A) &&
+              !strcmp(c->cameras[1].rec_detect, "motion"), "CAM2 set to motion: looks for all three");
+    int quiet = 1;
+    for (int i = n0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera != 2 || c->alarm_rule[i].toast) quiet = 0;
+    CHECK(c->n_alarm_rules > n0 && quiet, "made for CAM2, from every camera's or quiet ones");
+
+    /* CAM1's and CAM2's own Person rules (off) dropped: every camera's
+     * (on) is theirs again, and they look; CAM3's own stays off. */
+    *c = fresh;
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if ((c->alarm_rule[i].camera == 1 || c->alarm_rule[i].camera == 2) &&
+            !strcmp(c->alarm_rule[i].source, "rec_human")) {
+            --c->n_alarm_rules;
+            memmove(&c->alarm_rule[i], &c->alarm_rule[i + 1], sizeof c->alarm_rule[0] * (size_t)(c->n_alarm_rules - i));
+            --i;
+        }
+    CHECK(recdet_sync(o, c, note, sizeof note) == 2 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              !strcmp(c->cameras[1].rec_detect, "normal") && recdet_kinds(c, 2) == V,
+          "every camera's Person: CAM1, CAM2 look (%s)", note);
+
+    /* a file from before the switches: CAM1 looked with no rule at all,
+     * CAM2 not. CAM1 keeps looking for all three. */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    cam_set(c, 1, "off");
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 1 && recdet_kinds(c, 0) == (H | V | A) &&
+              recdet_kinds(c, 1) == 0 && !strcmp(c->cameras[0].rec_detect, "normal"),
+          "an older file: CAM1 looks for all three as before (%s)", note);
+    /* full of rules: left as it is (recdet looks for all three) */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    while (c->n_alarm_rules < ALARM_RULES_MAX) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              strstr(note, "no room"), "no room for the rules: still normal (%s)", note);
+
+    /* a kind's classes left out (cameras[].rec_ignore): the model's names */
+    unsigned m = recdet_ignore_mask("bus,truck");
+    char txt[64];
+    recdet_ignore_text(m, txt, sizeof txt);
+    CHECK(m == (1u << yolo_class_of("bus") | 1u << yolo_class_of("truck")) && !strcmp(txt, "bus,truck"),
+          "classes left out: a bit per class of the table (%s)", txt);
+    CHECK(recdet_class_reported(m, "car") && !recdet_class_reported(m, "truck") && recdet_class_reported(m, "person") &&
+              recdet_class_reported(m, "plate") && recdet_class_reported(0, "truck"),
+          "a truck left out, a car, a person and what the table lacks reported");
+    char msg[160];
+    CHECK(recdet_ignore_check("", msg, sizeof msg) == 0 && recdet_ignore_check("bicycle,cat", msg, sizeof msg) == 0,
+          "empty, or classes of the vehicle and the animal: valid");
+    CHECK(recdet_ignore_check("person", msg, sizeof msg) < 0 && strstr(msg, "(bicycle, car, motorcycle, bus, truck, cat, dog)"),
+          "a person is no class to leave out: its kind's switch is (%s)", msg);
+    CHECK(recdet_ignore_check("horse", msg, sizeof msg) < 0, "a class the network lacks refused");
+    CHECK(recdet_ignore_check("cat,dog", msg, sizeof msg) < 0 && strstr(msg, "switch the kind off"),
+          "every class of a kind refused (%s)", msg);
+    schema_errors_t ve = { 0 };
+    config_defaults(c);
+    cam_set(c, 0, "off");
+    snprintf(c->cameras[0].rec_ignore, sizeof c->cameras[0].rec_ignore, "car,motorcycle,bicycle,bus,truck");
+    CHECK(schema_validate(&config_schema, c, &ve) < 0 && has_error(&ve, "cameras[0].rec_ignore", "every class"),
+          "the setting checked: %s", ve.n ? ve.e[0].msg : "");
+
+    /* the store: an older file migrated on loading and rewritten; a
+     * section write keeps rec_detect in step */
+    char dir[] = "/tmp/vigil-recdet-XXXXXX", path[128];
+    if (mkdtemp(dir)) {
+        snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+        write_file(path, "cameras:\n  - protocol: rtsp\n    host: 10.0.0.2\n    rec_detect: high\n"
+                         "  - protocol: rtsp\n    host: 10.0.0.3\n");
+        CHECK(config_init(path) == 0, "older file loaded");
+        config_get(c);
+        CHECK(recdet_kinds(c, 0) == (H | V | A) && !strcmp(c->cameras[0].rec_detect, "high") &&
+                  recdet_kinds(c, 1) == 0, "loaded: CAM1 looks for all three, high");
+        char *raw = read_file(path);
+        CHECK(raw && strstr(raw, "rec_animal"), "the file rewritten with CAM1's rules");
+        free(raw);
+        schema_errors_t e = { 0 };
+        static const char rules[] = "[{\"source\":\"rec_vehicle\",\"camera\":2}]";
+        CHECK(config_put_json("alarm_rules", rules, strlen(rules), &e) == CONFIG_OK, "put rules: %s",
+              e.n ? e.e[0].msg : "");
+        config_get(c);
+        CHECK(!strcmp(c->cameras[0].rec_detect, "off") && !strcmp(c->cameras[1].rec_detect, "normal") &&
+                  recdet_kinds(c, 1) == V, "rules written: CAM1 off with no kind, CAM2 normal for vehicles (%s, %s)",
+              c->cameras[0].rec_detect, c->cameras[1].rec_detect);
+        fs_rm_rf(dir);
+    }
+    free(two);
 }
 
 static void test_config_store(void)
@@ -7619,6 +7798,7 @@ int main(int argc, char **argv)
     test_cam_addr();
     test_config_file();
     test_config_store();
+    test_recdet_sync();
     test_events();
     test_aspect_ratio();
     test_aspect_fit();

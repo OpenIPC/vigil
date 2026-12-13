@@ -36,6 +36,19 @@ typedef struct {
 int yolo_decode(const yolo_level_t *lv, int nlv, int ncls, int in_w, int in_h, float conf, float iou,
                 yolo_det_t *out, int max);
 
+/* The classes of the network vigil runs (OpenIPC/nvtnpu-models' yolov8n),
+ * in its order, and the kind (a HAL_DET_* bit) each is reported as: person;
+ * bicycle, car, motorcycle, bus, truck as a vehicle; cat, dog as an
+ * animal. A find keeps its class's name as its label ("car"). */
+typedef struct {
+    const char *name;
+    unsigned    kind;
+} yolo_class_t;
+#define YOLO_CLASSES 8
+extern const yolo_class_t yolo_classes[YOLO_CLASSES];
+/* The class named `name`: its index, -1 none. */
+int yolo_class_of(const char *name);
+
 /* The overlap of two boxes (intersection over union), 0..1. */
 float yolo_iou(const yolo_det_t *a, const yolo_det_t *b);
 

@@ -62,6 +62,7 @@ typedef struct {
      * how sure it must be, "low" | "normal" | "high". */
     char rec_detect[8];
     char rec_sensitivity[8];
+    char rec_ignore[64];            /* the classes its kinds leave out: "bicycle,bus" (recdet_ignore_check) */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[12];                   /* "auto" | "netip" | "onvif" | "dahua" | "hikvision" | "off" (ptz.h) */

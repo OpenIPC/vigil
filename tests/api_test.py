@@ -437,7 +437,7 @@ def main():
         check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
         # the recorder's own detection: none on this platform (no engine), its figures still there
         st, _, rd = api.json("GET", "/api/v1/ai/recorder")
-        check(st == 200 and rd.get("kinds") == [] and rd.get("channels") == [] and "actual_pct" in rd and
+        check(st == 200 and rd.get("kinds") == [] and rd.get("classes") == [] and rd.get("channels") == [] and "actual_pct" in rd and
               "room_normal" in rd, "ai/recorder: no engine here (%s %s)" % (st, rd))
         st, _, _ = api.json("POST", "/api/v1/ai/recorder", {})
         check(st == 405, "ai/recorder: GET only (%s)" % st)
@@ -819,6 +819,21 @@ def main():
               "the url's password stored as it was written; CAM1's *** kept")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [cams[0]])
         check(st == 200, "back to the one camera")
+        # Recorder events' switches choose what the recorder looks for, and
+        # rec_detect follows them on every write (recdet_sync)
+        st, _, rules0 = api.json("GET", "/api/v1/config/alarm_rules")
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0 + [{"source": "rec_vehicle", "camera": 1}])
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "normal", "a kind switched on for CAM1: it looks, normal (%s)"
+              % cam0.get("rec_detect"))
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_ignore="cat,dog")])
+        check(st == 400 and any(e["path"] == "cameras[0].rec_ignore" for e in body.get("errors", [])),
+              "rec_ignore: never every class of a kind (%s)" % body)
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_ignore="bus,truck")])
+        check(st == 200 and body[0]["rec_ignore"] == "bus,truck", "rec_ignore: buses and trucks left out (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "off", "its last kind off: not looked at (%s)" % cam0.get("rec_detect"))
         st, _, d = api.json("GET", "/api/v1/status")
         check(d["config"]["generation"] > gen and d["channels"][0]["live"], "generation moved, still live")
 

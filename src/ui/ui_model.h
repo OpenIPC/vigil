@@ -241,6 +241,12 @@ typedef struct {
     int  snapshots;                         /* the snapshot action works in this build */
     /* Recorder events' figures now; NULL: none in this build. */
     void (*rec_status)(ui_rec_det_t *out);
+    /* The classes the recorder's kinds are made of (the network's: "car"),
+     * each one's kind (UI_DET_*): the ones cameras[].rec_ignore may name
+     * are those of a kind with several. 0: none. */
+    int                n_classes;
+    const char *const *class_names;
+    const unsigned    *class_kinds;
 } ui_alarms_t;
 
 /* ---- settings -------------------------------------------------------------------- */

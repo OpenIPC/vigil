@@ -1544,19 +1544,39 @@ laid out as Camera events:
 - **The engine's bar:** its use now, a mark where the settings put it, and
   in words the use, what the settings ask for and how many more cameras fit
   at Normal (over 100 %: each camera gets its share, fewer looks than set).
-- **The camera row:** the channel picker, and for a channel how often it
-  looks (Off, Low 1/s, Normal 4/s, High 8/s, With motion: `cameras[].rec_detect`),
-  its Sensitivity (`rec_sensitivity`) and what it gets now ("Now 3.9 looks a
-  second of 4"; amber when well short; "Waiting for motion"; "Not looking:"
-  and why).
+- **The camera row:** the channel picker (All, or a channel), as Camera
+  events'.
 - **The rows:** Person, Vehicle and Animal (Licence plate where the engine
-  reads plates), each with Armed, the rule in force and what it does, and the
+  reads plates), each with Detect, the rule in force and what it does, and the
   same editor. These are rules of their own (`rec_human`, ...), apart from
   Camera events' Human and Vehicle, though the events are the camera's.
+  Detect is the rule's Enabled, and it is what the recorder looks for: a
+  camera is looked at for the kinds switched on for it, and only while one
+  is (below). A row's name says which classes it reports when some are left
+  out ("Vehicle: car, truck"; "classes per camera" for All when they differ).
+- **The editor** of Vehicle and Animal has **Classes**: a check box per
+  class of the network (bicycle, car, motorcycle, bus, truck; cat, dog),
+  ticked when reported; for a channel its own, for All every camera's
+  (ticking one ticks it for every camera). One stays ticked at least: to
+  report none, the kind is switched off. Unticked classes are
+  `cameras[].rec_ignore`. Person, one class, has none.
+- **Cameras:** every camera, its Person, Vehicle and Animal switches (its own
+  rule, made from the one in force when switched), how often it looks
+  (Low 1/s, Normal 4/s, High 8/s, With motion: `cameras[].rec_detect`; Off,
+  with no drop-down, while no kind is on), its Sensitivity
+  (`rec_sensitivity`) and what it gets now by the settings saved ("3.9 of 4
+  a second"; amber when well short; "Waiting for motion"; "Not looking:" and
+  why). Switching a kind on for a camera that does not look sets it to
+  Normal; its last kind off sets it to Off; another rate stays the one
+  chosen. vigild keeps the two in step the same way on every write
+  ([detection.md](detection.md#what-it-looks-for)), so the engine's load
+  follows the switches as soon as they are saved.
 
 On a board without an engine the page says so, and nothing more.
 
-![Alarm, Recorder events: the engine's bar, camera 1 at Normal, High sensitivity, Person armed](../tests/ui/alarm_recorder.png)
+![Alarm, Recorder events: CAM1's Person and CAM2's Animal switched on, their rates beside them](../tests/ui/alarm_recorder.png)
+
+![Alarm, Recorder events: Vehicle's classes for CAM1, buses and trucks left out](../tests/ui/alarm_recorder_classes.png)
 
 **Camera events.** A channel (or All cameras) at the top, every channel
 the platform has (dimmed without a camera yet: its rules can be set before

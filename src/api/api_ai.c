@@ -35,6 +35,7 @@
 
 #include "hal_detect.h"
 #include "recdet.h"
+#include "yolo.h"
 
 #include "ai_events.h"
 #include "ai_img.h"
@@ -489,6 +490,15 @@ static int h_recorder(struct mg_connection *conn)
     static const char *const names[HAL_DET_KINDS] = { "person", "vehicle", "animal", "plate" };
     for (int i = 0; i < HAL_DET_KINDS; ++i)
         if (st->kinds & (1u << i)) cJSON_AddItemToArray(k, cJSON_CreateString(names[i]));
+    /* the network's classes, each with its kind: what cameras[].rec_ignore names */
+    cJSON *cl = cJSON_AddArrayToObject(o, "classes");
+    for (int i = 0; st->kinds && i < YOLO_CLASSES; ++i) {
+        cJSON *e = cJSON_CreateObject();
+        int kb = __builtin_ctz(yolo_classes[i].kind | 0x80000000u);
+        cJSON_AddStringToObject(e, "name", yolo_classes[i].name);
+        cJSON_AddStringToObject(e, "kind", kb < HAL_DET_KINDS ? names[kb] : "");
+        cJSON_AddItemToArray(cl, e);
+    }
     cJSON_AddNumberToObject(o, "look_us", st->look_us);
     cJSON_AddNumberToObject(o, "planned_pct", st->planned_pct);
     cJSON_AddNumberToObject(o, "planned_min_pct", st->planned_min_pct);
@@ -501,6 +511,11 @@ static int h_recorder(struct mg_connection *conn)
         const recdet_ch_t *c = &st->ch[ch];
         cJSON *e = cJSON_CreateObject();
         cJSON_AddNumberToObject(e, "channel", ch + 1);
+        cJSON *ek = cJSON_AddArrayToObject(e, "kinds");
+        for (int i = 0; i < HAL_DET_KINDS; ++i)
+            if (c->kinds & (1u << i)) cJSON_AddItemToArray(ek, cJSON_CreateString(names[i]));
+        static const char *const rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
+        cJSON_AddStringToObject(e, "rate", rates[c->rate > 0 && c->rate < RECDET_RATES ? c->rate : 0]);
         cJSON_AddBoolToObject(e, "looking", c->looking);
         cJSON_AddNumberToObject(e, "want_per_s", c->want_ps);
         cJSON_AddNumberToObject(e, "got_per_s", round(c->got_ps * 10) / 10);

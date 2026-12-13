@@ -75,13 +75,9 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 #define VIGIL_MODELS_DIR "/usr/share/vigil/models"
 #endif
 
-/* nvtnpu-models' yolov8n classes, in its order: person, bicycle, car,
- * motorcycle, bus, truck, cat, dog */
-static const struct { unsigned kind; const char *label; } k_cls[8] = {
-    { HAL_DET_PERSON, "person" }, { HAL_DET_VEHICLE, "bicycle" }, { HAL_DET_VEHICLE, "car" },
-    { HAL_DET_VEHICLE, "motorcycle" }, { HAL_DET_VEHICLE, "bus" }, { HAL_DET_VEHICLE, "truck" },
-    { HAL_DET_ANIMAL, "cat" }, { HAL_DET_ANIMAL, "dog" },
-};
+/* nvtnpu-models' yolov8n classes: the core's table (yolo_classes), which
+ * the class filters of Recorder events name too */
+#define k_cls yolo_classes
 
 /* ---- the model ---- */
 
@@ -837,9 +833,9 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             }
             yolo_det_t det[HAL_DET_OBJS];
             float conf = (min_score > 0 && min_score < 100 ? min_score : 45) / 100.f;
-            int n = yolo_decode(lv, 3, 8, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
+            int n = yolo_decode(lv, 3, YOLO_CLASSES, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
             for (int i = 0; i < n && out->n < HAL_DET_OBJS; ++i) {
-                if (det[i].cls < 0 || det[i].cls >= 8 || !(k_cls[det[i].cls].kind & kinds)) continue;
+                if (det[i].cls < 0 || det[i].cls >= YOLO_CLASSES || !(k_cls[det[i].cls].kind & kinds)) continue;
                 hal_det_obj_t *o = &out->obj[out->n++];
                 o->kind = k_cls[det[i].cls].kind;
                 o->score = (int)(det[i].score * 100.f + 0.5f);
@@ -847,7 +843,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                 o->y = det[i].y1 / IN_H;
                 o->w = (det[i].x2 - det[i].x1) / IN_W;
                 o->h = (det[i].y2 - det[i].y1) / IN_H;
-                snprintf(o->label, sizeof o->label, "%s", k_cls[det[i].cls].label);
+                snprintf(o->label, sizeof o->label, "%s", k_cls[det[i].cls].name);
             }
             rc = 0;
         }

@@ -37,6 +37,8 @@ typedef struct {
 typedef struct {
     /* settings (recdet_apply) */
     int              rate;
+    unsigned         kinds;         /* HAL_DET_* to look for */
+    unsigned         ignore;        /* classes (yolo_classes' bits) not reported */
     int              min_score;
     int              camera;        /* a camera is set up and enabled on it */
     unsigned         cam_id;        /* which camera: its address's hash (a new one: replaced) */
@@ -78,31 +80,6 @@ static long long now_ms(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-static const char *const k_rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
-
-int recdet_rate_of(const char *s)
-{
-    for (int r = 0; s && r < RECDET_RATES; ++r)
-        if (!strcmp(s, k_rates[r])) return r;
-    return RECDET_OFF;
-}
-
-int recdet_rate_looks(int r)
-{
-    static const int looks[RECDET_RATES] = { 0, 1, 4, 8, 4 };
-    return r >= 0 && r < RECDET_RATES ? looks[r] : 0;
-}
-
-int recdet_min_score(const char *s)
-{
-    /* the network's class scores: below 30 it guesses, above 60 it misses far
-     * and partly hidden ones (measured on COCO's people with nvtnpu-models'
-     * yolov8n) */
-    if (s && !strcmp(s, "low")) return 60;
-    if (s && !strcmp(s, "high")) return 30;
-    return 45;
 }
 
 static unsigned look_kinds(void)
@@ -266,12 +243,13 @@ static void feed(int ch)
 
 /* ---- the looks (worker) ------------------------------------------------------------- */
 
-static double rate_now(int ch, time_t now, int *min_score)
+static double rate_now(int ch, time_t now, int *min_score, unsigned *kinds)
 {
     rch_t *c = &g_ch[ch];
     pthread_mutex_lock(&g_lock);
     int rate = c->camera ? c->rate : RECDET_OFF, open = c->dec_open;
     *min_score = c->min_score;
+    *kinds = c->kinds & look_kinds();
     pthread_mutex_unlock(&g_lock);
     if (!open) return 0;
     if (rate == RECDET_MOTION && !(cam_events_held(ch, now) & CH_EV_MOTION)) return 0;
@@ -284,9 +262,14 @@ static void report(int ch, const hal_det_result_t *r)
     unsigned found = 0;
     const char *label[HAL_DET_KINDS] = { 0 };
     int best[HAL_DET_KINDS] = { 0 };
+    pthread_mutex_lock(&g_lock);
+    unsigned ignore = g_ch[ch].ignore;
+    pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < r->n; ++i) {
         int k = __builtin_ctz(r->obj[i].kind | 0x80000000u);
         if (k >= HAL_DET_KINDS || !ev_of[k]) continue;
+        /* a class its kind leaves out on this camera (Recorder events) */
+        if (!recdet_class_reported(ignore, r->obj[i].label)) continue;
         found |= ev_of[k];
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
@@ -330,7 +313,6 @@ static void *worker(void *arg)
 {
     (void)arg;
     long long last = now_ms(), taps_at = 0;
-    unsigned kinds = look_kinds();
     for (;;) {
         pthread_mutex_lock(&g_lock);
         int stop = g_stop;
@@ -348,12 +330,14 @@ static void *worker(void *arg)
         last = now;
         time_t wall = time(NULL);
         int pick = -1, pick_score = 0;
+        unsigned pick_kinds = 0;
         double best = 0;
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
             rch_t *c = &g_ch[ch];
             int score;
-            double r = rate_now(ch, wall, &score);
-            if (r <= 0) {
+            unsigned kinds;
+            double r = rate_now(ch, wall, &score, &kinds);
+            if (r <= 0 || !kinds) {
                 c->credit = 0;
                 continue;
             }
@@ -368,6 +352,7 @@ static void *worker(void *arg)
                 best = c->credit;
                 pick = ch;
                 pick_score = score;
+                pick_kinds = kinds;
             }
         }
         if (pick < 0) {
@@ -386,7 +371,7 @@ static void *worker(void *arg)
         }
         rch_t *c = &g_ch[pick];
         hal_det_result_t r;
-        int rc = hal_det_look(pick, kinds, pick_score, &r);
+        int rc = hal_det_look(pick, pick_kinds, pick_score, &r);
         if (rc == 1) {
             /* no new picture yet: owed still, the others go first for a
              * while (a camera whose pictures stopped holds up nobody) */
@@ -436,7 +421,15 @@ void recdet_apply(const vigil_config_t *c)
         if (r->cam_id && id != r->cam_id) r->replaced = 1;
         r->cam_id = id;
         r->rate = k ? recdet_rate_of(k->rec_detect) : RECDET_OFF;
+        /* what its switches ask for; a camera that looks with none on
+         * (no room left for its rules: recdet_sync) for all three, as
+         * before they were switches */
+        unsigned ev = k ? recdet_kinds(c, ch) : 0;
+        if (!ev && r->rate != RECDET_OFF) ev = CH_EV_HUMAN | CH_EV_VEHICLE | CH_EV_ANIMAL;
+        r->kinds = (ev & CH_EV_HUMAN ? HAL_DET_PERSON : 0) | (ev & CH_EV_VEHICLE ? HAL_DET_VEHICLE : 0) |
+                   (ev & CH_EV_ANIMAL ? HAL_DET_ANIMAL : 0);
         r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
+        r->ignore = k ? recdet_ignore_mask(k->rec_ignore) : 0;
     }
     pthread_cond_signal(&g_cond);
     pthread_mutex_unlock(&g_lock);
@@ -487,6 +480,7 @@ void recdet_status(recdet_status_t *out)
         const rch_t *c = &g_ch[ch];
         recdet_ch_t *o = &out->ch[ch];
         o->rate = c->camera ? c->rate : RECDET_OFF;
+        o->kinds = c->camera && c->rate != RECDET_OFF ? c->kinds & caps.kinds : 0;
         o->looking = c->dec_open;
         int on = c->camera && c->rate != RECDET_OFF;
         double most = on ? recdet_rate_looks(c->rate) : 0;

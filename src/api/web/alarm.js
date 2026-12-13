@@ -8,10 +8,12 @@
 //                   from (cameras[].events) and, per event type, whether it
 //                   is armed and what it does (alarm_rules)
 //   Recorder events on a board with a neural-network engine, the recorder
-//                   looking at the cameras itself: the engine's load, per
-//                   camera how often it looks and how sure it must be
-//                   (cameras[].rec_detect, rec_sensitivity), and the
+//                   looking at the cameras itself: the engine's load, the
 //                   person, vehicle, animal events it reports, the same way
+//                   (a kind's classes in its editor: cameras[].rec_ignore),
+//                   and per camera which it looks for (the rules' switches,
+//                   which turn its looking on and off), how often and how
+//                   sure it must be (cameras[].rec_detect, rec_sensitivity)
 //   System alarms   the recorder's own, the same way
 //   Actions         alarm_actions and the snapshots' settings, the buzzer's
 //                   test
@@ -30,7 +32,8 @@
     'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
   // What the recorder finds itself (plates only where the engine reads them).
   const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_plate'];
-  const REC_RATES = [['off', 'Off'], ['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)'], ['motion', 'With motion']];
+  const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: what a camera is looked for
+  const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)'], ['motion', 'With motion']];
   const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
   const EV_MODES = [['auto', 'Auto'], ['netip', 'NETIP'], ['onvif', 'ONVIF'], ['off', 'Off'], ['majestic', 'majestic']];
   const ACT_NAMES = { popup: 'full screen', toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
@@ -182,7 +185,9 @@
       let rules = await VG.get('/config/alarm_rules'), stored = JSON.stringify(rules);
       let cams = ch.cams, evStored = JSON.stringify(cams.map((c) => c.events || 'auto'));
       let ev = cams.map((c) => c.events || 'auto');
-      const recOf = (cs) => cs.map((c) => [c.rec_detect || 'off', c.rec_sensitivity || 'normal']);
+      const recOf = (cs) => cs.map((c) => [c.rec_detect || 'off', c.rec_sensitivity || 'normal', c.rec_ignore || '']);
+      // the network's classes by kind (GET /ai/recorder): a kind with several has classes to tick
+      const classesOf = (kind) => ((recSt && recSt.classes) || []).filter((x) => x.kind === kind).map((x) => x.name);
       let rd = recOf(cams), rdStored = JSON.stringify(rd);
       let hooks = [];
       try { hooks = (await VG.get('/config/hooks')).map((x) => x.name).filter(Boolean); } catch (e) { /* not this user's */ }
@@ -192,6 +197,7 @@
       const srcs = system ? SYS_SOURCES
         : rec ? REC_SOURCES.filter((x) => x !== 'rec_plate' || (recSt.kinds || []).includes('plate')) : CAM_SOURCES;
       let cam = 0, edit = -1, made = false, from = null;
+      const camsOn = ch.cams.map((c, k) => (c.protocol ? k : -1)).filter((k) => k >= 0);
 
       const find = (src, c) => rules.findIndex((r) => r.camera === c && r.source === src);
       const inForce = (src, c) => {
@@ -210,8 +216,9 @@
       if (!VG.can('system')) pane.appendChild(h('p.st-warn', '⚠ Changing what alarms do needs the system permission.'));
       const head = h('div.acts');
       const list = h('div'), editor = h('div');
+      const camsList = h('div'), nowCells = {};       // Recorder events: the cameras' table, its Now cells
       // the engine: its use now (the bar), where the settings put it (the mark)
-      let barFill = null, barMark = null, barText = null, nowText = null, timer = 0;
+      let barFill = null, barMark = null, barText = null, timer = 0;
       if (rec) {
         barFill = h('div', { style: { height: '100%', width: '0', borderRadius: '4px' } });
         barMark = h('div', { style: { position: 'absolute', top: '0', height: '100%', width: '2px', background: 'var(--vg-color-text)' } });
@@ -224,9 +231,11 @@
       pane.appendChild(editor);
       pane.appendChild(list);
       if (rec) {
+        pane.appendChild(camsList);
         pane.appendChild(h('p.muted', 'The recorder looks at each camera itself, on its own engine, and reports people, vehicles and animals ' +
-          'as that camera\'s events: recorded, searched and shown like the camera\'s own, with the rules here. Pick a camera to set how ' +
-          'often it looks; the engine is shared, and when the cameras ask for more than it has each gets its share.'));
+          'as that camera\'s events: recorded, searched and shown like the camera\'s own. A camera is looked at for the kinds switched on ' +
+          'for it, and only while one is: switching one on makes it look (at Normal), the last one off stops it. Each kind\'s rule (Edit) ' +
+          'says what its events do. The engine is shared: when the cameras ask for more than it has, each gets its share.'));
       } else pane.appendChild(h('p.muted', system
         ? 'The recorder\'s own alarms. Video loss is a camera\'s (Camera events): the camera\'s report, or a stream with no picture for 3 s. ' +
           'Disk health warning: SMART\'s early signs of a failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: ' +
@@ -234,32 +243,86 @@
         : 'Every camera\'s rule applies to a camera without one of its own. An alarm without a rule (or with its rule off, or outside its ' +
           'armed hours) is still shown on its tile and listed in Live alarms.'));
 
-      let evSel = null, evBox = null, rateSel = null, sensSel = null;
+      let evSel = null, evBox = null;
       if (!system) {
         const pick = h('select', h('option', { value: '0' }, 'All'), VG.chanOptions(ch.n, 'camera_events'));
         pick.onchange = () => { closeEditor(); cam = Number(pick.value); evShow(); tick(); drawList(); };
         head.appendChild(h('label', 'Camera '));
         head.appendChild(pick);
-        if (rec) {
-          rateSel = h('select', REC_RATES.map(([v, t]) => h('option', { value: v }, t)));
-          rateSel.onchange = () => { if (cam > 0 && cam <= rd.length) rd[cam - 1][0] = rateSel.value; };
-          sensSel = h('select', REC_SENS.map(([v, t]) => h('option', { value: v }, t)));
-          sensSel.onchange = () => { if (cam > 0 && cam <= rd.length) rd[cam - 1][1] = sensSel.value; };
-          nowText = h('span.muted');
-          evBox = h('span', ' Looks ', rateSel, ' Sensitivity ', sensSel, ' ', nowText);
-        } else {
+        if (!rec) {
           evSel = h('select', EV_MODES.map(([v, t]) => h('option', { value: v }, t)));
           evSel.onchange = () => { if (cam > 0 && cam <= ev.length) ev[cam - 1] = evSel.value; };
           evBox = h('span', ' Its events from ', evSel);
+          head.appendChild(evBox);
         }
-        head.appendChild(evBox);
       }
       function evShow() {
         if (!evBox) return;
-        const on = cam > 0 && cam <= (rec ? rd.length : ev.length);
+        const on = cam > 0 && cam <= ev.length;
         evBox.style.display = on ? '' : 'none';
-        if (!on) return;
-        if (rec) { rateSel.value = rd[cam - 1][0]; sensSel.value = rd[cam - 1][1]; } else evSel.value = ev[cam - 1];
+        if (on) evSel.value = ev[cam - 1];
+      }
+      // ---- Recorder events: the cameras, as the screen's (ui_alarm.c) ----
+      // What camera k (0-based) is looked for: the kinds whose rule in force is on.
+      const kindsOf = (k) => REC_SOURCES.slice(0, 3).filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
+      // Looking follows the switches, as vigild keeps it (recdet_sync).
+      function rateFollow() {
+        for (const k of camsOn) {
+          if (k >= rd.length) continue;
+          const on = kindsOf(k).length > 0;
+          if (on && rd[k][0] === 'off') rd[k][0] = 'normal';
+          else if (!on && rd[k][0] !== 'off') rd[k][0] = 'off';
+        }
+      }
+      const ignOf = (k) => (rd[k] && rd[k][2] ? rd[k][2].split(',').filter(Boolean) : []);
+      // A kind's classes reported, after its name, when some are left out (the camera picked, or every camera alike).
+      function classesLabel(src, name) {
+        const all = classesOf(REC_KINDS[REC_SOURCES.indexOf(src)]);
+        if (all.length < 2) return name;
+        let m = null;
+        for (const k of camsOn) {
+          if (cam && k !== cam - 1) continue;
+          const off = all.filter((x) => ignOf(k).includes(x)).join(',');
+          if (m !== null && off !== m) return name + ': classes per camera';
+          m = off;
+        }
+        if (!m) return name;
+        return name + ': ' + all.filter((x) => !m.split(',').includes(x)).join(', ');
+      }
+      function drawCams() {
+        if (!rec) return;
+        rateFollow();
+        camsList.textContent = '';
+        for (const k in nowCells) delete nowCells[k];
+        const kindNames = REC_SOURCES.slice(0, 3).map((src) => label(src).replace(' (recorder)', ''));
+        camsList.appendChild(h('h4', 'Cameras'));
+        camsList.appendChild(h('div.scroll', h('table.t.cams', h('thead', h('tr', ['Camera'].concat(kindNames, ['Looks', 'Sensitivity', 'Now']).map((x) => h('th', x)))),
+          h('tbody', camsOn.filter((k) => k < rd.length).map((k) => {
+            const on = kindsOf(k);
+            const sws = REC_SOURCES.slice(0, 3).map((src) => {
+              const sw = h('input', { type: 'checkbox' });
+              sw.checked = on.includes(src);
+              sw.onchange = () => {
+                if (!VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); drawList(); return; }
+                rules[make(src, k + 1)].enabled = sw.checked;
+                drawList();
+              };
+              return h('td', sw);
+            });
+            let looks;
+            if (!on.length) looks = h('td.muted', 'Off');
+            else {
+              const sel = h('select', REC_RATES.map(([v, t]) => h('option', { value: v }, t)));
+              sel.value = rd[k][0];
+              sel.onchange = () => { rd[k][0] = sel.value; };
+              looks = h('td', sel);
+            }
+            const sens = h('select', REC_SENS.map(([v, t]) => h('option', { value: v }, t)));
+            sens.value = rd[k][1];
+            sens.onchange = () => { rd[k][1] = sens.value; };
+            nowCells[k] = h('td.muted');
+            return h('tr', { dataset: { cam: String(k + 1) } }, h('td' + (cam === k + 1 ? '.st-ok' : ''), 'CAM' + (k + 1)), sws, looks, h('td', sens), nowCells[k]);
+          })))));
       }
       // the engine's figures, as the screen's (once a second)
       async function tick() {
@@ -275,23 +338,25 @@
           ? 'Engine: ' + st.actual_pct + ' % used now. The settings ask for ' + planT + ': each camera gets its share, fewer looks than set.'
           : 'Engine: ' + st.actual_pct + ' % used now; the settings ask for ' + planT + '. Room left: ' + st.room_normal + ' more camera' +
             (st.room_normal === 1 ? '' : 's') + ' at Normal.';
-        if (nowText) {
-          const c = (st.channels || []).find((x) => x.channel === cam);
+        // what each camera gets now, by the settings saved (what runs)
+        const was = JSON.parse(rdStored);
+        for (const k in nowCells) {
+          const c = (st.channels || []).find((x) => x.channel === Number(k) + 1), cell = nowCells[k];
           let t = '';
-          if (c && cam > 0 && rd[cam - 1] && rd[cam - 1][0] !== 'off') {
+          if (c && was[k] && was[k][0] !== 'off') {
             if (!c.looking) t = 'Not looking: ' + (c.why || 'starting');
             else if (!c.want_per_s) t = 'Waiting for motion';
-            else t = 'Now ' + c.got_per_s.toFixed(1) + ' looks a second of ' + c.want_per_s;
-            nowText.className = c.looking && c.want_per_s && c.got_per_s < c.want_per_s * 0.8 ? 'st-warn' : 'muted';
+            else t = c.got_per_s.toFixed(1) + ' of ' + c.want_per_s + ' a second';
           }
-          nowText.textContent = t;
+          cell.className = c && c.looking && c.want_per_s && c.got_per_s < c.want_per_s * 0.8 ? 'st-warn' : 'muted';
+          cell.textContent = t;
         }
       }
       if (rec) { tick(); timer = setInterval(tick, 1000); }
 
       function drawList() {
         list.textContent = '';
-        list.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Alarm', 'Armed', 'Rule', 'What it does', ''].map((x) => h('th', x)))),
+        list.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Alarm', rec ? 'Detect' : 'Armed', 'Rule', 'What it does', ''].map((x) => h('th', x)))),
           h('tbody', srcs.map((src) => {
             const [i, own] = inForce(src, cam), r = i >= 0 ? rules[i] : null;
             const sw = h('input', { type: 'checkbox' });
@@ -306,11 +371,13 @@
               what = actionsText(r, !system);
               if (!allOf(r, 'A')) what += '; ' + (allOf(r, '-') ? 'never armed' : 'armed part of the week');
             }
-            return h('tr', h('td', rec ? label(src).replace(' (recorder)', '') : label(src)), h('td', sw),
+            const name = rec ? label(src).replace(' (recorder)', '') : label(src);
+            return h('tr', h('td', rec && REC_SOURCES.indexOf(src) < 3 ? classesLabel(src, name) : name), h('td', sw),
               h('td' + (r ? '' : '.muted'), !r ? 'none' : cam ? (own ? 'this camera\'s' : 'every camera\'s') : system ? 'set' : 'every camera'),
               h('td' + (r && r.enabled ? '' : '.muted'), what),
               h('td', h('button', { type: 'button', on: { click: () => openEditor(src) } }, icon('pencil'), ' Edit')));
           })))));
+        drawCams();
       }
 
       let grid = null;
@@ -326,7 +393,7 @@
         edit = -1;
         made = false;
         editor.textContent = '';
-        list.style.display = head.style.display = '';
+        list.style.display = head.style.display = camsList.style.display = '';
         drawList();
       }
       // This camera's own rule dropped: every camera's applies again.
@@ -337,18 +404,21 @@
         if (grid) grid.done();
         grid = null;
         editor.textContent = '';
-        list.style.display = head.style.display = '';
+        list.style.display = head.style.display = camsList.style.display = '';
         drawList();
       }
       function openEditor(src) {
         closeEditor();
         const [i, own] = inForce(src, cam);
         from = Object.assign({}, i >= 0 ? rules[i] : fresh(src, cam));
+        // Recorder events: a kind with no rule is not looked for, and editing what it does does not start looking for it
+        if (i < 0 && rec) from.enabled = false;
         made = !own;
         edit = made ? make(src, cam) : i;
+        if (i < 0 && rec) rules[edit].enabled = false;
         const r = rules[edit];
         for (const d of DAYS) if (!r[d] || r[d].length !== SLOTS) r[d] = (r[d] || '').padEnd(SLOTS, '-').slice(0, SLOTS);
-        list.style.display = head.style.display = 'none';
+        list.style.display = head.style.display = camsList.style.display = 'none';
         const sw = (key, lab, help) => {
           const c = h('input', { type: 'checkbox' });
           c.checked = !!r[key];
@@ -365,10 +435,39 @@
         editor.appendChild(h('h4', label(src) + ': ' + (cam ? 'CAM' + cam : system ? 'the recorder' : 'every camera')));
         const p1 = h('div.panel');
         if (made && cam) p1.appendChild(h('p.muted', 'Changed here, this camera gets a rule of its own; left as it is, it keeps every camera\'s.'));
-        p1.appendChild(sw('enabled', 'Enabled', 'Off: this alarm is shown and listed, nothing more.'));
+        p1.appendChild(rec ? sw('enabled', 'Detect', 'The recorder looks for it on this camera (on every camera, for All), and the camera ' +
+          'looks while one kind is on. Off: not looked for.') : sw('enabled', 'Enabled', 'Off: this alarm is shown and listed, nothing more.'));
         p1.appendChild(sw('latch', 'Until acknowledged', 'Listed (and the buzzer on) after it ends, until somebody acknowledges it.'));
         p1.appendChild(F.row('Cooldown (s)', cool, 'A new start this soon after the actions ran runs none.', 'alarm_rules.cooldown'));
         editor.appendChild(p1);
+        // Recorder events: the classes a kind is made of, each ticked when reported (the camera picked, or every camera)
+        const kind = rec ? REC_KINDS[REC_SOURCES.indexOf(src)] : null, cls = kind ? classesOf(kind) : [];
+        if (cls.length > 1) {
+          const targets = camsOn.filter((k) => k < rd.length && (!cam || k === cam - 1));
+          const box = h('div.acts');
+          for (const name of cls) {
+            const cb = h('input', { type: 'checkbox' });
+            cb.checked = targets.every((k) => !ignOf(k).includes(name));
+            cb.onchange = () => {
+              if (!cb.checked && targets.some((k) => cls.every((x) => x === name || ignOf(k).includes(x)))) {
+                VG.toast('One class at least: to report none, switch the kind off', 'bad');
+                cb.checked = true;
+                return;
+              }
+              for (const k of targets) {
+                const l = ignOf(k).filter((x) => x !== name);
+                if (!cb.checked) l.push(name);
+                // in the network's order, as vigild writes them
+                rd[k][2] = ((recSt && recSt.classes) || []).map((x) => x.name).filter((x) => l.includes(x)).join(',');
+              }
+            };
+            box.appendChild(h('label', cb, ' ' + name));
+          }
+          editor.appendChild(h('h4', 'Classes'));
+          editor.appendChild(h('div.panel', F.row('Reported', box, cam
+            ? 'What this camera reports; a class not ticked it leaves out (its finds are no event).'
+            : 'What every camera reports; a class not ticked they leave out. Ticked here, it is ticked for every camera.', 'cameras.rec_ignore')));
+        }
         editor.appendChild(h('h4', 'What it does'));
         const p2 = h('div.panel');
         if (!system) p2.appendChild(sw('popup', 'Show full screen', 'The camera full screen for a while (Actions), then the view before; not while a menu is open.'));
@@ -430,7 +529,13 @@
       pane.appendChild(F.saveBar(async () => {
         closeEditor();
         const rulesChanged = JSON.stringify(rules) !== stored, evChanged = JSON.stringify(ev) !== evStored;
-        const rdChanged = rec && JSON.stringify(rd) !== rdStored;
+        // a rate that only followed the switches is vigild's to set with the rules (recdet_sync)
+        const rdWas0 = JSON.parse(rdStored);
+        const rdChanged = rec && rd.some((x, k) => {
+          const w = rdWas0[k] || ['off', 'normal', ''], on = kindsOf(k).length > 0;
+          const follow = (w[0] === 'off' && x[0] === 'normal' && on) || (x[0] === 'off' && !on);
+          return x[1] !== w[1] || x[2] !== w[2] || (x[0] !== w[0] && !follow);
+        });
         if (rulesChanged && !VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
         if (evChanged && !VG.can('cameras')) { VG.toast('Changing where a camera\'s events come from needs the cameras permission', 'bad'); return; }
         if (rdChanged && !VG.can('cameras')) { VG.toast('Changing how the recorder looks at a camera needs the cameras permission', 'bad'); return; }
@@ -448,7 +553,7 @@
           now.forEach((c, k) => {
             if (evChanged && k < ev.length && ev[k] !== evWas[k]) c.events = ev[k];
             if (rdChanged && k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdWas[k])) {
-              c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1];
+              c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; c.rec_ignore = rd[k][2];
             }
           });
           const r = await VG.api('PUT', '/config/cameras', now);

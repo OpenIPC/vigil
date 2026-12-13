@@ -4,8 +4,55 @@ On a board with a neural-network engine, the recorder looks at the cameras
 itself and reports people, vehicles and animals as if the camera had said so.
 This is for cameras that detect nothing on their own, or detect it badly. The
 settings are on **Alarm > Recorder events** ([ui.md](ui.md#alarm)), the web's
-page of the same name, and per camera in the configuration
-(`cameras[].rec_detect`, `rec_sensitivity`; [api.md](api.md)).
+page of the same name, and in the configuration: Recorder events' rules
+(`alarm_rules`, `rec_human`, `rec_vehicle`, `rec_animal`) and per camera
+`cameras[].rec_detect`, `rec_sensitivity`, `rec_ignore` ([api.md](api.md)).
+
+## What it looks for
+
+The switches are the truth. A camera is looked at for exactly the kinds
+whose rule in force for it (the camera's own, else every camera's) is
+enabled: Person (`rec_human`), Vehicle (`rec_vehicle`), Animal
+(`rec_animal`). Only those kinds are asked of the engine (`hal_det_look`'s
+`kinds`), so a camera with only Person on reports no vehicles. A rule's
+actions stay its own, inside the kind, as Camera events' are.
+
+There is no separate list of kinds per camera to keep in step: the rules
+already say per camera and for every camera, and they are what the page
+shows. What is kept in step is the rate. On every write (`recdet_sync`, in
+the configuration store, so the screen, the web and the API alike):
+
+- a kind switched on for a camera at `off` makes it `normal`;
+- its last kind switched off makes it `off`;
+- `rec_detect: off` written while kinds are on switches them off (the
+  camera's own rules, disabled);
+- a rate written for a camera with no kind on switches all three on;
+- any other rate stays the one chosen.
+
+A whole configuration (an import, a whole document) and a file loaded are
+put in step with themselves. A file from before the switches chose the
+kinds:
+
+- a camera that looked (`rec_detect` not `off`) with no kind on keeps
+  looking for all three: it gets rules of its own for them, which only list
+  the events, as they were (if the 64 rules are full, it still looks for all
+  three, without them);
+- a camera that did not look but had a kind on (say every camera's Person)
+  keeps not looking: those kinds are switched off for it.
+
+So nobody's setup starts or stops looking at a camera by the upgrade, and
+the file is rewritten in the new form.
+
+**Classes.** A kind is made of the network's classes (below): Vehicle of
+bicycle, car, motorcycle, bus and truck, Animal of cat and dog, Person of
+one. Per camera, `rec_ignore` lists the classes its kinds leave out
+(`bus,truck`): a find of one of them is no event. Empty, the default, is
+every class, and a class a later network adds is reported until it is left
+out. Only classes of a kind with several may be listed, never all of a
+kind (that is the kind's switch). The names are the network's class table
+(`yolo_classes`, `src/core/yolo.c`), which the check, the screen and the
+web (`GET /api/v1/ai/recorder`, `classes`) all take; a kind without
+classes, such as plates, has nothing to tick.
 
 ## What happens
 
@@ -14,7 +61,7 @@ page of the same name, and per camera in the configuration
   - `normal`: 4 times a second;
   - `high`: 8 times a second;
   - `motion`: 4 times a second while the camera reports motion, and not at all otherwise;
-  - `off`: never (the default).
+  - `off`: never (the default; and while no kind is switched on for it).
 - **How sure it must be** (`rec_sensitivity`), as the network's class score:
   - `low`: 60;
   - `normal`: 45;
@@ -36,7 +83,9 @@ page of the same name, and per camera in the configuration
 - **The rules are separate.** The alarm engine sends these events to their own
   sources, `rec_human`, `rec_vehicle` and `rec_animal` (`rec_plate` is
   reserved for plates read by the recorder). So Recorder events' rules arm and
-  act independently of Camera events'.
+  act independently of Camera events'. A rule outside its armed hours still
+  has its kind looked for: the events are shown and listed, the actions not
+  run.
 
 ## The engine's load
 
@@ -78,3 +127,5 @@ events this way:
 - person: `human`;
 - bicycle, car, motorcycle, bus, truck: `vehicle`;
 - cat, dog: `animal`.
+
+The event's detail keeps the class and its score ("car 59%").

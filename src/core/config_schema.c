@@ -16,6 +16,7 @@
 #include "overscan.h"
 #include "picture.h"
 #include "plate.h"
+#include "recdet.h"
 #include "seg_writer.h"
 #include "source.h"
 
@@ -515,16 +516,23 @@ static const schema_field_t camera_fields[] = {
               "format not confirmed yet); off." },
     { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
       .label = "Recorder detection",
-      .help = "The recorder looking at this camera itself for people, vehicles and animals, on a board "
-              "with a neural-network engine (Alarm > Recorder events): how often. low: once a second; "
-              "normal: 4 times; high: 8 times; motion: 4 times while the camera reports motion, else "
-              "not at all; off. The engine is shared by every camera: when they ask for more than it "
-              "has, each gets its share of what there is." },
+      .help = "The recorder looking at this camera itself, on a board with a neural-network engine "
+              "(Alarm > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
+              "motion: 4 times while the camera reports motion, else not at all; off. What for is "
+              "Recorder events' switches (alarm_rules rec_human, rec_vehicle, rec_animal enabled for "
+              "it), kept in step: a kind switched on makes off normal, the last one off makes it off. "
+              "The engine is shared by every camera: when they ask for more than it has, each gets its "
+              "share of what there is." },
     { .key = "rec_sensitivity", ENUM(config_camera_t, rec_sensitivity, rec_sens_modes), .def_str = "normal",
       .live = 1, .label = "Recorder detection sensitivity",
       .help = "How sure the recorder's detection must be before it reports something: low (fewer false "
               "reports, may miss far or partly hidden ones), normal, high (finds more, also more "
               "mistakes)." },
+    { .key = "rec_ignore", STR(config_camera_t, rec_ignore), .def_str = "", .live = 1, .check = recdet_ignore_check,
+      .label = "Recorder detection: classes left out",
+      .help = "Classes the recorder does not report for this camera, separated by commas: of a vehicle "
+              "bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Alarm > Recorder events, a kind's "
+              "classes). Never every class of a kind. Empty: every class of each kind switched on." },
     { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "ONVIF port",
       .help = "Its ONVIF device service, for the events and PTZ: the HTTP port on the camera's host (0: 80 "
