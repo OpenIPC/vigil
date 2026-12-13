@@ -5684,26 +5684,33 @@ static void test_channel_edit(void)
           "renamed; the URL, password and every other setting kept (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
-    /* Another address, the password left "***": refused (the stored one
-     * goes nowhere else); typed again, saved, ONVIF following. */
+    /* Another address, the password left "***": the channel's camera
+     * edited keeps its stored password there (Test and Save), ONVIF
+     * following; a password typed replaces it. */
     click_chan_icon(0, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(0), "192.168.1.32");
+    shot("channel_edit_moved");
+    click_text(LV_SYMBOL_REFRESH "  Test");
+    run(400);
+    CHECK(find("OK: H.265", 1) && g_dj_manual.stored == 1 && !strcmp(g_dj_manual.pass, "***") &&
+          !strcmp(g_dj_manual.host, "192.168.1.32"), "Test at the new address, the stored password");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(find("Edit CAM1", 0) && find("type the password again", 1) &&
-          !strcmp(cam_s(&c.cameras[0].addr), "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main"),
-          "a new address with ***: not saved, the password asked for");
-    shot("channel_edit_moved");
+    CHECK(!g_de_keep && g_de_manual.stored == 1 && !strcmp(g_de_manual.pass, "***") &&
+              !strcmp(cam_s(&k->addr), "netip://admin:nsecret@192.168.1.32:34567/?ch=1&stream=main") &&
+              !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
+              !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "auto") && !k->enabled,
+          "a new address with ***: saved with the stored password; ONVIF moved along, the rest kept (%s, %s)",
+          cam_s(&k->addr), onvif_s(&k->addr));
+    run(VG_DURATION_TOAST);
+    click_chan_icon(0, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(3), "npw");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") &&
-          !k->addr.sub_path[0] && !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
-          !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "auto") && !k->enabled,
-          "the new address and password; ONVIF moved along, the rest kept (%s, %s)", cam_s(&k->addr),
-          onvif_s(&k->addr));
+    CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") && !k->addr.sub_path[0],
+          "a password typed replaces it (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
     /* Dahua */

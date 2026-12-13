@@ -916,6 +916,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")
+        # Only the address changed, the password left as the stored one
+        # (the camera's emulator takes no other): saved, live there.
+        for host in ("localhost", "127.0.0.1"):
+            if host == "127.0.0.1":
+                c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+                c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
+            c.js("(() => { const a = document.querySelector('.ask.win input[placeholder^=\"192.168.1.10\"]'); a.value = '%s';"
+                 " a.dispatchEvent(new Event('input')); })()" % host)
+            c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click()")
+            check(c.wait("!document.querySelector('.ask.win')", 15) and
+                  c.wait("VG.get('/config/cameras').then(l => l[0].host === '%s' && l[0].password === '***')" % host, 8) and
+                  c.wait("VG.get('/status').then(d => d.channels[0].host === '%s' && d.channels[0].live)" % host, 25),
+                  "browser: Edit CAM1, only the address changed (%s): saved, live with the stored password" % host)
+        c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+        c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
         check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
@@ -1250,7 +1265,7 @@ def main():
     cfg_path = tmp + "/vigil.yaml"
     with open(cfg_path, "w") as f:
         f.write("cameras:\n"
-                "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
+                "  - url: \"netip://admin:Cam1-pw@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Back\n"
                 "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n  flush_s: 1\n"
                 "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
@@ -1269,7 +1284,8 @@ def main():
             return json.load(f)
 
     cams = [subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
-                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log",
+                              "--port", str(cam1), "--password", "Cam1-pw", "--snapshot", tmp + "/snap.jpg",
+                              "--ptz-log", tmp + "/ptz.log",
                               "--audio", "pcma"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
             subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h265",
@@ -1446,7 +1462,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
                                "--port", str(cam3), "--sub-stall"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
         try:
-            cams_before = file_config()["cameras"]
+            cams_before = web.api("GET", "/config/cameras")[1]     # CAM1's password as "***", kept
             time.sleep(0.5)
             st, _ = web.api("PUT", "/config/cameras", cams_before + [
                 {"url": "netip://admin:@127.0.0.1:%d/?stream=main" % cam3, "name": "Dvr"}])

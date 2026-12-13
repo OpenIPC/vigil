@@ -2580,10 +2580,10 @@ static void test_config_store(void)
     config_get(&c);
     CHECK(!strcmp(cam_s(&c.cameras[1].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
               !strcmp(c.cameras[1].name, "Gate 2"), "*** kept the stored password: %s", cam_s(&c.cameras[1].addr));
-    static const char wrong[] = "[{\"url\":\"rtsp://admin:***@10.0.0.9/live\"}]";
+    static const char wrong[] = "[{\"protocol\":\"\"},{\"protocol\":\"\"},{\"url\":\"rtsp://admin:***@10.0.0.9/live\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", wrong, strlen(wrong), &e) == CONFIG_EINVAL &&
-          has_error(&e, "cameras[0].password", "does not match"), "*** for an unknown camera");
+          has_error(&e, "cameras[2].password", "does not match"), "*** for an unknown camera on a new channel");
     static const char badurl[] = "[{\"url\":\"http://x/\"},{\"url\":\"rtsp://u:p/w@h/x\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", badurl, strlen(badurl), &e) == CONFIG_EINVAL &&
@@ -2599,6 +2599,74 @@ static void test_config_store(void)
     config_get(&c);
     CHECK(c.n_cameras == 1 && !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live2"),
           "*** of the same camera: %s", cam_s(&c.cameras[0].addr));
+    /* The channel's camera edited: "***" keeps its password whatever
+     * changed (address, port, protocol, user); a camera moved keeps its
+     * own, and the one taking its place gets none; "" clears it. */
+#define PW_PUT(json) (memset(&e, 0, sizeof e), config_put_json("cameras", json, strlen(json), &e))
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.2\",\"user\":\"admin\",\"password\":\"pwA\",\"path\":\"/a\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admin\",\"password\":\"pwB\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"pwC\",\"path\":\"/c\"}]") ==
+              CONFIG_OK,
+          "three cameras: %s", e.n ? e.e[0].msg : "");
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\",\"name\":\"Moved\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"***\"}]") == CONFIG_OK,
+          "a new address, user, protocol with ***: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pwA") && !strcmp(c.cameras[0].addr.host, "10.0.0.12") &&
+              !strcmp(c.cameras[1].addr.password, "pwB") && !strcmp(c.cameras[1].addr.user, "admim") &&
+              !strcmp(c.cameras[2].addr.password, "pwC") && !strcmp(c.cameras[2].addr.protocol, "netip"),
+          "each channel's camera kept its password: %s %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr),
+          cam_s(&c.cameras[2].addr));
+    /* Reordered: the passwords follow the cameras, not the channels. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"***\"}]") == CONFIG_OK,
+          "swapped: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pwB") && !strcmp(c.cameras[1].addr.password, "pwA") &&
+              !strcmp(c.cameras[2].addr.password, "pwC"),
+          "swapped, the passwords with them: %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr));
+    /* B moved from 1 to 2 (C dropped), a new camera on channel 1 with
+     * ***: B's password stays B's, the new one gets none of it. */
+    static const char took[] = "[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.99\",\"user\":\"admin\",\"password\":\"***\","
+                               "\"path\":\"/n\"},"
+                               "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\","
+                               "\"password\":\"***\",\"path\":\"/a2\"},"
+                               "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"}]";
+    CHECK(PW_PUT(took) == CONFIG_EINVAL && e.total == 1 && has_error(&e, "cameras[0].password", "does not match"),
+          "a new camera where one moved from: *** refused (%s)", e.n ? e.e[0].path : "");
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.99\",\"user\":\"admin\",\"password\":\"pwN\",\"path\":\"/n\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"}]") == CONFIG_OK,
+          "its password typed: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_cameras == 3 && !strcmp(c.cameras[0].addr.password, "pwN") && !strcmp(c.cameras[1].addr.password, "pwA") &&
+              !strcmp(c.cameras[2].addr.password, "pwB"),
+          "moved: its own password: %s", cam_s(&c.cameras[2].addr));
+    /* Two channels of one device (one login): the one edited keeps its own. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"pw0\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"pw1\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "one device, two channels");
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.8\",\"user\":\"admin\",\"password\":\"***\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"***\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "the first moved to another address: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pw0") && !strcmp(c.cameras[1].addr.password, "pw1"),
+          "each kept its own: %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr));
+    /* Cleared: no password. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.8\",\"user\":\"admin\",\"password\":\"\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"***\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "cleared");
+    config_get(&c);
+    CHECK(!c.cameras[0].addr.password[0] && !strcmp(c.cameras[1].addr.password, "pw1"), "\"\": no password, the other kept");
+#undef PW_PUT
     static const char nohost[] = "[{\"protocol\":\"netip\",\"user\":\"admin\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", nohost, strlen(nohost), &e) == CONFIG_EINVAL &&

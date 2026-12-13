@@ -225,9 +225,9 @@ int disc_test_job(const disc_manual_t *m);
 int disc_assign_manual_job(const disc_manual_t *m, int channel, const char *name, int replace);
 
 /* Editing a camera in the window it was added with: `m`'s password "***"
- * becomes the camera's stored one (`stored`). Only for the camera's own
- * host: the stored password never goes to an address the camera was not
- * at, so a "***" left for another host is an error (-1, `err`). 0. */
+ * becomes the camera's stored one (`stored`), whatever else of it changed
+ * (its address, port, protocol, user): the channel's camera edited keeps
+ * its password. -1 (`err`): the stored one does not fit `m`. 0. */
 int disc_manual_unredact(disc_manual_t *m, const cam_addr_t *stored, char *err, size_t errcap);
 
 /* Channel `channel`'s (1-based) camera edited: its address and login from

@@ -902,11 +902,35 @@ def main():
         check(st in (200, 202) and rs[0].get("ok") is not False and cam1.get("name") == "Edited" and cam1.get("password") == "***" and
               cam1.get("protocol") == "netip", "channels/1/edit: renamed, the rest kept (%s %s %s)" % (st, rs, cam1.get("name")))
         api.json("POST", "/api/v1/channels/1/edit", {"manual": None, "name": "Emulator"})
-        st, _, ej = api.json("POST", "/api/v1/channels/1/edit", {"manual": {"protocol": "netip", "address": "10.9.9.9", "password": "***", "stored": 1}})
+        # A new address, the password "***": the channel's camera keeps its
+        # stored password there (the emulator logs in only with it).
+        st, _, ej = api.json("POST", "/api/v1/channels/1/edit",
+                             {"manual": {"protocol": "netip", "address": "localhost", "port": cam_port, "user": CAM_USER,
+                                         "password": "***", "stored": 1}, "name": "Emulator"})
         rs = (ej or {}).get("results") or [{}]
-        check(st in (200, 202) and rs[0].get("ok") is False and
-              (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0].get("host") == "127.0.0.1",
-              "channels/1/edit: the stored password is not taken to another address (%s %s)" % (st, rs))
+
+        def live_at(host):
+            s, _, d = api.json("GET", "/api/v1/status")
+            return s == 200 and d["channels"] and d["channels"][0]["host"] == host and d["channels"][0]["live"]
+        check(st in (200, 202) and rs[0].get("ok") is not False and
+              (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0].get("host") == "localhost" and
+              wait_for(lambda: live_at("localhost"), 20, 0.5),
+              "channels/1/edit: a new address with ***, live there with the stored password (%s %s)" % (st, rs))
+        # And through PUT /config/cameras: another address, "***" kept.
+        c1 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        c1["host"] = "127.0.0.1"
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [c1])
+        check(st == 200 and body[0]["host"] == "127.0.0.1" and body[0]["password"] == "***" and
+              wait_for(lambda: live_at("127.0.0.1"), 20, 0.5),
+              "PUT /config/cameras: a new host with ***, live there with the stored password (%s)" % st)
+        # The edit's password left out: kept too.
+        st, _, ej = api.json("POST", "/api/v1/channels/1/edit",
+                             {"manual": {"protocol": "netip", "address": "127.0.0.1", "port": cam_port, "user": CAM_USER},
+                              "name": "Emulator"})
+        rs = (ej or {}).get("results") or [{}]
+        check(st in (200, 202) and rs[0].get("ok") is not False and
+              (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0].get("password") == "***",
+              "channels/1/edit without a password: kept (%s %s)" % (st, rs))
 
         def live():
             s, _, d = api.json("GET", "/api/v1/status")
@@ -964,6 +988,7 @@ def main():
             print("skip and reads back as saved (no python3-cryptography)")
         gen = status["config"]["generation"] if status else 0
         events_before = len(ws.find(lambda m: m["type"] == "event"))
+        restarts_before = len(ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "restarted"))
         cfg["cameras"][0]["name"] = "Gate"
         st, _, _ = api.json("PUT", "/api/v1/config", cfg)
         check(st == 200, "PUT the redacted config back with a new name: 200")
@@ -974,7 +999,7 @@ def main():
         renamed = wait_for(lambda: api.json("GET", "/api/v1/status")[2]["channels"][0]["name"] == "Gate", 5)
         check(renamed, "the new name shows in the status")
         time.sleep(1)
-        check(not ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "restarted"),
+        check(len(ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "restarted")) == restarts_before,
               "a rename does not restart the camera")
         check(len(ws.find(lambda m: m["type"] == "event")) > events_before, "rename applied (event)")
         # The cameras as URLs, as clients sent them before (deprecated):
@@ -1130,9 +1155,9 @@ def main():
         st, _, err = api.json("PUT", "/api/v1/config/record", b"{\"segment\": ")
         check(st == 400 and "JSON" in err["errors"][0]["message"], "bad JSON: 400")
         st, _, err = api.json("PUT", "/api/v1/config/cameras",
-                              [{"url": "rtsp://admin:***@10.9.9.9/x"}])
-        check(st == 400 and "does not match" in err["errors"][0]["message"],
-              "*** for a camera never stored: 400")
+                              [cams[0], {"protocol": ""}, {"url": "rtsp://admin:***@10.9.9.9/x"}])
+        check(st == 400 and "does not match" in err["errors"][0]["message"] and err["errors"][0]["path"] == "cameras[2].password",
+              "*** for a camera never stored, on an empty channel: 400")
         st, _, _ = api.json("PUT", "/api/v1/config", b"x" * (70 * 1024))
         check(st == 413, "body over 64 KiB: 413 (%s)" % st)
         check(open(cfg_path).read() == before, "the file is unchanged after the errors")
