@@ -25,6 +25,7 @@
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "mgmt_models.h"
 #include "hook_tmpl.h"
 #include "sys_disk.h"
 #include "nas_up.h"
@@ -1278,6 +1279,8 @@ void mgmt_stop(void)
     scan_shutdown();
     /* An upgrade handed over to sysupgrade is left to it. */
     mgmt_fw_shutdown();
+    /* A model download stops; its .part continues next time. */
+    mgmt_models_shutdown();
     /* The camex clients go with vigild: the next one starts them. */
     mgmt_p2p_shutdown();
     /* LLDP's shutdown frames: the switches forget this one at once. */

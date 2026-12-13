@@ -2110,6 +2110,33 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
 
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
+/* The neural networks' files (models.h; docs/detection.md, "Models"). */
+static int check_models_path(const char *v, char *msg, size_t cap) { return check_abs_path(v, msg, cap, 1); }
+
+static int check_models_set(const char *v, char *msg, size_t cap)
+{
+    for (const char *c = v; *c; ++c)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' ||
+              *c == '_' || *c == '.') || (c == v && *c == '.')) {
+            snprintf(msg, cap, "a model set's name: letters, digits, '-', '_', '.'");
+            return -1;
+        }
+    return 0;
+}
+
+static const schema_field_t models_fields[] = {
+    { .key = "path", STR(config_models_t, path), .def_str = "", .live = 1, .check = check_models_path,
+      .label = "Models directory",
+      .help = "Where the neural networks' files are looked for first and where the ones downloaded go: a "
+              "directory of your own, such as a mounted NFS share. Empty: vigil-models on the recording disk. "
+              "Either way the firmware's own (/usr/share/vigil/models) come last." },
+    { .key = "plates", STR(config_models_t, plates), .def_str = "", .live = 1, .check = check_models_set,
+      .label = "Plate model set",
+      .help = "The licence-plate model set the recorder's detection reads plates with (its manifest's name, "
+              "e.g. lpr-world-v2), from OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: "
+              "none chosen." },
+};
+
 static const schema_section_t sections[] = {
     { .key = "mode", .off = offsetof(vigil_config_t, mode), .fields = mode_fields, .n_fields = N(mode_fields),
       .label = "Mode",
@@ -2231,6 +2258,9 @@ static const schema_section_t sections[] = {
       .label = "P2P",
       .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
               "Needs camex on the image." },
+    { .key = "models", .off = offsetof(vigil_config_t, models), .fields = models_fields,
+      .n_fields = N(models_fields), .label = "Models",
+      .help = "The neural networks' files: where they are, and which licence-plate set is used." },
 };
 
 const schema_t config_schema = {

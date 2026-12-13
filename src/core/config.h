@@ -335,6 +335,12 @@ typedef struct {
     char time[6];                   /* "HH:MM", local time */
 } config_reboot_t;
 
+/* Where the neural-network models are (models.h). */
+typedef struct {
+    char path[160];                 /* a directory of the user's (an NFS mount); "": vigil-models on the recording disk */
+    char plates[48];                /* the licence-plate model set in use (its manifest's name); "": none */
+} config_models_t;
+
 /* The hardware watchdog (src/sys/wdog.h). */
 typedef struct {
     int enabled;
@@ -511,6 +517,7 @@ typedef struct {
     config_rtsp_server_t rtsp_server;
     int             n_p2ps;
     config_p2p_t    p2p[CONFIG_P2P_MAX];
+    config_models_t models;
 } vigil_config_t;
 
 /* "mon".."sun" */

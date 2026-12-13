@@ -129,3 +129,55 @@ events this way:
 - cat, dog: `animal`.
 
 The event's detail keeps the class and its score ("car 59%").
+
+## Models
+
+The networks are files beside vigild, not part of it, and the plate sets do
+not fit a 16 MB NOR flash image at all. `src/core/models.c` looks for a
+model by its file name in this order (`models_path`):
+
+1. `models.path`, a directory of your own, such as a mounted NFS share;
+2. `vigil-models` beside the recordings on the recording disk (as
+   `vigil-images`);
+3. the firmware's own, `/usr/share/vigil/models` (`VIGIL_MODELS` in the
+   environment overrides it).
+
+A loader that needs several files of one set finds the set's manifest with
+`models_path` and reads the rest from the same directory.
+
+### Licence-plate model sets
+
+OpenIPC/nvtnpu-models publishes the plate networks as sets, in its
+releases:
+
+| Set | Release | Files | Size | Plates |
+|---|---|---|---|---|
+| `lpr-world-v2` | v3 | `lpr-world-v2.json` (the manifest: files, alphabet, countries, plate formats), `lpr-spotter-v13b.nvtm` (+ `.json`), `lpr-world-v2-stn.nvtm` + `-stn_head.bin`, `lpr-world-v2-rec.nvtm` + `-dec.bin`, `-region.bin` (the country head) | 11 MB | Russian and Soviet-era, Dutch, German, Belgian, French, Polish, Spanish, Italian, Chinese |
+| `lpr` (fixed names) | v2 | `lpr_spotter.nvtm` (+ `.json`), `lpr_stn.nvtm` + `lpr_stn_head.bin`, `lpr_rec.nvtm` + `lpr_dec.bin`, `lpr_recognizer.json` | 7 MB | Russian |
+
+`models.plates` names the set the recorder reads plates with: a named set
+by its manifest's name, the fixed-names set as `lpr` (majestic reads those
+names where there is no manifest).
+
+Alarm > Recorder events, Plate models (and the web interface's same
+section) lists the sets installed in every directory looked in, which one
+is in use, and the sets in the repository's releases (GitHub's API: each
+asset's size and sha256, and the set manifests among them). Download
+fetches the chosen set into `models.path`, or the disk's `vigil-models`:
+
+- each file into `.<name>.part`, continued (`curl -C -`) when a download
+  stopped half way is started again;
+- each file's size and sha256 checked against the release's;
+- once all are checked, renamed into place together, the manifest last: a
+  loader never sees a set half there. A set downloaded again loses its
+  manifest just before its new files go in;
+- refused before anything is fetched when the disk has no room for what is
+  still to come;
+- recorded in `vigil-models.json` in that directory (each file's size,
+  sha256 and release), so the page can say whether an installed set is the
+  release's;
+- the set becomes `models.plates` when asked to, or when none was chosen.
+
+Remove deletes a set from the directory downloads go to, its manifest
+first, its files only where no other set there names them; the firmware's
+own cannot be removed.

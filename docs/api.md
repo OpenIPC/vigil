@@ -492,7 +492,7 @@ saved over it until it is fixed or removed.
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
 | `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
-| `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions` | `system` |
+| `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
@@ -512,6 +512,8 @@ saved over it until it is fixed or removed.
 | `/alarms`, `/alarms/ack` | `live` |
 | `/alarms/buzzer_test` | `system` |
 | `/logs/alarms…` | `live` |
+| `GET /ai/recorder`, `GET /ai/models` | `live` |
+| `/ai/models/…` (check, download, cancel, remove) | `system` |
 | `/logs`, `/logs/operations…`, `/logs/system…` | `system` |
 | anything else | `system` |
 
@@ -3030,10 +3032,19 @@ Permission `playback`. `503` with the reason while there is no share
 | `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` a channel, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
 | `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
 | `GET /api/v1/ai/recorder` | The recorder's own detection ([detection.md](detection.md)), `live`: `{"kinds" (`person`, `vehicle`, `animal`, `plate`; empty: no engine), "classes": [{"name", "kind"}] (the network's classes and the kind each is reported as: what `cameras[].rec_ignore` names; empty: no engine), "look_us" (a look's engine time), "planned_pct", "planned_min_pct" (the engine the settings ask for, `motion` cameras at their most / least), "actual_pct" (used over the last seconds), "room_normal" (more cameras at `normal` that fit), "looks", "behind" (looks owed that could not be had), "channels": [{"channel", "kinds" (what it looks for: the kinds switched on for it, `[]` when it does not look), "rate" (its `rec_detect` in force), "looking", "want_per_s", "got_per_s", "why" (not looking: why)}]}`. |
+| `GET /api/v1/ai/models` | The models ([detection.md](detection.md#models)), `live`: `{"dirs": [{"kind" (`custom`: models.path, `disk`: the recording disk's vigil-models, `firmware`), "path", "exists"}] (looked in, in order), "install_dir" (where downloads go; `null` with "install_error"), "install_kind", "free_bytes", "plates" (models.plates), "plates_installed", "engine", "engine_plates" (the engine reads plates now), "installed": [{"name", "fixed_names", "countries", "dir", "dir_kind", "complete", "missing", "bytes", "release" (downloaded from; "" by hand), "selected", "removable", "files": [{"name", "size"}]}], "catalog": {"repo", "checking", "checked" (Unix s; 0 never), "error", "sets": [{"id" (`v3/lpr-world-v2`), "name", "release", "published", "fixed_names", "countries", "bytes", "installed" (`no`, `same`, `differs`, `partial`, `installed`), "files": [{"name", "size", "sha256"}]}]}, "download": {"state" (`idle`, `downloading`, `done`, `failed`, `cancelled`), "id", "dir", "file", "file_no", "files", "done", "total" (bytes), "percent", "message", "started", "finished"}}`. |
+| `POST /api/v1/ai/models/check` | Fetch the catalogue from OpenIPC/nvtnpu-models' releases again, `system`; `202` with the document (its `catalog.checking` true until it is there). |
+| `POST /api/v1/ai/models/download` | `{"id": "v3/lpr-world-v2", "use": true}`, `system`: download that set of the catalogue (`use`: it becomes `models.plates`; it does anyway while none is chosen); `202` with the document, `409` with the reason (another under way, not in the catalogue, nowhere to put it, not enough room). Each file's size and sha256 are checked; a download that broke continues where it was when started again. |
+| `POST /api/v1/ai/models/cancel` | Stop the download, `system`; what was fetched is kept for the next one. |
+| `DELETE /api/v1/ai/models/sets/<name>` | Remove an installed set from the directory downloads go to, `system`; `404` when it is not there (the firmware's own cannot be removed). |
 | `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. |
 | `GET /api/v1/samples` | `{"enabled", "enrolled", "state", "sent", "refused", "failed", "bytes"}`: the samples sent today to the OpenIPC Club ([samples.md](samples.md)). Needs the network permission, as `samples` does. |
 
 ```sh
+# the plate sets online, then lpr-world-v2 onto the recording disk, in use
+curl -u root:pw -X POST http://nvr:8080/api/v1/ai/models/check
+curl -u root:pw -X POST -d '{"id": "v3/lpr-world-v2", "use": true}' http://nvr:8080/api/v1/ai/models/download
+curl -u root:pw http://nvr:8080/api/v1/ai/models
 # today's plates with their pictures; one of them, the car and its plate
 curl -u root:pw "http://nvr:8080/api/v1/ai/plates?from=$(date -d 00:00 +%s)&to=$(date +%s)"
 curl -u root:pw -o car.jpg   "http://nvr:8080/api/v1/ai/images/20261129000012/image?kind=full"

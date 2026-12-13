@@ -1294,3 +1294,17 @@ rtsp_server:
 #     --network-selector=WORD, --create-network, --web-port=N,
 #     --bind-dev=IFACE, --verbose.
 p2p: []
+
+# Models: The neural networks' files: where they are, and which licence-plate
+# set is used.
+models:
+  # Models directory: Where the neural networks' files are looked for first
+  # and where the ones downloaded go: a directory of your own, such as a
+  # mounted NFS share. Empty: vigil-models on the recording disk. Either way
+  # the firmware's own (/usr/share/vigil/models) come last.
+  path: ""
+  # Plate model set: The licence-plate model set the recorder's detection
+  # reads plates with (its manifest's name, e.g. lpr-world-v2), from
+  # OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: none
+  # chosen.
+  plates: ""

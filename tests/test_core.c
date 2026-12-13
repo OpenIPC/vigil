@@ -121,6 +121,8 @@ static const uint8_t *find_nal(const uint8_t *b, size_t len, vg_codec_t c, int t
 
 /* ---- SPS ----------------------------------------------------------------- */
 
+#include "test_models.c"
+
 /* yolo.h: a strong cell's class and its DFL box; NMS within a class only;
  * a threshold that keeps nothing. Checked against nvtnpu-models' decode on
  * a real YOLOv8n output (an NT98332's) when written. */
@@ -7863,6 +7865,7 @@ int main(int argc, char **argv)
     test_lldp();
     test_hook_tmpl();
     test_yolo();
+    test_models_catalogue();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -77,6 +77,12 @@ int api_session_alive(const char *sess);
 /* The request came from this host's own page, or names no Origin. */
 int api_origin_ok(const struct mg_connection *conn);
 
+/* /api/v1/ai/models...: the models directory and the plate model sets
+ * (api_models.c); 0 when `uri` is not one of them. api_models_json: GET's
+ * document (NULL: out of memory). */
+int    api_models_request(struct mg_connection *conn, const char *uri, const char *method);
+cJSON *api_models_json(void);
+
 /* /api/v1/system/firmware... (api_fw.c); 0 when `uri` is not one of
  * them. The upgrade's state as JSON (GET .../upgrade, the WebSocket's
  * "upgrade" messages: the current one, or a status as one of its changes

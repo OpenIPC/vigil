@@ -1,0 +1,157 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* models.h — where the neural networks' files are, and the licence-plate
+ * model sets (docs/detection.md, "Models").
+ *
+ * The models do not fit a 16 MB NOR flash image beside the firmware, so
+ * vigild looks for them, by file name, in this order:
+ *
+ *   1. models.path, a directory of the user's (a mounted NFS share);
+ *   2. vigil-models beside the recordings on the recording disk (as
+ *      vigil-images, ai_img.h);
+ *   3. the firmware's own, /usr/share/vigil/models (VIGIL_MODELS in the
+ *      environment, else VIGIL_MODELS_DIR at build time).
+ *
+ * models_path is that lookup, for every loader (the detector's YOLO, the
+ * plate reader's networks): any thread, cheap. A set of files that belong
+ * together (a plate set: its manifest and the files it names) is read
+ * from the directory its manifest was found in (models_path of the
+ * manifest, then its directory).
+ *
+ * Downloads go to the first of 1 and 2 there is (models_install_dir): a
+ * model set's files flat in that directory, as the releases name them, its
+ * manifest written last, so a loader never finds a manifest whose files
+ * are not all there yet.
+ *
+ * A plate set (OpenIPC/nvtnpu-models, scripts/lpr_set.py) is either
+ *
+ *   named        its manifest <name>.json names the rest ("files":
+ *                spotter, stn, rec, decoder, region), each network a
+ *                <file>.nvtm and the STN's pooled head <stn>_head.bin;
+ *                majestic's lpr.model and models.plates pick it by name
+ *                (release v3: lpr-world-v2);
+ *   fixed names  lpr_spotter.nvtm, lpr_stn.nvtm, lpr_stn_head.bin,
+ *                lpr_rec.nvtm, lpr_dec.bin, with lpr_recognizer.json
+ *                (release v2's Russian set), which majestic reads where
+ *                there is no manifest: named "lpr" here.
+ *
+ * The catalogue of what can be downloaded comes from the repository's
+ * releases (GitHub's API: each release's assets, with their sizes and
+ * sha256 digests) and the set manifests among them: models_releases_parse
+ * and models_offer_from turn those documents into offers; src/sys fetches
+ * them (mgmt_models.h).
+ */
+#ifndef MODELS_H
+#define MODELS_H
+
+#include <stddef.h>
+
+#include "config.h"
+
+#define MODELS_DIR_NAME   "vigil-models"
+#define MODELS_PATH       256
+#define MODELS_DIRS       3
+#define MODELS_FILE       64
+#define MODELS_SET_FILES  12
+#define MODELS_ASSETS     48
+#define MODELS_INDEX      "vigil-models.json"     /* what vigild downloaded there: tag, sizes, hashes */
+#define MODELS_FIXED_NAME "lpr"
+#define MODELS_REPO       "OpenIPC/nvtnpu-models"
+
+/* The settings in force (main thread, each new generation). */
+void models_apply(const vigil_config_t *c);
+
+typedef enum { MODELS_DIR_CUSTOM = 0, MODELS_DIR_DISK, MODELS_DIR_BUILTIN } models_dir_kind_t;
+const char *models_dir_kind_name(models_dir_kind_t k);      /* "custom", "disk", "firmware" */
+
+typedef struct {
+    models_dir_kind_t kind;
+    char              path[MODELS_PATH];
+    int               exists;                /* a directory there now */
+} models_dir_t;
+
+/* The directories looked in, in order: their number. The disk's when
+ * there is a recording disk; models.path's when it is set. */
+int models_dirs(models_dir_t out[MODELS_DIRS]);
+
+/* The first existing `name` (a plain file name) in models_dirs' order,
+ * into `out`: 0, or -1 (nowhere). Any thread. */
+int models_path(const char *name, char *out, size_t cap);
+
+/* Where downloads go: models.path when set, else the disk's vigil-models
+ * (made if missing). 0 with `out`, or -1 with `why` (no recording disk,
+ * a custom path that is not a directory). *kind may be NULL. */
+int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why, size_t wcap);
+
+/* models.plates in force ("" none). */
+void models_plates(char *out, size_t cap);
+
+/* ---- plate sets ------------------------------------------------------------------- */
+
+typedef struct {
+    char               name[MODELS_FILE];
+    unsigned long long size;                 /* the release's, or on disk */
+    char               sha256[65];           /* lower-case hex; "" not known */
+    char               url[320];             /* an offer's: where to download it */
+} models_file_t;
+
+typedef struct {
+    char               name[48];             /* "lpr-world-v2", "lpr" */
+    int                fixed;
+    char               codes[64];            /* the countries it tells apart, "ru,cn,nl"; "" */
+    int                n_files;              /* the manifest last */
+    models_file_t      file[MODELS_SET_FILES];
+    unsigned long long bytes;
+    /* installed: */
+    char               dir[MODELS_PATH];
+    int                complete;             /* every file there, at its size where the index knows it */
+    char               missing[MODELS_FILE]; /* not complete: the first file missing */
+    char               tag[32];              /* the release it was downloaded from (the index); "" by hand */
+    /* an offer: */
+    char               id[80];               /* "<tag>/<name>" */
+    char               published[24];        /* the release's date, "2026-12-10" */
+} models_set_t;
+
+/* The plate sets in directory `dir`, by name, at most `max`: their number. */
+int models_sets_scan(const char *dir, models_set_t *out, int max);
+
+/* The plate sets in every directory looked in; a name in an earlier
+ * directory hides the same in a later one (models_path's order). */
+int models_sets_all(models_set_t *out, int max);
+
+/* Offer `offer` against the sets installed (`inst`, n): "no" (none of its
+ * name), "same" (every file's sha256 the offer's), "differs" (a file not
+ * the offer's: another release), "partial" (installed, files missing),
+ * "installed" (its name, hashes not known: copied by hand). */
+const char *models_offer_state(const models_set_t *offer, const models_set_t *inst, int n);
+
+/* ---- the catalogue (pure) --------------------------------------------------------- */
+
+typedef struct {
+    char          tag[32];
+    char          published[24];
+    int           n;
+    models_file_t a[MODELS_ASSETS];         /* the release's assets */
+} models_release_t;
+
+/* GitHub's /repos/<repo>/releases document (an array): the releases, newest
+ * first as it lists them, at most `max`. Their number, -1 not that. */
+int models_releases_parse(const char *json, size_t len, models_release_t *out, int max);
+
+/* The assets of release `r` that may be a set's manifest (a .json with no
+ * .nvtm of the same name beside it: a network's own manifest has one).
+ * Their indexes into r->a, at most `max`: their number. */
+int models_manifest_candidates(const models_release_t *r, int *idx, int max);
+
+/* The offer manifest r->a[asset] (its text `json`) makes: 0 with *o, -1
+ * not a plate set's manifest, or one naming a file the release lacks. */
+int models_offer_from(const models_release_t *r, int asset, const char *json, size_t len, models_set_t *o);
+
+/* The index of what vigild downloaded into `dir` (MODELS_INDEX): file `name`'s
+ * size and sha256 (and the release's tag) as it was downloaded. 0, -1 not
+ * in it. */
+int models_index_get(const char *dir, const char *name, unsigned long long *size, char sha[65], char *tag,
+                     size_t tcap);
+/* Record (or, with size 0, forget) file `name` there. 0, -1. */
+int models_index_put(const char *dir, const char *name, unsigned long long size, const char *sha, const char *tag);
+
+#endif /* MODELS_H */

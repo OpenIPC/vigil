@@ -150,6 +150,7 @@ add_library(vigil_core STATIC
   src/core/picture.c
   src/core/plate.c
   src/core/yolo.c
+  src/core/models.c
   src/core/recdet.c
   src/core/recdet_cfg.c
   src/core/plate_majestic.c
@@ -249,6 +250,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_alias.c
   src/sys/mgmt_backup.c
   src/sys/mgmt_fw.c
+  src/sys/mgmt_models.c
   src/sys/mgmt_p2p.c
   src/sys/mgmt_lldp.c
   src/sys/mgmt_reboot.c

@@ -1,0 +1,197 @@
+[
+ {
+  "tag_name": "v3",
+  "draft": false,
+  "published_at": "2026-12-10T16:50:54Z",
+  "assets": [
+   {
+    "name": "eval.md",
+    "size": 196,
+    "digest": "sha256:b0504de1387df5242da99f415505c9ced4ecef250003381db0e67fa1a07f042b",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/eval.md"
+   },
+   {
+    "name": "lpr-spotter-v13b.json",
+    "size": 340,
+    "digest": "sha256:da78fb2bf43edc27783342c27933c0e6dd8668cc37690e075e0cb07aedb0bf7d",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-spotter-v13b.json"
+   },
+   {
+    "name": "lpr-spotter-v13b.nvtm",
+    "size": 1348152,
+    "digest": "sha256:8abb82aff4e8ae5774740bfd6e9b344fd2fc4ec26c08ab4ee39f694472524222",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-spotter-v13b.nvtm"
+   },
+   {
+    "name": "lpr-world-v2-dec.bin",
+    "size": 1307532,
+    "digest": "sha256:1bcfa215ba6f79274f63e6464ca4334cec414490a19b1e7014087a604d8a0c49",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2-dec.bin"
+   },
+   {
+    "name": "lpr-world-v2-rec.nvtm",
+    "size": 8714140,
+    "digest": "sha256:10df413182f9962a55524ef91a00be3a4f220527ae5d57068731615ee57f256a",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2-rec.nvtm"
+   },
+   {
+    "name": "lpr-world-v2-region.bin",
+    "size": 199228,
+    "digest": "sha256:d561358dbf7ed2bac9c2d75d33e7b6abc379e8a768bda7e0582b65cb20912825",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2-region.bin"
+   },
+   {
+    "name": "lpr-world-v2-stn.nvtm",
+    "size": 18796,
+    "digest": "sha256:751de91b00b96de676ea06b30d16a1cc2cd0d4a1af56a60189fdc772bf0a2118",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2-stn.nvtm"
+   },
+   {
+    "name": "lpr-world-v2-stn_head.bin",
+    "size": 9524,
+    "digest": "sha256:af883c22020f433ed9001fc33688e7256624f82796470b672bb976972861e9ea",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2-stn_head.bin"
+   },
+   {
+    "name": "lpr-world-v2.json",
+    "size": 6741,
+    "digest": "sha256:cacba822e1974d769d4bdb0ecaccd20d9a5c34f256b6a02871b5960edf520dba",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr-world-v2.json"
+   },
+   {
+    "name": "lpr_eval.md",
+    "size": 483,
+    "digest": "sha256:13a442888b1041fdea33f3486b4f66db6fa9605ee5fc341b9e077d051131fec6",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/lpr_eval.md"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 863,
+    "digest": "sha256:62e9c3bc6864cead1f8a73e61d11c3f4b7f75589352da6b92519c3a919d84dfa",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/SHA256SUMS"
+   },
+   {
+    "name": "yolov8n.json",
+    "size": 516,
+    "digest": "sha256:0bc9a97ab313d9f9e2178efaf9e07b30b5edef5908bdc16cd9604f6c72a5bce2",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/yolov8n.json"
+   },
+   {
+    "name": "yolov8n.nvtm",
+    "size": 4640268,
+    "digest": "sha256:c85d91867a3bf9b2380299d4cfde564eedb1babaa2983b62cb322c03897cf189",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v3/yolov8n.nvtm"
+   }
+  ]
+ },
+ {
+  "tag_name": "v2",
+  "draft": false,
+  "published_at": "2026-12-05T14:48:32Z",
+  "assets": [
+   {
+    "name": "eval.md",
+    "size": 196,
+    "digest": "sha256:b0504de1387df5242da99f415505c9ced4ecef250003381db0e67fa1a07f042b",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/eval.md"
+   },
+   {
+    "name": "lpr_dec.bin",
+    "size": 1202880,
+    "digest": "sha256:cf2c10204159956e80fdb9f6b01bc4422f3591af310b3e95f6fb3a0458220537",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_dec.bin"
+   },
+   {
+    "name": "lpr_eval.md",
+    "size": 482,
+    "digest": "sha256:87ac21e68c9c06d7bc8b899c34052a35359a58a15f056c1b52065709c480859e",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_eval.md"
+   },
+   {
+    "name": "lpr_rec.nvtm",
+    "size": 4527244,
+    "digest": "sha256:4704abb1fd358fd8a357317790bb7598f6428ab81e5258ab9710c21143fd0788",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_rec.nvtm"
+   },
+   {
+    "name": "lpr_recognizer.json",
+    "size": 907,
+    "digest": "sha256:607fd92c0af0b28ffd1bde229fc67bbc5ff92bbbe0497a3a9642fa986b920f42",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_recognizer.json"
+   },
+   {
+    "name": "lpr_spotter.json",
+    "size": 330,
+    "digest": "sha256:843e6ee47f69ae868b3095b8940578ce0c7f030feaba5c448c0ba2868dd3e85b",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_spotter.json"
+   },
+   {
+    "name": "lpr_spotter.nvtm",
+    "size": 1348152,
+    "digest": "sha256:0d8888231c162fa5a9b5407450fe01c6f624b6ecbe259d29eddbcf1a479caed1",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_spotter.nvtm"
+   },
+   {
+    "name": "lpr_stn.nvtm",
+    "size": 18796,
+    "digest": "sha256:73943dccc9f4dc64309fe8b2b8bf2dda4d3e618d3c30ca395107ed61afe31645",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_stn.nvtm"
+   },
+   {
+    "name": "lpr_stn_head.bin",
+    "size": 9524,
+    "digest": "sha256:e4ee876eed6206154721b1b4001aa574b92b59fd07165714427eab8f973082c0",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/lpr_stn_head.bin"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 729,
+    "digest": "sha256:0ff6a0b21a32e96753b5cb721bfd5ac3fbdd58b71c47ee1d5adfeffeaf32e423",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/SHA256SUMS"
+   },
+   {
+    "name": "yolov8n.json",
+    "size": 516,
+    "digest": "sha256:0bc9a97ab313d9f9e2178efaf9e07b30b5edef5908bdc16cd9604f6c72a5bce2",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/yolov8n.json"
+   },
+   {
+    "name": "yolov8n.nvtm",
+    "size": 4640268,
+    "digest": "sha256:c85d91867a3bf9b2380299d4cfde564eedb1babaa2983b62cb322c03897cf189",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v2/yolov8n.nvtm"
+   }
+  ]
+ },
+ {
+  "tag_name": "v1",
+  "draft": false,
+  "published_at": "2026-12-05T05:30:43Z",
+  "assets": [
+   {
+    "name": "eval.md",
+    "size": 196,
+    "digest": "sha256:b0504de1387df5242da99f415505c9ced4ecef250003381db0e67fa1a07f042b",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v1/eval.md"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 158,
+    "digest": "sha256:39bcb60151e52381486411c3f096ca6c997192f277bdd7522771fc4138b40c3a",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v1/SHA256SUMS"
+   },
+   {
+    "name": "yolov8n.json",
+    "size": 516,
+    "digest": "sha256:0bc9a97ab313d9f9e2178efaf9e07b30b5edef5908bdc16cd9604f6c72a5bce2",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v1/yolov8n.json"
+   },
+   {
+    "name": "yolov8n.nvtm",
+    "size": 4640268,
+    "digest": "sha256:c85d91867a3bf9b2380299d4cfde564eedb1babaa2983b62cb322c03897cf189",
+    "browser_download_url": "https://github.com/OpenIPC/nvtnpu-models/releases/download/v1/yolov8n.nvtm"
+   }
+  ]
+ }
+]
