@@ -28,6 +28,8 @@
 
 #include <stddef.h>
 
+#include "hal_detect.h"
+
 #define SNAPSHOT_ONVIF_RETRY 600
 
 typedef enum { SNAPSHOT_AUTO = 0, SNAPSHOT_CAMERA, SNAPSHOT_NVR } snapshot_src_t;
@@ -68,6 +70,10 @@ int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size
 
 /* The worker (event pictures, the screen's requests) and the event
  * subscription. 0, or -1. */
+/* recdet_on_face's: face `obj` of `r`, found on channel `ch`, its frame
+ * and crop (hal_det_still) kept in the images share (ai_img_keep). The
+ * detection thread. */
+void snapshot_face(int ch, const hal_det_result_t *r, int obj);
 int  snapshot_start(void);
 void snapshot_stop(void);
 

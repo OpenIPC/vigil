@@ -118,7 +118,7 @@
     for (const [k, v] of Object.entries(props || {})) {
       if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
       else if (k === 'class') e.className = v;
-      else if (k === 'style') Object.assign(e.style, v);
+      else if (k === 'style') { if (typeof v === 'string') e.style.cssText = v; else Object.assign(e.style, v); }
       else if (k === 'dataset') Object.assign(e.dataset, v);
       else if (k in e && typeof v !== 'string') e[k] = v;
       else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);

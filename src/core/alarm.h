@@ -73,6 +73,7 @@ typedef enum {
      * animal; the events themselves are the camera's (cam_events.h). */
     ALARM_SRC_REC_HUMAN, ALARM_SRC_REC_VEHICLE, ALARM_SRC_REC_ANIMAL,
     ALARM_SRC_REC_PLATE,                /* any plate the recorder read (a moment) */
+    ALARM_SRC_REC_FACE,                 /* a face on a person the recorder found (recdet.h) */
     ALARM_SRC_N
 } alarm_src_t;
 

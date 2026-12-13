@@ -106,6 +106,8 @@ typedef struct {
     vg_codec_t codec;
     int      keyed;                 /* an I-frame header has said the codec */
     int      key_told;              /* this connection's first I-frame was logged */
+    int      mixed_told;            /* a frame header inside a picture was logged */
+    int      vdiscont;              /* a picture was dropped: the next one says so */
     /* audio (source_t.audio): the frame being read, its codec and rate */
     vg_acodec_t acodec;
     unsigned arate;
@@ -633,6 +635,8 @@ static int netip_open(source_t *s)
         }
     }
     n->key_told = 0;
+    n->mixed_told = 0;
+    n->vdiscont = 0;
     memset(&n->aclock, 0, sizeof n->aclock);
     memset(&s->audio_info, 0, sizeof s->audio_info);
 
@@ -789,11 +793,67 @@ static void audio_frame(source_t *s, const uint8_t *p, size_t len)
     }
 }
 
+/* An audio frame's header (0x1FA): its codec and rate taken; 4 when vigil
+ * plays it, 3 when the frame is to be skipped. */
+static int audio_head(source_t *s, const uint8_t *p)
+{
+    netip_t *n = s->priv;
+    if (!s->audio) return 3;
+    n->acodec = netip_audio_codec(p[4]);
+    n->arate = n->acodec == VG_AUDIO_OPUS ? 48000 : netip_audio_rate(p[5]);
+    if (n->acodec != VG_AUDIO_NONE && n->arate) return 4;
+    audio_tell(n, "codec 0x%02X at rate code %u is not one vigil plays; video alone", p[4], p[5]);
+    return 3;
+}
+
+/* A message that opens with a frame header. No H.264 or H.265 NAL unit
+ * starts 00 00 01 F9..FE (the forbidden bit is set), so inside a picture
+ * this is another frame's header, never the picture's own bytes. */
+static int frame_tag(const uint8_t *p, size_t len)
+{
+    return len >= 8 && !p[0] && !p[1] && p[2] == 1 && p[3] >= 0xF9 && p[3] <= 0xFE;
+}
+
 /* One media message body: start or continue a frame. */
 static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn emit, void *user)
 {
     netip_t *n = s->priv;
     size_t off = 0;
+    /* A frame header where a picture's bytes belong. OpenIPC majestic sent
+     * its audio from another thread than its video, and until
+     * OpenIPC/majestic#470 an audio frame could go out between two of a
+     * picture's messages, the picture going on after it. Taken as the
+     * picture's bytes, the audio frame put its header in the slice and the
+     * picture's last bytes then read as a lost sync; taken as the picture's
+     * end, the picture was k x 8192 - 16 bytes long and its bottom missing.
+     * Either way a hardware decoder could stall on the slice until its
+     * timeout. So the audio frame is played and the picture goes on; a
+     * video frame's header means the picture was cut, and it is dropped
+     * rather than decoded.
+     *
+     * An audio or info frame longer than its own message is a cut too: its
+     * rest would come where the picture's bytes are looked for, and nothing
+     * tells the two apart. The picture is given up and the frame read as
+     * any other. A dropped picture is a discontinuity: the next one emitted
+     * says so, and nothing is decoded or recorded until a keyframe. */
+    if (n->frame_want && (n->frame_kind == 1 || n->frame_kind == 2) && frame_tag(p, len)) {
+        uint32_t tag = get32be(p);
+        size_t side = p[6] | p[7] << 8;
+        int keep = (tag == 0x1FA || tag == 0x1F9) && side <= len - 8;
+        if (!n->mixed_told) {
+            n->mixed_told = 1;
+            vg_log("netip %s ch%d %s: a frame header (0x%03X) inside a picture, after %zu of its %zu bytes; %s",
+                   n->host, n->channel, n->stream, (unsigned)tag, n->frame_len, n->frame_want,
+                   keep ? "taken out, the picture kept" : "the picture dropped");
+        }
+        if (keep) {
+            if (tag == 0x1FA && side && audio_head(s, p) == 4) audio_frame(s, p + 8, side);
+            return;
+        }
+        n->frame_want = n->frame_len = 0;
+        n->frame_kind = 0;
+        n->vdiscont = 1;
+    }
     if (n->frame_want == 0) {
         if (len < 8) return;
         uint32_t tag = get32be(p);
@@ -834,13 +894,7 @@ static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn em
         case 0x1FA:
             want = p[6] | p[7] << 8;
             off = 8;
-            n->frame_kind = 3;
-            if (s->audio) {
-                n->acodec = netip_audio_codec(p[4]);
-                n->arate = n->acodec == VG_AUDIO_OPUS ? 48000 : netip_audio_rate(p[5]);
-                if (n->acodec != VG_AUDIO_NONE && n->arate) n->frame_kind = 4;
-                else audio_tell(n, "codec 0x%02X at rate code %u is not one vigil plays; video alone", p[4], p[5]);
-            }
+            n->frame_kind = audio_head(s, p);
             break;
         case 0x1F9:
             want = p[6] | p[7] << 8;
@@ -872,7 +926,9 @@ static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn em
             .len    = n->frame_len,
             .pts_us = now_us(),
             .key    = n->frame_kind == 1,
+            .discont = n->vdiscont,
         };
+        n->vdiscont = 0;
         emit(user, &au);
     }
     n->frame_want = n->frame_len = 0;

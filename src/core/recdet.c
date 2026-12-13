@@ -24,6 +24,9 @@
 #define LOOKS_KEPT   64
 #define RETRY_S      30             /* a decoder that failed is tried again after */
 #define TAPS_EVERY_MS 1000
+/* what the engine can do asked again: a face model copied into the models
+ * directory after the start is used without a restart (a few stat calls) */
+#define CAPS_EVERY_MS 5000
 
 typedef struct {
     uint8_t         *data;
@@ -37,7 +40,10 @@ typedef struct {
 typedef struct {
     /* settings (recdet_apply) */
     int              rate;
+    unsigned         kinds;         /* HAL_DET_* to look for */
+    unsigned         ignore;        /* classes (yolo_classes' bits) not reported */
     int              min_score;
+    int              face_min;      /* the score a face needs (its own scale) */
     int              camera;        /* a camera is set up and enabled on it */
     unsigned         cam_id;        /* which camera: its address's hash (a new one: replaced) */
     int              replaced;
@@ -58,6 +64,8 @@ typedef struct {
     long long        looks_ms[LOOKS_KEPT];
     int              looks_n, looks_i;
     unsigned         found;
+    unsigned         faces;
+    long long        face_shot_ms;  /* its last face's pictures were kept then */
     char             why[48];
 } rch_t;
 
@@ -72,6 +80,7 @@ static unsigned long long g_looks, g_behind;
 static unsigned long long g_busy_hist[WINDOW_S + 1];
 static long long       g_busy_ms[WINDOW_S + 1];
 static int             g_actual_pct;
+static recdet_face_fn  g_face_fn;
 
 static long long now_ms(void)
 {
@@ -80,34 +89,11 @@ static long long now_ms(void)
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static const char *const k_rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
-
-int recdet_rate_of(const char *s)
-{
-    for (int r = 0; s && r < RECDET_RATES; ++r)
-        if (!strcmp(s, k_rates[r])) return r;
-    return RECDET_OFF;
-}
-
-int recdet_rate_looks(int r)
-{
-    static const int looks[RECDET_RATES] = { 0, 1, 4, 8, 4 };
-    return r >= 0 && r < RECDET_RATES ? looks[r] : 0;
-}
-
-int recdet_min_score(const char *s)
-{
-    /* the network's class scores: below 30 it guesses, above 60 it misses far
-     * and partly hidden ones (measured on COCO's people with nvtnpu-models'
-     * yolov8n) */
-    if (s && !strcmp(s, "low")) return 60;
-    if (s && !strcmp(s, "high")) return 30;
-    return 45;
-}
-
+/* What a camera can be looked for here: the detector's kinds, and faces
+ * where the platform has the second stage. */
 static unsigned look_kinds(void)
 {
-    return g_caps.kinds & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL);
+    return g_caps.kinds & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE);
 }
 
 /* The worker's state of a channel that recdet_status reads. */
@@ -266,12 +252,13 @@ static void feed(int ch)
 
 /* ---- the looks (worker) ------------------------------------------------------------- */
 
-static double rate_now(int ch, time_t now, int *min_score)
+static double rate_now(int ch, time_t now, int *min_score, unsigned *kinds)
 {
     rch_t *c = &g_ch[ch];
     pthread_mutex_lock(&g_lock);
     int rate = c->camera ? c->rate : RECDET_OFF, open = c->dec_open;
     *min_score = c->min_score;
+    *kinds = c->kinds & look_kinds();
     pthread_mutex_unlock(&g_lock);
     if (!open) return 0;
     if (rate == RECDET_MOTION && !(cam_events_held(ch, now) & CH_EV_MOTION)) return 0;
@@ -280,21 +267,45 @@ static double rate_now(int ch, time_t now, int *min_score)
 
 static void report(int ch, const hal_det_result_t *r)
 {
-    static const unsigned ev_of[HAL_DET_KINDS] = { CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, 0 };
+    static const unsigned ev_of[HAL_DET_KINDS] = { CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, 0, CH_EV_FACE };
     unsigned found = 0;
     const char *label[HAL_DET_KINDS] = { 0 };
-    int best[HAL_DET_KINDS] = { 0 };
+    int best[HAL_DET_KINDS] = { 0 }, best_face = -1;
+    pthread_mutex_lock(&g_lock);
+    rch_t *c = &g_ch[ch];
+    unsigned ignore = c->ignore, kinds = c->kinds;
+    int face_min = c->face_min;
+    pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < r->n; ++i) {
         int k = __builtin_ctz(r->obj[i].kind | 0x80000000u);
         if (k >= HAL_DET_KINDS || !ev_of[k]) continue;
+        /* a kind not switched on: people looked for only for their faces */
+        if (!(kinds & r->obj[i].kind)) continue;
+        /* a class its kind leaves out on this camera (Recorder events) */
+        if (!recdet_class_reported(ignore, r->obj[i].label)) continue;
+        /* a face's score is the face network's, its own threshold */
+        if (r->obj[i].kind == HAL_DET_FACE && r->obj[i].score < face_min) continue;
         found |= ev_of[k];
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
             label[k] = r->obj[i].label;
+            if (r->obj[i].kind == HAL_DET_FACE) best_face = i;
         }
     }
+    long long now = now_ms();
+    int shot = 0;
     pthread_mutex_lock(&g_lock);
-    g_ch[ch].found = found;
+    c->found = found;
+    if (best_face >= 0) {
+        ++c->faces;
+        /* one face's pictures an event's hold: a person standing there is
+         * one face kept, not four a second */
+        if (g_face_fn && (!c->face_shot_ms || now - c->face_shot_ms >= CHANNEL_EVENT_HOLD * 1000LL)) {
+            c->face_shot_ms = now;
+            shot = 1;
+        }
+    }
+    recdet_face_fn fn = g_face_fn;
     pthread_mutex_unlock(&g_lock);
     for (int k = 0; k < HAL_DET_KINDS; ++k)
         if (found & ev_of[k]) {
@@ -302,6 +313,7 @@ static void report(int ch, const hal_det_result_t *r)
             snprintf(detail, sizeof detail, "%s %d%%", label[k] && label[k][0] ? label[k] : "object", best[k]);
             cam_event_report(ch, ev_of[k], CAM_EV_PULSE, CAM_EV_SRC_RECORDER, detail);
         }
+    if (shot && fn) fn(ch, r, best_face);
 }
 
 static void load_sample(long long now)
@@ -316,21 +328,60 @@ static void load_sample(long long now)
     int o = WINDOW_S;
     while (o > 0 && !g_busy_ms[o]) --o;
     int pct = 0;
-    if (o > 0 && g_caps.budget_us && g_busy_ms[0] > g_busy_ms[o]) {
+    pthread_mutex_lock(&g_lock);
+    unsigned budget = g_caps.budget_us;     /* caps_main writes it */
+    pthread_mutex_unlock(&g_lock);
+    if (o > 0 && budget && g_busy_ms[0] > g_busy_ms[o]) {
         double busy = (double)(g_busy_hist[0] - g_busy_hist[o]);
         double span = (double)(g_busy_ms[0] - g_busy_ms[o]) * 1000.0;
-        pct = (int)(busy / (span * g_caps.budget_us / 1e6) * 100.0 + 0.5);
+        pct = (int)(busy / (span * budget / 1e6) * 100.0 + 0.5);
     }
     pthread_mutex_lock(&g_lock);
     g_actual_pct = pct;
     pthread_mutex_unlock(&g_lock);
 }
 
+/* hal_det_caps looks in the models directories (a face model not loaded
+ * yet), one of which may be an NFS share that stopped answering: asked on
+ * a thread of its own, so the looks go on meanwhile and recdet_stop does
+ * not wait for it. */
+static int g_caps_busy;
+
+static void *caps_main(void *arg)
+{
+    (void)arg;
+    hal_det_caps_t k;
+    hal_det_caps(&k);
+    pthread_mutex_lock(&g_lock);
+    g_caps = k;
+    g_caps_busy = 0;
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+static void caps_refresh(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int busy = g_caps_busy;
+    g_caps_busy = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) return;
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, caps_main, NULL) != 0) {
+        pthread_mutex_lock(&g_lock);
+        g_caps_busy = 0;
+        pthread_mutex_unlock(&g_lock);
+    }
+    pthread_attr_destroy(&at);
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
-    long long last = now_ms(), taps_at = 0;
-    unsigned kinds = look_kinds();
+    long long last = now_ms(), taps_at = 0, caps_at = last;
     for (;;) {
         pthread_mutex_lock(&g_lock);
         int stop = g_stop;
@@ -341,6 +392,10 @@ static void *worker(void *arg)
             taps_reconcile();
             taps_at = now;
         }
+        if (now - caps_at >= CAPS_EVERY_MS) {
+            caps_refresh();
+            caps_at = now;
+        }
         load_sample(now);
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) feed(ch);
         /* credits: each camera earns its looks a second */
@@ -348,12 +403,14 @@ static void *worker(void *arg)
         last = now;
         time_t wall = time(NULL);
         int pick = -1, pick_score = 0;
+        unsigned pick_kinds = 0;
         double best = 0;
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
             rch_t *c = &g_ch[ch];
             int score;
-            double r = rate_now(ch, wall, &score);
-            if (r <= 0) {
+            unsigned kinds;
+            double r = rate_now(ch, wall, &score, &kinds);
+            if (r <= 0 || !kinds) {
                 c->credit = 0;
                 continue;
             }
@@ -368,6 +425,7 @@ static void *worker(void *arg)
                 best = c->credit;
                 pick = ch;
                 pick_score = score;
+                pick_kinds = kinds;
             }
         }
         if (pick < 0) {
@@ -386,7 +444,7 @@ static void *worker(void *arg)
         }
         rch_t *c = &g_ch[pick];
         hal_det_result_t r;
-        int rc = hal_det_look(pick, kinds, pick_score, &r);
+        int rc = hal_det_look(pick, pick_kinds, pick_score, &r);
         if (rc == 1) {
             /* no new picture yet: owed still, the others go first for a
              * while (a camera whose pictures stopped holds up nobody) */
@@ -421,6 +479,13 @@ static void *worker(void *arg)
 
 /* ---- the API -------------------------------------------------------------------------- */
 
+void recdet_on_face(recdet_face_fn fn)
+{
+    pthread_mutex_lock(&g_lock);
+    g_face_fn = fn;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void recdet_apply(const vigil_config_t *c)
 {
     pthread_mutex_lock(&g_lock);
@@ -436,7 +501,16 @@ void recdet_apply(const vigil_config_t *c)
         if (r->cam_id && id != r->cam_id) r->replaced = 1;
         r->cam_id = id;
         r->rate = k ? recdet_rate_of(k->rec_detect) : RECDET_OFF;
+        /* what its switches ask for; a camera that looks with none on
+         * (no room left for its rules: recdet_sync) for all three, as
+         * before they were switches */
+        unsigned ev = k ? recdet_kinds(c, ch) : 0;
+        if (!ev && r->rate != RECDET_OFF) ev = CH_EV_HUMAN | CH_EV_VEHICLE | CH_EV_ANIMAL;
+        r->kinds = (ev & CH_EV_HUMAN ? HAL_DET_PERSON : 0) | (ev & CH_EV_VEHICLE ? HAL_DET_VEHICLE : 0) |
+                   (ev & CH_EV_ANIMAL ? HAL_DET_ANIMAL : 0) | (ev & CH_EV_FACE ? HAL_DET_FACE : 0);
         r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
+        r->face_min = recdet_face_min_score(k ? k->rec_sensitivity : NULL);
+        r->ignore = k ? recdet_ignore_mask(k->rec_ignore) : 0;
     }
     pthread_cond_signal(&g_cond);
     pthread_mutex_unlock(&g_lock);
@@ -456,6 +530,8 @@ int recdet_start(void)
     g_running = 1;
     vg_log("recorder detection: a look takes %u us of the engine's %u a second", g_caps.look_us[0],
            g_caps.budget_us);
+    if (g_caps.kinds & HAL_DET_FACE)
+        vg_log("recorder detection: faces too, a look's face stage about %u us", g_caps.look_us[4]);
     return 0;
 }
 
@@ -478,6 +554,7 @@ void recdet_status(recdet_status_t *out)
     hal_det_caps(&caps);
     out->kinds = caps.kinds;
     out->look_us = caps.look_us[0];
+    out->face_us = caps.kinds & HAL_DET_FACE ? caps.look_us[4] : 0;
     out->budget_us = caps.budget_us;
     long long now = now_ms();
     time_t wall = time(NULL);
@@ -487,17 +564,23 @@ void recdet_status(recdet_status_t *out)
         const rch_t *c = &g_ch[ch];
         recdet_ch_t *o = &out->ch[ch];
         o->rate = c->camera ? c->rate : RECDET_OFF;
+        o->kinds = c->camera && c->rate != RECDET_OFF ? c->kinds & caps.kinds : 0;
         o->looking = c->dec_open;
         int on = c->camera && c->rate != RECDET_OFF;
         double most = on ? recdet_rate_looks(c->rate) : 0;
-        planned += most;
-        if (c->rate != RECDET_MOTION) planned_min += most;
+        /* a camera looked at for faces costs its looks' face stage too, in
+         * looks of the detector's cost: as if each look had people in it */
+        double cost = o->kinds & HAL_DET_FACE && caps.look_us[0] ? 1.0 + (double)caps.look_us[4] / caps.look_us[0]
+                                                                  : 1.0;
+        planned += most * cost;
+        if (c->rate != RECDET_MOTION) planned_min += most * cost;
         o->want_ps = (float)(c->rate == RECDET_MOTION && !(cam_events_held(ch, wall) & CH_EV_MOTION) ? 0 : most);
         int n = 0;
         for (int i = 0; i < c->looks_n; ++i)
             if (now - c->looks_ms[i] <= WINDOW_S * 1000) ++n;
         o->got_ps = (float)n / WINDOW_S;
         o->found = c->found;
+        o->faces = c->faces;
         snprintf(o->why, sizeof o->why, "%s", on && c->dec_open ? "" : c->why);
     }
     out->actual_pct = g_actual_pct;

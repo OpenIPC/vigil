@@ -11,7 +11,8 @@
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
 | Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console, the analog inputs' live view) and on an NT98321 board (AHB8008R-LME-NVT: the analog inputs, each at its own camera's format) | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
-Up to 32 channels, decoded only while their tile is shown
+As many channels as the recorder has (NA51103: all of them; NA51068: 32,
+its display's inputs), decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
 
     videodec IN(0,i) -> videoproc IN(i,0) OUT(i,0) -> videoout IN(0,i)
@@ -431,8 +432,10 @@ On NA51103 (NT98331, NT98332) the recorder looks at the cameras itself
 Without either, Recorder events says there is no engine.
 
 **The pictures:**
-- **Decoding:** a channel looked at gets a decoder of its own, path 32 +
-  channel (past the display's 32), unbound. A thread decodes each access unit
+- **Decoding:** a channel looked at gets a decoder of its own, unbound, on a
+  free decoder path past the display's (HDAL has 64: one each for the
+  shown channels, the rest for detection, so fewer channels can be looked
+  at than shown on a recorder with more than 32). A thread decodes each access unit
   into a block of HDAL's user pool (user trigger: `push_in_buf`,
   `pull_out_buf`) and keeps the latest picture.
 - **A look:**
@@ -443,8 +446,8 @@ Without either, Recorder events says there is no engine.
   3. the CNN runs the network;
   4. `yolo.c` decodes the outputs.
 - **Decoder channels:** the decoders count against open_h26xdec's
-  `max_total_cam_ch` (32 by default): with every channel shown and looked
-  at, the module wants 64.
+  `max_total_cam_ch` (32 by default; OpenIPC's nt98332 image sets 64):
+  with every channel shown and looked at, the module wants 64.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
 bitstream block and two pictures come from the user pool. `pools_init`
@@ -458,6 +461,46 @@ the board's eight streaming, at Normal):
 - 13 looks a second for the 12 asked;
 - people found on two cameras, reported as their `human` events (origin
   `recorder`) and to `rec_human`'s rule.
+
+### Faces
+
+With `yunet-160x160.nvtm` (OpenIPC/nvtnpu-models) where vigild looks for
+models (`models_path`: `models.path`, the disk's `vigil-models`, then
+`/usr/share/vigil/models`), Recorder events offers Face
+([detection.md](../detection.md#faces)). `nvt_face.c`, after the
+detector's look, the picture still held:
+
+1. for each person (the biggest four), the square on its top cut from the
+   decoded picture and scaled to 160x160 by a second videoproc device
+   (122);
+2. NUE2 makes it the face network's planar R, G, B, the list the
+   detector's with the size changed;
+3. the CNN runs it; `yunet.c` decodes the twelve maps by their names in
+   the model's tensor table, with its scales;
+4. the faces mapped back to the picture, one found on two persons' crops
+   kept once; the crops that had a face copied out for the event images,
+   the detector's 640x384 frame read for them through an uncached mapping.
+
+The face model is a second HDAL allocation (1 MB arena), loaded as the
+detector's is, at the first look that asks for faces. The engine's
+user-link-list mapping is the identity from 0: open_kdrv_ai refuses a
+program below the mapping's start, and the face model's memory can lie
+below the detector's. `VIGIL_FACE_PROBE=<dir>` runs every `.rgb` there
+(160x160 planar R, G, B) through the face network once it is loaded and
+logs the faces; `VIGIL_FACE_DUMP=<dir>` keeps the crops it is given (NV21).
+
+**Measured on an NT98332** (nine cameras looked at for people, vehicles
+and animals at Normal, two of them for faces too):
+- nvtnpu-models' four checked person crops through the face network on
+  the board: the faces of its reference decode, to the second decimal of
+  a pixel and the third of a score, the CNN 1.6 to 1.9 ms a crop;
+- a look's face stage, one person: 3.4 ms on average (scaler, NUE2, CNN);
+  the detector's own look 26 ms; the engine 96 % used, as before;
+- face events (origin `recorder`) and `rec_face`'s rule on a camera whose
+  scene the detector takes for a person; those faces were false (a blurred
+  close-up, scored 61 and 64), and no real face came into view of the
+  cameras during the test. The board has no recording disk, so no event
+  images were kept there; on the generic platform they are.
 
 ## Build
 

@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "ai_img.h"
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
@@ -16,6 +17,7 @@
 #include "hal_capture.h"
 #include "hal.h"
 #include "hal_decoder.h"
+#include "hal_detect.h"
 #include "hal_display.h"
 #include "hw_jpeg.h"
 #include "jpeg_enc.h"
@@ -341,6 +343,79 @@ static int pic_encode(const vigil_config_t *c, int ch, hal_pic_t *pic, const sna
     if (ow) *ow = w;
     if (oh) *oh = h;
     return 0;
+}
+
+/* ---- the recorder's faces (recdet.h) ------------------------------------------------
+ *
+ * A face the recorder found, kept as a camera's AI pictures are (ai_img.h):
+ * the frame the detector looked at and the crop the face network was
+ * given, encoded here because they are pixels, which the core never holds. */
+
+/* `pic` (video range; freed here) as a JPEG at `q`: 0 with *jpeg, *len. */
+static int still_jpeg(hal_pic_t *pic, int q, unsigned char **jpeg, size_t *len)
+{
+    pthread_once(&g_lut_once, lut_init);
+    for (unsigned r = 0; r < pic->h; ++r)
+        for (unsigned x = 0; x < pic->w; ++x) pic->y[(size_t)r * pic->ys + x] = g_lut_y[pic->y[(size_t)r * pic->ys + x]];
+    for (unsigned r = 0; r < pic->h / 2; ++r)
+        for (unsigned x = 0; x < pic->w / 2; ++x) {
+            pic->u[(size_t)r * pic->cs + x] = g_lut_c[pic->u[(size_t)r * pic->cs + x]];
+            pic->v[(size_t)r * pic->cs + x] = g_lut_c[pic->v[(size_t)r * pic->cs + x]];
+        }
+    jpeg_planes_t pl = { pic->y, pic->u, pic->v, pic->w, pic->h, pic->ys, pic->cs };
+    jpeg_buf_t out = { 0 };
+    int hw;
+    long n = encode(&pl, q, &out, &hw);
+    free(pic->y);
+    pic->y = NULL;
+    if (n < 0) {
+        free(out.p);
+        return -1;
+    }
+    *jpeg = out.p;
+    *len = out.len;
+    return 0;
+}
+
+void snapshot_face(int ch, const hal_det_result_t *r, int obj)
+{
+    if (!r || obj < 0 || obj >= r->n) return;
+    const hal_det_obj_t *o = &r->obj[obj];
+    vigil_config_t *c = cfg_get();
+    int q = c && c->snapshot.quality > 0 ? c->snapshot.quality : 80;
+    free(c);
+    ai_shot_t shot;
+    memset(&shot, 0, sizeof shot);
+    shot.meta.kind = AI_KIND_FACE;
+    snprintf(shot.meta.detect, sizeof shot.meta.detect, "recorder");
+    shot.meta.color = shot.meta.plate_type = shot.meta.enter = -1;
+    shot.meta.conf = o->score;
+    unsigned char *full = NULL, *target = NULL;
+    size_t full_len = 0, target_len = 0;
+    hal_pic_t pic;
+    int box[4];
+    if (hal_det_still(ch, obj, HAL_DET_STILL_FRAME, &pic, box) == 0) {
+        unsigned w = pic.w, h = pic.h;
+        if (still_jpeg(&pic, q, &full, &full_len) == 0) {
+            shot.full = full;
+            shot.full_len = full_len;
+            shot.full_w = (int)w;
+            shot.full_h = (int)h;
+            shot.meta.box = (ai_box_t){ box[0], box[1], box[2], box[3] };
+        }
+    }
+    if (hal_det_still(ch, obj, HAL_DET_STILL_CROP, &pic, NULL) == 0) {
+        unsigned w = pic.w, h = pic.h;
+        if (still_jpeg(&pic, q, &target, &target_len) == 0) {
+            shot.target = target;
+            shot.target_len = target_len;
+            shot.target_w = (int)w;
+            shot.target_h = (int)h;
+        }
+    }
+    if (shot.full || shot.target) ai_img_keep(ch, &shot);
+    free(full);
+    free(target);
 }
 
 /* The tile's decoder's picture (the sub-stream in a grid, where it decodes

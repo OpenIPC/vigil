@@ -162,6 +162,11 @@ void ai_img_stop(void);
  * thread; it does not wait. */
 void ai_img_report(int ch, const ai_shot_t *shot);
 
+/* A detection's pictures kept, its event reported elsewhere: the
+ * recorder's own (recdet.h: a face with its frame and crop). The
+ * pictures queued for the writer; any thread, it does not wait. */
+void ai_img_keep(int ch, const ai_shot_t *shot);
+
 /* Those told of each detection ai_img_report has, before it is kept (the
  * NETIP server's pushes): `fn` on the reporting thread, quick, its
  * pointers the shot's for the call only. An id (>= 0), or -1 when

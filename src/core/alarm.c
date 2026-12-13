@@ -778,6 +778,7 @@ static void on_cam_event(void *user, const cam_event_t *ev)
         if (ev->type == CH_EV_HUMAN) b = ALARM_SRC_REC_HUMAN;
         else if (ev->type == CH_EV_VEHICLE) b = ALARM_SRC_REC_VEHICLE;
         else if (ev->type == CH_EV_ANIMAL) b = ALARM_SRC_REC_ANIMAL;
+        else if (ev->type == CH_EV_FACE) b = ALARM_SRC_REC_FACE;
         else return;
     }
     alarm_report_at(b, ev->channel, ALARM_ORIG_CAMERA, ev->active ? ALARM_START : ALARM_STOP, ev->detail, ev->time);

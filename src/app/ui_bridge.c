@@ -22,6 +22,7 @@
 #include "alarm.h"
 #include "hal_detect.h"
 #include "recdet.h"
+#include "yolo.h"
 #include "aspect.h"
 #include "buzzer.h"
 #include "cam_preview.h"
@@ -42,6 +43,7 @@
 #include "ptz.h"
 #include "talk_local.h"
 #include "ui_ai_bridge.h"
+#include "ui_models_bridge.h"
 #include "ui_cam_bridge.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
@@ -987,7 +989,8 @@ static void rec_status_ui(ui_rec_det_t *out)
     if (!st) return;
     recdet_status(st);
     out->kinds = (st->kinds & HAL_DET_PERSON ? UI_DET_PERSON : 0) | (st->kinds & HAL_DET_VEHICLE ? UI_DET_VEHICLE : 0) |
-                 (st->kinds & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (st->kinds & HAL_DET_PLATE ? UI_DET_PLATE : 0);
+                 (st->kinds & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (st->kinds & HAL_DET_PLATE ? UI_DET_PLATE : 0) |
+                 (st->kinds & HAL_DET_FACE ? UI_DET_FACE : 0);
     out->planned_pct = st->planned_pct;
     out->planned_min_pct = st->planned_min_pct;
     out->actual_pct = st->actual_pct;
@@ -1001,6 +1004,20 @@ static void rec_status_ui(ui_rec_det_t *out)
     free(st);
 }
 
+/* yolo_classes as the UI's (ui_model.h): the names, the kinds as UI_DET_* */
+static const char *k_class_names[YOLO_CLASSES];
+static unsigned    k_class_kinds[YOLO_CLASSES];
+
+static void classes_ui(void)
+{
+    for (int i = 0; i < YOLO_CLASSES; ++i) {
+        unsigned k = yolo_classes[i].kind;
+        k_class_names[i] = yolo_classes[i].name;
+        k_class_kinds[i] = (k & HAL_DET_PERSON ? UI_DET_PERSON : 0) | (k & HAL_DET_VEHICLE ? UI_DET_VEHICLE : 0) |
+                           (k & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (k & HAL_DET_PLATE ? UI_DET_PLATE : 0);
+    }
+}
+
 static const ui_alarms_t k_alarms = {
     .n_sources = ALARM_SRC_N, .source_keys = alarm_src_keys, .source_label = alarm_src_label,
     .per_camera = alarm_src_per_camera, .gen = alarm_gen, .list = alarms_list_ui, .history = alarms_history_ui,
@@ -1008,6 +1025,7 @@ static const ui_alarms_t k_alarms = {
     /* vigild's snapshots (snapshot.h) take the action's pictures. */
     .snapshots = 1,
     .rec_status = rec_status_ui,
+    .n_classes = YOLO_CLASSES, .class_names = k_class_names, .class_kinds = k_class_kinds,
 };
 
 /* System -> Zero channel: the stream's state in words (ui_model.h). */
@@ -1113,6 +1131,7 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_reorder = chan_reorder_ui;
     m->chan_picture = chan_picture_ui;
     m->chan_pictures_drop = chan_pictures_drop_ui;
+    classes_ui();
     m->alarms = &k_alarms;
     m->ptz_info = ptz_info_ui;
     m->ptz_move = ptz_move;
@@ -1126,6 +1145,7 @@ int ui_bridge_init(ui_model_t *m)
     m->mgmt = ui_mgmt_model();
     m->vbackup = ui_vbackup_model();
     m->ai = ui_ai_model();
+    m->models = ui_models_model();
     m->camset = ui_camset_model();
     m->out_adj_caps = out_adj_caps;
     m->out_margins = out_margins;

@@ -14,6 +14,14 @@
  * look_us, measured by the platform) and how much engine time there is
  * a second (budget_us) is what the scheduler shares among the channels
  * and what Recorder events shows as the engine's load.
+ *
+ * Faces (HAL_DET_FACE) are a second stage on the people a look finds: the
+ * top of each person's box looked at again by a face network, so asking
+ * for faces runs the person stage whatever else is asked; people are
+ * reported only when HAL_DET_PERSON is asked too. Their engine time is in
+ * the look's (engine_us) and, on average over the looks it ran in, in
+ * look_us[face's bit]. Each face's pictures can be had after its look
+ * (hal_det_still), for the event images.
  */
 #ifndef HAL_DETECT_H
 #define HAL_DETECT_H
@@ -21,6 +29,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hal_display.h"
 #include "vg_types.h"
 
 /* What can be looked for. */
@@ -29,14 +38,16 @@ enum {
     HAL_DET_VEHICLE = 1u << 1,      /* a car, truck, bus, motorcycle or bicycle */
     HAL_DET_ANIMAL  = 1u << 2,      /* a cat or a dog */
     HAL_DET_PLATE   = 1u << 3,      /* a licence plate read */
+    HAL_DET_FACE    = 1u << 4,      /* a face, on a person found */
 };
-#define HAL_DET_KINDS 4             /* the bits above, in order */
+#define HAL_DET_KINDS 5             /* the bits above, in order */
 
 typedef struct {
     unsigned kinds;                 /* HAL_DET_* the platform can look for; 0: no detection */
     /* Engine time one look for the kind takes (index: the bit's number),
      * microseconds; looks for several kinds whose networks are the same
-     * (person, vehicle, animal: one network) cost it once. */
+     * (person, vehicle, animal: one network) cost it once; a face's
+     * is what a look's face stage added, on average, when it ran. */
     unsigned look_us[HAL_DET_KINDS];
     unsigned budget_us;             /* engine time there is a second (its engines' 1 s) */
     int      max_channels;          /* channels it can look at, at most (decoders kept for it) */
@@ -66,6 +77,9 @@ typedef struct {
     float    x, y, w, h;            /* the box, fractions of the picture (0..1) */
     char     label[HAL_DET_LABEL];  /* what it is: "person", "car", "dog", ... */
     char     plate[24];             /* HAL_DET_PLATE: the text read */
+    /* HAL_DET_FACE: right eye, left eye, nose tip, right and left mouth
+     * corner, x and y each, fractions of the picture */
+    float    kp[10];
 } hal_det_obj_t;
 
 typedef struct {
@@ -80,6 +94,18 @@ typedef struct {
  * -1 (no decoder, the engine failed). Blocks while the engines run (some
  * tens of ms). One caller at a time: the core's detection thread. */
 int  hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out);
+
+/* The pictures of face `obj` (out->obj[obj], a HAL_DET_FACE) of channel
+ * `ch`'s last look, for its event image: `which` HAL_DET_STILL_FRAME, the
+ * picture the look was of, as the detector saw it; HAL_DET_STILL_CROP,
+ * what the face network was given (the top of the person). 0 with *pic
+ * as hal_display_still's (4:2:0, video range, one malloc'd block at
+ * pic->y, the caller's) and *box (may be NULL) the face in that picture's
+ * pixels (x, y, w, h); -1 when there is none (another look ran since, no
+ * such face, the platform keeps none). The detection thread, after the
+ * look. */
+enum { HAL_DET_STILL_FRAME = 0, HAL_DET_STILL_CROP = 1 };
+int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
 
 /* The engines' work since start, for the load the page shows: microseconds
  * busy and looks run. */

@@ -53,6 +53,8 @@
 #include "picture.h"
 #include "plate.h"
 #include "yolo.h"
+#include "yunet.h"
+#include "yunet_vectors.h"
 #include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
@@ -61,6 +63,7 @@
 #include "rec_place.h"
 #include "rec_sched.h"
 #include "rec_store.h"
+#include "recdet.h"
 #include "secret.h"
 #include "sha1.h"
 #include "tar.h"
@@ -120,6 +123,8 @@ static const uint8_t *find_nal(const uint8_t *b, size_t len, vg_codec_t c, int t
 
 /* ---- SPS ----------------------------------------------------------------- */
 
+#include "test_models.c"
+
 /* yolo.h: a strong cell's class and its DFL box; NMS within a class only;
  * a threshold that keeps nothing. Checked against nvtnpu-models' decode on
  * a real YOLOv8n output (an NT98332's) when written. */
@@ -162,6 +167,70 @@ static void test_yolo(void)
     CHECK(yolo_decode(&lv, 1, NC, 32, 16, 0.5f, 0.3f, d, 1) == 1, "yolo: at most max");
     yolo_det_t a = { 0, 0, 10, 10, 1, 0 }, b = { 5, 0, 15, 10, 1, 0 };
     CHECK(fabsf(yolo_iou(&a, &b) - 1.f / 3) < 1e-4f, "yolo: iou %f", (double)yolo_iou(&a, &b));
+}
+
+/* yunet.h: the faces of real YuNet outputs (yunet_vectors.h: nvtnpu-models'
+ * yunet-160x160 on coco128 person crops, through nvtc's simulator, which
+ * the NT98332's engine equals byte for byte) are those of the reference
+ * decode (nvtnpu-models' scripts/yunet_eval.py decode()), to a hundredth of
+ * a pixel; and the head crop is yunet_crops.py's head_crop. */
+static int yunet_vec(const yv_level_t *v, const float (*want)[15], int nwant, const char *what)
+{
+    yunet_level_t lv[3];
+    for (int i = 0; i < 3; ++i)
+        lv[i] = (yunet_level_t){ v[i].cls, v[i].obj, v[i].bbox, v[i].kps, v[i].gw, v[i].gh, v[i].stride,
+                                 v[i].cls_s, v[i].obj_s, v[i].bbox_s, v[i].kps_s };
+    yunet_face_t f[16];
+    int n = yunet_decode(lv, 3, 0.5f, 0.3f, f, 16);
+    CHECK(n == nwant, "yunet %s: %d faces, want %d", what, n, nwant);
+    int bad = 0;
+    for (int i = 0; i < n && i < nwant; ++i) {
+        const float *w = want[i];
+        float got[15] = { f[i].x1, f[i].y1, f[i].x2, f[i].y2, f[i].score };
+        memcpy(got + 5, f[i].kp, sizeof f[i].kp);
+        for (int k = 0; k < 15; ++k)
+            if (fabsf(got[k] - w[k]) > (k == 4 ? 1e-4f : 0.01f)) {
+                CHECK(0, "yunet %s: face %d value %d is %f, want %f", what, i, k, (double)got[k], (double)w[k]);
+                ++bad;
+                break;
+            }
+    }
+    return n == nwant && !bad;
+}
+
+static void test_yunet(void)
+{
+    yunet_vec(c00308_2_lv, c00308_2_want, C00308_2_N, "308_2");
+    yunet_vec(c00136_0_lv, c00136_0_want, C00136_0_N, "136_0 (no face)");
+    yunet_level_t lv[3];
+    for (int i = 0; i < 3; ++i) {
+        const yv_level_t *v = &c00308_2_lv[i];
+        lv[i] = (yunet_level_t){ v->cls, v->obj, v->bbox, v->kps, v->gw, v->gh, v->stride,
+                                 v->cls_s, v->obj_s, v->bbox_s, v->kps_s };
+    }
+    yunet_face_t f[4];
+    CHECK(yunet_decode(lv, 3, 0.5f, 0.3f, f, 2) == 2 && fabsf(f[0].score - c00308_2_want[0][4]) < 1e-4f,
+          "yunet: at most max, the best first");
+    CHECK(yunet_decode(lv, 3, 0.86f, 0.3f, f, 4) == 2, "yunet: two faces reach 0.86");
+    CHECK(yunet_decode(lv, 3, 0.99f, 0.3f, f, 4) == 0, "yunet: none reaches 0.99");
+    /* NMS off (1.0): every candidate over the threshold, more than with it */
+    yunet_face_t g[64];
+    CHECK(yunet_decode(lv, 3, 0.5f, 1.0f, g, 64) > C00308_2_N, "yunet: NMS leaves out overlapping candidates");
+    static const struct { float x1, y1, x2, y2; int iw, ih, x, y, s; } H[] = {
+        { 100, 50, 160, 250, 640, 384, 97, 47, 67 },
+        { 0, 0, 40, 300, 640, 384, 0, 0, 100 },         /* a third of the height, at the left edge */
+        { 600, 10, 640, 100, 640, 384, 600, 8, 40 },
+        { 200, 100, 400, 140, 640, 384, 280, 98, 40 },  /* wider than tall: the height at most */
+        { 10.5f, 20.25f, 51.5f, 140.75f, 640, 384, 10, 18, 41 },
+        { 0, 0, 700, 500, 640, 384, 158, 0, 384 },      /* the picture's height at most */
+        { 300, -5, 330, 90, 640, 360, 299, 0, 32 },
+    };
+    for (size_t i = 0; i < sizeof H / sizeof H[0]; ++i) {
+        int x, y, s;
+        yunet_head_crop(H[i].x1, H[i].y1, H[i].x2, H[i].y2, H[i].iw, H[i].ih, &x, &y, &s);
+        CHECK(x == H[i].x && y == H[i].y && s == H[i].s, "yunet head crop %zu: %d %d %d, want %d %d %d", i, x, y,
+              s, H[i].x, H[i].y, H[i].s);
+    }
 }
 
 static void test_sps(void)
@@ -2169,6 +2238,257 @@ static void test_config_file(void)
     fs_rm_rf(dir);
 }
 
+/* Recorder events' switches choose what the recorder looks for, and
+ * cameras[].rec_detect follows them (recdet_sync): the derivation, every
+ * write's cases, and a file from before the switches chose the kinds. */
+static int rule_add(vigil_config_t *c, const char *src, int camera, int enabled)
+{
+    config_alarm_rule_t *r = &c->alarm_rule[c->n_alarm_rules];
+    memset(r, 0, sizeof *r);
+    snprintf(r->source, sizeof r->source, "%s", src);
+    r->camera = camera;
+    r->enabled = enabled;
+    r->toast = 1;
+    for (int d = 0; d < 7; ++d) memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
+    return c->n_alarm_rules++;
+}
+
+static void cam_set(vigil_config_t *c, int n, const char *rate)
+{
+    config_camera_t *k = &c->cameras[n];
+    snprintf(k->addr.protocol, sizeof k->addr.protocol, "rtsp");
+    snprintf(k->addr.host, sizeof k->addr.host, "10.0.0.%d", n + 2);
+    k->enabled = 1;
+    snprintf(k->rec_detect, sizeof k->rec_detect, "%s", rate);
+    if (c->n_cameras <= n) c->n_cameras = n + 1;
+}
+
+static void test_recdet_sync(void)
+{
+    enum { H = CH_EV_HUMAN, V = CH_EV_VEHICLE, A = CH_EV_ANIMAL };
+    vigil_config_t *two = calloc(2, sizeof *two);
+    if (!two) return;
+    vigil_config_t *o = &two[0], *c = &two[1];
+    config_defaults(c);
+    for (int i = 0; i < 3; ++i) cam_set(c, i, "off");
+    char note[400];
+
+    /* the kinds: the rule in force, the camera's own before every camera's */
+    CHECK(recdet_kinds(c, 0) == 0, "no rules: nothing looked for");
+    rule_add(c, "rec_human", 0, 1);
+    int v1 = rule_add(c, "rec_vehicle", 3, 1);
+    rule_add(c, "rec_human", 3, 0);
+    rule_add(c, "human", 2, 1);                 /* a camera's own event: not the recorder's */
+    CHECK(recdet_kinds(c, 0) == H && recdet_kinds(c, 1) == H && recdet_kinds(c, 2) == V,
+          "kinds from the rules in force: %x %x %x", recdet_kinds(c, 0), recdet_kinds(c, 1), recdet_kinds(c, 2));
+
+    /* a file loaded (old NULL): CAM1 and CAM2 have Person on (every
+     * camera's) but did not look: their kinds go off, they keep not
+     * looking; CAM3 looks for vehicles, at normal */
+    snprintf(c->cameras[2].rec_detect, sizeof c->cameras[2].rec_detect, "high");
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 2 && recdet_kinds(c, 0) == 0 && recdet_kinds(c, 1) == 0 &&
+              recdet_kinds(c, 2) == V && !strcmp(c->cameras[0].rec_detect, "off") &&
+              !strcmp(c->cameras[2].rec_detect, "high") && strstr(note, "CAM1"),
+          "loaded: switches on where nothing looked go off (%s)", note);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0, "in step: nothing more to do (%s)", note);
+    vigil_config_t fresh = *c;
+
+    /* a write switching Person on for CAM1: it looks, at normal */
+    *o = *c;
+    int i0 = -1;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 1 && !strcmp(c->alarm_rule[i].source, "rec_human")) i0 = i;
+    CHECK(i0 >= 0, "CAM1's own person rule, off");
+    if (i0 >= 0) c->alarm_rule[i0].enabled = 1;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              recdet_kinds(c, 0) == H, "Person on: CAM1 looks, normal (%s)", c->cameras[0].rec_detect);
+
+    /* its rate chosen stays when another kind goes on or off */
+    snprintf(c->cameras[0].rec_detect, sizeof c->cameras[0].rec_detect, "low");
+    *o = *c;
+    rule_add(c, "rec_animal", 1, 1);
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "low") &&
+              recdet_kinds(c, 0) == (H | A), "another kind: the rate stays low");
+
+    /* the last kind off: not looked at */
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 1) c->alarm_rule[i].enabled = 0;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[0].rec_detect, "off"),
+          "every kind off: CAM1 off (%s)", c->cameras[0].rec_detect);
+
+    /* looking set to off with its kinds on: they go off */
+    *o = *c;
+    snprintf(c->cameras[2].rec_detect, sizeof c->cameras[2].rec_detect, "off");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 2) == 0 && !c->alarm_rule[v1].enabled &&
+              !strcmp(c->cameras[2].rec_detect, "off"), "CAM3 off: its vehicle switch off");
+
+    /* a rate written for a camera with no kind on: all three. CAM2's own
+     * Person rule is off and puts a message on screen: a rate (the
+     * cameras' to write) does not arm it, nor the other kinds alone (one
+     * kind on would make recdet look for it only); recdet looks for all
+     * three by itself (none on) */
+    *o = *c;
+    int n0 = c->n_alarm_rules, own2 = -1;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera == 2 && !strcmp(c->alarm_rule[i].source, "rec_human")) own2 = i;
+    CHECK(own2 >= 0 && !c->alarm_rule[own2].enabled && c->alarm_rule[own2].toast, "CAM2's own Person rule: off, with a message");
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && recdet_kinds(c, 1) == 0 && c->n_alarm_rules == n0 &&
+              own2 >= 0 && !c->alarm_rule[own2].enabled && !strcmp(c->cameras[1].rec_detect, "motion") &&
+              strstr(note, "stay off"),
+          "CAM2 set to motion: its rule with actions stays off, no kind on alone (%s)", note);
+    /* the same rule without actions: switched on with the rest, rules of
+     * its own that only list the events (none was there before) */
+    if (own2 >= 0) c->alarm_rule[own2].toast = 0;
+    *o = *c;
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "off");
+    *o = *c;
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == (H | V | A) &&
+              !strcmp(c->cameras[1].rec_detect, "motion"), "CAM2 set to motion: looks for all three (%s)", note);
+    int quiet = 1;
+    for (int i = n0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].camera != 2 || c->alarm_rule[i].toast) quiet = 0;
+    CHECK(c->n_alarm_rules > n0 && quiet, "made for CAM2, from every camera's or quiet ones");
+
+    /* CAM1's and CAM2's own Person rules (off) dropped: every camera's
+     * (on) is theirs again, and they look; CAM3's own stays off. */
+    *c = fresh;
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if ((c->alarm_rule[i].camera == 1 || c->alarm_rule[i].camera == 2) &&
+            !strcmp(c->alarm_rule[i].source, "rec_human")) {
+            --c->n_alarm_rules;
+            memmove(&c->alarm_rule[i], &c->alarm_rule[i + 1], sizeof c->alarm_rule[0] * (size_t)(c->n_alarm_rules - i));
+            --i;
+        }
+    CHECK(recdet_sync(o, c, note, sizeof note) == 2 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              !strcmp(c->cameras[1].rec_detect, "normal") && recdet_kinds(c, 2) == V,
+          "every camera's Person: CAM1, CAM2 look (%s)", note);
+
+    /* a file from before the switches: CAM1 looked with no rule at all,
+     * CAM2 not. CAM1 keeps looking for all three. */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    cam_set(c, 1, "off");
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 1 && recdet_kinds(c, 0) == (H | V | A) &&
+              recdet_kinds(c, 1) == 0 && !strcmp(c->cameras[0].rec_detect, "normal"),
+          "an older file: CAM1 looks for all three as before (%s)", note);
+    /* full of rules: left as it is (recdet looks for all three) */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    while (c->n_alarm_rules < ALARM_RULES_MAX) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "normal") &&
+              strstr(note, "no room"), "no room for the rules: still normal (%s)", note);
+    /* room for one of the three: none made (Person alone would leave
+     * vehicles and animals unlooked for) */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    while (c->n_alarm_rules < ALARM_RULES_MAX - 1) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && recdet_kinds(c, 0) == 0 &&
+              c->n_alarm_rules == ALARM_RULES_MAX - 1 && strstr(note, "no room"),
+          "room for one rule of three: none made, all three looked for (%x %s)", recdet_kinds(c, 0), note);
+    /* full, every camera's Person on: CAM1 set to off stays off (its own
+     * rule cannot be made), and stays so on the next write */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    rule_add(c, "rec_human", 0, 1);
+    while (c->n_alarm_rules < ALARM_RULES_MAX) rule_add(c, "motion", c->n_alarm_rules % 8 + 1, 1);
+    *o = *c;
+    snprintf(c->cameras[0].rec_detect, sizeof c->cameras[0].rec_detect, "off");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "off") && strstr(note, "no room"),
+          "full: CAM1 set to off is not looked at (%s, %s)", c->cameras[0].rec_detect, note);
+    *o = *c;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "off"),
+          "full: and stays off on the next write (%s)", c->cameras[0].rec_detect);
+    /* a file whose every-camera Person rule is off and mails: a camera
+     * that looked keeps looking, through a quiet rule of its own; the
+     * mailing rule stays off */
+    config_defaults(c);
+    cam_set(c, 0, "normal");
+    int rm = rule_add(c, "rec_human", 0, 0);
+    c->alarm_rule[rm].mail = 1;
+    CHECK(recdet_sync(NULL, c, note, sizeof note) == 1 && recdet_kinds(c, 0) == (H | V | A) &&
+              !c->alarm_rule[rm].enabled, "loaded: the every-camera rule that mails stays off (%s)", note);
+    int armed = 0;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (c->alarm_rule[i].enabled && (c->alarm_rule[i].mail || c->alarm_rule[i].toast)) armed = 1;
+    CHECK(!armed, "loaded: the rules switched on do nothing but list the events");
+
+    /* Face, a kind like the others: switched on alone, the camera looks
+     * (the person stage runs for it); its last switch off stops it; a rate
+     * written with none on switches the first three on, not Face */
+    config_defaults(c);
+    for (int i = 0; i < 3; ++i) cam_set(c, i, "off");
+    *o = *c;
+    rule_add(c, "rec_face", 2, 1);
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == CH_EV_FACE &&
+              !strcmp(c->cameras[1].rec_detect, "normal"), "Face on alone: CAM2 looks, normal (%s)", note);
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (!strcmp(c->alarm_rule[i].source, "rec_face")) c->alarm_rule[i].enabled = 0;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[1].rec_detect, "off"),
+          "Face, its last kind, off: CAM2 does not look");
+    *o = *c;
+    cam_set(c, 2, "low");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 2) == (H | V | A),
+          "a rate alone: person, vehicle and animal, not Face (%x)", recdet_kinds(c, 2));
+    CHECK(recdet_face_min_score("low") > recdet_face_min_score("normal") &&
+              recdet_face_min_score("normal") > recdet_face_min_score("high") && recdet_face_min_score(NULL) == 60,
+          "a face's thresholds, the face network's own");
+
+    /* a kind's classes left out (cameras[].rec_ignore): the model's names */
+    unsigned m = recdet_ignore_mask("bus,truck");
+    char txt[64];
+    recdet_ignore_text(m, txt, sizeof txt);
+    CHECK(m == (1u << yolo_class_of("bus") | 1u << yolo_class_of("truck")) && !strcmp(txt, "bus,truck"),
+          "classes left out: a bit per class of the table (%s)", txt);
+    CHECK(recdet_class_reported(m, "car") && !recdet_class_reported(m, "truck") && recdet_class_reported(m, "person") &&
+              recdet_class_reported(m, "plate") && recdet_class_reported(0, "truck"),
+          "a truck left out, a car, a person and what the table lacks reported");
+    char msg[160];
+    CHECK(recdet_ignore_check("", msg, sizeof msg) == 0 && recdet_ignore_check("bicycle,cat", msg, sizeof msg) == 0,
+          "empty, or classes of the vehicle and the animal: valid");
+    CHECK(recdet_ignore_check("person", msg, sizeof msg) < 0 && strstr(msg, "(bicycle, car, motorcycle, bus, truck, cat, dog)"),
+          "a person is no class to leave out: its kind's switch is (%s)", msg);
+    CHECK(recdet_ignore_check("horse", msg, sizeof msg) < 0, "a class the network lacks refused");
+    CHECK(recdet_ignore_check("cat,dog", msg, sizeof msg) < 0 && strstr(msg, "switch the kind off"),
+          "every class of a kind refused (%s)", msg);
+    schema_errors_t ve = { 0 };
+    config_defaults(c);
+    cam_set(c, 0, "off");
+    snprintf(c->cameras[0].rec_ignore, sizeof c->cameras[0].rec_ignore, "car,motorcycle,bicycle,bus,truck");
+    CHECK(schema_validate(&config_schema, c, &ve) < 0 && has_error(&ve, "cameras[0].rec_ignore", "every class"),
+          "the setting checked: %s", ve.n ? ve.e[0].msg : "");
+
+    /* the store: an older file migrated on loading and rewritten; a
+     * section write keeps rec_detect in step */
+    char dir[] = "/tmp/vigil-recdet-XXXXXX", path[128];
+    if (mkdtemp(dir)) {
+        snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+        write_file(path, "cameras:\n  - protocol: rtsp\n    host: 10.0.0.2\n    rec_detect: high\n"
+                         "  - protocol: rtsp\n    host: 10.0.0.3\n");
+        CHECK(config_init(path) == 0, "older file loaded");
+        config_get(c);
+        CHECK(recdet_kinds(c, 0) == (H | V | A) && !strcmp(c->cameras[0].rec_detect, "high") &&
+                  recdet_kinds(c, 1) == 0, "loaded: CAM1 looks for all three, high");
+        char *raw = read_file(path);
+        CHECK(raw && strstr(raw, "rec_animal"), "the file rewritten with CAM1's rules");
+        free(raw);
+        schema_errors_t e = { 0 };
+        static const char rules[] = "[{\"source\":\"rec_vehicle\",\"camera\":2}]";
+        CHECK(config_put_json("alarm_rules", rules, strlen(rules), &e) == CONFIG_OK, "put rules: %s",
+              e.n ? e.e[0].msg : "");
+        config_get(c);
+        CHECK(!strcmp(c->cameras[0].rec_detect, "off") && !strcmp(c->cameras[1].rec_detect, "normal") &&
+                  recdet_kinds(c, 1) == V, "rules written: CAM1 off with no kind, CAM2 normal for vehicles (%s, %s)",
+              c->cameras[0].rec_detect, c->cameras[1].rec_detect);
+        fs_rm_rf(dir);
+    }
+    free(two);
+}
+
 static void test_config_store(void)
 {
     char dir[] = "/tmp/vigil-cfg-XXXXXX", path[128], bad[140];
@@ -4172,6 +4492,59 @@ static void test_netip_server_proto(void)
     CHECK(e.n == 1 && e.au[0].codec == VG_CODEC_H264 && e.au[0].key && e.au[0].len == 9000 &&
           !memcmp(e.au[0].data, key, 9000), "H.264 read back as sent");
     for (int i = 0; i < e.n; ++i) free(e.data[i]);
+
+    /* A frame header inside a picture: OpenIPC majestic before
+     * OpenIPC/majestic#470 could send an audio frame between two of a
+     * picture's 8 KiB messages under CPU load. The source has no audio
+     * consumer here; what matters is the picture. */
+    {
+        enum { PIC = 20000 };
+        uint8_t *f = malloc(16 + PIC), am[8 + 600];
+        hl = netip_frame_head(f, 1, VG_CODEC_H265, 800, 448, 25, &t, PIC);
+        key[4] = 0x40;
+        memcpy(f + hl, key, PIC);
+        const size_t fl = hl + PIC;
+        memset(am, 0xD5, sizeof am);
+        memcpy(am, "\0\0\1\xFA\x0E\x02", 6);
+        /* an audio frame that fits its message, after the second chunk:
+         * taken out, the picture whole and not flagged */
+        memset(&e, 0, sizeof e);
+        am[6] = 320 & 255;
+        am[7] = 320 >> 8;
+        netip_media_feed(src, f, 8192, collect, &e);
+        netip_media_feed(src, f + 8192, 8192, collect, &e);
+        netip_media_feed(src, am, 8 + 320, collect, &e);
+        netip_media_feed(src, f + 16384, fl - 16384, collect, &e);
+        CHECK(e.n == 1 && e.au[0].key && e.au[0].len == PIC && !memcmp(e.au[0].data, key, PIC) &&
+                  !e.au[0].discont, "audio inside a picture: the picture whole (%d)", e.n);
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        /* cut by the next picture's header: the cut one dropped, the next
+         * flagged (au_norm then waits for a keyframe), the one after not */
+        memset(&e, 0, sizeof e);
+        netip_media_feed(src, f, 8192, collect, &e);
+        hl = netip_frame_head(head, 0, VG_CODEC_H265, 800, 448, 25, &t, 5000);
+        send_frame(src, head, hl, p, 5000, &e);
+        send_frame(src, head, hl, p, 5000, &e);
+        CHECK(e.n == 2 && !e.au[0].key && e.au[0].len == 5000 && e.au[0].discont && !e.au[1].discont,
+              "a cut picture dropped, the next flagged (%d)", e.n);
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        /* an audio frame longer than its message inside a picture: its rest
+         * cannot be told from the picture's, so the picture is given up,
+         * its leftovers skipped, and the next picture flagged */
+        memset(&e, 0, sizeof e);
+        am[6] = 600 & 255;
+        am[7] = 600 >> 8;
+        netip_media_feed(src, f, 8192, collect, &e);
+        netip_media_feed(src, am, 308, collect, &e);
+        netip_media_feed(src, am + 308, sizeof am - 308, collect, &e);
+        netip_media_feed(src, f + 8192, 8192, collect, &e);
+        netip_media_feed(src, f + 16384, fl - 16384, collect, &e);
+        CHECK(e.n == 0, "split audio inside a picture: the picture not emitted (%d)", e.n);
+        send_frame(src, head, hl, p, 5000, &e);
+        CHECK(e.n == 1 && e.au[0].len == 5000 && e.au[0].discont, "and the next picture flagged");
+        for (int i = 0; i < e.n; ++i) free(e.data[i]);
+        free(f);
+    }
     source_destroy(src);
     free(key);
     free(p);
@@ -7629,6 +8002,7 @@ int main(int argc, char **argv)
     test_cam_addr();
     test_config_file();
     test_config_store();
+    test_recdet_sync();
     test_events();
     test_aspect_ratio();
     test_aspect_fit();
@@ -7694,6 +8068,8 @@ int main(int argc, char **argv)
     test_lldp();
     test_hook_tmpl();
     test_yolo();
+    test_models_catalogue();
+    test_yunet();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

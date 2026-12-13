@@ -919,6 +919,7 @@ static int answer(struct mg_connection *conn)
     if ((rc = api_ptz_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_analog_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_talk_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_models_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_ai_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;

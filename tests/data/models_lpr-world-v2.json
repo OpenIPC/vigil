@@ -1,0 +1,472 @@
+{
+ "name": "lpr-world-v2",
+ "manifest_version": 1,
+ "region": "world",
+ "model_version": "world_v2",
+ "charset": "world",
+ "chars": [
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "A",
+  "B",
+  "C",
+  "E",
+  "H",
+  "I",
+  "K",
+  "M",
+  "O",
+  "P",
+  "T",
+  "X",
+  "Y",
+  "Б",
+  "Г",
+  "Д",
+  "Ж",
+  "З",
+  "И",
+  "Л",
+  "П",
+  "Ф",
+  "Ц",
+  "Ч",
+  "Ш",
+  "Щ",
+  "Э",
+  "Ю",
+  "Я",
+  "D",
+  "F",
+  "G",
+  "J",
+  "L",
+  "N",
+  "Q",
+  "R",
+  "S",
+  "U",
+  "V",
+  "W",
+  "Z",
+  "皖",
+  "沪",
+  "津",
+  "渝",
+  "冀",
+  "晋",
+  "蒙",
+  "辽",
+  "吉",
+  "黑",
+  "苏",
+  "浙",
+  "京",
+  "闽",
+  "赣",
+  "鲁",
+  "豫",
+  "鄂",
+  "湘",
+  "粤",
+  "桂",
+  "琼",
+  "川",
+  "贵",
+  "云",
+  "藏",
+  "陕",
+  "甘",
+  "青",
+  "宁",
+  "新",
+  "警",
+  "学",
+  "挂",
+  "港",
+  "澳",
+  "使",
+  "领"
+ ],
+ "decoder": "bahdanau_attn",
+ "max_len": 10,
+ "lines": 2,
+ "stn_input_hw": [
+  70,
+  130
+ ],
+ "rec_input_hw": [
+  64,
+  128
+ ],
+ "formats": [],
+ "encoder": "fullsep+rows",
+ "feat_len": 384,
+ "region_head": {
+  "file": "lpr-world-v2-region.bin",
+  "codes": [
+   "ru",
+   "cn",
+   "nl",
+   "de",
+   "be",
+   "fr",
+   "pl",
+   "es",
+   "it"
+  ],
+  "feat_dim": 256,
+  "n_streams": 3,
+  "hidden": 64,
+  "code_formats": {
+   "ru": [
+    "ru",
+    "su",
+    "ru_special"
+   ],
+   "cn": [
+    "cn"
+   ],
+   "nl": [
+    "nl"
+   ],
+   "de": [
+    "de"
+   ],
+   "be": [
+    "be"
+   ],
+   "fr": [
+    "fr"
+   ],
+   "pl": [
+    "pl"
+   ],
+   "es": [
+    "es"
+   ],
+   "it": [
+    "it"
+   ]
+  },
+  "formats": [
+   {
+    "country": "be",
+    "classes": {
+     "L": "latin26",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "DL{3}D{3}",
+     "L{3}D{3}",
+     "D{3}L{3}"
+    ]
+   },
+   {
+    "country": "cn",
+    "classes": {
+     "P": "hanzi_cn_province31",
+     "L": "ABCDEFGHJKLMNPQRSTUVWXYZ",
+     "X": "digits+ABCDEFGHJKLMNPQRSTUVWXYZ",
+     "S": "警学挂港澳领"
+    },
+    "class_chars": {
+     "P": "皖沪津渝冀晋蒙辽吉黑苏浙京闽赣鲁豫鄂湘粤桂琼川贵云藏陕甘青宁新",
+     "L": "ABCDEFGHJKLMNPQRSTUVWXYZ",
+     "X": "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ",
+     "S": "警学挂港澳领"
+    },
+    "patterns": [
+     "PLX{5}",
+     "PLX{6}",
+     "PLX{4}S"
+    ]
+   },
+   {
+    "country": "de",
+    "classes": {
+     "L": "latin26",
+     "D": "digits",
+     "S": "EH"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789",
+     "S": "EH"
+    },
+    "patterns": [
+     "L{2,5}D{1,4}",
+     "L{2,5}D{1,4}S"
+    ],
+    "max_len": 9
+   },
+   {
+    "country": "es",
+    "classes": {
+     "C": "BCDFGHJKLMNPRSTVWXYZ",
+     "L": "latin26",
+     "D": "digits"
+    },
+    "class_chars": {
+     "C": "BCDFGHJKLMNPRSTVWXYZ",
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "D{4}C{3}",
+     "L{1,2}D{4}L{1,2}"
+    ]
+   },
+   {
+    "country": "fr",
+    "classes": {
+     "L": "latin26",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "L{2}D{3}L{2}",
+     "D{1,4}L{2,3}D{2}"
+    ]
+   },
+   {
+    "country": "it",
+    "classes": {
+     "L": "latin26",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "L{2}D{3}L{2}"
+    ]
+   },
+   {
+    "country": "nl",
+    "classes": {
+     "L": "latin26",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "L{2}D{2}D{2}",
+     "D{2}D{2}L{2}",
+     "D{2}L{2}D{2}",
+     "L{2}D{2}L{2}",
+     "L{2}L{2}D{2}",
+     "D{2}L{2}L{2}",
+     "D{2}L{3}D",
+     "DL{3}D{2}",
+     "L{2}D{3}L",
+     "LD{3}L{2}",
+     "L{3}D{2}L",
+     "LD{2}L{3}",
+     "DL{2}D{3}",
+     "D{3}L{2}D"
+    ]
+   },
+   {
+    "country": "pl",
+    "classes": {
+     "L": "latin26",
+     "X": "digits+latin26"
+    },
+    "class_chars": {
+     "L": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+     "X": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    },
+    "patterns": [
+     "L{2}X{5}",
+     "L{3}X{4}",
+     "L{3}X{5}"
+    ]
+   },
+   {
+    "country": "ru",
+    "classes": {
+     "L": "latin_ru12",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABEKMHOPCTYX",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "LD{3}L{2}D{2,3}"
+    ]
+   },
+   {
+    "country": "ru_special",
+    "classes": {
+     "L": "latin_ru12",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABEKMHOPCTYX",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "L{2}D{6,7}",
+     "L{2}D{3}LD{2,3}",
+     "D{4}L{2}D{2,3}",
+     "LD{6,7}",
+     "L{2}D{5,6}"
+    ]
+   },
+   {
+    "country": "su",
+    "classes": {
+     "L": "latin_ambiguous13+cyrillic_only16",
+     "D": "digits"
+    },
+    "class_chars": {
+     "L": "ABCEHIKMOPTXYБГДЖЗИЛПФЦЧШЩЭЮЯ",
+     "D": "0123456789"
+    },
+    "patterns": [
+     "LD{4}L{2}"
+    ]
+   }
+  ]
+ },
+ "files": {
+  "spotter": "lpr-spotter-v13b",
+  "stn": "lpr-world-v2-stn",
+  "rec": "lpr-world-v2-rec",
+  "decoder": "lpr-world-v2-dec.bin",
+  "region": "lpr-world-v2-region.bin"
+ },
+ "model": {
+  "name": "lpr-world-v2",
+  "rev": 2,
+  "output": "text",
+  "charset": [
+   "0",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "A",
+   "B",
+   "C",
+   "E",
+   "H",
+   "I",
+   "K",
+   "M",
+   "O",
+   "P",
+   "T",
+   "X",
+   "Y",
+   "Б",
+   "Г",
+   "Д",
+   "Ж",
+   "З",
+   "И",
+   "Л",
+   "П",
+   "Ф",
+   "Ц",
+   "Ч",
+   "Ш",
+   "Щ",
+   "Э",
+   "Ю",
+   "Я",
+   "D",
+   "F",
+   "G",
+   "J",
+   "L",
+   "N",
+   "Q",
+   "R",
+   "S",
+   "U",
+   "V",
+   "W",
+   "Z",
+   "皖",
+   "沪",
+   "津",
+   "渝",
+   "冀",
+   "晋",
+   "蒙",
+   "辽",
+   "吉",
+   "黑",
+   "苏",
+   "浙",
+   "京",
+   "闽",
+   "赣",
+   "鲁",
+   "豫",
+   "鄂",
+   "湘",
+   "粤",
+   "桂",
+   "琼",
+   "川",
+   "贵",
+   "云",
+   "藏",
+   "陕",
+   "甘",
+   "青",
+   "宁",
+   "新",
+   "警",
+   "学",
+   "挂",
+   "港",
+   "澳",
+   "使",
+   "领"
+  ],
+  "input": {
+   "w": 130,
+   "h": 70,
+   "format": "yuv_planar_signed"
+  },
+  "uncertain": [
+   0.05,
+   0.9
+  ],
+  "files": {
+   "lpr-world-v2-stn.nvtm": "751de91b00b96de676ea06b30d16a1cc2cd0d4a1af56a60189fdc772bf0a2118",
+   "lpr-world-v2-stn_head.bin": "af883c22020f433ed9001fc33688e7256624f82796470b672bb976972861e9ea",
+   "lpr-world-v2-rec.nvtm": "10df413182f9962a55524ef91a00be3a4f220527ae5d57068731615ee57f256a",
+   "lpr-world-v2-dec.bin": "1bcfa215ba6f79274f63e6464ca4334cec414490a19b1e7014087a604d8a0c49",
+   "lpr-world-v2-region.bin": "d561358dbf7ed2bac9c2d75d33e7b6abc379e8a768bda7e0582b65cb20912825"
+  }
+ }
+}

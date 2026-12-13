@@ -6,10 +6,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hal_detect.h"
+
 #define BINS 16
 /* Candidates kept before NMS: more than a picture holds of real objects,
  * so a threshold set too low costs time, never a crash. */
 #define CAND_MAX 1024
+
+const yolo_class_t yolo_classes[YOLO_CLASSES] = {
+    { "person", HAL_DET_PERSON }, { "bicycle", HAL_DET_VEHICLE }, { "car", HAL_DET_VEHICLE },
+    { "motorcycle", HAL_DET_VEHICLE }, { "bus", HAL_DET_VEHICLE }, { "truck", HAL_DET_VEHICLE },
+    { "cat", HAL_DET_ANIMAL }, { "dog", HAL_DET_ANIMAL },
+};
+
+int yolo_class_of(const char *name)
+{
+    for (int i = 0; name && i < YOLO_CLASSES; ++i)
+        if (!strcmp(name, yolo_classes[i].name)) return i;
+    return -1;
+}
 
 float yolo_iou(const yolo_det_t *a, const yolo_det_t *b)
 {

@@ -21,6 +21,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <mbedtls/sha256.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -8744,6 +8745,129 @@ static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls)
 }
 
 /* The settings row (or table row) whose label says `label`, and a widget in it. */
+static void file_sha256(const char *path, char hex[65])
+{
+    unsigned char h[32] = { 0 }, buf[65536];
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    while (f && (n = fread(buf, 1, sizeof buf, f)) > 0) mbedtls_sha256_update(&c, buf, n);
+    if (f) fclose(f);
+    mbedtls_sha256_finish(&c, h);
+    mbedtls_sha256_free(&c);
+    for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+}
+
+/* The models page as the screenshot shows it: the test's directory as
+ * /mnt/nfs/models, the disk's room and the check's time fixed, so the
+ * picture does not change from run to run; the rest is the real model. */
+#define NFS_SHOWN "/mnt/nfs/models"
+static const ui_models_t *g_real_models;
+static ui_models_t        g_shown_models;
+static char               g_nfs_real[256];
+
+static void nfs_sub(char *s, size_t cap, const char *from, const char *to)
+{
+    char *at = from[0] ? strstr(s, from) : NULL;
+    if (!at) return;
+    char tail[512];
+    snprintf(tail, sizeof tail, "%s", at + strlen(from));
+    snprintf(at, cap - (size_t)(at - s), "%s%s", to, tail);
+}
+
+static void shown_status(ui_models_st_t *o)
+{
+    g_real_models->status(o);
+    nfs_sub(o->path, sizeof o->path, g_nfs_real, NFS_SHOWN);
+    nfs_sub(o->install_dir, sizeof o->install_dir, g_nfs_real, NFS_SHOWN);
+    nfs_sub(o->dl_msg, sizeof o->dl_msg, g_nfs_real, NFS_SHOWN);
+    if (o->free_bytes) o->free_bytes = 120ull << 30;
+    if (o->checked) o->checked = 1796032800;            /* 2026-11-30 */
+}
+
+static int shown_set(const char *path, const char *plates, char *err, size_t cap)
+{
+    char real[256];
+    snprintf(real, sizeof real, "%s", path ? path : "");
+    nfs_sub(real, sizeof real, NFS_SHOWN, g_nfs_real);
+    return g_real_models->set(real, plates, err, cap);
+}
+
+/* A stand-in for GitHub's releases of OpenIPC/nvtnpu-models under `root`,
+ * reached by file:// (VIGIL_MODELS_API): lpr-world-v2 (v3) and the fixed
+ * names (v2) at their real sizes, as sparse files of nothing. */
+static void models_fixture(const char *root)
+{
+    static const struct { const char *tag, *name; long size; } k_assets[] = {
+        { "v3", "lpr-spotter-v13b.nvtm", 1348152 }, { "v3", "lpr-world-v2-stn.nvtm", 18796 },
+        { "v3", "lpr-world-v2-stn_head.bin", 9524 }, { "v3", "lpr-world-v2-rec.nvtm", 8714140 },
+        { "v3", "lpr-world-v2-dec.bin", 1307532 }, { "v3", "lpr-world-v2-region.bin", 199228 },
+        { "v3", "lpr-world-v2.json", 0 }, { "v2", "lpr_spotter.nvtm", 1348152 }, { "v2", "lpr_stn.nvtm", 18796 },
+        { "v2", "lpr_stn_head.bin", 9524 }, { "v2", "lpr_rec.nvtm", 4527244 }, { "v2", "lpr_dec.bin", 1202880 },
+        { "v2", "lpr_recognizer.json", 0 },
+    };
+    static const char *const k_world =
+        "{\"name\": \"lpr-world-v2\", \"files\": {\"spotter\": \"lpr-spotter-v13b\", \"stn\": \"lpr-world-v2-stn\", "
+        "\"rec\": \"lpr-world-v2-rec\", \"decoder\": \"lpr-world-v2-dec.bin\", \"region\": \"lpr-world-v2-region.bin\"}, "
+        "\"region_head\": {\"codes\": [\"ru\", \"cn\", \"nl\", \"de\", \"be\", \"fr\", \"pl\", \"es\", \"it\"]}}";
+    static const char *const k_ru =
+        "{\"model\": {\"name\": \"lpr_recognizer\", \"output\": \"text\", \"files\": {\"lpr_stn.nvtm\": \"\", "
+        "\"lpr_stn_head.bin\": \"\", \"lpr_rec.nvtm\": \"\", \"lpr_dec.bin\": \"\"}}}";
+    char p[700], cmd[800];
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s/repos/OpenIPC/nvtnpu-models' '%s/dl'", root, root);
+    if (system(cmd)) return;
+    char *rel = malloc(16384);
+    if (!rel) return;
+    size_t n = 0;
+    for (int r = 0; r < 2; ++r) {
+        const char *tag = r ? "v2" : "v3";
+        n += (size_t)snprintf(rel + n, 16384 - n, "%s{\"tag_name\": \"%s\", \"published_at\": \"2026-12-%s\", \"assets\": [",
+                              r ? ", " : "[", tag, r ? "05T14:48:32Z" : "10T16:50:54Z");
+        int first = 1;
+        for (size_t i = 0; i < sizeof k_assets / sizeof k_assets[0]; ++i) {
+            if (strcmp(k_assets[i].tag, tag)) continue;
+            snprintf(p, sizeof p, "%s/dl/%s", root, k_assets[i].name);
+            long size = k_assets[i].size;
+            FILE *f = fopen(p, "wb");
+            if (!f) continue;
+            if (!size) {
+                const char *t = !strcmp(k_assets[i].name, "lpr-world-v2.json") ? k_world : k_ru;
+                fputs(t, f);
+                size = (long)strlen(t);
+            } else if (ftruncate(fileno(f), size)) {
+            }
+            fclose(f);
+            char hex[65];
+            file_sha256(p, hex);
+            n += (size_t)snprintf(rel + n, 16384 - n, "%s{\"name\": \"%s\", \"size\": %ld, \"digest\": \"sha256:%s\", "
+                                  "\"browser_download_url\": \"file://%s\"}", first ? "" : ", ", k_assets[i].name, size, hex, p);
+            first = 0;
+        }
+        n += (size_t)snprintf(rel + n, 16384 - n, "]}");
+    }
+    snprintf(rel + n, 16384 - n, "]");
+    snprintf(p, sizeof p, "%s/repos/OpenIPC/nvtnpu-models/releases", root);
+    FILE *f = fopen(p, "w");
+    if (f) {
+        fputs(rel, f);
+        fclose(f);
+    }
+    free(rel);
+}
+
+/* Waits (real time: a download's curl runs) for `text` on the screen. */
+static int wait_screen(const char *text, int secs)
+{
+    for (int i = 0; i < secs * 20; ++i) {
+        if (find(text, 1)) return 1;
+        usleep(50 * 1000);
+        run(50);
+    }
+    return find(text, 1) != NULL;
+}
+
 static lv_obj_t *row_with(const char *label)
 {
     lv_obj_t *l = find(label, 0);
@@ -8904,33 +9028,205 @@ static void test_alarm_pages(void)
     nav_to("System alarms");
     setenv("VIGIL_FAKE_DETECT", "1", 1);
     nav_to("Recorder events");
-    CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && !find("Motion", 0) &&
-              !find("Plate read", 0) && find("Engine:", 1),
-          "Recorder events: the engine's bar and the recorder's kinds only (no plates on this engine)");
+    CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && find("Face", 0) && !find("Motion", 0) &&
+              !find("Plate read", 0) && find("Engine:", 1) && find("looked at again for a face", 1),
+          "Recorder events: the engine's bar and the recorder's kinds only (faces, no plates on this engine)");
+    /* Every camera in the table, its rate beside its switches: none on,
+     * Looks Off (no drop-down) and its Sensitivity. */
+    lv_obj_t *r1 = row_with("CAM1"), *r2 = row_with("CAM2");
+    CHECK(r1 && r2 && find("Looks", 0) && find("Sensitivity", 0) && find_nth(r1, "Off", 0) &&
+              lv_obj_get_child_count(r1) == 8 && first_of(r1, &lv_dropdown_class) &&
+              lv_dropdown_get_selected(first_of(r1, &lv_dropdown_class)) == 1,
+          "the cameras' table: CAM1 looks for nothing (Off), its sensitivity Normal");
+    /* CAM1 picked, its Person switched on: it looks, at Normal */
     lv_obj_t *rcam = pick_near("Camera");
     pick(rcam, 1);
-    lv_obj_t *rate = dd_near("Looks"), *sens = dd_near("Sensitivity");
-    CHECK(rate && sens && lv_dropdown_get_selected(rate) == 0, "a camera: how often it looks (off)");
-    if (rate && sens) {
-        lv_dropdown_set_selected(rate, 2);
-        lv_obj_send_event(rate, LV_EVENT_VALUE_CHANGED, NULL);
+    set_switch(switch_in_row("Person"), 1);
+    run(100);
+    r1 = row_with("CAM1");
+    lv_obj_t *rate = r1 ? first_of(r1, &lv_dropdown_class) : NULL;
+    CHECK(rate && lv_dropdown_get_option_count(rate) == 4 && lv_dropdown_get_selected(rate) == 1 &&
+              !find_nth(r1, "Off", 0), "CAM1's Person on: it looks, Normal (4/s)");
+    /* its sensitivity High, in its row */
+    lv_obj_t *sens = NULL;
+    for (uint32_t i = 0; r1 && i < lv_obj_get_child_count(r1); ++i) {
+        lv_obj_t *d = first_of(lv_obj_get_child(r1, (int32_t)i), &lv_dropdown_class);
+        if (d && d != rate) sens = d;
+    }
+    if (sens) {
         lv_dropdown_set_selected(sens, 2);
         lv_obj_send_event(sens, LV_EVENT_VALUE_CHANGED, NULL);
     }
-    set_switch(switch_in_row("Person"), 1);
+    /* CAM2's Animal, switched on in the table, at High */
+    r2 = row_with("CAM2");
+    lv_obj_t *sw2 = NULL;
+    for (uint32_t i = 0, n = 0; r2 && i < lv_obj_get_child_count(r2); ++i) {
+        lv_obj_t *w = first_of(lv_obj_get_child(r2, (int32_t)i), &lv_switch_class);
+        if (w && n++ == 2) sw2 = w;
+    }
+    CHECK(sw2 && !lv_obj_has_state(sw2, LV_STATE_CHECKED), "CAM2's Animal switch, off");
+    set_switch(sw2, 1);
+    run(100);
+    r2 = row_with("CAM2");
+    lv_obj_t *rate2 = r2 ? first_of(r2, &lv_dropdown_class) : NULL;
+    CHECK(rate2 && lv_dropdown_get_option_count(rate2) == 4, "CAM2's Animal on: its Looks rate to choose");
+    if (rate2) {
+        lv_dropdown_set_selected(rate2, 2);
+        lv_obj_send_event(rate2, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    /* CAM3's Face, switched on in the table: it looks, at Normal */
+    lv_obj_t *r3 = row_with("CAM3"), *sw3 = NULL;
+    for (uint32_t i = 0, n = 0; r3 && i < lv_obj_get_child_count(r3); ++i) {
+        lv_obj_t *w = first_of(lv_obj_get_child(r3, (int32_t)i), &lv_switch_class);
+        if (w && n++ == 3) sw3 = w;
+    }
+    CHECK(sw3 && !lv_obj_has_state(sw3, LV_STATE_CHECKED), "CAM3's Face switch, the fourth, off");
+    set_switch(sw3, 1);
+    run(100);
+    r3 = row_with("CAM3");
+    lv_obj_t *rate3 = r3 ? first_of(r3, &lv_dropdown_class) : NULL;
+    CHECK(rate3 && lv_dropdown_get_selected(rate3) == 1, "CAM3's Face on: it looks, Normal (4/s)");
     run(1100);
     shot("alarm_recorder");
     click_text(SAVE);
     run(100);
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_detect, "normal") && !strcmp(c.cameras[0].rec_sensitivity, "high") &&
-              !strcmp(c.cameras[1].rec_detect, "off"),
-          "saved: the first camera looks 4 times a second, high sensitivity (%s, %s)", c.cameras[0].rec_detect,
-          c.cameras[0].rec_sensitivity);
-    int rh = -1;
-    for (int i = 0; i < c.n_alarm_rules; ++i)
+              !strcmp(c.cameras[1].rec_detect, "high"),
+          "saved: CAM1 looks 4 times a second, high sensitivity (%s, %s); CAM2 8 times (%s)", c.cameras[0].rec_detect,
+          c.cameras[0].rec_sensitivity, c.cameras[1].rec_detect);
+    int rh = -1, ra = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i) {
         if (!strcmp(c.alarm_rule[i].source, "rec_human")) rh = i;
+        if (!strcmp(c.alarm_rule[i].source, "rec_animal")) ra = i;
+    }
+    CHECK(ra >= 0 && c.alarm_rule[ra].camera == 2 && c.alarm_rule[ra].enabled, "CAM2's animal rule, on");
     CHECK(rh >= 0 && c.alarm_rule[rh].camera == 1 && c.alarm_rule[rh].enabled, "the recorder's person rule, armed");
+    int rf = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "rec_face")) rf = i;
+    CHECK(rf >= 0 && c.alarm_rule[rf].camera == 3 && c.alarm_rule[rf].enabled && !strcmp(c.cameras[2].rec_detect, "normal"),
+          "CAM3's face rule, on; CAM3 looked at, normal (%s)", c.cameras[2].rec_detect);
+    /* CAM1's last kind off: it does not look any more */
+    set_switch(switch_in_row("Person"), 0);
+    run(100);
+    CHECK(find_nth(row_with("CAM1"), "Off", 0), "CAM1's Person off: Looks Off");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].rec_detect, "off") && !strcmp(c.cameras[1].rec_detect, "high"),
+          "saved: CAM1 not looked at, CAM2 as it was (%s, %s)", c.cameras[0].rec_detect, c.cameras[1].rec_detect);
+    /* CAM2's last kind off and on again before Save: its rate is the one
+     * it had (High), not Normal */
+    run(VG_DURATION_TOAST);
+    for (int on = 0; on < 2; ++on) {
+        lv_obj_t *row = row_with("CAM2"), *w3 = NULL;
+        for (uint32_t i = 0, n = 0; row && i < lv_obj_get_child_count(row); ++i) {
+            lv_obj_t *w = first_of(lv_obj_get_child(row, (int32_t)i), &lv_switch_class);
+            if (w && n++ == 2) w3 = w;
+        }
+        CHECK(w3 && !lv_obj_has_state(w3, LV_STATE_CHECKED) == !!on, "CAM2's Animal switch, %s", on ? "off" : "on");
+        if (w3) set_switch(w3, on);
+        run(100);
+    }
+    r2 = row_with("CAM2");
+    rate2 = r2 ? first_of(r2, &lv_dropdown_class) : NULL;
+    CHECK(rate2 && lv_dropdown_get_selected(rate2) == 2, "CAM2's Animal off and on: Looks High again");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[1].rec_detect, "high"), "saved: CAM2 still high (%s)", c.cameras[1].rec_detect);
+    /* Inside a kind, its classes (the network's): CAM1's vehicles without
+     * buses and trucks; not every one of them */
+    run(VG_DURATION_TOAST);
+    click_obj(btn_in(row_with("Vehicle"), TR(S_EDIT)));
+    run(100);
+    lv_obj_t *bus = checkbox_of("bus"), *truck = checkbox_of("truck");
+    CHECK(find("Classes", 0) && checkbox_of("car") && checkbox_of("bicycle") && bus && truck && !checkbox_of("dog") &&
+              lv_obj_has_state(bus, LV_STATE_CHECKED),
+          "the Vehicle editor: its classes, the network's");
+    if (bus) click_obj(bus);
+    if (truck) click_obj(truck);
+    run(100);
+    shot("alarm_recorder_classes");
+    static const char *const rest[] = { "bicycle", "car", "motorcycle" };
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *l = checkbox_of(rest[i]);
+        if (l) click_obj(l);
+        run(50);
+    }
+    lv_obj_t *moto = checkbox_of("motorcycle");
+    CHECK(moto && lv_obj_has_state(moto, LV_STATE_CHECKED),
+          "the last class of a kind stays ticked (switch the kind off instead)");
+    for (int i = 0; i < 2; ++i) {           /* bicycle, car ticked again */
+        lv_obj_t *l = checkbox_of(rest[i]);
+        if (l) click_obj(l);
+        run(50);
+    }
+    click_btn("Done");
+    run(100);
+    CHECK(find("Vehicle: bicycle, car, motorcycle", 0), "the list says CAM1's vehicles");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].rec_ignore, "bus,truck") && !c.cameras[1].rec_ignore[0],
+          "saved: CAM1 leaves out buses and trucks (%s)", c.cameras[0].rec_ignore);
+
+    /* Plate models: a directory of the user's, the catalogue from (a
+     * stand-in for) GitHub, lpr-world-v2 downloaded into it and in use. */
+    {
+        char mroot[] = "/tmp/vigil-ui-models-XXXXXX";
+        if (mkdtemp(mroot)) {
+            char gh[256], nfs[256], api[300], cmd[600];
+            snprintf(gh, sizeof gh, "%s/gh", mroot);
+            snprintf(nfs, sizeof nfs, "%s/nfs", mroot);
+            snprintf(cmd, sizeof cmd, "mkdir -p '%s'", nfs);
+            if (system(cmd)) {}
+            models_fixture(gh);
+            snprintf(g_nfs_real, sizeof g_nfs_real, "%s", nfs);
+            g_real_models = g_model.models;
+            if (g_real_models) {
+                g_shown_models = *g_real_models;
+                g_shown_models.status = shown_status;
+                g_shown_models.set = shown_set;
+                g_model.models = &g_shown_models;
+            }
+            snprintf(api, sizeof api, "file://%s", gh);
+            setenv("VIGIL_MODELS_API", api, 1);
+            CHECK(find("Plate models", 0) && find("No plate model set installed", 1) &&
+                      find("Nowhere to download to", 1),
+                  "Plate models: none installed, nowhere to download without a disk or a directory");
+            lv_obj_t *mta = ta_near("Models directory");
+            CHECK(mta != NULL, "Plate models: the models directory's field");
+            if (mta) lv_textarea_set_text(mta, NFS_SHOWN);
+            click_btn("Apply");
+            run(200);
+            config_get(&c);
+            CHECK(!strcmp(c.models.path, nfs), "models.path saved (%s)", c.models.path);
+            CHECK(wait_screen("Downloads go to", 3), "Plate models: downloads go to the user's directory");
+            click_btn("Check GitHub");
+            CHECK(wait_screen("Checked", 10) && find("lpr-world-v2", 0) && find("RU CN NL DE BE FR PL ES IT", 0) &&
+                      find("RU (fixed names)", 0),
+                  "Plate models: GitHub's two plate sets, lpr-world-v2's nine countries");
+            lv_obj_t *dl = btn_in(row_with("lpr-world-v2"), "Download");
+            CHECK(dl != NULL, "Plate models: lpr-world-v2's Download");
+            if (dl) click_obj(dl);
+            CHECK(wait_screen("is the plate model set in use", 20), "Plate models: downloaded, and in use (none was)");
+            config_get(&c);
+            CHECK(!strcmp(c.models.plates, "lpr-world-v2"), "models.plates is lpr-world-v2 (%s)", c.models.plates);
+            run(1100);
+            /* the section's end in view: its tables and the outcome */
+            lv_obj_t *end = find("v3/lpr-world-v2: lpr-world-v2", 1);
+            if (end) lv_obj_scroll_to_view_recursive(end, LV_ANIM_OFF);
+            shot("alarm_recorder_models");
+            /* the set and the catalogue as the screen shows them once all is done */
+            CHECK(btn_in(row_with("lpr-world-v2"), "Again") || btn("Again"), "Plate models: the offer installed is the same release");
+            snprintf(cmd, sizeof cmd, "rm -rf '%s'", mroot);
+            if (system(cmd)) {}
+            unsetenv("VIGIL_MODELS_API");
+            if (g_real_models) g_model.models = g_real_models;
+        }
+    }
     unsetenv("VIGIL_FAKE_DETECT");
 
     /* System alarms: disk full with the buzzer, latched. */
@@ -8949,8 +9245,9 @@ static void test_alarm_pages(void)
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_alarm_rules == 4 && !strcmp(c.alarm_rule[3].source, "disk_full") && c.alarm_rule[3].buzzer &&
-              c.alarm_rule[3].latch, "disk full: buzzer, latched");
+    /* after tamper, the recorder's person (CAM1), animal (CAM2) and face (CAM3) */
+    CHECK(c.n_alarm_rules == 6 && !strcmp(c.alarm_rule[5].source, "disk_full") && c.alarm_rule[5].buzzer &&
+              c.alarm_rule[5].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");

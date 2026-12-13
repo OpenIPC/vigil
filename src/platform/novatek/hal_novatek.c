@@ -55,6 +55,7 @@
 #include "hdal.h"
 
 #include "aspect.h"
+#include "channel.h"
 #include "overscan.h"
 #include "hal.h"
 #include "hal_analog.h"
@@ -67,10 +68,15 @@
 #include "nvt_cap.h"
 #include "nvt_hal.h"
 
-#define NVT_CH_MAX   32             /* decoders and windows vigil drives at once */
-/* Each channel is one input of the display: the family's headers say how
- * many there are (32 on NA51068, 128 on NA51103). */
+/* The channels vigil shows at once, each with a decoder path and a display
+ * input: as many as the recorder has (CHANNEL_MAX), or fewer where the
+ * family's display inputs (32 on NA51068, 128 on NA51103) or decoder
+ * paths (64) end first. NA51103: all of them; NA51068: 32. The decoder
+ * paths past these are the recorder's own detection's (nvt_detect.c). */
+#define NVT_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define NVT_CH_MAX   NVT_MIN(CHANNEL_MAX, NVT_MIN(HD_VIDEOOUT_MAX_IN, HD_VIDEODEC_MAX_IN))
 _Static_assert(NVT_CH_MAX <= HD_VIDEOOUT_MAX_IN, "more channels than the display has inputs");
+_Static_assert(NVT_CH_MAX <= HD_VIDEODEC_MAX_IN, "more channels than the decoder has paths");
 /* Built for NA51068: its headers (the open libhdal's for CHIPARCH na51068,
  * and the NT9832x SDK's) have 32 display inputs, NA51103's 128. What
  * differs underneath that HDAL does not hide is chosen by it: the nvtmem
@@ -124,6 +130,8 @@ typedef struct {
     long long     stale_ms;         /* ... k_stale_ms after this */
     unsigned      stale_n;          /* the passes done */
 } chan_t;
+
+int nvt_display_paths(void) { return NVT_CH_MAX; }
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 /* A channel's own: held while its access unit waits for room in its

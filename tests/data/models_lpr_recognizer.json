@@ -1,0 +1,63 @@
+{
+ "model": {
+  "name": "lpr_recognizer",
+  "rev": 1,
+  "output": "text",
+  "charset": [
+   "0",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "A",
+   "B",
+   "C",
+   "E",
+   "H",
+   "I",
+   "K",
+   "M",
+   "O",
+   "P",
+   "T",
+   "X",
+   "Y",
+   "Б",
+   "Г",
+   "Д",
+   "Ж",
+   "З",
+   "И",
+   "Л",
+   "П",
+   "Ф",
+   "Ц",
+   "Ч",
+   "Ш",
+   "Щ",
+   "Э",
+   "Ю",
+   "Я"
+  ],
+  "input": {
+   "w": 130,
+   "h": 70,
+   "format": "yuv_planar_signed"
+  },
+  "uncertain": [
+   0.05,
+   0.9
+  ],
+  "files": {
+   "lpr_stn.nvtm": "73943dccc9f4dc64309fe8b2b8bf2dda4d3e618d3c30ca395107ed61afe31645",
+   "lpr_stn_head.bin": "e4ee876eed6206154721b1b4001aa574b92b59fd07165714427eab8f973082c0",
+   "lpr_rec.nvtm": "4704abb1fd358fd8a357317790bb7598f6428ab81e5258ab9710c21143fd0788",
+   "lpr_dec.bin": "cf2c10204159956e80fdb9f6b01bc4422f3591af310b3e95f6fb3a0458220537"
+  }
+ }
+}

@@ -36,3 +36,9 @@ void hal_det_stats(hal_det_stats_t *out)
 {
     if (out) memset(out, 0, sizeof *out);
 }
+
+int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
+{
+    (void)ch, (void)obj, (void)which, (void)pic, (void)box;
+    return -1;
+}
