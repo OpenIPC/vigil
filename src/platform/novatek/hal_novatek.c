@@ -1428,7 +1428,11 @@ int hal_dec_send(int ch, const vg_au_t *au)
     l.path_id = c->dec;
     l.user_bs.p_bs_buf = (CHAR *)au->data;
     l.user_bs.bs_buf_size = (UINT32)au->len;
-    stale_one(ch, now_ms());
+    /* every channel's places due, not only this one's: a camera that
+     * stopped sending after its window moved (gone offline) has its later
+     * passes run by the others' pictures, even with the UI idle */
+    long long now = now_ms();
+    for (int k = 0; k < NVT_CH_MAX; ++k) stale_one(k, now);
     pthread_mutex_unlock(&g_lock);
     HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
     send_unlock(ch);
