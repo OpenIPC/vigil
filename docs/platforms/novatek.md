@@ -298,13 +298,18 @@ The zero channel's write-back jobs borrow the same write-back; the driver
 puts the ring back after each, so the TV may stutter while a browser
 watches the zero channel.
 
-Not working yet:
+On NA51068 (an AHB8008R-LME-NVT, NT98321) the TV shows the screen, VGA
+beside it: checked with the box's CVBS out looped back to its BNC 1, CAM1
+then showing the screen with itself in its tile. That needs the open
+modules' LCD310 write-back as NA51068's vendor sets it up (the line
+buffer split between the planes, 10-bit scaler steps) and
+open_nvt_tve100 taking its clock by name and, as this chip's e-fuse has
+no valid CVBS trim, giving the composite DAC the block's reset trim
+(0xf0): with NA51103's default (0x20) the output carried sync and no
+picture, black on the loopback.
 
-- NA51068 (an AHB8008R-LME-NVT, NT98321): LCD210, the TV encoder and the
-  DAC run (LCD210's test pattern shows on the TV, with open_nvt_tve100
-  taking its clock by name), but LCD310's write-back writes nothing to
-  memory on this chip: the TV stays black. VGA shows no picture either.
-  Both under investigation.
+Not checked yet:
+
 - NA51103 (an NT98332): LCD210 runs PAL at 720x576 and both controllers'
   ring counters move, but that board has no CVBS connector, and whether
   the buffers hold the picture was not checked.
