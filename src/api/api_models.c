@@ -34,7 +34,10 @@ static cJSON *codes_json(const char *codes)
     cJSON *a = cJSON_CreateArray();
     char buf[64];
     snprintf(buf, sizeof buf, "%s", codes);
-    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) cJSON_AddItemToArray(a, cJSON_CreateString(t));
+    /* strtok_r: the API's workers and the RTSP server's threads parse at once */
+    char *save = NULL;
+    for (char *t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save))
+        cJSON_AddItemToArray(a, cJSON_CreateString(t));
     return a;
 }
 
