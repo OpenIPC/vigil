@@ -778,6 +778,11 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
         check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'high,off')", 8),
               "browser: CAM1's Looks High saved")
+        # its last kind off and on again before Save: High again, not Normal
+        c.js("(() => { for (const v of [false, true]) { const i = %s.querySelector('input'); i.checked = v;"
+             " i.dispatchEvent(new Event('change')); } })()" % (row % 1))
+        check(c.wait("(() => { const s = %s.querySelectorAll('select'); return s.length === 2 && s[0].value === 'high'; })()" % (row % 1), 5),
+              "browser: CAM1's Person off and on: Looks High again")
         # Vehicle's classes, for every camera: no buses
         c.js("[...document.querySelectorAll('.pane tr')].find(r => r.firstChild && /^Vehicle/.test(r.firstChild.textContent))"
              ".querySelector('button').click()")

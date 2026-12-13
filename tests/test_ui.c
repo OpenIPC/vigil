@@ -9091,6 +9091,26 @@ static void test_alarm_pages(void)
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_detect, "off") && !strcmp(c.cameras[1].rec_detect, "high"),
           "saved: CAM1 not looked at, CAM2 as it was (%s, %s)", c.cameras[0].rec_detect, c.cameras[1].rec_detect);
+    /* CAM2's last kind off and on again before Save: its rate is the one
+     * it had (High), not Normal */
+    run(VG_DURATION_TOAST);
+    for (int on = 0; on < 2; ++on) {
+        lv_obj_t *row = row_with("CAM2"), *w3 = NULL;
+        for (uint32_t i = 0, n = 0; row && i < lv_obj_get_child_count(row); ++i) {
+            lv_obj_t *w = first_of(lv_obj_get_child(row, (int32_t)i), &lv_switch_class);
+            if (w && n++ == 2) w3 = w;
+        }
+        CHECK(w3 && !lv_obj_has_state(w3, LV_STATE_CHECKED) == !!on, "CAM2's Animal switch, %s", on ? "off" : "on");
+        if (w3) set_switch(w3, on);
+        run(100);
+    }
+    r2 = row_with("CAM2");
+    rate2 = r2 ? first_of(r2, &lv_dropdown_class) : NULL;
+    CHECK(rate2 && lv_dropdown_get_selected(rate2) == 2, "CAM2's Animal off and on: Looks High again");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[1].rec_detect, "high"), "saved: CAM2 still high (%s)", c.cameras[1].rec_detect);
     /* Inside a kind, its classes (the network's): CAM1's vehicles without
      * buses and trucks; not every one of them */
     run(VG_DURATION_TOAST);

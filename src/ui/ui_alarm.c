@@ -701,6 +701,7 @@ typedef struct {
      * be (cameras[].rec_detect, rec_sensitivity), the cameras' table, the
      * engine's bar */
     int        rate[CAMS], rate_stored[CAMS], sens[CAMS], sens_stored[CAMS], n_rate;
+    int        rate_kept[CAMS];     /* a camera's rate while its last kind is off (not saved yet); 0 none */
     unsigned   kinds;
     lv_obj_t  *cams_list, *now_lbl[CAMS], *bar_fill, *bar_mark, *bar_lbl;
     /* per camera the classes its kinds leave out (cameras[].rec_ignore), a
@@ -909,15 +910,22 @@ static unsigned rec_kinds_of(const rules_t *p, int ch)
 
 /* Looking follows the switches, as vigild keeps it (recdet_sync): a camera
  * with a kind on that did not look looks at Normal, one with none does not
- * look; another rate stays the one chosen. */
+ * look; another rate stays the one chosen. A camera whose last kind goes
+ * off and on again before Save gets back the rate it had (kept), or the
+ * one saved: not Normal over a rate chosen. */
 static void rate_follow(rules_t *p)
 {
     for (int c = 0; c < p->n_cams; ++c) {
         int ch = p->cams[c];
         if (ch >= p->n_rate) continue;
         unsigned k = rec_kinds_of(p, ch);
-        if (k && !p->rate[ch]) p->rate[ch] = 2;
-        else if (!k && p->rate[ch]) p->rate[ch] = 0;
+        if (k && !p->rate[ch]) {
+            p->rate[ch] = p->rate_kept[ch] ? p->rate_kept[ch] : p->rate_stored[ch] ? p->rate_stored[ch] : 2;
+            p->rate_kept[ch] = 0;
+        } else if (!k && p->rate[ch]) {
+            p->rate_kept[ch] = p->rate[ch];
+            p->rate[ch] = 0;
+        }
     }
 }
 
@@ -1339,6 +1347,7 @@ static void rules_reload(rules_t *p)
     p->n_rate = cam_field_load("rec_detect", k_rec_rates, 5, p->rate, CAMS);
     cam_field_load("rec_sensitivity", k_rec_sens, 3, p->sens, CAMS);
     memcpy(p->rate_stored, p->rate, sizeof p->rate);
+    memset(p->rate_kept, 0, sizeof p->rate_kept);
     memcpy(p->sens_stored, p->sens, sizeof p->sens);
     ign_load(p->ign, CAMS);
     memcpy(p->ign_stored, p->ign, sizeof p->ign);
@@ -1612,6 +1621,7 @@ static void rules_cancel(void *st)
     p->n = p->n_stored;
     memcpy(p->ev, p->ev_stored, sizeof p->ev);
     memcpy(p->rate, p->rate_stored, sizeof p->rate);
+    memset(p->rate_kept, 0, sizeof p->rate_kept);
     memcpy(p->sens, p->sens_stored, sizeof p->sens);
     memcpy(p->ign, p->ign_stored, sizeof p->ign);
     ev_show(p);

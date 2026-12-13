@@ -190,6 +190,7 @@
       // the network's classes by kind (GET /ai/recorder): a kind with several has classes to tick
       const classesOf = (kind) => ((recSt && recSt.classes) || []).filter((x) => x.kind === kind).map((x) => x.name);
       let rd = recOf(cams), rdStored = JSON.stringify(rd);
+      let rateKept = {};        // a camera's rate while its last kind is off, not saved yet
       let hooks = [];
       try { hooks = (await VG.get('/config/hooks')).map((x) => x.name).filter(Boolean); } catch (e) { /* not this user's */ }
       const def = {};
@@ -273,13 +274,21 @@
       // ---- Recorder events: the cameras, as the screen's (ui_alarm.c) ----
       // What camera k (0-based) is looked for: the kinds whose rule in force is on.
       const kindsOf = (k) => recSwitches.filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
-      // Looking follows the switches, as vigild keeps it (recdet_sync).
+      // Looking follows the switches, as vigild keeps it (recdet_sync). A
+      // camera whose last kind goes off and on again before Save gets back
+      // the rate it had, or the one saved: not Normal over a rate chosen.
       function rateFollow() {
+        const was = JSON.parse(rdStored);
         for (const k of camsOn) {
           if (k >= rd.length) continue;
           const on = kindsOf(k).length > 0;
-          if (on && rd[k][0] === 'off') rd[k][0] = 'normal';
-          else if (!on && rd[k][0] !== 'off') rd[k][0] = 'off';
+          if (on && rd[k][0] === 'off') {
+            rd[k][0] = rateKept[k] || (was[k] && was[k][0] !== 'off' ? was[k][0] : 'normal');
+            delete rateKept[k];
+          } else if (!on && rd[k][0] !== 'off') {
+            rateKept[k] = rd[k][0];
+            rd[k][0] = 'off';
+          }
         }
       }
       const ignOf = (k) => (rd[k] && rd[k][2] ? rd[k][2].split(',').filter(Boolean) : []);
@@ -577,6 +586,7 @@
         evStored = JSON.stringify(ev);
         rd = recOf(cams);
         rdStored = JSON.stringify(rd);
+        rateKept = {};
         evShow();
         drawList();
       }, () => VG.route()));
