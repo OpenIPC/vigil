@@ -897,11 +897,13 @@ static void rules_list(rules_t *p)
 /* ---- Recorder events: the cameras ---- */
 
 /* What camera `ch` is looked for, bit k for k_rec_sources[k]: the rules in
- * force switched on (recdet_kinds' on the page's own rules). */
+ * force switched on (recdet_kinds' on the page's own rules). Face counts
+ * even where its switch is not shown (the model not there now, say a share
+ * down): a face-only camera keeps its rate, and vigild its Face rule. */
 static unsigned rec_kinds_of(const rules_t *p, int ch)
 {
     unsigned k = 0;
-    for (int t = 0; t < rec_switches(p); ++t) {
+    for (int t = 0; t <= REC_FACE; ++t) {
         int own, i = rule_in_force(p, k_rec_sources[t], ch + 1, &own);
         if (i >= 0 && p->r[i].enabled) k |= 1u << t;
     }
