@@ -432,10 +432,14 @@ static UINT32 dec_sign(vg_codec_t c)
     return c == VG_CODEC_H265 ? MAKEFOURCC('2', '6', '5', 'D') : MAKEFOURCC('2', '6', '4', 'D');
 }
 
-static void pic_free(dch_t *d, HD_VIDEO_FRAME *f)
+/* A picture's buffer is vigil's own get_block block (dec_one), so it goes
+ * back as a block. release_out_buf would hand it to ms with the decoder's
+ * tag, which never owned it: ms refuses, and logs a line in the kernel log
+ * for every picture decoded. */
+static void pic_free(HD_VIDEO_FRAME *f)
 {
     if (!f->phy_addr[0]) return;
-    if (hd_videodec_release_out_buf(d->path, f) != HD_OK) hd_common_mem_release_block(f->blk);
+    hd_common_mem_release_block(f->blk);
     memset(f, 0, sizeof *f);
 }
 
@@ -473,10 +477,11 @@ static int dec_one(int ch, const dq_t *a)
         hd_common_mem_release_block(blk);
         return -1;
     }
+    f.blk = blk;    /* the block pic_free gives back, whatever pull_out_buf left there */
     pthread_mutex_lock(&g_dlock);
     if (d->have) {
         if (!d->held) {
-            pic_free(d, &d->pic);
+            pic_free(&d->pic);
         } else if (!d->have_stale) {
             /* a look reads this one: it frees it when done */
             d->stale = d->pic;
@@ -484,7 +489,7 @@ static int dec_one(int ch, const dq_t *a)
         } else {
             /* the look reads the stale one; this one came after it and
              * was never looked at */
-            pic_free(d, &d->pic);
+            pic_free(&d->pic);
         }
     }
     d->pic = f;
@@ -557,8 +562,8 @@ static void det_teardown(int ch)
     q_drop(d);
     /* a decode or a look of it in flight finishes first: its paths and blocks go after */
     while (d->held || d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
-    if (d->have) pic_free(d, &d->pic);
-    if (d->have_stale) pic_free(d, &d->stale);
+    if (d->have) pic_free(&d->pic);
+    if (d->have_stale) pic_free(&d->stale);
     d->have = d->have_stale = 0;
     hd_videodec_stop(d->path);
     hd_videodec_close(d->path);
@@ -862,7 +867,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     pthread_mutex_lock(&g_dlock);
     d->held = 0;
     if (d->have_stale) {
-        pic_free(d, &d->stale);
+        pic_free(&d->stale);
         d->have_stale = 0;
     }
     pthread_cond_broadcast(&g_dcond);
