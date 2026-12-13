@@ -81,7 +81,15 @@ _Static_assert(NVT_CH_MAX <= HD_VIDEODEC_MAX_IN, "more channels than the decoder
 #define DEC_MAX_W    4096
 #define DEC_MAX_H    4096
 #define SEND_MS      200            /* hd_videodec_send_list's wait for room */
-#define STALE_MS     200            /* a window's old place painted black again after */
+/* A window's old place painted black again this long after it left it,
+ * pass after pass: a picture already on its way came out at the old
+ * rectangle in qemu-bench a picture or two later, and on an NT98332 a
+ * camera back from full screen (a 2592x1944 main stream draining) put one
+ * more full-screen picture into one of the display's 13 frames after
+ * 200 ms; that frame then flashed through the empty tiles' holes once a
+ * round of the 13 until the next layout change. */
+static const unsigned k_stale_ms[] = { 200, 500, 1000, 2000 };
+#define STALE_PASSES (sizeof k_stale_ms / sizeof k_stale_ms[0])
 
 typedef struct {
     int           open;             /* the three paths opened and bound */
@@ -95,7 +103,8 @@ typedef struct {
     vg_rect_t     zoom;             /* hal_display_set_zoom's; w 0: none */
     int           pulls;            /* display frames being read through its line */
     HD_URECT      stale;            /* the window it left, painted black again ... */
-    long long     stale_ms;         /* ... STALE_MS after this */
+    long long     stale_ms;         /* ... k_stale_ms after this */
+    unsigned      stale_n;          /* the passes done */
 } chan_t;
 
 int nvt_display_paths(void) { return NVT_CH_MAX; }
@@ -418,6 +427,8 @@ static void black_outside(const HD_URECT *o, const HD_URECT *n)
     if (nx0 > o->x) plane_black(o->x, y0, nx0 - o->x, y1 - y0);                 /* left */
     if (nx1 < ox1) plane_black(nx1, y0, ox1 - nx1, y1 - y0);                    /* right */
 }
+
+static void black_free(HD_URECT r, int j);
 
 static long long now_ms(void)
 {
@@ -759,12 +770,20 @@ static void place(int ch)
     }
     HD_URECT now = win.visible ? win.rect : (HD_URECT){ 0 };
     if (c->shown.w && memcmp(&c->shown, &now, sizeof now)) {
-        /* The picture left where it was: black, now and once more a
-         * little later (in qemu-bench a picture or two already on its way
-         * still came out at the old rectangle). */
+        /* The picture left where it was: black, now and again a few
+         * times later (k_stale_ms). A place left before and not yet done
+         * stays in: the box around both. */
         black_outside(&c->shown, &now);
-        c->stale = c->shown;
+        HD_URECT o = c->shown;
+        if (c->stale.w) {
+            UINT32 x0 = o.x < c->stale.x ? o.x : c->stale.x, y0 = o.y < c->stale.y ? o.y : c->stale.y;
+            UINT32 x1 = o.x + o.w > c->stale.x + c->stale.w ? o.x + o.w : c->stale.x + c->stale.w;
+            UINT32 y1 = o.y + o.h > c->stale.y + c->stale.h ? o.y + o.h : c->stale.y + c->stale.h;
+            o = (HD_URECT){ x0, y0, x1 - x0, y1 - y0 };
+        }
+        c->stale = o;
         c->stale_ms = now_ms();
+        c->stale_n = 0;
     }
     c->shown = now;
     HD_RESULT r = hd_videoout_set(c->out, HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win);
@@ -1226,7 +1245,11 @@ static void dec_teardown(int ch)
     c->open = 0;
     if (c->shown.w) plane_black(c->shown.x, c->shown.y, c->shown.w, c->shown.h);
     c->shown = (HD_URECT){ 0 };
-    c->stale.w = 0;
+    /* A place left just before keeps its passes (k_stale_ms): back from
+     * full screen the main stream's decoder is torn down for the sub
+     * stream's, often before the first pass, and a picture it had already
+     * put there stayed in one of the display's frames. */
+    if (c->stale.w) black_free(c->stale, 0);
 }
 
 /* Open, configure and bind channel ch's three paths for `codec` at w x h,
@@ -1344,21 +1367,38 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     return rc;
 }
 
-/* Under the lock: channel ch's old window painted black again STALE_MS
- * after it left it (a picture queued before the move may have drawn
- * there), but not where another window shows now: that one is its own. */
+/* Black over rectangle r except where a window from channel j on shows
+ * now: each window met cuts r into what lies outside it. */
+static void black_free(HD_URECT r, int j)
+{
+    if (!r.w || !r.h) return;
+    for (; j < NVT_CH_MAX; ++j) {
+        const HD_URECT *o = &g_ch[j].shown;
+        if (!o->w || o->x >= r.x + r.w || o->x + o->w <= r.x || o->y >= r.y + r.h || o->y + o->h <= r.y)
+            continue;
+        UINT32 x0 = o->x > r.x ? o->x : r.x, x1 = o->x + o->w < r.x + r.w ? o->x + o->w : r.x + r.w;
+        UINT32 y0 = o->y > r.y ? o->y : r.y, y1 = o->y + o->h < r.y + r.h ? o->y + o->h : r.y + r.h;
+        black_free((HD_URECT){ r.x, r.y, r.w, y0 - r.y }, j + 1);                 /* above */
+        black_free((HD_URECT){ r.x, y1, r.w, r.y + r.h - y1 }, j + 1);           /* below */
+        black_free((HD_URECT){ r.x, y0, x0 - r.x, y1 - y0 }, j + 1);             /* left */
+        black_free((HD_URECT){ x1, y0, r.x + r.w - x1, y1 - y0 }, j + 1);        /* right */
+        return;
+    }
+    plane_black(r.x, r.y, r.w, r.h);
+}
+
+/* Under the lock: channel ch's old window painted black again at each of
+ * k_stale_ms after it left it (a picture queued before the move may have
+ * drawn there), but not where a window shows now: that part is its own. Only
+ * the free parts, not all or nothing: a camera back from full screen
+ * left a rectangle every tile overlaps, its late pictures stayed in the
+ * display's frames and blinked through the empty tiles' holes. */
 static void stale_one(int ch, long long now)
 {
     chan_t *c = &g_ch[ch];
-    if (!c->stale.w || now - c->stale_ms < STALE_MS) return;
-    int mine = 1;
-    for (int j = 0; j < NVT_CH_MAX && mine; ++j) {
-        const HD_URECT *o = &g_ch[j].shown;
-        mine = j == ch || !o->w || o->x >= c->stale.x + c->stale.w || o->x + o->w <= c->stale.x ||
-               o->y >= c->stale.y + c->stale.h || o->y + o->h <= c->stale.y;
-    }
-    if (mine) black_outside(&c->stale, &c->shown);
-    c->stale.w = 0;
+    if (!c->stale.w || now - c->stale_ms < k_stale_ms[c->stale_n]) return;
+    black_free(c->stale, 0);
+    if (++c->stale_n == STALE_PASSES) c->stale.w = 0;
 }
 
 /* Every channel's old window due (nvt_hal.h): from the UI's flushes too,
