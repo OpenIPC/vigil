@@ -151,6 +151,7 @@ add_library(vigil_core STATIC
   src/core/plate.c
   src/core/yolo.c
   src/core/models.c
+  src/core/yunet.c
   src/core/recdet.c
   src/core/recdet_cfg.c
   src/core/plate_majestic.c

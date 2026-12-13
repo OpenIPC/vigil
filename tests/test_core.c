@@ -53,6 +53,8 @@
 #include "picture.h"
 #include "plate.h"
 #include "yolo.h"
+#include "yunet.h"
+#include "yunet_vectors.h"
 #include "samples.h"
 #include "plate_majestic.h"
 #include "plate_onvif.h"
@@ -165,6 +167,70 @@ static void test_yolo(void)
     CHECK(yolo_decode(&lv, 1, NC, 32, 16, 0.5f, 0.3f, d, 1) == 1, "yolo: at most max");
     yolo_det_t a = { 0, 0, 10, 10, 1, 0 }, b = { 5, 0, 15, 10, 1, 0 };
     CHECK(fabsf(yolo_iou(&a, &b) - 1.f / 3) < 1e-4f, "yolo: iou %f", (double)yolo_iou(&a, &b));
+}
+
+/* yunet.h: the faces of real YuNet outputs (yunet_vectors.h: nvtnpu-models'
+ * yunet-160x160 on coco128 person crops, through nvtc's simulator, which
+ * the NT98332's engine equals byte for byte) are those of the reference
+ * decode (nvtnpu-models' scripts/yunet_eval.py decode()), to a hundredth of
+ * a pixel; and the head crop is yunet_crops.py's head_crop. */
+static int yunet_vec(const yv_level_t *v, const float (*want)[15], int nwant, const char *what)
+{
+    yunet_level_t lv[3];
+    for (int i = 0; i < 3; ++i)
+        lv[i] = (yunet_level_t){ v[i].cls, v[i].obj, v[i].bbox, v[i].kps, v[i].gw, v[i].gh, v[i].stride,
+                                 v[i].cls_s, v[i].obj_s, v[i].bbox_s, v[i].kps_s };
+    yunet_face_t f[16];
+    int n = yunet_decode(lv, 3, 0.5f, 0.3f, f, 16);
+    CHECK(n == nwant, "yunet %s: %d faces, want %d", what, n, nwant);
+    int bad = 0;
+    for (int i = 0; i < n && i < nwant; ++i) {
+        const float *w = want[i];
+        float got[15] = { f[i].x1, f[i].y1, f[i].x2, f[i].y2, f[i].score };
+        memcpy(got + 5, f[i].kp, sizeof f[i].kp);
+        for (int k = 0; k < 15; ++k)
+            if (fabsf(got[k] - w[k]) > (k == 4 ? 1e-4f : 0.01f)) {
+                CHECK(0, "yunet %s: face %d value %d is %f, want %f", what, i, k, (double)got[k], (double)w[k]);
+                ++bad;
+                break;
+            }
+    }
+    return n == nwant && !bad;
+}
+
+static void test_yunet(void)
+{
+    yunet_vec(c00308_2_lv, c00308_2_want, C00308_2_N, "308_2");
+    yunet_vec(c00136_0_lv, c00136_0_want, C00136_0_N, "136_0 (no face)");
+    yunet_level_t lv[3];
+    for (int i = 0; i < 3; ++i) {
+        const yv_level_t *v = &c00308_2_lv[i];
+        lv[i] = (yunet_level_t){ v->cls, v->obj, v->bbox, v->kps, v->gw, v->gh, v->stride,
+                                 v->cls_s, v->obj_s, v->bbox_s, v->kps_s };
+    }
+    yunet_face_t f[4];
+    CHECK(yunet_decode(lv, 3, 0.5f, 0.3f, f, 2) == 2 && fabsf(f[0].score - c00308_2_want[0][4]) < 1e-4f,
+          "yunet: at most max, the best first");
+    CHECK(yunet_decode(lv, 3, 0.86f, 0.3f, f, 4) == 2, "yunet: two faces reach 0.86");
+    CHECK(yunet_decode(lv, 3, 0.99f, 0.3f, f, 4) == 0, "yunet: none reaches 0.99");
+    /* NMS off (1.0): every candidate over the threshold, more than with it */
+    yunet_face_t g[64];
+    CHECK(yunet_decode(lv, 3, 0.5f, 1.0f, g, 64) > C00308_2_N, "yunet: NMS leaves out overlapping candidates");
+    static const struct { float x1, y1, x2, y2; int iw, ih, x, y, s; } H[] = {
+        { 100, 50, 160, 250, 640, 384, 97, 47, 67 },
+        { 0, 0, 40, 300, 640, 384, 0, 0, 100 },         /* a third of the height, at the left edge */
+        { 600, 10, 640, 100, 640, 384, 600, 8, 40 },
+        { 200, 100, 400, 140, 640, 384, 280, 98, 40 },  /* wider than tall: the height at most */
+        { 10.5f, 20.25f, 51.5f, 140.75f, 640, 384, 10, 18, 41 },
+        { 0, 0, 700, 500, 640, 384, 158, 0, 384 },      /* the picture's height at most */
+        { 300, -5, 330, 90, 640, 360, 299, 0, 32 },
+    };
+    for (size_t i = 0; i < sizeof H / sizeof H[0]; ++i) {
+        int x, y, s;
+        yunet_head_crop(H[i].x1, H[i].y1, H[i].x2, H[i].y2, H[i].iw, H[i].ih, &x, &y, &s);
+        CHECK(x == H[i].x && y == H[i].y && s == H[i].s, "yunet head crop %zu: %d %d %d, want %d %d %d", i, x, y,
+              s, H[i].x, H[i].y, H[i].s);
+    }
 }
 
 static void test_sps(void)
@@ -7866,6 +7932,7 @@ int main(int argc, char **argv)
     test_hook_tmpl();
     test_yolo();
     test_models_catalogue();
+    test_yunet();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
