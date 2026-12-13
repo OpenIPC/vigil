@@ -37,6 +37,7 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/groups.js
                ${CMAKE_SOURCE_DIR}/src/api/web/storage.js ${CMAKE_SOURCE_DIR}/src/api/web/network.js
                ${CMAKE_SOURCE_DIR}/src/api/web/system.js
+               ${CMAKE_SOURCE_DIR}/src/api/web/models.js
                ${CMAKE_SOURCE_DIR}/src/api/web/alarm.js
                ${CMAKE_SOURCE_DIR}/src/api/web/channels.js
                ${CMAKE_SOURCE_DIR}/src/api/web/backup.js

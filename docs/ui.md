@@ -1578,6 +1578,27 @@ On a board without an engine the page says so, and nothing more.
 
 ![Alarm, Recorder events: Vehicle's classes for CAM1, buses and trucks left out](../tests/ui/alarm_recorder_classes.png)
 
+**Plate models**, under the rules ([detection.md](detection.md#models)):
+- **Models directory:** `models.path`, a directory of your own (a mounted
+  NFS share), Apply; empty: `vigil-models` on the recording disk. Under it,
+  where downloads go and the room there (or why there is nowhere), and the
+  set in use (`models.plates`), with a warning when it is not installed.
+- **Installed:** each plate set in the directories looked in, its
+  countries, the release it was downloaded from ("copied" by hand), where
+  it is and its size; Use (or Stop using) writes `models.plates`, Remove
+  (asked first) deletes it from the directory downloads go to.
+- **On GitHub:** Check GitHub lists the sets in OpenIPC/nvtnpu-models'
+  releases, each with what is installed of it (installed, another release,
+  incomplete); Download (Again for one installed) fetches it, each file
+  checked against the release's size and sha256, with a bar, the file it is
+  on and Cancel; then its outcome. A download stopped half way continues
+  where it was.
+
+Its buttons act at once (they are not the rules' edits, which wait for
+Save); acting needs the system permission.
+
+![Alarm, Recorder events, Plate models: lpr-world-v2 downloaded into a directory of the user's and in use](../tests/ui/alarm_recorder_models.png)
+
 **Camera events.** A channel (or All cameras) at the top, every channel
 the platform has (dimmed without a camera yet: its rules can be set before
 it is added) and, for a channel with a camera,

@@ -799,6 +799,34 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: CAM1's Person off: not looked at again")
         check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct === 0 && !r.data.channels[0].kinds.length)", 8),
               "browser: the engine plans for nothing")
+        # Recorder events' Plate models (models.js, the screen's section):
+        # a directory of the user's, GitHub's sets (a stand-in), one
+        # downloaded and in use
+        nfs = tmp + "/nfs"
+        os.makedirs(nfs, exist_ok=True)
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'Plate models') &&"
+                     " /No plate model set installed/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Recorder events, Plate models: none installed")
+        c.js("(() => { const i = [...document.querySelectorAll('.pane input[type=text]')].find(x => /vigil-models/.test(x.placeholder));"
+             " i.value = %s; [...document.querySelectorAll('.pane button')].find(b => /Apply/.test(b.textContent)).click(); })()"
+             % json.dumps(nfs))
+        check(c.wait("/Downloads go to .*nfs \\(your directory\\)/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Plate models, models.path applied: downloads go to the user's directory")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => /Check GitHub/.test(b.textContent)).click()")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'lpr-test') &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'RU NL')", 15),
+              "browser: Plate models, GitHub's sets listed with their countries")
+        c.js("(() => { const r = [...document.querySelectorAll('.pane tr')].find(t => t.cells[0] && t.cells[0].textContent === 'lpr-test'"
+             " && /Download/.test(t.textContent)); r.querySelector('button').click(); })()")
+        check(c.wait("/lpr-test is the plate model set in use/.test(document.querySelector('.pane').textContent) &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === '✓ lpr-test')", 20),
+              "browser: Plate models, lpr-test downloaded and in use")
+        check(os.path.exists(nfs + "/lpr-test.json") and (file_config().get("models") or {}).get("plates") == "lpr-test",
+              "browser: Plate models, the set in the user's directory, models.plates saved")
+        if shots:
+            c.js("[...document.querySelectorAll('.pane h4')].find(e => e.textContent === 'Plate models').scrollIntoView()")
+            time.sleep(0.5)
+            c.shot(os.path.join(shots, "webui-recorder-models-1280x800.png"))
         c.js("location.hash = '#/settings/alarm/system'")
         check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
                      " !document.querySelector('.pane select')", 10),
@@ -1197,8 +1225,11 @@ def main():
     log_path = tmp + "/vigild.log"
     log = open(log_path, "w")
     # the generic platform's fake engine: Recorder events has one to show
+    # and a stand-in for GitHub's releases of the plate models (models_fake.py)
+    import models_fake
+    mfake = models_fake.start()
     vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT,
-                          env=dict(os.environ, VIGIL_FAKE_DETECT="1"))
+                          env=dict(os.environ, VIGIL_FAKE_DETECT="1", VIGIL_MODELS_API=mfake.base))
     try:
         run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
     except Exception as e:                  # noqa: BLE001 - a failure, with the log below

@@ -21,6 +21,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <mbedtls/sha256.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -8719,6 +8720,129 @@ static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls)
 }
 
 /* The settings row (or table row) whose label says `label`, and a widget in it. */
+static void file_sha256(const char *path, char hex[65])
+{
+    unsigned char h[32] = { 0 }, buf[65536];
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    while (f && (n = fread(buf, 1, sizeof buf, f)) > 0) mbedtls_sha256_update(&c, buf, n);
+    if (f) fclose(f);
+    mbedtls_sha256_finish(&c, h);
+    mbedtls_sha256_free(&c);
+    for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+}
+
+/* The models page as the screenshot shows it: the test's directory as
+ * /mnt/nfs/models, the disk's room and the check's time fixed, so the
+ * picture does not change from run to run; the rest is the real model. */
+#define NFS_SHOWN "/mnt/nfs/models"
+static const ui_models_t *g_real_models;
+static ui_models_t        g_shown_models;
+static char               g_nfs_real[256];
+
+static void nfs_sub(char *s, size_t cap, const char *from, const char *to)
+{
+    char *at = from[0] ? strstr(s, from) : NULL;
+    if (!at) return;
+    char tail[512];
+    snprintf(tail, sizeof tail, "%s", at + strlen(from));
+    snprintf(at, cap - (size_t)(at - s), "%s%s", to, tail);
+}
+
+static void shown_status(ui_models_st_t *o)
+{
+    g_real_models->status(o);
+    nfs_sub(o->path, sizeof o->path, g_nfs_real, NFS_SHOWN);
+    nfs_sub(o->install_dir, sizeof o->install_dir, g_nfs_real, NFS_SHOWN);
+    nfs_sub(o->dl_msg, sizeof o->dl_msg, g_nfs_real, NFS_SHOWN);
+    if (o->free_bytes) o->free_bytes = 120ull << 30;
+    if (o->checked) o->checked = 1796032800;            /* 2026-11-30 */
+}
+
+static int shown_set(const char *path, const char *plates, char *err, size_t cap)
+{
+    char real[256];
+    snprintf(real, sizeof real, "%s", path ? path : "");
+    nfs_sub(real, sizeof real, NFS_SHOWN, g_nfs_real);
+    return g_real_models->set(real, plates, err, cap);
+}
+
+/* A stand-in for GitHub's releases of OpenIPC/nvtnpu-models under `root`,
+ * reached by file:// (VIGIL_MODELS_API): lpr-world-v2 (v3) and the fixed
+ * names (v2) at their real sizes, as sparse files of nothing. */
+static void models_fixture(const char *root)
+{
+    static const struct { const char *tag, *name; long size; } k_assets[] = {
+        { "v3", "lpr-spotter-v13b.nvtm", 1348152 }, { "v3", "lpr-world-v2-stn.nvtm", 18796 },
+        { "v3", "lpr-world-v2-stn_head.bin", 9524 }, { "v3", "lpr-world-v2-rec.nvtm", 8714140 },
+        { "v3", "lpr-world-v2-dec.bin", 1307532 }, { "v3", "lpr-world-v2-region.bin", 199228 },
+        { "v3", "lpr-world-v2.json", 0 }, { "v2", "lpr_spotter.nvtm", 1348152 }, { "v2", "lpr_stn.nvtm", 18796 },
+        { "v2", "lpr_stn_head.bin", 9524 }, { "v2", "lpr_rec.nvtm", 4527244 }, { "v2", "lpr_dec.bin", 1202880 },
+        { "v2", "lpr_recognizer.json", 0 },
+    };
+    static const char *const k_world =
+        "{\"name\": \"lpr-world-v2\", \"files\": {\"spotter\": \"lpr-spotter-v13b\", \"stn\": \"lpr-world-v2-stn\", "
+        "\"rec\": \"lpr-world-v2-rec\", \"decoder\": \"lpr-world-v2-dec.bin\", \"region\": \"lpr-world-v2-region.bin\"}, "
+        "\"region_head\": {\"codes\": [\"ru\", \"cn\", \"nl\", \"de\", \"be\", \"fr\", \"pl\", \"es\", \"it\"]}}";
+    static const char *const k_ru =
+        "{\"model\": {\"name\": \"lpr_recognizer\", \"output\": \"text\", \"files\": {\"lpr_stn.nvtm\": \"\", "
+        "\"lpr_stn_head.bin\": \"\", \"lpr_rec.nvtm\": \"\", \"lpr_dec.bin\": \"\"}}}";
+    char p[700], cmd[800];
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s/repos/OpenIPC/nvtnpu-models' '%s/dl'", root, root);
+    if (system(cmd)) return;
+    char *rel = malloc(16384);
+    if (!rel) return;
+    size_t n = 0;
+    for (int r = 0; r < 2; ++r) {
+        const char *tag = r ? "v2" : "v3";
+        n += (size_t)snprintf(rel + n, 16384 - n, "%s{\"tag_name\": \"%s\", \"published_at\": \"2026-12-%s\", \"assets\": [",
+                              r ? ", " : "[", tag, r ? "05T14:48:32Z" : "10T16:50:54Z");
+        int first = 1;
+        for (size_t i = 0; i < sizeof k_assets / sizeof k_assets[0]; ++i) {
+            if (strcmp(k_assets[i].tag, tag)) continue;
+            snprintf(p, sizeof p, "%s/dl/%s", root, k_assets[i].name);
+            long size = k_assets[i].size;
+            FILE *f = fopen(p, "wb");
+            if (!f) continue;
+            if (!size) {
+                const char *t = !strcmp(k_assets[i].name, "lpr-world-v2.json") ? k_world : k_ru;
+                fputs(t, f);
+                size = (long)strlen(t);
+            } else if (ftruncate(fileno(f), size)) {
+            }
+            fclose(f);
+            char hex[65];
+            file_sha256(p, hex);
+            n += (size_t)snprintf(rel + n, 16384 - n, "%s{\"name\": \"%s\", \"size\": %ld, \"digest\": \"sha256:%s\", "
+                                  "\"browser_download_url\": \"file://%s\"}", first ? "" : ", ", k_assets[i].name, size, hex, p);
+            first = 0;
+        }
+        n += (size_t)snprintf(rel + n, 16384 - n, "]}");
+    }
+    snprintf(rel + n, 16384 - n, "]");
+    snprintf(p, sizeof p, "%s/repos/OpenIPC/nvtnpu-models/releases", root);
+    FILE *f = fopen(p, "w");
+    if (f) {
+        fputs(rel, f);
+        fclose(f);
+    }
+    free(rel);
+}
+
+/* Waits (real time: a download's curl runs) for `text` on the screen. */
+static int wait_screen(const char *text, int secs)
+{
+    for (int i = 0; i < secs * 20; ++i) {
+        if (find(text, 1)) return 1;
+        usleep(50 * 1000);
+        run(50);
+    }
+    return find(text, 1) != NULL;
+}
+
 static lv_obj_t *row_with(const char *label)
 {
     lv_obj_t *l = find(label, 0);
@@ -8985,6 +9109,62 @@ static void test_alarm_pages(void)
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_ignore, "bus,truck") && !c.cameras[1].rec_ignore[0],
           "saved: CAM1 leaves out buses and trucks (%s)", c.cameras[0].rec_ignore);
+
+    /* Plate models: a directory of the user's, the catalogue from (a
+     * stand-in for) GitHub, lpr-world-v2 downloaded into it and in use. */
+    {
+        char mroot[] = "/tmp/vigil-ui-models-XXXXXX";
+        if (mkdtemp(mroot)) {
+            char gh[256], nfs[256], api[300], cmd[600];
+            snprintf(gh, sizeof gh, "%s/gh", mroot);
+            snprintf(nfs, sizeof nfs, "%s/nfs", mroot);
+            snprintf(cmd, sizeof cmd, "mkdir -p '%s'", nfs);
+            if (system(cmd)) {}
+            models_fixture(gh);
+            snprintf(g_nfs_real, sizeof g_nfs_real, "%s", nfs);
+            g_real_models = g_model.models;
+            if (g_real_models) {
+                g_shown_models = *g_real_models;
+                g_shown_models.status = shown_status;
+                g_shown_models.set = shown_set;
+                g_model.models = &g_shown_models;
+            }
+            snprintf(api, sizeof api, "file://%s", gh);
+            setenv("VIGIL_MODELS_API", api, 1);
+            CHECK(find("Plate models", 0) && find("No plate model set installed", 1) &&
+                      find("Nowhere to download to", 1),
+                  "Plate models: none installed, nowhere to download without a disk or a directory");
+            lv_obj_t *mta = ta_near("Models directory");
+            CHECK(mta != NULL, "Plate models: the models directory's field");
+            if (mta) lv_textarea_set_text(mta, NFS_SHOWN);
+            click_btn("Apply");
+            run(200);
+            config_get(&c);
+            CHECK(!strcmp(c.models.path, nfs), "models.path saved (%s)", c.models.path);
+            CHECK(wait_screen("Downloads go to", 3), "Plate models: downloads go to the user's directory");
+            click_btn("Check GitHub");
+            CHECK(wait_screen("Checked", 10) && find("lpr-world-v2", 0) && find("RU CN NL DE BE FR PL ES IT", 0) &&
+                      find("RU (fixed names)", 0),
+                  "Plate models: GitHub's two plate sets, lpr-world-v2's nine countries");
+            lv_obj_t *dl = btn_in(row_with("lpr-world-v2"), "Download");
+            CHECK(dl != NULL, "Plate models: lpr-world-v2's Download");
+            if (dl) click_obj(dl);
+            CHECK(wait_screen("is the plate model set in use", 20), "Plate models: downloaded, and in use (none was)");
+            config_get(&c);
+            CHECK(!strcmp(c.models.plates, "lpr-world-v2"), "models.plates is lpr-world-v2 (%s)", c.models.plates);
+            run(1100);
+            /* the section's end in view: its tables and the outcome */
+            lv_obj_t *end = find("v3/lpr-world-v2: lpr-world-v2", 1);
+            if (end) lv_obj_scroll_to_view_recursive(end, LV_ANIM_OFF);
+            shot("alarm_recorder_models");
+            /* the set and the catalogue as the screen shows them once all is done */
+            CHECK(btn_in(row_with("lpr-world-v2"), "Again") || btn("Again"), "Plate models: the offer installed is the same release");
+            snprintf(cmd, sizeof cmd, "rm -rf '%s'", mroot);
+            if (system(cmd)) {}
+            unsetenv("VIGIL_MODELS_API");
+            if (g_real_models) g_model.models = g_real_models;
+        }
+    }
     unsetenv("VIGIL_FAKE_DETECT");
 
     /* System alarms: disk full with the buzzer, latched. */

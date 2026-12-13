@@ -28,21 +28,44 @@ static struct {
     char plates[sizeof(((config_models_t *)0)->plates)];
     char rec_path[sizeof(((config_record_t *)0)->path)];
     int  allow_rootfs;
+    unsigned gen;                   /* config_generation() taken */
 } g;
 
-void models_apply(const vigil_config_t *c)
+static void take(const vigil_config_t *c)
 {
-    pthread_mutex_lock(&g_lock);
     snprintf(g.path, sizeof g.path, "%s", c->models.path);
     snprintf(g.plates, sizeof g.plates, "%s", c->models.plates);
     snprintf(g.rec_path, sizeof g.rec_path, "%s", c->record.path);
     g.allow_rootfs = c->record.allow_rootfs;
+}
+
+void models_apply(const vigil_config_t *c)
+{
+    pthread_mutex_lock(&g_lock);
+    take(c);
+    g.gen = config_generation();
     pthread_mutex_unlock(&g_lock);
+}
+
+/* The settings saved since the last models_apply, taken now: a page that
+ * saves models.path asks where downloads go before the main thread has
+ * applied the new generation. Under g_lock. */
+static void fresh(void)
+{
+    unsigned gen = config_generation();
+    if (gen == g.gen) return;
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return;
+    config_get(c);
+    take(c);
+    g.gen = gen;
+    free(c);
 }
 
 void models_plates(char *out, size_t cap)
 {
     pthread_mutex_lock(&g_lock);
+    fresh();
     snprintf(out, cap, "%s", g.plates);
     pthread_mutex_unlock(&g_lock);
 }
@@ -65,6 +88,7 @@ static int disk_dir(char *out, size_t cap)
     char rp[256], main_dir[192];
     int allow;
     pthread_mutex_lock(&g_lock);
+    fresh();
     snprintf(rp, sizeof rp, "%s", g.rec_path);
     allow = g.allow_rootfs;
     pthread_mutex_unlock(&g_lock);
@@ -97,6 +121,7 @@ int models_dirs(models_dir_t out[MODELS_DIRS])
     int n = 0;
     char p[MODELS_PATH];
     pthread_mutex_lock(&g_lock);
+    fresh();
     snprintf(p, sizeof p, "%s", g.path);
     pthread_mutex_unlock(&g_lock);
     if (p[0]) {
@@ -145,6 +170,7 @@ int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why
 {
     char p[MODELS_PATH];
     pthread_mutex_lock(&g_lock);
+    fresh();
     snprintf(p, sizeof p, "%s", g.path);
     pthread_mutex_unlock(&g_lock);
     if (p[0]) {
@@ -524,6 +550,7 @@ int models_index_put(const char *dir, const char *name, unsigned long long size,
         rc = fputs(t, f) < 0 ? -1 : 0;
         if (fflush(f) || fsync(fileno(f))) rc = -1;
         if (fclose(f)) rc = -1;
+        if (rc == 0) chmod(tmp, 0644);
         if (rc == 0 && rename(tmp, p) < 0) rc = -1;
         if (rc < 0) unlink(tmp);
     }

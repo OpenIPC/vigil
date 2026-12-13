@@ -353,6 +353,8 @@
         }
       }
       if (rec) { tick(); timer = setInterval(tick, 1000); }
+      // Plate models, under the rules as on the screen (models.js)
+      const models = rec && VG.models ? VG.models(pane) : null;
 
       function drawList() {
         list.textContent = '';
@@ -572,7 +574,7 @@
       }, () => VG.route()));
       evShow();
       drawList();
-      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); };
+      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); if (models) models(); };
     };
   }
 

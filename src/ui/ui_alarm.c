@@ -707,6 +707,7 @@ typedef struct {
      * bit per class of the model's table (AL()->class_names) */
     int        ign[CAMS], ign_stored[CAMS];
     lv_timer_t *tick;
+    void      *models;                  /* the Plate models section (ui_set_models.c) */
     /* the editor */
     int        edit;                    /* rule index, -1 closed */
     int        edit_created;            /* made from another rule on opening: dropped if left the same */
@@ -1500,6 +1501,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
                           "kind's rule (Edit) says what its events do. The engine is shared: when the cameras ask "
                           "for more than it has, each gets its share.", UI_C(TEXT2));
         rec_tick(p->tick);
+        p->models = ui_models_open(s, pane);
     } else if (system)
         ui_set_note(pane, "The recorder's own alarms. Video loss is a camera's (Camera events): the camera's report, "
                           "or a stream with no picture for 3 s. Disk health warning: SMART's early signs of a "
@@ -1522,6 +1524,7 @@ static void rules_close(void *st)
     rules_t *p = st;
     if (!p) return;
     if (p->tick) lv_timer_delete(p->tick);
+    ui_models_close(p->models);
     free(p);
 }
 

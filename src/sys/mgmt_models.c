@@ -23,7 +23,8 @@
 #include "logs.h"
 #include "sys.h"
 
-#define TMP_DIR    "/tmp/vigil-models"
+/* the catalogue's documents and curl's words: RAM, not the models directory */
+#define TMP_DIR    "/tmp/vigil-models-dl"
 #define CURL_LOG   TMP_DIR "/curl.log"
 #define REL_FILE   TMP_DIR "/releases.json"
 #define MAN_FILE   TMP_DIR "/manifest.json"
@@ -451,6 +452,8 @@ static void *download_main(void *arg)
         if (!fetched[i]) continue;
         snprintf(p, sizeof p, "%s/%s", dir, f->name);
         snprintf(g_part, sizeof g_part, "%s/.%s.part", dir, f->name);
+        /* readable by whoever else reads the share (curl leaves vigild's umask) */
+        chmod(g_part, 0644);
         if (rename(g_part, p) < 0) {
             finish(MM_FAILED, "%s: %s", f->name, strerror(errno));
             ok = 0;
