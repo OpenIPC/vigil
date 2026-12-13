@@ -226,6 +226,10 @@ bus and that their wiring is not known. The AHB8008R-LME-NVT's row is the
 stock application's wiring read under qemu-bench, its clock delays
 measured on the board, and its BNC order the stock firmware's (CAM *n*
 is BNC *n*: a camera on BNC 3, chip 0's channel 0, shows on CAM3).
+Each NVP6168C's port 2 (the one vigil leaves unused) shares the next pad
+with the other chip's port B: only the port a plan uses is driven (bank 1
+`0xCA` = 0x22, as the stock application leaves it), else chip 0's port 2
+fights chip 1's port B on XCAP 1 and chip 1's inputs get no frame.
 
 To add a board, from its stock firmware (its application's register
 writes, its device tree): the chip family (`BIN_NAME`), the decoder chips
@@ -632,15 +636,40 @@ back to BNC 1:
   50 frames in 2 s on both paths and no error in the capture's
   diagnostics, at the same time as the camera on the same port; with no
   signal there the decoder's own no-video pattern came through whole at
-  that size. Its picture is black: the decoder locks (no video loss)
-  but its classifier names nothing (0xFF), in the no-video mode too;
+  that size. Its picture was black then: the decoder locked (no video
+  loss) but its classifier named nothing (0xFF), in the no-video mode
+  too (since the TV out's trim fix it names it, below);
 - the main encoders follow: H.264 960x576 at 25 fps for CAM1, 960x1080
   for CAM3; a format change restarts the input's encoder and live view
   at the new size.
 
 Not seen yet: 720P, TVI or CVI cameras, a camera unplugged and replaced
-while running, the second chip's inputs (CAM5-8: their capture paths do
-not start yet, `-10`, as before this change).
+while running.
+
+The second chip's inputs (CAM5-8), later on the same board, nothing on
+BNC 5-8: their live views did not start (`capture start: -10`) and,
+started by hand, their channels counted no frame (the capture measured a
+few lines of random length a frame, `MEASURE_RESULT`) for two causes:
+
+- a channel the core hides (one without a picture yet) had no scaler
+  output, and libhdal refused its line; now a hidden input's line has one
+  and starts;
+- chip 0's port 2, left on by the driver's init (`0xCA` 0xFF), drove
+  XCAP 1 against chip 1's port B; with the unused ports off (0x22 on
+  both chips) chip 1's four channels counted 25 frames a second each
+  (VCAP diagnostics, `CH_EN` 0x5555 as the stock application's), the
+  empty inputs showed "No video", and chip 1's colour pattern (bank 0
+  `0x78`/`0x79` 0xAA with `0x7A`/`0x7B` 0x11, set by hand) came through
+  whole in CAM5's and CAM7's snapshots.
+
+CAM1 with `signal: auto` (the TV out's CVBS loopback on BNC 1, the TV
+out trimmed): named CVBS PAL 960H by the classifier at bring-up after
+two boots (the chips reset, every channel in the no-video mode) and
+after vigild restarted, and shown; set to AHD and back to auto, told
+CVBS PAL at once; with the TV out switched to NTSC
+(`display.tv_standard`) it followed to CVBS NTSC 960H, 960x480 at 30,
+and back to PAL. The 0xFF above was the untrimmed TV out's signal: the
+vigild before this change names it too now.
 
 Then Mode 8x1080P+16xIP (applied through `PUT /api/v1/system/mode`, a
 reboot): the Mode listed 8x5M-N, 8x1080P (both "at 12 fps"), 8x4M-N (15)
