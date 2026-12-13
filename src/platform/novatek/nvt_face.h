@@ -16,6 +16,10 @@
  * till its end. nvt_detect.c's, on the engine it opened with the
  * detector's model (OpenIPC/vigil#88 moves it to nvt_net.c, the same). */
 int nvt_engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size);
+/* The mapping to read bytes lo..hi of an arena the engines just wrote
+ * through: the cached one `va` with those lines invalidated, else (the
+ * invalidate refused) the uncached `va_nc`. */
+const uint8_t *nvt_engine_out(uint8_t *va, const uint8_t *va_nc, uint32_t lo, uint32_t hi);
 
 /* The face model's file is there (models_path) and has not failed to load:
  * HAL_DET_FACE can be offered. Any thread, cheap. */

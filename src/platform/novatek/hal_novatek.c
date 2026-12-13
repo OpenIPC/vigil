@@ -457,17 +457,27 @@ static int pools_init(void)
     /* The recorder's detection (nvt_detect.c): its model and pictures come
      * from the user pool, made larger out of what is left over once the
      * decoders' multiplier is set, never at their expense. */
-    unsigned det_kb = nvt_det_reserve_kb();
-    int det_room = 0;
+    unsigned det_kb = nvt_det_reserve_kb(), det_min = nvt_det_min_kb();
+    unsigned det_room = 0;
     if (det_kb) {
         unsigned long long all = 0;
-        g_user_kb += det_kb;
         for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
-        if (all + fixed > have) {
-            g_user_kb -= det_kb;
-            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
+        /* what is left, less the TV output's (it is asked for after) */
+        unsigned long long left = have > all + fixed ? have - all - fixed : 0;
+        unsigned long long tv = (unsigned long long)nvt_tv_reserve_kb() << 10;
+        left = left > tv ? left - tv : 0;
+        /* all it asks for, else what is left where that is worth it (an
+         * NT98321's analog inputs' pools leave less): fewer channels looked
+         * at (nvt_detect.c counts them against it) */
+        det_room = (unsigned long long)det_kb << 10 <= left ? det_kb
+                   : left >= (unsigned long long)det_min << 10 ? (unsigned)(left >> 10) & ~3u : 0;
+        if (det_room) {
+            g_user_kb += det_room;
+            if (det_room < det_kb)
+                fprintf(stderr, "novatek: %u of the %u KiB the recorder's detection asks for: fewer channels looked at\n",
+                        det_room, det_kb);
         } else {
-            det_room = 1;
+            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
         }
     }
     /* without its own room detection would take the previews' and JPEG's blocks: none then */

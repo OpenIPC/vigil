@@ -27,6 +27,9 @@ void nvt_ui_redraw(void);
  * detection decoders take the ones after them. */
 int nvt_display_paths(void);
 unsigned nvt_det_reserve_kb(void);
+/* The least of it detection is offered with (KiB, 0 as above): pools_init
+ * sets aside what is left between the two when the whole does not fit. */
+unsigned nvt_det_min_kb(void);
 /* The TV output (nvt_tv.c): the HDAL user-pool memory it wants set aside
  * (0: no LCD210 here), whether pools_init could, and whether it is there
  * to use; its memory and LCD210 let go at the end. */
@@ -34,8 +37,9 @@ unsigned nvt_tv_reserve_kb(void);
 void     nvt_tv_reserved(int ok);
 int      nvt_tv_available(void);
 void     nvt_tv_shutdown(void);
-/* pools_init: whether that room was set aside (detection is offered only then). */
-void nvt_det_reserved(int yes);
+/* pools_init: the room set aside, KiB (detection is offered from
+ * nvt_det_min_kb; its channels are opened while they fit in it). */
+void nvt_det_reserved(unsigned kb);
 /* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */
 void nvt_det_shutdown(void);
 void nvt_stale_sweep(void);

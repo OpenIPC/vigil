@@ -420,8 +420,9 @@ vendor's driver not yet tried.
 
 ## Recorder detection
 
-On NA51103 (NT98331, NT98332) the recorder looks at the cameras itself
-([detection.md](../detection.md)): `nvt_detect.c`.
+On NA51103 (NT98331, NT98332) and NA51068 (NT98321, NT98323) the recorder
+looks at the cameras itself ([detection.md](../detection.md)):
+`nvt_detect.c`.
 
 **What a board needs:**
 - open_kdrv_ai with the user link-list commands and the CNN's shared SRAM
@@ -450,10 +451,22 @@ Without either, Recorder events says there is no engine.
   with every channel shown and looked at, the module wants 64.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
-bitstream block and two pictures come from the user pool. `pools_init`
-makes that pool 96 MiB larger when the board has the engine and the model,
-out of the HDAL memory left over once the decoders' multiplier is set,
-never at their expense.
+bitstream block and up to three pictures (the latest, one a look holds,
+one being decoded) come from the user pool. `pools_init` makes that pool
+96 MiB larger when the board has the engine and the model, out of the HDAL
+memory left over once the decoders' multiplier is set, never at their
+expense. Where less is left (an NT98321 beside its analog inputs' pools),
+it takes what is left after the TV output's share, from 24 MiB (the shared
+part and one 1080p channel; less: no detection), and logs how much. A
+channel is opened for detection only while its worst case fits in what was
+set aside, so detection never takes the previews' or JPEG's blocks; one
+that does not fit is logged and tried again later.
+
+**Reading the outputs:** through the arena's cached mapping, the outputs'
+lines invalidated after each run (`hd_common_mem_cache_sync`, from the
+device); the uncached mapping only where that is refused. Read uncached, an
+int16 costs 0.35 us on NA51068's Cortex-A9: 13 ms a look for the class
+maps alone, against 1.1 ms for the whole decode from the cache.
 
 **Measured on an NT98332** (AArch64, open modules, real cameras: three of
 the board's eight streaming, at Normal):
@@ -461,6 +474,22 @@ the board's eight streaming, at Normal):
 - 13 looks a second for the 12 asked;
 - people found on two cameras, reported as their `human` events (origin
   `recorder`) and to `rec_human`'s rule.
+
+**NA51068:**
+- open_kdrv_ai is the NA51103 driver with NA51068's register table
+  (opennovatek `drivers/na51068/kdrv_ai`); OpenIPC's nt98321 image loads it
+  and ships `yolov8n.nvtm`.
+- NUE2 is the NT98520 generation; the list above works unchanged: its
+  YUV-to-RGB matrix, chroma handling and rounding are NA51103's byte for
+  byte, measured with opennovatek's `tools/nue2_run` against a host
+  reference (its 0x05C is the mean's input size, unread without the mean;
+  it only scales down, and between rows first).
+- The decoder writes H.265's MB info after each picture: open libhdal
+  counts it in a `265D` frame's size there (before, every H.265
+  detection decode was refused, "too small for DST_BG_DIM ... and its MB
+  info").
+- `max_total_cam_ch` is 20 (OpenIPC's nt98321 image): the display's and
+  the detection decoders together.
 
 ### Faces
 
@@ -645,6 +674,31 @@ snapshot read from the display:
   their span per layout change in the kernel's log, and vigild's own
   timing of the painting (13 display frames at 1080p, 1 GB/s), as above.
   The monitor itself was not looked at.
+
+Then the recorder's detection on that board (Mode 8x1080N+16xIP, the
+firmware's open_kdrv_ai and `yolov8n.nvtm`), CAM3 (AHD, H.264 960x1080)
+and CAM9-14 (H.265 sub-streams 800x448 and 640x360) at Normal for Person,
+Vehicle and Animal:
+
+- `pools_init` set aside 49500 of the 100352 KiB asked for (the board's
+  382 MB of HDAL memory beside the analog inputs' pools); all seven
+  channels fit in it;
+- 4 looks a second on each of the seven, 28 a second, the engine 89-94 %
+  used, none behind; a look 32-34 ms (CNN 22 ms, scaler 6, NUE2 1.2, YOLO
+  decode 2.7: the CNN alone runs 15.9 ms on an idle board);
+- people and cars on CAM3, CAM9, CAM10, CAM13 and CAM14 reported as their
+  `human` and `vehicle` events, origin `recorder` ("car 57%", "person
+  58%");
+- with Face on too (`yunet-160x160.nvtm` through `models.path`), the face
+  stage 10.8-11.6 ms a look that had people, face events (origin
+  `recorder`, "face 69%") on CAM9 and CAM10 and `rec_face`'s rule; whether
+  those were real faces was not checked against the pictures. Face crops
+  under 64 pixels are now the scaler's least window (before, the kernel
+  enlarged them itself about once a second, "src_crop resized to the
+  minimum 64");
+- before the libhdal fix above, the six H.265 cameras had no picture (the
+  decoder refused each job); before reading the outputs cached, a look
+  took 40.6 ms and the cameras got 2.2 to 3.6 of their 4 looks a second.
 
 ### NA51068 (qemu-bench)
 

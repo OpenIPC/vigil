@@ -116,7 +116,10 @@ larger than its arena can account for, is refused without being read whole.
   twentieth of that above the box (`yunet_head_crop`, the square the model
   was calibrated and checked on), scaled to 160x160. The biggest persons
   first, four a look at most; a person shorter than 48 pixels of the
-  decoded picture is left out (its face would be a few pixels).
+  decoded picture is left out (its face would be a few pixels). A square
+  under the scaler's least window (64 pixels on Novatek) is that least,
+  about the same centre: the faces are mapped back through the window
+  cut.
 - **Face needs Person looked for.** A camera with Face on is looked at for
   people whatever its Person switch says; with Person off, the people are
   not reported, only their faces. Switching Face on for a camera that does
@@ -175,6 +178,8 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
 | | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
+| Novatek NA51068 (NT98321, NT98323) | CNN (+ NUE2 for the picture) | the same `yolov8n.nvtm` | 33 ms a look on a busy DVR: CNN 22 ms (15.9 ms idle), scaler 6, NUE2 1.2, decode 2.7 | NT98321: people and cars found on seven cameras (an analog one, six network ones), events |
+| | | faces: the same `yunet-160x160.nvtm` | 10.8-11.6 ms a look's face stage | NT98321: the stage on live cameras, face events and `rec_face`'s rule on two (not checked against the pictures) |
 
 Novatek's details (the decoders, the scaler, NUE2, the memory) are in
 [platforms/novatek.md](platforms/novatek.md#recorder-detection).
