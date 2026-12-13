@@ -28,7 +28,13 @@ typedef struct {
 /* g_lock guards the slots and is held only briefly; g_tell_lock orders
  * the edges and is held while subscribers run, so a subscriber may read
  * the state (g_lock) but not report. */
-static slot_t          g_slot[CHANNEL_MAX][CH_EV_TYPES];
+/* Two groups per type: the camera's own origins (NETIP, ONVIF, ...) and the
+ * recorder's own detection (CAM_EV_SRC_RECORDER). Each group is held and
+ * has its edges apart, so the alarm rules of each (Camera events,
+ * Recorder events) see their own start when the other already holds the
+ * type; cam_events_held is either. */
+#define GROUPS 2
+static slot_t          g_slot[CHANNEL_MAX][CH_EV_TYPES][GROUPS];
 static sub_t           g_sub[CAM_EV_SUBS];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_tell_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -80,9 +86,11 @@ void channels_report_events(int idx, unsigned bits)
 
 const char *cam_ev_src_name(cam_ev_src_t s)
 {
-    static const char *const names[CAM_EV_SRC_N] = { "api", "netip", "onvif", "dahua", "hikvision" };
+    static const char *const names[CAM_EV_SRC_N] = { "api", "netip", "onvif", "dahua", "hikvision", "recorder" };
     return (unsigned)s < CAM_EV_SRC_N ? names[s] : "?";
 }
+
+static int group_of(cam_ev_src_t src) { return src == CAM_EV_SRC_RECORDER; }
 
 static int slot_held(const slot_t *s, time_t now)
 {
@@ -92,13 +100,13 @@ static int slot_held(const slot_t *s, time_t now)
 /* The edges found under g_lock, told after it is let go. */
 typedef struct {
     int         n;
-    cam_event_t ev[CH_EV_TYPES * CHANNEL_MAX];
+    cam_event_t ev[CH_EV_TYPES * CHANNEL_MAX * GROUPS];
 } edges_t;
 
 /* Slot (ch, b) after a change: an edge into `e` if its held state moved. */
-static void slot_edge(int ch, int b, time_t now, edges_t *e)
+static void slot_edge(int ch, int b, int g, time_t now, edges_t *e)
 {
-    slot_t *s = &g_slot[ch][b];
+    slot_t *s = &g_slot[ch][b][g];
     int h = slot_held(s, now);
     if (h == s->held) return;
     s->held = h;
@@ -144,7 +152,7 @@ void cam_event_report_at(int ch, unsigned types, int what, cam_ev_src_t src, con
     pthread_mutex_lock(&g_lock);
     for (int b = 0; b < CH_EV_TYPES; ++b) {
         if (!(types & (1u << b))) continue;
-        slot_t *s = &g_slot[ch][b];
+        slot_t *s = &g_slot[ch][b][group_of(src)];
         if (!slot_held(s, now)) {
             /* A new one: who began it and what the camera calls it. */
             s->src = src;
@@ -159,7 +167,7 @@ void cam_event_report_at(int ch, unsigned types, int what, cam_ev_src_t src, con
             s->pulse = now;
             s->pulse_src = src;
         }
-        slot_edge(ch, b, now, &e);
+        slot_edge(ch, b, group_of(src), now, &e);
     }
     pthread_mutex_unlock(&g_lock);
     tell(&e);
@@ -177,7 +185,7 @@ void cam_events_clear_at(int ch, cam_ev_src_t src, time_t now)
     unsigned types = 0;
     pthread_mutex_lock(&g_lock);
     for (int b = 0; b < CH_EV_TYPES; ++b) {
-        const slot_t *s = &g_slot[ch][b];
+        const slot_t *s = &g_slot[ch][b][group_of(src)];
         if ((s->active & (1u << src)) || (s->pulse && s->pulse_src == src)) types |= 1u << b;
     }
     pthread_mutex_unlock(&g_lock);
@@ -195,7 +203,8 @@ unsigned cam_events_held(int ch, time_t now)
     unsigned bits = 0;
     pthread_mutex_lock(&g_lock);
     for (int b = 0; b < CH_EV_TYPES; ++b)
-        if (slot_held(&g_slot[ch][b], now)) bits |= 1u << b;
+        for (int g = 0; g < GROUPS; ++g)
+            if (slot_held(&g_slot[ch][b][g], now)) bits |= 1u << b;
     pthread_mutex_unlock(&g_lock);
     return bits;
 }
@@ -208,7 +217,8 @@ void cam_events_tick(time_t now)
     pthread_mutex_lock(&g_lock);
     for (int ch = 0; ch < CHANNEL_MAX; ++ch)
         for (int b = 0; b < CH_EV_TYPES; ++b)
-            if (g_slot[ch][b].held) slot_edge(ch, b, now, &e);
+            for (int g = 0; g < GROUPS; ++g)
+                if (g_slot[ch][b][g].held) slot_edge(ch, b, g, now, &e);
     pthread_mutex_unlock(&g_lock);
     tell(&e);
     pthread_mutex_unlock(&g_tell_lock);

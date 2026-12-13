@@ -68,6 +68,11 @@ typedef enum {
     /* Appended: the sources' numbers are in the history and the API. */
     ALARM_SRC_NAS_LOST,                 /* a share recorded onto is not mounted, or its server does not answer */
     ALARM_SRC_DISK_WARN,                /* SMART's verdict on a disk is Warning (pre-failure signs) */
+    /* The recorder's own detection of a camera (recdet.h, Alarm > Recorder
+     * events): rules of their own, apart from the camera's human, vehicle,
+     * animal; the events themselves are the camera's (cam_events.h). */
+    ALARM_SRC_REC_HUMAN, ALARM_SRC_REC_VEHICLE, ALARM_SRC_REC_ANIMAL,
+    ALARM_SRC_REC_PLATE,                /* any plate the recorder read (a moment) */
     ALARM_SRC_N
 } alarm_src_t;
 

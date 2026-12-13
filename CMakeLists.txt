@@ -149,6 +149,8 @@ add_library(vigil_core STATIC
   src/core/analog.c
   src/core/picture.c
   src/core/plate.c
+  src/core/yolo.c
+  src/core/recdet.c
   src/core/plate_majestic.c
   src/core/plate_onvif.c
   src/core/onvif_events.c
@@ -334,8 +336,14 @@ endif()
 # VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe)
 set(VIGIL_HAS_UI OFF)
 set(VIGIL_PLATFORM_AFE OFF)
+set(VIGIL_PLATFORM_DETECT OFF)
 set(VIGIL_UI_COLOR_DEPTH 32)
 include(cmake/platforms/${VIGIL_PLATFORM}.cmake)
+# The recorder's own detection (hal_detect.h): a platform with an engine
+# sets VIGIL_PLATFORM_DETECT and brings its own; the rest detect nothing.
+if(NOT VIGIL_PLATFORM_DETECT)
+  list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
+endif()
 
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})

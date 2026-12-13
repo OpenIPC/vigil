@@ -142,13 +142,14 @@ target_include_directories(test_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(test_snapshot PRIVATE vigil_sys vigil_core)
 
 if(TARGET vigil_api)
-  add_executable(test_api test_api.c sys_fake.c)
+  # api_ai.c reads the recorder's detection (recdet.h), which asks the platform: none here
+  add_executable(test_api test_api.c sys_fake.c ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
   target_include_directories(test_api PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(test_api PRIVATE vigil_api)
   add_test(NAME api_auth COMMAND test_api)
   # Configuration export and import, the resets: two recorders on fake
   # systems, each with a key of its own.
-  add_executable(test_backup test_backup.c sys_fake.c)
+  add_executable(test_backup test_backup.c sys_fake.c ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
   target_include_directories(test_backup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(test_backup PRIVATE vigil_api)
   add_test(NAME backup COMMAND test_backup)
@@ -164,7 +165,8 @@ if(TARGET vigil_ui)
                  ${CMAKE_SOURCE_DIR}/src/app/link_ping.c ${CMAKE_SOURCE_DIR}/src/app/cam_preview.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_status_bridge.c
-                 ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c)
+                 ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c
+                 ${CMAKE_SOURCE_DIR}/src/platform/generic/hal_detect_fake.c)
   target_include_directories(test_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
   target_compile_definitions(test_ui PRIVATE VIGIL_VERSION="${PROJECT_VERSION}" VIGIL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
                              VG_FONT_CJK_TEST=$<BOOL:${VIGIL_UI_CJK}>)
@@ -193,7 +195,8 @@ if(TARGET vigil_ui)
     add_executable(test_kvm test_kvm.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                    ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
                    ${CMAKE_SOURCE_DIR}/src/app/kvm_input.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c
-                   ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c ${CMAKE_SOURCE_DIR}/src/platform/generic/fake_h264.c)
+                   ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c ${CMAKE_SOURCE_DIR}/src/platform/generic/fake_h264.c
+                   ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
     target_include_directories(test_kvm PRIVATE ${CMAKE_SOURCE_DIR}/src/app ${CMAKE_SOURCE_DIR}/src/api
                                ${CMAKE_SOURCE_DIR}/src/platform/generic)
     target_link_libraries(test_kvm PRIVATE vigil_api vigil_ui vigil_core)

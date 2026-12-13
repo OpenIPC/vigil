@@ -205,7 +205,9 @@
       } else {
         grid.appendChild(tile('Cameras', 'cctv', '—', '', [sr.status === 403 ? 'Needs the live permission' : VG.why(sr)], spark(d.network.cameras_in_hist)));
       }
-      grid.appendChild(tile('Decoders', 'film', d.decoders.open + (d.decoders.max ? ' / ' + d.decoders.max : '') + ' open', '', [], spark(d.decoders.open_hist, d.decoders.max || null)));
+      grid.appendChild(tile('Decoders', 'film', d.decoders.open + (d.decoders.max ? ' / ' + d.decoders.max : '') + ' open', '',
+        [d.decoders.detection_pct != null ? 'Detection engine: ' + d.decoders.detection_pct + ' % used' : null],
+        spark(d.decoders.open_hist, d.decoders.max || null)));
       grid.appendChild(tile('Network', 'network', d.network.interfaces.length ? '' : '—', '',
         d.network.interfaces.map((x) => x.name + ': ' + kbit(x.rx * 8 / 1000) + ' in, ' + kbit(x.tx * 8 / 1000) + ' out')));
       grid.appendChild(tile('Disks', 'storage', d.disks.length ? d.disks.length + '' : 'None',

@@ -20,6 +20,8 @@
 #include "audio_fmt.h"
 #include "audio_out.h"
 #include "alarm.h"
+#include "hal_detect.h"
+#include "recdet.h"
 #include "aspect.h"
 #include "buzzer.h"
 #include "cam_preview.h"
@@ -965,12 +967,34 @@ static int buzzer_test_ui(int on)
     return rc;
 }
 
+static void rec_status_ui(ui_rec_det_t *out)
+{
+    recdet_status_t *st = calloc(1, sizeof *st);
+    memset(out, 0, sizeof *out);
+    if (!st) return;
+    recdet_status(st);
+    out->kinds = (st->kinds & HAL_DET_PERSON ? UI_DET_PERSON : 0) | (st->kinds & HAL_DET_VEHICLE ? UI_DET_VEHICLE : 0) |
+                 (st->kinds & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (st->kinds & HAL_DET_PLATE ? UI_DET_PLATE : 0);
+    out->planned_pct = st->planned_pct;
+    out->planned_min_pct = st->planned_min_pct;
+    out->actual_pct = st->actual_pct;
+    out->room_normal = st->room_normal;
+    for (int c = 0; c < UI_MAX_CHANNELS && c < CHANNEL_MAX; ++c) {
+        out->ch[c].looking = st->ch[c].looking;
+        out->ch[c].want_ps = st->ch[c].want_ps;
+        out->ch[c].got_ps = st->ch[c].got_ps;
+        snprintf(out->ch[c].why, sizeof out->ch[c].why, "%s", st->ch[c].why);
+    }
+    free(st);
+}
+
 static const ui_alarms_t k_alarms = {
     .n_sources = ALARM_SRC_N, .source_keys = alarm_src_keys, .source_label = alarm_src_label,
     .per_camera = alarm_src_per_camera, .gen = alarm_gen, .list = alarms_list_ui, .history = alarms_history_ui,
     .ack = alarms_ack_ui, .next_note = alarms_note_ui, .buzzing = alarm_buzzing, .buzzer_test = buzzer_test_ui,
     /* vigild's snapshots (snapshot.h) take the action's pictures. */
     .snapshots = 1,
+    .rec_status = rec_status_ui,
 };
 
 /* System -> Zero channel: the stream's state in words (ui_model.h). */

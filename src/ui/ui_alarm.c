@@ -9,6 +9,11 @@
  *   Camera events    per camera, or for every camera: where its events
  *                    come from (cameras[].events) and, per event type,
  *                    whether it is armed and what it does
+ *   Recorder events  on a board with a neural-network engine, the
+ *                    recorder looking at the cameras itself (recdet.h):
+ *                    the engine's load, per camera how often it looks and
+ *                    how sure it must be, and the person, vehicle and
+ *                    animal events it reports, as Camera events has them
  *   System alarms    the recorder's own: a camera offline, the disk full
  *                    or failing, recording failed, the cable out, ...
  *   Actions          alarm_actions (the popup's time, the buzzer's GPIO,
@@ -203,13 +208,49 @@ static int ev_modes_load(int *mode, int max)
     return n < max ? n : max;
 }
 
-/* cameras[] again with `mode` as each one's events: every
- * other field as it is read (a redacted URL keeps its password:
- * `origin`). */
+/* A cameras[] field read as the index of its value in `vals`, per camera:
+ * how many cameras. */
+static int cam_field_load(const char *field, const char *const *vals, int n_vals, int *out, int max)
+{
+    int sec = section("cameras"), f = sec >= 0 ? field_of(sec, field) : -1;
+    if (f < 0) return 0;
+    int n = ui_model()->item_count(sec);
+    char v[16];
+    for (int k = 0; k < n && k < max; ++k) {
+        ui_model()->get_value(sec, k, f, v, sizeof v);
+        out[k] = 0;
+        for (int m = 0; m < n_vals; ++m)
+            if (!strcmp(v, vals[m])) out[k] = m;
+    }
+    return n < max ? n : max;
+}
+
+/* cameras[] again with some fields set per camera, each the value its
+ * index in `vals[i]` names: every other field as it is read (a redacted
+ * URL keeps its password: `origin`). */
+typedef struct {
+    const char        *field;
+    const char *const *vals;
+    const int         *idx;
+    const int         *was;         /* as the page read them: a camera left the same keeps what is there now */
+} cam_field_t;
+static int cam_fields_save(const cam_field_t *cf, int n_cf, int n);
+
 static int ev_modes_save(const int *mode, int n)
 {
-    int sec = section("cameras"), fe = sec >= 0 ? field_of(sec, "events") : -1;
+    cam_field_t f = { "events", k_ev_modes, mode, NULL };
+    return cam_fields_save(&f, 1, n);
+}
+
+static int cam_fields_save(const cam_field_t *cf, int n_cf, int n)
+{
+    int sec = section("cameras"), fe = sec >= 0 ? field_of(sec, cf[0].field) : -1;
     if (fe < 0) return -1;
+    int fi[4];
+    for (int i = 0; i < n_cf && i < 4; ++i) {
+        fi[i] = field_of(sec, cf[i].field);
+        if (fi[i] < 0) return -1;
+    }
     const ui_section_t *s = &ui_model()->sections[sec];
     int nf = s->n_fields, items = ui_model()->item_count(sec);
     if (items > n) items = n;
@@ -226,7 +267,9 @@ static int ev_modes_save(const int *mode, int n)
         origin[k] = k;
         for (int f = 0; f < nf; ++f) {
             ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
-            if (f == fe) snprintf(v[k * nf + f], VAL_MAX, "%s", k_ev_modes[mode[k] & EV_MODE]);
+            for (int i = 0; i < n_cf && i < 4; ++i)
+                if (f == fi[i] && (!cf[i].was || cf[i].idx[k] != cf[i].was[k]))
+                    snprintf(v[k * nf + f], VAL_MAX, "%s", cf[i].vals[cf[i].idx[k] & EV_MODE]);
             p[k * nf + f] = v[k * nf + f];
         }
     }
@@ -594,6 +637,7 @@ static void live_close(void *st)
 typedef struct {
     ui_set_t  *s;
     int        system;                  /* the recorder's own alarms, else the camera events */
+    int        rec;                     /* Recorder events: the camera events the recorder finds itself */
     unsigned   gen;
     rule_t     r[RULES_MAX], stored[RULES_MAX];
     int        n, n_stored;
@@ -601,6 +645,12 @@ typedef struct {
     int        cams[CAMS], n_cams;      /* channels with a camera (0-based) */
     int        cam;                     /* 0: every camera, else channel cam - 1 */
     lv_obj_t  *list, *editor, *cam_dd, *ev_dd, *ev_row, *note;
+    /* Recorder events: per camera how often it looks and how sure it must
+     * be (cameras[].rec_detect, rec_sensitivity), the engine's bar */
+    int        rate[CAMS], rate_stored[CAMS], sens[CAMS], sens_stored[CAMS], n_rate;
+    unsigned   kinds;
+    lv_obj_t  *rec_box, *rate_dd, *sens_dd, *now_lbl, *bar_fill, *bar_mark, *bar_lbl;
+    lv_timer_t *tick;
     /* the editor */
     int        edit;                    /* rule index, -1 closed */
     int        edit_created;            /* made from another rule on opening: dropped if left the same */
@@ -614,6 +664,10 @@ typedef struct {
 
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
                                              "video_loss", "tamper", "alarm_input", "other", "animal" };
+/* What the recorder finds itself (plates only where the platform reads them). */
+static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_plate" };
+static const char *const k_rec_rates[] = { "off", "low", "normal", "high", "motion" };
+static const char *const k_rec_sens[] = { "low", "normal", "high" };
 /* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
 static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "disk_warning", "no_disk",
                                              "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
@@ -698,14 +752,19 @@ static void rules_list(rules_t *p)
     cell(h, "Armed", 70, UI_C(TEXT2));
     cell(h, "Rule", 140, UI_C(TEXT2));
     cell(h, "What it does", 300, UI_C(TEXT2));
-    const char *const *srcs = p->system ? k_sys_sources : k_cam_sources;
+    const char *const *srcs = p->system ? k_sys_sources : p->rec ? k_rec_sources : k_cam_sources;
     int n = p->system ? (int)(sizeof k_sys_sources / sizeof *k_sys_sources)
+            : p->rec  ? (p->kinds & UI_DET_PLATE ? 4 : 3)
                       : (int)(sizeof k_cam_sources / sizeof *k_cam_sources);
     for (int k = 0; k < n; ++k) {
         int own, i = rule_in_force(p, srcs[k], p->cam, &own);
         const rule_t *r = i >= 0 ? &p->r[i] : NULL;
         lv_obj_t *row = trow(p->list, 0);
-        cell(row, src_label(src_index(srcs[k])), 230, UI_C(TEXT));
+        char lbl[48];
+        snprintf(lbl, sizeof lbl, "%s", src_label(src_index(srcs[k])));
+        char *paren = p->rec ? strstr(lbl, " (recorder)") : NULL;   /* this page is the recorder's */
+        if (paren) *paren = 0;
+        cell(row, lbl, 230, UI_C(TEXT));
         lv_obj_t *box = lv_obj_create(row);
         ui_plain(box);
         lv_obj_set_size(box, col_w(70), LV_SIZE_CONTENT);
@@ -986,11 +1045,91 @@ static void rules_reload(rules_t *p)
     p->n_stored = p->n;
     p->n_ev = ev_modes_load(p->ev, CAMS);
     memcpy(p->ev_stored, p->ev, sizeof p->ev);
+    p->n_rate = cam_field_load("rec_detect", k_rec_rates, 5, p->rate, CAMS);
+    cam_field_load("rec_sensitivity", k_rec_sens, 3, p->sens, CAMS);
+    memcpy(p->rate_stored, p->rate, sizeof p->rate);
+    memcpy(p->sens_stored, p->sens, sizeof p->sens);
+}
+
+/* Recorder events: the chosen camera's rate and sensitivity, and what it
+ * gets; the engine's bar. */
+static void rec_show(rules_t *p)
+{
+    if (!p->rate_dd) return;
+    int ch = p->cam - 1;
+    lv_obj_t *box = p->rec_box;
+    if (ch < 0 || ch >= p->n_rate) {
+        lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_HIDDEN);
+    lv_dropdown_set_selected(p->rate_dd, (uint32_t)p->rate[ch]);
+    lv_dropdown_set_selected(p->sens_dd, (uint32_t)p->sens[ch]);
+}
+
+static void rec_tick(lv_timer_t *t)
+{
+    rules_t *p = lv_timer_get_user_data(t);
+    if (!AL() || !AL()->rec_status) return;
+    ui_rec_det_t *st = calloc(1, sizeof *st);
+    if (!st) return;
+    AL()->rec_status(st);
+    int used = st->actual_pct > 100 ? 100 : st->actual_pct < 0 ? 0 : st->actual_pct;
+    int plan = st->planned_pct > 100 ? 100 : st->planned_pct;
+    lv_obj_t *track = lv_obj_get_parent(p->bar_fill);
+    int32_t tw = lv_obj_get_width(track);
+    lv_obj_set_width(p->bar_fill, tw * used / 100);
+    lv_obj_set_style_bg_color(p->bar_fill, st->planned_pct > 100 ? UI_C(BAD) : used >= 80 ? UI_C(WARN) : UI_C(OK), 0);
+    lv_obj_set_x(p->bar_mark, tw * plan / 100 - 1);
+    char t1[160], plan_t[32];
+    if (st->planned_min_pct < st->planned_pct)
+        snprintf(plan_t, sizeof plan_t, "%d-%d %%", st->planned_min_pct, st->planned_pct);
+    else
+        snprintf(plan_t, sizeof plan_t, "%d %%", st->planned_pct);
+    if (st->planned_pct > 100)
+        snprintf(t1, sizeof t1, "Engine: %d %% used now. The settings ask for %s: each camera gets its share, "
+                 "fewer looks than set.", st->actual_pct, plan_t);
+    else
+        snprintf(t1, sizeof t1, "Engine: %d %% used now; the settings ask for %s. Room left: %d more camera%s "
+                 "at Normal.", st->actual_pct, plan_t, st->room_normal, st->room_normal == 1 ? "" : "s");
+    lv_label_set_text(p->bar_lbl, t1);
+    int ch = p->cam - 1;
+    if (p->now_lbl) {
+        char t2[96] = "";
+        if (ch >= 0 && ch < UI_MAX_CHANNELS && p->rate[ch < CAMS ? ch : 0]) {
+            if (!st->ch[ch].looking)
+                snprintf(t2, sizeof t2, "Not looking: %s", st->ch[ch].why[0] ? st->ch[ch].why : "starting");
+            else if (st->ch[ch].want_ps <= 0)
+                snprintf(t2, sizeof t2, "Waiting for motion");
+            else
+                snprintf(t2, sizeof t2, "Now %.1f looks a second of %.0f", (double)st->ch[ch].got_ps,
+                         (double)st->ch[ch].want_ps);
+        }
+        lv_label_set_text(p->now_lbl, t2);
+        int behind = ch >= 0 && st->ch[ch].looking && st->ch[ch].want_ps > 0 &&
+                     st->ch[ch].got_ps < st->ch[ch].want_ps * 0.8f;
+        lv_obj_set_style_text_color(p->now_lbl, behind ? UI_C(WARN) : UI_C(TEXT2), 0);
+    }
+    free(st);
+}
+
+static void rate_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    int ch = p->cam - 1;
+    if (ch >= 0 && ch < p->n_rate) p->rate[ch] = (int)lv_dropdown_get_selected(p->rate_dd);
+}
+
+static void sens_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    int ch = p->cam - 1;
+    if (ch >= 0 && ch < p->n_rate) p->sens[ch] = (int)lv_dropdown_get_selected(p->sens_dd);
 }
 
 static void ev_show(rules_t *p)
 {
-    if (!p->ev_row) return;
+    if (!p->ev_dd) return;              /* not on Recorder events */
     int ch = p->cam - 1;
     if (ch < 0 || ch >= p->n_ev) {
         lv_obj_add_flag(lv_obj_get_parent(p->ev_dd), LV_OBJ_FLAG_HIDDEN);
@@ -1006,6 +1145,8 @@ static void cam_cb(lv_event_t *e)
     if (p->edit >= 0) editor_close(p);
     p->cam = ui_chan_pick_get(p->cam_dd);       /* every channel after "All": a rule ahead of its camera */
     ev_show(p);
+    rec_show(p);
+    if (p->tick) rec_tick(p->tick);
     rules_list(p);
 }
 
@@ -1017,34 +1158,98 @@ static void ev_cb(lv_event_t *e)
         p->ev[ch] = (int)lv_dropdown_get_selected(p->ev_dd);
 }
 
-static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
+/* mode: 0 Camera events, 1 System alarms, 2 Recorder events */
+static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
 {
+    int system = mode == 1, rec = mode == 2;
     if (!AL() || section("alarm_rules") < 0) {
         ui_set_hide_actions(s);
         ui_set_note(pane, "This vigild has no alarm rules.", UI_C(TEXT2));
+        return NULL;
+    }
+    unsigned kinds = 0;
+    if (rec && AL()->rec_status) {
+        ui_rec_det_t *st = calloc(1, sizeof *st);
+        if (st) {
+            AL()->rec_status(st);
+            kinds = st->kinds;
+            free(st);
+        }
+    }
+    if (rec && !kinds) {
+        ui_set_hide_actions(s);
+        ui_set_note(pane, "This recorder has no neural-network engine (or no detection model): it cannot look at "
+                          "the cameras itself. What the cameras detect on their own is in Camera events.",
+                    UI_C(TEXT2));
         return NULL;
     }
     rules_t *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->s = s;
     p->system = system;
+    p->rec = rec;
+    p->kinds = kinds;
     p->edit = -1;
     rules_reload(p);
     for (int c = 0; c < ui_model()->channels && c < CAMS; ++c)
         if (ui_channel(c)->configured) p->cams[p->n_cams++] = c;
     if (!ui_allowed(UI_PERM_SYSTEM))
         ui_set_note(pane, LV_SYMBOL_WARNING "  Changing what alarms do needs the system permission.", UI_C(WARN));
+    if (rec) {
+        /* the engine: a bar of its use now, a mark where the settings put it */
+        lv_obj_t *sec0 = ui_set_section(pane, NULL);
+        lv_obj_t *track = lv_obj_create(sec0);
+        ui_plain(track);
+        lv_obj_set_size(track, lv_pct(100), 14);
+        lv_obj_set_style_bg_color(track, UI_C(PANEL2), 0);
+        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(track, 4, 0);
+        lv_obj_remove_flag(track, LV_OBJ_FLAG_SCROLLABLE);
+        p->bar_fill = lv_obj_create(track);
+        ui_plain(p->bar_fill);
+        lv_obj_set_size(p->bar_fill, 0, lv_pct(100));
+        lv_obj_set_style_bg_opa(p->bar_fill, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(p->bar_fill, 4, 0);
+        p->bar_mark = lv_obj_create(track);
+        ui_plain(p->bar_mark);
+        lv_obj_set_size(p->bar_mark, 2, lv_pct(100));
+        lv_obj_set_style_bg_color(p->bar_mark, UI_C(TEXT), 0);
+        lv_obj_set_style_bg_opa(p->bar_mark, LV_OPA_COVER, 0);
+        p->bar_lbl = ui_label(sec0, "", VG_FONT_MD_LV, UI_C(TEXT));
+        lv_obj_set_width(p->bar_lbl, lv_pct(100));
+        lv_label_set_long_mode(p->bar_lbl, LV_LABEL_LONG_WRAP);
+    }
     if (!system) {
         p->ev_row = ui_set_hbox(pane);
         ui_label(p->ev_row, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
         p->cam_dd = ui_set_chan_pick(s, p->ev_row, "All", 0, UI_CAP_CAM_EVENTS);
         lv_obj_add_event_cb(p->cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, p);
-        lv_obj_t *evbox = ui_set_hbox(p->ev_row);
-        lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);
-        ui_label(evbox, "Its events from", VG_FONT_MD_LV, UI_C(TEXT));
-        p->ev_dd = ui_set_dropdown(s, evbox, "Auto\nNETIP\nONVIF\nOff\nmajestic", 0, 130);
-        lv_obj_add_event_cb(p->ev_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
-        ev_show(p);
+        if (rec) {
+            /* one box holds the camera's three things (hidden for All), each
+             * label with its own control */
+            lv_obj_t *rbox = ui_set_hbox(p->ev_row);
+            lv_obj_set_style_pad_left(rbox, VG_SPACE_XL, 0);
+            lv_obj_t *b1 = ui_set_hbox(rbox);
+            ui_label(b1, "Looks", VG_FONT_MD_LV, UI_C(TEXT));
+            p->rate_dd = ui_set_dropdown(s, b1, "Off\nLow (1/s)\nNormal (4/s)\nHigh (8/s)\nWith motion", 0, 150);
+            lv_obj_add_event_cb(p->rate_dd, rate_cb, LV_EVENT_VALUE_CHANGED, p);
+            lv_obj_t *b2 = ui_set_hbox(rbox);
+            lv_obj_set_style_pad_left(b2, VG_SPACE_LG, 0);
+            ui_label(b2, "Sensitivity", VG_FONT_MD_LV, UI_C(TEXT));
+            p->sens_dd = ui_set_dropdown(s, b2, "Low\nNormal\nHigh", 1, 110);
+            lv_obj_add_event_cb(p->sens_dd, sens_cb, LV_EVENT_VALUE_CHANGED, p);
+            p->now_lbl = ui_label(rbox, "", VG_FONT_MD_LV, UI_C(TEXT2));
+            lv_obj_set_style_pad_left(p->now_lbl, VG_SPACE_LG, 0);
+            p->rec_box = rbox;
+            rec_show(p);
+        } else {
+            lv_obj_t *evbox = ui_set_hbox(p->ev_row);
+            lv_obj_set_style_pad_left(evbox, VG_SPACE_XL, 0);
+            ui_label(evbox, "Its events from", VG_FONT_MD_LV, UI_C(TEXT));
+            p->ev_dd = ui_set_dropdown(s, evbox, "Auto\nNETIP\nONVIF\nOff\nmajestic", 0, 130);
+            lv_obj_add_event_cb(p->ev_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
+            ev_show(p);
+        }
     }
     p->editor = column(pane);
     lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
@@ -1052,7 +1257,15 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
     p->list = column(sec);
     lv_obj_set_style_pad_row(p->list, 0, 0);
     rules_list(p);
-    if (system)
+    if (rec) {
+        ui_set_note(pane, "The recorder looks at each camera itself, on its own engine, and reports people, "
+                          "vehicles and animals as that camera's events: recorded, searched and shown like the "
+                          "camera's own, with the rules here. Pick a camera to set how often it looks; the "
+                          "engine is shared, and when the cameras ask for more than it has each gets its share.",
+                    UI_C(TEXT2));
+        p->tick = lv_timer_create(rec_tick, 1000, p);
+        rec_tick(p->tick);
+    } else if (system)
         ui_set_note(pane, "The recorder's own alarms. Video loss is a camera's (Camera events): the camera's report, "
                           "or a stream with no picture for 3 s. Disk health warning: SMART's early signs of a "
                           "failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: a "
@@ -1067,6 +1280,15 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int system)
 
 static void *cam_rules_open(ui_set_t *s, lv_obj_t *pane) { return rules_open(s, pane, 0); }
 static void *sys_rules_open(ui_set_t *s, lv_obj_t *pane) { return rules_open(s, pane, 1); }
+static void *rec_rules_open(ui_set_t *s, lv_obj_t *pane) { return rules_open(s, pane, 2); }
+
+static void rules_close(void *st)
+{
+    rules_t *p = st;
+    if (!p) return;
+    if (p->tick) lv_timer_delete(p->tick);
+    free(p);
+}
 
 static int rules_dirty(void *st)
 {
@@ -1074,7 +1296,8 @@ static int rules_dirty(void *st)
     if (!p) return 0;
     editor_read(p);
     return p->n != p->n_stored || memcmp(p->r, p->stored, sizeof p->r[0] * (size_t)p->n) ||
-           memcmp(p->ev, p->ev_stored, sizeof p->ev);
+           memcmp(p->ev, p->ev_stored, sizeof p->ev) || memcmp(p->rate, p->rate_stored, sizeof p->rate) ||
+           memcmp(p->sens, p->sens_stored, sizeof p->sens);
 }
 
 static int rules_save_cb(void *st)
@@ -1084,13 +1307,20 @@ static int rules_save_cb(void *st)
     if (p->edit >= 0) editor_close(p);
     int rules_changed = p->n != p->n_stored || memcmp(p->r, p->stored, sizeof p->r[0] * (size_t)p->n);
     int ev_changed = memcmp(p->ev, p->ev_stored, sizeof p->ev) != 0;
+    int rec_changed = memcmp(p->rate, p->rate_stored, sizeof p->rate) || memcmp(p->sens, p->sens_stored, sizeof p->sens);
     if (rules_changed && !may_change()) return -1;
-    if (ev_changed && !ui_allowed(UI_PERM_CAMERAS)) {
-        ui_toast(UI_TOAST_WARN, "Changing where a camera's events come from needs the cameras permission");
+    if ((ev_changed || rec_changed) && !ui_allowed(UI_PERM_CAMERAS)) {
+        ui_toast(UI_TOAST_WARN, rec_changed ? "Changing how the recorder looks at a camera needs the cameras permission"
+                                            : "Changing where a camera's events come from needs the cameras permission");
         return -1;
     }
     if (rules_changed && rules_save(p->r, p->n, p->gen) < 0) return -1;
     if (ev_changed && ev_modes_save(p->ev, p->n_ev) < 0) return -1;
+    if (rec_changed) {
+        cam_field_t f[2] = { { "rec_detect", k_rec_rates, p->rate, p->rate_stored },
+                             { "rec_sensitivity", k_rec_sens, p->sens, p->sens_stored } };
+        if (cam_fields_save(f, 2, p->n_rate) < 0) return -1;
+    }
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
     rules_reload(p);
     rules_list(p);
@@ -1112,7 +1342,10 @@ static void rules_cancel(void *st)
     memcpy(p->r, p->stored, sizeof p->r);
     p->n = p->n_stored;
     memcpy(p->ev, p->ev_stored, sizeof p->ev);
+    memcpy(p->rate, p->rate_stored, sizeof p->rate);
+    memcpy(p->sens, p->sens_stored, sizeof p->sens);
     ev_show(p);
+    rec_show(p);
     rules_list(p);
 }
 
@@ -1225,16 +1458,18 @@ static void acts_close(void *st)
 
 /* ---- the screen -------------------------------------------------------------------------------- */
 
-static ui_set_item_t g_items[4];
+static ui_set_item_t g_items[5];
 
 void ui_alarm_open(int first)
 {
     const ui_set_item_t items[] = {
         { "Live alarms", &ui_icon_nav_alarm, live_open, NULL, NULL, NULL, live_close },
         { "Camera events", &ui_icon_nav_cam_events, cam_rules_open, rules_dirty, rules_save_cb, rules_cancel, free },
+        { "Recorder events", &ui_icon_nav_cam_events, rec_rules_open, rules_dirty, rules_save_cb, rules_cancel,
+          rules_close },
         { "System alarms", &ui_icon_nav_sys_alarms, sys_rules_open, rules_dirty, rules_save_cb, rules_cancel, free },
         { "Actions", &ui_icon_nav_actions, acts_open, acts_dirty, acts_save, acts_cancel, acts_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open("Alarm", g_items, 4, first);
+    ui_settings_open("Alarm", g_items, 5, first);
 }

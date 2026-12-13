@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hal_detect_none.c — hal_detect.h on a platform without a neural-network
+ * engine: it detects nothing, and Recorder events says so. */
+#include <string.h>
+
+#include "hal_detect.h"
+
+void hal_det_caps(hal_det_caps_t *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+}
+
+int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
+{
+    (void)ch, (void)codec, (void)si;
+    return -1;
+}
+
+int hal_det_send(int ch, const vg_au_t *au)
+{
+    (void)ch, (void)au;
+    return -1;
+}
+
+void hal_det_reset(int ch) { (void)ch; }
+void hal_det_close(int ch) { (void)ch; }
+
+int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+{
+    (void)ch, (void)kinds, (void)min_score;
+    if (out) memset(out, 0, sizeof *out);
+    return -1;
+}
+
+void hal_det_stats(hal_det_stats_t *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+}

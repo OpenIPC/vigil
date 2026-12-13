@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hal_detect.h — the recorder's own detection (Alarm > Recorder events):
+ * a board with a neural-network engine looks at a channel's pictures and
+ * says what is in them (docs/ui.md, Alarm; docs/detection.md).
+ *
+ * The pictures stay inside the platform, as everywhere: a channel the core
+ * wants looked at gets a decoder of its own here (hal_det_open), fed the
+ * access units of the stream detection uses (its sub-stream, the one a
+ * grid shows), which the platform scales to its networks' input. The core
+ * only asks for looks (hal_det_look), one at a time from its scheduler
+ * thread, and gets back what was found, in the picture's own fractions.
+ *
+ * A look costs engine time; how much each kind costs (hal_det_caps_t's
+ * look_us, measured by the platform) and how much engine time there is
+ * a second (budget_us) is what the scheduler shares among the channels
+ * and what Recorder events shows as the engine's load.
+ */
+#ifndef HAL_DETECT_H
+#define HAL_DETECT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vg_types.h"
+
+/* What can be looked for. */
+enum {
+    HAL_DET_PERSON  = 1u << 0,
+    HAL_DET_VEHICLE = 1u << 1,      /* a car, truck, bus, motorcycle or bicycle */
+    HAL_DET_ANIMAL  = 1u << 2,      /* a cat or a dog */
+    HAL_DET_PLATE   = 1u << 3,      /* a licence plate read */
+};
+#define HAL_DET_KINDS 4             /* the bits above, in order */
+
+typedef struct {
+    unsigned kinds;                 /* HAL_DET_* the platform can look for; 0: no detection */
+    /* Engine time one look for the kind takes (index: the bit's number),
+     * microseconds; looks for several kinds whose networks are the same
+     * (person, vehicle, animal: one network) cost it once. */
+    unsigned look_us[HAL_DET_KINDS];
+    unsigned budget_us;             /* engine time there is a second (its engines' 1 s) */
+    int      max_channels;          /* channels it can look at, at most (decoders kept for it) */
+    unsigned in_w, in_h;            /* the size it looks at (the network's input) */
+} hal_det_caps_t;
+
+/* Fills *out (all zero on a platform without detection). Cheap, any thread. */
+void hal_det_caps(hal_det_caps_t *out);
+
+/* Channel `ch`'s detection decoder for `codec` at the stream's size
+ * (replaced if it has one). 0, or -1 (no decoder or memory for it). */
+int  hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si);
+/* One normalized access unit of that stream (au_norm.h). 0, -1 dropped,
+ * -2 the decoder can never take it (closed, as hal_dec_send's). Never
+ * blocks long: a decoder behind drops (detection wants recent pictures,
+ * not every one). */
+int  hal_det_send(int ch, const vg_au_t *au);
+void hal_det_reset(int ch);         /* after a reconnect: drop what it holds */
+void hal_det_close(int ch);
+
+#define HAL_DET_OBJS  32
+#define HAL_DET_LABEL 12
+
+typedef struct {
+    unsigned kind;                  /* one HAL_DET_* bit */
+    int      score;                 /* 0..100 */
+    float    x, y, w, h;            /* the box, fractions of the picture (0..1) */
+    char     label[HAL_DET_LABEL];  /* what it is: "person", "car", "dog", ... */
+    char     plate[24];             /* HAL_DET_PLATE: the text read */
+} hal_det_obj_t;
+
+typedef struct {
+    int           n;
+    hal_det_obj_t obj[HAL_DET_OBJS];
+    unsigned      engine_us;        /* engine time the look took */
+} hal_det_result_t;
+
+/* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping
+ * what scores at least `min_score`. 0 with *out filled; 1 when there is
+ * no picture newer than the last look's (nothing run, nothing spent);
+ * -1 (no decoder, the engine failed). Blocks while the engines run (some
+ * tens of ms). One caller at a time: the core's detection thread. */
+int  hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out);
+
+/* The engines' work since start, for the load the page shows: microseconds
+ * busy and looks run. */
+typedef struct {
+    unsigned long long busy_us, looks;
+} hal_det_stats_t;
+void hal_det_stats(hal_det_stats_t *out);
+
+#endif /* HAL_DETECT_H */

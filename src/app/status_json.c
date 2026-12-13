@@ -59,6 +59,8 @@ int status_json(cJSON *d)
     cJSON_AddNumberToObject(dc, "open", s->dec_open);
     num_or_null(dc, "max", s->dec_max > 0, s->dec_max);
     hist(dc, "open_hist", &s->dec_h);
+    /* the recorder's detection engine's use, %, where the board has one (Alarm > Recorder events) */
+    if (s->npu) cJSON_AddNumberToObject(dc, "detection_pct", s->npu_pct);
 
     cJSON *n = cJSON_AddObjectToObject(d, "network");
     cJSON *ifs = cJSON_AddArrayToObject(n, "interfaces");

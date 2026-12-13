@@ -105,6 +105,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* A camera's own image, encoding and OSD: its settings, as above. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    /* the recorder's own detection: Alarm > Recorder events' figures, the Alarm pages' (live) */
+    if (!strcmp(uri, "/api/v1/ai/recorder")) return PERM_LIVE;
     if (at(uri, "/api/v1/ai")) return PERM_PLAYBACK;
     /* What the recorder sends the OpenIPC Club: its samples settings'. */
     if (at(uri, "/api/v1/samples")) return PERM_NETWORK;

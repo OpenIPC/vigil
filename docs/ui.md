@@ -59,8 +59,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> AI               settings screen: Detection (per camera, drawn on its
       |                    picture, written to the camera), Event search,
       |                    Statistics
-      +-> ALARM            settings screen: Live alarms, Camera events, System
-      |                    alarms, Actions
+      +-> ALARM            settings screen: Live alarms, Camera events,
+      |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
       |    |               Change IP, Mass change, Auto add, Set password; Show; Preview)
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
@@ -1537,6 +1537,26 @@ the page is open); what comes while it is open is listed and counted
 until **Mark all read** or the next opening.
 
 ![Alarm, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
+
+**Recorder events.** On a board with a neural-network engine, the
+recorder looking at the cameras itself ([detection.md](detection.md)),
+laid out as Camera events:
+- **The engine's bar:** its use now, a mark where the settings put it, and
+  in words the use, what the settings ask for and how many more cameras fit
+  at Normal (over 100 %: each camera gets its share, fewer looks than set).
+- **The camera row:** the channel picker, and for a channel how often it
+  looks (Off, Low 1/s, Normal 4/s, High 8/s, With motion: `cameras[].rec_detect`),
+  its Sensitivity (`rec_sensitivity`) and what it gets now ("Now 3.9 looks a
+  second of 4"; amber when well short; "Waiting for motion"; "Not looking:"
+  and why).
+- **The rows:** Person, Vehicle and Animal (Licence plate where the engine
+  reads plates), each with Armed, the rule in force and what it does, and the
+  same editor. These are rules of their own (`rec_human`, ...), apart from
+  Camera events' Human and Vehicle, though the events are the camera's.
+
+On a board without an engine the page says so, and nothing more.
+
+![Alarm, Recorder events: the engine's bar, camera 1 at Normal, High sensitivity, Person armed](../tests/ui/alarm_recorder.png)
 
 **Camera events.** A channel (or All cameras) at the top, every channel
 the platform has (dimmed without a camera yet: its rules can be set before

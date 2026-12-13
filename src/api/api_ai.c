@@ -17,6 +17,10 @@
  *                                      their detections (ai_img.h), by day
  *   GET /api/v1/ai/images/ID           one detection's: what it says
  *   GET /api/v1/ai/images/ID/image     ... its picture, ?kind=target|full
+ *   GET /api/v1/ai/recorder            the recorder's own detection (recdet.h,
+ *                                      Alarm > Recorder events): what it can
+ *                                      look for, its engine's load, per
+ *                                      channel how often it looks
  *                                      (target, else the frame, if not said)
  *
  * Reading and writing the camera's settings block this request's thread
@@ -28,6 +32,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "hal_detect.h"
+#include "recdet.h"
 
 #include "ai_events.h"
 #include "ai_img.h"
@@ -469,6 +476,41 @@ static int plate_post(struct mg_connection *conn, int ch)
     return send_json(conn, 200, o);
 }
 
+static int h_recorder(struct mg_connection *conn)
+{
+    recdet_status_t *st = calloc(1, sizeof *st);
+    cJSON *o = st ? cJSON_CreateObject() : NULL;
+    if (!o) {
+        free(st);
+        return send_error(conn, 500, "out of memory", NULL);
+    }
+    recdet_status(st);
+    cJSON *k = cJSON_AddArrayToObject(o, "kinds");
+    static const char *const names[HAL_DET_KINDS] = { "person", "vehicle", "animal", "plate" };
+    for (int i = 0; i < HAL_DET_KINDS; ++i)
+        if (st->kinds & (1u << i)) cJSON_AddItemToArray(k, cJSON_CreateString(names[i]));
+    cJSON_AddNumberToObject(o, "look_us", st->look_us);
+    cJSON_AddNumberToObject(o, "planned_pct", st->planned_pct);
+    cJSON_AddNumberToObject(o, "planned_min_pct", st->planned_min_pct);
+    cJSON_AddNumberToObject(o, "actual_pct", st->actual_pct);
+    cJSON_AddNumberToObject(o, "room_normal", st->room_normal);
+    cJSON_AddNumberToObject(o, "looks", (double)st->looks);
+    cJSON_AddNumberToObject(o, "behind", (double)st->behind);
+    cJSON *a = cJSON_AddArrayToObject(o, "channels");
+    for (int ch = 0; st->kinds && ch < CHANNEL_MAX; ++ch) {
+        const recdet_ch_t *c = &st->ch[ch];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "channel", ch + 1);
+        cJSON_AddBoolToObject(e, "looking", c->looking);
+        cJSON_AddNumberToObject(e, "want_per_s", c->want_ps);
+        cJSON_AddNumberToObject(e, "got_per_s", round(c->got_ps * 10) / 10);
+        if (c->why[0]) cJSON_AddStringToObject(e, "why", c->why);
+        cJSON_AddItemToArray(a, e);
+    }
+    free(st);
+    return send_json(conn, 200, o);
+}
+
 int api_ai_request(struct mg_connection *conn, const char *uri, const char *method)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -488,6 +530,7 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     }
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/stats")) return get ? h_stats(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/recorder")) return get ? h_recorder(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/plates")) return get ? h_plates(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/images")) return get ? h_images(conn) : method_not_allowed(conn, "GET, HEAD");
     unsigned long long id;

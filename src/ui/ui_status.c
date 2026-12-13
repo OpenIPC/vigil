@@ -637,6 +637,14 @@ static void fill_dec(stat_t *s)
     set_color(t->fig, st->dec_max && st->dec_open >= st->dec_max ? L_WARN : L_OK);
     set_text(t->fig2, "in use");
     t->g = (graph_t){ .h = { &st->dec_h }, .color = { C_A }, .max = { st->dec_max }, .floor = 4, .n = 1 };
+    if (st->npu) {
+        char e[48];
+        snprintf(e, sizeof e, "Detection engine: %d %% used", st->npu_pct);
+        set_text(t->line1, e);
+        lv_obj_remove_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void fill_alarm(stat_t *s)
@@ -801,6 +809,9 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     tile_graph(t);
     t = tile(s, T_DEC, "Decoders", 0, 3, 1);
     figures(t, 0, 0);
+    /* the recorder's detection engine (Alarm > Recorder events), where there is one */
+    t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     tile_graph(t);
     t = tile(s, T_NET, "Network", 1, 0, 1);
     tile_rows(t);
