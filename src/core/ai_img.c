@@ -919,6 +919,20 @@ void ai_shot_unsubscribe(int id)
 }
 
 /* A detection's record and pictures queued for the writer. */
+/* Whether the queue has room for `bytes` more. Under G.mu. */
+static int fits(size_t bytes)
+{
+    return G.up && !G.stop && G.qn < AI_IMG_QUEUE && G.qbytes + bytes <= ((size_t)AI_IMG_QUEUE_MB << 20);
+}
+
+/* fits, counted as dropped if not. Under G.mu. */
+static int room_for(size_t bytes)
+{
+    if (fits(bytes)) return 1;
+    ++G.dropped;
+    return 0;
+}
+
 static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
 {
     const ai_push_t *m = &shot->meta;
@@ -939,7 +953,10 @@ static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
     if (!it.full) it.full_len = 0;
     if (!it.target) it.target_len = 0;
     pthread_mutex_lock(&G.mu);
-    if (G.up && !G.stop && G.qn < AI_IMG_QUEUE) {
+    /* the room asked again, with the bytes counted under the same lock:
+     * two producers (a camera's report, a recorder's face) both passed
+     * room_for before either queued */
+    if (fits(it.full_len + it.target_len)) {
         G.q[G.qn++] = it;
         G.qbytes += it.full_len + it.target_len;
         pthread_cond_signal(&G.cv);
@@ -952,15 +969,6 @@ static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
     free(it.target);
 }
 
-/* Whether the queue has room for `bytes` more; counted as dropped if not. */
-static int room_for(size_t bytes)
-{
-    if (!G.up || G.stop || G.qn >= AI_IMG_QUEUE || G.qbytes + bytes > ((size_t)AI_IMG_QUEUE_MB << 20)) {
-        ++G.dropped;
-        return 0;
-    }
-    return 1;
-}
 
 void ai_img_report(int ch, const ai_shot_t *shot)
 {
