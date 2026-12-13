@@ -2,11 +2,7 @@
 /* mgate.c — the motion gate before a detection look (mgate.h). */
 #include "mgate.h"
 
-#include <stddef.h>
-
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 void mgate_defaults(mgate_params_t *p)
@@ -24,49 +20,6 @@ void mgate_defaults(mgate_params_t *p)
     p->decay = 0.05f;
     p->base_motion = 1.0f;
     p->base_dscore = 0.5f;
-}
-
-int mgate_params_parse(mgate_params_t *p, const char *s)
-{
-    static const struct { const char *k; size_t off; int is_int; } keys[] = {
-        { "w", offsetof(mgate_params_t, w), 1 }, { "h", offsetof(mgate_params_t, h), 1 },
-        { "bg_alpha", offsetof(mgate_params_t, bg_alpha), 0 }, { "mean_alpha", offsetof(mgate_params_t, mean_alpha), 0 },
-        { "motion_k", offsetof(mgate_params_t, motion_k), 0 },
-        { "motion_floor", offsetof(mgate_params_t, motion_floor), 0 },
-        { "force_ms", offsetof(mgate_params_t, force_ms), 1 },
-        { "force_frames", offsetof(mgate_params_t, force_frames), 1 },
-        { "act_k", offsetof(mgate_params_t, act_k), 0 }, { "decay", offsetof(mgate_params_t, decay), 0 },
-        { "base_motion", offsetof(mgate_params_t, base_motion), 0 },
-        { "base_dscore", offsetof(mgate_params_t, base_dscore), 0 },
-    };
-    int took = 0;
-    while (s && *s) {
-        char k[24], v[24];
-        int used = 0;
-        if (sscanf(s, " %23[^=,] = %23[^,]%n", k, v, &used) == 2 && used > 0) {
-            char *end;
-            double d = strtod(v, &end);
-            for (size_t i = 0; i < sizeof keys / sizeof keys[0] && end != v && *end == 0; ++i) {
-                if (strcmp(keys[i].k, k)) continue;
-                if (keys[i].is_int) {
-                    if (d < 0 || d > 1e6 || d != (int)d) break;
-                    *(int *)((char *)p + keys[i].off) = (int)d;
-                } else {
-                    if (!(d >= 0 && d <= 1e6)) break;
-                    *(float *)((char *)p + keys[i].off) = (float)d;
-                }
-                ++took;
-                break;
-            }
-            s += used;
-        } else {
-            const char *c = strchr(s, ',');
-            if (!c) break;
-            s = c;
-        }
-        if (*s == ',') ++s;
-    }
-    return took;
 }
 
 void mgate_init(mgate_t *g, const mgate_params_t *p)

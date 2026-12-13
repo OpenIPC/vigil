@@ -887,66 +887,31 @@ static int scale(const HD_VIDEO_FRAME *dec, HD_VIDEO_FRAME *s)
  *
  * Before the engines, the scaled picture's luma decides whether the look is
  * worth them: a still scene is skipped, a forced cycle looks at it again
- * every so often. VIGIL_MGATE=off turns it off; VIGIL_MGATE="force_ms=3000,
- * ..." sets its parameters (mgate_params_parse); VIGIL_MGATE_STEP=<n> reads
- * every n-th pixel only. What it decided and what it cost are logged every
- * MGATE_LOG_S seconds, for measuring it on a recorder. */
-#define MGATE_LOG_S 10
+ * every so often. What it judged, skipped and cost the CPU is in
+ * hal_det_stats (GET /api/v1/ai/recorder's "gate"). */
 
-static int g_mgate_on = -1, g_mgate_step = 1;
-static mgate_params_t g_mgate_p;
+/* Every 2nd pixel each way of the 640x384 luma: the scaler's block is read
+ * uncached, and the 80x48 cells average 8x8 pixels anyway. */
+#define MGATE_STEP 2
+
 static unsigned long long g_mgate_us, g_mgate_pics, g_mgate_skips;
-static long long g_mgate_logged;
-
-static void mgate_setup(void)
-{
-    if (g_mgate_on >= 0) return;
-    const char *e = getenv("VIGIL_MGATE"), *st = getenv("VIGIL_MGATE_STEP");
-    g_mgate_on = !(e && (!strcmp(e, "off") || !strcmp(e, "0")));
-    mgate_defaults(&g_mgate_p);
-    if (g_mgate_on && e) mgate_params_parse(&g_mgate_p, e);
-    if (st && atoi(st) > 0) g_mgate_step = atoi(st);
-    fprintf(stderr, "novatek: motion gate %s (%dx%d, force %d ms x %d, step %d)\n", g_mgate_on ? "on" : "off",
-            g_mgate_p.w, g_mgate_p.h, g_mgate_p.force_ms, g_mgate_p.force_frames, g_mgate_step);
-}
-
-/* What the gates did since the last line, every MGATE_LOG_S. Under g_look_lock. */
-static void mgate_log(long long now)
-{
-    if (!g_mgate_logged) g_mgate_logged = now;
-    if (now - g_mgate_logged < MGATE_LOG_S * 1000000LL || !g_mgate_pics) return;
-    fprintf(stderr, "novatek: motion gate: %llu pictures, %llu skipped (%.0f %%), %.3f ms a picture;",
-            g_mgate_pics, g_mgate_skips, 100.0 * g_mgate_skips / g_mgate_pics, g_mgate_us / 1000.0 / g_mgate_pics);
-    for (int ch = 0; ch < DET_CH; ++ch) {
-        const mgate_t *g = g_d[ch].gate;
-        if (g && g->pictures)
-            fprintf(stderr, " CH%d %llu/%llu looked (%llu forced), motion %.2f of %.2f;", ch + 1, g->looked,
-                    g->pictures, g->forced, (double)g->motion, (double)g->mean_motion);
-    }
-    fputc('\n', stderr);
-    g_mgate_logged = now;
-    g_mgate_us = g_mgate_pics = g_mgate_skips = 0;
-}
 
 /* Whether channel d's scaled picture `s` is worth the engines. Under
  * g_look_lock. */
 static int mgate_pass(dch_t *d, const HD_VIDEO_FRAME *s)
 {
-    mgate_setup();
-    if (!g_mgate_on || !g_out_va) return 1;
+    if (!g_out_va) return 1;
     if (!d->gate) {
         if (!(d->gate = malloc(sizeof *d->gate))) return 1;
-        mgate_init(d->gate, &g_mgate_p);
+        mgate_init(d->gate, NULL);
     }
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
     if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) return 1;
     long long t0 = now_us();
-    int pass = mgate_picture(d->gate, g_out_va, IN_W, IN_H, (int)stride, g_mgate_step, t0 / 1000);
-    long long t1 = now_us();
-    g_mgate_us += (unsigned long long)(t1 - t0);
+    int pass = mgate_picture(d->gate, g_out_va, IN_W, IN_H, (int)stride, MGATE_STEP, t0 / 1000);
+    g_mgate_us += (unsigned long long)(now_us() - t0);
     ++g_mgate_pics;
     if (!pass) ++g_mgate_skips;
-    mgate_log(t1);
     return pass;
 }
 
@@ -1064,9 +1029,13 @@ int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
 void hal_det_stats(hal_det_stats_t *out)
 {
     if (!out) return;
+    memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g_look_lock);
     out->busy_us = g_busy_us;
     out->looks = g_looks;
+    out->gated = g_mgate_pics;
+    out->skipped = g_mgate_skips;
+    out->gate_us = g_mgate_us;
     pthread_mutex_unlock(&g_look_lock);
 }
 

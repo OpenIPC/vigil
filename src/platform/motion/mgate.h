@@ -43,12 +43,6 @@ typedef struct {
  * pictures for a forced cycle, activity above half the usual find. */
 void mgate_defaults(mgate_params_t *p);
 
-/* "key=value,..." over *p (w, h, bg_alpha, mean_alpha, motion_k,
- * motion_floor, force_ms, force_frames, act_k, decay, base_motion,
- * base_dscore): for trying the gate on a board (VIGIL_MGATE). How many
- * were taken; an unknown key or a bad value is skipped. */
-int mgate_params_parse(mgate_params_t *p, const char *s);
-
 #define MGATE_MAX_PX (160 * 120)
 
 typedef struct {

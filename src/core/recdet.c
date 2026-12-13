@@ -584,6 +584,11 @@ void recdet_status(recdet_status_t *out)
         snprintf(o->why, sizeof o->why, "%s", on && c->dec_open ? "" : c->why);
     }
     out->actual_pct = g_actual_pct;
+    hal_det_stats_t hs;
+    hal_det_stats(&hs);
+    out->gated = hs.gated;
+    out->skipped = hs.skipped;
+    out->gate_us = hs.gated ? (unsigned)(hs.gate_us / hs.gated) : 0;
     out->looks = g_looks;
     out->behind = g_behind;
     pthread_mutex_unlock(&g_lock);

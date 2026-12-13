@@ -218,6 +218,7 @@ int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
 void hal_det_stats(hal_det_stats_t *out)
 {
     if (!out) return;
+    memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g_lock);
     out->busy_us = g_busy_us;
     out->looks = g_looks;

@@ -188,11 +188,8 @@ from the luma of the picture already scaled for the network:
 
 A skipped picture costs the CPU a fraction of a millisecond and the engine
 nothing, so the engine's use (the bar on Recorder events) is what was
-really run. It is a prototype, to be measured on a recorder: what it costs
-there, how many looks it saves, what it misses. `VIGIL_MGATE=off` turns it
-off for comparison, `VIGIL_MGATE="force_ms=3000,force_frames=3,..."` sets
-its parameters (`mgate_params_parse`), `VIGIL_MGATE_STEP=<n>` reads every
-n-th pixel only; it logs what it decided and what it cost every 10 s.
+really run. `GET /api/v1/ai/recorder` says what the gate did since vigild
+started: `"gate": {"pictures", "skipped", "us_per_picture"}`.
 
 ## Platforms
 

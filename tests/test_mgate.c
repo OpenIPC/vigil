@@ -3,8 +3,7 @@
  * (src/platform/motion/mgate.h) on made-up pictures: a still scene is
  * skipped once learned, something moving is looked at, a forced cycle
  * looks at a still scene every force_ms, a find with activity keeps the
- * looks going and an idle one lets the means decay; the parameters from a
- * string; and what a picture costs the CPU here, read whole and sparsely. */
+ * looks going and an idle one lets the means decay; and what a picture costs the CPU here, read whole and sparsely. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,11 +131,6 @@ static void test_params(void)
     mgate_params_t p;
     mgate_defaults(&p);
     CHECK(p.w == 80 && p.h == 48 && p.force_ms == 1500 && p.force_frames == 5 && p.act_k == 0.5f, "defaults");
-    int n = mgate_params_parse(&p, "force_ms=3000, force_frames=3,motion_k=1.5,bogus=1,w=x,act_k=-1,h=64");
-    CHECK(n == 4 && p.force_ms == 3000 && p.force_frames == 3 && p.motion_k == 1.5f && p.h == 64 && p.w == 80 &&
-              p.act_k == 0.5f,
-          "parsed: the good ones taken, the rest skipped (%d)", n);
-    CHECK(mgate_params_parse(&p, "") == 0 && mgate_params_parse(&p, NULL) == 0, "nothing to parse");
     static mgate_t g;
     p.w = 1000;
     p.h = 1000;
