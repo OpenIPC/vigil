@@ -23,12 +23,21 @@
  * camera's; a report holds the event CHANNEL_EVENT_HOLD s, so a person
  * standing there is one event, not four a second. The alarm engine gives
  * these their own rules (ALARM_SRC_REC_*).
+ *
+ * Faces (rec_face) are a second stage on the people found, where the
+ * platform has it (HAL_DET_FACE): a camera with Face on is looked at for
+ * people whether or not its Person is on, and the top of each person
+ * looked at again for a face; people are reported only with Person on.
+ * A face is the camera's face event (CH_EV_FACE, origin recorder), with
+ * its pictures (the frame and the crop) kept in the images share like a
+ * camera's AI pictures, through the app's recdet_on_face.
  */
 #ifndef RECDET_H
 #define RECDET_H
 
 #include "channel.h"
 #include "config.h"
+#include "hal_detect.h"
 
 /* Looks a second at each rate; motion's while the camera reports motion. */
 enum { RECDET_OFF = 0, RECDET_LOW, RECDET_NORMAL, RECDET_HIGH, RECDET_MOTION, RECDET_RATES };
@@ -39,7 +48,11 @@ int recdet_rate_looks(int r);
 /* The score a find needs at sensitivity "low" | "normal" | "high" (0..100). */
 int recdet_min_score(const char *sensitivity);
 
-/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL) camera `ch`
+/* The score a face needs at sensitivity "low" | "normal" | "high" (0..100):
+ * the face network's, apart from the person's. */
+int recdet_face_min_score(const char *sensitivity);
+
+/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, CH_EV_FACE) camera `ch`
  * (0-based) is looked at for: those whose rule in force is enabled. */
 unsigned recdet_kinds(const vigil_config_t *c, int ch);
 
@@ -75,6 +88,15 @@ void recdet_ignore_text(unsigned mask, char *out, size_t cap);
  * has several (a vehicle's, an animal's), never every class of one. */
 int recdet_ignore_check(const char *value, char *msg, size_t cap);
 
+/* Who keeps a face's pictures (the app: they are pixels, which the core
+ * never holds): called on the detection thread right after the look that
+ * found face `obj` (a HAL_DET_FACE of `r`) on channel `ch` (0-based), at
+ * most once per camera per CHANNEL_EVENT_HOLD s, the best face of that
+ * look; it takes them with hal_det_still before the next look. Quick:
+ * the looks wait. NULL: none kept. */
+typedef void (*recdet_face_fn)(int ch, const hal_det_result_t *r, int obj);
+void recdet_on_face(recdet_face_fn fn);
+
 /* The configuration's new generation (main thread). */
 void recdet_apply(const vigil_config_t *c);
 
@@ -89,12 +111,14 @@ typedef struct {
     int      looking;               /* its stream is being decoded for detection */
     float    want_ps, got_ps;       /* looks a second asked for now and had (over the last seconds) */
     unsigned found;                 /* CH_EV_* it found in the last look */
+    unsigned faces;                 /* faces it found, since start */
     char     why[48];               /* not looking: why ("no camera", "no stream yet", "no decoder") */
 } recdet_ch_t;
 
 typedef struct {
     unsigned    kinds;              /* HAL_DET_* the platform has; 0: no detection here */
     unsigned    look_us;            /* engine time of a look (person, vehicle, animal) */
+    unsigned    face_us;            /* and of its face stage, on average when it runs (0: no faces here) */
     unsigned    budget_us;          /* engine time a second */
     /* The engine's load, percent of budget_us: asked for by the settings
      * (motion cameras at their most) and had over the last seconds. */

@@ -487,7 +487,7 @@ static int h_recorder(struct mg_connection *conn)
     }
     recdet_status(st);
     cJSON *k = cJSON_AddArrayToObject(o, "kinds");
-    static const char *const names[HAL_DET_KINDS] = { "person", "vehicle", "animal", "plate" };
+    static const char *const names[HAL_DET_KINDS] = { "person", "vehicle", "animal", "plate", "face" };
     for (int i = 0; i < HAL_DET_KINDS; ++i)
         if (st->kinds & (1u << i)) cJSON_AddItemToArray(k, cJSON_CreateString(names[i]));
     /* the network's classes, each with its kind: what cameras[].rec_ignore names */
@@ -500,6 +500,7 @@ static int h_recorder(struct mg_connection *conn)
         cJSON_AddItemToArray(cl, e);
     }
     cJSON_AddNumberToObject(o, "look_us", st->look_us);
+    if (st->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(o, "face_us", st->face_us);
     cJSON_AddNumberToObject(o, "planned_pct", st->planned_pct);
     cJSON_AddNumberToObject(o, "planned_min_pct", st->planned_min_pct);
     cJSON_AddNumberToObject(o, "actual_pct", st->actual_pct);
@@ -519,6 +520,7 @@ static int h_recorder(struct mg_connection *conn)
         cJSON_AddBoolToObject(e, "looking", c->looking);
         cJSON_AddNumberToObject(e, "want_per_s", c->want_ps);
         cJSON_AddNumberToObject(e, "got_per_s", round(c->got_ps * 10) / 10);
+        if (c->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(e, "faces", c->faces);
         if (c->why[0]) cJSON_AddStringToObject(e, "why", c->why);
         cJSON_AddItemToArray(a, e);
     }

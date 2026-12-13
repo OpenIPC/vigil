@@ -2365,6 +2365,28 @@ static void test_recdet_sync(void)
     CHECK(recdet_sync(NULL, c, note, sizeof note) == 0 && !strcmp(c->cameras[0].rec_detect, "normal") &&
               strstr(note, "no room"), "no room for the rules: still normal (%s)", note);
 
+    /* Face, a kind like the others: switched on alone, the camera looks
+     * (the person stage runs for it); its last switch off stops it; a rate
+     * written with none on switches the first three on, not Face */
+    config_defaults(c);
+    for (int i = 0; i < 3; ++i) cam_set(c, i, "off");
+    *o = *c;
+    rule_add(c, "rec_face", 2, 1);
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == CH_EV_FACE &&
+              !strcmp(c->cameras[1].rec_detect, "normal"), "Face on alone: CAM2 looks, normal (%s)", note);
+    *o = *c;
+    for (int i = 0; i < c->n_alarm_rules; ++i)
+        if (!strcmp(c->alarm_rule[i].source, "rec_face")) c->alarm_rule[i].enabled = 0;
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && !strcmp(c->cameras[1].rec_detect, "off"),
+          "Face, its last kind, off: CAM2 does not look");
+    *o = *c;
+    cam_set(c, 2, "low");
+    CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 2) == (H | V | A),
+          "a rate alone: person, vehicle and animal, not Face (%x)", recdet_kinds(c, 2));
+    CHECK(recdet_face_min_score("low") > recdet_face_min_score("normal") &&
+              recdet_face_min_score("normal") > recdet_face_min_score("high") && recdet_face_min_score(NULL) == 60,
+          "a face's thresholds, the face network's own");
+
     /* a kind's classes left out (cameras[].rec_ignore): the model's names */
     unsigned m = recdet_ignore_mask("bus,truck");
     char txt[64];

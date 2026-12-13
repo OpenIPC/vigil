@@ -12,6 +12,11 @@
  *   VIGIL_FAKE_DETECT=<kinds>    the same with those kinds in turn: a
  *                                comma list of person, vehicle, animal
  *
+ * Faces are pretended as a board with the face model finds them: asked
+ * for, a person's look also finds a face on the top of the person's box
+ * (its "engine" time 1.8 ms more), and its pictures (hal_det_still) are a
+ * grey frame and crop with the face lighter.
+ *
  * Without it, as hal_detect_none.c. */
 #include <pthread.h>
 #include <stdlib.h>
@@ -22,12 +27,17 @@
 
 #define CH_MAX   64
 #define LOOK_US  15300u
+#define FACE_US  1800u         /* a face stage of one person: NUE2 and yunet-160x160 (NT98332) */
+#define FW       640
+#define FH       384
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int                open;
     unsigned long long aus, aus_looked;
     long long          first_ms;
+    int                face;        /* its last look found a face (out->obj[face_obj]) */
+    int                face_obj;
 } g_ch[CH_MAX];
 static unsigned long long g_busy_us, g_looks;
 
@@ -55,8 +65,9 @@ void hal_det_caps(hal_det_caps_t *out)
     if (!out) return;
     memset(out, 0, sizeof *out);
     if (!fake_kinds()) return;
-    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL;
+    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE;
     for (int i = 0; i < 3; ++i) out->look_us[i] = LOOK_US;
+    out->look_us[4] = FACE_US;
     out->budget_us = 1000000;
     out->max_channels = CH_MAX;
     out->in_w = 640;
@@ -121,28 +132,86 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     }
     g_ch[ch].aus_looked = g_ch[ch].aus;
     long long since = now_ms() - g_ch[ch].first_ms;
+    g_ch[ch].face = 0;
     pthread_mutex_unlock(&g_lock);
     struct timespec d = { 0, (long)LOOK_US * 1000 };
     nanosleep(&d, NULL);
+    unsigned us = LOOK_US;
+    /* on for 3 s of every 6; the kinds asked for and pretended, in turn
+     * (faces: a person's look) */
+    long long period = since / 6000;
+    unsigned want = kinds & fk & 7u;
+    if (kinds & HAL_DET_FACE) want |= HAL_DET_PERSON;
+    unsigned k = 0;
+    if (since % 6000 < 3000 && min_score <= 80 && want)
+        for (int i = 0, n = 0; i < 3; ++i)
+            if (want & (1u << i) && n++ == (int)(period % __builtin_popcount(want))) k = 1u << i;
+    static const char *const label[] = { "person", "car", "dog" };
+    if (k && (k != HAL_DET_PERSON || (kinds & HAL_DET_PERSON))) {
+        hal_det_obj_t *o = &out->obj[out->n++];
+        o->kind = k;
+        o->score = 80;
+        o->x = 0.4f, o->y = 0.3f, o->w = 0.2f, o->h = 0.5f;
+        strncpy(o->label, label[__builtin_ctz(k)], sizeof o->label - 1);
+    }
+    if (k == HAL_DET_PERSON && (kinds & HAL_DET_FACE)) {
+        /* the face on the person's top: what yunet-160x160 gives of it */
+        hal_det_obj_t *o = &out->obj[out->n];
+        o->kind = HAL_DET_FACE;
+        o->score = 88;
+        o->x = 0.47f, o->y = 0.31f, o->w = 0.06f, o->h = 0.1f;
+        static const float kp[10] = { 0.485f, 0.35f, 0.515f, 0.35f, 0.5f, 0.37f, 0.488f, 0.39f, 0.512f, 0.39f };
+        memcpy(o->kp, kp, sizeof kp);
+        strncpy(o->label, "face", sizeof o->label - 1);
+        pthread_mutex_lock(&g_lock);
+        g_ch[ch].face = 1;
+        g_ch[ch].face_obj = out->n;
+        pthread_mutex_unlock(&g_lock);
+        ++out->n;
+        d.tv_nsec = (long)FACE_US * 1000;
+        nanosleep(&d, NULL);
+        us += FACE_US;
+    }
     pthread_mutex_lock(&g_lock);
-    g_busy_us += LOOK_US;
+    g_busy_us += us;
     ++g_looks;
     pthread_mutex_unlock(&g_lock);
-    out->engine_us = LOOK_US;
-    /* on for 3 s of every 6; the kinds asked for and pretended, in turn */
-    long long period = since / 6000;
-    if (since % 6000 >= 3000 || min_score > 80) return 0;
-    unsigned want = kinds & fk;
-    if (!want) return 0;
-    unsigned k = 0;
-    for (int i = 0, n = 0; i < HAL_DET_KINDS; ++i)
-        if (want & (1u << i) && n++ == (int)(period % __builtin_popcount(want))) k = 1u << i;
-    static const char *const label[] = { "person", "car", "dog" };
-    hal_det_obj_t *o = &out->obj[out->n++];
-    o->kind = k;
-    o->score = 80;
-    o->x = 0.4f, o->y = 0.3f, o->w = 0.2f, o->h = 0.5f;
-    strncpy(o->label, label[__builtin_ctz(k)], sizeof o->label - 1);
+    out->engine_us = us;
+    return 0;
+}
+
+/* A grey w x h picture (video range) with the rectangle x, y, rw, rh lighter. */
+static int grey_pic(unsigned w, unsigned h, int x, int y, int rw, int rh, hal_pic_t *pic)
+{
+    unsigned char *b = malloc((size_t)w * h * 3 / 2);
+    if (!b) return -1;
+    memset(b, 90, (size_t)w * h);
+    memset(b + (size_t)w * h, 128, (size_t)w * h / 2);
+    for (int r = y; r < y + rh && r < (int)h; ++r)
+        for (int c = x; c < x + rw && c < (int)w; ++c)
+            if (r >= 0 && c >= 0) b[(size_t)r * w + (size_t)c] = 180;
+    *pic = (hal_pic_t){ b, b + (size_t)w * h, b + (size_t)w * h + (size_t)(w / 2) * (h / 2), w, h, w, w / 2 };
+    return 0;
+}
+
+int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
+{
+    if (ch < 0 || ch >= CH_MAX || !pic) return -1;
+    pthread_mutex_lock(&g_lock);
+    int ok = g_ch[ch].open && g_ch[ch].face && g_ch[ch].face_obj == obj;
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) return -1;
+    /* the face (0.47, 0.31, 0.06, 0.1) in the frame, and in the crop: the
+     * square on the person's top (0.4, 0.3, 0.2 of 640 = 128 px wide) */
+    int b[4];
+    if (which == HAL_DET_STILL_FRAME) {
+        b[0] = (int)(0.47f * FW), b[1] = (int)(0.31f * FH), b[2] = (int)(0.06f * FW), b[3] = (int)(0.1f * FH);
+        if (grey_pic(FW, FH, b[0], b[1], b[2], b[3], pic) < 0) return -1;
+    } else {
+        b[0] = 60, b[1] = 6, b[2] = 48, b[3] = 48;
+        if (grey_pic(160, 160, b[0], b[1], b[2], b[3], pic) < 0) return -1;
+    }
+    if (box) memcpy(box, b, sizeof b);
     return 0;
 }
 

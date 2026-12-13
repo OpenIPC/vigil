@@ -1243,6 +1243,7 @@ int main(int argc, char **argv)
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
         models_apply(&running);
         recdet_apply(&running);
+        recdet_on_face(snapshot_face);  /* a face's frame and crop to the images share */
         if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */

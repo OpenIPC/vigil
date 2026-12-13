@@ -773,8 +773,8 @@ alarm:
 #     vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input,
 #     other, animal, camera_offline, disk_full, disk_error, no_disk,
 #     rec_failed, net_down, ip_conflict, login_lockout, plate, raid_degraded,
-#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate.
-#     Default motion.
+#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate,
+#     rec_face. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0 up to the device's channels, default 0.

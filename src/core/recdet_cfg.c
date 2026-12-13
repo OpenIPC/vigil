@@ -35,6 +35,16 @@ int recdet_min_score(const char *s)
     return 45;
 }
 
+int recdet_face_min_score(const char *s)
+{
+    /* the face network's score: nvtnpu-models checks its int8 build against
+     * FP32 at 0.6 (its model's "uncertain" band is 0.6..0.9); below 0.5 it
+     * finds faces in ears and collars on these crops */
+    if (s && !strcmp(s, "low")) return 75;
+    if (s && !strcmp(s, "high")) return 50;
+    return 60;
+}
+
 unsigned recdet_ignore_mask(const char *list)
 {
     unsigned m = 0;
@@ -121,8 +131,10 @@ static const struct {
     { "rec_human", CH_EV_HUMAN },
     { "rec_vehicle", CH_EV_VEHICLE },
     { "rec_animal", CH_EV_ANIMAL },
+    { "rec_face", CH_EV_FACE },     /* a second stage on the people found: looks for them too */
 };
 #define N_KINDS (int)(sizeof k_kinds / sizeof k_kinds[0])
+#define N_FIRST 3                   /* the kinds there were before faces: what "as it did" means */
 
 /* The rule in force for (src, camera ch): the camera's own, else every
  * camera's (alarm.c's rule_for); -1 none. */
@@ -189,9 +201,9 @@ static int kind_set(vigil_config_t *c, int t, int ch, int on)
     return 0;
 }
 
-static int kinds_set(vigil_config_t *c, int ch, int on)
+static int kinds_set(vigil_config_t *c, int ch, int on, int n)
 {
-    for (int t = 0; t < N_KINDS; ++t)
+    for (int t = 0; t < n; ++t)
         if (kind_set(c, t, ch, on) < 0) return -1;
     return 0;
 }
@@ -220,8 +232,8 @@ int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_
              * file from before the kinds were switches, whose camera did
              * not look): the kinds go off with it. Else a kind just
              * switched on: the camera starts looking. */
-            if ((!old || (ro != RECDET_OFF && ko == kn)) && kinds_set(nc, ch, 0) == 0) {
-                note_add(note, cap, ch, "not looked at: its person, vehicle and animal switches off");
+            if ((!old || (ro != RECDET_OFF && ko == kn)) && kinds_set(nc, ch, 0, N_KINDS) == 0) {
+                note_add(note, cap, ch, "not looked at: its switches off");
             } else {
                 snprintf(k->rec_detect, sizeof k->rec_detect, "normal");
                 note_add(note, cap, ch, "looked at, normal: a kind switched on");
@@ -234,7 +246,7 @@ int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_
             if (old && ko) {
                 snprintf(k->rec_detect, sizeof k->rec_detect, "off");
                 note_add(note, cap, ch, "not looked at: no kind switched on");
-            } else if (kinds_set(nc, ch, 1) == 0) {
+            } else if (kinds_set(nc, ch, 1, N_FIRST) == 0) {
                 note_add(note, cap, ch, "looks for people, vehicles and animals, as it did");
             } else {
                 /* no room for its rules: recdet looks for all three still */

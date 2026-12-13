@@ -103,6 +103,13 @@ int hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
     return 0;
 }
 
+/* The recorder's faces (snapshot_face): none here. */
+int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
+{
+    (void)ch, (void)obj, (void)which, (void)pic, (void)box;
+    return -1;
+}
+
 /* Channel 1's decoder: g_w x g_h, Y from 16 (left) to 235 (right) in video
  * range, grey, with a red block (Cr 240) in the top left quarter of it.
  * Channel 2 has none. */
