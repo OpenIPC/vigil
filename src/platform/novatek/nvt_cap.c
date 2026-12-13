@@ -112,6 +112,7 @@ static const char *const k_class[HAL_FMT_N] = {
     [HAL_FMT_D1] = "D1",       [HAL_FMT_720N] = "720N",   [HAL_FMT_960H] = "960H",
     [HAL_FMT_720P] = "720P",   [HAL_FMT_1080N] = "1080N", [HAL_FMT_1080P] = "1080P",
     [HAL_FMT_3M] = "3MP",      [HAL_FMT_4M] = "4MP",      [HAL_FMT_5M] = "5MP",
+    [HAL_FMT_3MN] = "3M-N",    [HAL_FMT_4MN] = "4M-N",    [HAL_FMT_5MN] = "5M-N",
 };
 
 static struct {
@@ -182,6 +183,11 @@ static void probe(void)
     }
     const afe_dev_t *devs = afe_host_chips(&n);
     for (int c = 0; c < n; ++c) g.inputs += devs[c].caps->inputs;
+    /* A class whose real-time format fits no slot of the board's ports
+     * runs at its cameras' reduced rate, every input kept (AHD 1080P12.5
+     * whole in the AHB8008R-LME-NVT's 74.25 MHz slots, 5M12.5 halved):
+     * the stock firmware's 1080P and N classes on such a board. */
+    afe_host_reduced(1);
     if (g.inputs > NVT_CAP_IN_MAX) g.inputs = NVT_CAP_IN_MAX;
     fprintf(stderr, "novatek: board %s: %d analog inputs\n", g.board->name, g.inputs);
 }
@@ -217,6 +223,10 @@ void nvt_cap_budget(hal_mode_budget_t *b)
         afe_plan_t p;
         if (!k_class[f] || plan_for(k_class[f], g.inputs, &p) < 0) continue;
         b->analog_fmts |= HAL_FMT_BIT(f);
+        /* the plan's PAL rate, whole frames (the Mode shows "at 12 fps") */
+        const afe_fmt_info_t *fi = afe_fmt_info(p.in);
+        unsigned fps = fi->fps_num / (fi->fps_den ? fi->fps_den : 1);
+        b->analog_fps[f] = (uint8_t)(fps < 25 ? fps : 0);
         for (int c = 0; c < n; ++c)
             if (devs[c].caps->partial_fmts & AFE_FMT_BIT(p.in)) b->analog_partial |= HAL_FMT_BIT(f);
     }
@@ -231,6 +241,7 @@ void nvt_cap_budget(hal_mode_budget_t *b)
 
 #define LV_BUFS   4         /* a live view's capture pool keeps one of its count for the display (hdal-cap) */
 #define ENC_BUFS  3
+#define VPE_BUFS  3         /* the live view's scaler (hal_novatek.c cap_make) */
 #define ENC_BUF_MS 3000
 #define ENC_GOP_S 2
 
@@ -238,6 +249,10 @@ static unsigned frame_kb(unsigned w, unsigned h)
 {
     return (unsigned)(((uint64_t)ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * 3 / 2 + 1023) / 1024);
 }
+
+static int big_pic(const afe_fmt_info_t *fi) { return (uint64_t)fi->w * fi->h > 960u * 1080u; }
+
+int nvt_cap_big(void) { return g.up && big_pic(afe_fmt_info(g.plan.pic)); }
 
 static unsigned kbps_for(unsigned w, unsigned h)
 {
@@ -254,15 +269,29 @@ int nvt_cap_pools(const hal_run_mode_t *m, nvt_cap_pool_t *out, int max)
         return 0;
     const afe_fmt_info_t *fi = afe_fmt_info(p.pic);
     unsigned n = (unsigned)m->analog, fr = frame_kb(fi->w, fi->h);
-    out[0] = (nvt_cap_pool_t){ HD_COMMON_MEM_DISP0_CAP_OUT_POOL, n * LV_BUFS * fr };
-    out[1] = (nvt_cap_pool_t){ HD_COMMON_MEM_ENC_CAP_OUT_POOL, n * ENC_BUFS * fr };
+    /* Pictures over 1080N's (1080P, the N classes over 2M), which run
+     * at a reduced rate: the live view takes them at half their width
+     * (hal_novatek.c cap_make: what a tile shows), the encoder whole with
+     * a frame less, and its references a frame (the SDK's 8-channel DVR
+     * layout, samples/hdal_product/DVR_8CH_max, has ENC_REF blocks of
+     * 3244 KiB for 1080P: a frame and 3.5 %), so that eight inputs fit
+     * the board's HDAL memory beside the decoders' pools. The live view's
+     * scaler output pool (DISP0_IN, the display's) is grown by what its
+     * pictures take over 1080N's. */
+    int big = big_pic(fi);
+    unsigned lv_fr = big ? frame_kb(ALIGN_CEIL(fi->w / 2, 8), fi->h) : fr, enc = big ? ENC_BUFS - 1 : ENC_BUFS;
+    out[0] = (nvt_cap_pool_t){ HD_COMMON_MEM_DISP0_CAP_OUT_POOL, n * LV_BUFS * lv_fr };
+    out[1] = (nvt_cap_pool_t){ HD_COMMON_MEM_ENC_CAP_OUT_POOL, n * enc * fr };
     /* The encoder's bitstream buffer: its rate over ENC_BUF_MS, and room. */
     out[2] = (nvt_cap_pool_t){ HD_COMMON_MEM_ENC_OUT_POOL,
                                n * (kbps_for(fi->w, fi->h) * (ENC_BUF_MS / 1000) / 8 + 512) };
     /* Reference frames: hdal-cap's block for one 1280x720 H.264 encoder
-     * is 6 MiB, about 7 bytes a pixel. */
-    out[3] = (nvt_cap_pool_t){ HD_COMMON_MEM_ENC_REF_POOL,
-                               n * (unsigned)((uint64_t)ALIGN_CEIL(fi->w, 16) * ALIGN_CEIL(fi->h, 16) * 7 / 1024) };
+     * is 6 MiB, about 7 bytes a pixel (what 1080N runs with). */
+    unsigned ref = big ? fr * 1035 / 1000
+                       : (unsigned)((uint64_t)ALIGN_CEIL(fi->w, 16) * ALIGN_CEIL(fi->h, 16) * 7 / 1024);
+    out[3] = (nvt_cap_pool_t){ HD_COMMON_MEM_ENC_REF_POOL, n * ref };
+    unsigned vpe = n * VPE_BUFS * lv_fr, vpe_1080n = n * VPE_BUFS * frame_kb(960, 1080);
+    out[4] = (nvt_cap_pool_t){ HD_COMMON_MEM_DISP0_IN_POOL, vpe > vpe_1080n ? vpe - vpe_1080n : 0 };
     return NVT_CAP_POOLS;
 }
 
@@ -708,7 +737,7 @@ int nvt_cap_enc_start(int in, hal_cap_cb cb, void *user)
     memset(&cc, 0, sizeof cc);
     cc.data_pool[0].mode = HD_VIDEOCAP_POOL_ENABLE;
     cc.data_pool[0].ddr_id = DDR_ID0;
-    cc.data_pool[0].counts = HD_VIDEOCAP_SET_COUNT(ENC_BUFS, 0);
+    cc.data_pool[0].counts = HD_VIDEOCAP_SET_COUNT(nvt_cap_big() ? ENC_BUFS - 1 : ENC_BUFS, 0);
     for (int i = 1; i < HD_VIDEOCAP_MAX_DATA_TYPE; ++i) cc.data_pool[i].mode = HD_VIDEOCAP_POOL_DISABLE;
     step = "videocap PATH_CONFIG";
     if ((r = hd_videocap_set(e->cap, HD_VIDEOCAP_PARAM_PATH_CONFIG, &cc)) != HD_OK) goto undo;

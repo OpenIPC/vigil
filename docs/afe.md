@@ -225,6 +225,8 @@ Mode feature's columns.
 | `ahd_1080p50` / `60` | 1080P | AHD 1080P50 … | 1920×1080 | 50/60 |
 | `ahd_960p25` / `30` | 960P | AHD 960P25 … | 1280×960 | 25/30 |
 | `cvbs_ntsc_960h_4x` / `cvbs_pal_960h_4x` | 960H | CVBS NTSC 960H, CVBS PAL 960H | 960×480i / 960×576i | 29.97/25 |
+| `ahd_1080p12` / `ahd_1080p15` | 1080P | AHD 1080P12.5, AHD 1080P15 | 1920×1080 | 12.5/15 |
+| `ahd_3mn18`, `ahd_4mn15`, `ahd_5mn12` | 3M-N, 4M-N, 5M-N | AHD 3M-N18 … | 1024×1536, 1280×1440, 1296×1944 | 18/15/12.5 |
 
 The rows from `tvi_720p50` on came with the Techpoint
 ([Techpoint](#techpoint)) and the newer Nextchip chips
@@ -242,6 +244,16 @@ of which the capture keeps one in two (`afe_input_line`: the line's
 samples and that drop; `afe_fmt_wide()` gives a plain format's
 oversampled form). Detection never reports them: it reports the plain
 960H, the same picture. Driven on the NVP6168C/NVP6168 only.
+
+`ahd_1080p12` and `ahd_1080p15` are an AHD 1080P camera at half its rate
+("NRT", the NVP6158/6168 driver's `AHD20_1080P_12_5P_EX` and `_15P_EX`):
+half the lines a second, 74.25 MB/s, so a whole 1080P picture fits the
+74.25 MHz slot of a 4-mux port at 297. A camera sends it after A-CP's
+RT/NRT command (`afe_coax_rate`, [Plans](#plans-a-mode-on-the-chips-afe_planc)).
+`ahd_3mn18`, `ahd_4mn15` and `ahd_5mn12` are, like 720N and 1080N, no
+input formats: the half-width pictures of AHD 3M18, 4M15 and 5M12.5
+(148.5 MB/s halved into a 74.25 MHz slot), the stock DVR firmwares'
+"3M-N", "4M-N", "5M-N".
 
 720N and 1080N are not input formats. They are the half-width pictures that
 an X-format port (`half`) makes of AHD 720P and 1080P inputs
@@ -1097,6 +1109,7 @@ refuses MIPI chips: its plans are BT.656 ports.
 | AHD 960P25/30 (1280×960) | ✓ | – | ✓ | ✓ (`AHD20_720P_960P`) |
 | AHD 1080P25/30 | ✓ | ✓ | ✓ | ✓ |
 | AHD 1080P50/60 | ✓ (297 MB/s, both edges) | – | – | – |
+| AHD 1080P12.5/15 (NRT) | ✓ (74.25 MB/s) | – | – | – |
 | AHD 3M18, 4M15, 5M12.5 | ✓ | ✓ | – | – |
 | AHD 3M25/30, 4M25/30, 5M20, 8M12.5/15 | ✓ (297, both edges) | – | – | – |
 | AHD 8M7.5 | P | ✓ | – | – |
@@ -1105,7 +1118,7 @@ refuses MIPI chips: its plans are BT.656 ports.
 | outputs | 2 / 4 BT.656, 1-4 mux, 720N/1080N | 4 BT.656 | MIPI 4 lanes | MIPI 4 lanes |
 | detection | raptor4 VFC (5+ch 0xF0) | as the NVP6158C | its NVP_RESO codes (5+ch 0xF0) | video loss only (0:0xA0) |
 | picture | the NVP bank 0 layout | the same | the NVP layout (the family's, not in its source) | bank 0 reg+ch: 0x20/0x24/0x58/0x40/0x44/0x48 |
-| coax | not implemented | not implemented | not implemented | not implemented |
+| coax | A-CP's RT/NRT command only (`afe_coax_rate`) | not implemented | not implemented | not implemented |
 
 P: the driver's own table entry is set, but `__nvp6168_set_eq_ext_val`
 (`nvp6158_video_eq.c:987-1891`) has no case for these plain modes (its
@@ -1215,7 +1228,12 @@ are in the drivers but not driven here.
   driven.
 - **Coax** on the 6158 family (`nvp6158_coax_protocol.c`, also used by
   the NVP6168) and the Jaguar1 (`jaguar1_coax_protocol.c`): not ported
-  yet, as for the NVP6158C.
+  yet, as for the NVP6158C, but for the NVP6168's RT/NRT command
+  (`nvp6158_coax_option_rt_nrt_mode_change_set`, after the transmitter's
+  set-up for the channel's format, `nvp6158_coax_tx_init`, its values per
+  AHD 1080P/3M/4M/5M format from `nvp6158_coax_table.h` at distance 0,
+  kept by hand in `afe_nvp6168.c`): `afe_coax_rate`. The camera menu and
+  PTZ commands are not ported.
 
 ### Verified
 
@@ -1227,7 +1245,13 @@ port ([novatek.md](platforms/novatek.md#analog-inputs-on-na51068-dvrs)).
 The classifier read 0xFF for that signal in every mode, the no-video
 one too, and its picture decodes black; `cameras[].signal: cvbs` set it.
 Whether the TV out sends a picture the classifier cannot name or the
-classifier misses PAL there is not known yet. Nothing else has run (720P,
+classifier misses PAL there is not known yet. In the reduced-rate 8x1080P
+plan (`ahd_1080p12`, 4-mux, 74.25 MHz slots) the same AHD 1080P25 camera
+ran halved in its slot beside the CVBS one, every capture path running;
+asked for 1080P12.5 over the coax (`afe_coax_rate`), it kept sending
+1080P25 (the classifier stayed at 0x31): whether that camera takes A-CP's
+RT/NRT command at all is not known, so no whole 1080P12.5 picture has run
+yet. Nothing else has run (720P,
 TVI, CVI cameras, the 4-port NVP6168, the NVP6188, the Jaguar1).
 `tests/test_afe_nextchip2.c` checks the probe, the
 set-ups' key registers, the ports and links, detection and the picture
@@ -1266,8 +1290,22 @@ turns that into the chips' terms, SoC-neutral:
 - `afe_fmt_for(caps, name, rate30, signal, &half)`: the input format of
   the class the chip takes, PAL/25 or NTSC/30 (`rate30`), the signal asked
   for (AHD, TVI, CVI) where the chip has it, AHD otherwise; 720N and 1080N
-  are AHD 720P and 1080P inputs on an X-format port (`half`). 50/60 fps,
-  3M18, 5M12.5 and 8M7.5 belong to no class here.
+  are AHD 720P and 1080P inputs on an X-format port (`half`). 50/60 fps
+  and 8M7.5 belong to no class here; 1080P12.5/15, 3M18, 4M15 and
+  5M12.5 only at a reduced rate (below).
+- `afe_fmt_for_reduced(caps, name, rate30, signal, &half)`: the class at
+  a reduced rate, below 25 fps: the family's half where the class has it
+  (AHD 1080P12.5 for PAL, 1080P15 for NTSC), else its one reduced format
+  (3M18, 4M15, 5M12.5; halved for "3M-N", "4M-N", "5M-N").
+- `afe_plan_reduced(...)`: `afe_plan_ex`, and where the class's
+  real-time format has no plan, its reduced one. On a chip that halves
+  slot by slot a full-width one gets a port of slots too (`half` set,
+  `pic` whole): AHD 1080P12.5 whole in each 74.25 MHz slot, a faster
+  camera beside it halved. Every input stays in the plan: a larger class
+  runs slower, never on fewer inputs. The platform reports the plan's rate
+  to the Mode (`hal_mode_budget_t.analog_fps`: "8x1080P at 12 fps").
+  `afe_host_reduced(1)` makes `afe_host_plan` and `afe_host_bringup` use
+  it; Novatek's NA51068 does, the HiSilicon platforms do not yet.
 - `afe_plan(devs, n, name, inputs, rate30, signal, max_khz, max_ports,
   &plan)`: the fewest inputs a port that carries them, on at most
   `max_ports` of the SoC's capture ports at `max_khz` each, from the
@@ -1319,9 +1357,25 @@ where any camera is classified, then sets the camera's format.
 `caps->novideo_fmt` the timing it sends meanwhile, 720P30's on the
 NVP6168, which the capture takes while the channel waits).
 
+**A camera's other rate.** An AHD camera of 2M and more switches between
+its real-time and its reduced rate on A-CP's RT/NRT command
+(`afe_coax_rate`; `afe_fmt_rate_twin` pairs 1080P25/12.5, 1080P30/15,
+3M25-30/18, 4M25-30/15, 5M20/12.5). On a plan of slots
+`afe_fit_rate(dev, in, seen, f, max_px, &nrt)` says which to ask for: the
+other rate where its slot carries it with more pixels than `afe_fit`'s
+`f` makes of the camera (a 1080P25 camera, halved in a 74.25 MHz slot, is
+whole at 12.5 fps in an 8x1080P or 5M-N plan; a 1080P12.5 one, wider than
+a 1080N plan's pictures, goes back to 25 there; a 5M20 one, which no slot
+carries, to 5M12.5). `afe_host` asks once while the camera is plugged in,
+the channel at the camera's format for the command, as Xiongmai's AHB80N
+DVR application does ("2M RT to NRT", "3M 4M 5M RT to NRT" in its log
+strings); the camera's new format is then told as any other change.
+
 `tests/test_afe_nextchip2.c` (`test_6168_mixed`) checks it on two
 NVP6168C: the plan, each kind's choice, the slots' H_half bits, the
-pictures and lines, the no-video mode and back.
+pictures and lines, the no-video mode and back; `test_6168_reduced` the
+reduced-rate plans (8x1080P12.5, 5M-N, 4M-N, 3M-N), the fitting and the
+rate asked for in them, and the RT/NRT command's registers.
 
 ## Wiring it into hi3520dv200
 

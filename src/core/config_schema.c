@@ -633,14 +633,15 @@ static const schema_field_t camera_fields[] = {
               "API (/api/v1/channels/N/signal)." },
 };
 
-static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",
-                                            NULL };
+static const char *const mode_formats[] = { "",    "d1",  "720n", "960h", "720p", "1080n", "3mn", "4mn",
+                                            "1080p", "5mn", "3mp", "4mp", "5mp", NULL };
 
 static const schema_field_t mode_fields[] = {
     { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .label = "Analog inputs", .help = "In use, CAM1 onwards (a DVR board's)." },
     { .key = "analog_format", ENUM(config_mode_t, analog_format, mode_formats), .def_str = "",
-      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp." },
+      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 3mn, 4mn, 1080p, 5mn (3M-N, 4M-N, "
+                                     "5M-N: half-width 3MP, 4MP, 5MP), 3mp, 4mp, 5mp." },
     { .key = "ip", INT(config_mode_t, ip), .def_int = -1, .min = -1, .max = 64, .label = "IP cameras",
       .help = "After the analog inputs. -1: no mode chosen yet, the platform's own (every channel "
               "it has; on a DVR board with capture cameras, every input)." },

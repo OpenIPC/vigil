@@ -51,6 +51,13 @@ typedef struct {
  * half-width classes need X-format ports (caps->half_width); *half (may
  * be NULL) is set for them. AFE_FMT_NONE when the chip has nothing. */
 afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half);
+/* afe_fmt_for at a reduced rate, below 25 fps: the family's half rate
+ * where the class has it (AHD 1080P12.5 for PAL, 1080P15 for NTSC), else
+ * the class's one reduced format (3M18, 4M15, 5M12.5, and their half
+ * widths "3M-N", "4M-N", "5M-N"). What a Mode of the class runs at where
+ * the real-time format fits no port: the stock firmwares' "1080P" on a
+ * DVR whose slots are 720P's, and their N classes over 2M. */
+afe_fmt_t afe_fmt_for_reduced(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half);
 
 /* The plan for `inputs` of the board's inputs (the chips `devs[0..n)` in
  * order) at class `name`: the fewest inputs a port that carries them on
@@ -66,6 +73,16 @@ int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rat
  * A chip's ports are its dev->wired ones when it has them. */
 int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
                 unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
+/* afe_plan_ex, and where the class's real-time format has no plan (none,
+ * or no multiplexing fits), its reduced-rate one (afe_fmt_for_reduced):
+ * the plan's `in` then runs below 25 fps, which the Mode shows
+ * (hal_mode_budget_t.analog_fps). On a chip that halves slot by slot a
+ * full-width one gets a port of slots too (`half` set, `pic` whole): AHD
+ * 1080P12.5 whole in its 74.25 MHz slot, a 1080P25 camera beside it
+ * halved. Every input stays in: a DVR's Mode never drops inputs for its
+ * class, it runs them slower. */
+int afe_plan_reduced(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                     unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
 
 /* Per input on a plan of slots (afe_plan_t.slot_khz, a chip with
  * caps->mixed_slots): the format input `in` of chip `d` (its ports set up
@@ -81,6 +98,14 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
  * and halved, in one port. AFE_FMT_NONE: none, or not a port of slots. */
 afe_fmt_t afe_fit(const afe_dev_t *d, int in, afe_fmt_t seen, int want, const char *cls, int rate30,
                   unsigned max_px);
+/* On a plan of slots: the rate input `in`'s AHD camera should be asked
+ * for over the coax (afe_coax_rate), it sending `seen` and set to `f`
+ * (afe_fit's): its other rate (afe_fmt_rate_twin) where its slot carries
+ * that with more pixels than `f` makes of `seen` (a 1080P25 camera, which
+ * a 74.25 MHz slot halves, is whole there at 12.5 fps; a 1080P12.5 one
+ * in a 1080N Mode, whose pictures are half as wide, back at 25), *nrt the
+ * direction (1: reduced). AFE_FMT_NONE: as it is. */
+afe_fmt_t afe_fit_rate(const afe_dev_t *d, int in, afe_fmt_t seen, afe_fmt_t f, unsigned max_px, int *nrt);
 
 /* Sets the chips, initialised (afe_init), up for the plan: every input
  * of every chip at its format (the unused ones idle at it), and the

@@ -292,7 +292,8 @@ static void test_6168_detect(void)
         { 0x38, AFE_FMT_AHD_1080P60 }, { 0x39, AFE_FMT_AHD_1080P50 }, { 0x31, AFE_FMT_AHD_1080P25 },
         { 0x36, AFE_FMT_CVI_1080P25 }, { 0x51, AFE_FMT_AHD_4M25 }, { 0x70, AFE_FMT_AHD_5M20 },
         { 0x80, AFE_FMT_AHD_8M15 }, { 0x82, AFE_FMT_AHD_8M12 }, { 0xA1, AFE_FMT_AHD_960P25 },
-        { 0x10, AFE_FMT_CVBS_PAL_960H }, { 0xFF, AFE_FMT_NONE },
+        { 0x10, AFE_FMT_CVBS_PAL_960H }, { 0x3C, AFE_FMT_AHD_1080P15 }, { 0x3D, AFE_FMT_AHD_1080P12 },
+        { 0xFF, AFE_FMT_NONE },
     };
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; ++i) {
         fb.chip[0].regs[6][0xF0] = k[i].code;
@@ -512,6 +513,133 @@ static void test_6168_mixed(void)
           "the oversampled CVBS formats");
 }
 
+/* ---- reduced-rate classes (1080P, 3M-N, 4M-N, 5M-N on 74.25 MHz slots) ------ */
+
+/* Index of the last write of `val` to bank/reg at or after `from`, -1. */
+static int last_w(int from, uint8_t bank, uint8_t reg)
+{
+    int at = -1;
+    for (int i = from < 0 ? 0 : from; i < fb.nlog; ++i)
+        if (fb.log[i].addr && fb.log[i].bank == bank && fb.log[i].reg == reg) at = i;
+    return at;
+}
+
+static void test_6168_reduced(void)
+{
+    fake_reset();
+    fake_chip(0x30, 0xC0, 0);
+    fake_chip(0x31, 0xC0, 0);
+    afe_dev_t d[AFE_MAX_CHIPS];
+    int n = afe_probe(&bus, d, AFE_MAX_CHIPS);
+    CHECK(n == 2, "two NVP6168C (%d)", n);
+    for (int c = 0; c < n; ++c) {
+        d[c].wired[0] = 0;
+        d[c].nwired = 1;
+        afe_init(&d[c]);
+    }
+    int half = -1;
+    CHECK(afe_fmt_for_reduced(d[0].caps, "1080P", 0, AFE_SIG_NONE, &half) == AFE_FMT_AHD_1080P12 && !half &&
+              afe_fmt_for_reduced(d[0].caps, "1080P", 1, AFE_SIG_NONE, NULL) == AFE_FMT_AHD_1080P15 &&
+              afe_fmt_for_reduced(d[0].caps, "5M-N", 0, AFE_SIG_NONE, &half) == AFE_FMT_AHD_5M12 && half &&
+              afe_fmt_for_reduced(d[0].caps, "4M-N", 1, AFE_SIG_NONE, NULL) == AFE_FMT_AHD_4M15 &&
+              afe_fmt_for_reduced(d[0].caps, "3M-N", 0, AFE_SIG_NONE, NULL) == AFE_FMT_AHD_3M18 &&
+              afe_fmt_for(d[0].caps, "5M-N", 0, AFE_SIG_NONE, NULL) == AFE_FMT_NONE,
+          "the classes' reduced formats: 1080P12.5/15, 5M12.5, 4M15, 3M18; no real-time 5M-N");
+    CHECK(afe_fmt_rate_twin(AFE_FMT_AHD_1080P25, &half) == AFE_FMT_AHD_1080P12 && half &&
+              afe_fmt_rate_twin(AFE_FMT_AHD_1080P15, &half) == AFE_FMT_AHD_1080P30 && !half &&
+              afe_fmt_rate_twin(AFE_FMT_AHD_4M15, NULL) == AFE_FMT_AHD_4M25 &&
+              afe_fmt_rate_twin(AFE_FMT_AHD_5M20, NULL) == AFE_FMT_AHD_5M12 &&
+              afe_fmt_rate_twin(AFE_FMT_TVI_1080P25, NULL) == AFE_FMT_NONE,
+          "an AHD camera's two rates");
+
+    /* 1080P: 1080P25 (148.5 MB/s) fits no 4-mux port of 297; at 12.5 fps
+     * (74.25) every input does, a port of slots with the picture whole */
+    afe_plan_t p;
+    CHECK(afe_plan(d, n, "1080P", 8, 0, AFE_SIG_NONE, 0, 2, &p) == AFE_ECOMBO, "8x1080P25: no plan");
+    CHECK(afe_plan_reduced(d, n, "1080P", 8, 0, AFE_SIG_NONE, 0, 0, 2, &p) == 0 && p.in == AFE_FMT_AHD_1080P12 &&
+              p.pic == AFE_FMT_AHD_1080P12 && p.half && p.mux == 4 && p.nport == 2 && p.slot_khz == 74250 &&
+              p.rate_khz == 297000 && p.dual_edge && p.inputs == 8,
+          "8x1080P12.5: 4-mux on both edges, 74.25 MHz slots, whole (%s, %d-mux, %u)", afe_fmt_info(p.in)->id,
+          p.mux, p.slot_khz);
+    afe_plan_t rt;
+    CHECK(afe_plan_reduced(d, n, "1080N", 8, 0, AFE_SIG_NONE, 0, 0, 2, &rt) == 0 && rt.in == AFE_FMT_AHD_1080P25,
+          "a class that fits at its real-time rate keeps it (1080N)");
+    int failed = -1;
+    CHECK(afe_plan_apply(d, n, &p, &failed) == 0, "1080P plan applied");
+    CHECK(now(0x30, 1, 0xC2) == 0x10 && now(0x30, 1, 0xC3) == 0x32, "slots whole: 0x%02X 0x%02X",
+          now(0x30, 1, 0xC2), now(0x30, 1, 0xC3));
+    unsigned w, h, px = 1920 * 1088;
+    afe_dev_t *c0 = &d[0];
+    CHECK(afe_input_size(c0, 0, &w, &h) == 0 && w == 1920 && h == 1080, "1080P12.5 whole: %ux%u", w, h);
+    CHECK(afe_fit(c0, 0, AFE_FMT_AHD_1080P12, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P12 &&
+              afe_fit(c0, 1, AFE_FMT_AHD_1080P25, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P25 &&
+              afe_fit(c0, 2, AFE_FMT_AHD_720P25, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_720P25 &&
+              afe_fit(c0, 3, AFE_FMT_CVBS_PAL_960H, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_CVBS_PAL_960H_4X,
+          "each camera fitted: 1080P12.5 whole, 1080P25 halved, 720P whole, CVBS four times over");
+    int nrt = -1;
+    CHECK(afe_fit_rate(c0, 1, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, px, &nrt) == AFE_FMT_AHD_1080P12 && nrt == 1 &&
+              afe_fit_rate(c0, 0, AFE_FMT_AHD_1080P12, AFE_FMT_AHD_1080P12, px, NULL) == AFE_FMT_NONE &&
+              afe_fit_rate(c0, 2, AFE_FMT_AHD_720P25, AFE_FMT_AHD_720P25, px, NULL) == AFE_FMT_NONE,
+          "a 1080P25 camera is asked for 12.5 fps (whole there); 1080P12.5 and 720P as they are");
+    CHECK(afe_set_input(c0, 1, AFE_FMT_AHD_1080P25) == 0 && afe_input_size(c0, 1, &w, &h) == 0 && w == 960 &&
+              (now(0x30, 1, 0xC2) >> 4) == 0x9,
+          "a 1080P25 camera beside them halved in its slot (%u wide, 0x%02X)", w, now(0x30, 1, 0xC2));
+
+    /* A-CP's RT/NRT command: the transmitter for the format, then
+     * 0x60 0xB1 0x01 on bank 3 (+0x80 for an odd channel) with its trigger */
+    int from = fb.nlog;
+    CHECK(afe_coax_rate(c0, 1, 1) == 0, "NRT asked of input 2");
+    CHECK(now(0x30, 3, 0x90) == 0x60 && now(0x30, 3, 0x91) == 0xB1 && now(0x30, 3, 0x92) == 0x01 &&
+              now(0x30, 3, 0x80) == 0x26 && now(0x30, 3, 0x83) == 0x0D && now(0x30, 3, 0x89) == 0x00 &&
+              now(0x30, 3, 0x85) == 0x03 && now(0x30, 3, 0x8A) == 0x04 && now(0x30, 1, 0xA9) == 0x09,
+          "bank 3 +0x80: the command, 1080P25's baud and line, the trigger off, the line count back");
+    int on = find_w(from, 3, 0x89, 0x08), off = last_w(from, 3, 0x89);
+    CHECK(on >= 0 && off > on && !fb.log[on + 1].addr && fb.log[on + 1].val == (uint8_t)300,
+          "the trigger held 300 ms, then off (%d %d)", on, off);
+    CHECK(afe_set_input(c0, 2, AFE_FMT_AHD_720P25) == 0 && afe_coax_rate(c0, 2, 1) == AFE_EUNSUP,
+          "no such command for a 720P camera");
+
+    /* 5M-N, 4M-N, 3M-N: the reduced formats over 2M halved (148.5 MB/s
+     * into 74.25 MHz) */
+    static const struct { const char *cls; afe_fmt_t in, pic; unsigned w, h; } k[] = {
+        { "5M-N", AFE_FMT_AHD_5M12, AFE_FMT_AHD_5MN12, 1296, 1944 },
+        { "4M-N", AFE_FMT_AHD_4M15, AFE_FMT_AHD_4MN15, 1280, 1440 },
+        { "3M-N", AFE_FMT_AHD_3M18, AFE_FMT_AHD_3MN18, 1024, 1536 },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        CHECK(afe_plan_reduced(d, n, k[i].cls, 8, 0, AFE_SIG_NONE, 0, 0, 2, &p) == 0 && p.in == k[i].in &&
+                  p.pic == k[i].pic && p.half && p.slot_khz == 74250 && p.mux == 4 &&
+                  afe_fmt_info(p.pic)->w == k[i].w && afe_fmt_info(p.pic)->h == k[i].h,
+              "8x%s: %s halved in 74.25 MHz slots", k[i].cls, afe_fmt_info(k[i].in)->id);
+    }
+    CHECK(afe_plan_reduced(d, n, "5M-N", 8, 0, AFE_SIG_NONE, 0, 0, 2, &p) == 0 && afe_plan_apply(d, n, &p, &failed) == 0,
+          "5M-N applied");
+    px = 1296 * 1952;
+    CHECK(afe_fit(c0, 0, AFE_FMT_AHD_5M12, AFE_SIG_NONE, "5MP", 0, px) == AFE_FMT_AHD_5M12 &&
+              afe_input_size(c0, 0, &w, &h) == 0 && w == 1296 && h == 1944,
+          "a 5M12.5 camera halved: 1296x1944 (%ux%u)", w, h);
+    CHECK(afe_fit(c0, 1, AFE_FMT_AHD_5M20, AFE_SIG_NONE, "5MP", 0, px) == AFE_FMT_AHD_5M12 &&
+              afe_fit_rate(c0, 1, AFE_FMT_AHD_5M20, AFE_FMT_AHD_5M12, px, &nrt) == AFE_FMT_AHD_5M12 && nrt == 1,
+          "a 5M20 camera (no slot carries it) set to 5M12.5 and asked for it");
+    CHECK(afe_fit(c0, 2, AFE_FMT_AHD_1080P25, AFE_SIG_NONE, "5MP", 0, px) == AFE_FMT_AHD_1080P25 &&
+              afe_fit_rate(c0, 2, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, px, &nrt) == AFE_FMT_AHD_1080P12 && nrt,
+          "a 1080P25 camera in 5M-N: halved, and asked for 12.5 fps, whole within the plan's pixels");
+
+    /* back in 1080N: a camera left at 1080P12.5 (whole, wider than 1080N's
+     * pictures) is asked for its real time rate */
+    CHECK(afe_plan(d, n, "1080N", 8, 0, AFE_SIG_NONE, 0, 2, &p) == 0 && afe_plan_apply(d, n, &p, &failed) == 0,
+          "1080N applied");
+    px = 960 * 1088;
+    afe_fmt_t f = afe_fit(c0, 0, AFE_FMT_AHD_1080P12, AFE_SIG_NONE, "1080P", 0, px);
+    CHECK(f == AFE_FMT_AHD_1080P25 && afe_fit_rate(c0, 0, AFE_FMT_AHD_1080P12, f, px, &nrt) == AFE_FMT_AHD_1080P25 &&
+              nrt == 0,
+          "1080P12.5 in 1080N: set to 1080P25, its camera asked for real time (%s)", afe_fmt_info(f)->id);
+    CHECK(afe_fit_rate(c0, 1, AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P25, px, NULL) == AFE_FMT_NONE,
+          "1080P25 in 1080N stays at real time");
+    afe_dev_t o = one(0xA0, 0);         /* an NVP6158C */
+    CHECK(afe_coax_rate(&o, 0, 1) == AFE_EUNSUP, "no such command on a chip without it");
+}
+
 int main(void)
 {
     test_formats();
@@ -521,6 +649,7 @@ int main(void)
     test_6168_ports();
     test_6168_detect();
     test_6168_mixed();
+    test_6168_reduced();
     test_6158_4p();
     test_6188();
     test_jaguar1();

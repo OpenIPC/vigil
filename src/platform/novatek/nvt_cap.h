@@ -15,7 +15,7 @@
 #include "hal_mode.h"
 
 #define NVT_CAP_IN_MAX 16                   /* the HAL's analog inputs (NA51068's 16 VIs) */
-#define NVT_CAP_POOLS  4
+#define NVT_CAP_POOLS  5
 
 /* The Mode's budgets with the board's decoder chips (found once, from
  * the board table): analog_inputs 0 where the board is not in the table
@@ -49,6 +49,11 @@ int  nvt_cap_enc_pause(int in, hal_cap_cb *cb, void **user);
  * own camera's: 960x576 interlaced for CVBS, 960x1080 for 1080P in a
  * 1080N Mode, 1280x720 for 720P beside it): 0, or -1 (not up). */
 int  nvt_cap_input(int in, unsigned *w, unsigned *h, unsigned *fps);
+
+/* The capture is up for pictures over 1080N's (1080P, the N classes over
+ * 2M): the live view takes them at half their width, the encoder's
+ * path a frame fewer (nvt_cap_pools sized them so). */
+int  nvt_cap_big(void);
 /* `cb(in)` when input in's picture has changed (its VI channel set to the
  * new one already): its lines are to be made again at nvt_cap_input's
  * size. Called from afe_host's signal thread holding afe_host's lock:

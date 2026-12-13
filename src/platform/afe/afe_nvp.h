@@ -74,6 +74,8 @@ typedef struct afe_driver {
     uint32_t (*coax_cmds)(const afe_dev_t *d, int in, int p);
     int (*coax_init)(afe_dev_t *d, int in, int p);
     int (*coax_send)(afe_dev_t *d, int in, int p, int cmd);
+    /* afe_coax_rate; NULL: none */
+    int (*coax_rate)(afe_dev_t *d, int in, int nrt);
     /* Picture registers when not the NVP bank 0 layout; NULL: that. */
     const afe_pic_reg_t *pic;
     /* Techwell: no page register at all (the 4-input chips); `bank`
@@ -257,6 +259,7 @@ NVP_SEQ(nvp6168_seq_cvbs_ntsc_960h_4x); NVP_SEQ(nvp6168_seq_cvbs_pal_960h_4x);
 NVP_SEQ(nvp6168_seq_ahd_720p25); NVP_SEQ(nvp6168_seq_ahd_720p30);
 NVP_SEQ(nvp6168_seq_ahd_1080p25); NVP_SEQ(nvp6168_seq_ahd_1080p30);
 NVP_SEQ(nvp6168_seq_ahd_1080p50); NVP_SEQ(nvp6168_seq_ahd_1080p60);
+NVP_SEQ(nvp6168_seq_ahd_1080p12); NVP_SEQ(nvp6168_seq_ahd_1080p15);
 NVP_SEQ(nvp6168_seq_ahd_960p25); NVP_SEQ(nvp6168_seq_ahd_960p30);
 NVP_SEQ(nvp6168_seq_ahd_3m18); NVP_SEQ(nvp6168_seq_ahd_3m25); NVP_SEQ(nvp6168_seq_ahd_3m30);
 NVP_SEQ(nvp6168_seq_ahd_4m15); NVP_SEQ(nvp6168_seq_ahd_4m25); NVP_SEQ(nvp6168_seq_ahd_4m30);

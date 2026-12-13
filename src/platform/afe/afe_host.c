@@ -61,6 +61,10 @@ static struct {
     int             mixed_want, mixed;
     unsigned        max_px;
     afe_fmt_t       plan_in;            /* the plan's input format */
+    /* Per input the camera format whose other rate its camera was asked
+     * for over the coax (afe_fit_rate; AFE_FMT_NONE: none), so that a
+     * camera that does not listen is asked once while it is plugged in. */
+    afe_fmt_t       rate_asked[AFE_HOST_IN_MAX];
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "afe" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -222,12 +226,35 @@ static int fmt_settle(int in, afe_fmt_t seen, const char *why)
          * firmware takes any camera. One larger than that gets the
          * Mode's class in its kind, and is said. */
         afe_fmt_t f = afe_fit(d, i, seen, want, g_afe.cls, g_afe.rate30, g_afe.max_px);
-        if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind && !same_camera(seen, f)) size_said(in, seen);
+        int nrt = 0;
+        afe_fmt_t tw = seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind
+                           ? afe_fit_rate(d, i, seen, f, g_afe.max_px, &nrt) : AFE_FMT_NONE;
+        if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind && !same_camera(seen, f) &&
+            (tw == AFE_FMT_NONE || g_afe.rate_asked[in] == seen))
+            size_said(in, seen);
         else g_afe.size_said[in] = AFE_FMT_NONE;
         if (f == AFE_FMT_NONE) return 0;
-        return fmt_apply(in, f, seen != AFE_FMT_NONE && same_camera(seen, f) ? "its camera's" : want ? "chosen"
-                                                                                                  : "the Mode's",
-                         0) < 0 ? -2 : 0;
+        if (fmt_apply(in, f, seen != AFE_FMT_NONE && same_camera(seen, f) ? "its camera's" : want ? "chosen"
+                                                                                               : "the Mode's",
+                      0) < 0)
+            return -2;
+        /* The camera at its other rate fills its slot better (a 1080P25
+         * one, halved in a 74.25 MHz slot, is whole at 12.5 fps): asked
+         * over the coax, as Xiongmai's DVR firmware does ("2M RT to NRT"), once
+         * while it is plugged in; its new format is told as any change. */
+        if (tw != AFE_FMT_NONE && g_afe.rate_asked[in] != seen) {
+            g_afe.rate_asked[in] = seen;
+            /* The command rides in the camera's own lines: the channel at
+             * the camera's format for it where the chip takes that (not
+             * where the slot cannot carry it: then at the Mode's), and
+             * back. */
+            int back = d->fmt[i] != seen && afe_set_input(d, i, seen) == 0;
+            int e = afe_coax_rate(d, i, nrt);
+            if (back) afe_set_input(d, i, f);
+            fprintf(stderr, "%s: input %d: its camera asked for %s over the coax%s%s\n", g_afe.soc, in + 1,
+                    afe_fmt_info(tw)->label, e ? ": " : "", e ? afe_strerror(e) : "");
+        }
+        return 0;
     }
     if (!(g_afe.sig_caps[in] & (1u << kind))) {
         if (seen != AFE_FMT_NONE && !want) size_said(in, seen);
@@ -262,6 +289,7 @@ static int detect_mode(int in)
     int i;
     afe_dev_t *d = afe_input(in, &i);
     if (!d || g_afe.sig_want[in]) return -1;
+    g_afe.rate_asked[in] = AFE_FMT_NONE;        /* the next camera is asked again */
     if (d->fmt[i] == AFE_FMT_NONE) return 0;
     if (afe_input_detect(d, i)) return -1;      /* the chip has no such mode */
     __atomic_store_n(&g_afe.sig_now[in], AFE_SIG_NONE, __ATOMIC_RELAXED);
@@ -278,7 +306,10 @@ static int detect_mode(int in)
 static void sig_bringup(const afe_plan_t *p, const afe_fmt_t *pre)
 {
     g_afe.half = p->half;
-    g_afe.rate30 = afe_fmt_info(p->in)->fps_num > 25 * afe_fmt_info(p->in)->fps_den + 1;
+    /* NTSC's family: 30 (29.97) fps, or AHD 1080P's half of it, 15 (4M15
+     * is both families' one reduced rate) */
+    g_afe.rate30 = afe_fmt_info(p->in)->fps_num > 25 * afe_fmt_info(p->in)->fps_den + 1 ||
+                   p->in == AFE_FMT_AHD_1080P15;
     g_afe.mixed = g_afe.mixed_want && p->slot_khz;
     g_afe.plan_in = p->in;
     const afe_fmt_info_t *pi = afe_fmt_info(p->pic);
@@ -295,6 +326,7 @@ static void sig_bringup(const afe_plan_t *p, const afe_fmt_t *pre)
         __atomic_store_n(&g_afe.sig_now[in], d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE, __ATOMIC_RELAXED);
         g_afe.sig_seen_n[in] = 0;
         g_afe.size_said[in] = AFE_FMT_NONE;
+        g_afe.rate_asked[in] = AFE_FMT_NONE;
         if (!d) continue;
         afe_status_t st;
         /* mixed: what the inputs sent before the plan's format was set
@@ -433,12 +465,24 @@ const afe_dev_t *afe_host_chips(int *n)
     return g_afe.devs;
 }
 
+static int g_reduced;
+
+void afe_host_reduced(int on) { g_reduced = !!on; }
+
+/* afe_plan_ex, or afe_plan_reduced where the platform asked for it. */
+static int plan(const afe_dev_t *devs, int n, const char *cls, int inputs, int rate30, int signal, unsigned max_khz,
+                unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+{
+    return (g_reduced ? afe_plan_reduced : afe_plan_ex)(devs, n, cls, inputs, rate30, signal, max_khz, max_khz_dual,
+                                                          max_ports, p);
+}
+
 int afe_host_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
 {
     int n;
     const afe_dev_t *devs = afe_host_chips(&n);
     if (!n || !cls || inputs < 1) return -1;
-    return afe_plan_ex(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
+    return plan(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
 }
 
 static int g_port_delay = -1;
@@ -490,7 +534,7 @@ int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max
     int ns = afe_plan_seen(g_afe.devs, g_afe.n, inputs, seen);
     int rate30 = 0, signal = AFE_SIG_NONE;
     int votes = afe_plan_vote(seen, ns, cls, &rate30, &signal);
-    if (afe_plan_ex(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
+    if (plan(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
         fprintf(stderr, "%s: %d inputs at %s: no plan the chips and VI take\n", g_afe.soc, inputs, cls);
         goto out;
     }

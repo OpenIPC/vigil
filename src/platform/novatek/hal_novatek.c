@@ -205,10 +205,23 @@ static int g_in_changed[NVT_CAP_IN_MAX];
 static int      g_cap_up;   /* nvt_cap_up done, under g_lock */
 static unsigned g_cap_w, g_cap_h, g_cap_fps;
 
+static uint64_t mode_kb(const hal_run_mode_t *m);
+static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb);
+
 static void caps_init(void)
 {
     nvt_cap_budget(&g_budget);
     if (!g_budget.analog_inputs) return;
+    /* A Mode whose pools do not fit the HDAL memory beside the decoders'
+     * is not offered (nor started from a file: the default instead of a
+     * vigild that cannot lay its pools out): what is not HDAL's is
+     * Linux's, the least it keeps. */
+    unsigned dram, hdal;
+    if (mem_sizes(&dram, &hdal) == 0) {
+        g_budget.mmz_kb = mode_kb;
+        g_budget.mem_mb = dram;
+        g_budget.os_min_mb = dram - hdal;
+    }
     g_budget.ip_max = NVT_CH_MAX;
     g_budget.channels_max = NVT_CH_MAX;
     g_caps.mode = &g_budget;
@@ -310,6 +323,7 @@ static int hdal_base(int fd, uintptr_t *base, unsigned long long *size)
 /* One block per pool, the units carving their buffers out of it: the
  * proportions of a 4-window 1080p playback (the open libhdal's
  * hdal-play), scaled to the HDAL memory there is. KiB. */
+#define ENC_REF_720P_KB 12800u
 static const struct {
     HD_COMMON_MEM_POOL_TYPE type;
     unsigned                kb;
@@ -324,7 +338,7 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
-    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
+    { HD_COMMON_MEM_ENC_REF_POOL, ENC_REF_720P_KB },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
@@ -349,6 +363,40 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
     return ALIGN_CEIL(sz, 4096);
+}
+
+/* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
+ * pools_init lays out at their least (the decoders' multiplier 1, the
+ * zero channel's encoder at 1280x720, the user pool without detection and
+ * TV output, which take only what is left), and the analog inputs'. */
+static uint64_t mode_kb(const hal_run_mode_t *m)
+{
+    uint64_t kb = 0;
+    for (int i = 0; i < N_POOLS; ++i)
+        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK ? k_pools[i].kb : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
+    nvt_cap_pool_t cp[NVT_CAP_POOLS];
+    int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
+    for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;
+    return kb;
+}
+
+/* The DRAM (the device tree's nvt_memory_cfg/dram) and the HDAL memory in
+ * it, MiB: 0, or -1. */
+static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb)
+{
+    uint8_t reg[8];
+    FILE *f = fopen("/proc/device-tree/nvt_memory_cfg/dram/reg", "rb");
+    size_t got = f ? fread(reg, 1, sizeof reg, f) : 0;
+    if (f) fclose(f);
+    int fd = open("/dev/nvtmem0", O_RDWR | O_CLOEXEC);
+    uintptr_t base = 0;
+    unsigned long long have = 0;
+    int ok = got == sizeof reg && fd >= 0 && hdal_base(fd, &base, &have) == 0;
+    if (fd >= 0) close(fd);
+    if (!ok) return -1;
+    *dram_mb = (unsigned)(((uint32_t)reg[4] << 24 | (uint32_t)reg[5] << 16 | (uint32_t)reg[6] << 8 | reg[7]) >> 20);
+    *hdal_mb = (unsigned)(have >> 20);
+    return *dram_mb > *hdal_mb ? 0 : -1;
 }
 
 static int pools_init(void)
@@ -1682,6 +1730,11 @@ static int cap_make(int ch, int in)
      * 960x1080, 720P whole 1280x720 in one 1080N Mode) */
     unsigned w = g_cap_w, h = g_cap_h, fps;
     nvt_cap_input(in, &w, &h, &fps);
+    /* A picture over 1080N's (a whole 1080P12.5, 5M-N) shown at half its
+     * width, scaled by the capture: what a tile shows of it, in the
+     * live view's pools sized as 1080N's (nvt_cap_pools); the encoder
+     * takes it whole. */
+    if (nvt_cap_big() && (uint64_t)w * h > 960u * 1080u) w = ALIGN_CEIL(w / 2, 8);
     HD_VIDEOCAP_OUT co = { .dim = { w, h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
                            .frc = HD_VIDEO_FRC_RATIO(1, 1) };
     what = "videocap OUT";

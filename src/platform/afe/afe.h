@@ -91,6 +91,17 @@ typedef enum {
      * picture as cvbs_*_960h; detection reports those. */
     AFE_FMT_CVBS_NTSC_960H_4X,
     AFE_FMT_CVBS_PAL_960H_4X,
+    /* An AHD 1080P camera at half its rate ("NRT", 74.25 MHz on the wire,
+     * the rate of a 720P25), after A-CP's RT/NRT command (afe_coax_rate):
+     * the NVP6158/6168 driver's AHD20_1080P_12_5P_EX and _15P_EX. */
+    AFE_FMT_AHD_1080P12,        /* 1920x1080 at 12.5 fps */
+    AFE_FMT_AHD_1080P15,
+    /* Half-width pictures of the reduced-rate formats over 2M (the stock
+     * firmwares' "3M-N", "4M-N", "5M-N"): 148.5 MB/s halved into a 74.25
+     * MHz slot. */
+    AFE_FMT_AHD_3MN18,          /* 1024x1536 of ahd_3m18 */
+    AFE_FMT_AHD_4MN15,          /* 1280x1440 of ahd_4m15 */
+    AFE_FMT_AHD_5MN12,          /* 1296x1944 of ahd_5m12 */
     AFE_FMT_COUNT               /* at most 64: the caps masks are 64 bits */
 } afe_fmt_t;
 
@@ -119,6 +130,13 @@ afe_fmt_t afe_fmt_half(afe_fmt_t in);
  * signal, ovs > 1: cvbs_pal_960h_4x for cvbs_pal_960h); AFE_FMT_NONE when
  * it has none. */
 afe_fmt_t afe_fmt_wide(afe_fmt_t in);
+/* The same AHD camera at its other rate, the one A-CP's RT/NRT command
+ * switches it to (afe_coax_rate): 1080P25 <-> 1080P12.5, 1080P30 <->
+ * 1080P15, 3M25/30 <-> 3M18, 4M25/30 <-> 4M15, 5M20 <-> 5M12.5 (the
+ * real-time form of a reduced one: its 25 fps one where it has one);
+ * AFE_FMT_NONE for any other. *nrt (may be NULL): 1 when the twin is the
+ * reduced one. */
+afe_fmt_t afe_fmt_rate_twin(afe_fmt_t f, int *nrt);
 #define AFE_FMT_BIT(f) ((uint64_t)1 << (f))
 
 /* ---- the I2C bus ------------------------------------------------------------
@@ -443,6 +461,13 @@ int afe_coax_init(afe_dev_t *d, int in, int p);
  * it is not): about 0.15-0.25 s, the chip's pauses. AFE_EUNSUP when its
  * protocol lacks the command. */
 int afe_coax_send(afe_dev_t *d, int in, int cmd);
+/* Ask input `in`'s AHD camera over the coax for its reduced frame rate
+ * (`nrt` 1: 1080P12.5 for a 1080P25 one, afe_fmt_rate_twin) or its real
+ * time one (0), as the stock firmwares do to fit a camera into a Mode's
+ * slot: A-CP's RT/NRT command (about 0.3 s). The input must be set to
+ * the format the camera sends now. A camera that does not listen keeps
+ * its rate. AFE_EUNSUP: the chip or the format has no such command. */
+int afe_coax_rate(afe_dev_t *d, int in, int nrt);
 
 /* ---- the picture: per-input adjustments in the decoder ---------------------
  * Each NVP chip has, per input, a brightness (a signed DC offset of the

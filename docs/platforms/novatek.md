@@ -268,17 +268,71 @@ then grows the decoders' and the planes' pools into what is left.
 **The Mode** (`hal_mode.h`): the board's inputs, the formats a plan on
 its wired ports takes (on the MH: D1, 960H, 720N, 720P, 1080N, 1080P),
 hybrid rows with IP cameras beside them. Every input is used in every
-analog row (chmode's rule); the encoder's rate and the memory are not
-counted yet. A Mode's class is each input's budget, not its format: in
-one with slots (720N, 1080N) the cameras' own formats mix; in D1, 960H,
-720P and 1080P (no slots) every input takes the class, its kind its own.
+analog row (chmode's rule); the encoder's rate is not counted yet. A
+Mode's class is each input's budget, not its format: in one with slots
+(720N, 1080N, and the reduced-rate classes below) the cameras' own
+formats mix; in D1, 960H and 720P (no slots) every input takes the class,
+its kind its own.
+
+**Reduced-rate classes** (`afe_plan_reduced`, docs/afe.md "Plans"): a
+class whose real-time format fits no slot of the board's ports is planned
+at its cameras' reduced rate, every input kept, and the Mode shows that
+rate (`hal_mode_budget_t.analog_fps`). On the AHB8008R-LME-NVT (each
+NVP6168C's port B 4-mux at 297 MB/s: four 74.25 MHz slots) the Mode now
+offers, besides 1080N, 720P, 960H and 720N at 25 fps:
+
+| row | the plan's input | each slot | fps shown |
+|---|---|---|---|
+| 8x5M-N | AHD 5M12.5, halved (1296x1944) | 148.5 MB/s halved | 12 (12.5) |
+| 8x1080P | AHD 1080P12.5 (NTSC 15), whole (1920x1080) | 74.25 MB/s whole | 12 (12.5) |
+| 8x4M-N | AHD 4M15, halved (1280x1440) | 148.5 halved | 15 |
+| 8x3M-N | AHD 3M18, halved (1024x1536) | 148.5 halved | 18 |
+
+Each input still runs at its camera's format, fitted to its slot: in
+8x1080P a 1080P12.5 camera whole, a 1080P25 one halved (1080N), 720P
+whole, CVBS four times over. A camera at its other rate fills the slot
+better (a 1080P25 one at 12.5 fps is whole in 8x1080P and 5M-N; a 5M20 one
+fits no slot at all) is asked for it over the coax (A-CP's RT/NRT command,
+`afe_coax_rate`), once while it is plugged in, as the stock application
+switches AHD cameras ("2M RT to NRT", "3M 4M 5M RT to NRT" in its log
+strings). The pools for these pictures: the live view takes a picture
+over 1080N's at half its width (the capture scales it; what a tile
+shows), the encoder whole with one capture frame fewer, its references a
+frame each (the SDK's `DVR_8CH_max` layout: 3244 KiB ENC_REF blocks for
+1080P); with the live view at full width and the encoder's pools as
+1080N's, eight 1080P pictures needed 460 MB of the board's 382 MB of
+HDAL memory. The Mode checks each row's pools against the HDAL memory
+(`mmz_kb`: the pools at their least, the decoders' at x1), so a row that
+does not fit is not offered and a file's mode that does not fit falls back
+to the default instead of failing at start.
+
+**What the stock firmware offers.** Xiongmai's AHB80N DVR application
+(the V3 boards' image read here: AHB80N04R-MH-V3, AHB80N08R-LM-V3, NVP6158C
+and NVP6168C among its decoders) keeps its mode as `Analog-n<class>Chn`
+counts in `/mnt/mtd/Config/HvrMode` (classes 12M, 4K, 5M, 4K_N, 4M, 3M,
+5M_N, WUXGA, 4M_N, 1080P, 3M_N, 960P, 1080N, 720P, WSVGA, 960H, 720N, D1,
+HD1, CIF) and its rows per product in `LIBXMCAP_ProductCfg.json`
+(XMFV1001: a rotate per byte, no key). For the 8-input LM-V3 that file
+has 8x1080N (alone or with IP cameras: its `mode2`, 4MUX_DUAL_EDGE,
+pictures 1080N, 720P, 960H, D1) and 4x5M-N (`mode1`, 2MUX_DUAL_EDGE,
+pictures 5MN, 4MN, 3MN, 1080P): 5M-N, 4M-N, 3M-N and 1080P on half the
+inputs at full rate, 2-mux. vigil never offers fewer channels than inputs:
+it runs all eight at the cameras' reduced rate instead. The application
+has the NVP6168's AHD20_1080P_12_5P_EX / _15P_EX formats and the RT/NRT
+switching named above. Run under qemu-bench as the AHB80N08R-LME (Sofia
+model 0xF0, two NVP6168C) with a 5M-N mode in `HvrMode`, it set both
+chips' port B 4-mux with every slot halved (bank 1 0xC2/0xC3 = 0x98/0xBA,
+0xC8/0xC9 = 0x88, 0xCA = 0x22): all eight inputs at 5M-N in 74.25 MHz
+slots, the plan vigil makes for 8x5M-N. The LME's own product rows (the
+menu's full list) were not read.
 
 **Still to do**, in order: (3) recording through `hal_cap_start`'s access
 units checked end to end (written, but not run: qemu-bench here codes
 filler pictures, below); (4) `hal_cap_sub_start` (a second path through a
 videoproc at a quarter) and `hal_cap_jpeg` (a JPEG path of the same
-capture); (5) the Mode table's budgets for NA51068 (the encoder's pixels
-a second, the media memory per mode, which rows ran on a board).
+capture); (5) the Mode table's encoder budget for NA51068 (its pixels a
+second; the media memory per mode is counted now, which rows ran on a
+board).
 
 ## TV out (CVBS)
 
@@ -485,6 +539,20 @@ back to BNC 1:
 Not seen yet: 720P, TVI or CVI cameras, a camera unplugged and replaced
 while running, the second chip's inputs (CAM5-8: their capture paths do
 not start yet, `-10`, as before this change).
+
+Then Mode 8x1080P+16xIP (applied through `PUT /api/v1/system/mode`, a
+reboot): the Mode listed 8x5M-N, 8x1080P (both "at 12 fps"), 8x4M-N (15)
+and 8x3M-N (18) above 8x1080N; the plan AHD 1080P12.5, 4-mux on both
+edges at 297 MB/s; CAM3's camera kept sending 1080P25 after the RT/NRT
+command (the classifier stayed at 0x31, the command sent again by hand
+with vigild stopped changed nothing), so it ran halved in its slot,
+960x1080, beside CAM1's CVBS, both inputs' live view and encoder paths
+running (the capture's P0 and P1 counts alike, no error) and the
+snapshots showing both pictures. A whole 1080P12.5 picture, and the 5M-N,
+4M-N and 3M-N rows, have not run: no camera here sends those. Before the
+pools were cut down, the 1080P row needed 460 MB of the 382 MB of HDAL
+memory and vigild could not start; with the live view at full width the
+display's pool ran short and the live view stalled.
 
 ### NA51068 (qemu-bench)
 

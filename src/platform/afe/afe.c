@@ -79,6 +79,11 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
                                     AFE_SIG_CVBS, 1, AFE_FMT_CVBS_NTSC_960H_4X, 4 },
     [AFE_FMT_CVBS_PAL_960H_4X] = { "cvbs_pal_960h_4x", "960H", "CVBS PAL 960H", 960, 576, 25, 1,
                                    AFE_SIG_CVBS, 1, AFE_FMT_CVBS_PAL_960H_4X, 4 },
+    [AFE_FMT_AHD_1080P12] = AHD("ahd_1080p12", "1080P", "AHD 1080P12.5", 1920, 1080, 25, 2, AFE_FMT_AHD_1080P12),
+    [AFE_FMT_AHD_1080P15] = AHD("ahd_1080p15", "1080P", "AHD 1080P15", 1920, 1080, 15, 1, AFE_FMT_AHD_1080P15),
+    [AFE_FMT_AHD_3MN18] = AHD("ahd_3mn18", "3M-N", "AHD 3M-N18", 1024, 1536, 18, 1, AFE_FMT_AHD_3M18),
+    [AFE_FMT_AHD_4MN15] = AHD("ahd_4mn15", "4M-N", "AHD 4M-N15", 1280, 1440, 15, 1, AFE_FMT_AHD_4M15),
+    [AFE_FMT_AHD_5MN12] = AHD("ahd_5mn12", "5M-N", "AHD 5M-N12.5", 1296, 1944, 25, 2, AFE_FMT_AHD_5M12),
 };
 _Static_assert(AFE_FMT_COUNT <= 64, "afe_caps_t's format masks are 64 bits");
 
@@ -102,8 +107,28 @@ afe_fmt_t afe_fmt_half(afe_fmt_t in)
     case AFE_FMT_AHD_720P30: return AFE_FMT_AHD_720N30;
     case AFE_FMT_AHD_1080P25: return AFE_FMT_AHD_1080N25;
     case AFE_FMT_AHD_1080P30: return AFE_FMT_AHD_1080N30;
+    case AFE_FMT_AHD_3M18: return AFE_FMT_AHD_3MN18;
+    case AFE_FMT_AHD_4M15: return AFE_FMT_AHD_4MN15;
+    case AFE_FMT_AHD_5M12: return AFE_FMT_AHD_5MN12;
     default: return AFE_FMT_NONE;
     }
+}
+
+afe_fmt_t afe_fmt_rate_twin(afe_fmt_t f, int *nrt)
+{
+    static const afe_fmt_t k[][2] = {
+        { AFE_FMT_AHD_1080P25, AFE_FMT_AHD_1080P12 }, { AFE_FMT_AHD_1080P30, AFE_FMT_AHD_1080P15 },
+        { AFE_FMT_AHD_3M25, AFE_FMT_AHD_3M18 },       { AFE_FMT_AHD_3M30, AFE_FMT_AHD_3M18 },
+        { AFE_FMT_AHD_4M25, AFE_FMT_AHD_4M15 },       { AFE_FMT_AHD_4M30, AFE_FMT_AHD_4M15 },
+        { AFE_FMT_AHD_5M20, AFE_FMT_AHD_5M12 },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        for (int j = 0; j < 2; ++j)
+            if (k[i][j] == f) {
+                if (nrt) *nrt = !j;
+                return k[i][!j];
+            }
+    return AFE_FMT_NONE;
 }
 
 afe_fmt_t afe_fmt_wide(afe_fmt_t in)
@@ -799,6 +824,13 @@ int afe_coax_send(afe_dev_t *d, int in, int cmd)
         if (rc) return rc;
     }
     return d->drv->coax_send(d, in, d->coax[in], cmd);
+}
+
+int afe_coax_rate(afe_dev_t *d, int in, int nrt)
+{
+    if (!d || !d->drv || !d->caps || in < 0 || in >= d->caps->inputs) return AFE_EINVAL;
+    if (!d->drv->coax_rate) return AFE_EUNSUP;
+    return d->drv->coax_rate(d, in, !!nrt);
 }
 
 /* ---- picture adjustments ------------------------------------------------- */

@@ -1613,7 +1613,7 @@ static int mode_fmt(const cJSON *doc, const char *k, hal_fmt_t *out, char *why, 
     *out = HAL_FMT_NONE;
     if (!v) return 0;
     if (!cJSON_IsString(v) || (v->valuestring[0] && (*out = chmode_fmt_parse(v->valuestring)) == HAL_FMT_NONE)) {
-        snprintf(why, cap, "one of d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp, or \"\"");
+        snprintf(why, cap, "one of d1, 720n, 960h, 720p, 1080n, 3mn, 4mn, 1080p, 5mn, 3mp, 4mp, 5mp, or \"\"");
         return -1;
     }
     return 0;

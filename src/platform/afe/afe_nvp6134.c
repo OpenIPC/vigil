@@ -49,6 +49,13 @@ static int uni_rate(afe_fmt_t f)
     case AFE_FMT_AHD_4M25: case AFE_FMT_AHD_4M30: case AFE_FMT_AHD_5M20: case AFE_FMT_AHD_8M12:
     case AFE_FMT_AHD_8M15:
         return 297000;
+    /* AHD 1080P at half rate (the NVP6168's AHD20_1080P_12_5P_EX and
+     * _15P_EX): half the lines a second of 1080P25/30, 74.25 MB/s, what
+     * a 720P25/30 one sends: a whole 1080P picture in a 74.25 MHz slot.
+     * Xiongmai's AHB80N DVR application switches AHD 2M cameras to it
+     * over the coax ("2M RT to NRT" in its log strings). */
+    case AFE_FMT_AHD_1080P12: case AFE_FMT_AHD_1080P15:
+        return 74250;
     default: break;
     }
     /* an oversampled CVBS (the 6168's 2EX_Btype) at its samples' rate */

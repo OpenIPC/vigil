@@ -37,6 +37,8 @@ typedef struct {
 #define ROW(f, n) { f, nvp6168_seq_##n, &nvp6168_seq_##n##_len }
 /* The formats the 6168 EQ table has values for, by the driver's names:
  * AHD20_SD_H960_NT/PAL, AHD20_720P_25P/30P, AHD20_1080P_25P-60P,
+ * AHD20_1080P_12_5P_EX and _15P_EX (1080P at half rate, whole in a 74.25
+ * MHz slot),
  * AHD20_960P_25P/30P, AHD30_3M_18P/25P/30P, AHD30_4M_15P/25P/30P,
  * AHD30_5M_12_5P/20P, AHD30_8M_7_5P/12_5P/15P, TVI_HD (the "A" 720P) and
  * TVI_FHD, CVI_HD and CVI_FHD 25/30, and AHD20_SD_H960_2EX_Btype, the
@@ -48,6 +50,7 @@ static const fmt_row_t rows[] = {
     ROW(AFE_FMT_AHD_720P25, ahd_720p25), ROW(AFE_FMT_AHD_720P30, ahd_720p30),
     ROW(AFE_FMT_AHD_1080P25, ahd_1080p25), ROW(AFE_FMT_AHD_1080P30, ahd_1080p30),
     ROW(AFE_FMT_AHD_1080P50, ahd_1080p50), ROW(AFE_FMT_AHD_1080P60, ahd_1080p60),
+    ROW(AFE_FMT_AHD_1080P12, ahd_1080p12), ROW(AFE_FMT_AHD_1080P15, ahd_1080p15),
     ROW(AFE_FMT_AHD_960P25, ahd_960p25), ROW(AFE_FMT_AHD_960P30, ahd_960p30),
     ROW(AFE_FMT_AHD_3M18, ahd_3m18), ROW(AFE_FMT_AHD_3M25, ahd_3m25), ROW(AFE_FMT_AHD_3M30, ahd_3m30),
     ROW(AFE_FMT_AHD_4M15, ahd_4m15), ROW(AFE_FMT_AHD_4M25, ahd_4m25), ROW(AFE_FMT_AHD_4M30, ahd_4m30),
@@ -178,6 +181,8 @@ static afe_fmt_t classify(uint8_t code)
     case 0x36: return AFE_FMT_CVI_1080P25;
     case 0x38: return AFE_FMT_AHD_1080P60;
     case 0x39: return AFE_FMT_AHD_1080P50;
+    case 0x3C: return AFE_FMT_AHD_1080P15;
+    case 0x3D: return AFE_FMT_AHD_1080P12;
     case 0x40: return AFE_FMT_AHD_3M30;
     case 0x41: return AFE_FMT_AHD_3M25;
     case 0x42: return AFE_FMT_AHD_3M18;
@@ -193,6 +198,79 @@ static afe_fmt_t classify(uint8_t code)
     case 0xA1: return AFE_FMT_AHD_960P25;
     default: return AFE_FMT_NONE;
     }
+}
+
+/* ---- A-CP's RT/NRT command ------------------------------------------------
+ * The driver's nvp6158_coax_option_rt_nrt_mode_change_set (Rockchip's
+ * nvp6158_coax_protocol.c:1224-1324), after the coax transmitter's set-up
+ * for the format the channel has (nvp6158_coax_tx_init, :160-205, which
+ * nvp6168_set_chnmode runs; vigil's set-ups leave it out, so it is done
+ * here first). Bank 3 (channels 0, 1) or 4 (2, 3), +0x80 for the odd
+ * channel. The values per format are the driver's coax table at distance
+ * 0 (nvp6158_coax_table.h, nvp6158_coax_init_lists), for the AHD formats
+ * a camera switches between (afe_fmt_rate_twin). */
+typedef struct {
+    afe_fmt_t fmt;
+    uint8_t   baud, line_pos0, line_count, line_count_max, sync_pos0, sync_pos1;
+} coax_tx_t;
+
+/* tx_pel_baud, tx_line_pos1, the pel line positions, tx_even and
+ * tx_zero_length are 0, tx_mode 0x10, rx_src 0x01 and rx_slice_lev 0x80
+ * for every one of them. */
+static const coax_tx_t k_coax_tx[] = {
+    { AFE_FMT_AHD_1080P25, 0x26, 0x0D, 0x03, 0x08, 0xA0, 0x01 },
+    { AFE_FMT_AHD_1080P30, 0x26, 0x0E, 0x03, 0x08, 0xA0, 0x01 },
+    { AFE_FMT_AHD_1080P12, 0x26, 0x0D, 0x03, 0x08, 0xA0, 0x01 },
+    { AFE_FMT_AHD_1080P15, 0x26, 0x0E, 0x03, 0x08, 0xA0, 0x01 },
+    { AFE_FMT_AHD_3M18, 0x33, 0x0E, 0x03, 0x07, 0x30, 0x01 },
+    { AFE_FMT_AHD_3M25, 0x33, 0x0E, 0x03, 0x07, 0xA0, 0x01 },
+    { AFE_FMT_AHD_3M30, 0x33, 0x0E, 0x03, 0x07, 0xA0, 0x01 },
+    { AFE_FMT_AHD_4M15, 0x2F, 0x0E, 0x07, 0x07, 0x10, 0x02 },
+    { AFE_FMT_AHD_4M25, 0x2E, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
+    { AFE_FMT_AHD_4M30, 0x2E, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
+    { AFE_FMT_AHD_5M12, 0x2F, 0x0E, 0x07, 0x07, 0x80, 0x01 },
+    { AFE_FMT_AHD_5M20, 0x2F, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
+};
+
+static int coax_rate(afe_dev_t *d, int ch, int nrt)
+{
+    const coax_tx_t *t = NULL;
+    for (unsigned i = 0; i < sizeof k_coax_tx / sizeof k_coax_tx[0]; ++i)
+        if (k_coax_tx[i].fmt == d->fmt[ch]) t = &k_coax_tx[i];
+    if (!t) return AFE_EUNSUP;
+    /* the driver's "3M Upper Format" (3M, 4M and 5M): its command on
+     * lines 7 and 8, else 3 and 4 */
+    int big = afe_fmt_info(d->fmt[ch])->w >= 2048;
+    uint8_t bk = (uint8_t)(3 + ch / 2), o = (uint8_t)(ch & 1 ? 0x80 : 0x00), line;
+    int rc;
+    /* nvp6158_coax_tx_init: the channel's MPP to its coax, the receiver's
+     * window, source and slice level, then the transmitter */
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xA8 + ch), (uint8_t)(0x08 + ch))) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2F, 0x00)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x30, 0xE0)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x31, 0x43)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x32, 0xA2)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7C, 0x01)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7D, 0x80)))
+        return rc;
+    const uint8_t tx[][2] = {
+        { 0x00, t->baud }, { 0x02, 0x00 }, { 0x03, t->line_pos0 }, { 0x04, 0x00 }, { 0x05, t->line_count },
+        { 0x07, 0x00 }, { 0x08, 0x00 }, { 0x0A, t->line_count_max }, { 0x0B, 0x10 }, { 0x0D, t->sync_pos0 },
+        { 0x0E, t->sync_pos1 }, { 0x2F, 0x00 }, { 0x0C, 0x00 },
+    };
+    for (unsigned i = 0; i < sizeof tx / sizeof tx[0]; ++i)
+        if ((rc = nvp_wr(d, bk, (uint8_t)(tx[i][0] + o), tx[i][1]))) return rc;
+    /* the command: register write 0x60, output 0xB1, RT 0 or NRT 1; the
+     * trigger for 300 ms, a reset, and the line count back */
+    if ((rc = nvp_rd(d, bk, (uint8_t)(0x05 + o), &line)) ||
+        (rc = nvp_wr(d, bk, (uint8_t)(0x05 + o), big ? 0x07 : 0x03)) ||
+        (rc = nvp_wr(d, bk, (uint8_t)(0x0A + o), big ? 0x08 : 0x04)))
+        return rc;
+    const uint8_t cmd[8] = { 0x60, 0xB1, (uint8_t)(nrt ? 0x01 : 0x00), 0, 0, 0, 0, 0 };
+    for (int i = 0; i < 8; ++i)
+        if ((rc = nvp_wr(d, bk, (uint8_t)(0x10 + i + o), cmd[i]))) return rc;
+    if ((rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x08))) return rc;
+    nvp_sleep(d, 300);
+    if ((rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x10)) || (rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x00)))
+        return rc;
+    return nvp_wr(d, bk, (uint8_t)(0x05 + o), line);
 }
 
 /* NOVID (0:0xA8) and H_LOCK (0:0xE2), the NVP6158C's status registers,
@@ -218,7 +296,8 @@ static int detect(afe_dev_t *d, int in, afe_status_t *st)
 #define FMTS (B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_CVBS_NTSC_960H_4X) | \
               B(AFE_FMT_CVBS_PAL_960H_4X) | B(AFE_FMT_AHD_720P25) | \
               B(AFE_FMT_AHD_720P30) | B(AFE_FMT_AHD_1080P25) | B(AFE_FMT_AHD_1080P30) | \
-              B(AFE_FMT_AHD_1080P50) | B(AFE_FMT_AHD_1080P60) | B(AFE_FMT_AHD_960P25) | \
+              B(AFE_FMT_AHD_1080P50) | B(AFE_FMT_AHD_1080P60) | B(AFE_FMT_AHD_1080P12) | \
+              B(AFE_FMT_AHD_1080P15) | B(AFE_FMT_AHD_960P25) | \
               B(AFE_FMT_AHD_960P30) | B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_3M25) | B(AFE_FMT_AHD_3M30) | \
               B(AFE_FMT_AHD_4M15) | B(AFE_FMT_AHD_4M25) | B(AFE_FMT_AHD_4M30) | B(AFE_FMT_AHD_5M12) | \
               B(AFE_FMT_AHD_5M20) | B(AFE_FMT_AHD_8M7) | B(AFE_FMT_AHD_8M12) | B(AFE_FMT_AHD_8M15) | \
@@ -275,10 +354,12 @@ const afe_driver_t afe_nvp6168c = {
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
+    .coax_rate = coax_rate,
 };
 const afe_driver_t afe_nvp6168 = {
     .chip = AFE_CHIP_NVP6168, .id_bank = 0, .dev_id = 0xC1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
+    .coax_rate = coax_rate,
 };

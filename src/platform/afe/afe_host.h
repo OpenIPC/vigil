@@ -54,6 +54,11 @@ void afe_host_port_delay(int step);
  * (afe_port_cfg_t.split_edges). Before afe_host_bringup. */
 void afe_host_split_edges(int on);
 
+/* Plans (afe_host_plan, afe_host_bringup) at a class's reduced rate
+ * where its real-time one has none (afe_plan_reduced): the platform's
+ * Mode shows that rate (hal_mode_budget_t.analog_fps). Before either. */
+void afe_host_reduced(int on);
+
 /* The signal thread (video loss once a second, the format every few
  * seconds) on, and off with the inputs forgotten. */
 void afe_host_signal_start(void);

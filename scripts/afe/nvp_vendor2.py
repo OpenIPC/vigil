@@ -143,6 +143,10 @@ OURS_6168 = [
     ('ahd_720p30', 'AHD20_720P_30P'), ('ahd_720p25', 'AHD20_720P_25P'),
     ('ahd_1080p30', 'AHD20_1080P_30P'), ('ahd_1080p25', 'AHD20_1080P_25P'),
     ('ahd_1080p60', 'AHD20_1080P_60P'), ('ahd_1080p50', 'AHD20_1080P_50P'),
+    # AHD 1080P at half rate ("NRT", 74.25 MHz), what an AHD camera sends
+    # after the A-CP RT/NRT command (nvp6158_coax_option_rt_nrt_mode_change_set):
+    # whole in a 74.25 MHz slot of a 4-mux port
+    ('ahd_1080p15', 'AHD20_1080P_15P_EX'), ('ahd_1080p12', 'AHD20_1080P_12_5P_EX'),
     ('ahd_960p30', 'AHD20_960P_30P'), ('ahd_960p25', 'AHD20_960P_25P'),
     ('ahd_3m18', 'AHD30_3M_18P'), ('ahd_3m25', 'AHD30_3M_25P'), ('ahd_3m30', 'AHD30_3M_30P'),
     ('ahd_4m15', 'AHD30_4M_15P'), ('ahd_4m25', 'AHD30_4M_25P'), ('ahd_4m30', 'AHD30_4M_30P'),

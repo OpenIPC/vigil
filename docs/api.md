@@ -2020,7 +2020,9 @@ its encoder's and decoder's pixel rates, its channels, its media memory)
 and vigild offers every mode that fits ([architecture.md](architecture.md#mode-and-capabilities)).
 A mode's id is its parts: `4x720p`, `4x960h+2xip1080p`, `2x1080p+1xip4mp`;
 an NVR's is a channel count, `8xip`. Formats: `d1`, `720n`, `960h`,
-`720p`, `1080n`, `1080p`, `3mp`, `4mp`, `5mp`.
+`720p`, `1080n`, `3mn`, `4mn`, `1080p`, `5mn`, `3mp`, `4mp`, `5mp`
+(`3mn`, `4mn`, `5mn`: the half-width 3M-N, 4M-N and 5M-N pictures of a
+DVR's 3MP, 4MP and 5MP cameras).
 
 Analog inputs are always the first channels (CAM1.., `protocol: capture`,
 `channel` 0..), the IP cameras after them. A new analog count moves the IP
@@ -2061,8 +2063,11 @@ channels).
 ```
 
 `fps`: the frame rate the mode's analog inputs are encoded at, 25, or less
-where the encoder does not take every input at 25 (`name` then says so:
-"8x1080N at 15 fps"; the `id` does not); 0 without analog inputs. A DVR's
+where the encoder does not take every input at 25, or where the board's
+decoder chips carry the class only at the cameras' reduced rate (AHD
+1080P at 12.5 fps in a 74.25 MHz slot, 5M-N at 12.5: whole frames, so 12)
+(`name` then says so: "8x1080N at 15 fps", "8x1080P + 16xIP at 12 fps";
+the `id` does not); 0 without analog inputs. A DVR's
 modes always have all its analog inputs, or none and at least as many IP
 cameras. `chosen`: false while no mode was chosen (the platform's own). `refused`
 (with it): the file's mode does not fit this platform (another board's
