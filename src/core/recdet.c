@@ -24,6 +24,9 @@
 #define LOOKS_KEPT   64
 #define RETRY_S      30             /* a decoder that failed is tried again after */
 #define TAPS_EVERY_MS 1000
+/* what the engine can do asked again: a face model copied into the models
+ * directory after the start is used without a restart (a few stat calls) */
+#define CAPS_EVERY_MS 5000
 
 typedef struct {
     uint8_t         *data;
@@ -338,7 +341,7 @@ static void load_sample(long long now)
 static void *worker(void *arg)
 {
     (void)arg;
-    long long last = now_ms(), taps_at = 0;
+    long long last = now_ms(), taps_at = 0, caps_at = last;
     for (;;) {
         pthread_mutex_lock(&g_lock);
         int stop = g_stop;
@@ -348,6 +351,14 @@ static void *worker(void *arg)
         if (now - taps_at >= TAPS_EVERY_MS) {
             taps_reconcile();
             taps_at = now;
+        }
+        if (now - caps_at >= CAPS_EVERY_MS) {
+            hal_det_caps_t k;
+            hal_det_caps(&k);
+            pthread_mutex_lock(&g_lock);
+            g_caps = k;
+            pthread_mutex_unlock(&g_lock);
+            caps_at = now;
         }
         load_sample(now);
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) feed(ch);
