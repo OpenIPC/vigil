@@ -457,6 +457,11 @@ static void test_6168_mixed(void)
           "8x1080N: 4-mux on both edges, 74.25 MHz slots (%d-mux, %u, %u)", p.mux, p.slot_khz, p.rate_khz);
     int failed = -1;
     CHECK(afe_plan_apply(d, n, &p, &failed) == 0, "plan applied");
+    /* Only the plan's port on: each chip's port 1 (vigil's 0), clock and
+     * data, port 2 off (the stock firmware's 0xCA = 0x22: on this board a
+     * chip's port 2 shares the pad of the other chip's port 1). */
+    CHECK(now(0x30, 1, 0xCA) == 0x22 && now(0x31, 1, 0xCA) == 0x22, "ports used only: 0x%02X 0x%02X",
+          now(0x30, 1, 0xCA), now(0x31, 1, 0xCA));
     unsigned px = 960 * 1088;           /* the plan's picture, 16-aligned */
     afe_dev_t *c0 = &d[0];
     CHECK(afe_fit(c0, 0, AFE_FMT_AHD_1080P25, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P25,

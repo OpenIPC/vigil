@@ -156,6 +156,23 @@ static int set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
     return nvp_uni_port_sel(d, d->caps->ports == 2 ? port + 1 : port, cfg, dry, prof);
 }
 
+/* VCLK_x_EN / VDO_x_EN (bank 1 0xCA) of the ports the plan set up only,
+ * at the chips' own port numbers (set_port's). The driver's init turns all
+ * four on (0xFF) and nothing turns one off. On an AHB8008R-LME-NVT each
+ * chip's second port (the 6168C's port 2) shares the next XCAP pad with the
+ * other chip's first: chip 0's port 2 driving XCAP 1 left chip 1's
+ * inputs no frame (the capture measured a few lines of random length a
+ * frame) until it was off, as the stock firmware leaves it (0xCA = 0x22). */
+static int ports_only(afe_dev_t *d)
+{
+    uint8_t en = 0;
+    for (int p = 0; p < d->caps->ports; ++p) {
+        int psel = d->caps->ports == 2 ? p + 1 : p;
+        if (d->ports_set & (1u << p)) en |= (uint8_t)((0x10 << psel) | (0x01 << psel));
+    }
+    return nvp_wr(d, 1, 0xCA, en);     /* 0: a chip the plan does not use, all off */
+}
+
 /* The raptor4 VFC table (nvp6158_arrVfcType_raptor4, auto_detect.c:92-131),
  * read at bank 5+ch 0xF0 (nvp6168_video_input_vfc_read, :442-446). It
  * names the wide sampling modes (SD 2EX_Btype, 720P EX_Btype, TVI/CVI HD
@@ -352,14 +369,14 @@ static const afe_caps_t caps_4 = {
 const afe_driver_t afe_nvp6168c = {
     .chip = AFE_CHIP_NVP6168C, .id_bank = 0, .dev_id = 0xC0, .caps = &caps_c,
     .init = init, .set_inputs = set_inputs,
-    .set_port = set_port, .port_rate = port_rate,
+    .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
     .coax_rate = coax_rate,
 };
 const afe_driver_t afe_nvp6168 = {
     .chip = AFE_CHIP_NVP6168, .id_bank = 0, .dev_id = 0xC1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
-    .set_port = set_port, .port_rate = port_rate,
+    .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
     .coax_rate = coax_rate,
 };

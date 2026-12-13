@@ -1202,8 +1202,13 @@ are in the drivers but not driven here.
   0, so it makes no difference.
 - **NVP6168 plain modes** (above, "P"): written as the table has them.
 - **NVP6168C 1:0xCA.** The system init writes 0x66 ("ONLY HAS 2 PORTS"),
-  the NVP6168 block right after 0xFF on both parts; vigil does the same
-  and `afe_set_port` sets the bits of the ports it uses.
+  the NVP6168 block right after 0xFF on both parts, and nothing turns a
+  port off; vigil writes the same, `afe_set_port` sets the bits of the
+  ports it uses, and after a plan only those stay on (`ports_only`, at
+  the chip's own port numbers), as the AHB8008R-LME-NVT's stock
+  application leaves them (0x22): there a chip's port 2 shares a pad with
+  the other chip's port 1, and left on it made the other chip's inputs
+  unreadable (docs/platforms/novatek.md).
 - **NVP6188 0xD0/0xD3.** The driver takes both IDs and sets them up
   alike; no source says how they differ. It is sold as a 4K receiver, but
   no source has its 3M-8M set-up: only 960H, 720P, 960P, 1080P (and
