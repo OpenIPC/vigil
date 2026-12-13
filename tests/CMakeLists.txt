@@ -31,6 +31,10 @@ if(NOT WIN32)
   target_link_libraries(test_lpr PRIVATE vigil_lpr)
   add_test(NAME lpr COMMAND test_lpr)
 endif()
+# The motion gate before a detection look, on made-up pictures.
+add_executable(test_mgate test_mgate.c)
+target_link_libraries(test_mgate PRIVATE vigil_motion)
+add_test(NAME mgate COMMAND test_mgate)
 # The analog front end: the decoder chips' drivers on a fake I2C bus.
 add_executable(test_afe test_afe.c)
 target_link_libraries(test_afe PRIVATE vigil_afe)
