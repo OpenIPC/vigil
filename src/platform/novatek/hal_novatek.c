@@ -2151,6 +2151,13 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
     send_unlock(ch);
     if (rc == 0 && nvt_cap_enc_start(in, cb, user) < 0) {
         cap_stop(in);
+        /* refused for CAP_REFUSE_MS as a live view that failed is: each
+         * try made the live view and took it down, and every window blinked */
+        pthread_mutex_lock(&g_lock);
+        g_in[in].failed_ms = now_ms();
+        pthread_mutex_unlock(&g_lock);
+        fprintf(stderr, "novatek: input %d: tried again in %d min, or when its camera changes\n", in + 1,
+                CAP_REFUSE_MS / 60000);
         rc = -1;
     }
     pthread_mutex_unlock(&g_cap_mu);
