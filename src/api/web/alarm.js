@@ -31,8 +31,9 @@
   const SYS_SOURCES = ['camera_offline', 'disk_full', 'disk_error', 'disk_warning', 'no_disk', 'raid_degraded', 'nas_lost',
     'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
   // What the recorder finds itself (plates only where the engine reads them).
-  const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_plate'];
-  const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: what a camera is looked for
+  // what the recorder finds itself (faces and plates only where the board has them), as the screen's k_rec_sources
+  const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_face', 'rec_plate'];
+  const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: made of the network's classes
   const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)'], ['motion', 'With motion']];
   const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
   const EV_MODES = [['auto', 'Auto'], ['netip', 'NETIP'], ['onvif', 'ONVIF'], ['off', 'Off'], ['majestic', 'majestic']];
@@ -195,7 +196,10 @@
       for (const f of sec.fields) def[f.key] = f.default;
       const fresh = (src, camera) => Object.assign({}, def, { source: src, camera });
       const srcs = system ? SYS_SOURCES
-        : rec ? REC_SOURCES.filter((x) => x !== 'rec_plate' || (recSt.kinds || []).includes('plate')) : CAM_SOURCES;
+        : rec ? REC_SOURCES.filter((x) => (x !== 'rec_plate' || (recSt.kinds || []).includes('plate')) &&
+          (x !== 'rec_face' || (recSt.kinds || []).includes('face'))) : CAM_SOURCES;
+      // a camera's switches in the Cameras table: person, vehicle, animal, and face where the board looks for faces
+      const recSwitches = rec ? REC_SOURCES.slice(0, (recSt.kinds || []).includes('face') ? 4 : 3) : [];
       let cam = 0, edit = -1, made = false, from = null;
       const camsOn = ch.cams.map((c, k) => (c.protocol ? k : -1)).filter((k) => k >= 0);
 
@@ -236,6 +240,10 @@
           'as that camera\'s events: recorded, searched and shown like the camera\'s own. A camera is looked at for the kinds switched on ' +
           'for it, and only while one is: switching one on makes it look (at Normal), the last one off stops it. Each kind\'s rule (Edit) ' +
           'says what its events do. The engine is shared: when the cameras ask for more than it has, each gets its share.'));
+        if ((recSt.kinds || []).includes('face'))
+          pane.appendChild(h('p.muted', 'Face: the top of each person found is looked at again for a face, so a camera with Face on is ' +
+            'looked at for people even with Person off (people are then not reported). Each face event keeps the frame and the face\'s ' +
+            'crop in the event images (AI). Faces cost engine time only while there are people in view.'));
       } else pane.appendChild(h('p.muted', system
         ? 'The recorder\'s own alarms. Video loss is a camera\'s (Camera events): the camera\'s report, or a stream with no picture for 3 s. ' +
           'Disk health warning: SMART\'s early signs of a failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: ' +
@@ -264,7 +272,7 @@
       }
       // ---- Recorder events: the cameras, as the screen's (ui_alarm.c) ----
       // What camera k (0-based) is looked for: the kinds whose rule in force is on.
-      const kindsOf = (k) => REC_SOURCES.slice(0, 3).filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
+      const kindsOf = (k) => recSwitches.filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
       // Looking follows the switches, as vigild keeps it (recdet_sync).
       function rateFollow() {
         for (const k of camsOn) {
@@ -294,12 +302,12 @@
         rateFollow();
         camsList.textContent = '';
         for (const k in nowCells) delete nowCells[k];
-        const kindNames = REC_SOURCES.slice(0, 3).map((src) => label(src).replace(' (recorder)', ''));
+        const kindNames = recSwitches.map((src) => label(src).replace(' (recorder)', ''));
         camsList.appendChild(h('h4', 'Cameras'));
         camsList.appendChild(h('div.scroll', h('table.t.cams', h('thead', h('tr', ['Camera'].concat(kindNames, ['Looks', 'Sensitivity', 'Now']).map((x) => h('th', x)))),
           h('tbody', camsOn.filter((k) => k < rd.length).map((k) => {
             const on = kindsOf(k);
-            const sws = REC_SOURCES.slice(0, 3).map((src) => {
+            const sws = recSwitches.map((src) => {
               const sw = h('input', { type: 'checkbox' });
               sw.checked = on.includes(src);
               sw.onchange = () => {

@@ -211,7 +211,7 @@ typedef struct {
 
 /* The recorder's own detection (Alarm > Recorder events; recdet.h): what
  * the board can look for and how busy its engine is. */
-enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8 };
+enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8, UI_DET_FACE = 16 };
 typedef struct {
     unsigned kinds;                 /* UI_DET_*; 0: no engine, nothing to show */
     int      planned_pct, planned_min_pct;  /* the engine asked for by the settings (motion: at its most / least) */

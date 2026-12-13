@@ -1,11 +1,12 @@
 # Recorder detection
 
 On a board with a neural-network engine, the recorder looks at the cameras
-itself and reports people, vehicles and animals as if the camera had said so.
+itself and reports people, vehicles and animals (and faces on the people,
+where the board has the face model) as if the camera had said so.
 This is for cameras that detect nothing on their own, or detect it badly. The
 settings are on **Alarm > Recorder events** ([ui.md](ui.md#alarm)), the web's
 page of the same name, and in the configuration: Recorder events' rules
-(`alarm_rules`, `rec_human`, `rec_vehicle`, `rec_animal`) and per camera
+(`alarm_rules`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`) and per camera
 `cameras[].rec_detect`, `rec_sensitivity`, `rec_ignore` ([api.md](api.md)).
 
 ## What it looks for
@@ -13,7 +14,8 @@ page of the same name, and in the configuration: Recorder events' rules
 The switches are the truth. A camera is looked at for exactly the kinds
 whose rule in force for it (the camera's own, else every camera's) is
 enabled: Person (`rec_human`), Vehicle (`rec_vehicle`), Animal
-(`rec_animal`). Only those kinds are asked of the engine (`hal_det_look`'s
+(`rec_animal`), and Face (`rec_face`) where the board has the face model
+([Faces](#faces)). Only those kinds are asked of the engine (`hal_det_look`'s
 `kinds`), so a camera with only Person on reports no vehicles. A rule's
 actions stay its own, inside the kind, as Camera events' are.
 
@@ -26,7 +28,8 @@ the configuration store, so the screen, the web and the API alike):
 - its last kind switched off makes it `off`;
 - `rec_detect: off` written while kinds are on switches them off (the
   camera's own rules, disabled);
-- a rate written for a camera with no kind on switches all three on;
+- a rate written for a camera with no kind on switches Person, Vehicle and
+  Animal on (not Face: it costs engine time of its own);
 - any other rate stays the one chosen.
 
 A whole configuration (an import, a whole document) and a file loaded are
@@ -81,11 +84,55 @@ classes, such as plates, has nothing to tick.
   `CHANNEL_EVENT_HOLD` (5 s), so a person standing there is one event, not
   four a second.
 - **The rules are separate.** The alarm engine sends these events to their own
-  sources, `rec_human`, `rec_vehicle` and `rec_animal` (`rec_plate` is
-  reserved for plates read by the recorder). So Recorder events' rules arm and
+  sources, `rec_human`, `rec_vehicle`, `rec_animal` and `rec_face`
+  (`rec_plate` is reserved for plates read by the recorder). So Recorder events' rules arm and
   act independently of Camera events'. A rule outside its armed hours still
   has its kind looked for: the events are shown and listed, the actions not
   run.
+
+## Faces
+
+Where the board has OpenIPC/nvtnpu-models' face detector (YuNet,
+`yunet-160x160.nvtm`, found as every model is: [Models](#models)), Face is
+a fourth kind: a second stage on the people a look finds.
+
+- **What it looks at:** the top of each person's box, a square as wide as
+  the person (at least a third and at most all of its height), from a
+  twentieth of that above the box (`yunet_head_crop`, the square the model
+  was calibrated and checked on), scaled to 160x160. The biggest persons
+  first, four a look at most; a person shorter than 48 pixels of the
+  decoded picture is left out (its face would be a few pixels).
+- **Face needs Person looked for.** A camera with Face on is looked at for
+  people whatever its Person switch says; with Person off, the people are
+  not reported, only their faces. Switching Face on for a camera that does
+  not look makes it look (at `normal`), as any kind does.
+- **How sure:** the face network's own score, apart from the person's:
+  `rec_sensitivity` `low` 75, `normal` 60, `high` 50 (nvtnpu-models checks
+  the int8 build against FP32 at 0.6).
+- **The event** is the camera's `face` (origin `recorder`, detail
+  "face 88%"), recorded, searched and shown as a camera's, and goes to
+  `rec_face`'s rule.
+- **Its pictures:** the frame the detector looked at (640x384) and the
+  face's crop (160x160), kept in the event images as a camera's AI
+  pictures are (kind `face`, the face's box in the frame, detector
+  `recorder`; [recording.md](recording.md), "Event images"): one face a
+  camera every 5 s at most, the best of its look.
+- **Its cost** is in the look's (the engine's load counts it): about 1.6 ms
+  of CNN a person on an NT98332, plus NUE2 and the scaler; only while
+  there are people in view. The settings' plan counts every look of a
+  Face camera as if it had people in it (`face_us`, measured as it runs).
+
+The whole-frame model (`yunet-320x192.nvtm`) is not run. A face large
+enough to be worth an event image belongs to a person the detector finds
+on the same picture, and the second stage costs engine time only for the
+people there are, where the whole frame would cost 3.6 ms on every look of
+every camera with Face on, on an engine the cameras already share.
+
+`src/core/yunet.c` decodes the network's twelve int16 maps (per stride 8,
+16, 32: the face and objectness logits, the box, five landmarks; each
+tensor's scale from the model file's table) and runs NMS (0.3), as
+nvtnpu-models' reference decode (`scripts/yunet_eval.py`) does; the unit
+tests check it against that decode on the model's real outputs.
 
 ## The engine's load
 
@@ -112,6 +159,7 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 | Platform | Engine | Network | A look | Verified |
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
+| | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
 
 Novatek's details (the decoders, the scaler, NUE2, the memory) are in
 [platforms/novatek.md](platforms/novatek.md#recorder-detection).

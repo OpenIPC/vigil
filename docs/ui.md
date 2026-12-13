@@ -1546,8 +1546,8 @@ laid out as Camera events:
   at Normal (over 100 %: each camera gets its share, fewer looks than set).
 - **The camera row:** the channel picker (All, or a channel), as Camera
   events'.
-- **The rows:** Person, Vehicle and Animal (Licence plate where the engine
-  reads plates), each with Detect, the rule in force and what it does, and the
+- **The rows:** Person, Vehicle and Animal (Face where the board has the
+  face model, Licence plate where the engine reads plates), each with Detect, the rule in force and what it does, and the
   same editor. These are rules of their own (`rec_human`, ...), apart from
   Camera events' Human and Vehicle, though the events are the camera's.
   Detect is the rule's Enabled, and it is what the recorder looks for: a
@@ -1560,8 +1560,10 @@ laid out as Camera events:
   (ticking one ticks it for every camera). One stays ticked at least: to
   report none, the kind is switched off. Unticked classes are
   `cameras[].rec_ignore`. Person, one class, has none.
-- **Cameras:** every camera, its Person, Vehicle and Animal switches (its own
-  rule, made from the one in force when switched), how often it looks
+- **Cameras:** every camera, its Person, Vehicle and Animal switches, and
+  Face where the board has the face model (its own rule, made from the one
+  in force when switched; Face looks for people too, reported only with
+  Person on: [detection.md](detection.md#faces)), how often it looks
   (Low 1/s, Normal 4/s, High 8/s, With motion: `cameras[].rec_detect`; Off,
   with no drop-down, while no kind is on), its Sensitivity
   (`rec_sensitivity`) and what it gets now by the settings saved ("3.9 of 4

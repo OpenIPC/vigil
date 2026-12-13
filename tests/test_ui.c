@@ -9003,14 +9003,14 @@ static void test_alarm_pages(void)
     nav_to("System alarms");
     setenv("VIGIL_FAKE_DETECT", "1", 1);
     nav_to("Recorder events");
-    CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && !find("Motion", 0) &&
-              !find("Plate read", 0) && find("Engine:", 1),
-          "Recorder events: the engine's bar and the recorder's kinds only (no plates on this engine)");
+    CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && find("Face", 0) && !find("Motion", 0) &&
+              !find("Plate read", 0) && find("Engine:", 1) && find("looked at again for a face", 1),
+          "Recorder events: the engine's bar and the recorder's kinds only (faces, no plates on this engine)");
     /* Every camera in the table, its rate beside its switches: none on,
      * Looks Off (no drop-down) and its Sensitivity. */
     lv_obj_t *r1 = row_with("CAM1"), *r2 = row_with("CAM2");
     CHECK(r1 && r2 && find("Looks", 0) && find("Sensitivity", 0) && find_nth(r1, "Off", 0) &&
-              lv_obj_get_child_count(r1) == 7 && first_of(r1, &lv_dropdown_class) &&
+              lv_obj_get_child_count(r1) == 8 && first_of(r1, &lv_dropdown_class) &&
               lv_dropdown_get_selected(first_of(r1, &lv_dropdown_class)) == 1,
           "the cameras' table: CAM1 looks for nothing (Off), its sensitivity Normal");
     /* CAM1 picked, its Person switched on: it looks, at Normal */
@@ -9049,6 +9049,18 @@ static void test_alarm_pages(void)
         lv_dropdown_set_selected(rate2, 2);
         lv_obj_send_event(rate2, LV_EVENT_VALUE_CHANGED, NULL);
     }
+    /* CAM3's Face, switched on in the table: it looks, at Normal */
+    lv_obj_t *r3 = row_with("CAM3"), *sw3 = NULL;
+    for (uint32_t i = 0, n = 0; r3 && i < lv_obj_get_child_count(r3); ++i) {
+        lv_obj_t *w = first_of(lv_obj_get_child(r3, (int32_t)i), &lv_switch_class);
+        if (w && n++ == 3) sw3 = w;
+    }
+    CHECK(sw3 && !lv_obj_has_state(sw3, LV_STATE_CHECKED), "CAM3's Face switch, the fourth, off");
+    set_switch(sw3, 1);
+    run(100);
+    r3 = row_with("CAM3");
+    lv_obj_t *rate3 = r3 ? first_of(r3, &lv_dropdown_class) : NULL;
+    CHECK(rate3 && lv_dropdown_get_selected(rate3) == 1, "CAM3's Face on: it looks, Normal (4/s)");
     run(1100);
     shot("alarm_recorder");
     click_text(SAVE);
@@ -9065,6 +9077,11 @@ static void test_alarm_pages(void)
     }
     CHECK(ra >= 0 && c.alarm_rule[ra].camera == 2 && c.alarm_rule[ra].enabled, "CAM2's animal rule, on");
     CHECK(rh >= 0 && c.alarm_rule[rh].camera == 1 && c.alarm_rule[rh].enabled, "the recorder's person rule, armed");
+    int rf = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "rec_face")) rf = i;
+    CHECK(rf >= 0 && c.alarm_rule[rf].camera == 3 && c.alarm_rule[rf].enabled && !strcmp(c.cameras[2].rec_detect, "normal"),
+          "CAM3's face rule, on; CAM3 looked at, normal (%s)", c.cameras[2].rec_detect);
     /* CAM1's last kind off: it does not look any more */
     set_switch(switch_in_row("Person"), 0);
     run(100);
@@ -9183,9 +9200,9 @@ static void test_alarm_pages(void)
     click_text(SAVE);
     run(100);
     config_get(&c);
-    /* after tamper, the recorder's person (CAM1) and animal (CAM2) */
-    CHECK(c.n_alarm_rules == 5 && !strcmp(c.alarm_rule[4].source, "disk_full") && c.alarm_rule[4].buzzer &&
-              c.alarm_rule[4].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
+    /* after tamper, the recorder's person (CAM1), animal (CAM2) and face (CAM3) */
+    CHECK(c.n_alarm_rules == 6 && !strcmp(c.alarm_rule[5].source, "disk_full") && c.alarm_rule[5].buzzer &&
+              c.alarm_rule[5].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");

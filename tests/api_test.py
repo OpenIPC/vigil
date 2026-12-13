@@ -964,6 +964,22 @@ def main():
         st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
         cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
         check(st == 200 and cam0.get("rec_detect") == "off", "its last kind off: not looked at (%s)" % cam0.get("rec_detect"))
+        # Face, a kind like the others (a second stage on the people found):
+        # switched on alone, the camera looks; a rate written alone switches
+        # person, vehicle and animal on, not Face
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0 + [{"source": "rec_face", "camera": 1}])
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "normal", "Face switched on for CAM1: it looks, normal (%s %s)"
+              % (st, cam0.get("rec_detect")))
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="low")])
+        srcs = sorted(r["source"] for r in api.json("GET", "/api/v1/config/alarm_rules")[2]
+                      if r["camera"] == 1 and r["enabled"] and r["source"].startswith("rec_"))
+        check(st == 200 and srcs == ["rec_animal", "rec_human", "rec_vehicle"],
+              "a rate alone: person, vehicle and animal, not Face (%s)" % srcs)
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="off")])
         st, _, d = api.json("GET", "/api/v1/status")
         check(d["config"]["generation"] > gen and d["channels"][0]["live"], "generation moved, still live")
 

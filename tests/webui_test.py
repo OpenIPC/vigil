@@ -754,8 +754,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Recorder events opens, the engine's figures and the recorder's events (%s)"
               % c.js("(document.querySelector('.set .pane') || document.body).textContent.slice(0, 160)"))
         row = "document.querySelector('.pane table.cams tr[data-cam=\"%d\"]')"
-        check(c.wait("(() => { const r = %s, r2 = %s; return !!r && !!r2 && r.querySelectorAll('input').length === 3 &&"
-                     " r.cells[4].textContent === 'Off' && r.querySelectorAll('select').length === 1; })()" % (row % 1, row % 2), 5),
+        check(c.wait("(() => { const r = %s, r2 = %s; return !!r && !!r2 && r.querySelectorAll('input').length === 4 &&"
+                     " r.cells[5].textContent === 'Off' && r.querySelectorAll('select').length === 1; })()" % (row % 1, row % 2), 5),
               "browser: Recorder events, every camera in the table: no kind on, Looks Off, its Sensitivity")
         c.js("(() => { const i = %s.querySelector('input'); i.checked = true; i.dispatchEvent(new Event('change')); })()" % (row % 1))
         check(c.wait("(() => { const s = %s.querySelectorAll('select'); return s.length === 2 && s[0].value === 'normal'; })()" % (row % 1), 5),
@@ -771,7 +771,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("VG.api('GET', '/system/stats').then(r => r.ok && r.data.decoders.detection_pct > 0)", 15),
               "browser: the detection engine works for it (Status: Detection engine %s %%)"
               % c.js("VG.api('GET', '/system/stats').then(r => String(r.data.decoders.detection_pct))"))
-        check(c.wait("(() => { const t = %s.cells[6]; return !!t && /of 4 a second|Not looking|Waiting/.test(t.textContent); })()" % (row % 1), 8),
+        check(c.wait("(() => { const t = %s.cells[7]; return !!t && /of 4 a second|Not looking|Waiting/.test(t.textContent); })()" % (row % 1), 8),
               "browser: Recorder events, how CAM1 is looked at now")
         # its rate chosen in its row
         c.js("(() => { const s = %s.querySelector('select'); s.value = 'high'; s.dispatchEvent(new Event('change'));"
@@ -799,6 +799,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: CAM1's Person off: not looked at again")
         check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct === 0 && !r.data.channels[0].kinds.length)", 8),
               "browser: the engine plans for nothing")
+        # Face, the fourth switch: CAM1 looked at for faces alone (people
+        # looked for, not reported), the fake engine's face found
+        check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Face') &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Face')", 5),
+              "browser: Recorder events, a Face column and a Face row")
+        c.js("(() => { const i = %s.querySelectorAll('input')[3]; i.checked = true; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("Promise.all([VG.get('/config/alarm_rules'), VG.get('/config/cameras')]).then(([r, l]) =>"
+                     " r.some(x => x.source === 'rec_face' && x.camera === 1 && x.enabled) && l[0].rec_detect === 'normal')", 8),
+              "browser: CAM1's Face saved (rec_face), it looks, Normal")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && JSON.stringify(r.data.channels[0].kinds) === '[\"face\"]' &&"
+                     " r.data.channels[0].faces > 0 && r.data.face_us > 0)", 15),
+              "browser: the engine looks at CAM1 for faces and finds the fake one (%s)"
+              % c.js("VG.api('GET', '/ai/recorder').then(r => JSON.stringify(r.data.channels[0]))"))
+        c.js("(() => { const i = %s.querySelectorAll('input')[3]; i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("VG.get('/config/cameras').then(l => l[0].rec_detect === 'off')", 8),
+              "browser: CAM1's Face off: not looked at again")
         # Recorder events' Plate models (models.js, the screen's section):
         # a directory of the user's, GitHub's sets (a stand-in), one
         # downloaded and in use

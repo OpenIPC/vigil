@@ -976,7 +976,8 @@ static void rec_status_ui(ui_rec_det_t *out)
     if (!st) return;
     recdet_status(st);
     out->kinds = (st->kinds & HAL_DET_PERSON ? UI_DET_PERSON : 0) | (st->kinds & HAL_DET_VEHICLE ? UI_DET_VEHICLE : 0) |
-                 (st->kinds & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (st->kinds & HAL_DET_PLATE ? UI_DET_PLATE : 0);
+                 (st->kinds & HAL_DET_ANIMAL ? UI_DET_ANIMAL : 0) | (st->kinds & HAL_DET_PLATE ? UI_DET_PLATE : 0) |
+                 (st->kinds & HAL_DET_FACE ? UI_DET_FACE : 0);
     out->planned_pct = st->planned_pct;
     out->planned_min_pct = st->planned_min_pct;
     out->actual_pct = st->actual_pct;

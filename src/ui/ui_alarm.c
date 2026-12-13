@@ -721,15 +721,24 @@ typedef struct {
 
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
                                              "video_loss", "tamper", "alarm_input", "other", "animal" };
-/* What the recorder finds itself (plates only where the platform reads them). */
-static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_plate" };
-#define REC_KINDS 3                    /* person, vehicle, animal: what a camera is looked for */
+/* What the recorder finds itself (faces and plates only where the platform
+ * has them). The first REC_SWITCHES are what a camera is looked for, each
+ * a switch in the Cameras table; the first REC_CLASSED are made of the
+ * network's classes. */
+static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate" };
+#define REC_CLASSED 3                  /* person, vehicle, animal */
+#define REC_FACE    3                  /* k_rec_sources' face */
+#define REC_PLATE   4
 static const char *const k_rec_rates[] = { "off", "low", "normal", "high", "motion" };
 static const char *const k_rec_sens[] = { "low", "normal", "high" };
 /* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
 static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "disk_warning", "no_disk",
                                              "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
                                              "login_lockout" };
+
+/* The switches a camera has in the Cameras table: person, vehicle,
+ * animal, and face where the platform looks for faces. */
+static int rec_switches(const rules_t *p) { return p->kinds & UI_DET_FACE ? REC_FACE + 1 : REC_CLASSED; }
 
 static int find_rule(const rules_t *p, const char *src, int camera)
 {
@@ -838,9 +847,14 @@ static void rules_list(rules_t *p)
     cell(h, p->rec ? "Detect" : "Armed", 70, UI_C(TEXT2));
     cell(h, "Rule", 140, UI_C(TEXT2));
     cell(h, "What it does", 300, UI_C(TEXT2));
-    const char *const *srcs = p->system ? k_sys_sources : p->rec ? k_rec_sources : k_cam_sources;
+    const char *rec_srcs[REC_PLATE + 1];
+    int n_rec = 0;
+    for (int k = 0; k <= REC_PLATE; ++k)
+        if (k < REC_CLASSED || (k == REC_FACE && (p->kinds & UI_DET_FACE)) || (k == REC_PLATE && (p->kinds & UI_DET_PLATE)))
+            rec_srcs[n_rec++] = k_rec_sources[k];
+    const char *const *srcs = p->system ? k_sys_sources : p->rec ? rec_srcs : k_cam_sources;
     int n = p->system ? (int)(sizeof k_sys_sources / sizeof *k_sys_sources)
-            : p->rec  ? (p->kinds & UI_DET_PLATE ? 4 : 3)
+            : p->rec  ? n_rec
                       : (int)(sizeof k_cam_sources / sizeof *k_cam_sources);
     for (int k = 0; k < n; ++k) {
         int own, i = rule_in_force(p, srcs[k], p->cam, &own);
@@ -850,7 +864,7 @@ static void rules_list(rules_t *p)
         snprintf(lbl, sizeof lbl, "%s", src_label(src_index(srcs[k])));
         char *paren = p->rec ? strstr(lbl, " (recorder)") : NULL;   /* this page is the recorder's */
         if (paren) *paren = 0;
-        if (p->rec && k < REC_KINDS) classes_label(p, k, lbl, sizeof lbl);
+        if (p->rec && k < REC_CLASSED) classes_label(p, k, lbl, sizeof lbl);
         cell(row, lbl, 230, UI_C(TEXT));
         lv_obj_t *box = lv_obj_create(row);
         ui_plain(box);
@@ -886,7 +900,7 @@ static void rules_list(rules_t *p)
 static unsigned rec_kinds_of(const rules_t *p, int ch)
 {
     unsigned k = 0;
-    for (int t = 0; t < REC_KINDS; ++t) {
+    for (int t = 0; t < rec_switches(p); ++t) {
         int own, i = rule_in_force(p, k_rec_sources[t], ch + 1, &own);
         if (i >= 0 && p->r[i].enabled) k |= 1u << t;
     }
@@ -955,7 +969,7 @@ static void cams_list(rules_t *p)
     memset(p->now_lbl, 0, sizeof p->now_lbl);
     lv_obj_t *h = trow(p->cams_list, 1);
     cell(h, "Camera", 170, UI_C(TEXT2));
-    for (int t = 0; t < REC_KINDS; ++t) {
+    for (int t = 0; t < rec_switches(p); ++t) {
         char lbl[48];
         snprintf(lbl, sizeof lbl, "%s", src_label(src_index(k_rec_sources[t])));
         char *paren = strstr(lbl, " (recorder)");
@@ -973,7 +987,7 @@ static void cams_list(rules_t *p)
         ui_chan_ref(ch, who, sizeof who);
         cell(row, who, 170, p->cam == ch + 1 ? UI_C(ACCENT) : UI_C(TEXT));
         unsigned k = rec_kinds_of(p, ch);
-        for (int t = 0; t < REC_KINDS; ++t) {
+        for (int t = 0; t < rec_switches(p); ++t) {
             lv_obj_t *sw = ui_set_switch(p->s, cell_box(row, 80), k >> t & 1);
             lv_obj_set_user_data(sw, (void *)(intptr_t)(t << 8 | ch));
             lv_obj_add_event_cb(sw, cam_kind_cb, LV_EVENT_VALUE_CHANGED, p);
@@ -1132,7 +1146,7 @@ static void class_cb(lv_event_t *e)
 static void classes_section(rules_t *p, const char *src)
 {
     int t = -1;
-    for (int k = 0; k < REC_KINDS; ++k)
+    for (int k = 0; k < REC_CLASSED; ++k)
         if (!strcmp(src, k_rec_sources[k])) t = k;
     if (t < 0 || !AL()->n_classes) return;
     int all = classes_of(UI_DET_PERSON << t);
@@ -1500,6 +1514,12 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
                           "one is: switching one on makes it look (at Normal), the last one off stops it. Each "
                           "kind's rule (Edit) says what its events do. The engine is shared: when the cameras ask "
                           "for more than it has, each gets its share.", UI_C(TEXT2));
+        if (p->kinds & UI_DET_FACE)
+            ui_set_note(pane, "Face: the top of each person found is looked at again for a face, so a camera with "
+                              "Face on is looked at for people even with Person off (people are then not "
+                              "reported). Each face event keeps the frame and the face's crop in the event "
+                              "images (AI). Faces cost engine time only while there are people in view.",
+                        UI_C(TEXT2));
         rec_tick(p->tick);
         p->models = ui_models_open(s, pane);
     } else if (system)
