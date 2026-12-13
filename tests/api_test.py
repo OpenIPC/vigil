@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import vigil_secret
@@ -329,6 +330,8 @@ def models_api(vigild):
               m["install_dir"].endswith("/vigil-models") and m["installed"] == [] and m["plates"] == "" and
               m["catalog"]["checked"] == 0 and m["download"]["state"] == "idle",
               "models: the recording disk's vigil-models by default, then the firmware's (%s %s)" % (st, kinds))
+        check(not os.path.exists(m.get("install_dir") or "/"),
+              "models: looking at the page makes no directory on the recording disk (%s)" % m.get("install_dir"))
         # a directory of the user's (an NFS mount) comes first, downloads go there
         st, _, _ = api.json("PUT", "/api/v1/config/models", {"path": models, "plates": ""})
         m = wait_for(lambda: (lambda d: d if d.get("install_dir") == models else None)(get()), 5) or get()
@@ -358,6 +361,12 @@ def models_api(vigild):
         st, _, dl = api.json("POST", "/api/v1/ai/models/download", {"id": "v1/lpr-huge"})
         check(st == 409 and "MB free" in dl.get("error", "") and len(fake.requests) == n_req,
               "models: a set the disk has no room for refused, nothing fetched (%s %s)" % (st, dl.get("error")))
+        # links another writer of the share left where vigild writes: not followed
+        victims = [os.path.join(tmp, "victim%d" % i) for i in range(2)]
+        for v, name in zip(victims, (".lpr-test-spotter.nvtm.part", ".vigil-models.json.tmp")):
+            with open(v, "w") as f:
+                f.write("keep")
+            os.symlink(v, os.path.join(models, name))
         # a download whose link drops half way through the recognizer: failed, then continued
         fake.cut_once = "lpr-test-rec.nvtm"
         st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test", "use": True})
@@ -383,6 +392,40 @@ def models_api(vigild):
               "models: downloaded again, it continues where it broke; in use (%s %s %s)" % (m and m["download"], ranged, inst))
         with open(os.path.join(models, "lpr-test-rec.nvtm"), "rb") as f:
             check(f.read() == fake.files["lpr-test-rec.nvtm"], "models: the file is the release's, byte for byte")
+        check(all(open(v).read() == "keep" for v in victims) and
+              open(os.path.join(models, "lpr-test-spotter.nvtm"), "rb").read() == fake.files["lpr-test-spotter.nvtm"] and
+              not os.path.islink(os.path.join(models, "lpr-test-spotter.nvtm")),
+              "models: links left at a .part's or the index's name not followed (%s)" % [open(v).read()[:8] for v in victims])
+        # downloaded again after one file was damaged (its size kept) and another lost: both fetched again,
+        # the manifest (the release's already) kept
+        with open(os.path.join(models, "lpr-test-dec.bin"), "r+b") as f:
+            f.write(b"\0" * 16)
+        os.unlink(os.path.join(models, "lpr-test-region.bin"))
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        same = all(open(os.path.join(models, n), "rb").read() == fake.files[n]
+                   for n in ("lpr-test-dec.bin", "lpr-test-region.bin", "lpr-test.json"))
+        check(st == 202 and m and m["download"]["state"] == "done" and same and
+              [(i["name"], i["complete"]) for i in m["installed"]] == [("lpr-test", True)],
+              "models: Again repairs a damaged and a lost file and keeps the manifest (%s %s)" %
+              (m and m["download"], m and m["installed"]))
+        # Cancel stops the download only: Check GitHub works after it
+        os.unlink(os.path.join(models, "lpr-test-rec.nvtm"))
+        fake.slow.add("lpr-test-rec.nvtm")
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        wait_for(lambda: get()["download"].get("file") == "lpr-test-rec.nvtm", 10)
+        api.json("POST", "/api/v1/ai/models/cancel", {})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        fake.slow.clear()
+        st2, _, _ = api.json("POST", "/api/v1/ai/models/check", {})
+        c2 = wait_for(lambda: (lambda d: d if not d["catalog"]["checking"] else None)(get()), 15)
+        check(m and m["download"]["state"] == "cancelled" and st2 == 202 and c2 and not c2["catalog"].get("error") and
+              len(c2["catalog"]["sets"]) == 3,
+              "models: a download cancelled; the catalogue checked after it (%s %s)" %
+              (m and m["download"]["state"], c2 and c2["catalog"].get("error")))
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        check(m and m["download"]["state"] == "done", "models: and continued (%s)" % (m and m["download"]))
         # one the server sends wrong: its hash refuses it, nothing of it in place
         st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v2/lpr"})
         m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
@@ -400,8 +443,12 @@ def models_api(vigild):
         m = get()
         check([(i["name"], i["dir_kind"]) for i in m["installed"]] == [("lpr-test", "custom")],
               "models: the user's directory hides the firmware's set of the same name (%s)" % m["installed"])
+        # a removal asked about another directory than downloads go to now: refused
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test?dir=" + urllib.parse.quote(fw))
+        check(st == 409 and os.path.exists(os.path.join(models, "lpr-test.json")),
+              "models: a removal for a directory downloads no longer go to refused (%s %s)" % (st, m))
         # removed: the manifest and its files, the index's entries
-        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test")
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test?dir=" + urllib.parse.quote(models))
         left = sorted(x for x in os.listdir(models) if not x.startswith("."))
         check(st == 200 and [(i["name"], i["dir_kind"], i["removable"]) for i in m["installed"]] ==
               [("lpr-test", "firmware", False)] and "lpr-test.json" not in left and "lpr-test-rec.nvtm" not in left,

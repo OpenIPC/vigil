@@ -291,7 +291,9 @@ typedef struct {
     int  (*check)(char *err, size_t cap);   /* fetch the catalogue (at once; status says when) */
     int  (*download)(const char *id, int use, char *err, size_t cap);
     void (*cancel)(void);
-    int  (*remove)(const char *name, char *err, size_t cap);
+    /* `dir`: the directory the question named (refused if downloads go
+     * elsewhere now); NULL or "" not checked */
+    int  (*remove)(const char *name, const char *dir, char *err, size_t cap);
     /* models.path and models.plates saved together: 0, or -1 with `err`. */
     int  (*set)(const char *path, const char *plates, char *err, size_t cap);
 } ui_models_t;

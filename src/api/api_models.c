@@ -8,7 +8,8 @@
  *   POST   /api/v1/ai/models/check            fetch the catalogue again
  *   POST   /api/v1/ai/models/download         {"id": "v3/lpr-world-v2", "use": true}
  *   POST   /api/v1/ai/models/cancel           stop the download (what was fetched is kept)
- *   DELETE /api/v1/ai/models/sets/NAME        remove an installed set
+ *   DELETE /api/v1/ai/models/sets/NAME        remove an installed set (?dir=: only from
+ *                                             that directory, the one the question showed)
  *
  * The settings themselves (models.path, models.plates) are the models
  * section of /api/v1/config. Reading needs live (the Recorder events
@@ -17,7 +18,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/statvfs.h>
 
 #include "api_int.h"
 #include "cJSON.h"
@@ -80,9 +80,8 @@ cJSON *api_models_json(void)
     if (models_install_dir(idir, sizeof idir, &kind, why, sizeof why) == 0) {
         cJSON_AddStringToObject(o, "install_dir", idir);
         cJSON_AddStringToObject(o, "install_kind", models_dir_kind_name(kind));
-        struct statvfs vs;
-        if (statvfs(idir, &vs) == 0)
-            cJSON_AddNumberToObject(o, "free_bytes", (double)vs.f_bavail * (double)vs.f_frsize);
+        unsigned long long fb;
+        if (models_free_bytes(idir, &fb) == 0) cJSON_AddNumberToObject(o, "free_bytes", (double)fb);
     } else {
         cJSON_AddNullToObject(o, "install_dir");
         cJSON_AddStringToObject(o, "install_error", why);
@@ -206,9 +205,12 @@ int api_models_request(struct mg_connection *conn, const char *uri, const char *
     }
     if (!strncmp(rest, "/sets/", 6) && rest[6]) {
         if (strcmp(method, "DELETE")) return method_not_allowed(conn, "DELETE");
-        char name[64];
+        char name[64], dir[MODELS_PATH] = "";
         mg_url_decode(rest + 6, (int)strlen(rest + 6), name, sizeof name, 0);
-        if (mgmt_models_delete(name, err, sizeof err) < 0)
+        /* ?dir=: the directory the question named; refused if downloads go elsewhere now */
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        if (ri->query_string) mg_get_var(ri->query_string, strlen(ri->query_string), "dir", dir, sizeof dir);
+        if (mgmt_models_delete(name, dir, err, sizeof err) < 0)
             return send_error(conn, strstr(err, "is not in") ? 404 : 409, err, NULL);
         oplog_pushf(NULL, NULL, "models_delete", "%.60s", name);
         cJSON *o = api_models_json();

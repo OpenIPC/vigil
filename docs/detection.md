@@ -225,15 +225,25 @@ names where there is no manifest).
 Alarm > Recorder events, Plate models (and the web interface's same
 section) lists the sets installed in every directory looked in, which one
 is in use, and the sets in the repository's releases (GitHub's API: each
-asset's size and sha256, and the set manifests among them). Download
-fetches the chosen set into `models.path`, or the disk's `vigil-models`:
+asset's size and sha256, and the set manifests among them; a set with a
+file whose sha256 neither the release nor its manifest gives is not
+offered). Download fetches the chosen set into `models.path`, or the
+disk's `vigil-models` (made then: looking at the page makes nothing):
 
-- each file into `.<name>.part`, continued (`curl -C -`) when a download
-  stopped half way is started again;
+- a file already there is kept when its bytes hash to the release's
+  sha256 (Again fetches a file damaged since, at its size or not);
+- each other file into `.<name>.part`, continued (`curl -C -`) when a
+  download stopped half way is started again;
 - each file's size and sha256 checked against the release's;
 - once all are checked, renamed into place together, the manifest last: a
-  loader never sees a set half there. A set downloaded again loses its
-  manifest just before its new files go in;
+  loader never sees a set half there. A set downloaded again has its
+  manifest withdrawn just before its new files go in, and back (the new
+  one, or the same) last;
+- what vigild writes in the directory (a `.part`, the index) is opened
+  without following links, curl writing into the `.part` vigild opened: a
+  share others write too cannot point vigild's writes at another file.
+  The catalogue's documents and curl's logs go to a private directory in
+  `/tmp`;
 - refused before anything is fetched when the disk has no room for what is
   still to come;
 - recorded in `vigil-models.json` in that directory (each file's size,
@@ -243,4 +253,6 @@ fetches the chosen set into `models.path`, or the disk's `vigil-models`:
 
 Remove deletes a set from the directory downloads go to, its manifest
 first, its files only where no other set there names them; the firmware's
-own cannot be removed.
+own cannot be removed, and a removal confirmed for a directory downloads
+no longer go to (models.path changed meanwhile) is refused. A download
+and a removal do not run at once.

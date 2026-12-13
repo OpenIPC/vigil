@@ -55,8 +55,10 @@
             s.selected ? 'No plate model set in use' : 'The recorder reads plates with ' + s.name) } }, s.selected ? 'Stop using' : 'Use');
         const rm = s.removable ? h('button', { type: 'button', on: { click: async () => {
           if (!may()) return;
-          if (!await VG.ask({ title: 'Remove ' + s.name + '?', body: h('p', 'From ' + st.install_dir + '. It can be downloaded again.'), yes: 'Remove' })) return;
-          act('DELETE', '/ai/models/sets/' + encodeURIComponent(s.name), undefined, s.name + ' removed');
+          const dir = st.install_dir;
+          if (!await VG.ask({ title: 'Remove ' + s.name + '?', body: h('p', 'From ' + dir + '. It can be downloaded again.'), yes: 'Remove' })) return;
+          // the directory asked about: refused if downloads go elsewhere now
+          act('DELETE', '/ai/models/sets/' + encodeURIComponent(s.name) + '?dir=' + encodeURIComponent(dir), undefined, s.name + ' removed');
         } } }, icon('trash'), ' Remove') : null;
         return h('tr', h('td' + (s.selected ? '.st-ok' : ''), (s.selected ? '✓ ' : '') + s.name), h('td', countries(s)),
           h('td.muted', s.release || 'copied'), h('td.muted', WHERE[s.dir_kind] || s.dir_kind || ''),

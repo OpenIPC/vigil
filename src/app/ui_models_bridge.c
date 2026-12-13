@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/statvfs.h>
 
 #include "cJSON.h"
 #include "config.h"
@@ -45,8 +44,7 @@ static void status_ui(ui_models_st_t *out)
     if (models_install_dir(out->install_dir, sizeof out->install_dir, &kind, out->install_error,
                            sizeof out->install_error) == 0) {
         snprintf(out->install_kind, sizeof out->install_kind, "%s", models_dir_kind_name(kind));
-        struct statvfs vs;
-        if (statvfs(out->install_dir, &vs) == 0) out->free_bytes = (unsigned long long)vs.f_bavail * vs.f_frsize;
+        models_free_bytes(out->install_dir, &out->free_bytes);
     } else {
         out->install_dir[0] = 0;
     }

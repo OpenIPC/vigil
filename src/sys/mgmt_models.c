@@ -4,6 +4,7 @@
 #include "mgmt_models.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -36,21 +37,27 @@
 #include "logs.h"
 #include "sys.h"
 
-/* the catalogue's documents and curl's words: RAM, not the models directory */
-#define TMP_DIR    "/tmp/vigil-models-dl"
-#define CURL_LOG   TMP_DIR "/curl.log"
-#define REL_FILE   TMP_DIR "/releases.json"
-#define MAN_FILE   TMP_DIR "/manifest.json"
-#define RELEASES   8
-#define ROOM_SPARE (1ull << 20)     /* left free on the disk past the set */
+
+/* The catalogue's documents and curl's words go to a directory of vigild's
+ * own in RAM, not the models directory: made with mkdtemp (0700, a name no
+ * one else knows beforehand), so no other user of the system can have put
+ * a link where curl writes. Each worker has its own curl log. */
+#define TMP_TEMPLATE "/tmp/vigil-models-XXXXXX"
+#define CHECK_LOG    "check.log"
+#define DL_LOG       "download.log"
+#define REL_FILE     "releases.json"
+#define MAN_FILE     "manifest.json"
+#define RELEASES     8
+#define ROOM_SPARE   (1ull << 20)   /* left free on the disk past the set */
 
 static pthread_mutex_t      L = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t       C = PTHREAD_COND_INITIALIZER;
 static mgmt_models_status_t g_st;
 static int                  g_cancel, g_stop, g_threads;
-static pid_t                g_child;
+static int                  g_owned;                /* a download or a removal changes the directory */
 static models_set_t         g_job;                  /* the offer being downloaded */
 static int                  g_use;
+static char                 g_tmp[sizeof TMP_TEMPLATE];  /* under sys_path's root; "" not made yet */
 
 const char *mgmt_models_state_name(mm_state_t s)
 {
@@ -85,21 +92,48 @@ static int thread(void *(*fn)(void *))
     return rc;
 }
 
-/* Run argv to its end, its output into `log`; `tick` every 100 ms. Its exit
- * status; -2 when cancelled (killed); -1 when it could not start. */
-static int watch(const char *const *argv, void (*tick)(void))
+/* The private directory (TMP_TEMPLATE), made once and again when it went
+ * (a /tmp cleaned): `name` in it into `rel` (under the root, as spawn and
+ * sys_read take it). 0, or -1. */
+static int tmp_file(const char *name, char *rel, size_t cap)
 {
-    pid_t pid = sys_ops()->spawn(argv, CURL_LOG);
-    if (pid < 0) return -1;
+    char abs[512];
+    struct stat st;
+    int rc = 0;
     pthread_mutex_lock(&L);
-    g_child = pid;
+    if (!g_tmp[0] || lstat(sys_path(abs, sizeof abs, g_tmp), &st) < 0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 077)) {
+        char t[sizeof TMP_TEMPLATE] = TMP_TEMPLATE;
+        sys_path(abs, sizeof abs, t);
+        size_t n = strlen(abs);
+        if (n < 6 || !mkdtemp(abs)) {
+            rc = -1;
+        } else {
+            memcpy(t + sizeof t - 7, abs + n - 6, 6);
+            memcpy(g_tmp, t, sizeof t);
+        }
+    }
+    if (rc == 0) snprintf(rel, cap, "%s/%s", g_tmp, name);
     pthread_mutex_unlock(&L);
+    return rc;
+}
+
+/* Run argv to its end, its output into `log`; `tick` every 100 ms. Stopped
+ * when vigild stops, and by Cancel when `cancellable` (the download's, not
+ * a check's). `keep`: an fd the child inherits (curl's output), made
+ * close-on-exec once it has. Its exit status; -2 when stopped (killed);
+ * -1 when it could not start. */
+static int watch(const char *const *argv, const char *log, int cancellable, int keep, void (*tick)(void))
+{
+    pid_t pid = sys_ops()->spawn(argv, log);
+    if (keep >= 0) fcntl(keep, F_SETFD, FD_CLOEXEC);
+    if (pid < 0) return -1;
     int status = 0, killed = 0;
     for (;;) {
         pid_t w = waitpid(pid, &status, WNOHANG);
         if (w == pid || (w < 0 && errno != EINTR)) break;
         pthread_mutex_lock(&L);
-        int stop = g_stop || g_cancel;
+        int stop = g_stop || (cancellable && g_cancel);
         pthread_mutex_unlock(&L);
         if (stop && !killed) {
             kill(-pid, SIGTERM);
@@ -109,18 +143,15 @@ static int watch(const char *const *argv, void (*tick)(void))
         if (tick) tick();
         usleep(100 * 1000);
     }
-    pthread_mutex_lock(&L);
-    g_child = 0;
-    pthread_mutex_unlock(&L);
     if (killed) return -2;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
-/* curl's failure in words. */
-static void curl_error(int rc, char *err, size_t cap)
+/* curl's failure in words, with what it wrote to `log`. */
+static void curl_error(int rc, const char *log, char *err, size_t cap)
 {
     char said[200] = "";
-    if (sys_read(CURL_LOG, said, sizeof said) > 0) {
+    if (sys_read(log, said, sizeof said) > 0) {
         said[strcspn(said, "\n")] = 0;
         sys_trim(said);
     }
@@ -141,23 +172,27 @@ static void curl_error(int rc, char *err, size_t cap)
     else snprintf(err, cap, "curl failed (status %d)", rc);
 }
 
-/* `url` into `abs` (a small document). 0, or -1 with `err`. */
-static int fetch_small(const char *url, const char *abs, char *err, size_t cap)
+/* `url` into `rel` (a small document in the private directory). 0, or -1
+ * with `err`. */
+static int fetch_small(const char *url, const char *rel, const char *log, char *err, size_t cap)
 {
+    char abs[512];
+    sys_path(abs, sizeof abs, rel);
     const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
                            "--connect-timeout", "20", "-m", "90", "--max-filesize", "4194304",
                            "-H", "Accept: application/vnd.github+json", "-o", abs, url, NULL };
-    int rc = watch(argv, NULL);
+    int rc = watch(argv, log, 0, -1, NULL);
     if (rc == 0) return 0;
     if (rc == -2) snprintf(err, cap, "cancelled");
-    else curl_error(rc, err, cap);
+    else curl_error(rc, log, err, cap);
     unlink(abs);
     return -1;
 }
 
-static char *slurp(const char *abs, size_t *len)
+static char *slurp(const char *rel, size_t *len)
 {
-    FILE *f = fopen(abs, "rb");
+    char abs[512];
+    FILE *f = fopen(sys_path(abs, sizeof abs, rel), "rb");
     if (!f) return NULL;
     struct stat st;
     char *b = NULL;
@@ -173,38 +208,31 @@ static char *slurp(const char *abs, size_t *len)
         }
     }
     fclose(f);
+    unlink(abs);
     return b;
 }
 
 /* ---- the catalogue -------------------------------------------------------------------------- */
 
-static int tmp_dir(void)
-{
-    char d[512];
-    sys_path(d, sizeof d, TMP_DIR);
-    return mkdir(d, 0700) == 0 || errno == EEXIST ? 0 : -1;
-}
-
 /* The catalogue into *n offers. 0, or -1 with `err`. */
 static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
 {
     *n = 0;
-    if (tmp_dir() < 0) {
-        snprintf(err, cap, "cannot make " TMP_DIR);
+    char log[96], rel[96], man[96];
+    if (tmp_file(CHECK_LOG, log, sizeof log) < 0 || tmp_file(REL_FILE, rel, sizeof rel) < 0 ||
+        tmp_file(MAN_FILE, man, sizeof man) < 0) {
+        snprintf(err, cap, "cannot make a directory in /tmp");
         return -1;
     }
     if (!sys_have("curl")) {
         snprintf(err, cap, "this firmware has no curl to fetch the catalogue with");
         return -1;
     }
-    char url[300], rel[512], man[512];
+    char url[300];
     snprintf(url, sizeof url, "%s/repos/" MODELS_REPO "/releases?per_page=%d", api_base(), RELEASES);
-    sys_path(rel, sizeof rel, REL_FILE);
-    sys_path(man, sizeof man, MAN_FILE);
-    if (fetch_small(url, rel, err, cap) < 0) return -1;
+    if (fetch_small(url, rel, log, err, cap) < 0) return -1;
     size_t len = 0;
     char *t = slurp(rel, &len);
-    unlink(rel);
     models_release_t *r = calloc(RELEASES, sizeof *r);
     int nr = t && r ? models_releases_parse(t, len, r, RELEASES) : -1;
     free(t);
@@ -218,7 +246,7 @@ static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
         for (int k = 0; k < nc && *n < MODELS_OFFERS; ++k) {
             if (r[i].a[idx[k]].size > (256u << 10)) continue;
             char e2[200];
-            if (fetch_small(r[i].a[idx[k]].url, man, e2, sizeof e2) < 0) {
+            if (fetch_small(r[i].a[idx[k]].url, man, log, e2, sizeof e2) < 0) {
                 if (!strcmp(e2, "cancelled")) {
                     free(r);
                     snprintf(err, cap, "cancelled");
@@ -228,7 +256,6 @@ static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
                 continue;
             }
             char *m = slurp(man, &len);
-            unlink(man);
             if (m && models_offer_from(&r[i], idx[k], m, len, &offers[*n]) == 0) ++*n;
             free(m);
         }
@@ -290,49 +317,98 @@ int mgmt_models_check(char *err, size_t cap)
 
 /* ---- the download ------------------------------------------------------------------------------- */
 
-static int sha256_file(const char *path, char out[65])
+/* The models directory may be a share others write too: a file vigild
+ * reads, writes or renames there is opened without following a link and
+ * looked at through its descriptor, so no name put there (a link to a
+ * file of the recorder's) makes vigild touch anything else. */
+
+static int sha256_fd(int fd, char out[65])
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    if (lseek(fd, 0, SEEK_SET) < 0) return -1;
     mbedtls_sha256_context c;
     mbedtls_sha256_init(&c);
     unsigned char buf[16384], h[32];
-    size_t n;
+    ssize_t n;
     int rc = sha256_starts(&c, 0);
-    while (!rc && (n = fread(buf, 1, sizeof buf, f)) > 0) rc = sha256_update(&c, buf, n);
-    if (!rc && ferror(f)) rc = -1;
+    while (!rc && (n = read(fd, buf, sizeof buf)) != 0) {
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            rc = -1;
+            break;
+        }
+        rc = sha256_update(&c, buf, (size_t)n);
+    }
     if (!rc) rc = sha256_finish(&c, h);
     mbedtls_sha256_free(&c);
-    fclose(f);
     if (rc) return -1;
     for (int i = 0; i < 32; ++i) snprintf(out + 2 * i, 3, "%02x", h[i]);
     return 0;
 }
 
-static unsigned long long fsize(const char *p)
+static unsigned long long fd_size(int fd)
 {
     struct stat st;
-    return stat(p, &st) == 0 ? (unsigned long long)st.st_size : 0;
+    return fd >= 0 && fstat(fd, &st) == 0 ? (unsigned long long)st.st_size : 0;
 }
 
-/* Is file `f` already in `dir` as the release has it? */
+/* A plain file there now (not a link) of `size` bytes: cheap, no hash. */
+static int there(const char *p, unsigned long long size)
+{
+    struct stat st;
+    return lstat(p, &st) == 0 && S_ISREG(st.st_mode) && (unsigned long long)st.st_size == size;
+}
+
+/* Is file `f` already in `dir` as the release has it: a plain file of its
+ * size whose bytes hash to its sha256 (the bytes now, not the index's
+ * record of them: a file damaged since is fetched again)? */
 static int have_already(const char *dir, const models_file_t *f)
 {
     char p[MODELS_PATH + MODELS_FILE + 2], sha[65];
     snprintf(p, sizeof p, "%s/%s", dir, f->name);
-    if (fsize(p) != f->size) return 0;
-    unsigned long long isz;
-    if (models_index_get(dir, f->name, &isz, sha, NULL, 0) == 0 && isz == f->size && sha[0] && f->sha256[0])
-        return !strcmp(sha, f->sha256);
-    return f->sha256[0] && sha256_file(p, sha) == 0 && !strcmp(sha, f->sha256);
+    if (!f->sha256[0]) return 0;
+    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (unsigned long long)st.st_size == f->size &&
+             sha256_fd(fd, sha) == 0 && !strcmp(sha, f->sha256);
+    close(fd);
+    return ok;
+}
+
+/* `path`'s .part, a plain file of vigild's (made 0644 when not there; a
+ * link or another file's hard link there is removed first): its fd, open
+ * for curl to write into (not close-on-exec: watch makes it so once curl
+ * has it), or -1. */
+static int part_open(const char *path)
+{
+    for (int tries = 0; tries < 2; ++tries) {
+        struct stat st;
+        if (lstat(path, &st) == 0 && (!S_ISREG(st.st_mode) || st.st_nlink != 1)) unlink(path);
+        int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW, 0644);
+        if (fd < 0) return -1;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1) {
+            /* readable by whoever else reads the share (vigild's umask aside) */
+            fchmod(fd, 0644);
+            return fd;
+        }
+        close(fd);
+    }
+    return -1;
+}
+
+/* Is the name `path` still the file `want` (dev, ino) checked? */
+static int same_file(const char *path, const struct stat *want)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == want->st_dev && st.st_ino == want->st_ino;
 }
 
 static unsigned long long g_base;            /* the bytes of the files before the current one */
-static char g_part[MODELS_PATH + MODELS_FILE + 8];
+static int g_fd = -1;                        /* the .part being fetched */
 
 static void progress_tick(void)
 {
-    unsigned long long n = g_part[0] ? fsize(g_part) : 0;
+    unsigned long long n = fd_size(g_fd);
     pthread_mutex_lock(&L);
     g_st.done = g_base + n;
     g_st.percent = g_st.total ? (int)(g_st.done * 100 / g_st.total) : 0;
@@ -384,14 +460,20 @@ static void *download_main(void *arg)
 {
     (void)arg;
     const models_set_t *o = &g_job;
-    char dir[MODELS_PATH], err[200];
+    char dir[MODELS_PATH], err[200], log[96];
     pthread_mutex_lock(&L);
     snprintf(dir, sizeof dir, "%s", g_st.dir);
     pthread_mutex_unlock(&L);
-    const char *man = o->file[o->n_files - 1].name;
-    char p[MODELS_PATH + MODELS_FILE + 2];
+    const int mi = o->n_files - 1;           /* the manifest */
+    char p[MODELS_PATH + MODELS_FILE + 2], part[MODELS_PATH + MODELS_FILE + 8];
     g_base = 0;
     int ok = 1, fetched[MODELS_SET_FILES] = { 0 };
+    struct stat staged[MODELS_SET_FILES];
+    memset(staged, 0, sizeof staged);
+    if (tmp_file(DL_LOG, log, sizeof log) < 0) {
+        finish(MM_FAILED, "cannot make a directory in /tmp");
+        ok = 0;
+    }
     for (int i = 0; ok && i < o->n_files; ++i) {
         const models_file_t *f = &o->file[i];
         pthread_mutex_lock(&L);
@@ -404,70 +486,109 @@ static void *download_main(void *arg)
             ok = 0;
             break;
         }
-        snprintf(p, sizeof p, "%s/%s", dir, f->name);
-        snprintf(g_part, sizeof g_part, "%s/.%s.part", dir, f->name);
         if (have_already(dir, f)) {
             models_index_put(dir, f->name, f->size, f->sha256, o->tag);
             g_base += f->size;
-            g_part[0] = 0;
             progress_tick();
             continue;
         }
+        snprintf(part, sizeof part, "%s/.%s.part", dir, f->name);
+        int fd = part_open(part);
+        if (fd < 0) {
+            finish(MM_FAILED, "%s: cannot write .%s.part: %s", f->name, f->name, strerror(errno));
+            ok = 0;
+            break;
+        }
         /* a .part longer than the file can only be another's: from scratch */
-        if (fsize(g_part) > f->size) unlink(g_part);
-        if (fsize(g_part) < f->size) {
-            char maxs[24];
+        if (fd_size(fd) > f->size && ftruncate(fd, 0) < 0) {
+            finish(MM_FAILED, "%s: %s", f->name, strerror(errno));
+            close(fd);
+            ok = 0;
+            break;
+        }
+        if (fd_size(fd) < f->size) {
+            /* curl writes into the file opened here (its fd, inherited),
+             * not to a name in the directory it would follow; -C - takes
+             * the size it has */
+            char maxs[24], out[40];
             snprintf(maxs, sizeof maxs, "%llu", f->size);
+            snprintf(out, sizeof out, "/proc/self/fd/%d", fd);
             const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
                                    "--max-filesize", maxs, "-C", "-", "--connect-timeout", "30", "--speed-limit",
-                                   "1024", "--speed-time", "60", "-m", "1800", "-o", g_part, f->url, NULL };
-            int rc = watch(argv, progress_tick);
+                                   "1024", "--speed-time", "60", "-m", "1800", "-o", out, f->url, NULL };
+            g_fd = fd;
+            int rc = watch(argv, log, 1, fd, progress_tick);
+            g_fd = -1;
             if (rc == -2) {
                 finish(MM_CANCELLED, "cancelled at %s; what was fetched is kept, a new download continues it", f->name);
+                close(fd);
                 ok = 0;
                 break;
             }
             if (rc != 0) {
-                curl_error(rc, err, sizeof err);
+                curl_error(rc, log, err, sizeof err);
                 finish(MM_FAILED, "%s: %s; a new download continues it", f->name, err);
+                close(fd);
                 ok = 0;
                 break;
             }
         }
         char sha[65] = "";
-        if (fsize(g_part) != f->size) {
-            finish(MM_FAILED, "%s: %llu bytes, the release says %llu", f->name, fsize(g_part), f->size);
-            unlink(g_part);
+        if (fd_size(fd) != f->size) {
+            finish(MM_FAILED, "%s: %llu bytes, the release says %llu", f->name, fd_size(fd), f->size);
+            unlink(part);
             ok = 0;
-        } else if (f->sha256[0] && (sha256_file(g_part, sha) < 0 || strcmp(sha, f->sha256))) {
+        } else if (!f->sha256[0] || sha256_fd(fd, sha) < 0 || strcmp(sha, f->sha256)) {
+            /* models_offer_from offers no file without a sha256 */
             finish(MM_FAILED, "%s: its sha256 is not the release's: removed, try again", f->name);
-            unlink(g_part);
+            unlink(part);
+            ok = 0;
+        } else if (fstat(fd, &staged[i]) < 0 || !same_file(part, &staged[i])) {
+            finish(MM_FAILED, "%s: .%s.part was replaced while it was fetched", f->name, f->name);
             ok = 0;
         } else {
             fetched[i] = 1;
             g_base += f->size;
-            g_part[0] = 0;
             progress_tick();
         }
+        close(fd);
     }
     /* Every file checked: into place together, the manifest last, so that
      * neither a manifest nor a set of fixed names is seen half there; a set
-     * being replaced loses its manifest first, while its files change. */
+     * being replaced loses its manifest first, while its files change. A
+     * manifest that is the release's already is set aside as staged and
+     * put back last, so a set repaired keeps it. */
     int need = 0;
     for (int i = 0; i < o->n_files; ++i) need |= fetched[i];
-    snprintf(p, sizeof p, "%s/%s", dir, man);
-    if (ok && need && fsize(p)) {
-        unlink(p);
-        models_index_put(dir, man, 0, NULL, NULL);
+    if (ok && need) {
+        snprintf(p, sizeof p, "%s/%s", dir, o->file[mi].name);
+        snprintf(part, sizeof part, "%s/.%s.part", dir, o->file[mi].name);
+        if (!fetched[mi]) {
+            struct stat st;
+            if (rename(p, part) < 0 || lstat(part, &st) < 0 || !S_ISREG(st.st_mode)) {
+                finish(MM_FAILED, "%s: cannot set it aside: %s", o->file[mi].name, strerror(errno));
+                ok = 0;
+            } else {
+                staged[mi] = st;
+                fetched[mi] = 1;
+            }
+        } else if (unlink(p) < 0 && errno != ENOENT) {
+            finish(MM_FAILED, "%s: cannot withdraw it: %s", o->file[mi].name, strerror(errno));
+            ok = 0;
+        }
+        if (ok) models_index_put(dir, o->file[mi].name, 0, NULL, NULL);
     }
     for (int i = 0; ok && i < o->n_files; ++i) {
         const models_file_t *f = &o->file[i];
         if (!fetched[i]) continue;
         snprintf(p, sizeof p, "%s/%s", dir, f->name);
-        snprintf(g_part, sizeof g_part, "%s/.%s.part", dir, f->name);
-        /* readable by whoever else reads the share (curl leaves vigild's umask) */
-        chmod(g_part, 0644);
-        if (rename(g_part, p) < 0) {
+        snprintf(part, sizeof part, "%s/.%s.part", dir, f->name);
+        if (!same_file(part, &staged[i])) {
+            finish(MM_FAILED, "%s: .%s.part was replaced before it went into place", f->name, f->name);
+            ok = 0;
+            break;
+        }
+        if (rename(part, p) < 0) {
             finish(MM_FAILED, "%s: %s", f->name, strerror(errno));
             ok = 0;
             break;
@@ -487,10 +608,47 @@ static void *download_main(void *arg)
                use || !cur[0] ? "; in use" : "");
     }
     pthread_mutex_lock(&L);
+    g_cancel = 0;                            /* a Cancel is this download's: none left for the next */
+    g_owned = 0;
     --g_threads;
     pthread_cond_broadcast(&C);
     pthread_mutex_unlock(&L);
     return NULL;
+}
+
+/* The directory's changes, one at a time: a download from its check of the
+ * room to its last rename, a removal from its scan to its last unlink.
+ * 0, or -1 with `err`. */
+static int own(char *err, size_t cap)
+{
+    pthread_mutex_lock(&L);
+    int dl = g_st.state == MM_DOWNLOADING, busy = g_owned || dl, stop = g_stop;
+    if (!busy && !stop) g_owned = 1;
+    pthread_mutex_unlock(&L);
+    if (busy || stop) {
+        snprintf(err, cap, "%s", stop ? "stopping" : dl ? "a download is under way" : "the models directory is being changed");
+        return -1;
+    }
+    return 0;
+}
+
+static void disown(void)
+{
+    pthread_mutex_lock(&L);
+    g_owned = 0;
+    pthread_mutex_unlock(&L);
+}
+
+/* models_install_dir, checked against `want` when that is given: the one
+ * a question showed. 0, or -1 with `err`. */
+static int install_dir(char *dir, size_t dcap, models_dir_kind_t *kind, const char *want, char *err, size_t cap)
+{
+    if (models_install_dir(dir, dcap, kind, err, cap) < 0) return -1;
+    if (want && *want && strcmp(want, dir)) {
+        snprintf(err, cap, "the models directory is %.150s now, not %.150s: look again", dir, want);
+        return -1;
+    }
+    return 0;
 }
 
 int mgmt_models_download(const char *id, int use, char *err, size_t cap)
@@ -498,30 +656,40 @@ int mgmt_models_download(const char *id, int use, char *err, size_t cap)
     err[0] = 0;
     char dir[MODELS_PATH];
     models_dir_kind_t kind;
-    if (models_install_dir(dir, sizeof dir, &kind, err, cap) < 0) return -1;
-    pthread_mutex_lock(&L);
-    if (g_st.state == MM_DOWNLOADING) {
-        pthread_mutex_unlock(&L);
-        snprintf(err, cap, "%s is being downloaded", g_st.id);
+    if (own(err, cap) < 0) return -1;
+    if (install_dir(dir, sizeof dir, &kind, NULL, err, cap) < 0) {
+        disown();
         return -1;
     }
+    pthread_mutex_lock(&L);
     int k = -1;
     for (int i = 0; i < g_st.n_offers && k < 0; ++i)
         if (id && !strcmp(g_st.offers[i].id, id)) k = i;
     if (k < 0) {
+        int checked = g_st.checked != 0;
         pthread_mutex_unlock(&L);
-        snprintf(err, cap, g_st.checked ? "%.80s is not in the catalogue" : "%.80s: fetch the catalogue first", id ? id : "");
+        disown();
+        snprintf(err, cap, checked ? "%.80s is not in the catalogue" : "%.80s: fetch the catalogue first", id ? id : "");
         return -1;
     }
     models_set_t o = g_st.offers[k];
     pthread_mutex_unlock(&L);
-    /* the room: what is still to come, against the disk's free space */
+    /* the directory made now, not when the page only looks at it */
+    if (mkdir(dir, 0755) < 0 && errno != EEXIST) {
+        disown();
+        snprintf(err, cap, "%.180s: %s", dir, strerror(errno));
+        return -1;
+    }
+    /* the room: what is still to come, against the disk's free space (the
+     * sizes only: hashing is the download's, off this thread) */
     unsigned long long want = 0;
     for (int i = 0; i < o.n_files; ++i) {
-        char part[MODELS_PATH + MODELS_FILE + 8];
+        char p[MODELS_PATH + MODELS_FILE + 2], part[MODELS_PATH + MODELS_FILE + 8];
+        snprintf(p, sizeof p, "%s/%s", dir, o.file[i].name);
         snprintf(part, sizeof part, "%s/.%s.part", dir, o.file[i].name);
-        if (!have_already(dir, &o.file[i])) {
-            unsigned long long have = fsize(part);
+        if (!there(p, o.file[i].size)) {
+            struct stat st;
+            unsigned long long have = lstat(part, &st) == 0 && S_ISREG(st.st_mode) ? (unsigned long long)st.st_size : 0;
             want += o.file[i].size > have ? o.file[i].size - have : 0;
         }
     }
@@ -529,19 +697,22 @@ int mgmt_models_download(const char *id, int use, char *err, size_t cap)
     if (statvfs(dir, &vs) == 0) {
         unsigned long long room = (unsigned long long)vs.f_bavail * vs.f_frsize;
         if (room < want + ROOM_SPARE) {
+            disown();
             snprintf(err, cap, "%s has %llu MB free; %s needs %llu MB more", dir, room >> 20, o.name,
                      (want + ROOM_SPARE + (1 << 20) - 1) >> 20);
             return -1;
         }
     }
     if (!sys_have("curl")) {
+        disown();
         snprintf(err, cap, "this firmware has no curl to download with");
         return -1;
     }
     pthread_mutex_lock(&L);
-    if (g_st.state == MM_DOWNLOADING || g_stop) {
+    if (g_stop) {
+        g_owned = 0;
         pthread_mutex_unlock(&L);
-        snprintf(err, cap, g_stop ? "stopping" : "a download is under way");
+        snprintf(err, cap, "stopping");
         return -1;
     }
     g_job = o;
@@ -567,6 +738,7 @@ int mgmt_models_download(const char *id, int use, char *err, size_t cap)
         pthread_mutex_lock(&L);
         g_st.state = MM_FAILED;
         snprintf(g_st.msg, sizeof g_st.msg, "cannot start the download");
+        g_owned = 0;
         --g_threads;
         pthread_mutex_unlock(&L);
         snprintf(err, cap, "cannot start the download");
@@ -582,19 +754,17 @@ void mgmt_models_cancel(void)
     pthread_mutex_unlock(&L);
 }
 
-int mgmt_models_delete(const char *name, char *err, size_t cap)
+int mgmt_models_delete(const char *name, const char *dir_shown, char *err, size_t cap)
 {
     char dir[MODELS_PATH];
-    if (models_install_dir(dir, sizeof dir, NULL, err, cap) < 0) return -1;
-    pthread_mutex_lock(&L);
-    int busy = g_st.state == MM_DOWNLOADING;
-    pthread_mutex_unlock(&L);
-    if (busy) {
-        snprintf(err, cap, "a download is under way");
+    if (own(err, cap) < 0) return -1;
+    if (install_dir(dir, sizeof dir, NULL, dir_shown, err, cap) < 0) {
+        disown();
         return -1;
     }
     models_set_t *s = calloc(16, sizeof *s);
     if (!s) {
+        disown();
         snprintf(err, cap, "out of memory");
         return -1;
     }
@@ -603,6 +773,7 @@ int mgmt_models_delete(const char *name, char *err, size_t cap)
         if (!strcmp(s[i].name, name)) k = i;
     if (k < 0) {
         free(s);
+        disown();
         snprintf(err, cap, "%.60s is not in %.150s", name, dir);
         return -1;
     }
@@ -618,10 +789,12 @@ int mgmt_models_delete(const char *name, char *err, size_t cap)
         if (unlink(p) < 0 && errno != ENOENT) {
             snprintf(err, cap, "%.60s: %s", f, strerror(errno));
             free(s);
+            disown();
             return -1;
         }
         models_index_put(dir, f, 0, NULL, NULL);
     }
+    disown();
     vg_log("models: %s removed from %s", name, dir);
     char d[200];
     snprintf(d, sizeof d, "%.60s removed from %.120s", name, dir);
@@ -636,5 +809,15 @@ void mgmt_models_shutdown(void)
     g_stop = 1;
     g_cancel = 1;
     while (g_threads) pthread_cond_wait(&C, &L);
+    if (g_tmp[0]) {
+        static const char *const left[] = { CHECK_LOG, DL_LOG, REL_FILE, MAN_FILE };
+        char rel[96], abs[512];
+        for (size_t i = 0; i < sizeof left / sizeof left[0]; ++i) {
+            snprintf(rel, sizeof rel, "%s/%s", g_tmp, left[i]);
+            unlink(sys_path(abs, sizeof abs, rel));
+        }
+        rmdir(sys_path(abs, sizeof abs, g_tmp));
+        g_tmp[0] = 0;
+    }
     pthread_mutex_unlock(&L);
 }

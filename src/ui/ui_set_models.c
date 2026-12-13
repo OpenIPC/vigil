@@ -38,6 +38,7 @@ typedef struct {
     ui_models_st_t  st;
     char            sig[1024];
     char            pending[80];        /* a Remove asked about: the set */
+    char            pending_dir[256];   /* and the directory the question named */
     int             asking;             /* its question is up */
 } models_t;
 
@@ -182,7 +183,7 @@ static void remove_yes(void *user)
     models_t *p = user;
     p->asking = 0;
     char err[200];
-    if (MD()->remove(p->pending, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
+    if (MD()->remove(p->pending, p->pending_dir, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
     else ui_toast(UI_TOAST_OK, "%s removed", p->pending);
     refresh(p);
 }
@@ -193,6 +194,7 @@ static void remove_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     if (!may_change() || i < 0 || i >= p->st.n_installed) return;
     snprintf(p->pending, sizeof p->pending, "%s", p->st.installed[i].name);
+    snprintf(p->pending_dir, sizeof p->pending_dir, "%s", p->st.install_dir);
     char q[400];
     snprintf(q, sizeof q, "Remove %.60s from %.200s? It can be downloaded again.", p->pending, p->st.install_dir);
     p->asking = 1;

@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include "cJSON.h"
@@ -190,12 +192,30 @@ int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why
         snprintf(why, wcap, "no recording disk: set a models directory of your own (models.path)");
         return -1;
     }
-    if (!is_dir(p) && mkdir(p, 0755) < 0 && errno != EEXIST) {
-        snprintf(why, wcap, "%.180s: %s", p, strerror(errno));
-        return -1;
-    }
+    /* not made here: a page that only looks leaves the disk as it is (the
+     * download makes it) */
     if (kind) *kind = MODELS_DIR_DISK;
     snprintf(out, cap, "%s", p);
+    return 0;
+}
+
+int models_free_bytes(const char *dir, unsigned long long *bytes)
+{
+    struct statvfs vs;
+    char up[MODELS_PATH];
+    snprintf(up, sizeof up, "%s", dir ? dir : "");
+    if (up[0] != '/') return -1;
+    /* a directory not made yet: the room of the one it would be made in */
+    while (statvfs(up, &vs) < 0) {
+        char *sl = strrchr(up, '/');
+        if (sl != up) {
+            *sl = 0;
+        } else {
+            if (!up[1]) return -1;
+            up[1] = 0;
+        }
+    }
+    *bytes = (unsigned long long)vs.f_bavail * vs.f_frsize;
     return 0;
 }
 
@@ -483,6 +503,12 @@ int models_offer_from(const models_release_t *r, int asset, const char *json, si
         o->file[i] = r->a[k];
         if (!o->file[i].sha256[0] && manifest_sha(m, o->file[i].name))
             snprintf(o->file[i].sha256, sizeof o->file[i].sha256, "%s", manifest_sha(m, o->file[i].name));
+        /* a file whose bytes nothing vouches for is not offered: the
+         * engine loads these, and the download checks each one's hash */
+        if (!o->file[i].sha256[0]) {
+            rc = -1;
+            break;
+        }
         o->bytes += o->file[i].size;
     }
     cJSON_Delete(m);
@@ -544,13 +570,18 @@ int models_index_put(const char *dir, const char *name, unsigned long long size,
     char p[MODELS_PATH + 32], tmp[MODELS_PATH + 40];
     snprintf(p, sizeof p, "%s/" MODELS_INDEX, dir);
     snprintf(tmp, sizeof tmp, "%s/." MODELS_INDEX ".tmp", dir);
-    FILE *f = fopen(tmp, "w");
+    /* a new file of its own: the directory may be a share others write,
+     * and a link left at that name is not followed (O_EXCL) */
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (fd >= 0 && !f) close(fd);
     int rc = -1;
     if (f) {
         rc = fputs(t, f) < 0 ? -1 : 0;
         if (fflush(f) || fsync(fileno(f))) rc = -1;
+        if (rc == 0) fchmod(fileno(f), 0644);
         if (fclose(f)) rc = -1;
-        if (rc == 0) chmod(tmp, 0644);
         if (rc == 0 && rename(tmp, p) < 0) rc = -1;
         if (rc < 0) unlink(tmp);
     }

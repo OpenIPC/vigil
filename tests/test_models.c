@@ -63,6 +63,26 @@ static void test_models_catalogue(void)
     CHECK(models_offer_from(&r[1], ri, world, wl, &f) < 0, "models: lpr-world-v2 against v2's assets: no offer");
     CHECK(models_offer_from(&r[0], w, "{\"name\": \"x\"}", 13, &f) < 0, "models: a JSON that is no set: no offer");
     CHECK(models_releases_parse("{}", 2, r, 8) < 0, "models: not a release list");
+    /* a file whose sha256 neither the release nor the manifest gives: no
+     * offer (nothing would check its bytes); the fixed-names manifest's own
+     * hashes stand in for the release's */
+    models_release_t *nr = malloc(sizeof *nr);
+    if (nr) {
+        *nr = r[0];
+        int sp = -1;
+        for (int i = 0; i < nr->n; ++i)
+            if (!strcmp(nr->a[i].name, "lpr-spotter-v13b.nvtm")) sp = i;
+        if (sp >= 0) nr->a[sp].sha256[0] = 0;
+        CHECK(sp >= 0 && models_offer_from(nr, w, world, wl, &f) < 0, "models: a file with no sha256: no offer");
+        *nr = r[1];
+        int dc = -1;
+        for (int i = 0; i < nr->n; ++i)
+            if (!strcmp(nr->a[i].name, "lpr_dec.bin")) dc = i;
+        if (dc >= 0) nr->a[dc].sha256[0] = 0;
+        CHECK(dc >= 0 && models_offer_from(nr, ri, ru, rl, &f) == 0 && strlen(f.file[5].sha256) == 64,
+              "models: the release's digest missing, the manifest's sha256 used (%s)", f.file[5].name);
+        free(nr);
+    }
 
     /* the set on disk: incomplete until its files are there */
     char dir[] = "/tmp/vigil-models-test-XXXXXX";
@@ -116,6 +136,11 @@ static void test_models_catalogue(void)
         char why[200];
         CHECK(models_install_dir(p, sizeof p, &kind, why, sizeof why) == 0 && kind == MODELS_DIR_CUSTOM,
               "models: downloads go to the user's directory");
+        unsigned long long fb = 0;
+        char gone[600];
+        snprintf(gone, sizeof gone, "%s/not-yet/vigil-models", dir);
+        CHECK(models_free_bytes(gone, &fb) == 0 && fb > 0 && models_free_bytes("relative", &fb) < 0,
+              "models: the room of a directory not made yet: its parent's (%llu)", fb);
         cfg->models.path[0] = 0;
         models_apply(cfg);
         CHECK(models_install_dir(p, sizeof p, &kind, why, sizeof why) < 0 && strstr(why, "no recording disk"),

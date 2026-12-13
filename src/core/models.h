@@ -78,9 +78,14 @@ int models_dirs(models_dir_t out[MODELS_DIRS]);
 int models_path(const char *name, char *out, size_t cap);
 
 /* Where downloads go: models.path when set, else the disk's vigil-models
- * (made if missing). 0 with `out`, or -1 with `why` (no recording disk,
- * a custom path that is not a directory). *kind may be NULL. */
+ * (not made here: the download makes it). 0 with `out`, or -1 with `why`
+ * (no recording disk, a custom path that is not a directory). *kind may
+ * be NULL. */
 int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why, size_t wcap);
+
+/* The room free in `dir`, or (not there yet) in the directory it would be
+ * made in: 0 with *bytes, or -1. */
+int models_free_bytes(const char *dir, unsigned long long *bytes);
 
 /* models.plates in force ("" none). */
 void models_plates(char *out, size_t cap);
@@ -143,7 +148,8 @@ int models_releases_parse(const char *json, size_t len, models_release_t *out, i
 int models_manifest_candidates(const models_release_t *r, int *idx, int max);
 
 /* The offer manifest r->a[asset] (its text `json`) makes: 0 with *o, -1
- * not a plate set's manifest, or one naming a file the release lacks. */
+ * not a plate set's manifest, one naming a file the release lacks, or one
+ * with a file whose sha256 neither the release nor the manifest gives. */
 int models_offer_from(const models_release_t *r, int asset, const char *json, size_t len, models_set_t *o);
 
 /* The index of what vigild downloaded into `dir` (MODELS_INDEX): file `name`'s

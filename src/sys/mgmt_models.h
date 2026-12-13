@@ -8,13 +8,21 @@
  * fetched with curl like the firmware's manifest (mgmt_fw.c).
  *
  * A download takes the set's files one at a time into the directory
- * models_install_dir names, each into ".<name>.part" (continued with curl
- * -C - when it is there from an earlier try, so a download stopped half
- * way starts where it was), its size and sha256 checked against the
- * release's, then renamed into place; the manifest last. One that would
- * not fit the disk's free room is refused before anything is fetched. A
- * set downloaded again (a newer release) loses its manifest first, so no
- * loader reads it while its files change.
+ * models_install_dir names (made then, if missing), each into
+ * ".<name>.part" (continued with curl -C - when it is there from an
+ * earlier try, so a download stopped half way starts where it was), its
+ * size and sha256 checked against the release's, then renamed into place;
+ * the manifest last. A file already there is kept when its bytes hash to
+ * the release's. One that would not fit the disk's free room is refused
+ * before anything is fetched. A set downloaded again (a newer release, or
+ * a file of it damaged) has its manifest withdrawn first, so no loader
+ * reads it while its files change, and the manifest back last.
+ *
+ * The directory may be a share that others write: vigild opens what it
+ * writes there without following links (curl writes into the .part vigild
+ * opened, through its descriptor), and the catalogue's documents and
+ * curl's logs go to a private directory of its own in /tmp (mkdtemp).
+ * A download and a removal do not run at once.
  *
  * VIGIL_MODELS_API in the environment replaces https://api.github.com
  * (and then lets http:// and file:// through): the tests' local server.
@@ -61,8 +69,10 @@ int  mgmt_models_check(char *err, size_t cap);
 int  mgmt_models_download(const char *id, int use, char *err, size_t cap);
 void mgmt_models_cancel(void);
 /* Remove the set `name` from the directory downloads go to (its manifest
- * first, then its files no other set there names). 0, or -1 with `err`. */
-int  mgmt_models_delete(const char *name, char *err, size_t cap);
+ * first, then its files no other set there names). `dir_shown` (NULL or
+ * "": not checked): the directory the question named; refused when
+ * downloads go elsewhere now. 0, or -1 with `err`. */
+int  mgmt_models_delete(const char *name, const char *dir_shown, char *err, size_t cap);
 /* A copy (large: the caller's memory). */
 void mgmt_models_status(mgmt_models_status_t *st);
 /* vigild stops: a download is cancelled (its .part kept, to continue). */
