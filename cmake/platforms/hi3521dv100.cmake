@@ -84,7 +84,7 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/common/hal_hi_mpp.c
   ${_hi}/common/hi_zero_mpp.c
-  ${_hi}/common/hi_afe.c
+  ${CMAKE_SOURCE_DIR}/src/platform/afe/afe_host.c
   ${_hi}/hi3521dv100/hi3521dv100_plan.c
   ${_hi}/hi3521dv100/hi3521dv100_pipe.c
   ${_hi}/hi3521dv100/hi3521dv100_venc.c)

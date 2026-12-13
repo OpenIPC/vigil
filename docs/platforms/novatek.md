@@ -3,13 +3,13 @@
 | | NA51068 | NA51103 |
 |---|---|---|
 | SoCs | NT98321, NT98323 (DVRs/NVRs) | NT98331, NT98332 (DVRs/NVRs) |
-| Role | NVR: decodes network cameras | NVR: decodes network cameras |
+| Role | NVR: decodes network cameras; DVR: analog inputs live in their tiles on the boards in vigil's table (below) | NVR: decodes network cameras |
 | `VIGIL_PLATFORM` | `novatek` | `novatek` |
 | HDAL | the open libhdal built with `CHIPARCH=na51068` ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`), on the open kernel modules; or the NT9832x SDK's static `libhdal.a` (+ `libvos.a`) | the open libhdal (`CHIPARCH=na51103`), on the open kernel modules |
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
-| Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console); not run on a board | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
+| Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console, the analog inputs' live view); not run on a board | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 Up to 32 channels, decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
@@ -148,70 +148,114 @@ Not yet:
   `hd_audioout_push_in_buf` of PCM frames from a `HD_COMMON_MEM_USER_BLK`
   block, as its `user_audioout` sample does; for talk, `hd_audiocap_*` with
   `pull_out_buf`. Not written in vigil yet (nothing to run it against).
-- **Analog inputs** (VCAP on NA51068 DVRs, the AHD inputs of NA51103 DVRs)
-  and **the hardware cursor**: not written; the plan is below.
+- **Analog inputs of NA51103 DVRs** (the AHB80N04R-MH-V3's AHD inputs):
+  not written. On NA51068 the first part is (below); the rest of its plan
+  is still to do.
 
-## Plan: analog capture on NA51068 DVRs, and the hardware cursor
+## Analog inputs on NA51068 DVRs
 
-Nothing of this is written or run. Register values come only from the
-decoder chips' tables `src/platform/afe` already has (generated from the
-vendor drivers and datasheets, `docs/afe.md`); none is to be guessed here.
+Written: the decoder chips, the capture host, each input live in its
+channel's tile, and each input's main encoder, for every input of the
+Mode in force (Operation > Mode). Run in qemu-bench only (Verified,
+below). Not yet: recording checked end to end, the sub-streams and the
+inputs' JPEG, the Mode's budgets (see "Still to do").
 
-**Which HDAL.** The open libhdal built for NA51068 (opennovatek's
-`src/na51068`: the entity-fd encoding, vpd and trigger structure sizes,
-the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from NA51103), on the open
-modules, as OpenIPC firmware ships it; the SDK's `libhdal.a` (+
-`libvos.a`) on the boards' own modules still links. `hal_novatek.c`
-builds and links against both open builds, and has run on NA51068's in
-qemu-bench (below).
+**The decoder chips** are vigil's own front end (`src/platform/afe`,
+through `afe_host.c` as on HiSilicon: probe, init, the Mode's plan
+`afe_plan` / `afe_plan_apply`, the signal thread with `afe_detect` and
+`afe_video_loss`, coax and the picture adjustments), its register values
+generated from the vendor drivers and datasheets (`docs/afe.md`), none
+written here. The bus follows the chip family named by the device tree's
+`/nvt_info/BIN_NAME`: I2C 1 (`/dev/i2c-1`) on NT98321 boards (`FW98321A`),
+I2C 0 on NT98323 ones (`FW98323A`), what Xiongmai's per-chip `fvideo`
+builds open. OpenIPC/opennovatek's `open_fvideo` gives the chips their
+27 MHz clock and takes them out of reset; it must be loaded before vigild
+(with i2c-dev; the image's kernel has it built in).
 
-**The capture host, as a board's module_init sets it up** (the open
-libhdal's `tools/hdal-cap.c`, `init_capture()`, is the worked example on
-NA51103; NA51068's vcap differs in its VI count and modes):
-`hd_videocap_drv_set` with `INIT_HOST` (each VI's mode: one channel, or
-2 / 4 channels time-multiplexed on a port), `REGISTER_VI` per VI (its
-source `XCAP<n>`, BT.656, the time-division mode and channel-id
-extraction matching the decoder chip's port set-up, the latch edge, the
-clock pin), `VI_VPORT` (clock inversion), `VI_CH_PARAM` `VCH_ID` per
-channel (videocap device *n* is the channel with VCH id *n*) and
-`VI_CH_NORM` per channel (its size, progressive / interlaced, the data
-rate). These follow from what the decoder chip is set to send:
-`afe_plan.c` already turns a mode (inputs x format) into each chip
-port's multiplexing (`afe_port_cfg_t`); a NA51068 table maps chip port ->
-VI (`XCAP<n>`) per board (from the board's own application or device
-tree, not guessed), and the VI's TDM / channel-id settings from the
-port's multiplexing.
+**The board table** (`nvt_cap.c`, `k_boards`): which chip port reaches
+which of the SoC's BT.656 pads (XCAP0..3), per board, matched by the chip
+family and the number of decoder chips that answer. Its rows come from the
+board's own firmware, read, never guessed:
 
-**The decoder chips.** `afe_i2c_linux.c` on the board's I2C bus (the
-Xiongmai DVRs reach theirs through `XmGpioI2c`: `afe_i2c_open_gpioi2c`;
-which bus and address is per board), `afe_probe` and `afe_init`, then
-`afe_plan` / `afe_plan_apply` for the mode in force
-(`hal_mode_set`, Operation > Mode: every physical input used, the rate
-capped rather than inputs dropped). The chips qemu-bench models on these
-boards (`nt98321`: the AHB80N04R-MH's and AHB88N04R-LM's AHD decoder) are
-where it can be run first.
+| Board | Chips | Ports to pads | VI clock |
+|---|---|---|---|
+| AHB80N04R-MH (NT98321) | one NVP6158C at 0x60 | its port 1 (vigil's NVP6158C port 0) on XCAP 0, port 2 on XCAP 1 | inverted |
+| AHB80N16T-LM-V2 (NT98323) | four NVP6158C at 0x60..0x66 | chip *k*'s port 1 on XCAP *k* | driver's |
 
-**The lines**, as the open libhdal builds them (the vendor's graphs word
-for word): live view `videocap -> videoproc -> videoout` into the
-channel's window (the same window, crop and black handling as a decoded
-channel: `place()`), recording `videocap -> [videoproc ->] videoenc`
-(main stream at the input's size; the sub-stream `hal_cap_sub_start` a
-second path through a videoproc at a quarter), the access units pulled
-(`hd_videoenc_pull_out_buf` / `recv_list`) and handed to `hal_cap_cb`
-from a thread, as `venc_reader.c` does on HiSilicon; `hal_cap_jpeg` a JPEG path
-of the same capture; `hal_cap_signal` / `hal_cap_status` from the
-decoder chip (`afe_detect`, `afe_video_loss`), not the capture. `hal_analog_caps`,
-`hal_pic_set` (the chip's brightness etc.) and coax control are
-`src/platform/afe`'s, SoC-neutral. The media memory: the capture and
-encoder pools (`HD_COMMON_MEM_*` for VCAP out, ENC_OUT / ENC_REF) laid out
-in `pools_init()` from the mode's budget, as `hi_dvr_plan` does.
+Both read from the boards' stock applications running under qemu-bench
+(the decoders' bank 1 `0xC0..0xCD`, the capture block's `VI_CTRL`, TOP
+`0xC0` and VCAP `0x647C`: qemu-bench's `docs/novatek.md`, "AHD capture"),
+not on a board. The AHB88N04R-LM (one NVP6158C, port 1 4-mux on XCAP 0)
+is not in the table: it is the MH's chip family with the MH's chip count,
+and nothing vigil reads at run time tells the two apart yet (both trees
+say `Novatek NA51068`). A board that is not in the table, or whose chips
+do not answer, is an NVR: vigild logs how many decoders it found on which
+bus and that their wiring is not known.
 
-**Order of work**: (1) `hd_videocap` live view of one input into its
-tile in qemu-bench's `nt98321` machine; (2) all inputs of a mode; (3)
-recording through `hal_cap_start`; (4) sub-streams and `hal_cap_jpeg`;
-(5) the Mode table's budgets for NA51068.
+To add a board, from its stock firmware (its application's register
+writes, its device tree): the chip family (`BIN_NAME`), the decoder chips
+and their addresses on the family's bus, which decoder port drives which
+XCAP pad (bank 1 `0xCA`, `0xC0 + 2 * port` and the capture block's input
+mux), whether the VI's clock is inverted, and how its BNC connectors are
+numbered against the chips' inputs where that is not the chips' own order
+(`afe_dev_t.inmap`). The AHB8008R-LME-NVT (NT98321, eight inputs; its
+stock `fvideo` reserves 0x60 and 0x62 on I2C 1) waits for those facts.
 
-**The hardware cursor.** LCD310's cursor plane (64x64, 4 bits a
+**The capture host**, as a board's module_init sets it up (the open
+libhdal's `tools/hdal-cap.c`, `init_capture()`), once for the Mode at the
+first analog input's start: `INIT_HOST` with one VI per pad used (VI *v*
+on its own pad XCAP *v*, its mode 1, 2 or 4 channels from the plan's port
+multiplexing), `REGISTER_VI` (BT.656; the time division: 1CH_BYPASS,
+2CH_MUX, 2CH_DUALEDGE for a 2-mux port at 297 MB/s, the NVP6158's
+2MUX_FHD and the MH's application, 4CH_MUX; the channel id in the EAV/SAV
+codes for more than one input, the MH's `VI_CTRL` [7:6]; the latch edge),
+`VI_VPORT` `CLK_INV` where the board's row says, then per time slot
+`VI_CH_PARAM` `VCH_ID` = vigil's input (videocap device *n* is input *n*;
+in the 2-channel modes a VI's channels are 0 and 2) and `VI_CH_NORM` (the
+plan's picture and rate). VIs and a host left by an earlier run are taken
+down first: open_vcap316 keeps them registered and refuses them again.
+
+**The lines**, as the open libhdal builds them:
+
+    videocap OUT(in,0) -> videoproc IN(ch,0) OUT(ch,0) -> videoout IN(0,ch)
+    videocap OUT(in,1) -> videoenc IN(0,8+in)
+
+The live view is a decoded channel's line with the capture in the
+decoder's place: the same `place()` window, crop (digital zoom), black
+where a window was, snapshots and the Console reading the window back. An
+analog input fills its tile (as the stock firmwares show it, and as on
+HiSilicon): its picture is the decoder chip's (1080N half its width),
+whose shape says nothing a tile should keep. Playback borrowing the
+channel parks the input until its decoder closes. The main stream is
+H.264 at the input's picture (2048 kbit/s at 1280x720, scaled by pixels;
+a keyframe every 2 s), polled (`poll_list`) and copied out (`recv_list`)
+by a thread per input into `hal_cap_cb`; path 1, since the capture's paths
+alternate its two DMAs. `hal_cap_status` / `hal_cap_signal` are the
+decoder chip's.
+
+**The media memory**: with analog inputs in the Mode, `pools_init()`
+first lays out what they need (per input: 4 capture pictures for the live
+view in `DISP0_CAP_OUT`, 3 for the encoder in `ENC_CAP_OUT`, the
+bitstream buffer in `ENC_OUT`, and reference frames added to `ENC_REF`,
+about 7 bytes a pixel, hdal-cap's 6 MiB for one 1280x720 H.264 encoder),
+then grows the decoders' and the planes' pools into what is left.
+
+**The Mode** (`hal_mode.h`): the board's inputs, the formats a plan on
+its wired ports takes (on the MH: D1, 960H, 720N, 720P, 1080N, 1080P),
+hybrid rows with IP cameras beside them. Every input is used in every
+analog row (chmode's rule); the encoder's rate and the memory are not
+counted yet.
+
+**Still to do**, in order: (3) recording through `hal_cap_start`'s access
+units checked end to end (written, but not run: qemu-bench here codes
+filler pictures, below); (4) `hal_cap_sub_start` (a second path through a
+videoproc at a quarter) and `hal_cap_jpeg` (a JPEG path of the same
+capture); (5) the Mode table's budgets for NA51068 (the encoder's pixels
+a second, the media memory per mode, which rows ran on a board).
+
+## The hardware cursor
+
+LCD310's cursor plane (64x64, 4 bits a
 pixel, 15 colours and transparent) carries the pointer
 (`hal_ui_cursor_*` in `hal_ui_nvtfb.c`). HDAL has no call for it; the
 display driver's `LCD300_IOC_SET_IOCURSOR` (the vendor's and
@@ -388,3 +432,38 @@ and a 1280x720 H.265 test picture):
 - `zero_channel.stream` on: refused, "the display is not written back
   here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: -11)", the Console keeping its
   pictures.
+
+The analog inputs, in the same machine with `board=ahb80n04r-mh` (its
+NVP6158C model on I2C 1, wired as the board's application wires it),
+`open_fvideo`, `open_vcap316_common` and `open_vcap316_host0` loaded by
+hand before vigild (the image's `load_novatek` does not load them yet),
+the Mode applied through `PUT /api/v1/system/mode`:
+
+- found: "analog decoder NVP6158C at 0x60 (rev 1): 4 inputs, 2 ports",
+  "board AHB80N04R-MH: 4 analog inputs"; the Mode offers D1, 960H, 720N,
+  720P, 1080N and 1080P rows of all four inputs, alone or with IP cameras;
+- `4x720p+16xip`, one camera (`ahd-cameras=0x1`): "inputs 1-4 AHD 720P25
+  ..., 2-mux on 2 ports at 148500 kHz", "capture: VI 0,1 ..., 2-mux,
+  1280x720@25"; the model's capture picture in CAM1's tile, "No video"
+  in the other three (the chip's video loss: "CAM2 input 1: no signal",
+  `video_loss` alarms), `/proc/vcap316/vcap0/vcap0.0/status` channels 0,
+  2, 4, 6 active at 1280x720 P 25 with paths 0 (live view) and 1 (encoder)
+  started;
+- `4x1080p+16xip`, four cameras (`ahd-cameras=0xf`): "2-mux on 2 ports at
+  297000 kHz on both clock edges" (2CH_DUALEDGE), every tile its own input
+  (the model's chroma a step higher per input, in the inputs' order), the
+  status `live` with the chip's "AHD 1080P25"; the 1x1 view of one input
+  and back to 2x2; `snapshot.jpg?source=nvr`: the tile's 640x360 window;
+- `4x1080n+16xip`: 960x1080 per input (2CH_MUX), each filling its tile;
+- vigild restarted (`S95vigil restart`) with the capture up: the VIs the
+  last run left taken down and registered again; without the capture
+  modules: "hd_videocap_init: -10 (open_vcap316_common and _host0
+  loaded?)", tried again every 30 s, the channels "no capture input".
+
+The encoders run (both paths started, access units polled and handed
+over: SPS and PPS ahead of the IDR, the channels' status live), but
+the qemu-bench built here has no x264, so every picture it codes is a
+filler NAL unit ("nvt-h26x: built without x264; filler slices
+instead"): the streams' pictures, recording and RTSP of an analog input
+were not checked. Not run: playback borrowing an analog input's channel,
+an IP camera beside the inputs, CVBS, the AHB80N16T-LM-V2's row.

@@ -32,7 +32,7 @@ that by building it before and after and comparing the platform objects
 byte-identical on hi3536dv100 and hi3520dv200.
 
 The analog front end's glue (chips found, set up for a plan, signal,
-coax, picture) is SoC-neutral in `common/hi_afe.c`. A SoC adds its own
+coax, picture) is SoC-neutral in `src/platform/afe/afe_host.c`. A SoC adds its own
 capture unit (VI), its pools and its Mode budget (`hi3521a_plan.c`,
 plain numbers with a host test, as `hi_dvr_plan.c` is for hi3520dv200).
 

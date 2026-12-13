@@ -961,12 +961,12 @@ void hal_cap_sub_stop(int in)
     vo_unlock();
 }
 
-void hal_cap_status(int in, hal_cap_status_t *st) { hi_afe_status(in, st); }
+void hal_cap_status(int in, hal_cap_status_t *st) { afe_host_status(in, st); }
 
 int hal_cap_signal(int in)
 {
     hal_cap_status_t st;
-    hi_afe_status(in, &st);
+    afe_host_status(in, &st);
     if (st.known) return st.signal;
     int ve = g_vi_up ? hi_cap_venc(in) : -1;
     return ve >= 0 && hi_cap_reader_active(ve);
@@ -979,17 +979,17 @@ int hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
     return g_vi_up ? hi_cap_jpeg(in, jpeg, len, timeout_ms) : -1;
 }
 
-unsigned hal_analog_caps(int in) { return hi_afe_analog_caps(in); }
-unsigned hal_coax_cmds(int in) { return hi_afe_coax_cmds(in); }
+unsigned hal_analog_caps(int in) { return afe_host_analog_caps(in); }
+unsigned hal_coax_cmds(int in) { return afe_host_coax_cmds(in); }
 int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 {
-    return hi_afe_coax_protocol(in, proto, now, cap);
+    return afe_host_coax_protocol(in, proto, now, cap);
 }
-int hal_coax_send(int in, int cmd) { return hi_afe_coax_send(in, cmd); }
-int hal_pic_set(int in, int which, int value) { return hi_afe_pic_set(in, which, value); }
-unsigned hal_signal_caps(int in) { return hi_afe_signal_caps(in); }
-int hal_signal_now(int in) { return hi_afe_signal_now(in); }
-int hal_signal_set(int in, int sig) { return hi_afe_signal_set(in, sig); }
+int hal_coax_send(int in, int cmd) { return afe_host_coax_send(in, cmd); }
+int hal_pic_set(int in, int which, int value) { return afe_host_pic_set(in, which, value); }
+unsigned hal_signal_caps(int in) { return afe_host_signal_caps(in); }
+int hal_signal_now(int in) { return afe_host_signal_now(in); }
+int hal_signal_set(int in, int sig) { return afe_host_signal_set(in, sig); }
 
 void hal_mode_set(const hal_run_mode_t *m)
 {

@@ -1,6 +1,8 @@
 # Novatek NVR/DVR SoCs: NA51068 (NT98321, NT98323) and NA51103 (NT98331,
 # NT98332). Network cameras decoded into HDMI tiles through HDAL
-# (videodec -> videoproc -> videoout), the UI on the GUI plane /dev/fb1.
+# (videodec -> videoproc -> videoout), the UI on the GUI plane /dev/fb1;
+# on NA51068 DVRs the analog inputs (videocap -> videoproc -> videoout,
+# videocap -> videoenc), their decoder chips through vigil's own front end.
 # Kernel modules: the open modules of OpenIPC/opennovatek (both families;
 # OpenIPC firmware's opennovatek package), loaded by load_novatek; on
 # NA51068 the boards' own NT9832x modules with the SDK's library still do.
@@ -30,9 +32,12 @@ endif()
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)        # the GUI plane is ARGB8888
 set(_nt ${CMAKE_SOURCE_DIR}/src/platform/novatek)
-set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_detect.c)
+set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_detect.c ${_nt}/nvt_cap.c
+  ${CMAKE_SOURCE_DIR}/src/platform/afe/afe_host.c)
 set(VIGIL_PLATFORM_DETECT ON)
-set(VIGIL_PLATFORM_INCLUDES ${NOVATEK_HDAL_INCLUDE_DIR} ${_nt})
+set(VIGIL_PLATFORM_INCLUDES ${NOVATEK_HDAL_INCLUDE_DIR} ${_nt} ${CMAKE_SOURCE_DIR}/src/platform/afe)
+# The analog decoder chips through vigil's own front end (docs/afe.md).
+set(VIGIL_PLATFORM_AFE ON)
 set(VIGIL_PLATFORM_LIBS ${NOVATEK_HDAL_LIB})
 if(NOVATEK_VOS_LIB)
   list(APPEND VIGIL_PLATFORM_LIBS ${NOVATEK_VOS_LIB})

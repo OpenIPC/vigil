@@ -9,7 +9,7 @@ Four HiSilicon recorder platforms are supported. They share code in
 - `hal_hi_mpp.c`: the whole HAL of hi3536dv100, hi3521a and hi3521dv100,
   whose MPP is one generation (VO layers, private decoder pools, VPSS group crops);
   each SoC's differences are its `hi_soc.h`.
-- `hi_afe.c`: a DVR board's decoder chips through the
+- `src/platform/afe/afe_host.c` (shared with Novatek): a DVR board's decoder chips through the
   [analog front end](../afe.md) (hi3521a, hi3521dv100; hi3520dv200 has
   the same steps in its `hi_video_pipe.c`).
 
@@ -763,7 +763,7 @@ never decodes JPEG through VDEC.
 
 As on hi3520dv200 (`protocol: capture`, the Mode's rows), through vigil's
 [analog front end](../afe.md#wiring-it-into-hi3521a) on `/dev/i2c-0`
-(`common/hi_afe.c`) and `hi3521a/hi3521a_pipe.c`, after the SDK's
+(`src/platform/afe/afe_host.c`) and `hi3521a/hi3521a_pipe.c`, after the SDK's
 `sample_vio` and `sample_venc`:
 
 - **VI**: port k of the plan on VI device k (its byte of the bus:
@@ -941,7 +941,7 @@ headers next to this SDK's libraries; the CMake file refuses them.
 ### DVR: analog inputs
 
 Through vigil's [analog front end](../afe.md#wiring-it-into-hi3521dv100) on
-`/dev/i2c-0` (`common/hi_afe.c`) and `hi3521dv100/hi3521dv100_pipe.c`,
+`/dev/i2c-0` (`src/platform/afe/afe_host.c`) and `hi3521dv100/hi3521dv100_pipe.c`,
 hi3521a's steps with what this SDK's samples do differently:
 
 - **VI**: port k of the plan on VI device k, its byte of the bus by the

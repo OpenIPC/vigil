@@ -56,14 +56,14 @@ typedef struct {
     int crop_n;
     struct {
         int dev, chn, way;          /* VI device, channel and way (the slot in the multiplex) */
-        unsigned w, h;              /* its capture: the plan's, or its camera's own (hi_afe_on_input) */
+        unsigned w, h;              /* its capture: the plan's, or its camera's own (afe_host_on_input) */
     } in[HI3521A_IN_MAX];
 } hi3521a_vi_t;
 
 /* Which of each decoder chip's ports the board sends to VI, as the
  * SDK's samples use them (afe_dev_t.wired): an NVP6124's ports 3 and 4
  * (sample_comm_vi.c VI_MST_NVP6124_CfgV: portsel 2 and 3, chid 0 and
- * 1); every other chip's from its first. hi_afe_probe's `wire`. */
+ * 1); every other chip's from its first. afe_host_probe's `wire`. */
 void hi3521a_wire(afe_dev_t *devs, int n);
 /* hi3521a_wire, an NVP6134 on its first port alone (the Hi3520DV300
  * boards known: Xiongmai AHB7004T-MH-V2, four inputs on it). */

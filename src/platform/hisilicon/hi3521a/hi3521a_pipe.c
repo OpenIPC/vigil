@@ -2,7 +2,7 @@
 /* hi3521a_pipe.c — analog inputs on Hi3521A / Hi3520DV300 (hi_cap.h).
  *
  * The board's decoder chips are vigil's own (src/platform/afe, common/
- * hi_afe.c), on the SoC's I2C controller through Linux i2c-dev
+ * afe_host.c), on the SoC's I2C controller through Linux i2c-dev
  * (/dev/i2c-0: the SDK's decoder drivers sit on that bus too, and the
  * kernel has I2C_CHARDEV), in the transfers its i2c-hisilicon driver
  * takes (afe_i2c_open_hisi) -- or, where the firmware found the decoder
@@ -67,14 +67,14 @@ static const hi3521a_model_t k_model = HI3521A_MODEL_HI3521A;
 _Static_assert(HI_CAP_IN_MAX >= HI3521A_IN_MAX && HI_CAP_POOLS >= HI3521A_POOLS, "hi_cap.h's room");
 
 /* The decoders' bus: the firmware's bit-banged one when it loaded it, the
- * I2C0 controller otherwise (NULL is hi_afe_probe's gpioi2c). */
+ * I2C0 controller otherwise (NULL is afe_host_probe's gpioi2c). */
 static const char *afe_bus(void) { return access(GPIO_I2C_DEV, F_OK) == 0 ? NULL : I2C_BUS; }
 
 void hi_cap_budget(hal_mode_budget_t *b)
 {
-    hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
+    afe_host_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     int n;
-    const afe_dev_t *devs = hi_afe_chips(&n);
+    const afe_dev_t *devs = afe_host_chips(&n);
     hi3521a_budget(b, k_model, devs, n);
 }
 
@@ -90,7 +90,7 @@ static int plan_clocked(const char *cls, int inputs, afe_plan_t *p, unsigned *mk
     const char *e = getenv("VIGIL_VI_CLOCK");
     int dual = e && !strcmp(e, "dual");
     for (int k = 0; cls && hi3521a_port_limits(k_model, k, dual, mk, md) == 0; ++k)
-        if (hi_afe_plan(cls, inputs, *mk, *md, hi3521a_ports(k_model), p) == 0) return 0;
+        if (afe_host_plan(cls, inputs, *mk, *md, hi3521a_ports(k_model), p) == 0) return 0;
     return -1;
 }
 
@@ -178,7 +178,7 @@ static VI_DEV_ATTR_S dev_attr(int dev, int rev)
 /* The largest picture an input may send: the plan's. VPSS's groups are
  * sized for it (a 1280-wide allowance for 720P cameras in a 1080N Mode
  * left the AHB7004T-MH-V2's eighth encoder short of media memory), and
- * hi_afe sends a smaller camera whole only within it (hi_afe_max). */
+ * afe_host sends a smaller camera whole only within it (afe_host_max). */
 static unsigned vpss_max_w(void) { return g_vi.w; }
 static unsigned vpss_max_h(void) { return g_vi.h; }
 
@@ -202,11 +202,11 @@ static VI_CHN_ATTR_S chn_attr(int i)
     return a;
 }
 
-/* hi_afe: input `in`'s camera's picture changed (its own format in its
+/* afe_host: input `in`'s camera's picture changed (its own format in its
  * slot): its VI channel captures that, VPSS scales it to the encoder's
- * and the tile's as before. From the signal thread, under hi_afe's lock.
+ * and the tile's as before. From the signal thread, under afe_host's lock.
  * -1 when VI refused it: the channel back at its last size, enabled, and
- * that size kept, for hi_afe to put the chip back. */
+ * that size kept, for afe_host to put the chip back. */
 static int vi_resize(int in, unsigned w, unsigned h)
 {
     if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return 0;
@@ -258,7 +258,7 @@ static int vi_up(int rev)
                 fprintf(stderr, SOC ": VI BindChn(%d -> dev %d way %d) 0x%x\n", chn, dev, g_vi.in[i].way, rc);
         }
         unsigned w, h;
-        if (hi_afe_input_size(i, &w, &h) == 0 && w && h && w <= vpss_max_w() && h <= vpss_max_h()) {
+        if (afe_host_input_size(i, &w, &h) == 0 && w && h && w <= vpss_max_w() && h <= vpss_max_h()) {
             g_vi.in[i].w = w;
             g_vi.in[i].h = h;
         }
@@ -451,13 +451,13 @@ int hi_cap_start(const hal_run_mode_t *m)
 {
     const char *cls = hi3521a_class(m->afmt);
     afe_plan_t p;
-    hi_afe_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
+    afe_host_probe(SOC, afe_bus(), I2C_BUS, 1, k_model == HI3521A_MODEL_HI3520DV300 ? hi3520dv300_wire : hi3521a_wire);
     unsigned mk = HI3521A_PORT_KHZ, md = HI3521A_PORT_KHZ_DUAL;
     if (cls && plan_clocked(cls, m->analog, &p, &mk, &md) < 0) {
         mk = HI3521A_PORT_KHZ;
         md = HI3521A_PORT_KHZ_DUAL;
     }
-    if (!cls || hi_afe_bringup(cls, m->analog, mk, md, hi3521a_ports(k_model), &p) < 0 ||
+    if (!cls || afe_host_bringup(cls, m->analog, mk, md, hi3521a_ports(k_model), &p) < 0 ||
         hi3521a_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);
         return -1;
@@ -489,9 +489,9 @@ int hi_cap_start(const hal_run_mode_t *m)
         g_up.bound_venc |= 1u << i;
     }
     if (!g_up.bound_venc) fprintf(stderr, SOC ": no encoder: the inputs are not recorded\n");
-    hi_afe_max(vpss_max_w(), vpss_max_h());
-    hi_afe_on_input(vi_resize);
-    hi_afe_signal_start();
+    afe_host_max(vpss_max_w(), vpss_max_h());
+    afe_host_on_input(vi_resize);
+    afe_host_signal_start();
     return 0;
 }
 
@@ -634,8 +634,8 @@ out:
 
 void hi_cap_stop(void)
 {
-    hi_afe_on_input(NULL);
-    hi_afe_signal_stop();
+    afe_host_on_input(NULL);
+    afe_host_signal_stop();
     for (int i = 0; i < g_vi.n; ++i) hi_cap_sub_stop(i);
     pthread_mutex_lock(&g_jpeg_lock);
     if (g_jpeg) venc_destroy(HI3521A_VENC_JPEG);

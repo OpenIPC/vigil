@@ -1287,7 +1287,7 @@ the vendor's module and under vigil (`afe_demo dump`) and checks the rest.
 
 ## Wiring it into hi3521a
 
-The same steps, SoC-neutral, in `src/platform/hisilicon/common/hi_afe.c`
+The same steps, SoC-neutral, in `src/platform/afe/afe_host.c`
 (chips, plan set-up, signal thread, coax, picture), with
 `hi3521a/hi3521a_pipe.c` for VI, VPSS and the encoders. The bus is the
 SoC's I2C controller through Linux i2c-dev (`/dev/i2c-0`), in the
@@ -1317,7 +1317,7 @@ The SDK has no sample for the TP2823 (its driver loads with
 `output=MUX_1CH`); the NVP6124B is not in the SDK at all. Those two run
 from their first port.
 
-`hi_afe_probe` logs each chip found ("analog decoder NVP6124B at 0x60
+`afe_host_probe` logs each chip found ("analog decoder NVP6124B at 0x60
 (rev 0): 4 inputs, 2 ports"); the Mode's budgets are the plans that exist
 on the model's VI ports. Nothing of this has run on a board; in qemu-bench's
 `hi3521a` machine, see [hisilicon.md](platforms/hisilicon.md#verified-2).
@@ -1338,3 +1338,17 @@ family's boards may carry). OpenIPC's image loads no vendor decoder
 module on this family, so the chip is vigild's. With one NVP6134 on its two ports, four 1080P inputs have no
 plan at 148.5 MHz a port (two of them do; four at 1080N or 720P do).
 Nothing of this has run on a board.
+
+## Wiring it into Novatek NA51068
+
+The same `afe_host.c` steps, with `src/platform/novatek/nvt_cap.c` for the
+capture host (`hd_videocap`) and the encoders; the details are in
+[the Novatek page](platforms/novatek.md#analog-inputs-on-na51068-dvrs).
+The bus is the SoC's FTIIC010 through Linux i2c-dev (plain two-message
+reads, `afe_i2c_open_dev`): I2C 1 on NT98321 boards, I2C 0 on NT98323
+ones, as Xiongmai's per-chip `fvideo` builds open them. Before vigild,
+OpenIPC/opennovatek's `open_fvideo` must have given the chips their 27 MHz
+clock (`ext0_clk` from `pll10`) and pulsed their reset (GPIO 106): without
+it they hold their bus silent and vigil finds no chip. Which chip port
+reaches which of the SoC's BT.656 pads is a per-board table in `nvt_cap.c`
+(`afe_dev_t.wired` set from it).

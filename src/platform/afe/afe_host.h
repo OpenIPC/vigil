@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hi_afe.h — a HiSilicon DVR board's analog decoder chips through vigil's
+/* afe_host.h — a DVR board's analog decoder chips through vigil's
  * analog front end (src/platform/afe, docs/afe.md), for a platform's
  * capture pipeline: the chips found once, set up for a mode's plan, their
  * inputs' signal and format read by a thread, the cameras' coax controls
@@ -7,16 +7,17 @@
  * one thread at a time selects the chips' register banks.
  *
  * SoC-neutral: the platform names the bus (/dev/i2c-N, or HiSilicon's
- * /dev/gpioi2c) and the limits of its capture unit. Used by hi3521a; the
- * same steps are in hi3520dv200's hi_video_pipe.c. */
-#ifndef HI_AFE_H
-#define HI_AFE_H
+ * /dev/gpioi2c) and the limits of its capture unit. Used by hi3521a,
+ * hi3521dv100 and Novatek's NA51068 (nvt_cap.c); the same steps are in
+ * hi3520dv200's hi_video_pipe.c. */
+#ifndef AFE_HOST_H
+#define AFE_HOST_H
 
 #include "afe_plan.h"
 #include "hal_analog.h"
 #include "hal_capture.h"
 
-#define HI_AFE_IN_MAX 16                    /* inputs counted over every chip */
+#define AFE_HOST_IN_MAX 16                    /* inputs counted over every chip */
 
 /* The chips on `bus` (a Linux i2c-dev path; NULL: /dev/gpioi2c), found
  * once, `soc` naming the log's lines: their number (0: none, an NVR).
@@ -27,52 +28,52 @@
  * (afe_i2c_open_hisi).
  * `wire` (may be NULL) then says which of each chip's ports the board
  * sends to VI (afe_dev_t.wired). */
-int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int hisi,
+int afe_host_probe(const char *soc, const char *bus, const char *fallback, int hisi,
                  void (*wire)(afe_dev_t *devs, int n));
-const afe_dev_t *hi_afe_chips(int *n);
+const afe_dev_t *afe_host_chips(int *n);
 
 /* The plan for `inputs` at class `cls` on at most `max_ports` ports of
  * `max_khz` each (up to `max_khz_dual` on both edges, 0: never), at PAL /
  * 25 fps (what the pools are sized for), from the chips' capabilities
  * alone. 0, or -1. */
-int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
+int afe_host_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
 
 /* Every chip initialised, the inputs' cameras asked their frame rate and
  * signal (a camera at 30 fps, or TVI, picks that variant of the class),
  * then the plan made and set up. 0, or -1. */
-int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
+int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p);
 
 /* The signal thread (video loss once a second, the format every few
  * seconds) on, and off with the inputs forgotten. */
-void hi_afe_signal_start(void);
-void hi_afe_signal_stop(void);
+void afe_host_signal_start(void);
+void afe_host_signal_stop(void);
 /* What the chip says of input `in` (hal_cap_status). */
-void hi_afe_status(int in, hal_cap_status_t *st);
+void afe_host_status(int in, hal_cap_status_t *st);
 
 /* hal_analog.h through the chips. */
-unsigned hi_afe_analog_caps(int in);
-unsigned hi_afe_coax_cmds(int in);
-int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap);
-int hi_afe_coax_send(int in, int cmd);
-int hi_afe_pic_set(int in, int which, int value);
+unsigned afe_host_analog_caps(int in);
+unsigned afe_host_coax_cmds(int in);
+int afe_host_coax_protocol(int in, const char *proto, char *now, unsigned cap);
+int afe_host_coax_send(int in, int cmd);
+int afe_host_pic_set(int in, int which, int value);
 
 /* hal_analog.h's signal kinds through the chips: in the plan's class,
  * each input AHD, TVI, CVI or CVBS where the chip has that class in it;
  * on auto the kind the chip detects, followed. */
-unsigned hi_afe_signal_caps(int in);
-int hi_afe_signal_now(int in);
-int hi_afe_signal_set(int in, int sig);
+unsigned afe_host_signal_caps(int in);
+int afe_host_signal_now(int in);
+int afe_host_signal_set(int in, int sig);
 /* The capture told of an input's picture when its format changes (the
  * camera's own size: 960x1080 for 1080P in a 1080N Mode, 1280x720 for
  * 720P beside it), from the signal thread or a set; NULL none. It
  * returns -1 when the capture cannot take it: the input's chip is put
  * back. */
-void hi_afe_on_input(int (*cb)(int in, unsigned w, unsigned h));
+void afe_host_on_input(int (*cb)(int in, unsigned w, unsigned h));
 /* The largest picture the capture takes from an input (0: any): a camera
  * whose own picture is larger gets the Mode's format. */
-void hi_afe_max(unsigned w, unsigned h);
+void afe_host_max(unsigned w, unsigned h);
 /* Input `in`'s picture now: 0, or -1 (not in the plan). */
-int hi_afe_input_size(int in, unsigned *w, unsigned *h);
+int afe_host_input_size(int in, unsigned *w, unsigned *h);
 
-#endif /* HI_AFE_H */
+#endif /* AFE_HOST_H */

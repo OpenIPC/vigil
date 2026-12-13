@@ -29,5 +29,9 @@ void nvt_det_reserved(int yes);
 /* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */
 void nvt_det_shutdown(void);
 void nvt_stale_sweep(void);
+/* hd_videoenc_init / _uninit counted over its users (the zero channel's
+ * stream and JPEG, the analog inputs' encoders): 0, or -1. */
+int  nvt_venc_get(void);
+void nvt_venc_put(void);
 
 #endif /* NVT_HAL_H */

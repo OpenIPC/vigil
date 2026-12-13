@@ -4,7 +4,7 @@
  * the common pools a mode needs, the pipeline (decoder chips, VI, a VPSS
  * group per input for its tile, the encoders, JPEG snapshots) and the
  * readers of the encoders. hi3521a: hi3521a_pipe.c, hi3521a_venc.c. The
- * chips' signal, coax and picture are hi_afe.h. */
+ * chips' signal, coax and picture are afe_host.h. */
 #ifndef HI_CAP_H
 #define HI_CAP_H
 
@@ -13,7 +13,7 @@
 
 #include "hal_capture.h"
 #include "hal_mode.h"
-#include "hi_afe.h"
+#include "afe_host.h"
 
 #define HI_CAP_IN_MAX 8                     /* the HAL's analog inputs */
 #define HI_CAP_POOLS  4
