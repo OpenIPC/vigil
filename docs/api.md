@@ -1271,15 +1271,29 @@ The API never shows a password: the configuration it returns has `***`
 in its place (an empty one stays `""`). In the file it is sealed,
 `password: "enc:v1:…"` ([security.md](security.md)).
 
-On `PUT`, a `password` of `***` means "keep the stored one": that of the
-stored camera with the same `protocol`, `host`, `port` and `user`, at the
-same place in the list, else the first such camera, so the list may be
-reordered. A client can therefore `GET` the configuration, change
-something and `PUT` it back without knowing the passwords. To change a
-password, send the new one; changing the camera's protocol, host, port or
-user means sending the password too. A `***` that matches no stored camera
-is an error (`cameras[N].password`). (A real password `***` cannot be set
-through the API.)
+On `PUT`, a `password` of `***` means "keep the stored one". Which
+stored camera's, in this order:
+
+1. the stored camera at the same place in the list (the same channel)
+   with the same `protocol`, `host`, `port` and `user`;
+2. else the first stored camera anywhere with those four: the list was
+   reordered, a camera moved to another channel, and its password goes
+   with it;
+3. else the stored camera at the same place, whatever changed of it: its
+   address, port, protocol, user, name or paths. That is the channel's
+   camera edited (a new IP address, a user name's typo fixed), and its
+   password stays. Not when that stored camera itself moved (rule 2 found
+   it on another channel, where it is not the camera stored there): its
+   password went with it, and what took its place gets none of it.
+
+A client can therefore `GET` the configuration, change anything of a
+camera and `PUT` it back without knowing the passwords. To change a
+password, send the new one; `""` means no password. A `***` that matches
+no stored camera (a channel that had none, or whose camera moved away) is
+an error (`cameras[N].password`). (A real password `***` cannot be set
+through the API.) A camera's host changed with `***` takes the stored
+password to the new address: the edit of a user with the `cameras`
+permission, who may set the camera anyway.
 
 There is no way to read a password back through the API. The log never
 shows them either; the file holds them sealed, readable by root only.
@@ -2521,12 +2535,13 @@ iris move, so there is no iris.
 the Channels screen's Edit window does: the address and login from
 `manual` (as `assign`'s; `null` keeps them), its name, and every other
 setting of the camera kept (enabled, events, the ONVIF service, audio,
-PTZ, talk, recording...). In `manual`, `"stored": n` with
-`"password": "***"` stands for channel n's stored password, which is
-used only at the address that camera is at (another address: `ok`
-false, "the address changed: type the password again"; it is never sent
-there). The same `stored` works in `POST /api/v1/devices/test`. A job,
-as `assign`. Needs `cameras`.
+PTZ, talk, recording...). In `manual`, a `password` of `"***"`, or none,
+keeps the camera's stored password, whatever else changed (its address,
+port, protocol, user): the channel's camera edited, as `PUT` keeps it
+([Camera passwords](#camera-passwords)); `""` means no password. In
+`POST /api/v1/devices/test`, `"stored": n` with `"password": "***"` (or
+none) stands for channel n's stored password, at whatever address the
+test is for. A job, as `assign`. Needs `cameras`.
 
 ### `/api/v1/discovery/preview`
 

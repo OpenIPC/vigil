@@ -1980,9 +1980,10 @@ restart); a configuration that was saved but whose directory sync failed
 shows the store's warning.
 
 **Secrets.** A password is shown as the API shows it, `***`. Saved back
-so, it keeps the stored password (the store's rule for `***`: the stored
-camera with the same protocol, host, port and user); typing a new one
-replaces it. The camera form shows every field of `cameras[]`; an empty
+so, it keeps the stored password (the store's rule for `***`: the
+channel's own camera, whatever else of it changed, or the camera with the
+same protocol, host, port and user moved from another channel; docs/api.md,
+Camera passwords); typing a new one replaces it, clearing it means none. The camera form shows every field of `cameras[]`; an empty
 `protocol` shows as "-".
 
 Leaving a page with unsaved changes asks first. Removing a camera asks
@@ -2140,9 +2141,10 @@ on its row), filled in from the camera's fields as the model shows them
 
 The channel is the camera's own (greyed: a camera is not moved here). The
 password shows as dots for the stored "***" ("the stored one; clear it to
-type another"): left so, Test and Save use the stored password, but only
-for the camera's own address. With another address the stored password is
-not sent there; Save says "the address changed: type the password again".
+type another"): left so, Test and Save use the camera's stored password,
+whatever else changed (a new address, port, protocol or user: the
+password is not typed again, and goes to the new address); cleared, the
+camera has none.
 Save rewrites the address only when a field of the window changed (an
 ONVIF camera is then asked for its streams again), else only the name;
 every other setting of the camera (enabled, events, ONVIF port and path,

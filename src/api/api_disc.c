@@ -432,6 +432,8 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
         (st && (!cJSON_IsNumber(st) || st->valuedouble < 1 || st->valuedouble > CHANNEL_MAX)))
         return -1;
     m->stored = st ? (int)st->valuedouble : 0;
+    /* A camera's own password left out: the stored one, as "***". */
+    if (m->stored && !cJSON_GetObjectItemCaseSensitive(o, "password")) snprintf(m->pass, sizeof m->pass, "%s", SCHEMA_REDACTED);
     m->port = port ? (int)port->valuedouble : 0;
     m->dev_channel = ch ? (int)ch->valuedouble : 0;     /* 0: all of them (NETIP, ONVIF), else 1 */
     return m->host[0] ? 0 : -1;
@@ -475,6 +477,8 @@ static int do_edit(struct mg_connection *conn, int ch)
     const char *name = jstr(b, "name", "");
     int bad = (man && !cJSON_IsNull(man) && manual_from(man, &m) < 0) || strlen(name) >= 32;
     int have = man && !cJSON_IsNull(man) && !bad, wait = 0, id = -1;
+    /* The camera edited is channel ch's: no password, or "***", keeps its own. */
+    if (have && !cJSON_GetObjectItemCaseSensitive(man, "password")) snprintf(m.pass, sizeof m.pass, "%s", SCHEMA_REDACTED);
     if (!bad && have && (wait = cred_rate()) > 0) id = -2;
     else if (!bad) id = disc_edit_manual_job(have ? &m : NULL, ch, name);
     manual_wipe(&m);                    /* whatever manual_from copied, refused or not */

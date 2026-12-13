@@ -80,7 +80,11 @@ invalid file: without `vigil.key` none of them gives a password away.
 vigil's own export never contains the key (below).
 The HTTP API never returns a password, a hash or a sealed value
 (`"***"` for a set password, `"password_set": true` for users); passwords
-never appear in vigild's log.
+never appear in vigild's log. A camera edited with its password left as
+`***` keeps it whatever else changed, its address too
+([api.md](api.md#camera-passwords)): the stored password then goes to the
+new address. Only a user with the `cameras` permission can do that, who
+can set the camera's address and login anyway.
 
 A Camex network's name reaches its camex client on the command line, the
 only way camex takes it; camex overwrites it there with `x` as it starts.

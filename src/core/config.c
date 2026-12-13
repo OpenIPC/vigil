@@ -1579,13 +1579,42 @@ static int check_listens(const vigil_config_t *nc, const vigil_config_t *old, sc
 }
 
 /* A camera's password sent back as GET showed it ("***") means "keep the
- * stored one": the stored camera's at the same place when it is the same
- * camera (protocol, host, port, user), else the first such camera, so the
- * list can be reordered. */
+ * stored one" (docs/api.md, Camera passwords), found in this order:
+ *  1. the stored camera at the same place with the same login (protocol,
+ *     host, port, user);
+ *  2. else the first stored camera anywhere with that login: the list was
+ *     reordered, a camera moved to another channel;
+ *  3. else the stored camera at the same place, whatever changed of it (an
+ *     edited address, port, protocol or user: the channel's camera edited),
+ *     unless that camera itself moved (step 2 found it on another channel,
+ *     standing there in place of the one stored there): its password stays
+ *     with it, not with what took its place.
+ * None of them: refused, the password must be sent. */
 static int same_login(const cam_addr_t *a, const cam_addr_t *b)
 {
     return !strcmp(a->protocol, b->protocol) && !strcmp(a->host, b->host) && cam_port(a) == cam_port(b) &&
            !strcmp(a->user, b->user);
+}
+
+/* Did the stored camera `k` move: a camera of the new list at another
+ * place has its login, and is not the camera stored at that place. */
+static int cam_moved(const vigil_config_t *nc, const vigil_config_t *old, int k)
+{
+    for (int j = 0; j < nc->n_cameras; ++j)
+        if (j != k && nc->cameras[j].addr.protocol[0] && same_login(&nc->cameras[j].addr, &old->cameras[k].addr) &&
+            !(j < old->n_cameras && same_login(&nc->cameras[j].addr, &old->cameras[j].addr)))
+            return 1;
+    return 0;
+}
+
+static const cam_addr_t *stored_login(const vigil_config_t *nc, const vigil_config_t *old, int i)
+{
+    const cam_addr_t *a = &nc->cameras[i].addr;
+    if (i < old->n_cameras && same_login(a, &old->cameras[i].addr)) return &old->cameras[i].addr;
+    for (int k = 0; k < old->n_cameras; ++k)
+        if (same_login(a, &old->cameras[k].addr)) return &old->cameras[k].addr;
+    if (i < old->n_cameras && old->cameras[i].addr.protocol[0] && !cam_moved(nc, old, i)) return &old->cameras[i].addr;
+    return NULL;
 }
 
 static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema_errors_t *errs)
@@ -1594,10 +1623,7 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
     for (int i = 0; i < nc->n_cameras; ++i) {
         cam_addr_t *a = &nc->cameras[i].addr;
         if (strcmp(a->password, SCHEMA_REDACTED) != 0) continue;
-        const cam_addr_t *o = NULL;
-        if (i < old->n_cameras && same_login(a, &old->cameras[i].addr)) o = &old->cameras[i].addr;
-        for (int k = 0; k < old->n_cameras && !o; ++k)
-            if (same_login(a, &old->cameras[k].addr)) o = &old->cameras[k].addr;
+        const cam_addr_t *o = stored_login(nc, old, i);
         if (o) {
             snprintf(a->password, sizeof a->password, "%s", o->password);
         } else {
