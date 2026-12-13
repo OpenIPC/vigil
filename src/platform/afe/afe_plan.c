@@ -143,6 +143,59 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
     return AFE_ECOMBO;
 }
 
+/* Format f on input `in` of chip `d`: every port of slots it is on
+ * carries it, and its picture is within max_px. */
+static int fits(const afe_dev_t *d, int in, afe_fmt_t f, unsigned max_px)
+{
+    if (f == AFE_FMT_NONE || !(d->caps->in_fmts & AFE_FMT_BIT(f))) return 0;
+    afe_dev_t t = *d;
+    t.fmt[in] = f;
+    int on = 0;
+    for (int p = 0; p < t.caps->ports; ++p) {
+        const afe_port_cfg_t *c = &t.port[p];
+        if (!(t.ports_set & (1u << p))) continue;
+        int has = 0;
+        for (int s = 0; s < c->mux; ++s) has |= c->in[s] == in;
+        if (!has) continue;
+        if (!c->slot_khz || afe_port_check(&t, p, c)) return 0;
+        on = 1;
+    }
+    unsigned w, h;
+    if (!on || afe_input_size(&t, in, &w, &h)) return 0;
+    return !max_px || ((w + 15) & ~15u) * ((h + 15) & ~15u) <= max_px;
+}
+
+static unsigned area(afe_fmt_t f) { return (unsigned)afe_fmt_info(f)->w * afe_fmt_info(f)->h; }
+
+afe_fmt_t afe_fit(const afe_dev_t *d, int in, afe_fmt_t seen, int want, const char *cls, int rate30,
+                  unsigned max_px)
+{
+    if (!d || !d->caps || !d->caps->mixed_slots || in < 0 || in >= d->caps->inputs) return AFE_FMT_NONE;
+    int kind = want ? want : seen != AFE_FMT_NONE ? afe_fmt_info(seen)->signal : afe_fmt_info(d->fmt[in])->signal;
+    if (kind == AFE_SIG_NONE) return AFE_FMT_NONE;
+    if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
+        if (fits(d, in, seen, max_px)) return seen;
+        if (fits(d, in, afe_fmt_wide(seen), max_px)) return afe_fmt_wide(seen);
+    }
+    afe_fmt_t f = afe_fmt_for(d->caps, cls, rate30, kind, NULL);
+    if (f != AFE_FMT_NONE && afe_fmt_info(f)->signal == kind) {
+        if (fits(d, in, f, max_px)) return f;
+        if (fits(d, in, afe_fmt_wide(f), max_px)) return afe_fmt_wide(f);
+    }
+    /* the kind's others at the plan's rate, largest picture first */
+    afe_fmt_t best = AFE_FMT_NONE;
+    for (int g = 1; g < AFE_FMT_COUNT; ++g) {
+        const afe_fmt_info_t *i = afe_fmt_info((afe_fmt_t)g);
+        int r30;
+        if (i->signal != kind || i->full != (afe_fmt_t)g || i->ovs > 1 || fps_family(i, &r30) < 0 ||
+            r30 != !!rate30 || (best != AFE_FMT_NONE && area((afe_fmt_t)g) <= area(best)))
+            continue;
+        if (fits(d, in, (afe_fmt_t)g, max_px)) best = (afe_fmt_t)g;
+        else if (fits(d, in, afe_fmt_wide((afe_fmt_t)g), max_px)) best = afe_fmt_wide((afe_fmt_t)g);
+    }
+    return best;
+}
+
 int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
 {
     for (int c = 0; c < n; ++c) {

@@ -74,12 +74,34 @@ int afe_host_pic_set(int in, int which, int value);
 unsigned afe_host_signal_caps(int in);
 int afe_host_signal_now(int in);
 int afe_host_signal_set(int in, int sig);
+/* An input's picture as its chip sends it: what the capture keeps (w x h),
+ * its line on the port (`samples`, of which the capture keeps one in
+ * `dup`: CVBS sampled four times over and halved on a 1080N slot is 1920
+ * samples, 2 to 1, for a 960-wide picture), its rate and scan. */
+typedef struct {
+    unsigned w, h;
+    unsigned samples, dup;
+    unsigned fps_num, fps_den;
+    int      interlaced;
+    char     label[24];             /* the format: "CVBS PAL 960H" */
+} afe_host_pic_t;
+
 /* The capture told of an input's picture when its format changes (the
  * camera's own size: 960x1080 for 1080P in a 1080N Mode, 1280x720 for
- * 720P beside it), from the signal thread or a set; NULL none. It
- * returns -1 when the capture cannot take it: the input's chip is put
+ * 720P beside it), from the signal thread (under afe_host's lock: it must
+ * not wait for a lock held around afe_host's calls) or a set; NULL none.
+ * It returns -1 when the capture cannot take it: the input's chip is put
  * back. */
-void afe_host_on_input(int (*cb)(int in, unsigned w, unsigned h));
+void afe_host_on_input(int (*cb)(int in, const afe_host_pic_t *pic));
+/* Input `in`'s picture now: 0, or -1 (not in the plan). */
+int afe_host_input_pic(int in, afe_host_pic_t *pic);
+/* The capture takes each input at its own picture, any kind (CVBS, AHD,
+ * TVI, CVI) on any input: on a plan of slots (a chip with mixed_slots),
+ * each input is set to its camera's format or the kind asked for, at the
+ * largest picture its slot carries and at most the plan's in pixels
+ * (afe_fit), and the capture is told (afe_host_on_input). Elsewhere, and
+ * without it, an input takes the plan's class. Before afe_host_bringup. */
+void afe_host_mixed(int on);
 /* The largest picture the capture takes from an input (0: any): a camera
  * whose own picture is larger gets the Mode's format. */
 void afe_host_max(unsigned w, unsigned h);

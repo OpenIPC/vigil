@@ -51,7 +51,8 @@ static int uni_rate(afe_fmt_t f)
         return 297000;
     default: break;
     }
-    if (i->signal == AFE_SIG_CVBS) return 37125;
+    /* an oversampled CVBS (the 6168's 2EX_Btype) at its samples' rate */
+    if (i->signal == AFE_SIG_CVBS) return 37125 * (i->ovs > 1 ? i->ovs : 1);
     if (i->h == 720 && i->fps_den == 1 && i->fps_num <= 30) return 74250;
     return 148500;
 }

@@ -207,8 +207,9 @@ static VI_CHN_ATTR_S chn_attr(int i)
  * and the tile's as before. From the signal thread, under afe_host's lock.
  * -1 when VI refused it: the channel back at its last size, enabled, and
  * that size kept, for afe_host to put the chip back. */
-static int vi_resize(int in, unsigned w, unsigned h)
+static int vi_resize(int in, const afe_host_pic_t *pic)
 {
+    unsigned w = pic->w, h = pic->h;
     if (in < 0 || in >= g_vi.n || !(g_up.vi_chns & (1u << in))) return 0;
     if (g_vi.in[in].w == w && g_vi.in[in].h == h) return 0;
     if (w > vpss_max_w() || h > vpss_max_h()) return -1;

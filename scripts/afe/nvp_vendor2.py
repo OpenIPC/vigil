@@ -152,6 +152,11 @@ OURS_6168 = [
     ('tvi_1080p30', 'TVI_FHD_30P'), ('tvi_1080p25', 'TVI_FHD_25P'),
     ('cvi_720p30', 'CVI_HD_30P'), ('cvi_720p25', 'CVI_HD_25P'),
     ('cvi_1080p30', 'CVI_FHD_30P'), ('cvi_1080p25', 'CVI_FHD_25P'),
+    # CVBS sampled four times over (3840 bytes a line), the set-up the
+    # driver's watchdog gives a CVBS camera on a port of mixed slots
+    # (4MUX_MIX, 2MUX_MIX: AHD20_SD_H960_2EX_Btype with H_half), so that
+    # it fills a 74.25 MHz slot as a halved 1080P or a whole 720P does
+    ('cvbs_ntsc_960h_4x', 'AHD20_SD_H960_2EX_Btype_NT'), ('cvbs_pal_960h_4x', 'AHD20_SD_H960_2EX_Btype_PAL'),
 ]
 
 

@@ -67,6 +67,21 @@ int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rat
 int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
                 unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p);
 
+/* Per input on a plan of slots (afe_plan_t.slot_khz, a chip with
+ * caps->mixed_slots): the format input `in` of chip `d` (its ports set up
+ * for the plan) is set to for a camera sending `seen` (AFE_FMT_NONE:
+ * none seen), of kind `want` (AFE_SIG_*; AFE_SIG_NONE: the kind `seen`
+ * is, else the one the input has). In order, the first its port carries
+ * (it fills its slot whole or halved) with a picture of at most `max_px`
+ * pixels, 16-aligned as the capture's buffers (0: any): the camera's own
+ * format, its oversampled form (afe_fmt_wide: CVBS beside 1080N), the
+ * plan's class `cls` (full width: "1080P" for 1080N) in that kind at
+ * `rate30`, then the kind's other formats at that rate, largest first.
+ * The vendor's 4MUX_MIX: 1080P halved, 720P whole, CVBS four times over
+ * and halved, in one port. AFE_FMT_NONE: none, or not a port of slots. */
+afe_fmt_t afe_fit(const afe_dev_t *d, int in, afe_fmt_t seen, int want, const char *cls, int rate30,
+                  unsigned max_px);
+
 /* Sets the chips, initialised (afe_init), up for the plan: every input
  * of every chip at its format (the unused ones idle at it), and the
  * plan's ports as afe_setup would set them. 0, or the first error with

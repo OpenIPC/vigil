@@ -16,7 +16,7 @@
  * nvp6158_set_portmode() drives both families), so the port code is the
  * shared nvp_uni_* one.
  *
- * Not run on hardware. */
+ * The NVP6168C has run on an AHB8008R-LME-NVT (docs/platforms/novatek.md). */
 #include <stddef.h>
 
 #include "afe_nvp.h"
@@ -32,10 +32,12 @@ typedef struct {
  * AHD20_SD_H960_NT/PAL, AHD20_720P_25P/30P, AHD20_1080P_25P-60P,
  * AHD20_960P_25P/30P, AHD30_3M_18P/25P/30P, AHD30_4M_15P/25P/30P,
  * AHD30_5M_12_5P/20P, AHD30_8M_7_5P/12_5P/15P, TVI_HD (the "A" 720P) and
- * TVI_FHD, CVI_HD and CVI_FHD 25/30. It has no 720H (D1) entry and no AHD
- * 720P50/60. */
+ * TVI_FHD, CVI_HD and CVI_FHD 25/30, and AHD20_SD_H960_2EX_Btype, the
+ * CVBS set-up its watchdog gives a port of mixed slots (4MUX_MIX). It has
+ * no 720H (D1) entry and no AHD 720P50/60. */
 static const fmt_row_t rows[] = {
     ROW(AFE_FMT_CVBS_NTSC_960H, cvbs_ntsc_960h), ROW(AFE_FMT_CVBS_PAL_960H, cvbs_pal_960h),
+    ROW(AFE_FMT_CVBS_NTSC_960H_4X, cvbs_ntsc_960h_4x), ROW(AFE_FMT_CVBS_PAL_960H_4X, cvbs_pal_960h_4x),
     ROW(AFE_FMT_AHD_720P25, ahd_720p25), ROW(AFE_FMT_AHD_720P30, ahd_720p30),
     ROW(AFE_FMT_AHD_1080P25, ahd_1080p25), ROW(AFE_FMT_AHD_1080P30, ahd_1080p30),
     ROW(AFE_FMT_AHD_1080P50, ahd_1080p50), ROW(AFE_FMT_AHD_1080P60, ahd_1080p60),
@@ -88,15 +90,19 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
  * set_chn_ycmerge(ch, 0) (1:0xED bit ch, 5+ch 0x69 bit 4:
  * nvp6158_video.c:931-949); and the colour pattern's 0:0x78/0x79. The
  * driver's own port modes after it are afe_set_port's. */
+static int detect_mode(afe_dev_t *d, int ch)
+{
+    int rc;
+    if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6168_seq_novideo)) ||
+        (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)))
+        return rc;
+    return nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
+}
+
 static int init(afe_dev_t *d)
 {
     int rc = NVP_RUN(d, 0, nvp6168_seq_init);
-    for (int ch = 0; !rc && ch < 4; ++ch) {
-        if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6168_seq_novideo)) ||
-            (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)))
-            break;
-        rc = nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
-    }
+    for (int ch = 0; !rc && ch < 4; ++ch) rc = detect_mode(d, ch);
     if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0xAA))) rc = nvp_wr(d, 0, 0x79, 0xAA);
     /* 0:0x54 bit 0 on: with it clear no port of an NVP6168C sent anything
      * a capture took (an AHB8008R-LME-NVT); set, not left to its reset
@@ -119,7 +125,9 @@ static int port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg)
  * afe_nvp6158.c prof_6158). */
 static nvp_uni_mode_t prof(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk)
 {
-    int sd = afe_fmt_info(d->fmt[cfg->in[0]])->signal == AFE_SIG_CVBS;
+    /* A port of slots (slot_khz): its kind is the slot's, whatever its
+     * first input sends (a CVBS camera beside 1080P ones in 1080N). */
+    int sd = cfg->slot_khz ? cfg->slot_khz == 37125 : afe_fmt_info(d->fmt[cfg->in[0]])->signal == AFE_SIG_CVBS;
     nvp_uni_mode_t m = { 0x58, 0x00, -1 };
     if (clk == 37125) m.oclk = 0x86;
     else if (clk == 74250) m.oclk = 0x16;
@@ -189,13 +197,16 @@ static int detect(afe_dev_t *d, int in, afe_status_t *st)
     st->locked = (lock >> in) & 1;
     if (st->novideo) return 0;
     if ((rc = nvp_rd(d, (uint8_t)(5 + in), 0xF0, &code))) return rc;
+    st->code = code;
+    st->has_code = 1;
     if ((code & 0x0F) == 0x0F || (code & 0xF0) == 0xF0) return 0;
     st->fmt = classify(code);
     return 0;
 }
 
 #define B AFE_FMT_BIT
-#define FMTS (B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_AHD_720P25) | \
+#define FMTS (B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_CVBS_NTSC_960H_4X) | \
+              B(AFE_FMT_CVBS_PAL_960H_4X) | B(AFE_FMT_AHD_720P25) | \
               B(AFE_FMT_AHD_720P30) | B(AFE_FMT_AHD_1080P25) | B(AFE_FMT_AHD_1080P30) | \
               B(AFE_FMT_AHD_1080P50) | B(AFE_FMT_AHD_1080P60) | B(AFE_FMT_AHD_960P25) | \
               B(AFE_FMT_AHD_960P30) | B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_3M25) | B(AFE_FMT_AHD_3M30) | \
@@ -219,6 +230,13 @@ static const afe_caps_t caps_c = {
     .inputs = 4, .ports = 2,
     .in_fmts = FMTS, .partial_fmts = PARTIAL, .detect_fmts = DET,
     .mux_mask = 1 | 2 | 4, .half_width = 1,
+    /* the driver's 4MUX_MIX / 2MUX_MIX: each slot halved or whole by its
+     * camera (nvp6158_watchdog, the NA51068 SDK's nvp6158_kdrv.c) */
+    .mixed_slots = 1,
+    /* the driver's no-video mode sends 720P30's timing ("720P_EX@30,
+     * 2560x720", halved on a port of slots: nvp6158_kdrv.c's watchdog,
+     * its vloss_vfmt) */
+    .novideo_fmt = AFE_FMT_AHD_720P30,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
@@ -227,6 +245,13 @@ static const afe_caps_t caps_4 = {
     .inputs = 4, .ports = 4,
     .in_fmts = FMTS, .partial_fmts = PARTIAL, .detect_fmts = DET,
     .mux_mask = 1 | 2 | 4, .half_width = 1,
+    /* the driver's 4MUX_MIX / 2MUX_MIX: each slot halved or whole by its
+     * camera (nvp6158_watchdog, the NA51068 SDK's nvp6158_kdrv.c) */
+    .mixed_slots = 1,
+    /* the driver's no-video mode sends 720P30's timing ("720P_EX@30,
+     * 2560x720", halved on a port of slots: nvp6158_kdrv.c's watchdog,
+     * its vloss_vfmt) */
+    .novideo_fmt = AFE_FMT_AHD_720P30,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
@@ -239,11 +264,11 @@ const afe_driver_t afe_nvp6168c = {
     .chip = AFE_CHIP_NVP6168C, .id_bank = 0, .dev_id = 0xC0, .caps = &caps_c,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
 };
 const afe_driver_t afe_nvp6168 = {
     .chip = AFE_CHIP_NVP6168, .id_bank = 0, .dev_id = 0xC1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
 };

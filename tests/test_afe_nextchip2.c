@@ -425,6 +425,88 @@ static void test_jaguar1(void)
     CHECK(!(afe_pic_caps(&d) & (1u << AFE_PIC_SHARPNESS)), "no sharpness");
 }
 
+/* ---- per-input formats on ports of mixed slots ---------------------------------------- */
+
+/* The AHB8008R-LME-NVT's 8x1080N: two NVP6168C, each one's port 0 4-mux
+ * on both edges at 297 MB/s, 74.25 MHz a slot. Each input takes its
+ * camera's own format as the vendor's 4MUX_MIX does (the NA51068 SDK's
+ * nvp6158_kdrv.c watchdog: 1080P halved, 720P whole, CVBS as
+ * SD_H960_2EX_Btype halved), any kind on any input. */
+static void test_6168_mixed(void)
+{
+    fake_reset();
+    fake_chip(0x30, 0xC0, 0);
+    fake_chip(0x31, 0xC0, 0);
+    afe_dev_t d[AFE_MAX_CHIPS];
+    int n = afe_probe(&bus, d, AFE_MAX_CHIPS);
+    CHECK(n == 2 && d[0].caps->mixed_slots, "two NVP6168C, mixed slots (%d)", n);
+    for (int c = 0; c < n; ++c) {
+        d[c].wired[0] = 0;
+        d[c].nwired = 1;
+        afe_init(&d[c]);
+    }
+    afe_plan_t p;
+    CHECK(afe_plan(d, n, "1080N", 8, 0, AFE_SIG_NONE, 0, 2, &p) == 0 && p.mux == 4 && p.dual_edge &&
+              p.slot_khz == 74250 && p.rate_khz == 297000,
+          "8x1080N: 4-mux on both edges, 74.25 MHz slots (%d-mux, %u, %u)", p.mux, p.slot_khz, p.rate_khz);
+    int failed = -1;
+    CHECK(afe_plan_apply(d, n, &p, &failed) == 0, "plan applied");
+    unsigned px = 960 * 1088;           /* the plan's picture, 16-aligned */
+    afe_dev_t *c0 = &d[0];
+    CHECK(afe_fit(c0, 0, AFE_FMT_AHD_1080P25, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P25,
+          "a 1080P camera: its own, halved");
+    CHECK(afe_fit(c0, 1, AFE_FMT_AHD_720P25, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_720P25 &&
+              afe_fit(c0, 1, AFE_FMT_CVI_720P30, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_CVI_720P30,
+          "720P cameras: their own, whole");
+    CHECK(afe_fit(c0, 2, AFE_FMT_CVBS_PAL_960H, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_CVBS_PAL_960H_4X &&
+              afe_fit(c0, 2, AFE_FMT_CVBS_NTSC_960H, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_CVBS_NTSC_960H_4X,
+          "a CVBS camera: sampled four times over (2EX_Btype)");
+    CHECK(afe_fit(c0, 3, AFE_FMT_AHD_5M20, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P25,
+          "5M20 (297 MB/s) fits no slot: the Mode's class in its kind");
+    CHECK(afe_fit(c0, 3, AFE_FMT_AHD_5M12, AFE_SIG_NONE, "1080P", 0, 0) == AFE_FMT_AHD_5M12 &&
+              afe_fit(c0, 3, AFE_FMT_AHD_5M12, AFE_SIG_NONE, "1080P", 0, px) == AFE_FMT_AHD_1080P25,
+          "5M12.5 halved (5M-N) fits the slot, not the 1080N plan's pixels");
+    CHECK(afe_fit(c0, 3, AFE_FMT_NONE, AFE_SIG_TVI, "1080P", 0, px) == AFE_FMT_TVI_1080P25 &&
+              afe_fit(c0, 3, AFE_FMT_NONE, AFE_SIG_CVBS, "1080P", 0, px) == AFE_FMT_CVBS_PAL_960H_4X &&
+              afe_fit(c0, 3, AFE_FMT_AHD_1080P25, AFE_SIG_CVBS, "1080P", 0, px) == AFE_FMT_CVBS_PAL_960H_4X,
+          "a kind asked for with no camera of it: TVI 1080P, CVBS four times over");
+    /* plain CVBS (37.125 MB/s) would leave its 74.25 MHz slot short */
+    CHECK(afe_set_input(c0, 2, AFE_FMT_CVBS_PAL_960H) == AFE_ECOMBO, "plain CVBS refused on the slot");
+
+    /* set up so: 1:0xC2/0xC3 (port 1's slots, +8 halved): CVBS halved,
+     * 720P whole, 1080P halved; the port's clock and TM clock the slot's */
+    CHECK(afe_set_input(c0, 0, AFE_FMT_CVBS_PAL_960H_4X) == 0 && afe_set_input(c0, 1, AFE_FMT_AHD_720P25) == 0,
+          "CVBS and 720P set beside the 1080P ones");
+    CHECK(now(0x30, 1, 0xC2) == 0x18 && now(0x30, 1, 0xC3) == 0xBA && now(0x30, 1, 0xA1) == 0x00,
+          "slots: 0x%02X 0x%02X (CVBS halved, 720P whole), TM clock 0x%02X", now(0x30, 1, 0xC2),
+          now(0x30, 1, 0xC3), now(0x30, 1, 0xA1));
+    unsigned w, h, sm, dup;
+    CHECK(afe_input_size(c0, 0, &w, &h) == 0 && w == 960 && h == 576 && afe_input_line(c0, 0, &sm, &dup) == 0 &&
+              sm == 1920 && dup == 2,
+          "CVBS: 960x576, a line of 1920 samples, 2 to 1 (%ux%u, %u, %u)", w, h, sm, dup);
+    CHECK(afe_input_size(c0, 1, &w, &h) == 0 && w == 1280 && h == 720 && afe_input_line(c0, 1, &sm, &dup) == 0 &&
+              sm == 1280 && dup == 1, "720P whole: 1280x720 (%ux%u)", w, h);
+    CHECK(afe_input_size(c0, 2, &w, &h) == 0 && w == 960 && h == 1080, "1080P halved: 960x1080 (%ux%u)", w, h);
+    /* the no-video mode, where any camera is told: its format none */
+    CHECK(afe_input_detect(c0, 3) == 0 && c0->fmt[3] == AFE_FMT_NONE && afe_input_size(c0, 3, &w, &h) < 0 &&
+              c0->caps->novideo_fmt == AFE_FMT_AHD_720P30,
+          "input 4 in the no-video mode");
+    CHECK(afe_set_input(c0, 3, AFE_FMT_TVI_1080P25) == 0 && afe_input_size(c0, 3, &w, &h) == 0 && w == 960,
+          "and out of it to TVI 1080P");
+
+    /* a plan without slots (960H, plain ports): no per-input choice */
+    afe_plan_t q;
+    CHECK(afe_plan(d, n, "960H", 8, 0, AFE_SIG_NONE, 0, 2, &q) == 0 && !q.slot_khz &&
+              afe_plan_apply(d, n, &q, &failed) == 0 &&
+              afe_fit(c0, 0, AFE_FMT_AHD_720P25, AFE_SIG_NONE, "960H", 0, 0) == AFE_FMT_NONE,
+          "a 960H plan: no slots, no per-input format");
+    CHECK(afe_fmt_wide(AFE_FMT_CVBS_PAL_960H) == AFE_FMT_CVBS_PAL_960H_4X &&
+              afe_fmt_wide(AFE_FMT_AHD_720P25) == AFE_FMT_NONE &&
+              afe_fmt_info(AFE_FMT_CVBS_PAL_960H_4X)->ovs == 4 &&
+              !strcmp(afe_fmt_info(AFE_FMT_CVBS_PAL_960H_4X)->label, "CVBS PAL 960H"),
+          "the oversampled CVBS formats");
+}
+
 int main(void)
 {
     test_formats();
@@ -433,6 +515,7 @@ int main(void)
     test_6168_fmt();
     test_6168_ports();
     test_6168_detect();
+    test_6168_mixed();
     test_6158_4p();
     test_6188();
     test_jaguar1();

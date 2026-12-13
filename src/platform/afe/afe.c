@@ -73,6 +73,12 @@ static const afe_fmt_info_t fmt_info[AFE_FMT_COUNT] = {
     [AFE_FMT_CVI_8M12] = TP(AFE_SIG_CVI, "cvi_8m12", "8MP", "CVI 8M12.5", 3840, 2160, 25, 2, AFE_FMT_CVI_8M12),
     [AFE_FMT_CVI_8M15] = HD(AFE_SIG_CVI, "cvi_8m15", "8MP", "CVI 8M15", 3840, 2160, 15, AFE_FMT_CVI_8M15),
 #undef TP
+    /* the NVP6158/6168 driver's SD_H960_2EX_Btype: its own label, its
+     * picture the plain 960H's */
+    [AFE_FMT_CVBS_NTSC_960H_4X] = { "cvbs_ntsc_960h_4x", "960H", "CVBS NTSC 960H", 960, 480, 30000, 1001,
+                                    AFE_SIG_CVBS, 1, AFE_FMT_CVBS_NTSC_960H_4X, 4 },
+    [AFE_FMT_CVBS_PAL_960H_4X] = { "cvbs_pal_960h_4x", "960H", "CVBS PAL 960H", 960, 576, 25, 1,
+                                   AFE_SIG_CVBS, 1, AFE_FMT_CVBS_PAL_960H_4X, 4 },
 };
 _Static_assert(AFE_FMT_COUNT <= 64, "afe_caps_t's format masks are 64 bits");
 
@@ -98,6 +104,18 @@ afe_fmt_t afe_fmt_half(afe_fmt_t in)
     case AFE_FMT_AHD_1080P30: return AFE_FMT_AHD_1080N30;
     default: return AFE_FMT_NONE;
     }
+}
+
+afe_fmt_t afe_fmt_wide(afe_fmt_t in)
+{
+    const afe_fmt_info_t *i = afe_fmt_info(in);
+    for (int f = 1; in != AFE_FMT_NONE && f < AFE_FMT_COUNT; ++f) {
+        const afe_fmt_info_t *o = &fmt_info[f];
+        if (o->ovs > 1 && o->signal == i->signal && o->w == i->w && o->h == i->h && o->fps_num == i->fps_num &&
+            o->fps_den == i->fps_den && o->interlaced == i->interlaced && i->ovs <= 1)
+            return (afe_fmt_t)f;
+    }
+    return AFE_FMT_NONE;
 }
 
 const char *afe_strerror(int err)
@@ -267,12 +285,16 @@ int nvp_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
 int nvp_port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg, nvp_rate_fn rate)
 {
     if (cfg->slot_khz) {
-        /* Each slot its own: halved past the slot, whole within it. */
+        /* Each slot its own: halved past the slot, whole within it. An
+         * input fills its slot exactly, whole or halved, as the vendor's
+         * 4MUX_MIX sends each (a 1080P halved, a 720P whole, CVBS
+         * oversampled four times and halved): a slower one would leave
+         * its slot short of bytes. */
         if (!d->caps->mixed_slots || !cfg->half) return AFE_EUNSUP;
         for (int s = 0; s < cfg->mux; ++s) {
             int r = rate(d->fmt[cfg->in[s]]);
             if (r < 0) return r;
-            if ((unsigned)r > cfg->slot_khz && (unsigned)r / 2 > cfg->slot_khz) return AFE_ECOMBO;
+            if (r && (unsigned)r != cfg->slot_khz && (unsigned)r / 2 != cfg->slot_khz) return AFE_ECOMBO;
         }
         return (int)(cfg->slot_khz * cfg->mux);
     }
@@ -582,26 +604,55 @@ int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg)
     return d->drv->port_rate(d, cfg);
 }
 
-int afe_input_size(const afe_dev_t *d, int in, unsigned *w, unsigned *h)
+/* Whether input `in` goes halved to its port: 1, 0, or -1 on no port.
+ * On a port of slots only one faster than the slot is. */
+static int input_halved(const afe_dev_t *d, int in)
 {
-    if (!d || !d->drv || in < 0 || in >= d->caps->inputs || d->fmt[in] == AFE_FMT_NONE) return -1;
-    const afe_fmt_info_t *fi = afe_fmt_info(d->fmt[in]);
     for (int p = 0; p < d->caps->ports; ++p) {
         const afe_port_cfg_t *c = &d->port[p];
         if (!(d->ports_set & (1u << p))) continue;
         for (int s = 0; s < c->mux; ++s) {
             if (c->in[s] != in) continue;
-            int half = c->half;
-            if (half && c->slot_khz) {
-                afe_port_cfg_t one = { .mux = 1, .in = { (int8_t)in, -1, -1, -1 }, .delay = -1 };
-                half = d->drv->port_rate(d, &one) > (int)c->slot_khz;
-            }
-            *w = half ? fi->w / 2u : fi->w;
-            *h = fi->h;
-            return 0;
+            if (!c->half || !c->slot_khz) return c->half;
+            afe_port_cfg_t one = { .mux = 1, .in = { (int8_t)in, -1, -1, -1 }, .delay = -1 };
+            return d->drv->port_rate(d, &one) > (int)c->slot_khz;
         }
     }
     return -1;
+}
+
+int afe_input_size(const afe_dev_t *d, int in, unsigned *w, unsigned *h)
+{
+    if (!d || !d->drv || in < 0 || in >= d->caps->inputs || d->fmt[in] == AFE_FMT_NONE) return -1;
+    const afe_fmt_info_t *fi = afe_fmt_info(d->fmt[in]);
+    int half = input_halved(d, in);
+    if (half < 0) return -1;
+    /* An oversampled format's line, halved or not, is taken back to its
+     * picture by the capture (afe_input_line). */
+    *w = half && fi->ovs <= 1 ? fi->w / 2u : fi->w;
+    *h = fi->h;
+    return 0;
+}
+
+int afe_input_detect(afe_dev_t *d, int in)
+{
+    if (!d || !d->drv || in < 0 || in >= d->caps->inputs) return AFE_EINVAL;
+    if (!d->drv->detect_mode) return AFE_EUNSUP;
+    int rc = d->drv->detect_mode(d, in);
+    if (rc) return rc;
+    d->fmt[in] = AFE_FMT_NONE;
+    d->coax[in] = 0;
+    return 0;
+}
+
+int afe_input_line(const afe_dev_t *d, int in, unsigned *samples, unsigned *dup)
+{
+    unsigned w, h;
+    if (afe_input_size(d, in, &w, &h) < 0) return -1;
+    unsigned ovs = afe_fmt_info(d->fmt[in])->ovs, k = ovs > 1 && input_halved(d, in) ? 2 : 1;
+    *samples = ovs > 1 ? w * ovs / k : w;
+    *dup = ovs > 1 ? ovs / k : 1;
+    return 0;
 }
 
 int afe_port_check(const afe_dev_t *d, int port, const afe_port_cfg_t *cfg)
