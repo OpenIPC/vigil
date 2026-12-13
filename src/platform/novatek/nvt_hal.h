@@ -23,6 +23,9 @@ void nvt_ui_redraw(void);
 /* Old windows of moved tiles painted black when due (from the UI's flushes). */
 /* HDAL user-pool room the recorder's detection needs (nvt_detect.c), KiB:
  * 0 without the engine's device or the model. Asked before HDAL is up. */
+/* Decoder paths the display uses (0 .. nvt_display_paths() - 1): the
+ * detection decoders take the ones after them. */
+int nvt_display_paths(void);
 unsigned nvt_det_reserve_kb(void);
 /* pools_init: whether that room was set aside (detection is offered only then). */
 void nvt_det_reserved(int yes);
