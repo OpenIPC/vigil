@@ -453,6 +453,10 @@ static void *worker(void *arg)
         }
         c->credit -= 1;
         if (rc < 0) continue;
+        /* Skipped by the platform's motion gate: the credit is spent (the
+         * next picture is judged at the camera's rate), but it is not a
+         * look, and what was found last still stands. */
+        if (r.skipped) continue;
         long long t = now_ms();
         pthread_mutex_lock(&g_lock);
         c->looks_ms[c->looks_i] = t;

@@ -120,9 +120,10 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
     /* the scene's usual motion, learned from what was not a change */
     if (!moving) g->mean_motion += g->p.mean_alpha * (g->motion - g->mean_motion);
     if (moving || g->force_left > 0) {
-        if (!moving) {
+        /* a cycle is its pictures, moving or not: it never runs past them */
+        if (g->force_left > 0) {
             g->force_left--;
-            g->forced++;
+            if (!moving) g->forced++;
         }
         g->looked++;
         return 1;

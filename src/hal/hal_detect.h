@@ -86,6 +86,8 @@ typedef struct {
     int           n;
     hal_det_obj_t obj[HAL_DET_OBJS];
     unsigned      engine_us;        /* engine time the look took */
+    int           skipped;          /* the platform's motion gate judged the picture not worth a look:
+                                     * nothing run, nothing known about what is there */
 } hal_det_result_t;
 
 /* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping
