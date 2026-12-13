@@ -35,6 +35,7 @@
 #include "hdal.h"
 #include "hal_detect.h"
 #include "channel.h"
+#include "nvt_face.h"
 #include "nvt_hal.h"
 #include "yolo.h"
 
@@ -152,7 +153,7 @@ unsigned nvt_det_reserve_kb(void)
 {
     /* the arena (7.8 MB), the scaled picture, and per channel looked at a
      * bitstream block and two decoded pictures of a D1 / 720p sub-stream */
-    return det_possible() ? 96u * 1024u : 0;
+    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() : 0;
 }
 
 /* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
@@ -277,8 +278,10 @@ static int model_load(void)
     }
     {
         /* the program's addresses are physical (relocated); the heads' go
-         * through this mapping, the identity */
-        ai_map_t map = { (uint32_t)g_m.pa, 0, (uint32_t)g_m.pa, (uint32_t)g_m.pa, 0 };
+         * through this mapping, the identity from 0: open_kdrv_ai refuses a
+         * head below the mapping's start, and the face model's allocation
+         * (nvt_face.c) may lie below the detector's */
+        ai_map_t map = { 0, 0, 0, 0, 0 };
         uint32_t eng = ENG_CNN;
         if (ioctl(g_m.fd, AI_IOC_SET_MAP_ADDR, &map) || ioctl(g_m.fd, AI_IOC_ENG_INIT, &eng) ||
             ioctl(g_m.fd, AI_IOC_OPEN, &eng)) {
@@ -305,8 +308,9 @@ out:
     return rc;
 }
 
-/* One list on engine `eng` from `head`'s program; blocks till its end. */
-static int engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
+/* One list on engine `eng` from `head`'s program; blocks till its end
+ * (nvt_face.h: the face stage runs its networks through it too). */
+int nvt_engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
 {
     ai_mode_t mode = { 1, eng, 0 };
     ai_head_t head = { 1, prog_pa, prog_size, eng };
@@ -545,6 +549,11 @@ void hal_det_caps(hal_det_caps_t *out)
     unsigned us = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
     if (!us) us = LOOK_US_DEFAULT;
     for (int i = 0; i < 3; ++i) out->look_us[i] = us;
+    /* faces: a second stage, where its model is (models.h) */
+    if (nvt_face_usable()) {
+        out->kinds |= HAL_DET_FACE;
+        out->look_us[4] = nvt_face_stage_us();
+    }
     out->budget_us = 1000000;
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
@@ -715,6 +724,7 @@ static int        g_proc_open;
 static HD_COMMON_MEM_VB_BLK g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
 static UINTPTR    g_out_pa;
 static UINT32     g_out_size;
+static const uint8_t *g_out_va;     /* uncached: a face's frame picture is read from it (nvt_face.c) */
 
 static int proc_ready(void)
 {
@@ -751,6 +761,7 @@ static int proc_ready(void)
         return -1;
     }
     g_out_pa = hd_common_mem_blk2pa(g_out_blk);
+    g_out_va = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_out_pa, g_out_size);
     g_proc_open = 1;
     return 0;
 }
@@ -818,12 +829,14 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     int rc = -1;
     long long t0 = now_us();
     pthread_mutex_lock(&g_look_lock);
+    nvt_face_forget();
+    int face_us = 0;
     HD_VIDEO_FRAME s;
     if (g_m.loaded && scale(&pic, &s) == 0) {
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
-        if (engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
-            engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
+        if (nvt_engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
+            nvt_engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
             (void)in_bytes;
             yolo_level_t lv[3];
             for (int i = 0; i < 3; ++i) {
@@ -845,6 +858,17 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                 o->h = (det[i].y2 - det[i].y1) / IN_H;
                 snprintf(o->label, sizeof o->label, "%s", k_cls[det[i].cls].name);
             }
+            if ((kinds & HAL_DET_FACE) && nvt_face_usable()) {
+                /* the frame as the detector saw it, for a face's picture */
+                nvt_face_frame_t fr = { 0 };
+                unsigned ys = s.loff[0] ? s.loff[0] : IN_W, cs = s.loff[1] ? s.loff[1] : IN_W;
+                if (g_out_va && s.phy_addr[1] >= g_out_pa &&
+                    (uint64_t)(s.phy_addr[1] - g_out_pa) + (uint64_t)cs * (IN_H / 2) <= g_out_size &&
+                    (uint64_t)ys * IN_H <= g_out_size)
+                    fr = (nvt_face_frame_t){ g_out_va, g_out_va + (s.phy_addr[1] - g_out_pa), IN_W, IN_H, ys, cs };
+                int fu = nvt_face_stage(ch, &pic, det, n, IN_W, IN_H, fr.y ? &fr : NULL, out);
+                if (fu > 0) face_us = fu;
+            }
             rc = 0;
         }
     }
@@ -854,8 +878,9 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
          * the whole (the scaler takes well under a millisecond) */
         g_busy_us += (unsigned long long)took;
         ++g_looks;
-        unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_m.look_us, (unsigned)((was * 7 + (unsigned)took) / 8), __ATOMIC_RELAXED);
+        /* the detector's own cost, the face stage's apart (nvt_face_stage_us) */
+        unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED), det_us = (unsigned)(took - face_us);
+        __atomic_store_n(&g_m.look_us, (unsigned)((was * 7 + det_us) / 8), __ATOMIC_RELAXED);
         out->engine_us = (unsigned)took;
     }
     pthread_mutex_unlock(&g_look_lock);
@@ -868,6 +893,14 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     }
     pthread_cond_broadcast(&g_dcond);
     pthread_mutex_unlock(&g_dlock);
+    return rc;
+}
+
+int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
+{
+    pthread_mutex_lock(&g_look_lock);
+    int rc = nvt_face_still(ch, obj, which, pic, box);
+    pthread_mutex_unlock(&g_look_lock);
     return rc;
 }
 
@@ -897,10 +930,13 @@ void nvt_det_shutdown(void)
     for (int ch = 0; ch < DET_CH; ++ch) det_teardown(ch);
     pthread_mutex_unlock(&g_dlock);
     pthread_mutex_lock(&g_look_lock);
+    nvt_face_shutdown();
     if (g_proc_open) {
         hd_videoproc_close(g_proc);
         g_proc_open = 0;
     }
+    if (g_out_va) hd_common_mem_munmap((void *)g_out_va, g_out_size);
+    g_out_va = NULL;
     if (g_out_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_out_blk);
     g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
     if (g_m.loaded) {
