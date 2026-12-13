@@ -5,8 +5,9 @@
  * NUE2 turning each picture into the network's input
  * (docs/platforms/novatek.md, "Recorder detection").
  *
- * A channel looked at has a decoder of its own (path NVT_DET_DEC_BASE +
- * ch, past the display's), unbound: a thread of its own here decodes
+ * A channel looked at has a decoder of its own, unbound, on a decoder path
+ * past the display's (nvt_display_paths(): one each for the recorder's
+ * channels; the 64 paths' rest are these, taken as channels open): a thread of its own here decodes
  * each access unit hal_det_send queued into a picture block (HDAL's user
  * trigger: push_in_buf, pull_out_buf) and keeps the latest one. A look
  * scales that picture to 640x384 (one videoproc device, user trigger
@@ -33,6 +34,7 @@
 
 #include "hdal.h"
 #include "hal_detect.h"
+#include "channel.h"
 #include "nvt_hal.h"
 #include "yolo.h"
 
@@ -57,8 +59,7 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 
 /* ---- sizes ---- */
 
-#define DET_CH          32                      /* channels looked at, at most (decoder paths) */
-#define NVT_DET_DEC_BASE 32                     /* their decoder paths: past the display's */
+#define DET_CH          CHANNEL_MAX             /* channels that may be looked at (by number) */
 #define DET_PROC_DEV    120                     /* the videoproc device that scales for looks */
 #define IN_W            640
 #define IN_H            384
@@ -374,6 +375,7 @@ typedef struct {
 
 typedef struct {
     int               open, failed;
+    int               path_no;      /* its decoder path (past the display's), -1 none */
     vg_codec_t        codec;
     unsigned          w, h;
     HD_PATH_ID        path;
@@ -396,6 +398,32 @@ typedef struct {
 static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_dcond = PTHREAD_COND_INITIALIZER;
 static dch_t           g_d[DET_CH];
+/* The decoder paths left for detection, after the display's: which
+ * channel has each (-1 free). Under g_dlock. */
+static signed char     g_path_of[HD_VIDEODEC_MAX_IN];
+static int             g_paths_init;
+
+static int det_paths(void) { return HD_VIDEODEC_MAX_IN - nvt_display_paths(); }
+
+static int path_take(int ch)
+{
+    if (!g_paths_init) {
+        memset(g_path_of, -1, sizeof g_path_of);
+        g_paths_init = 1;
+    }
+    for (int p = nvt_display_paths(); p < HD_VIDEODEC_MAX_IN; ++p)
+        if (g_path_of[p] < 0) {
+            g_path_of[p] = (signed char)ch;
+            return p;
+        }
+    return -1;
+}
+
+static void path_give(int p)
+{
+    if (p >= 0 && p < HD_VIDEODEC_MAX_IN) g_path_of[p] = -1;
+}
+
 static pthread_t       g_dthread;
 static int             g_dthread_up, g_dstop;
 
@@ -517,7 +545,7 @@ void hal_det_caps(hal_det_caps_t *out)
     if (!us) us = LOOK_US_DEFAULT;
     for (int i = 0; i < 3; ++i) out->look_us[i] = us;
     out->budget_us = 1000000;
-    out->max_channels = DET_CH;
+    out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
     out->in_h = IN_H;
 }
@@ -534,6 +562,8 @@ static void det_teardown(int ch)
     d->have = d->have_stale = 0;
     hd_videodec_stop(d->path);
     hd_videodec_close(d->path);
+    path_give(d->path_no);
+    d->path_no = -1;
     if (d->bs_va) hd_common_mem_munmap(d->bs_va, BS_MAX);
     if (d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(d->bs_blk);
     d->bs_va = NULL;
@@ -553,7 +583,10 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     if (ml < 0) return -1;
     pthread_mutex_lock(&g_dlock);
     if (!g_dthread_up) {
-        for (int i = 0; i < DET_CH; ++i) g_d[i].bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+        for (int i = 0; i < DET_CH; ++i) {
+            g_d[i].bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+            g_d[i].path_no = -1;
+        }
         if (pthread_create(&g_dthread, NULL, dec_thread, NULL) != 0) {
             pthread_mutex_unlock(&g_dlock);
             return -1;
@@ -562,9 +595,15 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     }
     dch_t *d = &g_d[ch];
     det_teardown(ch);
-    int p = NVT_DET_DEC_BASE + ch;
-    HD_RESULT r = hd_videodec_open(HD_VIDEODEC_IN(0, p), HD_VIDEODEC_OUT(0, p), &d->path);
-    if (r != HD_OK) goto bad;
+    int p = path_take(ch);
+    HD_RESULT r = HD_ERR_NOT_AVAIL;
+    if (p < 0) goto bad;                /* every path past the display's is in use */
+    r = hd_videodec_open(HD_VIDEODEC_IN(0, p), HD_VIDEODEC_OUT(0, p), &d->path);
+    if (r != HD_OK) {
+        path_give(p);
+        goto bad;
+    }
+    d->path_no = p;
     HD_VIDEODEC_PATH_CONFIG dc;
     memset(&dc, 0, sizeof dc);
     dc.max_mem.codec_type = codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
@@ -585,6 +624,8 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         (r = hd_videodec_set(d->path, HD_VIDEODEC_PARAM_IN, &din)) != HD_OK ||
         (r = hd_videodec_start(d->path)) != HD_OK) {
         hd_videodec_close(d->path);
+        path_give(d->path_no);
+        d->path_no = -1;
         goto bad;
     }
     d->bs_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, BS_MAX, DDR_ID0);

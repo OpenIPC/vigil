@@ -11,7 +11,8 @@
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
 | Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console); not run on a board | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
-Up to 32 channels, decoded only while their tile is shown
+As many channels as the recorder has (NA51103: all of them; NA51068: 32,
+its display's inputs), decoded only while their tile is shown
 (`dec_shown_only`). Channel *i* is three HDAL paths bound in the kernel:
 
     videodec IN(0,i) -> videoproc IN(i,0) OUT(i,0) -> videoout IN(0,i)
@@ -242,8 +243,10 @@ On NA51103 (NT98331, NT98332) the recorder looks at the cameras itself
 Without either, Recorder events says there is no engine.
 
 **The pictures:**
-- **Decoding:** a channel looked at gets a decoder of its own, path 32 +
-  channel (past the display's 32), unbound. A thread decodes each access unit
+- **Decoding:** a channel looked at gets a decoder of its own, unbound, on a
+  free decoder path past the display's (HDAL has 64: one each for the
+  shown channels, the rest for detection, so fewer channels can be looked
+  at than shown on a recorder with more than 32). A thread decodes each access unit
   into a block of HDAL's user pool (user trigger: `push_in_buf`,
   `pull_out_buf`) and keeps the latest picture.
 - **A look:**
@@ -254,8 +257,8 @@ Without either, Recorder events says there is no engine.
   3. the CNN runs the network;
   4. `yolo.c` decodes the outputs.
 - **Decoder channels:** the decoders count against open_h26xdec's
-  `max_total_cam_ch` (32 by default): with every channel shown and looked
-  at, the module wants 64.
+  `max_total_cam_ch` (32 by default; OpenIPC's nt98332 image sets 64):
+  with every channel shown and looked at, the module wants 64.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
 bitstream block and two pictures come from the user pool. `pools_init`
