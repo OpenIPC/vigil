@@ -1116,6 +1116,24 @@ static void place(int ch, int later)
     } else {
         win.rect = (HD_URECT){ 0, 0, 16, 2 };
         win.visible = 0;
+        /* An input's line is built and started without a tile too (a
+         * camera not on the screen, or a channel without a picture yet,
+         * which the core hides until it has one): its scaler needs an
+         * output for that (libhdal refuses the line without one: start
+         * -10). A hidden window's capture calls its pictures back instead
+         * of passing them on (VPD_FLAG_DIR_CB): nothing reaches the plane;
+         * a quarter of it is a size the scaler takes from any input. */
+        if (c->cap) {
+            HD_VIDEOPROC_OUT po;
+            memset(&po, 0, sizeof po);
+            po.rect = (HD_URECT){ 0, 0, ALIGN_CEIL(g_pw / 4, 16), ALIGN_CEIL(g_ph / 4, 2) };
+            po.bg.w = g_pw;
+            po.bg.h = g_ph;
+            po.pxlfmt = g_plane_fmt;
+            po.dir = HD_VIDEO_DIR_NONE;
+            HD_RESULT r = hd_videoproc_set(c->proc, HD_VIDEOPROC_PARAM_OUT, &po);
+            if (r != HD_OK) fprintf(stderr, "novatek: CH%d: scaler out (hidden): %d\n", ch + 1, (int)r);
+        }
     }
     HD_URECT now = win.visible ? win.rect : (HD_URECT){ 0 };
     if (c->shown.w && memcmp(&c->shown, &now, sizeof now)) {
