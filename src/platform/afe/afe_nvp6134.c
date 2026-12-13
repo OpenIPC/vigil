@@ -136,6 +136,7 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
     for (int s = 0; s < cfg->mux; ++s) {
         int in = cfg->in[s];
         uint8_t id = (uint8_t)(cfg->mux == 1 ? (in & 1) : s);
+        if (cfg->split_edges && cfg->dual_edge && cfg->mux == 4) id = (uint8_t)((s & 1) << 1 | s >> 1);
         uint8_t sh = (uint8_t)(in & 1 ? 4 : 0);
         if ((rc = nvp_rmw(d, 0, (uint8_t)(0x55 + in / 2), (uint8_t)(0x0F << sh), (uint8_t)(id << sh))))
             return rc;

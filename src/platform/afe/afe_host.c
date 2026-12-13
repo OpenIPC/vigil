@@ -347,6 +347,10 @@ static int g_port_delay = -1;
 
 void afe_host_port_delay(int step) { g_port_delay = step >= 0 && step <= 15 ? step : -1; }
 
+static int g_split_edges;
+
+void afe_host_split_edges(int on) { g_split_edges = !!on; }
+
 int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p)
 {
@@ -389,6 +393,7 @@ int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max
             fprintf(stderr, "%s: the ports' clock delay step %ld (VIGIL_AFE_DELAY)\n", g_afe.soc, v);
         }
     }
+    p->split_edges = g_split_edges;
     int failed = -1, e = afe_plan_apply(g_afe.devs, g_afe.n, p, &failed);
     if (e) {
         fprintf(stderr, "%s: %s set-up: %s\n", g_afe.soc, failed >= 0 ? afe_name(&g_afe.devs[failed]) : "chip",

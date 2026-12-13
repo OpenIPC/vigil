@@ -223,6 +223,12 @@ typedef struct {
      * one that fits sent whole (720P beside them), as the vendor's
      * 4MUX_MIX. Only where caps->mixed_slots. */
     uint32_t slot_khz;
+    /* The SoC takes each clock edge of a 4-mux dual-edge port with a
+     * 2-channel VI of its own (NA51068): the slots' channel IDs then go
+     * 0, 2, 1, 3, so the two on each edge differ in the ID's low bit,
+     * which such a VI's demux reads (as the vendor's application sets
+     * them); 0: the slot order. */
+    uint8_t split_edges;
 } afe_port_cfg_t;
 
 struct afe_driver;

@@ -98,6 +98,10 @@ static int init(afe_dev_t *d)
         rc = nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
     }
     if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0xAA))) rc = nvp_wr(d, 0, 0x79, 0xAA);
+    /* 0:0x54 bit 0 on: with it clear no port of an NVP6168C sent anything
+     * a capture took (an AHB8008R-LME-NVT); set, not left to its reset
+     * value */
+    if (!rc) rc = nvp_rmw(d, 0, 0x54, 0x01, 0x01);
     return rc;
 }
 
