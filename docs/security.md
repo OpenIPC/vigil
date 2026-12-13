@@ -84,7 +84,10 @@ never appear in vigild's log. A camera edited with its password left as
 `***` keeps it whatever else changed, its address too
 ([api.md](api.md#camera-passwords)): the stored password then goes to the
 new address. Only a user with the `cameras` permission can do that, who
-can set the camera's address and login anyway.
+can set the camera's address and login anyway. A test of the edit before
+it is saved (`POST /api/v1/devices/test`) sends the stored password only
+to the address the camera is at: it saves nothing, so it cannot take the
+password to another host unseen.
 
 A Camex network's name reaches its camex client on the command line, the
 only way camex takes it; camex overwrites it there with `x` as it starts.

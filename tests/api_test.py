@@ -931,6 +931,14 @@ def main():
         check(st in (200, 202) and rs[0].get("ok") is not False and
               (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0].get("password") == "***",
               "channels/1/edit without a password: kept (%s %s)" % (st, rs))
+        # A test saves nothing: the stored password goes only to the address
+        # the camera is at, never to one typed in the test.
+        st, _, tj = api.json("POST", "/api/v1/devices/test",
+                             {"protocol": "netip", "address": "localhost", "port": cam_port, "user": CAM_USER,
+                              "stored": 1})
+        tr = (tj or {}).get("results") or [{}]
+        check(st in (200, 202) and tr[0].get("ok") is False and "type the password" in (tr[0].get("message") or ""),
+              "devices/test at a new address with the stored password: refused (%s %s)" % (st, tr))
 
         def live():
             s, _, d = api.json("GET", "/api/v1/status")

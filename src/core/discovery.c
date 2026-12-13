@@ -1865,7 +1865,10 @@ disc_rc_t disc_test_addr(const cam_addr_t *a, int secs, char codec[8], int *widt
 }
 
 /* A camera being edited (`stored`): its stored password where the
- * screen showed "***". */
+ * screen showed "***", for a test. A test saves nothing, so the stored
+ * password goes only to the address the camera is at: at another one it
+ * would reach any host without the camera being changed. An edit saved
+ * takes it to the new address (disc_edit_camera). */
 static disc_rc_t manual_stored(disc_manual_t *m, char *err, size_t errcap)
 {
     if (m->stored <= 0) return DISC_OK;
@@ -1878,7 +1881,12 @@ static disc_rc_t manual_stored(disc_manual_t *m, char *err, size_t errcap)
     int rc = 0;
     if (m->stored > 0 && m->stored <= c->n_cameras && m->stored <= CHANNEL_MAX) {
         const config_camera_t *cam = &c->cameras[m->stored - 1];
-        rc = disc_manual_unredact(m, &cam->addr, err, errcap);
+        if (!strcmp(m->pass, SCHEMA_REDACTED) && (!cam->addr.host[0] || strcasecmp(cam->addr.host, m->host) != 0)) {
+            snprintf(err, errcap, "a new address: type the password to test there (Save keeps the stored one)");
+            rc = -1;
+        } else {
+            rc = disc_manual_unredact(m, &cam->addr, err, errcap);
+        }
     }
     wipe(c, sizeof *c);
     free(c);
