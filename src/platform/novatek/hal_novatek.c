@@ -82,6 +82,14 @@ _Static_assert(NVT_CH_MAX <= HD_VIDEOOUT_MAX_IN, "more channels than the display
  * there, with the HDAL's error logged. */
 #define DEC_MAX_W    4096
 #define DEC_MAX_H    4096
+/* ... and the decoder driver's, which the board's loader sets: h26xdec's
+ * h26xd_max_width / h26xd_max_height (the open module's and the vendor's
+ * of NA51068), 2560x1440 on an AHB8008R-LME-NVT. A larger picture is
+ * refused by the driver picture by picture ("does not fit", in the
+ * kernel's log) after the decoder was made without an error: the tile
+ * stayed black. */
+static const char *const k_dec_params[] = { "/sys/module/open_h26xdec/parameters/",
+                                            "/sys/module/h26xdec/parameters/" };
 #define SEND_MS      200            /* hd_videodec_send_list's wait for room */
 /* A window's old place painted black again this long after it left it,
  * pass after pass: a picture already on its way came out at the old
@@ -734,6 +742,34 @@ static int display_init(int m)
 
 static int picture_apply(void);
 
+static unsigned param_read(const char *dir, const char *name)
+{
+    char path[96], buf[16];
+    snprintf(path, sizeof path, "%s%s", dir, name);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return (unsigned)strtoul(buf, NULL, 10);
+}
+
+/* g_caps' decoder limit: the driver's where it says, within DEC_MAX. */
+static void dec_limits(void)
+{
+    for (size_t i = 0; i < sizeof k_dec_params / sizeof k_dec_params[0]; ++i) {
+        unsigned w = param_read(k_dec_params[i], "h26xd_max_width");
+        unsigned h = param_read(k_dec_params[i], "h26xd_max_height");
+        if (!w || !h) continue;
+        g_caps.dec_max_w = w < DEC_MAX_W ? w : DEC_MAX_W;
+        g_caps.dec_max_h = h < DEC_MAX_H ? h : DEC_MAX_H;
+        fprintf(stderr, "novatek: the decoder takes up to %ux%u (its driver's)\n", g_caps.dec_max_w,
+                g_caps.dec_max_h);
+        return;
+    }
+}
+
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     pthread_mutex_lock(&g_lock);
@@ -754,6 +790,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (m < 0) m = 0;
     g_uw = w;
     g_uh = h;
+    dec_limits();
     HD_RESULT r = hd_common_init(1);
     if (r != HD_OK) {
         fprintf(stderr, "novatek: hd_common_init: %d\n", (int)r);
@@ -1532,9 +1569,9 @@ bad:
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= NVT_CH_MAX || !si) return -1;
-    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) {
+    if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) {
         fprintf(stderr, "novatek: CH%d: %ux%u is over the decoder's %ux%u\n", ch + 1, si->width, si->height,
-                DEC_MAX_W, DEC_MAX_H);
+                g_caps.dec_max_w, g_caps.dec_max_h);
         return -1;
     }
     send_lock(ch);

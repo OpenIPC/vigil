@@ -193,6 +193,10 @@ struct channel {
      * changes. */
     vg_stream_info_t main_info;
     int             main_known;
+    /* The main stream is larger than the platform's decoder takes
+     * (hal_caps: dec_max_w x dec_max_h): its tile shows the sub-stream
+     * enlarged, never nothing. Set with main_info, read by view_for. */
+    atomic_int      main_big;
     /* The camera's shape from the main stream (aspect_of_stream: w << 32
      * | h, 0 unknown), at its keyframes (on_au, decoded here or not), for
      * channels_status without a lock. */
@@ -625,6 +629,8 @@ static int dec_replay(channel_t *c, sess_t *s)
  * channel with no picture at all whose wanted stream has no GOP to start
  * from shows its sub-stream's meanwhile (back on screen with a full-size
  * tile, the main stream's GOP was not kept). */
+static void view_set(channel_t *c, int i);
+
 static void dec_feed(sess_t *s, const vg_au_t *au)
 {
     channel_t *c = s->c;
@@ -636,6 +642,18 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
         c->main_info = s->norm.info;
         c->main_known = 1;
         aspect_update(c);
+        const hal_caps_t *hc = hal_caps();
+        int big = hc->dec_max_w && hc->dec_max_h &&
+                  (s->norm.info.width > hc->dec_max_w || s->norm.info.height > hc->dec_max_h);
+        if (atomic_exchange(&c->main_big, big) != big) {
+            if (big)
+                vg_log("CAM%d: its main stream (%ux%u) is over the decoder's %ux%u: %s", c->idx + 1,
+                       s->norm.info.width, s->norm.info.height, hc->dec_max_w, hc->dec_max_h,
+                       c->has_sub ? "the sub-stream shown at every size" : "no picture");
+            pthread_mutex_lock(&g_tile_lock);
+            view_set(c, c->idx);
+            pthread_mutex_unlock(&g_tile_lock);
+        }
         pthread_mutex_unlock(c->dec_lock);
     }
     int view = atomic_load(&c->view), viewed = view == s->id;
@@ -1407,6 +1425,7 @@ static int view_for(const channel_t *c, int i)
     if (t->w <= 0 || t->h <= 0) return g_shown_only ? VIEW_NONE : S_MAIN;
     if (c->has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
+    if (c->has_sub && atomic_load(&c->main_big)) return S_SUB;
     return S_MAIN;
 }
 

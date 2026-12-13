@@ -53,6 +53,18 @@ black into every slot where a window was (once at once, and once more
 200 ms later: a picture already on its way still comes out at the old
 rectangle), and reads the windows back from it.
 
+**The decoder's largest picture** is the decoder driver's, which the
+board's loader sets (`h26xd_max_width`, `h26xd_max_height` of
+`open_h26xdec` or the vendor's `h26xdec`, read from `/sys/module`; vigild
+logs "the decoder takes up to WxH"): 2560x1440 on an AHB8008R-LME-NVT's
+OpenIPC firmware. A larger picture is refused by the driver picture by
+picture (`h26xdec: job N: 2688x1520 does not fit`) after the decoder was
+made without an error, so a camera maximized on its 4 MP, 5 MP or 8 MP
+main stream showed black. vigild now opens no decoder over that size, and
+a camera whose main stream is larger shows its sub-stream at every tile
+size, enlarged in full screen (logged once: "its main stream ... is over
+the decoder's").
+
 **Snapshots and the Console's video.** A channel's picture for a snapshot
 (`snapshot.source: nvr`) is its window as the display shows it, at the
 size the scaler made it for the tile (624x352 in a 2x2 at 1280x720), as on
@@ -553,6 +565,21 @@ snapshots showing both pictures. A whole 1080P12.5 picture, and the 5M-N,
 pools were cut down, the 1080P row needed 460 MB of the 382 MB of HDAL
 memory and vigild could not start; with the live view at full width the
 display's pool ran short and the live view stalled.
+
+Then the network cameras on that board (NETIP, H.265: CAM9-11 1920x1080,
+CAM12 2688x1520, CAM13 2592x1944, CAM14 3840x2160, sub-streams 800x448
+and 640x360), each maximized through `PUT /api/v1/config/live` and its
+snapshot read from the display:
+
+- the firmware loads `open_h26xdec` with `h26xd_max_width=2560
+  h26xd_max_height=1440`; before, CAM12-14 maximized were black (the
+  driver logged `2688x1520 does not fit (buffer 2688x1536)`, `2592x1944
+  does not fit`, `3840x2160 does not fit` once a second, vigild "decoder
+  H.265 2688x1520" without an error), CAM9 at 1080p showed. After, vigild
+  logs "the decoder takes up to 2560x1440" and that the three main
+  streams are over it; maximized, CAM12-14 show their sub-streams
+  enlarged (the snapshots' pictures, no "does not fit" in the kernel's
+  log), CAM9 its main stream.
 
 ### NA51068 (qemu-bench)
 
