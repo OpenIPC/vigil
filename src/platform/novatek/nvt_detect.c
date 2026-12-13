@@ -1437,15 +1437,38 @@ static unsigned long long g_mgate_us, g_mgate_pics, g_mgate_skips;
 
 /* Whether channel d's scaled picture `s` is worth the engines. Under
  * g_look_lock. */
+/* Why the gate let pictures through unjudged, said once each. */
+static void mgate_bypass(const char *why)
+{
+    static const char *said[4];
+    for (int i = 0; i < 4; ++i) {
+        if (said[i] == why) return;
+        if (!said[i]) {
+            said[i] = why;
+            fprintf(stderr, "novatek: motion gate: %s; those pictures are looked at unjudged\n", why);
+            return;
+        }
+    }
+}
+
 static int mgate_pass(dch_t *d, const HD_VIDEO_FRAME *s)
 {
-    if (!g_out_va) return 1;
+    if (!g_out_va) {
+        mgate_bypass("no uncached mapping of the scaler's output");
+        return 1;
+    }
     if (!d->gate) {
-        if (!(d->gate = malloc(sizeof *d->gate))) return 1;
+        if (!(d->gate = malloc(sizeof *d->gate))) {
+            mgate_bypass("no memory for a camera's gate");
+            return 1;
+        }
         mgate_init(d->gate, NULL);
     }
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
-    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) return 1;
+    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) {
+        mgate_bypass("the scaler's picture is not laid out as expected");
+        return 1;
+    }
     long long t0 = now_us();
     int pass = mgate_picture(d->gate, g_out_va, IN_W, IN_H, (int)stride, MGATE_STEP, t0 / 1000);
     g_mgate_us += (unsigned long long)(now_us() - t0);
@@ -1485,11 +1508,15 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     nvt_face_forget();
     HD_VIDEO_FRAME s;
     int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
+    long long te = 0;
     if (scaled && !mgate_pass(d, &s)) {
-        /* a still scene: nothing found, nothing spent */
+        /* a still scene: nothing run, nothing spent */
         skipped = 1;
+        out->skipped = 1;
         rc = 0;
     } else if (scaled) {
+        /* the engines' time from here: the gate's is its own (hal_det_stats) */
+        te = now_us();
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
         if (nvt_engine_run(NVT_ENG_NUE2, (uint32_t)g_m.net.pa + g_m.net.tail_off, 21 * 8) == 0 &&
@@ -1506,7 +1533,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             float conf = (min_score > 0 && min_score < 100 ? min_score : 45) / 100.f;
             int n = yolo_decode(lv, 3, YOLO_CLASSES, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
             /* the detector's own time, before the face and plate stages add theirs */
-            took = now_us() - t0;
+            took = now_us() - te;
             for (int i = 0; i < n && out->n < HAL_DET_OBJS; ++i) {
                 if (det[i].cls < 0 || det[i].cls >= YOLO_CLASSES || !(k_cls[det[i].cls].kind & kinds)) continue;
                 hal_det_obj_t *o = &out->obj[out->n++];
@@ -1541,7 +1568,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             rc = 0;
         }
     }
-    long long all = now_us() - t0;
+    /* the engines' time from te on: the gate's CPU time is its own (hal_det_stats) */
+    long long all = now_us() - (te ? te : t0);
     if (rc == 0 && !skipped) {
         /* the engines' time: the look less the scaler's share, near enough
          * the whole (the scaler takes well under a millisecond). The

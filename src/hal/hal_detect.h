@@ -108,6 +108,8 @@ typedef struct {
      * HAL_DET_KEY_SOON, a vehicle only just seen will be (its keyframe can
      * be asked for ahead); 0 neither */
     int           want_key;
+    int           skipped;          /* the platform's motion gate judged the picture not worth a look:
+                                     * nothing run, nothing known about what is there */
 } hal_det_result_t;
 
 enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };

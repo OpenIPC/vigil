@@ -100,6 +100,22 @@ static void test_forced_cycle(void)
     }
 }
 
+/* A cycle is its force_frames pictures, moving ones among them included:
+ * moving pictures with nothing found do not leave forced looks for later. */
+static void test_cycle_ends(void)
+{
+    static mgate_t g;
+    mgate_init(&g, NULL);
+    int64_t t = 1000;
+    run(&g, 20, &t, -1, 0, 0);
+    g.force_left = 0;                   /* whatever cycle those left half-run */
+    t += 2000;                          /* stale: the next picture starts a cycle */
+    run(&g, 3, &t, 20, 40, 0);          /* three moving pictures, nothing found */
+    CHECK(g.force_left == g.p.force_frames - 3, "moving pictures count toward the cycle (%d left)", g.force_left);
+    int still = run(&g, 2, &t, -1, 0, 0);
+    CHECK(still == 2 && g.force_left == 0, "the cycle's last two, then done (%d looked, %d left)", still, g.force_left);
+}
+
 static void test_activity_and_decay(void)
 {
     static mgate_t g;
@@ -164,6 +180,7 @@ int main(void)
 {
     test_still_and_moving();
     test_forced_cycle();
+    test_cycle_ends();
     test_activity_and_decay();
     test_params();
     test_cost();
