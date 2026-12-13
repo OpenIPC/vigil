@@ -343,6 +343,10 @@ int afe_host_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_kh
     return afe_plan_ex(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
 }
 
+static int g_port_delay = -1;
+
+void afe_host_port_delay(int step) { g_port_delay = step >= 0 && step <= 15 ? step : -1; }
+
 int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p)
 {
@@ -371,6 +375,11 @@ int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max
      * one a board's wiring needs (VI's code errors, /proc/umap/vi ccErrN,
      * on a channel with a camera: none at the right one). */
     const char *dl = getenv("VIGIL_AFE_DELAY");
+    if ((!dl || !*dl) && g_port_delay >= 0) {
+        p->delay_set = 1;
+        p->delay = g_port_delay;
+        fprintf(stderr, "%s: the ports' clock delay step %d (the board's)\n", g_afe.soc, g_port_delay);
+    }
     if (dl && *dl) {
         char *end;
         long v = strtol(dl, &end, 10);

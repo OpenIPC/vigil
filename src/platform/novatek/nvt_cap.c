@@ -64,6 +64,11 @@ typedef struct {
      * 2-channel TDM each: VI v on the rising edge (the port's inputs 0
      * and 2), VI v + 2 inverted (1 and 3); 0: one VI on both edges. */
     int         split_edges;
+    /* measured on the board (0: unset): the decoders' port clock delay
+     * step + 1 (afe_host_port_delay), each VI's capture clock delay + 1
+     * (VI_VPORT clk_dly, VCAP 0x6478) */
+    int         port_delay1;
+    uint8_t     vi_dly1[4];
     int         nwire;
     nvt_wire_t  wire[NVT_CAP_IN_MAX / 2];
 } nvt_board_t;
@@ -87,13 +92,13 @@ typedef struct {
  * NT98321) are left out until it is.
  */
 static const nvt_board_t k_boards[] = {
-    { "AHB80N04R-MH", "FW98321", 1, 1, 0, 2, { { 0, 0, 0 }, { 0, 1, 1 } } },
-    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 0, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } } },
+    { "AHB80N04R-MH", "FW98321", 1, 1, 0, 0, { 0 }, 2, { { 0, 0, 0 }, { 0, 1, 1 } } },
+    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 0, 0, { 0 }, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } } },
     /* the stock application's, read under qemu-bench: each NVP6168C's port
      * B (afe port 0) 4-mux on its own pad, split over two VIs per pad;
      * VI 0 delivers on an AHB8008R-LME-NVT, VI 2 (the inverted edge) not
      * yet */
-    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
+    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 2, { 12, 12, 2, 2 }, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
 };
 
 static const char *const k_class[HAL_FMT_N] = {
@@ -304,8 +309,10 @@ static int vi_register(const vi_plan_t *q, HD_VIDEOCAP_VI_TDM tdm, int dual, int
     vi.global.id_extract = nslot > 1 ? HD_VIDEOCAP_VI_CHID_EAV_SAV : HD_VIDEOCAP_VI_CHID_NONE;
     vi.global.latch_edge = dual ? HD_VIDEOCAP_VI_LATCH_EDGE_DUAL : HD_VIDEOCAP_VI_LATCH_EDGE_SINGLE;
     vi.vport[0].clk_pin = q->pad;
-    /* the stock application's clock delay on split pads (VCAP 0x6478 = 0x1111) */
-    if (split) vi.vport[0].clk_dly = 1;
+    /* the board's measured capture delay, else the stock application's on
+     * split pads (VCAP 0x6478 = 0x1111) */
+    if (g.board->vi_dly1[q->vi & 3]) vi.vport[0].clk_dly = g.board->vi_dly1[q->vi & 3] - 1u;
+    else if (split) vi.vport[0].clk_dly = 1;
     DRV(HD_VIDEOCAP_DRV_PARAM_REGISTER_VI, &vi, "REGISTER_VI");
     if (q->clk_inv >= 0) {
         HD_VIDEOCAP_VI_VPORT vp;
@@ -416,6 +423,7 @@ int nvt_cap_up(const hal_run_mode_t *m, unsigned *w, unsigned *h, unsigned *fps)
         return -1;
     }
     g.vcap_init = 1;
+    afe_host_port_delay(g.board->port_delay1 - 1);
     if (afe_host_bringup(k_class[m->afmt], m->analog, 0, 0, g.board->nwire, &g.plan) < 0) return -1;
     for (int k = 0; k < g.plan.nport; ++k)
         if (xcap_of(&g.plan, k) < 0) {

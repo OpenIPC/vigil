@@ -44,6 +44,12 @@ int afe_host_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_kh
 int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p);
 
+/* The board's clock delay step for the chips' ports (0..15; -1, the
+ * default: each chip profile's own), as measured on the board where the
+ * profile's sampling point misses its capture; VIGIL_AFE_DELAY still
+ * overrides it. Before afe_host_bringup. */
+void afe_host_port_delay(int step);
+
 /* The signal thread (video loss once a second, the format every few
  * seconds) on, and off with the inputs forgotten. */
 void afe_host_signal_start(void);
