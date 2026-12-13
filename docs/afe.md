@@ -1237,7 +1237,8 @@ are in the drivers but not driven here.
   (`nvp6158_coax_option_rt_nrt_mode_change_set`, after the transmitter's
   set-up for the channel's format, `nvp6158_coax_tx_init`, its values per
   AHD 1080P/3M/4M/5M format from `nvp6158_coax_table.h` at distance 0,
-  kept by hand in `afe_nvp6168.c`): `afe_coax_rate`. The camera menu and
+  generated with the set-ups into `afe_nvp6168_seq.c` by `nvp_vendor2.py`):
+  `afe_coax_rate`. The camera menu and
   PTZ commands are not ported.
 
 ### Verified

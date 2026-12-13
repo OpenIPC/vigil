@@ -269,6 +269,18 @@ NVP_SEQ(nvp6168_seq_tvi_720p25); NVP_SEQ(nvp6168_seq_tvi_720p30);
 NVP_SEQ(nvp6168_seq_tvi_1080p25); NVP_SEQ(nvp6168_seq_tvi_1080p30);
 NVP_SEQ(nvp6168_seq_cvi_720p25); NVP_SEQ(nvp6168_seq_cvi_720p30);
 NVP_SEQ(nvp6168_seq_cvi_1080p25); NVP_SEQ(nvp6168_seq_cvi_1080p30);
+/* The coax transmitter's set-up per format (afe_nvp6168_seq.c, generated):
+ * tx[i] to bank 3/4 register nvp6168_coax_tx_regs[i] (+0x80 the odd
+ * channel), rx_src and rx_slice_lev to bank 5+ch 0x7C, 0x7D. */
+#define NVP_COAX_TX 13
+typedef struct {
+    afe_fmt_t fmt;
+    uint8_t   rx_src, rx_slice_lev;
+    uint8_t   tx[NVP_COAX_TX];
+} nvp_coax_tx_t;
+extern const uint8_t nvp6168_coax_tx_regs[NVP_COAX_TX];
+extern const nvp_coax_tx_t nvp6168_coax_tx[];
+extern const unsigned nvp6168_coax_tx_len;
 /* From Rockchip's NVP6188 driver (afe_nvp6188_seq.c, nvp_vendor2.py); each
  * format's arbiter triple: scale, 0x12+2ch, 0x13+2ch. */
 #define NVP6188_SEQ(n) NVP_SEQ(nvp6188_seq_##n); extern const uint8_t nvp6188_arb_##n[3]

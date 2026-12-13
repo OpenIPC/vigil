@@ -299,7 +299,8 @@ HEADER_6168 = """/* SPDX-License-Identifier: GPL-3.0-or-later */
  * restart; the coax set-up left out) are in nvp_chop_t's channel-relative
  * form (afe_nvp.h), written for channel 0. The two IDs (0xC0 NVP6168C, 0xC1
  * NVP6168) take the same writes: the driver branches on the 2- or 4-port
- * part only in its port code. */
+ * part only in its port code. The coax transmitter's values per format,
+ * for the RT/NRT command, are at the end. */
 #include "afe_nvp.h"
 """
 
@@ -325,7 +326,64 @@ def gen_6168(i2cdir):
         per = [fold_written(ops_rmw_fold(c6168_fmt(texts, eq, 0xC0, c, name), known)) for c in range(4)]
         gen_table(out, 'nvp6168_seq_' + ours, '%s: nvp6168_set_chnmode() up to the bank 9 restart.' % name,
                   c_ops(chops_or_die(per, name)))
+    out.extend(gen_6168_coax(i2cdir))
     return '\n'.join(out).rstrip() + '\n'
+
+
+# The A-CP coax transmitter's set-up per format (nvp6158_coax_tx_init,
+# nvp6158_coax_protocol.c:160-205, which nvp6168_set_chnmode runs before a
+# camera command): the values of the driver's coax table at distance 0
+# (nvp6158_coax_table.h, nvp6158_coax_init_lists), for the AHD formats a
+# camera switches between with the RT/NRT command (afe_fmt_rate_twin).
+COAX_6168 = ['ahd_1080p25', 'ahd_1080p30', 'ahd_1080p12', 'ahd_1080p15',
+             'ahd_3m18', 'ahd_3m25', 'ahd_3m30', 'ahd_4m15', 'ahd_4m25', 'ahd_4m30',
+             'ahd_5m12', 'ahd_5m20']
+# (field, bank 3/4 register) in nvp6158_coax_tx_init's order
+COAX_TX = [('tx_baud', 0x00), ('tx_pel_baud', 0x02), ('tx_line_pos0', 0x03), ('tx_line_pos1', 0x04),
+           ('tx_line_count', 0x05), ('tx_pel_line_pos0', 0x07), ('tx_pel_line_pos1', 0x08),
+           ('tx_line_count_max', 0x0A), ('tx_mode', 0x0B), ('tx_sync_pos0', 0x0D), ('tx_sync_pos1', 0x0E),
+           ('tx_even', 0x2F), ('tx_zero_length', 0x0C)]
+
+
+def coax_table(path, anchor):
+    """{format name: {field: value at distance 0}} from the coax table."""
+    text = strip(read(path))
+    body = text[text.index(anchor):]
+    body = body[:body.index('};')]
+    out = {}
+    marks = list(re.finditer(r'\[\s*(\w+)\s*\]\s*=\s*\{', body))
+    for i, m in enumerate(marks):
+        blk = body[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(body)]
+        f = {}
+        for fm in re.finditer(r'\.(\w+)\s*=\s*(\{[^}]*\}|[^,\n]+)', blk):
+            v = fm.group(2).strip()
+            if v.startswith('{'):
+                v = v.strip('{} ').split(',')[0]
+            if re.match(r'^(0[xX][0-9a-fA-F]+|\d+)$', v.strip()):
+                f[fm.group(1)] = int(v.strip(), 0)
+        out[m.group(1)] = f
+    return out
+
+
+def gen_6168_coax(i2cdir):
+    tab = coax_table(os.path.join(i2cdir, C6168_DRV, 'nvp6158_coax_table.h'), 'nvp6158_coax_init_lists')
+    names = dict(OURS_6168)
+    out = ['/* The A-CP transmitter\'s set-up per format: nvp6158_coax_tx_init()\'s',
+           ' * writes (bank 3 for channels 0, 1, 4 for 2, 3; +0x80 the odd channel)',
+           ' * with nvp6158_coax_init_lists at distance 0; rx_src and rx_slice_lev',
+           ' * go to bank 5+ch 0x7C and 0x7D. */',
+           'const uint8_t nvp6168_coax_tx_regs[NVP_COAX_TX] = { %s };'
+           % ', '.join('0x%02X' % r for _, r in COAX_TX),
+           'const nvp_coax_tx_t nvp6168_coax_tx[] = {']
+    for ours in COAX_6168:
+        f = tab[names[ours]]
+        vals = ', '.join('0x%02X' % f[k] for k, _ in COAX_TX)
+        out.append('    { AFE_FMT_%s, 0x%02X, 0x%02X, { %s } },   /* %s */'
+                   % (ours.upper(), f['rx_src'], f['rx_slice_lev'], vals, names[ours]))
+    out.append('};')
+    out.append('const unsigned nvp6168_coax_tx_len = sizeof nvp6168_coax_tx / sizeof nvp6168_coax_tx[0];')
+    out.append('')
+    return out
 
 
 # ---- NVP6188 -------------------------------------------------------------------

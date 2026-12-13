@@ -224,36 +224,13 @@ static afe_fmt_t classify(uint8_t code)
  * nvp6168_set_chnmode runs; vigil's set-ups leave it out, so it is done
  * here first). Bank 3 (channels 0, 1) or 4 (2, 3), +0x80 for the odd
  * channel. The values per format are the driver's coax table at distance
- * 0 (nvp6158_coax_table.h, nvp6158_coax_init_lists), for the AHD formats
- * a camera switches between (afe_fmt_rate_twin). */
-typedef struct {
-    afe_fmt_t fmt;
-    uint8_t   baud, line_pos0, line_count, line_count_max, sync_pos0, sync_pos1;
-} coax_tx_t;
-
-/* tx_pel_baud, tx_line_pos1, the pel line positions, tx_even and
- * tx_zero_length are 0, tx_mode 0x10, rx_src 0x01 and rx_slice_lev 0x80
- * for every one of them. */
-static const coax_tx_t k_coax_tx[] = {
-    { AFE_FMT_AHD_1080P25, 0x26, 0x0D, 0x03, 0x08, 0xA0, 0x01 },
-    { AFE_FMT_AHD_1080P30, 0x26, 0x0E, 0x03, 0x08, 0xA0, 0x01 },
-    { AFE_FMT_AHD_1080P12, 0x26, 0x0D, 0x03, 0x08, 0xA0, 0x01 },
-    { AFE_FMT_AHD_1080P15, 0x26, 0x0E, 0x03, 0x08, 0xA0, 0x01 },
-    { AFE_FMT_AHD_3M18, 0x33, 0x0E, 0x03, 0x07, 0x30, 0x01 },
-    { AFE_FMT_AHD_3M25, 0x33, 0x0E, 0x03, 0x07, 0xA0, 0x01 },
-    { AFE_FMT_AHD_3M30, 0x33, 0x0E, 0x03, 0x07, 0xA0, 0x01 },
-    { AFE_FMT_AHD_4M15, 0x2F, 0x0E, 0x07, 0x07, 0x10, 0x02 },
-    { AFE_FMT_AHD_4M25, 0x2E, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
-    { AFE_FMT_AHD_4M30, 0x2E, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
-    { AFE_FMT_AHD_5M12, 0x2F, 0x0E, 0x07, 0x07, 0x80, 0x01 },
-    { AFE_FMT_AHD_5M20, 0x2F, 0x0E, 0x07, 0x07, 0xA0, 0x01 },
-};
-
+ * 0, generated into afe_nvp6168_seq.c (nvp6168_coax_tx), for the AHD
+ * formats a camera switches between (afe_fmt_rate_twin). */
 static int coax_rate(afe_dev_t *d, int ch, int nrt)
 {
-    const coax_tx_t *t = NULL;
-    for (unsigned i = 0; i < sizeof k_coax_tx / sizeof k_coax_tx[0]; ++i)
-        if (k_coax_tx[i].fmt == d->fmt[ch]) t = &k_coax_tx[i];
+    const nvp_coax_tx_t *t = NULL;
+    for (unsigned i = 0; i < nvp6168_coax_tx_len; ++i)
+        if (nvp6168_coax_tx[i].fmt == d->fmt[ch]) t = &nvp6168_coax_tx[i];
     if (!t) return AFE_EUNSUP;
     /* the driver's "3M Upper Format" (3M, 4M and 5M): its command on
      * lines 7 and 8, else 3 and 4 */
@@ -265,15 +242,11 @@ static int coax_rate(afe_dev_t *d, int ch, int nrt)
     if ((rc = nvp_wr(d, 1, (uint8_t)(0xA8 + ch), (uint8_t)(0x08 + ch))) ||
         (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2F, 0x00)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x30, 0xE0)) ||
         (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x31, 0x43)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x32, 0xA2)) ||
-        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7C, 0x01)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7D, 0x80)))
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7C, t->rx_src)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7D, t->rx_slice_lev)))
         return rc;
-    const uint8_t tx[][2] = {
-        { 0x00, t->baud }, { 0x02, 0x00 }, { 0x03, t->line_pos0 }, { 0x04, 0x00 }, { 0x05, t->line_count },
-        { 0x07, 0x00 }, { 0x08, 0x00 }, { 0x0A, t->line_count_max }, { 0x0B, 0x10 }, { 0x0D, t->sync_pos0 },
-        { 0x0E, t->sync_pos1 }, { 0x2F, 0x00 }, { 0x0C, 0x00 },
-    };
-    for (unsigned i = 0; i < sizeof tx / sizeof tx[0]; ++i)
-        if ((rc = nvp_wr(d, bk, (uint8_t)(tx[i][0] + o), tx[i][1]))) return rc;
+    for (unsigned i = 0; i < NVP_COAX_TX; ++i)
+        if ((rc = nvp_wr(d, bk, (uint8_t)(nvp6168_coax_tx_regs[i] + o), t->tx[i]))) return rc;
     /* the command: register write 0x60, output 0xB1, RT 0 or NRT 1; the
      * trigger for 300 ms, a reset, and the line count back */
     if ((rc = nvp_rd(d, bk, (uint8_t)(0x05 + o), &line)) ||
