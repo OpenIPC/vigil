@@ -21,6 +21,13 @@
 
 #include "afe_nvp.h"
 
+/* Bank 5+ch 0x6A (the colour pattern's; the datasheet's banks 5-13 "not
+ * for users"): bit 7 draws a white box moving over an input's background
+ * while it has no camera, 0x80 and the driver's 0x90 alike; with it off
+ * (0x00, 0x10) the background is plain, and a camera's picture is the same
+ * (an AHB8008R-LME-NVT: AHD 1080P and CVBS inputs beside empty ones). */
+#define NO_BOX 0x10
+
 typedef struct {
     afe_fmt_t fmt;
     const nvp_chop_t *seq;
@@ -74,11 +81,12 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
         /* nvp6168_set_chnmode (nvp6158_video.c:1055-1090): the set-up, the
          * bank 9 restart (0x60 for SD), show_ch. The driver's start then
          * sets the colour pattern (nvp6158_set_colorpattern, :255-275),
-         * which also writes 5+ch 0x2C and 0x6A. */
+         * which also writes 5+ch 0x2C and 0x6A: 0x6A 0x10, not its 0x90,
+         * bit 7 off (NO_BOX below). */
         if ((rc = nvp_run_chops(d, ch, r->seq, *r->len)) ||
             (rc = nvp_uni_restart(d, ch, afe_fmt_info(r->fmt)->signal == AFE_SIG_CVBS)) ||
             (rc = data_out(d, ch, 0x1)) ||
-            (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x90)))
+            (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, NO_BOX)))
             return rc;
     }
     return 0;
@@ -96,7 +104,7 @@ static int detect_mode(afe_dev_t *d, int ch)
 {
     int rc;
     if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6168_seq_novideo)) ||
-        (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)))
+        (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)) || (rc = nvp_rmw(d, (uint8_t)(5 + ch), 0x6A, 0x80, 0)))
         return rc;
     return nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
 }

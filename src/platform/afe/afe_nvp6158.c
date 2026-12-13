@@ -77,8 +77,10 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
             (rc = data_out(d, ch, 0x1)))
             return rc;
         /* nvp6158_start() then sets the colour pattern (nvp6158_video.c
-         * :255-275), which also writes bank 5+ch 0x2C and 0x6A. */
-        if ((rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x90)))
+         * :255-275), which also writes bank 5+ch 0x2C and 0x6A: 0x6A 0x10,
+         * not its 0x90: bit 7 draws a white box moving over an empty
+         * input's background (seen on the NVP6168C, the same driver). */
+        if ((rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x10)))
             return rc;
     }
     return 0;

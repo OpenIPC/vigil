@@ -190,6 +190,9 @@ static void test_6168_init(void)
               now(0x30, 0, (uint8_t)(0x21 + 4 * ch)) == 0x82, "no-video ch%d", ch);
     CHECK(now(0x30, 0, 0x7A) == 0xFF && now(0x30, 0, 0x7B) == 0xFF, "background colour shown");
     CHECK(now(0x30, 0, 0x78) == 0x88 && now(0x30, 0, 0x79) == 0x88, "background black, not the colour bars");
+    /* 5+ch 0x6A bit 7 draws a white box moving over the background */
+    for (int ch = 0; ch < 4; ++ch)
+        CHECK(!(now(0x30, (uint8_t)(5 + ch), 0x6A) & 0x80), "no box on ch%d's background", ch);
 }
 
 static void test_6168_fmt(void)
@@ -217,6 +220,8 @@ static void test_6168_fmt(void)
     CHECK(now(0x30, 0, 0x7A) == 0x1F, "shown 0x%02X", now(0x30, 0, 0x7A));
     /* Only input 2's registers: input 1's format code untouched. */
     CHECK(writes_to(0, 0x81) == 0 && writes_to(5, 0x58) == 0, "other channels untouched");
+    /* the driver's colour pattern 5+ch 0x6A without its box bit (0x90) */
+    CHECK(now(0x30, 6, 0x6A) == 0x10, "colour pattern 0x%02X, no box", now(0x30, 6, 0x6A));
 
     /* 4M30 is "over 3M RT" (auto_detect.c:1041-1068): YC merge on (1:0xED
      * bit ch), which ext_val's 5+ch 0x69 = 0 follows. */

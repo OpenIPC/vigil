@@ -466,7 +466,9 @@ datasheet was at hand.
     0x11, PN), the EQ table's 59 fields at distance 0 (base, coefficients,
     colour, timing, clocks 1:0x84/0x8C, scalers, 0x81/0x85 format codes,
     V_DELAY), its SD/HD rules, auto detection off, bank 0x11 cleared, the
-    restart, the picture shown, and the colour pattern's 5+ch 0x2C/0x6A.
+    restart, the picture shown, and the colour pattern's 5+ch 0x2C/0x6A
+    (0x6A 0x10, not the driver's 0x90: bit 7 draws a white box moving
+    over an empty input's background).
     Coax (`nvp6158_coax_*_init`) is left out.
   - Ports: the shared code with this driver's clocks: 0x86 1MUX_SD, 0x16
     1MUX_HD and 2MUX_SD, 0x56 1MUX_FHD and 2MUX_FHD (297 dual edge), 0x58
