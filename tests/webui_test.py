@@ -989,6 +989,18 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
+        # The clock with both cameras on their main streams, kept by the
+        # browser (pb-cams) and the page opened again: Auto plays a camera's
+        # sub-stream all day once that day has any of it (docs/web.md), and
+        # Record Mode's Auto above records a keyframe of CAM1's or CAM2's
+        # sub-stream, or none, by the timing: a 40 ms span, nothing at the
+        # time both main streams recorded ("No recording from here").
+        c.js("VG.store('pb-cams', [{cam: 1, pref: 'main'}, {cam: 2, pref: 'main'}]); location.hash = '#/live'")
+        c.wait("!!document.querySelector('.grid .tile')", 10)
+        c.js("location.hash = '#/playback'")
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2 &&"
+                     " [...document.querySelectorAll('.pb select')].find(s => s.title.startsWith('Stream')).value === 'main'", 10),
+              "browser: ... opened again: the two cameras kept, each on its main stream")
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
         # a time both cameras recorded: the middle of where their last spans overlap
         # (one whose video starts later would wait for it, rightly, with no time yet)
