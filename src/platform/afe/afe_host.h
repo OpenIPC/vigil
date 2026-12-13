@@ -50,6 +50,10 @@ int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max
  * overrides it. Before afe_host_bringup. */
 void afe_host_port_delay(int step);
 
+/* The board takes each edge of a dual-edge 4-mux port on a VI of its own
+ * (afe_port_cfg_t.split_edges). Before afe_host_bringup. */
+void afe_host_split_edges(int on);
+
 /* The signal thread (video loss once a second, the format every few
  * seconds) on, and off with the inputs forgotten. */
 void afe_host_signal_start(void);

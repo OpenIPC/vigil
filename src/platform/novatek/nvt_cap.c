@@ -98,7 +98,7 @@ static const nvt_board_t k_boards[] = {
      * B (afe port 0) 4-mux on its own pad, split over two VIs per pad;
      * VI 0 delivers on an AHB8008R-LME-NVT, VI 2 (the inverted edge) not
      * yet */
-    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 2, { 12, 12, 2, 2 }, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
+    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 8, { 12, 12, 2, 2 }, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
 };
 
 static const char *const k_class[HAL_FMT_N] = {
@@ -424,6 +424,7 @@ int nvt_cap_up(const hal_run_mode_t *m, unsigned *w, unsigned *h, unsigned *fps)
     }
     g.vcap_init = 1;
     afe_host_port_delay(g.board->port_delay1 - 1);
+    afe_host_split_edges(g.board->split_edges);
     if (afe_host_bringup(k_class[m->afmt], m->analog, 0, 0, g.board->nwire, &g.plan) < 0) return -1;
     for (int k = 0; k < g.plan.nport; ++k)
         if (xcap_of(&g.plan, k) < 0) {

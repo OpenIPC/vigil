@@ -36,6 +36,7 @@ typedef struct {
     /* The ports' clock delay step (afe_port_cfg_t.delay) when delay_set,
      * else the chip's default: the board's wiring decides it, measured. */
     int       delay_set, delay;
+    int       split_edges;      /* afe_port_cfg_t.split_edges for its ports */
     int       nport;            /* ports in use, in the order the capture unit takes them */
     struct {
         uint8_t chip, port;     /* devs[chip]'s port (0-based; its dev->wired[group]) */
