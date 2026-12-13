@@ -162,7 +162,6 @@ typedef struct {
     lv_obj_t   *ev[N_EVENT_ICONS];
     lv_obj_t   *mid, *mid_l1, *mid_l2; /* centre: the state when there is no picture, outlined */
     lv_obj_t   *fmt;                   /* centre: an analog input's format a moment (fmt_update) */
-    int         analog;                /* an analog input when last updated (chan_is_analog) */
     lv_obj_t   *add, *add_caption;     /* centre: a small "+" on an empty slot */
     lv_obj_t   *flash;
     lv_timer_t *flash_timer;
@@ -389,24 +388,16 @@ static void show(lv_obj_t *o, int on)
     else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-static int chan_is_analog(int ch)
-{
-    return ch >= 0 && ui_model()->chan_analog && ui_model()->chan_analog(ch);
-}
-
 /* An analog input never connects: a camera's signal is on it, and the
  * tile says nothing over its picture, or none is, "No video" (the
  * capture starting, or its encoder late with a frame, is neither).
  * Where the platform cannot tell, the picture arriving says. 1: "No
  * video", 0: nothing, -1: not for this rule (an IP channel; disabled, an
  * error). */
-static int analog_state(const ui_chan_t *st, int ch)
+static int analog_state(const ui_chan_t *st)
 {
-    if (!chan_is_analog(ch)) return -1;
-    if (st->status != UI_CH_CONNECTING && st->status != UI_CH_NO_VIDEO && st->status != UI_CH_LIVE) return -1;
-    if (st->signal == UI_SIGNAL_ON) return 0;
-    if (st->signal == UI_SIGNAL_NONE) return 1;
-    return st->status != UI_CH_LIVE;
+    if (!ui_chan_by_signal(st, st->status)) return -1;
+    return ui_chan_signal_status(st, st->status) == UI_CH_NO_VIDEO;
 }
 
 /* An analog input's format in the middle of its tile for FMT_SHOW_MS when
@@ -427,7 +418,7 @@ static void fmt_watch(int ch)
     const ui_chan_t *st = ui_channel(ch);
     if (st->sig_seq == g_fmt[ch].seen) return;
     g_fmt[ch].seen = st->sig_seq;
-    g_fmt[ch].on = st->signal == UI_SIGNAL_ON && st->sig_label[0] && chan_is_analog(ch);
+    g_fmt[ch].on = st->signal == UI_SIGNAL_ON && st->sig_label[0] && st->analog;
     g_fmt[ch].at = lv_tick_get();
 }
 
@@ -858,7 +849,6 @@ static void cell_update(cell_t *c)
     }
     const ui_chan_t *st = ui_channel(c->ch);
     fmt_watch(c->ch);
-    c->analog = chan_is_analog(c->ch);
     char buf[64];
     ui_chan_title(c->ch, buf, sizeof buf);
     int empty = st->status == UI_CH_EMPTY;
@@ -883,7 +873,7 @@ static void cell_update(cell_t *c)
     show(c->add, empty);
     if (!empty) show(c->add_caption, 0);
     toolbar_update(c);
-    int an = analog_state(st, c->ch);
+    int an = analog_state(st);
     /* Playing back in the tile: the recording's state is on its bar. */
     if (empty || c->ch == L.quick_ch || (st->status == UI_CH_LIVE && !st->no_decoder) || an == 0) {
         show(c->mid, 0);
@@ -1831,13 +1821,8 @@ static void nav_poll_cb(lv_timer_t *t)
      * state moving: their plates once a second. */
     static unsigned sig_tick;
     if (++sig_tick % (1000 / NAV_POLL) == 0)
-        for (int i = 0; i < L.n_cells; ++i) {
-            cell_t *c = &L.cells[i];
-            if (c->sig) sig_update(c);
-            /* A channel made analog or IP (the Mode) says its state by
-             * the other rule from now, its status unchanged. */
-            if (c->ch >= 0 && c->analog != chan_is_analog(c->ch)) cell_update(c);
-        }
+        for (int i = 0; i < L.n_cells; ++i)
+            if (L.cells[i].sig) sig_update(&L.cells[i]);
     if (ui_ptz_is_open()) {                     /* the PTZ panel has the screen */
         if (L.nav_shown) nav_show(0);
         return;

@@ -362,7 +362,11 @@ screen's rule ([ui.md](ui.md), the live view's states): never
 "Connecting…", "No video" without a camera's signal and nothing with one
 (the status' `signal`), and its format for 3 s in the middle
 (`signal_label`, "1080P (AHD)") whenever the status' `signal_seq` moves;
-the browser's own connection says nothing over an analog tile either. On
+the browser's own connection says nothing over an analog tile either.
+The Channels page, Bitrate and Channel info say an analog input's state
+by the same rule (`VG.sigStatus`, the screen's `ui_chan_signal_status`),
+the Channels list "Local input k, 1080P (AHD)" or "no signal", and
+Channel info's Resolution the detected format. On
 a touch screen there is no pointer
 resting on a tile: in a split the buttons, the info line and the signal
 select are hidden (and take no taps; a double tap enlarges a camera);

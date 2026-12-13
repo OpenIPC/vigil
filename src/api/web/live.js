@@ -501,9 +501,7 @@
     // -1: not for this rule (an IP camera; disabled, an error).
     function analogState(c) {
       if (c.kind !== 'analog' || ['connecting', 'no_video', 'live'].indexOf(c.status) < 0) return -1;
-      if (c.signal === true) return 0;
-      if (c.signal === false) return 1;
-      return c.status !== 'live' ? 1 : 0;
+      return VG.sigStatus(c, c.status) === 'no_video' ? 1 : 0;
     }
 
     const TOUCH_SHOW_MS = 4000;

@@ -255,7 +255,7 @@
       box.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['#', 'Main res', 'Sub res', 'State', 'Bitrate'].map((x) => h('th', x)))),
         h('tbody', chans.map((x) => {
           const on = x.running && x.status !== 'empty';
-          const s = on && x.main ? x.main.status : 'empty', k = (x.main_kbps || 0) + (x.sub_kbps || 0);
+          const s = on && x.main ? VG.sigStatus(x, x.main.status) : 'empty', k = (x.main_kbps || 0) + (x.sub_kbps || 0);
           sum += k;
           const st = x.streams || [];
           return h('tr', h('td', String(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
@@ -267,11 +267,14 @@
       info.appendChild(h('h4', 'Channel info'));
       info.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['#', 'Name', 'State', 'Stream', 'Codec', 'Resolution', 'FPS', 'Main stream', 'Recording', 'Events'].map((x) => h('th', x)))),
         h('tbody', chans.map((x) => {
-          const live = x.status === 'live', hasMain = x.running && x.status !== 'disabled' && x.main;
+          // an analog input by its signal, its format detected as its resolution (the screen's)
+          const s = VG.sigStatus(x, x.status), live = s === 'live', hasMain = x.running && x.status !== 'disabled' && x.main;
+          const ms = hasMain ? VG.sigStatus(x, x.main.status) : '';
+          const res = live && x.kind === 'analog' && x.signal_label ? x.signal_label : live && x.width ? x.width + 'x' + x.height : '-';
           return h('tr', h('td', String(x.camera)), h('td', x.status === 'empty' ? '-' : x.name || x.title || 'CAM' + x.camera),
-            cell(stateWord(x.status, x.state, x.no_decoder), stateLvl(x.status)), h('td', live && x.view ? x.view : '-'),
-            h('td', live && x.codec ? x.codec : '-'), h('td', live && x.width ? x.width + 'x' + x.height : '-'), h('td', live ? String(x.fps) : '-'),
-            h('td', hasMain ? stateWord(x.main.status, x.main.state) : '-'), h('td', x.rec_state || 'off'),
+            cell(stateWord(s, x.state, x.no_decoder), stateLvl(s)), h('td', live && x.view ? x.view : '-'),
+            h('td', live && x.codec ? x.codec : '-'), h('td', res), h('td', live ? String(x.fps) : '-'),
+            cell(hasMain ? stateWord(ms, x.main.state) : '-', hasMain ? stateLvl(ms) : ''), h('td', x.rec_state || 'off'),
             h('td', (x.events || []).map((e) => e.replace(/_/g, ' ')).join(', ') || '-'));
         })))));
     }

@@ -427,6 +427,14 @@ uint64_t  ui_chan_multi_get(lv_obj_t *row);
 void      ui_chan_multi_set(lv_obj_t *row, uint64_t on);
 /* What a channel is doing, in words ("Live", "Authentication error", ...). */
 const char *ui_chan_status_word(const ui_chan_t *st);
+/* Status `s` of channel `st` (its own or a stream's) as the screen says
+ * it: an analog input never connects, its decoder chip's signal says
+ * live or no video (where the chip cannot tell, its picture arriving
+ * does); any other status, and an IP channel's, as it is. */
+ui_ch_status_t ui_chan_signal_status(const ui_chan_t *st, ui_ch_status_t s);
+/* The rule above applies to `s` of `st` (an analog input connecting,
+ * without video or live). */
+int ui_chan_by_signal(const ui_chan_t *st, ui_ch_status_t s);
 
 /* BACKUP (ui_backup.c): search the recordings, back them up to a USB disk
  * or a share, follow the jobs. */

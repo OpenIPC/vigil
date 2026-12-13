@@ -1071,11 +1071,18 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
 The Channels page lists an analog input as "Local input k" with the
-picture's size while it is live ("Local input 2, 1280x720"), or "no
-signal" while the board's decoder chip reports video loss on the input
-(`hal_cap_status`, read about once a second; the channel's status is then
-no video, and its live tile says so); its address cannot be edited or
-deleted there: the Mode owns it.
+format its decoder chip detects while a camera's signal is on it ("Local
+input 2, 1080P (AHD)"; the picture's size, "1280x720", where the chip
+does not say), or "no signal" while the chip reports video loss on the
+input (`hal_cap_status`, read about once a second; the channel's status is
+then no video, and its live tile says so), kept up to date while the page
+is open; its address cannot be edited or deleted there: the Mode owns it.
+Its State, like the live tile's, follows the signal and never says
+Connecting: Live with a signal (even before its encoder's first frame), No
+video without one (`ui_chan_signal_status`, the same rule for the live
+view, Channels, Bitrate and Channel info).
+
+![Channels: CAM2 an analog input with a signal](../tests/ui/channels_analog.png)
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
@@ -1124,7 +1131,12 @@ has no P2P service).
 resolution, its state (Connected, Connecting, Offline, the error), and
 what its streams bring in together (the core's 2 s average, refreshed
 every 2 s), with the Total under the table, and Channel info (each
-channel's stream, codec, FPS, recording and events).
+channel's stream, codec, FPS, recording and events). An analog input's
+state there follows its signal as on its tile (Connected or Live with
+one, No video without, never Connecting), and Channel info's Resolution
+is the format its chip detects ("1080P (AHD)").
+
+![Channel info: CAM2 an analog input, its format](../tests/ui/channel_info_analog.png)
 
 ![Operation, Bitrate](../tests/ui/operation_bitrate.png)
 

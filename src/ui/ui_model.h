@@ -84,6 +84,7 @@ typedef struct {
     int      signal;
     char     sig_label[24];
     unsigned sig_seq;
+    int      analog;            /* an analog input (ui_app.c fills it from chan_analog) */
 } ui_chan_t;
 
 /* ui_chan_t.signal (the core's CH_SIG_*): not known (an IP channel, or the
