@@ -2651,25 +2651,40 @@ picture adjustments; 409 no camera on the channel. Permission: `cameras`.
 
 The kind of signal the input's decoder chip is set to: AHD, HD-CVI,
 HD-TVI or CVBS, each input on its own (`cameras[].signal`). The Mode's
-size is the most an input takes, not the one it must send: where the
-chip halves a port's slots one by one (the NVP6134), a smaller camera is
-shown whole beside the Mode's (a 720P one in a 1080N Mode: 1280x720 in
-its slot, the 1080P ones beside it 960x1080), as the stock firmwares do;
-a larger one gets the Mode's format and is logged. `signal` is
-the one asked for: `auto` (the default) sets the input to what the chip
-detects on it, at the Mode's start and again when a camera of another
-kind is plugged in (seen twice in a row, a second apart); a kind named
-keeps the input at it. `now` is the kind in force (`""` not set up),
-`offered` the kinds the Mode's picture size has on this chip: AHD, CVI
-and TVI in a 720P, 1080N or 1080P Mode, CVBS in a D1 or 960H one (a CVBS
-camera in an HD Mode, or the reverse, needs another Mode). `PUT
+size is the most an input takes, not the one it must send.
+
+- **Each input its own camera's format** (NA51068 boards: the decoder's
+  ports in mixed slots, the capture following each input's picture), as
+  the stock firmware and any DVR: whatever a camera sends is shown, up
+  to the Mode's size, with no Mode switch. In an 8x1080N Mode a CVBS
+  camera is captured at 960x576 interlaced, a 720P one whole at
+  1280x720, a 1080P one at 960x1080, on any input, the kinds mixed; a
+  camera larger than its slot carries (a 5M20 in 1080N) gets the Mode's
+  class in its kind and is logged. `offered` is every kind the input's
+  slot carries (in an HD Mode: AHD, CVI, TVI and CVBS).
+- **Elsewhere** (the Hi3521A / Hi3520DV300, the Hi3521DV100, and a D1,
+  960H or 1080P Mode, whose ports have no slots), each input takes the
+  Mode's class in its kind: where the chip halves a port's slots one by
+  one (the NVP6134 on a Hi3520DV300) a smaller camera is shown whole
+  beside the Mode's (a 720P one in a 1080N Mode), as the stock
+  firmwares do; `offered` is AHD, CVI and TVI in a 720P, 1080N or 1080P
+  Mode, CVBS in a D1 or 960H one (a CVBS camera in an HD Mode, or the
+  reverse, needs another Mode there).
+
+`signal` is the one asked for: `auto` (the default) sets the input to
+what the chip detects on it, at the Mode's start and again when a camera
+of another kind is plugged in (seen twice in a row, a second apart); a
+kind named keeps the input at it. `now` is the kind in force (`""` not
+set up, or waiting for a camera in the chip's no-video mode). `PUT
 {"signal": "cvi"}` saves it and the main thread applies it (the chip sets
-the input up again: its picture adjustments and coax protocol follow); a
-kind not offered is saved too and kept for a Mode that carries it, the
-input staying as it is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
+the input up again: its picture adjustments and coax protocol follow; on
+NA51068 the input's capture, live view and encoder follow its new
+picture, and its stream restarts at the new size); a kind not offered is
+saved too and kept for a Mode that carries it, the input staying as it
+is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
 can choose; 409 no camera on the channel. Permission: `cameras`. Where it
-is in force so far: Hi3521A / Hi3520DV300 boards (`hi3521a`); hi3520dv200
-keeps the kind most of its cameras send.
+is in force so far: NA51068 (`novatek`) and Hi3521A / Hi3520DV300
+boards (`hi3521a`); hi3520dv200 keeps the kind most of its cameras send.
 
 ## Talk
 

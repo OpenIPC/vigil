@@ -247,17 +247,19 @@ def dvr_mode(vigild):
               "DVR: CAM1's picture saved (%s %s)" % (st, pic))
         st, _, _ = api.json("PUT", "/api/v1/channels/1/picture", {"brightness": 101})
         check(st == 400, "DVR: 101 refused (%s)" % st)
-        # The signal kind: auto, the chip's AHD; CVI chosen, saved and given to the chip; one not offered refused.
+        # The signal kind: auto, the chip's AHD; CVI chosen, saved and given to the chip; CVBS in the
+        # same (HD) Mode, as a board that takes each camera at its own picture does.
         st, _, sg = api.json("GET", "/api/v1/channels/3/signal")
-        check(st == 200 and sg["signal"] == "auto" and sg["now"] == "ahd" and sg["offered"] == ["ahd", "tvi", "cvi"],
-              "DVR: CAM3's signal (%s)" % sg)
+        check(st == 200 and sg["signal"] == "auto" and sg["now"] == "ahd" and
+              sorted(sg["offered"]) == ["ahd", "cvbs", "cvi", "tvi"], "DVR: CAM3's signal (%s)" % sg)
         st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvi"})
         check(st == 200 and sg["signal"] == "cvi", "DVR: CVI saved (%s %s)" % (st, sg))
         sg = wait_for(lambda: (lambda d: d if d["now"] == "cvi" else None)(api.json("GET", "/api/v1/channels/3/signal")[2]), 5)
         check(sg and "signal 2 cvi" in open(analog_log).read(), "DVR: the chip set to CVI (%s)" % sg)
         st, _, sg = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "cvbs"})
-        check(st == 200 and sg["signal"] == "cvbs" and "cvbs" not in sg["offered"],
-              "DVR: CVBS, not in this Mode: kept for one that carries it (%s %s)" % (st, sg))
+        sg = wait_for(lambda: (lambda d: d if d["now"] == "cvbs" else None)(api.json("GET", "/api/v1/channels/3/signal")[2]), 5)
+        check(st == 200 and sg and sg["signal"] == "cvbs" and "signal 2 cvbs" in open(analog_log).read(),
+              "DVR: CVBS in the HD Mode, the chip set to it (%s %s)" % (st, sg))
         st2, _, _ = api.json("PUT", "/api/v1/channels/3/signal", {"signal": "hdcvi"})
         st3, _, _ = api.json("GET", "/api/v1/channels/5/signal")
         check(st2 == 400 and st3 == 404, "DVR: an unknown kind, an IP camera: refused (%s %s)" % (st2, st3))

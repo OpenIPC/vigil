@@ -353,14 +353,16 @@ int hal_pic_set(int in, int which, int value)
     return 0;
 }
 
-/* The signal kinds: every capture input offers AHD, CVI and TVI (an HD
- * Mode's), set to AHD; AUTO keeps the one in force. Logged as "signal IN
- * NAME". */
+/* The signal kinds: every capture input offers AHD, CVI, TVI and CVBS,
+ * as a board that takes each camera at its own picture does (NA51068's
+ * mixed slots: any kind on any input in one Mode), set to AHD; AUTO
+ * keeps the one in force. Logged as "signal IN NAME". */
 static int g_sig[CAP_MAX];
 
 unsigned hal_signal_caps(int in)
 {
-    return hal_analog_caps(in) ? (1u << HAL_SIG_AHD) | (1u << HAL_SIG_TVI) | (1u << HAL_SIG_CVI) : 0;
+    return hal_analog_caps(in) ? (1u << HAL_SIG_AHD) | (1u << HAL_SIG_TVI) | (1u << HAL_SIG_CVI) | (1u << HAL_SIG_CVBS)
+                               : 0;
 }
 
 int hal_signal_now(int in)

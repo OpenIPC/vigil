@@ -1727,10 +1727,11 @@ plate says the kind of signal asked for, cut into it: **AUTO** (the
 default: the input set to whatever its camera sends, followed when
 another camera is plugged in), **AHD**, **CVI**, **TVI** or **CVBS**. A
 click goes on to the next, in that order, and back to AUTO after CVBS;
-each is saved (`cameras[].signal`) and the chip set up again at once. A
-kind the Mode does not carry (CVBS in a 720P or 1080N Mode, an HD one in
-a D1 or 960H Mode) is saved and said so, and the input keeps what it has
-until a Mode carries it. When the toolbar shares the name's line, the name is cut
+each is saved (`cameras[].signal`) and the chip set up again at once.
+Where the board takes each camera at its own picture (NA51068) every
+kind is carried in an HD Mode; elsewhere a kind the Mode does not carry
+(CVBS in a 720P or 1080N Mode, an HD one in a D1 or 960H Mode) is saved
+and said so, and the input keeps what it has until a Mode carries it. When the toolbar shares the name's line, the name is cut
 before the plate goes. It asks for the `cameras` permission.
 ([api.md](api.md#get-put-apiv1channelsnsignal) has what each Mode offers.)
 

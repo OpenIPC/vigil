@@ -627,8 +627,10 @@ static const schema_field_t camera_fields[] = {
       .internal = 1, .label = "Signal",
       .help = "An analog input: the kind of signal its camera sends, which its decoder chip is set to. auto: "
               "the kind the chip detects, followed when another camera is plugged in. ahd, cvi (HD-CVI), "
-              "tvi (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set from the plate "
-              "beside the channel's name in the live view, or the API (/api/v1/channels/N/signal)." },
+              "tvi (HD-TVI), cvbs: on any input where the board takes each camera at its own picture (as "
+              "the stock firmware), up to the Mode's size; elsewhere HD at the Mode's picture size and cvbs "
+              "in a D1 or 960H Mode. Set from the plate beside the channel's name in the live view, or the "
+              "API (/api/v1/channels/N/signal)." },
 };
 
 static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",
