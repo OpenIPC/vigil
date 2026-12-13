@@ -918,6 +918,58 @@ void ai_shot_unsubscribe(int id)
     pthread_mutex_unlock(&g_subs_mu);
 }
 
+/* A detection's record and pictures queued for the writer. */
+/* Whether the queue has room for `bytes` more. Under G.mu. */
+static int fits(size_t bytes)
+{
+    return G.up && !G.stop && G.qn < AI_IMG_QUEUE && G.qbytes + bytes <= ((size_t)AI_IMG_QUEUE_MB << 20);
+}
+
+/* fits, counted as dropped if not. Under G.mu. */
+static int room_for(size_t bytes)
+{
+    if (fits(bytes)) return 1;
+    ++G.dropped;
+    return 0;
+}
+
+static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
+{
+    const ai_push_t *m = &shot->meta;
+    r->time_ms = now;
+    r->cam = ch + 1;
+    r->kind = m->kind;
+    r->full_w = shot->full ? shot->full_w : 0;
+    r->full_h = shot->full ? shot->full_h : 0;
+    r->target_w = shot->target ? shot->target_w : 0;
+    r->target_h = shot->target ? shot->target_h : 0;
+    r->box = m->box;
+    r->conf = m->conf;
+    r->color = m->color;
+    snprintf(r->object, sizeof r->object, "%s", m->object);
+    snprintf(r->detect, sizeof r->detect, "%s", m->detect);
+    item_t it = { *r, dup_bytes(shot->full, shot->full_len), dup_bytes(shot->target, shot->target_len),
+                  shot->full ? shot->full_len : 0, shot->target ? shot->target_len : 0 };
+    if (!it.full) it.full_len = 0;
+    if (!it.target) it.target_len = 0;
+    pthread_mutex_lock(&G.mu);
+    /* the room asked again, with the bytes counted under the same lock:
+     * two producers (a camera's report, a recorder's face) both passed
+     * room_for before either queued */
+    if (fits(it.full_len + it.target_len)) {
+        G.q[G.qn++] = it;
+        G.qbytes += it.full_len + it.target_len;
+        pthread_cond_signal(&G.cv);
+        it.full = it.target = NULL;
+    } else {
+        ++G.dropped;
+    }
+    pthread_mutex_unlock(&G.mu);
+    free(it.full);
+    free(it.target);
+}
+
+
 void ai_img_report(int ch, const ai_shot_t *shot)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return;
@@ -952,43 +1004,23 @@ void ai_img_report(int ch, const ai_shot_t *shot)
         return;
     }
     pthread_mutex_lock(&G.mu);
-    if (seen_again(ch, m->kind, key, now) || (!shot->full && !shot->target)) {
-        pthread_mutex_unlock(&G.mu);
-        return;
-    }
-    size_t bytes = shot->full_len + shot->target_len;
-    if (!G.up || G.stop || G.qn >= AI_IMG_QUEUE || G.qbytes + bytes > ((size_t)AI_IMG_QUEUE_MB << 20)) {
-        ++G.dropped;
+    if (seen_again(ch, m->kind, key, now) || (!shot->full && !shot->target) ||
+        !room_for(shot->full_len + shot->target_len)) {
         pthread_mutex_unlock(&G.mu);
         return;
     }
     pthread_mutex_unlock(&G.mu);
-    r.time_ms = now;
-    r.cam = ch + 1;
-    r.kind = m->kind;
-    r.full_w = shot->full ? shot->full_w : 0;
-    r.full_h = shot->full ? shot->full_h : 0;
-    r.target_w = shot->target ? shot->target_w : 0;
-    r.target_h = shot->target ? shot->target_h : 0;
-    r.box = m->box;
-    r.conf = m->conf;
-    r.color = m->color;
-    snprintf(r.object, sizeof r.object, "%s", m->object);
-    snprintf(r.detect, sizeof r.detect, "%s", m->detect);
-    item_t it = { r, dup_bytes(shot->full, shot->full_len), dup_bytes(shot->target, shot->target_len),
-                  shot->full ? shot->full_len : 0, shot->target ? shot->target_len : 0 };
-    if (!it.full) it.full_len = 0;
-    if (!it.target) it.target_len = 0;
+    enqueue(ch, shot, &r, now);
+}
+
+void ai_img_keep(int ch, const ai_shot_t *shot)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX || !shot || (!shot->full && !shot->target)) return;
     pthread_mutex_lock(&G.mu);
-    if (G.up && !G.stop && G.qn < AI_IMG_QUEUE) {
-        G.q[G.qn++] = it;
-        G.qbytes += it.full_len + it.target_len;
-        pthread_cond_signal(&G.cv);
-        it.full = it.target = NULL;
-    } else {
-        ++G.dropped;
-    }
+    int ok = room_for(shot->full_len + shot->target_len);
     pthread_mutex_unlock(&G.mu);
-    free(it.full);
-    free(it.target);
+    if (!ok) return;
+    ai_img_rec_t r;
+    memset(&r, 0, sizeof r);
+    enqueue(ch, shot, &r, wall_ms());
 }

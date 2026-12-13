@@ -721,7 +721,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.js("location.hash = %s" % json.dumps("#/settings/" + old))
             check(c.wait("location.hash === %s" % json.dumps("#/settings/" + new), 5),
                   "browser: %s, gone from the screen's menus, opens %s" % (old, new))
-        # Alarm, the screen's four pages (alarm.js)
+        # Alarm, the screen's five pages (alarm.js)
         c.js("location.hash = '#/alarm'")
         check(c.wait("location.hash === '#/settings/alarm/live' &&"
                      " [...document.querySelectorAll('.pane button')].some(b => /Acknowledge all/.test(b.textContent))", 10),
@@ -741,6 +741,115 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 0 and r.get("mail")
                                    for r in (file_config().get("alarm_rules") or [])), 8),
               "browser: Done, Save: every camera's Motion mails (alarm_rules)")
+        # Recorder events, on the generic platform's fake engine
+        # (VIGIL_FAKE_DETECT, set for this vigild): the engine's figures; the
+        # cameras' table, each camera's rate beside its switches; a switch
+        # turns the camera's looking on (cameras[].rec_detect, the kinds it
+        # looks for, the engine's load follow), the last one off again; a
+        # kind's classes (cameras[].rec_ignore).
+        c.js("location.hash = '#/settings/alarm/recorder'")
+        check(c.wait("document.querySelector('.set .pane').dataset.rendered === 'ok' &&"
+                     " /Engine: \\d+ % used now/.test(document.querySelector('.pane').textContent) &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Person')", 10),
+              "browser: Recorder events opens, the engine's figures and the recorder's events (%s)"
+              % c.js("(document.querySelector('.set .pane') || document.body).textContent.slice(0, 160)"))
+        row = "document.querySelector('.pane table.cams tr[data-cam=\"%d\"]')"
+        check(c.wait("(() => { const r = %s, r2 = %s; return !!r && !!r2 && r.querySelectorAll('input').length === 4 &&"
+                     " r.cells[5].textContent === 'Off' && r.querySelectorAll('select').length === 1; })()" % (row % 1, row % 2), 5),
+              "browser: Recorder events, every camera in the table: no kind on, Looks Off, its Sensitivity")
+        c.js("(() => { const i = %s.querySelector('input'); i.checked = true; i.dispatchEvent(new Event('change')); })()" % (row % 1))
+        check(c.wait("(() => { const s = %s.querySelectorAll('select'); return s.length === 2 && s[0].value === 'normal'; })()" % (row % 1), 5),
+              "browser: CAM1's Person switched on: it looks, Normal")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'normal,off')", 8),
+              "browser: saved, CAM1 looks (cameras[].rec_detect normal)")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct > 0 &&"
+                     " JSON.stringify(r.data.channels[0].kinds) === '[\"person\"]' && r.data.channels[0].rate === 'normal' &&"
+                     " !r.data.channels[1].kinds.length && r.data.classes.some(x => x.name === 'truck' && x.kind === 'vehicle'))", 8),
+              "browser: the engine plans for CAM1, for people only (%s)"
+              % c.js("VG.api('GET', '/ai/recorder').then(r => JSON.stringify(r.data).slice(0, 300))"))
+        check(c.wait("VG.api('GET', '/system/stats').then(r => r.ok && r.data.decoders.detection_pct > 0)", 15),
+              "browser: the detection engine works for it (Status: Detection engine %s %%)"
+              % c.js("VG.api('GET', '/system/stats').then(r => String(r.data.decoders.detection_pct))"))
+        check(c.wait("(() => { const t = %s.cells[7]; return !!t && /of 4 a second|Not looking|Waiting/.test(t.textContent); })()" % (row % 1), 8),
+              "browser: Recorder events, how CAM1 is looked at now")
+        # its rate chosen in its row
+        c.js("(() => { const s = %s.querySelector('select'); s.value = 'high'; s.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'high,off')", 8),
+              "browser: CAM1's Looks High saved")
+        # its last kind off and on again before Save: High again, not Normal
+        c.js("(() => { for (const v of [false, true]) { const i = %s.querySelector('input'); i.checked = v;"
+             " i.dispatchEvent(new Event('change')); } })()" % (row % 1))
+        check(c.wait("(() => { const s = %s.querySelectorAll('select'); return s.length === 2 && s[0].value === 'high'; })()" % (row % 1), 5),
+              "browser: CAM1's Person off and on: Looks High again")
+        # Vehicle's classes, for every camera: no buses
+        c.js("[...document.querySelectorAll('.pane tr')].find(r => r.firstChild && /^Vehicle/.test(r.firstChild.textContent))"
+             ".querySelector('button').click()")
+        check(c.wait("[...document.querySelectorAll('.pane .panel .acts label')].map(l => l.textContent.trim()).join() === 'bicycle,car,motorcycle,bus,truck'", 5),
+              "browser: the Vehicle editor, its classes (%s)"
+              % c.js("[...document.querySelectorAll('.pane .panel .acts label')].map(l => l.textContent.trim()).join()"))
+        c.js("(() => { const l = [...document.querySelectorAll('.pane .panel .acts label')].find(l => l.textContent.trim() === 'bus');"
+             " const i = l.querySelector('input'); i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Done').click();"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_ignore).join() === 'bus,bus')", 8),
+              "browser: every camera leaves out buses (cameras[].rec_ignore)")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Vehicle: bicycle, car, motorcycle, truck')", 5),
+              "browser: the list says the vehicles reported")
+        # the last kind off: not looked at, the engine's plan back to nothing
+        c.js("(() => { const i = %s.querySelector('input'); i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("VG.get('/config/cameras').then(l => l.map(x => x.rec_detect).join() === 'off,off')", 8),
+              "browser: CAM1's Person off: not looked at again")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && r.data.planned_pct === 0 && !r.data.channels[0].kinds.length)", 8),
+              "browser: the engine plans for nothing")
+        # Face, the fourth switch: CAM1 looked at for faces alone (people
+        # looked for, not reported), the fake engine's face found
+        check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Face') &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Face')", 5),
+              "browser: Recorder events, a Face column and a Face row")
+        c.js("(() => { const i = %s.querySelectorAll('input')[3]; i.checked = true; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("Promise.all([VG.get('/config/alarm_rules'), VG.get('/config/cameras')]).then(([r, l]) =>"
+                     " r.some(x => x.source === 'rec_face' && x.camera === 1 && x.enabled) && l[0].rec_detect === 'normal')", 8),
+              "browser: CAM1's Face saved (rec_face), it looks, Normal")
+        check(c.wait("VG.api('GET', '/ai/recorder').then(r => r.ok && JSON.stringify(r.data.channels[0].kinds) === '[\"face\"]' &&"
+                     " r.data.channels[0].faces > 0 && r.data.face_us > 0)", 15),
+              "browser: the engine looks at CAM1 for faces and finds the fake one (%s)"
+              % c.js("VG.api('GET', '/ai/recorder').then(r => JSON.stringify(r.data.channels[0]))"))
+        c.js("(() => { const i = %s.querySelectorAll('input')[3]; i.checked = false; i.dispatchEvent(new Event('change'));"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()" % (row % 1))
+        check(c.wait("VG.get('/config/cameras').then(l => l[0].rec_detect === 'off')", 8),
+              "browser: CAM1's Face off: not looked at again")
+        # Recorder events' Plate models (models.js, the screen's section):
+        # a directory of the user's, GitHub's sets (a stand-in), one
+        # downloaded and in use
+        nfs = tmp + "/nfs"
+        os.makedirs(nfs, exist_ok=True)
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'Plate models') &&"
+                     " /No plate model set installed/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Recorder events, Plate models: none installed")
+        c.js("(() => { const i = [...document.querySelectorAll('.pane input[type=text]')].find(x => /vigil-models/.test(x.placeholder));"
+             " i.value = %s; [...document.querySelectorAll('.pane button')].find(b => /Apply/.test(b.textContent)).click(); })()"
+             % json.dumps(nfs))
+        check(c.wait("/Downloads go to .*nfs \\(your directory\\)/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Plate models, models.path applied: downloads go to the user's directory")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => /Check GitHub/.test(b.textContent)).click()")
+        check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'lpr-test') &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === 'RU NL')", 15),
+              "browser: Plate models, GitHub's sets listed with their countries")
+        c.js("(() => { const r = [...document.querySelectorAll('.pane tr')].find(t => t.cells[0] && t.cells[0].textContent === 'lpr-test'"
+             " && /Download/.test(t.textContent)); r.querySelector('button').click(); })()")
+        check(c.wait("/lpr-test is the plate model set in use/.test(document.querySelector('.pane').textContent) &&"
+                     " [...document.querySelectorAll('.pane td')].some(e => e.textContent === '✓ lpr-test')", 20),
+              "browser: Plate models, lpr-test downloaded and in use")
+        check(os.path.exists(nfs + "/lpr-test.json") and (file_config().get("models") or {}).get("plates") == "lpr-test",
+              "browser: Plate models, the set in the user's directory, models.plates saved")
+        if shots:
+            c.js("[...document.querySelectorAll('.pane h4')].find(e => e.textContent === 'Plate models').scrollIntoView()")
+            time.sleep(0.5)
+            c.shot(os.path.join(shots, "webui-recorder-models-1280x800.png"))
         c.js("location.hash = '#/settings/alarm/system'")
         check(c.wait("[...document.querySelectorAll('.pane td')].some(e => e.textContent === 'Disk full') &&"
                      " !document.querySelector('.pane select')", 10),
@@ -1072,7 +1181,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
                           ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
             "display": [("output", "Output"), ("osd", "OSD")],
-            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("system", "System alarms"), ("actions", "Actions")],
+            "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
+                      ("system", "System alarms"), ("actions", "Actions")],
             "backup": [("search", "Search"), ("jobs", "Jobs")],
             "ai": [("detection", "Detection"), ("events", "Event search"), ("plates", "Licence plates"), ("stats", "Statistics")],
         }
@@ -1086,7 +1196,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 49 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 50 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
@@ -1137,7 +1247,12 @@ def main():
                               "--port", str(cam2)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
     log_path = tmp + "/vigild.log"
     log = open(log_path, "w")
-    vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT)
+    # the generic platform's fake engine: Recorder events has one to show
+    # and a stand-in for GitHub's releases of the plate models (models_fake.py)
+    import models_fake
+    mfake = models_fake.start()
+    vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, VIGIL_FAKE_DETECT="1", VIGIL_MODELS_API=mfake.base))
     try:
         run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
     except Exception as e:                  # noqa: BLE001 - a failure, with the log below

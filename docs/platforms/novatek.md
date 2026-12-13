@@ -273,6 +273,46 @@ the board's eight streaming, at Normal):
 - people found on two cameras, reported as their `human` events (origin
   `recorder`) and to `rec_human`'s rule.
 
+### Faces
+
+With `yunet-160x160.nvtm` (OpenIPC/nvtnpu-models) where vigild looks for
+models (`models_path`: `models.path`, the disk's `vigil-models`, then
+`/usr/share/vigil/models`), Recorder events offers Face
+([detection.md](../detection.md#faces)). `nvt_face.c`, after the
+detector's look, the picture still held:
+
+1. for each person (the biggest four), the square on its top cut from the
+   decoded picture and scaled to 160x160 by a second videoproc device
+   (122);
+2. NUE2 makes it the face network's planar R, G, B, the list the
+   detector's with the size changed;
+3. the CNN runs it; `yunet.c` decodes the twelve maps by their names in
+   the model's tensor table, with its scales;
+4. the faces mapped back to the picture, one found on two persons' crops
+   kept once; the crops that had a face copied out for the event images,
+   the detector's 640x384 frame read for them through an uncached mapping.
+
+The face model is a second HDAL allocation (1 MB arena), loaded as the
+detector's is, at the first look that asks for faces. The engine's
+user-link-list mapping is the identity from 0: open_kdrv_ai refuses a
+program below the mapping's start, and the face model's memory can lie
+below the detector's. `VIGIL_FACE_PROBE=<dir>` runs every `.rgb` there
+(160x160 planar R, G, B) through the face network once it is loaded and
+logs the faces; `VIGIL_FACE_DUMP=<dir>` keeps the crops it is given (NV21).
+
+**Measured on an NT98332** (nine cameras looked at for people, vehicles
+and animals at Normal, two of them for faces too):
+- nvtnpu-models' four checked person crops through the face network on
+  the board: the faces of its reference decode, to the second decimal of
+  a pixel and the third of a score, the CNN 1.6 to 1.9 ms a crop;
+- a look's face stage, one person: 3.4 ms on average (scaler, NUE2, CNN);
+  the detector's own look 26 ms; the engine 96 % used, as before;
+- face events (origin `recorder`) and `rec_face`'s rule on a camera whose
+  scene the detector takes for a person; those faces were false (a blurred
+  close-up, scored 61 and 64), and no real face came into view of the
+  cameras during the test. The board has no recording disk, so no event
+  images were kept there; on the generic platform they are.
+
 ## Build
 
 ```sh

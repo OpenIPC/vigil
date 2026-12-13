@@ -1,11 +1,73 @@
 # Recorder detection
 
 On a board with a neural-network engine, the recorder looks at the cameras
-itself and reports people, vehicles and animals as if the camera had said so.
+itself and reports people, vehicles and animals (and faces on the people,
+where the board has the face model) as if the camera had said so.
 This is for cameras that detect nothing on their own, or detect it badly. The
 settings are on **Alarm > Recorder events** ([ui.md](ui.md#alarm)), the web's
-page of the same name, and per camera in the configuration
-(`cameras[].rec_detect`, `rec_sensitivity`; [api.md](api.md)).
+page of the same name, and in the configuration: Recorder events' rules
+(`alarm_rules`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`) and per camera
+`cameras[].rec_detect`, `rec_sensitivity`, `rec_ignore` ([api.md](api.md)).
+
+## What it looks for
+
+The switches are the truth. A camera is looked at for exactly the kinds
+whose rule in force for it (the camera's own, else every camera's) is
+enabled: Person (`rec_human`), Vehicle (`rec_vehicle`), Animal
+(`rec_animal`), and Face (`rec_face`) where the board has the face model
+([Faces](#faces)). Only those kinds are asked of the engine (`hal_det_look`'s
+`kinds`), so a camera with only Person on reports no vehicles. A rule's
+actions stay its own, inside the kind, as Camera events' are.
+
+There is no separate list of kinds per camera to keep in step: the rules
+already say per camera and for every camera, and they are what the page
+shows. What is kept in step is the rate. On every write (`recdet_sync`, in
+the configuration store, so the screen, the web and the API alike):
+
+- a kind switched on for a camera at `off` makes it `normal`;
+- its last kind switched off makes it `off`;
+- `rec_detect: off` written while kinds are on switches them off (the
+  camera's own rules, disabled);
+- a rate written for a camera with no kind on switches Person, Vehicle and
+  Animal on (not Face: it costs engine time of its own), all three or
+  none;
+- any other rate stays the one chosen.
+
+A rule this switches on never arms more than listing the event: a rate is
+the cameras' to write (`cameras` permission) and what a rule does is the
+alarm rules' (`system`). A kind switched on through a rate gets a rule of
+its own that only lists it, and where the camera's own rule for it is off
+with actions (a message, a mail, a recording, ...) nothing is switched on:
+the camera looks for all three anyway, as with no kind on, and the rule
+stays off until it is switched on in Alarm > Recorder events. Where the
+rules are full, nothing is half done either: none of the three, or (a rate
+set to `off`) the camera stops looking with its switches left as they
+are.
+
+A whole configuration (an import, a whole document) and a file loaded are
+put in step with themselves. A file from before the switches chose the
+kinds:
+
+- a camera that looked (`rec_detect` not `off`) with no kind on keeps
+  looking for all three: it gets rules of its own for them, which only list
+  the events, as they were (if the 64 rules are full, or its own rule for
+  one is off with actions, it still looks for all three, without them);
+- a camera that did not look but had a kind on (say every camera's Person)
+  keeps not looking: those kinds are switched off for it.
+
+So nobody's setup starts or stops looking at a camera by the upgrade, and
+the file is rewritten in the new form.
+
+**Classes.** A kind is made of the network's classes (below): Vehicle of
+bicycle, car, motorcycle, bus and truck, Animal of cat and dog, Person of
+one. Per camera, `rec_ignore` lists the classes its kinds leave out
+(`bus,truck`): a find of one of them is no event. Empty, the default, is
+every class, and a class a later network adds is reported until it is left
+out. Only classes of a kind with several may be listed, never all of a
+kind (that is the kind's switch). The names are the network's class table
+(`yolo_classes`, `src/core/yolo.c`), which the check, the screen and the
+web (`GET /api/v1/ai/recorder`, `classes`) all take; a kind without
+classes, such as plates, has nothing to tick.
 
 ## What happens
 
@@ -14,7 +76,7 @@ page of the same name, and per camera in the configuration
   - `normal`: 4 times a second;
   - `high`: 8 times a second;
   - `motion`: 4 times a second while the camera reports motion, and not at all otherwise;
-  - `off`: never (the default).
+  - `off`: never (the default; and while no kind is switched on for it).
 - **How sure it must be** (`rec_sensitivity`), as the network's class score:
   - `low`: 60;
   - `normal`: 45;
@@ -34,9 +96,58 @@ page of the same name, and per camera in the configuration
   `CHANNEL_EVENT_HOLD` (5 s), so a person standing there is one event, not
   four a second.
 - **The rules are separate.** The alarm engine sends these events to their own
-  sources, `rec_human`, `rec_vehicle` and `rec_animal` (`rec_plate` is
-  reserved for plates read by the recorder). So Recorder events' rules arm and
-  act independently of Camera events'.
+  sources, `rec_human`, `rec_vehicle`, `rec_animal` and `rec_face`
+  (`rec_plate` is reserved for plates read by the recorder). So Recorder events' rules arm and
+  act independently of Camera events'. A rule outside its armed hours still
+  has its kind looked for: the events are shown and listed, the actions not
+  run.
+
+## Faces
+
+Where the board has OpenIPC/nvtnpu-models' face detector (YuNet,
+`yunet-160x160.nvtm`, found as every model is: [Models](#models)), Face is
+a fourth kind: a second stage on the people a look finds. A model copied in
+while vigild runs is taken within a few seconds (the engine's abilities are
+asked again every 5 s); a file there that is not an NVTM v1 face model, or
+larger than its arena can account for, is refused without being read whole.
+
+- **What it looks at:** the top of each person's box, a square as wide as
+  the person (at least a third and at most all of its height), from a
+  twentieth of that above the box (`yunet_head_crop`, the square the model
+  was calibrated and checked on), scaled to 160x160. The biggest persons
+  first, four a look at most; a person shorter than 48 pixels of the
+  decoded picture is left out (its face would be a few pixels).
+- **Face needs Person looked for.** A camera with Face on is looked at for
+  people whatever its Person switch says; with Person off, the people are
+  not reported, only their faces. Switching Face on for a camera that does
+  not look makes it look (at `normal`), as any kind does.
+- **How sure:** the face network's own score, apart from the person's:
+  `rec_sensitivity` `low` 75, `normal` 60, `high` 50 (nvtnpu-models checks
+  the int8 build against FP32 at 0.6).
+- **The event** is the camera's `face` (origin `recorder`, detail
+  "face 88%"), recorded, searched and shown as a camera's, and goes to
+  `rec_face`'s rule.
+- **Its pictures:** the frame the detector looked at (640x384) and the
+  face's crop (160x160), kept in the event images as a camera's AI
+  pictures are (kind `face`, the face's box in the frame, detector
+  `recorder`; [recording.md](recording.md), "Event images"): one face a
+  camera every 5 s at most, the best of its look.
+- **Its cost** is in the look's (the engine's load counts it): about 1.6 ms
+  of CNN a person on an NT98332, plus NUE2 and the scaler; only while
+  there are people in view. The settings' plan counts every look of a
+  Face camera as if it had people in it (`face_us`, measured as it runs).
+
+The whole-frame model (`yunet-320x192.nvtm`) is not run. A face large
+enough to be worth an event image belongs to a person the detector finds
+on the same picture, and the second stage costs engine time only for the
+people there are, where the whole frame would cost 3.6 ms on every look of
+every camera with Face on, on an engine the cameras already share.
+
+`src/core/yunet.c` decodes the network's twelve int16 maps (per stride 8,
+16, 32: the face and objectness logits, the box, five landmarks; each
+tensor's scale from the model file's table) and runs NMS (0.3), as
+nvtnpu-models' reference decode (`scripts/yunet_eval.py`) does; the unit
+tests check it against that decode on the model's real outputs.
 
 ## The engine's load
 
@@ -63,6 +174,7 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 | Platform | Engine | Network | A look | Verified |
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
+| | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
 
 Novatek's details (the decoders, the scaler, NUE2, the memory) are in
 [platforms/novatek.md](platforms/novatek.md#recorder-detection).
@@ -78,3 +190,70 @@ events this way:
 - person: `human`;
 - bicycle, car, motorcycle, bus, truck: `vehicle`;
 - cat, dog: `animal`.
+
+The event's detail keeps the class and its score ("car 59%").
+
+## Models
+
+The networks are files beside vigild, not part of it, and the plate sets do
+not fit a 16 MB NOR flash image at all. `src/core/models.c` looks for a
+model by its file name in this order (`models_path`):
+
+1. `models.path`, a directory of your own, such as a mounted NFS share;
+2. `vigil-models` beside the recordings on the recording disk (as
+   `vigil-images`);
+3. the firmware's own, `/usr/share/vigil/models` (`VIGIL_MODELS` in the
+   environment overrides it).
+
+A loader that needs several files of one set finds the set's manifest with
+`models_path` and reads the rest from the same directory.
+
+### Licence-plate model sets
+
+OpenIPC/nvtnpu-models publishes the plate networks as sets, in its
+releases:
+
+| Set | Release | Files | Size | Plates |
+|---|---|---|---|---|
+| `lpr-world-v2` | v3 | `lpr-world-v2.json` (the manifest: files, alphabet, countries, plate formats), `lpr-spotter-v13b.nvtm` (+ `.json`), `lpr-world-v2-stn.nvtm` + `-stn_head.bin`, `lpr-world-v2-rec.nvtm` + `-dec.bin`, `-region.bin` (the country head) | 11 MB | Russian and Soviet-era, Dutch, German, Belgian, French, Polish, Spanish, Italian, Chinese |
+| `lpr` (fixed names) | v2 | `lpr_spotter.nvtm` (+ `.json`), `lpr_stn.nvtm` + `lpr_stn_head.bin`, `lpr_rec.nvtm` + `lpr_dec.bin`, `lpr_recognizer.json` | 7 MB | Russian |
+
+`models.plates` names the set the recorder reads plates with: a named set
+by its manifest's name, the fixed-names set as `lpr` (majestic reads those
+names where there is no manifest).
+
+Alarm > Recorder events, Plate models (and the web interface's same
+section) lists the sets installed in every directory looked in, which one
+is in use, and the sets in the repository's releases (GitHub's API: each
+asset's size and sha256, and the set manifests among them, each read only
+when its bytes are the release's sha256; a set with a
+file whose sha256 neither the release nor its manifest gives is not
+offered). Download fetches the chosen set into `models.path`, or the
+disk's `vigil-models` (made then: looking at the page makes nothing):
+
+- a file already there is kept when its bytes hash to the release's
+  sha256 (Again fetches a file damaged since, at its size or not);
+- each other file into `.<name>.part`, continued (`curl -C -`) when a
+  download stopped half way is started again;
+- each file's size and sha256 checked against the release's;
+- once all are checked, renamed into place together, the manifest last: a
+  loader never sees a set half there. A set downloaded again has its
+  manifest withdrawn just before its new files go in, and back (the new
+  one, or the same) last;
+- what vigild writes in the directory (a `.part`, the index) is opened
+  without following links, curl writing into the `.part` vigild opened: a
+  share others write too cannot point vigild's writes at another file.
+  The catalogue's documents and curl's logs go to a private directory in
+  `/tmp`;
+- refused before anything is fetched when the disk has no room for what is
+  still to come;
+- recorded in `vigil-models.json` in that directory (each file's size,
+  sha256 and release), so the page can say whether an installed set is the
+  release's;
+- the set becomes `models.plates` when asked to, or when none was chosen.
+
+Remove deletes a set from the directory downloads go to, its manifest
+first, its files only where no other set there names them; the firmware's
+own cannot be removed, and a removal confirmed for a directory downloads
+no longer go to (models.path changed meanwhile) is refused. A download
+and a removal do not run at once.

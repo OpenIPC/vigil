@@ -16,6 +16,7 @@
 #include "overscan.h"
 #include "picture.h"
 #include "plate.h"
+#include "recdet.h"
 #include "seg_writer.h"
 #include "source.h"
 
@@ -515,16 +516,23 @@ static const schema_field_t camera_fields[] = {
               "format not confirmed yet); off." },
     { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
       .label = "Recorder detection",
-      .help = "The recorder looking at this camera itself for people, vehicles and animals, on a board "
-              "with a neural-network engine (Alarm > Recorder events): how often. low: once a second; "
-              "normal: 4 times; high: 8 times; motion: 4 times while the camera reports motion, else "
-              "not at all; off. The engine is shared by every camera: when they ask for more than it "
-              "has, each gets its share of what there is." },
+      .help = "The recorder looking at this camera itself, on a board with a neural-network engine "
+              "(Alarm > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
+              "motion: 4 times while the camera reports motion, else not at all; off. What for is "
+              "Recorder events' switches (alarm_rules rec_human, rec_vehicle, rec_animal enabled for "
+              "it), kept in step: a kind switched on makes off normal, the last one off makes it off. "
+              "The engine is shared by every camera: when they ask for more than it has, each gets its "
+              "share of what there is." },
     { .key = "rec_sensitivity", ENUM(config_camera_t, rec_sensitivity, rec_sens_modes), .def_str = "normal",
       .live = 1, .label = "Recorder detection sensitivity",
       .help = "How sure the recorder's detection must be before it reports something: low (fewer false "
               "reports, may miss far or partly hidden ones), normal, high (finds more, also more "
               "mistakes)." },
+    { .key = "rec_ignore", STR(config_camera_t, rec_ignore), .def_str = "", .live = 1, .check = recdet_ignore_check,
+      .label = "Recorder detection: classes left out",
+      .help = "Classes the recorder does not report for this camera, separated by commas: of a vehicle "
+              "bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Alarm > Recorder events, a kind's "
+              "classes). Never every class of a kind. Empty: every class of each kind switched on." },
     { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "ONVIF port",
       .help = "Its ONVIF device service, for the events and PTZ: the HTTP port on the camera's host (0: 80 "
@@ -2102,6 +2110,33 @@ int config_check_nas(const vigil_config_t *c, schema_errors_t *errs)
 
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
+/* The neural networks' files (models.h; docs/detection.md, "Models"). */
+static int check_models_path(const char *v, char *msg, size_t cap) { return check_abs_path(v, msg, cap, 1); }
+
+static int check_models_set(const char *v, char *msg, size_t cap)
+{
+    for (const char *c = v; *c; ++c)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' ||
+              *c == '_' || *c == '.') || (c == v && *c == '.')) {
+            snprintf(msg, cap, "a model set's name: letters, digits, '-', '_', '.'");
+            return -1;
+        }
+    return 0;
+}
+
+static const schema_field_t models_fields[] = {
+    { .key = "path", STR(config_models_t, path), .def_str = "", .live = 1, .check = check_models_path,
+      .label = "Models directory",
+      .help = "Where the neural networks' files are looked for first and where the ones downloaded go: a "
+              "directory of your own, such as a mounted NFS share. Empty: vigil-models on the recording disk. "
+              "Either way the firmware's own (/usr/share/vigil/models) come last." },
+    { .key = "plates", STR(config_models_t, plates), .def_str = "", .live = 1, .check = check_models_set,
+      .label = "Plate model set",
+      .help = "The licence-plate model set the recorder's detection reads plates with (its manifest's name, "
+              "e.g. lpr-world-v2), from OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: "
+              "none chosen." },
+};
+
 static const schema_section_t sections[] = {
     { .key = "mode", .off = offsetof(vigil_config_t, mode), .fields = mode_fields, .n_fields = N(mode_fields),
       .label = "Mode",
@@ -2223,6 +2258,9 @@ static const schema_section_t sections[] = {
       .label = "P2P",
       .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
               "Needs camex on the image." },
+    { .key = "models", .off = offsetof(vigil_config_t, models), .fields = models_fields,
+      .n_fields = N(models_fields), .label = "Models",
+      .help = "The neural networks' files: where they are, and which licence-plate set is used." },
 };
 
 const schema_t config_schema = {

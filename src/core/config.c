@@ -17,6 +17,7 @@
 #include "cJSON.h"
 #include "config.h"
 #include "rec_store.h"
+#include "recdet.h"
 #include "log.h"
 #include "logs.h"
 #include "schema_yaml.h"
@@ -1428,6 +1429,12 @@ static int init_from(const char *path, vigil_config_t *c)
     int rc = load_file(g_path, c, &errs, &st);
     if (rc == 1) vg_log("%s: not there, using the defaults", g_path);
     else if (rc == 0) vg_log("%s: loaded", g_path);
+    char sync[400];
+    if (rc == 0 && recdet_sync(NULL, c, sync, sizeof sync) > 0) {
+        /* a file from before Recorder events' switches chose the kinds */
+        vg_log("%s: recorder detection follows its switches: %s", g_path, sync);
+        st.upgraded = 1;
+    }
     pthread_mutex_lock(&g_kept_lock);
     kept_free(g_kept);
     g_kept = rc == 0 ? st.kept : NULL;
@@ -1651,11 +1658,16 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
     return rc;
 }
 
-/* Under g_write: save `nc` (checked) and make it the settings in force. */
-static config_rc_t commit_locked(vigil_config_t *nc, const char *what, schema_errors_t *errs)
+/* Under g_write: save `nc` (checked) and make it the settings in force.
+ * `whole`: it replaces the settings rather than changing them (an import,
+ * a whole document): kept in step with itself, as a file loaded is. */
+static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole, schema_errors_t *errs)
 {
     if (g_cfg_init) config_rec_retire(&g_cfg, nc);
     config_trim(nc);
+    char sync[400];
+    if (recdet_sync(g_cfg_init && !whole ? &g_cfg : NULL, nc, sync, sizeof sync) > 0)
+        vg_log("config: recorder detection follows its switches: %s", sync);
 
     char err[700];
     if (g_file_bad) {
@@ -1805,7 +1817,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
         free(two);
         return CONFIG_EINVAL;
     }
-    config_rc_t r = commit_locked(np, section ? section : "configuration", errs);
+    config_rc_t r = commit_locked(np, section ? section : "configuration", !section, errs);
     pthread_mutex_unlock(&g_write);
     if (r == CONFIG_OK || r == CONFIG_EUNSYNCED) oplog_config_saved(section, op, np);
     free(two);
@@ -1847,7 +1859,7 @@ static config_rc_t camera_analog(int ch, const int *pic, const char *proto, cons
         } else {
             char what[48];
             snprintf(what, sizeof what, "cameras[%d] %s", ch, sig ? "signal" : "picture");
-            r = commit_locked(nc, what, errs);
+            r = commit_locked(nc, what, 0, errs);
         }
     }
     pthread_mutex_unlock(&g_write);
@@ -1897,7 +1909,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     kept_t *kept = g_kept;
     g_kept = NULL;
     pthread_mutex_unlock(&g_kept_lock);
-    config_rc_t r = commit_locked(np, "configuration (replaced)", errs);
+    config_rc_t r = commit_locked(np, "configuration (replaced)", 1, errs);
     pthread_mutex_lock(&g_kept_lock);
     if (r == CONFIG_EIO && !g_kept) g_kept = kept;      /* nothing changed: still the file's */
     else kept_free(kept);

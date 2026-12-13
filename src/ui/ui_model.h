@@ -211,7 +211,7 @@ typedef struct {
 
 /* The recorder's own detection (Alarm > Recorder events; recdet.h): what
  * the board can look for and how busy its engine is. */
-enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8 };
+enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8, UI_DET_FACE = 16 };
 typedef struct {
     unsigned kinds;                 /* UI_DET_*; 0: no engine, nothing to show */
     int      planned_pct, planned_min_pct;  /* the engine asked for by the settings (motion: at its most / least) */
@@ -241,7 +241,62 @@ typedef struct {
     int  snapshots;                         /* the snapshot action works in this build */
     /* Recorder events' figures now; NULL: none in this build. */
     void (*rec_status)(ui_rec_det_t *out);
+    /* The classes the recorder's kinds are made of (the network's: "car"),
+     * each one's kind (UI_DET_*): the ones cameras[].rec_ignore may name
+     * are those of a kind with several. 0: none. */
+    int                n_classes;
+    const char *const *class_names;
+    const unsigned    *class_kinds;
 } ui_alarms_t;
+
+/* The models (Alarm > Recorder events, Plate models; models.h,
+ * mgmt_models.h): where they are, the licence-plate sets installed and in
+ * the GitHub catalogue, a download. */
+#define UI_MODEL_SETS 8
+typedef struct {
+    char               name[48];
+    char               countries[64];       /* "ru,cn,nl"; "" */
+    char               release[32];         /* "v3"; "" copied by hand */
+    char               where[12];           /* installed: "custom", "disk", "firmware" */
+    char               id[80];              /* offered: "v3/lpr-world-v2" */
+    char               published[24];
+    char               state[12];           /* offered: "no", "same", "differs", "partial", "installed" */
+    unsigned long long bytes;
+    int                fixed, complete, selected, removable;
+} ui_model_set_t;
+
+typedef struct {
+    char               path[160];           /* models.path */
+    char               plates[48];          /* models.plates */
+    char               install_dir[256];    /* where downloads go; "" none (install_error says why) */
+    char               install_kind[12];
+    char               install_error[200];
+    unsigned long long free_bytes;
+    int                engine_plates;       /* the engine reads plates now */
+    int                n_installed;
+    ui_model_set_t     installed[UI_MODEL_SETS];
+    int                checking;
+    long long          checked;             /* 0: never */
+    char               check_error[200];
+    int                n_offers;
+    ui_model_set_t     offers[UI_MODEL_SETS];
+    char               dl_state[12];        /* "idle", "downloading", "done", "failed", "cancelled" */
+    char               dl_id[80], dl_file[64], dl_msg[240];
+    int                dl_file_no, dl_files, dl_percent;
+    unsigned long long dl_done, dl_total;
+} ui_models_st_t;
+
+typedef struct {
+    void (*status)(ui_models_st_t *out);    /* a snapshot; cheap enough for once a second */
+    int  (*check)(char *err, size_t cap);   /* fetch the catalogue (at once; status says when) */
+    int  (*download)(const char *id, int use, char *err, size_t cap);
+    void (*cancel)(void);
+    /* `dir`: the directory the question named (refused if downloads go
+     * elsewhere now); NULL or "" not checked */
+    int  (*remove)(const char *name, const char *dir, char *err, size_t cap);
+    /* models.path and models.plates saved together: 0, or -1 with `err`. */
+    int  (*set)(const char *path, const char *plates, char *err, size_t cap);
+} ui_models_t;
 
 /* ---- settings -------------------------------------------------------------------- */
 
@@ -1718,6 +1773,8 @@ typedef struct ui_model {
      * and what it can do (UI_CAP_*). NULL: every channel is IP. */
     int      (*chan_analog)(int ch);
     unsigned (*chan_caps)(int ch);
+    /* The models directory and the plate sets (NULL: none in this build). */
+    const ui_models_t *models;
 } ui_model_t;
 
 enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };

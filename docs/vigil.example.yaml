@@ -83,17 +83,24 @@ mode:
 #     majestic: as auto, and the licence plates of OpenIPC majestic's own
 #     analytics feed (http://host/api/v1/analytics; its format not confirmed
 #     yet); off. One of: auto, netip, onvif, majestic, off. Default auto.
-#   rec_detect: Recorder detection. The recorder looking at this camera itself
-#     for people, vehicles and animals, on a board with a neural-network
-#     engine (Alarm > Recorder events): how often. low: once a second; normal:
-#     4 times; high: 8 times; motion: 4 times while the camera reports motion,
-#     else not at all; off. The engine is shared by every camera: when they
-#     ask for more than it has, each gets its share of what there is. One of:
-#     off, low, normal, high, motion. Default off.
+#   rec_detect: Recorder detection. The recorder looking at this camera
+#     itself, on a board with a neural-network engine (Alarm > Recorder
+#     events): how often. low: once a second; normal: 4 times; high: 8 times;
+#     motion: 4 times while the camera reports motion, else not at all; off.
+#     What for is Recorder events' switches (alarm_rules rec_human,
+#     rec_vehicle, rec_animal enabled for it), kept in step: a kind switched
+#     on makes off normal, the last one off makes it off. The engine is shared
+#     by every camera: when they ask for more than it has, each gets its share
+#     of what there is. One of: off, low, normal, high, motion. Default off.
 #   rec_sensitivity: Recorder detection sensitivity. How sure the recorder's
 #     detection must be before it reports something: low (fewer false reports,
 #     may miss far or partly hidden ones), normal, high (finds more, also more
 #     mistakes). One of: low, normal, high. Default normal.
+#   rec_ignore: Recorder detection: classes left out. Classes the recorder
+#     does not report for this camera, separated by commas: of a vehicle
+#     bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Alarm >
+#     Recorder events, a kind's classes). Never every class of a kind. Empty:
+#     every class of each kind switched on.
 #   onvif_port: ONVIF port. Its ONVIF device service, for the events and PTZ:
 #     the HTTP port on the camera's host (0: 80 when onvif_path is set). With
 #     onvif_path empty too: found from its address. The camera's user and
@@ -220,6 +227,7 @@ cameras:
     events: auto
     rec_detect: "off"
     rec_sensitivity: normal
+    rec_ignore: ""
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -259,6 +267,7 @@ cameras:
     events: auto
     rec_detect: "off"
     rec_sensitivity: normal
+    rec_ignore: ""
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -298,6 +307,7 @@ cameras:
     events: auto
     rec_detect: "off"
     rec_sensitivity: normal
+    rec_ignore: ""
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -763,8 +773,8 @@ alarm:
 #     vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input,
 #     other, animal, camera_offline, disk_full, disk_error, no_disk,
 #     rec_failed, net_down, ip_conflict, login_lockout, plate, raid_degraded,
-#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate.
-#     Default motion.
+#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate,
+#     rec_face. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0 up to the device's channels, default 0.
@@ -1284,3 +1294,17 @@ rtsp_server:
 #     --network-selector=WORD, --create-network, --web-port=N,
 #     --bind-dev=IFACE, --verbose.
 p2p: []
+
+# Models: The neural networks' files: where they are, and which licence-plate
+# set is used.
+models:
+  # Models directory: Where the neural networks' files are looked for first
+  # and where the ones downloaded go: a directory of your own, such as a
+  # mounted NFS share. Empty: vigil-models on the recording disk. Either way
+  # the firmware's own (/usr/share/vigil/models) come last.
+  path: ""
+  # Plate model set: The licence-plate model set the recorder's detection
+  # reads plates with (its manifest's name, e.g. lpr-world-v2), from
+  # OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: none
+  # chosen.
+  plates: ""

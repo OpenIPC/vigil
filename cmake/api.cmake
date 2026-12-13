@@ -37,6 +37,7 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/settings.js ${CMAKE_SOURCE_DIR}/src/api/web/groups.js
                ${CMAKE_SOURCE_DIR}/src/api/web/storage.js ${CMAKE_SOURCE_DIR}/src/api/web/network.js
                ${CMAKE_SOURCE_DIR}/src/api/web/system.js
+               ${CMAKE_SOURCE_DIR}/src/api/web/models.js
                ${CMAKE_SOURCE_DIR}/src/api/web/alarm.js
                ${CMAKE_SOURCE_DIR}/src/api/web/channels.js
                ${CMAKE_SOURCE_DIR}/src/api/web/backup.js
@@ -80,7 +81,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
 
 add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DIR}/src/api/api_disc.c
             ${CMAKE_SOURCE_DIR}/src/api/api_ptz.c ${CMAKE_SOURCE_DIR}/src/api/api_analog.c ${CMAKE_SOURCE_DIR}/src/api/api_talk.c ${CMAKE_SOURCE_DIR}/src/api/api_listen.c
-            ${CMAKE_SOURCE_DIR}/src/api/api_ai.c ${CMAKE_SOURCE_DIR}/src/api/api_camset.c
+            ${CMAKE_SOURCE_DIR}/src/api/api_ai.c ${CMAKE_SOURCE_DIR}/src/api/api_models.c ${CMAKE_SOURCE_DIR}/src/api/api_camset.c
             ${CMAKE_SOURCE_DIR}/src/api/api_alarm.c
             ${CMAKE_SOURCE_DIR}/src/api/api_p2p.c
             ${CMAKE_SOURCE_DIR}/src/api/web.c ${CMAKE_SOURCE_DIR}/src/api/web_live.c

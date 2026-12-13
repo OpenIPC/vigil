@@ -68,6 +68,10 @@ void  ui_cfg_reset_close(void *st);
  * Actions. Needs the live permission; saving the rules, system. */
 enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
 void ui_alarm_open(int first);
+/* Recorder events' Plate models section, under its rules (ui_set_models.c);
+ * NULL when this build has none. */
+void *ui_models_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_models_close(void *st);
 
 /* AI (ui_ai.c): Detection (the cameras' own, set in them), Event search,
  * Statistics. Needs playback; changing a camera's detection, cameras.

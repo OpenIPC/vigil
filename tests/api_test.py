@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import vigil_secret
@@ -294,6 +295,182 @@ def dvr_mode(vigild):
         subprocess.call(["rm", "-rf", tmp])
 
 
+def models_api(vigild):
+    """The models directory and the plate model sets (docs/api.md, Models)
+    against a stand-in for GitHub's releases (models_fake.py): the
+    catalogue, a download (one broken half way and continued), sizes and
+    hashes checked, the room checked, the set in use, a removal."""
+    import models_fake
+    fake = models_fake.start()
+    tmp = tempfile.mkdtemp(prefix="vigil-models-", dir=os.getcwd())
+    port = free_port()
+    shadow = os.path.join(tmp, "shadow")
+    with open(shadow, "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    models = os.path.join(tmp, "nfs")
+    os.mkdir(models)
+    cfg = os.path.join(tmp, "vigil.yaml")
+    with open(cfg, "w") as f:
+        f.write("cameras: []\nrecord:\n  path: %s\n  allow_rootfs: yes\n  chunk_mb: 4\n  pool_mb: 16\n"
+                "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
+                % (json.dumps(os.path.join(tmp, "rec")), port, json.dumps(shadow),
+                   json.dumps(os.path.join(tmp, "users.yaml"))))
+    log_path = os.path.join(tmp, "vigild.log")
+    log = open(log_path, "w")
+    env = dict(os.environ, VIGIL_MODELS_API=fake.base, VIGIL_MODELS=os.path.join(tmp, "firmware"))
+    vd = subprocess.Popen([vigild, "-f", cfg, "-t", "60"], stdout=log, stderr=subprocess.STDOUT, env=env)
+    try:
+        if not check(wait_for(lambda: "api: listening" in open(log_path).read(), 10), "models: vigild serves the API"):
+            return
+        api = Api(port)
+        get = lambda: api.json("GET", "/api/v1/ai/models")[2]  # noqa: E731
+        st, _, m = api.json("GET", "/api/v1/ai/models")
+        kinds = [d["kind"] for d in m.get("dirs", [])]
+        check(st == 200 and kinds == ["disk", "firmware"] and m["install_kind"] == "disk" and
+              m["install_dir"].endswith("/vigil-models") and m["installed"] == [] and m["plates"] == "" and
+              m["catalog"]["checked"] == 0 and m["download"]["state"] == "idle",
+              "models: the recording disk's vigil-models by default, then the firmware's (%s %s)" % (st, kinds))
+        check(not os.path.exists(m.get("install_dir") or "/"),
+              "models: looking at the page makes no directory on the recording disk (%s)" % m.get("install_dir"))
+        # a directory of the user's (an NFS mount) comes first, downloads go there
+        st, _, _ = api.json("PUT", "/api/v1/config/models", {"path": models, "plates": ""})
+        m = wait_for(lambda: (lambda d: d if d.get("install_dir") == models else None)(get()), 5) or get()
+        check(st == 200 and [d["kind"] for d in m["dirs"]] == ["custom", "disk", "firmware"] and
+              m["install_dir"] == models and m["install_kind"] == "custom",
+              "models: models.path first, and where downloads go (%s)" % m.get("install_dir"))
+        st, _, bad = api.json("PUT", "/api/v1/config/models", {"path": "relative/dir", "plates": ""})
+        check(st == 400, "models: a relative models.path refused (%s)" % st)
+        st, _, bad = api.json("PUT", "/api/v1/config/models", {"path": models, "plates": "../x"})
+        check(st == 400, "models: a set name with a path in it refused (%s)" % st)
+        st, _, dl = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        check(st == 409 and "catalogue" in dl.get("error", ""), "models: no download before the catalogue (%s %s)" % (st, dl))
+        # the catalogue
+        st, _, _ = api.json("POST", "/api/v1/ai/models/check", {})
+        m = wait_for(lambda: (lambda d: d if d["catalog"]["checked"] and not d["catalog"]["checking"] else None)(get()), 15)
+        sets = {s["id"]: s for s in m["catalog"]["sets"]} if m else {}
+        check(st == 202 and set(sets) == {"v3/lpr-test", "v2/lpr", "v1/lpr-huge"} and
+              sets["v3/lpr-test"]["countries"] == ["ru", "nl"] and sets["v2/lpr"]["fixed_names"] and
+              [f["name"] for f in sets["v3/lpr-test"]["files"]][-1] == "lpr-test.json" and
+              "lpr-test-spotter.json" in [f["name"] for f in sets["v3/lpr-test"]["files"]] and
+              "yolov8n.nvtm" not in [f["name"] for f in sets["v3/lpr-test"]["files"]] and
+              all(len(f["sha256"]) == 64 for f in sets["v3/lpr-test"]["files"]) and
+              all(s["installed"] == "no" for s in sets.values()),
+              "models: the catalogue: two plate sets and their files, the manifest last (%s)" % list(sets))
+        # too big for the disk: refused before anything is fetched
+        n_req = len(fake.requests)
+        st, _, dl = api.json("POST", "/api/v1/ai/models/download", {"id": "v1/lpr-huge"})
+        check(st == 409 and "MB free" in dl.get("error", "") and len(fake.requests) == n_req,
+              "models: a set the disk has no room for refused, nothing fetched (%s %s)" % (st, dl.get("error")))
+        # links another writer of the share left where vigild writes: not followed
+        victims = [os.path.join(tmp, "victim%d" % i) for i in range(2)]
+        for v, name in zip(victims, (".lpr-test-spotter.nvtm.part", ".vigil-models.json.tmp")):
+            with open(v, "w") as f:
+                f.write("keep")
+            os.symlink(v, os.path.join(models, name))
+        # a download whose link drops half way through the recognizer: failed, then continued
+        fake.cut_once = "lpr-test-rec.nvtm"
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test", "use": True})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        part = os.path.join(models, ".lpr-test-rec.nvtm.part")
+        check(st == 202 and m and m["download"]["state"] == "failed" and "lpr-test-rec.nvtm" in m["download"]["message"] and
+              os.path.exists(part) and 0 < os.path.getsize(part) < 600000 and
+              not os.path.exists(os.path.join(models, "lpr-test.json")) and
+              not os.path.exists(os.path.join(models, "lpr-test-spotter.nvtm")) and m["installed"] == [],
+              "models: a broken link fails the download, the part kept, nothing in place (%s)" %
+              (m and m["download"]))
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test", "use": True})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        ranged = [r for r in fake.requests if r.endswith("/lpr-test-rec.nvtm")]
+        # models.plates written, then in force on the main thread
+        m = wait_for(lambda: (lambda d: d if d["plates"] == "lpr-test" else None)(get()), 5) or m
+        inst = m["installed"] if m else []
+        check(m and m["download"]["state"] == "done" and m["download"]["percent"] == 100 and len(ranged) == 2 and
+              not os.path.exists(part) and [i["name"] for i in inst] == ["lpr-test"] and inst[0]["complete"] and
+              inst[0]["release"] == "v3" and inst[0]["selected"] and inst[0]["dir_kind"] == "custom" and
+              m["plates"] == "lpr-test" and m["plates_installed"] and
+              {s["id"]: s["installed"] for s in m["catalog"]["sets"]}["v3/lpr-test"] == "same",
+              "models: downloaded again, it continues where it broke; in use (%s %s %s)" % (m and m["download"], ranged, inst))
+        with open(os.path.join(models, "lpr-test-rec.nvtm"), "rb") as f:
+            check(f.read() == fake.files["lpr-test-rec.nvtm"], "models: the file is the release's, byte for byte")
+        check(all(open(v).read() == "keep" for v in victims) and
+              open(os.path.join(models, "lpr-test-spotter.nvtm"), "rb").read() == fake.files["lpr-test-spotter.nvtm"] and
+              not os.path.islink(os.path.join(models, "lpr-test-spotter.nvtm")),
+              "models: links left at a .part's or the index's name not followed (%s)" % [open(v).read()[:8] for v in victims])
+        # downloaded again after one file was damaged (its size kept) and another lost: both fetched again,
+        # the manifest (the release's already) kept
+        with open(os.path.join(models, "lpr-test-dec.bin"), "r+b") as f:
+            f.write(b"\0" * 16)
+        os.unlink(os.path.join(models, "lpr-test-region.bin"))
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        same = all(open(os.path.join(models, n), "rb").read() == fake.files[n]
+                   for n in ("lpr-test-dec.bin", "lpr-test-region.bin", "lpr-test.json"))
+        check(st == 202 and m and m["download"]["state"] == "done" and same and
+              [(i["name"], i["complete"]) for i in m["installed"]] == [("lpr-test", True)],
+              "models: Again repairs a damaged and a lost file and keeps the manifest (%s %s)" %
+              (m and m["download"], m and m["installed"]))
+        # Cancel stops the download only: Check GitHub works after it
+        os.unlink(os.path.join(models, "lpr-test-rec.nvtm"))
+        fake.slow.add("lpr-test-rec.nvtm")
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        wait_for(lambda: get()["download"].get("file") == "lpr-test-rec.nvtm", 10)
+        api.json("POST", "/api/v1/ai/models/cancel", {})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        fake.slow.clear()
+        st2, _, _ = api.json("POST", "/api/v1/ai/models/check", {})
+        c2 = wait_for(lambda: (lambda d: d if not d["catalog"]["checking"] else None)(get()), 15)
+        check(m and m["download"]["state"] == "cancelled" and st2 == 202 and c2 and not c2["catalog"].get("error") and
+              len(c2["catalog"]["sets"]) == 3,
+              "models: a download cancelled; the catalogue checked after it (%s %s)" %
+              (m and m["download"]["state"], c2 and c2["catalog"].get("error")))
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v3/lpr-test"})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        check(m and m["download"]["state"] == "done", "models: and continued (%s)" % (m and m["download"]))
+        # one the server sends wrong: its hash refuses it, nothing of it in place
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "v2/lpr"})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        check(m and m["download"]["state"] == "failed" and "sha256" in m["download"]["message"] and
+              not os.path.exists(os.path.join(models, "lpr_rec.nvtm")) and m["plates"] == "lpr-test",
+              "models: a file whose sha256 is not the release's refused, the set not installed (%s)" %
+              (m and m["download"]["message"]))
+        # a set copied by hand into the firmware's directory is found too, after the user's
+        fw = os.path.join(tmp, "firmware")
+        os.mkdir(fw)
+        for n in ("lpr-test.json", "lpr-test-spotter.nvtm", "lpr-test-stn.nvtm", "lpr-test-stn_head.bin",
+                  "lpr-test-rec.nvtm", "lpr-test-dec.bin"):
+            with open(os.path.join(fw, n), "wb") as f:
+                f.write(fake.files[n])
+        m = get()
+        check([(i["name"], i["dir_kind"]) for i in m["installed"]] == [("lpr-test", "custom")],
+              "models: the user's directory hides the firmware's set of the same name (%s)" % m["installed"])
+        # a removal asked about another directory than downloads go to now: refused
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test?dir=" + urllib.parse.quote(fw))
+        check(st == 409 and os.path.exists(os.path.join(models, "lpr-test.json")),
+              "models: a removal for a directory downloads no longer go to refused (%s %s)" % (st, m))
+        # removed: the manifest and its files, the index's entries
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test?dir=" + urllib.parse.quote(models))
+        left = sorted(x for x in os.listdir(models) if not x.startswith("."))
+        check(st == 200 and [(i["name"], i["dir_kind"], i["removable"]) for i in m["installed"]] ==
+              [("lpr-test", "firmware", False)] and "lpr-test.json" not in left and "lpr-test-rec.nvtm" not in left,
+              "models: removed from the user's directory; the firmware's is in use now (%s %s)" % (st, left))
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/lpr-test")
+        check(st == 404, "models: the firmware's own cannot be removed (%s)" % st)
+        st, _, _ = api.json("GET", "/api/v1/ai/models/nothing")
+        check(st == 404, "models: an unknown path 404 (%s)" % st)
+        st, _, _ = Api(port, user="nobody").call("POST", "/api/v1/ai/models/check", b"{}")
+        check(st == 401, "models: a stranger is refused (%s)" % st)
+    finally:
+        vd.send_signal(signal.SIGTERM)
+        try:
+            vd.wait(10)
+        except subprocess.TimeoutExpired:
+            vd.kill()
+        log.close()
+        print("---- vigild log (models)\n" + open(log_path).read(), end="")
+        fake.stop()
+        subprocess.call(["rm", "-rf", tmp])
+
+
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     # In the build tree, not /tmp: recordings need a disk (tmpfs is refused),
@@ -403,7 +580,7 @@ def main():
                               "nas", "ddns", "upnp", "smtp", "telegram", "hooks", "samples",
                               "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web", "zero_channel",
                               "discovery", "onvif_server",
-                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p"} and seg and seg[0]["min"] == 10 and
+                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p", "models"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
         aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]
@@ -437,7 +614,7 @@ def main():
         check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
         # the recorder's own detection: none on this platform (no engine), its figures still there
         st, _, rd = api.json("GET", "/api/v1/ai/recorder")
-        check(st == 200 and rd.get("kinds") == [] and rd.get("channels") == [] and "actual_pct" in rd and
+        check(st == 200 and rd.get("kinds") == [] and rd.get("classes") == [] and rd.get("channels") == [] and "actual_pct" in rd and
               "room_normal" in rd, "ai/recorder: no engine here (%s %s)" % (st, rd))
         st, _, _ = api.json("POST", "/api/v1/ai/recorder", {})
         check(st == 405, "ai/recorder: GET only (%s)" % st)
@@ -819,6 +996,37 @@ def main():
               "the url's password stored as it was written; CAM1's *** kept")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [cams[0]])
         check(st == 200, "back to the one camera")
+        # Recorder events' switches choose what the recorder looks for, and
+        # rec_detect follows them on every write (recdet_sync)
+        st, _, rules0 = api.json("GET", "/api/v1/config/alarm_rules")
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0 + [{"source": "rec_vehicle", "camera": 1}])
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "normal", "a kind switched on for CAM1: it looks, normal (%s)"
+              % cam0.get("rec_detect"))
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_ignore="cat,dog")])
+        check(st == 400 and any(e["path"] == "cameras[0].rec_ignore" for e in body.get("errors", [])),
+              "rec_ignore: never every class of a kind (%s)" % body)
+        st, _, body = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_ignore="bus,truck")])
+        check(st == 200 and body[0]["rec_ignore"] == "bus,truck", "rec_ignore: buses and trucks left out (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "off", "its last kind off: not looked at (%s)" % cam0.get("rec_detect"))
+        # Face, a kind like the others (a second stage on the people found):
+        # switched on alone, the camera looks; a rate written alone switches
+        # person, vehicle and animal on, not Face
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0 + [{"source": "rec_face", "camera": 1}])
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        check(st == 200 and cam0.get("rec_detect") == "normal", "Face switched on for CAM1: it looks, normal (%s %s)"
+              % (st, cam0.get("rec_detect")))
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="low")])
+        srcs = sorted(r["source"] for r in api.json("GET", "/api/v1/config/alarm_rules")[2]
+                      if r["camera"] == 1 and r["enabled"] and r["source"].startswith("rec_"))
+        check(st == 200 and srcs == ["rec_animal", "rec_human", "rec_vehicle"],
+              "a rate alone: person, vehicle and animal, not Face (%s)" % srcs)
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
+        st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="off")])
         st, _, d = api.json("GET", "/api/v1/status")
         check(d["config"]["generation"] > gen and d["channels"][0]["live"], "generation moved, still live")
 
@@ -1172,6 +1380,7 @@ def main():
         subprocess.call(["rm", "-rf", tmp])
 
     dvr_mode(vigild)
+    models_api(vigild)
     if failures:
         print("FAIL: %d check(s)" % len(failures))
         sys.exit(1)

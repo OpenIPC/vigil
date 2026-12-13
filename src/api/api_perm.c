@@ -37,6 +37,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     /* api.auth and api.user decide who gets in at all; web, who reaches
      * the console; rtsp_server.auth, who sees every camera. */
     { "api", PERM_USERS }, { "web", PERM_USERS }, { "rtsp_server", PERM_USERS },
+    /* Where the neural networks' files are read from, and which plate set. */
+    { "models", PERM_SYSTEM },
 };
 
 unsigned api_perm_needed(const char *method, const char *uri)
@@ -107,6 +109,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
     /* the recorder's own detection: Alarm > Recorder events' figures, the Alarm pages' (live) */
     if (!strcmp(uri, "/api/v1/ai/recorder")) return PERM_LIVE;
+    /* the models: seen with Recorder events (live); fetched, downloaded
+     * (onto the disk, and models.plates set) and removed with system */
+    if (at(uri, "/api/v1/ai/models")) return get ? PERM_LIVE : PERM_SYSTEM;
     if (at(uri, "/api/v1/ai")) return PERM_PLAYBACK;
     /* What the recorder sends the OpenIPC Club: its samples settings'. */
     if (at(uri, "/api/v1/samples")) return PERM_NETWORK;

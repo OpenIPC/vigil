@@ -4,12 +4,16 @@
  * (hal_detect.h), the recorder looks at the cameras itself and reports
  * people, vehicles and animals as the cameras' own events would be.
  *
- * Per camera (cameras[].rec_detect, rec_sensitivity) how often it looks:
- * low once a second, normal 4 times, high 8 times, motion 4 times while
- * the camera reports motion. The stream it looks at is the camera's
- * sub-stream (its main stream when it has none), taken through a stream
- * tap (stream_tap.h) and decoded by the platform on a decoder of its own,
- * so what the screen shows does not matter.
+ * Per camera, what it looks for: the kinds whose Recorder events rule
+ * (rec_human, rec_vehicle, rec_animal) is enabled for that camera, its
+ * own rule or every camera's; how often (cameras[].rec_detect): low once
+ * a second, normal 4 times, high 8 times, motion 4 times while the camera
+ * reports motion; how sure (rec_sensitivity). recdet_sync keeps the two
+ * in step: a camera looks exactly when one of its kinds is switched on.
+ * The stream it looks at is the camera's sub-stream (its main stream when
+ * it has none), taken through a stream tap (stream_tap.h) and decoded by
+ * the platform on a decoder of its own, so what the screen shows does not
+ * matter.
  *
  * One thread shares the engine: each camera earns looks at its rate and
  * the one owed most goes next, so when the cameras ask for more than the
@@ -19,12 +23,21 @@
  * camera's; a report holds the event CHANNEL_EVENT_HOLD s, so a person
  * standing there is one event, not four a second. The alarm engine gives
  * these their own rules (ALARM_SRC_REC_*).
+ *
+ * Faces (rec_face) are a second stage on the people found, where the
+ * platform has it (HAL_DET_FACE): a camera with Face on is looked at for
+ * people whether or not its Person is on, and the top of each person
+ * looked at again for a face; people are reported only with Person on.
+ * A face is the camera's face event (CH_EV_FACE, origin recorder), with
+ * its pictures (the frame and the crop) kept in the images share like a
+ * camera's AI pictures, through the app's recdet_on_face.
  */
 #ifndef RECDET_H
 #define RECDET_H
 
 #include "channel.h"
 #include "config.h"
+#include "hal_detect.h"
 
 /* Looks a second at each rate; motion's while the camera reports motion. */
 enum { RECDET_OFF = 0, RECDET_LOW, RECDET_NORMAL, RECDET_HIGH, RECDET_MOTION, RECDET_RATES };
@@ -34,6 +47,55 @@ int recdet_rate_of(const char *s);
 int recdet_rate_looks(int r);
 /* The score a find needs at sensitivity "low" | "normal" | "high" (0..100). */
 int recdet_min_score(const char *sensitivity);
+
+/* The score a face needs at sensitivity "low" | "normal" | "high" (0..100):
+ * the face network's, apart from the person's. */
+int recdet_face_min_score(const char *sensitivity);
+
+/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, CH_EV_FACE) camera `ch`
+ * (0-based) is looked at for: those whose rule in force is enabled. */
+unsigned recdet_kinds(const vigil_config_t *c, int ch);
+
+/* cameras[].rec_detect and Recorder events' rules in step, in `nc`, each
+ * camera compared with `old` (the settings before this write; NULL for a
+ * file loaded, or a whole configuration replaced):
+ *   - a kind switched on for a camera that does not look: it looks, at
+ *     normal;
+ *   - its last kind switched off: it does not look (off);
+ *   - looking set to off with its kinds left on: they go off (its own
+ *     rules, disabled);
+ *   - looking at some rate with no kind on (a file from before the kinds
+ *     were switches, or a rate written alone): all three kinds on (its
+ *     own rules; one made from nothing does nothing but list the event,
+ *     as it was);
+ *   - a loaded file's camera with kinds on that does not look: its kinds
+ *     off, so it goes on not looking.
+ * Another rate stays the one chosen. How many cameras changed; `note`
+ * says how (may be NULL). */
+int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_t cap);
+
+/* cameras[].rec_ignore, the classes (yolo_classes) a camera's kinds leave
+ * out: "bus,truck" a bit per class index; a name not in the table counts
+ * as none. */
+unsigned recdet_ignore_mask(const char *list);
+/* A find labelled `label` (its class's name) reported on a camera whose
+ * classes left out are `ignore`: 1, or 0. A label not in the table (a
+ * plate, another network's) is reported. */
+int recdet_class_reported(unsigned ignore, const char *label);
+/* The list of `mask`'s classes, in the table's order. */
+void recdet_ignore_text(unsigned mask, char *out, size_t cap);
+/* The setting's check (schema_check_fn): only the classes of a kind that
+ * has several (a vehicle's, an animal's), never every class of one. */
+int recdet_ignore_check(const char *value, char *msg, size_t cap);
+
+/* Who keeps a face's pictures (the app: they are pixels, which the core
+ * never holds): called on the detection thread right after the look that
+ * found face `obj` (a HAL_DET_FACE of `r`) on channel `ch` (0-based), at
+ * most once per camera per CHANNEL_EVENT_HOLD s, the best face of that
+ * look; it takes them with hal_det_still before the next look. Quick:
+ * the looks wait. NULL: none kept. */
+typedef void (*recdet_face_fn)(int ch, const hal_det_result_t *r, int obj);
+void recdet_on_face(recdet_face_fn fn);
 
 /* The configuration's new generation (main thread). */
 void recdet_apply(const vigil_config_t *c);
@@ -45,15 +107,18 @@ void recdet_stop(void);
 
 typedef struct {
     int      rate;                  /* RECDET_* asked for */
+    unsigned kinds;                 /* HAL_DET_* it looks for (0: none) */
     int      looking;               /* its stream is being decoded for detection */
     float    want_ps, got_ps;       /* looks a second asked for now and had (over the last seconds) */
     unsigned found;                 /* CH_EV_* it found in the last look */
+    unsigned faces;                 /* faces it found, since start */
     char     why[48];               /* not looking: why ("no camera", "no stream yet", "no decoder") */
 } recdet_ch_t;
 
 typedef struct {
     unsigned    kinds;              /* HAL_DET_* the platform has; 0: no detection here */
     unsigned    look_us;            /* engine time of a look (person, vehicle, animal) */
+    unsigned    face_us;            /* and of its face stage, on average when it runs (0: no faces here) */
     unsigned    budget_us;          /* engine time a second */
     /* The engine's load, percent of budget_us: asked for by the settings
      * (motion cameras at their most) and had over the last seconds. */

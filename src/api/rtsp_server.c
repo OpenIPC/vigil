@@ -2025,7 +2025,8 @@ static int require_ok(rs_conn_t *c, const char *req, const char *cseq, int play)
     char h[256];
     if (!header(req, "Require", h, sizeof h)) return 0;
     char bad[256] = "";
-    for (char *t = strtok(h, ", "); t; t = strtok(NULL, ", ")) {
+    char *save = NULL;
+    for (char *t = strtok_r(h, ", ", &save); t; t = strtok_r(NULL, ", ", &save)) {
         if (!strcasecmp(t, "onvif-replay")) c->onvif = 1;
         else if (strlen(bad) + strlen(t) + 3 < sizeof bad) snprintf(bad + strlen(bad), sizeof bad - strlen(bad), "%s%s", bad[0] ? ", " : "", t);
     }
