@@ -907,6 +907,56 @@ static void test_auto(const char *work)
     rm_rf(d);
 }
 
+/* Auto over a view whose sub-stream is on a target of its own, gone
+ * offline: the main stream, which can be read, not the sub-stream's
+ * video the timeline still shows. */
+static rec_pool_t g_oa, g_ob, g_ov;
+static rec_pool_t *const g_omembers[2] = { &g_oa, &g_ob };
+
+static void test_auto_offline(const char *work)
+{
+    char da[500], db[500];
+    snprintf(da, sizeof da, "%s/aoa", work);
+    snprintf(db, sizeof db, "%s/aob", work);
+    rm_rf(da);
+    rm_rf(db);
+    rec_pool_init(&g_oa);
+    rec_pool_init(&g_ob);
+    rec_pool_cfg_t ca = pool_cfg(da, 4, 32), cb = pool_cfg(db, 4, 32);
+    CHECK(mount_full(&g_oa, &ca) == 0 && mount_full(&g_ob, &cb) == 0, "two targets for Auto");
+    record(&g_oa, &g_h265, 7, T0, 30);                  /* CAM8 main on A */
+    rec_pool_close_stream(&g_oa, 7, 0);
+    record_s(&g_ob, &g_h264, 7, 1, T0, 30);             /* its sub-stream on B */
+    rec_pool_close_stream(&g_ob, 7, 1);
+    rec_pool_flush(&g_oa);
+    rec_pool_flush(&g_ob);
+    rec_pool_init(&g_ov);
+    g_ov.members = g_omembers;
+    g_ov.n_members = 2;
+    uint64_t b = 0;
+    int got = rec_q_auto(&g_ov, 8, T0 + 10 * S, 1, &b);
+    CHECK(got == 1, "Auto at +10 s, both online: the sub-stream (%d)", got);
+    got = rec_q_auto(&g_ov, 8, T0 + 10 * S, -1, &b);
+    CHECK(got == 1, "Auto back from +10 s, both online: the sub-stream (%d)", got);
+    rec_pool_offline(&g_ob, "unplugged");
+    got = rec_q_auto(&g_ov, 8, T0 + 10 * S, 1, &b);
+    CHECK(got == 0, "the sub-stream's target offline: Auto plays the main stream (%d)", got);
+    got = rec_q_auto(&g_ov, 8, T0 + 10 * S, -1, &b);
+    CHECK(got == 0, "the same, back (%d)", got);
+    rec_span_t *sp;
+    int n = rec_q_spans(&g_ov, 8, 1, T0 - S, T0 + 40 * S, &sp);
+    CHECK(n == 1, "the timeline still shows the offline sub-stream (%d)", n);
+    free(sp);
+    rec_pool_offline(&g_oa, "unplugged");
+    got = rec_q_auto(&g_ov, 8, T0 + 10 * S, 1, &b);
+    CHECK(got < 0, "both offline: nothing Auto can play (%d)", got);
+    rec_pool_free(&g_ov);
+    rec_pool_free(&g_oa);
+    rec_pool_free(&g_ob);
+    rm_rf(da);
+    rm_rf(db);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -931,6 +981,7 @@ int main(int argc, char **argv)
     test_audio(p);
     test_offline(work);
     test_auto(work);
+    test_auto_offline(work);
     play_free(p);
     rec_pool_unmount(&g_pool);
     rec_pool_free(&g_pool);
