@@ -328,14 +328,54 @@ static void load_sample(long long now)
     int o = WINDOW_S;
     while (o > 0 && !g_busy_ms[o]) --o;
     int pct = 0;
-    if (o > 0 && g_caps.budget_us && g_busy_ms[0] > g_busy_ms[o]) {
+    pthread_mutex_lock(&g_lock);
+    unsigned budget = g_caps.budget_us;     /* caps_main writes it */
+    pthread_mutex_unlock(&g_lock);
+    if (o > 0 && budget && g_busy_ms[0] > g_busy_ms[o]) {
         double busy = (double)(g_busy_hist[0] - g_busy_hist[o]);
         double span = (double)(g_busy_ms[0] - g_busy_ms[o]) * 1000.0;
-        pct = (int)(busy / (span * g_caps.budget_us / 1e6) * 100.0 + 0.5);
+        pct = (int)(busy / (span * budget / 1e6) * 100.0 + 0.5);
     }
     pthread_mutex_lock(&g_lock);
     g_actual_pct = pct;
     pthread_mutex_unlock(&g_lock);
+}
+
+/* hal_det_caps looks in the models directories (a face model not loaded
+ * yet), one of which may be an NFS share that stopped answering: asked on
+ * a thread of its own, so the looks go on meanwhile and recdet_stop does
+ * not wait for it. */
+static int g_caps_busy;
+
+static void *caps_main(void *arg)
+{
+    (void)arg;
+    hal_det_caps_t k;
+    hal_det_caps(&k);
+    pthread_mutex_lock(&g_lock);
+    g_caps = k;
+    g_caps_busy = 0;
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+static void caps_refresh(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int busy = g_caps_busy;
+    g_caps_busy = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) return;
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, caps_main, NULL) != 0) {
+        pthread_mutex_lock(&g_lock);
+        g_caps_busy = 0;
+        pthread_mutex_unlock(&g_lock);
+    }
+    pthread_attr_destroy(&at);
 }
 
 static void *worker(void *arg)
@@ -353,11 +393,7 @@ static void *worker(void *arg)
             taps_at = now;
         }
         if (now - caps_at >= CAPS_EVERY_MS) {
-            hal_det_caps_t k;
-            hal_det_caps(&k);
-            pthread_mutex_lock(&g_lock);
-            g_caps = k;
-            pthread_mutex_unlock(&g_lock);
+            caps_refresh();
             caps_at = now;
         }
         load_sample(now);
