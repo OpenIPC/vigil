@@ -72,8 +72,10 @@ static int qint(const struct mg_connection *conn, const char *name, long def, lo
     return 0;
 }
 
-/* camera (required) and stream: 0 or a 400 answered. */
-static int cam_stream(struct mg_connection *conn, int *cam, int *stream, int *status)
+/* camera (required) and stream: 0 or a 400 answered. auto (REC_AUTO,
+ * where `auto_ok`): what a player of several cameras plays, the
+ * sub-stream where it has video, else the main one (rec_q_auto). */
+static int cam_stream_x(struct mg_connection *conn, int *cam, int *stream, int *status, int auto_ok)
 {
     long c;
     if (qint(conn, "camera", 0, 1, REC_CAMS, &c) < 0 || !c) {
@@ -84,13 +86,21 @@ static int cam_stream(struct mg_connection *conn, int *cam, int *stream, int *st
     qvar(conn, "stream", s, sizeof s);
     if (!s[0] || !strcmp(s, "main") || !strcmp(s, "0")) *stream = 0;
     else if (!strcmp(s, "sub") || !strcmp(s, "1")) *stream = 1;
+    else if (auto_ok && !strcmp(s, "auto")) *stream = REC_AUTO;
     else {
-        *status = send_error(conn, 400, "stream: main or sub", NULL);
+        *status = send_error(conn, 400, auto_ok ? "stream: main, sub or auto" : "stream: main or sub", NULL);
         return -1;
     }
     *cam = (int)c;
     return 0;
 }
+
+static int cam_stream(struct mg_connection *conn, int *cam, int *stream, int *status)
+{
+    return cam_stream_x(conn, cam, stream, status, 0);
+}
+
+static const char *stream_name(int s) { return s == REC_AUTO ? "auto" : s ? "sub" : "main"; }
 
 static double secs(uint64_t us) { return (double)(us / 1000) / 1000.0; }
 
@@ -446,7 +456,7 @@ static int h_spans(struct mg_connection *conn)
 {
     int cam, stream, rc;
     uint64_t from, to;
-    if (cam_stream(conn, &cam, &stream, &rc) < 0 || range(conn, &from, &to, &rc) < 0) return rc;
+    if (cam_stream_x(conn, &cam, &stream, &rc, 1) < 0 || range(conn, &from, &to, &rc) < 0) return rc;
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
     rec_span_t *sp;
@@ -455,7 +465,7 @@ static int h_spans(struct mg_connection *conn)
     int ne = rec_q_events(p, cam, 0, from, to, 0, 100000, &ev), k = 0;
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "camera", cam);
-    cJSON_AddStringToObject(d, "stream", stream ? "sub" : "main");
+    cJSON_AddStringToObject(d, "stream", stream_name(stream));
     cJSON_AddNumberToObject(d, "from", secs(from));
     cJSON_AddNumberToObject(d, "to", secs(to));
     cJSON *a = cJSON_AddArrayToObject(d, "spans");
@@ -619,7 +629,7 @@ static int h_init(struct mg_connection *conn)
 {
     int cam, stream, rc;
     uint64_t at;
-    if (cam_stream(conn, &cam, &stream, &rc) < 0) return rc;
+    if (cam_stream_x(conn, &cam, &stream, &rc, 1) < 0) return rc;
     if (qtime(conn, "at", &at) < 0) return send_error(conn, 400, "at: a Unix time required", NULL);
     /* audio=0: without the sound whatever it is, for keyframes-only
      * fragments (fragments keys=1), which carry none. */
@@ -627,6 +637,9 @@ static int h_init(struct mg_connection *conn)
     if (qint(conn, "audio", 1, 0, 1, &audio) < 0) return send_error(conn, 400, "audio: 0 or 1", NULL);
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
+    uint64_t bound;
+    if (stream == REC_AUTO && (stream = rec_q_auto(p, cam, at, 1, &bound)) < 0)
+        return send_error(conn, 404, "no video at or after that time", NULL);
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, at, UINT64_MAX, 1, 0, &pl);
     if (!pl.n || !pl.init || offline_start(&pl)) {
@@ -646,6 +659,7 @@ static int h_init(struct mg_connection *conn)
     }
     video_head(conn, len, pl.codecs);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
+    mg_response_header_add(conn, "X-Vigil-Stream", stream ? "sub" : "main", -1);
     mg_response_header_add(conn, "X-Vigil-Audio", !pl.arate ? "none" : !drop ? "included" : "left out", -1);
     /* display.video_aspect and the camera's shape, for the web's player:
      * Playback's own, without the live status (a Playback-only user) */
@@ -688,7 +702,7 @@ static int h_fragments(struct mg_connection *conn)
     int cam, stream, rc;
     uint64_t from, base;
     long count, cont;
-    if (cam_stream(conn, &cam, &stream, &rc) < 0) return rc;
+    if (cam_stream_x(conn, &cam, &stream, &rc, 1) < 0) return rc;
     if (qtime(conn, "from", &from) < 0) return send_error(conn, 400, "from: a Unix time required", NULL);
     if (qint(conn, "count", 4, 1, FRAGS_MAX, &count) < 0) return send_error(conn, 400, "count: 1..64", NULL);
     if (qint(conn, "cont", 0, 0, 1, &cont) < 0) return send_error(conn, 400, "cont: 0 or 1", NULL);
@@ -700,8 +714,26 @@ static int h_fragments(struct mg_connection *conn)
     if (qtime(conn, "base", &base) < 0) base = midnight(from);
     rec_pool_t *p = pool_or_503(conn, &rc);
     if (!p) return rc;
+    /* Auto: the stream it plays from `from`, up to where the other takes
+     * over (then X-Vigil-Next there, with X-Vigil-Format-Change when it is
+     * the other stream's: a new init segment from there). */
+    uint64_t to = UINT64_MAX, bound = UINT64_MAX;
+    int is_auto = stream == REC_AUTO;
+    if (is_auto) {
+        if ((stream = rec_q_auto(p, cam, from, 1, &bound)) < 0)
+            return send_error(conn, 404, "no video at or after that time", NULL);
+        to = bound;
+    }
     rec_plan_t pl;
-    rec_q_plan(p, cam, stream, from, UINT64_MAX, (int)count, (int)cont, &pl);
+    rec_q_plan(p, cam, stream, from, to, (int)count, (int)cont, &pl);
+    if (is_auto && pl.n && bound != UINT64_MAX && !pl.format_change && !pl.next_us) {
+        /* to the ms up (the header's): asked from there, Auto is not
+         * still before it, the same fragments again */
+        uint64_t b2, at = (bound + 999) / 1000 * 1000;
+        int s2 = rec_q_auto(p, cam, at, 1, &b2);
+        pl.next_us = at;
+        pl.format_change = s2 >= 0 && s2 != stream;
+    }
     /* Asked for video on a target that is offline: said so, not the video
      * after it (a player going on, cont=1, goes on past it). */
     if (!pl.n || (!cont && offline_start(&pl))) {
@@ -717,6 +749,7 @@ static int h_fragments(struct mg_connection *conn)
     video_head(conn, keys ? UINT64_MAX : pl.bytes, pl.codecs);
     hdr_time(conn, "X-Vigil-Base", base);
     hdr_time(conn, "X-Vigil-Start", pl.p[0].chunk_start_us + (uint64_t)pl.p[0].t_ms * 1000);
+    mg_response_header_add(conn, "X-Vigil-Stream", stream ? "sub" : "main", -1);
     if (pl.next_us) hdr_time(conn, "X-Vigil-Next", pl.next_us);
     if (pl.format_change) mg_response_header_add(conn, "X-Vigil-Format-Change", "1", -1);
     mg_response_header_send(conn);

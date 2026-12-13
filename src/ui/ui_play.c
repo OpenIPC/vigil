@@ -97,7 +97,8 @@ typedef struct {
     const ui_play_src_t *src;
     int            n;
     sel_t          sel[UI_PLAY_MAX];
-    int            stream[UI_PLAY_MAX]; /* the stream each plays */
+    int            want[UI_PLAY_MAX];   /* the stream each is asked for: 0, 1, UI_PLAY_AUTO */
+    int            stream[UI_PLAY_MAX]; /* the stream each plays now (Auto: as the player said) */
     int            speed, started;
     int            cur;                 /* the chosen tile: Snapshot, Stream, the sound, Save */
     /* the day on the tracks */
@@ -262,23 +263,21 @@ static void speed_text(int speed, char *out, size_t cap)
 
 /* ---- the tracks ---------------------------------------------------------------------- */
 
-/* Sub where it was recorded that day when more than one camera plays (a
- * quarter of the video each: what the live view shows small tiles with),
- * else main; or what was chosen. The speed never changes the stream: a
- * fast speed plays the same stream, every picture or keyframes
- * (playback.h). */
+/* Auto when more than one camera plays: the player's (UI_PLAY_AUTO), the
+ * sub-stream where it has video at the clock (a quarter of the video
+ * each: what the live view shows small tiles with), the main one where
+ * only that has; else main; or what was chosen. The speed never changes
+ * the stream: a fast speed plays the same stream, every picture or
+ * keyframes (playback.h). */
 static int stream_for(const pg_t *g, const sel_t *s)
 {
     if (s->pref == PREF_MAIN) return 0;
     if (s->pref == PREF_SUB) return 1;
-    if (g->n < 2 || !g->src->days) return 0;
-    time_t t = (time_t)(g->day0 / 1000);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    uint32_t m = 0;
-    if (g->src->days(1ull << s->ch, 1, tm.tm_year + 1900, tm.tm_mon + 1, &m) < 0) return 0;
-    return (m >> (tm.tm_mday - 1)) & 1;
+    return g->n < 2 ? 0 : UI_PLAY_AUTO;
 }
+
+/* Whether track i plays (or may play) stream s. */
+static int plays(const pg_t *g, int i, int s) { return g->want[i] == UI_PLAY_AUTO || g->stream[i] == s; }
 
 /* Every tile at 1x, its selection dropped: before the tiles move, the
  * cameras change, or the decoders go back to the live view. */
@@ -318,7 +317,11 @@ static void cams_sync(pg_t *g);
 /* Play the chosen cameras from `at` (the clock kept, paused or not). */
 static void restart(pg_t *g, long long at)
 {
-    for (int i = 0; i < g->n; ++i) g->stream[i] = stream_for(g, &g->sel[i]);
+    for (int i = 0; i < g->n; ++i) {
+        g->want[i] = stream_for(g, &g->sel[i]);
+        /* Auto: what it plays is said by the player once it shows a picture */
+        if (g->want[i] != UI_PLAY_AUTO) g->stream[i] = g->want[i];
+    }
     if (g->cur >= g->n) g->cur = 0;
     tiles_place(g);
     g_keep.n = g->n;
@@ -329,7 +332,7 @@ static void restart(pg_t *g, long long at)
         return;
     }
     ui_play_track_t tr[UI_PLAY_MAX];
-    for (int i = 0; i < g->n; ++i) tr[i] = (ui_play_track_t){ g->sel[i].ch, g->stream[i] };
+    for (int i = 0; i < g->n; ++i) tr[i] = (ui_play_track_t){ g->sel[i].ch, g->want[i] };
     int paused = g->started ? g->st.paused : 0;
     if (g->src->start && g->src->start(tr, g->n, at, g->speed, paused) == 0) g->started = 1;
     g->st.pos_ms = at;
@@ -502,10 +505,10 @@ void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long 
     int s = stream ? 1 : 0;
     if (filter & 1u << UI_PLAY_K_REC) {
         /* The other stream's video dim under this one's: where Main (or
-         * Sub) would play what this one has not. */
+         * Sub) would play what this one has not. Auto plays both. */
         for (int j = 0; j < day->n_spans[k][!s]; ++j)
             bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][!s][j].from_ms, day->spans[k][!s][j].to_ms, UI_C(REC),
-                LV_OPA_40);
+                stream == UI_PLAY_AUTO ? LV_OPA_COVER : LV_OPA_40);
         for (int j = 0; j < day->n_spans[k][s]; ++j)
             bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][s][j].from_ms, day->spans[k][s][j].to_ms, UI_C(REC),
                 LV_OPA_COVER);
@@ -562,7 +565,7 @@ static void tl_draw_cb(lv_event_t *e)
                 i == g->cur ? UI_C(TEXT) : UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
         int k = day_k(g, i);
         if (k >= 0)
-            ui_play_track_draw(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->day, k, g->stream[i], f);
+            ui_play_track_draw(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->day, k, g->want[i], f);
     }
     if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);
@@ -744,9 +747,10 @@ static long long first_video(const pg_t *g)
 {
     long long first = 0;
     for (int i = 0; i < g->n; ++i) {
-        int k = day_k(g, i), s = g->stream[i];
-        if (k >= 0 && g->day->n_spans[k][s] && (!first || g->day->spans[k][s][0].from_ms < first))
-            first = g->day->spans[k][s][0].from_ms;
+        int k = day_k(g, i);
+        for (int s = 0; s < 2 && k >= 0; ++s)
+            if (plays(g, i, s) && g->day->n_spans[k][s] && (!first || g->day->spans[k][s][0].from_ms < first))
+                first = g->day->spans[k][s][0].from_ms;
     }
     return first;
 }
@@ -780,10 +784,11 @@ static void do_fragment(pg_t *g, int dir)
         if (dir > 0 ? t_ > hi && (!best || t_ < best) : t_ < lo && (!best || t_ > best)) best = t_; \
     } while (0)
     for (int i = 0; i < g->n; ++i) {
-        int k = day_k(g, i), s = g->stream[i];
+        int k = day_k(g, i);
         if (k < 0) continue;
-        if (f & 1u << UI_PLAY_K_REC)
-            for (int j = 0; j < g->day->n_spans[k][s]; ++j) CONSIDER(g->day->spans[k][s][j].from_ms);
+        for (int s = 0; s < 2; ++s)
+            if ((f & 1u << UI_PLAY_K_REC) && plays(g, i, s))
+                for (int j = 0; j < g->day->n_spans[k][s]; ++j) CONSIDER(g->day->spans[k][s][j].from_ms);
         for (int j = 0; j < g->day->n_events; ++j) {
             const ui_play_event_t *ev = &g->day->ev[j];
             if (ev->ch == g->sel[i].ch && ev->kind > UI_PLAY_K_REC && (f & 1u << ev->kind)) CONSIDER(ev->t_ms);
@@ -1443,6 +1448,14 @@ static void poll_cb(lv_timer_t *t)
     long long before = g->st.pos_ms;
     g->src->status(&g->st);
     if (!g->st.running) g->started = 0;
+    /* Auto: the stream each shows now (the Stream button, Files, Save). */
+    int changed = 0;
+    for (int i = 0; i < g->n && i < g->st.n; ++i)
+        if (g->want[i] == UI_PLAY_AUTO && g->st.t[i].state == UI_PLAY_T_SHOWING && g->stream[i] != g->st.t[i].sub) {
+            g->stream[i] = g->st.t[i].sub;
+            changed = 1;
+        }
+    if (changed) cams_sync(g);
     for (int i = 0; i < g->n && i < g->st.n; ++i) {
         const char *w = state_word(g->st.t[i].state);
         if (g->st.at_end && g->st.t[i].state == UI_PLAY_T_NONE) w = "End of the recordings";

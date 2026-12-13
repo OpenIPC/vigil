@@ -1357,11 +1357,13 @@ panel and taller rows, had 960x548).
     Event, with the kinds of the events in it); the one playing is
     marked; a click plays one from its start. The first 288 of a day.
   - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
-    **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
-    sub-stream where that day has it recorded (`record_sub`) when two to
-    four cameras play (as small live tiles show it) or at 8x and faster
-    (every picture of a sub-stream is what a decoder can keep up with, and
-    a quarter of the reading), else the main one.
+    **Sub** (the button says what Auto plays now: "Auto (sub)"). With two
+    to four cameras playing (as small live tiles show the sub-stream),
+    Auto is the sub-stream where it has video at the clock (`record_sub`)
+    and the main stream where only that has, per time, not per day
+    (docs/recording.md "Auto"): a seek, a start and playing on from one
+    into the other alike, the track drawing both streams' spans; with
+    one camera the main one. The speed never changes the stream.
   - **Events**: a list with a box per kind in its colour, and **All**
     (the default): what the tracks draw, and what Previous and Next stop
     at.

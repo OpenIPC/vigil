@@ -219,6 +219,119 @@ static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t t
     return n;
 }
 
+/* Both streams' spans of [from, to), joined: what Auto plays. */
+static int q_spans_any(rec_pool_t *p, int cam, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    rec_span_t *s[REC_STREAMS];
+    int n[REC_STREAMS], all = 0;
+    for (int k = 0; k < REC_STREAMS; ++k) {
+        n[k] = q_spans(p, cam, k, from, to, &s[k]);
+        if (n[k] < 0) n[k] = 0;
+        all += n[k];
+    }
+    rec_span_t *v = all ? malloc((size_t)all * sizeof *v) : NULL;
+    int m = 0;
+    if (v) {
+        for (int k = 0; k < REC_STREAMS; ++k) {
+            memcpy(v + m, s[k], (size_t)n[k] * sizeof *v);
+            m += n[k];
+        }
+        qsort(v, (size_t)m, sizeof *v, cmp_span);
+        int j = 0;
+        for (int i = 1; i < m; ++i) {
+            if (v[i].from_us <= v[j].to_us + SPAN_JOIN_US) {
+                if (v[i].to_us > v[j].to_us) v[j].to_us = v[i].to_us;
+            } else {
+                v[++j] = v[i];
+            }
+        }
+        m = m ? j + 1 : 0;
+    }
+    for (int k = 0; k < REC_STREAMS; ++k) free(s[k]);
+    *out = v;
+    return all && !v ? -1 : m;
+}
+
+/* ---- Auto: the sub-stream where it has video, else the main -------------------------- */
+
+#define AUTO_LOOK_US  (3600ull * 1000000)         /* the fragment tables read around the time */
+#define AUTO_FAR_US   (366ull * 86400 * 1000000)  /* the chunk table, beyond that */
+
+/* A stream's video nearest `at` that way: forward the earliest time at or
+ * after it with video (`at` itself inside a span), back the latest end of
+ * video at or before it (`at` itself when a span ends there or holds it);
+ * NONE_T forward / 0 back: none. The fragment tables of the hour that
+ * way, then the chunk table (the chunks there, those holding gaps read). */
+#define NONE_T UINT64_MAX
+static uint64_t auto_near(rec_pool_t *p, int cam, int stream, uint64_t at, int dir)
+{
+    rec_span_t *sp;
+    uint64_t lim = dir > 0 ? at + AUTO_LOOK_US : (at > AUTO_LOOK_US ? at - AUTO_LOOK_US : 0);
+    int n = dir > 0 ? q_spans(p, cam, stream, at, lim, &sp) : q_spans(p, cam, stream, lim, at, &sp);
+    uint64_t r = dir > 0 ? NONE_T : 0;
+    if (n > 0) r = dir > 0 ? sp[0].from_us : sp[n - 1].to_us;
+    free(sp);
+    if (n > 0 || (dir < 0 && !lim)) return r;
+    /* Nothing in the hour: the chunks beyond it, nearest first. */
+    cref_t *cs;
+    int nc = dir > 0 ? chunks_of(p, cam, stream, lim, lim + AUTO_FAR_US, &cs)
+                     : chunks_of(p, cam, stream, lim > AUTO_FAR_US ? lim - AUTO_FAR_US : 0, lim, &cs);
+    for (int i = 0; i < nc; ++i) {
+        const cref_t *c = &cs[dir > 0 ? i : nc - 1 - i];
+        pthread_mutex_lock(&c->p->mu);
+        uint64_t a = c->p->tab[c->idx].start_us, b = c->p->tab[c->idx].end_us;
+        pthread_mutex_unlock(&c->p->mu);
+        if (dir > 0 ? a >= lim : b <= lim) {
+            r = dir > 0 ? a : b;
+            break;
+        }
+        /* across the hour's edge: its own spans past it */
+        n = dir > 0 ? q_spans(p, cam, stream, lim, b, &sp) : q_spans(p, cam, stream, a, lim, &sp);
+        if (n > 0) r = dir > 0 ? sp[0].from_us : sp[n - 1].to_us;
+        free(sp);
+        if (n > 0) break;
+    }
+    free(cs);
+    return r;
+}
+
+/* The far end of the span of `stream` that starts (forward) or ends
+ * (back) at `t`, at most an hour on (then the hour's end: asked again
+ * there). */
+static uint64_t auto_span_end(rec_pool_t *p, int cam, int stream, uint64_t t, int dir)
+{
+    rec_span_t *sp;
+    uint64_t lim = dir > 0 ? t + AUTO_LOOK_US : (t > AUTO_LOOK_US ? t - AUTO_LOOK_US : 0);
+    int n = dir > 0 ? q_spans(p, cam, stream, t, lim, &sp) : q_spans(p, cam, stream, lim, t, &sp);
+    uint64_t r = lim;
+    if (n > 0) r = dir > 0 ? sp[0].to_us : sp[n - 1].from_us;
+    free(sp);
+    return r;
+}
+
+static int q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
+{
+    uint64_t s = auto_near(p, cam, 1, at, dir), m = auto_near(p, cam, 0, at, dir);
+    if (dir > 0) {
+        /* the sub-stream when its video comes first (or holds `at`) */
+        if (s != NONE_T && (m == NONE_T || s <= m)) {
+            *bound = auto_span_end(p, cam, 1, s, 1);
+            return 1;
+        }
+        if (m == NONE_T) return -1;
+        *bound = s;                     /* the main stream until the sub-stream's video */
+        return 0;
+    }
+    if (s && (!m || s >= m)) {
+        *bound = auto_span_end(p, cam, 1, s, -1);
+        return 1;
+    }
+    if (!m) return -1;
+    *bound = s;
+    return 0;
+}
+
 /* ---- segments ------------------------------------------------------------------------ */
 
 /* A segment is listed whole when it began at most this long before the
@@ -1047,7 +1160,15 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, 
 {
     *out = NULL;
     STORE_CAM(cam, 0);
+    if (stream == REC_AUTO) return q_spans_any(p, st_, from, to, out);
     return q_spans(p, st_, stream, from, to, out);
+}
+
+int rec_q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
+{
+    *bound = dir > 0 ? UINT64_MAX : 0;
+    STORE_CAM(cam, -1);
+    return q_auto(p, st_, at, dir, bound);
 }
 
 int rec_q_segments(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_seg_t **out)

@@ -33,8 +33,23 @@ typedef struct {
 } rec_span_t;
 
 /* The recorded spans inside [from, to), in time order (*out malloc'ed);
- * returns how many, or -1. */
+ * returns how many, or -1. Stream REC_AUTO: those of either stream,
+ * joined (what Auto plays). */
 int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
+
+/* Auto: what a player of several cameras at once plays of a camera
+ * (docs/recording.md "Auto"), the sub-stream where it has video at the
+ * time, else the main stream; between recordings, whichever comes first
+ * that way. REC_AUTO in place of a stream: the spans of either
+ * (rec_q_spans). */
+#define REC_AUTO REC_STREAMS
+/* The stream Auto plays at `at` going forward (dir > 0: what is recorded
+ * from `at`) or back (dir < 0: what is recorded before it): 0 main, 1
+ * sub, or -1 neither (nothing that way). *bound: where the answer may
+ * change next, after `at` forward and before it back (UINT64_MAX / 0:
+ * nothing known). From the chunk table and, within an hour of `at`, the
+ * fragment tables. */
+int rec_q_auto(rec_pool_t *p, int cam, uint64_t at_us, int dir, uint64_t *bound_us);
 
 /* The segments of a stream (record.block, docs/recording.md "Segments"):
  * what a recording is listed and backed up as, vendors' files. A

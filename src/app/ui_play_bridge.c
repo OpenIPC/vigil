@@ -508,7 +508,8 @@ static int start(const ui_play_track_t *t, int n, long long at_ms, int speed, in
     tiles_apply();
     /* The camera heard stays heard if it still plays (in another slot). */
     int heard = g_audio_slot >= 0 && g_audio_slot < g_n ? g_tr[g_audio_slot].cam : 0;
-    for (int i = 0; i < n; ++i) g_tr[i] = (play_track_t){ t[i].ch + 1, t[i].stream };
+    for (int i = 0; i < n; ++i)
+        g_tr[i] = (play_track_t){ t[i].ch + 1, t[i].stream == UI_PLAY_AUTO ? PLAY_AUTO : t[i].stream };
     for (int i = n; i < PLAY_TRACKS; ++i) dec_release(i);       /* slots no longer used */
     g_n = n;
     g_pos_hint = at_ms;
@@ -598,6 +599,7 @@ static void status(ui_play_status_t *st)
     st->n = ps.n;
     for (int i = 0; i < ps.n && i < UI_PLAY_MAX; ++i) {
         st->t[i].state = (int)ps.t[i].state;
+        st->t[i].sub = ps.t[i].sub;
         snprintf(st->t[i].codec, sizeof st->t[i].codec, "%s",
                  ps.t[i].codec != VG_CODEC_NONE ? vg_codec_name(ps.t[i].codec) : "");
         st->t[i].width = ps.t[i].width;
