@@ -508,6 +508,12 @@ static int h_recorder(struct mg_connection *conn)
     cJSON_AddNumberToObject(o, "room_normal", st->room_normal);
     cJSON_AddNumberToObject(o, "looks", (double)st->looks);
     cJSON_AddNumberToObject(o, "behind", (double)st->behind);
+    if (st->gated) {
+        cJSON *g = cJSON_AddObjectToObject(o, "gate");
+        cJSON_AddNumberToObject(g, "pictures", (double)st->gated);
+        cJSON_AddNumberToObject(g, "skipped", (double)st->skipped);
+        cJSON_AddNumberToObject(g, "us_per_picture", st->gate_us);
+    }
     cJSON *a = cJSON_AddArrayToObject(o, "channels");
     for (int ch = 0; st->kinds && ch < CHANNEL_MAX; ++ch) {
         const recdet_ch_t *c = &st->ch[ch];

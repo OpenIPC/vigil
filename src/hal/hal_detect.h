@@ -148,9 +148,12 @@ enum { HAL_DET_STILL_FRAME = 0, HAL_DET_STILL_CROP = 1 };
 int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
 
 /* The engines' work since start, for the load the page shows: microseconds
- * busy and looks run. */
+ * busy and looks run; and a platform's motion gate before them (looks
+ * skipped add nothing to busy_us): pictures it judged, skipped, and the
+ * CPU's microseconds it spent on them. */
 typedef struct {
     unsigned long long busy_us, looks;
+    unsigned long long gated, skipped, gate_us;
 } hal_det_stats_t;
 void hal_det_stats(hal_det_stats_t *out);
 

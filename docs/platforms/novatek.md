@@ -502,9 +502,8 @@ Without either, Recorder events says there is no engine.
 **The motion gate:** after the scaler, before NUE2, the gate
 ([detection.md](../detection.md#the-motion-gate)) reads the scaled picture's
 luma through an uncached mapping of the scaler's output block and may skip
-the look. Its line every 10 s (`novatek: motion gate: ... pictures, ...
-skipped, ... ms a picture; CHn looked/pictures (forced), motion ... of
-...`) is what to measure it by.
+the look; it reads every 2nd pixel each way. `GET /api/v1/ai/recorder`'s
+`gate` says how many pictures it skipped and what a picture cost the CPU.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
 bitstream block and up to three pictures (the latest, one a look holds,

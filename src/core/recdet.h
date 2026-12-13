@@ -197,6 +197,10 @@ typedef struct {
     int         planned_pct, planned_min_pct, actual_pct;
     int         room_normal;        /* more cameras at "normal" that fit what is left */
     unsigned long long looks, behind; /* looks run; looks owed that could not be had */
+    /* the platform's motion gate before the engine (hal_det_stats_t):
+     * pictures it judged, skipped, and its CPU time a picture (us) */
+    unsigned long long gated, skipped;
+    unsigned    gate_us;
     recdet_ch_t ch[CHANNEL_MAX];
 } recdet_status_t;
 
