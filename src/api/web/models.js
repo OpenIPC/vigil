@@ -124,10 +124,15 @@
       if (d) body.appendChild(d);
     }
 
+    // Each look numbered: an answer older than one already shown (a poll
+    // overtaken by an action's look) is dropped, not shown over it.
+    let asked = 0, shown = 0, polling = false;
     async function look() {
       if (stopped) return;
+      const n = ++asked;
       const r = await VG.api('GET', '/ai/models');
-      if (!r.ok || stopped) return;
+      if (!r.ok || stopped || n < shown) return;
+      shown = n;
       const first = !st;
       st = r.data;
       if (first) {
@@ -138,7 +143,13 @@
       if (s !== sig) { sig = s; build(); } else progress();
     }
     look();
-    const t = setInterval(look, 1000);
+    // the timer's next look once its last one is answered: a directory
+    // slow to answer gets one request at a time, not one a second
+    const t = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try { await look(); } finally { polling = false; }
+    }, 1000);
     return () => { stopped = true; clearInterval(t); };
   };
 }());

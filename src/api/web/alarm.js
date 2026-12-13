@@ -342,10 +342,15 @@
           })))));
       }
       // the engine's figures, as the screen's (once a second)
+      let tickAsked = 0, tickShown = 0;
       async function tick() {
         if (!rec) return;
+        // numbered: an older answer (the timer's, overtaken by the camera
+        // picker's) does not overwrite a newer one's cells
+        const n = ++tickAsked;
         const r = await VG.api('GET', '/ai/recorder');
-        if (!r.ok) return;
+        if (!r.ok || n < tickShown) return;
+        tickShown = n;
         const st = r.data, used = Math.max(0, Math.min(100, st.actual_pct)), plan = Math.min(100, st.planned_pct);
         barFill.style.width = used + '%';
         barFill.style.background = st.planned_pct > 100 ? 'var(--vg-color-bad)' : used >= 80 ? 'var(--vg-color-warn)' : 'var(--vg-color-ok)';
@@ -369,7 +374,15 @@
           cell.textContent = t;
         }
       }
-      if (rec) { tick(); timer = setInterval(tick, 1000); }
+      if (rec) {
+        tick();
+        let polling = false;
+        timer = setInterval(async () => {
+          if (polling) return;
+          polling = true;
+          try { await tick(); } finally { polling = false; }
+        }, 1000);
+      }
       // Plate models, under the rules as on the screen (models.js)
       const models = rec && VG.models ? VG.models(pane) : null;
 
