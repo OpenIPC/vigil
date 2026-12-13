@@ -77,7 +77,7 @@ What a channel can do comes with the status (`channels[].kind` and
 lacks a capability ("CAM2: analog input, no talk"), `VG.chanOptions` makes a
 channel `<select>` with those channels disabled and the reason as their
 title. The live view offers no talk button and no PTZ panel on an analog
-input; the Channels page lists one as "Local input k", set by the Mode.
+input; the Channels page lists one by its detected format ("1080P (AHD)") or "No signal", set by the Mode.
 
 | Path | |
 |---|---|
@@ -365,7 +365,7 @@ screen's rule ([ui.md](ui.md), the live view's states): never
 the browser's own connection says nothing over an analog tile either.
 The Channels page, Bitrate and Channel info say an analog input's state
 by the same rule (`VG.sigStatus`, the screen's `ui_chan_signal_status`),
-the Channels list "Local input k, 1080P (AHD)" or "no signal", and
+the Channels list "1080P (AHD)" or "No signal", and
 Channel info's Resolution the detected format. On
 a touch screen there is no pointer
 resting on a tile: in a split the buttons, the info line and the signal

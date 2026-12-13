@@ -1070,11 +1070,11 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 ![Operation, Mode: a hybrid DVR's table](../tests/ui/operation_mode_dvr.png)
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
-The Channels page lists an analog input as "Local input k" with the
-format its decoder chip detects while a camera's signal is on it ("Local
-input 2, 1080P (AHD)"; the picture's size, "1280x720", where the chip
-does not say), or "no signal" while the chip reports video loss on the
-input (`hal_cap_status`, read about once a second; the channel's status is
+The Channels page lists an analog input by the format its decoder chip
+detects while a camera's signal is on it ("1080P (AHD)"; the picture's
+size, "1280x720", where the chip does not say), "No signal" while the
+chip reports video loss on the input, or "Analog input" before the chip
+has said (the input is the row's CAM, in the board's BNC order) (`hal_cap_status`, read about once a second; the channel's status is
 then no video, and its live tile says so), kept up to date while the page
 is open; its address cannot be edited or deleted there: the Mode owns it.
 Its State, like the live tile's, follows the signal and never says

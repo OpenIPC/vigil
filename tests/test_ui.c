@@ -14529,12 +14529,12 @@ static void test_mode_page(void)
     an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 3);
     ui_channels_open();
     run(1100);
-    CHECK(find("Local input 2, 1080", 1) && !find("Connecting", 0) && find("Live", 0),
+    CHECK(find("1080P (AHD)", 1) && !find("Connecting", 0) && find("Live", 0),
           "Channels: CAM2 live by its signal, its format");
     shot("channels_analog");
     an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 3);
     run(1100);
-    CHECK(find("Local input 2, no", 1) && find("No video", 0) && !find("Connecting", 0),
+    CHECK(find("No signal", 1) && find("No video", 0) && !find("Connecting", 0),
           "Channels: CAM2 without a signal, No video");
     while (ui_page_top()) button(BTN_RIGHT);
     an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 3);

@@ -722,19 +722,19 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 {
     char v[128];
     if (!strcmp(proto, "capture")) {
-        /* Its signal as the decoder chip reports it: the format detected
-         * ("Local input 2, 1080P (AHD)"), else the picture's size while
-         * live, or no signal. */
-        slot_value(c, ch, "channel", v, sizeof v);
+        /* Its signal as the decoder chip reports it, short enough for the
+         * column: the format detected ("1080P (AHD)"), else the picture's
+         * size while live, "No signal", or "Analog input" before the chip
+         * has said. The input itself is the row's CAM: the board's BNC
+         * order maps them. */
         const ui_chan_t *st = ui_channel(ch);
-        int in = atoi(v) + 1;
         ui_ch_status_t s = ui_chan_signal_status(st, st->status);
         if (s == UI_CH_LIVE && st->signal == UI_SIGNAL_ON && st->sig_label[0])
-            snprintf(out, cap, "Local input %d, %s", in, st->sig_label);
+            snprintf(out, cap, "%s", st->sig_label);
         else if (s == UI_CH_LIVE && st->live && st->main_w)
-            snprintf(out, cap, "Local input %d, %ux%u", in, st->main_w, st->main_h);
-        else if (s == UI_CH_NO_VIDEO) snprintf(out, cap, "Local input %d, no signal", in);
-        else snprintf(out, cap, "Local input %d", in);
+            snprintf(out, cap, "%ux%u", st->main_w, st->main_h);
+        else if (s == UI_CH_NO_VIDEO) snprintf(out, cap, "No signal");
+        else snprintf(out, cap, "Analog input");
         return;
     }
     slot_value(c, ch, "host", v, sizeof v);

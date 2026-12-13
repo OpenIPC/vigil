@@ -371,10 +371,10 @@
       if (!c.protocol) return '';
       if (c.protocol === 'capture') {
         // its signal as the decoder chip reports it, as the screen's list says it
-        const x = live(i), s = VG.sigStatus(x, x.status), n = 'Local input ' + ((c.channel || 0) + 1);
-        if (s === 'live' && x.signal === true && x.signal_label) return n + ', ' + x.signal_label;
-        if (s === 'live' && x.live && x.streams && x.streams[0]) return n + ', ' + x.streams[0].width + 'x' + x.streams[0].height;
-        return s === 'no_video' ? n + ', no signal' : n;
+        const x = live(i), s = VG.sigStatus(x, x.status);
+        if (s === 'live' && x.signal === true && x.signal_label) return x.signal_label;
+        if (s === 'live' && x.live && x.streams && x.streams[0]) return x.streams[0].width + 'x' + x.streams[0].height;
+        return s === 'no_video' ? 'No signal' : 'Analog input';
       }
       const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
       return host + (c.port ? ':' + c.port : '');
