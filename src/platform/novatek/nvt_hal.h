@@ -24,6 +24,10 @@ void nvt_ui_redraw(void);
 /* HDAL user-pool room the recorder's detection needs (nvt_detect.c), KiB:
  * 0 without the engine's device or the model. Asked before HDAL is up. */
 unsigned nvt_det_reserve_kb(void);
+/* pools_init: whether that room was set aside (detection is offered only then). */
+void nvt_det_reserved(int yes);
+/* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */
+void nvt_det_shutdown(void);
 void nvt_stale_sweep(void);
 
 #endif /* NVT_HAL_H */

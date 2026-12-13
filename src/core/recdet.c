@@ -39,6 +39,9 @@ typedef struct {
     int              rate;
     int              min_score;
     int              camera;        /* a camera is set up and enabled on it */
+    unsigned         cam_id;        /* which camera: its address's hash (a new one: replaced) */
+    int              replaced;
+    long long        idle_until;    /* no new picture at its last look: not before this (ms) */
     /* the stream, under g_lock */
     stream_tap_t    *tap;
     int              tap_sub;
@@ -167,15 +170,20 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
 static void taps_reconcile(void)
 {
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        /* before g_lock: the stream's lock is taken around a tap's callback,
+         * which takes g_lock */
+        int sub = stream_tap_exists(ch, 1) ? 1 : 0;
         pthread_mutex_lock(&g_lock);
         rch_t *c = &g_ch[ch];
         int want = c->camera && c->rate != RECDET_OFF && look_kinds();
-        int sub = stream_tap_exists(ch, 1) ? 1 : 0;
         stream_tap_t *old = NULL;
-        if (c->tap && (!want || c->tap_sub != sub)) {
+        /* another camera set on the channel: nothing of the last one's
+         * (queued, decoded) may be looked at as the new one's */
+        if (c->tap && (!want || c->tap_sub != sub || c->replaced)) {
             old = c->tap;
             c->tap = NULL;
         }
+        c->replaced = 0;
         int open_now = want && !c->tap && !old;
         if (!want) snprintf(c->why, sizeof c->why, "%s", !c->camera ? "no camera" : "off");
         pthread_mutex_unlock(&g_lock);
@@ -356,7 +364,7 @@ static void *worker(void *arg)
                 pthread_mutex_unlock(&g_lock);
                 c->credit = CREDIT_MAX;
             }
-            if (c->credit >= 1 && c->credit > best) {
+            if (c->credit >= 1 && c->credit > best && now >= c->idle_until) {
                 best = c->credit;
                 pick = ch;
                 pick_score = score;
@@ -380,9 +388,9 @@ static void *worker(void *arg)
         hal_det_result_t r;
         int rc = hal_det_look(pick, kinds, pick_score, &r);
         if (rc == 1) {
-            /* no new picture yet: owed still, but not before one comes */
-            struct timespec d = { 0, 10 * 1000 * 1000 };
-            nanosleep(&d, NULL);
+            /* no new picture yet: owed still, the others go first for a
+             * while (a camera whose pictures stopped holds up nobody) */
+            c->idle_until = now_ms() + 50;
             continue;
         }
         c->credit -= 1;
@@ -420,6 +428,13 @@ void recdet_apply(const vigil_config_t *c)
         const config_camera_t *k = ch < c->n_cameras ? &c->cameras[ch] : NULL;
         rch_t *r = &g_ch[ch];
         r->camera = k && k->addr.protocol[0] && k->enabled;
+        unsigned id = 2166136261u;          /* FNV-1a of where it is */
+        for (const char *t = k ? k->addr.protocol : ""; *t; ++t) id = (id ^ (unsigned char)*t) * 16777619u;
+        for (const char *t = k ? k->addr.host : ""; *t; ++t) id = (id ^ (unsigned char)*t) * 16777619u;
+        id = (id ^ (unsigned)(k ? k->addr.port : 0)) * 16777619u;
+        for (const char *t = k ? k->addr.path : ""; *t; ++t) id = (id ^ (unsigned char)*t) * 16777619u;
+        if (r->cam_id && id != r->cam_id) r->replaced = 1;
+        r->cam_id = id;
         r->rate = k ? recdet_rate_of(k->rec_detect) : RECDET_OFF;
         r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
     }

@@ -169,6 +169,7 @@
       let recSt = null;
       if (rec) {
         const r = await VG.api('GET', '/ai/recorder');
+        if (r.status === 403) { pane.appendChild(h('p.st-warn', '⚠ Seeing the recorder\'s detection needs the live permission.')); return; }
         recSt = r.ok ? r.data : null;
         if (!recSt || !(recSt.kinds || []).length) {
           pane.appendChild(h('p.muted', 'This recorder has no neural-network engine (or no detection model): it cannot look at the ' +
@@ -441,9 +442,13 @@
           // looking at it): every other field as read (passwords come back
           // *** and are kept).
           const now = await VG.get('/config/cameras');
+          // only the cameras changed here: another's edit since the page opened stays
+          const evWas = JSON.parse(evStored), rdWas = JSON.parse(rdStored);
           now.forEach((c, k) => {
-            if (evChanged && k < ev.length) c.events = ev[k];
-            if (rdChanged && k < rd.length) { c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; }
+            if (evChanged && k < ev.length && ev[k] !== evWas[k]) c.events = ev[k];
+            if (rdChanged && k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdWas[k])) {
+              c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1];
+            }
           });
           const r = await VG.api('PUT', '/config/cameras', now);
           if (!r.ok) { VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }

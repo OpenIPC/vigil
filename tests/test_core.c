@@ -4930,6 +4930,26 @@ static void test_cam_events(void)
     CHECK(ids[CAM_EV_SUBS] < 0, "at most CAM_EV_SUBS subscribers");
     for (int i = 0; i < CAM_EV_SUBS; ++i) cam_events_unsubscribe(ids[i]);
     cam_events_reset();
+
+    /* The recorder's own detection is held apart from the camera's: each
+     * gets its start edge (their alarm rules differ) while the other
+     * holds the type, and the type is held while either does. */
+    memset(&g_cev, 0, sizeof g_cev);
+    id = cam_events_subscribe(cev_cb, NULL);
+    cam_event_report_at(4, CH_EV_HUMAN, CAM_EV_START, CAM_EV_SRC_ONVIF, "People", t);
+    cam_event_report_at(4, CH_EV_HUMAN, CAM_EV_PULSE, CAM_EV_SRC_RECORDER, "person 70%", t + 1);
+    CHECK(g_cev.n == 2 && cev_is(0, 4, CH_EV_HUMAN, 1) && g_cev.ev[0].source == CAM_EV_SRC_ONVIF &&
+              cev_is(1, 4, CH_EV_HUMAN, 1) && g_cev.ev[1].source == CAM_EV_SRC_RECORDER,
+          "the recorder's start while the camera holds human (%d edges)", g_cev.n);
+    cam_event_report_at(4, CH_EV_HUMAN, CAM_EV_STOP, CAM_EV_SRC_ONVIF, NULL, t + 2);
+    CHECK(g_cev.n == 3 && cev_is(2, 4, CH_EV_HUMAN, 0) && g_cev.ev[2].source == CAM_EV_SRC_ONVIF &&
+              cam_events_held(4, t + 2) == CH_EV_HUMAN,
+          "the camera's stop: its edge, human still held by the recorder");
+    cam_events_tick(t + 1 + CHANNEL_EVENT_HOLD);
+    CHECK(g_cev.n == 4 && cev_is(3, 4, CH_EV_HUMAN, 0) && !cam_events_held(4, t + 1 + CHANNEL_EVENT_HOLD),
+          "the recorder's hold runs out: its stop, nothing held");
+    cam_events_unsubscribe(id);
+    cam_events_reset();
 }
 
 

@@ -232,12 +232,13 @@ typedef struct {
     const char        *field;
     const char *const *vals;
     const int         *idx;
+    const int         *was;         /* as the page read them: a camera left the same keeps what is there now */
 } cam_field_t;
 static int cam_fields_save(const cam_field_t *cf, int n_cf, int n);
 
 static int ev_modes_save(const int *mode, int n)
 {
-    cam_field_t f = { "events", k_ev_modes, mode };
+    cam_field_t f = { "events", k_ev_modes, mode, NULL };
     return cam_fields_save(&f, 1, n);
 }
 
@@ -267,7 +268,8 @@ static int cam_fields_save(const cam_field_t *cf, int n_cf, int n)
         for (int f = 0; f < nf; ++f) {
             ui_model()->get_value(sec, k, f, v[k * nf + f], VAL_MAX);
             for (int i = 0; i < n_cf && i < 4; ++i)
-                if (f == fi[i]) snprintf(v[k * nf + f], VAL_MAX, "%s", cf[i].vals[cf[i].idx[k] & EV_MODE]);
+                if (f == fi[i] && (!cf[i].was || cf[i].idx[k] != cf[i].was[k]))
+                    snprintf(v[k * nf + f], VAL_MAX, "%s", cf[i].vals[cf[i].idx[k] & EV_MODE]);
             p[k * nf + f] = v[k * nf + f];
         }
     }
@@ -1315,7 +1317,8 @@ static int rules_save_cb(void *st)
     if (rules_changed && rules_save(p->r, p->n, p->gen) < 0) return -1;
     if (ev_changed && ev_modes_save(p->ev, p->n_ev) < 0) return -1;
     if (rec_changed) {
-        cam_field_t f[2] = { { "rec_detect", k_rec_rates, p->rate }, { "rec_sensitivity", k_rec_sens, p->sens } };
+        cam_field_t f[2] = { { "rec_detect", k_rec_rates, p->rate, p->rate_stored },
+                             { "rec_sensitivity", k_rec_sens, p->sens, p->sens_stored } };
         if (cam_fields_save(f, 2, p->n_rate) < 0) return -1;
     }
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
