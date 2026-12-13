@@ -106,7 +106,10 @@ classes, such as plates, has nothing to tick.
 
 Where the board has OpenIPC/nvtnpu-models' face detector (YuNet,
 `yunet-160x160.nvtm`, found as every model is: [Models](#models)), Face is
-a fourth kind: a second stage on the people a look finds.
+a fourth kind: a second stage on the people a look finds. A model copied in
+while vigild runs is taken within a few seconds (the engine's abilities are
+asked again every 5 s); a file there that is not an NVTM v1 face model, or
+larger than its arena can account for, is refused without being read whole.
 
 - **What it looks at:** the top of each person's box, a square as wide as
   the person (at least a third and at most all of its height), from a

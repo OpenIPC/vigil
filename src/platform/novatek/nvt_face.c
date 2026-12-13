@@ -47,6 +47,9 @@
 #define FACE_US_DEFAULT 3600u                   /* a stage until measured: two persons, NUE2 and the CNN each */
 #define FACE_ARENA_MAX  (8u << 20)
 #define FACE_TAIL       512u                    /* the NUE2 list, past the arena */
+/* a file's most: its arena's contents and a relocation word per 4 bytes of
+ * it, the tensors' table and headers besides */
+#define FACE_FILE_MAX   (2ull * FACE_ARENA_MAX + (64u << 10))
 #define FACE_RESERVE_KB 2048u                   /* the arena (1.0 MB), the list, the crop */
 
 /* ---- the model: face_net_load, the shape of #88's nvt_net_load ---- */
@@ -91,11 +94,25 @@ static int face_net_load(const char *path, uint32_t tail, const char *who, fnet_
     memset(n, 0, sizeof *n);
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *m = len > 32 ? malloc((size_t)len) : NULL;
-    if (!m || fread(m, 1, (size_t)len, f) != (size_t)len) {
+    /* A plain file whose header is an NVTM v1's and whose length the arena
+     * can account for, before its length is allocated: whatever else lies
+     * in the models directory is refused without reading it all. */
+    struct stat st;
+    uint8_t hd[32];
+    if (fstat(fileno(f), &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 32 || fread(hd, 1, 32, f) != 32 ||
+        memcmp(hd, "NVTM", 4) || rd32(hd + 4) != 1) {
+        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
+        fclose(f);
+        return -1;
+    }
+    if (!rd32(hd + 8) || rd32(hd + 8) > FACE_ARENA_MAX || (unsigned long long)st.st_size > FACE_FILE_MAX) {
+        fprintf(stderr, "novatek: %s: %lld bytes, an arena of %u: refused\n", path, (long long)st.st_size, rd32(hd + 8));
+        fclose(f);
+        return -1;
+    }
+    long len = (long)st.st_size;
+    uint8_t *m = malloc((size_t)len);
+    if (!m || fseek(f, 0, SEEK_SET) != 0 || fread(m, 1, (size_t)len, f) != (size_t)len) {
         fclose(f);
         free(m);
         return -1;
@@ -525,7 +542,10 @@ int nvt_face_stage(int ch, const HD_VIDEO_FRAME *pic, const yolo_det_t *det, int
     long long t0 = now_us();
     g_shot.valid = 0;
     g_shot.ch = ch;
+    /* no frame this look (its mapping refused): none, not the last look's,
+     * whose buffer the scaler has written over since */
     if (frame) g_shot.frame = *frame;
+    else memset(&g_shot.frame, 0, sizeof g_shot.frame);
     for (int i = 0; i < HAL_DET_OBJS; ++i) g_shot.crop_of[i] = -1;
     int first = out->n, ran = 0;
     for (int p = 0; p < np; ++p) {
