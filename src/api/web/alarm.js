@@ -213,10 +213,11 @@
       // the engine: its use now (the bar), where the settings put it (the mark)
       let barFill = null, barMark = null, barText = null, nowText = null, timer = 0;
       if (rec) {
-        barFill = h('div', { style: 'height:100%;width:0;border-radius:4px' });
-        barMark = h('div', { style: 'position:absolute;top:0;height:100%;width:2px;background:var(--vg-color-text)' });
+        barFill = h('div', { style: { height: '100%', width: '0', borderRadius: '4px' } });
+        barMark = h('div', { style: { position: 'absolute', top: '0', height: '100%', width: '2px', background: 'var(--vg-color-text)' } });
         barText = h('p');
-        pane.appendChild(h('div.card', h('div', { style: 'position:relative;height:14px;border-radius:4px;background:var(--vg-color-panel2);overflow:hidden' },
+        pane.appendChild(h('div.card', h('div', { style: { position: 'relative', height: '14px', borderRadius: '4px',
+          background: 'var(--vg-color-panel2)', overflow: 'hidden' } },
           barFill, barMark), barText));
       }
       pane.appendChild(head);
