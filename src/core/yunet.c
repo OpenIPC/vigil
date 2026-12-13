@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* yunet.c — YuNet's decode and NMS, the head crop (yunet.h). */
+/* yunet.c — YuNet's decode and NMS, the head crop (yunet.h).
+ *
+ * The decode (sigmoids, the priors' grid, the box and landmark offsets),
+ * the score as sqrt(cls * obj) and the NMS follow OpenCV's FaceDetectorYN
+ * (modules/objdetect/src/face_detect.cpp, YuNet, MIT) and OpenIPC/
+ * nvtnpu-models' reference decode (scripts/yunet_eval.py), written anew
+ * here for the models' int16 maps. */
 #include "yunet.h"
 
 #include <math.h>
