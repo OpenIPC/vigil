@@ -225,7 +225,8 @@ names where there is no manifest).
 Alarm > Recorder events, Plate models (and the web interface's same
 section) lists the sets installed in every directory looked in, which one
 is in use, and the sets in the repository's releases (GitHub's API: each
-asset's size and sha256, and the set manifests among them; a set with a
+asset's size and sha256, and the set manifests among them, each read only
+when its bytes are the release's sha256; a set with a
 file whose sha256 neither the release nor its manifest gives is not
 offered). Download fetches the chosen set into `models.path`, or the
 disk's `vigil-models` (made then: looking at the page makes nothing):

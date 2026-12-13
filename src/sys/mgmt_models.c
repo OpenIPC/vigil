@@ -212,6 +212,20 @@ static char *slurp(const char *rel, size_t *len)
     return b;
 }
 
+static int sha256_buf(const void *b, size_t n, char out[65])
+{
+    mbedtls_sha256_context c;
+    unsigned char h[32];
+    mbedtls_sha256_init(&c);
+    int rc = sha256_starts(&c, 0);
+    if (!rc) rc = sha256_update(&c, b, n);
+    if (!rc) rc = sha256_finish(&c, h);
+    mbedtls_sha256_free(&c);
+    if (rc) return -1;
+    for (int i = 0; i < 32; ++i) snprintf(out + 2 * i, 3, "%02x", h[i]);
+    return 0;
+}
+
 /* ---- the catalogue -------------------------------------------------------------------------- */
 
 /* The catalogue into *n offers. 0, or -1 with `err`. */
@@ -256,6 +270,14 @@ static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
                 continue;
             }
             char *m = slurp(man, &len);
+            /* the manifest decides the set's files and some of their
+             * hashes: only as the release's digest has it */
+            char sha[65];
+            if (m && (!r[i].a[idx[k]].sha256[0] || sha256_buf(m, len, sha) < 0 || strcmp(sha, r[i].a[idx[k]].sha256))) {
+                vg_log("models: %s %s: not the release's sha256, left out", r[i].tag, r[i].a[idx[k]].name);
+                free(m);
+                continue;
+            }
             if (m && models_offer_from(&r[i], idx[k], m, len, &offers[*n]) == 0) ++*n;
             free(m);
         }
