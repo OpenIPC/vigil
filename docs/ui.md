@@ -144,6 +144,33 @@ as if live, and the tile says why until the next picture comes:
 | `live`, but no decoder free | No decoder |
 | `empty`: no camera in this slot | a small "+" |
 
+An **analog input** (`protocol: capture`, CAM1..) never connects: a
+camera's signal is on it or not, as its decoder chip says
+(`hal_cap_status`, read about once a second, the status' `signal`). With
+a signal the tile says nothing over the picture, whatever its encoder does
+(the capture starting, "waiting for video", "no video for 5 s"); without
+one it says **No video**. Where the platform cannot tell (no chip status),
+the picture arriving says: live, nothing; otherwise No video. Disabled and
+an error ("no capture input") are said as for any channel.
+
+When an input's signal comes (a camera turned on or plugged in), its
+format changes, or the channel starts with a signal already there, the
+middle of its tile names the format for 3 s, white and outlined like the
+name: the picture's class as the Mode's table names it, then the kind of
+signal as the name's plate says it, `1080P (AHD)`, `720P (TVI)`,
+`960H (CVBS)`, `5MP (AHD)` (the rate and PAL/NTSC left out: the class and
+the kind are what tell one camera from another, and the label stays short
+in a small tile). It goes at once rather than fading (a translucent text
+over a colour-keyed hole would show the key), at once too if the signal
+goes, and gives way to any state the middle has to say. The core gives
+each such moment a number (`channel_status_t.signal_seq`); the live view
+watches every channel's, so a camera plugged in while its tile is on
+another page is not named later when that page comes up.
+
+![An analog input without a signal](../tests/ui/live_analog_no_signal.png)
+![A camera plugged in: its format a moment](../tests/ui/live_analog_format.png)
+![Another format](../tests/ui/live_analog_format_change.png)
+
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
 tile) opens the Channels page as the context menu's Channels opens it
@@ -1044,11 +1071,18 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
 The Channels page lists an analog input as "Local input k" with the
-picture's size while it is live ("Local input 2, 1280x720"), or "no
-signal" while the board's decoder chip reports video loss on the input
-(`hal_cap_status`, read about once a second; the channel's status is then
-no video, and its live tile says so); its address cannot be edited or
-deleted there: the Mode owns it.
+format its decoder chip detects while a camera's signal is on it ("Local
+input 2, 1080P (AHD)"; the picture's size, "1280x720", where the chip
+does not say), or "no signal" while the chip reports video loss on the
+input (`hal_cap_status`, read about once a second; the channel's status is
+then no video, and its live tile says so), kept up to date while the page
+is open; its address cannot be edited or deleted there: the Mode owns it.
+Its State, like the live tile's, follows the signal and never says
+Connecting: Live with a signal (even before its encoder's first frame), No
+video without one (`ui_chan_signal_status`, the same rule for the live
+view, Channels, Bitrate and Channel info).
+
+![Channels: CAM2 an analog input with a signal](../tests/ui/channels_analog.png)
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
@@ -1097,7 +1131,12 @@ has no P2P service).
 resolution, its state (Connected, Connecting, Offline, the error), and
 what its streams bring in together (the core's 2 s average, refreshed
 every 2 s), with the Total under the table, and Channel info (each
-channel's stream, codec, FPS, recording and events).
+channel's stream, codec, FPS, recording and events). An analog input's
+state there follows its signal as on its tile (Connected or Live with
+one, No video without, never Connecting), and Channel info's Resolution
+is the format its chip detects ("1080P (AHD)").
+
+![Channel info: CAM2 an analog input, its format](../tests/ui/channel_info_analog.png)
 
 ![Operation, Bitrate](../tests/ui/operation_bitrate.png)
 

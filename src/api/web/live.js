@@ -20,6 +20,11 @@
     auth: 'The camera refused the user or the password', codec: 'Neither H.264 nor H.265', live: '',
   };
   const LAYOUTS = [1, 4, 9, 16];
+  // An analog input's format, a moment in the middle of its tile when its
+  // signal comes or its format changes (the status' signal_seq moves), as
+  // on the recorder's screen; per camera, kept across visits to the page.
+  const FMT_SHOW_MS = 3000;
+  const fmtSeen = {};
   const LAG_MAX = 1.0;        // s behind the newest picture before jumping to it
   const LAG_AIM = 0.15;       // where it jumps to
   const KEEP = 6;             // s of video kept behind the playhead
@@ -490,6 +495,14 @@
 
     function chan(cam) { return channels()[cam - 1] || { camera: cam, status: 'empty', name: '' }; }
     function wanted(c) { return c.status !== 'empty' && c.status !== 'disabled'; }
+    // An analog input never connects (the screen's analog_state, ui_live.c):
+    // a camera's signal on it, nothing over its picture (1: 'No video', 0:
+    // nothing); where the platform cannot tell, its video arriving says.
+    // -1: not for this rule (an IP camera; disabled, an error).
+    function analogState(c) {
+      if (c.kind !== 'analog' || ['connecting', 'no_video', 'live'].indexOf(c.status) < 0) return -1;
+      return VG.sigStatus(c, c.status) === 'no_video' ? 1 : 0;
+    }
 
     const TOUCH_SHOW_MS = 4000;
     const coarse = matchMedia('(hover: none) and (pointer: coarse)');
@@ -497,7 +510,7 @@
       const video = h('video', { muted: true, autoplay: true, playsInline: true });
       video.muted = true;
       const t = {
-        cam, video, name: h('div.name'), icons: h('div.icons'), msg: h('div.msg'), info: h('div.info'),
+        cam, video, name: h('div.name'), icons: h('div.icons'), msg: h('div.msg'), fmt: h('div.fmt.hidden'), info: h('div.info'),
         stream: big ? 'main' : 'sub', playing: false, why: '',
       };
       const fs = h('button', { title: 'Full screen', on: { click: (e) => { e.stopPropagation(); fullscreen(cam); } } }, icon('full'));
@@ -518,7 +531,7 @@
       t.sig = h('select.sig.hidden', { title: 'The kind of signal this input takes' });
       t.add = VG.can('cameras') ? h('button.add.hidden', { type: 'button', title: 'Add camera', on: { click: (e) => {
         e.stopPropagation(); VG.go('#/settings/camera/channels/add/' + cam); } } }, icon('plus'), ' Add camera') : null;
-      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, h('div.nameline', t.name, t.sig), t.icons, t.info, t.talkBar, t.add,
+      t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.fmt, h('div.nameline', t.name, t.sig), t.icons, t.info, t.talkBar, t.add,
         h('div.btns', au, t.mic, pz, qp, sn, en, fs));
       t.el.addEventListener('contextmenu', (e) => { e.preventDefault(); ctxMenu(e, t); });
       t.au = au;
@@ -571,18 +584,39 @@
       if (t.add) t.add.classList.toggle('hidden', c.status !== 'empty' || c.kind === 'analog');
       sigPlate(t, c);
       let m = '';
+      const an = analogState(c);
       if (!wanted(c)) m = STATES[c.status];
       else if (t.why) m = t.why;
+      else if (an >= 0) m = an ? STATES.no_video : '';
       else if (c.status !== 'live' && !t.playing) m = c.status === 'error' ? c.state : (STATES[c.status] || c.state || '');
       else if (!t.playing) m = liveMsg;
       t.msg.textContent = m;
       t.msg.classList.toggle('hidden', !m);
       // as the screen colours it: on the way orange, lost red
-      t.msg.classList.toggle('warn', !t.why && c.status === 'connecting');
-      t.msg.classList.toggle('bad', !t.why && (c.status === 'error' || c.status === 'offline' || c.status === 'no_video' || c.status === 'auth'));
+      t.msg.classList.toggle('warn', !t.why && an < 0 && c.status === 'connecting');
+      t.msg.classList.toggle('bad', !t.why && (an === 1 || (an < 0 && (c.status === 'error' || c.status === 'offline' ||
+        c.status === 'no_video' || c.status === 'auth'))));
+      fmtPaint(t, c, !!m);
       // the software decoder's canvas, when it plays, in the video's place
       t.video.classList.toggle('hidden', !wanted(c) || !!t.player.soft);
       if (t.player.canvas) t.player.canvas.classList.toggle('hidden', !wanted(c));
+    }
+
+    // The format's moment (FMT_SHOW_MS), while the tile says nothing else.
+    function fmtPaint(t, c, said) {
+      const f = fmtSeen[t.cam] || (fmtSeen[t.cam] = { seq: 0, on: false, at: 0 });
+      const seq = c.signal_seq || 0;
+      if (seq !== f.seq) {
+        f.seq = seq;
+        f.on = c.kind === 'analog' && c.signal === true && !!c.signal_label;
+        f.at = Date.now();
+      }
+      const left = FMT_SHOW_MS - (Date.now() - f.at);
+      const on = f.on && c.signal === true && left > 0 && !said;
+      t.fmt.textContent = on ? c.signal_label : '';
+      t.fmt.classList.toggle('hidden', !on);
+      clearTimeout(t.fmtT);
+      if (on) t.fmtT = setTimeout(() => paint(t), left + 20);
     }
 
     // The tile's microphone: held, it talks while held; a short click

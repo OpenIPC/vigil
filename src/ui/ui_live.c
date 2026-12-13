@@ -161,6 +161,7 @@ typedef struct {
     lv_obj_t   *icons, *rec;           /* a corner: REC, then the events */
     lv_obj_t   *ev[N_EVENT_ICONS];
     lv_obj_t   *mid, *mid_l1, *mid_l2; /* centre: the state when there is no picture, outlined */
+    lv_obj_t   *fmt;                   /* centre: an analog input's format a moment (fmt_update) */
     lv_obj_t   *add, *add_caption;     /* centre: a small "+" on an empty slot */
     lv_obj_t   *flash;
     lv_timer_t *flash_timer;
@@ -385,6 +386,46 @@ static void show(lv_obj_t *o, int on)
 {
     if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* An analog input never connects: a camera's signal is on it, and the
+ * tile says nothing over its picture, or none is, "No video" (the
+ * capture starting, or its encoder late with a frame, is neither).
+ * Where the platform cannot tell, the picture arriving says. 1: "No
+ * video", 0: nothing, -1: not for this rule (an IP channel; disabled, an
+ * error). */
+static int analog_state(const ui_chan_t *st)
+{
+    if (!ui_chan_by_signal(st, st->status)) return -1;
+    return ui_chan_signal_status(st, st->status) == UI_CH_NO_VIDEO;
+}
+
+/* An analog input's format in the middle of its tile for FMT_SHOW_MS when
+ * its signal comes (a camera turned on or plugged in), its format
+ * changes, or the channel starts with one there: a new sig_seq. Watched
+ * for every channel, on screen or not, so one that changed off screen is
+ * not named when it comes into view later. Then gone at once, not faded:
+ * a translucent text over a colour-keyed hole would show the key. */
+#define FMT_SHOW_MS 3000
+static struct {
+    unsigned seen;                      /* the sig_seq looked at */
+    int      on;                        /* ... was a signal's, with a label */
+    uint32_t at;
+} g_fmt[UI_MAX_CHANNELS];
+
+static void fmt_watch(int ch)
+{
+    const ui_chan_t *st = ui_channel(ch);
+    if (st->sig_seq == g_fmt[ch].seen) return;
+    g_fmt[ch].seen = st->sig_seq;
+    g_fmt[ch].on = st->signal == UI_SIGNAL_ON && st->sig_label[0] && st->analog;
+    g_fmt[ch].at = lv_tick_get();
+}
+
+static int fmt_due(int ch)
+{
+    const ui_chan_t *st = ui_channel(ch);
+    return g_fmt[ch].on && lv_tick_elaps(g_fmt[ch].at) < FMT_SHOW_MS && st->signal == UI_SIGNAL_ON;
 }
 
 /* What the centre says when there is no picture. */
@@ -782,6 +823,17 @@ static void sig_create(cell_t *c, lv_obj_t *tile, const lv_font_t *f)
     lv_obj_add_flag(c->sig, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* The format's moment on tile `c`, while the centre has nothing else to
+ * say (its state goes first) and no recording plays in it. */
+static void fmt_update(cell_t *c)
+{
+    if (!c->fmt) return;
+    int on = c->ch >= 0 && c->ch != L.quick_ch && fmt_due(c->ch) && lv_obj_has_flag(c->mid, LV_OBJ_FLAG_HIDDEN);
+    if (on) ui_outlined_set_text(c->fmt, ui_channel(c->ch)->sig_label);
+    if (on == !lv_obj_has_flag(c->fmt, LV_OBJ_FLAG_HIDDEN)) return;   /* no redraw */
+    show(c->fmt, on);
+}
+
 static void cell_update(cell_t *c)
 {
     if (c->ch < 0) {                    /* past the platform's channels */
@@ -792,9 +844,11 @@ static void cell_update(cell_t *c)
         show(c->add, 0);
         show(c->alert, 0);
         if (c->bar) show(c->bar, 0);
+        if (c->fmt) show(c->fmt, 0);
         return;
     }
     const ui_chan_t *st = ui_channel(c->ch);
+    fmt_watch(c->ch);
     char buf[64];
     ui_chan_title(c->ch, buf, sizeof buf);
     int empty = st->status == UI_CH_EMPTY;
@@ -819,18 +873,21 @@ static void cell_update(cell_t *c)
     show(c->add, empty);
     if (!empty) show(c->add_caption, 0);
     toolbar_update(c);
+    int an = analog_state(st);
     /* Playing back in the tile: the recording's state is on its bar. */
-    if (empty || c->ch == L.quick_ch || (st->status == UI_CH_LIVE && !st->no_decoder)) {
+    if (empty || c->ch == L.quick_ch || (st->status == UI_CH_LIVE && !st->no_decoder) || an == 0) {
         show(c->mid, 0);
+        fmt_update(c);
         return;
     }
-    lv_color_t col;
-    const char *detail;
-    ui_outlined_set_text(c->mid_l1, status_text(st, &col, &detail));
+    lv_color_t col = UI_C(BAD);
+    const char *detail = "";
+    ui_outlined_set_text(c->mid_l1, an == 1 ? TR(S_ST_NO_VIDEO) : status_text(st, &col, &detail));
     ui_outlined_set_color(c->mid_l1, col);
     ui_outlined_set_text(c->mid_l2, detail);
     show(c->mid_l2, *detail && !c->tiny);
     show(c->mid, 1);
+    fmt_update(c);
 }
 
 static void cell_observer_cb(lv_observer_t *o, lv_subject_t *s)
@@ -1177,6 +1234,13 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
     lv_obj_set_style_max_width(c->mid_l2, g->w - 4 * VG_SPACE_LG, 0);
     lv_obj_set_style_text_align(c->mid_l2, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(c->mid_l2, LV_LABEL_LONG_WRAP);
+    /* An analog input's format, where the state would be (never both);
+     * on every channel's tile, as a Mode may make any analog. */
+    if (c->ch >= 0) {
+        c->fmt = ui_outlined(o, c->tiny ? VG_FONT_SM_LV : small ? VG_FONT_MD_LV : VG_FONT_LG_LV, VG_COLOR_TEXT);
+        lv_obj_center(c->fmt);
+        lv_obj_add_flag(c->fmt, LV_OBJ_FLAG_HIDDEN);
+    }
 
     /* An empty slot: a small "+" that adds a camera on this channel, with
      * "Add camera" under it while it is hovered or its tile focused. */
@@ -1750,6 +1814,8 @@ static void nav_poll_cb(lv_timer_t *t)
     lv_point_t p;
     arrows_poll();
     hover_poll();
+    for (int i = 0; i < n_channels(); ++i) fmt_watch(i);
+    for (int i = 0; i < L.n_cells; ++i) fmt_update(&L.cells[i]);
     if (lv_screen_active() != L.scr) return;
     /* The signal kinds the chips found come and go without the channel's
      * state moving: their plates once a second. */

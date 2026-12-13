@@ -39,6 +39,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "analog.h"
 #include "aspect.h"
 #include "au_norm.h"
 #include "audio_fmt.h"
@@ -143,6 +144,9 @@ struct channel {
     uint64_t        quota_bytes;
     time_t          quota_age;
     int             self_displayed; /* the platform shows its source (local capture) */
+    /* The format whose signal_seq was given (sig_note), "" none since the
+     * input's signal went; the main session's thread's, under lock. */
+    char            sig_named[24];
     /* Recorded into the pool (rec_store.h): every camera, a board's own
      * inputs too (their encoders' access units, as a camera's). */
     int             store;
@@ -228,6 +232,8 @@ static atomic_int      g_aspect;    /* display.video_aspect: a vg_aspect_t */
 /* Decoders closed so far: a channel that could not get one (memory, the
  * decoder's channels) tries again as soon as another lets its go. */
 static atomic_uint     g_dec_frees;
+/* The last channel_status_t.signal_seq given, any channel's. */
+static atomic_uint     g_sig_seq;
 /* HAL channels lent to playback (channels_lend): bit i, channel i's
  * decoder and tile are not the live view's. Changed under every lent
  * channel's dec_lock, so a session holding it sees it stable. */
@@ -283,6 +289,29 @@ static void set_state(sess_t *s, int live, ch_state_t status, const char *fmt, .
 static ch_state_t sess_status(const sess_t *s)
 {
     return s->status == CH_LIVE && !s->live ? CH_NO_VIDEO : s->status;
+}
+
+/* A local input's signal as its source's poll said it (the main
+ * session's): into the status, with a new signal_seq when a signal with
+ * a format comes or the format changes. Kept across the session's
+ * reconnections: an encoder that stalls is not a camera plugged in. */
+static void sig_note(channel_t *c, const source_t *src)
+{
+    int sig = !src->signal_known ? CH_SIG_UNKNOWN : src->no_signal ? CH_SIG_NONE : CH_SIG_ON;
+    const char *fmt = sig == CH_SIG_ON ? src->signal : "";
+    pthread_mutex_lock(c->lock);
+    c->st.signal = sig;
+    if (strcmp(c->st.signal_format, fmt)) {
+        snprintf(c->st.signal_format, sizeof c->st.signal_format, "%s", fmt);
+        analog_format_label(fmt, c->st.signal_label, sizeof c->st.signal_label);
+    }
+    if (sig == CH_SIG_NONE) {
+        c->sig_named[0] = 0;
+    } else if (sig == CH_SIG_ON && fmt[0] && strcmp(c->sig_named, fmt)) {
+        snprintf(c->sig_named, sizeof c->sig_named, "%s", fmt);
+        c->st.signal_seq = atomic_fetch_add(&g_sig_seq, 1) + 1;
+    }
+    pthread_mutex_unlock(c->lock);
 }
 
 static const char *view_name(int v) { return v == S_SUB ? "sub" : v == S_MAIN ? "main" : ""; }
@@ -1179,6 +1208,7 @@ static void *sess_thread(void *arg)
             health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             time_t now = time(NULL);
+            if (main && c->self_displayed) sig_note(c, s->src);
             if (s->src->title[0] && !s->title_taken) take_title(s);
             if (atomic_exchange(&s->kick, 0)) {
                 /* A stream whose codec or size changed may not say so in

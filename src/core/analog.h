@@ -15,6 +15,7 @@
 #ifndef VIGIL_ANALOG_H
 #define VIGIL_ANALOG_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "hal_analog.h"
@@ -77,6 +78,13 @@ int analog_signal_now(int in);
 /* Input `in`'s kind (HAL_SIG_*), to be given (the chip set up again for
  * it). OK, EOFF or EINVAL; never EBUSY. */
 int analog_signal_set(int in, int sig);
+/* A decoder chip's detected format (hal_cap_status_t.format: "AHD
+ * 1080P25", "CVBS PAL 960H", "TVI 5M12.5") for people: its picture class
+ * as the Mode's table names it, then its signal kind as the tile's plate
+ * does, "1080P (AHD)", "960H (CVBS)", "5MP (TVI)"; the rate and the
+ * colour system left out. A format of no known kind is given as it is;
+ * "" for "". `out` is always terminated. */
+void analog_format_label(const char *format, char *out, size_t cap);
 /* Input `in`'s picture adjustment, to be given (only the last of each
  * counts). OK, EOFF or EINVAL; never EBUSY. */
 int analog_pic_set(int in, int which, int value);

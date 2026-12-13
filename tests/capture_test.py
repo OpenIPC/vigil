@@ -11,7 +11,9 @@ the inputs recorded into the pool like a camera, CAM1's sub-stream too
 (record_sub), each playing back with ffprobe; the input's snapshot
 (/snapshot.jpg: the platform's JPEG, X-Vigil-Source input); video loss on
 input 2 (the decoder chip's, faked by VIGIL_GENERIC_SIGNAL) shown as "no
-signal" in the channel's status and back.
+signal" in the channel's status and back; the format the chip detects
+(`signal_label`, for the tile's moment) and `signal_seq` moving when it
+changes or the signal comes back, not while it stays.
 """
 import json
 import os
@@ -52,7 +54,7 @@ def run(vigild, data, here, tmp, procs):
     cfg = os.path.join(tmp, "vigil.yaml")
     sig = os.path.join(tmp, "signal")
     with open(sig, "w") as f:
-        f.write("11\n")
+        f.write("11\n\nAHD 1080P25\n")
     with open(cfg, "w") as f:
         f.write("mode:\n  analog: 2\n  analog_format: \"720p\"\n  ip: 1\n  ip_format: \"1080p\"\n"
                 "cameras:\n"
@@ -95,6 +97,13 @@ def run(vigild, data, here, tmp, procs):
           "CAM1: an analog channel, the input's detected format as its main stream's state, 640x360 (%s)" %
           main.get("state"))
 
+    check(ch and ch[0].get("signal") is True and ch[0].get("signal_label") == "test input" and
+          ch[1].get("signal_format") == "AHD 1080P25" and ch[1].get("signal_label") == "1080P (AHD)" and
+          ch[1].get("signal_seq", 0) > 0 and ch[2].get("signal") is None,
+          "the inputs' signal and format, none for the IP camera (%s)" %
+          [(c.get("signal"), c.get("signal_label"), c.get("signal_seq")) for c in ch[:3]])
+    seq0 = ch[1].get("signal_seq", 0) if len(ch) > 1 else 0
+
     def recording():
         c = channels()
         return len(c) >= 3 and c[0]["recording"] and c[0].get("sub_recording") and c[1]["recording"] and \
@@ -111,23 +120,35 @@ def run(vigild, data, here, tmp, procs):
     st, h, _ = api.call("GET", "/api/v1/channels/1/snapshot.jpg?source=nvr")
     check(st == 503, "source=nvr: no tile on this platform (%d)" % st)
 
-    # ---- video loss on input 2, and back
+    # ---- another format on input 2, then video loss, and back
+    c = channels()
+    check(len(c) > 1 and c[1].get("signal_seq") == seq0, "the same format: the same signal_seq")
+    with open(sig, "w") as f:
+        f.write("11\n\nTVI 720P30\n")
+
+    def changed():
+        c = channels()
+        return len(c) > 1 and c[1].get("signal_label") == "720P (TVI)" and c[1].get("signal_seq", 0) > seq0
+    check(wait_for(changed, 8), "a new format on input 2: named, signal_seq moved")
+    seq1 = channels()[1].get("signal_seq", 0)
     with open(sig, "w") as f:
         f.write("10\n")
 
     def lost():
         c = channels()
-        return len(c) >= 2 and c[1].get("status") == "no_video" and c[1].get("state") == "no signal"
+        return len(c) >= 2 and c[1].get("status") == "no_video" and c[1].get("state") == "no signal" and \
+            c[1].get("signal") is False and c[1].get("signal_label") == ""
     check(wait_for(lost, 8), "input 2 without a camera: CAM2 'no signal' (%s)" %
           ({k: channels()[1].get(k) for k in ("status", "state")} if len(channels()) > 1 else "-"))
     c = channels()
     check(c and c[0].get("status") == "live", "CAM1 still live")
     with open(sig, "w") as f:
-        f.write("11\n")
+        f.write("11\n\nTVI 720P30\n")
 
     def back():
         c = channels()
-        return len(c) >= 2 and c[1].get("status") == "live"
+        return len(c) >= 2 and c[1].get("status") == "live" and c[1].get("signal") is True and \
+            c[1].get("signal_seq", 0) > seq1
     check(wait_for(back, 8), "a camera back on input 2: CAM2 live again")
 
     # ---- what was recorded plays

@@ -696,6 +696,23 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.pane button')].find(b => /Channel info/.test(b.textContent)).click()")
         check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Events')", 10),
               "browser: ... Channel info's table")
+        # An analog input there, as the screen says it (ui_chan_signal_status):
+        # never "Connecting"; its signal says Live, with the format the chip
+        # detects as its resolution, or No video. CAM1 made one in /status.
+        c.js("(() => { const api = VG.api; VG.apiReal = api; window.sigFake = true;"
+             " VG.api = async (m, p, b) => { const r = await api(m, p, b);"
+             " if (p === '/status' && r.ok && (r.data.channels || [])[0]) Object.assign(r.data.channels[0], { kind: 'analog',"
+             " running: true, status: 'connecting', state: 'waiting for video', live: false,"
+             " main: { status: 'connecting', state: 'waiting for video' }, signal: window.sigFake,"
+             " signal_label: window.sigFake ? '1080P (AHD)' : '' }); return r; }; })()")
+        ci_row = ("(() => { const t = [...document.querySelectorAll('.pane table')].pop();"
+                  " const r = t && t.querySelector('tbody tr'); return r ? [...r.children].map(e => e.textContent) : []; })()")
+        check(c.wait("(() => { const v = %s; return v[2] === 'Live' && v[5] === '1080P (AHD)' && v[7] === 'Live'; })()" % ci_row, 10),
+              "browser: Channel info, an analog input with a signal: Live, its format (%s)" % c.js(ci_row))
+        c.js("window.sigFake = false")
+        check(c.wait("(() => { const v = %s; return v[2] === 'No video' && v[5] === '-' && v[7] === 'No video'; })()" % ci_row, 10),
+              "browser: ... without a signal: No video, never Connecting (%s)" % c.js(ci_row))
+        c.js("VG.api = VG.apiReal")
         c.js("location.hash = '#/settings/system/zero'")
         check(c.wait("[...document.querySelectorAll('.pane h4')].map(e => e.textContent).join() === 'Web interface,Video stream' &&"
                      " !document.querySelector('.row[data-path=\"web.listen\"]')", 10),

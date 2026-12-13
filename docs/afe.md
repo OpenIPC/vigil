@@ -457,7 +457,9 @@ datasheet was at hand.
     common values, the "3M RT and up" picture set (banks 0x0A/0x0B 0x00-0x1F),
     auto detection (bank 0x13 0x30/0x31/0x32 bits, 0x40-0x4F), the no-video
     mode, the background colour (DATA_OUT_MODE 0xF), and
-    `nvp6158_set_colorpattern`'s 0:0x78/0x79.
+    `nvp6158_set_colorpattern`'s 0:0x78/0x79, set to 0x88 (black, as the
+    other Nextchip inits have it) instead of the driver's 0xAA colour bars,
+    so an input without a camera is a black tile under "No video".
   - Each format is `nvp6158_set_chnmode`: `set_chn_commonvalue` (0x54
     FLD_INV, 5+ch 0x69/0xB8, YC merge off), `onvideo_set` (5+ch 0x50 0xC6;
     an AFE power-down pulse for AHD/CVI 720P30), `new_format_set` (bank
@@ -1125,7 +1127,7 @@ are in the drivers but not driven here.
   bank 0x13 detection limits, 9:0x96+0x20ch), the auto-detection set-up
   (13:0x30 0x7F, 0x70 0xF0...), then each channel's no-video mode
   (hide_ch, `nvp6168_video_input_no_video_set`, YC merge off) and the
-  colour pattern's 0:0x78/0x79. A format is `nvp6168_set_chnmode`:
+  colour pattern's 0:0x78/0x79 (0x88, black, as on the NVP6158C). A format is `nvp6168_set_chnmode`:
   `nvp6158_set_chn_commonvalue` (FLD_INV, 5+ch 0x69/0xB8, YC merge on for
   the driver's "over 3M RT" list, `nvp6168_video_input_onvideo_set`), the
   6168 EQ table at distance 0 through the shared

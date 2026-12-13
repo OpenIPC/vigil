@@ -88,7 +88,9 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
  * part (nvp6158_common_init, the NVP6168 block, the auto-detect set-up),
  * then each channel to the no-video mode: hide_ch, no_video_set and
  * set_chn_ycmerge(ch, 0) (1:0xED bit ch, 5+ch 0x69 bit 4:
- * nvp6158_video.c:931-949); and the colour pattern's 0:0x78/0x79. The
+ * nvp6158_video.c:931-949); and the colour pattern's 0:0x78/0x79: 0x88,
+ * black, the other Nextchip inits' value, not the driver's 0xAA colour
+ * bars, which showed through an empty input's "No video" tile. The
  * driver's own port modes after it are afe_set_port's. */
 static int detect_mode(afe_dev_t *d, int ch)
 {
@@ -103,7 +105,7 @@ static int init(afe_dev_t *d)
 {
     int rc = NVP_RUN(d, 0, nvp6168_seq_init);
     for (int ch = 0; !rc && ch < 4; ++ch) rc = detect_mode(d, ch);
-    if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0xAA))) rc = nvp_wr(d, 0, 0x79, 0xAA);
+    if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0x88))) rc = nvp_wr(d, 0, 0x79, 0x88);
     /* 0:0x54 bit 0 on: with it clear no port of an NVP6168C sent anything
      * a capture took (an AHB8008R-LME-NVT); set, not left to its reset
      * value */

@@ -76,7 +76,20 @@ typedef struct {
     unsigned main_fps, sub_fps;             /* ... its rate (2 s average) */
     char     main_codec[8], sub_codec[8];   /* ... "H.264", "H.265"; "" not known */
     char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
+    /* An analog input's camera signal (its decoder chip's), UI_SIGNAL_*:
+     * the tile says "No video" or nothing by it, never "Connecting". The
+     * format detected for people ("1080P (AHD)"), "" not known; sig_seq
+     * moves whenever a signal comes or its format changes (and at the
+     * channel's first look at one): the tile names the format a moment. */
+    int      signal;
+    char     sig_label[24];
+    unsigned sig_seq;
+    int      analog;            /* an analog input (ui_app.c fills it from chan_analog) */
 } ui_chan_t;
+
+/* ui_chan_t.signal (the core's CH_SIG_*): not known (an IP channel, or the
+ * platform cannot tell), no camera's signal, a signal. */
+enum { UI_SIGNAL_UNKNOWN = 0, UI_SIGNAL_NONE, UI_SIGNAL_ON };
 
 typedef struct {
     int    ch;                  /* 1-based; 0 = system */

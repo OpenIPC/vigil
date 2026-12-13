@@ -87,6 +87,10 @@ _Static_assert((unsigned)UI_EV_MOTION == (unsigned)CH_EV_MOTION && (unsigned)UI_
                    (unsigned)UI_EV_ANIMAL == (unsigned)CH_EV_ANIMAL && (int)UI_EV_N == (int)CH_EV_TYPES,
                "UI_EV_* are CH_EV_*");
 
+_Static_assert((int)UI_SIGNAL_UNKNOWN == (int)CH_SIG_UNKNOWN && (int)UI_SIGNAL_NONE == (int)CH_SIG_NONE &&
+                   (int)UI_SIGNAL_ON == (int)CH_SIG_ON,
+               "UI_SIGNAL_* are CH_SIG_*");
+
 static void chan_status(int idx, ui_chan_t *st)
 {
     channel_status_t cs;
@@ -121,6 +125,9 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->main_codec, sizeof st->main_codec, "%s", cs.streams[0].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[0].codec));
     snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
+    st->signal = cs.signal;
+    snprintf(st->sig_label, sizeof st->sig_label, "%s", cs.signal_label);
+    st->sig_seq = cs.signal_seq;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)
         snprintf(st->audio, sizeof st->audio, "%s %u kHz", audio_codec_name(cs.audio.codec),

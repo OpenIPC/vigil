@@ -598,6 +598,7 @@ void ui_app_refresh(void)
         ui_chan_t st;
         memset(&st, 0, sizeof st);
         g_model->chan_status(i, &st);
+        st.analog = g_model->chan_analog && g_model->chan_analog(i);
         if (memcmp(&st, &g_status[i], sizeof st)) {
             g_status[i] = st;
             lv_subject_notify(&g_subj_ch[i]);

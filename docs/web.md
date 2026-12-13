@@ -357,7 +357,17 @@ screen: the name at the bottom left, the REC mark and the camera's events
 as icons at the bottom right (from the status and the `event` messages of
 `/api/v1/ws`, the camera-events hub's), held while the camera says they
 go on, and an orange frame meanwhile; the tile's buttons at its top
-right while the pointer is on it. On a touch screen there is no pointer
+right while the pointer is on it. An analog input's tile follows the
+screen's rule ([ui.md](ui.md), the live view's states): never
+"Connecting…", "No video" without a camera's signal and nothing with one
+(the status' `signal`), and its format for 3 s in the middle
+(`signal_label`, "1080P (AHD)") whenever the status' `signal_seq` moves;
+the browser's own connection says nothing over an analog tile either.
+The Channels page, Bitrate and Channel info say an analog input's state
+by the same rule (`VG.sigStatus`, the screen's `ui_chan_signal_status`),
+the Channels list "Local input k, 1080P (AHD)" or "no signal", and
+Channel info's Resolution the detected format. On
+a touch screen there is no pointer
 resting on a tile: in a split the buttons, the info line and the signal
 select are hidden (and take no taps; a double tap enlarges a camera);
 on one camera a tap shows them for 4 s (and they stay while talking or
