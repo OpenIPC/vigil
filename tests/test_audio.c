@@ -362,6 +362,10 @@ typedef struct {
     unsigned    samples[16];
     uint64_t    pts[16];
     int         video;
+    int         vkey;               /* the last picture's */
+    int         vdisc;
+    size_t      vlen;
+    uint8_t     vdata[24000];
 } netip_got_t;
 
 static void netip_audio(void *user, const vg_audio_t *a)
@@ -377,8 +381,12 @@ static void netip_audio(void *user, const vg_audio_t *a)
 
 static void netip_video(void *user, const vg_au_t *au)
 {
-    (void)au;
-    ++((netip_got_t *)user)->video;
+    netip_got_t *g = user;
+    ++g->video;
+    g->vkey = au->key;
+    g->vdisc = au->discont;
+    g->vlen = au->len;
+    if (au->len <= sizeof g->vdata) memcpy(g->vdata, au->data, au->len);
 }
 
 static size_t xm_audio(uint8_t *b, uint8_t code, uint8_t rate, const uint8_t *pl, size_t n)
@@ -453,11 +461,62 @@ static void test_netip(void)
     uint8_t v[32] = { 0, 0, 1, 0xFD, 8, 0, 0, 0, 0, 0, 0, 1, 0x41, 0x9a, 0, 0 };
     netip_media_feed(s, v, 16, netip_video, &g);
     CHECK(g.video == 1, "video after the audio");
+    /* An audio frame between two messages of a picture, the picture going
+     * on after it: what OpenIPC majestic sent before #470. The audio is
+     * played and the picture comes out whole. */
+    {
+        enum { PIC = 20000 };
+        static uint8_t f[16 + PIC];
+        static const uint8_t ih[16] = { 0, 0, 1, 0xFC, 0x03, 25, 100, 56, 0, 0, 0, 0,
+                                        PIC & 255, PIC >> 8 & 255, 0, 0 };
+        memcpy(f, ih, 16);
+        for (size_t i = 0; i < PIC; ++i) f[16 + i] = (uint8_t)(i * 7 + 3);
+        memcpy(f + 16, "\0\0\0\1\x40\x01", 6);
+        int frames = g.n, video = g.video;
+        n = xm_audio(b, 14, 2, pl, 320);
+        netip_media_feed(s, f, 8192, netip_video, &g);
+        netip_media_feed(s, f + 8192, 8192, netip_video, &g);
+        netip_media_feed(s, b, n, netip_video, &g);
+        netip_media_feed(s, f + 16384, sizeof f - 16384, netip_video, &g);
+        CHECK(g.n == frames + 1 && g.ai[frames].codec == VG_AUDIO_PCMA && g.len[frames] == 320,
+              "the audio inside the picture played (%d)", g.n - frames);
+        CHECK(g.video == video + 1 && g.vkey && g.vlen == PIC && !memcmp(g.vdata, f + 16, PIC) && !g.vdisc,
+              "the picture around it whole: %zu bytes", g.vlen);
+        /* A picture cut short by the next one's header: dropped, not
+         * decoded; the next one comes out flagged, so the normalizer holds
+         * it back until a keyframe. */
+        video = g.video;
+        netip_media_feed(s, f, 8192, netip_video, &g);
+        netip_media_feed(s, v, 16, netip_video, &g);
+        CHECK(g.video == video + 1 && !g.vkey && g.vlen == 8 && g.vdisc,
+              "a cut picture dropped, the next one flagged a discontinuity");
+        /* An audio frame inside a picture that runs past its own message:
+         * its rest cannot be told from the picture's, so the picture is
+         * given up and the audio played whole; the picture's leftovers are
+         * skipped to the next frame header. */
+        frames = g.n;
+        video = g.video;
+        memset(pl, 0xD5, 600);
+        n = xm_audio(b, 14, 2, pl, 600);
+        netip_media_feed(s, f, 8192, netip_video, &g);
+        netip_media_feed(s, b, 308, netip_video, &g);
+        netip_media_feed(s, b + 308, n - 308, netip_video, &g);
+        netip_media_feed(s, f + 8192, 8192, netip_video, &g);
+        netip_media_feed(s, f + 16384, sizeof f - 16384, netip_video, &g);
+        CHECK(g.n == frames + 1 && g.len[frames] == 600, "split audio inside a picture played whole (%d)",
+              g.n - frames);
+        CHECK(g.video == video, "and the picture it cut not emitted");
+        netip_media_feed(s, v, 16, netip_video, &g);
+        CHECK(g.video == video + 1 && g.vdisc, "the next picture flagged a discontinuity");
+        netip_media_feed(s, v, 16, netip_video, &g);
+        CHECK(g.video == video + 2 && !g.vdisc, "and the one after it not");
+    }
     /* audio not asked for: none */
     s->audio = NULL;
+    int heard = g.n;
     n = xm_audio(b, 14, 2, pl, 320);
     netip_media_feed(s, b, n, netip_video, &g);
-    CHECK(g.n == 6, "audio not asked for: none");
+    CHECK(g.n == heard, "audio not asked for: none");
     source_destroy(s);
 }
 
