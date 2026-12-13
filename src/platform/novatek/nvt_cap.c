@@ -60,6 +60,10 @@ typedef struct {
     const char *bin;                    /* BIN_NAME's start */
     int         chips;                  /* decoders answering on the family's bus */
     int         clk_inv;                /* VI_VPORT CLK_INV on every VI, -1: the driver's */
+    /* A 4-mux port on both clock edges taken by two VIs on its pad, as
+     * 2-channel TDM each: VI v on the rising edge (the port's inputs 0
+     * and 2), VI v + 2 inverted (1 and 3); 0: one VI on both edges. */
+    int         split_edges;
     int         nwire;
     nvt_wire_t  wire[NVT_CAP_IN_MAX / 2];
 } nvt_board_t;
@@ -83,8 +87,13 @@ typedef struct {
  * NT98321) are left out until it is.
  */
 static const nvt_board_t k_boards[] = {
-    { "AHB80N04R-MH", "FW98321", 1, 1, 2, { { 0, 0, 0 }, { 0, 1, 1 } } },
-    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } } },
+    { "AHB80N04R-MH", "FW98321", 1, 1, 0, 2, { { 0, 0, 0 }, { 0, 1, 1 } } },
+    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 0, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } } },
+    /* the stock application's, read under qemu-bench: each NVP6168C's port
+     * B (afe port 0) 4-mux on its own pad, split over two VIs per pad;
+     * VI 0 delivers on an AHB8008R-LME-NVT, VI 2 (the inverted edge) not
+     * yet */
+    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
 };
 
 static const char *const k_class[HAL_FMT_N] = {
@@ -275,20 +284,100 @@ static void host_down(void)
     hd_videocap_drv_set(HD_VIDEOCAP_DRV_PARAM_UNINIT_HOST, &hid);
 }
 
+/* One VI as host_up registers it: its pad, its edge and which input each
+ * of its time slots carries (-1: none). */
+typedef struct {
+    uint8_t vi, pad;
+    int     clk_inv;                /* -1: the driver's */
+    int     in[4];
+} vi_plan_t;
+
+static int vi_register(const vi_plan_t *q, HD_VIDEOCAP_VI_TDM tdm, int dual, int nslot, int split,
+                        const afe_fmt_info_t *fi)
+{
+    HD_VIDEOCAP_VI vi;
+    memset(&vi, 0, sizeof vi);
+    vi.vi = q->vi;
+    vi.global.src = (HD_VIDEOCAP_VI_SRC)(HD_VIDEOCAP_VI_SRC_XCAP0 + q->pad);
+    vi.global.format = HD_VIDEOCAP_VI_FMT_BT656;
+    vi.global.tdm = tdm;
+    vi.global.id_extract = nslot > 1 ? HD_VIDEOCAP_VI_CHID_EAV_SAV : HD_VIDEOCAP_VI_CHID_NONE;
+    vi.global.latch_edge = dual ? HD_VIDEOCAP_VI_LATCH_EDGE_DUAL : HD_VIDEOCAP_VI_LATCH_EDGE_SINGLE;
+    vi.vport[0].clk_pin = q->pad;
+    /* the stock application's clock delay on split pads (VCAP 0x6478 = 0x1111) */
+    if (split) vi.vport[0].clk_dly = 1;
+    DRV(HD_VIDEOCAP_DRV_PARAM_REGISTER_VI, &vi, "REGISTER_VI");
+    if (q->clk_inv >= 0) {
+        HD_VIDEOCAP_VI_VPORT vp;
+        memset(&vp, 0, sizeof vp);
+        vp.vi = q->vi;
+        vp.pid = HD_VIDEOCAP_VI_VPORT_PARAM_CLK_INV;
+        vp.value = (UINT32)q->clk_inv;
+        DRV(HD_VIDEOCAP_DRV_PARAM_VI_VPORT, &vp, "VI_VPORT CLK_INV");
+    }
+    for (int s = 0; s < nslot; ++s) {
+        int in = q->in[s];
+        if (in < 0) continue;
+        /* In the 2-channel TDM modes a VI's channels are 0 and 2. */
+        UINT8 ch = (UINT8)(nslot == 2 ? 2 * s : s);
+        HD_VIDEOCAP_VI_CH_PARAM cp;
+        memset(&cp, 0, sizeof cp);
+        cp.vi = q->vi;
+        cp.ch = ch;
+        cp.pid = HD_VIDEOCAP_VI_CH_PARAM_VCH_ID;
+        cp.value = (UINT32)in;
+        DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_PARAM, &cp, "VI_CH_PARAM VCH_ID");
+        HD_VIDEOCAP_VI_CH_NORM norm;
+        memset(&norm, 0, sizeof norm);
+        norm.vi = q->vi;
+        norm.ch = ch;
+        norm.cap_width = norm.org_width = fi->w;
+        norm.cap_height = norm.org_height = fi->h;
+        norm.fps = (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1);
+        norm.format = HD_VIDEOCAP_VI_CH_FMT_BT656;
+        norm.prog = fi->interlaced ? HD_VIDEOCAP_VI_CH_PROG_INTERLACE : HD_VIDEOCAP_VI_CH_PROG_PROGRESSIVE;
+        norm.data_rate = HD_VIDEOCAP_VI_CH_DATA_RATE_SINGLE;
+        norm.data_latch = dual ? HD_VIDEOCAP_VI_CH_DATA_LATCH_DUAL : HD_VIDEOCAP_VI_CH_DATA_LATCH_SINGLE;
+        norm.horiz_dup = HD_VIDEOCAP_VI_CH_HORIZ_DUP_OFF;
+        DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_NORM, &norm, "VI_CH_NORM");
+    }
+    return 0;
+}
+
 static int host_up(const afe_plan_t *p)
 {
     UINT32 mode;
     HD_VIDEOCAP_VI_TDM tdm;
     int dual;
     vi_mode(p, &mode, &tdm, &dual);
+    /* split: the port's 4 inputs over two 2-channel VIs, one per edge */
+    int split = g.board->split_edges && p->mux == 4 && dual;
+    int nslot = split ? 2 : p->mux;
+    if (split) {
+        mode = HD_VIDEOCAP_VI_MODE_2CH;
+        tdm = HD_VIDEOCAP_VI_TDM_2CH_MUX;
+    }
+    vi_plan_t q[4];
+    int nq = 0;
+    for (int k = 0; k < p->nport; ++k) {
+        int v = xcap_of(p, k);
+        for (int e = 0; e < (split ? 2 : 1) && nq < 4; ++e) {
+            vi_plan_t *x = &q[nq++];
+            x->vi = (uint8_t)(v + 2 * e);
+            x->pad = (uint8_t)v;
+            x->clk_inv = split ? e : g.board->clk_inv;
+            for (int s = 0; s < 4; ++s) x->in[s] = -1;
+            for (int s = 0; s < nslot; ++s)
+                x->in[s] = split ? p->port[k].in[2 * s + e] : p->port[k].in[s];
+        }
+    }
     HD_VIDEOCAP_HOST host;
     memset(&host, 0, sizeof host);
     g.nvi = 0;
-    for (int k = 0; k < p->nport && g.nvi < 4; ++k) {
-        int v = xcap_of(p, k);
-        host.vi[g.nvi].vi = (UINT32)v;
+    for (int i = 0; i < nq; ++i) {
+        host.vi[g.nvi].vi = q[i].vi;
         host.vi[g.nvi].mode = mode;
-        g.vis[g.nvi++] = (uint8_t)v;
+        g.vis[g.nvi++] = q[i].vi;
     }
     host.nr_of_vi = (UINT32)g.nvi;
     /* What an earlier run left (vigild restarted, or killed) is taken
@@ -298,57 +387,12 @@ static int host_up(const afe_plan_t *p)
     DRV(HD_VIDEOCAP_DRV_PARAM_INIT_HOST, &host, "INIT_HOST");
     g.host = 1;
     const afe_fmt_info_t *fi = afe_fmt_info(p->pic);
-    for (int k = 0; k < p->nport; ++k) {
-        int v = xcap_of(p, k);
-        HD_VIDEOCAP_VI vi;
-        memset(&vi, 0, sizeof vi);
-        vi.vi = (UINT8)v;
-        vi.global.src = (HD_VIDEOCAP_VI_SRC)(HD_VIDEOCAP_VI_SRC_XCAP0 + v);
-        vi.global.format = HD_VIDEOCAP_VI_FMT_BT656;
-        vi.global.tdm = tdm;
-        vi.global.id_extract = p->mux > 1 ? HD_VIDEOCAP_VI_CHID_EAV_SAV : HD_VIDEOCAP_VI_CHID_NONE;
-        vi.global.latch_edge = dual ? HD_VIDEOCAP_VI_LATCH_EDGE_DUAL : HD_VIDEOCAP_VI_LATCH_EDGE_SINGLE;
-        vi.vport[0].clk_pin = (UINT32)v;
-        DRV(HD_VIDEOCAP_DRV_PARAM_REGISTER_VI, &vi, "REGISTER_VI");
-        if (g.board->clk_inv >= 0) {
-            HD_VIDEOCAP_VI_VPORT vp;
-            memset(&vp, 0, sizeof vp);
-            vp.vi = (UINT8)v;
-            vp.pid = HD_VIDEOCAP_VI_VPORT_PARAM_CLK_INV;
-            vp.value = (UINT32)g.board->clk_inv;
-            DRV(HD_VIDEOCAP_DRV_PARAM_VI_VPORT, &vp, "VI_VPORT CLK_INV");
-        }
-        for (int s = 0; s < p->mux; ++s) {
-            int in = p->port[k].in[s];
-            if (in < 0) continue;
-            /* In the 2-channel TDM modes a VI's channels are 0 and 2. */
-            UINT8 ch = (UINT8)(p->mux == 2 ? 2 * s : s);
-            HD_VIDEOCAP_VI_CH_PARAM cp;
-            memset(&cp, 0, sizeof cp);
-            cp.vi = (UINT8)v;
-            cp.ch = ch;
-            cp.pid = HD_VIDEOCAP_VI_CH_PARAM_VCH_ID;
-            cp.value = (UINT32)in;
-            DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_PARAM, &cp, "VI_CH_PARAM VCH_ID");
-            HD_VIDEOCAP_VI_CH_NORM norm;
-            memset(&norm, 0, sizeof norm);
-            norm.vi = (UINT8)v;
-            norm.ch = ch;
-            norm.cap_width = norm.org_width = fi->w;
-            norm.cap_height = norm.org_height = fi->h;
-            norm.fps = (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1);
-            norm.format = HD_VIDEOCAP_VI_CH_FMT_BT656;
-            norm.prog = fi->interlaced ? HD_VIDEOCAP_VI_CH_PROG_INTERLACE : HD_VIDEOCAP_VI_CH_PROG_PROGRESSIVE;
-            norm.data_rate = HD_VIDEOCAP_VI_CH_DATA_RATE_SINGLE;
-            norm.data_latch = dual ? HD_VIDEOCAP_VI_CH_DATA_LATCH_DUAL : HD_VIDEOCAP_VI_CH_DATA_LATCH_SINGLE;
-            norm.horiz_dup = HD_VIDEOCAP_VI_CH_HORIZ_DUP_OFF;
-            DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_NORM, &norm, "VI_CH_NORM");
-        }
-    }
+    for (int i = 0; i < nq; ++i)
+        if (vi_register(&q[i], tdm, split ? 0 : dual, nslot, split, fi) < 0) return -1;
     char vis[24] = "";
     for (int i = 0, o = 0; i < g.nvi; ++i) o += snprintf(vis + o, sizeof vis - (size_t)o, "%s%u", i ? "," : "", g.vis[i]);
-    fprintf(stderr, "novatek: capture: VI %s (XCAP pads alike), %d-mux%s, %ux%u@%u%s\n", vis, p->mux,
-            dual ? " on both edges" : "", fi->w, fi->h, (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1),
+    fprintf(stderr, "novatek: capture: VI %s (%s), %d-mux%s, %ux%u@%u%s\n", vis,
+            split ? "two per pad, one per edge" : "XCAP pads alike", p->mux, dual ? " on both edges" : "", fi->w, fi->h, (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1),
             fi->interlaced ? " interlaced" : "");
     return 0;
 }
