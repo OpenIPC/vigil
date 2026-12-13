@@ -1975,6 +1975,12 @@ static void cap_unpark(int ch)
     if (cap_make(ch, in) < 0) fprintf(stderr, "novatek: input %d back to CH%d failed\n", in + 1, ch + 1);
 }
 
+/* An input's start, stop and remake at a new size, one at a time: a
+ * remake pauses the encoder and starts it again with the session's
+ * callback, which a stop in between would have left pointing at a
+ * source already gone. Taken before send_lock and g_lock. */
+static pthread_mutex_t g_cap_mu = PTHREAD_MUTEX_INITIALIZER;
+
 /* ---- an input's camera changing its picture --------------------------------------------
  * afe_host's signal thread sets the input's chip and its VI channel to
  * the new camera's format (nvt_cap.c nvt_on_input) and tells cap_resized,
@@ -2005,6 +2011,7 @@ static void cap_resized(int in)
  * one remade beside the other running stalled the running one. */
 static void cap_remake(int in)
 {
+    pthread_mutex_lock(&g_cap_mu);
     hal_cap_cb cb;
     void *user;
     int enc = nvt_cap_enc_pause(in, &cb, &user);
@@ -2014,15 +2021,24 @@ static void cap_remake(int in)
     if (ch >= 0) {
         send_lock(ch);
         pthread_mutex_lock(&g_lock);
-        if (g_in[in].on && g_in[in].ch == ch && g_ch[ch].open && g_ch[ch].cap == in + 1) {
+        /* Shown there, or meant to be and not yet made (a remake before
+         * that failed): made again at the new size; parked under
+         * playback it comes back when the decoder closes. */
+        chan_t *c = &g_ch[ch];
+        if (g_in[in].on && g_in[in].ch == ch && c->parked != in + 1 && (c->cap == in + 1 || !c->open)) {
             dec_teardown(ch);
-            if (cap_make(ch, in) < 0) fprintf(stderr, "novatek: input %d: live view at its new size failed\n", in + 1);
+            if (cap_make(ch, in) < 0)
+                fprintf(stderr, "novatek: input %d: live view at its new size failed: tried again when its camera changes\n",
+                        in + 1);
         }
         pthread_mutex_unlock(&g_lock);
         send_unlock(ch);
     }
+    /* g_cap_mu held from the pause: a stop in between waited, so the
+     * callback and its user are still the session's */
     if (enc && nvt_cap_enc_start(in, cb, user) < 0)
         fprintf(stderr, "novatek: input %d: encoder at its new size failed\n", in + 1);
+    pthread_mutex_unlock(&g_cap_mu);
 }
 
 static void *cap_resize_main(void *arg)
@@ -2096,9 +2112,12 @@ static int cap_pipe_up(void)
     return 0;
 }
 
+static void cap_stop(int in);
+
 int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
 {
     if (in < 0 || in >= NVT_CAP_IN_MAX || ch < 0 || ch >= NVT_CH_MAX || !cb) return -1;
+    pthread_mutex_lock(&g_cap_mu);
     send_lock(ch);
     pthread_mutex_lock(&g_lock);
     int rc = -1;
@@ -2130,17 +2149,17 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
     }
     pthread_mutex_unlock(&g_lock);
     send_unlock(ch);
-    if (rc < 0) return -1;
-    if (nvt_cap_enc_start(in, cb, user) < 0) {
-        hal_cap_stop(in);
-        return -1;
+    if (rc == 0 && nvt_cap_enc_start(in, cb, user) < 0) {
+        cap_stop(in);
+        rc = -1;
     }
-    return 0;
+    pthread_mutex_unlock(&g_cap_mu);
+    return rc < 0 ? -1 : 0;
 }
 
-void hal_cap_stop(int in)
+/* Under g_cap_mu. */
+static void cap_stop(int in)
 {
-    if (in < 0 || in >= NVT_CAP_IN_MAX) return;
     nvt_cap_enc_stop(in);
     pthread_mutex_lock(&g_lock);
     int ch = g_in[in].on ? g_in[in].ch : -1;
@@ -2153,6 +2172,14 @@ void hal_cap_stop(int in)
     if (g_ch[ch].parked == in + 1) g_ch[ch].parked = 0;
     pthread_mutex_unlock(&g_lock);
     send_unlock(ch);
+}
+
+void hal_cap_stop(int in)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX) return;
+    pthread_mutex_lock(&g_cap_mu);
+    cap_stop(in);
+    pthread_mutex_unlock(&g_cap_mu);
 }
 
 int hal_cap_signal(int in)
