@@ -212,10 +212,15 @@
     }
     pane.appendChild(saveBar(async () => {
       if (JSON.stringify(weeks) !== stored) {
+        // What is drawn while the answer is on its way (Always, Clear, a
+        // stroke) is kept for the next Save, not replaced by what was sent.
+        const sent = JSON.stringify(weeks);
         const r = await VG.api('PUT', '/config/schedule', entries());
         if (!r.ok) { showErrors(pane, r); return; }
         list = r.data;
+        const now = weeks, changed = JSON.stringify(weeks) !== sent;
         load(list);
+        if (changed) weeks = now;
       }
       if (Number(pre.value) !== rec.pre_s || Number(post.value) !== rec.post_s) {
         const r = await VG.api('PUT', '/config/record', Object.assign({}, rec, { pre_s: Number(pre.value), post_s: Number(post.value) }));
