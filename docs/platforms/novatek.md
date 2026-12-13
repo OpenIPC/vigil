@@ -454,6 +454,13 @@ Without either, Recorder events says there is no engine.
   `max_total_cam_ch` (32 by default; OpenIPC's nt98332 image sets 64):
   with every channel shown and looked at, the module wants 64.
 
+**The motion gate:** after the scaler, before NUE2, the gate
+([detection.md](../detection.md#the-motion-gate)) reads the scaled picture's
+luma through an uncached mapping of the scaler's output block and may skip
+the look. Its line every 10 s (`novatek: motion gate: ... pictures, ...
+skipped, ... ms a picture; CHn looked/pictures (forced), motion ... of
+...`) is what to measure it by.
+
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
 bitstream block and up to three pictures (the latest, one a look holds,
 one being decoded) come from the user pool. `pools_init` makes that pool

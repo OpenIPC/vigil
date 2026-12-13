@@ -278,6 +278,13 @@ target_link_libraries(vigil_sys PUBLIC vigil_core)
 target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
 endif()
 
+# ---- motion: the gate before a detection look (src/platform/motion/mgate.h)
+# Plain C, no SDK: built on every platform, so the host tests check it; a
+# platform with an engine links it.
+add_library(vigil_motion STATIC src/platform/motion/mgate.c)
+target_include_directories(vigil_motion PUBLIC src/platform/motion)
+target_link_libraries(vigil_motion PUBLIC m)
+
 # ---- afe: a DVR board's analog video decoder chips (docs/afe.md) -------------
 # Plain C and Linux I2C, no SDK: built on every platform, so the host tests
 # drive it against a fake bus; afe_demo exercises it on a board.
@@ -352,6 +359,9 @@ endif()
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
+if(VIGIL_PLATFORM_DETECT)
+  target_include_directories(vigil_platform PRIVATE src/platform/motion)
+endif()
 
 set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
@@ -396,6 +406,9 @@ target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} VIGIL_VERSION="
 target_link_libraries(vigild PRIVATE vigil_sys vigil_core ${VIGIL_PLATFORM_LIBS})
 if(VIGIL_PLATFORM_AFE)
   target_link_libraries(vigild PRIVATE vigil_afe)
+endif()
+if(VIGIL_PLATFORM_DETECT)
+  target_link_libraries(vigild PRIVATE vigil_motion)
 endif()
 if(VIGIL_API)
   target_link_libraries(vigild PRIVATE vigil_api)

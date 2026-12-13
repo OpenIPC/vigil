@@ -22,6 +22,10 @@ add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_executable(test_talk test_talk.c)
 target_link_libraries(test_talk PRIVATE vigil_core m)
 add_test(NAME talk COMMAND test_talk)
+# The motion gate before a detection look, on made-up pictures.
+add_executable(test_mgate test_mgate.c)
+target_link_libraries(test_mgate PRIVATE vigil_motion)
+add_test(NAME mgate COMMAND test_mgate)
 # The analog front end: the decoder chips' drivers on a fake I2C bus.
 add_executable(test_afe test_afe.c)
 target_link_libraries(test_afe PRIVATE vigil_afe)

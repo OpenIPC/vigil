@@ -167,6 +167,33 @@ there is one second of engine time a second. The page and
 Operation > Status shows the same use under Decoders; the web's Status page
 shows it on its Decoders tile.
 
+## The motion gate
+
+On the Novatek NA51103 a look first asks a motion gate
+(`src/platform/motion/mgate.h`) whether the picture is worth the engine,
+from the luma of the picture already scaled for the network:
+
+- the luma averaged down to 80x48, blurred with a 9x9 Gaussian (sigma 1.7),
+  and its mean absolute difference from a learned background (a running
+  average of those pictures) is the picture's motion;
+- a picture is looked at when its motion stands above the camera's usual
+  motion (its running mean, learned from the pictures that were not a
+  change), else skipped: nothing found, no engine time spent;
+- when the last look is 1.5 s old, a forced cycle looks at the next 5
+  pictures whatever their motion, so a person standing still or a slow
+  change is seen again;
+- a look whose best find scores above half the usual find's keeps the cycle
+  going (activity); one that finds nothing decays both running means
+  toward their baselines.
+
+A skipped picture costs the CPU a fraction of a millisecond and the engine
+nothing, so the engine's use (the bar on Recorder events) is what was
+really run. It is a prototype, to be measured on a recorder: what it costs
+there, how many looks it saves, what it misses. `VIGIL_MGATE=off` turns it
+off for comparison, `VIGIL_MGATE="force_ms=3000,force_frames=3,..."` sets
+its parameters (`mgate_params_parse`), `VIGIL_MGATE_STEP=<n>` reads every
+n-th pixel only; it logs what it decided and what it cost every 10 s.
+
 ## Platforms
 
 `src/hal/hal_detect.h` is the contract. A platform without an engine links

@@ -37,6 +37,7 @@
 #include "channel.h"
 #include "nvt_face.h"
 #include "nvt_hal.h"
+#include "mgate.h"
 #include "yolo.h"
 
 /* ---- the engine's user link-list commands (opennovatek kflow_ai_net_abi.h) ---- */
@@ -452,6 +453,7 @@ typedef struct {
     HD_VIDEO_FRAME    stale;        /* replaced while held: freed after the look */
     int               have_stale;
     unsigned long long seq, seq_looked;
+    mgate_t          *gate;         /* its motion gate (the look's, under g_look_lock), NULL none yet */
 } dch_t;
 
 static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
@@ -626,6 +628,9 @@ static void det_teardown(int ch)
     q_drop(d);
     /* a decode or a look of it in flight finishes first: its paths and blocks go after */
     while (d->held || d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
+    /* no look holds it: a new camera's gate learns its scene afresh */
+    free(d->gate);
+    d->gate = NULL;
     if (d->have) pic_free(&d->pic);
     if (d->have_stale) pic_free(&d->stale);
     d->have = d->have_stale = 0;
@@ -797,7 +802,7 @@ static int        g_proc_open;
 static HD_COMMON_MEM_VB_BLK g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
 static UINTPTR    g_out_pa;
 static UINT32     g_out_size;
-static const uint8_t *g_out_va;     /* uncached: a face's frame picture is read from it (nvt_face.c) */
+static const uint8_t *g_out_va;     /* uncached: a face's frame picture (nvt_face.c) and the motion gate's luma */
 
 static int proc_ready(void)
 {
@@ -878,6 +883,73 @@ static int scale(const HD_VIDEO_FRAME *dec, HD_VIDEO_FRAME *s)
     return 0;
 }
 
+/* ---- the motion gate (mgate.h) ----
+ *
+ * Before the engines, the scaled picture's luma decides whether the look is
+ * worth them: a still scene is skipped, a forced cycle looks at it again
+ * every so often. VIGIL_MGATE=off turns it off; VIGIL_MGATE="force_ms=3000,
+ * ..." sets its parameters (mgate_params_parse); VIGIL_MGATE_STEP=<n> reads
+ * every n-th pixel only. What it decided and what it cost are logged every
+ * MGATE_LOG_S seconds, for measuring it on a recorder. */
+#define MGATE_LOG_S 10
+
+static int g_mgate_on = -1, g_mgate_step = 1;
+static mgate_params_t g_mgate_p;
+static unsigned long long g_mgate_us, g_mgate_pics, g_mgate_skips;
+static long long g_mgate_logged;
+
+static void mgate_setup(void)
+{
+    if (g_mgate_on >= 0) return;
+    const char *e = getenv("VIGIL_MGATE"), *st = getenv("VIGIL_MGATE_STEP");
+    g_mgate_on = !(e && (!strcmp(e, "off") || !strcmp(e, "0")));
+    mgate_defaults(&g_mgate_p);
+    if (g_mgate_on && e) mgate_params_parse(&g_mgate_p, e);
+    if (st && atoi(st) > 0) g_mgate_step = atoi(st);
+    fprintf(stderr, "novatek: motion gate %s (%dx%d, force %d ms x %d, step %d)\n", g_mgate_on ? "on" : "off",
+            g_mgate_p.w, g_mgate_p.h, g_mgate_p.force_ms, g_mgate_p.force_frames, g_mgate_step);
+}
+
+/* What the gates did since the last line, every MGATE_LOG_S. Under g_look_lock. */
+static void mgate_log(long long now)
+{
+    if (!g_mgate_logged) g_mgate_logged = now;
+    if (now - g_mgate_logged < MGATE_LOG_S * 1000000LL || !g_mgate_pics) return;
+    fprintf(stderr, "novatek: motion gate: %llu pictures, %llu skipped (%.0f %%), %.3f ms a picture;",
+            g_mgate_pics, g_mgate_skips, 100.0 * g_mgate_skips / g_mgate_pics, g_mgate_us / 1000.0 / g_mgate_pics);
+    for (int ch = 0; ch < DET_CH; ++ch) {
+        const mgate_t *g = g_d[ch].gate;
+        if (g && g->pictures)
+            fprintf(stderr, " CH%d %llu/%llu looked (%llu forced), motion %.2f of %.2f;", ch + 1, g->looked,
+                    g->pictures, g->forced, (double)g->motion, (double)g->mean_motion);
+    }
+    fputc('\n', stderr);
+    g_mgate_logged = now;
+    g_mgate_us = g_mgate_pics = g_mgate_skips = 0;
+}
+
+/* Whether channel d's scaled picture `s` is worth the engines. Under
+ * g_look_lock. */
+static int mgate_pass(dch_t *d, const HD_VIDEO_FRAME *s)
+{
+    mgate_setup();
+    if (!g_mgate_on || !g_out_va) return 1;
+    if (!d->gate) {
+        if (!(d->gate = malloc(sizeof *d->gate))) return 1;
+        mgate_init(d->gate, &g_mgate_p);
+    }
+    unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
+    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) return 1;
+    long long t0 = now_us();
+    int pass = mgate_picture(d->gate, g_out_va, IN_W, IN_H, (int)stride, g_mgate_step, t0 / 1000);
+    long long t1 = now_us();
+    g_mgate_us += (unsigned long long)(t1 - t0);
+    ++g_mgate_pics;
+    if (!pass) ++g_mgate_skips;
+    mgate_log(t1);
+    return pass;
+}
+
 int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
 {
     if (!out) return -1;
@@ -905,7 +977,12 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     nvt_face_forget();
     int face_us = 0;
     HD_VIDEO_FRAME s;
-    if (g_m.loaded && scale(&pic, &s) == 0) {
+    int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
+    if (scaled && !mgate_pass(d, &s)) {
+        /* a still scene: nothing found, nothing spent */
+        skipped = 1;
+        rc = 0;
+    } else if (scaled) {
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
         if (nvt_engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
@@ -943,11 +1020,17 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                 int fu = nvt_face_stage(ch, &pic, det, n, IN_W, IN_H, fr.y ? &fr : NULL, out);
                 if (fu > 0) face_us = fu;
             }
+            /* the gate learns what a find here usually scores */
+            float best = 0;
+            for (int i = 0; i < n; ++i)
+                if (det[i].cls >= 0 && det[i].cls < 8 && (k_cls[det[i].cls].kind & kinds) && det[i].score > best)
+                    best = det[i].score;
+            if (d->gate) mgate_looked(d->gate, best, now_us() / 1000);
             rc = 0;
         }
     }
     long long took = now_us() - t0;
-    if (rc == 0) {
+    if (rc == 0 && !skipped) {
         /* the engines' time: the look less the scaler's share, near enough
          * the whole (the scaler takes well under a millisecond) */
         g_busy_us += (unsigned long long)took;
