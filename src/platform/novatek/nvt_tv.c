@@ -60,6 +60,7 @@ typedef struct {
 
 #define LCD300_IOC_SET_WBADDR_EX _IOW('g', 50, wbaddr_ex_t)
 #define LCD200_IOC_SET_WBADDR_EX _IOW('h', 51, wbaddr_ex_t)
+#define LCD200_IOC_SET_CHIPSTATE _IOW('h', 33, unsigned int)
 
 static struct {
     int       avail;                    /* LCD210 there and the memory set aside */
@@ -100,7 +101,7 @@ static int fb_open(const char *id)
     return fd;
 }
 
-static int ring_ioctl(const char *fb, unsigned long req, const wbaddr_ex_t *x)
+static int ring_ioctl(const char *fb, unsigned long req, const void *x)
 {
     int fd = fb_open(fb);
     if (fd < 0) return -1;
@@ -161,6 +162,14 @@ static int lcd210_mode(int std)
         at += len[p];
     }
     r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_DEV_CONFIG, &dev);
+    if (r == HD_ERR_NG) {
+        /* set up by an earlier vigild (LCD210 is not taken down at the
+         * end, as LCD310 is not): its set-up stays, the standard is the
+         * mode's, and on / off the driver's chip state */
+        r = std == HAL_TV_OFF ? HD_OK : hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_MODE, &n->mode);
+        unsigned on = std != HAL_TV_OFF;
+        if (r == HD_OK && ring_ioctl("flcd", LCD200_IOC_SET_CHIPSTATE, &on) < 0) r = HD_ERR_SYS;
+    }
     hd_videoout_close(ctrl);
     return (int)r;
 }
