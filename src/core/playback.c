@@ -96,6 +96,7 @@ typedef struct {
     int      rs;                        /* the stream read now: tr.stream, or Auto's at the cursor (-1 not yet) */
     int      plan_offline;              /* the last window began in an offline target's video */
     uint64_t cursor, want, win;
+    uint64_t until;                     /* Auto: the window's stream ends where the other's starts (0: no end) */
     uint8_t *init;
     uint32_t init_len;
     unsigned fmt;
@@ -372,6 +373,10 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
         if ((uint64_t)at + s.size > fd.len) break;
         int key = !(s.flags & 0x00010000u);
         uint64_t dts = tick_us(tick), pts = tick_us(tick + s.cts);
+        /* Auto: a fragment running past where the other stream takes over
+         * stops there, or its later pictures went out before the other's
+         * earlier ones and the clock stepped back. */
+        if (t->until && dts >= t->until) break;
         /* Only from a keyframe: a fragment cut in a long GOP starts without one. */
         pau_t *a = t->init ? make_au(t, fd.buf + at, s.size, key, dts, pts, s.dur * 100 / 9) : NULL;
         if (a) out_add(o, a);
@@ -388,6 +393,7 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
             mp4_sample_t s;
             mp4_moof_audio_sample(fd.buf, &fd.m, i, &s);
             if ((uint64_t)aat + s.size > fd.len) break;
+            if (t->until && x->chunk_start_us + st * 1000000 / rate >= t->until) break;
             pau_t *a = malloc(sizeof *a + s.size);
             if (a) {
                 memset(a, 0, sizeof *a);
@@ -439,6 +445,7 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     /* Auto: this stream's fragments up to where the other takes over. */
     uint64_t to = t->cursor + PLAN_SPAN_US, bound = auto_pick(pool, t, t->cursor, 1);
     if (bound < to) to = bound;
+    t->until = bound != NONE ? bound : 0;
     int ok = pool && rec_q_plan(pool, t->tr.cam, t->rs, t->cursor, to, max, t->started, &t->pl) == 0;
     /* `from` in video of a target gone offline: said, and on to what can
      * be read (the clock jumps there as over a gap). */
@@ -517,6 +524,7 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
             /* Auto: this stream's video back to where the other's is. */
             uint64_t bound = auto_pick(pool, t, t->cursor, -1);
             if (bound > from) from = bound;
+            t->until = 0;
             if (!pool || rec_q_plan(pool, t->tr.cam, t->rs, from, t->cursor, 0, 1, &t->pl) < 0 || !t->pl.n) {
                 rec_plan_free(&t->pl);
                 /* A month of nothing before: the start of the recordings. */

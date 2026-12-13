@@ -957,6 +957,51 @@ static void test_auto_offline(const char *work)
     rm_rf(db);
 }
 
+/* Auto with the sub-stream starting inside a main-stream fragment (its
+ * first keyframe between two of the main stream's): the main stream's
+ * pictures stop where the sub-stream's start, none after them. */
+static rec_pool_t g_up;
+static rec_pool_t *unal_get(void) { return &g_up; }
+
+static void test_auto_unaligned(const char *work)
+{
+    char d[500];
+    snprintf(d, sizeof d, "%s/aun", work);
+    rm_rf(d);
+    rec_pool_init(&g_up);
+    rec_pool_cfg_t cfg = pool_cfg(d, 4, 32);
+    CHECK(mount_full(&g_up, &cfg) == 0, "a pool for Auto, unaligned");
+    const uint64_t sub0 = T0 + 10 * S + 520000;
+    record(&g_up, &g_h265, 8, T0, 30);                  /* CAM9 main */
+    record_s(&g_up, &g_h264, 8, 1, sub0, 5);            /* its sub-stream from +10.52 s */
+    rec_pool_tick(&g_up, (time_t)((T0 + 31 * S) / S), T0 + 31 * S);
+    rec_pool_close_stream(&g_up, 8, 0);
+    rec_pool_close_stream(&g_up, 8, 1);
+    rec_pool_flush(&g_up);
+    play_t *p = play_new(unal_get, &k_ops);
+    play_track_t tr[1] = { { 9, PLAY_AUTO } };
+    forget();
+    CHECK(play_start(p, tr, 1, T0 + 8 * S, PLAY_Q, 0) == 0, "Auto from +8 s, the sub-stream from +10.52 s");
+    advance(4500);
+    pthread_mutex_lock(&g_mu);
+    int back = 0, late = 0, subs = 0;
+    for (int i = 0; i < g_dec[0].n; ++i) {
+        const sent_t *a = &g_dec[0].au[i];
+        if (i && a->pts < g_dec[0].au[i - 1].pts) ++back;
+        if (!a->sub && a->pts >= sub0 && a->pts < sub0 + 5 * S) ++late;
+        subs += a->sub;
+    }
+    int n = g_dec[0].n;
+    pthread_mutex_unlock(&g_mu);
+    CHECK(n > 50 && subs > 10 && !back && !late,
+          "over to the sub-stream mid-fragment: in order (%d back), no main picture past +10.52 s (%d), %d of %d sub",
+          back, late, subs, n);
+    play_free(p);
+    rec_pool_unmount(&g_up);
+    rec_pool_free(&g_up);
+    rm_rf(d);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -982,6 +1027,7 @@ int main(int argc, char **argv)
     test_offline(work);
     test_auto(work);
     test_auto_offline(work);
+    test_auto_unaligned(work);
     play_free(p);
     rec_pool_unmount(&g_pool);
     rec_pool_free(&g_pool);
