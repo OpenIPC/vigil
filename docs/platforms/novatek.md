@@ -47,11 +47,29 @@ boot: another output mode takes effect after a restart of the board.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
-the `DISP0_IN` pool from its start (six at 720p in qemu-bench), the scaler
-writing each window into each. vigild maps the pool once, uncached, paints
-black into every slot where a window was (once at once, and once more
-200 ms later: a picture already on its way still comes out at the old
-rectangle), and reads the windows back from it.
+the `DISP0_IN` pool from its start (six at 720p in qemu-bench, 13 at
+1080p on an NT98321), the scaler writing each window into each. vigild
+maps the pool once, uncached, paints black into every slot where a window
+was and no window is now (not over another channel's window, which would
+show black until its next picture), once the windows have moved and again
+200 ms, 500 ms, 1 s and 2 s later (a picture already on its way still
+comes out at the old rectangle), and reads the windows back from it. The
+painting is not what takes time: on an NT98321 it writes about 1 GB/s
+through the uncached mapping, 3-10 ms for a quarter of the screen in all
+13 frames.
+
+**Moving the windows.** A running path takes new rectangles only when it
+is started again, and each start makes libhdal build and apply the whole
+display graph anew (`vpd: apply Video_1 version N` in the kernel's log,
+10-20 ms each on an NT98321). A layout change places the tiles one call
+at a time; vigild sets each channel's rectangles and starts the paths of
+every channel placed together, as lists (`hd_videoproc_start_list`,
+`hd_videoout_start_list`: one apply each), once no tile has come for 4 ms.
+Started one by one (two starts per tile, in channel order), a change
+from the 4x4 split to full screen on an NT98321 was 27 applies over
+250-300 ms and the way back 17 over 130-170 ms, the tiles leaving or
+coming one after the other; together it is 7-9 applies over 50-115 ms,
+the rest being the decoders that change streams.
 
 **The decoder's largest picture** is the decoder driver's, which the
 board's loader sets (`h26xd_max_width`, `h26xd_max_height` of
@@ -579,7 +597,11 @@ snapshot read from the display:
   logs "the decoder takes up to 2560x1440" and that the three main
   streams are over it; maximized, CAM12-14 show their sub-streams
   enlarged (the snapshots' pictures, no "does not fit" in the kernel's
-  log), CAM9 its main stream.
+  log), CAM9 its main stream;
+- the windows moved together: the number of `vpd: apply Video_1` and
+  their span per layout change in the kernel's log, and vigild's own
+  timing of the painting (13 display frames at 1080p, 1 GB/s), as above.
+  The monitor itself was not looked at.
 
 ### NA51068 (qemu-bench)
 

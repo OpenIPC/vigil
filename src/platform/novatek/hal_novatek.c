@@ -118,6 +118,8 @@ typedef struct {
     HD_URECT      shown;            /* the window shown now; w 0: none */
     vg_rect_t     zoom;             /* hal_display_set_zoom's; w 0: none */
     int           pulls;            /* display frames being read through its line */
+    HD_URECT      left;             /* the window it left since its paths last started; w 0: none */
+    int           restart;          /* its new window waits for tiles_flush (place's later) */
     HD_URECT      stale;            /* the window it left, painted black again ... */
     long long     stale_ms;         /* ... k_stale_ms after this */
     unsigned      stale_n;          /* the passes done */
@@ -552,24 +554,6 @@ static void plane_black(unsigned x, unsigned y, unsigned w, unsigned h)
     }
 }
 
-/* Black over what rectangle o has outside rectangle n (n w 0: all of o):
- * where a window was and is no more. */
-static void black_outside(const HD_URECT *o, const HD_URECT *n)
-{
-    if (!o->w || !o->h) return;
-    UINT32 ox1 = o->x + o->w, oy1 = o->y + o->h;
-    UINT32 nx0 = n->x, ny0 = n->y, nx1 = n->x + n->w, ny1 = n->y + n->h;
-    if (!n->w || !n->h || nx0 >= ox1 || nx1 <= o->x || ny0 >= oy1 || ny1 <= o->y) {
-        plane_black(o->x, o->y, o->w, o->h);
-        return;
-    }
-    UINT32 y0 = ny0 > o->y ? ny0 : o->y, y1 = ny1 < oy1 ? ny1 : oy1;
-    if (ny0 > o->y) plane_black(o->x, o->y, o->w, ny0 - o->y);                 /* above */
-    if (ny1 < oy1) plane_black(o->x, ny1, o->w, oy1 - ny1);                     /* below */
-    if (nx0 > o->x) plane_black(o->x, y0, nx0 - o->x, y1 - y0);                 /* left */
-    if (nx1 < ox1) plane_black(nx1, y0, ox1 - nx1, y1 - y0);                    /* right */
-}
-
 static void black_free(HD_URECT r, int j);
 
 static long long now_ms(void)
@@ -741,6 +725,7 @@ static int display_init(int m)
 }
 
 static int picture_apply(void);
+static void tiles_start(void);
 
 static unsigned param_read(const char *dir, const char *name)
 {
@@ -814,6 +799,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    tiles_start();
     if (fb_dim() != HD_OK) fprintf(stderr, "novatek: the UI plane not set to the screen's %ux%u\n", g_pw, g_ph);
     map_publish();
     picture_apply();                /* neutral, or what was asked for before */
@@ -854,8 +840,11 @@ void hal_keep_screen(void) {}
 static void zs_shutdown(void);
 static void cap_resize_stop(void);
 
+static void tiles_stop(void);
+
 void hal_shutdown(void)
 {
+    tiles_stop();
     cap_resize_stop();
     for (int in = 0; in < NVT_CAP_IN_MAX; ++in) hal_cap_stop(in);
     zs_shutdown();
@@ -944,9 +933,138 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
     return u;
 }
 
+/* The box around rectangles a and b (either w 0: the other). */
+static HD_URECT box_of(const HD_URECT *a, const HD_URECT *b)
+{
+    if (!a->w) return *b;
+    if (!b->w) return *a;
+    UINT32 x0 = a->x < b->x ? a->x : b->x, y0 = a->y < b->y ? a->y : b->y;
+    UINT32 x1 = a->x + a->w > b->x + b->w ? a->x + a->w : b->x + b->w;
+    UINT32 y1 = a->y + a->h > b->y + b->h ? a->y + a->h : b->y + b->h;
+    return (HD_URECT){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+/*
+ * The windows of every channel placed since, moved together: each running
+ * path takes new rectangles only when started again, and each start makes
+ * libhdal build and apply the whole display graph anew ("vpd: apply
+ * Video_1" in the kernel's log, 10-20 ms each on an NT98321). One start of
+ * each kind per channel, as a layout change from the live view's split to
+ * full screen did for every tile, made 2 x 16 applies one after the other:
+ * the tiles went or came one by one, top to bottom, for a few hundred ms
+ * on the monitor. As lists, every channel's paths start together: one
+ * apply for the scalers, one for the windows. Then black where a window
+ * was and none is now (black_free: not over another channel's window,
+ * which would show black until its next picture). Under the lock.
+ */
+static void tiles_flush(void)
+{
+    HD_PATH_ID p[NVT_CH_MAX], o[NVT_CH_MAX];
+    UINT n = 0;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        chan_t *c = &g_ch[ch];
+        if (!c->restart) continue;
+        c->restart = 0;
+        if (!c->open) continue;
+        p[n] = c->proc;
+        o[n++] = c->out;
+    }
+    if (n) {
+        HD_RESULT r = hd_videoproc_start_list(p, n), r2 = hd_videoout_start_list(o, n);
+        if (r != HD_OK || r2 != HD_OK)
+            fprintf(stderr, "novatek: %u windows moved: scalers %d, windows %d\n", (unsigned)n, (int)r, (int)r2);
+    }
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        chan_t *c = &g_ch[ch];
+        if (!c->left.w) continue;
+        black_free(c->left, 0);
+        c->left = (HD_URECT){ 0 };
+    }
+}
+
+/* A layout change places the tiles one call at a time (the core's
+ * channels_set_tiles, a call per channel): their paths start together
+ * (tiles_flush) once no tile has come for TILES_QUIET_MS, on a thread of
+ * their own; without it, at each tile. */
+#define TILES_QUIET_MS 4
+static struct {
+    pthread_t      thr;
+    int            running, quit;
+    long long      due;             /* now_ms() to flush at; 0: nothing waits */
+    pthread_cond_t cond;            /* on g_lock, CLOCK_MONOTONIC */
+} g_tq;
+
+static void *tiles_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    while (!g_tq.quit) {
+        long long wait = g_tq.due ? g_tq.due - now_ms() : -1;
+        if (g_tq.due && wait <= 0) {
+            g_tq.due = 0;
+            tiles_flush();
+        } else if (!g_tq.due) {
+            pthread_cond_wait(&g_tq.cond, &g_lock);
+        } else {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            t.tv_nsec += wait * 1000000;
+            t.tv_sec += t.tv_nsec / 1000000000;
+            t.tv_nsec %= 1000000000;
+            pthread_cond_timedwait(&g_tq.cond, &g_lock, &t);
+        }
+    }
+    tiles_flush();
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+/* Under the lock, g_up. */
+static void tiles_start(void)
+{
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_tq.cond, &a);
+    pthread_condattr_destroy(&a);
+    g_tq.quit = 0;
+    g_tq.due = 0;
+    g_tq.running = pthread_create(&g_tq.thr, NULL, tiles_main, NULL) == 0;
+    if (!g_tq.running) fprintf(stderr, "novatek: no thread for the windows: each moves on its own\n");
+}
+
+/* Not under the lock: what waits is done, the thread gone. */
+static void tiles_stop(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int run = g_tq.running;
+    g_tq.running = 0;
+    g_tq.quit = 1;
+    if (run) pthread_cond_signal(&g_tq.cond);
+    pthread_mutex_unlock(&g_lock);
+    if (run) {
+        pthread_join(g_tq.thr, NULL);
+        pthread_cond_destroy(&g_tq.cond);
+    }
+}
+
+/* A tile placed with `later` (under the lock): flushed with the ones that
+ * follow it. */
+static void tiles_kick(void)
+{
+    if (!g_tq.running) {
+        tiles_flush();
+        return;
+    }
+    g_tq.due = now_ms() + TILES_QUIET_MS;
+    pthread_cond_signal(&g_tq.cond);
+}
+
 /* The scaler's output and the window at the tile (visible), or the window
- * hidden. Under the lock, the paths open. */
-static void place(int ch)
+ * hidden. Under the lock, the paths open. `later`: the paths are started
+ * again by tiles_flush with the other channels placed meanwhile (a layout
+ * change); else at once. */
+static void place(int ch, int later)
 {
     chan_t *c = &g_ch[ch];
     if (!c->open) return;
@@ -981,18 +1099,11 @@ static void place(int ch)
     }
     HD_URECT now = win.visible ? win.rect : (HD_URECT){ 0 };
     if (c->shown.w && memcmp(&c->shown, &now, sizeof now)) {
-        /* The picture left where it was: black, now and again a few
-         * times later (k_stale_ms). A place left before and not yet done
-         * stays in: the box around both. */
-        black_outside(&c->shown, &now);
-        HD_URECT o = c->shown;
-        if (c->stale.w) {
-            UINT32 x0 = o.x < c->stale.x ? o.x : c->stale.x, y0 = o.y < c->stale.y ? o.y : c->stale.y;
-            UINT32 x1 = o.x + o.w > c->stale.x + c->stale.w ? o.x + o.w : c->stale.x + c->stale.w;
-            UINT32 y1 = o.y + o.h > c->stale.y + c->stale.h ? o.y + o.h : c->stale.y + c->stale.h;
-            o = (HD_URECT){ x0, y0, x1 - x0, y1 - y0 };
-        }
-        c->stale = o;
+        /* The picture left where it was: black once the window has moved
+         * (tiles_flush), and again a few times later (k_stale_ms). A place
+         * left before and not yet done stays in: the box around both. */
+        c->left = box_of(&c->left, &c->shown);
+        c->stale = box_of(&c->stale, &c->shown);
         c->stale_ms = now_ms();
         c->stale_n = 0;
     }
@@ -1000,8 +1111,8 @@ static void place(int ch)
     HD_RESULT r = hd_videoout_set(c->out, HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win);
     if (r != HD_OK) fprintf(stderr, "novatek: CH%d: window: %d\n", ch + 1, (int)r);
     /* A running path takes its new rectangles at the next start. */
-    hd_videoproc_start(c->proc);
-    hd_videoout_start(c->out);
+    c->restart = 1;
+    if (!later) tiles_flush();
 }
 
 int hal_display_set_tile(int ch, const vg_rect_t *r)
@@ -1009,7 +1120,8 @@ int hal_display_set_tile(int ch, const vg_rect_t *r)
     if (ch < 0 || ch >= NVT_CH_MAX || !r) return -1;
     pthread_mutex_lock(&g_lock);
     g_ch[ch].tile = *r;
-    place(ch);
+    place(ch, 1);
+    tiles_kick();
     pthread_mutex_unlock(&g_lock);
     return 0;
 }
@@ -1019,7 +1131,8 @@ void hal_display_clear_tile(int ch)
     if (ch < 0 || ch >= NVT_CH_MAX) return;
     pthread_mutex_lock(&g_lock);
     g_ch[ch].tile = (vg_rect_t){ 0 };
-    place(ch);
+    place(ch, 1);
+    tiles_kick();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1032,7 +1145,7 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     c->ar_w = w;
     c->ar_h = h;
     c->how = how;
-    if (changed && c->tile.w) place(ch);
+    if (changed && c->tile.w) place(ch, 0);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1044,7 +1157,7 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
     vg_rect_t n = aspect_zoomed(z) ? *z : (vg_rect_t){ 0 };
     int changed = memcmp(&n, &c->zoom, sizeof n) != 0;
     c->zoom = n;
-    if (changed && c->tile.w) place(ch);
+    if (changed && c->tile.w) place(ch, 0);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1323,7 +1436,8 @@ int hal_display_set_margins(const vg_margins_t *m)
     g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
     map_publish();
     for (int ch = 0; ch < NVT_CH_MAX; ++ch)
-        if (g_ch[ch].tile.w) place(ch);
+        if (g_ch[ch].tile.w) place(ch, 1);
+    tiles_flush();
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
@@ -1464,6 +1578,8 @@ static void dec_teardown(int ch)
     hd_videoout_close(c->out);
     c->open = 0;
     c->cap = 0;
+    c->restart = 0;
+    c->left = (HD_URECT){ 0 };          /* in stale too, painted below */
     if (c->shown.w) plane_black(c->shown.x, c->shown.y, c->shown.w, c->shown.h);
     c->shown = (HD_URECT){ 0 };
     /* A place left just before keeps its passes (k_stale_ms): back from
@@ -1553,7 +1669,7 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     c->codec = codec;
     c->w = w;
     c->h = h;
-    place(ch);
+    place(ch, 0);
     if ((r = hd_videodec_start(c->dec)) != HD_OK) {
         what = "decoder start";
         goto undo;
@@ -1792,7 +1908,7 @@ static int cap_make(int ch, int in)
     c->codec = VG_CODEC_NONE;
     c->w = w;
     c->h = h;
-    place(ch);
+    place(ch, 0);
     what = "capture start";
     if ((r = hd_videocap_start(c->dec)) != HD_OK) goto undo;
     return 0;
