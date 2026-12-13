@@ -789,6 +789,19 @@ static void audio_frame(source_t *s, const uint8_t *p, size_t len)
     }
 }
 
+/* An audio frame's header (0x1FA): its codec and rate taken; 4 when vigil
+ * plays it, 3 when the frame is to be skipped. */
+static int audio_head(source_t *s, const uint8_t *p)
+{
+    netip_t *n = s->priv;
+    if (!s->audio) return 3;
+    n->acodec = netip_audio_codec(p[4]);
+    n->arate = n->acodec == VG_AUDIO_OPUS ? 48000 : netip_audio_rate(p[5]);
+    if (n->acodec != VG_AUDIO_NONE && n->arate) return 4;
+    audio_tell(n, "codec 0x%02X at rate code %u is not one vigil plays; video alone", p[4], p[5]);
+    return 3;
+}
+
 /* One media message body: start or continue a frame. */
 static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn emit, void *user)
 {
@@ -834,13 +847,7 @@ static void media_chunk(source_t *s, const uint8_t *p, size_t len, au_emit_fn em
         case 0x1FA:
             want = p[6] | p[7] << 8;
             off = 8;
-            n->frame_kind = 3;
-            if (s->audio) {
-                n->acodec = netip_audio_codec(p[4]);
-                n->arate = n->acodec == VG_AUDIO_OPUS ? 48000 : netip_audio_rate(p[5]);
-                if (n->acodec != VG_AUDIO_NONE && n->arate) n->frame_kind = 4;
-                else audio_tell(n, "codec 0x%02X at rate code %u is not one vigil plays; video alone", p[4], p[5]);
-            }
+            n->frame_kind = audio_head(s, p);
             break;
         case 0x1F9:
             want = p[6] | p[7] << 8;
