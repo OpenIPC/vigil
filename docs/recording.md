@@ -1006,7 +1006,22 @@ Where the code settles what the design leaves open, or differs from it:
   order.
 - **Owner lock**: the recorder's id is the MAC address of its first
   network interface by name (else its host name). Another recorder's
-  pool is mounted read-only; `POST /api/v1/record/takeover` makes it ours.
+  pool (a disk moved from another box: its `vigil-rec.id` names another
+  owner) is mounted read-only, by design: its recordings are played back,
+  nothing is recorded onto it, and it is never written over without being
+  asked. Its target's status says so (`foreign`, the other's `owner` and
+  `owner_host`); Storage > Disk Manager's row, on the screen and the web,
+  says "Another recorder's disk (*host*)", state *playback only*, with
+  **Take over**, asked first (the recordings stay and play; from now on
+  this recorder writes there, and when it is full the oldest recordings,
+  the other's included, are overwritten). That, or
+  `POST /api/v1/record/takeover[?target=]`, rewrites its `vigil-rec.id`
+  and makes it ours (logged as `rec_takeover`). Until then the cameras
+  that record only there raise `disk_error` (nothing is recorded: what
+  that alarm's rules are for), its detail naming the target first
+  (`sda1: another recorder's; CAM1, ...`); a quieter alarm of its own
+  would silence the rules people have for `disk_error`. The models are
+  still looked for on it, not downloaded to it (detection.md, "Models").
 - **API** (docs/api.md, "Recordings"): times are Unix seconds with
   decimals. `fragments` re-bases to `base` (default: local midnight of
   `from`) and says where to go on (`X-Vigil-Next`, then `cont=1`).

@@ -62,6 +62,7 @@
     X(S_FORMAT, "Format") \
     X(S_MOUNT, "Mount") \
     X(S_UNMOUNT, "Unmount") \
+    X(S_TAKE_OVER, "Take over") \
     X(S_TEST, "Test") \
     X(S_ADD, "Add") \
     X(S_EDIT, "Edit") \

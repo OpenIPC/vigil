@@ -33,6 +33,7 @@
 #include "api_int.h"
 #include "aspect.h"
 #include "channel.h"
+#include "logs.h"
 #include "mp4.h"
 #include "rec_depth.h"
 #include "rec_read.h"
@@ -182,6 +183,12 @@ static void targets_json(cJSON *d)
         cJSON_AddStringToObject(o, "state", state_name(t->state));
         if (t->place[0]) cJSON_AddStringToObject(o, "place", t->place);
         if (t->why[0]) cJSON_AddStringToObject(o, "why", t->why);
+        if (t->foreign) {
+            /* another recorder's pool: played back, not recorded into until taken over */
+            cJSON_AddBoolToObject(o, "foreign", 1);
+            cJSON_AddStringToObject(o, "owner", t->owner);
+            cJSON_AddStringToObject(o, "owner_host", t->owner_host);
+        }
         if (t->fault) cJSON_AddStringToObject(o, "alarm", t->fault == 1 ? "no_disk" : "disk_error");
         if (t->since) cJSON_AddNumberToObject(o, "since", (double)t->since);
         if (t->limit_bytes) cJSON_AddNumberToObject(o, "limit_bytes", (double)t->limit_bytes);
@@ -827,6 +834,7 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
         qvar(conn, "target", tid, sizeof tid);
         int r = tid[0] ? rec_store_takeover_target(tid) : rec_store_takeover();
         if (r < 0) return send_error(conn, 409, "no pool of another recorder to take over", NULL);
+        oplog_pushf(NULL, NULL, "rec_takeover", "%.23s", tid[0] ? tid : "every target");
         return h_status(conn);
     }
     static const struct { const char *name; int (*fn)(struct mg_connection *); } GETS[] = {

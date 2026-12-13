@@ -247,6 +247,11 @@ typedef struct {
     uint64_t     writing;               /* bit c: camera c + 1 writing here now */
     unsigned     sub_share;             /* record.sub_share, applied in this pool */
     rec_store_kind_t kind[REC_STREAMS]; /* its main streams' and sub-streams' chunks (no dropped: the store's) */
+    /* RP_READONLY in a target meant to be recorded onto: the pool is
+     * another recorder's (its vigil-rec.id names another owner), played
+     * back, not recorded into until it is taken over (rec_store_takeover). */
+    int          foreign;
+    char         owner[64], owner_host[64];
 } rec_target_status_t;
 
 /* The targets, in the configuration's order. Returns how many. */
@@ -301,6 +306,19 @@ int  rec_store_main_dir(char *out, size_t cap);
 /* The same within the group named `group` ("": main): the snapshots of
  * the channels that keep theirs on it go beside it (snap_where.h). */
 int  rec_store_group_dir(const char *group, char *out, size_t cap);
+
+/* The targets' pool directories mounted now (ours, or another
+ * recorder's, or a read-only target's), in the configuration's order:
+ * what else is kept on a recording disk goes beside them (models.h).
+ * `writable`: recorded into (RP_READY, not a read-only target);
+ * `foreign`: another recorder's pool, `host` its host name. Returns how
+ * many. Any thread, cheap (no chunk table walked). */
+typedef struct {
+    char path[192];
+    int  writable, foreign;
+    char host[64];
+} rec_store_dir_t;
+int  rec_store_dirs(rec_store_dir_t *out, int max);
 
 /* Every AU queued so far written and flushed (tests). 0, -1 not running. */
 int  rec_store_sync(void);

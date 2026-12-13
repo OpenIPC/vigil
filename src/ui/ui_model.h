@@ -658,6 +658,11 @@ typedef struct {
     unsigned long long limit;       /* its own size limit (record_targets[].size_gb), bytes; 0 none */
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     uint64_t writing;               /* bit c: CAMc+1 writing there */
+    /* Set to Record, but its pool is another recorder's (state
+     * "read-only"): played back, not recorded onto until taken over
+     * (rec_takeover). Its owner's MAC and host name, as vigil-rec.id says. */
+    int  foreign;
+    char owner[64], owner_host[64];
 } ui_rec_target_t;
 
 /* Disk Manager's Estimated depth (rec_depth.h): each channel recorded,
@@ -947,6 +952,12 @@ typedef struct {
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
+    /* Record into target `id`'s pool though another recorder made it (a
+     * foreign one): its recordings stay and play; from now on this
+     * recorder writes there, overwriting the oldest, the other's too, when
+     * it is full (POST /api/v1/record/takeover?target=). 0, or -1 with err.
+     * `user` for the operation log. */
+    int  (*rec_takeover)(const char *id, const char *user, char *err, size_t cap);
     /* the estimated depth now (NULL: none in this build) */
     void (*rec_depth)(ui_rec_depth_t *out);
 

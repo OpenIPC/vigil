@@ -12,6 +12,7 @@
 #include <strings.h>
 
 #include "ai_img.h"
+#include "log.h"
 #include "logs.h"
 #include "mgmt.h"
 #include "mgmt_lldp.h"
@@ -526,6 +527,9 @@ static int rec_targets(ui_rec_target_t *out, int max)
             u->oldest = (long long)(t->oldest_us / 1000000);
             u->newest = (long long)(t->newest_us / 1000000);
             u->writing = t->writing;
+            u->foreign = t->foreign;
+            CP(u->owner, t->owner);
+            CP(u->owner_host, t->owner_host);
             u->health = -1;
             /* The device: the disk it names, or the mount holding its path. */
             const sys_disk_t *dev = NULL;
@@ -552,6 +556,40 @@ static int rec_targets(ui_rec_target_t *out, int max)
     free(d);
     free(si);
     return n;
+}
+
+/* Take over another recorder's pool: the writer thread rewrites its
+ * vigil-rec.id and mounts the pool again as ours (rec_store_takeover_target),
+ * reading its index: disk work, so off the UI's thread. Asked only of a
+ * target whose pool is another recorder's now. */
+static void *takeover_main(void *arg)
+{
+    char *id = arg;
+    if (rec_store_takeover_target(id) < 0) vg_log("rec: %s: not taken over", id);
+    free(id);
+    return NULL;
+}
+
+static int rec_takeover(const char *id, const char *user, char *err, size_t cap)
+{
+    rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
+    int nt = ts ? rec_store_targets(ts, REC_TARGETS) : 0, foreign = 0;
+    for (int i = 0; id && i < nt; ++i) foreign |= ts[i].foreign && !strcmp(ts[i].id, id);
+    free(ts);
+    if (!foreign) {
+        snprintf(err, cap, "%s holds no pool of another recorder", id && id[0] ? id : "the target");
+        return -1;
+    }
+    char *arg = strdup(id);
+    pthread_t th;
+    if (!arg || pthread_create(&th, NULL, takeover_main, arg) != 0) {
+        free(arg);
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    pthread_detach(th);
+    oplog_pushf(user && user[0] ? user : NULL, "screen", "rec_takeover", "%.23s", id);
+    return 0;
 }
 
 /* ---- disk maintenance ------------------------------------------------------------- */
@@ -1301,6 +1339,7 @@ static const ui_mgmt_t g_mgmt = {
     .curl = curl_available, .job = job,
     .disks = disks, .disk_formats = sys_disk_formats, .disk_format = mgmt_disk_format,
     .disk_mount = mgmt_disk_mount, .disk_unmount = mgmt_disk_unmount, .rec_targets = rec_targets,
+    .rec_takeover = rec_takeover,
     .rec_depth = rec_depth,
     .raid_supported = raid_supported, .raid_levels = sys_raid_levels, .raids = raids, .raid_create = raid_create,
     .raid_replace = mgmt_raid_replace, .raid_delete = raid_delete,

@@ -205,8 +205,10 @@ not fit a 16 MB NOR flash image at all. `src/core/models.c` looks for a
 model by its file name in this order (`models_path`):
 
 1. `models.path`, a directory of your own, such as a mounted NFS share;
-2. `vigil-models` beside the recordings on the recording disk (as
-   `vigil-images`);
+2. `vigil-models` beside the recordings on each recording disk (as
+   `vigil-images`): every recording target whose pool is mounted, in
+   `record_targets`' order (one directory per disk), a disk whose pool is
+   another recorder's included: it is played back, so it is looked in;
 3. the firmware's own, `/usr/share/vigil/models` (`VIGIL_MODELS` in the
    environment overrides it).
 
@@ -234,7 +236,11 @@ asset's size and sha256, and the set manifests among them, each read only
 when its bytes are the release's sha256; a set with a
 file whose sha256 neither the release nor its manifest gives is not
 offered). Download fetches the chosen set into `models.path`, or the
-disk's `vigil-models` (made then: looking at the page makes nothing):
+`vigil-models` of the first disk recorded onto (made then: looking at the
+page makes nothing). Never onto a disk that is another recorder's
+(read-only until taken over: "the recording disk is another recorder's
+(read-only): take it over, or set a models directory of your own") or a
+read-only target's:
 
 - a file already there is kept when its bytes hash to the release's
   sha256 (Again fetches a file damaged since, at its size or not);

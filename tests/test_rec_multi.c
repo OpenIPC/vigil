@@ -22,6 +22,7 @@
 #include "au_norm.h"
 #include "config.h"
 #include "hal_capture.h"
+#include "models.h"
 #include "rec_read.h"
 #include "rec_store.h"
 #include "schema.h"
@@ -815,6 +816,83 @@ static void test_swap(void)
     rec_store_shutdown();
 }
 
+/* A disk whose pool another recorder made: mounted for playback only,
+ * said so in its status (whose), looked in for the models but not
+ * downloaded to, and recorded into once taken over. */
+static void test_foreign(void)
+{
+    char disk[300], pool[320], mdir[340], file[400];
+    dir_of("foreign", disk, sizeof disk);
+    rm_rf(disk);
+    mkdir(disk, 0755);
+    snprintf(pool, sizeof pool, "%s/rec", disk);
+    /* the other recorder makes its pool there */
+    rec_store_cfg_t c = base_cfg();
+    snprintf(c.pool.owner, sizeof c.pool.owner, "02:30:72:2e:fd:3e");
+    snprintf(c.pool.host, sizeof c.pool.host, "openipc-hi3536dv100");
+    add_target(&c, "sda1", pool, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "sda1" };
+    CHECK(wait_ready(ids, 1, 20) == 0, "foreign: the other recorder's pool made");
+    rec_store_shutdown();
+    /* the disk moved to this recorder */
+    c = base_cfg();
+    add_target(&c, "sda1", pool, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    CHECK(wait_state("sda1", RP_READONLY, 20) == 0, "foreign: mounted read-only");
+    rec_target_status_t t;
+    target("sda1", &t);
+    CHECK(t.foreign && !strcmp(t.owner, "02:30:72:2e:fd:3e") && !strcmp(t.owner_host, "openipc-hi3536dv100") &&
+              strstr(t.why, "owned by openipc-hi3536dv100"),
+          "foreign: whose it is (%d %s %s: %s)", t.foreign, t.owner, t.owner_host, t.why);
+    rec_store_dir_t sd[REC_TARGETS];
+    int nd = rec_store_dirs(sd, REC_TARGETS);
+    CHECK(nd == 1 && !strcmp(sd[0].path, pool) && !sd[0].writable && sd[0].foreign &&
+              !strcmp(sd[0].host, "openipc-hi3536dv100"),
+          "foreign: the store's directory, not writable (%d)", nd);
+
+    /* the models: record.path empty, the store's targets are the disks */
+    vigil_config_t *cfg = calloc(1, sizeof *cfg);
+    config_defaults(cfg);
+    cfg->record.path[0] = 0;
+    cfg->models.path[0] = 0;
+    cfg->record.allow_rootfs = 1;
+    models_apply(cfg);
+    snprintf(mdir, sizeof mdir, "%s/vigil-models", disk);
+    mkdir(mdir, 0755);
+    snprintf(file, sizeof file, "%s/lpr-test.nvtm", mdir);
+    FILE *f = fopen(file, "w");
+    if (f) {
+        fputs("x", f);
+        fclose(f);
+    }
+    models_dir_t md[MODELS_DIRS];
+    int nm = models_dirs(md), disk_at = -1;
+    for (int i = 0; i < nm; ++i)
+        if (md[i].kind == MODELS_DIR_DISK) disk_at = i;
+    CHECK(disk_at >= 0 && !strcmp(md[disk_at].path, mdir) && !md[disk_at].writable,
+          "foreign: its vigil-models looked in (%s)", disk_at >= 0 ? md[disk_at].path : "none");
+    char p[512], why[200] = "";
+    CHECK(models_path("lpr-test.nvtm", p, sizeof p) == 0 && !strcmp(p, file), "foreign: a model on it found (%s)", p);
+    models_dir_kind_t kind;
+    CHECK(models_install_dir(p, sizeof p, &kind, why, sizeof why) < 0 &&
+              strstr(why, "another recorder's, openipc-hi3536dv100 (read-only): take it over, or set a models "
+                          "directory of your own"),
+          "foreign: nowhere to download, and why (%s)", why);
+
+    /* taken over: recorded into, downloads go there */
+    CHECK(rec_store_takeover_target("sda1") >= 0, "foreign: taken over");
+    CHECK(wait_state("sda1", RP_READY, 20) == 0, "foreign: ready, ours");
+    target("sda1", &t);
+    CHECK(!t.foreign && !t.owner_host[0], "foreign: no longer another recorder's");
+    CHECK(models_install_dir(p, sizeof p, &kind, why, sizeof why) == 0 && kind == MODELS_DIR_DISK && !strcmp(p, mdir),
+          "foreign: downloads go to its vigil-models now (%s)", p);
+    CHECK(rec_store_takeover_target("sda1") < 0, "foreign: ours: nothing to take over");
+    rec_store_shutdown();
+    free(cfg);
+    rm_rf(disk);
+}
+
 /* record.path alone: one target, "main"; the same directory named as a
  * target later is the same pool. */
 static void test_migrate(void)
@@ -976,6 +1054,7 @@ int main(int argc, char **argv)
     if (!only || strstr(only, "unplug")) test_unplug();
     if (!only || strstr(only, "swap")) test_swap();
     if (!only || strstr(only, "migrate")) test_migrate();
+    if (!only || strstr(only, "foreign")) test_foreign();
     if (short_dir[0] && !g_fail) rm_rf(short_dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

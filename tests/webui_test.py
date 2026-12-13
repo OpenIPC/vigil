@@ -1231,6 +1231,122 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.close()
 
 
+def foreign_disk(vigild, tmp, pw_hash, shots):
+    """Disk Manager with a disk another recorder made (its vigil-rec.id
+    names another owner): the row says whose it is, Take over asks first
+    as the screen does (ui_set_storage.c), Cancel leaves it, the red
+    button takes it over through POST /record/takeover?target=."""
+    exe = find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the foreign disk's page")
+        return
+    ft = os.path.join(tmp, "foreign")
+    os.makedirs(ft + "/disk")
+    with open(ft + "/shadow", "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % pw_hash)
+    port = free_port()
+    cfg = ft + "/vigil.yaml"
+    with open(cfg, "w") as f:
+        f.write("cameras: []\nrecord:\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
+                "record_targets:\n  - id: sda1\n    path: %s/disk/rec\n    role: record\n"
+                "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
+                "web:\n  listen: \"127.0.0.1:%d\"\n"
+                "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
+                % (ft, ft, ft, port))
+    idf = ft + "/disk/rec/vigil-rec.id"
+    log_path = ft + "/vigild.log"
+
+    def start():
+        return subprocess.Popen([vigild, "-f", cfg], stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+
+    def stop(p):
+        p.terminate()
+        try:
+            return p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return -9
+    # this recorder makes the pool; then it is made another's, as a disk
+    # moved from another box is
+    vd = start()
+    made = wait_for(lambda: os.path.exists(idf) and "chunks of" in open(log_path).read(), 20)
+    stop(vd)
+    if not check(made, "foreign: a pool made on the disk"):
+        return
+    with open(idf) as f:
+        lines = f.read().splitlines()
+    lines = ["owner 02:30:72:2e:fd:3e" if x.startswith("owner ") else "host openipc-hi3536dv100" if x.startswith("host ") else x
+             for x in lines]
+    with open(idf, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    vd = start()
+    c = None
+    try:
+        web = Web(port)
+        if not check(wait_for(lambda: "web: web interface on" in open(log_path).read(), 15), "foreign: vigild serves the web"):
+            return
+        web.login("root", "testpw")
+        # (the log line is cut short by the build tree's long path: the status says it)
+        check(wait_for(lambda: (lambda d: d and (d.get("targets") or [{}])[0].get("state") == "read-only")(
+            web.api("GET", "/record/status")[1]), 20), "foreign: vigild mounts it read-only, another recorder's")
+        st, d = web.api("GET", "/record/status")
+        t = (d or {}).get("targets", [{}])[0]
+        check(st == 200 and t.get("foreign") is True and t.get("owner_host") == "openipc-hi3536dv100" and
+              t.get("owner") == "02:30:72:2e:fd:3e" and t.get("state") == "read-only",
+              "foreign: /record/status says whose it is (%s)" % t)
+        st, m = web.api("GET", "/ai/models")
+        check(st == 200 and m.get("install_dir") is None and
+              "another recorder's, openipc-hi3536dv100 (read-only): take it over" in (m.get("install_error") or "") and
+              any(x["kind"] == "disk" for x in m.get("dirs", [])),
+              "foreign: its vigil-models looked in, not downloaded to (%s)" % (m or {}).get("install_error"))
+        c = Chrome(exe, ft, 1280, 800)
+        base = "http://127.0.0.1:%d" % port
+        c.go(base + "/")
+        c.wait("location.pathname === '/login' && !!document.querySelector('#password')")
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
+             "document.querySelector('form').submit()")
+        c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
+        c.js("location.hash = '#/settings/storage/disks'")
+        row = c.wait("(() => { const r = document.querySelector('.pane tr.foreign'); return r ? r.textContent : ''; })()", 10)
+        check(row and "Another recorder's disk (openipc-hi3536dv100): its recordings are played back, nothing is recorded onto it." in row
+              and "Take over" in row, "foreign: the web's row says whose, as the screen's (%s)" % row)
+        state = c.js("[...document.querySelectorAll('.pane tbody tr')].map(r => r.textContent).join('|')")
+        check("playback only" in (state or ""), "foreign: its state, playback only")
+        if shots:
+            c.shot(os.path.join(shots, "webui-disks-foreign-1280x800.png"))
+        c.js("document.querySelector('.pane tr.foreign button.takeover').click()")
+        ask = c.wait("(() => { const a = document.querySelector('.ask'); return a ? a.textContent : ''; })()", 5)
+        check(ask and "from openipc-hi3536dv100?" in ask and ask.startswith("Take over ") and
+              "The recordings already on it stay and can still be played. From now on this recorder records onto it, "
+              "and when the disk is full the oldest recordings, the other recorder's included, are overwritten." in ask,
+              "foreign: Take over asks first, the screen's words (%s)" % ask)
+        if shots:
+            c.shot(os.path.join(shots, "webui-disks-takeover-1280x800.png"))
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
+        time.sleep(1)
+        st, d = web.api("GET", "/record/status")
+        check(not c.js("!!document.querySelector('.ask')") and d["targets"][0].get("foreign") is True and
+              "openipc-hi3536dv100" in open(idf).read(), "foreign: Cancel leaves it another recorder's")
+        c.js("document.querySelector('.pane tr.foreign button.takeover').click()")
+        c.wait("!!document.querySelector('.ask')", 5)
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Take over').click()")
+        ours = wait_for(lambda: (lambda d: d and d["targets"][0].get("state") == "ready" and not d["targets"][0].get("foreign"))(
+            web.api("GET", "/record/status")[1]), 15)
+        check(ours and "openipc-hi3536dv100" not in open(idf).read(), "foreign: Take over makes it this recorder's, recorded into")
+        check(c.wait("!document.querySelector('.pane tr.foreign')", 10), "foreign: the row no longer says another recorder's")
+        st, m = web.api("GET", "/ai/models")
+        check(st == 200 and (m.get("install_dir") or "").endswith("/vigil-models") and m.get("install_kind") == "disk",
+              "foreign: taken over, downloads go to its vigil-models (%s)" % m.get("install_dir"))
+        st, rows = web.api("GET", "/logs/operations")
+        check("rec_takeover" in json.dumps(rows), "foreign: the operation log has the take-over")
+    finally:
+        if c:
+            c.close()
+        check(stop(vd) == 0, "foreign: vigild stops cleanly")
+    if FAILS:
+        print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
+
+
 def main():
     vigild, data = sys.argv[1], sys.argv[2]
     shots = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--shots" else None
@@ -1299,6 +1415,12 @@ def main():
             c.terminate()
             c.wait()
         check(rc == 0, "vigild stops cleanly (%s)" % rc)
+    try:
+        foreign_disk(vigild, tmp, pw, shots)
+    except Exception as e:                  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check(False, "foreign: the test ran to its end (%r)" % e)
     if FAILS:
         print("---- vigild log\n" + open(log_path).read()[-6000:])
     print("%d failed" % len(FAILS))

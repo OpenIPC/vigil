@@ -643,7 +643,7 @@
           mode.disabled = !X.d.managed && !t;
           mode.onchange = () => setMode(r, mode.value);
         }
-        const state = d && !d.partition && scanning === d.name ? 'scanning' : t ? (t.state === 'read-only' ? (f && f.mount || (r.share && r.share.mounted) ? 'mounted' : 'offline') : t.state)
+        const state = d && !d.partition && scanning === d.name ? 'scanning' : t && t.foreign ? 'playback only' : t ? (t.state === 'read-only' ? (f && f.mount || (r.share && r.share.mounted) ? 'mounted' : 'offline') : t.state)
           : r.share ? (r.share.mounted ? 'mounted' : 'not mounted') : (f && f.state) || (d && d.state) || (d && !d.partition && hasParts(d.name) ? '' : '-');
         const sd = d && !d.raid ? (d.partition && d.parent ? d.parent : d.name) : '';
         const hd = t && sd ? (all.find((x) => x.name === sd) || {}).health : null;
@@ -656,11 +656,27 @@
         const acts = [canFormat ? act(d, 'format', 'Format', X.d.formats) : null, canMount ? act(f, 'mount', 'Mount') : null, canUmount ? act(f, 'unmount', 'Unmount') : null]
           .filter(Boolean).map((b) => { b.disabled = !X.d.managed; return b; });
         tb.appendChild(h('tr', h('td', h('div', (r.part ? '    ' : '') + r.name), h('div.muted', what)), h('td', sizeCell), h('td', used), h('td', mode),
-          h('td', rec ? t.group || 'main' : '-'), h('td', { class: /fail|error|offline|waiting/.test(state) ? 'st-bad' : state === 'recording' ? 'st-ok' : '' }, state), h('td', hcell), h('td', acts)));
+          h('td', rec ? t.group || 'main' : '-'), h('td', { class: /fail|error|offline|waiting/.test(state) ? 'st-bad' : state === 'recording' ? 'st-ok' : state === 'playback only' ? 'st-warn' : '' }, state), h('td', hcell), h('td', acts)));
+        // Another recorder's disk: whose, what that means, and Take over.
+        if (t && t.foreign) tb.appendChild(h('tr.sub.foreign', h('td', { colSpan: 8 }, h('span.st-warn', '⚠  Another recorder\'s disk (' + ownerOf(t) + '): its recordings are played back, ' +
+          'nothing is recorded onto it.'), ' ', h('button.takeover', { type: 'button', on: { click: () => takeover(t, r.name) } }, 'Take over'))));
         const span = t && (t.oldest || t.newest) ? 'Video ' + [t.oldest, t.newest].filter(Boolean).map((x) => new Date(x * 1000).toLocaleString()).join(' ... ') : '';
         if (span) tb.appendChild(h('tr.sub', h('td.muted', { colSpan: 8 }, (r.part ? '    ' : '') + span)));
       }
       box.appendChild(h('table.t', h('thead', h('tr', ['Disk', 'Capacity', 'Used', 'Mode', 'Group', 'State', 'Health', ''].map((x) => h('th', x)))), tb));
+    }
+    // Take over another recorder's disk, asked first as the screen asks
+    // (ui_set_storage.c, takeover_ask): POST /record/takeover?target=.
+    const ownerOf = (t) => t.owner_host || t.owner || 'another recorder';
+    async function takeover(t, name) {
+      const ok = await VG.ask({ title: 'Take over ' + (name || t.id) + ' from ' + ownerOf(t) + '?', yes: 'Take over', body: [
+        h('p', 'The recordings already on it stay and can still be played. From now on this recorder records onto it, and when the disk ' +
+          'is full the oldest recordings, the other recorder\'s included, are overwritten.')] });
+      if (!ok) return;
+      const q = await VG.api('POST', '/record/takeover?target=' + encodeURIComponent(t.id));
+      if (!q.ok) { VG.toast('Not taken over: ' + VG.why(q), 'bad'); return reload(true); }
+      VG.toast('Taking over ' + t.id + ': recording onto it starts in a moment', 'ok');
+      reload(true);
     }
     // Mode: record_targets changed as the screen's set_mode does.
     async function setMode(r, role) {

@@ -918,6 +918,22 @@ the video in the part cut off is deleted.
 
 ![Storage, Disk Manager: a long model cut short in its column](../tests/ui/storage_disks_video.png)
 
+A disk set to Record whose pool another recorder made (moved from another
+box: docs/recording.md, "Owner lock") is mounted for playback only. Its
+row's state is *playback only*, and a line under it says **Another
+recorder's disk (*its host name*): its recordings are played back,
+nothing is recorded onto it.** with **Take over**. Take over asks first,
+with a red button and Cancel focused: the recordings already on it stay
+and can still be played; from now on this recorder records onto it, and
+when the disk is full the oldest recordings, the other recorder's
+included, are overwritten. Confirmed, the store takes it over off the
+UI's thread (the API's `POST /api/v1/record/takeover?target=`), and the
+row is an ordinary one a moment later.
+
+![Storage, Disk Manager: a disk from another recorder, played back, not recorded onto](../tests/ui/storage_disks_foreign.png)
+
+![Storage, Disk Manager: Take over asked first](../tests/ui/storage_disks_takeover.png)
+
 ![Storage, Disk Manager: a USB stick recorded onto, pulled out](../tests/ui/storage_disks_offline.png)
 
 ![Storage, Disk Quota: two quotas](../tests/ui/storage_quota.png)

@@ -2968,6 +2968,23 @@ static void fm_rec_depth(ui_rec_depth_t *d)
 /* The recording targets, as the store would show the configuration's:
  * record.path's "main" without record_targets; the stick (sdb1) away
  * while g_fm_stick_gone. */
+/* record.path's disk another recorder's (its pool made by another box):
+ * played back, not recorded onto; fm_rec_takeover's last target. */
+static int  g_fm_foreign;
+static char g_fm_took[24];
+
+static int fm_rec_takeover(const char *id, const char *user, char *err, size_t cap)
+{
+    (void)user;
+    if (!g_fm_foreign || strcmp(id, "main")) {
+        snprintf(err, cap, "%s holds no pool of another recorder", id);
+        return -1;
+    }
+    snprintf(g_fm_took, sizeof g_fm_took, "%s", id);
+    g_fm_foreign = 0;
+    return 0;
+}
+
 static int fm_rec_targets(ui_rec_target_t *o, int max)
 {
     static vigil_config_t c;
@@ -2979,6 +2996,14 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
                                   .oldest = 1795290000, .newest = 1795703100, .writing = 0x3 };
         snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
         snprintf(o[0].dev, sizeof o[0].dev, "sda1");
+        if (g_fm_foreign) {
+            snprintf(o[0].state, sizeof o[0].state, "read-only");
+            snprintf(o[0].why, sizeof o[0].why, "owned by openipc-hi3536dv100 (02:30:72:2e:fd:3e)");
+            snprintf(o[0].owner, sizeof o[0].owner, "02:30:72:2e:fd:3e");
+            snprintf(o[0].owner_host, sizeof o[0].owner_host, "openipc-hi3536dv100");
+            o[0].foreign = 1;
+            o[0].writing = 0;
+        }
         return 1;
     }
     for (int i = 0; i < c.n_rec_targets && n < max; ++i) {
@@ -3255,6 +3280,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.raid_replace = fm_raid_replace;
     g_mg.raid_delete = fm_raid_delete;
     g_mg.rec_targets = fm_rec_targets;
+    g_mg.rec_takeover = fm_rec_takeover;
     g_mg.rec_depth = fm_rec_depth;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
@@ -6516,6 +6542,45 @@ static void test_rec_targets(void)
     CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Not used: %d left", c.n_rec_targets);
     config_edit("record_targets", edit_no_targets);
     config_edit("record_groups", edit_no_groups);
+    config_edit("record", edit_rec_path_back);
+    nav_to("Disk Manager");
+    run(2200);
+
+    /* A disk from another recorder: whose it is, played back, not recorded
+     * onto, and Take over, asked first; Cancel leaves it, the red button
+     * takes it over through the model. */
+    config_edit("record", edit_rec_path);
+    g_fm_foreign = 1;
+    g_fm_took[0] = 0;
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(disk_row_has("sda", "playback only") &&
+              find("Another recorder's disk (openipc-hi3536dv100): its recordings are played back, nothing is "
+                   "recorded onto it.", 1),
+          "another recorder's disk: whose, played back, not recorded onto");
+    shot("storage_disks_foreign");
+    click_text(TR(S_TAKE_OVER));
+    run(200);
+    CHECK(ui_popup_is_open() && find("Take over sda from openipc-hi3536dv100?", 1) &&
+              find("The recordings already on it stay and can still be played", 1) &&
+              find("the other recorder's included, are overwritten", 1),
+          "Take over asks first: the recordings stay, the oldest overwritten when full");
+    shot("storage_disks_takeover");
+    lv_obj_t *cn = find_in(lv_layer_top(), "Cancel", 0);
+    CHECK(cn != NULL, "the question's Cancel");
+    click_obj(cn);
+    run(200);
+    CHECK(!ui_popup_is_open() && !g_fm_took[0] && g_fm_foreign, "Cancel: nothing taken over");
+    click_text(TR(S_TAKE_OVER));
+    run(200);
+    lv_obj_t *tk = find_in(lv_layer_top(), TR(S_TAKE_OVER), 0);
+    CHECK(tk != NULL, "the question's red Take over");
+    click_obj(tk);
+    run(2400);
+    CHECK(!strcmp(g_fm_took, "main") && !disk_row_has("sda", "playback only") &&
+              !find("Another recorder's disk", 1) && disk_row_has("sda", "recording"),
+          "taken over: target %s, recorded onto again", g_fm_took);
+    g_fm_foreign = 0;
     config_edit("record", edit_rec_path_back);
     nav_to("Disk Manager");
     run(2200);

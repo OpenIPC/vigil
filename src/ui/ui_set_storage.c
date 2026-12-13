@@ -1260,10 +1260,48 @@ static void fmt_show(disks_t *dk, const ui_disk_t *d)
 }
 
 /* What a row's control does, with the row: row * DA_N + DA_*. */
-enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_LIMIT, DA_N };
+enum { DA_FORMAT, DA_MOUNT, DA_UNMOUNT, DA_MODE, DA_HEALTH, DA_LIMIT, DA_TAKEOVER, DA_N };
 
 static void lim_show(disks_t *dk, const ui_rec_target_t *t, const char *name);
 
+
+/* ---- Disk Manager: another recorder's disk ---------------------------------------------
+ * A disk set to Record whose pool another recorder made (its vigil-rec.id
+ * names another owner) is mounted for playback only, by design: a disk
+ * moved from another box is never written over without being asked. Its
+ * row says whose it is, and Take over asks first, then makes it this
+ * recorder's (rec_takeover, the store's own path, as the API's). */
+
+static char g_tko_id[24];               /* the target asked about (the question outlives no page) */
+
+static void takeover_yes(void *user)
+{
+    (void)user;
+    char err[160] = "";
+    if (!MG()->rec_takeover || MG()->rec_takeover(g_tko_id, ui_session_user(), err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Not taken over: %s", err[0] ? err : "this build cannot");
+        return;
+    }
+    ui_toast(UI_TOAST_OK, "Taking over %s: recording onto it starts in a moment", g_tko_id);
+}
+
+/* The other recorder's name, as its pool says: its host name, else its MAC. */
+static const char *owner_of(const ui_rec_target_t *t)
+{
+    return t->owner_host[0] ? t->owner_host : t->owner[0] ? t->owner : "another recorder";
+}
+
+static void takeover_ask(const ui_rec_target_t *t, const char *name)
+{
+    snprintf(g_tko_id, sizeof g_tko_id, "%s", t->id);
+    char q[600];
+    snprintf(q, sizeof q,
+             "Take over %s from %s?\n\nThe recordings already on it stay and can still be played. From now on "
+             "this recorder records onto it, and when the disk is full the oldest recordings, the other "
+             "recorder's included, are overwritten.",
+             name[0] ? name : t->id, owner_of(t));
+    ui_confirm_danger(q, TR(S_TAKE_OVER), takeover_yes, NULL);
+}
 
 static void disk_act_cb(lv_event_t *e)
 {
@@ -1275,6 +1313,12 @@ static void disk_act_cb(lv_event_t *e)
     const drow_t *row = &dk->rows[r];
     if (act == DA_LIMIT) {
         if (row->target >= 0) lim_show(dk, &dk->t[row->target], row->name);
+        return;
+    }
+    if (act == DA_TAKEOVER) {
+        /* named as its row shows it */
+        if (row->target >= 0 && dk->t[row->target].foreign)
+            takeover_ask(&dk->t[row->target], row->d >= 0 ? dk->d[row->d].name : row->share >= 0 ? row->name : "");
         return;
     }
     int i = act == DA_FORMAT ? row->d : row->fs;
@@ -1696,6 +1740,7 @@ static const char *state_of(const disks_t *dk, const drow_t *r)
     int here = (f && f->mnt[0]) || (r->share >= 0 && dk->ns[r->share].mounted);
     if (r->target >= 0) {
         const char *st = dk->t[r->target].state;
+        if (dk->t[r->target].foreign) return "playback only";
         /* Read only is its mode; its state is whether it is there. */
         if (!strcmp(st, "read-only")) return here ? "mounted" : "offline";
         return st;
@@ -1765,9 +1810,11 @@ static void list_build(disks_t *dk)
         const ui_rec_target_t *t = rw->target >= 0 ? &dk->t[rw->target] : NULL;
         char name[48], what[96], size[24], used[24], span[96];
         video_span(t, span, sizeof span);
-        /* With video on it, a second line under the cells, in the row. */
+        int foreign = t && t->foreign;
+        /* With video on it, a second line under the cells, in the row;
+         * another recorder's disk, a line saying so with Take over. */
         lv_obj_t *outer = trow(dk->table, 44), *r = outer;
-        if (span[0]) {
+        if (span[0] || foreign) {
             lv_obj_set_height(outer, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(outer, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_flex_align(outer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -1866,6 +1913,31 @@ static void list_build(disks_t *dk)
             lv_obj_set_user_data(bt, (void *)code);
             lv_obj_add_event_cb(bt, disk_act_cb, LV_EVENT_CLICKED, dk);
             if (!ok) lv_obj_add_state(bt, LV_STATE_DISABLED);
+            if (code == foc_code) refocus = bt;
+        }
+        if (foreign) {
+            lv_obj_t *fl = lv_obj_create(outer);
+            ui_plain(fl);
+            ui_ring_room(fl);
+            lv_obj_set_size(fl, LV_PCT(100), LV_SIZE_CONTENT);
+            lv_obj_set_style_pad_hor(fl, VG_SPACE_SM, 0);
+            lv_obj_set_style_pad_column(fl, VG_SPACE_SM, 0);
+            lv_obj_set_layout(fl, LV_LAYOUT_FLEX);
+            lv_obj_set_flex_flow(fl, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(fl, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            char line[200];
+            snprintf(line, sizeof line,
+                     LV_SYMBOL_WARNING "  Another recorder's disk (%.63s): its recordings are played back, "
+                     "nothing is recorded onto it.", owner_of(t));
+            lv_obj_t *wl = ui_label(fl, line, VG_FONT_SM_LV, UI_C(WARN));
+            lv_obj_set_flex_grow(wl, 1);
+            lv_label_set_long_mode(wl, LV_LABEL_LONG_WRAP);
+            lv_obj_t *bt = ui_set_button(dk->s, fl, NULL, TR(S_TAKE_OVER));
+            lv_obj_set_height(bt, UI_PX(32));
+            intptr_t code = (intptr_t)i * DA_N + DA_TAKEOVER;
+            lv_obj_set_user_data(bt, (void *)code);
+            lv_obj_add_event_cb(bt, disk_act_cb, LV_EVENT_CLICKED, dk);
+            if (!MG()->rec_takeover) lv_obj_add_state(bt, LV_STATE_DISABLED);
             if (code == foc_code) refocus = bt;
         }
         if (span[0]) {

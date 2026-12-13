@@ -6,8 +6,10 @@
  * vigild looks for them, by file name, in this order:
  *
  *   1. models.path, a directory of the user's (a mounted NFS share);
- *   2. vigil-models beside the recordings on the recording disk (as
- *      vigil-images, ai_img.h);
+ *   2. vigil-models beside the recordings on each recording disk (as
+ *      vigil-images, ai_img.h): every record target whose pool is mounted
+ *      (rec_store_dirs), another recorder's too (played back, not
+ *      recorded into: looked in all the same);
  *   3. the firmware's own, /usr/share/vigil/models (VIGIL_MODELS in the
  *      environment, else VIGIL_MODELS_DIR at build time).
  *
@@ -17,7 +19,9 @@
  * from the directory its manifest was found in (models_path of the
  * manifest, then its directory).
  *
- * Downloads go to the first of 1 and 2 there is (models_install_dir): a
+ * Downloads go to the first of 1 and 2 there is that vigild writes
+ * (models_install_dir: not another recorder's disk, not a read-only
+ * target): a
  * model set's files flat in that directory, as the releases name them, its
  * manifest written last, so a loader never finds a manifest whose files
  * are not all there yet.
@@ -49,7 +53,7 @@
 
 #define MODELS_DIR_NAME   "vigil-models"
 #define MODELS_PATH       256
-#define MODELS_DIRS       3
+#define MODELS_DIRS       10                 /* models.path, a disk per target, the firmware's */
 #define MODELS_FILE       64
 #define MODELS_SET_FILES  12
 #define MODELS_ASSETS     48
@@ -67,20 +71,23 @@ typedef struct {
     models_dir_kind_t kind;
     char              path[MODELS_PATH];
     int               exists;                /* a directory there now */
+    int               writable;              /* a disk's: recorded onto (not another recorder's, not read-only) */
 } models_dir_t;
 
-/* The directories looked in, in order: their number. The disk's when
- * there is a recording disk; models.path's when it is set. */
+/* The directories looked in, in order: their number. A disk's for each
+ * recording disk whose pool is mounted (ours or another recorder's);
+ * models.path's when it is set. */
 int models_dirs(models_dir_t out[MODELS_DIRS]);
 
 /* The first existing `name` (a plain file name) in models_dirs' order,
  * into `out`: 0, or -1 (nowhere). Any thread. */
 int models_path(const char *name, char *out, size_t cap);
 
-/* Where downloads go: models.path when set, else the disk's vigil-models
- * (not made here: the download makes it). 0 with `out`, or -1 with `why`
- * (no recording disk, a custom path that is not a directory). *kind may
- * be NULL. */
+/* Where downloads go: models.path when set, else the vigil-models of the
+ * first disk recorded onto (not made here: the download makes it). 0 with
+ * `out`, or -1 with `why` (no recording disk, only another recorder's or
+ * read-only ones, a custom path that is not a directory). *kind may be
+ * NULL. */
 int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why, size_t wcap);
 
 /* The room free in `dir`, or (not there yet) in the directory it would be

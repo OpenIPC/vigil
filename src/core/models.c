@@ -83,21 +83,11 @@ static int is_dir(const char *p)
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/* vigil-models beside the recordings: in the recording directory's parent
- * when that is on the same disk (as vigil-images), else inside it. */
-static int disk_dir(char *out, size_t cap)
+/* vigil-models beside a pool's directory `rp`: in its parent when that is
+ * on the same disk (as vigil-images), else inside it; 0, or -1 (not on a
+ * disk). A disk mounted read-only is still looked in (`ro_ok`). */
+static int beside(const char *rp, int allow, int ro_ok, char *out, size_t cap)
 {
-    char rp[256], main_dir[192];
-    int allow;
-    pthread_mutex_lock(&g_lock);
-    fresh();
-    snprintf(rp, sizeof rp, "%s", g.rec_path);
-    allow = g.allow_rootfs;
-    pthread_mutex_unlock(&g_lock);
-    if (!rp[0]) {
-        if (rec_store_main_dir(main_dir, sizeof main_dir) < 0) return -1;
-        snprintf(rp, sizeof rp, "%s", main_dir);
-    }
     if (rp[0] != '/') return -1;
     struct stat rs, ps;
     if (stat(rp, &rs) < 0 || !S_ISDIR(rs.st_mode)) return -1;
@@ -113,9 +103,51 @@ static int disk_dir(char *out, size_t cap)
     else
         snprintf(cand, sizeof cand, "%.250s/" MODELS_DIR_NAME, rp);
     char why[160];
-    if (rec_place_check(cand, allow, NULL, why, sizeof why) != REC_PLACE_OK) return -1;
-    snprintf(out, cap, "%s", cand);
+    rec_place_t pl = rec_place_check(cand, allow, NULL, why, sizeof why);
+    if (pl != REC_PLACE_OK && !(ro_ok && pl == REC_PLACE_READONLY)) return -1;
+    snprintf(out, cap, "%.255s", cand);
     return 0;
+}
+
+/* The recording disks' vigil-models, as the store's targets are now:
+ * every pool mounted, ours or another recorder's (played back, so looked
+ * in too), one directory per disk. Without a target (the store not
+ * configured), record.path's. Their number. */
+typedef struct {
+    char path[MODELS_PATH];
+    int  writable, foreign;
+    char host[64];
+} disk_dir_t;
+
+static int disk_dirs(disk_dir_t *out, int max)
+{
+    char rp[256];
+    int allow;
+    pthread_mutex_lock(&g_lock);
+    fresh();
+    snprintf(rp, sizeof rp, "%s", g.rec_path);
+    allow = g.allow_rootfs;
+    pthread_mutex_unlock(&g_lock);
+    rec_store_dir_t sd[REC_TARGETS];
+    int ns = rec_store_dirs(sd, REC_TARGETS), n = 0;
+    for (int i = 0; i < ns && n < max; ++i) {
+        disk_dir_t d = { .writable = sd[i].writable, .foreign = sd[i].foreign };
+        snprintf(d.host, sizeof d.host, "%s", sd[i].host);
+        if (beside(sd[i].path, allow, 1, d.path, sizeof d.path) < 0) continue;
+        int dup = 0;
+        for (int k = 0; k < n && !dup; ++k)
+            if (!strcmp(out[k].path, d.path)) {
+                dup = 1;
+                out[k].writable |= d.writable;      /* a disk we record onto is ours to write */
+                out[k].foreign &= d.foreign;
+            }
+        if (!dup) out[n++] = d;
+    }
+    if (!ns && rp[0] && n < max) {
+        disk_dir_t d = { .writable = 1 };
+        if (beside(rp, allow, 0, d.path, sizeof d.path) == 0) out[n++] = d;
+    }
+    return n;
 }
 
 int models_dirs(models_dir_t out[MODELS_DIRS])
@@ -130,18 +162,23 @@ int models_dirs(models_dir_t out[MODELS_DIRS])
         out[n].kind = MODELS_DIR_CUSTOM;
         snprintf(out[n].path, sizeof out[n].path, "%s", p);
         out[n].exists = is_dir(p);
+        out[n].writable = 0;
         ++n;
     }
-    if (disk_dir(p, sizeof p) == 0) {
+    disk_dir_t dd[MODELS_DIRS - 2];
+    int nd = disk_dirs(dd, MODELS_DIRS - 2);
+    for (int i = 0; i < nd; ++i) {
         out[n].kind = MODELS_DIR_DISK;
-        snprintf(out[n].path, sizeof out[n].path, "%s", p);
-        out[n].exists = is_dir(p);
+        snprintf(out[n].path, sizeof out[n].path, "%.255s", dd[i].path);
+        out[n].exists = is_dir(dd[i].path);
+        out[n].writable = dd[i].writable;
         ++n;
     }
     const char *e = getenv("VIGIL_MODELS");
     out[n].kind = MODELS_DIR_BUILTIN;
     snprintf(out[n].path, sizeof out[n].path, "%s", e && *e ? e : VIGIL_MODELS_DIR);
     out[n].exists = is_dir(out[n].path);
+    out[n].writable = 0;
     return ++n;
 }
 
@@ -188,15 +225,26 @@ int models_install_dir(char *out, size_t cap, models_dir_kind_t *kind, char *why
         snprintf(out, cap, "%s", p);
         return 0;
     }
-    if (disk_dir(p, sizeof p) < 0) {
-        snprintf(why, wcap, "no recording disk: set a models directory of your own (models.path)");
-        return -1;
+    disk_dir_t dd[MODELS_DIRS - 2];
+    int nd = disk_dirs(dd, MODELS_DIRS - 2), foreign = -1;
+    for (int i = 0; i < nd; ++i) {
+        if (dd[i].foreign && foreign < 0) foreign = i;
+        if (!dd[i].writable) continue;
+        /* not made here: a page that only looks leaves the disk as it is
+         * (the download makes it) */
+        if (kind) *kind = MODELS_DIR_DISK;
+        snprintf(out, cap, "%s", dd[i].path);
+        return 0;
     }
-    /* not made here: a page that only looks leaves the disk as it is (the
-     * download makes it) */
-    if (kind) *kind = MODELS_DIR_DISK;
-    snprintf(out, cap, "%s", p);
-    return 0;
+    if (foreign >= 0)
+        snprintf(why, wcap, "the recording disk is another recorder's%s%.60s (read-only): take it over, or set a "
+                 "models directory of your own (models.path)", dd[foreign].host[0] ? ", " : "", dd[foreign].host);
+    else if (nd)
+        snprintf(why, wcap, "the recording disk is read-only (playback only): set a models directory of your own "
+                 "(models.path)");
+    else
+        snprintf(why, wcap, "no recording disk: set a models directory of your own (models.path)");
+    return -1;
 }
 
 int models_free_bytes(const char *dir, unsigned long long *bytes)
