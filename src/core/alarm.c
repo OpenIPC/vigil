@@ -807,6 +807,11 @@ static void on_plate(void *user, const plate_t *p)
     /* An unconfirmed plate is the camera's best guess: it can match a
      * listed plate the vehicle does not have. */
     if (p->unconfirmed) return;
+    /* A plate the recorder read itself goes to its own rule (Recorder
+     * events), every one; listed, to Listed plate's as well. */
+    if (p->src == PLATE_SRC_RECORDER)
+        alarm_report_at(ALARM_SRC_REC_PLATE, p->ch, ALARM_ORIG_CAMERA, ALARM_PULSE, p->text,
+                        (time_t)(p->time_us / 1000000));
     pthread_mutex_lock(&g_lock);
     int listed = plate_listed(p->text, g_set.plates);
     pthread_mutex_unlock(&g_lock);

@@ -402,6 +402,7 @@ static const char *const events_modes[] = { "auto", "netip", "onvif", "majestic"
 static const char *const metadata_modes[] = { "auto", "on", "off", NULL };
 static const char *const rec_detect_modes[] = { "off", "low", "normal", "high", "motion", NULL };
 static const char *const rec_sens_modes[] = { "low", "normal", "high", NULL };
+static const char *const rec_plate_modes[] = { "off", "on", NULL };
 static const char *const ai_push_modes[] = { "auto", "plates", "people", "faces", "all", "off", NULL };
 static const char *const audio_modes[] = { "auto", "off", NULL };
 static const char *const ptz_modes[] = { "auto", "netip", "onvif", "dahua", "hikvision", "off", NULL };

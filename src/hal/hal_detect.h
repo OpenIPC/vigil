@@ -6,7 +6,8 @@
  * The pictures stay inside the platform, as everywhere: a channel the core
  * wants looked at gets a decoder of its own here (hal_det_open), fed the
  * access units of the stream detection uses (its sub-stream, the one a
- * grid shows), which the platform scales to its networks' input. The core
+ * grid shows; its main stream where plates are read, for their detail),
+ * which the platform scales to its networks' input. The core
  * only asks for looks (hal_det_look), one at a time from its scheduler
  * thread, and gets back what was found, in the picture's own fractions.
  *
@@ -76,7 +77,8 @@ typedef struct {
     int      score;                 /* 0..100 */
     float    x, y, w, h;            /* the box, fractions of the picture (0..1) */
     char     label[HAL_DET_LABEL];  /* what it is: "person", "car", "dog", ... */
-    char     plate[24];             /* HAL_DET_PLATE: the text read */
+    char     plate[24];             /* HAL_DET_PLATE: the text read (label: its country, "nl"; "" unknown) */
+    int      unconfirmed;           /* HAL_DET_PLATE: the best guess of a vehicle that left without a sure read */
     /* HAL_DET_FACE: right eye, left eye, nose tip, right and left mouth
      * corner, x and y each, fractions of the picture */
     float    kp[10];

@@ -96,7 +96,7 @@ static void rm_models(const char *dir)
 static LprReader *fake_reader(const char *dir, bool fail_rec)
 {
     LprFiles files;
-    if (!lpr_find_model(dir, ".nvtm", true, true, &files)) return NULL;
+    if (!lpr_set_files(dir, NULL, ".nvtm", true, true, &files)) return NULL;
     fake_be_t *f = calloc(1, sizeof *f);
     if (!f) return NULL;
     f->fail_rec = fail_rec;
@@ -114,16 +114,17 @@ TEST a_set_missing_a_file_is_no_model(void)
     char dir[32];
     ASSERT(first_models(dir));
     LprFiles f;
-    ASSERT(lpr_find_model(dir, ".nvtm", true, false, &f));
+    ASSERT(lpr_set_files(dir, NULL, ".nvtm", true, false, &f));
     ASSERT_STR_EQ("", f.manifest);
     ASSERT(strstr(f.path[0], "lpr_spotter.nvtm"));
     ASSERT(strstr(f.path[3], "lpr_dec.bin"));
-    ASSERT_FALSE(lpr_find_model(dir, ".img", true, false, &f)); /* no networks of that engine */
+    ASSERT_FALSE(lpr_set_files(dir, NULL, ".img", true, false, &f)); /* no networks of that engine */
+    ASSERT_FALSE(lpr_set_files(dir, "lpr-world-v2.json", ".nvtm", true, false, &f)); /* no such manifest */
     char head[96];
     snprintf(head, sizeof head, "%s/lpr_stn_head.bin", dir);
     unlink(head);
-    ASSERT_FALSE(lpr_find_model(dir, ".nvtm", true, false, &f)); /* the split STN without its head */
-    ASSERT(lpr_find_model(dir, ".nvtm", false, false, &f));     /* one that is not split needs none */
+    ASSERT_FALSE(lpr_set_files(dir, NULL, ".nvtm", true, false, &f)); /* the split STN without its head */
+    ASSERT(lpr_set_files(dir, NULL, ".nvtm", false, false, &f));     /* one that is not split needs none */
     rm_models(dir);
     PASS();
 }
@@ -200,12 +201,6 @@ TEST a_car_is_tracked_aimed_at_and_its_plate_handed_out(void)
     ASSERT(o.plate.x >= aim.roi.x - 1 || o.unconfirmed);
     ASSERT_EQ(42, (int)o.pts_us);
     ASSERT_FALSE(lpr_chan_take(c, &o)); /* once */
-    /* a stored look read on its own (VIGIL_LPR_PROBE) */
-    char ptext[LPR_TEXT_MAX];
-    float pconf;
-    ASSERT_EQ(1, lpr_reader_probe(r, look, ptext, &pconf));
-    ASSERT_STR_EQ(want, ptext);
-    ASSERT(pconf > 0);
     lpr_chan_free(c);
     lpr_reader_close(r);
     ASSERT(g_fake == NULL);             /* the backend given back */

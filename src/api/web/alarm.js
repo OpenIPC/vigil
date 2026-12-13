@@ -200,7 +200,10 @@
         : rec ? REC_SOURCES.filter((x) => (x !== 'rec_plate' || (recSt.kinds || []).includes('plate')) &&
           (x !== 'rec_face' || (recSt.kinds || []).includes('face'))) : CAM_SOURCES;
       // a camera's switches in the Cameras table: person, vehicle, animal, and face where the board looks for faces
-      const recSwitches = rec ? REC_SOURCES.slice(0, (recSt.kinds || []).includes('face') ? 4 : 3) : [];
+      // a camera's switches: person, vehicle, animal, and face and plates where the engine looks for them
+      const recKinds = rec ? (recSt.kinds || []) : [];
+      const recSwitches = rec ? REC_SOURCES.filter((x) => (x !== 'rec_face' || recKinds.includes('face')) &&
+        (x !== 'rec_plate' || recKinds.includes('plate'))) : [];
       let cam = 0, edit = -1, made = false, from = null;
       const camsOn = ch.cams.map((c, k) => (c.protocol ? k : -1)).filter((k) => k >= 0);
 

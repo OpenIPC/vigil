@@ -5,7 +5,6 @@
  * reads of a vehicle voted into one plate. */
 #include "lpr_run.h"
 
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,22 +19,6 @@
 #define LPR_OUT_Q         8         /* decisions a camera keeps until taken */
 
 /* ---- the model -------------------------------------------------------------------- */
-
-/* Names in version order: runs of digits compare as numbers, so
- * lpr-world-v10 comes after lpr-world-v9. */
-static int name_cmp(const char *a, const char *b)
-{
-    while (*a && *b) {
-        if (*a >= '0' && *a <= '9' && *b >= '0' && *b <= '9') {
-            unsigned long x = strtoul(a, (char **)&a, 10), y = strtoul(b, (char **)&b, 10);
-            if (x != y) return x < y ? -1 : 1;
-            continue;
-        }
-        if (*a != *b) return (unsigned char)*a - (unsigned char)*b;
-        a++, b++;
-    }
-    return (unsigned char)*a - (unsigned char)*b;
-}
 
 /* File `i` of model `m` (NULL: the first models' fixed names). */
 static void model_path(char *out, size_t size, const char *dir, const LprModel *m, const char *ext, int i)
@@ -69,36 +52,14 @@ static bool files_there(const char *dir, const LprModel *m, const char *ext, boo
     return true;
 }
 
-bool lpr_find_model(const char *dir, const char *ext, bool stn_head, bool log, LprFiles *out)
+bool lpr_set_files(const char *dir, const char *manifest, const char *ext, bool stn_head, bool log, LprFiles *out)
 {
     memset(out, 0, sizeof *out);
+    if (!manifest || !*manifest) return files_there(dir, NULL, ext, stn_head, log, out);
+    if (snprintf(out->manifest, sizeof out->manifest, "%s/%s", dir, manifest) >= (int)sizeof out->manifest)
+        return false;
     LprModel *m = malloc(sizeof *m);
-    if (!m) return false;
-    char best[LPR_MODEL_NAME + 8] = "", path[LPR_PATH];
-    int sets = 0;
-    DIR *d = opendir(dir);
-    for (struct dirent *e; d && (e = readdir(d));) {
-        const size_t len = strlen(e->d_name);
-        if (strncmp(e->d_name, "lpr-", 4) || len < 6 || len >= sizeof best || strcmp(e->d_name + len - 5, ".json"))
-            continue;
-        if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path || !lpr_model_is_set(path))
-            continue;
-        if (!lpr_model_load(m, path) || !files_there(dir, m, ext, stn_head, false, NULL)) {
-            if (log) log_w("%s names files that are not there; passed over", path);
-            continue;
-        }
-        sets++;
-        if (!*best || name_cmp(e->d_name, best) > 0) memcpy(best, e->d_name, len + 1);
-    }
-    if (d) closedir(d);
-    bool ok;
-    if (sets) {
-        if (sets > 1 && log) log_w("%d plate models in %s; reading with %s", sets, dir, best);
-        snprintf(out->manifest, sizeof out->manifest, "%s/%s", dir, best);
-        ok = lpr_model_load(m, out->manifest) && files_there(dir, m, ext, stn_head, log, out);
-    } else {
-        ok = files_there(dir, NULL, ext, stn_head, log, out);
-    }
+    bool ok = m && lpr_model_load(m, out->manifest) && files_there(dir, m, ext, stn_head, log, out);
     free(m);
     return ok;
 }
@@ -212,32 +173,6 @@ static void put(LprChan *c, const LprOut *o)
 {
     if (c->qn == LPR_OUT_Q) memmove(&c->q[0], &c->q[1], sizeof c->q[0] * (LPR_OUT_Q - 1)), --c->qn;
     c->q[c->qn++] = *o;
-}
-
-int lpr_reader_probe(LprReader *r, const uint8_t *nv12, char *text, float *conf)
-{
-    *text = 0;
-    *conf = 0;
-    LprMap s8, s16;
-    lpr_nv12_half(nv12, LPR_ROI_W, nv12 + LPR_ROI_W * LPR_ROI_H, LPR_ROI_W, LPR_ROI_W, LPR_ROI_H,
-                  r->be.spot_in(r->be.be));
-    if (!r->be.spot(r->be.be, &s8, &s16, &r->engine_us)) return -1;
-    LprPlate plate[LPR_MAX_PLATES];
-    const int n = lpr_spot_decode(&s8, &s16, LPR_SPOT_SCORE, LPR_SPOT_NMS, plate, LPR_MAX_PLATES);
-    LprChan *c = lpr_chan_new(LPR_ROI_W, LPR_ROI_H);
-    if (!c) return -1;
-    const LprAim aim = { .roi = { 0, 0, LPR_ROI_W, LPR_ROI_H }, .vehicle = { 0, 0, LPR_ROI_W, LPR_ROI_H }, .key = 1 };
-    int rc = n;
-    if (!lpr_chan_read(r, c, &aim, nv12, 0, 1000)) rc = -1;
-    for (int i = 0; rc >= 0 && i < LPR_VOTE_SLOTS; i++) {
-        const LprVoteSlot *s = &c->sched.vote.slot[i];
-        if (s->key != 1) continue;
-        const LprCandidate *k = lpr_vote_confirmed(&c->sched.vote, 1);
-        snprintf(text, LPR_TEXT_MAX, "%s", k ? k->text : s->best_text);
-        *conf = k ? 1.0f : s->best_conf;
-    }
-    lpr_chan_free(c);
-    return rc;
 }
 
 bool lpr_chan_take(LprChan *c, LprOut *out)

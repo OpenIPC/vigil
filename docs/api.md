@@ -986,7 +986,9 @@ apart.
 ## Licence plates
 
 A camera that reads the plates of the vehicles it detects reports each
-plate it read; vigild takes them from three places:
+plate it read; vigild takes them from three places, and on a board whose
+engine has the plate models reads them itself as well (origin `recorder`:
+the `rec_plate` rule's switch per camera, [detection.md](detection.md#licence-plates)):
 
 - **ONVIF analytics metadata** (`cameras[].metadata`, below): the
   metadata track of the camera's RTSP stream (SDP `m=application`,

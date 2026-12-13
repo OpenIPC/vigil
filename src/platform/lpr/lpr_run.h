@@ -56,12 +56,11 @@ typedef struct {
     char path[LPR_MODEL_FILES][LPR_PATH];
 } LprFiles;
 
-/* The plate model in `dir`: of the lpr-*.json manifests whose files are
- * all there (networks ending in `ext`, and with `stn_head` the STN's head
- * beside it), the latest by name (lpr-world-v10 after lpr-world-v9);
- * else the first models' fixed names. False, saying what is missing when
- * `log`, when no set is whole. */
-bool lpr_find_model(const char *dir, const char *ext, bool stn_head, bool log, LprFiles *out);
+/* The files of the set whose manifest is `manifest` (a plain file name in
+ * `dir`; NULL or "" for the first models' fixed names there): true when all
+ * are there (networks ending in `ext`, with `stn_head` the STN's head
+ * beside it), saying what is missing when `log`. */
+bool lpr_set_files(const char *dir, const char *manifest, const char *ext, bool stn_head, bool log, LprFiles *out);
 
 typedef struct LprReader LprReader;
 
@@ -107,13 +106,6 @@ void lpr_chan_refused(LprChan *c, const LprAim *aim, uint64_t now_ms);
  * aim->roi. False when a network did not run (the look counts as empty). */
 bool lpr_chan_read(LprReader *r, LprChan *c, const LprAim *aim, const uint8_t *nv12, uint64_t pts_us,
                    uint64_t now_ms);
-
-/* One look read on its own, the whole of `nv12` (LPR_ROI_W x LPR_ROI_H) a
- * vehicle: the surest read of the plates the spotter found on it, into
- * `text` (LPR_TEXT_MAX; "" none) and *conf (0..1); how many plates the
- * spotter found, or -1 when a network did not run. For checking the
- * networks on stored looks. */
-int lpr_reader_probe(LprReader *r, const uint8_t *nv12, char *text, float *conf);
 
 /* The next thing decided, into *out: true while there is one. */
 bool lpr_chan_take(LprChan *c, LprOut *out);

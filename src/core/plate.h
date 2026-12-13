@@ -42,8 +42,11 @@
 #define PLATE_SEEN_MAX 128          /* plates remembered for that, every camera's */
 #define PLATE_SUBS     6
 
-typedef enum { PLATE_SRC_ONVIF = 0, PLATE_SRC_MAJESTIC, PLATE_SRC_API, PLATE_SRC_NETIP, PLATE_SRC_N } plate_src_t;
-/* "onvif", "majestic", "api", "netip" (a NETIP camera's AI push, ai_push.h). */
+typedef enum {
+    PLATE_SRC_ONVIF = 0, PLATE_SRC_MAJESTIC, PLATE_SRC_API, PLATE_SRC_NETIP, PLATE_SRC_RECORDER, PLATE_SRC_N
+} plate_src_t;
+/* "onvif", "majestic", "api", "netip" (a NETIP camera's AI push, ai_push.h),
+ * "recorder" (read by the recorder itself, recdet.h). */
 const char *plate_src_name(plate_src_t s);
 
 typedef struct plate {

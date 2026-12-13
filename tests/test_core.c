@@ -5906,6 +5906,41 @@ static void test_alarms(void)
     CHECK(rec_sched_alarm_on(5, t + 9) && !rec_sched_alarm_on(5, t + 10) && !rec_sched_alarm_on(6, t),
           "rec_sched_alarm: until the latest");
 
+    /* A plate the recorder read itself (recdet.h, PLATE_SRC_RECORDER) goes
+     * to its own rule, rec_plate, every one; its unconfirmed guess does not;
+     * a camera's own plate is not the recorder's. */
+    {
+        alarm_reset();
+        plate_reset();
+        alarm_apply(&c);
+        CHECK(alarm_start() == 0, "alarm engine started for plates");
+        plate_t pr = { .ch = 2, .conf = 91, .src = PLATE_SRC_RECORDER };
+        snprintf(pr.text, sizeof pr.text, "%s", "K777OO77");
+        plate_t pu = pr;
+        pu.ch = 3;
+        pu.unconfirmed = 1;
+        plate_t pc = pr;
+        pc.ch = 4;
+        pc.src = PLATE_SRC_ONVIF;
+        CHECK(plate_report(&pr) == 1 && plate_report(&pu) == 1 && plate_report(&pc) == 1, "three plates told");
+        /* the engine's worker takes the reports: wait for it (a second at most) */
+        int n = 0, rec_ch2 = 0, others = 0;
+        for (int tries = 0; tries < 100 && !rec_ch2; ++tries) {
+            usleep(10000);
+            n = alarm_list(l, 16);
+            rec_ch2 = others = 0;
+            for (int i = 0; i < n; ++i) {
+                if (l[i].src == ALARM_SRC_REC_PLATE && l[i].ch == 2 && !strcmp(l[i].detail, "K777OO77")) ++rec_ch2;
+                else if (l[i].src == ALARM_SRC_REC_PLATE) ++others;
+            }
+        }
+        CHECK(rec_ch2 == 1 && others == 0, "rec_plate: the recorder's confirmed plate only (%d, %d of %d)", rec_ch2,
+              others, n);
+        CHECK(!strcmp(plate_src_name(PLATE_SRC_RECORDER), "recorder"), "the source's name");
+        alarm_stop();
+        plate_reset();
+    }
+
     alarm_set_ops(NULL);
     alarm_reset();
 }

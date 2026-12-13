@@ -9301,6 +9301,31 @@ static void test_alarm_pages(void)
     }
     unsetenv("VIGIL_FAKE_DETECT");
 
+    /* An engine that reads plates too: Plate read is a fourth kind, its
+     * switch per camera in the table; on for CAM1, the camera looks and its
+     * rec_plate rule is on. */
+    nav_to("System alarms");
+    setenv("VIGIL_FAKE_DETECT", "1,plate", 1);
+    nav_to("Recorder events");
+    CHECK(find("Plate read", 0), "Recorder events: Plate read where the engine reads plates");
+    lv_obj_t *rp = row_with("CAM1"), *swp = NULL;
+    for (uint32_t i = 0, n = 0; rp && i < lv_obj_get_child_count(rp); ++i) {
+        lv_obj_t *w = first_of(lv_obj_get_child(rp, (int32_t)i), &lv_switch_class);
+        if (w && n++ == 4) swp = w;     /* after Person, Vehicle, Animal and Face */
+    }
+    CHECK(swp && !lv_obj_has_state(swp, LV_STATE_CHECKED), "CAM1's Plate read switch, off");
+    set_switch(swp, 1);
+    run(100);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    int rpl = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "rec_plate") && c.alarm_rule[i].camera == 1) rpl = i;
+    CHECK(rpl >= 0 && c.alarm_rule[rpl].enabled && strcmp(c.cameras[0].rec_detect, "off"),
+          "saved: CAM1's plates read, its rec_plate rule on and the camera looked at (%s)", c.cameras[0].rec_detect);
+    unsetenv("VIGIL_FAKE_DETECT");
+
     /* System alarms: disk full with the buzzer, latched. */
     nav_to("System alarms");
     CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
@@ -9317,9 +9342,9 @@ static void test_alarm_pages(void)
     click_text(SAVE);
     run(100);
     config_get(&c);
-    /* after tamper, the recorder's person (CAM1), animal (CAM2) and face (CAM3) */
-    CHECK(c.n_alarm_rules == 6 && !strcmp(c.alarm_rule[5].source, "disk_full") && c.alarm_rule[5].buzzer &&
-              c.alarm_rule[5].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
+    /* after tamper, the recorder's person (CAM1), animal (CAM2), face (CAM3) and plates (CAM1) */
+    CHECK(c.n_alarm_rules == 7 && !strcmp(c.alarm_rule[6].source, "disk_full") && c.alarm_rule[6].buzzer &&
+              c.alarm_rule[6].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");

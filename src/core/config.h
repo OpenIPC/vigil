@@ -59,7 +59,8 @@ typedef struct {
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
     /* The recorder's own detection of it (recdet.h, Alarm > Recorder events):
      * how often it looks, "off" | "low" | "normal" | "high" | "motion", and
-     * how sure it must be, "low" | "normal" | "high". */
+     * how sure it must be, "low" | "normal" | "high"; and whether the
+     * plates of the vehicles it finds are read. */
     char rec_detect[8];
     char rec_sensitivity[8];
     char rec_ignore[64];            /* the classes its kinds leave out: "bicycle,bus" (recdet_ignore_check) */

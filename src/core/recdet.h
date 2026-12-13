@@ -31,6 +31,12 @@
  * A face is the camera's face event (CH_EV_FACE, origin recorder), with
  * its pictures (the frame and the crop) kept in the images share like a
  * camera's AI pictures, through the app's recdet_on_face.
+ *
+ * Where the platform reads plates (HAL_DET_PLATE), a camera whose
+ * rec_plate switch is on is decoded from its main stream instead, for the
+ * plates' detail, and each look also reads the plate of a vehicle still to
+ * be read; a plate its reads agree on goes to the plate hub (plate.h) with
+ * origin PLATE_SRC_RECORDER, and to the rec_plate rule.
  */
 #ifndef RECDET_H
 #define RECDET_H
@@ -52,8 +58,11 @@ int recdet_min_score(const char *sensitivity);
  * the face network's, apart from the person's. */
 int recdet_face_min_score(const char *sensitivity);
 
-/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, CH_EV_FACE) camera `ch`
- * (0-based) is looked at for: those whose rule in force is enabled. */
+/* The kinds (CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, CH_EV_FACE, and
+ * RECDET_KIND_PLATE: its vehicles' plates read, rec_plate's switch) camera
+ * `ch` (0-based) is looked at for: those whose rule in force is enabled. A
+ * camera read for plates is decoded from its main stream. */
+#define RECDET_KIND_PLATE (1u << 30)
 unsigned recdet_kinds(const vigil_config_t *c, int ch);
 
 /* cameras[].rec_detect and Recorder events' rules in step, in `nc`, each
@@ -109,6 +118,7 @@ typedef struct {
     int      rate;                  /* RECDET_* asked for */
     unsigned kinds;                 /* HAL_DET_* it looks for (0: none) */
     int      looking;               /* its stream is being decoded for detection */
+    int      plates;                /* its vehicles' plates are read too (its main stream decoded) */
     float    want_ps, got_ps;       /* looks a second asked for now and had (over the last seconds) */
     unsigned found;                 /* CH_EV_* it found in the last look */
     unsigned faces;                 /* faces it found, since start */
@@ -119,6 +129,7 @@ typedef struct {
     unsigned    kinds;              /* HAL_DET_* the platform has; 0: no detection here */
     unsigned    look_us;            /* engine time of a look (person, vehicle, animal) */
     unsigned    face_us;            /* and of its face stage, on average when it runs (0: no faces here) */
+    unsigned    plate_us;           /* and of a look's plate stage, where plates are read */
     unsigned    budget_us;          /* engine time a second */
     /* The engine's load, percent of budget_us: asked for by the settings
      * (motion cameras at their most) and had over the last seconds. */
