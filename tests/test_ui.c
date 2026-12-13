@@ -123,7 +123,8 @@ static int g_fail, g_checks;
 
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .dec_max_w = 1920,
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
-                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1 };
+                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1,
+                                   .tv_out = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 /* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
 static int g_buzzer = -1, g_buzzer_calls;
@@ -246,6 +247,15 @@ int hal_display_set_margins(const vg_margins_t *m)
 int hal_display_set_picture(const vg_picture_t *p)
 {
     g_picture = *p;
+    return 0;
+}
+/* The TV output: what the Display page last previewed. */
+static int g_tv_std = -1;
+static unsigned g_tv_margin;
+int hal_display_set_tv(int standard, unsigned margin_pct)
+{
+    g_tv_std = standard;
+    g_tv_margin = margin_pct;
     return 0;
 }
 int hal_audio_set_volume(unsigned volume, int mute)

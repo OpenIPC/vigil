@@ -563,3 +563,10 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
 }
 
 void hal_zero_jpeg_release(void) {}
+
+/* No TV (CVBS) output driven here (hal_caps()->tv_out 0). */
+int hal_display_set_tv(int standard, unsigned margin_pct)
+{
+    (void)standard, (void)margin_pct;
+    return -1;
+}

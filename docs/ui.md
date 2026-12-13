@@ -979,7 +979,12 @@ pointer) is drawn inside what the margins leave, black around it, while
 the screen keeps its 1280x720 coordinates (mouse, layout, the zero
 channel's picture, which stays the whole screen). A slider is put in force
 while it is dragged and saved when it is let go (from the keyboard, at each
-step). **Volume**, in the Output section, a slider 0..100 for HDMI and
+step). **TV out (CVBS)**, on a board with a composite output
+(`hal_caps()->tv_out`): *Standard* Off, PAL (the default) or NTSC
+(`display.tv_standard`), and a *Margin* slider 0..10 % (`display.tv_margin`):
+the TV shows the HDMI/VGA picture, menus and all, scaled to 720x576 or
+720x480, the margin black round it; both in force at once and saved as
+they change. **Volume**, in the Output section, a slider 0..100 for HDMI and
 the line out at once (`display.hdmi_volume`; 0 is silent; a
 `display.hdmi_mute` set before shows as 0 and is cleared by a change).
 *OSD*: everything drawn over the video, on one page that scrolls,

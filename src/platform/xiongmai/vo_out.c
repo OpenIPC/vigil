@@ -944,3 +944,10 @@ int vo_ui_show(int i)
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
+
+/* No TV (CVBS) output driven here (hal_caps()->tv_out 0). */
+int hal_display_set_tv(int standard, unsigned margin_pct)
+{
+    (void)standard, (void)margin_pct;
+    return -1;
+}

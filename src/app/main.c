@@ -347,7 +347,13 @@ static void apply_output(const char *output)
     else vg_log("display: %s (%ux%u@%u)", output, m.w, m.h, m.hz);
 }
 
-/* display.margin_*, picture, hdmi_volume and hdmi_mute, each when it
+/* display.tv_standard as the HAL has it: HAL_TV_OFF for "off" or anything else */
+static int tv_standard_of(const char *s)
+{
+    return !strcmp(s, "pal") ? HAL_TV_PAL : !strcmp(s, "ntsc") ? HAL_TV_NTSC : HAL_TV_OFF;
+}
+
+/* display.margin_*, picture, tv_standard, tv_margin, hdmi_volume and hdmi_mute, each when it
  * changed (the Display page previews them through the same calls before
  * it saves). `force`: all of them (start-up). */
 static void apply_output_adj(const config_display_t *d, int force)
@@ -369,6 +375,14 @@ static void apply_output_adj(const config_display_t *d, int force)
         if (hal_display_set_picture(&p) == 0) vg_log("display: picture %s", d->picture);
         else if (caps->picture || strcmp(d->picture, "standard"))
             vg_log("display.picture %s: not on this board, or it failed", d->picture);
+    }
+    if (caps->tv_out && (force || strcmp(d->tv_standard, last.tv_standard) || d->tv_margin != last.tv_margin)) {
+        int std = tv_standard_of(d->tv_standard);
+        unsigned mg = d->tv_margin < 0 ? 0u : d->tv_margin > OVERSCAN_MAX_PCT ? OVERSCAN_MAX_PCT : (unsigned)d->tv_margin;
+        if (hal_display_set_tv(std, mg) == 0)
+            vg_log("display: TV out %s, margin %u%%", d->tv_standard, mg);
+        else
+            vg_log("display.tv_standard %s: it failed", d->tv_standard);
     }
     if (force || d->hdmi_volume != last.hdmi_volume || d->hdmi_mute != last.hdmi_mute) {
         if (hal_audio_set_volume((unsigned)d->hdmi_volume, d->hdmi_mute) == 0)

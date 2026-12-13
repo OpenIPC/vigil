@@ -24,6 +24,13 @@ void nvt_ui_redraw(void);
 /* HDAL user-pool room the recorder's detection needs (nvt_detect.c), KiB:
  * 0 without the engine's device or the model. Asked before HDAL is up. */
 unsigned nvt_det_reserve_kb(void);
+/* The TV output (nvt_tv.c): the HDAL user-pool memory it wants set aside
+ * (0: no LCD210 here), whether pools_init could, and whether it is there
+ * to use; its memory and LCD210 let go at the end. */
+unsigned nvt_tv_reserve_kb(void);
+void     nvt_tv_reserved(int ok);
+int      nvt_tv_available(void);
+void     nvt_tv_shutdown(void);
 /* pools_init: whether that room was set aside (detection is offered only then). */
 void nvt_det_reserved(int yes);
 /* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */

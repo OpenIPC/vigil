@@ -384,7 +384,7 @@ static int pools_init(void)
         unsigned long long all = 0;
         g_user_kb += det_kb;
         for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
-        if (all > have) {
+        if (all + fixed > have) {
             g_user_kb -= det_kb;
             fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
         } else {
@@ -393,6 +393,23 @@ static int pools_init(void)
     }
     /* without its own room detection would take the previews' and JPEG's blocks: none then */
     nvt_det_reserved(det_room);
+    /* The TV output's ring and planes (nvt_tv.c), the same way: from what
+     * is left, or no TV output. */
+    unsigned tv_kb = nvt_tv_reserve_kb();
+    int tv_room = 0;
+    if (tv_kb) {
+        unsigned long long all = 0;
+        g_user_kb += tv_kb;
+        for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
+        if (all + fixed > have) {
+            g_user_kb -= tv_kb;
+            fprintf(stderr, "novatek: no HDAL memory left for the TV output (%u KiB): none\n", tv_kb);
+        } else {
+            tv_room = 1;
+        }
+    }
+    nvt_tv_reserved(tv_room);
+    g_caps.tv_out = nvt_tv_available();
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = base;
@@ -741,6 +758,7 @@ void hal_shutdown(void)
     for (int in = 0; in < NVT_CAP_IN_MAX; ++in) hal_cap_stop(in);
     zs_shutdown();
     nvt_det_shutdown();                 /* its decoders and memory, before HDAL goes */
+    nvt_tv_shutdown();
     pthread_mutex_lock(&g_lock);
     for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
         g_ch[ch].parked = 0;

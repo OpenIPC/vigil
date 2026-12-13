@@ -693,7 +693,7 @@ static unsigned out_adj_caps(void)
 {
     const hal_caps_t *c = hal_caps();
     return (c->margins ? UI_OUT_MARGINS : 0u) | (c->picture ? UI_OUT_PICTURE : 0u) |
-           (c->audio_out ? UI_OUT_AUDIO : 0u);
+           (c->audio_out ? UI_OUT_AUDIO : 0u) | (c->tv_out ? UI_OUT_TV : 0u);
 }
 
 static unsigned pct(int v) { return v < 0 ? 0u : v > OVERSCAN_MAX_PCT ? OVERSCAN_MAX_PCT : (unsigned)v; }
@@ -709,6 +709,12 @@ static int out_picture(const char *preset)
     vg_picture_t p;
     if (picture_preset(preset, &p) < 0) return -1;
     return hal_display_set_picture(&p);
+}
+
+static int out_tv(const char *standard, int margin)
+{
+    int std = !strcmp(standard, "pal") ? HAL_TV_PAL : !strcmp(standard, "ntsc") ? HAL_TV_NTSC : HAL_TV_OFF;
+    return hal_display_set_tv(std, pct(margin));
 }
 
 static int out_volume(int volume, int mute)
@@ -1118,6 +1124,7 @@ int ui_bridge_init(ui_model_t *m)
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;
+    m->out_tv = out_tv;
     /* The cameras' sound, where the board plays some (audio_out.h runs). */
     m->audio_select = hal_caps()->audio_out ? audio_out_select : NULL;
     m->audio_selected = hal_caps()->audio_out ? audio_out_selected : NULL;

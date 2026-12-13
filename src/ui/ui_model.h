@@ -1663,6 +1663,9 @@ typedef struct ui_model {
     int  (*out_margins)(int top, int bottom, int left, int right);     /* % of the output */
     int  (*out_picture)(const char *preset);
     int  (*out_volume)(int volume, int mute);
+    /* The TV output (UI_OUT_TV): display.tv_standard ("off", "pal",
+     * "ntsc") and tv_margin (% of its picture) in force now. */
+    int  (*out_tv)(const char *standard, int margin);
 
     /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
      * -1 none; one at a time, never mixed. NULL: the board plays none. */
@@ -1720,6 +1723,6 @@ typedef struct ui_model {
     unsigned (*chan_caps)(int ch);
 } ui_model_t;
 
-enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };
+enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u, UI_OUT_TV = 8u };
 
 #endif /* UI_MODEL_H */

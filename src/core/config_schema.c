@@ -429,6 +429,7 @@ static const char *const corners_off[] = { "off", "top-left", "top-right", "bott
 static const char *const corners[] = { "top-left", "top-right", "bottom-left", "bottom-right", NULL };
 static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", NULL };
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
+static const char *const tv_standards[] = { "off", "pal", "ntsc", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
 /* ui_layout_name's, smallest first */
 static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
@@ -1363,6 +1364,15 @@ static const schema_field_t display_fields[] = {
               "(or nothing plays yet) it is kept for when there is." },
     { .key = "hdmi_mute", BOOL(config_display_t, hdmi_mute), .def_int = 0, .live = 1, .label = "HDMI mute",
       .help = "" },
+    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "pal", .live = 1,
+      .label = "TV out (CVBS)",
+      .help = "The board's composite (CVBS) output, where it has one: the same picture as HDMI and "
+              "VGA, menus and all, scaled to the TV. pal (720x576, 50 Hz), ntsc (720x480, 60 Hz) "
+              "or off. Ignored where the board has no TV output." },
+    { .key = "tv_margin", INT(config_display_t, tv_margin), .def_int = 0, .min = 0, .max = OVERSCAN_MAX_PCT,
+      .live = 1, .label = "TV margin (%)",
+      .help = "Shrinks the picture on the TV output by this much from every edge, black around it: "
+              "for a TV that cuts off the picture's edges. HDMI and VGA keep theirs (margin_*)." },
     { .key = "rec_icon", BOOL(config_display_t, rec_icon), .def_int = 1, .live = 1, .label = "REC icon",
       .help = "REC in the status icons' corner of each tile while its channel records." },
     { .key = "alarm_icons", BOOL(config_display_t, alarm_icons), .def_int = 1, .live = 1, .label = "Alarm icons",

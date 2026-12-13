@@ -253,6 +253,35 @@ videoproc at a quarter) and `hal_cap_jpeg` (a JPEG path of the same
 capture); (5) the Mode table's budgets for NA51068 (the encoder's pixels
 a second, the media memory per mode, which rows ran on a board).
 
+## TV out (CVBS)
+
+NVRs and DVRs of both families have a second display controller, LCD210
+(HDAL videoout device 1), behind the TV encoder (open_nvt_tve100) and its
+composite DAC. `nvt_tv.c` mirrors the HDMI/VGA screen onto it, as the
+stock Apps do: LCD310 writes its desktop back, scaled by its second output
+scaler to 720x576 (PAL) or 720x480 (NTSC), into a ring of three 4:2:2
+buffers, and LCD210's video plane follows the ring (`SET_WBADDR_EX` on both
+controllers). `display.tv_standard` (off, pal: the default, ntsc) and
+`display.tv_margin` (the write-back's own margins, black round the picture)
+are on Display > Output where the board has the controller and the memory:
+about 4.5 MB of HDAL's user pool (the ring and LCD210's planes), set aside
+at start from what the other pools leave, as detection's is.
+
+The zero channel's write-back jobs borrow the same write-back; the driver
+puts the ring back after each, so the TV may stutter while a browser
+watches the zero channel.
+
+Not working yet:
+
+- NA51068 (an AHB8008R-LME-NVT, NT98321): LCD210, the TV encoder and the
+  DAC run (LCD210's test pattern shows on the TV, with open_nvt_tve100
+  taking its clock by name), but LCD310's write-back writes nothing to
+  memory on this chip: the TV stays black. VGA shows no picture either.
+  Both under investigation.
+- NA51103 (an NT98332): LCD210 runs PAL at 720x576 and both controllers'
+  ring counters move, but that board has no CVBS connector, and whether
+  the buffers hold the picture was not checked.
+
 ## The hardware cursor
 
 LCD310's cursor plane (64x64, 4 bits a

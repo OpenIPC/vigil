@@ -114,4 +114,12 @@ int  hal_display_set_margins(const vg_margins_t *m);
  * none (hal_caps()->picture 0). */
 int  hal_display_set_picture(const vg_picture_t *p);
 
+/* The TV output (CVBS), where the board has one beside HDMI and VGA: the
+ * same picture as they show, scaled to the TV's, `margin_pct` % of its
+ * width and height left black at each edge (a TV's overscan).
+ * HAL_TV_OFF turns it off. 0, or -1 where the platform has none
+ * (hal_caps()->tv_out 0) or it failed. The main thread. */
+enum { HAL_TV_OFF = 0, HAL_TV_PAL, HAL_TV_NTSC };
+int  hal_display_set_tv(int standard, unsigned margin_pct);
+
 #endif /* HAL_DISPLAY_H */
