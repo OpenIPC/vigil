@@ -71,6 +71,10 @@ typedef struct {
     uint8_t     vi_dly1[4];
     int         nwire;
     nvt_wire_t  wire[NVT_CAP_IN_MAX / 2];
+    /* The BNC connectors' order on each chip (afe_dev_t.inmap): BNC k of
+     * a chip is its input inmap[k]; ninmap 0: the chip's own order. */
+    int         ninmap;
+    uint8_t     inmap[4];
 } nvt_board_t;
 
 /*
@@ -92,13 +96,16 @@ typedef struct {
  * NT98321) are left out until it is.
  */
 static const nvt_board_t k_boards[] = {
-    { "AHB80N04R-MH", "FW98321", 1, 1, 0, 0, { 0 }, 2, { { 0, 0, 0 }, { 0, 1, 1 } } },
-    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 0, 0, { 0 }, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } } },
+    { "AHB80N04R-MH", "FW98321", 1, 1, 0, 0, { 0 }, 2, { { 0, 0, 0 }, { 0, 1, 1 } }, 0, { 0 } },
+    { "AHB80N16T-LM-V2", "FW98323", 4, -1, 0, 0, { 0 }, 4, { { 0, 0, 0 }, { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 } },
+      0, { 0 } },
     /* the stock application's, read under qemu-bench: each NVP6168C's port
-     * B (afe port 0) 4-mux on its own pad, split over two VIs per pad;
-     * VI 0 delivers on an AHB8008R-LME-NVT, VI 2 (the inverted edge) not
-     * yet */
-    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 8, { 12, 12, 2, 2 }, 2, { { 0, 0, 0 }, { 1, 0, 1 } } },
+     * B (afe port 0) 4-mux on its own pad, split over two VIs per pad.
+     * BNC 1-4 are chip 0's channels 2, 3, 0, 1 (0-based), BNC 5-8 chip
+     * 1's the same: the stock firmware's CAM order, as seen on the board
+     * (a camera on BNC 3 is chip 0's channel 0). */
+    { "AHB8008R-LME-NVT", "FW98321", 2, 0, 1, 8, { 12, 12, 2, 2 }, 2, { { 0, 0, 0 }, { 1, 0, 1 } },
+      4, { 2, 3, 0, 1 } },
 };
 
 static const char *const k_class[HAL_FMT_N] = {
@@ -118,7 +125,18 @@ static struct {
     unsigned           w, h, fps;
     uint8_t            vis[4];      /* the VIs registered */
     int                nvi;
-} g = { .once = PTHREAD_ONCE_INIT };
+    /* Per input (the board's: videocap device n), its VI channel and the
+     * picture it captures, under `lock` (afe_host's signal thread writes
+     * them, from nvt_on_input, under afe_host's lock: `lock` is never held
+     * around an afe_host call) */
+    pthread_mutex_t    lock;
+    struct {
+        int8_t   vi, ch;            /* -1: none */
+        uint8_t  dual;
+        unsigned w, h, fps;
+    } in[NVT_CAP_IN_MAX];
+    void             (*resized)(int in);
+} g = { .once = PTHREAD_ONCE_INIT, .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static void read_bin(void)
 {
@@ -138,6 +156,8 @@ static void wire(afe_dev_t *devs, int n)
         if (strncmp(g.bin, bd->bin, strlen(bd->bin)) || bd->chips != n) continue;
         g.board = bd;
         for (int c = 0; c < n; ++c) {
+            devs[c].ninmap = (uint8_t)bd->ninmap;
+            memcpy(devs[c].inmap, bd->inmap, sizeof bd->inmap);
             devs[c].nwired = 0;
             for (int k = 0; k < bd->nwire; ++k)
                 if (bd->wire[k].chip == c && devs[c].nwired < AFE_MAX_PORTS) devs[c].wired[devs[c].nwired++] = bd->wire[k].port;
@@ -297,8 +317,64 @@ typedef struct {
     int     in[4];
 } vi_plan_t;
 
-static int vi_register(const vi_plan_t *q, HD_VIDEOCAP_VI_TDM tdm, int dual, int nslot, int split,
-                        const afe_fmt_info_t *fi)
+/* Input `in`'s picture as the capture takes it: its chip's now
+ * (afe_host_input_pic), else the plan's. */
+static void in_pic(int in, afe_host_pic_t *pic)
+{
+    if (afe_host_input_pic(in, pic) == 0 && pic->w && pic->h) return;
+    const afe_fmt_info_t *fi = afe_fmt_info(g.plan.pic);
+    memset(pic, 0, sizeof *pic);
+    pic->w = pic->samples = fi->w;
+    pic->h = fi->h;
+    pic->dup = 1;
+    pic->fps_num = fi->fps_num;
+    pic->fps_den = fi->fps_den ? fi->fps_den : 1;
+    pic->interlaced = fi->interlaced;
+    snprintf(pic->label, sizeof pic->label, "%s", fi->label);
+}
+
+static unsigned pic_fps(const afe_host_pic_t *p) { return (p->fps_num + p->fps_den / 2) / (p->fps_den ? p->fps_den : 1); }
+
+/* VI channel (vi, ch) set to take picture `pic` (VI_CH_NORM): its line
+ * as the chip sends it (an oversampled CVBS's samples, of which the
+ * capture keeps one in `dup`), its rate and scan. */
+static int ch_norm(int vi, int ch, int dual, const afe_host_pic_t *pic)
+{
+    HD_VIDEOCAP_VI_CH_NORM norm;
+    memset(&norm, 0, sizeof norm);
+    norm.vi = (UINT8)vi;
+    norm.ch = (UINT8)ch;
+    norm.cap_width = norm.org_width = pic->samples ? pic->samples : pic->w;
+    norm.cap_height = norm.org_height = pic->h;
+    norm.fps = pic_fps(pic);
+    norm.format = HD_VIDEOCAP_VI_CH_FMT_BT656;
+    norm.prog = pic->interlaced ? HD_VIDEOCAP_VI_CH_PROG_INTERLACE : HD_VIDEOCAP_VI_CH_PROG_PROGRESSIVE;
+    norm.data_rate = HD_VIDEOCAP_VI_CH_DATA_RATE_SINGLE;
+    norm.data_latch = dual ? HD_VIDEOCAP_VI_CH_DATA_LATCH_DUAL : HD_VIDEOCAP_VI_CH_DATA_LATCH_SINGLE;
+    /* the vendor's norms for its decoder's oversampled modes: 2X_OVS for
+     * a line twice the picture (SD 2EX_Btype halved), 4X for four times */
+    norm.horiz_dup = pic->dup == 4 ? HD_VIDEOCAP_VI_CH_HORIZ_DUP_4X
+                     : pic->dup == 2 ? HD_VIDEOCAP_VI_CH_HORIZ_DUP_2X_OVS : HD_VIDEOCAP_VI_CH_HORIZ_DUP_OFF;
+    DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_NORM, &norm, "VI_CH_NORM");
+    return 0;
+}
+
+/* The board's input (videocap device) the plan's port k carries as its
+ * index `idx` (chip by chip, the chip's own channel order): the chip's
+ * channel in the board's BNC order (afe_dev_t.inmap). */
+static int board_in(const afe_plan_t *p, int k, int idx)
+{
+    int n;
+    const afe_dev_t *devs = afe_host_chips(&n);
+    int c = p->port[k].chip, base = 0;
+    for (int i = 0; i < c && i < n; ++i) base += devs[i].caps->inputs;
+    if (c >= n || idx < base) return idx;
+    for (int j = 0; j < devs[c].ninmap; ++j)
+        if (devs[c].inmap[j] == idx - base) return base + j;
+    return idx;
+}
+
+static int vi_register(const vi_plan_t *q, HD_VIDEOCAP_VI_TDM tdm, int dual, int nslot, int split)
 {
     HD_VIDEOCAP_VI vi;
     memset(&vi, 0, sizeof vi);
@@ -334,19 +410,21 @@ static int vi_register(const vi_plan_t *q, HD_VIDEOCAP_VI_TDM tdm, int dual, int
         cp.pid = HD_VIDEOCAP_VI_CH_PARAM_VCH_ID;
         cp.value = (UINT32)in;
         DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_PARAM, &cp, "VI_CH_PARAM VCH_ID");
-        HD_VIDEOCAP_VI_CH_NORM norm;
-        memset(&norm, 0, sizeof norm);
-        norm.vi = q->vi;
-        norm.ch = ch;
-        norm.cap_width = norm.org_width = fi->w;
-        norm.cap_height = norm.org_height = fi->h;
-        norm.fps = (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1);
-        norm.format = HD_VIDEOCAP_VI_CH_FMT_BT656;
-        norm.prog = fi->interlaced ? HD_VIDEOCAP_VI_CH_PROG_INTERLACE : HD_VIDEOCAP_VI_CH_PROG_PROGRESSIVE;
-        norm.data_rate = HD_VIDEOCAP_VI_CH_DATA_RATE_SINGLE;
-        norm.data_latch = dual ? HD_VIDEOCAP_VI_CH_DATA_LATCH_DUAL : HD_VIDEOCAP_VI_CH_DATA_LATCH_SINGLE;
-        norm.horiz_dup = HD_VIDEOCAP_VI_CH_HORIZ_DUP_OFF;
-        DRV(HD_VIDEOCAP_DRV_PARAM_VI_CH_NORM, &norm, "VI_CH_NORM");
+        afe_host_pic_t pic;
+        in_pic(in, &pic);
+        if (ch_norm(q->vi, ch, dual, &pic) < 0) return -1;
+        if (in < NVT_CAP_IN_MAX) {
+            pthread_mutex_lock(&g.lock);
+            g.in[in].vi = (int8_t)q->vi;
+            g.in[in].ch = (int8_t)ch;
+            g.in[in].dual = (uint8_t)dual;
+            g.in[in].w = pic.w;
+            g.in[in].h = pic.h;
+            g.in[in].fps = pic_fps(&pic);
+            pthread_mutex_unlock(&g.lock);
+        }
+        fprintf(stderr, "novatek: input %d: VI %u channel %u, %s %ux%u%s\n", in + 1, q->vi, ch, pic.label, pic.w,
+                pic.h, pic.dup > 1 ? " (oversampled line)" : "");
     }
     return 0;
 }
@@ -374,8 +452,10 @@ static int host_up(const afe_plan_t *p)
             x->pad = (uint8_t)v;
             x->clk_inv = split ? e : g.board->clk_inv;
             for (int s = 0; s < 4; ++s) x->in[s] = -1;
-            for (int s = 0; s < nslot; ++s)
-                x->in[s] = split ? p->port[k].in[2 * s + e] : p->port[k].in[s];
+            for (int s = 0; s < nslot; ++s) {
+                int idx = split ? p->port[k].in[2 * s + e] : p->port[k].in[s];
+                x->in[s] = idx < 0 ? -1 : board_in(p, k, idx);
+            }
         }
     }
     HD_VIDEOCAP_HOST host;
@@ -395,13 +475,58 @@ static int host_up(const afe_plan_t *p)
     g.host = 1;
     const afe_fmt_info_t *fi = afe_fmt_info(p->pic);
     for (int i = 0; i < nq; ++i)
-        if (vi_register(&q[i], tdm, split ? 0 : dual, nslot, split, fi) < 0) return -1;
+        if (vi_register(&q[i], tdm, split ? 0 : dual, nslot, split) < 0) return -1;
     char vis[24] = "";
     for (int i = 0, o = 0; i < g.nvi; ++i) o += snprintf(vis + o, sizeof vis - (size_t)o, "%s%u", i ? "," : "", g.vis[i]);
-    fprintf(stderr, "novatek: capture: VI %s (%s), %d-mux%s, %ux%u@%u%s\n", vis,
+    fprintf(stderr, "novatek: capture: VI %s (%s), %d-mux%s, the Mode's %ux%u@%u%s\n", vis,
             split ? "two per pad, one per edge" : "XCAP pads alike", p->mux, dual ? " on both edges" : "", fi->w, fi->h, (fi->fps_num + fi->fps_den / 2) / (fi->fps_den ? fi->fps_den : 1),
             fi->interlaced ? " interlaced" : "");
     return 0;
+}
+
+/* afe_host: input `in`'s camera changed its picture (another format on
+ * its chip). Before the host is up nothing is set yet (host_up reads each
+ * input's picture); after, its VI channel takes the new norm at once and
+ * the HAL restarts the input's lines at the new size (`resized`). From
+ * afe_host's signal thread under its lock: only g.lock is taken here. */
+static int nvt_on_input(int in, const afe_host_pic_t *pic)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX || !g.host) return 0;
+    pthread_mutex_lock(&g.lock);
+    int vi = g.in[in].vi, ch = g.in[in].ch, dual = g.in[in].dual;
+    int same = g.in[in].w == pic->w && g.in[in].h == pic->h && g.in[in].fps == pic_fps(pic);
+    pthread_mutex_unlock(&g.lock);
+    if (vi < 0) return 0;
+    if (ch_norm(vi, ch, dual, pic) < 0) return -1;
+    fprintf(stderr, "novatek: input %d: VI %d channel %d now %s %ux%u%s\n", in + 1, vi, ch, pic->label, pic->w, pic->h,
+            pic->dup > 1 ? " (oversampled line)" : "");
+    if (same) return 0;
+    pthread_mutex_lock(&g.lock);
+    g.in[in].w = pic->w;
+    g.in[in].h = pic->h;
+    g.in[in].fps = pic_fps(pic);
+    void (*cb)(int) = g.resized;
+    pthread_mutex_unlock(&g.lock);
+    if (cb) cb(in);
+    return 0;
+}
+
+void nvt_cap_on_resize(void (*cb)(int in))
+{
+    pthread_mutex_lock(&g.lock);
+    g.resized = cb;
+    pthread_mutex_unlock(&g.lock);
+}
+
+int nvt_cap_input(int in, unsigned *w, unsigned *h, unsigned *fps)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX) return -1;
+    pthread_mutex_lock(&g.lock);
+    int ok = g.up && g.in[in].vi >= 0 && g.in[in].w && g.in[in].h;
+    if (ok) *w = g.in[in].w, *h = g.in[in].h, *fps = g.in[in].fps;
+    pthread_mutex_unlock(&g.lock);
+    if (!ok && g.up) *w = g.w, *h = g.h, *fps = g.fps;      /* not on a VI: the Mode's */
+    return g.up ? 0 : -1;
 }
 
 int nvt_cap_up(const hal_run_mode_t *m, unsigned *w, unsigned *h, unsigned *fps)
@@ -425,6 +550,13 @@ int nvt_cap_up(const hal_run_mode_t *m, unsigned *w, unsigned *h, unsigned *fps)
     g.vcap_init = 1;
     afe_host_port_delay(g.board->port_delay1 - 1);
     afe_host_split_edges(g.board->split_edges);
+    /* each input at its own camera's picture, any kind, as the stock
+     * firmware: the capture follows each one (nvt_on_input) */
+    pthread_mutex_lock(&g.lock);
+    for (int in = 0; in < NVT_CAP_IN_MAX; ++in) g.in[in].vi = g.in[in].ch = -1;
+    pthread_mutex_unlock(&g.lock);
+    afe_host_mixed(1);
+    afe_host_on_input(nvt_on_input);
     if (afe_host_bringup(k_class[m->afmt], m->analog, 0, 0, g.board->nwire, &g.plan) < 0) return -1;
     for (int k = 0; k < g.plan.nport; ++k)
         if (xcap_of(&g.plan, k) < 0) {
@@ -446,9 +578,13 @@ void nvt_cap_down(void)
 {
     for (int in = 0; in < NVT_CAP_IN_MAX; ++in) nvt_cap_enc_stop(in);
     if (g.up) afe_host_signal_stop();
+    afe_host_on_input(NULL);
     if (g.host) host_down();
     if (g.vcap_init) hd_videocap_uninit();
+    pthread_mutex_lock(&g.lock);
     g.up = g.host = g.vcap_init = 0;
+    for (int in = 0; in < NVT_CAP_IN_MAX; ++in) g.in[in].vi = g.in[in].ch = -1;
+    pthread_mutex_unlock(&g.lock);
 }
 
 /* ---- the main encoders -------------------------------------------------------------- */
@@ -576,16 +712,18 @@ int nvt_cap_enc_start(int in, hal_cap_cb cb, void *user)
     for (int i = 1; i < HD_VIDEOCAP_MAX_DATA_TYPE; ++i) cc.data_pool[i].mode = HD_VIDEOCAP_POOL_DISABLE;
     step = "videocap PATH_CONFIG";
     if ((r = hd_videocap_set(e->cap, HD_VIDEOCAP_PARAM_PATH_CONFIG, &cc)) != HD_OK) goto undo;
-    HD_VIDEOCAP_OUT co = { .dim = { g.w, g.h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
+    unsigned w, h, fps;
+    nvt_cap_input(in, &w, &h, &fps);
+    HD_VIDEOCAP_OUT co = { .dim = { w, h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
                            .frc = HD_VIDEO_FRC_RATIO(1, 1) };
     step = "videocap OUT";
     if ((r = hd_videocap_set(e->cap, HD_VIDEOCAP_PARAM_OUT, &co)) != HD_OK) goto undo;
-    unsigned kbps = kbps_for(g.w, g.h);
+    unsigned kbps = kbps_for(w, h);
     HD_VIDEOENC_PATH_CONFIG pc;
     memset(&pc, 0, sizeof pc);
     pc.max_mem.codec_type = HD_CODEC_TYPE_H264;
-    pc.max_mem.max_dim.w = g.w;
-    pc.max_mem.max_dim.h = g.h;
+    pc.max_mem.max_dim.w = w;
+    pc.max_mem.max_dim.h = h;
     pc.max_mem.bitrate = kbps * 1024;
     pc.max_mem.enc_buf_ms = ENC_BUF_MS;
     pc.data_pool[0].mode = HD_VIDEOENC_POOL_ENABLE;
@@ -595,13 +733,13 @@ int nvt_cap_enc_start(int in, hal_cap_cb cb, void *user)
     for (int i = 1; i < HD_VIDEOENC_MAX_DATA_TYPE; ++i) pc.data_pool[i].mode = HD_VIDEOENC_POOL_DISABLE;
     step = "videoenc PATH_CONFIG";
     if ((r = hd_videoenc_set(e->enc, HD_VIDEOENC_PARAM_PATH_CONFIG, &pc)) != HD_OK) goto undo;
-    HD_VIDEOENC_IN ei = { .dim = { g.w, g.h }, .pxl_fmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE };
+    HD_VIDEOENC_IN ei = { .dim = { w, h }, .pxl_fmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE };
     step = "videoenc IN";
     if ((r = hd_videoenc_set(e->enc, HD_VIDEOENC_PARAM_IN, &ei)) != HD_OK) goto undo;
     HD_VIDEOENC_OUT eo;
     memset(&eo, 0, sizeof eo);
     eo.codec_type = HD_CODEC_TYPE_H264;
-    eo.h26x.gop_num = g.fps * ENC_GOP_S;
+    eo.h26x.gop_num = fps * ENC_GOP_S;
     eo.h26x.profile = HD_H264E_HIGH_PROFILE;
     eo.h26x.level_idc = HD_H264E_LEVEL_4_1;
     eo.h26x.entropy_mode = HD_H264E_CABAC_CODING;
@@ -612,7 +750,7 @@ int nvt_cap_enc_start(int in, hal_cap_cb cb, void *user)
     memset(&rc, 0, sizeof rc);
     rc.rc_mode = HD_RC_MODE_CBR;
     rc.cbr.bitrate = kbps * 1024;
-    rc.cbr.frame_rate_base = g.fps;
+    rc.cbr.frame_rate_base = fps;
     rc.cbr.frame_rate_incr = 1;
     rc.cbr.init_i_qp = rc.cbr.init_p_qp = 26;
     rc.cbr.min_i_qp = rc.cbr.min_p_qp = 10;
@@ -635,7 +773,7 @@ int nvt_cap_enc_start(int in, hal_cap_cb cb, void *user)
     }
     e->on = 1;
     pthread_mutex_unlock(&g_enc_lock);
-    fprintf(stderr, "novatek: input %d: H.264 %ux%u@%u %u kbit/s\n", in + 1, g.w, g.h, g.fps, kbps);
+    fprintf(stderr, "novatek: input %d: H.264 %ux%u@%u %u kbit/s\n", in + 1, w, h, fps, kbps);
     return 0;
 undo:
     enc_close(in);
@@ -657,6 +795,19 @@ void nvt_cap_enc_stop(int in)
         e->on = 0;
     }
     pthread_mutex_unlock(&g_enc_lock);
+}
+
+int nvt_cap_enc_pause(int in, hal_cap_cb *cb, void **user)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX) return 0;
+    pthread_mutex_lock(&g_enc_lock);
+    enc_t *e = &g_enc[in];
+    int on = e->on;
+    *cb = e->cb;
+    *user = e->user;
+    pthread_mutex_unlock(&g_enc_lock);
+    if (on) nvt_cap_enc_stop(in);
+    return on;
 }
 
 int nvt_cap_enc_active(int in)

@@ -752,9 +752,11 @@ static void cap_unpark(int ch);
 void hal_keep_screen(void) {}
 
 static void zs_shutdown(void);
+static void cap_resize_stop(void);
 
 void hal_shutdown(void)
 {
+    cap_resize_stop();
     for (int in = 0; in < NVT_CAP_IN_MAX; ++in) hal_cap_stop(in);
     zs_shutdown();
     nvt_det_shutdown();                 /* its decoders and memory, before HDAL goes */
@@ -1626,7 +1628,11 @@ static int cap_make(int ch, int in)
     for (int i = 1; i < HD_VIDEOCAP_MAX_DATA_TYPE; ++i) cc.data_pool[i].mode = HD_VIDEOCAP_POOL_DISABLE;
     what = "videocap PATH_CONFIG";
     if ((r = hd_videocap_set(c->dec, HD_VIDEOCAP_PARAM_PATH_CONFIG, &cc)) != HD_OK) goto undo;
-    HD_VIDEOCAP_OUT co = { .dim = { g_cap_w, g_cap_h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
+    /* the input's own picture (its camera's: CVBS 960x576, 1080P halved
+     * 960x1080, 720P whole 1280x720 in one 1080N Mode) */
+    unsigned w = g_cap_w, h = g_cap_h, fps;
+    nvt_cap_input(in, &w, &h, &fps);
+    HD_VIDEOCAP_OUT co = { .dim = { w, h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
                            .frc = HD_VIDEO_FRC_RATIO(1, 1) };
     what = "videocap OUT";
     if ((r = hd_videocap_set(c->dec, HD_VIDEOCAP_PARAM_OUT, &co)) != HD_OK) goto undo;
@@ -1644,8 +1650,8 @@ static int cap_make(int ch, int in)
         (r = hd_videoproc_bind(HD_VIDEOPROC_OUT(ch, 0), HD_VIDEOOUT_IN(0, ch))) != HD_OK)
         goto undo;
     c->codec = VG_CODEC_NONE;
-    c->w = g_cap_w;
-    c->h = g_cap_h;
+    c->w = w;
+    c->h = h;
     place(ch);
     what = "capture start";
     if ((r = hd_videocap_start(c->dec)) != HD_OK) goto undo;
@@ -1671,6 +1677,99 @@ static void cap_unpark(int ch)
     if (cap_make(ch, in) < 0) fprintf(stderr, "novatek: input %d back to CH%d failed\n", in + 1, ch + 1);
 }
 
+/* ---- an input's camera changing its picture --------------------------------------------
+ * afe_host's signal thread sets the input's chip and its VI channel to
+ * the new camera's format (nvt_cap.c nvt_on_input) and tells cap_resized,
+ * under its lock; this thread then makes the input's live view and
+ * encoder again at the new size, outside it (g_lock is taken around
+ * afe_host's calls, never the other way). */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       thr;
+    int             running, stop;
+    unsigned        pending;        /* bit in */
+} g_rs = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+
+static void cap_resized(int in)
+{
+    pthread_mutex_lock(&g_rs.lock);
+    g_rs.pending |= 1u << in;
+    pthread_cond_signal(&g_rs.cond);
+    pthread_mutex_unlock(&g_rs.lock);
+}
+
+/* Input `in`'s lines again at its picture now: the encoder stopped, the
+ * live view made again in its channel (where it is shown, not parked
+ * under playback), then the encoder again, whose new stream size the
+ * channel follows. Both paths of the input's capture are down together:
+ * one remade beside the other running stalled the running one. */
+static void cap_remake(int in)
+{
+    hal_cap_cb cb;
+    void *user;
+    int enc = nvt_cap_enc_pause(in, &cb, &user);
+    pthread_mutex_lock(&g_lock);
+    int ch = g_in[in].on ? g_in[in].ch : -1;
+    pthread_mutex_unlock(&g_lock);
+    if (ch >= 0) {
+        send_lock(ch);
+        pthread_mutex_lock(&g_lock);
+        if (g_in[in].on && g_in[in].ch == ch && g_ch[ch].open && g_ch[ch].cap == in + 1) {
+            dec_teardown(ch);
+            if (cap_make(ch, in) < 0) fprintf(stderr, "novatek: input %d: live view at its new size failed\n", in + 1);
+        }
+        pthread_mutex_unlock(&g_lock);
+        send_unlock(ch);
+    }
+    if (enc && nvt_cap_enc_start(in, cb, user) < 0)
+        fprintf(stderr, "novatek: input %d: encoder at its new size failed\n", in + 1);
+}
+
+static void *cap_resize_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_rs.lock);
+    while (!g_rs.stop) {
+        if (!g_rs.pending) {
+            pthread_cond_wait(&g_rs.cond, &g_rs.lock);
+            continue;
+        }
+        unsigned todo = g_rs.pending;
+        g_rs.pending = 0;
+        pthread_mutex_unlock(&g_rs.lock);
+        for (int in = 0; in < NVT_CAP_IN_MAX; ++in)
+            if (todo & (1u << in)) cap_remake(in);
+        pthread_mutex_lock(&g_rs.lock);
+    }
+    pthread_mutex_unlock(&g_rs.lock);
+    return NULL;
+}
+
+static void cap_resize_start(void)
+{
+    nvt_cap_on_resize(cap_resized);
+    pthread_mutex_lock(&g_rs.lock);
+    if (!g_rs.running) {
+        g_rs.stop = 0;
+        g_rs.pending = 0;
+        g_rs.running = pthread_create(&g_rs.thr, NULL, cap_resize_main, NULL) == 0;
+    }
+    pthread_mutex_unlock(&g_rs.lock);
+}
+
+static void cap_resize_stop(void)
+{
+    nvt_cap_on_resize(NULL);
+    pthread_mutex_lock(&g_rs.lock);
+    int run = g_rs.running;
+    g_rs.stop = 1;
+    pthread_cond_signal(&g_rs.cond);
+    pthread_mutex_unlock(&g_rs.lock);
+    if (run) pthread_join(g_rs.thr, NULL);
+    g_rs.running = 0;
+}
+
 /* The chips and the capture host up for the mode in force, once. Under
  * the lock. */
 static int cap_pipe_up(void)
@@ -1694,6 +1793,7 @@ static int cap_pipe_up(void)
     }
     failed_ms = 0;
     g_cap_up = 1;
+    cap_resize_start();
     return 0;
 }
 

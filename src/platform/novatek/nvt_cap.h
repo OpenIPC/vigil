@@ -41,6 +41,19 @@ void nvt_cap_down(void);
  * units into `cb` from a thread of its own: 0, or -1. */
 int  nvt_cap_enc_start(int in, hal_cap_cb cb, void *user);
 void nvt_cap_enc_stop(int in);
+/* The encoder stopped for a while (its input's lines made again at a new
+ * size): 1 with its callback in *cb, *user, for nvt_cap_enc_start to take
+ * up again; 0 when it was not running. */
+int  nvt_cap_enc_pause(int in, hal_cap_cb *cb, void **user);
+/* Input `in`'s picture as its VI channel captures it now (each input its
+ * own camera's: 960x576 interlaced for CVBS, 960x1080 for 1080P in a
+ * 1080N Mode, 1280x720 for 720P beside it): 0, or -1 (not up). */
+int  nvt_cap_input(int in, unsigned *w, unsigned *h, unsigned *fps);
+/* `cb(in)` when input in's picture has changed (its VI channel set to the
+ * new one already): its lines are to be made again at nvt_cap_input's
+ * size. Called from afe_host's signal thread holding afe_host's lock:
+ * `cb` must only note it and return. */
+void nvt_cap_on_resize(void (*cb)(int in));
 /* 1 if the encoder gave a picture within the last 2 s. */
 int  nvt_cap_enc_active(int in);
 
