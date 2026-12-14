@@ -16,7 +16,8 @@
  *
  * So a 128 MB board (about 121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8
  * and 7.5 MiB, about 41 MiB at the most where it had 94 to 134; a board
- * with 384 MiB or more for Linux gets the old values. The platform says
+ * with 512 MiB or more for Linux gets the old values (with 384, all but
+ * the queue before its rate is known: 48 of 64 MiB). The platform says
  * nothing here: main reads MemTotal (src/sys) and sets it once at start,
  * before any of these buffers is used. Unset (the tests), the old values.
  */

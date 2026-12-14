@@ -687,7 +687,8 @@ and sets them once, before any camera or server starts, and logs them:
 | the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
 | the NETIP server's AI pictures waiting, together | 1/16 | 4 MiB | 24 MiB |
 
-A board whose Linux has 384 MiB or more gets the most of each. An
+A board whose Linux has 512 MiB or more gets the most of each (384 MiB
+gets them all but the queue before its rate is known, 48 of 64 MiB). An
 NT98321 (121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8 and 7.5 MiB: about
 41 MiB at the most, where the fixed values added up to 94 to 134 MiB, more
 than its Linux has. What a smaller budget costs: a switch to a camera
