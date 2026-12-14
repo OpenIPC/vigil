@@ -52,10 +52,33 @@ static jpeg_planes_t prev_planes(const kvm_enc_t *e)
     return (jpeg_planes_t){ y, u, v, e->w, e->h, e->w, e->w / 2 };
 }
 
+static uint64_t ld64(const unsigned char *p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+/* Every block of the screen, every frame: a whole block is compared as
+ * 64-bit words ORed together, no branch or call per row (memcmp per row
+ * was most of an idle zero channel's time). Blocks at the right edge, of
+ * odd widths, keep memcmp. */
 static int block_changed(const kvm_enc_t *e, const jpeg_planes_t *p, unsigned bx, unsigned by)
 {
     jpeg_planes_t q = prev_planes(e);
     unsigned x0 = bx * MCU, y0 = by * MCU, w = umin(MCU, e->w - x0), h = umin(MCU, e->h - y0);
+    if (w == MCU) {
+        uint64_t d = 0;
+        for (unsigned r = 0; r < h; ++r) {
+            const unsigned char *a = p->y + (size_t)(y0 + r) * p->ys + x0, *b = q.y + (size_t)(y0 + r) * q.ys + x0;
+            d |= (ld64(a) ^ ld64(b)) | (ld64(a + 8) ^ ld64(b + 8));
+        }
+        for (unsigned r = 0; r < h / 2; ++r) {
+            size_t a = (size_t)(y0 / 2 + r) * p->cs + x0 / 2, b = (size_t)(y0 / 2 + r) * q.cs + x0 / 2;
+            d |= (ld64(p->u + a) ^ ld64(q.u + b)) | (ld64(p->v + a) ^ ld64(q.v + b));
+        }
+        return d != 0;
+    }
     for (unsigned r = 0; r < h; ++r)
         if (memcmp(p->y + (size_t)(y0 + r) * p->ys + x0, q.y + (size_t)(y0 + r) * q.ys + x0, w)) return 1;
     for (unsigned r = 0; r < h / 2; ++r) {

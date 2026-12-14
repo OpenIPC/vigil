@@ -31,4 +31,9 @@ typedef struct {
 long jpeg_encode(const jpeg_planes_t *pic, unsigned rx, unsigned ry, unsigned rw, unsigned rh, int quality,
                  jpeg_buf_t *out);
 
+/* One 8x8 block's quantized coefficients, in zigzag order, as
+ * jpeg_encode writes them (`px` rows `stride` apart; `chroma`: the
+ * chrominance table). For tests. */
+void jpeg_block_coefs(const unsigned char *px, unsigned stride, int quality, int chroma, int out[64]);
+
 #endif /* JPEG_ENC_H */

@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -317,10 +318,68 @@ static void test_jpeg(void)
     free(b.p);
 }
 
+/* The encoder's integer DCT against the DCT's definition (ITU T.81 A.3.3)
+ * in double precision, quantized the same way: blocks of noise, ramps,
+ * edges, flat ones and the extremes. The integer one may round a
+ * coefficient to the next step where the exact value lies near a half;
+ * nothing more. */
+static void test_jpeg_dct(void)
+{
+    static const unsigned char k_zz[64] = {
+        0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,  12, 19, 26, 33, 40, 48,
+        41, 34, 27, 20, 13, 6,  7,  14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
+        30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+    };
+    static const unsigned char k_ql[64] = {
+        16, 11, 10, 16, 24,  40,  51,  61,  12, 12, 14, 19, 26,  58,  60,  55,
+        14, 13, 16, 24, 40,  57,  69,  56,  14, 17, 22, 29, 51,  87,  80,  62,
+        18, 22, 37, 56, 68,  109, 103, 77,  24, 35, 55, 64, 81,  104, 113, 92,
+        49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+    };
+    unsigned seed = 12345;
+    int blocks = 0, coefs = 0, off1 = 0, worse = 0;
+    for (int b = 0; b < 400; ++b) {
+        unsigned char px[64];
+        for (int i = 0; i < 64; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            int x = i % 8, y = i / 8, v;
+            switch (b % 5) {
+            case 0: v = (int)(seed >> 16 & 255); break;                       /* noise */
+            case 1: v = (b * 7 + x * 20 + y * 9) & 255; break;                 /* ramps */
+            case 2: v = x < (b % 8) ? 16 : 235; break;                         /* an edge */
+            case 3: v = (b * 13) & 255; break;                                 /* flat */
+            default: v = (seed >> 20 & 1) ? 255 : 0; break;                    /* extremes */
+            }
+            px[i] = (unsigned char)v;
+        }
+        int quality = 50 + b % 50, q[64];
+        jpeg_block_coefs(px, 8, quality, 0, q);
+        int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
+        for (int k = 0; k < 64; ++k) {
+            int n = k_zz[k], u = n % 8, v = n / 8;
+            double sum = 0;
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    sum += (px[y * 8 + x] - 128) * cos((2 * x + 1) * u * M_PI / 16) * cos((2 * y + 1) * v * M_PI / 16);
+            sum *= (u ? 1 : M_SQRT1_2) * (v ? 1 : M_SQRT1_2) / 4;
+            int qv = (k_ql[n] * scale + 50) / 100;
+            qv = qv < 1 ? 1 : qv > 255 ? 255 : qv;
+            int want = (int)lround(sum / qv), d = abs(q[k] - want);
+            ++coefs;
+            off1 += d == 1;
+            worse += d > 1;
+        }
+        ++blocks;
+    }
+    CHECK(!worse && off1 * 100 < coefs, "jpeg: integer DCT, %d blocks: %d of %d coefficients one step off, %d more",
+          blocks, off1, coefs, worse);
+}
+
 static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
 
 static void test_enc(void)
 {
+    test_jpeg_dct();
     enum { PW = 320, PH = 200 };
     static unsigned char pic[PW * PH * 3 / 2];
     memset(pic, 60, sizeof pic);
