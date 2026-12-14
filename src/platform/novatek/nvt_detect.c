@@ -28,11 +28,14 @@
  * Without the model file or the engine's device there is no detection
  * (hal_det_caps' kinds 0). */
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -350,6 +353,25 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
     hd_common_mem_flush_cache(g_m.net.va + g_m.net.tail_off, (unsigned)n * 8);
 }
 
+/* ---- the DEI motion module (the motion measure below) ---- */
+
+/* opennovatek's include/kdrv_videoprocess/dei_motion_abi.h */
+#define DM_SLOTS 64
+#define DM_RESET (1u << 0)
+typedef struct {
+    uint32_t slot, flags;
+    uint64_t luma_pa;
+    uint16_t w, h, stride;
+    uint8_t  mult, y_var;
+    uint32_t status, eng_us;
+    uint16_t rows, cols, blocks, first;
+    uint32_t map[34];
+} dm_req_t;
+#define DM_IOC_RUN    _IOWR('D', 1, dm_req_t)
+#define DM_IOC_FORGET _IOW('D', 2, uint32_t)
+
+static int g_dm_fd = -2;            /* /dev/dei_motion: -2 not tried, -1 none */
+
 /* ---- the detection decoders ---- */
 
 typedef struct {
@@ -385,6 +407,7 @@ typedef struct {
     int               have_stale;
     unsigned long long seq, seq_looked;
     mgate_t          *mg;           /* its CPU motion measure (the look's, under g_look_lock), NULL none yet */
+    int               dm_fresh;     /* its DEI slot holds its last picture measured */
 } dch_t;
 
 static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
@@ -568,6 +591,11 @@ static void det_teardown(int ch)
     /* no look holds it: a new camera's measure learns its scene afresh */
     free(d->mg);
     d->mg = NULL;
+    if (d->dm_fresh && g_dm_fd >= 0) {
+        uint32_t slot = (uint32_t)ch;
+        ioctl(g_dm_fd, DM_IOC_FORGET, &slot);
+    }
+    d->dm_fresh = 0;
     if (d->have) pic_free(&d->pic);
     if (d->have_stale) pic_free(&d->stale);
     d->have = d->have_stale = 0;
@@ -1425,8 +1453,17 @@ void hal_det_plate_close(void)
 /* ---- the motion measure (the gate before a look: src/core/detgate.h) ----
  *
  * The scaled picture's motion against the channel's last one measured,
- * for the gate in the core: the CPU (mgate.h) on the luma, where that
- * costs well under a look. */
+ * for the gate in the core: the DEI engine where open_dei_motion.ko is
+ * loaded (opennovatek; NA51103's deinterlacer, idle on an NVR, its
+ * temporal noise reduction's motion map: about 0.7 ms of the engine and
+ * microseconds of the CPU at 640x384), else the CPU (mgate.h) on the luma,
+ * where that costs well under a look. */
+
+/* A picture moved when this many of the map's blocks did: one. On an
+ * NT98332's cameras (40-picture runs of 11 of them) still scenes, the
+ * night's noise and exposure drift gave none; a person-sized object of
+ * modest contrast, one to three. */
+#define DM_MIN_BLOCKS 1
 
 /* The CPU's: every 4th pixel each way of the luma, read uncached (the
  * 80x48 cells average 8x8 pixels, so 4 of each), and given up where a
@@ -1440,6 +1477,39 @@ void hal_det_plate_close(void)
 static int        g_mg_off;         /* the CPU's measure costs too much here */
 static unsigned long long g_meas_n, g_meas_us, g_mg_n, g_mg_us;
 static const char *g_meas_name;
+
+/* The DEI's verdict on channel ch's scaled picture `s`: 1 moved, 0 still,
+ * -1 none here (or it failed). Under g_look_lock. */
+static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+{
+    if (g_dm_fd == -2) {
+        g_dm_fd = open("/dev/dei_motion", O_RDWR | O_CLOEXEC);
+        if (g_dm_fd < 0)
+            fprintf(stderr, "novatek: motion: no /dev/dei_motion (open_dei_motion.ko): the CPU measures it\n");
+        else
+            fprintf(stderr, "novatek: motion: the DEI engine measures it\n");
+    }
+    if (g_dm_fd < 0 || ch >= DM_SLOTS) return -1;
+    unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
+    dm_req_t q;
+    memset(&q, 0, sizeof q);
+    q.slot = (uint32_t)ch;
+    q.flags = d->dm_fresh ? 0 : DM_RESET;
+    q.luma_pa = (uint64_t)s->phy_addr[0];
+    q.w = IN_W;
+    q.h = IN_H;
+    q.stride = (uint16_t)stride;
+    if (ioctl(g_dm_fd, DM_IOC_RUN, &q) != 0) {
+        static int said;
+        if (!said++) fprintf(stderr, "novatek: motion: the DEI failed (%s); looked at unjudged\n", strerror(errno));
+        d->dm_fresh = 0;
+        return -1;
+    }
+    d->dm_fresh = 1;
+    *blocks = q.blocks;
+    /* a slot's first picture is compared with nothing: looked at */
+    return q.first || q.blocks >= DM_MIN_BLOCKS;
+}
 
 static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
 {
@@ -1467,14 +1537,18 @@ static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
 /* Channel ch's scaled picture `s`: 1 moved, 0 still, -1 not measured. */
 static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
 {
-    (void)ch;
     long long t0 = now_us();
     *blocks = 0;
-    int m = mg_motion(d, s);
+    int m = dm_motion(ch, d, s, blocks);
+    const char *name = "dei";
+    if (m < 0) {
+        m = mg_motion(d, s);
+        name = "cpu";
+    }
     if (m >= 0) {
         g_meas_us += (unsigned long long)(now_us() - t0);
         ++g_meas_n;
-        g_meas_name = "cpu";
+        g_meas_name = name;
     }
     return m;
 }

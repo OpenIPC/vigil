@@ -500,11 +500,27 @@ Without either, Recorder events says there is no engine.
   with every channel shown and looked at, the module wants 64.
 
 **The motion measure:** for the gate before a look
-([detection.md](../detection.md#the-motion-gate)) the CPU measures the
-scaled picture's luma through the uncached mapping of the scaler's output,
-every 4th pixel each way: on an NT98332's A53, 3.2-4.4 ms a 640x384
-picture (every pixel: 39-44 ms, more than the look it would save). It
-stops where a picture costs over a third of a look.
+([detection.md](../detection.md#the-motion-gate)), the scaled picture's luma
+goes to the DEI engine through opennovatek's `open_dei_motion.ko`
+(`/dev/dei_motion`, on `open_kdrv_dei.ko`): handed over as a packed 4:2:2
+picture of half the width (the engine takes nothing else; luma is all motion
+needs), its temporal noise reduction compares it with the camera's last
+picture as the engine denoised it, kept by the module, and says which
+blocks of 32 lines by 200 or 256 pixels moved (36 at 640x384). One moved
+block is motion. Measured on an NT98332 (NBD80N36RA-KL-V3):
+
+- 0.65-0.75 ms of the engine a picture, 0.8 ms from vigil's call to its
+  answer;
+- on snapshots of its cameras, still scenes, sensor noise and exposure
+  drift gave no block, a person-sized object one to three;
+- three cameras at `normal` (four looks a second each): the engine's load
+  went from 22 % to 9-11 %, about half the pictures skipped; the forced
+  cycles are most of what is left;
+- without the module the CPU measures the luma through the uncached
+  mapping, every 4th pixel each way: 4.3 ms a picture (every pixel, 39-44
+  ms, more than the look it would save), the same 10 % load. It stops
+  where a picture costs over a third of a look.
+
 `GET /api/v1/ai/recorder`'s `gate` says which measure ran and what a
 picture cost.
 

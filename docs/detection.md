@@ -188,10 +188,12 @@ something moves, for each camera, in this order:
    start), its pictures are looked at; otherwise they are skipped before
    anything is asked of the platform.
 2. **The platform's motion measure** on the picture already scaled for the
-   network, against the camera's last picture measured: a hardware block
-   where the platform has one, else the CPU
-   (`src/platform/motion/mgate.h`) where that costs under a third of a
-   look ([novatek.md](platforms/novatek.md)). A still picture is skipped.
+   network, against the camera's last picture measured: on the Novatek
+   NA51103 the DEI engine (its deinterlacer, idle on an NVR; under a
+   millisecond of its own time and microseconds of the CPU a picture, see
+   [novatek.md](platforms/novatek.md)); elsewhere the CPU
+   (`src/platform/motion/mgate.h`), where that costs under a third of a
+   look. A still picture is skipped.
 3. **Neither:** every picture is looked at.
 
 Whatever says so:
