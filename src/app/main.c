@@ -344,7 +344,9 @@ static void apply_output(const char *output)
     if (!m.w && hal_display_preferred(&m) < 0) m = (vg_mode_t){ SCREEN_W, SCREEN_H, 60 };   /* auto */
     hal_display_mode(&cur);                         /* 0x0: none, or down after a failed switch */
     if (!hal_caps()->display || (cur.w == m.w && cur.h == m.h && cur.hz == m.hz)) return;
-    if (hal_display_set_mode(&m) < 0) vg_log("display.output %s: not on this board, or it failed", output);
+    int rc = hal_display_set_mode(&m);
+    if (rc < 0) vg_log("display.output %s: not on this board, or it failed", output);
+    else if (rc > 0) vg_log("display.output %s: when the board starts again", output);
     else vg_log("display: %s (%ux%u@%u)", output, m.w, m.h, m.hz);
 }
 
@@ -1239,6 +1241,17 @@ int main(int argc, char **argv)
         api_set_snapshots(&g_snap_ops);
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
+        {
+            vg_mode_t dm[API_DISPLAY_MODES];
+            char names[API_DISPLAY_MODES][40];
+            const char *np[API_DISPLAY_MODES];
+            int n = hal_display_modes(dm, API_DISPLAY_MODES);
+            for (int i = 0; i < n; ++i) {
+                snprintf(names[i], sizeof names[i], "%ux%u@%u", dm[i].w, dm[i].h, dm[i].hz);
+                np[i] = names[i];
+            }
+            api_set_display_modes(np, n);
+        }
         api_set_cam_tools(&cam_tools);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);

@@ -1635,8 +1635,9 @@ typedef struct ui_model {
 
     /* The output: the modes the board can switch to (0: no choice), the
      * one in force, and a switch now, not saved (0, or -1 with the old one
-     * still in force): the Display page keeps it by saving display.output,
-     * or switches back. NULL: none. */
+     * still in force, or 1: a mode the board takes only when it starts
+     * again, nothing switched): the Display page keeps it by saving
+     * display.output, or switches back. NULL: none. */
     int  (*out_modes)(ui_mode_t *out, int max);
     void (*out_mode)(ui_mode_t *cur);
     int  (*out_set)(const ui_mode_t *m);

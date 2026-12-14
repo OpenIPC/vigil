@@ -210,20 +210,22 @@ int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; 
 void hal_cap_sub_stop(int in) { (void)in; }
 void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
-/* An output with three modes; switching only notes the new one. */
-static const vg_mode_t k_modes[] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 1024, 768, 60 } };
+/* An output with four modes; switching only notes the new one, but the
+ * last is taken only at the next start (Novatek's of another size). */
+static const vg_mode_t k_modes[] = { { 1280, 720, 60 }, { 1920, 1080, 60 }, { 1024, 768, 60 }, { 1280, 1024, 60 } };
 static vg_mode_t g_mode = { 1280, 720, 60 };
 static int       g_mode_sets;
 int hal_display_modes(vg_mode_t *out, int max)
 {
     int n = 0;
-    for (; n < 3 && n < max; ++n) out[n] = k_modes[n];
+    for (; n < 4 && n < max; ++n) out[n] = k_modes[n];
     return n;
 }
 void hal_display_mode(vg_mode_t *cur) { *cur = g_mode; }
 int  hal_display_set_mode(const vg_mode_t *m)
 {
     ++g_mode_sets;
+    if (m->w == 1280 && m->h == 1024) return 1;
     g_mode = *m;
     return 0;
 }
@@ -8448,6 +8450,17 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(!ui_popup_is_open() && g_mode_sets == sets && !strcmp(c.display.output, "auto"),
           "Auto, already in force: saved at once (%s)", c.display.output);
+
+    /* A mode taken only at the next start: saved at once, no question,
+     * the output as it was, the list on the saved one. */
+    sets = g_mode_sets;
+    dd_pick(nth_of(&lv_dropdown_class, 0), 4);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!ui_popup_is_open() && g_mode_sets == sets + 1 && g_mode.w == 1920 &&
+              !strcmp(c.display.output, "1280x1024@60") && lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 4,
+          "1280x1024 at the next start: saved at once (%s), 1920x1080 still in use", c.display.output);
 
     /* Back as the rest of the tests expect it: 1280x720, no monitor mode. */
     g_pref = (vg_mode_t){ 0, 0, 0 };

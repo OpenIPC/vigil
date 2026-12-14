@@ -1003,7 +1003,10 @@ and asks "Keep this resolution?" with a 15 s countdown; Keep saves
 `display.output` (the mode, or `auto`; Auto that changes nothing on the
 output is saved at once), while Undo, Esc, the right button or no answer put the
 old mode back and save nothing, so a monitor that cannot show the new mode
-gets its picture back by itself. The menus keep their 1280x720 layout and
+gets its picture back by itself. A mode the board takes only when it
+starts again (`hal_display_set_mode`'s 1: on Novatek one of another size
+than the display's planes) is saved at once and the toast says it is in
+force after a reboot; the list shows it, chosen, until then. The menus keep their 1280x720 layout and
 are scaled to the output (stretched on a 5:4 or 16:10 monitor); a board
 with one mode says so. **UI size** under it (`display.ui_scale`: 100, 90,
 80 or 70 %, default 80) makes the menus, panels, buttons and text smaller

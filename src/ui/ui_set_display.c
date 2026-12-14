@@ -10,7 +10,8 @@
  * outside, the old mode comes back, so a monitor that cannot show the new
  * one gets its picture back by itself. Only a kept mode is saved
  * (display.output: the mode, or "auto"); Auto that changes nothing on the
- * output is saved at once.
+ * output is saved at once, as is a mode the board takes only when it
+ * starts again (out_set's 1: Novatek's of another size than the planes').
  *
  * Below it the UI's size (display.ui_scale: 100, 90, 80, 70 %), saved
  * at once, the UI then made again at that size (ui_app_rescale) and this
@@ -125,6 +126,13 @@ static void out_load(out_t *o)
     stored("display", "output", v, sizeof v);
     o->cur = -1;
     if (o->autos && !strcmp(v, "auto")) o->cur = 0;
+    /* a mode saved for the next start (out_set's 1), else the one in use */
+    unsigned sw, sh, shz;
+    if (o->cur < 0 && sscanf(v, "%ux%u@%u", &sw, &sh, &shz) == 3)
+        for (int i = 0; i < o->n && o->cur < 0; ++i)
+            if (o->modes[i].w == (int)sw && o->modes[i].h == (int)sh && o->modes[i].hz == (int)shz &&
+                (o->modes[i].w != cur.w || o->modes[i].h != cur.h))
+                o->cur = o->autos + i;
     for (int i = 0; i < o->n && o->cur < 0; ++i)
         if (same_mode(&o->modes[i], &cur)) o->cur = o->autos + i;
     if (o->dd && o->cur >= 0) lv_dropdown_set_selected(o->dd, (uint32_t)o->cur);
@@ -338,10 +346,22 @@ static int out_save(void *st)
         g_keep.now = o->modes[sel - o->autos];
     }
     mode_text(&g_keep.now, t, sizeof t);
-    if (ui_model()->out_set(&g_keep.now) < 0) {
+    int rc = ui_model()->out_set(&g_keep.now);
+    if (rc < 0) {
         ui_toast(UI_TOAST_BAD, "The output did not take %s", t);
         out_load(o);
         return -1;
+    }
+    if (rc > 0) {
+        /* taken only when the board starts again: nothing to look at now, so
+         * saved at once, and the output stays as it is until then */
+        char key[24];
+        snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
+        const char *k = "output", *v = key;
+        if (save_fields("display", &k, &v, 1) == 0)
+            ui_toast(UI_TOAST_OK, "Resolution %s saved: in force after a reboot", t);
+        out_load(o);
+        return 0;
     }
     g_keep.since = lv_tick_get();
     g_keep.timer = lv_timer_create(keep_tick, 250, NULL);

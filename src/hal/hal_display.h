@@ -59,7 +59,8 @@ int  hal_display_modes(vg_mode_t *out, int max);
 void hal_display_mode(vg_mode_t *cur);
 /* Switch the output to `m` (one of hal_display_modes) now; the same mode
  * again changes nothing. 0, or -1 with the output as it was (as far as
- * the platform can tell). */
+ * the platform can tell), or 1: a mode the platform takes only when the
+ * board starts again (display.output then), the output as it was. */
 int  hal_display_set_mode(const vg_mode_t *m);
 /* The mode the monitor asks for (its EDID's native mode), when that is
  * one of hal_display_modes: 0, or -1 when it is not known (no monitor, no
