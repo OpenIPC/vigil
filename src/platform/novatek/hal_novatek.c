@@ -880,6 +880,12 @@ void nvt_ui_point(int x, int y, int *sx, int *sy)
 }
 unsigned nvt_plane_h(void) { return g_ph; }
 
+/* On an NT98321 (NA51068) LCD310's hardware cursor stayed off the VGA
+ * monitor, set up as the vendor's NA51068 flcd300-pip sets it (on, at its
+ * place, its image and colours read back from the registers); it is not in
+ * the write-back the TV out shows either. NA51103 (NT98332) shows it. */
+int nvt_hw_cursor(void) { return !NVT_NA51068; }
+
 static void dec_teardown(int ch);
 static void cap_unpark(int ch);
 

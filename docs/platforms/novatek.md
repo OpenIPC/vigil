@@ -441,6 +441,16 @@ the cursor plane in use, and in qemu-bench's `nt98321` (NA51068,
 opennovatek's driver), where the pointer shows on the screen dump; the
 vendor's driver not yet tried.
 
+On NA51068 vigil does not use the cursor plane: vigil draws the pointer
+in the UI plane instead (`nvt_hw_cursor`). On an NT98321
+(AHB8008R-LME-NVT, VGA monitor, opennovatek's driver) the cursor was
+set up as the vendor's NA51068 `flcd300-pip` sets it: `0x700` on at
+the pointer's place, the arrow at `0xE000` and its two colours at
+`0x704`, read back with `devmem`. Its owner saw no pointer on the
+monitor. Nor is it in LCD310's write-back, which the CVBS TV out shows.
+Drawn with the UI, the arrow is in the write-back (a dump of it at
+720x576 shows it) and on the TV out with it.
+
 ## Recorder detection
 
 On NA51103 (NT98331, NT98332) and NA51068 (NT98321, NT98323) the recorder

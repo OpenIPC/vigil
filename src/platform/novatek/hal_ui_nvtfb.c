@@ -333,6 +333,11 @@ int hal_ui_cursor_create(const uint32_t *argb, int w, int h)
 {
     if (F.fd < 0 || !argb || w <= 0 || h <= 0 || w > CUR_SIZE || h > CUR_SIZE || C.running || C.abandoned)
         return -1;
+    if (!nvt_hw_cursor()) {
+        fprintf(stderr, "%s: the display's cursor does not show on this chip: the pointer is drawn with the UI\n",
+                FB_DEV);
+        return -1;
+    }
     /* the arrow's colours into the map, the first 15 kept and any further
      * one drawn in its nearest (vigil's arrow has two) */
     static uint8_t img[CUR_SIZE * CUR_SIZE / 2];
