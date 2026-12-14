@@ -978,6 +978,23 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
      * refuses (HD_ERR_PARAM): move such a window back inside. */
     if (u.x + u.w > g_pw) u.x = g_pw > u.w ? ALIGN_FLOOR(g_pw - u.w, 4) : 0;
     if (u.y + u.h > g_ph) u.y = g_ph > u.h ? ALIGN_FLOOR(g_ph - u.h, 2) : 0;
+#if NVT_NA51068
+    /* NA51068's scaler shrinks 8 times at most (open_kflow_vpe refuses a
+     * job past it, "scaling 2592x1944 to 432x240 is over 8x", where the
+     * vendor's takes two passes through a working buffer nobody sets up
+     * here): a picture over 8 times the window's size, a recording's main
+     * stream in a 3x3 tile of a 1280x720 screen, stayed black. Its middle
+     * is shown instead, cropped to 8 times the window on the scaler's
+     * steps: of a 3840x2160 picture in a 426x240 tile, 3408x1920. */
+    if (c->w && c->h) {
+        vg_rect_t s = crop->w ? *crop : (vg_rect_t){ 0, 0, (int)c->w, (int)c->h };
+        int mw = (int)ALIGN_FLOOR(8 * u.w, 8), mh = (int)ALIGN_FLOOR(8 * u.h, 2);
+        int cut = 0;
+        if (s.w > mw) s.x += ALIGN_FLOOR((s.w - mw) / 2, 8), s.w = mw, cut = 1;
+        if (s.h > mh) s.y += ALIGN_FLOOR((s.h - mh) / 2, 2), s.h = mh, cut = 1;
+        if (cut) *crop = s;
+    }
+#endif
     return u;
 }
 

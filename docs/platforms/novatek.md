@@ -57,7 +57,13 @@ stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
 input scaler widened the ARGB8888 plane but did
-not heighten it (an NT98332 at 1920x1080).
+not heighten it (an NT98332 at 1920x1080). NA51068's scaler shrinks a
+picture 8 times at most: open_kflow_vpe refuses more (the vendor's takes
+two passes through a working buffer nothing here sets up), and an
+NT98321 left a recording's 2592x1944 main stream black in a 3x3 tile of
+a 1280x720 screen ("scaling 2592x1944 to 432x240 is over 8x"). The
+scaler is given the picture's middle instead, 8 times the window at
+most, its edges cut.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
