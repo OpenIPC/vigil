@@ -43,3 +43,22 @@ set(VIGIL_PLATFORM_LIBS ${NOVATEK_HDAL_LIB})
 if(NOVATEK_VOS_LIB)
   list(APPEND VIGIL_PLATFORM_LIBS ${NOVATEK_VOS_LIB})
 endif()
+
+# NEON on NA51068: every part (NT98321, NT98323) is a Cortex-A9 with NEON
+# and VFPv3-D32 (/proc/cpuinfo: neon vfpv3 vfpd32), but OpenIPC's
+# toolchain for them is configured -mfpu=vfpv3, so nothing uses NEON.
+# -mfpu=neon keeps the hard-float ABI (the same registers), so it links
+# with the firmware's libraries. Only a 32-bit hard-float toolchain that
+# lacks NEON gets it (NA51103 is a Cortex-A53, NEON in every mode).
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+  include(CheckCSourceCompiles)
+  check_c_source_compiles("
+#if !defined(__ARM_PCS_VFP) || defined(__ARM_NEON)
+#error hard-float without NEON only
+#endif
+int main(void) { return 0; }" VIGIL_NVT_ADD_NEON)
+  if(VIGIL_NVT_ADD_NEON)
+    string(APPEND CMAKE_C_FLAGS " -mfpu=neon -mfloat-abi=hard")
+    message(STATUS "novatek: NEON on (-mfpu=neon -mfloat-abi=hard)")
+  endif()
+endif()

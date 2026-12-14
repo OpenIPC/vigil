@@ -402,13 +402,35 @@ if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCO
   target_include_directories(vigil_ui PUBLIC src/ui src/hal)
   target_link_libraries(vigil_ui PUBLIC lvgl)
 endif()
-# The zero channel (src/app/kvm.c): its pixel loops and JPEG encoder are
-# the only hot code vigild runs on the CPU, so they are built for speed.
-# jpeg_enc.c is in every vigild (snapshots), with the UI or without.
 set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
-set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
-                            ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
-                            ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
+# The code vigild runs per byte of video or per pixel is built for speed
+# whatever the build type (the firmware builds -Os): the sources' packet
+# parsing, au_norm, the GOP cache, the pre-record, the stream taps, the web
+# live view, detection's decoders, the zero channel's pixel loops and JPEG
+# encoder (jpeg_enc.c is in every vigild: snapshots), the platform's UI
+# flush (hal_ui_*.c) and LVGL's software drawing
+# to the colour formats vigil's displays use. On an NT98321 this is
+# +25 KB of code (0.7 % of vigild). Files whose per-AU work is a memcpy
+# (the recorder, MP4, the NETIP and RTSP servers) stay -Os: -O2 made them
+# 39 KB larger.
+file(GLOB _hot_sources ${CMAKE_SOURCE_DIR}/src/core/source/*.c)
+list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
+     ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
+foreach(_f au_norm gop_cache rec_pre stream_tap yolo yunet)
+  list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/core/${_f}.c)
+endforeach()
+list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
+foreach(_f ${VIGIL_PLATFORM_SOURCES})
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$")
+    list(APPEND _hot_sources ${_f})
+  endif()
+endforeach()
+foreach(_f ${LVGL_SOURCES})
+  if(_f MATCHES "/src/draw/sw/|/src/misc/lv_color" AND NOT _f MATCHES "_to_(i1|l8|al88)\\.c$")
+    list(APPEND _hot_sources ${_f})
+  endif()
+endforeach()
+set_property(SOURCE ${_hot_sources} APPEND PROPERTY COMPILE_OPTIONS -O2)
 if(VIGIL_HAS_UI)
   list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_mode_bridge.c src/app/ui_logs_bridge.c src/app/ui_bak.c
        src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_models_bridge.c src/app/ui_cam_bridge.c src/app/jpeg_dec.c

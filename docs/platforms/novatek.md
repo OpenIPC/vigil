@@ -642,6 +642,13 @@ Use the headers that match the library: NA51103's and NA51068's differ
 (`HD_VIDEOOUT_MAX_IN` is 128 on NA51103, 32 on NA51068); the open
 library's `make install` writes the built chip into `hd_chip.h`.
 
+NEON: OpenIPC's NA51068 toolchain is set up `-mfpu=vfpv3`, without NEON,
+though every NT98321 and NT98323 is a Cortex-A9 with it (`/proc/cpuinfo`:
+`neon vfpv3 vfpd32`). With a 32-bit hard-float toolchain that lacks NEON,
+`cmake/platforms/novatek.cmake` adds `-mfpu=neon -mfloat-abi=hard` (the
+same ABI, so the firmware's libraries link as they are) and says so
+("novatek: NEON on"). An AArch64 build has it anyway.
+
 ## Verified
 
 Nothing has run on a board. In qemu-bench's `nt98332` machine, AArch32,
