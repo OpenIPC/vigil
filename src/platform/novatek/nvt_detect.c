@@ -140,7 +140,12 @@ static int det_usable(void)
  * hal_det_caps asks often, and a set downloaded or copied in is picked up
  * without a restart. */
 #define LPR_LOOKUP_S 10
+/* g_lpr_find_lock is held across the look in the directories, which may
+ * be an NFS share that stopped answering: never taken by a look, which
+ * reads g_lpr_found as last found. g_lpr_fail_lock is never held across
+ * file I/O. */
 static pthread_mutex_t g_lpr_find_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_lpr_fail_lock = PTHREAD_MUTEX_INITIALIZER;
 static int       g_lpr_found;
 static long long g_lpr_found_at;
 static char      g_lpr_failed_set[64];  /* the set whose networks were refused (g_m.lpr_failed) */
@@ -153,17 +158,18 @@ static int lpr_possible(void)
     if (!g_lpr_found_at || now - g_lpr_found_at >= LPR_LOOKUP_S) {
         char dir[MODELS_PATH];
         LprFiles f;
-        g_lpr_found = nvt_lpr_files(0, dir, sizeof dir, &f);
+        __atomic_store_n(&g_lpr_found, nvt_lpr_files(0, dir, sizeof dir, &f), __ATOMIC_RELAXED);
         g_lpr_found_at = now;
         /* another set chosen than the one refused: it is tried */
         char set[sizeof g_lpr_failed_set];
         models_plates(set, sizeof set);
+        pthread_mutex_lock(&g_lpr_fail_lock);
         if (__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED) && strcmp(set, g_lpr_failed_set))
             __atomic_store_n(&g_m.lpr_failed, 0, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&g_lpr_fail_lock);
     }
-    int found = g_lpr_found;
     pthread_mutex_unlock(&g_lpr_find_lock);
-    return found;
+    return __atomic_load_n(&g_lpr_found, __ATOMIC_RELAXED);
 }
 
 unsigned nvt_det_reserve_kb(void)
@@ -188,6 +194,15 @@ static int lpr_room(void)
 static int lpr_usable(void)
 {
     return det_usable() && lpr_room() && lpr_possible() && !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
+}
+
+/* lpr_usable for a look: the set as hal_det_caps last found it (recdet asks
+ * that on a thread of its own every few seconds), with no file looked at,
+ * so a share that stopped answering does not stop every camera's looks. */
+static int lpr_usable_now(void)
+{
+    return det_usable() && lpr_room() && __atomic_load_n(&g_lpr_found, __ATOMIC_RELAXED) &&
+           !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
 }
 
 /* The least room worth detecting in (pools_init gives less memory than
@@ -980,9 +995,9 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
         LprFiles f;
         if (nvt_lpr_files(1, dir, sizeof dir, &f)) g_m.lpr = nvt_lpr_open(dir, &f);
         if (!g_m.lpr) {
-            pthread_mutex_lock(&g_lpr_find_lock);
+            pthread_mutex_lock(&g_lpr_fail_lock);
             snprintf(g_lpr_failed_set, sizeof g_lpr_failed_set, "%s", set);
-            pthread_mutex_unlock(&g_lpr_find_lock);
+            pthread_mutex_unlock(&g_lpr_fail_lock);
             __atomic_store_n(&g_m.lpr_failed, 1, __ATOMIC_RELAXED);
             fprintf(stderr, "novatek: no plate reading\n");
             return;
@@ -1098,7 +1113,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                     fr = (nvt_face_frame_t){ g_out_va, g_out_va + (s.phy_addr[1] - g_out_pa), IN_W, IN_H, ys, cs };
                 nvt_face_stage(ch, &pic, det, n, IN_W, IN_H, fr.y ? &fr : NULL, out);
             }
-            if ((kinds & HAL_DET_PLATE) && lpr_usable()) plate_stage(d, &pic, det, n, out);
+            if ((kinds & HAL_DET_PLATE) && lpr_usable_now()) plate_stage(d, &pic, det, n, out);
             rc = 0;
         }
     }

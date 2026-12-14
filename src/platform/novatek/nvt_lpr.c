@@ -298,13 +298,16 @@ int nvt_lpr_files(int log, char *dir, size_t cap, LprFiles *out)
     char set[64];
     models_plates(set, sizeof set);
     if (set[0]) return set_files(set, log, dir, cap, out);
-    /* none chosen: the first whole set installed */
-    static models_set_t sets[8];
-    int n = models_sets_all(sets, 8);
-    for (int i = 0; i < n; ++i)
-        if (sets[i].complete && set_files(sets[i].name, 0, dir, cap, out)) return 1;
-    if (log) fprintf(stderr, "novatek: no whole plate set installed\n");
-    return 0;
+    /* none chosen: the first whole set installed. Its own list: the caps
+     * thread and a look's first plate stage both ask (some 50 KiB, not on the
+     * stack) */
+    models_set_t *sets = malloc(8 * sizeof *sets);
+    int n = sets ? models_sets_all(sets, 8) : 0, found = 0;
+    for (int i = 0; i < n && !found; ++i)
+        found = sets[i].complete && set_files(sets[i].name, 0, dir, cap, out);
+    free(sets);
+    if (!found && log) fprintf(stderr, "novatek: no whole plate set installed\n");
+    return found;
 }
 
 LprReader *nvt_lpr_open(const char *dir, const LprFiles *fp)
