@@ -47,6 +47,7 @@
 #define IN_W            640
 #define IN_H            384
 #define DET_LPR_DEV     121                     /* the one that crops a vehicle for its plate */
+#define LPR_CROP_MIN    64                      /* the least window it crops without enlarging it */
 #define BS_SUB          (1u << 20)              /* an access unit of a sub-stream, at most */
 #define BS_MAIN         (4u << 20)              /* of a main stream (a camera read for plates) */
 #define BS_GROW_MAX     (8u << 20)              /* a block grown for a larger access unit (bs_grow), at most */
@@ -903,7 +904,8 @@ static int lproc_ready(void)
 }
 
 /* `roi` (the picture's pixels) of the decoded picture, scaled to the look
- * and copied out as packed NV12 into g_look_nv12. Under g_look_lock. */
+ * and copied out as packed NV12 into g_look_nv12. Under g_look_lock. 0, -2
+ * a window too small to crop as asked, or -1. */
 static int crop_look(const HD_VIDEO_FRAME *dec, LprRect roi)
 {
     if (lproc_ready() < 0) return -1;
@@ -914,7 +916,11 @@ static int crop_look(const HD_VIDEO_FRAME *dec, LprRect roi)
     }
     /* the scaler's windows start and run on even pixels (4:2:0) */
     int x = roi.x & ~1, y = roi.y & ~1, w = (roi.w + (roi.x & 1)) & ~1, h = (roi.h + (roi.y & 1)) & ~1;
-    if (x < 0 || y < 0 || w < 16 || h < 16 || x + w > (int)dec->dim.w || y + h > (int)dec->dim.h) return -1;
+    /* under the scaler's least window it enlarges it from its corner, and
+     * the spotter's boxes would map back through the wrong one (nvt_face.c,
+     * FACE_CROP_MIN); a vehicle that small has no plate to read anyway */
+    if (x < 0 || y < 0 || x + w > (int)dec->dim.w || y + h > (int)dec->dim.h) return -1;
+    if (w < LPR_CROP_MIN || h < LPR_CROP_MIN) return -2;
     HD_VIDEOPROC_IN pin;
     memset(&pin, 0, sizeof pin);
     pin.dim = (HD_DIM){ bw, bh };
@@ -1029,11 +1035,15 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
     LprAim aim;
     if (lpr_chan_aim(d->lpr, boxes, nb, now, &aim)) {
         long long t0 = now_us();
-        if (crop_look(pic, aim.roi) == 0) {
+        int cr = crop_look(pic, aim.roi);
+        if (cr == 0) {
             lpr_chan_read(g_m.lpr, d->lpr, &aim, g_look_nv12, pic->timestamp, now);
         } else {
             static int said;
-            if (!said++) fprintf(stderr, "novatek: the scaler refused a vehicle's crop for its plate\n");
+            if (cr == -1 && !said) {
+                said = 1;
+                fprintf(stderr, "novatek: the scaler refused a vehicle's crop for its plate\n");
+            }
             lpr_chan_refused(d->lpr, &aim, now);
         }
         unsigned took = (unsigned)(now_us() - t0), was = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
