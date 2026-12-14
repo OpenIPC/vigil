@@ -412,10 +412,8 @@ void cs_refuse(char refused[][160], int max, int *n, const char *fmt, ...)
 /* ---- the channels -------------------------------------------------------------------------- */
 
 typedef struct {
-    pthread_mutex_t call;               /* one call to the camera at a time */
     cs_camera_t     cam;                /* under g_mu */
     cs_info_t       info;               /* under g_mu */
-    int             queued;
 } chan_t;
 
 typedef struct {
@@ -428,6 +426,11 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static chan_t          g_ch[CS_CH_MAX];
+/* Apart from g_ch, so that what every channel needs at the start (a
+ * mutex, a count) does not make all of g_ch's ~140 KiB resident: only
+ * the channels with a camera touch theirs. */
+static pthread_mutex_t g_call[CS_CH_MAX];   /* a channel's calls, one at a time */
+static int             g_queued[CS_CH_MAX]; /* g_mu: its jobs in g_q */
 static int             g_n;
 static const cs_ops_t *g_test_ops[BACKENDS_MAX];
 static int             g_n_test;
@@ -439,7 +442,7 @@ static void          (*g_reconnect)(int ch, unsigned streams);
 
 static void init_once(void)
 {
-    for (int i = 0; i < CS_CH_MAX; ++i) pthread_mutex_init(&g_ch[i].call, NULL);
+    for (int i = 0; i < CS_CH_MAX; ++i) pthread_mutex_init(&g_call[i], NULL);
 }
 
 void cs_set_ops_for_tests(const cs_ops_t *const *ops, int n)
@@ -608,9 +611,9 @@ int cs_read(int ch, cs_info_t *out)
         snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
         return 0;
     }
-    pthread_mutex_lock(&g_ch[ch].call);
+    pthread_mutex_lock(&g_call[ch]);
     do_read(&cam, out);
-    pthread_mutex_unlock(&g_ch[ch].call);
+    pthread_mutex_unlock(&g_call[ch]);
     publish(ch, &cam, out);
     wipe(&cam, sizeof cam);
     return 0;
@@ -745,9 +748,9 @@ int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
         snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
         return -1;
     }
-    pthread_mutex_lock(&g_ch[ch].call);
+    pthread_mutex_lock(&g_call[ch]);
     int rc = write_locked(&cam, ch, parts & CS_PARTS, want, out);
-    pthread_mutex_unlock(&g_ch[ch].call);
+    pthread_mutex_unlock(&g_call[ch]);
     publish(ch, &cam, out);
     wipe(&cam, sizeof cam);
     return rc;
@@ -772,7 +775,7 @@ static void *worker(void *arg)
         if (j->write) cs_write(j->ch, j->parts, &j->want, i);
         else cs_read(j->ch, i);
         pthread_mutex_lock(&g_mu);
-        if (g_ch[j->ch].queued > 0) --g_ch[j->ch].queued;
+        if (g_queued[j->ch] > 0) --g_queued[j->ch];
     }
     pthread_mutex_unlock(&g_mu);
     free(i);
@@ -796,7 +799,7 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
             j->parts = parts;
             if (want) j->want = *want;
             ++g_qn;
-            ++g_ch[ch].queued;
+            ++g_queued[ch];
             pthread_cond_signal(&g_cv);
             rc = 0;
         }
@@ -814,7 +817,7 @@ void cs_poll(int ch, cs_info_t *out)
     if (ch < 0 || ch >= CS_CH_MAX) return;
     pthread_mutex_lock(&g_mu);
     *out = g_ch[ch].info;
-    if (g_ch[ch].queued) out->state = CS_BUSY;
+    if (g_queued[ch]) out->state = CS_BUSY;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -832,7 +835,7 @@ void cs_shutdown(void)
     g_qn = 0;
     g_quit_flag = 0;
     g_quit = 0;
-    for (int i = 0; i < CS_CH_MAX; ++i) g_ch[i].queued = 0;
+    memset(g_queued, 0, sizeof g_queued);
     pthread_mutex_unlock(&g_mu);
 }
 

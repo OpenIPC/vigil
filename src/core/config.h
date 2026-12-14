@@ -724,6 +724,11 @@ void config_override(const vigil_config_t *c);
 
 /* Snapshot of the settings in force; returns their generation. */
 unsigned config_get(vigil_config_t *c);
+/* The settings in force without a copy, read-only and unchanged until
+ * config_unref (a reader that keeps them for long: ~250 KiB each copy);
+ * *gen (may be NULL) their generation. NULL only without memory. */
+const vigil_config_t *config_ref(unsigned *gen);
+void config_unref(const vigil_config_t *c);
 unsigned config_generation(void);
 
 /* The main thread reports which generation runs (for the API's status). */

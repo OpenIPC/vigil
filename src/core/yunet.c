@@ -8,11 +8,21 @@
  * here for the models' int16 maps. */
 #include "yunet.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 static float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
+
+/* The smallest raw value whose logit (raw x scale) may reach `lg`, one
+ * step low; INT_MIN (no early-out) for a scale that is not positive. */
+static int raw_min(float lg, float scale)
+{
+    if (!(scale > 0)) return INT_MIN;
+    float r = floorf(lg / scale) - 1;
+    return r < -32768.f ? INT_MIN : r > 32767.f ? 32767 : (int)r;
+}
 
 static float iou(const yunet_face_t *a, const yunet_face_t *b)
 {
@@ -53,7 +63,13 @@ int yunet_decode(const yunet_level_t *lv, int nlv, float conf, float nms, yunet_
         if (!L->cls || !L->obj || !L->bbox || !L->kps || L->gw <= 0 || L->gh <= 0 || L->stride <= 0) continue;
         int area = L->gw * L->gh;
         float s = (float)L->stride;
+        /* pc * po >= conf^2 needs both >= conf^2: a logit below
+         * logit(conf^2) is out before any float maths, compared as the raw
+         * int16 (a step of margin for expf's rounding). Most cells go here. */
+        float lg = logf(c2 / (1 - c2));
+        int cmin = raw_min(lg, L->cls_scale), omin = raw_min(lg, L->obj_scale);
         for (int i = 0; i < area; ++i) {
+            if (L->cls[i] < cmin || L->obj[i] < omin) continue;
             float pc = sigmoid((float)L->cls[i] * L->cls_scale), po = sigmoid((float)L->obj[i] * L->obj_scale);
             float p = pc * po;
             if (p < c2) continue;

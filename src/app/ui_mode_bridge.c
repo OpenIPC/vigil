@@ -34,16 +34,19 @@ const hal_mode_budget_t *ui_mode_budget(void)
 
 /* The configuration and the mode in force, kept until the next generation:
  * the pickers ask for every channel they draw. */
-static vigil_config_t *g_cfg;
-static chmode_row_t    g_row;
-static int             g_chosen;
+static const vigil_config_t *g_cfg;  /* the store's own (config_ref), not a copy */
+static chmode_row_t          g_row;
+static int                   g_chosen;
 
 static const vigil_config_t *cfg(void)
 {
-    if (!g_cfg && !(g_cfg = malloc(sizeof *g_cfg))) return NULL;
     unsigned gen = config_generation();
-    if (gen != g_gen || !g_gen) {
-        g_gen = config_get(g_cfg);
+    if (!g_cfg || gen != g_gen || !g_gen) {
+        const vigil_config_t *c = config_ref(&gen);
+        if (!c) return g_cfg;
+        config_unref(g_cfg);
+        g_cfg = c;
+        g_gen = gen;
         g_chosen = config_mode_row(g_cfg, ui_mode_budget(), 0, &g_row, NULL, 0) == 1;
     }
     return g_cfg;

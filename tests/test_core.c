@@ -3047,6 +3047,11 @@ static void test_config_store(void)
     vigil_config_t c;
     unsigned g0 = config_get(&c);
     CHECK(c.record.segment == 60, "defaults in force");
+    /* config_ref: the store's own copy, unchanged while held */
+    unsigned rg0 = 0;
+    const vigil_config_t *held = config_ref(&rg0);
+    int n0 = c.n_cameras;
+    CHECK(held && rg0 == g0 && held->n_cameras == n0, "config_ref: the settings in force");
 
     schema_errors_t e = { 0 };
     /* The cameras as URLs, as API clients sent them before (deprecated):
@@ -3055,7 +3060,13 @@ static void test_config_store(void)
                                "{\"url\":\"netip://admin:@10.0.0.3/\",\"enabled\":false}]";
     CHECK(config_put_json("cameras", cams, strlen(cams), &e) == CONFIG_OK, "put cameras: %s",
           e.n ? e.e[0].msg : "");
-    unsigned g1 = config_get(&c);
+    unsigned g1 = config_get(&c), rg1 = 0;
+    const vigil_config_t *now = config_ref(&rg1);
+    CHECK(held && held->n_cameras == n0 && n0 != 2 && now && now != held && rg1 == g1 && now->n_cameras == 2,
+          "config_ref: the one held kept, a new one in force");
+    config_unref(held);
+    config_unref(now);
+    config_unref(NULL);
     CHECK(g1 == g0 + 1 && c.n_cameras == 2 && c.cameras[0].enabled && !c.cameras[1].enabled &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
           !strcmp(cam_s(&c.cameras[1].addr), "netip://admin@10.0.0.3/?ch=0&stream=main"), "stored");
