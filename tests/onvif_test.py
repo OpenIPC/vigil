@@ -159,8 +159,9 @@ def main():
                 "rtsp_server:\n  port: %d\n"
                 % (cam_port, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml")), onvif_port,
                    rtsp_port))
+    cam_log = os.path.join(tmp, "cam.log")
     cam = subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam_port),
-                            "--password", "cam"], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                            "--password", "cam"], stdout=open(cam_log, "w"), stderr=subprocess.STDOUT)
     log_path = os.path.join(tmp, "vigild.log")
     env = dict(os.environ, VIGIL_ONVIF_WSD_PORT=str(wsd_port))
     vd = subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
@@ -230,6 +231,28 @@ def main():
             check(r.stdout.strip() == "h264,640,360", "the URI plays: %s" % (r.stdout.strip() or r.stderr[-200:]))
         st, _, b = o.call(MEDIA, "GetStreamUri", "<ProfileToken>ch7_main</ProfileToken>", header=wsse("anna", "annapw"))
         check(st == 400 and "ter:NoProfile" in b, "a profile that is not there (%s)" % st)
+        # SetSynchronizationPoint: the profile's stream asked of the camera
+        # (its NETIP 1562, channel and stream in the header).
+        def asked(stream):
+            return open(cam_log).read().count("keyframe asked ch0 stream %d" % stream)
+        for ns, tok, stream in ((MEDIA, "ch1_main", 0), (MEDIA2, "ch1_sub", 1)):
+            n0 = asked(stream)
+            st, _, b = o.call(ns, "SetSynchronizationPoint", "<ProfileToken>%s</ProfileToken>" % tok,
+                              header=wsse("anna", "annapw"))
+            end = time.time() + 5
+            while time.time() < end and asked(stream) <= n0:
+                time.sleep(0.2)
+            check(st == 200 and "SetSynchronizationPointResponse" in b and asked(stream) > n0,
+                  "%s SetSynchronizationPoint %s: answered, passed on to the camera's stream %d (%s)"
+                  % ("media2" if ns == MEDIA2 else "media", tok, stream, st))
+            time.sleep(1.1)                         # one request a second a stream (key_req.h)
+        st, _, b = o.call(MEDIA, "SetSynchronizationPoint", "<ProfileToken>ch7_main</ProfileToken>",
+                          header=wsse("anna", "annapw"))
+        check(st == 400 and "ter:NoProfile" in b, "SetSynchronizationPoint of a profile that is not there (%s)" % st)
+        st, _, b = o.call(MEDIA, "SetSynchronizationPoint", "<ProfileToken>ch1_main</ProfileToken>",
+                          header=wsse("bob", "bobpw1"))
+        check(st == 400 and "live permission" in b,
+              "SetSynchronizationPoint without the live view's permission (%s)" % st)
         st, _, b = o.call(MEDIA2, "GetProfiles", "<Type>All</Type>", header=wsse("anna", "annapw"))
         check(st == 200 and "<tr2:VideoEncoder" in b and "<tt:Encoding>H264</tt:Encoding>" in b,
               "media2 GetProfiles with configurations")
