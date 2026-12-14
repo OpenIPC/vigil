@@ -494,6 +494,11 @@ the board's eight streaming, at Normal):
   info").
 - `max_total_cam_ch` is 20 (OpenIPC's nt98321 image): the display's and
   the detection decoders together.
+- The display has to be high on the DDR arbiter (OpenIPC's nt98321
+  `load_novatek` sets LCD310's master high, statically and dynamically,
+  and the CPU high). Left low, the looks' decoding, scaling and CNN took
+  its reads at 1920x1080@60 and LCD310 ran out of picture: the monitor's
+  picture tore, more with each camera looked at.
 
 ### Faces
 
@@ -728,6 +733,22 @@ Vehicle and Animal:
 - before the libhdal fix above, the six H.265 cameras had no picture (the
   decoder refused each job); before reading the outputs cached, a look
   took 40.6 ms and the cameras got 2.2 to 3.6 of their 4 looks a second.
+
+Then the display beside detection on that board (Mode 32xIP, nine network
+cameras, eight NETIP and a Dahua, sub-streams shown in 3x3, `display.output`
+1920x1080@60): LCD310's underrun status (`INT_STS` bit 4), cleared and
+looked at every 10 ms for 30 s, with the arbiter as it was (every master
+low but the CPU): up in 10 of 3000 looks with no camera detecting, 259 with
+two, 756 with four, 923 with six, 1332 with nine (the arbiter's utilization
+91 % on average); the owner saw the picture tear. The display's dynamic priority alone (the SDK's vg_boot.sh):
+844 with six. Set high as well: 11 of 3000 with six, 23 of 12000 with nine,
+11 of 6000 with none; the decoders and the CNN kept their rates (33 looks
+a second, no decode failure). Booted from an image whose `load_novatek`
+sets it: 10 of 6000 with nine; the display's scaler then dropped a tick of
+its 30 a second now and then (9 in 30 s, its ten windows' counts summed),
+none before. At 1280x720@60 there were none in 30 s with nine detecting,
+before the change. Whether the owner still sees the tearing has not been
+asked yet.
 
 ### NA51068 (qemu-bench)
 
