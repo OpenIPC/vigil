@@ -25,6 +25,13 @@
  *            the channel (source_t.audio), stamped on arrival like the
  *            pictures and counted on by their samples (av_sync.h).
  *
+ * A keyframe (key_req.h): devVideoEncode.factory.instance {channel,
+ * stream} on the control connection (an object kept for the connection),
+ * then devVideoEncode.setIFrame on it, as observed on Dahua cameras (the
+ * next frame an I-frame, about 100 ms after the call); their answers are
+ * read by the poll, never waited for. A device that refuses either is not
+ * asked again on this connection.
+ *
  * The events map onto vigil's kinds by their code (dahua_proto.c,
  * dh_event_type: VideoMotion, SmartMotionHuman/Vehicle, CrossLine- and
  * CrossRegionDetection, FaceDetection, VideoLoss, VideoBlind, AlarmLocal,
@@ -55,6 +62,8 @@
 #define SYNC_EVERY_S  (12 * 3600)
 #define UNKNOWN_SLOTS 6
 
+enum { KF_NONE = 0, KF_INSTANCE, KF_SET };   /* the keyframe call out (dahua_src_t.kf_step) */
+
 typedef struct {
     dahua_ctl_t ctl;                        /* the login, RPC, events */
     dahua_ctl_t media;                      /* ctl logged in over DHIP: DVRIP's login for the stream */
@@ -70,6 +79,10 @@ typedef struct {
     long        ev_object;
     int         ev_reported;
     int         ev_refused_told;
+    long        kf_object;                  /* devVideoEncode's instance, this connection's */
+    int         kf_told;
+    int         kf_step;                    /* the call out: KF_NONE, KF_INSTANCE, KF_SET */
+    int64_t     kf_at;                      /* when it went (ms) */
     char        ev_unknown[UNKNOWN_SLOTS][DH_EV_CODE];
     /* media */
     dhav_t      dhav;
@@ -408,6 +421,8 @@ static void dahua_close(source_t *s)
     stream_stop(d);
     events_clear(s);
     d->ev_attached = d->ev_tried = 0;
+    d->kf_object = 0;
+    d->kf_step = KF_NONE;
     dahua_ctl_hangup(&d->data);
     dahua_ctl_hangup(&d->media);
     dahua_ctl_hangup(&d->ctl);
@@ -449,11 +464,82 @@ static int dahua_open(source_t *s)
         snprintf(s->err, sizeof s->err, "connection lost");
         goto fail;
     }
+    s->key_how = "Dahua devVideoEncode.setIFrame";
     s->codec = VG_CODEC_NONE;               /* the first picture says */
     return 0;
 fail:
     dahua_close(s);
     return -1;
+}
+
+/* ---- keyframes ------------------------------------------------------------------------- */
+
+/* The calls are not waited for: their answers are read by the poll
+ * (kf_answer), so a camera slow to answer never holds up its video. */
+#define KF_ANSWER_MS 2000
+
+static int64_t kf_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int kf_send(dahua_src_t *d, int step)
+{
+    char err[128], p[64];
+    int rc;
+    if (step == KF_INSTANCE) {
+        snprintf(p, sizeof p, "{\"channel\":%d,\"stream\":%d}", d->ctl.channel, d->ctl.stream);
+        rc = dahua_ctl_post(&d->ctl, "devVideoEncode.factory.instance", p, 0, err, sizeof err);
+    } else {
+        rc = dahua_ctl_post(&d->ctl, "devVideoEncode.setIFrame", NULL, d->kf_object, err, sizeof err);
+    }
+    /* A send that failed closed the connection, which the poll says. */
+    d->kf_step = rc == 0 ? step : KF_NONE;
+    d->kf_at = kf_now();
+    return rc;
+}
+
+static int dahua_keyframe(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    if (d->kf_step != KF_NONE) return 1;    /* the last one's answer first */
+    return kf_send(d, d->kf_object ? KF_SET : KF_INSTANCE) < 0 ? 1 : 0;
+}
+
+/* After a poll: the answer to the call out, if it has come. */
+static void kf_answer(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    if (d->kf_step == KF_NONE) return;
+    cJSON *r = dahua_ctl_posted(&d->ctl);
+    if (!r) {
+        /* No answer in time is not a refusal: counted as unanswered. */
+        if (kf_now() - d->kf_at >= KF_ANSWER_MS) {
+            dahua_ctl_post_drop(&d->ctl);
+            d->kf_step = KF_NONE;
+        }
+        return;
+    }
+    const cJSON *res = cJSON_GetObjectItemCaseSensitive(r, "result");
+    const cJSON *ec = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(r, "error"), "code");
+    int step = d->kf_step;
+    d->kf_step = KF_NONE;
+    int ok = step == KF_INSTANCE ? cJSON_IsNumber(res) && res->valuedouble != 0 : cJSON_IsTrue(res);
+    if (ok && step == KF_INSTANCE) {
+        d->kf_object = (long)res->valuedouble;
+        kf_send(d, KF_SET);
+    } else if (!ok) {
+        key_req_refused(&s->key);
+        if (!d->kf_told)
+            vg_log("CAM%d %s: it does not take keyframe requests (%s refused, %d): not asked again on this "
+                   "connection", s->index + 1, d->ctl.host,
+                   step == KF_INSTANCE ? "devVideoEncode.factory.instance" : "devVideoEncode.setIFrame",
+                   cJSON_IsNumber(ec) ? (int)ec->valuedouble : -1);
+        d->kf_told = 1;
+    }
+    cJSON_Delete(r);
 }
 
 /* ---- the media -------------------------------------------------------------------------- */
@@ -546,6 +632,9 @@ static void on_frame(void *user, const dhav_frame_t *f)
                f->codec != VG_CODEC_NONE ? vg_codec_name(f->codec) : "not H.264/H.265", f->width, f->height, f->fps);
     }
     d->got = 1;                             /* video, whatever it is: holds off the no-data reconnect */
+    /* Pictures before the first I-frame (joined mid-GOP): their codec
+     * is not known yet, nothing can use them; a keyframe is wanted. */
+    if (f->codec == VG_CODEC_NONE && f->type != DHAV_I) key_req_want(&s->key);
     if (f->codec == VG_CODEC_NONE || !f->len) return;
     s->codec = f->codec;
     vg_au_t au = {
@@ -574,6 +663,7 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
         return -1;
     }
     if (!s->events && d->ev_tried) events_detach(s);
+    kf_answer(s);
     if (d->ctl.fd < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
@@ -642,4 +732,5 @@ const source_ops_t source_dahua_ops = {
     .close   = dahua_close,
     .destroy = dahua_destroy,
     .title   = dahua_title,
+    .keyframe = dahua_keyframe,
 };

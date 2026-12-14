@@ -23,6 +23,17 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--ai KINDS] [--ai-ctl PORT] [--ai-msgid N] [--ai-split N]
                     [--camset KIND] [--camset-log FILE] [--camset-stubborn]
                     [--camset-refuse NAME] [--clip-h265 FILE] [--clip-d1 FILE]
+                    [--gop N] [--mid-gop] [--iframe-req answer|ignore|refuse]
+
+Keyframes: --gop N sends the file's keyframes as I-frames only N frames
+apart at least (the others are left out: a camera with a long GOP), and
+--mid-gop starts each stream halfway into the file, past its first
+keyframe, as a camera joined mid-GOP. The force-I-frame message (1562,
+the channel in header byte 12, the stream in byte 13: XM's OPForceIframe)
+makes the next frame sent the file's next keyframe and is answered 1563
+{"Ret": 100} (--iframe-req answer, the default); ignore: neither (an old
+firmware), refuse: 1563 {"Ret": 101}. Each is said on stdout
+("netip_server: keyframe asked ch0 stream 0").
 
 Audio: --audio interleaves 0x1FA frames with the video, as XM cameras do
 (u8 codec 14 G.711A / 10 G.711U / 26 AAC in ADTS / 0x30 Opus, vigil's own;
@@ -500,6 +511,7 @@ class Client(threading.Thread):
         self.sub_claimed = False
         self.fps = args.fps
         self.session, self.streaming = 0x1234ABCD, False
+        self.force_key = False          # 1562: the next frame is a keyframe
         self.alarms = False
         self.ai = set()                 # IntelTypes subscribed to
         self.lock = threading.Lock()
@@ -615,6 +627,9 @@ class Client(threading.Thread):
             return
         t_next = time.monotonic()
         sent = 0
+        # frames since the last I-frame sent; joined mid-GOP, one was just before
+        since_key = 0 if self.args.mid_gop else None
+        skip = len(aus) * 3 // 5 if self.args.mid_gop else 0
         audio = Audio(self.args) if self.args.audio else None
         while self.streaming:
             now = self.clip()
@@ -627,6 +642,21 @@ class Client(threading.Thread):
             for key, au in aus:
                 if not self.streaming:
                     return
+                if skip:
+                    skip -= 1
+                    continue
+                if self.force_key and not key:
+                    continue            # on to the next keyframe, at once
+                if key and self.force_key:
+                    self.force_key = False
+                    print("netip_server: keyframe sent as asked", flush=True)
+                elif key and self.args.gop and since_key is not None and since_key < self.args.gop:
+                    since_key += 1
+                    continue            # a long GOP: this keyframe is not one
+                if key:
+                    since_key = 0
+                elif since_key is not None:
+                    since_key += 1
                 for frame in audio.due() if audio else ():
                     self.send(1412, frame, raw=True)
                 if self.args.video_frames and sent >= self.args.video_frames:
@@ -702,7 +732,9 @@ class Client(threading.Thread):
     def run(self):
         try:
             while True:
-                head, ver, sess, seq, msgid, length = HDR.unpack(self.recv_exact(20))
+                raw = self.recv_exact(20)
+                head, ver, sess, seq, msgid, length = HDR.unpack(raw)
+                hdr_ch, hdr_stream = raw[12], raw[13]
                 body = self.recv_exact(length)
                 if msgid == 1432 and self.talk(msgid, {}, body):
                     continue
@@ -745,6 +777,14 @@ class Client(threading.Thread):
                     threading.Thread(target=self.stream, daemon=True).start()
                 elif msgid == 1560:
                     self.snapshot(req)
+                elif msgid == 1562:
+                    print("netip_server: keyframe asked ch%d stream %d (%s)" % (
+                        hdr_ch, hdr_stream, self.args.iframe_req), flush=True)
+                    if self.args.iframe_req == "answer":
+                        self.force_key = True
+                    if self.args.iframe_req != "ignore":
+                        self.send(1563, {"Name": "OPForceIframe", "Ret": 100 if self.args.iframe_req == "answer"
+                                         else 101, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability"):
                     self.ability(req)
                 elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
@@ -889,6 +929,9 @@ def main():
     ap.add_argument("--ai-ctl", type=int, default=0)
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
+    ap.add_argument("--gop", type=int, default=0, help="frames between I-frames, at least")
+    ap.add_argument("--mid-gop", action="store_true", help="start each stream halfway into the file")
+    ap.add_argument("--iframe-req", default="answer", choices=["answer", "ignore", "refuse"])
     args = ap.parse_args()
     SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)

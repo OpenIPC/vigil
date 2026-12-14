@@ -318,6 +318,12 @@ void channels_status(int idx, channel_status_t *st);
  * (camset.h), and a new connection describes the stream afresh. The
  * recording goes on in a new piece. Any thread. */
 void channels_reconnect(int idx, unsigned streams);
+/* Channel `idx`'s streams `streams` (bit 0 main, 1 sub) are wanted from
+ * their next keyframe on, by something the channel does not see (a
+ * client of vigild's servers asking, the plate reader's one picture of
+ * the main stream): the camera is asked for one now, within the limits
+ * of key_req.h. Any thread. */
+void channels_want_keyframe(int idx, unsigned streams);
 /* Tiles in use: the last configured channel + 1. */
 int  channels_count(void);
 

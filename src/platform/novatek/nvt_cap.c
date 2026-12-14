@@ -845,3 +845,19 @@ int nvt_cap_enc_active(int in)
     long long t = g_enc[in].last_ms;
     return t && mono_ms() - t < 2000;
 }
+
+int nvt_cap_enc_idr(int in)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX) return -1;
+    pthread_mutex_lock(&g_enc_lock);
+    enc_t *e = &g_enc[in];
+    int rc = -1;
+    if (e->on && e->enc) {
+        HD_H26XENC_REQUEST_IFRAME req = { .enable = TRUE };
+        /* The encoder takes it at its next frame (HDAL applies a set
+         * parameter to a started path without a restart). */
+        rc = hd_videoenc_set(e->enc, HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME, &req) == HD_OK ? 0 : -1;
+    }
+    pthread_mutex_unlock(&g_enc_lock);
+    return rc;
+}

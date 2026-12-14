@@ -202,7 +202,9 @@ a stream not yet served, under a millisecond for one already served.
 While the server runs, every stream's GOP is kept as long as the GOP caches
 hold less than half their 24 MiB budget, after what the decoders need: on a
 recorder with many large GOPs the first client of a stream that is not on
-screen may wait for its keyframe; the next ones do not.
+screen would wait for its keyframe: its camera is asked for one at once
+instead ([architecture.md](architecture.md), keyframe requests), where its
+protocol can; the next clients do not wait either.
 
 ## Logins
 

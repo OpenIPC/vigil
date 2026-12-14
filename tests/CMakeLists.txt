@@ -303,6 +303,14 @@ if(Python3_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/majestic_1080p.h265)
     set_tests_properties(netip_server_e2e PROPERTIES RUN_SERIAL TRUE)
+    # Keyframes asked of a NETIP camera with a long GOP (key_req.h): at
+    # once when it answers, left alone when it ignores or refuses them,
+    # and a client's own request passed on. Alone: its NETIP server
+    # answers searches on UDP 34569.
+    add_test(NAME keyframe_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/keyframe_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(keyframe_e2e PROPERTIES RUN_SERIAL TRUE)
     # The passwords vigild keeps: one set through the API works at once on
     # RTSP, ONVIF and NETIP, root's too, and after a restart; none in the
     # clear in a file or the API. Alone, as netip_server_e2e.

@@ -16,6 +16,7 @@
 #include "source.h"
 
 #define QLEN       32
+#define CAP_IDR_TRIES 3            /* hal_cap_force_idr failures in a row before it is given up */
 #define QBYTES_MAX (8u << 20)
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct {
     int             input;
     int             sub;            /* the sub-stream's encoder */
     int             started;
+    int             idr_failed;     /* hal_cap_force_idr's failures in a row */
     pthread_mutex_t lock;
     pthread_cond_t  cond;
     qitem_t         q[QLEN];
@@ -91,7 +93,23 @@ static int cap_open(source_t *s)
         return -1;
     }
     c->started = 1;
+    c->idr_failed = 0;
+    s->key_how = "the encoder's IDR";
     return 0;
+}
+
+/* The platform's encoder makes its next picture a keyframe. */
+static int cap_keyframe(source_t *s)
+{
+    cap_t *c = s->priv;
+    /* -1 is both "no way" (a platform without it) and a call that failed
+     * once (an encoder not on yet): tried again a second later, given up
+     * after a few in a row. */
+    if (hal_cap_force_idr(c->input, c->sub) == 0) {
+        c->idr_failed = 0;
+        return 0;
+    }
+    return ++c->idr_failed >= CAP_IDR_TRIES ? -1 : 1;
 }
 
 static int cap_poll(source_t *s, au_emit_fn emit, void *user)
@@ -165,4 +183,5 @@ const source_ops_t source_capture_ops = {
     .close          = cap_close,
     .destroy        = cap_destroy,
     .self_displayed = 1,
+    .keyframe       = cap_keyframe,
 };

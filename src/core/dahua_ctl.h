@@ -64,6 +64,9 @@ typedef struct {
     /* what a call waits for, and what came */
     uint32_t want_id, want_tid;
     struct cJSON *got_rpc;
+    /* a call that does not wait (dahua_ctl_post), and its answer */
+    uint32_t post_id;
+    struct cJSON *got_post;
     char    *got_text;
 } dahua_ctl_t;
 
@@ -108,6 +111,16 @@ void dahua_ctl_heartbeat(dahua_ctl_t *c);
  * (may be NULL) the device's error code, 0 when it did not answer. */
 struct cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, long object, int secs,
                             int *code, char *err, size_t cap);
+/* A JSON-RPC call whose answer is not waited for: it is read with the
+ * rest (dahua_ctl_pump, or another call's wait) and kept for
+ * dahua_ctl_posted. One at a time: a new one forgets the last. 0, or -1
+ * with `err` (the connection is closed when the send failed). */
+int  dahua_ctl_post(dahua_ctl_t *c, const char *method, const char *params, long object, char *err, size_t cap);
+/* The posted call's answer when it has come (the caller's to free), else
+ * NULL. */
+struct cJSON *dahua_ctl_posted(dahua_ctl_t *c);
+/* Forget the posted call (no answer came in time). */
+void dahua_ctl_post_drop(dahua_ctl_t *c);
 /* A text command (its "Key:Value\r\n" lines; the TransactionID is
  * added): 0 when the answer says FaultCode:OK, its text into `reply`;
  * -1 with `err`. */

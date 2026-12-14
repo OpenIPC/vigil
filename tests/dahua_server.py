@@ -30,6 +30,12 @@ Serves an Annex-B H.264/H.265 file in a loop as live video in DHAV frames:
                 refused); then client.notifyEventStream calls
               ptz.factory.instance, getCurrentProtocolCaps (--no-ptz:
                 refused), getPresets, start, stop: a simulated head
+              devVideoEncode.factory.instance {channel, stream}, then
+                setIFrame on that object: the stream's next frame is the
+                file's next keyframe (--no-iframe: refused; --iframe-late S:
+                answered S seconds after, the keyframe sent at once)
+            --gop N sends the file's keyframes as I-frames N frames apart
+            at least, --mid-gop starts each stream past its first one
             other methods: an error
 
 Control (--ctl PORT, UDP on 127.0.0.1), one command a datagram:
@@ -47,7 +53,8 @@ time, events). --dhip-udp PORT answers Dahua's LAN search
                     [--title NAME] [--audio pcma] [--chunk 7000]
                     [--ctl PORT] [--log FILE] [--dhip-udp PORT]
                     [--mac 02:00:00:00:00:31] [--no-ptz] [--no-events]
-                    [--no-factory] [--rpc-split N]
+                    [--no-factory] [--rpc-split N] [--gop N] [--mid-gop]
+                    [--no-iframe] [--iframe-late S]
 """
 import argparse
 import hashlib
@@ -65,6 +72,10 @@ from fake_audio import load as load_audio  # noqa: E402
 
 LOCK = threading.Lock()
 ARGS = None
+ENC_OBJ = {}                    # devVideoEncode objects: (channel, stream)
+FORCE_KEY = {}                  # (channel, stream) -> its setIFrame calls so far: the encoder's, so every
+                                # viewer's next frame is a keyframe, whichever login asked (a DHIP
+                                # login's video may come over a DVRIP one's)
 LOGF = [None]
 SESSIONS = {}           # session -> Main
 PASSIVE = {}            # ConnectionID -> (session, Data or None)
@@ -235,6 +246,10 @@ class Data:
             frames, samples, rate, _, _ = load_audio("pcma", 8000, None, None)
             audio = (frames, rate)
         seq, ai, t0, done = 0, 0, time.monotonic(), 0
+        skip = len(aus) * 3 // 5 if a.mid_gop else 0
+        since_key = 0 if a.mid_gop else None
+        mine = (self.channel, 1 if self.stream else 0)
+        had = FORCE_KEY.get(mine, 0)            # the calls this viewer's keyframes answered
         out = b""
         t_next = time.monotonic()
         try:
@@ -242,6 +257,19 @@ class Data:
                 for key, au in aus:
                     if self.stream is None or not self.c.alive:
                         return
+                    if skip:
+                        skip -= 1
+                        continue
+                    forced = FORCE_KEY.get(mine, 0) != had
+                    if forced and not key:
+                        continue                # on to the next keyframe, at once
+                    if key and forced:
+                        had = FORCE_KEY.get(mine, 0)
+                    elif key and a.gop and since_key is not None and since_key < a.gop:
+                        since_key += 1
+                        continue
+                    if since_key is not None or key:
+                        since_key = 0 if key else since_key + 1
                     if key:
                         ext = bytes([0x80, 0, (w // 8) & 255, (h // 8) & 255, 0x81, 0, codec, a.fps])
                         out += dhav(0xFD, au, seq, ext)
@@ -339,6 +367,19 @@ class Main:
             ok["params"] = {"SID": 77}
         elif method == "eventManager.detach":
             self.events = False
+        elif method == "devVideoEncode.factory.instance":
+            obj = 900 + len(ENC_OBJ)
+            ENC_OBJ[obj] = (p.get("channel", 0), p.get("stream", 0))
+            ok["result"] = obj
+        elif method == "devVideoEncode.setIFrame":
+            target = ENC_OBJ.get(req.get("object"))
+            if a.no_iframe or target is None:
+                return self.reply(rid, err)
+            FORCE_KEY[target] = FORCE_KEY.get(target, 0) + 1
+            log(what="iframe", channel=target[0], stream=target[1])
+            if a.iframe_late:
+                threading.Timer(a.iframe_late, self.reply, (rid, ok)).start()
+                return
         elif method == "ptz.factory.instance":
             ok["result"] = 55
         elif method == "ptz.getCurrentProtocolCaps":
@@ -671,6 +712,10 @@ def main():
     ap.add_argument("--no-events", action="store_true")
     ap.add_argument("--no-factory", action="store_true")
     ap.add_argument("--rpc-split", type=int, default=0)
+    ap.add_argument("--gop", type=int, default=0)
+    ap.add_argument("--mid-gop", action="store_true")
+    ap.add_argument("--no-iframe", action="store_true")
+    ap.add_argument("--iframe-late", type=float, default=0)
     ap.add_argument("--dhip-port", type=int, default=0, help="also serve DHIP (login and RPC) on this TCP port")
     ap.add_argument("--dhip-main", action="store_true", help="take DHIP on the main port too")
     ap.add_argument("--dhip-enc", default="Default", choices=["Default", "OldDigest", "Plain", "Basic"])

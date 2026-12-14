@@ -40,6 +40,9 @@ and `/ch<N>/sub` (port 554 by default), N from 1, with the host the client
 used to reach the ONVIF service. With the RTSP server off
 (`rtsp_server.enabled`), `GetStreamUri` answers a fault
 (`ter:ActionNotSupported`) rather than an address nothing answers at.
+`SetSynchronizationPoint` (Media and Media2) makes the profile's stream's
+next picture a keyframe: the camera behind it is asked for one in its own
+protocol ([architecture.md](architecture.md), keyframe requests).
 
 Snapshots come from the [API](api.md#snapshots): `GetSnapshotUri` answers
 `http://<recorder>:<api.listen's port>/api/v1/channels/<N>/snapshot.jpg`
@@ -141,12 +144,12 @@ Device (`http://www.onvif.org/ver10/device/wsdl`, `/onvif/device_service`):
   closed). Refused on a system `vigild` does not manage (a desktop).
 
 Media (`ver10`, `/onvif/media_service`): `GetProfiles`, `GetProfile`,
-`GetStreamUri`, `GetSnapshotUri`, `GetVideoSources`, `GetVideoSourceConfigurations`,
-`GetVideoSourceConfiguration`, `GetVideoEncoderConfigurations`,
+`GetStreamUri`, `GetSnapshotUri`, `SetSynchronizationPoint`, `GetVideoSources`,
+`GetVideoSourceConfigurations`, `GetVideoSourceConfiguration`, `GetVideoEncoderConfigurations`,
 `GetVideoEncoderConfiguration`, `GetServiceCapabilities`.
 
 Media2 (`ver20`, `/onvif/media2_service`): `GetProfiles` (with the
-configurations asked for by `Type`), `GetStreamUri`, `GetSnapshotUri`,
+configurations asked for by `Type`), `GetStreamUri`, `GetSnapshotUri`, `SetSynchronizationPoint`,
 `GetVideoSourceConfigurations`, `GetVideoEncoderConfigurations`,
 `GetServiceCapabilities`.
 

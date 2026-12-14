@@ -15,5 +15,7 @@ int  venc_reader_start(int chn, hal_cap_cb cb, void *user);
 void venc_reader_stop(int chn);
 /* 1 if the channel produced data within the last 2 s. */
 int  venc_reader_active(int chn);
+/* The channel's next picture an IDR (hal_cap_force_idr). 0, or -1. */
+int  venc_reader_force_idr(int chn);
 
 #endif /* VENC_READER_H */

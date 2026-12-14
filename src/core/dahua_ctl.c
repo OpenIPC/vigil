@@ -57,6 +57,7 @@ void dahua_ctl_hangup(dahua_ctl_t *c)
     free(c->got_text);
     c->got_text = NULL;
     c->want_id = c->want_tid = 0;
+    dahua_ctl_post_drop(c);
 }
 
 void dahua_ctl_close(dahua_ctl_t *c)
@@ -189,6 +190,8 @@ static void take_json(dahua_ctl_t *c, const char *p, size_t len, uint32_t hdr_id
             cJSON_Delete(doc);
         } else if (c->want_id && rid == c->want_id && !c->got_rpc) {
             c->got_rpc = doc;
+        } else if (c->post_id && rid == c->post_id && !c->got_post) {
+            c->got_post = doc;
         } else {
             cJSON_Delete(doc);
         }
@@ -355,15 +358,14 @@ int dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap)
 static int rpc_done(const dahua_ctl_t *c) { return c->got_rpc != NULL; }
 static int text_done(const dahua_ctl_t *c) { return c->got_text != NULL; }
 
-/* A call and its answer, whatever it says: the answer (the caller's to
- * free), NULL with `err` when there was none (-1 *gone: the connection
- * was lost). */
-static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, long object, int secs, char *err,
-                       size_t cap)
+/* A call sent: its id, 0 with `err` (the connection is closed when the
+ * send failed). */
+static uint32_t call_send(dahua_ctl_t *c, const char *method, const char *params, long object, char *err,
+                          size_t cap)
 {
     if (c->fd < 0) {
         snprintf(err, cap, "not connected");
-        return NULL;
+        return 0;
     }
     uint32_t id = ++c->id;
     if (!id) id = ++c->id;
@@ -373,7 +375,7 @@ static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, l
     char *req = malloc(need);
     if (!req) {
         snprintf(err, cap, "out of memory");
-        return NULL;
+        return 0;
     }
     int n = snprintf(req, need, "{\"method\":\"%s\",\"params\":%s,\"id\":%u,\"session\":%u%s}", method,
                      params ? params : "null", id, c->session, obj);
@@ -382,16 +384,27 @@ static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, l
         dh_dhip_header(h, c->session, id, (size_t)n);
     else
         dh_rpc_header(h, id, c->session, (size_t)n);
-    cJSON_Delete(c->got_rpc);
-    c->got_rpc = NULL;
-    c->want_id = id;
     int rc = dahua_ctl_send(c, h, req, (size_t)n);
     free(req);
     if (rc < 0) {
         snprintf(err, cap, "send failed");
-        return NULL;
+        return 0;
     }
-    rc = wait_for(c, rpc_done, secs, err, cap);
+    return id;
+}
+
+/* A call and its answer, whatever it says: the answer (the caller's to
+ * free), NULL with `err` when there was none (-1 *gone: the connection
+ * was lost). */
+static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, long object, int secs, char *err,
+                       size_t cap)
+{
+    cJSON_Delete(c->got_rpc);
+    c->got_rpc = NULL;
+    uint32_t id = call_send(c, method, params, object, err, cap);
+    if (!id) return NULL;
+    c->want_id = id;
+    int rc = wait_for(c, rpc_done, secs, err, cap);
     c->want_id = 0;
     cJSON *doc = c->got_rpc;
     c->got_rpc = NULL;
@@ -401,6 +414,29 @@ static cJSON *call_raw(dahua_ctl_t *c, const char *method, const char *params, l
         return NULL;
     }
     return doc;
+}
+
+int dahua_ctl_post(dahua_ctl_t *c, const char *method, const char *params, long object, char *err, size_t cap)
+{
+    cJSON_Delete(c->got_post);
+    c->got_post = NULL;
+    c->post_id = call_send(c, method, params, object, err, cap);
+    return c->post_id ? 0 : -1;
+}
+
+cJSON *dahua_ctl_posted(dahua_ctl_t *c)
+{
+    cJSON *doc = c->got_post;
+    if (doc) c->post_id = 0;
+    c->got_post = NULL;
+    return doc;
+}
+
+void dahua_ctl_post_drop(dahua_ctl_t *c)
+{
+    c->post_id = 0;
+    cJSON_Delete(c->got_post);
+    c->got_post = NULL;
 }
 
 static int answer_ok(const cJSON *doc)

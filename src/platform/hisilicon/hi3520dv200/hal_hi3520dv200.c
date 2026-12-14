@@ -787,6 +787,12 @@ void hal_cap_sub_stop(int in)
     vo_unlock();
 }
 
+int hal_cap_force_idr(int in, int sub)
+{
+    if (in < 0 || in >= HI_DVR_IN_MAX) return -1;
+    return venc_reader_force_idr(sub ? HI_DVR_VENC_SUB + in : hi_video_pipe_venc(in));
+}
+
 void hal_cap_status(int in, hal_cap_status_t *st) { hi_video_pipe_status(in, st); }
 
 unsigned hal_analog_caps(int in) { return hi_video_pipe_analog_caps(in); }

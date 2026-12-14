@@ -61,6 +61,7 @@
 #include "onvif.h"
 #include "onvif_int.h"
 #include "onvif_proto.h"
+#include "stream_tap.h"
 #include "sys_net.h"
 #include "users.h"
 #include "vg_random.h"
@@ -1037,6 +1038,28 @@ static int m2_vecs(req_t *q, buf_t *b)
  * log in. Everything else needs a login whose group has `perm`. */
 #define PRE_AUTH 0xffffffffu
 
+/* SetSynchronizationPoint (Media and Media2 alike): the profile's
+ * stream's next picture a keyframe, the camera asked for one in its own
+ * protocol (key_req.h). */
+static int sync_point(req_t *q, buf_t *b, const char *resp)
+{
+    char tok[64] = "";
+    arg(q, "ProfileToken", tok, sizeof tok);
+    chans_t *cs = load_chans(q);
+    if (!cs) return -1;
+    int sub;
+    const chan_t *c = by_token(cs->c, cs->n, tok, "ch", &sub);
+    if (c) {
+        stream_tap_keyframe(c->ch - 1, sub);   /* its ch is 1-based */
+        bput(b, "%s", resp);
+    }
+    free(cs);
+    return c ? 0 : bad_arg(q, "ter:NoProfile", "No such profile");
+}
+
+static int m1_sync(req_t *q, buf_t *b) { return sync_point(q, b, "<trt:SetSynchronizationPointResponse/>"); }
+static int m2_sync(req_t *q, buf_t *b) { return sync_point(q, b, "<tr2:SetSynchronizationPointResponse/>"); }
+
 typedef struct {
     const char *ns, *name;
     unsigned    perm;
@@ -1062,6 +1085,7 @@ static const op_t OPS[] = {
     { ONVIF_NS_MEDIA, "GetProfile", PERM_LIVE, m1_profile },
     { ONVIF_NS_MEDIA, "GetStreamUri", PERM_LIVE, m1_uri },
     { ONVIF_NS_MEDIA, "GetSnapshotUri", PERM_LIVE, m1_snap_uri },
+    { ONVIF_NS_MEDIA, "SetSynchronizationPoint", PERM_LIVE, m1_sync },
     { ONVIF_NS_MEDIA, "GetVideoSources", PERM_LIVE, m1_sources },
     { ONVIF_NS_MEDIA, "GetVideoSourceConfigurations", PERM_LIVE, m1_vscs },
     { ONVIF_NS_MEDIA, "GetVideoSourceConfiguration", PERM_LIVE, m1_vsc },
@@ -1071,6 +1095,7 @@ static const op_t OPS[] = {
     { ONVIF_NS_MEDIA2, "GetProfiles", PERM_LIVE, m2_profiles },
     { ONVIF_NS_MEDIA2, "GetStreamUri", PERM_LIVE, m2_uri },
     { ONVIF_NS_MEDIA2, "GetSnapshotUri", PERM_LIVE, m2_snap_uri },
+    { ONVIF_NS_MEDIA2, "SetSynchronizationPoint", PERM_LIVE, m2_sync },
     { ONVIF_NS_MEDIA2, "GetVideoSourceConfigurations", PERM_LIVE, m2_vscs },
     { ONVIF_NS_MEDIA2, "GetVideoEncoderConfigurations", PERM_LIVE, m2_vecs },
     /* GetVideoSources is media ver10's; media2 clients ask it there too */

@@ -232,11 +232,11 @@ static void params_of(const vg_au_t *au, stream_tap_ps_t *ps)
     ps->n = want;
 }
 
-void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *si, unsigned gen,
-                     const gop_cache_t *gop)
+int stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *si, unsigned gen,
+                    const gop_cache_t *gop)
 {
     tap_stream_t *st = stream_of(ch, sub);
-    if (!st) return;
+    if (!st) return 0;
     stream_tap_ps_t ps;
     int new_ps = 0;
     if (au->key) {
@@ -244,7 +244,8 @@ void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t 
         new_ps = ps.n > 0;
     }
     int n = atomic_load(&st->n_taps);
-    if (!n && !new_ps && atomic_load(&st->gen) == gen) return;
+    if (!n && !new_ps && atomic_load(&st->gen) == gen) return 0;
+    int waiting = 0;
 
     pthread_mutex_lock(&st->lock);
     atomic_store(&st->gen, gen);
@@ -264,12 +265,16 @@ void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t 
                 t->started = 1;
                 continue;
             }
-            if (!au->key) continue;
+            if (!au->key) {
+                waiting = 1;
+                continue;
+            }
             t->started = 1;
         }
         t->fn(t->user, au, si, au->codec);
     }
     pthread_mutex_unlock(&st->lock);
+    return waiting;
 }
 
 int stream_tap_audio_info(int ch, vg_audio_info_t *ai)
@@ -301,4 +306,9 @@ void stream_tap_feed_audio(int ch, const vg_audio_t *a)
             if (t->afn && t->started) t->afn(t->user, a);
         pthread_mutex_unlock(&st->lock);
     }
+}
+
+void stream_tap_keyframe(int ch, int sub)
+{
+    if (ch >= 0 && ch < CHANNEL_MAX) channels_want_keyframe(ch, sub ? 2u : 1u);
 }

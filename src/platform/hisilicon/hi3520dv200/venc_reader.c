@@ -164,3 +164,6 @@ int venc_reader_active(int chn)
 {
     return chn >= 0 && chn < VENC_READER_CHANNELS && time(NULL) - g_r[chn].last_data < 2;
 }
+
+/* This MPP's RequestIDR waits for the GOP's end; its Inst form does not. */
+int venc_reader_force_idr(int chn) { return chn >= 0 && HI_MPI_VENC_RequestIDRInst(chn) == HI_SUCCESS ? 0 : -1; }

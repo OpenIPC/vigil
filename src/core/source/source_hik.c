@@ -17,7 +17,11 @@
  *   - the clock, when cameras[].time_sync asks: at each connection and
  *     twice a day, PUT /ISAPI/System/time in the time zone the device has
  *     (read first, never changed).
- * Neither ever costs the video: a refusal is logged once and the stream
+ *   - a keyframe of the stream when the channel asks (key_req.h): PUT
+ *     /ISAPI/Streaming/channels/<id>/requestKeyFrame, on a thread of its
+ *     own (key_job_t); a device that answers it is not supported (404,
+ *     notSupport) is not asked again.
+ * None ever costs the video: a refusal is logged once and the stream
  * goes on.
  *
  * Hikvision's SDK protocol (TCP 8000) is not used: see hik_proto.h and
@@ -34,6 +38,7 @@
 #include "cam_events.h"
 #include "hik_isapi.h"
 #include "hik_proto.h"
+#include "key_req.h"
 #include "log.h"
 #include "source.h"
 
@@ -56,6 +61,8 @@ typedef struct {
     int           ev_told;          /* the alert stream's failure logged */
     time_t        synced_at;
     int           sync_told;
+    key_job_t     kjob;             /* the keyframe request */
+    int           k_off, k_told;
 } hik_src_t;
 
 /* The RTSP driver's call with its priv in place. */
@@ -200,6 +207,9 @@ static int hik_open(source_t *s)
 {
     hik_src_t *h = s->priv;
     int rc = WITH_RTSP(s, h, source_rtsp_ops.open(s));
+    s->key_how = "ISAPI requestKeyFrame";
+    h->k_off = 0;                   /* asked again on each connection */
+    h->kjob.k = &s->key;
     if (rc == 0 && !h->th_up) {
         h->quit = 0;
         h->synced_at = 0;
@@ -216,10 +226,45 @@ static int hik_poll(source_t *s, au_emit_fn emit, void *user)
     return WITH_RTSP(s, h, source_rtsp_ops.poll(s, emit, user));
 }
 
+static int key_job(void *arg, const volatile int *quit)
+{
+    hik_src_t *h = arg;
+    source_t *s = h->s;
+    hik_conn_t c;
+    if (hik_conn_init(&c, &h->hik, quit) < 0) return 1;
+    char path[96], err[128];
+    hik_keyframe_path(h->hik.channel, cam_stream_sub(&h->hik), path, sizeof path);
+    snap_jpeg_t a = { 0 };
+    int st = 0;
+    hik_rc_t rc = hik_request(&c, "PUT", path, NULL, 2000, &a, &st, err, sizeof err);
+    snap_jpeg_free(&a);
+    hik_conn_wipe(&c);
+    /* A login refused or locked is not asked again on this connection:
+     * each request would spend one of the account's attempts. */
+    int stop = rc == HIK_ENOTSUP || rc == HIK_EAUTH || rc == HIK_ELOCKED;
+    if (rc != HIK_OK && !h->k_told) {
+        vg_log("CAM%d %s: keyframe request (ISAPI): %s%s", s->index + 1, h->hik.host, err,
+               stop ? "; not asked again" : "");
+        h->k_told = 1;
+    }
+    return rc == HIK_OK ? 0 : stop ? 1 : -1;
+}
+
+static int hik_keyframe(source_t *s)
+{
+    hik_src_t *h = s->priv;
+    int last;
+    if (key_job_result(&h->kjob, &last) && last > 0) h->k_off = 1;
+    if (h->k_off) return -1;
+    h->s = s;
+    return key_job_start(&h->kjob, key_job, h, NULL);
+}
+
 static void hik_close(source_t *s)
 {
     hik_src_t *h = s->priv;
     if (!h) return;
+    key_job_stop(&h->kjob);
     ctl_stop(h);
     s->priv = h->rtsp;
     source_rtsp_ops.close(s);
@@ -231,6 +276,7 @@ static void hik_destroy(source_t *s)
 {
     hik_src_t *h = s->priv;
     if (!h) return;
+    key_job_stop(&h->kjob);
     ctl_stop(h);
     s->priv = h->rtsp;
     source_rtsp_ops.destroy(s);
@@ -283,4 +329,5 @@ const source_ops_t source_hik_ops = {
     .close   = hik_close,
     .destroy = hik_destroy,
     .title   = hik_title,
+    .keyframe = hik_keyframe,
 };

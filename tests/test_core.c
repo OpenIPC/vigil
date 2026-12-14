@@ -38,6 +38,7 @@
 #include "events.h"
 #include "hal.h"
 #include "hal_capture.h"
+#include "key_req.h"
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "disc_proto.h"
@@ -1336,6 +1337,8 @@ void hal_cap_stop(int in) { (void)in; g_cap_cb = NULL; }
 static int g_cap_sub = -1;          /* the input whose sub-stream runs */
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { if (in != 0) return -1; g_cap_sub = in; g_cap_cb = cb; g_cap_user = user; return 0; }
 void hal_cap_sub_stop(int in) { if (in == g_cap_sub) g_cap_sub = -1; g_cap_cb = NULL; }
+static int g_cap_idr[2];
+int  hal_cap_force_idr(int in, int sub) { if (in != 0) return -1; ++g_cap_idr[sub ? 1 : 0]; return 0; }
 static hal_cap_status_t g_cap_st;
 void hal_cap_status(int in, hal_cap_status_t *st) { *st = in == 0 ? g_cap_st : (hal_cap_status_t){ 0 }; }
 int  hal_cap_signal(int in) { return in == 0; }
@@ -1408,9 +1411,155 @@ static void test_capture_source(void)
         g_cap_cb(g_cap_user, &au);
         csink_t cs2 = { .first_discont_at = -1 };
         CHECK(src->ops->poll(src, csink, &cs2) == 1 && cs2.n == 1, "its access units come through");
+        CHECK(src->ops->keyframe && src->ops->keyframe(src) == 0 && g_cap_idr[1] == 1 && g_cap_idr[0] == 0,
+              "a keyframe asked of the sub-stream's encoder");
         source_destroy(src);
     }
     CHECK(g_cap_sub < 0 && g_cap_cb == NULL, "... and stop with it");
+}
+
+static void key_tap_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
+{
+    (void)au, (void)si, (void)codec;
+    ++*(int *)user;
+}
+
+/* Asking the cameras for keyframes (key_req.h): the limits, whoever
+ * wants one, and the wire formats. */
+static void test_key_req(void)
+{
+    /* A server's client waiting for its first keyframe says so (the
+     * channel then asks the camera); started, it does not. */
+    int calls = 0;
+    uint8_t p_au[] = { 0, 0, 0, 1, 0x41, 0x9a }, i_au[] = { 0, 0, 0, 1, 0x65, 0x88 };
+    vg_au_t pa = { .codec = VG_CODEC_H264, .data = p_au, .len = sizeof p_au };
+    vg_au_t ia = { .codec = VG_CODEC_H264, .data = i_au, .len = sizeof i_au, .key = 1 };
+    vg_stream_info_t si = { .width = 640, .height = 360 };
+    stream_tap_present(30, 1, 1);
+    CHECK(stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 0, "tap: none open, none waits");
+    stream_tap_t *kt = stream_tap_open(30, 1, key_tap_cb, &calls);
+    CHECK(kt && stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 1 && calls == 0, "tap: opened mid-GOP, it waits");
+    CHECK(stream_tap_feed(30, 1, &ia, &si, 1, NULL) == 0 && calls == 1, "tap: its keyframe");
+    CHECK(stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 0 && calls == 2, "tap: started, it does not wait");
+    stream_tap_close(kt);
+    stream_tap_present(30, 1, 0);
+
+    key_req_t k;
+    memset(&k, 0, sizeof k);
+    key_req_reset(&k);
+    CHECK(key_req_due(&k, 1000) == 0, "key: nothing wanted, nothing asked");
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 1000) == 1, "key: wanted, asked");
+    CHECK(key_req_due(&k, 1001) == 0, "key: the wish was taken");
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 1500) == 0, "key: one out: waits for its keyframe");
+    CHECK(key_req_seen(&k, 1080) == 80, "key: answered in 80 ms");
+    CHECK(atomic_load(&k.want) == 0, "key: the keyframe is what was wanted");
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 1900) == 0, "key: not twice within a second");
+    CHECK(key_req_due(&k, 2000) == 1, "key: a second later");
+    CHECK(key_req_seen(&k, 2000 + KEY_ANSWER_MS + 1) == -1, "key: a keyframe too late is the camera's own");
+    CHECK(k.unanswered == 1 && !k.pending, "key: ... and the request went unanswered");
+
+    /* A camera that ignores them: KEY_IGNORED_N in a row, then never on this connection. */
+    memset(&k, 0, sizeof k);
+    key_req_reset(&k);
+    int64_t t = 10000;
+    int asked = 0, ignored = 0;
+    for (int i = 0; i < 200; ++i, t += 100) {
+        key_req_want(&k);
+        int d = key_req_due(&k, t);
+        asked += d == 1;
+        ignored += d == KEY_DUE_IGNORED;
+    }
+    CHECK(asked == KEY_IGNORED_N && ignored == 1 && k.off == KEY_IGNORED, "key: ignored: %d asked, %d said", asked,
+          ignored);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, t + 60000) == 0, "key: not asked again on this connection");
+    key_req_reset(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, t + 60000) == 1, "key: a new connection asks again");
+
+    /* Answered every time, still at most KEY_PER_MIN a minute. */
+    memset(&k, 0, sizeof k);
+    key_req_reset(&k);
+    asked = 0;
+    for (t = 100000; t < 160000; t += 100) {
+        key_req_want(&k);
+        if (key_req_due(&k, t) == 1) {
+            ++asked;
+            key_req_seen(&k, t + 50);
+        }
+    }
+    CHECK(asked == KEY_PER_MIN, "key: %d a minute", asked);
+
+    memset(&k, 0, sizeof k);
+    key_req_reset(&k);
+    key_req_want(&k);
+    key_req_refused(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 5000) == 0 && k.off == KEY_UNSUPPORTED, "key: a camera that cannot is not asked");
+
+    /* A request that did not go (a job busy, no SSRC yet, a failed send)
+     * is neither counted nor forgotten. */
+    key_req_reset(&k);
+    for (int i = 0; i < 3 * KEY_PER_MIN; ++i) {
+        key_req_want(&k);
+        CHECK(key_req_due(&k, 10000 + i * KEY_MIN_MS) == 1, "key: due");
+        key_req_unsent(&k);
+    }
+    CHECK(atomic_load(&k.want) && !k.pending && k.win_n == 0 && k.off == KEY_ON,
+          "key: unsent requests: wanted still, none counted, no strike");
+    /* A job's slow calls (an ONVIF lookup) are not the camera ignoring
+     * it: the answer's time starts when the job has finished. */
+    key_req_reset(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 100000) == 1, "key: asked through a job");
+    atomic_store(&k.busy, 1);
+    for (int64_t t = 100000; t < 100000 + 4 * KEY_ANSWER_MS * KEY_IGNORED_N; t += 100) key_req_due(&k, t);
+    CHECK(k.pending && k.unanswered == 0 && k.off == KEY_ON, "key: a busy job: no strike while it runs");
+    atomic_store(&k.busy, 0);
+    int64_t done = 100000 + 4 * KEY_ANSWER_MS * KEY_IGNORED_N;
+    CHECK(key_req_seen(&k, done + 120) == 120 + 100, "key: its keyframe timed from the job's end");
+
+    /* The SDP's feedback for the video's payload type. */
+    CHECK(key_sdp_fb("a=rtcp-fb:96 nack pli\r", 96) == KEY_FB_PLI, "sdp fb: pli");
+    CHECK(key_sdp_fb("a=rtcp-fb:96 ccm fir", 96) == KEY_FB_FIR, "sdp fb: fir");
+    CHECK(key_sdp_fb("a=rtcp-fb:* nack pli", 97) == KEY_FB_PLI, "sdp fb: every type");
+    CHECK(key_sdp_fb("a=rtcp-fb:97 nack pli", 96) == 0, "sdp fb: another type's");
+    CHECK(key_sdp_fb("a=rtcp-fb:96 nack", 96) == 0, "sdp fb: plain nack is not a keyframe request");
+    CHECK(key_sdp_fb("a=rtcp-fb:96 ccm tmmbr", 96) == 0, "sdp fb: tmmbr is not either");
+    rtsp_t r;
+    memset(&r, 0, sizeof r);
+    const char *sdp = "v=0\r\nm=video 0 RTP/AVPF 96\r\na=rtpmap:96 H264/90000\r\na=rtcp-fb:96 nack\r\n"
+                      "a=rtcp-fb:96 nack pli\r\na=rtcp-fb:96 ccm fir\r\na=control:track1\r\n"
+                      "m=audio 0 RTP/AVP 8\r\na=rtcp-fb:8 nack pli\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/") == 0 && r.fb == (KEY_FB_PLI | KEY_FB_FIR), "sdp: video fb %u", r.fb);
+    sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n";
+    CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/") == 0 && r.fb == 0, "sdp: no feedback offered");
+
+    /* RTCP: an empty RR, then the PLI or the FIR (RFC 4585, 5104). */
+    uint8_t pkt[32];
+    size_t n = key_rtcp(pkt, sizeof pkt, KEY_FB_PLI, 0x11223344, 0xA1B2C3D4, 0);
+    static const uint8_t pli[] = { 0x80, 201, 0, 1, 0x11, 0x22, 0x33, 0x44,
+                                   0x81, 206, 0, 2, 0x11, 0x22, 0x33, 0x44, 0xA1, 0xB2, 0xC3, 0xD4 };
+    CHECK(n == sizeof pli && !memcmp(pkt, pli, n), "rtcp: rr + pli (%zu)", n);
+    n = key_rtcp(pkt, sizeof pkt, KEY_FB_PLI | KEY_FB_FIR, 0x11223344, 0xA1B2C3D4, 7);
+    static const uint8_t fir[] = { 0x80, 201, 0, 1, 0x11, 0x22, 0x33, 0x44, 0x84, 206, 0, 4, 0x11, 0x22, 0x33, 0x44,
+                                   0, 0, 0, 0, 0xA1, 0xB2, 0xC3, 0xD4, 7, 0, 0, 0 };
+    CHECK(n == sizeof fir && !memcmp(pkt, fir, n), "rtcp: rr + fir (%zu)", n);
+    CHECK(key_rtcp(pkt, 10, KEY_FB_PLI, 1, 2, 0) == 0 && key_rtcp(pkt, sizeof pkt, 0, 1, 2, 0) == 0,
+          "rtcp: too small, or nothing offered");
+
+    char body[320];
+    CHECK(key_netip_body(body, sizeof body, 0x1234ABCD, 2, 1) == 0 &&
+          !strcmp(body, "{\"Name\":\"OPForceIframe\",\"OPForceIframe\":{\"Channel\":2,\"Stream\":\"Extra\"},"
+                        "\"SessionID\":\"0x1234ABCD\"}"), "netip: %s", body);
+    CHECK(key_onvif_body(body, sizeof body, 0, "Profile_<1>") == 0 &&
+          !strcmp(body, "<trt:SetSynchronizationPoint><trt:ProfileToken>Profile_&lt;1&gt;</trt:ProfileToken>"
+                        "</trt:SetSynchronizationPoint>"), "onvif: %s", body);
+    CHECK(key_onvif_body(body, sizeof body, 1, "p2") == 0 && strstr(body, "<tr2:SetSynchronizationPoint xmlns:tr2=") &&
+          strstr(body, "<tr2:ProfileToken>p2</tr2:ProfileToken>"), "onvif media2: %s", body);
 }
 
 /* ---- segment writer ---------------------------------------------------------------- */
@@ -8131,6 +8280,7 @@ int main(int argc, char **argv)
     test_rtsp_request();
     test_rtsp_helpers();
     test_capture_source();
+    test_key_req();
     test_seg_writer();
     test_rec_place();
     test_net_connect_stop();

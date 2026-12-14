@@ -82,6 +82,9 @@ int hik_sadp_parse(const char *xml, size_t len, disc_device_t *d);
 int  hik_stream_id(int ch0, int sub);
 void hik_rtsp_path(int ch0, int sub, char *out, size_t cap);
 
+/* Its keyframe request over ISAPI: "/ISAPI/Streaming/channels/101/requestKeyFrame" (a PUT). */
+void hik_keyframe_path(int ch0, int sub, char *out, size_t cap);
+
 /* Its JPEG over ISAPI: "http://host[:port]/ISAPI/Streaming/channels/101/picture"
  * (host an address or name; port 0 or 80: left out). */
 void hik_snapshot_url(const char *host, int port, int ch0, int sub, char *out, size_t cap);
