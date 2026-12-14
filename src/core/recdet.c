@@ -20,9 +20,11 @@
  * feeding starts again at the next keyframe. */
 #define Q_AUS        24
 #define Q_BYTES      (2u << 20)
-/* a main stream's (a camera read for plates): one 4K keyframe can pass
- * 2 MiB, and the AU after it would drop it with the queue */
-#define Q_BYTES_MAIN (16u << 20)
+/* a camera read for plates (its main stream): one 4K keyframe can pass
+ * 2 MiB, and the AU after it would drop it with the queue. Only those
+ * cameras: they are few (each costs a main-stream decoder), where any
+ * camera without a sub-stream is read from its main one too */
+#define Q_BYTES_PLATE (8u << 20)
 #define CREDIT_MAX   2.0            /* looks a camera may be owed: past it they are "behind" */
 #define WINDOW_S     5              /* the rates and the load are over the last this */
 #define LOOKS_KEPT   64
@@ -128,7 +130,8 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         pthread_mutex_unlock(&g_lock);
         return;
     }
-    if (c->qn == Q_AUS || c->qbytes + au->len > (c->tap_sub ? Q_BYTES : Q_BYTES_MAIN)) {
+    size_t cap = !c->tap_sub && (c->kinds & g_caps.kinds & HAL_DET_PLATE) ? Q_BYTES_PLATE : Q_BYTES;
+    if (c->qn == Q_AUS || c->qbytes + au->len > cap) {
         /* behind: what is queued is old, start again at a keyframe */
         q_drop(c);
         c->need_key = 1;
