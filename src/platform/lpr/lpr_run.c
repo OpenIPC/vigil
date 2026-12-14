@@ -212,7 +212,7 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
     int nv = 0;
     for (int i = 0; i < n && nv < ANALYTICS_MAX_RECTS; i++)
         if (boxes[i].cls == ACLASS_VEHICLE) v[nv++] = boxes[i];
-    detect_tracker_update(c->tracker, v, nv, (long)now_ms, ids);
+    detect_tracker_update(c->tracker, v, nv, (int64_t)now_ms, ids);
     AnalyticsEvent objects = { .source = ASRC_OBJECT, .active = nv > 0, .frame_w = (u32)c->w, .frame_h = (u32)c->h };
     for (int i = 0; i < nv; i++)
         if (analytics_event_add(&objects, v[i].x, v[i].y, v[i].w, v[i].h, ACLASS_VEHICLE,

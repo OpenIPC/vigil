@@ -33,12 +33,12 @@ typedef struct {
     uint16_t id; /* 0 while tentative */
     uint8_t cls;
     float score;
-    long first_ms, last_ms, pred_ms;
+    int64_t first_ms, last_ms, pred_ms;
     int hits;
     bool seen;
     float ax, ay; /* the foot point where it last stood */
     bool moved;
-    long moved_ms;
+    int64_t moved_ms;
 } Track;
 
 #define MAX_BOXES (ANALYTICS_MAX_RECTS * 2)
@@ -79,7 +79,7 @@ static void axis_update(Axis *a, float z, float r) {
 
 static float track_h(const Track *t) { return t->a[3].p > 1 ? t->a[3].p : 1; }
 
-static void track_predict(Track *t, long now_ms) {
+static void track_predict(Track *t, int64_t now_ms) {
     const float dt = (now_ms - t->pred_ms) / 1000.0f;
     if (dt <= 0)
         return;
@@ -93,7 +93,7 @@ static void track_predict(Track *t, long now_ms) {
     t->pred_ms = now_ms;
 }
 
-static void track_take(Track *t, const DetectBox *b, long now_ms) {
+static void track_take(Track *t, const DetectBox *b, int64_t now_ms) {
     const float z[4] = {b->x + b->w / 2.0f, b->y + b->h / 2.0f, (float)b->w, (float)b->h};
     const float m = MEAS_STD * (b->h > 1 ? b->h : 1), r = m * m;
     for (int k = 0; k < 4; k++)
@@ -199,7 +199,7 @@ static uint16_t new_id(DetectTracker *t) {
  * below `min_iou` or of different classes never matched. Matched tracks take
  * their box; *tr_n and *bx_n are cut down to what is left unmatched. */
 static void round_(DetectTracker *t, int *tr, int *tr_n, int *bx, int *bx_n,
-    const DetectBox *boxes, float min_iou, long now_ms, uint16_t *ids) {
+    const DetectBox *boxes, float min_iou, int64_t now_ms, uint16_t *ids) {
     if (!*tr_n || !*bx_n)
         return;
     /* Rows are the smaller side; a box side is padded so it is never short. */
@@ -258,7 +258,7 @@ void detect_tracker_free(DetectTracker *t) { free(t); }
 
 void detect_tracker_reset(DetectTracker *t) { t->n = 0; }
 
-int detect_tracker_update(DetectTracker *t, const DetectBox *boxes, int n, long now_ms,
+int detect_tracker_update(DetectTracker *t, const DetectBox *boxes, int n, int64_t now_ms,
     uint16_t *ids) {
     if (n > MAX_BOXES)
         n = MAX_BOXES;

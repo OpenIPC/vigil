@@ -45,13 +45,13 @@ typedef struct {
     float x, y, w, h;        /* the filtered box, main-stream pixels */
     float vx, vy;            /* its centre's velocity, pixels a second */
     float score;             /* of the last box it took */
-    long first_ms, last_ms;  /* first and last frame that saw it */
+    int64_t first_ms, last_ms;  /* first and last frame that saw it */
     int hits;                /* frames that saw it */
     bool seen;               /* this frame saw it */
     /* Whether it has ever gone DETECT_TRACK_MOVED from where it stood, and
      * the frame it last did: where it stands is then where it got to. */
     bool moved;
-    long moved_ms;
+    int64_t moved_ms;
 } DetectTrack;
 
 typedef struct DetectTracker DetectTracker;
@@ -67,7 +67,7 @@ void detect_tracker_reset(DetectTracker *t);
  * classes. Writes each box's track id to ids[i], 0 for a box that belongs to
  * no confirmed track (a weak box, or a track not yet confirmed). Returns how
  * many confirmed tracks are alive, seen this frame or not. */
-int detect_tracker_update(DetectTracker *t, const DetectBox *boxes, int n, long now_ms,
+int detect_tracker_update(DetectTracker *t, const DetectBox *boxes, int n, int64_t now_ms,
     uint16_t *ids);
 
 /* The confirmed tracks alive, up to `max`; returns how many. */
