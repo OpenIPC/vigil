@@ -73,6 +73,12 @@ typedef struct {
     void (*diag_stop)(void);
 } api_cam_tools_t;
 void api_set_cam_tools(const api_cam_tools_t *t);
+/* The output's modes (hal_display_modes, read by the main thread after
+ * hal_init) as display.output names them ("1920x1080@50"), for GET
+ * /api/v1/status's platform.display_modes and the web's Output. Set
+ * before api_start; at most API_DISPLAY_MODES are kept. */
+#define API_DISPLAY_MODES 16
+void api_set_display_modes(const char *const *names, int n);
 /* The ops set (the NETIP server takes its snapshots the same way); NULL none. */
 const api_snapshot_ops_t *api_snapshot_ops(void);
 

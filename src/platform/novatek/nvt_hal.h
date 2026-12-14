@@ -8,6 +8,9 @@
 /* The display planes' size (hal_init): the screen's, the UI plane's too. */
 unsigned nvt_plane_w(void);
 unsigned nvt_plane_h(void);
+/* LCD310's hardware cursor shows on this family (0: the pointer is drawn
+ * with the UI, hal_ui_nvtfb.c) */
+int nvt_hw_cursor(void);
 /* UI point x,y on the screen: where the margins put the UI plane (the
  * hardware cursor's place, which the display does not scale). */
 void nvt_ui_point(int x, int y, int *sx, int *sy);

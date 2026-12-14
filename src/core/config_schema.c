@@ -422,7 +422,7 @@ static const char *const time_formats[] = { "24h", "12h", NULL };
  * (hal_display_modes) and starts in its default when the one set here is
  * not among them. */
 static const char *const output_modes[] = { "auto", "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
-                                            "1920x1080@30", "1024x768@60", "1280x1024@60", "1440x900@60",
+                                            "1920x1080@30", "1920x1080@25", "1024x768@60", "1280x1024@60", "1440x900@60",
                                             "3840x2160@30", NULL };
 static const char *const clock_positions[] = { "off", "top-left", "top-center", "top-right", "bottom-left",
                                                "bottom-center", "bottom-right", NULL };
@@ -1375,11 +1375,12 @@ static const schema_field_t display_fields[] = {
               "(or nothing plays yet) it is kept for when there is." },
     { .key = "hdmi_mute", BOOL(config_display_t, hdmi_mute), .def_int = 0, .live = 1, .label = "HDMI mute",
       .help = "" },
-    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "pal", .live = 1,
+    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "off", .live = 1,
       .label = "TV out (CVBS)",
       .help = "The board's composite (CVBS) output, where it has one: the same picture as HDMI and "
               "VGA, menus and all, scaled to the TV. pal (720x576, 50 Hz), ntsc (720x480, 60 Hz) "
-              "or off. Ignored where the board has no TV output." },
+              "or off (the default: on an NA51103 NVR the copy for the TV stops the VGA picture). "
+              "Ignored where the board has no TV output." },
     { .key = "tv_margin", INT(config_display_t, tv_margin), .def_int = 0, .min = 0, .max = OVERSCAN_MAX_PCT,
       .live = 1, .label = "TV margin (%)",
       .help = "Shrinks the picture on the TV output by this much from every edge, black around it: "

@@ -33,9 +33,23 @@ NA51068's `base`, `size` of eight 32-bit words; the size is in the
 command, so a kernel refuses the other family's with ENOTTY, and vigild
 asks in the layout of the family it was built for first; the decoders'
 pools grow with that memory), then sets the
-display up at 1920x1080, 1280x720 or 1024x768, each at 60 Hz:
-`display.output`'s mode, or with `auto` (or a mode not among those, another
-refresh included) the UI's size (1280x720). The UI keeps its size: the GUI
+display up at one of LCD310's HDMI modes that DVR monitors take, as the
+vendor's HDAL lists them (`HD_VIDEOOUT_HDMI_ID`) and the open libhdal and
+flcd300 drive them: 1920x1080 at 60, 50 (VIC 31, 148.5 MHz), 30 and 25 Hz,
+1280x720 at 60 and 50, 1024x768, 1280x1024 and 1440x900 at 60;
+`display.output`'s mode, or with `auto` (or a mode not among those) the
+UI's size (1280x720). LCD310 also has 1600x1200, 1680x1050, 1920x1200,
+2560x1440 and 3840x2160 (30 and 25 Hz), and 1080p24, which vigil does not
+offer. A mode of the planes' size (another refresh) is a new output timing
+over the same planes (`HD_VIDEOOUT_PARAM_MODE`), switched at once, so the
+Display page's "Keep this resolution?" works for it (an NT98321 at
+1920x1080 between 60 and 50 Hz, `/proc/flcd300/lcdc_state` saying VIC 16
+and 31). One of another size needs the planes laid out again: the first
+vigild of a boot lays them out (`DEV_CONFIG`), a later one finds them set
+up and keeps them ("display already set up (-10): kept"), so such a mode
+is saved and taken at the next boot (`hal_display_set_mode`'s 1, the
+Display page says so). Both front ends list the same modes (the API's
+`platform.display_modes`). The UI keeps its size: the GUI
 plane is the screen's and vigil scales the UI into it (bilinear, from a
 copy of what LVGL drew), the tiles and the hardware cursor mapped from the
 UI's coordinates; on a screen of another shape (1024x768) the UI is
@@ -43,8 +57,13 @@ stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
 input scaler widened the ARGB8888 plane but did
-not heighten it (an NT98332 at 1920x1080). The display is set up once a
-boot: another output mode takes effect after a restart of the board.
+not heighten it (an NT98332 at 1920x1080). NA51068's scaler shrinks a
+picture 8 times at most: open_kflow_vpe refuses more (the vendor's takes
+two passes through a working buffer nothing here sets up), and an
+NT98321 left a recording's 2592x1944 main stream black in a 3x3 tile of
+a 1280x720 screen ("scaling 2592x1944 to 432x240 is over 8x"). The
+scaler is given the picture's middle instead, 8 times the window at
+most, its edges cut.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
@@ -377,7 +396,7 @@ composite DAC. `nvt_tv.c` mirrors the HDMI/VGA screen onto it, as the
 stock Apps do: LCD310 writes its desktop back, scaled by its second output
 scaler to 720x576 (PAL) or 720x480 (NTSC), into a ring of three 4:2:2
 buffers, and LCD210's video plane follows the ring (`SET_WBADDR_EX` on both
-controllers). `display.tv_standard` (off, pal: the default, ntsc) and
+controllers). `display.tv_standard` (off: the default, pal, ntsc) and
 `display.tv_margin` (the write-back's own margins, black round the picture)
 are on Display > Output where the board has the controller and the memory:
 about 4.5 MB of HDAL's user pool (the ring and LCD210's planes), set aside
@@ -386,6 +405,13 @@ at start from what the other pools leave, as detection's is.
 The zero channel's write-back jobs borrow the same write-back; the driver
 puts the ring back after each, so the TV may stutter while a browser
 watches the zero channel.
+
+TV out is off by default. On NA51103 (an NBD80N36RA-KL-V3, NT98332) the VGA
+DAC loses the picture while LCD310's second output scaler runs: with the
+TV copy on, VGA shows one flat level (the sync stays) and comes back as soon
+as the copy stops; the zero channel's write-back jobs blank it the same way
+while they run. HDMI is not affected. Choosing PAL or NTSC on such a board
+gives the TV the picture and takes it from VGA.
 
 On NA51068 (an AHB8008R-LME-NVT, NT98321) the TV shows the screen, VGA
 beside it: checked with the box's CVBS out looped back to its BNC 1, CAM1
@@ -421,6 +447,17 @@ far on NT98332 (AArch64, opennovatek's driver), where vigild reports
 the cursor plane in use, and in qemu-bench's `nt98321` (NA51068,
 opennovatek's driver), where the pointer shows on the screen dump; the
 vendor's driver not yet tried.
+
+On NA51068 vigil does not use the cursor plane: vigil draws the pointer
+in the UI plane instead (`nvt_hw_cursor`). On an NT98321
+(AHB8008R-LME-NVT, VGA monitor, opennovatek's driver) the cursor was
+set up as the vendor's NA51068 `flcd300-pip` sets it: `0x700` on at
+the pointer's place, the arrow at `0xE000` and its two colours at
+`0x704`, read back with `devmem`. Its owner saw no pointer on the
+monitor. Nor is it in LCD310's write-back, which the CVBS TV out shows.
+Drawn with the UI, the arrow is in the write-back (a dump of it at
+720x576 shows it); the CVBS TV out itself has not been watched on a
+monitor.
 
 ## Recorder detection
 
@@ -494,6 +531,11 @@ the board's eight streaming, at Normal):
   info").
 - `max_total_cam_ch` is 20 (OpenIPC's nt98321 image): the display's and
   the detection decoders together.
+- The display has to be high on the DDR arbiter (OpenIPC's nt98321
+  `load_novatek` sets LCD310's master high, statically and dynamically,
+  and the CPU high). Left low, the looks' decoding, scaling and CNN took
+  its reads at 1920x1080@60 and LCD310 ran out of picture: the monitor's
+  picture tore, more with each camera looked at.
 
 ### Faces
 
@@ -728,6 +770,22 @@ Vehicle and Animal:
 - before the libhdal fix above, the six H.265 cameras had no picture (the
   decoder refused each job); before reading the outputs cached, a look
   took 40.6 ms and the cameras got 2.2 to 3.6 of their 4 looks a second.
+
+Then the display beside detection on that board (Mode 32xIP, nine network
+cameras, eight NETIP and a Dahua, sub-streams shown in 3x3, `display.output`
+1920x1080@60): LCD310's underrun status (`INT_STS` bit 4), cleared and
+looked at every 10 ms for 30 s, with the arbiter as it was (every master
+low but the CPU): up in 10 of 3000 looks with no camera detecting, 259 with
+two, 756 with four, 923 with six, 1332 with nine (the arbiter's utilization
+91 % on average); the owner saw the picture tear. The display's dynamic priority alone (the SDK's vg_boot.sh):
+844 with six. Set high as well: 11 of 3000 with six, 23 of 12000 with nine,
+11 of 6000 with none; the decoders and the CNN kept their rates (33 looks
+a second, no decode failure). Booted from an image whose `load_novatek`
+sets it: 10 of 6000 with nine; the display's scaler then dropped a tick of
+its 30 a second now and then (9 in 30 s, its ten windows' counts summed),
+none before. At 1280x720@60 there were none in 30 s with nine detecting,
+before the change. Whether the owner still sees the tearing has not been
+asked yet.
 
 ### NA51068 (qemu-bench)
 
