@@ -390,6 +390,14 @@ take it over (or to set up a pool of its own in another directory).
   SSD: fewer small writes, less wear), 2 s on a share. A power cut loses at
   most that. Index and journal appends are batched with the flush, never
   written one record at a time.
+- **Out of the page cache once synced**: after each flush the chunk's
+  synced pages, up to the open fragment, are dropped from the page cache
+  (`posix_fadvise` `DONTNEED`), and the whole chunk once it is closed. A
+  recording is written once and read seldom; kept cached it only pushed
+  out what the board uses. On an NT98321 (121 MiB for Linux, 2.9 MB/s to
+  the disk) Cached went from 35 to 15 MB and kswapd and kcompactd, 2 % of
+  a core before, stopped showing up.
+  Playing back the last minutes reads them from the disk.
 - **Pre-record**: event recording starts `record.pre_s` (default 5 s)
   before the event, from a buffer of the last seconds of each stream
   that waits for an event, and goes on `record.post_s` (default 10 s)

@@ -85,6 +85,20 @@ static int io_sync(rec_pool_t *p, int fd)
     return rc;
 }
 
+/* After a sync: the chunk's pages up to `upto` (0: all of them) leave the
+ * page cache. A recording is written once and read seldom, so keeping it
+ * cached only pushes out what is used: on an NT98321 (121 MiB for Linux,
+ * 2.9 MB/s to the disk) Buffers and Cached held 46 MB, MemFree stayed at
+ * 6 to 8 MB and kswapd and kcompactd were busy. The open fragment's page
+ * stays: its moof is written into the room before its samples at the
+ * next keyframe. */
+static void drop_written(int fd, uint32_t upto)
+{
+    off_t len = upto ? (off_t)(upto & ~(uint32_t)4095) : 0;
+    if (upto && !len) return;
+    posix_fadvise(fd, 0, len, POSIX_FADV_DONTNEED);
+}
+
 static int read_all(int fd, void *buf, size_t n, off_t off)
 {
     uint8_t *b = buf;
@@ -1252,6 +1266,7 @@ int rec_pool_flush(rec_pool_t *p)
                 rc = -1;
                 continue;               /* not vouched for: nothing journaled */
             }
+            if (w->dirty) drop_written(w->fd, w->frag_open ? w->frag_at : w->cursor);
             w->dirty = 0;
             for (uint32_t k = w->journaled; k < w->nfrag; ++k) {
                 const rec_frag_t *f = &w->frags[k];
@@ -1718,6 +1733,7 @@ static void chunk_close(rec_pool_t *p, rec_wstream_t *w)
     if (nev) r.flags |= RCF_EVENTS;
     if (!bad) bad = vgch_write_b(p, w->fd, &r) < 0;
     if (!bad) bad = io_sync(p, w->fd) < 0;
+    if (!bad) drop_written(w->fd, 0);
     close(w->fd);
     w->fd = -1;
     if (bad) {
