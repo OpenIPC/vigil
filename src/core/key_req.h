@@ -65,6 +65,10 @@ typedef struct {
     int        win_n;
     int        unanswered;          /* in a row */
     int        ignored_new;         /* just turned KEY_IGNORED: key_req_due says so once */
+    /* A request still on its way (a key_job_t's HTTP calls): its answer's
+     * time starts when it has gone, so a slow camera's ONVIF lookup is not
+     * counted as a keyframe that did not come. Set by key_job_t. */
+    atomic_int busy;
 } key_req_t;
 
 /* A new connection: asked again, from scratch (a pending wish stays). */
@@ -84,6 +88,9 @@ long key_req_seen(key_req_t *k, int64_t now_ms);
 /* The camera cannot (no way in its protocol, it refused): not asked again
  * on this connection. */
 void key_req_refused(key_req_t *k);
+/* What key_req_due counted as sent did not go (a job still busy, nothing
+ * to name yet, a send that failed): not counted, and wanted still. */
+void key_req_unsent(key_req_t *k);
 
 /* ---- RTCP feedback (RFC 4585, RFC 5104) ----------------------------------- */
 
@@ -111,22 +118,28 @@ int key_netip_body(char *out, size_t cap, uint32_t session, int channel, int sub
 int key_onvif_body(char *out, size_t cap, int media2, const char *token);
 
 /* An ONVIF camera's way to its stream's SetSynchronizationPoint, found
- * once (the device service, the Media or Media2 service, the stream's
- * profile) and kept for the next requests. */
+ * once a connection (the device service, the Media and Media2 services,
+ * the stream's profile in each) and kept for the next requests. A service
+ * that answers the call is not supported gives way to the other. */
 typedef struct {
-    int  found;                     /* 1 found, -1 the camera has none */
-    int  media2;
-    char xaddr[192];                /* the media service's */
-    char token[64];
+    int  found;                     /* 1 found, -1 the camera has none (0: not looked yet) */
+    int  n, cur;                    /* ways found, the one used */
+    struct {
+        int  media2;
+        char xaddr[192];            /* the media service's */
+        char token[64];
+    } way[2];
     char reach[64];                 /* the host it is reached at (where the device service was) */
     long clock_offset;
 } key_onvif_t;
 
 /* Ask camera `a`'s ONVIF for a keyframe of its stream `sub` (0 main, 1
- * sub: device channel a->channel's first or second profile), finding the
- * way first when `o` has none. Blocking (a few calls of up to 2 s each),
- * giving up at *stop. 0 asked; 1 the camera cannot (no ONVIF, no such
- * profile, the call not supported); -1 failed (`err`). */
+ * sub), finding the way first when `o` has none: the profile of device
+ * channel a->channel whose GetStreamUri is the path played (a->path),
+ * else its first or second profile. Blocking (a few calls of up to 2 s
+ * each), giving up at *stop. 0 asked; 1 the camera cannot (no ONVIF, no
+ * such profile, the call not supported by any service); -1 failed
+ * (`err`; a lookup that did not get an answer is tried again). */
 int key_onvif_request(key_onvif_t *o, const cam_addr_t *a, int sub, const volatile int *stop, char *err,
                       size_t cap);
 
@@ -136,6 +149,7 @@ int key_onvif_request(key_onvif_t *o, const cam_addr_t *a, int sub, const volati
  * result taken first), joined at stop. */
 typedef struct {
     pthread_t   th;
+    key_req_t  *k;                  /* its stream's requests (busy while it runs), or NULL */
     int         up;                 /* a thread to join */
     atomic_int  done;               /* it has finished: rc is set */
     int         rc;                 /* what fn returned */
@@ -144,8 +158,8 @@ typedef struct {
     void       *arg;
 } key_job_t;
 
-/* Start fn(arg, &j->quit) unless one is still running. 0 started, 1 one
- * runs still, -1 no thread. *last (may be NULL) is the result of the one
+/* Start fn(arg, &j->quit) unless one is still running (j->k busy until it
+ * ends). 0 started, 1 one runs still, -1 no thread. *last (may be NULL) is the result of the one
  * before, when it finished since the last call (else unchanged). */
 int  key_job_start(key_job_t *j, int (*fn)(void *, const volatile int *), void *arg, int *last);
 /* The result of a finished one not taken yet: 1 with *rc, else 0. */

@@ -65,9 +65,11 @@ typedef struct {
     /* Optional: ask the camera for a keyframe of this stream now
      * (key_req.h), between two polls on the session's thread, when
      * key_req_due says so. Never blocks long (a call over HTTP goes to a
-     * thread of its own). 0 asked (the keyframe is the answer), -1 the
-     * camera cannot (not asked again on this connection; the driver says
-     * why once). A driver that learns later that the camera cannot (its
+     * thread of its own, an answer is read by the poll). 0 asked (the
+     * keyframe is the answer), 1 not sent this time (a request still out,
+     * nothing to name yet, the send failed: neither counted nor
+     * forgotten), -1 the camera cannot (not asked again on this
+     * connection; the driver says why once). A driver that learns later that the camera cannot (its
      * refusal) calls key_req_refused on s->key itself. Without it a
      * stream is never asked. */
     int  (*keyframe)(source_t *s);

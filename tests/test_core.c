@@ -1500,6 +1500,28 @@ static void test_key_req(void)
     key_req_want(&k);
     CHECK(key_req_due(&k, 5000) == 0 && k.off == KEY_UNSUPPORTED, "key: a camera that cannot is not asked");
 
+    /* A request that did not go (a job busy, no SSRC yet, a failed send)
+     * is neither counted nor forgotten. */
+    key_req_reset(&k);
+    for (int i = 0; i < 3 * KEY_PER_MIN; ++i) {
+        key_req_want(&k);
+        CHECK(key_req_due(&k, 10000 + i * KEY_MIN_MS) == 1, "key: due");
+        key_req_unsent(&k);
+    }
+    CHECK(atomic_load(&k.want) && !k.pending && k.win_n == 0 && k.off == KEY_ON,
+          "key: unsent requests: wanted still, none counted, no strike");
+    /* A job's slow calls (an ONVIF lookup) are not the camera ignoring
+     * it: the answer's time starts when the job has finished. */
+    key_req_reset(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 100000) == 1, "key: asked through a job");
+    atomic_store(&k.busy, 1);
+    for (int64_t t = 100000; t < 100000 + 4 * KEY_ANSWER_MS * KEY_IGNORED_N; t += 100) key_req_due(&k, t);
+    CHECK(k.pending && k.unanswered == 0 && k.off == KEY_ON, "key: a busy job: no strike while it runs");
+    atomic_store(&k.busy, 0);
+    int64_t done = 100000 + 4 * KEY_ANSWER_MS * KEY_IGNORED_N;
+    CHECK(key_req_seen(&k, done + 120) == 120 + 100, "key: its keyframe timed from the job's end");
+
     /* The SDP's feedback for the video's payload type. */
     CHECK(key_sdp_fb("a=rtcp-fb:96 nack pli\r", 96) == KEY_FB_PLI, "sdp fb: pli");
     CHECK(key_sdp_fb("a=rtcp-fb:96 ccm fir", 96) == KEY_FB_FIR, "sdp fb: fir");

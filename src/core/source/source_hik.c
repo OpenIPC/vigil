@@ -208,6 +208,8 @@ static int hik_open(source_t *s)
     hik_src_t *h = s->priv;
     int rc = WITH_RTSP(s, h, source_rtsp_ops.open(s));
     s->key_how = "ISAPI requestKeyFrame";
+    h->k_off = 0;                   /* asked again on each connection */
+    h->kjob.k = &s->key;
     if (rc == 0 && !h->th_up) {
         h->quit = 0;
         h->synced_at = 0;
@@ -252,7 +254,7 @@ static int hik_keyframe(source_t *s)
     if (key_job_result(&h->kjob, &last) && last > 0) h->k_off = 1;
     if (h->k_off) return -1;
     h->s = s;
-    return key_job_start(&h->kjob, key_job, h, NULL) < 0 ? -1 : 0;
+    return key_job_start(&h->kjob, key_job, h, NULL);
 }
 
 static void hik_close(source_t *s)

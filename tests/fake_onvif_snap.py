@@ -5,17 +5,25 @@ GetSnapshotUri and the JPEG behind it, and a plain snapshot URL.
 
     fake_onvif_snap.py [--host 127.0.0.1] [--port 8899] [--user admin]
                        [--password ''] [--snapshot FILE] [--no-snapshot-uri]
-                       [--advertise HOST:PORT]
+                       [--advertise HOST:PORT] [--media2-sync]
+                       [--uri TOKEN=PATH ...]
 
 Over HTTP:
   POST /onvif/device_service  GetSystemDateAndTime (no login), GetCapabilities
-                              (Media: XAddr /onvif/media_service)
-  POST /onvif/media_service   SetSynchronizationPoint (said, nothing else done),
+                              (Media: XAddr /onvif/media_service), GetServices
+                              (Media, and Media2 at /onvif/media2_service with
+                              --media2-sync)
+  POST /onvif/media_service   SetSynchronizationPoint (said, nothing else done;
+                              ActionNotSupported with --media2-sync, which
+                              takes it in Media2 only), GetStreamUri (a
+                              profile's rtsp:// path from --uri, else
+                              ActionNotSupported),
                               GetProfiles (main, sub), GetSnapshotUri: an
                               address with an escaped "&" (XM's style:
                               /webcapture.jpg?command=snap&channel=1), or the
                               ONVIF fault ActionNotSupported with
                               --no-snapshot-uri
+  POST /onvif/media2_service  GetProfiles, SetSynchronizationPoint (--media2-sync)
 SOAP calls carry a checked WS-UsernameToken (as fake_onvif_events.py's).
   GET /webcapture.jpg         the JPEG, behind HTTP Digest (MD5, qop auth)
   GET /cgi-bin/snapshot.cgi   the JPEG, behind HTTP Basic
@@ -117,6 +125,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>"
                                    "%s/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities>"
                                    "</tds:GetCapabilitiesResponse>" % base)
+        if self.path == "/onvif/device_service" and op == "GetServices":
+            svc = ("<tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace>"
+                   "<tds:XAddr>%s/onvif/media_service</tds:XAddr></tds:Service>" % base)
+            if a.media2_sync:
+                svc += ("<tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace>"
+                        "<tds:XAddr>%s/onvif/media2_service</tds:XAddr></tds:Service>" % base)
+            return self.reply(200, "<tds:GetServicesResponse>%s</tds:GetServicesResponse>" % svc)
+        if self.path == "/onvif/media_service" and op == "GetStreamUri":
+            path = dict(u.split("=", 1) for u in a.uri).get(xml_text(body, "ProfileToken"))
+            if not path:
+                return self.fault("ter:ActionNotSupported", "no stream URIs", status=500)
+            return self.reply(200, "<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://%s:554%s</tt:Uri>"
+                                   "</trt:MediaUri></trt:GetStreamUriResponse>" % (a.host, path))
+        if self.path == "/onvif/media2_service" and a.media2_sync and op == "GetProfiles":
+            return self.reply(200, '<tr2:GetProfilesResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl">'
+                                   '<tr2:Profiles token="Profile_main" fixed="true"><tr2:Name>main</tr2:Name>'
+                                   '</tr2:Profiles><tr2:Profiles token="Profile_sub"><tr2:Name>sub</tr2:Name>'
+                                   '</tr2:Profiles></tr2:GetProfilesResponse>')
+        if self.path == "/onvif/media2_service" and a.media2_sync and op == "SetSynchronizationPoint":
+            log("SetSynchronizationPoint", xml_text(body, "ProfileToken"), "(media2)")
+            return self.reply(200, '<tr2:SetSynchronizationPointResponse '
+                                   'xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"/>')
         if self.path == "/onvif/media_service" and op == "GetProfiles":
             return self.reply(200, '<trt:GetProfilesResponse><trt:Profiles token="Profile_main" fixed="true">'
                                    '<tt:Name>main</tt:Name></trt:Profiles><trt:Profiles token="Profile_sub">'
@@ -133,6 +163,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "<tt:Timeout>PT0S</tt:Timeout></trt:MediaUri></trt:GetSnapshotUriResponse>"
                               % base)
         if self.path == "/onvif/media_service" and op == "SetSynchronizationPoint":
+            if a.media2_sync:
+                return self.fault("ter:ActionNotSupported", "in Media2", status=500)
             log("SetSynchronizationPoint", xml_text(body, "ProfileToken"))
             if xml_text(body, "ProfileToken") not in ("Profile_main", "Profile_sub"):
                 return self.fault("ter:InvalidArgVal", "no such profile")
@@ -190,6 +222,8 @@ def main():
     ap.add_argument("--snapshot", default=os.path.join(HERE, "data", "snapshot_640x360.jpg"))
     ap.add_argument("--no-snapshot-uri", action="store_true")
     ap.add_argument("--advertise", default="")
+    ap.add_argument("--media2-sync", action="store_true")
+    ap.add_argument("--uri", action="append", default=[])
     args = ap.parse_args()
     srv = Server((args.host, args.port), Handler)
     srv.args = args

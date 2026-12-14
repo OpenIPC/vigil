@@ -30,7 +30,12 @@ void key_req_want(key_req_t *k) { atomic_store(&k->want, 1); }
 /* The pending request has had its time: it went unanswered. */
 static int expire(key_req_t *k, int64_t now_ms)
 {
-    if (!k->pending || now_ms - k->sent_ms < KEY_ANSWER_MS) return 0;
+    if (!k->pending) return 0;
+    if (atomic_load(&k->busy)) {    /* not gone yet: its time starts when it has */
+        k->sent_ms = now_ms;
+        return 0;
+    }
+    if (now_ms - k->sent_ms < KEY_ANSWER_MS) return 0;
     k->pending = 0;
     if (++k->unanswered < KEY_IGNORED_N || k->off != KEY_ON) return 0;
     k->off = KEY_IGNORED;
@@ -78,6 +83,14 @@ long key_req_seen(key_req_t *k, int64_t now_ms)
     k->pending = 0;
     k->unanswered = 0;
     return ms;
+}
+
+void key_req_unsent(key_req_t *k)
+{
+    if (!k->pending) return;
+    k->pending = 0;
+    if (k->win_n > 0) --k->win_n;
+    atomic_store(&k->want, 1);      /* sent_ms stays: tried again a second later */
 }
 
 void key_req_refused(key_req_t *k)
@@ -201,11 +214,47 @@ static int service_of(const char *xml, size_t len, const char *el, const char *n
     return -1;
 }
 
-/* Stream `sub` of device channel `channel` in a GetProfiles answer. */
-static int profile_of(const char *xml, size_t len, int channel, int sub, char *tok, size_t cap)
+/* The path of profile `tok`'s RTSP URI (GetStreamUri), "" when it gives
+ * none. */
+static void uri_path(disc_onvif_t *svc, int m2, const char *tok, char *path, size_t pcap, char *err, size_t cap)
+{
+    char te[160], body[512], uri[512];
+    disc_http_t r;
+    path[0] = 0;
+    onvif_xml_escape(tok, te, sizeof te);
+    if (m2)
+        snprintf(body, sizeof body, "<tr2:GetStreamUri " TR2 "><tr2:Protocol>RTSP</tr2:Protocol>"
+                 "<tr2:ProfileToken>%s</tr2:ProfileToken></tr2:GetStreamUri>", te);
+    else
+        snprintf(body, sizeof body, "<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream>"
+                 "<tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup>"
+                 "<trt:ProfileToken>%s</trt:ProfileToken></trt:GetStreamUri>", te);
+    if (disc_onvif_call(svc, NULL, NULL, body, ONVIF_MS, &r, "GetStreamUri", err, cap) != DISC_OK) return;
+    int got = disc_xml_text(r.body, r.len, "Uri", uri, sizeof uri, NULL) == 0;
+    free(r.body);
+    cam_addr_t u = { 0 };
+    char why[64];
+    if (got && cam_addr_from_url(uri, &u, why, sizeof why) == 0) snprintf(path, pcap, "%s", u.path);
+    cam_addr_wipe(&u);
+}
+
+/* The profile of device channel `channel` that streams `path` (the RTSP
+ * path played, which the camera's settings may have set to any of its
+ * streams); else its stream `sub`, the recorder's slot, as discovery
+ * names them (disc_onvif_stream_uris). 0, or -1 with none. */
+static int profile_of(disc_onvif_t *svc, int m2, const char *xml, size_t len, int channel, int sub, const char *path,
+                      char *tok, size_t cap, char *err, size_t ecap)
 {
     char mine[2][64];
     int n = disc_onvif_channel_profiles(xml, len, channel, mine, NULL);
+    for (int i = 0; path && path[0] && i < n; ++i) {
+        char p[160];
+        uri_path(svc, m2, mine[i], p, sizeof p, err, ecap);
+        if (p[0] && !strcmp(p, path)) {
+            snprintf(tok, cap, "%s", mine[i]);
+            return 0;
+        }
+    }
     if (n > sub) {
         snprintf(tok, cap, "%s", mine[sub]);
         return 0;
@@ -213,9 +262,12 @@ static int profile_of(const char *xml, size_t len, int channel, int sub, char *t
     return -1;
 }
 
-/* The way to the stream's SetSynchronizationPoint, from device service
- * `dev`: 0 found, 1 none, -1 failed. */
-static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, char *err, size_t cap)
+/* The ways to the stream's SetSynchronizationPoint, from device service
+ * `dev`, Media's first (the profiles that named the stream when it was
+ * found are Media's), then Media2's: 0 found, 1 none, -1 a call failed
+ * and none was found (tried again next time, not taken for "none"). */
+static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, const char *path, char *err,
+                      size_t cap)
 {
     disc_http_t r;
     char media[192] = "", media2[192] = "";
@@ -227,17 +279,18 @@ static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, c
         service_of(r.body, r.len, "Media", NULL, media, sizeof media);
         free(r.body);
     }
-    if (disc_onvif_call(dev, NULL, NULL,
-                        "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>",
-                        ONVIF_MS, &r, "GetServices", err, cap) == DISC_OK) {
+    disc_rc_t rs = disc_onvif_call(dev, NULL, NULL,
+                                   "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability>"
+                                   "</tds:GetServices>", ONVIF_MS, &r, "GetServices", err, cap);
+    if (rs == DISC_OK) {
         if (!media[0]) service_of(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
         service_of(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
         free(r.body);
     } else if (rc != DISC_OK) {
         return -1;
     }
-    /* Media first: the profiles that named the stream when it was found
-     * are Media's (disc_onvif_stream_uris). */
+    int failed = rs != DISC_OK && rs != DISC_EUNSUPPORTED;
+    o->n = 0;
     for (int m2 = 0; m2 < 2; ++m2) {
         const char *xa = m2 ? media2 : media;
         if (!xa[0]) continue;
@@ -249,17 +302,26 @@ static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, c
                              m2 ? "<tr2:GetProfiles " TR2 "><tr2:Type>All</tr2:Type></tr2:GetProfiles>"
                                 : "<trt:GetProfiles/>",
                              ONVIF_MS, &r, "GetProfiles", err, cap);
-        if (rc != DISC_OK) continue;
-        int ok = profile_of(r.body, r.len, channel, sub, o->token, sizeof o->token) == 0;
+        if (rc != DISC_OK) {
+            if (rc != DISC_EUNSUPPORTED) failed = 1;
+            continue;
+        }
+        int ok = profile_of(&svc, m2, r.body, r.len, channel, sub, path, o->way[o->n].token,
+                            sizeof o->way[0].token, err, cap) == 0;
         free(r.body);
         if (!ok) continue;
-        snprintf(o->xaddr, sizeof o->xaddr, "%s", xa);
-        o->media2 = m2;
+        snprintf(o->way[o->n].xaddr, sizeof o->way[0].xaddr, "%s", xa);
+        o->way[o->n].media2 = m2;
+        ++o->n;
+    }
+    if (o->n) {
+        o->cur = 0;
         o->clock_offset = dev->clock_offset;
         snprintf(o->reach, sizeof o->reach, "%s", dev->host);
         o->found = 1;
         return 0;
     }
+    if (failed) return -1;
     if (!media[0] && !media2[0]) snprintf(err, cap, "no ONVIF media service");
     else snprintf(err, cap, "no ONVIF profile for its %s stream", sub ? "sub" : "main");
     return 1;
@@ -275,7 +337,6 @@ int key_onvif_request(key_onvif_t *o, const cam_addr_t *a, int sub, const volati
         return 1;
     }
     int rc = -1;
-    disc_onvif_t svc;
     if (!o->found) {
         cam_addr_onvif_url(a, url, sizeof url);
         char cand[3][192];
@@ -300,35 +361,45 @@ int key_onvif_request(key_onvif_t *o, const cam_addr_t *a, int sub, const volati
             if (disc_onvif_init(&dev, cand[i], url[0] ? NULL : host, user, pass) < 0) continue;
             dev.stop = stop;
             disc_onvif_clock(&dev);
-            int f = onvif_find(o, &dev, a->channel, sub, err, cap);
+            int f = onvif_find(o, &dev, a->channel, sub, a->path, err, cap);
             if (f < 0) none = 0;    /* there, but it failed: try again next time */
             if (f == 0) break;
         }
         if (!o->found) {
-            if (none) o->found = -1;
+            if (none && !(stop && *stop)) o->found = -1;
             rc = none ? 1 : -1;
             goto out;
         }
     }
-    if (disc_onvif_init(&svc, o->xaddr, o->reach, user, pass) < 0) {
-        snprintf(err, cap, "bad media address");
-        goto out;
+    /* A service that does not have the call gives way to the other
+     * (a camera may list its profiles in Media and take the call only in
+     * Media2). */
+    while (o->cur < o->n && !(stop && *stop)) {
+        disc_onvif_t svc;
+        if (disc_onvif_init(&svc, o->way[o->cur].xaddr, o->reach, user, pass) < 0) {
+            snprintf(err, cap, "bad media address");
+            ++o->cur;
+            continue;
+        }
+        svc.clock_offset = o->clock_offset;
+        svc.stop = stop;
+        char body[320];
+        if (key_onvif_body(body, sizeof body, o->way[o->cur].media2, o->way[o->cur].token) < 0) {
+            snprintf(err, cap, "profile token too long");
+            ++o->cur;
+            continue;
+        }
+        disc_http_t r;
+        disc_rc_t d = disc_onvif_call(&svc, NULL, NULL, body, ONVIF_MS, &r, "SetSynchronizationPoint", err, cap);
+        if (d == DISC_OK) {
+            free(r.body);
+            rc = 0;
+            goto out;
+        }
+        if (d != DISC_EUNSUPPORTED) goto out;   /* rc -1: no answer, tried again next time */
+        ++o->cur;
     }
-    svc.clock_offset = o->clock_offset;
-    svc.stop = stop;
-    char body[320];
-    if (key_onvif_body(body, sizeof body, o->media2, o->token) < 0) {
-        snprintf(err, cap, "profile token too long");
-        o->found = -1;
-        rc = 1;
-        goto out;
-    }
-    disc_http_t r;
-    disc_rc_t d = disc_onvif_call(&svc, NULL, NULL, body, ONVIF_MS, &r, "SetSynchronizationPoint", err, cap);
-    if (d == DISC_OK) {
-        free(r.body);
-        rc = 0;
-    } else if (d == DISC_EUNSUPPORTED) {
+    if (o->cur >= o->n) {
         o->found = -1;
         rc = 1;
     }
@@ -343,6 +414,7 @@ static void *job_main(void *arg)
 {
     key_job_t *j = arg;
     j->rc = j->fn(j->arg, &j->quit);
+    if (j->k) atomic_store(&j->k->busy, 0);
     atomic_store(&j->done, 1);
     return NULL;
 }
@@ -368,7 +440,11 @@ int key_job_start(key_job_t *j, int (*fn)(void *, const volatile int *), void *a
     j->fn = fn;
     j->arg = arg;
     atomic_store(&j->done, 0);
-    if (pthread_create(&j->th, NULL, job_main, j) != 0) return -1;
+    if (j->k) atomic_store(&j->k->busy, 1);
+    if (pthread_create(&j->th, NULL, job_main, j) != 0) {
+        if (j->k) atomic_store(&j->k->busy, 0);
+        return -1;
+    }
     j->up = 1;
     return 0;
 }
@@ -378,6 +454,7 @@ void key_job_stop(key_job_t *j)
     if (!j->up) return;
     j->quit = 1;
     pthread_join(j->th, NULL);
+    if (j->k) atomic_store(&j->k->busy, 0);
     j->up = 0;
     atomic_store(&j->done, 0);
 }

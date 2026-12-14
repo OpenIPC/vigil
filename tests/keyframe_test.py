@@ -18,7 +18,8 @@ mid-GOP, behind a vigild whose NETIP server is on:
 An RTSP camera (fake_rtsp.py) joined mid-GOP: asked with RTCP PLI or FIR
 when its SDP offers them, else ONVIF's SetSynchronizationPoint of its
 profile (fake_onvif_snap.py, which never makes the keyframe: three
-requests, then none).
+requests, then none); in Media2 when Media does not take the call; the
+profile whose stream URI is the path played.
 --measure prints the time from a client's start to its first I-frame, with
 the camera answering and ignoring (the latter is how vigild behaved before
 it asked).
@@ -162,7 +163,7 @@ def case_refuse(vigild, clip, tmp, procs, measure):
     check(said and n == [1, 1], "a camera that refuses: asked once a stream (%s), said" % n)
 
 
-def rtsp_cam(vigild, clip, tmp, procs, mode, fake_args, onvif=False):
+def rtsp_cam(vigild, clip, tmp, procs, mode, fake_args, onvif=False, onvif_args=()):
     cam, api_port = free_port(), free_port()
     srv = os.path.join(tmp, "rtsp-%s.log" % mode)
     procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "fake_rtsp.py"), clip, "--port", str(cam),
@@ -173,7 +174,7 @@ def rtsp_cam(vigild, clip, tmp, procs, mode, fake_args, onvif=False):
     if onvif:
         op = free_port()
         procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_snap.py"), "--port", str(op),
-                                       "--user", "admin", "--password", "cam"],
+                                       "--user", "admin", "--password", "cam"] + list(onvif_args),
                                       stdout=open(onvif_log, "w"), stderr=subprocess.STDOUT))
         extra = "    onvif_port: %d\n    onvif_path: /onvif/device_service\n" % op
     cfg = os.path.join(tmp, "%s.yaml" % mode)
@@ -209,10 +210,33 @@ def case_rtsp_onvif(vigild, clip, tmp, procs, measure):
         check("PLI" not in f.read(), "... and no RTCP feedback the SDP does not offer")
 
 
+def case_rtsp_onvif_media2(vigild, clip, tmp, procs, measure):
+    log, _, onvif = rtsp_cam(vigild, clip, tmp, procs, "rtsp-media2", [], onvif=True, onvif_args=["--media2-sync"])
+    said = wait_for(log, r"CAM1 127\.0\.0\.1: no keyframe came for 3 requests in a row", 15)
+    asked = wait_for(onvif, r"SetSynchronizationPoint (\S+) \(media2\)", 1)
+    with open(onvif) as f:
+        media1 = f.read().count("/onvif/media_service SetSynchronizationPoint")
+    check(said and asked == ["Profile_main"] * IGNORED_N and media1 == 1,
+          "a camera whose Media lists the profiles but takes SetSynchronizationPoint only in Media2: Media "
+          "tried once (%d), then Media2 (%s)" % (media1, asked))
+
+
+def case_rtsp_onvif_uri(vigild, clip, tmp, procs, measure):
+    # The camera's main slot set to its second stream's path: the profile
+    # whose GetStreamUri is that path is asked, not the slot's.
+    log, _, onvif = rtsp_cam(vigild, clip, tmp, procs, "rtsp-uri", [], onvif=True,
+                             onvif_args=["--uri", "Profile_main=/main", "--uri", "Profile_sub=/live"])
+    said = wait_for(log, r"CAM1 127\.0\.0\.1: no keyframe came for 3 requests in a row", 15)
+    asked = wait_for(onvif, r"SetSynchronizationPoint (\S+)", 1)
+    check(said and asked == ["Profile_sub"] * IGNORED_N,
+          "the stream played is the camera's second: its profile asked, by its stream URI (%s)" % asked)
+
+
 def main():
     vigild, clip = sys.argv[1:3]
     measure = "--measure" in sys.argv
-    for case in (case_answer, case_ignore, case_refuse, case_rtsp_pli, case_rtsp_onvif):
+    for case in (case_answer, case_ignore, case_refuse, case_rtsp_pli, case_rtsp_onvif, case_rtsp_onvif_media2,
+                 case_rtsp_onvif_uri):
         tmp = tempfile.mkdtemp(prefix="vigil-key-", dir=os.getcwd())
         procs = []
         n = len(failures)

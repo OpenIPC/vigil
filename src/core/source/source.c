@@ -64,7 +64,10 @@ int source_title(const cam_addr_t *a, char *out, size_t cap, const volatile int 
 int source_keyframe_tick(source_t *s, int64_t now_ms)
 {
     int due = key_req_due(&s->key, now_ms);
-    if (due == 1 && (!s->ops->keyframe || s->ops->keyframe(s) < 0)) key_req_refused(&s->key);
+    if (due != 1) return due;
+    int rc = s->ops->keyframe ? s->ops->keyframe(s) : -1;
+    if (rc < 0) key_req_refused(&s->key);
+    else if (rc > 0) key_req_unsent(&s->key);
     return due;
 }
 

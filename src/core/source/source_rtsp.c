@@ -153,6 +153,11 @@ static int rtsp_src_open(source_t *s)
     r->depay_up = 1;
     r->last_ka = time(NULL);
     r->media_ssrc = 0;
+    /* Asked again on each connection: a refusal, or no ONVIF found, may
+     * have been a camera still starting (the way found is kept). */
+    r->onvif_off = 0;
+    if (r->onvif.found < 0) r->onvif.found = 0;
+    r->job.k = &s->key;
     s->key_how = r->rtsp.fb & KEY_FB_FIR ? "RTCP FIR" : r->rtsp.fb ? "RTCP PLI" : "ONVIF SetSynchronizationPoint";
 
     if (s->audio) {
@@ -276,16 +281,15 @@ static int rtsp_src_keyframe(source_t *s)
     if (r->rtsp.fb) {
         uint8_t pkt[32];
         size_t n = key_rtcp(pkt, sizeof pkt, r->rtsp.fb, r->ssrc, r->media_ssrc, r->fir_seq++);
-        if (!n || !r->media_ssrc) return 0;     /* no packet yet to name: next time */
-        rtsp_send_interleaved(&r->rtsp, r->rtsp.rtp_channel + 1, pkt, n);
-        return 0;
+        if (!n || !r->media_ssrc) return 1;     /* no packet yet to name: next time */
+        return rtsp_send_interleaved(&r->rtsp, r->rtsp.rtp_channel + 1, pkt, n) < 0 ? 1 : 0;
     }
     /* The last one's answer first: a camera without the call is not
      * asked again (r->onvif is the job's while one runs). */
     int last;
     if (key_job_result(&r->job, &last) && last > 0) r->onvif_off = 1;
     if (r->onvif_off) return -1;
-    return key_job_start(&r->job, onvif_job, r, NULL) < 0 ? -1 : 0;
+    return key_job_start(&r->job, onvif_job, r, NULL);
 }
 
 static void rtsp_src_close(source_t *s)

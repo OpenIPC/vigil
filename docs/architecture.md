@@ -215,13 +215,15 @@ protocol:
 | Camera | How it is asked |
 |---|---|
 | NETIP | msgid 1562 (XM's `OPForceIframe`) on the stream's connection, the channel in header byte 12 and the stream (0 main, 1 extra) in byte 13, answered 1563 `Ret` 100; another `Ret` and it is not asked again on that connection |
-| RTSP | RTCP feedback when the SDP offers it for the video (`a=rtcp-fb: ... ccm fir`, else `nack pli`; RFC 5104, 4585), after an empty receiver report on the interleaved RTCP channel; otherwise ONVIF's `SetSynchronizationPoint` of the stream's profile (Media, else Media2; the device service found as for snapshots), on a thread of its own |
-| Dahua | JSON-RPC `devVideoEncode.factory.instance` `{channel, stream}` once a connection, then `devVideoEncode.setIFrame` on that object |
+| RTSP | RTCP feedback when the SDP offers it for the video (`a=rtcp-fb: ... ccm fir`, else `nack pli`; RFC 5104, 4585), after an empty receiver report on the interleaved RTCP channel; otherwise ONVIF's `SetSynchronizationPoint` of the stream's profile (the one whose `GetStreamUri` is the path played, else the slot's; Media, and Media2 where Media does not take the call; the device service found as for snapshots), on a thread of its own |
+| Dahua | JSON-RPC `devVideoEncode.factory.instance` `{channel, stream}` once a connection, then `devVideoEncode.setIFrame` on that object; their answers read by the poll, never waited for |
 | Hikvision | ISAPI `PUT /ISAPI/Streaming/channels/<id>/requestKeyFrame`, on a thread of its own ([hikvision.md](hikvision.md)) |
 | `capture:N` | the platform's encoder (`hal_cap_force_idr`: HiSilicon `HI_MPI_VENC_RequestIDR` with `bInstant`, `RequestIDRInst` on Hi3520DV200's MPP, Novatek `HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME`; nothing where the platform has no encoder of its own) |
 
 The requests are bounded per stream whoever wants them: one a second at
-most, twelve a minute; each waits 1.5 s for its keyframe before the next.
+most, twelve a minute; each waits 1.5 s for its keyframe before the next
+(from when it has gone: an HTTP request's lookup is not counted; one that
+could not go is neither counted nor forgotten).
 A camera that lets three in a row go unanswered, or says it cannot, is
 not asked again on that connection (said once in the log), and the
 stream goes on as before. Each answered one is logged with its delay
