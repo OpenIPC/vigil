@@ -1836,13 +1836,22 @@ static void write_file(const char *path, const char *text)
     fclose(f);
 }
 
-/* A file whole, up to 256 KiB (docs/vigil.example.yaml is past 64) */
+/* A file whole (docs/vigil.example.yaml is past 64 KiB) */
 static char *read_file(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return NULL;
-    char *b = calloc(1, 262144);
-    if (b && fread(b, 1, 262143, f)) {}
+    size_t cap = 65536, n = 0;
+    char *b = calloc(1, cap);
+    while (b) {
+        n += fread(b + n, 1, cap - 1 - n, f);
+        if (n < cap - 1 || feof(f)) break;
+        char *nb = realloc(b, cap * 2);   /* docs/vigil.example.yaml is past 64 KiB */
+        if (!nb) { free(b); b = NULL; break; }
+        b = nb;
+        memset(b + cap, 0, cap);
+        cap *= 2;
+    }
     fclose(f);
     return b;
 }

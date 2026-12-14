@@ -396,7 +396,7 @@ composite DAC. `nvt_tv.c` mirrors the HDMI/VGA screen onto it, as the
 stock Apps do: LCD310 writes its desktop back, scaled by its second output
 scaler to 720x576 (PAL) or 720x480 (NTSC), into a ring of three 4:2:2
 buffers, and LCD210's video plane follows the ring (`SET_WBADDR_EX` on both
-controllers). `display.tv_standard` (off, pal: the default, ntsc) and
+controllers). `display.tv_standard` (off: the default, pal, ntsc) and
 `display.tv_margin` (the write-back's own margins, black round the picture)
 are on Display > Output where the board has the controller and the memory:
 about 4.5 MB of HDAL's user pool (the ring and LCD210's planes), set aside
@@ -405,6 +405,13 @@ at start from what the other pools leave, as detection's is.
 The zero channel's write-back jobs borrow the same write-back; the driver
 puts the ring back after each, so the TV may stutter while a browser
 watches the zero channel.
+
+TV out is off by default. On NA51103 (an NBD80N36RA-KL-V3, NT98332) the VGA
+DAC loses the picture while LCD310's second output scaler runs: with the
+TV copy on, VGA shows one flat level (the sync stays) and comes back as soon
+as the copy stops; the zero channel's write-back jobs blank it the same way
+while they run. HDMI is not affected. Choosing PAL or NTSC on such a board
+gives the TV the picture and takes it from VGA.
 
 On NA51068 (an AHB8008R-LME-NVT, NT98321) the TV shows the screen, VGA
 beside it: checked with the box's CVBS out looped back to its BNC 1, CAM1

@@ -1026,7 +1026,7 @@ the screen keeps its 1280x720 coordinates (mouse, layout, the zero
 channel's picture, which stays the whole screen). A slider is put in force
 while it is dragged and saved when it is let go (from the keyboard, at each
 step). **TV out (CVBS)**, on a board with a composite output
-(`hal_caps()->tv_out`): *Standard* Off, PAL (the default) or NTSC
+(`hal_caps()->tv_out`): *Standard* Off (the default), PAL or NTSC
 (`display.tv_standard`), and a *Margin* slider 0..10 % (`display.tv_margin`):
 the TV shows the HDMI/VGA picture, menus and all, scaled to 720x576 or
 720x480, the margin black round it; both in force at once and saved as
