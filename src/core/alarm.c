@@ -812,6 +812,8 @@ static void on_plate(void *user, const plate_t *p)
     if (p->src == PLATE_SRC_RECORDER)
         alarm_report_at(ALARM_SRC_REC_PLATE, p->ch, ALARM_ORIG_CAMERA, ALARM_PULSE, p->text,
                         (time_t)(p->time_us / 1000000));
+    /* the camera's read of it raised Listed plate's already */
+    if (p->again) return;
     pthread_mutex_lock(&g_lock);
     int listed = plate_listed(p->text, g_set.plates);
     pthread_mutex_unlock(&g_lock);

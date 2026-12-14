@@ -915,7 +915,7 @@ static void on_event(void *user, const cam_event_t *ev)
 static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
-    if (p->ch < 0 || p->ch >= CHANNEL_MAX) return;
+    if (p->ch < 0 || p->ch >= CHANNEL_MAX || p->again) return;
     if (!(rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI)) return;
     pthread_mutex_lock(&W.lock);
     if (W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));

@@ -2639,7 +2639,7 @@ static void on_cam_event(void *user, const cam_event_t *ev)
 static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
-    if (p->unconfirmed || p->ch < 0 || p->ch >= channels_count()) return;
+    if (p->unconfirmed || p->again || p->ch < 0 || p->ch >= channels_count()) return;
     time_t t = (time_t)(p->time_us / 1000000u);
     atomic_store(&g_plates_seen, 1);
     pthread_mutex_lock(&g_lock);

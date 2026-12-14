@@ -63,6 +63,10 @@ typedef struct plate {
      * and shown, marked; it raises no plate alarm (alarm.c), since a guess
      * can match a listed plate the vehicle does not have. */
     int         unconfirmed;
+    /* The recorder's own read of a plate a camera reported already, within
+     * the same event (plate_dedup's 2): told for the recorder's rule
+     * (rec_plate) alone, every other subscriber passes it over. */
+    int         again;
 } plate_t;
 
 /* ---- the text (pure) -------------------------------------------------------- */
@@ -93,6 +97,7 @@ typedef struct {
         char     norm[PLATE_TEXT * 2];
         uint64_t last_us;
         int      unconfirmed;   /* seen only as the camera's guess so far */
+        int      rec_told;      /* a confirmed read of the recorder's own told in this event */
     } seen[PLATE_SEEN_MAX];
     int n;
 } plate_dedup_t;
@@ -101,7 +106,9 @@ typedef struct {
  * the one seen last within PLATE_SAME_S (its time remembered as the
  * latest sighting either way). A confirmed read of a plate seen so far only
  * as an unconfirmed guess is a new event: it is the one the alarm rules
- * wait for. */
+ * wait for. 2: the same event, but the recorder's first confirmed read of
+ * a plate a camera reported (PLATE_SRC_RECORDER): its own rule fires on
+ * every plate it reads, whoever read it first. */
 int plate_dedup(plate_dedup_t *d, const plate_t *p);
 
 /* ---- the hub ----------------------------------------------------------------- */

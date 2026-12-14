@@ -5119,6 +5119,26 @@ static void test_plate_dedup(void)
     p.time_us += 1000000;
     CHECK(plate_dedup(&d, &p) == 0, "dedup: nor a guess after it");
     p.unconfirmed = 0;
+    /* The camera read it first: the recorder's own confirmed read is still
+     * told to its rule (rec_plate), once; its guess is not. */
+    p.src = PLATE_SRC_RECORDER;
+    p.unconfirmed = 1;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the recorder's guess of a plate the camera read is not news");
+    p.unconfirmed = 0;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 2, "dedup: the recorder's read of a plate the camera read is for its rule");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: the recorder's read again is not");
+    p.src = PLATE_SRC_NETIP;
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: nor the camera's after it");
+    snprintf(p.text, sizeof p.text, "Y111YY");
+    p.src = PLATE_SRC_RECORDER;
+    CHECK(plate_dedup(&d, &p) == 1, "dedup: a plate the recorder reads first is a new event");
+    p.time_us += 1000000;
+    CHECK(plate_dedup(&d, &p) == 0, "dedup: and its read again is not news for its rule");
+    p.src = PLATE_SRC_ONVIF;
     /* Full: the plate seen longest ago makes room. */
     for (int i = 0; i < PLATE_SEEN_MAX + 4; ++i) {
         snprintf(p.text, sizeof p.text, "X%03d", i);
@@ -5139,6 +5159,10 @@ static void test_plate_dedup(void)
           "hub: told, its text cleaned, conf capped, the time now");
     snprintf(q.text, sizeof q.text, "A123BC77");
     CHECK(plate_report(&q) == 0 && g_pl.n == 1, "hub: the same plate again: not told");
+    q.src = PLATE_SRC_RECORDER;
+    CHECK(plate_report(&q) == 1 && g_pl.n == 2 && g_pl.last.again && g_pl.last.src == PLATE_SRC_RECORDER,
+          "hub: the recorder's read of it: told again, marked, for the recorder's rule");
+    q.src = PLATE_SRC_ONVIF;
     event_t ev;
     int got = 0;
     while (events_next(&cur, &ev))
