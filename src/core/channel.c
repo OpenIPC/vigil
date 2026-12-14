@@ -73,7 +73,7 @@
 #define PATH_MAX_WHY       400      /* a reason, with a path in it, for the log */
 /* The most a session's GOP cache may hold: a sub-stream's GOP is far
  * smaller, a 4 MP main stream's at 4 Mbit/s and 4 s about 2 MiB. All of
- * them together: GOP_CACHE_BUDGET. */
+ * them together: gop_cache_budget() (mem_budget.h). */
 #define GOP_SUB_MAX        (1u << 20)
 #define GOP_MAIN_MAX       (4u << 20)
 /* A sub-stream waits this long for its main stream's first SPS before its

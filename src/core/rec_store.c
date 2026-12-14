@@ -19,6 +19,7 @@
 #include "channel.h"
 #include "events.h"
 #include "log.h"
+#include "mem_budget.h"
 #include "plate.h"
 #include "rec_place.h"
 #include "rec_pre.h"
@@ -145,8 +146,9 @@ static void start_qmax(tgt_t *t)
     for (int l = 0; l < LANES; ++l)
         for (int c = 0; c < REC_CAMS; ++c)
             for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
-    uint32_t q = streams > REC_QUEUE_START_MAX >> 20 ? REC_QUEUE_START_MAX : streams << 20;
-    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q;
+    size_t most = mem_budget()->queue_start, q = (size_t)streams << 20;
+    if (q > most) q = most;
+    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : (uint32_t)q;
 }
 
 static void init_once(void)
@@ -167,7 +169,7 @@ static void init_once(void)
         t->move_to = -1;
         g.members[i] = &t->pool;
     }
-    rec_pre_init(&g.pre, 0, REC_PRE_BUDGET);
+    rec_pre_init(&g.pre, 0, mem_budget()->pre);
     rec_pool_init(&g.view);
     g.view.members = g.members;
     g.view.n_members = REC_TARGETS;
@@ -562,7 +564,7 @@ static qitem_t *pre_copy(const qitem_t *it)
  * before it) onto one lane: its target's queue, a target chosen at a
  * keyframe when it has none, as lane_put does. Outside the live limit
  * (it is not in qbytes, a flush never makes the live AUs drop) but
- * within REC_QUEUE_MAX per target until the writer takes it: over it,
+ * within mem_budget()->queue per target until the writer takes it: over it,
  * the stream drops to its next keyframe. Takes `it`. Under qmu. */
 static void pre_lane(int lane, int cam, int stream, qitem_t *it)
 {
@@ -596,7 +598,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->af ? it->af->len : it->au.len;
-    if ((ss->drop && (it->af || !key)) || t->qpre + out > REC_QUEUE_MAX) {
+    if ((ss->drop && (it->af || !key)) || t->qpre + out > mem_budget()->queue) {
         if (!it->af) {
             ss->drop = 1;
             ss->gap = 1;
@@ -1362,8 +1364,8 @@ static void *writer_main(void *arg)
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
-                uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
-                t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
+                uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10, most = mem_budget()->queue;
+                t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > most ? (uint32_t)most : (uint32_t)q;
                 t->rated = 1;
             }
             rate_at = now;

@@ -79,6 +79,7 @@
 #include "discovery.h"
 #include "cam_addr.h"
 #include "log.h"
+#include "mem_budget.h"
 #include "logbook.h"
 #include "logs.h"
 #include "md5.h"
@@ -111,7 +112,6 @@
 #define STREAMS_MAX  16                 /* live streams at once */
 #define RING_MAIN    (1u << 20)         /* a main stream's queue: a 4 MP keyframe and more */
 #define RING_SUB     (256u << 10)
-#define RING_BUDGET  (6u << 20)         /* every queue together */
 #define CHUNK        8192               /* media bytes per message, as XM devices send */
 #define REQ_MAX      (32u << 10)        /* a request's body; XM's are 16 KiB at most */
 #define ALIVE_SECS   20                 /* the keepalive interval clients are given */
@@ -124,8 +124,8 @@
 #define TOLD_MAX     64
 #define ALARMS_Q     16                 /* AlarmInfo pushes waiting for a connection's thread */
 #define AIQ_MAX      8                  /* AI push records waiting for one (the oldest dropped) */
-#define AIQ_BYTES    (6u << 20)         /* ... their bytes at most, a connection */
-#define AIQ_ALL      (24u << 20)        /* ... and all connections' together: a recorder's RAM is small */
+#define AIQ_BYTES    (6u << 20)         /* ... their bytes at most, a connection; all
+                                         * connections' together: mem_budget()->netip_ai */
 #define AIQ_BURST    2                  /* records sent a turn of the connection's loop */
 #define AI_CHUNK     (32u << 10)        /* a record's bytes a 2064 message, the rest in the next */
 #define PTZ_HOLD     10000              /* ms a started PTZ move runs without its stop: XM's
@@ -506,11 +506,11 @@ static void on_audio(void *user, const vg_audio_t *a)
 }
 
 /* A claim takes its stream's queue out of the budget (under g_lock): 0,
- * or -1 when STREAMS_MAX streams or RING_BUDGET are taken. */
+ * or -1 when STREAMS_MAX streams or the queues' budget (mem_budget.h) are taken. */
 static int reserve(conn_t *c, int sub)
 {
     size_t cap = sub ? RING_SUB : RING_MAIN;
-    if (g_streams >= STREAMS_MAX || g_ring_used + cap > RING_BUDGET) return -1;
+    if (g_streams >= STREAMS_MAX || g_ring_used + cap > mem_budget()->netip_rings) return -1;
     ++g_streams;
     g_ring_used += cap;
     c->reserved = cap;
@@ -1849,9 +1849,9 @@ static void ai_enqueue(conn_t *c, const uint8_t *b, size_t n)
 {
     /* room: this connection's oldest go first; past what all may hold, the new one is not kept */
     int first = c->aq_sending ? 1 : 0;
-    while (c->aq_n > first && (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > AIQ_ALL))
+    while (c->aq_n > first && (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > mem_budget()->netip_ai))
         ai_unqueue(c, first);
-    if (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > AIQ_ALL) return;
+    if (c->aq_n == AIQ_MAX || c->aq_bytes + n > AIQ_BYTES || g_aq_all + n > mem_budget()->netip_ai) return;
     uint8_t *x = malloc(n);
     if (!x) return;
     memcpy(x, b, n);
@@ -2465,8 +2465,8 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         }
         pthread_mutex_unlock(&g_lock);
         if (full)
-            vg_log("netip server: %s: CAM%d %s refused: %d streams or %u KiB of queues at most", c->peer_s, ch + 1,
-                   sub ? "sub" : "main", STREAMS_MAX, RING_BUDGET >> 10);
+            vg_log("netip server: %s: CAM%d %s refused: %d streams or %zu KiB of queues at most", c->peer_s, ch + 1,
+                   sub ? "sub" : "main", STREAMS_MAX, mem_budget()->netip_rings >> 10);
         else if (ret != 100)
             vg_log("netip server: %s: claim of CAM%d %s refused (Ret %d)", c->peer_s, ch + 1, sub ? "sub" : "main", ret);
         if (reply_ret(c, h, "OPMonitor", ret) < 0) return -1;

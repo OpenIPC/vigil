@@ -47,11 +47,6 @@
 #include "rec_pool.h"
 #include "vg_types.h"
 
-/* All pre-buffers together (docs/recording.md "Pre and post": four 4 Mbit/s
- * main streams get 5 s and a 2 s GOP each; sixteen get about two seconds). */
-#ifndef REC_PRE_BUDGET
-#define REC_PRE_BUDGET (16u << 20)
-#endif
 #define REC_PRE_MAX_S  30
 /* The most keyframes a pre-buffer holds (30 s of 0.5 s GOPs and then some);
  * beyond it the oldest GOP goes, whatever pre_s says. */

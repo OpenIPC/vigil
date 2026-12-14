@@ -147,6 +147,7 @@ add_library(vigil_core STATIC
   src/core/logbook.c
   src/core/logs.c
   src/core/md5.c
+  src/core/mem_budget.c
   src/core/mp4.c
   src/core/nas_up.c
   src/core/net.c

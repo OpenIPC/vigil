@@ -8,7 +8,7 @@
  * owner lock of its own (rec_pool.h), and has a writer thread that does
  * every write to it: the camera sessions hand it their access units
  * through a bounded queue (a copy, never waiting on the disk; ~10 s at
- * the measured rate, at most REC_QUEUE_MAX), and a stream whose AUs do
+ * the measured rate, within a share of the board's RAM), and a stream whose AUs do
  * not fit drops to its next keyframe, the gap marked. A background
  * thread per target rebuilds a lost index and creates the chunk files
  * still wanted. A target is used only where rec_place.h allows, checked
@@ -40,11 +40,12 @@
 #include "rec_pool.h"
 #include "vg_types.h"
 
+/* A target's queue: ~10 s of what comes in, at least this and at most
+ * mem_budget()->queue (a share of the board's RAM, mem_budget.h); before
+ * its rate is known, a MiB a stream routed to it, up to
+ * mem_budget()->queue_start: every camera hands over the GOP it holds as
+ * it connects. */
 #define REC_QUEUE_MIN  (4u << 20)
-#define REC_QUEUE_MAX  (24u << 20)
-/* Before a target's rate is known: a MiB a stream routed to it, up to
- * this. Every camera hands over the GOP it holds as it connects. */
-#define REC_QUEUE_START_MAX (64u << 20)
 
 #define REC_TARGETS    8
 #define REC_GROUPS     8

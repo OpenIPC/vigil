@@ -1005,8 +1005,9 @@ Where the code settles what the design leaves open, or differs from it:
 - **Flush default**: from the mount (`nfs`, `cifs`, `smb3`... a share: 2 s)
   and the device's `/sys/class/block/*/queue/rotational` (`mmcblk*` and 0:
   flash, 5 s; else 2 s).
-- **Queue**: 10 s of what came in over the last 10 s, at least 4 and at
-  most 24 MiB.
+- **Queue**: 10 s of what came in over the last 10 s, at least 4 MiB and
+  at most a share of the board's RAM: 1/8 of `MemTotal`, 24 MiB at most
+  ([architecture.md](architecture.md#memory-budgets)).
 - **Times**: sample times are the camera's, anchored to the wall clock
   and anchored again when they are more than 2 s off it. Arrival-time
   timestamps (NETIP) jitter with the network; without B-frames they are
@@ -1207,7 +1208,7 @@ and alarm rows together, as it was. The recording reaches back
   span starts `pre_s` before the event and the chunk's timeline stays
   continuous and monotonic. What a flush adds to the queue does not count
   against the live AUs' limit (a flush never makes a stream drop), but is
-  bounded by `REC_QUEUE_MAX` until the writer takes it (a disk that does
+  bounded by the queue's most (its budget) until the writer takes it (a disk that does
   not keep up loses the buffer, not the live stream).
 - **Post**: after the camera's last event of a kind ends, that kind's
   rows go on recording `record.post_s` (default 10; `rec_sched_events`,
@@ -1233,8 +1234,10 @@ and alarm rows together, as it was. The recording reaches back
   is rewritten with the chunk and fragment it falls in and goes into that
   chunk's `vgix`. So an event's mark lies inside its span, after `pre_s`
   of video, in the log and in the chunk.
-- **Memory**: all buffers together within 16 MiB (`REC_PRE_BUDGET`), a cap
-  of their own beside the GOP caches' 24 MiB: a decoder's GOP (a live
+- **Memory**: all buffers together within a budget of their own, 1/16 of
+  the board's RAM and 16 MiB at most
+  ([architecture.md](architecture.md#memory-budgets)), beside the GOP
+  caches' (also 1/16, 24 MiB at most): a decoder's GOP (a live
   view's switch) and a buffer never take each other's room. Four 4 Mbit/s
   main streams with 2 s GOPs need about 14 MiB for 5 s; sixteen would need
   56 MiB. Over the cap the stream holding the most gives up its oldest GOP
@@ -1271,7 +1274,7 @@ and alarm rows together, as it was. The recording reaches back
   keyframe when it has none), and a copy onto its redundant group's when
   the camera has one; the pause and the break go to the targets the
   stream is on. What a flush queues on a target is outside that target's
-  live limit and within `REC_QUEUE_MAX` until its writer takes it; over
+  live limit and within the queue's most until its writer takes it; over
   that, the stream drops to its next keyframe there. A stream that moves
   to another target at a new chunk takes its flushed AUs with it. The
   queries merge the targets' event logs, and an event counts as recorded

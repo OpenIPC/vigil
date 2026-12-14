@@ -75,6 +75,7 @@
 #include "hi_mmz.h"
 #include "hi_pic.h"
 #include "nvt_ui_scale.h"
+#include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
@@ -1299,6 +1300,33 @@ static void test_ui_scale(void)
 
 }
 
+/* ---- memory budgets ----------------------------------------------------------- */
+
+static void test_mem_budget(void)
+{
+    const size_t M = 1u << 20;
+    mem_budget_t b;
+    mem_budget_for(0, &b);              /* not known: the most, the values before */
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
+              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, unknown RAM: the most");
+    /* an NT98321 (mem=0x8200000: MemTotal 123792 kB) */
+    unsigned long long nt321 = 123792ull << 10;
+    mem_budget_for(nt321, &b);
+    CHECK(b.gop == nt321 / 16 && b.pre == nt321 / 16 && b.queue == nt321 / 8 && b.queue_start == nt321 / 8 &&
+              b.netip_rings == nt321 / 32 && b.netip_ai == nt321 / 16,
+          "mem budget, 121 MiB: shares (gop %zu pre %zu queue %zu)", b.gop, b.pre, b.queue);
+    CHECK(b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai < 42 * M, "mem budget, 121 MiB: %zu at most",
+          b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai);
+    mem_budget_for(32ull * M, &b);      /* a small board: the floors */
+    CHECK(b.gop == 4 * M && b.pre == 4 * M && b.queue == 4 * M && b.queue_start == 4 * M &&
+              b.netip_rings == 5 * M / 4 && b.netip_ai == 4 * M, "mem budget, 32 MiB: the floors");
+    mem_budget_for(4096ull * M, &b);    /* a large one: the most */
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
+              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 4 GiB: the most");
+    /* unset: what the rest of the tests run with */
+    CHECK(mem_budget()->gop == 24 * M && gop_cache_budget() == 24 * M, "mem budget unset: the most");
+}
+
 /* ---- GOP cache ------------------------------------------------------------- */
 
 static vg_au_t gop_test_au(uint8_t *buf, size_t len, int n, int key)
@@ -1369,7 +1397,7 @@ static void test_gop_cache(void)
     gop_cache_free(&g);
     CHECK(gop_cache_add(&h, &au, 1) == GOP_KEPT, "the first freed: the second fits");
     gop_cache_free(&h);
-    gop_cache_set_budget(GOP_CACHE_BUDGET);
+    gop_cache_set_budget(0);
     CHECK(gop_cache_used() == 0, "all given back (%zu)", gop_cache_used());
 }
 
@@ -8557,6 +8585,7 @@ int main(int argc, char **argv)
     test_au_norm();
     test_nal_scan();
     test_ui_scale();
+    test_mem_budget();
     test_gop_cache();
     test_depay();
     test_rtsp_read();

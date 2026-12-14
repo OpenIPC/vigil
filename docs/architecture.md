@@ -185,7 +185,8 @@ decoder at its keyframe as before, and the other keeps feeding it until
 then, so the picture stays up through a switch; a channel that comes on
 screen full size, whose main stream's GOP was not kept, shows its
 sub-stream's meanwhile. A GOP may take 1 MiB (sub-stream) or 4 MiB (main
-stream), and all of them 24 MiB (`GOP_CACHE_BUDGET`): one that outgrows
+stream), and all of them a share of the board's RAM (24 MiB at most; see
+[Memory budgets](#memory-budgets)): one that outgrows
 either is dropped until the next keyframe, and a switch to it waits for
 that keyframe. A camera has at most two connections; full screen, the
 display and the recording share the main one. A view change never touches
@@ -348,7 +349,7 @@ stream, used as a ring, with an index of its own. `rec_store.c` runs it.
 The main session hands each access unit to `rec_store_put` after the
 schedule and the hold say it may: a copy, its NAL units given 4-byte
 lengths and its parameter sets put beside it, into a bounded queue (~10 s
-of what comes in, 4..24 MiB). The session thread never waits on the disk;
+of what comes in, from 4 MiB to a share of the RAM, 24 MiB at most). The session thread never waits on the disk;
 a stream whose AU does not fit drops to its next keyframe, the gap marked.
 One writer thread empties the queue into the pool (`rec_pool.c`): it maps
 the camera's timestamps onto the wall clock, cuts a fragment at each
@@ -668,6 +669,31 @@ struck through and cannot be chosen, its reason shown under it on hover
 and focus ("CAM2: analog input, no camera analytics"). The API gives each
 channel's `kind` and `caps` in `/api/v1/status`, which the web interface
 uses the same way (`VG.lacks`).
+
+## Memory budgets
+
+The buffers that grow with the cameras take a share of the RAM the
+board's Linux has (`MemTotal`), with the values vigil had before as the
+most (`src/core/mem_budget.h`; main reads `MemTotal` through `src/sys`
+and sets them once, before any camera or server starts, and logs them:
+"memory: 120 MiB; budgets: ..." on an NT98321):
+
+| Buffer | Share of MemTotal | At least | At most |
+|---|---|---|---|
+| GOP caches, all together (`gop_cache.h`) | 1/16 | 4 MiB | 24 MiB |
+| pre-record buffers, all together (`rec_pre.h`) | 1/16 | 4 MiB | 16 MiB |
+| a recording target's queue (`rec_store.h`; ~10 s of what comes in) | 1/8 | 4 MiB | 24 MiB |
+| the same before its rate is known (a MiB a stream routed to it) | 1/8 | 4 MiB | 64 MiB |
+| the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
+| the NETIP server's AI pictures waiting, together | 1/16 | 4 MiB | 24 MiB |
+
+A board whose Linux has 384 MiB or more gets the most of each. An
+NT98321 (121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8 and 7.5 MiB: about
+41 MiB at the most, where the fixed values added up to 94 to 134 MiB, more
+than its Linux has. What a smaller budget costs: a switch to a camera
+whose GOP did not fit waits for its next keyframe, the busiest cameras
+keep less than `pre_s` before an event, and a disk that stalls makes the
+streams drop to their next keyframe sooner.
 
 ## Threads
 

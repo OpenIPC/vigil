@@ -55,6 +55,7 @@
 #include "backup.h"
 #endif
 #include "cJSON.h"
+#include "mem_budget.h"
 #include "netip_srv.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -79,6 +80,7 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "sys_stat.h"
 #include "bak_rec.h"
 #include "mgmt_backup.h"
 #include "ptz.h"
@@ -1185,6 +1187,17 @@ int main(int argc, char **argv)
      * main loop until that turns. */
     int start_hb = health_add("start", HEALTH_START_MS);
     wdog_apply(cfg.watchdog.enabled, cfg.watchdog.timeout);
+
+    /* The buffers that grow with the cameras take a share of the board's
+     * RAM (mem_budget.h), set before any camera or server starts. */
+    sys_mem_t mem = { 0 };
+    if (sys_mem_read(&mem) < 0) vg_log("memory: MemTotal not read; the buffers' budgets at their most");
+    mem_budget_set(mem.total);
+    const mem_budget_t *mb = mem_budget();
+    vg_log("memory: %llu MiB; budgets: GOP caches %zu KiB, pre-record %zu KiB, a recording queue %zu KiB "
+           "(%zu before its rate), NETIP server queues %zu KiB and AI pictures %zu KiB",
+           mem.total >> 20, mb->gop >> 10, mb->pre >> 10, mb->queue >> 10, mb->queue_start >> 10,
+           mb->netip_rings >> 10, mb->netip_ai >> 10);
 
     tell_mode(&cfg);
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
