@@ -1040,9 +1040,10 @@ display:
   hdmi_mute: false
   # TV out (CVBS): The board's composite (CVBS) output, where it has one: the
   # same picture as HDMI and VGA, menus and all, scaled to the TV. pal
-  # (720x576, 50 Hz), ntsc (720x480, 60 Hz) or off. Ignored where the board
-  # has no TV output. One of: off, pal, ntsc. Default pal.
-  tv_standard: pal
+  # (720x576, 50 Hz), ntsc (720x480, 60 Hz) or off (the default: on an NA51103
+  # NVR the copy for the TV stops the VGA picture). Ignored where the board
+  # has no TV output. One of: off, pal, ntsc. Default off.
+  tv_standard: "off"
   # TV margin (%): Shrinks the picture on the TV output by this much from
   # every edge, black around it: for a TV that cuts off the picture's edges.
   # HDMI and VGA keep theirs (margin_*). 0..10, default 0.

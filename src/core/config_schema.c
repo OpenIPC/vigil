@@ -1375,11 +1375,12 @@ static const schema_field_t display_fields[] = {
               "(or nothing plays yet) it is kept for when there is." },
     { .key = "hdmi_mute", BOOL(config_display_t, hdmi_mute), .def_int = 0, .live = 1, .label = "HDMI mute",
       .help = "" },
-    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "pal", .live = 1,
+    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "off", .live = 1,
       .label = "TV out (CVBS)",
       .help = "The board's composite (CVBS) output, where it has one: the same picture as HDMI and "
               "VGA, menus and all, scaled to the TV. pal (720x576, 50 Hz), ntsc (720x480, 60 Hz) "
-              "or off. Ignored where the board has no TV output." },
+              "or off (the default: on an NA51103 NVR the copy for the TV stops the VGA picture). "
+              "Ignored where the board has no TV output." },
     { .key = "tv_margin", INT(config_display_t, tv_margin), .def_int = 0, .min = 0, .max = OVERSCAN_MAX_PCT,
       .live = 1, .label = "TV margin (%)",
       .help = "Shrinks the picture on the TV output by this much from every edge, black around it: "

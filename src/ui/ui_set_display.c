@@ -414,7 +414,7 @@ static void adj_load(adj_t *a)
     if (a->tv) {
         char v[16];
         stored("display", "tv_standard", v, sizeof v);
-        a->tv0 = 1;                     /* pal, the default */
+        a->tv0 = 0;                     /* off, the default */
         for (int k = 0; k < N_TV; ++k)
             if (!strcmp(v, k_tv_keys[k])) a->tv0 = k;
         lv_dropdown_set_selected(a->tv, (uint32_t)a->tv0);
