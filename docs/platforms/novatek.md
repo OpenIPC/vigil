@@ -57,7 +57,15 @@ stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
 input scaler widened the ARGB8888 plane but did
-not heighten it (an NT98332 at 1920x1080). NA51068's scaler shrinks a
+not heighten it (an NT98332 at 1920x1080). The scale (`nvt_ui_scale.c`)
+takes each pixel's source position from tables made once per geometry:
+a full 1280x720 to 1920x1080 frame takes 105 ms of an NT98321's CPU
+(790 ms with the 64-bit division per pixel it had) and 37 ms of an
+NT98332's (61 ms); on an NT98321 showing a 4x4 split the main thread went
+from 18 to 25 % of a core to 5 %. HDAL's `hd_gfx_scale` was not tried:
+the UI's copy would have to be in HDAL's memory, and where a tile's hole
+meets the UI the colours are weighted by alpha, which a plain bilinear
+filter does not do. NA51068's scaler shrinks a
 picture 8 times at most: open_kflow_vpe refuses more (the vendor's takes
 two passes through a working buffer nothing here sets up), and an
 NT98321 left a recording's 2592x1944 main stream black in a 3x3 tile of

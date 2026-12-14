@@ -74,6 +74,7 @@
 #include "sstar_geom.h"
 #include "hi_mmz.h"
 #include "hi_pic.h"
+#include "nvt_ui_scale.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
@@ -1162,6 +1163,140 @@ static void test_nal_scan(void)
     uint8_t *m = load("majestic_1080p.h265", &len);
     nal_walks_agree(m, len, "majestic_1080p.h265");
     free(m);
+}
+
+/* ---- the Novatek UI scale --------------------------------------------------- */
+
+/* The scale as it was (a 64-bit division per pixel and per differing
+ * alpha), the reference nvt_scale_put must match pixel for pixel. */
+static inline uint32_t ref_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
+{
+    uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
+    uint32_t u = ((c >> sh) & 255) * (256 - fx) + ((d >> sh) & 255) * fx;
+    return ((t * (256 - fy) + u * fy + 32768) >> 16) << sh;
+}
+
+static inline uint32_t ref_mix_px(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy)
+{
+    unsigned aa = a >> 24, ab = b >> 24, ac = c >> 24, ad = d >> 24;
+    if (aa == ab && aa == ac && aa == ad)
+        return ref_mix(a, b, c, d, fx, fy, 24) | ref_mix(a, b, c, d, fx, fy, 16) | ref_mix(a, b, c, d, fx, fy, 8) |
+               ref_mix(a, b, c, d, fx, fy, 0);
+    uint64_t wa = (uint64_t)aa * (256 - fx) * (256 - fy), wb = (uint64_t)ab * fx * (256 - fy),
+             wc = (uint64_t)ac * (256 - fx) * fy, wd = (uint64_t)ad * fx * fy, w = wa + wb + wc + wd;
+    if (!w) return 0;
+    uint32_t o = (uint32_t)((w + 32768) >> 16) << 24;
+    for (int sh = 0; sh < 24; sh += 8)
+        o |= (uint32_t)((((a >> sh) & 255) * wa + ((b >> sh) & 255) * wb + ((c >> sh) & 255) * wc +
+                         ((d >> sh) & 255) * wd + w / 2) / w) << sh;
+    return o;
+}
+
+static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size_t line, int tw, int th,
+                    int x0, int y0, int x1, int y1)
+{
+    if (tw <= 0 || th <= 0) return;
+    if ((unsigned)tw == W && (unsigned)th == H) {
+        for (int y = y0; y <= y1; ++y)
+            memcpy(p + (size_t)y * line + (size_t)x0 * 4, ui + (size_t)y * W + x0, (size_t)(x1 - x0 + 1) * 4);
+        return;
+    }
+    int dx0 = (int)((int64_t)(x0 - 1) * tw / (int)W) - 1, dx1 = (int)((int64_t)(x1 + 2) * tw / (int)W) + 1;
+    int dy0 = (int)((int64_t)(y0 - 1) * th / (int)H) - 1, dy1 = (int)((int64_t)(y1 + 2) * th / (int)H) + 1;
+    if (dx0 < 0) dx0 = 0;
+    if (dy0 < 0) dy0 = 0;
+    if (dx1 > tw - 1) dx1 = tw - 1;
+    if (dy1 > th - 1) dy1 = th - 1;
+    for (int dy = dy0; dy <= dy1; ++dy) {
+        int64_t fy = ((int64_t)(2 * dy + 1) * H << 8) / (2 * th) - 128;
+        if (fy < 0) fy = 0;
+        unsigned yi = (unsigned)(fy >> 8), wy = (unsigned)(fy & 255);
+        if (yi >= H - 1) yi = H - 1, wy = 0;
+        const uint32_t *r0 = ui + (size_t)yi * W, *r1 = yi + 1 < H ? r0 + W : r0;
+        uint32_t *o = (uint32_t *)(p + (size_t)dy * line);
+        for (int dx = dx0; dx <= dx1; ++dx) {
+            int64_t fx = ((int64_t)(2 * dx + 1) * W << 8) / (2 * tw) - 128;
+            if (fx < 0) fx = 0;
+            unsigned xi = (unsigned)(fx >> 8), wx = (unsigned)(fx & 255);
+            if (xi >= W - 1) xi = W - 1, wx = 0;
+            unsigned xj = xi + 1 < W ? xi + 1 : xi;
+            uint32_t a = r0[xi], b = r0[xj], c = r1[xi], d = r1[xj];
+            o[dx] = a == b && a == c && a == d ? a : ref_mix_px(a, b, c, d, wx, wy);
+        }
+    }
+}
+
+/* A UI-like picture: flat panels, tile holes (alpha 0, black), text-like
+ * speckle with alphas in between, gradients and random pixels. */
+static void ui_picture(uint32_t *ui, unsigned w, unsigned h, uint32_t seed)
+{
+    uint32_t r = seed;
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x) {
+            r = r * 1103515245u + 12345u;
+            uint32_t v;
+            /* the alpha mix's extremes: full colours beside alphas 0, 1, 254, 255 */
+            static const uint32_t ext[] = { 0, 0xFFFFFFFFu, 0x01FFFFFFu, 0xFF000000u, 0x80FF00FFu, 0x00FFFFFFu,
+                                            0xFE7F7F7Fu, 0xFEFFFFFFu };
+            unsigned zone = (x * 6 / w) + 6 * (y * 3 / h);
+            switch (zone % 6) {
+            case 5: v = ext[(r >> 11) & 7]; break;
+            case 0: v = (x / 37 + y / 23) & 1 ? 0 : 0xFF202830u; break;              /* holes and panel */
+            case 1: v = (r >> 13) & 3 ? 0xE0303840u : 0xFFF0F0F0u; break;           /* text-like */
+            case 2: v = ((x & 255) << 24) | ((y & 255) << 16) | (((x + y) & 255) << 8) | (x ^ y) & 255; break;
+            case 3: v = r; break;                                                    /* anything */
+            default: v = (r >> 7) & 1 ? 0 : (uint32_t)((r >> 16) & 255) << 24 | 0x00FF8000u; break;
+            }
+            ui[(size_t)y * w + x] = v;
+        }
+}
+
+static void test_ui_scale(void)
+{
+    static const struct { unsigned w, h; int tw, th; } g[] = {
+        { 1280, 720, 1920, 1080 },          /* the default: 2 to 3 */
+        { 1280, 720, 1880, 1040 },          /* inside margins */
+        { 1280, 720, 1280, 720 },           /* 1:1, copied */
+        { 1280, 720, 1024, 600 },           /* smaller */
+        { 1024, 768, 1920, 1080 },
+        { 800, 600, 3840, 2160 },
+        { 97, 53, 211, 139 },               /* odd sizes */
+        { 2, 2, 7, 5 },
+        { 1, 1, 3, 2 },
+    };
+    nvt_scale_t sc = { 0 };
+    for (size_t k = 0; k < sizeof g / sizeof g[0]; ++k) {
+        unsigned w = g[k].w, h = g[k].h;
+        int tw = g[k].tw, th = g[k].th;
+        size_t line = (size_t)tw * 4 + 64;
+        uint32_t *ui = malloc((size_t)w * h * 4);
+        uint8_t *a = malloc(line * (size_t)th), *b = malloc(line * (size_t)th);
+        ui_picture(ui, w, h, (uint32_t)k * 7919u + 1u);
+        memset(a, 0x5A, line * (size_t)th);
+        memset(b, 0x5A, line * (size_t)th);
+        /* the whole picture, then flushes of every size and place */
+        ref_put(ui, w, h, a, line, tw, th, 0, 0, (int)w - 1, (int)h - 1);
+        CHECK(nvt_scale_put(&sc, ui, w, h, b, line, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
+        uint32_t r = 99;
+        for (int f = 0; f < 60; ++f) {
+            r = r * 1103515245u + 12345u;
+            int x0 = (int)((r >> 8) % w), y0 = (int)((r >> 4) % h);
+            r = r * 1103515245u + 12345u;
+            int x1 = x0 + (int)((r >> 8) % (w - (unsigned)x0)), y1 = y0 + (int)((r >> 4) % (h - (unsigned)y0));
+            ui_picture(ui, w, h, r);    /* the UI changed */
+            ref_put(ui, w, h, a, line, tw, th, x0, y0, x1, y1);
+            nvt_scale_put(&sc, ui, w, h, b, line, tw, th, x0, y0, x1, y1);
+        }
+        size_t at = 0;
+        while (at < line * (size_t)th && a[at] == b[at]) ++at;
+        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d: first difference at byte %zu (row %zu)", w, h, tw,
+              th, at, at / line);
+        free(ui);
+        free(a);
+        free(b);
+    }
+    nvt_scale_free(&sc);
+
 }
 
 /* ---- GOP cache ------------------------------------------------------------- */
@@ -8421,6 +8556,7 @@ int main(int argc, char **argv)
     test_mp4();
     test_au_norm();
     test_nal_scan();
+    test_ui_scale();
     test_gop_cache();
     test_depay();
     test_rtsp_read();

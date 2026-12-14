@@ -408,7 +408,7 @@ set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
 # parsing, au_norm, the GOP cache, the pre-record, the stream taps, the web
 # live view, detection's decoders, the zero channel's pixel loops and JPEG
 # encoder (jpeg_enc.c is in every vigild: snapshots), the platform's UI
-# flush (hal_ui_*.c) and LVGL's software drawing
+# flush and scale (hal_ui_*.c, *_ui_scale.c) and LVGL's software drawing
 # to the colour formats vigil's displays use. On an NT98321 this is
 # +25 KB of code (0.7 % of vigild). Files whose per-AU work is a memcpy
 # (the recorder, MP4, the NETIP and RTSP servers) stay -Os: -O2 made them
@@ -421,7 +421,7 @@ foreach(_f au_norm gop_cache rec_pre stream_tap yolo yunet)
 endforeach()
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
 foreach(_f ${VIGIL_PLATFORM_SOURCES})
-  if(_f MATCHES "/hal_ui_[^/]*\\.c$")
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$")
     list(APPEND _hot_sources ${_f})
   endif()
 endforeach()
