@@ -1017,6 +1017,43 @@ static void test_au_norm(void)
     }
 
     au_norm_free(&a);
+
+    /* Parameter sets behind the slice in one AU (an RTP camera without
+     * marker bits that stamps its SPS and PPS with the last picture's
+     * time): cached all the same, here from a P-frame that is itself
+     * dropped (no keyframe yet), and given to the next keyframe. */
+    au_norm_init(&a, VG_CODEC_H265);
+    memset(&s, 0, sizeof s);
+    nalref_t p_ps[4] = { nals[4], nals[0], nals[1], nals[2] };
+    au = make_au(VG_CODEC_H265, p_ps, 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 0 && a.ps_len[0] && a.ps_len[1] && a.ps_len[2] && a.info_gen == 1 && a.info.width == 1920,
+          "PS after the slice: cached (vps %zu sps %zu pps %zu, gen %u)", a.ps_len[0], a.ps_len[1], a.ps_len[2],
+          a.info_gen);
+    au = make_au(VG_CODEC_H265, &nals[3], 1, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 1 && s.keys == 1 && s.sps_count == 1, "... and put before the next keyframe (sps=%d)", s.sps_count);
+    /* behind a keyframe's slice: cached, not counted as this picture's
+     * (it gets the cached ones in front too) */
+    nalref_t idr_ps[4] = { nals[3], nals[0], nals[1], nals[2] };
+    au = make_au(VG_CODEC_H265, idr_ps, 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 2 && s.keys == 2 && s.sps_count == 2, "IDR then PS: a keyframe, PS in front (sps=%d)", s.sps_count);
+    au_norm_free(&a);
+
+    /* What the picture is comes from its first slice alone. */
+    au_norm_init(&a, VG_CODEC_H265);
+    memset(&s, 0, sizeof s);
+    au = make_au(VG_CODEC_H265, &nals[0], 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    nalref_t p_idr[2] = { nals[4], nals[3] }, idr_p[2] = { nals[3], nals[4] };
+    au = make_au(VG_CODEC_H265, p_idr, 2, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 2 && s.keys == 1, "first slice P, an IDR slice after it: not a keyframe (keys %d)", s.keys);
+    au = make_au(VG_CODEC_H265, idr_p, 2, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 3 && s.keys == 2, "first slice IDR: a keyframe (keys %d)", s.keys);
+    au_norm_free(&a);
     free(b);
 }
 

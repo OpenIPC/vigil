@@ -166,6 +166,33 @@ static int grow(uint8_t **buf, size_t *cap, size_t need)
     return 0;
 }
 
+/* Parameter sets after the first slice, from `pos` on, cached (not
+ * counted for this picture: a parameter set after a picture's slices
+ * begins the next access unit, H.264 7.4.1.2.3, H.265 7.4.2.4.4). An RTP
+ * camera that sends no marker bit and stamps its SPS and PPS with the
+ * previous picture's time puts them there, behind that picture's slices
+ * (rtp_depay ends an AU at a new timestamp); an H.265 PPS between two
+ * slices too. memchr for the 01 of a start code: slice data holds one in
+ * 256 bytes, so this runs at memchr's speed over the slices, not a byte
+ * at a time, and parses only the NAL headers it finds. */
+static void ps_after(au_norm_t *n, const uint8_t *b, size_t len, size_t pos)
+{
+    while (pos + 1 < len) {
+        const uint8_t *one = memchr(b + pos, 1, len - pos - 1);
+        if (!one) return;
+        size_t at = (size_t)(one - b);
+        pos = at + 1;
+        if (at < 2 || b[at - 1] || b[at - 2]) continue;
+        int kind = nal_ps(n->codec, b + pos);
+        if (kind == NAL_OTHER) continue;
+        size_t end = au_find_start_code(b, len, pos);
+        size_t stop = end;
+        if (stop < len && stop > pos && b[stop - 1] == 0) --stop;     /* 00 00 00 01 */
+        if (stop - pos >= 2) cache_ps(n, b + pos, stop - pos, kind);
+        pos = end;
+    }
+}
+
 void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
 {
     int vcl = 0, key = 0;
@@ -181,13 +208,13 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
             if (s >= 0) have |= 1u << s;
         }
         if (nal_vcl(n->codec, nal)) {
-            /* The first slice says what the picture is, and the SPS and
-             * VPS come before it (H.264 7.4.1.2.3, H.265 7.4.2.4.4), so
-             * the slice data, nearly all of the bytes, is not scanned. A
-             * PPS between two slices, which H.265 allows and no camera has
-             * been seen to send, is then not cached. */
+            /* The first slice says what the picture is, and this
+             * picture's parameter sets come before it (H.264 7.4.1.2.3,
+             * H.265 7.4.2.4.4): past it only parameter sets are looked
+             * for, without walking the NAL units (ps_after). */
             vcl = 1;
             key = nal_key(n->codec, nal);
+            ps_after(n, in->data, in->len, pos);
             break;
         }
     }
