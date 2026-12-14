@@ -49,6 +49,7 @@
 #define DET_LPR_DEV     121                     /* the one that crops a vehicle for its plate */
 #define BS_SUB          (1u << 20)              /* an access unit of a sub-stream, at most */
 #define BS_MAIN         (4u << 20)              /* of a main stream (a camera read for plates) */
+#define BS_GROW_MAX     (8u << 20)              /* a block grown for a larger access unit (bs_grow), at most */
 #define SUB_MAX_PX      (1920u * 1088u)         /* a picture larger than this is a main stream's */
 #define DEC_MAX_W       4096                    /* a stream looked at, at most: a main stream, for plates */
 #define DEC_MAX_H       2176
@@ -326,6 +327,7 @@ typedef struct {
     UINTPTR           bs_pa;
     void             *bs_va;
     size_t            bs_size;      /* an access unit at most, and twice it queued at most */
+    int               bs_refused;   /* bs_grow found no room once: said */
     LprChan          *lpr;          /* its plate reads (the look's, under g_look_lock), NULL none yet */
     dq_t              q[Q_MAX];
     int               qn;
@@ -621,6 +623,7 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     d->h = si->height;
     d->seq = d->seq_looked = 0;
     d->need_key = 1;
+    d->bs_refused = 0;
     pthread_mutex_unlock(&g_dlock);
     return 0;
 bad:
@@ -630,12 +633,65 @@ bad:
     return -1;
 }
 
+/* Channel ch's bitstream block made big enough for an access unit of len
+ * bytes. The block is sized by the picture (BS_SUB, BS_MAIN), but a main
+ * stream read for plates can be 1080p, under SUB_MAX_PX, and a 4K
+ * keyframe can pass 4 MiB at a high bit rate: such a keyframe dropped is
+ * every picture up to the next one lost. Under g_dlock; 0, or -1 when it
+ * does not fit the room set aside (or the pool). */
+static int bs_grow(int ch, size_t len)
+{
+    dch_t *d = &g_d[ch];
+    if (len > BS_GROW_MAX) return -1;
+    size_t want = (len + len / 4 + (1u << 20) - 1) & ~(size_t)((1u << 20) - 1);
+    if (want > BS_GROW_MAX) want = BS_GROW_MAX;
+    /* dec_one copies into the block: the one decoding finishes first */
+    while (d->open && d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
+    if (!d->open) return -1;
+    if (len <= d->bs_size) return 0;
+    unsigned long long more = want - d->bs_size;
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    HD_COMMON_MEM_VB_BLK blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    UINTPTR pa = 0;
+    void *va = NULL;
+    if (shared_bytes() + g_chan_used + more <= room &&
+        (blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)want, DDR_ID0)) != HD_COMMON_MEM_VB_INVALID_BLK &&
+        (pa = hd_common_mem_blk2pa(blk)) != 0)
+        va = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, pa, (UINT32)want);
+    if (!va) {
+        if (blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(blk);
+        if (!d->bs_refused) {
+            d->bs_refused = 1;
+            fprintf(stderr, "novatek: CH%d detection: no room for a %zu-byte access unit (a block of %zu KiB): "
+                            "pictures until the next keyframe are lost\n", ch + 1, len, want >> 10);
+        }
+        return -1;
+    }
+    hd_common_mem_munmap(d->bs_va, d->bs_size);
+    hd_common_mem_release_block(d->bs_blk);
+    fprintf(stderr, "novatek: CH%d detection: bitstream block %zu KiB, for a %zu-byte access unit\n", ch + 1,
+            want >> 10, len);
+    d->bs_blk = blk;
+    d->bs_pa = pa;
+    d->bs_va = va;
+    d->bs_size = want;
+    d->budget += more;
+    g_chan_used += more;
+    return 0;
+}
+
 int hal_det_send(int ch, const vg_au_t *au)
 {
     if (ch < 0 || ch >= DET_CH || !au || !au->len) return -1;
     pthread_mutex_lock(&g_dlock);
     dch_t *d = &g_d[ch];
-    if (!d->open || au->len > d->bs_size) {
+    if (!d->open) {
+        pthread_mutex_unlock(&g_dlock);
+        return -1;
+    }
+    if (au->len > d->bs_size && bs_grow(ch, au->len) < 0) {
+        /* what follows it refers to it: nothing is decoded until a keyframe */
+        if (d->open) d->need_key = 1;
         pthread_mutex_unlock(&g_dlock);
         return -1;
     }

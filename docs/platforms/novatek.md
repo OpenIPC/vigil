@@ -602,7 +602,9 @@ the directory its manifest was found in, never mixed across them.
 
 **A look at a camera read for plates:**
 1. its detection decoder takes the **main** stream (up to 4096x2176; an
-   access unit up to 4 MiB);
+   access unit up to 4 MiB, and the bitstream block grows, within the room
+   set aside, for a larger one, up to 8 MiB: a keyframe dropped would lose
+   every picture until the next one);
 2. the detector's look as above, on the picture scaled to 640x384;
 3. the reader picks a vehicle still to be read; a second videoproc device
    (121) crops it from the same decoded picture, with room around it, to
