@@ -11,6 +11,7 @@
 #include "hal_audio.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,7 +129,10 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
  * VIGIL_GENERIC_CAPTURE_SUB's), as a board's encoder hands them over.
  * VIGIL_GENERIC_SIGNAL names a file of a character per input, 1 a
  * camera's signal, 0 none (read at each status; none: all have one);
- * VIGIL_GENERIC_CAPTURE_JPEG a JPEG every snapshot of an input returns. */
+ * VIGIL_GENERIC_CAPTURE_JPEG a JPEG every snapshot of an input returns.
+ * A forced IDR (hal_cap_force_idr) starts the file again at its first
+ * access unit, its keyframe; VIGIL_GENERIC_CAPTURE_NOIDR set: an encoder
+ * that cannot be asked. */
 
 #define CAP_MAX 16
 
@@ -141,6 +145,7 @@ typedef struct {
     void     *user;
     uint8_t  *data;                 /* the file */
     size_t    len;
+    atomic_int idr;                 /* hal_cap_force_idr: the file's start next */
 } fake_in_t;
 
 static fake_in_t g_in[2][CAP_MAX] = {
@@ -208,6 +213,11 @@ static void *fake_main(void *arg)
             nanosleep(&(struct timespec){ 0, 40 * 1000000L }, NULL);
             start = at - 3;
             had_slice = 0;
+            if (atomic_exchange(&f->idr, 0)) {
+                at = nal_next(d, len, 0);
+                start = at - 3;
+                continue;
+            }
         }
         had_slice |= slice;
         at = next;
@@ -257,6 +267,15 @@ int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)ch; return
 void hal_cap_stop(int in) { fake_stop(0, in); }
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { return fake_start(1, in, cb, user); }
 void hal_cap_sub_stop(int in) { fake_stop(1, in); }
+
+int hal_cap_force_idr(int in, int sub)
+{
+    if (in < 0 || in >= CAP_MAX || getenv("VIGIL_GENERIC_CAPTURE_NOIDR")) return -1;
+    fake_in_t *f = &g_in[sub ? 1 : 0][in];
+    if (!f->running) return -1;
+    atomic_store(&f->idr, 1);
+    return 0;
+}
 
 void hal_cap_status(int in, hal_cap_status_t *st)
 {

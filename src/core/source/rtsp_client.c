@@ -14,6 +14,7 @@
 #include "md5.h"
 #include "net.h"
 #include "plate_onvif.h"
+#include "key_req.h"
 #include "rtsp_client.h"
 #include "source.h"
 #include "vg_random.h"
@@ -423,6 +424,8 @@ static void sdp_video(rtsp_t *r, const char *sec, const char *end, const char *b
                 }
         } else if (strncmp(l, "a=control:", 10) == 0) {
             line_copy(l + 10, control, sizeof control);
+        } else {
+            r->fb |= key_sdp_fb(l, r->pt);
         }
     }
     if (r->codec != VG_CODEC_NONE) resolve_control(r->control, sizeof r->control, control, base);
@@ -486,6 +489,7 @@ int rtsp_parse_sdp(rtsp_t *r, const char *sdp, const char *base)
 {
     r->codec = VG_CODEC_NONE;
     r->sprop_n = 0;
+    r->fb = 0;
     r->audio_found = 0;
     r->audio_other[0] = 0;
     r->meta_found = 0;

@@ -89,6 +89,12 @@ comments; options override the file.
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
   majestic's own feed (`plate_majestic.c`, field names not confirmed).
+- `src/core/key_req.c` — asking a camera for a keyframe when something
+  waits for one (a tile, a server's client, a stream joined mid-GOP),
+  rather than for its GOP to end: the limits per stream, the wire formats
+  (RTCP PLI/FIR, NETIP 1562, ONVIF `SetSynchronizationPoint`), each
+  driver's `keyframe` call, `hal_cap_force_idr` for local inputs
+  (`docs/architecture.md`, keyframe requests).
 - `src/core/ai_push.c` — a NETIP camera's AI push (XM's
   `OPIntelAnalysePushImg`): the subscription, the binary record (JPEG and
   JSON), the pairing of a detection's frame and target, pure;

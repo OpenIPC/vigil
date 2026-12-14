@@ -8,6 +8,7 @@ vigil's audio tests.
                  [--audio-first] [--audio-refuse] [--audio-garbage] [--no-sr]
                  [--backchannel pcmu|pcma|aac|none] [--bc-551] [--talk-wav FILE] [--talk-log FILE]
                  [--metadata] [--meta-ctl UDPPORT]
+                 [--gop N] [--mid-gop] [--rtcp-fb pli|fir|none]
 
 Serves the Annex-B H.264/H.265 file VIDEO in a loop as live video at
 rtsp://host:PORT/live (any path), RTP interleaved over the RTSP connection
@@ -20,6 +21,13 @@ Both tracks send RTCP sender reports every second, with one wall clock
   --audio-first    the SDP lists the audio track before the video
   --audio-refuse   the audio SETUP is answered 461 (the video must go on)
   --audio-garbage  the audio track's packets are not what the SDP says
+
+Keyframes: --gop N sends the file's keyframes N frames apart at least (the
+others left out: a long GOP), --mid-gop starts each session past its first
+one; --rtcp-fb pli (or fir) offers RTCP feedback for the video
+(RTP/AVPF, a=rtcp-fb:96 nack pli / ccm fir), and a PLI (FIR) the client
+sends on the video's RTCP channel makes the next frame the file's next
+keyframe, said on stdout ("fake_rtsp: PLI").
 
 The ONVIF audio back channel (the camera's speaker): a DESCRIBE with
 "Require: www.onvif.org/ver20/backchannel" gets a third track,
@@ -120,6 +128,9 @@ class Media:
 
     def sdp(self, a, ip, bc=False):
         v = "m=video 0 RTP/AVP 96\r\na=rtpmap:96 %s/90000\r\na=control:trackID=0\r\n" % ("H265" if self.h265 else "H264")
+        if a.rtcp_fb != "none":
+            v = v.replace("RTP/AVP 96", "RTP/AVPF 96") + ("a=rtcp-fb:96 nack pli\r\n" if a.rtcp_fb == "pli"
+                                                           else "a=rtcp-fb:96 ccm fir\r\n")
         if self.kind == "none":
             au = ""
         elif self.kind in ("pcma", "pcmu"):
@@ -160,6 +171,7 @@ class Client(threading.Thread):
         self.mlock = threading.Lock()
         self.playing = False
         self.talking = False
+        self.force_key = False
 
     def send(self, data):
         with self.lock:
@@ -201,6 +213,10 @@ class Client(threading.Thread):
         next_sr = t0
         next_meta = t0 + 1.0
         vp = ap = 0
+        since_key = 0 if a.mid_gop else None
+        if a.mid_gop:
+            vi = len(m.aus) * 3 // 5
+            t0 -= vi / m.fps
         while self.playing:
             tv = t0 + vi / m.fps
             ta = t0 + asamples / m.rate if (self.ach is not None and m.frames) else 1e18
@@ -219,6 +235,18 @@ class Client(threading.Thread):
                 continue
             if tv <= ta:
                 key, au = m.aus[vi % len(m.aus)]
+                skip = self.force_key and not key
+                if key and self.force_key:
+                    self.force_key = False
+                elif key and a.gop and since_key is not None and since_key < a.gop:
+                    skip = True
+                if skip:
+                    vi += 1
+                    t0 -= 1.0 / m.fps           # left out, not waited for
+                    if since_key is not None:
+                        since_key += 1
+                    continue
+                since_key = 0 if key else (None if since_key is None else since_key + 1)
                 ts = v0 + vi * 90000 // m.fps
                 nals = nal_units(au)
                 for k, nal in enumerate(nals):
@@ -263,6 +291,17 @@ class Client(threading.Thread):
                 asamples += m.samples[k]
                 ai += 1
 
+    def rtcp(self, pkt):
+        """The client's RTCP on the video's channel: a PLI or FIR asks for a keyframe."""
+        while len(pkt) >= 4:
+            fmt, pt, words = pkt[0] & 0x1F, pkt[1], struct.unpack(">H", pkt[2:4])[0]
+            if pt == 206 and fmt in (1, 4):
+                kind = "PLI" if fmt == 1 else "FIR"
+                print("fake_rtsp: %s" % kind, flush=True)
+                if kind.lower() == self.a.rtcp_fb:
+                    self.force_key = True
+            pkt = pkt[4 + 4 * words:]
+
     def reply(self, cseq, code="200 OK", extra="", body=""):
         head = "RTSP/1.0 %s\r\nCSeq: %s\r\nSession: 12345678;timeout=60\r\n%s" % (code, cseq, extra)
         if body:
@@ -284,6 +323,8 @@ class Client(threading.Thread):
                         n = 4 + struct.unpack(">H", buf[2:4])[0]
                         if len(buf) < n:
                             break
+                        if self.vch is not None and buf[1] == self.vch + 1:
+                            self.rtcp(buf[4:n])
                         if self.talking and buf[1] == self.bch and n >= 16 and buf[4] >> 6 == 2:
                             pt = buf[5] & 0x7F
                             cc = buf[4] & 0x0F
@@ -390,6 +431,9 @@ def main():
     ap.add_argument("--talk-wav", default="")
     ap.add_argument("--talk-log", default="")
     ap.add_argument("--metadata", action="store_true")
+    ap.add_argument("--gop", type=int, default=0)
+    ap.add_argument("--mid-gop", action="store_true")
+    ap.add_argument("--rtcp-fb", default="none", choices=["pli", "fir", "none"])
     ap.add_argument("--meta-ctl", type=int, default=0)
     a = ap.parse_args()
     if a.meta_ctl:

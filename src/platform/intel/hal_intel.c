@@ -483,6 +483,8 @@ void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_signal(int in) { (void)in; return 0; }
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
 void hal_cap_sub_stop(int in) { (void)in; }
+/* No encoder of its own here. */
+int  hal_cap_force_idr(int in, int sub) { (void)in; (void)sub; return -1; }
 void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in; (void)jpeg; (void)len; (void)timeout_ms; return -1; }
 /* No decoder chip: no coax control, no picture adjustments (hal_analog.h). */

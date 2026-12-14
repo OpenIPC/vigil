@@ -51,6 +51,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "health.h"
+#include "key_req.h"
 #include "log.h"
 #include "onvif_events.h"
 #include "plate_majestic.h"
@@ -103,6 +104,8 @@ typedef struct {
     unsigned        frames_total;   /* video AUs on this connection, for the log */
     int             title_taken;    /* the source's title went to the channel */
     atomic_int      kick;           /* connect again: the camera's encoding changed (channels_reconnect) */
+    int             key_told;       /* the camera's ignoring keyframe requests was logged */
+    unsigned long long wait_ms;     /* the tile has waited for this stream's keyframe since (0: not) */
     time_t          last_video;     /* last access unit from the source */
     time_t          info_at;        /* sub: its first SPS came then */
     /* Its recording into the pool (rec_feed; the session thread's own):
@@ -437,6 +440,18 @@ void channels_reconnect(int idx, unsigned streams)
     pthread_mutex_unlock(&g_locks[idx]);
 }
 
+void channels_want_keyframe(int idx, unsigned streams)
+{
+    if (idx < 0 || idx >= CHANNEL_MAX) return;
+    pthread_once(&g_once, locks_init);
+    channel_t *c = &g_ch[idx];
+    pthread_mutex_lock(&g_locks[idx]);
+    for (int i = 0; c->active && i < S_N; ++i)
+        if ((streams & 1u << i) && c->s[i].thread_up && !c->s[i].done && c->s[i].src)
+            key_req_want(&c->s[i].src->key);
+    pthread_mutex_unlock(&g_locks[idx]);
+}
+
 int channels_count(void)
 {
     pthread_mutex_lock(&g_n_lock);
@@ -698,6 +713,23 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
              * Our own close is no news for the retry. */
             if (rc == -2) decoder_failed(c, s, au->codec, atomic_load(&g_dec_frees) + 1);
         }
+    }
+    /* The tile waits for this stream's next keyframe (no GOP to start
+     * from, a picture dropped, a decoder opened again): the camera is
+     * asked for one rather than waited for, up to a GOP. Not while there
+     * is no decoder to be had, nor while a sub-stream waits for its main
+     * stream's shape. */
+    int failed = c->dec_failed_at && atomic_load(&c->dec_holder) == VIEW_NONE;
+    if (viewed && !s->dec_ok && !au->key && !failed && !(s->id == S_SUB && !c->main_known)) {
+        key_req_want(&s->src->key);
+        if (!s->wait_ms) s->wait_ms = health_now_ms();
+    } else if (!viewed || s->dec_ok) {
+        /* How long the tile waited for a keyframe: what asking for one
+         * saves, and what it costs when the camera does not answer. */
+        if (viewed && s->wait_ms)
+            vg_log("CAM%d%s: decoding at a keyframe, %llu ms after its tile wanted one", c->idx + 1,
+                   s->id == S_SUB ? " sub" : "", health_now_ms() - s->wait_ms);
+        s->wait_ms = 0;
     }
     pthread_mutex_unlock(c->dec_lock);
 }
@@ -991,10 +1023,19 @@ static void on_au(void *user, const vg_au_t *au)
     sess_t *s = user;
     channel_t *c = s->c;
 
+    if (au->key) {
+        long ms = key_req_seen(&s->src->key, (int64_t)health_now_ms());
+        if (ms >= 0)
+            vg_log("CAM%d%s: keyframe %ld ms after asking (%s)", c->idx + 1, s->id == S_SUB ? " sub" : "", ms,
+                   s->src->key_how ? s->src->key_how : "?");
+    }
     int dec = g_can_decode && !s->src->ops->self_displayed;
     int in_gop = gop_keep(s, au, dec);
     if (dec) dec_feed(s, au);
-    stream_tap_feed(c->idx, s->id == S_SUB, au, &s->norm.info, s->norm.info_gen, in_gop ? &s->gop : NULL);
+    /* A server's client that opened with no GOP to start from waits for
+     * the next keyframe: asked for. */
+    if (stream_tap_feed(c->idx, s->id == S_SUB, au, &s->norm.info, s->norm.info_gen, in_gop ? &s->gop : NULL))
+        key_req_want(&s->src->key);
     if (au->key && s->norm.info_gen) {
         pthread_mutex_lock(c->lock);
         s->width = s->norm.info.width;
@@ -1135,6 +1176,24 @@ static void on_raw_au(void *user, const vg_au_t *au)
         pthread_mutex_unlock(c->lock);
     }
     au_norm_push(&s->norm, au, on_au, s);
+    /* Just connected mid-GOP, or after a loss: nothing of this stream is
+     * recorded, decoded or served before its next keyframe. (A source's
+     * own key flag is not to be trusted: RTP's is never set; au_norm's
+     * is.) */
+    if (s->norm.need_key) key_req_want(&s->src->key);
+}
+
+/* Between two polls: a keyframe asked of the camera, if one is wanted
+ * and due (key_req.h). */
+static void key_tick(sess_t *s)
+{
+    source_t *src = s->src;
+    if (source_keyframe_tick(src, (int64_t)health_now_ms()) != KEY_DUE_IGNORED) return;
+    if (!s->key_told)
+        vg_log("CAM%d%s %s: no keyframe came for %d requests in a row (%s): not asked again on this connection",
+               s->c->idx + 1, s->id == S_SUB ? " sub" : "", src->host, KEY_IGNORED_N,
+               src->key_how ? src->key_how : "?");
+    s->key_told = 1;
 }
 
 /* The camera named the channel (source.h, title): the name the tile shows
@@ -1189,6 +1248,7 @@ static void *sess_thread(void *arg)
         }
         backoff = 1;
         told_fail = 0;
+        key_req_reset(&s->src->key);
 
         /* A new stream: same codec keeps the cache but waits for a keyframe. */
         if (s->src->codec != VG_CODEC_NONE && s->src->codec != s->norm.codec) {
@@ -1225,6 +1285,7 @@ static void *sess_thread(void *arg)
         while (!s->stop) {
             health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
+            if (rc >= 0) key_tick(s);
             time_t now = time(NULL);
             if (main && c->self_displayed) sig_note(c, s->src);
             if (s->src->title[0] && !s->title_taken) take_title(s);
@@ -1352,6 +1413,8 @@ static int sess_start(channel_t *c, int id, const cam_addr_t *a)
     s->id = id;
     s->stop = 0;
     s->src->stop = &s->stop;
+    s->src->sub = id == S_SUB;
+    s->key_told = 0;
     /* The sound is the main stream's: the recording's, and the one
      * connection that is there whatever the view. The sub-stream's, when
      * it has any, is recorded with it (cameras[].record_sub). */

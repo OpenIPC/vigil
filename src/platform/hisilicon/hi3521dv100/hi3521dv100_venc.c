@@ -166,3 +166,6 @@ void hi_cap_reader_stop(int chn)
 }
 
 int hi_cap_reader_active(int chn) { return chn >= 0 && chn < READERS && time(NULL) - g_r[chn].last_data < 2; }
+
+/* At once (bInstant): the next picture out of the encoder is the IDR. */
+int hi_cap_force_idr(int chn) { return chn >= 0 && HI_MPI_VENC_RequestIDR(chn, HI_TRUE) == HI_SUCCESS ? 0 : -1; }

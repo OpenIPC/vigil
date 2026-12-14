@@ -25,6 +25,7 @@
 
 #include "au_norm.h"
 #include "cam_addr.h"
+#include "key_req.h"
 #include "vg_types.h"
 
 typedef struct source source_t;
@@ -61,6 +62,15 @@ typedef struct {
      * up (s->title set, "" when it does not say). Returns 0, or -1 with
      * s->err set. */
     int  (*title)(source_t *s);
+    /* Optional: ask the camera for a keyframe of this stream now
+     * (key_req.h), between two polls on the session's thread, when
+     * key_req_due says so. Never blocks long (a call over HTTP goes to a
+     * thread of its own). 0 asked (the keyframe is the answer), -1 the
+     * camera cannot (not asked again on this connection; the driver says
+     * why once). A driver that learns later that the camera cannot (its
+     * refusal) calls key_req_refused on s->key itself. Without it a
+     * stream is never asked. */
+    int  (*keyframe)(source_t *s);
 } source_ops_t;
 
 #define SOURCE_PS_MAX  3
@@ -81,6 +91,13 @@ struct source {
      * "" until then. */
     char        title[32];
     int         index;              /* channel index (capture sources use it) */
+    int         sub;                /* the camera's sub-stream (set by the channel before open) */
+    /* Its keyframe requests (key_req.h): `key.want` set by any thread,
+     * the rest the session thread's; key_how what the driver asks with
+     * ("NETIP OPForceIframe", "RTCP PLI", ...), for the log, set by
+     * open. */
+    key_req_t   key;
+    const char *key_how;
     /* Set by the channel: drivers abandon connects and waits when *stop is
      * set, so a stop never waits for a slow camera. */
     const volatile int *stop;
@@ -122,6 +139,12 @@ struct source {
     char        signal[24];
     void       *priv;
 };
+
+/* Between two polls, on the thread that polls: a keyframe asked of the
+ * camera when one is wanted and due (key_req_due's answer, 1 when asked;
+ * a driver without the call, or that says the camera cannot, is not
+ * asked again on this connection). */
+int source_keyframe_tick(source_t *s, int64_t now_ms);
 
 /* NULL if the protocol is unknown or the address is not one it can use. */
 source_t *source_create(const cam_addr_t *a, int index);

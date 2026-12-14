@@ -61,5 +61,7 @@ int  nvt_cap_big(void);
 void nvt_cap_on_resize(void (*cb)(int in));
 /* 1 if the encoder gave a picture within the last 2 s. */
 int  nvt_cap_enc_active(int in);
+/* The input's next picture encoded as an IDR (hal_cap_force_idr). 0, or -1. */
+int  nvt_cap_enc_idr(int in);
 
 #endif /* NVT_CAP_H */

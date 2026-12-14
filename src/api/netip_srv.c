@@ -95,6 +95,7 @@
 #include "ptz.h"
 #include "rec_store.h"
 #include "vg_qos.h"
+#include "key_req.h"
 #include "stream_tap.h"
 #include "talk.h"
 #include "sys_net.h"
@@ -2704,6 +2705,19 @@ static int do_guard(conn_t *c, const netip_hdr_t *h)
     return reply_ret(c, h, "", 100);
 }
 
+/* ---- a keyframe (1562, OPForceIframe) ------------------------------------------------- */
+
+/* As XM's devices read it: the channel in header byte 12, the stream (0
+ * main, 1 extra) in byte 13. The camera is asked in its own protocol
+ * (key_req.h); the answer is the keyframe itself, as from a camera. */
+static int do_iframe(conn_t *c, const netip_hdr_t *h)
+{
+    if (!(c->perms & PERM_LIVE)) return reply_ret(c, h, "OPForceIframe", 107);
+    if (h->total >= channels_count()) return reply_ret(c, h, "OPForceIframe", 103);
+    stream_tap_keyframe(h->total, h->cur != 0);
+    return reply_ret(c, h, "OPForceIframe", 100);
+}
+
 /* ---- a snapshot (1560, OPSNAP): the JPEG as the reply's body ---------------------------- */
 
 static int do_snap(conn_t *c, const netip_hdr_t *h, const cJSON *req)
@@ -4080,6 +4094,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         rc = do_talk(c, h, req);
     } else if (h->msgid == 2062) {                  /* an AI push claim: a second connection, as the media's */
         rc = do_ai_push(c, h, req);
+    } else if (h->msgid == KEY_NETIP_REQ && (logged || media)) {
+        rc = do_iframe(c, h);
     } else if (media) {
         /* A media connection only claims and streams; keepalives and the
          * rest go over the logged-in one. */

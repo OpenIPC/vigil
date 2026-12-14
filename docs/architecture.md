@@ -199,6 +199,36 @@ the next keyframe. The RTSP server ([rtsp.md](rtsp.md)) is the first such
 server: its tap packetizes each AU once into a ring of RTP packets, which
 its own thread sends to every client of the stream.
 
+Where nothing kept a GOP to start from, the camera is asked for a keyframe
+rather than waited for, up to a whole GOP (`key_req.c`): a stream joined
+mid-GOP or after a loss (`au_norm` still waiting for one), a tile whose
+stream has no GOP to start from or whose decoder dropped a picture or was
+opened again, a server's client that opened with no GOP (`stream_tap_feed`
+says so), a device tested from the Channels page, and anything else
+through `channels_want_keyframe` (any thread: the NETIP server's own
+1562, the ONVIF server's `SetSynchronizationPoint`, the plate reader's
+one main-stream picture to come). Any of them only sets the stream's wish
+(`key_req_want`); the session thread asks between two polls
+(`source_keyframe_tick`, the driver's `keyframe` call), in the camera's
+protocol:
+
+| Camera | How it is asked |
+|---|---|
+| NETIP | msgid 1562 (XM's `OPForceIframe`) on the stream's connection, the channel in header byte 12 and the stream (0 main, 1 extra) in byte 13, answered 1563 `Ret` 100; another `Ret` and it is not asked again on that connection |
+| RTSP | RTCP feedback when the SDP offers it for the video (`a=rtcp-fb: ... ccm fir`, else `nack pli`; RFC 5104, 4585), after an empty receiver report on the interleaved RTCP channel; otherwise ONVIF's `SetSynchronizationPoint` of the stream's profile (Media, else Media2; the device service found as for snapshots), on a thread of its own |
+| Dahua | JSON-RPC `devVideoEncode.factory.instance` `{channel, stream}` once a connection, then `devVideoEncode.setIFrame` on that object |
+| Hikvision | ISAPI `PUT /ISAPI/Streaming/channels/<id>/requestKeyFrame`, on a thread of its own ([hikvision.md](hikvision.md)) |
+| `capture:N` | the platform's encoder (`hal_cap_force_idr`: HiSilicon `HI_MPI_VENC_RequestIDR` with `bInstant`, `RequestIDRInst` on Hi3520DV200's MPP, Novatek `HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME`; nothing where the platform has no encoder of its own) |
+
+The requests are bounded per stream whoever wants them: one a second at
+most, twelve a minute; each waits 1.5 s for its keyframe before the next.
+A camera that lets three in a row go unanswered, or says it cannot, is
+not asked again on that connection (said once in the log), and the
+stream goes on as before. Each answered one is logged with its delay
+("CAM3 sub: keyframe 41 ms after asking (NETIP OPForceIframe)"), and a
+tile that had to wait for one says how long ("CAM8 sub: decoding at a
+keyframe, 2057 ms after its tile wanted one").
+
 A decoder the platform cannot give (out of media memory or decoder
 channels) is retried after 10 s, or as soon as another channel closes its
 decoder.
@@ -727,7 +757,7 @@ answers by their endpoint reference (`disc_set_self`).
 | `hal_mode.h` | The Mode's budgets ([Mode and capabilities](#mode-and-capabilities)): analog inputs and their formats, IP classes, encoder and decoder pixel rates, channels, media memory and whether its split is U-Boot's `osmem`, the modes run on a board. Declarations only, filled by each platform. `hal_mode_set`: the mode in force, told to the platform before `hal_init` (a DVR board's capture plan and its media memory's pools follow it). |
 | `hal_decoder.h` | One hardware decoder per channel: open for a codec, size and reference count; send an AU; reset after a reconnect; close. Decoded pictures go to that channel's tile without passing through the core. |
 | `hal_display.h` | Where each channel's tile is on the screen, and the display aspect ratio its picture is fitted inside it at (`aspect_fit`), stretched over it, or covering it with the overflow cut off (`aspect_crop`). The output modes it can switch to, the one in force, and a switch while running (the screen keeps its size, scaled to the mode). |
-| `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording; its quarter-size sub-stream (`hal_cap_sub_start`); its signal as the board's decoder chip reports it (`hal_cap_status`: video loss, the detected format); a JPEG of its picture from the platform's encoder (`hal_cap_jpeg`). |
+| `hal_capture.h` | Local inputs: start input N in tile `ch` (the platform shows it itself) and deliver its *encoded* AUs to a callback for recording; its quarter-size sub-stream (`hal_cap_sub_start`); its signal as the board's decoder chip reports it (`hal_cap_status`: video loss, the detected format); a JPEG of its picture from the platform's encoder (`hal_cap_jpeg`); its encoder's next picture an IDR when one is wanted (`hal_cap_force_idr`, -1 where it cannot). |
 | `hal_ui.h` | Create the LVGL display on the graphics layer above the video, and say how the UI makes a tile transparent (a colour key, or alpha). |
 | `hal_audio.h` | The HDMI output's volume and mute, and its sound: open for 16-bit PCM at 48 kHz stereo, write (blocking while the output's buffer is full), close. The board's audio input (`hal_audio_in_open`, `read`, `close`: mono 16-bit at 16 or 8 kHz) for talking to a camera from the recorder. Platforms without either return -1. |
 

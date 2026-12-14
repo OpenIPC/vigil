@@ -146,13 +146,14 @@ def run(vigild, data, tmp, procs):
     cam("a", "127.0.0.31", h265, "--width", "1920", "--height", "1080", "--sub-file", h264, "--audio", "pcma",
         "--title", "Gate", "--version", "5")
     cam("b", "127.0.0.32", h264, "--version", "6", "--rpc-split", "9", "--chunk", "1000", "--no-ptz",
-        "--no-events", "--title", "Yard")
+        "--no-events", "--title", "Yard", "--mid-gop", "--gop", "250")
     cam("c", "127.0.0.33", h264, "--dhip-udp", str(dhip_udp), "--title", "Porch", "--mac", "02:00:00:00:00:33")
     # D: DHIP on its own port (5000, the client's first try) with the Default
     # login; its video still over DVRIP on the main port. E: DHIP on the main
     # port beside DVRIP, the OldDigest login, the camera forced to dhip.
     cam("d", "127.0.0.34", h264, "--dhip-port", "5000", "--title", "Drive", "--version", "6")
-    cam("e", "127.0.0.35", h264, "--dhip-main", "--dhip-enc", "OldDigest", "--title", "Shed")
+    cam("e", "127.0.0.35", h264, "--dhip-main", "--dhip-enc", "OldDigest", "--title", "Shed", "--mid-gop",
+        "--no-iframe")
     cam("f", "127.0.0.36", h264, "--dhip-port", "5000", "--title", "Barn")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
@@ -219,6 +220,11 @@ def run(vigild, data, tmp, procs):
     check(wait_for(lambda: chan(3).get("live") and chan(3).get("codec") == "H.264", 20),
           "CAM3: live H.264 over the newer dialect")
     check(chan(3).get("title") == "Yard", "CAM3: its name from an answer in parts: %s" % chan(3).get("title"))
+    # B joins its 10 s GOP midway: a keyframe asked for (devVideoEncode), had at once.
+    check(wait_for(lambda: "CAM3: keyframe" in said() and "after asking (Dahua devVideoEncode.setIFrame)" in said(),
+                   5) and any(x["what"] == "iframe" and x["channel"] == 0 and x["stream"] == 0
+                              for x in lines(log["b"])),
+          "CAM3: joined mid-GOP, a keyframe asked for over JSON-RPC and had")
     lb = lines(log["b"])
     check(any(x["what"] == "text" and x["method"] == "AddObject" for x in lb) and
           any(x["what"] == "ack" and x["ok"] for x in lb) and
@@ -251,6 +257,9 @@ def run(vigild, data, tmp, procs):
     check(wait_for(lambda: chan(6).get("live"), 25), "CAM6: live, DHIP forced, on the main port (%s)"
           % chan(6).get("state"))
     le = lines(log["e"])
+    check(wait_for(lambda: "127.0.0.35: it does not take keyframe requests" in said(), 10) and
+          sum(1 for x in lines(log["e"]) if x["what"] == "rpc" and x["method"] == "devVideoEncode.setIFrame") == 2,
+          "CAM6: setIFrame refused: asked once a stream, said")
     check(any(x["what"] == "login" and x.get("via") == "dhip" and x["ok"] and x.get("authorityType") == "OldDigest"
               for x in le), "E: the OldDigest login over DHIP on the main port")
     check(not [x for x in le if x["what"] == "dhip-refused"], "E: no connection refused for DHIP")

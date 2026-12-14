@@ -10,7 +10,8 @@ GetSnapshotUri and the JPEG behind it, and a plain snapshot URL.
 Over HTTP:
   POST /onvif/device_service  GetSystemDateAndTime (no login), GetCapabilities
                               (Media: XAddr /onvif/media_service)
-  POST /onvif/media_service   GetProfiles (main, sub), GetSnapshotUri: an
+  POST /onvif/media_service   SetSynchronizationPoint (said, nothing else done),
+                              GetProfiles (main, sub), GetSnapshotUri: an
                               address with an escaped "&" (XM's style:
                               /webcapture.jpg?command=snap&channel=1), or the
                               ONVIF fault ActionNotSupported with
@@ -131,6 +132,11 @@ class Handler(BaseHTTPRequestHandler):
                                    "</tt:InvalidAfterConnect><tt:InvalidAfterReboot>false</tt:InvalidAfterReboot>"
                                    "<tt:Timeout>PT0S</tt:Timeout></trt:MediaUri></trt:GetSnapshotUriResponse>"
                               % base)
+        if self.path == "/onvif/media_service" and op == "SetSynchronizationPoint":
+            log("SetSynchronizationPoint", xml_text(body, "ProfileToken"))
+            if xml_text(body, "ProfileToken") not in ("Profile_main", "Profile_sub"):
+                return self.fault("ter:InvalidArgVal", "no such profile")
+            return self.reply(200, "<trt:SetSynchronizationPointResponse/>")
         return self.fault("ter:ActionNotSupported", "not here")
 
     def digest_ok(self):

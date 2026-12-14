@@ -124,6 +124,11 @@ void hik_rtsp_path(int ch0, int sub, char *out, size_t cap)
     snprintf(out, cap, "/Streaming/Channels/%d", hik_stream_id(ch0, sub));
 }
 
+void hik_keyframe_path(int ch0, int sub, char *out, size_t cap)
+{
+    snprintf(out, cap, "/ISAPI/Streaming/channels/%d/requestKeyFrame", hik_stream_id(ch0, sub));
+}
+
 void hik_snapshot_url(const char *host, int port, int ch0, int sub, char *out, size_t cap)
 {
     int v6 = strchr(host, ':') != NULL;

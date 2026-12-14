@@ -35,6 +35,7 @@ int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in; (void)c
 void hal_cap_stop(int in) { (void)in; }
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in; (void)cb; (void)user; return -1; }
 void hal_cap_sub_stop(int in) { (void)in; }
+int  hal_cap_force_idr(int in, int sub) { (void)in; (void)sub; return -1; }
 void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
 
 /* ---- SADP --------------------------------------------------------------------------- */
@@ -147,6 +148,8 @@ static void test_addr(void)
     CHECK(!strcmp(p, "/Streaming/Channels/101"), "%s", p);
     hik_rtsp_path(15, 1, p, sizeof p);
     CHECK(!strcmp(p, "/Streaming/Channels/1602"), "%s", p);
+    hik_keyframe_path(1, 1, s, sizeof s);
+    CHECK(!strcmp(s, "/ISAPI/Streaming/channels/202/requestKeyFrame"), "%s", s);
     hik_snapshot_url("10.0.0.5", 80, 0, 0, s, sizeof s);
     CHECK(!strcmp(s, "http://10.0.0.5/ISAPI/Streaming/channels/101/picture"), "%s", s);
     hik_snapshot_url("fe80::1", 8080, 2, 0, s, sizeof s);

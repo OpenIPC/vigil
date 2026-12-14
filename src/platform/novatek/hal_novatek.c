@@ -2298,6 +2298,8 @@ void hal_cap_status(int in, hal_cap_status_t *st) { afe_host_status(in, st); }
  * input's JPEG. */
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in, (void)cb, (void)user; return -1; }
 void hal_cap_sub_stop(int in) { (void)in; }
+/* No sub-stream encoder here: the main one only. */
+int  hal_cap_force_idr(int in, int sub) { return sub ? -1 : nvt_cap_enc_idr(in); }
 int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
 {
     (void)in, (void)timeout_ms;

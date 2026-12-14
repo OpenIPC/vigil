@@ -1803,6 +1803,9 @@ static void probe_au(void *user, const vg_au_t *au)
             if (p->src->ps_len[i]) au_norm_add_param_set(&p->norm, p->src->ps[i], p->src->ps_len[i]);
     }
     au_norm_push(&p->norm, au, probe_key, p);
+    /* Joined mid-GOP: the camera is asked for its keyframe (key_req.h)
+     * rather than waited for. */
+    if (!p->got && p->norm.need_key) key_req_want(&p->src->key);
 }
 
 static disc_rc_t fail_rc(src_fail_t f)
@@ -1844,6 +1847,7 @@ disc_rc_t disc_test_addr(const cam_addr_t *a, int secs, char codec[8], int *widt
             snprintf(err, errcap, "%s", s->err[0] ? s->err : "connection lost");
             break;
         }
+        source_keyframe_tick(s, mono_ms());
     }
     if (p.got) {
         rc = DISC_OK;

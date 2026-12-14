@@ -25,6 +25,11 @@
  *            the channel (source_t.audio), stamped on arrival like the
  *            pictures and counted on by their samples (av_sync.h).
  *
+ * A keyframe (key_req.h): devVideoEncode.factory.instance {channel,
+ * stream} on the control connection (an object kept for the connection),
+ * then devVideoEncode.setIFrame on it; a device that refuses either is
+ * not asked again on this connection.
+ *
  * The events map onto vigil's kinds by their code (dahua_proto.c,
  * dh_event_type: VideoMotion, SmartMotionHuman/Vehicle, CrossLine- and
  * CrossRegionDetection, FaceDetection, VideoLoss, VideoBlind, AlarmLocal,
@@ -70,6 +75,8 @@ typedef struct {
     long        ev_object;
     int         ev_reported;
     int         ev_refused_told;
+    long        kf_object;                  /* devVideoEncode's instance, this connection's */
+    int         kf_told;
     char        ev_unknown[UNKNOWN_SLOTS][DH_EV_CODE];
     /* media */
     dhav_t      dhav;
@@ -408,6 +415,7 @@ static void dahua_close(source_t *s)
     stream_stop(d);
     events_clear(s);
     d->ev_attached = d->ev_tried = 0;
+    d->kf_object = 0;
     dahua_ctl_hangup(&d->data);
     dahua_ctl_hangup(&d->media);
     dahua_ctl_hangup(&d->ctl);
@@ -449,10 +457,43 @@ static int dahua_open(source_t *s)
         snprintf(s->err, sizeof s->err, "connection lost");
         goto fail;
     }
+    s->key_how = "Dahua devVideoEncode.setIFrame";
     s->codec = VG_CODEC_NONE;               /* the first picture says */
     return 0;
 fail:
     dahua_close(s);
+    return -1;
+}
+
+/* ---- keyframes ------------------------------------------------------------------------- */
+
+#define KF_SECS 2
+
+static int dahua_keyframe(source_t *s)
+{
+    dahua_src_t *d = s->priv;
+    char err[128], p[64];
+    int code = 0;
+    cJSON *r;
+    if (!d->kf_object) {
+        snprintf(p, sizeof p, "{\"channel\":%d,\"stream\":%d}", d->ctl.channel, d->ctl.stream);
+        r = dahua_ctl_rpc(&d->ctl, "devVideoEncode.factory.instance", p, 0, KF_SECS, &code, err, sizeof err);
+        const cJSON *res = cJSON_GetObjectItemCaseSensitive(r, "result");
+        if (cJSON_IsNumber(res)) d->kf_object = (long)res->valuedouble;
+        cJSON_Delete(r);
+        if (!d->kf_object) goto refused;
+    }
+    r = dahua_ctl_rpc(&d->ctl, "devVideoEncode.setIFrame", NULL, d->kf_object, KF_SECS, &code, err, sizeof err);
+    if (!r) goto refused;
+    cJSON_Delete(r);
+    return 0;
+refused:
+    /* No answer in time is not a refusal: counted as unanswered. */
+    if (d->ctl.fd < 0 || !code) return 0;
+    if (!d->kf_told)
+        vg_log("CAM%d %s: it does not take keyframe requests (%s): not asked again on this connection",
+               s->index + 1, d->ctl.host, err);
+    d->kf_told = 1;
     return -1;
 }
 
@@ -546,6 +587,9 @@ static void on_frame(void *user, const dhav_frame_t *f)
                f->codec != VG_CODEC_NONE ? vg_codec_name(f->codec) : "not H.264/H.265", f->width, f->height, f->fps);
     }
     d->got = 1;                             /* video, whatever it is: holds off the no-data reconnect */
+    /* Pictures before the first I-frame (joined mid-GOP): their codec
+     * is not known yet, nothing can use them; a keyframe is wanted. */
+    if (f->codec == VG_CODEC_NONE && f->type != DHAV_I) key_req_want(&s->key);
     if (f->codec == VG_CODEC_NONE || !f->len) return;
     s->codec = f->codec;
     vg_au_t au = {
@@ -642,4 +686,5 @@ const source_ops_t source_dahua_ops = {
     .close   = dahua_close,
     .destroy = dahua_destroy,
     .title   = dahua_title,
+    .keyframe = dahua_keyframe,
 };

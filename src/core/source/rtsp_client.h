@@ -49,6 +49,9 @@ typedef struct {
     uint8_t sprop[RTSP_SPROP_MAX][RTSP_SPROP_BYTES];
     size_t  sprop_len[RTSP_SPROP_MAX];
     int     sprop_n;
+    /* The keyframe requests its RTCP feedback takes for the video track
+     * (a=rtcp-fb: key_req.h's KEY_FB_PLI, KEY_FB_FIR); 0 none. */
+    unsigned fb;
 
     /* The audio track: asked for (set before rtsp_open); what the SDP has
      * (audio_found: one vigil takes, in afmt; else audio_other names the

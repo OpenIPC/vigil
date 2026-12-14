@@ -53,5 +53,7 @@ int  hi_cap_reader_start(int chn, hal_cap_cb cb, void *user);
 void hi_cap_reader_stop(int chn);
 /* 1 if the channel gave data within the last 2 s. */
 int  hi_cap_reader_active(int chn);
+/* The channel's next picture an IDR (hal_cap_force_idr). 0, or -1. */
+int  hi_cap_force_idr(int chn);
 
 #endif /* HI_CAP_H */

@@ -19,6 +19,7 @@ formats quoted from the sources below and against a fake device in
 | PTZ: pan, tilt, zoom, presets (go, set, remove, list), patrols (tours) | ISAPI `/ISAPI/PTZCtrl/channels/N/…` | `ptz_hik.c` |
 | Snapshots | ISAPI `GET /ISAPI/Streaming/channels/N01/picture` (`N02` for the sub-stream) | `snapshot.c` |
 | Clock (`time_sync`) | ISAPI `GET`, then `PUT /ISAPI/System/time`, in the device's own time zone | `source_hik.c` |
+| A keyframe at once (a stream joined mid-GOP, a viewer waiting; `key_req.h`) | ISAPI `PUT /ISAPI/Streaming/channels/N01/requestKeyFrame` (`N02` for the sub-stream); a device that answers it is not supported is not asked again | `source_hik.c` |
 | Channel names | ISAPI `/ISAPI/ContentMgmt/InputProxy/channels` (NVR), `/ISAPI/System/Video/inputs/channels` | `source_hik.c` |
 | Login | HTTP Digest (Basic when the device asks for it); a lock (`userCheck`, `lockStatus`, `unlockTime`) or tries left reported, not retried | `hik_isapi.c` |
 

@@ -92,6 +92,11 @@ typedef struct {
 } stream_tap_ps_t;
 int stream_tap_params(int ch, int sub, stream_tap_ps_t *ps);
 
+/* A client of the stream asked for a keyframe now (its own decoder
+ * lost one, a player starting): the camera is asked
+ * (channels_want_keyframe, within key_req.h's limits). Any thread. */
+void stream_tap_keyframe(int ch, int sub);
+
 /* A server listening for clients that may open taps any time: while any
  * stands by (counted; on 1, off 0), every stream's GOP is kept when the
  * cache has room to spare, so even the first client of a stream that is
@@ -110,8 +115,9 @@ void stream_tap_present(int ch, int sub, int present);
 
 /* One AU of the stream, from its session thread; `si` and `gen` are its
  * au_norm's info and info_gen, `gop` its GOP so far when that holds this
- * AU as its last (NULL otherwise). */
-void stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *si, unsigned gen,
+ * AU as its last (NULL otherwise). Returns 1 when a tap is still waiting
+ * for its first keyframe after it (the camera may be asked for one). */
+int  stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *si, unsigned gen,
                      const gop_cache_t *gop);
 
 /* One audio frame of the channel's camera (its main session); NULL: its

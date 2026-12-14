@@ -31,6 +31,11 @@
  *               when seen), a record that does not fit one message taken
  *               on from the next ones of the same msgid. A kind refused
  *               (Ret != 100) or unanswered is asked again an hour later.
+ *   keyframe  : msgid 1562 (key_req.h), the channel in header byte 12 and
+ *               the stream (0 Main, 1 Extra) in byte 13, answered 1563
+ *               {"Ret": 100}; another Ret (101: it failed, or an unknown
+ *               message) and the camera is not asked again on this
+ *               connection. Asked on the media connection itself.
  *   media     : a frame starts with a big-endian tag and a header, and its
  *               payload may continue over the following messages:
  *                 0x000001FC  I-frame: u8 codec (2 = H.264, 3 = H.265,
@@ -108,6 +113,7 @@ typedef struct {
     int      key_told;              /* this connection's first I-frame was logged */
     int      mixed_told;            /* a frame header inside a picture was logged */
     int      vdiscont;              /* a picture was dropped: the next one says so */
+    int      kf_told;               /* a refused keyframe request was logged (per source) */
     /* audio (source_t.audio): the frame being read, its codec and rate */
     vg_acodec_t acodec;
     unsigned arate;
@@ -150,7 +156,7 @@ static uint32_t get32be(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] <
 /* Header layout "BB2xII2xHI": 0 head 0xFF, 1 version, 2..3 pad,
  * 4..7 session, 8..11 sequence, 12..13 total/current, 14..15 msgid,
  * 16..19 body length. Body = JSON + "\n\0". */
-static int send_msg(netip_t *n, int msgid, const char *json)
+static int send_msg_cs(netip_t *n, int msgid, const char *json, int ch, int stream)
 {
     size_t jl = strlen(json);
     uint8_t buf[2048];
@@ -159,6 +165,8 @@ static int send_msg(netip_t *n, int msgid, const char *json)
     buf[0] = 0xff;
     put32(buf + 4, n->session);
     put32(buf + 8, n->seq++);
+    buf[12] = (uint8_t)ch;
+    buf[13] = (uint8_t)stream;
     buf[14] = msgid & 0xff;
     buf[15] = (msgid >> 8) & 0xff;
     put32(buf + 16, (uint32_t)(jl + 2));
@@ -168,6 +176,8 @@ static int send_msg(netip_t *n, int msgid, const char *json)
     size_t total = jl + 22;
     return send(n->fd, buf, total, MSG_NOSIGNAL) == (ssize_t)total ? 0 : -1;
 }
+
+static int send_msg(netip_t *n, int msgid, const char *json) { return send_msg_cs(n, msgid, json, 0, 0); }
 
 #define TRANSACT_SECS 10           /* a whole login/claim exchange */
 #define TITLE_SECS     3           /* netip_title's wait: nice to have, not worth a long one */
@@ -666,6 +676,7 @@ static int netip_open(source_t *s)
         goto fail;
     }
     n->last_ka = time(NULL);
+    s->key_how = "NETIP OPForceIframe";
     s->codec = VG_CODEC_NONE;               /* the first I-frame says */
     return 0;
 fail:
@@ -940,6 +951,34 @@ void netip_media_feed(source_t *s, const uint8_t *body, size_t len, au_emit_fn e
     media_chunk(s, body, len, emit, user);
 }
 
+/* Its answer to a keyframe request: Ret 100, or it cannot. */
+static void key_answer(source_t *s, const uint8_t *body, size_t len)
+{
+    netip_t *n = s->priv;
+    char j[256];
+    size_t l = len < sizeof j - 1 ? len : sizeof j - 1;
+    memcpy(j, body, l);
+    j[l] = 0;
+    int ret = json_int(j, "Ret", -1);
+    if (ret == 100) return;
+    key_req_refused(&s->key);
+    if (!n->kf_told)
+        vg_log("CAM%d %s: it does not take keyframe requests (OPForceIframe Ret %d): not asked again on this connection",
+               s->index + 1, n->host, ret);
+    n->kf_told = 1;
+}
+
+static int netip_keyframe(source_t *s)
+{
+    netip_t *n = s->priv;
+    char req[192];
+    int sub = strcmp(n->stream, "Main") != 0;
+    if (key_netip_body(req, sizeof req, n->session, n->channel, sub) < 0) return -1;
+    /* A send that fails is the connection's end, which the poll says. */
+    send_msg_cs(n, KEY_NETIP_REQ, req, n->channel, sub);
+    return 0;
+}
+
 static int netip_poll(source_t *s, au_emit_fn emit, void *user)
 {
     netip_t *n = s->priv;
@@ -1012,6 +1051,8 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
             alarm_answer(s, n->body, n->body_len);
         } else if (msgid == MSG_AI_SUB + 1) {
             ai_answer(s, n->body, n->body_len);
+        } else if (msgid == KEY_NETIP_RSP) {
+            key_answer(s, n->body, n->body_len);
         }
         /* Other messages (keepalive replies) are ignored. */
         n->hdr_got = 0;
@@ -1040,4 +1081,5 @@ const source_ops_t source_netip_ops = {
     .close   = netip_close,
     .destroy = netip_destroy,
     .title   = netip_title,
+    .keyframe = netip_keyframe,
 };

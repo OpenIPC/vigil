@@ -91,7 +91,15 @@ static int cap_open(source_t *s)
         return -1;
     }
     c->started = 1;
+    s->key_how = "the encoder's IDR";
     return 0;
+}
+
+/* The platform's encoder makes its next picture a keyframe. */
+static int cap_keyframe(source_t *s)
+{
+    cap_t *c = s->priv;
+    return hal_cap_force_idr(c->input, c->sub);
 }
 
 static int cap_poll(source_t *s, au_emit_fn emit, void *user)
@@ -165,4 +173,5 @@ const source_ops_t source_capture_ops = {
     .close          = cap_close,
     .destroy        = cap_destroy,
     .self_displayed = 1,
+    .keyframe       = cap_keyframe,
 };

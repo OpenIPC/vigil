@@ -24,6 +24,13 @@ int  hal_cap_signal(int in);
 int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user);
 void hal_cap_sub_stop(int in);
 
+/* The input's next picture (its sub-stream's with `sub`) encoded as a
+ * keyframe, an IDR, at once rather than at the end of the GOP: someone
+ * waits for one (key_req.h). From a session thread. 0, or -1 when the
+ * platform's encoder cannot be asked (vigil then waits for the GOP's
+ * next one). */
+int  hal_cap_force_idr(int in, int sub);
+
 /* What the platform knows of the input's signal (the analog decoder chip's
  * video loss and format detection on a DVR board), read about once a
  * second. */

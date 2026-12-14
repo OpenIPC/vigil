@@ -5,7 +5,12 @@
  * (rtp_audio.h), its frames stamped on the video's clock from both
  * tracks' RTCP sender reports (av_sync.h). With the channel asking for
  * the camera's metadata, the SDP's ONVIF metadata track: the licence
- * plates in it to plate.h (plate_onvif.h). */
+ * plates in it to plate.h (plate_onvif.h).
+ *
+ * A keyframe is asked for (key_req.h) with RTCP feedback where the SDP
+ * offers it for the video (a FIR, else a PLI, on the interleaved RTCP
+ * channel), else with ONVIF's SetSynchronizationPoint on a thread of its
+ * own, where the camera has ONVIF. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +22,10 @@
 #include "plate_onvif.h"
 #include "rtp_audio.h"
 #include "rtp_depay.h"
+#include "key_req.h"
 #include "rtsp_client.h"
 #include "source.h"
+#include "vg_random.h"
 
 /* Malformed audio packets that drop the track for the connection (when
  * they outnumber the good ones): a camera that sends something else than
@@ -43,6 +50,14 @@ typedef struct {
     int     meta_up;
     char    meta_told[128];
     source_t *s;
+    /* keyframe requests: the video's SSRC (its last packet's), ours, the
+     * FIR's sequence number; ONVIF's way, found once, and its thread */
+    uint32_t media_ssrc, ssrc;
+    uint8_t  fir_seq;
+    key_onvif_t onvif;
+    key_job_t   job;
+    int      onvif_told;
+    int      onvif_off;             /* its ONVIF cannot: not asked again */
 } rtsp_src_t;
 
 static uint64_t mono_us(void)
@@ -70,6 +85,7 @@ static int rtsp_src_create(source_t *s)
         return -1;
     }
     snprintf(s->host, sizeof s->host, "%s", r->rtsp.host);
+    vg_random(&r->ssrc, sizeof r->ssrc, VG_RAND_WEAK);
     r->s = s;
     s->priv = r;
     return 0;
@@ -136,6 +152,8 @@ static int rtsp_src_open(source_t *s)
     }
     r->depay_up = 1;
     r->last_ka = time(NULL);
+    r->media_ssrc = 0;
+    s->key_how = r->rtsp.fb & KEY_FB_FIR ? "RTCP FIR" : r->rtsp.fb ? "RTCP PLI" : "ONVIF SetSynchronizationPoint";
 
     if (s->audio) {
         char what[128], ai[48];
@@ -214,6 +232,7 @@ static int rtsp_src_poll(source_t *s, au_emit_fn emit, void *user)
     r->user = user;
     /* RTP arrives on the channel SETUP assigned; RTCP on the next one. */
     if (rc == 1 && chan == r->rtsp.rtp_channel) {
+        if (n >= 12) r->media_ssrc = (uint32_t)p[8] << 24 | p[9] << 16 | p[10] << 8 | p[11];
         depay_push(&r->depay, p, n, on_video, r);
     } else if (rc == 1 && r->audio_up && chan == r->rtsp.audio_channel) {
         if (audio_depay_push(&r->adepay, p, n, on_audio, r) < 0 && r->adepay.bad >= AUDIO_BAD_MAX &&
@@ -237,10 +256,43 @@ static int rtsp_src_poll(source_t *s, au_emit_fn emit, void *user)
     return rc == 1;
 }
 
+/* ONVIF's SetSynchronizationPoint, on the job's thread. */
+static int onvif_job(void *arg, const volatile int *quit)
+{
+    rtsp_src_t *r = arg;
+    char err[128];
+    int rc = key_onvif_request(&r->onvif, &r->s->addr, r->s->sub, quit, err, sizeof err);
+    if (rc != 0 && !r->onvif_told) {
+        vg_log("rtsp %s: keyframe request (ONVIF): %s%s", r->rtsp.host, err,
+               rc > 0 ? "; not asked again" : "");
+        r->onvif_told = 1;
+    }
+    return rc;
+}
+
+static int rtsp_src_keyframe(source_t *s)
+{
+    rtsp_src_t *r = s->priv;
+    if (r->rtsp.fb) {
+        uint8_t pkt[32];
+        size_t n = key_rtcp(pkt, sizeof pkt, r->rtsp.fb, r->ssrc, r->media_ssrc, r->fir_seq++);
+        if (!n || !r->media_ssrc) return 0;     /* no packet yet to name: next time */
+        rtsp_send_interleaved(&r->rtsp, r->rtsp.rtp_channel + 1, pkt, n);
+        return 0;
+    }
+    /* The last one's answer first: a camera without the call is not
+     * asked again (r->onvif is the job's while one runs). */
+    int last;
+    if (key_job_result(&r->job, &last) && last > 0) r->onvif_off = 1;
+    if (r->onvif_off) return -1;
+    return key_job_start(&r->job, onvif_job, r, NULL) < 0 ? -1 : 0;
+}
+
 static void rtsp_src_close(source_t *s)
 {
     rtsp_src_t *r = s->priv;
     if (!r) return;
+    key_job_stop(&r->job);
     rtsp_close(&r->rtsp);
     if (r->depay_up) depay_free(&r->depay);
     r->depay_up = 0;
@@ -252,6 +304,7 @@ static void rtsp_src_destroy(source_t *s)
 {
     rtsp_src_t *r = s->priv;
     if (!r) return;
+    key_job_stop(&r->job);
     rtsp_free(&r->rtsp);
     free(r);
     s->priv = NULL;
@@ -264,4 +317,5 @@ const source_ops_t source_rtsp_ops = {
     .poll    = rtsp_src_poll,
     .close   = rtsp_src_close,
     .destroy = rtsp_src_destroy,
+    .keyframe = rtsp_src_keyframe,
 };
