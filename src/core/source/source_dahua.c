@@ -668,22 +668,24 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
     }
-    struct pollfd p[3] = { { .fd = d->data.fd, .events = POLLIN }, { .fd = d->ctl.fd, .events = POLLIN },
-                           { .fd = d->ctl.dhip ? d->media.fd : -1, .events = POLLIN } };
-    int ready = dahua_ctl_ready(&d->data);
-    if (poll(p, 3, ready ? 0 : 1000) <= 0 && !ready) return 0;
-    if (p[1].revents && dahua_ctl_pump(&d->ctl, 0, s->err, sizeof s->err) < 0) {
+    /* The control and media connections' packets read already count as
+     * much as the stream's: an RPC's wait reads past its answer, and the
+     * events behind it must not wait for the next bytes on that socket. */
+    dahua_ctl_t *const cs[3] = { &d->data, &d->ctl, d->ctl.dhip ? &d->media : NULL };
+    int due[3];
+    if (!dahua_ctl_wait(cs, 3, 1000, due)) return 0;
+    if (due[1] && dahua_ctl_pump(&d->ctl, 0, s->err, sizeof s->err) < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
     }
-    if (p[2].revents && dahua_ctl_pump(&d->media, 0, s->err, sizeof s->err) < 0) {
+    if (due[2] && dahua_ctl_pump(&d->media, 0, s->err, sizeof s->err) < 0) {
         snprintf(s->err, sizeof s->err, "the stream's DVRIP connection was lost");
         return -1;
     }
     d->emit = emit;
     d->emit_user = user;
     d->got = 0;
-    if (p[0].revents || ready) {
+    if (due[0]) {
         for (int reads = 0, whole = 0, settled = 0; reads < 64; ++reads) {
             int r = dahua_ctl_recv(&d->data, 1, s->err, sizeof s->err);
             if (r < 0) return -1;

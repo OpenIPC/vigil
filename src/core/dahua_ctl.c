@@ -354,6 +354,30 @@ int dahua_ctl_ready(dahua_ctl_t *c)
     return 0;
 }
 
+int dahua_ctl_wait(dahua_ctl_t *const *cs, int n, int wait_ms, int *due)
+{
+    struct pollfd p[DAHUA_WAIT_MAX];
+    int any = 0;
+    if (n > DAHUA_WAIT_MAX) n = DAHUA_WAIT_MAX;
+    for (int i = 0; i < n; ++i) {
+        const int live = cs[i] && cs[i]->fd >= 0;
+        p[i].fd = live ? cs[i]->fd : -1;
+        p[i].events = POLLIN;
+        p[i].revents = 0;
+        due[i] = live && dahua_ctl_ready(cs[i]);
+        any += due[i];
+    }
+    /* A packet already read (a call's wait read past its answer, or a
+     * pump stopped at its limit) makes no socket readable again: the
+     * poll must not sleep on it. */
+    if (poll(p, (nfds_t)n, any ? 0 : wait_ms) > 0)
+        for (int i = 0; i < n; ++i)
+            if (p[i].fd >= 0 && p[i].revents) due[i] = 1;
+    int k = 0;
+    for (int i = 0; i < n; ++i) k += due[i];
+    return k;
+}
+
 int dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap)
 {
     if (c->fd < 0) {

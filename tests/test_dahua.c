@@ -408,6 +408,77 @@ static void test_ctl(void)
     CHECK(notes.n == 3 && strstr(notes.last, "\"B\""), "three calls of the device's (%d): %s", notes.n, notes.last);
     CHECK(net_rx_have(&c.rx) == c.pending && c.frag_len == 0, "nothing half read");
 
+    /* A call's answer and an event behind it, in one write: the call's
+     * wait reads both, takes the answer and leaves the event read. The
+     * socket stays empty; the wait must not sleep on it, and the event
+     * reaches the callback with no new bytes. */
+    {
+        char ans[96], ev[] = "{\"method\":\"client.notifyEventStream\",\"params\":{\"Code\":\"C\"}}";
+        uint32_t id = c.id + 1;
+        int an = snprintf(ans, sizeof ans, "{\"id\":%u,\"result\":true,\"params\":null}", id);
+        uint8_t w[2 * DH_HDR_LEN + 192];
+        size_t wn = 0, en = strlen(ev);
+        dh_header(w, DH_CMD_RPC, (size_t)an);
+        dh_put32(w + 8, id);
+        dh_put32(w + 16, (uint32_t)an);
+        memcpy(w + DH_HDR_LEN, ans, (size_t)an);
+        wn = DH_HDR_LEN + (size_t)an;
+        dh_header(w + wn, DH_CMD_RPC, en);
+        dh_put32(w + wn + 16, (uint32_t)en);
+        memcpy(w + wn + DH_HDR_LEN, ev, en);
+        wn += DH_HDR_LEN + en;
+        CHECK(write(sv[1], w, wn) == (ssize_t)wn, "one write");
+        int before = notes.n;
+        cJSON *doc = dahua_ctl_rpc(&c, "magicBox.getDeviceType", NULL, 0, 2, NULL, err, sizeof err);
+        CHECK(doc != NULL, "the call answered: %s", doc ? "" : err);
+        cJSON_Delete(doc);
+        CHECK(notes.n == before && dahua_ctl_ready(&c), "the event behind the answer read, not yet handled");
+        dahua_ctl_t *const cs[2] = { &c, NULL };
+        int due[2] = { 0, 0 };
+        struct timeval t0, t1;
+        gettimeofday(&t0, NULL);
+        int k = dahua_ctl_wait(cs, 2, 2000, due);
+        gettimeofday(&t1, NULL);
+        long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000;
+        CHECK(k == 1 && due[0] && !due[1] && ms < 500, "due at once with an empty socket (%d, %ld ms)", k, ms);
+        CHECK(dahua_ctl_pump(&c, 0, err, sizeof err) == 0 && notes.n == before + 1 && strstr(notes.last, "\"C\""),
+              "... and pumped to the callback: %s", notes.last);
+        due[0] = 1;
+        gettimeofday(&t0, NULL);
+        CHECK(dahua_ctl_wait(cs, 2, 100, due) == 0 && !due[0], "then nothing due");
+        gettimeofday(&t1, NULL);
+        ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000;
+        CHECK(ms >= 80, "and the wait waited (%ld ms)", ms);
+        /* the call itself, read off the camera's end */
+        uint8_t junk[512];
+        while (recv(sv[1], junk, sizeof junk, MSG_DONTWAIT) > 0) {}
+    }
+
+    /* More than a pump's 64 packets in one read: what is left is due
+     * without new bytes, until all are handled. */
+    {
+        enum { N = 100 };
+        static uint8_t w[N * (DH_HDR_LEN + 80)];
+        size_t wn = 0;
+        for (int i = 0; i < N; ++i) {
+            char ev[80];
+            int en = snprintf(ev, sizeof ev, "{\"method\":\"client.notifyEventStream\",\"params\":{\"N\":%d}}", i);
+            dh_header(w + wn, DH_CMD_RPC, (size_t)en);
+            dh_put32(w + wn + 16, (uint32_t)en);
+            memcpy(w + wn + DH_HDR_LEN, ev, (size_t)en);
+            wn += DH_HDR_LEN + (size_t)en;
+        }
+        CHECK(write(sv[1], w, wn) == (ssize_t)wn, "a burst in one write");
+        int before = notes.n, rounds = 0;
+        dahua_ctl_t *const cs[1] = { &c };
+        int due[1];
+        while (rounds < 10 && dahua_ctl_wait(cs, 1, 1000, due)) {
+            ++rounds;
+            dahua_ctl_pump(&c, 0, err, sizeof err);
+        }
+        CHECK(notes.n == before + N && rounds >= 2, "all %d of the burst (%d) in %d pumps", N, notes.n - before, rounds);
+    }
+
     /* The other end gone: the pump says so. */
     close(sv[1]);
     CHECK(dahua_ctl_pump(&c, 50, err, sizeof err) < 0 && c.fd < 0, "closed: %s", err);

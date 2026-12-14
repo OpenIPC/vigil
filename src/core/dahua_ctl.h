@@ -107,6 +107,13 @@ int  dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap);
  * packet is read already (do not wait), else 0. */
 int  dahua_ctl_ready(dahua_ctl_t *c);
 
+/* Wait up to `wait_ms` for any of `n` connections (NULL or unconnected
+ * ones skipped; at most DAHUA_WAIT_MAX): due[i] 1 for each with a packet
+ * already read whole (then no wait at all) or bytes on its socket, to be
+ * read (dahua_ctl_pump / _recv). Returns how many are due. */
+#define DAHUA_WAIT_MAX 4
+int  dahua_ctl_wait(dahua_ctl_t *const *cs, int n, int wait_ms, int *due);
+
 /* A raw packet. 0, or -1 (the connection is closed then). */
 int  dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body, size_t len);
 /* The heartbeat, when one is due. */
