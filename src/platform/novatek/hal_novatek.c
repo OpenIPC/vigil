@@ -260,17 +260,37 @@ typedef struct {
     HD_VIDEOOUT_INPUT_DIM   dim;
 } nvt_mode_t;
 
+/* HDAL's HDMI modes of LCD310 that DVR monitors take, as the vendor's HDAL
+ * lists them (HD_VIDEOOUT_HDMI_ID: CEA-861 VICs 16, 31, 34, 33, 4, 19; the
+ * VESA ones 256 up) and the open libhdal and flcd300 drive them on NA51068
+ * and NA51103 (lcd310_logic.h's timings: 1080p50 is VIC 31 at 148.5 MHz).
+ * The first of a size is the one hal_init takes for it without a refresh. */
 static const nvt_mode_t k_modes[] = {
     { 1920, 1080, 60, HD_VIDEOOUT_HDMI_1920X1080P60, HD_VIDEOOUT_IN_1920x1080 },
+    { 1920, 1080, 50, HD_VIDEOOUT_HDMI_1920X1080P50, HD_VIDEOOUT_IN_1920x1080 },
+    { 1920, 1080, 30, HD_VIDEOOUT_HDMI_1920X1080P30, HD_VIDEOOUT_IN_1920x1080 },
+    { 1920, 1080, 25, HD_VIDEOOUT_HDMI_1920X1080P25, HD_VIDEOOUT_IN_1920x1080 },
     { 1280, 720, 60, HD_VIDEOOUT_HDMI_1280X720P60, HD_VIDEOOUT_IN_1280x720 },
+    { 1280, 720, 50, HD_VIDEOOUT_HDMI_1280X720P50, HD_VIDEOOUT_IN_1280x720 },
     { 1024, 768, 60, HD_VIDEOOUT_HDMI_1024X768P60, HD_VIDEOOUT_IN_1024x768 },
+    { 1280, 1024, 60, HD_VIDEOOUT_HDMI_1280X1024P60, HD_VIDEOOUT_IN_1280x1024 },
+    { 1440, 900, 60, HD_VIDEOOUT_HDMI_1440X900P60, HD_VIDEOOUT_IN_1440x900 },
 };
 #define N_MODES (int)(sizeof k_modes / sizeof k_modes[0])
 
-static int mode_of(unsigned w, unsigned h)
+/* The mode of that size and refresh (hz 0: the size's first), or -1 */
+static int mode_of(unsigned w, unsigned h, unsigned hz)
 {
     for (int i = 0; i < N_MODES; ++i)
-        if (k_modes[i].w == w && k_modes[i].h == h) return i;
+        if (k_modes[i].w == w && k_modes[i].h == h && (!hz || k_modes[i].hz == hz)) return i;
+    return -1;
+}
+
+/* The mode of HDAL's HDMI id, or -1 */
+static int mode_of_hdmi(unsigned hdmi)
+{
+    for (int i = 0; i < N_MODES; ++i)
+        if ((unsigned)k_modes[i].hdmi == hdmi) return i;
     return -1;
 }
 
@@ -722,6 +742,15 @@ static int display_init(int m)
         g_ph = md->h;
     }
     if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &pf) == HD_OK) g_plane_fmt = pf.fmt;
+    /* set up by an earlier run at another mode: the mode is the one it
+     * kept, its refresh the output's (read back), else the size's first */
+    int km = g_pw == md->w && g_ph == md->h ? m : mode_of(g_pw, g_ph, 0);
+    HD_VIDEOOUT_MODE om;
+    memset(&om, 0, sizeof om);
+    if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_MODE, &om) == HD_OK) {
+        int rm = mode_of_hdmi((unsigned)om.output_mode.hdmi);
+        if (rm >= 0 && k_modes[rm].w == g_pw && k_modes[rm].h == g_ph) km = rm;
+    }
     hd_videoout_close(ctrl);
     map_publish();
     /* The LCD310's 4:2:0 plane: Y at a stride of the plane's width (a
@@ -737,14 +766,12 @@ static int display_init(int m)
     if (!g_disp) fprintf(stderr, "novatek: the display's frames cannot be mapped: no black, no read-back\n");
     plane_black(0, 0, g_pw, g_ph);
     g_mode = (vg_mode_t){ md->w, md->h, md->hz };
-    /* set up by an earlier run at another mode (the display is set up once
-     * a boot): the mode is the one it kept */
-    int km = mode_of(g_pw, g_ph);
-    if (km >= 0 && km != m) g_mode = (vg_mode_t){ k_modes[km].w, k_modes[km].h, k_modes[km].hz };
+    if (km >= 0) g_mode = (vg_mode_t){ k_modes[km].w, k_modes[km].h, k_modes[km].hz };
     return 0;
 }
 
 static int picture_apply(void);
+static int mode_switch(int m);
 static void tiles_start(void);
 
 static unsigned param_read(const char *dir, const char *name)
@@ -786,12 +813,11 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
      * when it is one of the modes, else (auto) the UI's w x h when it is one,
      * else 1080p. The UI keeps its own size: the display scales its plane
      * and vigil maps the tiles and the pointer, as for margins. */
-    int m = out && out->w ? mode_of(out->w, out->h) : -1;
-    if (m >= 0 && out->hz && out->hz != k_modes[m].hz) m = -1;    /* another refresh: not this mode */
+    int m = out && out->w ? mode_of(out->w, out->h, out->hz) : -1;
     if (out && out->w && m < 0)
         fprintf(stderr, "novatek: display.output %ux%u@%u is not a mode here: the UI's size\n", out->w, out->h,
                 out->hz);
-    if (m < 0) m = mode_of(w, h);
+    if (m < 0) m = mode_of(w, h, 0);
     if (m < 0) m = 0;
     g_uw = w;
     g_uh = h;
@@ -818,6 +844,8 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     }
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
+    /* kept from an earlier set-up at the size's other refresh: the one asked for */
+    if (k_modes[m].w == g_pw && k_modes[m].h == g_ph && k_modes[m].hz != g_mode.hz) mode_switch(m);
     g_up = 1;
     tiles_start();
     if (fb_dim() != HD_OK) fprintf(stderr, "novatek: the UI plane not set to the screen's %ux%u\n", g_pw, g_ph);
@@ -1201,24 +1229,70 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
 
 int  hal_display_settling(int ch) { (void)ch; return 0; }
 
-/* The one it runs (hal_display.h: a platform that cannot change its
- * output lists that): the display is set up once a process, at the UI's
- * size, and the GUI plane is not scaled, so another mode would show the
- * UI in a corner of it. */
+/* Every mode of the table. The display's planes are laid out once a boot
+ * (HDAL's DEV_CONFIG, at the first hal_init; a later vigild finds them set
+ * up and keeps them): a mode of their size is a new output timing over the
+ * same planes, switched now (HD_VIDEOOUT_PARAM_MODE: LCD310 and its HDMI
+ * and VGA encoders); one of another size takes the planes laid out again,
+ * at the next boot (hal_display_set_mode's 1). */
 int hal_display_modes(vg_mode_t *out, int max)
 {
-    if (max < 1 || !g_mode.w) return 0;
-    out[0] = g_mode;
-    return 1;
+    if (!g_mode.w) return 0;
+    int n = 0;
+    for (int i = 0; i < N_MODES && n < max; ++i) out[n++] = (vg_mode_t){ k_modes[i].w, k_modes[i].h, k_modes[i].hz };
+    return n;
 }
 
-void hal_display_mode(vg_mode_t *cur) { *cur = g_mode; }
+void hal_display_mode(vg_mode_t *cur)
+{
+    pthread_mutex_lock(&g_map_lock);
+    *cur = g_mode;
+    pthread_mutex_unlock(&g_map_lock);
+}
 
-/* The display is set up once a process (HDAL's DEV_CONFIG): another mode
- * takes a restart, at which hal_init sets it. */
+/* Under g_lock: the output to k_modes[m], of the planes' size. 0, -1. */
+static int mode_switch(int m)
+{
+    HD_PATH_ID ctrl;
+    if (hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl) != HD_OK) return -1;
+    HD_VIDEOOUT_MODE om;
+    memset(&om, 0, sizeof om);
+    om.output_type = HD_COMMON_VIDEO_OUT_HDMI;
+    om.input_dim = k_modes[m].dim;
+    om.output_mode.hdmi = k_modes[m].hdmi;
+    HD_RESULT r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_MODE, &om);
+    /* what the output runs now, whatever the answer */
+    HD_VIDEOOUT_MODE now;
+    memset(&now, 0, sizeof now);
+    int km = -1;
+    if (hd_videoout_get(ctrl, HD_VIDEOOUT_PARAM_MODE, &now) == HD_OK) km = mode_of_hdmi((unsigned)now.output_mode.hdmi);
+    hd_videoout_close(ctrl);
+    if (km >= 0 && k_modes[km].w == g_pw && k_modes[km].h == g_ph) {
+        pthread_mutex_lock(&g_map_lock);
+        g_mode = (vg_mode_t){ k_modes[km].w, k_modes[km].h, k_modes[km].hz };
+        pthread_mutex_unlock(&g_map_lock);
+    }
+    if (r != HD_OK || km != m) {
+        fprintf(stderr, "novatek: HDMI %ux%u@%u: %d, %s\n", k_modes[m].w, k_modes[m].h, k_modes[m].hz, (int)r,
+                km >= 0 ? "the output runs as it did" : "the output's mode not read back");
+        return -1;
+    }
+    fprintf(stderr, "novatek: HDMI %ux%u@%u\n", k_modes[m].w, k_modes[m].h, k_modes[m].hz);
+    return 0;
+}
+
 int hal_display_set_mode(const vg_mode_t *m)
 {
-    return m && m->w == g_mode.w && m->h == g_mode.h && m->hz == g_mode.hz ? 0 : -1;
+    int k = m ? mode_of(m->w, m->h, m->hz) : -1;
+    if (k < 0) return -1;
+    pthread_mutex_lock(&g_lock);
+    int rc;
+    if (!g_up) rc = -1;
+    else if (k_modes[k].w != g_pw || k_modes[k].h != g_ph) rc = 1;      /* at the next boot */
+    else if (g_mode.w == k_modes[k].w && g_mode.h == k_modes[k].h && g_mode.hz == k_modes[k].hz) rc = 0;
+    else rc = mode_switch(k);
+    pthread_mutex_unlock(&g_lock);
+    return rc;
 }
 
 int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }

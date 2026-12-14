@@ -422,7 +422,7 @@ static const char *const time_formats[] = { "24h", "12h", NULL };
  * (hal_display_modes) and starts in its default when the one set here is
  * not among them. */
 static const char *const output_modes[] = { "auto", "1280x720@60", "1280x720@50", "1920x1080@60", "1920x1080@50",
-                                            "1920x1080@30", "1024x768@60", "1280x1024@60", "1440x900@60",
+                                            "1920x1080@30", "1920x1080@25", "1024x768@60", "1280x1024@60", "1440x900@60",
                                             "3840x2160@30", NULL };
 static const char *const clock_positions[] = { "off", "top-left", "top-center", "top-right", "bottom-left",
                                                "bottom-center", "bottom-right", NULL };

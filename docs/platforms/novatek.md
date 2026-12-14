@@ -33,9 +33,23 @@ NA51068's `base`, `size` of eight 32-bit words; the size is in the
 command, so a kernel refuses the other family's with ENOTTY, and vigild
 asks in the layout of the family it was built for first; the decoders'
 pools grow with that memory), then sets the
-display up at 1920x1080, 1280x720 or 1024x768, each at 60 Hz:
-`display.output`'s mode, or with `auto` (or a mode not among those, another
-refresh included) the UI's size (1280x720). The UI keeps its size: the GUI
+display up at one of LCD310's HDMI modes that DVR monitors take, as the
+vendor's HDAL lists them (`HD_VIDEOOUT_HDMI_ID`) and the open libhdal and
+flcd300 drive them: 1920x1080 at 60, 50 (VIC 31, 148.5 MHz), 30 and 25 Hz,
+1280x720 at 60 and 50, 1024x768, 1280x1024 and 1440x900 at 60;
+`display.output`'s mode, or with `auto` (or a mode not among those) the
+UI's size (1280x720). LCD310 also has 1600x1200, 1680x1050, 1920x1200,
+2560x1440 and 3840x2160 (30 and 25 Hz), and 1080p24, which vigil does not
+offer. A mode of the planes' size (another refresh) is a new output timing
+over the same planes (`HD_VIDEOOUT_PARAM_MODE`), switched at once, so the
+Display page's "Keep this resolution?" works for it (an NT98321 at
+1920x1080 between 60 and 50 Hz, `/proc/flcd300/lcdc_state` saying VIC 16
+and 31). One of another size needs the planes laid out again: the first
+vigild of a boot lays them out (`DEV_CONFIG`), a later one finds them set
+up and keeps them ("display already set up (-10): kept"), so such a mode
+is saved and taken at the next boot (`hal_display_set_mode`'s 1, the
+Display page says so). Both front ends list the same modes (the API's
+`platform.display_modes`). The UI keeps its size: the GUI
 plane is the screen's and vigil scales the UI into it (bilinear, from a
 copy of what LVGL drew), the tiles and the hardware cursor mapped from the
 UI's coordinates; on a screen of another shape (1024x768) the UI is
@@ -43,8 +57,7 @@ stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
 input scaler widened the ARGB8888 plane but did
-not heighten it (an NT98332 at 1920x1080). The display is set up once a
-boot: another output mode takes effect after a restart of the board.
+not heighten it (an NT98332 at 1920x1080).
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
