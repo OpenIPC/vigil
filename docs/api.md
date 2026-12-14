@@ -1561,7 +1561,8 @@ For example:
   "time": 1795700819,
   "video_aspect": "stretch",
   "config": { "generation": 7, "applied": 7 },
-  "platform": { "name": "sigmastar", "display": true, "decoder": true,
+  "platform": { "name": "sigmastar", "display": true,
+                "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
                 "decoder_max_width": 2592, "decoder_max_height": 2592,
                 "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000 },
   "channels": [
@@ -1673,7 +1674,9 @@ that camera is shown 4:3) in `fit` and `fill`, and so does the web
 interface's Live page;
 the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
-page shows their sum against. `audio` is the camera's sound while it
+page shows their sum against; its `display_modes` are the output's modes
+as `display.output` names them, the ones the screen's Display > Output
+offers (empty without a display), which the web's Output offers too. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
 does not take, or `cameras[].audio` is `off`.

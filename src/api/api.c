@@ -50,6 +50,10 @@
 
 static struct mg_context *g_ctx;
 static time_t             g_t0;      /* monotonic, for "uptime" */
+/* The output's modes (api_set_display_modes): written once before
+ * api_start, read by the handlers only after. */
+static char                g_dmodes[API_DISPLAY_MODES][16];
+static int                 g_n_dmodes;
 
 static time_t mono(void)
 {
@@ -481,6 +485,13 @@ int api_http_login(struct mg_connection *conn, char *user_out, size_t ucap, unsi
 
 /* ---- status ---------------------------------------------------------------------- */
 
+void api_set_display_modes(const char *const *names, int n)
+{
+    g_n_dmodes = 0;
+    for (int i = 0; i < n && g_n_dmodes < API_DISPLAY_MODES; ++i)
+        snprintf(g_dmodes[g_n_dmodes++], sizeof g_dmodes[0], "%s", names[i]);
+}
+
 static cJSON *status_json(void)
 {
     const hal_caps_t *caps = hal_caps();
@@ -512,6 +523,8 @@ static cJSON *status_json(void)
     cJSON *p = cJSON_AddObjectToObject(doc, "platform");
     cJSON_AddStringToObject(p, "name", caps->name);
     cJSON_AddBoolToObject(p, "display", caps->display);
+    cJSON *dm = cJSON_AddArrayToObject(p, "display_modes");
+    for (int i = 0; i < g_n_dmodes; ++i) cJSON_AddItemToArray(dm, cJSON_CreateString(g_dmodes[i]));
     cJSON_AddBoolToObject(p, "decoder", caps->decoder);
     cJSON_AddNumberToObject(p, "decoder_max_width", caps->dec_max_w);
     cJSON_AddNumberToObject(p, "decoder_max_height", caps->dec_max_h);

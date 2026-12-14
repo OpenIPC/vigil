@@ -330,6 +330,19 @@
       ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']],
       ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
     tweak: (f) => {
+      // The resolution: the screen's list, Auto and the board's modes
+      // (platform.display_modes), and the one saved whatever it is.
+      // The status can come after the form (a reload on this page): the
+      // list is cut when it does, once.
+      const out = f.ws.output;
+      const cut = (st) => {
+        const pm = (st && st.platform) || {};
+        if (!out || !Array.isArray(pm.display_modes)) return false;
+        const keep = new Set(['auto', out.get()].concat(pm.display_modes));
+        for (const o of Array.from(out.el.options)) if (!keep.has(o.value)) o.remove();
+        return true;
+      };
+      if (out && !cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
       if (!f.ws.margin_top) return;
       const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
       f.el.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => {

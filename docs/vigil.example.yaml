@@ -968,8 +968,8 @@ display:
   # 1280x720@60 otherwise. The menus keep their layout, scaled to it; the
   # video is shown at the output's own resolution. A mode the board does not
   # drive is ignored. One of: auto, 1280x720@60, 1280x720@50, 1920x1080@60,
-  # 1920x1080@50, 1920x1080@30, 1024x768@60, 1280x1024@60, 1440x900@60,
-  # 3840x2160@30. Default auto.
+  # 1920x1080@50, 1920x1080@30, 1920x1080@25, 1024x768@60, 1280x1024@60,
+  # 1440x900@60, 3840x2160@30. Default auto.
   output: auto
   # UI size (%): The on-screen menus, panels, buttons and text at this share
   # of their full size: 100, 90, 80 or 70 (another number is taken as the
@@ -1040,9 +1040,10 @@ display:
   hdmi_mute: false
   # TV out (CVBS): The board's composite (CVBS) output, where it has one: the
   # same picture as HDMI and VGA, menus and all, scaled to the TV. pal
-  # (720x576, 50 Hz), ntsc (720x480, 60 Hz) or off. Ignored where the board
-  # has no TV output. One of: off, pal, ntsc. Default pal.
-  tv_standard: pal
+  # (720x576, 50 Hz), ntsc (720x480, 60 Hz) or off (the default: on an NA51103
+  # NVR the copy for the TV stops the VGA picture). Ignored where the board
+  # has no TV output. One of: off, pal, ntsc. Default off.
+  tv_standard: "off"
   # TV margin (%): Shrinks the picture on the TV output by this much from
   # every edge, black around it: for a TV that cuts off the picture's edges.
   # HDMI and VGA keep theirs (margin_*). 0..10, default 0.
