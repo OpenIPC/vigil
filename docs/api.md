@@ -2540,10 +2540,9 @@ keeps the camera's stored password, whatever else changed (its address,
 port, protocol, user): the channel's camera edited, as `PUT` keeps it
 ([Camera passwords](#camera-passwords)); `""` means no password. In
 `POST /api/v1/devices/test`, `"stored": n` with `"password": "***"` (or
-none) stands for channel n's stored password only at the address that
-camera is at: a test saves nothing, so at another address it is refused
-("type the password to test there"); the edit saved takes the password
-there. A job, as `assign`. Needs `cameras`.
+none) stands for channel n's stored password, at whatever address the
+test is for, as the edit saved takes it there: an Edit window's Test of a
+new IP needs no password typed. A job, as `assign`. Needs `cameras`.
 
 ### `/api/v1/discovery/preview`
 
