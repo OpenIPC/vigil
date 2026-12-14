@@ -8462,6 +8462,17 @@ static void test_display_pages(void)
               !strcmp(c.display.output, "1280x1024@60") && lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 4,
           "1280x1024 at the next start: saved at once (%s), 1920x1080 still in use", c.display.output);
 
+    /* The mode in use picked instead of the one saved for the next start:
+     * saved at once, nothing switched, no question. */
+    sets = g_mode_sets;
+    dd_pick(nth_of(&lv_dropdown_class, 0), 2);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!ui_popup_is_open() && g_mode_sets == sets && g_mode.w == 1920 && !strcmp(c.display.output, "1920x1080@60") &&
+              lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 2,
+          "1920x1080 again instead of 1280x1024 at the next start: saved at once (%s)", c.display.output);
+
     /* Auto that resolves to such a mode: saved as auto, not as the mode. */
     g_pref = (vg_mode_t){ 1280, 1024, 60 };
     click_text("OSD");

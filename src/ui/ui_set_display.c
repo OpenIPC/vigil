@@ -333,17 +333,21 @@ static int out_save(void *st)
     ui_model()->out_mode(&g_keep.old);
     g_keep.autom = o->autos && sel == 0;
     char t[48];
-    if (g_keep.autom) {
-        ui_model()->out_auto(&g_keep.now);
-        if (same_mode(&g_keep.now, &g_keep.old)) {     /* nothing to see: saved at once */
-            const char *k = "output", *v = "auto";
-            mode_text(&g_keep.now, t, sizeof t);
-            if (save_fields("display", &k, &v, 1) == 0) ui_toast(UI_TOAST_OK, "Resolution: auto (%s)", t);
-            out_load(o);
-            return 0;
-        }
-    } else {
-        g_keep.now = o->modes[sel - o->autos];
+    if (g_keep.autom) ui_model()->out_auto(&g_keep.now);
+    else g_keep.now = o->modes[sel - o->autos];
+    /* nothing to see (Auto at the mode in use, or the mode in use instead
+     * of one saved for the next boot): saved at once */
+    int pending = o->cur >= o->autos && !same_mode(&o->modes[o->cur - o->autos], &g_keep.old);
+    if (same_mode(&g_keep.now, &g_keep.old) && (g_keep.autom || pending)) {
+        char key[24];
+        snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
+        if (g_keep.autom) snprintf(key, sizeof key, "auto");
+        const char *k = "output", *v = key;
+        mode_text(&g_keep.now, t, sizeof t);
+        if (save_fields("display", &k, &v, 1) == 0)
+            ui_toast(UI_TOAST_OK, g_keep.autom ? "Resolution: auto (%s)" : "Resolution %s", t);
+        out_load(o);
+        return 0;
     }
     mode_text(&g_keep.now, t, sizeof t);
     int rc = ui_model()->out_set(&g_keep.now);
