@@ -25,9 +25,9 @@ int hal_det_send(int ch, const vg_au_t *au)
 void hal_det_reset(int ch) { (void)ch; }
 void hal_det_close(int ch) { (void)ch; }
 
-int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out)
 {
-    (void)ch, (void)kinds, (void)min_score;
+    (void)ch, (void)kinds, (void)min_score, (void)motion;
     if (out) memset(out, 0, sizeof *out);
     return -1;
 }

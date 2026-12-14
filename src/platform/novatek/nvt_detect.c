@@ -384,7 +384,7 @@ typedef struct {
     HD_VIDEO_FRAME    stale;        /* replaced while held: freed after the look */
     int               have_stale;
     unsigned long long seq, seq_looked;
-    mgate_t          *gate;         /* its motion gate (the look's, under g_look_lock), NULL none yet */
+    mgate_t          *mg;           /* its CPU motion measure (the look's, under g_look_lock), NULL none yet */
 } dch_t;
 
 static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
@@ -565,9 +565,9 @@ static void det_teardown(int ch)
     q_drop(d);
     /* a decode or a look of it in flight finishes first: its paths and blocks go after */
     while (d->held || d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
-    /* no look holds it: a new camera's gate learns its scene afresh */
-    free(d->gate);
-    d->gate = NULL;
+    /* no look holds it: a new camera's measure learns its scene afresh */
+    free(d->mg);
+    d->mg = NULL;
     if (d->have) pic_free(&d->pic);
     if (d->have_stale) pic_free(&d->stale);
     d->have = d->have_stale = 0;
@@ -802,7 +802,7 @@ static int        g_proc_open;
 static HD_COMMON_MEM_VB_BLK g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
 static UINTPTR    g_out_pa;
 static UINT32     g_out_size;
-static const uint8_t *g_out_va;     /* uncached: a face's frame picture (nvt_face.c) and the motion gate's luma */
+static const uint8_t *g_out_va;     /* uncached: a face's frame picture (nvt_face.c), the CPU's motion measure */
 
 static int proc_ready(void)
 {
@@ -1422,62 +1422,64 @@ void hal_det_plate_close(void)
     pthread_mutex_unlock(&g_dlock);
 }
 
-/* ---- the motion gate (mgate.h) ----
+/* ---- the motion measure (the gate before a look: src/core/detgate.h) ----
  *
- * Before the engines, the scaled picture's luma decides whether the look is
- * worth them: a still scene is skipped, a forced cycle looks at it again
- * every so often. What it judged, skipped and cost the CPU is in
- * hal_det_stats (GET /api/v1/ai/recorder's "gate"). */
+ * The scaled picture's motion against the channel's last one measured,
+ * for the gate in the core: the CPU (mgate.h) on the luma, where that
+ * costs well under a look. */
 
-/* Every 2nd pixel each way of the 640x384 luma: the scaler's block is read
- * uncached, and the 80x48 cells average 8x8 pixels anyway. */
-#define MGATE_STEP 2
+/* The CPU's: every 4th pixel each way of the luma, read uncached (the
+ * 80x48 cells average 8x8 pixels, so 4 of each), and given up where a
+ * picture costs over a third of a look. Measured on an NT98332's A53 at
+ * 640x384: uncached 39-44 ms every pixel, 3.2-4.4 ms every 4th; cached
+ * 2-2.6 and 1 ms, but a cached alias of the scaler's block, invalidated
+ * before each read, was followed by the board resetting within two
+ * minutes of its first run, cause not established: not used. */
+#define MG_STEP 4
 
-static unsigned long long g_mgate_us, g_mgate_pics, g_mgate_skips;
+static int        g_mg_off;         /* the CPU's measure costs too much here */
+static unsigned long long g_meas_n, g_meas_us, g_mg_n, g_mg_us;
+static const char *g_meas_name;
 
-/* Whether channel d's scaled picture `s` is worth the engines. Under
- * g_look_lock. */
-/* Why the gate let pictures through unjudged, said once each. */
-static void mgate_bypass(const char *why)
+static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
 {
-    static const char *said[4];
-    for (int i = 0; i < 4; ++i) {
-        if (said[i] == why) return;
-        if (!said[i]) {
-            said[i] = why;
-            fprintf(stderr, "novatek: motion gate: %s; those pictures are looked at unjudged\n", why);
-            return;
-        }
-    }
-}
-
-static int mgate_pass(dch_t *d, const HD_VIDEO_FRAME *s)
-{
-    if (!g_out_va) {
-        mgate_bypass("no uncached mapping of the scaler's output");
-        return 1;
-    }
-    if (!d->gate) {
-        if (!(d->gate = malloc(sizeof *d->gate))) {
-            mgate_bypass("no memory for a camera's gate");
-            return 1;
-        }
-        mgate_init(d->gate, NULL);
-    }
+    if (g_mg_off || !g_out_va || s->phy_addr[0] != g_out_pa) return -1;
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
-    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) {
-        mgate_bypass("the scaler's picture is not laid out as expected");
-        return 1;
+    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) return -1;
+    if (!d->mg) {
+        if (!(d->mg = malloc(sizeof *d->mg))) return -1;
+        mgate_init(d->mg, NULL);
     }
     long long t0 = now_us();
-    int pass = mgate_picture(d->gate, g_out_va, IN_W, IN_H, (int)stride, MGATE_STEP, t0 / 1000);
-    g_mgate_us += (unsigned long long)(now_us() - t0);
-    ++g_mgate_pics;
-    if (!pass) ++g_mgate_skips;
-    return pass;
+    int m = mgate_picture(d->mg, g_out_va, IN_W, IN_H, (int)stride, MG_STEP);
+    g_mg_us += (unsigned long long)(now_us() - t0);
+    /* every 50 pictures: costlier than a third of a look, it saves too
+     * little (a look skipped saves look_us, every picture pays this) */
+    unsigned look = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
+    if (++g_mg_n % 50 == 0 && look && g_mg_us / g_mg_n > look / 3) {
+        fprintf(stderr, "novatek: motion: the CPU takes %llu us a picture, a look %u: no measure\n",
+                g_mg_us / g_mg_n, look);
+        g_mg_off = 1;
+    }
+    return m;
 }
 
-int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+/* Channel ch's scaled picture `s`: 1 moved, 0 still, -1 not measured. */
+static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+{
+    (void)ch;
+    long long t0 = now_us();
+    *blocks = 0;
+    int m = mg_motion(d, s);
+    if (m >= 0) {
+        g_meas_us += (unsigned long long)(now_us() - t0);
+        ++g_meas_n;
+        g_meas_name = "cpu";
+    }
+    return m;
+}
+
+int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out)
 {
     if (!out) return -1;
     memset(out, 0, sizeof *out);
@@ -1509,8 +1511,10 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     HD_VIDEO_FRAME s;
     int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
     long long te = 0;
-    if (scaled && !mgate_pass(d, &s)) {
-        /* a still scene: nothing run, nothing spent */
+    out->motion = -1;
+    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks);
+    if (scaled && motion == HAL_DET_MOTION_GATE && out->motion == 0) {
+        /* still: nothing run, nothing spent */
         skipped = 1;
         out->skipped = 1;
         rc = 0;
@@ -1559,12 +1563,6 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                 if (by_key) plate_track(d, pf_w, pf_h, det, n, out);
                 else plate_stage(d, &pic, det, n, out);
             }
-            /* the gate learns what a find here usually scores */
-            float best = 0;
-            for (int i = 0; i < n; ++i)
-                if (det[i].cls >= 0 && det[i].cls < YOLO_CLASSES && (k_cls[det[i].cls].kind & kinds) && det[i].score > best)
-                    best = det[i].score;
-            if (d->gate) mgate_looked(d->gate, best, now_us() / 1000);
             rc = 0;
         }
     }
@@ -1611,9 +1609,9 @@ void hal_det_stats(hal_det_stats_t *out)
     pthread_mutex_lock(&g_look_lock);
     out->busy_us = g_busy_us;
     out->looks = g_looks;
-    out->gated = g_mgate_pics;
-    out->skipped = g_mgate_skips;
-    out->gate_us = g_mgate_us;
+    out->measured = g_meas_n;
+    out->measure_us = g_meas_us;
+    out->measure = g_meas_name;
     pthread_mutex_unlock(&g_look_lock);
 }
 

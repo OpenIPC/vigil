@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* mgate.h — a motion gate before a detection look: whether a camera's new
- * picture is worth the engine, judged on the CPU from its luma
- * (docs/detection.md, "The motion gate"). Plain C, no platform: the
- * arithmetic is tested on the host and a platform feeds it the luma of the
- * picture it has already scaled for the network.
+/* mgate.h — a picture's motion measured on the CPU from its luma, for the
+ * gate before a detection look (src/core/detgate.h; docs/detection.md,
+ * "The motion gate") on a platform with no hardware block for it. Plain
+ * C, no platform: the arithmetic is tested on the host and a platform
+ * feeds it the luma of the picture it has already scaled for the network.
+ * Reading every pixel through an uncached mapping costs an NT98332's A53
+ * 39-44 ms a 640x384 picture, more than the look it would save; every 4th
+ * each way (`step`), 3.2-4.4 ms.
  *
  * Per picture:
  *   1. the luma, averaged down to w x h (the motion shape);
@@ -11,16 +14,12 @@
  *      kernel), so sensor noise and compression blocks are not motion;
  *   3. its mean absolute difference from a learned background (a running
  *      average of the blurred pictures), 0..255: the picture's motion;
- *   4. the motion's own running mean: what this camera's scene usually
- *      does (trees, rain, noise at night).
- * A picture is looked at when its motion stands above that mean
- * (motion > mean_motion * motion_k + motion_floor), or while a forced
- * cycle runs: when the last look is force_ms old, the next force_frames
- * pictures are looked at whatever their motion, so a still person or a
- * slow change is seen again. After a look, what it found sets the pace:
- * a find scoring above act_k of the usual finds' score (activity) keeps
- * the cycle going; a look with none decays both means toward their
- * baselines, so a scene that went quiet is gated as one again. */
+ *   4. the motion's own running mean and mean deviation: what this
+ *      camera's scene usually does (trees, rain, noise at night).
+ * The picture moved when its motion stands out of that
+ * (motion > mean + dev * motion_k + motion_floor). When it goes on doing
+ * so for long (the scene changed for good: the night's noise), the mean
+ * follows it slowly, so a scene that got noisier is not "moving" for ever. */
 #ifndef MGATE_H
 #define MGATE_H
 
@@ -30,45 +29,33 @@
 typedef struct {
     int   w, h;                     /* the motion shape */
     float bg_alpha;                 /* the background's running average, a picture's weight */
-    float mean_alpha;               /* the motion's and the finds' running means, a look's weight */
-    float motion_k, motion_floor;   /* looked at above mean_motion * motion_k + motion_floor */
-    int   force_ms;                 /* the last look older than this: a forced cycle */
-    int   force_frames;             /* the pictures a forced cycle looks at */
-    float act_k;                    /* activity: a find above mean_dscore * act_k */
-    float decay;                    /* an idle look moves the means this much toward the baselines */
-    float base_motion, base_dscore; /* the baselines */
+    float mean_alpha;               /* the motion's running mean, a still picture's weight */
+    float drift_alpha;              /* and a moving one's: the scene's new normal, slowly */
+    float motion_k, motion_floor;   /* moved above mean_motion + dev_motion * motion_k + motion_floor */
 } mgate_params_t;
 
-/* The defaults: 80x48, a background of the last ~20 pictures, 1.5 s and 5
- * pictures for a forced cycle, activity above half the usual find. */
+/* The defaults: 80x48, a background of the last ~20 pictures. */
 void mgate_defaults(mgate_params_t *p);
 
-#define MGATE_MAX_PX (160 * 120)
+#define MGATE_MAX_PX (80 * 48)
 
 typedef struct {
     mgate_params_t p;
     int      primed;                /* a background was learned */
     float    bg[MGATE_MAX_PX];
     uint8_t  cur[MGATE_MAX_PX];
-    float    mean_motion, mean_dscore;
+    float    mean_motion, dev_motion;
     float    motion;                /* the last picture's */
-    int64_t  last_look_ms;          /* the last picture looked at; 0 none */
-    int      force_left;
-    /* what it decided, for the log and the page */
-    unsigned long long pictures, looked, forced;
+    unsigned long long pictures, moving;
 } mgate_t;
 
 /* `g` with parameters `p` (NULL: the defaults), nothing learned. */
 void mgate_init(mgate_t *g, const mgate_params_t *p);
 
 /* A new picture's luma (w x h, rows `stride` bytes apart; `step` > 1 reads
- * only every step-th pixel of each row and row of a cell, for a luma read
- * through an uncached mapping) at `now_ms`: 1 to look at it, 0 to skip it.
- * The background learns from every picture. */
-int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step, int64_t now_ms);
-
-/* What the look at the picture mgate_picture said 1 to found: its best
- * score, 0..1 (0: nothing). */
-void mgate_looked(mgate_t *g, float dscore, int64_t now_ms);
+ * only every step-th pixel of each row and row of a cell): 1 it moved (the
+ * first picture: nothing learned yet), 0 still. The background learns from
+ * every picture. */
+int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step);
 
 #endif /* MGATE_H */

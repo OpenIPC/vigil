@@ -168,6 +168,7 @@ add_library(vigil_core STATIC
   src/core/models.c
   src/core/yunet.c
   src/core/recdet.c
+  src/core/detgate.c
   src/core/recdet_cfg.c
   src/core/recdet_key.c
   src/core/plate_majestic.c

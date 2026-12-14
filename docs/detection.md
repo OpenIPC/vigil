@@ -173,27 +173,44 @@ shows it on its Decoders tile.
 
 ## The motion gate
 
-On the Novatek NA51103 a look first asks a motion gate
-(`src/platform/motion/mgate.h`) whether the picture is worth the engine,
-from the luma of the picture already scaled for the network:
+A look costs the shared engine whether or not anything happens in front of
+the camera, and most of the time nothing does. So before each look a gate
+(`src/core/detgate.h`) asks whether the picture is worth it. What says
+something moves, for each camera, in this order:
 
-- the luma averaged down to 80x48, blurred with a 9x9 Gaussian (sigma 1.7),
-  and its mean absolute difference from a learned background (a running
-  average of those pictures) is the picture's motion;
-- a picture is looked at when its motion stands above the camera's usual
-  motion (its running mean, learned from the pictures that were not a
-  change), else skipped: nothing found, no engine time spent;
-- when the last look is 1.5 s old, a forced cycle looks at the next 5
-  pictures whatever their motion, so a person standing still or a slow
-  change is seen again;
-- a look whose best find scores above half the usual find's keeps the cycle
-  going (activity); one that finds nothing decays both running means
-  toward their baselines.
+1. **The camera's own alarms:** its motion, or a person, vehicle, ... it
+   recognised itself (NETIP alarms, Dahua events, Hikvision's alert stream,
+   ONVIF events). They count once the camera has sent one, and while its
+   last one is at most 10 minutes old; when its event connection is lost
+   (it reconnects, the subscription goes) they count again only from its
+   next alarm. While it reports, and 3 s after (an XM camera's motion
+   alarm is a pulse: its stop comes a fraction of a second after its
+   start), its pictures are looked at; otherwise they are skipped before
+   anything is asked of the platform.
+2. **The platform's motion measure** on the picture already scaled for the
+   network, against the camera's last picture measured: a hardware block
+   where the platform has one, else the CPU
+   (`src/platform/motion/mgate.h`) where that costs under a third of a
+   look ([novatek.md](platforms/novatek.md)). A still picture is skipped.
+3. **Neither:** every picture is looked at.
 
-A skipped picture costs the CPU a fraction of a millisecond and the engine
-nothing, so the engine's use (the bar on Recorder events) is what was
-really run. `GET /api/v1/ai/recorder` says what the gate did since vigild
-started: `"gate": {"pictures", "skipped", "us_per_picture"}`.
+Whatever says so:
+
+- **a forced cycle:** when the last look is 1.5 s old, the next 5 pictures
+  are looked at whatever their motion, so a person standing still, or a
+  camera whose alarm was missed, is seen again;
+- **activity:** a look that finds something new or moved (a box overlapping
+  none of the last look's by half) keeps the cycle going. A parked car,
+  found in the same place each time, is not activity.
+
+A skipped picture spends the camera's turn but adds no engine time, so the
+engine's use (the bar on Recorder events) is what was really run.
+`GET /api/v1/ai/recorder` has the gate's counts since each camera's gate was
+made: `"gate"` (every camera's pictures and skips, and the measure: which,
+how many pictures, what one took), and each channel's `"gate"` (what
+decides now, the camera's alarm, its pictures, skips, looks by why, and
+the looks that found activity). Once a minute the log has the same for the
+last minute, a line a camera.
 
 ## Platforms
 

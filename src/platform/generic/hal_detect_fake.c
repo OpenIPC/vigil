@@ -175,10 +175,13 @@ void hal_det_close(int ch)
     pthread_mutex_unlock(&g_lock);
 }
 
-int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out)
 {
     if (!out) return -1;
     memset(out, 0, sizeof *out);
+    /* no motion measure here: every picture is looked at */
+    (void)motion;
+    out->motion = -1;
     unsigned fk = fake_kinds();
     if (ch < 0 || ch >= CH_MAX || !fk) return -1;
     pthread_mutex_lock(&g_lock);

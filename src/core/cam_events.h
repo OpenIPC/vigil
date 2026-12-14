@@ -63,6 +63,12 @@ void cam_event_report_at(int ch, unsigned types, int what, cam_ev_src_t src, con
 void cam_events_clear(int ch, cam_ev_src_t src);
 void cam_events_clear_at(int ch, cam_ev_src_t src, time_t now);
 
+/* How many times a camera origin of channel `ch` (NETIP, ONVIF, Dahua,
+ * Hikvision) was lost (cam_events_clear): whoever trusts the camera's
+ * alarms to say when nothing happens trusts them again only once it
+ * reports one after a change here. */
+unsigned cam_events_lost(int ch);
+
 /* The CH_EV_* bits channel `ch` holds at `now`. */
 unsigned cam_events_held(int ch, time_t now);
 

@@ -499,11 +499,14 @@ Without either, Recorder events says there is no engine.
   `max_total_cam_ch` (32 by default; OpenIPC's nt98332 image sets 64):
   with every channel shown and looked at, the module wants 64.
 
-**The motion gate:** after the scaler, before NUE2, the gate
-([detection.md](../detection.md#the-motion-gate)) reads the scaled picture's
-luma through an uncached mapping of the scaler's output block and may skip
-the look; it reads every 2nd pixel each way. `GET /api/v1/ai/recorder`'s
-`gate` says how many pictures it skipped and what a picture cost the CPU.
+**The motion measure:** for the gate before a look
+([detection.md](../detection.md#the-motion-gate)) the CPU measures the
+scaled picture's luma through the uncached mapping of the scaler's output,
+every 4th pixel each way: on an NT98332's A53, 3.2-4.4 ms a 640x384
+picture (every pixel: 39-44 ms, more than the look it would save). It
+stops where a picture costs over a third of a look.
+`GET /api/v1/ai/recorder`'s `gate` says which measure ran and what a
+picture cost.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
 bitstream block and up to three pictures (the latest, one a look holds,

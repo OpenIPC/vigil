@@ -31,7 +31,11 @@ if(NOT WIN32)
   target_link_libraries(test_lpr PRIVATE vigil_lpr)
   add_test(NAME lpr COMMAND test_lpr)
 endif()
-# The motion gate before a detection look, on made-up pictures.
+# The gate before the recorder's look: alarms, the measure, cycles, activity.
+add_executable(test_detgate test_detgate.c)
+target_link_libraries(test_detgate PRIVATE vigil_core)
+add_test(NAME detgate COMMAND test_detgate)
+# A picture's motion measured on the CPU, on made-up pictures.
 add_executable(test_mgate test_mgate.c)
 target_link_libraries(test_mgate PRIVATE vigil_motion)
 add_test(NAME mgate COMMAND test_mgate)

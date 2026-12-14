@@ -12,14 +12,9 @@ void mgate_defaults(mgate_params_t *p)
     p->h = 48;
     p->bg_alpha = 0.05f;
     p->mean_alpha = 0.1f;
-    p->motion_k = 1.0f;
+    p->drift_alpha = 0.005f;
+    p->motion_k = 3.0f;
     p->motion_floor = 0.5f;
-    p->force_ms = 1500;
-    p->force_frames = 5;
-    p->act_k = 0.5f;
-    p->decay = 0.05f;
-    p->base_motion = 1.0f;
-    p->base_dscore = 0.5f;
 }
 
 void mgate_init(mgate_t *g, const mgate_params_t *p)
@@ -29,12 +24,11 @@ void mgate_init(mgate_t *g, const mgate_params_t *p)
     else mgate_defaults(&g->p);
     if (g->p.w < 8) g->p.w = 8;
     if (g->p.h < 8) g->p.h = 8;
-    while (g->p.w * g->p.h > MGATE_MAX_PX) {
-        g->p.w /= 2;
-        g->p.h /= 2;
-    }
-    g->mean_motion = g->p.base_motion;
-    g->mean_dscore = g->p.base_dscore;
+    if (g->p.w > 80) g->p.w = 80;
+    while (g->p.w * g->p.h > MGATE_MAX_PX && g->p.h > 8) g->p.h /= 2;
+    if (g->p.w * g->p.h > MGATE_MAX_PX) g->p.h = MGATE_MAX_PX / g->p.w;
+    g->mean_motion = 1.0f;
+    g->dev_motion = 0.5f;
 }
 
 /* The luma averaged down to the motion shape: each cell the mean of the
@@ -91,7 +85,7 @@ static void blur9(uint8_t *img, int w, int h, float *tmp)
         }
 }
 
-int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step, int64_t now_ms)
+int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step)
 {
     const int ow = g->p.w, oh = g->p.h, n = ow * oh;
     static float tmp[MGATE_MAX_PX];     /* one caller at a time: the platform's look */
@@ -102,8 +96,8 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
         for (int i = 0; i < n; ++i) g->bg[i] = g->cur[i];
         g->primed = 1;
         g->motion = 0;
-        g->looked++;
-        return 1;                       /* nothing learned yet: look */
+        g->moving++;
+        return 1;                       /* nothing learned yet */
     }
     double diff = 0;
     const float a = g->p.bg_alpha;
@@ -113,34 +107,12 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
         g->bg[i] += a * d;
     }
     g->motion = (float)(diff / n);
-    /* a forced cycle when the last look is stale */
-    if (!g->force_left && (!g->last_look_ms || now_ms - g->last_look_ms >= g->p.force_ms))
-        g->force_left = g->p.force_frames;
-    const int moving = g->motion > g->mean_motion * g->p.motion_k + g->p.motion_floor;
-    /* the scene's usual motion, learned from what was not a change */
-    if (!moving) g->mean_motion += g->p.mean_alpha * (g->motion - g->mean_motion);
-    if (moving || g->force_left > 0) {
-        /* a cycle is its pictures, moving or not: it never runs past them */
-        if (g->force_left > 0) {
-            g->force_left--;
-            if (!moving) g->forced++;
-        }
-        g->looked++;
-        return 1;
-    }
-    return 0;
-}
-
-void mgate_looked(mgate_t *g, float dscore, int64_t now_ms)
-{
-    g->last_look_ms = now_ms;
-    if (dscore > 0 && dscore > g->mean_dscore * g->p.act_k) {
-        /* activity: keep looking while it lasts */
-        g->mean_dscore += g->p.mean_alpha * (dscore - g->mean_dscore);
-        if (g->force_left < g->p.force_frames) g->force_left = g->p.force_frames;
-        return;
-    }
-    /* idle: the means back toward their baselines */
-    g->mean_motion += g->p.decay * (g->p.base_motion - g->mean_motion);
-    g->mean_dscore += g->p.decay * (g->p.base_dscore - g->mean_dscore);
+    const int moving = g->motion > g->mean_motion + g->dev_motion * g->p.motion_k + g->p.motion_floor;
+    /* the scene's usual motion and how much it strays: learned from what
+     * was not a change, and slowly from what was, should it stay */
+    const float k = moving ? g->p.drift_alpha : g->p.mean_alpha, dm = g->motion - g->mean_motion;
+    g->mean_motion += k * dm;
+    g->dev_motion += k * ((dm < 0 ? -dm : dm) - g->dev_motion);
+    if (moving) g->moving++;
+    return moving;
 }
