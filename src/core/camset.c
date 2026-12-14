@@ -14,6 +14,7 @@
 #include "camset.h"
 #include "cJSON.h"
 #include "log.h"
+#include "vg_thread.h"
 
 #define QUEUE 8
 
@@ -756,6 +757,7 @@ int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("camset");
     (void)arg;
     cs_info_t *i = malloc(sizeof *i);
     job_t *j = malloc(sizeof *j);

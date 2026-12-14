@@ -24,6 +24,7 @@
 
 #include "hal_ui.h"
 #include "sstar_fb.h"
+#include "vg_thread.h"
 
 #define FB_DEV        "/dev/fb0"
 /* The GOP compares its colour key with the pixel's RGB. */
@@ -372,6 +373,7 @@ static void cursor_scale(unsigned ow, unsigned oh, unsigned uw, unsigned uh, uns
 
 static void *cursor_thread(void *arg)
 {
+    vg_thread_name("cursor");
     (void)arg;
     int failed = 0;
     pthread_mutex_lock(&C.lock);

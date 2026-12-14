@@ -32,6 +32,7 @@
 
 #include "hal_ui.h"
 #include "nvt_hal.h"
+#include "vg_thread.h"
 
 #define FB_DEV "/dev/fb1"
 
@@ -295,6 +296,7 @@ static int cursor_write(int ux, int uy, int show)
 
 static void *cursor_thread(void *arg)
 {
+    vg_thread_name("cursor");
     (void)arg;
     int failed = 0, retry = 0;
     pthread_mutex_lock(&C.lock);

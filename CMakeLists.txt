@@ -93,6 +93,19 @@ else()
   target_link_libraries(vigil_mbedcrypto INTERFACE ${MBEDCRYPTO_LIBRARY})
 endif()
 
+# ---- arch: what the core asks of the OS beyond POSIX (src/arch) --------------
+# Declarations in src/arch/*.h, one implementation per OS, so the core keeps
+# no #ifdef: thread names (vg_thread.h).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(vigil_arch STATIC src/arch/thread_linux.c)
+else()
+  add_library(vigil_arch STATIC src/arch/thread_none.c)
+endif()
+target_include_directories(vigil_arch PUBLIC src/arch)
+if(WIN32)
+  target_link_libraries(vigil_arch PUBLIC vigil_compat)
+endif()
+
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
   src/core/ai_events.c
@@ -206,7 +219,7 @@ add_library(vigil_core STATIC
   src/core/source/source_hik.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
-target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
+target_link_libraries(vigil_core PUBLIC vigil_arch cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
 if(WIN32)
   target_link_libraries(vigil_core PUBLIC vigil_compat)
 endif()
@@ -369,7 +382,7 @@ if(NOT VIGIL_PLATFORM_DETECT)
 endif()
 
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
-target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
+target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal src/arch ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 if(VIGIL_PLATFORM_LPR)
   target_include_directories(vigil_platform PRIVATE src/platform/lpr)

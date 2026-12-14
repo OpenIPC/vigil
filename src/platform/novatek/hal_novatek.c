@@ -67,6 +67,7 @@
 #include "afe_host.h"
 #include "nvt_cap.h"
 #include "nvt_hal.h"
+#include "vg_thread.h"
 
 /* The channels vigil shows at once, each with a decoder path and a display
  * input: as many as the recorder has (CHANNEL_MAX), or fewer where the
@@ -1067,6 +1068,7 @@ static struct {
 
 static void *tiles_main(void *arg)
 {
+    vg_thread_name("tiles");
     (void)arg;
     pthread_mutex_lock(&g_lock);
     while (!g_tq.quit) {
@@ -2140,6 +2142,7 @@ static void cap_remake(int in)
 
 static void *cap_resize_main(void *arg)
 {
+    vg_thread_name("cap-resize");
     (void)arg;
     pthread_mutex_lock(&g_rs.lock);
     while (!g_rs.stop) {
@@ -2527,6 +2530,7 @@ static int zs_one(unsigned *told)
 
 static void *zs_thread(void *arg)
 {
+    vg_thread_name("zero-stream");
     (void)arg;
     unsigned told = 0;
     long long step = 1000 / (long long)g_z.cfg.fps, next = now_ms();

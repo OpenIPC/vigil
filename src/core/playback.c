@@ -11,6 +11,7 @@
 #include "playback.h"
 #include "rec_read.h"
 #include "sps.h"
+#include "vg_thread.h"
 
 #define NONE            UINT64_MAX
 #define AHEAD_US        3000000ull      /* read this far ahead of the clock, in real time */
@@ -593,6 +594,7 @@ static int wants_more(const play_t *p, const track_t *t, uint64_t now, uint64_t 
 
 static void *reader(void *arg)
 {
+    vg_thread_name("play-read");
     play_t *p = arg;
     if (p->ops.reader_start) p->ops.reader_start(p->ops.user);
     pthread_mutex_lock(&p->mu);
@@ -788,6 +790,7 @@ static int full_behind(play_t *p, uint64_t newest, int a)
 
 static void *feeder(void *arg)
 {
+    vg_thread_name("play-feed");
     play_t *p = arg;
     pthread_mutex_lock(&p->mu);
     unsigned epoch = p->epoch - 1, heard_epoch = epoch;

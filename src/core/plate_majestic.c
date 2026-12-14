@@ -15,6 +15,7 @@
 #include "plate_majestic.h"
 #include "snap_cam.h"
 #include "source.h"
+#include "vg_thread.h"
 
 /* ---- the record's fields ----------------------------------------------------------
  *
@@ -283,6 +284,7 @@ static int take_ring(plate_mj_t *w, const char *json, size_t len, const plate_t 
 static void *watch(void *arg)
 {
     plate_mj_t *w = arg;
+    vg_thread_name("plate-mj%d", w->ch + 1);
     int backoff = 2000, told_up = 0;
     plate_t *pl = malloc(PLATES_MAX * sizeof *pl);
     while (pl && !w->stop) {

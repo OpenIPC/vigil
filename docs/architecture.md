@@ -671,34 +671,38 @@ uses the same way (`VG.lacks`).
 
 ## Threads
 
-| Thread | Does |
-|---|---|
-| main | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
-| one per channel | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
-| one per channel in a small tile | sub-stream: source → `au_norm` → decoder (`channel.c`) |
-| recording writer | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
-| recording background | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
-| playback reader | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
-| playback feeder | moves the clock, hands each picture to its decoder on time (`playback.c`) |
-| playback day queries | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
-| platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
-| CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
-| API pusher | gathers status, events and configuration changes for the WebSocket clients |
-| API writers (6) | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
-| web interface: CivetWeb master + up to 20 workers | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
-| live view writers (up to 8) | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
-| zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
-| NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
-| NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
-| audio out (where the board plays sound, or `-a CH:WAV`) | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
-| ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
-| camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
-| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
-| talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
-| analog: one, on a DVR board | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
-| PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
-| snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
-| log reader (`-s`) | turns stdout/stderr lines into syslog messages |
+Each thread names itself as it starts (`vg_thread_name`, `src/arch/vg_thread.h`),
+so `top -H` and `/proc/<pid>/task/<tid>/comm` show which job uses the CPU.
+N is the camera's number (CAM1 = 1) unless said otherwise.
+
+| Thread | Name | Does |
+|---|---|---|
+| main | `vigild` | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
+| one per channel | `camN-main` | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
+| one per channel in a small tile | `camN-sub` | sub-stream: source → `au_norm` → decoder (`channel.c`) |
+| recording writer | `rec-writeN` (N the target's slot) | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
+| recording background | `rec-bgN` | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
+| playback reader | `play-read` | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
+| playback feeder | `play-feed` | moves the clock, hands each picture to its decoder on time (`playback.c`) |
+| playback day queries | `play-days` | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
+| platform threads | e.g. `venc0`, `tiles`, `cursor`, `zero-stream`, `det-decode` | e.g. capture readers (hi3520dv200), as each platform needs |
+| CivetWeb master + up to 8 workers (started on demand) | CivetWeb's own (`civetweb-master`, `civetweb-worker`) | HTTP requests and WebSocket sessions (`src/api`) |
+| API pusher | `api-push` | gathers status, events and configuration changes for the WebSocket clients |
+| API writers (6) | `api-ws` | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| web interface: CivetWeb master + up to 20 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 8) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
+| zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
+| NETIP server: listener | `netip-server` | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
+| NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
+| ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| camera events ticker | `cam-events` | ends momentary events when their 5 s are over (`cam_events.c`) |
+| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | `talk`, `talk-probe` | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
+| talk from the recorder's input, while the screen's talk chip is on | `talk-local` | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
+| analog: one, on a DVR board | `analog` | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
+| PTZ: one per channel, once its PTZ is used | `ptzN` | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
+| snapshot worker | `snapshot` | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
+| log reader (`-s`) | `log-reader` | turns stdout/stderr lines into syslog messages |
 
 ## Sources (camera protocols)
 

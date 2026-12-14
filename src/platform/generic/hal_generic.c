@@ -9,6 +9,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#include "vg_thread.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -189,6 +190,7 @@ static size_t nal_next(const uint8_t *d, size_t len, size_t at)
  * first_mb_in_slice is 0 (its ue(v)'s first bit 1) after a slice. */
 static void *fake_main(void *arg)
 {
+    vg_thread_name("fake-dec");
     fake_in_t *f = arg;
     const uint8_t *d = f->data;
     size_t len = f->len, at = nal_next(d, len, 0), start = at >= 3 ? at - 3 : 0;
@@ -487,6 +489,7 @@ void hal_zero_caps(hal_zero_caps_t *c)
 
 static void *zero_main(void *arg)
 {
+    vg_thread_name("zero-stream");
     (void)arg;
     unsigned w = g_zero.cfg.w, h = g_zero.cfg.h, n = 0;
     uint8_t *y = malloc((size_t)w * h * 3 / 2);

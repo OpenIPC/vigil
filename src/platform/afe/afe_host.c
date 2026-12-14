@@ -10,6 +10,7 @@
 
 #include "afe_plan.h"
 #include "afe_host.h"
+#include "vg_thread.h"
 
 static struct {
     pthread_mutex_t lock;           /* the bus and everything below */
@@ -685,6 +686,7 @@ static void sig_follow(int in, afe_fmt_t f)
  * of an input with a signal every few seconds, and at once when one comes. */
 static void *sig_main(void *arg)
 {
+    vg_thread_name("afe-signal");
     (void)arg;
     unsigned tick = 0;
     /* A new count of seconds: the last thread's hold-offs mean nothing on

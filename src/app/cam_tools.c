@@ -18,6 +18,7 @@
 #include "cam_tools.h"
 #include "config.h"
 #include "link_ping.h"
+#include "vg_thread.h"
 
 /* The API's sessions are leased: a page polls while its window is open,
  * and one it left (a closed tab, a lost connection) ends LEASE_S after the
@@ -39,6 +40,7 @@ static time_t mono(void)
 
 static void *reaper(void *arg)
 {
+    vg_thread_name("cam-tools");
     (void)arg;
     for (;;) {
         sleep(2);

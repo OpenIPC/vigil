@@ -62,6 +62,7 @@
 #include "seg_writer.h"
 #include "source.h"
 #include "stream_tap.h"
+#include "vg_thread.h"
 
 #define NO_DATA_SECS       5        /* reconnect after this long without video */
 #define LIVE_SECS          3        /* "live" while video arrived this recently */
@@ -1222,6 +1223,7 @@ static void *sess_thread(void *arg)
     channel_t *c = s->c;
     int ch = c->idx + 1, backoff = 1, told_fail = 0, main = s->id == S_MAIN;
     const char *tag = main ? "" : " sub";
+    vg_thread_name("cam%d-%s", ch, main ? "main" : "sub");
     /* The watchdog's (health.h): this loop also feeds the decoder, so a
      * decoder call that never returns stops the beats too. */
     char hname[HEALTH_NAME];

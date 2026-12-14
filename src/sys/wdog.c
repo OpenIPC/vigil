@@ -18,6 +18,7 @@
 #include "logs.h"
 #include "sys.h"
 #include "wdog.h"
+#include "vg_thread.h"
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_wake = PTHREAD_COND_INITIALIZER;
@@ -133,6 +134,7 @@ static void feed(void)
 
 static void *wdog_main(void *arg)
 {
+    vg_thread_name("wdog");
     (void)arg;
     int stalled = 0;
     pthread_mutex_lock(&g_lock);

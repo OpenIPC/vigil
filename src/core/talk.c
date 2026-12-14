@@ -30,6 +30,7 @@
 #include "log.h"
 #include "resample.h"
 #include "talk.h"
+#include "vg_thread.h"
 
 #define QCAP          (TALK_RATE * 2)       /* the ring: 2 s at 8 kHz */
 #define QMAX          (TALK_RATE * TALK_QUEUE_MS / 1000)
@@ -186,6 +187,7 @@ static volatile int g_probe_quit;
 
 static void *probe_thread(void *arg)
 {
+    vg_thread_name("talk-probe");
     probe_t *p = arg;
     const talk_drv_t *d = drv_of(p->backend);
     char err[96] = "";
@@ -266,6 +268,7 @@ static void wait_ms(talk_sess_t *s, long long ms)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("talk");
     talk_sess_t *s = arg;
     const talk_drv_t *d = drv_of(s->backend);
     char err[96] = "";

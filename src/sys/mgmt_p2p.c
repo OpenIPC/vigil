@@ -18,6 +18,7 @@
 #include "log.h"
 #include "mgmt_p2p.h"
 #include "sys.h"
+#include "vg_thread.h"
 
 #define TICK_MS     250
 #define STOP_MS     5000            /* SIGTERM, then SIGKILL: camex takes its routes down first */
@@ -548,6 +549,7 @@ static void publish(int managed, long long now)
 
 static void *thread_main(void *arg)
 {
+    vg_thread_name("p2p");
     (void)arg;
     for (int i = 0; i < CONFIG_P2P_MAX; ++i) stop_leftover(i);
     vigil_config_t *c = malloc(sizeof *c);

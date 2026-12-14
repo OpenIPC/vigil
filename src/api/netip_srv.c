@@ -101,6 +101,7 @@
 #include "sys_net.h"
 #include "users.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "0"
@@ -4179,6 +4180,7 @@ static int receive(conn_t *c)
 
 static void *conn_main(void *arg)
 {
+    vg_thread_name("netip-conn");
     conn_t *c = arg;
     c->rx = malloc(NETIP_HDR_LEN + REQ_MAX);
     while (c->rx && !atomic_load(&g_stop) && !atomic_load(&c->kill)) {
@@ -4362,6 +4364,7 @@ static void search_answer(void)
 
 static void *listen_main(void *arg)
 {
+    vg_thread_name("netip-server");
     (void)arg;
     while (!atomic_load(&g_stop)) {
         struct pollfd pf[3] = { { .fd = g_tcp, .events = POLLIN }, { .fd = g_udp, .events = POLLIN },

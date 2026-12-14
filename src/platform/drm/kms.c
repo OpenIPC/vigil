@@ -31,6 +31,7 @@
 #include <xf86drmMode.h>
 
 #include "kms.h"
+#include "vg_thread.h"
 
 #define MAX_CARDS 16
 
@@ -654,6 +655,7 @@ void kms_cursor_enable(int on) { g.cursor_on = on; }
 
 static void *cursor_thread(void *arg)
 {
+    vg_thread_name("cursor");
     (void)arg;
     int told = 0;                       /* a failed call said once */
     pthread_mutex_lock(&C.lock);

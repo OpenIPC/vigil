@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "log.h"
+#include "vg_thread.h"
 
 #define SYNC_EVERY   (8u << 20)         /* fdatasync and drop from the page cache this often */
 #define PIECE        (256u << 10)       /* the sink writes at most this at once: cancel and pace in between */
@@ -919,6 +920,7 @@ static void run(slot_t *s)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("backup");
     (void)arg;
     if (g_cfg.thread_init) g_cfg.thread_init(g_cfg.user);
     pthread_mutex_lock(&g_lock);

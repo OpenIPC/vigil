@@ -53,6 +53,7 @@
 #include "kvm_enc.h"
 #include "kvm_input.h"
 #include "log.h"
+#include "vg_thread.h"
 
 #define TICK_MS        30
 #define PRIME_WAIT_MS  1000         /* a first picture waits this long for the whole UI */
@@ -722,6 +723,7 @@ static void feed_scale(void)
 
 static void *feed_main(void *arg)
 {
+    vg_thread_name("kvm-feed");
     (void)arg;
     struct timespec prime_by = ms_from_now(PRIME_WAIT_MS);
     unsigned long n = 0, dropped = 0;

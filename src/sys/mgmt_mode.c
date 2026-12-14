@@ -27,6 +27,7 @@
 #include "logs.h"
 #include "mgmt.h"
 #include "sys.h"
+#include "vg_thread.h"
 
 /* Bare names: under a test's root the runner takes that root's own
  * (sys_uboot_tool), never the host's. */
@@ -64,6 +65,7 @@ void mgmt_mode_mem_known(unsigned *total_mb, unsigned *os_mb)
 
 static void *sample_main(void *arg)
 {
+    vg_thread_name("mode-mem");
     (void)arg;
     mgmt_mode_mem(NULL, NULL);
     return NULL;
@@ -464,6 +466,7 @@ typedef struct {
 
 static void *auto_main(void *arg)
 {
+    vg_thread_name("mode-auto");
     auto_arg_t *x = arg;
     mgmt_mode_auto(&x->b, x->enabled, NULL);
     free(x);

@@ -31,6 +31,7 @@
 #include "ui_ai_bridge.h"
 #include "ui_play.h"
 #include "ui_bridge.h"
+#include "vg_thread.h"
 
 #define PICS       64              /* the most any owner keeps: the reorder window's, a channel each */
 #define OWNERS     3
@@ -158,6 +159,7 @@ static int read_file(const char *path, uint8_t **out, size_t *len)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("ui-ai");
     (void)arg;
     pthread_mutex_lock(&g_mu);
     for (;;) {

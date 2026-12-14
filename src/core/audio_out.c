@@ -16,6 +16,7 @@
 #include "log.h"
 #include "resample.h"
 #include "stream_tap.h"
+#include "vg_thread.h"
 
 #define Q_N          64             /* frames queued: 1.3 s of 20 ms G.711, 4 s of AAC at 16 kHz */
 #define Q_BYTES      4096           /* the largest frame queued (an AAC AU is a few hundred bytes) */
@@ -360,6 +361,7 @@ static void player_frame(player_t *p, const qframe_t *f)
 
 static void *audio_thread(void *arg)
 {
+    vg_thread_name("audio-out");
     (void)arg;
     player_t p = { .ch = -1 };
     p.pcm = malloc(AUDIO_DEC_MAX_SAMPLES * sizeof *p.pcm);

@@ -16,6 +16,7 @@
 #include "sys.h"
 #include "sys_ata.h"
 #include "sys_scan.h"
+#include "vg_thread.h"
 
 #define ATA_READ_VERIFY_EXT 0x42
 #define VERIFY_TIMEOUT_MS   30000   /* a weak sector takes the drive seconds of retries */
@@ -329,6 +330,7 @@ static void summary(char *out, size_t cap, const scan_status_t *s)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("disk-scan");
     (void)arg;
     pthread_mutex_lock(&g_lock);
     int mode = G.st.mode, idle = G.req.idle;

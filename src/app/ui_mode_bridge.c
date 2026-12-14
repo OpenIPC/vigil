@@ -15,6 +15,7 @@
 #include "mgmt.h"
 #include "sys.h"
 #include "ui_bridge.h"
+#include "vg_thread.h"
 
 static const hal_mode_budget_t *g_override;
 static hal_mode_budget_t        g_tmp;
@@ -200,6 +201,7 @@ static struct {
 
 static void *apply_main(void *arg)
 {
+    vg_thread_name("mode-apply");
     (void)arg;
     char msg[240] = "";
     pthread_mutex_lock(&g_ap.lock);

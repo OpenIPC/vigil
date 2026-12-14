@@ -24,6 +24,7 @@
 #include "link_ping.h"
 #include "link_stats.h"
 #include "log.h"
+#include "vg_thread.h"
 
 _Static_assert(UI_DIAG_HIST == LINK_HIST, "the window the page shows is the ring");
 
@@ -192,6 +193,7 @@ static void set_text(sess_t *s, char *field, size_t cap, const char *text)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("ping");
     sess_t *s = arg;
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons((uint16_t)s->port) };
     struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *ai = NULL;

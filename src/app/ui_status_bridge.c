@@ -32,6 +32,7 @@
 #include "sys.h"
 #include "sys_stat.h"
 #include "ui_bridge.h"
+#include "vg_thread.h"
 
 _Static_assert(UI_STAT_N == STAT_HIST_N, "a graph is the ring");
 _Static_assert(UI_STAT_NONE == STAT_NONE, "unknown samples");
@@ -378,6 +379,7 @@ static void sample(time_t started)
 
 static void *sampler(void *arg)
 {
+    vg_thread_name("ui-status");
     (void)arg;
     time_t started = time(NULL), disks_at = 0;
     while (!atomic_load(&g.stop)) {

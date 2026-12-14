@@ -47,6 +47,7 @@
 #include "stream_tap.h"
 #include "users.h"
 #include "web_int.h"
+#include "vg_thread.h"
 
 #define LIVE_MAX     8                  /* browsers; web.live_viewers says how many may come */
 #define LIVE_TILES   16                 /* a browser's tiles: 4x4 */
@@ -607,6 +608,7 @@ static void send_stats(viewer_t *v, long long ms)
 
 static void *writer(void *arg)
 {
+    vg_thread_name("web-live");
     viewer_t *v = arg;
     /* Below the channel threads: a browser never slows the cameras. */
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);

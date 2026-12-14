@@ -27,6 +27,7 @@
 
 #include "hi_cap.h"
 #include "hi3521dv100_plan.h"
+#include "vg_thread.h"
 
 #define READERS    (HI3521DV100_VENC_SUB + HI3521DV100_IN_MAX)
 #define SELECT_MS  200
@@ -108,6 +109,7 @@ static void drain_one(int chn, reader_t *r)
 static void *reader_main(void *arg)
 {
     int chn = (int)(intptr_t)arg;
+    vg_thread_name("venc%d", chn);
     reader_t *r = &g_r[chn];
     int fd = r->fd;
     while (!r->stop) {

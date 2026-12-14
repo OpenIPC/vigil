@@ -15,6 +15,7 @@
 #include "sys_log.h"
 #include "ui_bridge.h"
 #include "ui_logs.h"
+#include "vg_thread.h"
 
 #define EXPORT_LINES 4096
 
@@ -183,6 +184,7 @@ static long export_system(FILE *f, const ui_log_filter_t *uf, int csv, char *err
 
 static void *export_thread(void *arg)
 {
+    vg_thread_name("log-export");
     (void)arg;
     pthread_mutex_lock(&X.lock);
     int kind = X.kind, csv = X.csv;

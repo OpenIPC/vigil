@@ -15,6 +15,7 @@
 #include "log.h"
 #include "samples.h"
 #include "sys_curl.h"
+#include "vg_thread.h"
 
 #define TICK_S         15
 
@@ -359,6 +360,7 @@ static void relay(const vigil_config_t *c, const char *base)
 
 static void *thread_main(void *arg)
 {
+    vg_thread_name("samples");
     (void)arg;
     vigil_config_t *c = malloc(sizeof *c);
     while (c && R.run) {

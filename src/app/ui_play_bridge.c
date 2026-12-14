@@ -39,6 +39,7 @@
 #include "sps.h"
 #include "ui_ai_bridge.h"
 #include "ui_play_bridge.h"
+#include "vg_thread.h"
 
 _Static_assert(UI_PLAY_MAX == PLAY_TRACKS, "the page's cameras are the player's tracks");
 _Static_assert(UI_PLAY_Q == PLAY_Q, "speeds in the same quarters");
@@ -429,6 +430,7 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
 
 static void *day_worker(void *arg)
 {
+    vg_thread_name("play-days");
     (void)arg;
     io_low(NULL);
     ui_play_day_t *d = malloc(sizeof *d);

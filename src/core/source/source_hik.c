@@ -41,6 +41,7 @@
 #include "key_req.h"
 #include "log.h"
 #include "source.h"
+#include "vg_thread.h"
 
 extern const source_ops_t source_rtsp_ops;
 
@@ -132,6 +133,7 @@ static void time_sync(source_t *s, hik_src_t *h, hik_conn_t *c)
 
 static void *ctl_main(void *arg)
 {
+    vg_thread_name("hik-ctl");
     hik_src_t *h = arg;
     source_t *s = h->s;
     hik_conn_t c;

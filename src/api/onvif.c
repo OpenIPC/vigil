@@ -65,6 +65,7 @@
 #include "sys_net.h"
 #include "users.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -1656,6 +1657,7 @@ static void wsd_read(wsd_t *s, int port)
 
 static void *supervisor(void *arg)
 {
+    vg_thread_name("onvif");
     (void)arg;
     wsd_t s;
     memset(&s, 0, sizeof s);

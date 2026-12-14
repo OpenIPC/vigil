@@ -22,6 +22,7 @@
 #include "mpi_venc.h"
 
 #include "venc_reader.h"
+#include "vg_thread.h"
 
 #define SELECT_MS  200
 #define AU_MAX     (2u << 20)
@@ -103,6 +104,7 @@ static void drain_one(int chn, reader_t *r)
 static void *reader_main(void *arg)
 {
     int chn = (int)(intptr_t)arg;
+    vg_thread_name("venc%d", chn);
     reader_t *r = &g_r[chn];
     int fd = r->fd;
     while (!r->stop) {

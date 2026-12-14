@@ -14,6 +14,7 @@
 #include "channel.h"
 #include "log.h"
 #include "plate.h"
+#include "vg_thread.h"
 
 /* The sources' names: alarm_src.c (config_schema.c needs them without
  * the engine). */
@@ -823,6 +824,7 @@ static void on_plate(void *user, const plate_t *p)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("alarm");
     (void)arg;
     time_t polled = 0;
     pthread_mutex_lock(&g_qlock);

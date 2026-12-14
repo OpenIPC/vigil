@@ -16,6 +16,7 @@
 #include "log.h"
 #include "mgmt_models.h"
 #include "models.h"
+#include "vg_thread.h"
 
 #define SETS_MAX 16
 
@@ -99,6 +100,7 @@ static int             g_scan_have, g_scan_busy;
 
 static void *scan_main(void *arg)
 {
+    vg_thread_name("models-scan");
     (void)arg;
     ui_models_st_t *st = malloc(sizeof *st);
     if (st) status_ui(st);

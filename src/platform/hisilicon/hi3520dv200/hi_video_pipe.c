@@ -52,6 +52,7 @@
 #include "afe_plan.h"
 #include "hi_dvr_plan.h"
 #include "hi_video_pipe.h"
+#include "vg_thread.h"
 
 #define VENC_EXIST     0xA0078004   /* HI_ERR_VENC_EXIST: a group or channel left by an earlier start */
 #define VPSS_CHN_OUT   0            /* VPSS_BSTR_CHN: the tile's picture, bound to VO */
@@ -270,6 +271,7 @@ static struct {
  * one comes. */
 static void *sig_main(void *arg)
 {
+    vg_thread_name("vi-signal");
     (void)arg;
     unsigned tick = 0;
     while (!g_sig.stop) {

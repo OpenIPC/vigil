@@ -98,6 +98,7 @@
 #include "wdog.h"
 #include "hal_zero.h"
 #include "zero_stream.h"
+#include "vg_thread.h"
 
 static volatile sig_atomic_t g_stop;
 
@@ -143,6 +144,7 @@ static pthread_t g_log_thread;
 
 static void *log_reader(void *arg)
 {
+    vg_thread_name("log-reader");
     (void)arg;
     char buf[1024];
     size_t have = 0;

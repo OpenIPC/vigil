@@ -14,6 +14,7 @@
 #include "log.h"
 #include "plate.h"
 #include "stream_tap.h"
+#include "vg_thread.h"
 
 /* AUs queued per channel between the worker's rounds, at most: a decoder
  * fed late shows an old picture, so past this the queue is dropped and
@@ -371,6 +372,7 @@ static int g_caps_busy;
 
 static void *caps_main(void *arg)
 {
+    vg_thread_name("recdet-caps");
     (void)arg;
     hal_det_caps_t k;
     hal_det_caps(&k);
@@ -402,6 +404,7 @@ static void caps_refresh(void)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("recdet");
     (void)arg;
     long long last = now_ms(), taps_at = 0, caps_at = last;
     for (;;) {

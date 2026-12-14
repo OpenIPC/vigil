@@ -23,6 +23,7 @@
 #include "schema_yaml.h"
 #include "secret.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define FILE_MAX (256u << 10)       /* far above any real configuration */
 
@@ -1366,6 +1367,7 @@ static void plain_drop(void)
 
 static void *seal_later(void *arg)
 {
+    vg_thread_name("cfg-seal");
     (void)arg;
     unsigned char x;
     int ready = vg_random_wait(&x, 1, -1) == 0;

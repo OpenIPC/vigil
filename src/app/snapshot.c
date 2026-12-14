@@ -33,6 +33,7 @@
 #include "sys_curl.h"
 #include "rec_sched.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define CAMERA_MS    8000           /* the camera's whole answer */
 #define STILL_MS     1000           /* a decoder's next picture (1 fps is the slowest camera) */
@@ -1001,6 +1002,7 @@ static void cont_due(void)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("snapshot");
     (void)arg;
     pthread_mutex_lock(&W.lock);
     while (!W.stop) {

@@ -23,6 +23,7 @@
 #include "logs.h"
 #include "ptz.h"
 #include "source.h"
+#include "vg_thread.h"
 
 #define OPS_MAX        8
 #define RETRY_ERROR_MS 5000         /* an unreachable camera is probed again after */
@@ -477,6 +478,7 @@ static void send_motion(ptz_slot_t *s, void *l, const double from[PTZ_AXES], con
 static void *worker(void *arg)
 {
     ptz_slot_t *s = arg;
+    vg_thread_name("ptz%d", s->ch + 1);
     char err[128] = "";
     void *l = s->drv->create(&s->cam, &s->quit, err, sizeof err);
     pthread_mutex_lock(&s->lock);

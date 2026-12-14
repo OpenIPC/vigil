@@ -25,6 +25,7 @@
 #include "health.h"
 #include "rec_ids.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
 #define CHECK_SECS  5                   /* a mounted target: is its disk still there? */
@@ -1210,6 +1211,7 @@ static int same_place(const rec_target_cfg_t *a, const rec_target_cfg_t *b)
 static void *writer_main(void *arg)
 {
     tgt_t *t = arg;
+    vg_thread_name("rec-write%d", (int)(t - g.t));
     rec_target_cfg_t tc = { 0 };
     int used = 0, allow_rootfs = -1;
     unsigned applied = 0;
@@ -1377,6 +1379,7 @@ static void *writer_main(void *arg)
 static void *bg_main(void *arg)
 {
     tgt_t *t = arg;
+    vg_thread_name("rec-bg%d", (int)(t - g.t));
     while (!g.stop) {
         uint64_t a = now_us();
         const char *did = NULL;

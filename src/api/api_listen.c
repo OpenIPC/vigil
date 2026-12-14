@@ -31,6 +31,7 @@
 #include "log.h"
 #include "stream_tap.h"
 #include "users.h"
+#include "vg_thread.h"
 
 /* Listening sockets at once, on both servers: each holds a CivetWeb
  * worker for as long as it is open (web.c and api.c count them in). */
@@ -159,6 +160,7 @@ static void on_audio(void *user, const vg_audio_t *a)
  * nothing that would make CivetWeb notice. */
 static void *writer(void *arg)
 {
+    vg_thread_name("api-ws");
     lws_t *w = arg;
     long long checked = mono_ms();
     int told_none = 0, closing = 0;

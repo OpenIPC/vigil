@@ -8,6 +8,7 @@
 #include "hal_zero.h"
 #include "hw_jpeg.h"
 #include "log.h"
+#include "vg_thread.h"
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_users;
@@ -33,6 +34,7 @@ static time_t now_s(void)
  * up to some MiB, is the decoders' too). */
 static void *idle_main(void *arg)
 {
+    vg_thread_name("jpeg-idle");
     (void)arg;
     pthread_mutex_lock(&g_lock);
     while (!g_stop) {

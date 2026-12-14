@@ -20,6 +20,7 @@
 #include "snapshot.h"
 #include "sys.h"
 #include "sys_curl.h"
+#include "vg_thread.h"
 
 #define QUEUE       16
 #define PHOTO_WAIT  10              /* s a picture is waited for */
@@ -187,6 +188,7 @@ static void step(item_t *it, const config_telegram_t *tg, time_t now)
 /* `arg`: its copy of the configuration, allocated before it starts. */
 static void *worker(void *arg)
 {
+    vg_thread_name("telegram");
     vigil_config_t *c = arg;
     /* A stop kills a send under way (a peer that never answers), and
      * none starts after it: the stop does not wait out curl's limits. */

@@ -111,6 +111,10 @@ comments; options override the file.
   `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
+- `src/arch/` — what the core asks of the OS beyond POSIX, declarations
+  in its headers and one implementation per OS chosen by CMake, so the core
+  keeps no `#ifdef`: so far the threads' names (`vg_thread.h`; every
+  thread names itself as it starts, `docs/architecture.md`, Threads).
 - `src/compat/win32/` — POSIX where Windows (MinGW-w64) differs,
   `vg_w32.h` put in front of every file of vigil's own on a Windows
   build: the core stays POSIX with no `#ifdef` (`docs/windows.md`; so far
