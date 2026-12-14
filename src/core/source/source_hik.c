@@ -239,12 +239,15 @@ static int key_job(void *arg, const volatile int *quit)
     hik_rc_t rc = hik_request(&c, "PUT", path, NULL, 2000, &a, &st, err, sizeof err);
     snap_jpeg_free(&a);
     hik_conn_wipe(&c);
+    /* A login refused or locked is not asked again on this connection:
+     * each request would spend one of the account's attempts. */
+    int stop = rc == HIK_ENOTSUP || rc == HIK_EAUTH || rc == HIK_ELOCKED;
     if (rc != HIK_OK && !h->k_told) {
         vg_log("CAM%d %s: keyframe request (ISAPI): %s%s", s->index + 1, h->hik.host, err,
-               rc == HIK_ENOTSUP ? "; not asked again" : "");
+               stop ? "; not asked again" : "");
         h->k_told = 1;
     }
-    return rc == HIK_OK ? 0 : rc == HIK_ENOTSUP ? 1 : -1;
+    return rc == HIK_OK ? 0 : stop ? 1 : -1;
 }
 
 static int hik_keyframe(source_t *s)
