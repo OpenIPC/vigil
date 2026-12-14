@@ -276,8 +276,9 @@
       }
       // ---- Recorder events: the cameras, as the screen's (ui_alarm.c) ----
       // What camera k (0-based) is looked for: the kinds whose rule in force is on.
-      // Face counts even where its switch is not shown (its model not there now): a face-only camera keeps its rate.
-      const kindsOf = (k) => REC_SOURCES.slice(0, 4).filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
+      // Face and Plate count even where their switch is not shown (the model not there now): a face- or plate-only
+      // camera keeps its rate, as rec_kinds_of on the screen.
+      const kindsOf = (k) => REC_SOURCES.filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
       // Looking follows the switches, as vigild keeps it (recdet_sync). A
       // camera whose last kind goes off and on again before Save gets back
       // the rate it had, or the one saved: not Normal over a rate chosen.
