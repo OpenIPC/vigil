@@ -160,8 +160,10 @@ there is one second of engine time a second. The page and
 
 - the engine's use over the last seconds, measured from the platform's busy
   time;
-- what the settings ask for: each camera's looks a second times a look's cost.
-  `motion` cameras count as a range, from none to their most;
+- what the settings ask for: each camera's looks a second times a look's cost
+  (a camera read for plates, its looks' plate stage as well:
+  `look_us[HAL_DET_PLATE]`, `plate_us` in the API). `motion` cameras count as
+  a range, from none to their most;
 - room left: how many more cameras at `normal` fit.
 
 Operation > Status shows the same use under Decoders; the web's Status page
@@ -178,11 +180,55 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
 | | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
+| Novatek NA51103: plates | CNN (the vehicle cropped on a videoproc) | OpenIPC/nvtnpu-models `lpr-spotter-v13b`, `lpr-world-v2` (STN, recognizer) | not measured here (NT98566: 6 ms spotter, 0.1 ms STN, 10.6 ms recognizer) | not yet: no NA51103 has run it |
 | Novatek NA51068 (NT98321, NT98323) | CNN (+ NUE2 for the picture) | the same `yolov8n.nvtm` | 33 ms a look on a busy DVR: CNN 22 ms (15.9 ms idle), scaler 6, NUE2 1.2, decode 2.7 | NT98321: seven cameras looked at (an analog one, six network ones), people and cars reported as events on five of them, the analog one among them ([novatek.md](platforms/novatek.md#na51068-an-ahb8008r-lme-nvt)) |
 | | | faces: the same `yunet-160x160.nvtm` | 10.8-11.6 ms a look's face stage | NT98321: the stage on live cameras, face events and `rec_face`'s rule on two (not checked against the pictures) |
 
 Novatek's details (the decoders, the scaler, NUE2, the memory) are in
 [platforms/novatek.md](platforms/novatek.md#recorder-detection).
+
+## Licence plates
+
+Where the platform also has the plate models (`HAL_DET_PLATE` in its
+kinds), a camera whose Plate read switch is on (its `rec_plate` rule in
+force, enabled: the fourth kind beside Person, Vehicle and Animal) has its
+vehicles' plates read. A camera from a file before the switches is never
+given plates by itself: they take its main stream's decoder.
+
+- **What it looks at:** the camera's **main** stream, not the sub-stream: a
+  plate is some 20 pixels wide on a 640x360 sub-stream, too few to read. That
+  costs a decoder at the main stream's size and its memory, so turn it on
+  for the cameras that face a gate or a road, not every one.
+- **A look:** the detector's look runs as before; then the vehicles it found
+  are tracked (a ByteTrack tracker, so a vehicle keeps its id while it moves)
+  and one still to be read is chosen, the least read first. The platform crops
+  it from the same picture, with room around it, to 832x512, and three
+  networks read it: a spotter that finds the plates on it (416x256), a spatial
+  transformer that straightens one (130x70 in, a thin-plate spline out) and a
+  recognizer (128x64) whose output an attention decoder on the CPU turns into
+  text. Up to three of the plates the spotter found are read, until one is
+  sure enough.
+- **When a plate is reported:** a vehicle's reads are voted. Two agreeing
+  reads that are sure enough (each 50 % on the whole and 60 % on its least sure
+  glyph), or one read at 90 %, confirm its plate; a vehicle's reads are also
+  combined glyph by glyph, and an unsure read a glyph or two from a plate this
+  recorder confirmed before is taken as that plate. Once confirmed, a vehicle
+  is not read again unless it moves; one standing still is read again ever
+  more seldom, in case another car took its place. A vehicle that leaves
+  without a confirmed plate is reported once with its best read, marked
+  unconfirmed.
+- **What is reported:** the plate goes to the plate hub (`plate.h`) with
+  origin `recorder` and its country where the model tells it (`lpr-world-v2`
+  has a country head): one event per plate, recorded, searched and shown as a
+  camera's plates are, and to the `rec_plate` rule (Plate read (recorder)) as
+  well as Listed plate's. An unconfirmed read is kept and shown, marked, and
+  raises no alarm.
+
+The reader is SoC-neutral (`src/platform/lpr/`: the arithmetic between the
+networks, the votes, the tracker, the models' manifests) and tested on the
+host against the reference pipeline's numbers (`tests/test_lpr.c`). A
+platform brings the three networks (`LprBackend`, `lpr_run.h`) and the
+vehicle's picture.
 
 ## The network
 

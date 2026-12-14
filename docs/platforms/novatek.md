@@ -577,6 +577,51 @@ and animals at Normal, two of them for faces too):
   cameras during the test. The board has no recording disk, so no event
   images were kept there; on the generic platform they are.
 
+### Plates
+
+Where vigild finds a whole plate set (`models_path`: `models.path`, the
+disk's `vigil-models`, then `/usr/share/vigil/models`; the set chosen in
+Plate models, `models.plates`, else the first whole one), Recorder events
+offers Plate read ([detection.md](../detection.md#licence-plates)):
+`nvt_lpr.c` runs OpenIPC/nvtnpu-models' plate networks on the same CNN
+through `nvt_net.c`, the reader is `src/platform/lpr/`. The set is read from
+the directory its manifest was found in, never mixed across them.
+
+**What a board needs**, beside the detector's:
+- a plate set from nvtnpu-models' releases (v3's `lpr-world-v2`, or v2's
+  fixed-names Russian set, `lpr`), downloaded on Plate models or copied in
+  by hand. They are built for the NT9856x (NA51089), whose CNN and `.nvtm`
+  format these are, as `yolov8n.nvtm` is. A set is 4 to 7 MB compressed,
+  more than the nt98332 image's 16 MB NOR has left beside the detector;
+- 48 MiB more of the user pool: detection asks for it whenever it can run
+  (the disks are not mounted yet when `pools_init` does). Plates are offered
+  only where all of it was set aside, and then 16 MiB of it is the networks'
+  and the vehicle's picture; each camera read from its main stream is
+  counted against the room at that stream's size, so fewer cameras are
+  looked at rather than memory running out.
+
+**A look at a camera read for plates:**
+1. its detection decoder takes the **main** stream (up to 4096x2176; an
+   access unit up to 4 MiB, and the bitstream block grows, within the room
+   set aside, for a larger one, up to 8 MiB: a keyframe dropped would lose
+   every picture until the next one);
+2. the detector's look as above, on the picture scaled to 640x384;
+3. the reader picks a vehicle still to be read; a second videoproc device
+   (121) crops it from the same decoded picture, with room around it, to
+   832x512, read through an uncached mapping and made packed NV12 (HDAL's
+   YUV420 is Cr first here, `LOOK_CR_FIRST`);
+4. the spotter, then the STN and the recognizer for up to three plates, each
+   one run of its `.nvtm` on the CNN (inputs int8, the picture less 128,
+   planar; the STN's head and the decoder on the CPU); a half recognizer is
+   run on the plate's top and bottom halves.
+
+**Not yet run on an NA51103.** What has to be shown on one: that the three
+networks' link lists run from their own HDAL allocations under the
+detector's map (the engine is opened once, with the detector's memory), the
+cost of each network on the NT98331/NT98332's CNN, the second videoproc
+device and its crop, the chroma order of the crop, and the decoders and
+memory a main stream takes.
+
 ## Build
 
 ```sh

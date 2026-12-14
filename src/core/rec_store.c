@@ -871,6 +871,7 @@ static void st_plate_at(int cam, const plate_t *pl, uint64_t us)
 static void on_plate(void *user, const plate_t *pl)
 {
     (void)user;
+    if (pl->again) return;      /* the camera's read of it is logged */
     rec_store_plate_at(pl->ch, pl, pl->time_us ? pl->time_us : now_us());
 }
 

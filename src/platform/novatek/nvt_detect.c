@@ -15,19 +15,17 @@
  * the CNN runs (15.3 ms measured on NT98332 silicon) and yolo.h decodes
  * its six output maps.
  *
- * The arena and the pictures come from the user pool, which hal_novatek's
+ * The network is loaded and run through nvt_net.h. The arena and the
+ * pictures come from the user pool, which hal_novatek's
  * pools_init makes larger by nvt_det_reserve_kb when there is a model.
  * Without the model file or the engine's device there is no detection
  * (hal_det_caps' kinds 0). */
 #define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,26 +35,10 @@
 #include "channel.h"
 #include "nvt_face.h"
 #include "nvt_hal.h"
+#include "models.h"
+#include "nvt_lpr.h"
+#include "nvt_net.h"
 #include "yolo.h"
-
-/* ---- the engine's user link-list commands (opennovatek kflow_ai_net_abi.h) ---- */
-
-#define AI_IOC_OPEN         _IOWR('M', 7, uint32_t)
-#define AI_IOC_SET_MODE     _IOWR('M', 10, uint32_t)
-#define AI_IOC_SET_LL       _IOWR('M', 12, uint32_t)
-#define AI_IOC_TRIGGER      _IOWR('M', 16, uint32_t)
-#define AI_IOC_SET_MAP_ADDR _IOWR('M', 19, uint32_t)
-#define AI_IOC_ENG_INIT     _IOWR('M', 21, uint32_t)
-
-typedef struct { uint32_t user_pa, user_va, kerl_pa, kerl_va, net_id; } ai_map_t;
-typedef struct { uint32_t mode, engine, net_id; } ai_mode_t;
-typedef struct { uint32_t mode, parm_addr, parm_size, eng; } ai_head_t;
-typedef struct { uint32_t p_head, head_cnt, engine, net_id; } ai_ll32_t;
-typedef struct { unsigned long long p_head; uint32_t head_cnt, engine, net_id, pad; } ai_ll64_t;
-typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_id; } ai_trig_t;
-
-#define ENG_CNN  0
-#define ENG_NUE2 2
 
 /* ---- sizes ---- */
 
@@ -64,14 +46,26 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 #define DET_PROC_DEV    120                     /* the videoproc device that scales for looks */
 #define IN_W            640
 #define IN_H            384
-#define BS_MAX          (1u << 20)              /* an access unit of a sub-stream, at most */
-#define DEC_MAX_W       1920                    /* a stream looked at, at most: its sub-stream */
-#define DEC_MAX_H       1088
+#define DET_LPR_DEV     121                     /* the one that crops a vehicle for its plate */
+#define LPR_CROP_MIN    64                      /* the least window it crops without enlarging it */
+#define BS_SUB          (1u << 20)              /* an access unit of a sub-stream, at most */
+#define BS_MAIN         (4u << 20)              /* of a main stream (a camera read for plates) */
+#define BS_GROW_MAX     (8u << 20)              /* a block grown for a larger access unit (bs_grow), at most */
+#define SUB_MAX_PX      (1920u * 1088u)         /* a picture larger than this is a main stream's */
+#define DEC_MAX_W       4096                    /* a stream looked at, at most: a main stream, for plates */
+#define DEC_MAX_H       2176
 #define Q_MAX           16
-#define Q_BYTES         (2u << 20)              /* queued per channel, at most: past it, to the next keyframe */
 #define LOOK_US_DEFAULT 15300u                  /* until measured: NT98332, nvtnpu-models yolov8n */
+#define PLATE_US_DEFAULT 30000u                 /* a look's plate stage until measured: the spotter, and the
+                                                 * STN and recognizer once or twice (NT98566: 6 + 0.1 + 10.6 ms) */
+#define LPR_RESERVE_KB  (48u * 1024u)           /* detection's ask grows by it: the plate networks and the
+                                                 * vehicle's picture (LPR_SHARED_KB), and the main streams
+                                                 * of a couple of cameras read for plates */
+#define LPR_SHARED_KB   (16u * 1024u)           /* the networks (~9 MB) and the vehicle's 832x512 picture */
+/* HDAL's YUV420 here is Cr first (NUE2's YUV mode 1, as nue2_list
+ * takes it); the plate reader wants Cb first. */
+#define LOOK_CR_FIRST   1
 #define MODEL_NAME      "yolov8n.nvtm"
-#define ARENA_MAX       (64u << 20)
 #define DET_MIN_KB      (24u * 1024u)           /* the shared part (10.3 MB) and a 1080p channel (10.4 MB) */
 #ifndef VIGIL_MODELS_DIR
 #define VIGIL_MODELS_DIR "/usr/share/vigil/models"
@@ -83,37 +77,21 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 
 /* ---- the model ---- */
 
-typedef struct {
-    char     name[33];
-    uint32_t off;
-    unsigned c, h, w, bytes, flags;
-    float    scale;
-} tensor_t;
-
 static struct {
     int       loaded, failed;
     int       failed_for_good;      /* tried and refused: no detection until vigild starts again */
-    UINTPTR   pa;
-    uint8_t  *va;                   /* cached: what the CPU writes (cleaned before a run) */
-    const uint8_t *va_nc;           /* uncached: what the engines wrote, where it cannot be invalidated */
-    uint32_t  size;                 /* the allocation: arena, then the NUE2 list */
-    uint32_t  arena, prog_off, prog_size;
-    tensor_t  in, out[6];           /* p0b, p0c, p1b, p1c, p2b, p2c */
-    uint32_t  out_lo, out_hi;       /* the six outputs' span in the arena */
-    uint32_t  nue2_off;             /* the NUE2 list, past the arena */
-    int       fd;
+    nvt_net_t net;
+    const nvt_tensor_t *in, *out[6]; /* p0b, p0c, p1b, p1c, p2b, p2c */
     unsigned  look_us;
-} g_m = { .fd = -1 };
+    LprReader *lpr;                 /* the plate reader, opened at the first look for plates */
+    int       lpr_failed;           /* its set refused: none until another set is chosen */
+    char      lpr_set[64];          /* models.plates when the reader opened ("" none chosen) */
+    unsigned  lpr_gen;              /* bumped with each reader opened: the channels' votes are its */
+    unsigned  plate_us;             /* a look's plate stage, when it ran (moving average) */
+} g_m;
 
 static pthread_mutex_t g_look_lock = PTHREAD_MUTEX_INITIALIZER;   /* the engines, the model */
 static unsigned long long g_busy_us, g_looks;
-
-static uint32_t rd32(const uint8_t *p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
 
 static long long now_us(void)
 {
@@ -122,10 +100,15 @@ static long long now_us(void)
     return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
-static void model_path(char *out, size_t cap)
+static const char *models_dir(void)
 {
     const char *d = getenv("VIGIL_MODELS");
-    snprintf(out, cap, "%s/%s", d && *d ? d : VIGIL_MODELS_DIR, MODEL_NAME);
+    return d && *d ? d : VIGIL_MODELS_DIR;
+}
+
+static void model_path(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/%s", models_dir(), MODEL_NAME);
 }
 
 /* Whether this board can detect at all: the engine's device and the model
@@ -154,11 +137,74 @@ static int det_usable(void)
            !__atomic_load_n(&g_m.failed_for_good, __ATOMIC_RELAXED);
 }
 
+/* Whether a whole plate set is there (nvt_lpr_files: the one chosen, where
+ * models_path finds it), looked for at most every LPR_LOOKUP_S seconds:
+ * hal_det_caps asks often, and a set downloaded or copied in is picked up
+ * without a restart. */
+#define LPR_LOOKUP_S 10
+/* g_lpr_find_lock is held across the look in the directories, which may
+ * be an NFS share that stopped answering: never taken by a look, which
+ * reads g_lpr_found as last found. g_lpr_fail_lock is never held across
+ * file I/O. */
+static pthread_mutex_t g_lpr_find_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_lpr_fail_lock = PTHREAD_MUTEX_INITIALIZER;
+static int       g_lpr_found;
+static long long g_lpr_found_at;
+static char      g_lpr_failed_set[64];  /* the set whose networks were refused (g_m.lpr_failed) */
+
+static int lpr_possible(void)
+{
+    if (!det_possible()) return 0;
+    pthread_mutex_lock(&g_lpr_find_lock);
+    long long now = now_us() / 1000000;
+    if (!g_lpr_found_at || now - g_lpr_found_at >= LPR_LOOKUP_S) {
+        char dir[MODELS_PATH];
+        LprFiles f;
+        __atomic_store_n(&g_lpr_found, nvt_lpr_files(0, dir, sizeof dir, &f), __ATOMIC_RELAXED);
+        g_lpr_found_at = now;
+        /* another set chosen than the one refused: it is tried */
+        char set[sizeof g_lpr_failed_set];
+        models_plates(set, sizeof set);
+        pthread_mutex_lock(&g_lpr_fail_lock);
+        if (__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED) && strcmp(set, g_lpr_failed_set))
+            __atomic_store_n(&g_m.lpr_failed, 0, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&g_lpr_fail_lock);
+    }
+    pthread_mutex_unlock(&g_lpr_find_lock);
+    return __atomic_load_n(&g_lpr_found, __ATOMIC_RELAXED);
+}
+
 unsigned nvt_det_reserve_kb(void)
 {
     /* the arena (7.8 MB), the scaled picture, and per channel looked at a
-     * bitstream block and two decoded pictures of a D1 / 720p sub-stream */
-    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() : 0;
+     * bitstream block and two decoded pictures of a D1 / 720p sub-stream;
+     * and the plates' (asked before the disks are mounted, so whenever
+     * detection can be: the plate set may be on the recording disk or a
+     * share, models.h) */
+    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() + LPR_RESERVE_KB : 0;
+}
+
+/* Plates have their room: pools_init set aside all detection asks for
+ * (where it gave less, an NT98321's, the channels have it all). */
+static int lpr_room(void)
+{
+    return __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= nvt_det_reserve_kb();
+}
+
+/* Plates can be offered: detection can, the plate model is whole, its
+ * memory was set aside, and it did not fail to load. */
+static int lpr_usable(void)
+{
+    return det_usable() && lpr_room() && lpr_possible() && !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
+}
+
+/* lpr_usable for a look: the set as hal_det_caps last found it (recdet asks
+ * that on a thread of its own every few seconds), with no file looked at,
+ * so a share that stopped answering does not stop every camera's looks. */
+static int lpr_usable_now(void)
+{
+    return det_usable() && lpr_room() && __atomic_load_n(&g_lpr_found, __ATOMIC_RELAXED) &&
+           !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
 }
 
 /* The least room worth detecting in (pools_init gives less memory than
@@ -180,15 +226,16 @@ static unsigned long long chan_bytes(vg_codec_t c, unsigned w, unsigned h)
     f.ddr_id = DDR_ID0;
     f.dim.w = ALIGN_CEIL(w, 64);
     f.dim.h = ALIGN_CEIL(h, 64);
-    return BS_MAX + 3ull * hd_common_mem_calc_buf_size(&f);
+    unsigned long long bs = (unsigned long long)w * h > SUB_MAX_PX ? BS_MAIN : BS_SUB;
+    return bs + 3ull * hd_common_mem_calc_buf_size(&f);
 }
 
 /* The part of the room every look shares: the model (its arena and list),
- * the scaled picture, the face stage's. */
+ * the scaled picture, the face stage's, the plates' where they have room. */
 static unsigned long long shared_bytes(void)
 {
-    return (unsigned long long)g_m.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
-           ((unsigned long long)nvt_face_reserve_kb() << 10);
+    return (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
+           ((unsigned long long)nvt_face_reserve_kb() << 10) + (lpr_room() ? (unsigned long long)LPR_SHARED_KB << 10 : 0);
 }
 
 /* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
@@ -199,51 +246,16 @@ static int model_load(void)
     g_m.failed = 1;
     char path[256];
     model_path(path, sizeof path);
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *m = len > 32 ? malloc((size_t)len) : NULL;
-    if (!m || fread(m, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f);
-        free(m);
-        return -1;
-    }
-    fclose(f);
-    int rc = -1;
-    if (memcmp(m, "NVTM", 4) || rd32(m + 4) != 1) {
-        fprintf(stderr, "novatek: %s: not an NVTM v1 file\n", path);
-        goto out;
-    }
-    g_m.arena = rd32(m + 8), g_m.prog_off = rd32(m + 12), g_m.prog_size = rd32(m + 16);
-    /* a YOLOv8n arena is 7.8 MB: far past that the file is not one (and the
-     * sizes below must not wrap) */
-    if (!g_m.arena || g_m.arena > ARENA_MAX) {
-        fprintf(stderr, "novatek: %s: arena of %u bytes refused\n", path, g_m.arena);
-        goto out;
-    }
-    uint32_t nt = rd32(m + 20), nb = rd32(m + 24), nr = rd32(m + 28);
-    size_t o = 32;
+    /* the NUE2 list lives past the arena, in the same allocation */
+    if (nvt_net_load(path, 512, "vigil-det", &g_m.net) < 0) return -1;
+    const nvt_net_t *n = &g_m.net;
     int nin = 0, nout = 0;
-    for (uint32_t i = 0; i < nt; ++i, o += 48) {
-        if (o + 48 > (size_t)len) goto out;
-        tensor_t t;
-        memcpy(t.name, m + o, 32);
-        t.name[32] = 0;
-        t.off = rd32(m + o + 32);
-        t.c = m[o + 36] | m[o + 37] << 8;
-        t.h = m[o + 38] | m[o + 39] << 8;
-        t.w = m[o + 40] | m[o + 41] << 8;
-        t.bytes = m[o + 42];
-        t.flags = m[o + 43];
-        memcpy(&t.scale, m + o + 44, 4);
-        if ((uint64_t)t.off + (uint64_t)t.c * t.h * t.w * t.bytes > g_m.arena) goto out;
-        if (t.flags & 1) {
-            g_m.in = t;
+    for (int i = 0; i < n->nt; ++i) {
+        if (n->t[i].flags & NVT_T_INPUT) {
+            g_m.in = &n->t[i];
             ++nin;
         } else if (nout < 6) {
-            g_m.out[nout++] = t;
+            g_m.out[nout++] = &n->t[i];
         }
     }
     /* the network this file holds: 640x384 planar uint8 R, G, B in (flags 1 | 4), six maps out */
@@ -251,134 +263,25 @@ static int model_load(void)
      * 64 and a class map of 8 channels, int16, at the input's size over the stride */
     int shapes_ok = nout == 6;
     for (int l = 0; shapes_ok && l < 3; ++l) {
-        const tensor_t *b = &g_m.out[2 * l], *c = &g_m.out[2 * l + 1];
+        const nvt_tensor_t *b = g_m.out[2 * l], *c = g_m.out[2 * l + 1];
         unsigned st = 8u << l;
         shapes_ok = b->c == 64 && c->c == 8 && b->bytes == 2 && c->bytes == 2 && b->w == IN_W / st &&
                     b->h == IN_H / st && c->w == b->w && c->h == b->h && b->scale > 0 && c->scale > 0;
     }
-    if (nin != 1 || !shapes_ok || g_m.in.c != 3 || g_m.in.w != IN_W || g_m.in.h != IN_H || g_m.in.bytes != 1 ||
-        !(g_m.in.flags & 4) || (uint64_t)g_m.prog_off + g_m.prog_size > g_m.arena) {
+    if (nin != 1 || !shapes_ok || g_m.in->c != 3 || g_m.in->w != IN_W || g_m.in->h != IN_H || g_m.in->bytes != 1 ||
+        !(g_m.in->flags & NVT_T_IMAGE)) {
         fprintf(stderr, "novatek: %s: not the 640x384 YOLOv8n this expects\n", path);
-        goto out;
+        nvt_net_free(&g_m.net);
+        return -1;
     }
-    g_m.out_lo = g_m.arena, g_m.out_hi = 0;
-    for (int i = 0; i < 6; ++i) {
-        uint32_t end = g_m.out[i].off + g_m.out[i].c * g_m.out[i].h * g_m.out[i].w * g_m.out[i].bytes;
-        if (g_m.out[i].off < g_m.out_lo) g_m.out_lo = g_m.out[i].off;
-        if (end > g_m.out_hi) g_m.out_hi = end;
-    }
-    g_m.nue2_off = (g_m.arena + 63u) & ~63u;
-    g_m.size = (g_m.nue2_off + 512u + 4095u) & ~4095u;
-    void *va = NULL;
-    if (hd_common_mem_alloc("vigil-det", &g_m.pa, &va, g_m.size, DDR_ID0) != HD_OK || !va) {
-        fprintf(stderr, "novatek: no %u bytes of HDAL memory for the detection model\n", g_m.size);
-        goto out;
-    }
-    if ((uint64_t)g_m.pa + g_m.size > 0x100000000ull) {
-        /* the relocations and the engines' list addresses are 32-bit */
-        fprintf(stderr, "novatek: the detection model's memory is above 4 GiB\n");
-        hd_common_mem_free(g_m.pa, va);
-        goto out;
-    }
-    g_m.va = va;
-    memset(g_m.va, 0, g_m.size);
-    for (uint32_t i = 0; i < nb; ++i) {
-        if (o + 8 > (size_t)len) goto bad;
-        uint32_t off = rd32(m + o), sz = rd32(m + o + 4);
-        o += 8;
-        if (o + sz > (size_t)len || (uint64_t)off + sz > g_m.arena) goto bad;
-        memcpy(g_m.va + off, m + o, sz);
-        o += (sz + 3) & ~3u;
-    }
-    for (uint32_t i = 0; i < nr; ++i, o += 4) {
-        if (o + 4 > (size_t)len) goto bad;
-        uint32_t e = rd32(m + o), off = e & 0x7fffffff;
-        if ((uint64_t)off + 8 > g_m.arena) goto bad;
-        if (e & 0x80000000u) {          /* a jump: its address at bit 8 of the 64-bit command */
-            uint64_t v;
-            memcpy(&v, g_m.va + off, 8);
-            v += (uint64_t)g_m.pa << 8;
-            memcpy(g_m.va + off, &v, 8);
-        } else {                        /* an update: the low word is the address */
-            uint32_t v;
-            memcpy(&v, g_m.va + off, 4);
-            v += (uint32_t)g_m.pa;
-            memcpy(g_m.va + off, &v, 4);
-        }
-    }
-    hd_common_mem_flush_cache(g_m.va, g_m.size);
-    g_m.va_nc = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_m.pa, g_m.size);
-    if (!g_m.va_nc) {
-        fprintf(stderr, "novatek: no uncached mapping of the detection model's memory\n");
-        goto bad;
-    }
-    g_m.fd = open("/dev/nvt_ai_module0", O_RDWR | O_CLOEXEC);
-    if (g_m.fd < 0) {
-        fprintf(stderr, "novatek: /dev/nvt_ai_module0: %s\n", strerror(errno));
-        goto bad;
-    }
-    {
-        /* the program's addresses are physical (relocated); the heads' go
-         * through this mapping, the identity from 0: open_kdrv_ai refuses a
-         * head below the mapping's start, and the face model's allocation
-         * (nvt_face.c) may lie below the detector's */
-        ai_map_t map = { 0, 0, 0, 0, 0 };
-        uint32_t eng = ENG_CNN;
-        if (ioctl(g_m.fd, AI_IOC_SET_MAP_ADDR, &map) || ioctl(g_m.fd, AI_IOC_ENG_INIT, &eng) ||
-            ioctl(g_m.fd, AI_IOC_OPEN, &eng)) {
-            fprintf(stderr, "novatek: the engine's link-list commands: %s (open_kdrv_ai with them, "
-                            "OpenIPC/opennovatek#28)\n", strerror(errno));
-            goto bad;
-        }
+    if (nvt_engine_open() < 0) {
+        nvt_net_free(&g_m.net);
+        return -1;
     }
     __atomic_store_n(&g_m.look_us, LOOK_US_DEFAULT, __ATOMIC_RELAXED);
     __atomic_store_n(&g_m.loaded, 1, __ATOMIC_RELEASE);
     g_m.failed = 0;
-    fprintf(stderr, "novatek: detection model %s, %u bytes at %#lx\n", path, g_m.arena, (unsigned long)g_m.pa);
-    rc = 0;
-    goto out;
-bad:
-    if (g_m.fd >= 0) close(g_m.fd);
-    g_m.fd = -1;
-    if (g_m.va_nc) hd_common_mem_munmap((void *)g_m.va_nc, g_m.size);
-    g_m.va_nc = NULL;
-    hd_common_mem_free(g_m.pa, g_m.va);
-    g_m.va = NULL;
-out:
-    free(m);
-    return rc;
-}
-
-/* The outputs are read through the cached mapping, invalidated first: an
- * uncached read is slow on these CPUs (NA51068's Cortex-A9: 0.35 us an
- * int16, 13 ms for the detector's class maps alone, the YOLO decode 1.1 ms
- * from cached memory). The arena's lines around them hold nothing the CPU
- * wrote since its flush, so the span is widened to whole lines. */
-const uint8_t *nvt_engine_out(uint8_t *va, const uint8_t *va_nc, uint32_t lo, uint32_t hi)
-{
-    lo &= ~63u;
-    hi = (hi + 63u) & ~63u;
-    if (va && hi > lo && hd_common_mem_cache_sync(va + lo, hi - lo, HD_COMMON_MEM_DMA_FROM_DEVICE) == HD_OK)
-        return va;
-    return va_nc;
-}
-
-/* One list on engine `eng` from `head`'s program; blocks till its end
- * (nvt_face.h: the face stage runs its networks through it too). */
-int nvt_engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
-{
-    ai_mode_t mode = { 1, eng, 0 };
-    ai_head_t head = { 1, prog_pa, prog_size, eng };
-    ai_trig_t trig = { 0, 1000, 0, eng, 0 };
-    int r;
-    if (sizeof(void *) == 8) {
-        ai_ll64_t ll = { (uintptr_t)&head, 1, eng, 0, 0 };
-        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
-    } else {
-        ai_ll32_t ll = { (uint32_t)(uintptr_t)&head, 1, eng, 0 };
-        r = ioctl(g_m.fd, AI_IOC_SET_MODE, &mode) || ioctl(g_m.fd, AI_IOC_SET_LL, &ll);
-    }
-    if (r || ioctl(g_m.fd, AI_IOC_TRIGGER, &trig)) return -1;
+    fprintf(stderr, "novatek: detection model %s, %u bytes at %#lx\n", path, n->arena, (unsigned long)n->pa);
     return 0;
 }
 
@@ -397,7 +300,7 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
 {
     uint64_t l[24];
     int n = 0;
-    uint32_t in = (uint32_t)g_m.pa + g_m.in.off, plane = IN_W * IN_H;
+    uint32_t in = (uint32_t)g_m.net.pa + g_m.in->off, plane = IN_W * IN_H;
     l[n++] = upd(0x008, (uint32_t)f->phy_addr[0]);
     l[n++] = upd(0x00C, (uint32_t)f->phy_addr[1]);
     l[n++] = upd(0x010, 0);
@@ -419,8 +322,8 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
     l[n++] = upd(0x05C, 0x00010001);
     l[n++] = upd(0x060, 0);
     l[n++] = 0;
-    memcpy(g_m.va + g_m.nue2_off, l, (size_t)n * 8);
-    hd_common_mem_flush_cache(g_m.va + g_m.nue2_off, (unsigned)n * 8);
+    memcpy(g_m.net.va + g_m.net.tail_off, l, (size_t)n * 8);
+    hd_common_mem_flush_cache(g_m.net.va + g_m.net.tail_off, (unsigned)n * 8);
 }
 
 /* ---- the detection decoders ---- */
@@ -440,6 +343,10 @@ typedef struct {
     HD_COMMON_MEM_VB_BLK bs_blk;
     UINTPTR           bs_pa;
     void             *bs_va;
+    size_t            bs_size;      /* an access unit at most, and twice it queued at most */
+    int               bs_refused;   /* bs_grow found no room once: said */
+    LprChan          *lpr;          /* its plate reads (the look's, under g_look_lock), NULL none yet */
+    unsigned          lpr_gen;      /* the reader they were voted with (g_m.lpr_gen) */
     dq_t              q[Q_MAX];
     int               qn;
     size_t            qbytes;
@@ -508,7 +415,7 @@ static void pic_free(HD_VIDEO_FRAME *f)
 static int dec_one(int ch, const dq_t *a)
 {
     dch_t *d = &g_d[ch];
-    if (a->len > BS_MAX) return -1;
+    if (a->len > d->bs_size) return -1;
     memcpy(d->bs_va, a->data, a->len);
     hd_common_mem_flush_cache(d->bs_va, (unsigned)a->len);
     HD_VIDEODEC_BS in;
@@ -613,6 +520,11 @@ void hal_det_caps(hal_det_caps_t *out)
         out->kinds |= HAL_DET_FACE;
         out->look_us[4] = nvt_face_stage_us();
     }
+    if (lpr_usable()) {
+        out->kinds |= HAL_DET_PLATE;
+        unsigned pu = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
+        out->look_us[3] = pu ? pu : PLATE_US_DEFAULT;
+    }
     out->budget_us = 1000000;
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
@@ -633,7 +545,10 @@ static void det_teardown(int ch)
     hd_videodec_close(d->path);
     path_give(d->path_no);
     d->path_no = -1;
-    if (d->bs_va) hd_common_mem_munmap(d->bs_va, BS_MAX);
+    if (d->bs_va) hd_common_mem_munmap(d->bs_va, d->bs_size);
+    /* no look holds it (waited for above): a new camera's reads start afresh */
+    lpr_chan_free(d->lpr);
+    d->lpr = NULL;
     if (d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(d->bs_blk);
     d->bs_va = NULL;
     d->bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
@@ -709,9 +624,10 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         d->path_no = -1;
         goto bad;
     }
-    d->bs_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, BS_MAX, DDR_ID0);
+    d->bs_size = (size_t)si->width * si->height > SUB_MAX_PX ? BS_MAIN : BS_SUB;
+    d->bs_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)d->bs_size, DDR_ID0);
     d->bs_pa = d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(d->bs_blk) : 0;
-    d->bs_va = d->bs_pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, d->bs_pa, BS_MAX) : NULL;
+    d->bs_va = d->bs_pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, d->bs_pa, (UINT32)d->bs_size) : NULL;
     d->open = 1;
     d->budget = need;
     g_chan_used += need;
@@ -725,6 +641,7 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     d->h = si->height;
     d->seq = d->seq_looked = 0;
     d->need_key = 1;
+    d->bs_refused = 0;
     pthread_mutex_unlock(&g_dlock);
     return 0;
 bad:
@@ -734,16 +651,69 @@ bad:
     return -1;
 }
 
+/* Channel ch's bitstream block made big enough for an access unit of len
+ * bytes. The block is sized by the picture (BS_SUB, BS_MAIN), but a main
+ * stream read for plates can be 1080p, under SUB_MAX_PX, and a 4K
+ * keyframe can pass 4 MiB at a high bit rate: such a keyframe dropped is
+ * every picture up to the next one lost. Under g_dlock; 0, or -1 when it
+ * does not fit the room set aside (or the pool). */
+static int bs_grow(int ch, size_t len)
+{
+    dch_t *d = &g_d[ch];
+    if (len > BS_GROW_MAX) return -1;
+    size_t want = (len + len / 4 + (1u << 20) - 1) & ~(size_t)((1u << 20) - 1);
+    if (want > BS_GROW_MAX) want = BS_GROW_MAX;
+    /* dec_one copies into the block: the one decoding finishes first */
+    while (d->open && d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
+    if (!d->open) return -1;
+    if (len <= d->bs_size) return 0;
+    unsigned long long more = want - d->bs_size;
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    HD_COMMON_MEM_VB_BLK blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    UINTPTR pa = 0;
+    void *va = NULL;
+    if (shared_bytes() + g_chan_used + more <= room &&
+        (blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)want, DDR_ID0)) != HD_COMMON_MEM_VB_INVALID_BLK &&
+        (pa = hd_common_mem_blk2pa(blk)) != 0)
+        va = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, pa, (UINT32)want);
+    if (!va) {
+        if (blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(blk);
+        if (!d->bs_refused) {
+            d->bs_refused = 1;
+            fprintf(stderr, "novatek: CH%d detection: no room for a %zu-byte access unit (a block of %zu KiB): "
+                            "pictures until the next keyframe are lost\n", ch + 1, len, want >> 10);
+        }
+        return -1;
+    }
+    hd_common_mem_munmap(d->bs_va, d->bs_size);
+    hd_common_mem_release_block(d->bs_blk);
+    fprintf(stderr, "novatek: CH%d detection: bitstream block %zu KiB, for a %zu-byte access unit\n", ch + 1,
+            want >> 10, len);
+    d->bs_blk = blk;
+    d->bs_pa = pa;
+    d->bs_va = va;
+    d->bs_size = want;
+    d->budget += more;
+    g_chan_used += more;
+    return 0;
+}
+
 int hal_det_send(int ch, const vg_au_t *au)
 {
-    if (ch < 0 || ch >= DET_CH || !au || !au->len || au->len > BS_MAX) return -1;
+    if (ch < 0 || ch >= DET_CH || !au || !au->len) return -1;
     pthread_mutex_lock(&g_dlock);
     dch_t *d = &g_d[ch];
     if (!d->open) {
         pthread_mutex_unlock(&g_dlock);
         return -1;
     }
-    if (d->qn == Q_MAX || d->qbytes + au->len > Q_BYTES) {
+    if (au->len > d->bs_size && bs_grow(ch, au->len) < 0) {
+        /* what follows it refers to it: nothing is decoded until a keyframe */
+        if (d->open) d->need_key = 1;
+        pthread_mutex_unlock(&g_dlock);
+        return -1;
+    }
+    if (d->qn == Q_MAX || d->qbytes + au->len > 2 * d->bs_size) {
         /* behind: drop what waits, as the core's own queue does, and start
          * again at a keyframe (a P-frame without its references would
          * decode into nonsense) */
@@ -878,6 +848,243 @@ static int scale(const HD_VIDEO_FRAME *dec, HD_VIDEO_FRAME *s)
     return 0;
 }
 
+/* ---- plates (nvt_lpr.c, src/platform/lpr) ---- */
+
+/* The cropper for plates: a second videoproc device, its output the
+ * reader's look of a vehicle, LPR_ROI_W x LPR_ROI_H, read by the CPU
+ * through an uncached mapping (the scaler wrote it). */
+static HD_PATH_ID g_lproc;
+static int        g_lproc_open;
+static HD_COMMON_MEM_VB_BLK g_lout_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+static UINTPTR    g_lout_pa;
+static UINT32     g_lout_size;
+static const uint8_t *g_lout_va;
+static uint8_t    g_look_nv12[LPR_ROI_W * LPR_ROI_H * 3 / 2];
+
+static int lproc_ready(void)
+{
+    if (g_lproc_open) return 0;
+    if (hd_videoproc_open(HD_VIDEOPROC_IN(DET_LPR_DEV, 0), HD_VIDEOPROC_OUT(DET_LPR_DEV, 0), &g_lproc) != HD_OK)
+        return -1;
+    HD_VIDEOPROC_DEV_CONFIG pc;
+    memset(&pc, 0, sizeof pc);
+    pc.data_pool[0].mode = HD_VIDEOPROC_POOL_ENABLE;
+    pc.data_pool[0].counts = HD_VIDEOPROC_SET_COUNT(1, 0);
+    pc.data_pool[1].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[2].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
+    HD_VIDEOPROC_OUT po;
+    memset(&po, 0, sizeof po);
+    po.rect = (HD_URECT){ 0, 0, LPR_ROI_W, LPR_ROI_H };
+    po.bg = (HD_DIM){ LPR_ROI_W, LPR_ROI_H };
+    po.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    po.dir = HD_VIDEO_DIR_NONE;
+    HD_VIDEO_FRAME t;
+    memset(&t, 0, sizeof t);
+    t.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    t.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    t.dim = (HD_DIM){ LPR_ROI_W, LPR_ROI_H };
+    g_lout_size = hd_common_mem_calc_buf_size(&t);
+    if (hd_videoproc_set(g_lproc, HD_VIDEOPROC_PARAM_DEV_CONFIG, &pc) != HD_OK ||
+        hd_videoproc_set(g_lproc, HD_VIDEOPROC_PARAM_OUT, &po) != HD_OK || !g_lout_size) {
+        hd_videoproc_close(g_lproc);
+        return -1;
+    }
+    g_lout_blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, g_lout_size, DDR_ID0);
+    g_lout_pa = g_lout_blk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(g_lout_blk) : 0;
+    g_lout_va = g_lout_pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, g_lout_pa, g_lout_size) : NULL;
+    if (!g_lout_va) {
+        if (g_lout_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_lout_blk);
+        g_lout_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+        hd_videoproc_close(g_lproc);
+        return -1;
+    }
+    g_lproc_open = 1;
+    return 0;
+}
+
+/* `roi` (the picture's pixels) of the decoded picture, scaled to the look
+ * and copied out as packed NV12 into g_look_nv12. Under g_look_lock. 0, -2
+ * a window too small to crop as asked, or -1. */
+static int crop_look(const HD_VIDEO_FRAME *dec, LprRect roi)
+{
+    if (lproc_ready() < 0) return -1;
+    unsigned bw = (unsigned)dec->reserved[0], bh = (unsigned)dec->reserved[1];
+    if (!bw || !bh || bw >= 0x10000) {
+        bw = dec->dim.w;
+        bh = dec->dim.h;
+    }
+    /* the scaler's windows start and run on even pixels (4:2:0) */
+    int x = roi.x & ~1, y = roi.y & ~1, w = (roi.w + (roi.x & 1)) & ~1, h = (roi.h + (roi.y & 1)) & ~1;
+    /* under the scaler's least window it enlarges it from its corner, and
+     * the spotter's boxes would map back through the wrong one (nvt_face.c,
+     * FACE_CROP_MIN); a vehicle that small has no plate to read anyway */
+    if (x < 0 || y < 0 || x + w > (int)dec->dim.w || y + h > (int)dec->dim.h) return -1;
+    if (w < LPR_CROP_MIN || h < LPR_CROP_MIN) return -2;
+    HD_VIDEOPROC_IN pin;
+    memset(&pin, 0, sizeof pin);
+    pin.dim = (HD_DIM){ bw, bh };
+    pin.pxlfmt = dec->pxlfmt;
+    pin.dir = HD_VIDEO_DIR_NONE;
+    HD_VIDEOPROC_CROP crop;
+    memset(&crop, 0, sizeof crop);
+    crop.mode = HD_CROP_ON;
+    crop.win.coord = (HD_DIM){ bw, bh };
+    crop.win.rect = (HD_IRECT){ x, y, (UINT32)w, (UINT32)h };
+    if (hd_videoproc_set(g_lproc, HD_VIDEOPROC_PARAM_IN, &pin) != HD_OK ||
+        hd_videoproc_set(g_lproc, HD_VIDEOPROC_PARAM_IN_CROP, &crop) != HD_OK)
+        return -1;
+    HD_VIDEO_FRAME out;
+    memset(&out, 0, sizeof out);
+    out.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    out.ddr_id = DDR_ID0;
+    out.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    out.dim = (HD_DIM){ LPR_ROI_W, LPR_ROI_H };
+    out.phy_addr[0] = g_lout_pa;
+    out.blk = g_lout_blk;
+    HD_VIDEO_FRAME in = *dec;
+    if (hd_videoproc_push_in_buf(g_lproc, &in, &out, 500) != HD_OK) return -1;
+    memset(&out, 0, sizeof out);
+    if (hd_videoproc_pull_out_buf(g_lproc, &out, 500) != HD_OK || out.phy_addr[0] != g_lout_pa) return -1;
+    unsigned ys = out.loff[0] ? out.loff[0] : LPR_ROI_W, cs = out.loff[1] ? out.loff[1] : LPR_ROI_W;
+    UINTPTR cpa = out.phy_addr[1] ? out.phy_addr[1] : g_lout_pa + (UINTPTR)ys * LPR_ROI_H;
+    if (ys < LPR_ROI_W || cs < LPR_ROI_W || cpa < g_lout_pa ||
+        (uint64_t)(cpa - g_lout_pa) + (uint64_t)cs * (LPR_ROI_H / 2) > g_lout_size ||
+        (uint64_t)ys * LPR_ROI_H > g_lout_size)
+        return -1;
+    const uint8_t *yp = g_lout_va, *cp = g_lout_va + (cpa - g_lout_pa);
+    for (int r = 0; r < LPR_ROI_H; ++r) memcpy(g_look_nv12 + (size_t)r * LPR_ROI_W, yp + (size_t)r * ys, LPR_ROI_W);
+    uint8_t *uv = g_look_nv12 + (size_t)LPR_ROI_W * LPR_ROI_H;
+    for (int r = 0; r < LPR_ROI_H / 2; ++r) {
+        const uint8_t *src = cp + (size_t)r * cs;
+        uint8_t *dst = uv + (size_t)r * LPR_ROI_W;
+        if (LOOK_CR_FIRST) {
+            for (int i = 0; i < LPR_ROI_W; i += 2) {
+                dst[i] = src[i + 1];
+                dst[i + 1] = src[i];
+            }
+        } else {
+            memcpy(dst, src, LPR_ROI_W);
+        }
+    }
+    return 0;
+}
+
+/* `src` cut to fit `cap` bytes on a UTF-8 character's boundary. */
+static void utf8_copy(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+        while (n && ((unsigned char)src[n] & 0xC0) == 0x80) --n;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+/* The plate stage of a look at channel `d`'s picture `pic`, after the
+ * detector found `det` (n of them, the network's 640x384): the vehicles
+ * tracked, one still to be read cropped and read, and what the reads
+ * decided added to *out. Under g_look_lock, the picture held. */
+static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *det, int n,
+                        hal_det_result_t *out)
+{
+    /* another set chosen: the reader opens again on it */
+    char set[sizeof g_m.lpr_set];
+    models_plates(set, sizeof set);
+    if (strcmp(set, g_m.lpr_set)) {
+        lpr_reader_close(g_m.lpr);
+        g_m.lpr = NULL;
+        snprintf(g_m.lpr_set, sizeof g_m.lpr_set, "%s", set);
+    }
+    if (!g_m.lpr) {
+        if (g_m.lpr_failed) return;
+        char dir[MODELS_PATH];
+        LprFiles f;
+        if (nvt_lpr_files(1, dir, sizeof dir, &f) && (g_m.lpr = nvt_lpr_open(dir, &f))) ++g_m.lpr_gen;
+        if (!g_m.lpr) {
+            pthread_mutex_lock(&g_lpr_fail_lock);
+            snprintf(g_lpr_failed_set, sizeof g_lpr_failed_set, "%s", set);
+            pthread_mutex_unlock(&g_lpr_fail_lock);
+            __atomic_store_n(&g_m.lpr_failed, 1, __ATOMIC_RELAXED);
+            fprintf(stderr, "novatek: no plate reading\n");
+            return;
+        }
+    }
+    const int pw = (int)pic->dim.w, ph = (int)pic->dim.h;
+    /* another picture size, or another set: a vehicle's votes are glyph and
+     * country indices of the model they were read with, meaningless to
+     * another's */
+    if (d->lpr && (lpr_chan_size_is(d->lpr, pw, ph) == 0 || d->lpr_gen != g_m.lpr_gen)) {
+        lpr_chan_free(d->lpr);
+        d->lpr = NULL;
+    }
+    if (!d->lpr) {
+        if (!(d->lpr = lpr_chan_new(pw, ph))) return;
+        d->lpr_gen = g_m.lpr_gen;
+    }
+    DetectBox boxes[HAL_DET_OBJS];
+    int nb = 0;
+    for (int i = 0; i < n && nb < HAL_DET_OBJS; ++i) {
+        if (det[i].cls < 0 || det[i].cls >= YOLO_CLASSES || k_cls[det[i].cls].kind != HAL_DET_VEHICLE) continue;
+        boxes[nb++] = (DetectBox){ (int)(det[i].x1 / IN_W * pw), (int)(det[i].y1 / IN_H * ph),
+                                   (int)((det[i].x2 - det[i].x1) / IN_W * pw),
+                                   (int)((det[i].y2 - det[i].y1) / IN_H * ph), ACLASS_VEHICLE, det[i].score };
+    }
+    uint64_t now = (uint64_t)now_us() / 1000;
+    LprAim aim;
+    if (lpr_chan_aim(d->lpr, boxes, nb, now, &aim)) {
+        long long t0 = now_us();
+        int cr = crop_look(pic, aim.roi);
+        if (cr == 0) {
+            lpr_chan_read(g_m.lpr, d->lpr, &aim, g_look_nv12, pic->timestamp, now);
+        } else {
+            static int said;
+            if (cr == -1 && !said) {
+                said = 1;
+                fprintf(stderr, "novatek: the scaler refused a vehicle's crop for its plate\n");
+            }
+            lpr_chan_refused(d->lpr, &aim, now);
+        }
+        unsigned took = (unsigned)(now_us() - t0), was = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_m.plate_us, was ? (was * 7 + took) / 8 : took, __ATOMIC_RELAXED);
+    }
+    LprOut o;
+    while (lpr_chan_take(d->lpr, &o)) {
+        hal_det_obj_t *ob;
+        if (out->n < HAL_DET_OBJS) {
+            ob = &out->obj[out->n++];
+        } else {
+            /* full: the weakest of the detector's own makes room, in its
+             * place (a face's pictures are kept by its index, nvt_face_still);
+             * with none, the read is not reported */
+            int w = -1;
+            for (int i = 0; i < out->n; ++i)
+                if (out->obj[i].kind != HAL_DET_FACE && out->obj[i].kind != HAL_DET_PLATE &&
+                    (w < 0 || out->obj[i].score < out->obj[w].score))
+                    w = i;
+            static int said;
+            if (!said) {
+                said = 1;
+                fprintf(stderr, "novatek: a look found %d objects and a plate: %s\n", HAL_DET_OBJS,
+                        w >= 0 ? "the weakest detection left out for the plate" : "the plate left out");
+            }
+            if (w < 0) continue;
+            ob = &out->obj[w];
+        }
+        memset(ob, 0, sizeof *ob);
+        ob->kind = HAL_DET_PLATE;
+        ob->score = o.conf;
+        ob->x = (float)o.plate.x / pw;
+        ob->y = (float)o.plate.y / ph;
+        ob->w = (float)o.plate.w / pw;
+        ob->h = (float)o.plate.h / ph;
+        ob->unconfirmed = o.unconfirmed;
+        snprintf(ob->label, sizeof ob->label, "%s", o.region);
+        utf8_copy(ob->plate, sizeof ob->plate, o.text);
+    }
+}
+
 int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
 {
     if (!out) return -1;
@@ -900,27 +1107,28 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     pthread_mutex_unlock(&g_dlock);
 
     int rc = -1;
-    long long t0 = now_us();
+    long long t0 = now_us(), took = 0;
     pthread_mutex_lock(&g_look_lock);
     nvt_face_forget();
-    int face_us = 0;
     HD_VIDEO_FRAME s;
     if (g_m.loaded && scale(&pic, &s) == 0) {
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
-        if (nvt_engine_run(ENG_NUE2, (uint32_t)g_m.pa + g_m.nue2_off, 21 * 8) == 0 &&
-            nvt_engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
+        if (nvt_engine_run(NVT_ENG_NUE2, (uint32_t)g_m.net.pa + g_m.net.tail_off, 21 * 8) == 0 &&
+            nvt_engine_run(NVT_ENG_CNN, (uint32_t)g_m.net.pa + g_m.net.prog_off, g_m.net.prog_size) == 0) {
             (void)in_bytes;
             yolo_level_t lv[3];
-            const uint8_t *ov = nvt_engine_out(g_m.va, g_m.va_nc, g_m.out_lo, g_m.out_hi);
+            const uint8_t *ov = nvt_net_outputs(&g_m.net);
             for (int i = 0; i < 3; ++i) {
-                const tensor_t *b = &g_m.out[2 * i], *c = &g_m.out[2 * i + 1];
+                const nvt_tensor_t *b = g_m.out[2 * i], *c = g_m.out[2 * i + 1];
                 lv[i] = (yolo_level_t){ (const int16_t *)(ov + b->off), (const int16_t *)(ov + c->off),
                                         (int)b->w, (int)b->h, b->scale, c->scale };
             }
             yolo_det_t det[HAL_DET_OBJS];
             float conf = (min_score > 0 && min_score < 100 ? min_score : 45) / 100.f;
             int n = yolo_decode(lv, 3, YOLO_CLASSES, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
+            /* the detector's own time, before the face and plate stages add theirs */
+            took = now_us() - t0;
             for (int i = 0; i < n && out->n < HAL_DET_OBJS; ++i) {
                 if (det[i].cls < 0 || det[i].cls >= YOLO_CLASSES || !(k_cls[det[i].cls].kind & kinds)) continue;
                 hal_det_obj_t *o = &out->obj[out->n++];
@@ -940,22 +1148,25 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
                     (uint64_t)(s.phy_addr[1] - g_out_pa) + (uint64_t)cs * (IN_H / 2) <= g_out_size &&
                     (uint64_t)ys * IN_H <= g_out_size)
                     fr = (nvt_face_frame_t){ g_out_va, g_out_va + (s.phy_addr[1] - g_out_pa), IN_W, IN_H, ys, cs };
-                int fu = nvt_face_stage(ch, &pic, det, n, IN_W, IN_H, fr.y ? &fr : NULL, out);
-                if (fu > 0) face_us = fu;
+                nvt_face_stage(ch, &pic, det, n, IN_W, IN_H, fr.y ? &fr : NULL, out);
             }
+            if ((kinds & HAL_DET_PLATE) && lpr_usable_now()) plate_stage(d, &pic, det, n, out);
             rc = 0;
         }
     }
-    long long took = now_us() - t0;
+    long long all = now_us() - t0;
     if (rc == 0) {
         /* the engines' time: the look less the scaler's share, near enough
-         * the whole (the scaler takes well under a millisecond) */
-        g_busy_us += (unsigned long long)took;
+         * the whole (the scaler takes well under a millisecond). The
+         * engine was busy for all of it; a look's own cost (look_us) is
+         * the detector's, the plate stage's is plate_us. */
+        g_busy_us += (unsigned long long)all;
         ++g_looks;
-        /* the detector's own cost, the face stage's apart (nvt_face_stage_us) */
-        unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED), det_us = (unsigned)(took - face_us);
-        __atomic_store_n(&g_m.look_us, (unsigned)((was * 7 + det_us) / 8), __ATOMIC_RELAXED);
-        out->engine_us = (unsigned)took;
+        /* the detector's own cost (took ends at its decode): the face and
+         * plate stages' are apart (nvt_face_stage_us, plate_us) */
+        unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_m.look_us, (unsigned)((was * 7 + (unsigned)took) / 8), __ATOMIC_RELAXED);
+        out->engine_us = (unsigned)all;
     }
     pthread_mutex_unlock(&g_look_lock);
 
@@ -1013,13 +1224,19 @@ void nvt_det_shutdown(void)
     g_out_va = NULL;
     if (g_out_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_out_blk);
     g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    if (g_lproc_open) {
+        hd_videoproc_close(g_lproc);
+        g_lproc_open = 0;
+    }
+    if (g_lout_va) hd_common_mem_munmap((void *)g_lout_va, g_lout_size);
+    g_lout_va = NULL;
+    if (g_lout_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_lout_blk);
+    g_lout_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    lpr_reader_close(g_m.lpr);
+    g_m.lpr = NULL;
     if (g_m.loaded) {
-        close(g_m.fd);
-        g_m.fd = -1;
-        if (g_m.va_nc) hd_common_mem_munmap((void *)g_m.va_nc, g_m.size);
-        g_m.va_nc = NULL;
-        hd_common_mem_free(g_m.pa, g_m.va);
-        g_m.va = NULL;
+        nvt_engine_close();
+        nvt_net_free(&g_m.net);
         g_m.loaded = 0;
     }
     pthread_mutex_unlock(&g_look_lock);

@@ -13,7 +13,7 @@
 
 const char *plate_src_name(plate_src_t s)
 {
-    static const char *const n[PLATE_SRC_N] = { "onvif", "majestic", "api", "netip" };
+    static const char *const n[PLATE_SRC_N] = { "onvif", "majestic", "api", "netip", "recorder" };
     return (unsigned)s < PLATE_SRC_N ? n[s] : "?";
 }
 
@@ -211,6 +211,7 @@ int plate_dedup(plate_dedup_t *d, const plate_t *p)
     char norm[sizeof d->seen[0].norm];
     plate_norm(p->text, norm, sizeof norm);
     const uint64_t win = (uint64_t)PLATE_SAME_S * 1000000;
+    const int rec_sure = p->src == PLATE_SRC_RECORDER && !p->unconfirmed;
     int oldest = 0;
     for (int i = 0; i < d->n; ++i) {
         if (d->seen[i].ch == p->ch && !strcmp(d->seen[i].norm, norm)) {
@@ -221,7 +222,10 @@ int plate_dedup(plate_dedup_t *d, const plate_t *p)
             int upgrade = same && d->seen[i].unconfirmed && !p->unconfirmed;
             if (!same) d->seen[i].unconfirmed = p->unconfirmed;
             else if (!p->unconfirmed) d->seen[i].unconfirmed = 0;
-            return !same || upgrade;
+            int rec_new = rec_sure && (!same || !d->seen[i].rec_told);
+            if (!same) d->seen[i].rec_told = 0;
+            if (rec_sure) d->seen[i].rec_told = 1;
+            return !same || upgrade ? 1 : rec_new ? 2 : 0;
         }
         if (d->seen[i].last_us < d->seen[oldest].last_us) oldest = i;
     }
@@ -231,6 +235,7 @@ int plate_dedup(plate_dedup_t *d, const plate_t *p)
     snprintf(d->seen[at].norm, sizeof d->seen[at].norm, "%s", norm);
     d->seen[at].last_us = p->time_us;
     d->seen[at].unconfirmed = p->unconfirmed;
+    d->seen[at].rec_told = rec_sure;
     return 1;
 }
 
@@ -268,16 +273,19 @@ int plate_report(const plate_t *in)
     if (p.conf > 100) p.conf = 100;
     if (p.conf < -1) p.conf = -1;
     if (!p.time_us) p.time_us = wall_us();
+    p.again = 0;
     pthread_mutex_lock(&g_tell_lock);
-    if (!plate_dedup(&g_seen, &p)) {
+    int news = plate_dedup(&g_seen, &p);
+    if (!news) {
         pthread_mutex_unlock(&g_tell_lock);
         return 0;
     }
+    p.again = news == 2;
     char conf[16] = "";
     if (p.conf >= 0) snprintf(conf, sizeof conf, ", %d %%", p.conf);
     vg_log("CAM%d: plate %s (%s%s%s%s%s)", p.ch + 1, p.text, plate_src_name(p.src), p.country[0] ? ", " : "",
            p.country, conf, p.unconfirmed ? ", unconfirmed" : "");
-    events_push_plate(p.ch + 1, p.text, p.unconfirmed);
+    if (!p.again) events_push_plate(p.ch + 1, p.text, p.unconfirmed);
     sub_t subs[PLATE_SUBS];
     pthread_mutex_lock(&g_lock);
     memcpy(subs, g_sub, sizeof subs);

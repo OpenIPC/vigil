@@ -12,6 +12,7 @@
 #include "cam_events.h"
 #include "hal_detect.h"
 #include "log.h"
+#include "plate.h"
 #include "stream_tap.h"
 
 /* AUs queued per channel between the worker's rounds, at most: a decoder
@@ -19,6 +20,11 @@
  * feeding starts again at the next keyframe. */
 #define Q_AUS        24
 #define Q_BYTES      (2u << 20)
+/* a camera read for plates (its main stream): one 4K keyframe can pass
+ * 2 MiB, and the AU after it would drop it with the queue. Only those
+ * cameras: they are few (each costs a main-stream decoder), where any
+ * camera without a sub-stream is read from its main one too */
+#define Q_BYTES_PLATE (8u << 20)
 #define CREDIT_MAX   2.0            /* looks a camera may be owed: past it they are "behind" */
 #define WINDOW_S     5              /* the rates and the load are over the last this */
 #define LOOKS_KEPT   64
@@ -93,7 +99,7 @@ static long long now_ms(void)
  * where the platform has the second stage. */
 static unsigned look_kinds(void)
 {
-    return g_caps.kinds & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE);
+    return g_caps.kinds & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE | HAL_DET_PLATE);
 }
 
 /* The worker's state of a channel that recdet_status reads. */
@@ -124,7 +130,8 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         pthread_mutex_unlock(&g_lock);
         return;
     }
-    if (c->qn == Q_AUS || c->qbytes + au->len > Q_BYTES) {
+    size_t cap = !c->tap_sub && (c->kinds & g_caps.kinds & HAL_DET_PLATE) ? Q_BYTES_PLATE : Q_BYTES;
+    if (c->qn == Q_AUS || c->qbytes + au->len > cap) {
         /* behind: what is queued is old, start again at a keyframe */
         q_drop(c);
         c->need_key = 1;
@@ -161,6 +168,9 @@ static void taps_reconcile(void)
         int sub = stream_tap_exists(ch, 1) ? 1 : 0;
         pthread_mutex_lock(&g_lock);
         rch_t *c = &g_ch[ch];
+        /* plates want the main stream's detail: a plate is some 20 pixels
+         * wide on a 640x360 sub-stream */
+        if (c->kinds & g_caps.kinds & HAL_DET_PLATE) sub = 0;
         int want = c->camera && c->rate != RECDET_OFF && look_kinds();
         stream_tap_t *old = NULL;
         /* another camera set on the channel: nothing of the last one's
@@ -307,6 +317,18 @@ static void report(int ch, const hal_det_result_t *r)
     }
     recdet_face_fn fn = g_face_fn;
     pthread_mutex_unlock(&g_lock);
+    /* plates, as the cameras' own plates are: the hub keeps one event per
+     * plate and gives them to the recording, the snapshots and the rules */
+    for (int i = 0; i < r->n; ++i) {
+        const hal_det_obj_t *o = &r->obj[i];
+        if (o->kind != HAL_DET_PLATE || !o->plate[0]) continue;
+        plate_t p = { .ch = ch, .conf = o->score, .src = PLATE_SRC_RECORDER, .unconfirmed = o->unconfirmed };
+        snprintf(p.text, sizeof p.text, "%s", o->plate);
+        /* the country's ISO 3166 letters, as the cameras say it: "nl" -> "NL" */
+        for (int k = 0; k < 2 && o->label[k] >= 'a' && o->label[k] <= 'z'; ++k) p.country[k] = (char)(o->label[k] - 32);
+        snprintf(p.object, sizeof p.object, "vehicle");
+        plate_report(&p);
+    }
     for (int k = 0; k < HAL_DET_KINDS; ++k)
         if (found & ev_of[k]) {
             char detail[CAM_EV_DETAIL];
@@ -507,7 +529,8 @@ void recdet_apply(const vigil_config_t *c)
         unsigned ev = k ? recdet_kinds(c, ch) : 0;
         if (!ev && r->rate != RECDET_OFF) ev = CH_EV_HUMAN | CH_EV_VEHICLE | CH_EV_ANIMAL;
         r->kinds = (ev & CH_EV_HUMAN ? HAL_DET_PERSON : 0) | (ev & CH_EV_VEHICLE ? HAL_DET_VEHICLE : 0) |
-                   (ev & CH_EV_ANIMAL ? HAL_DET_ANIMAL : 0) | (ev & CH_EV_FACE ? HAL_DET_FACE : 0);
+                   (ev & CH_EV_ANIMAL ? HAL_DET_ANIMAL : 0) | (ev & CH_EV_FACE ? HAL_DET_FACE : 0) |
+                   (ev & RECDET_KIND_PLATE ? HAL_DET_PLATE : 0);
         r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
         r->face_min = recdet_face_min_score(k ? k->rec_sensitivity : NULL);
         r->ignore = k ? recdet_ignore_mask(k->rec_ignore) : 0;
@@ -523,6 +546,8 @@ int recdet_start(void)
         vg_log("recorder detection: none on this platform");
         return 0;
     }
+    if (g_caps.kinds & HAL_DET_PLATE)
+        vg_log("recorder detection: plates too, a look's plate stage about %u us", g_caps.look_us[3]);
     pthread_mutex_lock(&g_lock);
     g_stop = 0;
     pthread_mutex_unlock(&g_lock);
@@ -555,6 +580,7 @@ void recdet_status(recdet_status_t *out)
     out->kinds = caps.kinds;
     out->look_us = caps.look_us[0];
     out->face_us = caps.kinds & HAL_DET_FACE ? caps.look_us[4] : 0;
+    out->plate_us = caps.kinds & HAL_DET_PLATE ? caps.look_us[3] : 0;
     out->budget_us = caps.budget_us;
     long long now = now_ms();
     time_t wall = time(NULL);
@@ -566,12 +592,17 @@ void recdet_status(recdet_status_t *out)
         o->rate = c->camera ? c->rate : RECDET_OFF;
         o->kinds = c->camera && c->rate != RECDET_OFF ? c->kinds & caps.kinds : 0;
         o->looking = c->dec_open;
+        o->plates = c->camera && c->rate != RECDET_OFF && (c->kinds & caps.kinds & HAL_DET_PLATE);
         int on = c->camera && c->rate != RECDET_OFF;
         double most = on ? recdet_rate_looks(c->rate) : 0;
-        /* a camera looked at for faces costs its looks' face stage too, in
-         * looks of the detector's cost: as if each look had people in it */
-        double cost = o->kinds & HAL_DET_FACE && caps.look_us[0] ? 1.0 + (double)caps.look_us[4] / caps.look_us[0]
-                                                                  : 1.0;
+        /* a camera looked at for faces or plates costs its looks' face and
+         * plate stages too, in looks of the detector's cost: as if each look
+         * had people and a vehicle to read in it */
+        double cost = 1.0;
+        if (caps.look_us[0]) {
+            if (o->kinds & HAL_DET_FACE) cost += (double)caps.look_us[4] / caps.look_us[0];
+            if (o->plates) cost += (double)caps.look_us[3] / caps.look_us[0];
+        }
         planned += most * cost;
         if (c->rate != RECDET_MOTION) planned_min += most * cost;
         o->want_ps = (float)(c->rate == RECDET_MOTION && !(cam_events_held(ch, wall) & CH_EV_MOTION) ? 0 : most);

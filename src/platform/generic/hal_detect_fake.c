@@ -10,7 +10,9 @@
  *                                "engine" (YOLOv8n's on NT98332) and
  *                                taking that long
  *   VIGIL_FAKE_DETECT=<kinds>    the same with those kinds in turn: a
- *                                comma list of person, vehicle, animal
+ *                                comma list of person, vehicle, animal;
+ *                                with plate, a camera read for plates
+ *                                also reads A123BC77 (RU) while it is on
  *
  * Faces are pretended as a board with the face model finds them: asked
  * for, a person's look also finds a face on the top of the person's box
@@ -30,6 +32,7 @@
 #define FACE_US  1800u         /* a face stage of one person: NUE2 and yunet-160x160 (NT98332) */
 #define FW       640
 #define FH       384
+#define PLATE_US 16700u        /* a plate stage: spotter, STN, recognizer (NT98566) */
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
@@ -57,7 +60,9 @@ static unsigned fake_kinds(void)
     if (strstr(e, "person")) k |= HAL_DET_PERSON;
     if (strstr(e, "vehicle")) k |= HAL_DET_VEHICLE;
     if (strstr(e, "animal")) k |= HAL_DET_ANIMAL;
-    return k ? k : HAL_DET_PERSON;
+    if (!k) k = HAL_DET_PERSON;
+    if (strstr(e, "plate")) k |= HAL_DET_PLATE;
+    return k;
 }
 
 void hal_det_caps(hal_det_caps_t *out)
@@ -65,9 +70,10 @@ void hal_det_caps(hal_det_caps_t *out)
     if (!out) return;
     memset(out, 0, sizeof *out);
     if (!fake_kinds()) return;
-    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE;
+    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE | (fake_kinds() & HAL_DET_PLATE);
     for (int i = 0; i < 3; ++i) out->look_us[i] = LOOK_US;
     out->look_us[4] = FACE_US;
+    if (out->kinds & HAL_DET_PLATE) out->look_us[3] = PLATE_US;
     out->budget_us = 1000000;
     out->max_channels = CH_MAX;
     out->in_w = 640;
@@ -147,6 +153,15 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
         for (int i = 0, n = 0; i < 3; ++i)
             if (want & (1u << i) && n++ == (int)(period % __builtin_popcount(want))) k = 1u << i;
     static const char *const label[] = { "person", "car", "dog" };
+    if (since % 6000 < 3000 && min_score <= 80 && (kinds & fk & HAL_DET_PLATE)) {
+        /* a camera read for plates: one read while it is on */
+        hal_det_obj_t *p = &out->obj[out->n++];
+        p->kind = HAL_DET_PLATE;
+        p->score = 93;
+        p->x = 0.45f, p->y = 0.7f, p->w = 0.08f, p->h = 0.03f;
+        strncpy(p->label, "ru", sizeof p->label - 1);
+        strncpy(p->plate, "A123BC77", sizeof p->plate - 1);
+    }
     if (k && (k != HAL_DET_PERSON || (kinds & HAL_DET_PERSON))) {
         hal_det_obj_t *o = &out->obj[out->n++];
         o->kind = k;

@@ -278,6 +278,22 @@ target_link_libraries(vigil_sys PUBLIC vigil_core)
 target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
 endif()
 
+# ---- lpr: reading licence plates around a platform's networks ----------------
+# (docs/detection.md, "Licence plates"). Plain C, no SDK: built on every
+# platform, so the host tests check it against the reference's numbers; a
+# platform with a plate backend links it. Not on Windows, whose build is the
+# core's alone (docs/windows.md).
+if(NOT WIN32)
+add_library(vigil_lpr STATIC
+  src/platform/lpr/lpr.c
+  src/platform/lpr/lpr_head.c
+  src/platform/lpr/lpr_model.c
+  src/platform/lpr/lpr_run.c
+  src/platform/lpr/track.c)
+target_include_directories(vigil_lpr PUBLIC src/platform/lpr)
+target_link_libraries(vigil_lpr PUBLIC vigil_core cjson m)
+endif()
+
 # ---- afe: a DVR board's analog video decoder chips (docs/afe.md) -------------
 # Plain C and Linux I2C, no SDK: built on every platform, so the host tests
 # drive it against a fake bus; afe_demo exercises it on a board.
@@ -337,9 +353,11 @@ if(WIN32)
 endif()
 
 # ---- platform: sets VIGIL_PLATFORM_SOURCES / _LIBS / _DEFS, VIGIL_HAS_UI,
-# VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe)
+# VIGIL_PLATFORM_AFE (it drives analog decoder chips: vigild links vigil_afe),
+# VIGIL_PLATFORM_LPR (its detection reads plates: vigild links vigil_lpr)
 set(VIGIL_HAS_UI OFF)
 set(VIGIL_PLATFORM_AFE OFF)
+set(VIGIL_PLATFORM_LPR OFF)
 set(VIGIL_PLATFORM_DETECT OFF)
 set(VIGIL_UI_COLOR_DEPTH 32)
 include(cmake/platforms/${VIGIL_PLATFORM}.cmake)
@@ -352,6 +370,9 @@ endif()
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
+if(VIGIL_PLATFORM_LPR)
+  target_include_directories(vigil_platform PRIVATE src/platform/lpr)
+endif()
 
 set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
@@ -396,6 +417,9 @@ target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} VIGIL_VERSION="
 target_link_libraries(vigild PRIVATE vigil_sys vigil_core ${VIGIL_PLATFORM_LIBS})
 if(VIGIL_PLATFORM_AFE)
   target_link_libraries(vigild PRIVATE vigil_afe)
+endif()
+if(VIGIL_PLATFORM_LPR)
+  target_link_libraries(vigild PRIVATE vigil_lpr)
 endif()
 if(VIGIL_API)
   target_link_libraries(vigild PRIVATE vigil_api)

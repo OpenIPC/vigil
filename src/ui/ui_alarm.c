@@ -737,9 +737,14 @@ static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "dis
                                              "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
                                              "login_lockout" };
 
-/* The switches a camera has in the Cameras table: person, vehicle,
- * animal, and face where the platform looks for faces. */
-static int rec_switches(const rules_t *p) { return p->kinds & UI_DET_FACE ? REC_FACE + 1 : REC_CLASSED; }
+/* The switches a camera has in the Cameras table, by k_rec_sources' index:
+ * person, vehicle, animal, and face and plates where the platform looks for
+ * them. */
+#define REC_ALL 5
+static int rec_has(const rules_t *p, int t)
+{
+    return t < REC_CLASSED || (t == REC_FACE && (p->kinds & UI_DET_FACE)) || (t == REC_PLATE && (p->kinds & UI_DET_PLATE));
+}
 
 static int find_rule(const rules_t *p, const char *src, int camera)
 {
@@ -897,13 +902,14 @@ static void rules_list(rules_t *p)
 /* ---- Recorder events: the cameras ---- */
 
 /* What camera `ch` is looked for, bit k for k_rec_sources[k]: the rules in
- * force switched on (recdet_kinds' on the page's own rules). Face counts
- * even where its switch is not shown (the model not there now, say a share
- * down): a face-only camera keeps its rate, and vigild its Face rule. */
+ * force switched on (recdet_kinds' on the page's own rules). Face and Plate
+ * count even where their switch is not shown (the model not there now, say
+ * a share down): a face- or plate-only camera keeps its rate, and vigild
+ * its rule. */
 static unsigned rec_kinds_of(const rules_t *p, int ch)
 {
     unsigned k = 0;
-    for (int t = 0; t <= REC_FACE; ++t) {
+    for (int t = 0; t < REC_ALL; ++t) {
         int own, i = rule_in_force(p, k_rec_sources[t], ch + 1, &own);
         if (i >= 0 && p->r[i].enabled) k |= 1u << t;
     }
@@ -979,7 +985,8 @@ static void cams_list(rules_t *p)
     memset(p->now_lbl, 0, sizeof p->now_lbl);
     lv_obj_t *h = trow(p->cams_list, 1);
     cell(h, "Camera", 170, UI_C(TEXT2));
-    for (int t = 0; t < rec_switches(p); ++t) {
+    for (int t = 0; t < REC_ALL; ++t) {
+        if (!rec_has(p, t)) continue;
         char lbl[48];
         snprintf(lbl, sizeof lbl, "%s", src_label(src_index(k_rec_sources[t])));
         char *paren = strstr(lbl, " (recorder)");
@@ -997,7 +1004,8 @@ static void cams_list(rules_t *p)
         ui_chan_ref(ch, who, sizeof who);
         cell(row, who, 170, p->cam == ch + 1 ? UI_C(ACCENT) : UI_C(TEXT));
         unsigned k = rec_kinds_of(p, ch);
-        for (int t = 0; t < rec_switches(p); ++t) {
+        for (int t = 0; t < REC_ALL; ++t) {
+            if (!rec_has(p, t)) continue;
             lv_obj_t *sw = ui_set_switch(p->s, cell_box(row, 80), k >> t & 1);
             lv_obj_set_user_data(sw, (void *)(intptr_t)(t << 8 | ch));
             lv_obj_add_event_cb(sw, cam_kind_cb, LV_EVENT_VALUE_CHANGED, p);
