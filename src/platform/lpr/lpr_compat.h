@@ -6,7 +6,9 @@
 #ifndef LPR_COMPAT_H
 #define LPR_COMPAT_H
 
+#include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "log.h"
@@ -15,6 +17,17 @@
 #define log_w(...) vg_log("lpr: " __VA_ARGS__)
 #define log_i(...) vg_log("lpr: " __VA_ARGS__)
 #define log_d(...) do { if (vg_debug()) vg_log("lpr: " __VA_ARGS__); } while (0)
+
+/* Every one of n floats finite: a model file's weights, read from a user's
+ * directory or a share, are refused with a NaN or an infinity in them,
+ * which would reach a float-to-int conversion (undefined) in a read. */
+static inline bool lpr_floats_finite(const float *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (!isfinite(p[i]))
+            return false;
+    return true;
+}
 
 typedef uint8_t  u8;
 typedef uint16_t u16;

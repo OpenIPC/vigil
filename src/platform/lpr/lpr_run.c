@@ -20,15 +20,15 @@
 
 /* ---- the model -------------------------------------------------------------------- */
 
-/* File `i` of model `m` (NULL: the first models' fixed names). */
-static void model_path(char *out, size_t size, const char *dir, const LprModel *m, const char *ext, int i)
+/* File `i` of model `m` (NULL: the first models' fixed names). False when
+ * the path does not fit: cut short, it would name another file. */
+static bool model_path(char *out, size_t size, const char *dir, const LprModel *m, const char *ext, int i)
 {
     static const char *const base[] = { "lpr_spotter", "lpr_stn", "lpr_rec" };
     const char *net[] = { m ? m->spotter : base[0], m ? m->stn : base[1], m ? m->rec : base[2] };
-    if (i < 3)
-        snprintf(out, size, "%s/%s%s", dir, net[i], ext);
-    else
-        snprintf(out, size, "%s/%s", dir, m ? m->decoder : "lpr_dec.bin");
+    const int n = i < 3 ? snprintf(out, size, "%s/%s%s", dir, net[i], ext)
+                        : snprintf(out, size, "%s/%s", dir, m ? m->decoder : "lpr_dec.bin");
+    return n >= 0 && (size_t)n < size;
 }
 
 /* Every file of model `m` is there, the STN's head too where it is split:
@@ -38,7 +38,10 @@ static bool files_there(const char *dir, const LprModel *m, const char *ext, boo
 {
     char path[LPR_PATH], head[LPR_PATH];
     for (int i = 0; i < LPR_MODEL_FILES; i++) {
-        model_path(path, sizeof path, dir, m, ext, i);
+        if (!model_path(path, sizeof path, dir, m, ext, i)) {
+            if (log) log_e("the plate set's directory %s is too long a path", dir);
+            return false;
+        }
         if (access(path, R_OK)) {
             if (log) log_e("plate reading needs %s, and it is not there", path);
             return false;
@@ -103,8 +106,9 @@ LprReader *lpr_reader_open(const LprBackend *be, const char *dir, const LprFiles
     /* One model for every camera: the formats a read is matched against. */
     lpr_model_use(&r->model);
     if (r->model.regions && *r->model.region_file) {
-        snprintf(path, sizeof path, "%s/%s", dir, r->model.region_file);
-        if (!lpr_region_load(&r->region, path, r->model.regions)) log_w("plates are read without their country");
+        const int n = snprintf(path, sizeof path, "%s/%s", dir, r->model.region_file);
+        if (n < 0 || (size_t)n >= sizeof path || !lpr_region_load(&r->region, path, r->model.regions))
+            log_w("plates are read without their country");
     }
     log_i("plates read with %s: %d glyphs, %d plate formats%s", *r->model.name ? r->model.name : "the first model",
           r->model.glyphs, r->model.variants, r->region.blob ? ", and their country" : "");

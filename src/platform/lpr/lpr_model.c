@@ -570,6 +570,11 @@ bool lpr_region_from_memory(LprRegionHead *r, const void *data, size_t size, int
     if (!(r->blob = malloc(floats * sizeof(float))))
         return false;
     memcpy(r->blob, p + 24, floats * sizeof(float)); /* every target is little endian */
+    if (!lpr_floats_finite(r->blob, floats)) {
+        log_e("LPR: the country head has a weight that is not a number");
+        lpr_region_free(r);
+        return false;
+    }
     r->k = (int)k, r->f = (int)f, r->s = (int)s, r->h = (int)h;
     const float *w = r->blob;
     r->w1 = w, w += (size_t)h * s * f;
@@ -653,7 +658,8 @@ bool lpr_region_pick(const LprModel *m, const float *sum, int n, const char *tex
         if (w[k] > w[best])
             best = k;
     }
-    if (total <= 0)
+    /* not a number when the head's sums overflowed */
+    if (!(total > 0) || !(w[best] >= 0))
         return false;
     snprintf(code, LPR_REGION_CODE, "%s", m->region[best]);
     const float c = w[best] / total * 100 + 0.5f;

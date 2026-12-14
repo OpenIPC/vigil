@@ -26,6 +26,7 @@
 #include "nvt_lpr.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -103,7 +104,7 @@ static int output(const nvt_net_t *n, int from, unsigned c, unsigned h, unsigned
     for (int i = from + 1; i < n->nt; i++) {
         const nvt_tensor_t *t = &n->t[i];
         if (!(t->flags & NVT_T_INPUT) && t->bytes == 2 && t->c == c && (!h || t->h == h) && (!w || t->w == w) &&
-            t->scale > 0)
+            t->scale > 0 && isfinite(t->scale))
             return i;
     }
     return -1;

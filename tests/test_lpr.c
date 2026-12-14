@@ -11,11 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "lpr.h"
 #include "lpr_head.h"
 #include "lpr_model.h"
+#include "lpr_run.h"
 
 #include "lpr_golden.h"
 
@@ -157,8 +159,14 @@ TEST decoder_matches_the_reference(void) {
             *f++ = lcg_next(part[i].s);
     LprDecoder dec;
     const bool loaded = lpr_decoder_from_memory(&dec, blob, 24 + floats * 4);
+    /* a weight that is not a number: refused (a read would convert a NaN) */
+    LprDecoder nan_dec;
+    const float nan_w = NAN;
+    memcpy(blob + 24 + 4 * (floats / 2), &nan_w, 4);
+    const bool nan_refused = !lpr_decoder_from_memory(&nan_dec, blob, 24 + floats * 4) && !nan_dec.blob;
     free(blob);
     ASSERT(loaded);
+    ASSERT(nan_refused);
 
     static int16_t feat[V26_T * LPR_FEAT], proj[V26_T * LPR_HIDDEN];
     lcg = 777;
@@ -342,11 +350,17 @@ TEST country_head_matches_the_reference(void) {
         memset(bad + at, 0xff, 4);
         wraps &= !lpr_region_from_memory(&wrong, bad, size, GOLD_REGION_K);
     }
+    /* a weight that is infinite: refused */
+    memcpy(bad, blob, size);
+    const float inf_w = INFINITY;
+    memcpy(bad + size - 4, &inf_w, 4);
+    const bool inf_refused = !lpr_region_from_memory(&wrong, bad, size, GOLD_REGION_K) && !wrong.blob;
     free(bad);
     free(blob);
     ASSERT(loaded);
     ASSERT(refused);
     ASSERT(wraps);
+    ASSERT(inf_refused);
     enum { T = GOLD_REGION_S * LPR_STREAM };
     static int16_t feat[T * LPR_FEAT];
     lcg = 999;
@@ -1886,8 +1900,47 @@ TEST a_head_that_is_not_one_is_refused(void) {
     ASSERT_FALSE(lpr_stn_head_load(&h, stn));
     head_write(dir, LPR_HEAD_MAX + 1, 4, 2 * LPR_K, 0); /* wider than it holds */
     ASSERT_FALSE(lpr_stn_head_load(&h, stn));
+    head_write(dir, 3, 4, 2 * LPR_K, 0);
+    ASSERT(lpr_stn_head_load(&h, stn));
+    FILE *f = fopen(path, "r+b"); /* a weight that is not a number */
+    const float nan_w = NAN;
+    ASSERT(f && fseek(f, 20 + 4 * 5, SEEK_SET) == 0 && fwrite(&nan_w, 4, 1, f) == 1);
+    fclose(f);
+    ASSERT_FALSE(lpr_stn_head_load(&h, stn));
     unlink(path);
     rmdir(dir);
+    PASS();
+}
+
+/* A set's directory too long for its files' paths: refused, not read as the
+ * files the paths cut short would name. */
+TEST a_set_too_long_a_path_is_refused(void) {
+    char top[] = "/tmp/lpr_long_XXXXXX", dir[LPR_PATH + 16], path[LPR_PATH + 64];
+    ASSERT(mkdtemp(top));
+    /* cut at LPR_PATH - 1, "<dir>/lpr_spotter.nvtm" is "<dir>/lpr_sp" */
+    const int pad = LPR_PATH - 1 - 7 - (int)strlen(top) - 1;
+    ASSERT(pad > 0 && pad < 250);
+    snprintf(dir, sizeof dir, "%s/%.*s", top, pad, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    ASSERT_EQ(LPR_PATH - 1 - 7, (int)strlen(dir));
+    ASSERT(mkdir(dir, 0700) == 0);
+    static const char *const cut[] = {"lpr_sp", "lpr_st", "lpr_re", "lpr_de"};
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, cut[i]);
+        FILE *f = fopen(path, "wb");
+        ASSERT(f);
+        fclose(f);
+    }
+    static LprFiles files;
+    const bool took = lpr_set_files(dir, NULL, ".nvtm", false, false, &files);
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, cut[i]);
+        unlink(path);
+    }
+    rmdir(dir);
+    rmdir(top);
+    ASSERT_FALSE(took);
     PASS();
 }
 
@@ -1951,6 +2004,7 @@ GREATEST_SUITE(detect_lpr) {
     RUN_TEST(the_stn_head_is_read_and_run_in_float);
     RUN_TEST(a_head_that_is_not_one_is_refused);
     RUN_TEST(a_named_stn_has_its_own_head);
+    RUN_TEST(a_set_too_long_a_path_is_refused);
     free(tps);
     tps = NULL;
 }

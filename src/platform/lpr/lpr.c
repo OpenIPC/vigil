@@ -416,8 +416,11 @@ void lpr_tps_grid(const LprTps *t, const float raw[2 * LPR_K],
     float c[LPR_K][2];
     canonical(c0);
     for (int k = 0; k < LPR_K; k++)
-        for (int d = 0; d < 2; d++)
-            c[k][d] = (float)c0[k][d] + tanhf(raw[k * 2 + d]) * CTRL_CLAMP;
+        for (int d = 0; d < 2; d++) {
+            /* a head's sum that overflowed (inf - inf): the canonical point */
+            const float t = tanhf(raw[k * 2 + d]);
+            c[k][d] = (float)c0[k][d] + (t == t ? t : 0) * CTRL_CLAMP;
+        }
     for (int p = 0; p < LPR_RECT_H * LPR_RECT_W; p++) {
         float x = 0, y = 0;
         for (int k = 0; k < LPR_K; k++) {
@@ -500,6 +503,12 @@ bool lpr_decoder_from_memory(LprDecoder *d, const void *data, size_t size) {
         return false;
     /* Every target is little endian; copied for alignment. */
     memcpy(d->blob, p + DEC_HEADER, floats * sizeof(float));
+    if (!lpr_floats_finite(d->blob, floats)) {
+        log_e("LPR: the decoder file has a weight that is not a number");
+        free(d->blob);
+        d->blob = NULL;
+        return false;
+    }
     d->vocab = V;
     const float *f = d->blob;
     d->embed = f, f += V * LPR_HIDDEN;

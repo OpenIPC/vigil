@@ -40,6 +40,11 @@ bool lpr_stn_head_load(LprStnHead *h, const char *stn_path) {
         for (int r = 0; ok && r < 2 * LPR_K; r++)
             ok = fread(h->w2[r], 4, (size_t)h->hidden, f) == (size_t)h->hidden;
         ok = ok && fread(h->b2, 4, 2 * LPR_K, f) == 2 * LPR_K && fgetc(f) == EOF;
+        for (int r = 0; ok && r < h->hidden; r++)
+            ok = lpr_floats_finite(h->w1[r], (size_t)h->in);
+        for (int r = 0; ok && r < 2 * LPR_K; r++)
+            ok = lpr_floats_finite(h->w2[r], (size_t)h->hidden);
+        ok = ok && lpr_floats_finite(h->b1, (size_t)h->hidden) && lpr_floats_finite(h->b2, 2 * LPR_K);
     }
     if (f)
         fclose(f);
