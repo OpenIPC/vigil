@@ -1933,6 +1933,18 @@ static void test_key_req(void)
     CHECK(stream_tap_feed(30, 1, &ia, &si, 1, NULL) == 0 && calls == 1, "tap: its keyframe");
     CHECK(stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 0 && calls == 2, "tap: started, it does not wait");
     stream_tap_close(kt);
+    /* A keyframes-only tap (the plate reader's): its keyframes as they
+     * come, nothing between, no wait said, no GOP kept for it, not a
+     * client. */
+    int keys = 0;
+    stream_tap_t *ko = stream_tap_open_keys(30, 1, key_tap_cb, &keys);
+    CHECK(ko && stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 0 && keys == 0, "keys tap: a P-frame, not given, no wait");
+    CHECK(stream_tap_feed(30, 1, &ia, &si, 1, NULL) == 0 && keys == 1, "keys tap: a keyframe given");
+    CHECK(stream_tap_feed(30, 1, &pa, &si, 1, NULL) == 0 && keys == 1, "keys tap: the P-frames after it are not");
+    CHECK(stream_tap_keep(30, 1) == TAP_KEEP_NONE && stream_tap_clients(30, 1) == 0,
+          "keys tap: no GOP kept for it, no client counted");
+    stream_tap_close(ko);
+    CHECK(stream_tap_feed(30, 1, &ia, &si, 1, NULL) == 0 && keys == 1, "keys tap: closed, not called");
     stream_tap_present(30, 1, 0);
 
     key_req_t k;
@@ -2911,6 +2923,43 @@ static void cam_set(vigil_config_t *c, int n, const char *rate)
     k->enabled = 1;
     snprintf(k->rec_detect, sizeof k->rec_detect, "%s", rate);
     if (c->n_cameras <= n) c->n_cameras = n + 1;
+}
+
+/* A plate camera's main-stream keyframes (recdet.h, recdet_key_*): asked
+ * for when a look has a vehicle due, one a second at most, a wait given up
+ * after RECDET_KEY_WAIT_MS, a failure backed off, the decoder kept a while
+ * after a read. */
+static void test_recdet_key(void)
+{
+    recdet_key_t k;
+    memset(&k, 0, sizeof k);
+    CHECK(recdet_key_look(&k, 0, 1000) == RECDET_KEY_NONE && !recdet_key_busy(&k, 1000),
+          "key: no vehicle due, nothing asked, nothing kept");
+    CHECK(recdet_key_came(&k, 1000) == 0, "key: a keyframe nobody waits for is not read");
+    CHECK(recdet_key_look(&k, 1, 1000) == RECDET_KEY_ASK && k.waiting && recdet_key_busy(&k, 1000),
+          "key: a vehicle due: asked, waiting");
+    CHECK(recdet_key_look(&k, 1, 1250) == RECDET_KEY_NONE && k.asked == 1, "key: waiting, not asked again");
+    CHECK(recdet_key_came(&k, 1300) == 1 && !k.waiting && k.read == 1 && k.wait_ms == 300,
+          "key: the keyframe read, 300 ms after asking");
+    CHECK(recdet_key_look(&k, 1, 1550) == RECDET_KEY_NONE && recdet_key_look(&k, 1, 2299) == RECDET_KEY_NONE,
+          "key: the vehicle stays, but not within a second of the last read");
+    CHECK(recdet_key_look(&k, 1, 2300) == RECDET_KEY_ASK, "key: a second on, the vehicle stays: asked again");
+    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS - 1) == 0 && k.waiting, "key: still waiting");
+    CHECK(recdet_key_busy(&k, 2300 + RECDET_KEY_WAIT_MS - 1), "key: the decoder kept while one is waited for");
+    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS) == 1 && !k.waiting && k.missed == 1,
+          "key: none came in %d ms: given up", RECDET_KEY_WAIT_MS);
+    CHECK(recdet_key_came(&k, 2300 + RECDET_KEY_WAIT_MS + 10) == 0, "key: one after the wait ended is not read");
+    long long t = 2300 + RECDET_KEY_WAIT_MS + 20;
+    CHECK(recdet_key_look(&k, 1, t) == RECDET_KEY_ASK, "key: a miss: the next look with a vehicle due waits again");
+    CHECK(recdet_key_came(&k, t + 40) == 1, "key: read");
+    CHECK(recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS - 1) && !recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS),
+          "key: the decoder kept %d ms after the last read, then given back", RECDET_KEY_KEEP_MS);
+    recdet_key_failed(&k, t + 50);
+    CHECK(recdet_key_look(&k, 1, t + 50 + RECDET_KEY_RETRY_MS - 1) == RECDET_KEY_NONE &&
+              recdet_key_look(&k, 1, t + 50 + RECDET_KEY_RETRY_MS) == RECDET_KEY_ASK,
+          "key: not read (no decoder): asked again %d s on", RECDET_KEY_RETRY_MS / 1000);
+    CHECK(k.asked == 4 && k.read == 2 && k.missed == 1 && k.wait_ms / k.read == 170,
+          "key: counted: %u asked, %u read, %u missed, %llu ms waited", k.asked, k.read, k.missed, k.wait_ms);
 }
 
 static void test_recdet_sync(void)
@@ -8817,6 +8866,7 @@ int main(int argc, char **argv)
     test_config_file();
     test_config_store();
     test_recdet_sync();
+    test_recdet_key();
     test_events();
     test_aspect_ratio();
     test_aspect_fit();

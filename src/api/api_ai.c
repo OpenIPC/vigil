@@ -519,7 +519,14 @@ static int h_recorder(struct mg_connection *conn)
         static const char *const rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
         cJSON_AddStringToObject(e, "rate", rates[c->rate > 0 && c->rate < RECDET_RATES ? c->rate : 0]);
         cJSON_AddBoolToObject(e, "looking", c->looking);
-        if (st->kinds & HAL_DET_PLATE) cJSON_AddBoolToObject(e, "plates", c->plates);
+        if (st->kinds & HAL_DET_PLATE) {
+            cJSON_AddBoolToObject(e, "plates", c->plates);
+            if (c->plates) {
+                cJSON_AddNumberToObject(e, "plate_keys", c->keys_read);
+                cJSON_AddNumberToObject(e, "plate_keys_missed", c->keys_missed);
+                cJSON_AddNumberToObject(e, "plate_key_wait_ms", c->key_wait_ms);
+            }
+        }
         cJSON_AddNumberToObject(e, "want_per_s", c->want_ps);
         cJSON_AddNumberToObject(e, "got_per_s", round(c->got_ps * 10) / 10);
         if (c->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(e, "faces", c->faces);

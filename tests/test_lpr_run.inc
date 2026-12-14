@@ -250,8 +250,134 @@ TEST a_reader_refuses_a_decoder_of_another_alphabet(void)
     PASS();
 }
 
+TEST a_sub_stream_box_maps_to_the_main_streams_pixels(void)
+{
+    /* the detector's 640x384 of a 640x360 sub-stream, in a 3840x2160 main */
+    DetectBox b = lpr_box_scale(160, 96, 320, 288, 640, 384, 3840, 2160, 0.7f);
+    ASSERT_EQ(960, b.x);
+    ASSERT_EQ(540, b.y);
+    ASSERT_EQ(960, b.w);
+    ASSERT_EQ(1080, b.h);
+    ASSERT_EQ(ACLASS_VEHICLE, b.cls);
+    ASSERT_IN_RANGE(0.7, b.score, 1e-6);
+    /* past the picture's edges: cut to it */
+    b = lpr_box_scale(-10, 300, 700, 400, 640, 384, 2560, 1440, 0.5f);
+    ASSERT_EQ(0, b.x);
+    ASSERT_EQ(2560, b.w);
+    ASSERT_EQ(1125, b.y);
+    ASSERT_EQ(1440 - 1125, b.h);
+    PASS();
+}
+
+TEST a_box_moves_on_at_its_tracks_speed(void)
+{
+    const LprRect r = { 1000, 800, 400, 300 };
+    LprRect m = lpr_box_at(r, 200, -100, 500, PW, PH);
+    ASSERT_EQ(1100, m.x);
+    ASSERT_EQ(750, m.y);
+    ASSERT_EQ(400, m.w);
+    ASSERT_EQ(300, m.h);
+    m = lpr_box_at(r, 200, -100, -500, PW, PH);     /* a keyframe before the look: back */
+    ASSERT_EQ(900, m.x);
+    ASSERT_EQ(850, m.y);
+    m = lpr_box_at(r, 200, 0, 10000, PW, PH);       /* at most LPR_AHEAD_MAX_MS on */
+    ASSERT_EQ(1000 + 200 * LPR_AHEAD_MAX_MS / 1000, m.x);
+    m = lpr_box_at(r, 5000, 5000, 1000, PW, PH);    /* kept whole in the picture */
+    ASSERT_EQ(PW - 400, m.x);
+    ASSERT_EQ(PH - 300, m.y);
+    PASS();
+}
+
+TEST a_keyframe_reads_the_vehicles_the_looks_found(void)
+{
+    char dir[32];
+    ASSERT(first_models(dir));
+    LprReader *r = fake_reader(dir, false);
+    ASSERT(r);
+    LprChan *c = lpr_chan_new(PW, PH);
+    ASSERT(c);
+    const DetectBox cars[3] = { { 1000, 600, 640, 480, ACLASS_VEHICLE, 0.8f },
+                                { 100, 700, 500, 400, ACLASS_VEHICLE, 0.8f },
+                                { 1800, 200, 500, 400, ACLASS_VEHICLE, 0.8f } };
+    LprAim aim;
+    /* a track is confirmed on its second sight: none due before */
+    ASSERT_FALSE(lpr_chan_track(c, cars, 1, 1000));
+    ASSERT(lpr_chan_track(c, cars, 1, 1250));
+    /* the looks only say so: nothing aimed at until a keyframe comes */
+    ASSERT(lpr_chan_track(c, cars, 1, 1500));
+    ASSERT(lpr_chan_aim_at(c, 1600, &aim));
+    ASSERT(aim.key != 0 && !aim.fallback);
+    ASSERT(aim.roi.x <= cars[0].x && aim.roi.x + aim.roi.w >= cars[0].x + cars[0].w);
+    /* one picture is one read of a vehicle, however often it is asked */
+    LprAim again;
+    ASSERT_FALSE(lpr_chan_aim_at(c, 1600, &again));
+    static uint8_t look[LPR_ROI_W * LPR_ROI_H * 3 / 2];
+    memset(look, 128, sizeof look);
+    ASSERT(lpr_chan_read(r, c, &aim, look, 7, 1600));
+    /* three cars: two read in one keyframe (LPR_KEY_READS), each another */
+    uint64_t t = 1750;
+    for (int i = 0; i < 3; i++, t += 250) lpr_chan_track(c, cars, 3, t);
+    LprAim a1, a2, a3;
+    ASSERT(lpr_chan_aim_at(c, t, &a1));
+    ASSERT(lpr_chan_aim_at(c, t, &a2));
+    ASSERT(a1.key != a2.key);
+    ASSERT_FALSE(lpr_chan_aim_at(c, t, &a3));
+    ASSERT(lpr_chan_aim_at(c, t + 1000, &a3)); /* the next keyframe */
+    /* read a keyframe a second until the first car is decided */
+    LprOut o;
+    bool got = false;
+    for (int i = 0; i < 40 && !got; i++) {
+        t += 250;
+        lpr_chan_track(c, cars, 1, t);
+        if (i % 4 == 3)
+            for (int k = 0; k < LPR_KEY_READS && lpr_chan_aim_at(c, t + 100, &aim); k++)
+                lpr_chan_read(r, c, &aim, look, 9, t + 100);
+        got = lpr_chan_take(c, &o);
+    }
+    for (int i = 0; i < 40 && !got; i++) {   /* gone */
+        t += 250;
+        lpr_chan_track(c, NULL, 0, t);
+        got = lpr_chan_take(c, &o);
+    }
+    ASSERT(got);
+    ASSERT(o.text[0]);
+    lpr_chan_free(c);
+    lpr_reader_close(r);
+    lpr_known_clear();
+    rm_models(dir);
+    PASS();
+}
+
+TEST a_keyframe_after_the_look_sees_the_car_further_on(void)
+{
+    /* the same car driving right at about 600 px/s, looked at four times a
+     * second; a keyframe 500 ms after the last look aims further right
+     * than one at the look's own time */
+    LprChan *c1 = lpr_chan_new(PW, PH), *c2 = lpr_chan_new(PW, PH);
+    ASSERT(c1 && c2);
+    uint64_t t = 1000;
+    for (int i = 0; i < 6; i++, t += 250) {
+        const DetectBox car = { 400 + i * 150, 600, 640, 480, ACLASS_VEHICLE, 0.8f };
+        lpr_chan_track(c1, &car, 1, t);
+        lpr_chan_track(c2, &car, 1, t);
+    }
+    t -= 250;
+    LprAim now, later;
+    ASSERT(lpr_chan_aim_at(c1, t, &now));
+    ASSERT(lpr_chan_aim_at(c2, t + 500, &later));
+    ASSERT(later.vehicle.x - now.vehicle.x > 150);
+    ASSERT(later.vehicle.x - now.vehicle.x < 450);
+    lpr_chan_free(c1);
+    lpr_chan_free(c2);
+    PASS();
+}
+
 static void lpr_run_suite(void)
 {
+    RUN_TEST(a_sub_stream_box_maps_to_the_main_streams_pixels);
+    RUN_TEST(a_box_moves_on_at_its_tracks_speed);
+    RUN_TEST(a_keyframe_reads_the_vehicles_the_looks_found);
+    RUN_TEST(a_keyframe_after_the_look_sees_the_car_further_on);
     RUN_TEST(a_set_missing_a_file_is_no_model);
     RUN_TEST(a_car_is_tracked_aimed_at_and_its_plate_handed_out);
     RUN_TEST(a_recognizer_that_does_not_run_ends_the_look);

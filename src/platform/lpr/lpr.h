@@ -591,6 +591,14 @@ bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
     const AnalyticsEvent *motion, int main_w, int main_h, uint64_t now_ms,
     LprAim *aim);
 
+/* lpr_schedule() without aiming: the same bookkeeping of the vehicles (their
+ * votes kept, re-checked, expired), and true when it would aim now. For a
+ * reader whose picture comes later than the look that found the vehicles
+ * (a keyframe asked of the camera): the look says one is due, the picture's
+ * own call aims. */
+bool lpr_schedule_due(LprSched *s, const AnalyticsEvent *objects,
+    const AnalyticsEvent *motion, int main_w, int main_h, uint64_t now_ms);
+
 /* A rectangle grown by `pad` of its size on each side and to the aspect
  * aw:ah about its centre, then moved (and only if it must, cut) to lie in
  * the picture. */

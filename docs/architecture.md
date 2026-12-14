@@ -201,7 +201,11 @@ once. An open tap keeps its stream's GOP like a tile on screen does, and
 while a server listens (`stream_tap_standby`) every stream's GOP is kept
 as long as the caches hold less than half their budget, so the decoders'
 GOPs come first. A tap outlives its camera's reconnects and goes on at
-the next keyframe. The RTSP server ([rtsp.md](rtsp.md)) is the first such
+the next keyframe. A keyframes-only tap (`stream_tap_open_keys`) gets the
+stream's keyframes alone, as they come, and keeps no GOP: the recorder's
+plate reader takes a main stream's picture that way, one keyframe now and
+then ([detection.md](detection.md#licence-plates)), so a 4K main stream
+costs it nothing between them. The RTSP server ([rtsp.md](rtsp.md)) is the first such
 server: its tap packetizes each AU once into a ring of RTP packets, which
 its own thread sends to every client of the stream.
 

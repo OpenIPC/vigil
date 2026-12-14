@@ -161,8 +161,10 @@ there is one second of engine time a second. The page and
 - the engine's use over the last seconds, measured from the platform's busy
   time;
 - what the settings ask for: each camera's looks a second times a look's cost
-  (a camera read for plates, its looks' plate stage as well:
-  `look_us[HAL_DET_PLATE]`, `plate_us` in the API). `motion` cameras count as
+  (a camera read for plates, its plate stage as well, `look_us[HAL_DET_PLATE]`,
+  `plate_us` in the API: once a second at most, from its main stream's
+  keyframes; in every look where the looks are of the main stream itself).
+  `motion` cameras count as
   a range, from none to their most;
 - room left: how many more cameras at `normal` fit.
 
@@ -180,7 +182,7 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
 | | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
-| Novatek NA51103: plates | CNN (the vehicle cropped on a videoproc) | OpenIPC/nvtnpu-models `lpr-spotter-v13b`, `lpr-world-v2` (STN, recognizer) | not measured here (NT98566: 6 ms spotter, 0.1 ms STN, 10.6 ms recognizer) | not yet: no NA51103 has run it |
+| Novatek NA51103: plates | CNN (the vehicle cropped on a videoproc from a main-stream keyframe) | OpenIPC/nvtnpu-models `lpr-spotter-v13b`, `lpr-world-v2` (STN, recognizer) | 193-233 ms a read on a car filling a 4K picture, the crop of a 3510x2160 window included (NT98566: 6 ms spotter, 0.1 ms STN, 10.6 ms recognizer) | NT98332: a known plate read end to end from a requested 4K keyframe, injected over the camera's picture ([novatek.md](platforms/novatek.md#plates)); no live car yet |
 | Novatek NA51068 (NT98321, NT98323) | CNN (+ NUE2 for the picture) | the same `yolov8n.nvtm` | 33 ms a look on a busy DVR: CNN 22 ms (15.9 ms idle), scaler 6, NUE2 1.2, decode 2.7 | NT98321: seven cameras looked at (an analog one, six network ones), people and cars reported as events on five of them, the analog one among them ([novatek.md](platforms/novatek.md#na51068-an-ahb8008r-lme-nvt)) |
 | | | faces: the same `yunet-160x160.nvtm` | 10.8-11.6 ms a look's face stage | NT98321: the stage on live cameras, face events and `rec_face`'s rule on two (not checked against the pictures) |
 
@@ -193,21 +195,46 @@ Where the platform also has the plate models (`HAL_DET_PLATE` in its
 kinds), a camera whose Plate read switch is on (its `rec_plate` rule in
 force, enabled: the fourth kind beside Person, Vehicle and Animal) has its
 vehicles' plates read. A camera from a file before the switches is never
-given plates by itself: they take its main stream's decoder.
+given plates by itself.
 
-- **What it looks at:** the camera's **main** stream, not the sub-stream: a
-  plate is some 20 pixels wide on a 640x360 sub-stream, too few to read. That
-  costs a decoder at the main stream's size and its memory, so turn it on
-  for the cameras that face a gate or a road, not every one.
-- **A look:** the detector's look runs as before; then the vehicles it found
-  are tracked (a ByteTrack tracker, so a vehicle keeps its id while it moves)
-  and one still to be read is chosen, the least read first. The platform crops
-  it from the same picture, with room around it, to 832x512, and three
-  networks read it: a spotter that finds the plates on it (416x256), a spatial
-  transformer that straightens one (130x70 in, a thin-plate spline out) and a
-  recognizer (128x64) whose output an attention decoder on the CPU turns into
-  text. Up to three of the plates the spotter found are read, until one is
-  sure enough.
+- **What it looks at:** the vehicles are found on the **sub-stream**, as on
+  every camera (the looks cost what any camera's do), and tracked there (a
+  ByteTrack tracker, so a vehicle keeps its id while it moves), in the main
+  stream's pixels. The plate is read from the **main** stream, for its
+  detail (a plate is some 20 pixels wide on a 640x360 sub-stream, too few
+  to read), but only from single keyframes, not by decoding it all the time.
+- **A read:** when a look has a vehicle due a read (not read yet; read once
+  and not yet confirmed; moved since), the camera is asked for a keyframe of
+  its main stream at once (`channels_want_keyframe`: NETIP's
+  `OPForceIframe`, RTCP or ONVIF `SetSynchronizationPoint`, Dahua's and
+  Hikvision's own; [architecture.md](architecture.md), keyframe requests),
+  and the next keyframe that comes, asked for or the camera's own, is taken
+  through a keyframes-only tap and decoded alone: a keyframe needs no other
+  picture. A camera that does not answer gives its next keyframe of the GOP;
+  a wait is given up after 4 s and started again by the next look that
+  still has a vehicle due. The vehicles' boxes of the last look, moved on
+  to the keyframe's time at their tracks' speed, choose where to read: the
+  least read first, up to two vehicles a keyframe. The platform crops each
+  from that full-resolution picture, with room around it, to 832x512 (the
+  picture is never scaled whole), and three networks read it: a spotter
+  that finds the plates on it (416x256), a spatial transformer that
+  straightens one (130x70 in, a thin-plate spline out) and a recognizer
+  (128x64) whose output an attention decoder on the CPU turns into text. Up
+  to three of the plates the spotter found are read, until one is sure
+  enough.
+- **How often:** a keyframe a second at most a camera, so a vehicle that
+  stays is read again about a second later and its reads can agree; one
+  confirmed is not read again unless it moves. The keyframes' decoder is
+  the platform's one for all cameras, opened at the stream's size for the
+  first keyframe and given back 3 s after the last, so its picture's
+  memory (14 MB at 3840x2160) is held only while plates are being read.
+  `GET /api/v1/ai/recorder` counts each camera's keyframes read, waits
+  given up and the wait for one (`plate_keys`, `plate_keys_missed`,
+  `plate_key_wait_ms`).
+- **A camera without a sub-stream** is looked at on its main stream, and
+  its looks read the plates in their own pictures (a decoder at the main
+  stream's size all the time: turn plates on for the cameras that face a
+  gate or a road, not every one).
 - **When a plate is reported:** a vehicle's reads are voted. Two agreeing
   reads that are sure enough (each 50 % on the whole and 60 % on its least sure
   glyph), or one read at 90 %, confirm its plate; a vehicle's reads are also

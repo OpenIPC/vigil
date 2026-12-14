@@ -33,10 +33,18 @@
  * camera's AI pictures, through the app's recdet_on_face.
  *
  * Where the platform reads plates (HAL_DET_PLATE), a camera whose
- * rec_plate switch is on is decoded from its main stream instead, for the
- * plates' detail, and each look also reads the plate of a vehicle still to
- * be read; a plate its reads agree on goes to the plate hub (plate.h) with
- * origin PLATE_SRC_RECORDER, and to the rec_plate rule.
+ * rec_plate switch is on is still looked at on its sub-stream, which
+ * tracks its vehicles; its plates are read from its main stream, for their
+ * detail, one keyframe at a time (hal_detect.h): when a look has a vehicle
+ * due a read, the camera is asked for a keyframe of its main stream
+ * (channels_want_keyframe) and the next one that comes, asked for or the
+ * camera's own, is taken through a keyframes-only tap and handed to the
+ * platform, which decodes that one picture and reads the plates in it. At
+ * most one keyframe a second a camera (RECDET_KEY_GAP_MS), so a vehicle
+ * that stays is read again a second later and its reads can agree. A
+ * camera without a sub-stream is looked at on its main stream, and its
+ * looks read the plates. A plate its reads agree on goes to the plate hub
+ * (plate.h) with origin PLATE_SRC_RECORDER, and to the rec_plate rule.
  */
 #ifndef RECDET_H
 #define RECDET_H
@@ -97,6 +105,35 @@ void recdet_ignore_text(unsigned mask, char *out, size_t cap);
  * has several (a vehicle's, an animal's), never every class of one. */
 int recdet_ignore_check(const char *value, char *msg, size_t cap);
 
+/* A plate camera's main-stream keyframes, the worker's state machine
+ * (pure; exported for the tests). After each look, recdet_key_look with
+ * whether the platform has a vehicle due a read: RECDET_KEY_ASK when the
+ * camera is to be asked for a keyframe and the next one taken. The one
+ * that comes, recdet_key_came (1: read it). Time passing, recdet_key_tick
+ * (1: none came in RECDET_KEY_WAIT_MS, the wait given up; the next look
+ * with a vehicle due waits again). A keyframe the platform could not read,
+ * recdet_key_failed: none asked for RECDET_KEY_RETRY_MS. While any camera
+ * is recdet_key_busy (waiting, or read in the last RECDET_KEY_KEEP_MS),
+ * the platform's keyframe decoder is kept; else given back. */
+#define RECDET_KEY_GAP_MS   1000    /* between two keyframes read, at least: a vehicle that stays is read again then */
+#define RECDET_KEY_WAIT_MS  4000    /* a keyframe waited for at most: asked for, or the camera's next */
+#define RECDET_KEY_KEEP_MS  3000    /* the keyframe decoder kept after the last read */
+#define RECDET_KEY_RETRY_MS 30000
+enum { RECDET_KEY_NONE = 0, RECDET_KEY_ASK = 1 };
+typedef struct {
+    int       waiting;              /* the next keyframe is taken */
+    long long asked_ms;             /* since */
+    long long next_ms;              /* no wait starts before this */
+    long long read_ms;              /* the last one read (0: none) */
+    unsigned  asked, read, missed;  /* waits started, keyframes read, waits given up */
+    unsigned long long wait_ms;     /* the read ones' waits, summed */
+} recdet_key_t;
+int  recdet_key_look(recdet_key_t *k, int want, long long now_ms);
+int  recdet_key_came(recdet_key_t *k, long long now_ms);
+int  recdet_key_tick(recdet_key_t *k, long long now_ms);
+void recdet_key_failed(recdet_key_t *k, long long now_ms);
+int  recdet_key_busy(const recdet_key_t *k, long long now_ms);
+
 /* Who keeps a face's pictures (the app: they are pixels, which the core
  * never holds): called on the detection thread right after the look that
  * found face `obj` (a HAL_DET_FACE of `r`) on channel `ch` (0-based), at
@@ -118,7 +155,9 @@ typedef struct {
     int      rate;                  /* RECDET_* asked for */
     unsigned kinds;                 /* HAL_DET_* it looks for (0: none) */
     int      looking;               /* its stream is being decoded for detection */
-    int      plates;                /* its vehicles' plates are read too (its main stream decoded) */
+    int      plates;                /* its vehicles' plates are read too */
+    unsigned keys_read, keys_missed; /* plates: main-stream keyframes read, waits for one given up */
+    unsigned key_wait_ms;           /* and the wait for one, on average (asked to taken) */
     float    want_ps, got_ps;       /* looks a second asked for now and had (over the last seconds) */
     unsigned found;                 /* CH_EV_* it found in the last look */
     unsigned faces;                 /* faces it found, since start */

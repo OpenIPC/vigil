@@ -12,7 +12,12 @@
  *   VIGIL_FAKE_DETECT=<kinds>    the same with those kinds in turn: a
  *                                comma list of person, vehicle, animal;
  *                                with plate, a camera read for plates
- *                                also reads A123BC77 (RU) while it is on
+ *                                also reads A123BC77 (RU) while it is on:
+ *                                in its looks where they are of its main
+ *                                stream, else (looks of the sub-stream)
+ *                                they want a keyframe of the main stream,
+ *                                and each one handed to hal_det_plate
+ *                                reads it
  *
  * Faces are pretended as a board with the face model finds them: asked
  * for, a person's look also finds a face on the top of the person's box
@@ -41,6 +46,8 @@ static struct {
     long long          first_ms;
     int                face;        /* its last look found a face (out->obj[face_obj]) */
     int                face_obj;
+    unsigned           w, h;        /* the stream looked at */
+    unsigned           pf_w, pf_h;  /* its main stream's (hal_det_plate_frame) */
 } g_ch[CH_MAX];
 static unsigned long long g_busy_us, g_looks;
 
@@ -85,11 +92,55 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     (void)codec, (void)si;
     if (ch < 0 || ch >= CH_MAX || !fake_kinds()) return -1;
     pthread_mutex_lock(&g_lock);
+    unsigned pw = g_ch[ch].pf_w, ph = g_ch[ch].pf_h;
     memset(&g_ch[ch], 0, sizeof g_ch[ch]);
     g_ch[ch].open = 1;
+    g_ch[ch].w = si ? si->width : 0;
+    g_ch[ch].h = si ? si->height : 0;
+    g_ch[ch].pf_w = pw;
+    g_ch[ch].pf_h = ph;
     pthread_mutex_unlock(&g_lock);
     return 0;
 }
+
+void hal_det_plate_frame(int ch, unsigned w, unsigned h)
+{
+    if (ch < 0 || ch >= CH_MAX) return;
+    pthread_mutex_lock(&g_lock);
+    g_ch[ch].pf_w = w;
+    g_ch[ch].pf_h = h;
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The plate it reads. */
+static void fake_plate(hal_det_result_t *out)
+{
+    hal_det_obj_t *p = &out->obj[out->n++];
+    p->kind = HAL_DET_PLATE;
+    p->score = 93;
+    p->x = 0.45f, p->y = 0.7f, p->w = 0.08f, p->h = 0.03f;
+    strncpy(p->label, "ru", sizeof p->label - 1);
+    strncpy(p->plate, "A123BC77", sizeof p->plate - 1);
+}
+
+int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, long long at_ms,
+                  hal_det_result_t *out)
+{
+    (void)codec, (void)si, (void)at_ms;
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (ch < 0 || ch >= CH_MAX || !key || !key->key || !(fake_kinds() & HAL_DET_PLATE)) return -1;
+    struct timespec d = { 0, (long)PLATE_US * 1000 };
+    nanosleep(&d, NULL);
+    fake_plate(out);
+    pthread_mutex_lock(&g_lock);
+    g_busy_us += PLATE_US;
+    pthread_mutex_unlock(&g_lock);
+    out->engine_us = PLATE_US;
+    return 0;
+}
+
+void hal_det_plate_close(void) {}
 
 int hal_det_send(int ch, const vg_au_t *au)
 {
@@ -117,7 +168,10 @@ void hal_det_close(int ch)
 {
     if (ch < 0 || ch >= CH_MAX) return;
     pthread_mutex_lock(&g_lock);
+    unsigned pw = g_ch[ch].pf_w, ph = g_ch[ch].pf_h;
     memset(&g_ch[ch], 0, sizeof g_ch[ch]);
+    g_ch[ch].pf_w = pw;
+    g_ch[ch].pf_h = ph;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -139,6 +193,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     g_ch[ch].aus_looked = g_ch[ch].aus;
     long long since = now_ms() - g_ch[ch].first_ms;
     g_ch[ch].face = 0;
+    /* its looks are of another stream than its main one: plates from keyframes */
+    int by_key = g_ch[ch].pf_w && (g_ch[ch].w != g_ch[ch].pf_w || g_ch[ch].h != g_ch[ch].pf_h);
     pthread_mutex_unlock(&g_lock);
     struct timespec d = { 0, (long)LOOK_US * 1000 };
     nanosleep(&d, NULL);
@@ -155,12 +211,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     static const char *const label[] = { "person", "car", "dog" };
     if (since % 6000 < 3000 && min_score <= 80 && (kinds & fk & HAL_DET_PLATE)) {
         /* a camera read for plates: one read while it is on */
-        hal_det_obj_t *p = &out->obj[out->n++];
-        p->kind = HAL_DET_PLATE;
-        p->score = 93;
-        p->x = 0.45f, p->y = 0.7f, p->w = 0.08f, p->h = 0.03f;
-        strncpy(p->label, "ru", sizeof p->label - 1);
-        strncpy(p->plate, "A123BC77", sizeof p->plate - 1);
+        if (by_key) out->want_key = 1;
+        else fake_plate(out);
     }
     if (k && (k != HAL_DET_PERSON || (kinds & HAL_DET_PERSON))) {
         hal_det_obj_t *o = &out->obj[out->n++];

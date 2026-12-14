@@ -169,6 +169,7 @@ add_library(vigil_core STATIC
   src/core/yunet.c
   src/core/recdet.c
   src/core/recdet_cfg.c
+  src/core/recdet_key.c
   src/core/plate_majestic.c
   src/core/plate_onvif.c
   src/core/onvif_events.c
