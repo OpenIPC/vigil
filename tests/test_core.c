@@ -1307,18 +1307,19 @@ static void test_mem_budget(void)
     const size_t M = 1u << 20;
     mem_budget_t b;
     mem_budget_for(0, &b);              /* not known: the most, the values before */
-    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
-              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, unknown RAM: the most");
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.pre_gops == 32 * M && b.queue == 24 * M &&
+              b.queue_start == 64 * M && b.netip_rings == 6 * M && b.netip_ai == 24 * M,
+          "mem budget, unknown RAM: the most");
     /* an NT98321 (mem=0x8200000: MemTotal 123792 kB) */
     unsigned long long nt321 = 123792ull << 10;
     mem_budget_for(nt321, &b);
-    CHECK(b.gop == nt321 / 16 && b.pre == nt321 / 16 && b.queue == nt321 / 8 && b.queue_start == nt321 / 8 &&
+    CHECK(b.gop == nt321 / 16 && b.pre == nt321 / 16 && b.pre_gops == nt321 / 8 && b.queue == nt321 / 8 && b.queue_start == nt321 / 8 &&
               b.netip_rings == nt321 / 32 && b.netip_ai == nt321 / 16,
           "mem budget, 121 MiB: shares (gop %zu pre %zu queue %zu)", b.gop, b.pre, b.queue);
     CHECK(b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai < 42 * M, "mem budget, 121 MiB: %zu at most",
           b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai);
     mem_budget_for(32ull * M, &b);      /* a small board: the floors */
-    CHECK(b.gop == 4 * M && b.pre == 4 * M && b.queue == 4 * M && b.queue_start == 4 * M &&
+    CHECK(b.gop == 4 * M && b.pre == 4 * M && b.pre_gops == 4 * M && b.queue == 4 * M && b.queue_start == 4 * M &&
               b.netip_rings == 5 * M / 4 && b.netip_ai == 4 * M, "mem budget, 32 MiB: the floors");
     mem_budget_for(512ull * M, &b);     /* 512 MiB: every one at its most */
     CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&

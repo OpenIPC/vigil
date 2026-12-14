@@ -1217,9 +1217,9 @@ int main(int argc, char **argv)
     if (sys_mem_read(&mem) < 0) vg_log("memory: MemTotal not read; the buffers' budgets at their most");
     mem_budget_set(mem.total);
     const mem_budget_t *mb = mem_budget();
-    vg_log("memory: %llu MiB; budgets: GOP caches %zu KiB, pre-record %zu KiB, a recording queue %zu KiB "
-           "(%zu before its rate), NETIP server queues %zu KiB and AI pictures %zu KiB",
-           mem.total >> 20, mb->gop >> 10, mb->pre >> 10, mb->queue >> 10, mb->queue_start >> 10,
+    vg_log("memory: %llu MiB; budgets: GOP caches %zu KiB, pre-record %zu KiB (up to %zu for a GOP a camera), "
+           "a recording queue %zu KiB (%zu before its rate), NETIP server queues %zu KiB and AI pictures %zu KiB",
+           mem.total >> 20, mb->gop >> 10, mb->pre >> 10, mb->pre_gops >> 10, mb->queue >> 10, mb->queue_start >> 10,
            mb->netip_rings >> 10, mb->netip_ai >> 10);
 
     tell_mode(cfg);

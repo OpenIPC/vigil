@@ -7,11 +7,28 @@
 #include "rec_pre.h"
 #include "rec_store.h"
 
-void rec_pre_init(rec_pre_t *p, unsigned pre_s, size_t budget)
+void rec_pre_init(rec_pre_t *p, unsigned pre_s, size_t budget, size_t most)
 {
     memset(p, 0, sizeof *p);
-    p->budget = budget;
+    p->budget = p->base = budget;
+    p->most = most > budget ? most : budget;
     rec_pre_set(p, pre_s);
+}
+
+/* The budget: the base, or what the streams that wait need to keep their
+ * current GOP each when that is more (bounded by `most`). Run when a
+ * measurement or the set of waiting streams changes (a keyframe, a
+ * flush, a drop), not at every AU. */
+static void relimit(rec_pre_t *p)
+{
+    size_t need = 0;
+    if (p->most > p->base)
+        for (int c = 0; c < REC_CAMS; ++c)
+            for (int k = 0; k < REC_STREAMS; ++k) {
+                const rec_pre_stream_t *s = &p->s[c][k];
+                if (s->head && !s->live) need += s->gop + s->gop / 8 + s->keyb;    /* GOPs vary */
+            }
+    p->budget = need < p->base ? p->base : need > p->most ? p->most : need;
 }
 
 void rec_pre_set(rec_pre_t *p, unsigned pre_s)
@@ -122,6 +139,8 @@ static void forget(rec_pre_t *p, rec_pre_stream_t *s)
     s->head = s->tail = NULL;
     s->bytes = 0;
     s->nkey = 0;
+    s->run = 0;
+    s->seen = 0;
 }
 
 void rec_pre_drop(rec_pre_t *p, int cam, int stream)
@@ -131,6 +150,9 @@ void rec_pre_drop(rec_pre_t *p, int cam, int stream)
     forget(p, s);
     s->live = 0;
     s->hole = 0;
+    /* a reconnect, another camera: its GOPs are measured again */
+    s->gop = s->keyb = 0;
+    relimit(p);
 }
 
 int rec_pre_tail(const rec_pre_t *p, int cam, int stream)
@@ -171,6 +193,10 @@ static void fit(rec_pre_t *p, uint64_t now_us)
         if (big) {
             pop_gop(p, big);
         } else {
+            /* Its GOP is at least what it had of it: what the budget
+             * makes room for from its next keyframe on (a GOP never
+             * kept whole would never be measured). */
+            if (any->seen && any->run > any->gop) any->gop = any->run;
             forget(p, any);
             any->hole = 1;
         }
@@ -200,6 +226,7 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
         s->tail = it;
         size_t n = rec_item_size(it);
         s->bytes += n;
+        s->run += n;
         p->used += n;
         fit(p, it->au.wall_us);
         if (p->used > p->peak) p->peak = p->used;
@@ -233,7 +260,13 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
     if (it->au.key) {
         if (s->nkey == REC_PRE_KEYS) pop_gop(p, s);
         s->key[s->nkey++] = it;
+        if (s->seen) s->gop = s->run;
+        s->run = 0;
+        s->seen = 1;
+        s->keyb = n;
+        relimit(p);
     }
+    s->run += n;
     /* The newest keyframe at least pre_s old and what follows it: pre_s
      * to pre_s plus a GOP before the next AU, whenever it comes. */
     uint64_t keep = (uint64_t)p->pre_ms * 1000;
@@ -265,6 +298,9 @@ void rec_pre_flush(rec_pre_t *p, int cam, int stream, size_t max_bytes, rec_list
     }
     s->hole = 0;
     s->live = 1;
+    s->run = 0;
+    s->seen = 0;
+    relimit(p);
 }
 
 uint64_t rec_pre_span_us(const rec_pre_t *p, int cam, int stream)

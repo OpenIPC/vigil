@@ -1982,7 +1982,7 @@ static void pre_keep(rec_pre_t *p, int cam, const clip_t *c, int i, uint64_t t, 
 static void test_pre_buffer(void)
 {
     rec_pre_t p;
-    rec_pre_init(&p, 5, 64u << 20);
+    rec_pre_init(&p, 5, 64u << 20, 0);
     rec_list_t out = { 0 };
     uint64_t t = T0;
     int ok_start = 1, ok_cover = 1, before_key = 0;
@@ -2031,7 +2031,7 @@ static void test_pre_buffer(void)
         static const vg_audio_info_t ai = { .codec = VG_AUDIO_PCMA, .rate = 8000, .channels = 1 };
         static const uint8_t pcm[160];
         rec_pre_t q;
-        rec_pre_init(&q, 2, 64u << 20);
+        rec_pre_init(&q, 2, 64u << 20, 0);
         rec_list_t o = { 0 };
         uint64_t u = T0;
         int na = 0;
@@ -2074,7 +2074,7 @@ static void test_pre_buffer(void)
     /* The cap: two small streams (~50 KiB/s) and two big ones (~500
      * KiB/s) want ~6.6 MiB; 4 MiB are there. The big ones are shortened,
      * the small ones keep their 5 s, all from a keyframe. */
-    rec_pre_init(&p, 5, 4u << 20);
+    rec_pre_init(&p, 5, 4u << 20, 0);
     int over = 0;
     t = T0;
     for (int i = 0; i < 20 * 25; ++i, t += FRAME) {
@@ -2091,7 +2091,7 @@ static void test_pre_buffer(void)
           "cap: within it (%d), the busiest shortened (%.2f s), the others whole (%.2f s)", over, big, small);
     /* So small that not even the current GOPs fit: whole buffers go. */
     rec_pre_free(&p);
-    rec_pre_init(&p, 5, 300u << 10);
+    rec_pre_init(&p, 5, 300u << 10, 0);
     over = 0;
     for (int i = 0; i < 10 * 25; ++i, t += FRAME) {
         for (int cam = 0; cam < 4; ++cam) pre_keep(&p, cam, &g_h264, i, t, 20000, &out);
@@ -2101,6 +2101,43 @@ static void test_pre_buffer(void)
     for (int cam = 0; cam < 4; ++cam) heads &= !p.s[cam][0].head || p.s[cam][0].head->au.key;
     CHECK(!over && heads && !out.head, "cap below a GOP each: within it, what is kept starts at a keyframe");
     rec_pre_free(&p);
+
+    /* Eight ~8 Mbit/s streams of 1 s GOPs (about 1 MiB each): a 4 MiB
+     * share cannot hold their current GOPs, and whole buffers would go
+     * (an event clip would start at the next keyframe). Raised for a GOP
+     * a camera, up to 16 MiB, each keeps its current GOP at every
+     * moment, within the raised budget and never past the most. */
+    for (int raise = 0; raise < 2; ++raise) {
+        rec_pre_init(&p, 5, 4u << 20, raise ? 16u << 20 : 0);
+        int lost = 0, within = 1;
+        size_t top = 0;
+        for (int i = 0; i < 12 * 25; ++i, t += FRAME) {
+            for (int cam = 0; cam < 8; ++cam) {
+                pre_keep(&p, cam, &g_h264, i, t, 40000, &out);
+                if (i >= 3 * 25) lost += !p.s[cam][0].head || !p.s[cam][0].head->au.key;
+            }
+            within &= p.used <= p.budget && p.budget <= (raise ? 16u << 20 : 4u << 20);
+            if (p.budget > top) top = p.budget;
+        }
+        printf("pre-buffer, 8 x 1 MiB GOPs in 4 MiB%s: budget up to %zu KiB, %d moments a camera held nothing\n",
+               raise ? " raised up to 16" : "", top >> 10, lost);
+        if (raise)
+            CHECK(within && !lost && top > 8u << 20 && top < 10u << 20 && !out.head,
+                  "raised for a GOP a camera: each keeps its current GOP (%d lost, budget %zu KiB)", lost, top >> 10);
+        else
+            CHECK(within && lost > 0, "not raised: whole buffers go (%d)", lost);
+        rec_pre_free(&p);
+    }
+    /* The most bounds it: 2 MiB for the same eight. */
+    rec_pre_init(&p, 5, 1u << 20, 2u << 20);
+    int within = 1;
+    for (int i = 0; i < 6 * 25; ++i, t += FRAME) {
+        for (int cam = 0; cam < 8; ++cam) pre_keep(&p, cam, &g_h264, i, t, 40000, &out);
+        within &= p.used <= p.budget && p.budget <= 2u << 20;
+    }
+    CHECK(within && p.budget == 2u << 20, "raised no further than the most (%zu KiB)", p.budget >> 10);
+    rec_pre_free(&p);
+    CHECK(p.budget == 1u << 20, "nothing waiting: the base again (%zu KiB)", p.budget >> 10);
 }
 
 /* The post: an event's end, its post_s, a later end extends it, each

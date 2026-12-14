@@ -169,7 +169,7 @@ static void init_once(void)
         t->move_to = -1;
         g.members[i] = &t->pool;
     }
-    rec_pre_init(&g.pre, 0, mem_budget()->pre);
+    rec_pre_init(&g.pre, 0, mem_budget()->pre, mem_budget()->pre_gops);
     rec_pool_init(&g.view);
     g.view.members = g.members;
     g.view.n_members = REC_TARGETS;

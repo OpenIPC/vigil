@@ -29,7 +29,13 @@
  *   recording carries on as one span: two events closer than pre_s plus
  *   the post are one recording. Once anything was let go (trimmed, not
  *   kept), a flush begins with a break (REC_ITEM_BREAK: a gap, a new span).
- * - Memory: every stream's pre-buffer together within `budget`. Over it,
+ * - Memory: every stream's pre-buffer together within `budget`: the
+ *   share it was given (`base`), raised to what the waiting streams need
+ *   to keep their current GOP each (a GOP measured, the bytes between two
+ *   keyframes, an eighth more for the next one being larger, plus a
+ *   keyframe: the most a stream holds the moment its
+ *   next GOP begins), but never past `most`. Eight 4 Mbit/s cameras of
+ *   2 s GOPs need some 9 MiB, more than a 128 MB board's share. Over it,
  *   the stream holding the most gives up its oldest GOP (then the next
  *   biggest...), so the cameras with the highest bitrate get less than
  *   pre_s first; said once in the log, and again only after the buffers
@@ -78,18 +84,25 @@ typedef struct {
     unsigned    nkey;
     int         live;                   /* the last AU was recorded: its GOP goes on to its end */
     int         hole;                   /* an AU since the last recorded one was let go */
+    /* its GOPs measured: the bytes kept since the last keyframe, the last
+     * whole GOP's, the last keyframe's */
+    size_t      run, gop, keyb;
+    int         seen;                   /* run began at a keyframe */
 } rec_pre_stream_t;
 
 typedef struct {
     rec_pre_stream_t s[REC_CAMS][REC_STREAMS];
-    size_t   used, budget, peak;
+    size_t   used, budget, peak;        /* budget: base raised to the GOPs' need, at most `most` */
+    size_t   base, most;
     unsigned pre_ms;
     int      over_told;
     uint64_t under_since;               /* within 3/4 of the budget since (AU time) */
     uint64_t trimmed;                   /* GOPs given up for the budget */
 } rec_pre_t;
 
-void rec_pre_init(rec_pre_t *p, unsigned pre_s, size_t budget);
+/* `budget`: the buffers' share; `most`: how far the waiting streams'
+ * current GOPs may raise it (below `budget`: not at all). */
+void rec_pre_init(rec_pre_t *p, unsigned pre_s, size_t budget, size_t most);
 /* Forget every stream's pre-buffer. */
 void rec_pre_free(rec_pre_t *p);
 /* A new pre_s (0: off; at most REC_PRE_MAX_S): applies at each stream's

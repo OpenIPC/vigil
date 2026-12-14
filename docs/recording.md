@@ -1248,7 +1248,11 @@ and alarm rows together, as it was. The recording reaches back
   caches' (also 1/16, 24 MiB at most): a decoder's GOP (a live
   view's switch) and a buffer never take each other's room. Four 4 Mbit/s
   main streams with 2 s GOPs need about 14 MiB for 5 s; sixteen would need
-  56 MiB. Over the cap the stream holding the most gives up its oldest GOP
+  56 MiB. The budget rises, up to 1/8 of the RAM and 32 MiB, to what the
+  waiting streams need to keep their current GOP each (each one's last
+  GOP measured between its keyframes, plus a keyframe): a 128 MB board's
+  7.5 MiB would otherwise cost eight such cameras the start of their
+  event clips. Over the cap the stream holding the most gives up its oldest GOP
   (then the next biggest...), so the busiest cameras get less than
   `pre_s` first (sixteen such cameras keep about two seconds); said once
   in the log (`rec: the pre-record buffers are over their ...`), again

@@ -9,13 +9,15 @@
  *
  *   GOP caches, all together        1/16   at least 4 MiB, at most 24 MiB
  *   pre-record buffers, together    1/16   4 .. 16 MiB
+ *     raised for a GOP a camera     1/8    4 .. 32 MiB
  *   a recording target's queue      1/8    4 .. 24 MiB
  *     before its rate is known      1/8    4 .. 64 MiB
  *   NETIP server: stream queues     1/32   1.25 .. 6 MiB
  *     AI pictures waiting           1/16   4 .. 24 MiB
  *
  * So a 128 MB board (about 121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8
- * and 7.5 MiB, about 41 MiB at the most where it had 94 to 134; a board
+ * and 7.5 MiB, about 41 MiB at the most where it had 94 to 134 (the
+ * pre-record up to 15 MiB while its waiting cameras' GOPs need it); a board
  * with 512 MiB or more for Linux gets the old values (with 384, all but
  * the queue before its rate is known: 48 of 64 MiB). The platform says
  * nothing here: main reads MemTotal (src/sys) and sets it once at start,
@@ -29,6 +31,7 @@
 typedef struct {
     size_t gop;                         /* gop_cache.h: all caches together */
     size_t pre;                         /* rec_pre.h: all pre-buffers together */
+    size_t pre_gops;                    /* ... raised to the cameras' current GOPs, at most */
     size_t queue;                       /* rec_store.h: a target's queue, at most */
     size_t queue_start;                 /* ... before its rate is known */
     size_t netip_rings;                 /* netip_srv.c: every stream's queue together */

@@ -682,6 +682,7 @@ and sets them once, before any camera or server starts, and logs them:
 |---|---|---|---|
 | GOP caches, all together (`gop_cache.h`) | 1/16 | 4 MiB | 24 MiB |
 | pre-record buffers, all together (`rec_pre.h`) | 1/16 | 4 MiB | 16 MiB |
+| the same, raised to keep each waiting camera's current GOP | 1/8 | 4 MiB | 32 MiB |
 | a recording target's queue (`rec_store.h`; ~10 s of what comes in) | 1/8 | 4 MiB | 24 MiB |
 | the same before its rate is known (a MiB a stream routed to it) | 1/8 | 4 MiB | 64 MiB |
 | the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
@@ -693,7 +694,9 @@ NT98321 (121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8 and 7.5 MiB: about
 41 MiB at the most, where the fixed values added up to 94 to 134 MiB, more
 than its Linux has. What a smaller budget costs: a switch to a camera
 whose GOP did not fit waits for its next keyframe, the busiest cameras
-keep less than `pre_s` before an event, and a disk that stalls makes the
+keep less than `pre_s` before an event (but each its current GOP, measured
+between its keyframes, while the raised share holds them all: eight
+4 Mbit/s cameras of 2 s GOPs need some 9 MiB), and a disk that stalls makes the
 streams drop to their next keyframe sooner.
 
 ## Threads
