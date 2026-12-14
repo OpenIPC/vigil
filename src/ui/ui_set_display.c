@@ -357,9 +357,10 @@ static int out_save(void *st)
          * saved at once, and the output stays as it is until then */
         char key[24];
         snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
+        if (g_keep.autom) snprintf(key, sizeof key, "auto");    /* Auto stays Auto */
         const char *k = "output", *v = key;
         if (save_fields("display", &k, &v, 1) == 0)
-            ui_toast(UI_TOAST_OK, "Resolution %s saved: in force after a reboot", t);
+            ui_toast(UI_TOAST_OK, "Resolution %s%s saved: in force after a reboot", g_keep.autom ? "auto, " : "", t);
         out_load(o);
         return 0;
     }

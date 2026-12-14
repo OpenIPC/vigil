@@ -8462,6 +8462,21 @@ static void test_display_pages(void)
               !strcmp(c.display.output, "1280x1024@60") && lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 4,
           "1280x1024 at the next start: saved at once (%s), 1920x1080 still in use", c.display.output);
 
+    /* Auto that resolves to such a mode: saved as auto, not as the mode. */
+    g_pref = (vg_mode_t){ 1280, 1024, 60 };
+    click_text("OSD");
+    run(100);
+    click_text("Output");
+    run(100);
+    sets = g_mode_sets;
+    dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!ui_popup_is_open() && g_mode_sets == sets + 1 && g_mode.w == 1920 && !strcmp(c.display.output, "auto") &&
+              lv_dropdown_get_selected(nth_of(&lv_dropdown_class, 0)) == 0,
+          "Auto at 1280x1024, taken at the next start: saved as auto (%s), the list on Auto", c.display.output);
+
     /* Back as the rest of the tests expect it: 1280x720, no monitor mode. */
     g_pref = (vg_mode_t){ 0, 0, 0 };
     dd_pick(nth_of(&lv_dropdown_class, 0), 1);
