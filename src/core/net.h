@@ -31,6 +31,7 @@ typedef struct {
      * of the message that starts at p (header and body), from its first
      * `have` bytes; 0 while that is not known yet. */
     size_t (*msg_len)(const uint8_t *p, size_t have);
+    int      full;                  /* the last read filled the buffer: grow it */
 } net_rx_t;
 
 static inline const uint8_t *net_rx_data(const net_rx_t *rx) { return rx->buf + rx->off; }

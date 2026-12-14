@@ -1394,8 +1394,9 @@ static void test_net_rx(void)
 {
     int sv[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "net_rx: socketpair");
-    /* sizes around the buffer's first size (32 KiB) and well past it */
-    static const size_t sizes[] = { 0, 1, 7, 1000, 32764, 32765, 40000, 200000, 3, 65536 };
+    /* sizes around the buffer's first size (4 KiB), its bulk size (32
+     * KiB) and well past it */
+    static const size_t sizes[] = { 0, 1, 7, 1000, 4092, 4093, 32764, 32765, 40000, 200000, 3, 65536 };
     size_t n = sizeof sizes / sizeof sizes[0], total = 0;
     for (size_t i = 0; i < n; ++i) total += 4 + sizes[i];
     uint8_t *all = malloc(total), *p = all;
@@ -1427,6 +1428,35 @@ static void test_net_rx(void)
     net_rx_free(&rx);
     close(sv[0]);
     free(all);
+
+    /* A control connection's small messages keep the first, small buffer;
+     * a stream of them faster than they are read grows it to the bulk
+     * size, no further. */
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "net_rx: socketpair");
+    uint8_t msg[104] = { 0, 0, 0, 100 };
+    memset(msg + 4, 0, 100);
+    net_rx_t small = { 0 };
+    next = 0, bad = 0;
+    for (int i = 0; i < 50 && !bad; ++i) {
+        memset(msg + 4, i, 100);
+        CHECK(write(sv[1], msg, sizeof msg) == (ssize_t)sizeof msg, "net_rx: write");
+        while (net_rx_fill(&small, sv[0], need, MSG_DONTWAIT) > 0)
+            if (rx_parse(&small, &next, &need) < 0) bad = 1;
+    }
+    CHECK(!bad && next == 50 && small.cap == 4096, "net_rx: small messages, a small buffer (%zu)", small.cap);
+    uint8_t *burst = malloc(400 * sizeof msg);
+    for (int i = 0; i < 400; ++i) {
+        memcpy(burst + i * sizeof msg, msg, 4);
+        memset(burst + i * sizeof msg + 4, 50 + i, 100);
+    }
+    CHECK(write(sv[1], burst, 400 * sizeof msg) == (ssize_t)(400 * sizeof msg), "net_rx: a burst");
+    while (net_rx_fill(&small, sv[0], need, MSG_DONTWAIT) > 0)
+        if (rx_parse(&small, &next, &need) < 0) bad = 1;
+    CHECK(!bad && next == 450 && small.cap == 32u << 10, "net_rx: a burst grows it to 32 KiB (%zu)", small.cap);
+    net_rx_free(&small);
+    free(burst);
+    close(sv[0]);
+    close(sv[1]);
 }
 
 /* ---- GOP cache ------------------------------------------------------------- */

@@ -121,9 +121,13 @@ int net_listen_check(const char *listen, char *err, size_t errcap)
     return -1;
 }
 
-/* The smallest buffer: a recv a wake-up takes what 20-odd full-size
- * segments hold; a longer message grows it to that message. */
-#define RX_MIN   (32u << 10)
+/* The first buffer is small: a control connection (Dahua's events and
+ * calls, PTZ) never needs more, and a recorder holds a few per camera. A
+ * read that fills it says more is waiting: it doubles, up to RX_BULK,
+ * where one recv a wake-up takes what 20-odd full-size segments hold. A
+ * longer message grows it to that message. */
+#define RX_FIRST (4u << 10)
+#define RX_BULK  (32u << 10)
 /* How long a burst gets to arrive. Measured on an NT98321 (kernel 4.9,
  * where SO_RCVLOWAT still wakes the thread for every segment): each
  * camera thread woke 100 to 500 times a second, once per segment. 5 ms
@@ -152,6 +156,9 @@ ssize_t net_rx_fill(net_rx_t *rx, int fd, size_t need, int flags)
 {
     size_t have = rx->end - rx->off;
     if (need < have + 1) need = have + 1;
+    if (!rx->cap && need < RX_FIRST) need = RX_FIRST;
+    if (rx->full && rx->cap < RX_BULK && need < rx->cap * 2) need = rx->cap * 2 < RX_BULK ? rx->cap * 2 : RX_BULK;
+    rx->full = 0;
     if (rx->off + need > rx->cap) {
         /* Rarely: only a message's head is left at the end. */
         if (rx->off) {
@@ -160,14 +167,14 @@ ssize_t net_rx_fill(net_rx_t *rx, int fd, size_t need, int flags)
             rx->end = have;
         }
         if (need > rx->cap) {
-            size_t cap = need < RX_MIN ? RX_MIN : need;
-            uint8_t *b = realloc(rx->buf, cap);
+            uint8_t *b = realloc(rx->buf, need);
             if (!b) return -3;
             rx->buf = b;
-            rx->cap = cap;
+            rx->cap = need;
         }
     }
     ssize_t r = rx_read(rx, fd, flags);
+    if (r > 0 && rx->end == rx->cap) rx->full = 1;
     if (r <= 0 || !rx->msg_len || (flags & MSG_DONTWAIT) || rx->end == rx->cap) return r;
     size_t whole = rx->msg_len(rx->buf + rx->off, rx->end - rx->off);
     if (whole && rx->end - rx->off >= whole) return r;
@@ -178,6 +185,7 @@ ssize_t net_rx_fill(net_rx_t *rx, int fd, size_t need, int flags)
         net_rx_settle();
         more = rx_read(rx, fd, MSG_DONTWAIT);
     }
+    if (more > 0 && rx->end == rx->cap) rx->full = 1;
     /* a close or an error is the next call's to say */
     return more > 0 ? r + more : r;
 }
