@@ -50,8 +50,11 @@ endif()
 # toolchain for them is configured -mfpu=vfpv3, so nothing uses NEON.
 # -mfpu=neon keeps the hard-float ABI (the same registers), so it links
 # with the firmware's libraries. Only a 32-bit hard-float toolchain that
-# lacks NEON gets it (NA51103 is a Cortex-A53, NEON in every mode).
-if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+# lacks NEON gets it (NA51103 is a Cortex-A53, NEON in every mode). The
+# processor's name is "arm" from cross.cmake but "armv7l" from
+# Buildroot's toolchain file (the firmware's build), so any arm*; the
+# test program is the real guard.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
   include(CheckCSourceCompiles)
   check_c_source_compiles("
 #if !defined(__ARM_PCS_VFP) || defined(__ARM_NEON)
