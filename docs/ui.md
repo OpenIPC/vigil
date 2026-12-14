@@ -144,6 +144,33 @@ as if live, and the tile says why until the next picture comes:
 | `live`, but no decoder free | No decoder |
 | `empty`: no camera in this slot | a small "+" |
 
+An **analog input** (`protocol: capture`, CAM1..) never connects: a
+camera's signal is on it or not, as its decoder chip says
+(`hal_cap_status`, read about once a second, the status' `signal`). With
+a signal the tile says nothing over the picture, whatever its encoder does
+(the capture starting, "waiting for video", "no video for 5 s"); without
+one it says **No video**. Where the platform cannot tell (no chip status),
+the picture arriving says: live, nothing; otherwise No video. Disabled and
+an error ("no capture input") are said as for any channel.
+
+When an input's signal comes (a camera turned on or plugged in), its
+format changes, or the channel starts with a signal already there, the
+middle of its tile names the format for 3 s, white and outlined like the
+name: the picture's class as the Mode's table names it, then the kind of
+signal as the name's plate says it, `1080P (AHD)`, `720P (TVI)`,
+`960H (CVBS)`, `5MP (AHD)` (the rate and PAL/NTSC left out: the class and
+the kind are what tell one camera from another, and the label stays short
+in a small tile). It goes at once rather than fading (a translucent text
+over a colour-keyed hole would show the key), at once too if the signal
+goes, and gives way to any state the middle has to say. The core gives
+each such moment a number (`channel_status_t.signal_seq`); the live view
+watches every channel's, so a camera plugged in while its tile is on
+another page is not named later when that page comes up.
+
+![An analog input without a signal](../tests/ui/live_analog_no_signal.png)
+![A camera plugged in: its format a moment](../tests/ui/live_analog_format.png)
+![Another format](../tests/ui/live_analog_format_change.png)
+
 The **"+"** of an empty slot, a 36-pixel disc with "Add camera" under it
 while it is hovered or its tile has the keyboard (a click, or Enter on its
 tile) opens the Channels page as the context menu's Channels opens it
@@ -891,6 +918,22 @@ the video in the part cut off is deleted.
 
 ![Storage, Disk Manager: a long model cut short in its column](../tests/ui/storage_disks_video.png)
 
+A disk set to Record whose pool another recorder made (moved from another
+box: docs/recording.md, "Owner lock") is mounted for playback only. Its
+row's state is *playback only*, and a line under it says **Another
+recorder's disk (*its host name*): its recordings are played back,
+nothing is recorded onto it.** with **Take over**. Take over asks first,
+with a red button and Cancel focused: the recordings already on it stay
+and can still be played; from now on this recorder records onto it, and
+when the disk is full the oldest recordings, the other recorder's
+included, are overwritten. Confirmed, the store takes it over off the
+UI's thread (the API's `POST /api/v1/record/takeover?target=`), and the
+row is an ordinary one a moment later.
+
+![Storage, Disk Manager: a disk from another recorder, played back, not recorded onto](../tests/ui/storage_disks_foreign.png)
+
+![Storage, Disk Manager: Take over asked first](../tests/ui/storage_disks_takeover.png)
+
 ![Storage, Disk Manager: a USB stick recorded onto, pulled out](../tests/ui/storage_disks_offline.png)
 
 ![Storage, Disk Quota: two quotas](../tests/ui/storage_quota.png)
@@ -979,7 +1022,12 @@ pointer) is drawn inside what the margins leave, black around it, while
 the screen keeps its 1280x720 coordinates (mouse, layout, the zero
 channel's picture, which stays the whole screen). A slider is put in force
 while it is dragged and saved when it is let go (from the keyboard, at each
-step). **Volume**, in the Output section, a slider 0..100 for HDMI and
+step). **TV out (CVBS)**, on a board with a composite output
+(`hal_caps()->tv_out`): *Standard* Off, PAL (the default) or NTSC
+(`display.tv_standard`), and a *Margin* slider 0..10 % (`display.tv_margin`):
+the TV shows the HDMI/VGA picture, menus and all, scaled to 720x576 or
+720x480, the margin black round it; both in force at once and saved as
+they change. **Volume**, in the Output section, a slider 0..100 for HDMI and
 the line out at once (`display.hdmi_volume`; 0 is silent; a
 `display.hdmi_mute` set before shows as 0 and is cleared by a change).
 *OSD*: everything drawn over the video, on one page that scrolls,
@@ -1038,12 +1086,19 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 ![Operation, Mode: a hybrid DVR's table](../tests/ui/operation_mode_dvr.png)
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
-The Channels page lists an analog input as "Local input k" with the
-picture's size while it is live ("Local input 2, 1280x720"), or "no
-signal" while the board's decoder chip reports video loss on the input
-(`hal_cap_status`, read about once a second; the channel's status is then
-no video, and its live tile says so); its address cannot be edited or
-deleted there: the Mode owns it.
+The Channels page lists an analog input by the format its decoder chip
+detects while a camera's signal is on it ("1080P (AHD)"; the picture's
+size, "1280x720", where the chip does not say), "No signal" while the
+chip reports video loss on the input, or "Analog input" before the chip
+has said (the input is the row's CAM, in the board's BNC order) (`hal_cap_status`, read about once a second; the channel's status is
+then no video, and its live tile says so), kept up to date while the page
+is open; its address cannot be edited or deleted there: the Mode owns it.
+Its State, like the live tile's, follows the signal and never says
+Connecting: Live with a signal (even before its encoder's first frame), No
+video without one (`ui_chan_signal_status`, the same rule for the live
+view, Channels, Bitrate and Channel info).
+
+![Channels: CAM2 an analog input with a signal](../tests/ui/channels_analog.png)
 
 *Maintenance* (`ui_system.c`): the scheduled reboot and the hardware
 watchdog ([management.md](management.md#maintenance-scheduled-reboot-and-watchdog)):
@@ -1092,7 +1147,12 @@ has no P2P service).
 resolution, its state (Connected, Connecting, Offline, the error), and
 what its streams bring in together (the core's 2 s average, refreshed
 every 2 s), with the Total under the table, and Channel info (each
-channel's stream, codec, FPS, recording and events).
+channel's stream, codec, FPS, recording and events). An analog input's
+state there follows its signal as on its tile (Connected or Live with
+one, No video without, never Connecting), and Channel info's Resolution
+is the format its chip detects ("1080P (AHD)").
+
+![Channel info: CAM2 an analog input, its format](../tests/ui/channel_info_analog.png)
 
 ![Operation, Bitrate](../tests/ui/operation_bitrate.png)
 
@@ -1297,11 +1357,13 @@ panel and taller rows, had 960x548).
     Event, with the kinds of the events in it); the one playing is
     marked; a click plays one from its start. The first 288 of a day.
   - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
-    **Sub** (the button says what Auto plays: "Auto (sub)"). Auto is the
-    sub-stream where that day has it recorded (`record_sub`) when two to
-    four cameras play (as small live tiles show it) or at 8x and faster
-    (every picture of a sub-stream is what a decoder can keep up with, and
-    a quarter of the reading), else the main one.
+    **Sub** (the button says what Auto plays now: "Auto (sub)"). With two
+    to four cameras playing (as small live tiles show the sub-stream),
+    Auto is the sub-stream where it has video at the clock (`record_sub`)
+    and the main stream where only that has, per time, not per day
+    (docs/recording.md "Auto"): a seek, a start and playing on from one
+    into the other alike, the track drawing both streams' spans; with
+    one camera the main one. The speed never changes the stream.
   - **Events**: a list with a box per kind in its colour, and **All**
     (the default): what the tracks draw, and what Previous and Next stop
     at.
@@ -1765,10 +1827,11 @@ plate says the kind of signal asked for, cut into it: **AUTO** (the
 default: the input set to whatever its camera sends, followed when
 another camera is plugged in), **AHD**, **CVI**, **TVI** or **CVBS**. A
 click goes on to the next, in that order, and back to AUTO after CVBS;
-each is saved (`cameras[].signal`) and the chip set up again at once. A
-kind the Mode does not carry (CVBS in a 720P or 1080N Mode, an HD one in
-a D1 or 960H Mode) is saved and said so, and the input keeps what it has
-until a Mode carries it. When the toolbar shares the name's line, the name is cut
+each is saved (`cameras[].signal`) and the chip set up again at once.
+Where the board takes each camera at its own picture (NA51068) every
+kind is carried in an HD Mode; elsewhere a kind the Mode does not carry
+(CVBS in a 720P or 1080N Mode, an HD one in a D1 or 960H Mode) is saved
+and said so, and the input keeps what it has until a Mode carries it. When the toolbar shares the name's line, the name is cut
 before the plate goes. It asks for the `cameras` permission.
 ([api.md](api.md#get-put-apiv1channelsnsignal) has what each Mode offers.)
 
@@ -1919,9 +1982,10 @@ restart); a configuration that was saved but whose directory sync failed
 shows the store's warning.
 
 **Secrets.** A password is shown as the API shows it, `***`. Saved back
-so, it keeps the stored password (the store's rule for `***`: the stored
-camera with the same protocol, host, port and user); typing a new one
-replaces it. The camera form shows every field of `cameras[]`; an empty
+so, it keeps the stored password (the store's rule for `***`: the
+channel's own camera, whatever else of it changed, or the camera with the
+same protocol, host, port and user moved from another channel; docs/api.md,
+Camera passwords); typing a new one replaces it, clearing it means none. The camera form shows every field of `cameras[]`; an empty
 `protocol` shows as "-".
 
 Leaving a page with unsaved changes asks first. Removing a camera asks
@@ -2079,9 +2143,10 @@ on its row), filled in from the camera's fields as the model shows them
 
 The channel is the camera's own (greyed: a camera is not moved here). The
 password shows as dots for the stored "***" ("the stored one; clear it to
-type another"): left so, Test and Save use the stored password, but only
-for the camera's own address. With another address the stored password is
-not sent there; Save says "the address changed: type the password again".
+type another"): left so, Test and Save use the camera's stored password,
+whatever else changed (a new address, port, protocol or user: the
+password is not typed again, and goes to the new address); cleared, the
+camera has none.
 Save rewrites the address only when a field of the window changed (an
 ONVIF camera is then asked for its streams again), else only the name;
 every other setting of the camera (enabled, events, ONVIF port and path,

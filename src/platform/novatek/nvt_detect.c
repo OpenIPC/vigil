@@ -72,6 +72,7 @@ typedef struct { uint32_t is_nonblock, time_out_ms, is_isr_trigger, engine, net_
 #define LOOK_US_DEFAULT 15300u                  /* until measured: NT98332, nvtnpu-models yolov8n */
 #define MODEL_NAME      "yolov8n.nvtm"
 #define ARENA_MAX       (64u << 20)
+#define DET_MIN_KB      (24u * 1024u)           /* the shared part (10.3 MB) and a 1080p channel (10.4 MB) */
 #ifndef VIGIL_MODELS_DIR
 #define VIGIL_MODELS_DIR "/usr/share/vigil/models"
 #endif
@@ -94,11 +95,11 @@ static struct {
     int       failed_for_good;      /* tried and refused: no detection until vigild starts again */
     UINTPTR   pa;
     uint8_t  *va;                   /* cached: what the CPU writes (cleaned before a run) */
-    const uint8_t *va_nc;           /* uncached: what the engines wrote, read without invalidating
-                                     * (NA51068's HDAL has no invalidate, both have flush) */
+    const uint8_t *va_nc;           /* uncached: what the engines wrote, where it cannot be invalidated */
     uint32_t  size;                 /* the allocation: arena, then the NUE2 list */
     uint32_t  arena, prog_off, prog_size;
     tensor_t  in, out[6];           /* p0b, p0c, p1b, p1c, p2b, p2c */
+    uint32_t  out_lo, out_hi;       /* the six outputs' span in the arena */
     uint32_t  nue2_off;             /* the NUE2 list, past the arena */
     int       fd;
     unsigned  look_us;
@@ -137,15 +138,19 @@ static int det_possible(void)
     return access("/dev/nvt_ai_module0", R_OK | W_OK) == 0 && stat(p, &st) == 0 && st.st_size > 32;
 }
 
-static int g_reserved = -1;          /* pools_init: the user pool's room for detection was made (1) or not (0) */
+/* pools_init: the user pool's room set aside for detection, KiB (0 none) */
+static unsigned g_reserved_kb;
+/* What the open channels may hold of it at most (chan_bytes), and the
+ * model's, the scaled picture's and the face stage's share. Under g_dlock. */
+static unsigned long long g_chan_used;
 
-void nvt_det_reserved(int yes) { __atomic_store_n(&g_reserved, yes, __ATOMIC_RELAXED); }
+void nvt_det_reserved(unsigned kb) { __atomic_store_n(&g_reserved_kb, kb, __ATOMIC_RELAXED); }
 
 /* Detection can be offered: the engine and the model are there, the
  * memory for it was set aside, and the model did not fail to load. */
 static int det_usable(void)
 {
-    return det_possible() && __atomic_load_n(&g_reserved, __ATOMIC_RELAXED) == 1 &&
+    return det_possible() && __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= DET_MIN_KB &&
            !__atomic_load_n(&g_m.failed_for_good, __ATOMIC_RELAXED);
 }
 
@@ -154,6 +159,36 @@ unsigned nvt_det_reserve_kb(void)
     /* the arena (7.8 MB), the scaled picture, and per channel looked at a
      * bitstream block and two decoded pictures of a D1 / 720p sub-stream */
     return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() : 0;
+}
+
+/* The least room worth detecting in (pools_init gives less memory than
+ * nvt_det_reserve_kb asks where that is all there is: an NT98321's HDAL
+ * memory beside its analog inputs' pools): the shared part and one
+ * channel of a 1080p stream. */
+unsigned nvt_det_min_kb(void) { return det_possible() ? DET_MIN_KB : 0; }
+
+static UINT32 dec_sign(vg_codec_t c);
+
+/* A channel's worst case in the user pool: its bitstream block and three
+ * pictures (the latest, one a look holds, the one being decoded), each as
+ * dec_one sizes it. */
+static unsigned long long chan_bytes(vg_codec_t c, unsigned w, unsigned h)
+{
+    HD_VIDEO_FRAME f;
+    memset(&f, 0, sizeof f);
+    f.sign = dec_sign(c);
+    f.ddr_id = DDR_ID0;
+    f.dim.w = ALIGN_CEIL(w, 64);
+    f.dim.h = ALIGN_CEIL(h, 64);
+    return BS_MAX + 3ull * hd_common_mem_calc_buf_size(&f);
+}
+
+/* The part of the room every look shares: the model (its arena and list),
+ * the scaled picture, the face stage's. */
+static unsigned long long shared_bytes(void)
+{
+    return (unsigned long long)g_m.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
+           ((unsigned long long)nvt_face_reserve_kb() << 10);
 }
 
 /* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
@@ -225,6 +260,12 @@ static int model_load(void)
         !(g_m.in.flags & 4) || (uint64_t)g_m.prog_off + g_m.prog_size > g_m.arena) {
         fprintf(stderr, "novatek: %s: not the 640x384 YOLOv8n this expects\n", path);
         goto out;
+    }
+    g_m.out_lo = g_m.arena, g_m.out_hi = 0;
+    for (int i = 0; i < 6; ++i) {
+        uint32_t end = g_m.out[i].off + g_m.out[i].c * g_m.out[i].h * g_m.out[i].w * g_m.out[i].bytes;
+        if (g_m.out[i].off < g_m.out_lo) g_m.out_lo = g_m.out[i].off;
+        if (end > g_m.out_hi) g_m.out_hi = end;
     }
     g_m.nue2_off = (g_m.arena + 63u) & ~63u;
     g_m.size = (g_m.nue2_off + 512u + 4095u) & ~4095u;
@@ -308,6 +349,20 @@ out:
     return rc;
 }
 
+/* The outputs are read through the cached mapping, invalidated first: an
+ * uncached read is slow on these CPUs (NA51068's Cortex-A9: 0.35 us an
+ * int16, 13 ms for the detector's class maps alone, the YOLO decode 1.1 ms
+ * from cached memory). The arena's lines around them hold nothing the CPU
+ * wrote since its flush, so the span is widened to whole lines. */
+const uint8_t *nvt_engine_out(uint8_t *va, const uint8_t *va_nc, uint32_t lo, uint32_t hi)
+{
+    lo &= ~63u;
+    hi = (hi + 63u) & ~63u;
+    if (va && hi > lo && hd_common_mem_cache_sync(va + lo, hi - lo, HD_COMMON_MEM_DMA_FROM_DEVICE) == HD_OK)
+        return va;
+    return va_nc;
+}
+
 /* One list on engine `eng` from `head`'s program; blocks till its end
  * (nvt_face.h: the face stage runs its networks through it too). */
 int nvt_engine_run(uint32_t eng, uint32_t prog_pa, uint32_t prog_size)
@@ -334,7 +389,10 @@ static uint64_t upd(uint32_t reg, uint32_t val)
 
 /* NUE2: the scaled picture (YUV 4:2:0, Cr first: this platform's YUV420)
  * into the network's input, planar uint8 R, G, B, no mean. The same size
- * in and out: a step of 1 (rate 0, fraction 0). */
+ * in and out: a step of 1 (rate 0, fraction 0). NA51068's NUE2 (the
+ * NT98520 generation) takes the same list: there 0x05C is the mean's input
+ * size, which the DC mean left off does not read, and its output was
+ * checked byte for byte against NA51103's (docs/platforms/novatek.md). */
 static void nue2_list(const HD_VIDEO_FRAME *f)
 {
     uint64_t l[24];
@@ -387,6 +445,7 @@ typedef struct {
     size_t            qbytes;
     int               need_key;     /* something was dropped: nothing before the next keyframe */
     int               busy;         /* the decoder thread decodes one of its access units now */
+    unsigned long long budget;      /* its share of the reserved room (chan_bytes), 0 none */
     /* the latest picture, and whether a look holds it */
     HD_VIDEO_FRAME    pic;
     int               have, held;
@@ -578,6 +637,8 @@ static void det_teardown(int ch)
     if (d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(d->bs_blk);
     d->bs_va = NULL;
     d->bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    g_chan_used -= d->budget;
+    d->budget = 0;
     d->open = 0;
 }
 
@@ -605,6 +666,16 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     }
     dch_t *d = &g_d[ch];
     det_teardown(ch);
+    /* the room pools_init set aside, not the previews' and JPEG's blocks:
+     * a channel past it is not looked at */
+    unsigned long long need = chan_bytes(codec, si->width, si->height);
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    if (shared_bytes() + g_chan_used + need > room) {
+        pthread_mutex_unlock(&g_dlock);
+        fprintf(stderr, "novatek: CH%d detection decoder %ux%u: no room left in the %llu KiB set aside for "
+                        "detection\n", ch + 1, si->width, si->height, room >> 10);
+        return -1;
+    }
     int p = path_take(ch);
     HD_RESULT r = HD_ERR_NOT_AVAIL;
     if (p < 0) goto bad;                /* every path past the display's is in use */
@@ -642,6 +713,8 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     d->bs_pa = d->bs_blk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(d->bs_blk) : 0;
     d->bs_va = d->bs_pa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, d->bs_pa, BS_MAX) : NULL;
     d->open = 1;
+    d->budget = need;
+    g_chan_used += need;
     if (!d->bs_va) {
         det_teardown(ch);
         r = HD_ERR_NOMEM;
@@ -839,9 +912,10 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             nvt_engine_run(ENG_CNN, (uint32_t)g_m.pa + g_m.prog_off, g_m.prog_size) == 0) {
             (void)in_bytes;
             yolo_level_t lv[3];
+            const uint8_t *ov = nvt_engine_out(g_m.va, g_m.va_nc, g_m.out_lo, g_m.out_hi);
             for (int i = 0; i < 3; ++i) {
                 const tensor_t *b = &g_m.out[2 * i], *c = &g_m.out[2 * i + 1];
-                lv[i] = (yolo_level_t){ (const int16_t *)(g_m.va_nc + b->off), (const int16_t *)(g_m.va_nc + c->off),
+                lv[i] = (yolo_level_t){ (const int16_t *)(ov + b->off), (const int16_t *)(ov + c->off),
                                         (int)b->w, (int)b->h, b->scale, c->scale };
             }
             yolo_det_t det[HAL_DET_OBJS];

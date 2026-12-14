@@ -24,7 +24,19 @@ static int of_class(afe_fmt_t f, const char *name)
     return 0;
 }
 
-afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half)
+/* A reduced rate of the family (`rate30` NTSC): below 25 fps, its own
+ * half where the format has both (12.5 for PAL, 15 for NTSC: AHD 1080P's
+ * NRT forms), else any (3M18, 4M15, 5M12.5 are one format for both). 0
+ * not; 2 the family's own half, 1 another reduced rate. */
+static int reduced_rate(const afe_fmt_info_t *i, int rate30)
+{
+    unsigned num = i->fps_num, den = i->fps_den ? i->fps_den : 1;
+    if (num >= 25 * den) return 0;
+    if (rate30 ? num == 15 * den : 2 * num == 25 * den) return 2;
+    return 1;
+}
+
+static afe_fmt_t fmt_for(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half, int reduced)
 {
     static const int order[] = { AFE_SIG_AHD, AFE_SIG_TVI, AFE_SIG_CVI, AFE_SIG_CVBS };
     if (half) *half = 0;
@@ -32,17 +44,43 @@ afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int 
     for (int k = -1; k < (int)(sizeof order / sizeof order[0]); ++k) {
         int want = k < 0 ? signal : order[k];
         if (want == AFE_SIG_NONE) continue;
+        afe_fmt_t best = AFE_FMT_NONE;
+        int best_q = 0, best_half = 0;
         for (int f = 1; f < AFE_FMT_COUNT; ++f) {
             const afe_fmt_info_t *i = afe_fmt_info((afe_fmt_t)f);
-            int c = of_class((afe_fmt_t)f, name), r30;
-            if (!c || i->signal != want || fps_family(i, &r30) < 0 || r30 != !!rate30) continue;
+            int c = of_class((afe_fmt_t)f, name), r30, q;
+            if (!c || i->signal != want) continue;
+            if (reduced) {
+                if ((q = reduced_rate(i, rate30)) <= best_q) continue;
+            } else if (fps_family(i, &r30) < 0 || r30 != !!rate30) {
+                continue;
+            }
             afe_fmt_t in = c == 1 ? (afe_fmt_t)f : i->full;
             if (!(caps->in_fmts & AFE_FMT_BIT(in)) || (c == 2 && !caps->half_width)) continue;
-            if (half) *half = c == 2;
-            return in;
+            if (!reduced) {
+                if (half) *half = c == 2;
+                return in;
+            }
+            best = in;
+            best_q = q;
+            best_half = c == 2;
+        }
+        if (best != AFE_FMT_NONE) {
+            if (half) *half = best_half;
+            return best;
         }
     }
     return AFE_FMT_NONE;
+}
+
+afe_fmt_t afe_fmt_for(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half)
+{
+    return fmt_for(caps, name, rate30, signal, half, 0);
+}
+
+afe_fmt_t afe_fmt_for_reduced(const afe_caps_t *caps, const char *name, int rate30, int signal, int *half)
+{
+    return fmt_for(caps, name, rate30, signal, half, 1);
 }
 
 int afe_plan(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal, unsigned max_khz,
@@ -57,8 +95,8 @@ static int wired(const afe_dev_t *d, int q)
     return d->nwired ? d->wired[q] : q;
 }
 
-int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
-                unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+static int plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                   unsigned max_khz, unsigned max_khz_dual, int max_ports, int reduced, afe_plan_t *p)
 {
     memset(p, 0, sizeof *p);
     if (!devs || n < 1 || n > AFE_MAX_CHIPS || inputs < 1) return AFE_EINVAL;
@@ -72,8 +110,14 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
     /* One format on every chip: the first chip's choice, which every
      * other one must take too. */
     int half = 0;
-    afe_fmt_t in = afe_fmt_for(devs[0].caps, name, rate30, signal, &half);
+    afe_fmt_t in = fmt_for(devs[0].caps, name, rate30, signal, &half, reduced);
     if (in == AFE_FMT_NONE) return AFE_EUNSUP;
+    /* A full-width format at a reduced rate on a chip that halves slot by
+     * slot (AHD 1080P12.5 in 74.25 MHz slots): a port of slots too, the
+     * picture whole, so that a faster camera beside it goes halved. */
+    int slots_full = reduced && !half && devs[0].caps->mixed_slots;
+    for (int c = 1; slots_full && c < n; ++c) slots_full = devs[c].caps->mixed_slots && devs[c].caps->half_width;
+    if (slots_full && !devs[0].caps->half_width) slots_full = 0;
     for (int c = 1; c < n; ++c)
         if (!(devs[c].caps->in_fmts & AFE_FMT_BIT(in)) || (half && !devs[c].caps->half_width)) return AFE_EUNSUP;
 
@@ -101,6 +145,10 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
                 /* A chip that halves slot by slot gets a port of slots: a
                  * smaller camera on an input sends its picture whole. */
                 if (r > 0 && half && d->caps->mixed_slots) cfg.slot_khz = (uint32_t)r / (uint32_t)mux;
+                if (r > 0 && slots_full && mux > 1) {
+                    cfg.half = 1;
+                    cfg.slot_khz = (uint32_t)r / (uint32_t)mux;
+                }
                 if (r > 0 && max_khz && (unsigned)r > max_khz && max_khz_dual && (unsigned)r <= max_khz_dual)
                     cfg.dual_edge = 1;
                 int chk = r > 0 ? afe_port_check(&copy, wired(d, q), &cfg) : -1;
@@ -130,7 +178,7 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
         if (!ok || (max_ports > 0 && nport > max_ports)) continue;
         t.in = in;
         t.pic = half ? afe_fmt_half(in) : in;
-        t.half = half;
+        t.half = half || (slots_full && mux > 1);
         t.mux = mux;
         t.inputs = inputs;
         t.rate_khz = rate;
@@ -141,6 +189,99 @@ int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int 
         return 0;
     }
     return AFE_ECOMBO;
+}
+
+int afe_plan_ex(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+{
+    return plan_ex(devs, n, name, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, 0, p);
+}
+
+int afe_plan_reduced(const afe_dev_t *devs, int n, const char *name, int inputs, int rate30, int signal,
+                     unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+{
+    int rc = plan_ex(devs, n, name, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, 0, p);
+    if (rc != AFE_EUNSUP && rc != AFE_ECOMBO) return rc;
+    int r2 = plan_ex(devs, n, name, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, 1, p);
+    return r2 == AFE_EUNSUP ? rc : r2;
+}
+
+/* Format f on input `in` of chip `d`: every port of slots it is on
+ * carries it, and its picture is within max_px. */
+static int fits(const afe_dev_t *d, int in, afe_fmt_t f, unsigned max_px)
+{
+    if (f == AFE_FMT_NONE || !(d->caps->in_fmts & AFE_FMT_BIT(f))) return 0;
+    afe_dev_t t = *d;
+    t.fmt[in] = f;
+    int on = 0;
+    for (int p = 0; p < t.caps->ports; ++p) {
+        const afe_port_cfg_t *c = &t.port[p];
+        if (!(t.ports_set & (1u << p))) continue;
+        int has = 0;
+        for (int s = 0; s < c->mux; ++s) has |= c->in[s] == in;
+        if (!has) continue;
+        if (!c->slot_khz || afe_port_check(&t, p, c)) return 0;
+        on = 1;
+    }
+    unsigned w, h;
+    if (!on || afe_input_size(&t, in, &w, &h)) return 0;
+    return !max_px || ((w + 15) & ~15u) * ((h + 15) & ~15u) <= max_px;
+}
+
+static unsigned area(afe_fmt_t f) { return (unsigned)afe_fmt_info(f)->w * afe_fmt_info(f)->h; }
+
+afe_fmt_t afe_fit(const afe_dev_t *d, int in, afe_fmt_t seen, int want, const char *cls, int rate30,
+                  unsigned max_px)
+{
+    if (!d || !d->caps || !d->caps->mixed_slots || in < 0 || in >= d->caps->inputs) return AFE_FMT_NONE;
+    int kind = want ? want : seen != AFE_FMT_NONE ? afe_fmt_info(seen)->signal : afe_fmt_info(d->fmt[in])->signal;
+    if (kind == AFE_SIG_NONE) return AFE_FMT_NONE;
+    if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind) {
+        if (fits(d, in, seen, max_px)) return seen;
+        if (fits(d, in, afe_fmt_wide(seen), max_px)) return afe_fmt_wide(seen);
+    }
+    for (int reduced = 0; reduced < 2; ++reduced) {
+        afe_fmt_t f = fmt_for(d->caps, cls, rate30, kind, NULL, reduced);
+        if (f != AFE_FMT_NONE && afe_fmt_info(f)->signal == kind) {
+            if (fits(d, in, f, max_px)) return f;
+            if (fits(d, in, afe_fmt_wide(f), max_px)) return afe_fmt_wide(f);
+        }
+    }
+    /* the kind's others at the plan's rate, largest picture first */
+    afe_fmt_t best = AFE_FMT_NONE;
+    for (int g = 1; g < AFE_FMT_COUNT; ++g) {
+        const afe_fmt_info_t *i = afe_fmt_info((afe_fmt_t)g);
+        int r30;
+        if (i->signal != kind || i->full != (afe_fmt_t)g || i->ovs > 1 || fps_family(i, &r30) < 0 ||
+            r30 != !!rate30 || (best != AFE_FMT_NONE && area((afe_fmt_t)g) <= area(best)))
+            continue;
+        if (fits(d, in, (afe_fmt_t)g, max_px)) best = (afe_fmt_t)g;
+        else if (fits(d, in, afe_fmt_wide((afe_fmt_t)g), max_px)) best = afe_fmt_wide((afe_fmt_t)g);
+    }
+    return best;
+}
+
+/* The pixels input `in` makes of format f on its port, 0 where it does
+ * not fit (fits). */
+static unsigned fit_px(const afe_dev_t *d, int in, afe_fmt_t f, unsigned max_px)
+{
+    if (!fits(d, in, f, max_px)) return 0;
+    afe_dev_t t = *d;
+    t.fmt[in] = f;
+    unsigned w, h;
+    return afe_input_size(&t, in, &w, &h) ? 0 : w * h;
+}
+
+afe_fmt_t afe_fit_rate(const afe_dev_t *d, int in, afe_fmt_t seen, afe_fmt_t f, unsigned max_px, int *nrt)
+{
+    int r = 0;
+    afe_fmt_t tw = afe_fmt_rate_twin(seen, &r);
+    if (!d || !d->caps || !d->caps->mixed_slots || in < 0 || in >= d->caps->inputs || tw == AFE_FMT_NONE)
+        return AFE_FMT_NONE;
+    unsigned have = f == seen ? fit_px(d, in, seen, max_px) : 0, other = fit_px(d, in, tw, max_px);
+    if (other <= have) return AFE_FMT_NONE;
+    if (nrt) *nrt = r;
+    return tw;
 }
 
 int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
@@ -157,7 +298,8 @@ int afe_plan_apply(afe_dev_t *devs, int n, const afe_plan_t *p, int *failed)
             int q = p->port[k].group;
             afe_port_cfg_t cfg = { .mux = (uint8_t)p->mux, .half = (uint8_t)p->half,
                                    .delay = (int8_t)(p->delay_set ? p->delay : -1),
-                                   .dual_edge = (uint8_t)p->dual_edge, .slot_khz = p->slot_khz };
+                                   .dual_edge = (uint8_t)p->dual_edge, .slot_khz = p->slot_khz,
+                                   .split_edges = (uint8_t)p->split_edges };
             for (int s = 0; s < 4; ++s) cfg.in[s] = (int8_t)(q * p->mux + s % p->mux);
             rc = afe_set_port(&devs[c], p->port[k].port, &cfg);
         }

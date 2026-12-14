@@ -77,8 +77,10 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
             (rc = data_out(d, ch, 0x1)))
             return rc;
         /* nvp6158_start() then sets the colour pattern (nvp6158_video.c
-         * :255-275), which also writes bank 5+ch 0x2C and 0x6A. */
-        if ((rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x90)))
+         * :255-275), which also writes bank 5+ch 0x2C and 0x6A: 0x6A 0x10,
+         * not its 0x90: bit 7 draws a white box moving over an empty
+         * input's background (seen on the NVP6168C, the same driver). */
+        if ((rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x10)))
             return rc;
     }
     return 0;
@@ -90,7 +92,9 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
  * HAS 2 PORTS") — then per channel the common values, the "3M RT and up"
  * picture set in banks 0x0A/0x0B, the auto-detect set-up (bank 0x13) and
  * the no-video mode, with the channel showing the background colour; and
- * nvp6158_set_colorpattern's 0:0x78/0x79 = 0xAA. */
+ * nvp6158_set_colorpattern's 0:0x78/0x79, 0x88 (black: the other
+ * Nextchip inits' value) rather than its 0xAA colour bars, which showed
+ * through an empty input's "No video" tile. */
 static int init(afe_dev_t *d)
 {
     int rc;
@@ -102,7 +106,7 @@ static int init(afe_dev_t *d)
     if ((rc = nvp_wr(d, 1, 0x80, 0x60)) || (rc = nvp_wr(d, 1, 0xCA, d->caps->ports == 4 ? 0xFF : 0x66))) return rc;
     for (int ch = 0; ch < 4; ++ch)
         if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6158_seq_init))) return rc;
-    if ((rc = nvp_wr(d, 0, 0x78, 0xAA)) || (rc = nvp_wr(d, 0, 0x79, 0xAA))) return rc;
+    if ((rc = nvp_wr(d, 0, 0x78, 0x88)) || (rc = nvp_wr(d, 0, 0x79, 0x88))) return rc;
     return 0;
 }
 

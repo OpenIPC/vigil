@@ -124,7 +124,8 @@ static int g_fail, g_checks;
 
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .dec_max_w = 1920,
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
-                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1 };
+                                   .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1,
+                                   .tv_out = 1 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 /* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
 static int g_buzzer = -1, g_buzzer_calls;
@@ -249,6 +250,15 @@ int hal_display_set_picture(const vg_picture_t *p)
     g_picture = *p;
     return 0;
 }
+/* The TV output: what the Display page last previewed. */
+static int g_tv_std = -1;
+static unsigned g_tv_margin;
+int hal_display_set_tv(int standard, unsigned margin_pct)
+{
+    g_tv_std = standard;
+    g_tv_margin = margin_pct;
+    return 0;
+}
 int hal_audio_set_volume(unsigned volume, int mute)
 {
     g_volume = volume;
@@ -359,12 +369,27 @@ static unsigned g_kbps0;
 /* CAM1 and CAM2 send sound (test_audio_selection). */
 static int g_fake_audio;
 
+/* CAM2's status and signal, when set (test_analog_tile: an analog input). */
+static int            g_an_set;
+static ui_ch_status_t g_an_status;
+static int            g_an_signal;
+static char           g_an_label[24];
+static unsigned       g_an_seq;
+
 static void fake_status_base(int idx, ui_chan_t *st);
 static void fake_status(int idx, ui_chan_t *st)
 {
     fake_status_base(idx, st);
     if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
     if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
+    if (g_an_set && idx == 1) {
+        st->status = st->main_status = g_an_status;
+        snprintf(st->state, sizeof st->state, "%s", g_an_status == UI_CH_NO_VIDEO ? "no signal" : "waiting for video");
+        st->live = g_an_status == UI_CH_LIVE;
+        st->signal = g_an_signal;
+        snprintf(st->sig_label, sizeof st->sig_label, "%s", g_an_label);
+        st->sig_seq = g_an_seq;
+    }
 }
 
 static void fake_status_base(int idx, ui_chan_t *st)
@@ -2943,6 +2968,23 @@ static void fm_rec_depth(ui_rec_depth_t *d)
 /* The recording targets, as the store would show the configuration's:
  * record.path's "main" without record_targets; the stick (sdb1) away
  * while g_fm_stick_gone. */
+/* record.path's disk another recorder's (its pool made by another box):
+ * played back, not recorded onto; fm_rec_takeover's last target. */
+static int  g_fm_foreign;
+static char g_fm_took[24];
+
+static int fm_rec_takeover(const char *id, const char *user, char *err, size_t cap)
+{
+    (void)user;
+    if (!g_fm_foreign || strcmp(id, "main")) {
+        snprintf(err, cap, "%s holds no pool of another recorder", id);
+        return -1;
+    }
+    snprintf(g_fm_took, sizeof g_fm_took, "%s", id);
+    g_fm_foreign = 0;
+    return 0;
+}
+
 static int fm_rec_targets(ui_rec_target_t *o, int max)
 {
     static vigil_config_t c;
@@ -2954,6 +2996,14 @@ static int fm_rec_targets(ui_rec_target_t *o, int max)
                                   .oldest = 1795290000, .newest = 1795703100, .writing = 0x3 };
         snprintf(o[0].path, sizeof o[0].path, "%s", c.record.path);
         snprintf(o[0].dev, sizeof o[0].dev, "sda1");
+        if (g_fm_foreign) {
+            snprintf(o[0].state, sizeof o[0].state, "read-only");
+            snprintf(o[0].why, sizeof o[0].why, "owned by openipc-hi3536dv100 (02:30:72:2e:fd:3e)");
+            snprintf(o[0].owner, sizeof o[0].owner, "02:30:72:2e:fd:3e");
+            snprintf(o[0].owner_host, sizeof o[0].owner_host, "openipc-hi3536dv100");
+            o[0].foreign = 1;
+            o[0].writing = 0;
+        }
         return 1;
     }
     for (int i = 0; i < c.n_rec_targets && n < max; ++i) {
@@ -3230,6 +3280,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.raid_replace = fm_raid_replace;
     g_mg.raid_delete = fm_raid_delete;
     g_mg.rec_targets = fm_rec_targets;
+    g_mg.rec_takeover = fm_rec_takeover;
     g_mg.rec_depth = fm_rec_depth;
     g_mg.disk_formats = fm_formats;
     g_mg.disk_format = fm_disk_format;
@@ -5659,26 +5710,33 @@ static void test_channel_edit(void)
           "renamed; the URL, password and every other setting kept (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
-    /* Another address, the password left "***": refused (the stored one
-     * goes nowhere else); typed again, saved, ONVIF following. */
+    /* Another address, the password left "***": the channel's camera
+     * edited keeps its stored password there (Test and Save), ONVIF
+     * following; a password typed replaces it. */
     click_chan_icon(0, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(0), "192.168.1.32");
+    shot("channel_edit_moved");
+    click_text(LV_SYMBOL_REFRESH "  Test");
+    run(400);
+    CHECK(find("OK: H.265", 1) && g_dj_manual.stored == 1 && !strcmp(g_dj_manual.pass, "***") &&
+          !strcmp(g_dj_manual.host, "192.168.1.32"), "Test at the new address, the stored password");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(find("Edit CAM1", 0) && find("type the password again", 1) &&
-          !strcmp(cam_s(&c.cameras[0].addr), "netip://admin:nsecret@192.168.1.30:34567/?ch=1&stream=main"),
-          "a new address with ***: not saved, the password asked for");
-    shot("channel_edit_moved");
+    CHECK(!g_de_keep && g_de_manual.stored == 1 && !strcmp(g_de_manual.pass, "***") &&
+              !strcmp(cam_s(&k->addr), "netip://admin:nsecret@192.168.1.32:34567/?ch=1&stream=main") &&
+              !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
+              !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "auto") && !k->enabled,
+          "a new address with ***: saved with the stored password; ONVIF moved along, the rest kept (%s, %s)",
+          cam_s(&k->addr), onvif_s(&k->addr));
+    run(VG_DURATION_TOAST);
+    click_chan_icon(0, CH_OP, OP_EDIT);
     lv_textarea_set_text(textarea(3), "npw");
     click_text(SAVE);
     run(400);
     config_get(&c);
-    CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") &&
-          !k->addr.sub_path[0] && !strcmp(onvif_s(&k->addr), "http://192.168.1.32:8899/onvif/device_service") &&
-          !strcmp(k->name, "Gate 2") && !strcmp(k->events, "onvif") && !strcmp(k->record_sub, "auto") && !k->enabled,
-          "the new address and password; ONVIF moved along, the rest kept (%s, %s)", cam_s(&k->addr),
-          onvif_s(&k->addr));
+    CHECK(!strcmp(cam_s(&k->addr), "netip://admin:npw@192.168.1.32:34567/?ch=1&stream=main") && !k->addr.sub_path[0],
+          "a password typed replaces it (%s)", cam_s(&k->addr));
     run(VG_DURATION_TOAST);
 
     /* Dahua */
@@ -6491,6 +6549,45 @@ static void test_rec_targets(void)
     CHECK(c.n_rec_targets == 1 && !strcmp(c.rec_target[0].id, "main"), "Not used: %d left", c.n_rec_targets);
     config_edit("record_targets", edit_no_targets);
     config_edit("record_groups", edit_no_groups);
+    config_edit("record", edit_rec_path_back);
+    nav_to("Disk Manager");
+    run(2200);
+
+    /* A disk from another recorder: whose it is, played back, not recorded
+     * onto, and Take over, asked first; Cancel leaves it, the red button
+     * takes it over through the model. */
+    config_edit("record", edit_rec_path);
+    g_fm_foreign = 1;
+    g_fm_took[0] = 0;
+    nav_to("Disk Manager");
+    run(2200);
+    CHECK(disk_row_has("sda", "playback only") &&
+              find("Another recorder's disk (openipc-hi3536dv100): its recordings are played back, nothing is "
+                   "recorded onto it.", 1),
+          "another recorder's disk: whose, played back, not recorded onto");
+    shot("storage_disks_foreign");
+    click_text(TR(S_TAKE_OVER));
+    run(200);
+    CHECK(ui_popup_is_open() && find("Take over sda from openipc-hi3536dv100?", 1) &&
+              find("The recordings already on it stay and can still be played", 1) &&
+              find("the other recorder's included, are overwritten", 1),
+          "Take over asks first: the recordings stay, the oldest overwritten when full");
+    shot("storage_disks_takeover");
+    lv_obj_t *cn = find_in(lv_layer_top(), "Cancel", 0);
+    CHECK(cn != NULL, "the question's Cancel");
+    click_obj(cn);
+    run(200);
+    CHECK(!ui_popup_is_open() && !g_fm_took[0] && g_fm_foreign, "Cancel: nothing taken over");
+    click_text(TR(S_TAKE_OVER));
+    run(200);
+    lv_obj_t *tk = find_in(lv_layer_top(), TR(S_TAKE_OVER), 0);
+    CHECK(tk != NULL, "the question's red Take over");
+    click_obj(tk);
+    run(2400);
+    CHECK(!strcmp(g_fm_took, "main") && !disk_row_has("sda", "playback only") &&
+              !find("Another recorder's disk", 1) && disk_row_has("sda", "recording"),
+          "taken over: target %s, recorded onto again", g_fm_took);
+    g_fm_foreign = 0;
     config_edit("record", edit_rec_path_back);
     nav_to("Disk Manager");
     run(2200);
@@ -11113,6 +11210,83 @@ static void test_signal_plate(void)
     run(VG_DURATION_TOAST);
 }
 
+/* An analog input's tile (CAM2): never "Connecting...", "No video"
+ * without a camera's signal and nothing with one, whatever its encoder
+ * does; its format a moment in the middle when the signal comes or the
+ * format changes. An IP camera still connects. */
+static void an_set(ui_ch_status_t status, int signal, const char *label, unsigned seq)
+{
+    g_an_set = 1;
+    g_an_status = status;
+    g_an_signal = signal;
+    snprintf(g_an_label, sizeof g_an_label, "%s", label);
+    g_an_seq = seq;
+    run(300);
+}
+
+/* A visible label `text` in CAM2's tile (CAM3's error says "No video" too). */
+static lv_obj_t *in_cam2(const char *text)
+{
+    lv_obj_t *o;
+    for (int n = 0; (o = find_nth(lv_screen_active(), text, n)) != NULL; ++n) {
+        int x, y;
+        center_of(o, &x, &y);
+        const ui_rect_t *t = &g_tiles[1];
+        if (x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) return o;
+    }
+    return NULL;
+}
+
+static void test_analog_tile(void)
+{
+    run(VG_DURATION_TOAST);
+    CHECK(in_cam2("Connecting...") != NULL, "CAM2 an IP camera: Connecting...");
+    fake_analog(1);
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_UNKNOWN, "", 0);
+    CHECK(!in_cam2("Connecting...") && in_cam2("No video"), "analog, the capture starting, signal not known: No video");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 0);
+    CHECK(!in_cam2("Connecting...") && in_cam2("No video"), "analog, no signal: No video");
+    shot("live_analog_no_signal");
+
+    /* A camera plugged in: its encoder has no frame yet, the chip says a
+     * signal. Nothing but its format, a moment, in the tile's middle. */
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    lv_obj_t *f = in_cam2("1080P (AHD)");
+    CHECK(f && !in_cam2("Connecting...") && !in_cam2("No video"), "analog, a signal: no state, its format shown");
+    if (f) {
+        int x, y;
+        center_of(f, &x, &y);
+        CHECK(abs(x - g_tiles[1].x - g_tiles[1].w / 2) <= 2 && abs(y - g_tiles[1].y - g_tiles[1].h / 2) <= 2,
+              "the format in the middle of CAM2's tile (%d,%d)", x, y);
+    }
+    shot("live_analog_format");
+    an_set(UI_CH_LIVE, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    CHECK(in_cam2("1080P (AHD)") != NULL, "live: still shown, under 3 s");
+    run(3000);
+    CHECK(!in_cam2("1080P (AHD)") && !in_cam2("No video"), "gone after 3 s; nothing over the picture");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_ON, "1080P (AHD)", 7);
+    CHECK(!in_cam2("No video") && !in_cam2("1080P (AHD)"), "the encoder late (no video for 5 s), a signal: nothing");
+
+    /* Another format: named again. */
+    an_set(UI_CH_LIVE, UI_SIGNAL_ON, "720P (TVI)", 8);
+    CHECK(in_cam2("720P (TVI)") != NULL, "a new format: shown");
+    shot("live_analog_format_change");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 8);
+    CHECK(in_cam2("No video") && !in_cam2("720P (TVI)"), "unplugged: No video, the format gone at once");
+    run(3000);
+
+    /* A platform that cannot tell: the picture arriving says. */
+    an_set(UI_CH_LIVE, UI_SIGNAL_UNKNOWN, "", 8);
+    CHECK(!in_cam2("No video") && !in_cam2("Connecting..."), "not known, live: nothing");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_UNKNOWN, "", 8);
+    CHECK(in_cam2("No video") != NULL, "not known, no video: No video");
+    g_an_set = 0;
+    fake_analog(0);
+    run(300);
+    CHECK(in_cam2("Connecting...") != NULL, "an IP camera again: Connecting...");
+    run(VG_DURATION_TOAST);
+}
+
 static void test_utc_color(void)
 {
     run(VG_DURATION_TOAST);
@@ -12456,9 +12630,12 @@ static void play_fill(void)
         if (i + 1 < nrec && rec[i + 1].cam == c) rec_pool_close_stream(&g_ppool, c, 0);
     }
     /* Their sub-streams (record_sub) for part of it: a picture every
-     * 320 ms, so the pool stays under its cap. CAM1 14:26-14:31, CAM2
-     * 13:01-13:04 and 14:27-14:31. */
-    static const struct { int cam, h, m, secs; } k_sub[] = { { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 } };
+     * 320 ms, so the pool stays under its cap. CAM1 13:31-13:31:30 (inside
+     * its main stream's 13:30-13:32) and 14:26-14:31, CAM2 13:01-13:04
+     * and 14:27-14:31. */
+    static const struct { int cam, h, m, secs; } k_sub[] = {
+        { 0, 13, 31, 30 }, { 0, 14, 26, 300 }, { 1, 13, 1, 180 }, { 1, 14, 27, 240 },
+    };
     for (size_t i = 0; !g_shots && i < sizeof k_sub / sizeof k_sub[0]; ++i) {
         uint64_t t = AT(k_sub[i].h, k_sub[i].m, 0);
         for (int f = 0; f < k_sub[i].secs * 25 / 8; ++f, t += 8 * FRAME) {
@@ -13002,12 +13179,35 @@ static void test_playback_page(void)
     /* Two cameras: 2x2, two tracks. */
     click_obj(play_cam(2));
     for (int i = 0; i < 100 && !__atomic_load_n(&g_fdec[1].opens, __ATOMIC_SEQ_CST); ++i) psettle(20);
+    psettle(300);
     st = pstatus();
-    /* Two cameras: Auto takes the sub-streams, recorded that day. */
-    CHECK(st.n == 2 && !strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "CAM2 added: two tracks, sub");
-    CHECK(wait_pixel(AT(13, 2, 0), 1, VG_COLOR_REC), "CAM2's sub-stream recording on the second track");
-    CHECK(blended(tl_pixel(AT(13, 0, 1), 0), VG_COLOR_REC, VG_COLOR_PANEL2, LV_OPA_40),
-          "CAM1 at 13:00: no sub-stream, its main stream's dim (%06x)", tl_pixel(AT(13, 0, 1), 0));
+    /* Two cameras: Auto plays a camera's sub-stream where it has video at
+     * the clock, its main stream where only that has: CAM1 at 13:30 has
+     * only its main stream (its sub-stream from 13:31). */
+    CHECK(st.n == 2 && st.pos_ms < (long long)(AT(13, 31, 0) / 1000) &&
+              !strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN),
+          "CAM2 added at 13:30: two tracks, CAM1 on its main stream there (%s)", btn_text("Auto ("));
+    CHECK(wait_pixel(AT(13, 2, 0), 1, VG_COLOR_REC), "CAM2's recording on the second track");
+    CHECK(tl_pixel(AT(13, 0, 1), 0) == VG_COLOR_REC,
+          "CAM1 at 13:00: no sub-stream, its main stream full, which Auto plays (%06x)", tl_pixel(AT(13, 0, 1), 0));
+    /* Played into CAM1's sub-stream at 13:31, and out of it at 13:31:30. */
+    ui_play_source()->seek((long long)(AT(13, 30, 55) / 1000));
+    key(KEY_SPACE);
+    for (int i = 0; i < 40 && strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN); ++i) pplay(400);
+    st = pstatus();
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN) && st.t[0].sub &&
+              st.t[0].state == UI_PLAY_T_SHOWING && st.pos_ms >= (long long)(AT(13, 31, 0) / 1000),
+          "played past 13:31: CAM1's sub-stream (%s, %lld)", btn_text("Auto ("), st.pos_ms);
+    for (int i = 0; i < 60 && strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN); ++i) pplay(1000);
+    st = pstatus();
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (main) " LV_SYMBOL_DOWN) && !st.t[0].sub &&
+              st.t[0].state == UI_PLAY_T_SHOWING && st.pos_ms >= (long long)(AT(13, 31, 30) / 1000),
+          "and past 13:31:30: its main stream again, still a picture (%s, %d)", btn_text("Auto ("), st.t[0].state);
+    key(KEY_SPACE);
+    /* A seek into the sub-stream: it at once. */
+    ui_play_source()->seek((long long)(AT(13, 31, 10) / 1000));
+    for (int i = 0; i < 40 && strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN); ++i) psettle(50);
+    CHECK(!strcmp(btn_text("Auto ("), "Auto (sub) " LV_SYMBOL_DOWN), "a seek to 13:31:10: CAM1's sub-stream");
     CHECK(tl_pixel(AT(14, 27, 0), 1) == VG_COLOR_TRACK_VEHICLE, "CAM2's vehicle at 14:27: blue");
     CHECK(tl_pixel(AT(14, 28, 10), 1) == VG_COLOR_TRACK_VEHICLE, "its plate at 14:28:10: a vehicle");
     CHECK(tl_pixel(AT(13, 3, 0), 1) == VG_COLOR_TRACK_HUMAN, "CAM2's person at 13:03");
@@ -14718,6 +14918,32 @@ static void test_mode_page(void)
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
 
+    /* The inputs on the Channels page and in Channel info: never
+     * "Connecting"; by CAM2's signal, live with the format its chip
+     * detects, or no video. */
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 3);
+    ui_channels_open();
+    run(1100);
+    CHECK(find("1080P (AHD)", 1) && !find("Connecting", 0) && find("Live", 0),
+          "Channels: CAM2 live by its signal, its format");
+    shot("channels_analog");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 3);
+    run(1100);
+    CHECK(find("No signal", 1) && find("No video", 0) && !find("Connecting", 0),
+          "Channels: CAM2 without a signal, No video");
+    while (ui_page_top()) button(BTN_RIGHT);
+    an_set(UI_CH_CONNECTING, UI_SIGNAL_ON, "1080P (AHD)", 3);
+    ui_channel_info_open();
+    run(1100);
+    CHECK(find("1080P (AHD)", 0) && !find("Connecting", 0), "Channel info: CAM2 live, its format as the resolution");
+    shot("channel_info_analog");
+    an_set(UI_CH_NO_VIDEO, UI_SIGNAL_NONE, "", 3);
+    run(1100);
+    CHECK(!find("1080P (AHD)", 0) && find("No video", 0) && !find("Connecting", 0), "Channel info: CAM2 No video");
+    g_an_set = 0;
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+
     /* Camera events are a camera's: CAM1-CAM4 greyed, the reason shown. */
     int was = g_model.channels;
     g_model.channels = 8;
@@ -14870,6 +15096,7 @@ int main(int argc, char **argv)
     test_ptz();
     test_utc_color();
     test_signal_plate();
+    test_analog_tile();
     test_keyboard_plug();
     test_empty_slot();
     test_session();

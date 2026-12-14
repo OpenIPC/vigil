@@ -115,8 +115,10 @@ struct source {
     /* Set by a local input's poll (capture): the platform says no camera's
      * signal is on the input (its decoder chip's video loss), though its
      * encoder still sends pictures; `signal` is what it detected there
-     * ("AHD 720P25"), "" not known. 0 and "" for every other source. */
-    int         no_signal;
+     * ("AHD 720P25"), "" not known; signal_known, the platform can tell
+     * (the rest says nothing when it cannot). 0 and "" for every other
+     * source. */
+    int         no_signal, signal_known;
     char        signal[24];
     void       *priv;
 };

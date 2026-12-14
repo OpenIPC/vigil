@@ -26,7 +26,10 @@
  *     not take every input at CHMODE_FPS, the row caps the frame rate
  *     instead of dropping inputs (chmode_analog_fps), down to
  *     CHMODE_FPS_MIN: "8x1080N at 15 fps", as the stock firmwares of
- *     such boards run them.
+ *     such boards run them. Likewise a class the decoder chips carry on
+ *     the board's ports only at a camera's reduced rate (AHD 1080P12.5 in
+ *     a 74.25 MHz slot) is offered for every input at that rate
+ *     (hal_mode_budget_t.analog_fps), never for fewer inputs.
  *
  * Channel numbers follow the mode: analog inputs are always CAM1..CAMn
  * (protocol capture, channel 0..n-1), the IP cameras after them. A new
@@ -100,9 +103,11 @@ int  chmode_row_parse(const char *id, chmode_row_t *r);
 int  chmode_row_eq(const chmode_row_t *a, const chmode_row_t *b);
 static inline int chmode_row_channels(const chmode_row_t *r) { return r->analog + r->ip; }
 
-/* The frame rate row `r`'s analog inputs are encoded at: CHMODE_FPS where
- * the encoder takes them all at it (enc_px_s, main and quarter sub-stream
- * each), else the most whole frames a second it takes them at; 0 below
+/* The frame rate row `r`'s analog inputs are encoded at: CHMODE_FPS, or
+ * the class's own reduced rate where the decoder carries it only at that
+ * (hal_mode_budget_t.analog_fps: "8x1080P at 12 fps"), where the encoder
+ * takes them all at it (enc_px_s, main and quarter sub-stream each), else
+ * the most whole frames a second it takes them at; 0 below
  * CHMODE_FPS_MIN (the row does not fit) and for a row without analog. */
 unsigned chmode_analog_fps(const hal_mode_budget_t *b, const chmode_row_t *r);
 

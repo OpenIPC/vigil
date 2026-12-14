@@ -2,7 +2,7 @@
 /* hi3521dv100_pipe.c — analog inputs on Hi3521DV100 / Hi3520DV400 (hi_cap.h).
  *
  * The board's decoder chips are vigil's own (src/platform/afe, common/
- * hi_afe.c), on the SoC's I2C controller through Linux i2c-dev
+ * afe_host.c), on the SoC's I2C controller through Linux i2c-dev
  * (/dev/i2c-0: the SDK's nvp6134_ex is built with I2C_INTERNAL, on that
  * bus, and the kernel has I2C_CHARDEV), in the transfers its i2c-hisilicon
  * driver takes. The chip's ports go to VI in order (no `wire`: the SDK
@@ -54,7 +54,7 @@
 #define SOC            "hi3521dv100"
 /* The kernel's i2c-hisilicon driver takes one message a transfer (a read
  * is one I2C_M_RD message carrying the register): the bus is opened with
- * the AFE's transport for it (hi_afe_probe's `hisi`, afe_i2c_open_hisi);
+ * the AFE's transport for it (afe_host_probe's `hisi`, afe_i2c_open_hisi);
  * a plain two-message read is refused there. */
 #define I2C_BUS        "/dev/i2c-0"
 #define VPSS_CHN_ENC   0            /* the main encoder's and the snapshots' (user mode, full size) */
@@ -72,9 +72,9 @@ _Static_assert(HI_CAP_IN_MAX >= HI3521DV100_IN_MAX && HI_CAP_POOLS >= HI3521DV10
 
 void hi_cap_budget(hal_mode_budget_t *b)
 {
-    hi_afe_probe(SOC, I2C_BUS, NULL, 1, NULL);
+    afe_host_probe(SOC, I2C_BUS, NULL, 1, NULL);
     int n;
-    const afe_dev_t *devs = hi_afe_chips(&n);
+    const afe_dev_t *devs = afe_host_chips(&n);
     hi3521dv100_budget(b, k_model, devs, n);
 }
 
@@ -86,7 +86,7 @@ static int plan_for(const hal_run_mode_t *m, hi3521dv100_vi_t *vi)
     afe_plan_t p;
     const char *cls = hi3521dv100_class(m->afmt);
     if (m->analog < 1 || !cls) return -1;
-    if (hi_afe_plan(cls, m->analog, HI3521DV100_PORT_KHZ, HI3521DV100_PORT_KHZ, hi3521dv100_ports(k_model), &p) < 0)
+    if (afe_host_plan(cls, m->analog, HI3521DV100_PORT_KHZ, HI3521DV100_PORT_KHZ, hi3521dv100_ports(k_model), &p) < 0)
         return -1;
     return hi3521dv100_vi(&p, k_model, vi);
 }
@@ -364,9 +364,9 @@ int hi_cap_start(const hal_run_mode_t *m)
 {
     const char *cls = hi3521dv100_class(m->afmt);
     afe_plan_t p;
-    hi_afe_probe(SOC, I2C_BUS, NULL, 1, NULL);
+    afe_host_probe(SOC, I2C_BUS, NULL, 1, NULL);
     if (!cls ||
-        hi_afe_bringup(cls, m->analog, HI3521DV100_PORT_KHZ, HI3521DV100_PORT_KHZ, hi3521dv100_ports(k_model), &p) <
+        afe_host_bringup(cls, m->analog, HI3521DV100_PORT_KHZ, HI3521DV100_PORT_KHZ, hi3521dv100_ports(k_model), &p) <
             0 ||
         hi3521dv100_vi(&p, k_model, &g_vi) < 0) {
         memset(&g_vi, 0, sizeof g_vi);
@@ -405,7 +405,7 @@ int hi_cap_start(const hal_run_mode_t *m)
         g_up.bound_venc |= 1u << i;
     }
     if (!g_up.bound_venc) fprintf(stderr, SOC ": no encoder: the inputs are not recorded\n");
-    hi_afe_signal_start();
+    afe_host_signal_start();
     return 0;
 }
 
@@ -548,7 +548,7 @@ out:
 
 void hi_cap_stop(void)
 {
-    hi_afe_signal_stop();
+    afe_host_signal_stop();
     for (int i = 0; i < g_vi.n; ++i) hi_cap_sub_stop(i);
     pthread_mutex_lock(&g_jpeg_lock);
     if (g_jpeg) venc_destroy(HI3521DV100_VENC_JPEG);

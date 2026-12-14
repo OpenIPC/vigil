@@ -13,16 +13,18 @@ mode:
   # Analog inputs: In use, CAM1 onwards (a DVR board's). 0 up to the device's
   # channels, default 0.
   analog: 0
-  # Analog format: Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp,
-  # 4mp, 5mp. One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp.
-  # Default "".
+  # Analog format: Their resolution: d1, 720n, 960h, 720p, 1080n, 3mn, 4mn,
+  # 1080p, 5mn (3M-N, 4M-N, 5M-N: half-width 3MP, 4MP, 5MP), 3mp, 4mp, 5mp.
+  # One of: "", d1, 720n, 960h, 720p, 1080n, 3mn, 4mn, 1080p, 5mn, 3mp, 4mp,
+  # 5mp. Default "".
   analog_format: ""
   # IP cameras: After the analog inputs. -1: no mode chosen yet, the
   # platform's own (every channel it has; on a DVR board with capture cameras,
   # every input). -1..64, default -1.
   ip: -1
   # IP class: Where the platform offers classes (1080p, 4mp, 5mp); "": none.
-  # One of: "", d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp. Default "".
+  # One of: "", d1, 720n, 960h, 720p, 1080n, 3mn, 4mn, 1080p, 5mn, 3mp, 4mp,
+  # 5mp. Default "".
   ip_format: ""
   # Retired recording numbers: The recording numbers of cameras a Mode took
   # off the channels: their recordings stay on the disk under them, shown
@@ -207,8 +209,10 @@ mode:
 #   signal: Signal. An analog input: the kind of signal its camera sends,
 #     which its decoder chip is set to. auto: the kind the chip detects,
 #     followed when another camera is plugged in. ahd, cvi (HD-CVI), tvi
-#     (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set
-#     from the plate beside the channel's name in the live view, or the API
+#     (HD-TVI), cvbs: on any input where the board takes each camera at its
+#     own picture (as the stock firmware), up to the Mode's size; elsewhere HD
+#     at the Mode's picture size and cvbs in a D1 or 960H Mode. Set from the
+#     plate beside the channel's name in the live view, or the API
 #     (/api/v1/channels/N/signal). One of: auto, ahd, cvi, tvi, cvbs. Default
 #     auto.
 cameras:
@@ -1034,6 +1038,15 @@ display:
   hdmi_volume: 80
   # HDMI mute. Default false.
   hdmi_mute: false
+  # TV out (CVBS): The board's composite (CVBS) output, where it has one: the
+  # same picture as HDMI and VGA, menus and all, scaled to the TV. pal
+  # (720x576, 50 Hz), ntsc (720x480, 60 Hz) or off. Ignored where the board
+  # has no TV output. One of: off, pal, ntsc. Default pal.
+  tv_standard: pal
+  # TV margin (%): Shrinks the picture on the TV output by this much from
+  # every edge, black around it: for a TV that cuts off the picture's edges.
+  # HDMI and VGA keep theirs (margin_*). 0..10, default 0.
+  tv_margin: 0
   # REC icon: REC in the status icons' corner of each tile while its channel
   # records. Default true.
   rec_icon: true

@@ -20,7 +20,10 @@ static const struct {
     [HAL_FMT_960H] = { "960h", "960H", 960, 576 },
     [HAL_FMT_720P] = { "720p", "720P", 1280, 720 },
     [HAL_FMT_1080N] = { "1080n", "1080N", 960, 1080 },
+    [HAL_FMT_3MN] = { "3mn", "3M-N", 1024, 1536 },
+    [HAL_FMT_4MN] = { "4mn", "4M-N", 1280, 1440 },
     [HAL_FMT_1080P] = { "1080p", "1080P", 1920, 1080 },
+    [HAL_FMT_5MN] = { "5mn", "5M-N", 1296, 1944 },
     [HAL_FMT_3M] = { "3mp", "3MP", 2048, 1536 },
     [HAL_FMT_4M] = { "4mp", "4MP", 2560, 1440 },
     [HAL_FMT_5M] = { "5mp", "5MP", 2592, 1944 },
@@ -202,10 +205,15 @@ int chmode_split_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
 unsigned chmode_analog_fps(const hal_mode_budget_t *b, const chmode_row_t *r)
 {
     if (!r->analog) return 0;
+    /* the class's own rate where the decoder's ports carry it only slower */
+    unsigned top = r->afmt > HAL_FMT_NONE && r->afmt < HAL_FMT_N && b->analog_fps[r->afmt] &&
+                           b->analog_fps[r->afmt] < CHMODE_FPS
+                       ? b->analog_fps[r->afmt]
+                       : CHMODE_FPS;
     uint64_t load = (uint64_t)r->analog * px(r->afmt) * 5 / 4;   /* a frame a second, sub-streams with it */
-    if (!load || !b->enc_px_s) return CHMODE_FPS;
+    if (!load || !b->enc_px_s) return top;
     uint64_t fps = b->enc_px_s / load;
-    if (fps >= CHMODE_FPS) return CHMODE_FPS;
+    if (fps >= top) return top;
     return fps >= CHMODE_FPS_MIN ? (unsigned)fps : 0;
 }
 

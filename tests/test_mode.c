@@ -98,6 +98,55 @@ static void ids_of(const chmode_row_t *rows, int n, char *out, size_t cap)
     }
 }
 
+/* The AHB8008R-LME-NVT's (nvt_cap_budget): eight inputs on 74.25 MHz
+ * slots, 1080P and the N classes over 2M only at the cameras' reduced
+ * rates; the encoder not counted. */
+static const hal_mode_budget_t k_lme = {
+    .analog_inputs = 8,
+    .analog_fmts = FMT(720N) | FMT(960H) | FMT(720P) | FMT(1080N) | FMT(3MN) | FMT(4MN) | FMT(1080P) | FMT(5MN),
+    .analog_fps = { [HAL_FMT_1080P] = 12, [HAL_FMT_3MN] = 18, [HAL_FMT_4MN] = 15, [HAL_FMT_5MN] = 12 },
+    .analog_fmt = HAL_FMT_NONE, .mixed = 1, .ip_max = 32, .channels_max = 32,
+};
+
+static void test_reduced_classes(void)
+{
+    chmode_row_t r = { 8, HAL_FMT_1080P, 0, HAL_FMT_NONE };
+    char label[64], id[CHMODE_ID_MAX], why[160];
+    chmode_row_label(&k_lme, &r, label, sizeof label);
+    CHECK(chmode_analog_fps(&k_lme, &r) == 12 && !strcmp(label, "8x1080P at 12 fps"), "8x1080P: %s", label);
+    r.afmt = HAL_FMT_5MN;
+    chmode_row_label(&k_lme, &r, label, sizeof label);
+    chmode_row_id(&r, id, sizeof id);
+    CHECK(!strcmp(label, "8x5M-N at 12 fps") && !strcmp(id, "8x5mn") && chmode_check(&k_lme, &r, 0, 36, why, sizeof why) == 0,
+          "8x5M-N: %s, %s", label, id);
+    r.afmt = HAL_FMT_1080N;
+    chmode_row_label(&k_lme, &r, label, sizeof label);
+    CHECK(chmode_analog_fps(&k_lme, &r) == 25 && !strcmp(label, "8x1080N"), "8x1080N at full rate: %s", label);
+    r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
+    CHECK(chmode_check(&k_lme, &r, 0, 36, why, sizeof why) < 0, "never fewer inputs for a larger class: %s", why);
+    /* with an encoder counted, the lower of the two */
+    hal_mode_budget_t enc = k_lme;
+    enc.enc_px_s = 8ull * 1296 * 1944 * 10 * 5 / 4;
+    r = (chmode_row_t){ 8, HAL_FMT_5MN, 0, HAL_FMT_NONE };
+    CHECK(chmode_analog_fps(&enc, &r) == 10, "5M-N: the encoder's 10 below the class's 12 (%u)",
+          chmode_analog_fps(&enc, &r));
+    r.afmt = HAL_FMT_1080P;
+    CHECK(chmode_analog_fps(&enc, &r) == 12, "1080P: the class's 12 below the encoder's (%u)",
+          chmode_analog_fps(&enc, &r));
+    chmode_row_t rows[CHMODE_ROWS_MAX];
+    int n = chmode_catalogue(&k_lme, 0, 36, rows, CHMODE_ROWS_MAX);
+    char ids[512];
+    ids_of(rows, n, ids, sizeof ids);
+    CHECK(strstr(ids, "8x5mn+") && strstr(ids, "8x1080p+") && strstr(ids, "8x4mn+") && strstr(ids, "8x3mn+") &&
+              strstr(ids, "8x1080n+") && strstr(ids, "8x5mn+") < strstr(ids, "8x1080p+") &&
+              strstr(ids, "8x1080p+") < strstr(ids, "8x4mn+"),
+          "every class in the catalogue, largest first: %s", ids);
+    CHECK(chmode_fmt_by_name("5M-N") == HAL_FMT_5MN && chmode_fmt_parse("4mn") == HAL_FMT_4MN &&
+              chmode_fmt_by_size(1296, 1944) == HAL_FMT_5MN && chmode_fmt_by_size(1920, 1080) == HAL_FMT_1080P &&
+              chmode_fmt_by_size(1280, 1440) == HAL_FMT_4MN,
+          "the N classes by name, key and size");
+}
+
 static void test_formats_and_ids(void)
 {
     CHECK(chmode_fmt_by_name("4MP") == HAL_FMT_4M && chmode_fmt_by_name("1080N") == HAL_FMT_1080N &&
@@ -816,6 +865,7 @@ int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
     test_formats_and_ids();
+    test_reduced_classes();
     test_catalogue();
     test_renumber();
     test_caps();

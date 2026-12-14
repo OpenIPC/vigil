@@ -270,7 +270,7 @@ static void test_ahb7004t(void)
               fb.regs[0][1][0xCD] == 0x66 && fb.regs[0][1][0xC2] == 0x98 && fb.regs[0][1][0xC3] == 0xBA,
           "set up as Sofia's 4MUX_MIX: 0xCA = 0x22 (the second port off), 0xCD = 0x66, 0xC2/0xC3 = 0x98/0xBA "
           "(%02x %02x %02x %02x)", fb.regs[0][1][0xCA], fb.regs[0][1][0xCD], fb.regs[0][1][0xC2], fb.regs[0][1][0xC3]);
-    /* Each input its own kind (hi_afe.c sig_fmt): the plan's input class,
+    /* Each input its own kind (afe_host.c sig_fmt): the plan's input class,
      * full width, has AHD, TVI and CVI 1080P on the chip (the ports'
      * H_half makes their 1080N), no CVBS. */
     /* The Hi3520DV300's first clocking: 297 MHz on one edge, as Sofia's

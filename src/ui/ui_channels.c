@@ -93,6 +93,8 @@ typedef struct {
     lv_obj_t      *ch_all;          /* the channel table's header check box */
     lv_obj_t      *state_cell[UI_MAX_CHANNELS];
     lv_obj_t      *name_cell[UI_MAX_CHANNELS];  /* no name configured: the camera's, when it says */
+    lv_obj_t      *where_cell[UI_MAX_CHANNELS]; /* a local input's: its signal, kept up to date */
+    char           where_txt[UI_MAX_CHANNELS][64];  /* ... its whole text (the label's may be cut) */
     lv_timer_t    *timer;
     ui_disc_dev_t  dev[UI_DISC_MAX];
     int            n_dev;
@@ -720,14 +722,19 @@ static void slot_where(chans_t *c, int ch, const char *proto, char *out, size_t 
 {
     char v[128];
     if (!strcmp(proto, "capture")) {
-        /* Its picture as the platform reports it, the signal's size:
-         * "Local input 2, 1280x720", or no signal. */
-        slot_value(c, ch, "channel", v, sizeof v);
+        /* Its signal as the decoder chip reports it, short enough for the
+         * column: the format detected ("1080P (AHD)"), else the picture's
+         * size while live, "No signal", or "Analog input" before the chip
+         * has said. The input itself is the row's CAM: the board's BNC
+         * order maps them. */
         const ui_chan_t *st = ui_channel(ch);
-        int in = atoi(v) + 1;
-        if (st->live && st->main_w) snprintf(out, cap, "Local input %d, %ux%u", in, st->main_w, st->main_h);
-        else if (st->status == UI_CH_NO_VIDEO) snprintf(out, cap, "Local input %d, no signal", in);
-        else snprintf(out, cap, "Local input %d", in);
+        ui_ch_status_t s = ui_chan_signal_status(st, st->status);
+        if (s == UI_CH_LIVE && st->signal == UI_SIGNAL_ON && st->sig_label[0])
+            snprintf(out, cap, "%s", st->sig_label);
+        else if (s == UI_CH_LIVE && st->live && st->main_w)
+            snprintf(out, cap, "%ux%u", st->main_w, st->main_h);
+        else if (s == UI_CH_NO_VIDEO) snprintf(out, cap, "No signal");
+        else snprintf(out, cap, "Analog input");
         return;
     }
     slot_value(c, ch, "host", v, sizeof v);
@@ -748,9 +755,10 @@ static const char *scheme_word(const char *proto)
 
 static lv_color_t state_color(const ui_chan_t *st)
 {
-    return st->status == UI_CH_LIVE ? UI_C(OK)
-         : st->status == UI_CH_EMPTY || st->status == UI_CH_DISABLED ? UI_C(TEXT2)
-         : st->status == UI_CH_CONNECTING ? UI_C(WARN) : UI_C(BAD);
+    ui_ch_status_t s = ui_chan_signal_status(st, st->status);
+    return s == UI_CH_LIVE ? UI_C(OK)
+         : s == UI_CH_EMPTY || s == UI_CH_DISABLED ? UI_C(TEXT2)
+         : s == UI_CH_CONNECTING ? UI_C(WARN) : UI_C(BAD);
 }
 
 static int  scan_out_of_the_way(chans_t *c);
@@ -1050,6 +1058,7 @@ static void chans_build(chans_t *c)
     lv_obj_clean(t);
     memset(c->state_cell, 0, sizeof c->state_cell);
     memset(c->name_cell, 0, sizeof c->name_cell);
+    memset(c->where_cell, 0, sizeof c->where_cell);
     c->gen = M()->config_generation ? M()->config_generation() : 0;
     lv_obj_t *first = NULL;
     char url[1024], name[64], idx[8], host[128];
@@ -1073,7 +1082,11 @@ static void chans_build(chans_t *c)
             tcell(r, "Empty", 150, UI_C(TEXT2));
         } else {
             slot_where(c, ch, url, host, sizeof host);
-            tcell(r, host, 150, UI_C(TEXT));
+            lv_obj_t *wc = tcell(r, host, 150, UI_C(TEXT));
+            if (!strcmp(url, "capture")) {
+                c->where_cell[ch] = wc;
+                snprintf(c->where_txt[ch], sizeof c->where_txt[ch], "%s", host);
+            }
         }
         lv_obj_t *op = icon_col(r, OP_COL);
         /* An analog input is the Mode's (Operation > Mode): no address
@@ -1135,6 +1148,14 @@ static void chans_states(chans_t *c)
         if (!l || slot_empty(c, ch)) continue;
         const ui_chan_t *st = ui_channel(ch);
         label_set(l, ui_chan_status_word(st), state_color(st));
+        if (c->where_cell[ch]) {
+            char w[128];
+            slot_where(c, ch, "capture", w, sizeof w);
+            if (strcmp(c->where_txt[ch], w)) {
+                snprintf(c->where_txt[ch], sizeof c->where_txt[ch], "%s", w);
+                lv_label_set_text(c->where_cell[ch], w);
+            }
+        }
         if (c->name_cell[ch]) {
             char name[64];
             ui_chan_title(ch, name, sizeof name);

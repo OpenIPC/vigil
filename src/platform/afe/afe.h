@@ -84,6 +84,24 @@ typedef enum {
     AFE_FMT_AHD_960P25,         /* 1280x960, AHD's 1.3M */
     AFE_FMT_AHD_960P30,
     AFE_FMT_AHD_8M12,           /* 3840x2160 at 12.5 fps */
+    /* CVBS 960H sampled four times over (3840 bytes a line, 148.5 MB/s),
+     * the NVP6158/6168 driver's SD_H960_2EX_Btype: what a port of mixed
+     * slots carries a CVBS camera in, halved to the 74.25 MHz slot a
+     * halved 1080P or a whole 720P fills (afe_fmt_info_t.ovs). The same
+     * picture as cvbs_*_960h; detection reports those. */
+    AFE_FMT_CVBS_NTSC_960H_4X,
+    AFE_FMT_CVBS_PAL_960H_4X,
+    /* An AHD 1080P camera at half its rate ("NRT", 74.25 MHz on the wire,
+     * the rate of a 720P25), after A-CP's RT/NRT command (afe_coax_rate):
+     * the NVP6158/6168 driver's AHD20_1080P_12_5P_EX and _15P_EX. */
+    AFE_FMT_AHD_1080P12,        /* 1920x1080 at 12.5 fps */
+    AFE_FMT_AHD_1080P15,
+    /* Half-width pictures of the reduced-rate formats over 2M (the stock
+     * firmwares' "3M-N", "4M-N", "5M-N"): 148.5 MB/s halved into a 74.25
+     * MHz slot. */
+    AFE_FMT_AHD_3MN18,          /* 1024x1536 of ahd_3m18 */
+    AFE_FMT_AHD_4MN15,          /* 1280x1440 of ahd_4m15 */
+    AFE_FMT_AHD_5MN12,          /* 1296x1944 of ahd_5m12 */
     AFE_FMT_COUNT               /* at most 64: the caps masks are 64 bits */
 } afe_fmt_t;
 
@@ -98,12 +116,27 @@ typedef struct {
     uint8_t signal;         /* AFE_SIG_* */
     uint8_t interlaced;
     afe_fmt_t full;         /* the input it is a picture of: itself for an input */
+    /* Samples a pixel on the wire (0 or 1: one): a line of w pixels is
+     * w x ovs samples, which the capture takes back to w (its horizontal
+     * duplication drop); halved on a port's X-format slot, w x ovs / 2. */
+    uint8_t ovs;
 } afe_fmt_info_t;
 
 const afe_fmt_info_t *afe_fmt_info(afe_fmt_t f);   /* never NULL */
 afe_fmt_t afe_fmt_by_id(const char *id);           /* AFE_FMT_NONE when unknown */
 /* The half-width picture of an input format, AFE_FMT_NONE when it has none. */
 afe_fmt_t afe_fmt_half(afe_fmt_t in);
+/* The oversampled form of input format `in` (the same picture, rate and
+ * signal, ovs > 1: cvbs_pal_960h_4x for cvbs_pal_960h); AFE_FMT_NONE when
+ * it has none. */
+afe_fmt_t afe_fmt_wide(afe_fmt_t in);
+/* The same AHD camera at its other rate, the one A-CP's RT/NRT command
+ * switches it to (afe_coax_rate): 1080P25 <-> 1080P12.5, 1080P30 <->
+ * 1080P15, 3M25/30 <-> 3M18, 4M25/30 <-> 4M15, 5M20 <-> 5M12.5 (the
+ * real-time form of a reduced one: its 25 fps one where it has one);
+ * AFE_FMT_NONE for any other. *nrt (may be NULL): 1 when the twin is the
+ * reduced one. */
+afe_fmt_t afe_fmt_rate_twin(afe_fmt_t f, int *nrt);
 #define AFE_FMT_BIT(f) ((uint64_t)1 << (f))
 
 /* ---- the I2C bus ------------------------------------------------------------
@@ -204,6 +237,10 @@ typedef struct {
     /* Its half-width ports halve each slot on its own (afe_port_cfg_t's
      * slot_khz): inputs of different sizes on one port. */
     uint8_t mixed_slots;
+    /* The picture a channel in the no-video mode (afe_input_detect) sends
+     * its port, as a format of the same timing (AFE_FMT_NONE: nothing);
+     * the capture takes that while the channel waits for a camera. */
+    uint8_t novideo_fmt;
 } afe_caps_t;
 
 typedef struct {
@@ -223,6 +260,12 @@ typedef struct {
      * one that fits sent whole (720P beside them), as the vendor's
      * 4MUX_MIX. Only where caps->mixed_slots. */
     uint32_t slot_khz;
+    /* The SoC takes each clock edge of a 4-mux dual-edge port with a
+     * 2-channel VI of its own (NA51068): the slots' channel IDs then go
+     * 0, 2, 1, 3, so the two on each edge differ in the ID's low bit,
+     * which such a VI's demux reads (as the vendor's application sets
+     * them); 0: the slot order. */
+    uint8_t split_edges;
 } afe_port_cfg_t;
 
 struct afe_driver;
@@ -326,6 +369,19 @@ int afe_port_rate_khz(const afe_dev_t *d, const afe_port_cfg_t *cfg);
 /* The picture input `in` sends to its port now: its format's, half as
  * wide where its port halves it. 0, or -1 (no format, on no port). */
 int afe_input_size(const afe_dev_t *d, int in, unsigned *w, unsigned *h);
+/* Input `in` put in its chip's no-video mode, where the chip's format
+ * classifier reads any camera (its picture the chip's background, its
+ * format AFE_FMT_NONE after): a channel set to one format does not tell
+ * another kind (the NVP6168's classifier reads a CVBS camera on a channel
+ * set to AHD 1080P as nothing), so the vendor's driver puts a channel
+ * there when its video is lost, then sets the camera's format. 0, or
+ * AFE_EUNSUP where the chip has no such mode. */
+int afe_input_detect(afe_dev_t *d, int in);
+/* Input `in`'s line on its port: `samples` a line (its picture's width,
+ * or an oversampled format's w x ovs, halved on an X-format slot), of
+ * which the capture keeps one in `dup` (1, 2 or 4: its horizontal
+ * duplication drop). 0, or -1 as afe_input_size. */
+int afe_input_line(const afe_dev_t *d, int in, unsigned *samples, unsigned *dup);
 
 typedef struct {
     afe_fmt_t fmt;              /* detected format, AFE_FMT_NONE without one */
@@ -334,6 +390,9 @@ typedef struct {
     /* Read from registers whose meaning comes from a sibling chip's
      * datasheet (NVP6158C: NVP6134C's format classifier). */
     uint8_t guessed;
+    /* The classifier's raw code where the driver reads one (has_code),
+     * for the log when it names no format. */
+    uint8_t code, has_code;
 } afe_status_t;
 
 int afe_detect(afe_dev_t *d, int in, afe_status_t *st);
@@ -402,6 +461,13 @@ int afe_coax_init(afe_dev_t *d, int in, int p);
  * it is not): about 0.15-0.25 s, the chip's pauses. AFE_EUNSUP when its
  * protocol lacks the command. */
 int afe_coax_send(afe_dev_t *d, int in, int cmd);
+/* Ask input `in`'s AHD camera over the coax for its reduced frame rate
+ * (`nrt` 1: 1080P12.5 for a 1080P25 one, afe_fmt_rate_twin) or its real
+ * time one (0), as the stock firmwares do to fit a camera into a Mode's
+ * slot: A-CP's RT/NRT command (about 0.3 s). The input must be set to
+ * the format the camera sends now. A camera that does not listen keeps
+ * its rate. AFE_EUNSUP: the chip or the format has no such command. */
+int afe_coax_rate(afe_dev_t *d, int in, int nrt);
 
 /* ---- the picture: per-input adjustments in the decoder ---------------------
  * Each NVP chip has, per input, a brightness (a signed DC offset of the

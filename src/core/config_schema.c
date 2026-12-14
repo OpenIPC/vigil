@@ -430,6 +430,7 @@ static const char *const corners_off[] = { "off", "top-left", "top-right", "bott
 static const char *const corners[] = { "top-left", "top-right", "bottom-left", "bottom-right", NULL };
 static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", NULL };
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
+static const char *const tv_standards[] = { "off", "pal", "ntsc", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
 /* ui_layout_name's, smallest first */
 static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
@@ -634,18 +635,21 @@ static const schema_field_t camera_fields[] = {
       .internal = 1, .label = "Signal",
       .help = "An analog input: the kind of signal its camera sends, which its decoder chip is set to. auto: "
               "the kind the chip detects, followed when another camera is plugged in. ahd, cvi (HD-CVI), "
-              "tvi (HD-TVI): at the Mode's picture size; cvbs: in a D1 or 960H Mode. Set from the plate "
-              "beside the channel's name in the live view, or the API (/api/v1/channels/N/signal)." },
+              "tvi (HD-TVI), cvbs: on any input where the board takes each camera at its own picture (as "
+              "the stock firmware), up to the Mode's size; elsewhere HD at the Mode's picture size and cvbs "
+              "in a D1 or 960H Mode. Set from the plate beside the channel's name in the live view, or the "
+              "API (/api/v1/channels/N/signal)." },
 };
 
-static const char *const mode_formats[] = { "", "d1", "720n", "960h", "720p", "1080n", "1080p", "3mp", "4mp", "5mp",
-                                            NULL };
+static const char *const mode_formats[] = { "",    "d1",  "720n", "960h", "720p", "1080n", "3mn", "4mn",
+                                            "1080p", "5mn", "3mp", "4mp", "5mp", NULL };
 
 static const schema_field_t mode_fields[] = {
     { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .label = "Analog inputs", .help = "In use, CAM1 onwards (a DVR board's)." },
     { .key = "analog_format", ENUM(config_mode_t, analog_format, mode_formats), .def_str = "",
-      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 1080p, 3mp, 4mp, 5mp." },
+      .label = "Analog format", .help = "Their resolution: d1, 720n, 960h, 720p, 1080n, 3mn, 4mn, 1080p, 5mn (3M-N, 4M-N, "
+                                     "5M-N: half-width 3MP, 4MP, 5MP), 3mp, 4mp, 5mp." },
     { .key = "ip", INT(config_mode_t, ip), .def_int = -1, .min = -1, .max = 64, .label = "IP cameras",
       .help = "After the analog inputs. -1: no mode chosen yet, the platform's own (every channel "
               "it has; on a DVR board with capture cameras, every input)." },
@@ -1371,6 +1375,15 @@ static const schema_field_t display_fields[] = {
               "(or nothing plays yet) it is kept for when there is." },
     { .key = "hdmi_mute", BOOL(config_display_t, hdmi_mute), .def_int = 0, .live = 1, .label = "HDMI mute",
       .help = "" },
+    { .key = "tv_standard", ENUM(config_display_t, tv_standard, tv_standards), .def_str = "pal", .live = 1,
+      .label = "TV out (CVBS)",
+      .help = "The board's composite (CVBS) output, where it has one: the same picture as HDMI and "
+              "VGA, menus and all, scaled to the TV. pal (720x576, 50 Hz), ntsc (720x480, 60 Hz) "
+              "or off. Ignored where the board has no TV output." },
+    { .key = "tv_margin", INT(config_display_t, tv_margin), .def_int = 0, .min = 0, .max = OVERSCAN_MAX_PCT,
+      .live = 1, .label = "TV margin (%)",
+      .help = "Shrinks the picture on the TV output by this much from every edge, black around it: "
+              "for a TV that cuts off the picture's edges. HDMI and VGA keep theirs (margin_*)." },
     { .key = "rec_icon", BOOL(config_display_t, rec_icon), .def_int = 1, .live = 1, .label = "REC icon",
       .help = "REC in the status icons' corner of each tile while its channel records." },
     { .key = "alarm_icons", BOOL(config_display_t, alarm_icons), .def_int = 1, .live = 1, .label = "Alarm icons",

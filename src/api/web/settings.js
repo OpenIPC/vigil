@@ -323,11 +323,12 @@
   // icons (ui_set_*.c, ui_system.c): the same pages as the screen, no
   // others (docs/web.md "Settings").
   // The screen's sections (ui_set_display.c): Output (and its volume),
-  // Menus, Picture, Margins (overscan) with No margins.
+  // Menus, Picture, Margins (overscan) with No margins, TV out (CVBS).
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
     parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
-      ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']]],
+      ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']],
+      ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
     tweak: (f) => {
       if (!f.ws.margin_top) return;
       const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];

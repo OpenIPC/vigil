@@ -826,15 +826,18 @@ static void test_manual(void)
 static void test_edit(void)
 {
     char err[96] = "";
-    /* "***" is the camera's stored password, on its own host only. */
+    /* "***" is the camera's stored password, whatever of it the edit changed. */
     cam_addr_t st = cam_url("netip://admin:se:cret@192.168.1.30:34567/?ch=0");
     disc_manual_t m = { .kind = DISC_MANUAL_NETIP, .host = "192.168.1.30", .user = "admin", .pass = "***",
                         .stored = 1 };
     CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !strcmp(m.pass, "se:cret"),
           "*** -> the stored password: %s", m.pass);
-    m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "***", .stored = 1 };
-    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) < 0 && !strcmp(m.pass, "***") &&
-          strstr(err, "type the password again"), "another host: refused (%s)", err);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_RTSP, .host = "192.168.1.31", .port = 8554, .user = "admim", .pass = "***",
+                         .stored = 1 };
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !strcmp(m.pass, "se:cret"),
+          "another host, port, protocol, user: the stored password kept (%s)", m.pass);
+    m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "", .stored = 1 };
+    CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !m.pass[0], "cleared: none");
     m = (disc_manual_t){ .kind = DISC_MANUAL_NETIP, .host = "192.168.1.31", .pass = "new", .stored = 1 };
     CHECK(disc_manual_unredact(&m, &st, err, sizeof err) == 0 && !strcmp(m.pass, "new"), "a typed password stays");
     st = cam_url("rtsp://cam/x");

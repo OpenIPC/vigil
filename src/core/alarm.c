@@ -756,6 +756,22 @@ void alarm_poll_channels(time_t now)
      * its cameras may go on in the other targets of their group. */
     rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
     int nt = ts ? rec_store_targets(ts, REC_TARGETS) : 0;
+    /* Another recorder's disk (a disk moved from another box, mounted for
+     * playback only until it is taken over) stays disk_error: nothing is
+     * recorded there, which is what that alarm's rules are for. The detail
+     * says why first, ahead of the cameras it stops; when and whether it
+     * is raised stays as it was (by those cameras), so rules keep working. */
+    char foreign[64] = "";
+    for (int i = 0; i < nt; ++i) {
+        if (!ts[i].foreign) continue;
+        size_t l = strlen(foreign);
+        snprintf(foreign + l, sizeof foreign - l, "%s%.23s", l ? ", " : "", ts[i].id);
+    }
+    if (foreign[0] && cams[2][0]) {
+        char rest[64];
+        snprintf(rest, sizeof rest, "%s", cams[2]);
+        snprintf(cams[2], sizeof cams[2], "%.24s: another recorder's; %.16s", foreign, rest);
+    }
     for (int i = 0; i < nt; ++i) {
         if (!ts[i].fault) continue;
         size_t r = ts[i].fault == 1 ? 3 : 2;           /* rec[]: no disk, disk error */

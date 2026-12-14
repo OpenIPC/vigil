@@ -16,10 +16,17 @@
  * nvp6158_set_portmode() drives both families), so the port code is the
  * shared nvp_uni_* one.
  *
- * Not run on hardware. */
+ * The NVP6168C has run on an AHB8008R-LME-NVT (docs/platforms/novatek.md). */
 #include <stddef.h>
 
 #include "afe_nvp.h"
+
+/* Bank 5+ch 0x6A (the colour pattern's; the datasheet's banks 5-13 "not
+ * for users"): bit 7 draws a white box moving over an input's background
+ * while it has no camera, 0x80 and the driver's 0x90 alike; with it off
+ * (0x00, 0x10) the background is plain, and a camera's picture is the same
+ * (an AHB8008R-LME-NVT: AHD 1080P and CVBS inputs beside empty ones). */
+#define NO_BOX 0x10
 
 typedef struct {
     afe_fmt_t fmt;
@@ -30,15 +37,20 @@ typedef struct {
 #define ROW(f, n) { f, nvp6168_seq_##n, &nvp6168_seq_##n##_len }
 /* The formats the 6168 EQ table has values for, by the driver's names:
  * AHD20_SD_H960_NT/PAL, AHD20_720P_25P/30P, AHD20_1080P_25P-60P,
+ * AHD20_1080P_12_5P_EX and _15P_EX (1080P at half rate, whole in a 74.25
+ * MHz slot),
  * AHD20_960P_25P/30P, AHD30_3M_18P/25P/30P, AHD30_4M_15P/25P/30P,
  * AHD30_5M_12_5P/20P, AHD30_8M_7_5P/12_5P/15P, TVI_HD (the "A" 720P) and
- * TVI_FHD, CVI_HD and CVI_FHD 25/30. It has no 720H (D1) entry and no AHD
- * 720P50/60. */
+ * TVI_FHD, CVI_HD and CVI_FHD 25/30, and AHD20_SD_H960_2EX_Btype, the
+ * CVBS set-up its watchdog gives a port of mixed slots (4MUX_MIX). It has
+ * no 720H (D1) entry and no AHD 720P50/60. */
 static const fmt_row_t rows[] = {
     ROW(AFE_FMT_CVBS_NTSC_960H, cvbs_ntsc_960h), ROW(AFE_FMT_CVBS_PAL_960H, cvbs_pal_960h),
+    ROW(AFE_FMT_CVBS_NTSC_960H_4X, cvbs_ntsc_960h_4x), ROW(AFE_FMT_CVBS_PAL_960H_4X, cvbs_pal_960h_4x),
     ROW(AFE_FMT_AHD_720P25, ahd_720p25), ROW(AFE_FMT_AHD_720P30, ahd_720p30),
     ROW(AFE_FMT_AHD_1080P25, ahd_1080p25), ROW(AFE_FMT_AHD_1080P30, ahd_1080p30),
     ROW(AFE_FMT_AHD_1080P50, ahd_1080p50), ROW(AFE_FMT_AHD_1080P60, ahd_1080p60),
+    ROW(AFE_FMT_AHD_1080P12, ahd_1080p12), ROW(AFE_FMT_AHD_1080P15, ahd_1080p15),
     ROW(AFE_FMT_AHD_960P25, ahd_960p25), ROW(AFE_FMT_AHD_960P30, ahd_960p30),
     ROW(AFE_FMT_AHD_3M18, ahd_3m18), ROW(AFE_FMT_AHD_3M25, ahd_3m25), ROW(AFE_FMT_AHD_3M30, ahd_3m30),
     ROW(AFE_FMT_AHD_4M15, ahd_4m15), ROW(AFE_FMT_AHD_4M25, ahd_4m25), ROW(AFE_FMT_AHD_4M30, ahd_4m30),
@@ -72,11 +84,12 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
         /* nvp6168_set_chnmode (nvp6158_video.c:1055-1090): the set-up, the
          * bank 9 restart (0x60 for SD), show_ch. The driver's start then
          * sets the colour pattern (nvp6158_set_colorpattern, :255-275),
-         * which also writes 5+ch 0x2C and 0x6A. */
+         * which also writes 5+ch 0x2C and 0x6A: 0x6A 0x10, not its 0x90,
+         * bit 7 off (NO_BOX below). */
         if ((rc = nvp_run_chops(d, ch, r->seq, *r->len)) ||
             (rc = nvp_uni_restart(d, ch, afe_fmt_info(r->fmt)->signal == AFE_SIG_CVBS)) ||
             (rc = data_out(d, ch, 0x1)) ||
-            (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, 0x90)))
+            (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2C, 0x08)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x6A, NO_BOX)))
             return rc;
     }
     return 0;
@@ -86,18 +99,28 @@ static int set_inputs(afe_dev_t *d, const afe_fmt_t *fmts)
  * part (nvp6158_common_init, the NVP6168 block, the auto-detect set-up),
  * then each channel to the no-video mode: hide_ch, no_video_set and
  * set_chn_ycmerge(ch, 0) (1:0xED bit ch, 5+ch 0x69 bit 4:
- * nvp6158_video.c:931-949); and the colour pattern's 0:0x78/0x79. The
+ * nvp6158_video.c:931-949); and the colour pattern's 0:0x78/0x79: 0x88,
+ * black, the other Nextchip inits' value, not the driver's 0xAA colour
+ * bars, which showed through an empty input's "No video" tile. The
  * driver's own port modes after it are afe_set_port's. */
+static int detect_mode(afe_dev_t *d, int ch)
+{
+    int rc;
+    if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6168_seq_novideo)) ||
+        (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)) || (rc = nvp_rmw(d, (uint8_t)(5 + ch), 0x6A, 0x80, 0)))
+        return rc;
+    return nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
+}
+
 static int init(afe_dev_t *d)
 {
     int rc = NVP_RUN(d, 0, nvp6168_seq_init);
-    for (int ch = 0; !rc && ch < 4; ++ch) {
-        if ((rc = data_out(d, ch, 0xF)) || (rc = NVP_RUN(d, ch, nvp6168_seq_novideo)) ||
-            (rc = nvp_rmw(d, 1, 0xED, (uint8_t)(1u << ch), 0)))
-            break;
-        rc = nvp_rmw(d, (uint8_t)(5 + ch), 0x69, 0x10, 0);
-    }
-    if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0xAA))) rc = nvp_wr(d, 0, 0x79, 0xAA);
+    for (int ch = 0; !rc && ch < 4; ++ch) rc = detect_mode(d, ch);
+    if (!rc && !(rc = nvp_wr(d, 0, 0x78, 0x88))) rc = nvp_wr(d, 0, 0x79, 0x88);
+    /* 0:0x54 bit 0 on: with it clear no port of an NVP6168C sent anything
+     * a capture took (an AHB8008R-LME-NVT); set, not left to its reset
+     * value */
+    if (!rc) rc = nvp_rmw(d, 0, 0x54, 0x01, 0x01);
     return rc;
 }
 
@@ -115,7 +138,9 @@ static int port_rate(const afe_dev_t *d, const afe_port_cfg_t *cfg)
  * afe_nvp6158.c prof_6158). */
 static nvp_uni_mode_t prof(const afe_dev_t *d, const afe_port_cfg_t *cfg, int rate, int clk)
 {
-    int sd = afe_fmt_info(d->fmt[cfg->in[0]])->signal == AFE_SIG_CVBS;
+    /* A port of slots (slot_khz): its kind is the slot's, whatever its
+     * first input sends (a CVBS camera beside 1080P ones in 1080N). */
+    int sd = cfg->slot_khz ? cfg->slot_khz == 37125 : afe_fmt_info(d->fmt[cfg->in[0]])->signal == AFE_SIG_CVBS;
     nvp_uni_mode_t m = { 0x58, 0x00, -1 };
     if (clk == 37125) m.oclk = 0x86;
     else if (clk == 74250) m.oclk = 0x16;
@@ -129,6 +154,23 @@ static nvp_uni_mode_t prof(const afe_dev_t *d, const afe_port_cfg_t *cfg, int ra
 static int set_port(afe_dev_t *d, int port, const afe_port_cfg_t *cfg, int dry)
 {
     return nvp_uni_port_sel(d, d->caps->ports == 2 ? port + 1 : port, cfg, dry, prof);
+}
+
+/* VCLK_x_EN / VDO_x_EN (bank 1 0xCA) of the ports the plan set up only,
+ * at the chips' own port numbers (set_port's). The driver's init turns all
+ * four on (0xFF) and nothing turns one off. On an AHB8008R-LME-NVT each
+ * chip's second port (the 6168C's port 2) shares the next XCAP pad with the
+ * other chip's first: chip 0's port 2 driving XCAP 1 left chip 1's
+ * inputs no frame (the capture measured a few lines of random length a
+ * frame) until it was off, as the stock firmware leaves it (0xCA = 0x22). */
+static int ports_only(afe_dev_t *d)
+{
+    uint8_t en = 0;
+    for (int p = 0; p < d->caps->ports; ++p) {
+        int psel = d->caps->ports == 2 ? p + 1 : p;
+        if (d->ports_set & (1u << p)) en |= (uint8_t)((0x10 << psel) | (0x01 << psel));
+    }
+    return nvp_wr(d, 1, 0xCA, en);     /* 0: a chip the plan does not use, all off */
 }
 
 /* The raptor4 VFC table (nvp6158_arrVfcType_raptor4, auto_detect.c:92-131),
@@ -156,6 +198,8 @@ static afe_fmt_t classify(uint8_t code)
     case 0x36: return AFE_FMT_CVI_1080P25;
     case 0x38: return AFE_FMT_AHD_1080P60;
     case 0x39: return AFE_FMT_AHD_1080P50;
+    case 0x3C: return AFE_FMT_AHD_1080P15;
+    case 0x3D: return AFE_FMT_AHD_1080P12;
     case 0x40: return AFE_FMT_AHD_3M30;
     case 0x41: return AFE_FMT_AHD_3M25;
     case 0x42: return AFE_FMT_AHD_3M18;
@@ -173,6 +217,52 @@ static afe_fmt_t classify(uint8_t code)
     }
 }
 
+/* ---- A-CP's RT/NRT command ------------------------------------------------
+ * The driver's nvp6158_coax_option_rt_nrt_mode_change_set (Rockchip's
+ * nvp6158_coax_protocol.c:1224-1324), after the coax transmitter's set-up
+ * for the format the channel has (nvp6158_coax_tx_init, :160-205, which
+ * nvp6168_set_chnmode runs; vigil's set-ups leave it out, so it is done
+ * here first). Bank 3 (channels 0, 1) or 4 (2, 3), +0x80 for the odd
+ * channel. The values per format are the driver's coax table at distance
+ * 0, generated into afe_nvp6168_seq.c (nvp6168_coax_tx), for the AHD
+ * formats a camera switches between (afe_fmt_rate_twin). */
+static int coax_rate(afe_dev_t *d, int ch, int nrt)
+{
+    const nvp_coax_tx_t *t = NULL;
+    for (unsigned i = 0; i < nvp6168_coax_tx_len; ++i)
+        if (nvp6168_coax_tx[i].fmt == d->fmt[ch]) t = &nvp6168_coax_tx[i];
+    if (!t) return AFE_EUNSUP;
+    /* the driver's "3M Upper Format" (3M, 4M and 5M): its command on
+     * lines 7 and 8, else 3 and 4 */
+    int big = afe_fmt_info(d->fmt[ch])->w >= 2048;
+    uint8_t bk = (uint8_t)(3 + ch / 2), o = (uint8_t)(ch & 1 ? 0x80 : 0x00), line;
+    int rc;
+    /* nvp6158_coax_tx_init: the channel's MPP to its coax, the receiver's
+     * window, source and slice level, then the transmitter */
+    if ((rc = nvp_wr(d, 1, (uint8_t)(0xA8 + ch), (uint8_t)(0x08 + ch))) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x2F, 0x00)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x30, 0xE0)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x31, 0x43)) || (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x32, 0xA2)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7C, t->rx_src)) ||
+        (rc = nvp_wr(d, (uint8_t)(5 + ch), 0x7D, t->rx_slice_lev)))
+        return rc;
+    for (unsigned i = 0; i < NVP_COAX_TX; ++i)
+        if ((rc = nvp_wr(d, bk, (uint8_t)(nvp6168_coax_tx_regs[i] + o), t->tx[i]))) return rc;
+    /* the command: register write 0x60, output 0xB1, RT 0 or NRT 1; the
+     * trigger for 300 ms, a reset, and the line count back */
+    if ((rc = nvp_rd(d, bk, (uint8_t)(0x05 + o), &line)) ||
+        (rc = nvp_wr(d, bk, (uint8_t)(0x05 + o), big ? 0x07 : 0x03)) ||
+        (rc = nvp_wr(d, bk, (uint8_t)(0x0A + o), big ? 0x08 : 0x04)))
+        return rc;
+    const uint8_t cmd[8] = { 0x60, 0xB1, (uint8_t)(nrt ? 0x01 : 0x00), 0, 0, 0, 0, 0 };
+    for (int i = 0; i < 8; ++i)
+        if ((rc = nvp_wr(d, bk, (uint8_t)(0x10 + i + o), cmd[i]))) return rc;
+    if ((rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x08))) return rc;
+    nvp_sleep(d, 300);
+    if ((rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x10)) || (rc = nvp_wr(d, bk, (uint8_t)(0x09 + o), 0x00)))
+        return rc;
+    return nvp_wr(d, bk, (uint8_t)(0x05 + o), line);
+}
+
 /* NOVID (0:0xA8) and H_LOCK (0:0xE2), the NVP6158C's status registers,
  * which the driver reads the same way (nvp6158_video_input_novid_read,
  * nvp6158_GetFormatEachCh: a code with an 0xF nibble is no format). */
@@ -185,15 +275,19 @@ static int detect(afe_dev_t *d, int in, afe_status_t *st)
     st->locked = (lock >> in) & 1;
     if (st->novideo) return 0;
     if ((rc = nvp_rd(d, (uint8_t)(5 + in), 0xF0, &code))) return rc;
+    st->code = code;
+    st->has_code = 1;
     if ((code & 0x0F) == 0x0F || (code & 0xF0) == 0xF0) return 0;
     st->fmt = classify(code);
     return 0;
 }
 
 #define B AFE_FMT_BIT
-#define FMTS (B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_AHD_720P25) | \
+#define FMTS (B(AFE_FMT_CVBS_NTSC_960H) | B(AFE_FMT_CVBS_PAL_960H) | B(AFE_FMT_CVBS_NTSC_960H_4X) | \
+              B(AFE_FMT_CVBS_PAL_960H_4X) | B(AFE_FMT_AHD_720P25) | \
               B(AFE_FMT_AHD_720P30) | B(AFE_FMT_AHD_1080P25) | B(AFE_FMT_AHD_1080P30) | \
-              B(AFE_FMT_AHD_1080P50) | B(AFE_FMT_AHD_1080P60) | B(AFE_FMT_AHD_960P25) | \
+              B(AFE_FMT_AHD_1080P50) | B(AFE_FMT_AHD_1080P60) | B(AFE_FMT_AHD_1080P12) | \
+              B(AFE_FMT_AHD_1080P15) | B(AFE_FMT_AHD_960P25) | \
               B(AFE_FMT_AHD_960P30) | B(AFE_FMT_AHD_3M18) | B(AFE_FMT_AHD_3M25) | B(AFE_FMT_AHD_3M30) | \
               B(AFE_FMT_AHD_4M15) | B(AFE_FMT_AHD_4M25) | B(AFE_FMT_AHD_4M30) | B(AFE_FMT_AHD_5M12) | \
               B(AFE_FMT_AHD_5M20) | B(AFE_FMT_AHD_8M7) | B(AFE_FMT_AHD_8M12) | B(AFE_FMT_AHD_8M15) | \
@@ -215,6 +309,13 @@ static const afe_caps_t caps_c = {
     .inputs = 4, .ports = 2,
     .in_fmts = FMTS, .partial_fmts = PARTIAL, .detect_fmts = DET,
     .mux_mask = 1 | 2 | 4, .half_width = 1,
+    /* the driver's 4MUX_MIX / 2MUX_MIX: each slot halved or whole by its
+     * camera (nvp6158_watchdog, the NA51068 SDK's nvp6158_kdrv.c) */
+    .mixed_slots = 1,
+    /* the driver's no-video mode sends 720P30's timing ("720P_EX@30,
+     * 2560x720", halved on a port of slots: nvp6158_kdrv.c's watchdog,
+     * its vloss_vfmt) */
+    .novideo_fmt = AFE_FMT_AHD_720P30,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
@@ -223,6 +324,13 @@ static const afe_caps_t caps_4 = {
     .inputs = 4, .ports = 4,
     .in_fmts = FMTS, .partial_fmts = PARTIAL, .detect_fmts = DET,
     .mux_mask = 1 | 2 | 4, .half_width = 1,
+    /* the driver's 4MUX_MIX / 2MUX_MIX: each slot halved or whole by its
+     * camera (nvp6158_watchdog, the NA51068 SDK's nvp6158_kdrv.c) */
+    .mixed_slots = 1,
+    /* the driver's no-video mode sends 720P30's timing ("720P_EX@30,
+     * 2560x720", halved on a port of slots: nvp6158_kdrv.c's watchdog,
+     * its vloss_vfmt) */
+    .novideo_fmt = AFE_FMT_AHD_720P30,
     .clocks_khz = { 37125, 74250, 148500, 297000 },
     .audio_in = 4, .mic_in = 1, .audio_out = 1,
 };
@@ -234,12 +342,14 @@ static const afe_caps_t caps_4 = {
 const afe_driver_t afe_nvp6168c = {
     .chip = AFE_CHIP_NVP6168C, .id_bank = 0, .dev_id = 0xC0, .caps = &caps_c,
     .init = init, .set_inputs = set_inputs,
-    .set_port = set_port, .port_rate = port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
+    .coax_rate = coax_rate,
 };
 const afe_driver_t afe_nvp6168 = {
     .chip = AFE_CHIP_NVP6168, .id_bank = 0, .dev_id = 0xC1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
-    .set_port = set_port, .port_rate = port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
+    .coax_rate = coax_rate,
 };

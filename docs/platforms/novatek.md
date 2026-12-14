@@ -3,13 +3,13 @@
 | | NA51068 | NA51103 |
 |---|---|---|
 | SoCs | NT98321, NT98323 (DVRs/NVRs) | NT98331, NT98332 (DVRs/NVRs) |
-| Role | NVR: decodes network cameras | NVR: decodes network cameras |
+| Role | NVR: decodes network cameras; DVR: analog inputs live in their tiles on the boards in vigil's table (below) | NVR: decodes network cameras |
 | `VIGIL_PLATFORM` | `novatek` | `novatek` |
 | HDAL | the open libhdal built with `CHIPARCH=na51068` ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`), on the open kernel modules; or the NT9832x SDK's static `libhdal.a` (+ `libvos.a`) | the open libhdal (`CHIPARCH=na51103`), on the open kernel modules |
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
 | UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
-| Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console); not run on a board | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
+| Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console, the analog inputs' live view) and on an NT98321 board (AHB8008R-LME-NVT: the analog inputs, each at its own camera's format) | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 As many channels as the recorder has (NA51103: all of them; NA51068: 32,
 its display's inputs), decoded only while their tile is shown
@@ -48,11 +48,41 @@ boot: another output mode takes effect after a restart of the board.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
-the `DISP0_IN` pool from its start (six at 720p in qemu-bench), the scaler
-writing each window into each. vigild maps the pool once, uncached, paints
-black into every slot where a window was (once at once, and once more
-200 ms later: a picture already on its way still comes out at the old
-rectangle), and reads the windows back from it.
+the `DISP0_IN` pool from its start (six at 720p in qemu-bench, 13 at
+1080p on an NT98321), the scaler writing each window into each. vigild
+maps the pool once, uncached, paints black into every slot where a window
+was and no window is now (not over another channel's window, which would
+show black until its next picture), once the windows have moved and again
+200 ms, 500 ms, 1 s and 2 s later (a picture already on its way still
+comes out at the old rectangle), and reads the windows back from it. The
+painting is not what takes time: on an NT98321 it writes about 1 GB/s
+through the uncached mapping, 3-10 ms for a quarter of the screen in all
+13 frames.
+
+**Moving the windows.** A running path takes new rectangles only when it
+is started again, and each start makes libhdal build and apply the whole
+display graph anew (`vpd: apply Video_1 version N` in the kernel's log,
+10-20 ms each on an NT98321). A layout change places the tiles one call
+at a time; vigild sets each channel's rectangles and starts the paths of
+every channel placed together, as lists (`hd_videoproc_start_list`,
+`hd_videoout_start_list`: one apply each), once no tile has come for 4 ms.
+Started one by one (two starts per tile, in channel order), a change
+from the 4x4 split to full screen on an NT98321 was 27 applies over
+250-300 ms and the way back 17 over 130-170 ms, the tiles leaving or
+coming one after the other; together it is 7-9 applies over 50-115 ms,
+the rest being the decoders that change streams.
+
+**The decoder's largest picture** is the decoder driver's, which the
+board's loader sets (`h26xd_max_width`, `h26xd_max_height` of
+`open_h26xdec` or the vendor's `h26xdec`, read from `/sys/module`; vigild
+logs "the decoder takes up to WxH"): 2560x1440 on an AHB8008R-LME-NVT's
+OpenIPC firmware. A larger picture is refused by the driver picture by
+picture (`h26xdec: job N: 2688x1520 does not fit`) after the decoder was
+made without an error, so a camera maximized on its 4 MP, 5 MP or 8 MP
+main stream showed black. vigild now opens no decoder over that size, and
+a camera whose main stream is larger shows its sub-stream at every tile
+size, enlarged in full screen (logged once: "its main stream ... is over
+the decoder's").
 
 **Snapshots and the Console's video.** A channel's picture for a snapshot
 (`snapshot.source: nvr`) is its window as the display shows it, at the
@@ -149,70 +179,233 @@ Not yet:
   `hd_audioout_push_in_buf` of PCM frames from a `HD_COMMON_MEM_USER_BLK`
   block, as its `user_audioout` sample does; for talk, `hd_audiocap_*` with
   `pull_out_buf`. Not written in vigil yet (nothing to run it against).
-- **Analog inputs** (VCAP on NA51068 DVRs, the AHD inputs of NA51103 DVRs)
-  and **the hardware cursor**: not written; the plan is below.
+- **Analog inputs of NA51103 DVRs** (the AHB80N04R-MH-V3's AHD inputs):
+  not written. On NA51068 the first part is (below); the rest of its plan
+  is still to do.
 
-## Plan: analog capture on NA51068 DVRs, and the hardware cursor
+## Analog inputs on NA51068 DVRs
 
-Nothing of this is written or run. Register values come only from the
-decoder chips' tables `src/platform/afe` already has (generated from the
-vendor drivers and datasheets, `docs/afe.md`); none is to be guessed here.
+Written: the decoder chips, the capture host, each input live in its
+channel's tile, and each input's main encoder, for every input of the
+Mode in force (Operation > Mode). Run in qemu-bench only (Verified,
+below). Not yet: recording checked end to end, the sub-streams and the
+inputs' JPEG, the Mode's budgets (see "Still to do").
 
-**Which HDAL.** The open libhdal built for NA51068 (opennovatek's
-`src/na51068`: the entity-fd encoding, vpd and trigger structure sizes,
-the pool table, `HD_VIDEOOUT_MAX_IN` 32 differ from NA51103), on the open
-modules, as OpenIPC firmware ships it; the SDK's `libhdal.a` (+
-`libvos.a`) on the boards' own modules still links. `hal_novatek.c`
-builds and links against both open builds, and has run on NA51068's in
-qemu-bench (below).
+**The decoder chips** are vigil's own front end (`src/platform/afe`,
+through `afe_host.c` as on HiSilicon: probe, init, the Mode's plan
+`afe_plan` / `afe_plan_apply`, the signal thread with `afe_detect` and
+`afe_video_loss`, coax and the picture adjustments), its register values
+generated from the vendor drivers and datasheets (`docs/afe.md`), none
+written here. The bus follows the chip family named by the device tree's
+`/nvt_info/BIN_NAME`: I2C 1 (`/dev/i2c-1`) on NT98321 boards (`FW98321A`),
+I2C 0 on NT98323 ones (`FW98323A`), what Xiongmai's per-chip `fvideo`
+builds open. OpenIPC/opennovatek's `open_fvideo` gives the chips their
+27 MHz clock and takes them out of reset; it must be loaded before vigild
+(with i2c-dev; the image's kernel has it built in).
 
-**The capture host, as a board's module_init sets it up** (the open
-libhdal's `tools/hdal-cap.c`, `init_capture()`, is the worked example on
-NA51103; NA51068's vcap differs in its VI count and modes):
-`hd_videocap_drv_set` with `INIT_HOST` (each VI's mode: one channel, or
-2 / 4 channels time-multiplexed on a port), `REGISTER_VI` per VI (its
-source `XCAP<n>`, BT.656, the time-division mode and channel-id
-extraction matching the decoder chip's port set-up, the latch edge, the
-clock pin), `VI_VPORT` (clock inversion), `VI_CH_PARAM` `VCH_ID` per
-channel (videocap device *n* is the channel with VCH id *n*) and
-`VI_CH_NORM` per channel (its size, progressive / interlaced, the data
-rate). These follow from what the decoder chip is set to send:
-`afe_plan.c` already turns a mode (inputs x format) into each chip
-port's multiplexing (`afe_port_cfg_t`); a NA51068 table maps chip port ->
-VI (`XCAP<n>`) per board (from the board's own application or device
-tree, not guessed), and the VI's TDM / channel-id settings from the
-port's multiplexing.
+**The board table** (`nvt_cap.c`, `k_boards`): which chip port reaches
+which of the SoC's BT.656 pads (XCAP0..3), per board, matched by the chip
+family and the number of decoder chips that answer. Its rows come from the
+board's own firmware, read, never guessed:
 
-**The decoder chips.** `afe_i2c_linux.c` on the board's I2C bus (the
-Xiongmai DVRs reach theirs through `XmGpioI2c`: `afe_i2c_open_gpioi2c`;
-which bus and address is per board), `afe_probe` and `afe_init`, then
-`afe_plan` / `afe_plan_apply` for the mode in force
-(`hal_mode_set`, Operation > Mode: every physical input used, the rate
-capped rather than inputs dropped). The chips qemu-bench models on these
-boards (`nt98321`: the AHB80N04R-MH's and AHB88N04R-LM's AHD decoder) are
-where it can be run first.
+| Board | Chips | Ports to pads | VI clock | BNC order |
+|---|---|---|---|---|
+| AHB80N04R-MH (NT98321) | one NVP6158C at 0x60 | its port 1 (vigil's NVP6158C port 0) on XCAP 0, port 2 on XCAP 1 | inverted | the chip's |
+| AHB80N16T-LM-V2 (NT98323) | four NVP6158C at 0x60..0x66 | chip *k*'s port 1 on XCAP *k* | driver's | the chips' |
+| AHB8008R-LME-NVT (NT98321) | two NVP6168C at 0x60, 0x62 | chip *k*'s port B (vigil's port 0) 4-mux on both edges on XCAP *k*, each edge on a VI of its own (VI *k* rising, VI *k*+2 falling) | delay measured (row) | BNC 1-4 = chip 0's channels 2, 3, 0, 1; BNC 5-8 chip 1's |
 
-**The lines**, as the open libhdal builds them (the vendor's graphs word
-for word): live view `videocap -> videoproc -> videoout` into the
-channel's window (the same window, crop and black handling as a decoded
-channel: `place()`), recording `videocap -> [videoproc ->] videoenc`
-(main stream at the input's size; the sub-stream `hal_cap_sub_start` a
-second path through a videoproc at a quarter), the access units pulled
-(`hd_videoenc_pull_out_buf` / `recv_list`) and handed to `hal_cap_cb`
-from a thread, as `venc_reader.c` does on HiSilicon; `hal_cap_jpeg` a JPEG path
-of the same capture; `hal_cap_signal` / `hal_cap_status` from the
-decoder chip (`afe_detect`, `afe_video_loss`), not the capture. `hal_analog_caps`,
-`hal_pic_set` (the chip's brightness etc.) and coax control are
-`src/platform/afe`'s, SoC-neutral. The media memory: the capture and
-encoder pools (`HD_COMMON_MEM_*` for VCAP out, ENC_OUT / ENC_REF) laid out
-in `pools_init()` from the mode's budget, as `hi_dvr_plan` does.
+The first two read from the boards' stock applications running under qemu-bench
+(the decoders' bank 1 `0xC0..0xCD`, the capture block's `VI_CTRL`, TOP
+`0xC0` and VCAP `0x647C`: qemu-bench's `docs/novatek.md`, "AHD capture"),
+not on a board. The AHB88N04R-LM (one NVP6158C, port 1 4-mux on XCAP 0)
+is not in the table: it is the MH's chip family with the MH's chip count,
+and nothing vigil reads at run time tells the two apart yet (both trees
+say `Novatek NA51068`). A board that is not in the table, or whose chips
+do not answer, is an NVR: vigild logs how many decoders it found on which
+bus and that their wiring is not known. The AHB8008R-LME-NVT's row is the
+stock application's wiring read under qemu-bench, its clock delays
+measured on the board, and its BNC order the stock firmware's (CAM *n*
+is BNC *n*: a camera on BNC 3, chip 0's channel 0, shows on CAM3).
+Each NVP6168C's port 2 (the one vigil leaves unused) shares the next pad
+with the other chip's port B: only the port a plan uses is driven (bank 1
+`0xCA` = 0x22, as the stock application leaves it), else chip 0's port 2
+fights chip 1's port B on XCAP 1 and chip 1's inputs get no frame.
 
-**Order of work**: (1) `hd_videocap` live view of one input into its
-tile in qemu-bench's `nt98321` machine; (2) all inputs of a mode; (3)
-recording through `hal_cap_start`; (4) sub-streams and `hal_cap_jpeg`;
-(5) the Mode table's budgets for NA51068.
+To add a board, from its stock firmware (its application's register
+writes, its device tree): the chip family (`BIN_NAME`), the decoder chips
+and their addresses on the family's bus, which decoder port drives which
+XCAP pad (bank 1 `0xCA`, `0xC0 + 2 * port` and the capture block's input
+mux), whether the VI's clock is inverted, and how its BNC connectors are
+numbered against the chips' inputs where that is not the chips' own order
+(`afe_dev_t.inmap`, the row's `inmap`).
 
-**The hardware cursor.** LCD310's cursor plane (64x64, 4 bits a
+**The capture host**, as a board's module_init sets it up (the open
+libhdal's `tools/hdal-cap.c`, `init_capture()`), once for the Mode at the
+first analog input's start: `INIT_HOST` with one VI per pad used (VI *v*
+on its own pad XCAP *v*, its mode 1, 2 or 4 channels from the plan's port
+multiplexing), `REGISTER_VI` (BT.656; the time division: 1CH_BYPASS,
+2CH_MUX, 2CH_DUALEDGE for a 2-mux port at 297 MB/s, the NVP6158's
+2MUX_FHD and the MH's application, 4CH_MUX; the channel id in the EAV/SAV
+codes for more than one input, the MH's `VI_CTRL` [7:6]; the latch edge),
+`VI_VPORT` `CLK_INV` where the board's row says, then per time slot
+`VI_CH_PARAM` `VCH_ID` = vigil's input (videocap device *n* is input *n*,
+the board's BNC *n* through the row's order; in the 2-channel modes a
+VI's channels are 0 and 2) and `VI_CH_NORM` at that input's own picture
+(below). VIs and a host left by an earlier run are taken down first:
+open_vcap316 keeps them registered and refuses them again.
+
+**Each input its own format**, as the stock firmware: in a Mode whose
+ports the decoders run in mixed slots (8x1080N on the AHB8008R-LME-NVT:
+4-mux, both edges, 74.25 MHz a slot) each input is set to its camera's
+format, any kind, up to the Mode's size (`afe_fit`, docs/afe.md): a
+1080P camera halved (960x1080), a 720P one whole (1280x720), a CVBS one
+at 960x576 interlaced (sampled four times over by the chip and halved
+on its slot: a line of 1920 samples, which the VI channel takes 2 to 1,
+`horiz_dup` 2X_OVS, as the vendor's norms for that mode). Each VI
+channel's `VI_CH_NORM` is that input's picture at the host's set-up, and
+again when its camera changes (another plugged in, one turned on or
+unplugged: afe_host's signal thread, `nvt_on_input`); a thread then makes
+the input's live view and encoder again at the new size (the channel's
+stream restarts with it, as a camera's does on a new size). An input
+without a camera keeps the Mode's format, whose frames (the decoder's
+background) the capture takes. A camera the chip cannot name on the
+format its channel has (CVBS on a channel set to AHD) puts the channel
+in the chip's no-video mode after 3 s, where the classifier reads any
+kind; a kind asked for (`cameras[].signal`) is set as asked, with no
+detection. The media memory is the Mode's: no input's picture is larger
+than the Mode's in pixels.
+
+**The lines**, as the open libhdal builds them:
+
+    videocap OUT(in,0) -> videoproc IN(ch,0) OUT(ch,0) -> videoout IN(0,ch)
+    videocap OUT(in,1) -> videoenc IN(0,8+in)
+
+The live view is a decoded channel's line with the capture in the
+decoder's place: the same `place()` window, crop (digital zoom), black
+where a window was, snapshots and the Console reading the window back. An
+analog input fills its tile (as the stock firmwares show it, and as on
+HiSilicon): its picture is the decoder chip's (1080N half its width),
+whose shape says nothing a tile should keep. Playback borrowing the
+channel parks the input until its decoder closes. The main stream is
+H.264 at the input's picture (2048 kbit/s at 1280x720, scaled by pixels;
+a keyframe every 2 s), polled (`poll_list`) and copied out (`recv_list`)
+by a thread per input into `hal_cap_cb`; path 1, since the capture's paths
+alternate its two DMAs. `hal_cap_status` / `hal_cap_signal` are the
+decoder chip's.
+
+**The media memory**: with analog inputs in the Mode, `pools_init()`
+first lays out what they need (per input: 4 capture pictures for the live
+view in `DISP0_CAP_OUT`, 3 for the encoder in `ENC_CAP_OUT`, the
+bitstream buffer in `ENC_OUT`, and reference frames added to `ENC_REF`,
+about 7 bytes a pixel, hdal-cap's 6 MiB for one 1280x720 H.264 encoder),
+then grows the decoders' and the planes' pools into what is left.
+
+**The Mode** (`hal_mode.h`): the board's inputs, the formats a plan on
+its wired ports takes (on the MH: D1, 960H, 720N, 720P, 1080N, 1080P),
+hybrid rows with IP cameras beside them. Every input is used in every
+analog row (chmode's rule); the encoder's rate is not counted yet. A
+Mode's class is each input's budget, not its format: in one with slots
+(720N, 1080N, and the reduced-rate classes below) the cameras' own
+formats mix; in D1, 960H and 720P (no slots) every input takes the class,
+its kind its own.
+
+**Reduced-rate classes** (`afe_plan_reduced`, docs/afe.md "Plans"): a
+class whose real-time format fits no slot of the board's ports is planned
+at its cameras' reduced rate, every input kept, and the Mode shows that
+rate (`hal_mode_budget_t.analog_fps`). On the AHB8008R-LME-NVT (each
+NVP6168C's port B 4-mux at 297 MB/s: four 74.25 MHz slots) the Mode now
+offers, besides 1080N, 720P, 960H and 720N at 25 fps:
+
+| row | the plan's input | each slot | fps shown |
+|---|---|---|---|
+| 8x5M-N | AHD 5M12.5, halved (1296x1944) | 148.5 MB/s halved | 12 (12.5) |
+| 8x1080P | AHD 1080P12.5 (NTSC 15), whole (1920x1080) | 74.25 MB/s whole | 12 (12.5) |
+| 8x4M-N | AHD 4M15, halved (1280x1440) | 148.5 halved | 15 |
+| 8x3M-N | AHD 3M18, halved (1024x1536) | 148.5 halved | 18 |
+
+Each input still runs at its camera's format, fitted to its slot: in
+8x1080P a 1080P12.5 camera whole, a 1080P25 one halved (1080N), 720P
+whole, CVBS four times over. A camera at its other rate fills the slot
+better (a 1080P25 one at 12.5 fps is whole in 8x1080P and 5M-N; a 5M20 one
+fits no slot at all) is asked for it over the coax (A-CP's RT/NRT command,
+`afe_coax_rate`), once while it is plugged in, as the stock application
+switches AHD cameras ("2M RT to NRT", "3M 4M 5M RT to NRT" in its log
+strings). The pools for these pictures: the live view takes a picture
+over 1080N's at half its width (the capture scales it; what a tile
+shows), the encoder whole with one capture frame fewer, its references a
+frame each (the SDK's `DVR_8CH_max` layout: 3244 KiB ENC_REF blocks for
+1080P); with the live view at full width and the encoder's pools as
+1080N's, eight 1080P pictures needed 460 MB of the board's 382 MB of
+HDAL memory. The Mode checks each row's pools against the HDAL memory
+(`mmz_kb`: the pools at their least, the decoders' at x1), so a row that
+does not fit is not offered and a file's mode that does not fit falls back
+to the default instead of failing at start.
+
+**What the stock firmware offers.** Xiongmai's AHB80N DVR application
+(the V3 boards' image read here: AHB80N04R-MH-V3, AHB80N08R-LM-V3, NVP6158C
+and NVP6168C among its decoders) keeps its mode as `Analog-n<class>Chn`
+counts in `/mnt/mtd/Config/HvrMode` (classes 12M, 4K, 5M, 4K_N, 4M, 3M,
+5M_N, WUXGA, 4M_N, 1080P, 3M_N, 960P, 1080N, 720P, WSVGA, 960H, 720N, D1,
+HD1, CIF) and its rows per product in `LIBXMCAP_ProductCfg.json`
+(XMFV1001: a rotate per byte, no key). For the 8-input LM-V3 that file
+has 8x1080N (alone or with IP cameras: its `mode2`, 4MUX_DUAL_EDGE,
+pictures 1080N, 720P, 960H, D1) and 4x5M-N (`mode1`, 2MUX_DUAL_EDGE,
+pictures 5MN, 4MN, 3MN, 1080P): 5M-N, 4M-N, 3M-N and 1080P on half the
+inputs at full rate, 2-mux. vigil never offers fewer channels than inputs:
+it runs all eight at the cameras' reduced rate instead. The application
+has the NVP6168's AHD20_1080P_12_5P_EX / _15P_EX formats and the RT/NRT
+switching named above. Run under qemu-bench as the AHB80N08R-LME (Sofia
+model 0xF0, two NVP6168C) with a 5M-N mode in `HvrMode`, it set both
+chips' port B 4-mux with every slot halved (bank 1 0xC2/0xC3 = 0x98/0xBA,
+0xC8/0xC9 = 0x88, 0xCA = 0x22): all eight inputs at 5M-N in 74.25 MHz
+slots, the plan vigil makes for 8x5M-N. The LME's own product rows (the
+menu's full list) were not read.
+
+**Still to do**, in order: (3) recording through `hal_cap_start`'s access
+units checked end to end (written, but not run: qemu-bench here codes
+filler pictures, below); (4) `hal_cap_sub_start` (a second path through a
+videoproc at a quarter) and `hal_cap_jpeg` (a JPEG path of the same
+capture); (5) the Mode table's encoder budget for NA51068 (its pixels a
+second; the media memory per mode is counted now, which rows ran on a
+board).
+
+## TV out (CVBS)
+
+NVRs and DVRs of both families have a second display controller, LCD210
+(HDAL videoout device 1), behind the TV encoder (open_nvt_tve100) and its
+composite DAC. `nvt_tv.c` mirrors the HDMI/VGA screen onto it, as the
+stock Apps do: LCD310 writes its desktop back, scaled by its second output
+scaler to 720x576 (PAL) or 720x480 (NTSC), into a ring of three 4:2:2
+buffers, and LCD210's video plane follows the ring (`SET_WBADDR_EX` on both
+controllers). `display.tv_standard` (off, pal: the default, ntsc) and
+`display.tv_margin` (the write-back's own margins, black round the picture)
+are on Display > Output where the board has the controller and the memory:
+about 4.5 MB of HDAL's user pool (the ring and LCD210's planes), set aside
+at start from what the other pools leave, as detection's is.
+
+The zero channel's write-back jobs borrow the same write-back; the driver
+puts the ring back after each, so the TV may stutter while a browser
+watches the zero channel.
+
+On NA51068 (an AHB8008R-LME-NVT, NT98321) the TV shows the screen, VGA
+beside it: checked with the box's CVBS out looped back to its BNC 1, CAM1
+then showing the screen with itself in its tile. That needs the open
+modules' LCD310 write-back as NA51068's vendor sets it up (the line
+buffer split between the planes, 10-bit scaler steps) and
+open_nvt_tve100 taking its clock by name and, as this chip's e-fuse has
+no valid CVBS trim, giving the composite DAC the block's reset trim
+(0xf0): with NA51103's default (0x20) the output carried sync and no
+picture, black on the loopback.
+
+Not checked yet:
+
+- NA51103 (an NT98332): LCD210 runs PAL at 720x576 and both controllers'
+  ring counters move, but that board has no CVBS connector, and whether
+  the buffers hold the picture was not checked.
+
+## The hardware cursor
+
+LCD310's cursor plane (64x64, 4 bits a
 pixel, 15 colours and transparent) carries the pointer
 (`hal_ui_cursor_*` in `hal_ui_nvtfb.c`). HDAL has no call for it; the
 display driver's `LCD300_IOC_SET_IOCURSOR` (the vendor's and
@@ -231,8 +424,9 @@ vendor's driver not yet tried.
 
 ## Recorder detection
 
-On NA51103 (NT98331, NT98332) the recorder looks at the cameras itself
-([detection.md](../detection.md)): `nvt_detect.c`.
+On NA51103 (NT98331, NT98332) and NA51068 (NT98321, NT98323) the recorder
+looks at the cameras itself ([detection.md](../detection.md)):
+`nvt_detect.c`.
 
 **What a board needs:**
 - open_kdrv_ai with the user link-list commands and the CNN's shared SRAM
@@ -261,10 +455,22 @@ Without either, Recorder events says there is no engine.
   with every channel shown and looked at, the module wants 64.
 
 **The memory:** the arena (7.8 MB), the scaled picture and per channel a
-bitstream block and two pictures come from the user pool. `pools_init`
-makes that pool 96 MiB larger when the board has the engine and the model,
-out of the HDAL memory left over once the decoders' multiplier is set,
-never at their expense.
+bitstream block and up to three pictures (the latest, one a look holds,
+one being decoded) come from the user pool. `pools_init` makes that pool
+96 MiB larger when the board has the engine and the model, out of the HDAL
+memory left over once the decoders' multiplier is set, never at their
+expense. Where less is left (an NT98321 beside its analog inputs' pools),
+it takes what is left after the TV output's share, from 24 MiB (the shared
+part and one 1080p channel; less: no detection), and logs how much. A
+channel is opened for detection only while its worst case fits in what was
+set aside, so detection never takes the previews' or JPEG's blocks; one
+that does not fit is logged and tried again later.
+
+**Reading the outputs:** through the arena's cached mapping, the outputs'
+lines invalidated after each run (`hd_common_mem_cache_sync`, from the
+device); the uncached mapping only where that is refused. Read uncached, an
+int16 costs 0.35 us on NA51068's Cortex-A9: 13 ms a look for the class
+maps alone, against 1.1 ms for the whole decode from the cache.
 
 **Measured on an NT98332** (AArch64, open modules, real cameras: three of
 the board's eight streaming, at Normal):
@@ -272,6 +478,22 @@ the board's eight streaming, at Normal):
 - 13 looks a second for the 12 asked;
 - people found on two cameras, reported as their `human` events (origin
   `recorder`) and to `rec_human`'s rule.
+
+**NA51068:**
+- open_kdrv_ai is the NA51103 driver with NA51068's register table
+  (opennovatek `drivers/na51068/kdrv_ai`); OpenIPC's nt98321 image loads it
+  and ships `yolov8n.nvtm`.
+- NUE2 is the NT98520 generation; the list above works unchanged: its
+  YUV-to-RGB matrix, chroma handling and rounding are NA51103's byte for
+  byte, measured with opennovatek's `tools/nue2_run` against a host
+  reference (its 0x05C is the mean's input size, unread without the mean;
+  it only scales down, and between rows first).
+- The decoder writes H.265's MB info after each picture: open libhdal
+  counts it in a `265D` frame's size there (before, every H.265
+  detection decode was refused, "too small for DST_BG_DIM ... and its MB
+  info").
+- `max_total_cam_ch` is 20 (OpenIPC's nt98321 image): the display's and
+  the detection decoders together.
 
 ### Faces
 
@@ -401,6 +623,112 @@ With the display pulls, the write-back and NV21:
   opened (`open_h26xdec`'s `kdrv_videodec_h26x_open` calls `vzalloc`
   from the job callback's tasklet): an open-module bug, not vigild's.
 
+### NA51068 (an AHB8008R-LME-NVT)
+
+On an NT98321 AHB8008R-LME-NVT (two NVP6168C), Mode 8x1080N+16xIP, an
+AHD 1080P camera on BNC 3 and the box's own TV out (CVBS PAL) looped
+back to BNC 1:
+
+- the plan 4-mux on both edges at 297 MB/s (74.25 MHz slots); the camera
+  on CAM3 (BNC 3, chip 0's channel 0) as AHD 1080P25, 960x1080 at 25 fps;
+- CAM1 (BNC 1) with `signal: cvbs` as CVBS PAL 960H four times over,
+  its VI channel 960x576 interlaced at 25 fps with `horiz_dup` 2X_OVS,
+  50 frames in 2 s on both paths and no error in the capture's
+  diagnostics, at the same time as the camera on the same port; with no
+  signal there the decoder's own no-video pattern came through whole at
+  that size. Its picture was black then: the decoder locked (no video
+  loss) but its classifier named nothing (0xFF), in the no-video mode
+  too (since the TV out's trim fix it names it, below);
+- the main encoders follow: H.264 960x576 at 25 fps for CAM1, 960x1080
+  for CAM3; a format change restarts the input's encoder and live view
+  at the new size.
+
+Not seen yet: 720P, TVI or CVI cameras, a camera unplugged and replaced
+while running.
+
+The second chip's inputs (CAM5-8), later on the same board, nothing on
+BNC 5-8: their live views did not start (`capture start: -10`) and,
+started by hand, their channels counted no frame (the capture measured a
+few lines of random length a frame, `MEASURE_RESULT`) for two causes:
+
+- a channel the core hides (one without a picture yet) had no scaler
+  output, and libhdal refused its line; now a hidden input's line has one
+  and starts;
+- chip 0's port 2, left on by the driver's init (`0xCA` 0xFF), drove
+  XCAP 1 against chip 1's port B; with the unused ports off (0x22 on
+  both chips) chip 1's four channels counted 25 frames a second each
+  (VCAP diagnostics, `CH_EN` 0x5555 as the stock application's), the
+  empty inputs showed "No video", and chip 1's colour pattern (bank 0
+  `0x78`/`0x79` 0xAA with `0x7A`/`0x7B` 0x11, set by hand) came through
+  whole in CAM5's and CAM7's snapshots.
+
+CAM1 with `signal: auto` (the TV out's CVBS loopback on BNC 1, the TV
+out trimmed): named CVBS PAL 960H by the classifier at bring-up after
+two boots (the chips reset, every channel in the no-video mode) and
+after vigild restarted, and shown; set to AHD and back to auto, told
+CVBS PAL at once; with the TV out switched to NTSC
+(`display.tv_standard`) it followed to CVBS NTSC 960H, 960x480 at 30,
+and back to PAL. The 0xFF above was the untrimmed TV out's signal: the
+vigild before this change names it too now.
+
+Then Mode 8x1080P+16xIP (applied through `PUT /api/v1/system/mode`, a
+reboot): the Mode listed 8x5M-N, 8x1080P (both "at 12 fps"), 8x4M-N (15)
+and 8x3M-N (18) above 8x1080N; the plan AHD 1080P12.5, 4-mux on both
+edges at 297 MB/s; CAM3's camera kept sending 1080P25 after the RT/NRT
+command (the classifier stayed at 0x31, the command sent again by hand
+with vigild stopped changed nothing), so it ran halved in its slot,
+960x1080, beside CAM1's CVBS, both inputs' live view and encoder paths
+running (the capture's P0 and P1 counts alike, no error) and the
+snapshots showing both pictures. A whole 1080P12.5 picture, and the 5M-N,
+4M-N and 3M-N rows, have not run: no camera here sends those. Before the
+pools were cut down, the 1080P row needed 460 MB of the 382 MB of HDAL
+memory and vigild could not start; with the live view at full width the
+display's pool ran short and the live view stalled.
+
+Then the network cameras on that board (NETIP, H.265: CAM9-11 1920x1080,
+CAM12 2688x1520, CAM13 2592x1944, CAM14 3840x2160, sub-streams 800x448
+and 640x360), each maximized through `PUT /api/v1/config/live` and its
+snapshot read from the display:
+
+- the firmware loads `open_h26xdec` with `h26xd_max_width=2560
+  h26xd_max_height=1440`; before, CAM12-14 maximized were black (the
+  driver logged `2688x1520 does not fit (buffer 2688x1536)`, `2592x1944
+  does not fit`, `3840x2160 does not fit` once a second, vigild "decoder
+  H.265 2688x1520" without an error), CAM9 at 1080p showed. After, vigild
+  logs "the decoder takes up to 2560x1440" and that the three main
+  streams are over it; maximized, CAM12-14 show their sub-streams
+  enlarged (the snapshots' pictures, no "does not fit" in the kernel's
+  log), CAM9 its main stream;
+- the windows moved together: the number of `vpd: apply Video_1` and
+  their span per layout change in the kernel's log, and vigild's own
+  timing of the painting (13 display frames at 1080p, 1 GB/s), as above.
+  The monitor itself was not looked at.
+
+Then the recorder's detection on that board (Mode 8x1080N+16xIP, the
+firmware's open_kdrv_ai and `yolov8n.nvtm`), CAM3 (AHD, H.264 960x1080)
+and CAM9-14 (H.265 sub-streams 800x448 and 640x360) at Normal for Person,
+Vehicle and Animal:
+
+- `pools_init` set aside 49500 of the 100352 KiB asked for (the board's
+  382 MB of HDAL memory beside the analog inputs' pools); all seven
+  channels fit in it;
+- 4 looks a second on each of the seven, 28 a second, the engine 89-94 %
+  used, none behind; a look 32-34 ms (CNN 22 ms, scaler 6, NUE2 1.2, YOLO
+  decode 2.7: the CNN alone runs 15.9 ms on an idle board);
+- people and cars on CAM3, CAM9, CAM10, CAM13 and CAM14 reported as their
+  `human` and `vehicle` events, origin `recorder` ("car 57%", "person
+  58%");
+- with Face on too (`yunet-160x160.nvtm` through `models.path`), the face
+  stage 10.8-11.6 ms a look that had people, face events (origin
+  `recorder`, "face 69%") on CAM9 and CAM10 and `rec_face`'s rule; whether
+  those were real faces was not checked against the pictures. Face crops
+  under 64 pixels are now the scaler's least window (before, the kernel
+  enlarged them itself about once a second, "src_crop resized to the
+  minimum 64");
+- before the libhdal fix above, the six H.265 cameras had no picture (the
+  decoder refused each job); before reading the outputs cached, a look
+  took 40.6 ms and the cameras got 2.2 to 3.6 of their 4 looks a second.
+
 ### NA51068 (qemu-bench)
 
 Not run on a board. In qemu-bench's `nt98321` machine (`-m 512M`), an
@@ -431,3 +759,38 @@ and a 1280x720 H.265 test picture):
 - `zero_channel.stream` on: refused, "the display is not written back
   here (HD_VIDEOOUT_PARAM_WRITEBACK_BUF: -11)", the Console keeping its
   pictures.
+
+The analog inputs, in the same machine with `board=ahb80n04r-mh` (its
+NVP6158C model on I2C 1, wired as the board's application wires it),
+`open_fvideo`, `open_vcap316_common` and `open_vcap316_host0` loaded by
+hand before vigild (the image's `load_novatek` does not load them yet),
+the Mode applied through `PUT /api/v1/system/mode`:
+
+- found: "analog decoder NVP6158C at 0x60 (rev 1): 4 inputs, 2 ports",
+  "board AHB80N04R-MH: 4 analog inputs"; the Mode offers D1, 960H, 720N,
+  720P, 1080N and 1080P rows of all four inputs, alone or with IP cameras;
+- `4x720p+16xip`, one camera (`ahd-cameras=0x1`): "inputs 1-4 AHD 720P25
+  ..., 2-mux on 2 ports at 148500 kHz", "capture: VI 0,1 ..., 2-mux,
+  1280x720@25"; the model's capture picture in CAM1's tile, "No video"
+  in the other three (the chip's video loss: "CAM2 input 1: no signal",
+  `video_loss` alarms), `/proc/vcap316/vcap0/vcap0.0/status` channels 0,
+  2, 4, 6 active at 1280x720 P 25 with paths 0 (live view) and 1 (encoder)
+  started;
+- `4x1080p+16xip`, four cameras (`ahd-cameras=0xf`): "2-mux on 2 ports at
+  297000 kHz on both clock edges" (2CH_DUALEDGE), every tile its own input
+  (the model's chroma a step higher per input, in the inputs' order), the
+  status `live` with the chip's "AHD 1080P25"; the 1x1 view of one input
+  and back to 2x2; `snapshot.jpg?source=nvr`: the tile's 640x360 window;
+- `4x1080n+16xip`: 960x1080 per input (2CH_MUX), each filling its tile;
+- vigild restarted (`S95vigil restart`) with the capture up: the VIs the
+  last run left taken down and registered again; without the capture
+  modules: "hd_videocap_init: -10 (open_vcap316_common and _host0
+  loaded?)", tried again every 30 s, the channels "no capture input".
+
+The encoders run (both paths started, access units polled and handed
+over: SPS and PPS ahead of the IDR, the channels' status live), but
+the qemu-bench built here has no x264, so every picture it codes is a
+filler NAL unit ("nvt-h26x: built without x264; filler slices
+instead"): the streams' pictures, recording and RTSP of an analog input
+were not checked. Not run: playback borrowing an analog input's channel,
+an IP camera beside the inputs, CVBS, the AHB80N16T-LM-V2's row.

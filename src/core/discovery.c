@@ -1865,7 +1865,11 @@ disc_rc_t disc_test_addr(const cam_addr_t *a, int secs, char codec[8], int *widt
 }
 
 /* A camera being edited (`stored`): its stored password where the
- * screen showed "***". */
+ * screen showed "***", for a test, at whatever address the edit is
+ * tested at: an Edit window's Test of a new IP uses the stored password
+ * as its Save does (disc_edit_camera), so a simple edit never asks for it
+ * again. Only a user with `cameras`, who can set that camera's address
+ * and login anyway, can send it. */
 static disc_rc_t manual_stored(disc_manual_t *m, char *err, size_t errcap)
 {
     if (m->stored <= 0) return DISC_OK;
@@ -2110,11 +2114,10 @@ out:
 int disc_manual_unredact(disc_manual_t *m, const cam_addr_t *stored, char *err, size_t errcap)
 {
     if (strcmp(m->pass, SCHEMA_REDACTED) != 0) return 0;
-    /* The stored password never goes to an address the camera was not at. */
-    if (!stored->host[0] || strcasecmp(stored->host, m->host) != 0) {
-        snprintf(err, errcap, "the address changed: type the password again");
-        return -1;
-    }
+    /* The channel's camera, whatever of it the edit changed: a new address
+     * (port, protocol, user) keeps the password, as config_put_json keeps
+     * it for the same channel (docs/api.md, Camera passwords). The user
+     * editing it may change the camera anyway (permission `cameras`). */
     if (strlen(stored->password) >= sizeof m->pass) {
         snprintf(err, errcap, "the stored password is too long for this form");
         return -1;

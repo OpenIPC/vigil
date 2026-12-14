@@ -126,7 +126,9 @@ comments; options override the file.
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
   (`scripts/afe/nvp_vendor.py`; never copied code) and the datasheets
-  (`scripts/afe/nvp_tables.py`), `tools/afe_demo` drives it on a board.
+  (`scripts/afe/nvp_tables.py`), `tools/afe_demo` drives it on a board;
+  `afe_host.c`, the chips for a SoC's capture pipeline (signal thread,
+  coax, picture), shared by the HiSilicon DVRs and Novatek's NA51068.
 - `src/ui/` — the LVGL app (`docs/ui.md`): live view, menus, settings pages
   built from the schema; `theme.json` is the design tokens' source
   (`scripts/gen-theme.py` generates `theme_tokens.h` and `web/theme.css`).

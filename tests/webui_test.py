@@ -696,6 +696,23 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.pane button')].find(b => /Channel info/.test(b.textContent)).click()")
         check(c.wait("[...document.querySelectorAll('.pane th')].some(e => e.textContent === 'Events')", 10),
               "browser: ... Channel info's table")
+        # An analog input there, as the screen says it (ui_chan_signal_status):
+        # never "Connecting"; its signal says Live, with the format the chip
+        # detects as its resolution, or No video. CAM1 made one in /status.
+        c.js("(() => { const api = VG.api; VG.apiReal = api; window.sigFake = true;"
+             " VG.api = async (m, p, b) => { const r = await api(m, p, b);"
+             " if (p === '/status' && r.ok && (r.data.channels || [])[0]) Object.assign(r.data.channels[0], { kind: 'analog',"
+             " running: true, status: 'connecting', state: 'waiting for video', live: false,"
+             " main: { status: 'connecting', state: 'waiting for video' }, signal: window.sigFake,"
+             " signal_label: window.sigFake ? '1080P (AHD)' : '' }); return r; }; })()")
+        ci_row = ("(() => { const t = [...document.querySelectorAll('.pane table')].pop();"
+                  " const r = t && t.querySelector('tbody tr'); return r ? [...r.children].map(e => e.textContent) : []; })()")
+        check(c.wait("(() => { const v = %s; return v[2] === 'Live' && v[5] === '1080P (AHD)' && v[7] === 'Live'; })()" % ci_row, 10),
+              "browser: Channel info, an analog input with a signal: Live, its format (%s)" % c.js(ci_row))
+        c.js("window.sigFake = false")
+        check(c.wait("(() => { const v = %s; return v[2] === 'No video' && v[5] === '-' && v[7] === 'No video'; })()" % ci_row, 10),
+              "browser: ... without a signal: No video, never Connecting (%s)" % c.js(ci_row))
+        c.js("VG.api = VG.apiReal")
         c.js("location.hash = '#/settings/system/zero'")
         check(c.wait("[...document.querySelectorAll('.pane h4')].map(e => e.textContent).join() === 'Web interface,Video stream' &&"
                      " !document.querySelector('.row[data-path=\"web.listen\"]')", 10),
@@ -899,6 +916,21 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")
+        # Only the address changed, the password left as the stored one
+        # (the camera's emulator takes no other): saved, live there.
+        for host in ("localhost", "127.0.0.1"):
+            if host == "127.0.0.1":
+                c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+                c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
+            c.js("(() => { const a = document.querySelector('.ask.win input[placeholder^=\"192.168.1.10\"]'); a.value = '%s';"
+                 " a.dispatchEvent(new Event('input')); })()" % host)
+            c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click()")
+            check(c.wait("!document.querySelector('.ask.win')", 15) and
+                  c.wait("VG.get('/config/cameras').then(l => l[0].host === '%s' && l[0].password === '***')" % host, 8) and
+                  c.wait("VG.get('/status').then(d => d.channels[0].host === '%s' && d.channels[0].live)" % host, 25),
+                  "browser: Edit CAM1, only the address changed (%s): saved, live with the stored password" % host)
+        c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+        c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
         check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
@@ -989,6 +1021,34 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
+        # The clock on Auto, with a short sub-stream span of CAM1 that day
+        # and its main stream recorded at the time played: Record Mode's
+        # Auto above records a keyframe of CAM1's sub-stream (a 40 ms span)
+        # or none, by the timing; with none, its sub-stream is recorded
+        # until a span shows and stopped again. Auto plays the sub-stream
+        # only where it has video at the time, the main stream elsewhere
+        # (docs/web.md): a picture, never "No recording from here".
+        subs = ("(() => { const d = new Date(); d.setHours(0, 0, 0, 0); const a = d.getTime() / 1000;"
+                " return VG.api('GET', '/record/spans?camera=1&stream=sub&from=' + a + '&to=' + (a + 86400))"
+                ".then(r => JSON.stringify(r.ok ? r.data.spans.map(x => [x.from, x.to]) : null)); })()")
+        sub_mode = ("VG.get('/config/cameras').then(l => { l[0].record_sub = '%s';"
+                    " return VG.api('PUT', '/config/cameras', l).then(r => r.ok); })")
+        stray = json.loads(c.js(subs) or "null") or []
+        made = None
+        if not stray:
+            c.js(sub_mode % "manual")
+            made = wait_for(lambda: json.loads(c.js(subs) or "null"), 30, 0.1)
+            c.js(sub_mode % "stop")
+        sp = json.loads(c.js(subs) or "null") or []
+        check(sp and c.wait("VG.get('/config/cameras').then(l => l[0].record_sub === 'stop')", 5),
+              "browser: CAM1's sub-stream recorded a moment that day, then stopped (%s; %s)" %
+              ("from Record Mode's Auto" if stray else "made", ", ".join("%.3f s" % (b - a) for a, b in sp)))
+        c.js("VG.store('pb-cams', [{cam: 1, pref: 'auto'}, {cam: 2, pref: 'auto'}]); location.hash = '#/live'")
+        c.wait("!!document.querySelector('.grid .tile')", 10)
+        c.js("location.hash = '#/playback'")
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2 &&"
+                     " [...document.querySelectorAll('.pb select')].find(s => s.title.startsWith('Stream')).value === 'auto'", 10),
+              "browser: ... opened again: the two cameras kept, each on Auto")
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
         # a time both cameras recorded: the middle of where their last spans overlap
         # (one whose video starts later would wait for it, rightly, with no time yet)
@@ -1004,10 +1064,45 @@ def browser(port, tmp, cfg_path, file_config, shots):
         both = lambda: (lambda v: v and len(v) == 2 and None not in v and abs(v[0] - v[1]) <= 2)(json.loads(c.js(tt) or "null"))
         t0 = json.loads(c.js(tt) or "null") if wait_for(both, 40) else None
         time.sleep(3)
+        # a tile going over to its other stream (Auto) takes a new init: a
+        # moment without a time
+        wait_for(both, 5)
         t1 = json.loads(c.js(tt) or "null")
         check(t0 and t1 and both() and all(y > x + 0.5 for x, y in zip(t0, t1)),
               "browser: ... both play from the same time, on one clock (%s -> %s; tiles: %s)" % (t0, t1,
               c.js("JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => [t.dataset.cam, t.dataset.t, (t.querySelector('.msg') || {}).textContent, !!t.querySelector('canvas.soft'), (t.querySelector('video') || {}).currentTime]))")))
+        msgs = c.js("JSON.stringify([...document.querySelectorAll('.pbgrid .ptile .msg')].map(m => m.textContent))")
+        check("No recording" not in (msgs or ""), "browser: ... on Auto, CAM1's short sub-stream span that day: both show a picture (%s)" % msgs)
+        # the recorder's Auto: the main stream at the time played, the
+        # sub-stream inside its span
+        sp = json.loads(c.js(subs) or "null") or sp         # as recorded by now
+        at = (t0 or [0])[0]
+        ask = ("VG.raw('GET', '/record/init?camera=1&stream=auto&at=%s').then(r => r.ok ? r.headers.get('X-Vigil-Stream') : 'HTTP ' + r.status)")
+        on_main = c.js(ask % at) if at else None
+        on_sub = c.js(ask % ("%.3f" % ((sp[-1][0] + sp[-1][1]) / 2))) if sp else None     # its middle: the times are to the ms
+        check(on_main == "main" or (sp and any(a <= at < b for a, b in sp) and on_main == "sub"),
+              "browser: record/init stream=auto at the time played: CAM1's main stream (%s)" % on_main)
+        check(on_sub == "sub", "browser: ... at its sub-stream's span: the sub-stream (%s)" % on_sub)
+        # played on into it: the main stream's fragments end where the
+        # sub-stream's video starts (a new init there), and from there on
+        # the sub-stream's, and after it the main stream's again
+        frag = ("VG.raw('GET', '/record/fragments?camera=1&stream=auto&count=64&from=%s%s').then(r => JSON.stringify(r.ok ?"
+                " [r.headers.get('X-Vigil-Stream'), +r.headers.get('X-Vigil-Next'), r.headers.get('X-Vigil-Format-Change')] : r.status))")
+        walk, nx = [], ("%.3f" % (sp[-1][0] - 5)) if sp else None
+        for i in range(12 if nx else 0):
+            # on (cont=1), or from a new init (a player's play there): from the fragment holding it
+            v = json.loads(c.js(frag % (nx, "&cont=1" if i and walk[-1][2] != "1" else "")) or "null")
+            walk.append(v)
+            if not isinstance(v, list) or not v[1]:
+                break
+            if v[2] == "1" and len([w for w in walk if isinstance(w, list) and w[2] == "1"]) >= 2:
+                break
+            nx = "%.3f" % v[1]
+        kinds = [w[0] for w in walk if isinstance(w, list)]
+        check(sp and "sub" in kinds and kinds[0] == "main" and kinds.index("sub") > 0 and
+              all(isinstance(w, list) for w in walk) and walk[kinds.index("sub") - 1][2] == "1" and
+              sp[-1][0] - 0.001 <= walk[kinds.index("sub") - 1][1] <= sp[-1][0] + 0.002,
+              "browser: record/fragments stream=auto played on: main, a new init where the sub-stream starts, then it (%s)" % walk)
         c.js("[...document.querySelectorAll('.pbgrid .ptile')][1].click()")
         check(c.wait("[...document.querySelectorAll('.pbgrid .ptile')][1].classList.contains('cur')", 5), "browser: ... a click chooses a tile")
         # Paused, a camera taken out: the one left stays paused (Pause is the page's)
@@ -1202,6 +1297,122 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.close()
 
 
+def foreign_disk(vigild, tmp, pw_hash, shots):
+    """Disk Manager with a disk another recorder made (its vigil-rec.id
+    names another owner): the row says whose it is, Take over asks first
+    as the screen does (ui_set_storage.c), Cancel leaves it, the red
+    button takes it over through POST /record/takeover?target=."""
+    exe = find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the foreign disk's page")
+        return
+    ft = os.path.join(tmp, "foreign")
+    os.makedirs(ft + "/disk")
+    with open(ft + "/shadow", "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % pw_hash)
+    port = free_port()
+    cfg = ft + "/vigil.yaml"
+    with open(cfg, "w") as f:
+        f.write("cameras: []\nrecord:\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
+                "record_targets:\n  - id: sda1\n    path: %s/disk/rec\n    role: record\n"
+                "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
+                "web:\n  listen: \"127.0.0.1:%d\"\n"
+                "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
+                % (ft, ft, ft, port))
+    idf = ft + "/disk/rec/vigil-rec.id"
+    log_path = ft + "/vigild.log"
+
+    def start():
+        return subprocess.Popen([vigild, "-f", cfg], stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+
+    def stop(p):
+        p.terminate()
+        try:
+            return p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return -9
+    # this recorder makes the pool; then it is made another's, as a disk
+    # moved from another box is
+    vd = start()
+    made = wait_for(lambda: os.path.exists(idf) and "chunks of" in open(log_path).read(), 20)
+    stop(vd)
+    if not check(made, "foreign: a pool made on the disk"):
+        return
+    with open(idf) as f:
+        lines = f.read().splitlines()
+    lines = ["owner 02:30:72:2e:fd:3e" if x.startswith("owner ") else "host openipc-hi3536dv100" if x.startswith("host ") else x
+             for x in lines]
+    with open(idf, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    vd = start()
+    c = None
+    try:
+        web = Web(port)
+        if not check(wait_for(lambda: "web: web interface on" in open(log_path).read(), 15), "foreign: vigild serves the web"):
+            return
+        web.login("root", "testpw")
+        # (the log line is cut short by the build tree's long path: the status says it)
+        check(wait_for(lambda: (lambda d: d and (d.get("targets") or [{}])[0].get("state") == "read-only")(
+            web.api("GET", "/record/status")[1]), 20), "foreign: vigild mounts it read-only, another recorder's")
+        st, d = web.api("GET", "/record/status")
+        t = (d or {}).get("targets", [{}])[0]
+        check(st == 200 and t.get("foreign") is True and t.get("owner_host") == "openipc-hi3536dv100" and
+              t.get("owner") == "02:30:72:2e:fd:3e" and t.get("state") == "read-only",
+              "foreign: /record/status says whose it is (%s)" % t)
+        st, m = web.api("GET", "/ai/models")
+        check(st == 200 and m.get("install_dir") is None and
+              "another recorder's, openipc-hi3536dv100 (read-only): take it over" in (m.get("install_error") or "") and
+              any(x["kind"] == "disk" for x in m.get("dirs", [])),
+              "foreign: its vigil-models looked in, not downloaded to (%s)" % (m or {}).get("install_error"))
+        c = Chrome(exe, ft, 1280, 800)
+        base = "http://127.0.0.1:%d" % port
+        c.go(base + "/")
+        c.wait("location.pathname === '/login' && !!document.querySelector('#password')")
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
+             "document.querySelector('form').submit()")
+        c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
+        c.js("location.hash = '#/settings/storage/disks'")
+        row = c.wait("(() => { const r = document.querySelector('.pane tr.foreign'); return r ? r.textContent : ''; })()", 10)
+        check(row and "Another recorder's disk (openipc-hi3536dv100): its recordings are played back, nothing is recorded onto it." in row
+              and "Take over" in row, "foreign: the web's row says whose, as the screen's (%s)" % row)
+        state = c.js("[...document.querySelectorAll('.pane tbody tr')].map(r => r.textContent).join('|')")
+        check("playback only" in (state or ""), "foreign: its state, playback only")
+        if shots:
+            c.shot(os.path.join(shots, "webui-disks-foreign-1280x800.png"))
+        c.js("document.querySelector('.pane tr.foreign button.takeover').click()")
+        ask = c.wait("(() => { const a = document.querySelector('.ask'); return a ? a.textContent : ''; })()", 5)
+        check(ask and "from openipc-hi3536dv100?" in ask and ask.startswith("Take over ") and
+              "The recordings already on it stay and can still be played. From now on this recorder records onto it, "
+              "and when the disk is full the oldest recordings, the other recorder's included, are overwritten." in ask,
+              "foreign: Take over asks first, the screen's words (%s)" % ask)
+        if shots:
+            c.shot(os.path.join(shots, "webui-disks-takeover-1280x800.png"))
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
+        time.sleep(1)
+        st, d = web.api("GET", "/record/status")
+        check(not c.js("!!document.querySelector('.ask')") and d["targets"][0].get("foreign") is True and
+              "openipc-hi3536dv100" in open(idf).read(), "foreign: Cancel leaves it another recorder's")
+        c.js("document.querySelector('.pane tr.foreign button.takeover').click()")
+        c.wait("!!document.querySelector('.ask')", 5)
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Take over').click()")
+        ours = wait_for(lambda: (lambda d: d and d["targets"][0].get("state") == "ready" and not d["targets"][0].get("foreign"))(
+            web.api("GET", "/record/status")[1]), 15)
+        check(ours and "openipc-hi3536dv100" not in open(idf).read(), "foreign: Take over makes it this recorder's, recorded into")
+        check(c.wait("!document.querySelector('.pane tr.foreign')", 10), "foreign: the row no longer says another recorder's")
+        st, m = web.api("GET", "/ai/models")
+        check(st == 200 and (m.get("install_dir") or "").endswith("/vigil-models") and m.get("install_kind") == "disk",
+              "foreign: taken over, downloads go to its vigil-models (%s)" % m.get("install_dir"))
+        st, rows = web.api("GET", "/logs/operations")
+        check("rec_takeover" in json.dumps(rows), "foreign: the operation log has the take-over")
+    finally:
+        if c:
+            c.close()
+        check(stop(vd) == 0, "foreign: vigild stops cleanly")
+    if FAILS:
+        print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
+
+
 def main():
     vigild, data = sys.argv[1], sys.argv[2]
     shots = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--shots" else None
@@ -1221,7 +1432,7 @@ def main():
     cfg_path = tmp + "/vigil.yaml"
     with open(cfg_path, "w") as f:
         f.write("cameras:\n"
-                "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
+                "  - url: \"netip://admin:Cam1-pw@127.0.0.1:%d/?stream=main\"\n    name: Front\n"
                 "  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Back\n"
                 "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n  flush_s: 1\n"
                 "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
@@ -1240,7 +1451,8 @@ def main():
             return json.load(f)
 
     cams = [subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h264",
-                              "--port", str(cam1), "--snapshot", tmp + "/snap.jpg", "--ptz-log", tmp + "/ptz.log",
+                              "--port", str(cam1), "--password", "Cam1-pw", "--snapshot", tmp + "/snap.jpg",
+                              "--ptz-log", tmp + "/ptz.log",
                               "--audio", "pcma"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
             subprocess.Popen([sys.executable, HERE + "/netip_server.py", data + "/testsrc_640x360.h265",
@@ -1270,6 +1482,12 @@ def main():
             c.terminate()
             c.wait()
         check(rc == 0, "vigild stops cleanly (%s)" % rc)
+    try:
+        foreign_disk(vigild, tmp, pw, shots)
+    except Exception as e:                  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check(False, "foreign: the test ran to its end (%r)" % e)
     if FAILS:
         print("---- vigild log\n" + open(log_path).read()[-6000:])
     print("%d failed" % len(FAILS))
@@ -1417,7 +1635,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
                                "--port", str(cam3), "--sub-stall"], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
         try:
-            cams_before = file_config()["cameras"]
+            cams_before = web.api("GET", "/config/cameras")[1]     # CAM1's password as "***", kept
             time.sleep(0.5)
             st, _ = web.api("PUT", "/config/cameras", cams_before + [
                 {"url": "netip://admin:@127.0.0.1:%d/?stream=main" % cam3, "name": "Dvr"}])

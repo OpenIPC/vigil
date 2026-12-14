@@ -115,8 +115,9 @@ static int cmp_cref(const void *a, const void *b)
 }
 
 /* The chunks of (cam, stream) with video overlapping [from, to), by time,
- * from every member of a view. */
-static int chunks_of(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, cref_t **out)
+ * from every member of a view (`online`: only those mounted, which can
+ * be read). */
+static int chunks_of(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int online, cref_t **out)
 {
     *out = NULL;
     int n = 0, cap = 0;
@@ -125,7 +126,7 @@ static int chunks_of(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t
     for (int k = 0; k < nm; ++k) {
         rec_pool_t *m = ms[k];
         pthread_mutex_lock(&m->mu);
-        for (uint32_t i = 0; i < m->n; ++i) {
+        for (uint32_t i = 0; i < m->n && (!online || m->mounted); ++i) {
             const rec_chunk_t *c = &m->tab[i];
             if (!m->known[i] || !has_video(c) || c->cam != cam || c->stream != stream) continue;
             if (c->start_us >= to || c->end_us <= from) continue;
@@ -141,6 +142,21 @@ static int chunks_of(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t
     }
     if (n > 1) qsort(*out, (size_t)n, sizeof **out, cmp_cref);
     return n;
+}
+
+/* The chunk a reference was taken of, read again under its pool's lock:
+ * -1 when it is gone since (the target unmounted or remounted, the entry
+ * reused for a newer chunk), the table read then being freed or another
+ * recording's. */
+static int cref_chunk(const cref_t *r, rec_chunk_t *c, int *mounted)
+{
+    rec_pool_t *m = r->p;
+    pthread_mutex_lock(&m->mu);
+    int ok = m->tab && r->idx < m->n && m->known[r->idx] && m->tab[r->idx].start_us == r->start;
+    if (ok) *c = m->tab[r->idx];
+    if (mounted) *mounted = m->mounted;
+    pthread_mutex_unlock(&m->mu);
+    return ok ? 0 : -1;
 }
 
 static int cmp_span(const void *a, const void *b)
@@ -165,18 +181,17 @@ static void span_add(rec_span_t **sp, int *n, int *cap, uint64_t a, uint64_t b)
     (*sp)[(*n)++] = (rec_span_t){ a, b };
 }
 
-static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, int online, rec_span_t **out)
 {
     *out = NULL;
     cref_t *cs;
-    int nc = chunks_of(p, cam, stream, from, to, &cs);
+    int nc = chunks_of(p, cam, stream, from, to, online, &cs);
     int n = 0, cap = 0;
     for (int k = 0; k < nc; ++k) {
         rec_pool_t *m = cs[k].p;
-        pthread_mutex_lock(&m->mu);
-        rec_chunk_t c = m->tab[cs[k].idx];
-        int mounted = m->mounted;
-        pthread_mutex_unlock(&m->mu);
+        rec_chunk_t c;
+        int mounted;
+        if (cref_chunk(&cs[k], &c, &mounted) < 0) continue;
         rec_frag_t *fr = NULL;
         int nf = (c.flags & RCF_GAPS) && mounted ? rec_pool_frags(m, cs[k].idx, &c, &fr) : -1;
         if (nf < 0) {
@@ -217,6 +232,122 @@ static int q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t t
         n = k + 1;
     }
     return n;
+}
+
+/* Both streams' spans of [from, to), joined: what Auto plays. */
+static int q_spans_any(rec_pool_t *p, int cam, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    rec_span_t *s[REC_STREAMS];
+    int n[REC_STREAMS], all = 0;
+    for (int k = 0; k < REC_STREAMS; ++k) {
+        n[k] = q_spans(p, cam, k, from, to, 0, &s[k]);
+        if (n[k] < 0) n[k] = 0;
+        all += n[k];
+    }
+    rec_span_t *v = all ? malloc((size_t)all * sizeof *v) : NULL;
+    int m = 0;
+    if (v) {
+        for (int k = 0; k < REC_STREAMS; ++k) {
+            memcpy(v + m, s[k], (size_t)n[k] * sizeof *v);
+            m += n[k];
+        }
+        qsort(v, (size_t)m, sizeof *v, cmp_span);
+        int j = 0;
+        for (int i = 1; i < m; ++i) {
+            if (v[i].from_us <= v[j].to_us + SPAN_JOIN_US) {
+                if (v[i].to_us > v[j].to_us) v[j].to_us = v[i].to_us;
+            } else {
+                v[++j] = v[i];
+            }
+        }
+        m = m ? j + 1 : 0;
+    }
+    for (int k = 0; k < REC_STREAMS; ++k) free(s[k]);
+    *out = v;
+    return all && !v ? -1 : m;
+}
+
+/* ---- Auto: the sub-stream where it has video, else the main -------------------------- */
+/* Only video that can be read counts here: a stream on a target gone
+ * offline (its streams may be on targets of their own) is not chosen
+ * over the other one that plays; the timeline still draws it. */
+
+#define AUTO_LOOK_US  (3600ull * 1000000)         /* the fragment tables read around the time */
+#define AUTO_FAR_US   (366ull * 86400 * 1000000)  /* the chunk table, beyond that */
+
+/* A stream's video nearest `at` that way: forward the earliest time at or
+ * after it with video (`at` itself inside a span), back the latest end of
+ * video at or before it (`at` itself when a span ends there or holds it);
+ * NONE_T forward / 0 back: none. The fragment tables of the hour that
+ * way, then the chunk table (the chunks there, those holding gaps read). */
+#define NONE_T UINT64_MAX
+static uint64_t auto_near(rec_pool_t *p, int cam, int stream, uint64_t at, int dir)
+{
+    rec_span_t *sp;
+    uint64_t lim = dir > 0 ? at + AUTO_LOOK_US : (at > AUTO_LOOK_US ? at - AUTO_LOOK_US : 0);
+    int n = dir > 0 ? q_spans(p, cam, stream, at, lim, 1, &sp) : q_spans(p, cam, stream, lim, at, 1, &sp);
+    uint64_t r = dir > 0 ? NONE_T : 0;
+    if (n > 0) r = dir > 0 ? sp[0].from_us : sp[n - 1].to_us;
+    free(sp);
+    if (n > 0 || (dir < 0 && !lim)) return r;
+    /* Nothing in the hour: the chunks beyond it, nearest first. */
+    cref_t *cs;
+    int nc = dir > 0 ? chunks_of(p, cam, stream, lim, lim + AUTO_FAR_US, 1, &cs)
+                     : chunks_of(p, cam, stream, lim > AUTO_FAR_US ? lim - AUTO_FAR_US : 0, lim, 1, &cs);
+    for (int i = 0; i < nc; ++i) {
+        const cref_t *c = &cs[dir > 0 ? i : nc - 1 - i];
+        rec_chunk_t ch;
+        if (cref_chunk(c, &ch, NULL) < 0) continue;
+        uint64_t a = ch.start_us, b = ch.end_us;
+        if (dir > 0 ? a >= lim : b <= lim) {
+            r = dir > 0 ? a : b;
+            break;
+        }
+        /* across the hour's edge: its own spans past it */
+        n = dir > 0 ? q_spans(p, cam, stream, lim, b, 1, &sp) : q_spans(p, cam, stream, a, lim, 1, &sp);
+        if (n > 0) r = dir > 0 ? sp[0].from_us : sp[n - 1].to_us;
+        free(sp);
+        if (n > 0) break;
+    }
+    free(cs);
+    return r;
+}
+
+/* The far end of the span of `stream` that starts (forward) or ends
+ * (back) at `t`, at most an hour on (then the hour's end: asked again
+ * there). */
+static uint64_t auto_span_end(rec_pool_t *p, int cam, int stream, uint64_t t, int dir)
+{
+    rec_span_t *sp;
+    uint64_t lim = dir > 0 ? t + AUTO_LOOK_US : (t > AUTO_LOOK_US ? t - AUTO_LOOK_US : 0);
+    int n = dir > 0 ? q_spans(p, cam, stream, t, lim, 1, &sp) : q_spans(p, cam, stream, lim, t, 1, &sp);
+    uint64_t r = lim;
+    if (n > 0) r = dir > 0 ? sp[0].to_us : sp[n - 1].from_us;
+    free(sp);
+    return r;
+}
+
+static int q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
+{
+    uint64_t s = auto_near(p, cam, 1, at, dir), m = auto_near(p, cam, 0, at, dir);
+    if (dir > 0) {
+        /* the sub-stream when its video comes first (or holds `at`) */
+        if (s != NONE_T && (m == NONE_T || s <= m)) {
+            *bound = auto_span_end(p, cam, 1, s, 1);
+            return 1;
+        }
+        if (m == NONE_T) return -1;
+        *bound = s;                     /* the main stream until the sub-stream's video */
+        return 0;
+    }
+    if (s && (!m || s >= m)) {
+        *bound = auto_span_end(p, cam, 1, s, -1);
+        return 1;
+    }
+    if (!m) return -1;
+    *bound = s;
+    return 0;
 }
 
 /* ---- segments ------------------------------------------------------------------------ */
@@ -260,15 +391,14 @@ static int q_segments(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_
     *out = NULL;
     uint64_t lo = from > SEG_LOOK_US ? from - SEG_LOOK_US : 0, hi = to + SEG_LOOK_US;
     cref_t *cs;
-    int nc = chunks_of(p, cam, stream, lo, hi, &cs);
+    int nc = chunks_of(p, cam, stream, lo, hi, 0, &cs);
     spiece_t *pc = NULL;
     int np = 0, cap = 0;
     for (int k = 0; k < nc; ++k) {
         rec_pool_t *m = cs[k].p;
-        pthread_mutex_lock(&m->mu);
-        rec_chunk_t c = m->tab[cs[k].idx];
-        int mounted = m->mounted;
-        pthread_mutex_unlock(&m->mu);
+        rec_chunk_t c;
+        int mounted;
+        if (cref_chunk(&cs[k], &c, &mounted) < 0) continue;
         /* Only a chunk a segment starts in, or with a gap, needs its
          * fragment table: the others continue the segment before them. */
         int need = (c.flags & (RCF_GAPS | RCF_SEGS)) && mounted;
@@ -700,7 +830,7 @@ static int q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to
 {
     memset(pl, 0, sizeof *pl);
     cref_t *cs;
-    int nc = chunks_of(p, cam, stream, from, to, &cs), cap = 0, done = 0;
+    int nc = chunks_of(p, cam, stream, from, to, 0, &cs), cap = 0, done = 0;
     uint64_t taken_end = 0;             /* where the pieces so far end */
     for (int k = 0; k < nc && !done; ++k) {
         rec_chunk_t c;
@@ -1047,7 +1177,15 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, 
 {
     *out = NULL;
     STORE_CAM(cam, 0);
-    return q_spans(p, st_, stream, from, to, out);
+    if (stream == REC_AUTO) return q_spans_any(p, st_, from, to, out);
+    return q_spans(p, st_, stream, from, to, 0, out);
+}
+
+int rec_q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
+{
+    *bound = dir > 0 ? UINT64_MAX : 0;
+    STORE_CAM(cam, -1);
+    return q_auto(p, st_, at, dir, bound);
 }
 
 int rec_q_segments(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_seg_t **out)

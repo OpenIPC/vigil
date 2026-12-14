@@ -213,6 +213,9 @@ typedef struct rec_pool {
     rec_io_t        io;
     rec_pstate_t    state;
     char            why[160];
+    /* RP_READONLY for another recorder's pool (not a read-only target's):
+     * the owner and host its vigil-rec.id names, for the pages' Take over. */
+    char            other_owner[64], other_host[64];
     int             mounted;            /* files open */
     char            dir[256];           /* cfg.path */
     uint64_t        pool_id;

@@ -30,10 +30,16 @@
  * back and encoded (hd_videoenc); the output's colour is the display
  * driver's own files (HDAL has no parameter for it).
  *
+ * An analog input of a DVR (NA51068's VCAP, nvt_cap.c) shown in channel
+ * ch is the same line with the capture in the decoder's place:
+ *
+ *   videocap OUT(in,0) -> videoproc IN(ch,0) OUT(ch,0) -> videoout IN(0,ch)
+ *
+ * placed, cropped and blacked out as a decoded channel is.
+ *
  * Not yet: audio (the open libhdal's audio units answer
- * HD_ERR_NOT_SUPPORT), analog capture (the NA51068 DVRs' VCAP); each
- * reports so through hal_caps. Nothing here has run on hardware: the open libhdal's
- * qemu-bench model only. */
+ * HD_ERR_NOT_SUPPORT); each reports so through hal_caps. Nothing here has
+ * run on hardware: the open libhdal's qemu-bench model only. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -58,6 +64,8 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_zero.h"
+#include "afe_host.h"
+#include "nvt_cap.h"
 #include "nvt_hal.h"
 
 /* The channels vigil shows at once, each with a decoder path and a display
@@ -80,6 +88,14 @@ _Static_assert(NVT_CH_MAX <= HD_VIDEODEC_MAX_IN, "more channels than the decoder
  * there, with the HDAL's error logged. */
 #define DEC_MAX_W    4096
 #define DEC_MAX_H    4096
+/* ... and the decoder driver's, which the board's loader sets: h26xdec's
+ * h26xd_max_width / h26xd_max_height (the open module's and the vendor's
+ * of NA51068), 2560x1440 on an AHB8008R-LME-NVT. A larger picture is
+ * refused by the driver picture by picture ("does not fit", in the
+ * kernel's log) after the decoder was made without an error: the tile
+ * stayed black. */
+static const char *const k_dec_params[] = { "/sys/module/open_h26xdec/parameters/",
+                                            "/sys/module/h26xdec/parameters/" };
 #define SEND_MS      200            /* hd_videodec_send_list's wait for room */
 /* A window's old place painted black again this long after it left it,
  * pass after pass: a picture already on its way came out at the old
@@ -94,7 +110,13 @@ static const unsigned k_stale_ms[] = { 200, 500, 1000, 2000 };
 typedef struct {
     int           open;             /* the three paths opened and bound */
     vg_codec_t    codec;
-    unsigned      w, h;             /* the stream's size */
+    unsigned      w, h;             /* the stream's size, or the input's picture */
+    /* 1 + the analog input whose live view the line is (dec is then its
+     * videocap path: videocap -> videoproc -> videoout); 0: a decoder's */
+    int           cap;
+    /* 1 + the analog input a decoder (playback) displaced from this
+     * channel: its live view comes back when the decoder closes */
+    int           parked;
     HD_PATH_ID    dec, proc, out;
     vg_rect_t     tile;             /* screen coordinates; w 0: none */
     unsigned      ar_w, ar_h;       /* the picture's aspect (hal_display_set_aspect) */
@@ -102,6 +124,8 @@ typedef struct {
     HD_URECT      shown;            /* the window shown now; w 0: none */
     vg_rect_t     zoom;             /* hal_display_set_zoom's; w 0: none */
     int           pulls;            /* display frames being read through its line */
+    HD_URECT      left;             /* the window it left since its paths last started; w 0: none */
+    int           restart;          /* its new window waits for tiles_flush (place's later) */
     HD_URECT      stale;            /* the window it left, painted black again ... */
     long long     stale_ms;         /* ... k_stale_ms after this */
     unsigned      stale_n;          /* the passes done */
@@ -178,7 +202,55 @@ static hal_caps_t g_caps = {     /* .picture: the colour files, once looked for 
     .margins = 1,                   /* the UI plane scaled, the windows placed, in the inner rectangle */
 };
 
-const hal_caps_t *hal_caps(void) { return &g_caps; }
+/* The Mode's budgets where the board has analog inputs (nvt_cap.c finds
+ * its decoder chips from the board table); none on an NVR, whose Mode is
+ * then chmode's NVR of max_channels. The memory is not counted yet: the
+ * HDAL memory is the device tree's, not a split vigil sets, and its pools
+ * are laid out from it (pools_init). */
+static hal_mode_budget_t g_budget;
+static pthread_once_t    g_caps_once = PTHREAD_ONCE_INIT;
+/* The mode in force (hal_mode_set); analog 0 before one is told. */
+static hal_run_mode_t    g_run;
+/* Per analog input, under g_lock: started (hal_cap_start) and its channel. */
+static struct {
+    int on;
+    int ch;
+    long long failed_ms;    /* its live view's last failure (cap_make), 0: none */
+} g_in[NVT_CAP_IN_MAX];
+/* Input in's camera changed (cap_resized, from afe_host's signal thread,
+ * which g_lock must not be taken under): its next start is tried at once. */
+static int g_in_changed[NVT_CAP_IN_MAX];
+static int      g_cap_up;   /* nvt_cap_up done, under g_lock */
+static unsigned g_cap_w, g_cap_h, g_cap_fps;
+
+static uint64_t mode_kb(const hal_run_mode_t *m);
+static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb);
+
+static void caps_init(void)
+{
+    nvt_cap_budget(&g_budget);
+    if (!g_budget.analog_inputs) return;
+    /* A Mode whose pools do not fit the HDAL memory beside the decoders'
+     * is not offered (nor started from a file: the default instead of a
+     * vigild that cannot lay its pools out): what is not HDAL's is
+     * Linux's, the least it keeps. */
+    unsigned dram, hdal;
+    if (mem_sizes(&dram, &hdal) == 0) {
+        g_budget.mmz_kb = mode_kb;
+        g_budget.mem_mb = dram;
+        g_budget.os_min_mb = dram - hdal;
+    }
+    g_budget.ip_max = NVT_CH_MAX;
+    g_budget.channels_max = NVT_CH_MAX;
+    g_caps.mode = &g_budget;
+    g_caps.capture = g_budget.analog_inputs;
+}
+
+const hal_caps_t *hal_caps(void)
+{
+    pthread_once(&g_caps_once, caps_init);
+    return &g_caps;
+}
 
 /* ---- the output modes HDAL offers here --------------------------------------------- */
 
@@ -269,6 +341,7 @@ static int hdal_base(int fd, uintptr_t *base, unsigned long long *size)
 /* One block per pool, the units carving their buffers out of it: the
  * proportions of a 4-window 1080p playback (the open libhdal's
  * hdal-play), scaled to the HDAL memory there is. KiB. */
+#define ENC_REF_720P_KB 12800u
 static const struct {
     HD_COMMON_MEM_POOL_TYPE type;
     unsigned                kb;
@@ -283,7 +356,7 @@ static const struct {
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
     { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
     { HD_COMMON_MEM_OSG_POOL, 4096 },
-    { HD_COMMON_MEM_ENC_REF_POOL, 12800 },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
+    { HD_COMMON_MEM_ENC_REF_POOL, ENC_REF_720P_KB },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
 };
 #define N_POOLS (int)(sizeof k_pools / sizeof k_pools[0])
@@ -310,6 +383,40 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
     return ALIGN_CEIL(sz, 4096);
 }
 
+/* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
+ * pools_init lays out at their least (the decoders' multiplier 1, the
+ * zero channel's encoder at 1280x720, the user pool without detection and
+ * TV output, which take only what is left), and the analog inputs'. */
+static uint64_t mode_kb(const hal_run_mode_t *m)
+{
+    uint64_t kb = 0;
+    for (int i = 0; i < N_POOLS; ++i)
+        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK ? k_pools[i].kb : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
+    nvt_cap_pool_t cp[NVT_CAP_POOLS];
+    int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
+    for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;
+    return kb;
+}
+
+/* The DRAM (the device tree's nvt_memory_cfg/dram) and the HDAL memory in
+ * it, MiB: 0, or -1. */
+static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb)
+{
+    uint8_t reg[8];
+    FILE *f = fopen("/proc/device-tree/nvt_memory_cfg/dram/reg", "rb");
+    size_t got = f ? fread(reg, 1, sizeof reg, f) : 0;
+    if (f) fclose(f);
+    int fd = open("/dev/nvtmem0", O_RDWR | O_CLOEXEC);
+    uintptr_t base = 0;
+    unsigned long long have = 0;
+    int ok = got == sizeof reg && fd >= 0 && hdal_base(fd, &base, &have) == 0;
+    if (fd >= 0) close(fd);
+    if (!ok) return -1;
+    *dram_mb = (unsigned)(((uint32_t)reg[4] << 24 | (uint32_t)reg[5] << 16 | (uint32_t)reg[6] << 8 | reg[7]) >> 20);
+    *hdal_mb = (unsigned)(have >> 20);
+    return *dram_mb > *hdal_mb ? 0 : -1;
+}
+
 static int pools_init(void)
 {
     uintptr_t base = 0;
@@ -321,19 +428,28 @@ static int pools_init(void)
         return -1;
     }
     close(fd);
+    /* The analog inputs' pools (the mode's: capture pictures for the
+     * display and the encoders, bitstreams, reference frames) are sized
+     * for what runs and come first off the memory; the decoders' and the
+     * planes' grow into what is left. */
+    nvt_cap_pool_t cp[NVT_CAP_POOLS];
+    int ncp = g_run.analog > 0 ? nvt_cap_pools(&g_run, cp, NVT_CAP_POOLS) : 0;
+    unsigned long long fixed = 0;
+    for (int k = 0; k < ncp; ++k) fixed += ALIGN_CEIL((unsigned long long)cp[k].kb << 10, 4096);
     unsigned long long want = 0;
     unsigned enc_kb = 0;
     for (int i = 0; i < N_POOLS; ++i) {
         want += (unsigned long long)k_pools[i].kb << 10;
         if (k_pools[i].type == HD_COMMON_MEM_ENC_REF_POOL) enc_kb = k_pools[i].kb;
     }
+    unsigned long long room = have > fixed ? have - fixed : 0;
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
-    unsigned scale = have > want ? (unsigned)(have / want) : 1;
+    unsigned scale = room > want ? (unsigned)(room / want) : 1;
     /* the 1080p encoder pool where the layout at that multiplier still fits */
     unsigned long long big = 0;
     for (int i = 0; i < N_POOLS; ++i) big += pool_bytes(i, scale, ENC_REF_1080P_KB);
-    if (big <= have) {
+    if (big <= room) {
         enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
         g_zs_pool_h = 1080;
@@ -341,31 +457,74 @@ static int pools_init(void)
     /* The recorder's detection (nvt_detect.c): its model and pictures come
      * from the user pool, made larger out of what is left over once the
      * decoders' multiplier is set, never at their expense. */
-    unsigned det_kb = nvt_det_reserve_kb();
-    int det_room = 0;
+    unsigned det_kb = nvt_det_reserve_kb(), det_min = nvt_det_min_kb();
+    unsigned det_room = 0;
     if (det_kb) {
         unsigned long long all = 0;
-        g_user_kb += det_kb;
         for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
-        if (all > have) {
-            g_user_kb -= det_kb;
-            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
+        /* what is left, less the TV output's (it is asked for after) */
+        unsigned long long left = have > all + fixed ? have - all - fixed : 0;
+        unsigned long long tv = (unsigned long long)nvt_tv_reserve_kb() << 10;
+        left = left > tv ? left - tv : 0;
+        /* all it asks for, else what is left where that is worth it (an
+         * NT98321's analog inputs' pools leave less): fewer channels looked
+         * at (nvt_detect.c counts them against it) */
+        det_room = (unsigned long long)det_kb << 10 <= left ? det_kb
+                   : left >= (unsigned long long)det_min << 10 ? (unsigned)(left >> 10) & ~3u : 0;
+        if (det_room) {
+            g_user_kb += det_room;
+            if (det_room < det_kb)
+                fprintf(stderr, "novatek: %u of the %u KiB the recorder's detection asks for: fewer channels looked at\n",
+                        det_room, det_kb);
         } else {
-            det_room = 1;
+            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
         }
     }
     /* without its own room detection would take the previews' and JPEG's blocks: none then */
     nvt_det_reserved(det_room);
+    /* The TV output's ring and planes (nvt_tv.c), the same way: from what
+     * is left, or no TV output. */
+    unsigned tv_kb = nvt_tv_reserve_kb();
+    int tv_room = 0;
+    if (tv_kb) {
+        unsigned long long all = 0;
+        g_user_kb += tv_kb;
+        for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
+        if (all + fixed > have) {
+            g_user_kb -= tv_kb;
+            fprintf(stderr, "novatek: no HDAL memory left for the TV output (%u KiB): none\n", tv_kb);
+        } else {
+            tv_room = 1;
+        }
+    }
+    nvt_tv_reserved(tv_room);
+    g_caps.tv_out = nvt_tv_available();
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = base;
-    for (int i = 0; i < N_POOLS; ++i) {
-        cfg.pool_info[i].type = k_pools[i].type;
-        cfg.pool_info[i].blk_size = (UINT32)pool_bytes(i, scale, enc_kb);
-        cfg.pool_info[i].blk_cnt = 1;
-        cfg.pool_info[i].ddr_id = DDR_ID0;
-        cfg.pool_info[i].start_addr = next;
-        next += cfg.pool_info[i].blk_size;
+    int np = 0;
+    for (int i = 0; i < N_POOLS; ++i, ++np) {
+        unsigned long long sz = pool_bytes(i, scale, enc_kb);
+        for (int k = 0; k < ncp; ++k)      /* a pool both need (the encoders' references): one block */
+            if (cp[k].type == (int)k_pools[i].type) sz += ALIGN_CEIL((unsigned long long)cp[k].kb << 10, 4096);
+        cfg.pool_info[np].type = k_pools[i].type;
+        cfg.pool_info[np].blk_size = (UINT32)sz;
+        cfg.pool_info[np].blk_cnt = 1;
+        cfg.pool_info[np].ddr_id = DDR_ID0;
+        cfg.pool_info[np].start_addr = next;
+        next += cfg.pool_info[np].blk_size;
+    }
+    for (int k = 0; k < ncp; ++k) {
+        int known = 0;
+        for (int i = 0; i < N_POOLS; ++i) known |= cp[k].type == (int)k_pools[i].type;
+        if (known || np >= HD_COMMON_MEM_MAX_POOL_NUM) continue;
+        cfg.pool_info[np].type = (HD_COMMON_MEM_POOL_TYPE)cp[k].type;
+        cfg.pool_info[np].blk_size = (UINT32)ALIGN_CEIL((unsigned long long)cp[k].kb << 10, 4096);
+        cfg.pool_info[np].blk_cnt = 1;
+        cfg.pool_info[np].ddr_id = DDR_ID0;
+        cfg.pool_info[np].start_addr = next;
+        next += cfg.pool_info[np].blk_size;
+        ++np;
     }
     if (next - base > have) {
         fprintf(stderr, "novatek: the pools need %#llx bytes, the HDAL memory is %#llx\n",
@@ -379,6 +538,9 @@ static int pools_init(void)
     }
     fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
             (unsigned long)base, (unsigned long)have, scale, g_zs_pool_w, g_zs_pool_h);
+    if (ncp)
+        fprintf(stderr, "novatek: %d analog inputs: %llu KiB of capture and encoder pools\n", g_run.analog,
+                fixed >> 10);
     return 0;
 }
 
@@ -410,23 +572,7 @@ static void plane_black(unsigned x, unsigned y, unsigned w, unsigned h)
     }
 }
 
-/* Black over what rectangle o has outside rectangle n (n w 0: all of o):
- * where a window was and is no more. */
-static void black_outside(const HD_URECT *o, const HD_URECT *n)
-{
-    if (!o->w || !o->h) return;
-    UINT32 ox1 = o->x + o->w, oy1 = o->y + o->h;
-    UINT32 nx0 = n->x, ny0 = n->y, nx1 = n->x + n->w, ny1 = n->y + n->h;
-    if (!n->w || !n->h || nx0 >= ox1 || nx1 <= o->x || ny0 >= oy1 || ny1 <= o->y) {
-        plane_black(o->x, o->y, o->w, o->h);
-        return;
-    }
-    UINT32 y0 = ny0 > o->y ? ny0 : o->y, y1 = ny1 < oy1 ? ny1 : oy1;
-    if (ny0 > o->y) plane_black(o->x, o->y, o->w, ny0 - o->y);                 /* above */
-    if (ny1 < oy1) plane_black(o->x, ny1, o->w, oy1 - ny1);                     /* below */
-    if (nx0 > o->x) plane_black(o->x, y0, nx0 - o->x, y1 - y0);                 /* left */
-    if (nx1 < ox1) plane_black(nx1, y0, ox1 - nx1, y1 - y0);                    /* right */
-}
+static void black_free(HD_URECT r, int j);
 
 static void black_free(HD_URECT r, int j);
 
@@ -488,6 +634,22 @@ static HD_RESULT fb_dim(void)
     return r;
 }
 
+/* LCD310's outputs, HDMI and VGA, as DEV_CONFIG sets them (its homology),
+ * straight to the driver: LCD300_IOC_SET_DISPDEV on its video plane's frame
+ * buffer, which re-applies the mode to both encoders. HDAL has no
+ * parameter for it outside the set-up. */
+#define LCD300_IOC_SET_DISPDEV _IOW('g', 32, int)
+#define LCD300_HDMI 0x1
+#define LCD300_VGA  0x10
+static void lcd310_outputs(void)
+{
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    int d = LCD300_HDMI | LCD300_VGA;
+    if (fd < 0 || ioctl(fd, LCD300_IOC_SET_DISPDEV, &d) < 0)
+        fprintf(stderr, "novatek: HDMI and VGA outputs: %s\n", strerror(errno));
+    if (fd >= 0) close(fd);
+}
+
 static int display_init(int m)
 {
     HD_PATH_ID ctrl;
@@ -509,7 +671,11 @@ static int display_init(int m)
     nvr->mode.output_type = HD_COMMON_VIDEO_OUT_HDMI;
     nvr->mode.input_dim = md->dim;
     nvr->mode.output_mode.hdmi = md->hdmi;
-    nvr->homology = HD_COMMON_VIDEO_OUT_VGA;
+    /* A mask of outputs that show the same picture: bit 4 (1 << VGA), not
+     * VGA's number, whose bit (2) is MIPI DSI. With the number LCD310 drove
+     * HDMI alone and the VGA DAC stayed off, on LCD210 (an NT98321 board:
+     * no picture on VGA). */
+    nvr->homology = 1 << HD_COMMON_VIDEO_OUT_VGA;
     nvr->chip_state = 1;
     nvr->plane[0].max_w = md->w;
     nvr->plane[0].max_h = md->h;
@@ -530,7 +696,12 @@ static int display_init(int m)
         return -1;
     }
     r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_DEV_CONFIG, &dev);
-    if (r != HD_OK) fprintf(stderr, "novatek: display already set up (%d): kept\n", (int)r);
+    if (r != HD_OK) {
+        fprintf(stderr, "novatek: display already set up (%d): kept\n", (int)r);
+        /* the set-up is not redone, so its outputs are not either: a
+         * previous vigild's may have left VGA off (see homology above) */
+        lcd310_outputs();
+    }
     for (int i = 0; i < 2; ++i) {
         HD_FB_FMT f = { .fb_id = i, .fmt = i == 0 ? HD_VIDEO_PXLFMT_YUV420 : HD_VIDEO_PXLFMT_ARGB8888 };
         HD_FB_ENABLE e = { .fb_id = i, .enable = 1 };
@@ -574,6 +745,35 @@ static int display_init(int m)
 }
 
 static int picture_apply(void);
+static void tiles_start(void);
+
+static unsigned param_read(const char *dir, const char *name)
+{
+    char path[96], buf[16];
+    snprintf(path, sizeof path, "%s%s", dir, name);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return (unsigned)strtoul(buf, NULL, 10);
+}
+
+/* g_caps' decoder limit: the driver's where it says, within DEC_MAX. */
+static void dec_limits(void)
+{
+    for (size_t i = 0; i < sizeof k_dec_params / sizeof k_dec_params[0]; ++i) {
+        unsigned w = param_read(k_dec_params[i], "h26xd_max_width");
+        unsigned h = param_read(k_dec_params[i], "h26xd_max_height");
+        if (!w || !h) continue;
+        g_caps.dec_max_w = w < DEC_MAX_W ? w : DEC_MAX_W;
+        g_caps.dec_max_h = h < DEC_MAX_H ? h : DEC_MAX_H;
+        fprintf(stderr, "novatek: the decoder takes up to %ux%u (its driver's)\n", g_caps.dec_max_w,
+                g_caps.dec_max_h);
+        return;
+    }
+}
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
@@ -595,6 +795,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (m < 0) m = 0;
     g_uw = w;
     g_uh = h;
+    dec_limits();
     HD_RESULT r = hd_common_init(1);
     if (r != HD_OK) {
         fprintf(stderr, "novatek: hd_common_init: %d\n", (int)r);
@@ -618,6 +819,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
     g_up = 1;
+    tiles_start();
     if (fb_dim() != HD_OK) fprintf(stderr, "novatek: the UI plane not set to the screen's %ux%u\n", g_pw, g_ph);
     map_publish();
     picture_apply();                /* neutral, or what was asked for before */
@@ -651,17 +853,30 @@ void nvt_ui_point(int x, int y, int *sx, int *sy)
 unsigned nvt_plane_h(void) { return g_ph; }
 
 static void dec_teardown(int ch);
+static void cap_unpark(int ch);
 
 void hal_keep_screen(void) {}
 
 static void zs_shutdown(void);
+static void cap_resize_stop(void);
+
+static void tiles_stop(void);
 
 void hal_shutdown(void)
 {
+    tiles_stop();
+    cap_resize_stop();
+    for (int in = 0; in < NVT_CAP_IN_MAX; ++in) hal_cap_stop(in);
     zs_shutdown();
     nvt_det_shutdown();                 /* its decoders and memory, before HDAL goes */
+    nvt_tv_shutdown();
     pthread_mutex_lock(&g_lock);
-    for (int ch = 0; ch < NVT_CH_MAX; ++ch) dec_teardown(ch);
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        g_ch[ch].parked = 0;
+        dec_teardown(ch);
+    }
+    if (g_cap_up) nvt_cap_down();
+    g_cap_up = 0;
     if (g_up) {
         hd_videodec_uninit();
         hd_videoproc_uninit();
@@ -702,10 +917,15 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
     }
     vg_rect_t r = t, src = { 0, 0, (int)c->w, (int)c->h };
     vg_ratio_t a = c->ar_w && c->ar_h ? (vg_ratio_t){ c->ar_w, c->ar_h } : (vg_ratio_t){ c->w, c->h };
+    /* An analog input fills its tile, as the stock DVR firmwares show it
+     * (and as on HiSilicon): its picture is the decoder chip's (1080N half
+     * its width), whose shape says nothing a tile should keep. A digital
+     * zoom still crops it: the live view has its own capture path. */
+    vg_aspect_t how = c->cap ? VG_ASPECT_STRETCH : c->how;
     *crop = (vg_rect_t){ 0 };
-    if (c->how == VG_ASPECT_FILL && c->w) {
+    if (how == VG_ASPECT_FILL && c->w) {
         src = aspect_crop(c->w, c->h, a, (unsigned)t.w, (unsigned)t.h, 8);
-    } else if (c->how != VG_ASPECT_STRETCH && a.w && a.h) {
+    } else if (how != VG_ASPECT_STRETCH && a.w && a.h) {
         r = aspect_fit(&t, a, 4);
     }
     if (aspect_zoomed(&c->zoom) && c->w) {
@@ -733,9 +953,138 @@ static HD_URECT placed(const chan_t *c, vg_rect_t *crop)
     return u;
 }
 
+/* The box around rectangles a and b (either w 0: the other). */
+static HD_URECT box_of(const HD_URECT *a, const HD_URECT *b)
+{
+    if (!a->w) return *b;
+    if (!b->w) return *a;
+    UINT32 x0 = a->x < b->x ? a->x : b->x, y0 = a->y < b->y ? a->y : b->y;
+    UINT32 x1 = a->x + a->w > b->x + b->w ? a->x + a->w : b->x + b->w;
+    UINT32 y1 = a->y + a->h > b->y + b->h ? a->y + a->h : b->y + b->h;
+    return (HD_URECT){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+/*
+ * The windows of every channel placed since, moved together: each running
+ * path takes new rectangles only when started again, and each start makes
+ * libhdal build and apply the whole display graph anew ("vpd: apply
+ * Video_1" in the kernel's log, 10-20 ms each on an NT98321). One start of
+ * each kind per channel, as a layout change from the live view's split to
+ * full screen did for every tile, made 2 x 16 applies one after the other:
+ * the tiles went or came one by one, top to bottom, for a few hundred ms
+ * on the monitor. As lists, every channel's paths start together: one
+ * apply for the scalers, one for the windows. Then black where a window
+ * was and none is now (black_free: not over another channel's window,
+ * which would show black until its next picture). Under the lock.
+ */
+static void tiles_flush(void)
+{
+    HD_PATH_ID p[NVT_CH_MAX], o[NVT_CH_MAX];
+    UINT n = 0;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        chan_t *c = &g_ch[ch];
+        if (!c->restart) continue;
+        c->restart = 0;
+        if (!c->open) continue;
+        p[n] = c->proc;
+        o[n++] = c->out;
+    }
+    if (n) {
+        HD_RESULT r = hd_videoproc_start_list(p, n), r2 = hd_videoout_start_list(o, n);
+        if (r != HD_OK || r2 != HD_OK)
+            fprintf(stderr, "novatek: %u windows moved: scalers %d, windows %d\n", (unsigned)n, (int)r, (int)r2);
+    }
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        chan_t *c = &g_ch[ch];
+        if (!c->left.w) continue;
+        black_free(c->left, 0);
+        c->left = (HD_URECT){ 0 };
+    }
+}
+
+/* A layout change places the tiles one call at a time (the core's
+ * channels_set_tiles, a call per channel): their paths start together
+ * (tiles_flush) once no tile has come for TILES_QUIET_MS, on a thread of
+ * their own; without it, at each tile. */
+#define TILES_QUIET_MS 4
+static struct {
+    pthread_t      thr;
+    int            running, quit;
+    long long      due;             /* now_ms() to flush at; 0: nothing waits */
+    pthread_cond_t cond;            /* on g_lock, CLOCK_MONOTONIC */
+} g_tq;
+
+static void *tiles_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    while (!g_tq.quit) {
+        long long wait = g_tq.due ? g_tq.due - now_ms() : -1;
+        if (g_tq.due && wait <= 0) {
+            g_tq.due = 0;
+            tiles_flush();
+        } else if (!g_tq.due) {
+            pthread_cond_wait(&g_tq.cond, &g_lock);
+        } else {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            t.tv_nsec += wait * 1000000;
+            t.tv_sec += t.tv_nsec / 1000000000;
+            t.tv_nsec %= 1000000000;
+            pthread_cond_timedwait(&g_tq.cond, &g_lock, &t);
+        }
+    }
+    tiles_flush();
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+/* Under the lock, g_up. */
+static void tiles_start(void)
+{
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_tq.cond, &a);
+    pthread_condattr_destroy(&a);
+    g_tq.quit = 0;
+    g_tq.due = 0;
+    g_tq.running = pthread_create(&g_tq.thr, NULL, tiles_main, NULL) == 0;
+    if (!g_tq.running) fprintf(stderr, "novatek: no thread for the windows: each moves on its own\n");
+}
+
+/* Not under the lock: what waits is done, the thread gone. */
+static void tiles_stop(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int run = g_tq.running;
+    g_tq.running = 0;
+    g_tq.quit = 1;
+    if (run) pthread_cond_signal(&g_tq.cond);
+    pthread_mutex_unlock(&g_lock);
+    if (run) {
+        pthread_join(g_tq.thr, NULL);
+        pthread_cond_destroy(&g_tq.cond);
+    }
+}
+
+/* A tile placed with `later` (under the lock): flushed with the ones that
+ * follow it. */
+static void tiles_kick(void)
+{
+    if (!g_tq.running) {
+        tiles_flush();
+        return;
+    }
+    g_tq.due = now_ms() + TILES_QUIET_MS;
+    pthread_cond_signal(&g_tq.cond);
+}
+
 /* The scaler's output and the window at the tile (visible), or the window
- * hidden. Under the lock, the paths open. */
-static void place(int ch)
+ * hidden. Under the lock, the paths open. `later`: the paths are started
+ * again by tiles_flush with the other channels placed meanwhile (a layout
+ * change); else at once. */
+static void place(int ch, int later)
 {
     chan_t *c = &g_ch[ch];
     if (!c->open) return;
@@ -767,21 +1116,32 @@ static void place(int ch)
     } else {
         win.rect = (HD_URECT){ 0, 0, 16, 2 };
         win.visible = 0;
+        /* An input's line is built and started without a tile too (a
+         * camera not on the screen, or a channel without a picture yet,
+         * which the core hides until it has one): its scaler needs an
+         * output for that (libhdal refuses the line without one: start
+         * -10). A hidden window's capture calls its pictures back instead
+         * of passing them on (VPD_FLAG_DIR_CB): nothing reaches the plane;
+         * a quarter of it is a size the scaler takes from any input. */
+        if (c->cap) {
+            HD_VIDEOPROC_OUT po;
+            memset(&po, 0, sizeof po);
+            po.rect = (HD_URECT){ 0, 0, ALIGN_CEIL(g_pw / 4, 16), ALIGN_CEIL(g_ph / 4, 2) };
+            po.bg.w = g_pw;
+            po.bg.h = g_ph;
+            po.pxlfmt = g_plane_fmt;
+            po.dir = HD_VIDEO_DIR_NONE;
+            HD_RESULT r = hd_videoproc_set(c->proc, HD_VIDEOPROC_PARAM_OUT, &po);
+            if (r != HD_OK) fprintf(stderr, "novatek: CH%d: scaler out (hidden): %d\n", ch + 1, (int)r);
+        }
     }
     HD_URECT now = win.visible ? win.rect : (HD_URECT){ 0 };
     if (c->shown.w && memcmp(&c->shown, &now, sizeof now)) {
-        /* The picture left where it was: black, now and again a few
-         * times later (k_stale_ms). A place left before and not yet done
-         * stays in: the box around both. */
-        black_outside(&c->shown, &now);
-        HD_URECT o = c->shown;
-        if (c->stale.w) {
-            UINT32 x0 = o.x < c->stale.x ? o.x : c->stale.x, y0 = o.y < c->stale.y ? o.y : c->stale.y;
-            UINT32 x1 = o.x + o.w > c->stale.x + c->stale.w ? o.x + o.w : c->stale.x + c->stale.w;
-            UINT32 y1 = o.y + o.h > c->stale.y + c->stale.h ? o.y + o.h : c->stale.y + c->stale.h;
-            o = (HD_URECT){ x0, y0, x1 - x0, y1 - y0 };
-        }
-        c->stale = o;
+        /* The picture left where it was: black once the window has moved
+         * (tiles_flush), and again a few times later (k_stale_ms). A place
+         * left before and not yet done stays in: the box around both. */
+        c->left = box_of(&c->left, &c->shown);
+        c->stale = box_of(&c->stale, &c->shown);
         c->stale_ms = now_ms();
         c->stale_n = 0;
     }
@@ -789,8 +1149,8 @@ static void place(int ch)
     HD_RESULT r = hd_videoout_set(c->out, HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win);
     if (r != HD_OK) fprintf(stderr, "novatek: CH%d: window: %d\n", ch + 1, (int)r);
     /* A running path takes its new rectangles at the next start. */
-    hd_videoproc_start(c->proc);
-    hd_videoout_start(c->out);
+    c->restart = 1;
+    if (!later) tiles_flush();
 }
 
 int hal_display_set_tile(int ch, const vg_rect_t *r)
@@ -798,7 +1158,8 @@ int hal_display_set_tile(int ch, const vg_rect_t *r)
     if (ch < 0 || ch >= NVT_CH_MAX || !r) return -1;
     pthread_mutex_lock(&g_lock);
     g_ch[ch].tile = *r;
-    place(ch);
+    place(ch, 1);
+    tiles_kick();
     pthread_mutex_unlock(&g_lock);
     return 0;
 }
@@ -808,7 +1169,8 @@ void hal_display_clear_tile(int ch)
     if (ch < 0 || ch >= NVT_CH_MAX) return;
     pthread_mutex_lock(&g_lock);
     g_ch[ch].tile = (vg_rect_t){ 0 };
-    place(ch);
+    place(ch, 1);
+    tiles_kick();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -821,7 +1183,7 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     c->ar_w = w;
     c->ar_h = h;
     c->how = how;
-    if (changed && c->tile.w) place(ch);
+    if (changed && c->tile.w) place(ch, 0);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -833,7 +1195,7 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
     vg_rect_t n = aspect_zoomed(z) ? *z : (vg_rect_t){ 0 };
     int changed = memcmp(&n, &c->zoom, sizeof n) != 0;
     c->zoom = n;
-    if (changed && c->tile.w) place(ch);
+    if (changed && c->tile.w) place(ch, 0);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1112,7 +1474,8 @@ int hal_display_set_margins(const vg_margins_t *m)
     g_inner = overscan_none(m) ? (vg_rect_t){ 0 } : in;
     map_publish();
     for (int ch = 0; ch < NVT_CH_MAX; ++ch)
-        if (g_ch[ch].tile.w) place(ch);
+        if (g_ch[ch].tile.w) place(ch, 1);
+    tiles_flush();
     pthread_mutex_unlock(&g_lock);
     fprintf(stderr, "novatek: margins %u/%u/%u/%u %%: the screen at %d,%d %dx%d\n", m->top, m->bottom, m->left,
             m->right, in.x, in.y, in.w, in.h);
@@ -1234,15 +1597,27 @@ static void dec_teardown(int ch)
     chan_t *c = &g_ch[ch];
     while (c->pulls) pthread_cond_wait(&g_pulled, &g_lock);
     if (!c->open) return;
-    hd_videodec_stop(c->dec);
-    hd_videoproc_stop(c->proc);
-    hd_videoout_stop(c->out);
-    hd_videodec_unbind(HD_VIDEODEC_OUT(0, ch));
-    hd_videoproc_unbind(HD_VIDEOPROC_OUT(ch, 0));
-    hd_videodec_close(c->dec);
+    if (c->cap) {
+        hd_videocap_stop(c->dec);
+        hd_videoproc_stop(c->proc);
+        hd_videoout_stop(c->out);
+        hd_videocap_unbind(HD_VIDEOCAP_OUT(c->cap - 1, 0));
+        hd_videoproc_unbind(HD_VIDEOPROC_OUT(ch, 0));
+        hd_videocap_close(c->dec);
+    } else {
+        hd_videodec_stop(c->dec);
+        hd_videoproc_stop(c->proc);
+        hd_videoout_stop(c->out);
+        hd_videodec_unbind(HD_VIDEODEC_OUT(0, ch));
+        hd_videoproc_unbind(HD_VIDEOPROC_OUT(ch, 0));
+        hd_videodec_close(c->dec);
+    }
     hd_videoproc_close(c->proc);
     hd_videoout_close(c->out);
     c->open = 0;
+    c->cap = 0;
+    c->restart = 0;
+    c->left = (HD_URECT){ 0 };          /* in stale too, painted below */
     if (c->shown.w) plane_black(c->shown.x, c->shown.y, c->shown.w, c->shown.h);
     c->shown = (HD_URECT){ 0 };
     /* A place left just before keeps its passes (k_stale_ms): back from
@@ -1332,7 +1707,7 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     c->codec = codec;
     c->w = w;
     c->h = h;
-    place(ch);
+    place(ch, 0);
     if ((r = hd_videodec_start(c->dec)) != HD_OK) {
         what = "decoder start";
         goto undo;
@@ -1348,9 +1723,9 @@ bad:
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= NVT_CH_MAX || !si) return -1;
-    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) {
+    if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) {
         fprintf(stderr, "novatek: CH%d: %ux%u is over the decoder's %ux%u\n", ch + 1, si->width, si->height,
-                DEC_MAX_W, DEC_MAX_H);
+                g_caps.dec_max_w, g_caps.dec_max_h);
         return -1;
     }
     send_lock(ch);
@@ -1360,8 +1735,12 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         send_unlock(ch);
         return -1;
     }
+    /* Playback borrows a channel that shows an analog input: the input
+     * comes back when the decoder closes (cap_unpark). */
+    if (g_ch[ch].cap) g_ch[ch].parked = g_ch[ch].cap;
     dec_teardown(ch);
     int rc = dec_make(ch, codec, si->width, si->height, si->refs);
+    if (rc < 0) cap_unpark(ch);
     pthread_mutex_unlock(&g_lock);
     send_unlock(ch);
     return rc;
@@ -1418,7 +1797,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     send_lock(ch);
     pthread_mutex_lock(&g_lock);
     chan_t *c = &g_ch[ch];
-    if (!c->open) {
+    if (!c->open || c->cap) {
         pthread_mutex_unlock(&g_lock);
         send_unlock(ch);
         return -1;
@@ -1448,7 +1827,7 @@ void hal_dec_reset(int ch)
     send_lock(ch);
     pthread_mutex_lock(&g_lock);
     chan_t *c = &g_ch[ch];
-    if (c->open) {
+    if (c->open && !c->cap) {
         hd_videodec_stop(c->dec);
         hd_videodec_start(c->dec);
     }
@@ -1461,7 +1840,8 @@ void hal_dec_close(int ch)
     if (ch < 0 || ch >= NVT_CH_MAX) return;
     send_lock(ch);
     pthread_mutex_lock(&g_lock);
-    dec_teardown(ch);
+    if (!g_ch[ch].cap) dec_teardown(ch);    /* an analog input's live view is not a decoder */
+    cap_unpark(ch);
     pthread_mutex_unlock(&g_lock);
     send_unlock(ch);
 }
@@ -1480,7 +1860,7 @@ void hal_dec_stats(hal_dec_stats_t *out)
 {
     memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g_lock);
-    for (int ch = 0; ch < NVT_CH_MAX; ++ch) out->open += g_ch[ch].open;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) out->open += g_ch[ch].open && !g_ch[ch].cap;
     pthread_mutex_unlock(&g_lock);
     out->max = NVT_CH_MAX;
     out->heap_free = out->heap_total = -1;
@@ -1498,28 +1878,380 @@ int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
 int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm, (void)frames, (void)timeout_ms; return -1; }
 void hal_audio_in_close(void) {}
 
-int  hal_cap_start(int in, int ch, hal_cap_cb cb, void *user) { (void)in, (void)ch, (void)cb, (void)user; return -1; }
-void hal_cap_stop(int in) { (void)in; }
-int  hal_cap_signal(int in) { (void)in; return 0; }
-int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in, (void)cb, (void)user; return -1; }
-void hal_cap_sub_stop(int in) { (void)in; }
-void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_status_t){ 0 }; }
-int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms) { (void)in, (void)jpeg, (void)len, (void)timeout_ms; return -1; }
-unsigned hal_analog_caps(int in) { (void)in; return 0; }
-unsigned hal_coax_cmds(int in) { (void)in; return 0; }
-int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+/* ---- analog inputs (nvt_cap.c): live view lines and the HAL's capture calls ---------- */
+
+#define CAP_LV_BUFS 4       /* a live view's capture pool keeps one of its count for the display */
+#define CAP_RETRY_MS 30000
+/* An input whose live view failed is tried again this long after, or as
+ * soon as its camera changes or the mode does: each try opens, binds and
+ * closes a display input, which re-lays the display, and every window
+ * went dark for half a second at the core's retries (every 18 s, chip 1's
+ * four inputs of an AHB8008R-LME-NVT failing to start). */
+#define CAP_REFUSE_MS 600000
+
+
+/* Input `in`'s live view into channel ch: videocap OUT(in, 0) -> videoproc
+ * IN(ch, 0) -> videoout IN(0, ch), the capture at the input's picture,
+ * the scaler placing it (place(): window, crop, black) as a decoder's.
+ * Under the lock, the channel without a line. 0, -1. */
+static int cap_make(int ch, int in)
 {
-    (void)in, (void)proto;
-    if (now && cap) now[0] = 0;
+    chan_t *c = &g_ch[ch];
+    HD_RESULT r;
+    const char *what = "videocap open";
+    if ((r = hd_videocap_open(HD_VIDEOCAP_IN(in, 0), HD_VIDEOCAP_OUT(in, 0), &c->dec)) != HD_OK) goto bad;
+    what = "videoproc open";
+    if ((r = hd_videoproc_open(HD_VIDEOPROC_IN(ch, 0), HD_VIDEOPROC_OUT(ch, 0), &c->proc)) != HD_OK) {
+        hd_videocap_close(c->dec);
+        goto bad;
+    }
+    what = "videoout open";
+    if ((r = hd_videoout_open(HD_VIDEOOUT_IN(0, ch), HD_VIDEOOUT_OUT(0, 0), &c->out)) != HD_OK) {
+        hd_videocap_close(c->dec);
+        hd_videoproc_close(c->proc);
+        goto bad;
+    }
+    c->open = 1;
+    c->cap = in + 1;
+    HD_VIDEOCAP_PATH_CONFIG cc;
+    memset(&cc, 0, sizeof cc);
+    cc.data_pool[0].mode = HD_VIDEOCAP_POOL_ENABLE;
+    cc.data_pool[0].ddr_id = DDR_ID0;
+    cc.data_pool[0].counts = HD_VIDEOCAP_SET_COUNT(CAP_LV_BUFS, 0);
+    for (int i = 1; i < HD_VIDEOCAP_MAX_DATA_TYPE; ++i) cc.data_pool[i].mode = HD_VIDEOCAP_POOL_DISABLE;
+    what = "videocap PATH_CONFIG";
+    if ((r = hd_videocap_set(c->dec, HD_VIDEOCAP_PARAM_PATH_CONFIG, &cc)) != HD_OK) goto undo;
+    /* the input's own picture (its camera's: CVBS 960x576, 1080P halved
+     * 960x1080, 720P whole 1280x720 in one 1080N Mode) */
+    unsigned w = g_cap_w, h = g_cap_h, fps;
+    nvt_cap_input(in, &w, &h, &fps);
+    /* A picture over 1080N's (a whole 1080P12.5, 5M-N) shown at half its
+     * width, scaled by the capture: what a tile shows of it, in the
+     * live view's pools sized as 1080N's (nvt_cap_pools); the encoder
+     * takes it whole. */
+    if (nvt_cap_big() && (uint64_t)w * h > 960u * 1080u) w = ALIGN_CEIL(w / 2, 8);
+    HD_VIDEOCAP_OUT co = { .dim = { w, h }, .pxlfmt = HD_VIDEO_PXLFMT_YUV420, .dir = HD_VIDEO_DIR_NONE,
+                           .frc = HD_VIDEO_FRC_RATIO(1, 1) };
+    what = "videocap OUT";
+    if ((r = hd_videocap_set(c->dec, HD_VIDEOCAP_PARAM_OUT, &co)) != HD_OK) goto undo;
+    HD_VIDEOPROC_DEV_CONFIG pc;
+    memset(&pc, 0, sizeof pc);
+    pc.data_pool[0].mode = HD_VIDEOPROC_POOL_ENABLE;
+    pc.data_pool[0].counts = HD_VIDEOPROC_SET_COUNT(3, 0);
+    pc.data_pool[1].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[2].mode = HD_VIDEOPROC_POOL_DISABLE;
+    pc.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
+    what = "scaler config";
+    if ((r = hd_videoproc_set(c->proc, HD_VIDEOPROC_PARAM_DEV_CONFIG, &pc)) != HD_OK) goto undo;
+    what = "bind";
+    if ((r = hd_videocap_bind(HD_VIDEOCAP_OUT(in, 0), HD_VIDEOPROC_IN(ch, 0))) != HD_OK ||
+        (r = hd_videoproc_bind(HD_VIDEOPROC_OUT(ch, 0), HD_VIDEOOUT_IN(0, ch))) != HD_OK)
+        goto undo;
+    c->codec = VG_CODEC_NONE;
+    c->w = w;
+    c->h = h;
+    place(ch, 0);
+    what = "capture start";
+    if ((r = hd_videocap_start(c->dec)) != HD_OK) goto undo;
+    return 0;
+undo:
+    dec_teardown(ch);
+    goto said;
+bad:
+    c->dec = c->proc = c->out = 0;
+said:
+    fprintf(stderr, "novatek: input %d to CH%d: %s: %d\n", in + 1, ch + 1, what, (int)r);
     return -1;
 }
-int  hal_coax_send(int in, int cmd) { (void)in, (void)cmd; return -1; }
-int  hal_pic_set(int in, int which, int value) { (void)in, (void)which, (void)value; return -1; }
-/* No analog inputs (NVR): no signal kinds. */
-unsigned hal_signal_caps(int in) { (void)in; return 0; }
-int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
-int  hal_signal_set(int in, int sig) { (void)in, (void)sig; return -1; }
-void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
+
+/* A decoder (playback) closed on channel ch: the input it displaced back.
+ * Under the lock. */
+static void cap_unpark(int ch)
+{
+    chan_t *c = &g_ch[ch];
+    int in = c->parked - 1;
+    c->parked = 0;
+    if (in < 0 || c->open || !g_in[in].on || g_in[in].ch != ch) return;
+    if (cap_make(ch, in) < 0) fprintf(stderr, "novatek: input %d back to CH%d failed\n", in + 1, ch + 1);
+}
+
+/* An input's start, stop and remake at a new size, one at a time: a
+ * remake pauses the encoder and starts it again with the session's
+ * callback, which a stop in between would have left pointing at a
+ * source already gone. Taken before send_lock and g_lock. */
+static pthread_mutex_t g_cap_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- an input's camera changing its picture --------------------------------------------
+ * afe_host's signal thread sets the input's chip and its VI channel to
+ * the new camera's format (nvt_cap.c nvt_on_input) and tells cap_resized,
+ * under its lock; this thread then makes the input's live view and
+ * encoder again at the new size, outside it (g_lock is taken around
+ * afe_host's calls, never the other way). */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       thr;
+    int             running, stop;
+    unsigned        pending;        /* bit in */
+} g_rs = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER };
+
+static void cap_resized(int in)
+{
+    __atomic_store_n(&g_in_changed[in], 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_rs.lock);
+    g_rs.pending |= 1u << in;
+    pthread_cond_signal(&g_rs.cond);
+    pthread_mutex_unlock(&g_rs.lock);
+}
+
+/* Input `in`'s lines again at its picture now: the encoder stopped, the
+ * live view made again in its channel (where it is shown, not parked
+ * under playback), then the encoder again, whose new stream size the
+ * channel follows. Both paths of the input's capture are down together:
+ * one remade beside the other running stalled the running one. */
+static void cap_remake(int in)
+{
+    pthread_mutex_lock(&g_cap_mu);
+    hal_cap_cb cb;
+    void *user;
+    int enc = nvt_cap_enc_pause(in, &cb, &user);
+    pthread_mutex_lock(&g_lock);
+    int ch = g_in[in].on ? g_in[in].ch : -1;
+    pthread_mutex_unlock(&g_lock);
+    if (ch >= 0) {
+        send_lock(ch);
+        pthread_mutex_lock(&g_lock);
+        /* Shown there, or meant to be and not yet made (a remake before
+         * that failed): made again at the new size; parked under
+         * playback it comes back when the decoder closes. */
+        chan_t *c = &g_ch[ch];
+        if (g_in[in].on && g_in[in].ch == ch && c->parked != in + 1 && (c->cap == in + 1 || !c->open)) {
+            dec_teardown(ch);
+            if (cap_make(ch, in) < 0)
+                fprintf(stderr, "novatek: input %d: live view at its new size failed: tried again when its camera changes\n",
+                        in + 1);
+        }
+        pthread_mutex_unlock(&g_lock);
+        send_unlock(ch);
+    }
+    /* g_cap_mu held from the pause: a stop in between waited, so the
+     * callback and its user are still the session's */
+    if (enc && nvt_cap_enc_start(in, cb, user) < 0)
+        fprintf(stderr, "novatek: input %d: encoder at its new size failed\n", in + 1);
+    pthread_mutex_unlock(&g_cap_mu);
+}
+
+static void *cap_resize_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_rs.lock);
+    while (!g_rs.stop) {
+        if (!g_rs.pending) {
+            pthread_cond_wait(&g_rs.cond, &g_rs.lock);
+            continue;
+        }
+        unsigned todo = g_rs.pending;
+        g_rs.pending = 0;
+        pthread_mutex_unlock(&g_rs.lock);
+        for (int in = 0; in < NVT_CAP_IN_MAX; ++in)
+            if (todo & (1u << in)) cap_remake(in);
+        pthread_mutex_lock(&g_rs.lock);
+    }
+    pthread_mutex_unlock(&g_rs.lock);
+    return NULL;
+}
+
+static void cap_resize_start(void)
+{
+    nvt_cap_on_resize(cap_resized);
+    pthread_mutex_lock(&g_rs.lock);
+    if (!g_rs.running) {
+        g_rs.stop = 0;
+        g_rs.pending = 0;
+        g_rs.running = pthread_create(&g_rs.thr, NULL, cap_resize_main, NULL) == 0;
+    }
+    pthread_mutex_unlock(&g_rs.lock);
+}
+
+static void cap_resize_stop(void)
+{
+    nvt_cap_on_resize(NULL);
+    pthread_mutex_lock(&g_rs.lock);
+    int run = g_rs.running;
+    g_rs.stop = 1;
+    pthread_cond_signal(&g_rs.cond);
+    pthread_mutex_unlock(&g_rs.lock);
+    if (run) pthread_join(g_rs.thr, NULL);
+    g_rs.running = 0;
+}
+
+/* The chips and the capture host up for the mode in force, once. Under
+ * the lock. */
+static int cap_pipe_up(void)
+{
+    if (g_cap_up) return 0;
+    /* Each input's channel asks again a second after a refusal: one try
+     * for all of them a while, not a set-up of the chips per channel per
+     * second. */
+    static long long failed_ms;
+    if (failed_ms && now_ms() - failed_ms < CAP_RETRY_MS) return -1;
+    hal_run_mode_t m = g_run;
+    if (m.analog < 1) {                 /* no mode told: every input at the platform's format */
+        m.analog = g_budget.analog_inputs;
+        m.afmt = g_budget.analog_fmt;
+    }
+    if (nvt_cap_up(&m, &g_cap_w, &g_cap_h, &g_cap_fps) < 0) {
+        fprintf(stderr, "novatek: the analog inputs did not come up: tried again in %d s\n", CAP_RETRY_MS / 1000);
+        nvt_cap_down();
+        failed_ms = now_ms();
+        return -1;
+    }
+    failed_ms = 0;
+    g_cap_up = 1;
+    cap_resize_start();
+    return 0;
+}
+
+static void cap_stop(int in);
+
+int hal_cap_start(int in, int ch, hal_cap_cb cb, void *user)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX || ch < 0 || ch >= NVT_CH_MAX || !cb) return -1;
+    pthread_mutex_lock(&g_cap_mu);
+    send_lock(ch);
+    pthread_mutex_lock(&g_lock);
+    int rc = -1;
+    if (!g_up || !g_caps.capture || in >= g_caps.capture) {
+        fprintf(stderr, "novatek: capture:%d refused: %d analog inputs here\n", in, g_caps.capture);
+    } else if (g_run.analog > 0 && in >= g_run.analog) {
+        fprintf(stderr, "novatek: capture:%d refused: the mode has %d analog inputs\n", in, g_run.analog);
+    } else if (g_in[in].on) {
+        fprintf(stderr, "novatek: capture:%d is shown in CH%d already\n", in, g_in[in].ch + 1);
+    } else if (g_in[in].failed_ms && !__atomic_exchange_n(&g_in_changed[in], 0, __ATOMIC_RELAXED) &&
+               now_ms() - g_in[in].failed_ms < CAP_REFUSE_MS) {
+        /* failed before, nothing changed since: not again yet (CAP_REFUSE_MS) */
+    } else if (cap_pipe_up() == 0) {
+        chan_t *c = &g_ch[ch];
+        if (c->open && !c->cap) {       /* a decoder (playback) has it: back when it closes */
+            c->parked = in + 1;
+            rc = 0;
+        } else {
+            dec_teardown(ch);
+            rc = cap_make(ch, in);
+            if (rc < 0) fprintf(stderr, "novatek: input %d: tried again in %d min, or when its camera changes\n",
+                                in + 1, CAP_REFUSE_MS / 60000);
+        }
+        g_in[in].failed_ms = rc == 0 ? 0 : now_ms();
+        if (rc == 0) {
+            g_in[in].on = 1;
+            g_in[in].ch = ch;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    send_unlock(ch);
+    if (rc == 0 && nvt_cap_enc_start(in, cb, user) < 0) {
+        cap_stop(in);
+        /* refused for CAP_REFUSE_MS as a live view that failed is: each
+         * try made the live view and took it down, and every window blinked */
+        pthread_mutex_lock(&g_lock);
+        g_in[in].failed_ms = now_ms();
+        pthread_mutex_unlock(&g_lock);
+        fprintf(stderr, "novatek: input %d: tried again in %d min, or when its camera changes\n", in + 1,
+                CAP_REFUSE_MS / 60000);
+        rc = -1;
+    }
+    pthread_mutex_unlock(&g_cap_mu);
+    return rc < 0 ? -1 : 0;
+}
+
+/* Under g_cap_mu. */
+static void cap_stop(int in)
+{
+    nvt_cap_enc_stop(in);
+    pthread_mutex_lock(&g_lock);
+    int ch = g_in[in].on ? g_in[in].ch : -1;
+    g_in[in].on = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (ch < 0) return;
+    send_lock(ch);
+    pthread_mutex_lock(&g_lock);
+    if (g_ch[ch].cap == in + 1) dec_teardown(ch);
+    if (g_ch[ch].parked == in + 1) g_ch[ch].parked = 0;
+    pthread_mutex_unlock(&g_lock);
+    send_unlock(ch);
+}
+
+void hal_cap_stop(int in)
+{
+    if (in < 0 || in >= NVT_CAP_IN_MAX) return;
+    pthread_mutex_lock(&g_cap_mu);
+    cap_stop(in);
+    pthread_mutex_unlock(&g_cap_mu);
+}
+
+int hal_cap_signal(int in)
+{
+    hal_cap_status_t st;
+    afe_host_status(in, &st);
+    return st.known ? st.signal : nvt_cap_enc_active(in);
+}
+
+void hal_cap_status(int in, hal_cap_status_t *st) { afe_host_status(in, st); }
+/* Not yet (docs/platforms/novatek.md, "Plan"): the sub-stream and the
+ * input's JPEG. */
+int  hal_cap_sub_start(int in, hal_cap_cb cb, void *user) { (void)in, (void)cb, (void)user; return -1; }
+void hal_cap_sub_stop(int in) { (void)in; }
+int  hal_cap_jpeg(int in, unsigned char **jpeg, size_t *len, int timeout_ms)
+{
+    (void)in, (void)timeout_ms;
+    *jpeg = NULL;
+    *len = 0;
+    return -1;
+}
+/* The decoder chips' (afe_host.c); nothing where there are none. */
+unsigned hal_analog_caps(int in) { return afe_host_analog_caps(in); }
+unsigned hal_coax_cmds(int in) { return afe_host_coax_cmds(in); }
+int hal_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+{
+    return afe_host_coax_protocol(in, proto, now, cap);
+}
+int  hal_coax_send(int in, int cmd) { return afe_host_coax_send(in, cmd); }
+int  hal_pic_set(int in, int which, int value) { return afe_host_pic_set(in, which, value); }
+unsigned hal_signal_caps(int in) { return afe_host_signal_caps(in); }
+int  hal_signal_now(int in) { return afe_host_signal_now(in); }
+int  hal_signal_set(int in, int sig) { return afe_host_signal_set(in, sig); }
+
+void hal_mode_set(const hal_run_mode_t *m)
+{
+    if (!m) return;
+    pthread_mutex_lock(&g_lock);
+    g_run = *m;
+    if (g_run.analog > NVT_CAP_IN_MAX) g_run.analog = NVT_CAP_IN_MAX;
+    for (int in = 0; in < NVT_CAP_IN_MAX; ++in) g_in[in].failed_ms = 0;     /* a new mode: all tried */
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- the video encoder unit, shared ------------------------------------------------- */
+
+static pthread_mutex_t g_venc_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_venc_users;
+
+int nvt_venc_get(void)
+{
+    pthread_mutex_lock(&g_venc_lock);
+    HD_RESULT r = g_venc_users ? HD_OK : hd_videoenc_init();
+    if (r == HD_OK) ++g_venc_users;
+    else fprintf(stderr, "novatek: hd_videoenc_init: %d\n", (int)r);
+    pthread_mutex_unlock(&g_venc_lock);
+    return r == HD_OK ? 0 : -1;
+}
+
+void nvt_venc_put(void)
+{
+    pthread_mutex_lock(&g_venc_lock);
+    if (g_venc_users > 0 && --g_venc_users == 0) hd_videoenc_uninit();
+    pthread_mutex_unlock(&g_venc_lock);
+}
 
 /* ---- the zero channel's stream (hal_zero.h) ------------------------------------------- */
 
@@ -1758,7 +2490,7 @@ static int zs_enc_up(const hal_zero_cfg_t *cfg, char *why, size_t cap)
     HD_VIDEO_CODEC codec = cfg->codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
     const char *step = "init";
     HD_RESULT r = HD_OK;
-    if (!g_z.venc_init && (r = hd_videoenc_init()) == HD_OK) g_z.venc_init = 1;
+    if (!g_z.venc_init && (r = nvt_venc_get() == 0 ? HD_OK : HD_ERR_NG) == HD_OK) g_z.venc_init = 1;
     if (r == HD_OK) step = "open", r = hd_videoenc_open(HD_VIDEOENC_IN(0, 0), HD_VIDEOENC_OUT(0, 0), &g_z.enc);
     if (r != HD_OK) g_z.enc = 0;
     HD_VIDEOENC_PATH_CONFIG pc;
@@ -1877,7 +2609,7 @@ static void zs_shutdown(void)
 {
     hal_zero_stop();
     pthread_mutex_lock(&g_z.lock);
-    if (g_z.venc_init) hd_videoenc_uninit();
+    if (g_z.venc_init) nvt_venc_put();
     g_z.venc_init = 0;
     pthread_mutex_unlock(&g_z.lock);
 }
@@ -1952,7 +2684,7 @@ static int zj_up(unsigned w, unsigned h, int quality)
     hal_zero_jpeg_release();
     pthread_mutex_lock(&g_z.lock);
     HD_RESULT r = HD_OK;
-    if (!g_z.venc_init && (r = hd_videoenc_init()) == HD_OK) g_z.venc_init = 1;
+    if (!g_z.venc_init && (r = nvt_venc_get() == 0 ? HD_OK : HD_ERR_NG) == HD_OK) g_z.venc_init = 1;
     pthread_mutex_unlock(&g_z.lock);
     if (r == HD_OK) r = hd_videoenc_open(HD_VIDEOENC_IN(0, ZJ_PATH), HD_VIDEOENC_OUT(0, ZJ_PATH), &g_j.enc);
     if (r != HD_OK) {

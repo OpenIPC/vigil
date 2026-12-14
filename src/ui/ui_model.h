@@ -76,7 +76,20 @@ typedef struct {
     unsigned main_fps, sub_fps;             /* ... its rate (2 s average) */
     char     main_codec[8], sub_codec[8];   /* ... "H.264", "H.265"; "" not known */
     char     audio[24];         /* the camera's sound while it comes: "G.711A 8 kHz"; "": none */
+    /* An analog input's camera signal (its decoder chip's), UI_SIGNAL_*:
+     * the tile says "No video" or nothing by it, never "Connecting". The
+     * format detected for people ("1080P (AHD)"), "" not known; sig_seq
+     * moves whenever a signal comes or its format changes (and at the
+     * channel's first look at one): the tile names the format a moment. */
+    int      signal;
+    char     sig_label[24];
+    unsigned sig_seq;
+    int      analog;            /* an analog input (ui_app.c fills it from chan_analog) */
 } ui_chan_t;
+
+/* ui_chan_t.signal (the core's CH_SIG_*): not known (an IP channel, or the
+ * platform cannot tell), no camera's signal, a signal. */
+enum { UI_SIGNAL_UNKNOWN = 0, UI_SIGNAL_NONE, UI_SIGNAL_ON };
 
 typedef struct {
     int    ch;                  /* 1-based; 0 = system */
@@ -645,6 +658,11 @@ typedef struct {
     unsigned long long limit;       /* its own size limit (record_targets[].size_gb), bytes; 0 none */
     long long oldest, newest;       /* its oldest and newest video, Unix seconds; 0 none */
     uint64_t writing;               /* bit c: CAMc+1 writing there */
+    /* Set to Record, but its pool is another recorder's (state
+     * "read-only"): played back, not recorded onto until taken over
+     * (rec_takeover). Its owner's MAC and host name, as vigil-rec.id says. */
+    int  foreign;
+    char owner[64], owner_host[64];
 } ui_rec_target_t;
 
 /* Disk Manager's Estimated depth (rec_depth.h): each channel recorded,
@@ -934,6 +952,12 @@ typedef struct {
     int  (*disk_unmount)(const char *name, char *err, size_t cap);
     /* the recording targets now (record_targets, or record.path's one) */
     int  (*rec_targets)(ui_rec_target_t *out, int max);
+    /* Record into target `id`'s pool though another recorder made it (a
+     * foreign one): its recordings stay and play; from now on this
+     * recorder writes there, overwriting the oldest, the other's too, when
+     * it is full (POST /api/v1/record/takeover?target=). 0, or -1 with err.
+     * `user` for the operation log. */
+    int  (*rec_takeover)(const char *id, const char *user, char *err, size_t cap);
     /* the estimated depth now (NULL: none in this build) */
     void (*rec_depth)(ui_rec_depth_t *out);
 
@@ -1718,6 +1742,9 @@ typedef struct ui_model {
     int  (*out_margins)(int top, int bottom, int left, int right);     /* % of the output */
     int  (*out_picture)(const char *preset);
     int  (*out_volume)(int volume, int mute);
+    /* The TV output (UI_OUT_TV): display.tv_standard ("off", "pal",
+     * "ntsc") and tv_margin (% of its picture) in force now. */
+    int  (*out_tv)(const char *standard, int margin);
 
     /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
      * -1 none; one at a time, never mixed. NULL: the board plays none. */
@@ -1777,6 +1804,6 @@ typedef struct ui_model {
     const ui_models_t *models;
 } ui_model_t;
 
-enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u };
+enum { UI_OUT_MARGINS = 1u, UI_OUT_PICTURE = 2u, UI_OUT_AUDIO = 4u, UI_OUT_TV = 8u };
 
 #endif /* UI_MODEL_H */

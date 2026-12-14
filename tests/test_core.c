@@ -2580,10 +2580,10 @@ static void test_config_store(void)
     config_get(&c);
     CHECK(!strcmp(cam_s(&c.cameras[1].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
               !strcmp(c.cameras[1].name, "Gate 2"), "*** kept the stored password: %s", cam_s(&c.cameras[1].addr));
-    static const char wrong[] = "[{\"url\":\"rtsp://admin:***@10.0.0.9/live\"}]";
+    static const char wrong[] = "[{\"protocol\":\"\"},{\"protocol\":\"\"},{\"url\":\"rtsp://admin:***@10.0.0.9/live\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", wrong, strlen(wrong), &e) == CONFIG_EINVAL &&
-          has_error(&e, "cameras[0].password", "does not match"), "*** for an unknown camera");
+          has_error(&e, "cameras[2].password", "does not match"), "*** for an unknown camera on a new channel");
     static const char badurl[] = "[{\"url\":\"http://x/\"},{\"url\":\"rtsp://u:p/w@h/x\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", badurl, strlen(badurl), &e) == CONFIG_EINVAL &&
@@ -2599,6 +2599,74 @@ static void test_config_store(void)
     config_get(&c);
     CHECK(c.n_cameras == 1 && !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live2"),
           "*** of the same camera: %s", cam_s(&c.cameras[0].addr));
+    /* The channel's camera edited: "***" keeps its password whatever
+     * changed (address, port, protocol, user); a camera moved keeps its
+     * own, and the one taking its place gets none; "" clears it. */
+#define PW_PUT(json) (memset(&e, 0, sizeof e), config_put_json("cameras", json, strlen(json), &e))
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.2\",\"user\":\"admin\",\"password\":\"pwA\",\"path\":\"/a\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admin\",\"password\":\"pwB\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"pwC\",\"path\":\"/c\"}]") ==
+              CONFIG_OK,
+          "three cameras: %s", e.n ? e.e[0].msg : "");
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\",\"name\":\"Moved\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"***\"}]") == CONFIG_OK,
+          "a new address, user, protocol with ***: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pwA") && !strcmp(c.cameras[0].addr.host, "10.0.0.12") &&
+              !strcmp(c.cameras[1].addr.password, "pwB") && !strcmp(c.cameras[1].addr.user, "admim") &&
+              !strcmp(c.cameras[2].addr.password, "pwC") && !strcmp(c.cameras[2].addr.protocol, "netip"),
+          "each channel's camera kept its password: %s %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr),
+          cam_s(&c.cameras[2].addr));
+    /* Reordered: the passwords follow the cameras, not the channels. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.5\",\"user\":\"admin\",\"password\":\"***\"}]") == CONFIG_OK,
+          "swapped: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pwB") && !strcmp(c.cameras[1].addr.password, "pwA") &&
+              !strcmp(c.cameras[2].addr.password, "pwC"),
+          "swapped, the passwords with them: %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr));
+    /* B moved from 1 to 2 (C dropped), a new camera on channel 1 with
+     * ***: B's password stays B's, the new one gets none of it. */
+    static const char took[] = "[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.99\",\"user\":\"admin\",\"password\":\"***\","
+                               "\"path\":\"/n\"},"
+                               "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\","
+                               "\"password\":\"***\",\"path\":\"/a2\"},"
+                               "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"}]";
+    CHECK(PW_PUT(took) == CONFIG_EINVAL && e.total == 1 && has_error(&e, "cameras[0].password", "does not match"),
+          "a new camera where one moved from: *** refused (%s)", e.n ? e.e[0].path : "");
+    CHECK(PW_PUT("[{\"protocol\":\"rtsp\",\"host\":\"10.0.0.99\",\"user\":\"admin\",\"password\":\"pwN\",\"path\":\"/n\"},"
+                 "{\"protocol\":\"rtsp\",\"host\":\"10.0.0.12\",\"port\":8554,\"user\":\"admin\",\"password\":\"***\","
+                 "\"path\":\"/a2\"},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.3\",\"user\":\"admim\",\"password\":\"***\"}]") == CONFIG_OK,
+          "its password typed: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(c.n_cameras == 3 && !strcmp(c.cameras[0].addr.password, "pwN") && !strcmp(c.cameras[1].addr.password, "pwA") &&
+              !strcmp(c.cameras[2].addr.password, "pwB"),
+          "moved: its own password: %s", cam_s(&c.cameras[2].addr));
+    /* Two channels of one device (one login): the one edited keeps its own. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"pw0\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"pw1\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "one device, two channels");
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.8\",\"user\":\"admin\",\"password\":\"***\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"***\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "the first moved to another address: %s", e.n ? e.e[0].msg : "");
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].addr.password, "pw0") && !strcmp(c.cameras[1].addr.password, "pw1"),
+          "each kept its own: %s %s", cam_s(&c.cameras[0].addr), cam_s(&c.cameras[1].addr));
+    /* Cleared: no password. */
+    CHECK(PW_PUT("[{\"protocol\":\"netip\",\"host\":\"10.0.0.8\",\"user\":\"admin\",\"password\":\"\",\"channel\":0},"
+                 "{\"protocol\":\"netip\",\"host\":\"10.0.0.7\",\"user\":\"admin\",\"password\":\"***\",\"channel\":1}]") ==
+              CONFIG_OK,
+          "cleared");
+    config_get(&c);
+    CHECK(!c.cameras[0].addr.password[0] && !strcmp(c.cameras[1].addr.password, "pw1"), "\"\": no password, the other kept");
+#undef PW_PUT
     static const char nohost[] = "[{\"protocol\":\"netip\",\"user\":\"admin\"}]";
     memset(&e, 0, sizeof e);
     CHECK(config_put_json("cameras", nohost, strlen(nohost), &e) == CONFIG_EINVAL &&
@@ -3079,6 +3147,69 @@ static void test_capture_tiles(void)
     int clears = g_tile_clears[0];
     channels_stop();
     CHECK(g_tile_clears[0] > clears && g_tile_at[0].w == 0, "capture: tile cleared at stop");
+}
+
+/* A local input's signal in the channel's status: whether a camera is on
+ * it, its format for people, and a signal_seq that moves when a signal
+ * comes (the first look too) or its format changes, not while it stays. */
+static int cap_sig_wait(channel_status_t *st, int sig, unsigned not_seq, const char *label)
+{
+    for (int i = 0; i < 40; ++i) {
+        channels_status(0, st);
+        if (st->signal == sig && st->signal_seq != not_seq && !strcmp(st->signal_label, label)) return 1;
+        usleep(100 * 1000);
+    }
+    return 0;
+}
+
+static void test_capture_signal(void)
+{
+    char lb[24];
+    static const char *const fmts[][2] = {
+        { "AHD 1080P25", "1080P (AHD)" }, { "TVI 720P30", "720P (TVI)" }, { "CVBS PAL 960H", "960H (CVBS)" },
+        { "CVBS NTSC D1", "D1 (CVBS)" }, { "AHD 5M12.5", "5MP (AHD)" }, { "TVI 3M18.75", "3MP (TVI)" },
+        { "AHD 1080N25", "1080N (AHD)" }, { "CVI 8M12.5", "8MP (CVI)" }, { "AHD 5M-N20", "5M-N (AHD)" },
+        { "test input", "test input" }, { "", "" },
+    };
+    for (size_t i = 0; i < sizeof fmts / sizeof fmts[0]; ++i) {
+        analog_format_label(fmts[i][0], lb, sizeof lb);
+        CHECK(!strcmp(lb, fmts[i][1]), "format label: '%s' -> '%s' ('%s')", fmts[i][0], fmts[i][1], lb);
+    }
+    analog_format_label("AHD 1080P25", lb, 6);
+    CHECK(!strcmp(lb, "1080P"), "format label: cut to its room ('%s')", lb);
+
+    vg_rect_t quad[CHANNEL_MAX] = { { 0, 40, 640, 300 }, { 640, 40, 640, 300 } };
+    channel_status_t st;
+    channels_status(1, &st);
+    CHECK(st.signal == CH_SIG_UNKNOWN && !st.signal_seq, "signal: none for a slot not running");
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "AHD 1080P25", .w = 1920, .h = 1080 };
+    channels_config_t cc = { .cams = { CAM("capture:0") }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, quad) == 0, "signal: start");
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, 0, "1080P (AHD)") && !strcmp(st.signal_format, "AHD 1080P25"),
+          "signal: there at start, its format named once (%d '%s' %u)", st.signal, st.signal_label, st.signal_seq);
+    unsigned seq = st.signal_seq;
+    usleep(1500 * 1000);
+    channels_status(0, &st);
+    CHECK(st.signal == CH_SIG_ON && st.signal_seq == seq, "signal: the same format, the same seq (%u)", st.signal_seq);
+
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "TVI 720P30", .w = 1280, .h = 720 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, seq, "720P (TVI)") && st.signal_seq > seq,
+          "signal: another format, a new seq (%u '%s')", st.signal_seq, st.signal_label);
+    seq = st.signal_seq;
+
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 0 };
+    CHECK(cap_sig_wait(&st, CH_SIG_NONE, 0, "") && st.signal_seq == seq && !st.signal_format[0],
+          "signal: gone, no format (%d %u)", st.signal, st.signal_seq);
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1, .format = "TVI 720P30", .w = 1280, .h = 720 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, seq, "720P (TVI)"), "signal: back, the same format named again (%u)",
+          st.signal_seq);
+    seq = st.signal_seq;
+    g_cap_st = (hal_cap_status_t){ .known = 1, .signal = 1 };
+    CHECK(cap_sig_wait(&st, CH_SIG_ON, 0, "") && st.signal_seq == seq,
+          "signal: a format not known (yet): nothing new to name (%u)", st.signal_seq);
+    g_cap_st = (hal_cap_status_t){ 0 };
+    CHECK(cap_sig_wait(&st, CH_SIG_UNKNOWN, 0, ""), "signal: a platform that cannot tell (%d)", st.signal);
+    channels_stop();
 }
 
 /* ---- channels: decoders only for the tiles on screen ------------------------------ */
@@ -7953,6 +8084,7 @@ int main(int argc, char **argv)
     test_hi_mmz();
     test_channel_tiles();
     test_capture_tiles();
+    test_capture_signal();
     test_channel_decode();
     test_channel_dec_refused();
     test_channel_kick_while_opening();

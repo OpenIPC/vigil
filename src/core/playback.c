@@ -71,6 +71,7 @@ typedef struct pau {
     unsigned         fmt;               /* the track's format it is in */
     vg_codec_t       codec;
     vg_stream_info_t si;
+    int              sub;               /* read from the sub-stream (Auto: either) */
     size_t           len;
     uint8_t          data[];
 } pau_t;
@@ -92,8 +93,10 @@ typedef struct {
     /* The reader's own. */
     rec_plan_t pl;
     int      pi, planned, started;
+    int      rs;                        /* the stream read now: tr.stream, or Auto's at the cursor (-1 not yet) */
     int      plan_offline;              /* the last window began in an offline target's video */
     uint64_t cursor, want, win;
+    uint64_t until;                     /* Auto: the window's stream ends where the other's starts (0: no end) */
     uint8_t *init;
     uint32_t init_len;
     unsigned fmt;
@@ -119,6 +122,7 @@ typedef struct {
     uint64_t gop_cand;                  /* ... and the time from the one before it to it */
     vg_codec_t shown_codec;
     unsigned shown_w, shown_h;
+    int      shown_sub;                 /* the last picture sent was the sub-stream's */
 } track_t;
 
 struct play {
@@ -275,7 +279,7 @@ static int track_format(track_t *t, const uint8_t *init, uint32_t len)
     int sps = trk.codec == VG_CODEC_H265 ? 1 : 0;          /* H.265: VPS, SPS, PPS */
     if (!ok || sps_parse(trk.codec, trk.ps[sps], trk.ps_len[sps], &si) < 0) {
         if (!t->bad_init_told)
-            vg_log("playback: CAM%d %s: an init segment that does not parse", t->tr.cam, t->tr.stream ? "sub" : "main");
+            vg_log("playback: CAM%d %s: an init segment that does not parse", t->tr.cam, t->rs == 1 ? "sub" : "main");
         t->bad_init_told = 1;
         free(copy);
         return -1;
@@ -325,6 +329,7 @@ static pau_t *make_au(const track_t *t, const uint8_t *s, uint32_t size, int key
     a->fmt = t->fmt;
     a->codec = t->codec;
     a->si = t->si;
+    a->sub = t->rs == 1;
     a->len = pre + size;
     return a;
 bad:
@@ -368,6 +373,10 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
         if ((uint64_t)at + s.size > fd.len) break;
         int key = !(s.flags & 0x00010000u);
         uint64_t dts = tick_us(tick), pts = tick_us(tick + s.cts);
+        /* Auto: a fragment running past where the other stream takes over
+         * stops there, or its later pictures went out before the other's
+         * earlier ones and the clock stepped back. */
+        if (t->until && dts >= t->until) break;
         /* Only from a keyframe: a fragment cut in a long GOP starts without one. */
         pau_t *a = t->init ? make_au(t, fd.buf + at, s.size, key, dts, pts, s.dur * 100 / 9) : NULL;
         if (a) out_add(o, a);
@@ -384,6 +393,7 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
             mp4_sample_t s;
             mp4_moof_audio_sample(fd.buf, &fd.m, i, &s);
             if ((uint64_t)aat + s.size > fd.len) break;
+            if (t->until && x->chunk_start_us + st * 1000000 / rate >= t->until) break;
             pau_t *a = malloc(sizeof *a + s.size);
             if (a) {
                 memset(a, 0, sizeof *a);
@@ -404,6 +414,27 @@ static void read_piece(play_t *p, track_t *t, const rec_piece_t *x, int first_on
     rec_frag_data_free(&fd);
 }
 
+/* Auto (PLAY_AUTO): the stream to read at `at` that way, and where that
+ * may change (rec_q_auto); another stream than before is read from the
+ * fragment holding `at` (its keyframe), in its own format. Unlocked. */
+static uint64_t auto_pick(rec_pool_t *pool, track_t *t, uint64_t at, int dir)
+{
+    uint64_t bound = dir > 0 ? NONE : 0;
+    if (t->tr.stream != PLAY_AUTO) return bound;
+    int s = pool ? rec_q_auto(pool, t->tr.cam, at, dir, &bound) : -1;
+    if (s < 0) s = t->rs >= 0 ? t->rs : 0;
+    if (s != t->rs) {
+        t->rs = s;
+        t->started = 0;
+        t->last_key_us = 0;
+        t->gop_cand = 0;
+        free(t->init);                  /* its format, the decoder opened again for it */
+        t->init = NULL;
+        t->init_len = 0;
+    }
+    return bound;
+}
+
 /* A window of the track's fragments from t->cursor; 0, or -1 with none
  * there (the end of what is recorded, for now). */
 static int plan_fwd(play_t *p, track_t *t, int max)
@@ -411,14 +442,19 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     rec_plan_free(&t->pl);
     t->pi = 0;
     rec_pool_t *pool = p->pool();
-    int ok = pool && rec_q_plan(pool, t->tr.cam, t->tr.stream, t->cursor, t->cursor + PLAN_SPAN_US, max, t->started,
-                                &t->pl) == 0;
+    /* Auto: this stream's fragments up to where the other takes over. */
+    uint64_t to = t->cursor + PLAN_SPAN_US, bound = auto_pick(pool, t, t->cursor, 1);
+    if (bound < to) to = bound;
+    t->until = bound != NONE ? bound : 0;
+    int ok = pool && rec_q_plan(pool, t->tr.cam, t->rs, t->cursor, to, max, t->started, &t->pl) == 0;
     /* `from` in video of a target gone offline: said, and on to what can
      * be read (the clock jumps there as over a gap). */
     t->plan_offline = ok && (t->pl.offline & REC_PLAN_OFFLINE_FIRST);
     if (!ok || !t->pl.n) {
         rec_plan_free(&t->pl);
-        return -1;
+        if (bound == NONE || bound <= t->cursor) return -1;
+        t->cursor = bound;              /* Auto: nothing of this one before the other's */
+        return 0;
     }
     if (track_format(t, t->pl.init, t->pl.init_len) < 0) {
         /* Not playable: skip what it covers. */
@@ -431,6 +467,8 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     /* Where the next window starts: the fragment after these (or the
      * first of another format), else just past the last one's start. */
     t->cursor = t->pl.next_us ? t->pl.next_us : piece_us(&t->pl.p[t->pl.n - 1]) + 1000;
+    /* Auto: on from where the other stream takes over, not past it. */
+    if (bound != NONE && t->cursor > bound) t->cursor = bound;
     return 0;
 }
 
@@ -483,7 +521,11 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
             }
             uint64_t from = t->cursor > t->win ? t->cursor - t->win : 0;
             rec_pool_t *pool = p->pool();
-            if (!pool || rec_q_plan(pool, t->tr.cam, t->tr.stream, from, t->cursor, 0, 1, &t->pl) < 0 || !t->pl.n) {
+            /* Auto: this stream's video back to where the other's is. */
+            uint64_t bound = auto_pick(pool, t, t->cursor, -1);
+            if (bound > from) from = bound;
+            t->until = 0;
+            if (!pool || rec_q_plan(pool, t->tr.cam, t->rs, from, t->cursor, 0, 1, &t->pl) < 0 || !t->pl.n) {
                 rec_plan_free(&t->pl);
                 /* A month of nothing before: the start of the recordings. */
                 if (t->win >= REV_SPAN_MAX_US) {
@@ -523,6 +565,7 @@ static void rd_reset(play_t *p, track_t *t)
     t->pi = 0;
     t->started = 0;
     t->planned = 0;
+    if (t->tr.stream != PLAY_AUTO) t->rs = t->tr.stream;
     t->cursor = p->mode == M_KEY_REV ? p->seek_us + 1 : p->seek_us;
     t->want = p->seek_us;
     t->win = REV_WINDOW_US;
@@ -633,12 +676,12 @@ static int feed_one(play_t *p, int i, const pau_t *a)
         /* Waiting to ask for a decoder again: that is what the track does. */
         if (t->nodec_until && (!a->key || now < t->nodec_until)) return FED_NODEC;
         if (!a->key) return FED_DROPPED;
-        if (p->ops.open(p->ops.user, i, a->codec, &a->si, t->tr.stream == 1) < 0) {
+        if (p->ops.open(p->ops.user, i, a->codec, &a->si, a->sub) < 0) {
             t->dec_on = 0;
             t->nodec_until = now + NODEC_RETRY_US;
             if (!t->nodec_told)
                 vg_log("playback: CAM%d %s: no decoder for %s %ux%u (asked for again)", t->tr.cam,
-                       t->tr.stream ? "sub" : "main", vg_codec_name(a->codec), a->si.width, a->si.height);
+                       a->sub ? "sub" : "main", vg_codec_name(a->codec), a->si.width, a->si.height);
             t->nodec_told = 1;
             return FED_NODEC;
         }
@@ -695,7 +738,7 @@ static void step_log(play_t *p, track_t *t)
     hms(t->step_prev, c, sizeof c);
     vg_log("playback: step %s: CAM%d %s: %u picture%s sent, %s .. %s (picture %u after its keyframe, the one "
            "now on screen); before the step %s (picture %u)",
-           p->step_dir > 0 ? "forward" : "back", t->tr.cam, t->tr.stream ? "sub" : "main", t->step_sent,
+           p->step_dir > 0 ? "forward" : "back", t->tr.cam, t->shown_sub ? "sub" : "main", t->step_sent,
            t->step_sent == 1 ? "" : "s", a, b, t->gop_idx, t->step_prev ? c : "none", t->step_prev_idx);
     t->step_pending = 0;
 }
@@ -821,6 +864,7 @@ static void *feeder(void *arg)
                     t->shown_codec = au->codec;
                     t->shown_w = au->si.width;
                     t->shown_h = au->si.height;
+                    t->shown_sub = au->sub;
                 }
                 /* Measured with every picture: a slow decoder keeps this
                  * loop going while the clock runs away. */
@@ -966,13 +1010,15 @@ int play_start(play_t *p, const play_track_t *tr, int n, uint64_t at_us, int spe
 {
     if (n < 1 || n > PLAY_TRACKS) return -1;
     for (int i = 0; i < n; ++i)
-        if (tr[i].cam < 1 || tr[i].cam > REC_CAMS || tr[i].stream < 0 || tr[i].stream >= REC_STREAMS) return -1;
+        if (tr[i].cam < 1 || tr[i].cam > REC_CAMS || tr[i].stream < 0 || tr[i].stream > PLAY_AUTO) return -1;
     play_stop(p);
     pthread_mutex_lock(&p->mu);
     p->stop = 0;
     p->n = n;
     for (int i = 0; i < n; ++i) {
         p->t[i].tr = tr[i];
+        p->t[i].rs = tr[i].stream == PLAY_AUTO ? -1 : tr[i].stream;
+        p->t[i].shown_sub = tr[i].stream == 1;
         p->t[i].gop_us = 0;             /* another stream's GOP: read again */
     }
     p->speed = speed ? speed : PLAY_Q;
@@ -1119,6 +1165,7 @@ void play_status(play_t *p, play_status_t *st)
         uint64_t fast = p->speed > PLAY_Q ? (uint64_t)p->speed / PLAY_Q : 1;
         uint64_t hold = p->mode == M_NORMAL ? (1500000 + 2 * t->last_dur) * fast : 3 * key_step(p->speed) + 1000000;
         st->t[i].tr = t->tr;
+        st->t[i].sub = t->tr.stream == PLAY_AUTO ? t->shown_sub : t->tr.stream == 1;
         st->t[i].codec = t->shown_codec;
         st->t[i].width = t->shown_w;
         st->t[i].height = t->shown_h;

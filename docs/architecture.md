@@ -589,7 +589,9 @@ The generic platform declares no split; with
 `VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
 the Mode page and the API on a host, and with `VIGIL_GENERIC_CAPTURE` (an
 H.264 file each input plays as its encoder's output),
-`VIGIL_GENERIC_SIGNAL` (a file of a `1` or `0` per input: its signal) and
+`VIGIL_GENERIC_SIGNAL` (a file: a line of a `1` or `0` per input, its
+signal, then a line per input of the format detected, `AHD 1080P25`;
+none: `test input`) and
 `VIGIL_GENERIC_CAPTURE_JPEG` (the inputs' snapshot) its inputs run, for
 `tests/capture_test.py`.
 

@@ -42,6 +42,7 @@
 #define FACE_CROPS      4                       /* persons looked at for faces in one look, at most */
 #define FACE_MIN_PX     48                      /* a person shorter than this (decoded pixels): its face is a few */
 #define FACE_MIN_SIDE   24                      /* a crop smaller: scaled up more than the scaler likes, and no face */
+#define FACE_CROP_MIN   64                      /* the scaler's least source window (usr_proc's USR_MIN_CROP) */
 #define FACE_CONF       0.5f                    /* the decode's floor; recdet holds each camera's own threshold */
 #define FACE_NMS        0.3f                    /* the reference's (yunet_eval.py) */
 #define FACE_US_DEFAULT 3600u                   /* a stage until measured: two persons, NUE2 and the CNN each */
@@ -69,7 +70,7 @@ typedef struct {
     uint32_t       arena, prog_off, prog_size;
     UINTPTR        pa;
     uint8_t       *va;              /* cached: what the CPU writes */
-    const uint8_t *va_nc;           /* uncached: what the engines wrote */
+    const uint8_t *va_nc;           /* uncached: what the engines wrote, where it cannot be invalidated */
     uint32_t       size, tail_off;
 } fnet_t;
 
@@ -295,13 +296,22 @@ static void dump_crop(int ch, int k, const uint8_t *nv21)
 /* The twelve maps as yunet.h reads them. */
 static void levels(yunet_level_t lv[3])
 {
+    uint32_t lo = g_f.net.arena, hi = 0;
+    for (int l = 0; l < 3; ++l)
+        for (int k = 0; k < 4; ++k) {
+            const fnet_tensor_t *t = &g_f.net.t[g_f.out[l][k]];
+            uint32_t end = t->off + t->c * t->h * t->w * t->bytes;
+            if (t->off < lo) lo = t->off;
+            if (end > hi) hi = end;
+        }
+    const uint8_t *ov = nvt_engine_out(g_f.net.va, g_f.net.va_nc, lo, hi);
     for (int l = 0; l < 3; ++l) {
         const fnet_tensor_t *T[4];
         for (int k = 0; k < 4; ++k) T[k] = &g_f.net.t[g_f.out[l][k]];
-        lv[l] = (yunet_level_t){ (const int16_t *)(g_f.net.va_nc + T[0]->off),
-                                 (const int16_t *)(g_f.net.va_nc + T[1]->off),
-                                 (const int16_t *)(g_f.net.va_nc + T[2]->off),
-                                 (const int16_t *)(g_f.net.va_nc + T[3]->off),
+        lv[l] = (yunet_level_t){ (const int16_t *)(ov + T[0]->off),
+                                 (const int16_t *)(ov + T[1]->off),
+                                 (const int16_t *)(ov + T[2]->off),
+                                 (const int16_t *)(ov + T[3]->off),
                                  (int)T[0]->w, (int)T[0]->h, 8 << l,
                                  T[0]->scale, T[1]->scale, T[2]->scale, T[3]->scale };
     }
@@ -415,9 +425,25 @@ static int crop(const HD_VIDEO_FRAME *dec, int x, int y, int side, HD_VIDEO_FRAM
     }
     /* the scaler's windows start and run on even pixels (4:2:0) */
     int cx = x & ~1, cy = y & ~1, cw = (side + (x & 1)) & ~1, ch = (side + (y & 1)) & ~1;
+    /* A window under the scaler's least it enlarges itself from its corner
+     * ("src_crop resized to the minimum" in the kernel's log), and the
+     * faces would map back through the wrong one: the least, about the
+     * same centre, inside the picture. */
+    if (cw < FACE_CROP_MIN) {
+        cx -= ((FACE_CROP_MIN - cw) / 2) & ~1;
+        cw = FACE_CROP_MIN;
+        if (cx + cw > (int)dec->dim.w) cx = ((int)dec->dim.w - cw) & ~1;
+        if (cx < 0) cx = 0;
+    }
+    if (ch < FACE_CROP_MIN) {
+        cy -= ((FACE_CROP_MIN - ch) / 2) & ~1;
+        ch = FACE_CROP_MIN;
+        if (cy + ch > (int)dec->dim.h) cy = ((int)dec->dim.h - ch) & ~1;
+        if (cy < 0) cy = 0;
+    }
     if (cx + cw > (int)dec->dim.w) cw = ((int)dec->dim.w - cx) & ~1;
     if (cy + ch > (int)dec->dim.h) ch = ((int)dec->dim.h - cy) & ~1;
-    if (cx < 0 || cy < 0 || cw < 16 || ch < 16) return -1;
+    if (cx < 0 || cy < 0 || cw < FACE_CROP_MIN || ch < FACE_CROP_MIN) return -1;
     HD_VIDEOPROC_IN pin;
     memset(&pin, 0, sizeof pin);
     pin.dim = (HD_DIM){ bw, bh };

@@ -375,6 +375,8 @@ typedef struct {
     char picture[12];               /* "standard" | "bright" | "soft" | "vivid" */
     int  hdmi_volume;               /* 0..100 */
     int  hdmi_mute;
+    char tv_standard[8];            /* the TV output (CVBS): "off" | "pal" | "ntsc" */
+    int  tv_margin;                 /* % of its picture left black round the HD picture */
     /* What the tiles show besides the video (booleans). */
     int  rec_icon;                  /* REC while the channel records */
     int  alarm_icons;               /* the camera's events (CH_EV_*: motion, human, ...) */

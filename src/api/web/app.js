@@ -160,6 +160,16 @@
     if (!c || !Array.isArray(c.caps) || c.caps.indexOf(cap) >= 0) return '';
     return 'CAM' + cam + ': ' + (c.kind === 'analog' ? 'analog input' : 'this channel') + ', ' + (LACK[cap] || 'not here');
   };
+  // A channel's status `s` (its own or a stream's) as the screen says it
+  // (ui_chan_signal_status, ui_system.c): an analog input never connects,
+  // its decoder chip's `signal` says live or no_video (null: its video
+  // arriving does); anything else as it is.
+  VG.sigStatus = function (c, s) {
+    if (!c || c.kind !== 'analog' || ['connecting', 'no_video', 'live'].indexOf(s) < 0) return s;
+    if (c.signal === true) return 'live';
+    if (c.signal === false) return 'no_video';
+    return s === 'live' ? 'live' : 'no_video';
+  };
   VG.chanOptions = function (n, cap, sel) {
     return Array.from({ length: n }, (_, i) => {
       const why = cap ? VG.lacks(i + 1, cap) : '';

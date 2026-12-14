@@ -367,14 +367,20 @@
     const chBox = h('div.scroll'), editor = h('div');
     bot.appendChild(chBox);
     bot.appendChild(editor);
-    function where(c) {
+    function where(c, i) {
       if (!c.protocol) return '';
-      if (c.protocol === 'capture') return 'Local input ' + ((c.channel || 0) + 1);
+      if (c.protocol === 'capture') {
+        // its signal as the decoder chip reports it, as the screen's list says it
+        const x = live(i), s = VG.sigStatus(x, x.status);
+        if (s === 'live' && x.signal === true && x.signal_label) return x.signal_label;
+        if (s === 'live' && x.live && x.streams && x.streams[0]) return x.streams[0].width + 'x' + x.streams[0].height;
+        return s === 'no_video' ? 'No signal' : 'Analog input';
+      }
       const host = (c.host || '?').indexOf(':') >= 0 ? '[' + c.host + ']' : c.host || '?';
       return host + (c.port ? ':' + c.port : '');
     }
     function stateCell(i) {
-      const c = live(i), s = c.status || 'empty';
+      const c = live(i), s = VG.sigStatus(c, c.status || 'empty');
       if (s === 'empty') return h('span.muted', '-');
       const cls = s === 'live' ? 'st-ok' : s === 'disabled' ? 'muted' : s === 'connecting' ? 'st-warn' : 'st-bad';
       const word = s === 'live' && c.no_decoder ? 'Live, no decoder' : STATE_WORD[s] || c.state || 'Error';
@@ -412,7 +418,7 @@
         };
         const net = c.protocol && !ana;
         tb.appendChild(h('tr', { dataset: { path: 'cameras[' + i + '].host' } }, h('td', String(i + 1)), h('td', cb),
-          h('td', { style: { wordBreak: 'break-all' } }, where(c) || h('span.muted', 'Empty')), h('td', ops),
+          h('td', { style: { wordBreak: 'break-all' } }, where(c, i) || h('span.muted', 'Empty')), h('td', ops),
           h('td', c.protocol ? PROTO_WORD[c.protocol] || c.protocol : h('span.muted', '-')), h('td', stateCell(i)),
           h('td', c.protocol ? c.name || live(i).title || 'CAM' + (i + 1) : h('span.muted', '-')),
           h('td', net ? h('button.icon-btn', { type: 'button', title: 'Diag CAM' + (i + 1), on: { click: () => diag(i) } }, icon('heartbeat')) : null),
@@ -697,8 +703,8 @@
         for (const x of l) graph.appendChild(h('i' + (x == null ? '.lost' : ''), { style: { height: (x == null ? 100 : Math.max(2, x * 100 / top)) + '%' } }));
         const c = live(i);
         rate.textContent = kbit((c.main_kbps || 0) + (c.sub_kbps || 0));
-        ms.textContent = c.main ? STATE_WORD[c.main.status] || c.main.state || '-' : '-';
-        ss.textContent = c.sub ? STATE_WORD[c.sub.status] || c.sub.state || '-' : '-';
+        ms.textContent = c.main ? STATE_WORD[VG.sigStatus(c, c.main.status)] || c.main.state || '-' : '-';
+        ss.textContent = c.sub ? STATE_WORD[VG.sigStatus(c, c.sub.status)] || c.sub.state || '-' : '-';
       };
       (async () => {
         const r = await VG.api('POST', '/channels/' + (i + 1) + '/diag');
@@ -732,7 +738,7 @@
         order.forEach((from, k) => {
           const c = S.cams[from - 1] || {}, fixed = c.protocol === 'capture';
           const li = h('li' + (fixed ? '.fixed' : ''), { draggable: !fixed }, h('b', String(k + 1)),
-            h('span', c.protocol ? (c.name || live(from - 1).title || 'CAM' + from) + '  ' + where(c) : 'Empty'), from !== k + 1 ? h('span.muted', '  (was ' + from + ')') : null);
+            h('span', c.protocol ? (c.name || live(from - 1).title || 'CAM' + from) + '  ' + where(c, from - 1) : 'Empty'), from !== k + 1 ? h('span.muted', '  (was ' + from + ')') : null);
           li.ondragstart = () => { drag = k; };
           li.ondragover = (e) => { if (!fixed) e.preventDefault(); };
           li.ondrop = (e) => {

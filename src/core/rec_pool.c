@@ -1203,6 +1203,12 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     else if (readonly)
         snprintf(p->why, sizeof p->why, "owned by %s (%s)", id.host[0] ? id.host : "another recorder", id.owner);
     else p->why[0] = 0;
+    if (readonly && !cfg->readonly) {
+        snprintf(p->other_owner, sizeof p->other_owner, "%s", id.owner);
+        snprintf(p->other_host, sizeof p->other_host, "%s", id.host);
+    } else {
+        p->other_owner[0] = p->other_host[0] = 0;
+    }
     p->mounted = 1;
     p->next_flush = now + p->flush_s;
     p->next_save = now + (cfg->index_save_s ? cfg->index_save_s : 300);

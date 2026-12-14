@@ -31,6 +31,7 @@ typedef struct {
      * no-op returning -1, and the UI hides the control. */
     int      margins;           /* hal_display_set_margins */
     int      picture;           /* hal_display_set_picture */
+    int      tv_out;            /* hal_display_set_tv: a TV (CVBS) output showing the screen */
     int      zoom;              /* hal_display_set_zoom crops the picture; 0: a no-op,
                                  * and the UI offers no digital zoom */
     int      audio_out;         /* hal_audio_set_volume reaches the HDMI sound */

@@ -795,6 +795,22 @@ the sub-stream too costs no connection, only disk. It buys:
 - H.264 for a browser when the main stream is H.265 (the player asks
   `MediaSource.isTypeSupported` and falls back to `stream=sub`).
 
+**Auto** (playback of several cameras at once, on the screen and in a
+browser, `rec_q_auto`): a camera's sub-stream where it has video at the
+time, its main stream where only that has. It is decided per time, not
+per day: a moment of sub-stream (Record Mode's Auto on and off at once:
+a 40 ms span) is played for that moment, the main stream on either side
+of it. Between recordings (playing on, or a time asked for with
+nothing), the stream whose video comes first that way; at the same time
+the sub-stream. A player of the screen (`PLAY_AUTO`) goes over from one
+to the other as its clock crosses where that changes, forward and back,
+its decoder opened again for the other's format; the browser's asks the
+API (`stream=auto` on `record/init` and `record/fragments`), which
+answers which one (`X-Vigil-Stream`) and cuts the fragments where the
+other takes over (`X-Vigil-Format-Change` there: a new init). The spans
+of either stream from the fragment tables within an hour of the time,
+the chunk table beyond.
+
 **Configuration**: `cameras[].record_sub` per camera, `auto` (by the
 main stream's Record week), `manual` (always) or `stop` (the default;
 changed without reconnecting; an older file's `on` is `auto`, `off`
@@ -1006,7 +1022,22 @@ Where the code settles what the design leaves open, or differs from it:
   order.
 - **Owner lock**: the recorder's id is the MAC address of its first
   network interface by name (else its host name). Another recorder's
-  pool is mounted read-only; `POST /api/v1/record/takeover` makes it ours.
+  pool (a disk moved from another box: its `vigil-rec.id` names another
+  owner) is mounted read-only, by design: its recordings are played back,
+  nothing is recorded onto it, and it is never written over without being
+  asked. Its target's status says so (`foreign`, the other's `owner` and
+  `owner_host`); Storage > Disk Manager's row, on the screen and the web,
+  says "Another recorder's disk (*host*)", state *playback only*, with
+  **Take over**, asked first (the recordings stay and play; from now on
+  this recorder writes there, and when it is full the oldest recordings,
+  the other's included, are overwritten). That, or
+  `POST /api/v1/record/takeover[?target=]`, rewrites its `vigil-rec.id`
+  and makes it ours (logged as `rec_takeover`). Until then the cameras
+  that record only there raise `disk_error` (nothing is recorded: what
+  that alarm's rules are for), its detail naming the target first
+  (`sda1: another recorder's; CAM1, ...`); a quieter alarm of its own
+  would silence the rules people have for `disk_error`. The models are
+  still looked for on it, not downloaded to it (detection.md, "Models").
 - **API** (docs/api.md, "Recordings"): times are Unix seconds with
   decimals. `fragments` re-bases to `base` (default: local midnight of
   `from`) and says where to go on (`X-Vigil-Next`, then `cont=1`).
@@ -1142,9 +1173,10 @@ PLAYBACK ([ui.md](ui.md#playback)) on the store, with the API untouched:
   camera whose clock falls into it says "Disk offline" (the plan's
   `REC_PLAN_OFFLINE_FIRST`) and the clock goes on to what can be read,
   as over a gap; the timeline still shows its spans.
-- **Sub-streams** (`record_sub`): Auto plays a camera's sub-stream when two
-  to four cameras play and that day has it, its main stream's spans drawn
-  as a line under the row (where Main would play more).
+- **Sub-streams** (`record_sub`): Auto, when two to four cameras play,
+  plays a camera's sub-stream where it has video at the time and its main
+  stream where only that has (see "Auto" below); its track draws both
+  streams' spans alike.
 - **Not yet**: the browser's player (the web UI).
 
 ## Pre and post

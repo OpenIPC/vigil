@@ -67,9 +67,22 @@ static const char *status_word(ui_ch_status_t status, int no_decoder, const char
     }
 }
 
+int ui_chan_by_signal(const ui_chan_t *st, ui_ch_status_t s)
+{
+    return st->analog && (s == UI_CH_CONNECTING || s == UI_CH_NO_VIDEO || s == UI_CH_LIVE);
+}
+
+ui_ch_status_t ui_chan_signal_status(const ui_chan_t *st, ui_ch_status_t s)
+{
+    if (!ui_chan_by_signal(st, s)) return s;
+    if (st->signal == UI_SIGNAL_ON) return UI_CH_LIVE;
+    if (st->signal == UI_SIGNAL_NONE) return UI_CH_NO_VIDEO;
+    return s == UI_CH_LIVE ? UI_CH_LIVE : UI_CH_NO_VIDEO;
+}
+
 const char *ui_chan_status_word(const ui_chan_t *st)
 {
-    return status_word(st->status, st->no_decoder, st->state);
+    return status_word(ui_chan_signal_status(st, st->status), st->no_decoder, st->state);
 }
 
 static lv_color_t status_color(ui_ch_status_t s)
@@ -85,21 +98,25 @@ static void ci_fill(ci_t *ci)
     for (int ch = 0; ch < ci->n; ++ch) {
         const ui_chan_t *st = ui_channel(ch);
         char v[CI_COLS][64];
-        int live = st->status == UI_CH_LIVE;
+        ui_ch_status_t shown = ui_chan_signal_status(st, st->status);
+        int live = shown == UI_CH_LIVE;
         snprintf(v[0], sizeof v[0], "%d", ch + 1);
         if (st->status == UI_CH_EMPTY) snprintf(v[1], sizeof v[1], "-");
         else ui_chan_title(ch, v[1], sizeof v[1]);
         snprintf(v[2], sizeof v[2], "%s", ui_chan_status_word(st));
         snprintf(v[3], sizeof v[3], "%s", live && st->view[0] ? st->view : "-");
         snprintf(v[4], sizeof v[4], "%s", live && st->codec[0] ? st->codec : "-");
-        if (live && st->width) snprintf(v[5], sizeof v[5], "%ux%u", st->width, st->height);
+        /* An analog input's: the format its chip detects ("1080P (AHD)"). */
+        if (live && st->analog && st->sig_label[0]) snprintf(v[5], sizeof v[5], "%s", st->sig_label);
+        else if (live && st->width) snprintf(v[5], sizeof v[5], "%ux%u", st->width, st->height);
         else snprintf(v[5], sizeof v[5], "-");
         if (live) snprintf(v[6], sizeof v[6], "%u", st->fps);
         else snprintf(v[6], sizeof v[6], "-");
         /* The main stream (the recording's) even while a small tile shows
          * the sub-stream: its failure is said here, not on the tile. */
         int has_main = st->configured && st->status != UI_CH_DISABLED;
-        snprintf(v[7], sizeof v[7], "%s", has_main ? status_word(st->main_status, 0, st->main_state) : "-");
+        ui_ch_status_t main_shown = ui_chan_signal_status(st, st->main_status);
+        snprintf(v[7], sizeof v[7], "%s", has_main ? status_word(main_shown, 0, st->main_state) : "-");
         snprintf(v[8], sizeof v[8], "%s", st->rec_state[0] ? st->rec_state : "off");
         v[9][0] = 0;
         for (int b = 0; b < UI_EV_N; ++b)
@@ -110,8 +127,8 @@ static void ci_fill(ci_t *ci)
         if (!v[9][0]) snprintf(v[9], sizeof v[9], "-");
         for (int c = 0; c < CI_COLS; ++c)
             if (strcmp(lv_label_get_text(ci->cell[ch][c]), v[c])) lv_label_set_text(ci->cell[ch][c], v[c]);
-        lv_obj_set_style_text_color(ci->cell[ch][2], status_color(st->status), 0);
-        lv_obj_set_style_text_color(ci->cell[ch][7], has_main ? status_color(st->main_status) : UI_C(TEXT2), 0);
+        lv_obj_set_style_text_color(ci->cell[ch][2], status_color(shown), 0);
+        lv_obj_set_style_text_color(ci->cell[ch][7], has_main ? status_color(main_shown) : UI_C(TEXT2), 0);
     }
 }
 
@@ -221,7 +238,7 @@ static void br_fill(br_t *b)
         char v[BR_COLS][48];
         int on = st->configured && st->status != UI_CH_EMPTY;
         /* The connection's state: the main stream's (the recorded one). */
-        ui_ch_status_t s = on ? st->main_status : UI_CH_EMPTY;
+        ui_ch_status_t s = on ? ui_chan_signal_status(st, st->main_status) : UI_CH_EMPTY;
         unsigned kbps = st->main_kbps + st->sub_kbps;
         sum += kbps;
         snprintf(v[0], sizeof v[0], "%d", ch + 1);

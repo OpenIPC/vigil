@@ -210,7 +210,24 @@ typedef struct {
     char       title[32];           /* what the camera calls the channel (NETIP
                                        ChannelTitle); "" when it does not say */
     char       state[48];           /* "CONNECTING", the last error, ... */
+    /* A local input's camera signal (capture: its decoder chip's video
+     * loss and format detection), CH_SIG_*: whether a camera is on the
+     * input, whatever its encoder sends meanwhile. signal_format is what
+     * the chip detected there ("AHD 1080P25"), signal_label the same for
+     * people ("1080P (AHD)", analog_format_label); "" not known.
+     * signal_seq moves whenever a signal with a known format comes (the
+     * channel's first look at it too) or its format changes, never back
+     * and never to a number another channel had: the screen names the
+     * format a moment then. 0 none yet. */
+    int        signal;
+    char       signal_format[24];
+    char       signal_label[24];
+    unsigned   signal_seq;
 } channel_status_t;
+
+/* channel_status_t.signal: not known (not a local input, or the platform
+ * cannot tell), no camera's signal, a signal. */
+enum { CH_SIG_UNKNOWN = 0, CH_SIG_NONE, CH_SIG_ON };
 
 /* Start every configured channel. `tiles` (may be NULL) are the screen
  * rectangles for the decoders' output, CHANNEL_MAX of them. Returns 0, or

@@ -262,16 +262,25 @@ void hal_cap_status(int in, hal_cap_status_t *st)
 {
     memset(st, 0, sizeof *st);
     if (in < 0 || in >= g_caps.capture) return;
-    char buf[CAP_MAX + 2] = "";
+    /* $VIGIL_GENERIC_SIGNAL: a line of a 1 or 0 per input (its signal),
+     * then a line per input of what the chip detects there ("AHD
+     * 1080P25"; none or empty: "test input"). */
+    char buf[CAP_MAX + 2] = "", fmt[64] = "";
     FILE *f = getenv("VIGIL_GENERIC_SIGNAL") ? fopen(getenv("VIGIL_GENERIC_SIGNAL"), "r") : NULL;
     if (f) {
         if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+        for (int i = 0; i <= in; ++i)
+            if (!fgets(fmt, sizeof fmt, f)) {
+                fmt[0] = 0;
+                break;
+            }
         fclose(f);
     }
+    fmt[strcspn(fmt, "\r\n")] = 0;
     st->known = 1;
     st->signal = (int)strlen(buf) <= in || buf[in] != '0';
     if (st->signal) {
-        snprintf(st->format, sizeof st->format, "test input");
+        snprintf(st->format, sizeof st->format, "%.23s", fmt[0] ? fmt : "test input");
         st->w = 640;
         st->h = 360;
     }
@@ -353,14 +362,16 @@ int hal_pic_set(int in, int which, int value)
     return 0;
 }
 
-/* The signal kinds: every capture input offers AHD, CVI and TVI (an HD
- * Mode's), set to AHD; AUTO keeps the one in force. Logged as "signal IN
- * NAME". */
+/* The signal kinds: every capture input offers AHD, CVI, TVI and CVBS,
+ * as a board that takes each camera at its own picture does (NA51068's
+ * mixed slots: any kind on any input in one Mode), set to AHD; AUTO
+ * keeps the one in force. Logged as "signal IN NAME". */
 static int g_sig[CAP_MAX];
 
 unsigned hal_signal_caps(int in)
 {
-    return hal_analog_caps(in) ? (1u << HAL_SIG_AHD) | (1u << HAL_SIG_TVI) | (1u << HAL_SIG_CVI) : 0;
+    return hal_analog_caps(in) ? (1u << HAL_SIG_AHD) | (1u << HAL_SIG_TVI) | (1u << HAL_SIG_CVI) | (1u << HAL_SIG_CVBS)
+                               : 0;
 }
 
 int hal_signal_now(int in)
@@ -549,3 +560,10 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
 }
 
 void hal_zero_jpeg_release(void) {}
+
+/* No TV (CVBS) output driven here (hal_caps()->tv_out 0). */
+int hal_display_set_tv(int standard, unsigned margin_pct)
+{
+    (void)standard, (void)margin_pct;
+    return -1;
+}

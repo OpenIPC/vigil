@@ -116,7 +116,10 @@ larger than its arena can account for, is refused without being read whole.
   twentieth of that above the box (`yunet_head_crop`, the square the model
   was calibrated and checked on), scaled to 160x160. The biggest persons
   first, four a look at most; a person shorter than 48 pixels of the
-  decoded picture is left out (its face would be a few pixels).
+  decoded picture is left out (its face would be a few pixels). A square
+  under the scaler's least window (64 pixels on Novatek) is that least,
+  about the same centre: the faces are mapped back through the window
+  cut.
 - **Face needs Person looked for.** A camera with Face on is looked at for
   people whatever its Person switch says; with Person off, the people are
   not reported, only their faces. Switching Face on for a camera that does
@@ -175,6 +178,8 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
 | | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
+| Novatek NA51068 (NT98321, NT98323) | CNN (+ NUE2 for the picture) | the same `yolov8n.nvtm` | 33 ms a look on a busy DVR: CNN 22 ms (15.9 ms idle), scaler 6, NUE2 1.2, decode 2.7 | NT98321: seven cameras looked at (an analog one, six network ones), people and cars reported as events on five of them, the analog one among them ([novatek.md](platforms/novatek.md#na51068-an-ahb8008r-lme-nvt)) |
+| | | faces: the same `yunet-160x160.nvtm` | 10.8-11.6 ms a look's face stage | NT98321: the stage on live cameras, face events and `rec_face`'s rule on two (not checked against the pictures) |
 
 Novatek's details (the decoders, the scaler, NUE2, the memory) are in
 [platforms/novatek.md](platforms/novatek.md#recorder-detection).
@@ -200,8 +205,10 @@ not fit a 16 MB NOR flash image at all. `src/core/models.c` looks for a
 model by its file name in this order (`models_path`):
 
 1. `models.path`, a directory of your own, such as a mounted NFS share;
-2. `vigil-models` beside the recordings on the recording disk (as
-   `vigil-images`);
+2. `vigil-models` beside the recordings on each recording disk (as
+   `vigil-images`): every recording target whose pool is mounted, in
+   `record_targets`' order (one directory per disk), a disk whose pool is
+   another recorder's included: it is played back, so it is looked in;
 3. the firmware's own, `/usr/share/vigil/models` (`VIGIL_MODELS` in the
    environment overrides it).
 
@@ -229,7 +236,11 @@ asset's size and sha256, and the set manifests among them, each read only
 when its bytes are the release's sha256; a set with a
 file whose sha256 neither the release nor its manifest gives is not
 offered). Download fetches the chosen set into `models.path`, or the
-disk's `vigil-models` (made then: looking at the page makes nothing):
+`vigil-models` of the first disk recorded onto (made then: looking at the
+page makes nothing). Never onto a disk that is another recorder's
+(read-only until taken over: "the recording disk is another recorder's
+(read-only): take it over, or set a models directory of your own") or a
+read-only target's:
 
 - a file already there is kept when its bytes hash to the release's
   sha256 (Again fetches a file damaged since, at its size or not);

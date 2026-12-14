@@ -1796,6 +1796,32 @@ int rec_store_group_dir(const char *group, char *out, size_t cap)
     return rc;
 }
 
+int rec_store_dirs(rec_store_dir_t *out, int max)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int order[REC_TARGETS], n = g.n_order, used[REC_TARGETS];
+    memcpy(order, g.order, sizeof order);
+    for (int i = 0; i < n; ++i) used[i] = g.t[order[i]].used;
+    pthread_mutex_unlock(&g.qmu);
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i) {
+        if (!used[i]) continue;
+        rec_pool_t *p = &g.t[order[i]].pool;
+        pthread_mutex_lock(&p->mu);
+        if (p->mounted && p->dir[0] && (p->state == RP_READY || p->state == RP_READONLY)) {
+            rec_store_dir_t *o = &out[k++];
+            memset(o, 0, sizeof *o);
+            snprintf(o->path, sizeof o->path, "%.191s", p->dir);
+            o->writable = p->state == RP_READY && !p->cfg.readonly;
+            o->foreign = p->state == RP_READONLY && !p->cfg.readonly;
+            snprintf(o->host, sizeof o->host, "%s", o->foreign ? p->other_host : "");
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
+    return k;
+}
+
 int rec_store_sync(void) { return command(CMD_SYNC, 0, -1, 0, 0, 0xFFFFFFFFu) < 0 ? -1 : 0; }
 
 rec_pool_t *rec_store_pool(void)
@@ -1856,6 +1882,11 @@ static void target_status(int slot, rec_target_status_t *o)
     pthread_mutex_lock(&p->mu);
     o->state = used ? p->state : RP_OFF;
     snprintf(o->why, sizeof o->why, "%s", p->why);
+    if (used && p->mounted && p->state == RP_READONLY && !p->cfg.readonly) {
+        o->foreign = 1;
+        snprintf(o->owner, sizeof o->owner, "%s", p->other_owner);
+        snprintf(o->owner_host, sizeof o->owner_host, "%s", p->other_host);
+    }
     snprintf(o->path, sizeof o->path, "%.191s", p->dir[0] ? p->dir : t->cfg.path);
     o->io_errors = p->io_errors;
     if (p->mounted || p->state == RP_OFFLINE) {

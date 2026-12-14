@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hi_afe.c — the board's analog decoder chips for a HiSilicon capture
- * pipeline (hi_afe.h). */
+/* afe_host.c — the board's analog decoder chips for a SoC's capture
+ * pipeline (afe_host.h). */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
 #include <stdio.h>
@@ -9,7 +9,7 @@
 #include <time.h>
 
 #include "afe_plan.h"
-#include "hi_afe.h"
+#include "afe_host.h"
 
 static struct {
     pthread_mutex_t lock;           /* the bus and everything below */
@@ -18,14 +18,14 @@ static struct {
     afe_bus_t       bus;
     afe_dev_t       devs[AFE_MAX_CHIPS];
     int             n;
-    /* Per input, kept by the signal thread (hi_afe_status). */
-    hal_cap_status_t st[HI_AFE_IN_MAX];
+    /* Per input, kept by the signal thread (afe_host_status). */
+    hal_cap_status_t st[AFE_HOST_IN_MAX];
     int             used;           /* inputs the plan set up */
     /* Per input: the coax protocol asked for (AFE_COAX_*), and the
      * commands it has at the format set up, kept for hal_coax_cmds, which
      * must not wait for the lock (a command holds it a quarter second). */
-    uint8_t         coax_want[HI_AFE_IN_MAX];
-    volatile unsigned coax_cmds[HI_AFE_IN_MAX];
+    uint8_t         coax_want[AFE_HOST_IN_MAX];
+    volatile unsigned coax_cmds[AFE_HOST_IN_MAX];
     /* The plan's class, frame-rate family and X-format, for an input set
      * to another signal kind; per input the kind asked for (AFE_SIG_*,
      * NONE: what the chip detects), the kinds it can take in the plan
@@ -33,27 +33,39 @@ static struct {
      * the kind auto saw last and how many times in a row. */
     char            cls[8];             /* the input's class: "1080P" for a 1080N plan */
     int             rate30, half;
-    uint8_t         sig_want[HI_AFE_IN_MAX];
+    uint8_t         sig_want[AFE_HOST_IN_MAX];
     /* Written under the lock, read without it (hal_signal_caps/now never
      * wait, and the lock is held across the chips' I2C): atomics. */
-    unsigned        sig_caps[HI_AFE_IN_MAX];
-    int             sig_now[HI_AFE_IN_MAX];
-    uint8_t         sig_seen[HI_AFE_IN_MAX], sig_seen_n[HI_AFE_IN_MAX];    /* afe_fmt_t seen, times */
+    unsigned        sig_caps[AFE_HOST_IN_MAX];
+    int             sig_now[AFE_HOST_IN_MAX];
+    uint8_t         sig_seen[AFE_HOST_IN_MAX], sig_seen_n[AFE_HOST_IN_MAX];    /* afe_fmt_t seen, times */
     /* The signal thread's second, and per input the one before which
      * auto follows no other kind: after a switch (or one that failed) it
      * waits, so a detector that disagrees with the setting, or a set-up
      * the chip refuses, costs one set-up (hundreds of register writes on
      * a bit-banged bus) a while, not one every two seconds. A camera
      * unplugged ends the wait. */
-    unsigned        tick, sig_hold[HI_AFE_IN_MAX];
+    unsigned        tick, sig_hold[AFE_HOST_IN_MAX];
+    uint8_t         unknown_n[AFE_HOST_IN_MAX];     /* mixed: seconds of a signal of no format told */
     /* Per input the camera format last said not to be the Mode's size
      * (AFE_FMT_NONE: none), so that it is said once a change. */
-    afe_fmt_t       size_said[HI_AFE_IN_MAX];
+    afe_fmt_t       size_said[AFE_HOST_IN_MAX];
     /* The capture's side told of each input's picture after a change of
-     * its format (hi_afe_on_input). */
-    int           (*on_input)(int in, unsigned w, unsigned h);   /* 0, or -1: not taken */
-    unsigned        max_w, max_h;   /* hi_afe_max */
-} g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "hisilicon" };
+     * its format (afe_host_on_input). */
+    int           (*on_input)(int in, const afe_host_pic_t *pic);   /* 0, or -1: not taken */
+    unsigned        max_w, max_h;   /* afe_host_max */
+    /* afe_host_mixed asked; in force on a plan of slots (each input any
+     * kind at its camera's own picture, afe_fit), with each input's
+     * picture at most the plan's in pixels (`max_px`, 16-aligned: the
+     * capture's buffers are sized by it) */
+    int             mixed_want, mixed;
+    unsigned        max_px;
+    afe_fmt_t       plan_in;            /* the plan's input format */
+    /* Per input the camera format whose other rate its camera was asked
+     * for over the coax (afe_fit_rate; AFE_FMT_NONE: none), so that a
+     * camera that does not listen is asked once while it is plugged in. */
+    afe_fmt_t       rate_asked[AFE_HOST_IN_MAX];
+} g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "afe" };
 
 /* hal_analog.h's numbers are afe.h's. */
 _Static_assert((int)HAL_COAX_CMDS == (int)AFE_COAX_CMDS && (int)HAL_COAX_MENU_CLOSE == (int)AFE_COAX_MENU_CLOSE &&
@@ -91,7 +103,7 @@ static int board_input(const afe_dev_t *d, int base, int ch)
 /* Under the lock: every input's coax commands as set up now. */
 static void coax_cache(void)
 {
-    for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
+    for (int in = 0; in < AFE_HOST_IN_MAX; ++in) {
         int i;
         afe_dev_t *d = afe_input(in, &i);
         g_afe.coax_cmds[in] = d ? afe_coax_cmds(d, i, g_afe.coax_want[in]) : 0;
@@ -114,9 +126,38 @@ static const char *sig_name(int s)
  * them goes in the same slot. */
 static afe_fmt_t sig_fmt(const afe_dev_t *d, int sig)
 {
+    if (g_afe.mixed) return AFE_FMT_NONE;
     afe_fmt_t f = afe_fmt_for(d->caps, g_afe.cls, g_afe.rate30, sig, NULL);
     if (f == AFE_FMT_NONE || afe_fmt_info(f)->signal != sig) return AFE_FMT_NONE;
     return g_afe.half && !d->caps->half_width ? AFE_FMT_NONE : f;
+}
+
+/* Input i of chip d's picture as set up now: 0, or -1. */
+static int input_pic(const afe_dev_t *d, int i, afe_host_pic_t *pic)
+{
+    memset(pic, 0, sizeof *pic);
+    /* a channel in the no-video mode sends that mode's picture */
+    afe_dev_t t;
+    int idle = d->fmt[i] == AFE_FMT_NONE && d->caps->novideo_fmt != AFE_FMT_NONE;
+    if (idle) {
+        t = *d;
+        t.fmt[i] = (afe_fmt_t)d->caps->novideo_fmt;
+        d = &t;
+    }
+    if (afe_input_size(d, i, &pic->w, &pic->h) || afe_input_line(d, i, &pic->samples, &pic->dup)) return -1;
+    const afe_fmt_info_t *fi = afe_fmt_info(d->fmt[i]);
+    pic->fps_num = fi->fps_num;
+    pic->fps_den = fi->fps_den ? fi->fps_den : 1;
+    pic->interlaced = fi->interlaced;
+    snprintf(pic->label, sizeof pic->label, "%s", idle ? "no camera" : fi->label);
+    return 0;
+}
+
+/* Under the lock: the format the input's chip sends of a camera that
+ * sends `f`: f itself, or its oversampled form (afe_fit). */
+static int same_camera(afe_fmt_t f, afe_fmt_t have)
+{
+    return f == have || (f != AFE_FMT_NONE && afe_fmt_wide(f) == have);
 }
 
 /* Under the lock: input `in` (in the plan) set to format `f`, the
@@ -135,12 +176,13 @@ static int fmt_apply(int in, afe_fmt_t f, const char *why, int quiet)
                 fprintf(stderr, "%s: input %d: %s: %s\n", g_afe.soc, in + 1, afe_fmt_info(f)->label, afe_strerror(e));
             return -1;
         }
+        afe_host_pic_t pic;
         unsigned w = 0, h = 0;
-        afe_input_size(d, i, &w, &h);
+        if (input_pic(d, i, &pic) == 0) w = pic.w, h = pic.h;
         /* The capture could not take the new picture: the chip back to
          * what it captured (the caller falls back to the Mode's, which the
          * capture was set up for), so a later change tries again. */
-        if (g_afe.on_input && w && h && g_afe.on_input(in, w, h) < 0) {
+        if (g_afe.on_input && w && h && g_afe.on_input(in, &pic) < 0) {
             if (was != AFE_FMT_NONE) afe_set_input(d, i, was);
             fprintf(stderr, "%s: input %d: %s, %ux%u not taken by the capture\n", g_afe.soc, in + 1,
                     afe_fmt_info(f)->label, w, h);
@@ -178,12 +220,48 @@ static int fmt_settle(int in, afe_fmt_t seen, const char *why)
     if (!d) return 0;
     int want = g_afe.sig_want[in], kind = want ? want : seen != AFE_FMT_NONE ? afe_fmt_info(seen)->signal
                                                                               : afe_fmt_info(d->fmt[i])->signal;
+    if (g_afe.mixed) {
+        /* Any kind on any input, at the largest picture its slot carries
+         * (afe_fit): the camera's own where it fits, as the stock
+         * firmware takes any camera. One larger than that gets the
+         * Mode's class in its kind, and is said. */
+        afe_fmt_t f = afe_fit(d, i, seen, want, g_afe.cls, g_afe.rate30, g_afe.max_px);
+        int nrt = 0;
+        afe_fmt_t tw = seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind
+                           ? afe_fit_rate(d, i, seen, f, g_afe.max_px, &nrt) : AFE_FMT_NONE;
+        if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind && !same_camera(seen, f) &&
+            (tw == AFE_FMT_NONE || g_afe.rate_asked[in] == seen))
+            size_said(in, seen);
+        else g_afe.size_said[in] = AFE_FMT_NONE;
+        if (f == AFE_FMT_NONE) return 0;
+        if (fmt_apply(in, f, seen != AFE_FMT_NONE && same_camera(seen, f) ? "its camera's" : want ? "chosen"
+                                                                                               : "the Mode's",
+                      0) < 0)
+            return -2;
+        /* The camera at its other rate fills its slot better (a 1080P25
+         * one, halved in a 74.25 MHz slot, is whole at 12.5 fps): asked
+         * over the coax, as Xiongmai's DVR firmware does ("2M RT to NRT"), once
+         * while it is plugged in; its new format is told as any change. */
+        if (tw != AFE_FMT_NONE && g_afe.rate_asked[in] != seen) {
+            g_afe.rate_asked[in] = seen;
+            /* The command rides in the camera's own lines: the channel at
+             * the camera's format for it where the chip takes that (not
+             * where the slot cannot carry it: then at the Mode's), and
+             * back. */
+            int back = d->fmt[i] != seen && afe_set_input(d, i, seen) == 0;
+            int e = afe_coax_rate(d, i, nrt);
+            if (back) afe_set_input(d, i, f);
+            fprintf(stderr, "%s: input %d: its camera asked for %s over the coax%s%s\n", g_afe.soc, in + 1,
+                    afe_fmt_info(tw)->label, e ? ": " : "", e ? afe_strerror(e) : "");
+        }
+        return 0;
+    }
     if (!(g_afe.sig_caps[in] & (1u << kind))) {
         if (seen != AFE_FMT_NONE && !want) size_said(in, seen);
         return 0;
     }
     /* The camera's own format only where the capture follows its size
-     * (hi_afe_on_input set: the Hi3521A's pipeline); a capture fixed at
+     * (afe_host_on_input set: the Hi3521A's pipeline); a capture fixed at
      * the Mode's (the Hi3521DV100's) keeps the Mode's format. */
     if (seen != AFE_FMT_NONE && afe_fmt_info(seen)->signal == kind && g_afe.on_input) {
         afe_fmt_t was = d->fmt[i];
@@ -202,42 +280,77 @@ static int fmt_settle(int in, afe_fmt_t seen, const char *why)
     return fmt_apply(in, sig_fmt(d, kind), want ? "chosen" : "the Mode's", 0) < 0 ? -2 : 0;
 }
 
+/* Under the lock, mixed: input `in` with no camera, or one its chip
+ * cannot tell, back in the chip's no-video mode, so that the next camera
+ * is told whatever its kind (afe_input_detect); a kind asked for keeps its
+ * format. */
+static int detect_mode(int in)
+{
+    int i;
+    afe_dev_t *d = afe_input(in, &i);
+    if (!d || g_afe.sig_want[in]) return -1;
+    g_afe.rate_asked[in] = AFE_FMT_NONE;        /* the next camera is asked again */
+    if (d->fmt[i] == AFE_FMT_NONE) return 0;
+    if (afe_input_detect(d, i)) return -1;      /* the chip has no such mode */
+    __atomic_store_n(&g_afe.sig_now[in], AFE_SIG_NONE, __ATOMIC_RELAXED);
+    coax_cache();
+    /* the capture takes the mode's own picture meanwhile */
+    afe_host_pic_t pic;
+    if (g_afe.on_input && input_pic(d, i, &pic) == 0) g_afe.on_input(in, &pic);
+    return 0;
+}
+
 /* Under the lock: after the plan's set-up, each input's kinds and the
- * one it has, then as asked, its camera's format read now. */
-static void sig_bringup(const afe_plan_t *p)
+ * one it has, then as asked, its camera's format read now (mixed: `pre`,
+ * read before the plan's format was set). */
+static void sig_bringup(const afe_plan_t *p, const afe_fmt_t *pre)
 {
     g_afe.half = p->half;
-    g_afe.rate30 = afe_fmt_info(p->in)->fps_num > 25 * afe_fmt_info(p->in)->fps_den + 1;
-    for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
+    /* NTSC's family: 30 (29.97) fps, or AHD 1080P's half of it, 15 (4M15
+     * is both families' one reduced rate) */
+    g_afe.rate30 = afe_fmt_info(p->in)->fps_num > 25 * afe_fmt_info(p->in)->fps_den + 1 ||
+                   p->in == AFE_FMT_AHD_1080P15;
+    g_afe.mixed = g_afe.mixed_want && p->slot_khz;
+    g_afe.plan_in = p->in;
+    const afe_fmt_info_t *pi = afe_fmt_info(p->pic);
+    g_afe.max_px = ((pi->w + 15u) & ~15u) * ((pi->h + 15u) & ~15u);
+    for (int in = 0; in < AFE_HOST_IN_MAX; ++in) {
         int i;
         afe_dev_t *d = in < p->inputs ? afe_input(in, &i) : NULL;
         unsigned caps = 0;
         for (int s = AFE_SIG_CVBS; d && s <= AFE_SIG_CVI; ++s)
-            if (sig_fmt(d, s) != AFE_FMT_NONE) caps |= 1u << s;
+            if (g_afe.mixed ? afe_fit(d, i, AFE_FMT_NONE, s, g_afe.cls, g_afe.rate30, g_afe.max_px) != AFE_FMT_NONE
+                            : sig_fmt(d, s) != AFE_FMT_NONE)
+                caps |= 1u << s;
         __atomic_store_n(&g_afe.sig_caps[in], caps, __ATOMIC_RELAXED);
         __atomic_store_n(&g_afe.sig_now[in], d ? afe_fmt_info(d->fmt[i])->signal : AFE_SIG_NONE, __ATOMIC_RELAXED);
         g_afe.sig_seen_n[in] = 0;
         g_afe.size_said[in] = AFE_FMT_NONE;
+        g_afe.rate_asked[in] = AFE_FMT_NONE;
         if (!d) continue;
         afe_status_t st;
-        afe_fmt_t seen = afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
+        /* mixed: what the inputs sent before the plan's format was set
+         * (the chip's classifier reads a camera of another kind on a
+         * channel set to one as nothing) */
+        afe_fmt_t seen = g_afe.mixed && pre ? pre[in]
+                         : afe_detect(d, i, &st) == 0 && !st.novideo ? st.fmt : AFE_FMT_NONE;
         fmt_settle(in, seen, "its camera's");
     }
 }
 
-unsigned hi_afe_signal_caps(int in)
+unsigned afe_host_signal_caps(int in)
 {
-    return in >= 0 && in < HI_AFE_IN_MAX ? __atomic_load_n(&g_afe.sig_caps[in], __ATOMIC_RELAXED) : 0;
+    return in >= 0 && in < AFE_HOST_IN_MAX ? __atomic_load_n(&g_afe.sig_caps[in], __ATOMIC_RELAXED) : 0;
 }
 
-int hi_afe_signal_now(int in)
+int afe_host_signal_now(int in)
 {
-    return in >= 0 && in < HI_AFE_IN_MAX ? __atomic_load_n(&g_afe.sig_now[in], __ATOMIC_RELAXED) : AFE_SIG_NONE;
+    return in >= 0 && in < AFE_HOST_IN_MAX ? __atomic_load_n(&g_afe.sig_now[in], __ATOMIC_RELAXED) : AFE_SIG_NONE;
 }
 
-int hi_afe_signal_set(int in, int sig)
+int afe_host_signal_set(int in, int sig)
 {
-    if (in < 0 || in >= HI_AFE_IN_MAX || sig < AFE_SIG_NONE || sig > AFE_SIG_CVI) return -1;
+    if (in < 0 || in >= AFE_HOST_IN_MAX || sig < AFE_SIG_NONE || sig > AFE_SIG_CVI) return -1;
     int rc = 0;
     pthread_mutex_lock(&g_afe.lock);
     int i;
@@ -260,7 +373,7 @@ int hi_afe_signal_set(int in, int sig)
     return rc;
 }
 
-void hi_afe_max(unsigned w, unsigned h)
+void afe_host_max(unsigned w, unsigned h)
 {
     pthread_mutex_lock(&g_afe.lock);
     g_afe.max_w = w;
@@ -268,14 +381,31 @@ void hi_afe_max(unsigned w, unsigned h)
     pthread_mutex_unlock(&g_afe.lock);
 }
 
-void hi_afe_on_input(int (*cb)(int in, unsigned w, unsigned h))
+void afe_host_mixed(int on)
+{
+    pthread_mutex_lock(&g_afe.lock);
+    g_afe.mixed_want = !!on;
+    pthread_mutex_unlock(&g_afe.lock);
+}
+
+int afe_host_input_pic(int in, afe_host_pic_t *pic)
+{
+    int i, rc = -1;
+    pthread_mutex_lock(&g_afe.lock);
+    afe_dev_t *d = in >= 0 && in < g_afe.used ? afe_input(in, &i) : NULL;
+    if (d) rc = input_pic(d, i, pic);
+    pthread_mutex_unlock(&g_afe.lock);
+    return rc;
+}
+
+void afe_host_on_input(int (*cb)(int in, const afe_host_pic_t *pic))
 {
     pthread_mutex_lock(&g_afe.lock);
     g_afe.on_input = cb;
     pthread_mutex_unlock(&g_afe.lock);
 }
 
-int hi_afe_input_size(int in, unsigned *w, unsigned *h)
+int afe_host_input_size(int in, unsigned *w, unsigned *h)
 {
     int i, rc = -1;
     pthread_mutex_lock(&g_afe.lock);
@@ -285,7 +415,7 @@ int hi_afe_input_size(int in, unsigned *w, unsigned *h)
     return rc;
 }
 
-int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int hisi,
+int afe_host_probe(const char *soc, const char *bus, const char *fallback, int hisi,
                  void (*wire)(afe_dev_t *devs, int n))
 {
     pthread_mutex_lock(&g_afe.lock);
@@ -327,7 +457,7 @@ int hi_afe_probe(const char *soc, const char *bus, const char *fallback, int his
     return n;
 }
 
-const afe_dev_t *hi_afe_chips(int *n)
+const afe_dev_t *afe_host_chips(int *n)
 {
     pthread_mutex_lock(&g_afe.lock);
     *n = g_afe.n;
@@ -335,15 +465,37 @@ const afe_dev_t *hi_afe_chips(int *n)
     return g_afe.devs;
 }
 
-int hi_afe_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+static int g_reduced;
+
+void afe_host_reduced(int on) { g_reduced = !!on; }
+
+/* afe_plan_ex, or afe_plan_reduced where the platform asked for it. */
+static int plan(const afe_dev_t *devs, int n, const char *cls, int inputs, int rate30, int signal, unsigned max_khz,
+                unsigned max_khz_dual, int max_ports, afe_plan_t *p)
 {
-    int n;
-    const afe_dev_t *devs = hi_afe_chips(&n);
-    if (!n || !cls || inputs < 1) return -1;
-    return afe_plan_ex(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
+    return (g_reduced ? afe_plan_reduced : afe_plan_ex)(devs, n, cls, inputs, rate30, signal, max_khz, max_khz_dual,
+                                                          max_ports, p);
 }
 
-int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
+int afe_host_plan(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports, afe_plan_t *p)
+{
+    int n;
+    const afe_dev_t *devs = afe_host_chips(&n);
+    if (!n || !cls || inputs < 1) return -1;
+    return plan(devs, n, cls, inputs, 0, AFE_SIG_NONE, max_khz, max_khz_dual, max_ports, p) ? -1 : 0;
+}
+
+static int g_port_delay = -1;
+
+void afe_host_port_delay(int step) { g_port_delay = step >= 0 && step <= 15 ? step : -1; }
+
+static int g_split_edges;
+
+void afe_host_split_edges(int on) { g_split_edges = !!on; }
+
+#define PRE_MS 1500
+
+int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p)
 {
     afe_fmt_t seen[AFE_MAX_CHIPS * AFE_MAX_INPUTS];
@@ -360,10 +512,29 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
             goto out;
         }
     }
+    /* Each input at its own camera's format (afe_host_mixed): what every
+     * camera sends, read in the no-video mode afe_init leaves the chips
+     * in, where any kind is told; a classifier takes a moment after the
+     * set-up, so up to PRE_MS for every input with video to be told. */
+    afe_fmt_t pre[AFE_HOST_IN_MAX];
+    for (int in = 0; in < AFE_HOST_IN_MAX; ++in) pre[in] = AFE_FMT_NONE;
+    for (int ms = 0; g_afe.mixed_want && ms <= PRE_MS; ms += 100) {
+        int unknown = 0;
+        for (int in = 0; in < inputs && in < AFE_HOST_IN_MAX; ++in) {
+            int i;
+            afe_dev_t *d = afe_input(in, &i);
+            afe_status_t st;
+            if (!d || pre[in] != AFE_FMT_NONE || afe_detect(d, i, &st) || st.novideo) continue;
+            if (st.fmt == AFE_FMT_NONE) ++unknown;
+            else pre[in] = st.fmt;
+        }
+        if (!unknown && ms >= 300) break;
+        nanosleep(&(struct timespec){ 0, 100 * 1000000L }, NULL);
+    }
     int ns = afe_plan_seen(g_afe.devs, g_afe.n, inputs, seen);
     int rate30 = 0, signal = AFE_SIG_NONE;
     int votes = afe_plan_vote(seen, ns, cls, &rate30, &signal);
-    if (afe_plan_ex(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
+    if (plan(g_afe.devs, g_afe.n, cls, inputs, rate30, signal, max_khz, max_khz_dual, max_ports, p)) {
         fprintf(stderr, "%s: %d inputs at %s: no plan the chips and VI take\n", g_afe.soc, inputs, cls);
         goto out;
     }
@@ -371,6 +542,11 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
      * one a board's wiring needs (VI's code errors, /proc/umap/vi ccErrN,
      * on a channel with a camera: none at the right one). */
     const char *dl = getenv("VIGIL_AFE_DELAY");
+    if ((!dl || !*dl) && g_port_delay >= 0) {
+        p->delay_set = 1;
+        p->delay = g_port_delay;
+        fprintf(stderr, "%s: the ports' clock delay step %d (the board's)\n", g_afe.soc, g_port_delay);
+    }
     if (dl && *dl) {
         char *end;
         long v = strtol(dl, &end, 10);
@@ -380,6 +556,7 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
             fprintf(stderr, "%s: the ports' clock delay step %ld (VIGIL_AFE_DELAY)\n", g_afe.soc, v);
         }
     }
+    p->split_edges = g_split_edges;
     int failed = -1, e = afe_plan_apply(g_afe.devs, g_afe.n, p, &failed);
     if (e) {
         fprintf(stderr, "%s: %s set-up: %s\n", g_afe.soc, failed >= 0 ? afe_name(&g_afe.devs[failed]) : "chip",
@@ -391,7 +568,7 @@ int hi_afe_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_k
             p->nport == 1 ? "" : "s", p->rate_khz, p->dual_edge ? " on both clock edges" : "");
     g_afe.used = p->inputs;
     snprintf(g_afe.cls, sizeof g_afe.cls, "%s", afe_fmt_info(p->in)->name);
-    sig_bringup(p);
+    sig_bringup(p, pre);
     coax_cache();
     rc = 0;
 out:
@@ -401,7 +578,7 @@ out:
 
 /* ---- the cameras' controls and the picture (hal_analog.h) -------------------- */
 
-unsigned hi_afe_analog_caps(int in)
+unsigned afe_host_analog_caps(int in)
 {
     int i;
     afe_dev_t *d = afe_input(in, &i);
@@ -409,14 +586,14 @@ unsigned hi_afe_analog_caps(int in)
     return (afe_coax_has(d) ? HAL_ANALOG_COAX : 0) | (afe_pic_caps(d) ? HAL_ANALOG_PICTURE : 0);
 }
 
-unsigned hi_afe_coax_cmds(int in) { return in >= 0 && in < HI_AFE_IN_MAX ? g_afe.coax_cmds[in] : 0; }
+unsigned afe_host_coax_cmds(int in) { return in >= 0 && in < AFE_HOST_IN_MAX ? g_afe.coax_cmds[in] : 0; }
 
-int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap)
+int afe_host_coax_protocol(int in, const char *proto, char *now, unsigned cap)
 {
     int i, rc = 0;
     pthread_mutex_lock(&g_afe.lock);
     afe_dev_t *d = afe_input(in, &i);
-    if (!d || in >= HI_AFE_IN_MAX) rc = -1;
+    if (!d || in >= AFE_HOST_IN_MAX) rc = -1;
     else if (proto) {
         int p = afe_coax_proto_by_name(proto);
         /* A protocol the input's format has not (with a format set), or an
@@ -436,12 +613,12 @@ int hi_afe_coax_protocol(int in, const char *proto, char *now, unsigned cap)
     return rc;
 }
 
-int hi_afe_coax_send(int in, int cmd)
+int afe_host_coax_send(int in, int cmd)
 {
     int i, rc;
     pthread_mutex_lock(&g_afe.lock);
     afe_dev_t *d = afe_input(in, &i);
-    if (!d || in >= HI_AFE_IN_MAX || cmd < 0 || cmd >= AFE_COAX_CMDS ||
+    if (!d || in >= AFE_HOST_IN_MAX || cmd < 0 || cmd >= AFE_COAX_CMDS ||
         !(afe_coax_cmds(d, i, g_afe.coax_want[in]) & (1u << cmd))) {
         pthread_mutex_unlock(&g_afe.lock);
         return -1;
@@ -454,7 +631,7 @@ int hi_afe_coax_send(int in, int cmd)
     return rc == AFE_EUNSUP ? -1 : rc ? -2 : 0;
 }
 
-int hi_afe_pic_set(int in, int which, int value)
+int afe_host_pic_set(int in, int which, int value)
 {
     int i;
     pthread_mutex_lock(&g_afe.lock);
@@ -479,13 +656,16 @@ static struct {
  * the setting, or a format the slot refuses, costs one set-up, hundreds of
  * register writes on a bit-banged bus, not one every two seconds). */
 #define SIG_HOLD_S 30
+/* mixed: seconds of a signal of no format the chip tells before its
+ * channel goes back to the no-video mode */
+#define SIG_UNKNOWN_S 3
 
 static void sig_follow(int in, afe_fmt_t f)
 {
     int i;
     afe_dev_t *d = in < g_afe.used ? afe_input(in, &i) : NULL;
     int want = g_afe.sig_want[in];
-    if (!d || f == d->fmt[i] || f == g_afe.size_said[in] || (want && afe_fmt_info(f)->signal != want)) {
+    if (!d || same_camera(f, d->fmt[i]) || f == g_afe.size_said[in] || (want && afe_fmt_info(f)->signal != want)) {
         g_afe.sig_seen_n[in] = 0;
         return;
     }
@@ -520,9 +700,9 @@ static void *sig_main(void *arg)
             afe_dev_t *d = &g_afe.devs[c];
             uint32_t loss = 0;
             int ok = afe_video_loss(d, &loss) == 0;
-            for (int i = 0; i < d->caps->inputs && base + i < HI_AFE_IN_MAX; ++i) {
+            for (int i = 0; i < d->caps->inputs && base + i < AFE_HOST_IN_MAX; ++i) {
                 int bi = board_input(d, base, i);           /* chip channel i is the board's input bi */
-                if (bi >= HI_AFE_IN_MAX) continue;
+                if (bi >= AFE_HOST_IN_MAX) continue;
                 hal_cap_status_t *s = &g_afe.st[bi];
                 if (!ok) {
                     s->known = 0;
@@ -536,14 +716,38 @@ static void *sig_main(void *arg)
                     s->w = s->h = 0;
                     g_afe.sig_hold[bi] = 0;
                     g_afe.size_said[bi] = AFE_FMT_NONE;
-                } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[bi]) {
-                    afe_status_t st;
+                    g_afe.unknown_n[bi] = 0;
+                    /* mixed: a channel left in the no-video mode by a
+                     * camera it could not tell back at the Mode's
+                     * format, whose frames the capture takes */
+                    if (g_afe.mixed && bi < g_afe.used && d->fmt[i] == AFE_FMT_NONE && !g_afe.sig_want[bi])
+                        fmt_apply(bi, afe_fit(d, i, AFE_FMT_NONE, afe_fmt_info(g_afe.plan_in)->signal, g_afe.cls,
+                                              g_afe.rate30, g_afe.max_px),
+                                  "no camera", 1);
+                } else if (!was || tick % 5 == 0 || g_afe.sig_seen_n[bi] || d->fmt[i] == AFE_FMT_NONE ||
+                           g_afe.unknown_n[bi]) {
+                    afe_status_t st = { 0 };
                     if (afe_detect(d, i, &st) == 0 && st.fmt != AFE_FMT_NONE) {
                         const afe_fmt_info_t *fi = afe_fmt_info(st.fmt);
                         snprintf(s->format, sizeof s->format, "%s", fi->label);
                         s->w = fi->w;
                         s->h = fi->h;
+                        g_afe.unknown_n[bi] = 0;
                         sig_follow(bi, st.fmt);
+                    } else if (getenv("VIGIL_AFE_DEBUG") && st.has_code) {
+                        fprintf(stderr, "%s: input %d: classifier 0x%02x (set up %s)\n", g_afe.soc, bi + 1, st.code,
+                                afe_fmt_info(d->fmt[i])->label);
+                    }
+                    if (st.fmt == AFE_FMT_NONE && g_afe.mixed && bi < g_afe.used && d->fmt[i] != AFE_FMT_NONE &&
+                        !g_afe.sig_want[bi] && ++g_afe.unknown_n[bi] >= SIG_UNKNOWN_S) {
+                        /* a signal its format's set-up does not tell (a
+                         * CVBS camera on a channel set to AHD): the
+                         * no-video mode, where it is told */
+                        g_afe.unknown_n[bi] = 0;
+                        if (st.has_code)
+                            fprintf(stderr, "%s: input %d: a signal %s does not tell (classifier 0x%02x): "
+                                    "its no-video mode\n", g_afe.soc, bi + 1, afe_fmt_info(d->fmt[i])->label, st.code);
+                        detect_mode(bi);
                     }
                 }
             }
@@ -556,14 +760,14 @@ static void *sig_main(void *arg)
     return NULL;
 }
 
-void hi_afe_signal_start(void)
+void afe_host_signal_start(void)
 {
     if (g_sig.running) return;
     g_sig.stop = 0;
     g_sig.running = pthread_create(&g_sig.thr, NULL, sig_main, NULL) == 0;
 }
 
-void hi_afe_signal_stop(void)
+void afe_host_signal_stop(void)
 {
     if (g_sig.running) {
         g_sig.stop = 1;
@@ -572,17 +776,17 @@ void hi_afe_signal_stop(void)
     }
     pthread_mutex_lock(&g_afe.lock);
     g_afe.used = 0;
-    for (int in = 0; in < HI_AFE_IN_MAX; ++in) {
+    for (int in = 0; in < AFE_HOST_IN_MAX; ++in) {
         __atomic_store_n(&g_afe.sig_caps[in], 0u, __ATOMIC_RELAXED);
         __atomic_store_n(&g_afe.sig_now[in], AFE_SIG_NONE, __ATOMIC_RELAXED);
     }
     pthread_mutex_unlock(&g_afe.lock);
 }
 
-void hi_afe_status(int in, hal_cap_status_t *st)
+void afe_host_status(int in, hal_cap_status_t *st)
 {
     memset(st, 0, sizeof *st);
-    if (in < 0 || in >= HI_AFE_IN_MAX) return;
+    if (in < 0 || in >= AFE_HOST_IN_MAX) return;
     pthread_mutex_lock(&g_afe.lock);
     if (in < g_afe.used) *st = g_afe.st[in];
     pthread_mutex_unlock(&g_afe.lock);

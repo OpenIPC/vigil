@@ -38,7 +38,7 @@
 /* Resolution classes, analog and IP alike, smallest first. They are the
  * analog front end's short format names (src/platform/afe: afe_fmt_info()
  * ->name "D1", "960H", "720P", "1080P", "3MP", "4MP", "5MP", "720N",
- * "1080N"), one for one: an AFE format (CVBS PAL or NTSC, AHD at 25, 30,
+ * "1080N", "3M-N", "4M-N", "5M-N"), one for one, smallest picture first: an AFE format (CVBS PAL or NTSC, AHD at 25, 30,
  * 50 or 60 fps) maps onto its class by that name (chmode_fmt_by_name) or
  * its size (chmode_fmt_by_size); the frame rate and the colour system do
  * not change what a mode costs here beyond the class's own figures. */
@@ -49,7 +49,10 @@ typedef enum {
     HAL_FMT_960H,                       /* CVBS 960x576 / 960x480 */
     HAL_FMT_720P,                       /* 1280x720 */
     HAL_FMT_1080N,                      /* half-width 1080P: 960x1080 */
+    HAL_FMT_3MN,                        /* half-width 3MP: 1024x1536 */
+    HAL_FMT_4MN,                        /* half-width 4MP: 1280x1440 */
     HAL_FMT_1080P,                      /* 1920x1080 */
+    HAL_FMT_5MN,                        /* half-width 5MP: 1296x1944 */
     HAL_FMT_3M,                         /* 3MP: 2048x1536 */
     HAL_FMT_4M,                         /* 4MP: 2560x1440 */
     HAL_FMT_5M,                         /* 5MP: 2592x1944 */
@@ -79,6 +82,12 @@ typedef struct {
     uint32_t analog_fmts;
     uint32_t analog_partial;            /* of those, set up from incomplete datasheets (afe_caps_t
                                          * .partial_fmts): never "verified" */
+    /* Per format, the frame rate its inputs run at where the decoder's
+     * ports carry the class only at a reduced rate (0: CHMODE_FPS): 12 for
+     * AHD 1080P12.5 in a 74.25 MHz slot, 18 for 3M-N, 15 for 4M-N. PAL's,
+     * whole frames (12.5 shows as 12); a row's rate is the lower of it and
+     * the encoder's (chmode_analog_fps). */
+    uint8_t  analog_fps[HAL_FMT_N];
     /* The chip takes one format for every input (afe_caps_t.one_format;
      * NVP6114, NVP1914, NVP1918). Every row keeps its inputs at one
      * format anyway; 0 leaves room for rows mixing formats later. */

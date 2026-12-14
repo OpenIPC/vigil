@@ -635,6 +635,15 @@ static cJSON *status_json(void)
         } else {
             cJSON_AddNullToObject(o, "audio");
         }
+        /* An analog input's camera signal (its decoder chip's): true,
+         * false, null (not an analog input, or the platform cannot tell);
+         * the format detected, as the chip says it and for people; a
+         * number that moves when a signal comes or its format changes. */
+        if (st.signal == CH_SIG_UNKNOWN) cJSON_AddNullToObject(o, "signal");
+        else cJSON_AddBoolToObject(o, "signal", st.signal == CH_SIG_ON);
+        cJSON_AddStringToObject(o, "signal_format", st.signal_format);
+        cJSON_AddStringToObject(o, "signal_label", st.signal_label);
+        cJSON_AddNumberToObject(o, "signal_seq", st.signal_seq);
         cJSON_AddItemToArray(chans, o);
     }
     free(c);
@@ -650,8 +659,9 @@ static void status_signature(char *out, size_t cap)
     for (int i = 0; i < CHANNEL_MAX && len < cap; ++i) {
         channel_status_t st;
         channels_status(i, &st);
-        int n = snprintf(out + len, cap - len, "%d%d%d%d%d%s|%s|%s|", st.configured, st.live, st.recording,
-                         (int)st.status, (int)st.main_status, st.live ? "" : st.state, st.rec_state, st.name);
+        int n = snprintf(out + len, cap - len, "%d%d%d%d%d%d%u%s|%s|%s|", st.configured, st.live, st.recording,
+                         (int)st.status, (int)st.main_status, st.signal, st.signal_seq, st.live ? "" : st.state,
+                         st.rec_state, st.name);
         if (n < 0) break;
         len += (size_t)n;
     }

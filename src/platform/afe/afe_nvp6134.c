@@ -49,9 +49,17 @@ static int uni_rate(afe_fmt_t f)
     case AFE_FMT_AHD_4M25: case AFE_FMT_AHD_4M30: case AFE_FMT_AHD_5M20: case AFE_FMT_AHD_8M12:
     case AFE_FMT_AHD_8M15:
         return 297000;
+    /* AHD 1080P at half rate (the NVP6168's AHD20_1080P_12_5P_EX and
+     * _15P_EX): half the lines a second of 1080P25/30, 74.25 MB/s, what
+     * a 720P25/30 one sends: a whole 1080P picture in a 74.25 MHz slot.
+     * Xiongmai's AHB80N DVR application switches AHD 2M cameras to it
+     * over the coax ("2M RT to NRT" in its log strings). */
+    case AFE_FMT_AHD_1080P12: case AFE_FMT_AHD_1080P15:
+        return 74250;
     default: break;
     }
-    if (i->signal == AFE_SIG_CVBS) return 37125;
+    /* an oversampled CVBS (the 6168's 2EX_Btype) at its samples' rate */
+    if (i->signal == AFE_SIG_CVBS) return 37125 * (i->ovs > 1 ? i->ovs : 1);
     if (i->h == 720 && i->fps_den == 1 && i->fps_num <= 30) return 74250;
     return 148500;
 }
@@ -136,6 +144,7 @@ int nvp_uni_port_sel(afe_dev_t *d, int psel, const afe_port_cfg_t *cfg, int dry,
     for (int s = 0; s < cfg->mux; ++s) {
         int in = cfg->in[s];
         uint8_t id = (uint8_t)(cfg->mux == 1 ? (in & 1) : s);
+        if (cfg->split_edges && cfg->dual_edge && cfg->mux == 4) id = (uint8_t)((s & 1) << 1 | s >> 1);
         uint8_t sh = (uint8_t)(in & 1 ? 4 : 0);
         if ((rc = nvp_rmw(d, 0, (uint8_t)(0x55 + in / 2), (uint8_t)(0x0F << sh), (uint8_t)(id << sh))))
             return rc;

@@ -367,6 +367,8 @@ static void out_close(void *st)
 static const char *const k_margin_keys[4] = { "margin_top", "margin_bottom", "margin_left", "margin_right" };
 static const char *const k_margin_names[4] = { "Top", "Bottom", "Left", "Right" };
 static const char *const k_picture_keys[] = { "standard", "bright", "soft", "vivid" };
+static const char *const k_tv_keys[] = { "off", "pal", "ntsc" };
+#define N_TV 3
 #define N_PICTURES 4
 
 typedef struct {
@@ -374,6 +376,8 @@ typedef struct {
     int       margin0[4];               /* as stored */
     lv_obj_t *picture;
     int       picture0;
+    lv_obj_t *tv, *tv_margin, *tv_margin_val;   /* the TV output's standard and margin */
+    int       tv0, tv_margin0;          /* as stored */
     lv_obj_t *volume, *volume_val;      /* HDMI and the line out at once; 0 is silent */
     int       volume0, mute0;           /* as stored (display.hdmi_mute: cleared by a change) */
 } adj_t;
@@ -407,6 +411,17 @@ static void adj_load(adj_t *a)
             if (!strcmp(v, k_picture_keys[k])) a->picture0 = k;
         lv_dropdown_set_selected(a->picture, (uint32_t)a->picture0);
     }
+    if (a->tv) {
+        char v[16];
+        stored("display", "tv_standard", v, sizeof v);
+        a->tv0 = 1;                     /* pal, the default */
+        for (int k = 0; k < N_TV; ++k)
+            if (!strcmp(v, k_tv_keys[k])) a->tv0 = k;
+        lv_dropdown_set_selected(a->tv, (uint32_t)a->tv0);
+        a->tv_margin0 = stored_int("tv_margin", 0);
+        lv_slider_set_value(a->tv_margin, a->tv_margin0, LV_ANIM_OFF);
+        adj_label(a->tv_margin_val, a->tv_margin0, " %");
+    }
     if (a->volume) {
         a->volume0 = stored_int("hdmi_volume", 80);
         char v[16];
@@ -439,6 +454,7 @@ static void adj_revert(adj_t *a)
     if (a->margin[0]) adj_preview_margins(a);
     if (a->picture && ui_model()->out_picture) ui_model()->out_picture(k_picture_keys[a->picture0]);
     if (a->volume) adj_preview_volume(a);
+    if (a->tv && ui_model()->out_tv) ui_model()->out_tv(k_tv_keys[a->tv0], a->tv_margin0);
 }
 
 static void margins_save(adj_t *a)
@@ -513,6 +529,37 @@ static void picture_cb(lv_event_t *e)
     else a->picture0 = sel;
 }
 
+/* The TV output's standard and margin: in force at once, saved together. */
+static void tv_save(adj_t *a)
+{
+    int sel = dd_sel(a->tv), mg = lv_slider_get_value(a->tv_margin);
+    if (sel < 0 || sel >= N_TV || (sel == a->tv0 && mg == a->tv_margin0)) return;
+    char mb[8];
+    snprintf(mb, sizeof mb, "%d", mg);
+    const char *keys[2] = { "tv_standard", "tv_margin" }, *vals[2] = { k_tv_keys[sel], mb };
+    if (save_fields("display", keys, vals, 2) < 0) {
+        adj_revert(a);
+        return;
+    }
+    a->tv0 = sel;
+    a->tv_margin0 = mg;
+}
+
+static void tv_cb(lv_event_t *e)
+{
+    adj_t *a = g_adj;
+    if (!a) return;
+    lv_obj_t *t = lv_event_get_target(e);
+    int sel = dd_sel(a->tv);
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        adj_label(a->tv_margin_val, lv_slider_get_value(a->tv_margin), " %");
+        if (ui_model()->out_tv && sel >= 0 && sel < N_TV)
+            ui_model()->out_tv(k_tv_keys[sel], lv_slider_get_value(a->tv_margin));
+        if (t == a->tv_margin && lv_obj_has_state(t, LV_STATE_PRESSED)) return;
+    }
+    tv_save(a);
+}
+
 static void volume_cb(lv_event_t *e)
 {
     adj_t *a = g_adj;
@@ -583,6 +630,19 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect)
                                    "Saved as you let go.");
         lv_obj_t *reset = ui_set_button(s, box, LV_SYMBOL_REFRESH, "No margins");
         lv_obj_add_event_cb(reset, margins_reset_cb, LV_EVENT_CLICKED, NULL);
+    }
+    if (caps & UI_OUT_TV) {
+        lv_obj_t *sect = ui_set_section(pane, "TV out (CVBS)");
+        if (!first) first = sect;
+        lv_obj_t *box = ui_set_row(sect, "Standard",
+                                   "The composite output: the same picture as HDMI and VGA, menus and all, "
+                                   "scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz.");
+        a->tv = ui_set_dropdown(s, box, "Off\nPAL\nNTSC", 0, 320);
+        lv_obj_add_event_cb(a->tv, tv_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        box = ui_set_row(sect, "Margin",
+                         "For a TV that cuts off the edges: the picture shrinks by this much from every "
+                         "edge, black around it. HDMI and VGA keep theirs. Saved as you let go.");
+        a->tv_margin = adj_slider(s, box, MARGIN_MAX, &a->tv_margin_val, tv_cb);
     }
     if (caps & UI_OUT_AUDIO) {
         /* In the Output section: HDMI and the line out play together. */

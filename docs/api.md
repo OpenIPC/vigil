@@ -1271,15 +1271,29 @@ The API never shows a password: the configuration it returns has `***`
 in its place (an empty one stays `""`). In the file it is sealed,
 `password: "enc:v1:…"` ([security.md](security.md)).
 
-On `PUT`, a `password` of `***` means "keep the stored one": that of the
-stored camera with the same `protocol`, `host`, `port` and `user`, at the
-same place in the list, else the first such camera, so the list may be
-reordered. A client can therefore `GET` the configuration, change
-something and `PUT` it back without knowing the passwords. To change a
-password, send the new one; changing the camera's protocol, host, port or
-user means sending the password too. A `***` that matches no stored camera
-is an error (`cameras[N].password`). (A real password `***` cannot be set
-through the API.)
+On `PUT`, a `password` of `***` means "keep the stored one". Which
+stored camera's, in this order:
+
+1. the stored camera at the same place in the list (the same channel)
+   with the same `protocol`, `host`, `port` and `user`;
+2. else the first stored camera anywhere with those four: the list was
+   reordered, a camera moved to another channel, and its password goes
+   with it;
+3. else the stored camera at the same place, whatever changed of it: its
+   address, port, protocol, user, name or paths. That is the channel's
+   camera edited (a new IP address, a user name's typo fixed), and its
+   password stays. Not when that stored camera itself moved (rule 2 found
+   it on another channel, where it is not the camera stored there): its
+   password went with it, and what took its place gets none of it.
+
+A client can therefore `GET` the configuration, change anything of a
+camera and `PUT` it back without knowing the passwords. To change a
+password, send the new one; `""` means no password. A `***` that matches
+no stored camera (a channel that had none, or whose camera moved away) is
+an error (`cameras[N].password`). (A real password `***` cannot be set
+through the API.) A camera's host changed with `***` takes the stored
+password to the new address: the edit of a user with the `cameras`
+permission, who may set the camera anyway.
 
 There is no way to read a password back through the API. The log never
 shows them either; the file holds them sealed, readable by root only.
@@ -1559,7 +1573,8 @@ For example:
       "main_kbps": 4096, "sub_kbps": 0,
       "streams": [ { "codec": "H.265", "width": 1920, "height": 1080, "fps": 25 }, null ],
       "aspect": [ 16, 9 ],
-      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 } }
+      "audio": { "codec": "G.711A", "rate": 8000, "channels": 1 },
+      "signal": null, "signal_format": "", "signal_label": "", "signal_seq": 0 }
   ]
 }
 ```
@@ -1580,7 +1595,14 @@ reports it, read about once a second (`hal_cap_status`): without a camera
 on the input, `status` is `no_video` and `state` "no signal", though the
 platform's encoder still sends (and records) its blank picture; with
 one, `main.state` is the format detected on it (`"AHD 720P25"`), and the
-events say `no signal` and `signal` as it goes and comes.
+events say `no signal` and `signal` as it goes and comes. `signal` says
+it on its own: `true`, `false`, or `null` (an IP camera, or a platform
+that cannot tell); `signal_format` is the format as the chip says it
+(`""` without a signal), `signal_label` the same for people
+(`"720P (AHD)"`: the Mode's class, then the kind), and `signal_seq` a
+number that moves whenever a signal comes, its format changes, or the
+channel first sees one (never back, never another channel's number): the
+live views name the format for 3 s then.
 
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera
@@ -2015,7 +2037,9 @@ its encoder's and decoder's pixel rates, its channels, its media memory)
 and vigild offers every mode that fits ([architecture.md](architecture.md#mode-and-capabilities)).
 A mode's id is its parts: `4x720p`, `4x960h+2xip1080p`, `2x1080p+1xip4mp`;
 an NVR's is a channel count, `8xip`. Formats: `d1`, `720n`, `960h`,
-`720p`, `1080n`, `1080p`, `3mp`, `4mp`, `5mp`.
+`720p`, `1080n`, `3mn`, `4mn`, `1080p`, `5mn`, `3mp`, `4mp`, `5mp`
+(`3mn`, `4mn`, `5mn`: the half-width 3M-N, 4M-N and 5M-N pictures of a
+DVR's 3MP, 4MP and 5MP cameras).
 
 Analog inputs are always the first channels (CAM1.., `protocol: capture`,
 `channel` 0..), the IP cameras after them. A new analog count moves the IP
@@ -2056,8 +2080,11 @@ channels).
 ```
 
 `fps`: the frame rate the mode's analog inputs are encoded at, 25, or less
-where the encoder does not take every input at 25 (`name` then says so:
-"8x1080N at 15 fps"; the `id` does not); 0 without analog inputs. A DVR's
+where the encoder does not take every input at 25, or where the board's
+decoder chips carry the class only at the cameras' reduced rate (AHD
+1080P at 12.5 fps in a 74.25 MHz slot, 5M-N at 12.5: whole frames, so 12)
+(`name` then says so: "8x1080N at 15 fps", "8x1080P + 16xIP at 12 fps";
+the `id` does not); 0 without analog inputs. A DVR's
 modes always have all its analog inputs, or none and at least as many IP
 cameras. `chosen`: false while no mode was chosen (the platform's own). `refused`
 (with it): the file's mode does not fit this platform (another board's
@@ -2508,12 +2535,14 @@ iris move, so there is no iris.
 the Channels screen's Edit window does: the address and login from
 `manual` (as `assign`'s; `null` keeps them), its name, and every other
 setting of the camera kept (enabled, events, the ONVIF service, audio,
-PTZ, talk, recording...). In `manual`, `"stored": n` with
-`"password": "***"` stands for channel n's stored password, which is
-used only at the address that camera is at (another address: `ok`
-false, "the address changed: type the password again"; it is never sent
-there). The same `stored` works in `POST /api/v1/devices/test`. A job,
-as `assign`. Needs `cameras`.
+PTZ, talk, recording...). In `manual`, a `password` of `"***"`, or none,
+keeps the camera's stored password, whatever else changed (its address,
+port, protocol, user): the channel's camera edited, as `PUT` keeps it
+([Camera passwords](#camera-passwords)); `""` means no password. In
+`POST /api/v1/devices/test`, `"stored": n` with `"password": "***"` (or
+none) stands for channel n's stored password, at whatever address the
+test is for, as the edit saved takes it there: an Edit window's Test of a
+new IP needs no password typed. A job, as `assign`. Needs `cameras`.
 
 ### `/api/v1/discovery/preview`
 
@@ -2654,25 +2683,40 @@ picture adjustments; 409 no camera on the channel. Permission: `cameras`.
 
 The kind of signal the input's decoder chip is set to: AHD, HD-CVI,
 HD-TVI or CVBS, each input on its own (`cameras[].signal`). The Mode's
-size is the most an input takes, not the one it must send: where the
-chip halves a port's slots one by one (the NVP6134), a smaller camera is
-shown whole beside the Mode's (a 720P one in a 1080N Mode: 1280x720 in
-its slot, the 1080P ones beside it 960x1080), as the stock firmwares do;
-a larger one gets the Mode's format and is logged. `signal` is
-the one asked for: `auto` (the default) sets the input to what the chip
-detects on it, at the Mode's start and again when a camera of another
-kind is plugged in (seen twice in a row, a second apart); a kind named
-keeps the input at it. `now` is the kind in force (`""` not set up),
-`offered` the kinds the Mode's picture size has on this chip: AHD, CVI
-and TVI in a 720P, 1080N or 1080P Mode, CVBS in a D1 or 960H one (a CVBS
-camera in an HD Mode, or the reverse, needs another Mode). `PUT
+size is the most an input takes, not the one it must send.
+
+- **Each input its own camera's format** (NA51068 boards: the decoder's
+  ports in mixed slots, the capture following each input's picture), as
+  the stock firmware and any DVR: whatever a camera sends is shown, up
+  to the Mode's size, with no Mode switch. In an 8x1080N Mode a CVBS
+  camera is captured at 960x576 interlaced, a 720P one whole at
+  1280x720, a 1080P one at 960x1080, on any input, the kinds mixed; a
+  camera larger than its slot carries (a 5M20 in 1080N) gets the Mode's
+  class in its kind and is logged. `offered` is every kind the input's
+  slot carries (in an HD Mode: AHD, CVI, TVI and CVBS).
+- **Elsewhere** (the Hi3521A / Hi3520DV300, the Hi3521DV100, and a D1,
+  960H or 1080P Mode, whose ports have no slots), each input takes the
+  Mode's class in its kind: where the chip halves a port's slots one by
+  one (the NVP6134 on a Hi3520DV300) a smaller camera is shown whole
+  beside the Mode's (a 720P one in a 1080N Mode), as the stock
+  firmwares do; `offered` is AHD, CVI and TVI in a 720P, 1080N or 1080P
+  Mode, CVBS in a D1 or 960H one (a CVBS camera in an HD Mode, or the
+  reverse, needs another Mode there).
+
+`signal` is the one asked for: `auto` (the default) sets the input to
+what the chip detects on it, at the Mode's start and again when a camera
+of another kind is plugged in (seen twice in a row, a second apart); a
+kind named keeps the input at it. `now` is the kind in force (`""` not
+set up, or waiting for a camera in the chip's no-video mode). `PUT
 {"signal": "cvi"}` saves it and the main thread applies it (the chip sets
-the input up again: its picture adjustments and coax protocol follow); a
-kind not offered is saved too and kept for a Mode that carries it, the
-input staying as it is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
+the input up again: its picture adjustments and coax protocol follow; on
+NA51068 the input's capture, live view and encoder follow its new
+picture, and its stream restarts at the new size); a kind not offered is
+saved too and kept for a Mode that carries it, the input staying as it
+is meanwhile. 400 an unknown kind; 404 not an analog input whose chip
 can choose; 409 no camera on the channel. Permission: `cameras`. Where it
-is in force so far: Hi3521A / Hi3520DV300 boards (`hi3521a`); hi3520dv200
-keeps the kind most of its cameras send.
+is in force so far: NA51068 (`novatek`) and Hi3521A / Hi3520DV300
+boards (`hi3521a`); hi3520dv200 keeps the kind most of its cameras send.
 
 ## Talk
 
@@ -3032,7 +3076,7 @@ Permission `playback`. `503` with the reason while there is no share
 | `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` a channel, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
 | `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
 | `GET /api/v1/ai/recorder` | The recorder's own detection ([detection.md](detection.md)), `live`: `{"kinds" (`person`, `vehicle`, `animal`, `plate`, `face`; empty: no engine), "classes": [{"name", "kind"}] (the network's classes and the kind each is reported as: what `cameras[].rec_ignore` names; empty: no engine), "look_us" (a look's engine time), "face_us" (where there are faces: a look's face stage, on average when it ran), "planned_pct", "planned_min_pct" (the engine the settings ask for, `motion` cameras at their most / least), "actual_pct" (used over the last seconds), "room_normal" (more cameras at `normal` that fit), "looks", "behind" (looks owed that could not be had), "channels": [{"channel", "kinds" (what it looks for: the kinds switched on for it, `[]` when it does not look), "rate" (its `rec_detect` in force), "looking", "want_per_s", "got_per_s", "faces" (looked at for faces: how many it found since start), "why" (not looking: why)}]}`. |
-| `GET /api/v1/ai/models` | The models ([detection.md](detection.md#models)), `live`: `{"dirs": [{"kind" (`custom`: models.path, `disk`: the recording disk's vigil-models, `firmware`), "path", "exists"}] (looked in, in order), "install_dir" (where downloads go; `null` with "install_error"), "install_kind", "free_bytes", "plates" (models.plates), "plates_installed", "engine", "engine_plates" (the engine reads plates now), "installed": [{"name", "fixed_names", "countries", "dir", "dir_kind", "complete", "missing", "bytes", "release" (downloaded from; "" by hand), "selected", "removable", "files": [{"name", "size"}]}], "catalog": {"repo", "checking", "checked" (Unix s; 0 never), "error", "sets": [{"id" (`v3/lpr-world-v2`), "name", "release", "published", "fixed_names", "countries", "bytes", "installed" (`no`, `same`, `differs`, `partial`, `installed`), "files": [{"name", "size", "sha256"}]}]}, "download": {"state" (`idle`, `downloading`, `done`, `failed`, `cancelled`), "id", "dir", "file", "file_no", "files", "done", "total" (bytes), "percent", "message", "started", "finished"}}`. |
+| `GET /api/v1/ai/models` | The models ([detection.md](detection.md#models)), `live`: `{"dirs": [{"kind" (`custom`: models.path, `disk`: a recording disk's vigil-models, one per disk whose pool is mounted, another recorder's too, `firmware`), "path", "exists"}] (looked in, in order), "install_dir" (where downloads go: models.path, else the first disk recorded onto; `null` with "install_error": no recording disk, or "the recording disk is another recorder's, <host> (read-only): take it over, or set a models directory of your own (models.path)"), "install_kind", "free_bytes", "plates" (models.plates), "plates_installed", "engine", "engine_plates" (the engine reads plates now), "installed": [{"name", "fixed_names", "countries", "dir", "dir_kind", "complete", "missing", "bytes", "release" (downloaded from; "" by hand), "selected", "removable", "files": [{"name", "size"}]}], "catalog": {"repo", "checking", "checked" (Unix s; 0 never), "error", "sets": [{"id" (`v3/lpr-world-v2`), "name", "release", "published", "fixed_names", "countries", "bytes", "installed" (`no`, `same`, `differs`, `partial`, `installed`), "files": [{"name", "size", "sha256"}]}]}, "download": {"state" (`idle`, `downloading`, `done`, `failed`, `cancelled`), "id", "dir", "file", "file_no", "files", "done", "total" (bytes), "percent", "message", "started", "finished"}}`. |
 | `POST /api/v1/ai/models/check` | Fetch the catalogue from OpenIPC/nvtnpu-models' releases again, `system`; `202` with the document (its `catalog.checking` true until it is there). |
 | `POST /api/v1/ai/models/download` | `{"id": "v3/lpr-world-v2", "use": true}`, `system`: download that set of the catalogue (`use`: it becomes `models.plates`; it does anyway while none is chosen); `202` with the document, `409` with the reason (another under way, not in the catalogue, nowhere to put it, not enough room). Each file's size and sha256 are checked; a download that broke continues where it was when started again. |
 | `POST /api/v1/ai/models/cancel` | Stop the download, `system`; what was fetched is kept for the next one. A catalogue check is not stopped by it. |
@@ -3076,18 +3120,18 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `limit_bytes` (its `size_gb`, when set), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras` (the main streams recording there), `sub` (the sub-streams), `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
+| `GET /api/v1/record/status` | Every target together: `state` (the best of the targets': `ready`, `read-only`, `offline`, `waiting` with `place`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb` of that target; `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes` summed), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `oldest`, `newest`, `days_kept` (the pools at the write rate now), `sub_share` (`record.sub_share`), `streams` (`main`, `sub`: each kind, every camera's on every target: `chunks`, `bytes`, `write_kbps`, `dropped`, `oldest`, `newest`, `days_kept`: its part of the pools at its rate when they are split, else the whole at the total rate), `cameras[]` (`camera`, and its main stream's `oldest`, `newest`, `days` (newest less oldest), `chunks`, `bytes`, `dropped` (AUs the queues had no room for since vigild started, in its group and its copy); `sub` with the same for its sub-stream when it has one recorded), `log` (the store's own last 32 lines, `{"time", "text"}`, oldest first: drops and their end, recoveries, targets going offline and back, errors; there even where the kernel floods the syslog). Then each target, `targets[]`: `id`, `role` (`record`, `redundant`, `read-only`), `group`, `disk` (when named by one), `path` (where its pool is, or was), `limit_bytes` (its `size_gb`, when set), `state`, `place` (why it is not recording: `waiting for disk`, `I/O errors`, `moved`, ...), `why`, `foreign` (`true` when its pool is another recorder's: `state` `read-only` though its role records; played back, not recorded into until taken over, `POST /record/takeover`) with that recorder's `owner` (MAC) and `owner_host`, `alarm` (`no_disk`, `disk_error`) while it raises one, `since`, `pool_id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`, `media`, `rebuild_done` (while rebuilding), `write_kbps`, `queue_bytes`, `dropped`, `io_errors`, `oldest`, `newest`, `writing` (the cameras writing there now), `sub_share`, `streams` (`main`, `sub`: `chunks`, `bytes`, `write_kbps`, `oldest`, `newest`); and each group, `groups[]`: `name`, `redundant`, `cameras` (the main streams recording there), `sub` (the sub-streams), `targets` (ids), `ready` (targets writing), `size_bytes`, `used_bytes`, `oldest`, `newest`. |
 | `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `pre` (the pre-record buffers: `seconds` is `record.pre_s`, `bytes` held now, `peak`, `max` their cap, `trimmed` GOPs given up for it), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
 | `GET /api/v1/record/depth` | The estimated depth (docs/recording.md, "Estimated depth"): `cameras[]` (each channel with recording asked for: `camera`, `name`, `main_kbps` and `sub_kbps` for the streams recorded, their incoming rate averaged over about 5 minutes, 0 while not coming; `mb_per_hour`, `gb_per_day`), the total `mb_per_hour` and `gb_per_day`, and `groups[]` (`name`, `redundant`, `cameras`, `size_bytes` (its pools made whole), `gb_per_day` (its cameras'), `days` when known). Every stream is taken as recorded all the time. |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
-| `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. |
+| `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. `stream=auto`: either stream's, joined (what Auto plays). |
 | `GET /api/v1/record/segments?camera=&stream=&from=&to=` | `{"camera", "stream", "from", "to", "segments": [{"from", "to", "bytes", "kind", "events"}]}`: the recording's segments (`record.block`, docs/recording.md "Segments": what a recorder lists as its files) overlapping the range, in time order and whole (one that began more than 6 h before `from` is given from there); `kind` `continuous` or `event` (recorded for an event); `events` the event types during it (`["motion"]`); `bytes` its video's. A segment ends where the next begins or at a gap; the spans' timeline is not cut by them. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events), `disk`, and `plate`: a licence plate read, with its `plate` when the plates' log has it); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
-| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). `audio=0`: the picture alone whatever the sound, for keyframes-only fragments (`keys=1`). `X-Vigil-Aspect`: `display.video_aspect` (`stretch`, `fit`, `fill`), and in `fit` and `fill` `X-Vigil-Shape`, the camera's shape `w:h` as the recorder's player shows the recording at (a sub-stream's from the main stream's recording near `at`, else its own size and SAR): the web's Playback fits or fills at it, for a user without the live status too. |
-| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. `keys=1`: keyframes only, for fast playback: each fragment that starts with a keyframe as a fragment of that picture alone, lasting the whole fragment, with no sound (take the init with `audio=0`); the others left out. `audio=0`: the sound hidden (a `free` box), to go with an init taken with `audio=0`. |
+| `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). `audio=0`: the picture alone whatever the sound, for keyframes-only fragments (`keys=1`). `stream=auto`: Auto's at `at` (docs/recording.md "Auto": the sub-stream where it has video, else the main one; with nothing at `at`, the one whose video comes first); `X-Vigil-Stream` says which (`main`, `sub`), with any stream. `X-Vigil-Aspect`: `display.video_aspect` (`stretch`, `fit`, `fill`), and in `fit` and `fill` `X-Vigil-Shape`, the camera's shape `w:h` as the recorder's player shows the recording at (a sub-stream's from the main stream's recording near `at`, else its own size and SAR): the web's Playback fits or fills at it, for a user without the live status too. |
+| `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. `keys=1`: keyframes only, for fast playback: each fragment that starts with a keyframe as a fragment of that picture alone, lasting the whole fragment, with no sound (take the init with `audio=0`); the others left out. `audio=0`: the sound hidden (a `free` box), to go with an init taken with `audio=0`. `X-Vigil-Stream`: the stream they are of. `stream=auto`: Auto's at `from`, up to where the other stream takes over: `X-Vigil-Next` there, with `X-Vigil-Format-Change: 1` when it is the other's (ask for its init there, `stream=auto`); a player sees which in `X-Vigil-Stream` and asks for a new init when it is not the one it has. |
 | `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`, `CAM1_sub_…` for a sub-stream): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |
 | `DELETE /api/v1/record/recordings?camera=&stream=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) and `stream` (`main`, `sub`; none: both) wholly inside the range: `{"freed": n}`. Needs `storage`. |
-| `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only`, not by its role) becomes this one's: every such target, or the one named; answered with the status. `409` when there is none. Needs `storage`. |
+| `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only` with `foreign`, not by its role) becomes this one's: every such target, or the one named; its recordings stay and play, and are overwritten oldest first like ours once the disk is full. Answered with the status; logged as `rec_takeover`. `409` when there is none. Needs `storage`. |
 
 ```sh
 # today's spans of camera 1, then 10 minutes of it as a file
