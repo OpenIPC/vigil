@@ -670,7 +670,8 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
     }
     struct pollfd p[3] = { { .fd = d->data.fd, .events = POLLIN }, { .fd = d->ctl.fd, .events = POLLIN },
                            { .fd = d->ctl.dhip ? d->media.fd : -1, .events = POLLIN } };
-    if (poll(p, 3, 1000) <= 0) return 0;
+    int ready = dahua_ctl_ready(&d->data);
+    if (poll(p, 3, ready ? 0 : 1000) <= 0 && !ready) return 0;
     if (p[1].revents && dahua_ctl_pump(&d->ctl, 0, s->err, sizeof s->err) < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
@@ -682,11 +683,20 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
     d->emit = emit;
     d->emit_user = user;
     d->got = 0;
-    if (p[0].revents) {
-        for (int reads = 0; reads < 64; ++reads) {
+    if (p[0].revents || ready) {
+        for (int reads = 0, whole = 0, settled = 0; reads < 64; ++reads) {
             int r = dahua_ctl_recv(&d->data, 1, s->err, sizeof s->err);
             if (r < 0) return -1;
+            if (r == 0 && !whole && !settled) {
+                /* Woken by a burst's first segments, no packet whole yet:
+                 * the rest gets a tick to come (net_rx_settle), and is
+                 * read in one go, not a wake-up a segment. */
+                net_rx_settle();
+                settled = 1;
+                continue;
+            }
             if (r == 0) break;
+            whole = 1;
             if (d->data.hdr[0] != DH_CMD_LIVE || !d->data.body_len) continue;
             if (dhav_feed(&d->dhav, d->data.body, d->data.body_len, on_frame, s) < 0)
                 vg_log("dahua %s ch%d %s: a frame larger than %u MiB; dropped", d->ctl.host, d->ctl.channel,

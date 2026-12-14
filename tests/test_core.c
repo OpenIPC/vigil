@@ -1327,6 +1327,65 @@ static void test_mem_budget(void)
     CHECK(mem_budget()->gop == 24 * M && gop_cache_budget() == 24 * M, "mem budget unset: the most");
 }
 
+/* ---- net_rx: length-prefixed messages read in large pieces ------------------------------- */
+
+/* Messages of a 4-byte header (big-endian body length) and a body filled
+ * with its index: parsed in place out of what each read brings. */
+static int rx_parse(net_rx_t *rx, int *next, size_t *need)
+{
+    for (;;) {
+        *need = 4;
+        if (net_rx_have(rx) < 4) return 0;
+        const uint8_t *h = net_rx_data(rx);
+        size_t len = (size_t)h[0] << 24 | (size_t)h[1] << 16 | (size_t)h[2] << 8 | h[3];
+        *need = 4 + len;
+        if (net_rx_have(rx) < *need) return 0;
+        for (size_t i = 0; i < len; ++i)
+            if (h[4 + i] != (uint8_t)*next) return -1;
+        ++*next;
+        net_rx_take(rx, *need);
+    }
+}
+
+static void test_net_rx(void)
+{
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "net_rx: socketpair");
+    /* sizes around the buffer's first size (32 KiB) and well past it */
+    static const size_t sizes[] = { 0, 1, 7, 1000, 32764, 32765, 40000, 200000, 3, 65536 };
+    size_t n = sizeof sizes / sizeof sizes[0], total = 0;
+    for (size_t i = 0; i < n; ++i) total += 4 + sizes[i];
+    uint8_t *all = malloc(total), *p = all;
+    for (size_t i = 0; i < n; ++i) {
+        p[0] = (uint8_t)(sizes[i] >> 24), p[1] = (uint8_t)(sizes[i] >> 16), p[2] = (uint8_t)(sizes[i] >> 8);
+        p[3] = (uint8_t)sizes[i];
+        memset(p + 4, (int)i, sizes[i]);
+        p += 4 + sizes[i];
+    }
+    net_rx_t rx = { 0 };
+    int next = 0, bad = 0;
+    size_t need = 4, sent = 0, step = 1;
+    /* written in pieces of growing odd sizes, read as they come */
+    while (sent < total && !bad) {
+        size_t k = step < total - sent ? step : total - sent;
+        CHECK(write(sv[1], all + sent, k) == (ssize_t)k, "net_rx: write");
+        sent += k;
+        step = step < 5000 ? step * 3 + 1 : 4999;     /* the socket's buffer never fills */
+        for (;;) {
+            ssize_t r = net_rx_fill(&rx, sv[0], need, MSG_DONTWAIT);
+            if (r <= 0) break;
+            if (rx_parse(&rx, &next, &need) < 0) bad = 1;
+        }
+    }
+    CHECK(!bad && next == (int)n && net_rx_have(&rx) == 0, "net_rx: %d of %zu messages whole and in order", next, n);
+    CHECK(rx.cap >= 4 + 200000, "net_rx: grown to the longest message (%zu)", rx.cap);
+    close(sv[1]);
+    CHECK(net_rx_fill(&rx, sv[0], 4, MSG_DONTWAIT) == -1, "net_rx: the peer's close");
+    net_rx_free(&rx);
+    close(sv[0]);
+    free(all);
+}
+
 /* ---- GOP cache ------------------------------------------------------------- */
 
 static vg_au_t gop_test_au(uint8_t *buf, size_t len, int n, int key)
@@ -8586,6 +8645,7 @@ int main(int argc, char **argv)
     test_nal_scan();
     test_ui_scale();
     test_mem_budget();
+    test_net_rx();
     test_gop_cache();
     test_depay();
     test_rtsp_read();

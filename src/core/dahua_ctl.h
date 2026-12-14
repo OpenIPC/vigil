@@ -24,6 +24,7 @@
 
 #include "cam_addr.h"
 #include "dahua_proto.h"
+#include "net.h"
 
 struct cJSON;
 
@@ -52,11 +53,13 @@ typedef struct {
     time_t   last_sent;
     dahua_notify_fn notify;
     void    *notify_user;
-    /* the packet being read */
+    /* the packet read last: its header, and its body inside rx (valid
+     * until the next read) */
+    net_rx_t rx;
     uint8_t  hdr[DH_HDR_LEN];
-    size_t   hdr_got;
-    uint8_t *body;
-    size_t   body_len, body_got, body_cap;
+    const uint8_t *body;
+    size_t   body_len;
+    size_t   pending;                   /* that packet's bytes, left in rx until the next read */
     /* an RPC message that comes in parts */
     uint8_t *frag;
     size_t   frag_len, frag_want;
@@ -99,6 +102,10 @@ int  dahua_ctl_connect(dahua_ctl_t *c, char *err, size_t cap);
  * connection is gone. Not with dahua_ctl_rpc / _text / _pump on the
  * same connection. */
 int  dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap);
+
+/* Before waiting for the stream's connection with poll: 1 when a whole
+ * packet is read already (do not wait), else 0. */
+int  dahua_ctl_ready(dahua_ctl_t *c);
 
 /* A raw packet. 0, or -1 (the connection is closed then). */
 int  dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body, size_t len);

@@ -102,11 +102,7 @@ typedef struct {
     int      alive;                 /* keepalive interval, s */
     time_t   last_ka;
     int      title_asked;           /* once per source, not at every reconnect */
-    /* receive state */
-    uint8_t  hdr[20];
-    size_t   hdr_got;
-    uint8_t *body;
-    size_t   body_len, body_got, body_cap;
+    net_rx_t rx;                    /* receive state: whole messages parsed in place */
     /* frame reassembly */
     uint8_t *frame;
     size_t   frame_len, frame_want, frame_cap;
@@ -306,7 +302,7 @@ static void netip_close(source_t *s)
         ai_reset(s);
         n->alarm_asked = 0;
         n->fd = -1;
-        n->hdr_got = n->body_got = n->body_len = 0;
+        net_rx_reset(&n->rx);
         n->frame_len = n->frame_want = 0;
         n->frame_kind = 0;
     }
@@ -985,6 +981,12 @@ static int netip_keyframe(source_t *s)
     return send_msg_cs(n, KEY_NETIP_REQ, req, n->channel, sub) < 0 ? 1 : 0;
 }
 
+/* A message's length from its header (net_rx_t.msg_len). */
+static size_t msg_len(const uint8_t *p, size_t have)
+{
+    return have < 20 ? 0 : 20 + (size_t)get32(p + 16);
+}
+
 static int netip_poll(source_t *s, au_emit_fn emit, void *user)
 {
     netip_t *n = s->priv;
@@ -1006,63 +1008,50 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
         snprintf(s->err, sizeof s->err, "send failed");
         return -1;
     }
-    /* The first read of each call waits (1 s socket timeout), whether it is
-     * for a header or for the rest of a body; later ones only drain what is
-     * already there. Never a busy loop. */
+    /* The first read of each call waits (1 s socket timeout), and lets a
+     * burst arrive (net_rx_t.msg_len); later ones only drain what is already
+     * there. Never a busy loop. Each read takes all the socket holds, and
+     * every whole message in it is handled in place. */
+    n->rx.msg_len = msg_len;
     for (int reads = 0; reads < 64; ++reads) {
-        int flags = reads ? MSG_DONTWAIT : 0;
-        if (n->hdr_got < 20) {
-            ssize_t r = recv(n->fd, n->hdr + n->hdr_got, 20 - n->hdr_got, flags);
-            if (r == 0) { snprintf(s->err, sizeof s->err, "connection closed"); return -1; }
-            if (r < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return got;
-                snprintf(s->err, sizeof s->err, "recv: %s", strerror(errno));
-                return -1;
+        size_t need = 20;
+        while (net_rx_have(&n->rx) >= 20) {
+            const uint8_t *h = net_rx_data(&n->rx);
+            if (h[0] != 0xff) { snprintf(s->err, sizeof s->err, "protocol error"); return -1; }
+            uint32_t len = get32(h + 16);
+            if (len > FRAME_MAX) { snprintf(s->err, sizeof s->err, "protocol error"); return -1; }
+            need = 20 + (size_t)len;
+            if (net_rx_have(&n->rx) < need) break;
+            const uint8_t *body = h + 20;
+            int msgid = h[14] | h[15] << 8;
+            if (push_take(s, msgid, body, len)) {
+                /* an AI push record (or a part of one) */
+            } else if (msgid == MSG_MONITOR_DATA) {
+                media_chunk(s, body, len, emit, user);
+                got = 1;
+            } else if (msgid == MSG_TITLE + 1) {
+                take_title(s, body, len);
+            } else if (msgid == MSG_ALARM_INFO) {
+                alarm_info(s, body, len);
+            } else if (msgid == MSG_ALARM_SET + 1) {
+                alarm_answer(s, body, len);
+            } else if (msgid == MSG_AI_SUB + 1) {
+                ai_answer(s, body, len);
+            } else if (msgid == KEY_NETIP_RSP) {
+                key_answer(s, body, len);
             }
-            n->hdr_got += (size_t)r;
-            if (n->hdr_got < 20) continue;
-            if (n->hdr[0] != 0xff) { snprintf(s->err, sizeof s->err, "protocol error"); return -1; }
-            n->body_len = get32(n->hdr + 16);
-            n->body_got = 0;
-            if (n->body_len > FRAME_MAX) { snprintf(s->err, sizeof s->err, "protocol error"); return -1; }
-            if (n->body_len > n->body_cap) {
-                uint8_t *b = realloc(n->body, n->body_len);
-                if (!b) return -1;
-                n->body = b;
-                n->body_cap = n->body_len;
-            }
+            /* Other messages (keepalive replies) are ignored. */
+            net_rx_take(&n->rx, need);
+            need = 20;
         }
-        if (n->body_got < n->body_len) {
-            ssize_t r = recv(n->fd, n->body + n->body_got, n->body_len - n->body_got, flags);
-            if (r == 0) { snprintf(s->err, sizeof s->err, "connection closed"); return -1; }
-            if (r < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return got;
-                snprintf(s->err, sizeof s->err, "recv: %s", strerror(errno));
-                return -1;
-            }
-            n->body_got += (size_t)r;
-            if (n->body_got < n->body_len) continue;
+        ssize_t r = net_rx_fill(&n->rx, n->fd, need, reads ? MSG_DONTWAIT : 0);
+        if (r == 0) return got;
+        if (r == -1) { snprintf(s->err, sizeof s->err, "connection closed"); return -1; }
+        if (r == -3) { snprintf(s->err, sizeof s->err, "out of memory"); return -1; }
+        if (r < 0) {
+            snprintf(s->err, sizeof s->err, "recv: %s", strerror(errno));
+            return -1;
         }
-        int msgid = n->hdr[14] | n->hdr[15] << 8;
-        if (push_take(s, msgid, n->body, n->body_len)) {
-            /* an AI push record (or a part of one) */
-        } else if (msgid == MSG_MONITOR_DATA) {
-            media_chunk(s, n->body, n->body_len, emit, user);
-            got = 1;
-        } else if (msgid == MSG_TITLE + 1) {
-            take_title(s, n->body, n->body_len);
-        } else if (msgid == MSG_ALARM_INFO) {
-            alarm_info(s, n->body, n->body_len);
-        } else if (msgid == MSG_ALARM_SET + 1) {
-            alarm_answer(s, n->body, n->body_len);
-        } else if (msgid == MSG_AI_SUB + 1) {
-            ai_answer(s, n->body, n->body_len);
-        } else if (msgid == KEY_NETIP_RSP) {
-            key_answer(s, n->body, n->body_len);
-        }
-        /* Other messages (keepalive replies) are ignored. */
-        n->hdr_got = 0;
-        n->body_len = n->body_got = 0;
     }
     return got;
 }
@@ -1073,7 +1062,7 @@ static void netip_destroy(source_t *s)
     if (!n) return;
     ai_pair_flush(&n->pair, NULL, NULL);
     free(n->push);
-    free(n->body);
+    net_rx_free(&n->rx);
     free(n->frame);
     free(n);
     s->priv = NULL;

@@ -406,7 +406,7 @@ static void test_ctl(void)
     if (write(sv[1], h, sizeof h) != (ssize_t)sizeof h || write(sv[1], "A:1\n", 4) != 4) CHECK(0, "write");
     for (int i = 0; i < 20 && notes.n < 3; ++i) dahua_ctl_pump(&c, 50, err, sizeof err);
     CHECK(notes.n == 3 && strstr(notes.last, "\"B\""), "three calls of the device's (%d): %s", notes.n, notes.last);
-    CHECK(c.hdr_got == 0 && c.frag_len == 0, "nothing half read");
+    CHECK(net_rx_have(&c.rx) == c.pending && c.frag_len == 0, "nothing half read");
 
     /* The other end gone: the pump says so. */
     close(sv[1]);
