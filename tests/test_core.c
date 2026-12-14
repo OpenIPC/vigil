@@ -1018,6 +1018,152 @@ static void test_au_norm(void)
     free(b);
 }
 
+/* ---- the NAL scanner --------------------------------------------------------- */
+
+/* The scanner as it was (byte by byte): the reference au_next_nal must
+ * agree with on every buffer. */
+static const uint8_t *ref_next_nal(const uint8_t *buf, size_t len, size_t *pos, size_t *nal_len)
+{
+    size_t i = *pos;
+    while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
+    if (i + 3 > len) return NULL;
+    size_t start = i + 3, end = start;
+    while (end + 3 <= len && !(buf[end] == 0 && buf[end + 1] == 0 &&
+                               (buf[end + 2] == 1 || (buf[end + 2] == 0 && end + 3 < len && buf[end + 3] == 1))))
+        ++end;
+    if (end + 3 > len) end = len;
+    *pos = end;
+    *nal_len = end - start;
+    return *nal_len ? buf + start : ref_next_nal(buf, len, pos, nal_len);
+}
+
+/* 1 when au_next_nal, the au_nals walker (twice) and the reference walk
+ * `b` alike; on a difference, says where. */
+static int nal_walks_agree(const uint8_t *b, size_t len, const char *what)
+{
+    size_t p1 = 0, p2 = 0, l1 = 0, l2 = 0, l3 = 0;
+    const uint8_t *n1, *n2, *n3;
+    int k = 0;
+    static au_nals_t w;
+    au_nals_init(&w, b, len);
+    for (;; ++k) {
+        n1 = au_next_nal(b, len, &p1, &l1);
+        n2 = ref_next_nal(b, len, &p2, &l2);
+        n3 = au_nals_next(&w, &l3);
+        if (n1 != n2 || n1 != n3 || (n1 && (l1 != l2 || l1 != l3 || p1 != p2))) {
+            CHECK(0, "%s: NAL %d differs: new %td+%zu, walker %td+%zu, old %td+%zu", what, k,
+                  n1 ? n1 - b : -1, l1, n3 ? n3 - b : -1, l3, n2 ? n2 - b : -1, l2);
+            return 0;
+        }
+        if (!n1) break;
+    }
+    au_nals_rewind(&w);
+    for (int j = 0; j < k; ++j) {
+        size_t l;
+        const uint8_t *n = au_nals_next(&w, &l);
+        if (!n) { CHECK(0, "%s: rewound walker ends at %d of %d", what, j, k); return 0; }
+    }
+    CHECK(au_nals_next(&w, &l3) == NULL, "%s: rewound walker has more than %d", what, k);
+    return 1;
+}
+
+static void test_nal_scan(void)
+{
+    /* Hand-made cases: what each unit must be. */
+    static const struct {
+        const char *what;
+        uint8_t b[24];
+        size_t len;
+        int n;                          /* units */
+        size_t off[3], nl[3];
+    } c[] = {
+        { "3-byte codes", { 0, 0, 1, 0x65, 0xAA, 0, 0, 1, 0x41, 0xBB }, 10, 2, { 3, 8 }, { 2, 2 } },
+        { "4-byte codes", { 0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68 }, 11, 2, { 4, 10 }, { 2, 1 } },
+        { "4-byte, the zero not the unit's", { 0, 0, 1, 0x65, 0, 0, 0, 1, 0x41 }, 9, 2, { 3, 8 }, { 1, 1 } },
+        { "emulation prevention", { 0, 0, 1, 0x65, 0, 0, 3, 1, 0, 0, 3, 0, 0, 0, 1, 0x41 }, 16, 2, { 3, 15 }, { 8, 1 } },
+        { "trailing zeros kept but one", { 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 0, 1, 0x41 }, 11, 2, { 3, 10 }, { 3, 1 } },
+        { "zeros at the end", { 0, 0, 1, 0x65, 0xAA, 0, 0, 0 }, 8, 1, { 3 }, { 5 } },
+        { "start code at the very end", { 0, 0, 1, 0x65, 0xAA, 0, 0, 1 }, 8, 1, { 3 }, { 2 } },
+        { "empty unit skipped", { 0, 0, 1, 0, 0, 1, 0x65 }, 7, 1, { 6 }, { 1 } },
+        { "empty unit, 4-byte", { 0, 0, 0, 1, 0, 0, 0, 1, 0x65, 0xCC }, 10, 1, { 8 }, { 2 } },
+        { "junk before the first code", { 0x12, 0x34, 0, 0, 1, 0x65 }, 6, 1, { 5 }, { 1 } },
+        { "no start code", { 0x12, 0, 0, 2, 0, 1, 0 }, 7, 0, { 0 }, { 0 } },
+        { "too short", { 0, 0 }, 2, 0, { 0 }, { 0 } },
+        { "one byte unit at the end", { 0, 0, 1, 0x09 }, 4, 1, { 3 }, { 1 } },
+    };
+    for (size_t k = 0; k < sizeof c / sizeof c[0]; ++k) {
+        size_t pos = 0, nl;
+        const uint8_t *nal;
+        int n = 0;
+        while ((nal = au_next_nal(c[k].b, c[k].len, &pos, &nl)) != NULL) {
+            if (n < c[k].n)
+                CHECK((size_t)(nal - c[k].b) == c[k].off[n] && nl == c[k].nl[n],
+                      "nal scan, %s: unit %d at %td+%zu, want %zu+%zu", c[k].what, n, nal - c[k].b, nl,
+                      c[k].off[n], c[k].nl[n]);
+            ++n;
+        }
+        CHECK(n == c[k].n, "nal scan, %s: %d units, want %d", c[k].what, n, c[k].n);
+        nal_walks_agree(c[k].b, c[k].len, c[k].what);
+    }
+
+    /* A start code at every alignment, 3- and 4-byte, after units of every
+     * length 1..9 (the skip of three must not step over one), and a buffer
+     * cut at every length. */
+    static uint8_t b[256];
+    for (int sc = 3; sc <= 4; ++sc)
+        for (size_t lead = 0; lead < 8; ++lead)
+            for (size_t ul = 1; ul <= 9; ++ul) {
+                size_t o = 0;
+                for (size_t i = 0; i < lead; ++i) b[o++] = 0x55;
+                for (int r = 0; r < 3; ++r) {
+                    if (sc == 4) b[o++] = 0;
+                    b[o++] = 0; b[o++] = 0; b[o++] = 1;
+                    for (size_t i = 0; i < ul; ++i) b[o++] = (uint8_t)(0x40 + i);
+                }
+                size_t pos = 0, nl;
+                int n = 0;
+                while (au_next_nal(b, o, &pos, &nl)) { CHECK(nl == ul, "nal scan: unit of %zu after %zu, got %zu", ul, lead, nl); ++n; }
+                CHECK(n == 3, "nal scan: %d-byte codes, lead %zu, units of %zu: %d found", sc, lead, ul, n);
+                for (size_t cut = 0; cut <= o; ++cut) nal_walks_agree(b, cut, "cut buffer");
+            }
+    /* au_find_start_code against a plain search, a code at each offset. */
+    for (size_t at = 0; at + 3 <= 40; ++at) {
+        memset(b, 0xFF, 40);
+        b[at] = 0; b[at + 1] = 0; b[at + 2] = 1;
+        for (size_t from = 0; from <= 40; ++from) {
+            size_t want = from <= at ? at : 40;
+            CHECK(au_find_start_code(b, 40, from) == want, "start code at %zu from %zu: %zu", at, from,
+                  au_find_start_code(b, 40, from));
+        }
+    }
+
+    /* Random buffers made mostly of 00, 01 and 03 (where start codes and
+     * emulation prevention live), every length, walked both ways. */
+    uint32_t r = 12345;
+    static uint8_t rb[512];
+    int bad = 0;
+    for (int it = 0; it < 20000 && !bad; ++it) {
+        size_t len = (size_t)(it % 200) + 1;
+        for (size_t i = 0; i < len; ++i) {
+            r = r * 1103515245u + 12345u;
+            unsigned v = (r >> 16) & 7;
+            rb[i] = v < 4 ? 0 : v == 4 ? 1 : v == 5 ? 3 : (uint8_t)(r >> 8);
+        }
+        bad = !nal_walks_agree(rb, len, "random buffer");
+    }
+
+    /* More units than the walker keeps: it walks again, the same units. */
+    size_t o = 0;
+    for (int u = 0; u < AU_NALS_MAX + 6; ++u) { rb[o++] = 0; rb[o++] = 0; rb[o++] = 1; rb[o++] = (uint8_t)(0x41 + (u & 1)); rb[o++] = 0x9A; }
+    nal_walks_agree(rb, o, "more than AU_NALS_MAX units");
+
+    /* A real stream walks the same. */
+    size_t len;
+    uint8_t *m = load("majestic_1080p.h265", &len);
+    nal_walks_agree(m, len, "majestic_1080p.h265");
+    free(m);
+}
+
 /* ---- GOP cache ------------------------------------------------------------- */
 
 static vg_au_t gop_test_au(uint8_t *buf, size_t len, int n, int key)
@@ -8274,6 +8420,7 @@ int main(int argc, char **argv)
     test_sps();
     test_mp4();
     test_au_norm();
+    test_nal_scan();
     test_gop_cache();
     test_depay();
     test_rtsp_read();

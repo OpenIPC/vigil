@@ -358,11 +358,14 @@ static int ps_slot(vg_codec_t c, int type)
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head)
 {
     /* Length-prefixed NAL units, the parameter sets beside them, access
-     * unit delimiters left out: one pass to size it, one to copy. */
-    size_t pos = 0, nl, out = 0, ps = 0;
+     * unit delimiters left out: one scan for the units, then a pass to
+     * size it and one to copy. */
+    size_t nl, out = 0, ps = 0;
     const uint8_t *nal;
     int h265 = au->codec == VG_CODEC_H265;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl))) {
+    au_nals_t w;
+    au_nals_init(&w, au->data, au->len);
+    while ((nal = au_nals_next(&w, &nl))) {
         if (!nl) continue;
         int type = h265 ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F;
         if (type == (h265 ? 35 : 9)) continue;
@@ -376,8 +379,8 @@ rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, 
     rec_au_t *a = (rec_au_t *)(mem + head);
     uint8_t *d = (uint8_t *)(a + 1), *pd = d + out;
     a->data = d;
-    pos = 0;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl))) {
+    au_nals_rewind(&w);
+    while ((nal = au_nals_next(&w, &nl))) {
         if (!nl) continue;
         int type = h265 ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F;
         if (type == (h265 ? 35 : 9)) continue;

@@ -137,6 +137,11 @@ Each channel runs on its own thread (`src/core/channel.c`). The thread:
    - Nothing is passed on before the first keyframe, or after a gap until
      the next one.
    - The SPS gives the stream's size and reference count.
+   It reads the NAL units only up to the first slice: the parameter sets
+   come before it and the slice says whether the picture is a keyframe, so
+   the slice data, nearly every byte, is not scanned. Every byte the
+   recorder and the web live view copy is scanned once for start codes
+   (`au_nals_t`), looking at every third byte where none can begin.
 5. Feeds the result to the decoder and the recorder independently.
    Recording does not depend on decoding: a stream the board cannot decode
    is still stored.
