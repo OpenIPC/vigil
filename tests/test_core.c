@@ -1836,12 +1836,13 @@ static void write_file(const char *path, const char *text)
     fclose(f);
 }
 
+/* A file whole, up to 256 KiB (docs/vigil.example.yaml is past 64) */
 static char *read_file(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return NULL;
-    char *b = calloc(1, 65536);
-    if (fread(b, 1, 65535, f)) {}
+    char *b = calloc(1, 262144);
+    if (b && fread(b, 1, 262143, f)) {}
     fclose(f);
     return b;
 }
