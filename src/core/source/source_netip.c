@@ -35,7 +35,10 @@
  *               the stream (0 Main, 1 Extra) in byte 13, answered 1563
  *               {"Ret": 100}; another Ret (101: it failed, or an unknown
  *               message) and the camera is not asked again on this
- *               connection. Asked on the media connection itself.
+ *               connection. Asked on the media connection itself. Not in
+ *               python-dvr: XM's OPForceIframe, the layout as observed on
+ *               XM cameras (the next frame an I-frame, about 100 ms
+ *               after the request).
  *   media     : a frame starts with a big-endian tag and a header, and its
  *               payload may continue over the following messages:
  *                 0x000001FC  I-frame: u8 codec (2 = H.264, 3 = H.265,
@@ -174,7 +177,11 @@ static int send_msg_cs(netip_t *n, int msgid, const char *json, int ch, int stre
     buf[20 + jl] = '\n';
     buf[21 + jl] = 0;
     size_t total = jl + 22;
-    return send(n->fd, buf, total, MSG_NOSIGNAL) == (ssize_t)total ? 0 : -1;
+    if (send(n->fd, buf, total, MSG_NOSIGNAL) == (ssize_t)total) return 0;
+    /* A message cut short would run into the next one: the connection
+     * ends here, and the poll says so. */
+    shutdown(n->fd, SHUT_RDWR);
+    return -1;
 }
 
 static int send_msg(netip_t *n, int msgid, const char *json) { return send_msg_cs(n, msgid, json, 0, 0); }
@@ -975,8 +982,7 @@ static int netip_keyframe(source_t *s)
     int sub = strcmp(n->stream, "Main") != 0;
     if (key_netip_body(req, sizeof req, n->session, n->channel, sub) < 0) return -1;
     /* A send that fails is the connection's end, which the poll says. */
-    send_msg_cs(n, KEY_NETIP_REQ, req, n->channel, sub);
-    return 0;
+    return send_msg_cs(n, KEY_NETIP_REQ, req, n->channel, sub) < 0 ? 1 : 0;
 }
 
 static int netip_poll(source_t *s, au_emit_fn emit, void *user)

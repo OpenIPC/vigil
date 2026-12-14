@@ -789,6 +789,9 @@ int rtsp_send_interleaved(rtsp_t *r, int channel, const uint8_t *pkt, size_t len
     memcpy(buf + 4, pkt, len);
     if (send(r->fd, buf, len + 4, MSG_NOSIGNAL) != (ssize_t)(len + 4)) {
         set_err(r, "send: %s", strerror(errno));
+        /* A packet cut short would run into the next request: the
+         * connection ends here, and the next read says so. */
+        shutdown(r->fd, SHUT_RDWR);
         return -1;
     }
     return 0;
