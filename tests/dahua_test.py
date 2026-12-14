@@ -29,6 +29,7 @@ Only the standard library and ffprobe (skipped without it).
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -154,7 +155,10 @@ def run(vigild, data, tmp, procs):
     cam("d", "127.0.0.34", h264, "--dhip-port", "5000", "--title", "Drive", "--version", "6")
     cam("e", "127.0.0.35", h264, "--dhip-main", "--dhip-enc", "OldDigest", "--title", "Shed", "--mid-gop",
         "--no-iframe")
-    cam("f", "127.0.0.36", h264, "--dhip-port", "5000", "--title", "Barn")
+    # F answers setIFrame 3 s late (its keyframe at once): the video is read
+    # meanwhile, the call's answer is not waited for.
+    cam("f", "127.0.0.36", h264, "--dhip-port", "5000", "--title", "Barn", "--mid-gop", "--gop", "250",
+        "--iframe-late", "3")
     cfg = os.path.join(tmp, "vigil.yaml")
     with open(cfg, "w") as f:
         # CAM1 and CAM3 as fields (the password as YAML quotes it); CAM2 as
@@ -265,6 +269,10 @@ def run(vigild, data, tmp, procs):
     check(not [x for x in le if x["what"] == "dhip-refused"], "E: no connection refused for DHIP")
     check(wait_for(lambda: chan(8).get("live"), 25),
           "CAM8: port 5000 set: logged in over DHIP there, video over DVRIP on 37777 (%s)" % chan(8).get("state"))
+    late = wait_for(lambda: re.findall(r"CAM8: keyframe (\d+) ms after asking", said()), 10)
+    check(late and int(re.findall(r"CAM8: keyframe (\d+) ms after asking", said())[0]) < 1000,
+          "CAM8: setIFrame answered 3 s late, its keyframe read at once: the call is not waited for (%s)"
+          % re.findall(r"CAM8: keyframe (\d+) ms after asking", said()))
     check(wait_for(lambda: chan(7).get("status") == "auth", 20),
           "CAM7, DHIP with a wrong password: auth (%s)" % chan(7).get("state"))
     check(any(x["what"] == "login" and x.get("via") == "dhip" and not x["ok"] for x in lines(log["d"])) and
