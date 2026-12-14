@@ -678,6 +678,7 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
     if (!viewed && !stand_in && atomic_load(&c->dec_holder) != s->id) {
         s->dec_ok = 0;
         s->was_viewed = 0;
+        s->wait_ms = 0;             /* off screen: no tile waits */
         return;
     }
     pthread_mutex_lock(c->dec_lock);
@@ -686,6 +687,7 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
          * recording go on, the picture comes back at channels_reclaim. */
         s->dec_ok = 0;
         s->was_viewed = 0;
+        s->wait_ms = 0;
         pthread_mutex_unlock(c->dec_lock);
         return;
     }
