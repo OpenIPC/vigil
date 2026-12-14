@@ -85,6 +85,7 @@ static struct {
     LprReader *lpr;                 /* the plate reader, opened at the first look for plates */
     int       lpr_failed;           /* its set refused: none until another set is chosen */
     char      lpr_set[64];          /* models.plates when the reader opened ("" none chosen) */
+    unsigned  lpr_gen;              /* bumped with each reader opened: the channels' votes are its */
     unsigned  plate_us;             /* a look's plate stage, when it ran (moving average) */
 } g_m;
 
@@ -344,6 +345,7 @@ typedef struct {
     size_t            bs_size;      /* an access unit at most, and twice it queued at most */
     int               bs_refused;   /* bs_grow found no room once: said */
     LprChan          *lpr;          /* its plate reads (the look's, under g_look_lock), NULL none yet */
+    unsigned          lpr_gen;      /* the reader they were voted with (g_m.lpr_gen) */
     dq_t              q[Q_MAX];
     int               qn;
     size_t            qbytes;
@@ -993,7 +995,7 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
         if (g_m.lpr_failed) return;
         char dir[MODELS_PATH];
         LprFiles f;
-        if (nvt_lpr_files(1, dir, sizeof dir, &f)) g_m.lpr = nvt_lpr_open(dir, &f);
+        if (nvt_lpr_files(1, dir, sizeof dir, &f) && (g_m.lpr = nvt_lpr_open(dir, &f))) ++g_m.lpr_gen;
         if (!g_m.lpr) {
             pthread_mutex_lock(&g_lpr_fail_lock);
             snprintf(g_lpr_failed_set, sizeof g_lpr_failed_set, "%s", set);
@@ -1004,11 +1006,17 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
         }
     }
     const int pw = (int)pic->dim.w, ph = (int)pic->dim.h;
-    if (d->lpr && lpr_chan_size_is(d->lpr, pw, ph) == 0) {
+    /* another picture size, or another set: a vehicle's votes are glyph and
+     * country indices of the model they were read with, meaningless to
+     * another's */
+    if (d->lpr && (lpr_chan_size_is(d->lpr, pw, ph) == 0 || d->lpr_gen != g_m.lpr_gen)) {
         lpr_chan_free(d->lpr);
         d->lpr = NULL;
     }
-    if (!d->lpr && !(d->lpr = lpr_chan_new(pw, ph))) return;
+    if (!d->lpr) {
+        if (!(d->lpr = lpr_chan_new(pw, ph))) return;
+        d->lpr_gen = g_m.lpr_gen;
+    }
     DetectBox boxes[HAL_DET_OBJS];
     int nb = 0;
     for (int i = 0; i < n && nb < HAL_DET_OBJS; ++i) {
@@ -1033,8 +1041,27 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
     }
     LprOut o;
     while (lpr_chan_take(d->lpr, &o)) {
-        if (out->n >= HAL_DET_OBJS) memmove(&out->obj[0], &out->obj[1], sizeof out->obj[0] * --out->n);
-        hal_det_obj_t *ob = &out->obj[out->n++];
+        hal_det_obj_t *ob;
+        if (out->n < HAL_DET_OBJS) {
+            ob = &out->obj[out->n++];
+        } else {
+            /* full: the weakest of the detector's own makes room, in its
+             * place (a face's pictures are kept by its index, nvt_face_still);
+             * with none, the read is not reported */
+            int w = -1;
+            for (int i = 0; i < out->n; ++i)
+                if (out->obj[i].kind != HAL_DET_FACE && out->obj[i].kind != HAL_DET_PLATE &&
+                    (w < 0 || out->obj[i].score < out->obj[w].score))
+                    w = i;
+            static int said;
+            if (!said) {
+                said = 1;
+                fprintf(stderr, "novatek: a look found %d objects and a plate: %s\n", HAL_DET_OBJS,
+                        w >= 0 ? "the weakest detection left out for the plate" : "the plate left out");
+            }
+            if (w < 0) continue;
+            ob = &out->obj[w];
+        }
         memset(ob, 0, sizeof *ob);
         ob->kind = HAL_DET_PLATE;
         ob->score = o.conf;
