@@ -28,9 +28,11 @@
  * (a plate is some 20 pixels wide on a 640x360 sub-stream), but not by
  * decoding it all the time: a look for plates on the sub-stream tracks the
  * vehicles it finds, in the main stream's pixels (hal_det_plate_frame), and
- * sets want_key when one is due a read. The core then takes the main
- * stream's next keyframe (asking the camera for one) and hands it to
- * hal_det_plate, which decodes that one picture, crops the vehicles' plate
+ * sets want_key when one is due a read, or only just seen (its track not
+ * confirmed yet, so due by a later look). The core then takes the main
+ * stream's next keyframe (asking the camera for one, ahead of the read for
+ * a vehicle just seen, so the keyframe is in hand by the look that has it
+ * due) and, once a vehicle is due, hands it to hal_det_plate, which decodes that one picture, crops the vehicles' plate
  * areas from it at full resolution and reads them. A keyframe needs no
  * other picture, so its decoder (one, shared by the cameras) holds one
  * picture, only while plates are being read (hal_det_plate_close).
@@ -101,10 +103,14 @@ typedef struct {
     int           n;
     hal_det_obj_t obj[HAL_DET_OBJS];
     unsigned      engine_us;        /* engine time the look took */
-    /* HAL_DET_PLATE, a look of the sub-stream: a vehicle is due a read,
-     * from the main stream's next keyframe (hal_det_plate) */
+    /* HAL_DET_PLATE, a look of the sub-stream: HAL_DET_KEY_DUE, a vehicle
+     * is due a read, from the main stream's next keyframe (hal_det_plate);
+     * HAL_DET_KEY_SOON, a vehicle only just seen will be (its keyframe can
+     * be asked for ahead); 0 neither */
     int           want_key;
 } hal_det_result_t;
+
+enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
 
 /* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping
  * what scores at least `min_score`. 0 with *out filled; 1 when there is

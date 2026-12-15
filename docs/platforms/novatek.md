@@ -668,20 +668,44 @@ decoded for every look) against from keyframes, no car in view, over 30 to
 | a look (`look_us`) | 21.0-22.0 ms | 19.4 ms (no plates: 18.2 ms) |
 | the engine planned, used | 112-113 %, 35-36 % | 34 %, 29 % |
 
-A known plate (М556ВХ 159 on a parked car) written over CAM5's pictures
-by a local test hook was read, confirmed at 100 %, 0.61-0.76 s after it
-appeared the old way and 0.94 s from keyframes (two runs each): two looks
-to confirm the vehicle's track, the keyframe asked for and there 183-209 ms
-later (NETIP `OPForceIframe`), its decode and the read. For the keyframe
-runs the car was given to the sub-stream's looks as the detector's box
-rather than written over the sub-stream's picture (that decoder's 800x448
-picture lies in its block in a layout the hook did not write right). The
-keyframes' decoder opened at 3840x2160 (a 14076 KiB picture and a 1024 KiB
-bitstream block) and was given back 3 s after the read. No
-`hd_mem_alloc_blk` failure either way. A read of a car that fills the
-picture took 193-233 ms of the CNN and the videoproc, the old way and the
-new alike. Not yet shown: a plate from a real car passing a live camera,
-two cameras read for plates at once, cameras of other protocols.
+Two cameras read for plates at once, CAM5 and CAM6 (both NETIP, 3840x2160
+H.265 main streams, 800x448 sub-streams; CAM6 faces a yard of parked cars
+whose plates it cannot see), CAM9 and CAM10 looked at for people,
+vehicles and animals, 60 s after 60 s to settle:
+
+| | main stream decoded (before) | keyframes |
+|---|---|---|
+| the user pool in use | 74.9-102.4 MiB | 30.2-44.9 MiB |
+| `hd_mem_alloc_blk` failures | 22 in the first minute (its 14413824-byte pictures) | none |
+| the CPU, both cores | 57.0 % | 43.4 % |
+| vigild's own | 29.3 % (`recdet` 4.9 %, `det-decode` 2.8 %) | 24.2 % (`recdet` 6.3 %, `det-decode` 2.5 %) |
+| a look (`look_us`) | 29.0 ms | 18.5 ms |
+| the engine planned, used | 111 %, 43 % | 54 %, 35 % |
+
+CAM6's parked cars had 68 keyframes read in 2 minutes (19 of them asked
+for and answered in 12-489 ms; the rest the camera's own, the requests
+being held to twelve a minute). With the plate
+set but no camera read for plates, no keyframe decoder is opened and the
+user pool is what it is without plates (12.3-13.5 MiB).
+
+A known plate (М556ВХ 159 on a parked car), written by a local test hook
+over CAM5's sub-stream pictures (800x448, in a block 832 wide) and over
+the keyframes of its main stream, went the whole way: the sub-stream's
+looks found the car, its keyframe was asked for and read, and the plate
+was confirmed at 100 %. From the first picture with the car to the plate,
+with CAM6 read for plates meanwhile:
+- keyframes asked for once the car is due (its track confirmed on the
+  second look): 592-737 ms (three runs);
+- asked for at the first look that sees it, and the camera looked at
+  again at its next picture: 409-685 ms (eight runs). The keyframe came
+  214-362 ms after asking and was read as it came: 33-37 ms to decode
+  it, 256-312 ms to read two vehicles (the car and another in the
+  picture; 15-38 ms of it the hook's own writing).
+
+A keyframe that says more reference pictures than the decoder was opened
+for (made so by the hook) opens it again, and keyframes with fewer are
+decoded on it as they are. Not yet shown: a plate from a real car passing
+a live camera, cameras of other protocols.
 
 ## Build
 

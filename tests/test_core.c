@@ -2948,40 +2948,82 @@ static void cam_set(vigil_config_t *c, int n, const char *rate)
 }
 
 /* A plate camera's main-stream keyframes (recdet.h, recdet_key_*): asked
- * for when a look has a vehicle due, one a second at most, a wait given up
- * after RECDET_KEY_WAIT_MS, a failure backed off, the decoder kept a while
- * after a read. */
+ * for when a look has a vehicle due, or ahead when one is only just seen,
+ * and kept until one is due; one a second at most, a wait given up after
+ * RECDET_KEY_WAIT_MS, one never needed dropped and the asks ahead backed
+ * off, a failure backed off, the decoder kept a while after a read. */
 static void test_recdet_key(void)
 {
     recdet_key_t k;
     memset(&k, 0, sizeof k);
+    const int DUE = RECDET_WANT_DUE, SOON = RECDET_WANT_SOON;
     CHECK(recdet_key_look(&k, 0, 1000) == RECDET_KEY_NONE && !recdet_key_busy(&k, 1000),
           "key: no vehicle due, nothing asked, nothing kept");
-    CHECK(recdet_key_came(&k, 1000) == 0, "key: a keyframe nobody waits for is not read");
-    CHECK(recdet_key_look(&k, 1, 1000) == RECDET_KEY_ASK && k.waiting && recdet_key_busy(&k, 1000),
+    CHECK(recdet_key_came(&k, 1000) == 0, "key: a keyframe nobody waits for is not taken");
+    CHECK(recdet_key_look(&k, DUE, 1000) == RECDET_KEY_ASK && k.waiting && recdet_key_busy(&k, 1000),
           "key: a vehicle due: asked, waiting");
-    CHECK(recdet_key_look(&k, 1, 1250) == RECDET_KEY_NONE && k.asked == 1, "key: waiting, not asked again");
-    CHECK(recdet_key_came(&k, 1300) == 1 && !k.waiting && k.read == 1 && k.wait_ms == 300,
-          "key: the keyframe read, 300 ms after asking");
-    CHECK(recdet_key_look(&k, 1, 1550) == RECDET_KEY_NONE && recdet_key_look(&k, 1, 2299) == RECDET_KEY_NONE,
-          "key: the vehicle stays, but not within a second of the last read");
-    CHECK(recdet_key_look(&k, 1, 2300) == RECDET_KEY_ASK, "key: a second on, the vehicle stays: asked again");
-    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS - 1) == 0 && k.waiting, "key: still waiting");
+    CHECK(recdet_key_look(&k, DUE, 1250) == RECDET_KEY_NONE && k.asked == 1, "key: waiting, not asked again");
+    CHECK(recdet_key_came(&k, 1300) == 1 && !k.waiting && k.held && k.wait_ms == 300,
+          "key: the keyframe taken, 300 ms after asking");
+    CHECK(recdet_key_take(&k, 1300) == 1 && !k.held && k.read == 1, "key: a vehicle due: read at once");
+    CHECK(recdet_key_look(&k, DUE, 1550) == RECDET_KEY_NONE && recdet_key_look(&k, DUE, 2299) == RECDET_KEY_NONE &&
+              recdet_key_look(&k, SOON, 2299) == RECDET_KEY_NONE,
+          "key: the vehicle stays, but not within a second of the last read, ahead or not");
+    CHECK(recdet_key_look(&k, DUE, 2300) == RECDET_KEY_ASK, "key: a second on, the vehicle stays: asked again");
+    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS - 1) == RECDET_KEY_NONE && k.waiting, "key: still waiting");
     CHECK(recdet_key_busy(&k, 2300 + RECDET_KEY_WAIT_MS - 1), "key: the decoder kept while one is waited for");
-    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS) == 1 && !k.waiting && k.missed == 1,
+    CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS) == RECDET_KEY_GIVEN_UP && !k.waiting && k.missed == 1,
           "key: none came in %d ms: given up", RECDET_KEY_WAIT_MS);
-    CHECK(recdet_key_came(&k, 2300 + RECDET_KEY_WAIT_MS + 10) == 0, "key: one after the wait ended is not read");
+    CHECK(recdet_key_came(&k, 2300 + RECDET_KEY_WAIT_MS + 10) == 0, "key: one after the wait ended is not taken");
     long long t = 2300 + RECDET_KEY_WAIT_MS + 20;
-    CHECK(recdet_key_look(&k, 1, t) == RECDET_KEY_ASK, "key: a miss: the next look with a vehicle due waits again");
-    CHECK(recdet_key_came(&k, t + 40) == 1, "key: read");
+    CHECK(recdet_key_look(&k, DUE, t) == RECDET_KEY_ASK, "key: a miss: the next look with a vehicle due waits again");
+    CHECK(recdet_key_came(&k, t + 40) == 1 && recdet_key_take(&k, t + 40) == 1, "key: read");
     CHECK(recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS - 1) && !recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS),
           "key: the decoder kept %d ms after the last read, then given back", RECDET_KEY_KEEP_MS);
     recdet_key_failed(&k, t + 50);
-    CHECK(recdet_key_look(&k, 1, t + 50 + RECDET_KEY_RETRY_MS - 1) == RECDET_KEY_NONE &&
-              recdet_key_look(&k, 1, t + 50 + RECDET_KEY_RETRY_MS) == RECDET_KEY_ASK,
+    CHECK(recdet_key_look(&k, DUE, t + 50 + RECDET_KEY_RETRY_MS - 1) == RECDET_KEY_NONE &&
+              recdet_key_look(&k, DUE, t + 50 + RECDET_KEY_RETRY_MS) == RECDET_KEY_ASK,
           "key: not read (no decoder): asked again %d s on", RECDET_KEY_RETRY_MS / 1000);
-    CHECK(k.asked == 4 && k.read == 2 && k.missed == 1 && k.wait_ms / k.read == 170,
-          "key: counted: %u asked, %u read, %u missed, %llu ms waited", k.asked, k.read, k.missed, k.wait_ms);
+    CHECK(k.asked == 4 && k.came == 2 && k.read == 2 && k.missed == 1 && k.wait_ms / k.came == 170,
+          "key: counted: %u asked, %u taken, %u read, %u missed, %llu ms waited", k.asked, k.came, k.read, k.missed,
+          k.wait_ms);
+
+    /* Ahead: a car only just seen asks; its keyframe is kept, not read,
+     * until the look that has the car due, and then read at once. */
+    memset(&k, 0, sizeof k);
+    CHECK(recdet_key_look(&k, SOON, 1000) == RECDET_KEY_ASK, "key ahead: a new car: asked for at once");
+    CHECK(recdet_key_came(&k, 1200) == 1 && recdet_key_take(&k, 1200) == 0 && k.held && recdet_key_busy(&k, 1200),
+          "key ahead: taken, kept, not read: no vehicle due yet");
+    CHECK(recdet_key_look(&k, SOON, 1250) == RECDET_KEY_NONE && k.asked == 1, "key ahead: one in hand: not asked again");
+    CHECK(recdet_key_look(&k, DUE, 1500) == RECDET_KEY_NONE && recdet_key_take(&k, 1500) == 1 && k.read == 1,
+          "key ahead: the look that has the car due reads the one in hand, nothing asked");
+    CHECK(recdet_key_look(&k, SOON, 2499) == RECDET_KEY_NONE && recdet_key_look(&k, SOON, 2500) == RECDET_KEY_ASK,
+          "key ahead: a second after a read at the least");
+    CHECK(recdet_key_came(&k, 2700) == 1 && recdet_key_tick(&k, 2700 + RECDET_KEY_HOLD_MS - 1) == RECDET_KEY_NONE,
+          "key ahead: kept while a car may still come due");
+    CHECK(recdet_key_tick(&k, 2700 + RECDET_KEY_HOLD_MS) == RECDET_KEY_DROP && !k.held && k.unused == 1 &&
+              !recdet_key_take(&k, 2700 + RECDET_KEY_HOLD_MS),
+          "key ahead: none came due in %d ms: dropped unread", RECDET_KEY_HOLD_MS);
+    t = 2700 + RECDET_KEY_HOLD_MS;
+    CHECK(recdet_key_look(&k, SOON, t + RECDET_KEY_SOON_BACKOFF_MS - 1) == RECDET_KEY_NONE,
+          "key ahead: after one unread, no ask ahead for %d s", RECDET_KEY_SOON_BACKOFF_MS / 1000);
+    CHECK(recdet_key_look(&k, DUE, t + 10) == RECDET_KEY_ASK, "key ahead: a car due is still asked for meanwhile");
+    CHECK(recdet_key_came(&k, t + 200) == 1 && recdet_key_take(&k, t + 200) == 1,
+          "key ahead: and read as it comes, the look that asked having had it due");
+    /* one asked for a car due that left before it came: dropped, but the
+     * asks ahead are not held back for it (past the last one's) */
+    t += RECDET_KEY_SOON_BACKOFF_MS;
+    unsigned unused = k.unused;
+    CHECK(recdet_key_look(&k, DUE, t) == RECDET_KEY_ASK && recdet_key_came(&k, t + 100) == 1, "key: asked, came");
+    CHECK(recdet_key_look(&k, 0, t + 150) == RECDET_KEY_NONE && recdet_key_take(&k, t + 150) == 0,
+          "key: the car gone: not read");
+    CHECK(recdet_key_tick(&k, t + 100 + RECDET_KEY_HOLD_MS) == RECDET_KEY_DROP && k.unused == unused + 1,
+          "key: dropped unread");
+    CHECK(recdet_key_look(&k, SOON, t + 100 + RECDET_KEY_HOLD_MS) == RECDET_KEY_ASK,
+          "key: a car due that left holds no ask ahead back");
+    recdet_key_failed(&k, t + 300);
+    CHECK(!recdet_key_busy(&k, t + 300 + RECDET_KEY_KEEP_MS) && !k.held && !k.waiting,
+          "key ahead: a failure drops what is in hand");
 }
 
 static void test_recdet_sync(void)

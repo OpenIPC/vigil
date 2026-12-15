@@ -276,7 +276,8 @@ def case_plates(vigild, clip, tmp, procs, measure):
             return json.load(r)["channels"][0]
     time.sleep(7)                               # another "vehicle": asked again, a second apart at most once
     c = recorder()
-    check(c.get("looking") and c.get("plates") and c.get("plate_keys", 0) >= 2 and c.get("plate_key_wait_ms", 9999) < 1500,
+    check(c.get("looking") and c.get("plates") and c.get("plate_keys", 0) >= 2 and c.get("plate_key_wait_ms", 9999) < 1500
+          and "plate_keys_unused" in c,
           "looked at, plates read from %s keyframes, %s ms after asking on average" %
           (c.get("plate_keys"), c.get("plate_key_wait_ms")))
     asked = wait_for(srv_log, r"keyframe asked ch0 stream (\d)", 1)

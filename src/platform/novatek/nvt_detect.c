@@ -1145,14 +1145,16 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
 
 /* The plate stage of a look at another picture than the main stream's (its
  * sub-stream): the vehicles tracked in the main stream's pixels, pw x ph,
- * and out->want_key set when one is due a read (hal_det_plate reads it).
+ * and out->want_key set when one is due a read (hal_det_plate reads it)
+ * or only just seen (its keyframe asked for ahead).
  * Under g_look_lock. */
 static void plate_track(dch_t *d, int pw, int ph, const yolo_det_t *det, int n, hal_det_result_t *out)
 {
     if (lpr_ready() < 0 || lpr_chan_for(d, pw, ph) < 0) return;
     DetectBox boxes[HAL_DET_OBJS];
     int nb = vehicle_boxes(det, n, pw, ph, boxes);
-    out->want_key = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
+    const int t = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
+    out->want_key = t == LPR_TRACK_DUE ? HAL_DET_KEY_DUE : t == LPR_TRACK_SOON ? HAL_DET_KEY_SOON : 0;
     /* vehicles that left unconfirmed */
     lpr_take(d, pw, ph, out);
 }

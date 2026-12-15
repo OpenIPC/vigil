@@ -300,11 +300,12 @@ TEST a_keyframe_reads_the_vehicles_the_looks_found(void)
                                 { 100, 700, 500, 400, ACLASS_VEHICLE, 0.8f },
                                 { 1800, 200, 500, 400, ACLASS_VEHICLE, 0.8f } };
     LprAim aim;
-    /* a track is confirmed on its second sight: none due before */
-    ASSERT_FALSE(lpr_chan_track(c, cars, 1, 1000));
-    ASSERT(lpr_chan_track(c, cars, 1, 1250));
+    /* a track is confirmed on its second sight: none due before, but the
+     * car only just seen will be (its keyframe worth asking for now) */
+    ASSERT_EQ(LPR_TRACK_SOON, lpr_chan_track(c, cars, 1, 1000));
+    ASSERT_EQ(LPR_TRACK_DUE, lpr_chan_track(c, cars, 1, 1250));
     /* the looks only say so: nothing aimed at until a keyframe comes */
-    ASSERT(lpr_chan_track(c, cars, 1, 1500));
+    ASSERT_EQ(LPR_TRACK_DUE, lpr_chan_track(c, cars, 1, 1500));
     ASSERT(lpr_chan_aim_at(c, 1600, &aim));
     ASSERT(aim.key != 0 && !aim.fallback);
     ASSERT(aim.roi.x <= cars[0].x && aim.roi.x + aim.roi.w >= cars[0].x + cars[0].w);
@@ -348,6 +349,22 @@ TEST a_keyframe_reads_the_vehicles_the_looks_found(void)
     PASS();
 }
 
+TEST only_a_sure_wide_new_car_asks_for_its_keyframe_ahead(void)
+{
+    /* PW / 20 = 128 px is the least a vehicle is read at */
+    LprChan *c = lpr_chan_new(PW, PH);
+    ASSERT(c);
+    const DetectBox weak = { 1000, 600, 640, 480, ACLASS_VEHICLE, 0.3f },
+                    narrow = { 100, 700, 100, 80, ACLASS_VEHICLE, 0.9f },
+                    person = { 1800, 200, 300, 600, ACLASS_HUMAN, 0.9f };
+    ASSERT_EQ(LPR_TRACK_NONE, lpr_chan_track(c, &weak, 1, 1000));
+    ASSERT_EQ(LPR_TRACK_NONE, lpr_chan_track(c, &narrow, 1, 1250));
+    ASSERT_EQ(LPR_TRACK_NONE, lpr_chan_track(c, &person, 1, 1500));
+    ASSERT_EQ(LPR_TRACK_NONE, lpr_chan_track(c, NULL, 0, 1750));
+    lpr_chan_free(c);
+    PASS();
+}
+
 TEST a_keyframe_after_the_look_sees_the_car_further_on(void)
 {
     /* the same car driving right at about 600 px/s, looked at four times a
@@ -377,6 +394,7 @@ static void lpr_run_suite(void)
     RUN_TEST(a_sub_stream_box_maps_to_the_main_streams_pixels);
     RUN_TEST(a_box_moves_on_at_its_tracks_speed);
     RUN_TEST(a_keyframe_reads_the_vehicles_the_looks_found);
+    RUN_TEST(only_a_sure_wide_new_car_asks_for_its_keyframe_ahead);
     RUN_TEST(a_keyframe_after_the_look_sees_the_car_further_on);
     RUN_TEST(a_set_missing_a_file_is_no_model);
     RUN_TEST(a_car_is_tracked_aimed_at_and_its_plate_handed_out);

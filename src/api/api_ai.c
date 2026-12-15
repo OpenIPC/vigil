@@ -524,6 +524,7 @@ static int h_recorder(struct mg_connection *conn)
             if (c->plates) {
                 cJSON_AddNumberToObject(e, "plate_keys", c->keys_read);
                 cJSON_AddNumberToObject(e, "plate_keys_missed", c->keys_missed);
+                cJSON_AddNumberToObject(e, "plate_keys_unused", c->keys_unused);
                 cJSON_AddNumberToObject(e, "plate_key_wait_ms", c->key_wait_ms);
             }
         }

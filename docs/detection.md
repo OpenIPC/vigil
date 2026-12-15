@@ -182,7 +182,7 @@ The generic platform's `hal_detect_fake.c` pretends to have one when
 |---|---|---|---|---|
 | Novatek NA51103 (NT98331, NT98332) | CNN (+ NUE2 for the picture) | OpenIPC/nvtnpu-models `yolov8n.nvtm`, 640x384, 8 classes | 15.4 ms (CNN), 0.53 ms (NUE2) | NT98332: people found on two cameras, events and rules |
 | | | faces: `yunet-160x160.nvtm`, 160x160, on each person's top | 1.6 ms (CNN) a person | NT98332: the reference decode's faces on nvtnpu-models' crops, the stage on live cameras |
-| Novatek NA51103: plates | CNN (the vehicle cropped on a videoproc from a main-stream keyframe) | OpenIPC/nvtnpu-models `lpr-spotter-v13b`, `lpr-world-v2` (STN, recognizer) | 193-233 ms a read on a car filling a 4K picture, the crop of a 3510x2160 window included (NT98566: 6 ms spotter, 0.1 ms STN, 10.6 ms recognizer) | NT98332: a known plate read end to end from a requested 4K keyframe, injected over the camera's picture ([novatek.md](platforms/novatek.md#plates)); no live car yet |
+| Novatek NA51103: plates | CNN (the vehicle cropped on a videoproc from a main-stream keyframe) | OpenIPC/nvtnpu-models `lpr-spotter-v13b`, `lpr-world-v2` (STN, recognizer) | 193-233 ms a read on a car filling a 4K picture, the crop of a 3510x2160 window included (NT98566: 6 ms spotter, 0.1 ms STN, 10.6 ms recognizer) | NT98332: a known plate read end to end, the car found on the sub-stream and read from a requested 4K keyframe, injected over the camera's pictures, in 0.41-0.69 s; two 4K plate cameras at once ([novatek.md](platforms/novatek.md#plates)); no live car yet |
 | Novatek NA51068 (NT98321, NT98323) | CNN (+ NUE2 for the picture) | the same `yolov8n.nvtm` | 33 ms a look on a busy DVR: CNN 22 ms (15.9 ms idle), scaler 6, NUE2 1.2, decode 2.7 | NT98321: seven cameras looked at (an analog one, six network ones), people and cars reported as events on five of them, the analog one among them ([novatek.md](platforms/novatek.md#na51068-an-ahb8008r-lme-nvt)) |
 | | | faces: the same `yunet-160x160.nvtm` | 10.8-11.6 ms a look's face stage | NT98321: the stage on live cameras, face events and `rec_face`'s rule on two (not checked against the pictures) |
 
@@ -212,7 +212,16 @@ given plates by itself.
   through a keyframes-only tap and decoded alone: a keyframe needs no other
   picture. A camera that does not answer gives its next keyframe of the GOP;
   a wait is given up after 4 s and started again by the next look that
-  still has a vehicle due. The vehicles' boxes of the last look, moved on
+  still has a vehicle due.
+- **Asked for ahead:** a vehicle's track is confirmed on its second look,
+  and only then is it due. So the look that first sees a vehicle (a sure
+  box, wide enough to read, no track yet) already asks for the keyframe,
+  which is kept until the look that has the vehicle due and read then; a
+  camera answers in some 200 ms, about a look's interval, so the read no
+  longer waits for the keyframe after the vehicle is due. One asked for
+  ahead and not read within 1 s (the box never made a track) is dropped,
+  and no keyframe is asked for ahead for 10 s after that: an IDR the
+  camera sends for nothing costs its recording some bitrate. The vehicles' boxes of the last look, moved on
   to the keyframe's time at their tracks' speed, choose where to read: the
   least read first, up to two vehicles a keyframe. The platform crops each
   from that full-resolution picture, with room around it, to 832x512 (the
@@ -229,7 +238,8 @@ given plates by itself.
   first keyframe and given back 3 s after the last, so its picture's
   memory (14 MB at 3840x2160) is held only while plates are being read.
   `GET /api/v1/ai/recorder` counts each camera's keyframes read, waits
-  given up and the wait for one (`plate_keys`, `plate_keys_missed`,
+  given up, those asked for ahead and never read, and the wait for one
+  (`plate_keys`, `plate_keys_missed`, `plate_keys_unused`,
   `plate_key_wait_ms`).
 - **A camera without a sub-stream** is looked at on its main stream, and
   its looks read the plates in their own pictures (a decoder at the main

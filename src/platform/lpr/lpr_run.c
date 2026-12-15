@@ -211,8 +211,10 @@ static void unconfirmed(LprChan *c, const LprUnconfirmed *u, uint64_t now_ms)
 }
 
 /* A look's vehicles tracked into c->objects: the votes are a vehicle's, by
- * its id. And the decisions of vehicles that left. */
-static void track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
+ * its id. And the decisions of vehicles that left. Returns how many of them
+ * are new: a sure box, wide enough to be read, whose track is not
+ * confirmed yet (it has an id, and can be due, from the next look). */
+static int track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
 {
     LprUnconfirmed u;
     while (lpr_vote_take_unconfirmed(&c->sched.vote, now_ms, &u)) unconfirmed(c, &u, now_ms);
@@ -228,6 +230,9 @@ static void track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
                                 (u8)(v[i].score * 100 + 0.5f)))
             c->objects.rect[c->objects.count - 1].id = ids[i];
     c->objects_ms = now_ms;
+    int fresh = 0;
+    for (int i = 0; i < nv; i++) fresh += !ids[i] && v[i].score >= LPR_TRACK_SURE && v[i].w >= c->sched.min_w;
+    return fresh;
 }
 
 bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, LprAim *aim)
@@ -238,10 +243,11 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
     return lpr_schedule(&c->sched, &c->objects, NULL, c->w, c->h, now_ms, aim);
 }
 
-bool lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
+int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
 {
-    track(c, boxes, n, now_ms);
-    return lpr_schedule_due(&c->sched, &c->objects, NULL, c->w, c->h, now_ms);
+    const int fresh = track(c, boxes, n, now_ms);
+    if (lpr_schedule_due(&c->sched, &c->objects, NULL, c->w, c->h, now_ms)) return LPR_TRACK_DUE;
+    return fresh ? LPR_TRACK_SOON : LPR_TRACK_NONE;
 }
 
 LprRect lpr_box_at(LprRect box, float vx, float vy, int64_t dt_ms, int w, int h)

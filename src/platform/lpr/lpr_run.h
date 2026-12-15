@@ -103,12 +103,17 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
  * picture (the sub-stream), and the picture to read comes later (its main
  * stream's next keyframe). After each look, lpr_chan_track: the vehicles
  * tracked as lpr_chan_aim does (boxes in the reading picture's pixels,
- * lpr_box_scale), true when one is due a read, so a keyframe is worth
- * asking for. With the keyframe, lpr_chan_aim_at for each vehicle to read
- * in it (up to LPR_KEY_READS a keyframe), then lpr_chan_read as usual. */
+ * lpr_box_scale); LPR_TRACK_DUE when one is due a read, so the keyframe
+ * is to be read; LPR_TRACK_SOON when none is but a vehicle only just seen
+ * (a sure box at least min_w wide, its track not confirmed: due from the
+ * next look) will be, so a keyframe is worth asking for now. With the
+ * keyframe, lpr_chan_aim_at for each vehicle to read in it (up to
+ * LPR_KEY_READS a keyframe), then lpr_chan_read as usual. */
 #define LPR_KEY_READS    2
 #define LPR_AHEAD_MAX_MS 1000       /* a track's box moved on by its speed this far in time, at most */
-bool lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
+#define LPR_TRACK_SURE   0.5f       /* a box this sure starts a track (track.h's default high) */
+enum { LPR_TRACK_NONE = 0, LPR_TRACK_SOON = 1, LPR_TRACK_DUE = 2 };
+int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
 /* The next vehicle to read in the keyframe that came at `at_ms` (the same
  * clock as the looks'): the last look's boxes moved on (or back) to that
  * time at their tracks' speed (lpr_box_at), the vehicles already aimed at
