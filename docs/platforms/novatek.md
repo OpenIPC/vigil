@@ -8,7 +8,7 @@
 | HDAL | the open libhdal built with `CHIPARCH=na51068` ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`), on the open kernel modules; or the NT9832x SDK's static `libhdal.a` (+ `libvos.a`) | the open libhdal (`CHIPARCH=na51103`), on the open kernel modules |
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
-| UI format | ARGB8888, per-pixel alpha | ARGB8888, per-pixel alpha |
+| UI format | ARGB1555, 1-bit per-pixel alpha (LVGL draws ARGB8888) | ARGB1555, 1-bit per-pixel alpha (LVGL draws ARGB8888) |
 | Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console, the analog inputs' live view) and on an NT98321 board (AHB8008R-LME-NVT: the analog inputs, each at its own camera's format) | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 As many channels as the recorder has (NA51103: all of them; NA51068: 32,
@@ -22,8 +22,8 @@ scaler writes the picture into the tile's rectangle of the display's video
 plane (plane 0, YUV 4:2:0), fitted at the camera's display aspect ratio,
 stretched over it, or covering it (`display.video_aspect`); the display
 shows that window. The UI is the GUI plane above it (plane 1, `/dev/fb1`,
-ARGB8888): tiles are pixels of alpha 0. Where no picture is, the video
-plane is painted black.
+ARGB1555, [below](#the-ui-plane-at-16-bits-a-pixel)): tiles are pixels of
+alpha 0. Where no picture is, the video plane is painted black.
 
 At start vigild does what a board's own application does first: it lays
 the memory pools out in the HDAL memory the kernel was given (asked of
@@ -56,7 +56,7 @@ UI's coordinates; on a screen of another shape (1024x768) the UI is
 stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
-input scaler widened the ARGB8888 plane but did
+input scaler widened the plane (then ARGB8888) but did
 not heighten it (an NT98332 at 1920x1080). The scale (`nvt_ui_scale.c`)
 takes each pixel's source position from tables made once per geometry:
 a full 1280x720 to 1920x1080 frame takes 105 ms of an NT98321's CPU
@@ -72,6 +72,54 @@ NT98321 left a recording's 2592x1944 main stream black in a 3x3 tile of
 a 1280x720 screen ("scaling 2592x1944 to 432x240 is over 8x"). The
 scaler is given the picture's middle instead, 8 times the window at
 most, its edges cut.
+
+### The UI plane at 16 bits a pixel
+
+The full-screen GUI plane is the display's largest read from the DDR: in
+ARGB8888 about 500 MB/s at 1080p60, against about 190 MB/s for the 4:2:0
+video plane. Where the DDR is busy LCD310's line buffer runs dry and the
+screen tears or VGA monitors lose sync: on an NT98332 at low DDR priority
+with the CPU copying memory, 394 to 621 of 3000 10 ms windows had an
+underrun with the plane in ARGB8888 and none with it at 16 bits a pixel.
+So the plane is ARGB1555 (`NVT_UI_BPP` 16, `nvt_hal.h`): half the
+reads, half its pool (`DISP0_FB_POOL` 4080 KiB: 4 MiB more of the HDAL
+memory for what is laid out from what is left, detection and the TV
+output), half the bytes a flush writes. LCD310 reads RGB565,
+ARGB1555, RGB888, ARGB8888 and palettes, so ARGB1555 is its only 16-bit
+format with per-pixel alpha; there is no ARGB4444.
+
+LVGL still draws ARGB8888 (its NEON blends, the Console's pictures from
+its flushes); the scale into the plane makes each pixel as it writes it
+(`nvt_px_1555`). The colour is dithered to 5 bits a channel with a 4x4
+ordered pattern: rounded, the menus' dark vertical gradient came out as
+eight bands, some tinted where one channel stepped before another; the
+pattern averages to the 8-bit colour, and black, white and the colours 5
+bits hold exactly stay plain. The plane has one alpha bit, set to 0 and 255 (the driver's
+`SET_ALPHA_ARGB1555`), so a pixel is the UI or the video, cut at half
+alpha. Opaque UI (the menus, the chips and names over the tiles,
+`ui_theme.h`) is unchanged but for the dither; where the scale mixes
+the UI with a tile's hole the edge is cut straight; what is translucent
+over a tile (the signal badge at 90 %, the reorder view's labels at 60
+and 70 %) comes out opaque. The 20 to 40 % fills (detection zones, list
+rows, graphs) are on the UI's own panels or pictures, blended by LVGL
+before the cut. An ordered dither of the alpha is not used
+either: it would punch holes into those badges and labels.
+
+`-DNVT_UI_BPP=32` builds the ARGB8888 plane as before; hal_ui_nvtfb.c
+draws whichever format the driver reports for `/dev/fb1`. The planes'
+memory is the first vigild's of a boot (above): a 32-bit vigild started
+after a 16-bit one finds the plane too small and has no UI until a
+reboot; the other way round works.
+
+On an NT98321 (AHB8008R-LME-NVT, 1080p60 over HDMI and VGA, 10 network
+cameras in a 4x4 split, the DDR 55 to 80 % busy in these samples) the LCD's DMA channel
+read 359 MB/s instead of 566 (the arbiter's monitor on channel 10, 10 s
+samples); vigild's CPU and memory were the same. Its LCD310 underruns did
+not change: 11-minute runs of the underrun bit polled every 20 ms had it
+in 210 and 364 polls with the plane in ARGB8888, 227, 300 and 267
+in ARGB1555, in each case isolated 20-40 ms events every 4 to 6 s. The
+plane's bandwidth is not what starves this chip's display; a plane
+narrowed to 1280 pixels had not changed them either.
 
 **The display's frames.** The video plane is not one buffer: vpd turns
 through several frames of the plane's size, every frame-sized slot of
