@@ -719,6 +719,7 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | CivetWeb master + up to 8 workers (started on demand) | CivetWeb's own (`civetweb-master`, `civetweb-worker`) | HTTP requests and WebSocket sessions (`src/api`) |
 | API pusher | `api-push` | gathers status, events and configuration changes for the WebSocket clients |
 | API writers (6) | `api-ws` | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| listen-in writers | `api-listen` | one per browser hearing a camera: its sound's queue to the socket (`src/api/api_listen.c`) |
 | web interface: CivetWeb master + up to 20 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
 | live view writers (up to 8) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |

@@ -160,7 +160,7 @@ static void on_audio(void *user, const vg_audio_t *a)
  * nothing that would make CivetWeb notice. */
 static void *writer(void *arg)
 {
-    vg_thread_name("api-ws");
+    vg_thread_name("api-listen");
     lws_t *w = arg;
     long long checked = mono_ms();
     int told_none = 0, closing = 0;
