@@ -117,7 +117,7 @@ int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
 /* The next vehicle to read in the keyframe that came at `at_ms` (the same
  * clock as the looks'): the last look's boxes moved on (or back) to that
  * time at their tracks' speed (lpr_box_at), the vehicles already aimed at
- * in it left out. True with one, its aim filled. */
+ * in it, and those first seen after it, left out. True with one, its aim filled. */
 bool lpr_chan_aim_at(LprChan *c, uint64_t at_ms, LprAim *aim);
 /* `box` moved by (vx, vy) pixels a second over `dt_ms` (at most
  * LPR_AHEAD_MAX_MS either way), kept whole in a w x h picture. */

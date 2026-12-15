@@ -22,6 +22,12 @@ int recdet_key_look(recdet_key_t *k, int want, long long now_ms)
 int recdet_key_came(recdet_key_t *k, long long now_ms)
 {
     if (!k->waiting) return 0;
+    if (now_ms - k->asked_ms >= RECDET_KEY_WAIT_MS) {
+        /* after the wait's end, its tick not run yet: missed, as late */
+        k->waiting = 0;
+        ++k->missed;
+        return 0;
+    }
     k->waiting = 0;
     k->held = 1;
     k->held_ms = now_ms;
@@ -48,8 +54,10 @@ int recdet_key_tick(recdet_key_t *k, long long now_ms)
          * that never came due (a box the tracks never confirmed), the next
          * ask ahead waits; asked for one due that left, it does not. */
         k->held = 0;
-        if (k->early) k->soon_ms = now_ms + RECDET_KEY_SOON_BACKOFF_MS;
-        ++k->unused;
+        if (k->early) {
+            k->soon_ms = now_ms + RECDET_KEY_SOON_BACKOFF_MS;
+            ++k->unused;
+        }
         return RECDET_KEY_DROP;
     }
     if (!k->waiting || now_ms - k->asked_ms < RECDET_KEY_WAIT_MS) return RECDET_KEY_NONE;

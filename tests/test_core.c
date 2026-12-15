@@ -2975,6 +2975,13 @@ static void test_recdet_key(void)
     CHECK(recdet_key_tick(&k, 2300 + RECDET_KEY_WAIT_MS) == RECDET_KEY_GIVEN_UP && !k.waiting && k.missed == 1,
           "key: none came in %d ms: given up", RECDET_KEY_WAIT_MS);
     CHECK(recdet_key_came(&k, 2300 + RECDET_KEY_WAIT_MS + 10) == 0, "key: one after the wait ended is not taken");
+    {
+        recdet_key_t l;
+        memset(&l, 0, sizeof l);
+        recdet_key_look(&l, DUE, 1000);
+        CHECK(recdet_key_came(&l, 1000 + RECDET_KEY_WAIT_MS) == 0 && !l.waiting && l.missed == 1,
+              "key: one that comes after the wait's end, before its tick: missed, not taken");
+    }
     long long t = 2300 + RECDET_KEY_WAIT_MS + 20;
     CHECK(recdet_key_look(&k, DUE, t) == RECDET_KEY_ASK, "key: a miss: the next look with a vehicle due waits again");
     CHECK(recdet_key_came(&k, t + 40) == 1 && recdet_key_take(&k, t + 40) == 1, "key: read");
@@ -3017,8 +3024,8 @@ static void test_recdet_key(void)
     CHECK(recdet_key_look(&k, DUE, t) == RECDET_KEY_ASK && recdet_key_came(&k, t + 100) == 1, "key: asked, came");
     CHECK(recdet_key_look(&k, 0, t + 150) == RECDET_KEY_NONE && recdet_key_take(&k, t + 150) == 0,
           "key: the car gone: not read");
-    CHECK(recdet_key_tick(&k, t + 100 + RECDET_KEY_HOLD_MS) == RECDET_KEY_DROP && k.unused == unused + 1,
-          "key: dropped unread");
+    CHECK(recdet_key_tick(&k, t + 100 + RECDET_KEY_HOLD_MS) == RECDET_KEY_DROP && k.unused == unused,
+          "key: dropped unread, not counted as asked for ahead");
     CHECK(recdet_key_look(&k, SOON, t + 100 + RECDET_KEY_HOLD_MS) == RECDET_KEY_ASK,
           "key: a car due that left holds no ask ahead back");
     recdet_key_failed(&k, t + 300);

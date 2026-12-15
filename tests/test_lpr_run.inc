@@ -349,6 +349,28 @@ TEST a_keyframe_reads_the_vehicles_the_looks_found(void)
     PASS();
 }
 
+TEST a_car_that_came_after_the_keyframe_is_not_read_in_it(void)
+{
+    /* a keyframe kept from 1000 (asked for ahead); a second car comes at
+     * 1100: the keyframe has only the first */
+    LprChan *c = lpr_chan_new(PW, PH);
+    ASSERT(c);
+    const DetectBox cars[2] = { { 1000, 600, 640, 480, ACLASS_VEHICLE, 0.8f },
+                                { 100, 700, 800, 600, ACLASS_VEHICLE, 0.8f } };
+    lpr_chan_track(c, cars, 1, 900);
+    lpr_chan_track(c, cars, 2, 1100);
+    lpr_chan_track(c, cars, 2, 1350);
+    LprAim a1, a2;
+    ASSERT(lpr_chan_aim_at(c, 1000, &a1));
+    ASSERT(a1.vehicle.x > 500);
+    ASSERT_FALSE(lpr_chan_aim_at(c, 1000, &a2));
+    /* a keyframe after it came has both */
+    ASSERT(lpr_chan_aim_at(c, 1400, &a1));
+    ASSERT(lpr_chan_aim_at(c, 1400, &a2));
+    lpr_chan_free(c);
+    PASS();
+}
+
 TEST only_a_sure_wide_new_car_asks_for_its_keyframe_ahead(void)
 {
     /* PW / 20 = 128 px is the least a vehicle is read at */
@@ -395,6 +417,7 @@ static void lpr_run_suite(void)
     RUN_TEST(a_box_moves_on_at_its_tracks_speed);
     RUN_TEST(a_keyframe_reads_the_vehicles_the_looks_found);
     RUN_TEST(only_a_sure_wide_new_car_asks_for_its_keyframe_ahead);
+    RUN_TEST(a_car_that_came_after_the_keyframe_is_not_read_in_it);
     RUN_TEST(a_keyframe_after_the_look_sees_the_car_further_on);
     RUN_TEST(a_set_missing_a_file_is_no_model);
     RUN_TEST(a_car_is_tracked_aimed_at_and_its_plate_handed_out);

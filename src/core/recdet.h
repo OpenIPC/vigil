@@ -144,7 +144,7 @@ typedef struct {
     long long soon_ms;              /* no wait ahead of a vehicle's read starts before this */
     long long read_ms;              /* the last one read (0: none) */
     unsigned  asked, came, read;    /* waits started, keyframes taken, read */
-    unsigned  missed, unused;       /* waits given up, keyframes taken and never read */
+    unsigned  missed, unused;       /* waits given up, keyframes asked for ahead and never read */
     unsigned long long wait_ms;     /* the taken ones' waits, summed */
 } recdet_key_t;
 int  recdet_key_look(recdet_key_t *k, int want, long long now_ms);

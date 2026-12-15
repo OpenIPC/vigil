@@ -1184,14 +1184,16 @@ static struct {
 } g_pd = { .path_no = -1, .bs_blk = HD_COMMON_MEM_VB_INVALID_BLK, .pic_blk = HD_COMMON_MEM_VB_INVALID_BLK };
 
 /* What the detection channels leave for the keyframes' decoder while a
- * camera is read for plates and it is not open (open, its blocks are in
- * g_chan_used): its room, which the channels opening or growing first
- * would otherwise take, as the cars come later. Under g_dlock. */
+ * camera is read for plates from keyframes: its room, less what it holds
+ * open (in g_chan_used), which the channels opening or growing first would
+ * otherwise take, as the cars come later; a larger camera's keyframe opens
+ * it again in that room. Under g_dlock. */
 static unsigned long long pd_held_back(void)
 {
-    if (g_pd.open || !lpr_room()) return 0;
+    if (!lpr_room()) return 0;
+    const unsigned long long all = (unsigned long long)LPR_KEY_KB << 10;
     for (int ch = 0; ch < DET_CH; ++ch)
-        if (g_d[ch].pf_w) return (unsigned long long)LPR_KEY_KB << 10;
+        if (g_d[ch].pf_w) return g_pd.open ? (g_pd.budget < all ? all - g_pd.budget : 0) : all;
     return 0;
 }
 

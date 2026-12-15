@@ -293,13 +293,18 @@ bool lpr_chan_aim_at(LprChan *c, uint64_t at_ms, LprAim *aim)
         bool done = false;
         for (int k = 0; k < c->key_n; k++) done |= r.id && c->key_read[k] == r.id;
         if (done) continue;
+        bool later = false;
         for (int k = 0; k < nt; k++)
             if (r.id && tr[k].id == r.id) {
+                /* first seen after the picture was taken (one kept until a
+                 * vehicle was due): not in it */
+                later = tr[k].first_ms > (int64_t)at_ms;
                 const LprRect b = lpr_box_at((LprRect){ r.x, r.y, r.w, r.h }, tr[k].vx, tr[k].vy, dt, c->w, c->h);
                 r.x = b.x;
                 r.y = b.y;
                 break;
             }
+        if (later) continue;
         o.rect[o.count++] = r;
     }
     o.active = o.count > 0;
