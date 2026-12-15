@@ -7,8 +7,14 @@
 void detgate_defaults(detgate_params_t *p)
 {
     memset(p, 0, sizeof *p);
-    p->force_ms = 1500;
-    p->force_frames = 5;
+    /* a forced cycle sees what stands still or what an alarm missed; on an
+     * NT98321's two cameras (211 cycles of five pictures) the 2nd to 5th
+     * found something where the 1st had found nothing in 9 (4 %), each
+     * picture finding about as often as the 1st: they repeat one still view.
+     * Two a cycle (the 2nd covers a miss on one picture) every 3 s took the
+     * engine from 4.7 % to 3.5 % against five, 15.7 % with no gate */
+    p->force_ms = 3000;
+    p->force_frames = 2;
     /* an XM camera's VideoMotion came as pulses, its stop 0.1-0.4 s after
      * its start (an NT98332's cameras over an hour and a half): the alarm
      * says something happened, not how long; 3 s covers what is still in

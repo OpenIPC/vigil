@@ -314,7 +314,7 @@ endif()
 # ---- motion: the gate before a detection look (src/platform/motion/mgate.h)
 # Plain C, no SDK: built on every platform, so the host tests check it; a
 # platform with an engine links it.
-add_library(vigil_motion STATIC src/platform/motion/mgate.c)
+add_library(vigil_motion STATIC src/platform/motion/mgate.c src/platform/motion/mblock.c)
 target_include_directories(vigil_motion PUBLIC src/platform/motion)
 target_link_libraries(vigil_motion PUBLIC m)
 

@@ -4,13 +4,16 @@
  * is still once learned, something moving moves, what stops is learned
  * into the background, a scene that got noisier for good stops being
  * "moving"; and what a picture costs the CPU here, read whole and
- * sparsely. The gate's cycles and alarms: test_detgate.c. */
+ * sparsely. A hardware motion map's habitual blocks (mblock.h): a clock
+ * in the picture stops counting, something walking past still moves.
+ * The gate's cycles and alarms: test_detgate.c. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "mblock.h"
 #include "mgate.h"
 
 static int g_fail, g_checks;
@@ -131,8 +134,57 @@ static void test_cost(void)
     }
 }
 
+/* A 640x384 map of the DEI's (12 rows of 3 blocks): a camera's clock in
+ * block (2, 0) changes once a second, every 4th picture, as an NT98321's
+ * did; something walks down the middle column now and then. */
+static void test_blocks(void)
+{
+    static mblock_t b;
+    mblock_init(&b, NULL);
+    uint32_t map[MBLOCK_ROWS];
+    int clock_moved = 0, early = 0, late = 0;
+    for (int i = 0; i < 240 * 3; ++i) {
+        memset(map, 0, sizeof map);
+        if (i % 4 == 0) map[2] |= 1u;
+        int n = mblock_picture(&b, map, 12, 3);
+        if (i % 4 == 0) {
+            clock_moved += mblock_moved(&b, n);
+            if (i < 120) early += mblock_moved(&b, n);
+            if (i >= 480) late += mblock_moved(&b, n);
+        }
+        CHECK(i % 4 == 0 || !mblock_moved(&b, n), "a still picture: still (%d)", i);
+    }
+    CHECK(early >= 25, "the clock counts at first: nothing learned (%d of 30)", early);
+    CHECK(late == 0, "the clock learned as habitual: it no longer counts (%d of the last 60)", late);
+    CHECK(b.habitual == 1, "one block habitual (%d)", b.habitual);
+    (void)clock_moved;
+    /* someone walks down the middle column: each picture moves */
+    int walk = 0;
+    for (int i = 0; i < 24; ++i) {
+        memset(map, 0, sizeof map);
+        if (i % 4 == 0) map[2] |= 1u;
+        map[i / 2] |= 2u;
+        walk += mblock_moved(&b, mblock_picture(&b, map, 12, 3));
+    }
+    CHECK(walk == 24, "something walking past moves every picture (%d of 24)", walk);
+    /* through the clock's block alone, beside it: still seen in the next */
+    memset(map, 0, sizeof map);
+    map[2] = 1u;
+    map[3] = 1u;
+    CHECK(mblock_moved(&b, mblock_picture(&b, map, 12, 3)), "the clock's block and the one below: moved");
+    /* the clock stops (the camera's OSD switched off): the block counts again */
+    memset(map, 0, sizeof map);
+    for (int i = 0; i < 600; ++i) mblock_picture(&b, map, 12, 3);
+    map[2] = 1u;
+    CHECK(mblock_moved(&b, mblock_picture(&b, map, 12, 3)), "a block quiet for long counts again");
+    /* another shape: nothing learned */
+    map[0] = 1u;
+    CHECK(mblock_picture(&b, map, 23, 6) == 2 && b.habitual == 0, "another shape starts afresh");
+}
+
 int main(void)
 {
+    test_blocks();
     test_still_and_moving();
     test_noise_drift();
     test_params();

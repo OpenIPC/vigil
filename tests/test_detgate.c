@@ -74,8 +74,8 @@ static void test_ungated(void)
     CHECK(detgate_by(&g, t) == DETGATE_BY_MOTION, "the measure found later is used");
 }
 
-/* The platform's measure: still pictures skipped, a forced cycle of 5
- * every 1.5 s, never longer without a look; moving pictures looked at. */
+/* The platform's measure: still pictures skipped, a forced cycle of 2
+ * every 3 s, never longer without a look; moving pictures looked at. */
 static void test_measure_and_forced(void)
 {
     detgate_t g;
@@ -84,12 +84,13 @@ static void test_measure_and_forced(void)
     int64_t t = 1000;
     run(&g, &pl, 20, &t);
     int looked = run(&g, &pl, 120, &t);
-    CHECK(looked >= 30 && looked <= 75, "a still scene: forced cycles look at %d of 120", looked);
+    /* at 4 a second: 2 looks in 13 pictures (the cycle's, then 3 s) */
+    CHECK(looked >= 16 && looked <= 22, "a still scene: forced cycles look at %d of 120", looked);
     CHECK(pl.measures == 140, "every picture measured, forced ones too (%d)", pl.measures);
     int64_t last = g.last_look_ms;
     for (int i = 0; i < 40; ++i, t += 250)
         if (picture(&g, &pl, t)) {
-            CHECK(t - last <= 1500 + 250, "a look at most force_ms after the last (%lld ms)", (long long)(t - last));
+            CHECK(t - last <= g.p.force_ms + 250, "a look at most force_ms after the last (%lld ms)", (long long)(t - last));
             last = t;
         }
     pl.moving = 1;
@@ -106,13 +107,14 @@ static void test_cycle_ends(void)
     int64_t t = 1000;
     run(&g, &pl, 20, &t);
     g.force_left = 0;
-    t += 2000;                          /* stale: the next picture starts a cycle */
+    t += g.p.force_ms + 500;            /* stale: the next picture starts a cycle */
     pl.moving = 1;
-    run(&g, &pl, 3, &t);
-    CHECK(g.force_left == g.p.force_frames - 3, "moving looks count toward the cycle (%d left)", g.force_left);
+    run(&g, &pl, 1, &t);
+    CHECK(g.force_left == g.p.force_frames - 1, "a moving look counts toward the cycle (%d left)", g.force_left);
     pl.moving = 0;
     int still = run(&g, &pl, 4, &t);
-    CHECK(still == 2 && g.force_left == 0, "the cycle's last two, then done (%d looked, %d left)", still, g.force_left);
+    CHECK(still == g.p.force_frames - 1 && g.force_left == 0, "the cycle's rest, then done (%d looked, %d left)", still,
+          g.force_left);
 }
 
 /* Something new or moved keeps the looks going; the same box (a parked
@@ -166,7 +168,7 @@ static void test_alarms(void)
     int tail = run(&g, &pl, 12, &t);    /* 3 s after the end */
     CHECK(tail == 12, "the tail: 3 s after the end looked at (%d of 12)", tail);
     int quiet = run(&g, &pl, 120, &t);
-    CHECK(quiet >= 30 && quiet <= 75, "quiet: the forced cycles only (%d of 120)", quiet);
+    CHECK(quiet >= 16 && quiet <= 22, "quiet: the forced cycles only (%d of 120)", quiet);
     CHECK(pl.measures == m0, "the measure not asked while alarms decide (%d)", pl.measures - m0);
     /* a smart event counts as much as motion */
     detgate_alarm(&g, CH_EV_HUMAN, t);

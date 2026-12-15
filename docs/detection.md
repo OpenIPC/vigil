@@ -189,18 +189,24 @@ something moves, for each camera, in this order:
    anything is asked of the platform.
 2. **The platform's motion measure** on the picture already scaled for the
    network, against the camera's last picture measured: on the Novatek
-   NA51103 the DEI engine (its deinterlacer, idle on an NVR; under a
-   millisecond of its own time and microseconds of the CPU a picture, see
-   [novatek.md](platforms/novatek.md)); elsewhere the CPU
+   NA51103 and NA51068 the DEI engine (their deinterlacer, idle on an NVR
+   and on a DVR's network cameras; under a millisecond a picture and
+   microseconds of the CPU, see [novatek.md](platforms/novatek.md)), a
+   block of its map that moves much of the time (a clock in the picture,
+   a blinking light) learned as the scene's and not counted
+   (`src/platform/motion/mblock.h`); elsewhere the CPU
    (`src/platform/motion/mgate.h`), where that costs under a third of a
    look. A still picture is skipped.
 3. **Neither:** every picture is looked at.
 
 Whatever says so:
 
-- **a forced cycle:** when the last look is 1.5 s old, the next 5 pictures
+- **a forced cycle:** when the last look is 3 s old, the next 2 pictures
   are looked at whatever their motion, so a person standing still, or a
-  camera whose alarm was missed, is seen again;
+  camera whose alarm was missed, is seen again. On an NT98321 five
+  pictures a cycle found little more than two: of 211 cycles, the 2nd to
+  5th found something where the 1st had found nothing in 9 (4 %), the
+  later pictures repeating the first's still view;
 - **activity:** a look that finds something new or moved (a box overlapping
   none of the last look's by half) keeps the cycle going. A parked car,
   found in the same place each time, is not activity.

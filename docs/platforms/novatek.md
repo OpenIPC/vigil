@@ -502,12 +502,21 @@ Without either, Recorder events says there is no engine.
 **The motion measure:** for the gate before a look
 ([detection.md](../detection.md#the-motion-gate)), the scaled picture's luma
 goes to the DEI engine through opennovatek's `open_dei_motion.ko`
-(`/dev/dei_motion`, on `open_kdrv_dei.ko`): handed over as a packed 4:2:2
-picture of half the width (the engine takes nothing else; luma is all motion
-needs), its temporal noise reduction compares it with the camera's last
-picture as the engine denoised it, kept by the module, and says which
-blocks of 32 lines by 200 or 256 pixels moved (36 at 640x384). One moved
-block is motion. Measured on an NT98332 (NBD80N36RA-KL-V3):
+(`/dev/dei_motion`; on NA51103 over `open_kdrv_dei.ko`, on NA51068 over
+`open_dei321_drv.ko`, the same device and calls): handed over as a packed
+4:2:2 picture of half the width (the engine takes nothing else; luma is
+all motion needs), its temporal noise reduction compares it with the
+camera's last picture as the engine denoised it and says which blocks of
+32 lines by 200 or 256 pixels moved (36 at 640x384). That reference (240
+KiB a camera) and the picture the engine writes beside it (one for all)
+come from the user pool, within detection's room: an NT98321's kernel,
+after a day, had no 256 KiB in one piece for the module to take. One
+moved block is motion, but for a block that moves in more than 15 % of a
+camera's pictures over about a minute (a clock in the picture, a blinking
+light), which no longer counts (`src/platform/motion/mblock.h`). When the
+DEI fails a camera (no room, no module), the CPU measures it for a
+minute, then the DEI is tried again. Measured on an NT98332
+(NBD80N36RA-KL-V3), with the forced cycles then of 5 pictures every 1.5 s:
 
 - 0.65-0.75 ms of the engine a picture, 0.8 ms from vigil's call to its
   answer;
@@ -520,6 +529,19 @@ block is motion. Measured on an NT98332 (NBD80N36RA-KL-V3):
   mapping, every 4th pixel each way: 4.3 ms a picture (every pixel, 39-44
   ms, more than the look it would save), the same 10 % load. It stops
   where a picture costs over a third of a look.
+
+On an NT98321 DVR (two network cameras at `normal`, the DEI otherwise
+idle: no analog input in use):
+
+- 0.87-0.91 ms a picture from the module's queueing of the job to its
+  end, on average (the worst in a minute 1.6-6 ms);
+- a still camera: no block in 234-241 of 240 pictures a minute; the other
+  had one block, always the same, moving in about a quarter of its
+  pictures, 50-81 more looks a minute until it was learned as habitual;
+- the engine (the CNN) busy 15.7 % with no gate (8 looks a second), 6.5 %
+  with the DEI's map as it is, 4.7 % with the habitual block left out,
+  3.5 % with forced cycles of 2 pictures every 3 s instead of 5 (1.8 looks
+  a second); vigild's CPU 55 % of a core before, 49 % after.
 
 `GET /api/v1/ai/recorder`'s `gate` says which measure ran and what a
 picture cost.

@@ -30,8 +30,8 @@
 #include <stdint.h>
 
 typedef struct {
-    int   force_ms;                 /* a look at least this often (1500) */
-    int   force_frames;             /* the pictures a forced cycle looks at (5) */
+    int   force_ms;                 /* a look at least this often (3000) */
+    int   force_frames;             /* the pictures a forced cycle looks at (2) */
     int   alarm_tail_ms;            /* looks go on this long after the camera's alarm ends (3000) */
     int   alarm_trust_ms;           /* its alarms count while its last report is this recent (600000) */
     float act_iou;                  /* a find overlapping none of the last look's finds this much is activity (0.5) */
