@@ -50,7 +50,9 @@ void dahua_ctl_hangup(dahua_ctl_t *c)
     c->fd = -1;
     c->session = 0;
     c->dhip = 0;
-    c->hdr_got = c->body_len = c->body_got = 0;
+    net_rx_reset(&c->rx);
+    c->body = NULL;
+    c->body_len = c->pending = 0;
     c->frag_len = c->frag_want = 0;
     cJSON_Delete(c->got_rpc);
     c->got_rpc = NULL;
@@ -63,10 +65,9 @@ void dahua_ctl_hangup(dahua_ctl_t *c)
 void dahua_ctl_close(dahua_ctl_t *c)
 {
     dahua_ctl_hangup(c);
-    free(c->body);
+    net_rx_free(&c->rx);
     free(c->frag);
-    c->body = c->frag = NULL;
-    c->body_cap = 0;
+    c->frag = NULL;
     memset(c->pass, 0, sizeof c->pass);
 }
 
@@ -123,47 +124,40 @@ void dahua_ctl_heartbeat(dahua_ctl_t *c)
 
 /* One step of reading a packet: 1 when a whole one is in hdr/body, 0
  * when nothing more is there (or the 1 s socket timeout ran out), -1
- * with `err` when the connection is gone. */
+ * with `err` when the connection is gone. Reads take all the socket
+ * holds (net_rx_t); the body stays in that buffer until the next call. */
 static int rx(dahua_ctl_t *c, int flags, char *err, size_t cap)
 {
+    if (c->pending) net_rx_take(&c->rx, c->pending);
+    c->pending = 0;
+    c->body = NULL;
+    c->body_len = 0;
     for (;;) {
-        if (c->hdr_got < DH_HDR_LEN) {
-            ssize_t r = recv(c->fd, c->hdr + c->hdr_got, DH_HDR_LEN - c->hdr_got, flags);
-            if (r == 0) { snprintf(err, cap, "connection closed"); return -1; }
-            if (r < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
-                snprintf(err, cap, "recv: %s", strerror(errno));
+        size_t need = DH_HDR_LEN;
+        if (net_rx_have(&c->rx) >= DH_HDR_LEN) {
+            const uint8_t *h = net_rx_data(&c->rx);
+            size_t len = dh_is_dhip(h) ? dh_get32(h + 16) : dh_get32(h + 4);
+            if (len > DH_PAYLOAD_MAX) {
+                snprintf(err, cap, "protocol error (a packet of %zu bytes)", len);
                 return -1;
             }
-            c->hdr_got += (size_t)r;
-            if (c->hdr_got < DH_HDR_LEN) continue;
-            c->body_len = dh_is_dhip(c->hdr) ? dh_get32(c->hdr + 16) : dh_get32(c->hdr + 4);
-            c->body_got = 0;
-            if (c->body_len > DH_PAYLOAD_MAX) {
-                snprintf(err, cap, "protocol error (a packet of %zu bytes)", c->body_len);
-                return -1;
-            }
-            if (c->body_len + 1 > c->body_cap) {
-                uint8_t *b = realloc(c->body, c->body_len + 1);
-                if (!b) { snprintf(err, cap, "out of memory"); return -1; }
-                c->body = b;
-                c->body_cap = c->body_len + 1;
+            need = DH_HDR_LEN + len;
+            if (net_rx_have(&c->rx) >= need) {
+                memcpy(c->hdr, h, DH_HDR_LEN);
+                c->body = h + DH_HDR_LEN;
+                c->body_len = len;
+                c->pending = need;
+                return 1;
             }
         }
-        if (c->body_got < c->body_len) {
-            ssize_t r = recv(c->fd, c->body + c->body_got, c->body_len - c->body_got, flags);
-            if (r == 0) { snprintf(err, cap, "connection closed"); return -1; }
-            if (r < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
-                snprintf(err, cap, "recv: %s", strerror(errno));
-                return -1;
-            }
-            c->body_got += (size_t)r;
-            if (c->body_got < c->body_len) continue;
+        ssize_t r = net_rx_fill(&c->rx, c->fd, need, flags);
+        if (r == 0) return 0;
+        if (r == -1) { snprintf(err, cap, "connection closed"); return -1; }
+        if (r == -3) { snprintf(err, cap, "out of memory"); return -1; }
+        if (r < 0) {
+            snprintf(err, cap, "recv: %s", strerror(errno));
+            return -1;
         }
-        c->hdr_got = 0;
-        if (c->body) c->body[c->body_len] = 0;
-        return 1;
     }
 }
 
@@ -280,7 +274,8 @@ static int next_packet(dahua_ctl_t *c, time_t deadline, char *err, size_t cap)
 /* DVRIP's login on c->port: the realm/random challenge [B][C]. */
 static int login_dvrip(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap)
 {
-    c->hdr_got = 0;
+    net_rx_reset(&c->rx);
+    c->pending = 0;
     c->dhip = 0;
     c->fd = net_connect(c->host, c->port, 3000, c->quit, err, cap);
     if (c->fd < 0) {
@@ -341,9 +336,46 @@ fail:
 int dahua_ctl_connect(dahua_ctl_t *c, char *err, size_t cap)
 {
     if (c->fd >= 0) return 0;
-    c->hdr_got = 0;
+    net_rx_reset(&c->rx);
+    c->pending = 0;
     c->fd = net_connect(c->host, c->port, 3000, c->quit, err, cap);
     return c->fd < 0 ? -1 : 0;
+}
+
+int dahua_ctl_ready(dahua_ctl_t *c)
+{
+    if (c->fd < 0) return 0;
+    size_t have = net_rx_have(&c->rx) - c->pending, need = DH_HDR_LEN;
+    if (have >= DH_HDR_LEN) {
+        const uint8_t *h = net_rx_data(&c->rx) + c->pending;
+        need += dh_is_dhip(h) ? dh_get32(h + 16) : dh_get32(h + 4);
+        if (have >= need) return 1;
+    }
+    return 0;
+}
+
+int dahua_ctl_wait(dahua_ctl_t *const *cs, int n, int wait_ms, int *due)
+{
+    struct pollfd p[DAHUA_WAIT_MAX];
+    int any = 0;
+    if (n > DAHUA_WAIT_MAX) n = DAHUA_WAIT_MAX;
+    for (int i = 0; i < n; ++i) {
+        const int live = cs[i] && cs[i]->fd >= 0;
+        p[i].fd = live ? cs[i]->fd : -1;
+        p[i].events = POLLIN;
+        p[i].revents = 0;
+        due[i] = live && dahua_ctl_ready(cs[i]);
+        any += due[i];
+    }
+    /* A packet already read (a call's wait read past its answer, or a
+     * pump stopped at its limit) makes no socket readable again: the
+     * poll must not sleep on it. */
+    if (poll(p, (nfds_t)n, any ? 0 : wait_ms) > 0)
+        for (int i = 0; i < n; ++i)
+            if (p[i].fd >= 0 && p[i].revents) due[i] = 1;
+    int k = 0;
+    for (int i = 0; i < n; ++i) k += due[i];
+    return k;
 }
 
 int dahua_ctl_recv(dahua_ctl_t *c, int dontwait, char *err, size_t cap)
@@ -477,7 +509,8 @@ cJSON *dahua_ctl_rpc(dahua_ctl_t *c, const char *method, const char *params, lon
 static int login_dhip(dahua_ctl_t *c, int port, int *auth, int *unreach, char *err, size_t cap)
 {
     char e2[96];
-    c->hdr_got = 0;
+    net_rx_reset(&c->rx);
+    c->pending = 0;
     c->fd = net_connect(c->host, port, 2000, c->quit, e2, sizeof e2);
     if (c->fd < 0) return -3;
     c->dhip = 1;
@@ -637,7 +670,8 @@ int dahua_ctl_pump(dahua_ctl_t *c, int wait_ms, char *err, size_t cap)
         snprintf(err, cap, "not connected");
         return -1;
     }
-    if (wait_ms > 0) {
+    /* Packets already read (net_rx_t) are not waited for. */
+    if (wait_ms > 0 && net_rx_have(&c->rx) <= c->pending) {
         struct pollfd p = { .fd = c->fd, .events = POLLIN };
         if (poll(&p, 1, wait_ms) <= 0) return 0;
     }

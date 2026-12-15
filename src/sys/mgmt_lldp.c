@@ -22,6 +22,7 @@
 #include "secret.h"
 #include "log.h"
 #include "sys.h"
+#include "vg_thread.h"
 
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
@@ -358,6 +359,7 @@ static void publish(long long now)
 /* `arg`: its copy of the configuration, allocated before it starts. */
 static void *thread_main(void *arg)
 {
+    vg_thread_name("lldp");
     vigil_config_t *c = arg;
     for (int i = 0; i < MGMT_LLDP_IFS; ++i) g_port[i].fd = -1;
     unsigned gen = 0;

@@ -74,6 +74,8 @@
 #include "sstar_geom.h"
 #include "hi_mmz.h"
 #include "hi_pic.h"
+#include "nvt_ui_scale.h"
+#include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
 #include "schema_yaml.h"
@@ -1015,7 +1017,496 @@ static void test_au_norm(void)
     }
 
     au_norm_free(&a);
+
+    /* Parameter sets behind the slice in one AU (an RTP camera without
+     * marker bits that stamps its SPS and PPS with the last picture's
+     * time): cached all the same, here from a P-frame that is itself
+     * dropped (no keyframe yet), and given to the next keyframe. */
+    au_norm_init(&a, VG_CODEC_H265);
+    memset(&s, 0, sizeof s);
+    nalref_t p_ps[4] = { nals[4], nals[0], nals[1], nals[2] };
+    au = make_au(VG_CODEC_H265, p_ps, 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 0 && a.ps_len[0] && a.ps_len[1] && a.ps_len[2] && a.info_gen == 1 && a.info.width == 1920,
+          "PS after the slice: cached (vps %zu sps %zu pps %zu, gen %u)", a.ps_len[0], a.ps_len[1], a.ps_len[2],
+          a.info_gen);
+    au = make_au(VG_CODEC_H265, &nals[3], 1, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 1 && s.keys == 1 && s.sps_count == 1, "... and put before the next keyframe (sps=%d)", s.sps_count);
+    /* behind a keyframe's slice: cached, not counted as this picture's
+     * (it gets the cached ones in front too) */
+    nalref_t idr_ps[4] = { nals[3], nals[0], nals[1], nals[2] };
+    au = make_au(VG_CODEC_H265, idr_ps, 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 2 && s.keys == 2 && s.sps_count == 2, "IDR then PS: a keyframe, PS in front (sps=%d)", s.sps_count);
+    /* A different PPS behind a keyframe's slice is the next picture's:
+     * this keyframe still gets the cached one in front, the next the new. */
+    {
+        static uint8_t pps2[256];
+        CHECK(nals[2].len < sizeof pps2, "PPS fits");
+        memcpy(pps2, nals[2].p, nals[2].len);
+        pps2[nals[2].len] = 0x80;                       /* one more byte: another PPS */
+        nalref_t idr_pps2[2] = { nals[3], { pps2, nals[2].len + 1, 34 } };
+        au = make_au(VG_CODEC_H265, idr_pps2, 2, buf);
+        au_norm_push(&a, &au, sink, &s);
+        size_t pos = 0, nl;
+        const uint8_t *nal, *first = NULL;
+        size_t first_len = 0;
+        while ((nal = au_next_nal(s.last, s.len, &pos, &nl)) != NULL)
+            if (nal_type(VG_CODEC_H265, nal) == 34) { first = nal; first_len = nl; break; }
+        CHECK(s.n == 3 && first && first_len == nals[2].len && memcmp(first, nals[2].p, nl) == 0,
+              "trailing PPS: the keyframe gets the cached one first (len %zu)", first_len);
+        au = make_au(VG_CODEC_H265, &nals[3], 1, buf);
+        au_norm_push(&a, &au, sink, &s);
+        pos = 0;
+        first = NULL;
+        while ((nal = au_next_nal(s.last, s.len, &pos, &nl)) != NULL)
+            if (nal_type(VG_CODEC_H265, nal) == 34) { first = nal; first_len = nl; break; }
+        CHECK(s.n == 4 && first && first_len == nals[2].len + 1, "... and the next keyframe the new one (len %zu)",
+              first_len);
+    }
+    au_norm_free(&a);
+
+    /* What the picture is comes from its first slice alone. */
+    au_norm_init(&a, VG_CODEC_H265);
+    memset(&s, 0, sizeof s);
+    au = make_au(VG_CODEC_H265, &nals[0], 4, buf);
+    au_norm_push(&a, &au, sink, &s);
+    nalref_t p_idr[2] = { nals[4], nals[3] }, idr_p[2] = { nals[3], nals[4] };
+    au = make_au(VG_CODEC_H265, p_idr, 2, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 2 && s.keys == 1, "first slice P, an IDR slice after it: not a keyframe (keys %d)", s.keys);
+    au = make_au(VG_CODEC_H265, idr_p, 2, buf);
+    au_norm_push(&a, &au, sink, &s);
+    CHECK(s.n == 3 && s.keys == 2, "first slice IDR: a keyframe (keys %d)", s.keys);
+    au_norm_free(&a);
     free(b);
+}
+
+/* ---- the NAL scanner --------------------------------------------------------- */
+
+/* The scanner as it was (byte by byte): the reference au_next_nal must
+ * agree with on every buffer. */
+static const uint8_t *ref_next_nal(const uint8_t *buf, size_t len, size_t *pos, size_t *nal_len)
+{
+    size_t i = *pos;
+    while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
+    if (i + 3 > len) return NULL;
+    size_t start = i + 3, end = start;
+    while (end + 3 <= len && !(buf[end] == 0 && buf[end + 1] == 0 &&
+                               (buf[end + 2] == 1 || (buf[end + 2] == 0 && end + 3 < len && buf[end + 3] == 1))))
+        ++end;
+    if (end + 3 > len) end = len;
+    *pos = end;
+    *nal_len = end - start;
+    return *nal_len ? buf + start : ref_next_nal(buf, len, pos, nal_len);
+}
+
+/* 1 when au_next_nal, the au_nals walker (twice) and the reference walk
+ * `b` alike; on a difference, says where. */
+static int nal_walks_agree(const uint8_t *b, size_t len, const char *what)
+{
+    size_t p1 = 0, p2 = 0, l1 = 0, l2 = 0, l3 = 0;
+    const uint8_t *n1, *n2, *n3;
+    int k = 0;
+    static au_nals_t w;
+    au_nals_init(&w, b, len);
+    for (;; ++k) {
+        n1 = au_next_nal(b, len, &p1, &l1);
+        n2 = ref_next_nal(b, len, &p2, &l2);
+        n3 = au_nals_next(&w, &l3);
+        if (n1 != n2 || n1 != n3 || (n1 && (l1 != l2 || l1 != l3 || p1 != p2))) {
+            CHECK(0, "%s: NAL %d differs: new %td+%zu, walker %td+%zu, old %td+%zu", what, k,
+                  n1 ? n1 - b : -1, l1, n3 ? n3 - b : -1, l3, n2 ? n2 - b : -1, l2);
+            return 0;
+        }
+        if (!n1) break;
+    }
+    au_nals_rewind(&w);
+    for (int j = 0; j < k; ++j) {
+        size_t l;
+        const uint8_t *n = au_nals_next(&w, &l);
+        if (!n) { CHECK(0, "%s: rewound walker ends at %d of %d", what, j, k); return 0; }
+    }
+    CHECK(au_nals_next(&w, &l3) == NULL, "%s: rewound walker has more than %d", what, k);
+    return 1;
+}
+
+static void test_nal_scan(void)
+{
+    /* Hand-made cases: what each unit must be. */
+    static const struct {
+        const char *what;
+        uint8_t b[24];
+        size_t len;
+        int n;                          /* units */
+        size_t off[3], nl[3];
+    } c[] = {
+        { "3-byte codes", { 0, 0, 1, 0x65, 0xAA, 0, 0, 1, 0x41, 0xBB }, 10, 2, { 3, 8 }, { 2, 2 } },
+        { "4-byte codes", { 0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68 }, 11, 2, { 4, 10 }, { 2, 1 } },
+        { "4-byte, the zero not the unit's", { 0, 0, 1, 0x65, 0, 0, 0, 1, 0x41 }, 9, 2, { 3, 8 }, { 1, 1 } },
+        { "emulation prevention", { 0, 0, 1, 0x65, 0, 0, 3, 1, 0, 0, 3, 0, 0, 0, 1, 0x41 }, 16, 2, { 3, 15 }, { 8, 1 } },
+        { "trailing zeros kept but one", { 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 0, 1, 0x41 }, 11, 2, { 3, 10 }, { 3, 1 } },
+        { "zeros at the end", { 0, 0, 1, 0x65, 0xAA, 0, 0, 0 }, 8, 1, { 3 }, { 5 } },
+        { "start code at the very end", { 0, 0, 1, 0x65, 0xAA, 0, 0, 1 }, 8, 1, { 3 }, { 2 } },
+        { "empty unit skipped", { 0, 0, 1, 0, 0, 1, 0x65 }, 7, 1, { 6 }, { 1 } },
+        { "empty unit, 4-byte", { 0, 0, 0, 1, 0, 0, 0, 1, 0x65, 0xCC }, 10, 1, { 8 }, { 2 } },
+        { "junk before the first code", { 0x12, 0x34, 0, 0, 1, 0x65 }, 6, 1, { 5 }, { 1 } },
+        { "no start code", { 0x12, 0, 0, 2, 0, 1, 0 }, 7, 0, { 0 }, { 0 } },
+        { "too short", { 0, 0 }, 2, 0, { 0 }, { 0 } },
+        { "one byte unit at the end", { 0, 0, 1, 0x09 }, 4, 1, { 3 }, { 1 } },
+    };
+    for (size_t k = 0; k < sizeof c / sizeof c[0]; ++k) {
+        size_t pos = 0, nl;
+        const uint8_t *nal;
+        int n = 0;
+        while ((nal = au_next_nal(c[k].b, c[k].len, &pos, &nl)) != NULL) {
+            if (n < c[k].n)
+                CHECK((size_t)(nal - c[k].b) == c[k].off[n] && nl == c[k].nl[n],
+                      "nal scan, %s: unit %d at %td+%zu, want %zu+%zu", c[k].what, n, nal - c[k].b, nl,
+                      c[k].off[n], c[k].nl[n]);
+            ++n;
+        }
+        CHECK(n == c[k].n, "nal scan, %s: %d units, want %d", c[k].what, n, c[k].n);
+        nal_walks_agree(c[k].b, c[k].len, c[k].what);
+    }
+
+    /* A start code at every alignment, 3- and 4-byte, after units of every
+     * length 1..9 (the skip of three must not step over one), and a buffer
+     * cut at every length. */
+    static uint8_t b[256];
+    for (int sc = 3; sc <= 4; ++sc)
+        for (size_t lead = 0; lead < 8; ++lead)
+            for (size_t ul = 1; ul <= 9; ++ul) {
+                size_t o = 0;
+                for (size_t i = 0; i < lead; ++i) b[o++] = 0x55;
+                for (int r = 0; r < 3; ++r) {
+                    if (sc == 4) b[o++] = 0;
+                    b[o++] = 0; b[o++] = 0; b[o++] = 1;
+                    for (size_t i = 0; i < ul; ++i) b[o++] = (uint8_t)(0x40 + i);
+                }
+                size_t pos = 0, nl;
+                int n = 0;
+                while (au_next_nal(b, o, &pos, &nl)) { CHECK(nl == ul, "nal scan: unit of %zu after %zu, got %zu", ul, lead, nl); ++n; }
+                CHECK(n == 3, "nal scan: %d-byte codes, lead %zu, units of %zu: %d found", sc, lead, ul, n);
+                for (size_t cut = 0; cut <= o; ++cut) nal_walks_agree(b, cut, "cut buffer");
+            }
+    /* au_find_start_code against a plain search, a code at each offset. */
+    for (size_t at = 0; at + 3 <= 40; ++at) {
+        memset(b, 0xFF, 40);
+        b[at] = 0; b[at + 1] = 0; b[at + 2] = 1;
+        for (size_t from = 0; from <= 40; ++from) {
+            size_t want = from <= at ? at : 40;
+            CHECK(au_find_start_code(b, 40, from) == want, "start code at %zu from %zu: %zu", at, from,
+                  au_find_start_code(b, 40, from));
+        }
+    }
+
+    /* Random buffers made mostly of 00, 01 and 03 (where start codes and
+     * emulation prevention live), every length, walked both ways. */
+    uint32_t r = 12345;
+    static uint8_t rb[512];
+    int bad = 0;
+    for (int it = 0; it < 20000 && !bad; ++it) {
+        size_t len = (size_t)(it % 200) + 1;
+        for (size_t i = 0; i < len; ++i) {
+            r = r * 1103515245u + 12345u;
+            unsigned v = (r >> 16) & 7;
+            rb[i] = v < 4 ? 0 : v == 4 ? 1 : v == 5 ? 3 : (uint8_t)(r >> 8);
+        }
+        bad = !nal_walks_agree(rb, len, "random buffer");
+    }
+
+    /* More units than the walker keeps: it walks again, the same units. */
+    size_t o = 0;
+    for (int u = 0; u < AU_NALS_MAX + 6; ++u) { rb[o++] = 0; rb[o++] = 0; rb[o++] = 1; rb[o++] = (uint8_t)(0x41 + (u & 1)); rb[o++] = 0x9A; }
+    nal_walks_agree(rb, o, "more than AU_NALS_MAX units");
+
+    /* A real stream walks the same. */
+    size_t len;
+    uint8_t *m = load("majestic_1080p.h265", &len);
+    nal_walks_agree(m, len, "majestic_1080p.h265");
+    free(m);
+}
+
+/* ---- the Novatek UI scale --------------------------------------------------- */
+
+/* The scale as it was (a 64-bit division per pixel and per differing
+ * alpha), the reference nvt_scale_put must match pixel for pixel. */
+static inline uint32_t ref_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
+{
+    uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
+    uint32_t u = ((c >> sh) & 255) * (256 - fx) + ((d >> sh) & 255) * fx;
+    return ((t * (256 - fy) + u * fy + 32768) >> 16) << sh;
+}
+
+static inline uint32_t ref_mix_px(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy)
+{
+    unsigned aa = a >> 24, ab = b >> 24, ac = c >> 24, ad = d >> 24;
+    if (aa == ab && aa == ac && aa == ad)
+        return ref_mix(a, b, c, d, fx, fy, 24) | ref_mix(a, b, c, d, fx, fy, 16) | ref_mix(a, b, c, d, fx, fy, 8) |
+               ref_mix(a, b, c, d, fx, fy, 0);
+    uint64_t wa = (uint64_t)aa * (256 - fx) * (256 - fy), wb = (uint64_t)ab * fx * (256 - fy),
+             wc = (uint64_t)ac * (256 - fx) * fy, wd = (uint64_t)ad * fx * fy, w = wa + wb + wc + wd;
+    if (!w) return 0;
+    uint32_t o = (uint32_t)((w + 32768) >> 16) << 24;
+    for (int sh = 0; sh < 24; sh += 8)
+        o |= (uint32_t)((((a >> sh) & 255) * wa + ((b >> sh) & 255) * wb + ((c >> sh) & 255) * wc +
+                         ((d >> sh) & 255) * wd + w / 2) / w) << sh;
+    return o;
+}
+
+static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size_t line, int tw, int th,
+                    int x0, int y0, int x1, int y1)
+{
+    if (tw <= 0 || th <= 0) return;
+    if ((unsigned)tw == W && (unsigned)th == H) {
+        for (int y = y0; y <= y1; ++y)
+            memcpy(p + (size_t)y * line + (size_t)x0 * 4, ui + (size_t)y * W + x0, (size_t)(x1 - x0 + 1) * 4);
+        return;
+    }
+    int dx0 = (int)((int64_t)(x0 - 1) * tw / (int)W) - 1, dx1 = (int)((int64_t)(x1 + 2) * tw / (int)W) + 1;
+    int dy0 = (int)((int64_t)(y0 - 1) * th / (int)H) - 1, dy1 = (int)((int64_t)(y1 + 2) * th / (int)H) + 1;
+    if (dx0 < 0) dx0 = 0;
+    if (dy0 < 0) dy0 = 0;
+    if (dx1 > tw - 1) dx1 = tw - 1;
+    if (dy1 > th - 1) dy1 = th - 1;
+    for (int dy = dy0; dy <= dy1; ++dy) {
+        int64_t fy = ((int64_t)(2 * dy + 1) * H << 8) / (2 * th) - 128;
+        if (fy < 0) fy = 0;
+        unsigned yi = (unsigned)(fy >> 8), wy = (unsigned)(fy & 255);
+        if (yi >= H - 1) yi = H - 1, wy = 0;
+        const uint32_t *r0 = ui + (size_t)yi * W, *r1 = yi + 1 < H ? r0 + W : r0;
+        uint32_t *o = (uint32_t *)(p + (size_t)dy * line);
+        for (int dx = dx0; dx <= dx1; ++dx) {
+            int64_t fx = ((int64_t)(2 * dx + 1) * W << 8) / (2 * tw) - 128;
+            if (fx < 0) fx = 0;
+            unsigned xi = (unsigned)(fx >> 8), wx = (unsigned)(fx & 255);
+            if (xi >= W - 1) xi = W - 1, wx = 0;
+            unsigned xj = xi + 1 < W ? xi + 1 : xi;
+            uint32_t a = r0[xi], b = r0[xj], c = r1[xi], d = r1[xj];
+            o[dx] = a == b && a == c && a == d ? a : ref_mix_px(a, b, c, d, wx, wy);
+        }
+    }
+}
+
+/* A UI-like picture: flat panels, tile holes (alpha 0, black), text-like
+ * speckle with alphas in between, gradients and random pixels. */
+static void ui_picture(uint32_t *ui, unsigned w, unsigned h, uint32_t seed)
+{
+    uint32_t r = seed;
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x) {
+            r = r * 1103515245u + 12345u;
+            uint32_t v;
+            /* the alpha mix's extremes: full colours beside alphas 0, 1, 254, 255 */
+            static const uint32_t ext[] = { 0, 0xFFFFFFFFu, 0x01FFFFFFu, 0xFF000000u, 0x80FF00FFu, 0x00FFFFFFu,
+                                            0xFE7F7F7Fu, 0xFEFFFFFFu };
+            unsigned zone = (x * 6 / w) + 6 * (y * 3 / h);
+            switch (zone % 6) {
+            case 5: v = ext[(r >> 11) & 7]; break;
+            case 0: v = (x / 37 + y / 23) & 1 ? 0 : 0xFF202830u; break;              /* holes and panel */
+            case 1: v = (r >> 13) & 3 ? 0xE0303840u : 0xFFF0F0F0u; break;           /* text-like */
+            case 2: v = ((x & 255) << 24) | ((y & 255) << 16) | (((x + y) & 255) << 8) | (x ^ y) & 255; break;
+            case 3: v = r; break;                                                    /* anything */
+            default: v = (r >> 7) & 1 ? 0 : (uint32_t)((r >> 16) & 255) << 24 | 0x00FF8000u; break;
+            }
+            ui[(size_t)y * w + x] = v;
+        }
+}
+
+static void *no_alloc(size_t n)
+{
+    (void)n;
+    return NULL;
+}
+
+static void test_ui_scale(void)
+{
+    static const struct { unsigned w, h; int tw, th; } g[] = {
+        { 1280, 720, 1920, 1080 },          /* the default: 2 to 3 */
+        { 1280, 720, 1880, 1040 },          /* inside margins */
+        { 1280, 720, 1280, 720 },           /* 1:1, copied */
+        { 1280, 720, 1024, 600 },           /* smaller */
+        { 1024, 768, 1920, 1080 },
+        { 800, 600, 3840, 2160 },
+        { 97, 53, 211, 139 },               /* odd sizes */
+        { 2, 2, 7, 5 },
+        { 1, 1, 3, 2 },
+    };
+    nvt_scale_t sc = { 0 };
+    /* twice: with the tables, then with no memory for them (each tap
+     * worked out in place, the same pixels) */
+    for (size_t kk = 0; kk < 2 * (sizeof g / sizeof g[0]); ++kk) {
+        size_t k = kk % (sizeof g / sizeof g[0]);
+        if (k == 0 && kk) {
+            nvt_scale_free(&sc);
+            nvt_scale_set_alloc_for_tests(no_alloc);
+        }
+        unsigned w = g[k].w, h = g[k].h;
+        int tw = g[k].tw, th = g[k].th;
+        size_t line = (size_t)tw * 4 + 64;
+        uint32_t *ui = malloc((size_t)w * h * 4);
+        uint8_t *a = malloc(line * (size_t)th), *b = malloc(line * (size_t)th);
+        ui_picture(ui, w, h, (uint32_t)k * 7919u + 1u);
+        memset(a, 0x5A, line * (size_t)th);
+        memset(b, 0x5A, line * (size_t)th);
+        /* the whole picture, then flushes of every size and place */
+        ref_put(ui, w, h, a, line, tw, th, 0, 0, (int)w - 1, (int)h - 1);
+        CHECK(nvt_scale_put(&sc, ui, w, h, b, line, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
+        uint32_t r = 99;
+        for (int f = 0; f < 60; ++f) {
+            r = r * 1103515245u + 12345u;
+            int x0 = (int)((r >> 8) % w), y0 = (int)((r >> 4) % h);
+            r = r * 1103515245u + 12345u;
+            int x1 = x0 + (int)((r >> 8) % (w - (unsigned)x0)), y1 = y0 + (int)((r >> 4) % (h - (unsigned)y0));
+            ui_picture(ui, w, h, r);    /* the UI changed */
+            ref_put(ui, w, h, a, line, tw, th, x0, y0, x1, y1);
+            nvt_scale_put(&sc, ui, w, h, b, line, tw, th, x0, y0, x1, y1);
+        }
+        size_t at = 0;
+        while (at < line * (size_t)th && a[at] == b[at]) ++at;
+        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d%s: first difference at byte %zu (row %zu)", w, h, tw,
+              th, kk == k ? "" : " without tables", at, at / line);
+        free(ui);
+        free(a);
+        free(b);
+    }
+    nvt_scale_set_alloc_for_tests(NULL);
+    nvt_scale_free(&sc);
+
+}
+
+/* ---- memory budgets ----------------------------------------------------------- */
+
+static void test_mem_budget(void)
+{
+    const size_t M = 1u << 20;
+    mem_budget_t b;
+    mem_budget_for(0, &b);              /* not known: the most, the values before */
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.pre_gops == 24 * M && b.queue == 24 * M &&
+              b.queue_start == 64 * M && b.netip_rings == 6 * M && b.netip_ai == 24 * M,
+          "mem budget, unknown RAM: the most");
+    /* an NT98321 (mem=0x8200000: MemTotal 123792 kB) */
+    unsigned long long nt321 = 123792ull << 10;
+    mem_budget_for(nt321, &b);
+    CHECK(b.gop == nt321 / 16 && b.pre == nt321 / 16 && b.pre_gops == nt321 / 8 && b.queue == nt321 / 8 && b.queue_start == nt321 / 8 &&
+              b.netip_rings == nt321 / 32 && b.netip_ai == nt321 / 16,
+          "mem budget, 121 MiB: shares (gop %zu pre %zu queue %zu)", b.gop, b.pre, b.queue);
+    CHECK(b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai < 42 * M, "mem budget, 121 MiB: %zu at most",
+          b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai);
+    mem_budget_for(32ull * M, &b);      /* a small board: the floors */
+    CHECK(b.gop == 4 * M && b.pre == 4 * M && b.pre_gops == 4 * M && b.queue == 4 * M && b.queue_start == 4 * M &&
+              b.netip_rings == 5 * M / 4 && b.netip_ai == 4 * M, "mem budget, 32 MiB: the floors");
+    mem_budget_for(512ull * M, &b);     /* 512 MiB: every one at its most */
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
+              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 512 MiB: the most (as mem_budget.h says)");
+    mem_budget_for(384ull * M, &b);
+    CHECK(b.queue_start == 48 * M && b.gop == 24 * M, "mem budget, 384 MiB: all but the queue before its rate");
+    mem_budget_for(4096ull * M, &b);    /* a large one: the most */
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
+              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 4 GiB: the most");
+    /* Never more pre-record than a target's queue takes of it when every
+     * camera's event flushes to one target at once. */
+    int over = 0;
+    for (unsigned long long mb = 16; mb <= 8192; mb += 16) {
+        mem_budget_for(mb * M, &b);
+        over += b.pre_gops > b.queue;
+    }
+    mem_budget_for(0, &b);
+    over += b.pre_gops > b.queue;
+    CHECK(!over, "mem budget: the raised pre-record within a target's queue (%d sizes over)", over);
+    /* unset: what the rest of the tests run with */
+    CHECK(mem_budget()->gop == 24 * M && gop_cache_budget() == 24 * M, "mem budget unset: the most");
+}
+
+/* ---- net_rx: length-prefixed messages read in large pieces ------------------------------- */
+
+/* Messages of a 4-byte header (big-endian body length) and a body filled
+ * with its index: parsed in place out of what each read brings. */
+static int rx_parse(net_rx_t *rx, int *next, size_t *need)
+{
+    for (;;) {
+        *need = 4;
+        if (net_rx_have(rx) < 4) return 0;
+        const uint8_t *h = net_rx_data(rx);
+        size_t len = (size_t)h[0] << 24 | (size_t)h[1] << 16 | (size_t)h[2] << 8 | h[3];
+        *need = 4 + len;
+        if (net_rx_have(rx) < *need) return 0;
+        for (size_t i = 0; i < len; ++i)
+            if (h[4 + i] != (uint8_t)*next) return -1;
+        ++*next;
+        net_rx_take(rx, *need);
+    }
+}
+
+static void test_net_rx(void)
+{
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "net_rx: socketpair");
+    /* sizes around the buffer's first size (4 KiB), its bulk size (32
+     * KiB) and well past it */
+    static const size_t sizes[] = { 0, 1, 7, 1000, 4092, 4093, 32764, 32765, 40000, 200000, 3, 65536 };
+    size_t n = sizeof sizes / sizeof sizes[0], total = 0;
+    for (size_t i = 0; i < n; ++i) total += 4 + sizes[i];
+    uint8_t *all = malloc(total), *p = all;
+    for (size_t i = 0; i < n; ++i) {
+        p[0] = (uint8_t)(sizes[i] >> 24), p[1] = (uint8_t)(sizes[i] >> 16), p[2] = (uint8_t)(sizes[i] >> 8);
+        p[3] = (uint8_t)sizes[i];
+        memset(p + 4, (int)i, sizes[i]);
+        p += 4 + sizes[i];
+    }
+    net_rx_t rx = { 0 };
+    int next = 0, bad = 0;
+    size_t need = 4, sent = 0, step = 1;
+    /* written in pieces of growing odd sizes, read as they come */
+    while (sent < total && !bad) {
+        size_t k = step < total - sent ? step : total - sent;
+        CHECK(write(sv[1], all + sent, k) == (ssize_t)k, "net_rx: write");
+        sent += k;
+        step = step < 5000 ? step * 3 + 1 : 4999;     /* the socket's buffer never fills */
+        for (;;) {
+            ssize_t r = net_rx_fill(&rx, sv[0], need, MSG_DONTWAIT);
+            if (r <= 0) break;
+            if (rx_parse(&rx, &next, &need) < 0) bad = 1;
+        }
+    }
+    CHECK(!bad && next == (int)n && net_rx_have(&rx) == 0, "net_rx: %d of %zu messages whole and in order", next, n);
+    CHECK(rx.cap >= 4 + 200000, "net_rx: grown to the longest message (%zu)", rx.cap);
+    close(sv[1]);
+    CHECK(net_rx_fill(&rx, sv[0], 4, MSG_DONTWAIT) == -1, "net_rx: the peer's close");
+    net_rx_free(&rx);
+    close(sv[0]);
+    free(all);
+
+    /* A control connection's small messages keep the first, small buffer;
+     * a stream of them faster than they are read grows it to the bulk
+     * size, no further. */
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "net_rx: socketpair");
+    uint8_t msg[104] = { 0, 0, 0, 100 };
+    memset(msg + 4, 0, 100);
+    net_rx_t small = { 0 };
+    next = 0, bad = 0;
+    for (int i = 0; i < 50 && !bad; ++i) {
+        memset(msg + 4, i, 100);
+        CHECK(write(sv[1], msg, sizeof msg) == (ssize_t)sizeof msg, "net_rx: write");
+        while (net_rx_fill(&small, sv[0], need, MSG_DONTWAIT) > 0)
+            if (rx_parse(&small, &next, &need) < 0) bad = 1;
+    }
+    CHECK(!bad && next == 50 && small.cap == 4096, "net_rx: small messages, a small buffer (%zu)", small.cap);
+    uint8_t *burst = malloc(400 * sizeof msg);
+    for (int i = 0; i < 400; ++i) {
+        memcpy(burst + i * sizeof msg, msg, 4);
+        memset(burst + i * sizeof msg + 4, 50 + i, 100);
+    }
+    CHECK(write(sv[1], burst, 400 * sizeof msg) == (ssize_t)(400 * sizeof msg), "net_rx: a burst");
+    while (net_rx_fill(&small, sv[0], need, MSG_DONTWAIT) > 0)
+        if (rx_parse(&small, &next, &need) < 0) bad = 1;
+    CHECK(!bad && next == 450 && small.cap == 32u << 10, "net_rx: a burst grows it to 32 KiB (%zu)", small.cap);
+    net_rx_free(&small);
+    free(burst);
+    close(sv[0]);
+    close(sv[1]);
 }
 
 /* ---- GOP cache ------------------------------------------------------------- */
@@ -1088,7 +1579,7 @@ static void test_gop_cache(void)
     gop_cache_free(&g);
     CHECK(gop_cache_add(&h, &au, 1) == GOP_KEPT, "the first freed: the second fits");
     gop_cache_free(&h);
-    gop_cache_set_budget(GOP_CACHE_BUDGET);
+    gop_cache_set_budget(0);
     CHECK(gop_cache_used() == 0, "all given back (%zu)", gop_cache_used());
 }
 
@@ -2648,6 +3139,7 @@ static void test_recdet_sync(void)
     free(two);
 }
 
+
 static void test_config_store(void)
 {
     char dir[] = "/tmp/vigil-cfg-XXXXXX", path[128], bad[140];
@@ -2679,6 +3171,11 @@ static void test_config_store(void)
     vigil_config_t c;
     unsigned g0 = config_get(&c);
     CHECK(c.record.segment == 60, "defaults in force");
+    /* config_ref: the store's own copy, unchanged while held */
+    unsigned rg0 = 0;
+    const vigil_config_t *held = config_ref(&rg0);
+    int n0 = c.n_cameras;
+    CHECK(held && rg0 == g0 && held->n_cameras == n0, "config_ref: the settings in force");
 
     schema_errors_t e = { 0 };
     /* The cameras as URLs, as API clients sent them before (deprecated):
@@ -2687,7 +3184,33 @@ static void test_config_store(void)
                                "{\"url\":\"netip://admin:@10.0.0.3/\",\"enabled\":false}]";
     CHECK(config_put_json("cameras", cams, strlen(cams), &e) == CONFIG_OK, "put cameras: %s",
           e.n ? e.e[0].msg : "");
-    unsigned g1 = config_get(&c);
+    unsigned g1 = config_get(&c), rg1 = 0;
+    const vigil_config_t *now = config_ref(&rg1);
+    CHECK(held && held->n_cameras == n0 && n0 != 2 && now && now != held && rg1 == g1 && now->n_cameras == 2,
+          "config_ref: the one held kept, a new one in force");
+    config_unref(held);
+    config_unref(now);
+    config_unref(NULL);
+    /* No memory for the readers' new copy while one is held: nothing
+     * saved, nothing changed (the file and what runs never differ). */
+    {
+        unsigned rgh = 0;
+        const vigil_config_t *h = config_ref(&rgh);
+        char *before = read_file(path);
+        config_set_alloc_for_tests(no_alloc);
+        schema_errors_t ea = { 0 };
+        config_rc_t rc = config_put_json("cameras", "[]", 2, &ea);
+        config_set_alloc_for_tests(NULL);
+        char *after = read_file(path);
+        vigil_config_t ca;
+        unsigned ga = config_get(&ca);
+        CHECK(rc == CONFIG_EIO && before && after && !strcmp(before, after) && ga == rgh && ca.n_cameras == 2,
+              "no memory for the copy: not saved, not changed (%d, gen %u of %u, %d cameras)", rc, ga, rgh,
+              ca.n_cameras);
+        free(before);
+        free(after);
+        config_unref(h);
+    }
     CHECK(g1 == g0 + 1 && c.n_cameras == 2 && c.cameras[0].enabled && !c.cameras[1].enabled &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
           !strcmp(cam_s(&c.cameras[1].addr), "netip://admin@10.0.0.3/?ch=0&stream=main"), "stored");
@@ -8274,6 +8797,10 @@ int main(int argc, char **argv)
     test_sps();
     test_mp4();
     test_au_norm();
+    test_nal_scan();
+    test_ui_scale();
+    test_mem_budget();
+    test_net_rx();
     test_gop_cache();
     test_depay();
     test_rtsp_read();

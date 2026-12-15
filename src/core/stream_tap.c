@@ -186,12 +186,8 @@ void stream_tap_present(int ch, int sub, int present)
 /* The byte after the next start code (00 00 01) at or after `i`, or len. */
 static size_t after_start_code(const uint8_t *b, size_t len, size_t i)
 {
-    while (i + 3 <= len) {
-        if (b[i + 2] > 1) i += 3;
-        else if (b[i + 2] == 1 && b[i] == 0 && b[i + 1] == 0) return i + 3;
-        else ++i;
-    }
-    return len;
+    size_t sc = au_find_start_code(b, len, i);
+    return sc < len ? sc + 3 : len;
 }
 
 /* The parameter sets at the head of keyframe `au` (au_norm puts them

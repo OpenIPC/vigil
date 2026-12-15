@@ -15,6 +15,7 @@
 #include "mgmt.h"
 #include "sys.h"
 #include "ui_bridge.h"
+#include "vg_thread.h"
 
 static const hal_mode_budget_t *g_override;
 static hal_mode_budget_t        g_tmp;
@@ -33,16 +34,19 @@ const hal_mode_budget_t *ui_mode_budget(void)
 
 /* The configuration and the mode in force, kept until the next generation:
  * the pickers ask for every channel they draw. */
-static vigil_config_t *g_cfg;
-static chmode_row_t    g_row;
-static int             g_chosen;
+static const vigil_config_t *g_cfg;  /* the store's own (config_ref), not a copy */
+static chmode_row_t          g_row;
+static int                   g_chosen;
 
 static const vigil_config_t *cfg(void)
 {
-    if (!g_cfg && !(g_cfg = malloc(sizeof *g_cfg))) return NULL;
     unsigned gen = config_generation();
-    if (gen != g_gen || !g_gen) {
-        g_gen = config_get(g_cfg);
+    if (!g_cfg || gen != g_gen || !g_gen) {
+        const vigil_config_t *c = config_ref(&gen);
+        if (!c) return g_cfg;
+        config_unref(g_cfg);
+        g_cfg = c;
+        g_gen = gen;
         g_chosen = config_mode_row(g_cfg, ui_mode_budget(), 0, &g_row, NULL, 0) == 1;
     }
     return g_cfg;
@@ -200,6 +204,7 @@ static struct {
 
 static void *apply_main(void *arg)
 {
+    vg_thread_name("mode-apply");
     (void)arg;
     char msg[240] = "";
     pthread_mutex_lock(&g_ap.lock);
@@ -306,8 +311,11 @@ static void coax_last(int ch, ui_coax_last_t *out)
 
 static int pic_get(int ch, int *vals)
 {
+    /* chan_input first: it may take a new generation and let the one
+     * before go, so the snapshot is read after it */
+    if (chan_input(ch, CHMODE_CAP_PICTURE) < 0) return -1;
     const vigil_config_t *c = cfg();
-    if (chan_input(ch, CHMODE_CAP_PICTURE) < 0 || ch >= c->n_cameras) return -1;
+    if (!c || ch >= c->n_cameras) return -1;
     memcpy(vals, c->cameras[ch].pic, sizeof c->cameras[ch].pic);
     return 0;
 }
@@ -329,9 +337,9 @@ static int pic_save(int ch, const int *vals)
 
 static int sig_get(int ch, int *want, int *now, unsigned *offered)
 {
-    const vigil_config_t *c = cfg();
-    int in = chan_input(ch, CHMODE_CAP_SIGNAL);
+    int in = chan_input(ch, CHMODE_CAP_SIGNAL);     /* first: see pic_get */
     if (in < 0) return -1;
+    const vigil_config_t *c = cfg();
     int w = ch < c->n_cameras ? analog_signal_by_name(c->cameras[ch].signal) : HAL_SIG_AUTO;
     *want = w < 0 ? HAL_SIG_AUTO : w;
     *now = analog_signal_now(in);

@@ -70,6 +70,7 @@
 #include "stream_tap.h"
 #include "users.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define CONN_MAX        33          /* connections; rtsp_server.max_clients streams among them */
 #define IN_CAP          4096        /* a request with its headers */
@@ -2307,6 +2308,7 @@ static void tick(void)
 
 static void *server_thread(void *arg)
 {
+    vg_thread_name("rtsp-server");
     (void)arg;
     struct pollfd pf[4 + CONN_MAX];
     int map[4 + CONN_MAX];

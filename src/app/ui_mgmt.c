@@ -35,6 +35,7 @@
 #include "rtsp_server.h"
 #include "users.h"
 #include "web.h"
+#include "vg_thread.h"
 #endif
 
 #define ETH "eth0"
@@ -211,6 +212,7 @@ static struct {
 
 static void *scan_main(void *arg)
 {
+    vg_thread_name("wifi-scan");
     (void)arg;
     ui_wifi_net_t nets[SCAN_NETS];
     char err[160] = "";
@@ -564,6 +566,7 @@ static int rec_targets(ui_rec_target_t *out, int max)
  * target whose pool is another recorder's now. */
 static void *takeover_main(void *arg)
 {
+    vg_thread_name("disk-takeover");
     char *id = arg;
     if (rec_store_takeover_target(id) < 0) vg_log("rec: %s: not taken over", id);
     free(id);
@@ -1131,6 +1134,7 @@ static int cfg_files(ui_cfg_file_t *out, int max)
 
 static void *cfg_worker(void *arg)
 {
+    vg_thread_name("ui-cfg");
     (void)arg;
     ui_cfg_result_t *r = calloc(1, sizeof *r);
     backup_summary_t *s = calloc(1, sizeof *s);

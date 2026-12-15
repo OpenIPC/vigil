@@ -29,6 +29,7 @@
 #include "hal_display.h"
 #include "kms.h"
 #include "mosaic.h"
+#include "vg_thread.h"
 
 #define MAX_CH 36                        /* = CHANNEL_MAX */
 
@@ -206,6 +207,7 @@ static void round_failed(void)
 
 static void *compositor(void *arg)
 {
+    vg_thread_name("compositor");
     (void)arg;
     const char *shot_env = getenv("VIGIL_SNAPSHOT");
     const char *shot = shot_env ? shot_env : "/tmp/vigil-snapshot.argb";

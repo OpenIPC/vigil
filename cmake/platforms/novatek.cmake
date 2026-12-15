@@ -32,8 +32,9 @@ endif()
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)        # the GUI plane is ARGB8888
 set(_nt ${CMAKE_SOURCE_DIR}/src/platform/novatek)
-set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_detect.c ${_nt}/nvt_face.c ${_nt}/nvt_net.c
-  ${_nt}/nvt_cap.c ${_nt}/nvt_tv.c ${_nt}/nvt_lpr.c ${CMAKE_SOURCE_DIR}/src/platform/afe/afe_host.c)
+set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_ui_scale.c ${_nt}/nvt_detect.c
+  ${_nt}/nvt_face.c ${_nt}/nvt_net.c ${_nt}/nvt_cap.c ${_nt}/nvt_tv.c ${_nt}/nvt_lpr.c
+  ${CMAKE_SOURCE_DIR}/src/platform/afe/afe_host.c)
 set(VIGIL_PLATFORM_DETECT ON)
 set(VIGIL_PLATFORM_LPR ON)        # nvt_lpr.c: plates on the same engine
 set(VIGIL_PLATFORM_INCLUDES ${NOVATEK_HDAL_INCLUDE_DIR} ${_nt} ${CMAKE_SOURCE_DIR}/src/platform/afe)
@@ -42,4 +43,26 @@ set(VIGIL_PLATFORM_AFE ON)
 set(VIGIL_PLATFORM_LIBS ${NOVATEK_HDAL_LIB})
 if(NOVATEK_VOS_LIB)
   list(APPEND VIGIL_PLATFORM_LIBS ${NOVATEK_VOS_LIB})
+endif()
+
+# NEON on NA51068: every part (NT98321, NT98323) is a Cortex-A9 with NEON
+# and VFPv3-D32 (/proc/cpuinfo: neon vfpv3 vfpd32), but OpenIPC's
+# toolchain for them is configured -mfpu=vfpv3, so nothing uses NEON.
+# -mfpu=neon keeps the hard-float ABI (the same registers), so it links
+# with the firmware's libraries. Only a 32-bit hard-float toolchain that
+# lacks NEON gets it (NA51103 is a Cortex-A53, NEON in every mode). The
+# processor's name is "arm" from cross.cmake but "armv7l" from
+# Buildroot's toolchain file (the firmware's build), so any arm*; the
+# test program is the real guard.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+  include(CheckCSourceCompiles)
+  check_c_source_compiles("
+#if !defined(__ARM_PCS_VFP) || defined(__ARM_NEON)
+#error hard-float without NEON only
+#endif
+int main(void) { return 0; }" VIGIL_NVT_ADD_NEON)
+  if(VIGIL_NVT_ADD_NEON)
+    string(APPEND CMAKE_C_FLAGS " -mfpu=neon -mfloat-abi=hard")
+    message(STATUS "novatek: NEON on (-mfpu=neon -mfloat-abi=hard)")
+  endif()
 endif()

@@ -63,6 +63,7 @@
 #include "web.h"
 #include "web_int.h"
 #include "zero_stream.h"
+#include "vg_thread.h"
 
 /* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
  * views, the API's status WebSockets (6, shared with the API's port),
@@ -803,6 +804,7 @@ int web_ws_text(struct mg_connection *conn, const char *fmt, ...)
 
 static void *viewer(void *arg)
 {
+    vg_thread_name("kvm-view");
     ws_t *w = arg;
     /* Below the channel threads: a viewer never slows the cameras. */
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);

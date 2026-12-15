@@ -68,6 +68,7 @@
 #include "hal_display.h"
 #include "sstar_fb.h"
 #include "sstar_geom.h"
+#include "vg_thread.h"
 
 /*
  * Channels: video layer 0 has 16 input ports (MI_DISP_INPUTPORT_MAX; the
@@ -2403,6 +2404,7 @@ static void zs_read_one(void)
 
 static void *zs_reader(void *arg)
 {
+    vg_thread_name("zero-stream");
     (void)arg;
     int fd = g_vl.getfd(ZV);
     while (!atomic_load(&g_zs.quit)) {

@@ -5,15 +5,16 @@
 #include <string.h>
 
 #include "gop_cache.h"
+#include "mem_budget.h"
 
 #define GOP_FIRST_BYTES (64u << 10)     /* a CIF GOP fits; doubled from there */
 #define GOP_FIRST_AUS   64
 
 static atomic_size_t g_used;
-static size_t        g_budget = GOP_CACHE_BUDGET;
+static size_t        g_budget;         /* 0: mem_budget()'s */
 
 size_t gop_cache_used(void) { return atomic_load(&g_used); }
-size_t gop_cache_budget(void) { return g_budget; }
+size_t gop_cache_budget(void) { return g_budget ? g_budget : mem_budget()->gop; }
 void   gop_cache_set_budget(size_t bytes) { g_budget = bytes; }
 
 /* Take `more` bytes of the budget; 0, or -1 when that would exceed it. */
@@ -21,7 +22,7 @@ static int take(size_t more)
 {
     size_t u = atomic_load(&g_used);
     do {
-        if (u + more > g_budget) return -1;
+        if (u + more > gop_cache_budget()) return -1;
     } while (!atomic_compare_exchange_weak(&g_used, &u, u + more));
     return 0;
 }

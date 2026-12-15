@@ -9,7 +9,8 @@
  * switching between a camera's streams, or bringing a channel back on
  * screen, does not wait for the camera's next keyframe.
  *
- * Each cache has a cap, and all caches together a budget (gop_cache_budget):
+ * Each cache has a cap, and all caches together a budget (gop_cache_budget:
+ * mem_budget.h's share of the board's RAM, unless gop_cache_set_budget):
  * a GOP that outgrows either is dropped and nothing is kept until the next
  * keyframe; a switch meanwhile waits for that keyframe as it would
  * without a cache. The AUs go back to back into one buffer per cache, kept
@@ -26,10 +27,6 @@
 
 #include "vg_types.h"
 
-/* All caches together, unless gop_cache_set_budget says otherwise. */
-#ifndef GOP_CACHE_BUDGET
-#define GOP_CACHE_BUDGET (24u << 20)
-#endif
 /* The most AUs a GOP may have (20 s at 25 fps and then some). */
 #define GOP_CACHE_AUS    1024
 
@@ -69,7 +66,7 @@ static inline int gop_cache_ready(const gop_cache_t *g) { return g->valid && g->
 void gop_cache_get(const gop_cache_t *g, unsigned i, vg_au_t *au);
 
 /* Bytes all caches hold now, and their budget. Set the budget before
- * caching starts (tests). */
+ * caching starts (tests); 0: mem_budget.h's again. */
 size_t gop_cache_used(void);
 size_t gop_cache_budget(void);
 void   gop_cache_set_budget(size_t bytes);

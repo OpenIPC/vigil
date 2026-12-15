@@ -35,6 +35,7 @@
 #include "sys_time.h"
 #include "users.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
 #define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
@@ -1060,6 +1061,7 @@ static void broadcast(char *text, int is_status)
 
 static void *writer(void *arg)
 {
+    vg_thread_name("api-ws");
     ws_client_t *c = arg;
     pthread_mutex_lock(&g_ws_lock);
     while (!g_ws_stop) {
@@ -1221,6 +1223,7 @@ static void send_upgrade(cJSON *doc, void *ctx)
  * every second and when a channel changes state. */
 static void *pusher(void *arg)
 {
+    vg_thread_name("api-push");
     (void)arg;
     uint64_t cursor = events_head(), alarm_cursor = alarm_head();
     unsigned gen = config_generation(), applied = config_applied();

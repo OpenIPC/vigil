@@ -23,6 +23,7 @@
 #include "hal_display.h"
 #include "hal_zero.h"
 #include "vo_out.h"
+#include "vg_thread.h"
 
 static hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
@@ -190,6 +191,7 @@ static void hdmi_reopen(void)
 
 static void *hdmi_thread(void *arg)
 {
+    vg_thread_name("hdmi");
     (void)arg;
     pthread_mutex_lock(&g_hq.lock);
     int told = !g_hq.ok;                        /* a failure, logged once until sound goes out again */

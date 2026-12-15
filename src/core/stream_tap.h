@@ -13,7 +13,7 @@
  * once instead of at the camera's next keyframe. An open tap makes its
  * stream's GOP kept, and while a server stands by (stream_tap_standby)
  * every stream's GOP is kept as long as the cache has room to spare
- * (half of GOP_CACHE_BUDGET), after what the decoders need.
+ * (half of gop_cache_budget()), after what the decoders need.
  *
  * The camera's sound, where it has some (the main session's audio track,
  * source.h), goes to the taps that ask for it (stream_tap_open_av) on

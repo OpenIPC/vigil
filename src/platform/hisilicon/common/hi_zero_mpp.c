@@ -46,6 +46,7 @@
 #include "hi_mmz.h"
 #include "hi_soc.h"
 #include "hi_zero.h"
+#include "vg_thread.h"
 
 #define ZV          HI_ZERO_VENC            /* the stream's channel */
 #define ZJ          (HI_ZERO_VENC + 1)      /* the JPEG channel */
@@ -223,6 +224,7 @@ static void drain(void)
 
 static void *reader_main(void *arg)
 {
+    vg_thread_name("zero-venc");
     int fd = (int)(intptr_t)arg;
     while (!g_s.stop) {
         fd_set rd;

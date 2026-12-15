@@ -21,6 +21,7 @@
 #include "hik_proto.h"
 #include "log.h"
 #include "snap_cam.h"
+#include "vg_thread.h"
 
 enum { WAY_NETIP, WAY_ONVIF, WAY_DAHUA, WAY_HIK, WAYS };
 static const char *const k_way[WAYS] = { "NETIP snapshot", "ONVIF snapshot", "Dahua snapshot",
@@ -118,6 +119,7 @@ static snap_rc_t fetch(pv_t *s, int way, char *uri, size_t ucap, snap_jpeg_t *j,
 
 static void *worker(void *arg)
 {
+    vg_thread_name("cam-preview");
     pv_t *s = arg;
     int ways[WAYS], n = 0;
     if (s->d.protos & DISC_NETIP) ways[n++] = WAY_NETIP;

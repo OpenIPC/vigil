@@ -42,6 +42,7 @@
  * run on hardware: the open libhdal's qemu-bench model only. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -67,6 +68,7 @@
 #include "afe_host.h"
 #include "nvt_cap.h"
 #include "nvt_hal.h"
+#include "vg_thread.h"
 
 /* The channels vigil shows at once, each with a decoder path and a display
  * input: as many as the recorder has (CHANNEL_MAX), or fewer where the
@@ -106,6 +108,8 @@ static const char *const k_dec_params[] = { "/sys/module/open_h26xdec/parameters
  * round of the 13 until the next layout change. */
 static const unsigned k_stale_ms[] = { 200, 500, 1000, 2000 };
 #define STALE_PASSES (sizeof k_stale_ms / sizeof k_stale_ms[0])
+#define STALE_NONE   LLONG_MAX
+static long long g_stale_next = STALE_NONE;     /* g_lock: the first channel's pass due, ms */
 
 typedef struct {
     int           open;             /* the three paths opened and bound */
@@ -1067,6 +1071,7 @@ static struct {
 
 static void *tiles_main(void *arg)
 {
+    vg_thread_name("tiles");
     (void)arg;
     pthread_mutex_lock(&g_lock);
     while (!g_tq.quit) {
@@ -1195,6 +1200,7 @@ static void place(int ch, int later)
         c->stale = box_of(&c->stale, &c->shown);
         c->stale_ms = now_ms();
         c->stale_n = 0;
+        if (c->stale_ms + k_stale_ms[0] < g_stale_next) g_stale_next = c->stale_ms + k_stale_ms[0];
     }
     c->shown = now;
     HD_RESULT r = hd_videoout_set(c->out, HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win);
@@ -1877,14 +1883,29 @@ static void stale_one(int ch, long long now)
     if (++c->stale_n == STALE_PASSES) c->stale.w = 0;
 }
 
+/* Under the lock: every channel's pass that is due, and when the next one
+ * is. Most of the time none is waiting, and the decoders' sends (every
+ * picture of every camera) skip the scan of all the channels. */
+static void stale_all(void)
+{
+    if (g_stale_next == STALE_NONE) return;
+    long long now = now_ms(), next = STALE_NONE;
+    if (now < g_stale_next) return;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        stale_one(ch, now);
+        const chan_t *c = &g_ch[ch];
+        if (c->stale.w && c->stale_ms + k_stale_ms[c->stale_n] < next) next = c->stale_ms + k_stale_ms[c->stale_n];
+    }
+    g_stale_next = next;
+}
+
 /* Every channel's old window due (nvt_hal.h): from the UI's flushes too,
  * so a camera that stopped sending after its tile moved leaves no picture
  * behind. */
 void nvt_stale_sweep(void)
 {
     if (pthread_mutex_trylock(&g_lock) != 0) return;     /* busy: the next flush */
-    long long now = now_ms();
-    for (int ch = 0; ch < NVT_CH_MAX; ++ch) stale_one(ch, now);
+    stale_all();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1907,8 +1928,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     /* every channel's places due, not only this one's: a camera that
      * stopped sending after its window moved (gone offline) has its later
      * passes run by the others' pictures, even with the UI idle */
-    long long now = now_ms();
-    for (int k = 0; k < NVT_CH_MAX; ++k) stale_one(k, now);
+    stale_all();
     pthread_mutex_unlock(&g_lock);
     HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
     send_unlock(ch);
@@ -2140,6 +2160,7 @@ static void cap_remake(int in)
 
 static void *cap_resize_main(void *arg)
 {
+    vg_thread_name("cap-resize");
     (void)arg;
     pthread_mutex_lock(&g_rs.lock);
     while (!g_rs.stop) {
@@ -2527,6 +2548,7 @@ static int zs_one(unsigned *told)
 
 static void *zs_thread(void *arg)
 {
+    vg_thread_name("zero-stream");
     (void)arg;
     unsigned told = 0;
     long long step = 1000 / (long long)g_z.cfg.fps, next = now_ms();

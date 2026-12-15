@@ -10,6 +10,7 @@
 #include "channel.h"
 #include "events.h"
 #include "log.h"
+#include "vg_thread.h"
 
 typedef struct {
     unsigned     active;            /* origins (1 << cam_ev_src_t) with a start and no stop yet */
@@ -226,6 +227,7 @@ void cam_events_tick(time_t now)
 
 static void *ticker(void *arg)
 {
+    vg_thread_name("cam-events");
     (void)arg;
     while (!g_ticker_stop) {
         usleep(500 * 1000);

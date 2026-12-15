@@ -53,7 +53,33 @@ void au_norm_add_param_set(au_norm_t *n, const uint8_t *nal, size_t len);
 void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user);
 
 /* Walk the NAL units of an Annex-B buffer: returns the next unit (without
- * its start code) at or after *pos, or NULL at the end. */
+ * its start code) at or after *pos, or NULL at the end. A 4-byte start
+ * code's leading zero is not part of the unit before it; other trailing
+ * zeros are. */
 const uint8_t *au_next_nal(const uint8_t *buf, size_t len, size_t *pos, size_t *nal_len);
+
+/* Where the next 00 00 01 at or after i begins, or len when there is none.
+ * Every byte of video passes through here (normalizer, recorder, web live
+ * view), so it looks at every third byte while none of them can be in a
+ * start code. */
+size_t au_find_start_code(const uint8_t *buf, size_t len, size_t i);
+
+/* The NAL units of an Annex-B buffer, for the consumers that size their
+ * copy first and fill it after: one scan instead of two. au_nals_init
+ * scans the buffer and keeps where the units are; au_nals_next hands them
+ * out, au_nals_rewind starts again. A buffer of more than AU_NALS_MAX
+ * units (many slices) is walked again on each pass instead. */
+#define AU_NALS_MAX 64
+
+typedef struct {
+    const uint8_t *buf;
+    size_t len, pos;
+    int n, i;                           /* n -1: too many units, walk again */
+    struct { size_t off, len; } idx[AU_NALS_MAX];
+} au_nals_t;
+
+void           au_nals_init(au_nals_t *w, const uint8_t *buf, size_t len);
+void           au_nals_rewind(au_nals_t *w);
+const uint8_t *au_nals_next(au_nals_t *w, size_t *nal_len);
 
 #endif /* AU_NORM_H */

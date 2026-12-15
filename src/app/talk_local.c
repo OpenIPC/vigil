@@ -20,6 +20,7 @@
 #include "hal_audio.h"
 #include "log.h"
 #include "talk_local.h"
+#include "vg_thread.h"
 
 #define BLOCK_MS       20
 #define INPUT_DEAD_MS  3000
@@ -102,6 +103,7 @@ static int wav_load(char *why, size_t cap)
 
 static void *reader(void *arg)
 {
+    vg_thread_name("talk-local");
     (void)arg;
     unsigned rate = g.in_rate, n = rate * BLOCK_MS / 1000;
     int16_t *buf = malloc(n * sizeof *buf);

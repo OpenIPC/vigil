@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "log.h"
+#include "vg_thread.h"
 
 #define CHANNELS 64
 #define SIG_TRIES   5               /* a kind the chip's write failed for: tried again that often */
@@ -333,6 +334,7 @@ static int run_state(void)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("analog");
     (void)arg;
     pthread_mutex_lock(&A.lock);
     for (;;) {

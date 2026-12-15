@@ -19,12 +19,14 @@
 #include "channel.h"
 #include "events.h"
 #include "log.h"
+#include "mem_budget.h"
 #include "plate.h"
 #include "rec_place.h"
 #include "rec_pre.h"
 #include "health.h"
 #include "rec_ids.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
 #define CHECK_SECS  5                   /* a mounted target: is its disk still there? */
@@ -144,8 +146,9 @@ static void start_qmax(tgt_t *t)
     for (int l = 0; l < LANES; ++l)
         for (int c = 0; c < REC_CAMS; ++c)
             for (int st = 0; st < REC_STREAMS; ++st) streams += g.route[l][c][st] == t->slot;
-    uint32_t q = streams > REC_QUEUE_START_MAX >> 20 ? REC_QUEUE_START_MAX : streams << 20;
-    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q;
+    size_t most = mem_budget()->queue_start, q = (size_t)streams << 20;
+    if (q > most) q = most;
+    t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : (uint32_t)q;
 }
 
 static void init_once(void)
@@ -166,7 +169,7 @@ static void init_once(void)
         t->move_to = -1;
         g.members[i] = &t->pool;
     }
-    rec_pre_init(&g.pre, 0, REC_PRE_BUDGET);
+    rec_pre_init(&g.pre, 0, mem_budget()->pre, mem_budget()->pre_gops);
     rec_pool_init(&g.view);
     g.view.members = g.members;
     g.view.n_members = REC_TARGETS;
@@ -358,11 +361,14 @@ static int ps_slot(vg_codec_t c, int type)
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head)
 {
     /* Length-prefixed NAL units, the parameter sets beside them, access
-     * unit delimiters left out: one pass to size it, one to copy. */
-    size_t pos = 0, nl, out = 0, ps = 0;
+     * unit delimiters left out: one scan for the units, then a pass to
+     * size it and one to copy. */
+    size_t nl, out = 0, ps = 0;
     const uint8_t *nal;
     int h265 = au->codec == VG_CODEC_H265;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl))) {
+    au_nals_t w;
+    au_nals_init(&w, au->data, au->len);
+    while ((nal = au_nals_next(&w, &nl))) {
         if (!nl) continue;
         int type = h265 ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F;
         if (type == (h265 ? 35 : 9)) continue;
@@ -376,8 +382,8 @@ rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, 
     rec_au_t *a = (rec_au_t *)(mem + head);
     uint8_t *d = (uint8_t *)(a + 1), *pd = d + out;
     a->data = d;
-    pos = 0;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl))) {
+    au_nals_rewind(&w);
+    while ((nal = au_nals_next(&w, &nl))) {
         if (!nl) continue;
         int type = h265 ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F;
         if (type == (h265 ? 35 : 9)) continue;
@@ -558,7 +564,7 @@ static qitem_t *pre_copy(const qitem_t *it)
  * before it) onto one lane: its target's queue, a target chosen at a
  * keyframe when it has none, as lane_put does. Outside the live limit
  * (it is not in qbytes, a flush never makes the live AUs drop) but
- * within REC_QUEUE_MAX per target until the writer takes it: over it,
+ * within mem_budget()->queue per target until the writer takes it: over it,
  * the stream drops to its next keyframe. Takes `it`. Under qmu. */
 static void pre_lane(int lane, int cam, int stream, qitem_t *it)
 {
@@ -592,7 +598,7 @@ static void pre_lane(int lane, int cam, int stream, qitem_t *it)
     }
     tgt_t *t = &g.t[*r];
     uint32_t out = it->af ? it->af->len : it->au.len;
-    if ((ss->drop && (it->af || !key)) || t->qpre + out > REC_QUEUE_MAX) {
+    if ((ss->drop && (it->af || !key)) || t->qpre + out > mem_budget()->queue) {
         if (!it->af) {
             ss->drop = 1;
             ss->gap = 1;
@@ -1207,6 +1213,7 @@ static int same_place(const rec_target_cfg_t *a, const rec_target_cfg_t *b)
 static void *writer_main(void *arg)
 {
     tgt_t *t = arg;
+    vg_thread_name("rec-write%d", (int)(t - g.t));
     rec_target_cfg_t tc = { 0 };
     int used = 0, allow_rootfs = -1;
     unsigned applied = 0;
@@ -1357,8 +1364,8 @@ static void *writer_main(void *arg)
         if (now - rate_at >= 10) {
             /* ~10 s of what comes in, within bounds */
             if (rate_at) {
-                uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10;
-                t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > REC_QUEUE_MAX ? REC_QUEUE_MAX : (uint32_t)q;
+                uint64_t q = (in - rate_in) / (uint64_t)(now - rate_at) * 10, most = mem_budget()->queue;
+                t->qmax = q < REC_QUEUE_MIN ? REC_QUEUE_MIN : q > most ? (uint32_t)most : (uint32_t)q;
                 t->rated = 1;
             }
             rate_at = now;
@@ -1374,6 +1381,7 @@ static void *writer_main(void *arg)
 static void *bg_main(void *arg)
 {
     tgt_t *t = arg;
+    vg_thread_name("rec-bg%d", (int)(t - g.t));
     while (!g.stop) {
         uint64_t a = now_us();
         const char *did = NULL;

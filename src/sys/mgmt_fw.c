@@ -24,6 +24,7 @@
 #include "sys.h"
 #include "sys_fwup.h"
 #include "sys_scan.h"
+#include "vg_thread.h"
 
 #define FW_UPLOAD    FW_DIR "/upload.tgz"
 #define FW_DOWNLOAD  FW_DIR "/download.tgz"
@@ -355,6 +356,7 @@ static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_c
 
 static void *check_main(void *arg)
 {
+    vg_thread_name("fw-check");
     (void)arg;
     fw_index_t *x = malloc(sizeof *x);
     char err[200] = "", url[160] = "";
@@ -814,6 +816,7 @@ static void flash(const char *path)
 
 static void *fw_main(void *arg)
 {
+    vg_thread_name("fw-upgrade");
     (void)arg;
     pthread_mutex_lock(&L);
     int src = g_st.source;
@@ -1175,6 +1178,7 @@ static void judge_log(void)
 /* sysupgrade still holds its lock: watched until it lets go. */
 static void *lock_main(void *arg)
 {
+    vg_thread_name("fw-lock");
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&L);

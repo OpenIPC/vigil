@@ -1,8 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* jpeg_enc.c — baseline JPEG (ITU T.81), 4:2:0, the standard tables of its
- * annex K, the floating-point AAN forward DCT (as IJG's jfdctflt.c): one
- * MCU of 16x16 pixels at a time straight from the planes, so nothing is
- * converted or copied first. See jpeg_enc.h. */
+ * annex K, an integer forward DCT (Loeffler, Ligtenberg and Moschytz's,
+ * with 13-bit constants, as IJG's jfdctint.c "islow" computes it): one MCU
+ * of 16x16 pixels at a time straight from the planes, so nothing is
+ * converted or copied first. See jpeg_enc.h.
+ *
+ * This software is based in part on the work of the Independent JPEG
+ * Group: the transform follows its jfdctint.c (Copyright (C) 1991-1996,
+ * Thomas G. Lane), the FIX_* constants, DESCALE and the odd part
+ * included, adapted here (one loop for the rows and the columns).
+ *
+ * Integer, not floating point: hi3520dv200 and the Xiongmai boards build
+ * soft-float, where the float DCT was some 700 libgcc calls a block (a
+ * 1280x720 picture took seconds); elsewhere the integer one is faster as
+ * well. Its coefficients are the float one's to within one quantizer step
+ * on a few of them (tests/test_kvm.c checks the pictures' PSNR). */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,15 +61,14 @@ static void huff_build(huff_t *h, const unsigned char bits[16], const unsigned c
 }
 
 typedef struct {
-    huff_t dc[2], ac[2];
-    float  fdiv[2][64];             /* 1 / (quantizer x AAN scale x 8), natural order */
+    huff_t   dc[2], ac[2];
+    uint32_t half[2][64];           /* the DCT's divisor (quantizer x 8) / 2, natural order */
+    uint32_t recip[2][64];          /* ceil(2^32 / that divisor): exact for these ranges */
     unsigned char q[2][64];         /* zigzag order, as DQT has them */
 } tables_t;
 
 static void tables_make(tables_t *t, int quality)
 {
-    static const float aan[8] = { 1.0f, 1.387039845f, 1.306562965f, 1.175875602f,
-                                  1.0f, 0.785694958f, 0.541196100f, 0.275899379f };
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
     int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
@@ -66,7 +77,9 @@ static void tables_make(tables_t *t, int quality)
         for (int i = 0; i < 64; ++i) {
             int v = (base[i] * scale + 50) / 100;
             v = v < 1 ? 1 : v > 255 ? 255 : v;
-            t->fdiv[c][i] = 1.0f / ((float)v * aan[i / 8] * aan[i % 8] * 8.0f);
+            uint32_t div = (uint32_t)v * 8;
+            t->half[c][i] = div / 2;
+            t->recip[c][i] = (uint32_t)(((1ull << 32) + div - 1) / div);
         }
         for (int k = 0; k < 64; ++k) {
             int v = (base[k_zigzag[k]] * scale + 50) / 100;
@@ -128,48 +141,95 @@ static void put_coef(bits_t *w, const huff_t *h, int sym_run, int v)
 
 /* ---- one block ----------------------------------------------------------------------- */
 
-static void fdct_quant(float *d, const float *fdiv, int *out)
+#define CB 13                       /* the constants' fraction bits */
+#define P1 2                        /* bits kept after the rows */
+#define FIX_0_298631336 2446
+#define FIX_0_390180644 3196
+#define FIX_0_541196100 4433
+#define FIX_0_765366865 6270
+#define FIX_0_899976223 7373
+#define FIX_1_175875602 9633
+#define FIX_1_501321110 12299
+#define FIX_1_847759065 15137
+#define FIX_1_961570560 16069
+#define FIX_2_053119869 16819
+#define FIX_2_562915447 20995
+#define FIX_3_072711026 25172
+#define DESCALE(x, n) (((x) + (1 << ((n) - 1))) >> (n))
+
+/* The 8x8 DCT of the level-shifted samples in d, in place, 8 times the
+ * true coefficients: rows keep P1 more bits, the columns remove them. */
+static void fdct(int32_t *d)
 {
     for (int pass = 0; pass < 2; ++pass) {
+        int s = pass ? 8 : 1, sh = pass ? CB + P1 : CB - P1;
         for (int i = 0; i < 8; ++i) {
-            /* rows, then columns */
-            float *p = pass ? d + i : d + i * 8;
-            int s = pass ? 8 : 1;
-            float t0 = p[0] + p[7 * s], t7 = p[0] - p[7 * s];
-            float t1 = p[s] + p[6 * s], t6 = p[s] - p[6 * s];
-            float t2 = p[2 * s] + p[5 * s], t5 = p[2 * s] - p[5 * s];
-            float t3 = p[3 * s] + p[4 * s], t4 = p[3 * s] - p[4 * s];
-            float t10 = t0 + t3, t13 = t0 - t3, t11 = t1 + t2, t12 = t1 - t2;
-            p[0] = t10 + t11;
-            p[4 * s] = t10 - t11;
-            float z1 = (t12 + t13) * 0.707106781f;
-            p[2 * s] = t13 + z1;
-            p[6 * s] = t13 - z1;
-            t10 = t4 + t5;
-            t11 = t5 + t6;
-            t12 = t6 + t7;
-            float z5 = (t10 - t12) * 0.382683433f;
-            float z2 = 0.541196100f * t10 + z5;
-            float z4 = 1.306562965f * t12 + z5;
-            float z3 = t11 * 0.707106781f;
-            float z11 = t7 + z3, z13 = t7 - z3;
-            p[5 * s] = z13 + z2;
-            p[3 * s] = z13 - z2;
-            p[s] = z11 + z4;
-            p[7 * s] = z11 - z4;
+            int32_t *p = pass ? d + i : d + i * 8;
+            int32_t t0 = p[0] + p[7 * s], t7 = p[0] - p[7 * s];
+            int32_t t1 = p[s] + p[6 * s], t6 = p[s] - p[6 * s];
+            int32_t t2 = p[2 * s] + p[5 * s], t5 = p[2 * s] - p[5 * s];
+            int32_t t3 = p[3 * s] + p[4 * s], t4 = p[3 * s] - p[4 * s];
+            int32_t t10 = t0 + t3, t13 = t0 - t3, t11 = t1 + t2, t12 = t1 - t2;
+            if (pass) {
+                p[0] = DESCALE(t10 + t11, P1);
+                p[4 * s] = DESCALE(t10 - t11, P1);
+            } else {
+                p[0] = (t10 + t11) * (1 << P1);
+                p[4 * s] = (t10 - t11) * (1 << P1);
+            }
+            int32_t z1 = (t12 + t13) * FIX_0_541196100;
+            p[2 * s] = DESCALE(z1 + t13 * FIX_0_765366865, sh);
+            p[6 * s] = DESCALE(z1 - t12 * FIX_1_847759065, sh);
+            /* the odd part: Figure 8 of the paper, as jfdctint.c */
+            int32_t z2, z3, z4, z5;
+            z1 = t4 + t7;
+            z2 = t5 + t6;
+            z3 = t4 + t6;
+            z4 = t5 + t7;
+            z5 = (z3 + z4) * FIX_1_175875602;
+            t4 *= FIX_0_298631336;
+            t5 *= FIX_2_053119869;
+            t6 *= FIX_3_072711026;
+            t7 *= FIX_1_501321110;
+            z1 *= -FIX_0_899976223;
+            z2 *= -FIX_2_562915447;
+            z3 = z3 * -FIX_1_961570560 + z5;
+            z4 = z4 * -FIX_0_390180644 + z5;
+            p[7 * s] = DESCALE(t4 + z1 + z3, sh);
+            p[5 * s] = DESCALE(t5 + z2 + z4, sh);
+            p[3 * s] = DESCALE(t6 + z2 + z3, sh);
+            p[s] = DESCALE(t7 + z1 + z4, sh);
         }
-    }
-    for (int k = 0; k < 64; ++k) {
-        int n = k_zigzag[k];
-        float v = d[n] * fdiv[n];
-        out[k] = (int)(v < 0 ? v - 0.5f : v + 0.5f);
     }
 }
 
-static void block(bits_t *w, const tables_t *t, int c, float *d, int *dc_prev)
+/* Quantized, rounded half away from zero, in zigzag order: a multiply by
+ * the divisor's reciprocal (Cortex-A9 has no integer divide). */
+static void fdct_quant(int32_t *d, const uint32_t *half, const uint32_t *recip, int *out)
+{
+    /* A block of one colour (most of a UI's): only its DC, 64 times the
+     * level, exactly what the DCT would give. */
+    int32_t diff = 0;
+    for (int i = 1; i < 64; ++i) diff |= d[i] ^ d[0];
+    if (!diff) {
+        memset(d + 1, 0, 63 * sizeof *d);
+        d[0] *= 64;
+    } else {
+        fdct(d);
+    }
+    for (int k = 0; k < 64; ++k) {
+        int n = k_zigzag[k];
+        int32_t v = d[n];
+        uint32_t a = (uint32_t)(v < 0 ? -v : v) + half[n];
+        int q = (int)(((uint64_t)a * recip[n]) >> 32);
+        out[k] = v < 0 ? -q : q;
+    }
+}
+
+static void block(bits_t *w, const tables_t *t, int c, int32_t *d, int *dc_prev)
 {
     int q[64];
-    fdct_quant(d, t->fdiv[c], q);
+    fdct_quant(d, t->half[c], t->recip[c], q);
     int diff = q[0] - *dc_prev;
     *dc_prev = q[0];
     put_coef(w, &t->dc[c], 0, diff);
@@ -192,7 +252,7 @@ static void block(bits_t *w, const tables_t *t, int c, float *d, int *dc_prev)
 /* An 8x8 block of a plane at (x, y), clamped to [x0, x1) x [y0, y1):
  * the edge pixels repeat past the region. */
 static void fetch(const unsigned char *pl, unsigned stride, unsigned x, unsigned y, unsigned x0, unsigned x1,
-                  unsigned y0, unsigned y1, float *d)
+                  unsigned y0, unsigned y1, int32_t *d)
 {
     unsigned cx[8];
     for (int i = 0; i < 8; ++i) cx[i] = x + i < x1 ? x + i : x1 - 1;
@@ -201,11 +261,22 @@ static void fetch(const unsigned char *pl, unsigned stride, unsigned x, unsigned
     for (int r = 0; r < 8; ++r) {
         const unsigned char *row = pl + (size_t)(y + r < y1 ? y + r : y1 - 1) * stride;
         if (x + 8 <= x1) {
-            for (int i = 0; i < 8; ++i) d[r * 8 + i] = (float)row[x + i] - 128.0f;
+            for (int i = 0; i < 8; ++i) d[r * 8 + i] = (int32_t)row[x + i] - 128;
         } else {
-            for (int i = 0; i < 8; ++i) d[r * 8 + i] = (float)row[cx[i]] - 128.0f;
+            for (int i = 0; i < 8; ++i) d[r * 8 + i] = (int32_t)row[cx[i]] - 128;
         }
     }
+}
+
+void jpeg_block_coefs(const unsigned char *px, unsigned stride, int quality, int chroma, int out[64])
+{
+    tables_t t;
+    tables_make(&t, quality);
+    int32_t d[64];
+    for (int r = 0; r < 8; ++r)
+        for (int i = 0; i < 8; ++i) d[r * 8 + i] = (int32_t)px[(size_t)r * stride + (unsigned)i] - 128;
+    int c = chroma ? 1 : 0;
+    fdct_quant(d, t.half[c], t.recip[c], out);
 }
 
 /* ---- the file ------------------------------------------------------------------------ */
@@ -268,7 +339,7 @@ long jpeg_encode(const jpeg_planes_t *pic, unsigned rx, unsigned ry, unsigned rw
 
     bits_t w = { .b = b };
     int dc[3] = { 0, 0, 0 };
-    float d[64];
+    int32_t d[64];
     unsigned x1 = rx + rw, y1 = ry + rh, cx0 = rx / 2, cy0 = ry / 2, cx1 = (rx + rw + 1) / 2, cy1 = (ry + rh + 1) / 2;
     for (unsigned my = 0; my < rh; my += 16) {
         for (unsigned mx = 0; mx < rw; mx += 16) {

@@ -39,6 +39,7 @@
 #include "nvt_lpr.h"
 #include "nvt_net.h"
 #include "yolo.h"
+#include "vg_thread.h"
 
 /* ---- sizes ---- */
 
@@ -474,6 +475,7 @@ static void q_drop(dch_t *d)
 
 static void *dec_thread(void *arg)
 {
+    vg_thread_name("det-decode");
     (void)arg;
     pthread_mutex_lock(&g_dlock);
     while (!g_dstop) {

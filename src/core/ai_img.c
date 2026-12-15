@@ -22,6 +22,7 @@
 #include "rec_place.h"
 #include "rec_pool.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define LINE_MAX_   512
 #define HEADROOM    (16ull << 20)       /* left free on the disk beside the reserve */
@@ -754,6 +755,7 @@ static void store(item_t *it)
 
 static void *writer(void *arg)
 {
+    vg_thread_name("ai-img");
     (void)arg;
     pthread_mutex_lock(&G.mu);
     while (!G.stop || G.qn) {

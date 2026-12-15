@@ -32,6 +32,7 @@
 #include "sys_nas.h"
 #include "sys_raid.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount a share */
@@ -727,6 +728,7 @@ static int run_job(slot_t *s, char *msg, size_t cap)
 static void *worker(void *arg)
 {
     int q = (int)(intptr_t)arg;
+    vg_thread_name("mgmt-q%d", q);
     pthread_mutex_lock(&g_lock);
     while (!g_stop) {
         slot_t *s = NULL;
@@ -1099,6 +1101,7 @@ int mgmt_alarm_post(const char *json)
 
 static void *timer(void *arg)
 {
+    vg_thread_name("mgmt-timer");
     (void)arg;
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return NULL;

@@ -20,6 +20,7 @@
 #include "onvif_events.h"
 #include "onvif_proto.h"
 #include "source.h"
+#include "vg_thread.h"
 
 #define PULL_SECS      5            /* PullMessages' Timeout: the camera holds the call this long */
 #define LIFE_SECS      120          /* the subscription's life, asked for and renewed */
@@ -662,6 +663,7 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
 static void *watch(void *arg)
 {
     onvif_ev_t *w = arg;
+    vg_thread_name("onvif-ev%d", w->ch + 1);
     int backoff = RETRY_MIN;
     while (!w->stop) {
         disc_onvif_t dev;

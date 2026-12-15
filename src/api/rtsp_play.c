@@ -37,6 +37,7 @@
 #include "rec_replay.h"
 #include "rec_store.h"
 #include "rtsp_int.h"
+#include "vg_thread.h"
 
 #define PLAY_RING_MAIN  (1u << 20)
 #define PLAY_RING_SUB   (512u << 10)
@@ -696,6 +697,7 @@ static void play_step(rs_play_t *p)
 
 static void *player(void *arg)
 {
+    vg_thread_name("rtsp-play");
     rs_play_t *p = arg;
     do_probe(p);
     pthread_mutex_lock(&p->mu);

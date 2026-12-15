@@ -36,6 +36,7 @@
 #include "afe_plan.h"
 #include "nvt_cap.h"
 #include "nvt_hal.h"
+#include "vg_thread.h"
 
 /* ---- the boards ---------------------------------------------------------------------- */
 
@@ -654,6 +655,7 @@ static int au_key(const uint8_t *p, size_t n)
 static void *enc_thread(void *arg)
 {
     enc_t *e = arg;
+    vg_thread_name("cap-enc%d", (int)(e - g_enc));
     char *buf = malloc(BS_MAX);
     uint8_t *au = malloc(BS_MAX);
     unsigned errs = 0;

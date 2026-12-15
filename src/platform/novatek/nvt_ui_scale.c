@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* nvt_ui_scale.c — see nvt_ui_scale.h.
+ *
+ * It runs on every LVGL flush (1280x720 into 1920x1080 by default). It
+ * used to work out each destination pixel's source position with a 64-bit
+ * division and mix differing alphas with three more: on ARMv7 each is a
+ * call to __aeabi_ldivmod, and an NT98321's main thread spent 16 to 25 %
+ * of a core on the UI against 2.3 % on an NT98332. The positions now come
+ * from tables made once per geometry, and the alpha mix is exact in 32
+ * bits; the pixels are the same as before (tests/test_core.c compares
+ * them with the old arithmetic). */
+#include <stdlib.h>
+#include <string.h>
+
+#include "nvt_ui_scale.h"
+
+/* One channel of the bilinear mix, weights in 1/256 */
+static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
+{
+    uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
+    uint32_t u = ((c >> sh) & 255) * (256 - fx) + ((d >> sh) & 255) * fx;
+    return ((t * (256 - fy) + u * fy + 32768) >> 16) << sh;
+}
+
+/* The bilinear mix of four ARGB8888 pixels. The plane's alpha is not
+ * premultiplied: where the alphas differ (a tile's hole, alpha 0 and
+ * black, next to the UI), each colour is weighted by its pixel's alpha too,
+ * else the hole's black would darken the UI's edge over the video. The
+ * weights' sum w is at most 255 x 65536 and each colour's at most
+ * 255 x w + w / 2, below 2^32: 32 bits hold it exactly. */
+static inline uint32_t mix_px(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy)
+{
+    unsigned aa = a >> 24, ab = b >> 24, ac = c >> 24, ad = d >> 24;
+    if (aa == ab && aa == ac && aa == ad)
+        return mix(a, b, c, d, fx, fy, 24) | mix(a, b, c, d, fx, fy, 16) | mix(a, b, c, d, fx, fy, 8) |
+               mix(a, b, c, d, fx, fy, 0);
+    uint32_t gx = 256 - fx, gy = 256 - fy;
+    uint32_t wa = aa * gx * gy, wb = ab * fx * gy, wc = ac * gx * fy, wd = ad * fx * fy, w = wa + wb + wc + wd;
+    if (!w) return 0;
+    uint32_t o = ((w + 32768) >> 16) << 24;
+    for (int sh = 0; sh < 24; sh += 8)
+        o |= ((((a >> sh) & 255) * wa + ((b >> sh) & 255) * wb + ((c >> sh) & 255) * wc +
+               ((d >> sh) & 255) * wd + w / 2) / w) << sh;
+    return o;
+}
+
+/* A destination pixel's centre in source pixels, in 1/256: multiplied
+ * before divided, so the samples and the part redone agree to the edges. */
+static struct nvt_tap tap_at(int d, int dn, unsigned sn)
+{
+    int64_t f = ((int64_t)(2 * d + 1) * sn << 8) / (2 * dn) - 128;
+    if (f < 0) f = 0;
+    unsigned i = (unsigned)(f >> 8), w = (unsigned)(f & 255);
+    if (i >= sn - 1) i = sn - 1, w = 0;
+    return (struct nvt_tap){ (uint16_t)i, (uint16_t)(i + 1 < sn ? i + 1 : i), (uint16_t)w };
+}
+
+static void taps(struct nvt_tap *t, int dn, unsigned sn)
+{
+    for (int d = 0; d < dn; ++d) t[d] = tap_at(d, dn, sn);
+}
+
+static void *(*g_alloc)(size_t) = malloc;
+
+void nvt_scale_set_alloc_for_tests(void *(*alloc)(size_t))
+{
+    g_alloc = alloc ? alloc : malloc;
+}
+
+static int tables(nvt_scale_t *s, unsigned sw, unsigned sh, int dw, int dh)
+{
+    if (s->x && s->sw == sw && s->sh == sh && s->dw == dw && s->dh == dh) return 0;
+    nvt_scale_free(s);
+    s->x = g_alloc((size_t)dw * sizeof *s->x);
+    s->y = g_alloc((size_t)dh * sizeof *s->y);
+    if (!s->x || !s->y) {
+        nvt_scale_free(s);
+        return -1;
+    }
+    taps(s->x, dw, sw);
+    taps(s->y, dh, sh);
+    s->sw = sw, s->sh = sh, s->dw = dw, s->dh = dh;
+    return 0;
+}
+
+void nvt_scale_free(nvt_scale_t *s)
+{
+    free(s->x);
+    free(s->y);
+    memset(s, 0, sizeof *s);
+}
+
+int nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh, uint8_t *dst, size_t line,
+                  int dw, int dh, int x0, int y0, int x1, int y1)
+{
+    if (dw <= 0 || dh <= 0 || !sw || !sh) return 0;
+    if ((unsigned)dw == sw && (unsigned)dh == sh) {
+        for (int y = y0; y <= y1; ++y)
+            memcpy(dst + (size_t)y * line + (size_t)x0 * 4, src + (size_t)y * sw + x0, (size_t)(x1 - x0 + 1) * 4);
+        return 0;
+    }
+    if (sw > 65535 || sh > 65535) return -1;
+    /* No memory for the tables: each tap worked out where it is needed,
+     * slower, but the plane gets its pixels (a full redraw has cleared it). */
+    int tab = tables(s, sw, sh, dw, dh) == 0;
+    int dx0 = (int)((int64_t)(x0 - 1) * dw / (int)sw) - 1, dx1 = (int)((int64_t)(x1 + 2) * dw / (int)sw) + 1;
+    int dy0 = (int)((int64_t)(y0 - 1) * dh / (int)sh) - 1, dy1 = (int)((int64_t)(y1 + 2) * dh / (int)sh) + 1;
+    if (dx0 < 0) dx0 = 0;
+    if (dy0 < 0) dy0 = 0;
+    if (dx1 > dw - 1) dx1 = dw - 1;
+    if (dy1 > dh - 1) dy1 = dh - 1;
+    for (int dy = dy0; dy <= dy1; ++dy) {
+        struct nvt_tap tyv = tab ? s->y[dy] : tap_at(dy, dh, sh);
+        const struct nvt_tap *ty = &tyv;
+        const uint32_t *r0 = src + (size_t)ty->i * sw, *r1 = src + (size_t)ty->j * sw;
+        unsigned wy = ty->w;
+        uint32_t *o = (uint32_t *)(dst + (size_t)dy * line);
+        if (!tab) {
+            for (int dx = dx0; dx <= dx1; ++dx) {
+                struct nvt_tap t = tap_at(dx, dw, sw);
+                uint32_t a = r0[t.i], b = r0[t.j], c = r1[t.i], d = r1[t.j];
+                o[dx] = a == b && a == c && a == d ? a : mix_px(a, b, c, d, t.w, wy);
+            }
+            continue;
+        }
+        const struct nvt_tap *tx = &s->x[dx0];
+        for (int dx = dx0; dx <= dx1; ++dx, ++tx) {
+            uint32_t a = r0[tx->i], b = r0[tx->j], c = r1[tx->i], d = r1[tx->j];
+            o[dx] = a == b && a == c && a == d ? a : mix_px(a, b, c, d, tx->w, wy);
+        }
+    }
+    return 0;
+}

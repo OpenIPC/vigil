@@ -93,6 +93,19 @@ else()
   target_link_libraries(vigil_mbedcrypto INTERFACE ${MBEDCRYPTO_LIBRARY})
 endif()
 
+# ---- arch: what the core asks of the OS beyond POSIX (src/arch) --------------
+# Declarations in src/arch/*.h, one implementation per OS, so the core keeps
+# no #ifdef: thread names (vg_thread.h).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(vigil_arch STATIC src/arch/thread_linux.c)
+else()
+  add_library(vigil_arch STATIC src/arch/thread_none.c)
+endif()
+target_include_directories(vigil_arch PUBLIC src/arch)
+if(WIN32)
+  target_link_libraries(vigil_arch PUBLIC vigil_compat)
+endif()
+
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
   src/core/ai_events.c
@@ -134,6 +147,7 @@ add_library(vigil_core STATIC
   src/core/logbook.c
   src/core/logs.c
   src/core/md5.c
+  src/core/mem_budget.c
   src/core/mp4.c
   src/core/nas_up.c
   src/core/net.c
@@ -206,7 +220,7 @@ add_library(vigil_core STATIC
   src/core/source/source_hik.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
-target_link_libraries(vigil_core PUBLIC cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
+target_link_libraries(vigil_core PUBLIC vigil_arch cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
 if(WIN32)
   target_link_libraries(vigil_core PUBLIC vigil_compat)
 endif()
@@ -369,7 +383,7 @@ if(NOT VIGIL_PLATFORM_DETECT)
 endif()
 
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
-target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal ${VIGIL_PLATFORM_INCLUDES})
+target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal src/arch ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
 if(VIGIL_PLATFORM_LPR)
   target_include_directories(vigil_platform PRIVATE src/platform/lpr)
@@ -389,13 +403,35 @@ if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCO
   target_include_directories(vigil_ui PUBLIC src/ui src/hal)
   target_link_libraries(vigil_ui PUBLIC lvgl)
 endif()
-# The zero channel (src/app/kvm.c): its pixel loops and JPEG encoder are
-# the only hot code vigild runs on the CPU, so they are built for speed.
-# jpeg_enc.c is in every vigild (snapshots), with the UI or without.
 set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
-set_source_files_properties(src/app/kvm.c src/app/kvm_enc.c src/app/jpeg_enc.c
-                            ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
-                            ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c PROPERTIES COMPILE_OPTIONS "-O2")
+# The code vigild runs per byte of video or per pixel is built for speed
+# whatever the build type (the firmware builds -Os): the sources' packet
+# parsing, au_norm, the GOP cache, the pre-record, the stream taps, the web
+# live view, detection's decoders, the zero channel's pixel loops and JPEG
+# encoder (jpeg_enc.c is in every vigild: snapshots), the platform's UI
+# flush and scale (hal_ui_*.c, *_ui_scale.c) and LVGL's software drawing
+# to the colour formats vigil's displays use. On an NT98321 this is
+# +25 KB of code (0.7 % of vigild). Files whose per-AU work is a memcpy
+# (the recorder, MP4, the NETIP and RTSP servers) stay -Os: -O2 made them
+# 39 KB larger.
+file(GLOB _hot_sources ${CMAKE_SOURCE_DIR}/src/core/source/*.c)
+list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
+     ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
+foreach(_f au_norm gop_cache rec_pre stream_tap yolo yunet)
+  list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/core/${_f}.c)
+endforeach()
+list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
+foreach(_f ${VIGIL_PLATFORM_SOURCES})
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$")
+    list(APPEND _hot_sources ${_f})
+  endif()
+endforeach()
+foreach(_f ${LVGL_SOURCES})
+  if(_f MATCHES "/src/draw/sw/|/src/misc/lv_color" AND NOT _f MATCHES "_to_(i1|l8|al88)\\.c$")
+    list(APPEND _hot_sources ${_f})
+  endif()
+endforeach()
+set_property(SOURCE ${_hot_sources} APPEND PROPERTY COMPILE_OPTIONS -O2)
 if(VIGIL_HAS_UI)
   list(APPEND VIGILD_SOURCES src/app/frontend_ui.c src/app/ui_bridge.c src/app/ui_mode_bridge.c src/app/ui_logs_bridge.c src/app/ui_bak.c
        src/app/ui_play_bridge.c src/app/ui_ai_bridge.c src/app/ui_models_bridge.c src/app/ui_cam_bridge.c src/app/jpeg_dec.c

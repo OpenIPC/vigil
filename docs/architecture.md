@@ -137,6 +137,11 @@ Each channel runs on its own thread (`src/core/channel.c`). The thread:
    - Nothing is passed on before the first keyframe, or after a gap until
      the next one.
    - The SPS gives the stream's size and reference count.
+   It reads the NAL units only up to the first slice: the parameter sets
+   come before it and the slice says whether the picture is a keyframe, so
+   the slice data, nearly every byte, is not scanned. Every byte the
+   recorder and the web live view copy is scanned once for start codes
+   (`au_nals_t`), looking at every third byte where none can begin.
 5. Feeds the result to the decoder and the recorder independently.
    Recording does not depend on decoding: a stream the board cannot decode
    is still stored.
@@ -180,7 +185,8 @@ decoder at its keyframe as before, and the other keeps feeding it until
 then, so the picture stays up through a switch; a channel that comes on
 screen full size, whose main stream's GOP was not kept, shows its
 sub-stream's meanwhile. A GOP may take 1 MiB (sub-stream) or 4 MiB (main
-stream), and all of them 24 MiB (`GOP_CACHE_BUDGET`): one that outgrows
+stream), and all of them a share of the board's RAM (24 MiB at most; see
+[Memory budgets](#memory-budgets)): one that outgrows
 either is dropped until the next keyframe, and a switch to it waits for
 that keyframe. A camera has at most two connections; full screen, the
 display and the recording share the main one. A view change never touches
@@ -343,7 +349,7 @@ stream, used as a ring, with an index of its own. `rec_store.c` runs it.
 The main session hands each access unit to `rec_store_put` after the
 schedule and the hold say it may: a copy, its NAL units given 4-byte
 lengths and its parameter sets put beside it, into a bounded queue (~10 s
-of what comes in, 4..24 MiB). The session thread never waits on the disk;
+of what comes in, from 4 MiB to a share of the RAM, 24 MiB at most). The session thread never waits on the disk;
 a stream whose AU does not fit drops to its next keyframe, the gap marked.
 One writer thread empties the queue into the pool (`rec_pool.c`): it maps
 the camera's timestamps onto the wall clock, cuts a fragment at each
@@ -664,36 +670,77 @@ and focus ("CAM2: analog input, no camera analytics"). The API gives each
 channel's `kind` and `caps` in `/api/v1/status`, which the web interface
 uses the same way (`VG.lacks`).
 
+## Memory budgets
+
+The buffers that grow with the cameras take a share of the RAM the
+board's Linux has (`MemTotal`), with the values vigil had before as the
+most (`src/core/mem_budget.h`; main reads `MemTotal` through `src/sys`
+and sets them once, before any camera or server starts, and logs them:
+"memory: 120 MiB; budgets: ..." on an NT98321):
+
+| Buffer | Share of MemTotal | At least | At most |
+|---|---|---|---|
+| GOP caches, all together (`gop_cache.h`) | 1/16 | 4 MiB | 24 MiB |
+| pre-record buffers, all together (`rec_pre.h`) | 1/16 | 4 MiB | 16 MiB |
+| the same, raised to keep each waiting camera's current GOP (no more than a target's queue takes of it) | 1/8 | 4 MiB | 24 MiB |
+| a recording target's queue (`rec_store.h`; ~10 s of what comes in) | 1/8 | 4 MiB | 24 MiB |
+| the same before its rate is known (a MiB a stream routed to it) | 1/8 | 4 MiB | 64 MiB |
+| the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
+| the NETIP server's AI pictures waiting, together | 1/16 | 4 MiB | 24 MiB |
+
+A board whose Linux has 512 MiB or more gets the most of each (384 MiB
+gets them all but the queue before its rate is known, 48 of 64 MiB). An
+NT98321 (121 MiB for Linux) gets 7.5, 7.5 (15 raised), 15, 15, 3.8 and
+7.5 MiB. These are limits, not what is in use: with the pre-record share
+raised and one recording target, the GOP caches, the pre-record buffers,
+the target's queue and the NETIP server's queues and pictures may hold up
+to 7.5 + 15 + 15 + 3.8 + 7.5, about 49 MiB; a target also has its own
+limit, the queue's again, for an event's pre-record flushed into it and
+not yet written (counted apart from its queue), and each further target
+its own pair. The fixed values before added up to 94 to 134 MiB, more
+than its Linux has. What a smaller budget costs: a switch to a camera
+whose GOP did not fit waits for its next keyframe, the busiest cameras
+keep less than `pre_s` before an event (but each its current GOP, measured
+between its keyframes, while the raised share holds them all: eight
+4 Mbit/s cameras of 2 s GOPs need some 9 MiB), and a disk that stalls makes the
+streams drop to their next keyframe sooner.
+
 ## Threads
 
-| Thread | Does |
-|---|---|
-| main | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
-| one per channel | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
-| one per channel in a small tile | sub-stream: source → `au_norm` → decoder (`channel.c`) |
-| recording writer | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
-| recording background | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
-| playback reader | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
-| playback feeder | moves the clock, hands each picture to its decoder on time (`playback.c`) |
-| playback day queries | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
-| platform threads | e.g. capture readers (hi3520dv200), as each platform needs |
-| CivetWeb master + up to 8 workers (started on demand) | HTTP requests and WebSocket sessions (`src/api`) |
-| API pusher | gathers status, events and configuration changes for the WebSocket clients |
-| API writers (6) | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
-| web interface: CivetWeb master + up to 20 workers | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
-| live view writers (up to 8) | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
-| zero channel viewers (2) | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
-| NETIP server: listener | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
-| NETIP server: one per connection (24 at most) | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
-| audio out (where the board plays sound, or `-a CH:WAV`) | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
-| ONVIF events: one per camera that has them | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
-| camera events ticker | ends momentary events when their 5 s are over (`cam_events.c`) |
-| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
-| talk from the recorder's input, while the screen's talk chip is on | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
-| analog: one, on a DVR board | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
-| PTZ: one per channel, once its PTZ is used | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
-| snapshot worker | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
-| log reader (`-s`) | turns stdout/stderr lines into syslog messages |
+Each thread names itself as it starts (`vg_thread_name`, `src/arch/vg_thread.h`),
+so `top -H` and `/proc/<pid>/task/<tid>/comm` show which job uses the CPU.
+N is the camera's number (CAM1 = 1) unless said otherwise.
+
+| Thread | Name | Does |
+|---|---|---|
+| main | `vigild` | `hal_init`, the frontend loop (LVGL or headless), applying configurations, `hal_shutdown` |
+| one per channel | `camN-main` | main stream: source → `au_norm` → recorder, and the decoder for large tiles (`channel.c`) |
+| one per channel in a small tile | `camN-sub` | sub-stream: source → `au_norm` → decoder (`channel.c`) |
+| recording writer | `rec-writeN` (N the target's slot) | the queue of AUs into the pool's chunks, flushes, the index (`rec_store.c`, `rec_pool.c`) |
+| recording background | `rec-bgN` | creates the chunk files, rebuilds a lost index (`rec_store.c`) |
+| playback reader | `play-read` | while the playback page plays: each track's fragments read ahead of the clock, at the lowest best-effort I/O priority (`playback.c`) |
+| playback feeder | `play-feed` | moves the clock, hands each picture to its decoder on time (`playback.c`) |
+| playback day queries | `play-days` | a day's spans and events for the timeline, off the UI thread, low I/O priority (`src/app/ui_play_bridge.c`) |
+| platform threads | e.g. `venc0`, `tiles`, `cursor`, `zero-stream`, `det-decode` | e.g. capture readers (hi3520dv200), as each platform needs |
+| CivetWeb master + up to 8 workers (started on demand) | CivetWeb's own (`civetweb-master`, `civetweb-worker`) | HTTP requests and WebSocket sessions (`src/api`) |
+| API pusher | `api-push` | gathers status, events and configuration changes for the WebSocket clients |
+| API writers (6) | `api-ws` | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
+| listen-in writers | `api-listen` | one per browser hearing a camera: its sound's queue to the socket (`src/api/api_listen.c`) |
+| web interface: CivetWeb master + up to 20 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 8) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
+| zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
+| NETIP server: listener | `netip-server` | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
+| NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
+| ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| keyframe request: one while a camera is asked over HTTP (ONVIF, ISAPI) | `key-req` | sends the request off the stream's thread and waits for its answer (`key_req.c`) |
+| camera events ticker | `cam-events` | ends momentary events when their 5 s are over (`cam_events.c`) |
+| talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | `talk`, `talk-probe` | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
+| talk from the recorder's input, while the screen's talk chip is on | `talk-local` | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |
+| analog: one, on a DVR board | `analog` | the analog inputs' coax commands, queued and run one at a time on the decoder chip, and their picture and coax protocol, kept as what the chip should have and given before the next command (`analog.c` through `hal_analog.h`): a command takes the chip a quarter of a second, under the lock its signal polling shares |
+| PTZ: one per channel, once its PTZ is used | `ptzN` | probes the camera, sends the moves, presets and their stops (`ptz.c`); its connection closes after a minute idle |
+| snapshot worker | `snapshot` | the screen's snapshot requests and the pictures on camera events, mailing them (`src/app/snapshot.c`); the API's snapshots run on its own workers |
+| log reader (`-s`) | `log-reader` | turns stdout/stderr lines into syslog messages |
 
 ## Sources (camera protocols)
 

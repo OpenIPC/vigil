@@ -51,6 +51,7 @@
 #include "log.h"
 #include "ui_cursor.h"
 #include "ui_keys.h"
+#include "vg_thread.h"
 
 #define DEVS_MAX   8
 #define IGNORE_MAX 32
@@ -405,6 +406,7 @@ static void poll_devices(void)
  */
 static void *reader(void *arg)
 {
+    vg_thread_name("input");
     (void)arg;
     for (;;) {
         struct pollfd pf[DEVS_MAX + 1];

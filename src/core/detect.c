@@ -13,6 +13,7 @@
 #include "cJSON.h"
 #include "detect.h"
 #include "log.h"
+#include "vg_thread.h"
 
 #define QUEUE 8
 
@@ -434,6 +435,7 @@ static int write_with(int ch, const det_set_t *want, det_merge_fn merge, void *c
 
 static void *worker(void *arg)
 {
+    vg_thread_name("detect");
     (void)arg;
     pthread_mutex_lock(&g_mu);
     for (;;) {

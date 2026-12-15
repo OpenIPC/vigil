@@ -55,6 +55,7 @@
 #include "backup.h"
 #endif
 #include "cJSON.h"
+#include "mem_budget.h"
 #include "netip_srv.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -79,6 +80,7 @@
 #include "source.h"
 #include "onvif.h"
 #include "rec_store.h"
+#include "sys_stat.h"
 #include "bak_rec.h"
 #include "mgmt_backup.h"
 #include "ptz.h"
@@ -98,6 +100,7 @@
 #include "wdog.h"
 #include "hal_zero.h"
 #include "zero_stream.h"
+#include "vg_thread.h"
 
 static volatile sig_atomic_t g_stop;
 
@@ -143,6 +146,7 @@ static pthread_t g_log_thread;
 
 static void *log_reader(void *arg)
 {
+    vg_thread_name("log-reader");
     (void)arg;
     char buf[1024];
     size_t have = 0;
@@ -593,63 +597,98 @@ static const analog_ops_t k_analog_ops = {
     .pic_set = hal_pic_set, .sig_caps = hal_signal_caps, .sig_now = hal_signal_now, .sig_set = hal_signal_set,
 };
 
-/* The cameras as the PTZ core takes them (ptz_apply). */
+/* The camera lists below that found no memory: tried again at each turn
+ * of the main loop until they are in (apply_config_), not left at the
+ * settings before while the configuration says it is applied. */
+enum { CAMS_PTZ = 1, CAMS_TALK = 2, CAMS_DET = 4, CAMS_CS = 8 };
+static unsigned g_cams_retry;
+
+static void cams_failed(unsigned bit, const char *what)
+{
+    if (!(g_cams_retry & bit))
+        vg_log("%s: no memory for the cameras; their settings tried again until there is", what);
+    g_cams_retry |= bit;
+}
+
+/* The cameras as the PTZ core takes them (ptz_apply). These lists are
+ * made for the call and freed: static ones, for every channel there could
+ * be, kept ~170 KiB resident for nothing. */
 static void apply_ptz(const vigil_config_t *c)
 {
-    static ptz_camera_t cams[PTZ_CH_MAX];
     int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
-    memset(cams, 0, sizeof cams);
+    ptz_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
+    if (!cams) {
+        cams_failed(CAMS_PTZ, "ptz");
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].ptz[0] ? c->cameras[i].ptz : "auto");
         cams[i].enabled = c->cameras[i].enabled;
     }
     ptz_apply(cams, n);
-    memset(cams, 0, sizeof cams);
+    g_cams_retry &= ~(unsigned)CAMS_PTZ;
+    secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
+    free(cams);
 }
 
 /* The cameras as talk takes them (talk_apply). */
 static void apply_talk(const vigil_config_t *c)
 {
-    static talk_camera_t cams[TALK_CH_MAX];
     int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
-    memset(cams, 0, sizeof cams);
+    talk_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
+    if (!cams) {
+        cams_failed(CAMS_TALK, "talk");
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].mode, sizeof cams[i].mode, "%s", c->cameras[i].talk[0] ? c->cameras[i].talk : "auto");
         cams[i].enabled = c->cameras[i].enabled;
     }
     talk_apply(cams, n);
-    memset(cams, 0, sizeof cams);
+    g_cams_retry &= ~(unsigned)CAMS_TALK;
+    secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
+    free(cams);
 }
 
 /* The cameras as the detection settings take them (det_apply). */
 static void apply_detect(const vigil_config_t *c)
 {
-    static det_camera_t cams[DET_CH_MAX];
     int n = c->n_cameras < DET_CH_MAX ? c->n_cameras : DET_CH_MAX;
-    memset(cams, 0, sizeof cams);
+    det_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
+    if (!cams) {
+        cams_failed(CAMS_DET, "det");
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         cams[i].addr = c->cameras[i].addr;
         snprintf(cams[i].events, sizeof cams[i].events, "%s", c->cameras[i].events[0] ? c->cameras[i].events : "auto");
         cams[i].enabled = c->cameras[i].enabled;
     }
     det_apply(cams, n);
-    memset(cams, 0, sizeof cams);
+    g_cams_retry &= ~(unsigned)CAMS_DET;
+    secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
+    free(cams);
 }
 
 /* The cameras as their own settings take them (cs_apply). */
 static void apply_camset(const vigil_config_t *c)
 {
-    static cs_camera_t cams[CS_CH_MAX];
     int n = c->n_cameras < CS_CH_MAX ? c->n_cameras : CS_CH_MAX;
-    memset(cams, 0, sizeof cams);
+    cs_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
+    if (!cams) {
+        cams_failed(CAMS_CS, "cs");
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         cams[i].addr = c->cameras[i].addr;
         cams[i].enabled = c->cameras[i].enabled;
     }
     cs_apply(cams, n);
-    memset(cams, 0, sizeof cams);
+    g_cams_retry &= ~(unsigned)CAMS_CS;
+    secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
+    free(cams);
 }
 
 /* ---- the alarm rules' actions (alarm.h), on its worker thread ---------------------- */
@@ -769,6 +808,11 @@ static void apply_config(void)
     zero_feed_poll();
 }
 
+/* The settings the main thread runs, at the start and after each change:
+ * one copy (~250 KiB at CHANNEL_MAX cameras), not one for the start, one
+ * for the changes and one on main's stack. Only the main thread writes it. */
+static vigil_config_t g_run;
+
 static void apply_config_(void)
 {
     /* The split set at start (mode.auto_split): written, the notice on
@@ -777,15 +821,22 @@ static void apply_config_(void)
         vg_log("memory split: the reboot was refused; the new split takes effect at the next one");
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     servers_quiet();
-    if (config_generation() == g_applied_gen) return;
-    static vigil_config_t c;            /* channels_config_t points into it */
-    unsigned gen = config_get(&c);
+    if (config_generation() == g_applied_gen) {
+        unsigned r = g_cams_retry;
+        if (r & CAMS_PTZ) apply_ptz(&g_run);
+        if (r & CAMS_TALK) apply_talk(&g_run);
+        if (r & CAMS_DET) apply_detect(&g_run);
+        if (r & CAMS_CS) apply_camset(&g_run);
+        return;
+    }
+    vigil_config_t *c = &g_run;         /* channels_config_t points into it */
+    unsigned gen = config_get(c);
     channels_config_t cc;
-    config_to_channels(&c, &cc);
-    apply_sched(&c);
-    rec_sched_set_post((unsigned)c.record.post_s);
-    nas_up_apply(&c);
-    apply_qos(&c);
+    config_to_channels(c, &cc);
+    apply_sched(c);
+    rec_sched_set_post((unsigned)c->record.post_s);
+    nas_up_apply(c);
+    apply_qos(c);
     /* A channel whose recordings' store number changes (a reorder: the
      * camera and its number move together) stops before the store takes
      * the new numbers, so that its old session writes nothing under the
@@ -795,29 +846,29 @@ static void apply_config_(void)
         int ids[CHANNEL_MAX];
         char moved[CHANNEL_MAX] = { 0 };
         int any = 0;
-        config_rec_ids(&c, ids);
+        config_rec_ids(c, ids);
         for (int i = 0; have && i < CHANNEL_MAX; ++i) any |= moved[i] = ids[i] != prev[i];
         if (any) channels_stop_slots(moved);
         memcpy(prev, ids, sizeof prev);
         have = 1;
     }
-    apply_store(&c);
-    onvif_ev_set_self_port(c.onvif_server.enabled ? c.onvif_server.port : 0);
+    apply_store(c);
+    onvif_ev_set_self_port(c->onvif_server.enabled ? c->onvif_server.port : 0);
     int failed = channels_apply(&cc);
-    apply_ptz(&c);
-    apply_analog(&c);
-    apply_talk(&c);
-    apply_detect(&c);
-    apply_camset(&c);
-    alarm_apply(&c);
-    models_apply(&c);
-    recdet_apply(&c);
-    wdog_apply(c.watchdog.enabled, c.watchdog.timeout);
-    apply_output(c.display.output);
-    apply_output_adj(&c.display, 0);
-    channels_set_aspect(video_aspect(c.display.video_aspect));
+    apply_ptz(c);
+    apply_analog(c);
+    apply_talk(c);
+    apply_detect(c);
+    apply_camset(c);
+    alarm_apply(c);
+    models_apply(c);
+    recdet_apply(c);
+    wdog_apply(c->watchdog.enabled, c->watchdog.timeout);
+    apply_output(c->display.output);
+    apply_output_adj(&c->display, 0);
+    channels_set_aspect(video_aspect(c->display.video_aspect));
     if (!g_servers_quiet) rtsp_server_apply();
-    apply_zero(&c);
+    apply_zero(c);
     g_applied_gen = gen;
     config_mark_applied(gen);
     if (failed) {
@@ -827,9 +878,9 @@ static void apply_config_(void)
         vg_log("configuration %u applied", gen);
         events_push(0, "config applied");
     }
-    if (strcmp(c.api.listen, g_api_listen) != 0) relisten("api", c.api.listen, g_api_listen, api_restart);
-    if (strcmp(c.web.listen, g_web_listen) != 0) relisten("web", c.web.listen, g_web_listen, web_restart);
-    if (!g_servers_quiet) netip_server_apply(&c.netip_server);
+    if (strcmp(c->api.listen, g_api_listen) != 0) relisten("api", c->api.listen, g_api_listen, api_restart);
+    if (strcmp(c->web.listen, g_web_listen) != 0) relisten("web", c->web.listen, g_web_listen, web_restart);
+    if (!g_servers_quiet) netip_server_apply(&c->netip_server);
 }
 
 
@@ -1083,8 +1134,8 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return 2;
     }
-    vigil_config_t cfg;
-    config_get(&cfg);
+    vigil_config_t *cfg = &g_run;
+    config_get(cfg);
     /* A value that does not fit is refused, not shortened: a shortened URL
      * or path can still be valid, and name another camera or directory.
      * -c takes a camera as the URL older files had (cam_addr_from_url:
@@ -1101,8 +1152,8 @@ int main(int argc, char **argv)
             too_long = 1;
         }
     }
-    if (rec_dir && strlen(rec_dir) >= sizeof cfg.record.path) {
-        vg_log("-o %.64s...: too long (at most %zu bytes)", rec_dir, sizeof cfg.record.path - 1);
+    if (rec_dir && strlen(rec_dir) >= sizeof cfg->record.path) {
+        vg_log("-o %.64s...: too long (at most %zu bytes)", rec_dir, sizeof cfg->record.path - 1);
         too_long = 1;
     }
     if (too_long) {
@@ -1110,9 +1161,9 @@ int main(int argc, char **argv)
         return 2;
     }
     if (n_urls) {
-        cfg.n_cameras = n_urls;
+        cfg->n_cameras = n_urls;
         for (int i = 0; i < n_urls; ++i) {
-            config_camera_t *cam = &cfg.cameras[i];
+            config_camera_t *cam = &cfg->cameras[i];
             memset(cam, 0, sizeof *cam);
             cam->addr = cli_cams[i];
             cam_addr_wipe(&cli_cams[i]);
@@ -1137,11 +1188,11 @@ int main(int argc, char **argv)
             for (int k = 0; k < HAL_PICS; ++k) cam->pic[k] = HAL_PIC_DEFAULT;
         }
     }
-    if (rec_dir) snprintf(cfg.record.path, sizeof cfg.record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
-    if (seg) cfg.record.segment = int_option("-S", seg, "record", "segment");
-    if (keep) cfg.record.keep = int_option("-K", keep, "record", "keep");
+    if (rec_dir) snprintf(cfg->record.path, sizeof cfg->record.path, "%s", strcmp(rec_dir, "none") ? rec_dir : "");
+    if (seg) cfg->record.segment = int_option("-S", seg, "record", "segment");
+    if (keep) cfg->record.keep = int_option("-K", keep, "record", "keep");
     schema_errors_t errs = { 0 };
-    if (schema_validate(&config_schema, &cfg, &errs) < 0) {
+    if (schema_validate(&config_schema, cfg, &errs) < 0) {
         for (int i = 0; i < errs.n; ++i) {
             /* Only an option can be wrong here: the file was checked. */
             const char *p = errs.e[i].path;
@@ -1157,12 +1208,12 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return 2;
     }
-    config_override(&cfg);
-    snprintf(g_api_listen, sizeof g_api_listen, "%s", cfg.api.listen);
+    config_override(cfg);
+    snprintf(g_api_listen, sizeof g_api_listen, "%s", cfg->api.listen);
     config_set_listen_check(listen_check);
-    snprintf(g_web_listen, sizeof g_web_listen, "%s", cfg.web.listen);
+    snprintf(g_web_listen, sizeof g_web_listen, "%s", cfg->web.listen);
     if (write_path) {
-        int wrc = write_config(write_path, cfg_path, loaded, &cfg);
+        int wrc = write_config(write_path, cfg_path, loaded, cfg);
         log_to_syslog_stop();
         return wrc;
     }
@@ -1182,12 +1233,23 @@ int main(int argc, char **argv)
      * so a board that hangs in its init resets too: "start" stands for the
      * main loop until that turns. */
     int start_hb = health_add("start", HEALTH_START_MS);
-    wdog_apply(cfg.watchdog.enabled, cfg.watchdog.timeout);
+    wdog_apply(cfg->watchdog.enabled, cfg->watchdog.timeout);
 
-    tell_mode(&cfg);
+    /* The buffers that grow with the cameras take a share of the board's
+     * RAM (mem_budget.h), set before any camera or server starts. */
+    sys_mem_t mem = { 0 };
+    if (sys_mem_read(&mem) < 0) vg_log("memory: MemTotal not read; the buffers' budgets at their most");
+    mem_budget_set(mem.total);
+    const mem_budget_t *mb = mem_budget();
+    vg_log("memory: %llu MiB; budgets: GOP caches %zu KiB, pre-record %zu KiB (up to %zu for a GOP a camera), "
+           "a recording queue %zu KiB (%zu before its rate), NETIP server queues %zu KiB and AI pictures %zu KiB",
+           mem.total >> 20, mb->gop >> 10, mb->pre >> 10, mb->pre_gops >> 10, mb->queue >> 10, mb->queue_start >> 10,
+           mb->netip_rings >> 10, mb->netip_ai >> 10);
+
+    tell_mode(cfg);
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
-    if (config_output_mode(cfg.display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
-    snprintf(g_output, sizeof g_output, "%s", cfg.display.output);
+    if (config_output_mode(cfg->display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
+    snprintf(g_output, sizeof g_output, "%s", cfg->display.output);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
         wdog_stop(1);
@@ -1199,25 +1261,25 @@ int main(int argc, char **argv)
 #ifdef VIGIL_HAVE_USERS
     backup_set_platform(caps->name);
 #endif
-    apply_output_adj(&cfg.display, 1);
+    apply_output_adj(&cfg->display, 1);
     vg_log("platform %s: display %s, decoder %s, capture inputs %d; %d camera(s)",
            caps->name, caps->display ? "yes" : "no", caps->decoder ? "yes" : "no",
-           caps->capture, cfg.n_cameras);
+           caps->capture, cfg->n_cameras);
 
     vg_rect_t tiles[CHANNEL_MAX];
     frontend_tiles(tiles, CHANNEL_MAX);
     channels_set_screen(SCREEN_W, SCREEN_H);
-    channels_set_aspect(video_aspect(cfg.display.video_aspect));
+    channels_set_aspect(video_aspect(cfg->display.video_aspect));
     int rc = 1;
-    static vigil_config_t running;      /* channels_config_t points into it */
-    g_applied_gen = config_get(&running);
+    vigil_config_t *running = &g_run;   /* channels_config_t points into it */
+    g_applied_gen = config_get(running);
     channels_config_t cc;
-    config_to_channels(&running, &cc);
-    apply_sched(&running);
-    rec_sched_set_post((unsigned)running.record.post_s);
-    apply_qos(&running);
-    apply_store(&running);
-    onvif_ev_set_self_port(running.onvif_server.enabled ? running.onvif_server.port : 0);
+    config_to_channels(running, &cc);
+    apply_sched(running);
+    rec_sched_set_post((unsigned)running->record.post_s);
+    apply_qos(running);
+    apply_store(running);
+    onvif_ev_set_self_port(running->onvif_server.enabled ? running->onvif_server.port : 0);
     if (cam_events_start() < 0) vg_log("camera events: cannot start the ticker; a pulse's stop comes late");
     if (alarm_feed_start() < 0) vg_log("logs: no room to subscribe to the camera events; not in the alarm log");
     if (ai_img_start() < 0) vg_log("event images: cannot start the writer; no AI pictures kept");
@@ -1232,7 +1294,7 @@ int main(int argc, char **argv)
         mgmt_backup_set_kept(bak_rec_kept);
         mgmt_backup_set_recorded(bak_rec_holds);
         /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
-        nas_up_apply(&running);
+        nas_up_apply(running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
@@ -1256,34 +1318,34 @@ int main(int argc, char **argv)
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);
         ptz_start(ptz_path);
-        apply_ptz(&running);
+        apply_ptz(running);
         if (analog_start(&k_analog_ops) < 0) vg_log("analog: cannot start its worker; no UTC control or picture");
-        apply_analog(&running);
-        apply_talk(&running);
-        apply_detect(&running);
+        apply_analog(running);
+        apply_talk(running);
+        apply_detect(running);
         cs_set_reconnect(channels_reconnect);
-        apply_camset(&running);
+        apply_camset(running);
         if (telegram_start() < 0) vg_log("telegram: cannot start its worker; no alarm goes to Telegram");
         if (hooks_start() < 0) vg_log("webhook: cannot start its worker; no alarm goes to a webhook");
         alarm_set_ops(&k_alarm_ops);
-        alarm_apply(&running);
+        alarm_apply(running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
-        models_apply(&running);
-        recdet_apply(&running);
+        models_apply(running);
+        recdet_apply(running);
         recdet_on_face(snapshot_face);  /* a face's frame and crop to the images share */
         if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
-        netip_server_start(&running.netip_server, caps->name);     /* the same */
+        netip_server_start(&running->netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
-        apply_zero(&running);
+        apply_zero(running);
         /* The memory split the mode in force needs, set and rebooted for
          * once on a fresh board (mgmt.h): after apply_zero, which says
          * whether the zero channel's stream counts in it. */
         {
             hal_mode_budget_t tmpb;
-            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running.mode.auto_split);
+            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running->mode.auto_split);
         }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */

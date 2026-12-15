@@ -17,6 +17,7 @@
 #include "log.h"
 #include "rec_sched.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define RETRY_MAX_S 300
 #define FTP_WAIT_MS 15000
@@ -706,6 +707,7 @@ static void session(const char *share)
 
 static void *worker(void *arg)
 {
+    vg_thread_name("nas-up");
     (void)arg;
     time_t ticked = 0;
     pthread_mutex_lock(&g_lock);

@@ -6,6 +6,8 @@
 #include <libgen.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +25,7 @@
 #include "schema_yaml.h"
 #include "secret.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define FILE_MAX (256u << 10)       /* far above any real configuration */
 
@@ -1331,10 +1334,89 @@ static int keep_copy(const char *path, const char *bad, char *err, size_t cap)
 
 /* ---- the store ---------------------------------------------------------------------- */
 
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   /* g_cfg, g_gen */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   /* g_snap, g_gen */
 static pthread_mutex_t g_write = PTHREAD_MUTEX_INITIALIZER;  /* one writer at a time */
-static vigil_config_t  g_cfg;
-static int             g_cfg_init;
+
+/* The settings in force: one copy, shared read-only by the readers that
+ * keep a snapshot for long (config_ref: the UI's pages), replaced whole
+ * when it changes, never changed in place while anyone else holds it.
+ * Each reader kept a ~250 KiB copy of its own, resident (an NT98321's
+ * vigild had four). */
+typedef struct {
+    unsigned       refs;                /* g_lock; the store's own is one */
+    vigil_config_t c;
+} cfg_snap_t;
+static cfg_snap_t     *g_snap;
+
+static cfg_snap_t *snap_of(const vigil_config_t *c)
+{
+    return (cfg_snap_t *)(void *)((char *)(uintptr_t)c - offsetof(cfg_snap_t, c));
+}
+
+/* Under g_lock. */
+static void snap_unref_locked(cfg_snap_t *s)
+{
+    if (!s || --s->refs) return;
+    secret_wipe(&s->c, sizeof s->c);
+    free(s);
+}
+
+static void *(*g_snap_alloc)(size_t) = malloc;
+
+void config_set_alloc_for_tests(void *(*alloc)(size_t))
+{
+    g_snap_alloc = alloc ? alloc : malloc;
+}
+
+/* Under g_lock: `c` becomes the settings in force. In place when nobody
+ * else holds the copy, else a new one (the readers keep theirs): `*spare`
+ * when given, taken (NULL after), else one allocated. -1: no memory for
+ * it, nothing changed. */
+static int install_locked(const vigil_config_t *c, cfg_snap_t **spare)
+{
+    if (g_snap && g_snap->refs == 1) {
+        if (&g_snap->c != c) g_snap->c = *c;
+        return 0;
+    }
+    cfg_snap_t *n = spare && *spare ? *spare : g_snap_alloc(sizeof *n);
+    if (spare) *spare = NULL;
+    if (!n) {
+        vg_log("config: no memory for the new settings; the ones before stay in force");
+        return -1;
+    }
+    n->refs = 1;
+    n->c = *c;
+    snap_unref_locked(g_snap);
+    g_snap = n;
+    return 0;
+}
+
+/* Under g_lock: the store, with the defaults when nothing was loaded. */
+static cfg_snap_t *snap_locked(void)
+{
+    if (!g_snap && (g_snap = malloc(sizeof *g_snap)) != NULL) {
+        g_snap->refs = 1;
+        config_defaults(&g_snap->c);
+    }
+    return g_snap;
+}
+
+/* The settings in force held for a writer's comparisons (no copy). */
+static cfg_snap_t *snap_hold(void)
+{
+    pthread_mutex_lock(&g_lock);
+    cfg_snap_t *s = g_snap;
+    if (s) ++s->refs;
+    pthread_mutex_unlock(&g_lock);
+    return s;
+}
+
+static void snap_release(cfg_snap_t *s)
+{
+    pthread_mutex_lock(&g_lock);
+    snap_unref_locked(s);
+    pthread_mutex_unlock(&g_lock);
+}
 static unsigned        g_gen = 1, g_applied;
 static char            g_path[256] = CONFIG_DEFAULT_PATH;
 static int             g_file_bad;  /* the file failed to load: keep it as .bad */
@@ -1366,6 +1448,7 @@ static void plain_drop(void)
 
 static void *seal_later(void *arg)
 {
+    vg_thread_name("cfg-seal");
     (void)arg;
     unsigned char x;
     int ready = vg_random_wait(&x, 1, -1) == 0;
@@ -1471,11 +1554,11 @@ static int init_from(const char *path, vigil_config_t *c)
         vg_log("%s is invalid; using the defaults (the file is kept)", g_path);
     }
     pthread_mutex_lock(&g_lock);
-    g_cfg = *c;
-    g_cfg_init = 1;
+    int in = install_locked(c, NULL);
     g_file_bad = rc < 0;
-    ++g_gen;
+    if (in == 0) ++g_gen;
     pthread_mutex_unlock(&g_lock);
+    if (in < 0) return -2;
     return rc < 0 ? -1 : 0;
 }
 
@@ -1497,23 +1580,37 @@ int config_init(const char *path)
 void config_override(const vigil_config_t *c)
 {
     pthread_mutex_lock(&g_lock);
-    g_cfg = *c;
-    g_cfg_init = 1;
-    ++g_gen;
+    if (install_locked(c, NULL) == 0) ++g_gen;
     pthread_mutex_unlock(&g_lock);
 }
 
 unsigned config_get(vigil_config_t *c)
 {
     pthread_mutex_lock(&g_lock);
-    if (!g_cfg_init) {
-        config_defaults(&g_cfg);
-        g_cfg_init = 1;
-    }
-    *c = g_cfg;
+    const cfg_snap_t *s = snap_locked();
+    if (s) *c = s->c;
+    else config_defaults(c);            /* no memory for the store: what it would hold */
     unsigned gen = g_gen;
     pthread_mutex_unlock(&g_lock);
     return gen;
+}
+
+const vigil_config_t *config_ref(unsigned *gen)
+{
+    pthread_mutex_lock(&g_lock);
+    cfg_snap_t *s = snap_locked();
+    if (s) ++s->refs;
+    if (gen) *gen = g_gen;
+    pthread_mutex_unlock(&g_lock);
+    return s ? &s->c : NULL;
+}
+
+void config_unref(const vigil_config_t *c)
+{
+    if (!c) return;
+    pthread_mutex_lock(&g_lock);
+    snap_unref_locked(snap_of(c));
+    pthread_mutex_unlock(&g_lock);
 }
 
 unsigned config_generation(void)
@@ -1689,12 +1786,23 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
  * a whole document): kept in step with itself, as a file loaded is. */
 static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole, schema_errors_t *errs)
 {
-    if (g_cfg_init) config_rec_retire(&g_cfg, nc);
+    cfg_snap_t *was = snap_hold();
+    if (was) config_rec_retire(&was->c, nc);
     config_trim(nc);
     char sync[400];
-    if (recdet_sync(g_cfg_init && !whole ? &g_cfg : NULL, nc, sync, sizeof sync) > 0)
+    if (recdet_sync(was && !whole ? &was->c : NULL, nc, sync, sizeof sync) > 0)
         vg_log("config: recorder detection follows its switches: %s", sync);
+    snap_release(was);
 
+    /* The copy the readers' snapshot would need, before the file is
+     * replaced: after it, putting the new settings in force must not fail
+     * (the file and what runs would differ until the next start). */
+    cfg_snap_t *spare = g_snap_alloc(sizeof *spare);
+    if (!spare) {
+        vg_log("config: no memory for the new settings; not saved");
+        schema_error(errs, "", "no memory for the new settings; not saved");
+        return CONFIG_EIO;
+    }
     char err[700];
     if (g_file_bad) {
         /* The file the user wrote failed to load; it is not replaced
@@ -1704,6 +1812,7 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
         if (keep_copy(g_path, bad, err, sizeof err) < 0) {
             vg_log("config: %s; not saving over it", err);
             schema_error(errs, "", "%s; not saving over it", err);
+            free(spare);
             return CONFIG_EIO;
         }
         vg_log("the invalid %s is kept as %s", g_path, bad);
@@ -1712,6 +1821,7 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
     if (saved < 0) {
         vg_log("config: %s", err);
         schema_error(errs, "", "%s", err);
+        free(spare);
         return CONFIG_EIO;
     }
     /* Saved, or at least renamed into place (saved == 1): the new file is
@@ -1719,10 +1829,11 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
      * password in it is sealed: seal_later has nothing left to do. */
     plain_drop();
     pthread_mutex_lock(&g_lock);
-    g_cfg = *nc;
+    install_locked(nc, &spare);         /* cannot fail: the spare is there */
     g_file_bad = 0;
     ++g_gen;
     pthread_mutex_unlock(&g_lock);
+    free(spare);                        /* not needed: changed in place */
     if (saved > 0) {
         vg_log("config: %s; it is in force, but may not survive a power cut", err);
         schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);

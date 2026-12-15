@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -118,4 +119,91 @@ int net_listen_check(const char *listen, char *err, size_t errcap)
     else if (e == EADDRNOTAVAIL) snprintf(err, errcap, "%s is not an address of this recorder", addr);
     else snprintf(err, errcap, "port %ld: %s", port, strerror(e));
     return -1;
+}
+
+/* The first buffer is small: a control connection (Dahua's events and
+ * calls, PTZ) never needs more, and a recorder holds a few per camera. A
+ * read that fills it says more is waiting: it doubles, up to RX_BULK,
+ * where one recv a wake-up takes what 20-odd full-size segments hold. A
+ * longer message grows it to that message. */
+#define RX_FIRST (4u << 10)
+#define RX_BULK  (32u << 10)
+/* How long a burst gets to arrive. Measured on an NT98321 (kernel 4.9,
+ * where SO_RCVLOWAT still wakes the thread for every segment): each
+ * camera thread woke 100 to 500 times a second, once per segment. 5 ms
+ * holds a P-frame's burst; a picture is shown at most that much later. */
+#define RX_TICK_NS (5 * 1000 * 1000L)
+
+void net_rx_settle(void)
+{
+    struct timespec ts = { 0, RX_TICK_NS };
+    nanosleep(&ts, NULL);
+}
+
+static ssize_t rx_read(net_rx_t *rx, int fd, int flags)
+{
+    ssize_t r = recv(fd, rx->buf + rx->end, rx->cap - rx->end, flags);
+    if (r > 0) {
+        rx->end += (size_t)r;
+        return r;
+    }
+    if (r == 0) return -1;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
+    return -2;
+}
+
+ssize_t net_rx_fill(net_rx_t *rx, int fd, size_t need, int flags)
+{
+    size_t have = rx->end - rx->off;
+    if (need < have + 1) need = have + 1;
+    if (!rx->cap && need < RX_FIRST) need = RX_FIRST;
+    if (rx->full && rx->cap < RX_BULK && need < rx->cap * 2) need = rx->cap * 2 < RX_BULK ? rx->cap * 2 : RX_BULK;
+    rx->full = 0;
+    if (rx->off + need > rx->cap) {
+        /* Rarely: only a message's head is left at the end. */
+        if (rx->off) {
+            memmove(rx->buf, rx->buf + rx->off, have);
+            rx->off = 0;
+            rx->end = have;
+        }
+        if (need > rx->cap) {
+            uint8_t *b = realloc(rx->buf, need);
+            if (!b) return -3;
+            rx->buf = b;
+            rx->cap = need;
+        }
+    }
+    ssize_t r = rx_read(rx, fd, flags);
+    if (r > 0 && rx->end == rx->cap) rx->full = 1;
+    if (r <= 0 || !rx->msg_len || (flags & MSG_DONTWAIT) || rx->end == rx->cap) return r;
+    size_t whole = rx->msg_len(rx->buf + rx->off, rx->end - rx->off);
+    if (whole && rx->end - rx->off >= whole) return r;
+    /* Woken by a burst's first segments, the message not whole: what else
+     * is there already, else the rest after a tick, in one read. */
+    ssize_t more = rx_read(rx, fd, MSG_DONTWAIT);
+    if (more == 0 && rx->end < rx->cap) {
+        net_rx_settle();
+        more = rx_read(rx, fd, MSG_DONTWAIT);
+    }
+    if (more > 0 && rx->end == rx->cap) rx->full = 1;
+    /* a close or an error is the next call's to say */
+    return more > 0 ? r + more : r;
+}
+
+void net_rx_take(net_rx_t *rx, size_t n)
+{
+    rx->off += n;
+    if (rx->off >= rx->end) rx->off = rx->end = 0;
+}
+
+void net_rx_reset(net_rx_t *rx)
+{
+    rx->off = rx->end = 0;
+}
+
+void net_rx_free(net_rx_t *rx)
+{
+    free(rx->buf);
+    rx->buf = NULL;
+    rx->off = rx->end = rx->cap = 0;
 }

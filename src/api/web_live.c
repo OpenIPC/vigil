@@ -47,6 +47,7 @@
 #include "stream_tap.h"
 #include "users.h"
 #include "web_int.h"
+#include "vg_thread.h"
 
 #define LIVE_MAX     8                  /* browsers; web.live_viewers says how many may come */
 #define LIVE_TILES   16                 /* a browser's tiles: 4x4 */
@@ -176,9 +177,11 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     if (skip) return;
 
     /* sizes first: the sample, the parameter sets */
-    size_t pos = 0, nl, sample = 0, ps = 0;
+    size_t nl, sample = 0, ps = 0;
     const uint8_t *nal;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl)) != NULL) {
+    au_nals_t w;
+    au_nals_init(&w, au->data, au->len);
+    while ((nal = au_nals_next(&w, &nl)) != NULL) {
         if (!nl) continue;
         int slot;
         if (nal_kind(codec, nal, &slot)) sample += 4 + nl;
@@ -204,8 +207,8 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     }
     it->alloc = alloc;
     uint8_t *o = it->data + ROOM, *p = o + sample;
-    pos = 0;
-    while ((nal = au_next_nal(au->data, au->len, &pos, &nl)) != NULL) {
+    au_nals_rewind(&w);
+    while ((nal = au_nals_next(&w, &nl)) != NULL) {
         if (!nl) continue;
         int slot;
         if (nal_kind(codec, nal, &slot)) {
@@ -605,6 +608,7 @@ static void send_stats(viewer_t *v, long long ms)
 
 static void *writer(void *arg)
 {
+    vg_thread_name("web-live");
     viewer_t *v = arg;
     /* Below the channel threads: a browser never slows the cameras. */
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);

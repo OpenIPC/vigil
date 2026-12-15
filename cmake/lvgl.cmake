@@ -14,6 +14,30 @@ if(VIGIL_UI_CJK)
   file(GLOB VIGIL_CJK_SOURCES ${CMAKE_SOURCE_DIR}/src/ui/fonts/vg_font_cjk_*.c)
   list(APPEND VIGIL_FONT_SOURCES ${VIGIL_CJK_SOURCES})
 endif()
+# LVGL's NEON fills and blends (src/draw/sw/blend/neon, ARGB8888 and
+# RGB565, assembly for 32-bit ARM): wherever the compiler targets NEON on
+# AArch32 (the Cortex-A7 HiSilicons, SigmaStar, NA51068 with
+# novatek.cmake's -mfpu=neon). LVGL 9.2 has none for AArch64; its C
+# blends built -O3 there were no faster on a Cortex-A53 (they mix a pixel
+# at a time through calls GCC does not vectorize).
+include(CheckCSourceCompiles)
+check_c_source_compiles("
+#if !defined(__ARM_NEON) || !defined(__arm__) || defined(__aarch64__)
+#error AArch32 with NEON only
+#endif
+int main(void) { return 0; }" VIGIL_LVGL_NEON)
+if(VIGIL_LVGL_NEON)
+  enable_language(ASM)
+  set(_neon ${CMAKE_SOURCE_DIR}/third_party/lvgl/src/draw/sw/blend/neon/lv_blend_neon.S)
+  list(APPEND LVGL_SOURCES ${_neon})
+  list(APPEND VIGIL_LVGL_DEFS LV_USE_DRAW_SW_ASM=1)    # LV_DRAW_SW_ASM_NEON
+  # the C compiler's target (the float ABI, novatek.cmake's -mfpu) for the
+  # assembler too, so the objects agree
+  separate_arguments(_cflags UNIX_COMMAND "${CMAKE_C_FLAGS}")
+  # and no executable stack: the .S has no .note.GNU-stack
+  set_property(SOURCE ${_neon} APPEND PROPERTY COMPILE_OPTIONS ${_cflags} -Wa,--noexecstack)
+  message(STATUS "LVGL: NEON blend assembly on")
+endif()
 add_library(lvgl STATIC ${LVGL_SOURCES} ${VIGIL_FONT_SOURCES})
 set_source_files_properties(${VIGIL_FONT_SOURCES} PROPERTIES COMPILE_DEFINITIONS "VG_FONT_CJK=$<BOOL:${VIGIL_UI_CJK}>")
 target_include_directories(lvgl PUBLIC ${CMAKE_SOURCE_DIR}/third_party/lvgl ${CMAKE_SOURCE_DIR}/src/ui)

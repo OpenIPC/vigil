@@ -36,6 +36,7 @@
 #include "log.h"
 #include "logs.h"
 #include "sys.h"
+#include "vg_thread.h"
 
 
 /* The catalogue's documents and curl's words go to a directory of vigild's
@@ -288,6 +289,7 @@ static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
 
 static void *check_main(void *arg)
 {
+    vg_thread_name("models-check");
     (void)arg;
     models_set_t *o = calloc(MODELS_OFFERS, sizeof *o);
     char err[200] = "";
@@ -480,6 +482,7 @@ static void use_set(const char *name)
 
 static void *download_main(void *arg)
 {
+    vg_thread_name("models-get");
     (void)arg;
     const models_set_t *o = &g_job;
     char dir[MODELS_PATH], err[200], log[96];

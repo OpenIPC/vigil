@@ -35,6 +35,7 @@
 
 #include "hal_ui.h"
 #include "hi_display.h"
+#include "vg_thread.h"
 
 #define FB_DEV        "/dev/fb0"
 /* hifb compares its colorkey against the pixel's RGB888 value. */
@@ -469,6 +470,7 @@ static void cursor_place(const cur_geo_t *g, int x, int y)
 
 static void *cursor_thread(void *arg)
 {
+    vg_thread_name("cursor");
     (void)arg;
     pthread_mutex_lock(&C.lock);
     while (!C.stop) {

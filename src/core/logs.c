@@ -16,6 +16,7 @@
 #include "logs.h"
 #include "rec_place.h"
 #include "rec_store.h"
+#include "vg_thread.h"
 
 #define TICK_MS       500
 #define SYNC_SECS     1
@@ -393,6 +394,7 @@ void logs_tick(time_t now, int final)
 
 static void *logs_thread(void *arg)
 {
+    vg_thread_name("logs");
     (void)arg;
     oplog_actor("", "system", "");
     pthread_mutex_lock(&g_lock);

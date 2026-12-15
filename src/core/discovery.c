@@ -31,6 +31,7 @@
 #include "secret.h"
 #include "source.h"
 #include "vg_random.h"
+#include "vg_thread.h"
 
 #define IFACE_MAX   16
 #define ROUNDS      3                /* searches per scan, a second apart */
@@ -2368,6 +2369,7 @@ static void run_password(job_args_t *a)
 
 static void *job_main(void *arg)
 {
+    vg_thread_name("discovery");
     job_args_t *a = arg;
     with_config(a);
     switch (a->kind) {

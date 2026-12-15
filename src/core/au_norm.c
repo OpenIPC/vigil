@@ -32,20 +32,69 @@ void au_norm_reset(au_norm_t *n)
     n->pend_ps = 0;
 }
 
+size_t au_find_start_code(const uint8_t *b, size_t len, size_t i)
+{
+    /* b[i + 2] decides: above 1, no start code begins at i, i + 1 or i + 2;
+     * a 1 that does not end 00 00 01 rules the same three out. */
+    while (i + 3 <= len) {
+        uint8_t c = b[i + 2];
+        if (c > 1) i += 3;
+        else if (c == 1) {
+            if (b[i] == 0 && b[i + 1] == 0) return i;
+            i += 3;
+        } else {
+            i += b[i + 1] ? 2 : 1;
+        }
+    }
+    return len;
+}
+
 const uint8_t *au_next_nal(const uint8_t *buf, size_t len, size_t *pos, size_t *nal_len)
 {
     size_t i = *pos;
-    /* Find the start code. */
-    while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
-    if (i + 3 > len) return NULL;
-    size_t start = i + 3, end = start;
-    while (end + 3 <= len && !(buf[end] == 0 && buf[end + 1] == 0 &&
-                               (buf[end + 2] == 1 || (buf[end + 2] == 0 && end + 3 < len && buf[end + 3] == 1))))
-        ++end;
-    if (end + 3 > len) end = len;
-    *pos = end;
-    *nal_len = end - start;
-    return *nal_len ? buf + start : au_next_nal(buf, len, pos, nal_len);
+    for (;;) {
+        size_t sc = au_find_start_code(buf, len, i);
+        if (sc >= len) return NULL;
+        size_t start = sc + 3;
+        size_t end = au_find_start_code(buf, len, start);
+        if (end >= len) end = len;
+        else if (end > start && buf[end - 1] == 0) --end;   /* 00 00 00 01 */
+        if (end > start) {
+            *pos = end;
+            *nal_len = end - start;
+            return buf + start;
+        }
+        i = end;                                            /* empty: the next one */
+    }
+}
+
+void au_nals_init(au_nals_t *w, const uint8_t *buf, size_t len)
+{
+    size_t pos = 0, nl;
+    const uint8_t *nal;
+    w->buf = buf;
+    w->len = len;
+    w->n = 0;
+    while ((nal = au_next_nal(buf, len, &pos, &nl)) != NULL) {
+        if (w->n == AU_NALS_MAX) { w->n = -1; break; }
+        w->idx[w->n].off = (size_t)(nal - buf);
+        w->idx[w->n++].len = nl;
+    }
+    au_nals_rewind(w);
+}
+
+void au_nals_rewind(au_nals_t *w)
+{
+    w->i = 0;
+    w->pos = 0;
+}
+
+const uint8_t *au_nals_next(au_nals_t *w, size_t *nal_len)
+{
+    if (w->n < 0) return au_next_nal(w->buf, w->len, &w->pos, nal_len);
+    if (w->i >= w->n) return NULL;
+    *nal_len = w->idx[w->i].len;
+    return w->buf + w->idx[w->i++].off;
 }
 
 /* NAL properties. */
@@ -117,7 +166,34 @@ static int grow(uint8_t **buf, size_t *cap, size_t need)
     return 0;
 }
 
-void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
+/* Parameter sets after the first slice, from `pos` on, cached (not
+ * counted for this picture: a parameter set after a picture's slices
+ * begins the next access unit, H.264 7.4.1.2.3, H.265 7.4.2.4.4). An RTP
+ * camera that sends no marker bit and stamps its SPS and PPS with the
+ * previous picture's time puts them there, behind that picture's slices
+ * (rtp_depay ends an AU at a new timestamp); an H.265 PPS between two
+ * slices too. memchr for the 01 of a start code: slice data holds one in
+ * 256 bytes, so this runs at memchr's speed over the slices, not a byte
+ * at a time, and parses only the NAL headers it finds. */
+static void ps_after(au_norm_t *n, const uint8_t *b, size_t len, size_t pos)
+{
+    while (pos + 1 < len) {
+        const uint8_t *one = memchr(b + pos, 1, len - pos - 1);
+        if (!one) return;
+        size_t at = (size_t)(one - b);
+        pos = at + 1;
+        if (at < 2 || b[at - 1] || b[at - 2]) continue;
+        int kind = nal_ps(n->codec, b + pos);
+        if (kind == NAL_OTHER) continue;
+        size_t end = au_find_start_code(b, len, pos);
+        size_t stop = end;
+        if (stop < len && stop > pos && b[stop - 1] == 0) --stop;     /* 00 00 00 01 */
+        if (stop - pos >= 2) cache_ps(n, b + pos, stop - pos, kind);
+        pos = end;
+    }
+}
+
+static void push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user, size_t *trail)
 {
     int vcl = 0, key = 0;
     unsigned have = 0;                      /* parameter-set slots this AU carries */
@@ -131,8 +207,19 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
             int s = ps_slot(n->codec, kind);
             if (s >= 0) have |= 1u << s;
         }
-        if (nal_vcl(n->codec, nal)) vcl = 1;
-        if (nal_key(n->codec, nal)) key = 1;
+        if (nal_vcl(n->codec, nal)) {
+            /* The first slice says what the picture is, and this
+             * picture's parameter sets come before it (H.264 7.4.1.2.3,
+             * H.265 7.4.2.4.4): past it only parameter sets are looked
+             * for, without walking the NAL units (ps_after, run by
+             * au_norm_push once this picture is out: a set there is the
+             * next picture's and must not replace the cached one this
+             * keyframe gets in front). */
+            vcl = 1;
+            key = nal_key(n->codec, nal);
+            *trail = pos;
+            break;
+        }
     }
     if (in->discont) {
         n->need_key = 1;
@@ -185,7 +272,8 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
             memcpy(n->out + o, n->ps[i], n->ps_len[i]);
             o += n->ps_len[i];
         }
-        memcpy(n->out + o, n->pend, n->pend_len);
+        if (n->pend_len) /* pend is NULL until a unit is carried */
+            memcpy(n->out + o, n->pend, n->pend_len);
         o += n->pend_len;
         memcpy(n->out + o, in->data, in->len);
         out.data = n->out;
@@ -194,4 +282,11 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
     n->pend_len = 0;
     n->pend_ps = 0;
     emit(user, &out);
+}
+
+void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
+{
+    size_t trail = 0;
+    push(n, in, emit, user, &trail);
+    if (trail) ps_after(n, in->data, in->len, trail);
 }

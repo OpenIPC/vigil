@@ -32,6 +32,8 @@
 
 #include "hal_ui.h"
 #include "nvt_hal.h"
+#include "nvt_ui_scale.h"
+#include "vg_thread.h"
 
 #define FB_DEV "/dev/fb1"
 
@@ -45,73 +47,14 @@ static struct {
     pthread_mutex_t lock;       /* the plane and ui: the flushes, nvt_ui_redraw */
 } F = { .fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER };
 
-/* One channel of the bilinear mix, weights in 1/256 */
-static inline uint32_t mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
-{
-    uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
-    uint32_t u = ((c >> sh) & 255) * (256 - fx) + ((d >> sh) & 255) * fx;
-    return ((t * (256 - fy) + u * fy + 32768) >> 16) << sh;
-}
-
-/* The bilinear mix of four ARGB8888 pixels. The plane's alpha is not
- * premultiplied: where the alphas differ (a tile's hole, alpha 0 and
- * black, next to the UI), each colour is weighted by its pixel's alpha too,
- * else the hole's black would darken the UI's edge over the video. */
-static inline uint32_t mix_px(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy)
-{
-    unsigned aa = a >> 24, ab = b >> 24, ac = c >> 24, ad = d >> 24;
-    if (aa == ab && aa == ac && aa == ad)
-        return mix(a, b, c, d, fx, fy, 24) | mix(a, b, c, d, fx, fy, 16) | mix(a, b, c, d, fx, fy, 8) |
-               mix(a, b, c, d, fx, fy, 0);
-    uint64_t wa = (uint64_t)aa * (256 - fx) * (256 - fy), wb = (uint64_t)ab * fx * (256 - fy),
-             wc = (uint64_t)ac * (256 - fx) * fy, wd = (uint64_t)ad * fx * fy, w = wa + wb + wc + wd;
-    if (!w) return 0;
-    uint32_t o = (uint32_t)((w + 32768) >> 16) << 24;
-    for (int sh = 0; sh < 24; sh += 8)
-        o |= (uint32_t)((((a >> sh) & 255) * wa + ((b >> sh) & 255) * wb + ((c >> sh) & 255) * wc +
-                         ((d >> sh) & 255) * wd + w / 2) / w) << sh;
-    return o;
-}
-
 /* Under F.lock: the UI's x0..x1, y0..y1 (inclusive) into the plane at
- * `to`, scaled bilinearly; copied when to is the UI's size. A plane pixel
- * reads the UI pixels around its centre, so the plane's part redone is
- * the one around the UI's, a pixel wider on each side. */
+ * `to`, scaled (nvt_ui_scale.h). */
 static void put(const vg_rect_t *to, int x0, int y0, int x1, int y1)
 {
+    static nvt_scale_t sc;
     if (to->w <= 0 || to->h <= 0) return;
-    if ((unsigned)to->w == F.w && (unsigned)to->h == F.h) {
-        for (int y = y0; y <= y1; ++y)
-            memcpy(F.p + (size_t)(to->y + y) * F.line + (size_t)(to->x + x0) * 4, F.ui + (size_t)y * F.w + x0,
-                   (size_t)(x1 - x0 + 1) * 4);
-        return;
-    }
-    int dx0 = (int)((int64_t)(x0 - 1) * to->w / (int)F.w) - 1, dx1 = (int)((int64_t)(x1 + 2) * to->w / (int)F.w) + 1;
-    int dy0 = (int)((int64_t)(y0 - 1) * to->h / (int)F.h) - 1, dy1 = (int)((int64_t)(y1 + 2) * to->h / (int)F.h) + 1;
-    if (dx0 < 0) dx0 = 0;
-    if (dy0 < 0) dy0 = 0;
-    if (dx1 > to->w - 1) dx1 = to->w - 1;
-    if (dy1 > to->h - 1) dy1 = to->h - 1;
-    /* the UI's coordinate of a plane pixel's centre, in 1/256: multiplied
-     * before divided, so the samples and the part redone above agree to
-     * the plane's edges */
-    for (int dy = dy0; dy <= dy1; ++dy) {
-        int64_t fy = ((int64_t)(2 * dy + 1) * F.h << 8) / (2 * to->h) - 128;
-        if (fy < 0) fy = 0;
-        unsigned yi = (unsigned)(fy >> 8), wy = (unsigned)(fy & 255);
-        if (yi >= F.h - 1) yi = F.h - 1, wy = 0;
-        const uint32_t *r0 = F.ui + (size_t)yi * F.w, *r1 = yi + 1 < F.h ? r0 + F.w : r0;
-        uint32_t *o = (uint32_t *)(F.p + (size_t)(to->y + dy) * F.line) + to->x;
-        for (int dx = dx0; dx <= dx1; ++dx) {
-            int64_t fx = ((int64_t)(2 * dx + 1) * F.w << 8) / (2 * to->w) - 128;
-            if (fx < 0) fx = 0;
-            unsigned xi = (unsigned)(fx >> 8), wx = (unsigned)(fx & 255);
-            if (xi >= F.w - 1) xi = F.w - 1, wx = 0;
-            unsigned xj = xi + 1 < F.w ? xi + 1 : xi;
-            uint32_t a = r0[xi], b = r0[xj], c = r1[xi], d = r1[xj];
-            o[dx] = a == b && a == c && a == d ? a : mix_px(a, b, c, d, wx, wy);
-        }
-    }
+    nvt_scale_put(&sc, F.ui, F.w, F.h, F.p + (size_t)to->y * F.line + (size_t)to->x * 4, F.line, to->w, to->h,
+                  x0, y0, x1, y1);
 }
 
 static vg_rect_t g_to;          /* under F.lock: where the plane has the UI now */
@@ -295,6 +238,7 @@ static int cursor_write(int ux, int uy, int show)
 
 static void *cursor_thread(void *arg)
 {
+    vg_thread_name("cursor");
     (void)arg;
     int failed = 0, retry = 0;
     pthread_mutex_lock(&C.lock);

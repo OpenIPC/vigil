@@ -39,6 +39,7 @@
 #include "aspect.h"
 #include "hal_display.h"
 #include "vo_out.h"
+#include "vg_thread.h"
 
 #define VO_RESET     0x4f00u
 #define VO_SET_DEV   0x40504f01u
@@ -361,6 +362,7 @@ static void output_down(void)
  * stay as they are. */
 static void *tiles_thread(void *arg)
 {
+    vg_thread_name("tiles");
     (void)arg;
     pthread_mutex_lock(&g_tlock);
     while (!g_tstop) {

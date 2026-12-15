@@ -60,15 +60,28 @@ _Static_assert(UI_MAX_ITEMS >= CONFIG_SCHED_MAX && UI_MAX_ITEMS >= CHANNEL_MAX,
 static ui_section_t *g_sections;
 static uint64_t      g_ev_cursor;
 
-/* A snapshot of the settings, taken again when the generation moves: the
- * settings pages read field by field. */
-static vigil_config_t g_cfg;
-static unsigned       g_cfg_gen;
+/* The settings, held again when the generation moves: the settings pages
+ * read field by field. The store's own copy (config_ref), not one more. */
+static const vigil_config_t *g_cfg;
+static unsigned              g_cfg_gen;
 
 static const vigil_config_t *cfg(void)
 {
-    if (!g_cfg_gen || config_generation() != g_cfg_gen) g_cfg_gen = config_get(&g_cfg);
-    return &g_cfg;
+    if (!g_cfg || config_generation() != g_cfg_gen) {
+        unsigned gen;
+        const vigil_config_t *c = config_ref(&gen);
+        if (c) {
+            config_unref(g_cfg);
+            g_cfg = c;
+            g_cfg_gen = gen;
+        } else if (!g_cfg) {
+            /* no memory for the store: a copy of the defaults, once */
+            static vigil_config_t fallback;
+            g_cfg_gen = config_get(&fallback);
+            return &fallback;
+        }
+    }
+    return g_cfg;
 }
 
 /* ---- live view -------------------------------------------------------------------- */

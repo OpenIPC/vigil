@@ -12,7 +12,9 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
+#ifndef __ASSEMBLY__                /* LVGL's NEON .S includes this too (cmake/lvgl.cmake) */
 #include <stdint.h>
+#endif
 
 /* ----- Colour ---------------------------------------------------------- */
 #ifndef LV_COLOR_DEPTH
@@ -105,6 +107,11 @@
 #define LV_DRAW_SW_SUPPORT_A8           0
 #define LV_DRAW_SW_SUPPORT_I1           0
 #define LV_DRAW_SW_COMPLEX              1
+/* With LVGL's NEON blends (cmake/lvgl.cmake): 9.2's NEON copy of an
+ * XRGB8888 image into ARGB8888 keeps the X byte as the alpha, where the C
+ * copy makes it opaque; on a UI plane over the video that is a see-through
+ * picture. That one stays C (the others measured within 3 levels of it). */
+#define LV_DRAW_SW_RGB888_BLEND_NORMAL_TO_ARGB8888(...) LV_RESULT_INVALID
 #define LV_DRAW_SW_SHADOW_CACHE_SIZE    0
 #define LV_DRAW_SW_CIRCLE_CACHE_SIZE    4
 #define LV_DRAW_LAYER_SIMPLE_BUF_SIZE   (24U * 1024U)
