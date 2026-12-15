@@ -92,9 +92,13 @@ void nvt_scale_free(nvt_scale_t *s)
     memset(s, 0, sizeof *s);
 }
 
+/* Forced inline: GCC at -O2 kept put_rows a call on both targets, so
+ * each pixel tested the format at run time. */
+#define NVT_HOT static inline __attribute__((always_inline))
+
 /* One destination pixel: the four source pixels around its centre. */
-static inline void put_px(uint8_t *o, int dx, unsigned dy, nvt_px_t fmt, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
-                          unsigned wx, unsigned wy)
+NVT_HOT void put_px(uint8_t *o, int dx, unsigned dy, nvt_px_t fmt, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+             unsigned wx, unsigned wy)
 {
     uint32_t v = a == b && a == c && a == d ? a : mix_px(a, b, c, d, wx, wy);
     if (fmt == NVT_PX_ARGB8888) ((uint32_t *)o)[dx] = v;
@@ -103,9 +107,8 @@ static inline void put_px(uint8_t *o, int dx, unsigned dy, nvt_px_t fmt, uint32_
 
 /* Rows dy0..dy1, columns dx0..dx1 of the scaled picture; `fmt` a constant
  * at each call, so each format gets a loop of its own. */
-static inline void put_rows(const nvt_scale_t *s, int tab, const uint32_t *src, unsigned sw, unsigned sh,
-                            uint8_t *dst, size_t line, nvt_px_t fmt, int dw, int dh, int dx0, int dy0, int dx1,
-                            int dy1)
+NVT_HOT void put_rows(const nvt_scale_t *s, int tab, const uint32_t *src, unsigned sw, unsigned sh,
+              uint8_t *dst, size_t line, nvt_px_t fmt, int dw, int dh, int dx0, int dy0, int dx1, int dy1)
 {
     for (int dy = dy0; dy <= dy1; ++dy) {
         struct nvt_tap ty = tab ? s->y[dy] : tap_at(dy, dh, sh);
