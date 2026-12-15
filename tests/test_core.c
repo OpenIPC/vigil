@@ -1039,6 +1039,32 @@ static void test_au_norm(void)
     au = make_au(VG_CODEC_H265, idr_ps, 4, buf);
     au_norm_push(&a, &au, sink, &s);
     CHECK(s.n == 2 && s.keys == 2 && s.sps_count == 2, "IDR then PS: a keyframe, PS in front (sps=%d)", s.sps_count);
+    /* A different PPS behind a keyframe's slice is the next picture's:
+     * this keyframe still gets the cached one in front, the next the new. */
+    {
+        static uint8_t pps2[256];
+        CHECK(nals[2].len < sizeof pps2, "PPS fits");
+        memcpy(pps2, nals[2].p, nals[2].len);
+        pps2[nals[2].len] = 0x80;                       /* one more byte: another PPS */
+        nalref_t idr_pps2[2] = { nals[3], { pps2, nals[2].len + 1, 34 } };
+        au = make_au(VG_CODEC_H265, idr_pps2, 2, buf);
+        au_norm_push(&a, &au, sink, &s);
+        size_t pos = 0, nl;
+        const uint8_t *nal, *first = NULL;
+        size_t first_len = 0;
+        while ((nal = au_next_nal(s.last, s.len, &pos, &nl)) != NULL)
+            if (nal_type(VG_CODEC_H265, nal) == 34) { first = nal; first_len = nl; break; }
+        CHECK(s.n == 3 && first && first_len == nals[2].len && memcmp(first, nals[2].p, nl) == 0,
+              "trailing PPS: the keyframe gets the cached one first (len %zu)", first_len);
+        au = make_au(VG_CODEC_H265, &nals[3], 1, buf);
+        au_norm_push(&a, &au, sink, &s);
+        pos = 0;
+        first = NULL;
+        while ((nal = au_next_nal(s.last, s.len, &pos, &nl)) != NULL)
+            if (nal_type(VG_CODEC_H265, nal) == 34) { first = nal; first_len = nl; break; }
+        CHECK(s.n == 4 && first && first_len == nals[2].len + 1, "... and the next keyframe the new one (len %zu)",
+              first_len);
+    }
     au_norm_free(&a);
 
     /* What the picture is comes from its first slice alone. */

@@ -193,7 +193,7 @@ static void ps_after(au_norm_t *n, const uint8_t *b, size_t len, size_t pos)
     }
 }
 
-void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
+static void push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user, size_t *trail)
 {
     int vcl = 0, key = 0;
     unsigned have = 0;                      /* parameter-set slots this AU carries */
@@ -211,10 +211,13 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
             /* The first slice says what the picture is, and this
              * picture's parameter sets come before it (H.264 7.4.1.2.3,
              * H.265 7.4.2.4.4): past it only parameter sets are looked
-             * for, without walking the NAL units (ps_after). */
+             * for, without walking the NAL units (ps_after, run by
+             * au_norm_push once this picture is out: a set there is the
+             * next picture's and must not replace the cached one this
+             * keyframe gets in front). */
             vcl = 1;
             key = nal_key(n->codec, nal);
-            ps_after(n, in->data, in->len, pos);
+            *trail = pos;
             break;
         }
     }
@@ -279,4 +282,11 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
     n->pend_len = 0;
     n->pend_ps = 0;
     emit(user, &out);
+}
+
+void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
+{
+    size_t trail = 0;
+    push(n, in, emit, user, &trail);
+    if (trail) ps_after(n, in->data, in->len, trail);
 }
