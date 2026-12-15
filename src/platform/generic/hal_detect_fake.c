@@ -175,10 +175,13 @@ void hal_det_close(int ch)
     pthread_mutex_unlock(&g_lock);
 }
 
-int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out)
 {
     if (!out) return -1;
     memset(out, 0, sizeof *out);
+    /* no motion measure here: every picture is looked at */
+    (void)motion;
+    out->motion = -1;
     unsigned fk = fake_kinds();
     if (ch < 0 || ch >= CH_MAX || !fk) return -1;
     pthread_mutex_lock(&g_lock);
@@ -213,7 +216,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
         /* a camera read for plates: one read while it is on */
         /* from keyframes: the car only just seen in its first half second
          * (its keyframe asked for ahead), due a read after */
-        if (by_key) out->want_key = since % 6000 < 500 ? HAL_DET_KEY_SOON : HAL_DET_KEY_DUE;
+        out->plate_new = since % 6000 < 500;
+        if (by_key) out->want_key = out->plate_new ? HAL_DET_KEY_SOON : HAL_DET_KEY_DUE;
         else fake_plate(out);
     }
     if (k && (k != HAL_DET_PERSON || (kinds & HAL_DET_PERSON))) {
@@ -287,6 +291,7 @@ int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
 void hal_det_stats(hal_det_stats_t *out)
 {
     if (!out) return;
+    memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g_lock);
     out->busy_us = g_busy_us;
     out->looks = g_looks;

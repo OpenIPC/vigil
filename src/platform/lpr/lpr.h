@@ -186,8 +186,11 @@ typedef struct {
  * plates that pass the thresholds above are wrong), and the camera says so
  * rather than guess. */
 #define LPR_SMALL_PLATE     16
-/* A vehicle not seen nor read for this long has left. */
-#define LPR_LEAVE_MS        3000
+/* A vehicle not seen nor read for this long has left: longer than a
+ * recorder's looks at a still picture are apart (a forced one every 3 s,
+ * lpr_run.h's LPR_TRACK_LOST_MS), or a parked car would be said to leave
+ * between them. */
+#define LPR_LEAVE_MS        5000
 /* A vehicle whose box has not grown is looked at no more often than this
  * once it has had its confirm_reads looks: a parked car does not hold the
  * port. */

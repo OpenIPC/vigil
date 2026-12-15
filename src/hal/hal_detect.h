@@ -108,16 +108,35 @@ typedef struct {
      * HAL_DET_KEY_SOON, a vehicle only just seen will be (its keyframe can
      * be asked for ahead); 0 neither */
     int           want_key;
+    /* HAL_DET_PLATE: a vehicle only just seen, due a read from the look
+     * that sees it again: the next pictures are worth a look whatever
+     * their motion (a car that pulls up and stops) */
+    int           plate_new;
+    /* HAL_DET_MOTION_MEASURE / _GATE: whether the picture moved against
+     * what the platform keeps of the channel's recent pictures (its last
+     * one measured, or a learned background): -1 not measured (no measure here,
+     * or it failed), 0 still, 1 moved; and how many of the measure's
+     * blocks moved */
+    int           motion, motion_blocks;
+    int           skipped;          /* HAL_DET_MOTION_GATE and still: no look run, nothing known
+                                     * about what is there (n 0) */
 } hal_det_result_t;
 
 enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
 
+/* What a look does about motion (docs/detection.md, "The motion gate"):
+ * nothing; measure the picture's motion against what the platform keeps
+ * of the channel's recent pictures (a hardware block, or the CPU where
+ * that costs less than a look) and look anyway; measure it and look only if it moved. */
+enum { HAL_DET_MOTION_OFF = 0, HAL_DET_MOTION_MEASURE, HAL_DET_MOTION_GATE };
+
 /* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping
- * what scores at least `min_score`. 0 with *out filled; 1 when there is
- * no picture newer than the last look's (nothing run, nothing spent);
- * -1 (no decoder, the engine failed). Blocks while the engines run (some
- * tens of ms). One caller at a time: the core's detection thread. */
-int  hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out);
+ * what scores at least `min_score`, with `motion` (HAL_DET_MOTION_*). 0
+ * with *out filled (skipped: the motion gate judged it still); 1 when
+ * there is no picture newer than the last look's (nothing run, nothing
+ * spent); -1 (no decoder, the engine failed). Blocks while the engines run
+ * (some tens of ms). One caller at a time: the core's detection thread. */
+int  hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out);
 
 /* Channel `ch`'s main stream is `w` x `h` (0 x 0: not known): the size its
  * plates are read at, and the pixels its looks track vehicles in. Any
@@ -148,9 +167,14 @@ enum { HAL_DET_STILL_FRAME = 0, HAL_DET_STILL_CROP = 1 };
 int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
 
 /* The engines' work since start, for the load the page shows: microseconds
- * busy and looks run. */
+ * busy and looks run (skipped ones add nothing); and the motion measure:
+ * pictures measured, the microseconds it took (the call: a hardware
+ * block's time and the CPU's), which measure ("dei": the DEI engine,
+ * "cpu", "" none yet). */
 typedef struct {
     unsigned long long busy_us, looks;
+    unsigned long long measured, measure_us;
+    const char        *measure;
 } hal_det_stats_t;
 void hal_det_stats(hal_det_stats_t *out);
 

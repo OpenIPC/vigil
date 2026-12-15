@@ -184,6 +184,12 @@ typedef struct {
     unsigned found;                 /* CH_EV_* it found in the last look */
     unsigned faces;                 /* faces it found, since start */
     char     why[48];               /* not looking: why ("no camera", "no stream yet", "no decoder") */
+    /* its gate (detgate.h): what decides now (DETGATE_BY_*), whether the
+     * camera's alarm is on, and since the gate was made the pictures
+     * judged, skipped, looked at by why (DETGATE_WHY_*) and the looks
+     * that found activity */
+    int      gate_by, alarm;
+    unsigned long long gate_pictures, gate_skipped, gate_looked[4], gate_active;
 } recdet_ch_t;
 
 typedef struct {
@@ -197,6 +203,13 @@ typedef struct {
     int         planned_pct, planned_min_pct, actual_pct;
     int         room_normal;        /* more cameras at "normal" that fit what is left */
     unsigned long long looks, behind; /* looks run; looks owed that could not be had */
+    /* the gate before the looks (detgate.h), every camera's since its
+     * gate was made: pictures judged, skipped; and the platform's motion
+     * measure (hal_det_stats_t): its name ("dei", "cpu"; "" none used),
+     * pictures measured and what one took (us) */
+    unsigned long long gate_pictures, gate_skipped, measured;
+    unsigned    measure_us;
+    char        measure[8];
     recdet_ch_t ch[CHANNEL_MAX];
 } recdet_status_t;
 

@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* mgate.c — the motion gate before a detection look (mgate.h). */
+#include "mgate.h"
+
+#include <math.h>
+#include <string.h>
+
+void mgate_defaults(mgate_params_t *p)
+{
+    memset(p, 0, sizeof *p);
+    p->w = 80;
+    p->h = 48;
+    p->bg_alpha = 0.05f;
+    p->mean_alpha = 0.1f;
+    p->drift_alpha = 0.005f;
+    p->motion_k = 3.0f;
+    p->motion_floor = 0.5f;
+}
+
+void mgate_init(mgate_t *g, const mgate_params_t *p)
+{
+    memset(g, 0, sizeof *g);
+    if (p) g->p = *p;
+    else mgate_defaults(&g->p);
+    if (g->p.w < 8) g->p.w = 8;
+    if (g->p.h < 8) g->p.h = 8;
+    if (g->p.w > 80) g->p.w = 80;
+    while (g->p.w * g->p.h > MGATE_MAX_PX && g->p.h > 8) g->p.h /= 2;
+    if (g->p.w * g->p.h > MGATE_MAX_PX) g->p.h = MGATE_MAX_PX / g->p.w;
+    g->mean_motion = 1.0f;
+    g->dev_motion = 0.5f;
+}
+
+/* The luma averaged down to the motion shape: each cell the mean of the
+ * pixels it covers, every step-th of them each way. */
+static void shrink(const uint8_t *luma, int w, int h, int stride, int step, uint8_t *out, int ow, int oh)
+{
+    if (step < 1) step = 1;
+    for (int y = 0; y < oh; ++y) {
+        int y0 = y * h / oh, y1 = (y + 1) * h / oh;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < ow; ++x) {
+            int x0 = x * w / ow, x1 = (x + 1) * w / ow;
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned sum = 0, n = 0;
+            for (int yy = y0; yy < y1; yy += step)
+                for (int xx = x0; xx < x1; xx += step) {
+                    sum += luma[(size_t)yy * stride + xx];
+                    ++n;
+                }
+            out[y * ow + x] = (uint8_t)(n ? (sum + n / 2) / n : 0);
+        }
+    }
+}
+
+/* A 9x9 Gaussian of sigma 1.7, separable, the edges replicated; in place
+ * through `tmp` (w * h). */
+static void blur9(uint8_t *img, int w, int h, float *tmp)
+{
+    static float k[9];
+    static int ready;
+    if (!ready) {
+        float s = 0;
+        for (int i = 0; i < 9; ++i) s += k[i] = expf(-(float)((i - 4) * (i - 4)) / (2.0f * 1.7f * 1.7f));
+        for (int i = 0; i < 9; ++i) k[i] /= s;
+        ready = 1;
+    }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float a = 0;
+            for (int i = -4; i <= 4; ++i) {
+                int xx = x + i < 0 ? 0 : x + i >= w ? w - 1 : x + i;
+                a += k[i + 4] * img[y * w + xx];
+            }
+            tmp[y * w + x] = a;
+        }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float a = 0;
+            for (int i = -4; i <= 4; ++i) {
+                int yy = y + i < 0 ? 0 : y + i >= h ? h - 1 : y + i;
+                a += k[i + 4] * tmp[yy * w + x];
+            }
+            img[y * w + x] = (uint8_t)(a + 0.5f);
+        }
+}
+
+int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step)
+{
+    const int ow = g->p.w, oh = g->p.h, n = ow * oh;
+    static float tmp[MGATE_MAX_PX];     /* one caller at a time: the platform's look */
+    g->pictures++;
+    shrink(luma, w, h, stride, step, g->cur, ow, oh);
+    blur9(g->cur, ow, oh, tmp);
+    if (!g->primed) {
+        for (int i = 0; i < n; ++i) g->bg[i] = g->cur[i];
+        g->primed = 1;
+        g->motion = 0;
+        g->moving++;
+        return 1;                       /* nothing learned yet */
+    }
+    double diff = 0;
+    const float a = g->p.bg_alpha;
+    for (int i = 0; i < n; ++i) {
+        float d = g->cur[i] - g->bg[i];
+        diff += d < 0 ? -d : d;
+        g->bg[i] += a * d;
+    }
+    g->motion = (float)(diff / n);
+    const int moving = g->motion > g->mean_motion + g->dev_motion * g->p.motion_k + g->p.motion_floor;
+    /* the scene's usual motion and how much it strays: learned from what
+     * was not a change, and slowly from what was, should it stay */
+    const float k = moving ? g->p.drift_alpha : g->p.mean_alpha, dm = g->motion - g->mean_motion;
+    g->mean_motion += k * dm;
+    g->dev_motion += k * ((dm < 0 ? -dm : dm) - g->dev_motion);
+    if (moving) g->moving++;
+    return moving;
+}

@@ -37,6 +37,7 @@ typedef struct {
 #define GROUPS 2
 static slot_t          g_slot[CHANNEL_MAX][CH_EV_TYPES][GROUPS];
 static sub_t           g_sub[CAM_EV_SUBS];
+static unsigned        g_lost[CHANNEL_MAX];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_tell_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t       g_ticker;
@@ -185,6 +186,7 @@ void cam_events_clear_at(int ch, cam_ev_src_t src, time_t now)
     if (ch < 0 || ch >= CHANNEL_MAX) return;
     unsigned types = 0;
     pthread_mutex_lock(&g_lock);
+    if (src != CAM_EV_SRC_API && src != CAM_EV_SRC_RECORDER) ++g_lost[ch];
     for (int b = 0; b < CH_EV_TYPES; ++b) {
         const slot_t *s = &g_slot[ch][b][group_of(src)];
         if ((s->active & (1u << src)) || (s->pulse && s->pulse_src == src)) types |= 1u << b;
@@ -196,6 +198,15 @@ void cam_events_clear_at(int ch, cam_ev_src_t src, time_t now)
 void cam_events_clear(int ch, cam_ev_src_t src)
 {
     cam_events_clear_at(ch, src, time(NULL));
+}
+
+unsigned cam_events_lost(int ch)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX) return 0;
+    pthread_mutex_lock(&g_lock);
+    unsigned n = g_lost[ch];
+    pthread_mutex_unlock(&g_lock);
+    return n;
 }
 
 unsigned cam_events_held(int ch, time_t now)
@@ -284,6 +295,7 @@ void cam_events_reset(void)
     pthread_mutex_lock(&g_tell_lock);
     pthread_mutex_lock(&g_lock);
     memset(g_slot, 0, sizeof g_slot);
+    memset(g_lost, 0, sizeof g_lost);
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_tell_lock);
 }

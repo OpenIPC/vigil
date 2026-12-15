@@ -28,11 +28,14 @@
  * Without the model file or the engine's device there is no detection
  * (hal_det_caps' kinds 0). */
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -45,6 +48,8 @@
 #include "models.h"
 #include "nvt_lpr.h"
 #include "nvt_net.h"
+#include "mblock.h"
+#include "mgate.h"
 #include "yolo.h"
 #include "vg_thread.h"
 
@@ -137,6 +142,14 @@ static unsigned g_reserved_kb;
 /* What the open channels may hold of it at most (chan_bytes), and the
  * model's, the scaled picture's and the face stage's share. Under g_dlock. */
 static unsigned long long g_chan_used;
+/* The DEI motion measure's destination: what the engine writes besides a
+ * channel's reference and nobody reads (one for all), from the user pool
+ * as the references are (dch_t): the kernel had no 240 KiB in one piece
+ * for them on an NT98321 that had run for a day. Counted in shared_bytes
+ * once made. */
+static HD_COMMON_MEM_VB_BLK g_dm_dst_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+static UINTPTR g_dm_dst_pa;
+static unsigned long long g_dm_dst_bytes;
 
 void nvt_det_reserved(unsigned kb) { __atomic_store_n(&g_reserved_kb, kb, __ATOMIC_RELAXED); }
 
@@ -258,7 +271,8 @@ static unsigned long long pd_held_back(void);
 static unsigned long long shared_bytes(void)
 {
     return (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
-           ((unsigned long long)nvt_face_reserve_kb() << 10) + (lpr_room() ? (unsigned long long)LPR_SHARED_KB << 10 : 0);
+           ((unsigned long long)nvt_face_reserve_kb() << 10) + (lpr_room() ? (unsigned long long)LPR_SHARED_KB << 10 : 0) +
+           g_dm_dst_bytes;
 }
 
 /* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
@@ -349,6 +363,27 @@ static void nue2_list(const HD_VIDEO_FRAME *f)
     hd_common_mem_flush_cache(g_m.net.va + g_m.net.tail_off, (unsigned)n * 8);
 }
 
+/* ---- the DEI motion module (the motion measure below) ---- */
+
+/* opennovatek's include/kdrv_videoprocess/dei_motion_abi.h */
+#define DM_SLOTS 64
+#define DM_RESET (1u << 0)
+typedef struct {
+    uint32_t slot, flags;
+    uint64_t luma_pa, ref_pa, dst_pa;
+    uint16_t w, h, stride;
+    uint8_t  mult, y_var;
+    uint32_t status, eng_us;
+    uint16_t rows, cols, blocks, first;
+    uint32_t map[34];
+} dm_req_t;
+#define DM_IOC_RUN    _IOWR('D', 1, dm_req_t)
+#define DM_IOC_FORGET _IOW('D', 2, uint32_t)
+
+static int g_dm_fd = -1;            /* /dev/dei_motion, -1 not open */
+static long long g_dm_open_ms;      /* its open last tried (ms): again a minute on, the module loaded since */
+static int g_dm_said;               /* its absence said */
+
 /* ---- the detection decoders ---- */
 
 typedef struct {
@@ -383,6 +418,13 @@ typedef struct {
     HD_VIDEO_FRAME    stale;        /* replaced while held: freed after the look */
     int               have_stale;
     unsigned long long seq, seq_looked;
+    mgate_t          *mg;           /* its CPU motion measure (the look's, under g_look_lock), NULL none yet */
+    int               dm_fresh;     /* its DEI slot holds its last picture measured */
+    HD_COMMON_MEM_VB_BLK dm_ref_blk; /* its DEI reference (user pool, in its budget), INVALID none */
+    UINTPTR           dm_ref_pa;
+    unsigned long long dm_ref_bytes;
+    long long         dm_retry_ms;  /* the DEI failed it: the CPU measures it until then */
+    mblock_t         *mb;           /* its DEI map's habitual blocks (the look's), NULL none yet */
 } dch_t;
 
 static pthread_mutex_t g_dlock = PTHREAD_MUTEX_INITIALIZER;
@@ -563,6 +605,21 @@ static void det_teardown(int ch)
     q_drop(d);
     /* a decode or a look of it in flight finishes first: its paths and blocks go after */
     while (d->held || d->busy) pthread_cond_wait(&g_dcond, &g_dlock);
+    /* no look holds it: a new camera's measure learns its scene afresh */
+    free(d->mg);
+    d->mg = NULL;
+    free(d->mb);
+    d->mb = NULL;
+    if ((d->dm_fresh || d->dm_ref_pa) && g_dm_fd >= 0) {
+        uint32_t slot = (uint32_t)ch;
+        ioctl(g_dm_fd, DM_IOC_FORGET, &slot);
+    }
+    d->dm_fresh = 0;
+    if (d->dm_ref_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(d->dm_ref_blk);
+    d->dm_ref_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    d->dm_ref_pa = 0;
+    d->dm_ref_bytes = 0;
+    d->dm_retry_ms = 0;
     if (d->have) pic_free(&d->pic);
     if (d->have_stale) pic_free(&d->stale);
     d->have = d->have_stale = 0;
@@ -626,6 +683,7 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     if (!g_dthread_up) {
         for (int i = 0; i < DET_CH; ++i) {
             g_d[i].bs_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+            g_d[i].dm_ref_blk = HD_COMMON_MEM_VB_INVALID_BLK;
             g_d[i].path_no = -1;
         }
         if (pthread_create(&g_dthread, NULL, dec_thread, NULL) != 0) {
@@ -797,7 +855,7 @@ static int        g_proc_open;
 static HD_COMMON_MEM_VB_BLK g_out_blk = HD_COMMON_MEM_VB_INVALID_BLK;
 static UINTPTR    g_out_pa;
 static UINT32     g_out_size;
-static const uint8_t *g_out_va;     /* uncached: a face's frame picture is read from it (nvt_face.c) */
+static const uint8_t *g_out_va;     /* uncached: a face's frame picture (nvt_face.c), the CPU's motion measure */
 
 static int proc_ready(void)
 {
@@ -1142,6 +1200,7 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
     uint64_t now = (uint64_t)now_us() / 1000;
     LprAim aim;
     if (lpr_chan_aim(d->lpr, boxes, nb, now, &aim)) lpr_read_one(d, pic, &aim, pic->timestamp, now);
+    out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     lpr_take(d, pw, ph, out);
 }
 
@@ -1157,6 +1216,7 @@ static void plate_track(dch_t *d, int pw, int ph, const yolo_det_t *det, int n, 
     int nb = vehicle_boxes(det, n, pw, ph, boxes);
     const int t = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
     out->want_key = t == LPR_TRACK_DUE ? HAL_DET_KEY_DUE : t == LPR_TRACK_SOON ? HAL_DET_KEY_SOON : 0;
+    out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     /* vehicles that left unconfirmed */
     lpr_take(d, pw, ph, out);
 }
@@ -1402,7 +1462,7 @@ int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg
         lpr_take(d, pw, ph, out);
     }
     long long all = now_us() - t0;
-    g_busy_us += (unsigned long long)all;
+    __atomic_fetch_add(&g_busy_us, (unsigned long long)all, __ATOMIC_RELAXED);
     out->engine_us = (unsigned)all;
     pthread_mutex_unlock(&g_look_lock);
     /* the scaler refused every crop of it: not read, and waited for as
@@ -1417,7 +1477,177 @@ void hal_det_plate_close(void)
     pthread_mutex_unlock(&g_dlock);
 }
 
-int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
+/* ---- the motion measure (the gate before a look: src/core/detgate.h) ----
+ *
+ * The scaled picture's motion against the channel's last one measured,
+ * for the gate in the core: the DEI engine where open_dei_motion.ko is
+ * loaded (opennovatek; NA51103's and NA51068's deinterlacer, idle on an
+ * NVR and on a DVR's network cameras, its temporal noise reduction's
+ * motion map: 0.7 ms (NT98332) to 0.9 ms (NT98321) at 640x384 and
+ * microseconds of the CPU), else the CPU (mgate.h) on the luma, where
+ * that costs well under a look. */
+
+/* The CPU's: every 4th pixel each way of the luma, read uncached (the
+ * 80x48 cells average 8x8 pixels, so 4 of each), and given up where a
+ * picture costs over a third of a look. Measured on an NT98332's A53 at
+ * 640x384: uncached 39-44 ms every pixel, 3.2-4.4 ms every 4th; cached
+ * 2-2.6 and 1 ms, but a cached alias of the scaler's block, invalidated
+ * before each read, was followed by the board resetting within two
+ * minutes of its first run, cause not established: not used. */
+#define MG_STEP 4
+
+static int        g_mg_off;         /* the CPU's measure costs too much here */
+static unsigned long long g_meas_n, g_meas_us, g_mg_n, g_mg_us;
+static const char *g_meas_name;
+
+/* A user pool block of `bytes` within the room set aside: its address, 0
+ * none. Under g_dlock. */
+static UINTPTR dm_block(unsigned long long bytes, HD_COMMON_MEM_VB_BLK *blk)
+{
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    *blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    /* within what the channels may take: the plates' keyframe decoder's
+     * room held back as hal_det_open holds it */
+    if (shared_bytes() + pd_held_back() + g_chan_used + bytes > room) return 0;
+    *blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)bytes, DDR_ID0);
+    if (*blk == HD_COMMON_MEM_VB_INVALID_BLK) return 0;
+    UINTPTR pa = hd_common_mem_blk2pa(*blk);
+    if (!pa || (uint64_t)pa + bytes > 0x100000000ull) {
+        hd_common_mem_release_block(*blk);
+        *blk = HD_COMMON_MEM_VB_INVALID_BLK;
+        return 0;
+    }
+    return pa;
+}
+
+/* Channel ch's DEI reference (stride x IN_H bytes) and the shared
+ * destination, made on its first measure: 0, -1 no room (the CPU measures
+ * it). Under g_look_lock, while a look holds the channel. */
+static int dm_bufs(dch_t *d, unsigned stride)
+{
+    unsigned long long ref = ALIGN_CEIL((unsigned long long)stride * IN_H, 4096);
+    if (d->dm_ref_pa && d->dm_ref_bytes >= ref && g_dm_dst_pa) return 0;
+    pthread_mutex_lock(&g_dlock);
+    if (!g_dm_dst_pa) {
+        unsigned long long dst = ALIGN_CEIL((unsigned long long)IN_W * IN_H, 4096);
+        if ((g_dm_dst_pa = dm_block(dst, &g_dm_dst_blk)) != 0) g_dm_dst_bytes = dst;
+    }
+    if (g_dm_dst_pa && d->open && (!d->dm_ref_pa || d->dm_ref_bytes < ref)) {
+        if (d->dm_ref_blk != HD_COMMON_MEM_VB_INVALID_BLK) {
+            hd_common_mem_release_block(d->dm_ref_blk);
+            d->budget -= d->dm_ref_bytes;
+            g_chan_used -= d->dm_ref_bytes;
+        }
+        d->dm_ref_pa = 0;
+        d->dm_ref_bytes = 0;
+        d->dm_fresh = 0;
+        if ((d->dm_ref_pa = dm_block(ref, &d->dm_ref_blk)) != 0) {
+            d->dm_ref_bytes = ref;
+            d->budget += ref;
+            g_chan_used += ref;
+        }
+    }
+    int ok = g_dm_dst_pa && d->dm_ref_pa;
+    pthread_mutex_unlock(&g_dlock);
+    return ok ? 0 : -1;
+}
+
+/* The DEI's verdict on channel ch's scaled picture `s`: 1 moved, 0 still,
+ * -1 none here (or it failed: the CPU measures the channel for a minute).
+ * Under g_look_lock. */
+static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+{
+    long long now = now_us() / 1000;
+    if (g_dm_fd < 0 && (!g_dm_open_ms || now - g_dm_open_ms >= 60000)) {
+        g_dm_open_ms = now;
+        g_dm_fd = open("/dev/dei_motion", O_RDWR | O_CLOEXEC);
+        if (g_dm_fd >= 0)
+            fprintf(stderr, "novatek: motion: the DEI engine measures it\n");
+        else if (!g_dm_said++)
+            fprintf(stderr, "novatek: motion: no /dev/dei_motion (open_dei_motion.ko): the CPU measures it\n");
+    }
+    if (g_dm_fd < 0 || ch >= DM_SLOTS) return -1;
+    if (d->dm_retry_ms && now < d->dm_retry_ms) return -1;
+    unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
+    if (dm_bufs(d, stride) < 0) {
+        static int said;
+        if (!said++) fprintf(stderr, "novatek: motion: no room for the DEI's pictures; the CPU measures it\n");
+        d->dm_retry_ms = now + 60000;
+        return -1;
+    }
+    dm_req_t q;
+    memset(&q, 0, sizeof q);
+    q.slot = (uint32_t)ch;
+    q.flags = d->dm_fresh ? 0 : DM_RESET;
+    q.luma_pa = (uint64_t)s->phy_addr[0];
+    q.ref_pa = (uint64_t)d->dm_ref_pa;
+    q.dst_pa = (uint64_t)g_dm_dst_pa;
+    q.w = IN_W;
+    q.h = IN_H;
+    q.stride = (uint16_t)stride;
+    if (ioctl(g_dm_fd, DM_IOC_RUN, &q) != 0) {
+        static int said;
+        if (!said++) fprintf(stderr, "novatek: motion: the DEI failed (%s); the CPU measures it\n", strerror(errno));
+        d->dm_fresh = 0;
+        d->dm_retry_ms = now + 60000;
+        return -1;
+    }
+    d->dm_fresh = 1;
+    d->dm_retry_ms = 0;
+    if (!d->mb && (d->mb = malloc(sizeof *d->mb)) != NULL) mblock_init(d->mb, NULL);
+    int n = d->mb ? mblock_picture(d->mb, q.map, q.rows, q.cols) : q.blocks;
+    *blocks = n;
+    /* one moved block is motion, but for the habitual ones (mblock.h). On
+     * an NT98332's cameras (40-picture runs of 11 of them) still scenes,
+     * the night's noise and exposure drift moved none; a person-sized
+     * object of modest contrast, one to three. A slot's first picture is
+     * compared with nothing: looked at */
+    return q.first || n >= (d->mb ? d->mb->p.min_blocks : 1);
+}
+
+static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
+{
+    if (g_mg_off || !g_out_va || s->phy_addr[0] != g_out_pa) return -1;
+    unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
+    if (stride < IN_W || (uint64_t)stride * IN_H > g_out_size) return -1;
+    if (!d->mg) {
+        if (!(d->mg = malloc(sizeof *d->mg))) return -1;
+        mgate_init(d->mg, NULL);
+    }
+    long long t0 = now_us();
+    int m = mgate_picture(d->mg, g_out_va, IN_W, IN_H, (int)stride, MG_STEP);
+    g_mg_us += (unsigned long long)(now_us() - t0);
+    /* every 50 pictures: costlier than a third of a look, it saves too
+     * little (a look skipped saves look_us, every picture pays this) */
+    unsigned look = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
+    if (++g_mg_n % 50 == 0 && look && g_mg_us / g_mg_n > look / 3) {
+        fprintf(stderr, "novatek: motion: the CPU takes %llu us a picture, a look %u: no measure\n",
+                g_mg_us / g_mg_n, look);
+        g_mg_off = 1;
+    }
+    return m;
+}
+
+/* Channel ch's scaled picture `s`: 1 moved, 0 still, -1 not measured. */
+static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+{
+    long long t0 = now_us();
+    *blocks = 0;
+    int m = dm_motion(ch, d, s, blocks);
+    const char *name = "dei";
+    if (m < 0) {
+        m = mg_motion(d, s);
+        name = "cpu";
+    }
+    if (m >= 0) {
+        __atomic_fetch_add(&g_meas_us, (unsigned long long)(now_us() - t0), __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_meas_n, 1ull, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_meas_name, name, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+
+int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_result_t *out)
 {
     if (!out) return -1;
     memset(out, 0, sizeof *out);
@@ -1447,7 +1677,18 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     pthread_mutex_lock(&g_look_lock);
     nvt_face_forget();
     HD_VIDEO_FRAME s;
-    if (g_m.loaded && scale(&pic, &s) == 0) {
+    int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
+    long long te = 0;
+    out->motion = -1;
+    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks);
+    if (scaled && motion == HAL_DET_MOTION_GATE && out->motion == 0) {
+        /* still: nothing run, nothing spent */
+        skipped = 1;
+        out->skipped = 1;
+        rc = 0;
+    } else if (scaled) {
+        /* the engines' time from here: the gate's is its own (hal_det_stats) */
+        te = now_us();
         nue2_list(&s);
         uint32_t in_bytes = 3u * IN_W * IN_H;
         if (nvt_engine_run(NVT_ENG_NUE2, (uint32_t)g_m.net.pa + g_m.net.tail_off, 21 * 8) == 0 &&
@@ -1464,7 +1705,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             float conf = (min_score > 0 && min_score < 100 ? min_score : 45) / 100.f;
             int n = yolo_decode(lv, 3, YOLO_CLASSES, IN_W, IN_H, conf, 0.45f, det, HAL_DET_OBJS);
             /* the detector's own time, before the face and plate stages add theirs */
-            took = now_us() - t0;
+            took = now_us() - te;
             for (int i = 0; i < n && out->n < HAL_DET_OBJS; ++i) {
                 if (det[i].cls < 0 || det[i].cls >= YOLO_CLASSES || !(k_cls[det[i].cls].kind & kinds)) continue;
                 hal_det_obj_t *o = &out->obj[out->n++];
@@ -1493,14 +1734,15 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
             rc = 0;
         }
     }
-    long long all = now_us() - t0;
-    if (rc == 0) {
+    /* the engines' time from te on: the gate's CPU time is its own (hal_det_stats) */
+    long long all = now_us() - (te ? te : t0);
+    if (rc == 0 && !skipped) {
         /* the engines' time: the look less the scaler's share, near enough
          * the whole (the scaler takes well under a millisecond). The
          * engine was busy for all of it; a look's own cost (look_us) is
          * the detector's, the plate stage's is plate_us. */
-        g_busy_us += (unsigned long long)all;
-        ++g_looks;
+        __atomic_fetch_add(&g_busy_us, (unsigned long long)all, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_looks, 1ull, __ATOMIC_RELAXED);
         /* the detector's own cost (took ends at its decode): the face and
          * plate stages' are apart (nvt_face_stage_us, plate_us) */
         unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
@@ -1531,10 +1773,14 @@ int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
 void hal_det_stats(hal_det_stats_t *out)
 {
     if (!out) return;
-    pthread_mutex_lock(&g_look_lock);
-    out->busy_us = g_busy_us;
-    out->looks = g_looks;
-    pthread_mutex_unlock(&g_look_lock);
+    memset(out, 0, sizeof *out);
+    /* not under g_look_lock, held through a look and a plate read (some
+     * hundreds of ms): the status (the UI's timer) does not wait for them */
+    out->busy_us = __atomic_load_n(&g_busy_us, __ATOMIC_RELAXED);
+    out->looks = __atomic_load_n(&g_looks, __ATOMIC_RELAXED);
+    out->measured = __atomic_load_n(&g_meas_n, __ATOMIC_RELAXED);
+    out->measure_us = __atomic_load_n(&g_meas_us, __ATOMIC_RELAXED);
+    out->measure = __atomic_load_n(&g_meas_name, __ATOMIC_RELAXED);
 }
 
 /* Before HDAL goes (hal_shutdown): the decoder thread stopped, every
@@ -1553,8 +1799,16 @@ void nvt_det_shutdown(void)
     }
     for (int ch = 0; ch < DET_CH; ++ch) det_teardown(ch);
     pd_close();
+    if (g_dm_dst_blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(g_dm_dst_blk);
+    g_dm_dst_blk = HD_COMMON_MEM_VB_INVALID_BLK;
+    g_dm_dst_pa = 0;
+    g_dm_dst_bytes = 0;
     pthread_mutex_unlock(&g_dlock);
     pthread_mutex_lock(&g_look_lock);
+    /* (the measure's, under g_look_lock: the channels forgot their slots above) */
+    if (g_dm_fd >= 0) close(g_dm_fd);
+    g_dm_fd = -1;
+    g_dm_open_ms = 0;
     nvt_face_shutdown();
     if (g_proc_open) {
         hd_videoproc_close(g_proc);

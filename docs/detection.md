@@ -171,6 +171,66 @@ there is one second of engine time a second. The page and
 Operation > Status shows the same use under Decoders; the web's Status page
 shows it on its Decoders tile.
 
+## The motion gate
+
+A look costs the shared engine whether or not anything happens in front of
+the camera, and most of the time nothing does. So before each look a gate
+(`src/core/detgate.h`) asks whether the picture is worth it. What says
+something moves, for each camera, in this order:
+
+1. **The camera's own alarms:** its motion, or a person, vehicle, ... it
+   recognised itself (NETIP alarms, Dahua events, Hikvision's alert stream,
+   ONVIF events). They count once the camera has sent a motion alarm, and
+   while its last one is at most 10 minutes old (a camera that sends only
+   what it recognised, a person, a line crossed, a plate, says nothing of
+   what it does not look for: the measure decides for it, and its
+   recognitions are looked at too); when its event connection is lost
+   (it reconnects, the subscription goes) they count again only from its
+   next motion alarm. While it reports, and 3 s after (an XM camera's motion
+   alarm is a pulse: its stop comes a fraction of a second after its
+   start), its pictures are looked at; otherwise they are skipped before
+   anything is asked of the platform.
+2. **The platform's motion measure** on the picture already scaled for the
+   network, against the camera's last picture measured: on the Novatek
+   NA51103 and NA51068 the DEI engine (their deinterlacer, idle on an NVR
+   and on a DVR's network cameras; under a millisecond a picture and
+   microseconds of the CPU, see [novatek.md](platforms/novatek.md)), a
+   block of its map that moves much of the time (a clock in the picture,
+   a blinking light) learned as the scene's and not counted
+   (`src/platform/motion/mblock.h`); where the DEI is not there (no
+   module, no room, a failure), the CPU against a learned background
+   (`src/platform/motion/mgate.h`), where that costs under a third of a
+   look. A still picture is skipped. Other platforms have no measure yet.
+3. **Neither:** every picture is looked at.
+
+Whatever says so:
+
+- **a forced cycle:** when the last look is 3 s old, the next 2 pictures
+  are looked at whatever their motion, so a person standing still, or a
+  camera whose alarm was missed, is seen again. On an NT98321 five
+  pictures a cycle found little more than two: of 211 cycles, the 2nd to
+  5th found something where the 1st had found nothing in 9 (4 %), the
+  later pictures repeating the first's still view;
+- **activity:** a look that finds something new or moved (a box overlapping
+  none of the last look's by half) keeps the cycle going. A parked car,
+  found in the same place each time, is not activity.
+- **plates:** a look that first sees a vehicle to read has the next 2
+  pictures looked at too, still or not: a car
+  that pulls up and stops is read from the look that sees it again, not
+  at the next forced cycle. A parked car is seen at the forced cycles
+  only, and keeps its track between them (the reader keeps a track 5 s),
+  so its re-checks back off as before rather than starting again each
+  cycle.
+
+A skipped picture spends the camera's turn but adds no engine time, so the
+engine's use (the bar on Recorder events) is what was really run.
+`GET /api/v1/ai/recorder` has the gate's counts since each camera's gate was
+made: `"gate"` (every camera's pictures and skips, and the measure: which,
+how many pictures, what one took), and each channel's `"gate"` (what
+decides now, the camera's alarm, its pictures, skips, looks by why, and
+the looks that found activity). Once a minute the log has the same for the
+last minute, a line a camera.
+
 ## Platforms
 
 `src/hal/hal_detect.h` is the contract. A platform without an engine links

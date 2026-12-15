@@ -112,8 +112,18 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
 #define LPR_KEY_READS    2
 #define LPR_AHEAD_MAX_MS 1000       /* a track's box moved on by its speed this far in time, at most */
 #define LPR_TRACK_SURE   0.5f       /* a box this sure starts a track (track.h's default high) */
+/* A track missed this long is dropped (track.h's default is 2000): longer
+ * than the recorder's looks at a still picture are apart, its gate's
+ * forced cycle every 3 s (src/core/detgate.h) at a camera's slowest rate,
+ * so a parked car keeps its id, its plate and its re-check back-off from
+ * one cycle to the next instead of being a new car, due a read, each time */
+#define LPR_TRACK_LOST_MS 5000
 enum { LPR_TRACK_NONE = 0, LPR_TRACK_SOON = 1, LPR_TRACK_DUE = 2 };
 int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
+/* How many vehicles the last look (lpr_chan_track or lpr_chan_aim) saw
+ * for the first time: sure, wide enough to read, due from the look that
+ * sees them again. */
+int lpr_chan_fresh(const LprChan *c);
 /* The next vehicle to read in the keyframe that came at `at_ms` (the same
  * clock as the looks'): the last look's boxes moved on (or back) to that
  * time at their tracks' speed (lpr_box_at), the vehicles already aimed at

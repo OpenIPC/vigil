@@ -11,6 +11,7 @@
 
 #include "cam_events.h"
 #include "channel.h"
+#include "detgate.h"
 #include "hal_detect.h"
 #include "log.h"
 #include "plate.h"
@@ -92,6 +93,13 @@ typedef struct {
     recdet_key_t     key;           /* under g_lock: the worker's, and on_key's recdet_key_came */
     int              plate_wait;    /* read for plates on its sub-stream, its main stream's size not known yet */
     int              key_big;       /* a keyframe past KEY_MAX_BYTES was said (on_key) */
+    /* the gate before its looks (detgate.h), under g_lock: made on the
+     * camera's first picture and again for another camera on the channel */
+    detgate_t        gate;
+    int              gate_ready;
+    unsigned         gate_lost;     /* cam_events_lost when it was last looked at */
+    unsigned         alarm_bits;    /* the camera's own detections held now (its events' edges) */
+    struct { unsigned long long pictures, skipped, looked[DETGATE_WHY_N], active; } gate_logged; /* at the last log line */
 } rch_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -266,6 +274,7 @@ static void taps_reconcile(void)
             old = c->tap;
             c->tap = NULL;
         }
+        if (c->replaced) c->gate_ready = 0;
         c->replaced = 0;
         int open_now = want && !c->tap && !old;
         if (!want) snprintf(c->why, sizeof c->why, "%s", !c->camera ? "no camera" : "off");
@@ -594,6 +603,90 @@ static void caps_refresh(void)
     pthread_attr_destroy(&at);
 }
 
+/* ---- the gate before a look (detgate.h) ---- */
+
+static int g_ev_sub = -1;
+
+/* The cameras' own detections (motion, a person, ...), as their held
+ * state's edges: what the gate trusts to say nothing happens. Not the
+ * recorder's own (its finds), nor the API's (a third party's). */
+static void on_cam_event(void *user, const cam_event_t *ev)
+{
+    (void)user;
+    if (ev->channel < 0 || ev->channel >= CHANNEL_MAX || !(ev->type & CH_EV_DETECTIONS)) return;
+    if (ev->source == CAM_EV_SRC_RECORDER || ev->source == CAM_EV_SRC_API) return;
+    long long now = now_ms();
+    pthread_mutex_lock(&g_lock);
+    rch_t *c = &g_ch[ev->channel];
+    if (ev->active) c->alarm_bits |= ev->type;
+    else c->alarm_bits &= ~ev->type;
+    if (c->gate_ready) detgate_alarm(&c->gate, c->alarm_bits, now);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Camera ch's gate, made if need be and told of a lost event origin
+ * (`lost`: cam_events_lost); under g_lock. */
+static detgate_t *gate_of(int ch, unsigned lost)
+{
+    rch_t *c = &g_ch[ch];
+    if (!c->gate_ready) {
+        detgate_init(&c->gate, NULL);
+        memset(&c->gate_logged, 0, sizeof c->gate_logged);
+        c->gate_ready = 1;
+        c->gate_lost = lost;
+        /* what it holds now proves nothing of when it ends: the next start does */
+        c->alarm_bits = 0;
+    } else if (lost != c->gate_lost) {
+        c->gate_lost = lost;
+        c->alarm_bits = 0;
+        detgate_alarm_lost(&c->gate);
+    }
+    return &c->gate;
+}
+
+#define GATE_LOG_MS 60000
+
+/* Once a minute, what the gates decided since the last time: the whole,
+ * then a line a camera (what decides, looks by why, skips). */
+static void gate_log(long long now)
+{
+    static long long last;
+    if (!last) last = now;
+    if (now - last < GATE_LOG_MS) return;
+    last = now;
+    static const char *const by[] = { "none", "alarms", "motion" };
+    char line[CHANNEL_MAX][160];
+    int n = 0;
+    unsigned long long pics = 0, skips = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        rch_t *c = &g_ch[ch];
+        if (!c->gate_ready) continue;
+        detgate_t *g = &c->gate;
+        __typeof__(c->gate_logged) *l = &c->gate_logged;
+        unsigned long long p = g->pictures - l->pictures, k = g->skipped - l->skipped;
+        if (!p) continue;
+        pics += p;
+        skips += k;
+        snprintf(line[n++], sizeof line[0],
+                 "CAM%d by %s: %llu looked (alarm %llu, moving %llu, forced %llu, ungated %llu; active %llu), "
+                 "%llu skipped", ch + 1, by[detgate_by(g, now)], p - k,
+                 g->looked[DETGATE_WHY_ALARM] - l->looked[DETGATE_WHY_ALARM],
+                 g->looked[DETGATE_WHY_MOVING] - l->looked[DETGATE_WHY_MOVING],
+                 g->looked[DETGATE_WHY_FORCED] - l->looked[DETGATE_WHY_FORCED],
+                 g->looked[DETGATE_WHY_UNGATED] - l->looked[DETGATE_WHY_UNGATED], g->active - l->active, k);
+        l->pictures = g->pictures;
+        l->skipped = g->skipped;
+        memcpy(l->looked, g->looked, sizeof l->looked);
+        l->active = g->active;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!pics) return;
+    vg_log("recorder detection: gate: %llu pictures in %d s, %llu skipped (%.0f %%)", pics, GATE_LOG_MS / 1000,
+           skips, 100.0 * (double)skips / (double)pics);
+    for (int i = 0; i < n; ++i) vg_log("recorder detection: gate: %s", line[i]);
+}
+
 static void *worker(void *arg)
 {
     vg_thread_name("recdet");
@@ -614,6 +707,7 @@ static void *worker(void *arg)
             caps_at = now;
         }
         load_sample(now);
+        gate_log(now);
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) feed(ch);
         /* before the looks: a keyframe's picture is read while its vehicle is still where the looks saw it */
         plates_keys();
@@ -662,8 +756,25 @@ static void *worker(void *arg)
             continue;
         }
         rch_t *c = &g_ch[pick];
+        /* the gate: skipped pictures spend the credit (the next one is
+         * judged at the camera's rate) but are not looks, and what was
+         * found last still stands */
+        int measure = 0;
+        unsigned lost = cam_events_lost(pick);
+        pthread_mutex_lock(&g_lock);
+        detgate_t *g = gate_of(pick, lost);
+        int want = detgate_want(g, now, &measure);
+        if (want == DETGATE_SKIP) detgate_skipped(g);
+        pthread_mutex_unlock(&g_lock);
+        if (want == DETGATE_SKIP) {
+            c->credit -= 1;
+            continue;
+        }
+        int motion = want == DETGATE_IF_MOVING ? HAL_DET_MOTION_GATE
+                     : measure                 ? HAL_DET_MOTION_MEASURE
+                                               : HAL_DET_MOTION_OFF;
         hal_det_result_t r;
-        int rc = hal_det_look(pick, pick_kinds, pick_score, &r);
+        int rc = hal_det_look(pick, pick_kinds, pick_score, motion, &r);
         if (rc == 1) {
             /* no new picture yet: owed still, the others go first for a
              * while (a camera whose pictures stopped holds up nobody) */
@@ -671,8 +782,23 @@ static void *worker(void *arg)
             continue;
         }
         c->credit -= 1;
-        if (rc < 0) continue;
         long long t = now_ms();
+        pthread_mutex_lock(&g_lock);
+        if (motion != HAL_DET_MOTION_OFF && rc == 0) detgate_measured(g, r.motion, t);
+        if (rc == 0 && r.skipped) detgate_skipped(g);
+        else if (rc == 0) {
+            float box[DETGATE_BOXES][4];
+            int nb = 0;
+            for (int i = 0; i < r.n && nb < DETGATE_BOXES; ++i)
+                if (r.obj[i].kind & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE)) {
+                    box[nb][0] = r.obj[i].x, box[nb][1] = r.obj[i].y;
+                    box[nb][2] = r.obj[i].w, box[nb][3] = r.obj[i].h;
+                    ++nb;
+                }
+            detgate_looked(g, (const float (*)[4])box, nb, t);
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (rc < 0 || r.skipped) continue;
         pthread_mutex_lock(&g_lock);
         c->looks_ms[c->looks_i] = t;
         c->looks_i = (c->looks_i + 1) % LOOKS_KEPT;
@@ -680,6 +806,15 @@ static void *worker(void *arg)
         ++g_looks;
         pthread_mutex_unlock(&g_lock);
         report(pick, &r);
+        if (r.plate_new) {
+            /* its next pictures looked at, moving or not: a car that pulls
+             * up and stops is still and would wait for the gate's next
+             * forced cycle (3 s); a camera looked at for plates alone gives
+             * the gate no vehicle to see as activity */
+            pthread_mutex_lock(&g_lock);
+            detgate_keep(g);
+            pthread_mutex_unlock(&g_lock);
+        }
         if (pick_kinds & HAL_DET_PLATE) plate_after_look(pick, &r);
     }
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
@@ -754,7 +889,12 @@ int recdet_start(void)
     pthread_mutex_lock(&g_lock);
     g_stop = 0;
     pthread_mutex_unlock(&g_lock);
-    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) return -1;
+    if (g_ev_sub < 0) g_ev_sub = cam_events_subscribe(on_cam_event, NULL);
+    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) {
+        if (g_ev_sub >= 0) cam_events_unsubscribe(g_ev_sub);
+        g_ev_sub = -1;
+        return -1;
+    }
     g_running = 1;
     vg_log("recorder detection: a look takes %u us of the engine's %u a second", g_caps.look_us[0],
            g_caps.budget_us);
@@ -772,6 +912,8 @@ void recdet_stop(void)
     pthread_mutex_unlock(&g_lock);
     pthread_join(g_thread, NULL);
     g_running = 0;
+    if (g_ev_sub >= 0) cam_events_unsubscribe(g_ev_sub);
+    g_ev_sub = -1;
 }
 
 void recdet_status(recdet_status_t *out)
@@ -788,6 +930,9 @@ void recdet_status(recdet_status_t *out)
     long long now = now_ms();
     time_t wall = time(NULL);
     double planned = 0, planned_min = 0;
+    /* before g_lock: the platform's lock is held through a look */
+    hal_det_stats_t hs;
+    hal_det_stats(&hs);
     pthread_mutex_lock(&g_lock);
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
         const rch_t *c = &g_ch[ch];
@@ -823,8 +968,22 @@ void recdet_status(recdet_status_t *out)
         o->found = c->found;
         o->faces = c->faces;
         snprintf(o->why, sizeof o->why, "%s", on && c->dec_open ? "" : c->why);
+        if (c->gate_ready) {
+            const detgate_t *g = &c->gate;
+            o->gate_by = detgate_by(g, now);
+            o->alarm = g->alarm_bits != 0;
+            o->gate_pictures = g->pictures;
+            o->gate_skipped = g->skipped;
+            for (int i = 0; i < 4 && i < DETGATE_WHY_N; ++i) o->gate_looked[i] = g->looked[i];
+            o->gate_active = g->active;
+            out->gate_pictures += g->pictures;
+            out->gate_skipped += g->skipped;
+        }
     }
     out->actual_pct = g_actual_pct;
+    out->measured = hs.measured;
+    out->measure_us = hs.measured ? (unsigned)(hs.measure_us / hs.measured) : 0;
+    snprintf(out->measure, sizeof out->measure, "%s", hs.measure ? hs.measure : "");
     out->looks = g_looks;
     out->behind = g_behind;
     pthread_mutex_unlock(&g_lock);

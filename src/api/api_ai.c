@@ -508,6 +508,14 @@ static int h_recorder(struct mg_connection *conn)
     cJSON_AddNumberToObject(o, "room_normal", st->room_normal);
     cJSON_AddNumberToObject(o, "looks", (double)st->looks);
     cJSON_AddNumberToObject(o, "behind", (double)st->behind);
+    if (st->kinds) {
+        cJSON *g = cJSON_AddObjectToObject(o, "gate");
+        cJSON_AddNumberToObject(g, "pictures", (double)st->gate_pictures);
+        cJSON_AddNumberToObject(g, "skipped", (double)st->gate_skipped);
+        cJSON_AddStringToObject(g, "measure", st->measure);
+        cJSON_AddNumberToObject(g, "measured", (double)st->measured);
+        cJSON_AddNumberToObject(g, "measure_us", st->measure_us);
+    }
     cJSON *a = cJSON_AddArrayToObject(o, "channels");
     for (int ch = 0; st->kinds && ch < CHANNEL_MAX; ++ch) {
         const recdet_ch_t *c = &st->ch[ch];
@@ -532,6 +540,18 @@ static int h_recorder(struct mg_connection *conn)
         cJSON_AddNumberToObject(e, "got_per_s", round(c->got_ps * 10) / 10);
         if (c->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(e, "faces", c->faces);
         if (c->why[0]) cJSON_AddStringToObject(e, "why", c->why);
+        if (c->gate_pictures) {
+            static const char *const by[] = { "none", "alarms", "motion" };
+            cJSON *g = cJSON_AddObjectToObject(e, "gate");
+            cJSON_AddStringToObject(g, "by", by[c->gate_by >= 0 && c->gate_by < 3 ? c->gate_by : 0]);
+            cJSON_AddBoolToObject(g, "alarm", c->alarm);
+            cJSON_AddNumberToObject(g, "pictures", (double)c->gate_pictures);
+            cJSON_AddNumberToObject(g, "skipped", (double)c->gate_skipped);
+            cJSON *l = cJSON_AddObjectToObject(g, "looked");
+            static const char *const why[] = { "ungated", "alarm", "moving", "forced" };
+            for (int i = 0; i < 4; ++i) cJSON_AddNumberToObject(l, why[i], (double)c->gate_looked[i]);
+            cJSON_AddNumberToObject(g, "active", (double)c->gate_active);
+        }
         cJSON_AddItemToArray(a, e);
     }
     free(st);

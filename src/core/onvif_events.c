@@ -460,9 +460,12 @@ static void note_cb(void *user, const onvif_note_t *n)
     if (of_type == 1) cam_event_report(w->ch, n->type, CAM_EV_STOP, CAM_EV_SRC_ONVIF, detail);
 }
 
+/* The subscription ended: its events stopped, and the loss counted
+ * (cam_events_lost) even with none held, so what trusted its alarms (the
+ * recorder's gate) waits for the next one. */
 static void active_clear(onvif_ev_t *w)
 {
-    if (w->n_active) cam_events_clear(w->ch, CAM_EV_SRC_ONVIF);
+    cam_events_clear(w->ch, CAM_EV_SRC_ONVIF);
     w->n_active = 0;
 }
 
