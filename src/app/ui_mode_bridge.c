@@ -311,8 +311,11 @@ static void coax_last(int ch, ui_coax_last_t *out)
 
 static int pic_get(int ch, int *vals)
 {
+    /* chan_input first: it may take a new generation and let the one
+     * before go, so the snapshot is read after it */
+    if (chan_input(ch, CHMODE_CAP_PICTURE) < 0) return -1;
     const vigil_config_t *c = cfg();
-    if (chan_input(ch, CHMODE_CAP_PICTURE) < 0 || ch >= c->n_cameras) return -1;
+    if (!c || ch >= c->n_cameras) return -1;
     memcpy(vals, c->cameras[ch].pic, sizeof c->cameras[ch].pic);
     return 0;
 }
@@ -334,9 +337,9 @@ static int pic_save(int ch, const int *vals)
 
 static int sig_get(int ch, int *want, int *now, unsigned *offered)
 {
-    const vigil_config_t *c = cfg();
-    int in = chan_input(ch, CHMODE_CAP_SIGNAL);
+    int in = chan_input(ch, CHMODE_CAP_SIGNAL);     /* first: see pic_get */
     if (in < 0) return -1;
+    const vigil_config_t *c = cfg();
     int w = ch < c->n_cameras ? analog_signal_by_name(c->cameras[ch].signal) : HAL_SIG_AUTO;
     *want = w < 0 ? HAL_SIG_AUTO : w;
     *now = analog_signal_now(in);
