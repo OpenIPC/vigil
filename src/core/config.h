@@ -729,6 +729,9 @@ unsigned config_get(vigil_config_t *c);
  * *gen (may be NULL) their generation. NULL only without memory. */
 const vigil_config_t *config_ref(unsigned *gen);
 void config_unref(const vigil_config_t *c);
+/* The tests: the allocator of the settings' copies (NULL: malloc), to
+ * make one fail. */
+void config_set_alloc_for_tests(void *(*alloc)(size_t));
 unsigned config_generation(void);
 
 /* The main thread reports which generation runs (for the API's status). */

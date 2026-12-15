@@ -1361,16 +1361,25 @@ static void snap_unref_locked(cfg_snap_t *s)
     free(s);
 }
 
+static void *(*g_snap_alloc)(size_t) = malloc;
+
+void config_set_alloc_for_tests(void *(*alloc)(size_t))
+{
+    g_snap_alloc = alloc ? alloc : malloc;
+}
+
 /* Under g_lock: `c` becomes the settings in force. In place when nobody
- * else holds the copy, else a new one (the readers keep theirs). -1: no
- * memory for it, nothing changed. */
-static int install_locked(const vigil_config_t *c)
+ * else holds the copy, else a new one (the readers keep theirs): `*spare`
+ * when given, taken (NULL after), else one allocated. -1: no memory for
+ * it, nothing changed. */
+static int install_locked(const vigil_config_t *c, cfg_snap_t **spare)
 {
     if (g_snap && g_snap->refs == 1) {
         if (&g_snap->c != c) g_snap->c = *c;
         return 0;
     }
-    cfg_snap_t *n = malloc(sizeof *n);
+    cfg_snap_t *n = spare && *spare ? *spare : g_snap_alloc(sizeof *n);
+    if (spare) *spare = NULL;
     if (!n) {
         vg_log("config: no memory for the new settings; the ones before stay in force");
         return -1;
@@ -1545,7 +1554,7 @@ static int init_from(const char *path, vigil_config_t *c)
         vg_log("%s is invalid; using the defaults (the file is kept)", g_path);
     }
     pthread_mutex_lock(&g_lock);
-    int in = install_locked(c);
+    int in = install_locked(c, NULL);
     g_file_bad = rc < 0;
     if (in == 0) ++g_gen;
     pthread_mutex_unlock(&g_lock);
@@ -1571,7 +1580,7 @@ int config_init(const char *path)
 void config_override(const vigil_config_t *c)
 {
     pthread_mutex_lock(&g_lock);
-    if (install_locked(c) == 0) ++g_gen;
+    if (install_locked(c, NULL) == 0) ++g_gen;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1785,6 +1794,15 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
         vg_log("config: recorder detection follows its switches: %s", sync);
     snap_release(was);
 
+    /* The copy the readers' snapshot would need, before the file is
+     * replaced: after it, putting the new settings in force must not fail
+     * (the file and what runs would differ until the next start). */
+    cfg_snap_t *spare = g_snap_alloc(sizeof *spare);
+    if (!spare) {
+        vg_log("config: no memory for the new settings; not saved");
+        schema_error(errs, "", "no memory for the new settings; not saved");
+        return CONFIG_EIO;
+    }
     char err[700];
     if (g_file_bad) {
         /* The file the user wrote failed to load; it is not replaced
@@ -1794,6 +1812,7 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
         if (keep_copy(g_path, bad, err, sizeof err) < 0) {
             vg_log("config: %s; not saving over it", err);
             schema_error(errs, "", "%s; not saving over it", err);
+            free(spare);
             return CONFIG_EIO;
         }
         vg_log("the invalid %s is kept as %s", g_path, bad);
@@ -1802,6 +1821,7 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
     if (saved < 0) {
         vg_log("config: %s", err);
         schema_error(errs, "", "%s", err);
+        free(spare);
         return CONFIG_EIO;
     }
     /* Saved, or at least renamed into place (saved == 1): the new file is
@@ -1809,14 +1829,11 @@ static config_rc_t commit_locked(vigil_config_t *nc, const char *what, int whole
      * password in it is sealed: seal_later has nothing left to do. */
     plain_drop();
     pthread_mutex_lock(&g_lock);
-    int in = install_locked(nc);
+    install_locked(nc, &spare);         /* cannot fail: the spare is there */
     g_file_bad = 0;
-    if (in == 0) ++g_gen;
+    ++g_gen;
     pthread_mutex_unlock(&g_lock);
-    if (in < 0) {
-        schema_error(errs, "", "saved, but there was no memory to put it in force: it is at the next start");
-        return CONFIG_EIO;
-    }
+    free(spare);                        /* not needed: changed in place */
     if (saved > 0) {
         vg_log("config: %s; it is in force, but may not survive a power cut", err);
         schema_error(errs, "", "%s; the configuration is in force, but may not survive a power cut", err);

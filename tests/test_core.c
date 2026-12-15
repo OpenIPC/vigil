@@ -3115,6 +3115,12 @@ static void test_recdet_sync(void)
     free(two);
 }
 
+static void *no_alloc(size_t n)
+{
+    (void)n;
+    return NULL;
+}
+
 static void test_config_store(void)
 {
     char dir[] = "/tmp/vigil-cfg-XXXXXX", path[128], bad[140];
@@ -3166,6 +3172,26 @@ static void test_config_store(void)
     config_unref(held);
     config_unref(now);
     config_unref(NULL);
+    /* No memory for the readers' new copy while one is held: nothing
+     * saved, nothing changed (the file and what runs never differ). */
+    {
+        unsigned rgh = 0;
+        const vigil_config_t *h = config_ref(&rgh);
+        char *before = read_file(path);
+        config_set_alloc_for_tests(no_alloc);
+        schema_errors_t ea = { 0 };
+        config_rc_t rc = config_put_json("cameras", "[]", 2, &ea);
+        config_set_alloc_for_tests(NULL);
+        char *after = read_file(path);
+        vigil_config_t ca;
+        unsigned ga = config_get(&ca);
+        CHECK(rc == CONFIG_EIO && before && after && !strcmp(before, after) && ga == rgh && ca.n_cameras == 2,
+              "no memory for the copy: not saved, not changed (%d, gen %u of %u, %d cameras)", rc, ga, rgh,
+              ca.n_cameras);
+        free(before);
+        free(after);
+        config_unref(h);
+    }
     CHECK(g1 == g0 + 1 && c.n_cameras == 2 && c.cameras[0].enabled && !c.cameras[1].enabled &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:s3cret@10.0.0.2/live") &&
           !strcmp(cam_s(&c.cameras[1].addr), "netip://admin@10.0.0.3/?ch=0&stream=main"), "stored");
