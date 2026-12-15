@@ -511,6 +511,17 @@ channel is opened for detection only while its worst case fits in what was
 set aside, so detection never takes the previews' or JPEG's blocks; one
 that does not fit is logged and tried again later.
 
+What was set aside is read back from the pool HDAL made, not taken from
+the ask: the pools stay laid out after the process that laid them ends,
+and the next one's layout is not applied (the open libhdal's
+`hd_chip_mem_init`), so a vigild started after another since boot has
+that one's user pool. On an NT98332 whose pool was 128 MiB, the first
+vigild's, a later one asked for 178 MiB and counted on 146 MiB of it for
+detection: with two 4K cameras read for plates, `hd_mem_alloc_blk: no
+14413824 bytes in pool user_blk_ddr0` 14 to 23 times a minute. Now it logs
+`the user pool is 131072 KiB, laid out before this vigild (178552 KiB
+asked): detection has 93832 KiB`, and counts on that.
+
 **Reading the outputs:** through the arena's cached mapping, the outputs'
 lines invalidated after each run (`hd_common_mem_cache_sync`, from the
 device); the uncached mapping only where that is refused. Read uncached, an
@@ -601,34 +612,100 @@ the directory its manifest was found in, never mixed across them.
   by hand. They are built for the NT9856x (NA51089), whose CNN and `.nvtm`
   format these are, as `yolov8n.nvtm` is. A set is 4 to 7 MB compressed,
   more than the nt98332 image's 16 MB NOR has left beside the detector;
-- 48 MiB more of the user pool: detection asks for it whenever it can run
+- 40 MiB more of the user pool: detection asks for it whenever it can run
   (the disks are not mounted yet when `pools_init` does). Plates are offered
-  only where all of it was set aside, and then 16 MiB of it is the networks'
-  and the vehicle's picture; each camera read from its main stream is
-  counted against the room at that stream's size, so fewer cameras are
-  looked at rather than memory running out.
+  where the room set aside holds the detector's least (24 MiB) and all of
+  it: 16 MiB of it is the networks' (12.8 MB) and the vehicle's picture,
+  the rest the keyframes' decoder at up to 4096x2176 (a picture of 14.7
+  MiB, 13.7 MiB at 3840x2176, and a bitstream block of up to 8 MiB),
+  whatever the number of cameras. While a camera is read for plates and
+  that decoder is not open, the detection channels leave its 24 MiB (they
+  open first, the cars come later).
 
-**A look at a camera read for plates:**
-1. its detection decoder takes the **main** stream (up to 4096x2176; an
-   access unit up to 4 MiB, and the bitstream block grows, within the room
-   set aside, for a larger one, up to 8 MiB: a keyframe dropped would lose
-   every picture until the next one);
-2. the detector's look as above, on the picture scaled to 640x384;
-3. the reader picks a vehicle still to be read; a second videoproc device
-   (121) crops it from the same decoded picture, with room around it, to
-   832x512, read through an uncached mapping and made packed NV12 (HDAL's
-   YUV420 is Cr first here, `LOOK_CR_FIRST`);
-4. the spotter, then the STN and the recognizer for up to three plates, each
+**A camera read for plates** is looked at on its sub-stream like any other
+(its detection decoder at the sub-stream's size); each look tracks the
+vehicles it found in the main stream's pixels (`hal_det_plate_frame`) and
+says when one is due a read. With the main stream's next keyframe
+(`hal_det_plate`):
+1. the keyframes' decoder decodes it alone: one decoder path past the
+   detection channels', shared by the cameras, opened at the stream's
+   codec and size (`max_ref_num` the stream's, one picture in flight) with
+   its picture block and a bitstream block sized for the keyframe (a
+   quarter more, by the MiB, grown for a larger one up to 8 MiB) kept with
+   it and counted against the room while it is open; given back 3 s after
+   the last keyframe (`hal_det_plate_close`), opened again for another
+   camera's size or codec, or a stream with more reference pictures (two
+   plate cameras of different sizes open it by turns: kept at the larger
+   size, a 3840x2160 keyframe decoded into its 4096x2176 block, and the
+   videoproc refused to crop from it);
+2. the reader picks the vehicles to read, the last look's boxes moved on
+   to the keyframe's time; a second videoproc device (121) crops each from
+   the full-resolution picture, with room around it, to 832x512 (the 4K
+   picture is never scaled whole), read through an uncached mapping and
+   made packed NV12 (HDAL's YUV420 is Cr first here, `LOOK_CR_FIRST`);
+3. the spotter, then the STN and the recognizer for up to three plates, each
    one run of its `.nvtm` on the CNN (inputs int8, the picture less 128,
    planar; the STN's head and the decoder on the CPU); a half recognizer is
    run on the plate's top and bottom halves.
 
-**Not yet run on an NA51103.** What has to be shown on one: that the three
-networks' link lists run from their own HDAL allocations under the
-detector's map (the engine is opened once, with the detector's memory), the
-cost of each network on the NT98331/NT98332's CNN, the second videoproc
-device and its crop, the chroma order of the crop, and the decoders and
-memory a main stream takes.
+A camera without a sub-stream is looked at on its main stream (up to
+4096x2176; an access unit up to 4 MiB, and the bitstream block grows,
+within the room set aside, for a larger one, up to 8 MiB), and its looks
+read the plates in their own pictures.
+
+**On an NT98332** (aarch64), CAM5 a NETIP camera with a 3840x2160 H.265
+main stream at 8 fps and an 800x448 sub-stream, the only one read for
+plates, three more cameras looked at for people, vehicles and animals, 11
+cameras shown at 1920x1080@60. Plates the old way (CAM5's main stream
+decoded for every look) against from keyframes, no car in view, over 30 to
+60 s:
+
+| | main stream decoded | keyframes |
+|---|---|---|
+| the user pool in use (`/proc/videograph/user_buf_info`) | 58.8-59.4 MiB | 23.9-29.6 MiB; 44.3 MiB while a plate is read, for 3 s |
+| the CPU, both cores (one core = 100 %) | 59.3 % | 51.0 % (no camera read for plates: 44.4 %) |
+| vigild's own | 23.1-23.5 % (`recdet` 2.8 %, `det-decode` 1.9-2.0 %) | 21.6 % (`recdet` 2.8 %, `det-decode` 1.9 %) |
+| a look (`look_us`) | 21.0-22.0 ms | 19.4 ms (no plates: 18.2 ms) |
+| the engine planned, used | 112-113 %, 35-36 % | 34 %, 29 % |
+
+Two cameras read for plates at once, CAM5 and CAM6 (both NETIP, 3840x2160
+H.265 main streams, 800x448 sub-streams; CAM6 faces a yard of parked cars
+whose plates it cannot see), CAM9 and CAM10 looked at for people,
+vehicles and animals, 60 s after 60 s to settle:
+
+| | main stream decoded (before) | keyframes |
+|---|---|---|
+| the user pool in use | 74.9-102.4 MiB | 30.2-44.9 MiB |
+| `hd_mem_alloc_blk` failures | 22 in the first minute (its 14413824-byte pictures) | none |
+| the CPU, both cores | 57.0 % | 43.4 % |
+| vigild's own | 29.3 % (`recdet` 4.9 %, `det-decode` 2.8 %) | 24.2 % (`recdet` 6.3 %, `det-decode` 2.5 %) |
+| a look (`look_us`) | 29.0 ms | 18.5 ms |
+| the engine planned, used | 111 %, 43 % | 54 %, 35 % |
+
+CAM6's parked cars had 68 keyframes read in 2 minutes (19 of them asked
+for and answered in 12-489 ms; the rest the camera's own, the requests
+being held to twelve a minute). With the plate
+set but no camera read for plates, no keyframe decoder is opened and the
+user pool is what it is without plates (12.3-13.5 MiB).
+
+A known plate (М556ВХ 159 on a parked car), written by a local test hook
+over CAM5's sub-stream pictures (800x448, in a block 832 wide) and over
+the keyframes of its main stream, went the whole way: the sub-stream's
+looks found the car, its keyframe was asked for and read, and the plate
+was confirmed at 100 %. From the first picture with the car to the plate,
+with CAM6 read for plates meanwhile:
+- keyframes asked for once the car is due (its track confirmed on the
+  second look): 592-737 ms (three runs);
+- asked for at the first look that sees it, and the camera looked at
+  again at its next picture: 409-685 ms (eight runs). The keyframe came
+  214-362 ms after asking and was read as it came: 33-37 ms to decode
+  it, 256-312 ms to read two vehicles (the car and another in the
+  picture; 15-38 ms of it the hook's own writing).
+
+A keyframe that says more reference pictures than the decoder was opened
+for (made so by the hook) opens it again, and keyframes with fewer are
+decoded on it as they are. Not yet shown: a plate from a real car passing
+a live camera, cameras of other protocols.
 
 ## Build
 

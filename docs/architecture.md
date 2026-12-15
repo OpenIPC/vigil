@@ -201,7 +201,11 @@ once. An open tap keeps its stream's GOP like a tile on screen does, and
 while a server listens (`stream_tap_standby`) every stream's GOP is kept
 as long as the caches hold less than half their budget, so the decoders'
 GOPs come first. A tap outlives its camera's reconnects and goes on at
-the next keyframe. The RTSP server ([rtsp.md](rtsp.md)) is the first such
+the next keyframe. A keyframes-only tap (`stream_tap_open_keys`) gets the
+stream's keyframes alone, as they come, and keeps no GOP: the recorder's
+plate reader takes a main stream's picture that way, one keyframe now and
+then ([detection.md](detection.md#licence-plates)), so a 4K main stream
+costs it nothing between them. The RTSP server ([rtsp.md](rtsp.md)) is the first such
 server: its tap packetizes each AU once into a ring of RTP packets, which
 its own thread sends to every client of the stream.
 
@@ -220,7 +224,7 @@ protocol:
 
 | Camera | How it is asked |
 |---|---|
-| NETIP | msgid 1562 (XM's `OPForceIframe`) on the stream's connection, the channel in header byte 12 and the stream (0 main, 1 extra) in byte 13, answered 1563 `Ret` 100; another `Ret` and it is not asked again on that connection |
+| NETIP | msgid 1562 (XM's `OPForceIframe`) on the stream's connection, the channel in header byte 12 and the stream (0 main, 1 extra) in byte 13, answered 1563 `Ret` 100; another `Ret` counts as unanswered (XM cameras say `Ret` -1 now and then, even to a connection's first request, and take the next) |
 | RTSP | RTCP feedback when the SDP offers it for the video (`a=rtcp-fb: ... ccm fir`, else `nack pli`; RFC 5104, 4585), after an empty receiver report on the interleaved RTCP channel; otherwise ONVIF's `SetSynchronizationPoint` of the stream's profile (the one whose `GetStreamUri` is the path played, else the slot's; Media, and Media2 where Media does not take the call; the device service found as for snapshots), on a thread of its own |
 | Dahua | JSON-RPC `devVideoEncode.factory.instance` `{channel, stream}` once a connection, then `devVideoEncode.setIFrame` on that object; their answers read by the poll, never waited for |
 | Hikvision | ISAPI `PUT /ISAPI/Streaming/channels/<id>/requestKeyFrame`, on a thread of its own ([hikvision.md](hikvision.md)) |

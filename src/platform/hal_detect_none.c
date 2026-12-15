@@ -32,6 +32,18 @@ int hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out)
     return -1;
 }
 
+void hal_det_plate_frame(int ch, unsigned w, unsigned h) { (void)ch, (void)w, (void)h; }
+
+int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, long long at_ms,
+                  hal_det_result_t *out)
+{
+    (void)ch, (void)codec, (void)si, (void)key, (void)at_ms;
+    if (out) memset(out, 0, sizeof *out);
+    return -1;
+}
+
+void hal_det_plate_close(void) {}
+
 void hal_det_stats(hal_det_stats_t *out)
 {
     if (out) memset(out, 0, sizeof *out);

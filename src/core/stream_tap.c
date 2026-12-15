@@ -23,12 +23,14 @@ struct stream_tap {
     stream_tap_audio_fn afn;
     void         *user;
     int           started;              /* past its first keyframe (or the GOP so far) */
+    int           keys;                 /* keyframes only (stream_tap_open_keys) */
 };
 
 typedef struct {
     pthread_mutex_t  lock;
     atomic_int       n_taps;            /* taps with a video callback (they keep the GOP) */
     atomic_int       n_audio;           /* taps with an audio callback */
+    atomic_int       n_keys;            /* taps of keyframes only (they keep nothing) */
     atomic_uint      gen;               /* the feeder's info_gen last seen (0: none) */
     stream_tap_t    *taps;
     int              present;
@@ -95,6 +97,30 @@ stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user)
     return fn ? stream_tap_open_av(ch, sub, fn, NULL, user) : NULL;
 }
 
+stream_tap_t *stream_tap_open_keys(int ch, int sub, stream_tap_fn fn, void *user)
+{
+    tap_stream_t *st = stream_of(ch, sub);
+    if (!st || !fn) return NULL;
+    stream_tap_t *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    t->ch = ch;
+    t->sub = sub;
+    t->fn = fn;
+    t->user = user;
+    t->keys = 1;
+    pthread_mutex_lock(&st->lock);
+    if (!st->present) {
+        pthread_mutex_unlock(&st->lock);
+        free(t);
+        return NULL;
+    }
+    t->next = st->taps;
+    st->taps = t;
+    atomic_fetch_add(&st->n_keys, 1);
+    pthread_mutex_unlock(&st->lock);
+    return t;
+}
+
 void stream_tap_close(stream_tap_t *t)
 {
     if (!t) return;
@@ -103,7 +129,8 @@ void stream_tap_close(stream_tap_t *t)
     for (stream_tap_t **p = &st->taps; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
-            if (t->fn) atomic_fetch_sub(&st->n_taps, 1);
+            if (t->keys) atomic_fetch_sub(&st->n_keys, 1);
+            else if (t->fn) atomic_fetch_sub(&st->n_taps, 1);
             if (t->afn) atomic_fetch_sub(&st->n_audio, 1);
             break;
         }
@@ -239,7 +266,7 @@ int stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *
         params_of(au, &ps);
         new_ps = ps.n > 0;
     }
-    int n = atomic_load(&st->n_taps);
+    int n = atomic_load(&st->n_taps) + (au->key ? atomic_load(&st->n_keys) : 0);
     if (!n && !new_ps && atomic_load(&st->gen) == gen) return 0;
     int waiting = 0;
 
@@ -250,6 +277,11 @@ int stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *
     if (new_ps && (ps.n != st->ps.n || memcmp(&ps, &st->ps, sizeof ps))) st->ps = ps;
     for (stream_tap_t *t = st->taps; t; t = t->next) {
         if (!t->fn) continue;
+        if (t->keys) {
+            /* as they come: a keyframe kept from before is an old picture */
+            if (au->key) t->fn(t->user, au, si, au->codec);
+            continue;
+        }
         if (!t->started) {
             /* The GOP so far, this AU its last: the tap starts at its keyframe. */
             if (gop && gop_cache_ready(gop) && gop->gen == gen && gop->n > 0) {

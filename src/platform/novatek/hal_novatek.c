@@ -441,6 +441,8 @@ static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb)
     return *dram_mb > *hdal_mb ? 0 : -1;
 }
 
+static int pool_of(HD_COMMON_MEM_POOL_TYPE t, HD_COMMON_MEM_POOL_INFO *p);
+
 static int pools_init(void)
 {
     uintptr_t base = 0;
@@ -562,6 +564,37 @@ static int pools_init(void)
     }
     fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
             (unsigned long)base, (unsigned long)have, scale, g_zs_pool_w, g_zs_pool_h);
+    /* The pools stay laid out after the process that laid them ends, and
+     * the next one's layout is not applied (the open libhdal's
+     * hd_chip_mem_init): a vigild started after another since boot has the
+     * user pool that one asked for. Seen on an NT98332: its user pool was
+     * 128 MiB, the first vigild's, while the next one asked for 178 MiB and
+     * counted on 146 MiB of it for detection (hd_mem_alloc_blk failing).
+     * So the room is what the pool is. */
+    HD_COMMON_MEM_POOL_INFO up;
+    if (pool_of(HD_COMMON_MEM_USER_BLK, &up) == 0 && up.blk_size) {
+        unsigned real_kb = (unsigned)(((unsigned long long)up.blk_size * (up.blk_cnt ? up.blk_cnt : 1)) >> 10);
+        if (real_kb != g_user_kb) {
+            unsigned base_kb = 0;
+            for (int i = 0; i < N_POOLS; ++i)
+                if (k_pools[i].type == HD_COMMON_MEM_USER_BLK) base_kb = k_pools[i].kb;
+            unsigned left = real_kb > base_kb ? real_kb - base_kb : 0;
+            /* the TV output first (a setting of its own), then detection, which
+             * has fewer channels with less */
+            if (tv_room && left < tv_kb) {
+                tv_room = 0;
+                nvt_tv_reserved(0);
+                g_caps.tv_out = nvt_tv_available();
+                fprintf(stderr, "novatek: no room left in the user pool for the TV output (%u KiB): none\n", tv_kb);
+            }
+            if (tv_room) left -= tv_kb;
+            unsigned det = det_kb ? (left >= det_min ? left & ~3u : 0) : 0;
+            fprintf(stderr, "novatek: the user pool is %u KiB, laid out before this vigild (%u KiB asked): "
+                            "detection has %u KiB\n", real_kb, g_user_kb, det);
+            g_user_kb = real_kb;
+            nvt_det_reserved(det);
+        }
+    }
     if (ncp)
         fprintf(stderr, "novatek: %d analog inputs: %llu KiB of capture and encoder pools\n", g_run.analog,
                 fixed >> 10);

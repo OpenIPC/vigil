@@ -6,8 +6,8 @@
  * The pictures stay inside the platform, as everywhere: a channel the core
  * wants looked at gets a decoder of its own here (hal_det_open), fed the
  * access units of the stream detection uses (its sub-stream, the one a
- * grid shows; its main stream where plates are read, for their detail),
- * which the platform scales to its networks' input. The core
+ * grid shows; its main stream only where it has no other), which the
+ * platform scales to its networks' input. The core
  * only asks for looks (hal_det_look), one at a time from its scheduler
  * thread, and gets back what was found, in the picture's own fractions.
  *
@@ -23,6 +23,21 @@
  * the look's (engine_us) and, on average over the looks it ran in, in
  * look_us[face's bit]. Each face's pictures can be had after its look
  * (hal_det_still), for the event images.
+ *
+ * Plates (HAL_DET_PLATE) are read from the main stream, for their detail
+ * (a plate is some 20 pixels wide on a 640x360 sub-stream), but not by
+ * decoding it all the time: a look for plates on the sub-stream tracks the
+ * vehicles it finds, in the main stream's pixels (hal_det_plate_frame), and
+ * sets want_key when one is due a read, or only just seen (its track not
+ * confirmed yet, so due by a later look). The core then takes the main
+ * stream's next keyframe (asking the camera for one, ahead of the read for
+ * a vehicle just seen, so the keyframe is in hand by the look that has it
+ * due) and, once a vehicle is due, hands it to hal_det_plate, which decodes that one picture, crops the vehicles' plate
+ * areas from it at full resolution and reads them. A keyframe needs no
+ * other picture, so its decoder (one, shared by the cameras) holds one
+ * picture, only while plates are being read (hal_det_plate_close).
+ * Where the looks are of the main stream itself (a camera without a
+ * sub-stream), a look reads the plate in its own picture.
  */
 #ifndef HAL_DETECT_H
 #define HAL_DETECT_H
@@ -88,7 +103,14 @@ typedef struct {
     int           n;
     hal_det_obj_t obj[HAL_DET_OBJS];
     unsigned      engine_us;        /* engine time the look took */
+    /* HAL_DET_PLATE, a look of the sub-stream: HAL_DET_KEY_DUE, a vehicle
+     * is due a read, from the main stream's next keyframe (hal_det_plate);
+     * HAL_DET_KEY_SOON, a vehicle only just seen will be (its keyframe can
+     * be asked for ahead); 0 neither */
+    int           want_key;
 } hal_det_result_t;
+
+enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
 
 /* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping
  * what scores at least `min_score`. 0 with *out filled; 1 when there is
@@ -96,6 +118,22 @@ typedef struct {
  * -1 (no decoder, the engine failed). Blocks while the engines run (some
  * tens of ms). One caller at a time: the core's detection thread. */
 int  hal_det_look(int ch, unsigned kinds, int min_score, hal_det_result_t *out);
+
+/* Channel `ch`'s main stream is `w` x `h` (0 x 0: not known): the size its
+ * plates are read at, and the pixels its looks track vehicles in. Any
+ * thread; cheap. */
+void hal_det_plate_frame(int ch, unsigned w, unsigned h);
+/* Keyframe `key` of channel `ch`'s main stream (`codec`, `si`), which
+ * came at `at_ms` (CLOCK_MONOTONIC, ms): decoded alone and the plates of
+ * the vehicles its looks have due a read read in it; what the reads
+ * decided (HAL_DET_PLATE objects, the picture's fractions) in *out. 0, or
+ * -1 (no decoder or memory for it, plates not read here). Blocks while
+ * it decodes and reads (some tens of ms). The detection thread. */
+int  hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, long long at_ms,
+                   hal_det_result_t *out);
+/* No plate read for a while: the keyframes' decoder and its memory given
+ * back (opened again by the next hal_det_plate). The detection thread. */
+void hal_det_plate_close(void);
 
 /* The pictures of face `obj` (out->obj[obj], a HAL_DET_FACE) of channel
  * `ch`'s last look, for its event image: `which` HAL_DET_STILL_FRAME, the

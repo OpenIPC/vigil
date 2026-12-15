@@ -5,6 +5,7 @@
  * reads of a vehicle voted into one plate. */
 #include "lpr_run.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,6 +145,13 @@ struct LprChan {
     int            w, h;
     LprOut         q[LPR_OUT_Q];
     int            qn;
+    /* the last look's vehicles, with their track ids, and when */
+    AnalyticsEvent objects;
+    uint64_t       objects_ms;
+    /* the keyframe lpr_chan_aim_at aims in, and the vehicles aimed at in it */
+    uint64_t       key_ms;
+    uint32_t       key_read[LPR_KEY_READS];
+    int            key_n;
 };
 
 LprChan *lpr_chan_new(int w, int h)
@@ -202,25 +210,107 @@ static void unconfirmed(LprChan *c, const LprUnconfirmed *u, uint64_t now_ms)
     put(c, &o);
 }
 
-bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, LprAim *aim)
+/* A look's vehicles tracked into c->objects: the votes are a vehicle's, by
+ * its id. And the decisions of vehicles that left. Returns how many of them
+ * are new: a sure box, wide enough to be read, whose track is not
+ * confirmed yet (it has an id, and can be due, from the next look). */
+static int track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
 {
     LprUnconfirmed u;
     while (lpr_vote_take_unconfirmed(&c->sched.vote, now_ms, &u)) unconfirmed(c, &u, now_ms);
-    /* The vehicles, tracked: the votes are a vehicle's, by its id. */
     DetectBox v[ANALYTICS_MAX_RECTS];
     uint16_t ids[ANALYTICS_MAX_RECTS];
     int nv = 0;
     for (int i = 0; i < n && nv < ANALYTICS_MAX_RECTS; i++)
         if (boxes[i].cls == ACLASS_VEHICLE) v[nv++] = boxes[i];
     detect_tracker_update(c->tracker, v, nv, (int64_t)now_ms, ids);
-    AnalyticsEvent objects = { .source = ASRC_OBJECT, .active = nv > 0, .frame_w = (u32)c->w, .frame_h = (u32)c->h };
+    c->objects = (AnalyticsEvent){ .source = ASRC_OBJECT, .active = nv > 0, .frame_w = (u32)c->w, .frame_h = (u32)c->h };
     for (int i = 0; i < nv; i++)
-        if (analytics_event_add(&objects, v[i].x, v[i].y, v[i].w, v[i].h, ACLASS_VEHICLE,
+        if (analytics_event_add(&c->objects, v[i].x, v[i].y, v[i].w, v[i].h, ACLASS_VEHICLE,
                                 (u8)(v[i].score * 100 + 0.5f)))
-            objects.rect[objects.count - 1].id = ids[i];
+            c->objects.rect[c->objects.count - 1].id = ids[i];
+    c->objects_ms = now_ms;
+    int fresh = 0;
+    for (int i = 0; i < nv; i++) fresh += !ids[i] && v[i].score >= LPR_TRACK_SURE && v[i].w >= c->sched.min_w;
+    return fresh;
+}
+
+bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, LprAim *aim)
+{
+    track(c, boxes, n, now_ms);
     /* No motion source: every vehicle still to be read is a candidate, and
      * one standing still is looked at ever more seldom (lpr_vote_due). */
-    return lpr_schedule(&c->sched, &objects, NULL, c->w, c->h, now_ms, aim);
+    return lpr_schedule(&c->sched, &c->objects, NULL, c->w, c->h, now_ms, aim);
+}
+
+int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
+{
+    const int fresh = track(c, boxes, n, now_ms);
+    if (lpr_schedule_due(&c->sched, &c->objects, NULL, c->w, c->h, now_ms)) return LPR_TRACK_DUE;
+    return fresh ? LPR_TRACK_SOON : LPR_TRACK_NONE;
+}
+
+LprRect lpr_box_at(LprRect box, float vx, float vy, int64_t dt_ms, int w, int h)
+{
+    if (dt_ms > LPR_AHEAD_MAX_MS) dt_ms = LPR_AHEAD_MAX_MS;
+    if (dt_ms < -LPR_AHEAD_MAX_MS) dt_ms = -LPR_AHEAD_MAX_MS;
+    if (box.w > w) box.w = w;
+    if (box.h > h) box.h = h;
+    long x = box.x + lrintf(vx * (float)dt_ms / 1000.0f), y = box.y + lrintf(vy * (float)dt_ms / 1000.0f);
+    x = x < 0 ? 0 : x > w - box.w ? w - box.w : x;
+    y = y < 0 ? 0 : y > h - box.h ? h - box.h : y;
+    return (LprRect){ (int)x, (int)y, box.w, box.h };
+}
+
+DetectBox lpr_box_scale(float x0, float y0, float x1, float y1, int from_w, int from_h, int w, int h, float score)
+{
+    float sx = (float)w / (float)from_w, sy = (float)h / (float)from_h;
+    float a = fmaxf(x0 * sx, 0), b = fmaxf(y0 * sy, 0), c = fminf(x1 * sx, (float)w), d = fminf(y1 * sy, (float)h);
+    DetectBox r = { (int)lrintf(a), (int)lrintf(b), (int)lrintf(c - a), (int)lrintf(d - b), ACLASS_VEHICLE, score };
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+
+bool lpr_chan_aim_at(LprChan *c, uint64_t at_ms, LprAim *aim)
+{
+    if (at_ms != c->key_ms) {
+        c->key_ms = at_ms;
+        c->key_n = 0;
+    }
+    if (c->key_n >= LPR_KEY_READS) return false;
+    /* The look's vehicles where they are by the keyframe's time, at their
+     * tracks' speed: the look was of the sub-stream some hundreds of
+     * milliseconds before or after it. One already read in this picture is
+     * left out: a second read of the same picture is no second vote. */
+    DetectTrack tr[DETECT_TRACK_MAX];
+    const int nt = detect_tracker_tracks(c->tracker, tr, DETECT_TRACK_MAX);
+    const int64_t dt = (int64_t)at_ms - (int64_t)c->objects_ms;
+    AnalyticsEvent o = c->objects;
+    o.count = 0;
+    for (int i = 0; i < c->objects.count; i++) {
+        AnalyticsRect r = c->objects.rect[i];
+        bool done = false;
+        for (int k = 0; k < c->key_n; k++) done |= r.id && c->key_read[k] == r.id;
+        if (done) continue;
+        bool later = false;
+        for (int k = 0; k < nt; k++)
+            if (r.id && tr[k].id == r.id) {
+                /* first seen after the picture was taken (one kept until a
+                 * vehicle was due): not in it */
+                later = tr[k].first_ms > (int64_t)at_ms;
+                const LprRect b = lpr_box_at((LprRect){ r.x, r.y, r.w, r.h }, tr[k].vx, tr[k].vy, dt, c->w, c->h);
+                r.x = b.x;
+                r.y = b.y;
+                break;
+            }
+        if (later) continue;
+        o.rect[o.count++] = r;
+    }
+    o.active = o.count > 0;
+    if (!lpr_schedule(&c->sched, &o, NULL, c->w, c->h, at_ms, aim)) return false;
+    c->key_read[c->key_n++] = aim->key;
+    return true;
 }
 
 void lpr_chan_refused(LprChan *c, const LprAim *aim, uint64_t now_ms)

@@ -52,6 +52,14 @@ typedef void (*stream_tap_fn)(void *user, const vg_au_t *au, const vg_stream_inf
  * Returns NULL if the channel/stream does not exist. Any thread. */
 stream_tap_t *stream_tap_open(int ch, int sub, stream_tap_fn fn, void *user);
 
+/* As stream_tap_open, for the stream's keyframes alone, as they come: never
+ * the GOP kept before (an old picture), and the tap keeps none (no GOP
+ * cache for it, not counted by stream_tap_clients), so it costs the stream
+ * nothing between keyframes. For a reader of single pictures: the
+ * recorder's plate reader, which wants one of the main stream now and then
+ * (recdet.h). */
+stream_tap_t *stream_tap_open_keys(int ch, int sub, stream_tap_fn fn, void *user);
+
 /* Called on the channel's main session thread for each audio frame; must
  * not block either. */
 typedef void (*stream_tap_audio_fn)(void *user, const vg_audio_t *a);

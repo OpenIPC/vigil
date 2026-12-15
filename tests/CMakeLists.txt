@@ -307,7 +307,8 @@ if(Python3_FOUND)
     set_tests_properties(netip_server_e2e PROPERTIES RUN_SERIAL TRUE)
     # Keyframes asked of a NETIP camera with a long GOP (key_req.h): at
     # once when it answers, left alone when it ignores or refuses them,
-    # and a client's own request passed on. Alone: its NETIP server
+    # and a client's own request passed on; the recorder's plates read
+    # from the main stream's keyframes it asks for. Alone: its NETIP server
     # answers searches on UDP 34569.
     add_test(NAME keyframe_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/keyframe_test.py $<TARGET_FILE:vigild>

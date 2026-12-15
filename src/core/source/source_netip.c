@@ -964,10 +964,11 @@ static void key_answer(source_t *s, const uint8_t *body, size_t len)
     j[l] = 0;
     int ret = json_int(j, "Ret", -1);
     if (ret == 100) return;
-    key_req_refused(&s->key);
+    /* busy, most likely: asked again, off after a few in a row (key_req.h) */
+    if (!key_req_said_no(&s->key)) return;
     if (!n->kf_told)
-        vg_log("CAM%d %s: it does not take keyframe requests (OPForceIframe Ret %d): not asked again on this connection",
-               s->index + 1, n->host, ret);
+        vg_log("CAM%d %s: it does not take keyframe requests (OPForceIframe Ret %d, %d in a row): not asked again on "
+               "this connection", s->index + 1, n->host, ret, KEY_IGNORED_N);
     n->kf_told = 1;
 }
 

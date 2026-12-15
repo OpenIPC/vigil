@@ -101,6 +101,21 @@ void key_req_refused(key_req_t *k)
     atomic_store(&k->want, 0);
 }
 
+int key_req_said_no(key_req_t *k)
+{
+    /* an answer after its time: that request was counted unanswered then */
+    if (!k->pending) return 0;
+    /* busy, most likely: as a request that went unanswered, and whoever
+     * waited still does */
+    k->pending = 0;
+    if (++k->unanswered >= KEY_IGNORED_N) {
+        key_req_refused(k);
+        return 1;
+    }
+    atomic_store(&k->want, 1);
+    return 0;
+}
+
 /* ---- RTCP ------------------------------------------------------------------- */
 
 unsigned key_sdp_fb(const char *line, int pt)

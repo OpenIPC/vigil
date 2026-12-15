@@ -1782,7 +1782,9 @@ static LprRect ahead(LprSched *s, const AnalyticsRect *r, uint64_t now_ms) {
     return (LprRect){x0, y0, x1 - x0, y1 - y0};
 }
 
-bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
+/* lpr_schedule(), and with `aim` NULL lpr_schedule_due(): the same
+ * bookkeeping, nothing aimed at. */
+static bool schedule(LprSched *s, const AnalyticsEvent *objects,
     const AnalyticsEvent *motion, int main_w, int main_h, uint64_t now_ms,
     LprAim *aim) {
     lpr_vote_expire(&s->vote, now_ms, VOTE_IDLE_MS);
@@ -1812,6 +1814,8 @@ bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
             best_ahead = a;
         }
     }
+    if (best && !aim)
+        return true;
     if (best) {
         lpr_vote_aimed(&s->vote, best->id, (LprRect){best->x, best->y, best->w, best->h}, now_ms);
         aim->vehicle = (LprRect){best->x, best->y, best->w, best->h};
@@ -1833,6 +1837,10 @@ bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
             LPR_FALLBACK_KEY + ((s->fallback_key + 1 - LPR_FALLBACK_KEY) & 0xffff);
     }
     lpr_vote_recheck(&s->vote, s->fallback_key, (LprRect){0}, now_ms);
+    if (!aim)
+        return s->fallback && s->moving_frames >= 2 &&
+               now_ms - s->last_fallback_ms >= FALLBACK_GAP_MS &&
+               lpr_vote_wants(&s->vote, s->fallback_key);
     if (!s->fallback || s->moving_frames < 2 ||
             now_ms - s->last_fallback_ms < FALLBACK_GAP_MS ||
             !lpr_vote_wants(&s->vote, s->fallback_key))
@@ -1854,6 +1862,17 @@ bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
     aim->fallback = true;
     s->last_fallback_ms = now_ms;
     return true;
+}
+
+bool lpr_schedule(LprSched *s, const AnalyticsEvent *objects,
+    const AnalyticsEvent *motion, int main_w, int main_h, uint64_t now_ms,
+    LprAim *aim) {
+    return aim && schedule(s, objects, motion, main_w, main_h, now_ms, aim);
+}
+
+bool lpr_schedule_due(LprSched *s, const AnalyticsEvent *objects,
+    const AnalyticsEvent *motion, int main_w, int main_h, uint64_t now_ms) {
+    return schedule(s, objects, motion, main_w, main_h, now_ms, NULL);
 }
 
 /* --- Evidence pictures ------------------------------------------------------- */

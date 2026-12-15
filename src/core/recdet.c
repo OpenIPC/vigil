@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "cam_events.h"
+#include "channel.h"
 #include "hal_detect.h"
 #include "log.h"
 #include "plate.h"
@@ -21,11 +22,15 @@
  * feeding starts again at the next keyframe. */
 #define Q_AUS        24
 #define Q_BYTES      (2u << 20)
-/* a camera read for plates (its main stream): one 4K keyframe can pass
- * 2 MiB, and the AU after it would drop it with the queue. Only those
- * cameras: they are few (each costs a main-stream decoder), where any
- * camera without a sub-stream is read from its main one too */
+/* a camera read for plates that has no sub-stream, looked at on its main
+ * stream: one 4K keyframe can pass 2 MiB, and the AU after it would drop
+ * it with the queue. Only those cameras (a camera with a sub-stream is
+ * looked at on it, its plates read from single keyframes), where any
+ * camera without a sub-stream is looked at on its main one too */
 #define Q_BYTES_PLATE (8u << 20)
+/* a main-stream keyframe taken for plates, at most (the platform's own
+ * limit is the same: a larger one is not a camera's picture) */
+#define KEY_MAX_BYTES (8u << 20)
 #define CREDIT_MAX   2.0            /* looks a camera may be owed: past it they are "behind" */
 #define WINDOW_S     5              /* the rates and the load are over the last this */
 #define LOOKS_KEPT   64
@@ -74,6 +79,19 @@ typedef struct {
     unsigned         faces;
     long long        face_shot_ms;  /* its last face's pictures were kept then */
     char             why[48];
+    /* plates from its main stream's keyframes (read for plates, looked at
+     * on its sub-stream): the tap, and the keyframe taken and not read yet
+     * (key.held); under g_lock */
+    stream_tap_t    *ktap;
+    uint8_t         *kdata;
+    size_t           klen;
+    vg_codec_t       kcodec;
+    vg_stream_info_t ksi;
+    uint64_t         kpts;
+    long long        kat_ms;
+    recdet_key_t     key;           /* under g_lock: the worker's, and on_key's recdet_key_came */
+    int              plate_wait;    /* read for plates on its sub-stream, its main stream's size not known yet */
+    int              key_big;       /* a keyframe past KEY_MAX_BYTES was said (on_key) */
 } rch_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -88,6 +106,8 @@ static unsigned long long g_busy_hist[WINDOW_S + 1];
 static long long       g_busy_ms[WINDOW_S + 1];
 static int             g_actual_pct;
 static recdet_face_fn  g_face_fn;
+static int             g_plate_open;    /* the platform's keyframe decoder is open (the worker's) */
+static int             g_plate_cams;    /* cameras with a keyframes tap (the worker's) */
 
 static long long now_ms(void)
 {
@@ -117,6 +137,14 @@ static void q_drop(rch_t *c)
     for (int i = 0; i < c->qn; ++i) free(c->q[i].data);
     c->qn = 0;
     c->qbytes = 0;
+}
+
+/* Its keyframe taken and not read, and the wish for one, dropped. Under g_lock. */
+static void k_drop(rch_t *c)
+{
+    free(c->kdata);
+    c->kdata = NULL;
+    c->key.waiting = c->key.held = 0;
 }
 
 /* ---- the stream (a tap's callback: the channel's session thread) ---------------------- */
@@ -158,21 +186,79 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     pthread_mutex_unlock(&g_lock);
 }
 
+/* A keyframe of a plate camera's main stream (a keyframes-only tap: the
+ * session thread). Taken only when one is waited for, copied outside
+ * g_lock. */
+static void on_key(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
+{
+    int ch = (int)(intptr_t)user;
+    if (ch < 0 || ch >= CHANNEL_MAX || !au || !au->key || !au->len || !si) return;
+    if (au->len > KEY_MAX_BYTES) {
+        /* not a camera's picture: its wait runs out as a miss, said once */
+        pthread_mutex_lock(&g_lock);
+        int say = g_ch[ch].key.waiting && !g_ch[ch].key_big;
+        if (say) g_ch[ch].key_big = 1;
+        pthread_mutex_unlock(&g_lock);
+        if (say)
+            vg_log("CAM%d: recorder detection: a %zu-byte main-stream keyframe, past %u: not read for plates", ch + 1,
+                   au->len, KEY_MAX_BYTES);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    int want = g_ch[ch].key.waiting && !g_ch[ch].kdata;
+    pthread_mutex_unlock(&g_lock);
+    if (!want) return;
+    uint8_t *d = malloc(au->len);
+    if (!d) return;
+    memcpy(d, au->data, au->len);
+    pthread_mutex_lock(&g_lock);
+    rch_t *c = &g_ch[ch];
+    long long at = now_ms();
+    if (!c->kdata && recdet_key_came(&c->key, at)) {
+        c->kdata = d;
+        c->klen = au->len;
+        c->kcodec = codec;
+        c->ksi = *si;
+        c->kpts = au->pts_us;
+        c->kat_ms = at;
+        d = NULL;
+        /* read at once if a vehicle is due already */
+        if (c->key.due) pthread_cond_signal(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+    free(d);
+}
+
 /* The taps as the settings want them: open on the cameras looked at (their
  * sub-stream, else the main one), closed on the rest. Worker thread, not
  * under g_lock (a tap's close waits for its callback). */
 static void taps_reconcile(void)
 {
+    int kcams = 0;
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
         /* before g_lock: the stream's lock is taken around a tap's callback,
          * which takes g_lock */
         int sub = stream_tap_exists(ch, 1) ? 1 : 0;
+        vg_stream_info_t msi;
+        int main_known = stream_tap_info(ch, 0, &msi, NULL) == 0;
         pthread_mutex_lock(&g_lock);
         rch_t *c = &g_ch[ch];
-        /* plates want the main stream's detail: a plate is some 20 pixels
-         * wide on a 640x360 sub-stream */
-        if (c->kinds & g_caps.kinds & HAL_DET_PLATE) sub = 0;
         int want = c->camera && c->rate != RECDET_OFF && look_kinds();
+        /* plates want the main stream's detail (a plate is some 20 pixels
+         * wide on a 640x360 sub-stream), but only now and then: looked at
+         * on the sub-stream, read from a main-stream keyframe when a
+         * vehicle is due (hal_det_plate) */
+        int plates = want && (c->kinds & g_caps.kinds & HAL_DET_PLATE);
+        int want_k = plates && sub && !c->replaced;
+        /* its looks are of the sub-stream: no plate is read in them, even
+         * before the main stream's size is known */
+        c->plate_wait = plates && sub && !main_known;
+        stream_tap_t *kold = NULL;
+        if (c->ktap && (!want_k || c->replaced)) {
+            kold = c->ktap;
+            c->ktap = NULL;
+        }
+        int kopen = want_k && !c->ktap && !kold;
         stream_tap_t *old = NULL;
         /* another camera set on the channel: nothing of the last one's
          * (queued, decoded) may be looked at as the new one's */
@@ -184,6 +270,27 @@ static void taps_reconcile(void)
         int open_now = want && !c->tap && !old;
         if (!want) snprintf(c->why, sizeof c->why, "%s", !c->camera ? "no camera" : "off");
         pthread_mutex_unlock(&g_lock);
+        /* its main stream's size: where its plates are read, and the pixels
+         * its looks track the vehicles in */
+        /* (only where they are its sub-stream's: a camera looked at on its
+         * main stream reads plates in its looks, and needs no keyframes) */
+        int by_key = plates && sub && main_known;
+        hal_det_plate_frame(ch, by_key ? msi.width : 0, by_key ? msi.height : 0);
+        if (kold) {
+            stream_tap_close(kold);
+            pthread_mutex_lock(&g_lock);
+            k_drop(c);
+            memset(&c->key, 0, sizeof c->key);
+            pthread_mutex_unlock(&g_lock);
+            if (want_k) kopen = 1;
+        }
+        if (kopen && stream_tap_exists(ch, 0)) {
+            stream_tap_t *t = stream_tap_open_keys(ch, 0, on_key, (void *)(intptr_t)ch);
+            pthread_mutex_lock(&g_lock);
+            c->ktap = t;
+            pthread_mutex_unlock(&g_lock);
+        }
+        kcams += c->ktap != NULL;       /* the worker's own to write */
         if (old) {
             stream_tap_close(old);
             pthread_mutex_lock(&g_lock);
@@ -213,6 +320,7 @@ static void taps_reconcile(void)
             pthread_mutex_unlock(&g_lock);
         }
     }
+    g_plate_cams = kcams;
 }
 
 /* ---- feeding the detection decoders (worker) ------------------------------------------ */
@@ -270,10 +378,28 @@ static double rate_now(int ch, time_t now, int *min_score, unsigned *kinds)
     int rate = c->camera ? c->rate : RECDET_OFF, open = c->dec_open;
     *min_score = c->min_score;
     *kinds = c->kinds & look_kinds();
+    if (c->plate_wait) *kinds &= ~(unsigned)HAL_DET_PLATE;
     pthread_mutex_unlock(&g_lock);
     if (!open) return 0;
     if (rate == RECDET_MOTION && !(cam_events_held(ch, now) & CH_EV_MOTION)) return 0;
     return recdet_rate_looks(rate);
+}
+
+/* The plates of a look or a keyframe, as the cameras' own plates are: the
+ * hub keeps one event per plate and gives them to the recording, the
+ * snapshots and the rules. */
+static void report_plates(int ch, const hal_det_result_t *r)
+{
+    for (int i = 0; i < r->n; ++i) {
+        const hal_det_obj_t *o = &r->obj[i];
+        if (o->kind != HAL_DET_PLATE || !o->plate[0]) continue;
+        plate_t p = { .ch = ch, .conf = o->score, .src = PLATE_SRC_RECORDER, .unconfirmed = o->unconfirmed };
+        snprintf(p.text, sizeof p.text, "%s", o->plate);
+        /* the country's ISO 3166 letters, as the cameras say it: "nl" -> "NL" */
+        for (int k = 0; k < 2 && o->label[k] >= 'a' && o->label[k] <= 'z'; ++k) p.country[k] = (char)(o->label[k] - 32);
+        snprintf(p.object, sizeof p.object, "vehicle");
+        plate_report(&p);
+    }
 }
 
 static void report(int ch, const hal_det_result_t *r)
@@ -318,18 +444,7 @@ static void report(int ch, const hal_det_result_t *r)
     }
     recdet_face_fn fn = g_face_fn;
     pthread_mutex_unlock(&g_lock);
-    /* plates, as the cameras' own plates are: the hub keeps one event per
-     * plate and gives them to the recording, the snapshots and the rules */
-    for (int i = 0; i < r->n; ++i) {
-        const hal_det_obj_t *o = &r->obj[i];
-        if (o->kind != HAL_DET_PLATE || !o->plate[0]) continue;
-        plate_t p = { .ch = ch, .conf = o->score, .src = PLATE_SRC_RECORDER, .unconfirmed = o->unconfirmed };
-        snprintf(p.text, sizeof p.text, "%s", o->plate);
-        /* the country's ISO 3166 letters, as the cameras say it: "nl" -> "NL" */
-        for (int k = 0; k < 2 && o->label[k] >= 'a' && o->label[k] <= 'z'; ++k) p.country[k] = (char)(o->label[k] - 32);
-        snprintf(p.object, sizeof p.object, "vehicle");
-        plate_report(&p);
-    }
+    report_plates(ch, r);
     for (int k = 0; k < HAL_DET_KINDS; ++k)
         if (found & ev_of[k]) {
             char detail[CAM_EV_DETAIL];
@@ -337,6 +452,83 @@ static void report(int ch, const hal_det_result_t *r)
             cam_event_report(ch, ev_of[k], CAM_EV_PULSE, CAM_EV_SRC_RECORDER, detail);
         }
     if (shot && fn) fn(ch, r, best_face);
+}
+
+/* After a look at a camera read for plates on its sub-stream: a vehicle due
+ * a read (r->want_key HAL_DET_KEY_DUE) or only just seen (..._SOON) wants
+ * the main stream's next keyframe, the camera asked for one at once; one
+ * in hand is read as soon as a vehicle is due (plates_keys). */
+static void plate_after_look(int ch, const hal_det_result_t *r)
+{
+    rch_t *c = &g_ch[ch];
+    pthread_mutex_lock(&g_lock);
+    int want = !c->ktap                          ? RECDET_WANT_NONE
+               : r->want_key == HAL_DET_KEY_DUE  ? RECDET_WANT_DUE
+               : r->want_key == HAL_DET_KEY_SOON ? RECDET_WANT_SOON
+                                                 : RECDET_WANT_NONE;
+    int ask = recdet_key_look(&c->key, want, now_ms()) == RECDET_KEY_ASK;
+    pthread_mutex_unlock(&g_lock);
+    if (!ask) return;
+    channels_want_keyframe(ch, 1u);
+    /* a vehicle only just seen is due from the look that sees it again:
+     * that look at its next picture, not a look's interval on (250 ms at
+     * normal), so it is due by the time its keyframe comes. As often as
+     * the asks ahead, one look more each. */
+    if (want == RECDET_WANT_SOON && c->credit < 1) c->credit = 1;
+}
+
+/* The plate cameras' keyframes: one in hand read when a vehicle is due, a
+ * wait that went on too long given up, one asked for ahead and never
+ * needed dropped, and the platform's keyframe decoder given back when
+ * none has been read for a while. Worker. */
+static void plates_keys(void)
+{
+    if (!g_plate_cams && !g_plate_open) return;
+    int busy = 0;
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
+        rch_t *c = &g_ch[ch];
+        /* each camera's own: a read before it took its time */
+        long long now = now_ms();
+        pthread_mutex_lock(&g_lock);
+        uint8_t *d = NULL;
+        if (recdet_key_tick(&c->key, now) == RECDET_KEY_DROP || (c->kdata && !c->key.held)) {
+            d = c->kdata;           /* freed below, unread */
+            c->kdata = NULL;
+        }
+        int took = c->kdata && recdet_key_take(&c->key, now);
+        if (took) {
+            d = c->kdata;
+            c->kdata = NULL;
+        }
+        size_t len = c->klen;
+        vg_codec_t codec = c->kcodec;
+        vg_stream_info_t si = c->ksi;
+        uint64_t pts = c->kpts;
+        long long at = c->kat_ms;
+        busy |= recdet_key_busy(&c->key, now);
+        pthread_mutex_unlock(&g_lock);
+        if (took) {
+            hal_det_result_t r;
+            vg_au_t au = { codec, d, len, pts, 1, 0 };
+            /* (open, for hal_det_plate_close, whatever came of it: a read
+             * the platform refused may have opened its decoder) */
+            g_plate_open = 1;
+            if (hal_det_plate(ch, codec, &si, &au, at, &r) == 0) {
+                report_plates(ch, &r);
+            } else {
+                pthread_mutex_lock(&g_lock);
+                recdet_key_failed(&c->key, now_ms());
+                pthread_mutex_unlock(&g_lock);
+                vg_log("CAM%d: recorder detection: plates not read from its main stream's %s %ux%u keyframe; tried "
+                       "again in %d s", ch + 1, vg_codec_name(codec), si.width, si.height, RECDET_KEY_RETRY_MS / 1000);
+            }
+        }
+        free(d);
+    }
+    if (g_plate_open && !busy) {
+        hal_det_plate_close();
+        g_plate_open = 0;
+    }
 }
 
 static void load_sample(long long now)
@@ -423,6 +615,8 @@ static void *worker(void *arg)
         }
         load_sample(now);
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) feed(ch);
+        /* before the looks: a keyframe's picture is read while its vehicle is still where the looks saw it */
+        plates_keys();
         /* credits: each camera earns its looks a second */
         double dt = (double)(now - last) / 1000.0;
         last = now;
@@ -486,19 +680,25 @@ static void *worker(void *arg)
         ++g_looks;
         pthread_mutex_unlock(&g_lock);
         report(pick, &r);
+        if (pick_kinds & HAL_DET_PLATE) plate_after_look(pick, &r);
     }
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
         pthread_mutex_lock(&g_lock);
-        stream_tap_t *t = g_ch[ch].tap;
-        g_ch[ch].tap = NULL;
+        stream_tap_t *t = g_ch[ch].tap, *kt = g_ch[ch].ktap;
+        g_ch[ch].tap = g_ch[ch].ktap = NULL;
         pthread_mutex_unlock(&g_lock);
         if (t) stream_tap_close(t);
+        if (kt) stream_tap_close(kt);
         pthread_mutex_lock(&g_lock);
         q_drop(&g_ch[ch]);
+        k_drop(&g_ch[ch]);
+        memset(&g_ch[ch].key, 0, sizeof g_ch[ch].key);
         pthread_mutex_unlock(&g_lock);
         if (g_ch[ch].dec_open) hal_det_close(ch);
         set_state(&g_ch[ch], 0, "stopped");
     }
+    if (g_plate_open) hal_det_plate_close();
+    g_plate_open = 0;
     return NULL;
 }
 
@@ -601,13 +801,20 @@ void recdet_status(recdet_status_t *out)
         /* a camera looked at for faces or plates costs its looks' face and
          * plate stages too, in looks of the detector's cost: as if each look
          * had people and a vehicle to read in it */
-        double cost = 1.0;
+        double cost = 1.0, plates_ps = 0;
         if (caps.look_us[0]) {
             if (o->kinds & HAL_DET_FACE) cost += (double)caps.look_us[4] / caps.look_us[0];
-            if (o->plates) cost += (double)caps.look_us[3] / caps.look_us[0];
+            /* plates read in each look (no sub-stream), or from a keyframe
+             * a second at most while a vehicle is due */
+            if (o->plates && !c->ktap) cost += (double)caps.look_us[3] / caps.look_us[0];
+            else if (o->plates && most) plates_ps = 1000.0 / RECDET_KEY_GAP_MS * caps.look_us[3] / caps.look_us[0];
         }
-        planned += most * cost;
-        if (c->rate != RECDET_MOTION) planned_min += most * cost;
+        planned += most * cost + plates_ps;
+        if (c->rate != RECDET_MOTION) planned_min += most * cost + plates_ps;
+        o->keys_read = c->key.read;
+        o->keys_missed = c->key.missed;
+        o->keys_unused = c->key.unused;
+        o->key_wait_ms = c->key.came ? (unsigned)(c->key.wait_ms / c->key.came) : 0;
         o->want_ps = (float)(c->rate == RECDET_MOTION && !(cam_events_held(ch, wall) & CH_EV_MOTION) ? 0 : most);
         int n = 0;
         for (int i = 0; i < c->looks_n; ++i)
