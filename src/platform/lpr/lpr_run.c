@@ -143,6 +143,7 @@ struct LprChan {
     LprSched       sched;
     DetectTracker *tracker;
     int            w, h;
+    int            fresh;           /* the last look's vehicles only just seen (track's) */
     LprOut         q[LPR_OUT_Q];
     int            qn;
     /* the last look's vehicles, with their track ids, and when */
@@ -233,7 +234,13 @@ static int track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
     c->objects_ms = now_ms;
     int fresh = 0;
     for (int i = 0; i < nv; i++) fresh += !ids[i] && v[i].score >= LPR_TRACK_SURE && v[i].w >= c->sched.min_w;
+    c->fresh = fresh;
     return fresh;
+}
+
+int lpr_chan_fresh(const LprChan *c)
+{
+    return c ? c->fresh : 0;
 }
 
 bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, LprAim *aim)

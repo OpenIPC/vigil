@@ -476,11 +476,6 @@ static void plate_after_look(int ch, const hal_det_result_t *r)
                : r->want_key == HAL_DET_KEY_SOON ? RECDET_WANT_SOON
                                                  : RECDET_WANT_NONE;
     int ask = recdet_key_look(&c->key, want, now_ms()) == RECDET_KEY_ASK;
-    /* its next pictures looked at, moving or not: a car that pulls up and
-     * stops is still and would wait for the gate's next forced cycle (3 s);
-     * a camera looked at for plates alone gives the gate no vehicle to see
-     * as activity */
-    if (want == RECDET_WANT_SOON && c->gate_ready) detgate_keep(&c->gate);
     pthread_mutex_unlock(&g_lock);
     if (!ask) return;
     channels_want_keyframe(ch, 1u);
@@ -811,6 +806,15 @@ static void *worker(void *arg)
         ++g_looks;
         pthread_mutex_unlock(&g_lock);
         report(pick, &r);
+        if (r.plate_new) {
+            /* its next pictures looked at, moving or not: a car that pulls
+             * up and stops is still and would wait for the gate's next
+             * forced cycle (3 s); a camera looked at for plates alone gives
+             * the gate no vehicle to see as activity */
+            pthread_mutex_lock(&g_lock);
+            detgate_keep(g);
+            pthread_mutex_unlock(&g_lock);
+        }
         if (pick_kinds & HAL_DET_PLATE) plate_after_look(pick, &r);
     }
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {

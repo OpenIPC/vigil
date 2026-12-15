@@ -214,8 +214,8 @@ Whatever says so:
 - **activity:** a look that finds something new or moved (a box overlapping
   none of the last look's by half) keeps the cycle going. A parked car,
   found in the same place each time, is not activity.
-- **plates:** a look that first sees a vehicle to read (its keyframe asked
-  for ahead) has the next 2 pictures looked at too, still or not: a car
+- **plates:** a look that first sees a vehicle to read has the next 2
+  pictures looked at too, still or not: a car
   that pulls up and stops is read from the look that sees it again, not
   at the next forced cycle. A parked car is seen at the forced cycles
   only, and keeps its track between them (the reader keeps a track 5 s),

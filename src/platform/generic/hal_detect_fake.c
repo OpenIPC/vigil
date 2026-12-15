@@ -216,7 +216,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_resu
         /* a camera read for plates: one read while it is on */
         /* from keyframes: the car only just seen in its first half second
          * (its keyframe asked for ahead), due a read after */
-        if (by_key) out->want_key = since % 6000 < 500 ? HAL_DET_KEY_SOON : HAL_DET_KEY_DUE;
+        out->plate_new = since % 6000 < 500;
+        if (by_key) out->want_key = out->plate_new ? HAL_DET_KEY_SOON : HAL_DET_KEY_DUE;
         else fake_plate(out);
     }
     if (k && (k != HAL_DET_PERSON || (kinds & HAL_DET_PERSON))) {

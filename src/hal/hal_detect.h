@@ -108,6 +108,10 @@ typedef struct {
      * HAL_DET_KEY_SOON, a vehicle only just seen will be (its keyframe can
      * be asked for ahead); 0 neither */
     int           want_key;
+    /* HAL_DET_PLATE: a vehicle only just seen, due a read from the look
+     * that sees it again: the next pictures are worth a look whatever
+     * their motion (a car that pulls up and stops) */
+    int           plate_new;
     /* HAL_DET_MOTION_MEASURE / _GATE: whether the picture moved against
      * what the platform keeps of the channel's recent pictures (its last
      * one measured, or a learned background): -1 not measured (no measure here,

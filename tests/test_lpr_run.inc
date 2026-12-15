@@ -303,7 +303,9 @@ TEST a_keyframe_reads_the_vehicles_the_looks_found(void)
     /* a track is confirmed on its second sight: none due before, but the
      * car only just seen will be (its keyframe worth asking for now) */
     ASSERT_EQ(LPR_TRACK_SOON, lpr_chan_track(c, cars, 1, 1000));
+    ASSERT_EQ(1, lpr_chan_fresh(c));
     ASSERT_EQ(LPR_TRACK_DUE, lpr_chan_track(c, cars, 1, 1250));
+    ASSERT_EQ(0, lpr_chan_fresh(c));
     /* the looks only say so: nothing aimed at until a keyframe comes */
     ASSERT_EQ(LPR_TRACK_DUE, lpr_chan_track(c, cars, 1, 1500));
     ASSERT(lpr_chan_aim_at(c, 1600, &aim));

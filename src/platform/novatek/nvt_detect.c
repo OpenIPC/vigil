@@ -1200,6 +1200,7 @@ static void plate_stage(dch_t *d, const HD_VIDEO_FRAME *pic, const yolo_det_t *d
     uint64_t now = (uint64_t)now_us() / 1000;
     LprAim aim;
     if (lpr_chan_aim(d->lpr, boxes, nb, now, &aim)) lpr_read_one(d, pic, &aim, pic->timestamp, now);
+    out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     lpr_take(d, pw, ph, out);
 }
 
@@ -1215,6 +1216,7 @@ static void plate_track(dch_t *d, int pw, int ph, const yolo_det_t *det, int n, 
     int nb = vehicle_boxes(det, n, pw, ph, boxes);
     const int t = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
     out->want_key = t == LPR_TRACK_DUE ? HAL_DET_KEY_DUE : t == LPR_TRACK_SOON ? HAL_DET_KEY_SOON : 0;
+    out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     /* vehicles that left unconfirmed */
     lpr_take(d, pw, ph, out);
 }
@@ -1460,7 +1462,7 @@ int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg
         lpr_take(d, pw, ph, out);
     }
     long long all = now_us() - t0;
-    g_busy_us += (unsigned long long)all;
+    __atomic_fetch_add(&g_busy_us, (unsigned long long)all, __ATOMIC_RELAXED);
     out->engine_us = (unsigned)all;
     pthread_mutex_unlock(&g_look_lock);
     /* the scaler refused every crop of it: not read, and waited for as
@@ -1638,9 +1640,9 @@ static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
         name = "cpu";
     }
     if (m >= 0) {
-        g_meas_us += (unsigned long long)(now_us() - t0);
-        ++g_meas_n;
-        g_meas_name = name;
+        __atomic_fetch_add(&g_meas_us, (unsigned long long)(now_us() - t0), __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_meas_n, 1ull, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_meas_name, name, __ATOMIC_RELAXED);
     }
     return m;
 }
@@ -1739,8 +1741,8 @@ int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_resu
          * the whole (the scaler takes well under a millisecond). The
          * engine was busy for all of it; a look's own cost (look_us) is
          * the detector's, the plate stage's is plate_us. */
-        g_busy_us += (unsigned long long)all;
-        ++g_looks;
+        __atomic_fetch_add(&g_busy_us, (unsigned long long)all, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_looks, 1ull, __ATOMIC_RELAXED);
         /* the detector's own cost (took ends at its decode): the face and
          * plate stages' are apart (nvt_face_stage_us, plate_us) */
         unsigned was = __atomic_load_n(&g_m.look_us, __ATOMIC_RELAXED);
@@ -1772,13 +1774,13 @@ void hal_det_stats(hal_det_stats_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof *out);
-    pthread_mutex_lock(&g_look_lock);
-    out->busy_us = g_busy_us;
-    out->looks = g_looks;
-    out->measured = g_meas_n;
-    out->measure_us = g_meas_us;
-    out->measure = g_meas_name;
-    pthread_mutex_unlock(&g_look_lock);
+    /* not under g_look_lock, held through a look and a plate read (some
+     * hundreds of ms): the status (the UI's timer) does not wait for them */
+    out->busy_us = __atomic_load_n(&g_busy_us, __ATOMIC_RELAXED);
+    out->looks = __atomic_load_n(&g_looks, __ATOMIC_RELAXED);
+    out->measured = __atomic_load_n(&g_meas_n, __ATOMIC_RELAXED);
+    out->measure_us = __atomic_load_n(&g_meas_us, __ATOMIC_RELAXED);
+    out->measure = __atomic_load_n(&g_meas_name, __ATOMIC_RELAXED);
 }
 
 /* Before HDAL goes (hal_shutdown): the decoder thread stopped, every

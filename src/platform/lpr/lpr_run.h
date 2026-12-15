@@ -120,6 +120,10 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
 #define LPR_TRACK_LOST_MS 5000
 enum { LPR_TRACK_NONE = 0, LPR_TRACK_SOON = 1, LPR_TRACK_DUE = 2 };
 int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
+/* How many vehicles the last look (lpr_chan_track or lpr_chan_aim) saw
+ * for the first time: sure, wide enough to read, due from the look that
+ * sees them again. */
+int lpr_chan_fresh(const LprChan *c);
 /* The next vehicle to read in the keyframe that came at `at_ms` (the same
  * clock as the looks'): the last look's boxes moved on (or back) to that
  * time at their tracks' speed (lpr_box_at), the vehicles already aimed at
