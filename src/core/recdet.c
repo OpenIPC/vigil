@@ -790,7 +790,7 @@ static void *worker(void *arg)
             float box[DETGATE_BOXES][4];
             int nb = 0;
             for (int i = 0; i < r.n && nb < DETGATE_BOXES; ++i)
-                if (r.obj[i].kind & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL)) {
+                if (r.obj[i].kind & (HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE)) {
                     box[nb][0] = r.obj[i].x, box[nb][1] = r.obj[i].y;
                     box[nb][2] = r.obj[i].w, box[nb][3] = r.obj[i].h;
                     ++nb;
@@ -890,7 +890,11 @@ int recdet_start(void)
     g_stop = 0;
     pthread_mutex_unlock(&g_lock);
     if (g_ev_sub < 0) g_ev_sub = cam_events_subscribe(on_cam_event, NULL);
-    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) return -1;
+    if (pthread_create(&g_thread, NULL, worker, NULL) != 0) {
+        if (g_ev_sub >= 0) cam_events_unsubscribe(g_ev_sub);
+        g_ev_sub = -1;
+        return -1;
+    }
     g_running = 1;
     vg_log("recorder detection: a look takes %u us of the engine's %u a second", g_caps.look_us[0],
            g_caps.budget_us);

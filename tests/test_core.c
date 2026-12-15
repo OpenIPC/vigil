@@ -6231,6 +6231,13 @@ static void test_cam_events(void)
     cam_event_report_at(1, CH_EV_VIDEO_LOSS, CAM_EV_START, CAM_EV_SRC_NETIP, "VideoLoss", t + 1);
     cam_events_clear_at(1, CAM_EV_SRC_NETIP, t + 2);
     CHECK(cam_events_held(1, t + 2) == 0 && g_cev.n == 10, "cleared: both of its events end");
+    /* A loss counts with nothing held too (the recorder's gate stops
+     * trusting the camera's alarms), and only for a camera's own origin. */
+    unsigned lost = cam_events_lost(5);
+    cam_events_clear_at(5, CAM_EV_SRC_ONVIF, t + 2);
+    CHECK(cam_events_lost(5) == lost + 1 && g_cev.n == 10, "a loss with nothing held: counted, no edge");
+    cam_events_clear_at(5, CAM_EV_SRC_API, t + 2);
+    CHECK(cam_events_lost(5) == lost + 1, "the API's clear is no loss");
     /* A stop from someone else does not end an API pulse. */
     cam_event_report_at(3, CH_EV_MOTION, CAM_EV_PULSE, CAM_EV_SRC_API, NULL, t);
     cam_event_report_at(3, CH_EV_MOTION, CAM_EV_STOP, CAM_EV_SRC_ONVIF, NULL, t + 1);
