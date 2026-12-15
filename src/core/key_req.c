@@ -11,6 +11,7 @@
 #include "discovery.h"
 #include "key_req.h"
 #include "onvif_proto.h"
+#include "vg_thread.h"
 
 /* ---- the policy ------------------------------------------------------------ */
 
@@ -412,6 +413,7 @@ out:
 
 static void *job_main(void *arg)
 {
+    vg_thread_name("key-req");
     key_job_t *j = arg;
     j->rc = j->fn(j->arg, &j->quit);
     if (j->k) atomic_store(&j->k->busy, 0);
