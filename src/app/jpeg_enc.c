@@ -5,6 +5,11 @@
  * of 16x16 pixels at a time straight from the planes, so nothing is
  * converted or copied first. See jpeg_enc.h.
  *
+ * This software is based in part on the work of the Independent JPEG
+ * Group: the transform follows its jfdctint.c (Copyright (C) 1991-1996,
+ * Thomas G. Lane), the FIX_* constants, DESCALE and the odd part
+ * included, adapted here (one loop for the rows and the columns).
+ *
  * Integer, not floating point: hi3520dv200 and the Xiongmai boards build
  * soft-float, where the float DCT was some 700 libgcc calls a block (a
  * 1280x720 picture took seconds); elsewhere the integer one is faster as
