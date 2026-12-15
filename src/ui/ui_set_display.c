@@ -270,13 +270,17 @@ static void fmt_cb(lv_event_t *e)
     int sel = dd_sel(dd);
     char v[16];
     stored("display", "ui_format", v, sizeof v);
-    if (sel < 0 || sel > 1 || sel == fmt_index(v)) return;
+    int now = ui_model()->ui_depth() == 16;
+    if (sel < 0 || sel > 1) return;
+    if (sel == fmt_index(v)) {                  /* saved already (the web's, meanwhile): the note as it is */
+        if (note) fmt_note(note, sel != now);
+        return;
+    }
     const char *k = "ui_format", *vp = k_fmt_keys[sel];
     if (save_fields("display", &k, &vp, 1) < 0) {
         lv_dropdown_set_selected(dd, (uint32_t)fmt_index(v));
         return;
     }
-    int now = ui_model()->ui_depth() == 16;
     if (note) fmt_note(note, sel != now);
     ui_toast(UI_TOAST_OK, sel == now ? "UI colours: %s" : "UI colours: %s, in force after a reboot",
              sel ? "ARGB1555" : "ARGB8888");

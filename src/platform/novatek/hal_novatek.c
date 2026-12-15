@@ -482,9 +482,14 @@ static int pools_init(void)
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
     unsigned scale = room > want ? (unsigned)(room / want) : 1;
-    /* the 1080p encoder pool where the layout at that multiplier still fits */
+    /* the 1080p encoder pool where the layout at that multiplier still
+     * fits, the GUI pool counted at 32 bits: the pools stay the first
+     * vigild's of a boot and the zero channel's size is told from this, so
+     * it must not turn on display.ui_format, which a later start may change */
     unsigned long long big = 0;
-    for (int i = 0; i < N_POOLS; ++i) big += pool_bytes(i, scale, ENC_REF_1080P_KB);
+    for (int i = 0; i < N_POOLS; ++i)
+        big += k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL ? (unsigned long long)k_pools[i].kb << 10
+                                                              : pool_bytes(i, scale, ENC_REF_1080P_KB);
     if (big <= room) {
         enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
