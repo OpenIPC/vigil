@@ -2138,6 +2138,41 @@ static void test_pre_buffer(void)
     CHECK(within && p.budget == 2u << 20, "raised no further than the most (%zu KiB)", p.budget >> 10);
     rec_pre_free(&p);
     CHECK(p.budget == 1u << 20, "nothing waiting: the base again (%zu KiB)", p.budget >> 10);
+
+    /* GOPs of 2 and 12 MiB in turn (a camera whose GOP grows with
+     * motion), a base of 8 and a most of 16: a short GOP does not make
+     * the budget forget the long one, and once learned every long GOP
+     * is kept whole to its end. */
+    {
+        static uint8_t big[512 << 10];
+        memset(big, 0xAA, sizeof big);
+        memcpy(big, "\0\0\0\1", 4);
+        rec_pre_init(&p, 30, 8u << 20, 16u << 20);
+        int lost = 0, longs = 0;
+        size_t top = 0;
+        for (int gop = 0; gop < 24; ++gop) {
+            int lng = gop & 1;
+            size_t fsz = lng ? (480u << 10) : (80u << 10);        /* 25 a GOP: 12 or 2 MiB */
+            uint64_t t_key = t;
+            for (int f = 0; f < 25; ++f, t += FRAME) {
+                big[4] = f ? 0x41 : 0x65;
+                vg_au_t au = { .codec = VG_CODEC_H264, .data = big, .len = fsz, .key = !f };
+                if (!rec_pre_wants(&p, 0, 0, au.key)) continue;
+                rec_item_t *it = rec_item_au(0, 0, &au, t);
+                if (it) rec_pre_keep(&p, it, &out);
+                if (p.budget > top) top = p.budget;
+            }
+            if (lng && gop >= 12) {
+                const rec_pre_stream_t *st = &p.s[0][0];
+                ++longs;
+                lost += !(st->nkey && st->key[st->nkey - 1]->au.wall_us == t_key);
+            }
+        }
+        CHECK(!lost && top <= 16u << 20 && !out.head,
+              "GOPs of 2 and 12 MiB in turn: each long one kept whole (%d of %d lost, budget up to %zu KiB)", lost,
+              longs, top >> 10);
+        rec_pre_free(&p);
+    }
 }
 
 /* The post: an event's end, its post_s, a later end extends it, each

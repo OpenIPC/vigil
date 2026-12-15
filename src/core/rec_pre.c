@@ -260,7 +260,11 @@ void rec_pre_keep(rec_pre_t *p, rec_item_t *it, rec_list_t *out)
     if (it->au.key) {
         if (s->nkey == REC_PRE_KEYS) pop_gop(p, s);
         s->key[s->nkey++] = it;
-        if (s->seen) s->gop = s->run;
+        /* A bigger GOP is learned at once, a smaller one only slowly:
+         * a camera whose GOP grows with motion (a short one between two
+         * long) would otherwise lose the long one, the one an event is
+         * in, each time a short one brought the budget back down. */
+        if (s->seen) s->gop = s->run >= s->gop ? s->run : s->gop - (s->gop - s->run) / 16;
         s->run = 0;
         s->seen = 1;
         s->keyb = n;
