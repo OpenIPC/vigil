@@ -690,8 +690,14 @@ and sets them once, before any camera or server starts, and logs them:
 
 A board whose Linux has 512 MiB or more gets the most of each (384 MiB
 gets them all but the queue before its rate is known, 48 of 64 MiB). An
-NT98321 (121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8 and 7.5 MiB: about
-41 MiB at the most, where the fixed values added up to 94 to 134 MiB, more
+NT98321 (121 MiB for Linux) gets 7.5, 7.5 (15 raised), 15, 15, 3.8 and
+7.5 MiB. These are limits, not what is in use: with the pre-record share
+raised and one recording target, the GOP caches, the pre-record buffers,
+the target's queue and the NETIP server's queues and pictures may hold up
+to 7.5 + 15 + 15 + 3.8 + 7.5, about 49 MiB; a target also has its own
+limit, the queue's again, for an event's pre-record flushed into it and
+not yet written (counted apart from its queue), and each further target
+its own pair. The fixed values before added up to 94 to 134 MiB, more
 than its Linux has. What a smaller budget costs: a switch to a camera
 whose GOP did not fit waits for its next keyframe, the busiest cameras
 keep less than `pre_s` before an event (but each its current GOP, measured
