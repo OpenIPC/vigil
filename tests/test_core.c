@@ -1315,6 +1315,12 @@ static void ui_picture(uint32_t *ui, unsigned w, unsigned h, uint32_t seed)
         }
 }
 
+static void *no_alloc(size_t n)
+{
+    (void)n;
+    return NULL;
+}
+
 static void test_ui_scale(void)
 {
     static const struct { unsigned w, h; int tw, th; } g[] = {
@@ -1329,7 +1335,14 @@ static void test_ui_scale(void)
         { 1, 1, 3, 2 },
     };
     nvt_scale_t sc = { 0 };
-    for (size_t k = 0; k < sizeof g / sizeof g[0]; ++k) {
+    /* twice: with the tables, then with no memory for them (each tap
+     * worked out in place, the same pixels) */
+    for (size_t kk = 0; kk < 2 * (sizeof g / sizeof g[0]); ++kk) {
+        size_t k = kk % (sizeof g / sizeof g[0]);
+        if (k == 0 && kk) {
+            nvt_scale_free(&sc);
+            nvt_scale_set_alloc_for_tests(no_alloc);
+        }
         unsigned w = g[k].w, h = g[k].h;
         int tw = g[k].tw, th = g[k].th;
         size_t line = (size_t)tw * 4 + 64;
@@ -1353,12 +1366,13 @@ static void test_ui_scale(void)
         }
         size_t at = 0;
         while (at < line * (size_t)th && a[at] == b[at]) ++at;
-        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d: first difference at byte %zu (row %zu)", w, h, tw,
-              th, at, at / line);
+        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d%s: first difference at byte %zu (row %zu)", w, h, tw,
+              th, kk == k ? "" : " without tables", at, at / line);
         free(ui);
         free(a);
         free(b);
     }
+    nvt_scale_set_alloc_for_tests(NULL);
     nvt_scale_free(&sc);
 
 }
@@ -3115,11 +3129,6 @@ static void test_recdet_sync(void)
     free(two);
 }
 
-static void *no_alloc(size_t n)
-{
-    (void)n;
-    return NULL;
-}
 
 static void test_config_store(void)
 {

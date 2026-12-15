@@ -23,10 +23,13 @@ typedef struct {
  * reads the source pixels around its centre, so the part redone is the
  * one around the source's, a pixel wider on each side. Where the four
  * alphas differ (a tile's hole next to the UI), each colour is weighted
- * by its alpha too. Returns -1 when the tables cannot be allocated
- * (nothing written). */
+ * by its alpha too. Without memory for the tables each tap is worked
+ * out in place (slower, the same pixels). Returns -1 only for a source
+ * wider or taller than 65535 (nothing written). */
 int  nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh, uint8_t *dst, size_t line,
                    int dw, int dh, int x0, int y0, int x1, int y1);
 void nvt_scale_free(nvt_scale_t *s);
+/* The tests: the tables' allocator (NULL: malloc), to make it fail. */
+void nvt_scale_set_alloc_for_tests(void *(*alloc)(size_t));
 
 #endif /* NVT_UI_SCALE_H */
