@@ -269,7 +269,8 @@ void au_norm_push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user)
             memcpy(n->out + o, n->ps[i], n->ps_len[i]);
             o += n->ps_len[i];
         }
-        memcpy(n->out + o, n->pend, n->pend_len);
+        if (n->pend_len) /* pend is NULL until a unit is carried */
+            memcpy(n->out + o, n->pend, n->pend_len);
         o += n->pend_len;
         memcpy(n->out + o, in->data, in->len);
         out.data = n->out;
