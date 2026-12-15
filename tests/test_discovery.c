@@ -197,6 +197,10 @@ static void test_netip(void)
     /* A version of spaces and control characters only: DeviceType's kind. */
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":3,\"Version\":\" \\u0001 \"}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "NVR"), "blank version: %s", d.model);
+    /* A control character, then padding longer than the model: the version's text all the same. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":3,"
+                             "\"Version\":\"\\u0001                    V5.00.R02.000529B9.1\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529B9"), "padded version: %s", d.model);
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":1,\"Version\":\"V1.2\"}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V1.2"), "short version: %s", d.model);
     /* Cut on a character: a two-byte one ending on the 18th byte stays,

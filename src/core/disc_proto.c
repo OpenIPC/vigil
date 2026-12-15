@@ -187,9 +187,10 @@ int disc_netip_parse(const uint8_t *pkt, size_t len, disc_device_t *d)
          * some), so it is the model only of an answer with no version. */
         char m[DISC_NETIP_MODEL_LEN + 1];
         const char *dt = jstr(nc, "DeviceType");
-        /* Cleaned first (spaces, control characters), cut on a character:
-         * a version of only those falls back to DeviceType. */
-        copy_text(m, sizeof m, jstr(nc, "Version"));
+        /* Of the version as cleaned above (spaces, control characters),
+         * cut on a character: a version of only those falls back to
+         * DeviceType. */
+        copy_text(m, sizeof m, d->version);
         if (m[0]) copy(d->model, sizeof d->model, m);
         else if (dt) copy_text(d->model, sizeof d->model, dt);
         else if (jint(nc, "DeviceType", -1) >= 0) {
