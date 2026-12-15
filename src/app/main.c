@@ -597,6 +597,19 @@ static const analog_ops_t k_analog_ops = {
     .pic_set = hal_pic_set, .sig_caps = hal_signal_caps, .sig_now = hal_signal_now, .sig_set = hal_signal_set,
 };
 
+/* The camera lists below that found no memory: tried again at each turn
+ * of the main loop until they are in (apply_config_), not left at the
+ * settings before while the configuration says it is applied. */
+enum { CAMS_PTZ = 1, CAMS_TALK = 2, CAMS_DET = 4, CAMS_CS = 8 };
+static unsigned g_cams_retry;
+
+static void cams_failed(unsigned bit, const char *what)
+{
+    if (!(g_cams_retry & bit))
+        vg_log("%s: no memory for the cameras; their settings tried again until there is", what);
+    g_cams_retry |= bit;
+}
+
 /* The cameras as the PTZ core takes them (ptz_apply). These lists are
  * made for the call and freed: static ones, for every channel there could
  * be, kept ~170 KiB resident for nothing. */
@@ -605,7 +618,7 @@ static void apply_ptz(const vigil_config_t *c)
     int n = c->n_cameras < PTZ_CH_MAX ? c->n_cameras : PTZ_CH_MAX;
     ptz_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
     if (!cams) {
-        vg_log("ptz: no memory for the cameras; their settings not applied");
+        cams_failed(CAMS_PTZ, "ptz");
         return;
     }
     for (int i = 0; i < n; ++i) {
@@ -614,6 +627,7 @@ static void apply_ptz(const vigil_config_t *c)
         cams[i].enabled = c->cameras[i].enabled;
     }
     ptz_apply(cams, n);
+    g_cams_retry &= ~(unsigned)CAMS_PTZ;
     secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
     free(cams);
 }
@@ -624,7 +638,7 @@ static void apply_talk(const vigil_config_t *c)
     int n = c->n_cameras < TALK_CH_MAX ? c->n_cameras : TALK_CH_MAX;
     talk_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
     if (!cams) {
-        vg_log("talk: no memory for the cameras; their settings not applied");
+        cams_failed(CAMS_TALK, "talk");
         return;
     }
     for (int i = 0; i < n; ++i) {
@@ -633,6 +647,7 @@ static void apply_talk(const vigil_config_t *c)
         cams[i].enabled = c->cameras[i].enabled;
     }
     talk_apply(cams, n);
+    g_cams_retry &= ~(unsigned)CAMS_TALK;
     secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
     free(cams);
 }
@@ -643,7 +658,7 @@ static void apply_detect(const vigil_config_t *c)
     int n = c->n_cameras < DET_CH_MAX ? c->n_cameras : DET_CH_MAX;
     det_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
     if (!cams) {
-        vg_log("det: no memory for the cameras; their settings not applied");
+        cams_failed(CAMS_DET, "det");
         return;
     }
     for (int i = 0; i < n; ++i) {
@@ -652,6 +667,7 @@ static void apply_detect(const vigil_config_t *c)
         cams[i].enabled = c->cameras[i].enabled;
     }
     det_apply(cams, n);
+    g_cams_retry &= ~(unsigned)CAMS_DET;
     secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
     free(cams);
 }
@@ -662,7 +678,7 @@ static void apply_camset(const vigil_config_t *c)
     int n = c->n_cameras < CS_CH_MAX ? c->n_cameras : CS_CH_MAX;
     cs_camera_t *cams = calloc(n ? (size_t)n : 1, sizeof *cams);
     if (!cams) {
-        vg_log("cs: no memory for the cameras; their settings not applied");
+        cams_failed(CAMS_CS, "cs");
         return;
     }
     for (int i = 0; i < n; ++i) {
@@ -670,6 +686,7 @@ static void apply_camset(const vigil_config_t *c)
         cams[i].enabled = c->cameras[i].enabled;
     }
     cs_apply(cams, n);
+    g_cams_retry &= ~(unsigned)CAMS_CS;
     secret_wipe(cams, (n ? (size_t)n : 1) * sizeof *cams);
     free(cams);
 }
@@ -804,7 +821,14 @@ static void apply_config_(void)
         vg_log("memory split: the reboot was refused; the new split takes effect at the next one");
     if (mgmt_power_pending() != MGMT_POWER_NONE) g_stop = 1;    /* reboot or shutdown: stop first */
     servers_quiet();
-    if (config_generation() == g_applied_gen) return;
+    if (config_generation() == g_applied_gen) {
+        unsigned r = g_cams_retry;
+        if (r & CAMS_PTZ) apply_ptz(&g_run);
+        if (r & CAMS_TALK) apply_talk(&g_run);
+        if (r & CAMS_DET) apply_detect(&g_run);
+        if (r & CAMS_CS) apply_camset(&g_run);
+        return;
+    }
     vigil_config_t *c = &g_run;         /* channels_config_t points into it */
     unsigned gen = config_get(c);
     channels_config_t cc;
