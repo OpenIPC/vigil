@@ -159,7 +159,7 @@ static void test_netip(void)
           "addresses %s %s %s", d.ip, d.mask, d.gateway);
     CHECK(!strcmp(d.mac, "00:12:31:4f:2a:10") && d.netip_port == 34567 && d.http_port == 80 && d.channels == 1,
           "mac %s port %d", d.mac, d.netip_port);
-    /* The model: the version's first 18 characters (board ID included),
+    /* The model: the version's first 18 bytes (board ID included),
      * not DeviceType's kind; the version stays whole. */
     CHECK(!strcmp(d.serial, "abcdef0123456789") && !strcmp(d.model, "V4.02.R11.00000117") &&
           !strcmp(d.version, "V4.02.R11.00000117.10001.131900.00000") && d.protos == DISC_NETIP,
@@ -186,7 +186,7 @@ static void test_netip(void)
     }
     /* A current XM camera's answer (the keys and their order as its
      * firmware writes them): DeviceType 0 and a Pid; the model is still
-     * the version's first 18 characters. */
+     * the version's first 18 bytes. */
     n = netip_pkt(buf, 1531, NETCOMMON_PID, 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529B9") &&
           !strcmp(d.version, "V5.00.R02.000529B9.10010.346732.S.000000") && !strcmp(d.vendor, "Xiongmai"),
@@ -194,9 +194,13 @@ static void test_netip(void)
     /* No version: DeviceType's kind, as before; a short version whole. */
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":2,\"Version\":\"\"}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "DVR") && !d.version[0], "no version: %s", d.model);
+    /* A version of spaces and control characters only: DeviceType's kind. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":3,\"Version\":\" \\u0001 \"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "NVR"), "blank version: %s", d.model);
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":1,\"Version\":\"V1.2\"}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V1.2"), "short version: %s", d.model);
-    /* Cut on a character: a multibyte one across the 18th byte is left out. */
+    /* Cut on a character: a two-byte one ending on the 18th byte stays,
+     * one across it is left out. */
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"Version\":\"V5.00.R02.000529\u00e9B9.1\"}}", 0);
     CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529\xc3\xa9"), "utf-8 cut: %s", d.model);
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"Version\":\"V5.00.R02.0005298\u00e9.1\"}}", 0);

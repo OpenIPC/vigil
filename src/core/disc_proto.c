@@ -179,19 +179,19 @@ int disc_netip_parse(const uint8_t *pkt, size_t len, disc_device_t *d)
         copy_text(d->serial, sizeof d->serial, jstr(nc, "SN"));
         copy_text(d->name, sizeof d->name, jstr(nc, "HostName"));
         copy_text(d->version, sizeof d->version, jstr(nc, "Version"));
-        /* The model is the software version's first 18 characters,
+        /* The model is the software version's first 18 bytes,
          * "V5.00.R02.000529B9" of "V5.00.R02.000529B9.10010.346732...":
          * its fourth field is XM's board (hardware) ID, the one thing in the
          * answer that tells two XM models apart. "DeviceType" names only
          * the kind (a number on most firmwares: 1 IPC, 2 DVR, ...; text on
          * some), so it is the model only of an answer with no version. */
-        const char *ver = jstr(nc, "Version");
+        char m[DISC_NETIP_MODEL_LEN + 1];
         const char *dt = jstr(nc, "DeviceType");
-        if (ver && *ver) {
-            char m[DISC_NETIP_MODEL_LEN + 1];
-            copy_text(m, sizeof m, ver);            /* cut on a character */
-            copy(d->model, sizeof d->model, m);
-        } else if (dt) copy_text(d->model, sizeof d->model, dt);
+        /* Cleaned first (spaces, control characters), cut on a character:
+         * a version of only those falls back to DeviceType. */
+        copy_text(m, sizeof m, jstr(nc, "Version"));
+        if (m[0]) copy(d->model, sizeof d->model, m);
+        else if (dt) copy_text(d->model, sizeof d->model, dt);
         else if (jint(nc, "DeviceType", -1) >= 0) {
             int t = jint(nc, "DeviceType", -1);
             copy(d->model, sizeof d->model, t == 1 ? "IPC" : t == 2 ? "DVR" : t == 3 ? "NVR" : "");
