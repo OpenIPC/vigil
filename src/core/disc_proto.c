@@ -179,10 +179,20 @@ int disc_netip_parse(const uint8_t *pkt, size_t len, disc_device_t *d)
         copy_text(d->serial, sizeof d->serial, jstr(nc, "SN"));
         copy_text(d->name, sizeof d->name, jstr(nc, "HostName"));
         copy_text(d->version, sizeof d->version, jstr(nc, "Version"));
-        /* "DeviceType" is a number on some firmwares (1 IPC, 2 DVR, ...);
-         * the text form names the model. */
+        /* The model is the software version's first 18 bytes,
+         * "V5.00.R02.000529B9" of "V5.00.R02.000529B9.10010.346732...":
+         * its fourth field is XM's board (hardware) ID, the one thing in the
+         * answer that tells two XM models apart. "DeviceType" names only
+         * the kind (a number on most firmwares: 1 IPC, 2 DVR, ...; text on
+         * some), so it is the model only of an answer with no version. */
+        char m[DISC_NETIP_MODEL_LEN + 1];
         const char *dt = jstr(nc, "DeviceType");
-        if (dt) copy_text(d->model, sizeof d->model, dt);
+        /* Of the version as cleaned above (spaces, control characters),
+         * cut on a character: a version of only those falls back to
+         * DeviceType. */
+        copy_text(m, sizeof m, d->version);
+        if (m[0]) copy(d->model, sizeof d->model, m);
+        else if (dt) copy_text(d->model, sizeof d->model, dt);
         else if (jint(nc, "DeviceType", -1) >= 0) {
             int t = jint(nc, "DeviceType", -1);
             copy(d->model, sizeof d->model, t == 1 ? "IPC" : t == 2 ? "DVR" : t == 3 ? "NVR" : "");
@@ -885,8 +895,8 @@ void disc_merge(disc_device_t *d, const disc_device_t *in)
     unsigned in_sadp = sadp_bits(in);
     if (iid && (!did || id_rank(iid) < id_rank(did))) {
         /* NETIP or DHIP naming it: what SADP said goes (XM cameras' SADP
-         * responder), so an answer that names no model (XM's NetCommon
-         * often has no DeviceType) does not leave a DS-... one behind.
+         * responder), so an answer that names no model (an XM NetCommon
+         * with neither Version nor DeviceType) does not leave a DS-... one behind.
          * What ONVIF filled in meanwhile (a name) stays. */
         if (iid & DISC_OWN) {
             if (d->sadp_id & SADP_VENDOR) d->vendor[0] = 0;

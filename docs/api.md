@@ -2285,8 +2285,8 @@ is worse than one not started).
 { "devices": [
     { "device": "00:12:31:4f:2a:10", "ip": "192.168.1.10", "mac": "00:12:31:4f:2a:10",
       "mask": "255.255.255.0", "gateway": "192.168.1.1", "dhcp": null,
-      "protocols": ["netip", "onvif"], "vendor": "Xiongmai", "model": "IPC", "name": "LocalHost",
-      "serial": "abcdef0123456789", "version": "V4.02.R11...", "channels": 1,
+      "protocols": ["netip", "onvif"], "vendor": "Xiongmai", "model": "V4.02.R11.00000117", "name": "LocalHost",
+      "serial": "abcdef0123456789", "version": "V4.02.R11.00000117.10001.131900.00000", "channels": 1,
       "ports": { "netip": 34567, "http": 80 }, "onvif": "http://192.168.1.10:8899/onvif/device_service",
       "interface": "eth0", "age": 4, "answered": true, "channel": null,
       "urls": { "netip": "netip://192.168.1.10:34567/?ch=0&stream=main" } } ],
@@ -2304,6 +2304,13 @@ DHIP vendor replaces NETIP's `"Xiongmai"` (NETIP names no vendor), but
 SADP's fill no gaps in NETIP's or DHIP's and are dropped once one of
 them names the device (they may fill ONVIF's): an XM camera that also answers SADP is
 `"Xiongmai"` with its own model (or `""`), never a Hikvision `DS-...` one.
+NETIP's model is the first 18 bytes of the device's software
+version (`Version` in its answer, cut on a character): `V5.00.R02.000529B9` of
+`V5.00.R02.000529B9.10010.346732.S.000000`, whose fourth field is XM's
+board ID, the one thing in the answer that tells two XM models apart;
+`version` keeps the whole string. Without a version (or one of only
+spaces) it is `DeviceType`
+(`IPC`, `DVR`, `NVR` for 1, 2, 3; text as it is).
 A device found by SADP has `"protocols": [..., "sadp"]`, `ports`
 `hikvision_sdk` (its SDK port, 8000, which vigil does not use) and `http`,
 `activated` (false: no password set yet, not added) and the URL

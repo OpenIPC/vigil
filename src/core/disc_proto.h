@@ -65,6 +65,9 @@
 #define DISC_NETIP_SEARCH_REP 1531
 #define DISC_NETIP_SET        1532
 #define DISC_NETIP_SET_REP    1533
+/* An XM device's model: its software version's first bytes, cut on a
+ * character (the board ID ends there, "V5.00.R02.000529B9"). */
+#define DISC_NETIP_MODEL_LEN 18
 
 typedef struct {
     char     mac[18];               /* "aa:bb:cc:dd:ee:ff"; "" unknown */

@@ -186,7 +186,7 @@ class Device:
                 "HttpPort": 80, "MAC": self.mac, "MaxBps": 0, "MonMode": "TCP", "SN": "SN" + self.mac[-5:],
                 "SSLPort": 8443, "Submask": iphex(self.mask), "TCPMaxConn": 10, "TCPPort": self.tcp(0),
                 "TransferPlan": "Quality", "UDPPort": 34568, "UseHSDownLoad": False,
-                "Version": "V5.00.R02.fake"}
+                "Version": "V5.00.R02.000529B9.10010.346732.S.000000"}
 
     def probe_match(self, relates):
         return ('<?xml version="1.0" encoding="UTF-8"?><SOAP-ENV:Envelope '

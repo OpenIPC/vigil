@@ -111,6 +111,16 @@ static const char NETCOMMON[] =
     "\"TCPPort\" : 34567, \"TransferPlan\" : \"Quality\", \"UDPPort\" : 34568, \"UseHSDownLoad\" : false, "
     "\"Version\" : \"V4.02.R11.00000117.10001.131900.00000\" }, \"Ret\" : 100, \"SessionID\" : \"0x00000000\" }";
 
+static const char NETCOMMON_PID[] =
+    "{ \"NetWork.NetCommon\" : { \"BuildDate\" : \"2023-08-14 15:21:09\", \"ChannelNum\" : 1, "
+    "\"DeviceType\" : 0, \"GateWay\" : \"0x0101A8C0\", \"HostIP\" : \"0x0B01A8C0\", \"HostName\" : \"LocalHost\", "
+    "\"HttpPort\" : 80, \"MAC\" : \"00:12:31:4f:2a:11\", \"MaxBps\" : 0, \"MonMode\" : \"TCP\", "
+    "\"NetConnectState\" : 0, \"OtherFunction\" : \"D=2023-08-14 15:21:09 V=0123456789abcde\", "
+    "\"Pid\" : \"ABCDEFGHIJKLMNOP\", \"SN\" : \"0123456789abcdef\", \"SSLPort\" : 8443, \"Submask\" : \"0x00FFFFFF\", "
+    "\"TCPMaxConn\" : 10, \"TCPPort\" : 34567, \"TransferPlan\" : \"Quality\", \"UDPPort\" : 34568, "
+    "\"UseHSDownLoad\" : false, \"Version\" : \"V5.00.R02.000529B9.10010.346732.S.000000\" }, "
+    "\"Ret\" : 100, \"SessionID\" : \"0x00000000\" }";
+
 static size_t netip_pkt(uint8_t *buf, int msgid, const char *json, int lie)
 {
     size_t jl = strlen(json);
@@ -149,8 +159,11 @@ static void test_netip(void)
           "addresses %s %s %s", d.ip, d.mask, d.gateway);
     CHECK(!strcmp(d.mac, "00:12:31:4f:2a:10") && d.netip_port == 34567 && d.http_port == 80 && d.channels == 1,
           "mac %s port %d", d.mac, d.netip_port);
-    CHECK(!strcmp(d.serial, "abcdef0123456789") && !strcmp(d.model, "IPC") && d.protos == DISC_NETIP,
-          "sn %s model %s", d.serial, d.model);
+    /* The model: the version's first 18 bytes (board ID included),
+     * not DeviceType's kind; the version stays whole. */
+    CHECK(!strcmp(d.serial, "abcdef0123456789") && !strcmp(d.model, "V4.02.R11.00000117") &&
+          !strcmp(d.version, "V4.02.R11.00000117.10001.131900.00000") && d.protos == DISC_NETIP,
+          "sn %s model %s version %s", d.serial, d.model, d.version);
     hammer(disc_netip_parse, buf, n, "netip");
 
     /* The header's length larger than what arrived: bounded by the datagram. */
@@ -171,6 +184,32 @@ static void test_netip(void)
         n = netip_pkt(buf, 1531, bad[i], 0);
         CHECK(disc_netip_parse(buf, n, &d) < 0, "bad NetCommon %zu", i);
     }
+    /* A current XM camera's answer (the keys and their order as its
+     * firmware writes them): DeviceType 0 and a Pid; the model is still
+     * the version's first 18 bytes. */
+    n = netip_pkt(buf, 1531, NETCOMMON_PID, 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529B9") &&
+          !strcmp(d.version, "V5.00.R02.000529B9.10010.346732.S.000000") && !strcmp(d.vendor, "Xiongmai"),
+          "XM with Pid: model %s version %s", d.model, d.version);
+    /* No version: DeviceType's kind, as before; a short version whole. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":2,\"Version\":\"\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "DVR") && !d.version[0], "no version: %s", d.model);
+    /* A version of spaces and control characters only: DeviceType's kind. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":3,\"Version\":\" \\u0001 \"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "NVR"), "blank version: %s", d.model);
+    /* A control character, then padding longer than the model: the version's text all the same. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":3,"
+                             "\"Version\":\"\\u0001                    V5.00.R02.000529B9.1\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529B9"), "padded version: %s", d.model);
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"DeviceType\":1,\"Version\":\"V1.2\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V1.2"), "short version: %s", d.model);
+    /* Cut on a character: a two-byte one ending on the 18th byte stays,
+     * one across it is left out. */
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"Version\":\"V5.00.R02.000529\u00e9B9.1\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.000529\xc3\xa9"), "utf-8 cut: %s", d.model);
+    n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"Version\":\"V5.00.R02.0005298\u00e9.1\"}}", 0);
+    CHECK(disc_netip_parse(buf, n, &d) == 0 && !strcmp(d.model, "V5.00.R02.0005298"), "utf-8 cut mid: %s", d.model);
+
     /* Odd types where numbers and strings go; a duplicate key. */
     n = netip_pkt(buf, 1531, "{\"NetWork.NetCommon\":{\"HostIP\":\"0x0A01A8C0\",\"HostIP\":\"0x0B01A8C0\","
                              "\"TCPPort\":\"x\",\"HttpPort\":1e300,\"MAC\":5,\"HostName\":\"a\\u0001b\","
@@ -430,7 +469,7 @@ static void test_devices(void)
                                       .model = "DS-2CD", .dhcp = -1 });
     CHECK(!strcmp(xo.vendor, "Acme") && !strcmp(xo.model, "Cam") && xo.id_proto == DISC_ONVIF,
           "ONVIF, then SADP: the ONVIF camera (%s)", xo.vendor);
-    /* An XM camera's own NETIP answer often has no DeviceType (no model)
+    /* An XM camera's own NETIP answer may name no model (no Version, no DeviceType)
      * and its SADP responder says Hikvision, a DS-... model and a name:
      * whichever answers first, the row is the XM camera's, with no model
      * and no host name of SADP's (a field failure: "Xiongmai / DS-2CD...").
