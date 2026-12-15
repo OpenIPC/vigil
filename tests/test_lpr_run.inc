@@ -411,8 +411,33 @@ TEST a_keyframe_after_the_look_sees_the_car_further_on(void)
     PASS();
 }
 
+TEST a_parked_car_keeps_its_track_between_forced_looks(void)
+{
+    /* the recorder's gate looks at a still picture in a forced cycle every
+     * 3 s (4 s at the low rate's one picture a second): the car standing
+     * there is the same car each cycle, not a new one asking for its
+     * keyframe ahead; gone longer, a car there is new */
+    LprChan *c = lpr_chan_new(PW, PH);
+    ASSERT(c);
+    const DetectBox car = { 1000, 600, 640, 480, ACLASS_VEHICLE, 0.8f };
+    ASSERT_EQ(LPR_TRACK_SOON, lpr_chan_track(c, &car, 1, 1000));
+    ASSERT_EQ(LPR_TRACK_DUE, lpr_chan_track(c, &car, 1, 1250));
+    uint64_t t = 1250;
+    for (int i = 0; i < 6; i++) {
+        t += i % 2 ? 4000 : 3300;
+        ASSERT(lpr_chan_track(c, &car, 1, t) != LPR_TRACK_SOON);
+        t += 250;
+        ASSERT(lpr_chan_track(c, &car, 1, t) != LPR_TRACK_SOON);
+    }
+    t += LPR_TRACK_LOST_MS + 1000;
+    ASSERT_EQ(LPR_TRACK_SOON, lpr_chan_track(c, &car, 1, t));
+    lpr_chan_free(c);
+    PASS();
+}
+
 static void lpr_run_suite(void)
 {
+    RUN_TEST(a_parked_car_keeps_its_track_between_forced_looks);
     RUN_TEST(a_sub_stream_box_maps_to_the_main_streams_pixels);
     RUN_TEST(a_box_moves_on_at_its_tracks_speed);
     RUN_TEST(a_keyframe_reads_the_vehicles_the_looks_found);

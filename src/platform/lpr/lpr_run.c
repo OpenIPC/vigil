@@ -158,7 +158,8 @@ LprChan *lpr_chan_new(int w, int h)
 {
     LprChan *c = calloc(1, sizeof *c);
     if (!c) return NULL;
-    if (!(c->tracker = detect_tracker_new(NULL))) {
+    const DetectTrackerParams tp = { .high = LPR_TRACK_SURE, .low = 0.1f, .confirm = 2, .lost_ms = LPR_TRACK_LOST_MS };
+    if (!(c->tracker = detect_tracker_new(&tp))) {
         free(c);
         return NULL;
     }
