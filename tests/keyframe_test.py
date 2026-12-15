@@ -161,12 +161,15 @@ def case_ignore(vigild, clip, tmp, procs, measure):
 
 def case_refuse(vigild, clip, tmp, procs, measure):
     port, log, srv = start(vigild, clip, tmp, "refuse", procs, 100)
-    said = wait_for(log, r"it does not take keyframe requests \(OPForceIframe Ret 101\)", 8)
+    # a refusal may be "not now" (XM's Ret -1): asked again a second on,
+    # and left alone after IGNORED_N in a row
+    said = wait_for(log, r"it does not take keyframe requests \(OPForceIframe Ret 101, %d in a row\)" % IGNORED_N, 8)
     time.sleep(4)
     with open(srv) as f:
         text = f.read()
     n = [text.count("keyframe asked ch0 stream %d" % s) for s in (0, 1)]
-    check(said and n == [1, 1], "a camera that refuses: asked once a stream (%s), said" % n)
+    check(said and n == [IGNORED_N, IGNORED_N], "a camera that refuses: asked %d times a stream (%s), said" %
+          (IGNORED_N, n))
 
 
 def rtsp_cam(vigild, clip, tmp, procs, mode, fake_args, onvif=False, onvif_args=()):

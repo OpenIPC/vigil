@@ -2003,6 +2003,28 @@ static void test_key_req(void)
     key_req_want(&k);
     CHECK(key_req_due(&k, 5000) == 0 && k.off == KEY_UNSUPPORTED, "key: a camera that cannot is not asked");
 
+    /* A refusal (an XM camera's Ret -1, now and then, even to its first
+     * request): asked again a second on, and only KEY_IGNORED_N in a row
+     * turn it off. */
+    key_req_reset(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 1000) == 1 && key_req_said_no(&k) == 0 && k.off == KEY_ON && !k.pending,
+          "key: refused: still asked");
+    CHECK(key_req_due(&k, 1500) == 0 && key_req_due(&k, 2000) == 1, "key: ... again a second after the refusal");
+    CHECK(key_req_seen(&k, 2100) == 100 && k.unanswered == 0, "key: ... and answered");
+    for (int i = 0; i < KEY_IGNORED_N; ++i) {
+        key_req_want(&k);
+        CHECK(key_req_due(&k, 3100 + 1000 * i) == 1, "key: refusal %d asked", i + 1);
+        CHECK(key_req_said_no(&k) == (i == KEY_IGNORED_N - 1), "key: refusal %d", i + 1);
+    }
+    key_req_want(&k);
+    CHECK(k.off == KEY_UNSUPPORTED && key_req_due(&k, 9000) == 0, "key: %d refusals in a row: off", KEY_IGNORED_N);
+    key_req_reset(&k);
+    key_req_want(&k);
+    CHECK(key_req_due(&k, 1000) == 1 && key_req_due(&k, 1000 + KEY_ANSWER_MS) == 0 && !k.pending && k.unanswered == 1 &&
+              key_req_said_no(&k) == 0 && k.unanswered == 1,
+          "key: a refusal after its request's time: not counted twice");
+
     /* A request that did not go (a job busy, no SSRC yet, a failed send)
      * is neither counted nor forgotten. */
     key_req_reset(&k);

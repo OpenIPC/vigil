@@ -32,8 +32,8 @@
  * What a camera is asked for is bounded per stream, whoever wants it:
  * at most one request a second and KEY_PER_MIN a minute; one waits
  * KEY_ANSWER_MS for its keyframe before the next; a camera that lets
- * KEY_IGNORED_N of them in a row go unanswered, or says it cannot, is not
- * asked again on this connection (the stream then goes on as before:
+ * KEY_IGNORED_N of them in a row go unanswered (or, NETIP, refused), or
+ * says it cannot, is not asked again on this connection (the stream then goes on as before:
  * the next keyframe comes when the camera sends it).
  */
 #ifndef KEY_REQ_H
@@ -85,9 +85,15 @@ int  key_req_due(key_req_t *k, int64_t now_ms);
  * request it answered, or -1 (none pending, or too late to be its
  * answer). */
 long key_req_seen(key_req_t *k, int64_t now_ms);
-/* The camera cannot (no way in its protocol, it refused): not asked again
- * on this connection. */
+/* The camera cannot (no way in its protocol): not asked again on this
+ * connection. */
 void key_req_refused(key_req_t *k);
+/* The camera answered a request with a refusal that may only mean "not
+ * now": XM cameras (NETIP) say Ret -1 now and then, to the first request
+ * of a connection as to the eleventh, and take the next: counted as a request that went unanswered, wanted again,
+ * and only KEY_IGNORED_N in a row turn it off (KEY_UNSUPPORTED). 1 when
+ * it is not asked again on this connection. */
+int  key_req_said_no(key_req_t *k);
 /* What key_req_due counted as sent did not go (a job still busy, nothing
  * to name yet, a send that failed): not counted, and wanted still. */
 void key_req_unsent(key_req_t *k);
