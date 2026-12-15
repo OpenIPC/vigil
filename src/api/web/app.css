@@ -370,6 +370,7 @@ td.bad input, td.bad select { border-color: var(--vg-color-bad); }
   .tile { aspect-ratio: 16 / 9; }
 }
 p.warn { color: var(--vg-color-warn); } p.bad { color: var(--vg-color-bad); }
+.help.warn { color: var(--vg-color-warn); }
 table.t.modes { max-width: 820px; }
 
 /* Operation > Status: the screen's tiles (ui_status.c) */

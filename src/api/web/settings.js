@@ -143,7 +143,7 @@
       el.appendChild(r);
     }
     return {
-      el, ws, rowOf,
+      el, ws, rowOf, doc,
       own() { const o = {}; for (const k in ws) o[k] = ws[k].get(); return o; },
       collect() { return Object.assign({}, doc, this.own()); },
       clear() { rows.forEach((r) => r.err('')); },
@@ -227,7 +227,7 @@
         const r = await VG.api('PUT', '/config/' + key, body);
         if (!r.ok) { showErrors(pane, r); return; }
         Object.assign(doc, r.data);
-        for (const f of parts) f.clear();
+        for (const f of parts) { f.clear(); if (f.saved) f.saved(); }
         VG.toast('Saved', 'ok');
       }, () => VG.route(), opt.action);
       if (opt.inline) bar.classList.remove('sticky');
@@ -323,10 +323,11 @@
   // icons (ui_set_*.c, ui_system.c): the same pages as the screen, no
   // others (docs/web.md "Settings").
   // The screen's sections (ui_set_display.c): Output (and its volume),
-  // Menus, Picture, Margins (overscan) with No margins, TV out (CVBS).
+  // Menus (UI size; UI colours where the board has the choice), Picture,
+  // Margins (overscan) with No margins, TV out (CVBS).
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
+    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale', 'ui_format']], ['Picture', ['picture']],
       ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']],
       ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
     tweak: (f) => {
@@ -343,6 +344,32 @@
         return true;
       };
       if (out && !cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
+      // UI colours: only where the board has the choice (platform.ui_depth,
+      // the bits in force), named as the screen names them, with the
+      // screen's note while the saved one waits for a reboot. A user who
+      // may not read the status (no `live`) gets the row as the file has
+      // it, as with the resolutions: elsewhere it is ignored.
+      const uf = f.ws.ui_format, ufRow = f.rowOf.ui_format;
+      if (uf && ufRow) {
+        for (const o of Array.from(uf.el.options)) o.textContent = o.value === 'argb1555' ? 'ARGB1555 (16 bits)' : 'ARGB8888 (32 bits)';
+        const note = h('div.help.warn.hidden', 'In force after a reboot.');
+        ufRow.querySelector('.ctl').appendChild(note);
+        let inForce = 0;
+        const shown = () => note.classList.toggle('hidden', !inForce || (f.doc.ui_format === 'argb1555' ? 16 : 32) === inForce);
+        const depth = (st) => {
+          const pm = st && st.platform;
+          if (!pm) return false;
+          inForce = pm.ui_depth || 0;
+          ufRow.classList.toggle('hidden', !inForce);
+          shown();
+          return true;
+        };
+        f.saved = shown;                    // the note follows what is saved, not the unsaved choice
+        if (!depth(VG.status) && VG.can('live')) {
+          ufRow.classList.add('hidden');
+          const off = VG.on('status', (st) => { if (depth(st)) off(); });
+        }
+      }
       if (!f.ws.margin_top) return;
       const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
       f.el.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => {

@@ -9,7 +9,8 @@
  * the decoder fed the camera's access units (hd_videodec_send_list), the
  * scaler writing the picture into the tile's rectangle of the video plane
  * (plane 0, YUV 4:2:0), the display showing that window. The UI is the
- * GUI plane above it (plane 1, /dev/fb1, ARGB8888; hal_ui_nvtfb.c).
+ * GUI plane above it (plane 1, /dev/fb1, ARGB8888 or ARGB1555 by
+ * display.ui_format, hal_display_set_ui_depth; hal_ui_nvtfb.c).
  *
  * HDAL itself: the open libhdal (OpenIPC/opennovatek, libraries/hdal),
  * built for the board's family, or the NT9832x SDK's on NA51068; the same
@@ -52,6 +53,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <linux/fb.h>
 
 #include "hdal.h"
 
@@ -378,7 +380,7 @@ static const struct {
 #endif
     { HD_COMMON_MEM_DEC_TILE_POOL, 3312 },
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
-    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
+    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },     /* the GUI plane: 1920x1088 at 32 bits (pool_bytes: g_ui_bpp) */
     { HD_COMMON_MEM_OSG_POOL, 4096 },
     { HD_COMMON_MEM_ENC_REF_POOL, ENC_REF_720P_KB },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
@@ -391,6 +393,9 @@ static const struct {
  * pools are not made smaller for a stream that may never run. */
 #define ENC_REF_1080P_KB 28800u
 static unsigned g_user_kb = 32768;   /* the user pool: k_pools' and the detection's (pools_init) */
+/* The GUI plane's bits a pixel asked for (hal_display_set_ui_depth, before
+ * hal_init): 32, ARGB8888, or 16, ARGB1555. In force: g_caps.ui_depth. */
+static unsigned g_ui_bpp = 32;
 static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
 
 /* Pool i's block at the decoders' multiplier `scale` and the encoder's
@@ -398,9 +403,10 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb
-                                                 : t == HD_COMMON_MEM_USER_BLK ? g_user_kb
-                                                                                : k_pools[i].kb) << 10;
+    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
+                                                 : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
+                                                 : t == HD_COMMON_MEM_DISP0_FB_POOL ? k_pools[i].kb * g_ui_bpp / 32
+                                                                                  : k_pools[i].kb) << 10;
     if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
@@ -410,12 +416,16 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 /* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
  * pools_init lays out at their least (the decoders' multiplier 1, the
  * zero channel's encoder at 1280x720, the user pool without detection and
- * TV output, which take only what is left), and the analog inputs'. */
+ * TV output, which take only what is left), and the analog inputs'. The
+ * GUI pool at 32 bits: a mode is for the next boot, whose
+ * display.ui_format may not be this one's. */
 static uint64_t mode_kb(const hal_run_mode_t *m)
 {
     uint64_t kb = 0;
     for (int i = 0; i < N_POOLS; ++i)
-        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK ? k_pools[i].kb : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
+        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK || k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL
+                  ? k_pools[i].kb
+                  : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
     nvt_cap_pool_t cp[NVT_CAP_POOLS];
     int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
     for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;
@@ -472,9 +482,14 @@ static int pools_init(void)
     /* The decoders' and the planes' pools grow with the memory there is
      * (more channels, larger pictures); the sample's sizes are the least. */
     unsigned scale = room > want ? (unsigned)(room / want) : 1;
-    /* the 1080p encoder pool where the layout at that multiplier still fits */
+    /* the 1080p encoder pool where the layout at that multiplier still
+     * fits, the GUI pool counted at 32 bits: the pools stay the first
+     * vigild's of a boot and the zero channel's size is told from this, so
+     * it must not turn on display.ui_format, which a later start may change */
     unsigned long long big = 0;
-    for (int i = 0; i < N_POOLS; ++i) big += pool_bytes(i, scale, ENC_REF_1080P_KB);
+    for (int i = 0; i < N_POOLS; ++i)
+        big += k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL ? (unsigned long long)k_pools[i].kb << 10
+                                                              : pool_bytes(i, scale, ENC_REF_1080P_KB);
     if (big <= room) {
         enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
@@ -641,10 +656,10 @@ static long long now_ms(void)
 }
 
 /* The display at mode m: plane 0 the video (YUV 4:2:0), plane 1 the GUI
- * (ARGB8888, /dev/fb1), both the mode's size. Once a process: the planes'
- * memory can only be given before the frame buffers exist; where the
- * display driver made them at load, its set-up is kept (and its size
- * read back by the caller). */
+ * (ARGB8888 or ARGB1555, g_ui_bpp; /dev/fb1), both the mode's size. Once a
+ * process: the planes' memory can only be given before the frame buffers
+ * exist; where the display driver made them at load, its set-up is kept
+ * (and its size read back by the caller). */
 /* Under g_lock, or before any thread: the plane's size and the margins'
  * rectangle copied for nvt_ui_point. */
 /* Under the lock: where on the desktop the UI shows, the margins' inner
@@ -674,7 +689,7 @@ static void map_publish(void)
 
 /* Under the lock: the UI plane (fb1) the desktop's size, shown as it is.
  * The UI is scaled into it by vigil (hal_ui_nvtfb.c, at nvt_ui_place),
- * not by the display: LCD310's input scaler widened the ARGB8888 UI
+ * not by the display: LCD310's input scaler widened the (then ARGB8888) UI
  * plane but did not heighten it (an NT98332 board, 1280x720 UI on a
  * 1920x1080 screen: the UI across the screen's width, in its top 720
  * lines, with step, divisor and averaging as the vendor's for 720 to
@@ -705,6 +720,22 @@ static void lcd310_outputs(void)
     if (fd < 0 || ioctl(fd, LCD300_IOC_SET_DISPDEV, &d) < 0)
         fprintf(stderr, "novatek: HDMI and VGA outputs: %s\n", strerror(errno));
     if (fd >= 0) close(fd);
+}
+
+void hal_display_set_ui_depth(int bits) { g_ui_bpp = bits == 16 ? 16 : 32; }
+
+/* Does the GUI plane the display driver kept (/dev/fb1: its buffer and
+ * its size, an earlier vigild's mode) hold it at 32 bits? 1 when not
+ * known. */
+static int fb1_holds_32(void)
+{
+    struct fb_fix_screeninfo fix;
+    struct fb_var_screeninfo var;
+    int fd = open("/dev/fb1", O_RDWR | O_CLOEXEC);
+    int ok = fd >= 0 && ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0 && ioctl(fd, FBIOGET_VSCREENINFO, &var) == 0 &&
+             var.xres && var.yres;
+    if (fd >= 0) close(fd);
+    return !ok || (size_t)fix.smem_len >= (size_t)ALIGN_CEIL(var.xres, 16) * ALIGN_CEIL(var.yres, 16) * 4;
 }
 
 static int display_init(int m)
@@ -742,10 +773,20 @@ static int display_init(int m)
     nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 12 / 8, 4096);
     nvr->plane[1].max_w = md->w;
     nvr->plane[1].max_h = md->h;
-    nvr->plane[1].max_bpp = 32;
+    /* The pools are the first vigild's of a boot (pools_init): a 16-bit
+     * one's GUI pool holds no ARGB8888 plane, so the plane stays ARGB1555
+     * until a reboot rather than no UI. */
+    unsigned bpp = g_ui_bpp;
+    size_t px = (size_t)ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16);
+    if (bpp == 32 && ALIGN_CEIL(px * 4, 4096) > fb_pool.blk_size && ALIGN_CEIL(px * 2, 4096) <= fb_pool.blk_size) {
+        fprintf(stderr, "novatek: the GUI pool was laid out for 16 bits (%u bytes): ARGB1555 until a reboot\n",
+                (unsigned)fb_pool.blk_size);
+        bpp = 16;
+    }
+    nvr->plane[1].max_bpp = bpp;
     nvr->plane[1].ddr_id = DDR_ID0;
     nvr->plane[1].buf_paddr = fb_pool.start_addr;
-    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 4, 4096);
+    nvr->plane[1].buf_len = ALIGN_CEIL(px * (bpp / 8), 4096);
     if (nvr->plane[1].buf_len > fb_pool.blk_size) {
         fprintf(stderr, "novatek: the GUI plane needs %u bytes, its pool has %u\n", (unsigned)nvr->plane[1].buf_len,
                 (unsigned)fb_pool.blk_size);
@@ -758,9 +799,19 @@ static int display_init(int m)
         /* the set-up is not redone, so its outputs are not either: a
          * previous vigild's may have left VGA off (see homology above) */
         lcd310_outputs();
+        /* Nor is the GUI plane's buffer, at the earlier vigild's mode: one
+         * given for 16 bits holds no ARGB8888 plane, which the driver would
+         * turn off (no UI). It stays ARGB1555 until a reboot. */
+        if (bpp == 32 && !fb1_holds_32()) {
+            fprintf(stderr, "novatek: the GUI plane was set up for 16 bits: ARGB1555 until a reboot\n");
+            bpp = 16;
+        }
     }
+    g_caps.ui_depth = (int)bpp;
     for (int i = 0; i < 2; ++i) {
-        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0 ? HD_VIDEO_PXLFMT_YUV420 : HD_VIDEO_PXLFMT_ARGB8888 };
+        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0     ? HD_VIDEO_PXLFMT_YUV420
+                                       : bpp == 16 ? HD_VIDEO_PXLFMT_ARGB1555
+                                                   : HD_VIDEO_PXLFMT_ARGB8888 };
         HD_FB_ENABLE e = { .fb_id = i, .enable = 1 };
         if ((r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &f)) != HD_OK ||
             (r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_ENABLE, &e)) != HD_OK) {

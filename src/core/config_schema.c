@@ -431,6 +431,7 @@ static const char *const corners[] = { "top-left", "top-right", "bottom-left", "
 static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", NULL };
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
 static const char *const tv_standards[] = { "off", "pal", "ntsc", NULL };
+static const char *const ui_formats[] = { "argb8888", "argb1555", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
 /* ui_layout_name's, smallest first */
 static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
@@ -1327,6 +1328,16 @@ static const schema_field_t display_fields[] = {
               "90, 80 or 70 (another number is taken as the nearest of them). Smaller leaves more of "
               "the screen to the video; the live view's tiles fill it at every size. The web "
               "interface keeps its own." },
+    { .key = "ui_format", ENUM(config_display_t, ui_format, ui_formats), .def_str = "argb8888",
+      .label = "UI colours",
+      .help = "The on-screen UI's pixels, where the board has the choice (Novatek NVRs; ignored "
+              "elsewhere). argb8888 (the default): 32 bits a pixel, smooth edges and see-through "
+              "shades over the video. argb1555: 16 bits, half the display's memory reads for the UI "
+              "(about 200 MB/s less at 1080p60) and 4 MB less of the video memory, for a board whose "
+              "picture tears or drops out under load; the UI is either opaque or a hole over the video "
+              "(no see-through shades), text edges are harder and colours are dithered. Read when "
+              "vigild starts; back to argb8888 only after a reboot (the display keeps the plane it "
+              "was given until then)." },
     { .key = "video_aspect", ENUM(config_display_t, video_aspect, video_aspects), .def_str = "stretch", .live = 1,
       .label = "Video aspect",
       .help = "stretch (the default, as recorders show it): the whole picture fills its tile or the full "

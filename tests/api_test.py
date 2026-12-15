@@ -584,6 +584,9 @@ def main():
                               "discovery", "onvif_server",
                               "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p", "models"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
+        uif = [f for f in secs.get("display", {}).get("fields", []) if f["key"] == "ui_format"]
+        check(uif and uif[0]["default"] == "argb8888" and uif[0].get("values") == ["argb8888", "argb1555"] and
+              uif[0]["live"] is False, "schema: display.ui_format (%s)" % uif)
         imp = [f for f in secs.get("record", {}).get("fields", []) if f["key"] == "images_pct"]
         aip = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "ai_push"]
         check(imp and imp[0]["default"] == 1 and imp[0]["max"] == 20 and aip and aip[0]["default"] == "auto",

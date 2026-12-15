@@ -524,6 +524,8 @@ static cJSON *status_json(void)
     cJSON *p = cJSON_AddObjectToObject(doc, "platform");
     cJSON_AddStringToObject(p, "name", caps->name);
     cJSON_AddBoolToObject(p, "display", caps->display);
+    /* the UI plane's bits a pixel in force where display.ui_format chooses it; 0: no choice */
+    cJSON_AddNumberToObject(p, "ui_depth", caps->ui_depth);
     cJSON *dm = cJSON_AddArrayToObject(p, "display_modes");
     for (int i = 0; i < g_n_dmodes; ++i) cJSON_AddItemToArray(dm, cJSON_CreateString(g_dmodes[i]));
     cJSON_AddBoolToObject(p, "decoder", caps->decoder);

@@ -573,6 +573,7 @@ static void test_output_adj_config(void)
     CHECK(!c.display.margin_top && !c.display.margin_bottom && !c.display.margin_left && !c.display.margin_right &&
           !strcmp(c.display.picture, "standard") && c.display.hdmi_volume == 80 && !c.display.hdmi_mute,
           "defaults: no margins, standard, volume 80, not muted");
+    CHECK(!strcmp(c.display.ui_format, "argb8888"), "default UI plane: argb8888 (%s)", c.display.ui_format);
     char dir[] = "/tmp/vigil-adj-XXXXXX", path[128];
     if (!mkdtemp(dir)) return;
     snprintf(path, sizeof path, "%s/vigil.yaml", dir);
@@ -591,6 +592,13 @@ static void test_output_adj_config(void)
     memset(&e, 0, sizeof e);
     write_file(path, "version: 1\ndisplay:\n  hdmi_volume: 101\n");
     CHECK(config_load_file(path, &c, &e) < 0, "volume 101: refused");
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\ndisplay:\n  ui_format: argb1555\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && !strcmp(c.display.ui_format, "argb1555"), "ui_format argb1555: %s",
+          e.n ? e.e[0].msg : c.display.ui_format);
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\ndisplay:\n  ui_format: argb4444\n");
+    CHECK(config_load_file(path, &c, &e) < 0 && e.n && strstr(e.e[0].path, "ui_format"), "ui_format argb4444: refused");
     unlink(path);
     rmdir(dir);
 }
@@ -1256,13 +1264,31 @@ static inline uint32_t ref_mix_px(uint32_t a, uint32_t b, uint32_t c, uint32_t d
     return o;
 }
 
-static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size_t line, int tw, int th,
+/* ARGB1555 worked out the plain way: the 4x4 Bayer index built
+ * recursively, the colour with a division. */
+static uint16_t ref_1555(uint32_t v, unsigned x, unsigned y)
+{
+    if (v >> 24 < 128) return 0;
+    unsigned i = x & 3, j = y & 3;
+    unsigned m = (((i ^ j) & 1) << 1 | (j & 1)) << 2 | (((i >> 1) ^ (j >> 1)) & 1) << 1 | (j >> 1 & 1);
+    unsigned t = m * 16 + 8;
+    unsigned r = ((v >> 16 & 255) * 31 + t) / 255, g = ((v >> 8 & 255) * 31 + t) / 255, b = ((v & 255) * 31 + t) / 255;
+    return (uint16_t)(0x8000 | r << 10 | g << 5 | b);
+}
+
+static void ref_store(uint8_t *row, int x, unsigned y, int bytes, uint32_t v)
+{
+    if (bytes == 4) ((uint32_t *)row)[x] = v;
+    else ((uint16_t *)row)[x] = ref_1555(v, (unsigned)x, y);
+}
+
+static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size_t line, int bytes, int tw, int th,
                     int x0, int y0, int x1, int y1)
 {
     if (tw <= 0 || th <= 0) return;
     if ((unsigned)tw == W && (unsigned)th == H) {
         for (int y = y0; y <= y1; ++y)
-            memcpy(p + (size_t)y * line + (size_t)x0 * 4, ui + (size_t)y * W + x0, (size_t)(x1 - x0 + 1) * 4);
+            for (int x = x0; x <= x1; ++x) ref_store(p + (size_t)y * line, x, (unsigned)y, bytes, ui[(size_t)y * W + x]);
         return;
     }
     int dx0 = (int)((int64_t)(x0 - 1) * tw / (int)W) - 1, dx1 = (int)((int64_t)(x1 + 2) * tw / (int)W) + 1;
@@ -1277,7 +1303,7 @@ static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size
         unsigned yi = (unsigned)(fy >> 8), wy = (unsigned)(fy & 255);
         if (yi >= H - 1) yi = H - 1, wy = 0;
         const uint32_t *r0 = ui + (size_t)yi * W, *r1 = yi + 1 < H ? r0 + W : r0;
-        uint32_t *o = (uint32_t *)(p + (size_t)dy * line);
+        uint8_t *o = p + (size_t)dy * line;
         for (int dx = dx0; dx <= dx1; ++dx) {
             int64_t fx = ((int64_t)(2 * dx + 1) * W << 8) / (2 * tw) - 128;
             if (fx < 0) fx = 0;
@@ -1285,7 +1311,7 @@ static void ref_put(const uint32_t *ui, unsigned W, unsigned H, uint8_t *p, size
             if (xi >= W - 1) xi = W - 1, wx = 0;
             unsigned xj = xi + 1 < W ? xi + 1 : xi;
             uint32_t a = r0[xi], b = r0[xj], c = r1[xi], d = r1[xj];
-            o[dx] = a == b && a == c && a == d ? a : ref_mix_px(a, b, c, d, wx, wy);
+            ref_store(o, dx, (unsigned)dy, bytes, a == b && a == c && a == d ? a : ref_mix_px(a, b, c, d, wx, wy));
         }
     }
 }
@@ -1334,26 +1360,58 @@ static void test_ui_scale(void)
         { 2, 2, 7, 5 },
         { 1, 1, 3, 2 },
     };
+    /* the 1-bit alpha's cut; colours 5 bits hold come out plain */
+    CHECK(nvt_px_1555(0, 0, 0) == 0 && nvt_px_1555(0x7FFFFFFFu, 1, 2) == 0, "ui 1555: below half alpha is the hole, 0");
+    {
+        int plain = 1;
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 4; ++x)
+                plain &= nvt_px_1555(0xFFFFFFFFu, x, y) == 0xFFFF && nvt_px_1555(0x80000000u, x, y) == 0x8000 &&
+                         nvt_px_1555(0xFF4A8CDEu, x, y) == (0x8000 | 9 << 10 | 17 << 5 | 27);
+        CHECK(plain, "ui 1555: white, black and a colour of 5-bit levels are not dithered");
+    }
+    {
+        /* a colour between two levels: each 4x4 block averages to it */
+        static const unsigned c[] = { 1, 30, 100, 128, 200, 254 };
+        for (size_t k = 0; k < sizeof c / sizeof c[0]; ++k) {
+            unsigned sum = 0;
+            for (unsigned y = 0; y < 4; ++y)
+                for (unsigned x = 0; x < 4; ++x) sum += nvt_px_1555(0xFF000000u | c[k], x + 4, y + 8) & 31;
+            double avg = sum / 16.0 * 255 / 31, d = avg - c[k];
+            CHECK(d > -8.3 && d < 8.3 && (d > -4.2 || c[k] < 8) && (d < 4.2 || c[k] > 247),
+                  "ui 1555: %u dithers to %.1f on average", c[k], avg);
+        }
+    }
+    for (uint32_t v = 0; v < 1u << 20; ++v) {
+        uint32_t px = v * 2654435761u ^ v << 12;
+        unsigned x = v & 7, y = v >> 3 & 7;
+        if (nvt_px_1555(px, x, y) != ref_1555(px, x, y)) {
+            CHECK(0, "ui 1555: %08x at %u,%u differs from the reference", px, x, y);
+            break;
+        }
+    }
     nvt_scale_t sc = { 0 };
-    /* twice: with the tables, then with no memory for them (each tap
-     * worked out in place, the same pixels) */
-    for (size_t kk = 0; kk < 2 * (sizeof g / sizeof g[0]); ++kk) {
-        size_t k = kk % (sizeof g / sizeof g[0]);
-        if (k == 0 && kk) {
+    /* with the tables, then with no memory for them (each tap worked out
+     * in place, the same pixels); each into ARGB8888 and ARGB1555 */
+    size_t ng = sizeof g / sizeof g[0];
+    for (size_t kk = 0; kk < 4 * ng; ++kk) {
+        size_t k = kk % ng;
+        nvt_px_t fmt = kk / ng & 1 ? NVT_PX_ARGB1555 : NVT_PX_ARGB8888;
+        if (k == 0 && kk == 2 * ng) {
             nvt_scale_free(&sc);
             nvt_scale_set_alloc_for_tests(no_alloc);
         }
         unsigned w = g[k].w, h = g[k].h;
         int tw = g[k].tw, th = g[k].th;
-        size_t line = (size_t)tw * 4 + 64;
+        size_t line = (size_t)tw * fmt + 64;
         uint32_t *ui = malloc((size_t)w * h * 4);
         uint8_t *a = malloc(line * (size_t)th), *b = malloc(line * (size_t)th);
         ui_picture(ui, w, h, (uint32_t)k * 7919u + 1u);
         memset(a, 0x5A, line * (size_t)th);
         memset(b, 0x5A, line * (size_t)th);
         /* the whole picture, then flushes of every size and place */
-        ref_put(ui, w, h, a, line, tw, th, 0, 0, (int)w - 1, (int)h - 1);
-        CHECK(nvt_scale_put(&sc, ui, w, h, b, line, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
+        ref_put(ui, w, h, a, line, (int)fmt, tw, th, 0, 0, (int)w - 1, (int)h - 1);
+        CHECK(nvt_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
         uint32_t r = 99;
         for (int f = 0; f < 60; ++f) {
             r = r * 1103515245u + 12345u;
@@ -1361,13 +1419,14 @@ static void test_ui_scale(void)
             r = r * 1103515245u + 12345u;
             int x1 = x0 + (int)((r >> 8) % (w - (unsigned)x0)), y1 = y0 + (int)((r >> 4) % (h - (unsigned)y0));
             ui_picture(ui, w, h, r);    /* the UI changed */
-            ref_put(ui, w, h, a, line, tw, th, x0, y0, x1, y1);
-            nvt_scale_put(&sc, ui, w, h, b, line, tw, th, x0, y0, x1, y1);
+            ref_put(ui, w, h, a, line, (int)fmt, tw, th, x0, y0, x1, y1);
+            nvt_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, x0, y0, x1, y1);
         }
         size_t at = 0;
         while (at < line * (size_t)th && a[at] == b[at]) ++at;
-        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d%s: first difference at byte %zu (row %zu)", w, h, tw,
-              th, kk == k ? "" : " without tables", at, at / line);
+        CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d %s%s: first difference at byte %zu (row %zu)", w, h,
+              tw, th, fmt == NVT_PX_ARGB1555 ? "ARGB1555" : "ARGB8888", kk < 2 * ng ? "" : " without tables", at,
+              at / line);
         free(ui);
         free(a);
         free(b);

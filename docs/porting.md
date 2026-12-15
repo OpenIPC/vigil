@@ -216,6 +216,11 @@ also plays one camera's sound: `hal_audio_open(48000, 2)`, then
 (block while the output's buffer is full, a frame's time or so),
 `hal_audio_close()`; a platform without sound returns -1 from open and
 the core says so once.
+`hal_display_set_ui_depth(bits)`, called before `hal_init()`, asks for
+the UI plane at 32 or 16 bits a pixel (`display.ui_format`); a platform
+that offers both sets `hal_caps_t.ui_depth` to the bits in force, which
+the Display page shows the choice for, and every other one keeps the
+call a no-op and `ui_depth` 0.
 
 ## 5. UI: `hal_ui.h`
 

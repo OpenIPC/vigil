@@ -1250,6 +1250,7 @@ int main(int argc, char **argv)
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg->display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg->display.output);
+    hal_display_set_ui_depth(!strcmp(cfg->display.ui_format, "argb1555") ? 16 : 32);
     if (hal_init(SCREEN_W, SCREEN_H, &out) < 0) {
         vg_log("platform init failed");
         wdog_stop(1);
