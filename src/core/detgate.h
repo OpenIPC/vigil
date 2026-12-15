@@ -101,5 +101,9 @@ void detgate_measured(detgate_t *g, int moving, int64_t now);
 void detgate_skipped(detgate_t *g);
 /* A look at `now` found `n` objects at boxes[i] (x, y, w, h fractions). */
 void detgate_looked(detgate_t *g, const float (*boxes)[4], int n, int64_t now);
+/* The next force_frames pictures are wanted whatever their motion (as a
+ * forced cycle): a vehicle only just seen, whose plate is due from the
+ * look that sees it again, though it may have stopped (a barrier). */
+void detgate_keep(detgate_t *g);
 
 #endif /* DETGATE_H */

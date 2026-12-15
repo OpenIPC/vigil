@@ -167,3 +167,8 @@ void detgate_looked(detgate_t *g, const float (*boxes)[4], int n, int64_t now)
     memcpy(g->box, boxes, sizeof g->box[0] * (size_t)n);
     g->nbox = n;
 }
+
+void detgate_keep(detgate_t *g)
+{
+    if (g->force_left < g->p.force_frames) g->force_left = g->p.force_frames;
+}

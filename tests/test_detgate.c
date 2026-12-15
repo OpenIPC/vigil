@@ -205,6 +205,21 @@ static void test_recognitions_only(void)
     CHECK(detgate_by(&g, t + 100) == DETGATE_BY_ALARMS, "motion ended, a person held: still the alarms");
 }
 
+/* A vehicle only just seen for its plate: the next pictures looked at,
+ * still or not, then the measure again. */
+static void test_keep(void)
+{
+    detgate_t g;
+    detgate_init(&g, NULL);
+    plat_t pl = { .moving = 0 };
+    int64_t t = 1000;
+    run(&g, &pl, 8, &t);
+    CHECK(run(&g, &pl, 4, &t) == 0, "still: skipped");
+    detgate_keep(&g);
+    CHECK(run(&g, &pl, 2, &t) == 2, "kept: the next two looked at");
+    CHECK(run(&g, &pl, 4, &t) == 0, "then skipped again");
+}
+
 /* The origin lost: the measure again, until the next alarm. Quiet for
  * alarm_trust_ms: the measure again too. */
 static void test_alarm_loss(void)
@@ -241,6 +256,7 @@ int main(void)
     test_alarms();
     test_alarm_loss();
     test_recognitions_only();
+    test_keep();
     printf("detgate: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
