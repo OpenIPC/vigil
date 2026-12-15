@@ -761,11 +761,20 @@ static int display_init(int m)
     nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 12 / 8, 4096);
     nvr->plane[1].max_w = md->w;
     nvr->plane[1].max_h = md->h;
+    /* The pools are the first vigild's of a boot (pools_init): a 16-bit
+     * one's GUI pool holds no ARGB8888 plane, so the plane stays ARGB1555
+     * until a reboot rather than no UI. */
     unsigned bpp = g_ui_bpp;
+    size_t px = (size_t)ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16);
+    if (bpp == 32 && ALIGN_CEIL(px * 4, 4096) > fb_pool.blk_size && ALIGN_CEIL(px * 2, 4096) <= fb_pool.blk_size) {
+        fprintf(stderr, "novatek: the GUI pool was laid out for 16 bits (%u bytes): ARGB1555 until a reboot\n",
+                (unsigned)fb_pool.blk_size);
+        bpp = 16;
+    }
     nvr->plane[1].max_bpp = bpp;
     nvr->plane[1].ddr_id = DDR_ID0;
     nvr->plane[1].buf_paddr = fb_pool.start_addr;
-    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * (bpp / 8), 4096);
+    nvr->plane[1].buf_len = ALIGN_CEIL(px * (bpp / 8), 4096);
     if (nvr->plane[1].buf_len > fb_pool.blk_size) {
         fprintf(stderr, "novatek: the GUI plane needs %u bytes, its pool has %u\n", (unsigned)nvr->plane[1].buf_len,
                 (unsigned)fb_pool.blk_size);

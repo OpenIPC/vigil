@@ -109,11 +109,12 @@ either: it would punch holes into those badges and labels.
 
 The setting is read when vigild starts (`hal_display_set_ui_depth`
 before `hal_init`); hal_ui_nvtfb.c draws whichever format the driver
-reports for `/dev/fb1`. The planes' memory is the first vigild's of a boot
-(above): a start that asks for ARGB8888 after a 16-bit one this boot finds
-the plane's buffer (`smem_len`) too small for it and keeps ARGB1555 until
-a reboot, rather than a plane the driver would turn off; from ARGB8888 to
-ARGB1555 takes at the next start. So the UIs say "in force after a
+reports for `/dev/fb1`. The pools and the planes' memory are the first
+vigild's of a boot (above): a start that asks for ARGB8888 after a 16-bit
+one this boot finds the GUI pool (or the plane's buffer, `smem_len`) too
+small for it and keeps ARGB1555 until a reboot, rather than failing or a
+plane the driver would turn off; from ARGB8888 to ARGB1555 takes at the
+next start. So the UIs say "in force after a
 reboot".
 
 On an NT98321 (AHB8008R-LME-NVT, 1080p60 over HDMI and VGA, 10 network
