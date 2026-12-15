@@ -119,8 +119,9 @@ int recdet_ignore_check(const char *value, char *msg, size_t cap);
  * recdet_key_tick: RECDET_KEY_GIVEN_UP, none came in RECDET_KEY_WAIT_MS
  * (the next look with a vehicle due or new waits again); RECDET_KEY_DROP,
  * the one in hand was not read in RECDET_KEY_HOLD_MS (asked for ahead:
- * no ask ahead for RECDET_KEY_SOON_BACKOFF_MS). A keyframe the platform could not read,
- * recdet_key_failed: none asked for RECDET_KEY_RETRY_MS. While any camera
+ * no ask ahead for RECDET_KEY_SOON_BACKOFF_MS). The keyframe taken that
+ * the platform could not read, recdet_key_failed: not counted read, and
+ * none asked for RECDET_KEY_RETRY_MS. While any camera
  * is recdet_key_busy (waiting, one in hand, or read in the last
  * RECDET_KEY_KEEP_MS), the platform's keyframe decoder is kept; else
  * given back. */

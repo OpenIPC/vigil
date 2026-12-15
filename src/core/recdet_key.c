@@ -70,6 +70,10 @@ int recdet_key_tick(recdet_key_t *k, long long now_ms)
 
 void recdet_key_failed(recdet_key_t *k, long long now_ms)
 {
+    /* the one taken to read (recdet_key_take) was not read: neither
+     * counted nor a reason to keep the decoder */
+    if (k->read) --k->read;
+    k->read_ms = 0;
     k->waiting = 0;
     k->held = 0;
     k->next_ms = now_ms + RECDET_KEY_RETRY_MS;

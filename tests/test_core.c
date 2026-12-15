@@ -2988,10 +2988,12 @@ static void test_recdet_key(void)
     CHECK(recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS - 1) && !recdet_key_busy(&k, t + 40 + RECDET_KEY_KEEP_MS),
           "key: the decoder kept %d ms after the last read, then given back", RECDET_KEY_KEEP_MS);
     recdet_key_failed(&k, t + 50);
+    CHECK(k.read == 1 && !recdet_key_busy(&k, t + 50),
+          "key: the one taken not read: not counted, the decoder not kept for it");
     CHECK(recdet_key_look(&k, DUE, t + 50 + RECDET_KEY_RETRY_MS - 1) == RECDET_KEY_NONE &&
               recdet_key_look(&k, DUE, t + 50 + RECDET_KEY_RETRY_MS) == RECDET_KEY_ASK,
           "key: not read (no decoder): asked again %d s on", RECDET_KEY_RETRY_MS / 1000);
-    CHECK(k.asked == 4 && k.came == 2 && k.read == 2 && k.missed == 1 && k.wait_ms / k.came == 170,
+    CHECK(k.asked == 4 && k.came == 2 && k.read == 1 && k.missed == 1 && k.wait_ms / k.came == 170,
           "key: counted: %u asked, %u taken, %u read, %u missed, %llu ms waited", k.asked, k.came, k.read, k.missed,
           k.wait_ms);
 

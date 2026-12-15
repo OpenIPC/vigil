@@ -484,10 +484,11 @@ static void plate_after_look(int ch, const hal_det_result_t *r)
 static void plates_keys(void)
 {
     if (!g_plate_cams && !g_plate_open) return;
-    long long now = now_ms();
     int busy = 0;
     for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
         rch_t *c = &g_ch[ch];
+        /* each camera's own: a read before it took its time */
+        long long now = now_ms();
         pthread_mutex_lock(&g_lock);
         uint8_t *d = NULL;
         if (recdet_key_tick(&c->key, now) == RECDET_KEY_DROP || (c->kdata && !c->key.held)) {
@@ -509,8 +510,10 @@ static void plates_keys(void)
         if (took) {
             hal_det_result_t r;
             vg_au_t au = { codec, d, len, pts, 1, 0 };
+            /* (open, for hal_det_plate_close, whatever came of it: a read
+             * the platform refused may have opened its decoder) */
+            g_plate_open = 1;
             if (hal_det_plate(ch, codec, &si, &au, at, &r) == 0) {
-                g_plate_open = 1;
                 report_plates(ch, &r);
             } else {
                 pthread_mutex_lock(&g_lock);

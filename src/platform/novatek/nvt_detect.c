@@ -1054,8 +1054,9 @@ static int lpr_chan_for(dch_t *d, int pw, int ph)
     return 0;
 }
 
-/* Vehicle `aim` of picture `pic` cropped and read. Under g_look_lock. */
-static void lpr_read_one(dch_t *d, const HD_VIDEO_FRAME *pic, const LprAim *aim, uint64_t pts_us, uint64_t now)
+/* Vehicle `aim` of picture `pic` cropped and read. Under g_look_lock.
+ * -1 when the scaler refused the crop, else 0. */
+static int lpr_read_one(dch_t *d, const HD_VIDEO_FRAME *pic, const LprAim *aim, uint64_t pts_us, uint64_t now)
 {
     long long t0 = now_us();
     int cr = crop_look(pic, aim->roi);
@@ -1071,6 +1072,7 @@ static void lpr_read_one(dch_t *d, const HD_VIDEO_FRAME *pic, const LprAim *aim,
     }
     unsigned took = (unsigned)(now_us() - t0), was = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
     __atomic_store_n(&g_m.plate_us, was ? (was * 7 + took) / 8 : took, __ATOMIC_RELAXED);
+    return cr == -1 ? -1 : 0;
 }
 
 /* What channel d's reads decided, added to *out (fractions of a pw x ph
@@ -1392,17 +1394,20 @@ int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg
     /* the looks track in the main stream's pixels as hal_det_plate_frame
      * said; a keyframe of another size (the camera's encoding changed)
      * starts its reads again */
+    int reads = 0, refused = 0;
     if (lpr_ready() == 0 && lpr_chan_for(d, pw, ph) == 0) {
         LprAim aim;
-        for (int k = 0; k < LPR_KEY_READS && lpr_chan_aim_at(d->lpr, (uint64_t)at_ms, &aim); ++k)
-            lpr_read_one(d, &pic, &aim, key->pts_us, (uint64_t)at_ms);
+        for (int k = 0; k < LPR_KEY_READS && lpr_chan_aim_at(d->lpr, (uint64_t)at_ms, &aim); ++k, ++reads)
+            refused += lpr_read_one(d, &pic, &aim, key->pts_us, (uint64_t)at_ms) < 0;
         lpr_take(d, pw, ph, out);
     }
     long long all = now_us() - t0;
     g_busy_us += (unsigned long long)all;
     out->engine_us = (unsigned)all;
     pthread_mutex_unlock(&g_look_lock);
-    return 0;
+    /* the scaler refused every crop of it: not read, and waited for as
+     * after any failure, not asked again a second on */
+    return reads && refused == reads ? -1 : 0;
 }
 
 void hal_det_plate_close(void)
