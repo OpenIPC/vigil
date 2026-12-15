@@ -8,8 +8,8 @@
  * of a core on the UI against 2.3 % on an NT98332. The positions now come
  * from tables made once per geometry, and the alpha mix is exact in 32
  * bits; the pixels are the same as before (tests/test_core.c compares
- * them with the old arithmetic). The plane is ARGB1555 by default
- * (nvt_ui_scale.h): each pixel is made as it is written, two bytes instead
+ * them with the old arithmetic). In ARGB1555 (display.ui_format,
+ * nvt_ui_scale.h) each pixel is made as it is written, two bytes instead
  * of four. */
 #include <stdlib.h>
 #include <string.h>

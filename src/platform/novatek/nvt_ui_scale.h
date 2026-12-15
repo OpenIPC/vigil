@@ -17,7 +17,7 @@ typedef struct {
     struct nvt_tap { uint16_t i, j, w; } *x, *y;
 } nvt_scale_t;
 
-/* The GUI plane's pixel format. ARGB1555 (the default, hal_novatek.c)
+/* The GUI plane's pixel format. ARGB1555 (display.ui_format, hal_novatek.c)
  * halves what the display reads from the DDR for this plane, ~500 MB/s
  * at 1080p60 in ARGB8888; LCD310 has no 16-bit format with more alpha
  * (RGB565, ARGB1555, RGB888, ARGB8888 and palettes). The value is the

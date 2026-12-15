@@ -163,9 +163,8 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
     }
     F.p = p;
     /* clear: the video plane shows until the UI draws. Only the lines
-     * shown: a plane kept from an earlier vigild in ARGB8888 is twice the
-     * size of the ARGB1555 pool now laid out at its address, and what is
-     * past the plane's lines is the next pool's. */
+     * shown: a buffer kept from an earlier vigild in ARGB8888 is twice
+     * what an ARGB1555 plane uses of it. */
     memset(F.p, 0, (size_t)F.line * F.ph);
     lv_display_t *disp = lv_display_create((int32_t)w, (int32_t)h);
     if (!disp) return NULL;

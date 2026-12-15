@@ -1565,7 +1565,7 @@ For example:
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
                 "decoder_max_width": 2592, "decoder_max_height": 2592,
-                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000 },
+                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000, "ui_depth": 0 },
   "channels": [
     { "camera": 1, "url": "rtsp://192.168.1.10:554/stream=0", "name": "Gate",
       "enabled": true, "host": "192.168.1.10", "running": true, "live": true,
@@ -1677,7 +1677,10 @@ the platform's `max_in_kbps` is the chip's rated incoming bandwidth for
 network cameras, every stream together (0: not known), which the Channels
 page shows their sum against; its `display_modes` are the output's modes
 as `display.output` names them, the ones the screen's Display > Output
-offers (empty without a display), which the web's Output offers too. `audio` is the camera's sound while it
+offers (empty without a display), which the web's Output offers too; its
+`ui_depth` is the on-screen UI plane's bits a pixel in force (32 or 16)
+where `display.ui_format` chooses it (Novatek), 0 where the board has no
+choice and the setting is not offered. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
 does not take, or `cameras[].audio` is `off`.

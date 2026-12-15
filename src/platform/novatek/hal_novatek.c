@@ -416,12 +416,16 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 /* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
  * pools_init lays out at their least (the decoders' multiplier 1, the
  * zero channel's encoder at 1280x720, the user pool without detection and
- * TV output, which take only what is left), and the analog inputs'. */
+ * TV output, which take only what is left), and the analog inputs'. The
+ * GUI pool at 32 bits: a mode is for the next boot, whose
+ * display.ui_format may not be this one's. */
 static uint64_t mode_kb(const hal_run_mode_t *m)
 {
     uint64_t kb = 0;
     for (int i = 0; i < N_POOLS; ++i)
-        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK ? k_pools[i].kb : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
+        kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK || k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL
+                  ? k_pools[i].kb
+                  : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
     nvt_cap_pool_t cp[NVT_CAP_POOLS];
     int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
     for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;
@@ -715,15 +719,18 @@ static void lcd310_outputs(void)
 
 void hal_display_set_ui_depth(int bits) { g_ui_bpp = bits == 16 ? 16 : 32; }
 
-/* The GUI plane's buffer as the display driver has it (/dev/fb1's
- * smem_len), 0 not known. */
-static size_t fb1_len(void)
+/* Does the GUI plane the display driver kept (/dev/fb1: its buffer and
+ * its size, an earlier vigild's mode) hold it at 32 bits? 1 when not
+ * known. */
+static int fb1_holds_32(void)
 {
     struct fb_fix_screeninfo fix;
+    struct fb_var_screeninfo var;
     int fd = open("/dev/fb1", O_RDWR | O_CLOEXEC);
-    size_t n = fd >= 0 && ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0 ? fix.smem_len : 0;
+    int ok = fd >= 0 && ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0 && ioctl(fd, FBIOGET_VSCREENINFO, &var) == 0 &&
+             var.xres && var.yres;
     if (fd >= 0) close(fd);
-    return n;
+    return !ok || (size_t)fix.smem_len >= (size_t)ALIGN_CEIL(var.xres, 16) * ALIGN_CEIL(var.yres, 16) * 4;
 }
 
 static int display_init(int m)
@@ -787,13 +794,11 @@ static int display_init(int m)
         /* the set-up is not redone, so its outputs are not either: a
          * previous vigild's may have left VGA off (see homology above) */
         lcd310_outputs();
-        /* Nor is the GUI plane's buffer: one given for 16 bits (an earlier
-         * vigild's, this boot) holds no ARGB8888 plane, which the driver
-         * would turn off (no UI). It stays ARGB1555 until a reboot. */
-        size_t have = fb1_len();
-        if (bpp == 32 && have && have < nvr->plane[1].buf_len) {
-            fprintf(stderr, "novatek: the GUI plane was set up for 16 bits (%zu bytes): ARGB1555 until a reboot\n",
-                    have);
+        /* Nor is the GUI plane's buffer, at the earlier vigild's mode: one
+         * given for 16 bits holds no ARGB8888 plane, which the driver would
+         * turn off (no UI). It stays ARGB1555 until a reboot. */
+        if (bpp == 32 && !fb1_holds_32()) {
+            fprintf(stderr, "novatek: the GUI plane was set up for 16 bits: ARGB1555 until a reboot\n");
             bpp = 16;
         }
     }

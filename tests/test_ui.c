@@ -8516,6 +8516,7 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(!strcmp(c.display.ui_format, "argb8888") && !find(ufn, 0),
           "back to ARGB8888, the one in force: no note (%s)", c.display.ui_format);
+    run(VG_DURATION_TOAST);                     /* its toast gone before the page's picture */
 
     /* The picture, the margins and the volume: in force and saved as
      * they change, without Save. */
