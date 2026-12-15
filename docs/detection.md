@@ -180,10 +180,13 @@ something moves, for each camera, in this order:
 
 1. **The camera's own alarms:** its motion, or a person, vehicle, ... it
    recognised itself (NETIP alarms, Dahua events, Hikvision's alert stream,
-   ONVIF events). They count once the camera has sent one, and while its
-   last one is at most 10 minutes old; when its event connection is lost
+   ONVIF events). They count once the camera has sent a motion alarm, and
+   while its last one is at most 10 minutes old (a camera that sends only
+   what it recognised, a person, a line crossed, a plate, says nothing of
+   what it does not look for: the measure decides for it, and its
+   recognitions are looked at too); when its event connection is lost
    (it reconnects, the subscription goes) they count again only from its
-   next alarm. While it reports, and 3 s after (an XM camera's motion
+   next motion alarm. While it reports, and 3 s after (an XM camera's motion
    alarm is a pulse: its stop comes a fraction of a second after its
    start), its pictures are looked at; otherwise they are skipped before
    anything is asked of the platform.
@@ -194,9 +197,10 @@ something moves, for each camera, in this order:
    microseconds of the CPU, see [novatek.md](platforms/novatek.md)), a
    block of its map that moves much of the time (a clock in the picture,
    a blinking light) learned as the scene's and not counted
-   (`src/platform/motion/mblock.h`); elsewhere the CPU
+   (`src/platform/motion/mblock.h`); where the DEI is not there (no
+   module, no room, a failure), the CPU against a learned background
    (`src/platform/motion/mgate.h`), where that costs under a third of a
-   look. A still picture is skipped.
+   look. A still picture is skipped. Other platforms have no measure yet.
 3. **Neither:** every picture is looked at.
 
 Whatever says so:

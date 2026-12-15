@@ -109,7 +109,8 @@ typedef struct {
      * be asked for ahead); 0 neither */
     int           want_key;
     /* HAL_DET_MOTION_MEASURE / _GATE: whether the picture moved against
-     * the channel's last one measured: -1 not measured (no measure here,
+     * what the platform keeps of the channel's recent pictures (its last
+     * one measured, or a learned background): -1 not measured (no measure here,
      * or it failed), 0 still, 1 moved; and how many of the measure's
      * blocks moved */
     int           motion, motion_blocks;
@@ -120,9 +121,9 @@ typedef struct {
 enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
 
 /* What a look does about motion (docs/detection.md, "The motion gate"):
- * nothing; measure the picture's motion against the channel's last
- * picture measured (a hardware block, or the CPU where that costs less
- * than a look) and look anyway; measure it and look only if it moved. */
+ * nothing; measure the picture's motion against what the platform keeps
+ * of the channel's recent pictures (a hardware block, or the CPU where
+ * that costs less than a look) and look anyway; measure it and look only if it moved. */
 enum { HAL_DET_MOTION_OFF = 0, HAL_DET_MOTION_MEASURE, HAL_DET_MOTION_GATE };
 
 /* Look at channel `ch`'s latest picture for `kinds` (HAL_DET_*), keeping

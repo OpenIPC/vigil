@@ -4,6 +4,8 @@
 
 #include <string.h>
 
+#include "channel.h"
+
 void detgate_defaults(detgate_params_t *p)
 {
     memset(p, 0, sizeof *p);
@@ -24,6 +26,12 @@ void detgate_defaults(detgate_params_t *p)
      * again until its next report: its alarms may have been switched off */
     p->alarm_trust_ms = 10 * 60 * 1000;
     p->act_iou = 0.5f;
+    /* its motion alarms say when nothing moves; a camera that sends only
+     * what it recognised (a person, a line crossed, a plate) says nothing
+     * of a car it does not look for: on an NT98332 two XM plate cameras
+     * sent CarPlate pushes, and would have kept their pictures from the
+     * recorder's looks between them */
+    p->prove_bits = CH_EV_MOTION;
 }
 
 void detgate_init(detgate_t *g, const detgate_params_t *p)
@@ -37,11 +45,13 @@ void detgate_init(detgate_t *g, const detgate_params_t *p)
 
 void detgate_alarm(detgate_t *g, unsigned bits, int64_t now)
 {
-    if (g->alarm_bits && !bits) g->alarm_end_ms = now;
+    const unsigned prove = g->p.prove_bits, was = g->alarm_bits;
+    if (was && !bits) g->alarm_end_ms = now;
     g->alarm_bits = bits;
-    /* only a start proves the camera sends them: the end a lost origin
-     * reports for it does not */
-    if (bits || g->alarm_last_ms) g->alarm_last_ms = now;
+    /* only a motion alarm's start proves the camera sends them (the end a
+     * lost origin reports for it does not); once proven, its ends count
+     * as reports too */
+    if ((bits & prove & ~was) || (g->alarm_last_ms && ((bits ^ was) & prove))) g->alarm_last_ms = now;
 }
 
 void detgate_alarm_lost(detgate_t *g)
@@ -53,7 +63,7 @@ void detgate_alarm_lost(detgate_t *g)
 
 static int trusted(const detgate_t *g, int64_t now)
 {
-    return g->alarm_last_ms && (g->alarm_bits || now - g->alarm_last_ms < g->p.alarm_trust_ms);
+    return g->alarm_last_ms && ((g->alarm_bits & g->p.prove_bits) || now - g->alarm_last_ms < g->p.alarm_trust_ms);
 }
 
 int detgate_by(const detgate_t *g, int64_t now)
@@ -68,8 +78,9 @@ int detgate_want(detgate_t *g, int64_t now, int *measure)
     if (!g->measure && g->measure_retry_ms && now >= g->measure_retry_ms) g->measure = -1;
     if (!g->force_left && (!g->last_look_ms || now - g->last_look_ms >= g->p.force_ms))
         g->force_left = g->p.force_frames;
+    const int alarm = g->alarm_bits || (g->alarm_end_ms && now - g->alarm_end_ms < g->p.alarm_tail_ms);
     if (trusted(g, now)) {
-        if (g->alarm_bits || (g->alarm_end_ms && now - g->alarm_end_ms < g->p.alarm_tail_ms)) {
+        if (alarm) {
             g->why = DETGATE_WHY_ALARM;
             return DETGATE_LOOK;
         }
@@ -86,6 +97,12 @@ int detgate_want(detgate_t *g, int64_t now, int *measure)
     /* measured even when looked at anyway: the platform's reference is
      * then this camera's latest picture, not one from seconds ago */
     *measure = 1;
+    if (alarm) {
+        /* something it recognised, from a camera not trusted to say when
+         * nothing moves */
+        g->why = DETGATE_WHY_ALARM;
+        return DETGATE_LOOK;
+    }
     if (g->force_left > 0) {
         g->why = DETGATE_WHY_FORCED;
         return DETGATE_LOOK;

@@ -4,12 +4,15 @@
  * shared engine, and most of the time nothing moves in front of a camera.
  *
  * What says something moves, per camera, in this order:
- *   1. the camera's own alarms (motion, or a person, vehicle, ... it
- *      recognised: cam_events.h), once it has proven it sends them: a
- *      report from it within alarm_trust_ms, its event origin not lost
- *      since. While it reports, and alarm_tail_ms after (an alarm may
- *      be a pulse, its end right after its start), its pictures are
- *      looked at; else skipped;
+ *   1. the camera's own alarms, once it has proven it sends its motion
+ *      alarms (prove_bits): a motion report from it within
+ *      alarm_trust_ms, its event origin not lost since. While any of its
+ *      alarms is held (motion, or a person, vehicle, ... it recognised:
+ *      cam_events.h), and alarm_tail_ms after (an alarm may be a pulse,
+ *      its end right after its start), its pictures are looked at; else
+ *      skipped. A camera that sends only its recognitions (people, a
+ *      line crossed, plates) is not trusted to say when nothing moves:
+ *      the measure decides, and its recognitions are looked at too;
  *   2. otherwise the platform's motion measure on the picture itself
  *      (hal_det_look's HAL_DET_MOTION_GATE: a hardware block, or the CPU
  *      where that costs less than the look): a still picture is skipped;
@@ -35,6 +38,7 @@ typedef struct {
     int   alarm_tail_ms;            /* looks go on this long after the camera's alarm ends (3000) */
     int   alarm_trust_ms;           /* its alarms count while its last report is this recent (600000) */
     float act_iou;                  /* a find overlapping none of the last look's finds this much is activity (0.5) */
+    unsigned prove_bits;            /* the alarms (CH_EV_*) that prove the camera reports what moves (CH_EV_MOTION) */
 } detgate_params_t;
 
 void detgate_defaults(detgate_params_t *p);

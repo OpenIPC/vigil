@@ -380,7 +380,9 @@ typedef struct {
 #define DM_IOC_RUN    _IOWR('D', 1, dm_req_t)
 #define DM_IOC_FORGET _IOW('D', 2, uint32_t)
 
-static int g_dm_fd = -2;            /* /dev/dei_motion: -2 not tried, -1 none */
+static int g_dm_fd = -1;            /* /dev/dei_motion, -1 not open */
+static long long g_dm_open_ms;      /* its open last tried (ms): again a minute on, the module loaded since */
+static int g_dm_said;               /* its absence said */
 
 /* ---- the detection decoders ---- */
 
@@ -1502,7 +1504,9 @@ static UINTPTR dm_block(unsigned long long bytes, HD_COMMON_MEM_VB_BLK *blk)
 {
     unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
     *blk = HD_COMMON_MEM_VB_INVALID_BLK;
-    if (shared_bytes() + g_chan_used + bytes > room) return 0;
+    /* within what the channels may take: the plates' keyframe decoder's
+     * room held back as hal_det_open holds it */
+    if (shared_bytes() + pd_held_back() + g_chan_used + bytes > room) return 0;
     *blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)bytes, DDR_ID0);
     if (*blk == HD_COMMON_MEM_VB_INVALID_BLK) return 0;
     UINTPTR pa = hd_common_mem_blk2pa(*blk);
@@ -1551,15 +1555,16 @@ static int dm_bufs(dch_t *d, unsigned stride)
  * Under g_look_lock. */
 static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
 {
-    if (g_dm_fd == -2) {
+    long long now = now_us() / 1000;
+    if (g_dm_fd < 0 && (!g_dm_open_ms || now - g_dm_open_ms >= 60000)) {
+        g_dm_open_ms = now;
         g_dm_fd = open("/dev/dei_motion", O_RDWR | O_CLOEXEC);
-        if (g_dm_fd < 0)
-            fprintf(stderr, "novatek: motion: no /dev/dei_motion (open_dei_motion.ko): the CPU measures it\n");
-        else
+        if (g_dm_fd >= 0)
             fprintf(stderr, "novatek: motion: the DEI engine measures it\n");
+        else if (!g_dm_said++)
+            fprintf(stderr, "novatek: motion: no /dev/dei_motion (open_dei_motion.ko): the CPU measures it\n");
     }
     if (g_dm_fd < 0 || ch >= DM_SLOTS) return -1;
-    long long now = now_us() / 1000;
     if (d->dm_retry_ms && now < d->dm_retry_ms) return -1;
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
     if (dm_bufs(d, stride) < 0) {
@@ -1798,6 +1803,10 @@ void nvt_det_shutdown(void)
     g_dm_dst_bytes = 0;
     pthread_mutex_unlock(&g_dlock);
     pthread_mutex_lock(&g_look_lock);
+    /* (the measure's, under g_look_lock: the channels forgot their slots above) */
+    if (g_dm_fd >= 0) close(g_dm_fd);
+    g_dm_fd = -1;
+    g_dm_open_ms = 0;
     nvt_face_shutdown();
     if (g_proc_open) {
         hd_videoproc_close(g_proc);

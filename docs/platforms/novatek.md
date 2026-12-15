@@ -514,8 +514,10 @@ after a day, had no 256 KiB in one piece for the module to take. One
 moved block is motion, but for a block that moves in more than 15 % of a
 camera's pictures over about a minute (a clock in the picture, a blinking
 light), which no longer counts (`src/platform/motion/mblock.h`). When the
-DEI fails a camera (no room, no module), the CPU measures it for a
-minute, then the DEI is tried again. Measured on an NT98332
+DEI fails a camera (no room, a failed run), the CPU measures it for a
+minute, then the DEI is tried again; without the module, its device is
+looked for again every minute. A camera past the module's 64 slots is
+always the CPU's. Measured on an NT98332
 (NBD80N36RA-KL-V3), with the forced cycles then of 5 pictures every 1.5 s:
 
 - 0.65-0.75 ms of the engine a picture, 0.8 ms from vigil's call to its

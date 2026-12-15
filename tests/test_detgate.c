@@ -176,6 +176,35 @@ static void test_alarms(void)
     detgate_alarm(&g, 0, t);
 }
 
+/* A camera that sends only what it recognised (a person, a plate) is not
+ * trusted to say nothing moves: the measure decides, and its alarms are
+ * looked at while held and for the tail. */
+static void test_recognitions_only(void)
+{
+    detgate_t g;
+    detgate_init(&g, NULL);
+    plat_t pl = { .moving = 0 };
+    int64_t t = 1000;
+    run(&g, &pl, 8, &t);
+    detgate_alarm(&g, CH_EV_HUMAN, t);
+    CHECK(detgate_by(&g, t) == DETGATE_BY_MOTION, "a person alone: still the measure");
+    int m0 = pl.measures;
+    CHECK(run(&g, &pl, 8, &t) == 8, "while the camera's person is held: looked at");
+    CHECK(pl.measures - m0 == 8, "and measured, its reference kept fresh (%d)", pl.measures - m0);
+    detgate_alarm(&g, 0, t);
+    CHECK(detgate_by(&g, t) == DETGATE_BY_MOTION, "its end proves nothing either");
+    CHECK(run(&g, &pl, 12, &t) == 12, "the tail looked at");
+    int quiet = run(&g, &pl, 120, &t);
+    CHECK(quiet >= 16 && quiet <= 22, "then the measure: the forced cycles only (%d of 120)", quiet);
+    pl.moving = 1;
+    CHECK(run(&g, &pl, 8, &t) == 8, "a car it does not report, moving: looked at");
+    /* a motion alarm then proves it */
+    detgate_alarm(&g, CH_EV_MOTION | CH_EV_HUMAN, t);
+    CHECK(detgate_by(&g, t) == DETGATE_BY_ALARMS, "motion: the alarms decide");
+    detgate_alarm(&g, CH_EV_HUMAN, t + 100);
+    CHECK(detgate_by(&g, t + 100) == DETGATE_BY_ALARMS, "motion ended, a person held: still the alarms");
+}
+
 /* The origin lost: the measure again, until the next alarm. Quiet for
  * alarm_trust_ms: the measure again too. */
 static void test_alarm_loss(void)
@@ -211,6 +240,7 @@ int main(void)
     test_activity();
     test_alarms();
     test_alarm_loss();
+    test_recognitions_only();
     printf("detgate: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
