@@ -9,7 +9,8 @@
  * the decoder fed the camera's access units (hd_videodec_send_list), the
  * scaler writing the picture into the tile's rectangle of the video plane
  * (plane 0, YUV 4:2:0), the display showing that window. The UI is the
- * GUI plane above it (plane 1, /dev/fb1, ARGB1555, NVT_UI_BPP; hal_ui_nvtfb.c).
+ * GUI plane above it (plane 1, /dev/fb1, ARGB8888 or ARGB1555 by
+ * display.ui_format, hal_display_set_ui_depth; hal_ui_nvtfb.c).
  *
  * HDAL itself: the open libhdal (OpenIPC/opennovatek, libraries/hdal),
  * built for the board's family, or the NT9832x SDK's on NA51068; the same
@@ -52,6 +53,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <linux/fb.h>
 
 #include "hdal.h"
 
@@ -378,7 +380,7 @@ static const struct {
 #endif
     { HD_COMMON_MEM_DEC_TILE_POOL, 3312 },
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
-    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 * NVT_UI_BPP / 32 },     /* the GUI plane: 1920x1088 */
+    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },     /* the GUI plane: 1920x1088 at 32 bits (pool_bytes: g_ui_bpp) */
     { HD_COMMON_MEM_OSG_POOL, 4096 },
     { HD_COMMON_MEM_ENC_REF_POOL, ENC_REF_720P_KB },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
@@ -391,6 +393,9 @@ static const struct {
  * pools are not made smaller for a stream that may never run. */
 #define ENC_REF_1080P_KB 28800u
 static unsigned g_user_kb = 32768;   /* the user pool: k_pools' and the detection's (pools_init) */
+/* The GUI plane's bits a pixel asked for (hal_display_set_ui_depth, before
+ * hal_init): 32, ARGB8888, or 16, ARGB1555. In force: g_caps.ui_depth. */
+static unsigned g_ui_bpp = 32;
 static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what ENC_REF_POOL was laid out for */
 
 /* Pool i's block at the decoders' multiplier `scale` and the encoder's
@@ -398,9 +403,10 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL ? enc_kb
-                                                 : t == HD_COMMON_MEM_USER_BLK ? g_user_kb
-                                                                                : k_pools[i].kb) << 10;
+    unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
+                                                 : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
+                                                 : t == HD_COMMON_MEM_DISP0_FB_POOL ? k_pools[i].kb * g_ui_bpp / 32
+                                                                                  : k_pools[i].kb) << 10;
     if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
@@ -641,10 +647,10 @@ static long long now_ms(void)
 }
 
 /* The display at mode m: plane 0 the video (YUV 4:2:0), plane 1 the GUI
- * (ARGB1555 or ARGB8888, NVT_UI_BPP; /dev/fb1), both the mode's size. Once a process: the planes'
- * memory can only be given before the frame buffers exist; where the
- * display driver made them at load, its set-up is kept (and its size
- * read back by the caller). */
+ * (ARGB8888 or ARGB1555, g_ui_bpp; /dev/fb1), both the mode's size. Once a
+ * process: the planes' memory can only be given before the frame buffers
+ * exist; where the display driver made them at load, its set-up is kept
+ * (and its size read back by the caller). */
 /* Under g_lock, or before any thread: the plane's size and the margins'
  * rectangle copied for nvt_ui_point. */
 /* Under the lock: where on the desktop the UI shows, the margins' inner
@@ -707,6 +713,19 @@ static void lcd310_outputs(void)
     if (fd >= 0) close(fd);
 }
 
+void hal_display_set_ui_depth(int bits) { g_ui_bpp = bits == 16 ? 16 : 32; }
+
+/* The GUI plane's buffer as the display driver has it (/dev/fb1's
+ * smem_len), 0 not known. */
+static size_t fb1_len(void)
+{
+    struct fb_fix_screeninfo fix;
+    int fd = open("/dev/fb1", O_RDWR | O_CLOEXEC);
+    size_t n = fd >= 0 && ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0 ? fix.smem_len : 0;
+    if (fd >= 0) close(fd);
+    return n;
+}
+
 static int display_init(int m)
 {
     HD_PATH_ID ctrl;
@@ -742,10 +761,11 @@ static int display_init(int m)
     nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 12 / 8, 4096);
     nvr->plane[1].max_w = md->w;
     nvr->plane[1].max_h = md->h;
-    nvr->plane[1].max_bpp = NVT_UI_BPP;
+    unsigned bpp = g_ui_bpp;
+    nvr->plane[1].max_bpp = bpp;
     nvr->plane[1].ddr_id = DDR_ID0;
     nvr->plane[1].buf_paddr = fb_pool.start_addr;
-    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * (NVT_UI_BPP / 8), 4096);
+    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * (bpp / 8), 4096);
     if (nvr->plane[1].buf_len > fb_pool.blk_size) {
         fprintf(stderr, "novatek: the GUI plane needs %u bytes, its pool has %u\n", (unsigned)nvr->plane[1].buf_len,
                 (unsigned)fb_pool.blk_size);
@@ -758,11 +778,21 @@ static int display_init(int m)
         /* the set-up is not redone, so its outputs are not either: a
          * previous vigild's may have left VGA off (see homology above) */
         lcd310_outputs();
+        /* Nor is the GUI plane's buffer: one given for 16 bits (an earlier
+         * vigild's, this boot) holds no ARGB8888 plane, which the driver
+         * would turn off (no UI). It stays ARGB1555 until a reboot. */
+        size_t have = fb1_len();
+        if (bpp == 32 && have && have < nvr->plane[1].buf_len) {
+            fprintf(stderr, "novatek: the GUI plane was set up for 16 bits (%zu bytes): ARGB1555 until a reboot\n",
+                    have);
+            bpp = 16;
+        }
     }
+    g_caps.ui_depth = (int)bpp;
     for (int i = 0; i < 2; ++i) {
-        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0   ? HD_VIDEO_PXLFMT_YUV420
-                                       : NVT_UI_BPP == 16 ? HD_VIDEO_PXLFMT_ARGB1555
-                                                          : HD_VIDEO_PXLFMT_ARGB8888 };
+        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0     ? HD_VIDEO_PXLFMT_YUV420
+                                       : bpp == 16 ? HD_VIDEO_PXLFMT_ARGB1555
+                                                   : HD_VIDEO_PXLFMT_ARGB8888 };
         HD_FB_ENABLE e = { .fb_id = i, .enable = 1 };
         if ((r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &f)) != HD_OK ||
             (r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_ENABLE, &e)) != HD_OK) {

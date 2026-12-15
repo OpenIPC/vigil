@@ -834,9 +834,9 @@ the video, and
 paints the rest of each tile as a "hole" so the video plane underneath
 shows through: a colour key on HiSilicon hifb and SigmaStar's GOP, full
 transparency on Rockchip's alpha-blended plane, and on Novatek alpha 0 in
-an ARGB1555 plane (16 bits a pixel to halve the display's DDR reads; LVGL
-draws ARGB8888 and the platform's scale converts,
-[novatek.md](platforms/novatek.md#the-ui-plane-at-16-bits-a-pixel)). The screens, the
+an ARGB8888 plane, or ARGB1555 with `display.ui_format` (16 bits a pixel,
+half the display's DDR reads; LVGL draws ARGB8888 and the platform's scale
+converts, [novatek.md](platforms/novatek.md#the-ui-plane-at-16-bits-a-pixel)). The screens, the
 schema-driven settings pages, mouse and keyboard input and the UI tests are described in
 [ui.md](ui.md).
 

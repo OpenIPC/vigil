@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hal_ui_nvtfb.c — the UI layer on Novatek: LVGL drawing into the display's
- * GUI plane, /dev/fb1 (plane 1, ARGB1555 by default, ARGB8888 with
- * NVT_UI_BPP 32; hal_novatek.c's display_init), above the video plane.
+ * GUI plane, /dev/fb1 (plane 1, ARGB8888 or ARGB1555 by display.ui_format;
+ * hal_novatek.c's display_init), above the video plane.
  * LVGL draws ARGB8888 either way; the scale into the plane makes the
  * plane's pixels (nvt_ui_scale.h). A tile is a hole: pixels of alpha 0, through
  * which the video plane shows. The plane is the screen's size and shown as
@@ -101,11 +101,13 @@ void nvt_ui_redraw(void)
 struct nvt_alpha1555 { int alpha0, alpha1; };
 
 /* The plane's format from the driver's screen info: ARGB1555 or ARGB8888
- * (1: not one vigil draws). */
+ * (-1: not one vigil draws). display_init set one of them; at 16 bits
+ * only RGB565 (6 bits of green) is another, so the alpha's length is not
+ * asked of a driver that may not fill it in. */
 static int plane_fmt(const struct fb_var_screeninfo *v, nvt_px_t *fmt)
 {
     if (v->bits_per_pixel == 32 && (!v->transp.length || v->transp.length == 8)) *fmt = NVT_PX_ARGB8888;
-    else if (v->bits_per_pixel == 16 && v->transp.length == 1 && v->green.length == 5) *fmt = NVT_PX_ARGB1555;
+    else if (v->bits_per_pixel == 16 && v->green.length == 5) *fmt = NVT_PX_ARGB1555;
     else return -1;
     return 0;
 }

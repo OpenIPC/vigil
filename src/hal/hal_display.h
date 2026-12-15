@@ -123,4 +123,10 @@ int  hal_display_set_picture(const vg_picture_t *p);
 enum { HAL_TV_OFF = 0, HAL_TV_PAL, HAL_TV_NTSC };
 int  hal_display_set_tv(int standard, unsigned margin_pct);
 
+/* The UI plane's bits a pixel, 32 (ARGB8888) or 16 (ARGB1555), for the
+ * next hal_init: where the board has the choice (hal_caps()->ui_depth
+ * then says what is in force, which may stay 16 until a reboot); a no-op
+ * elsewhere. Before hal_init. */
+void hal_display_set_ui_depth(int bits);
+
 #endif /* HAL_DISPLAY_H */

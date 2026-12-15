@@ -573,6 +573,7 @@ static void test_output_adj_config(void)
     CHECK(!c.display.margin_top && !c.display.margin_bottom && !c.display.margin_left && !c.display.margin_right &&
           !strcmp(c.display.picture, "standard") && c.display.hdmi_volume == 80 && !c.display.hdmi_mute,
           "defaults: no margins, standard, volume 80, not muted");
+    CHECK(!strcmp(c.display.ui_format, "argb8888"), "default UI plane: argb8888 (%s)", c.display.ui_format);
     char dir[] = "/tmp/vigil-adj-XXXXXX", path[128];
     if (!mkdtemp(dir)) return;
     snprintf(path, sizeof path, "%s/vigil.yaml", dir);
@@ -591,6 +592,13 @@ static void test_output_adj_config(void)
     memset(&e, 0, sizeof e);
     write_file(path, "version: 1\ndisplay:\n  hdmi_volume: 101\n");
     CHECK(config_load_file(path, &c, &e) < 0, "volume 101: refused");
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\ndisplay:\n  ui_format: argb1555\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && !strcmp(c.display.ui_format, "argb1555"), "ui_format argb1555: %s",
+          e.n ? e.e[0].msg : c.display.ui_format);
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\ndisplay:\n  ui_format: argb4444\n");
+    CHECK(config_load_file(path, &c, &e) < 0 && e.n && strstr(e.e[0].path, "ui_format"), "ui_format argb4444: refused");
     unlink(path);
     rmdir(dir);
 }

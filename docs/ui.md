@@ -1012,6 +1012,14 @@ with one mode says so. **UI size** under it (`display.ui_scale`: 100, 90,
 80 or 70 %, default 80) makes the menus, panels, buttons and text smaller
 in that canvas, leaving more of the screen to the video ([UI size](#ui-size));
 it is saved and in force at once, the page coming back at the new size.
+**UI colours** below it, only where the board has the choice
+(`ui_model_t.ui_depth`, `hal_caps()->ui_depth`: Novatek), sets
+`display.ui_format`: ARGB8888 (32 bits, the default) or ARGB1555 (16 bits:
+half the display's memory reads for the UI and 4 MB of video memory, with
+an on/off alpha, harder text edges and dithered colours;
+[novatek.md](platforms/novatek.md#the-ui-plane-at-16-bits-a-pixel)). It is
+saved at once and in force after a reboot; *In force after a reboot.*
+stays under it while the saved one is not the one in use.
 Below them, where the board has them
 (`ui_model_t.out_adj_caps`, from `hal_caps()`; hidden otherwise), three
 controls that act at once, without Save, and are saved as they change:

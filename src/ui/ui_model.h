@@ -1746,6 +1746,9 @@ typedef struct ui_model {
     /* The TV output (UI_OUT_TV): display.tv_standard ("off", "pal",
      * "ntsc") and tv_margin (% of its picture) in force now. */
     int  (*out_tv)(const char *standard, int margin);
+    /* The UI plane's bits a pixel in force where display.ui_format
+     * chooses it (32 or 16); 0 or NULL: the board has no choice. */
+    int  (*ui_depth)(void);
 
     /* The cameras' sound on the HDMI output: play channel `ch` (0-based),
      * -1 none; one at a time, never mixed. NULL: the board plays none. */

@@ -125,7 +125,7 @@ static int g_fail, g_checks;
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .dec_max_w = 1920,
                                    .dec_max_h = 1080, .max_channels = 4, .max_in_kbps = 64000,
                                    .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1,
-                                   .tv_out = 1 };
+                                   .tv_out = 1, .ui_depth = 32 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 /* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
 static int g_buzzer = -1, g_buzzer_calls;
@@ -8499,11 +8499,29 @@ static void test_display_pages(void)
     config_get(&c);
     CHECK(g_mode.w == 1280 && !strcmp(c.display.output, "1280x720@60"), "back to 1280x720, kept");
 
+    /* The UI's colours (display.ui_format, where the board has the
+     * choice: this one's 32 bits in force): saved at once, in force after
+     * a reboot, said under it while the saved one is not in use. */
+    lv_obj_t *uf = nth_of(&lv_dropdown_class, 2);
+    const char *ufn = "In force after a reboot.";
+    CHECK(find("UI colours", 0) && uf && lv_dropdown_get_selected(uf) == 0 && !find(ufn, 0),
+          "Output: UI colours, ARGB8888 in force, no note");
+    if (uf) dd_pick(uf, 1);
+    run(10);
+    config_get(&c);
+    CHECK(!strcmp(c.display.ui_format, "argb1555") && find(ufn, 0),
+          "ARGB1555: saved at once (%s), in force after a reboot", c.display.ui_format);
+    if (uf) dd_pick(uf, 0);
+    run(10);
+    config_get(&c);
+    CHECK(!strcmp(c.display.ui_format, "argb8888") && !find(ufn, 0),
+          "back to ARGB8888, the one in force: no note (%s)", c.display.ui_format);
+
     /* The picture, the margins and the volume: in force and saved as
      * they change, without Save. */
     CHECK(find("Picture", 0) && find("Margins (overscan)", 0) && find("Volume", 0),
           "Output: picture, margins, volume");
-    dd_pick(nth_of(&lv_dropdown_class, 2), 1);          /* Bright (after the resolution and UI size) */
+    dd_pick(nth_of(&lv_dropdown_class, 3), 1);          /* Bright (after the resolution, UI size and colours) */
     config_get(&c);
     CHECK(!strcmp(c.display.picture, "bright") && g_picture.contrast == 60 && g_picture.luma == 50,
           "Bright: in force and saved (%s, contrast %u)", c.display.picture, g_picture.contrast);
@@ -8550,7 +8568,7 @@ static void test_display_pages(void)
     run(50);
     config_get(&c);
     CHECK(overscan_none(&g_margins) && !c.display.margin_top && !c.display.margin_right, "No margins: all 0");
-    dd_pick(nth_of(&lv_dropdown_class, 2), 0);          /* back to Standard */
+    dd_pick(nth_of(&lv_dropdown_class, 3), 0);          /* back to Standard */
     config_get(&c);
     CHECK(!strcmp(c.display.picture, "standard") && g_picture.contrast == 50, "Standard again");
 

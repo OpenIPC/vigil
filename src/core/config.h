@@ -359,6 +359,8 @@ typedef struct {
 typedef struct {
     char output[16];                /* "1920x1080@60" or "auto" (config_output_mode) */
     int  ui_scale;                  /* the on-screen UI's size, %: 100, 90, 80, 70 (ui_scale.h) */
+    char ui_format[10];             /* the UI plane where the board has the choice (hal_caps_t.ui_depth):
+                                     * "argb8888" | "argb1555"; read at start */
     char video_aspect[8];           /* "fit" | "stretch" | "fill" */
     char clock_position[16];        /* "off" | "top-left" | "top-center" | ... | "bottom-right" */
     char clock_size[8];             /* "small" | "medium" | "large" | "xlarge" */

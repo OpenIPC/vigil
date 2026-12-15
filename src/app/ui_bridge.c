@@ -718,6 +718,8 @@ static unsigned out_adj_caps(void)
            (c->audio_out ? UI_OUT_AUDIO : 0u) | (c->tv_out ? UI_OUT_TV : 0u);
 }
 
+static int ui_depth(void) { return hal_caps()->ui_depth; }
+
 static unsigned pct(int v) { return v < 0 ? 0u : v > OVERSCAN_MAX_PCT ? OVERSCAN_MAX_PCT : (unsigned)v; }
 
 static int out_margins(int top, int bottom, int left, int right)
@@ -1161,6 +1163,7 @@ int ui_bridge_init(ui_model_t *m)
     m->models = ui_models_model();
     m->camset = ui_camset_model();
     m->out_adj_caps = out_adj_caps;
+    m->ui_depth = ui_depth;
     m->out_margins = out_margins;
     m->out_picture = out_picture;
     m->out_volume = out_volume;

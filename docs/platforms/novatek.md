@@ -8,7 +8,7 @@
 | HDAL | the open libhdal built with `CHIPARCH=na51068` ([OpenIPC/opennovatek](https://github.com/OpenIPC/opennovatek), `libraries/hdal`), on the open kernel modules; or the NT9832x SDK's static `libhdal.a` (+ `libvos.a`) | the open libhdal (`CHIPARCH=na51103`), on the open kernel modules |
 | On OpenIPC firmware | the `opennovatek` package (modules in `/lib/modules/<kernel>/novatek`, `load_novatek`, `libhdal.so.0`; the headers in staging `usr/include/hdal`): `nt98321_lite`, `nt98323_lite` | the same: `nt98331_lite`, `nt98332_lite`, and `nt98332-a64_lite` (AArch64 kernel and userspace) |
 | C library | musl | musl |
-| UI format | ARGB1555, 1-bit per-pixel alpha (LVGL draws ARGB8888) | ARGB1555, 1-bit per-pixel alpha (LVGL draws ARGB8888) |
+| UI format | ARGB8888, per-pixel alpha; or ARGB1555, 1-bit alpha (`display.ui_format`) | ARGB8888, per-pixel alpha; or ARGB1555, 1-bit alpha (`display.ui_format`) |
 | Status | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98321` machine, OpenIPC's `nt98321_lite` with the open kernel modules and the open libhdal: the display, decoding, snapshots, the Console, the analog inputs' live view) and on an NT98321 board (AHB8008R-LME-NVT: the analog inputs, each at its own camera's format) | **experimental**: run in emulation ([qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `nt98332` machine, AArch32, the open kernel modules) and on an NT98332 board (NBD80N36RA-KL-V3, `nt98332-a64_lite`: the display, decoding, the zero channel's stream) |
 
 As many channels as the recorder has (NA51103: all of them; NA51068: 32,
@@ -22,7 +22,7 @@ scaler writes the picture into the tile's rectangle of the display's video
 plane (plane 0, YUV 4:2:0), fitted at the camera's display aspect ratio,
 stretched over it, or covering it (`display.video_aspect`); the display
 shows that window. The UI is the GUI plane above it (plane 1, `/dev/fb1`,
-ARGB1555, [below](#the-ui-plane-at-16-bits-a-pixel)): tiles are pixels of
+ARGB8888, or ARGB1555 [below](#the-ui-plane-at-16-bits-a-pixel)): tiles are pixels of
 alpha 0. Where no picture is, the video plane is painted black.
 
 At start vigild does what a board's own application does first: it lays
@@ -81,10 +81,12 @@ video plane. Where the DDR is busy LCD310's line buffer runs dry and the
 screen tears or VGA monitors lose sync: on an NT98332 at low DDR priority
 with the CPU copying memory, 394 to 621 of 3000 10 ms windows had an
 underrun with the plane in ARGB8888 and none with it at 16 bits a pixel.
-So the plane is ARGB1555 (`NVT_UI_BPP` 16, `nvt_hal.h`): half the
-reads, half its pool (`DISP0_FB_POOL` 4080 KiB: 4 MiB more of the HDAL
-memory for what is laid out from what is left, detection and the TV
-output), half the bytes a flush writes. LCD310 reads RGB565,
+So the plane can be ARGB1555 (`display.ui_format: argb1555`; the
+default `argb8888`; Display, Output, *UI colours* on the screen and in the
+web interface, shown only on Novatek, where `hal_caps()->ui_depth` says
+what is in force): half the reads, half its pool (`DISP0_FB_POOL` 4080
+KiB: 4 MiB more of the HDAL memory for what is laid out from what is left,
+detection and the TV output), half the bytes a flush writes. LCD310 reads RGB565,
 ARGB1555, RGB888, ARGB8888 and palettes, so ARGB1555 is its only 16-bit
 format with per-pixel alpha; there is no ARGB4444.
 
@@ -105,11 +107,14 @@ rows, graphs) are on the UI's own panels or pictures, blended by LVGL
 before the cut. An ordered dither of the alpha is not used
 either: it would punch holes into those badges and labels.
 
-`-DNVT_UI_BPP=32` builds the ARGB8888 plane as before; hal_ui_nvtfb.c
-draws whichever format the driver reports for `/dev/fb1`. The planes'
-memory is the first vigild's of a boot (above): a 32-bit vigild started
-after a 16-bit one finds the plane too small and has no UI until a
-reboot; the other way round works.
+The setting is read when vigild starts (`hal_display_set_ui_depth`
+before `hal_init`); hal_ui_nvtfb.c draws whichever format the driver
+reports for `/dev/fb1`. The planes' memory is the first vigild's of a boot
+(above): a start that asks for ARGB8888 after a 16-bit one this boot finds
+the plane's buffer (`smem_len`) too small for it and keeps ARGB1555 until
+a reboot, rather than a plane the driver would turn off; from ARGB8888 to
+ARGB1555 takes at the next start. So the UIs say "in force after a
+reboot".
 
 On an NT98321 (AHB8008R-LME-NVT, 1080p60 over HDMI and VGA, 10 network
 cameras in a 4x4 split, the DDR 55 to 80 % busy in these samples) the LCD's DMA channel

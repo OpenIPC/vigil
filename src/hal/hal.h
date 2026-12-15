@@ -32,6 +32,9 @@ typedef struct {
     int      margins;           /* hal_display_set_margins */
     int      picture;           /* hal_display_set_picture */
     int      tv_out;            /* hal_display_set_tv: a TV (CVBS) output showing the screen */
+    int      ui_depth;          /* the UI plane's bits a pixel in force where the board
+                                 * offers 16 or 32 (hal_display_set_ui_depth,
+                                 * display.ui_format); 0: no choice, the control hidden */
     int      zoom;              /* hal_display_set_zoom crops the picture; 0: a no-op,
                                  * and the UI offers no digital zoom */
     int      audio_out;         /* hal_audio_set_volume reaches the HDMI sound */

@@ -977,6 +977,17 @@ display:
   # view's tiles fill it at every size. The web interface keeps its own.
   # 70..100, default 80.
   ui_scale: 80
+  # UI colours: The on-screen UI's pixels, where the board has the choice
+  # (Novatek NVRs; ignored elsewhere). argb8888 (the default): 32 bits a
+  # pixel, smooth edges and see-through shades over the video. argb1555: 16
+  # bits, half the display's memory reads for the UI (about 200 MB/s less at
+  # 1080p60) and 4 MB less of the video memory, for a board whose picture
+  # tears or drops out under load; the UI is either opaque or a hole over the
+  # video (no see-through shades), text edges are harder and colours are
+  # dithered. Read when vigild starts; back to argb8888 only after a reboot
+  # (the display keeps the plane it was given until then). One of: argb8888,
+  # argb1555. Default argb8888.
+  ui_format: argb8888
   # Video aspect: stretch (the default, as recorders show it): the whole
   # picture fills its tile or the full screen, whatever its shape, no bars.
   # fit: each picture keeps its shape, with black bars where the shapes

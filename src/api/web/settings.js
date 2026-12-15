@@ -323,10 +323,11 @@
   // icons (ui_set_*.c, ui_system.c): the same pages as the screen, no
   // others (docs/web.md "Settings").
   // The screen's sections (ui_set_display.c): Output (and its volume),
-  // Menus, Picture, Margins (overscan) with No margins, TV out (CVBS).
+  // Menus (UI size; UI colours where the board has the choice), Picture,
+  // Margins (overscan) with No margins, TV out (CVBS).
   S('display', 'output', 'Output', 'system', sectionPage('display', {
     title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale']], ['Picture', ['picture']],
+    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale', 'ui_format']], ['Picture', ['picture']],
       ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']],
       ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
     tweak: (f) => {
@@ -343,6 +344,25 @@
         return true;
       };
       if (out && !cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
+      // UI colours: only where the board has the choice (platform.ui_depth,
+      // the bits in force), named as the screen names them, with the
+      // screen's note while the saved one waits for a reboot.
+      const uf = f.ws.ui_format, ufRow = f.rowOf.ui_format;
+      if (uf && ufRow) {
+        for (const o of Array.from(uf.el.options)) o.textContent = o.value === 'argb1555' ? 'ARGB1555 (16 bits)' : 'ARGB8888 (32 bits)';
+        const note = h('div.help.warn.hidden', 'In force after a reboot.');
+        ufRow.querySelector('.ctl').appendChild(note);
+        ufRow.classList.add('hidden');
+        const depth = (st) => {
+          const pm = st && st.platform;
+          if (!pm) return false;
+          ufRow.classList.toggle('hidden', !pm.ui_depth);
+          note.classList.toggle('hidden', !pm.ui_depth || (uf.get() === 'argb1555' ? 16 : 32) === pm.ui_depth);
+          return true;
+        };
+        uf.el.addEventListener('change', () => depth(VG.status));
+        if (!depth(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (depth(st)) off(); }); }
+      }
       if (!f.ws.margin_top) return;
       const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
       f.el.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => {

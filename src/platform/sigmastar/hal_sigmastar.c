@@ -2690,3 +2690,5 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
     (void)standard, (void)margin_pct;
     return -1;
 }
+
+void hal_display_set_ui_depth(int bits) { (void)bits; }

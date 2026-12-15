@@ -15,7 +15,9 @@
  *
  * Below it the UI's size (display.ui_scale: 100, 90, 80, 70 %), saved
  * at once, the UI then made again at that size (ui_app_rescale) and this
- * page opened again. Then, where the board has them (ui_model_t.out_adj_caps):
+ * page opened again; where the board has the choice (ui_model_t.ui_depth),
+ * the UI's colours (display.ui_format: 32 or 16 bits a pixel), saved at
+ * once and in force after a reboot. Then, where the board has them (ui_model_t.out_adj_caps):
  * the picture preset, the margins (overscan) and the volume (in the Output
  * section: HDMI and the line out at once), each put in
  * force as it changes (a slider while it is dragged) and saved at once (a
@@ -247,6 +249,58 @@ static void size_cb(lv_event_t *e)
     ui_app_rescale(size_reopen);
 }
 
+/* ---- Output: the UI's colours (display.ui_format: saved at once, in force after a reboot) ---- */
+
+static const char *const k_fmt_keys[] = { "argb8888", "argb1555" };
+#define FMT_OPTS "ARGB8888 (32 bits)\nARGB1555 (16 bits)"
+
+static int fmt_index(const char *v) { return !strcmp(v, k_fmt_keys[1]); }
+
+/* The note under the drop-down: shown while the saved one is not in force. */
+static void fmt_note(lv_obj_t *note, int pending)
+{
+    if (pending) lv_obj_remove_flag(note, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(note, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void fmt_cb(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    lv_obj_t *note = lv_event_get_user_data(e);
+    int sel = dd_sel(dd);
+    char v[16];
+    stored("display", "ui_format", v, sizeof v);
+    if (sel < 0 || sel > 1 || sel == fmt_index(v)) return;
+    const char *k = "ui_format", *vp = k_fmt_keys[sel];
+    if (save_fields("display", &k, &vp, 1) < 0) {
+        lv_dropdown_set_selected(dd, (uint32_t)fmt_index(v));
+        return;
+    }
+    int now = ui_model()->ui_depth() == 16;
+    if (note) fmt_note(note, sel != now);
+    ui_toast(UI_TOAST_OK, sel == now ? "UI colours: %s" : "UI colours: %s, in force after a reboot",
+             sel ? "ARGB1555" : "ARGB8888");
+}
+
+static void fmt_open(ui_set_t *s, lv_obj_t *sect)
+{
+    const ui_model_t *m = ui_model();
+    int bits = m->ui_depth ? m->ui_depth() : 0;
+    if (bits <= 0) return;
+    char v[16];
+    stored("display", "ui_format", v, sizeof v);
+    lv_obj_t *box = ui_set_row(sect, "UI colours",
+                               "ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half "
+                               "the display's memory reads for the UI (about 200 MB/s at 1080p60) and 4 MB "
+                               "of video memory, for a picture that tears or drops out under load; the UI is "
+                               "opaque or a hole over the video, text edges are harder and colours dithered. "
+                               "In force after a reboot.");
+    lv_obj_t *dd = ui_set_dropdown(s, box, FMT_OPTS, fmt_index(v), 320);
+    lv_obj_t *note = ui_set_note(box, "In force after a reboot.", UI_C(WARN));
+    fmt_note(note, fmt_index(v) != (bits == 16));
+    lv_obj_add_event_cb(dd, fmt_cb, LV_EVENT_VALUE_CHANGED, note);
+}
+
 static void size_open(ui_set_t *s, lv_obj_t *pane)
 {
     lv_obj_t *sect = ui_set_section(pane, "Menus");
@@ -263,6 +317,7 @@ static void size_open(ui_set_t *s, lv_obj_t *pane)
     g_size_dd = ui_set_dropdown(s, box, opts, sel, 320);
     lv_obj_add_event_cb(g_size_dd, size_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(g_size_dd, size_deleted_cb, LV_EVENT_DELETE, NULL);
+    fmt_open(s, sect);
 }
 
 static void *out_open(ui_set_t *s, lv_obj_t *pane)
