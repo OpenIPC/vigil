@@ -5,6 +5,18 @@
 
 #include "vg_types.h"
 
+/* The GUI plane's bits a pixel: 16, ARGB1555 (1-bit alpha), or 32,
+ * ARGB8888. 16 halves what LCD310 reads for the plane (~500 MB/s at
+ * 1080p60 in ARGB8888, the display's largest DDR user) and its memory;
+ * LVGL draws ARGB8888 either way (hal_ui_nvtfb.c). 32 kept for a build
+ * that needs smooth alpha over the video: -DNVT_UI_BPP=32. */
+#ifndef NVT_UI_BPP
+#define NVT_UI_BPP 16
+#endif
+#if NVT_UI_BPP != 16 && NVT_UI_BPP != 32
+#error "NVT_UI_BPP is 16 or 32"
+#endif
+
 /* The display planes' size (hal_init): the screen's, the UI plane's too. */
 unsigned nvt_plane_w(void);
 unsigned nvt_plane_h(void);

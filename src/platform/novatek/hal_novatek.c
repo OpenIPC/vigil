@@ -9,7 +9,7 @@
  * the decoder fed the camera's access units (hd_videodec_send_list), the
  * scaler writing the picture into the tile's rectangle of the video plane
  * (plane 0, YUV 4:2:0), the display showing that window. The UI is the
- * GUI plane above it (plane 1, /dev/fb1, ARGB8888; hal_ui_nvtfb.c).
+ * GUI plane above it (plane 1, /dev/fb1, ARGB1555, NVT_UI_BPP; hal_ui_nvtfb.c).
  *
  * HDAL itself: the open libhdal (OpenIPC/opennovatek, libraries/hdal),
  * built for the board's family, or the NT9832x SDK's on NA51068; the same
@@ -378,7 +378,7 @@ static const struct {
 #endif
     { HD_COMMON_MEM_DEC_TILE_POOL, 3312 },
     { HD_COMMON_MEM_DISP0_IN_POOL, 40960 },
-    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
+    { HD_COMMON_MEM_DISP0_FB_POOL, 8160 * NVT_UI_BPP / 32 },     /* the GUI plane: 1920x1088 */
     { HD_COMMON_MEM_OSG_POOL, 4096 },
     { HD_COMMON_MEM_ENC_REF_POOL, ENC_REF_720P_KB },  /* the zero channel's encoder: 1280x720 (ENC_REF_1080P_KB when it fits) */
     { HD_COMMON_MEM_USER_BLK, 32768 },
@@ -641,7 +641,7 @@ static long long now_ms(void)
 }
 
 /* The display at mode m: plane 0 the video (YUV 4:2:0), plane 1 the GUI
- * (ARGB8888, /dev/fb1), both the mode's size. Once a process: the planes'
+ * (ARGB1555 or ARGB8888, NVT_UI_BPP; /dev/fb1), both the mode's size. Once a process: the planes'
  * memory can only be given before the frame buffers exist; where the
  * display driver made them at load, its set-up is kept (and its size
  * read back by the caller). */
@@ -674,7 +674,7 @@ static void map_publish(void)
 
 /* Under the lock: the UI plane (fb1) the desktop's size, shown as it is.
  * The UI is scaled into it by vigil (hal_ui_nvtfb.c, at nvt_ui_place),
- * not by the display: LCD310's input scaler widened the ARGB8888 UI
+ * not by the display: LCD310's input scaler widened the (then ARGB8888) UI
  * plane but did not heighten it (an NT98332 board, 1280x720 UI on a
  * 1920x1080 screen: the UI across the screen's width, in its top 720
  * lines, with step, divisor and averaging as the vendor's for 720 to
@@ -742,10 +742,10 @@ static int display_init(int m)
     nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 12 / 8, 4096);
     nvr->plane[1].max_w = md->w;
     nvr->plane[1].max_h = md->h;
-    nvr->plane[1].max_bpp = 32;
+    nvr->plane[1].max_bpp = NVT_UI_BPP;
     nvr->plane[1].ddr_id = DDR_ID0;
     nvr->plane[1].buf_paddr = fb_pool.start_addr;
-    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * 4, 4096);
+    nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(md->w, 16) * ALIGN_CEIL(md->h, 16) * (NVT_UI_BPP / 8), 4096);
     if (nvr->plane[1].buf_len > fb_pool.blk_size) {
         fprintf(stderr, "novatek: the GUI plane needs %u bytes, its pool has %u\n", (unsigned)nvr->plane[1].buf_len,
                 (unsigned)fb_pool.blk_size);
@@ -760,7 +760,9 @@ static int display_init(int m)
         lcd310_outputs();
     }
     for (int i = 0; i < 2; ++i) {
-        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0 ? HD_VIDEO_PXLFMT_YUV420 : HD_VIDEO_PXLFMT_ARGB8888 };
+        HD_FB_FMT f = { .fb_id = i, .fmt = i == 0   ? HD_VIDEO_PXLFMT_YUV420
+                                       : NVT_UI_BPP == 16 ? HD_VIDEO_PXLFMT_ARGB1555
+                                                          : HD_VIDEO_PXLFMT_ARGB8888 };
         HD_FB_ENABLE e = { .fb_id = i, .enable = 1 };
         if ((r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &f)) != HD_OK ||
             (r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_ENABLE, &e)) != HD_OK) {

@@ -8,7 +8,9 @@
  * of a core on the UI against 2.3 % on an NT98332. The positions now come
  * from tables made once per geometry, and the alpha mix is exact in 32
  * bits; the pixels are the same as before (tests/test_core.c compares
- * them with the old arithmetic). */
+ * them with the old arithmetic). The plane is ARGB1555 by default
+ * (nvt_ui_scale.h): each pixel is made as it is written, two bytes instead
+ * of four. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,13 +92,53 @@ void nvt_scale_free(nvt_scale_t *s)
     memset(s, 0, sizeof *s);
 }
 
+/* One destination pixel: the four source pixels around its centre. */
+static inline void put_px(uint8_t *o, int dx, unsigned dy, nvt_px_t fmt, uint32_t a, uint32_t b, uint32_t c, uint32_t d,
+                          unsigned wx, unsigned wy)
+{
+    uint32_t v = a == b && a == c && a == d ? a : mix_px(a, b, c, d, wx, wy);
+    if (fmt == NVT_PX_ARGB8888) ((uint32_t *)o)[dx] = v;
+    else ((uint16_t *)o)[dx] = nvt_px_1555(v, (unsigned)dx, dy);
+}
+
+/* Rows dy0..dy1, columns dx0..dx1 of the scaled picture; `fmt` a constant
+ * at each call, so each format gets a loop of its own. */
+static inline void put_rows(const nvt_scale_t *s, int tab, const uint32_t *src, unsigned sw, unsigned sh,
+                            uint8_t *dst, size_t line, nvt_px_t fmt, int dw, int dh, int dx0, int dy0, int dx1,
+                            int dy1)
+{
+    for (int dy = dy0; dy <= dy1; ++dy) {
+        struct nvt_tap ty = tab ? s->y[dy] : tap_at(dy, dh, sh);
+        const uint32_t *r0 = src + (size_t)ty.i * sw, *r1 = src + (size_t)ty.j * sw;
+        unsigned wy = ty.w;
+        uint8_t *o = dst + (size_t)dy * line;
+        if (!tab) {
+            for (int dx = dx0; dx <= dx1; ++dx) {
+                struct nvt_tap t = tap_at(dx, dw, sw);
+                put_px(o, dx, (unsigned)dy, fmt, r0[t.i], r0[t.j], r1[t.i], r1[t.j], t.w, wy);
+            }
+            continue;
+        }
+        const struct nvt_tap *tx = &s->x[dx0];
+        for (int dx = dx0; dx <= dx1; ++dx, ++tx)
+            put_px(o, dx, (unsigned)dy, fmt, r0[tx->i], r0[tx->j], r1[tx->i], r1[tx->j], tx->w, wy);
+    }
+}
+
 int nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh, uint8_t *dst, size_t line,
-                  int dw, int dh, int x0, int y0, int x1, int y1)
+                  nvt_px_t fmt, int dw, int dh, int x0, int y0, int x1, int y1)
 {
     if (dw <= 0 || dh <= 0 || !sw || !sh) return 0;
     if ((unsigned)dw == sw && (unsigned)dh == sh) {
-        for (int y = y0; y <= y1; ++y)
-            memcpy(dst + (size_t)y * line + (size_t)x0 * 4, src + (size_t)y * sw + x0, (size_t)(x1 - x0 + 1) * 4);
+        for (int y = y0; y <= y1; ++y) {
+            const uint32_t *i = src + (size_t)y * sw;
+            if (fmt == NVT_PX_ARGB8888) {
+                memcpy(dst + (size_t)y * line + (size_t)x0 * 4, i + x0, (size_t)(x1 - x0 + 1) * 4);
+                continue;
+            }
+            uint16_t *o = (uint16_t *)(dst + (size_t)y * line);
+            for (int x = x0; x <= x1; ++x) o[x] = nvt_px_1555(i[x], (unsigned)x, (unsigned)y);
+        }
         return 0;
     }
     if (sw > 65535 || sh > 65535) return -1;
@@ -109,25 +151,9 @@ int nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh,
     if (dy0 < 0) dy0 = 0;
     if (dx1 > dw - 1) dx1 = dw - 1;
     if (dy1 > dh - 1) dy1 = dh - 1;
-    for (int dy = dy0; dy <= dy1; ++dy) {
-        struct nvt_tap tyv = tab ? s->y[dy] : tap_at(dy, dh, sh);
-        const struct nvt_tap *ty = &tyv;
-        const uint32_t *r0 = src + (size_t)ty->i * sw, *r1 = src + (size_t)ty->j * sw;
-        unsigned wy = ty->w;
-        uint32_t *o = (uint32_t *)(dst + (size_t)dy * line);
-        if (!tab) {
-            for (int dx = dx0; dx <= dx1; ++dx) {
-                struct nvt_tap t = tap_at(dx, dw, sw);
-                uint32_t a = r0[t.i], b = r0[t.j], c = r1[t.i], d = r1[t.j];
-                o[dx] = a == b && a == c && a == d ? a : mix_px(a, b, c, d, t.w, wy);
-            }
-            continue;
-        }
-        const struct nvt_tap *tx = &s->x[dx0];
-        for (int dx = dx0; dx <= dx1; ++dx, ++tx) {
-            uint32_t a = r0[tx->i], b = r0[tx->j], c = r1[tx->i], d = r1[tx->j];
-            o[dx] = a == b && a == c && a == d ? a : mix_px(a, b, c, d, tx->w, wy);
-        }
-    }
+    if (fmt == NVT_PX_ARGB8888)
+        put_rows(s, tab, src, sw, sh, dst, line, NVT_PX_ARGB8888, dw, dh, dx0, dy0, dx1, dy1);
+    else
+        put_rows(s, tab, src, sw, sh, dst, line, NVT_PX_ARGB1555, dw, dh, dx0, dy0, dx1, dy1);
     return 0;
 }
