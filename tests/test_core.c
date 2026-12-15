@@ -1384,7 +1384,7 @@ static void test_mem_budget(void)
     const size_t M = 1u << 20;
     mem_budget_t b;
     mem_budget_for(0, &b);              /* not known: the most, the values before */
-    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.pre_gops == 32 * M && b.queue == 24 * M &&
+    CHECK(b.gop == 24 * M && b.pre == 16 * M && b.pre_gops == 24 * M && b.queue == 24 * M &&
               b.queue_start == 64 * M && b.netip_rings == 6 * M && b.netip_ai == 24 * M,
           "mem budget, unknown RAM: the most");
     /* an NT98321 (mem=0x8200000: MemTotal 123792 kB) */
@@ -1406,6 +1406,16 @@ static void test_mem_budget(void)
     mem_budget_for(4096ull * M, &b);    /* a large one: the most */
     CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
               b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 4 GiB: the most");
+    /* Never more pre-record than a target's queue takes of it when every
+     * camera's event flushes to one target at once. */
+    int over = 0;
+    for (unsigned long long mb = 16; mb <= 8192; mb += 16) {
+        mem_budget_for(mb * M, &b);
+        over += b.pre_gops > b.queue;
+    }
+    mem_budget_for(0, &b);
+    over += b.pre_gops > b.queue;
+    CHECK(!over, "mem budget: the raised pre-record within a target's queue (%d sizes over)", over);
     /* unset: what the rest of the tests run with */
     CHECK(mem_budget()->gop == 24 * M && gop_cache_budget() == 24 * M, "mem budget unset: the most");
 }

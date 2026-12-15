@@ -682,7 +682,7 @@ and sets them once, before any camera or server starts, and logs them:
 |---|---|---|---|
 | GOP caches, all together (`gop_cache.h`) | 1/16 | 4 MiB | 24 MiB |
 | pre-record buffers, all together (`rec_pre.h`) | 1/16 | 4 MiB | 16 MiB |
-| the same, raised to keep each waiting camera's current GOP | 1/8 | 4 MiB | 32 MiB |
+| the same, raised to keep each waiting camera's current GOP (no more than a target's queue takes of it) | 1/8 | 4 MiB | 24 MiB |
 | a recording target's queue (`rec_store.h`; ~10 s of what comes in) | 1/8 | 4 MiB | 24 MiB |
 | the same before its rate is known (a MiB a stream routed to it) | 1/8 | 4 MiB | 64 MiB |
 | the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
@@ -733,6 +733,7 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
 | audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| keyframe request: one while a camera is asked over HTTP (ONVIF, ISAPI) | `key-req` | sends the request off the stream's thread and waits for its answer (`key_req.c`) |
 | camera events ticker | `cam-events` | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | `talk`, `talk-probe` | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
 | talk from the recorder's input, while the screen's talk chip is on | `talk-local` | reads the board's audio input 20 ms at a time into the session (`talk_local.c`) |

@@ -9,7 +9,7 @@
  *
  *   GOP caches, all together        1/16   at least 4 MiB, at most 24 MiB
  *   pre-record buffers, together    1/16   4 .. 16 MiB
- *     raised for a GOP a camera     1/8    4 .. 32 MiB
+ *     raised for a GOP a camera     1/8    4 .. 24 MiB
  *   a recording target's queue      1/8    4 .. 24 MiB
  *     before its rate is known      1/8    4 .. 64 MiB
  *   NETIP server: stream queues     1/32   1.25 .. 6 MiB

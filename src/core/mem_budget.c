@@ -7,9 +7,13 @@
 /* The most of each: what vigil had before the budgets followed the RAM. */
 #define GOP_MOST         (24 * MIB)
 #define PRE_MOST         (16 * MIB)
-/* how far the cameras' current GOPs may raise the pre-record's budget */
-#define PRE_GOPS_MOST    (32 * MIB)
+/* How far the cameras' current GOPs may raise the pre-record's budget:
+ * no further than a target's queue takes of flushed pre-record (also
+ * 1/8, QUEUE_MOST). Several cameras' events at once flush it all to one
+ * target oldest first; more than that queue takes would push out their
+ * newest GOPs, the ones the events are in. */
 #define QUEUE_MOST       (24 * MIB)
+#define PRE_GOPS_MOST    QUEUE_MOST
 #define QUEUE_START_MOST (64 * MIB)
 #define RINGS_MOST       (6 * MIB)
 #define AI_MOST          (24 * MIB)
