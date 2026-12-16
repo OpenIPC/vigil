@@ -211,7 +211,7 @@ static void chans_format(const void *src, size_t size, char *out, size_t cap)
 }
 
 /* "1,2,...,CHANNEL_MAX": 9 one-digit, the rest two, commas between */
-static const schema_codec_t k_chans_codec = { chans_parse, chans_format, 9 + (CHANNEL_MAX - 9) * 3 };
+static const schema_codec_t k_chans_codec = { chans_parse, chans_format, 2 * 9 - 1 + (CHANNEL_MAX - 9) * 3 };
 
 /* A target's or a group's name: letters, digits, "-", "_"; 1..23. */
 static int check_name(const char *v, char *msg, size_t cap)

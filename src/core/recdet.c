@@ -942,7 +942,9 @@ void recdet_status(recdet_status_t *out)
         o->kinds = c->camera && c->rate != RECDET_OFF ? c->kinds & caps.kinds : 0;
         o->looking = c->dec_open;
         o->plates = c->camera && c->rate != RECDET_OFF && (c->kinds & caps.kinds & HAL_DET_PLATE);
-        int on = c->camera && c->rate != RECDET_OFF;
+        /* as the worker decides: a camera switched on only for kinds
+         * whose model is not here is not looked at */
+        int on = c->camera && c->rate != RECDET_OFF && (c->kinds & caps.kinds);
         double most = on ? recdet_rate_looks(c->rate) : 0;
         /* a camera looked at for faces or plates costs its looks' face and
          * plate stages too, in looks of the detector's cost: as if each look

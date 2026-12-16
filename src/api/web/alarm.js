@@ -411,9 +411,10 @@
       }
 
       // ---- Recorder events: the camera's looking, as the screen's ----
-      // What camera k (0-based) is looked for: the kinds whose rule in force
-      // is on and whose model is here (vigild does not look for the others).
-      const kindsOf = (k) => REC_SOURCES.filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled && !avail(src, k); });
+      // What camera k (0-based) is switched on for: the kinds whose rule in
+      // force is on, those whose model is not here too, as vigild counts
+      // them for the rate it keeps in step (it does not look for those).
+      const kindsOf = (k) => REC_SOURCES.filter((src) => { const [i] = inForce(src, k + 1); return i >= 0 && rules[i].enabled; });
       // Looking follows the switches, as vigild keeps it (recdet_sync). A
       // camera whose last kind goes off and on again before Save gets back
       // the rate it had, or the one saved: not Normal over a rate chosen.
@@ -447,7 +448,7 @@
         if (system) return;
         if (!rec) {
           if (cam >= 0 && analog(cam)) { foot.appendChild(h('p.muted.card', 'An analog input: vigil reports its video loss. The recorder\'s own detection of it is in Recorder events.')); return; }
-          if (cam < 0 || cam >= ev.length || !cams[cam].protocol) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.')); return; }
+          if (cam < 0 || cam >= ev.length) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.')); return; }
           const sel = h('select', EV_MODES.map(([v, t]) => h('option', { value: v }, t)));
           sel.value = ev[cam];
           sel.onchange = () => { ev[cam] = sel.value; drawList(); };
@@ -455,7 +456,7 @@
           return;
         }
         rateFollow();
-        if (cam < 0 || cam >= rd.length || !cams[cam].protocol) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its switches apply once one is added.')); return; }
+        if (cam < 0 || cam >= rd.length) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its switches apply once one is added.')); return; }
         let looks;
         if (rd[cam][0] === 'off') looks = h('span.muted', 'Off: no kind switched on');
         else {
@@ -637,7 +638,7 @@
           F.row('Cooldown (s)', cool, 'A new start this soon after the actions ran runs none.', 'alarm_rules.cooldown')));
         // Recorder events: the classes a kind is made of, each ticked when reported (the camera picked)
         const kind = rec ? REC_KINDS[REC_SOURCES.indexOf(src)] : null, cls = kind ? classesOf(kind) : [];
-        if (cls.length > 1 && cam >= 0 && cam < rd.length && cams[cam].protocol) {
+        if (cls.length > 1 && cam >= 0 && cam < rd.length) {
           const box = h('div.acts');
           for (const name of cls) {
             const cb = h('input', { type: 'checkbox' });

@@ -284,8 +284,9 @@ typedef struct {
  * for a rule of its own for every camera and every source a camera's
  * page sets (Events > Camera events, Recorder events: 17), and for every
  * source's every-camera rule; a rule is kept small (its week as bits, its
- * cameras as a mask, its switches a byte each), so the table costs about
- * what 64 rules of letters did per copy of the configuration. */
+ * cameras as a mask, its switches a byte each: a quarter of a rule of
+ * letters), so ten times the rules cost 2.4 times the old table (~91 KiB
+ * at 36 channels) per copy of the configuration. */
 #define ALARM_RULES_MAX (CHANNEL_MAX * 18)
 #define CONFIG_DAY_BYTES (CONFIG_DAY_SLOTS / 8)
 typedef struct {
