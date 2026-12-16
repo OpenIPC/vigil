@@ -102,8 +102,9 @@ int rec_sched_by_event(int idx, int sub, time_t now);
 unsigned rec_sched_snap(int idx, time_t now);
 
 /* An alarm (alarm.h, its record action) wants channel `idx` recorded
- * until `until` in its alarm half hours; a later `until` extends it, an
- * earlier one is ignored. Any thread. */
+ * until `until`, whatever its Record week says (not with its Record Mode
+ * stop); a later `until` extends it, an earlier one is ignored. Any
+ * thread. */
 void rec_sched_alarm(int idx, time_t until);
 /* Whether such an alarm still wants `idx` recorded at `now`. */
 int  rec_sched_alarm_on(int idx, time_t now);

@@ -165,7 +165,10 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
     if (sec < 0) return -1;
     const ui_section_t *s = &ui_model()->sections[sec];
     int nf = s->n_fields;
-    char(*v)[VAL_MAX] = calloc((size_t)(n ? n : 1) * (size_t)nf, VAL_MAX);
+    /* a rule's longest value is its cameras (rule_t.record_cameras): not
+     * VAL_MAX each, which a full table would make megabytes of */
+    enum { RV = sizeof r->record_cameras };
+    char(*v)[RV] = calloc((size_t)(n ? n : 1) * (size_t)nf, RV);
     const char **p = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *p);
     if (!v || !p) {
         free(v);
@@ -176,9 +179,9 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
         for (int f = 0; f < nf; ++f) {
             const rfield_t *rf = rfield(s->fields[f].key);
             char *o = v[k * nf + f];
-            if (!rf) snprintf(o, VAL_MAX, "%s", s->fields[f].def);
-            else if (rf->kind == F_INT) snprintf(o, VAL_MAX, "%d", *(const int *)((const char *)&r[k] + rf->off));
-            else snprintf(o, VAL_MAX, "%s", (const char *)&r[k] + rf->off);
+            if (!rf) snprintf(o, RV, "%s", s->fields[f].def);
+            else if (rf->kind == F_INT) snprintf(o, RV, "%d", *(const int *)((const char *)&r[k] + rf->off));
+            else snprintf(o, RV, "%s", (const char *)&r[k] + rf->off);
             p[k * nf + f] = o;
         }
     ui_errors_t errs;
@@ -1054,16 +1057,16 @@ static void rules_list(rules_t *p)
 
 /* ---- Recorder events: the camera's looking ---- */
 
-/* What camera `ch` is looked for, bit k for k_rec_sources[k]: the rules
- * in force switched on (recdet_kinds' on the page's own rules), those
- * whose model is not here too (vigild does not look for them, but they
- * are shown, greyed, to be switched off). */
+/* What camera `ch` is switched on for, bit k for k_rec_sources[k]: the
+ * rules in force switched on, those whose model is not here too, as
+ * recdet_kinds counts them for the rate it keeps in step (vigild does not
+ * look for those, and the page shows them greyed, to be switched off). */
 static unsigned rec_kinds_of(const rules_t *p, int ch)
 {
     unsigned k = 0;
     for (int t = 0; t < REC_ALL; ++t) {
         int own, i = rule_in_force(p, k_rec_sources[t], ch + 1, &own);
-        if (i >= 0 && p->r[i].enabled && src_avail(p, k_rec_sources[t], ch, NULL, 0)) k |= 1u << t;
+        if (i >= 0 && p->r[i].enabled) k |= 1u << t;
     }
     return k;
 }
@@ -1242,7 +1245,7 @@ static void cam_menu_cb(lv_event_t *e)
  * switch, schedule and actions. Every camera's is every camera's rule;
  * the others' own rules that would be the same as it go. A kind the
  * target cannot have is left as it is there. */
-static void copy_events(rules_t *p, int from, uint64_t to, int all)
+static int copy_events(rules_t *p, int from, uint64_t to, int all)
 {
     const char *const *srcs;
     int n = n_srcs(p, &srcs);
@@ -1270,8 +1273,8 @@ static void copy_events(rules_t *p, int from, uint64_t to, int all)
             }
             if (ti < 0) {
                 if (p->n == RULES_MAX) {
-                    ui_toast(UI_TOAST_WARN, "No room for another alarm rule");
-                    return;
+                    ui_toast(UI_TOAST_WARN, "No room for another alarm rule: copied in part");
+                    return -1;
                 }
                 ti = p->n++;
             }
@@ -1280,6 +1283,7 @@ static void copy_events(rules_t *p, int from, uint64_t to, int all)
             rule_fold(p, srcs[k], t + 1);
         }
     }
+    return 0;
 }
 
 static void copy_cancel_cb(lv_event_t *e)
@@ -1301,9 +1305,10 @@ static void copy_ok_cb(lv_event_t *e)
     ui_popup_close();
     p->copy_row = NULL;
     if (!to) return;
-    copy_events(p, p->cam, to, all);
+    int rc = copy_events(p, p->cam, to, all);
     rules_list(p);
     footer_build(p);
+    if (rc < 0) return;
     char who[24];
     ui_chan_ref(p->cam, who, sizeof who);
     if (all) ui_toast(UI_TOAST_OK, "%s's events are every camera's now; Save writes them", who);
