@@ -2623,6 +2623,85 @@ static int load_text(const char *path, const char *text, vigil_config_t *d, sche
     return config_load_file(path, d, e);
 }
 
+/* Events' rules as older files have them (every field written, the week
+ * in letters, "2, 5" with a space, a rate "motion" from before the motion
+ * gate): read as they were, kept packed (a week as bits, the cameras as a
+ * mask), written back with only what is not a default, and the same when
+ * read again. A table with a rule of its own for every camera and every
+ * kind of Events' pages fits. */
+static void test_alarm_rules_file(void)
+{
+    char dir[] = "/tmp/vigil-rules-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    static vigil_config_t c, d;
+    schema_errors_t e = { 0 };
+    const char *night = "AAAAAAAAAAAA--------------------------------AAAA";
+    char text[4096];
+    snprintf(text, sizeof text,
+             "cameras:\n  - protocol: rtsp\n    host: 10.0.0.2\n    rec_detect: motion\n"
+             "alarm_rules:\n"
+             "  - source: motion\n    camera: 0\n    enabled: true\n    mon: %s\n    tue: %s\n    wed: %s\n"
+             "    thu: %s\n    fri: %s\n    sat: %s\n    sun: %s\n    latch: false\n    cooldown: 30\n"
+             "    popup: true\n    toast: true\n    buzzer: false\n    record: true\n    record_cameras: \"5, 2\"\n"
+             "    snapshot: false\n    mail: false\n    telegram: false\n    center: false\n    hook: \"\"\n"
+             "    ptz_camera: 0\n    ptz_preset: \"\"\n"
+             "  - source: rec_human\n    camera: 1\n    enabled: true\n    toast: false\n",
+             night, night, night, night, night, night, night);
+    CHECK(load_text(path, text, &c, &e) == 0 && c.n_alarm_rules == 2, "an older file's rules: loaded (%s)",
+          e.n ? e.e[0].msg : "");
+    const config_alarm_rule_t *r = &c.alarm_rule[0];
+    CHECK(r->popup && r->record && r->toast && r->cooldown == 30 && r->record_cameras == (1ull << 1 | 1ull << 4) &&
+              config_slot_on(r->day[0], 0) && config_slot_on(r->day[6], 47) && !config_slot_on(r->day[3], 30),
+          "packed: the week as bits, \"5, 2\" as CAM2 and CAM5");
+    char note[200];
+    CHECK(recdet_sync(NULL, &c, note, sizeof note) == 1 && !strcmp(c.cameras[0].rec_detect, "normal") &&
+              recdet_kinds(&c, 0) == CH_EV_HUMAN,
+          "\"motion\" looks at normal now, its kind as it was (%s)", note);
+    struct tm tm = { .tm_wday = 3, .tm_hour = 23 };     /* Wednesday 23:00 */
+    CHECK(alarm_week_armed(r->day, &tm), "armed on Wednesday night");
+    tm.tm_hour = 12;
+    CHECK(!alarm_week_armed(r->day, &tm), "not at noon");
+    char *t = config_file_text(&c, CONFIG_YAML);
+    const char *rules = t ? strstr(t, "\nalarm_rules:\n") : NULL;
+    CHECK(rules && strstr(rules, "  - source: motion\n    mon: AAAAAAAAAAAA----") && strstr(rules, "record_cameras: \"2,5\"\n") &&
+              !strstr(rules, "\n    camera: 0") && !strstr(rules, "cooldown:") && !strstr(rules, "latch:") &&
+              strstr(rules, "  - source: rec_human\n    camera: 1\n    toast: false\n"),
+          "written with only what is not a default:\n%s", rules ? rules : "");
+    if (t) write_file(path, t);
+    free(t);
+    memset(&e, 0, sizeof e);
+    CHECK(config_load_file(path, &d, &e) == 0 && d.n_alarm_rules == 2 &&
+              !memcmp(d.alarm_rule, c.alarm_rule, sizeof d.alarm_rule[0] * 2),
+          "read again: the same rules");
+
+    /* every camera's every kind of Events' pages, each a rule of its own */
+    static const char *const kinds[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
+                                         "video_loss", "tamper", "alarm_input", "other", "animal", "plate",
+                                         "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate" };
+    config_defaults(&d);
+    for (int ch = 0; ch <= CHANNEL_MAX; ++ch)
+        for (int k = 0; k < 17; ++k) {
+            if (d.n_alarm_rules == ALARM_RULES_MAX) break;
+            config_alarm_rule_t *x = &d.alarm_rule[d.n_alarm_rules++];
+            *x = c.alarm_rule[0];
+            snprintf(x->source, sizeof x->source, "%s", kinds[k]);
+            x->camera = ch;
+        }
+    CHECK(d.n_alarm_rules == (CHANNEL_MAX + 1) * 17 && ALARM_RULES_MAX >= (CHANNEL_MAX + 1) * 17,
+          "room for every camera's own and every camera's rule of each kind (%d)", ALARM_RULES_MAX);
+    memset(&e, 0, sizeof e);
+    CHECK(schema_validate(&config_schema, &d, &e) == 0, "the full table is valid");
+    t = config_file_text(&d, CONFIG_YAML);
+    if (t) write_file(path, t);
+    memset(&e, 0, sizeof e);
+    CHECK(t && config_load_file(path, &c, &e) == 0 && c.n_alarm_rules == d.n_alarm_rules &&
+              !memcmp(c.alarm_rule, d.alarm_rule, sizeof c.alarm_rule[0] * (size_t)d.n_alarm_rules),
+          "the full table written and read back (%zu bytes: %s)", t ? strlen(t) : 0, e.n ? e.e[0].msg : "");
+    free(t);
+    fs_rm_rf(dir);
+}
+
 static void test_config_file(void)
 {
     char dir[] = "/tmp/vigil-cfg-XXXXXX", path[128], tmp[160], err[160];
@@ -2911,7 +2990,7 @@ static void test_config_file(void)
     CHECK(load_text(path, "x: [[[[[[[[[[1]]]]]]]]]]\n", &d, &e) < 0 && has_error(&e, "x[0][0][0][0][0][0][0]", "deep"),
           "nested too deeply: %s %s", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
     {
-        size_t cap = 64 * 1024, n = 0;
+        size_t cap = 2 * SCHEMA_YAML_MAX_NODES + 64, n = 0;
         char *big = malloc(cap);
         n += (size_t)snprintf(big + n, cap - n, "x: [");
         for (int i = 0; i < SCHEMA_YAML_MAX_NODES + 1; ++i) n += (size_t)snprintf(big + n, cap - n, "1,");
@@ -2992,7 +3071,7 @@ static int rule_add(vigil_config_t *c, const char *src, int camera, int enabled)
     r->camera = camera;
     r->enabled = enabled;
     r->toast = 1;
-    for (int d = 0; d < 7; ++d) memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
+    memset(r->day, 0xff, sizeof r->day);
     return c->n_alarm_rules++;
 }
 
@@ -3164,20 +3243,27 @@ static void test_recdet_sync(void)
     for (int i = 0; i < c->n_alarm_rules; ++i)
         if (c->alarm_rule[i].camera == 2 && !strcmp(c->alarm_rule[i].source, "rec_human")) own2 = i;
     CHECK(own2 >= 0 && !c->alarm_rule[own2].enabled && c->alarm_rule[own2].toast, "CAM2's own Person rule: off, with a message");
-    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "high");
     CHECK(recdet_sync(o, c, note, sizeof note) == 0 && recdet_kinds(c, 1) == 0 && c->n_alarm_rules == n0 &&
-              own2 >= 0 && !c->alarm_rule[own2].enabled && !strcmp(c->cameras[1].rec_detect, "motion") &&
+              own2 >= 0 && !c->alarm_rule[own2].enabled && !strcmp(c->cameras[1].rec_detect, "high") &&
               strstr(note, "stay off"),
-          "CAM2 set to motion: its rule with actions stays off, no kind on alone (%s)", note);
+          "CAM2 set to high: its rule with actions stays off, no kind on alone (%s)", note);
     /* the same rule without actions: switched on with the rest, rules of
      * its own that only list the events (none was there before) */
     if (own2 >= 0) c->alarm_rule[own2].toast = 0;
     *o = *c;
     snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "off");
     *o = *c;
-    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "high");
     CHECK(recdet_sync(o, c, note, sizeof note) == 1 && recdet_kinds(c, 1) == (H | V | A) &&
-              !strcmp(c->cameras[1].rec_detect, "motion"), "CAM2 set to motion: looks for all three (%s)", note);
+              !strcmp(c->cameras[1].rec_detect, "high"), "CAM2 set to high: looks for all three (%s)", note);
+    /* "With motion" from before the motion gate: normal, written so */
+    *o = *c;
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "motion");
+    CHECK(recdet_rate_of("motion") == RECDET_NORMAL && recdet_sync(o, c, note, sizeof note) == 1 &&
+              !strcmp(c->cameras[1].rec_detect, "normal") && recdet_kinds(c, 1) == (H | V | A) && strstr(note, "normal"),
+          "an older \"motion\": normal, its kinds as they were (%s)", note);
+    snprintf(c->cameras[1].rec_detect, sizeof c->cameras[1].rec_detect, "high");
     int quiet = 1;
     for (int i = n0; i < c->n_alarm_rules; ++i)
         if (c->alarm_rule[i].camera != 2 || c->alarm_rule[i].toast) quiet = 0;
@@ -6437,10 +6523,7 @@ static config_alarm_rule_t *alm_rule(vigil_config_t *c, const char *src, int cam
     snprintf(r->source, sizeof r->source, "%s", src);
     r->camera = camera;
     r->enabled = 1;
-    for (int d = 0; d < 7; ++d) {
-        memset(r->day[d], 'A', CONFIG_DAY_SLOTS);
-        r->day[d][CONFIG_DAY_SLOTS] = 0;
-    }
+    memset(r->day, 0xff, sizeof r->day);   /* armed all week */
     r->cooldown = 30;
     return r;
 }
@@ -6488,7 +6571,7 @@ static void test_alarms(void)
     /* Every camera's motion: everything; CAM2 (ch 1) has its own rule, off. */
     config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
     r->popup = r->toast = r->record = r->mail = r->center = r->snapshot = r->buzzer = r->telegram = 1;
-    snprintf(r->record_cameras, sizeof r->record_cameras, "4");
+    r->record_cameras = 1ull << 3;          /* CAM4 */
     snprintf(r->hook, sizeof r->hook, "ha");
     r->ptz_camera = 3;
     snprintf(r->ptz_preset, sizeof r->ptz_preset, "2");
@@ -6589,7 +6672,7 @@ static void test_alarms(void)
 
     /* Not armed in this half hour. */
     r = &c.alarm_rule[0];
-    r->day[day][slot] = '-';
+    config_slot_set(r->day[day], slot, 0);
     alarm_apply(&c);
     g_alm.n = 0;
     alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
@@ -6597,7 +6680,7 @@ static void test_alarms(void)
     CHECK(alm_listed(l, 16) == 1 && !l[0].armed && g_alm.n == 0, "a half hour not armed: nothing done");
     alarm_report_at(0, 5, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 2);
     alarm_process(t + 2);
-    r->day[day][slot] = 'A';
+    config_slot_set(r->day[day], slot, 1);
 
     /* Latched, with the buzzer: kept after its stop until acknowledged. */
     r->latch = 1;
@@ -6765,8 +6848,9 @@ static void test_alarms(void)
     memset(&errs, 0, sizeof errs);
     CHECK(schema_section_from_json(&config_schema, schema_section(&config_schema, "alarm_rules"), j, &c3, 1, &errs) == 0 &&
               c3.n_alarm_rules == 1 && c3.alarm_rule[0].enabled && c3.alarm_rule[0].toast && c3.alarm_rule[0].cooldown == 30 &&
-              strspn(c3.alarm_rule[0].day[6], "A") == CONFIG_DAY_SLOTS,
-          "a rule's defaults: enabled, a message, armed all week");
+              c3.alarm_rule[0].day[6][0] == 0xff && c3.alarm_rule[0].day[6][CONFIG_DAY_BYTES - 1] == 0xff &&
+              c3.alarm_rule[0].record_cameras == (1ull << 0 | 1ull << 1 | 1ull << 15),
+          "a rule's defaults: enabled, a message, armed all week; its cameras \"1, 2,16\" as a mask");
     cJSON_Delete(j);
 
     /* A pass with more actions than it has room for (every channel's
@@ -9003,6 +9087,7 @@ int main(int argc, char **argv)
     test_redact();
     test_cam_addr();
     test_config_file();
+    test_alarm_rules_file();
     test_config_store();
     test_recdet_sync();
     test_recdet_key();

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_set_models.c — Alarm > Recorder events, Plate models (docs/ui.md,
+/* ui_set_models.c — Events > Recorder events, Plate models (docs/ui.md,
  * Alarm; docs/detection.md, "Models"): the section under the page's
  * rules that says where the models are, which licence-plate sets are
  * installed and which one the recorder uses, the sets in

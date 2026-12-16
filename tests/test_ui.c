@@ -3978,7 +3978,7 @@ static void test_bell(void)
     }
     shot("menu_bell");
 
-    /* A click: Alarm -> Live alarms, the notifications newest first;
+    /* A click: Events -> Live alarms, the notifications newest first;
      * opened, they are read and the bell has the alarms left (none). */
     click_obj(mb);
     run(100);
@@ -6853,7 +6853,7 @@ static void test_webhooks_page(void)
 {
     static vigil_config_t c;
     nav_to("Webhooks");
-    CHECK(find("No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules).", 1) && btn("Add webhook"),
+    CHECK(find("No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events).", 1) && btn("Add webhook"),
           "Webhooks: none yet, Add");
     config_edit("hooks", edit_two_hooks);
     run(1200);
@@ -9031,6 +9031,49 @@ static void alarm_turn(time_t t)
     run(100);
 }
 
+/* Events' camera: its button (after "Camera") opens the list of channels. */
+static void ev_cam_menu(void)
+{
+    lv_obj_t *top = row_with("Camera");
+    lv_obj_t *b = top ? lv_obj_get_child(top, 1) : NULL;
+    CHECK(b != NULL, "the camera's button");
+    if (b) click_obj(b);
+    run(100);
+}
+
+/* Channel `ch`'s line in that list (on the top layer). */
+static lv_obj_t *ev_cam_item_in(lv_obj_t *o, const char *ref)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_child_count(o)) {
+        lv_obj_t *l = lv_obj_get_child(o, 0);
+        const char *t = lv_obj_check_type(l, &lv_label_class) ? lv_label_get_text(l) : "";
+        size_t n = strlen(ref);
+        if (!strncmp(t, ref, n) && (!t[n] || t[n] == ' ')) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = ev_cam_item_in(lv_obj_get_child(o, (int32_t)i), ref);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *ev_cam_item(int ch)
+{
+    char ref[16];
+    snprintf(ref, sizeof ref, "CAM%d", ch + 1);
+    return ev_cam_item_in(lv_layer_top(), ref);
+}
+
+static lv_obj_t *refused_chan(lv_obj_t *o, const char *num);
+
+/* Copy to...'s channels (the one copied from refused among them). */
+static lv_obj_t *copy_pick(void)
+{
+    lv_obj_t *b = refused_chan(lv_layer_top(), "2");
+    if (!b) b = refused_chan(lv_layer_top(), "1");
+    return b ? lv_obj_get_parent(b) : NULL;
+}
+
 static void test_alarm_pages(void)
 {
     while (ui_page_top()) button(BTN_RIGHT);
@@ -9043,36 +9086,46 @@ static void test_alarm_pages(void)
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
-    click_text("ALARM");
+    click_text("EVENTS");
     CHECK(ui_page_top() && find("Live alarms", 0) && find("Nothing is going off.", 0) && !find(SAVE, 0),
-          "ALARM: Live alarms, nothing on, nothing to save");
+          "EVENTS: Live alarms, nothing on, nothing to save");
 
     /* Camera events: Yard's motion shown full screen, mailed, PTZ Gate to 3, not on Sundays. */
     nav_to("Camera events");
-    CHECK(find("Every camera's rule applies", 1) && find("Motion", 0) && find("Line crossing", 0) &&
-              find("Alarm input", 0), "Camera events: a row per type");
-    lv_obj_t *cam = pick_near("Camera");
+    CHECK(find("The switch arms the event's actions", 1) && find("Motion", 0) && find("Line crossing", 0) &&
+              find("Alarm input", 0) && find("Listed plate", 0) && btn("Copy to..."),
+          "Camera events: a row per event, Listed plate among them, Copy to...");
+    CHECK(find("CAM1 \xc2\xb7 Gate  " LV_SYMBOL_DOWN, 0), "the first camera picked: Gate");
+    /* the camera's list: every channel, those without a camera dimmed */
+    ev_cam_menu();
     {
-        /* The ones without a camera in the settings dimmed. */
         static vigil_config_t ac;
         config_get(&ac);
-        int right = pick_count(cam) == 1 + g_model.channels;
+        int right = 1, n = 0;
         for (int i = 0; i < g_model.channels && right; ++i) {
-            char t[12];
-            snprintf(t, sizeof t, "%d", i + 1);
-            lv_obj_t *l = find_in(cam, t, 0);
-            right = l && dimmed(lv_obj_get_parent(l)) == !(i < ac.n_cameras && ac.cameras[i].addr.protocol[0]);
+            lv_obj_t *b = ev_cam_item(i);
+            n += b != NULL;
+            right = b && dimmed(b) == !(i < ac.n_cameras && ac.cameras[i].addr.protocol[0]);
         }
-        CHECK(right && find_in(cam, "All", 0), "All, then every channel, those without a camera dimmed (%d)",
-              pick_count(cam));
+        CHECK(right && n == g_model.channels, "the camera's list: every channel, those without a camera dimmed (%d)", n);
     }
-    pick(cam, 2);
-    CHECK(find("Its events from", 0), "a camera: where its events come from");
-    lv_obj_t *mrow = row_with("Motion");
-    click_obj(btn_in(mrow, TR(S_EDIT)));
+    shot("events_camera_pick");
+    click_obj(ev_cam_item(1));
     run(100);
-    CHECK(find("Motion: CAM2", 0) && find("Show full screen", 0) && find("PTZ camera", 0) && find("Armed", 0),
-          "the editor: Yard's motion");
+    CHECK(find("CAM2 \xc2\xb7 Yard  " LV_SYMBOL_DOWN, 0) && find("Its events from", 0) && find("Off: shown and listed only", 0),
+          "Yard picked: its events, all off; where they come from");
+    set_switch(switch_in_row("Motion"), 1);
+    run(100);
+    lv_obj_t *mrow = row_with("Motion");
+    CHECK(btn_in(mrow, "Schedule") && btn_in(mrow, "Actions") && find_in(mrow, "Always", 0) &&
+              find_in(mrow, "Message", 0),
+          "Motion on: its Schedule (Always) and Actions (a message), each a field to open");
+    click_obj(btn_in(mrow, "Actions"));
+    run(100);
+    CHECK(find("Motion \xc2\xb7 CAM2 \xe2\x80\x94 actions", 0) && find("Show full screen", 0) && find("PTZ camera", 0) &&
+              !find("Copy the day to all days", 1) && !find("Enabled", 0),
+          "the actions editor: today's without its schedule (and the switch is the row's)");
+    CHECK(find("whatever its Record schedule says", 1), "Record: records whatever the Record schedule says");
     set_switch(switch_in_row("Show full screen"), 1);
     set_switch(switch_in_row("Mail"), 1);
     lv_obj_t *hdd = row_with("Webhook") ? first_of(row_with("Webhook"), &lv_dropdown_class) : NULL;
@@ -9089,8 +9142,23 @@ static void test_alarm_pages(void)
           "PTZ camera: None, 1, 2, 3 (%d), 1 chosen", pick_count(ptz));
     lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
     if (pre) lv_textarea_set_text(pre, "3");
+    shot("events_actions");
+    click_btn("OK");
+    run(100);
+    mrow = row_with("Motion");
+    CHECK(mrow && find_in(mrow, "Full screen, Message, Mail, Webhook ha, PTZ CAM1 " LV_SYMBOL_RIGHT " 3", 0),
+          "Yard's motion: what it does, in its row");
+    /* its schedule: not on Sundays */
+    click_obj(btn_in(mrow, "Schedule"));
+    run(100);
+    CHECK(find("Motion \xc2\xb7 CAM2 \xe2\x80\x94 schedule", 0) && btn("Always") && btn("Night 22\xe2\x80\x93" "06") &&
+              btn("Day 06\xe2\x80\x93" "22") && btn("Custom") && !find("Show full screen", 0),
+          "the schedule editor: Always, Night, Day, Custom");
+    CHECK(lv_obj_has_state(btn("Always"), LV_STATE_CHECKED) && !find("Copy the day to all days", 1),
+          "Always lit; the brushes only for Custom");
+    click_btn("Custom");
+    run(100);
     click_btn("Off");
-    /* The week: after the row of its buttons. */
     lv_obj_t *grid = NULL, *copy = find(LV_SYMBOL_COPY "  Copy the day to all days", 0);
     if (copy) {
         lv_obj_t *hb = lv_obj_get_parent(lv_obj_get_parent(copy));
@@ -9102,36 +9170,60 @@ static void test_alarm_pages(void)
         run(100);
         drag_slots(grid, 6, 0, 47);
     }
-    shot("alarm_editor");
-    click_btn("Done");
+    CHECK(lv_obj_has_state(btn("Custom"), LV_STATE_CHECKED), "drawn: Custom");
+    shot("events_schedule");
+    click_btn("OK");
     run(100);
-    CHECK(find("this camera's", 0) && find("Full screen, Message, Mail, Webhook ha, PTZ", 1),
-          "Yard's motion: a rule of its own, what it does");
-    lv_obj_t *ev = dd_near("Its events from");
+    CHECK(find_in(row_with("Motion"), "Custom", 0), "Yard's motion: a schedule of its own (Custom)");
+    /* tamper in the day, by its preset */
+    set_switch(switch_in_row("Tamper"), 1);
+    run(100);
+    click_obj(btn_in(row_with("Tamper"), "Schedule"));
+    run(100);
+    click_btn("Day 06\xe2\x80\x93" "22");
+    click_btn("OK");
+    run(100);
+    CHECK(find_in(row_with("Tamper"), "06:00\xe2\x80\x93" "22:00", 0), "Tamper in the day: 06:00-22:00");
+    /* a schedule opened and left: no rule of its own made */
+    click_obj(btn_in(row_with("Tamper"), "Schedule"));
+    run(100);
+    click_btn("Always");
+    click_obj(button_near(TR(S_CANCEL), 1));       /* the editor's, after the page's */
+    run(100);
+    CHECK(find_in(row_with("Tamper"), "06:00\xe2\x80\x93" "22:00", 0), "Cancel: the schedule as it was");
+    lv_obj_t *ev = first_of(row_with("Its events from"), &lv_dropdown_class);
     CHECK(!find("Pictures", 0), "a camera's pictures on events are the Snapshot week's, not here");
     if (ev) {
         lv_dropdown_set_selected(ev, 2);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
     }
+    run(VG_DURATION_TOAST);
+    shot("events_camera");
     static vigil_config_t c, before;
     config_get(&before);
     click_text(SAVE);
     run(100);
     config_get(&c);
-    const config_alarm_rule_t *r = c.n_alarm_rules == 1 ? &c.alarm_rule[0] : NULL;
-    CHECK(r && !strcmp(r->source, "motion") && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
-              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && !strcmp(r->hook, "ha") && strspn(r->day[6], "-") == 48 &&
-              strspn(r->day[0], "A") == 48,
-          "saved: Yard's motion rule (%d rules: %s cam %d en %d popup %d mail %d toast %d ptz %d '%s' sun %s)",
-          c.n_alarm_rules, c.alarm_rule[0].source, c.alarm_rule[0].camera, c.alarm_rule[0].enabled,
-          c.alarm_rule[0].popup, c.alarm_rule[0].mail, c.alarm_rule[0].toast, c.alarm_rule[0].ptz_camera,
-          c.alarm_rule[0].ptz_preset, c.alarm_rule[0].day[6]);
+    int im = -1, it = -1;
+    for (int i = 0; i < c.n_alarm_rules; ++i) {
+        if (!strcmp(c.alarm_rule[i].source, "motion")) im = i;
+        if (!strcmp(c.alarm_rule[i].source, "tamper")) it = i;
+    }
+    const config_alarm_rule_t *r = im >= 0 ? &c.alarm_rule[im] : NULL;
+    CHECK(c.n_alarm_rules == 2 && r && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
+              r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && !strcmp(r->hook, "ha") && !r->day[6][0] &&
+              !r->day[6][CONFIG_DAY_BYTES - 1] && r->day[0][0] == 0xff,
+          "saved: Yard's motion rule (%d rules)", c.n_alarm_rules);
+    CHECK(it >= 0 && c.alarm_rule[it].camera == 2 && c.alarm_rule[it].enabled &&
+              !config_slot_on(c.alarm_rule[it].day[2], 44) && config_slot_on(c.alarm_rule[it].day[2], 30),
+          "saved: Yard's tamper, in the day");
     int same = c.n_cameras == before.n_cameras;
     for (int i = 0; same && i < c.n_cameras; ++i)
         same = cam_addr_same(&c.cameras[i].addr, &before.cameras[i].addr) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
                (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
     CHECK(!strcmp(c.cameras[1].events, "onvif") && same,
           "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
+    ev = first_of(row_with("Its events from"), &lv_dropdown_class);     /* the page's, made again by Save */
     if (ev) {
         lv_dropdown_set_selected(ev, 0);
         lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
@@ -9139,16 +9231,45 @@ static void test_alarm_pages(void)
         run(100);
     }
 
-    /* Every camera: tamper armed by its switch; shown for Gate as every camera's. */
-    pick(cam, 0);
-    set_switch(switch_in_row("Tamper"), 1);
+    /* Copy to: Yard's tamper to CAM3 alone, then Yard's events to every camera. */
     run(VG_DURATION_TOAST);
-    shot("alarm_cameras");
+    click_btn("Copy to...");
+    run(100);
+    lv_obj_t *cpick = copy_pick();
+    CHECK(cpick && find("Copy CAM2's events to...", 0) && btn("All cameras") && btn("Copy") &&
+              refused_chan(lv_layer_top(), "2"),
+          "Copy to: every channel (not Yard itself), All cameras");
+    if (cpick) click_obj(lv_obj_get_child(cpick, 2));       /* CAM3 */
+    run(100);
+    shot("events_copy");
+    click_btn("Copy");
+    run(100);
+    ev_cam_menu();
+    click_obj(ev_cam_item(2));
+    run(100);
+    CHECK(find_in(row_with("Tamper"), "06:00\xe2\x80\x93" "22:00", 0) && find_in(row_with("Motion"), "Custom", 0),
+          "CAM3 has Yard's tamper and motion now");
+    ev_cam_menu();
+    click_obj(ev_cam_item(1));
+    run(100);
+    click_btn("Copy to...");
+    run(100);
+    click_btn("All cameras");
+    click_btn("Copy");
+    run(100);
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(c.n_alarm_rules == 2 && !strcmp(c.alarm_rule[1].source, "tamper") && c.alarm_rule[1].camera == 0 &&
-              c.alarm_rule[1].enabled, "tamper for every camera");
+    {
+        int ok = c.n_alarm_rules == 2;
+        for (int i = 0; i < c.n_alarm_rules; ++i) ok = ok && c.alarm_rule[i].camera == 0;
+        CHECK(ok, "copied to every camera: every camera's rules, no camera's own left (%d)", c.n_alarm_rules);
+    }
+    ev_cam_menu();
+    click_obj(ev_cam_item(0));
+    run(100);
+    CHECK(find_in(row_with("Motion"), "Custom", 0) && find_in(row_with("Tamper"), "06:00\xe2\x80\x93" "22:00", 0),
+          "Gate follows every camera's now");
 
     /* Recorder events: none on a board without an engine; with one (the
      * generic platform's fake, VIGIL_FAKE_DETECT), Camera events' layout,
@@ -9160,117 +9281,114 @@ static void test_alarm_pages(void)
     setenv("VIGIL_FAKE_DETECT", "1", 1);
     nav_to("Recorder events");
     CHECK(find("Person", 0) && find("Vehicle", 0) && find("Animal", 0) && find("Face", 0) && !find("Motion", 0) &&
-              !find("Plate read", 0) && find("Engine:", 1) && find("looked at again for a face", 1),
-          "Recorder events: the engine's bar and the recorder's kinds only (faces, no plates on this engine)");
-    /* Every camera in the table, its rate beside its switches: none on,
-     * Looks Off (no drop-down) and its Sensitivity. */
-    lv_obj_t *r1 = row_with("CAM1"), *r2 = row_with("CAM2");
-    CHECK(r1 && r2 && find("Looks", 0) && find("Sensitivity", 0) && find_nth(r1, "Off", 0) &&
-              lv_obj_get_child_count(r1) == 8 && first_of(r1, &lv_dropdown_class) &&
-              lv_dropdown_get_selected(first_of(r1, &lv_dropdown_class)) == 1,
-          "the cameras' table: CAM1 looks for nothing (Off), its sensitivity Normal");
-    /* CAM1 picked, its Person switched on: it looks, at Normal */
-    lv_obj_t *rcam = pick_near("Camera");
-    pick(rcam, 1);
+              find("Plate read", 0) && find("No plate model: see Plate models below", 0) && find("Engine:", 1) &&
+              find("looked at again for a face", 1) && find("turns the recorder's own detection", 1),
+          "Recorder events: the engine's bar, the recorder's kinds (Plate read greyed: no plates on this engine)");
+    CHECK(find("CAM1 \xc2\xb7 Gate  " LV_SYMBOL_DOWN, 0) && find("Off: no kind switched on", 0) && first_of(row_with("Sensitivity"), &lv_dropdown_class) &&
+              lv_dropdown_get_selected(first_of(row_with("Sensitivity"), &lv_dropdown_class)) == 1,
+          "Gate: looks for nothing (Off), its sensitivity Normal");
+    /* Gate's Person on: it looks, at Normal; its sensitivity High */
     set_switch(switch_in_row("Person"), 1);
     run(100);
-    r1 = row_with("CAM1");
-    lv_obj_t *rate = r1 ? first_of(r1, &lv_dropdown_class) : NULL;
-    CHECK(rate && lv_dropdown_get_option_count(rate) == 4 && lv_dropdown_get_selected(rate) == 1 &&
-              !find_nth(r1, "Off", 0), "CAM1's Person on: it looks, Normal (4/s)");
-    /* its sensitivity High, in its row */
-    lv_obj_t *sens = NULL;
-    for (uint32_t i = 0; r1 && i < lv_obj_get_child_count(r1); ++i) {
-        lv_obj_t *d = first_of(lv_obj_get_child(r1, (int32_t)i), &lv_dropdown_class);
-        if (d && d != rate) sens = d;
-    }
+    lv_obj_t *rate = first_of(row_with("Looks"), &lv_dropdown_class);
+    CHECK(rate && lv_dropdown_get_option_count(rate) == 3 && lv_dropdown_get_selected(rate) == 1 &&
+              !find("Off: no kind switched on", 0),
+          "Gate's Person on: it looks, Normal (4/s); no With motion");
+    lv_obj_t *sens = first_of(row_with("Sensitivity"), &lv_dropdown_class);
     if (sens) {
         lv_dropdown_set_selected(sens, 2);
         lv_obj_send_event(sens, LV_EVENT_VALUE_CHANGED, NULL);
     }
-    /* CAM2's Animal, switched on in the table, at High */
-    r2 = row_with("CAM2");
-    lv_obj_t *sw2 = NULL;
-    for (uint32_t i = 0, n = 0; r2 && i < lv_obj_get_child_count(r2); ++i) {
-        lv_obj_t *w = first_of(lv_obj_get_child(r2, (int32_t)i), &lv_switch_class);
-        if (w && n++ == 2) sw2 = w;
-    }
-    CHECK(sw2 && !lv_obj_has_state(sw2, LV_STATE_CHECKED), "CAM2's Animal switch, off");
-    set_switch(sw2, 1);
+    run(1100);
+    shot("events_recorder");
+    /* Yard's Animal on, at High */
+    ev_cam_menu();
+    click_obj(ev_cam_item(1));
     run(100);
-    r2 = row_with("CAM2");
-    lv_obj_t *rate2 = r2 ? first_of(r2, &lv_dropdown_class) : NULL;
-    CHECK(rate2 && lv_dropdown_get_option_count(rate2) == 4, "CAM2's Animal on: its Looks rate to choose");
+    set_switch(switch_in_row("Animal"), 1);
+    run(100);
+    lv_obj_t *rate2 = first_of(row_with("Looks"), &lv_dropdown_class);
+    CHECK(rate2 && lv_dropdown_get_selected(rate2) == 1, "Yard's Animal on: Looks Normal, to choose");
     if (rate2) {
         lv_dropdown_set_selected(rate2, 2);
         lv_obj_send_event(rate2, LV_EVENT_VALUE_CHANGED, NULL);
     }
-    /* CAM3's Face, switched on in the table: it looks, at Normal */
-    lv_obj_t *r3 = row_with("CAM3"), *sw3 = NULL;
-    for (uint32_t i = 0, n = 0; r3 && i < lv_obj_get_child_count(r3); ++i) {
-        lv_obj_t *w = first_of(lv_obj_get_child(r3, (int32_t)i), &lv_switch_class);
-        if (w && n++ == 3) sw3 = w;
-    }
-    CHECK(sw3 && !lv_obj_has_state(sw3, LV_STATE_CHECKED), "CAM3's Face switch, the fourth, off");
-    set_switch(sw3, 1);
+    /* CAM3's Face on: it looks, at Normal */
+    ev_cam_menu();
+    click_obj(ev_cam_item(2));
     run(100);
-    r3 = row_with("CAM3");
-    lv_obj_t *rate3 = r3 ? first_of(r3, &lv_dropdown_class) : NULL;
-    CHECK(rate3 && lv_dropdown_get_selected(rate3) == 1, "CAM3's Face on: it looks, Normal (4/s)");
-    run(1100);
-    shot("alarm_recorder");
+    set_switch(switch_in_row("Face"), 1);
+    run(100);
+    CHECK(first_of(row_with("Looks"), &lv_dropdown_class) && lv_dropdown_get_selected(first_of(row_with("Looks"), &lv_dropdown_class)) == 1, "CAM3's Face on: it looks, Normal (4/s)");
     click_text(SAVE);
     run(100);
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_detect, "normal") && !strcmp(c.cameras[0].rec_sensitivity, "high") &&
               !strcmp(c.cameras[1].rec_detect, "high"),
-          "saved: CAM1 looks 4 times a second, high sensitivity (%s, %s); CAM2 8 times (%s)", c.cameras[0].rec_detect,
+          "saved: Gate looks 4 times a second, high sensitivity (%s, %s); Yard 8 times (%s)", c.cameras[0].rec_detect,
           c.cameras[0].rec_sensitivity, c.cameras[1].rec_detect);
-    int rh = -1, ra = -1;
+    int rh = -1, ra = -1, rf = -1;
     for (int i = 0; i < c.n_alarm_rules; ++i) {
         if (!strcmp(c.alarm_rule[i].source, "rec_human")) rh = i;
         if (!strcmp(c.alarm_rule[i].source, "rec_animal")) ra = i;
-    }
-    CHECK(ra >= 0 && c.alarm_rule[ra].camera == 2 && c.alarm_rule[ra].enabled, "CAM2's animal rule, on");
-    CHECK(rh >= 0 && c.alarm_rule[rh].camera == 1 && c.alarm_rule[rh].enabled, "the recorder's person rule, armed");
-    int rf = -1;
-    for (int i = 0; i < c.n_alarm_rules; ++i)
         if (!strcmp(c.alarm_rule[i].source, "rec_face")) rf = i;
+    }
+    CHECK(ra >= 0 && c.alarm_rule[ra].camera == 2 && c.alarm_rule[ra].enabled, "Yard's animal rule, on");
+    CHECK(rh >= 0 && c.alarm_rule[rh].camera == 1 && c.alarm_rule[rh].enabled, "Gate's person rule, on");
     CHECK(rf >= 0 && c.alarm_rule[rf].camera == 3 && c.alarm_rule[rf].enabled && !strcmp(c.cameras[2].rec_detect, "normal"),
           "CAM3's face rule, on; CAM3 looked at, normal (%s)", c.cameras[2].rec_detect);
-    /* CAM1's last kind off: it does not look any more */
+    /* Gate's last kind off: it does not look any more */
+    ev_cam_menu();
+    click_obj(ev_cam_item(0));
+    run(100);
     set_switch(switch_in_row("Person"), 0);
     run(100);
-    CHECK(find_nth(row_with("CAM1"), "Off", 0), "CAM1's Person off: Looks Off");
+    CHECK(find("Off: no kind switched on", 0), "Gate's Person off: Looks Off");
     click_text(SAVE);
     run(100);
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_detect, "off") && !strcmp(c.cameras[1].rec_detect, "high"),
-          "saved: CAM1 not looked at, CAM2 as it was (%s, %s)", c.cameras[0].rec_detect, c.cameras[1].rec_detect);
-    /* CAM2's last kind off and on again before Save: its rate is the one
+          "saved: Gate not looked at, Yard as it was (%s, %s)", c.cameras[0].rec_detect, c.cameras[1].rec_detect);
+    /* Yard's last kind off and on again before Save: its rate is the one
      * it had (High), not Normal */
     run(VG_DURATION_TOAST);
-    for (int on = 0; on < 2; ++on) {
-        lv_obj_t *row = row_with("CAM2"), *w3 = NULL;
-        for (uint32_t i = 0, n = 0; row && i < lv_obj_get_child_count(row); ++i) {
-            lv_obj_t *w = first_of(lv_obj_get_child(row, (int32_t)i), &lv_switch_class);
-            if (w && n++ == 2) w3 = w;
-        }
-        CHECK(w3 && !lv_obj_has_state(w3, LV_STATE_CHECKED) == !!on, "CAM2's Animal switch, %s", on ? "off" : "on");
-        if (w3) set_switch(w3, on);
-        run(100);
-    }
-    r2 = row_with("CAM2");
-    rate2 = r2 ? first_of(r2, &lv_dropdown_class) : NULL;
-    CHECK(rate2 && lv_dropdown_get_selected(rate2) == 2, "CAM2's Animal off and on: Looks High again");
+    ev_cam_menu();
+    click_obj(ev_cam_item(1));
+    run(100);
+    set_switch(switch_in_row("Animal"), 0);
+    run(100);
+    set_switch(switch_in_row("Animal"), 1);
+    run(100);
+    CHECK(first_of(row_with("Looks"), &lv_dropdown_class) && lv_dropdown_get_selected(first_of(row_with("Looks"), &lv_dropdown_class)) == 2, "Yard's Animal off and on: Looks High again");
+    /* Yard's recorder events copied to CAM3: its Animal too */
+    click_btn("Copy to...");
+    run(100);
+    CHECK(find("Copy CAM2's recorder events to...", 0), "Copy to: the recorder's events");
+    cpick = copy_pick();
+    if (cpick) click_obj(lv_obj_get_child(cpick, 2));
+    click_btn("Copy");
+    run(100);
     click_text(SAVE);
     run(100);
     config_get(&c);
-    CHECK(!strcmp(c.cameras[1].rec_detect, "high"), "saved: CAM2 still high (%s)", c.cameras[1].rec_detect);
-    /* Inside a kind, its classes (the network's): CAM1's vehicles without
+    {
+        int a3 = 0, f3 = 0;
+        for (int i = 0; i < c.n_alarm_rules; ++i) {
+            if (c.alarm_rule[i].camera == 3 && !strcmp(c.alarm_rule[i].source, "rec_animal")) a3 = c.alarm_rule[i].enabled;
+            if (c.alarm_rule[i].camera == 3 && !strcmp(c.alarm_rule[i].source, "rec_face")) f3 = 1 + c.alarm_rule[i].enabled;
+        }
+        CHECK(!strcmp(c.cameras[1].rec_detect, "high") && a3 && !f3,
+              "saved: Yard still high (%s); CAM3 has Yard's animal on, and no face rule, as Yard", c.cameras[1].rec_detect);
+    }
+    /* Inside a kind, its classes (the network's): Gate's vehicles without
      * buses and trucks; not every one of them */
     run(VG_DURATION_TOAST);
-    click_obj(btn_in(row_with("Vehicle"), TR(S_EDIT)));
+    ev_cam_menu();
+    click_obj(ev_cam_item(0));
+    run(100);
+    set_switch(switch_in_row("Vehicle"), 1);
+    run(100);
+    click_obj(btn_in(row_with("Vehicle"), "Actions"));
     run(100);
     lv_obj_t *bus = checkbox_of("bus"), *truck = checkbox_of("truck");
     CHECK(find("Classes", 0) && checkbox_of("car") && checkbox_of("bicycle") && bus && truck && !checkbox_of("dog") &&
@@ -9279,7 +9397,7 @@ static void test_alarm_pages(void)
     if (bus) click_obj(bus);
     if (truck) click_obj(truck);
     run(100);
-    shot("alarm_recorder_classes");
+    shot("events_recorder_classes");
     static const char *const rest[] = { "bicycle", "car", "motorcycle" };
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *l = checkbox_of(rest[i]);
@@ -9294,14 +9412,14 @@ static void test_alarm_pages(void)
         if (l) click_obj(l);
         run(50);
     }
-    click_btn("Done");
+    click_btn("OK");
     run(100);
-    CHECK(find("Vehicle: bicycle, car, motorcycle", 0), "the list says CAM1's vehicles");
+    CHECK(find("Vehicle: bicycle, car, motorcycle", 0), "the list says Gate's vehicles");
     click_text(SAVE);
     run(100);
     config_get(&c);
     CHECK(!strcmp(c.cameras[0].rec_ignore, "bus,truck") && !c.cameras[1].rec_ignore[0],
-          "saved: CAM1 leaves out buses and trucks (%s)", c.cameras[0].rec_ignore);
+          "saved: Gate leaves out buses and trucks (%s)", c.cameras[0].rec_ignore);
 
     /* Plate models: a directory of the user's, the catalogue from (a
      * stand-in for) GitHub, lpr-world-v2 downloaded into it and in use. */
@@ -9349,7 +9467,7 @@ static void test_alarm_pages(void)
             /* the section's end in view: its tables and the outcome */
             lv_obj_t *end = find("v3/lpr-world-v2: lpr-world-v2", 1);
             if (end) lv_obj_scroll_to_view_recursive(end, LV_ANIM_OFF);
-            shot("alarm_recorder_models");
+            shot("events_recorder_models");
             /* the set and the catalogue as the screen shows them once all is done */
             CHECK(btn_in(row_with("lpr-world-v2"), "Again") || btn("Again"), "Plate models: the offer installed is the same release");
             snprintf(cmd, sizeof cmd, "rm -rf '%s'", mroot);
@@ -9360,19 +9478,17 @@ static void test_alarm_pages(void)
     }
     unsetenv("VIGIL_FAKE_DETECT");
 
-    /* An engine that reads plates too: Plate read is a fourth kind, its
-     * switch per camera in the table; on for CAM1, the camera looks and its
-     * rec_plate rule is on. */
+    /* An engine that reads plates too: Plate read is a kind to switch on
+     * (no longer greyed); on for Gate, the camera looks and its rec_plate
+     * rule is on. */
     nav_to("System alarms");
     setenv("VIGIL_FAKE_DETECT", "1,plate", 1);
     nav_to("Recorder events");
-    CHECK(find("Plate read", 0), "Recorder events: Plate read where the engine reads plates");
-    lv_obj_t *rp = row_with("CAM1"), *swp = NULL;
-    for (uint32_t i = 0, n = 0; rp && i < lv_obj_get_child_count(rp); ++i) {
-        lv_obj_t *w = first_of(lv_obj_get_child(rp, (int32_t)i), &lv_switch_class);
-        if (w && n++ == 4) swp = w;     /* after Person, Vehicle, Animal and Face */
-    }
-    CHECK(swp && !lv_obj_has_state(swp, LV_STATE_CHECKED), "CAM1's Plate read switch, off");
+    CHECK(find("Plate read", 0) && !find("No plate model: see Plate models below", 0),
+          "Recorder events: Plate read to switch on where the engine reads plates");
+    lv_obj_t *swp = switch_in_row("Plate read");
+    CHECK(swp && !lv_obj_has_state(swp, LV_STATE_CHECKED) && !lv_obj_has_state(swp, LV_STATE_DISABLED),
+          "Gate's Plate read switch, off");
     set_switch(swp, 1);
     run(100);
     click_text(SAVE);
@@ -9382,28 +9498,35 @@ static void test_alarm_pages(void)
     for (int i = 0; i < c.n_alarm_rules; ++i)
         if (!strcmp(c.alarm_rule[i].source, "rec_plate") && c.alarm_rule[i].camera == 1) rpl = i;
     CHECK(rpl >= 0 && c.alarm_rule[rpl].enabled && strcmp(c.cameras[0].rec_detect, "off"),
-          "saved: CAM1's plates read, its rec_plate rule on and the camera looked at (%s)", c.cameras[0].rec_detect);
+          "saved: Gate's plates read, its rec_plate rule on and the camera looked at (%s)", c.cameras[0].rec_detect);
     unsetenv("VIGIL_FAKE_DETECT");
 
     /* System alarms: disk full with the buzzer, latched. */
     nav_to("System alarms");
     CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&
-              find("Disk health warning", 0) && find("Network storage lost", 0) && !find("Motion", 0),
-          "System alarms: the recorder's own, the disks' and the shares' among them");
-    click_obj(btn_in(row_with("Disk full"), TR(S_EDIT)));
+              find("Disk health warning", 0) && find("Network storage lost", 0) && !find("Motion", 0) &&
+              !btn("Copy to..."),
+          "System alarms: the recorder's own, the disks' and the shares' among them; no camera to pick");
+    int n_before = c.n_alarm_rules;
+    set_switch(switch_in_row("Disk full"), 1);
     run(100);
-    CHECK(!find("Show full screen", 0) && find("Buzzer", 0), "no full screen for the recorder's own");
+    click_obj(btn_in(row_with("Disk full"), "Actions"));
+    run(100);
+    CHECK(find("Disk full \xc2\xb7 the recorder \xe2\x80\x94 actions", 0) && !find("Show full screen", 0) &&
+              find("Buzzer", 0),
+          "no full screen for the recorder's own");
     set_switch(switch_in_row("Buzzer"), 1);
     set_switch(switch_in_row("Until acknowledged"), 1);
-    click_btn("Done");
+    click_btn("OK");
     run(VG_DURATION_TOAST);
-    shot("alarm_system");
+    shot("events_system");
     click_text(SAVE);
     run(100);
     config_get(&c);
-    /* after tamper, the recorder's person (CAM1), animal (CAM2), face (CAM3) and plates (CAM1) */
-    CHECK(c.n_alarm_rules == 7 && !strcmp(c.alarm_rule[6].source, "disk_full") && c.alarm_rule[6].buzzer &&
-              c.alarm_rule[6].latch, "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
+    CHECK(c.n_alarm_rules == n_before + 1 && !strcmp(c.alarm_rule[c.n_alarm_rules - 1].source, "disk_full") &&
+              c.alarm_rule[c.n_alarm_rules - 1].buzzer && c.alarm_rule[c.n_alarm_rules - 1].latch &&
+              c.alarm_rule[c.n_alarm_rules - 1].camera == 0,
+          "disk full: buzzer, latched (%d rules)", c.n_alarm_rules);
 
     /* Actions: the buzzer test (the board's own: hal_buzzer). */
     nav_to("Actions");
@@ -9473,7 +9596,7 @@ static void test_alarm_pages(void)
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
-    click_text("ALARM");
+    click_text("EVENTS");
     CHECK(find("CAM1", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
               find("on, not armed", 0) && find("acknowledged by screen", 0),
           "Live alarms: tamper and the lockout on, the history");
@@ -15028,20 +15151,36 @@ static void test_mode_page(void)
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
 
-    /* Camera events are a camera's: CAM1-CAM4 greyed, the reason shown. */
+    /* Camera events on an analog input: it can be picked (its video loss
+     * is its own), the rest greyed with the reason. */
     int was = g_model.channels;
     g_model.channels = 8;
     ui_alarm_open(UI_ALARM_CAMERAS);
     run(300);
+    ev_cam_menu();
+    CHECK(find("Analog inputs", 0) && find("IP cameras", 0), "the camera's list: IP cameras, then analog inputs");
+    click_obj(ev_cam_item(1));
+    run(100);
+    lv_obj_t *mo = switch_in_row("Motion"), *vl = switch_in_row("Video loss");
+    CHECK(mo && lv_obj_has_state(mo, LV_STATE_DISABLED) && vl && !lv_obj_has_state(vl, LV_STATE_DISABLED) &&
+              find("An analog input reports its video loss only", 0) && find("An analog input: vigil reports", 1),
+          "CAM2, an analog input: Video loss to switch on, the camera's events greyed with the reason");
+    shot("events_camera_analog");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+
+    /* AI > Statistics counts the cameras' own detections: CAM1-CAM4 greyed, the reason shown. */
+    ui_ai_open(UI_AI_STATS);
+    run(300);
     lv_obj_t *b2 = refused_chan(lv_screen_active(), "2");
-    CHECK(b2 && refused_chan(lv_screen_active(), "4") && !refused_chan(lv_screen_active(), "5"),
-          "CAM1-4 refused, CAM5 not");
+    CHECK(b2 && refused_chan(lv_screen_active(), "1") && refused_chan(lv_screen_active(), "3"),
+          "the analog inputs refused");
     if (b2) {
         int x, y;
         center_of(b2, &x, &y);
         move_to(x, y);
         run(200);
-        CHECK(find("CAM2: analog input, no camera events", 0), "the reason under the pointer");
+        CHECK(find("CAM2: analog input, no camera analytics", 0), "the reason under the pointer");
         click_at(x, y);
         run(100);
         CHECK(!lv_obj_has_state(b2, LV_STATE_CHECKED), "not chosen");

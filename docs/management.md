@@ -35,7 +35,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 | | Disk Quota | works | Quotas added like groups, each with its channels (a channel in one at most): the most space (GB) their main streams' recordings take together and the most days any is kept, the same for their sub-streams. Whether a channel's sub-stream is recorded is the Schedule's; the sub-streams' share of a full pool (`record.sub_share`) is the file's and the API's only. |
 | | Network Storage | works | Up to 8 shares, SMB (CIFS, SMB2/3; SMB1 only where the kernel has nothing else, guest or a user) and NFS 3 or 4 (4.2, else 4.1, else 4.0), each mounted at `/mnt/nas/<name>`; Test mounts, writes and reads a file. FTP servers, not mounted: snapshots and recordings uploaded to them, by channel and kind of event (video and snapshots apart); Test logs in, writes and deletes a file. |
 | System | General | works | Device name (host name), language (English for now), date and time, time zone with DST, NTP, date and time format. |
-| Alarm | Live alarms, Camera events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#alarm)): what each alarm does and when it is armed. The system's own alarms come from here ([below](#the-systems-alarms)). |
+| Events | Live alarms, Camera events, Recorder events, System alarms, Actions | works | The alarm rules ([api.md](api.md#alarms), [ui.md](ui.md#events)): per camera and event, its switch, schedule and actions. The system's own alarms come from here ([below](#the-systems-alarms)). |
 | Operation | Export, Import, Factory reset | works | Export the configuration to a disk (or the browser, through the API), import one, reset vigil's settings or the whole firmware ([below](#configuration-export-import-factory-reset)). |
 | Account | Users, Groups | works | vigild's own users in groups with permissions, enforced by the API ([api.md](api.md#accounts-and-permissions)). The on-screen UI does not ask for a login yet. |
 | Operation | Maintenance | works | A reboot by the clock (daily, or weekly on a day, at a local time), held while the recorder is busy; the board's hardware watchdog, fed while vigild's threads turn ([below](#maintenance-scheduled-reboot-and-watchdog)). |
@@ -285,8 +285,8 @@ the other troubles when mail is set; a member failing or missing is an
 alarm log entry (`raid_degraded`, or `raid_failed` when the array is
 lost); and while any array is degraded, rebuilding, failed or not running
 the `raid_degraded` alarm is on, which the alarm rules turn into a
-buzzer, a popup, a mail, the alarm center (System alarms on the Alarm
-page). An array that failed takes its recording target offline as an
+buzzer, a popup, a mail, the alarm center (System alarms on the Events
+screen). An array that failed takes its recording target offline as an
 unplugged disk does (`no_disk`, `disk_error`). The first sync of an array
 made here is no alarm: md makes a RAID 5 degraded and rebuilds its last
 disk ("first sync" in the events, `initial` in the API), and a mirror
@@ -634,7 +634,7 @@ base64 attachments, through curl like the other mails. The AI page's Event
 search shows an event's picture beside it (within 30 s of its start, the
 same camera and kind: [ui.md](ui.md#ai)). The weeks and the interval are
 set on Storage > Schedule's Snapshot tab, whether a channel takes them on
-Record Mode, the other settings on Alarm > Actions; all are in
+Record Mode, the other settings on Events > Actions; all are in
 `vigil.yaml` and the API's `snapshot` and `schedule` sections.
 
 ## Time

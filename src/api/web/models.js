@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// models.js: Alarm > Recorder events, Plate models (docs/web.md), the
+// models.js: Events > Recorder events, Plate models (docs/web.md), the
 // screen's section (ui_set_models.c) as it is: where the models are
 // (models.path, Apply), the licence-plate sets installed with Use and
 // Remove, the sets in OpenIPC/nvtnpu-models' releases with Check GitHub

@@ -474,7 +474,7 @@ static void test_config(const char *dir)
     CHECK(c->n_schedules == 1 && c->schedule[0].camera == 6, "B's schedule follows it to CAM6; F's goes");
     CHECK(!strcmp(c->quota[0].cameras, "5"), "the quota: A at CAM5 (%s)", c->quota[0].cameras);
     CHECK(!strcmp(c->rec_group[0].cameras, "6,7"), "the group: B and D (%s)", c->rec_group[0].cameras);
-    CHECK(c->n_alarm_rules == 2 && c->alarm_rule[0].camera == 5 && !strcmp(c->alarm_rule[0].record_cameras, "6,8") &&
+    CHECK(c->n_alarm_rules == 2 && c->alarm_rule[0].camera == 5 && c->alarm_rule[0].record_cameras == (1ull << 5 | 1ull << 7) &&
               c->alarm_rule[0].ptz_camera == 0 && c->alarm_rule[1].camera == 0,
           "rules: A's at CAM5 with B and E, F's PTZ gone, F's rule gone, the disk's kept");
     schema_errors_t e = { 0 };

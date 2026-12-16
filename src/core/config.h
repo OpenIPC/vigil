@@ -57,7 +57,7 @@ typedef struct {
     char name[32];
     int  enabled;
     char events[12];                /* "auto" | "netip" | "onvif" | "majestic" | "off" (ch_events_mode) */
-    /* The recorder's own detection of it (recdet.h, Alarm > Recorder events):
+    /* The recorder's own detection of it (recdet.h, Events > Recorder events):
      * how often it looks, "off" | "low" | "normal" | "high" | "motion", and
      * how sure it must be, "low" | "normal" | "high". */
     char rec_detect[8];
@@ -280,23 +280,40 @@ typedef struct {
     int  interval;                  /* heartbeat, seconds; 0: none */
 } config_alarm_t;
 
-/* The alarm rules (alarm.h): what happens when a source goes off. */
-#define ALARM_RULES_MAX 64
+/* The alarm rules (alarm.h): what happens when a source goes off. Room
+ * for a rule of its own for every camera and every source a camera's
+ * page sets (Events > Camera events, Recorder events: 17), and for every
+ * source's every-camera rule; a rule is kept small (its week as bits, its
+ * cameras as a mask, its switches a byte each), so the table costs about
+ * what 64 rules of letters did per copy of the configuration. */
+#define ALARM_RULES_MAX (CHANNEL_MAX * 18)
+#define CONFIG_DAY_BYTES (CONFIG_DAY_SLOTS / 8)
 typedef struct {
-    char source[16];                /* alarm_src_keys */
-    int  camera;                    /* 1-based; 0 every camera (and the system's sources) */
-    int  enabled;
-    char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun: 'A' armed, '-' not */
-    int  latch;                     /* listed until acknowledged */
-    int  cooldown;                  /* s after the actions ran in which a new start runs none */
-    int  popup, toast, buzzer, record;
-    char record_cameras[128];       /* also these, "1,3" (every channel listed fits) */
-    int  snapshot, mail, center;
-    int  telegram;                  /* a message through the Telegram bot */
-    char hook[24];                  /* a webhook's name, "all", or "" none */
-    int  ptz_camera;                /* 1-based; 0 none */
-    char ptz_preset[32];
+    char          source[16];       /* alarm_src_keys */
+    int           camera;           /* 1-based; 0 every camera (and the system's sources) */
+    int           cooldown;         /* s after the actions ran in which a new start runs none */
+    int           ptz_camera;       /* 1-based; 0 none */
+    unsigned char day[7][CONFIG_DAY_BYTES]; /* mon .. sun: bit s, half hour s armed (config_slot_on) */
+    unsigned char enabled;
+    unsigned char latch;            /* listed until acknowledged */
+    unsigned char popup, toast, buzzer, record;
+    unsigned char snapshot, mail, center;
+    unsigned char telegram;         /* a message through the Telegram bot */
+    uint64_t      record_cameras;   /* also these, bit k CAMk+1 ("1,3" outside) */
+    char          hook[24];         /* a webhook's name, "all", or "" none */
+    char          ptz_preset[32];
 } config_alarm_rule_t;
+
+/* Half hour `s` (0..47) of a packed day (config_alarm_rule_t.day): on. */
+static inline int config_slot_on(const unsigned char d[CONFIG_DAY_BYTES], int s)
+{
+    return d[s >> 3] >> (s & 7) & 1;
+}
+static inline void config_slot_set(unsigned char d[CONFIG_DAY_BYTES], int s, int on)
+{
+    if (on) d[s >> 3] = (unsigned char)(d[s >> 3] | 1u << (s & 7));
+    else d[s >> 3] = (unsigned char)(d[s >> 3] & ~(1u << (s & 7)));
+}
 
 typedef struct {
     int  popup_secs;                /* a popup's time full screen */

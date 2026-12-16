@@ -4,7 +4,7 @@
  * half hour in the colour of its letter. Click or drag paints with the
  * brush; with a keyboard the arrows move a cursor and Space or Enter
  * paints. The recording schedule (Storage) and the alarm rules' arming
- * (Alarm) are this grid.
+ * (Events) are this grid.
  *
  * A day can have rows of its own (ui_week_rows): the schedule's kinds of
  * event, each a row under its day with a dot of its colour, its letter

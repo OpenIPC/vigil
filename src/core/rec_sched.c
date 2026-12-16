@@ -169,6 +169,10 @@ int rec_sched_record(int idx, int sub, time_t now)
     if (mode == REC_MODE_MANUAL) return REC_ON;
     unsigned b = rec_sched_slot(REC_SCHED_RECORD, idx, now);
     if (b & SCHED_EV_CONT) return REC_ON;
+    /* An alarm rule's Record records whatever the week says: the rule is
+     * where it was asked for, and a week with no Alarm hours (continuous
+     * by default, or Motion and AI only) would make it do nothing. */
+    if (rec_sched_alarm_on(idx, now)) return REC_ON;
     if (!(b & SCHED_EV_EVENTS)) return REC_OFF;
     return rec_sched_events(idx, now) & b ? REC_ON : REC_WAIT;
 }

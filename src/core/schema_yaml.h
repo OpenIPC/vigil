@@ -36,9 +36,10 @@
  * a list of cameras, a camera). */
 #define SCHEMA_YAML_MAX_DEPTH 8
 
-/* So is a document of more values than this (vigild's own, 16 cameras
- * and all, has under 100): keys are looked up one by one. */
-#define SCHEMA_YAML_MAX_NODES 4096
+/* So is a document of more values than this: the alarm rules are the
+ * most of vigild's own, a rule of its own for every camera and source a
+ * page sets at most (ALARM_RULES_MAX, some 30 values each). */
+#define SCHEMA_YAML_MAX_NODES 65536
 
 /* `text` (`len` bytes) as a cJSON document, or NULL with `errs` filled.
  * An empty document (no text, or only comments) is an empty object: all

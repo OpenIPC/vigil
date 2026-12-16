@@ -137,7 +137,7 @@ void ui_toast(ui_toast_t kind, const char *fmt, ...) __attribute__((format(print
 
 /* What happened without the user asking (a camera offline, recording
  * trouble, an alarm's message, a plate read): kept in a list, the newest
- * UI_NOTES_MAX, which Alarm -> Live alarms shows; the bell counts the
+ * UI_NOTES_MAX, which Events -> Live alarms shows; the bell counts the
  * unread ones with the alarms waiting to be acknowledged. INFO (a plate,
  * a camera back) and ALARM (an alarm's message: the alarm itself is
  * counted until acknowledged) are listed without adding to the count. */

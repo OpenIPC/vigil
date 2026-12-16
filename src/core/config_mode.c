@@ -68,12 +68,16 @@ static void camera_defaults(config_camera_t *cam)
 {
     memset(cam, 0, sizeof *cam);
     const schema_section_t *sec = schema_section(&config_schema, "cameras");
-    for (int i = 0; sec && i < sec->n_fields; ++i) {
-        const schema_field_t *f = &sec->fields[i];
-        char *at = (char *)cam + f->off;
-        if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) snprintf(at, f->size, "%s", f->def_str ? f->def_str : "");
-        else memcpy(at, &f->def_int, sizeof(int));
-    }
+    if (sec) schema_fields_default(sec, cam);
+}
+
+/* A channel mask through `map` (old 0-based -> new, -1 gone). */
+static uint64_t remap_mask(uint64_t m, const int *map)
+{
+    uint64_t o = 0;
+    for (int k = 0; k < CHANNEL_MAX; ++k)
+        if (m >> k & 1 && map[k] >= 0) o |= 1ull << map[k];
+    return o;
 }
 
 /* "1,3,5" through `map` (old 0-based -> new, -1 gone), sorted. */
@@ -118,7 +122,7 @@ static void remap_refs(vigil_config_t *c, const int *map)
         int k = r->camera - 1;
         if (r->camera > 0 && (k >= CHANNEL_MAX || map[k] < 0)) continue;
         if (r->camera > 0) r->camera = map[k] + 1;
-        remap_list(r->record_cameras, sizeof r->record_cameras, map);
+        r->record_cameras = remap_mask(r->record_cameras, map);
         int pk = r->ptz_camera - 1;
         r->ptz_camera = pk >= 0 && pk < CHANNEL_MAX && map[pk] >= 0 ? map[pk] + 1 : 0;
         c->alarm_rule[nr++] = *r;

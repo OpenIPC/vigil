@@ -10,18 +10,18 @@
 
 #include "yolo.h"
 
-static const char *const k_rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
+static const char *const k_rates[RECDET_RATES] = { "off", "low", "normal", "high" };
 
 int recdet_rate_of(const char *s)
 {
     for (int r = 0; s && r < RECDET_RATES; ++r)
         if (!strcmp(s, k_rates[r])) return r;
-    return RECDET_OFF;
+    return s && !strcmp(s, "motion") ? RECDET_NORMAL : RECDET_OFF;
 }
 
 int recdet_rate_looks(int r)
 {
-    static const int looks[RECDET_RATES] = { 0, 1, 4, 8, 4 };
+    static const int looks[RECDET_RATES] = { 0, 1, 4, 8 };
     return r >= 0 && r < RECDET_RATES ? looks[r] : 0;
 }
 
@@ -170,18 +170,13 @@ static void rule_defaults(config_alarm_rule_t *r)
 {
     memset(r, 0, sizeof *r);
     const schema_section_t *sec = schema_section(&config_schema, "alarm_rules");
-    for (int f = 0; sec && f < sec->n_fields; ++f) {
-        const schema_field_t *fd = &sec->fields[f];
-        char *p = (char *)r + fd->off;
-        if (fd->type == SCHEMA_INT || fd->type == SCHEMA_BOOL) *(int *)p = fd->def_int;
-        else if (fd->def_str) snprintf(p, fd->size, "%s", fd->def_str);
-    }
+    if (sec) schema_fields_default(sec, r);
 }
 
 /* Does the rule do anything when it goes off (alarm.c's actions)? */
 static int rule_acts(const config_alarm_rule_t *r)
 {
-    return r->popup || r->toast || r->buzzer || r->record || r->record_cameras[0] || r->snapshot || r->mail ||
+    return r->popup || r->toast || r->buzzer || r->record || r->record_cameras || r->snapshot || r->mail ||
            r->center || r->telegram || r->hook[0] || r->ptz_camera;
 }
 
@@ -252,6 +247,12 @@ int recdet_sync(const vigil_config_t *old, vigil_config_t *nc, char *note, size_
     int changed = 0;
     for (int ch = 0; ch < nc->n_cameras && ch < CHANNEL_MAX; ++ch) {
         config_camera_t *k = &nc->cameras[ch];
+        if (!strcmp(k->rec_detect, "motion")) {
+            /* what it is read as (recdet_rate_of), written so */
+            snprintf(k->rec_detect, sizeof k->rec_detect, "normal");
+            if (k->addr.protocol[0]) note_add(note, cap, ch, "looks at normal: \"with motion\" is what normal does now");
+            ++changed;
+        }
         if (!k->addr.protocol[0]) continue;
         unsigned kn = recdet_kinds(nc, ch);
         int rn = recdet_rate_of(k->rec_detect);

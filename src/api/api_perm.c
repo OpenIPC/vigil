@@ -107,7 +107,7 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* A camera's own image, encoding and OSD: its settings, as above. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
-    /* the recorder's own detection: Alarm > Recorder events' figures, the Alarm pages' (live) */
+    /* the recorder's own detection: Events > Recorder events' figures, the Alarm pages' (live) */
     if (!strcmp(uri, "/api/v1/ai/recorder")) return PERM_LIVE;
     /* the models: seen with Recorder events (live); fetched, downloaded
      * (onto the disk, and models.plates set) and removed with system */

@@ -12,8 +12,10 @@
 //   Licence plates   by (part of) the plate, camera and time
 //   Statistics       counts per hour or day, stacked by kind, per camera
 //
-// The recorder detects nothing itself: the cameras do, on their chips.
-// Seeing needs playback, changing a camera's detection cameras.
+// Detection is what the cameras detect on their chips; the recorder's own
+// detection (Events > Recorder events, alarm.js) reports as the camera's
+// events, searched and counted here with them. Seeing needs playback,
+// changing a camera's detection cameras.
 'use strict';
 (function () {
   const { h, icon } = VG;

@@ -12,7 +12,8 @@
  * sees one reports its start and stop (alarm_report: any thread, never
  * blocks: it is queued); the engine's worker thread matches it with the
  * rules (alarm_rules in the configuration: the first rule for that source
- * and camera, else the first for that source and every camera), checks
+ * and camera, else the first for that source and every camera; looked up
+ * in a table built when they are applied), checks
  * the rule's arming week (48 half hours a day, 'A' armed) and its
  * cooldown, and runs the rule's actions:
  *
@@ -22,8 +23,9 @@
  *   toast     a line at the top of the screen (alarm_ui_next)
  *   buzzer    the board's buzzer while the alarm lasts (or is latched),
  *             at most alarm_actions.buzzer_secs, until acknowledged
- *   record    the camera (and record_cameras) records in the schedule's
- *             motion hours while the alarm lasts and record_post s after
+ *   record    the camera (and record_cameras) records while the alarm
+ *             lasts and record_post s after, whatever its Record week
+ *             says (rec_sched_alarm; not when its Record Mode is stop)
  *   snapshot  a picture of the camera (ops.snapshot; none in this build
  *             without it)
  *   mail      one mail per burst: alarms that start within a few seconds
@@ -68,7 +70,7 @@ typedef enum {
     /* Appended: the sources' numbers are in the history and the API. */
     ALARM_SRC_NAS_LOST,                 /* a share recorded onto is not mounted, or its server does not answer */
     ALARM_SRC_DISK_WARN,                /* SMART's verdict on a disk is Warning (pre-failure signs) */
-    /* The recorder's own detection of a camera (recdet.h, Alarm > Recorder
+    /* The recorder's own detection of a camera (recdet.h, Events > Recorder
      * events): rules of their own, apart from the camera's human, vehicle,
      * animal; the events themselves are the camera's (cam_events.h). */
     ALARM_SRC_REC_HUMAN, ALARM_SRC_REC_VEHICLE, ALARM_SRC_REC_ANIMAL,
@@ -128,8 +130,7 @@ typedef struct {
  * this build. Called on the engine's worker thread; each returns at once. */
 typedef struct {
     void (*buzzer)(void *user, int on);
-    /* channel `ch` (0-based) records until `until` (the schedule's motion
-     * hours: rec_sched_alarm) */
+    /* channel `ch` (0-based) records until `until` (rec_sched_alarm) */
     void (*record)(void *user, int ch, time_t until);
     void (*snapshot)(void *user, int ch, const char *kind);
     /* `to`: "" for smtp.to */
@@ -255,6 +256,6 @@ unsigned alarm_dropped(void);
 void alarm_reset(void);
 
 /* `w` (7 days of 48 letters) armed at broken-down local time `tm`. */
-int alarm_week_armed(const char w[7][CONFIG_DAY_SLOTS + 1], const struct tm *tm);
+int alarm_week_armed(const unsigned char w[7][CONFIG_DAY_BYTES], const struct tm *tm);
 
 #endif /* ALARM_H */
