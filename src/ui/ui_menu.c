@@ -47,7 +47,7 @@ static const card_t k_cards[] = {
     { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", NULL,
       FN_PLAYBACK },
     { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "Motion and smart detection: what the cameras see.", NULL, FN_AI },
-    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "ALARM", "View live alarms and configure alarm actions.", NULL,
+    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "EVENTS", "Live alarms, and what camera, recorder and system events do.", NULL,
       FN_ALARM },
     { &ui_icon_operation, VG_COLOR_ICON_OPERATION, "OPERATION",
       "System information; update, configuration import and export.", NULL, FN_OPERATION },
@@ -244,7 +244,7 @@ static void top_bar(ui_page_t *p)
     lv_obj_add_event_cb(live, live_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(p->group, live);
     /* The bell: the alarms to acknowledge and the unread notifications;
-     * a click lists them (Alarm -> Live alarms). */
+     * a click lists them (Events -> Live alarms). */
     lv_obj_t *bell = ui_bell(bar, 0);
     lv_obj_set_style_margin_right(bell, UI_PX(10), 0);      /* the red circle's room */
     lv_group_add_obj(p->group, bell);

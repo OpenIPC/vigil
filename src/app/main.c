@@ -705,8 +705,9 @@ static void alarm_buzzer(void *user, int on)
 }
 
 /* The rules' record action. Recording goes into the recording store's
- * pool (rec_store.h) through the channel, which writes in a motion slot
- * while rec_sched_alarm says so (`until`: the alarm's end plus
+ * pool (rec_store.h) through the channel, which writes whatever its
+ * Record week says (not with its Record Mode stop) while rec_sched_alarm
+ * says so (`until`: the alarm's end plus
  * alarm_actions.record_post) or a detection and record.post_s after it
  * do, whichever is later; the record.pre_s before come from the store's
  * pre-record buffer, flushed as the channel starts writing

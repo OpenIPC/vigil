@@ -809,7 +809,7 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     tile_graph(t);
     t = tile(s, T_DEC, "Decoders", 0, 3, 1);
     figures(t, 0, 0);
-    /* the recorder's detection engine (Alarm > Recorder events), where there is one */
+    /* the recorder's detection engine (Events > Recorder events), where there is one */
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     tile_graph(t);

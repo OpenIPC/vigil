@@ -36,25 +36,49 @@ const schema_field_t *schema_field(const schema_section_t *sec, const char *key)
 }
 
 static char *str_at(void *base, const schema_field_t *f) { return (char *)base + f->off; }
-static int  *int_at(void *base, const schema_field_t *f) { return (int *)(void *)((char *)base + f->off); }
 static const char *cstr_at(const void *base, const schema_field_t *f) { return (const char *)base + f->off; }
-static int  cint_at(const void *base, const schema_field_t *f)
+
+/* INT and BOOL: an int, or an unsigned char where `size` says 1 (a table
+ * of many rows keeps its switches in a byte each). */
+static void int_set(void *base, const schema_field_t *f, int v)
 {
-    return *(const int *)(const void *)((const char *)base + f->off);
+    char *p = (char *)base + f->off;
+    if (f->size == 1) *(unsigned char *)p = (unsigned char)v;
+    else *(int *)(void *)p = v;
+}
+
+int schema_int_get(const schema_field_t *f, const void *base)
+{
+    const char *p = (const char *)base + f->off;
+    return f->size == 1 ? *(const unsigned char *)p : *(const int *)(const void *)p;
+}
+#define cint_at(base, f) schema_int_get(f, base)
+
+/* A packed field's text (schema_codec_t). */
+static const char *codec_text(const schema_field_t *f, const void *base, char *buf, size_t cap)
+{
+    f->codec->format(cstr_at(base, f), f->size, buf, cap);
+    return buf;
 }
 
 static void field_default(void *base, const schema_field_t *f)
 {
-    if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM)
+    if (f->codec) {
+        char msg[8];
+        memset(str_at(base, f), 0, f->size);
+        f->codec->parse(f->def_str ? f->def_str : "", str_at(base, f), f->size, msg, sizeof msg);
+    } else if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) {
         snprintf(str_at(base, f), f->size, "%s", f->def_str ? f->def_str : "");
-    else
-        *int_at(base, f) = f->def_int;
+    } else {
+        int_set(base, f, f->def_int);
+    }
 }
 
-static void fields_default(const schema_section_t *sec, void *base)
+void schema_fields_default(const schema_section_t *sec, void *base)
 {
     for (int i = 0; i < sec->n_fields; ++i) field_default(base, &sec->fields[i]);
 }
+#define fields_default schema_fields_default
 
 static void section_default(const schema_section_t *sec, void *root)
 {
@@ -131,7 +155,7 @@ static int check_string(const schema_field_t *f, const char *v, const char *path
             schema_error(errs, path, "control characters are not allowed");
             return -1;
         }
-    if (strlen(v) >= f->size) {
+    if (!f->codec && strlen(v) >= f->size) {
         schema_error(errs, path, "too long (at most %zu bytes)", f->size - 1);
         return -1;
     }
@@ -193,6 +217,14 @@ static int field_from_json(const schema_field_t *f, const cJSON *v, void *base,
             return -1;
         }
         if (check_string(f, v->valuestring, path, errs) < 0) return -1;
+        if (f->codec) {
+            char msg[128] = "invalid value";
+            if (f->codec->parse(v->valuestring, str_at(base, f), f->size, msg, sizeof msg) < 0) {
+                schema_error(errs, path, "%s", msg);
+                return -1;
+            }
+            return 0;
+        }
         snprintf(str_at(base, f), f->size, "%s", v->valuestring);
         return 0;
     case SCHEMA_BOOL:
@@ -200,7 +232,7 @@ static int field_from_json(const schema_field_t *f, const cJSON *v, void *base,
             schema_error(errs, path, "must be true or false");
             return -1;
         }
-        *int_at(base, f) = cJSON_IsTrue(v);
+        int_set(base, f, cJSON_IsTrue(v));
         return 0;
     case SCHEMA_INT: {
         double d = cJSON_IsNumber(v) ? v->valuedouble : 0.5;
@@ -209,7 +241,7 @@ static int field_from_json(const schema_field_t *f, const cJSON *v, void *base,
             return -1;
         }
         if (check_int(f, (int)d, path, errs) < 0) return -1;
-        *int_at(base, f) = (int)d;
+        int_set(base, f, (int)d);
         return 0;
     }
     }
@@ -319,7 +351,10 @@ static int object_validate(const schema_section_t *sec, int item, const void *ba
     for (int i = 0; i < sec->n_fields; ++i) {
         const schema_field_t *f = &sec->fields[i];
         field_path(path, sizeof path, sec, item, f->key);
-        if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) {
+        if (f->codec) {
+            /* packed: whatever its bytes hold reads back as text its parse takes */
+            continue;
+        } else if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) {
             const char *v = cstr_at(base, f);
             if (!memchr(v, 0, f->size)) {
                 schema_error(errs, path, "not terminated");
@@ -362,7 +397,7 @@ static int object_utf8(const schema_section_t *sec, int item, const void *base, 
     int rc = 0;
     for (int i = 0; i < sec->n_fields; ++i) {
         const schema_field_t *f = &sec->fields[i];
-        if (f->type != SCHEMA_STRING && f->type != SCHEMA_ENUM) continue;
+        if ((f->type != SCHEMA_STRING && f->type != SCHEMA_ENUM) || f->codec) continue;
         const char *v = cstr_at(base, f);
         unsigned c;
         for (int n; *v; v += n)
@@ -420,6 +455,10 @@ void schema_redact_url(const char *url, char *out, size_t cap)
 
 void schema_redact_field(const schema_field_t *f, const void *base, char *out, size_t cap)
 {
+    if (f->codec) {
+        codec_text(f, base, out, cap);
+        return;
+    }
     const char *v = cstr_at(base, f);
     if (f->secret == SCHEMA_SECRET_URL) schema_redact_url(v, out, cap);
     else if (f->secret == SCHEMA_SECRET) snprintf(out, cap, "%s", *v ? SCHEMA_REDACTED : "");
@@ -430,7 +469,7 @@ static void object_keep_secrets(const schema_section_t *sec, void *base, const v
 {
     for (int i = 0; i < sec->n_fields; ++i) {
         const schema_field_t *f = &sec->fields[i];
-        if (f->secret != SCHEMA_SECRET || strcmp(str_at(base, f), SCHEMA_REDACTED) != 0) continue;
+        if (f->secret != SCHEMA_SECRET || f->codec || strcmp(str_at(base, f), SCHEMA_REDACTED) != 0) continue;
         snprintf(str_at(base, f), f->size, "%s", cstr_at(old, f));
     }
 }
@@ -456,8 +495,8 @@ static cJSON *object_to_json(const schema_section_t *sec, const void *base, int 
         const schema_field_t *f = &sec->fields[i];
         cJSON *v;
         if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) {
-            const char *s = cstr_at(base, f);
             char red[1024];
+            const char *s = f->codec ? codec_text(f, base, red, sizeof red) : cstr_at(base, f);
             /* An enum never set (an array's item built in C: zeroed) is its
              * default, not a value the file could not be read back with. */
             if (f->type == SCHEMA_ENUM && !*s && f->def_str) s = f->def_str;
@@ -543,7 +582,7 @@ static cJSON *field_describe(const schema_section_t *sec, const schema_field_t *
     switch (f->type) {
     case SCHEMA_STRING:
         cJSON_AddStringToObject(o, "default", f->def_str ? f->def_str : "");
-        cJSON_AddNumberToObject(o, "max_length", (double)(f->size - 1));
+        cJSON_AddNumberToObject(o, "max_length", (double)(f->codec ? f->codec->text_max : f->size - 1));
         if (f->secret == SCHEMA_SECRET_URL) cJSON_AddStringToObject(o, "secret", "url-password");
         if (f->secret == SCHEMA_SECRET) cJSON_AddStringToObject(o, "secret", "password");
         break;

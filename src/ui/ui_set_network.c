@@ -1583,7 +1583,7 @@ static void hooks_build(hooks_page_t *p)
     int refocus = foc && lv_obj_get_parent(foc) && lv_obj_get_parent(lv_obj_get_parent(foc)) == p->table;
     lv_obj_clean(p->table);
     if (!n) {
-        ui_set_empty(p->table, "No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules).");
+        ui_set_empty(p->table, "No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events).");
         return;
     }
     static const char *const head[] = { "Name", "URL", "Last request" };
@@ -1633,7 +1633,7 @@ static void *hooks_open(ui_set_t *s, lv_obj_t *pane)
     }
     if (MG() && MG()->curl && !MG()->curl())
         ui_set_note(pane, LV_SYMBOL_WARNING "  This firmware has no curl: nothing can be sent.", UI_C(WARN));
-    ui_set_note(pane, "HTTP requests the alarm rules send (Alarm > Rules, Webhook): Home Assistant, Node-RED, n8n "
+    ui_set_note(pane, "HTTP requests the alarm rules send (Events > Camera events, Webhook): Home Assistant, Node-RED, n8n "
                       "or a server of your own. Each alarm's start, and its end where a hook says so, with the "
                       "alarm in the URL and the body as its templates say.", UI_C(TEXT2));
     p->table = ui_set_section(pane, NULL);

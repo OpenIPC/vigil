@@ -20,7 +20,7 @@
     { id: 'account', title: 'Account', icon: 'user' },
     { id: 'operation', title: 'Operation', icon: 'operation' },
     { id: 'display', title: 'Display', icon: 'display' },
-    { id: 'alarm', title: 'Alarm', icon: 'alarm' },
+    { id: 'alarm', title: 'Events', icon: 'alarm' },
     { id: 'backup', title: 'Backup', icon: 'backup' },
     { id: 'ai', title: 'AI', icon: 'ai' },
   ];

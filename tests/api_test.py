@@ -1065,6 +1065,36 @@ def main():
         st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
         cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="off")])
+        # Events: a rule of its own for every camera and every kind its
+        # pages set (Camera events' 12, Recorder events' 5), sent as the web
+        # sends them (only what is not a default): taken whole and read back
+        # whole; the file keeps of each only what is not a default
+        kinds = ["motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper",
+                 "alarm_input", "other", "animal", "plate", "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate"]
+        many = [{"source": "motion", "camera": 0, "mail": True}]
+        for cam in range(1, 17):
+            for k in kinds:
+                many.append({"source": k, "camera": cam, "enabled": cam % 2 == 0, "record_cameras": "3, 1",
+                             "sun": "-" * 48, "hook": "" if cam % 3 else "all"})
+        st, _, body = api.json("PUT", "/api/v1/config/alarm_rules", many)
+        check(st == 200 and len(body) == len(many), "16 cameras' 17 kinds, each its own rule: saved (%s, %d)"
+              % (st, len(body) if isinstance(body, list) else -1))
+        st, _, got = api.json("GET", "/api/v1/config/alarm_rules")
+        r5 = [r for r in got if r["camera"] == 5 and r["source"] == "rec_plate"]
+        check(st == 200 and len(got) == len(many) and len(r5) == 1 and r5[0]["record_cameras"] == "1,3" and
+              r5[0]["sun"] == "-" * 48 and r5[0]["mon"] == "A" * 48 and not r5[0]["enabled"] and r5[0]["toast"] and
+              r5[0]["cooldown"] == 30 and got[0]["mail"] and got[0]["camera"] == 0,
+              "read back whole: the defaults filled in, the cameras in order, the week as letters (%s)" % (r5[:1],))
+        with open(cfg_path) as f:
+            text = f.read()
+        check(text.count("    sun: ") == 16 * 17 and text.count("    mon: ") == 0 and text.count("    toast: ") == 0,
+              "the file keeps only what differs from the defaults (%d sun, %d mon)"
+              % (text.count("    sun: "), text.count("    mon: ")))
+        check(file_config()["alarm_rules"] == got, "the file reads back as the API answered")
+        st, _, body = api.json("PUT", "/api/v1/config/alarm_rules", many + [{"source": "motion", "camera": 1}] * 400)
+        check(st == 400, "past the table's room: refused (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/config/alarm_rules", rules0)
+        check(st == 200, "the rules back as they were")
         st, _, d = api.json("GET", "/api/v1/status")
         check(d["config"]["generation"] > gen and d["channels"][0]["live"], "generation moved, still live")
 
@@ -1169,8 +1199,8 @@ def main():
                               [cams[0], {"protocol": ""}, {"url": "rtsp://admin:***@10.9.9.9/x"}])
         check(st == 400 and "does not match" in err["errors"][0]["message"] and err["errors"][0]["path"] == "cameras[2].password",
               "*** for a camera never stored, on an empty channel: 400")
-        st, _, _ = api.json("PUT", "/api/v1/config", b"x" * (70 * 1024))
-        check(st == 413, "body over 64 KiB: 413 (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/config", b"x" * (520 * 1024))
+        check(st == 413, "body over 512 KiB: 413 (%s)" % st)
         check(open(cfg_path).read() == before, "the file is unchanged after the errors")
 
         # ---- remove the camera

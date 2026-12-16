@@ -54,7 +54,7 @@
 #endif
 
 #define FIELDS_MAX 48                   /* per section; sections_build checks */
-_Static_assert(UI_MAX_ITEMS >= CONFIG_SCHED_MAX && UI_MAX_ITEMS >= CHANNEL_MAX,
+_Static_assert(UI_MAX_ITEMS >= CONFIG_SCHED_MAX && UI_MAX_ITEMS >= CHANNEL_MAX && UI_MAX_ITEMS >= ALARM_RULES_MAX,
                "the UI holds every item of the longest section");
 
 static ui_section_t *g_sections;
@@ -215,7 +215,7 @@ static void get_value(int sec, int item, int field, char *buf, size_t cap)
     if (f->type == SCHEMA_STRING || f->type == SCHEMA_ENUM) {
         schema_redact_field(f, p - f->off, buf, cap);
     } else {
-        int v = *(const int *)(const void *)p;
+        int v = schema_int_get(f, p - f->off);
         snprintf(buf, cap, "%d", f->type == SCHEMA_BOOL ? !!v : v);
     }
 }
@@ -373,7 +373,7 @@ static int sections_build(void)
             switch (f->type) {
             case SCHEMA_STRING:
                 u->kind = UI_FIELD_STRING;
-                u->max_len = (int)f->size - 1;
+                u->max_len = (int)(f->codec ? f->codec->text_max : f->size - 1);
                 u->def = f->def_str ? f->def_str : "";
                 break;
             case SCHEMA_ENUM:

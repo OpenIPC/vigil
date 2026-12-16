@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* hal_detect.h — the recorder's own detection (Alarm > Recorder events):
+/* hal_detect.h — the recorder's own detection (Events > Recorder events):
  * a board with a neural-network engine looks at a channel's pictures and
  * says what is in them (docs/ui.md, Alarm; docs/detection.md).
  *

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* recdet.h — the recorder's own detection (Alarm > Recorder events;
+/* recdet.h — the recorder's own detection (Events > Recorder events;
  * docs/detection.md): on a board with a neural-network engine
  * (hal_detect.h), the recorder looks at the cameras itself and reports
  * people, vehicles and animals as the cameras' own events would be.
@@ -55,11 +55,15 @@
 #include "config.h"
 #include "hal_detect.h"
 
-/* Looks a second at each rate; motion's while the camera reports motion. */
-enum { RECDET_OFF = 0, RECDET_LOW, RECDET_NORMAL, RECDET_HIGH, RECDET_MOTION, RECDET_RATES };
-/* "off", "low", ...: cameras[].rec_detect; RECDET_OFF for anything else. */
+/* Looks a second at each rate. (An older "motion", 4 a second while the
+ * camera reported motion, is normal: the motion gate, detgate.h, waits for
+ * something to move at every rate, and also where the camera sends no
+ * motion alarms.) */
+enum { RECDET_OFF = 0, RECDET_LOW, RECDET_NORMAL, RECDET_HIGH, RECDET_RATES };
+/* "off", "low", ...: cameras[].rec_detect ("motion": RECDET_NORMAL);
+ * RECDET_OFF for anything else. */
 int recdet_rate_of(const char *s);
-/* Looks a second at rate `r` (RECDET_MOTION: while there is motion). */
+/* Looks a second at rate `r`. */
 int recdet_rate_looks(int r);
 /* The score a find needs at sensitivity "low" | "normal" | "high" (0..100). */
 int recdet_min_score(const char *sensitivity);
@@ -78,6 +82,7 @@ unsigned recdet_kinds(const vigil_config_t *c, int ch);
 /* cameras[].rec_detect and Recorder events' rules in step, in `nc`, each
  * camera compared with `old` (the settings before this write; NULL for a
  * file loaded, or a whole configuration replaced):
+ *   - an older "motion" written as "normal", what it is read as;
  *   - a kind switched on for a camera that does not look: it looks, at
  *     normal;
  *   - its last kind switched off: it does not look (off);
