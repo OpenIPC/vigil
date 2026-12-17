@@ -768,7 +768,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: OK, Save: CAM1's Motion mails (alarm_rules)")
         c.js(click % (".pane button", "b.textContent === 'Copy to...'"))
         check(c.wait("!!document.querySelector('.ask.win')", 5), "browser: Copy to..., a window")
-        c.js(click % (".ask.win button", "b.textContent === 'All cameras'"))
+        check(c.wait("[...document.querySelectorAll('.ask.win label')].some(l => l.textContent.trim() === 'All') &&"
+                     " document.querySelectorAll('.ask.win .evcopy input').length >= 1", 5),
+              "browser: Copy to..., All at the top, a box per channel")
+        c.js("(() => { const a = [...document.querySelectorAll('.ask.win label')].find(l => l.textContent.trim() === 'All').querySelector('input');"
+             " a.checked = true; a.dispatchEvent(new Event('change')); })()")
+        check(c.js("[...document.querySelectorAll('.ask.win .evcopy input')].every(i => i.checked)") is True,
+              "browser: All ticks every channel's box")
         c.js(click % (".ask.win button", "b.textContent === 'Copy'"))
         c.js(save)
         check(wait_for(lambda: [(r.get("source"), r.get("camera"), r.get("mail")) for r in (file_config().get("alarm_rules") or [])]
@@ -956,9 +962,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
                   c.wait("VG.get('/config/cameras').then(l => l[0].host === '%s' && l[0].password === '***')" % host, 8) and
                   c.wait("VG.get('/status').then(d => d.channels[0].host === '%s' && d.channels[0].live)" % host, 25),
                   "browser: Edit CAM1, only the address changed (%s): saved, live with the stored password" % host)
-        c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
-        c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
-        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        # where its events come from: the camera's own (advanced, Auto)
+        for v in ("onvif", "auto"):
+            c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
+            c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
+            c.js("(() => { const s = document.querySelector('.ask.win .row[data-path=\"cameras.events\"] select'); s.value = '%s';"
+                 " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click(); })()" % v)
+            check(c.wait("!document.querySelector('.ask.win')", 15) and
+                  c.wait("VG.get('/config/cameras').then(l => l[0].events === '%s' && l[0].password === '***')" % v, 8),
+                  "browser: Edit CAM1, Events from %s saved" % v)
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
         check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")

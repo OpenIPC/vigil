@@ -242,11 +242,6 @@ typedef struct {
 } cam_field_t;
 static int cam_fields_save(const cam_field_t *cf, int n_cf, int n);
 
-static int ev_modes_save(const int *mode, int n)
-{
-    cam_field_t f = { "events", k_ev_modes, mode, NULL };
-    return cam_fields_save(&f, 1, n);
-}
 
 static int cam_fields_save(const cam_field_t *cf, int n_cf, int n)
 {
@@ -708,7 +703,7 @@ typedef struct {
     int        chans[CAMS], n_chans;    /* every channel the pages set (0-based) */
     uint64_t   has_cam;                 /* of chans, those with a camera */
     int        cam;                     /* the channel picked (0-based); System alarms: -1 */
-    lv_obj_t  *top, *cam_btn, *list_sec, *list, *editor, *footer, *ev_dd, *ev_box;
+    lv_obj_t  *top, *cam_btn, *list_sec, *list, *editor, *footer;
     /* Recorder events: how often each camera is looked at and how sure it
      * must be (cameras[].rec_detect, rec_sensitivity), the engine's bar */
     int        rate[CAMS], rate_stored[CAMS], sens[CAMS], sens_stored[CAMS], n_rate;
@@ -732,7 +727,7 @@ typedef struct {
     int        n_hook_names;
     ui_week_t *week;
     /* Copy to... */
-    lv_obj_t  *copy_row;
+    lv_obj_t  *copy_all, *copy_box[CAMS];      /* All, then a box per channel (NULL: the one copied from) */
 } rules_t;
 
 /* A camera's events, as the cameras send them (cam_events.h), and the
@@ -865,7 +860,7 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
         return 0;
     }
     if (ch < p->n_ev && p->ev[ch] == 3) {
-        snprintf(why, cap, "Its events are off (below)");
+        snprintf(why, cap, "Its events are off (Channels, the camera's Events from)");
         return 0;
     }
     if (!strcmp(src, "animal") && ch < CAMS && (p->proto[ch] == PROTO_DAHUA || p->proto[ch] == PROTO_HIK)) {
@@ -1106,35 +1101,24 @@ static void cam_sens_cb(lv_event_t *e)
     if (ch >= 0 && ch < p->n_rate) p->sens[ch] = (int)lv_dropdown_get_selected(lv_event_get_target(e));
 }
 
-static void ev_cb(lv_event_t *e)
-{
-    rules_t *p = lv_event_get_user_data(e);
-    int ch = p->cam;
-    if (ch >= 0 && ch < p->n_ev) p->ev[ch] = (int)lv_dropdown_get_selected(p->ev_dd);
-    rules_list(p);                      /* Off greys its events */
-}
-
-/* Under the rows, the camera's own: Camera events, where its events come
- * from; Recorder events, how often it is looked at and how sure. */
+/* Under the rows, the camera's own: Camera events, an analog input's
+ * note (where its events come from is the camera's own setting, Channels,
+ * its Events from); Recorder events, how often it is looked at and how
+ * sure. */
 static void footer_build(rules_t *p)
 {
     if (!p->footer) return;
     lv_obj_clean(p->footer);
-    p->ev_dd = p->ev_box = p->now_lbl = p->rate_box = p->sens_dd = NULL;
+    p->now_lbl = p->rate_box = p->sens_dd = NULL;
     int ch = p->cam;
     if (p->mode == PG_CAM) {
-        if (ch >= 0 && ch < UI_MAX_CHANNELS && ui_channel(ch)->analog) {
-            ui_set_note(p->footer, "An analog input: vigil reports its video loss. The recorder's own detection of "
-                                   "it is in Recorder events.", UI_C(TEXT2));
-            return;
-        }
-        if (ch < 0 || ch >= p->n_ev) {
+        int an = ch >= 0 && ch < UI_MAX_CHANNELS && ui_channel(ch)->analog;
+        if (an) ui_set_note(p->footer, "An analog input: vigil reports its video loss. The recorder's own detection of "
+                                       "it is in Recorder events.", UI_C(TEXT2));
+        else if (ch < 0 || !(p->has_cam >> ch & 1))
             ui_set_note(p->footer, "No camera on this channel yet: its rules apply once one is added.", UI_C(TEXT2));
-            return;
-        }
-        p->ev_box = ui_set_row(p->footer, "Its events from", "Where the camera's events come from (cameras[].events).");
-        p->ev_dd = ui_set_dropdown(p->s, p->ev_box, "Auto\nNETIP\nONVIF\nOff\nmajestic", p->ev[ch] & EV_MODE, 160);
-        lv_obj_add_event_cb(p->ev_dd, ev_cb, LV_EVENT_VALUE_CHANGED, p);
+        if (lv_obj_get_child_count(p->footer)) lv_obj_remove_flag(p->footer, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(p->footer, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     if (p->mode != PG_REC) return;
@@ -1292,18 +1276,49 @@ static void copy_cancel_cb(lv_event_t *e)
     ui_popup_close();
 }
 
+/* Every channel's box ticked (the one copied from aside). */
+static int copy_every(const rules_t *p)
+{
+    int any = 0;
+    for (int c = 0; c < p->n_chans && c < CAMS; ++c) {
+        if (!p->copy_box[c]) continue;
+        if (!lv_obj_has_state(p->copy_box[c], LV_STATE_CHECKED)) return 0;
+        any = 1;
+    }
+    return any;
+}
+
+/* All ticks or unticks every channel's box. */
+static void copy_all_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    int on = lv_obj_has_state(p->copy_all, LV_STATE_CHECKED);
+    for (int c = 0; c < p->n_chans && c < CAMS; ++c) {
+        if (!p->copy_box[c]) continue;
+        if (on) lv_obj_add_state(p->copy_box[c], LV_STATE_CHECKED);
+        else lv_obj_remove_state(p->copy_box[c], LV_STATE_CHECKED);
+    }
+}
+
+/* A channel's box: All follows whether every one is ticked. */
+static void copy_box_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    if (copy_every(p)) lv_obj_add_state(p->copy_all, LV_STATE_CHECKED);
+    else lv_obj_remove_state(p->copy_all, LV_STATE_CHECKED);
+}
+
 static void copy_ok_cb(lv_event_t *e)
 {
     rules_t *p = lv_event_get_user_data(e);
-    uint64_t m = ui_chan_multi_get(p->copy_row), every = 0;
-    for (int c = 0; c < p->n_chans; ++c)
-        if (p->chans[c] != p->cam) every |= 1ull << c;
     uint64_t to = 0;
-    for (int c = 0; c < p->n_chans; ++c)
-        if (m >> c & 1) to |= 1ull << p->chans[c];
-    int all = every && (m & every) == every;
+    for (int c = 0; c < p->n_chans && c < CAMS; ++c)
+        if (p->copy_box[c] && lv_obj_has_state(p->copy_box[c], LV_STATE_CHECKED)) to |= 1ull << p->chans[c];
+    /* every camera ticked: they become every camera's rules */
+    int all = copy_every(p);
     ui_popup_close();
-    p->copy_row = NULL;
+    p->copy_all = NULL;
+    memset(p->copy_box, 0, sizeof p->copy_box);
     if (!to) return;
     int rc = copy_events(p, p->cam, to, all);
     rules_list(p);
@@ -1329,14 +1344,39 @@ static void copy_cb(lv_event_t *e)
     ui_chan_ref(p->cam, who, sizeof who);
     lv_obj_t *t = ui_label(panel, "", VG_FONT_LG_LV, UI_C(TEXT));
     lv_label_set_text_fmt(t, "Copy %s's %s to...", who, p->mode == PG_REC ? "recorder events" : "events");
-    p->copy_row = ui_chan_multi(panel, ui_popup_group(), p->chans, p->n_chans, 0, "All cameras");
-    for (int c = 0; c < p->n_chans; ++c) {
-        lv_obj_t *b = lv_obj_get_child(p->copy_row, c);
-        if (p->chans[c] == p->cam) ui_chan_btn_refuse(b, "the camera copied from");
-        else if (!(p->has_cam >> p->chans[c] & 1)) ui_chan_btn_unset(b);
+    /* All, then a box per channel (in columns), the one copied from left
+     * out; one without a camera dimmed */
+    p->copy_all = lv_checkbox_create(panel);
+    lv_checkbox_set_text(p->copy_all, "All");
+    ui_focus_style(p->copy_all);
+    ui_popup_focus_add(p->copy_all);
+    lv_obj_add_event_cb(p->copy_all, copy_all_cb, LV_EVENT_VALUE_CHANGED, p);
+    lv_obj_t *grid = lv_obj_create(panel);
+    ui_plain(grid);
+    ui_ring_room(grid);
+    lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(grid, lv_display_get_vertical_resolution(NULL) / 2, 0);
+    lv_obj_set_layout(grid, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(grid, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_column(grid, VG_SPACE_MD, 0);
+    memset(p->copy_box, 0, sizeof p->copy_box);
+    for (int c = 0; c < p->n_chans && c < CAMS; ++c) {
+        if (p->chans[c] == p->cam) continue;
+        char nm[64];
+        chan_name(p->chans[c], nm, sizeof nm);
+        lv_obj_t *cb = lv_checkbox_create(grid);
+        lv_checkbox_set_text(cb, nm);
+        lv_obj_set_width(cb, UI_PX(220));
+        if (!(p->has_cam >> p->chans[c] & 1)) lv_obj_set_style_text_color(cb, UI_C(TEXT2), 0);
+        ui_focus_style(cb);
+        ui_popup_focus_add(cb);
+        lv_obj_add_event_cb(cb, copy_box_cb, LV_EVENT_VALUE_CHANGED, p);
+        p->copy_box[c] = cb;
     }
     lv_obj_t *note = ui_label(panel, "Copies the switches, schedules and actions. A kind the target camera cannot "
-                                     "have is left as it is there. All cameras makes them every camera's.",
+                                     "have is left as it is there. With every camera ticked they become every "
+                                     "camera's.",
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(note, LV_PCT(100));
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
@@ -1354,7 +1394,7 @@ static void copy_cb(lv_event_t *e)
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, copy_ok_cb, LV_EVENT_CLICKED, p);
     ui_popup_focus(row, ok, LV_GRIDNAV_CTRL_ROLLOVER);
-    ui_popup_focus_obj(p->copy_row);
+    ui_popup_focus_obj(p->copy_all);
     ui_popup_place(NULL);
 }
 
@@ -1927,7 +1967,7 @@ static int rules_dirty(void *st)
     if (!p) return 0;
     editor_read(p);
     return p->n != p->n_stored || memcmp(p->r, p->stored, sizeof p->r[0] * (size_t)p->n) ||
-           memcmp(p->ev, p->ev_stored, sizeof p->ev) || memcmp(p->rate, p->rate_stored, sizeof p->rate) ||
+           memcmp(p->rate, p->rate_stored, sizeof p->rate) ||
            memcmp(p->sens, p->sens_stored, sizeof p->sens) || memcmp(p->ign, p->ign_stored, sizeof p->ign);
 }
 
@@ -1937,7 +1977,6 @@ static int rules_save_cb(void *st)
     if (!p) return 0;
     if (p->edit >= 0) editor_close(p);
     int rules_changed = p->n != p->n_stored || memcmp(p->r, p->stored, sizeof p->r[0] * (size_t)p->n);
-    int ev_changed = memcmp(p->ev, p->ev_stored, sizeof p->ev) != 0;
     /* A rate that only followed the switches is vigild's to set with the
      * rules (recdet_sync): no cameras permission, no write of its own. */
     int rec_changed = 0;
@@ -1949,13 +1988,11 @@ static int rules_save_cb(void *st)
             rec_changed = 1;
     }
     if (rules_changed && !may_change()) return -1;
-    if ((ev_changed || rec_changed) && !ui_allowed(UI_PERM_CAMERAS)) {
-        ui_toast(UI_TOAST_WARN, rec_changed ? "Changing how the recorder looks at a camera needs the cameras permission"
-                                            : "Changing where a camera's events come from needs the cameras permission");
+    if (rec_changed && !ui_allowed(UI_PERM_CAMERAS)) {
+        ui_toast(UI_TOAST_WARN, "Changing how the recorder looks at a camera needs the cameras permission");
         return -1;
     }
     if (rules_changed && rules_save(p->r, p->n, p->gen) < 0) return -1;
-    if (ev_changed && ev_modes_save(p->ev, p->n_ev) < 0) return -1;
     if (rec_changed) {
         cam_field_t f[3] = { { "rec_detect", k_rec_rates, p->rate, p->rate_stored, NULL },
                              { "rec_sensitivity", k_rec_sens, p->sens, p->sens_stored, NULL },

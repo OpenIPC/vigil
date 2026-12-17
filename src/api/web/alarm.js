@@ -6,8 +6,9 @@
 //                   buzzer stops) and the latest of the history
 //   Camera events   the camera picked at the top (every channel): a row
 //                   per event it sends, its switch (arms its actions), its
-//                   Schedule and its Actions; where its events come from
-//                   (cameras[].events) under them; Copy to... other cameras
+//                   Schedule and its Actions; Copy to... other cameras
+//                   (where its events come from is the camera's own:
+//                   Channels, its Events from)
 //   Recorder events on a board with a neural-network engine, the recorder
 //                   looking at the cameras itself, the same way: the switch
 //                   turns its detection of that kind on; under the rows how
@@ -35,7 +36,6 @@
   const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: made of the network's classes
   const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)']];
   const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
-  const EV_MODES = [['auto', 'Auto'], ['netip', 'NETIP'], ['onvif', 'ONVIF'], ['off', 'Off'], ['majestic', 'majestic']];
   const ACT_NAMES = { popup: 'full screen', toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
     center: 'alarm center', ptz: 'PTZ', telegram: 'Telegram', hook: 'webhook' };
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -231,7 +231,7 @@
       await loadLabels();
       const ch = await F.channelList();
       let rules = await VG.get('/config/alarm_rules'), stored = JSON.stringify(rules);
-      let cams = ch.cams, evStored = JSON.stringify(cams.map((c) => c.events || 'auto'));
+      let cams = ch.cams;
       let ev = cams.map((c) => c.events || 'auto');
       // "motion", from before the motion gate: normal (recdet_rate_of)
       const recOf = (cs) => cs.map((c) => [c.rec_detect === 'motion' ? 'normal' : (c.rec_detect || 'off'), c.rec_sensitivity || 'normal', c.rec_ignore || '']);
@@ -282,7 +282,7 @@
         if (system || k < 0 || src === 'video_loss') return '';
         if (src === 'plate') return !analog(k) || kinds.includes('plate') ? '' : 'An analog input reads no plates; the recorder\'s plates are off';
         if (analog(k)) return 'An analog input reports its video loss only';
-        if (k < ev.length && ev[k] === 'off') return 'Its events are off (below)';
+        if (k < ev.length && ev[k] === 'off') return 'Its events are off (Channels, the camera\'s Events from)';
         const p = (cams[k] || {}).protocol;
         if (src === 'animal' && (p === 'dahua' || p === 'hikvision')) return (p === 'dahua' ? 'Dahua' : 'Hikvision') + ' cameras do not report animals';
         return '';
@@ -375,38 +375,31 @@
       function copyTo() {
         if (!VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
         const w = win('Copy CAM' + (cam + 1) + '\'s ' + (rec ? 'recorder events' : 'events') + ' to...');
-        const on = new Set(), row = h('span.chpick');
+        // All, then a box per channel (the one copied from left out), one without a camera dimmed
         const others = Array.from({ length: ch.n }, (_, k) => k).filter((k) => k !== cam);
-        const draw = () => {
-          row.textContent = '';
-          for (let k = 0; k < ch.n; ++k) {
-            const b = h('button', { type: 'button', title: k === cam ? 'the camera copied from' : ch.has(k) ? '' : 'No camera yet',
-              on: { click: () => { if (k === cam) return; if (on.has(k)) on.delete(k); else on.add(k); draw(); } } }, String(k + 1));
-            if (k === cam) b.disabled = true;
-            if (!ch.has(k)) b.classList.add('nocam');
-            if (on.has(k)) b.classList.add('on');
-            row.appendChild(b);
-          }
-          const every = others.length && others.every((k) => on.has(k));
-          row.appendChild(h('button' + (every ? '.on' : ''), { type: 'button', on: { click: () => {
-            if (every) on.clear(); else for (const k of others) on.add(k);
-            draw();
-          } } }, 'All cameras'));
-        };
-        draw();
-        w.body.appendChild(row);
+        const boxes = {}, every = () => others.length > 0 && others.every((k) => boxes[k].checked);
+        const allBox = h('input', { type: 'checkbox' });
+        allBox.onchange = () => { for (const k of others) boxes[k].checked = allBox.checked; };
+        const grid = h('div.evcopy');
+        for (const k of others) {
+          boxes[k] = h('input', { type: 'checkbox' });
+          boxes[k].onchange = () => { allBox.checked = every(); };
+          grid.appendChild(h('label' + (ch.has(k) ? '' : '.muted'), { title: ch.has(k) ? '' : 'No camera yet' }, boxes[k], ' ' + chanName(k)));
+        }
+        w.body.appendChild(h('label.evall', allBox, ' All'));
+        w.body.appendChild(grid);
         w.body.appendChild(h('p.muted', 'Copies the switches, schedules and actions. A kind the target camera cannot have is left as it is there. ' +
-          'All cameras makes them every camera\'s.'));
+          'With every camera ticked they become every camera\'s.'));
         w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, 'Cancel'),
           h('button.primary', { type: 'button', on: { click: () => {
+            const on = others.filter((k) => boxes[k].checked), all = every();
             w.close();
-            if (!on.size) return;
-            const all = others.length > 0 && others.every((k) => on.has(k));
-            copyEvents(cam, Array.from(on), all);
+            if (!on.length) return;
+            copyEvents(cam, on, all);
             drawList();
             drawFoot();
             VG.toast(all ? 'CAM' + (cam + 1) + '\'s events are every camera\'s now; Save writes them'
-              : 'CAM' + (cam + 1) + '\'s events copied to ' + on.size + ' camera' + (on.size === 1 ? '' : 's') + '; Save writes them', 'ok');
+              : 'CAM' + (cam + 1) + '\'s events copied to ' + on.length + ' camera' + (on.length === 1 ? '' : 's') + '; Save writes them', 'ok');
           } } }, 'Copy')));
       }
 
@@ -447,12 +440,9 @@
         nowCell = null;
         if (system) return;
         if (!rec) {
-          if (cam >= 0 && analog(cam)) { foot.appendChild(h('p.muted.card', 'An analog input: vigil reports its video loss. The recorder\'s own detection of it is in Recorder events.')); return; }
-          if (cam < 0 || cam >= ev.length) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.')); return; }
-          const sel = h('select', EV_MODES.map(([v, t]) => h('option', { value: v }, t)));
-          sel.value = ev[cam];
-          sel.onchange = () => { ev[cam] = sel.value; drawList(); };
-          foot.appendChild(h('div.panel', F.row('Its events from', sel, 'Where the camera\'s events come from (cameras[].events).', 'cameras.events')));
+          // where its events come from is the camera's own setting (Channels, its Events from)
+          if (cam >= 0 && analog(cam)) foot.appendChild(h('p.muted.card', 'An analog input: vigil reports its video loss. The recorder\'s own detection of it is in Recorder events.'));
+          else if (cam < 0 || !ch.has(cam)) foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.'));
           return;
         }
         rateFollow();
@@ -704,7 +694,7 @@
       };
       pane.appendChild(F.saveBar(async () => {
         closeEditor();
-        const rulesChanged = JSON.stringify(rules) !== stored, evChanged = JSON.stringify(ev) !== evStored;
+        const rulesChanged = JSON.stringify(rules) !== stored;
         // a rate that only followed the switches is vigild's to set with the rules (recdet_sync)
         const rdWas0 = JSON.parse(rdStored);
         const rdChanged = rec && rd.some((x, k) => {
@@ -713,21 +703,18 @@
           return x[1] !== w[1] || x[2] !== w[2] || (x[0] !== w[0] && !follow);
         });
         if (rulesChanged && !VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
-        if (evChanged && !VG.can('cameras')) { VG.toast('Changing where a camera\'s events come from needs the cameras permission', 'bad'); return; }
         if (rdChanged && !VG.can('cameras')) { VG.toast('Changing how the recorder looks at a camera needs the cameras permission', 'bad'); return; }
         if (rulesChanged) {
           const r = await VG.api('PUT', '/config/alarm_rules', rules.map(sparse));
           if (!r.ok) { F.showErrors(pane, r); VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
         }
-        if (evChanged || rdChanged) {
-          // cameras[] again with each one's events (or the recorder's
-          // looking at it): every other field as read (passwords come back
-          // *** and are kept).
+        if (rdChanged) {
+          // cameras[] again with the recorder's looking at each: every
+          // other field as read (passwords come back *** and are kept).
           const now = await VG.get('/config/cameras');
           // only the cameras changed here: another's edit since the page opened stays
-          const evWas = JSON.parse(evStored), rdWas = JSON.parse(rdStored);
+          const rdWas = JSON.parse(rdStored);
           now.forEach((c, k) => {
-            if (evChanged && k < ev.length && ev[k] !== evWas[k]) c.events = ev[k];
             if (rdChanged && k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdWas[k])) {
               c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; c.rec_ignore = rd[k][2];
             }
@@ -740,7 +727,6 @@
         stored = JSON.stringify(rules);
         cams = await VG.get('/config/cameras');
         ev = cams.map((c) => c.events || 'auto');
-        evStored = JSON.stringify(ev);
         rd = recOf(cams);
         rdStored = JSON.stringify(rd);
         rateKept = {};

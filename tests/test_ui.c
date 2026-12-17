@@ -4297,6 +4297,13 @@ static void test_cameras(void)
     if (dd_near("Channel")) lv_dropdown_get_selected_str(dd_near("Channel"), sel, sizeof sel);
     CHECK(!strcmp(sel, "1  this camera") && lv_obj_has_state(dd_near("Channel"), LV_STATE_DISABLED),
           "its channel, locked (%s)", sel);
+    /* where its events come from: an advanced field, Auto; ONVIF for this RTSP camera */
+    lv_obj_t *evf = dd_near("Events from");
+    sel[0] = 0;
+    if (evf) lv_dropdown_get_selected_str(evf, sel, sizeof sel);
+    CHECK(evf && !strcmp(sel, "Auto") && find("RTSP camera whose events come over ONVIF", 1),
+          "Events from: Auto, with when to change it (%s)", sel);
+    if (evf) lv_dropdown_set_selected(evf, 1);
     shot("channel_edit_rtsp");
     lv_obj_t *name = textarea(7);
     lv_textarea_set_text(name, "Front gate");
@@ -4305,6 +4312,7 @@ static void test_cameras(void)
     run(400);
     vigil_config_t c;
     config_get(&c);
+    CHECK(!strcmp(c.cameras[0].events, "onvif"), "its events from ONVIF, saved (%s)", c.cameras[0].events);
     CHECK(g_de_n == 1 && g_de_ch == 1 && g_de_keep && !strcmp(c.cameras[0].name, "Front gate") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1") && find("Search settings", 1),
           "name saved, the URL and password kept (%s); the window closes", cam_s(&c.cameras[0].addr));
@@ -5754,7 +5762,7 @@ static void test_channel_edit(void)
     /* More settings...: the camera form, in place of the window. */
     click_text(LV_SYMBOL_SETTINGS "  More settings...");
     run(100);
-    CHECK(find("Cameras: 2", 0) && find("RTSP path", 1) && find("Camera events", 1),
+    CHECK(find("Cameras: 2", 0) && find("RTSP path", 1) && find("Events from", 1),
           "More settings...: the camera form for CAM2");
     button(BTN_RIGHT);
     run(100);
@@ -9066,13 +9074,23 @@ static lv_obj_t *ev_cam_item(int ch)
 
 static lv_obj_t *refused_chan(lv_obj_t *o, const char *num);
 
-/* Copy to...'s channels (the one copied from refused among them). */
-static lv_obj_t *copy_pick(void)
+/* Copy to...'s check box whose text starts with `prefix` ("All", "CAM3"). */
+static lv_obj_t *copy_box_in(lv_obj_t *o, const char *prefix)
 {
-    lv_obj_t *b = refused_chan(lv_layer_top(), "2");
-    if (!b) b = refused_chan(lv_layer_top(), "1");
-    return b ? lv_obj_get_parent(b) : NULL;
+    if (lv_obj_check_type(o, &lv_checkbox_class)) {
+        const char *t = lv_checkbox_get_text(o);
+        size_t n = strlen(prefix);
+        if (!strncmp(t, prefix, n) && (!t[n] || t[n] == ' ')) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = copy_box_in(lv_obj_get_child(o, (int32_t)i), prefix);
+        if (r) return r;
+    }
+    return NULL;
 }
+
+static lv_obj_t *copy_box(const char *prefix) { return copy_box_in(lv_layer_top(), prefix); }
+static int ticked(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_CHECKED); }
 
 static void test_alarm_pages(void)
 {
@@ -9112,8 +9130,9 @@ static void test_alarm_pages(void)
     shot("events_camera_pick");
     click_obj(ev_cam_item(1));
     run(100);
-    CHECK(find("CAM2 \xc2\xb7 Yard  " LV_SYMBOL_DOWN, 0) && find("Its events from", 0) && find("Off: shown and listed only", 0),
-          "Yard picked: its events, all off; where they come from");
+    CHECK(find("CAM2 \xc2\xb7 Yard  " LV_SYMBOL_DOWN, 0) && !find("Its events from", 0) && !find("Events from", 0) &&
+              find("Off: shown and listed only", 0),
+          "Yard picked: its events, all off; where they come from is the camera's own setting, not here");
     set_switch(switch_in_row("Motion"), 1);
     run(100);
     lv_obj_t *mrow = row_with("Motion");
@@ -9191,12 +9210,7 @@ static void test_alarm_pages(void)
     click_obj(button_near(TR(S_CANCEL), 1));       /* the editor's, after the page's */
     run(100);
     CHECK(find_in(row_with("Tamper"), "06:00\xe2\x80\x93" "22:00", 0), "Cancel: the schedule as it was");
-    lv_obj_t *ev = first_of(row_with("Its events from"), &lv_dropdown_class);
     CHECK(!find("Pictures", 0), "a camera's pictures on events are the Snapshot week's, not here");
-    if (ev) {
-        lv_dropdown_set_selected(ev, 2);
-        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
-    }
     run(VG_DURATION_TOAST);
     shot("events_camera");
     static vigil_config_t c, before;
@@ -9220,26 +9234,27 @@ static void test_alarm_pages(void)
     int same = c.n_cameras == before.n_cameras;
     for (int i = 0; same && i < c.n_cameras; ++i)
         same = cam_addr_same(&c.cameras[i].addr, &before.cameras[i].addr) && !strcmp(c.cameras[i].name, before.cameras[i].name) &&
-               (i == 1 || !strcmp(c.cameras[i].events, before.cameras[i].events));
-    CHECK(!strcmp(c.cameras[1].events, "onvif") && same,
-          "Yard's events from ONVIF, the cameras otherwise as they were, passwords too (%s)", c.cameras[1].events);
-    ev = first_of(row_with("Its events from"), &lv_dropdown_class);     /* the page's, made again by Save */
-    if (ev) {
-        lv_dropdown_set_selected(ev, 0);
-        lv_obj_send_event(ev, LV_EVENT_VALUE_CHANGED, NULL);
-        click_text(SAVE);
-        run(100);
-    }
+               !strcmp(c.cameras[i].events, before.cameras[i].events);
+    CHECK(same, "the cameras as they were, passwords too: the rules alone saved");
 
     /* Copy to: Yard's tamper to CAM3 alone, then Yard's events to every camera. */
     run(VG_DURATION_TOAST);
     click_btn("Copy to...");
     run(100);
-    lv_obj_t *cpick = copy_pick();
-    CHECK(cpick && find("Copy CAM2's events to...", 0) && btn("All cameras") && btn("Copy") &&
-              refused_chan(lv_layer_top(), "2"),
-          "Copy to: every channel (not Yard itself), All cameras");
-    if (cpick) click_obj(lv_obj_get_child(cpick, 2));       /* CAM3 */
+    CHECK(find("Copy CAM2's events to...", 0) && copy_box("All") && copy_box("CAM1") && copy_box("CAM3") &&
+              !copy_box("CAM2") && btn("Copy"),
+          "Copy to: All at the top, a box per channel (not Yard itself)");
+    click_obj(copy_box("All"));
+    CHECK(ticked(copy_box("CAM1")) && ticked(copy_box("CAM3")) && ticked(copy_box("CAM4")), "All ticks every channel");
+    click_obj(copy_box("All"));
+    CHECK(!ticked(copy_box("CAM1")) && !ticked(copy_box("CAM3")), "... and unticks them");
+    click_obj(copy_box("CAM1"));
+    click_obj(copy_box("CAM3"));
+    click_obj(copy_box("CAM4"));
+    CHECK(ticked(copy_box("All")) == (g_model.channels == 4), "every box ticked by hand: All ticked too");
+    click_obj(copy_box("CAM1"));
+    click_obj(copy_box("CAM4"));
+    CHECK(!ticked(copy_box("All")) && ticked(copy_box("CAM3")), "CAM3 alone");
     run(100);
     shot("events_copy");
     click_btn("Copy");
@@ -9254,7 +9269,7 @@ static void test_alarm_pages(void)
     run(100);
     click_btn("Copy to...");
     run(100);
-    click_btn("All cameras");
+    click_obj(copy_box("All"));
     click_btn("Copy");
     run(100);
     click_text(SAVE);
@@ -9364,8 +9379,7 @@ static void test_alarm_pages(void)
     click_btn("Copy to...");
     run(100);
     CHECK(find("Copy CAM2's recorder events to...", 0), "Copy to: the recorder's events");
-    cpick = copy_pick();
-    if (cpick) click_obj(lv_obj_get_child(cpick, 2));
+    click_obj(copy_box("CAM3"));
     click_btn("Copy");
     run(100);
     click_text(SAVE);

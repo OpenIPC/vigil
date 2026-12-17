@@ -1633,10 +1633,10 @@ same way:
   actions (off: it is still shown on its tile and listed in Live alarms);
   on Recorder events it turns the recorder's own detection of that kind on
   for the camera (off: not looked for). Each page's note says so.
-- **Under the rows:** Camera events, where the camera's events come from
-  (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off; whether its
-  events take pictures is its Snapshot week's, Storage > Schedule);
-  Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
+- **Under the rows:** Camera events, nothing but a note for an analog
+  input or an empty channel (where a camera's events come from is its own
+  setting: Channels, its Edit window's Events from; whether they take
+  pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
   Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
   while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
   now by the settings saved, then the engine's bar (its use now, a mark
@@ -1706,12 +1706,14 @@ from or how the recorder looks). Saving the rules needs the system
 permission, the cameras' the cameras permission; without them the page
 says so.
 
-**Copy to...** opens a window with every channel's square (the camera
-copied from greyed, channels without a camera dimmed) and **All
-cameras**: the camera's switches, schedules and actions of the page's
-events go to the cameras ticked (a kind a camera cannot have is left as
-it is there); All cameras makes them every camera's rules and drops the
-cameras' own, so every camera follows them. Save writes them.
+**Copy to...** opens a window with an **All** check box at the top, which
+ticks and unticks every channel's box, then a box per channel (the camera
+copied from left out, channels without a camera dimmed), each ticked on
+its own as well: the camera's switches, schedules and actions of the
+page's events go to the cameras ticked (a kind a camera cannot have is
+left as it is there). With every camera ticked they become every
+camera's rules, the cameras' own dropped, so every camera follows them.
+Save writes them.
 
 ![Events, Copy to...: Yard's events to CAM3](../tests/ui/events_copy.png)
 
@@ -2193,7 +2195,11 @@ follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
 **Enable**, only when editing, switches the camera off or on, as the
-channel table's switch does.
+channel table's switch does. **Events from**, only when editing, an
+advanced field (`cameras[].events`): Auto, the default, takes the
+camera's events over the protocol it is connected with; ONVIF for an
+RTSP camera whose events come over ONVIF, majestic for an OpenIPC
+camera's own feed, Off to silence a camera (NETIP also there).
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 
