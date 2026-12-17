@@ -2939,7 +2939,7 @@ curl -u root:pw -X PUT http://nvr:8080/api/v1/channels/1/detection -d '{"setting
 
 ### `GET /api/v1/ai/events` and `GET /api/v1/ai/stats`
 
-The detections found again, for the AI page's Event search and Statistics
+The detections found again, for the AI page's Event search and Activity
 (permission `playback`). The store's event log (`GET /api/v1/record/events`,
 [Recordings](#recordings)) is the source; the alarm log adds what the store
 has not (no disk then; one the store has, the same camera and kind within
@@ -2965,7 +2965,9 @@ the answer), not the recorder's.
 `box_count` how many there were;
 `image` and `pictures`: the pictures the camera sent with it, below). `/ai/stats`: `{"bucket",
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
-face), "vehicles", "plates", "buckets": [{"start", "counts"}], "cameras": [{"camera",
+face), "vehicles", "plates", "buckets": [{"start", "counts"}], "hours": [24
+counts, by the local hour of the day the events began in, over the whole
+range: the Activity page's line crossings per hour], "cameras": [{"camera",
 "counts"}]}`.
 
 ### `GET /api/v1/ai/heatmap`

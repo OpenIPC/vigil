@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ai_events.h — the cameras' detections found again (docs/ui.md, AI:
- * Event search and Statistics; docs/api.md, GET /api/v1/ai/stats).
+ * Event search, Heatmap and Activity; docs/api.md, GET /api/v1/ai/stats).
  *
  * Where they come from:
  *   the store's event log   every camera event as it began, with its
@@ -135,6 +135,7 @@ typedef struct {
     time_t   start[AI_BUCKETS_MAX + 1]; /* each bucket's start, and the end */
     unsigned by_bucket[AI_BUCKETS_MAX][REC_EV_TYPES];
     unsigned by_cam[AI_CAMS + 1][REC_EV_TYPES];     /* [cam][type], cam 1-based */
+    unsigned by_hod[24][REC_EV_TYPES];  /* by the local hour of the day it began in */
     unsigned total[REC_EV_TYPES];
     unsigned events;
 } ai_stats_t;

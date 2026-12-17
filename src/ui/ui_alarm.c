@@ -1004,6 +1004,19 @@ static lv_obj_t *field_btn(rules_t *p, lv_obj_t *row, const char *name, const ch
     return b;
 }
 
+/* The kinds a camera's Detection draws on its picture: its motion area,
+ * its lines, its fields. */
+static int has_area(const char *src)
+{
+    return !strcmp(src, "motion") || !strcmp(src, "line_crossing") || !strcmp(src, "intrusion");
+}
+
+static void area_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    if (p->cam >= 0) ui_camset_open(p->cam, UI_CAMSET_DETECTION);
+}
+
 static void rules_list(rules_t *p)
 {
     lv_obj_clean(p->list);
@@ -1029,7 +1042,23 @@ static void rules_list(rules_t *p)
         char *paren = p->mode == PG_REC ? strstr(lbl, " (recorder)") : NULL;   /* this page is the recorder's */
         if (paren) *paren = 0;
         if (p->mode == PG_REC && k < REC_CLASSED) classes_label(p, k, lbl, sizeof lbl);
-        cell(row, lbl, 200, avail ? UI_C(TEXT) : UI_C(TEXT2));
+        /* where the camera looks for it: its Detection (Channels > the
+         * camera), for the kinds drawn on its picture */
+        int area = p->mode == PG_CAM && avail && p->cam >= 0 && has_area(srcs[k]) &&
+                   !ui_chan_lacks(p->cam, UI_CAP_ANALYTICS, NULL, 0) && !ui_chan_lacks(p->cam, UI_CAP_CAMSET, NULL, 0);
+        cell(row, lbl, area ? 130 : 200, avail ? UI_C(TEXT) : UI_C(TEXT2));
+        if (area) {
+            lv_obj_t *lk = lv_button_create(row);
+            lv_obj_remove_style_all(lk);
+            /* the label and the link as wide as the label alone: the columns line up */
+            lv_obj_set_size(lk, col_w(70) - lv_obj_get_style_pad_column(row, 0), LV_SIZE_CONTENT);
+            lv_obj_add_style(lk, &ui_st_focus, LV_STATE_FOCUSED);
+            lv_obj_set_style_text_color(lk, UI_C(ACCENT), LV_STATE_HOVERED);
+            lv_obj_t *t = ui_label(lk, "Area " LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
+            ui_inert(t);
+            lv_obj_add_event_cb(lk, area_cb, LV_EVENT_CLICKED, p);
+            lv_group_add_obj(ui_set_group(p->s), lk);
+        }
         if (!avail) {
             cell(row, why, 560, UI_C(TEXT2));
             continue;
@@ -1942,7 +1971,7 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
     } else {
         ui_set_note(pane, "The switch arms the event's actions: on, it does what Actions says in its Schedule's "
                           "hours; off, it is only shown on its tile and listed in Live alarms. What the camera itself "
-                          "detects is set in AI > Detection; Listed plate is a plate of Actions' list, read by the "
+                          "detects, and where, is set in its camera settings' Detection (Area); Listed plate is a plate of Actions' list, read by the "
                           "camera or the recorder.",
                     UI_C(TEXT2));
     }

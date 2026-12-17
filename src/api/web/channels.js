@@ -788,18 +788,24 @@
     return () => { clearTimeout(timer); off(); };
   }
 
-  // ---- a camera's own settings (ui_camset.c): Image, Encoding, OSD ----------------------------
+  // ---- a camera's own settings (ui_camset.c): Image, Encoding, OSD, Detection ----------------------------
   const DN = { auto: 'Auto', day: 'Day (colour)', night: 'Night (black and white)' };
   const CODEC = { h264: 'H.264', h265: 'H.265' };
   const BRM = { cbr: 'Constant (CBR)', vbr: 'Variable (VBR)' };
   const PROF = { baseline: 'Baseline', main: 'Main', high: 'High' };
   const POS = { top_left: 'Top left', top_right: 'Top right', bottom_left: 'Bottom left', bottom_right: 'Bottom right', custom: 'Where the camera has it' };
   function camsetPage(el, args) {
-    const ch = Number(args[0]) || 1, part = ['image', 'encoding', 'osd'].includes(args[1]) ? args[1] : 'image';
-    const PARTS = [['image', 'Image', 'adjust'], ['encoding', 'Encoding', 'film'], ['osd', 'OSD', 'clock']];
+    const ch = Number(args[0]) || 1, part = ['image', 'encoding', 'osd', 'detection'].includes(args[1]) ? args[1] : 'image';
+    const PARTS = [['image', 'Image', 'adjust'], ['encoding', 'Encoding', 'film'], ['osd', 'OSD', 'clock'], ['detection', 'Detection', 'cctv']];
     const f = VG.frame(el, { crumbs: ['Camera settings: CAM' + ch, PARTS.find((p) => p[0] === part)[1]], back: '#/settings/camera/channels',
       side: PARTS.map(([id, t, ic]) => ({ href: '#/camset/' + ch + '/' + id, title: t, icon: ic, cur: id === part })) });
     const pane = f.pane;
+    // what the camera detects and where (ai.js), read from and written to it
+    if (part === 'detection') {
+      let stop = null;
+      VG.aiDetPage(pane, ch).then((r) => { stop = r; });
+      return () => { if (stop) stop(); };
+    }
     const line = h('p.muted'), body = h('div');
     pane.appendChild(line);
     pane.appendChild(body);

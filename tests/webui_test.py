@@ -753,6 +753,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("document.querySelectorAll('.pane .evrow').length === 12 && !!%s && !!%s &&"
                      " document.querySelector('.pane select.evcam').value === '0'" % (ev_row % "motion", ev_row % "plate"), 10),
               "browser: Camera events, CAM1 picked, a row per event, Listed plate among them")
+        check(c.wait("['motion', 'line_crossing', 'intrusion'].every(k => { const a = %s.querySelector('a.ev-area'); return a &&"
+                     " a.getAttribute('href') === '#/camset/1/detection'; }) && !%s.querySelector('a.ev-area')"
+                     % (ev_row.replace("%s", "' + k + '"), ev_row % "human"), 5),
+              "browser: Motion, Line crossing and Intrusion: Area >, CAM1's Detection; the others none")
         c.js("(() => { const i = %s.querySelector('input'); i.checked = true; i.dispatchEvent(new Event('change')); })()" % (ev_row % "motion"))
         check(c.wait("%s.querySelectorAll('button.evfield').length === 2 && /Always/.test(%s.textContent)" % (ev_row % "motion", ev_row % "motion"), 5),
               "browser: Motion switched on: its Schedule (Always) and Actions")
@@ -976,8 +980,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
         c.js("location.hash = '#/camset/1/image'")
         check(c.wait("/Camera settings: CAM1/.test(document.querySelector('.shead h1').textContent) &&"
-                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD'", 15),
-              "browser: CAM1's camera settings: Image, Encoding, OSD")
+                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD,Detection'", 15),
+              "browser: CAM1's camera settings: Image, Encoding, OSD, Detection")
+        c.js("location.hash = '#/camset/1/detection'")
+        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent) &&"
+                     " !document.querySelector('.pane select')", 20),
+              "browser: CAM1's Detection in its camera form, no camera picker")
+        c.js("location.hash = '#/settings/ai/detection'")
+        check(c.wait("location.hash === '#/camset/1/detection'", 10), "browser: the old AI > Detection lands on the camera form")
         # Backup, the screen's Search and Jobs (backup.js)
         c.js("location.hash = '#/backup'")
         check(c.wait("location.hash === '#/settings/backup/search' && document.querySelectorAll('.bk .cal .days button').length >= 28", 10),
@@ -990,15 +1000,48 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # AI, the screen's four pages (ai.js)
         c.js("location.hash = '#/ai'")
         check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
-                     " 'Detection,Event search,Licence plates,Statistics'", 10), "browser: #/ai opens AI > Event search, the screen's four pages")
+                     " 'Event search,Licence plates,Heatmap,Activity'", 10), "browser: #/ai opens AI > Event search, the screen's four pages")
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Search').click()")
         check(c.wait("document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
               "browser: ... a search answers")
-        c.js("location.hash = '#/settings/ai/detection'")
-        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent)", 20),
-              "browser: AI > Detection reads CAM1's camera")
+        check(c.wait("[...document.querySelectorAll('.pane button')].find(b => /Draw on the picture/.test(b.textContent)).disabled &&"
+                     " /Anywhere \\(one camera to draw\\)/.test(document.querySelector('.pane').textContent)", 5),
+              "browser: Area: anywhere, drawn only for one camera")
+        # Heatmap: a box seen by CAM1 (the API's area answers), painted; its
+        # hot spot's click is Event search there
+        c.js("location.hash = '#/settings/ai/heatmap'")
+        check(c.wait("/Seconds something was there|Nothing detected in that time/.test(document.querySelector('.pane').textContent) &&"
+                     " !!document.querySelector('.pane canvas.ai-heat') && !!document.querySelector('.ai-legend .ai-ramp')", 15),
+              "browser: AI > Heatmap, the picture and its legend")
+        hm = c.js("VG.api('GET', '/ai/heatmap?camera=1&from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000) + '&kind=all')"
+                  ".then(r => r.status + ' ' + r.data.w + 'x' + r.data.h + ' ' + r.data.cells.length)")
+        check(hm == "200 32x18 576", "/ai/heatmap: a 32 x 18 grid (%s)" % hm)
+        # a grid with a hot spot, given to the page as the API's answer
+        c.js("(() => { const o = VG.api; VG.api = (m, u, b) => /\\/ai\\/heatmap/.test(u) ? Promise.resolve({ ok: true, status: 200, data: { w: 32, h: 18,"
+             " kept: true, max: 40, cells: Array.from({ length: 576 }, (_, i) => i === 9 * 32 + 16 ? 40 : 0) } }) : o(m, u, b);"
+             " window.__apiOrig = o; })()")
+        c.js("(() => { const s = [...document.querySelectorAll('.pane select')];"
+             " s[s.length - 1].value = 'people'; s[s.length - 1].dispatchEvent(new Event('change')); })()")
+        check(c.wait("/40 s/.test(document.querySelector('.ai-legend').textContent) && (() => { const cv = document.querySelector('canvas.ai-heat');"
+                     " const p = cv.getContext('2d').getImageData(16.5 * cv.width / 32, 9.5 * cv.height / 18, 1, 1).data; return p[0] > 200 && p[2] < 120; })()", 10),
+              "browser: the hot cell painted warm, the legend to 40 s")
+        c.js("(() => { const cv = document.querySelector('canvas.ai-heat'); const b = cv.getBoundingClientRect();"
+             " cv.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.left + b.width * 16.5 / 32, clientY: b.top + b.height * 9.5 / 18 })); })()")
+        check(c.wait("location.hash === '#/settings/ai/events' && /Area set/.test(document.querySelector('.pane').textContent) &&"
+                     " [...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent).join() === '1,Person,Face' &&"
+                     " (document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that area/.test(document.querySelector('.pane').textContent))", 15),
+              "browser: a hot spot's click: Event search of CAM1, people, in that area, run at once (%s)"
+              % c.js("[...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent).join()"))
+        c.js("VG.api = window.__apiOrig")
+        ar = c.js("Promise.all([VG.api('GET', '/ai/events?from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000)"
+                  " + '&camera=1&area=0.4,0.4,0.2,0.2'), VG.api('GET', '/ai/events?from=1&to=2&area=0.9,0,0.5,1')]).then(([a, b]) => a.status + ' ' + b.status)")
+        check(ar == "200 400", "/ai/events: an area taken, one past the picture refused (%s)" % ar)
         c.js("location.hash = '#/settings/ai/stats'")
-        check(c.wait("/events|No events in that time/.test(document.querySelector('.pane').textContent)", 15), "browser: AI > Statistics")
+        check(c.wait("location.hash === '#/settings/ai/activity' && /events|No events in that time/.test(document.querySelector('.pane').textContent)", 15),
+              "browser: AI > Activity (the old Statistics' link lands there)")
+        check(c.wait("/No events in that time/.test(document.querySelector('.pane').textContent) ||"
+                     " /Line crossings by hour of the day/.test(document.querySelector('.pane').textContent)", 5),
+              "browser: ... line crossings by hour of the day, when there are events")
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
                      " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
@@ -1318,7 +1361,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
                       ("system", "System alarms"), ("actions", "Actions")],
             "backup": [("search", "Search"), ("jobs", "Jobs")],
-            "ai": [("detection", "Detection"), ("events", "Event search"), ("plates", "Licence plates"), ("stats", "Statistics")],
+            "ai": [("events", "Event search"), ("plates", "Licence plates"), ("heatmap", "Heatmap"), ("activity", "Activity")],
         }
         bad, n = [], 0
         for g, subs in pages.items():

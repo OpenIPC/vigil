@@ -74,21 +74,33 @@ void ui_alarm_open(int first);
 void *ui_models_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_models_close(void *st);
 
-/* AI (ui_ai.c): Detection (the cameras' own, set in them), Event search,
- * Statistics. Needs playback; changing a camera's detection, cameras.
- * ui_ai_picture_area: where Detection's picture is on the screen (the
- * tests'), 0, or -1 when it is not shown. ui_ai_viewer_open: a
- * detection's pictures are shown larger now (the tests'). */
-enum { UI_AI_DETECTION, UI_AI_SEARCH, UI_AI_PLATES, UI_AI_STATS };
+/* AI (ui_ai.c): searching and looking back: Event search, Licence
+ * plates, Heatmap, Activity. Needs playback. ui_ai_viewer_open: a
+ * detection's pictures are shown larger now (the tests'). ui_ai_heat_area:
+ * where the Heatmap's picture is on the screen (the tests'), 0, or -1 when
+ * it is not shown. */
+enum { UI_AI_SEARCH, UI_AI_PLATES, UI_AI_HEATMAP, UI_AI_ACTIVITY };
 void ui_ai_open(int first);
-int  ui_ai_picture_area(lv_area_t *out);
 int  ui_ai_viewer_open(void);
+int  ui_ai_heat_area(lv_area_t *out);
+/* Event search's area window is open (the tests'). */
+int  ui_ai_area_open(void);
 
 /* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
- * encoding and OSD, read from the camera and written to it; `first` the
- * sub-page. Saving needs the cameras permission. */
-enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD };
+ * encoding, OSD and detection, read from the camera and written to it;
+ * `first` the sub-page. Saving needs the cameras permission. */
+enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD, UI_CAMSET_DETECTION };
 void ui_camset_open(int ch, int first);
+
+/* The camera settings' Detection (ui_detect.c): channel `ch`'s own
+ * detection, as a settings sub-page. ui_det_picture_area: where its
+ * picture is on the screen (the tests'), 0, or -1 when it is not shown. */
+void *ui_det_open(ui_set_t *s, lv_obj_t *pane, int ch);
+int   ui_det_dirty(void *st);
+int   ui_det_save(void *st);
+void  ui_det_cancel(void *st);
+void  ui_det_close(void *st);
+int   ui_det_picture_area(lv_area_t *out);
 
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
 enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };

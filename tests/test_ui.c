@@ -12129,20 +12129,25 @@ static void shots_ptz(void)
     click_text("Split");
 }
 
-/* AI: a camera's detection drawn on its picture, the events, the counts. */
+/* A camera's detection drawn on its picture (its camera settings); AI:
+ * the events, the plates, the heatmap, the counts. */
 static void shots_ai(void)
 {
-    click_text("AI");
+    ui_camset_open(0, UI_CAMSET_DETECTION);
     wait_text("Read from the camera", 3000);
     for (int t = 0; t < 30; ++t) {
         run(50);
         struct timespec ts = { 0, 20 * 1000000L };
         nanosleep(&ts, NULL);
     }
-    shot("ai-detection");
+    shot("camset-detection");
     click_btn("Lines");
-    shot("ai-detection-lines");
-    nav_to("Event search");
+    shot("camset-detection-lines");
+    button(BTN_RIGHT);
+    if (ui_popup_is_open()) click_text("Discard");
+    run(100);
+    click_text("AI");
+    run(100);
     click_btn(TR(S_SEARCH));
     for (int t = 0; t < 40; ++t) {
         run(50);
@@ -12206,8 +12211,15 @@ static void shots_ai(void)
     CHECK(find("0 plates", 1) && find("No such plate in that time.", 1), "Licence plates: none found, said");
     shot("ai-plates-none");
     lv_textarea_set_text(textarea(0), "");
-    nav_to("Statistics");
-    shot("ai-stats");
+    nav_to("Heatmap");
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    shot("ai-heatmap");
+    nav_to("Activity");
+    shot("ai-activity");
     button(BTN_RIGHT);
 }
 
@@ -14283,6 +14295,52 @@ static int fake_ai_search(uint64_t cams, unsigned types, long long from, long lo
     return n;
 }
 
+/* The same, with the boxes: the person (event 0) was in the top left
+ * quarter of CAM1's picture, the motion (event 1) at its bottom right;
+ * the rest had none. */
+static ui_ai_area_t g_fai_area;
+static int g_fai_area_n;
+static int fake_ai_search_area(uint64_t cams, unsigned types, long long from, long long to, const ui_ai_area_t *area,
+                               ui_ai_event_t *out, int max)
+{
+    ui_ai_event_t all[16];
+    int n = fake_ai_search(cams, types, from, to, all, 16), k = 0;
+    if (area) {
+        g_fai_area = *area;
+        ++g_fai_area_n;
+    }
+    for (int i = 0; i < n && i < 16; ++i) {
+        long long ago = (long long)g_now - all[i].time;
+        float bx = ago == 60 ? 0.1f : ago == 300 ? 0.7f : -1, by = bx;
+        if (area && !(bx >= 0 && bx < area->x + area->w && bx + 0.2f > area->x && by < area->y + area->h &&
+                      by + 0.2f > area->y))
+            continue;
+        if (k < max) out[k] = all[i];
+        ++k;
+    }
+    return k;
+}
+
+/* CAM1's activity: a hot spot where the person walked (the top left), a
+ * warm one at the bottom right; CAM2 nothing. */
+static int g_fai_heat_kind = -1;
+static int fake_ai_heatmap(int ch, long long from, long long to, int kind, unsigned *cells)
+{
+    (void)from;
+    (void)to;
+    g_fai_heat_kind = kind;
+    memset(cells, 0, sizeof(unsigned) * UI_AI_HEAT_W * UI_AI_HEAT_H);
+    if (ch != 0) return 1;
+    for (int y = 0; y < UI_AI_HEAT_H; ++y)
+        for (int x = 0; x < UI_AI_HEAT_W; ++x) {
+            int d1 = (x - 6) * (x - 6) + (y - 4) * (y - 4), d2 = (x - 24) * (x - 24) + (y - 13) * (y - 13);
+            unsigned v = (d1 < 16 ? (unsigned)(400 - 25 * d1) : 0) + (d2 < 9 ? (unsigned)(90 - 10 * d2) : 0);
+            if (kind == UI_AI_HEAT_MOTION) v = d2 < 9 ? (unsigned)(90 - 10 * d2) : 0;
+            cells[y * UI_AI_HEAT_W + x] = v;
+        }
+    return 1;
+}
+
 /* Licence plates of the fake day, as cameras wrote them (Cyrillic, one
  * Latin), matched and drawn as the bridge does (plate_match; drawn as written). */
 static int fake_ai_plates(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
@@ -14341,6 +14399,12 @@ static int fake_ai_stats(uint64_t cams, long long from, long long to, int bucket
             st->by_cam[cam][2] += p;
             st->by_cam[cam][4] += v;
             st->by_cam[cam][5] += l;
+            if (l) {
+                time_t bt = (time_t)st->start[b];
+                struct tm tm;
+                localtime_r(&bt, &tm);
+                st->by_hod[tm.tm_hour][5] += l;
+            }
         }
     }
     for (int cam = 1; cam <= UI_AI_CAMS; ++cam)
@@ -14377,6 +14441,8 @@ static void fake_ai(ui_model_t *m)
     g_fai = *ui_ai_model();
     g_fai.picture = fake_ai_picture;
     g_fai.search = fake_ai_search;
+    g_fai.search_area = fake_ai_search_area;
+    g_fai.heatmap = fake_ai_heatmap;
     g_fai.plates = fake_ai_plates;
     g_fai.stats = fake_ai_stats;
     g_fai.image = fake_ai_image;
@@ -14399,7 +14465,7 @@ static int wait_text(const char *text, int ms)
 static void pic_xy(int px, int py, int *x, int *y)
 {
     lv_area_t a;
-    if (ui_ai_picture_area(&a) < 0) {
+    if (ui_det_picture_area(&a) < 0) {
         *x = *y = 0;
         return;
     }
@@ -14467,8 +14533,17 @@ static void test_ai_pages(void)
     run(300);
     click_text("Main menu");
     click_text("AI");
-    CHECK(ui_page_top() && find("Detection", 0) && find("Event search", 0) && find("Statistics", 0),
-          "AI: Detection, Event search, Statistics");
+    CHECK(ui_page_top() && find("Event search", 0) && find("Licence plates", 0) && find("Heatmap", 0) &&
+              find("Activity", 0) && !find("Detection", 0) && !find("Statistics", 0),
+          "AI: Event search, Licence plates, Heatmap, Activity; no Detection");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    /* Detection is the camera's own setting: Channels > the camera's
+     * settings > Detection (and Events > Camera events' Area links). */
+    ui_camset_open(0, UI_CAMSET_DETECTION);
+    run(100);
+    CHECK(ui_page_top() && find("Image", 0) && find("Encoding", 0) && find("OSD", 0) && find("Detection", 0),
+          "the camera's settings: Image, Encoding, OSD, Detection");
     CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
     CHECK(wait_text("Drag across the cells", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
           "the motion area, lines and fields can be drawn");
@@ -14477,7 +14552,7 @@ static void test_ai_pages(void)
     /* The box is 576x324 at 100 %, larger at a smaller UI size (the room
      * the kinds' column leaves); the 640x360 picture is never enlarged. */
     int pw = 0, ph = 0;
-    CHECK(ui_ai_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
+    CHECK(ui_det_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
               (ph = lv_area_get_height(&pa)) >= 324 && pw <= 640 && pw * 9 == ph * 16,
           "the camera's 640x360 picture in a 16:9 box of at least 576x324 (%dx%d)", pw, ph);
     /* The picture is the camera's: the test card's right red bar, at the top. */
@@ -14538,16 +14613,22 @@ static void test_ai_pages(void)
     shot("ai_mismatch");
     g_fd_stubborn = 0;
 
-    /* Another camera: Yard (NETIP, no Detect configuration). */
-    lv_obj_t *cam = pick_near("Camera");
-    CHECK(pick_count(cam) == 3 && find_in(cam, "1", 0) && find_in(cam, "3", 0) && !find_in(cam, "CAM", 1),
-          "1, 2 and 3, the numbers alone (%d)", pick_count(cam));
-    pick(cam, 1);
+    CHECK(!pick_near("Camera"), "no camera to pick: the page is the camera's");
+    /* Another camera: Yard (NETIP, no Detect configuration), its own settings. */
+    while (ui_page_top()) button(BTN_RIGHT);
+    if (ui_popup_is_open()) click_text("Discard");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    ui_camset_open(1, UI_CAMSET_DETECTION);
+    run(100);
     CHECK(wait_text("no detection settings vigil can set", 3000), "Yard: none, why");
     CHECK(!find("Motion area", 0), "nothing to draw");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
 
     /* Event search: today's nine, seven a page, the pictures. */
-    nav_to("Event search");
+    ui_ai_open(UI_AI_SEARCH);
+    run(100);
     CHECK(find("Choose cameras, kinds and a time", 1), "nothing searched yet");
     {
         /* The cameras' chips: All, then each number in a square of one size. */
@@ -14612,6 +14693,60 @@ static void test_ai_pages(void)
     CHECK(find("2 events", 0), "Yard's vehicles: two");
     click_btn("All");
     click_btn("All");
+    click_btn("Vehicles");                      /* off: every kind again */
+    /* An area: only with one camera; drawn on its picture; only the events
+     * with a box in it. */
+    lv_obj_t *ab = btn("Draw on the picture");
+    CHECK(ab && lv_obj_has_state(ab, LV_STATE_DISABLED) && find("Anywhere (one camera to draw)", 1),
+          "Area: needs one camera");
+    {
+        lv_obj_t *all = find("All", 0), *row = all ? lv_obj_get_parent(lv_obj_get_parent(all)) : NULL;
+        lv_obj_t *c1 = row ? find_in(row, "1", 0) : NULL;
+        if (c1) click_obj(lv_obj_get_parent(c1));
+    }
+    CHECK(ab && !lv_obj_has_state(ab, LV_STATE_DISABLED) && find("Anywhere", 1), "Area: CAM1 alone, it may be drawn");
+    click_btn("Draw on the picture");
+    CHECK(ui_ai_area_open() && wait_text("The area to search on", 500), "the area's window");
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    {
+        lv_obj_t *pic = NULL;
+        lv_obj_t *title = find("The area to search on", 1);
+        lv_obj_t *panel = title ? lv_obj_get_parent(title) : NULL;
+        if (panel && lv_obj_get_child_count(panel) > 1) pic = lv_obj_get_child(panel, 1);
+        lv_area_t a;
+        if (pic) lv_obj_get_coords(pic, &a);
+        if (pic) {
+            /* from (5 %, 5 %) to (40 %, 40 %): the person's corner */
+            int x0 = a.x1 + lv_area_get_width(&a) / 20, y0 = a.y1 + lv_area_get_height(&a) / 20;
+            int x1 = a.x1 + lv_area_get_width(&a) * 2 / 5, y1 = a.y1 + lv_area_get_height(&a) * 2 / 5;
+            move_to(x0, y0);
+            ev(EV_KEY, BTN_LEFT, 1);
+            ev(EV_SYN, SYN_REPORT, 0);
+            run(40);
+            for (int k = 1; k <= 6; ++k) move_to(x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6);
+            ev(EV_KEY, BTN_LEFT, 0);
+            ev(EV_SYN, SYN_REPORT, 0);
+            run(60);
+        }
+        shot("ai_area_draw");
+    }
+    click_btn("OK");
+    run(100);
+    CHECK(!ui_ai_area_open() && find("Area set", 1) && btn("Clear"), "the area set, Clear offered");
+    g_fai_area_n = 0;
+    click_btn(TR(S_SEARCH));
+    CHECK(g_fai_area_n == 1 && g_fai_area.x < 0.1f && g_fai_area.x + g_fai_area.w > 0.35f && find("1 event", 0) &&
+              find("Person", 1),
+          "searched in the area: the person alone (%.2f %.2f %.2f %.2f)", g_fai_area.x, g_fai_area.y, g_fai_area.w,
+          g_fai_area.h);
+    shot("ai_search_area");
+    click_btn("Clear");
+    CHECK(find("Anywhere", 1) && !find("Area set", 1), "Clear: anywhere again");
+    click_btn("All");
     /* Licence plates: every one of today, then by part of a plate typed in
      * Latin letters, which finds the Cyrillic ones; Play and Back up. */
     nav_to("Licence plates");
@@ -14672,16 +14807,57 @@ static void test_ai_pages(void)
     click_btn(TR(S_SEARCH));
     CHECK(find("No such plate in that time.", 1), "plates: none, said");
     lv_textarea_set_text(textarea(0), "");
-    /* Statistics. */
+    /* Heatmap: CAM1's day, painted over its picture; a hot spot clicked
+     * searches its events. */
     run(VG_DURATION_TOAST + 500);
-    nav_to("Statistics");
+    nav_to("Heatmap");
+    for (int t = 0; t < 40; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    lv_area_t ha;
+    CHECK(ui_ai_heat_area(&ha) == 0 && g_fai_heat_kind == UI_AI_HEAT_ALL && find("400 s", 0) &&
+              find("Click a hot spot to search its events.", 1),
+          "the heatmap: all kinds, its legend's top, what a click does");
+    lv_refr_now(NULL);
+    {
+        int hw = lv_area_get_width(&ha), hh = lv_area_get_height(&ha);
+        uint32_t hot = g_fb[(ha.y1 + hh * 9 / 36) * W + ha.x1 + hw * 13 / 64];
+        uint32_t cold = g_fb[(ha.y1 + hh * 9 / 36) * W + ha.x1 + hw * 40 / 64];
+        CHECK(((hot >> 16) & 0xFF) > ((hot >> 0) & 0xFF) + 60 && hot != cold, "the hot spot is painted red (%06x, %06x)",
+              (unsigned)(hot & 0xFFFFFF), (unsigned)(cold & 0xFFFFFF));
+        shot("ai_heatmap");
+        g_fai_area_n = 0;
+        click_at(ha.x1 + hw * 13 / 64, ha.y1 + hh * 9 / 36);
+        run(200);
+        CHECK(find("Area set", 1) && g_fai_area_n == 1 && find("1 event", 0) && find("Person", 1),
+              "the hot spot's click: Event search there, the person (%d)", g_fai_area_n);
+        CHECK(g_fai_area.w > 0.08f && g_fai_area.w < 0.1f && g_fai_area.x > 0.1f && g_fai_area.x < 0.2f,
+              "the 3 x 3 cells around it (%.3f %.3f)", g_fai_area.x, g_fai_area.w);
+        click_btn("Clear");
+        click_btn("All");
+    }
+    nav_to("Heatmap");
+    run(100);
+    lv_obj_t *kd = dd_with(lv_obj_get_parent(find("  Kind", 0)), "Motion");
+    if (kd) {
+        lv_dropdown_set_selected(kd, UI_AI_HEAT_MOTION);
+        lv_obj_send_event(kd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(100);
+    CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("90 s", 0), "Motion only: its own scale");
+    /* Activity: as Statistics was, and the line crossings by the hour. */
+    nav_to("Activity");
     CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),
           "counts: tiles, legend, a row per camera");
     lv_obj_t *cams = pick_near("  Camera");
     CHECK(pick_count(cams) == 4 && find_in(cams, "All", 0) && find_in(cams, "3", 0) && !find_in(cams, "CAM", 1) &&
               ui_chan_pick_get(cams) == 0,
           "the cameras to count: All (chosen), 1, 2, 3 (%d)", pick_count(cams));
-    shot("ai_stats");
+    CHECK(find("Line crossings by the hour of the day", 1) && find("line crossings in that time", 1),
+          "Activity: the line crossings by the hour of the day");
+    shot("ai_activity");
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
     if (ui_popup_is_open()) click_text("Discard");
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
@@ -15184,7 +15360,7 @@ static void test_mode_page(void)
     run(200);
 
     /* AI > Statistics counts the cameras' own detections: CAM1-CAM4 greyed, the reason shown. */
-    ui_ai_open(UI_AI_STATS);
+    ui_ai_open(UI_AI_ACTIVITY);
     run(300);
     lv_obj_t *b2 = refused_chan(lv_screen_active(), "2");
     CHECK(b2 && refused_chan(lv_screen_active(), "1") && refused_chan(lv_screen_active(), "3"),

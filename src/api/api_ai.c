@@ -277,6 +277,8 @@ static int h_stats(struct mg_connection *conn)
         cJSON_AddItemToObject(o, "counts", kinds_obj(st->by_bucket[i]));
         cJSON_AddItemToArray(bs, o);
     }
+    cJSON *hod = cJSON_AddArrayToObject(d, "hours");
+    for (int i = 0; i < 24; ++i) cJSON_AddItemToArray(hod, kinds_obj(st->by_hod[i]));
     cJSON *cs = cJSON_AddArrayToObject(d, "cameras");
     for (int c = 1; c <= AI_CAMS; ++c) {
         unsigned sum = 0;

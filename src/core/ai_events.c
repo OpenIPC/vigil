@@ -414,6 +414,8 @@ void ai_stats_add(ai_stats_t *st, const ai_event_t *e)
         if (st->start[mid] <= e->time) lo = mid;
         else hi = mid;
     }
+    struct tm tm;
+    if (localtime_r(&e->time, &tm)) ++st->by_hod[tm.tm_hour][e->type];
     ++st->by_bucket[lo][e->type];
     ++st->by_cam[e->cam][e->type];
     ++st->total[e->type];
