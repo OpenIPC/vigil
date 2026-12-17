@@ -134,6 +134,26 @@ void det_box_report(int ch, int type, const det_box_t *b, unsigned flags)
 
 void det_motion_map(int ch, const uint32_t *map, int rows, int cols, time_t t)
 {
-    if (ch < 0 || ch >= HUB_CAMS || !map || rows < 1 || cols < 1) return;
+    if (ch < 0 || ch >= HUB_CAMS || !map || rows < 1 || cols < 1 || cols > 32) return;
     activity_map(ch, map, rows, cols, t);
+    /* the moved blocks' bounds, a motion box for the log: the heatmap's
+     * motion found again by Event search's area (with the camera's motion
+     * events of that time) */
+    int r0 = rows, r1 = -1, c0 = cols, c1 = -1;
+    for (int r = 0; r < rows; ++r) {
+        if (!map[r]) continue;
+        if (r < r0) r0 = r;
+        r1 = r;
+        for (int c = 0; c < cols; ++c)
+            if (map[r] >> c & 1) {
+                if (c < c0) c0 = c;
+                if (c > c1) c1 = c;
+            }
+    }
+    det_box_t b;
+    if (r1 < 0 || det_box_corners(&b, c0, r0, c1 + 1, r1 + 1, cols, rows) < 0) return;
+    pthread_mutex_lock(&g_mu);
+    det_box_sink_fn sink = det_box_thin(&g_last[ch][REC_EV_MOTION], &b, t) ? g_sink : NULL;
+    pthread_mutex_unlock(&g_mu);
+    if (sink) sink(ch, REC_EV_MOTION, &b, t);
 }

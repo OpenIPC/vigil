@@ -22,7 +22,11 @@
  *   the boxes' log          where its detections were in the picture
  *                           (rec_read.h's rec_q_boxes): the boxes of its
  *                           camera and type from its start to its end
- *                           (2 s on), for the area filter
+ *                           (2 s on), for the area filter; read for an
+ *                           area or one camera's events only, at most
+ *                           AI_BOXES_MAX boxes (the oldest of the range
+ *                           first: a busier range's later events go
+ *                           without theirs)
  * Only the cameras' own kinds (motion .. other: REC_EV_MOTION ..
  * REC_EV_OTHER, and the licence plates read, REC_EV_PLATE), not the
  * recorder's (disk). A plate's text is the store's plates' log's.

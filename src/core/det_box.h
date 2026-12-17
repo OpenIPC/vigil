@@ -83,7 +83,8 @@ void det_box_report_at(int ch, int type, const det_box_t *b, unsigned flags, tim
 
 /* The pictures' motion map of channel `ch` (rows x cols blocks, bit c of
  * map[r] block (r, c) moved, the scene's habitual blocks left out): the
- * activity grid's motion. Any thread. */
+ * activity grid's motion, and the moved blocks' bounds a motion box for
+ * the log (thinned as any). Any thread. */
 void det_motion_map(int ch, const uint32_t *map, int rows, int cols, time_t t);
 
 /* Where the log's boxes go (the store's; NULL: nowhere), called on the

@@ -800,7 +800,8 @@ static void area_open_cb(lv_event_t *e)
     if (ch < 0 || !AI()->picture) return;
     lv_obj_t *panel = ui_popup_open(NULL, AREA_W100);
     if (!panel) return;
-    if (AI()->pictures_drop) AI()->pictures_drop();
+    /* the results' thumbnails stay shown under it: their pictures kept
+     * (the camera's is one more, all of them dropped as it closes) */
     memset(&AR, 0, sizeof AR);
     AR.panel = panel;
     AR.ch = ch;

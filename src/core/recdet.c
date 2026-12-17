@@ -783,6 +783,11 @@ static void *worker(void *arg)
         int motion = want == DETGATE_IF_MOVING ? HAL_DET_MOTION_GATE
                      : measure                 ? HAL_DET_MOTION_MEASURE
                                                : HAL_DET_MOTION_OFF;
+        /* the measure the gate did not ask for, where it is an engine's and
+         * gives a map: the heatmap's motion of a camera looked at for its
+         * alarms; the gate is not told of it */
+        int asked = motion != HAL_DET_MOTION_OFF;
+        if (!asked && g_caps.motion_map) motion = HAL_DET_MOTION_MEASURE;
         hal_det_result_t r;
         int rc = hal_det_look(pick, pick_kinds, pick_score, motion, &r);
         if (rc == 1) {
@@ -794,7 +799,7 @@ static void *worker(void *arg)
         c->credit -= 1;
         long long t = now_ms();
         pthread_mutex_lock(&g_lock);
-        if (motion != HAL_DET_MOTION_OFF && rc == 0) detgate_measured(g, r.motion, t);
+        if (asked && rc == 0) detgate_measured(g, r.motion, t);
         if (rc == 0 && r.skipped) detgate_skipped(g);
         else if (rc == 0) {
             float box[DETGATE_BOXES][4];

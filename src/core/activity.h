@@ -11,9 +11,11 @@
  * once however many boxes or pictures fell in it, so a camera that sends
  * a box a frame and one that is polled once a second count alike.
  *
- * Kept in RAM per camera with activity (the counts since they were last
- * written, a second's cells being gathered), written every ACT_FLUSH_S
- * and as the hour turns, as records appended to a file a day:
+ * Kept in RAM per camera with activity (the hour's counts, a second's
+ * cells being gathered), written as the hour turns and when vigild stops
+ * (a crash loses the hour going on: one record an hour, not a pile of
+ * partial ones, and no rounding up of them), as records appended to a
+ * file a day:
  *
  *   vigil-activity/            beside the recordings, as vigil-images
  *     YYYYMMDD.act             (local day of each record's hour)
@@ -28,7 +30,7 @@
  *   order; the smaller is written. A cell is its value << shift (shift
  *   the least that fits the largest into a byte, rounded up so nothing
  *   seen becomes 0). Then a CRC32C (from 0) of all before it.
- * Records add up: an hour may have several (one a flush). A torn last
+ * Records add up: an hour may have several (vigild restarted in it). A torn last
  * record (a power cut) fails its CRC: the file is read to there, and the
  * writer cuts it there before appending. Days are removed oldest first
  * beyond ACT_KEEP_DAYS or ACT_KEEP_BYTES.
@@ -52,7 +54,6 @@
 #define ACT_KINDS    DET_GRID_KINDS
 #define ACT_CAMS     64
 #define ACT_DIR      "vigil-activity"
-#define ACT_FLUSH_S  300
 #define ACT_KEEP_DAYS 400
 #define ACT_KEEP_BYTES (64u << 20)
 #define ACT_HDR      16
@@ -101,7 +102,8 @@ void activity_map(int ch, const uint32_t *map, int rows, int cols, time_t t);
 /* The writer thread. 0, or -1. activity_stop writes what is held. */
 int  activity_start(void);
 void activity_stop(void);
-/* Write what is held now (tests; the thread does it every ACT_FLUSH_S). */
+/* Write what is held now, the hour going on too (tests; the thread writes
+ * the hours that ended, and all of it as it stops). */
 void activity_flush(void);
 
 /* Channel `ch1`'s (1-based) counts over [from, to): the files' and what

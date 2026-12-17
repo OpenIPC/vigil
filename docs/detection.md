@@ -206,6 +206,11 @@ something moves, for each camera, in this order:
    module, no room, a failure), the CPU against a learned background
    (`src/platform/motion/mgate.h`), where that costs under a third of a
    look. A still picture is skipped. Other platforms have no measure yet.
+   Where the DEI is there, it measures every picture looked at, whatever
+   let it through (the camera's alarms too), for the AI Heatmap's motion
+   (its moved blocks, the habitual ones left out:
+   [recording.md](recording.md#detection-boxes-and-activity-grids)); the
+   gate is told only of the measures it asked for.
 3. **Neither:** every picture is looked at.
 
 Whatever says so:
