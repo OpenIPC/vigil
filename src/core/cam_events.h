@@ -26,9 +26,11 @@
 
 /* CAM_EV_SRC_RECORDER: the recorder's own detection (recdet.h), its
  * events those of the camera it looked at, as if the camera had said so. */
+/* CAM_EV_SRC_MAJESTIC: OpenIPC majestic's analytics feed
+ * (plate_majestic.h), a camera's own origin. */
 typedef enum { CAM_EV_SRC_API = 0, CAM_EV_SRC_NETIP, CAM_EV_SRC_ONVIF, CAM_EV_SRC_DAHUA, CAM_EV_SRC_HIK,
-               CAM_EV_SRC_RECORDER, CAM_EV_SRC_N } cam_ev_src_t;
-/* "api", "netip", "onvif", "dahua", "hikvision", "recorder". */
+               CAM_EV_SRC_RECORDER, CAM_EV_SRC_MAJESTIC, CAM_EV_SRC_N } cam_ev_src_t;
+/* "api", "netip", "onvif", "dahua", "hikvision", "recorder", "majestic". */
 const char *cam_ev_src_name(cam_ev_src_t s);
 
 /* What a report says. */

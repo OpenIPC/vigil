@@ -18,6 +18,7 @@
 
 #include "audio_fmt.h"
 #include "av_sync.h"
+#include "det_box.h"
 #include "log.h"
 #include "plate_onvif.h"
 #include "rtp_audio.h"
@@ -125,6 +126,9 @@ static void on_meta(rtsp_src_t *r, const uint8_t *p, size_t n)
         pl[i].time_us = 0;
         plate_report(&pl[i]);
     }
+    onvif_obj_t ob[PLATE_DOC_MAXP];
+    k = onvif_objects_parse(doc, len, ob, PLATE_DOC_MAXP);
+    for (int i = 0; i < k; ++i) det_box_report(r->s->index, ob[i].type, &ob[i].box, 0);
 }
 
 static int rtsp_src_open(source_t *s)
@@ -184,7 +188,7 @@ static int rtsp_src_open(source_t *s)
         if (r->rtsp.meta_found && r->rtsp.meta_channel >= 0) {
             plate_depay_init(&r->mdepay);
             r->meta_up = 1;
-            meta_tell(r, "ONVIF analytics track set up: licence plates taken from it");
+            meta_tell(r, "ONVIF analytics track set up: licence plates and detection boxes taken from it");
         } else if (r->rtsp.meta_found) {
             char what[128];
             snprintf(what, sizeof what, "ONVIF analytics track not set up (%.60s)", r->rtsp.meta_err);

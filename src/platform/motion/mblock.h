@@ -45,6 +45,9 @@ void mblock_init(mblock_t *b, const mblock_params_t *p);
  * Returns how many blocks that are not habitual moved; whether the picture
  * moved is that against min_blocks. Another shape starts afresh. */
 int  mblock_picture(mblock_t *b, const uint32_t *map, int rows, int cols);
+/* The same, and the moved blocks that are not habitual into out[0, rows)
+ * (rows and cols cut to MBLOCK_ROWS, MBLOCK_COLS; out may be NULL). */
+int  mblock_picture_out(mblock_t *b, const uint32_t *map, int rows, int cols, uint32_t *out);
 
 /* The picture behind mblock_picture's count `n` moved. */
 static inline int mblock_moved(const mblock_t *b, int n) { return n >= b->p.min_blocks; }

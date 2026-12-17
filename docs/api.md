@@ -1489,6 +1489,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `PUT /api/v1/channels/<n>/camera` | Write some of them to the camera, then read them back. |
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
+| `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
 | `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
@@ -2955,14 +2956,28 @@ the answer), not the recorder's.
 | `type` | Kinds, `human,vehicle`; none: every kind. |
 | `limit`, `order` | `/ai/events` only: 1..5000 (default 500); `desc` (default) or `asc`. |
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
+| `area` | `x,y,w,h`, fractions of the picture from its top left: only the events with a detection's box that overlaps it ([recording.md](recording.md#detection-boxes-and-activity-grids)); the alarm log's events, and the store's without a box, are left out. |
 
 `/ai/events`: `{"total", "events": [{"time", "duration", "camera", "type",
 "recorded", "source": "store" | "alarm_log", "snapshot", "plate", "image",
-"pictures"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`;
+"pictures", "box_count", "boxes"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`;
+`boxes`: the first four of its detections' boxes, `[x, y, w, h]` fractions,
+`box_count` how many there were;
 `image` and `pictures`: the pictures the camera sent with it, below). `/ai/stats`: `{"bucket",
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "cameras": [{"camera",
 "counts"}]}`.
+
+### `GET /api/v1/ai/heatmap`
+
+A camera's activity grid ([recording.md](recording.md#activity-grids)) over
+a range (permission `playback`): `camera` (required), `from`, `to` (Unix
+times; the hours that overlap them, at most 400 days), `kind` `motion`,
+`people`, `vehicles` or `all` (default, their sum). `{"camera", "from",
+"to", "kind", "w": 32, "h": 18, "kept", "max", "cells": [576 numbers, row
+by row from the top left]}`: each cell the seconds something of that kind
+was there; `kept` false when no grid is kept now (no recording disk), the
+cells then only what RAM holds.
 
 ## Camera settings
 

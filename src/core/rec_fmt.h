@@ -10,6 +10,8 @@
  *   journal record 32 B   index/journal: what changed since the table was saved
  *   event record   32 B   index/events.log, and the events in a chunk's vgix
  *   plate record   64 B   index/plates.log: a licence plate event's text
+ *   box record     16 B   index/boxes.log: where in the picture an event's
+ *                         detections were
  *   fragment entry 16 B   a chunk's fragment table (vgix, and RAM while open)
  *
  * Each CRC starts from the pool id, so a record of another pool (a disk
@@ -25,6 +27,7 @@
 #define REC_JREC        32
 #define REC_EVREC       32
 #define REC_PLREC       64
+#define REC_BXREC       16
 #define REC_FRAG        16
 #define REC_VGCH_SIZE   4096            /* the chunk header box; the init segment follows */
 #define REC_VGCH_A      64              /* the copy written when the chunk opens */
@@ -33,6 +36,7 @@
 #define REC_JOURNAL_HDR 32
 #define REC_EVLOG_HDR   4096            /* two header copies, at 0 and 512, then the records */
 #define REC_PLLOG_HDR   4096            /* the same for the plates' log */
+#define REC_BXLOG_HDR   4096            /* and the boxes' log */
 /* The event log's version: 1, the camera's and the recorder's events;
  * 2, also REC_EV_PLATE records (their text in the plates' log). The
  * records are the same 32 bytes; a version-1 log is read as it is and
@@ -191,6 +195,25 @@ typedef struct {
 void rec_plate_encode(const rec_plate_t *e, uint64_t pool_id, uint8_t out[REC_PLREC]);
 int  rec_plate_decode(rec_plate_t *e, uint64_t pool_id, const uint8_t in[REC_PLREC]);
 
+/* ---- box record ----
+ * [u32 seq][u32 time (Unix s)][u8 cam][u8 type][u8 x][u8 y][u8 w][u8 h]
+ * [u16 check]: a detection's box, in 255ths of the picture from its top
+ * left (det_box.h), at the time it was seen; its event is the one of that
+ * camera and type going on then (the event log's). The check is the low
+ * half of the CRC32C, from the pool's seed, over the 14 bytes before it:
+ * sixteen bytes a box, 32 of them a sector. w and h are at least 1: a
+ * record of zeros (the log not written that far) is no box. */
+typedef struct {
+    uint32_t seq;                       /* its number in the boxes' log, from 0 */
+    uint32_t time;                      /* Unix seconds */
+    uint8_t  cam;                       /* 1-based */
+    uint8_t  type;                      /* REC_EV_* of its event */
+    uint8_t  x, y, w, h;                /* 0..255 of the picture's width and height */
+} rec_box_t;
+
+void rec_box_encode(const rec_box_t *b, uint64_t pool_id, uint8_t out[REC_BXREC]);
+int  rec_box_decode(rec_box_t *b, uint64_t pool_id, const uint8_t in[REC_BXREC]);
+
 /* ---- file headers ---- */
 typedef struct {
     uint64_t pool_id, generation;
@@ -217,6 +240,9 @@ void rec_evlog_hdr_encode_v1(const rec_evlog_hdr_t *h, uint8_t out[64]);
 /* The plates' log ("VGPL", version 1, 64-byte records): the same fields. */
 void rec_pllog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t out[64]);
 int  rec_pllog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]);
+/* The boxes' log ("VGBX", version 1, 16-byte records): the same fields. */
+void rec_bxlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t out[64]);
+int  rec_bxlog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]);
 
 /* The vgix box's fixed part (after it: nfrag fragment entries, then nev
  * event records), and the whole box's size. */

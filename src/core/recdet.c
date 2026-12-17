@@ -11,10 +11,12 @@
 
 #include "cam_events.h"
 #include "channel.h"
+#include "det_box.h"
 #include "detgate.h"
 #include "hal_detect.h"
 #include "log.h"
 #include "plate.h"
+#include "rec_fmt.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
 
@@ -410,6 +412,8 @@ static void report_plates(int ch, const hal_det_result_t *r)
         for (int k = 0; k < 2 && o->label[k] >= 'a' && o->label[k] <= 'z'; ++k) p.country[k] = (char)(o->label[k] - 32);
         snprintf(p.object, sizeof p.object, "vehicle");
         plate_report(&p);
+        det_box_t b;
+        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0) det_box_report(ch, REC_EV_PLATE, &b, 0);
     }
 }
 
@@ -434,6 +438,10 @@ static void report(int ch, const hal_det_result_t *r)
         /* a face's score is the face network's, its own threshold */
         if (r->obj[i].kind == HAL_DET_FACE && r->obj[i].score < face_min) continue;
         found |= ev_of[k];
+        const hal_det_obj_t *o = &r->obj[i];
+        det_box_t b;
+        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0)
+            det_box_report(ch, rec_event_of_bit(__builtin_ctz(ev_of[k])), &b, 0);
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
             label[k] = r->obj[i].label;
@@ -800,6 +808,8 @@ static void *worker(void *arg)
             detgate_looked(g, (const float (*)[4])box, nb, t);
         }
         pthread_mutex_unlock(&g_lock);
+        if (motion != HAL_DET_MOTION_OFF && rc == 0 && r.map_rows > 0)
+            det_motion_map(pick, r.motion_map, r.map_rows, r.map_cols, time(NULL));
         if (rc < 0 || r.skipped) continue;
         pthread_mutex_lock(&g_lock);
         c->looks_ms[c->looks_i] = t;

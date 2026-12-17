@@ -108,7 +108,9 @@ endif()
 
 # ---- core: hardware-agnostic, builds and tests on any host ------------------
 add_library(vigil_core STATIC
+  src/core/activity.c
   src/core/ai_events.c
+  src/core/det_box.c
   src/core/log.c
   src/core/ai_img.c
   src/core/ai_push.c

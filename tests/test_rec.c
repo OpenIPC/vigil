@@ -3041,7 +3041,39 @@ static void test_plates_store(void)
         free(ce);
     }
     CHECK(in_vgix == 1, "the recorded plate is in its chunk's vgix: %d", in_vgix);
+    /* The boxes' log: CAM1's vehicle seen at the bottom right during its
+     * event, CAM2's nothing; a box of another time, of no event. */
+    uint8_t braw[REC_BXREC];
+    rec_box_t b1 = { .seq = 7, .time = (uint32_t)(T0 / 1000000) + 5, .cam = 1, .type = REC_EV_VEHICLE, .x = 200,
+                     .y = 180, .w = 40, .h = 60 }, b2;
+    rec_box_encode(&b1, 42, braw);
+    CHECK(rec_box_decode(&b2, 42, braw) == 0 && !memcmp(&b1, &b2, sizeof b1) && rec_box_decode(&b2, 43, braw) < 0,
+          "box record: there and back, another pool's refused");
+    memset(braw, 0, sizeof braw);
+    CHECK(rec_box_decode(&b2, 42, braw) < 0, "box record: zeros are no box");
+    CHECK(p.bx_cap >= 4096, "a boxes' log: %u", p.bx_cap);
+    rec_pool_box(&p, 0, &b1);
+    rec_box_t b3 = b1;
+    b3.time += 300;
+    b3.x = 0;
+    rec_pool_box(&p, 0, &b3);
+    rec_box_t *bq;
+    n = rec_q_boxes(&p, 0, T0, T0 + 60000000, 100, &bq);
+    CHECK(n == 1 && bq[0].cam == 1 && bq[0].type == REC_EV_VEHICLE && bq[0].x == 200 && bq[0].seq == 0,
+          "boxes: the one in the range, numbered by the log: %d", n);
+    free(bq);
     ai_sources_t src = { &p, NULL, NULL };
+    ai_query_t aq0 = { (time_t)(T0 / 1000000) - 60, (time_t)(T0 / 1000000) + 600, 0, 1u << REC_EV_VEHICLE, 0, 0, { 0 } };
+    ai_event_t ab[4];
+    n = ai_events_search(&src, &aq0, ab, 4);
+    CHECK(n == 1 && ab[0].n_boxes == 1 && ab[0].box[0][0] == 200, "ai: the vehicle event with its box: %d", n);
+    aq0.has_area = 1;
+    aq0.area = (det_box_t){ 0.8f, 0.7f, 0.2f, 0.3f };
+    n = ai_events_search(&src, &aq0, ab, 4);
+    CHECK(n == 1, "ai: an area it was in: %d", n);
+    aq0.area = (det_box_t){ 0, 0, 0.5f, 0.5f };
+    n = ai_events_search(&src, &aq0, ab, 4);
+    CHECK(n == 0, "ai: an area it was not in: %d", n);
     ai_query_t aq = { (time_t)(T0 / 1000000) - 60, (time_t)(T0 / 1000000) + 600, 0, 0, 0 };
     ai_plate_t ap[4];
     n = ai_plates_search(&src, &aq, "k777", ap, 4);
@@ -3088,6 +3120,12 @@ static void test_plates_store(void)
     n = rec_q_plates(&p, 0, T0, T0 + 60000000, "a 1 2 3", 0, 100, &q);
     CHECK(n == 1 && !strcmp(q[0].pl.text, PLATE_RU) && q[0].chunk != REC_NONE, "plates kept across a mount");
     free(q);
+    {
+        rec_box_t *bq;
+        int nb = rec_q_boxes(&p, 1, T0, T0 + 600000000, 100, &bq);
+        CHECK(nb == 2 && bq[0].x == 200 && bq[1].x == 0, "boxes kept across a mount: %d", nb);
+        free(bq);
+    }
     rec_pool_unmount(&p);
 
     /* An older vigild's pool: a version-1 log, no plates' log. Its events

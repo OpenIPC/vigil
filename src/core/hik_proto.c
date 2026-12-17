@@ -279,6 +279,35 @@ int hik_alert_parse(const char *xml, size_t len, hik_alert_t *out)
     out->channel = ch;
     out->types = hik_event_type(out->type);
     out->heartbeat = !strcasecmp(out->type, "videoloss") && out->what == CAM_EV_STOP && !ch;
+    size_t r0, r1;
+    if (disc_xml_elem(xml, len, "DetectionRegionEntry", 0, NULL, &r0, &r1, NULL) == 0) {
+        const char *r = xml + r0;
+        size_t rl = r1 - r0, from = 0, c0, c1, after;
+        int n = 0, x0 = 1000, y0 = 1000, x1 = 0, y1 = 0;
+        while (disc_xml_elem(r, rl, "RegionCoordinates", from, NULL, &c0, &c1, &after) == 0) {
+            from = after;
+            int x, y;
+            if (num(r + c0, c1 - c0, "positionX", &x) < 0 || num(r + c0, c1 - c0, "positionY", &y) < 0) continue;
+            if (x < 0 || x > 1000 || y < 0 || y > 1000) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+            ++n;
+        }
+        /* a line's two points: a box a hundredth across */
+        if (n >= 2) {
+            if (x1 - x0 < 10) {
+                x1 = x0 + 10 > 1000 ? 1000 : x0 + 10;
+                x0 = x1 - 10;
+            }
+            if (y1 - y0 < 10) {
+                y1 = y0 + 10 > 1000 ? 1000 : y0 + 10;
+                y0 = y1 - 10;
+            }
+            out->has_region = det_box_corners(&out->region, x0, 1000 - y1, x1, 1000 - y0, 1000, 1000) == 0;
+        }
+    }
     return 0;
 }
 

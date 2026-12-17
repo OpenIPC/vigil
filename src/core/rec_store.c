@@ -20,6 +20,7 @@
 #include "events.h"
 #include "log.h"
 #include "mem_budget.h"
+#include "det_box.h"
 #include "plate.h"
 #include "rec_place.h"
 #include "rec_pre.h"
@@ -881,6 +882,26 @@ static void on_plate(void *user, const plate_t *pl)
     rec_store_plate_at(pl->ch, pl, pl->time_us ? pl->time_us : now_us());
 }
 
+static void st_box_at(int cam, int type, float x, float y, float w, float h, time_t t)
+{
+    pthread_once(&g.once, init_once);
+    if (cam < 0 || cam >= REC_CAMS || type < 1 || type >= REC_EV_TYPES || t <= 0) return;
+    det_box_t b = { x, y, w, h };
+    uint8_t q[4];
+    det_box_q(&b, q);
+    rec_box_t r = { .time = (uint32_t)t, .type = (uint8_t)type, .x = q[0], .y = q[1], .w = q[2], .h = q[3] };
+    pthread_mutex_lock(&g.qmu);
+    uint32_t slots = slots_of_cam(cam);
+    pthread_mutex_unlock(&g.qmu);
+    for (int s = 0; s < REC_TARGETS; ++s)
+        if (slots >> s & 1) rec_pool_box(&g.t[s].pool, cam, &r);
+}
+
+static void on_box(int ch, int type, const det_box_t *b, time_t t)
+{
+    rec_store_box_at(ch, type, b->x, b->y, b->w, b->h, t);
+}
+
 /* Events going on when a pool is mounted: they begin now in its log. */
 static void events_late_start(tgt_t *t)
 {
@@ -1539,6 +1560,7 @@ void rec_store_configure(const rec_store_cfg_t *cfg)
     pthread_mutex_unlock(&g.qmu);
     if (subscribe) g.ev_sub = cam_events_subscribe(on_cam_event, NULL);
     if (subscribe && g.pl_sub < 0) g.pl_sub = plate_subscribe(on_plate, NULL);
+    if (subscribe) det_box_set_sink(on_box);
     for (int k = 0; k < REC_TARGETS; ++k)
         if (taken[k]) start_target(&g.t[k]);
 }
@@ -1558,6 +1580,7 @@ void rec_store_shutdown(void)
     if (g.ev_sub >= 0) cam_events_unsubscribe(g.ev_sub);
     g.ev_sub = -1;
     if (g.pl_sub >= 0) plate_unsubscribe(g.pl_sub);
+    det_box_set_sink(NULL);
     g.pl_sub = -1;
     for (int k = 0; k < REC_TARGETS; ++k) {
         tgt_t *t = &g.t[k];
@@ -2149,3 +2172,7 @@ void rec_store_kind(int cam, int stream, int event)
 }
 void rec_store_event_at(int cam, int type, int active, uint64_t us) { st_event_at(rec_ids_store(cam), type, active, us); }
 void rec_store_plate_at(int cam, const plate_t *pl, uint64_t us) { st_plate_at(rec_ids_store(cam), pl, us); }
+void rec_store_box_at(int cam, int type, float x, float y, float w, float h, time_t t)
+{
+    st_box_at(rec_ids_store(cam), type, x, y, w, h, t);
+}

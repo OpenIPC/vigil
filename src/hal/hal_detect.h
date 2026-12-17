@@ -84,6 +84,7 @@ int  hal_det_send(int ch, const vg_au_t *au);
 void hal_det_reset(int ch);         /* after a reconnect: drop what it holds */
 void hal_det_close(int ch);
 
+#define HAL_DET_MAP_ROWS 34
 #define HAL_DET_OBJS  32
 #define HAL_DET_LABEL 12
 
@@ -118,6 +119,12 @@ typedef struct {
      * or it failed), 0 still, 1 moved; and how many of the measure's
      * blocks moved */
     int           motion, motion_blocks;
+    /* The measure's moved blocks where it is a map of them (Novatek's DEI),
+     * the scene's habitual ones left out: map_rows x map_cols, bit c of
+     * motion_map[r] block (r, c); map_rows 0: none (no map, the CPU's
+     * measure, not measured). The activity grid's motion (det_box.h). */
+    int           map_rows, map_cols;
+    uint32_t      motion_map[HAL_DET_MAP_ROWS];
     int           skipped;          /* HAL_DET_MOTION_GATE and still: no look run, nothing known
                                      * about what is there (n 0) */
 } hal_det_result_t;

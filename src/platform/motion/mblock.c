@@ -21,6 +21,11 @@ void mblock_init(mblock_t *b, const mblock_params_t *p)
 
 int mblock_picture(mblock_t *b, const uint32_t *map, int rows, int cols)
 {
+    return mblock_picture_out(b, map, rows, cols, NULL);
+}
+
+int mblock_picture_out(mblock_t *b, const uint32_t *map, int rows, int cols, uint32_t *out)
+{
     if (rows < 1 || cols < 1) return 0;
     if (rows > MBLOCK_ROWS) rows = MBLOCK_ROWS;
     if (cols > MBLOCK_COLS) cols = MBLOCK_COLS;
@@ -30,13 +35,18 @@ int mblock_picture(mblock_t *b, const uint32_t *map, int rows, int cols)
         b->cols = cols;
     }
     int n = 0, habitual = 0;
+    if (out) memset(out, 0, sizeof *out * (size_t)rows);
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c) {
             int moved = (map[r] >> c) & 1;
             float *x = &b->rate[r][c];
             /* judged by what the block did before this picture */
-            if (*x > b->p.habit) ++habitual;
-            else n += moved;
+            if (*x > b->p.habit) {
+                ++habitual;
+            } else {
+                n += moved;
+                if (out && moved) out[r] |= 1u << c;
+            }
             *x += ((float)moved - *x) * b->p.alpha;
         }
     b->habitual = habitual;

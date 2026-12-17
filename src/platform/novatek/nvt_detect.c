@@ -380,6 +380,8 @@ typedef struct {
 #define DM_IOC_RUN    _IOWR('D', 1, dm_req_t)
 #define DM_IOC_FORGET _IOW('D', 2, uint32_t)
 
+_Static_assert(MBLOCK_ROWS <= HAL_DET_MAP_ROWS && MBLOCK_COLS <= 32, "a DEI map fits hal_det_result_t's");
+
 static int g_dm_fd = -1;            /* /dev/dei_motion, -1 not open */
 static long long g_dm_open_ms;      /* its open last tried (ms): again a minute on, the module loaded since */
 static int g_dm_said;               /* its absence said */
@@ -1555,7 +1557,7 @@ static int dm_bufs(dch_t *d, unsigned stride)
 /* The DEI's verdict on channel ch's scaled picture `s`: 1 moved, 0 still,
  * -1 none here (or it failed: the CPU measures the channel for a minute).
  * Under g_look_lock. */
-static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal_det_result_t *out)
 {
     long long now = now_us() / 1000;
     if (g_dm_fd < 0 && (!g_dm_open_ms || now - g_dm_open_ms >= 60000)) {
@@ -1595,8 +1597,17 @@ static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
     d->dm_fresh = 1;
     d->dm_retry_ms = 0;
     if (!d->mb && (d->mb = malloc(sizeof *d->mb)) != NULL) mblock_init(d->mb, NULL);
-    int n = d->mb ? mblock_picture(d->mb, q.map, q.rows, q.cols) : q.blocks;
+    int rows = q.rows > MBLOCK_ROWS ? MBLOCK_ROWS : q.rows, cols = q.cols > MBLOCK_COLS ? MBLOCK_COLS : q.cols;
+    int n = d->mb ? mblock_picture_out(d->mb, q.map, q.rows, q.cols, out->motion_map) : q.blocks;
     *blocks = n;
+    /* the moved blocks, for the heatmap; a slot's first picture's map is
+     * against nothing */
+    if (d->mb && !q.first && rows > 0 && cols > 0 && rows <= HAL_DET_MAP_ROWS) {
+        out->map_rows = rows;
+        out->map_cols = cols;
+    } else {
+        memset(out->motion_map, 0, sizeof out->motion_map);
+    }
     /* one moved block is motion, but for the habitual ones (mblock.h). On
      * an NT98332's cameras (40-picture runs of 11 of them) still scenes,
      * the night's noise and exposure drift moved none; a person-sized
@@ -1629,11 +1640,11 @@ static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
 }
 
 /* Channel ch's scaled picture `s`: 1 moved, 0 still, -1 not measured. */
-static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal_det_result_t *out)
 {
     long long t0 = now_us();
     *blocks = 0;
-    int m = dm_motion(ch, d, s, blocks);
+    int m = dm_motion(ch, d, s, blocks, out);
     const char *name = "dei";
     if (m < 0) {
         m = mg_motion(d, s);
@@ -1680,7 +1691,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_resu
     int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
     long long te = 0;
     out->motion = -1;
-    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks);
+    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks, out);
     if (scaled && motion == HAL_DET_MOTION_GATE && out->motion == 0) {
         /* still: nothing run, nothing spent */
         skipped = 1;

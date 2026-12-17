@@ -21,7 +21,13 @@
 
 #include <pthread.h>
 
+#include "activity.h"
+#include "ai_events.h"
 #include "ai_img.h"
+#include "dahua_proto.h"
+#include "det_box.h"
+#include "hik_proto.h"
+#include "rec_fmt.h"
 #include "ai_push.h"
 #include "cam_url.h"
 #include "alarm.h"
@@ -6286,6 +6292,247 @@ static void test_plate_onvif(void)
     CHECK(rtsp_parse_sdp(&r, sdp, "rtsp://cam/live") == 0 && !r.meta_found, "sdp: another application track is not it");
 }
 
+/* ---- detection boxes (det_box.h, activity.h) ------------------------------------------------- */
+
+static int near(float a, float b) { return fabsf(a - b) < 0.002f; }
+
+static int box_is(const det_box_t *b, float x, float y, float w, float h)
+{
+    return near(b->x, x) && near(b->y, y) && near(b->w, w) && near(b->h, h);
+}
+
+static void test_det_box_sources(void)
+{
+    det_box_t b;
+    /* the normalisers */
+    CHECK(det_box_px(&b, 960, 540, 960, 540, 1920, 1080) == 0 && box_is(&b, 0.5f, 0.5f, 0.5f, 0.5f), "px box");
+    CHECK(det_box_px(&b, 1800, 1000, 400, 400, 1920, 1080) == 0 && box_is(&b, 0.9375f, 0.9259f, 0.0625f, 0.0741f),
+          "px box cut to the picture");
+    CHECK(det_box_px(&b, 10, 10, 0, 5, 100, 100) < 0 && det_box_px(&b, 10, 10, 5, 5, 0, 100) < 0 &&
+              det_box_px(&b, 200, 10, 5, 5, 100, 100) < 0,
+          "no box without a size, a picture, or inside it");
+    CHECK(det_box_corners(&b, 6144, 4096, 2048, 0, 8192, 8192) == 0 && box_is(&b, 0.25f, 0, 0.5f, 0.5f),
+          "corners in either order");
+    uint8_t q[4];
+    det_box_t c = { 0.999f, 0.5f, 0.0001f, 0.5f }, d;
+    det_box_q(&c, q);
+    det_box_dq(q, &d);
+    CHECK(q[2] >= 1 && q[0] + q[2] <= 255 && q[1] + q[3] <= 255 && q[3] == 128 && near(d.h, 0.502f), "quantised: at least 1, inside (%u %u %u %u)",
+          q[0], q[1], q[2], q[3]);
+
+    /* OpenIPC majestic's /api/v1/analytics (OpenIPC's wiki): motion's
+     * boxes, an object's by class, a source not active has none */
+    const char *mj = "{\"sources\":["
+                     "{\"src\":\"motion\",\"active\":true,\"w\":3840,\"h\":2160,\"n\":2,\"total\":2,"
+                     "\"t\":1789396178290757,\"q\":\"k\",\"r\":[[1920,1080,960,540,0,0],[0,0,384,216,0,0]]},"
+                     "{\"src\":\"object\",\"active\":true,\"w\":1920,\"h\":1080,\"n\":3,"
+                     "\"r\":[[0,540,480,540,1,88,7],[960,0,960,540,2,71,8],[10,10,10,10,5,50]]},"
+                     "{\"src\":\"face\",\"active\":false,\"w\":3840,\"h\":2160,\"n\":0,\"total\":0,\"r\":[]}]}";
+    mj_source_t ms[MJ_SOURCES];
+    int n = majestic_sources_parse(mj, strlen(mj), ms, MJ_SOURCES);
+    CHECK(n == 3 && !strcmp(ms[0].src, "motion") && ms[0].active && ms[0].t_us == 1789396178290757ull && ms[0].n == 2 &&
+              ms[0].box[0].type == REC_EV_MOTION && box_is(&ms[0].box[0].box, 0.5f, 0.5f, 0.25f, 0.25f) &&
+              box_is(&ms[0].box[1].box, 0, 0, 0.1f, 0.1f),
+          "majestic: motion's boxes against its w, h (%d)", n);
+    CHECK(n == 3 && ms[1].n == 2 && ms[1].box[0].type == REC_EV_HUMAN && box_is(&ms[1].box[0].box, 0, 0.5f, 0.25f, 0.5f) &&
+              ms[1].box[1].type == REC_EV_VEHICLE && box_is(&ms[1].box[1].box, 0.5f, 0, 0.5f, 0.5f),
+          "majestic: object boxes by class, \"other\" left out (%d)", ms[1].n);
+    CHECK(n == 3 && !ms[2].active && ms[2].n == 0, "majestic: a source not active has none");
+    const char *frame = "{\"src\":\"object\",\"active\":true,\"w\":640,\"h\":360,\"r\":[[0,0,64,36,4,90]]}";
+    CHECK(majestic_sources_parse(frame, strlen(frame), ms, MJ_SOURCES) == 1 && ms[0].n == 1 &&
+              ms[0].box[0].type == REC_EV_ANIMAL,
+          "majestic: one websocket frame, an animal");
+    CHECK(majestic_sources_parse("nope", 4, ms, MJ_SOURCES) < 0, "majestic: not JSON");
+
+    /* ONVIF metadata: a normalised frame (y up), and pixels behind a
+     * transformation (as majestic sends them); no class: motion */
+    const char *ox =
+        "<tt:MetadataStream xmlns:tt=\"http://www.onvif.org/ver10/schema\"><tt:VideoAnalytics>"
+        "<tt:Frame UtcTime=\"2026-12-17T10:00:00Z\">"
+        "<tt:Object ObjectId=\"1\"><tt:Appearance><tt:Shape>"
+        "<tt:BoundingBox left=\"-1.0\" top=\"1.0\" right=\"0.0\" bottom=\"0.0\"/>"
+        "<tt:CenterOfGravity x=\"-0.5\" y=\"0.5\"/></tt:Shape>"
+        "<tt:Class><tt:Type Likelihood=\"0.9\">Human</tt:Type></tt:Class></tt:Appearance></tt:Object>"
+        "<tt:Object ObjectId=\"2\"><tt:Appearance><tt:Shape>"
+        "<tt:BoundingBox left=\"0.0\" top=\"0.0\" right=\"1.0\" bottom=\"-1.0\"/></tt:Shape>"
+        "<tt:Class><tt:ClassCandidate><tt:Type>Vehicle</tt:Type><tt:Likelihood>0.8</tt:Likelihood>"
+        "</tt:ClassCandidate></tt:Class></tt:Appearance></tt:Object>"
+        "<tt:Object ObjectId=\"3\"><tt:Appearance><tt:Shape>"
+        "<tt:BoundingBox left=\"0.0\" top=\"0.0\" right=\"0.5\" bottom=\"-0.5\"/></tt:Shape>"
+        "<tt:Class><tt:Type>Bag</tt:Type></tt:Class></tt:Appearance></tt:Object>"
+        "</tt:Frame></tt:VideoAnalytics></tt:MetadataStream>";
+    onvif_obj_t ob[8];
+    n = onvif_objects_parse(ox, strlen(ox), ob, 8);
+    CHECK(n == 2 && ob[0].type == REC_EV_HUMAN && box_is(&ob[0].box, 0, 0, 0.5f, 0.5f) && ob[1].type == REC_EV_VEHICLE &&
+              box_is(&ob[1].box, 0.5f, 0.5f, 0.5f, 0.5f),
+          "onvif: the normalised frame's boxes, y up; a class not taken left out (%d)", n);
+    const char *px =
+        "<tt:MetadataStream><tt:VideoAnalytics><tt:Frame UtcTime=\"2026-12-17T10:00:00Z\">"
+        "<tt:Transformation><tt:Translate x=\"-1\" y=\"1\"/><tt:Scale x=\"0.001041667\" y=\"-0.001851852\"/>"
+        "</tt:Transformation>"
+        "<tt:Object ObjectId=\"9\"><tt:Appearance><tt:Shape>"
+        "<tt:BoundingBox left=\"480\" top=\"270\" right=\"960\" bottom=\"810\"/></tt:Shape></tt:Appearance></tt:Object>"
+        "</tt:Frame></tt:VideoAnalytics></tt:MetadataStream>";
+    n = onvif_objects_parse(px, strlen(px), ob, 8);
+    CHECK(n == 1 && ob[0].type == REC_EV_MOTION && box_is(&ob[0].box, 0.25f, 0.25f, 0.25f, 0.5f),
+          "onvif: pixels behind a transformation, no class: motion (%d %f %f %f %f)", n, n ? ob[0].box.x : 0,
+          n ? ob[0].box.y : 0, n ? ob[0].box.w : 0, n ? ob[0].box.h : 0);
+    CHECK(onvif_objects_parse("<tt:Frame/>", 11, ob, 8) == 0, "onvif: no box, nothing");
+
+    /* Dahua: an IVS event's object box in the 8192 frame */
+    const char *dh = "{\"method\":\"client.notifyEventStream\",\"params\":{\"eventList\":[{\"Code\":\"CrossLineDetection\","
+                     "\"Action\":\"Start\",\"Index\":0,\"Data\":{\"Object\":{\"ObjectType\":\"Human\",\"BoundingBox\":"
+                     "[2048,4096,4096,8192]}}},{\"Code\":\"VideoMotion\",\"Action\":\"Start\",\"Index\":0}]}}";
+    dh_event_t de[4];
+    n = dh_events_parse(dh, strlen(dh), de, 4);
+    CHECK(n == 2 && de[0].has_box && box_is(&de[0].box, 0.25f, 0.5f, 0.25f, 0.5f) && de[0].box_as == DET_BOX_PEOPLE &&
+              !de[1].has_box,
+          "dahua: an IVS object's box and kind; motion has none (%d)", n);
+
+    /* Hikvision: a smart event's rule region, y up */
+    const char *hk = "<EventNotificationAlert version=\"2.0\"><channelID>1</channelID>"
+                     "<eventType>fielddetection</eventType><eventState>active</eventState>"
+                     "<DetectionRegionList><DetectionRegionEntry><regionID>1</regionID><RegionCoordinatesList>"
+                     "<RegionCoordinates><positionX>250</positionX><positionY>1000</positionY></RegionCoordinates>"
+                     "<RegionCoordinates><positionX>750</positionX><positionY>1000</positionY></RegionCoordinates>"
+                     "<RegionCoordinates><positionX>750</positionX><positionY>500</positionY></RegionCoordinates>"
+                     "</RegionCoordinatesList></DetectionRegionEntry></DetectionRegionList></EventNotificationAlert>";
+    hik_alert_t ha;
+    CHECK(hik_alert_parse(hk, strlen(hk), &ha) == 0 && ha.has_region && box_is(&ha.region, 0.25f, 0, 0.5f, 0.5f),
+          "hikvision: the rule's region, y up (%d)", ha.has_region);
+    const char *hk2 = "<EventNotificationAlert><eventType>VMD</eventType><eventState>active</eventState>"
+                      "</EventNotificationAlert>";
+    CHECK(hik_alert_parse(hk2, strlen(hk2), &ha) == 0 && !ha.has_region, "hikvision: motion has none");
+}
+
+static void test_det_box_thin_grid(void)
+{
+    /* the log's thinning: a box a second at most, fewer while it stays */
+    det_box_last_t last = { 0 };
+    det_box_t a = { 0.1f, 0.1f, 0.2f, 0.2f }, moved = { 0.5f, 0.5f, 0.2f, 0.2f };
+    CHECK(det_box_thin(&last, &a, 1000) && !det_box_thin(&last, &moved, 1000) && !det_box_thin(&last, &a, 1003) &&
+              det_box_thin(&last, &moved, 1004) && det_box_thin(&last, &moved, 1004 + DET_THIN_S),
+          "thinning: first, not twice a second, not while it stays, when it moves, every %d s", DET_THIN_S);
+    CHECK(det_box_overlap(&a, &(det_box_t){ 0.25f, 0.25f, 0.1f, 0.1f }) && !det_box_overlap(&a, &moved),
+          "overlap");
+
+    /* cells: centres inside, or the box's centre */
+    uint8_t bits[ACT_BYTES] = { 0 };
+    det_box_t half = { 0, 0, 0.5f, 0.5f };
+    act_box_bits(bits, &half);
+    int set = 0;
+    for (int i = 0; i < ACT_CELLS; ++i) set += bits[i >> 3] >> (i & 7) & 1;
+    CHECK(set == (ACT_W / 2) * (ACT_H / 2), "a quarter of the picture: a quarter of the cells (%d)", set);
+    memset(bits, 0, sizeof bits);
+    act_box_bits(bits, &(det_box_t){ 0.51f, 0.51f, 0.001f, 0.001f });
+    CHECK(bits[(9 * ACT_W + 16) >> 3] >> ((9 * ACT_W + 16) & 7) & 1, "a tiny box: its centre's cell");
+    /* a 6 x 6 map's block (2, 3) moved */
+    uint32_t map[6] = { 0, 0, 1u << 3, 0, 0, 0 };
+    memset(bits, 0, sizeof bits);
+    act_map_bits(bits, map, 6, 6);
+    set = 0;
+    for (int i = 0; i < ACT_CELLS; ++i) set += bits[i >> 3] >> (i & 7) & 1;
+    CHECK(set > 0 && set <= (ACT_W / 6 + 1) * (ACT_H / 6 + 1) && (bits[(7 * ACT_W + 18) >> 3] >> ((7 * ACT_W + 18) & 7) & 1),
+          "a map block's cells (%d)", set);
+
+    /* records: dense and sparse, the shift, a torn one */
+    uint16_t cnt[ACT_CELLS] = { 0 };
+    cnt[0] = 3;
+    cnt[100] = 1000;
+    uint8_t rec[ACT_REC_MAX];
+    size_t len = act_rec_encode(5, DET_GRID_PEOPLE, 7200, cnt, rec);
+    uint32_t sum[ACT_CELLS] = { 0 };
+    act_rec_t r;
+    CHECK(len == 12 + ACT_BYTES + 2 + 4 && act_rec_decode(rec, len, &r, sum) == (long)len && r.cam == 5 &&
+              r.kind == DET_GRID_PEOPLE && r.hour == 7200 && sum[0] >= 3 && sum[0] <= 4 && sum[100] >= 1000 &&
+              sum[100] < 1004 && sum[1] == 0,
+          "sparse record, shifted, nothing seen made 0 (%zu, %u %u)", len, sum[0], sum[100]);
+    CHECK(act_rec_decode(rec, len - 1, &r, NULL) == 0, "a torn record: not whole");
+    rec[20] ^= 1;
+    CHECK(act_rec_decode(rec, len, &r, NULL) < 0, "a damaged record");
+    for (int i = 0; i < ACT_CELLS; ++i) cnt[i] = (uint16_t)(i % 7 + 1);
+    len = act_rec_encode(1, DET_GRID_MOTION, 3600, cnt, rec);
+    memset(sum, 0, sizeof sum);
+    CHECK(len == 12 + ACT_CELLS + 4 && act_rec_decode(rec, len, &r, sum) == (long)len && sum[13] == 7 && sum[14] == 1,
+          "dense record (%zu)", len);
+    memset(cnt, 0, sizeof cnt);
+    CHECK(act_rec_encode(1, 0, 0, cnt, rec) == 0, "nothing: no record");
+
+    /* the running grid: counted once a second, summed from files and RAM */
+    char root[] = "/tmp/vigil-act-XXXXXX";
+    CHECK(mkdtemp(root) != NULL, "a directory");
+    activity_reset();
+    activity_force(root);
+    time_t t0 = 1798000000 - 1798000000 % 3600 + 600;
+    det_box_t q1 = { 0, 0, 0.5f, 0.5f };
+    for (int i = 0; i < 4; ++i) activity_box(2, DET_GRID_PEOPLE, &q1, t0);     /* one second */
+    activity_box(2, DET_GRID_PEOPLE, &q1, t0 + 1);
+    activity_box(2, DET_GRID_VEHICLES, &(det_box_t){ 0.5f, 0.5f, 0.5f, 0.5f }, t0 + 1);
+    activity_map(2, map, 6, 6, t0 + 2);
+    activity_box(2, DET_GRID_PEOPLE, &q1, t0 + 3600);   /* the next hour: the first goes to the queue */
+    static uint32_t g3[ACT_KINDS][ACT_CELLS];
+    activity_sum(3, t0 - 600, t0 + 3000, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 2 && g3[DET_GRID_PEOPLE][ACT_CELLS - 1] == 0 &&
+              g3[DET_GRID_VEHICLES][ACT_CELLS - 1] == 1 && g3[DET_GRID_MOTION][7 * ACT_W + 18] == 1,
+          "the hour held: a second counted once (%u %u %u)", g3[DET_GRID_PEOPLE][0], g3[DET_GRID_VEHICLES][ACT_CELLS - 1],
+          g3[DET_GRID_MOTION][7 * ACT_W + 18]);
+    activity_flush();
+    activity_sum(3, t0 - 600, t0 + 2 * 3600, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 3, "written and read back, two hours (%u)", g3[DET_GRID_PEOPLE][0]);
+    activity_sum(3, t0 + 3000, t0 + 2 * 3600, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 1 && g3[DET_GRID_VEHICLES][ACT_CELLS - 1] == 0, "the second hour alone (%u)",
+          g3[DET_GRID_PEOPLE][0]);
+    activity_sum(4, t0 - 600, t0 + 2 * 3600, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 0, "another camera's: none");
+    /* a torn tail is cut before the next append */
+    char path[300];
+    act_day_path(root, (uint32_t)(t0 - t0 % 3600), path, sizeof path);
+    int fd = open(path, O_WRONLY | O_APPEND);
+    CHECK(fd >= 0 && write(fd, "\x40\x00\x01", 3) == 3, "a torn record appended");
+    if (fd >= 0) close(fd);
+    activity_box(2, DET_GRID_PEOPLE, &q1, t0 + 5);
+    activity_flush();
+    activity_sum(3, t0 - 600, t0 + 3000, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 3, "the torn tail cut, the new record read (%u)", g3[DET_GRID_PEOPLE][0]);
+    activity_force(NULL);
+    activity_reset();
+    fs_rm_rf(root);
+}
+
+static void test_ai_area_filter(void)
+{
+    /* two events of camera 1 and one of camera 2; their boxes */
+    ai_event_t ev[4];
+    memset(ev, 0, sizeof ev);
+    ev[0] = (ai_event_t){ .time = 1000, .dur_ms = 5000, .cam = 1, .type = REC_EV_HUMAN };
+    ev[1] = (ai_event_t){ .time = 1010, .dur_ms = 0, .cam = 1, .type = REC_EV_MOTION };
+    ev[2] = (ai_event_t){ .time = 1020, .dur_ms = 3000, .cam = 2, .type = REC_EV_HUMAN };
+    ev[3] = (ai_event_t){ .time = 1030, .dur_ms = 1000, .cam = 1, .type = REC_EV_VEHICLE };
+    rec_box_t bx[] = {
+        { .time = 1001, .cam = 1, .type = REC_EV_HUMAN, .x = 0, .y = 0, .w = 50, .h = 50 },
+        { .time = 1004, .cam = 1, .type = REC_EV_HUMAN, .x = 200, .y = 200, .w = 50, .h = 50 },
+        { .time = 1009, .cam = 1, .type = REC_EV_HUMAN, .x = 100, .y = 100, .w = 50, .h = 50 },   /* after its end */
+        { .time = 1021, .cam = 2, .type = REC_EV_HUMAN, .x = 0, .y = 0, .w = 255, .h = 255 },
+        { .time = 1031, .cam = 1, .type = REC_EV_HUMAN, .x = 0, .y = 0, .w = 255, .h = 255 },     /* another type */
+    };
+    ai_event_t e2[4];
+    memcpy(e2, ev, sizeof ev);
+    int n = ai_events_boxes(e2, 4, bx, 5, NULL);
+    CHECK(n == 4 && e2[0].n_boxes == 2 && e2[0].box[1][0] == 200 && e2[1].n_boxes == 0 && e2[2].n_boxes == 1 &&
+              e2[3].n_boxes == 0,
+          "boxes by camera, type and time (%d %d %d)", e2[0].n_boxes, e2[2].n_boxes, e2[3].n_boxes);
+    /* the bottom right corner: the person's second box, camera 2's whole picture */
+    det_box_t area = { 0.75f, 0.75f, 0.25f, 0.25f };
+    memcpy(e2, ev, sizeof ev);
+    n = ai_events_boxes(e2, 4, bx, 5, &area);
+    CHECK(n == 2 && e2[0].cam == 1 && e2[0].type == REC_EV_HUMAN && e2[1].cam == 2,
+          "the area: the events with a box in it, none without boxes (%d)", n);
+    area = (det_box_t){ 0.39f, 0.39f, 0.02f, 0.02f };    /* the box after the event's end */
+    memcpy(e2, ev, sizeof ev);
+    n = ai_events_boxes(e2, 4, bx, 5, &area);
+    CHECK(n == 1 && e2[0].cam == 2, "a box after its event's end is not its (%d)", n);
+}
+
 static void test_plate_majestic(void)
 {
     plate_t pl[8];
@@ -9132,6 +9379,9 @@ int main(int argc, char **argv)
     test_samples();
     test_plate_onvif();
     test_plate_majestic();
+    test_det_box_sources();
+    test_det_box_thin_grid();
+    test_ai_area_filter();
     test_events_plate();
     test_alarms();
     test_ai_img_retell();

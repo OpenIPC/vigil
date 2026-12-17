@@ -35,6 +35,14 @@
  * other failure is said once and asked again after a doubling pause up to
  * a minute.
  *
+ * Beside the plates, the watcher asks /api/v1/analytics every poll (the
+ * feed it follows already, where it has no ring) for every detector's
+ * boxes (majestic_sources_parse): each event the camera made since the
+ * last poll ("t" moved) with boxes is reported as the camera's event of
+ * their kinds (a pulse, origin CAM_EV_SRC_MAJESTIC) and its boxes to
+ * det_box.h. One poll a second samples the boxes as the activity grid
+ * counts them, a second at a time.
+ *
  * A plate the camera reports "unconfirmed" (its best guess for a vehicle
  * none of whose reads was sure enough) is reported marked (plate_t's
  * unconfirmed): it raises no plate alarm.
@@ -44,7 +52,10 @@
 
 #include <stddef.h>
 
+#include <stdint.h>
+
 #include "cam_addr.h"
+#include "det_box.h"
 #include "plate.h"
 
 #define PLATE_MJ_PATH   "/api/v1/analytics"
@@ -60,6 +71,30 @@ int plate_majestic_parse(const char *json, size_t len, plate_t *out, int max);
 /* /api/v1/plates' "newest": the camera's newest read's number, or -1 for an
  * answer without it (an older majestic, not JSON). */
 long long plate_majestic_newest(const char *json, size_t len);
+
+/* Every detector's latest event in /api/v1/analytics (OpenIPC's wiki,
+ * en/analytics-metadata.md: {"sources": [...]}, each with "src", "active",
+ * "w" and "h" (the picture the boxes were measured against: main-stream
+ * pixels), "t" (the analysed frame's capture, µs; absent when not known)
+ * and "r", the boxes, [x, y, w, h, class, score(, track)], class 0 none
+ * (motion's), 1 human, 2 vehicle, 3 face, 4 animal, 5 other). Each box
+ * as a REC_EV_* type: "motion"'s motion, "face"'s a face, "object"'s by
+ * its class, "plate"'s (the vehicle's) a plate; another detector's, or
+ * class 5, none. A source that is not "active" has no boxes. */
+#define MJ_BOXES   32
+#define MJ_SOURCES 8
+typedef struct {
+    char     src[16];
+    int      active;
+    uint64_t t_us;                      /* 0 not said */
+    int      n;
+    struct {
+        int       type;                 /* REC_EV_* */
+        det_box_t box;
+    } box[MJ_BOXES];
+} mj_source_t;
+/* How many sources, at most `max`; -1 when it is not JSON. */
+int majestic_sources_parse(const char *json, size_t len, mj_source_t *out, int max);
 
 typedef struct plate_mj plate_mj_t;
 
