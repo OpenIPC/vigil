@@ -502,6 +502,8 @@ button.evfield:last-of-type { flex: 1 1 auto; }
 button.evfield .k { color: var(--vg-color-text2); }
 button.evfield .v { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.evfield .go { color: var(--vg-color-accent); }
+.evall { display: block; margin: var(--vg-space-sm) 0; }
+.evcopy { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px var(--vg-space-md); max-height: 50vh; overflow: auto; }
 @media (max-width: 700px) {
   .evrow { flex-wrap: wrap; }
   .evrow .evname { width: auto; flex: 1; }

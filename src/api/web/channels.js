@@ -511,6 +511,10 @@
       const name = h('input', { placeholder: 'optional', maxlength: 31, value: ed ? (S.cams[at] || {}).name || '' : '' });
       const en = h('input.switch', { type: 'checkbox' });
       en.checked = ed ? (S.cams[at] || {}).enabled !== false : true;
+      // where its events come from (cameras[].events), as the screen's camera form: advanced, Auto by default
+      const evFrom = h('select', [['auto', 'Auto'], ['onvif', 'ONVIF'], ['netip', 'NETIP'], ['majestic', 'majestic'], ['off', 'Off']]
+        .map(([v, t]) => h('option', { value: v }, t)));
+      evFrom.value = ed ? (S.cams[at] || {}).events || 'auto' : 'auto';
       const rows = {
         devch: F.row('Device channel', h('span', devch, h('span.muted', '  of an NVR or DVR; empty: all of a NETIP or ONVIF device\'s'))),
         tr: F.row('Transport', h('span', tr, h('span.muted', '  login and calls; video over DVRIP'))),
@@ -551,7 +555,9 @@
       ttl();
       w.body.appendChild(h('div.panel', F.row('Protocol', proto), F.row('Address', host), F.row('Port', h('div', port, portHint)), F.row('User', u),
         F.row('Password', h('div', p, ed && ed.password === '***' ? h('div.help', 'the stored one; clear it to type another') : null)),
-        rows.devch, rows.tr, rows.main, rows.sub, F.row('Channel', target), F.row('Name', name), ed ? F.row('Enable', h('span', en, h('span.muted', '  off: the camera stays on its channel, not connected'))) : null));
+        rows.devch, rows.tr, rows.main, rows.sub, F.row('Channel', target), F.row('Name', name), ed ? F.row('Enable', h('span', en, h('span.muted', '  off: the camera stays on its channel, not connected'))) : null,
+        ed ? F.row('Events from', evFrom, 'Advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; ' +
+          'majestic for an OpenIPC camera\'s own feed; Off silences the camera.', 'cameras.events') : null));
       const result = h('span'), detail = h('div.help');
       const read = () => {
         const m = { protocol: kind(), address: host.value.trim(), port: Number(port.value) || undefined, user: u.value, password: p.value };
@@ -594,9 +600,10 @@
         const j = await follow(r);
         const x = (j.results || [])[0] || {};
         if (j.failed || x.ok === false || (!r.ok && r.status !== 202)) { show('Not saved', x.message || j.message || errText(r), 'st-bad'); return; }
-        if (ed && en.checked !== ((S.cams[at] || {}).enabled !== false)) {
+        const evWas = ed ? (S.cams[at] || {}).events || 'auto' : 'auto';
+        if (ed && (en.checked !== ((S.cams[at] || {}).enabled !== false) || evFrom.value !== evWas)) {
           await reload();
-          await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked }); });
+          await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, events: evFrom.value }); });
         }
         VG.toast('Saved', 'ok');
         w.close();

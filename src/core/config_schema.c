@@ -565,14 +565,17 @@ static const schema_field_t camera_fields[] = {
     { .key = "enabled", BOOL(config_camera_t, enabled), .def_int = 1, .live = 1,
       .label = "Enabled", .help = "A disabled camera keeps its tile, empty." },
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
-      .label = "Camera events",
+      .label = "Events from",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
-              "alarm input) come from. auto: NETIP alarms for a netip camera, the events of a dahua "
+              "alarm input) come from; leave it at auto unless one of the cases below. auto: over the "
+              "protocol it is connected with: NETIP alarms for a netip camera, the events of a dahua "
               "camera's own connection (Dahua's eventManager), a hikvision camera's ISAPI alert stream, "
               "else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
-              "format not confirmed yet); off." },
+              "format not confirmed yet); off: silences the camera. Change it for an RTSP camera "
+              "whose events come over ONVIF (onvif), an OpenIPC camera's own feed (majestic), or to "
+              "silence a camera (off)." },
     { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
       .label = "Recorder detection",
       .help = "The recorder looking at this camera itself, on a board with a neural-network engine "

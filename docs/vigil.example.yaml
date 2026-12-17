@@ -77,14 +77,18 @@ mode:
 #     Hikvision take their channel's sub-stream themselves.
 #   name: Name. Shown in the status and the API; empty: the camera's host.
 #   enabled: Enabled. A disabled camera keeps its tile, empty. Default true.
-#   events: Camera events. Where its alarms (motion, people, vehicles, line
-#     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
-#     for a netip camera, the events of a dahua camera's own connection
-#     (Dahua's eventManager), a hikvision camera's ISAPI alert stream, else
-#     ONVIF events when it has them; netip; onvif (a NETIP camera's too);
-#     majestic: as auto, and the licence plates of OpenIPC majestic's own
-#     analytics feed (http://host/api/v1/analytics; its format not confirmed
-#     yet); off. One of: auto, netip, onvif, majestic, off. Default auto.
+#   events: Events from. Where its alarms (motion, people, vehicles, line
+#     crossing, video loss, tamper, alarm input) come from; leave it at auto
+#     unless one of the cases below. auto: over the protocol it is connected
+#     with: NETIP alarms for a netip camera, the events of a dahua camera's
+#     own connection (Dahua's eventManager), a hikvision camera's ISAPI alert
+#     stream, else ONVIF events when it has them; netip; onvif (a NETIP
+#     camera's too); majestic: as auto, and the licence plates of OpenIPC
+#     majestic's own analytics feed (http://host/api/v1/analytics; its format
+#     not confirmed yet); off: silences the camera. Change it for an RTSP
+#     camera whose events come over ONVIF (onvif), an OpenIPC camera's own
+#     feed (majestic), or to silence a camera (off). One of: auto, netip,
+#     onvif, majestic, off. Default auto.
 #   rec_detect: Recorder detection. The recorder looking at this camera
 #     itself, on a board with a neural-network engine (Events > Recorder
 #     events): how often. low: once a second; normal: 4 times; high: 8 times;
