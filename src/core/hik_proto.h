@@ -54,6 +54,8 @@
 #ifndef HIK_PROTO_H
 #define HIK_PROTO_H
 
+#include "det_box.h"
+
 #include <stddef.h>
 #include <time.h>
 
@@ -122,6 +124,14 @@ typedef struct {
     int      channel;               /* 1-based channelID / dynChannelID / inputIOPortID; 0 none */
     unsigned types;                 /* CH_EV_* bits (hik_event_type) */
     int      heartbeat;             /* "videoloss" inactive with no channel: the stream's keep-alive */
+    /* A smart event's rule region (DetectionRegionList's first entry's
+     * RegionCoordinates, positionX / positionY in 0..1000 with the origin
+     * at the bottom left, ISAPI's normalised coordinates; not checked
+     * against a device here): the rectangle around its points, where the
+     * event was set to be found, not the object (det_box.h's
+     * DET_BOX_REGION). */
+    int       has_region;
+    det_box_t region;
 } hik_alert_t;
 
 /* The CH_EV_* types of an eventType (case ignored); 0 for one vigil

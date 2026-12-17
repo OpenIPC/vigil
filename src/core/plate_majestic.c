@@ -10,9 +10,13 @@
 #include <time.h>
 
 #include "cJSON.h"
+#include "cam_events.h"
+#include "channel.h"
+#include "det_box.h"
 #include "log.h"
 #include "onvif_proto.h"
 #include "plate_majestic.h"
+#include "rec_fmt.h"
 #include "snap_cam.h"
 #include "source.h"
 #include "vg_thread.h"
@@ -167,6 +171,63 @@ long long plate_majestic_newest(const char *json, size_t len)
     return n;
 }
 
+/* ---- every detector's boxes --------------------------------------------------------- */
+
+static int box_type(const char *src, int cls)
+{
+    if (!strcmp(src, "motion")) return REC_EV_MOTION;
+    if (!strcmp(src, "face")) return REC_EV_FACE;
+    if (!strcmp(src, SRC_PLATE)) return REC_EV_PLATE;
+    if (!strcmp(src, "object"))
+        return cls == 1 ? REC_EV_HUMAN : cls == 2 ? REC_EV_VEHICLE : cls == 3 ? REC_EV_FACE : cls == 4 ? REC_EV_ANIMAL : 0;
+    return 0;
+}
+
+static int one_source(const cJSON *rec, mj_source_t *o)
+{
+    const cJSON *src = cJSON_GetObjectItemCaseSensitive(rec, "src");
+    if (!cJSON_IsObject(rec) || !cJSON_IsString(src) || !src->valuestring) return -1;
+    memset(o, 0, sizeof *o);
+    snprintf(o->src, sizeof o->src, "%s", src->valuestring);
+    o->active = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rec, "active"));
+    o->t_us = time_of(cJSON_GetObjectItemCaseSensitive(rec, "t"));
+    const cJSON *w = cJSON_GetObjectItemCaseSensitive(rec, "w"), *h = cJSON_GetObjectItemCaseSensitive(rec, "h");
+    const cJSON *r = cJSON_GetObjectItemCaseSensitive(rec, "r"), *b;
+    if (!o->active || !cJSON_IsNumber(w) || !cJSON_IsNumber(h) || !cJSON_IsArray(r)) return 0;
+    cJSON_ArrayForEach(b, r)
+    {
+        if (o->n >= MJ_BOXES) break;
+        if (!cJSON_IsArray(b) || cJSON_GetArraySize(b) < 4) continue;
+        double v[5] = { 0 };
+        int ok = 1;
+        for (int i = 0; i < 5 && i < cJSON_GetArraySize(b); ++i) {
+            const cJSON *x = cJSON_GetArrayItem(b, i);
+            if (cJSON_IsNumber(x)) v[i] = x->valuedouble;
+            else if (i < 4) ok = 0;
+        }
+        int type = box_type(o->src, (int)v[4]);
+        if (!ok || !type || det_box_px(&o->box[o->n].box, v[0], v[1], v[2], v[3], w->valuedouble, h->valuedouble) < 0)
+            continue;
+        o->box[o->n++].type = type;
+    }
+    return 0;
+}
+
+int majestic_sources_parse(const char *json, size_t len, mj_source_t *out, int max)
+{
+    cJSON *d = cJSON_ParseWithLength(json, len);
+    if (!d) return -1;
+    const cJSON *list = cJSON_IsObject(d) ? cJSON_GetObjectItemCaseSensitive(d, "sources") : d, *r;
+    int n = 0;
+    if (cJSON_IsArray(list)) {
+        cJSON_ArrayForEach(r, list) if (n < max && one_source(r, &out[n]) == 0) ++n;
+    } else if (cJSON_IsObject(d) && max > 0 && one_source(d, &out[0]) == 0) {
+        n = 1;
+    }
+    cJSON_Delete(d);
+    return n;
+}
+
 /* ---- the watcher -------------------------------------------------------------------- */
 
 #define KEYS_MAX  64
@@ -189,6 +250,12 @@ struct plate_mj {
     char         keys[KEYS_MAX][PLATE_TEXT + PLATE_OBJECT + 24];   /* the feed: the last answer's records */
     int          n_keys, primed;
     char         last_err[160];
+    /* the detectors' boxes: each source's last event told of ("t") */
+    char         src_name[MJ_SOURCES][16];
+    uint64_t     src_t[MJ_SOURCES];
+    int          src_n;
+    int          ev_reported;       /* events reported: cleared when it stops */
+    mj_source_t *srcs;
 };
 
 /* PLATE_MJ_RETRY, or VIGIL_MAJESTIC_RETRY seconds (tests). */
@@ -281,13 +348,47 @@ static int take_ring(plate_mj_t *w, const char *json, size_t len, const plate_t 
     return 0;
 }
 
+/* The detectors' events and boxes of one /api/v1/analytics answer: each
+ * source's that is new since the last poll ("t" moved; a source without
+ * "t" each time it is active). */
+static void take_boxes(plate_mj_t *w, const char *json, size_t len)
+{
+    int n = majestic_sources_parse(json, len, w->srcs, MJ_SOURCES);
+    time_t now = time(NULL);
+    for (int i = 0; i < n; ++i) {
+        mj_source_t *o = &w->srcs[i];
+        int k = 0;
+        while (k < w->src_n && strcmp(w->src_name[k], o->src)) ++k;
+        if (k == w->src_n) {
+            if (k == MJ_SOURCES) continue;
+            snprintf(w->src_name[k], sizeof w->src_name[k], "%s", o->src);
+            w->src_t[k] = 0;
+            ++w->src_n;
+        }
+        if (!o->active || !o->n || (o->t_us && o->t_us == w->src_t[k])) continue;
+        w->src_t[k] = o->t_us;
+        unsigned bits = 0;
+        for (int j = 0; j < o->n; ++j) {
+            int t = o->box[j].type;
+            /* a plate's event is plate.h's; its vehicle's box is the event's */
+            if (t != REC_EV_PLATE) bits |= t == REC_EV_ANIMAL ? CH_EV_ANIMAL : 1u << (t - 1);
+            det_box_report_at(w->ch, t, &o->box[j].box, 0, now);
+        }
+        if (bits) {
+            cam_event_report(w->ch, bits, CAM_EV_PULSE, CAM_EV_SRC_MAJESTIC, o->src);
+            w->ev_reported = 1;
+        }
+    }
+}
+
 static void *watch(void *arg)
 {
     plate_mj_t *w = arg;
     vg_thread_name("plate-mj%d", w->ch + 1);
     int backoff = 2000, told_up = 0;
     plate_t *pl = malloc(PLATES_MAX * sizeof *pl);
-    while (pl && !w->stop) {
+    w->srcs = malloc(MJ_SOURCES * sizeof *w->srcs);
+    while (pl && w->srcs && !w->stop) {
         /* A camera followed on the feed is asked for the ring again now and
          * then: it may have been starting, or been upgraded since. */
         if (w->legacy && time(NULL) - w->legacy_at >= retry_s()) {
@@ -342,6 +443,7 @@ static void *watch(void *arg)
             w->last_err[0] = 0;
             if (w->legacy) {
                 take(w, pl, n);
+                take_boxes(w, (const char *)body.p, body.len);
             } else {
                 if (w->legacy_at) {
                     vg_log("CAM%d: majestic plates: %s answers again", w->ch + 1, PLATE_MJ_RING);
@@ -351,9 +453,21 @@ static void *watch(void *arg)
             }
         }
         snap_jpeg_free(&body);
+        /* the detectors' boxes, beside the ring's plates */
+        if (!w->legacy && n >= 0 && !w->stop) {
+            char url[sizeof w->url];
+            snprintf(url, sizeof url, "%s%s", w->base, PLATE_MJ_PATH);
+            if (snap_http_fetch_basic(url, w->user, w->pass, 3000, &w->stop, &w->basic, &body, err, sizeof err) == SNAP_OK) {
+                take_boxes(w, (const char *)body.p, body.len);
+                snap_jpeg_free(&body);
+            }
+        }
         if (!again) sleep_stop(w, PLATE_MJ_POLL_MS);
     }
     free(pl);
+    free(w->srcs);
+    w->srcs = NULL;
+    if (w->ev_reported) cam_events_clear(w->ch, CAM_EV_SRC_MAJESTIC);
     return NULL;
 }
 

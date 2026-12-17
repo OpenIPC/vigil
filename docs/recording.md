@@ -66,12 +66,14 @@ needs to be played elsewhere:
     chunks.a  chunks.b    the chunk table, two alternating copies
     events.log            the event log (a ring)
     plates.log            the licence plates' text (a ring)
+    boxes.log             where in the picture the detections were (a ring)
     journal               appends since the last chunk-table save
 ```
 
-Beside it on the same disk, `vigil-logs` (the alarm and operation logs)
-and `vigil-images` (the pictures of the cameras' AI detections, in a
-share of the disk: "Event images" below).
+Beside it on the same disk, `vigil-logs` (the alarm and operation logs),
+`vigil-images` (the pictures of the cameras' AI detections, in a
+share of the disk: "Event images" below) and `vigil-activity` (where in
+each picture things happened, by the hour: "Activity grids" below).
 
 A chunk's camera is the camera's number in the store, which is its
 channel's unless the recorder's Mode moved the camera to another channel
@@ -341,6 +343,26 @@ from the chunks; it exists to answer queries without reading them.
   what was recorded; the plates' text stays in `plates.log`, unread). A
   lost plates' log starts empty: the events keep their `plate` records,
   without their text.
+- **Detection boxes.** Where in the picture an event's detections were
+  does not fit its 32-byte record either: it is in **the boxes' log**
+  (`index/boxes.log`), a ring like the plates' (a 4 KiB header `VGBX`,
+  version 1, record size 16, two copies), then 16-byte records in time
+  order: its own number (u32), the time (Unix seconds), camera, type (the
+  event's, `REC_EV_*`), the box as x, y, w, h in 255ths of the picture from
+  its top left (w and h at least 1, so a record of zeros is none), and the
+  low 16 bits of a CRC32C from the pool's seed: 32 boxes a sector. As many
+  records as the event log has (4096 at least, 4 M at most: 64 MiB on the
+  largest disks, half the event log). A box belongs to the event of its
+  camera and type going on when it was seen (from its start to 2 s after
+  its end): no event number is kept, so a refilled event log loses none.
+  What comes is thinned before it is logged (`det_box.h`): per camera and
+  type a box a second at most, and while it stays where it was (half of it
+  or more on the last one kept) one every 10 s; a person walking through
+  is a few boxes, a car parked for an hour 360. A plain motion alarm has
+  no box. An older pool gets an empty log at its next mount; an older
+  vigild leaves the file alone. The search reads it by time (a binary
+  search) for the events it lists, 10 minutes past the range for those
+  still going on.
 - **RAM**: chunk table plus day offsets, ~2-3 MiB for 8 TB. A fragment
   table is loaded from a chunk's `vgix` only while that chunk is played.
 
@@ -1506,3 +1528,69 @@ share, an older one not made smaller; the AI searches tying plates and
 events to their pictures); `test_core` (the push records and their
 pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and
 serving the pictures, a restart).
+
+## Detection boxes and activity grids
+
+Where the cameras saw things, for the AI menu's Heatmap and Event
+search's area. Every source's box goes through one hub
+(`src/core/det_box.c`) as fractions of the picture:
+
+| Source | Its box | As |
+|---|---|---|
+| XM's AI push (`ai_push.h`) | the target's rect (`PlateRect`, `TargetRect`, `HumanRect`, ...) | against the pushed frame's size; a push without the frame has none (the camera's coordinate space is not confirmed) |
+| OpenIPC majestic (`/api/v1/analytics`, polled every second with the plates) | each detector's latest event: `r` = `[x, y, w, h, class, score(, track)]` in main-stream pixels, `w` and `h` the picture's | `motion`'s motion, `face`'s faces, `object`'s by class (1 human, 2 vehicle, 3 face, 4 animal), `plate`'s the vehicle (OpenIPC's wiki, en/analytics-metadata.md); each new event ("t" moved) is also the camera's event of its kinds (origin `majestic`) |
+| ONVIF analytics metadata (the RTSP metadata track) | `tt:Object`'s `tt:BoundingBox` in ONVIF's frame (-1..1, y up) after `tt:Transformation` | its `tt:Class` (`Human`, `Vehicle`, `Face`, `LicensePlate`, `Animal`, ...); none: motion |
+| Dahua IVS events | `Data.Object.BoundingBox` `[x0, y0, x1, y1]` in 8192 x 8192, its `ObjectType` | the event's type; a person's or vehicle's in the grid as one (not checked against a device) |
+| Hikvision smart events | the rule's region (`RegionCoordinates`, 0..1000, y up) | the event's place for the area filter only, not the grid: it is the rule's, not the object's (not checked against a device) |
+| The recorder's own (`recdet.h`) | the network's boxes | person, vehicle, animal, face, a plate's |
+| Novatek's DEI (the motion gate's measure, `nvt_detect.c`) | the moved blocks of its map, the scene's habitual ones left out (`mblock.h`) | the grid's motion only |
+
+The box goes to the boxes' log above (thinned) and to the activity grid.
+
+### Activity grids
+
+The picture is 32 x 18 cells. For each camera, hour and kind (motion,
+people: persons and faces, vehicles: vehicles and plates), a cell counts
+the **seconds** in which a box of that kind covered it (its centre inside
+the box, or the cell holding a small box's centre) or a moved block of
+the motion map lay over it. A second counts once whatever number of boxes
+or pictures came in it, so a camera that sends a box a frame and majestic
+polled once a second count alike, and a cell's number reads as "seconds
+something was there".
+
+In RAM, per camera with activity: the counts since the last write (u16
+each) and the second being gathered (a bit a cell): 3.7 KiB a camera, 130
+KiB for 36; nothing for a camera without boxes. A thread
+(`src/core/activity.c`) adds each second's cells to the counts, and every
+5 minutes and as the hour turns appends them as records to a file a day:
+
+```
+vigil-activity/              beside the recordings, as vigil-images
+  20261217.act               the records of the hours of that local day
+```
+
+The file: a 16-byte header (`VGAC`, version 1, u8 32, u8 18), then
+records, each: u16 its length, u8 the camera (its store number,
+`rec_ids.h`), u8 the kind, u32 the hour (Unix s, a multiple of 3600), u8
+a shift, u8 the encoding, u16 the cells not 0, the cells, a CRC32C. The
+cells are bytes, value << shift (the least shift that fits the largest,
+rounded up so nothing seen becomes 0); encoding 0 writes all 576, 1 a
+72-byte bitmap of those not 0 and a byte each, whichever is smaller.
+Records add up (an hour has one per 5 minutes it had activity). A torn
+last record (a power cut) fails its CRC: readers stop there and the
+writer cuts it before it appends. Hours are UTC's (a zone a half hour off
+has its hours half an hour from the local ones).
+
+**Cost.** A record is 16 + 72 + the busy cells bytes, at most 592: a
+camera with something moving in a fifth of its picture all day writes
+about 24 x 12 x 3 x 200 B = 170 KiB a day; a quiet one nothing. 36 busy
+cameras: a few MiB a day. Days are removed oldest first beyond 400 days
+or 64 MiB, whichever comes first. The Heatmap reads the days of its range
+and adds the hours held in RAM: a week of one camera is a few hundred KiB
+read.
+
+**Tests.** `test_core` (`test_det_box_sources`: each source's boxes;
+`test_det_box_thin_grid`: the thinning, the cells, the records, the
+running grid written and read back, a torn tail; `test_ai_area_filter`);
+`test_rec` (the boxes' log: records, a pool's log, a remount, the area
+filter through the store).

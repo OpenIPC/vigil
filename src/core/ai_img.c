@@ -13,6 +13,7 @@
 #include <sys/statvfs.h>
 
 #include "ai_img.h"
+#include "det_box.h"
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
@@ -67,24 +68,7 @@ static void day_dir(const char *root, int ymd, char *out, size_t cap)
 
 int ai_img_dir(const char *rec_path, int allow_rootfs, char *out, size_t cap)
 {
-    if (!rec_path || rec_path[0] != '/') return -1;
-    struct stat rs, ps;
-    if (stat(rec_path, &rs) < 0 || !S_ISDIR(rs.st_mode)) return -1;
-    char parent[256], cand[300];
-    snprintf(parent, sizeof parent, "%s", rec_path);
-    size_t n = strlen(parent);
-    while (n > 1 && parent[n - 1] == '/') parent[--n] = 0;
-    char *slash = strrchr(parent, '/');
-    if (slash && slash != parent) *slash = 0;
-    else parent[1] = 0;
-    if (strcmp(parent, "/") && stat(parent, &ps) == 0 && ps.st_dev == rs.st_dev)
-        snprintf(cand, sizeof cand, "%s/" AI_IMG_DIR, parent);
-    else
-        snprintf(cand, sizeof cand, "%.250s/" AI_IMG_DIR, rec_path);
-    char why[160];
-    if (rec_place_check(cand, allow_rootfs, NULL, why, sizeof why) != REC_PLACE_OK) return -1;
-    snprintf(out, cap, "%s", cand);
-    return 0;
+    return rec_place_beside(rec_path, allow_rootfs, AI_IMG_DIR, out, cap);
 }
 
 /* ---- index lines ---------------------------------------------------------------------------- */
@@ -972,9 +956,23 @@ static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
 }
 
 
+/* The target's box (det_box.h): in the frame's pixels, so the frame's
+ * size says what it is a part of; a push without the frame has no size
+ * to go by (the camera's coordinate space not confirmed), and no box. */
+static void shot_box(int ch, const ai_shot_t *shot)
+{
+    const ai_push_t *m = &shot->meta;
+    int type = ai_img_rec_type(m->kind);
+    det_box_t b;
+    if (type > 0 && m->box.w > 0 && m->box.h > 0 && shot->full_w > 0 && shot->full_h > 0 &&
+        det_box_px(&b, m->box.x, m->box.y, m->box.w, m->box.h, shot->full_w, shot->full_h) == 0)
+        det_box_report(ch, type, &b, 0);
+}
+
 void ai_img_report(int ch, const ai_shot_t *shot)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return;
+    shot_box(ch, shot);
     pthread_mutex_lock(&g_subs_mu);
     for (int i = 0; i < AI_SHOT_SUBS; ++i)
         if (g_subs[i].fn) g_subs[i].fn(g_subs[i].user, ch, shot);

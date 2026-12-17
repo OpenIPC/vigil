@@ -11,6 +11,7 @@
 #include "logs.h"
 #include "plate.h"
 #include "rec_read.h"
+#include "det_box.h"
 #include "rec_store.h"
 #include "snap_where.h"
 
@@ -106,6 +107,43 @@ static int log_rec(void *user, const logrec_t *r)
     return push(a, &e) < 0 ? -1 : 0;
 }
 
+static int box_after(const rec_box_t *bx, int nb, uint32_t t)
+{
+    int lo = 0, hi = nb;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (bx[mid].time < t) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+int ai_events_boxes(ai_event_t *ev, int n, const rec_box_t *bx, int nb, const det_box_t *area)
+{
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        ai_event_t *e = &ev[i];
+        e->n_boxes = 0;
+        int hit = 0;
+        uint32_t t0 = (uint32_t)e->time, end = t0 + (e->dur_ms + 999) / 1000 + 2;
+        for (int j = box_after(bx, nb, t0 > 0 ? t0 - 1 : 0); j < nb && bx[j].time <= end; ++j) {
+            if (bx[j].cam != e->cam || bx[j].type != e->type) continue;
+            if (e->n_boxes < AI_EV_BOXES) memcpy(e->box[e->n_boxes], &bx[j].x, 4);
+            ++e->n_boxes;
+            if (area && !hit) {
+                det_box_t b;
+                det_box_dq(&bx[j].x, &b);
+                hit = det_box_overlap(&b, area);
+            }
+        }
+        if (!area || hit) {
+            if (k != i) ev[k] = *e;
+            ++k;
+        }
+    }
+    return k;
+}
+
 /* Everything `q` asks for, oldest first, in a->ev. 0, or -1. */
 static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
 {
@@ -135,9 +173,18 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
         }
         free(ev);
         if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);   /* none: a->ev is NULL */
+        /* their boxes: one camera's asked alone */
+        int one = q->cams && !(q->cams & (q->cams - 1)) ? __builtin_ctzll(q->cams) + 1 : 0;
+        rec_box_t *bx = NULL;
+        int nb = a->n ? rec_q_boxes(src->pool, one, (uint64_t)(q->from > 1 ? q->from - 1 : 0) * 1000000,
+                                    (uint64_t)(q->to + AI_BOX_TAIL_S) * 1000000, AI_BOXES_MAX, &bx)
+                      : 0;
+        a->n = ai_events_boxes(a->ev, a->n, bx, nb > 0 ? nb : 0, q->has_area ? &q->area : NULL);
+        free(bx);
         a->store_n = a->n;
     }
-    if (src->alarms) {
+    /* an area asks where: the alarm log's events say nothing of it */
+    if (src->alarms && !q->has_area) {
         char types[256] = "";
         size_t o = 0;
         for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)

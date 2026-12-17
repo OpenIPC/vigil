@@ -36,10 +36,12 @@
 #include <unistd.h>
 
 #include "cam_events.h"
+#include "det_box.h"
 #include "hik_isapi.h"
 #include "hik_proto.h"
 #include "key_req.h"
 #include "log.h"
+#include "rec_fmt.h"
 #include "source.h"
 #include "vg_thread.h"
 
@@ -97,6 +99,8 @@ static int on_alert(void *u, const char *xml, size_t len)
      * (or 1). */
     if (a.channel && a.channel != h->hik.channel + 1) return 0;
     cam_event_report(s->index, a.types, a.what == CAM_EV_STOP ? CAM_EV_STOP : CAM_EV_PULSE, CAM_EV_SRC_HIK, a.type);
+    if (a.has_region && a.what != CAM_EV_STOP)
+        det_box_report(s->index, rec_event_of_bit(__builtin_ctz(a.types)), &a.region, DET_BOX_REGION);
     h->ev_reported = 1;
     /* The clock's turn comes back through the stream's end. */
     return s->time_sync && time(NULL) - h->synced_at >= SYNC_EVERY_S;

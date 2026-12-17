@@ -80,6 +80,12 @@ comments; options override the file.
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
+- `src/core/det_box.c` — where in the picture the detections were: every
+  source's box (XM's push, majestic's feed, ONVIF metadata, Dahua's IVS,
+  Hikvision's rule regions, the recorder's own) as fractions, thinned into
+  the store's boxes' log (`index/boxes.log`, Event search's area) and
+  counted into `activity.c`'s per-hour grids (`vigil-activity`, the
+  Heatmap; `docs/recording.md`, "Detection boxes and activity grids").
 - `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
   read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part

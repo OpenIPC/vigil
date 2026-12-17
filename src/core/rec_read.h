@@ -86,6 +86,12 @@ int rec_q_plates(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us, const
  * in the plates' log). */
 int rec_q_plate_of(rec_pool_t *p, const rec_event_t *e, rec_plate_t *out);
 
+/* Detections' boxes (camera 0: any) seen in [from, to) (wall-clock
+ * seconds, the boxes' resolution), in time order, at most `limit` (*out
+ * malloc'ed); how many, or -1. A box logged on several targets is given
+ * once. */
+int rec_q_boxes(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us, int limit, rec_box_t **out);
+
 /* A fragment to send. */
 typedef struct {
     uint32_t chunk, use, off, size;     /* size: moof + mdat */

@@ -212,6 +212,8 @@ void dhav_free(dhav_t *d);
 
 /* ---- events -------------------------------------------------------------------------- */
 
+#include "det_box.h"
+
 #define DH_EV_CODE 40
 
 typedef struct {
@@ -219,6 +221,13 @@ typedef struct {
     int      action;                /* cam_events.h's CAM_EV_START, _STOP, _PULSE; -1 other */
     int      index;                 /* the channel (an alarm input's number for AlarmLocal); -1 none */
     unsigned type;                  /* CH_EV_* bit; 0: not an alarm vigil shows */
+    /* An IVS event's object: Data.Object (or Data.Objects' first) with a
+     * BoundingBox [x0, y0, x1, y1] in Dahua's 8192 x 8192 frame (top
+     * left 0, 0: their HTTP API's relative coordinates; not checked
+     * against a device here) and its ObjectType. */
+    int       has_box;
+    det_box_t box;
+    unsigned  box_as;               /* DET_BOX_PEOPLE / _VEHICLE as ObjectType says; 0 */
 } dh_event_t;
 
 /* The CH_EV_* bit of an event code; 0 for the device's other news

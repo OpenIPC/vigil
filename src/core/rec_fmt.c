@@ -342,6 +342,40 @@ void rec_pllog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64]) { log_hdr_enc
 
 int rec_pllog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]) { return log_hdr_decode(h, "VGPL", 1, REC_PLREC, in); }
 
+void rec_bxlog_hdr_encode(const rec_evlog_hdr_t *h, uint8_t o[64]) { log_hdr_encode(h, "VGBX", 1, REC_BXREC, o); }
+
+int rec_bxlog_hdr_decode(rec_evlog_hdr_t *h, const uint8_t in[64]) { return log_hdr_decode(h, "VGBX", 1, REC_BXREC, in); }
+
+/* ---- boxes ---- */
+
+void rec_box_encode(const rec_box_t *b, uint64_t pool_id, uint8_t o[REC_BXREC])
+{
+    rec_put32(o, b->seq);
+    rec_put32(o + 4, b->time);
+    o[8] = b->cam;
+    o[9] = b->type;
+    o[10] = b->x;
+    o[11] = b->y;
+    o[12] = b->w;
+    o[13] = b->h;
+    rec_put16(o + 14, (uint16_t)rec_crc32c(rec_crc_seed(pool_id), o, 14));
+}
+
+int rec_box_decode(rec_box_t *b, uint64_t pool_id, const uint8_t in[REC_BXREC])
+{
+    /* a box is never empty: the zeros of a log not written that far are no box */
+    if (!in[12] || !in[13] || rec_get16(in + 14) != (uint16_t)rec_crc32c(rec_crc_seed(pool_id), in, 14)) return -1;
+    b->seq = rec_get32(in);
+    b->time = rec_get32(in + 4);
+    b->cam = in[8];
+    b->type = in[9];
+    b->x = in[10];
+    b->y = in[11];
+    b->w = in[12];
+    b->h = in[13];
+    return 0;
+}
+
 /* ---- plates ---- */
 
 static void put_str(uint8_t *o, const char *s, size_t n)

@@ -88,7 +88,8 @@ void channels_report_events(int idx, unsigned bits)
 
 const char *cam_ev_src_name(cam_ev_src_t s)
 {
-    static const char *const names[CAM_EV_SRC_N] = { "api", "netip", "onvif", "dahua", "hikvision", "recorder" };
+    static const char *const names[CAM_EV_SRC_N] = { "api", "netip", "onvif", "dahua", "hikvision", "recorder",
+                                                                     "majestic" };
     return (unsigned)s < CAM_EV_SRC_N ? names[s] : "?";
 }
 

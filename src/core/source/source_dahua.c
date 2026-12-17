@@ -54,7 +54,9 @@
 #include "channel.h"
 #include "dahua_ctl.h"
 #include "dahua_proto.h"
+#include "det_box.h"
 #include "log.h"
+#include "rec_fmt.h"
 #include "source.h"
 
 #define OPEN_SECS     10                    /* each step of starting the stream */
@@ -176,6 +178,8 @@ static void on_notify(void *user, const char *json, size_t len)
         if (ev[i].index >= 0 && ev[i].index != d->ctl.channel && !alarm_in) continue;
         d->ev_reported = 1;
         cam_event_report(s->index, ev[i].type, ev[i].action, CAM_EV_SRC_DAHUA, ev[i].code);
+        if (ev[i].has_box && ev[i].action != CAM_EV_STOP)
+            det_box_report(s->index, rec_event_of_bit(__builtin_ctz(ev[i].type)), &ev[i].box, ev[i].box_as);
     }
 }
 
