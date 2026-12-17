@@ -68,6 +68,11 @@ typedef struct {
     unsigned budget_us;             /* engine time there is a second (its engines' 1 s) */
     int      max_channels;          /* channels it can look at, at most (decoders kept for it) */
     unsigned in_w, in_h;            /* the size it looks at (the network's input) */
+    /* The motion measure gives a map of blocks (hal_det_result_t's
+     * motion_map) and costs an engine's time, not the CPU's (Novatek's
+     * DEI): measured on every look, the gate's or not, for the activity
+     * grid's motion (det_box.h). */
+    int      motion_map;
 } hal_det_caps_t;
 
 /* Fills *out (all zero on a platform without detection). Cheap, any thread. */

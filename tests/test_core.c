@@ -6405,6 +6405,17 @@ static void test_det_box_sources(void)
     CHECK(hik_alert_parse(hk2, strlen(hk2), &ha) == 0 && !ha.has_region, "hikvision: motion has none");
 }
 
+static int g_sink_n, g_sink_type;
+static det_box_t g_sink_box;
+static void test_sink(int ch, int type, const det_box_t *b, time_t t)
+{
+    (void)ch;
+    (void)t;
+    ++g_sink_n;
+    g_sink_type = type;
+    g_sink_box = *b;
+}
+
 static void test_det_box_thin_grid(void)
 {
     /* the log's thinning: a box a second at most, fewer while it stays */
@@ -6457,6 +6468,18 @@ static void test_det_box_thin_grid(void)
           "dense record (%zu)", len);
     memset(cnt, 0, sizeof cnt);
     CHECK(act_rec_encode(1, 0, 0, cnt, rec) == 0, "nothing: no record");
+    /* the busiest cell rounded up past a byte: a shift more, never 0 */
+    static const uint16_t BIG[] = { 511, 1023, 65535 };
+    for (int i = 0; i < 3; ++i) {
+        memset(cnt, 0, sizeof cnt);
+        cnt[7] = BIG[i];
+        cnt[8] = 1;
+        memset(sum, 0, sizeof sum);
+        len = act_rec_encode(1, 0, 0, cnt, rec);
+        CHECK(act_rec_decode(rec, len, &r, sum) == (long)len && sum[7] >= BIG[i] && sum[7] <= BIG[i] * 1.01 + 256 &&
+                  sum[8] >= 1,
+              "%u kept (%u), the 1 beside it too", BIG[i], sum[7]);
+    }
 
     /* the running grid: counted once a second, summed from files and RAM */
     char root[] = "/tmp/vigil-act-XXXXXX";
@@ -6494,6 +6517,14 @@ static void test_det_box_thin_grid(void)
     activity_flush();
     activity_sum(3, t0 - 600, t0 + 3000, g3);
     CHECK(g3[DET_GRID_PEOPLE][0] == 3, "the torn tail cut, the new record read (%u)", g3[DET_GRID_PEOPLE][0]);
+    /* a motion map's moved blocks: their bounds, a motion box for the log */
+    det_box_reset();
+    det_box_set_sink(test_sink);
+    uint32_t m2[6] = { 0, 1u << 1, 1u << 4, 0, 0, 0 };
+    det_motion_map(5, m2, 6, 6, t0 + 30);
+    CHECK(g_sink_n == 1 && g_sink_type == REC_EV_MOTION && box_is(&g_sink_box, 1 / 6.0f, 1 / 6.0f, 4 / 6.0f, 2 / 6.0f),
+          "a motion map: the moved blocks' bounds logged (%d)", g_sink_n);
+    det_box_set_sink(NULL);
     activity_force(NULL);
     activity_reset();
     fs_rm_rf(root);

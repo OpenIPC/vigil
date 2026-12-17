@@ -1543,7 +1543,7 @@ search's area. Every source's box goes through one hub
 | Dahua IVS events | `Data.Object.BoundingBox` `[x0, y0, x1, y1]` in 8192 x 8192, its `ObjectType` | the event's type; a person's or vehicle's in the grid as one (not checked against a device) |
 | Hikvision smart events | the rule's region (`RegionCoordinates`, 0..1000, y up) | the event's place for the area filter only, not the grid: it is the rule's, not the object's (not checked against a device) |
 | The recorder's own (`recdet.h`) | the network's boxes | person, vehicle, animal, face, a plate's |
-| Novatek's DEI (the motion gate's measure, `nvt_detect.c`) | the moved blocks of its map, the scene's habitual ones left out (`mblock.h`) | the grid's motion only |
+| Novatek's DEI (the motion gate's measure, `nvt_detect.c`) | the moved blocks of its map, the scene's habitual ones left out (`mblock.h`); measured on every look of the recorder's detection, the gate's or not (a camera looked at for its own alarms too: 0.8 ms of the DEI a look, `hal_det_caps_t.motion_map`) | the grid's motion only |
 
 The box goes to the boxes' log above (thinned) and to the activity grid.
 
@@ -1561,8 +1561,10 @@ something was there".
 In RAM, per camera with activity: the counts since the last write (u16
 each) and the second being gathered (a bit a cell): 3.7 KiB a camera, 130
 KiB for 36; nothing for a camera without boxes. A thread
-(`src/core/activity.c`) adds each second's cells to the counts, and every
-5 minutes and as the hour turns appends them as records to a file a day:
+(`src/core/activity.c`) adds each second's cells to the counts, and as
+the hour turns (and when vigild stops) appends them as records to a file
+a day; a crash loses the hour going on, which the Heatmap shows from RAM
+until then:
 
 ```
 vigil-activity/              beside the recordings, as vigil-images
@@ -1576,15 +1578,17 @@ a shift, u8 the encoding, u16 the cells not 0, the cells, a CRC32C. The
 cells are bytes, value << shift (the least shift that fits the largest,
 rounded up so nothing seen becomes 0); encoding 0 writes all 576, 1 a
 72-byte bitmap of those not 0 and a byte each, whichever is smaller.
-Records add up (an hour has one per 5 minutes it had activity). A torn
+Records add up (an hour has one, or more where vigild restarted in it). A torn
 last record (a power cut) fails its CRC: readers stop there and the
 writer cuts it before it appends. Hours are UTC's (a zone a half hour off
 has its hours half an hour from the local ones).
 
 **Cost.** A record is 16 + 72 + the busy cells bytes, at most 592: a
 camera with something moving in a fifth of its picture all day writes
-about 24 x 12 x 3 x 200 B = 170 KiB a day; a quiet one nothing. 36 busy
-cameras: a few MiB a day. Days are removed oldest first beyond 400 days
+about 24 x 3 x 200 B = 14 KiB a day, at most 24 x 3 x 592 B = 42 KiB; a
+quiet one nothing. 36 cameras busy everywhere all day: 1.5 MiB a day, so
+the 64 MiB keep 6 weeks of that and the 400 days of an ordinary
+recorder. Days are removed oldest first beyond 400 days
 or 64 MiB, whichever comes first. The Heatmap reads the days of its range
 and adds the hours held in RAM: a week of one camera is a few hundred KiB
 read.

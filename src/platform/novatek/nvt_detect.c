@@ -598,6 +598,8 @@ void hal_det_caps(hal_det_caps_t *out)
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
     out->in_h = IN_H;
+    /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
+    out->motion_map = access("/dev/dei_motion", F_OK) == 0;
 }
 
 static void det_teardown(int ch)

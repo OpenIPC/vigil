@@ -3066,7 +3066,11 @@ static void test_plates_store(void)
     ai_query_t aq0 = { (time_t)(T0 / 1000000) - 60, (time_t)(T0 / 1000000) + 600, 0, 1u << REC_EV_VEHICLE, 0, 0, { 0 } };
     ai_event_t ab[4];
     n = ai_events_search(&src, &aq0, ab, 4);
-    CHECK(n == 1 && ab[0].n_boxes == 1 && ab[0].box[0][0] == 200, "ai: the vehicle event with its box: %d", n);
+    CHECK(n == 1 && ab[0].n_boxes == 0, "ai: every camera's events, no area: their boxes not read: %d", n);
+    aq0.cams = 1;
+    n = ai_events_search(&src, &aq0, ab, 4);
+    CHECK(n == 1 && ab[0].n_boxes == 1 && ab[0].box[0][0] == 200, "ai: CAM1's vehicle event with its box: %d", n);
+    aq0.cams = 0;
     aq0.has_area = 1;
     aq0.area = (det_box_t){ 0.8f, 0.7f, 0.2f, 0.3f };
     n = ai_events_search(&src, &aq0, ab, 4);

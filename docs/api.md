@@ -2962,7 +2962,7 @@ the answer), not the recorder's.
 "recorded", "source": "store" | "alarm_log", "snapshot", "plate", "image",
 "pictures", "box_count", "boxes"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`;
 `boxes`: the first four of its detections' boxes, `[x, y, w, h]` fractions,
-`box_count` how many there were;
+`box_count` how many there were, given with an `area` or one `camera`;
 `image` and `pictures`: the pictures the camera sent with it, below). `/ai/stats`: `{"bucket",
 "from", "to", "events", "totals": {"motion": 12, ...}, "people" (human and
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "hours": [24

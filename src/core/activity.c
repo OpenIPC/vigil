@@ -79,7 +79,8 @@ size_t act_rec_encode(int cam, int kind, uint32_t hour, const uint16_t n[ACT_CEL
     }
     if (!nz) return 0;
     int shift = 0;
-    while ((mx >> shift) > 255) ++shift;
+    /* the least that fits the largest rounded up as every cell is (511 >> 1 rounds to 256) */
+    while (((mx + (1u << shift) - 1) >> shift) > 255) ++shift;
     int sparse = ACT_BYTES + nz < ACT_CELLS;
     uint8_t *p = o + 12;
     if (sparse) {
@@ -439,8 +440,12 @@ static int append(const char *root, const uint8_t *rec, size_t len, char *checke
         }
         end = good;
     }
-    snprintf(checked, ccap, "%s", path);
     int rc = pwrite(fd, rec, len, end) == (ssize_t)len ? 0 : -1;
+    /* a write that failed may have left a torn record: checked again
+     * (and cut) before the next one, or the day's later records would sit
+     * after it, unread */
+    if (rc == 0) snprintf(checked, ccap, "%s", path);
+    else if (ccap) checked[0] = 0;
     close(fd);
     if (fresh) prune(root);
     return rc;
@@ -496,7 +501,6 @@ static void *writer(void *arg)
     vg_thread_name("activity");
     char checked[300] = "";
     int told = 0;
-    time_t last = time(NULL);
     pthread_mutex_lock(&G.mu);
     while (!G.stop) {
         struct timespec ts;
@@ -506,10 +510,7 @@ static void *writer(void *arg)
         unsigned req = G.flush_req, done = G.flush_done;
         int stop = G.stop;
         pthread_mutex_unlock(&G.mu);
-        time_t now = time(NULL);
-        int all = stop || req != done || now - last >= ACT_FLUSH_S || now < last;
-        if (all) last = now;
-        write_out(all, checked, sizeof checked, &told);
+        write_out(stop || req != done, checked, sizeof checked, &told);
         pthread_mutex_lock(&G.mu);
         if (G.flush_done != req) {
             G.flush_done = req;

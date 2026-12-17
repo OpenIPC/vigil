@@ -1275,7 +1275,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     } else if (pllog_open(p, 0) < 0) {
         return fail(p, RP_ERROR, "cannot open %.100s/index/plates.log: %s", p->dir);
     } else if (bxlog_open(p, 0) < 0) {
-        return fail(p, RP_ERROR, "cannot open %.100s/index/boxes.log: %s", p->dir);
+        /* optional: the events and the recording do without it */
+        rec_note("cannot open %.100s/index/boxes.log (%s): no detection boxes kept", p->dir, strerror(errno));
+        if (p->boxes_fd >= 0) close(p->boxes_fd);
+        p->boxes_fd = -1;
+        p->bx_cap = 0;
     }
 
     if (!readonly) {
@@ -1411,15 +1415,19 @@ int rec_pool_flush(rec_pool_t *p)
     if (bx) memcpy(bx, p->bx_pend, nbx * sizeof *bx);
     p->n_bx_pend = 0;
     pthread_mutex_unlock(&p->mu);
+    /* the boxes are many and optional: a failure is the boxes' alone, not
+     * counted against the disk (io_errors takes a target offline) */
+    uint32_t errs = p->io_errors;
     for (uint32_t i = 0; bx && i < nbx; ++i) {
         uint8_t b[REC_BXREC];
         rec_box_encode(&bx[i], p->pool_id, b);
-        if (write_all(p, p->boxes_fd, b, sizeof b, bx_off(p, bx[i].seq)) < 0) rc = -1;
+        if (write_all(p, p->boxes_fd, b, sizeof b, bx_off(p, bx[i].seq)) < 0) break;
     }
     if (bx) {
-        if (io_sync(p, p->boxes_fd) < 0) rc = -1;
+        io_sync(p, p->boxes_fd);
         free(bx);
     }
+    p->io_errors = errs;
     if (p->on_flush) p->on_flush(p->on_flush_user);
     return rc;
 }

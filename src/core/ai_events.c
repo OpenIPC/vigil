@@ -128,11 +128,12 @@ int ai_events_boxes(ai_event_t *ev, int n, const rec_box_t *bx, int nb, const de
         uint32_t t0 = (uint32_t)e->time, end = t0 + (e->dur_ms + 999) / 1000 + 2;
         for (int j = box_after(bx, nb, t0 > 0 ? t0 - 1 : 0); j < nb && bx[j].time <= end; ++j) {
             if (bx[j].cam != e->cam || bx[j].type != e->type) continue;
-            if (e->n_boxes < AI_EV_BOXES) memcpy(e->box[e->n_boxes], &bx[j].x, 4);
+            const uint8_t q[4] = { bx[j].x, bx[j].y, bx[j].w, bx[j].h };
+            if (e->n_boxes < AI_EV_BOXES) memcpy(e->box[e->n_boxes], q, 4);
             ++e->n_boxes;
             if (area && !hit) {
                 det_box_t b;
-                det_box_dq(&bx[j].x, &b);
+                det_box_dq(q, &b);
                 hit = det_box_overlap(&b, area);
             }
         }
@@ -173,10 +174,12 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
         }
         free(ev);
         if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);   /* none: a->ev is NULL */
-        /* their boxes: one camera's asked alone */
+        /* their boxes, for an area or one camera (shown with its events):
+         * one camera's asked alone; not read for every camera's events
+         * without an area (the log of a busy range is large) */
         int one = q->cams && !(q->cams & (q->cams - 1)) ? __builtin_ctzll(q->cams) + 1 : 0;
         rec_box_t *bx = NULL;
-        int nb = a->n ? rec_q_boxes(src->pool, one, (uint64_t)(q->from > 1 ? q->from - 1 : 0) * 1000000,
+        int nb = a->n && (q->has_area || one) ? rec_q_boxes(src->pool, one, (uint64_t)(q->from > 1 ? q->from - 1 : 0) * 1000000,
                                     (uint64_t)(q->to + AI_BOX_TAIL_S) * 1000000, AI_BOXES_MAX, &bx)
                       : 0;
         a->n = ai_events_boxes(a->ev, a->n, bx, nb > 0 ? nb : 0, q->has_area ? &q->area : NULL);

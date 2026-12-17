@@ -366,6 +366,7 @@ static int heatmap(int ch, long long from, long long to, int kind, unsigned *cel
         free(g);
         return -1;
     }
+    if (to - from > 400LL * 86400) from = to - 400LL * 86400;     /* as the API: the days are read here */
     int kept = activity_sum(ch + 1, (time_t)from, (time_t)to, g) == 0;
     for (int i = 0; i < ACT_CELLS; ++i) {
         unsigned v = 0;
