@@ -1,40 +1,38 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_ai.c — AI (docs/ui.md, AI): what the cameras detect, and their
- * detections found again.
+/* ui_ai.c — AI (docs/ui.md, AI): the cameras' detections found again and
+ * looked back on.
  *
- *   Detection    per camera: which kinds it detects (and "not supported
- *                by this camera" where it cannot), each switched on or off
- *                and how sensitive, and, drawn on the camera's picture,
- *                the motion cells (dragged on and off), lines (two ends
- *                and the direction that counts) and fields (polygons).
- *                Read from the camera; Save asks first, writes to the
- *                camera, reads it back and says whether it took it.
- *   Event search by camera, kind and time: the events with the picture
- *                taken when they began; a click plays from a few seconds
- *                before (the playback screen, once there is one), Back up
- *                copies them to a USB disk or a share.
+ *   Event search by camera, kind, time and (one camera's) area of the
+ *                picture: the events with the picture taken when they
+ *                began; a click plays from a few seconds before, Back up
+ *                copies them to a USB disk or a share. An area keeps the
+ *                events with a detection's box in it (det_box.h).
  *   Licence plates  the plates the cameras read, by (part of) their text,
  *                camera and time: Latin and Cyrillic look-alikes are the
  *                same letter, so a Latin keyboard finds a Russian plate;
  *                each with the picture taken as it was read, Play and
  *                Back up as the event search's.
- *   Statistics   counts per hour or day as stacked bars, people and
- *                vehicles in all, per camera.
+ *   Heatmap      where in a camera's picture things happened over a period
+ *                (activity.h's grid), painted over its picture; a click on
+ *                a hot spot searches the events there.
+ *   Activity     counts per hour or day as stacked bars, people and
+ *                vehicles in all, per camera, and the line crossings by
+ *                the hour of the day.
  *
- * Detection is what the cameras detect on their own chips: this page sets
- * them and reads what they reported. The recorder's own detection, on a
- * board with a neural-network engine, is set in Events > Recorder events
- * (recdet.h); what it finds is the camera's events, searched and counted
- * here with them. Seeing it needs the playback permission, changing a
- * camera's detection cameras.
+ * What the cameras detect is set in each camera's own settings (Channels >
+ * the camera > Detection, ui_detect.c); the recorder's own detection in
+ * Events > Recorder events (recdet.h); what both find is searched and
+ * counted here. Needs the playback permission.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #include "icons.h"
+#include "ui_calendar.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
 #include "ui_settings.h"
@@ -73,17 +71,6 @@ static int rows_per_page(void)
     int n = (lv_display_get_vertical_resolution(NULL) - UI_PX(LIST_TOP)) / (THUMB_H + UI_PX(10) + VG_SPACE_XS);
     return n < 5 ? 5 : n > ROWS_MAX ? ROWS_MAX : n;
 }
-
-/* The detection kinds: UI_EV_* bits 0..5. */
-static const struct {
-    const char           *name;
-    const lv_image_dsc_t *icon;
-    uint32_t              color;
-} K[UI_DET_KINDS] = {
-    { "Motion", &ui_icon_ev_motion, VG_COLOR_EV_MOTION },     { "People", &ui_icon_ev_human, VG_COLOR_EV_HUMAN },
-    { "Faces", &ui_icon_ev_face, VG_COLOR_EV_HUMAN },         { "Vehicles", &ui_icon_ev_vehicle, VG_COLOR_EV_VEHICLE },
-    { "Line crossing", &ui_icon_ev_line, VG_COLOR_EV_LINE }, { "Intrusion", &ui_icon_ev_intrusion, VG_COLOR_EV_FIELD },
-};
 
 /* The store's event types (1 motion .. 10 other). */
 static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        "Motion",       "Person",     "Face",
@@ -185,1094 +172,71 @@ static int pre_s(void) { return setting_int("record", "pre_s", 5); }
 static int post_s(void) { return setting_int("record", "post_s", 10); }
 
 /* ======================================================================================= */
-/* ---- Detection ------------------------------------------------------------------------ */
-
-enum { M_CELLS, M_LINES, M_FIELDS };
-enum { D_NONE, D_PAINT, D_END_A, D_END_B, D_LINE_MOVE, D_NEW_LINE, D_VERTEX, D_FIELD_MOVE, D_CLICK };
-
-typedef struct {
-    ui_set_t     *s;
-    int           chans[UI_REC_CAMS], n_chans, ch;
-    ui_det_t      cur, edit;            /* as the camera has it; as edited */
-    unsigned      gen;
-    int           writing;              /* a write queued: its result says how it went */
-    int           mode, sel_line, sel_field, adding;
-    int           new_n;                /* the field being drawn */
-    ui_pt_t       new_p[UI_DET_PTS];
-    int           drag, drag_i, drag_k, paint, moved;
-    ui_pt_t       grab;                 /* where a move started (picture units) */
-    ui_det_t      grab_shape;
-    lv_obj_t     *cam_dd /* a ui_chan_pick */, *state, *pic, *img, *nopic, *verify, *perm_note;
-    lv_obj_t     *kind_sw[UI_DET_KINDS], *sens[UI_DET_KINDS], *sens_val[UI_DET_KINDS];
-    lv_obj_t     *kinds_box, *mode_row, *mode_btn[3], *tools[3], *hint, *dir_btn, *new_line, *new_field, *finish;
-    lv_image_dsc_t dsc;
-    int           have_pic;
-    lv_area_t     prect;                /* the picture inside `pic` */
-    int           box_w, box_h;         /* `pic`'s size (det_box) */
-    lv_timer_t   *timer;
-} det_t;
-
-static int g_det_ch = -1;               /* the camera chosen last, kept while vigild runs */
-static det_t *g_det;                    /* the sub-page shown (the tests') */
-
-static void det_build_kinds(det_t *d);
-static void det_tools_sync(det_t *d);
-
-static unsigned bit(int k) { return 1u << k; }
-
-/* The parts the user edits, with the unused tails cleared, for comparing. */
-static void det_norm(ui_det_t *x)
-{
-    for (int i = x->n_lines < 0 ? 0 : x->n_lines; i < UI_DET_LINES; ++i) memset(&x->lines[i], 0, sizeof x->lines[i]);
-    for (int i = x->n_fields < 0 ? 0 : x->n_fields; i < UI_DET_FIELDS; ++i)
-        memset(&x->fields[i], 0, sizeof x->fields[i]);
-    for (int i = 0; i < x->n_fields && i < UI_DET_FIELDS; ++i)
-        for (int k = x->fields[i].n; k < UI_DET_PTS; ++k) x->fields[i].p[k] = (ui_pt_t){ 0, 0 };
-    for (int r = x->rows; r < UI_DET_GRID; ++r) x->grid[r] = 0;
-}
-
-static int det_dirty_(det_t *d)
-{
-    if (d->cur.state != UI_DET_READY) return 0;
-    ui_det_t a = d->cur, b = d->edit;
-    det_norm(&a);
-    det_norm(&b);
-    return a.enabled != b.enabled || memcmp(a.sens, b.sens, sizeof a.sens) || memcmp(a.grid, b.grid, sizeof a.grid) ||
-           a.n_lines != b.n_lines || memcmp(a.lines, b.lines, sizeof a.lines) || a.n_fields != b.n_fields ||
-           memcmp(a.fields, b.fields, sizeof a.fields);
-}
-
-/* ---- the picture's coordinates ---- */
-
-static void pic_area(det_t *d, lv_area_t *a)
-{
-    lv_area_t c;
-    lv_obj_get_coords(d->pic, &c);
-    a->x1 = c.x1 + d->prect.x1;
-    a->y1 = c.y1 + d->prect.y1;
-    a->x2 = c.x1 + d->prect.x2;
-    a->y2 = c.y1 + d->prect.y2;
-}
-
-static lv_point_t to_px(const lv_area_t *a, ui_pt_t p)
-{
-    int w = lv_area_get_width(a) - 1, h = lv_area_get_height(a) - 1;
-    return (lv_point_t){ a->x1 + (int32_t)((long)p.x * w / UI_DET_COORD), a->y1 + (int32_t)((long)p.y * h / UI_DET_COORD) };
-}
-
-static ui_pt_t to_pt(const lv_area_t *a, lv_point_t q)
-{
-    int w = lv_area_get_width(a) - 1, h = lv_area_get_height(a) - 1;
-    long x = w > 0 ? (long)(q.x - a->x1) * UI_DET_COORD / w : 0, y = h > 0 ? (long)(q.y - a->y1) * UI_DET_COORD / h : 0;
-    if (x < 0) x = 0;
-    if (x > UI_DET_COORD) x = UI_DET_COORD;
-    if (y < 0) y = 0;
-    if (y > UI_DET_COORD) y = UI_DET_COORD;
-    return (ui_pt_t){ (int)x, (int)y };
-}
-
-static long dist2(lv_point_t a, lv_point_t b) { return (long)(a.x - b.x) * (a.x - b.x) + (long)(a.y - b.y) * (a.y - b.y); }
-
-/* The squared distance from q to the segment a..b. */
-static long seg_dist2(lv_point_t q, lv_point_t a, lv_point_t b)
-{
-    long dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
-    if (!l2) return dist2(q, a);
-    long t = ((long)(q.x - a.x) * dx + (long)(q.y - a.y) * dy) * 1000 / l2;
-    if (t < 0) t = 0;
-    if (t > 1000) t = 1000;
-    lv_point_t p = { (int32_t)(a.x + dx * t / 1000), (int32_t)(a.y + dy * t / 1000) };
-    return dist2(q, p);
-}
-
-static int inside(const ui_det_field_t *f, ui_pt_t p)
-{
-    int in = 0;
-    for (int i = 0, j = f->n - 1; i < f->n; j = i++) {
-        const ui_pt_t *a = &f->p[i], *b = &f->p[j];
-        if ((a->y > p.y) != (b->y > p.y) &&
-            p.x < (long)(b->x - a->x) * (p.y - a->y) / (b->y - a->y ? b->y - a->y : 1) + a->x)
-            in = !in;
-    }
-    return in;
-}
-
-/* ---- drawing on the picture ---- */
-
-static void draw_line(lv_layer_t *layer, lv_point_t a, lv_point_t b, lv_color_t c, int w, lv_opa_t opa)
-{
-    lv_draw_line_dsc_t l;
-    lv_draw_line_dsc_init(&l);
-    l.color = c;
-    l.width = w;
-    l.opa = opa;
-    l.round_start = l.round_end = 1;
-    l.p1 = (lv_point_precise_t){ a.x, a.y };
-    l.p2 = (lv_point_precise_t){ b.x, b.y };
-    lv_draw_line(layer, &l);
-}
-
-static void draw_dot(lv_layer_t *layer, lv_point_t p, int r, lv_color_t fill, lv_color_t border)
-{
-    lv_draw_rect_dsc_t dd;
-    lv_draw_rect_dsc_init(&dd);
-    dd.bg_color = fill;
-    dd.radius = LV_RADIUS_CIRCLE;
-    dd.border_color = border;
-    dd.border_width = UI_PX(2);
-    lv_area_t a = { p.x - r, p.y - r, p.x + r, p.y + r };
-    lv_draw_rect(layer, &dd, &a);
-}
-
-/* A short label on the picture, on a dark chip so it reads over any picture. */
-static void draw_text(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t c)
-{
-    lv_draw_label_dsc_t ld;
-    lv_draw_label_dsc_init(&ld);
-    ld.color = c;
-    ld.font = VG_FONT_SM_LV;
-    ld.text = t;
-    lv_point_t sz;
-    lv_text_get_size(&sz, t, ld.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_draw_rect_dsc_t bg;
-    lv_draw_rect_dsc_init(&bg);
-    bg.bg_color = lv_color_hex(VG_COLOR_CHIP);
-    bg.bg_opa = LV_OPA_70;
-    bg.radius = UI_PX(3);
-    lv_area_t ba = { p.x - UI_PX(3), p.y - 1, p.x + sz.x + UI_PX(2), p.y + sz.y };
-    lv_draw_rect(layer, &bg, &ba);
-    lv_area_t a = { p.x, p.y, p.x + sz.x, p.y + sz.y };
-    lv_draw_label(layer, &ld, &a);
-}
-
-static long isqrt(long v)
-{
-    long r = 0;
-    while ((r + 1) * (r + 1) <= v) ++r;
-    return r;
-}
-
-/* An arrow from the middle of a..b to its side `sign` (+1: the right side
- * walking from a to b), the side a crossing goes to. */
-static void draw_arrow(lv_layer_t *layer, lv_point_t a, lv_point_t b, int sign, lv_color_t c)
-{
-    long dx = b.x - a.x, dy = b.y - a.y;
-    long len = isqrt(dx * dx + dy * dy);
-    if (len < 1) return;
-    lv_point_t m = { (a.x + b.x) / 2, (a.y + b.y) / 2 };
-    /* The right-hand normal in screen coordinates (y down) is (-dy, dx). */
-    long L = UI_PX(28), B = UI_PX(10), H = UI_PX(7);
-    int lw = UI_PX(3);
-    lv_point_t tip = { (int32_t)(m.x + sign * -dy * L / len), (int32_t)(m.y + sign * dx * L / len) };
-    draw_line(layer, m, tip, c, lw, LV_OPA_COVER);
-    lv_point_t l1 = { (int32_t)(tip.x - sign * -dy * B / len + dx * H / len),
-                      (int32_t)(tip.y - sign * dx * B / len + dy * H / len) };
-    lv_point_t l2 = { (int32_t)(tip.x - sign * -dy * B / len - dx * H / len),
-                      (int32_t)(tip.y - sign * dx * B / len - dy * H / len) };
-    draw_line(layer, tip, l1, c, lw, LV_OPA_COVER);
-    draw_line(layer, tip, l2, c, lw, LV_OPA_COVER);
-}
-
-static void fill_polygon(lv_layer_t *layer, const lv_point_t *p, int n, lv_color_t c, lv_opa_t opa)
-{
-    lv_draw_triangle_dsc_t t;
-    lv_draw_triangle_dsc_init(&t);
-    t.bg_color = c;
-    t.bg_opa = opa;
-    for (int i = 1; i + 1 < n; ++i) {
-        t.p[0] = (lv_point_precise_t){ p[0].x, p[0].y };
-        t.p[1] = (lv_point_precise_t){ p[i].x, p[i].y };
-        t.p[2] = (lv_point_precise_t){ p[i + 1].x, p[i + 1].y };
-        lv_draw_triangle(layer, &t);
-    }
-}
-
-static void pic_draw_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    lv_layer_t *layer = lv_event_get_layer(e);
-    const ui_det_t *x = &d->edit;
-    if (d->cur.state != UI_DET_READY) return;
-    lv_area_t a;
-    pic_area(d, &a);
-    int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-    /* The motion cells: those watched tinted, the grid while they are edited. */
-    if (x->cols > 0 && x->rows > 0) {
-        lv_draw_rect_dsc_t r;
-        lv_draw_rect_dsc_init(&r);
-        r.bg_color = lv_color_hex(VG_COLOR_EV_MOTION);
-        r.bg_opa = d->mode == M_CELLS ? LV_OPA_40 : LV_OPA_20;
-        for (int row = 0; row < x->rows; ++row)
-            for (int c = 0; c < x->cols; ++c) {
-                if (!(x->grid[row] >> c & 1)) continue;
-                lv_area_t cell = { a.x1 + c * w / x->cols, a.y1 + row * h / x->rows, a.x1 + (c + 1) * w / x->cols - 1,
-                                   a.y1 + (row + 1) * h / x->rows - 1 };
-                lv_draw_rect(layer, &r, &cell);
-            }
-        if (d->mode == M_CELLS) {
-            lv_color_t g = lv_color_hex(VG_COLOR_TEXT);
-            for (int c = 1; c < x->cols; ++c) {
-                int32_t gx = a.x1 + c * w / x->cols;
-                draw_line(layer, (lv_point_t){ gx, a.y1 }, (lv_point_t){ gx, a.y2 }, g, 1, LV_OPA_30);
-            }
-            for (int row = 1; row < x->rows; ++row) {
-                int32_t gy = a.y1 + row * h / x->rows;
-                draw_line(layer, (lv_point_t){ a.x1, gy }, (lv_point_t){ a.x2, gy }, g, 1, LV_OPA_30);
-            }
-        }
-    }
-    /* Fields. */
-    for (int i = 0; i < x->n_fields; ++i) {
-        lv_point_t p[UI_DET_PTS];
-        for (int k = 0; k < x->fields[i].n; ++k) p[k] = to_px(&a, x->fields[i].p[k]);
-        int sel = d->mode == M_FIELDS && i == d->sel_field;
-        lv_color_t c = lv_color_hex(VG_COLOR_EV_FIELD);
-        fill_polygon(layer, p, x->fields[i].n, c, sel ? LV_OPA_40 : LV_OPA_20);
-        for (int k = 0; k < x->fields[i].n; ++k)
-            draw_line(layer, p[k], p[(k + 1) % x->fields[i].n], c, UI_PX(sel ? 3 : 2), LV_OPA_COVER);
-        if (d->mode == M_FIELDS)
-            for (int k = 0; k < x->fields[i].n; ++k)
-                draw_dot(layer, p[k], UI_PX(sel ? 6 : 4), c, lv_color_hex(sel ? VG_COLOR_TEXT : VG_COLOR_OUTLINE));
-        char t[16];
-        snprintf(t, sizeof t, "%d", i + 1);
-        draw_text(layer, (lv_point_t){ p[0].x + UI_PX(6), p[0].y + UI_PX(4) }, t, lv_color_hex(VG_COLOR_TEXT));
-    }
-    if (d->mode == M_FIELDS && d->adding && d->new_n) {
-        lv_point_t p[UI_DET_PTS];
-        for (int k = 0; k < d->new_n; ++k) p[k] = to_px(&a, d->new_p[k]);
-        for (int k = 0; k + 1 < d->new_n; ++k)
-            draw_line(layer, p[k], p[k + 1], lv_color_hex(VG_COLOR_EV_FIELD), UI_PX(2), LV_OPA_COVER);
-        for (int k = 0; k < d->new_n; ++k)
-            draw_dot(layer, p[k], UI_PX(k ? 4 : 7), lv_color_hex(VG_COLOR_EV_FIELD), lv_color_hex(VG_COLOR_TEXT));
-    }
-    /* Lines, their ends A and B, and the side a crossing counts toward. */
-    for (int i = 0; i < x->n_lines; ++i) {
-        lv_point_t p = to_px(&a, x->lines[i].a), q = to_px(&a, x->lines[i].b);
-        int sel = d->mode == M_LINES && i == d->sel_line;
-        lv_color_t c = lv_color_hex(VG_COLOR_EV_LINE);
-        draw_line(layer, p, q, c, UI_PX(sel ? 4 : 3), LV_OPA_COVER);
-        int dir = x->lines[i].dir;
-        if (dir == UI_DIR_BOTH || dir == UI_DIR_AB) draw_arrow(layer, p, q, 1, c);
-        if (dir == UI_DIR_BOTH || dir == UI_DIR_BA) draw_arrow(layer, p, q, -1, c);
-        lv_color_t ring = lv_color_hex(sel ? VG_COLOR_TEXT : VG_COLOR_OUTLINE);
-        draw_dot(layer, p, UI_PX(sel ? 7 : 5), c, ring);
-        draw_dot(layer, q, UI_PX(sel ? 7 : 5), c, ring);
-        char t[16];
-        snprintf(t, sizeof t, "A%d", i + 1);
-        draw_text(layer, (lv_point_t){ p.x + UI_PX(8), p.y - UI_PX(20) }, t, lv_color_hex(VG_COLOR_TEXT));
-        snprintf(t, sizeof t, "B%d", i + 1);
-        draw_text(layer, (lv_point_t){ q.x + UI_PX(8), q.y - UI_PX(20) }, t, lv_color_hex(VG_COLOR_TEXT));
-    }
-}
-
-/* ---- editing on the picture ---- */
-
-static int shapes_full(const det_t *d, int lines)
-{
-    const ui_det_t *x = &d->edit;
-    if (x->max_shapes > 0 && x->n_lines + x->n_fields >= x->max_shapes) return 1;
-    return lines ? x->n_lines >= x->max_lines || x->n_lines >= UI_DET_LINES
-                 : x->n_fields >= x->max_fields || x->n_fields >= UI_DET_FIELDS;
-}
-
-static void changed(det_t *d)
-{
-    lv_obj_invalidate(d->pic);
-    det_tools_sync(d);
-}
-
-static void paint_at(det_t *d, const lv_area_t *a, lv_point_t q)
-{
-    ui_det_t *x = &d->edit;
-    int w = lv_area_get_width(a), h = lv_area_get_height(a);
-    if (q.x < a->x1 || q.y < a->y1 || q.x > a->x2 || q.y > a->y2 || x->cols <= 0) return;
-    int c = (q.x - a->x1) * x->cols / w, r = (q.y - a->y1) * x->rows / h;
-    if (c >= x->cols || r >= x->rows) return;
-    uint32_t b = 1u << c;
-    uint32_t v = d->paint ? x->grid[r] | b : x->grid[r] & ~b;
-    if (v != x->grid[r]) {
-        x->grid[r] = v;
-        lv_obj_invalidate(d->pic);
-    }
-}
-
-static void close_new_field(det_t *d)
-{
-    ui_det_t *x = &d->edit;
-    if (d->new_n >= 3 && !shapes_full(d, 0)) {
-        ui_det_field_t *f = &x->fields[x->n_fields];
-        memset(f, 0, sizeof *f);
-        f->n = d->new_n;
-        memcpy(f->p, d->new_p, sizeof f->p);
-        d->sel_field = x->n_fields++;
-        if (x->switchable & UI_EV_INTRUSION) x->enabled |= UI_EV_INTRUSION;
-        det_build_kinds(d);
-    }
-    d->adding = 0;
-    d->new_n = 0;
-}
-
-static void pic_press_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_indev_t *in = lv_indev_active();
-    if (!in || d->cur.state != UI_DET_READY || d->writing) return;
-    lv_point_t q;
-    lv_indev_get_point(in, &q);
-    lv_area_t a;
-    pic_area(d, &a);
-    ui_det_t *x = &d->edit;
-    ui_pt_t p = to_pt(&a, q);
-    if (code == LV_EVENT_PRESSED) {
-        d->drag = D_NONE;
-        d->moved = 0;
-        if (d->mode == M_CELLS && x->cols > 0) {
-            if (q.x < a.x1 || q.y < a.y1 || q.x > a.x2 || q.y > a.y2) return;
-            int c = (q.x - a.x1) * x->cols / lv_area_get_width(&a), r = (q.y - a.y1) * x->rows / lv_area_get_height(&a);
-            if (c >= x->cols || r >= x->rows) return;
-            d->paint = !(x->grid[r] >> c & 1);
-            d->drag = D_PAINT;
-            paint_at(d, &a, q);
-        } else if (d->mode == M_LINES) {
-            if (d->adding) {
-                if (shapes_full(d, 1)) {
-                    d->adding = 0;
-                    return;
-                }
-                ui_det_line_t *l = &x->lines[x->n_lines];
-                *l = (ui_det_line_t){ p, p, UI_DIR_BOTH };
-                d->drag_i = d->sel_line = x->n_lines++;
-                d->drag = D_NEW_LINE;
-                changed(d);
-                return;
-            }
-            d->sel_line = -1;
-            for (int i = 0; i < x->n_lines && d->drag == D_NONE; ++i) {
-                if (dist2(q, to_px(&a, x->lines[i].a)) <= HIT_END * HIT_END) d->drag = D_END_A;
-                else if (dist2(q, to_px(&a, x->lines[i].b)) <= HIT_END * HIT_END) d->drag = D_END_B;
-                else if (seg_dist2(q, to_px(&a, x->lines[i].a), to_px(&a, x->lines[i].b)) <= HIT_LINE * HIT_LINE)
-                    d->drag = D_LINE_MOVE;
-                if (d->drag != D_NONE) d->drag_i = d->sel_line = i;
-            }
-            d->grab = p;
-            d->grab_shape = *x;
-            changed(d);
-        } else if (d->mode == M_FIELDS) {
-            if (d->adding) {
-                d->drag = D_CLICK;
-                return;
-            }
-            d->sel_field = -1;
-            for (int i = 0; i < x->n_fields && d->drag == D_NONE; ++i)
-                for (int k = 0; k < x->fields[i].n; ++k)
-                    if (dist2(q, to_px(&a, x->fields[i].p[k])) <= HIT_END * HIT_END) {
-                        d->drag = D_VERTEX;
-                        d->drag_i = d->sel_field = i;
-                        d->drag_k = k;
-                        break;
-                    }
-            for (int i = x->n_fields - 1; i >= 0 && d->drag == D_NONE; --i)
-                if (inside(&x->fields[i], p)) {
-                    d->drag = D_FIELD_MOVE;
-                    d->drag_i = d->sel_field = i;
-                }
-            d->grab = p;
-            d->grab_shape = *x;
-            changed(d);
-        }
-        return;
-    }
-    if (code == LV_EVENT_PRESSING) {
-        if (d->drag == D_NONE) return;
-        d->moved = 1;
-        switch (d->drag) {
-        case D_PAINT:
-            paint_at(d, &a, q);
-            return;
-        case D_END_A: x->lines[d->drag_i].a = p; break;
-        case D_END_B:
-        case D_NEW_LINE: x->lines[d->drag_i].b = p; break;
-        case D_VERTEX: x->fields[d->drag_i].p[d->drag_k] = p; break;
-        case D_LINE_MOVE:
-        case D_FIELD_MOVE: {
-            int dx = p.x - d->grab.x, dy = p.y - d->grab.y;
-            ui_pt_t *pts = d->drag == D_LINE_MOVE ? &d->grab_shape.lines[d->drag_i].a : d->grab_shape.fields[d->drag_i].p;
-            int n = d->drag == D_LINE_MOVE ? 2 : d->grab_shape.fields[d->drag_i].n;
-            /* The whole shape moves, as far as it stays inside the picture. */
-            for (int k = 0; k < n; ++k) {
-                ui_pt_t s = d->drag == D_LINE_MOVE ? (k ? d->grab_shape.lines[d->drag_i].b : pts[0]) : pts[k];
-                if (s.x + dx < 0) dx = -s.x;
-                if (s.x + dx > UI_DET_COORD) dx = UI_DET_COORD - s.x;
-                if (s.y + dy < 0) dy = -s.y;
-                if (s.y + dy > UI_DET_COORD) dy = UI_DET_COORD - s.y;
-            }
-            if (d->drag == D_LINE_MOVE) {
-                const ui_det_line_t *o = &d->grab_shape.lines[d->drag_i];
-                x->lines[d->drag_i].a = (ui_pt_t){ o->a.x + dx, o->a.y + dy };
-                x->lines[d->drag_i].b = (ui_pt_t){ o->b.x + dx, o->b.y + dy };
-            } else {
-                for (int k = 0; k < n; ++k) x->fields[d->drag_i].p[k] = (ui_pt_t){ pts[k].x + dx, pts[k].y + dy };
-            }
-            break;
-        }
-        default:
-            return;
-        }
-        lv_obj_invalidate(d->pic);
-        return;
-    }
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        if (d->drag == D_NEW_LINE) {
-            ui_det_line_t *l = &x->lines[d->drag_i];
-            if (dist2(to_px(&a, l->a), to_px(&a, l->b)) < LINE_MIN * LINE_MIN) {
-                --x->n_lines;                   /* a click, not a line */
-                d->sel_line = -1;
-            } else if (x->switchable & UI_EV_LINE) {
-                x->enabled |= UI_EV_LINE;
-                det_build_kinds(d);
-            }
-            d->adding = 0;
-        } else if (d->drag == D_CLICK && code == LV_EVENT_RELEASED) {
-            /* Drawing a field: a corner per click; the first corner again closes it. */
-            if (d->new_n >= 3 && dist2(q, to_px(&a, d->new_p[0])) <= HIT_END * HIT_END) {
-                close_new_field(d);
-            } else if (d->new_n < UI_DET_PTS && d->new_n < (x->field_pts > 0 ? x->field_pts : UI_DET_PTS)) {
-                d->new_p[d->new_n++] = p;
-                if (d->new_n == (x->field_pts > 0 && x->field_pts < UI_DET_PTS ? x->field_pts : UI_DET_PTS))
-                    close_new_field(d);
-            }
-        }
-        d->drag = D_NONE;
-        changed(d);
-    }
-}
-
-/* ---- the controls ---- */
-
-static void det_tools_sync(det_t *d)
-{
-    for (int m = 0; m < 3; ++m) {
-        if (!d->mode_btn[m]) continue;
-        if (m == d->mode) lv_obj_add_state(d->mode_btn[m], LV_STATE_CHECKED);
-        else lv_obj_remove_state(d->mode_btn[m], LV_STATE_CHECKED);
-        if (d->tools[m]) {
-            if (m == d->mode) lv_obj_remove_flag(d->tools[m], LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(d->tools[m], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    const ui_det_t *x = &d->edit;
-    if (d->new_line) {
-        if (shapes_full(d, 1)) lv_obj_add_state(d->new_line, LV_STATE_DISABLED);
-        else lv_obj_remove_state(d->new_line, LV_STATE_DISABLED);
-        if (d->adding && d->mode == M_LINES) lv_obj_add_state(d->new_line, LV_STATE_CHECKED);
-        else lv_obj_remove_state(d->new_line, LV_STATE_CHECKED);
-    }
-    if (d->new_field) {
-        if (shapes_full(d, 0)) lv_obj_add_state(d->new_field, LV_STATE_DISABLED);
-        else lv_obj_remove_state(d->new_field, LV_STATE_DISABLED);
-        if (d->adding && d->mode == M_FIELDS) lv_obj_add_state(d->new_field, LV_STATE_CHECKED);
-        else lv_obj_remove_state(d->new_field, LV_STATE_CHECKED);
-    }
-    if (d->dir_btn) {
-        const char *w = "Both ways";
-        if (d->sel_line >= 0 && d->sel_line < x->n_lines)
-            w = x->lines[d->sel_line].dir == UI_DIR_AB ? "A to B" : x->lines[d->sel_line].dir == UI_DIR_BA ? "B to A"
-                                                                                                         : "Both ways";
-        lv_label_set_text_fmt(ui_btn_label(d->dir_btn), LV_SYMBOL_LOOP "  %s", w);
-        if (d->sel_line >= 0 && x->line_dir) lv_obj_remove_state(d->dir_btn, LV_STATE_DISABLED);
-        else lv_obj_add_state(d->dir_btn, LV_STATE_DISABLED);
-    }
-    if (d->hint) {
-        const char *h = "";
-        if (d->mode == M_CELLS)
-            h = "Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, "
-                "they are not.";
-        else if (d->mode == M_LINES)
-            h = d->adding ? "Drag across the picture from A to B." : "Drag an end to move it, the line to move it "
-                                                                     "whole; a click on a line picks it.";
-        else
-            h = d->adding ? "Click the corners; click the first corner again (or Finish) to close the field."
-                          : "Drag a corner to move it, the field to move it whole; a click in a field picks it.";
-        lv_label_set_text(d->hint, h);
-    }
-    if (d->finish) {
-        if (d->adding && d->new_n >= 3) lv_obj_remove_state(d->finish, LV_STATE_DISABLED);
-        else lv_obj_add_state(d->finish, LV_STATE_DISABLED);
-    }
-}
-
-static void mode_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    lv_obj_t *b = lv_event_get_target(e);
-    for (int m = 0; m < 3; ++m)
-        if (d->mode_btn[m] == b) {
-            d->mode = m;
-            d->adding = 0;
-            d->new_n = 0;
-        }
-    changed(d);
-}
-
-static void cells_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    int op = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    ui_det_t *x = &d->edit;
-    uint32_t mask = x->cols >= 32 ? 0xFFFFFFFFu : (1u << x->cols) - 1;
-    for (int r = 0; r < x->rows; ++r) x->grid[r] = op == 0 ? mask : op == 1 ? 0 : ~x->grid[r] & mask;
-    changed(d);
-}
-
-static void new_line_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    if (shapes_full(d, 1)) {
-        ui_toast(UI_TOAST_WARN, "The camera takes no more lines");
-        return;
-    }
-    d->adding = !d->adding;
-    changed(d);
-}
-
-static void del_line_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    ui_det_t *x = &d->edit;
-    int i = d->sel_line;
-    if (i < 0 || i >= x->n_lines) {
-        ui_toast(UI_TOAST_WARN, "Click a line first");
-        return;
-    }
-    memmove(&x->lines[i], &x->lines[i + 1], (size_t)(x->n_lines - i - 1) * sizeof x->lines[0]);
-    --x->n_lines;
-    d->sel_line = -1;
-    if (!x->n_lines && (x->switchable & UI_EV_LINE)) {
-        x->enabled &= ~(unsigned)UI_EV_LINE;
-        det_build_kinds(d);
-    }
-    changed(d);
-}
-
-static void dir_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    ui_det_t *x = &d->edit;
-    if (d->sel_line < 0 || d->sel_line >= x->n_lines) return;
-    int *dir = &x->lines[d->sel_line].dir;
-    *dir = *dir == UI_DIR_BOTH ? UI_DIR_AB : *dir == UI_DIR_AB ? UI_DIR_BA : UI_DIR_BOTH;
-    changed(d);
-}
-
-static void new_field_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    if (shapes_full(d, 0)) {
-        ui_toast(UI_TOAST_WARN, "The camera takes no more fields");
-        return;
-    }
-    d->adding = !d->adding;
-    d->new_n = 0;
-    changed(d);
-}
-
-static void finish_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    close_new_field(d);
-    changed(d);
-}
-
-static void del_field_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    ui_det_t *x = &d->edit;
-    int i = d->sel_field;
-    if (i < 0 || i >= x->n_fields) {
-        ui_toast(UI_TOAST_WARN, "Click a field first");
-        return;
-    }
-    memmove(&x->fields[i], &x->fields[i + 1], (size_t)(x->n_fields - i - 1) * sizeof x->fields[0]);
-    --x->n_fields;
-    d->sel_field = -1;
-    if (!x->n_fields && (x->switchable & UI_EV_INTRUSION)) {
-        x->enabled &= ~(unsigned)UI_EV_INTRUSION;
-        det_build_kinds(d);
-    }
-    changed(d);
-}
-
-static void kind_sw_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    lv_obj_t *sw = lv_event_get_target(e);
-    for (int k = 0; k < UI_DET_KINDS; ++k)
-        if (d->kind_sw[k] == sw) {
-            if (lv_obj_has_state(sw, LV_STATE_CHECKED)) d->edit.enabled |= bit(k);
-            else d->edit.enabled &= ~bit(k);
-        }
-}
-
-static void sens_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    lv_obj_t *sl = lv_event_get_target(e);
-    for (int k = 0; k < UI_DET_KINDS; ++k)
-        if (d->sens[k] == sl) {
-            int step = d->edit.sens_step[k] > 1 ? d->edit.sens_step[k] : 1;
-            int v = ((int)lv_slider_get_value(sl) + step / 2) / step * step;
-            if (v > 100) v = 100;
-            d->edit.sens[k] = v;
-            lv_label_set_text_fmt(d->sens_val[k], "%d", v);
-            if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) lv_slider_set_value(sl, v, LV_ANIM_OFF);
-        }
-}
-
-static void det_build_kinds(det_t *d)
-{
-    lv_obj_clean(d->kinds_box);
-    memset(d->kind_sw, 0, sizeof d->kind_sw);
-    memset(d->sens, 0, sizeof d->sens);
-    const ui_det_t *x = &d->edit;
-    ui_label(d->kinds_box, "WHAT IT DETECTS", VG_FONT_SM_LV, UI_C(TEXT2));
-    for (int k = 0; k < UI_DET_KINDS; ++k) {
-        lv_obj_t *row = hbox(d->kinds_box);
-        lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_height(row, UI_PX(36));
-        int sup = x->state == UI_DET_READY && (x->supported & bit(k));
-        ui_icon(row, K[k].icon, sup ? K[k].color : VG_COLOR_TEXT2);
-        lv_obj_t *n = ui_label(row, K[k].name, VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_width(n, UI_PX(116));
-        if (x->state != UI_DET_READY) continue;
-        if (!sup) {
-            ui_label(row, "Not supported by this camera", VG_FONT_SM_LV, UI_C(TEXT2));
-            continue;
-        }
-        if (x->switchable & bit(k)) {
-            d->kind_sw[k] = ui_set_switch(d->s, row, !!(x->enabled & bit(k)));
-            lv_obj_add_event_cb(d->kind_sw[k], kind_sw_cb, LV_EVENT_VALUE_CHANGED, d);
-        } else {
-            const char *how = k == 4 ? "while a line is drawn" : k == 5 ? "while a field is drawn" : "set in the camera";
-            lv_obj_t *l = ui_label(row, "", VG_FONT_SM_LV, x->enabled & bit(k) ? UI_C(OK) : UI_C(TEXT2));
-            lv_label_set_text_fmt(l, "%s (%s)", x->enabled & bit(k) ? "On" : "Off", how);
-        }
-        if (x->sensitive & bit(k)) {
-            lv_obj_t *sr = hbox(d->kinds_box);
-            lv_obj_set_style_pad_left(sr, UI_PX(28), 0);
-            lv_obj_set_height(sr, UI_PX(30));
-            lv_obj_t *t = ui_label(sr, "Sensitivity", VG_FONT_SM_LV, UI_C(TEXT2));
-            lv_obj_set_width(t, UI_PX(90));
-            lv_obj_t *sl = lv_slider_create(sr);
-            lv_slider_set_range(sl, 0, 100);
-            lv_slider_set_value(sl, x->sens[k] < 0 ? 50 : x->sens[k], LV_ANIM_OFF);
-            lv_obj_set_width(sl, UI_PX(150));
-            lv_obj_set_style_margin_hor(sl, VG_SPACE_SM, 0);
-            ui_focus_style(sl);
-            lv_group_add_obj(ui_set_group(d->s), sl);
-            d->sens[k] = sl;
-            d->sens_val[k] = ui_label(sr, "", VG_FONT_SM_LV, UI_C(TEXT));
-            lv_label_set_text_fmt(d->sens_val[k], "%d", x->sens[k] < 0 ? 50 : x->sens[k]);
-            lv_obj_add_event_cb(sl, sens_cb, LV_EVENT_VALUE_CHANGED, d);
-            lv_obj_add_event_cb(sl, sens_cb, LV_EVENT_RELEASED, d);
-        }
-    }
-}
-
-static const char *state_words(const ui_det_t *x)
-{
-    switch (x->state) {
-    case UI_DET_OFF: return "No camera on this channel, or it is disabled.";
-    case UI_DET_IDLE:
-    case UI_DET_BUSY: return "Asking the camera...";
-    case UI_DET_NONE: return "This camera has no detection settings vigil can set.";
-    case UI_DET_ERROR: return "The camera could not be read.";
-    default: return "";
-    }
-}
-
-/* Show what is known: the state line, the kinds, the tools, the picture. */
-static void det_show(det_t *d)
-{
-    const ui_det_t *x = &d->edit;
-    char t[240];
-    if (d->writing) {
-        snprintf(t, sizeof t, LV_SYMBOL_REFRESH "  Writing to the camera, then reading it back...");
-    } else if (d->cur.state == UI_DET_READY) {
-        snprintf(t, sizeof t, LV_SYMBOL_OK "  Read from the camera over %s", !strcmp(x->backend, "netip") ? "NETIP"
-                                                                         : !strcmp(x->backend, "onvif") ? "ONVIF"
-                                                                                                        : x->backend);
-    } else {
-        snprintf(t, sizeof t, "%s%s%s", state_words(&d->cur), d->cur.error[0] ? " " : "", d->cur.error);
-    }
-    lv_label_set_text(d->state, t);
-    lv_obj_set_style_text_color(d->state, d->cur.state == UI_DET_ERROR ? UI_C(BAD)
-                                          : d->cur.state == UI_DET_NONE ? UI_C(WARN) : UI_C(TEXT2), 0);
-    det_build_kinds(d);
-    /* The modes the camera has. */
-    int has[3] = { x->state == UI_DET_READY && x->cols > 0 && x->rows > 0,
-                   x->state == UI_DET_READY && x->max_lines > 0, x->state == UI_DET_READY && x->max_fields > 0 };
-    int any = 0;
-    for (int m = 0; m < 3; ++m) {
-        if (has[m]) lv_obj_remove_flag(d->mode_btn[m], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(d->mode_btn[m], LV_OBJ_FLAG_HIDDEN);
-        any |= has[m];
-    }
-    if (!has[d->mode])
-        for (int m = 0; m < 3; ++m)
-            if (has[m]) {
-                d->mode = m;
-                break;
-            }
-    if (any) lv_obj_remove_flag(d->mode_row, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(d->mode_row, LV_OBJ_FLAG_HIDDEN);
-    for (int m = 0; m < 3; ++m)
-        if (!any) lv_obj_add_flag(d->tools[m], LV_OBJ_FLAG_HIDDEN);
-    if (any) det_tools_sync(d);
-    else lv_label_set_text(d->hint, x->state == UI_DET_READY ? "No area, line or field is set on this camera "
-                                                               "from here." : "");
-    if (d->cur.verified == 0 && d->cur.mismatch[0]) {
-        lv_label_set_text_fmt(d->verify, LV_SYMBOL_WARNING "  The camera reads back otherwise: %s", d->cur.mismatch);
-        lv_obj_remove_flag(d->verify, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(d->verify, LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_obj_invalidate(d->pic);
-}
-
-/* The picture: the camera's, fitted into the box (its aspect kept). */
-static void det_picture(det_t *d)
-{
-    if (d->have_pic || !AI()->picture) return;
-    char key[16];
-    snprintf(key, sizeof key, "live:%d", d->ch);
-    ui_pic_t p;
-    int rc = AI()->picture(key, d->box_w, d->box_h, &p);
-    if (rc == 0) return;
-    d->have_pic = 1;
-    if (rc < 0) {
-        lv_label_set_text(d->nopic, "No picture from this camera: the areas are drawn on the whole frame.");
-        return;
-    }
-    lv_obj_add_flag(d->nopic, LV_OBJ_FLAG_HIDDEN);
-    memset(&d->dsc, 0, sizeof d->dsc);
-    d->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    d->dsc.header.cf = LV_COLOR_FORMAT_XRGB8888;
-    d->dsc.header.w = (uint32_t)p.w;
-    d->dsc.header.h = (uint32_t)p.h;
-    d->dsc.header.stride = (uint32_t)p.w * 4;
-    d->dsc.data = (const uint8_t *)p.px;
-    d->dsc.data_size = (uint32_t)(p.w * p.h * 4);
-    lv_image_set_src(d->img, &d->dsc);
-    lv_obj_remove_flag(d->img, LV_OBJ_FLAG_HIDDEN);
-    int x0 = (d->box_w - p.w) / 2, y0 = (d->box_h - p.h) / 2;
-    lv_obj_set_pos(d->img, x0, y0);
-    d->prect = (lv_area_t){ x0, y0, x0 + p.w - 1, y0 + p.h - 1 };
-    lv_obj_invalidate(d->pic);
-}
-
-static void det_load(det_t *d, const ui_det_t *got)
-{
-    d->cur = *got;
-    d->edit = *got;
-    d->sel_line = d->sel_field = -1;
-    d->adding = 0;
-    d->new_n = 0;
-    det_show(d);
-}
-
-static void det_poll_cb(lv_timer_t *t)
-{
-    det_t *d = lv_timer_get_user_data(t);
-    det_picture(d);
-    ui_det_t got;
-    AI()->det_get(d->ch, &got);
-    if (got.state == UI_DET_BUSY || got.gen == d->gen) return;
-    d->gen = got.gen;
-    char cam[48];
-    ui_chan_ref(d->ch, cam, sizeof cam);
-    if (d->writing) {
-        d->writing = 0;
-        if (got.state == UI_DET_READY) {
-            det_load(d, &got);
-            if (got.verified == 1) ui_toast(UI_TOAST_OK, "Written to %s and read back", cam);
-            else ui_toast(UI_TOAST_WARN, "%s answered, but reads back otherwise: %s", cam, got.mismatch);
-        } else {
-            /* Nothing written: the edits stay, to try again. */
-            d->cur.state = got.state;
-            snprintf(d->cur.error, sizeof d->cur.error, "%s", got.error);
-            ui_toast(UI_TOAST_BAD, "%s: %s", cam, got.error[0] ? got.error : "the camera refused the settings");
-            det_show(d);
-            d->cur.state = UI_DET_READY;
-        }
-        return;
-    }
-    if (det_dirty_(d)) return;          /* the user's edits are not thrown away by a read */
-    det_load(d, &got);
-}
-
-static void det_switch(det_t *d, int ch)
-{
-    d->ch = ch;
-    g_det_ch = ch;
-    d->have_pic = 0;
-    d->writing = 0;
-    d->prect = (lv_area_t){ 0, 0, d->box_w - 1, d->box_h - 1 };
-    lv_obj_add_flag(d->img, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(d->nopic, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(d->nopic, "Getting the camera's picture...");
-    if (AI()->pictures_drop) AI()->pictures_drop();
-    ui_det_t z;
-    memset(&z, 0, sizeof z);
-    z.state = UI_DET_BUSY;
-    z.verified = -1;
-    det_load(d, &z);
-    /* The generation before asking: the read's result moves it, however
-     * soon it comes. */
-    ui_det_t got;
-    AI()->det_get(ch, &got);
-    d->gen = got.gen;
-    AI()->det_read(ch);
-    det_picture(d);
-}
-
-typedef struct {
-    det_t *d;
-    int    ch;                          /* -1: read the same one again */
-} det_ask_t;
-
-static det_ask_t g_ask;
-
-static void det_switch_yes(void *u)
-{
-    det_ask_t *a = u;
-    if (g_det != a->d) return;
-    det_switch(a->d, a->ch < 0 ? a->d->ch : a->ch);
-}
-
-static void cam_dd_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    int sel = ui_chan_pick_get(d->cam_dd);
-    if (sel < 0 || sel >= d->n_chans || d->chans[sel] == d->ch) return;
-    if (det_dirty_(d)) {
-        /* Back to the camera shown until the question is answered. */
-        for (int i = 0; i < d->n_chans; ++i)
-            if (d->chans[i] == d->ch) ui_chan_pick_set(d->cam_dd, i);
-        g_ask = (det_ask_t){ d, d->chans[sel] };
-        ui_confirm("Discard the changes to this camera's detection?", "Discard", det_switch_yes, &g_ask);
-        return;
-    }
-    det_switch(d, d->chans[sel]);
-}
-
-static void reload_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    if (d->writing) return;
-    if (det_dirty_(d)) {
-        g_ask = (det_ask_t){ d, -1 };
-        ui_confirm("Discard the changes and read the camera again?", "Discard", det_switch_yes, &g_ask);
-        return;
-    }
-    det_switch(d, d->ch);
-}
-
-static lv_obj_t *tool_btn(det_t *d, lv_obj_t *row, const char *sym, const char *text, lv_event_cb_t cb, intptr_t ud)
-{
-    lv_obj_t *b = ui_set_button(d->s, row, sym, text);
-    lv_obj_set_user_data(b, (void *)ud);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, d);
-    return b;
-}
-
-/* The picture's box: what the pane leaves beside the column of kinds, and
- * above the rows under the picture, 16:9; 576 x 324 at 100 %. */
-static void det_box(det_t *d)
-{
-    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
-    int w = sw - NAV_W - 2 * VG_SPACE_XL - VG_SPACE_XL - KINDS_W;
-    int hmax = sh - BOX_ROOM;
-    if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
-    if (w < BOX_W100) w = BOX_W100;
-    d->box_w = w & ~1;
-    d->box_h = d->box_w * 9 / 16;
-}
-
-static void *det_open(ui_set_t *s, lv_obj_t *pane)
-{
-    if (!AI() || !AI()->det_get) {
-        ui_set_hide_actions(s);
-        ui_set_note(pane, "This vigild cannot set the cameras' detection.", UI_C(TEXT2));
-        return NULL;
-    }
-    det_t *d = calloc(1, sizeof *d);
-    if (!d) return NULL;
-    d->s = s;
-    d->sel_line = d->sel_field = -1;
-    det_box(d);
-    g_det = d;
-    d->n_chans = cameras(d->chans, UI_REC_CAMS);
-    if (!d->n_chans) {
-        ui_set_hide_actions(s);
-        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
-        return d;
-    }
-    /* The cameras' own detection: an analog input has none (greyed). */
-    int sel = -1;
-    for (int i = 0; i < d->n_chans; ++i)
-        if (d->chans[i] == g_det_ch && !ui_chan_lacks(d->chans[i], UI_CAP_ANALYTICS, NULL, 0)) sel = i;
-    for (int i = 0; i < d->n_chans && sel < 0; ++i)
-        if (!ui_chan_lacks(d->chans[i], UI_CAP_ANALYTICS, NULL, 0)) sel = i;
-    if (sel < 0) {
-        ui_set_hide_actions(s);
-        ui_set_note(pane, "No IP camera yet: analog inputs have no camera detection.", UI_C(TEXT2));
-        return d;
-    }
-    g_det_ch = d->chans[sel];
-    lv_obj_t *top = hbox(pane);
-    lv_obj_set_width(top, LV_PCT(100));
-    ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    d->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, d->chans, d->n_chans, sel);
-    ui_chan_pick_need(d->cam_dd, 0, d->chans, d->n_chans, UI_CAP_ANALYTICS);
-    lv_obj_add_event_cb(d->cam_dd, cam_dd_cb, LV_EVENT_VALUE_CHANGED, d);
-    d->state = ui_label(top, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_flex_grow(d->state, 1);
-    lv_label_set_long_mode(d->state, LV_LABEL_LONG_DOT);
-    lv_obj_t *rb = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Read again");
-    lv_obj_add_event_cb(rb, reload_cb, LV_EVENT_CLICKED, d);
-    if (!ui_allowed(UI_PERM_CAMERAS))
-        d->perm_note = ui_set_note(pane, LV_SYMBOL_WARNING "  Changing a camera's detection needs the cameras "
-                                         "permission.", UI_C(WARN));
-
-    lv_obj_t *main = hbox(pane);
-    lv_obj_set_width(main, LV_PCT(100));
-    lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
-    lv_obj_t *left = vbox(main);
-    /* The picture, and what is drawn on it. */
-    d->pic = lv_obj_create(left);
-    ui_plain(d->pic);
-    lv_obj_set_size(d->pic, d->box_w, d->box_h);
-    lv_obj_set_style_bg_color(d->pic, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(d->pic, LV_OPA_COVER, 0);
-    lv_obj_add_flag(d->pic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
-    lv_obj_remove_flag(d->pic, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER |
-                                   LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_add_event_cb(d->pic, pic_draw_cb, LV_EVENT_DRAW_POST, d);
-    lv_obj_add_event_cb(d->pic, pic_press_cb, LV_EVENT_PRESSED, d);
-    lv_obj_add_event_cb(d->pic, pic_press_cb, LV_EVENT_PRESSING, d);
-    lv_obj_add_event_cb(d->pic, pic_press_cb, LV_EVENT_RELEASED, d);
-    lv_obj_add_event_cb(d->pic, pic_press_cb, LV_EVENT_PRESS_LOST, d);
-    d->img = lv_image_create(d->pic);
-    ui_inert(d->img);
-    lv_obj_add_flag(d->img, LV_OBJ_FLAG_HIDDEN);
-    d->nopic = ui_label(d->pic, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_center(d->nopic);
-    d->prect = (lv_area_t){ 0, 0, d->box_w - 1, d->box_h - 1 };
-
-    d->mode_row = hbox(left);
-    static const char *const MODES[3] = { "Motion area", "Lines", "Fields" };
-    for (int m = 0; m < 3; ++m) {
-        d->mode_btn[m] = ui_set_button(s, d->mode_row, NULL, MODES[m]);
-        lv_obj_add_style(d->mode_btn[m], &ui_st_btn_checked, LV_STATE_CHECKED);
-        lv_obj_add_event_cb(d->mode_btn[m], mode_cb, LV_EVENT_CLICKED, d);
-    }
-    d->tools[M_CELLS] = hbox(left);
-    tool_btn(d, d->tools[M_CELLS], NULL, "All", cells_cb, 0);
-    tool_btn(d, d->tools[M_CELLS], NULL, "None", cells_cb, 1);
-    tool_btn(d, d->tools[M_CELLS], NULL, "Invert", cells_cb, 2);
-    d->tools[M_LINES] = hbox(left);
-    d->new_line = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_PLUS, "New line", new_line_cb, 0);
-    lv_obj_add_style(d->new_line, &ui_st_btn_checked, LV_STATE_CHECKED);
-    d->dir_btn = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_LOOP, "Both ways", dir_cb, 0);
-    tool_btn(d, d->tools[M_LINES], LV_SYMBOL_TRASH, "Delete", del_line_cb, 0);
-    d->tools[M_FIELDS] = hbox(left);
-    d->new_field = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_PLUS, "New field", new_field_cb, 0);
-    lv_obj_add_style(d->new_field, &ui_st_btn_checked, LV_STATE_CHECKED);
-    d->finish = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_OK, "Finish", finish_cb, 0);
-    tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_TRASH, "Delete", del_field_cb, 0);
-    d->hint = ui_label(left, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(d->hint, d->box_w);
-    lv_label_set_long_mode(d->hint, LV_LABEL_LONG_WRAP);
-
-    d->kinds_box = vbox(main);
-    lv_obj_set_flex_grow(d->kinds_box, 1);
-    lv_obj_set_style_pad_row(d->kinds_box, 2, 0);
-
-    d->verify = ui_set_note(pane, "", UI_C(WARN));
-    lv_obj_add_flag(d->verify, LV_OBJ_FLAG_HIDDEN);
-    ui_set_note(pane, "The cameras detect on their own chips; the recorder only sets them and takes their events. "
-                      "Save writes to the camera (after asking) and reads it back.", UI_C(TEXT2));
-    det_switch(d, d->chans[sel]);
-    d->timer = lv_timer_create(det_poll_cb, POLL_MS, d);
-    return d;
-}
-
-static int det_dirty(void *st) { return st && det_dirty_(st); }
-
-static void det_write_yes(void *u)
-{
-    det_t *d = u;
-    if (g_det != d) return;
-    ui_det_t got;
-    AI()->det_get(d->ch, &got);
-    if (AI()->det_write(d->ch, &d->edit) < 0) {
-        ui_toast(UI_TOAST_BAD, "The camera is busy: try again");
-        return;
-    }
-    d->gen = got.gen;
-    d->writing = 1;
-    det_show(d);
-}
-
-static int det_save(void *st)
-{
-    det_t *d = st;
-    if (!d || !d->n_chans || d->writing) return -1;
-    if (!ui_allowed(UI_PERM_CAMERAS)) {
-        ui_toast(UI_TOAST_WARN, "Changing a camera's detection needs the cameras permission");
-        return -1;
-    }
-    if (!det_dirty_(d)) return 0;
-    if (d->adding && d->mode == M_FIELDS) close_new_field(d);
-    static char q[200];
-    char cam[48];
-    ui_chan_ref(d->ch, cam, sizeof cam);
-    snprintf(q, sizeof q, "Write these detection settings to %s? The camera's own settings change: what it "
-                          "detects, where, how sensitive.", cam);
-    ui_confirm(q, "Write to the camera", det_write_yes, d);
-    return 1;
-}
-
-static void det_cancel(void *st)
-{
-    det_t *d = st;
-    if (!d || d->writing) return;
-    det_load(d, &d->cur);
-}
-
-static void det_close(void *st)
-{
-    det_t *d = st;
-    if (g_det == d) g_det = NULL;
-    if (!d) return;
-    if (d->timer) lv_timer_delete(d->timer);
-    if (AI() && AI()->pictures_drop) AI()->pictures_drop();
-    free(d);
-}
-
-int ui_ai_picture_area(lv_area_t *out)
-{
-    if (!g_det || !g_det->pic) return -1;
-    pic_area(g_det, out);
-    return 0;
-}
-
 /* ======================================================================================= */
 /* ---- Event search ---------------------------------------------------------------------- */
 
-static const char *const RANGES = "Last hour\nToday\nYesterday\nLast 24 hours\nLast 7 days\nLast 30 days";
+static const char *const RANGES = "Last hour\nToday\nYesterday\nLast 24 hours\nLast 7 days\nLast 30 days\nChosen days";
+#define RANGE_DAYS 6                    /* "Chosen days": g_q.from_day .. to_day (the Heatmap's) */
+
+
+/* Whole local days, first and last (y*10000 + m*100 + d; 0: today). */
+typedef struct {
+    long from_ymd, to_ymd;
+} days_t;
+
+static long ymd_of(time_t t)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return (tm.tm_year + 1900) * 10000L + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+}
+
+static long long ymd_midnight(long ymd)
+{
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_year = (int)(ymd / 10000) - 1900;
+    tm.tm_mon = (int)(ymd / 100 % 100) - 1;
+    tm.tm_mday = (int)(ymd % 100);
+    tm.tm_isdst = -1;
+    return (long long)mktime(&tm);
+}
+
+static void days_range(const days_t *d, long long *from, long long *to)
+{
+    long today = ymd_of(now_s());
+    long a = d->from_ymd ? d->from_ymd : today, b = d->to_ymd ? d->to_ymd : a;
+    if (b < a) {
+        long t = a;
+        a = b;
+        b = t;
+    }
+    *from = ymd_midnight(a);
+    /* the day after the last one's midnight: a day of 23 or 25 hours too */
+    *to = ymd_midnight(b) + 36 * 3600;
+    *to = midnight((time_t)*to);
+}
+
+static void days_text(const days_t *d, char *out, size_t cap)
+{
+    long today = ymd_of(now_s());
+    long a = d->from_ymd ? d->from_ymd : today, b = d->to_ymd ? d->to_ymd : a;
+    if (a == b) snprintf(out, cap, "%ld.%02ld", a % 100, a / 100 % 100);
+    else snprintf(out, cap, "%ld.%02ld - %ld.%02ld", a % 100, a / 100 % 100, b % 100, b / 100 % 100);
+}
+
+/* What the search had, kept while vigild runs (like Backup's). An area
+ * is drawn on one camera's picture: it goes when another is chosen. */
+static struct {
+    int            init, range, searched, page, total, n;
+    uint64_t       cams;
+    unsigned       types;
+    days_t         days;                /* RANGE_DAYS */
+    int            has_area, area_ch;   /* an area of channel area_ch's picture */
+    ui_ai_area_t   area;
+    int            run;                 /* search as the page opens (the Heatmap's click) */
+    ui_ai_event_t  ev[FOUND_MAX];
+} g_q;
 
 static void range_of(int r, long long *from, long long *to)
 {
@@ -1285,17 +249,10 @@ static void range_of(int r, long long *from, long long *to)
     case 2: *from = midnight((time_t)(day - 12 * 3600)), *to = day; break;
     case 3: *from = now - 86400; break;
     case 4: *from = day - 6 * 86400LL; break;
-    default: *from = day - 29 * 86400LL; break;
+    case 5: *from = day - 29 * 86400LL; break;
+    default: days_range(&g_q.days, from, to); break;
     }
 }
-
-/* What the search had, kept while vigild runs (like Backup's). */
-static struct {
-    int            init, range, searched, page, total, n;
-    uint64_t       cams;
-    unsigned       types;
-    ui_ai_event_t  ev[FOUND_MAX];
-} g_q;
 
 /* The chips' kinds: the detections, and the rest as one. */
 static const struct {
@@ -1311,6 +268,7 @@ typedef struct {
     ui_set_t      *s;
     int            chans[UI_REC_CAMS], n_chans;
     lv_obj_t      *cam_chip[UI_REC_CAMS + 1], *kind_chip[N_KIND_CHIPS + 1], *range_dd, *count, *list, *prev, *next, *pager;
+    lv_obj_t      *area_btn, *area_lbl, *area_clr;
     int            row_ev[ROWS_MAX];
     lv_timer_t    *timer;
 } srch_t;
@@ -1334,6 +292,8 @@ static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t c
     return b;
 }
 
+static void area_sync(srch_t *k);
+
 static void chips_sync(srch_t *k)
 {
     uint64_t all = 0;
@@ -1352,6 +312,7 @@ static void chips_sync(srch_t *k)
     }
     if (!g_q.types || (g_q.types & kall) == kall) lv_obj_add_state(k->kind_chip[0], LV_STATE_CHECKED);
     else lv_obj_remove_state(k->kind_chip[0], LV_STATE_CHECKED);
+    area_sync(k);
 }
 
 static void cam_chip_cb(lv_event_t *e)
@@ -1684,6 +645,225 @@ static thumb_t g_ev_thumb[ROWS_MAX];          /* the event search's rows' pictur
 
 static void results_build(srch_t *k);
 
+/* ---- the area: a box drawn on one camera's picture -------------------------------------------- */
+
+/* The one camera chosen (0-based), or -1 (none, or several). */
+static int one_cam(void)
+{
+    uint64_t c = g_q.cams;
+    return c && !(c & (c - 1)) ? __builtin_ctzll(c) : -1;
+}
+
+static void area_sync(srch_t *k)
+{
+    if (!k->area_btn) return;
+    int ch = one_cam();
+    if (g_q.has_area && ch != g_q.area_ch) g_q.has_area = 0;    /* drawn on another camera's picture */
+    if (ch < 0 || ui_chan_lacks(ch, UI_CAP_ANALYTICS, NULL, 0)) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
+    else lv_obj_remove_state(k->area_btn, LV_STATE_DISABLED);
+    lv_label_set_text(k->area_lbl, g_q.has_area ? "Area set" : ch < 0 ? "Anywhere (one camera to draw)" : "Anywhere");
+    if (g_q.has_area) lv_obj_remove_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The window to draw it in: the camera's picture, a drag draws the box. */
+#define AREA_W100 720                   /* the window at 100 % */
+#define AREA_PW   UI_PX(640)            /* the picture's room, 16:9 */
+#define AREA_PH   UI_PX(360)
+
+static struct {
+    lv_obj_t      *panel, *pic, *img, *nopic;
+    lv_image_dsc_t dsc;
+    int            ch, have_pic, dragging, set;
+    lv_area_t      prect;               /* the picture inside `pic` */
+    float          x0, y0, x1, y1;      /* the box, fractions */
+    lv_timer_t    *timer;
+    srch_t        *k;
+} AR;
+
+static void area_frac(lv_point_t p, float *x, float *y)
+{
+    lv_area_t a;
+    lv_obj_get_coords(AR.pic, &a);
+    int w = lv_area_get_width(&AR.prect), h = lv_area_get_height(&AR.prect);
+    float fx = (float)(p.x - a.x1 - AR.prect.x1) / (w > 0 ? w : 1), fy = (float)(p.y - a.y1 - AR.prect.y1) / (h > 0 ? h : 1);
+    *x = fx < 0 ? 0 : fx > 1 ? 1 : fx;
+    *y = fy < 0 ? 0 : fy > 1 ? 1 : fy;
+}
+
+static void area_poll(lv_timer_t *t)
+{
+    (void)t;
+    if (AR.have_pic || !AI()->picture) return;
+    char key[16];
+    snprintf(key, sizeof key, "live:%d", AR.ch);
+    ui_pic_t p;
+    int rc = AI()->picture(key, AREA_PW, AREA_PH, &p);
+    if (rc == 0) return;
+    AR.have_pic = 1;
+    if (rc < 0) {
+        lv_label_set_text(AR.nopic, "No picture from this camera: draw on the whole frame.");
+        return;
+    }
+    lv_obj_add_flag(AR.nopic, LV_OBJ_FLAG_HIDDEN);
+    pic_dsc(&AR.dsc, &p);
+    lv_image_set_src(AR.img, &AR.dsc);
+    int x0 = (AREA_PW - p.w) / 2, y0 = (AREA_PH - p.h) / 2;
+    lv_obj_set_pos(AR.img, x0, y0);
+    lv_obj_remove_flag(AR.img, LV_OBJ_FLAG_HIDDEN);
+    AR.prect = (lv_area_t){ x0, y0, x0 + p.w - 1, y0 + p.h - 1 };
+    lv_obj_invalidate(AR.pic);
+}
+
+static void area_draw_cb(lv_event_t *e)
+{
+    if (!AR.set && !AR.dragging) return;
+    lv_area_t a;
+    lv_obj_get_coords(AR.pic, &a);
+    int w = lv_area_get_width(&AR.prect), h = lv_area_get_height(&AR.prect);
+    float x0 = AR.x0 < AR.x1 ? AR.x0 : AR.x1, x1 = AR.x0 < AR.x1 ? AR.x1 : AR.x0;
+    float y0 = AR.y0 < AR.y1 ? AR.y0 : AR.y1, y1 = AR.y0 < AR.y1 ? AR.y1 : AR.y0;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = UI_C(ACCENT);
+    d.bg_opa = LV_OPA_20;
+    d.border_color = UI_C(ACCENT);
+    d.border_width = UI_PX(3) > 2 ? UI_PX(3) : 2;
+    d.border_opa = LV_OPA_COVER;
+    lv_area_t b = { a.x1 + AR.prect.x1 + (int32_t)(x0 * w), a.y1 + AR.prect.y1 + (int32_t)(y0 * h),
+                    a.x1 + AR.prect.x1 + (int32_t)(x1 * w), a.y1 + AR.prect.y1 + (int32_t)(y1 * h) };
+    lv_draw_rect(lv_event_get_layer(e), &d, &b);
+}
+
+static void area_press_cb(lv_event_t *e)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) {
+        area_frac(p, &AR.x0, &AR.y0);
+        AR.x1 = AR.x0;
+        AR.y1 = AR.y0;
+        AR.dragging = 1;
+    } else if (AR.dragging) {
+        area_frac(p, &AR.x1, &AR.y1);
+        if (c != LV_EVENT_PRESSING) {
+            AR.dragging = 0;
+            /* a click, not a drag: no box */
+            AR.set = (AR.x1 - AR.x0) * (AR.x1 - AR.x0) > 0.0004f && (AR.y1 - AR.y0) * (AR.y1 - AR.y0) > 0.0004f;
+        }
+    }
+    lv_obj_invalidate(AR.pic);
+}
+
+static void area_deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    if (AR.timer) lv_timer_delete(AR.timer);
+    if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    srch_t *k = AR.k;
+    memset(&AR, 0, sizeof AR);
+    /* the results' thumbnails were dropped with the picture: asked again */
+    if (k && g_srch == k) results_build(k);
+}
+
+static void area_ok_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!AR.set) {
+        ui_toast(UI_TOAST_WARN, "Drag across the picture to draw the area");
+        return;
+    }
+    g_q.has_area = 1;
+    g_q.area_ch = AR.ch;
+    g_q.area.x = AR.x0 < AR.x1 ? AR.x0 : AR.x1;
+    g_q.area.y = AR.y0 < AR.y1 ? AR.y0 : AR.y1;
+    g_q.area.w = AR.x0 < AR.x1 ? AR.x1 - AR.x0 : AR.x0 - AR.x1;
+    g_q.area.h = AR.y0 < AR.y1 ? AR.y1 - AR.y0 : AR.y0 - AR.y1;
+    srch_t *k = AR.k;
+    ui_popup_close();
+    if (k && g_srch == k) area_sync(k);
+}
+
+static void area_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+static void area_open_cb(lv_event_t *e)
+{
+    srch_t *k = lv_event_get_user_data(e);
+    int ch = one_cam();
+    if (ch < 0 || !AI()->picture) return;
+    lv_obj_t *panel = ui_popup_open(NULL, AREA_W100);
+    if (!panel) return;
+    if (AI()->pictures_drop) AI()->pictures_drop();
+    memset(&AR, 0, sizeof AR);
+    AR.panel = panel;
+    AR.ch = ch;
+    AR.k = k;
+    if (g_q.has_area && g_q.area_ch == ch) {
+        AR.set = 1;
+        AR.x0 = g_q.area.x;
+        AR.y0 = g_q.area.y;
+        AR.x1 = g_q.area.x + g_q.area.w;
+        AR.y1 = g_q.area.y + g_q.area.h;
+    }
+    ui_popup_modal();
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
+    char cam[48], title[96];
+    ui_chan_ref(ch, cam, sizeof cam);
+    snprintf(title, sizeof title, "The area to search on %s", cam);
+    ui_label(panel, title, VG_FONT_MD_LV, UI_C(TEXT));
+    AR.pic = lv_obj_create(panel);
+    ui_plain(AR.pic);
+    lv_obj_set_size(AR.pic, AREA_PW, AREA_PH);
+    lv_obj_set_style_bg_color(AR.pic, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(AR.pic, LV_OPA_COVER, 0);
+    lv_obj_add_flag(AR.pic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(AR.pic, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_event_cb(AR.pic, area_draw_cb, LV_EVENT_DRAW_POST, NULL);
+    lv_obj_add_event_cb(AR.pic, area_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(AR.pic, area_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(AR.pic, area_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(AR.pic, area_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    AR.img = lv_image_create(AR.pic);
+    ui_inert(AR.img);
+    lv_obj_add_flag(AR.img, LV_OBJ_FLAG_HIDDEN);
+    AR.nopic = ui_label(AR.pic, "Getting the camera's picture...", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_center(AR.nopic);
+    AR.prect = (lv_area_t){ 0, 0, AREA_PW - 1, AREA_PH - 1 };
+    ui_label(panel, "Drag across the picture: only the events whose detections were in the box are listed.",
+             VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *btns = hbox(panel);
+    lv_obj_set_width(btns, LV_PCT(100));
+    lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *cb = ui_btn(btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_add_event_cb(cb, area_cancel_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus_add(cb);
+    lv_obj_t *ok = ui_btn(btns, LV_SYMBOL_OK, "OK");
+    ui_btn_accent(ok);
+    lv_obj_add_event_cb(ok, area_ok_cb, LV_EVENT_CLICKED, NULL);
+    ui_popup_focus_add(ok);
+    ui_popup_focus_obj(ok);
+    lv_obj_add_event_cb(panel, area_deleted_cb, LV_EVENT_DELETE, NULL);
+    ui_popup_place(NULL);
+    AR.timer = lv_timer_create(area_poll, POLL_MS / 2, NULL);
+    area_poll(AR.timer);
+}
+
+static void area_clear_cb(lv_event_t *e)
+{
+    g_q.has_area = 0;
+    area_sync(lv_event_get_user_data(e));
+}
+
+int ui_ai_area_open(void) { return AR.panel != NULL; }
+
 static void play_ev(const ui_ai_event_t *ev)
 {
     if (!AI()->play) {
@@ -1729,7 +909,10 @@ static void do_search(srch_t *k)
     g_q.range = (int)lv_dropdown_get_selected(k->range_dd);
     range_of(g_q.range, &from, &to);
     /* Bit k: channel k, camera k + 1, as the model takes them. */
-    int n = AI()->search ? AI()->search(g_q.cams, g_q.types, from, to, g_q.ev, FOUND_MAX) : -1;
+    int area = g_q.has_area && one_cam() == g_q.area_ch && AI()->search_area;
+    int n = area           ? AI()->search_area(g_q.cams, g_q.types, from, to, &g_q.area, g_q.ev, FOUND_MAX)
+            : AI()->search ? AI()->search(g_q.cams, g_q.types, from, to, g_q.ev, FOUND_MAX)
+                           : -1;
     g_q.searched = 1;
     g_q.total = n;
     g_q.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
@@ -1883,6 +1066,17 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     l = ui_label(r3, "When", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->range_dd = ui_set_dropdown(s, r3, RANGES, g_q.range, 200);
+    if (g_q.range == RANGE_DAYS) {
+        char d[32];
+        days_text(&g_q.days, d, sizeof d);
+        ui_label(r3, d, VG_FONT_SM_LV, UI_C(TEXT2));
+    }
+    l = ui_label(r3, "  Area", VG_FONT_MD_LV, UI_C(TEXT));
+    k->area_btn = ui_set_button(s, r3, LV_SYMBOL_EDIT, "Draw on the picture");
+    lv_obj_add_event_cb(k->area_btn, area_open_cb, LV_EVENT_CLICKED, k);
+    k->area_lbl = ui_label(r3, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    k->area_clr = ui_set_button(s, r3, LV_SYMBOL_CLOSE, "Clear");
+    lv_obj_add_event_cb(k->area_clr, area_clear_cb, LV_EVENT_CLICKED, k);
     lv_obj_t *go = ui_set_button(s, r3, LV_SYMBOL_EYE_OPEN, "Search");
     ui_btn_accent(go);
     lv_obj_add_event_cb(go, search_cb, LV_EVENT_CLICKED, k);
@@ -1909,6 +1103,10 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     for (int r = 0; r < ROWS; ++r) k->row_ev[r] = -1;
     results_build(k);
     k->timer = lv_timer_create(thumbs_cb, POLL_MS, k);
+    if (g_q.run) {
+        g_q.run = 0;
+        do_search(k);
+    }
     return k;
 }
 
@@ -1918,7 +1116,7 @@ static void srch_close(void *st)
     if (g_srch == k) g_srch = NULL;
     if (!k) return;
     if (k->timer) lv_timer_delete(k->timer);
-    if (V.panel) ui_popup_close();
+    if (V.panel || AR.panel) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
     memset(g_ev_thumb, 0, sizeof g_ev_thumb);
     free(k);
@@ -2198,7 +1396,429 @@ static void plates_close(void *st)
 }
 
 /* ======================================================================================= */
-/* ---- Statistics ------------------------------------------------------------------------ */
+/* ---- Heatmap --------------------------------------------------------------------------- */
+
+/* Where in a camera's picture things happened over a period: its activity
+ * grid (UI_AI_HEAT_W x UI_AI_HEAT_H cells, each the seconds something of
+ * the kind was there) painted over its picture, a legend beside it. A
+ * click on a cell with something in it searches the events there: Event
+ * search with the camera, the period, the kind's types and the 3 x 3
+ * cells around it as the area. */
+#define HEAT_N     (UI_AI_HEAT_W * UI_AI_HEAT_H)
+#define HEAT_LEG_W UI_PX(240)           /* the legend's column */
+#define HEAT_REST  UI_PX(720 - 360)     /* what the page takes of the height beside the picture */
+
+static const char *const HEAT_PERIODS = "Today\nYesterday\nLast 7 days\nCustom";
+static const char *const HEAT_KINDS = "Motion\nPeople\nVehicles\nAll";
+
+static struct {
+    int    init, ch, period, kind;      /* ch: the channel (0-based); kind: UI_AI_HEAT_* */
+    days_t days;                        /* Custom */
+} g_h;
+
+typedef struct {
+    ui_set_t      *s;
+    int            chans[UI_REC_CAMS], n_chans;
+    lv_obj_t      *cam_dd, *period_dd, *kind_dd, *days_lbl, *pic, *img, *nopic, *legend, *max_lbl, *note;
+    lv_image_dsc_t dsc;
+    int            have_pic, box_w, box_h, ok, kept;
+    lv_area_t      prect;
+    unsigned       cells[HEAT_N], max;
+    lv_timer_t    *timer;
+    ui_cal_t      *cal;
+    long           pick_from;           /* Custom: the first day clicked, 0 none */
+} heat_t;
+
+static heat_t *g_heat;
+
+/* The ramp: yellow to orange to red as t (0..1) grows, more opaque. */
+static lv_color_t heat_color(float t)
+{
+    static const uint32_t STOP[3] = { VG_COLOR_EV_ALARM_IN, VG_COLOR_WARN, VG_COLOR_BAD };
+    float x = t < 0 ? 0 : t > 1 ? 2 : t * 2;
+    int i = x >= 1 ? 1 : 0;
+    float f = x - i;
+    uint32_t a = STOP[i], b = STOP[i + 1];
+    int r = (int)(((a >> 16) & 255) + (((int)((b >> 16) & 255) - (int)((a >> 16) & 255)) * f));
+    int g = (int)(((a >> 8) & 255) + (((int)((b >> 8) & 255) - (int)((a >> 8) & 255)) * f));
+    int bl = (int)((a & 255) + (((int)(b & 255) - (int)(a & 255)) * f));
+    return lv_color_make((uint8_t)r, (uint8_t)g, (uint8_t)bl);
+}
+
+static float heat_t_of(unsigned v, unsigned max) { return v && max ? sqrtf((float)v / (float)max) : 0; }
+
+static void heat_period(long long *from, long long *to)
+{
+    time_t now = now_s();
+    long long day = midnight(now);
+    switch (g_h.period) {
+    case 0: *from = day; *to = (long long)now + 1; break;
+    case 1: *from = midnight((time_t)(day - 12 * 3600)); *to = day; break;
+    case 2: *from = day - 6 * 86400LL; *to = (long long)now + 1; break;
+    default: days_range(&g_h.days, from, to); break;
+    }
+}
+
+static void heat_draw_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    if (!k->ok || !k->max) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(k->pic, &a);
+    int w = lv_area_get_width(&k->prect), h = lv_area_get_height(&k->prect);
+    for (int y = 0; y < UI_AI_HEAT_H; ++y)
+        for (int x = 0; x < UI_AI_HEAT_W; ++x) {
+            unsigned v = k->cells[y * UI_AI_HEAT_W + x];
+            if (!v) continue;
+            float t = heat_t_of(v, k->max);
+            lv_draw_rect_dsc_t d;
+            lv_draw_rect_dsc_init(&d);
+            d.bg_color = heat_color(t);
+            d.bg_opa = (lv_opa_t)(255 * (0.35f + 0.4f * t));
+            lv_area_t c = { a.x1 + k->prect.x1 + x * w / UI_AI_HEAT_W, a.y1 + k->prect.y1 + y * h / UI_AI_HEAT_H,
+                            a.x1 + k->prect.x1 + (x + 1) * w / UI_AI_HEAT_W - 1,
+                            a.y1 + k->prect.y1 + (y + 1) * h / UI_AI_HEAT_H - 1 };
+            lv_draw_rect(layer, &d, &c);
+        }
+}
+
+static void legend_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int w = lv_area_get_width(&a);
+    for (int i = 0; i < w; ++i) {
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        float t = (float)i / (w > 1 ? w - 1 : 1);
+        d.bg_color = heat_color(t);
+        d.bg_opa = (lv_opa_t)(255 * (0.35f + 0.4f * t));
+        lv_area_t c = { a.x1 + i, a.y1, a.x1 + i, a.y2 };
+        lv_draw_rect(lv_event_get_layer(e), &d, &c);
+    }
+}
+
+static void heat_picture(heat_t *k)
+{
+    if (k->have_pic || !AI()->picture) return;
+    char key[16];
+    snprintf(key, sizeof key, "live:%d", g_h.ch);
+    ui_pic_t p;
+    int rc = AI()->picture(key, k->box_w, k->box_h, &p);
+    if (rc == 0) return;
+    k->have_pic = 1;
+    if (rc < 0) {
+        lv_label_set_text(k->nopic, "No picture from this camera");
+        return;
+    }
+    lv_obj_add_flag(k->nopic, LV_OBJ_FLAG_HIDDEN);
+    pic_dsc(&k->dsc, &p);
+    lv_image_set_src(k->img, &k->dsc);
+    int x0 = (k->box_w - p.w) / 2, y0 = (k->box_h - p.h) / 2;
+    lv_obj_set_pos(k->img, x0, y0);
+    lv_obj_remove_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    k->prect = (lv_area_t){ x0, y0, x0 + p.w - 1, y0 + p.h - 1 };
+    lv_obj_invalidate(k->pic);
+}
+
+static void heat_poll_cb(lv_timer_t *t) { heat_picture(lv_timer_get_user_data(t)); }
+
+static void heat_build(heat_t *k)
+{
+    long long from, to;
+    heat_period(&from, &to);
+    int rc = AI()->heatmap ? AI()->heatmap(g_h.ch, from, to, g_h.kind, k->cells) : -1;
+    k->ok = rc >= 0;
+    k->kept = rc > 0;
+    k->max = 0;
+    for (int i = 0; k->ok && i < HEAT_N; ++i)
+        if (k->cells[i] > k->max) k->max = k->cells[i];
+    if (g_h.period == 3) {
+        char d[32];
+        days_text(&g_h.days, d, sizeof d);
+        lv_label_set_text(k->days_lbl, d);
+    } else {
+        lv_label_set_text(k->days_lbl, "");
+    }
+    lv_label_set_text_fmt(k->max_lbl, "%u s", k->max);
+    if (!k->ok) lv_label_set_text(k->note, "The activity cannot be read here.");
+    else if (!k->max)
+        lv_label_set_text(k->note, k->kept ? "Nothing seen in that time." : "No recording disk: only what the recorder holds "
+                                                                            "now, and nothing in it.");
+    else lv_label_set_text(k->note, k->kept ? "Click a hot spot to search its events." : "No recording disk: only what "
+                                                                                       "the recorder holds now.");
+    lv_obj_invalidate(k->pic);
+}
+
+static void heat_switch(heat_t *k)
+{
+    k->have_pic = 0;
+    lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(k->nopic, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(k->nopic, "Getting the camera's picture...");
+    k->prect = (lv_area_t){ 0, 0, k->box_w - 1, k->box_h - 1 };
+    if (AI()->pictures_drop) AI()->pictures_drop();
+    heat_build(k);
+    heat_picture(k);
+}
+
+static void heat_cam_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    int sel = ui_chan_pick_get(k->cam_dd);
+    if (sel < 0 || sel >= k->n_chans) return;
+    g_h.ch = k->chans[sel];
+    heat_switch(k);
+}
+
+static void heat_kind_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    g_h.kind = (int)lv_dropdown_get_selected(k->kind_dd);
+    heat_build(k);
+}
+
+/* Custom: a calendar, the first day clicked and the last. */
+static void heat_cal_day(void *user, int y, int m, int d)
+{
+    heat_t *k = user;
+    long ymd = y * 10000L + m * 100 + d;
+    if (!k->pick_from) {
+        k->pick_from = ymd;
+        ui_cal_select(k->cal, ymd, ymd);
+        return;
+    }
+    g_h.days.from_ymd = k->pick_from < ymd ? k->pick_from : ymd;
+    g_h.days.to_ymd = k->pick_from < ymd ? ymd : k->pick_from;
+    k->pick_from = 0;
+    ui_popup_close();
+    if (g_heat == k) heat_build(k);
+}
+
+static void heat_cal_deleted_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    if (g_heat == k) k->cal = NULL;
+}
+
+static void heat_days_open(heat_t *k)
+{
+    lv_obj_t *panel = ui_popup_open(NULL, 420);
+    if (!panel) return;
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
+    ui_label(panel, "The first day, then the last", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_cal_cb_t cb = { .on_day = heat_cal_day, .user = k };
+    k->cal = ui_cal_create(panel, ui_popup_group(), 52, 40, &cb);
+    k->pick_from = 0;
+    long today = ymd_of(now_s());
+    long a = g_h.days.from_ymd ? g_h.days.from_ymd : today;
+    ui_cal_show(k->cal, (int)(a / 10000), (int)(a / 100 % 100));
+    ui_cal_today(k->cal, today);
+    ui_cal_select(k->cal, a, g_h.days.to_ymd ? g_h.days.to_ymd : a);
+    lv_obj_add_event_cb(panel, heat_cal_deleted_cb, LV_EVENT_DELETE, k);
+    ui_popup_place(NULL);
+}
+
+static void heat_period_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    g_h.period = (int)lv_dropdown_get_selected(k->period_dd);
+    if (g_h.period == 3) heat_days_open(k);
+    heat_build(k);
+}
+
+/* A click on the picture: the events of the 3 x 3 cells around it. */
+static void heat_click_cb(lv_event_t *e)
+{
+    heat_t *k = lv_event_get_user_data(e);
+    lv_indev_t *in = lv_indev_active();
+    if (!in || !k->ok) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    lv_area_t a;
+    lv_obj_get_coords(k->pic, &a);
+    int w = lv_area_get_width(&k->prect), h = lv_area_get_height(&k->prect);
+    int x = (p.x - a.x1 - k->prect.x1) * UI_AI_HEAT_W / (w > 0 ? w : 1);
+    int y = (p.y - a.y1 - k->prect.y1) * UI_AI_HEAT_H / (h > 0 ? h : 1);
+    if (x < 0 || y < 0 || x >= UI_AI_HEAT_W || y >= UI_AI_HEAT_H) return;
+    if (!k->cells[y * UI_AI_HEAT_W + x]) {
+        ui_toast(UI_TOAST_WARN, "Nothing was seen there in that time");
+        return;
+    }
+    int x0 = x > 0 ? x - 1 : 0, x1 = x < UI_AI_HEAT_W - 1 ? x + 1 : x;
+    int y0 = y > 0 ? y - 1 : 0, y1 = y < UI_AI_HEAT_H - 1 ? y + 1 : y;
+    static const unsigned TYPES[UI_AI_HEAT_ALL + 1] = { 1u << 1, 1u << 2 | 1u << 3, 1u << 4 | 1u << 12, 0 };
+    g_q.init = 1;
+    g_q.cams = 1ull << g_h.ch;
+    g_q.types = TYPES[g_h.kind];
+    g_q.has_area = 1;
+    g_q.area_ch = g_h.ch;
+    g_q.area = (ui_ai_area_t){ (float)x0 / UI_AI_HEAT_W, (float)y0 / UI_AI_HEAT_H, (float)(x1 - x0 + 1) / UI_AI_HEAT_W,
+                               (float)(y1 - y0 + 1) / UI_AI_HEAT_H };
+    long long from, to;
+    heat_period(&from, &to);
+    if (g_h.period == 0) g_q.range = 1;
+    else if (g_h.period == 1) g_q.range = 2;
+    else if (g_h.period == 2) g_q.range = 4;
+    else {
+        g_q.range = RANGE_DAYS;
+        g_q.days = g_h.days;
+    }
+    g_q.run = 1;
+    ui_set_goto(k->s, UI_AI_SEARCH);
+}
+
+static void *heat_open(ui_set_t *s, lv_obj_t *pane)
+{
+    ui_set_hide_actions(s);
+    if (!AI() || !AI()->heatmap) {
+        ui_set_note(pane, "This vigild keeps no activity grids.", UI_C(TEXT2));
+        return NULL;
+    }
+    heat_t *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
+    k->s = s;
+    g_heat = k;
+    k->n_chans = cameras(k->chans, UI_REC_CAMS);
+    if (!k->n_chans) {
+        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
+        return k;
+    }
+    if (!g_h.init) {
+        g_h.init = 1;
+        g_h.ch = k->chans[0];
+        g_h.kind = UI_AI_HEAT_ALL;
+    }
+    int sel = 0;
+    for (int i = 0; i < k->n_chans; ++i)
+        if (k->chans[i] == g_h.ch) sel = i;
+    g_h.ch = k->chans[sel];
+    lv_obj_t *top = hbox(pane);
+    lv_obj_t *l = ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    (void)l;
+    k->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
+    lv_obj_add_event_cb(k->cam_dd, heat_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    lv_obj_t *r2 = hbox(pane);
+    ui_label(r2, "Period", VG_FONT_MD_LV, UI_C(TEXT));
+    k->period_dd = ui_set_dropdown(s, r2, HEAT_PERIODS, g_h.period, 180);
+    lv_obj_add_event_cb(k->period_dd, heat_period_cb, LV_EVENT_VALUE_CHANGED, k);
+    k->days_lbl = ui_label(r2, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(r2, "  Kind", VG_FONT_MD_LV, UI_C(TEXT));
+    k->kind_dd = ui_set_dropdown(s, r2, HEAT_KINDS, g_h.kind, 160);
+    lv_obj_add_event_cb(k->kind_dd, heat_kind_cb, LV_EVENT_VALUE_CHANGED, k);
+
+    lv_obj_t *main = hbox(pane);
+    lv_obj_set_width(main, LV_PCT(100));
+    lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST;
+    if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
+    k->box_w = w & ~1;
+    k->box_h = k->box_w * 9 / 16;
+    k->pic = lv_obj_create(main);
+    ui_plain(k->pic);
+    lv_obj_set_size(k->pic, k->box_w, k->box_h);
+    lv_obj_set_style_bg_color(k->pic, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(k->pic, LV_OPA_COVER, 0);
+    lv_obj_add_flag(k->pic, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(k->pic, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(k->pic, heat_draw_cb, LV_EVENT_DRAW_POST, k);
+    lv_obj_add_event_cb(k->pic, heat_click_cb, LV_EVENT_CLICKED, k);
+    k->img = lv_image_create(k->pic);
+    ui_inert(k->img);
+    lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    k->nopic = ui_label(k->pic, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_center(k->nopic);
+    k->prect = (lv_area_t){ 0, 0, k->box_w - 1, k->box_h - 1 };
+
+    lv_obj_t *col = vbox(main);
+    lv_obj_set_width(col, HEAT_LEG_W);
+    ui_label(col, "Legend", VG_FONT_MD_LV, UI_C(TEXT));
+    k->legend = lv_obj_create(col);
+    ui_plain(k->legend);
+    lv_obj_set_size(k->legend, HEAT_LEG_W, UI_PX(16));
+    lv_obj_add_event_cb(k->legend, legend_draw_cb, LV_EVENT_DRAW_POST, k);
+    lv_obj_t *scale = hbox(col);
+    lv_obj_set_width(scale, HEAT_LEG_W);
+    lv_obj_set_flex_align(scale, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_label(scale, "0", VG_FONT_SM_LV, UI_C(TEXT2));
+    k->max_lbl = ui_label(scale, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    l = ui_label(col, "Seconds something was there in each part of the picture.", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(l, HEAT_LEG_W);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    k->note = ui_label(col, "", VG_FONT_SM_LV, UI_C(TEXT));
+    lv_obj_set_width(k->note, HEAT_LEG_W);
+    lv_label_set_long_mode(k->note, LV_LABEL_LONG_WRAP);
+    heat_switch(k);
+    k->timer = lv_timer_create(heat_poll_cb, POLL_MS, k);
+    return k;
+}
+
+static void heat_close(void *st)
+{
+    heat_t *k = st;
+    if (g_heat == k) g_heat = NULL;
+    if (!k) return;
+    if (k->timer) lv_timer_delete(k->timer);
+    if (k->cal) ui_popup_close();
+    if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    free(k);
+}
+
+int ui_ai_heat_area(lv_area_t *out)
+{
+    if (!g_heat || !g_heat->pic) return -1;
+    lv_area_t a;
+    lv_obj_get_coords(g_heat->pic, &a);
+    *out = (lv_area_t){ a.x1 + g_heat->prect.x1, a.y1 + g_heat->prect.y1, a.x1 + g_heat->prect.x2,
+                        a.y1 + g_heat->prect.y2 };
+    return 0;
+}
+
+/* ---- drawing ---- */
+
+static void draw_line(lv_layer_t *layer, lv_point_t a, lv_point_t b, lv_color_t c, int w, lv_opa_t opa)
+{
+    lv_draw_line_dsc_t l;
+    lv_draw_line_dsc_init(&l);
+    l.color = c;
+    l.width = w;
+    l.opa = opa;
+    l.round_start = l.round_end = 1;
+    l.p1 = (lv_point_precise_t){ a.x, a.y };
+    l.p2 = (lv_point_precise_t){ b.x, b.y };
+    lv_draw_line(layer, &l);
+}
+
+static void draw_text(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t c)
+{
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.color = c;
+    ld.font = VG_FONT_SM_LV;
+    ld.text = t;
+    lv_point_t sz;
+    lv_text_get_size(&sz, t, ld.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_draw_rect_dsc_t bg;
+    lv_draw_rect_dsc_init(&bg);
+    bg.bg_color = lv_color_hex(VG_COLOR_CHIP);
+    bg.bg_opa = LV_OPA_70;
+    bg.radius = UI_PX(3);
+    lv_area_t ba = { p.x - UI_PX(3), p.y - 1, p.x + sz.x + UI_PX(2), p.y + sz.y };
+    lv_draw_rect(layer, &bg, &ba);
+    lv_area_t a = { p.x, p.y, p.x + sz.x, p.y + sz.y };
+    lv_draw_label(layer, &ld, &a);
+}
+
+/* ---- Activity -------------------------------------------------------------------------- */
+
+/* The events counted: per hour or day as stacked bars by kind, people and
+ * vehicles in all, per camera; and the line crossings by the hour of the
+ * day they happened in, over the whole range (where any were). */
 
 /* The chart's series: the kinds folded into five. */
 static const struct {
@@ -2219,7 +1839,7 @@ static const char *const STAT_RANGES = "Today, by hour\nLast 24 hours, by hour\n
 typedef struct {
     ui_set_t      *s;
     int            chans[UI_REC_CAMS], n_chans;
-    lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note;
+    lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note, *lines, *lines_note, *lines_axis;
     ui_ai_stats_t *st;
     int            ok;
     int            chart_w, chart_h;
@@ -2273,6 +1893,38 @@ static void chart_draw_cb(lv_event_t *e)
             lv_draw_rect(layer, &r, &a);
             y -= hh;
         }
+    }
+}
+
+/* Line crossings by the hour of the day: 24 bars. */
+static void lines_draw_cb(lv_event_t *e)
+{
+    stats_t *k = lv_event_get_user_data(e);
+    if (!k->ok || !k->st->total[5]) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(k->lines, &c);
+    unsigned max = 1;
+    for (int h = 0; h < 24; ++h)
+        if (k->st->by_hod[h][5] > max) max = k->st->by_hod[h][5];
+    int top = c.y1 + UI_PX(16), bottom = c.y2 - 1, hh = bottom - top;
+    int slot = lv_area_get_width(&c) / 24, bw = slot * 7 / 10 > 2 ? slot * 7 / 10 : 2;
+    draw_line(layer, (lv_point_t){ c.x1, bottom }, (lv_point_t){ c.x2, bottom }, lv_color_hex(VG_COLOR_LINE), 1,
+              LV_OPA_COVER);
+    char t[32];
+    snprintf(t, sizeof t, "%u", max);
+    draw_text(layer, (lv_point_t){ c.x1 + UI_PX(2), c.y1 }, t, lv_color_hex(VG_COLOR_TEXT2));
+    for (int h = 0; h < 24; ++h) {
+        unsigned v = k->st->by_hod[h][5];
+        if (!v) continue;
+        int bh = (int)((long)v * hh / max);
+        if (bh < 1) bh = 1;
+        lv_draw_rect_dsc_t r;
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = lv_color_hex(VG_COLOR_EV_LINE);
+        int x = c.x1 + h * slot + (slot - bw) / 2;
+        lv_area_t a = { x, bottom - bh + 1, x + bw - 1, bottom };
+        lv_draw_rect(layer, &r, &a);
     }
 }
 
@@ -2365,6 +2017,24 @@ static void stats_build(stats_t *k)
         ++rows;
     }
     if (!rows) ui_label(k->table, "No events in that time.", VG_FONT_MD_LV, UI_C(TEXT2));
+    /* Line crossings by the hour of the day. */
+    lv_obj_clean(k->lines_axis);
+    if (st->total[5]) {
+        lv_label_set_text_fmt(k->lines_note, "%u line crossings in that time, by the hour of the day", st->total[5]);
+        lv_obj_remove_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
+        int ls = k->chart_w / 24;
+        for (int h = 0; h < 24; h += 3) {
+            char t[8];
+            snprintf(t, sizeof t, "%02d", h);
+            lv_obj_set_pos(ui_label(k->lines_axis, t, VG_FONT_SM_LV, UI_C(TEXT2)), h * ls, 0);
+        }
+    } else {
+        lv_label_set_text(k->lines_note, "No line crossings in this time.");
+        lv_obj_add_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_invalidate(k->lines);
 }
 
 static void stats_cb(lv_event_t *e) { stats_build(lv_event_get_user_data(e)); }
@@ -2420,6 +2090,15 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     k->note = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
     k->table = vbox(pane);
     lv_obj_set_style_pad_row(k->table, UI_PX(4), 0);
+    ui_label(pane, "Line crossings by the hour of the day", VG_FONT_MD_LV, UI_C(TEXT));
+    k->lines_note = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    k->lines = lv_obj_create(pane);
+    ui_plain(k->lines);
+    lv_obj_set_size(k->lines, k->chart_w, UI_PX(90));
+    lv_obj_add_event_cb(k->lines, lines_draw_cb, LV_EVENT_DRAW_POST, k);
+    k->lines_axis = lv_obj_create(pane);
+    ui_plain(k->lines_axis);
+    lv_obj_set_size(k->lines_axis, k->chart_w + UI_PX(40), UI_PX(20));
     stats_build(k);
     return k;
 }
@@ -2439,14 +2118,14 @@ static ui_set_item_t g_items[4];
 void ui_ai_open(int first)
 {
     if (!AI()) {
-        ui_not_yet("AI detection");
+        ui_not_yet("AI");
         return;
     }
     const ui_set_item_t items[] = {
-        { "Detection", &ui_icon_nav_cam_events, det_open, det_dirty, det_save, det_cancel, det_close },
         { "Event search", &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
         { "Licence plates", &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
-        { "Statistics", &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
+        { "Heatmap", &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
+        { "Activity", &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open("AI", g_items, 4, first);

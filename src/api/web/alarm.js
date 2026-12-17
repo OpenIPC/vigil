@@ -322,7 +322,7 @@
           'Disk Maintenance), one alarm per disk. Network storage lost: a share that recordings or pictures go to, not mounted or not ' +
           'answering, one per share.'
         : 'The switch arms the event\'s actions: on, it does what Actions says in its Schedule\'s hours; off, it is only shown on its tile ' +
-          'and listed in Live alarms. What the camera itself detects is set in AI > Detection; Listed plate is a plate of Actions\' list, ' +
+          'and listed in Live alarms. What the camera itself detects, and where, is set in its camera settings\' Detection (Area); Listed plate is a plate of Actions\' list, ' +
           'read by the camera or the recorder.'));
 
       // ---- the camera picked, Copy to... ----
@@ -518,7 +518,10 @@
           };
           let name = rec ? label(src).replace(' (recorder)', '') : label(src);
           if (rec && REC_SOURCES.indexOf(src) < 3) name = classesLabel(src, name);
-          const row = h('div.evrow' + (why ? '.na' : ''), { dataset: { src } }, sw, h('span.evname', name));
+          // where the camera looks for it: its Detection page, in its camera form
+          const area = !rec && !system && cam >= 0 && ch.has(cam) && !analog(cam) && ['motion', 'line_crossing', 'intrusion'].includes(src)
+            ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', title: 'Where CAM' + (cam + 1) + ' looks for it (its Detection)' }, 'Area ›') : null;
+          const row = h('div.evrow' + (why ? '.na' : ''), { dataset: { src } }, sw, h('span.evname', name, area));
           if (why) row.appendChild(h('span.muted', why));
           else if (!on) row.appendChild(h('span.muted', rec ? 'Off: not looked for' : 'Off: shown and listed only'));
           else {

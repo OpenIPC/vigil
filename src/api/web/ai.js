@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ai.js: AI (docs/web.md "Settings"), the screen's AI (ui_ai.c): what the
-// cameras detect, and their detections found again.
+// ai.js: AI (docs/web.md "Settings"), the screen's AI (ui_ai.c): the
+// cameras' detections found again and looked back on.
 //
-//   Detection        per camera: the kinds it detects, each on or off and
-//                    how sensitive, and drawn on its picture the motion
-//                    cells, lines (two ends, the direction that counts) and
-//                    fields; read from the camera, Save asks, writes, reads
-//                    back (GET/PUT /api/v1/channels/<n>/detection)
-//   Event search     by cameras, kinds and time: the events with their
-//                    pictures, Play from a few seconds before, Back up
+//   Event search     by cameras, kinds, time and (one camera) an area drawn
+//                    on its picture: the events with their pictures, Play
+//                    from a few seconds before, Back up
 //   Licence plates   by (part of) the plate, camera and time
-//   Statistics       counts per hour or day, stacked by kind, per camera
+//   Heatmap          where in a camera's picture things were over a period
+//                    (GET /api/v1/ai/heatmap), over its snapshot; a hot
+//                    spot's click searches its events there
+//   Activity         counts per hour or day, stacked by kind, per camera;
+//                    line crossings by hour of the day
 //
-// Detection is what the cameras detect on their chips; the recorder's own
-// detection (Events > Recorder events, alarm.js) reports as the camera's
+// A camera's own detection (what it detects and where) is set in its camera
+// form, #/camset/<n>/detection (detPage below, channels.js). The recorder's
+// own detection (Events > Recorder events, alarm.js) reports as the camera's
 // events, searched and counted here with them. Seeing needs playback,
 // changing a camera's detection cameras.
 'use strict';
@@ -39,23 +40,23 @@
   const RANGES = [['hour', 'Last hour'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['day', 'Last 24 hours'], ['week', 'Last 7 days'], ['month', 'Last 30 days']];
 
   // ---- Detection ----------------------------------------------------------------------------
-  async function detPage(pane) {
-    // The cameras set up (the configuration: this page's permission, not
-    // the live status, which a user without live does not get); an analog
-    // input has no camera detection.
+  // The camera's own detection, in its camera form (channels.js: #/camset/<n>/detection).
+  async function detPage(pane, ch) {
+    // The configuration (this page's permission, not the live status); an
+    // analog input has no camera detection.
     const cfg = await VG.get('/config/cameras');
-    const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol && x.c.protocol !== 'capture');
-    if (!cams.length) { pane.appendChild(h('p.muted', cfg.some((c) => c.protocol === 'capture') ? 'No IP camera yet: analog inputs have no camera detection.' : 'No camera yet: add one under Camera.')); return; }
-    const pick = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const c = cfg[ch - 1] || {};
+    if (!c.protocol) { pane.appendChild(h('p.muted', 'No camera on this channel yet: add one under Camera.')); return null; }
+    if (c.protocol === 'capture') { pane.appendChild(h('p.muted', 'An analog input has no camera detection.')); return null; }
     const line = h('span.muted');
     const left = h('div.ai-kinds'), right = h('div.ai-draw');
-    pane.appendChild(h('div.acts', h('span.muted', 'Camera'), pick, h('button', { type: 'button', on: { click: () => reread() } }, icon('search'), ' Read again'), line));
+    pane.appendChild(h('div.acts', h('span', 'CAM' + ch + (c.name ? ' ' + c.name : '')), h('button', { type: 'button', on: { click: () => reread() } }, icon('search'), ' Read again'), line));
     pane.appendChild(h('div.ai-det', left, right));
     pane.appendChild(h('p.muted', 'The cameras detect on their own chips; the recorder only sets them and takes their events. Save writes to the camera (after asking) and reads it back.'));
     let cur = null, want = null, read = null, tool = 'motion', sel = -1, img = null, gen = 0, readCh = 0;
     const dirty = () => want && read && JSON.stringify(want) !== JSON.stringify(read);
     async function load(cached) {
-      const my = ++gen, ch = Number(pick.value);
+      const my = ++gen;
       line.textContent = 'Asking the camera...';
       left.textContent = right.textContent = '';
       cur = want = read = null;
@@ -97,12 +98,6 @@
       if (dirty() && !await VG.ask({ title: 'Discard the changes and read the camera again?', yes: 'Discard' })) return;
       load(false);
     }
-    let lastCh = pick.value;
-    pick.onchange = async () => {
-      if (dirty() && !await VG.ask({ title: 'Discard the changes to this camera\'s detection?', yes: 'Discard' })) { pick.value = lastCh; return; }
-      lastCh = pick.value;
-      load(true);
-    };
     function kinds() {
       left.textContent = '';
       left.appendChild(h('h4', 'WHAT IT DETECTS'));
@@ -281,7 +276,7 @@
       if (!VG.can('cameras')) { VG.toast('Changing a camera\'s detection needs the cameras permission', 'bad'); return; }
       if (!await VG.ask({ title: 'Write to the camera?', yes: 'Write to the camera', body: h('p', 'CAM' + readCh + '\'s own detection settings change.') })) return;
       line.textContent = 'Writing...';
-      if (!readCh || readCh !== Number(pick.value)) { VG.toast('Still reading the camera', 'bad'); return; }
+      if (!readCh) { VG.toast('Still reading the camera', 'bad'); return; }
       const r = await VG.api('PUT', '/channels/' + readCh + '/detection', { settings: want });
       if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.why(r)) ? 'The camera is busy: try again' : errText(r), 'bad'); line.textContent = ''; return; }
       VG.toast(r.data.verified === false ? 'Written; the camera kept its own: ' + (r.data.mismatch || []).join(', ') : 'Saved', r.data.verified === false ? 'bad' : 'ok');
@@ -292,17 +287,21 @@
   }
 
   // ---- the searches: what they share ------------------------------------------------------------
-  function camChips(all) {
-    const set = new Set(all);
+  // Camera chips: `all` the cameras offered, `on` those on at first (all).
+  function camChips(on, offered) {
+    const all = offered || on;
+    const set = new Set(on);
     const box = h('span.chpick');
+    const api = { el: box, list: () => all.filter((n) => set.has(n)), every: () => all.every((n) => set.has(n)), onchange: null };
     const draw = () => {
       box.textContent = '';
       const every = all.every((n) => set.has(n));
       box.appendChild(h('button' + (every ? '.on' : ''), { type: 'button', on: { click: () => { if (every) set.clear(); else all.forEach((n) => set.add(n)); draw(); } } }, 'All'));
       for (const n of all) box.appendChild(h('button' + (set.has(n) ? '.on' : ''), { type: 'button', on: { click: () => { if (set.has(n)) set.delete(n); else set.add(n); draw(); } } }, String(n)));
+      if (api.onchange) api.onchange();
     };
     draw();
-    return { el: box, list: () => all.filter((n) => set.has(n)), every: () => all.every((n) => set.has(n)) };
+    return api;
   }
   const thumb = (e) => {
     const src = e.image ? '/api/v1/ai/images/' + encodeURIComponent(e.image) + '/image' : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot) : null;
@@ -337,47 +336,116 @@
   const rowActs = (e) => h('span.ops', h('button', { type: 'button', on: { click: () => play(e.camera, e.time) } }, icon('play'), ' Play'),
     h('button', { type: 'button', on: { click: () => backup([e]) } }, icon('download'), ' Back up'));
 
+  // An area of camera `ch`'s picture drawn with a drag: a window with its
+  // snapshot; resolves [x, y, w, h] (fractions), undefined when cancelled.
+  function drawArea(ch, cur) {
+    return new Promise((done) => {
+      const cv = h('canvas.ai-cv', { width: 640, height: 360 });
+      const veil = h('div.veil');
+      let img = null, box = cur ? cur.slice() : null, from = null;
+      const paint = () => {
+        const x = cv.getContext('2d'), W = cv.width, H = cv.height;
+        x.clearRect(0, 0, W, H);
+        if (img) x.drawImage(img, 0, 0, W, H); else { x.fillStyle = '#111'; x.fillRect(0, 0, W, H); }
+        if (!box) return;
+        x.fillStyle = 'rgba(255, 200, 64, .25)';
+        x.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--vg-color-accent').trim() || '#fc4';
+        x.lineWidth = 2;
+        x.fillRect(box[0] * W, box[1] * H, box[2] * W, box[3] * H);
+        x.strokeRect(box[0] * W, box[1] * H, box[2] * W, box[3] * H);
+      };
+      const at = (e) => { const b = cv.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), Math.max(0, Math.min(1, (e.clientY - b.top) / b.height))]; };
+      cv.onmousedown = (e) => { from = at(e); box = [from[0], from[1], 0, 0]; paint(); };
+      cv.onmousemove = (e) => {
+        if (!from) return;
+        const p = at(e);
+        box = [Math.min(from[0], p[0]), Math.min(from[1], p[1]), Math.abs(p[0] - from[0]), Math.abs(p[1] - from[1])];
+        paint();
+      };
+      const up = () => { if (from && box && (box[2] < 0.01 || box[3] < 0.01)) { box = null; paint(); } from = null; };
+      document.addEventListener('mouseup', up);
+      const close = (v) => { document.removeEventListener('mouseup', up); veil.remove(); done(v); };
+      const ok = h('button.primary', { type: 'button', on: { click: () => { if (!box) { VG.toast('Drag across the picture first', 'bad'); return; } close(box); } } }, 'OK');
+      veil.appendChild(h('div.ask.win', h('h3', 'The area to search on CAM' + ch), cv, h('p.muted', 'Drag across the picture: only the events whose detections were in the box are listed.'),
+        h('div.acts', h('button', { type: 'button', on: { click: () => close(undefined) } }, 'Cancel'), ok)));
+      document.body.appendChild(veil);
+      paint();
+      VG.raw('GET', '/channels/' + ch + '/snapshot.jpg').then(async (q) => {
+        if (!q || !q.ok) return;
+        const u = URL.createObjectURL(await q.blob());
+        img = new Image();
+        img.onload = () => { paint(); URL.revokeObjectURL(u); };
+        img.src = u;
+      });
+    });
+  }
+
   async function searchPage(pane) {
     const all = Array.from({ length: nCh() }, (_, i) => i + 1).filter((n) => (((VG.status || {}).channels || [])[n - 1] || {}).running !== false);
-    const chips = camChips(all);
+    // a Heatmap's hot spot: its camera, period, kinds and area, searched at once
+    const pre = VG.aiPreset;
+    VG.aiPreset = null;
+    if (pre && !all.includes(pre.camera)) all.push(pre.camera);
+    all.sort((a, b) => a - b);
+    const chips = camChips(pre ? [pre.camera] : all, all);
     // every kind a camera reports (the search's), not only those set here
     const SK = [['motion', 'Motion'], ['human', 'Person'], ['face', 'Face'], ['vehicle', 'Vehicle'], ['line_crossing', 'Line crossed'], ['intrusion', 'Intrusion'],
       ['animal', 'Animal'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other'], ['plate', 'Plate']];
-    const kinds = new Set(SK.map((k) => k[0]));
+    const kinds = new Set(pre && pre.types ? pre.types : SK.map((k) => k[0]));
     const kb = h('span.chpick');
     const drawK = () => {
       kb.textContent = '';
       for (const [k, t] of SK) kb.appendChild(h('button' + (kinds.has(k) ? '.on' : ''), { type: 'button', on: { click: () => { if (kinds.has(k)) kinds.delete(k); else kinds.add(k); drawK(); } } }, t));
     };
     drawK();
-    const rng = h('select', RANGES.map(([v, t]) => h('option', { value: v }, t)));
-    rng.value = 'today';
+    // a 7th entry, Chosen days: the period a Heatmap handed over
+    const rng = h('select', RANGES.concat(pre && pre.from ? [['preset', 'Chosen days']] : []).map(([v, t]) => h('option', { value: v }, t)));
+    rng.value = pre && pre.from ? 'preset' : 'today';
+    const span = () => (rng.value === 'preset' ? [pre.from, pre.to] : range(rng.value));
+    // the area: one camera's
+    let area = pre && pre.area ? pre.area : null;
+    const areaBox = h('span.acts');
+    const drawArea2 = () => {
+      areaBox.textContent = '';
+      const one = chips.list().length === 1 ? chips.list()[0] : 0;
+      if (area && !one) area = null;
+      areaBox.appendChild(h('span.muted', 'Area'));
+      areaBox.appendChild(h('button', { type: 'button', disabled: !one, on: { click: async () => { const v = await drawArea(one, area); if (v !== undefined) { area = v; drawArea2(); } } } }, icon('adjust'), ' Draw on the picture'));
+      areaBox.appendChild(h('span', area ? 'Area set' : one ? 'Anywhere' : 'Anywhere (one camera to draw)'));
+      if (area) areaBox.appendChild(h('button', { type: 'button', on: { click: () => { area = null; drawArea2(); } } }, 'Clear'));
+    };
+    chips.onchange = drawArea2;
+    drawArea2();
     const out = h('div'), sum = h('p.muted');
     let found = [];
     const go = h('button.primary', { type: 'button' }, icon('search'), ' Search');
     const bk = h('button', { type: 'button', disabled: true, on: { click: () => backup(found) } }, icon('download'), ' Back up');
-    pane.append(F.kv([['Cameras', chips.el], ['Kinds', kb], ['When', rng]]), h('div.acts', go, bk, sum), out);
+    pane.append(F.kv([['Cameras', chips.el], ['Kinds', kb], ['When', h('span.acts', rng, areaBox)]]), h('div.acts', go, bk, sum), out);
     out.appendChild(h('p.muted', 'Choose cameras, kinds and a time, then Search.'));
+    const q3 = (v) => Math.round(v * 1000) / 1000;
     go.onclick = async () => {
-      const [from, to] = range(rng.value), cams = chips.list();
+      const [from, to] = span(), cams = chips.list();
       out.textContent = '';
       found = [];
       bk.disabled = true;
       if (!kinds.size) { out.appendChild(h('p.st-warn', 'Choose a kind first.')); return; }
       if (!cams.length) { out.appendChild(h('p.st-warn', 'Choose a camera first.')); return; }
-      for (const c of chips.every() ? [null] : cams) {
-        const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + to + (c ? '&camera=' + c : '') + (kinds.size < SK.length ? '&type=' + [...kinds].join(',') : '') + '&limit=210');
+      const ar = area && cams.length === 1 ? '&area=' + area.map(q3).join(',') : '';
+      for (const c of chips.every() && !ar ? [null] : cams) {
+        const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + to + (c ? '&camera=' + c : '') + (kinds.size < SK.length ? '&type=' + [...kinds].join(',') : '') + ar + '&limit=210');
         if (!r.ok) { out.appendChild(h('p.st-bad', r.status === 503 ? 'The events cannot be read here.' : VG.why(r))); return; }
         found = found.concat(r.data.events || []);
       }
       found.sort((a, b) => b.time - a.time);
       bk.disabled = !found.length;
-      sum.textContent = found.length ? found.length + ' event' + (found.length === 1 ? '' : 's') : '';
-      if (!found.length) { out.appendChild(h('p.muted', 'Nothing in that time.')); return; }
+      sum.textContent = found.length ? found.length + ' event' + (found.length === 1 ? '' : 's') + (ar ? ' in the area' : '') : '';
+      if (!found.length) { out.appendChild(h('p.muted', ar ? 'Nothing in that area in that time.' : 'Nothing in that time.')); return; }
       out.appendChild(resultTable(found, [['', thumb], ['Time', (e) => when(e.time)], ['Camera', (e) => 'CAM' + e.camera],
-        ['Event', (e) => h('span', h('i.dot', { style: { background: 'var(' + (COLOR[e.type] || '--vg-color-track-motion') + ')' } }), ' ', (EV_WORD[e.type] || e.type) + (e.plate ? ' ' + e.plate : ''))],
+        ['Event', (e) => h('span', h('i.dot', { style: { background: 'var(' + (COLOR[e.type] || '--vg-color-track-motion') + ')' } }), ' ', (EV_WORD[e.type] || e.type) + (e.plate ? ' ' + e.plate : ''),
+          e.box_count ? h('span.muted', ' · ' + e.box_count + ' box' + (e.box_count === 1 ? '' : 'es')) : null)],
         ['', rowActs]]));
     };
+    if (pre) go.onclick();
   }
 
   async function platesPage(pane) {
@@ -404,7 +472,94 @@
     q.onkeydown = (e) => { if (e.key === 'Enter') run(); };
   }
 
-  async function statsPage(pane) {
+  // ---- Heatmap ----------------------------------------------------------------------------
+  // The screen's ramp: t = sqrt(value / max), over the theme's alarm-input
+  // yellow, warn orange and bad red; alpha rising with it; 0 not painted,
+  // the picture shows through the quiet parts.
+  const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec((getComputedStyle(document.documentElement).getPropertyValue(v) || '').trim()); const n = parseInt(m ? m[1] : d, 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+  const ramp = () => [hex('--vg-color-ev-alarm-in', 'ffe14d'), hex('--vg-color-warn', 'ff9900'), hex('--vg-color-bad', 'ed4014')];
+  function heat(t, R) {
+    R = R || ramp();
+    const f = Math.max(0, Math.min(1, t)) * 2, i = Math.min(1, Math.floor(f)), k = f - i;
+    const c = R[i].map((v, j) => Math.round(v + (R[i + 1][j] - v) * k));
+    return 'rgba(' + c.join(',') + ',' + (0.35 + 0.4 * t).toFixed(2) + ')';
+  }
+  const HKINDS = [['all', 'All'], ['motion', 'Motion'], ['people', 'People'], ['vehicles', 'Vehicles']];
+  const HTYPES = { motion: ['motion'], people: ['human', 'face'], vehicles: ['vehicle', 'plate'], all: null };
+  const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  async function heatPage(pane) {
+    const cfg = await VG.get('/config/cameras');
+    const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
+    if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
+    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const per = h('select', [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Last 7 days'], ['custom', 'Custom']].map(([v, t]) => h('option', { value: v }, t)));
+    const today = new Date();
+    const dFrom = h('input', { type: 'date', value: ymd(new Date(today.getTime() - 6 * 86400000)) }), dTo = h('input', { type: 'date', value: ymd(today) });
+    const custom = h('span.acts', h('span.muted', 'From'), dFrom, h('span.muted', 'to'), dTo);
+    const kind = h('select', HKINDS.map(([v, t]) => h('option', { value: v }, t)));
+    const cv = h('canvas.ai-cv.ai-heat', { width: 640, height: 360 });
+    const note = h('p.muted'), legend = h('div.ai-legend');
+    pane.append(F.kv([['Camera', cam], ['Period', h('span.acts', per, custom)], ['Kind', kind]]), cv, legend, note);
+    let d = null, img = null, gen = 0;
+    const span = () => {
+      const mid = new Date(); mid.setHours(0, 0, 0, 0);
+      const m = Math.floor(mid.getTime() / 1000), now = Math.floor(Date.now() / 1000);
+      if (per.value === 'today') return [m, now, 'Today'];
+      if (per.value === 'yesterday') return [m - 86400, m, 'Yesterday'];
+      if (per.value === 'week') return [m - 6 * 86400, now, 'Last 7 days'];
+      const a = new Date(dFrom.value + 'T00:00:00'), b = new Date(dTo.value + 'T00:00:00');
+      if (isNaN(a) || isNaN(b)) return null;
+      const lo = Math.min(a, b) / 1000, hi = Math.max(a, b) / 1000 + 86400;
+      return [Math.floor(lo), Math.floor(hi), dFrom.value + ' to ' + dTo.value];
+    };
+    function paint() {
+      const x = cv.getContext('2d'), W = cv.width, H = cv.height;
+      x.clearRect(0, 0, W, H);
+      if (img) x.drawImage(img, 0, 0, W, H); else { x.fillStyle = '#111'; x.fillRect(0, 0, W, H); }
+      if (!d || !d.max) return;
+      const cw = W / d.w, rh = H / d.h, R = ramp();
+      d.cells.forEach((v, i) => { if (v > 0) { x.fillStyle = heat(Math.sqrt(v / d.max), R); x.fillRect((i % d.w) * cw, Math.floor(i / d.w) * rh, cw, rh); } });
+    }
+    async function draw() {
+      custom.style.display = per.value === 'custom' ? '' : 'none';
+      const sp = span();
+      if (!sp) return;
+      const my = ++gen, ch = Number(cam.value);
+      note.textContent = 'Counting...';
+      legend.textContent = '';
+      const r = await VG.api('GET', '/ai/heatmap?camera=' + ch + '&from=' + sp[0] + '&to=' + sp[1] + '&kind=' + kind.value);
+      if (my !== gen) return;
+      if (!r.ok) { note.textContent = VG.why(r); d = null; paint(); return; }
+      d = r.data;
+      const bar = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.25, 0.5, 0.75, 1].map((t) => heat(t)).join(', ') + ')' } });
+      legend.append(h('span', '0'), bar, h('span', (d.max || 0) + ' s'));
+      note.textContent = (d.max ? 'Seconds something was there in each part of the picture. Click a hot spot for its events.' : 'Nothing detected in that time.') +
+        (d.kept === false ? ' No recording disk: only what the recorder holds now.' : '');
+      paint();
+      const q = await VG.raw('GET', '/channels/' + ch + '/snapshot.jpg');
+      if (my !== gen || !q || !q.ok) return;
+      const u = URL.createObjectURL(await q.blob());
+      const im = new Image();
+      im.onload = () => { if (my === gen) { img = im; paint(); } URL.revokeObjectURL(u); };
+      im.src = u;
+    }
+    cv.onclick = (e) => {
+      if (!d || !d.max) return;
+      const b = cv.getBoundingClientRect();
+      const c = Math.min(d.w - 1, Math.floor((e.clientX - b.left) / b.width * d.w)), r = Math.min(d.h - 1, Math.floor((e.clientY - b.top) / b.height * d.h));
+      if (!(d.cells[r * d.w + c] > 0)) return;
+      const c0 = Math.max(0, c - 1), c1 = Math.min(d.w - 1, c + 1), r0 = Math.max(0, r - 1), r1 = Math.min(d.h - 1, r + 1);
+      const sp = span();
+      VG.aiPreset = { camera: Number(cam.value), from: sp[0], to: sp[1], label: sp[2], types: HTYPES[kind.value],
+        area: [c0 / d.w, r0 / d.h, (c1 - c0 + 1) / d.w, (r1 - r0 + 1) / d.h] };
+      VG.go('#/settings/ai/events');
+    };
+    cam.onchange = per.onchange = kind.onchange = dFrom.onchange = dTo.onchange = () => { img = null; draw(); };
+    draw();
+    return null;
+  }
+
+  async function activityPage(pane) {
     const rng = h('select', [['today', 'Today, by hour', 'hour'], ['day', 'Last 24 hours, by hour', 'hour'], ['week', 'Last 7 days', 'day'], ['month', 'Last 30 days', 'day']]
       .map(([v, t, b]) => h('option', { value: v, dataset: { b } }, t)));
     const out = h('div');
@@ -430,6 +585,17 @@
       }
       out.appendChild(chart);
       out.appendChild(h('div.acts', kinds.map((k) => h('span', h('i.dot', { style: { background: 'var(' + (COLOR[k] || '--vg-color-track-motion') + ')' } }), ' ' + (EV_WORD[k] || k) + ' ' + d.totals[k]))));
+      // line crossings by the hour of the day they happened in, over the range
+      const hours = (d.hours || []).map((x) => (x || {}).line_crossing || 0), lines = hours.reduce((a, v) => a + v, 0);
+      out.appendChild(h('h4', 'Line crossings by hour of the day'));
+      if (!lines) out.appendChild(h('p.muted', 'No line crossings in this time.'));
+      else {
+        const lt = Math.max(1, ...hours), lc = h('div.ai-chart.ai-hours');
+        hours.forEach((v, i) => lc.appendChild(h('div.ai-col', { title: pad(i) + ':00 ' + v }, v ? h('i', { style: { height: (v * 100 / lt) + '%', background: 'var(' + COLOR.line_crossing + ')' } }) : null)));
+        out.appendChild(lc);
+        out.appendChild(h('div.ai-hlab', Array.from({ length: 24 }, (_, i) => h('span', i % 3 ? '' : pad(i)))));
+        out.appendChild(h('p.muted', lines + ' line crossing' + (lines === 1 ? '' : 's') + ' in all.'));
+      }
       if ((d.cameras || []).length) out.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Camera'), kinds.map((k) => h('th', EV_WORD[k] || k)))),
         h('tbody', d.cameras.map((c) => h('tr', h('td', 'CAM' + c.camera), kinds.map((k) => h('td', String((c.counts || {})[k] || 0)))))))));
     }
@@ -437,9 +603,10 @@
     draw();
   }
 
-  // Detection reads and writes the cameras (the API's cameras permission).
-  VG.subpage({ group: 'ai', id: 'detection', title: 'Detection', perm: 'cameras', render: detPage, order: 10, icon: 'cctv' });
+  // The camera's own detection is in its camera form (channels.js).
+  VG.aiDetPage = detPage;
   VG.subpage({ group: 'ai', id: 'events', title: 'Event search', perm: 'playback', render: searchPage, order: 20, icon: 'search' });
   VG.subpage({ group: 'ai', id: 'plates', title: 'Licence plates', perm: 'playback', render: platesPage, order: 30, icon: 'vehicle' });
-  VG.subpage({ group: 'ai', id: 'stats', title: 'Statistics', perm: 'playback', render: statsPage, order: 40, icon: 'pie' });
+  VG.subpage({ group: 'ai', id: 'heatmap', title: 'Heatmap', perm: 'playback', render: heatPage, order: 40, icon: 'adjust' });
+  VG.subpage({ group: 'ai', id: 'activity', title: 'Activity', perm: 'playback', render: activityPage, order: 50, icon: 'pie' });
 }());

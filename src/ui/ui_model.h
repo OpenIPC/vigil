@@ -1203,7 +1203,22 @@ typedef struct {
     char      plate[32];            /* kind 12, a licence plate: as the screen draws it; "" */
     unsigned long long img;         /* the pictures the camera sent with it (ui_ai_t.image); 0 none */
     int       img_pics;             /* UI_AI_PIC_* among them */
+    /* Where its detections were: how many boxes, the first UI_AI_EV_BOXES
+     * (x, y, w, h in 255ths of the picture); 0 none. */
+    int       n_boxes;
+    unsigned char box[4][4];
 } ui_ai_event_t;
+#define UI_AI_EV_BOXES 4
+
+/* An area of the picture, fractions from its top left. */
+typedef struct {
+    float x, y, w, h;
+} ui_ai_area_t;
+
+/* The activity grid (Heatmap): cells across and down; kinds. */
+#define UI_AI_HEAT_W 32
+#define UI_AI_HEAT_H 18
+enum { UI_AI_HEAT_MOTION = 0, UI_AI_HEAT_PEOPLE, UI_AI_HEAT_VEHICLES, UI_AI_HEAT_ALL };
 
 /* A licence plate found again: cameras 1-based, times Unix seconds, the
  * plate as the screen's font draws it (its Cyrillic look-alikes as Latin
@@ -1244,6 +1259,7 @@ typedef struct {
     long long start[UI_AI_BUCKETS + 1];
     unsigned  by_bucket[UI_AI_BUCKETS][UI_BAK_EV_TYPES];
     unsigned  by_cam[UI_AI_CAMS + 1][UI_BAK_EV_TYPES];  /* [cam 1..UI_AI_CAMS][type] */
+    unsigned  by_hod[24][UI_BAK_EV_TYPES];              /* by the local hour of the day */
     unsigned  total[UI_BAK_EV_TYPES];
     unsigned  events;
 } ui_ai_stats_t;
@@ -1266,6 +1282,15 @@ typedef struct {
      * every kind) that began in [from, to), newest first, the first `max`;
      * how many there are, or -1. */
     int  (*search)(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max);
+    /* The same, only the events with a box overlapping `area` (NULL: any). */
+    int  (*search_area)(uint64_t cams, unsigned types, long long from, long long to, const ui_ai_area_t *area,
+                        ui_ai_event_t *out, int max);
+    /* Channel `ch`'s (0-based) activity grid over [from, to): kind
+     * UI_AI_HEAT_*, cells[UI_AI_HEAT_W * UI_AI_HEAT_H] (row by row from the
+     * top left: seconds something was there). 1 with them, 0 with only
+     * what RAM holds (no grid kept: no recording disk), -1. NULL: none in
+     * this build. */
+    int  (*heatmap)(int ch, long long from, long long to, int kind, unsigned *cells);
     /* Licence plates of `cams` read in [from, to) whose text holds `match`
      * (case, spaces and the Latin and Cyrillic look-alikes do not count;
      * '?' any one character; "" every plate), newest first, the first

@@ -78,7 +78,7 @@ static void open_now(void *arg)
     } else if (fn == FN_ALARM) {
         ui_alarm_open(UI_ALARM_LIVE);
     } else if (fn == FN_AI) {
-        ui_ai_open(UI_AI_DETECTION);
+        ui_ai_open(UI_AI_SEARCH);
     }
 }
 
