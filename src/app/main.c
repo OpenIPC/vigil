@@ -1327,6 +1327,11 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return 1;
     }
+    /* no display after all (the boot's video memory layout has none) */
+    if (!hal_caps()->display && g_display != HAL_DISP_NONE && hal_mem_budget()) {
+        g_display = HAL_DISP_NONE;
+        frontend_no_display();
+    }
     const hal_caps_t *caps = hal_caps();
 #ifdef VIGIL_HAVE_USERS
     backup_set_platform(caps->name);

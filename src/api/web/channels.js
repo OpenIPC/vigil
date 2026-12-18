@@ -816,7 +816,8 @@
         const c = st.ok && (st.data.channels || []).find((x) => x.camera === ch);
         const n = md.ok && md.data.nvr;
         const r = n && n.resolutions.find((x) => x.key === n.max_res);
-        if (c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; draw(); }
+        // drawn again only while nothing was changed on the page: a redraw drops the edits
+        if (c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; if (!changed()) draw(); }
       });
     }
     // What changed, by part: image and osd flat, encoding per stream.
