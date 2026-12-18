@@ -1901,8 +1901,116 @@ static int mode_req(struct mg_connection *conn, const char *m)
     return method_not_allowed(conn, "GET, HEAD, PUT");
 }
 
+/* ---- the output: /api/v1/system/display (docs/api.md) ------------------------------------ */
+
+/* As the screen's Display > Output: a new mode is tried, not saved, and
+ * kept within DISP_KEEP_S or it goes back by itself (the app's timer, on
+ * the main thread: a client that goes away cannot leave it saved). */
+#define DISP_KEEP_S 15
+
+static const api_display_ops_t *g_disp;
+
+void api_set_display(const api_display_ops_t *ops) { g_disp = ops; }
+
+static cJSON *disp_json(const api_display_t *d)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "in_use", d->in_use);
+    cJSON_AddStringToObject(o, "auto", d->auto_mode);
+    cJSON_AddBoolToObject(o, "monitor", d->monitor);
+    if (d->trying[0]) {
+        cJSON *t = cJSON_AddObjectToObject(o, "trying");
+        cJSON_AddStringToObject(t, "output", d->trying);
+        cJSON_AddStringToObject(t, "back_to", d->old);
+        cJSON_AddNumberToObject(t, "left_s", d->left_s);
+    } else cJSON_AddNullToObject(o, "trying");
+    return o;
+}
+
+/* display.output saved as `out`, the rest of the section as it is. */
+static int disp_save(struct mg_connection *conn, const char *out)
+{
+    char *cur = config_get_json("display", 0);
+    cJSON *d = cur ? cJSON_Parse(cur) : NULL;
+    free(cur);
+    if (!cJSON_IsObject(d)) {
+        cJSON_Delete(d);
+        return send_error(conn, 500, "the display settings cannot be read", NULL);
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(d, "output");
+    cJSON_AddStringToObject(d, "output", out);
+    char *t = cJSON_PrintUnformatted(d);
+    cJSON_Delete(d);
+    schema_errors_t e = { 0 };
+    config_rc_t rc = t ? config_put_json("display", t, strlen(t), &e) : CONFIG_EIO;
+    free(t);
+    if (rc == CONFIG_EINVAL) return send_error(conn, 400, "invalid display.output", &e);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) return send_error(conn, 500, "not saved", &e);
+    return 0;
+}
+
+static int display_req(struct mg_connection *conn, const char *uri, const char *m)
+{
+    if (!g_disp) return send_error(conn, 503, "this vigild has no display output", NULL);
+    const char *sub = uri + strlen("/api/v1/system/display");
+    api_display_t d;
+    if (!*sub) {
+        if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+        if (g_disp->info(&d) < 0) return send_error(conn, 503, "the display did not answer", NULL);
+        return send_json(conn, 200, disp_json(&d));
+    }
+    if (!is(m, "POST")) return method_not_allowed(conn, "POST");
+    char out[24] = "";
+    if (!strcmp(sub, "/try")) {
+        cJSON *doc = body_json(conn);
+        if (!doc) return 400;
+        const cJSON *jo = cJSON_GetObjectItemCaseSensitive(doc, "output");
+        unsigned w, h, hz;
+        int ok = cJSON_IsString(jo) && config_output_mode(jo->valuestring, &w, &h, &hz) == 0;
+        if (ok) snprintf(out, sizeof out, "%s", jo->valuestring);
+        cJSON_Delete(doc);
+        if (!ok) {
+            schema_errors_t e = { 0 };
+            schema_error(&e, "output", "\"auto\" or one of platform.display_modes");
+            return send_error(conn, 400, "invalid output", &e);
+        }
+        int status = 400;
+        char err[160] = "";
+        int rc = g_disp->try_mode(out, DISP_KEEP_S, &status, err, sizeof err);
+        if (rc < 0) return send_error(conn, status, err[0] ? err : "the output did not take it", NULL);
+        if (rc == 1) {
+            /* nothing to look at: saved at once, as the screen does */
+            int r = disp_save(conn, out);
+            if (r) return r;
+        }
+        g_disp->info(&d);
+        cJSON *o = disp_json(&d);
+        cJSON_AddStringToObject(o, "state", rc == 1 ? "saved" : "trying");
+        return send_json(conn, 200, o);
+    }
+    if (!strcmp(sub, "/keep")) {
+        if (g_disp->keep(out, sizeof out) < 0)
+            return send_error(conn, 409, "no resolution is being tried: it went back already", NULL);
+        int r = disp_save(conn, out);
+        if (r) return r;
+        g_disp->info(&d);
+        cJSON *o = disp_json(&d);
+        cJSON_AddStringToObject(o, "state", "kept");
+        return send_json(conn, 200, o);
+    }
+    if (!strcmp(sub, "/undo")) {
+        if (g_disp->undo() < 0) return send_error(conn, 409, "no resolution is being tried", NULL);
+        g_disp->info(&d);
+        cJSON *o = disp_json(&d);
+        cJSON_AddStringToObject(o, "state", "back");
+        return send_json(conn, 200, o);
+    }
+    return 0;
+}
+
 int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
 {
+    if (!strncmp(uri, "/api/v1/system/display", 22) && (!uri[22] || uri[22] == '/')) return display_req(conn, uri, m);
     if (!strcmp(uri, "/api/v1/system/mode")) return mode_req(conn, m);
     if (!strcmp(uri, "/api/v1/system/zero_stream")) return zero_stream_get(conn, m);
     if (!strcmp(uri, "/api/v1/system/stats")) return stats_get(conn, m);

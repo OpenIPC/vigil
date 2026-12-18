@@ -584,35 +584,37 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: file_config().get("ui", {}).get("time_format") == "12h" and
                        file_config().get("ui", {}).get("date_format") == "DD.MM.YYYY", 8),
               "browser: OSD's Date and Time saved to ui (12h, DD.MM.YYYY)")
-        # Output on the generic board (no display): the screen's note instead of Resolution
+        # Output on the generic board: a made-up output of two modes
+        # (VIGIL_GENERIC_OUTPUTS) and nothing else, so only Output and Menus,
+        # as the screen shows them for it
         c.js("location.hash = '#/settings/display/output'")
         c.wait("document.querySelector('.set .pane').dataset.rendered === 'ok'")
-        check(c.js(heads) == "Output,Menus,Picture,Margins (overscan),TV out (CVBS)", "browser: Output's sections as the screen's (%s)" % c.js(heads))
+        check(c.wait("%s === 'Output,Menus'" % heads, 8), "browser: Output's sections, those the board has (%s)" % c.js(heads))
         shown = ("[...document.querySelectorAll('.pane .row:not(.hidden) label')].map(x => x.textContent).join()")
-        check(c.wait("%s === 'Volume,UI size,Preset,Top,Bottom,Left,Right,,Standard,Margin'" % shown, 5) and
+        check(c.wait("%s === 'In use,Resolution,UI size'" % shown, 5) and
               not c.js("!!document.querySelector('.row[data-path=\"display.hdmi_mute\"]')"),
-              "browser: Output's rows as the screen's, no HDMI mute (%s)" % c.js(shown))
+              "browser: Output's rows as the screen's: In use, Resolution, UI size (%s)" % c.js(shown))
         check(c.js(opts("display.ui_scale")) == "100 %,90 %,80 %,70 %", "browser: UI size 100/90/80/70 %% (%s)" % c.js(opts("display.ui_scale")))
-        check(c.wait("[...document.querySelectorAll('.pane p.note')].some(p => p.textContent === 'This board has no display output.')", 5),
-              "browser: Output without a display: the screen's note")
-        # A board with modes (the status made to say so): its list as the screen's, and "Keep this resolution?"
-        c.js("(() => { let s = VG.status; const fix = (x) => { if (x && x.platform) x.platform.display_modes = ['1920x1080@60', '1280x720@60']; return x; };"
-             " Object.defineProperty(VG, 'status', { configurable: true, get: () => s, set: (x) => { s = fix(x); } }); fix(s);"
-             " location.hash = '#/settings/display/osd'; })()")
-        c.wait("document.title.startsWith('Display - OSD')")
-        c.js("location.hash = '#/settings/display/output'")
-        check(c.wait("%s === 'Auto,1920 x 1080, 60 Hz,1280 x 720, 60 Hz'" % opts("display.output"), 10) and
+        inuse = "(document.querySelector('.pane .inuse') || {}).textContent"
+        check(c.js(opts("display.output")) == "Auto (1920 x 1080, 60 Hz),1920 x 1080, 60 Hz,1280 x 720, 60 Hz" and
+              c.js(inuse) == "1920 x 1080, 60 Hz" and
               c.js("[...document.querySelectorAll('.pane p.note')].some(p => /^The menus keep their layout/.test(p.textContent))"),
-              "browser: Resolution's modes as the screen names them, its note (%s)" % c.js(opts("display.output")))
-        c.js("(() => { const s = document.querySelector('.row[data-path=\"display.output\"] select'); s.value = '1280x720@60';"
-             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+              "browser: Resolution's modes and Auto as the screen names them, In use, the note (%s | %s)" % (c.js(opts("display.output")), c.js(inuse)))
+        out0 = file_config().get("display", {}).get("output")
+        save_out = ("(() => { const s = document.querySelector('.row[data-path=\"display.output\"] select'); s.value = '1280x720@60';"
+                    " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        c.js(save_out)
         check(c.wait("[...document.querySelectorAll('.ask h3')].some(x => x.textContent === 'Keep this resolution (1280 x 720, 60 Hz)?')", 8) and
-              wait_for(lambda: file_config().get("display", {}).get("output") == "1280x720@60", 5),
-              "browser: a new resolution saved, then Keep this resolution?")
+              c.wait("%s === '1280 x 720, 60 Hz'" % inuse, 5) and file_config().get("display", {}).get("output") == out0,
+              "browser: a new resolution tried, in use, not saved, then Keep this resolution?")
         c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Undo').click()")
-        check(wait_for(lambda: file_config().get("display", {}).get("output") == "auto", 8) and
-              c.wait("!document.querySelector('.ask')", 5), "browser: Undo: the resolution before saved again")
-        c.js("(() => { const s = VG.status; Object.defineProperty(VG, 'status', { value: s, writable: true, configurable: true, enumerable: true }); })()")
+        check(c.wait("!document.querySelector('.ask') && %s === '1920 x 1080, 60 Hz'" % inuse, 8) and
+              file_config().get("display", {}).get("output") == out0, "browser: Undo: the old one back, nothing saved")
+        c.js(save_out)
+        c.wait("[...document.querySelectorAll('.ask button')].some(b => b.textContent === 'Keep')", 8)
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Keep').click()")
+        check(wait_for(lambda: file_config().get("display", {}).get("output") == "1280x720@60", 8) and
+              c.wait("%s === '1280 x 720, 60 Hz'" % inuse, 5), "browser: Keep: saved, in use")
         # P2P: a network added through its form, listed with its client's state
         c.js("location.hash = '#/settings/network/p2p'")
         check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No networks yet.')", 10),
@@ -1709,7 +1711,7 @@ def main():
     mfake = models_fake.start()
     vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT,
                           env=dict(os.environ, VIGIL_FAKE_DETECT="1", VIGIL_MODELS_API=mfake.base,
-                                   VIGIL_NVR_BUDGET="300"))
+                                   VIGIL_NVR_BUDGET="300", VIGIL_GENERIC_OUTPUTS="1920x1080@60,1280x720@60"))
     try:
         run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
     except Exception as e:                  # noqa: BLE001 - a failure, with the log below

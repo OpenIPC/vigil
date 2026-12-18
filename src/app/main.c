@@ -70,6 +70,7 @@
 #include "config_mode.h"
 #include "events.h"
 #include "discovery.h"
+#include "disp_api.h"
 #include "frontend.h"
 #include "analog.h"
 #include "hal.h"
@@ -812,6 +813,7 @@ static void apply_config(void)
     apply_config_();
     oplog_actor(user, source, addr);
     zero_feed_poll();
+    disp_api_poll();
 }
 
 /* The settings the main thread runs, at the start and after each change:
@@ -1356,6 +1358,7 @@ int main(int argc, char **argv)
             }
             api_set_display_modes(np, n);
         }
+        api_set_display(disp_api_ops());
         api_set_cam_tools(&cam_tools);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);

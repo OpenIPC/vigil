@@ -407,7 +407,7 @@ if(VIGIL_PLATFORM_DETECT)
   target_include_directories(vigil_platform PRIVATE src/platform/motion)
 endif()
 
-set(VIGILD_SOURCES src/app/main.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
+set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
     src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
