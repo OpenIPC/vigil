@@ -458,6 +458,28 @@ static void *enc_open(ui_set_t *s, lv_obj_t *pane)
         none_here(pane, "encoding");
         return p;
     }
+    /* A main stream over the Mode's largest picture: shown from the
+     * sub-stream; the sizes that would show it themselves. */
+    const ui_chan_t *st = ui_channel(g.ch);
+    const ui_model_t *um = ui_model();
+    if (st && st->main_capped && um->max_res[0]) {
+        char t[400], fit[160] = "";
+        const ui_cs_stream_caps_t *c = &g.cur.caps.stream[0];
+        for (int i = 0, n = 0; i < c->n_res && n < 4; ++i)
+            if (c->res[i].w && (unsigned long long)c->res[i].w * c->res[i].h <=
+                                   (unsigned long long)um->max_res_w * um->max_res_h) {
+                char r[48];
+                res_text(&c->res[i], r, sizeof r);
+                snprintf(fit + strlen(fit), sizeof fit - strlen(fit), "%s%s", n++ ? ", " : "", r);
+            }
+        snprintf(t, sizeof t,
+                 LV_SYMBOL_WARNING "  %s mode (Operation > Mode): this camera's %ux%u main stream is over it, so "
+                                   "full screen and playback show its sub-stream. %s%s%s",
+                 um->max_res, st->main_w, st->main_h,
+                 fit[0] ? "Lower its resolution below to show the main stream: " : "Its resolutions are all over it.",
+                 fit, fit[0] ? "." : "");
+        ui_set_note(pane, t, UI_C(WARN));
+    }
     stream_section(p, pane, 0);
     stream_section(p, pane, 1);
     ui_set_note(pane, "After a change the recorder connects to the camera again and records the new stream.",

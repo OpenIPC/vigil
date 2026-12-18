@@ -808,6 +808,17 @@
     const line = h('p.muted'), body = h('div');
     pane.appendChild(line);
     pane.appendChild(body);
+    // Its main stream over the Mode's largest picture (the screen's note,
+    // ui_camset.c): shown from the sub-stream; the sizes that fit.
+    let capped = null;
+    if (part === 'encoding') {
+      Promise.all([VG.api('GET', '/status'), VG.api('GET', '/system/mode')]).then(([st, md]) => {
+        const c = st.ok && (st.data.channels || []).find((x) => x.camera === ch);
+        const n = md.ok && md.data.nvr;
+        const r = n && n.resolutions.find((x) => x.key === n.max_res);
+        if (c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; draw(); }
+      });
+    }
     // What changed, by part: image and osd flat, encoding per stream.
     let cam = null, want = {};
     const enc = { main: {}, sub: {} };
@@ -854,6 +865,13 @@
         sec('Wide dynamic range', [ctl(im, 'wdr', 'WDR', null, 'Bright and dark parts both visible (a window behind a person).'), ctl(im, 'wdr_level', 'Level')]);
         if (!Object.keys(im).length) body.appendChild(h('p.muted', 'The camera offers no picture settings.'));
       } else if (part === 'encoding') {
+        if (capped) {
+          const res = (((cam.encoding || {}).main || {}).resolution || {}).options || [];
+          const fit = res.filter((o) => { const m = /^(\d+)x(\d+)$/.exec(o); return m && m[1] * m[2] <= capped.r.width * capped.r.height; }).slice(0, 4);
+          body.appendChild(h('p.warn', '⚠ ' + capped.r.name + ' mode (Operation > Mode): this camera\'s ' + capped.w + 'x' + capped.h +
+            ' main stream is over it, so full screen and playback show its sub-stream. ' +
+            (fit.length ? 'Lower its resolution below to show the main stream: ' + fit.join(', ') + '.' : 'Its resolutions are all over it.')));
+        }
         for (const [k, t] of [['main', 'Main stream'], ['sub', 'Sub-stream']]) {
           const e = (cam.encoding || {})[k];
           if (!e) continue;

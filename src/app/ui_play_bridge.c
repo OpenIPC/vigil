@@ -603,6 +603,7 @@ static void status(ui_play_status_t *st)
     for (int i = 0; i < ps.n && i < UI_PLAY_MAX; ++i) {
         st->t[i].state = (int)ps.t[i].state;
         st->t[i].sub = ps.t[i].sub;
+        st->t[i].capped = ps.t[i].capped;
         snprintf(st->t[i].codec, sizeof st->t[i].codec, "%s",
                  ps.t[i].codec != VG_CODEC_NONE ? vg_codec_name(ps.t[i].codec) : "");
         st->t[i].width = ps.t[i].width;

@@ -899,6 +899,18 @@ static void cell_observer_cb(lv_observer_t *o, lv_subject_t *s)
 static void set_layout(int layout, int page);
 static void show_layout(int layout, int page);
 
+/* A camera whose main stream is over the Mode's largest picture shows its
+ * sub-stream full screen too: said, and where to change it. */
+static void capped_note(int ch)
+{
+    const ui_chan_t *st = ch >= 0 && ch < n_channels() ? ui_channel(ch) : NULL;
+    if (!st || !st->main_capped || !ui_model()->max_res[0]) return;
+    ui_toast(UI_TOAST_WARN,
+             "%s mode: CAM%d's %.0fMP main stream is shown from its sub-stream (Operation > Mode; or lower it in "
+             "the camera's settings)",
+             ui_model()->max_res, ch + 1, (double)st->main_w * st->main_h / 1e6);
+}
+
 static void toggle_full_screen(int ch)
 {
     if (ui_model()->fixed_tiles || ch < 0) return;
@@ -913,6 +925,7 @@ static void toggle_full_screen(int ch)
         L.fs_page = L.page;
         show_layout(1, ch);
         L.fs = 1;
+        capped_note(ch);
     }
 }
 
@@ -3083,6 +3096,19 @@ lv_obj_t *ui_live_create(void)
     if (L.hole_opa < LV_OPA_COVER) lv_obj_set_style_bg_opa(L.scr, LV_OPA_TRANSP, 0);
 
     ui_osd_get(&L.osd);
+    /* The Mode's menus only: no camera decoded for this screen, said over
+     * the tiles (their names and states still there). */
+    if (ui_model()->menus_only) {
+        lv_obj_t *n = ui_label(L.scr,
+                               "Menus only (Operation > Mode): no camera is decoded for this screen; the web and "
+                               "the app show them.",
+                               VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_style_bg_color(n, UI_C(PANEL), 0);
+        lv_obj_set_style_bg_opa(n, LV_OPA_80, 0);
+        lv_obj_set_style_pad_all(n, VG_SPACE_SM, 0);
+        lv_obj_set_style_radius(n, VG_SPACE_SM, 0);
+        lv_obj_align(n, LV_ALIGN_BOTTOM_MID, 0, -UI_PX(48));
+    }
     make_clock();
     make_arrows();
     make_nav();

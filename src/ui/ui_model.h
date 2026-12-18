@@ -71,6 +71,9 @@ typedef struct {
     char     state[48];         /* not live: "CONNECTING" or the last error */
     char     codec[8];          /* "H.264", "H.265", "" */
     int      no_decoder;        /* live, but the platform has no decoder for it now */
+    /* its main stream is over the Mode's largest picture (an NVR's,
+     * ui_model_t.max_res): full screen and playback show the sub-stream */
+    int      main_capped;
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
@@ -1687,6 +1690,9 @@ typedef struct {
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
+    char        max_res[8];     /* the Mode's largest picture decoded, "8MP" ("" none chosen) */
+    unsigned    max_res_w, max_res_h;   /* ... its size (a main stream of more pixels: over it) */
+    int         menus_only;     /* the Mode's local display: the menus only, no camera decoded here */
     int         channels;       /* tiles the platform can show */
     int         fixed_tiles;    /* no layouts, no full screen */
     unsigned    max_in_kbps;    /* the chip's rated incoming bandwidth, kbit/s; 0: not known */

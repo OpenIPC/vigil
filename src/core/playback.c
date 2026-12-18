@@ -124,7 +124,15 @@ typedef struct {
     vg_codec_t shown_codec;
     unsigned shown_w, shown_h;
     int      shown_sub;                 /* the last picture sent was the sub-stream's */
+    /* its main stream is over the Mode's largest picture (play_set_cap):
+     * the sub-stream read instead, as Auto would */
+    int      capped;
 } track_t;
+
+/* The Mode's largest picture decoded (an NVR's, nvr_budget.h): pixels, 0 none. */
+static uint64_t g_cap_px;
+
+void play_set_cap(unsigned w, unsigned h) { g_cap_px = (uint64_t)w * h; }
 
 struct play {
     rec_pool_t     *(*pool)(void);
@@ -424,6 +432,7 @@ static uint64_t auto_pick(rec_pool_t *pool, track_t *t, uint64_t at, int dir)
     if (t->tr.stream != PLAY_AUTO) return bound;
     int s = pool ? rec_q_auto(pool, t->tr.cam, at, dir, &bound) : -1;
     if (s < 0) s = t->rs >= 0 ? t->rs : 0;
+    if (t->capped) s = 1;
     if (s != t->rs) {
         t->rs = s;
         t->started = 0;
@@ -443,6 +452,7 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     rec_plan_free(&t->pl);
     t->pi = 0;
     rec_pool_t *pool = p->pool();
+    const uint64_t from = t->cursor;
     /* Auto: this stream's fragments up to where the other takes over. */
     uint64_t to = t->cursor + PLAN_SPAN_US, bound = auto_pick(pool, t, t->cursor, 1);
     if (bound < to) to = bound;
@@ -461,6 +471,22 @@ static int plan_fwd(play_t *p, track_t *t, int max)
         /* Not playable: skip what it covers. */
         t->cursor = piece_us(&t->pl.p[t->pl.n - 1]) + 1000;
         t->started = 1;
+        rec_plan_free(&t->pl);
+        return 0;
+    }
+    /* A main stream over the Mode's largest picture: no decoder memory was
+     * laid out for it; its sub-stream from here, where it was recorded. */
+    if (t->rs == 0 && t->tr.stream != 1 && g_cap_px && (uint64_t)t->si.width * t->si.height > g_cap_px) {
+        if (!t->capped)
+            vg_log("playback: CAM%d: its main stream (%ux%u) is over the mode's largest picture: its sub-stream",
+                   t->tr.cam, t->si.width, t->si.height);
+        t->capped = 1;
+        t->rs = 1;
+        t->started = 0;
+        free(t->init);
+        t->init = NULL;
+        t->init_len = 0;
+        t->cursor = from;
         rec_plan_free(&t->pl);
         return 0;
     }
@@ -1168,7 +1194,8 @@ void play_status(play_t *p, play_status_t *st)
         uint64_t fast = p->speed > PLAY_Q ? (uint64_t)p->speed / PLAY_Q : 1;
         uint64_t hold = p->mode == M_NORMAL ? (1500000 + 2 * t->last_dur) * fast : 3 * key_step(p->speed) + 1000000;
         st->t[i].tr = t->tr;
-        st->t[i].sub = t->tr.stream == PLAY_AUTO ? t->shown_sub : t->tr.stream == 1;
+        st->t[i].sub = t->tr.stream == PLAY_AUTO || t->capped ? t->shown_sub : t->tr.stream == 1;
+        st->t[i].capped = t->capped;
         st->t[i].codec = t->shown_codec;
         st->t[i].width = t->shown_w;
         st->t[i].height = t->shown_h;
