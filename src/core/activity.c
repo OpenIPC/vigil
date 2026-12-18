@@ -249,6 +249,7 @@ static struct {
     uint8_t        *out;                /* records to write */
     size_t          out_len, out_cap;
     int             forced, up, stop;
+    int             disk;               /* a recording disk to keep the grids on: else none gathered */
     unsigned        flush_req, flush_done;
     char            force_root[256];
     char            root[256];          /* the writer's, "" none */
@@ -306,7 +307,7 @@ void activity_box(int ch, int kind, const det_box_t *b, time_t t)
 {
     if (kind < 0 || kind >= ACT_KINDS || !b || t <= 0) return;
     pthread_mutex_lock(&G.mu);
-    cam_t *c = cam_at(ch, (uint32_t)t);
+    cam_t *c = G.disk ? cam_at(ch, (uint32_t)t) : NULL;
     if (c) {
         act_box_bits(c->bits[kind], b);
         c->sec = (uint32_t)t;
@@ -319,7 +320,7 @@ void activity_map(int ch, const uint32_t *map, int rows, int cols, time_t t)
 {
     if (!map || t <= 0) return;
     pthread_mutex_lock(&G.mu);
-    cam_t *c = cam_at(ch, (uint32_t)t);
+    cam_t *c = G.disk ? cam_at(ch, (uint32_t)t) : NULL;
     if (c) {
         uint8_t bits[ACT_BYTES] = { 0 };
         act_map_bits(bits, map, rows, cols);
@@ -334,6 +335,18 @@ void activity_map(int ch, const uint32_t *map, int rows, int cols, time_t t)
         }
     }
     pthread_mutex_unlock(&G.mu);
+}
+
+/* Every count held, forgotten. Under mu. */
+static void drop_all(void)
+{
+    for (int i = 0; i < ACT_CAMS; ++i) {
+        free(G.c[i]);
+        G.c[i] = NULL;
+    }
+    free(G.out);
+    G.out = NULL;
+    G.out_len = G.out_cap = 0;
 }
 
 /* Where to write now (unlocked): 0 with `out`, or -1. */
@@ -501,8 +514,21 @@ static void *writer(void *arg)
     vg_thread_name("activity");
     char checked[300] = "";
     int told = 0;
+    time_t looked = 0;
     pthread_mutex_lock(&G.mu);
     while (!G.stop) {
+        /* the grids are kept with the recordings: without a recording disk
+         * nothing is gathered, and what was is dropped */
+        time_t now = time(NULL);
+        if (now - looked >= ACT_LOOK_S || now < looked) {
+            looked = now;
+            pthread_mutex_unlock(&G.mu);
+            char root[256];
+            int disk = find_root(root, sizeof root) == 0;
+            pthread_mutex_lock(&G.mu);
+            if (G.disk && !disk) drop_all();
+            G.disk = disk;
+        }
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_sec += 1;
@@ -585,8 +611,8 @@ int activity_sum(int ch1, time_t from, time_t to, uint32_t out[ACT_KINDS][ACT_CE
     if (ch1 < 1 || ch1 > ACT_CAMS) return -1;
     int st1 = rec_ids_store1(ch1);
     char root[256];
-    int have = activity_root(root, sizeof root) == 0;
-    if (have && st1 > 0) act_read(root, st1, from, to, out);
+    if (activity_root(root, sizeof root) < 0) return -1;     /* kept with the recordings: none without them */
+    if (st1 > 0) act_read(root, st1, from, to, out);
     /* what is held, not written yet */
     pthread_mutex_lock(&G.mu);
     cam_t *c = G.c[ch1 - 1];
@@ -606,7 +632,7 @@ int activity_sum(int ch1, time_t from, time_t to, uint32_t out[ACT_KINDS][ACT_CE
         at += (size_t)l;
     }
     pthread_mutex_unlock(&G.mu);
-    return have ? 0 : -1;
+    return 0;
 }
 
 void activity_force(const char *root)
@@ -614,18 +640,13 @@ void activity_force(const char *root)
     pthread_mutex_lock(&G.mu);
     G.forced = root != NULL;
     snprintf(G.force_root, sizeof G.force_root, "%s", root ? root : "");
+    G.disk = root != NULL;
     pthread_mutex_unlock(&G.mu);
 }
 
 void activity_reset(void)
 {
     pthread_mutex_lock(&G.mu);
-    for (int i = 0; i < ACT_CAMS; ++i) {
-        free(G.c[i]);
-        G.c[i] = NULL;
-    }
-    free(G.out);
-    G.out = NULL;
-    G.out_len = G.out_cap = 0;
+    drop_all();
     pthread_mutex_unlock(&G.mu);
 }

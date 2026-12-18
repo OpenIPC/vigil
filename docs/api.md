@@ -2978,8 +2978,9 @@ times; the hours that overlap them, at most 400 days), `kind` `motion`,
 `people`, `vehicles` or `all` (default, their sum). `{"camera", "from",
 "to", "kind", "w": 32, "h": 18, "kept", "max", "cells": [576 numbers, row
 by row from the top left]}`: each cell the seconds something of that kind
-was there; `kept` false when no grid is kept now (no recording disk), the
-cells then only what RAM holds.
+was there; `kept` false when there is no recording disk: the grids are
+kept with the recordings, none is gathered without one, and the cells are
+all 0.
 
 ## Camera settings
 

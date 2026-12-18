@@ -473,16 +473,53 @@
   }
 
   // ---- Heatmap ----------------------------------------------------------------------------
-  // The screen's ramp: t = sqrt(value / max), over the theme's alarm-input
-  // yellow, warn orange and bad red; alpha rising with it; 0 not painted,
-  // the picture shows through the quiet parts.
-  const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec((getComputedStyle(document.documentElement).getPropertyValue(v) || '').trim()); const n = parseInt(m ? m[1] : d, 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
-  const ramp = () => [hex('--vg-color-ev-alarm-in', 'ffe14d'), hex('--vg-color-warn', 'ff9900'), hex('--vg-color-bad', 'ed4014')];
-  function heat(t, R) {
-    R = R || ramp();
-    const f = Math.max(0, Math.min(1, t)) * 2, i = Math.min(1, Math.floor(f)), k = f - i;
-    const c = R[i].map((v, j) => Math.round(v + (R[i + 1][j] - v) * k));
-    return 'rgba(' + c.join(',') + ',' + (0.35 + 0.4 * t).toFixed(2) + ')';
+  // As the screen draws it (ui_ai.c): the thermal camera's palette, deep
+  // blue (none, least) through cyan, green and yellow to orange (most);
+  // the grid blurred 1-2-1 each way, sqrt of each cell's share of the
+  // busiest, upsampled bilinearly, blended over the picture in grey. Made
+  // once when the data or the picture comes, not per frame.
+  const HEAT_PAL = [[0x0b, 0x1a, 0x5c], [0x1e, 0x50, 0xc8], [0x19, 0xb4, 0xdc], [0x3c, 0xc8, 0x5a], [0xf0, 0xe1, 0x3c], [0xff, 0x8c, 0x1e]];
+  const HEAT_ALPHA = 141 / 256;
+  function heatPal(t) {
+    const x = Math.max(0, Math.min(1, t)) * 5, i = Math.min(4, Math.floor(x)), f = x - i;
+    return HEAT_PAL[i].map((v, j) => Math.floor(v + (HEAT_PAL[i + 1][j] - v) * f));
+  }
+  function heatGrid(cells, W, H) {
+    const a = new Float32Array(W * H), t = new Float32Array(W * H);
+    for (let y = 0; y < H; ++y) for (let x = 0; x < W; ++x) {
+      const l = x ? x - 1 : x, r = x < W - 1 ? x + 1 : x;
+      a[y * W + x] = (cells[y * W + l] + 2 * cells[y * W + x] + cells[y * W + r]) / 4;
+    }
+    let mx = 0;
+    for (let y = 0; y < H; ++y) for (let x = 0; x < W; ++x) {
+      const u = y ? y - 1 : y, d = y < H - 1 ? y + 1 : y;
+      const v = (a[u * W + x] + 2 * a[y * W + x] + a[d * W + x]) / 4;
+      t[y * W + x] = v;
+      if (v > mx) mx = v;
+    }
+    for (let i = 0; i < W * H; ++i) t[i] = mx > 0 ? Math.sqrt(t[i] / mx) : 0;
+    return t;
+  }
+  function heatRender(x, w, h, d, img) {
+    if (img) x.drawImage(img, 0, 0, w, h); else { x.fillStyle = '#282828'; x.fillRect(0, 0, w, h); }
+    const id = x.getImageData(0, 0, w, h), p = id.data, colour = d && d.kept !== false;
+    const t = colour ? heatGrid(d.cells, d.w, d.h) : null, lut = [];
+    for (let i = 0; i < 256; ++i) lut.push(heatPal(i / 255));
+    for (let y = 0; y < h; ++y) {
+      let gy = (y + 0.5) * (colour ? d.h : 1) / h - 0.5;
+      const r0 = colour ? Math.max(0, Math.min(d.h - 1, Math.floor(Math.max(0, gy)))) : 0, r1 = colour ? Math.min(d.h - 1, r0 + 1) : 0;
+      if (colour) gy = Math.max(0, Math.min(d.h - 1, gy));
+      const fy = colour ? gy - r0 : 0;
+      for (let xx = 0; xx < w; ++xx) {
+        const o = (y * w + xx) * 4, grey = (p[o] * 77 + p[o + 1] * 150 + p[o + 2] * 29) >> 8;
+        if (!colour) { p[o] = p[o + 1] = p[o + 2] = grey; continue; }
+        const gx = Math.max(0, Math.min(d.w - 1, (xx + 0.5) * d.w / w - 0.5)), c0 = Math.floor(gx), c1 = Math.min(d.w - 1, c0 + 1), fx = gx - c0;
+        const top = t[r0 * d.w + c0] + (t[r0 * d.w + c1] - t[r0 * d.w + c0]) * fx, bot = t[r1 * d.w + c0] + (t[r1 * d.w + c1] - t[r1 * d.w + c0]) * fx;
+        const c = lut[Math.round((top + (bot - top) * fy) * 255) & 255];
+        for (let j = 0; j < 3; ++j) p[o + j] = Math.floor(grey * (1 - HEAT_ALPHA) + c[j] * HEAT_ALPHA);
+      }
+    }
+    x.putImageData(id, 0, 0);
   }
   const HKINDS = [['all', 'All'], ['motion', 'Motion'], ['people', 'People'], ['vehicles', 'Vehicles']];
   const HTYPES = { motion: ['motion'], people: ['human', 'face'], vehicles: ['vehicle', 'plate'], all: null };
@@ -512,14 +549,7 @@
       const lo = Math.min(a, b) / 1000, hi = Math.max(a, b) / 1000 + 86400;
       return [Math.floor(lo), Math.floor(hi), dFrom.value + ' to ' + dTo.value];
     };
-    function paint() {
-      const x = cv.getContext('2d'), W = cv.width, H = cv.height;
-      x.clearRect(0, 0, W, H);
-      if (img) x.drawImage(img, 0, 0, W, H); else { x.fillStyle = '#111'; x.fillRect(0, 0, W, H); }
-      if (!d || !d.max) return;
-      const cw = W / d.w, rh = H / d.h, R = ramp();
-      d.cells.forEach((v, i) => { if (v > 0) { x.fillStyle = heat(Math.sqrt(v / d.max), R); x.fillRect((i % d.w) * cw, Math.floor(i / d.w) * rh, cw, rh); } });
-    }
+    function paint() { heatRender(cv.getContext('2d', { willReadFrequently: true }), cv.width, cv.height, d, img); }
     async function draw() {
       custom.style.display = per.value === 'custom' ? '' : 'none';
       const sp = span();
@@ -531,10 +561,11 @@
       if (my !== gen) return;
       if (!r.ok) { note.textContent = VG.why(r); d = null; paint(); return; }
       d = r.data;
-      const bar = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.25, 0.5, 0.75, 1].map((t) => heat(t)).join(', ') + ')' } });
-      legend.append(h('span', '0'), bar, h('span', (d.max || 0) + ' s'));
-      note.textContent = (d.max ? 'Seconds something was there in each part of the picture. Click a hot spot for its events.' : 'Nothing detected in that time.') +
-        (d.kept === false ? ' No recording disk: only what the recorder holds now.' : '');
+      const bar = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => 'rgb(' + heatPal(t).join(',') + ')').join(', ') + ')' } });
+      legend.append(h('span', 'Least'), bar, h('span', d.kept === false ? '' : 'Most: ' + (d.max || 0) + ' s'));
+      note.textContent = d.kept === false ? 'The heatmap is kept with the recordings: it needs a recording disk, and there is none now.'
+        : 'Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. ' +
+          (d.max ? 'Click a hot spot to search its events.' : 'Nothing seen in that time.');
       paint();
       const q = await VG.raw('GET', '/channels/' + ch + '/snapshot.jpg');
       if (my !== gen || !q || !q.ok) return;
@@ -544,7 +575,7 @@
       im.src = u;
     }
     cv.onclick = (e) => {
-      if (!d || !d.max) return;
+      if (!d || !d.max || d.kept === false) return;
       const b = cv.getBoundingClientRect();
       const c = Math.min(d.w - 1, Math.floor((e.clientX - b.left) / b.width * d.w)), r = Math.min(d.h - 1, Math.floor((e.clientY - b.top) / b.height * d.h));
       if (!(d.cells[r * d.w + c] > 0)) return;

@@ -6525,6 +6525,15 @@ static void test_det_box_thin_grid(void)
     CHECK(g_sink_n == 1 && g_sink_type == REC_EV_MOTION && box_is(&g_sink_box, 1 / 6.0f, 1 / 6.0f, 4 / 6.0f, 2 / 6.0f),
           "a motion map: the moved blocks' bounds logged (%d)", g_sink_n);
     det_box_set_sink(NULL);
+    /* no recording disk: nothing gathered, not even in RAM */
+    activity_force(NULL);
+    activity_reset();
+    activity_box(3, DET_GRID_PEOPLE, &q1, t0 + 7);
+    CHECK(activity_sum(4, t0 - 600, t0 + 3000, g3) < 0 && g3[DET_GRID_PEOPLE][0] == 0,
+          "no recording disk: no grid, none held");
+    activity_force(root);
+    activity_sum(4, t0 - 600, t0 + 3000, g3);
+    CHECK(g3[DET_GRID_PEOPLE][0] == 0, "and nothing gathered meanwhile");
     activity_force(NULL);
     activity_reset();
     fs_rm_rf(root);

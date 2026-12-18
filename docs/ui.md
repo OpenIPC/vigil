@@ -1540,21 +1540,28 @@ larger, as above.
 ![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
 ![AI, Licence plates: the car and its plate, larger, the plate's box drawn](../tests/ui/ai_view_plate.png)
 
-**Heatmap.** Where in a camera's picture things happened: a camera, a
-**Period** (today, yesterday, the last 7 days, or Custom: the first and
-the last day on a calendar) and a **Kind** (Motion, People, Vehicles, All),
-its activity grid ([recording.md](recording.md#activity-grids): 32 x 18
-cells, each the seconds something of that kind was there) painted over
-its picture, transparent where nothing was, yellow to red as it grows (by
-the square root of the cell over the busiest, so a quiet path still
-shows), and a legend: the ramp from 0 to the busiest cell's seconds. A
-click on a cell with something in it opens Event search for that camera,
-the period, the kind's events (people: persons and faces; vehicles:
-vehicles and plates) and the 3 x 3 cells around it as the area, searched
-at once. Without a recording disk only what the recorder holds (the
-counts not written yet) is shown, and the page says so.
+**Heatmap.** Where in a camera's picture things happened, as a thermal
+camera shows heat: a camera, a **Period** (today, yesterday, the last 7
+days, or Custom: the first and the last day on a calendar) and a **Kind**
+(Motion, People, Vehicles, All), its activity grid
+([recording.md](recording.md#activity-grids): 32 x 18 cells, each the
+seconds something of that kind was there) over its picture in grey: the
+whole picture coloured from deep blue (nothing, or the least) through
+cyan, green and yellow to orange (the most), the grid blurred and
+upsampled smoothly so it reads as gradients, not blocks, by the square
+root of each part's share of the busiest so light activity still shows
+as a cooler colour. Made once when the camera, the period, the kind or
+the picture changes (`heat_render`), not on each frame; the web draws it
+the same way. The legend is the same ramp, Least to Most with the
+busiest part's seconds. A click on a part with something in it opens
+Event search for that camera, the period, the kind's events (people:
+persons and faces; vehicles: vehicles and plates) and the 3 x 3 cells
+around it as the area, searched at once. The heatmap is kept with the
+recordings: without a recording disk nothing is gathered, and the page
+shows the picture in grey and says it needs one.
 
-![AI, Heatmap: CAM1's day](../tests/ui/ai_heatmap.png)
+![AI, Heatmap: CAM1's day, a doorway and the path from it](../tests/ui/ai_heatmap.png)
+![AI, Heatmap without a recording disk](../tests/ui/ai_heatmap_nodisk.png)
 
 **Activity.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),

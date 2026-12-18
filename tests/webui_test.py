@@ -1010,7 +1010,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Heatmap: a box seen by CAM1 (the API's area answers), painted; its
         # hot spot's click is Event search there
         c.js("location.hash = '#/settings/ai/heatmap'")
-        check(c.wait("/Seconds something was there|Nothing detected in that time/.test(document.querySelector('.pane').textContent) &&"
+        check(c.wait("/Seconds something was there|needs a recording disk/.test(document.querySelector('.pane').textContent) &&"
                      " !!document.querySelector('.pane canvas.ai-heat') && !!document.querySelector('.ai-legend .ai-ramp')", 15),
               "browser: AI > Heatmap, the picture and its legend")
         hm = c.js("VG.api('GET', '/ai/heatmap?camera=1&from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000) + '&kind=all')"
@@ -1023,8 +1023,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { const s = [...document.querySelectorAll('.pane select')];"
              " s[s.length - 1].value = 'people'; s[s.length - 1].dispatchEvent(new Event('change')); })()")
         check(c.wait("/40 s/.test(document.querySelector('.ai-legend').textContent) && (() => { const cv = document.querySelector('canvas.ai-heat');"
-                     " const p = cv.getContext('2d').getImageData(16.5 * cv.width / 32, 9.5 * cv.height / 18, 1, 1).data; return p[0] > 200 && p[2] < 120; })()", 10),
-              "browser: the hot cell painted warm, the legend to 40 s")
+                     " const x = cv.getContext('2d'), p = x.getImageData(16.5 * cv.width / 32, 9.5 * cv.height / 18, 1, 1).data,"
+                     " q = x.getImageData(1.5 * cv.width / 32, 16.5 * cv.height / 18, 1, 1).data; return p[0] > p[2] + 60 && q[2] > q[0] + 30; })()", 10),
+              "browser: thermal: the hot cell orange, a quiet corner blue, the legend to 40 s")
         c.js("(() => { const cv = document.querySelector('canvas.ai-heat'); const b = cv.getBoundingClientRect();"
              " cv.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.left + b.width * 16.5 / 32, clientY: b.top + b.height * 9.5 / 18 })); })()")
         check(c.wait("location.hash === '#/settings/ai/events' && /Area set/.test(document.querySelector('.pane').textContent) &&"
