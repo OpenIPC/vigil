@@ -1350,6 +1350,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('#nav a')].find(a => a.getAttribute('href') === '#/menu').click()")
         c.wait("!!document.querySelector('.menu .card')", 5)
         time.sleep(0.5)
+        cards = c.js("JSON.stringify([...document.querySelectorAll('.menu .card .tx')].map(x => [x.firstChild.textContent, x.lastChild.textContent]))")
+        check(json.loads(cards or "[]") == [["PLAYBACK", "View, search and play recorded video."],
+                                            ["AI", "View, search and play back smart events."],
+                                            ["EVENTS", "Live alarms, camera, recorder and system events."],
+                                            ["OPERATION", "System information; update, configuration import and export."],
+                                            ["BACKUP", "Search and back up video files."],
+                                            ["DISPLAY", "Display settings and OSD."]],
+              "browser: the menu's cards, titles and texts as the screen's (%s)" % cards)
         top = c.js("JSON.stringify([Math.round(document.querySelector('.menu .card').getBoundingClientRect().top),"
                    " document.getElementById('main').scrollTop, window.scrollY,"
                    " Math.round(document.getElementById('main').getBoundingClientRect().top)])")

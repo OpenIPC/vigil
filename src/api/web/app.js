@@ -526,11 +526,11 @@
   // settings screens, each a link.
   const CARDS = [
     ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
-    ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
-    ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['ai', 'AI', 'View, search and play back smart events.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
+    ['alarm', 'EVENTS', 'Live alarms, camera, recorder and system events.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
     ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
     ['backup', 'BACKUP', 'Search and back up video files.', '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
-    ['display', 'DISPLAY', 'Output resolution and display settings.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
+    ['display', 'DISPLAY', 'Display settings and OSD.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
   ];
   const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
     ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];

@@ -46,13 +46,13 @@ typedef struct {
 static const card_t k_cards[] = {
     { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", NULL,
       FN_PLAYBACK },
-    { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "Motion and smart detection: what the cameras see.", NULL, FN_AI },
-    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "EVENTS", "Live alarms, and what camera, recorder and system events do.", NULL,
+    { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "View, search and play back smart events.", NULL, FN_AI },
+    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "EVENTS", "Live alarms, camera, recorder and system events.", NULL,
       FN_ALARM },
     { &ui_icon_operation, VG_COLOR_ICON_OPERATION, "OPERATION",
       "System information; update, configuration import and export.", NULL, FN_OPERATION },
     { &ui_icon_backup, VG_COLOR_ICON_BACKUP, "BACKUP", "Search and back up video files.", NULL, FN_BACKUP },
-    { &ui_icon_display, VG_COLOR_ICON_DISPLAY, "DISPLAY", "Output resolution and display settings.", NULL,
+    { &ui_icon_display, VG_COLOR_ICON_DISPLAY, "DISPLAY", "Display settings and OSD.", NULL,
       FN_DISPLAY },
 };
 
