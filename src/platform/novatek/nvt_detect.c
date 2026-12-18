@@ -628,6 +628,8 @@ static void *dec_thread(void *arg)
 
 /* ---- hal_detect.h ---- */
 
+static void mem_now(hal_det_caps_t *out);
+
 void hal_det_caps(hal_det_caps_t *out)
 {
     if (!out) return;
@@ -669,6 +671,7 @@ void hal_det_caps(hal_det_caps_t *out)
     snprintf(out->why_embed, sizeof out->why_embed, "No face embedding model on this recorder yet");
     /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
     out->motion_map = access("/dev/dei_motion", F_OK) == 0;
+    mem_now(out);
 }
 
 static void det_teardown(int ch)
@@ -1924,6 +1927,21 @@ void nvt_det_shutdown(void)
         g_m.loaded = 0;
     }
     pthread_mutex_unlock(&g_look_lock);
+}
+
+/* What the analytics hold of their room now (hal_det_caps_t.mem_*). */
+static void mem_now(hal_det_caps_t *out)
+{
+    out->mem_kb = __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_dlock);
+    unsigned long long chans = g_chan_used > g_pd.budget ? g_chan_used - g_pd.budget : 0, key = g_pd.budget;
+    pthread_mutex_unlock(&g_dlock);
+    unsigned long long det = (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
+                             g_dm_dst_bytes + chans;
+    out->mem_used_kb[HAL_DET_MEM_DETECT] = (unsigned)(det >> 10);
+    out->mem_used_kb[HAL_DET_MEM_PLATE] = lpr_room() ? LPR_SHARED_KB + (unsigned)(key >> 10) : 0;
+    out->mem_used_kb[HAL_DET_MEM_FACE] = nvt_face_usable() ? nvt_face_reserve_kb() : 0;
+    out->mem_used_kb[HAL_DET_MEM_EMBED] = nvt_face_embed_kb();
 }
 
 /* Faces' likeness: OpenCV's SFace compiles for this engine (nvtnpu-models,

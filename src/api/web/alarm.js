@@ -303,13 +303,20 @@
       pane.appendChild(foot);
       // the engine: its use now (the bar), where the settings put it (the mark)
       let barFill = null, barMark = null, barText = null, nowCell = null, timer = 0;
+      // and the analytics' video memory (an NVR's Mode): a segment per part
+      const MEM_PARTS = [['detection', '#4caf50'], ['plates', '#ffc107'], ['faces', '#00bcd4'], ['face_search', '#9c27b0']];
+      let memBox = null, memSegs = [], memText = null;
       if (rec) {
         barFill = h('div', { style: { height: '100%', width: '0', borderRadius: '4px' } });
         barMark = h('div', { style: { position: 'absolute', top: '0', height: '100%', width: '2px', background: 'var(--vg-color-text)' } });
         barText = h('p');
+        memSegs = MEM_PARTS.map(([, c]) => h('div', { style: { height: '100%', width: '0', background: c } }));
+        memText = h('p');
+        memBox = h('div.mem.hidden', h('div', { style: { display: 'flex', height: '14px', borderRadius: '4px',
+          background: 'var(--vg-color-panel2)', overflow: 'hidden' } }, memSegs), memText);
         pane.appendChild(h('div.card', h('div', { style: { position: 'relative', height: '14px', borderRadius: '4px',
           background: 'var(--vg-color-panel2)', overflow: 'hidden' } },
-          barFill, barMark), barText));
+          barFill, barMark), barText, memBox));
       }
       pane.appendChild(notes);
       if (rec) {
@@ -488,6 +495,14 @@
           ? 'Engine: ' + st.actual_pct + ' % used now. The settings ask for up to ' + st.planned_pct + ' %: each camera gets its share, fewer looks than set.'
           : 'Engine: ' + st.actual_pct + ' % used now; the settings ask for up to ' + st.planned_pct + ' % (less while nothing moves). Room left: ' +
             st.room_normal + ' more camera' + (st.room_normal === 1 ? '' : 's') + ' at Normal.';
+        const mm = st.memory;
+        memBox.classList.toggle('hidden', !mm);
+        if (mm) {
+          let sum = 0;
+          MEM_PARTS.forEach(([k], i) => { const u = Math.min(mm[k] || 0, Math.max(0, mm.total_mb - sum)); sum += u; memSegs[i].style.width = (100 * u / mm.total_mb) + '%'; });
+          memText.textContent = 'Video memory for the analytics: ' + sum + ' MB of ' + mm.total_mb + ' MB held now (detection ' + mm.detection +
+            ', plates ' + mm.plates + ', faces ' + mm.faces + ', face search ' + mm.face_search + ' MB). Operation > Mode trades channels and picture size for more.';
+        }
         // what the camera picked gets now, by the settings saved (what runs)
         if (!nowCell) return;
         const was = JSON.parse(rdStored);

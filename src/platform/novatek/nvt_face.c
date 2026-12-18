@@ -82,6 +82,8 @@ unsigned nvt_face_reserve_kb(void) { return FACE_RESERVE_KB; }
 
 unsigned nvt_face_embed_us(void) { return EMBED_US_DEFAULT; }
 
+unsigned nvt_face_embed_kb(void) { return 0; }
+
 static long long now_us(void);
 static void levels(yunet_level_t lv[3]);
 
