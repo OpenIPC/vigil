@@ -19,6 +19,9 @@ int      nvt_face_usable(void);
 /* A look's face stage, on average over the looks it ran in (us), until
  * measured an estimate. */
 unsigned nvt_face_stage_us(void);
+/* Face search's network (sface-112) a face, on average, until measured
+ * an estimate (us). */
+unsigned nvt_face_embed_us(void);
 /* HDAL memory it needs past the detector's (KiB). */
 unsigned nvt_face_reserve_kb(void);
 

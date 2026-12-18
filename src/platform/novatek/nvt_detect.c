@@ -71,9 +71,9 @@
 #define LOOK_US_DEFAULT 15300u                  /* until measured: NT98332, nvtnpu-models yolov8n */
 #define PLATE_US_DEFAULT 30000u                 /* a look's plate stage until measured: the spotter, and the
                                                  * STN and recognizer once or twice (NT98566: 6 + 0.1 + 10.6 ms) */
-#define LPR_RESERVE_KB  (40u * 1024u)           /* detection's ask grows by it: the plate networks and the
-                                                 * vehicle's picture (LPR_SHARED_KB), and the keyframes'
-                                                 * decoder (LPR_KEY_KB), whatever the cameras */
+/* Detection's ask grows by the plates' whatever the cameras: the plate
+ * networks and the vehicle's picture (LPR_SHARED_KB), and the keyframes'
+ * decoder (key_kb: at the Mode's largest picture, else LPR_KEY_KB). */
 #define LPR_KEY_KB      (24u * 1024u)           /* the keyframes' decoder at 4096x2176: one picture (14.7 MiB,
                                                  * 13.7 measured at 3840x2176) and a bitstream block of up
                                                  * to 8 MiB */
@@ -198,6 +198,8 @@ static int lpr_possible(void)
     return __atomic_load_n(&g_lpr_found, __ATOMIC_RELAXED);
 }
 
+static unsigned key_kb(void);
+
 unsigned nvt_det_reserve_kb(void)
 {
     /* the arena (7.8 MB), the scaled picture, and per channel looked at a
@@ -205,7 +207,7 @@ unsigned nvt_det_reserve_kb(void)
      * and the plates' (asked before the disks are mounted, so whenever
      * detection can be: the plate set may be on the recording disk or a
      * share, models.h) */
-    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() + LPR_RESERVE_KB : 0;
+    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() + LPR_SHARED_KB + key_kb() : 0;
 }
 
 /* Plates have their room: the detector's least (its shared part and a
@@ -216,7 +218,7 @@ unsigned nvt_det_reserve_kb(void)
  * as it opens). */
 static int lpr_room(void)
 {
-    return __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= DET_MIN_KB + LPR_RESERVE_KB;
+    return __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= DET_MIN_KB + LPR_SHARED_KB + key_kb();
 }
 
 /* Plates can be offered (hal_det_caps): detection can, the plate model is
@@ -235,6 +237,62 @@ static int lpr_usable_now(void)
  * memory beside its analog inputs' pools): the shared part and one
  * channel of a 1080p stream. */
 unsigned nvt_det_min_kb(void) { return det_possible() ? DET_MIN_KB : 0; }
+
+/* The Mode's largest main stream decoded (nvt_det_set_max: 0 x 0, none
+ * chosen): the plates' keyframe decoder is held back at its size, and a
+ * keyframe larger is not read (its camera's full screen shows the
+ * sub-stream too). */
+static unsigned g_max_w, g_max_h;
+
+void nvt_det_set_max(unsigned w, unsigned h)
+{
+    g_max_w = w;
+    g_max_h = h;
+}
+
+static UINT32 pic_bytes(vg_codec_t c, unsigned w, unsigned h);
+
+unsigned nvt_det_key_kb(unsigned w, unsigned h)
+{
+    /* one picture and a main stream's bitstream block */
+    return (unsigned)(((unsigned long long)pic_bytes(VG_CODEC_H265, w, h) + BS_MAIN + 1023) >> 10);
+}
+
+/* The keyframes' decoder held back: at the Mode's largest picture, else
+ * the most it takes (LPR_KEY_KB). */
+static unsigned key_kb(void) { return g_max_w && g_max_h ? nvt_det_key_kb(g_max_w, g_max_h) : LPR_KEY_KB; }
+
+static unsigned long long chan_bytes(vg_codec_t c, unsigned w, unsigned h);
+
+unsigned nvt_det_chan_kb(unsigned w, unsigned h)
+{
+    return (unsigned)((chan_bytes(VG_CODEC_H265, w, h) + 1023) >> 10);
+}
+
+void nvt_det_budget(hal_mem_budget_t *b)
+{
+    b->analytics = access("/dev/nvt_ai_module0", R_OK | W_OK) == 0;
+    /* the scaled picture and the motion measure's destination */
+    b->det_kb = (ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) >> 10) + 240;
+    /* the vehicle's 832x512 picture beside the plate networks (LPR_SHARED_KB's rest) */
+    b->plate_kb = (ALIGN_CEIL(832 * 512 * 3 / 2, 4096) >> 10) + 1024;
+    /* FACE_RESERVE_KB less YuNet's arena: the crops and the list */
+    b->face_kb = nvt_face_reserve_kb() > 1024 ? nvt_face_reserve_kb() - 1024 : 0;
+    /* the aligned 112x112 face and SFace's list */
+    b->embed_kb = 64;
+    /* nvtnpu-models' networks: yolov8n, lpr-world-v2 (spotter, STN,
+     * recognizer), yunet-160x160, sface-112; their headers say their own
+     * once the files are there */
+    b->det_arena_kb = 7576;
+    b->plate_arena_kb = 13100;
+    b->face_arena_kb = 1007;
+    b->embed_arena_kb = 22701;
+    b->det_us = LOOK_US_DEFAULT;
+    b->plate_us = PLATE_US_DEFAULT;
+    b->face_us = nvt_face_stage_us();
+    b->embed_us = nvt_face_embed_us();
+    b->npu_us = 1000000;
+}
 
 static UINT32 dec_sign(vg_codec_t c);
 
@@ -600,7 +658,7 @@ void hal_det_caps(hal_det_caps_t *out)
         /* too little room: whether a set is there does not matter, and is
          * not looked for (lpr_possible walks the directories) */
         models_plate_why(set, room ? found : 1, room, __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED),
-                         DET_MIN_KB + LPR_RESERVE_KB, failed, out->why_plate, sizeof out->why_plate);
+                         DET_MIN_KB + LPR_SHARED_KB + key_kb(), failed, out->why_plate, sizeof out->why_plate);
     }
     out->budget_us = 1000000;
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
@@ -1268,7 +1326,7 @@ static struct {
 static unsigned long long pd_held_back(void)
 {
     if (!lpr_room()) return 0;
-    const unsigned long long all = (unsigned long long)LPR_KEY_KB << 10;
+    const unsigned long long all = (unsigned long long)key_kb() << 10;
     for (int ch = 0; ch < DET_CH; ++ch)
         if (g_d[ch].pf_w) return g_pd.open ? (g_pd.budget < all ? all - g_pd.budget : 0) : all;
     return 0;
@@ -1444,6 +1502,14 @@ int hal_det_plate(int ch, vg_codec_t codec, const vg_stream_info_t *si, const vg
         (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) || !si->width || !si->height || si->width > DEC_MAX_W ||
         si->height > DEC_MAX_H || !g_m.loaded || !lpr_usable_now())
         return -1;
+    /* over the Mode's largest picture: no room was set aside for it */
+    if (g_max_w && g_max_h && (unsigned long long)si->width * si->height > (unsigned long long)g_max_w * g_max_h) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "novatek: CH%d plates: a %ux%u keyframe is over the mode's %ux%u: not read\n", ch + 1,
+                    si->width, si->height, g_max_w, g_max_h);
+        return -1;
+    }
     /* a channel's reads are its looks': none for one not looked at (its
      * reader would outlive the channel, det_teardown being its end) */
     pthread_mutex_lock(&g_dlock);

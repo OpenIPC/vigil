@@ -201,6 +201,7 @@ struct channel {
      * (hal_caps: dec_max_w x dec_max_h): its tile shows the sub-stream
      * enlarged, never nothing. Set with main_info, read by view_for. */
     atomic_int      main_big;
+    atomic_int      main_capped;    /* ... over the Mode's largest picture (channels_set_dec_cap) */
     /* The camera's shape from the main stream (aspect_of_stream: w << 32
      * | h, 0 unknown), at its keyframes (on_au, decoded here or not), for
      * channels_status without a lock. */
@@ -395,6 +396,7 @@ void channels_status(int idx, channel_status_t *st)
         st->events = cam_events_held(idx, time(NULL));
         st->decoding = holder != VIEW_NONE;
         st->no_decoder = !st->decoding && view != VIEW_NONE && atomic_load(&c->dec_told);
+        st->main_capped = atomic_load(&c->main_capped);
         st->codec = v->codec ? v->codec : c->s[S_MAIN].codec;
         st->width = v->width;
         st->height = v->height;
@@ -647,6 +649,10 @@ static int dec_replay(channel_t *c, sess_t *s)
  * tile, the main stream's GOP was not kept). */
 static void view_set(channel_t *c, int i);
 
+/* The Mode's largest picture (channels_set_dec_cap): pixels, 0 none. */
+static uint64_t g_cap_px;
+static unsigned g_cap_w, g_cap_h;
+
 static void dec_feed(sess_t *s, const vg_au_t *au)
 {
     channel_t *c = s->c;
@@ -661,8 +667,16 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
         const hal_caps_t *hc = hal_caps();
         int big = hc->dec_max_w && hc->dec_max_h &&
                   (s->norm.info.width > hc->dec_max_w || s->norm.info.height > hc->dec_max_h);
+        /* over the Mode's largest picture: no decoder memory was laid out for it */
+        int capped = !big && g_cap_px && (uint64_t)s->norm.info.width * s->norm.info.height > g_cap_px;
+        atomic_store(&c->main_capped, capped);
+        big |= capped;
         if (atomic_exchange(&c->main_big, big) != big) {
-            if (big)
+            if (big && capped)
+                vg_log("CAM%d: its main stream (%ux%u) is over the mode's largest picture (%ux%u): %s", c->idx + 1,
+                       s->norm.info.width, s->norm.info.height, g_cap_w, g_cap_h,
+                       c->has_sub ? "the sub-stream shown at every size" : "no picture");
+            else if (big)
                 vg_log("CAM%d: its main stream (%ux%u) is over the decoder's %ux%u: %s", c->idx + 1,
                        s->norm.info.width, s->norm.info.height, hc->dec_max_w, hc->dec_max_h,
                        c->has_sub ? "the sub-stream shown at every size" : "no picture");
@@ -1484,6 +1498,13 @@ static void sess_reap(channel_t *c, int id)
 /* The session whose picture tile i wants: the sub-stream in a tile of a
  * quarter of the screen or less, if the camera has one; the main stream
  * in a larger one; none off screen where decoders are scarce. */
+void channels_set_dec_cap(unsigned w, unsigned h)
+{
+    g_cap_w = w;
+    g_cap_h = h;
+    g_cap_px = (uint64_t)w * h;
+}
+
 static int view_for(const channel_t *c, int i)
 {
     if (!g_can_decode || c->self_displayed) return VIEW_NONE;

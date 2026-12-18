@@ -412,6 +412,7 @@ int hal_signal_set(int in, int sig)
 
 /* The mode does not change what this platform does. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
+const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }

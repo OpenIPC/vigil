@@ -43,6 +43,16 @@ void     nvt_tv_shutdown(void);
 /* pools_init: the room set aside, KiB (detection is offered from
  * nvt_det_min_kb; its channels are opened while they fit in it). */
 void nvt_det_reserved(unsigned kb);
+/* The Mode's figures for detection (hal_mem_budget_t: its memory beside
+ * the networks, their defaults, looks' times), and per size what a
+ * channel analysed and the plates' keyframe decoder take (KiB). */
+#include "hal_mode.h"
+void     nvt_det_budget(hal_mem_budget_t *b);
+unsigned nvt_det_chan_kb(unsigned w, unsigned h);
+unsigned nvt_det_key_kb(unsigned w, unsigned h);
+/* The Mode's largest main stream decoded (0 x 0: none chosen), before
+ * pools_init asks nvt_det_reserve_kb. */
+void     nvt_det_set_max(unsigned w, unsigned h);
 /* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */
 void nvt_det_shutdown(void);
 void nvt_stale_sweep(void);

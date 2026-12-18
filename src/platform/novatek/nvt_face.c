@@ -47,6 +47,7 @@
 #define FACE_NMS        0.3f                    /* the reference's (yunet_eval.py) */
 #define FACE_US_DEFAULT 3600u                   /* a stage until measured: two persons, NUE2 and the CNN each */
 #define FACE_TAIL       512u                    /* the NUE2 list, past the arena */
+#define EMBED_US_DEFAULT 20000u                 /* sface-112 a face until measured: nvtc's MACs against yolov8n's */
 #define FACE_RESERVE_KB 2048u                   /* the arena (1.0 MB), the list, the crop */
 
 /* ---- the face model in vigil ---- */
@@ -78,6 +79,8 @@ unsigned nvt_face_stage_us(void)
 }
 
 unsigned nvt_face_reserve_kb(void) { return FACE_RESERVE_KB; }
+
+unsigned nvt_face_embed_us(void) { return EMBED_US_DEFAULT; }
 
 static long long now_us(void);
 static void levels(yunet_level_t lv[3]);
