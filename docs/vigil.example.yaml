@@ -38,6 +38,19 @@ mode:
   # the same split, even if it did not take effect. false: only applying a
   # mode (Operation > Mode) sets it. Default true.
   auto_split: true
+  # Largest picture decoded: An NVR's: the largest camera picture the recorder
+  # decodes for the screen (2mp, 4mp, 8mp, 12mp). The video memory not given
+  # to decoders goes to the recorder's analytics (Operation > Mode). A camera
+  # whose main stream is larger still records it; its full screen and playback
+  # show its sub-stream. "": none chosen, the platform's own layout. Applied
+  # by a reboot. One of: "", 2mp, 4mp, 8mp, 12mp. Default "".
+  max_res: ""
+  # Local display: What the HDMI output shows. live: the cameras and the
+  # menus; menus: the menus only, no camera decoded for the screen (the web
+  # and the app still show them); none: nothing, and no zero channel. What is
+  # not decoded for the screen goes to the recorder's analytics. Applied by a
+  # reboot. One of: live, menus, none. Default live.
+  display: live
 
 # Cameras: In tile order: the first is CAM1. One per channel at most. Each
 # one:

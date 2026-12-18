@@ -114,6 +114,7 @@ typedef struct {
     struct {
         int      state;                 /* UI_PLAY_T_* */
         int      sub;                   /* its pictures are the sub-stream's (Auto: the last shown) */
+        int      capped;                /* its main stream is over the Mode's largest picture: the sub-stream */
         char     codec[8];
         unsigned width, height;
         char     acodec[8];             /* its recorded sound ("G.711A", "AAC", ...), "" none */

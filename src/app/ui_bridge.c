@@ -30,6 +30,7 @@
 #include "channel.h"
 #include "config.h"
 #include "config_mode.h"
+#include "nvr_budget.h"
 #include "discovery.h"
 #include "events.h"
 #include "frontend.h"
@@ -142,6 +143,7 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->main_codec, sizeof st->main_codec, "%s", cs.streams[0].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[0].codec));
     snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
+    st->main_capped = cs.main_capped;
     st->signal = cs.signal;
     snprintf(st->sig_label, sizeof st->sig_label, "%s", cs.signal_label);
     st->sig_seq = cs.signal_seq;
@@ -1117,6 +1119,21 @@ int ui_bridge_init(ui_model_t *m)
     if (m->channels > UI_MAX_CHANNELS) m->channels = UI_MAX_CHANNELS;
     m->fixed_tiles = c->fixed_tiles;
     m->max_in_kbps = c->max_in_kbps;
+    /* the Mode's trade as this start laid it out (an NVR's) */
+    {
+        vigil_config_t *cfg = malloc(sizeof *cfg);
+        if (cfg) {
+            config_get(cfg);
+            nvr_res_t r = nvr_res_parse(cfg->mode.max_res);
+            if (r != NVR_RES_NONE && !c->capture) {
+                snprintf(m->max_res, sizeof m->max_res, "%s", nvr_res_name(r));
+                m->max_res_w = nvr_res_w(r);
+                m->max_res_h = nvr_res_h(r);
+                m->menus_only = !strcmp(cfg->mode.display, "menus") && !c->decoder;
+            }
+            free(cfg);
+        }
+    }
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;

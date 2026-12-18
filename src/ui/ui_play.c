@@ -1459,6 +1459,14 @@ static void poll_cb(lv_timer_t *t)
     for (int i = 0; i < g->n && i < g->st.n; ++i) {
         const char *w = state_word(g->st.t[i].state);
         if (g->st.at_end && g->st.t[i].state == UI_PLAY_T_NONE) w = "End of the recordings";
+        /* over the Mode's largest picture: its sub-stream, or nothing where that was not recorded */
+        char cw[80];
+        if (g->st.t[i].capped && ui_model()->max_res[0]) {
+            snprintf(cw, sizeof cw, g->st.t[i].state == UI_PLAY_T_NONE ? "%s mode: its sub-stream, not recorded here"
+                                                                       : "%s mode: its sub-stream",
+                     ui_model()->max_res);
+            w = g->st.t[i].state == UI_PLAY_T_SHOWING || g->st.t[i].state == UI_PLAY_T_NONE ? cw : w;
+        }
         ui_outlined_set_text(g->tile_state[i], w);
         if (w[0]) lv_obj_remove_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(g->tile_state[i], LV_OBJ_FLAG_HIDDEN);

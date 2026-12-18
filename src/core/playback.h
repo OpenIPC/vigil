@@ -95,6 +95,11 @@ typedef struct {
  * again for the other's format). */
 #define PLAY_AUTO REC_AUTO
 
+/* The Mode's largest picture decoded (an NVR's, nvr_budget.h): a track of
+ * a main stream with more pixels than w x h reads its sub-stream instead,
+ * where it was recorded (status: capped); 0 x 0 none. Before play_start. */
+void play_set_cap(unsigned w, unsigned h);
+
 typedef struct {
     int cam;                            /* 1-based, as the pool's */
     int stream;                         /* 0 main, 1 sub, PLAY_AUTO */
@@ -123,6 +128,7 @@ typedef struct {
     struct {
         play_track_t  tr;
         int           sub;              /* its pictures are the sub-stream's (Auto: the last one sent) */
+        int           capped;           /* its main stream is over the Mode's largest picture (play_set_cap) */
         play_tstate_t state;
         vg_codec_t    codec;
         unsigned      width, height;

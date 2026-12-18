@@ -60,6 +60,7 @@
 #include "cJSON.h"
 #include "mem_budget.h"
 #include "nvr_budget.h"
+#include "playback.h"
 #include "netip_srv.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -1072,6 +1073,7 @@ static void tell_mode(const vigil_config_t *c)
     }
     g_display = m.max_w ? m.display : HAL_DISP_LIVE;
     channels_set_dec_cap(m.max_w, m.max_h);
+    play_set_cap(m.max_w, m.max_h);
     hal_zero_cfg_t zc;
     zs_state_t zst;
     char zwhy[128];
