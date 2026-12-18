@@ -21,6 +21,8 @@ void ui_mode_bridge_init(ui_model_t *m);
 int  ui_mode_channels(void);
 const hal_mode_budget_t *ui_mode_budget(void);
 void ui_mode_bridge_budget(const hal_mode_budget_t *b);
+/* The NVR trade's figures the tests give (NULL: the platform's, hal_mem_budget). */
+void ui_mode_bridge_mem(const hal_mem_budget_t *b);
 
 /* The Backup page's part (ui_bak.c). */
 const ui_vbackup_t *ui_vbackup_model(void);

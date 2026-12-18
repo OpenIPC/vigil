@@ -218,8 +218,13 @@ static int nvr_check(const hal_mem_budget_t *mb, const chmode_row_t *row, const 
                            "are an NVR's");
         return -1;
     }
-    if (!mb) return 0;
-    if (res != NVR_RES_NONE) {
+    /* no size chosen: the platform's own layout, nothing traded */
+    if (res == NVR_RES_NONE && disp != HAL_DISP_LIVE) {
+        snprintf(err, cap, "the local display is chosen with the largest picture decoded (2mp, 4mp, 8mp, 12mp)");
+        return -1;
+    }
+    if (!mb || res == NVR_RES_NONE) return 0;
+    {
         nvr_res_t cls[NVR_RES_N];
         int n = nvr_classes(mb, cls, NVR_RES_N), ok = 0;
         for (int i = 0; i < n; ++i) ok |= cls[i] == res;

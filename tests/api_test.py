@@ -516,7 +516,10 @@ def main():
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log_path = os.path.join(tmp, "vigild.log")
     log = open(log_path, "w")
-    vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "90"], stdout=log, stderr=subprocess.STDOUT)
+    # an NVR whose decoders and analytics share 300 MB of video memory
+    # (hal_generic.c: an NT98332's decoder figures)
+    vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "90"], stdout=log, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, VIGIL_NVR_BUDGET="300"))
     ws = None
     try:
         ok = wait_for(lambda: "api: listening" in open(log_path).read(), 10)
@@ -1216,6 +1219,35 @@ def main():
         check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip", "25xip", "32xip", "36xip"] and
               md["current"]["id"] == "36xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
               "mode: a generic NVR's channel counts, 36 in force, none chosen (%s %s)" % (st, ids))
+        # its trade: the picture sizes, the displays, a row per channel count with the analytics
+        nv = md.get("nvr", {}) if st == 200 else {}
+        rows = {r["channels"]: r for r in nv.get("rows", [])}
+        check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "8mp", "12mp"] and
+              [x["key"] for x in nv.get("displays", [])] == ["live", "menus", "none"] and
+              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "",
+              "mode: an NVR's trade, 4/9/16/32/36 channels, at 12MP none chosen (%s)" % nv)
+        check(rows.get(36, {}).get("fits") is False and "decoders need" in rows.get(36, {}).get("why", ""),
+              "36 channels at 12MP in 300 MB: the decoders do not fit (%s)" % rows.get(36))
+        st, _, md2 = api.json("GET", "/api/v1/system/mode?max_res=2mp&display=menus")
+        r2 = {r["channels"]: r for r in md2.get("nvr", {}).get("rows", [])} if st == 200 else {}
+        check(st == 200 and r2.get(36, {}).get("fits") and r2[36]["kinds"]["face_search"]["fits"] and
+              r2[36]["analytics_mb"] > 200, "2MP, menus only: 36 channels and every kind fit (%s)" % r2.get(36))
+        st, _, md3 = api.json("GET", "/api/v1/system/mode?max_res=8mp&display=live")
+        r3 = {r["channels"]: r for r in md3.get("nvr", {}).get("rows", [])} if st == 200 else {}
+        k16 = r3.get(16, {}).get("kinds", {})
+        check(r3.get(16, {}).get("fits") and k16.get("detection", {}).get("fits") and not k16.get("plates", {}).get("fits")
+              and "MB of video memory" in k16.get("plates", {}).get("why", ""),
+              "8MP live, 16 channels: detection fits, plates greyed with what they need (%s)" % k16)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "5mp", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "max_res", "max_res 5mp: refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "display": "tv", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "display", "display tv: refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "36xip", "max_res": "12mp", "dry_run": True})
+        check(st == 400 and "decoders need" in json.dumps(err), "36 x 12MP dry run: refused, the decoders' (%s)" % err)
+        st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "16xip", "max_res": "4mp", "display": "menus",
+                                                             "dry_run": True})
+        check(st == 200 and dry["mode"]["max_res"] == "4mp" and dry["mode"]["display"] == "menus" and
+              dry["analytics_mb"] > dry["decoders_mb"], "16 x 4MP, menus: its split (%s)" % dry)
         rid = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "rec_id"]
         check(rid and rid[0].get("internal") is True, "schema: cameras[].rec_id is vigild's own")
         st, _, err = api.json("PUT", "/api/v1/config/mode", {"analog": 0, "analog_format": "", "ip": 4, "ip_format": ""})
@@ -1245,6 +1277,15 @@ def main():
         st, _, md = api.json("GET", "/api/v1/system/mode")
         check(md["current"]["id"] == "4xip" and md["current"]["chosen"] is True and
               [m["id"] for m in md["modes"] if m["current"]] == ["4xip"], "in force: 4 channels, chosen")
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "8mp", "display": "menus"})
+        st2, _, cm = api.json("GET", "/api/v1/config/mode")
+        check(st == 200 and cm["max_res"] == "8mp" and cm["display"] == "menus" and cm["ip"] == 4,
+              "applied with its trade: saved (%s %s)" % (st, cm))
+        st, _, md = api.json("GET", "/api/v1/system/mode")
+        check(md["nvr"]["max_res"] == "8mp" and md["nvr"]["display"] == "menus" and
+              [r["channels"] for r in md["nvr"]["rows"] if r["current"]] == [4], "in force: 4 at 8MP, menus only")
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "", "display": "live"})
+        check(st == 200 and api.json("GET", "/api/v1/config/mode")[2]["max_res"] == "", "back to none chosen")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "rtsp", "host": "127.0.0.1", "port": 9,
                                                                "path": "/x", "enabled": False}])
         st2, _, status = api.json("GET", "/api/v1/status")

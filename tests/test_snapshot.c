@@ -64,6 +64,7 @@ static int g_fail, g_checks;
 
 static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .max_channels = 4 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
 void hal_dec_reset(int ch) { (void)ch; }

@@ -22,6 +22,8 @@
 #include "config.h"
 #include "config_mode.h"
 #include "hal.h"
+#include "hal_detect.h"
+#include "nvr_budget.h"
 #include "mgmt.h"
 #include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
@@ -1492,6 +1494,91 @@ static cJSON *fmt_list(uint32_t bits)
     return a;
 }
 
+/* An NVR's trade (nvr_budget.h) at picture size `res_q` and display
+ * `disp_q` (the query's; "" those in force): the sizes and displays
+ * offered, and a row per channel count. */
+static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t *c, const chmode_row_t *cur,
+                     const char *res_q, const char *disp_q)
+{
+    const hal_mem_budget_t *mb = hal_mem_budget();
+    if (!mb || b->analog_inputs) return;
+    cJSON *o = cJSON_AddObjectToObject(d, "nvr");
+    const char *disp_now = c->mode.display[0] ? c->mode.display : "live";
+    cJSON_AddStringToObject(o, "max_res", c->mode.max_res);
+    cJSON_AddStringToObject(o, "display", disp_now);
+    cJSON_AddNumberToObject(o, "video_mb", mb->video_kb / 1024);
+    nvr_res_t cls[NVR_RES_N];
+    int nc = nvr_classes(mb, cls, NVR_RES_N);
+    cJSON *a = cJSON_AddArrayToObject(o, "resolutions");
+    for (int i = 0; i < nc; ++i) {
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddStringToObject(x, "key", nvr_res_key(cls[i]));
+        cJSON_AddStringToObject(x, "name", nvr_res_name(cls[i]));
+        cJSON_AddNumberToObject(x, "width", nvr_res_w(cls[i]));
+        cJSON_AddNumberToObject(x, "height", nvr_res_h(cls[i]));
+        cJSON_AddItemToArray(a, x);
+    }
+    a = cJSON_AddArrayToObject(o, "displays");
+    for (int i = HAL_DISP_LIVE; i <= HAL_DISP_NONE; ++i) {
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddStringToObject(x, "key", nvr_disp_key(i));
+        cJSON_AddStringToObject(x, "name", nvr_disp_name(i));
+        cJSON_AddItemToArray(a, x);
+    }
+    a = cJSON_AddArrayToObject(o, "kinds");
+    for (int k = 0; k < NVR_KINDS; ++k) {
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddStringToObject(x, "key", nvr_kind_key(k));
+        cJSON_AddStringToObject(x, "name", nvr_kind_name(k));
+        cJSON_AddItemToArray(a, x);
+    }
+    nvr_res_t r = nvr_res_parse(res_q && *res_q ? res_q : c->mode.max_res);
+    if (r == NVR_RES_NONE && nc) r = cls[nc - 1];
+    int dp = nvr_disp_parse(disp_q && *disp_q ? disp_q : disp_now);
+    if (dp < 0) dp = HAL_DISP_LIVE;
+    cJSON_AddStringToObject(o, "table_max_res", nvr_res_key(r));
+    cJSON_AddStringToObject(o, "table_display", nvr_disp_key(dp));
+    nvr_models_t m;
+    nvr_models_find(&m);
+    hal_det_caps_t dc;
+    hal_det_caps(&dc);
+    if (dc.kinds) {
+        m.det_us = dc.look_us[0];
+        if (dc.kinds & HAL_DET_PLATE) m.plate_us = dc.look_us[3];
+        if (dc.kinds & HAL_DET_FACE) m.face_us = dc.look_us[4];
+    }
+    int cap = b->channels_max > 0 && b->channels_max < CHANNEL_MAX ? b->channels_max : CHANNEL_MAX;
+    int counts[8], n = nvr_counts(cap, counts, 8);
+    int same = !strcmp(nvr_res_key(r), c->mode.max_res) && !strcmp(nvr_disp_key(dp), disp_now);
+    a = cJSON_AddArrayToObject(o, "rows");
+    for (int i = 0; i < n; ++i) {
+        chmode_row_t cr = { 0, HAL_FMT_NONE, counts[i], HAL_FMT_NONE };
+        char id[CHMODE_ID_MAX];
+        chmode_row_id(&cr, id, sizeof id);
+        nvr_row_t nr;
+        nvr_row(mb, &m, counts[i], r, dp, &nr);
+        cJSON *x = cJSON_CreateObject();
+        cJSON_AddStringToObject(x, "id", id);
+        cJSON_AddNumberToObject(x, "channels", counts[i]);
+        cJSON_AddBoolToObject(x, "current", same && chmode_row_eq(&cr, cur));
+        cJSON_AddBoolToObject(x, "channels_in_force", chmode_row_eq(&cr, cur));
+        cJSON_AddBoolToObject(x, "fits", nr.fits);
+        if (!nr.fits) cJSON_AddStringToObject(x, "why", nr.why);
+        cJSON_AddNumberToObject(x, "decoders_mb", nvr_dec_kb(&nr) / 1024);
+        cJSON_AddNumberToObject(x, "analytics_mb", nr.left_kb / 1024);
+        cJSON_AddNumberToObject(x, "analysed", nr.analysed);
+        cJSON_AddNumberToObject(x, "look_ms", nr.look_ms);
+        cJSON *k = cJSON_AddObjectToObject(x, "kinds");
+        for (int j = 0; j < NVR_KINDS; ++j) {
+            cJSON *y = cJSON_AddObjectToObject(k, nvr_kind_key(j));
+            cJSON_AddBoolToObject(y, "fits", nr.kind[j].fits);
+            if (nr.kind[j].need_kb) cJSON_AddNumberToObject(y, "need_mb", (nr.kind[j].need_kb + 1023) / 1024);
+            if (!nr.kind[j].fits) cJSON_AddStringToObject(y, "why", nr.kind[j].why);
+        }
+        cJSON_AddItemToArray(a, x);
+    }
+}
+
 static int mode_get(struct mg_connection *conn)
 {
     const hal_mode_budget_t *b = mode_budget();
@@ -1559,6 +1646,15 @@ static int mode_get(struct mg_connection *conn)
             cJSON_AddNumberToObject(n, "linux_mb", ro);
         }
         if (room) cJSON_AddStringToObject(z, "why", zwhy);
+    }
+    {
+        const struct mg_request_info *ri = mg_get_request_info(conn);
+        char rq[8] = "", dq[8] = "";
+        if (ri && ri->query_string) {
+            mg_get_var(ri->query_string, strlen(ri->query_string), "max_res", rq, sizeof rq);
+            mg_get_var(ri->query_string, strlen(ri->query_string), "display", dq, sizeof dq);
+        }
+        mode_nvr(d, b, c, &cur, rq, dq);
     }
     int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
@@ -1651,6 +1747,28 @@ static int mode_put(struct mg_connection *conn)
     } else if (mode_fmt(doc, "ip_format", &row.ipfmt, why, sizeof why) < 0) {
         bad = "ip_format";
     }
+    /* an NVR's trade: the largest picture and the local display (absent: kept) */
+    char res[8] = "", disp[8] = "";
+    int has_res = 0, has_disp = 0;
+    const cJSON *jr = cJSON_GetObjectItemCaseSensitive(doc, "max_res"), *jd = cJSON_GetObjectItemCaseSensitive(doc, "display");
+    if (!bad && jr) {
+        if (!cJSON_IsString(jr) || (jr->valuestring[0] && nvr_res_parse(jr->valuestring) == NVR_RES_NONE)) {
+            bad = "max_res";
+            snprintf(why, sizeof why, "2mp, 4mp, 8mp, 12mp or \"\"");
+        } else {
+            snprintf(res, sizeof res, "%s", jr->valuestring);
+            has_res = 1;
+        }
+    }
+    if (!bad && jd) {
+        if (!cJSON_IsString(jd) || nvr_disp_parse(jd->valuestring) < 0) {
+            bad = "display";
+            snprintf(why, sizeof why, "live, menus or none");
+        } else {
+            snprintf(disp, sizeof disp, "%s", jd->valuestring);
+            has_disp = 1;
+        }
+    }
     int dry = cJSON_IsTrue(jdry);
     cJSON_Delete(doc);
     if (bad) return bad_request(conn, bad, why);
@@ -1686,8 +1804,39 @@ static int mode_put(struct mg_connection *conn)
     free(c);
     if (mmz) cJSON_AddNumberToObject(d, "media_mb", mmz);
     if (os) cJSON_AddNumberToObject(d, "linux_mb", os);
-    if (dry) return send_json(conn, 200, d);
-    rc = mgmt_mode_apply(b, &row, api_request_user(), err, sizeof err);
+    const hal_mem_budget_t *mb = hal_mem_budget();
+    if (mb && !row.analog) {
+        vigil_config_t *cc = malloc(sizeof *cc);
+        if (cc) {
+            config_get(cc);
+            nvr_res_t r = nvr_res_parse(has_res ? res : cc->mode.max_res);
+            int dp = nvr_disp_parse(has_disp ? disp : cc->mode.display[0] ? cc->mode.display : "live");
+            nvr_models_t nm;
+            nvr_models_find(&nm);
+            nvr_row_t nr;
+            nvr_row(mb, &nm, chmode_row_channels(&row), r, dp < 0 ? HAL_DISP_LIVE : dp, &nr);
+            cJSON_AddStringToObject(o, "max_res", nvr_res_key(r));
+            cJSON_AddStringToObject(o, "display", nvr_disp_key(dp < 0 ? HAL_DISP_LIVE : dp));
+            cJSON_AddNumberToObject(d, "decoders_mb", nvr_dec_kb(&nr) / 1024);
+            cJSON_AddNumberToObject(d, "analytics_mb", nr.left_kb / 1024);
+            free(cc);
+        }
+    }
+    if (dry) {
+        /* the trade's own checks too: what Apply would refuse */
+        if (mb && has_res && nvr_res_parse(res) != NVR_RES_NONE) {
+            nvr_res_t r = nvr_res_parse(res);
+            nvr_row_t nr;
+            nvr_row(mb, NULL, chmode_row_channels(&row), r, has_disp ? nvr_disp_parse(disp) : HAL_DISP_LIVE, &nr);
+            if (!nr.fits) {
+                cJSON_Delete(d);
+                return answer(conn, MGMT_EINVAL, "id", nr.why);
+            }
+        }
+        return send_json(conn, 200, d);
+    }
+    rc = mgmt_mode_apply_nvr(b, mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, api_request_user(), err,
+                             sizeof err);
     if (rc != MGMT_OK) {
         cJSON_Delete(d);
         return answer(conn, rc, "id", err);

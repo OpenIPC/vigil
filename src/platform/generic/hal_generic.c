@@ -412,7 +412,29 @@ int hal_signal_set(int in, int sig)
 
 /* The mode does not change what this platform does. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* No video memory to share here; VIGIL_NVR_BUDGET=<MB> gives the tests an
+ * NT98332's decoder figures (hal_novatek.c dec_parts) with that much of
+ * it: the Mode's NVR table, the API and the web page without a board. */
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    static const hal_mem_point_t dec[] = { { 704, 576, 3068 },    { 1280, 720, 6854 },   { 1920, 1080, 14104 },
+                                           { 2560, 1440, 25112 }, { 2592, 1944, 34536 }, { 3840, 2160, 55184 },
+                                           { 4000, 3000, 79913 } };
+    static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
+    static const hal_mem_point_t key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
+    static hal_mem_budget_t b = {
+        .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800, .dec = dec, .n_dec = 7,
+        .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2, .max_w = 4096,
+        .max_h = 4096, .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64, .det_arena_kb = 7576,
+        .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701, .det_us = 15300,
+        .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000, .analytics = 1,
+    };
+    const char *e = getenv("VIGIL_NVR_BUDGET");
+    unsigned mb = e ? (unsigned)strtoul(e, NULL, 10) : 0;
+    if (!mb) return NULL;
+    b.video_kb = mb * 1024;
+    return &b;
+}
 
 /* No picture to read back: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }

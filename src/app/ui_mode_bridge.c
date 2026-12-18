@@ -11,6 +11,8 @@
 #include "analog.h"
 #include "chmode.h"
 #include "config_mode.h"
+#include "hal_detect.h"
+#include "nvr_budget.h"
 #include "hal.h"
 #include "mgmt.h"
 #include "sys.h"
@@ -158,6 +160,117 @@ static int catalogue(ui_mode_cat_t *o)
     return 0;
 }
 
+/* ---- an NVR's trade (nvr_budget.h) ------------------------------------------------ */
+
+static const hal_mem_budget_t *g_mem_override;
+
+void ui_mode_bridge_mem(const hal_mem_budget_t *b) { g_mem_override = b; }
+
+static const hal_mem_budget_t *mem_budget(void) { return g_mem_override ? g_mem_override : hal_mem_budget(); }
+
+/* The networks as found (their files' arenas), read off the UI's thread
+ * when the page asks; the board's defaults until then. */
+static pthread_mutex_t g_mm_lock = PTHREAD_MUTEX_INITIALIZER;
+static nvr_models_t    g_mm;
+static int             g_mm_busy;
+
+static void *models_main(void *arg)
+{
+    vg_thread_name("mode-models");
+    (void)arg;
+    nvr_models_t m;
+    nvr_models_find(&m);
+    pthread_mutex_lock(&g_mm_lock);
+    g_mm = m;
+    g_mm_busy = 0;
+    pthread_mutex_unlock(&g_mm_lock);
+    return NULL;
+}
+
+static void models_known(nvr_models_t *out)
+{
+    pthread_mutex_lock(&g_mm_lock);
+    *out = g_mm;
+    int start = !g_mm_busy && !g_mem_override;
+    if (start) g_mm_busy = 1;
+    pthread_mutex_unlock(&g_mm_lock);
+    if (start) {
+        pthread_t t;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&t, &at, models_main, NULL) != 0) g_mm_busy = 0;
+        pthread_attr_destroy(&at);
+    }
+    /* the looks' times as measured */
+    hal_det_caps_t c;
+    hal_det_caps(&c);
+    if (c.kinds) {
+        out->det_us = c.look_us[0];
+        if (c.kinds & HAL_DET_PLATE) out->plate_us = c.look_us[3];
+        if (c.kinds & HAL_DET_FACE) out->face_us = c.look_us[4];
+    }
+}
+
+static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
+{
+    if (catalogue(o) < 0) return -1;
+    const hal_mem_budget_t *mb = mem_budget();
+    const vigil_config_t *c = cfg();
+    if (o->dvr || !mb || !c) return 0;
+    o->nvr = 1;
+    snprintf(o->res_now, sizeof o->res_now, "%s", c->mode.max_res);
+    snprintf(o->disp_now, sizeof o->disp_now, "%s", c->mode.display[0] ? c->mode.display : "live");
+    nvr_res_t cls[NVR_RES_N];
+    int nc = nvr_classes(mb, cls, NVR_RES_N);
+    for (int i = 0; i < nc && o->n_res < UI_NVR_RES; ++i) {
+        snprintf(o->res[o->n_res], sizeof o->res[0], "%s", nvr_res_key(cls[i]));
+        snprintf(o->res_name[o->n_res++], sizeof o->res_name[0], "%s", nvr_res_name(cls[i]));
+    }
+    /* the size asked for, else the one in force, else the largest offered */
+    nvr_res_t r = nvr_res_parse(res ? res : o->res_now);
+    if (r == NVR_RES_NONE && nc) r = cls[nc - 1];
+    int d = nvr_disp_parse(disp ? disp : o->disp_now);
+    if (d < 0) d = HAL_DISP_LIVE;
+    snprintf(o->res_sel, sizeof o->res_sel, "%s", nvr_res_key(r));
+    snprintf(o->disp_sel, sizeof o->disp_sel, "%s", nvr_disp_key(d));
+    for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k)
+        snprintf(o->kinds[k], sizeof o->kinds[0], "%s", nvr_kind_name(k));
+    o->video_mb = mb->video_kb / 1024;
+    nvr_models_t m;
+    models_known(&m);
+    /* the rows: the table's counts the board takes */
+    const hal_mode_budget_t *b = ui_mode_budget();
+    int cap = b->channels_max > 0 ? b->channels_max : CHANNEL_MAX;
+    if (cap > CHANNEL_MAX) cap = CHANNEL_MAX;
+    int counts[8], n = nvr_counts(cap, counts, 8);
+    int same_choice = !strcmp(o->res_sel, o->res_now) && !strcmp(o->disp_sel, o->disp_now);
+    o->n_rows = 0;
+    for (int i = 0; i < n && o->n_rows < UI_MODE_ROWS; ++i) {
+        ui_mode_row_t *row = &o->rows[o->n_rows++];
+        memset(row, 0, sizeof *row);
+        chmode_row_t cr = { 0, HAL_FMT_NONE, counts[i], HAL_FMT_NONE };
+        chmode_row_id(&cr, row->id, sizeof row->id);
+        chmode_row_name(&cr, row->name, sizeof row->name);
+        row->verified = 1;
+        row->in_force_count = chmode_row_eq(&cr, &g_row);
+        row->current = same_choice && row->in_force_count;
+        nvr_row_t nr;
+        nvr_row(mb, &m, counts[i], r, d, &nr);
+        row->nvr_fits = nr.fits;
+        snprintf(row->nvr_why, sizeof row->nvr_why, "%s", nr.why);
+        for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k) {
+            row->kind_fits[k] = nr.kind[k].fits;
+            snprintf(row->kind_why[k], sizeof row->kind_why[0], "%s", nr.kind[k].why);
+        }
+        row->analysed = nr.analysed;
+        row->look_ms = nr.look_ms;
+        row->left_mb = nr.left_kb / 1024;
+        row->dec_mb = nvr_dec_kb(&nr) / 1024;
+    }
+    return 0;
+}
+
 static void ref(const vigil_config_t *c, int slot, char *out, size_t cap)
 {
     const char *name = slot < c->n_cameras ? c->cameras[slot].name : "";
@@ -199,6 +312,7 @@ static struct {
     pthread_mutex_t lock;
     int             busy, done, rc;
     chmode_row_t    row;
+    char            res[8], disp[8];    /* an NVR's trade ("": kept) */
     char            msg[240];
 } g_ap = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -209,8 +323,12 @@ static void *apply_main(void *arg)
     char msg[240] = "";
     pthread_mutex_lock(&g_ap.lock);
     chmode_row_t row = g_ap.row;
+    char res[8], disp[8];
+    snprintf(res, sizeof res, "%s", g_ap.res);
+    snprintf(disp, sizeof disp, "%s", g_ap.disp);
     pthread_mutex_unlock(&g_ap.lock);
-    int rc = mgmt_mode_apply(ui_mode_budget(), &row, "", msg, sizeof msg) == MGMT_OK ? 0 : -1;
+    int rc = mgmt_mode_apply_nvr(ui_mode_budget(), mem_budget(), &row, res[0] ? res : NULL, disp[0] ? disp : NULL, "",
+                                 msg, sizeof msg) == MGMT_OK ? 0 : -1;
     pthread_mutex_lock(&g_ap.lock);
     g_ap.rc = rc;
     snprintf(g_ap.msg, sizeof g_ap.msg, "%s", msg);
@@ -220,7 +338,11 @@ static void *apply_main(void *arg)
     return NULL;
 }
 
-static int apply(const char *id, char *msg, size_t cap)
+static int apply_nvr(const char *id, const char *res, const char *disp, char *msg, size_t cap);
+
+static int apply(const char *id, char *msg, size_t cap) { return apply_nvr(id, NULL, NULL, msg, cap); }
+
+static int apply_nvr(const char *id, const char *res, const char *disp, char *msg, size_t cap)
 {
     chmode_row_t row;
     msg[0] = 0;
@@ -235,6 +357,8 @@ static int apply(const char *id, char *msg, size_t cap)
         return -1;
     }
     g_ap.row = row;
+    snprintf(g_ap.res, sizeof g_ap.res, "%s", res ? res : "");
+    snprintf(g_ap.disp, sizeof g_ap.disp, "%s", disp ? disp : "");
     g_ap.busy = 1;
     g_ap.done = 0;
     pthread_t t;
@@ -265,7 +389,7 @@ static int apply_poll(char *msg, size_t cap)
 
 static int auto_split(char *mode, size_t cap) { return mgmt_mode_auto_notice(mode, cap); }
 
-static const ui_modes_t k_modes = { catalogue, plan, apply, apply_poll, auto_split };
+static const ui_modes_t k_modes = { catalogue, catalogue_nvr, apply_nvr, plan, apply, apply_poll, auto_split };
 
 /* ---- an analog camera's UTC control and color (analog.c) ---------------------- */
 
