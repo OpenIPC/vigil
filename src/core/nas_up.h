@@ -110,6 +110,9 @@ int nas_up_event(int ch, time_t from, time_t to, unsigned kinds, const char *kin
 /* An alarm rule's record action (alarm.h): channel `ch` (0-based)
  * recorded from `t` until `until`, an alarm clip. */
 void nas_up_alarm(int ch, time_t t, time_t until);
+/* The same for an alarm rule's FTP upload: the clip also to share
+ * `share`, whatever that share's own choice of channels and events. */
+void nas_up_alarm_share(int ch, time_t t, time_t until, const char *share);
 
 /* The remote names above, relative to the share's path. 0, or -1. */
 int nas_up_snap_name(char *out, size_t cap, int ch, time_t t, int ms, const char *kind);

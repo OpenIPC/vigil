@@ -73,4 +73,11 @@ void hal_keep_screen(void);
  * driven through sysfs instead of this). Any thread; quick. */
 int hal_buzzer(int on);
 
+/* The board's own alarm outputs (relays: the alarm rules' alarm_out
+ * action): how many (0 where the platform knows of none: then
+ * alarm_actions.out_gpios drives GPIOs through sysfs instead), and output
+ * `n` (0-based) on or off: 0, or -1. Any thread; quick. */
+int hal_alarm_outs(void);
+int hal_alarm_out(int n, int on);
+
 #endif /* HAL_H */

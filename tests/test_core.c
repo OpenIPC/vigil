@@ -49,6 +49,7 @@
 #include "hal_display.h"
 #include "disc_proto.h"
 #include "detect.h"
+#include "cam_io.h"
 #include "ptz.h"
 #include "mp4.h"
 #include "link_stats.h"
@@ -7201,6 +7202,20 @@ static void test_alarms(void)
         }
         CHECK(rec_ch2 == 1 && others == 0, "rec_plate: the recorder's confirmed plate only (%d, %d of %d)", rec_ch2,
               others, n);
+        /* Plate (plate_read): every plate a camera read, not the recorder's */
+        int read4 = 0, read_other = 0;
+        for (int tries = 0; tries < 100 && !read4; ++tries) {
+            if (tries) usleep(10000);
+            n = alarm_list(l, 16);
+            read4 = read_other = 0;
+            for (int i = 0; i < n; ++i)
+                if (l[i].src == ALARM_SRC_PLATE_READ) {
+                    if (l[i].ch == 4 && !strcmp(l[i].detail, "K777OO77")) ++read4;
+                    else ++read_other;
+                }
+        }
+        CHECK(read4 == 1 && read_other == 0, "plate_read: the camera's plate, not the recorder's (%d, %d)", read4,
+              read_other);
         CHECK(!strcmp(plate_src_name(PLATE_SRC_RECORDER), "recorder"), "the source's name");
         alarm_stop();
         plate_reset();
@@ -7208,6 +7223,245 @@ static void test_alarms(void)
 
     alarm_set_ops(NULL);
     alarm_reset();
+}
+
+static void alm_out(void *u, int n, int on) { (void)u; alm_log("out %d %d", n, on); }
+static void alm_cam_out(void *u, int ch, int n, int on) { (void)u; alm_log("camout %d %d %d", ch, n, on); }
+static void alm_ftp_snap(void *u, int ch, const char *kind, const char *share)
+{
+    (void)u;
+    alm_log("ftpsnap %d %s %s", ch, kind, share);
+}
+static void alm_ftp_clip(void *u, int ch, time_t from, time_t until, const char *share)
+{
+    (void)u;
+    alm_log("ftpclip %d %lld %lld %s", ch, (long long)from, (long long)until, share);
+}
+
+/* The rules' alarm outputs (the recorder's and the camera's), FTP upload
+ * and tour; the rule's new fields through the schema. */
+static void test_alarm_outputs(void)
+{
+    static vigil_config_t c;
+    config_defaults(&c);
+    alarm_reset();
+    memset(&g_alm, 0, sizeof g_alm);
+    alarm_ops_t ops = { .buzzer = alm_buzzer, .alarm_out = alm_out, .camera_out = alm_cam_out,
+                        .ftp_snapshot = alm_ftp_snap, .ftp_clip = alm_ftp_clip };
+    alarm_set_ops(&ops);
+    CHECK(c.alarm_actions.out_secs == 10 && c.alarm_actions.tour_secs == 10 && !strcmp(c.alarm_actions.ftp_what, "both"),
+          "the new actions' defaults");
+    config_alarm_rule_t *r = alm_rule(&c, "motion", 0);
+    r->alarm_out = 0x3;                     /* outputs 1 and 2 */
+    r->camera_out = 0x1;
+    r->ftp = 1;
+    r->tour = (1ull << 1) | (1ull << 2);
+    config_alarm_rule_t *t2 = alm_rule(&c, "tamper", 0);
+    t2->alarm_out = 0x2;
+    t2->latch = 1;
+    snprintf(c.alarm_actions.ftp_share, sizeof c.alarm_actions.ftp_share, "office");
+    c.alarm_actions.out_secs = 20;
+    alarm_apply(&c);
+    time_t t = 1800000000;
+    alarm_entry_t l[16];
+    alarm_ui_t ui;
+    alarm_report_at(ALARM_SRC_MOTION, 2, ALARM_ORIG_CAMERA, ALARM_START, NULL, t);
+    alarm_process(t);
+    CHECK(alm_listed(l, 16) == 1 &&
+              l[0].actions == (ALARM_ACT_OUT | ALARM_ACT_CAM_OUT | ALARM_ACT_FTP | ALARM_ACT_TOUR),
+          "the new actions ran (%x)", alm_listed(l, 16) ? l[0].actions : 0);
+    CHECK(alm_count("out 0 1") == 1 && alm_count("out 1 1") == 1 && alm_count("camout 2 0 1") == 1 &&
+              alm_count("ftpsnap 2 motion office") == 1,
+          "outputs 1, 2 and CAM3's output 1 on, a snapshot to the share");
+    CHECK(alarm_ui_next(&ui) && ui.kind == ALARM_UI_TOUR && ui.ch == 2 && ui.secs == 10 && ui.chans == 6,
+          "the tour for the screen: CAM2 and CAM3, 10 s each");
+    char want[96];
+    snprintf(want, sizeof want, "ftpclip 2 %lld %lld office", (long long)t, (long long)t + 1 + 30);
+    alarm_process(t + 1);
+    CHECK(alm_count(want) == 1, "the clip kept open while it lasts: %s", alm_find("ftpclip"));
+    /* Tamper on CAM1, latched: output 2 is held by both */
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 2);
+    alarm_process(t + 2);
+    CHECK(alm_count("out 1 ") == 1, "an output already on is not switched again");
+    /* Motion's outputs time out after out_secs; output 2 stays for tamper */
+    alarm_process(t + 21);
+    CHECK(alm_count("out 0 0") == 1 && alm_count("out 1 0") == 0 && alm_count("camout 2 0 0") == 1,
+          "after out_secs: output 1 and the camera's off, output 2 held by tamper");
+    alarm_report_at(ALARM_SRC_MOTION, 2, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 21);
+    alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 21);
+    alarm_process(t + 21);
+    snprintf(want, sizeof want, "ftpclip 2 %lld %lld office", (long long)t, (long long)t + 21 + 30);
+    CHECK(alm_count(want) >= 1 && !strcmp(alm_find("ftpclip"), want), "the clip's last span at the stop: %s", alm_find("ftpclip"));
+    CHECK(alm_count("out 1 0") == 0, "latched tamper keeps output 2 after it ended, within out_secs");
+    alarm_ack(0);
+    alarm_process(t + 21);
+    CHECK(alm_count("out 1 0") == 1, "acknowledged: output 2 off");
+    /* out_secs 0: while it lasts */
+    c.alarm_actions.out_secs = 0;
+    snprintf(c.alarm_actions.ftp_what, sizeof c.alarm_actions.ftp_what, "clip");
+    alarm_apply(&c);
+    g_alm.n = 0;
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 200);
+    alarm_process(t + 200);
+    alarm_process(t + 500);
+    CHECK(alm_count("out 0 0") == 0 && alm_count("ftpsnap") == 0, "out_secs 0: on while it lasts; clip only: no snapshot");
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 501);
+    alarm_process(t + 501);
+    CHECK(alm_count("out 0 0") == 1 && alm_count("camout 1 0 0") == 1, "... and off as it ends");
+    /* the system's alarms have no camera to switch or upload */
+    config_alarm_rule_t *d = alm_rule(&c, "disk_full", 0);
+    d->camera_out = 1;
+    d->ftp = 1;
+    d->alarm_out = 4;
+    alarm_apply(&c);
+    g_alm.n = 0;
+    alarm_report_at(ALARM_SRC_DISK_FULL, -1, ALARM_ORIG_STATE, ALARM_START, NULL, t + 600);
+    alarm_process(t + 600);
+    CHECK(alm_count("camout") == 0 && alm_count("ftp") == 0 && alm_count("out 2 1") == 1,
+          "disk full: the recorder's output 3 only");
+    alarm_stop();
+    alarm_set_ops(NULL);
+    alarm_reset();
+
+    /* The schema: outputs as "1,2", the tour as channels, bytes inside */
+    const char *json = "{\"alarm_rules\": [{\"source\": \"plate_read\", \"camera\": 3, \"alarm_out\": \"1,3\", "
+                       "\"camera_out\": \"2\", \"tour\": \"1,4\", \"ftp\": true, \"ptz_camera\": 2}]}";
+    static vigil_config_t k;
+    config_defaults(&k);
+    schema_errors_t errs = { 0 };
+    cJSON *doc = cJSON_Parse(json);
+    int rc = doc ? schema_from_json(&config_schema, doc, &k, 1, &errs) : -1;
+    CHECK(rc == 0 && k.n_alarm_rules == 1 && k.alarm_rule[0].alarm_out == 5 && k.alarm_rule[0].camera_out == 2 &&
+              k.alarm_rule[0].tour == 9 && k.alarm_rule[0].ftp && k.alarm_rule[0].camera == 3 &&
+              k.alarm_rule[0].ptz_camera == 2 && !strcmp(k.alarm_rule[0].source, "plate_read"),
+          "schema: a rule's outputs, tour, FTP (%d: %s)", rc, errs.n ? errs.e[0].msg : "");
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"alarm_rules\": [{\"source\": \"motion\", \"alarm_out\": \"9\"}]}");
+    memset(&errs, 0, sizeof errs);
+    config_defaults(&k);
+    CHECK(doc && schema_from_json(&config_schema, doc, &k, 1, &errs) < 0 && errs.n && strstr(errs.e[0].msg, "1..8"),
+          "schema: output 9 refused");
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"alarm_actions\": {\"out_gpios\": \"12,x\"}}");
+    memset(&errs, 0, sizeof errs);
+    config_defaults(&k);
+    CHECK(doc && schema_from_json(&config_schema, doc, &k, 1, &errs) < 0, "schema: out_gpios must be numbers");
+    cJSON_Delete(doc);
+    CHECK(sizeof(config_alarm_rule_t) <= 152, "a rule stays small (%zu bytes)", sizeof(config_alarm_rule_t));
+}
+
+/* What a camera says it reports (cam_io.h), each protocol's answer, and
+ * its alarm outputs' writes. */
+static void test_cam_io_wire(void)
+{
+    /* NETIP: SystemFunction's AlarmFunction and SystemInfo's counts */
+    cJSON *fn = cJSON_Parse("{\"AlarmFunction\": {\"MotionDetect\": true, \"BlindDetect\": true, "
+                            "\"LossDetect\": true, \"HumanDection\": false, \"HumanPedDetection\": true, "
+                            "\"PEAInHumanPed\": false, \"FaceDetection\": false, \"NetAlarm\": true}}");
+    cJSON *si = cJSON_Parse("{\"AlarmInChannel\": 0, \"AlarmOutChannel\": 1, \"VideoInChannel\": 1}");
+    cio_caps_t c;
+    memset(&c, 0, sizeof c);
+    cio_netip_parse(fn, si, &c);
+    CHECK(c.said == (CH_EV_MOTION | CH_EV_TAMPER | CH_EV_VIDEO_LOSS | CH_EV_HUMAN | CH_EV_LINE | CH_EV_INTRUSION |
+                     CH_EV_FACE | CH_EV_ALARM_IN) &&
+              c.events == (CH_EV_MOTION | CH_EV_TAMPER | CH_EV_VIDEO_LOSS | CH_EV_HUMAN) && c.inputs == 0 &&
+              c.outputs == 1,
+          "netip: kinds said and had, one output, no input (%x %x %d %d)", c.said, c.events, c.inputs, c.outputs);
+    memset(&c, 0, sizeof c);
+    cio_netip_parse(NULL, NULL, &c);
+    CHECK(!c.said && c.inputs == -1 && c.outputs == -1, "netip: nothing said, nothing known");
+    cJSON_Delete(fn);
+    cJSON_Delete(si);
+
+    /* NETIP Alarm.AlarmOut: both vocabularies, written back as found */
+    cJSON *ao = cJSON_Parse("[{\"AlarmOutStatus\": \"CLOSE\", \"AlarmOutType\": \"AUTO\"}, "
+                            "{\"AlarmOutStatus\": \"CLOSE\", \"AlarmOutType\": \"CLOSE\"}]");
+    int saved = -1;
+    CHECK(cio_netip_out(ao, 1, 1, &saved) == 0 && saved == 2 &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 1), "AlarmOutType")->valuestring, "MANUAL") &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 1), "AlarmOutStatus")->valuestring, "OPEN") &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 0), "AlarmOutType")->valuestring, "AUTO"),
+          "netip: output 2 on, manual and OPEN, output 1 untouched");
+    CHECK(cio_netip_out(ao, 1, 0, &saved) == 0 &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 1), "AlarmOutType")->valuestring, "CLOSE") &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 1), "AlarmOutStatus")->valuestring, "CLOSE"),
+          "netip: off, its type back as it was");
+    CHECK(cio_netip_out(ao, 2, 1, &saved) < 0, "netip: no output 3");
+    cJSON_Delete(ao);
+    ao = cJSON_Parse("[{\"AlarmOutType\": \"ConfigAlarm\", \"AlarmOutStatus\": \"CLOSE\"}]");
+    CHECK(cio_netip_out(ao, 0, 1, &saved) == 0 && saved == 0 &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 0), "AlarmOutType")->valuestring, "ManualAlarm") &&
+              cio_netip_out(ao, 0, 0, &saved) == 0 &&
+              !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(ao, 0), "AlarmOutType")->valuestring, "ConfigAlarm"),
+          "netip: the configuration format's words kept (ManualAlarm, back to ConfigAlarm)");
+    cJSON_Delete(ao);
+
+    /* ONVIF GetEventProperties: the topics as nested elements */
+    const char *ep =
+        "<tev:GetEventPropertiesResponse><wstop:TopicSet>"
+        "<tns1:RuleEngine wstop:topic=\"false\"><CellMotionDetector><Motion wstop:topic=\"true\">"
+        "<tt:MessageDescription IsProperty=\"true\"><tt:Source/></tt:MessageDescription></Motion></CellMotionDetector>"
+        "<LineDetector><Crossed wstop:topic=\"true\"/></LineDetector></tns1:RuleEngine>"
+        "<tns1:VideoSource><GlobalSceneChange><ImagingService wstop:topic=\"true\"/></GlobalSceneChange>"
+        "</tns1:VideoSource>"
+        "<tns1:Device><Trigger><DigitalInput wstop:topic=\"true\"/><Relay wstop:topic=\"true\"/></Trigger>"
+        "</tns1:Device></wstop:TopicSet></tev:GetEventPropertiesResponse>";
+    memset(&c, 0, sizeof c);
+    int nt = cio_onvif_topics(ep, strlen(ep), &c);
+    CHECK(nt == 5 && c.events == (CH_EV_MOTION | CH_EV_LINE | CH_EV_TAMPER | CH_EV_ALARM_IN) &&
+              c.said == (((1u << CH_EV_TYPES) - 1) & ~CH_EV_OTHER),
+          "onvif: motion, a line, tamper, an input; every kind said but other (%d, %x, %x)", nt, c.events, c.said);
+    const char *ep2 = "<x><wstop:TopicSet><tns1:RuleEngine><ObjectDetection><Object wstop:topic='true'/>"
+                      "</ObjectDetection></tns1:RuleEngine></wstop:TopicSet></x>";
+    memset(&c, 0, sizeof c);
+    CHECK(cio_onvif_topics(ep2, strlen(ep2), &c) == 1 && !(c.said & CH_EV_HUMAN) && (c.said & CH_EV_MOTION),
+          "onvif: an object detector leaves its classes unknown");
+    CHECK(cio_onvif_topics("<a/>", 4, &c) == -1, "onvif: no TopicSet");
+    const char *rl = "<tds:GetRelayOutputsResponse><tds:RelayOutputs token=\"AlarmOut_0\"><tt:Properties/>"
+                     "</tds:RelayOutputs><tds:RelayOutputs token=\"AlarmOut_1\"/></tds:GetRelayOutputsResponse>";
+    char tok[4][64];
+    CHECK(cio_onvif_relays(rl, strlen(rl), tok, 4) == 2 && !strcmp(tok[0], "AlarmOut_0") && !strcmp(tok[1], "AlarmOut_1"),
+          "onvif: the relays' tokens");
+
+    /* Hikvision */
+    const char *hc = "<EventCap><isSupportMotionDetection>true</isSupportMotionDetection>"
+                     "<isSupportTamperDetection>true</isSupportTamperDetection>"
+                     "<isSupportLineDetection>false</isSupportLineDetection>"
+                     "<isSupportFieldDetection>true</isSupportFieldDetection><isSupportHDFull>true</isSupportHDFull>"
+                     "</EventCap>";
+    memset(&c, 0, sizeof c);
+    cio_hik_events(hc, strlen(hc), &c);
+    CHECK(c.said == (CH_EV_MOTION | CH_EV_TAMPER | CH_EV_LINE | CH_EV_INTRUSION) &&
+              c.events == (CH_EV_MOTION | CH_EV_TAMPER | CH_EV_INTRUSION),
+          "hikvision: isSupport flags (%x, %x)", c.said, c.events);
+    const char *ho = "<IOOutputPortList version=\"2.0\"><IOOutputPort><id>1</id><PowerOnState/></IOOutputPort>"
+                     "<IOOutputPort><id>2</id></IOOutputPort></IOOutputPortList>";
+    int ids[4];
+    CHECK(cio_hik_ports(ho, strlen(ho), ids, 4) == 2 && ids[0] == 1 && ids[1] == 2, "hikvision: the outputs' ids");
+    CHECK(cio_hik_ports("<IOInputPortList/>", 18, ids, 4) == 0 && cio_hik_ports("<x/>", 4, ids, 4) == -1,
+          "hikvision: no inputs; not a list");
+
+    /* Dahua AlarmOut */
+    cJSON *dt = cJSON_Parse("[{\"Mode\": 2, \"Name\": \"o1\"}, {\"Mode\": 0}]");
+    saved = -1;
+    CHECK(dt && cio_dahua_out(dt, 0, 1, &saved) == 0 && saved == 2 &&
+              cJSON_GetObjectItem(cJSON_GetArrayItem(dt, 0), "Mode")->valueint == 1 &&
+              cio_dahua_out(dt, 0, 0, &saved) == 0 && cJSON_GetObjectItem(cJSON_GetArrayItem(dt, 0), "Mode")->valueint == 2 &&
+              cio_dahua_out(dt, 5, 1, &saved) < 0,
+          "dahua: Mode 1 on, back to what it was");
+    cJSON_Delete(dt);
+    memset(&c, 0, sizeof c);
+    c.state = CIO_KNOWN;
+    c.said = CH_EV_MOTION | CH_EV_HUMAN;
+    c.events = CH_EV_MOTION;
+    snprintf(c.via, sizeof c.via, "netip");
+    cJSON *j = cio_caps_json(2, &c);
+    char *js = cJSON_PrintUnformatted(j);
+    CHECK(js && strstr(js, "\"channel\":3") && strstr(js, "\"state\":\"known\"") && strstr(js, "\"events\":[\"motion\"]") &&
+              strstr(js, "\"said\":[\"motion\",\"human\"]"),
+          "caps JSON: %s", js ? js : "");
+    free(js);
+    cJSON_Delete(j);
 }
 
 /* The event images' "only ... free beside the pool" line: not again for
@@ -9424,6 +9678,8 @@ int main(int argc, char **argv)
     test_ai_area_filter();
     test_events_plate();
     test_alarms();
+    test_alarm_outputs();
+    test_cam_io_wire();
     test_ai_img_retell();
     test_rec_policies();
     test_secrets();

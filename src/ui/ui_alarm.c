@@ -57,11 +57,13 @@ typedef struct {
     char day[7][SLOTS + 1];
     int  latch, cooldown;
     int  popup, toast, buzzer, record;
-    char record_cameras[128];          /* config_alarm_rule_t's: every channel listed */
-    int  snapshot, mail, center, telegram;
+    unsigned long long record_cameras;  /* bit k channel k + 1 ("1,3" in the model) */
+    int  snapshot, mail, center, telegram, ftp;
     char hook[24];                      /* a webhook's name, "all", "" none */
     int  ptz_camera;
     char ptz_preset[32];
+    unsigned long long tour;            /* as record_cameras */
+    unsigned char alarm_out, camera_out;    /* bit k output k + 1 ("1,2") */
 } rule_t;
 
 static int section(const char *key) { return ui_set_section_index(key); }
@@ -80,7 +82,7 @@ static unsigned generation(void)
 }
 
 /* A rule's fields by name, for loading and saving alike. */
-typedef enum { F_STR, F_INT } fkind_t;
+typedef enum { F_STR, F_INT, F_CHANS, F_OUTS } fkind_t;
 typedef struct {
     const char *key;
     fkind_t     kind;
@@ -89,14 +91,69 @@ typedef struct {
 
 #define RS(K, M) { K, F_STR, offsetof(rule_t, M), sizeof(((rule_t *)0)->M) }
 #define RI(K, M) { K, F_INT, offsetof(rule_t, M), 0 }
+#define RC(K, M) { K, F_CHANS, offsetof(rule_t, M), 0 }
+#define RO(K, M) { K, F_OUTS, offsetof(rule_t, M), 0 }
 static const rfield_t k_rfields[] = {
     RS("source", source), RI("camera", camera), RI("enabled", enabled),
     RS("mon", day[0]), RS("tue", day[1]), RS("wed", day[2]), RS("thu", day[3]), RS("fri", day[4]),
     RS("sat", day[5]), RS("sun", day[6]),
     RI("latch", latch), RI("cooldown", cooldown), RI("popup", popup), RI("toast", toast), RI("buzzer", buzzer),
-    RI("record", record), RS("record_cameras", record_cameras), RI("snapshot", snapshot), RI("mail", mail),
+    RI("record", record), RC("record_cameras", record_cameras), RI("snapshot", snapshot), RI("mail", mail),
     RI("telegram", telegram), RS("hook", hook), RI("center", center), RI("ptz_camera", ptz_camera), RS("ptz_preset", ptz_preset),
+    RI("ftp", ftp), RC("tour", tour), RO("alarm_out", alarm_out), RO("camera_out", camera_out),
 };
+
+/* "1,3" (numbers 1..max, separated by commas or spaces) as bits: 0, or -1
+ * for anything else. */
+static int list_parse(const char *t, int max, unsigned long long *out)
+{
+    unsigned long long m = 0;
+    for (const char *p = t; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p || n < 1 || n > max || n > 64 || (*end && *end != ',' && *end != ' ')) return -1;
+        m |= 1ull << (n - 1);
+        p = end;
+    }
+    *out = m;
+    return 0;
+}
+
+static void list_text(unsigned long long m, char *out, size_t cap)
+{
+    if (cap) out[0] = 0;
+    for (int k = 0; k < 64; ++k) {
+        if (!(m >> k & 1)) continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%d", l ? "," : "", k + 1);
+    }
+}
+
+/* A field's value from the model's text, and back. */
+static void rf_put(const rfield_t *rf, void *r, const char *v)
+{
+    char *at = (char *)r + rf->off;
+    unsigned long long m = 0;
+    switch (rf->kind) {
+    case F_INT:   *(int *)(void *)at = atoi(v); break;
+    case F_STR:   snprintf(at, rf->size, "%s", v); break;
+    case F_CHANS: list_parse(v, 64, &m); *(unsigned long long *)(void *)at = m; break;
+    case F_OUTS:  list_parse(v, 8, &m); *(unsigned char *)at = (unsigned char)m; break;
+    }
+}
+
+static void rf_get(const rfield_t *rf, const void *r, char *out, size_t cap)
+{
+    const char *at = (const char *)r + rf->off;
+    switch (rf->kind) {
+    case F_INT:   snprintf(out, cap, "%d", *(const int *)(const void *)at); break;
+    case F_STR:   snprintf(out, cap, "%s", at); break;
+    case F_CHANS: list_text(*(const unsigned long long *)(const void *)at, out, cap); break;
+    case F_OUTS:  list_text(*(const unsigned char *)at, out, cap); break;
+    }
+}
 #define N_RFIELDS (int)(sizeof k_rfields / sizeof k_rfields[0])
 
 static const rfield_t *rfield(const char *key)
@@ -114,9 +171,7 @@ static void rule_default(rule_t *r, const char *source, int camera)
     const ui_section_t *s = sec >= 0 ? &ui_model()->sections[sec] : NULL;
     for (int f = 0; s && f < s->n_fields; ++f) {
         const rfield_t *rf = rfield(s->fields[f].key);
-        if (!rf) continue;
-        if (rf->kind == F_INT) *(int *)((char *)r + rf->off) = atoi(s->fields[f].def);
-        else snprintf((char *)r + rf->off, rf->size, "%s", s->fields[f].def);
+        if (rf) rf_put(rf, r, s->fields[f].def);
     }
     snprintf(r->source, sizeof r->source, "%s", source);
     r->camera = camera;
@@ -135,8 +190,7 @@ static int rules_load(rule_t *out, int max)
             const rfield_t *rf = rfield(s->fields[f].key);
             if (!rf) continue;
             ui_model()->get_value(sec, k, f, v, sizeof v);
-            if (rf->kind == F_INT) *(int *)((char *)&out[k] + rf->off) = atoi(v);
-            else snprintf((char *)&out[k] + rf->off, rf->size, "%s", v);
+            rf_put(rf, &out[k], v);
         }
     }
     return n < max ? n : max;
@@ -165,9 +219,10 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
     if (sec < 0) return -1;
     const ui_section_t *s = &ui_model()->sections[sec];
     int nf = s->n_fields;
-    /* a rule's longest value is its cameras (rule_t.record_cameras): not
-     * VAL_MAX each, which a full table would make megabytes of */
-    enum { RV = sizeof r->record_cameras };
+    /* a rule's longest value is a list of every channel ("1,2,...", the
+     * cameras to record or tour): not VAL_MAX each, which a full table
+     * would make megabytes of */
+    enum { RV = 2 * 9 - 1 + (UI_MAX_CHANNELS - 9) * 3 + 1 };
     char(*v)[RV] = calloc((size_t)(n ? n : 1) * (size_t)nf, RV);
     const char **p = calloc((size_t)(n ? n : 1) * (size_t)nf, sizeof *p);
     if (!v || !p) {
@@ -180,8 +235,7 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
             const rfield_t *rf = rfield(s->fields[f].key);
             char *o = v[k * nf + f];
             if (!rf) snprintf(o, RV, "%s", s->fields[f].def);
-            else if (rf->kind == F_INT) snprintf(o, RV, "%d", *(const int *)((const char *)&r[k] + rf->off));
-            else snprintf(o, RV, "%s", (const char *)&r[k] + rf->off);
+            else rf_get(rf, &r[k], o, RV);
             p[k * nf + f] = o;
         }
     ui_errors_t errs;
@@ -417,14 +471,22 @@ static void actions_text(const rule_t *r, int with_popup, char *out, size_t cap)
     if (r->popup && with_popup) ADD("Full screen");
     if (r->toast) ADD("Message");
     if (r->buzzer) ADD("Buzzer");
-    if (r->record || r->record_cameras[0])
-        ADD("Record%s%s%s", r->record_cameras[0] ? " (+" : "", r->record_cameras, r->record_cameras[0] ? ")" : "");
+    char l[200];
+    list_text(r->record_cameras, l, sizeof l);
+    if (r->record || r->record_cameras) ADD("Record%s%s%s", l[0] ? " (+" : "", l, l[0] ? ")" : "");
     if (r->snapshot) ADD("Snapshot");
     if (r->mail) ADD("Mail");
     if (r->telegram) ADD("Telegram");
     if (r->hook[0]) ADD("Webhook %s", strcmp(r->hook, "all") ? r->hook : "(all)");
     if (r->center) ADD("Alarm center");
     if (r->ptz_camera > 0 && r->ptz_preset[0]) ADD("PTZ CAM%d " LV_SYMBOL_RIGHT " %s", r->ptz_camera, r->ptz_preset);
+    list_text(r->alarm_out, l, sizeof l);
+    if (r->alarm_out) ADD("Alarm out %s", l);
+    list_text(r->camera_out, l, sizeof l);
+    if (r->camera_out && with_popup) ADD("Camera's out %s", l);
+    if (r->ftp && with_popup) ADD("FTP");
+    list_text(r->tour, l, sizeof l);
+    if (r->tour) ADD("Tour %s", l);
     if (!out[0]) ADD("listed only");
 #undef ADD
 }
@@ -479,7 +541,7 @@ static void acts_names(unsigned acts, char *out, size_t cap)
 {
     static const char *const n[UI_ALARM_N_ACTS] = { "full screen", "message", "buzzer", "record", "snapshot",
                                                     "mail", "alarm center", "PTZ", "Telegram",
-                                                    "webhook" };
+                                                    "webhook", "alarm output", "camera's output", "FTP", "tour" };
     out[0] = 0;
     for (int b = 0; b < UI_ALARM_N_ACTS; ++b)
         if (acts & (1u << b)) {
@@ -716,6 +778,9 @@ typedef struct {
     int        ign[CAMS], ign_stored[CAMS];
     lv_timer_t *tick;
     void      *models;                  /* the Plate models section (ui_set_models.c) */
+    /* Camera events: what the camera picked says it reports (cam_io.h) */
+    ui_ev_caps_t caps;
+    lv_obj_t  *caps_lbl, *caps_btn;
     /* the editor */
     int        edit;                    /* rule index, -1 closed */
     int        edit_kind;               /* ED_* */
@@ -723,7 +788,9 @@ typedef struct {
     rule_t     edit_from;               /* the rule in force when it opened: Cancel's */
     int        ign_from;                /* the camera's classes when it opened: Cancel's */
     lv_obj_t  *sw_latch, *num_cool, *sw_popup, *sw_toast, *sw_buzz, *sw_rec, *ta_rec, *sw_snap,
-              *sw_mail, *sw_tg, *sw_center, *dd_ptz, *ta_preset, *brush_btn[2], *dd_hook, *preset_btn[4], *brushes;
+              *sw_mail, *sw_tg, *sw_center, *dd_ptz, *ta_preset, *brush_btn[2], *dd_hook, *preset_btn[4], *brushes,
+              *ta_out, *ta_camout, *sw_ftp, *ta_tour;
+    int        ro;                      /* the editor open read only (no permission to change it) */
     char       hook_names[8][24];       /* the drop-down's after None and All */
     int        n_hook_names;
     ui_week_t *week;
@@ -734,7 +801,9 @@ typedef struct {
 /* A camera's events, as the cameras send them (cam_events.h), and the
  * plates listed in Actions that a camera or the recorder read. */
 static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
-                                             "video_loss", "tamper", "alarm_input", "other", "animal", "plate" };
+                                             "video_loss", "tamper", "alarm_input", "other", "animal", "plate_read",
+                                             "plate" };
+#define CAM_EV_KINDS 11                /* k_cam_sources' first: the camera's event types, by their bit */
 /* What the recorder finds itself; the first REC_CLASSED are made of the
  * network's classes. */
 static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate" };
@@ -851,6 +920,10 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
     if (p->mode != PG_CAM || ch < 0) return 1;
     if (!strcmp(src, "video_loss")) return 1;          /* vigil's own too: no picture for 3 s */
     int analog = ch < UI_MAX_CHANNELS && ui_channel(ch)->analog;
+    if (!strcmp(src, "plate_read") && analog) {
+        snprintf(why, cap, "An analog input reads no plates");
+        return 0;
+    }
     if (!strcmp(src, "plate")) {
         if (!analog || (p->kinds & UI_DET_PLATE)) return 1;
         snprintf(why, cap, "An analog input reads no plates; the recorder's plates are off");
@@ -863,6 +936,22 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
     if (ch < p->n_ev && p->ev[ch] == 3) {
         snprintf(why, cap, "Its events are off (Channels, the camera's Events from)");
         return 0;
+    }
+    /* What the camera says it reports, where it was asked and said so */
+    int bit = -1;
+    for (int k = 0; k < CAM_EV_KINDS; ++k)
+        if (!strcmp(src, k_cam_sources[k])) bit = k;
+    if (bit >= 0 && AL()->ev_caps) {
+        ui_ev_caps_t c;
+        if (ch == p->cam) c = p->caps;
+        else AL()->ev_caps(ch, 0, &c);
+        if (c.state == UI_EVC_KNOWN && (c.said >> bit & 1) && !(c.events >> bit & 1)) {
+            snprintf(why, cap, "Not supported by this camera (it says so%s%s)", c.via[0] ? " over " : "",
+                     !strcmp(c.via, "netip") ? "NETIP" : !strcmp(c.via, "onvif") ? "ONVIF"
+                     : !strcmp(c.via, "dahua") ? "Dahua's protocol" : !strcmp(c.via, "hikvision") ? "ISAPI" : c.via);
+            return 0;
+        }
+        if (c.state == UI_EVC_KNOWN && (c.said >> bit & 1)) return 1;
     }
     if (!strcmp(src, "animal") && ch < CAMS && (p->proto[ch] == PROTO_DAHUA || p->proto[ch] == PROTO_HIK)) {
         snprintf(why, cap, "%s cameras do not report animals", p->proto[ch] == PROTO_DAHUA ? "Dahua" : "Hikvision");
@@ -1193,9 +1282,77 @@ static void cam_btn_show(rules_t *p)
     if (l) lv_label_set_text_fmt(l, "%s  " LV_SYMBOL_DOWN, t);
 }
 
+/* Camera events: what the camera picked says it reports, in words. */
+static void caps_text(rules_t *p)
+{
+    if (!p->caps_lbl) return;
+    const ui_ev_caps_t *c = &p->caps;
+    const char *via = !strcmp(c->via, "netip") ? "NETIP" : !strcmp(c->via, "onvif") ? "ONVIF"
+                    : !strcmp(c->via, "dahua") ? "Dahua's protocol" : !strcmp(c->via, "hikvision") ? "ISAPI" : c->via;
+    char t[240], hm[16] = "";
+    if (c->when) hm_text(c->when, hm, sizeof hm);
+    switch (c->state) {
+    case UI_EVC_KNOWN:
+        snprintf(t, sizeof t, "Rows as the camera says over %s (asked %.5s); kinds it did not mention as its "
+                 "protocol can send them.%s", via, hm, "");
+        if (c->outputs >= 0) {
+            size_t l = strlen(t);
+            snprintf(t + l, sizeof t - l, " It has %d alarm output%s.", c->outputs, c->outputs == 1 ? "" : "s");
+        }
+        break;
+    case UI_EVC_ERROR:
+        snprintf(t, sizeof t, "The camera could not be asked what it reports (%s): rows as its protocol can send "
+                 "them.", c->error);
+        break;
+    case UI_EVC_NONE:
+        snprintf(t, sizeof t, "Rows as the camera's events can come.");
+        break;
+    default:
+        snprintf(t, sizeof t, "Asking the camera what it reports...");
+        break;
+    }
+    lv_label_set_text(p->caps_lbl, t);
+    if (p->caps_btn) {
+        if (c->state == UI_EVC_NONE || c->state == UI_EVC_BUSY || c->state == UI_EVC_UNKNOWN)
+            lv_obj_add_state(p->caps_btn, LV_STATE_DISABLED);
+        else
+            lv_obj_remove_state(p->caps_btn, LV_STATE_DISABLED);
+    }
+}
+
+static void caps_load(rules_t *p, int ask)
+{
+    memset(&p->caps, 0, sizeof p->caps);
+    p->caps.state = UI_EVC_NONE;
+    if (p->mode == PG_CAM && p->cam >= 0 && AL()->ev_caps) AL()->ev_caps(p->cam, ask, &p->caps);
+    caps_text(p);
+}
+
+static void caps_ask_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    if (p->cam >= 0 && AL()->ev_caps_refresh) AL()->ev_caps_refresh(p->cam);
+    caps_load(p, 0);
+}
+
+/* Camera events: the camera's answer as it comes. */
+static void cam_tick(lv_timer_t *t)
+{
+    rules_t *p = lv_timer_get_user_data(t);
+    if (!AL()->ev_caps || p->cam < 0) return;
+    ui_ev_caps_t c = { 0 };
+    c.state = UI_EVC_NONE;
+    AL()->ev_caps(p->cam, 0, &c);
+    if (c.gen == p->caps.gen && c.state == p->caps.state) return;
+    p->caps = c;
+    caps_text(p);
+    if (p->edit < 0) rules_list(p);
+}
+
 static void cam_set(rules_t *p, int ch)
 {
     p->cam = ch;
+    caps_load(p, 1);
     cam_btn_show(p);
     rules_list(p);
     footer_build(p);
@@ -1442,10 +1599,22 @@ static void str_set(char *dst, size_t cap, const char *v)
     snprintf(dst, cap, "%s", v);
 }
 
+#define ALARM_OUTS 8                    /* config.h's ALARM_OUTS_MAX: a rule's outputs 1..8 */
+
+/* A list field's text as bits into *m; one that does not read leaves *m
+ * as it was, said in a toast. */
+static void list_read(lv_obj_t *ta, int max, const char *what, unsigned long long *m)
+{
+    if (!ta) return;
+    unsigned long long v;
+    if (list_parse(lv_textarea_get_text(ta), max, &v) == 0) *m = v;
+    else ui_toast(UI_TOAST_WARN, "%s: numbers 1..%d, separated by commas; kept as it was", what, max);
+}
+
 /* What the actions editor's widgets say, into the rule. */
 static void editor_read(rules_t *p)
 {
-    if (p->edit < 0 || p->edit_kind != ED_ACTS) return;
+    if (p->edit < 0 || p->edit_kind != ED_ACTS || p->ro) return;
     rule_t *r = &p->r[p->edit];
     r->latch = sw_on(p->sw_latch);
     r->cooldown = ui_set_number_get(p->num_cool);
@@ -1453,7 +1622,15 @@ static void editor_read(rules_t *p)
     r->toast = sw_on(p->sw_toast);
     r->buzzer = sw_on(p->sw_buzz);
     if (p->sw_rec) r->record = sw_on(p->sw_rec);
-    str_set(r->record_cameras, sizeof r->record_cameras, lv_textarea_get_text(p->ta_rec));
+    list_read(p->ta_rec, UI_MAX_CHANNELS, "Also record cameras", &r->record_cameras);
+    unsigned long long m = r->alarm_out;
+    list_read(p->ta_out, ALARM_OUTS, "Alarm output", &m);
+    r->alarm_out = (unsigned char)m;
+    m = r->camera_out;
+    if (p->ta_camout) list_read(p->ta_camout, ALARM_OUTS, "Camera's alarm output", &m);
+    r->camera_out = (unsigned char)m;
+    if (p->sw_ftp) r->ftp = sw_on(p->sw_ftp);
+    list_read(p->ta_tour, UI_MAX_CHANNELS, "Tour cameras", &r->tour);
     if (p->sw_snap) r->snapshot = sw_on(p->sw_snap);
     r->mail = sw_on(p->sw_mail);
     r->telegram = sw_on(p->sw_tg);
@@ -1475,6 +1652,8 @@ static void editor_shut(rules_t *p)
     p->edit_kind = ED_NONE;
     p->week = NULL;
     p->sw_popup = p->sw_rec = p->sw_snap = p->dd_hook = p->brushes = NULL;
+    p->ta_out = p->ta_camout = p->sw_ftp = p->ta_tour = NULL;
+    p->ro = 0;
     lv_obj_clean(p->editor);
     lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
     if (p->top) lv_obj_remove_flag(p->top, LV_OBJ_FLAG_HIDDEN);
@@ -1636,7 +1815,9 @@ static void acts_editor(rules_t *p, rule_t *r, const char *src)
                                                  "(Actions), whatever its Record schedule says; not when its Record "
                                                  "Mode is Stop.", r->record);
     lv_obj_t *box = ui_set_row(sec, "Also record cameras", "Channels, separated by commas: 1,3.");
-    p->ta_rec = ui_set_text(s, box, r->record_cameras, sizeof r->record_cameras - 1, 200);
+    char l[200];
+    list_text(r->record_cameras, l, sizeof l);
+    p->ta_rec = ui_set_text(s, box, l, 2 * 9 - 1 + (UI_MAX_CHANNELS - 9) * 3, 200);
     if (p->mode != PG_SYS) {
         p->sw_snap = switch_row(p, sec, "Snapshot",
                                 AL()->snapshots ? NULL : "Kept for when this vigild has snapshots: none are taken now.",
@@ -1647,6 +1828,45 @@ static void acts_editor(rules_t *p, rule_t *r, const char *src)
     p->sw_tg = switch_row(p, sec, "Telegram", "Through Network > Telegram's bot: the alarm, a picture of the "
                                               "camera and a clip, as set there.", r->telegram);
     p->sw_center = switch_row(p, sec, "Alarm center", "Its start and stop, to Network > Alarm center.", r->center);
+    {
+        /* the recorder's relays: as many as Actions' GPIOs, else the board's own */
+        int outs = AL()->outputs ? AL()->outputs() : 0;
+        char help[200];
+        if (outs)
+            snprintf(help, sizeof help, "The recorder's alarm outputs (relays) switched on, separated by commas: "
+                     "1,2 (this one has %d). For the time set in Actions; acknowledging switches them off.", outs);
+        else
+            snprintf(help, sizeof help, "The recorder's alarm outputs, separated by commas: 1,2. This one has none "
+                     "vigil knows: set their GPIOs in Actions.");
+        list_text(r->alarm_out, l, sizeof l);
+        p->ta_out = ui_set_text(s, ui_set_row(sec, "Alarm output", help), l, 2 * ALARM_OUTS - 1, 120);
+    }
+    if (p->mode != PG_SYS) {
+        char help[200] = "The camera's own alarm outputs (relays), switched over its protocol the same way: 1.";
+        ui_ev_caps_t c;
+        if (p->cam >= 0 && AL()->ev_caps) {
+            AL()->ev_caps(p->cam, 0, &c);
+            if (c.state == UI_EVC_KNOWN && c.outputs >= 0)
+                snprintf(help + strlen(help), sizeof help - strlen(help), " This camera says it has %d.", c.outputs);
+        }
+        list_text(r->camera_out, l, sizeof l);
+        p->ta_camout = ui_set_text(s, ui_set_row(sec, "Camera's alarm output", help), l, 2 * ALARM_OUTS - 1, 120);
+        char share[24] = "";
+        int asec = section("alarm_actions"), f = asec >= 0 ? field_of(asec, "ftp_share") : -1;
+        if (f >= 0) ui_model()->get_value(asec, -1, f, share, sizeof share);
+        char fh[200];
+        if (share[0])
+            snprintf(fh, sizeof fh, "The alarm's snapshot and clip to the FTP share %s (Actions); the clip of what "
+                     "the camera recorded.", share);
+        else
+            snprintf(fh, sizeof fh, "No FTP share is chosen in Actions: nothing is sent until one is.");
+        p->sw_ftp = switch_row(p, sec, "FTP upload", fh, r->ftp);
+    }
+    list_text(r->tour, l, sizeof l);
+    p->ta_tour = ui_set_text(s, ui_set_row(sec, "Tour cameras", "Shown full screen in turn on this screen, each for "
+                                                                "the time set in Actions, then the view before: "
+                                                                "1,2,5. One camera: that one."),
+                             l, 2 * 9 - 1 + (UI_MAX_CHANNELS - 9) * 3, 200);
     {
         /* None, All, then each webhook of Network > Webhooks; a name no
          * hook has any more is kept, listed last. */
@@ -1733,6 +1953,21 @@ static void sched_editor(rules_t *p, rule_t *r)
                 UI_C(TEXT2));
 }
 
+/* Everything in `o` one can change, disabled: an editor shown read only. */
+static void lock_tree(rules_t *p, lv_obj_t *o)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (lv_obj_check_type(c, &lv_switch_class) || lv_obj_check_type(c, &lv_textarea_class) ||
+            lv_obj_check_type(c, &lv_dropdown_class) || lv_obj_check_type(c, &lv_checkbox_class) ||
+            lv_obj_check_type(c, &lv_button_class) || (p->week && c == p->week->obj)) {
+            lv_obj_add_state(c, LV_STATE_DISABLED);
+            continue;
+        }
+        lock_tree(p, c);
+    }
+}
+
 static void editor_open(rules_t *p, const char *src, int kind)
 {
     if (p->edit >= 0) editor_close(p);
@@ -1763,18 +1998,26 @@ static void editor_open(rules_t *p, const char *src, int kind)
     snprintf(title, sizeof title, "%s \xc2\xb7 %s " "\xe2\x80\x94" " %s", lbl, p->cam >= 0 ? who : "the recorder",
              kind == ED_SCHED ? "schedule" : "actions");
     ui_label(p->editor, title, VG_FONT_LG_LV, UI_C(TEXT));
+    /* without the permission to change it, it is shown, not edited */
+    p->ro = !ui_allowed(UI_PERM_SYSTEM);
+    if (p->ro)
+        ui_set_note(p->editor, LV_SYMBOL_WARNING "  Read only: changing what events do needs the system permission.",
+                    UI_C(WARN));
     if (kind == ED_SCHED) sched_editor(p, r);
     else acts_editor(p, r, src);
+    if (p->ro) lock_tree(p, p->editor);
 
     lv_obj_t *row = ui_set_hbox(p->editor);
-    lv_obj_t *no = ui_set_button(p->s, row, LV_SYMBOL_CLOSE, TR(S_CANCEL));
+    lv_obj_t *no = ui_set_button(p->s, row, LV_SYMBOL_CLOSE, p->ro ? "Close" : TR(S_CANCEL));
     lv_obj_add_event_cb(no, cancel_cb, LV_EVENT_CLICKED, p);
-    lv_obj_t *ok = ui_set_button(p->s, row, LV_SYMBOL_OK, "OK");
-    ui_btn_accent(ok);
-    lv_obj_add_event_cb(ok, ok_cb, LV_EVENT_CLICKED, p);
-    ui_set_note(p->editor, "OK keeps the changes on this page; Save writes them.", UI_C(TEXT2));
+    if (!p->ro) {
+        lv_obj_t *ok = ui_set_button(p->s, row, LV_SYMBOL_OK, "OK");
+        ui_btn_accent(ok);
+        lv_obj_add_event_cb(ok, ok_cb, LV_EVENT_CLICKED, p);
+        ui_set_note(p->editor, "OK keeps the changes on this page; Save writes them.", UI_C(TEXT2));
+    }
     lv_obj_scroll_to_y(lv_obj_get_parent(p->editor), 0, LV_ANIM_OFF);
-    lv_group_focus_obj(kind == ED_SCHED ? p->preset_btn[0] : p->sw_latch);
+    lv_group_focus_obj(p->ro ? no : kind == ED_SCHED ? p->preset_btn[0] : p->sw_latch);
 }
 
 static void rules_reload(rules_t *p)
@@ -1916,6 +2159,18 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
     p->editor = column(pane);
     lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
     p->list_sec = ui_set_section(pane, NULL);
+    if (mode == PG_CAM && AL()->ev_caps) {
+        lv_obj_t *cr = ui_set_hbox(p->list_sec);
+        lv_obj_set_width(cr, LV_PCT(100));
+        lv_obj_set_style_pad_bottom(cr, VG_SPACE_SM, 0);
+        p->caps_lbl = ui_label(cr, "", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_flex_grow(p->caps_lbl, 1);
+        lv_label_set_long_mode(p->caps_lbl, LV_LABEL_LONG_WRAP);
+        p->caps_btn = ui_set_button(s, cr, LV_SYMBOL_REFRESH, "Ask again");
+        lv_obj_add_event_cb(p->caps_btn, caps_ask_cb, LV_EVENT_CLICKED, p);
+        caps_load(p, 1);
+        p->tick = lv_timer_create(cam_tick, POLL_MS, p);
+    }
     p->list = column(p->list_sec);
     lv_obj_set_style_pad_row(p->list, 0, 0);
     if (mode != PG_SYS) {
@@ -2121,6 +2376,24 @@ static void *acts_open(ui_set_t *s, lv_obj_t *pane)
     }
     ui_set_note(pane, "Mails go through Network > SMTP and posts to Network > Alarm center; each rule says "
                       "whether it sends them.", UI_C(TEXT2));
+    {
+        /* the shares FTP upload to can name */
+        char t[200] = "";
+        int ns = section("nas"), fn = ns >= 0 ? field_of(ns, "name") : -1, ft = ns >= 0 ? field_of(ns, "type") : -1;
+        int n = fn >= 0 && ft >= 0 ? ui_model()->item_count(ns) : 0;
+        for (int k = 0; k < n; ++k) {
+            char nm[24], ty[8];
+            ui_model()->get_value(ns, k, ft, ty, sizeof ty);
+            if (strcmp(ty, "ftp")) continue;
+            ui_model()->get_value(ns, k, fn, nm, sizeof nm);
+            size_t l = strlen(t);
+            snprintf(t + l, sizeof t - l, "%s%s", l ? ", " : "", nm);
+        }
+        char note[260];
+        if (t[0]) snprintf(note, sizeof note, "FTP upload to: one of the FTP shares of Storage > Network shares: %s.", t);
+        else snprintf(note, sizeof note, "FTP upload to: no FTP share in Storage > Network shares yet.");
+        ui_set_note(pane, note, UI_C(TEXT2));
+    }
     return a;
 }
 

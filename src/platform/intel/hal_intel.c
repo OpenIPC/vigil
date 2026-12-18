@@ -524,6 +524,9 @@ int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pc
 void hal_audio_in_close(void) {}
 /* No buzzer on these boxes (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+/* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
+int hal_alarm_outs(void) { return 0; }
+int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 
 /* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
  *

@@ -25,6 +25,7 @@
 #include "yolo.h"
 #include "aspect.h"
 #include "buzzer.h"
+#include "cam_io.h"
 #include "cam_preview.h"
 #include "cJSON.h"
 #include "channel.h"
@@ -835,7 +836,9 @@ _Static_assert((unsigned)UI_ALARM_ACT_POPUP == (unsigned)ALARM_ACT_POPUP &&
                    (unsigned)UI_ALARM_ACT_PTZ == (unsigned)ALARM_ACT_PTZ &&
                    (int)UI_ALARM_N_ACTS == (int)ALARM_N_ACTS && (int)UI_ALARMS_MAX == (int)ALARM_ACTIVE_MAX &&
                    (int)UI_ALARM_HIST == (int)ALARM_HISTORY && (int)UI_ALARM_START == (int)ALARM_REC_START &&
-                   (int)UI_ALARM_ACK == (int)ALARM_REC_ACK && (int)UI_ALARM_NOTE_TOAST == (int)ALARM_UI_TOAST,
+                   (int)UI_ALARM_ACK == (int)ALARM_REC_ACK && (int)UI_ALARM_NOTE_TOAST == (int)ALARM_UI_TOAST &&
+                   (int)UI_ALARM_NOTE_TOUR == (int)ALARM_UI_TOUR && (unsigned)UI_ALARM_ACT_TOUR == (unsigned)ALARM_ACT_TOUR &&
+                   (int)UI_EVC_ERROR == (int)CIO_ERROR,
                "the UI's alarm bits and kinds are the core's");
 
 static int alarms_list_ui(ui_alarm_t *out, int max)
@@ -893,8 +896,25 @@ static int alarms_note_ui(ui_alarm_note_t *n)
     n->ch = a.ch;
     n->secs = a.secs;
     n->src = a.src;
+    n->chans = a.chans;
     snprintf(n->text, sizeof n->text, "%s", a.text);
     return 1;
+}
+
+static void ev_caps_ui(int ch, int ask, ui_ev_caps_t *out)
+{
+    cio_caps_t c;
+    cam_io_caps(ch, ask, &c);
+    memset(out, 0, sizeof *out);
+    out->state = c.state;
+    out->events = c.events;
+    out->said = c.said;
+    out->inputs = c.inputs;
+    out->outputs = c.outputs;
+    snprintf(out->via, sizeof out->via, "%s", c.via);
+    out->when = (long long)c.when;
+    snprintf(out->error, sizeof out->error, "%s", c.error);
+    out->gen = c.gen;
 }
 
 /* Channels `from` and `to` trade cameras (config_swap_channels), if the
@@ -1044,6 +1064,7 @@ static const ui_alarms_t k_alarms = {
     .snapshots = 1,
     .rec_status = rec_status_ui,
     .n_classes = YOLO_CLASSES, .class_names = k_class_names, .class_kinds = k_class_kinds,
+    .ev_caps = ev_caps_ui, .ev_caps_refresh = cam_io_refresh, .outputs = app_alarm_outs,
 };
 
 /* System -> Zero channel: the stream's state in words (ui_model.h). */

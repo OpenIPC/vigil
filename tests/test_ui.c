@@ -47,6 +47,7 @@
 #include "config_mode.h"
 #include "camset.h"
 #include "detect.h"
+#include "cam_io.h"
 #include "plate.h"
 #include "discovery.h"
 #include "hal.h"
@@ -133,6 +134,15 @@ int hal_buzzer(int on)
 {
     g_buzzer = on;
     ++g_buzzer_calls;
+    return 0;
+}
+/* Two alarm outputs, as an NVR board with relays would have. */
+static int g_alarm_out[2];
+int hal_alarm_outs(void) { return 2; }
+int hal_alarm_out(int n, int on)
+{
+    if (n < 0 || n >= 2) return -1;
+    g_alarm_out[n] = on;
     return 0;
 }
 /* Decoders: only playback opens them here (the channels are fakes); what
@@ -5334,6 +5344,9 @@ static lv_obj_t *btn(const char *text)
     return b ? b : btn_in(lv_screen_active(), text);
 }
 
+/* btn's, where a local hides it. */
+static lv_obj_t *find_btn_text(const char *text) { return btn(text); }
+
 static void click_btn(const char *text)
 {
     lv_obj_t *b = btn(text);
@@ -9128,8 +9141,21 @@ static void test_alarm_pages(void)
         CHECK(right && n == g_model.channels, "the camera's list: every channel, those without a camera dimmed (%d)", n);
     }
     shot("events_camera_pick");
+    {
+        /* Yard says over NETIP what it reports: no faces, no animals, motion and tamper */
+        cio_caps_t cc = { .state = CIO_KNOWN, .said = CH_EV_MOTION | CH_EV_FACE | CH_EV_TAMPER | CH_EV_ANIMAL,
+                          .events = CH_EV_MOTION | CH_EV_TAMPER, .inputs = 0, .outputs = 1, .when = 1795000000 };
+        snprintf(cc.via, sizeof cc.via, "netip");
+        cam_io_put(1, &cc);
+    }
     click_obj(ev_cam_item(1));
     run(100);
+    CHECK(find_in(row_with("Face"), "Not supported by this camera (it says so over NETIP)", 0) &&
+              find_in(row_with("Animal"), "Not supported by this camera", 1) && !find_in(row_with("Human"), "Not supported", 1),
+          "what Yard says it reports: Face and Animal greyed with the reason, Human (not said) as its protocol can");
+    CHECK(find("Rows as the camera says over NETIP", 1) && find("It has 1 alarm output.", 1) && find("Ask again", 1),
+          "... said above the rows, Ask again");
+    CHECK(find("Plate", 0) && find("Listed plate", 0), "Plate (any read) and Listed plate rows");
     CHECK(find("CAM2 \xc2\xb7 Yard  " LV_SYMBOL_DOWN, 0) && !find("Its events from", 0) && !find("Events from", 0) &&
               find("Off: shown and listed only", 0),
           "Yard picked: its events, all off; where they come from is the camera's own setting, not here");
@@ -9161,11 +9187,23 @@ static void test_alarm_pages(void)
           "PTZ camera: None, 1, 2, 3 (%d), 1 chosen", pick_count(ptz));
     lv_obj_t *pre = first_of(row_with("PTZ camera"), &lv_textarea_class);
     if (pre) lv_textarea_set_text(pre, "3");
+    CHECK(find("Alarm output", 0) && find("(this one has 2)", 1) && find("Camera's alarm output", 0) &&
+              find("This camera says it has 1.", 1) && find("FTP upload", 0) && find("No FTP share is chosen", 1) &&
+              find("Tour cameras", 0),
+          "the new actions: the recorder's outputs (2 here), the camera's (1, as it said), FTP, a tour");
+    lv_obj_t *ta = first_of(row_with("Alarm output"), &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "2");
+    ta = first_of(row_with("Camera's alarm output"), &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "1");
+    set_switch(switch_in_row("FTP upload"), 1);
+    lv_obj_scroll_to_view_recursive(row_with("Tour cameras"), LV_ANIM_OFF);
+    run(100);
     shot("events_actions");
     click_btn("OK");
     run(100);
     mrow = row_with("Motion");
-    CHECK(mrow && find_in(mrow, "Full screen, Message, Mail, Webhook ha, PTZ CAM1 " LV_SYMBOL_RIGHT " 3", 0),
+    /* the row's field shows what fits ("...") */
+    CHECK(mrow && find_in(mrow, "Full screen, Message, Mail, Webhook ha, PTZ CAM1 " LV_SYMBOL_RIGHT " 3", 1),
           "Yard's motion: what it does, in its row");
     /* its schedule: not on Sundays */
     click_obj(btn_in(mrow, "Schedule"));
@@ -9226,6 +9264,7 @@ static void test_alarm_pages(void)
     const config_alarm_rule_t *r = im >= 0 ? &c.alarm_rule[im] : NULL;
     CHECK(c.n_alarm_rules == 2 && r && r->camera == 2 && r->enabled && r->popup && r->mail && r->toast &&
               r->ptz_camera == 1 && !strcmp(r->ptz_preset, "3") && !strcmp(r->hook, "ha") && !r->day[6][0] &&
+              r->alarm_out == 2 && r->camera_out == 1 && r->ftp && !r->tour &&
               !r->day[6][CONFIG_DAY_BYTES - 1] && r->day[0][0] == 0xff,
           "saved: Yard's motion rule (%d rules)", c.n_alarm_rules);
     CHECK(it >= 0 && c.alarm_rule[it].camera == 2 && c.alarm_rule[it].enabled &&
@@ -9629,6 +9668,33 @@ static void test_alarm_pages(void)
     alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 12);
     alarm_turn(t + 12);
     CHECK(lv_subject_get_int(&ui_subj_bell) == 0, "over: the bell at 0");
+
+    /* A tour: CAM1 then CAM3 full screen, tour_secs each, then the grid back. */
+    int cool = 30;
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "motion")) {
+            cool = c.alarm_rule[i].cooldown;
+            c.alarm_rule[i].cooldown = 0;       /* the popup's ran just now */
+            c.alarm_rule[i].popup = 0;
+            c.alarm_rule[i].tour = (1ull << 0) | (1ull << 2);
+        }
+    alarm_apply(&c);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_START, NULL, t + 20);
+    alarm_turn(t + 20);
+    CHECK(g_tiles[0].w == W && g_tiles[1].w == 0, "the tour: CAM1 full screen first (%d)", g_tiles[0].w);
+    run(c.alarm_actions.tour_secs * 1000 + 200);
+    CHECK(g_tiles[2].w == W && g_tiles[0].w == 0, "... then CAM3 (%d)", g_tiles[2].w);
+    run(c.alarm_actions.tour_secs * 1000 + 200);
+    CHECK(g_tiles[0].w == W / 2 && g_tiles[1].w == W / 2, "... then the grid it came from (%d %d %d)", g_tiles[0].w, g_tiles[1].w, g_tiles[2].w);
+    alarm_report_at(ALARM_SRC_MOTION, 1, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 45);
+    alarm_turn(t + 45);
+    for (int i = 0; i < c.n_alarm_rules; ++i)
+        if (!strcmp(c.alarm_rule[i].source, "motion")) {
+            c.alarm_rule[i].popup = 1;
+            c.alarm_rule[i].tour = 0;
+            c.alarm_rule[i].cooldown = cool;
+        }
+    alarm_apply(&c);
 
     /* Not while a menu is open. */
     move_to(W / 2, H - 1);
@@ -11012,6 +11078,50 @@ static void test_session(void)
     CHECK(ui_logged_in() && !strcmp(ui_session_user(), "liv") && ui_page_top(), "liv: in, the menu");
     click_text("CAMERA");
     CHECK(find("no permission", 1) && find("Main menu", 0), "liv: not into Camera");
+    {
+        /* Events: the rules seen, their editors read only */
+        char *rules_was = config_get_json("alarm_rules", 0);
+        const char *one = "[{\"source\": \"motion\", \"camera\": 0, \"enabled\": true, \"alarm_out\": \"1\"}]";
+        schema_errors_t re = { 0 };
+        CHECK(config_put_json("alarm_rules", one, strlen(one), &re) == CONFIG_OK, "a motion rule for every camera");
+        run(VG_DURATION_TOAST);
+        click_text("EVENTS");
+        run(200);
+        nav_to("Camera events");
+        lv_obj_t *mr = row_with("Motion");
+        CHECK(find("needs the system permission", 1) && mr && btn_in(mr, "Actions"), "liv: Camera events seen");
+        if (mr) click_obj(btn_in(mr, "Actions"));
+        run(100);
+        lv_obj_t *sw = switch_in_row("Buzzer"), *out = row_with("Alarm output");
+        CHECK(find("Read only: changing what events do needs the system permission.", 1) && find_btn_text("Close") &&
+                  !find_btn_text("OK") &&
+                  sw && lv_obj_has_state(sw, LV_STATE_DISABLED) && out &&
+                  lv_obj_has_state(first_of(out, &lv_textarea_class), LV_STATE_DISABLED),
+              "liv: the actions editor read only, Close alone");
+        shot("events_readonly");
+        click_btn("Close");
+        run(100);
+        click_obj(btn_in(row_with("Motion"), "Schedule"));
+        run(100);
+        CHECK(find("Read only", 1) && find_btn_text("Close") && find_btn_text("Custom") &&
+                  lv_obj_has_state(find_btn_text("Custom"), LV_STATE_DISABLED),
+              "liv: the schedule read only");
+        click_btn("Close");
+        run(100);
+        click_btn("Copy to...");
+        run(100);
+        CHECK(!find("Copy CAM", 0), "liv: Copy to refused");
+        run(VG_DURATION_TOAST);
+        if (rules_was) {
+            /* the section's JSON is the array */
+            CHECK(config_put_json("alarm_rules", rules_was, strlen(rules_was), &re) == CONFIG_OK, "the rules back");
+            free(rules_was);
+        }
+        button(BTN_RIGHT);
+        run(100);
+        button(BTN_RIGHT);
+        run(100);
+    }
     button(BTN_RIGHT);
 
     /* A minute without a key or the mouse: out. */

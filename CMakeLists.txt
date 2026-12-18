@@ -136,6 +136,7 @@ add_library(vigil_core STATIC
   src/core/config.c
   src/core/config_schema.c
   src/core/detect.c
+  src/core/cam_io.c
   src/core/detect_netip.c
   src/core/detect_onvif.c
   src/core/disc_ops.c

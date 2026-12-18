@@ -80,6 +80,11 @@ comments; options override the file.
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
+- `src/core/cam_io.c` — what a camera says it reports (NETIP's
+  SystemFunction, ONVIF's event properties, Dahua's configuration tables,
+  Hikvision's ISAPI capabilities), kept per channel for Events > Camera
+  events, and its alarm outputs switched for the rules' `camera_out`, on a
+  worker of its own.
 - `src/core/det_box.c` — where in the picture the detections were: every
   source's box (XM's push, majestic's feed, ONVIF metadata, Dahua's IVS,
   Hikvision's rule regions, the recorder's own) as fractions, thinned into

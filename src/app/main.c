@@ -89,6 +89,7 @@
 #include "talk_local.h"
 #include "camset.h"
 #include "detect.h"
+#include "cam_io.h"
 #include "onvif_events.h"
 #include "rtsp_server.h"
 #include "secret.h"
@@ -781,9 +782,38 @@ static void alarm_hook(void *user, const char *hook, const alarm_hook_ev_t *ev)
     hooks_alarm(hook, ev);
 }
 
+static void alarm_out(void *user, int n, int on)
+{
+    (void)user;
+    char err[160] = "";
+    if (app_alarm_out(n, on, err, sizeof err) == 0) vg_log("alarm: alarm output %d %s", n + 1, on ? "on" : "off");
+    else vg_log("alarm: alarm output %d: %s", n + 1, err);
+}
+
+static void alarm_camera_out(void *user, int ch, int n, int on)
+{
+    (void)user;
+    cam_io_output(ch, n, on);
+}
+
+static void alarm_ftp_snapshot(void *user, int ch, const char *kind, const char *share)
+{
+    (void)user;
+    if (snapshot_request_ftp(ch, kind, share) < 0)
+        vg_log("alarm: CAM%d: no snapshot for FTP (the queue is full or snapshots are off)", ch + 1);
+}
+
+static void alarm_ftp_clip(void *user, int ch, time_t from, time_t until, const char *share)
+{
+    (void)user;
+    nas_up_alarm_share(ch, from, until, share);
+}
+
 static const alarm_ops_t k_alarm_ops = {
     .buzzer = alarm_buzzer, .record = alarm_record, .mail = alarm_mail, .post = alarm_post_center,
     .ptz_goto = alarm_ptz, .snapshot = alarm_snapshot, .telegram = alarm_telegram, .hook = alarm_hook,
+    .alarm_out = alarm_out, .camera_out = alarm_camera_out, .ftp_snapshot = alarm_ftp_snapshot,
+    .ftp_clip = alarm_ftp_clip,
 };
 
 /* The preset names next to the configuration file: /etc/vigil.ptz.json. */
@@ -1307,6 +1337,7 @@ int main(int argc, char **argv)
         api_set_snapshots(&g_snap_ops);
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
+        api_set_outputs(app_alarm_outs);
         {
             vg_mode_t dm[API_DISPLAY_MODES];
             char names[API_DISPLAY_MODES][40];
@@ -1389,6 +1420,7 @@ int main(int argc, char **argv)
         talk_local_shutdown();
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
+        cam_io_shutdown();
         cs_shutdown();
         snapshot_stop();
         nas_up_stop();                  /* before the store goes: a clip may be reading it */

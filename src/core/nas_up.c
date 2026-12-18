@@ -47,6 +47,7 @@ typedef struct {
     unsigned    kinds;              /* SCHED_EV_* of the events in it */
     unsigned    first;              /* the SCHED_EV_* bit of the event that began it */
     const char *name[SCHED_EV_KINDS];   /* each kind's first event's name */
+    char        force[CONFIG_NAS_NAME_MAX + 1]; /* an alarm rule's FTP upload: this share takes it too */
 } episode_t;
 
 /* What a share takes of each channel (nas[].video_*, snapshot_*). */
@@ -380,6 +381,17 @@ void nas_up_alarm(int ch, time_t t, time_t until)
     pthread_mutex_unlock(&g_lock);
 }
 
+void nas_up_alarm_share(int ch, time_t t, time_t until, const char *share)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX || until <= t || !share || !*share) return;
+    pthread_mutex_lock(&g_lock);
+    episode_t *e = &g_ep[ch];
+    episode_join(e, SCHED_EV_ALARM, "alarm", t);
+    if (until > e->until) e->until = until;
+    snprintf(e->force, sizeof e->force, "%s", share);
+    pthread_mutex_unlock(&g_lock);
+}
+
 /* The camera events an event row of the schedule records on (rec_sched_kind). */
 #define EV_BITS (CH_EV_DETECTIONS | CH_EV_ALARM_IN | CH_EV_OTHER)
 
@@ -419,6 +431,14 @@ static void clip_queue(const clip_t *c)
             ev[n] = g_want[i].ev[W_VIDEO] & c->e.kinds;
             snprintf(names[n++], sizeof names[0], "%s", g_shares[i].name);
         }
+    if (c->e.force[0]) {
+        int had = 0;
+        for (int i = 0; i < n; ++i) had |= !strcmp(names[i], c->e.force);
+        if (!had && n < CONFIG_NAS_MAX) {
+            ev[n] = SCHED_EV_ALARM;
+            snprintf(names[n++], sizeof names[0], "%s", c->e.force);
+        }
+    }
     pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < n; ++i) {
         int k = 0;

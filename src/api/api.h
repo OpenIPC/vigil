@@ -59,6 +59,9 @@ void api_set_stats(int (*fill)(struct cJSON *doc));
 /* The buzzer (src/app/buzzer.c's app_buzzer) for POST
  * /api/v1/alarms/buzzer_test; without it that answers 503. */
 void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));
+/* How many alarm outputs the recorder has (buzzer.h's app_alarm_outs), for
+ * GET /api/v1/alarms. */
+void api_set_outputs(int (*fn)(void));
 
 /* Channels' Preview and Diag, the app's (src/app/cam_tools.c): one of
  * each at a time, shared with the screen. Without them their endpoints

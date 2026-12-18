@@ -2220,6 +2220,10 @@ int hal_buzzer(int on)
     return gpio_put(p, on ? "1" : "0");
 }
 
+/* No alarm outputs vigil knows on this chip's boards: alarm_actions.out_gpios. */
+int hal_alarm_outs(void) { return 0; }
+int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
+
 /* ---- the zero channel in hardware (hal_zero.h) --------------------------------------
  *
  * The i2m display reads nothing back (MI_DISP_GetScreenFrame answers an

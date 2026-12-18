@@ -282,25 +282,30 @@ typedef struct {
 
 /* The alarm rules (alarm.h): what happens when a source goes off. Room
  * for a rule of its own for every camera and every source a camera's
- * page sets (Events > Camera events, Recorder events: 17), and for every
+ * page sets (Events > Camera events, Recorder events: 18), and for every
  * source's every-camera rule; a rule is kept small (its week as bits, its
- * cameras as a mask, its switches a byte each: a quarter of a rule of
- * letters), so ten times the rules cost 2.4 times the old table (~91 KiB
- * at 36 channels) per copy of the configuration. */
-#define ALARM_RULES_MAX (CHANNEL_MAX * 18)
+ * cameras as masks, its switches and small numbers a byte each: a quarter
+ * of a rule of letters), so ten times the rules cost 2.6 times the old
+ * table (~101 KiB at 36 channels) per copy of the configuration. */
+#define ALARM_RULES_MAX (CHANNEL_MAX * 19)
 #define CONFIG_DAY_BYTES (CONFIG_DAY_SLOTS / 8)
+#define ALARM_OUTS_MAX   8          /* a rule's alarm outputs, the recorder's or a camera's: 1..8 */
 typedef struct {
     char          source[16];       /* alarm_src_keys */
-    int           camera;           /* 1-based; 0 every camera (and the system's sources) */
     int           cooldown;         /* s after the actions ran in which a new start runs none */
-    int           ptz_camera;       /* 1-based; 0 none */
+    unsigned char camera;           /* 1-based; 0 every camera (and the system's sources) */
+    unsigned char ptz_camera;       /* 1-based; 0 none */
     unsigned char day[7][CONFIG_DAY_BYTES]; /* mon .. sun: bit s, half hour s armed (config_slot_on) */
     unsigned char enabled;
     unsigned char latch;            /* listed until acknowledged */
     unsigned char popup, toast, buzzer, record;
     unsigned char snapshot, mail, center;
     unsigned char telegram;         /* a message through the Telegram bot */
+    unsigned char ftp;              /* the snapshot and clip to alarm_actions.ftp_share */
+    unsigned char alarm_out;        /* the recorder's alarm outputs, bit k output k+1 ("1,2" outside) */
+    unsigned char camera_out;       /* the camera's own alarm outputs, the same way */
     uint64_t      record_cameras;   /* also these, bit k CAMk+1 ("1,3" outside) */
+    uint64_t      tour;             /* these cameras full screen in turn on the screen (alarm_actions.tour_secs) */
     char          hook[24];         /* a webhook's name, "all", or "" none */
     char          ptz_preset[32];
 } config_alarm_rule_t;
@@ -325,6 +330,12 @@ typedef struct {
     char mail_to[256];              /* "": smtp.to */
     int  mail_interval;             /* s between alarm mails, at least */
     char plates[256];               /* the plates of alarm source "plate" (plate_listed) */
+    int  out_secs;                  /* an alarm output's time on; 0: while the alarm lasts */
+    char out_gpios[64];             /* the recorder's alarm outputs as GPIOs ("12,13"); "": the board's own */
+    int  out_active_low;
+    char ftp_share[CONFIG_NAS_NAME_MAX + 1];   /* the FTP share the ftp action sends to */
+    char ftp_what[12];              /* "both", "snapshot", "clip" */
+    int  tour_secs;                 /* each camera of a tour full screen this long */
 } config_alarm_actions_t;
 
 /* The recorder's own network beyond the interfaces' stanzas (sys_net.h):
