@@ -45,6 +45,7 @@
 #include "channel.h"
 #include "config.h"
 #include "config_mode.h"
+#include "nvr_budget.h"
 #include "camset.h"
 #include "detect.h"
 #include "plate.h"
@@ -15523,7 +15524,7 @@ static void test_mode_page(void)
     CHECK(mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "1 channel") && mode_radio(4) &&
               !strcmp(lv_checkbox_get_text(mode_radio(4)), "16 channels") && !mode_radio(5),
           "an NVR: its channel counts");
-    CHECK(find("16 channels (the platform's own: none chosen yet)", 0), "none chosen: the platform's 16");
+    CHECK(!find("Now", 0) && !find("none chosen yet", 0), "no Now section: the row chosen is what is in force");
     CHECK(mode_radio(4) && lv_obj_has_state(mode_radio(4), LV_STATE_CHECKED) && find("In force", 0),
           "16 in force");
     if (mode_radio(2)) {
@@ -15563,7 +15564,19 @@ static void test_mode_page(void)
               "an NVR's trade: picture size, display, 4/9/16 channels, the kinds as columns");
         CHECK(find("does not fit", 0) && mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED),
               "12MP's two main streams: 16 channels do not fit; the 16 in force chosen");
+        CHECK(!find("Now", 0) && !find("Analysed", 0) && !find("takes effect after the reboot", 0),
+              "no Now section, no Analysed column, nothing pending");
         shot("operation_mode_nvr_trade");
+        /* a trade saved that this start did not lay out: one line */
+        while (ui_page_top()) button(BTN_RIGHT);
+        nvr_boot_set(NVR_RES_2MP, HAL_DISP_LIVE, 16);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("The mode saved takes effect after the reboot.", 1), "pending: takes effect after the reboot");
+        nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
+        while (ui_page_top()) button(BTN_RIGHT);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
         /* 16 channels at 2MP: what is greyed says why */
         lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
         if (dd) {

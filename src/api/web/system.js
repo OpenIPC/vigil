@@ -703,7 +703,7 @@
   // what applying it does (dry_run) above a red Apply; the recorder saves
   // it and reboots.
   // An NVR whose decoders and analytics share its video memory (d.nvr):
-  // as the screen's (ui_set_mode.c nvr_build): Now; Decoding, the largest
+  // as the screen's (ui_set_mode.c nvr_build): Decoding, the largest
   // picture and the local display, each change computing the table again;
   // a row per channel count with the analytics that fit, the one chosen
   // saying why a kind does not; the warning and Apply.
@@ -712,16 +712,17 @@
     menus: 'Menus only: this screen shows the menus over black, no camera and no playback here; the web and the app still show them (they decode the streams themselves). The live view\'s decoders and its video plane go to the analytics.',
     none: 'None: nothing on this screen and no zero channel (it encodes the screen); use the web and the app. The menus\' plane and the zero channel\'s encoder go to the analytics too.',
   };
+  // the mode running (the platform's own when none is chosen) is no row
+  const noMatch = (d) => h('p.warn', 'The mode running now, ' + d.current.name + ', is none of these rows.');
   async function modeNvr(pane, d) {
     const n = d.nvr;
     pane.textContent = '';
     title(pane, 'Mode', 'How many channels the recorder runs, the largest camera picture it decodes and what its own screen shows; the video memory left goes to the recorder\'s analytics.');
     const resName = (k) => (n.resolutions.find((x) => x.key === k) || {}).name;
     const dispName = (k) => (n.displays.find((x) => x.key === k) || {}).name;
-    pane.appendChild(h('h4', 'Now'));
-    pane.appendChild(h('div.panel', row('Mode', h('span', d.current.name + (d.current.chosen ? '' : ' (the platform\'s own: none chosen yet)'))),
-      row('Largest picture decoded', h('span', resName(n.max_res) || 'not chosen (the platform\'s own layout)')),
-      row('Local display', h('span', dispName(n.display) || 'Live view'))));
+    // what is in force: the dropdowns and the row chosen; a trade saved
+    // but not laid out yet says it waits
+    if (n.pending) pane.appendChild(h('p.warn', 'The mode saved takes effect after the ' + (d.platform.reboots ? 'reboot' : 'restart of vigild') + '.'));
     const resSel = h('select', { name: 'max_res' }, n.resolutions.map((x) => h('option', { value: x.key }, x.name)));
     resSel.value = n.table_max_res;
     const dispSel = h('select', { name: 'display' }, n.displays.map((x) => h('option', { value: x.key }, x.name)));
@@ -764,11 +765,11 @@
       body.appendChild(h('tr' + (m.fits ? '' : '.na'), { dataset: { mode: m.id } },
         h('td', h('label', radio, ' ' + m.channels + ' channels')),
         kinds.map((k) => h('td' + (m.fits && m.kinds[k.key].fits ? '.ok' : '.na'), m.fits && m.kinds[k.key].fits ? '✓' : '-')),
-        h('td', m.fits && m.analysed ? String(m.analysed) : ''),
         h('td' + (m.fits ? '' : '.bad'), m.fits ? m.analytics_mb + ' MB' : 'does not fit')));
     }
     pane.appendChild(h('div.panel', h('p.note', 'Each row: how many channels, and which of the recorder\'s own analytics fit beside them in its ' + n.video_mb + ' MB of video memory at ' + resName(n.table_max_res) + '. A kind that does not fit is greyed; choose a row to see why.'),
-      h('table.t.modes', h('thead', h('tr', h('th', 'Channels'), kinds.map((k) => h('th', k.name)), h('th', 'Analysed'), h('th', 'For analytics'))), body), why));
+      first ? null : noMatch(d),
+      h('table.t.modes', h('thead', h('tr', h('th', 'Channels'), kinds.map((k) => h('th', k.name)), h('th', 'For analytics'))), body), why));
     pane.appendChild(what);
     act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {
       if (!sel || !confirm('Apply ' + sel.channels + ' channels at ' + resName(n.table_max_res) + ', ' + dispName(n.table_display) + '? The recorder reboots; recording stops until it is back.')) return;
@@ -787,7 +788,6 @@
     title(pane, 'Mode', dvr
       ? 'Each row is a mode: how many channels of each kind it runs. Analog inputs are always the first channels (CAM1 on), the IP cameras after them. Only the modes this recorder can run are listed.'
       : 'How many channels the recorder runs, as many as it can decode.');
-    pane.appendChild(h('p', 'In force: ' + d.current.name + (d.current.chosen ? '' : ' (the platform\'s own: none chosen yet)')));
     const fmtName = (k) => k.toUpperCase();
     const cols = [];
     if (dvr) {
@@ -822,6 +822,7 @@
         : h('td', m.name);
       body.appendChild(h('tr', { dataset: { mode: m.id } }, h('td', radio), cells, h('td', m.current ? 'In force' : m.verified ? '' : 'Not verified')));
     }
+    if (d.modes.length && !d.modes.some((m) => m.current)) pane.appendChild(noMatch(d));
     pane.appendChild(h('table.t.modes', h('thead', head), body));
     pane.appendChild(what);
     act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {

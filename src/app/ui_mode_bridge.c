@@ -221,6 +221,7 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
     o->nvr = 1;
     snprintf(o->res_now, sizeof o->res_now, "%s", c->mode.max_res);
     snprintf(o->disp_now, sizeof o->disp_now, "%s", c->mode.display[0] ? c->mode.display : "live");
+    o->pending = nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(&g_row));
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);
     for (int i = 0; i < nc && o->n_res < UI_NVR_RES; ++i) {

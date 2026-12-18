@@ -1072,8 +1072,9 @@ Maintenance, Mode, then the configuration's Export, Import and Factory reset
 
 *Mode* (`ui_set_mode.c`): the recorder's channel mode
 ([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
-Now: the mode in force ("the platform's own: none chosen yet" until one
-is). On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
+What is in force is the row chosen when the page opens (the platform's
+own mode until one is chosen); where that mode is none of the rows, none
+is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
 as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
@@ -1095,22 +1096,25 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 
 On an NVR whose decoders and the recorder's analytics share one video
 memory (Novatek; [detection.md](detection.md#what-fits-the-modes-trade)),
-the page is the trade instead. Now: the mode, the largest picture decoded
-and the local display in force. Decoding: *Largest camera picture
+the page is the trade instead, with no section of its own for what is in
+force: the drop-downs open at the size and display in force (none chosen:
+the largest size and Live view, as the platform's own layout runs) and the
+table at the mode in force's channels; a trade saved but not laid out
+yet says in one line that it takes effect after the reboot. Decoding: *Largest camera picture
 decoded*, the sizes the decoder takes (2MP, 4MP, 8MP, 12MP), and *Local
 display*: Live view, Menus only (the menus over black, no camera and no
 playback on this screen; the web and the app show them), None (nothing on
 this screen, no zero channel), each saying what it gives up. Channels and
 analytics: a row per channel count (4, 9, 16, 32, 36, 64 up to the
 board's, its own count last), columns Detection, Plates, Faces,
-Loitering, Face search (a tick where it fits, a dash where not), Analysed
-(the channels detection has room for, every kind that fits counted) and
+Loitering, Face search (a tick where it fits, a dash where not) and
 For analytics (the video memory left), "does not fit" in red where the
 decoders alone do not. Each choice above computes the table again. The
 row chosen (the mode in force's channels at first) says what it gives the
 decoders and the analytics, why each kind that does not fit does not
-("Plates: needs 42 MB of video memory, 38 MB left"), how often the engine
-looks at each camera with all on, and the warning above Apply and reboot:
+("Plates: needs 42 MB of video memory, 38 MB left"), how many cameras
+detection has room for (every kind that fits counted) and how often the
+engine looks at each with all on, and the warning above Apply and reboot:
 the memory is laid out at start.
 
 A camera whose main stream has more pixels than the size chosen records

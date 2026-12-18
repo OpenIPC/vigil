@@ -155,6 +155,18 @@ static void explain(mode_page_t *m)
 
 static void nvr_kinds(mode_page_t *m);
 
+/* The mode running (the platform's own when none is chosen) is no row of
+ * the table: none is chosen, and one line says so. */
+static void nomatch_note(lv_obj_t *sec, const ui_mode_cat_t *cat)
+{
+    for (int i = 0; i < cat->n_rows; ++i)
+        if (cat->rows[i].current || cat->rows[i].in_force_count) return;
+    if (!cat->n_rows) return;
+    char t[120];
+    snprintf(t, sizeof t, "The mode running now, %s, is none of these rows.", cat->current_name);
+    ui_set_note(sec, t, UI_C(WARN));
+}
+
 static void pick_cb(lv_event_t *e)
 {
     mode_page_t *m = lv_event_get_user_data(e);
@@ -165,8 +177,8 @@ static void pick_cb(lv_event_t *e)
     }
     if (m->cat->nvr) nvr_kinds(m);
     explain(m);
-    /* What it does and Apply, in sight. */
-    lv_obj_scroll_to_view_recursive(m->apply, LV_ANIM_OFF);
+    /* What it does and Apply, in sight, with its row's room under it. */
+    lv_obj_scroll_to_view_recursive(lv_obj_get_parent(m->apply), LV_ANIM_OFF);
 }
 
 /* Applying runs away from the UI (the model's worker): its outcome is
@@ -222,7 +234,7 @@ static void apply_cb(lv_event_t *e)
 
 /* ---- an NVR's trade: the picture size and the display above, the analytics in the rows ---- */
 
-enum { NC_PICK = 156, NC_GAP = 14, NC_KIND = 104, NC_N = 96, NC_MEM = 120 };
+enum { NC_PICK = 156, NC_GAP = 14, NC_KIND = 104, NC_MEM = 120 };
 
 static const char *disp_key(int i) { return i == 1 ? "menus" : i == 2 ? "none" : "live"; }
 static int disp_index(const char *k) { return !strcmp(k, "menus") ? 1 : !strcmp(k, "none") ? 2 : 0; }
@@ -295,17 +307,14 @@ static void nvr_build(mode_page_t *m)
     m->sel = -1;
     memset(m->radio, 0, sizeof m->radio);
 
-    lv_obj_t *now = ui_set_section(pane, "Now");
-    char cur[120];
-    snprintf(cur, sizeof cur, "%s%s", cat->current_name, cat->chosen ? "" : " (the platform's own: none chosen yet)");
-    ui_set_info(now, "Mode", cur);
-    int ri_now = -1;
-    for (int i = 0; i < cat->n_res; ++i)
-        if (!strcmp(cat->res[i], cat->res_now)) ri_now = i;
-    snprintf(cur, sizeof cur, "%s", ri_now >= 0 ? cat->res_name[ri_now] : "not chosen (the platform's own layout)");
-    ui_set_info(now, "Largest picture decoded", cur);
-    static const char *const dn[] = { "Live view", "Menus only", "None" };
-    ui_set_info(now, "Local display", dn[disp_index(cat->disp_now)]);
+    /* What is in force is what the dropdowns and the row chosen show; a
+     * trade saved but not laid out yet says it waits. */
+    if (cat->pending) {
+        char t[160];
+        snprintf(t, sizeof t, LV_SYMBOL_REFRESH "  The mode saved takes effect after the %s.",
+                 cat->restart ? "reboot" : "restart of vigild");
+        ui_set_note(pane, t, UI_C(WARN));
+    }
 
     lv_obj_t *sec = ui_set_section(pane, "Decoding");
     lv_obj_t *box = ui_set_row(sec, "Largest camera picture decoded",
@@ -332,6 +341,7 @@ static void nvr_build(mode_page_t *m)
              "of video memory at %s. A kind that does not fit is greyed; choose a row to see why.",
              cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
     ui_set_note(sec, note, UI_C(TEXT2));
+    nomatch_note(sec, cat);
     lv_obj_t *table = lv_obj_create(sec);
     ui_plain(table);
     ui_ring_room(table);
@@ -343,7 +353,6 @@ static void nvr_build(mode_page_t *m)
     cell(h, "Channels", NC_PICK, UI_C(TEXT2));
     cell(h, "", NC_GAP, UI_C(TEXT2));
     for (int k = 0; k < UI_NVR_KINDS; ++k) cell(h, cat->kinds[k], NC_KIND, UI_C(TEXT2));
-    cell(h, "Analysed", NC_N, UI_C(TEXT2));
     cell(h, "For analytics", NC_MEM, UI_C(TEXT2));
     for (int i = 0; i < cat->n_rows; ++i) {
         const ui_mode_row_t *r = &cat->rows[i];
@@ -361,11 +370,9 @@ static void nvr_build(mode_page_t *m)
         for (int k = 0; k < UI_NVR_KINDS; ++k)
             cell(row, r->nvr_fits && r->kind_fits[k] ? LV_SYMBOL_OK : "-", NC_KIND,
                  r->nvr_fits && r->kind_fits[k] ? UI_C(OK) : UI_C(TEXT2));
-        char n[24] = "", mem[24] = "";
-        if (r->nvr_fits && r->analysed) snprintf(n, sizeof n, "%d", r->analysed);
+        char mem[24] = "";
         if (r->nvr_fits) snprintf(mem, sizeof mem, "%u MB", r->left_mb);
         else snprintf(mem, sizeof mem, "does not fit");
-        cell(row, n, NC_N, UI_C(TEXT));
         cell(row, mem, NC_MEM, r->nvr_fits ? UI_C(TEXT) : UI_C(BAD));
     }
     if (!cat->n_rows) ui_set_empty(table, "No mode fits this recorder.");
@@ -417,11 +424,6 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
         return m;
     }
 
-    lv_obj_t *now = ui_set_section(pane, "Now");
-    char cur[96];
-    snprintf(cur, sizeof cur, "%s%s", cat->current_name, cat->chosen ? "" : " (the platform's own: none chosen yet)");
-    ui_set_info(now, "Mode", cur);
-
     lv_obj_t *sec = ui_set_section(pane, cat->dvr ? "Channel modes" : "Channels");
     ui_set_note(sec,
                 cat->dvr ? "Each row is a mode: how many channels of each kind it runs. Analog inputs are always the "
@@ -429,6 +431,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
                            "run are listed."
                          : "How many channels the recorder runs, as many as it can decode.",
                 UI_C(TEXT2));
+    nomatch_note(sec, cat);
     lv_obj_t *table = lv_obj_create(sec);
     ui_plain(table);
     ui_ring_room(table);

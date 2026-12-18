@@ -963,6 +963,17 @@ static void test_nvr_budget(const char *dir)
           "no display: the UI plane and the zero channel's encoder too");
     CHECK(menus.analysed >= live.analysed && none.analysed >= menus.analysed, "more channels analysed each step");
 
+    /* the trade saved against the one this start laid out (Mode's
+     * "takes effect after the reboot") */
+    CHECK(!nvr_boot_pending("8mp", "menus", 4), "before the start set it: nothing pending");
+    nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 16);
+    CHECK(!nvr_boot_pending("", "", 16) && !nvr_boot_pending("", "menus", 16),
+          "none chosen, the platform's own running: nothing pending (no display without a size)");
+    CHECK(nvr_boot_pending("8mp", "live", 16) && nvr_boot_pending("", "", 9), "a size or channels saved: pending");
+    nvr_boot_set(NVR_RES_8MP, HAL_DISP_MENUS, 16);
+    CHECK(!nvr_boot_pending("8mp", "menus", 16) && nvr_boot_pending("8mp", "live", 16), "the display saved: pending");
+    nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
+
     /* no engine: nothing offered, saying so */
     hal_mem_budget_t noeng = k_nt;
     noeng.analytics = 0;
