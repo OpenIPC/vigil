@@ -127,6 +127,7 @@ static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .
                                    .margins = 1, .picture = 1, .audio_out = 1, .zoom = 1,
                                    .tv_out = 1, .ui_depth = 32 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 /* The board's buzzer: what the alarms (and the Alarm page's test) last asked. */
 static int g_buzzer = -1, g_buzzer_calls;
 int hal_buzzer(int on)
@@ -15486,6 +15487,62 @@ static void test_mode_page(void)
     shot("operation_mode_nvr");
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
+
+    /* An NVR whose decoders and analytics share its video memory: the
+     * picture size and the display above, each row's analytics (an
+     * NT98332's decoder figures, 280 MB of video memory). */
+    {
+        static const hal_mem_point_t dec[] = { { 704, 576, 3068 },    { 1920, 1080, 14104 },
+                                               { 2560, 1440, 25112 }, { 3840, 2160, 55184 }, { 4000, 3000, 79913 } };
+        static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
+        static const hal_mem_point_t key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
+        static const hal_mem_budget_t mb = {
+            .video_kb = 280 * 1024, .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
+            .dec = dec, .n_dec = 5, .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2,
+            .max_w = 4096, .max_h = 4096, .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64,
+            .det_arena_kb = 7576, .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701,
+            .det_us = 15300, .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000,
+            .analytics = 1,
+        };
+        ui_mode_bridge_mem(&mb);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("Largest camera picture decoded", 0) && find("Local display", 0) && find("Face search", 0) &&
+                  mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "4 channels") && mode_radio(2) &&
+                  !strcmp(lv_checkbox_get_text(mode_radio(2)), "16 channels") && !mode_radio(3),
+              "an NVR's trade: picture size, display, 4/9/16 channels, the kinds as columns");
+        CHECK(find("does not fit", 0) && mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED),
+              "12MP's two main streams: 16 channels do not fit; the 16 in force chosen");
+        shot("operation_mode_nvr_trade");
+        /* 16 channels at 2MP: what is greyed says why */
+        lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
+        if (dd) {
+            lv_dropdown_set_selected(dd, 0);
+            lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+        }
+        run(200);
+        if (mode_radio(2)) {
+            lv_area_t a;
+            lv_obj_get_coords(mode_radio(2), &a);
+            click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
+        }
+        run(200);
+        CHECK(find("MB of video memory for the decoders", 1) && find("Applying 16 channels at 2MP, live view", 1),
+              "2MP, 16 channels: its memory and the warning");
+        shot("operation_mode_nvr_2mp");
+        /* the menus only: the grid's memory to the analytics */
+        dd = nth_of(&lv_dropdown_class, 1);
+        if (dd) {
+            lv_dropdown_set_selected(dd, 1);
+            lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+        }
+        run(200);
+        CHECK(find("Menus only: this screen shows the menus over black", 1), "menus only: what it gives up");
+        shot("operation_mode_nvr_menus");
+        ui_mode_bridge_mem(NULL);
+        while (ui_page_top()) button(BTN_RIGHT);
+        run(200);
+    }
 
     /* A hybrid DVR: 4 inputs, IP cameras beside them. */
     static const hal_mode_budget_t dvr = {

@@ -702,9 +702,87 @@
   // DVR's table, a row a mode, a column a kind of input; a row chosen says
   // what applying it does (dry_run) above a red Apply; the recorder saves
   // it and reboots.
+  // An NVR whose decoders and analytics share its video memory (d.nvr):
+  // as the screen's (ui_set_mode.c nvr_build): Now; Decoding, the largest
+  // picture and the local display, each change computing the table again;
+  // a row per channel count with the analytics that fit, the one chosen
+  // saying why a kind does not; the warning and Apply.
+  const DISP_HELP = {
+    live: 'Live view: the cameras on this screen, each tile its sub-stream, full screen and playback the main stream up to the size chosen above.',
+    menus: 'Menus only: this screen shows the menus over black, no camera and no playback here; the web and the app still show them (they decode the streams themselves). The live view\'s decoders and its video plane go to the analytics.',
+    none: 'None: nothing on this screen and no zero channel (it encodes the screen); use the web and the app. The menus\' plane and the zero channel\'s encoder go to the analytics too.',
+  };
+  async function modeNvr(pane, d) {
+    const n = d.nvr;
+    pane.textContent = '';
+    title(pane, 'Mode', 'How many channels the recorder runs, the largest camera picture it decodes and what its own screen shows; the video memory left goes to the recorder\'s analytics.');
+    const resName = (k) => (n.resolutions.find((x) => x.key === k) || {}).name;
+    const dispName = (k) => (n.displays.find((x) => x.key === k) || {}).name;
+    pane.appendChild(h('h4', 'Now'));
+    pane.appendChild(h('div.panel', row('Mode', h('span', d.current.name + (d.current.chosen ? '' : ' (the platform\'s own: none chosen yet)'))),
+      row('Largest picture decoded', h('span', resName(n.max_res) || 'not chosen (the platform\'s own layout)')),
+      row('Local display', h('span', dispName(n.display) || 'Live view'))));
+    const resSel = h('select', { name: 'max_res' }, n.resolutions.map((x) => h('option', { value: x.key }, x.name)));
+    resSel.value = n.table_max_res;
+    const dispSel = h('select', { name: 'display' }, n.displays.map((x) => h('option', { value: x.key }, x.name)));
+    dispSel.value = n.table_display;
+    const again = async () => {
+      const r = await VG.api('GET', '/system/mode?max_res=' + encodeURIComponent(resSel.value) + '&display=' + encodeURIComponent(dispSel.value));
+      if (r.ok && r.data.nvr) modeNvr(pane, r.data);
+    };
+    resSel.addEventListener('change', again);
+    dispSel.addEventListener('change', again);
+    pane.appendChild(h('h4', 'Decoding'));
+    pane.appendChild(h('div.panel',
+      row('Largest camera picture decoded', resSel, 'The largest main stream decoded for this screen (full screen, playback). A camera whose main stream is larger still records it, and shows its sub-stream. A smaller size leaves more video memory to the analytics.'),
+      row('Local display', dispSel, DISP_HELP[n.table_display])));
+    pane.appendChild(h('h4', 'Channels and analytics'));
+    const kinds = n.kinds;
+    const body = h('tbody');
+    const why = h('div.kinds'), what = h('div.panel.hidden'), act = h('div.acts.hidden');
+    let sel = null;
+    const pick = (m) => {
+      sel = m;
+      why.textContent = '';
+      if (!m.fits) why.appendChild(h('p.bad', m.channels + ' channels: ' + m.why + '.'));
+      else {
+        why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB for the analytics.'));
+        for (const k of kinds) if (!m.kinds[k.key].fits) why.appendChild(h('p.note', k.name + ': ' + m.kinds[k.key].why + '.'));
+        if (m.analysed) why.appendChild(h('p.note', 'Detection on up to ' + m.analysed + ' camera' + (m.analysed === 1 ? '' : 's') + ': with all of them on, the engine looks at each every ' + (m.look_ms / 1000).toFixed(1) + ' s.'));
+      }
+      what.textContent = '';
+      if (m.current || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
+      what.classList.remove('hidden');
+      what.appendChild(h('p.warn', 'Applying ' + m.channels + ' channels at ' + resName(n.table_max_res) + ', ' + (dispName(n.table_display) || '').toLowerCase() +
+        ', restarts the recorder: the video memory is laid out again at start (' + m.decoders_mb + ' MB for the decoders, ' + m.analytics_mb + ' MB for the analytics). Nothing is recorded until it is back, about a minute.'));
+      act.classList.remove('hidden');
+    };
+    let first = null;
+    for (const m of n.rows) {
+      const radio = h('input', { type: 'radio', name: 'mode', value: m.id, on: { change: () => pick(m) } });
+      if (m.current || (m.channels_in_force && !first)) { radio.checked = true; first = m; }
+      body.appendChild(h('tr' + (m.fits ? '' : '.na'), { dataset: { mode: m.id } },
+        h('td', h('label', radio, ' ' + m.channels + ' channels')),
+        kinds.map((k) => h('td' + (m.fits && m.kinds[k.key].fits ? '.ok' : '.na'), m.fits && m.kinds[k.key].fits ? '✓' : '-')),
+        h('td', m.fits && m.analysed ? String(m.analysed) : ''),
+        h('td' + (m.fits ? '' : '.bad'), m.fits ? m.analytics_mb + ' MB' : 'does not fit')));
+    }
+    pane.appendChild(h('div.panel', h('p.note', 'Each row: how many channels, and which of the recorder\'s own analytics fit beside them in its ' + n.video_mb + ' MB of video memory at ' + resName(n.table_max_res) + '. A kind that does not fit is greyed; choose a row to see why.'),
+      h('table.t.modes', h('thead', h('tr', h('th', 'Channels'), kinds.map((k) => h('th', k.name)), h('th', 'Analysed'), h('th', 'For analytics'))), body), why));
+    pane.appendChild(what);
+    act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {
+      if (!sel || !confirm('Apply ' + sel.channels + ' channels at ' + resName(n.table_max_res) + ', ' + dispName(n.table_display) + '? The recorder reboots; recording stops until it is back.')) return;
+      const a = await VG.api('PUT', '/system/mode', { id: sel.id, max_res: n.table_max_res, display: n.table_display });
+      VG.toast(a.ok ? (a.data.rebooting ? 'Saved: the recorder reboots' : (a.data.message || 'Saved')) : VG.why(a), a.ok ? 'ok' : 'bad');
+    } } }, d.platform.reboots ? 'Apply and reboot' : 'Apply'));
+    pane.appendChild(act);
+    if (first) pick(first);
+  }
+
   async function modePage(pane) {
     const r = await VG.api('GET', '/system/mode');
     if (!r.ok) { pane.appendChild(h('p.note', VG.why(r))); return; }
+    if (r.data.nvr) return modeNvr(pane, r.data);
     const d = r.data, dvr = d.platform.analog_inputs > 0;
     title(pane, 'Mode', dvr
       ? 'Each row is a mode: how many channels of each kind it runs. Analog inputs are always the first channels (CAM1 on), the IP cameras after them. Only the modes this recorder can run are listed.'

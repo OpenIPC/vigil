@@ -1604,6 +1604,8 @@ enum {
 
 #define UI_MODE_ROWS 96
 #define UI_MODE_COLS 16
+#define UI_NVR_KINDS 5                  /* detection, plates, face detection, loitering, face search */
+#define UI_NVR_RES   4
 
 typedef struct {
     char id[40];                        /* "4x720p+2xip1080p" */
@@ -1613,6 +1615,16 @@ typedef struct {
     int  current;                       /* the mode in force */
     int  no_zero;                       /* the zero channel's stream (on) does not fit beside it */
     int  fps;                           /* the analog inputs' rate, capped below 25 past the encoder; 0: none */
+    /* An NVR's trade (ui_mode_cat_t.nvr): the row at the picture size and
+     * local display chosen above the table. */
+    int      nvr_fits;                  /* its decoders fit the video memory */
+    char     nvr_why[120];              /* ... else why not */
+    int      kind_fits[UI_NVR_KINDS];   /* each kind of analytics (ui_mode_cat_t.kinds) */
+    char     kind_why[UI_NVR_KINDS][96];
+    int      analysed;                  /* channels analysed, every kind that fits counted */
+    unsigned look_ms;                   /* each looked at every so many ms */
+    unsigned left_mb, dec_mb;           /* video memory: the analytics', the decoders' */
+    int      in_force_count;            /* the mode in force's channels (at another size or display) */
 } ui_mode_row_t;
 
 typedef struct {
@@ -1629,6 +1641,16 @@ typedef struct {
      * split (zero_note says to what); "" otherwise. */
     int  resplit;
     char zero_note[240];
+    /* An NVR's trade (nvr_budget.h): the picture sizes the decoder takes
+     * and the displays, above the table; the rows at those chosen. */
+    int  nvr;
+    int  n_res;
+    char res[UI_NVR_RES][8];            /* keys: "2mp", ... */
+    char res_name[UI_NVR_RES][8];       /* "2MP", ... */
+    char res_now[8], disp_now[8];       /* in force ("" none chosen; "live", "menus", "none") */
+    char res_sel[8], disp_sel[8];       /* the rows' */
+    char kinds[UI_NVR_KINDS][20];       /* "Detection", "Plates", ... */
+    unsigned video_mb;
 } ui_mode_cat_t;
 
 #define UI_MODE_DROPPED 16
@@ -1642,6 +1664,11 @@ typedef struct {
 
 typedef struct {
     int (*catalogue)(ui_mode_cat_t *out);
+    /* An NVR's table at picture size `res` and local display `disp`
+     * (keys; NULL: those in force), as catalogue fills it. May be NULL. */
+    int (*catalogue_nvr)(const char *res, const char *disp, ui_mode_cat_t *out);
+    /* Apply `id` with picture size `res` and display `disp` (as apply). */
+    int (*apply_nvr)(const char *id, const char *res, const char *disp, char *msg, size_t cap);
     /* What applying `id` would do: 0, or -1 with `err`. */
     int (*plan)(const char *id, ui_mode_plan_t *out, char *err, size_t cap);
     /* Start applying it, away from the UI thread (it writes the U-Boot

@@ -671,16 +671,27 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("VG.api('PUT', '/config/record_groups', []).then(() => VG.api('PUT', '/config/record_targets', []))")
         check(wait_for(lambda: not file_config().get("record_targets") and not file_config().get("record_groups"), 5),
               "browser: the groups and targets taken back off")
-        # System > Mode: an NVR's channel counts; a row chosen says what it does
+        # System > Mode: an NVR's trade (300 MB of video memory, hal_generic.c):
+        # the picture size and the display, a row per channel count with
+        # its analytics; a change computes the table again; a row chosen
+        # says what applying it does
         c.js("location.hash = '#/settings/operation/mode'")
-        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 8 &&"
-                     " document.querySelector('tr[data-mode=\"36xip\"] input').checked", 10),
-              "browser: Mode, eight channel counts, 36 in force")
-        c.js("(() => { const r = document.querySelector('tr[data-mode=\"8xip\"] input'); r.checked = true;"
+        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 5 &&"
+                     " document.querySelector('tr[data-mode=\"36xip\"] input').checked &&"
+                     " document.querySelector('select[name=max_res]').value === '12mp'", 10),
+              "browser: Mode, 4/9/16/32/36 channels, 36 in force, at 12MP")
+        check(c.wait("[...document.querySelectorAll('.pane p.bad')].some(p => /decoders need/.test(p.textContent))", 5),
+              "browser: 36 x 12MP does not fit, and says why")
+        c.js("(() => { const s = document.querySelector('select[name=max_res]'); s.value = '2mp';"
+             " s.dispatchEvent(new Event('change')); })()")
+        check(c.wait("document.querySelector('select[name=max_res]') && document.querySelector('select[name=max_res]').value === '2mp' &&"
+                     " document.querySelectorAll('tr[data-mode=\"36xip\"] td.ok').length === 5", 10),
+              "browser: at 2MP every kind fits beside 36 channels")
+        c.js("(() => { const r = document.querySelector('tr[data-mode=\"16xip\"] input'); r.checked = true;"
              " r.dispatchEvent(new Event('change')); })()")
-        check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /Applying 8 channels/.test(p.textContent)) &&"
+        check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /Applying 16 channels at 2MP, live view/.test(p.textContent)) &&"
                      " [...document.querySelectorAll('.pane button.danger')].some(b => b.textContent === 'Apply')", 10),
-              "browser: 8 channels chosen: the warning and a red Apply")
+              "browser: 16 channels chosen: the warning and a red Apply")
         if shots:
             c.shot(os.path.join(shots, "webui-mode-1280x800.png"))
         # The menus as the screen's (docs/web.md): the pages it has, merged
@@ -1558,7 +1569,8 @@ def main():
     import models_fake
     mfake = models_fake.start()
     vd = subprocess.Popen([vigild, "-f", cfg_path], stdout=log, stderr=subprocess.STDOUT,
-                          env=dict(os.environ, VIGIL_FAKE_DETECT="1", VIGIL_MODELS_API=mfake.base))
+                          env=dict(os.environ, VIGIL_FAKE_DETECT="1", VIGIL_MODELS_API=mfake.base,
+                                   VIGIL_NVR_BUDGET="300"))
     try:
         run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots)
     except Exception as e:                  # noqa: BLE001 - a failure, with the log below

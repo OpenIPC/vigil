@@ -54,7 +54,7 @@ int nvr_disp_parse(const char *key)
 }
 
 static const char *const k_kind_key[NVR_KINDS] = { "detection", "plates", "faces", "loitering", "face_search" };
-static const char *const k_kind_name[NVR_KINDS] = { "Detection", "Plates", "Face detection", "Loitering",
+static const char *const k_kind_name[NVR_KINDS] = { "Detection", "Plates", "Faces", "Loitering",
                                                     "Face search" };
 
 const char *nvr_kind_key(int k) { return k >= 0 && k < NVR_KINDS ? k_kind_key[k] : ""; }
