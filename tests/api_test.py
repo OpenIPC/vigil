@@ -358,6 +358,16 @@ def models_api(vigild):
               all(len(f["sha256"]) == 64 for f in sets["v3/lpr-test"]["files"]) and
               all(s["installed"] == "no" for s in sets.values()),
               "models: the catalogue: two plate sets and their files, the manifest last (%s)" % list(sets))
+        # the face networks: in no release, offered from master's files
+        faces = {s["id"]: s for s in m["catalog"].get("faces", [])} if m else {}
+        y, sf = faces.get("master/yunet-160x160", {}), faces.get("master/sface-112", {})
+        check(set(faces) == {"master/yunet-160x160", "master/sface-112"} and y["unreleased"] and y["kind"] == "face" and
+              [f["name"] for f in y["files"]] == ["yunet-160x160.nvtm", "yunet-160x160.json"] and
+              sf["kind"] == "face_embed" and [f["name"] for f in sf["files"]] == ["sface-112.nvtm"] and
+              all(not s.get("unreleased") for s in sets.values()) and m["faces"] == [] and
+              any(r.startswith("/repos/OpenIPC/nvtnpu-models/git/trees/master") for r in fake.requests) and
+              not any("check.yml" in r for r in fake.requests),
+              "models: the face networks from master, unreleased; sface-112's hash from its manifest (%s)" % list(faces))
         # too big for the disk: refused before anything is fetched
         n_req = len(fake.requests)
         st, _, dl = api.json("POST", "/api/v1/ai/models/download", {"id": "v1/lpr-huge"})
@@ -435,6 +445,20 @@ def models_api(vigild):
               not os.path.exists(os.path.join(models, "lpr_rec.nvtm")) and m["plates"] == "lpr-test",
               "models: a file whose sha256 is not the release's refused, the set not installed (%s)" %
               (m and m["download"]["message"]))
+        # a face network from master: downloaded with its manifest, not made the plate set in use; removed
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "master/yunet-160x160", "use": True})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        fl = m["faces"] if m else []
+        check(st == 202 and m and m["download"]["state"] == "done" and "unreleased" in m["download"]["message"] and
+              [(f["name"], f["kind"], f["dir_kind"], f["release"]) for f in fl] == [("yunet-160x160", "face", "custom", "master")] and
+              open(os.path.join(models, "yunet-160x160.nvtm"), "rb").read() == fake.files["yunet-160x160.nvtm"] and
+              os.path.exists(os.path.join(models, "yunet-160x160.json")) and m["plates"] == "lpr-test" and
+              {s["id"]: s["installed"] for s in m["catalog"]["faces"]}["master/yunet-160x160"] == "same",
+              "models: yunet-160x160 downloaded from master; the plate set in use kept (%s %s)" % (m and m["download"], fl))
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/yunet-160x160?dir=" + urllib.parse.quote(models))
+        check(st == 200 and m["faces"] == [] and not os.path.exists(os.path.join(models, "yunet-160x160.nvtm")) and
+              not os.path.exists(os.path.join(models, "yunet-160x160.json")),
+              "models: the face network removed with its manifest (%s %s)" % (st, m and m.get("faces")))
         # a set copied by hand into the firmware's directory is found too, after the user's
         fw = os.path.join(tmp, "firmware")
         os.mkdir(fw)

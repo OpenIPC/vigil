@@ -3,13 +3,15 @@
  * (docs/api.md, "Models"; models.h, mgmt_models.h):
  *
  *   GET    /api/v1/ai/models                  where the models are looked for, the sets
- *                                             installed, the one in use, the catalogue
- *                                             from GitHub, the download under way
+ *                                             and face networks installed, the set in
+ *                                             use, the catalogue from GitHub (releases,
+ *                                             then master), the download under way
  *   POST   /api/v1/ai/models/check            fetch the catalogue again
  *   POST   /api/v1/ai/models/download         {"id": "v3/lpr-world-v2", "use": true}
  *   POST   /api/v1/ai/models/cancel           stop the download (what was fetched is kept)
- *   DELETE /api/v1/ai/models/sets/NAME        remove an installed set (?dir=: only from
- *                                             that directory, the one the question showed)
+ *   DELETE /api/v1/ai/models/sets/NAME        remove an installed set or face network
+ *                                             ("yunet-160x160"; ?dir=: only from that
+ *                                             directory, the one the question showed)
  *
  * The settings themselves (models.path, models.plates) are the models
  * section of /api/v1/config. Reading needs live (the Recorder events
@@ -117,15 +119,35 @@ cJSON *api_models_json(void)
         cJSON_AddItemToArray(ia, e);
     }
     cJSON_AddBoolToObject(o, "plates_installed", sel);
+    models_set_t faces[2];
+    int nf = models_faces_all(faces, 2);
+    cJSON *fa = cJSON_AddArrayToObject(o, "faces");
+    for (int i = 0; i < nf; ++i) {
+        const models_set_t *s = &faces[i];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "name", s->name);
+        cJSON_AddStringToObject(e, "kind", models_kind_name(s->kind));
+        cJSON_AddStringToObject(e, "dir", s->dir);
+        for (int k = 0; k < nd; ++k)
+            if (!strcmp(d[k].path, s->dir)) cJSON_AddStringToObject(e, "dir_kind", models_dir_kind_name(d[k].kind));
+        cJSON_AddBoolToObject(e, "complete", s->complete);
+        cJSON_AddNumberToObject(e, "bytes", (double)s->bytes);
+        cJSON_AddStringToObject(e, "release", s->tag);
+        cJSON_AddBoolToObject(e, "removable", idir[0] && !strcmp(s->dir, idir));
+        cJSON_AddItemToObject(e, "files", files_json(s, 0));
+        cJSON_AddItemToArray(fa, e);
+    }
     mgmt_models_status(st);
     cJSON *cat = cJSON_AddObjectToObject(o, "catalog");
     cJSON_AddStringToObject(cat, "repo", MODELS_REPO);
     cJSON_AddBoolToObject(cat, "checking", st->checking);
     cJSON_AddNumberToObject(cat, "checked", (double)st->checked);
     if (st->check_error[0]) cJSON_AddStringToObject(cat, "error", st->check_error);
-    cJSON *sa = cJSON_AddArrayToObject(cat, "sets");
+    /* the plate sets in "sets", the face networks in "faces" */
+    cJSON *sa = cJSON_AddArrayToObject(cat, "sets"), *fo = cJSON_AddArrayToObject(cat, "faces");
     for (int i = 0; i < st->n_offers; ++i) {
         const models_set_t *s = &st->offers[i];
+        int face = s->kind != MODELS_KIND_PLATES;
         cJSON *e = cJSON_CreateObject();
         cJSON_AddStringToObject(e, "id", s->id);
         cJSON_AddStringToObject(e, "name", s->name);
@@ -134,9 +156,12 @@ cJSON *api_models_json(void)
         cJSON_AddBoolToObject(e, "fixed_names", s->fixed);
         cJSON_AddItemToObject(e, "countries", codes_json(s->codes));
         cJSON_AddNumberToObject(e, "bytes", (double)s->bytes);
-        cJSON_AddStringToObject(e, "installed", models_offer_state(s, inst, n));
+        cJSON_AddStringToObject(e, "kind", models_kind_name(s->kind));
+        /* master's files, in no release yet */
+        cJSON_AddBoolToObject(e, "unreleased", s->unreleased);
+        cJSON_AddStringToObject(e, "installed", models_offer_state(s, face ? faces : inst, face ? nf : n));
         cJSON_AddItemToObject(e, "files", files_json(s, 1));
-        cJSON_AddItemToArray(sa, e);
+        cJSON_AddItemToArray(face ? fo : sa, e);
     }
     cJSON *dl = cJSON_AddObjectToObject(o, "download");
     cJSON_AddStringToObject(dl, "state", mgmt_models_state_name(st->state));

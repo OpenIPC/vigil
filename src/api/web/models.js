@@ -2,9 +2,10 @@
 // models.js: Events > Recorder events, Plate models (docs/web.md), the
 // screen's section (ui_set_models.c) as it is: where the models are
 // (models.path, Apply), the licence-plate sets installed with Use and
-// Remove, the sets in OpenIPC/nvtnpu-models' releases with Check GitHub
-// and Download, the download's progress and Cancel. Its buttons act at
-// once; seeing it needs live, acting system (/api/v1/ai/models).
+// Remove, the sets in OpenIPC/nvtnpu-models' releases (and on its master)
+// with Check GitHub and Download, the face models (YuNet, SFace) with
+// Download and Remove, the download's progress and Cancel. Its buttons act
+// at once; seeing it needs live, acting system (/api/v1/ai/models).
 'use strict';
 (function () {
   const { h, icon } = VG;
@@ -40,13 +41,14 @@
     sec.appendChild(body);
     pane.appendChild(sec);
     pane.appendChild(h('p.muted', 'The licence-plate networks are too big for the firmware\'s flash: they live on the recording disk ' +
-      '(vigil-models), or in a directory of your own such as a mounted NFS share, looked in first. Download takes a set from ' +
-      'OpenIPC/nvtnpu-models\' releases, each file checked against the release\'s size and sha256; one stopped half way continues ' +
-      'where it was.'));
+      '(vigil-models), or in a directory of your own such as a mounted NFS share, looked in first. Download takes a set or a face ' +
+      'model from OpenIPC/nvtnpu-models\' releases (one no release has yet, from its master), each file checked against its size ' +
+      'and sha256; one stopped half way continues where it was.'));
 
     const signature = (s) => JSON.stringify([s.plates, s.install_dir, s.install_error, s.catalog.checking, s.catalog.checked,
       s.catalog.error, s.download.state, s.download.id, s.download.message, s.dirs,
-      s.installed.map((i) => [i.name, i.complete, i.selected, i.dir_kind, i.release]), s.catalog.sets.map((o) => [o.id, o.installed])]);
+      s.installed.map((i) => [i.name, i.complete, i.selected, i.dir_kind, i.release]), s.catalog.sets.map((o) => [o.id, o.installed]),
+      (s.faces || []).map((i) => [i.name, i.complete, i.dir_kind, i.release, i.bytes]), (s.catalog.faces || []).map((o) => [o.id, o.installed])]);
 
     function installed() {
       const rows = st.installed.map((s) => {
@@ -75,16 +77,42 @@
         c.checking ? 'Checking...' : 'Check GitHub');
       if (!c.checked) { out.appendChild(h('div.acts', chk, h('span.muted', ' The plate model sets in OpenIPC/nvtnpu-models\' releases.'))); return out; }
       if (c.error) { out.appendChild(h('div.acts', chk)); out.appendChild(h('p.st-warn', '⚠ The check at ' + when(c.checked) + ' failed: ' + c.error)); return out; }
+      const master = c.sets.some((s) => s.unreleased);
       out.appendChild(h('div.acts', chk, h('span.muted', ' Checked ' + when(c.checked) + ': ' + c.sets.length + ' set' +
-        (c.sets.length === 1 ? '' : 's') + ' in OpenIPC/nvtnpu-models\' releases.')));
+        (c.sets.length === 1 ? '' : 's') + ' in OpenIPC/nvtnpu-models\' releases' + (master ? ' and on its master' : '') + '.')));
       if (!c.sets.length) return out;
       const busy = st.download.state === 'downloading';
       out.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['On GitHub', 'Countries', 'Release', 'Here', 'Size', ''].map((x) => h('th', x)))),
-        h('tbody', c.sets.map((s) => h('tr', h('td', s.name), h('td', countries(s)), h('td.muted', s.release),
+        h('tbody', c.sets.map((s) => h('tr', h('td', s.name), h('td', countries(s)),
+          h('td' + (s.unreleased ? '.st-warn' : '.muted'), s.unreleased ? 'master*' : s.release),
           h('td' + (s.installed === 'same' ? '.st-ok' : '.muted'), STATE[s.installed] || s.installed), h('td.muted', size(s.bytes)),
           h('td', h('button' + (s.installed === 'same' ? '' : '.primary'), { type: 'button', disabled: busy || !st.install_dir,
             on: { click: () => act('POST', '/ai/models/download', { id: s.id }) } }, icon('download'), s.installed === 'same' ? ' Again' : ' Download'))))))));
+      if (master) out.appendChild(h('p.muted', '* From master (unreleased): in no release of nvtnpu-models yet.'));
       return out;
+    }
+
+    // The face networks: each one's state here and where the catalogue offers it.
+    const FACES = [{ kind: 'face', name: 'yunet-160x160', what: 'Face detection' }, { kind: 'face_embed', name: 'sface-112', what: 'Face search' }];
+    function faces() {
+      const c = st.catalog, busy = st.download.state === 'downloading';
+      const rows = FACES.map((f) => {
+        const inst = (st.faces || []).find((x) => x.kind === f.kind), of = (c.faces || []).find((x) => x.kind === f.kind);
+        const src = of ? (of.unreleased ? 'master (unreleased)' : 'release ' + of.release) : !c.checked ? '-' : c.error ? 'not known' : 'not published yet';
+        const dl = of ? h('button' + (of.installed === 'same' ? '' : '.primary'), { type: 'button', disabled: busy || !st.install_dir,
+          on: { click: () => act('POST', '/ai/models/download', { id: of.id }) } }, icon('download'), of.installed === 'same' ? ' Again' : ' Download') : null;
+        const rm = inst && inst.removable ? h('button', { type: 'button', on: { click: async () => {
+          if (!may()) return;
+          const dir = st.install_dir;
+          if (!await VG.ask({ title: 'Remove ' + inst.name + '?', body: h('p', 'From ' + dir + '. It can be downloaded again.'), yes: 'Remove' })) return;
+          act('DELETE', '/ai/models/sets/' + encodeURIComponent(inst.name) + '?dir=' + encodeURIComponent(dir), undefined, inst.name + ' removed');
+        } } }, icon('trash'), ' Remove') : null;
+        return h('tr', h('td' + (inst ? '' : '.muted'), inst ? inst.name : of ? of.name : f.name), h('td', f.what),
+          h('td' + (of && of.unreleased ? '.st-warn' : '.muted'), src), h('td' + (inst ? '.st-ok' : '.muted'), inst ? (WHERE[inst.dir_kind] || inst.dir_kind || '') : '-'),
+          h('td.muted', inst || of ? size((inst || of).bytes) : '-'), h('td', h('div.acts', dl, rm)));
+      });
+      return h('div.scroll', h('table.t', h('thead', h('tr', ['Face models', 'For', 'Offered', 'Here', 'Size', ''].map((x) => h('th', x)))),
+        h('tbody', rows)));
     }
 
     function download() {
@@ -128,6 +156,7 @@
         body.appendChild(h('p.st-warn', '⚠ The recorder does not read plates: ' + st.plates_why + '.'));
       body.appendChild(installed());
       body.appendChild(offers());
+      body.appendChild(faces());
       const d = download();
       if (d) body.appendChild(d);
     }

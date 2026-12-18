@@ -8937,7 +8937,9 @@ static int shown_set(const char *path, const char *plates, char *err, size_t cap
 
 /* A stand-in for GitHub's releases of OpenIPC/nvtnpu-models under `root`,
  * reached by file:// (VIGIL_MODELS_API): lpr-world-v2 (v3) and the fixed
- * names (v2) at their real sizes, as sparse files of nothing. */
+ * names (v2) at their real sizes, as sparse files of nothing; and master's
+ * tree with the face detector yunet-160x160, in no release, its sha256 in
+ * master's SHA256SUMS (curl's file:// ignores the tree's ?recursive=1). */
 static void models_fixture(const char *root)
 {
     static const struct { const char *tag, *name; long size; } k_assets[] = {
@@ -8995,6 +8997,37 @@ static void models_fixture(const char *root)
         fclose(f);
     }
     free(rel);
+    /* master */
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s/repos/OpenIPC/nvtnpu-models/git/trees' '%s/raw/OpenIPC/nvtnpu-models/master/out'",
+             root, root);
+    if (system(cmd)) return;
+    char y[700], yj[700], hy[65], hj[65];
+    snprintf(y, sizeof y, "%s/raw/OpenIPC/nvtnpu-models/master/out/yunet-160x160.nvtm", root);
+    snprintf(yj, sizeof yj, "%s/raw/OpenIPC/nvtnpu-models/master/out/yunet-160x160.json", root);
+    static const char *const k_yj = "{\"model\": {\"name\": \"yunet-160x160\", \"output\": \"faces\"}}";
+    if ((f = fopen(y, "wb"))) {
+        if (ftruncate(fileno(f), 727988)) {}
+        fclose(f);
+    }
+    if ((f = fopen(yj, "wb"))) {
+        fputs(k_yj, f);
+        fclose(f);
+    }
+    file_sha256(y, hy);
+    file_sha256(yj, hj);
+    snprintf(p, sizeof p, "%s/raw/OpenIPC/nvtnpu-models/master/SHA256SUMS", root);
+    if ((f = fopen(p, "w"))) {
+        fprintf(f, "%s  out/yunet-160x160.nvtm\n%s  out/yunet-160x160.json\n", hy, hj);
+        fclose(f);
+    }
+    snprintf(p, sizeof p, "%s/repos/OpenIPC/nvtnpu-models/git/trees/master", root);
+    if ((f = fopen(p, "w"))) {
+        fprintf(f, "{\"tree\": [{\"path\": \"SHA256SUMS\", \"type\": \"blob\", \"size\": 200}, "
+                   "{\"path\": \"out/yunet-160x160.json\", \"type\": \"blob\", \"size\": %zu}, "
+                   "{\"path\": \"out/yunet-160x160.nvtm\", \"type\": \"blob\", \"size\": 727988}]}",
+                strlen(k_yj));
+        fclose(f);
+    }
 }
 
 /* Waits (real time: a download's curl runs) for `text` on the screen. */
@@ -9529,6 +9562,20 @@ static void test_alarm_pages(void)
             shot("events_recorder_models");
             /* the set and the catalogue as the screen shows them once all is done */
             CHECK(btn_in(row_with("lpr-world-v2"), "Again") || btn("Again"), "Plate models: the offer installed is the same release");
+            /* the face networks: YuNet only on master, SFace in neither */
+            CHECK(find("master (unreleased)", 0) && find("not published yet", 0) && find("Face search", 0),
+                  "Plate models: the face detector offered from master, the recognizer not published");
+            lv_obj_t *fdl = btn_in(row_with("Face detection"), "Download");
+            CHECK(fdl != NULL, "Plate models: yunet-160x160's Download");
+            if (fdl) click_obj(fdl);
+            CHECK(wait_screen("master/yunet-160x160: yunet-160x160", 20), "Plate models: the face detector downloaded");
+            config_get(&c);
+            CHECK(!strcmp(c.models.plates, "lpr-world-v2"), "models.plates kept (%s)", c.models.plates);
+            run(1100);
+            lv_obj_t *fend = find("master/yunet-160x160: yunet-160x160", 1);
+            if (fend) lv_obj_scroll_to_view_recursive(fend, LV_ANIM_OFF);
+            run(100);
+            shot("events_recorder_models_faces");
             snprintf(cmd, sizeof cmd, "rm -rf '%s'", mroot);
             if (system(cmd)) {}
             unsetenv("VIGIL_MODELS_API");
@@ -9590,8 +9637,8 @@ static void test_alarm_pages(void)
             CHECK(find("Too little video memory for plates: 52 of 64 MiB", 0) &&
                       !find("No plate model: see Plate models below", 0),
                   "Recorder events: Plate read greyed for the memory, not for a model");
-            CHECK(find("No face model: none published in nvtnpu-models yet", 0),
-                  "Recorder events: Face greyed, no face model published (the check found none)");
+            CHECK(find("No face model: download it in Plate models (from master, unreleased)", 0),
+                  "Recorder events: Face greyed, the face model offered from master (the check found it there)");
             run(1200);
             CHECK(find("Video memory for the analytics: 14 MB of 52 MB held now", 1),
                   "Recorder events: the analytics' video memory, what detection holds");

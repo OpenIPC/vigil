@@ -911,6 +911,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Plate models, lpr-test downloaded and in use")
         check(os.path.exists(nfs + "/lpr-test.json") and (file_config().get("models") or {}).get("plates") == "lpr-test",
               "browser: Plate models, the set in the user's directory, models.plates saved")
+        # the face models: offered from master's files, as on the screen
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.pane tr')].find(t => t.cells[1] &&"
+                     " t.cells[1].textContent === 'Face detection'); return r && /master \\(unreleased\\)/.test(r.textContent); })()", 10),
+              "browser: Plate models, the face detector offered from master (unreleased)")
+        c.js("(() => { const r = [...document.querySelectorAll('.pane tr')].find(t => t.cells[1] && t.cells[1].textContent === 'Face detection');"
+             " [...r.querySelectorAll('button')].find(b => /Download/.test(b.textContent)).click(); })()")
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.pane tr')].find(t => t.cells[1] &&"
+                     " t.cells[1].textContent === 'Face detection'); return r && /your directory/.test(r.textContent); })()", 20),
+              "browser: Plate models, the face detector downloaded into the user's directory")
+        check(os.path.exists(nfs + "/yunet-160x160.nvtm") and (file_config().get("models") or {}).get("plates") == "lpr-test",
+              "browser: Plate models, yunet-160x160 there, the plate set in use kept")
         if shots:
             c.js("[...document.querySelectorAll('.pane h4')].find(e => e.textContent === 'Plate models').scrollIntoView()")
             time.sleep(0.5)

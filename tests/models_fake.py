@@ -15,6 +15,11 @@ Releases, newest first:
   v1  a set too big for any disk (its size says a petabyte): refused before
       anything is fetched
 
+and master's tree (/git/trees/master, files under /raw/...), for what no
+release has: the face detector yunet-160x160 (its sha256 in master's
+SHA256SUMS, with its manifest) and the recognizer sface-112 (no SHA256SUMS
+line: its sha256 from its own manifest, which is then left out).
+
 The files' bytes are made here; none is a real network.
 """
 import hashlib
@@ -24,6 +29,8 @@ import threading
 import time
 
 REPO = "/repos/OpenIPC/nvtnpu-models/releases"
+TREE = "/repos/OpenIPC/nvtnpu-models/git/trees/master"
+RAW = "/raw/OpenIPC/nvtnpu-models/master/"
 
 
 def blob(name, size):
@@ -36,6 +43,7 @@ class Fake:
         self.files = {}           # name -> bytes served
         self.claims = {}          # name -> (size, sha256) the release says, when not the bytes'
         self.releases = []
+        self.master = {}          # path in master's tree -> name in files
         self.cut_once = None
         self.slow = set()         # served at about 400 KB/s
         self.requests = []
@@ -88,6 +96,23 @@ class Fake:
         self.claims["lpr-huge-rec.nvtm"] = (1 << 50, "0" * 64)
         self._add("v1", ["lpr-huge-spotter.nvtm", "lpr-huge-stn.nvtm", "lpr-huge-stn_head.bin", "lpr-huge-rec.nvtm",
                          "lpr-huge-dec.bin", "lpr-huge.json"])
+        # master: the face networks, in no release
+        f["yunet-160x160.nvtm"] = blob("yunet-160x160.nvtm", 30000)
+        f["yunet-160x160.json"] = b'{"model": {"name": "yunet-160x160", "output": "faces"}}'
+        f["sface-112.nvtm"] = blob("sface-112.nvtm", 50000)
+        f["sface-112.json"] = json.dumps({"model": {"name": "sface-112", "output": "embedding", "files": {
+            "sface-112.nvtm": hashlib.sha256(f["sface-112.nvtm"]).hexdigest()}}}).encode()
+        f["SHA256SUMS"] = "".join("%s  out/%s\n" % (hashlib.sha256(f[n]).hexdigest(), n)
+                                  for n in ("yunet-160x160.nvtm", "yunet-160x160.json")).encode()
+        f["check.yml"] = b"name: check\n"
+        for path in ("SHA256SUMS", "out/yunet-160x160.nvtm", "out/yunet-160x160.json", "out/sface-112.nvtm",
+                     "out/sface-112.json", ".github/workflows/check.yml"):
+            self.master[path] = path.split("/")[-1]
+
+    def tree(self):
+        return {"sha": "0" * 40, "truncated": False,
+                "tree": [{"path": p, "type": "blob", "size": len(self.files[n])} for p, n in sorted(self.master.items())] +
+                        [{"path": "out", "type": "tree"}]}
 
 
 def start(port=0):
@@ -99,8 +124,9 @@ def start(port=0):
 
         def do_GET(self):
             fake.requests.append(self.path)
-            if self.path.split("?")[0] == REPO:
-                body = json.dumps(fake.releases).replace("{base}", fake.base).encode()
+            path = self.path.split("?")[0]
+            if path in (REPO, TREE):
+                body = json.dumps(fake.releases if path == REPO else fake.tree()).replace("{base}", fake.base).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -108,10 +134,13 @@ def start(port=0):
                 self.wfile.write(body)
                 return
             parts = self.path.split("/")
-            if len(parts) != 4 or parts[1] != "dl" or parts[3] not in fake.files:
+            if path.startswith(RAW) and path[len(RAW):] in fake.master:
+                name = fake.master[path[len(RAW):]]
+            elif len(parts) == 4 and parts[1] == "dl" and parts[3] in fake.files:
+                name = parts[3]
+            else:
                 self.send_error(404)
                 return
-            name = parts[3]
             data = fake.files[name]
             start_at = 0
             rng = self.headers.get("Range", "")
