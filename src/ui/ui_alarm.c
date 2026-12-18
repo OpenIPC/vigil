@@ -709,6 +709,7 @@ typedef struct {
     int        rate[CAMS], rate_stored[CAMS], sens[CAMS], sens_stored[CAMS], n_rate;
     int        rate_kept[CAMS];     /* a camera's rate while its last kind is off (not saved yet); 0 none */
     unsigned   kinds;
+    char       why_face[96], why_plate[160];   /* not in kinds: why (ui_rec_det_t) */
     lv_obj_t  *now_lbl, *bar_fill, *bar_mark, *bar_lbl, *rate_box, *sens_dd;
     /* per camera the classes its kinds leave out (cameras[].rec_ignore), a
      * bit per class of the model's table (AL()->class_names) */
@@ -838,11 +839,11 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
     why[0] = 0;
     if (p->mode == PG_REC) {
         if (!strcmp(src, "rec_face") && !(p->kinds & UI_DET_FACE)) {
-            snprintf(why, cap, "No face model on this recorder");
+            snprintf(why, cap, "%s", p->why_face[0] ? p->why_face : "No face model on this recorder");
             return 0;
         }
         if (!strcmp(src, "rec_plate") && !(p->kinds & UI_DET_PLATE)) {
-            snprintf(why, cap, "No plate model: see Plate models below");
+            snprintf(why, cap, "%s", p->why_plate[0] ? p->why_plate : "No plate model: see Plate models below");
             return 0;
         }
         return 1;
@@ -1025,7 +1026,7 @@ static void rules_list(rules_t *p)
     for (int k = 0; k < n; ++k) {
         int own, i = rule_in_force(p, srcs[k], rcam(p), &own);
         const rule_t *r = i >= 0 ? &p->r[i] : NULL;
-        char why[96];
+        char why[160];
         int avail = src_avail(p, srcs[k], p->cam, why, sizeof why), on = r && r->enabled;
         lv_obj_t *row = trow(p->list, 0);
         lv_obj_set_style_min_height(row, UI_PX(48), 0);
@@ -1852,11 +1853,14 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
         return NULL;
     }
     unsigned kinds = 0;
+    char why_face[96] = "", why_plate[160] = "";
     if (AL()->rec_status) {
         ui_rec_det_t *st = calloc(1, sizeof *st);
         if (st) {
             AL()->rec_status(st);
             kinds = st->kinds;
+            snprintf(why_face, sizeof why_face, "%s", st->why_face);
+            snprintf(why_plate, sizeof why_plate, "%s", st->why_plate);
             free(st);
         }
     }
@@ -1880,6 +1884,8 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
     p->s = s;
     p->mode = mode;
     p->kinds = kinds;
+    snprintf(p->why_face, sizeof p->why_face, "%s", why_face);
+    snprintf(p->why_plate, sizeof p->why_plate, "%s", why_plate);
     p->edit = -1;
     rules_reload(p);
     for (int c = 0; c < ui_model()->channels && c < CAMS; ++c)

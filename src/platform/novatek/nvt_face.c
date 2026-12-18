@@ -36,7 +36,7 @@
 #include "nvt_net.h"
 #include "yunet.h"
 
-#define FACE_MODEL      "yunet-160x160.nvtm"
+#define FACE_MODEL      MODELS_FACE             /* models.h */
 #define FACE_IN         160                     /* the network's input, square */
 #define FACE_PROC_DEV   122                     /* the videoproc device that crops for faces (#88: 121 for plates) */
 #define FACE_CROPS      4                       /* persons looked at for faces in one look, at most */

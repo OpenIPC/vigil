@@ -944,6 +944,10 @@ void recdet_status(recdet_status_t *out)
     out->face_us = caps.kinds & HAL_DET_FACE ? caps.look_us[4] : 0;
     out->plate_us = caps.kinds & HAL_DET_PLATE ? caps.look_us[3] : 0;
     out->budget_us = caps.budget_us;
+    if (caps.kinds) {
+        snprintf(out->why_face, sizeof out->why_face, "%s", caps.kinds & HAL_DET_FACE ? "" : caps.why_face);
+        snprintf(out->why_plate, sizeof out->why_plate, "%s", caps.kinds & HAL_DET_PLATE ? "" : caps.why_plate);
+    }
     long long now = now_ms();
     double planned = 0, planned_min = 0;
     /* before g_lock: the platform's lock is held through a look */

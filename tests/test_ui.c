@@ -9515,6 +9515,62 @@ static void test_alarm_pages(void)
           "saved: Gate's plates read, its rec_plate rule on and the camera looked at (%s)", c.cameras[0].rec_detect);
     unsetenv("VIGIL_FAKE_DETECT");
 
+    /* A board whose memory set aside for detection holds no plates and
+     * that has no face model (an NT98321 beside its analog inputs; no
+     * release of nvtnpu-models has YuNet yet): with both plate sets
+     * installed and "lpr" chosen, Recorder events and Plate models say
+     * why, not that a model is to be downloaded. */
+    {
+        char mroot[] = "/tmp/vigil-ui-noroom-XXXXXX";
+        if (mkdtemp(mroot)) {
+            char gh[256], dl[300], js[400];
+            snprintf(gh, sizeof gh, "%s/gh", mroot);
+            models_fixture(gh);
+            snprintf(dl, sizeof dl, "%s/dl", gh);
+            /* shown as /mnt/nfs/models, its room fixed (shown_status) */
+            snprintf(g_nfs_real, sizeof g_nfs_real, "%s", dl);
+            g_real_models = g_model.models;
+            if (g_real_models) {
+                g_shown_models = *g_real_models;
+                g_shown_models.status = shown_status;
+                g_shown_models.set = shown_set;
+                g_model.models = &g_shown_models;
+            }
+            snprintf(js, sizeof js, "{\"path\": \"%s\", \"plates\": \"lpr\"}", dl);
+            schema_errors_t se = { 0 };
+            CHECK(config_put_json("models", js, strlen(js), &se) == CONFIG_OK, "models: both sets there, lpr chosen");
+            nav_to("System alarms");
+            setenv("VIGIL_FAKE_DETECT", "1,plate,noface,noroom", 1);
+            nav_to("Recorder events");
+            CHECK(find("Too little video memory for plates: 52 of 64 MiB", 0) &&
+                      !find("No plate model: see Plate models below", 0),
+                  "Recorder events: Plate read greyed for the memory, not for a model");
+            CHECK(find("No face model: none published in nvtnpu-models yet", 0),
+                  "Recorder events: Face greyed, no face model published (the check found none)");
+            run(4000);                  /* the last save's toast gone */
+            shot("events_recorder_no_room");
+            lv_obj_t *mt = find("The recorder does not read plates", 1);
+            CHECK(mt && find("lpr is the plate model set in use.", 1), "Plate models: lpr there, in use, not read: why");
+            lv_obj_t *tail = find("RU CN NL DE BE FR PL ES IT", 0);
+            if (tail) lv_obj_scroll_to_view_recursive(tail, LV_ANIM_OFF);
+            run(100);
+            shot("events_recorder_models_no_room");
+            /* a set chosen that is not there: the ones that are, to Use */
+            snprintf(js, sizeof js, "{\"path\": \"%s\", \"plates\": \"lpr-ru-v1\"}", dl);
+            CHECK(config_put_json("models", js, strlen(js), &se) == CONFIG_OK, "models: a set not there chosen");
+            CHECK(wait_screen("Installed: lpr, lpr-world-v2 (Use, below).", 3) &&
+                      !find("The recorder does not read plates", 1),
+                  "Plate models: the chosen set is not installed, the installed ones named");
+            char cmd[600];
+            snprintf(cmd, sizeof cmd, "rm -rf '%s'", mroot);
+            if (system(cmd)) {}
+            CHECK(config_put_json("models", "{\"path\": \"\", \"plates\": \"\"}", 26, &se) == CONFIG_OK,
+                  "models: back to none");
+            if (g_real_models) g_model.models = g_real_models;
+            unsetenv("VIGIL_FAKE_DETECT");
+        }
+    }
+
     /* System alarms: disk full with the buzzer, latched. */
     nav_to("System alarms");
     CHECK(find("Disk full", 0) && find("Logins locked out", 0) && find("Network cable unplugged", 0) &&

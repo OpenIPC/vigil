@@ -20,7 +20,10 @@ those kinds are asked of the engine (`hal_det_look`'s `kinds`), so a camera
 with only Person on reports no vehicles; a kind switched on whose model the
 recorder does not have (no face model, no plate set) is not looked for, and
 a camera with only such kinds on is not decoded for nothing (the page shows
-those rows greyed, to be switched off). A rule's
+those rows greyed, to be switched off, each with why: no face model, and
+whether nvtnpu-models has published one, as the last Check GitHub found;
+too little memory set aside for plates, which no download mends; the
+chosen plate set not installed; its networks refused). A rule's
 actions stay its own, inside the kind, as Camera events' are.
 
 There is no separate list of kinds per camera to keep in step: the rules
@@ -116,6 +119,9 @@ a fourth kind: a second stage on the people a look finds. A model copied in
 while vigild runs is taken within a few seconds (the engine's abilities are
 asked again every 5 s); a file there that is not an NVTM v1 face model, or
 larger than its arena can account for, is refused without being read whole.
+Plate models' download does not fetch it: no release of nvtnpu-models has
+had it so far (v1 to v3), and Recorder events says so once GitHub was
+checked, or which release has it to copy into the models directory.
 
 - **What it looks at:** the top of each person's box, a square as wide as
   the person (at least a third and at most all of its height), from a

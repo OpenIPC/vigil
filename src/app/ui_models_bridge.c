@@ -53,7 +53,9 @@ static void status_ui(ui_models_st_t *out)
     }
     hal_det_caps_t caps;
     hal_det_caps(&caps);
+    out->engine = caps.kinds != 0;
     out->engine_plates = (caps.kinds & HAL_DET_PLATE) != 0;
+    if (out->engine && !out->engine_plates) snprintf(out->plates_why, sizeof out->plates_why, "%s", caps.why_plate);
     models_dir_t d[MODELS_DIRS];
     int nd = models_dirs(d), n = models_sets_all(inst, SETS_MAX);
     for (int i = 0; i < n && out->n_installed < UI_MODEL_SETS; ++i) {

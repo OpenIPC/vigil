@@ -73,6 +73,17 @@ void mgmt_models_status(mgmt_models_status_t *st)
     pthread_mutex_unlock(&L);
 }
 
+void mgmt_models_face_why(const char *hal_why, char *out, size_t cap)
+{
+    char p[MODELS_PATH + MODELS_FILE], tag[32];
+    int installed = models_path(MODELS_FACE, p, sizeof p) == 0;
+    pthread_mutex_lock(&L);
+    int checked = g_st.checked && !g_st.check_error[0];
+    snprintf(tag, sizeof tag, "%s", g_st.face_tag);
+    pthread_mutex_unlock(&L);
+    models_face_why(installed, hal_why, checked, tag, out, cap);
+}
+
 static const char *api_base(void)
 {
     const char *e = getenv("VIGIL_MODELS_API");
@@ -229,10 +240,12 @@ static int sha256_buf(const void *b, size_t n, char out[65])
 
 /* ---- the catalogue -------------------------------------------------------------------------- */
 
-/* The catalogue into *n offers. 0, or -1 with `err`. */
-static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
+/* The catalogue into *n offers, and the newest release with the face
+ * model into face_tag ("" none). 0, or -1 with `err`. */
+static int catalogue(models_set_t *offers, int *n, char face_tag[32], char *err, size_t cap)
 {
     *n = 0;
+    face_tag[0] = 0;
     char log[96], rel[96], man[96];
     if (tmp_file(CHECK_LOG, log, sizeof log) < 0 || tmp_file(REL_FILE, rel, sizeof rel) < 0 ||
         tmp_file(MAN_FILE, man, sizeof man) < 0) {
@@ -256,6 +269,8 @@ static int catalogue(models_set_t *offers, int *n, char *err, size_t cap)
         snprintf(err, cap, "the releases' list is not what GitHub sends");
         return -1;
     }
+    for (int i = 0; i < nr && !face_tag[0]; ++i)
+        if (models_release_asset(&r[i], MODELS_FACE) >= 0) snprintf(face_tag, 32, "%s", r[i].tag);
     for (int i = 0; i < nr && *n < MODELS_OFFERS; ++i) {
         int idx[8], nc = models_manifest_candidates(&r[i], idx, 8);
         for (int k = 0; k < nc && *n < MODELS_OFFERS; ++k) {
@@ -292,8 +307,8 @@ static void *check_main(void *arg)
     vg_thread_name("models-check");
     (void)arg;
     models_set_t *o = calloc(MODELS_OFFERS, sizeof *o);
-    char err[200] = "";
-    int n = 0, rc = o ? catalogue(o, &n, err, sizeof err) : -1;
+    char err[200] = "", face[32] = "";
+    int n = 0, rc = o ? catalogue(o, &n, face, err, sizeof err) : -1;
     if (!o) snprintf(err, sizeof err, "out of memory");
     pthread_mutex_lock(&L);
     g_st.checking = 0;
@@ -302,11 +317,14 @@ static void *check_main(void *arg)
     if (rc == 0) {
         g_st.n_offers = n;
         memcpy(g_st.offers, o, sizeof *o * (size_t)n);
+        snprintf(g_st.face_tag, sizeof g_st.face_tag, "%s", face);
     }
     --g_threads;
     pthread_cond_broadcast(&C);
     pthread_mutex_unlock(&L);
-    if (rc == 0) vg_log("models: %d plate model set(s) in %s's releases", n, MODELS_REPO);
+    if (rc == 0)
+        vg_log("models: %d plate model set(s) in %s's releases; the face model: %s", n, MODELS_REPO,
+               face[0] ? face : "in none");
     else vg_log("models: the catalogue: %s", err);
     free(o);
     return NULL;

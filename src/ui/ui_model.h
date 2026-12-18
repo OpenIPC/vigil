@@ -230,6 +230,8 @@ typedef struct {
     int      planned_pct, planned_min_pct;  /* the engine asked for by the settings (motion: at its most / least) */
     int      actual_pct;            /* used over the last seconds */
     int      room_normal;           /* more cameras at Normal that fit what is left */
+    char     why_face[96];          /* faces, plates not in kinds: why ("" they are) */
+    char     why_plate[160];
     struct {
         int   looking;              /* its stream is being decoded for detection */
         float want_ps, got_ps;      /* looks a second asked for now and had */
@@ -285,7 +287,9 @@ typedef struct {
     char               install_kind[12];
     char               install_error[200];
     unsigned long long free_bytes;
+    int                engine;              /* a detection engine at all */
     int                engine_plates;       /* the engine reads plates now */
+    char               plates_why[160];     /* an engine that does not: why ("" it does, or no engine) */
     int                n_installed;
     ui_model_set_t     installed[UI_MODEL_SETS];
     int                checking;
