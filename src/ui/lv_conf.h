@@ -112,6 +112,11 @@
  * copy makes it opaque; on a UI plane over the video that is a see-through
  * picture. That one stays C (the others measured within 3 levels of it). */
 #define LV_DRAW_SW_RGB888_BLEND_NORMAL_TO_ARGB8888(...) LV_RESULT_INVALID
+/* AArch64: vigil's own NEON ARGB8888 fills and blends (cmake/lvgl.cmake). */
+#if defined(VG_LV_BLEND_NEON64)
+#define LV_USE_DRAW_SW_ASM              LV_DRAW_SW_ASM_CUSTOM
+#define LV_DRAW_SW_ASM_CUSTOM_INCLUDE   "lv_blend_neon64.h"
+#endif
 #define LV_DRAW_SW_SHADOW_CACHE_SIZE    0
 #define LV_DRAW_SW_CIRCLE_CACHE_SIZE    4
 #define LV_DRAW_LAYER_SIMPLE_BUF_SIZE   (24U * 1024U)

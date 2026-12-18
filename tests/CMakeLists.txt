@@ -205,6 +205,13 @@ if(TARGET vigil_ui)
              COMMAND test_ui --shots ${CMAKE_CURRENT_BINARY_DIR}/shots_${scale} --scale ${scale})
   endforeach()
 
+  # LVGL's ARGB8888 fills and blends: vigil's NEON ones (AArch64,
+  # src/arch/lv_blend_neon64.c) give LVGL's C pixels; `test_blend bench`
+  # times both on a board.
+  add_executable(test_blend test_blend.c)
+  target_link_libraries(test_blend PRIVATE lvgl m)
+  add_test(NAME blend COMMAND test_blend)
+
   # The zero channel: its encoders and input mapping, and src/app/kvm.c on
   # an in-memory display with the evdev reader; with --serve, the web
   # server around it for web_test.py.

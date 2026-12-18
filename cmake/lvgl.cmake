@@ -19,7 +19,9 @@ endif()
 # AArch32 (the Cortex-A7 HiSilicons, SigmaStar, NA51068 with
 # novatek.cmake's -mfpu=neon). LVGL 9.2 has none for AArch64; its C
 # blends built -O3 there were no faster on a Cortex-A53 (they mix a pixel
-# at a time through calls GCC does not vectorize).
+# at a time through calls GCC does not vectorize), so AArch64 (NA51103,
+# RK3588) gets vigil's own NEON ARGB8888 fills and blends instead
+# (src/arch/lv_blend_neon64.c, as LVGL's custom assembly: lv_conf.h).
 include(CheckCSourceCompiles)
 check_c_source_compiles("
 #if !defined(__ARM_NEON) || !defined(__arm__) || defined(__aarch64__)
@@ -38,9 +40,24 @@ if(VIGIL_LVGL_NEON)
   set_property(SOURCE ${_neon} APPEND PROPERTY COMPILE_OPTIONS ${_cflags} -Wa,--noexecstack)
   message(STATUS "LVGL: NEON blend assembly on")
 endif()
+check_c_source_compiles("
+#if !defined(__ARM_NEON) || !defined(__aarch64__)
+#error AArch64 only
+#endif
+int main(void) { return 0; }" VIGIL_LVGL_NEON64)
+if(VIGIL_LVGL_NEON64)
+  set(_neon64 ${CMAKE_SOURCE_DIR}/src/arch/lv_blend_neon64.c)
+  list(APPEND LVGL_SOURCES ${_neon64})
+  list(APPEND VIGIL_LVGL_DEFS VG_LV_BLEND_NEON64=1)
+  set_property(SOURCE ${_neon64} APPEND PROPERTY COMPILE_OPTIONS -O2)
+  message(STATUS "LVGL: AArch64 NEON ARGB8888 blends on")
+endif()
 add_library(lvgl STATIC ${LVGL_SOURCES} ${VIGIL_FONT_SOURCES})
 set_source_files_properties(${VIGIL_FONT_SOURCES} PROPERTIES COMPILE_DEFINITIONS "VG_FONT_CJK=$<BOOL:${VIGIL_UI_CJK}>")
 target_include_directories(lvgl PUBLIC ${CMAKE_SOURCE_DIR}/third_party/lvgl ${CMAKE_SOURCE_DIR}/src/ui)
+if(VIGIL_LVGL_NEON64)
+  target_include_directories(lvgl PUBLIC ${CMAKE_SOURCE_DIR}/src/arch)
+endif()
 target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE LV_COLOR_DEPTH=${VIGIL_UI_COLOR_DEPTH}
                            ${VIGIL_LVGL_DEFS})
 target_compile_options(lvgl PRIVATE -w)
