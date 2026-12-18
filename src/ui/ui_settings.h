@@ -74,17 +74,22 @@ void ui_alarm_open(int first);
 void *ui_models_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_models_close(void *st);
 
-/* AI (ui_ai.c): searching and looking back: Event search, Licence
- * plates, Heatmap, Activity. Needs playback. ui_ai_viewer_open: a
+/* AI (ui_ai.c): searching and looking back: Event search, Day summary,
+ * Licence plates, Heatmap, Activity, Face search. Needs playback. ui_ai_viewer_open: a
  * detection's pictures are shown larger now (the tests'). ui_ai_heat_area:
  * where the Heatmap's picture is on the screen (the tests'), 0, or -1 when
  * it is not shown. */
-enum { UI_AI_SEARCH, UI_AI_PLATES, UI_AI_HEATMAP, UI_AI_ACTIVITY };
+enum { UI_AI_SEARCH, UI_AI_SUMMARY, UI_AI_PLATES, UI_AI_HEATMAP, UI_AI_ACTIVITY, UI_AI_FACES };
 void ui_ai_open(int first);
 int  ui_ai_viewer_open(void);
 int  ui_ai_heat_area(lv_area_t *out);
 /* Event search's area window is open (the tests'). */
 int  ui_ai_area_open(void);
+/* The same window for another page: channel `ch`'s picture, `init` drawn
+ * (NULL: none yet); OK calls done(user, the box) after it closes, Cancel
+ * nothing. */
+void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const char *hint,
+                     void (*done)(void *user, const ui_ai_area_t *a), void *user);
 
 /* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
  * encoding, OSD and detection, read from the camera and written to it;

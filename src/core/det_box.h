@@ -75,6 +75,7 @@ int det_box_thin(det_box_last_t *last, const det_box_t *b, time_t t);
 #define DET_BOX_REGION  1u              /* a rule's region: the log only */
 #define DET_BOX_PEOPLE  2u              /* the object is a person (a line crossed by one): the */
 #define DET_BOX_VEHICLE 4u              /* grid's people, vehicles, whatever its event's type */
+#define DET_BOX_OWN     8u              /* the recorder's own (recdet.h, loiter.h): not fed to loitering again */
 
 /* A detection of channel `ch` (0-based) of type `type` (REC_EV_*) at box
  * `b`, now or at `t`. Any thread; quick (no disk). */

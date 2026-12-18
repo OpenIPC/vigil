@@ -57,7 +57,8 @@ live view                  tiles over the whole screen, clock in a corner
       |                    the cameras at its right, one bar of controls,
       |                    four tracks
       +-> AI               settings screen: Event search (by camera, kind,
-      |                    time, area), Licence plates, Heatmap, Activity
+      |                    time, area), Day summary, Licence plates,
+      |                    Heatmap, Activity, Face search
       +-> ALARM            settings screen: Live alarms, Camera events,
       |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -1471,7 +1472,8 @@ sent, ...`), to hold against what the screen shows on a board.
 
 The main menu's **AI** (the playback permission) is where what the
 cameras and the recorder detected is found again and looked back on:
-Event search, Licence plates, Heatmap and Activity (`ui_ai.c`, the
+Event search, Day summary, Licence plates, Heatmap, Activity and Face
+search (`ui_ai.c`, the
 model's `ui_ai_t`, filled by `ui_ai_bridge.c` from `ai_events.h` and
 `activity.h`; the API's side is [api.md](api.md#detection)). What a
 camera detects, and where, is set in its own settings (Channels > the
@@ -1520,6 +1522,34 @@ thumbnails), the details read from the images share's day index
 
 A licence plate read is an event of its own kind (Plate, under the
 Vehicles chip), its plate beside it.
+
+**Day summary.** A camera (one) and a day (today, yesterday, or one
+chosen on a calendar): a wall of tiles, oldest first, one for each
+person, vehicle, face, plate, animal or loitering the camera or the
+recorder found, its time, its kind's icon, how many events it folds
+(`x3`) or its plate. **Repeats within** (1 minute, the default; 5 or 15
+minutes; every event) folds one thing seen again and again in one spot
+into its first tile ([recording.md](recording.md#day-summary-pictures)):
+someone at a door for ten minutes is one tile. Each tile's picture is the
+camera's (the person, the plate; else its frame cut around the box), else
+the snapshot taken when it began (cut around the box), else the
+recording's, cut around the box, made the first time it is shown and
+kept on the recording disk; else the kind's icon. A page is as many tiles
+as the screen holds (28 at 1280 x 720, 100 %), the pictures made for that
+page only; ‹ › page through a busy day. A click plays from
+`record.pre_s` before it.
+
+![AI, Day summary: camera 1's day, repeats within a minute folded](../tests/ui/ai_summary.png)
+
+**Face search.** Where the recorder has a face-recognition model
+([detection.md](detection.md#face-search)): the faces of the last 7 days
+(the face events with their pictures) to pick one from, then the faces
+like it in the last 30 days, newest first, each with how alike (100 %
+the same picture) and its camera and time; a click plays from before it,
+**Another face** goes back. Without a model, why (no recorder has one
+yet).
+
+![AI, Face search: the faces like the one picked](../tests/ui/ai_faces.png)
 
 **Licence plates.** The plates the cameras read
 ([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;
@@ -1652,7 +1682,7 @@ Camera events' rows: Motion, Human, Face, Vehicle, Line crossing,
 Intrusion, Video loss, Tamper, Alarm input, Other alarm, Animal, and
 **Listed plate** (a plate of Actions' list, read by the camera or the
 recorder). Recorder events' rows: Person, Vehicle, Animal, Face, Plate
-read (rules of their own, `rec_human`, ..., apart from Camera events'
+read, Loitering (rules of their own, `rec_human`, ..., apart from Camera events'
 Human and Vehicle, though the events are the camera's); a row's name says
 which classes it reports when some are left out ("Vehicle: car, truck").
 System alarms' rows: the recorder's own, the storage's together (camera
@@ -1669,6 +1699,15 @@ not answering, one per share
 ![Events, Camera events: the camera's list, the channels without a camera dimmed](../tests/ui/events_camera_pick.png)
 ![Events, Camera events on an analog input: its video loss, the rest greyed with the reason](../tests/ui/events_camera_analog.png)
 ![Events, Recorder events: Gate's Person on, how often it is looked at and how sure](../tests/ui/events_recorder.png)
+
+**Loitering** (Recorder events) has a third field, **Stay** ("30 s,
+anyone"), whose editor sets how long a person or vehicle must stay
+(5 s to an hour), who (people and vehicles, people, vehicles) and the
+**Area**, drawn on the camera's picture as Event search's is (the whole
+picture by default): `cameras[].loiter_s`, `loiter_kinds`, `loiter_area`,
+saved with the page ([detection.md](detection.md#loitering)).
+
+![Events, Recorder events: Loitering's editor, how long, who, where](../tests/ui/events_recorder_loiter.png)
 ![Events, System alarms: Disk full, with the buzzer](../tests/ui/events_system.png)
 
 **The Schedule editor:** Always, Night 22-06, Day 06-22 and Custom (lit:

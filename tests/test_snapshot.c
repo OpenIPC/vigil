@@ -111,6 +111,13 @@ int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
     return -1;
 }
 
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    (void)ch, (void)obj, (void)out;
+    snprintf(why, cap, "none here");
+    return -1;
+}
+
 /* Channel 1's decoder: g_w x g_h, Y from 16 (left) to 235 (right) in video
  * range, grey, with a red block (Cr 240) in the top left quarter of it.
  * Channel 2 has none. */

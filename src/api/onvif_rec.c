@@ -579,7 +579,7 @@ static const char *ev_topic(int type)
     case REC_EV_TAMPER: return "VideoSource/GlobalSceneChange/ImagingService";
     case REC_EV_ALARM_IN: return "Device/Trigger/DigitalInput";
     case REC_EV_PLATE: return "RuleEngine/LicensePlateRecognition/Plate";
-    case REC_EV_HUMAN: case REC_EV_FACE: case REC_EV_VEHICLE: case REC_EV_ANIMAL: case REC_EV_OTHER:
+    case REC_EV_HUMAN: case REC_EV_FACE: case REC_EV_VEHICLE: case REC_EV_ANIMAL: case REC_EV_LOITER: case REC_EV_OTHER:
         return "RuleEngine/ObjectDetection/Object";
     default: return NULL;
     }
@@ -730,7 +730,7 @@ static void put_event(buf_t *b, const sev_t *e, rec_pool_t *pool)
 {
     static const char *const cls[REC_EV_TYPES] = {
         [REC_EV_HUMAN] = "Human", [REC_EV_FACE] = "Face", [REC_EV_VEHICLE] = "Vehicle",
-        [REC_EV_ANIMAL] = "Animal", [REC_EV_OTHER] = "Other",
+        [REC_EV_ANIMAL] = "Animal", [REC_EV_LOITER] = "Loitering", [REC_EV_OTHER] = "Other",
     };
     char rec[16], src[16];
     snprintf(rec, sizeof rec, "rec%u", e->cam);

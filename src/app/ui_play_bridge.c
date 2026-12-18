@@ -347,6 +347,7 @@ static int kind_of(int type)
     case REC_EV_HUMAN:
     case REC_EV_FACE: return UI_PLAY_K_HUMAN;
     case REC_EV_ANIMAL: return UI_PLAY_K_ANIMAL;
+    case REC_EV_LOITER: return UI_PLAY_K_HUMAN;     /* someone (or a vehicle) staying: the people's track */
     default: return UI_PLAY_K_ALARM;
     }
 }

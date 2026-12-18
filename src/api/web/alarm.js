@@ -32,7 +32,8 @@
   const SYS_SOURCES = ['camera_offline', 'disk_full', 'disk_error', 'disk_warning', 'no_disk', 'raid_degraded', 'nas_lost',
     'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
   // what the recorder finds itself (faces and plates greyed where the board has no model), as the screen's k_rec_sources
-  const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_face', 'rec_plate'];
+  const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_face', 'rec_plate', 'rec_loiter'];
+  const LOIT_WHO = [['both', 'People and vehicles'], ['people', 'People'], ['vehicles', 'Vehicles']];
   const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: made of the network's classes
   const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)']];
   const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
@@ -234,7 +235,9 @@
       let cams = ch.cams;
       let ev = cams.map((c) => c.events || 'auto');
       // "motion", from before the motion gate: normal (recdet_rate_of)
-      const recOf = (cs) => cs.map((c) => [c.rec_detect === 'motion' ? 'normal' : (c.rec_detect || 'off'), c.rec_sensitivity || 'normal', c.rec_ignore || '']);
+      // ... and Loitering's: how long, who, where (cameras[].loiter_s, loiter_kinds, loiter_area)
+      const recOf = (cs) => cs.map((c) => [c.rec_detect === 'motion' ? 'normal' : (c.rec_detect || 'off'), c.rec_sensitivity || 'normal', c.rec_ignore || '',
+        c.loiter_s || 30, c.loiter_kinds || 'both', c.loiter_area || '']);
       // the network's classes by kind (GET /ai/recorder): a kind with several has classes to tick
       const classesOf = (kind) => ((recSt && recSt.classes) || []).filter((x) => x.kind === kind).map((x) => x.name);
       let rd = recOf(cams), rdStored = JSON.stringify(rd);
@@ -250,7 +253,7 @@
       const analog = (k) => stCh(k).kind === 'analog';
       // the first channel with a camera
       let cam = system ? -1 : Math.max(0, Array.from({ length: ch.n }, (_, k) => k).findIndex((k) => ch.has(k)));
-      let edit = -1, editKind = '', made = false, from = null, ignFrom = '';
+      let edit = -1, editKind = '', made = false, from = null, ignFrom = '', loitFrom = null;
       const rcam = () => (cam < 0 ? 0 : cam + 1);
 
       const find = (src, c) => rules.findIndex((r) => r.camera === c && r.source === src);
@@ -278,6 +281,7 @@
           const un = (recSt && recSt.unavailable) || {};
           if (src === 'rec_face' && !kinds.includes('face')) return un.face || 'No face model on this recorder';
           if (src === 'rec_plate' && !kinds.includes('plate')) return un.plate || 'No plate model: see Plate models below';
+          if (src === 'rec_loiter' && !kinds.includes('person') && !kinds.includes('vehicle')) return 'No person or vehicle model on this recorder';
           return '';
         }
         if (system || k < 0 || src === 'video_loss') return '';
@@ -528,6 +532,7 @@
           else if (!on) row.appendChild(h('span.muted', rec ? 'Off: not looked for' : 'Off: shown and listed only'));
           else {
             const field = (k, v, fn) => h('button.evfield', { type: 'button', on: { click: fn } }, h('span.k', k), h('span.v', v), h('span.go', '›'));
+            if (src === 'rec_loiter' && cam >= 0 && cam < rd.length) row.appendChild(field('Stay', loitText(cam), () => openEditor(src, 'loiter')));
             row.appendChild(field('Schedule', schedText(r), () => openEditor(src, 'sched')));
             row.appendChild(field('Actions', actionsText(r, !system), () => openEditor(src, 'acts')));
           }
@@ -535,6 +540,12 @@
         }
       }
 
+      // Loitering's for camera k: "30 s, people, an area"
+      function loitText(k) {
+        const s = Number(rd[k][3]) || 30;
+        return (s % 60 ? s + ' s' : s / 60 + ' min') + ', ' + (rd[k][4] === 'people' ? 'people' : rd[k][4] === 'vehicles' ? 'vehicles' : 'anyone') +
+          (rd[k][5] ? ', an area' : '');
+      }
       let grid = null;
       const shown = (v) => { for (const e of [list, head, foot, notes]) e.style.display = v ? '' : 'none'; };
       function shut() {
@@ -561,7 +572,10 @@
         if (!rules[edit]) { shut(); return; }
         if (made) rules.splice(edit, 1);
         else rules[edit] = from;
-        if (cam >= 0 && cam < rd.length) rd[cam][2] = ignFrom;
+        if (cam >= 0 && cam < rd.length) {
+          rd[cam][2] = ignFrom;
+          if (editKind === 'loiter' && loitFrom) [rd[cam][3], rd[cam][4], rd[cam][5]] = loitFrom;
+        }
         shut();
       }
       function openEditor(src, kind) {
@@ -572,12 +586,13 @@
         edit = made ? make(src, rcam()) : i;
         editKind = kind;
         ignFrom = cam >= 0 && cam < rd.length ? rd[cam][2] : '';
+        loitFrom = cam >= 0 && cam < rd.length ? [rd[cam][3], rd[cam][4], rd[cam][5]] : null;
         const r = rules[edit];
         for (const d of DAYS) if (!r[d] || r[d].length !== SLOTS) r[d] = (r[d] || '').padEnd(SLOTS, '-').slice(0, SLOTS);
         shown(false);
         editor.appendChild(h('h4', (rec ? label(src).replace(' (recorder)', '') : label(src)) + ' · ' +
-          (cam >= 0 ? 'CAM' + (cam + 1) : 'the recorder') + ' — ' + (kind === 'sched' ? 'schedule' : 'actions')));
-        if (kind === 'sched') schedEditor(r); else actsEditor(r, src);
+          (cam >= 0 ? 'CAM' + (cam + 1) : 'the recorder') + ' — ' + (kind === 'sched' ? 'schedule' : kind === 'loiter' ? 'how long, who, where' : 'actions')));
+        if (kind === 'sched') schedEditor(r); else if (kind === 'loiter') loitEditor(); else actsEditor(r, src);
         editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Cancel'),
           h('button.primary', { type: 'button', on: { click: closeEditor } }, 'OK')));
         editor.appendChild(h('p.muted', 'OK keeps the changes on this page; Save writes them.'));
@@ -614,6 +629,39 @@
           ? 'Blue half hours are armed: the actions run. Outside them it is still looked for, recorded by the Record schedule and listed; the actions stay quiet.'
           : 'Blue half hours are armed: the actions run. Outside them it is still shown, recorded by the Record schedule and listed; the actions stay quiet.'));
         lit(false);
+      }
+      // Loitering: how long, who, where (the screen's loit_editor)
+      function loitEditor() {
+        if (cam < 0 || cam >= rd.length) return;
+        const x = rd[cam];
+        const secs = h('input', { type: 'number', min: 5, max: 3600, value: x[3] });
+        secs.oninput = () => { x[3] = Math.max(5, Math.min(3600, Number(secs.value) || 30)); };
+        const who = h('select', LOIT_WHO.map(([v, t]) => h('option', { value: v }, t)));
+        who.value = x[4];
+        who.onchange = () => { x[4] = who.value; };
+        const what = h('span');
+        const show = () => {
+          if (!x[5]) { what.textContent = 'The whole picture'; return; }
+          const b = x[5].split(',').map(Number);
+          what.textContent = 'A box: ' + Math.round(b[2] * 100) + ' % across from ' + Math.round(b[0] * 100) + ' %, ' + Math.round(b[3] * 100) + ' % down from ' + Math.round(b[1] * 100) + ' %';
+        };
+        const q3 = (v) => Math.round(v * 1000) / 1000;
+        const drawB = h('button', { type: 'button', on: { click: async () => {
+          if (!VG.aiDrawArea) return;
+          const cur = x[5] ? x[5].split(',').map(Number) : null;
+          const v = await VG.aiDrawArea(cam + 1, cur, 'Where loitering counts on CAM' + (cam + 1),
+            'Drag across the picture: a person counts by where their feet are, a vehicle by its middle.');
+          if (v !== undefined) { x[5] = v.map(q3).join(','); show(); }
+        } } }, icon('adjust'), ' Draw on the picture');
+        const whole = h('button', { type: 'button', on: { click: () => { x[5] = ''; show(); } } }, 'Whole picture');
+        show();
+        editor.appendChild(h('div.panel',
+          F.row('Staying at least (s)', secs, 'How long a person or vehicle stays in the area before it is loitering: 5 s to an hour.', 'cameras.loiter_s'),
+          F.row('Who', who, 'What is watched: people, vehicles, or both.', 'cameras.loiter_kinds'),
+          F.row('Area', h('div.acts', what, drawB, whole), 'Where in the picture it counts.', 'cameras.loiter_area')));
+        editor.appendChild(h('p.muted', 'The recorder follows each person and vehicle it finds from one look to the next; one that stays in the area this ' +
+          'long is loitering: the camera\'s Loitering event, for as long as it stays, with this row\'s actions in its schedule. It is recorded, ' +
+          'found in Event search and counted in Activity.'));
       }
       function actsEditor(r, src) {
         const sw = (key, lab, help) => {
@@ -703,9 +751,9 @@
         // a rate that only followed the switches is vigild's to set with the rules (recdet_sync)
         const rdWas0 = JSON.parse(rdStored);
         const rdChanged = rec && rd.some((x, k) => {
-          const w = rdWas0[k] || ['off', 'normal', ''], on = kindsOf(k).length > 0;
+          const w = rdWas0[k] || ['off', 'normal', '', 30, 'both', ''], on = kindsOf(k).length > 0;
           const follow = (w[0] === 'off' && x[0] === 'normal' && on) || (x[0] === 'off' && !on);
-          return x[1] !== w[1] || x[2] !== w[2] || (x[0] !== w[0] && !follow);
+          return x[1] !== w[1] || x[2] !== w[2] || x[3] !== w[3] || x[4] !== w[4] || x[5] !== w[5] || (x[0] !== w[0] && !follow);
         });
         if (rulesChanged && !VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
         if (rdChanged && !VG.can('cameras')) { VG.toast('Changing how the recorder looks at a camera needs the cameras permission', 'bad'); return; }
@@ -722,6 +770,7 @@
           now.forEach((c, k) => {
             if (rdChanged && k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdWas[k])) {
               c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; c.rec_ignore = rd[k][2];
+              c.loiter_s = Number(rd[k][3]); c.loiter_kinds = rd[k][4]; c.loiter_area = rd[k][5];
             }
           });
           const r = await VG.api('PUT', '/config/cameras', now);

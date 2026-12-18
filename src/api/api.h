@@ -15,6 +15,8 @@
 #define API_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
 /* Start serving as the configuration says ("" = no API). Returns 0 when
  * serving or not configured, -1 when it could not start (logged: vigild
@@ -55,6 +57,11 @@ void api_set_snapshots(const api_snapshot_ops_t *ops);
  * before api_start; without it the endpoint answers 503. */
 struct cJSON;
 void api_set_stats(int (*fill)(struct cJSON *doc));
+
+/* A recording's picture around a detection (src/app/rec_thumb.c's
+ * rec_thumb_get), for GET /api/v1/ai/thumb; without it that answers 503. */
+void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
+                             size_t cap));
 
 /* The buzzer (src/app/buzzer.c's app_buzzer) for POST
  * /api/v1/alarms/buzzer_test; without it that answers 503. */

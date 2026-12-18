@@ -22,6 +22,10 @@
 
 #include "schema.h"
 #include "activity.h"
+#include "day_sum.h"
+#include "face_emb.h"
+#include "hal_detect.h"
+#include "recdet.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "plate.h"
@@ -116,7 +120,7 @@ static void det_get_ui(int ch, ui_det_t *out)
 /* ---- pictures ------------------------------------------------------------------------------- */
 
 typedef struct {
-    char      key[72];
+    char      key[96];
     int       max_w, max_h;
     int       state;                    /* 0 queued, 2 being made, 1 ready, -1 none */
     uint32_t *px;
@@ -139,6 +143,9 @@ static ui_ai_jpeg_fn   g_jpeg;
 
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn) { g_jpeg = fn; }
 
+static ui_ai_thumb_fn g_thumb;
+void ui_ai_set_thumb(ui_ai_thumb_fn fn) { g_thumb = fn; }
+
 static int read_file(const char *path, uint8_t **out, size_t *len)
 {
     FILE *f = fopen(path, "rb");
@@ -156,6 +163,89 @@ static int read_file(const char *path, uint8_t **out, size_t *len)
         return -1;
     }
     return 0;
+}
+
+/* A detection's picture (img:<id>:f|t) or a kept snapshot's JPEG. */
+static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, size_t *len)
+{
+    unsigned long long id;
+    char which;
+    char path[400];
+    if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
+        char root[256];
+        if (ai_img_root(root, sizeof root) < 0 ||
+            ai_img_path(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, path, sizeof path) < 0)
+            return -1;
+        return read_file(path, data, len);
+    }
+    if (strchr(key, '/') || strchr(key, ':') || snap_find(dirs, key, path, sizeof path) < 0) return -1;
+    return read_file(path, data, len);
+}
+
+/* The part `c` (fractions) of an XRGB picture made `ow` x `oh` at most,
+ * its shape kept, averaging what each pixel covers. */
+static uint32_t *xrgb_part(const uint32_t *px, int w, int h, const det_box_t *c, int ow, int oh, int *rw, int *rh)
+{
+    int x0 = (int)(c->x * w), y0 = (int)(c->y * h), pw = (int)(c->w * w + 0.5f), ph = (int)(c->h * h + 0.5f);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    if (x0 + pw > w) x0 = w - pw;
+    if (y0 + ph > h) y0 = h - ph;
+    if (x0 < 0 || y0 < 0) return NULL;
+    /* the room's shape: never larger than the part (no scaling up) */
+    int dw = ow, dh = (int)((long long)ow * ph / pw);
+    if (dh > oh) {
+        dh = oh;
+        dw = (int)((long long)oh * pw / ph);
+    }
+    if (dw > pw) dw = pw, dh = ph;
+    if (dw < 1 || dh < 1) return NULL;
+    uint32_t *o = malloc((size_t)dw * dh * 4);
+    if (!o) return NULL;
+    for (int y = 0; y < dh; ++y) {
+        int sy0 = y0 + y * ph / dh, sy1 = y0 + (y + 1) * ph / dh;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int sx0 = x0 + x * pw / dw, sx1 = x0 + (x + 1) * pw / dw;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            unsigned r = 0, g = 0, b = 0, n = 0;
+            for (int yy = sy0; yy < sy1; ++yy)
+                for (int xx = sx0; xx < sx1; ++xx, ++n) {
+                    uint32_t v = px[(size_t)yy * w + xx];
+                    r += v >> 16 & 255;
+                    g += v >> 8 & 255;
+                    b += v & 255;
+                }
+            o[(size_t)y * dw + x] = 0xFF000000u | (r / n) << 16 | (g / n) << 8 | (b / n);
+        }
+    }
+    *rw = dw;
+    *rh = dh;
+    return o;
+}
+
+/* "crop:<box>:<key>": key's picture around the box, at most max_w x max_h. */
+#define CROP_DEC_W 640                 /* decoded at most this large first: a 4K JPEG never in RAM whole */
+#define CROP_DEC_H 360
+static int crop_pic(const char *box_hex, const char *key, const snap_dirs_t *dirs, int max_w, int max_h,
+                    uint32_t **px, int *w, int *h)
+{
+    unsigned v[4];
+    if (sscanf(box_hex, "%2x%2x%2x%2x", &v[0], &v[1], &v[2], &v[3]) != 4) return -1;
+    uint8_t box[4] = { (uint8_t)v[0], (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3] };
+    uint8_t *data = NULL;
+    size_t len = 0;
+    uint32_t *full = NULL;
+    int fw = 0, fh = 0;
+    if (load_jpeg(key, dirs, &data, &len) < 0) return -1;
+    int rc = jpeg_dec_xrgb(data, len, CROP_DEC_W, CROP_DEC_H, &full, &fw, &fh);
+    free(data);
+    if (rc < 0) return -1;
+    det_box_t c;
+    day_sum_crop(box, (float)max_w / max_h * fh / fw, 0.2f, &c);
+    *px = xrgb_part(full, fw, fh, &c, max_w, max_h, w, h);
+    free(full);
+    return *px ? 0 : -1;
 }
 
 static void *worker(void *arg)
@@ -193,15 +283,27 @@ static void *worker(void *arg)
         int w = 0, h = 0;
         unsigned long long id;
         char which;
+        char hx[12], rest[96];
+        long long t;
+        ui_ai_thumb_fn thumb = g_thumb;
         if (sscanf(job.key, "img:%llu:%c", &id, &which) == 2) {
             /* A detection's picture: the images share's file. */
-            char root[256], path[400];
-            if (ai_img_root(root, sizeof root) == 0 &&
-                ai_img_path(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, path, sizeof path) == 0) {
-                ok = read_file(path, &data, &len);
-                if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
-                free(data);
-            }
+            ok = load_jpeg(job.key, &dirs, &data, &len);
+            if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
+            free(data);
+        } else if (sscanf(job.key, "crop:%8[0-9a-f]:%95s", hx, rest) == 2) {
+            ok = crop_pic(hx, rest, &dirs, job.max_w, job.max_h, &px, &w, &h);
+        } else if (sscanf(job.key, "rec:%d:%lld:%11s", &ch, &t, hx) == 3) {
+            /* A recording's picture: made (and kept) by the app. */
+            unsigned v[4];
+            uint8_t box[4];
+            int has = sscanf(hx, "%2x%2x%2x%2x", &v[0], &v[1], &v[2], &v[3]) == 4;
+            for (int i = 0; i < 4; ++i) box[i] = has ? (uint8_t)v[i] : 0;
+            unsigned char *j = NULL;
+            char err[160];
+            if (thumb && thumb(ch, (time_t)t, has ? box : NULL, &j, &len, err, sizeof err) == 0)
+                ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
+            free(j);
         } else if (sscanf(job.key, "live:%d", &ch) == 1 || sscanf(job.key, "now:%d", &ch) == 1) {
             /* live: the camera's own JPEG (full size), else (none, or one
              * TJpgDec cannot take) the decoder's picture. now: the
@@ -250,9 +352,10 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
             pthread_mutex_unlock(&g_mu);
             return rc;
         }
-    /* The AI page and PLAYBACK keep 24 (a page of results); the reorder
-     * window one a channel. */
-    int most = owner == UI_AI_PICS_CHANS ? PICS : 24;
+    /* The AI page and PLAYBACK keep 32 (a page of results, the Day
+     * summary's tiles: 1.5 MB of them at 152 x 86); the reorder window
+     * one a channel. */
+    int most = owner == UI_AI_PICS_CHANS ? PICS : 32;
     if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
         while (g_workers < WORKERS && pthread_create(&g_threads[g_workers], NULL, worker, NULL) == 0) ++g_workers;
         if (g_workers) {
@@ -461,6 +564,78 @@ static int image(unsigned long long id, ui_ai_image_t *out)
     return 0;
 }
 
+_Static_assert(UI_AI_TILES == DAY_SUM_TILES, "the screen's tiles are the core's");
+
+static int summary(int ch, long long from, long long to, int gap_s, ui_ai_tile_t *out, int max, int *events)
+{
+    ai_sources_t src;
+    sources(&src);
+    ai_query_t q = { (time_t)from, (time_t)to, 1ull << ch, 0, 1, 0, { 0 } };
+    for (int t = 1; t < REC_EV_TYPES; ++t)
+        if (day_sum_kind(t)) q.types |= 1u << t;
+    ai_event_t *ev = malloc(DAY_SUM_EV_MAX * sizeof *ev);
+    day_tile_t *tl = max > 0 ? malloc((size_t)max * sizeof *tl) : NULL;
+    if (!ev || !tl) {
+        free(ev);
+        free(tl);
+        return -1;
+    }
+    int n = ai_events_search(&src, &q, ev, DAY_SUM_EV_MAX);
+    if (events) *events = n < 0 ? 0 : n;
+    int nt = n > 0 ? day_sum_tiles(ev, n < DAY_SUM_EV_MAX ? n : DAY_SUM_EV_MAX, gap_s, tl, max) : n < 0 ? -1 : 0;
+    free(ev);
+    for (int i = 0; i < nt; ++i) {
+        ui_ai_tile_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        o->time = tl[i].time;
+        o->last = tl[i].last;
+        o->cam = tl[i].cam;
+        o->type = tl[i].type;
+        o->events = tl[i].events;
+        o->recorded = tl[i].recorded;
+        o->has_box = tl[i].has_box;
+        memcpy(o->box, tl[i].box, 4);
+        o->img = tl[i].img;
+        o->img_pics = tl[i].img_pics;
+        snprintf(o->snapshot, sizeof o->snapshot, "%s", tl[i].snapshot);
+        o->pic_time = tl[i].pic_time;
+        schema_clean_text(tl[i].plate, o->plate, sizeof o->plate);
+    }
+    free(tl);
+    return nt;
+}
+
+static int face_ready(char *why, size_t cap)
+{
+    recdet_status_t *st = malloc(sizeof *st);
+    if (!st) return 0;
+    recdet_status(st);
+    int ok = st->face_embed;
+    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : "This recorder has no neural-network engine");
+    free(st);
+    return ok;
+}
+
+static int face_search(int cam, long long time_ms, long long from, long long to, int min, ui_ai_face_t *out, int max)
+{
+    char root[300], img[256];
+    face_emb_t q;
+    if (face_emb_root(root, sizeof root) < 0) return -1;
+    if (face_emb_find(root, cam, time_ms, &q) < 0) return -2;
+    face_hit_t *h = max > 0 ? malloc((size_t)max * sizeof *h) : NULL;
+    uint64_t *ids = max > 0 ? malloc((size_t)max * sizeof *ids) : NULL;
+    int *pics = max > 0 ? malloc((size_t)max * sizeof *pics) : NULL;
+    int n = h && ids && pics ? face_emb_search(root, q.v, min, from * 1000, to * 1000, 0, h, max) : -1;
+    int shown = n < 0 ? 0 : n < max ? n : max;
+    if (shown) face_emb_images(ai_img_root(img, sizeof img) == 0 ? img : NULL, h, shown, ids, pics);
+    for (int i = 0; i < shown; ++i)
+        out[i] = (ui_ai_face_t){ h[i].time_ms, h[i].cam, h[i].cos, ids[i], pics[i] };
+    free(h);
+    free(ids);
+    free(pics);
+    return n;
+}
+
 /* An event's Play: PLAYBACK on its camera from `t` (the page gives the
  * event's start less record.pre_s), with the playback permission. */
 static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
@@ -468,7 +643,7 @@ static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
-    .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .image = image,
+    .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .summary = summary, .face_ready = face_ready, .face_search = face_search, .image = image,
     .play = play,
 };
 

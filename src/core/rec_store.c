@@ -824,9 +824,9 @@ static void st_break(int cam, int stream)
 /* The cameras' events (cam_events.h), as they begin and end: into the
  * event logs of the targets of the camera's groups. Quick: a record
  * queued under each pool's lock. */
-_Static_assert((int)REC_EV_OTHER == (int)CH_EV_TYPES - 1 && CH_EV_OTHER == 1u << (REC_EV_OTHER - 1) &&
-                   CH_EV_ANIMAL == 1u << 10,
-               "REC_EV_* type b + 1 is CH_EV_* bit b up to other; animal is rec_event_of_bit's");
+_Static_assert((int)REC_EV_OTHER == 10 && CH_EV_OTHER == 1u << (REC_EV_OTHER - 1) && CH_EV_ANIMAL == 1u << 10 &&
+                   CH_EV_LOITER == 1u << 11 && (int)CH_EV_TYPES == 12,
+               "REC_EV_* type b + 1 is CH_EV_* bit b up to other; animal and loitering are rec_event_of_bit's");
 
 static uint32_t slots_of_cam(int cam)
 {

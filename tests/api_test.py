@@ -1066,18 +1066,18 @@ def main():
         cam0 = (api.json("GET", "/api/v1/config/cameras")[2] or [{}])[0]
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [dict(cam0, rec_detect="off")])
         # Events: a rule of its own for every camera and every kind its
-        # pages set (Camera events' 12, Recorder events' 5), sent as the web
+        # pages set (Camera events' 12, Recorder events' 6), sent as the web
         # sends them (only what is not a default): taken whole and read back
         # whole; the file keeps of each only what is not a default
         kinds = ["motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper",
-                 "alarm_input", "other", "animal", "plate", "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate"]
+                 "alarm_input", "other", "animal", "plate", "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate", "rec_loiter"]
         many = [{"source": "motion", "camera": 0, "mail": True}]
         for cam in range(1, 17):
             for k in kinds:
                 many.append({"source": k, "camera": cam, "enabled": cam % 2 == 0, "record_cameras": "3, 1",
                              "sun": "-" * 48, "hook": "" if cam % 3 else "all"})
         st, _, body = api.json("PUT", "/api/v1/config/alarm_rules", many)
-        check(st == 200 and len(body) == len(many), "16 cameras' 17 kinds, each its own rule: saved (%s, %d)"
+        check(st == 200 and len(body) == len(many), "16 cameras' 18 kinds, each its own rule: saved (%s, %d)"
               % (st, len(body) if isinstance(body, list) else -1))
         st, _, got = api.json("GET", "/api/v1/config/alarm_rules")
         r5 = [r for r in got if r["camera"] == 5 and r["source"] == "rec_plate"]
@@ -1087,7 +1087,7 @@ def main():
               "read back whole: the defaults filled in, the cameras in order, the week as letters (%s)" % (r5[:1],))
         with open(cfg_path) as f:
             text = f.read()
-        check(text.count("    sun: ") == 16 * 17 and text.count("    mon: ") == 0 and text.count("    toast: ") == 0,
+        check(text.count("    sun: ") == 16 * 18 and text.count("    mon: ") == 0 and text.count("    toast: ") == 0,
               "the file keeps only what differs from the defaults (%d sun, %d mon)"
               % (text.count("    sun: "), text.count("    mon: ")))
         check(file_config()["alarm_rules"] == got, "the file reads back as the API answered")

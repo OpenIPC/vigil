@@ -17,6 +17,14 @@
  *                                      their detections (ai_img.h), by day
  *   GET /api/v1/ai/images/ID           one detection's: what it says
  *   GET /api/v1/ai/images/ID/image     ... its picture, ?kind=target|full
+ *   GET /api/v1/ai/summary             a camera's day as tiles (day_sum.h):
+ *                                      a tile per person, vehicle, face,
+ *                                      plate, loitering, repeats folded
+ *   GET /api/v1/ai/thumb               a recording's picture around a
+ *                                      detection (rec_thumb.h), cached
+ *   POST /api/v1/ai/faces/search       faces found again by likeness
+ *                                      (face_emb.h): of a kept face, or a
+ *                                      picture sent (image/jpeg)
  *   GET /api/v1/ai/recorder            the recorder's own detection (recdet.h,
  *                                      Events > Recorder events): what it can
  *                                      look for, its engine's load, per
@@ -29,6 +37,7 @@
  * events, stats and plates. */
 #define _DEFAULT_SOURCE
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +47,8 @@
 #include "yolo.h"
 
 #include "activity.h"
+#include "day_sum.h"
+#include "face_emb.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "samples_relay.h"
@@ -146,7 +157,7 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
     qvar(conn, "type", t, sizeof t);
     for (char *save = NULL, *tok = strtok_r(t, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         int ty = rec_event_type(tok);
-        if ((ty < REC_EV_MOTION || ty > REC_EV_OTHER) && ty != REC_EV_PLATE && ty != REC_EV_ANIMAL) {
+        if ((ty < REC_EV_MOTION || ty > REC_EV_OTHER) && ty != REC_EV_PLATE && ty != REC_EV_ANIMAL && ty != REC_EV_LOITER) {
             *status = send_error(conn, 400, "type: camera event kinds (motion, human, ..., plate)", NULL);
             return -1;
         }
@@ -182,6 +193,7 @@ static cJSON *kinds_obj(const unsigned *counts)
         if (counts[t]) cJSON_AddNumberToObject(o, rec_event_name(t), counts[t]);
     if (counts[REC_EV_PLATE]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_PLATE), counts[REC_EV_PLATE]);
     if (counts[REC_EV_ANIMAL]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_ANIMAL), counts[REC_EV_ANIMAL]);
+    if (counts[REC_EV_LOITER]) cJSON_AddNumberToObject(o, rec_event_name(REC_EV_LOITER), counts[REC_EV_LOITER]);
     return o;
 }
 
@@ -510,6 +522,229 @@ static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
     return 200;
 }
 
+/* ---- the day's summary ------------------------------------------------------------------- */
+
+/* The last summary made, kept a while: paging through a busy day reads
+ * its events once, not once a page. */
+#define SUM_KEEP_S 20
+static struct {
+    pthread_mutex_t mu;
+    int        cam, gap, n, events, partial;
+    time_t     from, to, made;
+    day_tile_t *t;
+} g_sum = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static int (*g_thumb)(int, time_t, const uint8_t *, unsigned char **, size_t *, char *, size_t);
+
+void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
+                             size_t cap))
+{
+    g_thumb = fn;
+}
+
+static void box_hex(const uint8_t b[4], char *out, size_t cap)
+{
+    snprintf(out, cap, "%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
+}
+
+static int h_summary(struct mg_connection *conn)
+{
+    long cam, gap, offset, limit;
+    time_t from, to;
+    if (qint(conn, "camera", 0, 1, AI_CAMS, &cam) < 0 || !cam)
+        return send_error(conn, 400, "camera: 1..36, one camera", NULL);
+    if (qtime(conn, "from", &from) < 0 || qtime(conn, "to", &to) < 0 || to <= from || to - from > 2 * 86400)
+        return send_error(conn, 400, "from, to: Unix times, from before to, two days at most", NULL);
+    if (qint(conn, "gap", DAY_SUM_GAP_S, 0, 3600, &gap) < 0) return send_error(conn, 400, "gap: 0..3600 s", NULL);
+    if (qint(conn, "offset", 0, 0, DAY_SUM_TILES, &offset) < 0 || qint(conn, "limit", 48, 1, 200, &limit) < 0)
+        return send_error(conn, 400, "offset: 0..1000, limit: 1..200", NULL);
+    pthread_mutex_lock(&g_sum.mu);
+    time_t now = time(NULL);
+    if (!g_sum.t || g_sum.cam != cam || g_sum.gap != gap || g_sum.from != from || g_sum.to != to ||
+        now - g_sum.made >= SUM_KEEP_S || now < g_sum.made) {
+        ai_sources_t src;
+        snap_dirs_t dirs;
+        char img[256];
+        ai_sources_now(&src, &dirs);
+        ai_sources_img(&src, img, sizeof img);
+        ai_query_t q = { from, to, 1ull << (cam - 1), 0, 1, 0, { 0 } };
+        for (int t = 1; t < REC_EV_TYPES; ++t)
+            if (day_sum_kind(t)) q.types |= 1u << t;
+        ai_event_t *ev = malloc(DAY_SUM_EV_MAX * sizeof *ev);
+        if (!g_sum.t) g_sum.t = malloc(DAY_SUM_TILES * sizeof *g_sum.t);
+        if (!ev || !g_sum.t) {
+            free(ev);
+            pthread_mutex_unlock(&g_sum.mu);
+            return send_error(conn, 500, "out of memory", NULL);
+        }
+        int n = ai_events_search(&src, &q, ev, DAY_SUM_EV_MAX);
+        g_sum.events = n < 0 ? 0 : n;
+        g_sum.n = n > 0 ? day_sum_tiles(ev, n < DAY_SUM_EV_MAX ? n : DAY_SUM_EV_MAX, (int)gap, g_sum.t, DAY_SUM_TILES) : 0;
+        g_sum.partial = n > DAY_SUM_EV_MAX || g_sum.n == DAY_SUM_TILES;
+        free(ev);
+        g_sum.cam = (int)cam;
+        g_sum.gap = (int)gap;
+        g_sum.from = from;
+        g_sum.to = to;
+        g_sum.made = now;
+    }
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "total", g_sum.n);
+    cJSON_AddNumberToObject(d, "events", g_sum.events);
+    if (g_sum.partial) cJSON_AddTrueToObject(d, "partial");
+    cJSON *a = cJSON_AddArrayToObject(d, "tiles");
+    for (long i = offset; i < g_sum.n && i < offset + limit; ++i) {
+        const day_tile_t *t = &g_sum.t[i];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "time", (double)t->time);
+        cJSON_AddNumberToObject(e, "last", (double)t->last);
+        cJSON_AddNumberToObject(e, "camera", t->cam);
+        cJSON_AddStringToObject(e, "type", rec_event_name(t->type));
+        cJSON_AddNumberToObject(e, "count", t->events);
+        cJSON_AddBoolToObject(e, "recorded", t->recorded);
+        if (t->plate[0]) cJSON_AddStringToObject(e, "plate", t->plate);
+        if (t->has_box) {
+            char hx[12];
+            box_hex(t->box, hx, sizeof hx);
+            cJSON *one = cJSON_AddArrayToObject(e, "box");
+            for (int j = 0; j < 4; ++j) cJSON_AddItemToArray(one, cJSON_CreateNumber(round(t->box[j] / 255.0 * 1000) / 1000));
+            cJSON_AddStringToObject(e, "box_key", hx);
+        }
+        /* the picture: the camera's, the snapshot taken, or the recording's */
+        add_image(e, t->img, t->img_pics);
+        if (t->snapshot[0]) cJSON_AddStringToObject(e, "snapshot", t->snapshot);
+        cJSON_AddNumberToObject(e, "picture_time", (double)t->pic_time);
+        cJSON_AddItemToArray(a, e);
+    }
+    pthread_mutex_unlock(&g_sum.mu);
+    return send_json(conn, 200, d);
+}
+
+static int h_thumb(struct mg_connection *conn)
+{
+    long cam;
+    time_t t;
+    if (qint(conn, "camera", 0, 1, AI_CAMS, &cam) < 0 || !cam) return send_error(conn, 400, "camera: 1..36", NULL);
+    if (qtime(conn, "time", &t) < 0) return send_error(conn, 400, "time: a Unix time", NULL);
+    char bx[16];
+    uint8_t box[4];
+    unsigned v[4];
+    int has = qvar(conn, "box", bx, sizeof bx) == 0 && bx[0];
+    if (has) {
+        if (strlen(bx) != 8 || sscanf(bx, "%2x%2x%2x%2x", &v[0], &v[1], &v[2], &v[3]) != 4 || !v[2] || !v[3])
+            return send_error(conn, 400, "box: 8 hex digits, x y w h of 255", NULL);
+        for (int i = 0; i < 4; ++i) box[i] = (uint8_t)v[i];
+    }
+    if (!g_thumb) return send_error(conn, 503, "no pictures of recordings in this build", NULL);
+    unsigned char *j = NULL;
+    size_t len = 0;
+    char err[160];
+    if (g_thumb((int)cam, t, has ? box : NULL, &j, &len, err, sizeof err) < 0)
+        return send_error(conn, 404, err, NULL);
+    char cl[24];
+    snprintf(cl, sizeof cl, "%zu", len);
+    mg_response_header_start(conn, 200);
+    mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
+    mg_response_header_add(conn, "Content-Length", cl, -1);
+    /* a recorded moment's picture does not change */
+    mg_response_header_add(conn, "Cache-Control", "private, max-age=86400", -1);
+    mg_response_header_send(conn);
+    if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, j, len);
+    free(j);
+    return 200;
+}
+
+/* ---- Face search ------------------------------------------------------------------------- */
+
+#define FACES_MAX 200
+
+static int h_faces(struct mg_connection *conn)
+{
+    long cam, limit;
+    time_t from, to;
+    if (qint(conn, "camera", 0, 0, AI_CAMS, &cam) < 0) return send_error(conn, 400, "camera: 1..36", NULL);
+    if (qint(conn, "limit", 100, 1, FACES_MAX, &limit) < 0) return send_error(conn, 400, "limit: 1..200", NULL);
+    if (qtime(conn, "from", &from) < 0 || qtime(conn, "to", &to) < 0 || to <= from)
+        return send_error(conn, 400, "from, to: Unix times, from before to", NULL);
+    char mv[16];
+    double min = FACE_EMB_MATCH / 1000.0;
+    if (qvar(conn, "min", mv, sizeof mv) == 0 && mv[0]) {
+        char *end;
+        min = strtod(mv, &end);
+        if (*end || !(min >= -1) || min > 1) return send_error(conn, 400, "min: a cosine, -1..1 (0.363)", NULL);
+    }
+    char root[300];
+    if (face_emb_root(root, sizeof root) < 0) return send_error(conn, 503, "no recording disk: no faces kept", NULL);
+    /* what to look for: a kept face (its camera and time, JSON), or a
+     * picture (image/jpeg) the platform finds the largest face in */
+    const char *ct = mg_get_header(conn, "Content-Type");
+    int jpeg = ct && !strncmp(ct, "image/jpeg", 10);
+    int status;
+    size_t len;
+    char *body = jpeg ? read_body_max(conn, 8u << 20, &len, &status) : read_body(conn, &len, &status);
+    if (!body) return status;
+    int8_t q[FACE_EMB_DIM];
+    if (jpeg) {
+        float f[HAL_FACE_EMB];
+        char why[96];
+        int rc = hal_det_face_embed_jpeg((const uint8_t *)body, len, f, why, sizeof why);
+        free(body);
+        if (rc < 0) return send_error(conn, strstr(why, "model") ? 501 : 422, why, NULL);
+        if (face_emb_quant(f, HAL_FACE_EMB, q) < 0) return send_error(conn, 422, "no likeness in that picture", NULL);
+    } else {
+        cJSON *d = cJSON_ParseWithLength(body, len);
+        free(body);
+        const cJSON *c = cJSON_GetObjectItemCaseSensitive(d, "camera"), *t = cJSON_GetObjectItemCaseSensitive(d, "time_ms");
+        const cJSON *im = cJSON_GetObjectItemCaseSensitive(d, "image");
+        int fc = cJSON_IsNumber(c) ? c->valueint : 0;
+        int64_t ft = cJSON_IsNumber(t) ? (int64_t)t->valuedouble : 0;
+        int bad = !fc || !ft;
+        char ir[256];
+        ai_img_rec_t r;
+        /* a face event's picture (its id): its camera and time */
+        if (cJSON_IsNumber(im) && ai_img_root(ir, sizeof ir) == 0 && ai_img_get(ir, (uint64_t)im->valuedouble, &r) == 0) {
+            fc = r.cam;
+            ft = r.time_ms;
+            bad = 0;
+        } else if (cJSON_IsNumber(im)) {
+            cJSON_Delete(d);
+            return send_error(conn, 404, "no such face picture", NULL);
+        }
+        cJSON_Delete(d);
+        face_emb_t e;
+        int ok = !bad && face_emb_find(root, fc, ft, &e) == 0;
+        if (bad) return send_error(conn, 400, "{\"image\"} or {\"camera\", \"time_ms\"} of a face found, or an image/jpeg", NULL);
+        if (!ok) return send_error(conn, 404, "no likeness kept of that face (no face embedding model then)", NULL);
+        memcpy(q, e.v, sizeof q);
+    }
+    face_hit_t *hits = malloc((size_t)limit * sizeof *hits);
+    if (!hits) return send_error(conn, 500, "out of memory", NULL);
+    int n = face_emb_search(root, q, (int)lround(min * 1000), (int64_t)from * 1000, (int64_t)to * 1000,
+                            cam ? 1ull << (cam - 1) : 0, hits, (int)limit);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "total", n < 0 ? 0 : n);
+    cJSON *a = cJSON_AddArrayToObject(d, "faces");
+    /* each face's pictures: the images share's face of that camera and time */
+    char img[256];
+    int shown = n < 0 ? 0 : n < limit ? n : (int)limit;
+    uint64_t *ids = calloc((size_t)(shown ? shown : 1), sizeof *ids);
+    int *pics = calloc((size_t)(shown ? shown : 1), sizeof *pics);
+    if (ids && pics) face_emb_images(ai_img_root(img, sizeof img) == 0 ? img : NULL, hits, shown, ids, pics);
+    for (int i = 0; i < shown; ++i) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "time", (double)(hits[i].time_ms / 1000));
+        cJSON_AddNumberToObject(e, "time_ms", (double)hits[i].time_ms);
+        cJSON_AddNumberToObject(e, "camera", hits[i].cam);
+        cJSON_AddNumberToObject(e, "similarity", hits[i].cos / 1000.0);
+        if (ids && pics) add_image(e, ids[i], pics[i]);
+        cJSON_AddItemToArray(a, e);
+    }
+    free(ids);
+    free(pics);
+    free(hits);
+    return send_json(conn, 200, d);
+}
+
 static void json_str(const cJSON *d, const char *key, char *out, size_t cap)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(d, key);
@@ -580,7 +815,9 @@ static int h_recorder(struct mg_connection *conn)
             cJSON_AddStringToObject(un, "face", face);
         }
         if (!(st->kinds & HAL_DET_PLATE)) cJSON_AddStringToObject(un, "plate", st->why_plate);
+        if (!st->face_embed) cJSON_AddStringToObject(un, "face_search", st->why_embed);
     }
+    cJSON_AddBoolToObject(o, "face_search", st->face_embed);
     cJSON_AddNumberToObject(o, "look_us", st->look_us);
     if (st->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(o, "face_us", st->face_us);
     if (st->kinds & HAL_DET_PLATE) cJSON_AddNumberToObject(o, "plate_us", st->plate_us);
@@ -660,6 +897,10 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/stats")) return get ? h_stats(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/heatmap")) return get ? h_heatmap(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/faces/search"))
+        return !strcmp(method, "POST") ? h_faces(conn) : method_not_allowed(conn, "POST");
+    if (!strcmp(uri, "/api/v1/ai/summary")) return get ? h_summary(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/thumb")) return get ? h_thumb(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/recorder")) return get ? h_recorder(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/plates")) return get ? h_plates(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/images")) return get ? h_images(conn) : method_not_allowed(conn, "GET, HEAD");

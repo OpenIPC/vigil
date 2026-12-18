@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* rec_thumb.h — a recording's picture of a moment, around where a
+ * detection was: the Day summary's tile for an event that has no picture
+ * of its own (day_sum.h; GET /api/v1/ai/thumb, the screen's "rec:" key).
+ *
+ * Made lazily, the first time a tile is shown: the first keyframe of the
+ * camera's sub-stream (its main stream when it recorded none) at or
+ * after the moment (rec_q_keyframe), decoded on the side
+ * (snapshot_key_crop, one at a time), the part around the box cut out
+ * and scaled to REC_THUMB_W x REC_THUMB_H, encoded (a few KiB), and kept
+ * on the recording disk beside the activity grids:
+ *
+ *   vigil-thumbs/<cam>-<unix time>-<box as 8 hex digits, or "all">.jpg
+ *
+ * so a day looked at again costs nothing; the oldest go past
+ * REC_THUMB_KEEP_BYTES. The sub-stream: a quarter of a 1080p decode's
+ * memory and time, and a tile is 192 pixels wide.
+ */
+#ifndef REC_THUMB_INC_H
+#define REC_THUMB_INC_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+#define REC_THUMB_W 192
+#define REC_THUMB_H 108
+#define REC_THUMB_Q 70
+#define REC_THUMB_DIR "vigil-thumbs"
+#define REC_THUMB_KEEP_BYTES (16u << 20)
+#define REC_THUMB_WITHIN_S 4            /* a keyframe looked for this long after the moment */
+
+/* Store camera `cam1`'s (1-based) picture at `t` around `box` (0..255:
+ * x, y, w, h; NULL the whole picture): 0 with *jpeg (malloc'd) and *len;
+ * -1 with `err` (no recording disk, nothing recorded then, no decoder).
+ * Any thread; blocks while it is made (tens of ms, seconds at worst). */
+int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err, size_t cap);
+
+#endif /* REC_THUMB_INC_H */

@@ -1558,6 +1558,36 @@ static void test_send_keys(void)
     }
     CHECK(frags == nkey && one && keyok && !holes,
           "keys: a fragment of one keyframe each (%d of %d), each lasting until the next (%d holes)", frags, nkey, holes);
+    /* A still of a moment (rec_q_keyframe, the Day summary's pictures):
+     * the first keyframe at or after it, with its parameter sets in
+     * front, start codes for the stored lengths; the one holding it when
+     * none comes within the window. */
+    {
+        uint8_t *au = NULL;
+        size_t alen = 0;
+        vg_codec_t codec = VG_CODEC_H265;
+        vg_stream_info_t si;
+        uint64_t key_us = 0;
+        int kr = rec_q_keyframe(&p, 1, 0, T0 + 500000, 4000000, &au, &alen, &codec, &si, &key_us);
+        int sps = 0, idr = 0;
+        for (size_t i = 0; kr == 0 && i + 4 < alen; ++i)
+            if (!memcmp(au + i, "\0\0\0\1", 4)) {
+                int t = au[i + 4] & 31;
+                sps += t == 7;
+                idr += t == 5;
+            }
+        CHECK(kr == 0 && codec == VG_CODEC_H264 && si.width > 0 && key_us == T0 + 2000000 && sps == 1 && idr >= 1,
+              "a still: the keyframe 2 s on, Annex-B with its SPS (%d: %llu, %d %d)", kr,
+              (unsigned long long)(key_us - T0), sps, idr);
+        free(au);
+        kr = rec_q_keyframe(&p, 1, 0, T0 + 2500000, 500000, &au, &alen, &codec, &si, &key_us);
+        CHECK(kr == 0 && key_us == T0 + 2000000, "none within the window: the keyframe of the moment's GOP (%llu)",
+              (unsigned long long)(key_us - T0));
+        free(au);
+        kr = rec_q_keyframe(&p, 1, 0, T0 + 3600000000ull, 4000000, &au, &alen, &codec, &si, &key_us);
+        CHECK(kr < 0 && !au, "nothing recorded then: none");
+        CHECK(rec_q_keyframe(&p, 2, 0, T0 + 500000, 4000000, &au, &alen, &codec, &si, &key_us) < 0, "another camera: none");
+    }
     free(m.b);
     if (pr == 0) rec_plan_free(&pl);
     rec_pool_unmount(&p);

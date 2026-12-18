@@ -86,6 +86,12 @@ comments; options override the file.
   the store's boxes' log (`index/boxes.log`, Event search's area) and
   counted into `activity.c`'s per-hour grids (`vigil-activity`, the
   Heatmap; `docs/recording.md`, "Detection boxes and activity grids").
+- `src/core/loiter.c` — loitering (Recorder events, Loitering): the
+  recorder's looks' people and vehicles (else the camera's own boxes)
+  tracked, a stay in an area past a time the camera's `loitering` event
+  (`docs/detection.md`, "Loitering"). `day_sum.c`: a camera's day as
+  tiles, repeats folded by kind, place and time (AI > Day summary); their
+  pictures of recordings made and cached by `src/app/rec_thumb.c`.
 - `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
   read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part

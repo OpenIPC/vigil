@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hal_detect_none.c — hal_detect.h on a platform without a neural-network
  * engine: it detects nothing, and Recorder events says so. */
+#include <stdio.h>
 #include <string.h>
 
 #include "hal_detect.h"
@@ -52,5 +53,19 @@ void hal_det_stats(hal_det_stats_t *out)
 int hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4])
 {
     (void)ch, (void)obj, (void)which, (void)pic, (void)box;
+    return -1;
+}
+
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    (void)ch, (void)obj, (void)out;
+    snprintf(why, cap, "no face embedding model");
+    return -1;
+}
+
+int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    (void)jpeg, (void)len, (void)out;
+    snprintf(why, cap, "no face embedding model");
     return -1;
 }

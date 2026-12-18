@@ -11,22 +11,22 @@
 
 const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
-    "other", "animal", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
+    "other", "animal", "loitering", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
     "login_lockout", "plate", "raid_degraded", "nas_lost", "disk_warning", "rec_human", "rec_vehicle", "rec_animal",
-    "rec_plate", "rec_face", NULL,
+    "rec_plate", "rec_face", "rec_loiter", NULL,
 };
 
 const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
-    "Other alarm", "Animal", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
+    "Other alarm", "Animal", "Loitering", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
     "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate", "RAID degraded",
     "Network storage lost", "Disk health warning", "Person (recorder)", "Vehicle (recorder)", "Animal (recorder)",
-    "Plate read (recorder)", "Face (recorder)",
+    "Plate read (recorder)", "Face (recorder)", "Loitering (recorder)",
 };
 
 _Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&
                    (1u << ALARM_SRC_OTHER) == CH_EV_OTHER && (1u << ALARM_SRC_LINE) == CH_EV_LINE &&
-                   (1u << ALARM_SRC_ANIMAL) == CH_EV_ANIMAL,
+                   (1u << ALARM_SRC_ANIMAL) == CH_EV_ANIMAL && (1u << ALARM_SRC_LOITER) == CH_EV_LOITER,
                "the camera events come first, by their bit");
 
 const char *alarm_src_name(int src) { return src >= 0 && src < ALARM_SRC_N ? alarm_src_keys[src] : NULL; }
@@ -42,7 +42,7 @@ int alarm_src_bit(const char *name)
 int alarm_src_per_camera(int src)
 {
     return (src >= 0 && src < CH_EV_TYPES) || src == ALARM_SRC_CAMERA_OFFLINE || src == ALARM_SRC_PLATE ||
-           (src >= ALARM_SRC_REC_HUMAN && src <= ALARM_SRC_REC_FACE);
+           (src >= ALARM_SRC_REC_HUMAN && src <= ALARM_SRC_REC_LOITER);
 }
 
 const char *alarm_act_name(int bit)

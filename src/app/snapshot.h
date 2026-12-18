@@ -68,6 +68,16 @@ int snapshot_take_sized(int ch, snapshot_src_t src, const snapshot_size_t *sz, u
 int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size_t ncap, char *used, size_t ucap,
                   int *status, char *err, size_t cap);
 
+/* Keyframe `key` (Annex-B, its parameter sets in front: a recording's,
+ * rec_q_keyframe) decoded on the side (hal_dec_still, one at a time with
+ * the main stream's snapshots), the part (cx, cy, cw, ch: fractions of
+ * the picture) scaled down to w x h at most (never up) and encoded.
+ * 0 with *jpeg (malloc'd), or -1 with `err`. Any thread; blocks while it
+ * decodes (a few tens of ms, up to 2 s). */
+int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
+                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
+                      size_t cap);
+
 /* The worker (event pictures, the screen's requests) and the event
  * subscription. 0, or -1. */
 /* recdet_on_face's: face `obj` of `r`, found on channel `ch`, its frame

@@ -133,6 +133,7 @@ static const struct {
     { "rec_animal", CH_EV_ANIMAL },
     { "rec_face", CH_EV_FACE },     /* a second stage on the people found: looks for them too */
     { "rec_plate", RECDET_KIND_PLATE }, /* its vehicles' plates: their main stream decoded */
+    { "rec_loiter", CH_EV_LOITER }, /* people and vehicles tracked, not reported (loiter.h) */
 };
 #define N_KINDS (int)(sizeof k_kinds / sizeof k_kinds[0])
 #define N_FIRST 3                   /* the kinds there were before faces: what "as it did" means */

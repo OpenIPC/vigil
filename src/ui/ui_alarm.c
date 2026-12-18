@@ -195,6 +195,8 @@ static int rules_save(const rule_t *r, int n, unsigned gen)
 /* The cameras' event sources (cameras[].events), by channel: the mode's
  * index. (Whether their events take pictures is the Snapshot week's:
  * Storage > Schedule.) */
+/* cameras[].loiter_kinds, as Loitering's Who lists them. */
+static const char *const k_loit_who[] = { "both", "people", "vehicles" };
 static const char *const k_ev_modes[] = { "auto", "netip", "onvif", "off", "majestic" };
 #define EV_MODE 0x0f
 
@@ -319,6 +321,60 @@ static int ign_load(int *out, int max)
         ui_model()->get_value(sec, k, f, v, sizeof v);
         out[k] = ign_of(v);
     }
+    return n < max ? n : max;
+}
+
+/* cameras[].loiter_area as 4 bytes (x, y, w, h of 255; 0 the whole
+ * picture), and back. */
+static int area_pack(const char *s)
+{
+    float x, y, w, h;
+    if (!s || sscanf(s, "%f,%f,%f,%f", &x, &y, &w, &h) != 4 || !(w > 0) || !(h > 0)) return 0;
+    int q[4] = { (int)(x * 255 + 0.5f), (int)(y * 255 + 0.5f), (int)(w * 255 + 0.5f), (int)(h * 255 + 0.5f) };
+    for (int i = 0; i < 4; ++i) q[i] = q[i] < 0 ? 0 : q[i] > 255 ? 255 : q[i];
+    if (!q[2]) q[2] = 1;
+    if (!q[3]) q[3] = 1;
+    return (int)((unsigned)q[0] << 24 | (unsigned)q[1] << 16 | (unsigned)q[2] << 8 | (unsigned)q[3]);
+}
+
+static void area_unpack(int v, float *x, float *y, float *w, float *h)
+{
+    unsigned u = (unsigned)v;
+    *x = (u >> 24) / 255.0f;
+    *y = (u >> 16 & 255) / 255.0f;
+    *w = (u >> 8 & 255) / 255.0f;
+    *h = (u & 255) / 255.0f;
+}
+
+static void area_text(int v, char *out, size_t cap)
+{
+    if (!v) {
+        snprintf(out, cap, "%s", "");
+        return;
+    }
+    float x, y, w, h;
+    area_unpack(v, &x, &y, &w, &h);
+    if (x + w > 1) w = 1 - x;
+    if (y + h > 1) h = 1 - y;
+    snprintf(out, cap, "%.3f,%.3f,%.3f,%.3f", x, y, w, h);
+}
+
+static void int_text(int v, char *out, size_t cap) { snprintf(out, cap, "%d", v); }
+
+static int loit_load(int *secs, int *who, int *area, int max)
+{
+    int sec = section("cameras"), fs = sec >= 0 ? field_of(sec, "loiter_s") : -1;
+    int fa = sec >= 0 ? field_of(sec, "loiter_area") : -1;
+    if (fs < 0 || fa < 0) return 0;
+    int n = ui_model()->item_count(sec);
+    char v[VAL_MAX];
+    for (int k = 0; k < n && k < max; ++k) {
+        ui_model()->get_value(sec, k, fs, v, sizeof v);
+        secs[k] = atoi(v) > 0 ? atoi(v) : 30;          /* 0: a camera from before the setting, 30 s (loiter.h) */
+        ui_model()->get_value(sec, k, fa, v, sizeof v);
+        area[k] = area_pack(v);
+    }
+    cam_field_load("loiter_kinds", k_loit_who, 3, who, max);
     return n < max ? n : max;
 }
 
@@ -689,7 +745,7 @@ static void live_close(void *st)
  * Camera events and Recorder events the rows are the camera's picked at
  * the top (every channel), and Copy to... gives them to others. */
 enum { PG_CAM, PG_SYS, PG_REC };
-enum { ED_NONE, ED_SCHED, ED_ACTS };
+enum { ED_NONE, ED_SCHED, ED_ACTS, ED_LOITER };
 
 typedef struct {
     ui_set_t  *s;
@@ -714,6 +770,12 @@ typedef struct {
     /* per camera the classes its kinds leave out (cameras[].rec_ignore), a
      * bit per class of the model's table (AL()->class_names) */
     int        ign[CAMS], ign_stored[CAMS];
+    /* per camera, Loitering's (cameras[].loiter_s, loiter_kinds,
+     * loiter_area: its box packed as 4 bytes x, y, w, h of 255, 0 the
+     * whole picture) */
+    int        loit_s[CAMS], loit_s_st[CAMS], loit_who[CAMS], loit_who_st[CAMS], loit_area[CAMS], loit_area_st[CAMS];
+    int        loit_from[3];            /* the camera's three when the editor opened: Cancel's */
+    lv_obj_t  *num_loit, *dd_loit_who, *loit_area_lbl;
     lv_timer_t *tick;
     void      *models;                  /* the Plate models section (ui_set_models.c) */
     /* the editor */
@@ -737,11 +799,13 @@ static const char *const k_cam_sources[] = { "motion", "human", "face", "vehicle
                                              "video_loss", "tamper", "alarm_input", "other", "animal", "plate" };
 /* What the recorder finds itself; the first REC_CLASSED are made of the
  * network's classes. */
-static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate" };
+static const char *const k_rec_sources[] = { "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate",
+                                             "rec_loiter" };
 #define REC_CLASSED 3                  /* person, vehicle, animal */
 #define REC_FACE    3                  /* k_rec_sources' face */
 #define REC_PLATE   4
-#define REC_ALL     5
+#define REC_LOITER  5
+#define REC_ALL     6
 static const char *const k_rec_rates[] = { "off", "low", "normal", "high", "motion" };
 static const char *const k_rec_sens[] = { "low", "normal", "high" };
 /* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
@@ -842,6 +906,10 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
             snprintf(why, cap, "%s", p->why_face[0] ? p->why_face : "No face model on this recorder");
             return 0;
         }
+        if (!strcmp(src, "rec_loiter") && !(p->kinds & (UI_DET_PERSON | UI_DET_VEHICLE))) {
+            snprintf(why, cap, "No person or vehicle model on this recorder");
+            return 0;
+        }
         if (!strcmp(src, "rec_plate") && !(p->kinds & UI_DET_PLATE)) {
             snprintf(why, cap, "%s", p->why_plate[0] ? p->why_plate : "No plate model: see Plate models below");
             return 0;
@@ -935,6 +1003,7 @@ static int preset_of(const rule_t *r)
 }
 
 static void rules_list(rules_t *p);
+static int  loit_changed(const rules_t *p);
 static void editor_open(rules_t *p, const char *src, int kind);
 static void footer_build(rules_t *p);
 
@@ -973,6 +1042,23 @@ static void classes_label(const rules_t *p, int t, char *lbl, size_t cap)
         q += 2;
     }
     snprintf(lbl + strlen(lbl), cap - strlen(lbl), ": %s", on);
+}
+
+/* Loitering's for camera ch: "30 s, people, an area". */
+static void loit_text(const rules_t *p, int ch, char *out, size_t cap)
+{
+    int s = p->loit_s[ch] ? p->loit_s[ch] : 30;
+    char t[16];
+    if (s % 60 == 0) snprintf(t, sizeof t, "%d min", s / 60);
+    else snprintf(t, sizeof t, "%d s", s);
+    snprintf(out, cap, "%s, %s%s", t, p->loit_who[ch] == 1 ? "people" : p->loit_who[ch] == 2 ? "vehicles" : "anyone",
+             p->loit_area[ch] ? ", an area" : "");
+}
+
+static void loit_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    editor_open(p, lv_obj_get_user_data(lv_event_get_current_target(e)), ED_LOITER);
 }
 
 static void sched_cb(lv_event_t *e)
@@ -1071,10 +1157,19 @@ static void rules_list(rules_t *p)
         char st[48], acts[160];
         sched_text(r, st, sizeof st);
         actions_text(r, p->mode != PG_SYS, acts, sizeof acts);
-        lv_obj_t *b = field_btn(p, row, "Schedule", st, 230);
+        int loit = p->mode == PG_REC && k == REC_LOITER && p->cam >= 0 && p->cam < CAMS;
+        if (loit) {
+            /* how long, who, where: its own editor */
+            char lt[64];
+            loit_text(p, p->cam, lt, sizeof lt);
+            lv_obj_t *b = field_btn(p, row, "Stay", lt, 230);
+            lv_obj_set_user_data(b, (void *)srcs[k]);
+            lv_obj_add_event_cb(b, loit_cb, LV_EVENT_CLICKED, p);
+        }
+        lv_obj_t *b = field_btn(p, row, "Schedule", st, loit ? 170 : 230);
         lv_obj_set_user_data(b, (void *)srcs[k]);
         lv_obj_add_event_cb(b, sched_cb, LV_EVENT_CLICKED, p);
-        b = field_btn(p, row, "Actions", acts, 400);
+        b = field_btn(p, row, "Actions", acts, loit ? 230 : 400);
         lv_obj_set_user_data(b, (void *)srcs[k]);
         lv_obj_add_event_cb(b, acts_cb, LV_EVENT_CLICKED, p);
     }
@@ -1448,6 +1543,11 @@ static void str_set(char *dst, size_t cap, const char *v)
 /* What the actions editor's widgets say, into the rule. */
 static void editor_read(rules_t *p)
 {
+    if (p->edit >= 0 && p->edit_kind == ED_LOITER && p->cam >= 0 && p->cam < CAMS) {
+        p->loit_s[p->cam] = ui_set_number_get(p->num_loit);
+        p->loit_who[p->cam] = (int)lv_dropdown_get_selected(p->dd_loit_who);
+        return;
+    }
     if (p->edit < 0 || p->edit_kind != ED_ACTS) return;
     rule_t *r = &p->r[p->edit];
     r->latch = sw_on(p->sw_latch);
@@ -1478,6 +1578,7 @@ static void editor_shut(rules_t *p)
     p->edit_kind = ED_NONE;
     p->week = NULL;
     p->sw_popup = p->sw_rec = p->sw_snap = p->dd_hook = p->brushes = NULL;
+    p->num_loit = p->dd_loit_who = p->loit_area_lbl = NULL;
     lv_obj_clean(p->editor);
     lv_obj_add_flag(p->editor, LV_OBJ_FLAG_HIDDEN);
     if (p->top) lv_obj_remove_flag(p->top, LV_OBJ_FLAG_HIDDEN);
@@ -1507,7 +1608,14 @@ static void editor_cancel(rules_t *p)
     if (p->edit < 0) return;
     if (p->edit_created) rule_drop(p, p->edit);
     else p->r[p->edit] = p->edit_from;
-    if (p->cam >= 0 && p->cam < CAMS) p->ign[p->cam] = p->ign_from;
+    if (p->cam >= 0 && p->cam < CAMS) {
+        p->ign[p->cam] = p->ign_from;
+        if (p->edit_kind == ED_LOITER) {
+            p->loit_s[p->cam] = p->loit_from[0];
+            p->loit_who[p->cam] = p->loit_from[1];
+            p->loit_area[p->cam] = p->loit_from[2];
+        }
+    }
     editor_shut(p);
 }
 
@@ -1736,6 +1844,82 @@ static void sched_editor(rules_t *p, rule_t *r)
                 UI_C(TEXT2));
 }
 
+/* ---- Loitering's editor: how long, who, where ---- */
+
+static void loit_area_show(rules_t *p)
+{
+    if (!p->loit_area_lbl || p->cam < 0 || p->cam >= CAMS) return;
+    int v = p->loit_area[p->cam];
+    if (!v) {
+        lv_label_set_text(p->loit_area_lbl, "The whole picture");
+        return;
+    }
+    float x, y, w, h;
+    area_unpack(v, &x, &y, &w, &h);
+    lv_label_set_text_fmt(p->loit_area_lbl, "A box: %d %% across from %d %%, %d %% down from %d %%", (int)(w * 100 + 0.5f),
+                          (int)(x * 100 + 0.5f), (int)(h * 100 + 0.5f), (int)(y * 100 + 0.5f));
+}
+
+static void loit_area_done(void *user, const ui_ai_area_t *a)
+{
+    rules_t *p = user;
+    if (p->edit < 0 || p->edit_kind != ED_LOITER || p->cam < 0 || p->cam >= CAMS) return;
+    char t[64];
+    snprintf(t, sizeof t, "%.3f,%.3f,%.3f,%.3f", a->x, a->y, a->w, a->h);
+    p->loit_area[p->cam] = area_pack(t);
+    loit_area_show(p);
+}
+
+static void loit_draw_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    if (p->cam < 0 || p->cam >= CAMS) return;
+    ui_ai_area_t a, *init = NULL;
+    if (p->loit_area[p->cam]) {
+        area_unpack(p->loit_area[p->cam], &a.x, &a.y, &a.w, &a.h);
+        init = &a;
+    }
+    char cam[48], title[96];
+    ui_chan_ref(p->cam, cam, sizeof cam);
+    snprintf(title, sizeof title, "Where loitering counts on %s", cam);
+    ui_ai_area_pick(p->cam, init, title,
+                    "Drag across the picture: a person counts by where their feet are, a vehicle by its middle.",
+                    loit_area_done, p);
+}
+
+static void loit_whole_cb(lv_event_t *e)
+{
+    rules_t *p = lv_event_get_user_data(e);
+    if (p->cam < 0 || p->cam >= CAMS) return;
+    p->loit_area[p->cam] = 0;
+    loit_area_show(p);
+}
+
+static void loit_editor(rules_t *p)
+{
+    ui_set_t *s = p->s;
+    int ch = p->cam >= 0 && p->cam < CAMS ? p->cam : 0;
+    lv_obj_t *sec = ui_set_section(p->editor, NULL);
+    p->num_loit = ui_set_number(s, ui_set_row(sec, "Staying at least (s)",
+                                              "How long a person or vehicle stays in the area before it is loitering: "
+                                              "5 s to an hour."),
+                                p->loit_s[ch] ? p->loit_s[ch] : 30, 5, 3600);
+    lv_obj_t *wb = ui_set_row(sec, "Who", "What is watched: people, vehicles, or both.");
+    p->dd_loit_who = ui_set_dropdown(s, wb, "People and vehicles\nPeople\nVehicles", p->loit_who[ch], 240);
+    lv_obj_t *ab = ui_set_row(sec, "Area", "Where in the picture it counts.");
+    p->loit_area_lbl = ui_label(ab, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *b = ui_set_button(s, ab, LV_SYMBOL_EDIT, "Draw on the picture");
+    lv_obj_add_event_cb(b, loit_draw_cb, LV_EVENT_CLICKED, p);
+    b = ui_set_button(s, ab, LV_SYMBOL_CLOSE, "Whole picture");
+    lv_obj_add_event_cb(b, loit_whole_cb, LV_EVENT_CLICKED, p);
+    loit_area_show(p);
+    ui_set_note(sec, "The recorder follows each person and vehicle it finds from one look to the next; one that stays "
+                     "in the area this long is loitering: the camera's Loitering event, for as long as it stays, with "
+                     "this row's actions in its schedule. It is recorded, found in Event search and counted in "
+                     "Activity.",
+                UI_C(TEXT2));
+}
+
 static void editor_open(rules_t *p, const char *src, int kind)
 {
     if (p->edit >= 0) editor_close(p);
@@ -1752,6 +1936,11 @@ static void editor_open(rules_t *p, const char *src, int kind)
     p->edit_kind = kind;
     p->edit_created = created;
     p->ign_from = p->cam >= 0 && p->cam < CAMS ? p->ign[p->cam] : 0;
+    if (p->cam >= 0 && p->cam < CAMS) {
+        p->loit_from[0] = p->loit_s[p->cam];
+        p->loit_from[1] = p->loit_who[p->cam];
+        p->loit_from[2] = p->loit_area[p->cam];
+    }
     rule_t *r = &p->r[i];
     if (p->top) lv_obj_add_flag(p->top, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(p->list_sec, LV_OBJ_FLAG_HIDDEN);
@@ -1764,9 +1953,10 @@ static void editor_open(rules_t *p, const char *src, int kind)
     if (paren) *paren = 0;
     if (p->cam >= 0) ui_chan_ref(p->cam, who, sizeof who);
     snprintf(title, sizeof title, "%s \xc2\xb7 %s " "\xe2\x80\x94" " %s", lbl, p->cam >= 0 ? who : "the recorder",
-             kind == ED_SCHED ? "schedule" : "actions");
+             kind == ED_SCHED ? "schedule" : kind == ED_LOITER ? "how long, who, where" : "actions");
     ui_label(p->editor, title, VG_FONT_LG_LV, UI_C(TEXT));
     if (kind == ED_SCHED) sched_editor(p, r);
+    else if (kind == ED_LOITER) loit_editor(p);
     else acts_editor(p, r, src);
 
     lv_obj_t *row = ui_set_hbox(p->editor);
@@ -1777,7 +1967,7 @@ static void editor_open(rules_t *p, const char *src, int kind)
     lv_obj_add_event_cb(ok, ok_cb, LV_EVENT_CLICKED, p);
     ui_set_note(p->editor, "OK keeps the changes on this page; Save writes them.", UI_C(TEXT2));
     lv_obj_scroll_to_y(lv_obj_get_parent(p->editor), 0, LV_ANIM_OFF);
-    lv_group_focus_obj(kind == ED_SCHED ? p->preset_btn[0] : p->sw_latch);
+    lv_group_focus_obj(kind == ED_SCHED ? p->preset_btn[0] : kind == ED_LOITER ? p->num_loit : p->sw_latch);
 }
 
 static void rules_reload(rules_t *p)
@@ -1799,6 +1989,10 @@ static void rules_reload(rules_t *p)
     memcpy(p->sens_stored, p->sens, sizeof p->sens);
     ign_load(p->ign, CAMS);
     memcpy(p->ign_stored, p->ign, sizeof p->ign);
+    loit_load(p->loit_s, p->loit_who, p->loit_area, CAMS);
+    memcpy(p->loit_s_st, p->loit_s, sizeof p->loit_s);
+    memcpy(p->loit_who_st, p->loit_who, sizeof p->loit_who);
+    memcpy(p->loit_area_st, p->loit_area, sizeof p->loit_area);
 }
 
 /* Recorder events: the engine's bar, and what the camera picked gets now. */
@@ -2006,7 +2200,14 @@ static int rules_dirty(void *st)
     editor_read(p);
     return p->n != p->n_stored || memcmp(p->r, p->stored, sizeof p->r[0] * (size_t)p->n) ||
            memcmp(p->rate, p->rate_stored, sizeof p->rate) ||
-           memcmp(p->sens, p->sens_stored, sizeof p->sens) || memcmp(p->ign, p->ign_stored, sizeof p->ign);
+           memcmp(p->sens, p->sens_stored, sizeof p->sens) || memcmp(p->ign, p->ign_stored, sizeof p->ign) ||
+           loit_changed(p);
+}
+
+static int loit_changed(const rules_t *p)
+{
+    return memcmp(p->loit_s, p->loit_s_st, sizeof p->loit_s) || memcmp(p->loit_who, p->loit_who_st, sizeof p->loit_who) ||
+           memcmp(p->loit_area, p->loit_area_st, sizeof p->loit_area);
 }
 
 static int rules_save_cb(void *st)
@@ -2025,6 +2226,7 @@ static int rules_save_cb(void *st)
             (p->rate[ch] != p->rate_stored[ch] && !follow))
             rec_changed = 1;
     }
+    if (loit_changed(p)) rec_changed = 1;
     if (rules_changed && !may_change()) return -1;
     if (rec_changed && !ui_allowed(UI_PERM_CAMERAS)) {
         ui_toast(UI_TOAST_WARN, "Changing how the recorder looks at a camera needs the cameras permission");
@@ -2036,6 +2238,12 @@ static int rules_save_cb(void *st)
                              { "rec_sensitivity", k_rec_sens, p->sens, p->sens_stored, NULL },
                              { "rec_ignore", NULL, p->ign, p->ign_stored, ign_text } };
         if (cam_fields_save(f, 3, p->n_rate) < 0) return -1;
+        if (loit_changed(p)) {
+            cam_field_t g[3] = { { "loiter_s", NULL, p->loit_s, p->loit_s_st, int_text },
+                                 { "loiter_kinds", k_loit_who, p->loit_who, p->loit_who_st, NULL },
+                                 { "loiter_area", NULL, p->loit_area, p->loit_area_st, area_text } };
+            if (cam_fields_save(g, 3, p->n_rate) < 0) return -1;
+        }
     }
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
     rules_reload(p);
@@ -2060,6 +2268,9 @@ static void rules_cancel(void *st)
     memset(p->rate_kept, 0, sizeof p->rate_kept);
     memcpy(p->sens, p->sens_stored, sizeof p->sens);
     memcpy(p->ign, p->ign_stored, sizeof p->ign);
+    memcpy(p->loit_s, p->loit_s_st, sizeof p->loit_s);
+    memcpy(p->loit_who, p->loit_who_st, sizeof p->loit_who);
+    memcpy(p->loit_area, p->loit_area_st, sizeof p->loit_area);
     rules_list(p);
     footer_build(p);
 }

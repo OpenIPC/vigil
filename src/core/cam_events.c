@@ -49,7 +49,7 @@ static int             g_ticker_up;
 
 static const char *const g_ev_names[CH_EV_TYPES] = { "motion", "human", "face", "vehicle", "line_crossing",
                                                      "intrusion", "video_loss", "tamper", "alarm_input", "other",
-                                                     "animal" };
+                                                     "animal", "loitering" };
 
 const char *ch_event_name(int bit)
 {
