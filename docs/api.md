@@ -2186,7 +2186,9 @@ On an NVR with `nvr`, `max_res` (`"2mp"`, `"4mp"`, `"8mp"`, `"12mp"`,
 the row (absent: kept); the answer's `mode` has them and `decoders_mb`,
 `analytics_mb` the split. A display other than `live` needs a size; the
 row must fit its decoders ("the decoders need 337 MB of video memory, the
-recorder has 300 MB"). A reboot lays the memory out again.
+recorder has 300 MB"). A reboot lays the memory out again. A board without
+`nvr` (nothing traded: HiSilicon, Rockchip, a DVR) refuses a size or a
+display other than `live`; a DVR row drops a trade saved before.
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more
 than the encoder takes", "at most 4 channels", ...); `409` while a firmware
