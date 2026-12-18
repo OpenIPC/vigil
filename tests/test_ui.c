@@ -8258,7 +8258,11 @@ static void test_camera_event_icons(void)
     }
     CHECK(ev && rec && ea.x2 < ra.x1, "the event icons left of REC (%d < %d)", ev && rec ? (int)ea.x2 : -1,
           ev && rec ? (int)ra.x1 : -1);
-    while (!alarm_frame_shown(first_tile())) run(50);
+    /* The frame blinks 3 of 4 ticks of 250 ms and shot() lets 400 ms
+     * pass first: taken from the start of an "on" run (off, then on), it
+     * is still on when drawn, whatever the phase the test got to here in. */
+    while (alarm_frame_shown(first_tile())) run(5);
+    while (!alarm_frame_shown(first_tile())) run(5);
     shot("live_events");
     /* The camera's stop: icons and frame gone. */
     g_ev0 = 0;
