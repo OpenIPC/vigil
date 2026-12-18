@@ -464,6 +464,10 @@ static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb)
  * fewer ("pool 0 counts 30 too small for 3 references", start -10 at 3
  * references with three pictures on an NT98332), and the tile stayed
  * black. */
+/* The decoders' pools get an eighth more than the mode's decoders take
+ * (nvr_layout): a camera's sub-stream may be larger than D1, as costed. */
+#define DEC_SPARE_8THS 1
+
 static unsigned dec_pics(unsigned refs) { return refs + 1 > 3 ? refs + 1 : 3; }
 
 /* What one decoder of a w x h picture takes of each pool, measured on an
@@ -541,10 +545,18 @@ static void mem_init(void)
     b->key = g_mem_key;
     b->n_dec = b->n_det_chan = b->n_key = n;
     b->main_decoders = 2;
+    b->dec_spare_8ths = DEC_SPARE_8THS;
     b->max_w = mw;
     b->max_h = mh;
     nvt_det_budget(b);
     g_mem_ok = 1;
+    /* a line each: syslog cuts a long one */
+    fprintf(stderr, "novatek: the Mode's figures: %u KiB of video memory, base %u, planes %u + %u, zero channel %u\n",
+            b->video_kb, b->base_kb, b->plane_kb, b->gui_kb, b->zero_kb);
+    for (int i = 0; i < n; ++i)
+        fprintf(stderr, "novatek: the Mode's figures at %ux%u: a decoder %u KiB, a channel analysed %u, the plates' "
+                        "keyframe decoder %u\n", g_mem_dec[i].w, g_mem_dec[i].h, g_mem_dec[i].kb, g_mem_det[i].kb,
+                g_mem_key[i].kb);
 }
 
 const hal_mem_budget_t *hal_mem_budget(void)
@@ -573,9 +585,9 @@ static void nvr_layout(void)
     for (int i = 0; i < N_POOLS && i < (int)(sizeof g_nvr_kb / sizeof g_nvr_kb[0]); ++i) {
         HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
         uint64_t kb = k_pools[i].kb;
-        if (t == HD_COMMON_MEM_DISP_DEC_OUT_POOL) kb = (out + out / 8 + 1023) >> 10;
-        else if (t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL) kb = (ratio + ratio / 8 + 1023) >> 10;
-        else if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL) kb = (bs + bs / 8 + 1023) >> 10;
+        if (t == HD_COMMON_MEM_DISP_DEC_OUT_POOL) kb = (out + out / 8 * DEC_SPARE_8THS + 1023) >> 10;
+        else if (t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL) kb = (ratio + ratio / 8 * DEC_SPARE_8THS + 1023) >> 10;
+        else if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL) kb = (bs + bs / 8 * DEC_SPARE_8THS + 1023) >> 10;
         else if (t == HD_COMMON_MEM_DEC_TILE_POOL) kb = live ? kb : 0;
         /* the menus over black: the plane's one frame (1080p 4:2:0) */
         else if (t == HD_COMMON_MEM_DISP0_IN_POOL) kb = live ? kb : shown ? (ALIGN_CEIL(1920 * 1088 * 3 / 2, 4096) >> 10) : 0;

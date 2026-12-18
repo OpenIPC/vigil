@@ -110,6 +110,9 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
         /* every tile at once (a split of them all) shows its sub-stream */
         o->grid_kb = (unsigned)channels * nvr_mem_at(b->dec, b->n_dec, HAL_SUB_W, HAL_SUB_H);
         o->main_kb = (unsigned)(b->main_decoders > 0 ? b->main_decoders : 0) * nvr_mem_at(b->dec, b->n_dec, mw, mh);
+        /* the room the platform lays out beside them */
+        o->grid_kb += o->grid_kb / 8 * b->dec_spare_8ths;
+        o->main_kb += o->main_kb / 8 * b->dec_spare_8ths;
     }
     uint64_t used = (uint64_t)o->base_kb + o->display_kb + o->grid_kb + o->main_kb;
     o->fits = used <= b->video_kb;

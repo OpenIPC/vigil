@@ -186,6 +186,9 @@ typedef struct {
     /* Main streams decoded at once beside the grid, at the mode's largest
      * size: a full-screen tile and a playback. */
     int      main_decoders;
+    /* Eighths more than the decoders take that the platform lays out for
+     * them (sub-streams larger than costed): counted as theirs. */
+    unsigned dec_spare_8ths;
     unsigned max_w, max_h;              /* the decoder's largest picture */
     /* The analytics' memory beside their networks: detection's (its scaled
      * picture, the motion map), the plates' (a vehicle's picture), the face
