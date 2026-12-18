@@ -112,6 +112,24 @@
  * copy makes it opaque; on a UI plane over the video that is a see-through
  * picture. That one stays C (the others measured within 3 levels of it). */
 #define LV_DRAW_SW_RGB888_BLEND_NORMAL_TO_ARGB8888(...) LV_RESULT_INVALID
+/* Its blends into XRGB8888 (the HiSilicon and SigmaStar UI planes) mix a
+ * pixel the mask or the picture's alpha gives no weight, and round 255 to
+ * 254: the whole box of a glyph, an icon or a disc drawn over a tile came
+ * out 254,0,254 next to the colour key, a magenta square on the monitor
+ * and in the zero channel (tests/test_lv_blend.c). Those go to C, which
+ * leaves such a pixel alone; the fills, the copies and the blends with an
+ * opacity alone (never under LV_OPA_MIN here) have no such pixel and stay
+ * NEON. The blends into ARGB8888 leave it alone already. */
+#define LV_DRAW_SW_COLOR_BLEND_TO_RGB888_WITH_MASK(...)             LV_RESULT_INVALID
+#define LV_DRAW_SW_COLOR_BLEND_TO_RGB888_MIX_MASK_OPA(...)          LV_RESULT_INVALID
+#define LV_DRAW_SW_RGB565_BLEND_NORMAL_TO_RGB888_WITH_MASK(...)     LV_RESULT_INVALID
+#define LV_DRAW_SW_RGB565_BLEND_NORMAL_TO_RGB888_MIX_MASK_OPA(...)  LV_RESULT_INVALID
+#define LV_DRAW_SW_RGB888_BLEND_NORMAL_TO_RGB888_WITH_MASK(...)     LV_RESULT_INVALID
+#define LV_DRAW_SW_RGB888_BLEND_NORMAL_TO_RGB888_MIX_MASK_OPA(...)  LV_RESULT_INVALID
+#define LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB888(...)             LV_RESULT_INVALID
+#define LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB888_WITH_OPA(...)    LV_RESULT_INVALID
+#define LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB888_WITH_MASK(...)   LV_RESULT_INVALID
+#define LV_DRAW_SW_ARGB8888_BLEND_NORMAL_TO_RGB888_MIX_MASK_OPA(...) LV_RESULT_INVALID
 /* AArch64: vigil's own NEON ARGB8888 fills and blends (cmake/lvgl.cmake). */
 #if defined(VG_LV_BLEND_NEON64)
 #define LV_USE_DRAW_SW_ASM              LV_DRAW_SW_ASM_CUSTOM

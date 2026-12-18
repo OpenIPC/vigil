@@ -172,6 +172,14 @@ if(TARGET vigil_api)
   add_test(NAME backup COMMAND test_backup)
 endif()
 
+if(TARGET lvgl)
+  # LVGL's blends as built here (NEON on 32-bit ARM) keep the UI plane's
+  # colour key exact.
+  add_executable(test_lv_blend test_lv_blend.c)
+  target_link_libraries(test_lv_blend PRIVATE lvgl)
+  add_test(NAME lv_blend COMMAND test_lv_blend)
+endif()
+
 if(TARGET vigil_ui)
   # The on-screen UI on an in-memory display, with the real evdev reader,
   # the bridge and the configuration store, and fake channels.
