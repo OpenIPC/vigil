@@ -1507,7 +1507,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
 | `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`: `name`, `rx`, `tx` bytes/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
 | `GET /api/v1/system/zero_stream` | The zero channel's video stream ([Zero channel](#zero-channel)): `state` `off`, `running`, `unsupported`, `failed` or `over budget` (with `why`); running, its `codec`, `width`, `height`, `fps`, `kbps`, the pictures and bytes since it started, `fps_now`, `kbps_now`, `clients`, `rtsp` (`/ch0`). |
-| `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run ([Mode](#mode)). |
+| `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run; an NVR's trade of decoders for analytics ([Mode](#mode)). |
 | `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
 
 A `PUT` is validated as a whole (every error is reported, at most 16 listed,
@@ -1688,7 +1688,7 @@ where `display.ui_format` chooses it (Novatek), 0 where the board has no
 choice and the setting is not offered. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
-does not take, or `cameras[].audio` is `off`.
+does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream.
 
 ### `GET /api/v1/schema`
 
@@ -2142,6 +2142,32 @@ split, `booted_linux_mb` the kernel's `mem=` this boot, `mode` its name,
                 "mode": "4 channels", "message": "Linux 176 MB, video 80 MB, as mode 4 channels needs; set at first start" }
 ```
 
+An NVR whose decoders and analytics share one video memory (Novatek;
+`hal_mem_budget`, [detection.md](detection.md#what-fits-the-modes-trade))
+has `nvr` besides: the trade in force, the picture sizes its decoder takes
+and the displays, and a row per channel count (4, 9, 16, 32, 36, 64 up to
+the board's, its own count last) at the size and display asked for
+(`?max_res=4mp&display=menus`; else those in force, else the largest):
+
+```json
+"nvr": { "max_res": "8mp", "display": "live", "video_mb": 674,
+         "resolutions": [ { "key": "2mp", "name": "2MP", "width": 1920, "height": 1080 }, "..." ],
+         "displays": [ { "key": "live", "name": "Live view" }, { "key": "menus", "name": "Menus only" },
+                       { "key": "none", "name": "None" } ],
+         "kinds": [ { "key": "detection", "name": "Detection" }, "...plates, faces, loitering, face_search" ],
+         "table_max_res": "8mp", "table_display": "live",
+         "rows": [ { "id": "16xip", "channels": 16, "current": true, "channels_in_force": true, "fits": true,
+                     "decoders_mb": 239, "analytics_mb": 434, "analysed": 16, "look_ms": 245,
+                     "kinds": { "detection": { "fits": true, "need_mb": 11 },
+                                "plates": { "fits": false, "need_mb": 42,
+                                            "why": "needs 42 MB of video memory, 38 MB left" }, "..." } } ] }
+```
+
+`fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
+channels detection has room for with every kind that fits counted;
+`look_ms`: each of them looked at every so often with all on. `max_res`
+`""`: none chosen (the platform's own layout, nothing traded).
+
 ### `PUT /api/v1/system/mode`
 
 `{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,
@@ -2154,6 +2180,13 @@ split, `booted_linux_mb` the kernel's `mem=` this boot, `mode` its name,
   "dropped": [ { "camera": 3, "name": "Garage" } ],
   "media_mb": 114, "linux_mb": 142, "rebooting": true }
 ```
+
+On an NVR with `nvr`, `max_res` (`"2mp"`, `"4mp"`, `"8mp"`, `"12mp"`,
+`""` none) and `display` (`"live"`, `"menus"`, `"none"`) are applied with
+the row (absent: kept); the answer's `mode` has them and `decoders_mb`,
+`analytics_mb` the split. A display other than `live` needs a size; the
+row must fit its decoders ("the decoders need 337 MB of video memory, the
+recorder has 300 MB"). A reboot lays the memory out again.
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more
 than the encoder takes", "at most 4 channels", ...); `409` while a firmware
@@ -3150,7 +3183,7 @@ Permission `playback`. `503` with the reason while there is no share
 |---|---|
 | `GET /api/v1/ai/images?from=&to=&camera=&type=&kind=&limit=` | `{"total", "images": [...]}`: the detections kept in the range (at most 400 days), oldest first; `camera` a channel, `type` event kinds (`plate,human`), `kind` `plate`, `human`, `face` or `vehicle`; `limit` 1..5000 (500). |
 | `GET /api/v1/ai/images/<id>` | One: `{"id", "time" (Unix s, ms in the decimals), "camera", "kind", "type" (its event kind), "plate", "plate_color" (`blue`, `yellow`, `white`, `black`, `other`), "confidence" (0..100), "object" (the camera's id of it), "detect" (the camera's word for it: `VehicleDetection`), "box" ({"x", "y", "w", "h"}: the target in the frame, the frame's pixels), "pictures": {"full": {"bytes", "width", "height"}, "target": {...}}}`, each when known. `404` for none. |
-| `GET /api/v1/ai/recorder` | The recorder's own detection ([detection.md](detection.md)), `live`: `{"kinds" (`person`, `vehicle`, `animal`, `plate`, `face`; empty: no engine), "classes": [{"name", "kind"}] (the network's classes and the kind each is reported as: what `cameras[].rec_ignore` names; empty: no engine), "unavailable": {"face", "plate"} (with an engine, the kinds it has the code for and does not offer now, each with why: no face model, none published in nvtnpu-models yet, or the release to copy it from; too little memory set aside for plates, the chosen set not installed, its networks refused), "look_us" (a look's engine time), "face_us" (where there are faces: a look's face stage, on average when it ran), "plate_us" (where there are plates: a vehicle's read, on average), "planned_pct", "planned_min_pct" (the engine the settings ask for at their most; the two are the same since every rate waits for motion), "actual_pct" (used over the last seconds), "room_normal" (more cameras at `normal` that fit), "looks", "behind" (looks owed that could not be had), "gate" (the gate before the looks, [detection.md](detection.md#the-motion-gate): `{"pictures", "skipped"` (every camera's since its gate was made), `"measure"` (the platform's motion measure that ran: `dei`, `cpu`, `""` none), `"measured"` (pictures it measured since start), `"measure_us"` (what one took)`}`), "channels": [{"channel", "kinds" (what it looks for: the kinds switched on for it, `[]` when it does not look), "rate" (its `rec_detect` in force), "looking", "plates" (where the board reads plates: this camera's are read), "plate_keys", "plate_keys_missed", "plate_keys_unused", "plate_key_wait_ms" (a camera read for plates: its main stream's keyframes read for them, waits for one given up, keyframes asked for ahead of a vehicle that never came due, and the wait from asking to the keyframe on average), "want_per_s", "got_per_s", "faces" (looked at for faces: how many it found since start), "why" (not looking: why), "gate" (once it judged a picture: `{"by"` (what decides now: `alarms`, the camera's; `motion`, the platform's measure; `none`), `"alarm"` (the camera reports motion or a detection now), `"pictures"`, `"skipped"`, `"looked": {"ungated", "alarm", "moving", "forced"}` (looks by why), `"active"` (looks that found something new or moved)`}`)}]}`. |
+| `GET /api/v1/ai/recorder` | The recorder's own detection ([detection.md](detection.md)), `live`: `{"kinds" (`person`, `vehicle`, `animal`, `plate`, `face`; empty: no engine), "classes": [{"name", "kind"}] (the network's classes and the kind each is reported as: what `cameras[].rec_ignore` names; empty: no engine), "unavailable": {"face", "plate", "face_search"} (with an engine, the kinds it has the code for and does not offer now, each with why: no face model, none published in nvtnpu-models yet, or the release to copy it from; too little memory set aside for plates, the chosen set not installed, its networks refused; where an NVR's Mode has no room for the kind, the nearest mode that has: "Plates needs mode 16 channels at 4MP (Operation > Mode)"), "memory" (where the platform counts it: `{"total_mb"` (the video memory set aside for the analytics), `"detection"`, `"plates"`, `"faces"`, `"face_search"` (MB each holds now)`}`), "look_us" (a look's engine time), "face_us" (where there are faces: a look's face stage, on average when it ran), "plate_us" (where there are plates: a vehicle's read, on average), "planned_pct", "planned_min_pct" (the engine the settings ask for at their most; the two are the same since every rate waits for motion), "actual_pct" (used over the last seconds), "room_normal" (more cameras at `normal` that fit), "looks", "behind" (looks owed that could not be had), "gate" (the gate before the looks, [detection.md](detection.md#the-motion-gate): `{"pictures", "skipped"` (every camera's since its gate was made), `"measure"` (the platform's motion measure that ran: `dei`, `cpu`, `""` none), `"measured"` (pictures it measured since start), `"measure_us"` (what one took)`}`), "channels": [{"channel", "kinds" (what it looks for: the kinds switched on for it, `[]` when it does not look), "rate" (its `rec_detect` in force), "looking", "plates" (where the board reads plates: this camera's are read), "plate_keys", "plate_keys_missed", "plate_keys_unused", "plate_key_wait_ms" (a camera read for plates: its main stream's keyframes read for them, waits for one given up, keyframes asked for ahead of a vehicle that never came due, and the wait from asking to the keyframe on average), "want_per_s", "got_per_s", "faces" (looked at for faces: how many it found since start), "why" (not looking: why), "gate" (once it judged a picture: `{"by"` (what decides now: `alarms`, the camera's; `motion`, the platform's measure; `none`), `"alarm"` (the camera reports motion or a detection now), `"pictures"`, `"skipped"`, `"looked": {"ungated", "alarm", "moving", "forced"}` (looks by why), `"active"` (looks that found something new or moved)`}`)}]}`. |
 | `GET /api/v1/ai/models` | The models ([detection.md](detection.md#models)), `live`: `{"dirs": [{"kind" (`custom`: models.path, `disk`: a recording disk's vigil-models, one per disk whose pool is mounted, another recorder's too, `firmware`), "path", "exists"}] (looked in, in order), "install_dir" (where downloads go: models.path, else the first disk recorded onto; `null` with "install_error": no recording disk, or "the recording disk is another recorder's, <host> (read-only): take it over, or set a models directory of your own (models.path)"), "install_kind", "free_bytes", "plates" (models.plates), "plates_installed", "engine", "engine_plates" (the engine reads plates now), "plates_why" (an engine that does not read plates: why, as `/ai/recorder`'s `unavailable.plate`), "installed": [{"name", "fixed_names", "countries", "dir", "dir_kind", "complete", "missing", "bytes", "release" (downloaded from; "" by hand), "selected", "removable", "files": [{"name", "size"}]}], "faces": [{"name" (`yunet-160x160`, `sface-112`), "kind" (`face`, `face_embed`), "dir", "dir_kind", "complete", "bytes", "release" (`master`: master's files), "removable", "files"}] (the face networks found), "catalog": {"repo", "checking", "checked" (Unix s; 0 never), "error", "sets": [{"id" (`v3/lpr-world-v2`), "name", "release", "published", "fixed_names", "countries", "bytes", "kind" (`plates`), "unreleased" (from master's files, in no release), "installed" (`no`, `same`, `differs`, `partial`, `installed`), "files": [{"name", "size", "sha256"}]}], "faces": [the face networks offered, as "sets" with "kind" `face` or `face_embed`; "id" `master/yunet-160x160` when from master]}, "download": {"state" (`idle`, `downloading`, `done`, `failed`, `cancelled`), "id", "dir", "file", "file_no", "files", "done", "total" (bytes), "percent", "message", "started", "finished"}}`. |
 | `POST /api/v1/ai/models/check` | Fetch the catalogue from OpenIPC/nvtnpu-models' releases (then master's files, for what no release has) again, `system`; `202` with the document (its `catalog.checking` true until it is there). |
 | `POST /api/v1/ai/models/download` | `{"id": "v3/lpr-world-v2", "use": true}`, `system`: download that set or face network of the catalogue (`use`: a set becomes `models.plates`; it does anyway while none is chosen; a face network is used wherever it is); `202` with the document, `409` with the reason (another under way, not in the catalogue, nowhere to put it, not enough room). Each file's size and sha256 are checked; a download that broke continues where it was when started again. |

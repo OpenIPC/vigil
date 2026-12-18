@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include "face_emb.h"
 #include "models.h"
 #include "nvt_net.h"
 #include "yunet.h"
@@ -80,9 +81,84 @@ unsigned nvt_face_stage_us(void)
 
 unsigned nvt_face_reserve_kb(void) { return FACE_RESERVE_KB; }
 
-unsigned nvt_face_embed_us(void) { return EMBED_US_DEFAULT; }
+/* Face search's network (nvtnpu-models' sface-112: OpenCV's SFace): the
+ * face aligned on YuNet's five landmarks to ArcFace's 112x112 template
+ * (face_emb.h), planar R, G, B less 128 in, 128 int16 out. */
+#define EMB_IN 112
+static struct {
+    int      loaded, failed;        /* failed: refused, none until vigild starts again */
+    nvt_net_t net;
+    int      in, out;
+    unsigned us;                    /* a face's run, moving average */
+} g_e;
 
-unsigned nvt_face_embed_kb(void) { return 0; }
+unsigned nvt_face_embed_us(void)
+{
+    unsigned u = __atomic_load_n(&g_e.us, __ATOMIC_RELAXED);
+    return u ? u : EMBED_US_DEFAULT;
+}
+
+unsigned nvt_face_embed_kb(void)
+{
+    return __atomic_load_n(&g_e.loaded, __ATOMIC_ACQUIRE) ? (g_e.net.size + 1023) / 1024 : 0;
+}
+
+int nvt_face_embed_there(void)
+{
+    if (__atomic_load_n(&g_e.failed, __ATOMIC_RELAXED)) return 0;
+    if (__atomic_load_n(&g_e.loaded, __ATOMIC_ACQUIRE)) return 1;
+    char p[MODELS_PATH + MODELS_FILE];
+    return models_path(MODELS_FACE_EMB, p, sizeof p) == 0;
+}
+
+unsigned nvt_face_embed_need_kb(void)
+{
+    char p[MODELS_PATH + MODELS_FILE];
+    struct stat st;
+    if (models_path(MODELS_FACE_EMB, p, sizeof p) < 0 || stat(p, &st) < 0) return 0;
+    /* its arena (the file's header says; the blobs are less) and the list */
+    FILE *f = fopen(p, "rb");
+    unsigned char h[12] = { 0 };
+    size_t got = f ? fread(h, 1, sizeof h, f) : 0;
+    if (f) fclose(f);
+    uint32_t arena = got == sizeof h ? (uint32_t)h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24 : 0;
+    return arena ? (arena + 4096 + 1023) / 1024 : 0;
+}
+
+static int embed_load(void)
+{
+    if (g_e.loaded) return 0;
+    if (g_e.failed) return -1;
+    char path[MODELS_PATH + MODELS_FILE];
+    if (models_path(MODELS_FACE_EMB, path, sizeof path) < 0) return -1;
+    if (nvt_net_load(path, 64, "vigil-sface", &g_e.net) < 0) {
+        __atomic_store_n(&g_e.failed, 1, __ATOMIC_RELAXED);
+        return -1;
+    }
+    const nvt_net_t *n = &g_e.net;
+    g_e.in = g_e.out = -1;
+    for (int i = 0; i < n->nt; ++i) {
+        if (n->t[i].flags & NVT_T_INPUT) g_e.in = i;
+        else if (g_e.out < 0) g_e.out = i;
+    }
+    const nvt_tensor_t *I = g_e.in >= 0 ? &n->t[g_e.in] : NULL, *O = g_e.out >= 0 ? &n->t[g_e.out] : NULL;
+    if (!I || !O || I->c != 3 || I->w != EMB_IN || I->h != EMB_IN || I->bytes != 1 || !(I->flags & NVT_T_SIGNED) ||
+        (I->flags & NVT_T_YUV) || O->c != FACE_EMB_DIM || O->w != 1 || O->h != 1 || O->bytes != 2 || !(O->scale > 0) ||
+        !isfinite(O->scale)) {
+        fprintf(stderr, "novatek: %s: not the 112x112 SFace this expects\n", path);
+        nvt_net_free(&g_e.net);
+        __atomic_store_n(&g_e.failed, 1, __ATOMIC_RELAXED);
+        return -1;
+    }
+    __atomic_store_n(&g_e.loaded, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "novatek: face search model %s, arena %u bytes (allocation %u) at %#lx\n", path, n->arena, n->size,
+            (unsigned long)n->pa);
+    return 0;
+}
+
+static void embed_probe(void);
+
+
 
 static long long now_us(void);
 static void levels(yunet_level_t lv[3]);
@@ -199,6 +275,7 @@ static int face_load(void)
     __atomic_store_n(&g_f.loaded, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "novatek: face model %s, %u bytes at %#lx\n", path, n->arena, (unsigned long)n->pa);
     probe();
+    if (getenv("VIGIL_EMBED_PROBE") && embed_load() == 0) embed_probe();
     return 0;
 }
 
@@ -370,6 +447,7 @@ static struct {
     int              crop_of[HAL_DET_OBJS];     /* per out->obj: its crop, -1 none */
     float            box[HAL_DET_OBJS][4];      /* the face in its crop's pixels */
     float            fbox[HAL_DET_OBJS][4];     /* ... and in the picture's fractions */
+    float            kp[HAL_DET_OBJS][10];      /* its landmarks in its crop's pixels (face search's alignment) */
     uint8_t          crop[FACE_CROPS][CROP_BYTES];  /* Y, then V and U interleaved, Cr first */
 } g_shot;
 
@@ -462,6 +540,7 @@ int nvt_face_stage(int ch, const HD_VIDEO_FRAME *pic, const yolo_det_t *det, int
             g_shot.crop_of[idx] = p;
             g_shot.box[idx][0] = f[i].x1, g_shot.box[idx][1] = f[i].y1;
             g_shot.box[idx][2] = f[i].x2 - f[i].x1, g_shot.box[idx][3] = f[i].y2 - f[i].y1;
+            memcpy(g_shot.kp[idx], f[i].kp, sizeof g_shot.kp[idx]);
             kept_crop = 1;
         }
         if (kept_crop || getenv("VIGIL_FACE_DUMP")) {
@@ -487,6 +566,136 @@ int nvt_face_stage(int ch, const HD_VIDEO_FRAME *pic, const yolo_det_t *det, int
                          __ATOMIC_RELAXED);
     }
     return ran ? us : 0;
+}
+
+/* Bilinear sample of plane p (w x h, stride s) at x, y; `edge` outside. */
+static inline float sample(const uint8_t *p, int w, int h, unsigned s, float x, float y, float edge)
+{
+    if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return edge;
+    int x0 = (int)x, y0 = (int)y, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    float fx = x - x0, fy = y - y0;
+    float a = p[(size_t)y0 * s + x0], b = p[(size_t)y0 * s + x1], c = p[(size_t)y1 * s + x0], d = p[(size_t)y1 * s + x1];
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+}
+
+static inline int8_t s8(float v)
+{
+    int i = (int)lrintf(v) - 128;
+    return (int8_t)(i < -128 ? -128 : i > 127 ? 127 : i);
+}
+
+/* VIGIL_EMBED_PROBE=<dir>: once face search's model is loaded, every .rgb
+ * file in <dir> (112x112 planar R, G, B, uint8: an aligned face as
+ * nvtnpu-models' sface_crops.py makes them) run on its own and its
+ * embedding logged with the run's time: the network checked on this
+ * engine against its FP32 reference, without a camera. Under the look
+ * lock. */
+static void embed_probe(void)
+{
+    const char *dir = getenv("VIGIL_EMBED_PROBE");
+    DIR *d = dir ? opendir(dir) : NULL;
+    if (!d) return;
+    struct dirent *e;
+    size_t bytes = 3u * EMB_IN * EMB_IN;
+    uint8_t *buf = malloc(bytes);
+    while (buf && (e = readdir(d)) != NULL) {
+        size_t l = strlen(e->d_name);
+        if (l < 5 || strcmp(e->d_name + l - 4, ".rgb")) continue;
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        FILE *f = fopen(p, "rb");
+        size_t got = f ? fread(buf, 1, bytes, f) : 0;
+        if (f) fclose(f);
+        if (got != bytes) continue;
+        int8_t *in = (int8_t *)nvt_net_in(&g_e.net, g_e.in);
+        for (size_t i = 0; i < bytes; ++i) in[i] = (int8_t)((int)buf[i] - 128);
+        long long t0 = now_us();
+        int rc = nvt_net_run(&g_e.net);
+        unsigned us = (unsigned)(now_us() - t0);
+        if (rc < 0) {
+            fprintf(stderr, "novatek: embed probe %s: the run failed\n", e->d_name);
+            continue;
+        }
+        /* the embedding beside it, <name>.emb (128 int16, the output's
+         * scale in the log): a log line holds a quarter of it */
+        const int16_t *o = nvt_net_out(&g_e.net, g_e.out);
+        snprintf(p, sizeof p, "%s/%.*s.emb", dir, (int)(l - 4), e->d_name);
+        f = fopen(p, "wb");
+        int saved = f && fwrite(o, sizeof *o, FACE_EMB_DIM, f) == FACE_EMB_DIM;
+        if (f) fclose(f);
+        fprintf(stderr, "novatek: embed probe %s: %u us, scale %g%s\n", e->d_name, us, (double)g_e.net.t[g_e.out].scale,
+                saved ? ", saved" : "");
+    }
+    free(buf);
+    closedir(d);
+}
+
+int nvt_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (!g_shot.valid || g_shot.ch != ch || obj < 0 || obj >= HAL_DET_OBJS || g_shot.crop_of[obj] < 0) {
+        snprintf(why, cap, "the look is gone");
+        return -1;
+    }
+    if (embed_load() < 0) {
+        snprintf(why, cap, g_e.failed ? "the face search model did not load (see the log)" : "no face search model");
+        return -1;
+    }
+    long long t0 = now_us();
+    /* the template's similarity, in the crop's pixels: the crop is the
+     * scaler's cut of the decoded picture at its full size (a 160x160 head
+     * square, faces 17 to 82 pixels wide in it), so nothing is lost there
+     * that a warp from the picture would keep */
+    float m[6];
+    if (face_align_fit(g_shot.kp[obj], m) < 0) {
+        snprintf(why, cap, "its landmarks are all in one place");
+        return -1;
+    }
+    float a = m[0], b = m[3], tx = m[2], ty = m[5], d = a * a + b * b;
+    if (!(d > 1e-9f)) {
+        snprintf(why, cap, "its landmarks are all in one place");
+        return -1;
+    }
+    const uint8_t *Y = g_shot.crop[g_shot.crop_of[obj]], *VU = Y + FACE_IN * FACE_IN;
+    int8_t *R = (int8_t *)nvt_net_in(&g_e.net, g_e.in), *G = R + EMB_IN * EMB_IN, *B = G + EMB_IN * EMB_IN;
+    for (int v = 0; v < EMB_IN; ++v)
+        for (int u = 0; u < EMB_IN; ++u) {
+            /* the template's pixel back into the crop: the inverse similarity */
+            float du = u - tx, dv = v - ty;
+            float x = (a * du + b * dv) / d, y = (-b * du + a * dv) / d;
+            size_t o = (size_t)v * EMB_IN + u;
+            if (x < 0 || y < 0 || x > FACE_IN - 1 || y > FACE_IN - 1) {
+                R[o] = G[o] = B[o] = -128;      /* outside the picture: black, as the reference */
+                continue;
+            }
+            /* 4:2:0, Cr first; the decoder's video range to full-range RGB (BT.601) */
+            float yy = (sample(Y, FACE_IN, FACE_IN, FACE_IN, x, y, 16) - 16) * 1.164f;
+            /* the chroma, interleaved (V at even bytes, U at odd): its nearest sample */
+            float xc = x / 2 - 0.25f, yc = y / 2 - 0.25f;
+            if (xc < 0) xc = 0;
+            if (yc < 0) yc = 0;
+            int cx0 = (int)xc, cy0 = (int)yc;
+            if (cx0 > FACE_IN / 2 - 1) cx0 = FACE_IN / 2 - 1;
+            if (cy0 > FACE_IN / 2 - 1) cy0 = FACE_IN / 2 - 1;
+            float V = VU[(size_t)cy0 * FACE_IN + 2 * cx0] - 128.f, U = VU[(size_t)cy0 * FACE_IN + 2 * cx0 + 1] - 128.f;
+            R[o] = s8(yy + 1.596f * V);
+            G[o] = s8(yy - 0.392f * U - 0.813f * V);
+            B[o] = s8(yy + 2.017f * U);
+        }
+    if (nvt_net_run(&g_e.net) < 0) {
+        snprintf(why, cap, "the engine failed");
+        return -1;
+    }
+    const int16_t *e = nvt_net_out(&g_e.net, g_e.out);
+    float sc = g_e.net.t[g_e.out].scale;
+    for (int i = 0; i < FACE_EMB_DIM && i < HAL_FACE_EMB; ++i) out[i] = e[i] * sc;
+    unsigned us = (unsigned)(now_us() - t0), was = __atomic_load_n(&g_e.us, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_e.us, was ? (was * 7 + us) / 8 : us, __ATOMIC_RELAXED);
+    static int told;
+    if (told < 3) {
+        ++told;
+        fprintf(stderr, "novatek: CH%d face search: a face aligned and run in %u us\n", ch + 1, us);
+    }
+    return 0;
 }
 
 /* w x h of `y` (stride ys) and its Cr-first chroma (stride cs) as a
@@ -544,5 +753,9 @@ void nvt_face_shutdown(void)
     if (g_f.loaded) {
         nvt_net_free(&g_f.net);
         g_f.loaded = 0;
+    }
+    if (g_e.loaded) {
+        nvt_net_free(&g_e.net);
+        g_e.loaded = 0;
     }
 }

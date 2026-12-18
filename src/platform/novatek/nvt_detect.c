@@ -207,7 +207,8 @@ unsigned nvt_det_reserve_kb(void)
      * and the plates' (asked before the disks are mounted, so whenever
      * detection can be: the plate set may be on the recording disk or a
      * share, models.h) */
-    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() + LPR_SHARED_KB + key_kb() : 0;
+    return det_possible() ? 96u * 1024u + nvt_face_reserve_kb() + nvt_face_embed_need_kb() + LPR_SHARED_KB + key_kb()
+                          : 0;
 }
 
 /* Plates have their room: the detector's least (its shared part and a
@@ -325,7 +326,7 @@ static unsigned long long shared_bytes(void)
 {
     return (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
            ((unsigned long long)nvt_face_reserve_kb() << 10) + (lpr_room() ? (unsigned long long)LPR_SHARED_KB << 10 : 0) +
-           g_dm_dst_bytes;
+           g_dm_dst_bytes + ((unsigned long long)nvt_face_embed_kb() << 10);
 }
 
 /* Loads, relocates and readies the model. Under g_look_lock. 0, -1. */
@@ -630,6 +631,17 @@ static void *dec_thread(void *arg)
 
 static void mem_now(hal_det_caps_t *out);
 
+/* Face search's network fits detection's room beside what is held now. */
+static int embed_room(void)
+{
+    unsigned long long need = (unsigned long long)nvt_face_embed_need_kb() << 10;
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    pthread_mutex_lock(&g_dlock);
+    int ok = need && shared_bytes() + pd_held_back() + g_chan_used + need <= room;
+    pthread_mutex_unlock(&g_dlock);
+    return ok;
+}
+
 void hal_det_caps(hal_det_caps_t *out)
 {
     if (!out) return;
@@ -666,9 +678,17 @@ void hal_det_caps(hal_det_caps_t *out)
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
     out->in_h = IN_H;
-    /* faces' likeness: a recognizer (nvtnpu-models' sface-112) is compiled
-     * for this engine, not run here yet (hal_det_face_embed) */
-    snprintf(out->why_embed, sizeof out->why_embed, "No face embedding model on this recorder yet");
+    /* faces' likeness: nvtnpu-models' sface-112 where it is (models.h),
+     * with its room (hal_det_face_embed) */
+    if (!(out->kinds & HAL_DET_FACE))
+        snprintf(out->why_embed, sizeof out->why_embed, "Face search needs face detection");
+    else if (!nvt_face_embed_there())
+        snprintf(out->why_embed, sizeof out->why_embed, "No face search model (%s)", MODELS_FACE_EMB);
+    else if (!nvt_face_embed_kb() && !embed_room())
+        snprintf(out->why_embed, sizeof out->why_embed, "Too little video memory for face search: %u MB more needed",
+                 (nvt_face_embed_need_kb() + 1023) / 1024);
+    else
+        out->face_embed = 1;
     /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
     out->motion_map = access("/dev/dei_motion", F_OK) == 0;
     mem_now(out);
@@ -1939,7 +1959,9 @@ static void mem_now(hal_det_caps_t *out)
     unsigned long long det = (unsigned long long)g_m.net.size + ALIGN_CEIL(IN_W * IN_H * 3 / 2, 4096) +
                              g_dm_dst_bytes + chans;
     out->mem_used_kb[HAL_DET_MEM_DETECT] = (unsigned)(det >> 10);
-    out->mem_used_kb[HAL_DET_MEM_PLATE] = lpr_room() ? LPR_SHARED_KB + (unsigned)(key >> 10) : 0;
+    /* the plate networks while they are loaded, the keyframe decoder while it is open */
+    out->mem_used_kb[HAL_DET_MEM_PLATE] =
+        (__atomic_load_n(&g_m.lpr, __ATOMIC_RELAXED) ? LPR_SHARED_KB : 0) + (unsigned)(key >> 10);
     out->mem_used_kb[HAL_DET_MEM_FACE] = nvt_face_usable() ? nvt_face_reserve_kb() : 0;
     out->mem_used_kb[HAL_DET_MEM_EMBED] = nvt_face_embed_kb();
 }
@@ -1950,9 +1972,15 @@ static void mem_now(hal_det_caps_t *out)
  * network's int16 output) waits for a run on silicon. */
 int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
 {
-    (void)ch, (void)obj, (void)out;
-    snprintf(why, cap, "no face embedding model");
-    return -1;
+    if (!out || !why) return -1;
+    pthread_mutex_lock(&g_look_lock);
+    /* its arena comes out of detection's room, as the channels' do: loaded
+     * only where it fits beside what they hold */
+    int rc = -1;
+    if (!nvt_face_embed_kb() && !embed_room()) snprintf(why, cap, "too little video memory for face search");
+    else rc = nvt_face_embed(ch, obj, out, why, cap);
+    pthread_mutex_unlock(&g_look_lock);
+    return rc;
 }
 
 int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
