@@ -287,8 +287,8 @@ int config_sched_week(const config_sched_t *s)
 unsigned config_sched_bits(const config_sched_t *s, int d, int slot)
 {
     if (d < 0 || d > 6 || slot < 0 || slot >= CONFIG_DAY_SLOTS) return 0;
-    char l = s->day[d][slot];
-    if (!l || l == '-') return 0;
+    char l = config_sched_letter(s->day[d], slot);
+    if (l == '-') return 0;
     /* An older entry: M was what the camera detected, motion or what it
      * recognised, and an alarm rule's record action. */
     if (!s->event[0]) return l == 'M' ? SCHED_EV_MOTION | SCHED_EV_AI | SCHED_EV_ALARM : SCHED_EV_CONT;
@@ -981,7 +981,8 @@ static void snap_events_cfg(vigil_config_t *c, uint64_t snap)
             s->camera = k + 1;
             snprintf(s->kind, sizeof s->kind, "snapshot");
             snprintf(s->event, sizeof s->event, "%s", k_snap_events[e]);
-            for (int d = 0; d < 7; ++d) memset(s->day[d], 'C', CONFIG_DAY_SLOTS);
+            for (int d = 0; d < 7; ++d)
+                for (int h = 0; h < CONFIG_DAY_SLOTS; ++h) config_sched_set_letter(s->day[d], h, 'C');
         }
 }
 

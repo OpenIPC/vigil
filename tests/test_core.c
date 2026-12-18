@@ -7718,6 +7718,41 @@ static void test_rec_policies(void)
     CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) < 0 && e.n && !strcmp(e.e[0].path, "schedule[0].mon"),
           "a day that is not 48 letters is refused");
     cJSON_Delete(doc);
+    /* Kept packed (3 bits a half hour), read back letter for letter, every
+     * letter in every slot of every day. */
+    {
+        static const char L[] = "-CMAIP";
+        char day[7][CONFIG_DAY_SLOTS + 1], js[1024];
+        for (int d = 0; d < 7; ++d) {
+            for (int i = 0; i < CONFIG_DAY_SLOTS; ++i) day[d][i] = L[(i * 5 + d * 7 + i / 6) % 6];
+            day[d][CONFIG_DAY_SLOTS] = 0;
+        }
+        snprintf(js, sizeof js,
+                 "{\"schedule\":[{\"camera\":2,\"event\":\"motion\",\"mon\":\"%s\",\"tue\":\"%s\",\"wed\":\"%s\","
+                 "\"thu\":\"%s\",\"fri\":\"%s\",\"sat\":\"%s\",\"sun\":\"%s\"}]}",
+                 day[0], day[1], day[2], day[3], day[4], day[5], day[6]);
+        e = (schema_errors_t){ 0 };
+        doc = cJSON_Parse(js);
+        CHECK(schema_from_json(&config_schema, doc, &c, 1, &e) == 0 && c.n_schedules == 1, "a week of every letter: %s",
+              e.n ? e.e[0].msg : "");
+        cJSON_Delete(doc);
+        int same = 1;
+        for (int d = 0; d < 7; ++d)
+            for (int i = 0; i < CONFIG_DAY_SLOTS; ++i) same &= config_sched_letter(c.schedule[0].day[d], i) == day[d][i];
+        CHECK(same && sizeof c.schedule[0].day[0] == 18, "packed: each letter where it was, 18 bytes a day");
+        CHECK(config_sched_bits(&c.schedule[0], 0, 1) == SCHED_EV_MOTION && config_sched_bits(&c.schedule[0], 0, 0) == 0,
+              "packed: the row's event where a letter is on (%u %u)", config_sched_bits(&c.schedule[0], 0, 1),
+              config_sched_bits(&c.schedule[0], 0, 0));
+        cJSON *back = schema_to_json(&config_schema, &c, 0);
+        cJSON *s0 = back ? cJSON_GetArrayItem(cJSON_GetObjectItem(back, "schedule"), 0) : NULL;
+        int text = s0 != NULL;
+        for (int d = 0; text && d < 7; ++d) {
+            cJSON *v = cJSON_GetObjectItem(s0, config_day_keys[d]);
+            text = cJSON_IsString(v) && !strcmp(v->valuestring, day[d]);
+        }
+        CHECK(text, "packed: the JSON the same letters");
+        cJSON_Delete(back);
+    }
 }
 
 static void test_secrets(void)
