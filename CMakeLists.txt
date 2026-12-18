@@ -95,11 +95,12 @@ endif()
 
 # ---- arch: what the core asks of the OS beyond POSIX (src/arch) --------------
 # Declarations in src/arch/*.h, one implementation per OS, so the core keeps
-# no #ifdef: thread names (vg_thread.h).
+# no #ifdef: thread names (vg_thread.h), the recorder's vectored writes
+# (vg_io.h).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_library(vigil_arch STATIC src/arch/thread_linux.c)
+  add_library(vigil_arch STATIC src/arch/thread_linux.c src/arch/io_linux.c)
 else()
-  add_library(vigil_arch STATIC src/arch/thread_none.c)
+  add_library(vigil_arch STATIC src/arch/thread_none.c src/arch/io_none.c)
 endif()
 target_include_directories(vigil_arch PUBLIC src/arch)
 if(WIN32)
@@ -121,6 +122,7 @@ add_library(vigil_core STATIC
   src/core/aspect.c
   src/core/autoreboot.c
   src/core/cam_events.c
+  src/core/au_blk.c
   src/core/au_norm.c
   src/core/audio_dec.c
   src/core/audio_enc.c
@@ -431,7 +433,7 @@ set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
 file(GLOB _hot_sources ${CMAKE_SOURCE_DIR}/src/core/source/*.c)
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/app/kvm.c ${CMAKE_SOURCE_DIR}/src/app/kvm_enc.c
      ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c)
-foreach(_f au_norm gop_cache rec_pre stream_tap yolo yunet)
+foreach(_f au_blk au_norm gop_cache rec_pre stream_tap yolo yunet)
   list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/core/${_f}.c)
 endforeach()
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)

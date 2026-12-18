@@ -14,6 +14,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "au_blk.h"
 #include "au_norm.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -306,6 +307,7 @@ static uint32_t item_bytes(const qitem_t *it)
 
 static void item_free(qitem_t *it)
 {
+    au_blk_unref(it->au.blk);
     free(it->af);
     free(it);
 }
@@ -359,8 +361,56 @@ static int ps_slot(vg_codec_t c, int type)
     return type >= 32 && type <= 34 ? type - 32 : -1;
 }
 
+/* The AU as the writer's, its units those of the shared block au->blk
+ * (a reference taken): no copy. */
+static rec_au_t *rec_au_blk(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head)
+{
+    const au_blk_t *b = au->blk;
+    int h265 = b->codec == VG_CODEC_H265;
+    uint64_t out = 0;
+    uint8_t *mem = calloc(1, head + sizeof(rec_au_t));
+    if (!mem) return NULL;
+    rec_au_t *a = (rec_au_t *)(mem + head);
+    for (uint32_t k = 0; k < b->n_nal; ++k) {
+        const uint8_t *nal = b->data + b->nal[k].off;
+        uint32_t nl = b->nal[k].len;
+        /* the writer's units: the same as rec_pool.c writes */
+        if (au_blk_unit_sample(b->codec, nal)) {
+            out += 4 + (uint64_t)nl;
+            continue;
+        }
+        int s = ps_slot(b->codec, h265 ? (nal[0] >> 1) & 0x3F : nal[0] & 0x1F);
+        if (s >= 0 && !a->ps_len[s] && nl <= 0xFFFF) {
+            a->ps[s] = nal;
+            a->ps_len[s] = (uint16_t)nl;
+        }
+    }
+    if (!out || out > 0xFFFFFFFFu) {
+        free(mem);
+        return NULL;
+    }
+    a->blk = au_blk_ref(b);
+    a->len = (uint32_t)out;
+    return a;
+}
+
 rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, size_t head)
 {
+    if (au->blk && (au->codec == VG_CODEC_H264 || au->codec == VG_CODEC_H265)) {
+        rec_au_t *a = rec_au_blk(cam, stream, au, wall_us, head);
+        if (!a) return NULL;
+        int want = au->codec == VG_CODEC_H265 ? 3 : 2, have = 0;
+        for (int i = 0; i < want; ++i) have += a->ps_len[i] != 0;
+        a->n_ps = have == want ? want : 0;
+        a->cam = (uint8_t)cam;
+        a->stream = (uint8_t)stream;
+        a->key = (uint8_t)!!au->key;
+        a->gap = (uint8_t)!!au->discont;
+        a->codec = au->codec;
+        a->pts_us = au->pts_us;
+        a->wall_us = wall_us;
+        return a;
+    }
     /* Length-prefixed NAL units, the parameter sets beside them, access
      * unit delimiters left out: one scan for the units, then a pass to
      * size it and one to copy. */
@@ -419,10 +469,19 @@ rec_au_t *rec_au_from(int cam, int stream, const vg_au_t *au, uint64_t wall_us, 
     return a;
 }
 
-/* A second copy of a queued AU (a redundant group's), its pointers into itself. */
+/* A second copy of a queued AU (a redundant group's), its pointers into
+ * itself; of a block's, another reference to the block. */
 static qitem_t *item_copy(const qitem_t *it)
 {
     const rec_au_t *a = &it->au;
+    if (a->blk) {
+        qitem_t *c = malloc(sizeof *c);
+        if (!c) return NULL;
+        *c = *it;
+        au_blk_ref(a->blk);
+        c->next = NULL;
+        return c;
+    }
     size_t ps = 0;
     for (int i = 0; i < 3; ++i) ps += a->ps[i] ? a->ps_len[i] : 0;
     size_t total = sizeof *it + a->len + ps;
@@ -488,7 +547,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         int t = key ? pick_target(g.cam_group[lane][cam][stream], -1, stream) : -1;
         if (t < 0) {
             seg_lost(ss, it);
-            free(it);
+            item_free(it);
             return key ? 1 : -1;
         }
         *r = (int8_t)t;
@@ -503,7 +562,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->run++;
         t->dropped++;
         seg_lost(ss, it);
-        free(it);
+        item_free(it);
         return -1;
     }
     /* A sub-stream gives up first: it may fill three quarters of the
@@ -523,7 +582,7 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
         ss->run++;
         t->dropped++;
         seg_lost(ss, it);
-        free(it);
+        item_free(it);
         return -1;
     }
     if (ss->drop)
@@ -730,7 +789,7 @@ static int st_put_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us)
     qitem_t *copy = g.cam_group[LANE_COPY][cam][stream] >= 0 ? item_copy(it) : NULL;
     int main_on = g.cam_group[LANE_MAIN][cam][stream] >= 0;
     int rc = main_on ? lane_put(LANE_MAIN, cam, stream, au->key, au->discont, it) : 1;
-    if (!main_on) free(it);
+    if (!main_on) item_free(it);
     if (copy) {
         int rc2 = lane_put(LANE_COPY, cam, stream, au->key, au->discont, copy);
         if (rc == 1) rc = rc2;

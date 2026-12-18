@@ -173,7 +173,8 @@ channel off screen, where the platform's decoders are scarce
 session at a time, and the wanted one takes it over at once, without
 waiting for its camera's next keyframe (1-4 s on most cameras): each
 session keeps the GOP it is in (`gop_cache.c`: the access units since the
-last keyframe, as `au_norm` hands them out), the sub-stream always and the
+last keyframe, as `au_norm` hands them out: a reference to each one's
+shared block, `au_blk.h`, the one the recorder keeps too), the sub-stream always and the
 main stream while its tile is on screen (only such a tile can go full
 screen). At its next access unit after the view changes the wanted session
 opens the decoder at the cached keyframe, feeds it the GOP so far and goes
@@ -351,11 +352,14 @@ The design is [recording.md](recording.md): a pool of pre-allocated chunk
 files on the recording target, each a fragmented MP4 of one camera's
 stream, used as a ring, with an index of its own. `rec_store.c` runs it.
 The main session hands each access unit to `rec_store_put` after the
-schedule and the hold say it may: a copy, its NAL units given 4-byte
-lengths and its parameter sets put beside it, into a bounded queue (~10 s
+schedule and the hold say it may: a reference to the AU's shared block
+(`au_blk.h`, the one the GOP cache holds; no copy), its parameter sets
+found beside it, into a bounded queue (~10 s
 of what comes in, from 4 MiB to a share of the RAM, 24 MiB at most). The session thread never waits on the disk;
 a stream whose AU does not fit drops to its next keyframe, the gap marked.
-One writer thread empties the queue into the pool (`rec_pool.c`): it maps
+One writer thread empties the queue into the pool (`rec_pool.c`; each NAL
+unit written after its 4-byte length straight from the block, one
+`pwritev` an AU, `vg_io.h`): it maps
 the camera's timestamps onto the wall clock, cuts a fragment at each
 keyframe, writes the samples as they come and the fragment's `moof` into
 room kept before them, closes a chunk when the next GOP would not fit or
@@ -733,11 +737,11 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | web interface: CivetWeb master + up to 20 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
 | live view writers (up to 8) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
+| zero channel stream's feed (no writeback: SigmaStar) | `kvm-feed` | composes the screen for the platform's encoder while the stream has a client, and 5 s after (`kvm_feed_start`) |
 | NETIP server: listener | `netip-server` | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
 | NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
 | audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
-| zero channel stream's feed (no writeback: SigmaStar) | `kvm-feed` | composes the screen for the platform's encoder while the stream has a client, and 5 s after (`kvm_feed_start`) |
 | keyframe request: one while a camera is asked over HTTP (ONVIF, ISAPI) | `key-req` | sends the request off the stream's thread and waits for its answer (`key_req.c`) |
 | camera events ticker | `cam-events` | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | `talk`, `talk-probe` | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |

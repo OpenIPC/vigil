@@ -28,14 +28,17 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
+#include "au_blk.h"
 #include "log.h"
 #include "logs.h"
 #include "mp4.h"
 #include "rec_place.h"
 #include "rec_pool.h"
 #include "sps.h"
+#include "vg_io.h"
 #include "audio_fmt.h"
 #include "vg_random.h"
 
@@ -76,6 +79,69 @@ static int write_all(rec_pool_t *p, int fd, const void *buf, size_t n, off_t off
         off += w;
     }
     return 0;
+}
+
+/* Pieces one after another from `off` (vg_pwritev), all of them. */
+static int writev_all(rec_pool_t *p, int fd, struct iovec *iov, int n, off_t off)
+{
+    if (p->io.pwrite) {                 /* the tests' writes: a piece at a time through it */
+        for (int i = 0; i < n; ++i) {
+            if (write_all(p, fd, iov[i].iov_base, iov[i].iov_len, off) < 0) return -1;
+            off += (off_t)iov[i].iov_len;
+        }
+        return 0;
+    }
+    while (n) {
+        ssize_t w = vg_pwritev(fd, iov, n, off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            if (!w) errno = EIO;        /* nothing written, no error said */
+            p->io_errors++;
+            return -1;
+        }
+        off += w;
+        while (n && (size_t)w >= iov->iov_len) {
+            w -= (ssize_t)iov->iov_len;
+            ++iov;
+            --n;
+        }
+        if (n && w) {
+            iov->iov_base = (uint8_t *)iov->iov_base + w;
+            iov->iov_len -= (size_t)w;
+        }
+    }
+    return 0;
+}
+
+/* An AU's sample at `off`: its data, or its block's units each after its
+ * 4-byte length (rec_pool.h), straight from the block: a vectored write
+ * of up to 32 units at a time, no copy. */
+static int write_au(rec_pool_t *p, int fd, const rec_au_t *au, off_t off)
+{
+    if (!au->blk) return write_all(p, fd, au->data, au->len, off);
+    enum { BATCH = 32 };
+    const au_blk_t *b = au->blk;
+    uint8_t hdr[BATCH][4];
+    struct iovec iov[2 * BATCH];
+    int n = 0;
+    size_t bytes = 0;
+    for (uint32_t k = 0; k < b->n_nal; ++k) {
+        const uint8_t *nal = b->data + b->nal[k].off;
+        uint32_t nl = b->nal[k].len;
+        if (!au_blk_unit_sample(b->codec, nal)) continue;
+        uint8_t *h = hdr[n / 2];
+        h[0] = (uint8_t)(nl >> 24), h[1] = (uint8_t)(nl >> 16), h[2] = (uint8_t)(nl >> 8), h[3] = (uint8_t)nl;
+        iov[n++] = (struct iovec){ h, 4 };
+        iov[n++] = (struct iovec){ (void *)nal, nl };
+        bytes += 4 + (size_t)nl;
+        if (n == 2 * BATCH) {
+            if (writev_all(p, fd, iov, n, off) < 0) return -1;
+            off += (off_t)bytes;
+            n = 0;
+            bytes = 0;
+        }
+    }
+    return n ? writev_all(p, fd, iov, n, off) : 0;
 }
 
 static int io_sync(rec_pool_t *p, int fd)
@@ -2095,7 +2161,7 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         w->smp = n;
         w->cap_smp = cap;
     }
-    if (write_all(p, w->fd, au->data, au->len, w->cursor) < 0) {
+    if (write_au(p, w->fd, au, w->cursor) < 0) {
         rec_note("CAM%d: writing chunk %u failed: %s", au->cam + 1, w->idx, strerror(errno));
         w->frag_open = 0;
         w->cursor = w->frag_at;

@@ -19,6 +19,9 @@ typedef struct {
     uint64_t       pts_us;      /* presentation time, microseconds (0 = unknown) */
     int            key;         /* holds a keyframe (IDR / IRAP) */
     int            discont;     /* data was lost before this AU */
+    /* The same AU kept once for all who keep it (au_blk.h), when the
+     * session made it one: a reference instead of a copy. NULL: copy. */
+    const struct au_blk *blk;
 } vg_au_t;
 
 /* What a decoder needs to know about a stream (from its SPS). */
