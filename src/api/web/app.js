@@ -154,7 +154,8 @@
   // them all, an analog input none yet. VG.lacks(cam, cap): '' when it has
   // `cap`, else why not, as the recorder's screen says it ("CAM2: analog
   // input, no camera analytics"). VG.chanOptions(n, cap, sel): <option>s
-  // CAM1..CAMn for a <select>, those lacking `cap` disabled with the reason.
+  // CAM1..CAMn for a <select>, those lacking `cap` disabled (greyed, as the
+  // screen's) with the reason as their title.
   const LACK = { analytics: 'no camera analytics', camset: 'no camera settings', ptz: 'no PTZ', talk: 'no talk',
     camera_events: 'no camera events' };
   VG.lacks = function (cam, cap) {
@@ -175,7 +176,7 @@
   VG.chanOptions = function (n, cap, sel) {
     return Array.from({ length: n }, (_, i) => {
       const why = cap ? VG.lacks(i + 1, cap) : '';
-      const o = h('option', { value: String(i + 1), title: why }, 'CAM' + (i + 1) + (why ? ' (analog)' : ''));
+      const o = h('option', { value: String(i + 1), title: why }, 'CAM' + (i + 1));
       if (why) o.disabled = true;
       if (sel === i + 1 && !why) o.selected = true;
       return o;

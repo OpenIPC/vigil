@@ -296,7 +296,7 @@
 
       if (!VG.can('system')) pane.appendChild(h('p.st-warn', '⚠ Changing what alarms do needs the system permission.'));
       const head = h('div.acts.evtop'), list = h('div.panel.evrows'), editor = h('div'), foot = h('div');
-      const notes = h('div');
+      const notes = h('div.evnotes');
       pane.appendChild(head);
       pane.appendChild(editor);
       pane.appendChild(list);
@@ -539,7 +539,9 @@
           let name = rec ? label(src).replace(' (recorder)', '') : label(src);
           if (rec && REC_SOURCES.indexOf(src) < 3) name = classesLabel(src, name);
           // where the camera looks for it: its Detection page, in its camera form
-          const area = !rec && !system && cam >= 0 && ch.has(cam) && !analog(cam) && ['motion', 'line_crossing', 'intrusion'].includes(src)
+          // as the screen's: on a row that is available, for a camera with its analytics and settings
+          const area = !rec && !system && !why && cam >= 0 && ch.has(cam) && !analog(cam) && ['motion', 'line_crossing', 'intrusion'].includes(src) &&
+            !VG.lacks(cam + 1, 'analytics') && !VG.lacks(cam + 1, 'camset')
             ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', title: 'Where CAM' + (cam + 1) + ' looks for it (its Detection)' }, 'Area ›') : null;
           const row = h('div.evrow' + (why ? '.na' : ''), { dataset: { src } }, sw, h('span.evname', name, area));
           if (why) row.appendChild(h('span.muted', why));
@@ -561,7 +563,7 @@
           (rd[k][5] ? ', an area' : '');
       }
       let grid = null;
-      const shown = (v) => { for (const e of [list, head, foot, notes]) e.style.display = v ? '' : 'none'; };
+      const shown = (v) => { for (const e of [list, head, foot]) e.style.display = v ? '' : 'none'; };
       function shut() {
         if (grid) grid.done();
         grid = null;
@@ -723,7 +725,7 @@
         p2.appendChild(sw('buzzer', 'Buzzer', 'While the alarm lasts, at most the time set in Actions.'));
         if (!system || src === 'camera_offline') p2.appendChild(sw('record', 'Record', 'The camera records while the alarm lasts and a while after (Actions), whatever its Record schedule says; not when its Record Mode is Stop.'));
         p2.appendChild(text('record_cameras', 'Also record cameras', 'Channels, separated by commas: 1,3.'));
-        if (!system) p2.appendChild(sw('snapshot', 'Snapshot'));
+        if (!system) p2.appendChild(sw('snapshot', 'Snapshot', secs.snapshot ? undefined : 'Kept for when this vigild has snapshots: none are taken now.'));
         p2.appendChild(sw('mail', 'Mail', 'Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.'));
         p2.appendChild(sw('telegram', 'Telegram', 'Through Network > Telegram\'s bot: the alarm, a picture of the camera and a clip, as set there.'));
         p2.appendChild(sw('center', 'Alarm center', 'Its start and stop, to Network > Alarm center.'));
@@ -734,7 +736,7 @@
         hk.value = r.hook || '';
         hk.onchange = () => { r.hook = hk.value; };
         p2.appendChild(F.row('Webhook', hk, 'Its start, and its end where the hook says so, to a webhook of Network > Webhooks, or to all.', 'alarm_rules.hook'));
-        const ptz = h('select', h('option', { value: '0' }, 'None'), VG.chanOptions(ch.n, 'ptz', r.ptz_camera));
+        const ptz = h('select', h('option', { value: '0' }, 'None'), VG.chanOptions(ch.n, 'ptz', r.ptz_camera).filter((o) => ch.has(Number(o.value) - 1)));
         ptz.value = String(r.ptz_camera || 0);
         const preset = h('input', { value: r.ptz_preset || '', maxlength: 31, spellcheck: 'false', style: { width: '8em' } });
         const hint = h('div.help');
@@ -817,8 +819,10 @@
       state.textContent = ' Sounding for a second';
       state.className = 'st-ok';
       const r = await VG.api('POST', '/alarms/buzzer_test');
-      state.textContent = r.ok ? '' : ' ' + (r.status === 409 && /GPIO|buzzer/.test(VG.why(r)) ? 'No buzzer: set the GPIO it is on' : VG.why(r));
-      state.className = r.ok ? 'muted' : 'st-warn';
+      // as the screen's: the line stays the second it sounds
+      if (r.ok) { setTimeout(() => { state.textContent = ''; state.className = 'muted'; }, 1000); return; }
+      state.textContent = ' ' + (r.status === 409 && /GPIO|buzzer/.test(VG.why(r)) ? 'No buzzer: set the GPIO it is on' : VG.why(r));
+      state.className = 'st-warn';
     } } }, icon('volume'), ' Test the buzzer'), state));
     let adoc = await VG.get('/config/alarm_actions');
     const af = F.objForm(secs.alarm_actions, adoc);
@@ -829,7 +833,7 @@
       pane.appendChild(h('h4', 'Snapshots'));
       sf = F.objForm(secs.snapshot, sdoc);
       pane.appendChild(sf.el);
-    }
+    } else pane.appendChild(h('p.muted', 'Snapshots on an alarm come with vigild\'s snapshots; this one has none.'));
     pane.appendChild(h('p.muted', 'Mails go through Network > SMTP and posts to Network > Alarm center; each rule says whether it sends them.'));
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     function dirty() { return !same(af.collect(), adoc) || (sf && !same(sf.collect(), sdoc)); }

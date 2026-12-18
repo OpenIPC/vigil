@@ -567,6 +567,52 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
         check(wait_for(lambda: file_config().get("display", {}).get("clock_position") == "top-left", 8),
               "browser: OSD's first part saved with the others (display.clock_position top-left)")
+        # Display mirrors the screen (ui_set_display.c): its sections, rows, helps and option names
+        heads = "[...document.querySelectorAll('.pane h4')].map(x => x.textContent).join()"
+        labels = "[...document.querySelectorAll('.pane .row label')].map(x => x.textContent).join()"
+        opts = lambda p: ("[...document.querySelectorAll('.row[data-path=\"%s\"] option')].map(o => o.textContent).join()" % p)
+        check(c.js(heads) == "Clock,Camera names,Status icons,Video,Tiles", "browser: OSD's sections as the screen's (%s)" % c.js(heads))
+        check(c.js(labels) == "Position,Size,Background,Date,Time,Position,Size,Background,REC,Alarms,Position,Background,"
+              "Video aspect,Lines between tiles,Alarm frame", "browser: OSD's rows as the screen's (%s)" % c.js(labels))
+        check(c.js(opts("display.clock_position")).split(",")[3] == "Top right" and
+              c.js(opts("ui.time_format")) == "24-hour,12-hour (AM/PM)" and
+              c.js(opts("display.video_aspect")) == "Fit (keep its shape),Stretch to the tile,Fill (crop to the tile)",
+              "browser: OSD's option names as the screen's (%s)" % c.js(opts("ui.time_format")))
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"ui.time_format\"] select'); s.value = '12h';"
+             " const d = document.querySelector('.row[data-path=\"ui.date_format\"] select'); d.value = 'DD.MM.YYYY';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(wait_for(lambda: file_config().get("ui", {}).get("time_format") == "12h" and
+                       file_config().get("ui", {}).get("date_format") == "DD.MM.YYYY", 8),
+              "browser: OSD's Date and Time saved to ui (12h, DD.MM.YYYY)")
+        # Output on the generic board (no display): the screen's note instead of Resolution
+        c.js("location.hash = '#/settings/display/output'")
+        c.wait("document.querySelector('.set .pane').dataset.rendered === 'ok'")
+        check(c.js(heads) == "Output,Menus,Picture,Margins (overscan),TV out (CVBS)", "browser: Output's sections as the screen's (%s)" % c.js(heads))
+        shown = ("[...document.querySelectorAll('.pane .row:not(.hidden) label')].map(x => x.textContent).join()")
+        check(c.wait("%s === 'Volume,UI size,Preset,Top,Bottom,Left,Right,,Standard,Margin'" % shown, 5) and
+              not c.js("!!document.querySelector('.row[data-path=\"display.hdmi_mute\"]')"),
+              "browser: Output's rows as the screen's, no HDMI mute (%s)" % c.js(shown))
+        check(c.js(opts("display.ui_scale")) == "100 %,90 %,80 %,70 %", "browser: UI size 100/90/80/70 %% (%s)" % c.js(opts("display.ui_scale")))
+        check(c.wait("[...document.querySelectorAll('.pane p.note')].some(p => p.textContent === 'This board has no display output.')", 5),
+              "browser: Output without a display: the screen's note")
+        # A board with modes (the status made to say so): its list as the screen's, and "Keep this resolution?"
+        c.js("(() => { let s = VG.status; const fix = (x) => { if (x && x.platform) x.platform.display_modes = ['1920x1080@60', '1280x720@60']; return x; };"
+             " Object.defineProperty(VG, 'status', { configurable: true, get: () => s, set: (x) => { s = fix(x); } }); fix(s);"
+             " location.hash = '#/settings/display/osd'; })()")
+        c.wait("document.title.startsWith('Display - OSD')")
+        c.js("location.hash = '#/settings/display/output'")
+        check(c.wait("%s === 'Auto,1920 x 1080, 60 Hz,1280 x 720, 60 Hz'" % opts("display.output"), 10) and
+              c.js("[...document.querySelectorAll('.pane p.note')].some(p => /^The menus keep their layout/.test(p.textContent))"),
+              "browser: Resolution's modes as the screen names them, its note (%s)" % c.js(opts("display.output")))
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"display.output\"] select'); s.value = '1280x720@60';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("[...document.querySelectorAll('.ask h3')].some(x => x.textContent === 'Keep this resolution (1280 x 720, 60 Hz)?')", 8) and
+              wait_for(lambda: file_config().get("display", {}).get("output") == "1280x720@60", 5),
+              "browser: a new resolution saved, then Keep this resolution?")
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Undo').click()")
+        check(wait_for(lambda: file_config().get("display", {}).get("output") == "auto", 8) and
+              c.wait("!document.querySelector('.ask')", 5), "browser: Undo: the resolution before saved again")
+        c.js("(() => { const s = VG.status; Object.defineProperty(VG, 'status', { value: s, writable: true, configurable: true, enumerable: true }); })()")
         # P2P: a network added through its form, listed with its client's state
         c.js("location.hash = '#/settings/network/p2p'")
         check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No networks yet.')", 10),
@@ -778,6 +824,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("%s.querySelectorAll('button.evfield')[1].click()" % (ev_row % "motion"))
         check(c.wait("!!document.querySelector('.row[data-path=\"alarm_rules.mail\"] input') && !document.querySelector('table.wk')", 10),
               "browser: Motion's actions, without the schedule")
+        check(c.js("(() => { const n = document.querySelector('.pane .evnotes'); return !!n && n.style.display !== 'none' && n.textContent.length > 0; })()"),
+              "browser: an editor open: the page's note stays, as on the screen")
         c.js("(() => { const m = document.querySelector('.row[data-path=\"alarm_rules.mail\"] input'); m.checked = true;"
              " m.dispatchEvent(new Event('change')); })()")
         c.js(click % (".pane button", "b.textContent === 'OK'"))
@@ -938,6 +986,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("[...document.querySelectorAll('.pane button')].some(b => /Test the buzzer/.test(b.textContent)) &&"
                      " !!document.querySelector('.row[data-path=\"alarm_actions.buzzer_secs\"]')", 10),
               "browser: Actions, the buzzer's test and alarm_actions")
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'Snapshots') !== [...document.querySelectorAll('.pane p.muted')].some(p => /Snapshots on an alarm come with vigild's snapshots/.test(p.textContent))", 5),
+              "browser: Actions, the snapshots' settings or the screen's note that there are none")
         # The devices found, in the screen's columns: a canned /discovery
         # answer (an XM camera with no model and a long host name, one on
         # channel 3), so the table shows without devices on the network.
@@ -957,6 +1007,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(json.loads(rows or "null") == ([["Xiongmai", "-", "warehouse-nvr-8-backup-east-wing-rack-2", "NETIP, SADP", "New"],
                                   ["Dahua", "IPC-HFW1230S", "Gate", "DHIP", "CH03"]]),
               "browser: vendor, model, host name each its own; the channel as CH03 (%s)" % rows)
+        add_to = c.js("[...document.querySelectorAll('table.devs tbody tr select option')].map(o => o.textContent).join('|')")
+        check(c.js("[...document.querySelectorAll('table.devs tbody tr select option')].filter(o => o.value).every(o => /^Add to channel \\d+$/.test(o.textContent))"),
+              "browser: Add to..., the empty channels as the screen says them (%s)" % add_to)
         c.js("VG.api = VG._api")
         # Channels' tools, as the screen's (channels.js)
         c.js("location.hash = '#/settings/camera/channels'")
@@ -976,6 +1029,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1' &&"
                      " document.querySelector('.ask.win select').value === 'netip'", 10),
               "browser: Edit CAM1, the Manual add window filled (NETIP)")
+        check(c.wait("(() => { const t = document.querySelector('.ask.win .row select:disabled'), d = document.querySelector('.ask.win input[type=number][max=\"256\"]');"
+                     " return t && t.options.length === 1 && t.options[0].textContent === '1  this camera' && d && d.placeholder === 'All' &&"
+                     " /empty: all of a NETIP or ONVIF device's/.test(document.querySelector('.ask.win').textContent); })()", 5),
+              "browser: ... its channel greyed as the screen's (\"1  this camera\"), Device channel's placeholder All")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")
@@ -1002,16 +1059,36 @@ def browser(port, tmp, cfg_path, file_config, shots):
                   c.wait("VG.get('/config/cameras').then(l => l[0].events === '%s' && l[0].password === '***')" % v, 8),
                   "browser: Edit CAM1, Events from %s saved" % v)
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
-        check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2", 10), "browser: Reorder, every channel")
+        check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2 && (document.querySelector('.ask.win p') || {}).textContent ==="
+                     " 'Drag a channel onto another to trade places, or click one and then the other.'", 10),
+              "browser: Reorder, every channel, the screen's hint")
+        # click one and then the other: they trade places, as the screen's tiles
+        c.js("document.querySelectorAll('.ask.win ol.reo li')[0].click()")
+        c.js("document.querySelectorAll('.ask.win ol.reo li')[1].click()")
+        check(c.wait("/^2 channels in a new place: Apply saves the order\\. Clients that ask for a channel by number/"
+                     ".test(document.querySelector('.ask.win p').textContent) &&"
+                     " /was 1/.test(document.querySelectorAll('.ask.win ol.reo li')[1].textContent)", 5),
+              "browser: ... a click on channel 1 and then on 2 trades them, the hint says so")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Cancel').click()")
+        # Delete asks in the screen's words
+        c.js("document.querySelector('button[title=\"Delete CAM1\"]').click()")
+        check(c.wait("((document.querySelector('.ask h3') || {}).textContent || '') === 'Delete the camera of channel 1? It is removed at once.'", 5),
+              "browser: Delete CAM1 asks as the screen does")
+        c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
         c.js("location.hash = '#/camset/1/image'")
-        check(c.wait("/Camera settings: CAM1/.test(document.querySelector('.shead h1').textContent) &&"
+        check(c.wait("/CAM1 camera settings/.test(document.querySelector('.shead h1').textContent) &&"
                      " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD,Detection'", 15),
               "browser: CAM1's camera settings: Image, Encoding, OSD, Detection")
+        check(c.wait("/Read from the camera over (NETIP|ONVIF)|cannot be read|no settings vigil can set/.test(document.querySelector('.pane').textContent) &&"
+                     " !/needs the cameras permission/.test(document.querySelector('.pane').textContent)", 20),
+              "browser: ... the screen's line on how it was read; no permission warning for admin")
         c.js("location.hash = '#/camset/1/detection'")
         check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent) &&"
                      " !document.querySelector('.pane select')", 20),
               "browser: CAM1's Detection in its camera form, no camera picker")
+        check(c.wait("!/WHAT IT DETECTS/.test(document.querySelector('.pane').textContent) ||"
+                     " /\\u2713  Read from the camera over (NETIP|ONVIF)/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: ... read: the screen's \"✓  Read from the camera over NETIP\"")
         c.js("location.hash = '#/settings/ai/detection'")
         check(c.wait("location.hash === '#/camset/1/detection'", 10), "browser: the old AI > Detection lands on the camera form")
         # Backup, the screen's Search and Jobs (backup.js)
@@ -1028,9 +1105,30 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
                      " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search'", 10),
               "browser: #/ai opens AI > Event search, the screen's six pages")
+        # the screen's chips (ui_ai.c KIND_CHIPS), none chosen being All; its When
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.pane .chpick')]; return r.length === 2 &&"
+                     " [...r[1].children].map(b => b.textContent).join() === 'All,Motion,People,Vehicles,Lines,Intrusion,Loitering,Other' &&"
+                     " r[1].querySelector('button.on').textContent === 'All' && r[1].querySelectorAll('button.on').length === 1 &&"
+                     " r[0].children[0].textContent === 'All' && r[0].children[0].classList.contains('on'); })() &&"
+                     " [...document.querySelector('.pane select').options].map(o => o.textContent).join() ==="
+                     " 'Last hour,Today,Yesterday,Last 24 hours,Last 7 days,Last 30 days,Chosen days' &&"
+                     " document.querySelector('.pane select').value === 'today' &&"
+                     " /Choose cameras, kinds and a time, then Search\\./.test(document.querySelector('.pane').textContent)", 10),
+              "browser: Event search: the screen's kind chips and times, All lit with none chosen")
+        c.js("[...document.querySelectorAll('.pane .chpick')][1].children[2].click()")
+        check(c.wait("[...document.querySelectorAll('.pane .chpick')[1].querySelectorAll('button.on')].map(b => b.textContent).join() === 'People'", 5),
+              "browser: ... People alone (persons and faces)")
+        c.js("[...document.querySelectorAll('.pane .chpick')][1].children[0].click()")
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Search').click()")
-        check(c.wait("document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
-              "browser: ... a search answers")
+        check(c.wait("(document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 && [...document.querySelectorAll('.pane span')].some(x =>"
+                     " /^\\d+ events?(, the newest \\d+ shown)?$/.test(x.textContent)) && [...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r =>"
+                     " /(not recorded|recorded|alarm log only)$/.test(r.cells[3].textContent) && !/box/.test(r.cells[3].textContent))) ||"
+                     " /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
+              "browser: ... a search answers, the screen's count and rows (recorded or not, no boxes)")
+        check(not c.js("[...document.querySelectorAll('.pane button')].some(b => /Back up/.test(b.textContent) && !b.closest('table'))") and
+              c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const b = [...r.querySelectorAll('button')].find(x => /Back up/.test(x.textContent)),"
+                   " t = r.cells[3].textContent; return b && (/alarm log only$/.test(t) || b.disabled === /not recorded$/.test(t)); })"),
+              "browser: ... no Back up of every result; a row's Back up greyed when not recorded")
         check(c.wait("[...document.querySelectorAll('.pane button')].find(b => /Draw on the picture/.test(b.textContent)).disabled &&"
                      " /Anywhere \\(one camera to draw\\)/.test(document.querySelector('.pane').textContent)", 5),
               "browser: Area: anywhere, drawn only for one camera")
@@ -1044,6 +1142,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/settings/ai/faces'")
         check(c.wait("/neural-network engine|No face embedding model/.test(document.querySelector('.pane').textContent)", 10),
               "browser: AI > Face search says why there is none")
+        # Licence plates: the screen's Plate field and hint, cameras as chips, Today first
+        c.js("location.hash = '#/settings/ai/plates'")
+        check(c.wait("(() => { const p = document.querySelector('.pane'); return /any part; Latin or Cyrillic letters; \\? any one character/.test(p.textContent) &&"
+                     " p.querySelector('.chpick button').textContent === 'All' && p.querySelector('select').value === 'today' &&"
+                     " /Type a plate or part of it \\(or nothing for all\\), then Search\\./.test(p.textContent); })()", 10),
+              "browser: AI > Licence plates as the screen's: Plate with its hint, camera chips, Today")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Search').click()")
+        check(c.wait("[...document.querySelectorAll('.pane span')].some(x => /^\\d+ plates?(, the newest \\d+ shown)?$|cannot be read/.test(x.textContent))", 15),
+              "browser: ... a search answers with the screen's count")
         # Heatmap: a box seen by CAM1 (the API's area answers), painted; its
         # hot spot's click is Event search there
         c.js("location.hash = '#/settings/ai/heatmap'")
@@ -1057,8 +1164,11 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { const o = VG.api; VG.api = (m, u, b) => /\\/ai\\/heatmap/.test(u) ? Promise.resolve({ ok: true, status: 200, data: { w: 32, h: 18,"
              " kept: true, max: 40, cells: Array.from({ length: 576 }, (_, i) => i === 9 * 32 + 16 ? 40 : 0) } }) : o(m, u, b);"
              " window.__apiOrig = o; })()")
+        check(c.js("[...document.querySelectorAll('.pane select')].pop().value === 'all' && [...[...document.querySelectorAll('.pane select')].pop().options]"
+                   ".map(o => o.textContent).join() === 'Motion,People,Vehicles,All' && [...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'Legend')"),
+              "browser: Heatmap: the screen's kinds (Motion, People, Vehicles, All; All first chosen), its Legend")
         c.js("(() => { const s = [...document.querySelectorAll('.pane select')];"
-             " s[s.length - 1].value = 'people'; s[s.length - 1].dispatchEvent(new Event('change')); })()")
+             " s[1].value = 'yesterday'; s[s.length - 1].value = 'people'; s[s.length - 1].dispatchEvent(new Event('change')); })()")
         check(c.wait("/40 s/.test(document.querySelector('.ai-legend').textContent) && (() => { const cv = document.querySelector('canvas.ai-heat');"
                      " const x = cv.getContext('2d'), p = x.getImageData(16.5 * cv.width / 32, 9.5 * cv.height / 18, 1, 1).data,"
                      " q = x.getImageData(1.5 * cv.width / 32, 16.5 * cv.height / 18, 1, 1).data; return p[0] > p[2] + 60 && q[2] > q[0] + 30; })()", 10),
@@ -1066,20 +1176,26 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { const cv = document.querySelector('canvas.ai-heat'); const b = cv.getBoundingClientRect();"
              " cv.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.left + b.width * 16.5 / 32, clientY: b.top + b.height * 9.5 / 18 })); })()")
         check(c.wait("location.hash === '#/settings/ai/events' && /Area set/.test(document.querySelector('.pane').textContent) &&"
-                     " [...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent).join() === '1,Person,Face' &&"
-                     " (document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that area/.test(document.querySelector('.pane').textContent))", 15),
-              "browser: a hot spot's click: Event search of CAM1, people, in that area, run at once (%s)"
+                     " (() => { const on = [...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent); return on.includes('1') &&"
+                     " on.includes('People') && !on.includes('Motion'); })() && document.querySelector('.pane select').value === 'yesterday' &&"
+                     " (document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that time/.test(document.querySelector('.pane').textContent))", 15),
+              "browser: a hot spot's click: Event search of CAM1, People, Yesterday, in that area, run at once (%s)"
               % c.js("[...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent).join()"))
         c.js("VG.api = window.__apiOrig")
         ar = c.js("Promise.all([VG.api('GET', '/ai/events?from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000)"
                   " + '&camera=1&area=0.4,0.4,0.2,0.2'), VG.api('GET', '/ai/events?from=1&to=2&area=0.9,0,0.5,1')]).then(([a, b]) => a.status + ' ' + b.status)")
         check(ar == "200 400", "/ai/events: an area taken, one past the picture refused (%s)" % ar)
         c.js("location.hash = '#/settings/ai/stats'")
-        check(c.wait("location.hash === '#/settings/ai/activity' && /events|No events in that time/.test(document.querySelector('.pane').textContent)", 15),
+        check(c.wait("location.hash === '#/settings/ai/activity' && /Events|cannot be counted/.test(document.querySelector('.pane').textContent)", 15),
               "browser: AI > Activity (the old Statistics' link lands there)")
-        check(c.wait("/No events in that time/.test(document.querySelector('.pane').textContent) ||"
-                     " /Line crossings by hour of the day/.test(document.querySelector('.pane').textContent)", 5),
-              "browser: ... line crossings by hour of the day, when there are events")
+        # the screen's: Last 7 days first, Camera All or one, the four totals,
+        # the five series, the table's columns (or none), the line crossings
+        check(c.wait("(() => { const p = document.querySelector('.pane'), t = p.textContent, th = [...p.querySelectorAll('table th')].map(x => x.textContent).join();"
+                     " return p.querySelector('select').value === 'week' && p.querySelector('.chpick button.on').textContent === 'All' &&"
+                     " /Events.*People.*Vehicles.*Motion/.test(t) && /Motion People Vehicles Lines and fields Other/.test(t.replace(/\\s+/g, ' ')) &&"
+                     " (th === 'Camera,Motion,People,Vehicles,Lines and fields,Other,All' || /No events in that time\\./.test(t)) &&"
+                     " /Line crossings by the hour of the day/.test(t) && /No line crossings in this time\\.|\\d+ line crossings? in that time, by the hour of the day/.test(t); })()", 10),
+              "browser: ... Activity as the screen's: Last 7 days, All, Events People Vehicles Motion, five series, its table, line crossings")
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
                      " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
