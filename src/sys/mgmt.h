@@ -232,6 +232,15 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
  * MGMT_EINVAL or MGMT_EFAIL with `err`. `who`: for the operation log. */
 int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const char *who, char *err, size_t cap);
 
+/* An NVR's mode with its trade (nvr_budget.h): `row` at the largest
+ * picture `max_res` and the local display `display` (their keys; NULL:
+ * kept as they are), checked against board `mb` (NULL: not traded here,
+ * only the row's checks): the row must fit its decoders, the class be
+ * one the decoder takes. Then as mgmt_mode_apply: saved and rebooted,
+ * since the video memory is laid out once a boot. */
+int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                        const char *max_res, const char *display, const char *who, char *err, size_t cap);
+
 /* ---- the split set at start (vigil.yaml: mode.auto_split; mgmt_mode.c) --------------------
  *
  * A fresh board boots with the firmware's split (osmem=32M on the lite

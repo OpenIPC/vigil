@@ -1393,6 +1393,7 @@ int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 /* No analog inputs: nothing follows the mode here. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
+const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 
 /* ---- the zero channel: the video layer read back -------------------------------- */
 

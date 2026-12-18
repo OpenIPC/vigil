@@ -1399,3 +1399,6 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
 }
 
 void hal_display_set_ui_depth(int bits) { (void)bits; }
+
+/* Decoders and analytics share no memory the Mode lays out here. */
+const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }

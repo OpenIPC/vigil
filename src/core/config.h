@@ -96,6 +96,11 @@ typedef struct {
     char ip_format[8];              /* "": unclassed */
     char rec_retired[128];          /* "5,6": store numbers of cameras taken off (config_rec_ids) */
     int  auto_split;                /* set the memory split the mode needs at start (mgmt_mode_auto) */
+    /* An NVR's trade of decoders for analytics (nvr_budget.h): the largest
+     * camera picture decoded ("" none chosen: the platform's own layout)
+     * and what the local display shows. */
+    char max_res[8];                /* nvr_res_key: "", "2mp", "4mp", "8mp", "12mp" */
+    char display[8];                /* nvr_disp_key: "live", "menus", "none" */
 } config_mode_t;
 
 typedef struct {

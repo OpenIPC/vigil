@@ -125,9 +125,83 @@ typedef struct hal_run_mode {
     /* The zero channel's stream (hal_zero.h) when it is on: its encoder
      * and buffers counted with the mode's (mmz_kb); 0 x 0 off. */
     unsigned  zero_w, zero_h, zero_fps;
+    /* An NVR's video memory as the Mode laid it out (hal_mem_budget_t,
+     * nvr_budget.h): the largest main stream decoded (0 x 0: no cap, the
+     * platform's own layout as before a picture size was chosen), what the
+     * local display shows (HAL_DISP_*), and the decoders' share (KiB: the
+     * live grid's and the main streams', at the mode's channels); the
+     * rest of the video memory is the analytics'. */
+    unsigned  max_w, max_h;
+    int       display;
+    unsigned  dec_kb;
 } hal_run_mode_t;
 
 /* Before hal_init; a platform without analog inputs may ignore it. */
 void hal_mode_set(const hal_run_mode_t *m);
+
+/* ---- an NVR's video memory: decoders against analytics -------------------------------
+ *
+ * Where the decoders and the recorder's own analytics (hal_detect.h) share
+ * one video memory laid out once a boot (Novatek's HDAL memory), the Mode
+ * trades channels and the largest main stream decoded for analytics
+ * (nvr_budget.h works the table out). The platform gives what it measured
+ * (docs/platforms/<name>.md, "Video memory"), as data, never a table of
+ * modes: the memory there is, the parts every layout has, what one
+ * decoder of a picture size takes, and its networks' defaults until their
+ * files are read.
+ *
+ * What the local display shows (Operation > Mode, "Local display"): the
+ * live view (tiles decoded: the grid's sub-streams and a few main
+ * streams); the menus only (the UI plane over black: no tile decoded,
+ * no video plane); nothing (no display at all, no zero channel: the
+ * recorder is used through the web and the app, which decode the
+ * streams they get themselves). */
+enum { HAL_DISP_LIVE = 0, HAL_DISP_MENUS = 1, HAL_DISP_NONE = 2 };
+
+/* A size's figure, measured: w x h's KiB. A table smallest first; between
+ * two the figure is interpolated by pixels, past the last extrapolated. */
+typedef struct {
+    unsigned w, h;
+    unsigned kb;
+} hal_mem_point_t;
+
+typedef struct {
+    unsigned video_kb;                  /* the video memory there is */
+    unsigned base_kb;                   /* every layout's: common pools, OSD, the decoders' scratch */
+    unsigned plane_kb;                  /* the video plane's frames: the live view's only */
+    unsigned gui_kb;                    /* the UI plane: the live view's and the menus' */
+    unsigned zero_kb;                   /* the zero channel's encoder: not without a display */
+    /* One decoder of the live view (its pictures, their reduced copies,
+     * the bitstream's slot) by picture size. */
+    const hal_mem_point_t *dec;
+    int      n_dec;
+    /* One channel analysed (its decoder of its own: a bitstream block and
+     * the pictures detection holds), by the sub-stream's size. */
+    const hal_mem_point_t *det_chan;
+    int      n_det_chan;
+    /* The plates' keyframe decoder: one picture and a bitstream block, by
+     * the main stream's size (the mode's largest). */
+    const hal_mem_point_t *key;
+    int      n_key;
+    /* Main streams decoded at once beside the grid, at the mode's largest
+     * size: a full-screen tile and a playback. */
+    int      main_decoders;
+    unsigned max_w, max_h;              /* the decoder's largest picture */
+    /* The analytics' memory beside their networks: detection's (its scaled
+     * picture, the motion map), the plates' (a vehicle's picture), the face
+     * stage's (crops, its list), face search's (the aligned face). */
+    unsigned det_kb, plate_kb, face_kb, embed_kb;
+    /* The networks' arenas where their files are not there to read (an
+     * .nvtm's header says its own: models_nvtm_arena), KiB; and a look's
+     * engine time until measured (hal_det_caps_t's look_us), us. */
+    unsigned det_arena_kb, plate_arena_kb, face_arena_kb, embed_arena_kb;
+    unsigned det_us, plate_us, face_us, embed_us;
+    unsigned npu_us;                    /* engine time a second */
+    int      analytics;                 /* the board has the engine (hal_det_caps' kinds possible) */
+} hal_mem_budget_t;
+
+/* The board's, or NULL where decoders and analytics do not share a
+ * memory the Mode lays out (the NVR's table is then its channels only). */
+const hal_mem_budget_t *hal_mem_budget(void);
 
 #endif /* HAL_MODE_H */

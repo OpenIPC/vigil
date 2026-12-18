@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "config_mode.h"
+#include "nvr_budget.h"
 #include "events.h"
 #include "log.h"
 #include "logs.h"
@@ -194,6 +195,52 @@ static void env_str(const char *name, char *out, size_t cap)
 
 int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const char *who, char *err, size_t cap)
 {
+    return mgmt_mode_apply_nvr(b, NULL, row, NULL, NULL, who, err, cap);
+}
+
+/* The trade's own checks: 0, or -1 with `err`. */
+static int nvr_check(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
+                     const char *cur_res, const char *cur_disp, char *err, size_t cap)
+{
+    const char *res_key = max_res ? max_res : cur_res, *disp_key = display ? display : cur_disp;
+    nvr_res_t res = nvr_res_parse(res_key);
+    if (res_key && *res_key && res == NVR_RES_NONE) {
+        snprintf(err, cap, "no picture size %.12s (2mp, 4mp, 8mp, 12mp)", res_key);
+        return -1;
+    }
+    int disp = disp_key && *disp_key ? nvr_disp_parse(disp_key) : HAL_DISP_LIVE;
+    if (disp < 0) {
+        snprintf(err, cap, "no local display %.12s (live, menus, none)", disp_key);
+        return -1;
+    }
+    if ((res != NVR_RES_NONE || disp != HAL_DISP_LIVE) && row->analog) {
+        snprintf(err, cap, "a DVR's analog inputs are not traded for analytics: picture size and local display "
+                           "are an NVR's");
+        return -1;
+    }
+    if (!mb) return 0;
+    if (res != NVR_RES_NONE) {
+        nvr_res_t cls[NVR_RES_N];
+        int n = nvr_classes(mb, cls, NVR_RES_N), ok = 0;
+        for (int i = 0; i < n; ++i) ok |= cls[i] == res;
+        if (!ok) {
+            snprintf(err, cap, "the decoder does not take %s pictures (at most %ux%u)", nvr_res_name(res), mb->max_w,
+                     mb->max_h);
+            return -1;
+        }
+    }
+    nvr_row_t r;
+    nvr_row(mb, NULL, chmode_row_channels(row), res, disp, &r);
+    if (!r.fits) {
+        snprintf(err, cap, "%s", r.why);
+        return -1;
+    }
+    return 0;
+}
+
+int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                        const char *max_res, const char *display, const char *who, char *err, size_t cap)
+{
     err[0] = 0;
     char why[160];
     int managed = sys_managed();
@@ -209,12 +256,15 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
         return MGMT_EFAIL;
     }
     chmode_plan_t plan;
-    if (chmode_check(b, row, total, CHANNEL_MAX, err, cap) < 0 || config_mode_plan(c, &cur, row, &plan) < 0 ||
-        config_mode_apply(c, row, &plan) < 0) {
+    if (chmode_check(b, row, total, CHANNEL_MAX, err, cap) < 0 ||
+        nvr_check(mb, row, max_res, display, c->mode.max_res, c->mode.display, err, cap) < 0 ||
+        config_mode_plan(c, &cur, row, &plan) < 0 || config_mode_apply(c, row, &plan) < 0) {
         if (!err[0]) snprintf(err, cap, "the cameras cannot be placed");
         free(c);
         return MGMT_EINVAL;
     }
+    if (max_res) snprintf(c->mode.max_res, sizeof c->mode.max_res, "%s", max_res);
+    if (display) snprintf(c->mode.display, sizeof c->mode.display, "%s", display);
     char id[CHMODE_ID_MAX];
     chmode_row_id(row, id, sizeof id);
 
@@ -271,6 +321,9 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
         free(c);
         return MGMT_EFAIL;
     }
+    char c_res[sizeof c->mode.max_res], c_disp[sizeof c->mode.display];
+    snprintf(c_res, sizeof c_res, "%s", c->mode.max_res);
+    snprintf(c_disp, sizeof c_disp, "%s", c->mode.display[0] ? c->mode.display : "live");
     schema_errors_t e = { 0 };
     config_rc_t rc = config_replace(c, &e);
     free(c);
@@ -282,7 +335,9 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
         return MGMT_EFAIL;
     }
     vg_log("mode %s: %d camera(s) moved, %d off the list", id, plan.moved, plan.n_dropped);
-    oplog_pushf(who, "system", "mode", "%s%s", id, set_os || set_total ? ", memory split changed" : "");
+    oplog_pushf(who, "system", "mode", "%s%s%s%s%s", id, c_res[0] ? ", largest picture " : "", c_res,
+                strcmp(c_disp, "live") ? ", local display " : "", strcmp(c_disp, "live") ? c_disp : "");
+    if (set_os || set_total) oplog_pushf(who, "system", "mode", "%s: memory split changed", id);
     if (!managed) {
         snprintf(err, cap, "saved; vigild does not reboot this system: restart vigild for the new channels");
         return MGMT_OK;

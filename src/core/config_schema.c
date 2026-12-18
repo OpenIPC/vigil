@@ -720,6 +720,9 @@ static const schema_field_t camera_fields[] = {
 static const char *const mode_formats[] = { "",    "d1",  "720n", "960h", "720p", "1080n", "3mn", "4mn",
                                             "1080p", "5mn", "3mp", "4mp", "5mp", NULL };
 
+static const char *const mode_res[] = { "", "2mp", "4mp", "8mp", "12mp", NULL };
+static const char *const mode_displays[] = { "live", "menus", "none", NULL };
+
 static const schema_field_t mode_fields[] = {
     { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .label = "Analog inputs", .help = "In use, CAM1 onwards (a DVR board's)." },
@@ -741,6 +744,16 @@ static const schema_field_t mode_fields[] = {
               "on HiSilicon): at start, set the split the mode in force needs when another one is in force "
               "(a fresh board's osmem=32M) and reboot once, before anything records. Not again for the same "
               "split, even if it did not take effect. false: only applying a mode (Operation > Mode) sets it." },
+    { .key = "max_res", ENUM(config_mode_t, max_res, mode_res), .def_str = "", .label = "Largest picture decoded",
+      .help = "An NVR's: the largest camera picture the recorder decodes for the screen (2mp, 4mp, 8mp, 12mp). "
+              "The video memory not given to decoders goes to the recorder's analytics (Operation > Mode). A "
+              "camera whose main stream is larger still records it; its full screen and playback show its "
+              "sub-stream. \"\": none chosen, the platform's own layout. Applied by a reboot." },
+    { .key = "display", ENUM(config_mode_t, display, mode_displays), .def_str = "live", .label = "Local display",
+      .help = "What the HDMI output shows. live: the cameras and the menus; menus: the menus only, no camera "
+              "decoded for the screen (the web and the app still show them); none: nothing, and no zero "
+              "channel. What is not decoded for the screen goes to the recorder's analytics. Applied by a "
+              "reboot." },
 };
 
 static const schema_field_t snapshot_fields[] = {

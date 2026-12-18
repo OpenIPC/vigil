@@ -22,6 +22,13 @@ void frontend_tiles(vg_rect_t *tiles, int n);
  * configuration is applied. Returns 0 or -1. */
 int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void));
 
+/* The loop without a screen: each channel's status every 10 s in the
+ * log (a headless build's, and a UI build's under an NVR's Mode with no
+ * local display: frontend_no_display, before frontend_run). */
+int  frontend_run_quiet(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void));
+void frontend_no_display(void);
+int  frontend_display_off(void);
+
 /* The screen composed in software for the zero channel's stream, where the
  * platform has no writeback (hal_zero.h, push): kvm_feed_start with the
  * UI (0, -2 not yet, -1), -1 headless (no screen). */
