@@ -737,6 +737,7 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
 | audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
+| zero channel stream's feed (no writeback: SigmaStar) | `kvm-feed` | composes the screen for the platform's encoder while the stream has a client, and 5 s after (`kvm_feed_start`) |
 | keyframe request: one while a camera is asked over HTTP (ONVIF, ISAPI) | `key-req` | sends the request off the stream's thread and waits for its answer (`key_req.c`) |
 | camera events ticker | `cam-events` | ends momentary events when their 5 s are over (`cam_events.c`) |
 | talk: one per session, while someone talks to a camera (and one a probe, asking whether a camera takes talk) | `talk`, `talk-probe` | connects, paces the voice out as G.711 every 20 ms, tells the camera to stop (`talk.c`) |
