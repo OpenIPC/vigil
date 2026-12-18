@@ -439,7 +439,7 @@ static void test_config(const char *dir)
                   "record_targets:\n  - {id: sata, path: /mnt/sata/rec, group: main}\n"
                   "record_groups:\n  - {name: main, cameras: \"2,4\"}\n"
                   "alarm_rules:\n"
-                  "  - {source: motion, camera: 1, record_cameras: \"2,5\", ptz_camera: 6}\n"
+                  "  - {source: motion, camera: 1, record_cameras: \"2,5\", tour: \"2,5\", ptz_camera: 6}\n"
                   "  - {source: motion, camera: 6}\n"
                   "  - {source: disk_full, camera: 0}\n");
     hal_mode_budget_t hy = k_xm_hybrid;
@@ -475,6 +475,7 @@ static void test_config(const char *dir)
     CHECK(!strcmp(c->quota[0].cameras, "5"), "the quota: A at CAM5 (%s)", c->quota[0].cameras);
     CHECK(!strcmp(c->rec_group[0].cameras, "6,7"), "the group: B and D (%s)", c->rec_group[0].cameras);
     CHECK(c->n_alarm_rules == 2 && c->alarm_rule[0].camera == 5 && c->alarm_rule[0].record_cameras == (1ull << 5 | 1ull << 7) &&
+              c->alarm_rule[0].tour == c->alarm_rule[0].record_cameras &&
               c->alarm_rule[0].ptz_camera == 0 && c->alarm_rule[1].camera == 0,
           "rules: A's at CAM5 with B and E, F's PTZ gone, F's rule gone, the disk's kept");
     schema_errors_t e = { 0 };

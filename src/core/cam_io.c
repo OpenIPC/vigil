@@ -27,7 +27,6 @@
 #include "vg_thread.h"
 
 #define CALL_MS   5000
-#define OUT_QUEUE 32
 #define RELAYS    ALARM_OUTS_MAX
 
 const char *cio_state_name(int s)
@@ -313,6 +312,9 @@ static int proto_outputs(const det_camera_t *c)
 }
 
 static volatile int g_quit;
+/* An output's call is never told to give up (its own time limits end it):
+ * the outputs switched off as vigild stops must reach the cameras. */
+static volatile int g_quit_out;
 
 /* NETIP. 0, or -1 with `err`. */
 static int netip_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t cap)
@@ -336,7 +338,7 @@ static int netip_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
 static int netip_output(const det_camera_t *cam, int o, int on, int *saved, char *err, size_t cap)
 {
     netip_ctl_t n;
-    if (netip_ctl_init(&n, &cam->addr, &g_quit, err, cap) < 0) return -1;
+    if (netip_ctl_init(&n, &cam->addr, &g_quit_out, err, cap) < 0) return -1;
     int ret, rc = -1;
     cJSON *arr = netip_ctl_get(&n, NETIP_CONFIG_GET, "Alarm.AlarmOut", &ret, err, cap);
     if (arr && cio_netip_out(arr, o, on, saved) < 0) {
@@ -363,7 +365,8 @@ static void wipe(void *p, size_t n)
     while (n--) *q++ = 0;
 }
 
-static int onvif_open(const det_camera_t *cam, oconn_t *o, char *events, size_t ecap, char *err, size_t cap)
+static int onvif_open(const det_camera_t *cam, const volatile int *stop, oconn_t *o, char *events, size_t ecap,
+                      char *err, size_t cap)
 {
     memset(o, 0, sizeof *o);
     if (cam_addr_login(&cam->addr, "admin", o->host, sizeof o->host, o->user, sizeof o->user, o->pass,
@@ -384,9 +387,9 @@ static int onvif_open(const det_camera_t *cam, oconn_t *o, char *events, size_t 
         snprintf(cand[n++], sizeof cand[0], "http://%s:8899/onvif/device_service", o->host);
     }
     snprintf(err, cap, "no ONVIF device service");
-    for (int i = 0; i < n && !g_quit; ++i) {
+    for (int i = 0; i < n && !*stop; ++i) {
         if (disc_onvif_init(&o->dev, cand[i], o->url[0] ? NULL : o->host, o->user, o->pass) < 0) continue;
-        o->dev.stop = &g_quit;
+        o->dev.stop = stop;
         disc_onvif_clock(&o->dev);
         disc_http_t r;
         char e[128];
@@ -409,7 +412,7 @@ static int onvif_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
 {
     oconn_t o;
     char ev[192];
-    int rc = onvif_open(cam, &o, ev, sizeof ev, err, cap);
+    int rc = onvif_open(cam, &g_quit, &o, ev, sizeof ev, err, cap);
     if (rc == 0 && !ev[0]) {
         snprintf(err, cap, "the camera has no ONVIF events service");
         rc = -1;
@@ -447,7 +450,7 @@ static int onvif_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
 static int onvif_output(const det_camera_t *cam, int n, int on, char *err, size_t cap)
 {
     oconn_t o;
-    int rc = onvif_open(cam, &o, NULL, 0, err, cap);
+    int rc = onvif_open(cam, &g_quit_out, &o, NULL, 0, err, cap);
     disc_http_t r;
     char tok[RELAYS][64];
     int nt = 0;
@@ -529,7 +532,7 @@ static int dahua_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
 static int dahua_output(const det_camera_t *cam, int n, int on, int *saved, char *err, size_t cap)
 {
     dahua_ctl_t d;
-    if (dahua_ctl_init(&d, &cam->addr, &g_quit, err, cap) < 0) return -1;
+    if (dahua_ctl_init(&d, &cam->addr, &g_quit_out, err, cap) < 0) return -1;
     int rc = -1;
     if (dahua_ctl_login(&d, NULL, NULL, err, cap) == 0) {
         cJSON *t = dahua_ctl_get_config(&d, "AlarmOut", err, cap);
@@ -591,7 +594,7 @@ static int hik_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t ca
 static int hik_output(const det_camera_t *cam, int n, int on, char *err, size_t cap)
 {
     hik_conn_t h;
-    if (hik_conn_init(&h, &cam->addr, &g_quit) < 0) {
+    if (hik_conn_init(&h, &cam->addr, &g_quit_out) < 0) {
         snprintf(err, cap, "no camera address ISAPI can use");
         return -1;
     }
@@ -635,8 +638,10 @@ static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static slot_t          g_slot[CHANNEL_MAX];
 static unsigned        g_gen;
 static uint64_t        g_ask;               /* channels to ask, bit ch */
-static out_req_t       g_out[OUT_QUEUE];
-static int             g_out_h, g_out_n;
+/* The cameras' outputs as the alarms want them and as last sent, a bit per
+ * output: the worker sends what differs, the latest wish winning, so
+ * nothing is queued that could overflow or be dropped. */
+static unsigned char   g_out_want[CHANNEL_MAX], g_out_sent[CHANNEL_MAX];
 static pthread_t       g_thread;
 static int             g_up, g_stop;
 
@@ -719,11 +724,19 @@ static void *worker(void *arg)
     vg_thread_name("cam_io");
     pthread_mutex_lock(&g_mu);
     /* outputs switched off as vigild stops are still sent */
-    while (!g_stop || g_out_n) {
-        if (g_out_n) {
-            out_req_t q = g_out[g_out_h];
-            g_out_h = (g_out_h + 1) % OUT_QUEUE;
-            --g_out_n;
+    for (;;) {
+        out_req_t q = { -1, 0, 0 };
+        for (int ch = 0; ch < CHANNEL_MAX && q.ch < 0; ++ch) {
+            unsigned d = (unsigned)(g_out_want[ch] ^ g_out_sent[ch]);
+            if (!d) continue;
+            q.ch = ch;
+            q.n = __builtin_ctz(d);
+            q.on = g_out_want[ch] >> q.n & 1;
+            /* sent as wished, whatever comes of it (logged): a camera
+             * that cannot be reached is not asked again and again */
+            g_out_sent[ch] = (unsigned char)(g_out_sent[ch] ^ (1u << q.n));
+        }
+        if (q.ch >= 0) {
             pthread_mutex_unlock(&g_mu);
             output(&q);
             pthread_mutex_lock(&g_mu);
@@ -839,12 +852,13 @@ int cam_io_output(int ch, int n, int on)
     if (ch < 0 || ch >= CHANNEL_MAX || n < 0 || n >= RELAYS) return -1;
     pthread_mutex_lock(&g_mu);
     int rc = -1;
-    if (g_out_n < OUT_QUEUE && wake() == 0) {
-        g_out[(g_out_h + g_out_n++) % OUT_QUEUE] = (out_req_t){ ch, n, on };
+    if (wake() == 0) {
+        if (on) g_out_want[ch] = (unsigned char)(g_out_want[ch] | 1u << n);
+        else g_out_want[ch] = (unsigned char)(g_out_want[ch] & ~(1u << n));
         rc = 0;
     }
     pthread_mutex_unlock(&g_mu);
-    if (rc < 0) vg_log("alarm: CAM%d: alarm output %d: too many waiting, not switched", ch + 1, n + 1);
+    if (rc < 0) vg_log("alarm: CAM%d: alarm output %d: not switched (stopping)", ch + 1, n + 1);
     return rc;
 }
 
@@ -853,8 +867,9 @@ void cam_io_shutdown(void)
     pthread_mutex_lock(&g_mu);
     int up = g_up;
     g_stop = 1;
-    /* a question in flight gives up; outputs to switch off go first */
-    if (!g_out_n) g_quit = 1;
+    /* a question in flight gives up; the outputs still to switch (off, as
+     * alarm_stop asked) are sent before the worker ends */
+    g_quit = 1;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
     if (up) pthread_join(g_thread, NULL);
@@ -862,7 +877,8 @@ void cam_io_shutdown(void)
     g_up = 0;
     g_stop = 0;
     g_quit = 0;
-    g_out_n = 0;
+    memset(g_out_want, 0, sizeof g_out_want);
+    memset(g_out_sent, 0, sizeof g_out_sent);
     g_ask = 0;
     for (int c = 0; c < CHANNEL_MAX; ++c) g_slot[c].queued = 0;
     pthread_mutex_unlock(&g_mu);

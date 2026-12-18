@@ -177,7 +177,8 @@ static void rule_defaults(config_alarm_rule_t *r)
 static int rule_acts(const config_alarm_rule_t *r)
 {
     return r->popup || r->toast || r->buzzer || r->record || r->record_cameras || r->snapshot || r->mail ||
-           r->center || r->telegram || r->hook[0] || r->ptz_camera;
+           r->center || r->telegram || r->hook[0] || r->ptz_camera || r->alarm_out || r->camera_out || r->ftp ||
+           r->tour;
 }
 
 /* What switching kind `t` on or off for camera ch takes: 0 nothing, 1 a

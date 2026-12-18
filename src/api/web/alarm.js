@@ -358,7 +358,7 @@
           'read by the camera or the recorder.'));
 
       // ---- Camera events: what the camera picked says it reports ----
-      let capsTimer = 0;
+      let capsTimer = 0, closed = false;
       function capsText() {
         capsLine.textContent = '';
         if (mode !== 'camera' || cam < 0 || !ch.has(cam)) return;
@@ -386,7 +386,7 @@
         if (mode !== 'camera' || cam < 0 || !ch.has(cam)) { capsText(); return; }
         const k = cam;
         const r = await VG.api('GET', '/alarms/caps?channel=' + (k + 1));
-        if (!r.ok || k !== cam) return;
+        if (closed || !r.ok || k !== cam) return;      // the page left meanwhile, or another camera picked
         const c = (r.data.channels || [])[0];
         const was = JSON.stringify(caps[k] || null);
         if (c) caps[k] = c;
@@ -830,7 +830,7 @@
       drawList();
       drawFoot();
       capsPoll();
-      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); clearTimeout(capsTimer); if (models) models(); };
+      return () => { closed = true; if (grid) grid.done(); if (timer) clearInterval(timer); clearTimeout(capsTimer); if (models) models(); };
     };
   }
 

@@ -1355,7 +1355,9 @@ static int check_gpios(const char *v, char *msg, size_t cap)
     return 0;
 }
 
-/* A share's name or "" (config_check_nas_refs checks it is an FTP share). */
+/* A share's name or "": not checked against nas[] (a share removed would
+ * refuse Storage's save); a name that is no FTP share is said in the log
+ * when an upload finds none. */
 static int check_nas_ref(const char *v, char *msg, size_t cap) { return v[0] ? check_nas_name(v, msg, cap) : 0; }
 
 static const char *const k_ftp_what[] = { "both", "snapshot", "clip", NULL };

@@ -54,6 +54,7 @@ typedef struct {
     unsigned char out, cam_out;     /* the alarm outputs it holds on: the recorder's, its camera's */
     time_t   out_until;             /* 0: no limit */
     int      ftp_clip;              /* its clip goes to alarm_actions.ftp_share */
+    time_t   ftp_told;              /* the clip's span last told the uploader (a second's turns tell it once) */
 } akey_t;
 
 static pthread_mutex_t g_qlock = PTHREAD_MUTEX_INITIALIZER;
@@ -643,7 +644,8 @@ void alarm_process(time_t now)
                 outs |= k->out;
                 if (k->e.ch >= 0 && k->e.ch < CHANNEL_MAX) cam_outs[k->e.ch] |= k->cam_out;
             }
-            if (k->e.active && k->ftp_clip) {
+            if (k->e.active && k->ftp_clip && k->ftp_told != now) {
+                k->ftp_told = now;
                 /* the clip's span as it stands: the uploader keeps it open */
                 deferred_t *d = todo_add(&todo, D_FTP_CLIP);
                 if (d) {
