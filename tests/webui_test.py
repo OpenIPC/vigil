@@ -750,9 +750,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
         click = "(() => { const b = [...document.querySelectorAll('%s')].find(b => %s); b.click(); })()"
         save = "[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()"
         c.js("location.hash = '#/settings/alarm/camera'")
-        check(c.wait("document.querySelectorAll('.pane .evrow').length === 12 && !!%s && !!%s &&"
-                     " document.querySelector('.pane select.evcam').value === '0'" % (ev_row % "motion", ev_row % "plate"), 10),
-              "browser: Camera events, CAM1 picked, a row per event, Listed plate among them")
+        check(c.wait("document.querySelectorAll('.pane .evrow').length === 13 && !!%s && !!%s && !!%s &&"
+                     " document.querySelector('.pane select.evcam').value === '0'"
+                     % (ev_row % "motion", ev_row % "plate", ev_row % "plate_read"), 10),
+              "browser: Camera events, CAM1 picked, a row per event, Plate and Listed plate among them")
+        check(c.wait("/camera (could not be asked|says over)|Asking the camera/.test(document.querySelector('.pane .evcaps').textContent) &&"
+                     " [...document.querySelectorAll('.pane .evcaps button')].some(b => b.textContent === 'Ask again')", 10),
+              "browser: what CAM1 says it reports, over the rows, Ask again")
         check(c.wait("['motion', 'line_crossing', 'intrusion'].every(k => { const a = %s.querySelector('a.ev-area'); return a &&"
                      " a.getAttribute('href') === '#/camset/1/detection'; }) && !%s.querySelector('a.ev-area')"
                      % (ev_row.replace("%s", "' + k + '"), ev_row % "human"), 5),
@@ -765,11 +769,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Motion's actions, without the schedule")
         c.js("(() => { const m = document.querySelector('.row[data-path=\"alarm_rules.mail\"] input'); m.checked = true;"
              " m.dispatchEvent(new Event('change')); })()")
+        check(all(c.js("!!document.querySelector('.row[data-path=\"alarm_rules.%s\"] input')" % k) is True
+                  for k in ("alarm_out", "camera_out", "ftp", "tour")),
+              "browser: the new actions: Alarm output, Camera's alarm output, FTP upload, Tour cameras")
+        c.js("(() => { const t = document.querySelector('.row[data-path=\"alarm_rules.alarm_out\"] input'); t.value = '1';"
+             " t.dispatchEvent(new Event('input')); })()")
         c.js(click % (".pane button", "b.textContent === 'OK'"))
+        check(c.wait("/Alarm out 1/.test(%s.textContent)" % (ev_row % "motion"), 5), "browser: Motion's row says Alarm out 1")
         c.js(save)
-        check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 1 and r.get("mail")
-                                   for r in (file_config().get("alarm_rules") or [])), 8),
-              "browser: OK, Save: CAM1's Motion mails (alarm_rules)")
+        check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 1 and r.get("mail") and
+                                   r.get("alarm_out") == "1" for r in (file_config().get("alarm_rules") or [])), 8),
+              "browser: OK, Save: CAM1's Motion mails, alarm output 1 (alarm_rules)")
         c.js(click % (".pane button", "b.textContent === 'Copy to...'"))
         check(c.wait("!!document.querySelector('.ask.win')", 5), "browser: Copy to..., a window")
         check(c.wait("[...document.querySelectorAll('.ask.win label')].some(l => l.textContent.trim() === 'All') &&"
@@ -781,9 +791,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: All ticks every channel's box")
         c.js(click % (".ask.win button", "b.textContent === 'Copy'"))
         c.js(save)
-        check(wait_for(lambda: [(r.get("source"), r.get("camera"), r.get("mail")) for r in (file_config().get("alarm_rules") or [])]
-                       == [("motion", 0, True)], 8),
-              "browser: copied to every camera: every camera's Motion mails, no camera's own left")
+        check(wait_for(lambda: [(r.get("source"), r.get("camera"), r.get("mail"), r.get("alarm_out"))
+                                for r in (file_config().get("alarm_rules") or [])] == [("motion", 0, True, "1")], 8),
+              "browser: copied to every camera: every camera's Motion mails, no camera's own left (%s)"
+              % [(r.get("source"), r.get("camera"), r.get("mail"), r.get("alarm_out")) for r in (file_config().get("alarm_rules") or [])])
         c.wait("!document.querySelector('button.primary.busy')", 5)
         c.js("%s.querySelectorAll('button.evfield')[0].click()" % (ev_row % "motion"))
         check(c.wait("!!document.querySelector('table.wk.ev')", 5), "browser: Motion's schedule, its week")

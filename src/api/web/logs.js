@@ -112,8 +112,9 @@
   }
 
   VG.subpage({ group: 'operation', id: 'logs', title: 'Logs', icon: 'file', order: 100, perm: 'live', probe: '/logs/alarms?limit=1', render });
-  // Events in the menu bar: the alarm log (what the cameras and the
-  // recorder reported), as Operation > Logs shows it.
-  VG.page({ id: 'events', title: 'Events', icon: 'bellring', order: 30, perm: 'live', probe: '/logs/alarms?limit=1',
+  // Alarm log in the menu bar: what the cameras and the recorder reported,
+  // as Operation > Logs shows it (not "Events": that is the main menu's
+  // card of the event rules).
+  VG.page({ id: 'events', title: 'Alarm log', icon: 'bellring', order: 30, perm: 'live', probe: '/logs/alarms?limit=1',
             render: (el) => render(el, ['alarms']) });
 })();

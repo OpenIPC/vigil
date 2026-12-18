@@ -27,7 +27,9 @@
   const F = VG.set;
   const SLOTS = 48;
   // a camera's events, and the plates listed in Actions that a camera or the recorder read
-  const CAM_SOURCES = ['motion', 'human', 'face', 'vehicle', 'line_crossing', 'intrusion', 'video_loss', 'tamper', 'alarm_input', 'other', 'animal', 'plate'];
+  const CAM_SOURCES = ['motion', 'human', 'face', 'vehicle', 'line_crossing', 'intrusion', 'video_loss', 'tamper', 'alarm_input', 'other', 'animal',
+    'plate_read', 'plate'];
+  const CAM_KINDS = 11;     // CAM_SOURCES' first: the camera's event types (what it says it reports names them)
   // The storage's alarms together (the disks', RAID's, the shares'), then the rest.
   const SYS_SOURCES = ['camera_offline', 'disk_full', 'disk_error', 'disk_warning', 'no_disk', 'raid_degraded', 'nas_lost',
     'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
@@ -37,17 +39,20 @@
   const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)']];
   const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
   const ACT_NAMES = { popup: 'full screen', toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
-    center: 'alarm center', ptz: 'PTZ', telegram: 'Telegram', hook: 'webhook' };
+    center: 'alarm center', ptz: 'PTZ', telegram: 'Telegram', hook: 'webhook', alarm_out: 'alarm output',
+    camera_out: 'camera\'s output', ftp: 'FTP', tour: 'tour' };
+  const VIA = { netip: 'NETIP', onvif: 'ONVIF', dahua: 'Dahua\'s protocol', hikvision: 'ISAPI' };
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
   const hms = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
   const who = (cam) => (cam > 0 ? 'CAM' + cam : 'Recorder');
-  let labels = {};
+  let labels = {}, outputs = 0;
   const label = (key) => labels[key] || key;
   async function loadLabels() {
     const r = await VG.api('GET', '/alarms?recent=0');
     if (r.ok) for (const s of r.data.sources || []) labels[s.key] = s.label;
+    if (r.ok) outputs = r.data.outputs || 0;
     return r;
   }
 
@@ -132,6 +137,10 @@
     if (r.hook) o.push('Webhook ' + (r.hook === 'all' ? '(all)' : r.hook));
     if (r.center) o.push('Alarm center');
     if (r.ptz_camera > 0 && r.ptz_preset) o.push('PTZ CAM' + r.ptz_camera + ' › ' + r.ptz_preset);
+    if (r.alarm_out) o.push('Alarm out ' + r.alarm_out);
+    if (r.camera_out && withPopup) o.push('Camera\'s out ' + r.camera_out);
+    if (r.ftp && withPopup) o.push('FTP');
+    if (r.tour) o.push('Tour ' + r.tour);
     return o.length ? o.join(', ') : 'listed only';
   }
 
@@ -167,9 +176,10 @@
   // The armed week: a row a day, 48 half hours, blue armed; drawn with the
   // brush (Armed or Off) by a click or a drag. A day's name picks the day
   // Copy the day to all days copies.
-  function weekGrid(rule, state, changed) {
+  function weekGrid(rule, state, changed, ro) {
     const tb = h('tbody');
     const paint = (d, s) => {
+      if (ro) return;
       const v = rule[DAYS[d]].split('');
       v[s] = state.brush;
       rule[DAYS[d]] = v.join('');
@@ -182,8 +192,8 @@
         const tr = h('tr', h('th' + (d === state.day ? '.on' : ''), { on: { click: () => { state.day = d; draw(); } }, title: 'Copy picks this day' }, DAY_NAMES[d].slice(0, 3)));
         for (let s = 0; s < SLOTS; ++s) {
           const td = h('td' + (rule[day][s] === 'A' ? '.arm' : ''), { title: DAY_NAMES[d] + ' ' + String(Math.floor(s / 2)).padStart(2, '0') + ':' + (s % 2 ? '30' : '00') });
-          td.onmousedown = (e) => { e.preventDefault(); down = true; paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; };
-          td.onmouseenter = () => { if (down) { paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; } };
+          td.onmousedown = (e) => { e.preventDefault(); if (ro) return; down = true; paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; };
+          td.onmouseenter = () => { if (down && !ro) { paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; } };
           tr.appendChild(td);
         }
         tb.appendChild(tr);
@@ -229,7 +239,13 @@
       }
       const kinds = (recSt && recSt.kinds) || [];
       await loadLabels();
-      const ch = await F.channelList();
+      // a user who may not read the cameras' settings sees the channels as the status has them
+      let ch;
+      try { ch = await F.channelList(); } catch (e) {
+        const sc = (VG.status && VG.status.channels) || [];
+        const cs = sc.map((c) => ({ protocol: c.url ? c.url.split(':')[0] : '', name: c.name || '', events: 'auto', noread: true }));
+        ch = { cams: cs, n: Math.max(cs.length, 1), has: (i) => !!(cs[i] && cs[i].protocol) };
+      }
       let rules = await VG.get('/config/alarm_rules'), stored = JSON.stringify(rules);
       let cams = ch.cams;
       let ev = cams.map((c) => c.events || 'auto');
@@ -239,8 +255,9 @@
       const classesOf = (kind) => ((recSt && recSt.classes) || []).filter((x) => x.kind === kind).map((x) => x.name);
       let rd = recOf(cams), rdStored = JSON.stringify(rd);
       let rateKept = {};        // a camera's rate while its last kind is off, not saved yet
-      let hooks = [];
+      let hooks = [], ftpShare = '';
       try { hooks = (await VG.get('/config/hooks')).map((x) => x.name).filter(Boolean); } catch (e) { /* not this user's */ }
+      try { ftpShare = (await VG.get('/config/alarm_actions')).ftp_share || ''; } catch (e) { /* not this user's */ }
       const def = {};
       for (const f of sec.fields) def[f.key] = f.default;
       const fresh = (src, camera) => Object.assign({}, def, { source: src, camera });
@@ -281,20 +298,34 @@
           return '';
         }
         if (system || k < 0 || src === 'video_loss') return '';
+        if (src === 'plate_read' && analog(k)) return 'An analog input reads no plates';
         if (src === 'plate') return !analog(k) || kinds.includes('plate') ? '' : 'An analog input reads no plates; the recorder\'s plates are off';
         if (analog(k)) return 'An analog input reports its video loss only';
         if (k < ev.length && ev[k] === 'off') return 'Its events are off (Channels, the camera\'s Events from)';
+        // what the camera says it reports, where it was asked and said so
+        const c = caps[k];
+        if (c && c.state === 'known' && CAM_SOURCES.indexOf(src) < CAM_KINDS && (c.said || []).includes(src)) {
+          if (!(c.events || []).includes(src)) return 'Not supported by this camera (it says so' + (c.via ? ' over ' + (VIA[c.via] || c.via) : '') + ')';
+          return '';
+        }
         const p = (cams[k] || {}).protocol;
         if (src === 'animal' && (p === 'dahua' || p === 'hikvision')) return (p === 'dahua' ? 'Dahua' : 'Hikvision') + ' cameras do not report animals';
         return '';
       }
       const chanName = (k) => 'CAM' + (k + 1) + ((cams[k] && cams[k].name) ? ' · ' + cams[k].name : '');
+      // What each camera says it reports (GET /alarms/caps), by channel (0-based)
+      const caps = {};
+      if (mode === 'camera') {
+        const r = await VG.api('GET', '/alarms/caps');
+        if (r.ok) for (const c of r.data.channels || []) caps[c.channel - 1] = c;
+      }
 
       if (!VG.can('system')) pane.appendChild(h('p.st-warn', '⚠ Changing what alarms do needs the system permission.'));
       const head = h('div.acts.evtop'), list = h('div.panel.evrows'), editor = h('div'), foot = h('div');
-      const notes = h('div');
+      const notes = h('div'), capsLine = h('div.acts.evcaps');
       pane.appendChild(head);
       pane.appendChild(editor);
+      pane.appendChild(capsLine);
       pane.appendChild(list);
       pane.appendChild(foot);
       // the engine: its use now (the bar), where the settings put it (the mark)
@@ -326,6 +357,45 @@
           'and listed in Live alarms. What the camera itself detects, and where, is set in its camera settings\' Detection (Area); Listed plate is a plate of Actions\' list, ' +
           'read by the camera or the recorder.'));
 
+      // ---- Camera events: what the camera picked says it reports ----
+      let capsTimer = 0;
+      function capsText() {
+        capsLine.textContent = '';
+        if (mode !== 'camera' || cam < 0 || !ch.has(cam)) return;
+        const c = caps[cam] || { state: 'busy' };
+        const hm = c.when ? hms(c.when).slice(0, 5) : '';
+        let t;
+        if (c.state === 'known') {
+          t = 'Rows as the camera says over ' + (VIA[c.via] || c.via) + ' (asked ' + hm + '); kinds it did not mention as its protocol can send them.';
+          if (c.outputs >= 0) t += ' It has ' + c.outputs + ' alarm output' + (c.outputs === 1 ? '' : 's') + '.';
+        } else if (c.state === 'error') t = 'The camera could not be asked what it reports (' + c.error + '): rows as its protocol can send them.';
+        else if (c.state === 'none') t = 'Rows as the camera\'s events can come.';
+        else t = 'Asking the camera what it reports...';
+        const again = h('button', { type: 'button', on: { click: async () => {
+          await VG.api('POST', '/alarms/caps', { channel: cam + 1 });
+          caps[cam] = { state: 'busy' };
+          capsText();
+          capsPoll();
+        } } }, 'Ask again');
+        again.disabled = !['known', 'error'].includes(c.state);
+        capsLine.appendChild(h('span.muted', { style: { flex: '1' } }, t));
+        capsLine.appendChild(again);
+      }
+      // the camera picked's answer, asked when not known, followed until it comes
+      async function capsPoll() {
+        if (mode !== 'camera' || cam < 0 || !ch.has(cam)) { capsText(); return; }
+        const k = cam;
+        const r = await VG.api('GET', '/alarms/caps?channel=' + (k + 1));
+        if (!r.ok || k !== cam) return;
+        const c = (r.data.channels || [])[0];
+        const was = JSON.stringify(caps[k] || null);
+        if (c) caps[k] = c;
+        capsText();
+        if (JSON.stringify(caps[k] || null) !== was && edit < 0) drawList();
+        clearTimeout(capsTimer);
+        if (c && (c.state === 'busy' || c.state === 'unknown')) capsTimer = setTimeout(capsPoll, 1000);
+      }
+
       // ---- the camera picked, Copy to... ----
       let pick = null;
       if (!system) {
@@ -342,7 +412,7 @@
           pick.appendChild(h('optgroup', { label: 'Analog inputs' }, anK.map(opt)));
         } else for (let k = 0; k < ch.n; ++k) pick.appendChild(opt(k));
         pick.value = String(cam);
-        pick.onchange = () => { closeEditor(); cam = Number(pick.value); drawList(); drawFoot(); tick(); };
+        pick.onchange = () => { closeEditor(); cam = Number(pick.value); drawList(); drawFoot(); tick(); capsPoll(); };
         head.appendChild(h('label', 'Camera '));
         head.appendChild(pick);
         head.appendChild(h('span', { style: { flex: '1' } }));
@@ -446,6 +516,7 @@
           else if (cam < 0 || !ch.has(cam)) foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.'));
           return;
         }
+        if (cams[cam] && cams[cam].noread) { foot.appendChild(h('p.muted.card', 'How often the recorder looks at this camera is seen with the cameras permission.')); return; }
         rateFollow();
         if (cam < 0 || cam >= rd.length) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its switches apply once one is added.')); return; }
         let looks;
@@ -535,7 +606,7 @@
       }
 
       let grid = null;
-      const shown = (v) => { for (const e of [list, head, foot, notes]) e.style.display = v ? '' : 'none'; };
+      const shown = (v) => { for (const e of [list, head, foot, notes, capsLine]) e.style.display = v ? '' : 'none'; };
       function shut() {
         if (grid) grid.done();
         grid = null;
@@ -574,14 +645,21 @@
         const r = rules[edit];
         for (const d of DAYS) if (!r[d] || r[d].length !== SLOTS) r[d] = (r[d] || '').padEnd(SLOTS, '-').slice(0, SLOTS);
         shown(false);
+        // without the permission to change it, it is shown, not edited (as the screen's)
+        const ro = !VG.can('system');
         editor.appendChild(h('h4', (rec ? label(src).replace(' (recorder)', '') : label(src)) + ' · ' +
           (cam >= 0 ? 'CAM' + (cam + 1) : 'the recorder') + ' — ' + (kind === 'sched' ? 'schedule' : 'actions')));
-        if (kind === 'sched') schedEditor(r); else actsEditor(r, src);
-        editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Cancel'),
-          h('button.primary', { type: 'button', on: { click: closeEditor } }, 'OK')));
-        editor.appendChild(h('p.muted', 'OK keeps the changes on this page; Save writes them.'));
+        if (ro) editor.appendChild(h('p.st-warn', '⚠ Read only: changing what events do needs the system permission.'));
+        if (kind === 'sched') schedEditor(r, ro); else actsEditor(r, src);
+        if (ro) for (const e of editor.querySelectorAll('input, select, button, textarea')) e.disabled = true;
+        if (ro) editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Close')));
+        else {
+          editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Cancel'),
+            h('button.primary', { type: 'button', on: { click: closeEditor } }, 'OK')));
+          editor.appendChild(h('p.muted', 'OK keeps the changes on this page; Save writes them.'));
+        }
       }
-      function schedEditor(r) {
+      function schedEditor(r, ro) {
         const state = { brush: 'A', day: 0 };
         const pb = PRESETS.map(([t], k) => h('button', { type: 'button', on: { click: () => {
           for (const d of DAYS) r[d] = presetWeek(k);
@@ -605,7 +683,7 @@
           custom.classList.toggle('on', k === PRESETS.length);
           brushes.style.display = k === PRESETS.length ? '' : 'none';
         }
-        grid = weekGrid(r, state, () => lit(true));
+        grid = weekGrid(r, state, () => lit(true), ro);
         editor.appendChild(h('div.acts', pb, custom));
         editor.appendChild(brushes);
         editor.appendChild(grid.el);
@@ -664,6 +742,18 @@
         p2.appendChild(sw('mail', 'Mail', 'Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.'));
         p2.appendChild(sw('telegram', 'Telegram', 'Through Network > Telegram\'s bot: the alarm, a picture of the camera and a clip, as set there.'));
         p2.appendChild(sw('center', 'Alarm center', 'Its start and stop, to Network > Alarm center.'));
+        p2.appendChild(text('alarm_out', 'Alarm output', outputs
+          ? 'The recorder\'s alarm outputs (relays) switched on, separated by commas: 1,2 (this one has ' + outputs + '). For the time set in Actions; acknowledging switches them off.'
+          : 'The recorder\'s alarm outputs, separated by commas: 1,2. This one has none vigil knows: set their GPIOs in Actions.', 15));
+        if (!system) {
+          const c = caps[cam];
+          p2.appendChild(text('camera_out', 'Camera\'s alarm output', 'The camera\'s own alarm outputs (relays), switched over its protocol the same way: 1.' +
+            (c && c.state === 'known' && c.outputs >= 0 ? ' This camera says it has ' + c.outputs + '.' : ''), 15));
+          p2.appendChild(sw('ftp', 'FTP upload', ftpShare
+            ? 'The alarm\'s snapshot and clip to the FTP share ' + ftpShare + ' (Actions); the clip of what the camera recorded.'
+            : 'No FTP share is chosen in Actions: nothing is sent until one is.'));
+        }
+        p2.appendChild(text('tour', 'Tour cameras', 'Shown full screen in turn on the recorder\'s screen, each for the time set in Actions, then the view before: 1,2,5. One camera: that one.'));
         // None, All, then each webhook; a name no hook has any more is kept, listed last.
         const names = hooks.slice();
         if (r.hook && r.hook !== 'all' && !names.includes(r.hook)) names.push(r.hook);
@@ -739,7 +829,8 @@
       }, () => VG.route()));
       drawList();
       drawFoot();
-      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); if (models) models(); };
+      capsPoll();
+      return () => { if (grid) grid.done(); if (timer) clearInterval(timer); clearTimeout(capsTimer); if (models) models(); };
     };
   }
 
@@ -788,13 +879,15 @@
     }, () => VG.route()));
   }
 
-  // Live alarms is whoever watches (live); the rules and actions are read
-  // and written with system, as the API keeps them (alarm_rules,
-  // alarm_actions), so only a user with it is shown those pages.
+  // Live alarms and the rules' pages are whoever watches (live), as the
+  // screen shows them: the rules are read with live and written with system
+  // (the API's alarm_rules), their editors read only without it; Actions
+  // (alarm_actions: its addresses, its plates) is read and written with
+  // system, so only a user with it is shown that page.
   const P = (id, t, perm, render, order, ic) => VG.subpage({ group: 'alarm', id, title: t, perm, render, order, icon: ic });
   P('live', 'Live alarms', 'live', livePage, 10, 'alarm');
-  P('camera', 'Camera events', 'system', rulesPage('camera'), 20, 'cctv');
-  P('recorder', 'Recorder events', 'system', rulesPage('recorder'), 25, 'cctv');
-  P('system', 'System alarms', 'system', rulesPage('system'), 30, 'server');
+  P('camera', 'Camera events', 'live', rulesPage('camera'), 20, 'cctv');
+  P('recorder', 'Recorder events', 'live', rulesPage('recorder'), 25, 'cctv');
+  P('system', 'System alarms', 'live', rulesPage('system'), 30, 'server');
   P('actions', 'Actions', 'system', actionsPage, 40, 'bellbolt');
 }());
