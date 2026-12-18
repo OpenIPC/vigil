@@ -43,6 +43,8 @@
 #include <string.h>
 
 #include "hal_detect.h"
+#include "hal_mode.h"
+#include "nvr_budget.h"
 #include "recdet.h"
 #include "yolo.h"
 
@@ -810,8 +812,28 @@ static int h_recorder(struct mg_connection *conn)
             mgmt_models_face_why(st->why_face, face, sizeof face);
             cJSON_AddStringToObject(un, "face", face);
         }
-        if (!(st->kinds & HAL_DET_PLATE)) cJSON_AddStringToObject(un, "plate", st->why_plate);
-        if (!st->face_embed) cJSON_AddStringToObject(un, "face_search", st->why_embed);
+        /* a kind the Mode in force has no room for: which mode has (nvr_budget.h) */
+        char why[NVR_KINDS][96];
+        nvr_boot_whys(hal_mem_budget(), why, NVR_KINDS);
+        char t[128];
+        if (!(st->kinds & HAL_DET_FACE) && why[NVR_K_FACE][0]) {
+            snprintf(t, sizeof t, "Faces %s", why[NVR_K_FACE]);
+            cJSON_ReplaceItemInObjectCaseSensitive(un, "face", cJSON_CreateString(t));
+        }
+        if (!(st->kinds & HAL_DET_PLATE)) {
+            if (why[NVR_K_PLATE][0]) snprintf(t, sizeof t, "Plates %s", why[NVR_K_PLATE]);
+            cJSON_AddStringToObject(un, "plate", why[NVR_K_PLATE][0] ? t : st->why_plate);
+        }
+        if (!st->face_embed) {
+            if (why[NVR_K_EMBED][0]) snprintf(t, sizeof t, "Face search %s", why[NVR_K_EMBED]);
+            cJSON_AddStringToObject(un, "face_search", why[NVR_K_EMBED][0] ? t : st->why_embed);
+        }
+        if (st->mem_kb) {
+            cJSON *mm = cJSON_AddObjectToObject(o, "memory");
+            cJSON_AddNumberToObject(mm, "total_mb", st->mem_kb / 1024);
+            static const char *const part[4] = { "detection", "plates", "faces", "face_search" };
+            for (int k = 0; k < 4; ++k) cJSON_AddNumberToObject(mm, part[k], (st->mem_used_kb[k] + 1023) / 1024);
+        }
     }
     cJSON_AddBoolToObject(o, "face_search", st->face_embed);
     cJSON_AddNumberToObject(o, "look_us", st->look_us);

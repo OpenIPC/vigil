@@ -236,6 +236,13 @@ typedef struct {
     int      room_normal;           /* more cameras at Normal that fit what is left */
     char     why_face[96];          /* faces, plates not in kinds: why ("" they are) */
     char     why_plate[160];
+    /* The video memory set aside for the analytics (an NVR's Mode) and
+     * what detection, plates, faces and face search hold of it, MB; mem_mb
+     * 0: not counted. Kinds the Mode in force has no room for: why_mode
+     * (per UI_NVR_KINDS: "needs mode 16 channels at 4MP (Operation >
+     * Mode)"), "" otherwise. */
+    unsigned mem_mb, mem_used_mb[4];
+    char     why_mode[5][96];
     struct {
         int   looking;              /* its stream is being decoded for detection */
         float want_ps, got_ps;      /* looks a second asked for now and had */

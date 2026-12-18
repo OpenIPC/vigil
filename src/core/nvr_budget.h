@@ -124,6 +124,23 @@ unsigned nvr_dec_kb(const nvr_row_t *r);
  * one. */
 unsigned nvr_nvtm_arena_kb(const char *path);
 
+/* Kind `kind` (NVR_K_*) does not fit row `channels` at `res`, `disp`:
+ * the nearest mode where it does, as words ("needs mode 16 channels at
+ * 4MP (Operation > Mode)"): a smaller picture first, then a display that
+ * decodes less, then fewer channels. 1 with `out`; 0 when it fits there
+ * already; -1 when no mode of this board fits it (`out` says so). */
+int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int kind,
+                  char *out, size_t cap);
+
+/* The trade this start laid the video memory out for (main.c, before
+ * hal_init; a mode saved since waits for its reboot): its picture size
+ * (NONE: none chosen) and display. Any thread. */
+void nvr_boot_set(nvr_res_t res, int disp, int channels);
+nvr_res_t nvr_boot_res(int *disp, int *channels);
+/* Per kind (NVR_K_*), on board `b` under the trade in force: what it
+ * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
+void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);
+
 /* This recorder's networks as found in the models directories (models.h:
  * yolov8n, the plate set in use, YuNet, SFace; each file's header): what
  * nvr_row counts instead of the board's defaults (the looks' times are

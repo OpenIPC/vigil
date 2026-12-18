@@ -987,6 +987,21 @@ static void test_nvr_budget(const char *dir)
     unlink(path);
     CHECK(nvr_nvtm_arena_kb(path) == 0, "no file: 0");
 
+    /* a kind the mode has no room for: the nearest mode that has */
+    char need[120];
+    CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_DETECT, need, sizeof need) == 0,
+          "detection fits 16 x 8MP: nothing needed");
+    CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == 1 &&
+              strstr(need, "needs mode 16 channels at 4MP") && strstr(need, "Operation > Mode"),
+          "face search at 16 x 8MP: a smaller picture first (%s)", need);
+    hal_mem_budget_t tiny = k_nt;
+    tiny.video_kb = 150 * 1024;
+    CHECK(nvr_mode_need(&tiny, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == 1 &&
+              strstr(need, "menus only"), "at 2MP already: a display that decodes less (%s)", need);
+    tiny.video_kb = 60 * 1024;
+    CHECK(nvr_mode_need(&tiny, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == -1 &&
+              strstr(need, "any mode"), "no mode at all: said (%s)", need);
+
     /* the trade's settings survive a new row */
     config_mode_t cm;
     memset(&cm, 0, sizeof cm);

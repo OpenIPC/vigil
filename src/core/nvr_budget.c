@@ -161,6 +161,72 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
     if (det_us && b->npu_us) o->look_ms = (unsigned)(((uint64_t)det_us * (unsigned)n * 1000 + b->npu_us - 1) / b->npu_us);
 }
 
+static int kind_fits(const hal_mem_budget_t *b, const nvr_models_t *m, int ch, nvr_res_t r, int d, int kind)
+{
+    nvr_row_t o;
+    nvr_row(b, m, ch, r, d, &o);
+    return o.fits && o.kind[kind].fits;
+}
+
+int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int kind,
+                  char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!b || kind < 0 || kind >= NVR_KINDS) return -1;
+    if (kind_fits(b, m, channels, res, disp, kind)) return 0;
+    static const char *const dn[] = { "", "menus only", "no local display" };
+    nvr_res_t cls[NVR_RES_N];
+    int nc = nvr_classes(b, cls, NVR_RES_N);
+    /* the same channels and display, a smaller picture */
+    for (int i = nc - 1; i >= 0; --i)
+        if (cls[i] < res && kind_fits(b, m, channels, cls[i], disp, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s%s%s (Operation > Mode)", channels, nvr_res_name(cls[i]),
+                     disp ? ", " : "", dn[disp]);
+            return 1;
+        }
+    /* a display that decodes less */
+    for (int d = disp + 1; d <= HAL_DISP_NONE; ++d)
+        if (kind_fits(b, m, channels, res, d, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s, %s (Operation > Mode)", channels, nvr_res_name(res), dn[d]);
+            return 1;
+        }
+    /* fewer channels */
+    int counts[8], n = nvr_counts(channels, counts, 8);
+    for (int i = n - 1; i >= 0; --i)
+        if (counts[i] < channels && kind_fits(b, m, counts[i], res, disp, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s%s%s (Operation > Mode)", counts[i], nvr_res_name(res),
+                     disp ? ", " : "", dn[disp]);
+            return 1;
+        }
+    snprintf(out, cap, "does not fit this recorder's video memory in any mode");
+    return -1;
+}
+
+static _Atomic int g_boot_res, g_boot_disp, g_boot_ch;
+
+void nvr_boot_set(nvr_res_t res, int disp, int channels)
+{
+    g_boot_res = res;
+    g_boot_disp = disp;
+    g_boot_ch = channels;
+}
+
+nvr_res_t nvr_boot_res(int *disp, int *channels)
+{
+    if (disp) *disp = g_boot_disp;
+    if (channels) *channels = g_boot_ch;
+    return (nvr_res_t)g_boot_res;
+}
+
+void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
+{
+    for (int k = 0; k < n; ++k) why[k][0] = 0;
+    int d, ch;
+    nvr_res_t r = nvr_boot_res(&d, &ch);
+    if (!b || r == NVR_RES_NONE || ch <= 0) return;
+    for (int k = 0; k < n && k < NVR_KINDS; ++k) nvr_mode_need(b, NULL, ch, r, d, k, why[k], sizeof why[k]);
+}
+
 int nvr_counts(int cap, int *out, int max)
 {
     static const int k[] = { 4, 9, 16, 32, 36, 64 };

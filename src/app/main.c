@@ -1072,6 +1072,7 @@ static void tell_mode(const vigil_config_t *c)
         m.display = disp < 0 ? HAL_DISP_LIVE : disp;
     }
     g_display = m.max_w ? m.display : HAL_DISP_LIVE;
+    nvr_boot_set(m.max_w ? res : NVR_RES_NONE, g_display, chmode_row_channels(&row));
     channels_set_dec_cap(m.max_w, m.max_h);
     play_set_cap(m.max_w, m.max_h);
     hal_zero_cfg_t zc;

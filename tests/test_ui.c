@@ -9592,6 +9592,9 @@ static void test_alarm_pages(void)
                   "Recorder events: Plate read greyed for the memory, not for a model");
             CHECK(find("No face model: none published in nvtnpu-models yet", 0),
                   "Recorder events: Face greyed, no face model published (the check found none)");
+            run(1200);
+            CHECK(find("Video memory for the analytics: 14 MB of 52 MB held now", 1),
+                  "Recorder events: the analytics' video memory, what detection holds");
             run(4000);                  /* the last save's toast gone */
             shot("events_recorder_no_room");
             lv_obj_t *mt = find("The recorder does not read plates", 1);

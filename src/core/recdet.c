@@ -960,6 +960,8 @@ void recdet_status(recdet_status_t *out)
     out->face_us = caps.kinds & HAL_DET_FACE ? caps.look_us[4] : 0;
     out->plate_us = caps.kinds & HAL_DET_PLATE ? caps.look_us[3] : 0;
     out->budget_us = caps.budget_us;
+    out->mem_kb = caps.mem_kb;
+    memcpy(out->mem_used_kb, caps.mem_used_kb, sizeof out->mem_used_kb);
     if (caps.kinds) {
         snprintf(out->why_face, sizeof out->why_face, "%s", caps.kinds & HAL_DET_FACE ? "" : caps.why_face);
         snprintf(out->why_plate, sizeof out->why_plate, "%s", caps.kinds & HAL_DET_PLATE ? "" : caps.why_plate);

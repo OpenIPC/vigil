@@ -22,6 +22,8 @@ unsigned nvt_face_stage_us(void);
 /* Face search's network (sface-112) a face, on average, until measured
  * an estimate (us). */
 unsigned nvt_face_embed_us(void);
+/* The HDAL memory face search's network holds now (KiB; 0: not loaded). */
+unsigned nvt_face_embed_kb(void);
 /* HDAL memory it needs past the detector's (KiB). */
 unsigned nvt_face_reserve_kb(void);
 

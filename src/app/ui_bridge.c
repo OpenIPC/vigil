@@ -1016,6 +1016,14 @@ static void rec_status_ui(ui_rec_det_t *out)
     out->room_normal = st->room_normal;
     if (st->kinds && !(st->kinds & HAL_DET_FACE)) mgmt_models_face_why(st->why_face, out->why_face, sizeof out->why_face);
     snprintf(out->why_plate, sizeof out->why_plate, "%s", st->why_plate);
+    out->mem_mb = st->mem_kb / 1024;
+    for (int k = 0; k < 4; ++k) out->mem_used_mb[k] = (st->mem_used_kb[k] + 1023) / 1024;
+    /* the kinds the Mode in force has no room for: which mode has */
+    nvr_boot_whys(hal_mem_budget(), out->why_mode, 5);
+    if (out->why_mode[NVR_K_PLATE][0] && !(out->kinds & UI_DET_PLATE))
+        snprintf(out->why_plate, sizeof out->why_plate, "Plates %s", out->why_mode[NVR_K_PLATE]);
+    if (out->why_mode[NVR_K_FACE][0] && !(out->kinds & UI_DET_FACE))
+        snprintf(out->why_face, sizeof out->why_face, "Faces %s", out->why_mode[NVR_K_FACE]);
     for (int c = 0; c < UI_MAX_CHANNELS && c < CHANNEL_MAX; ++c) {
         out->ch[c].looking = st->ch[c].looking;
         out->ch[c].want_ps = st->ch[c].want_ps;
