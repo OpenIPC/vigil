@@ -1119,7 +1119,7 @@ def main():
                              "sun": "-" * 48, "hook": "" if cam % 3 else "all", "alarm_out": "2,1" if cam == 5 else "",
                              "camera_out": "1" if cam == 5 else "", "ftp": cam == 5, "tour": "4,2" if cam == 5 else ""})
         st, _, body = api.json("PUT", "/api/v1/config/alarm_rules", many)
-        check(st == 200 and len(body) == len(many), "16 cameras' 18 kinds, each its own rule: saved (%s, %d)"
+        check(st == 200 and len(body) == len(many), "16 cameras' kinds, each its own rule: saved (%s, %d)"
               % (st, len(body) if isinstance(body, list) else -1))
         st, _, got = api.json("GET", "/api/v1/config/alarm_rules")
         r5 = [r for r in got if r["camera"] == 5 and r["source"] == "rec_plate"]
@@ -1130,7 +1130,7 @@ def main():
               "read back whole: the defaults filled in, the cameras in order, the week as letters (%s)" % (r5[:1],))
         with open(cfg_path) as f:
             text = f.read()
-        check(text.count("    sun: ") == 16 * 18 and text.count("    mon: ") == 0 and text.count("    toast: ") == 0,
+        check(text.count("    sun: ") == 16 * len(kinds) and text.count("    mon: ") == 0 and text.count("    toast: ") == 0,
               "the file keeps only what differs from the defaults (%d sun, %d mon)"
               % (text.count("    sun: "), text.count("    mon: ")))
         check(file_config()["alarm_rules"] == got, "the file reads back as the API answered")
