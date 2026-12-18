@@ -997,16 +997,27 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... Search finds today's recordings, every span chosen")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
-        # AI, the screen's four pages (ai.js)
+        # AI, the screen's six pages (ai.js)
         c.js("location.hash = '#/ai'")
         check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
-                     " 'Event search,Licence plates,Heatmap,Activity'", 10), "browser: #/ai opens AI > Event search, the screen's four pages")
+                     " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search'", 10),
+              "browser: #/ai opens AI > Event search, the screen's six pages")
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Search').click()")
         check(c.wait("document.querySelectorAll('.pane table.ai-res tbody tr').length > 0 || /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
               "browser: ... a search answers")
         check(c.wait("[...document.querySelectorAll('.pane button')].find(b => /Draw on the picture/.test(b.textContent)).disabled &&"
                      " /Anywhere \\(one camera to draw\\)/.test(document.querySelector('.pane').textContent)", 5),
               "browser: Area: anywhere, drawn only for one camera")
+        # Day summary: a camera and a day, its tiles (or none); Face search: no model here, why
+        c.js("location.hash = '#/settings/ai/summary'")
+        check(c.wait("/seen, from \\d+ event|cannot be read/.test(document.querySelector('.pane').textContent) &&"
+                     " !!document.querySelector('.pane .ai-sum')", 15), "browser: AI > Day summary answers")
+        sm = c.js("VG.api('GET', '/ai/summary?camera=1&from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000))"
+                  ".then(r => r.status + ' ' + Array.isArray(r.data.tiles))")
+        check(sm == "200 true", "/ai/summary: tiles (%s)" % sm)
+        c.js("location.hash = '#/settings/ai/faces'")
+        check(c.wait("/neural-network engine|No face embedding model/.test(document.querySelector('.pane').textContent)", 10),
+              "browser: AI > Face search says why there is none")
         # Heatmap: a box seen by CAM1 (the API's area answers), painted; its
         # hot spot's click is Event search there
         c.js("location.hash = '#/settings/ai/heatmap'")

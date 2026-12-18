@@ -6,6 +6,7 @@
 
 #include "activity.h"
 #include "det_box.h"
+#include "loiter.h"
 #include "rec_fmt.h"
 
 static float clip01(double v) { return v < 0 ? 0.0f : v > 1 ? 1.0f : (float)v; }
@@ -120,6 +121,9 @@ void det_box_report_at(int ch, int type, const det_box_t *b, unsigned flags, tim
                 : flags & DET_BOX_VEHICLE ? DET_GRID_VEHICLES
                                           : det_grid_kind(type);
         if (k >= 0) activity_box(ch, k, b, t);
+        /* a camera's own people and vehicles: loitering where the
+         * recorder does not look at it itself */
+        if (!(flags & DET_BOX_OWN)) loiter_cam_box(ch, type, b);
     }
     pthread_mutex_lock(&g_mu);
     det_box_sink_fn sink = det_box_thin(&g_last[ch][type], b, t) ? g_sink : NULL;

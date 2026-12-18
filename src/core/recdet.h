@@ -217,6 +217,8 @@ typedef struct {
     char        measure[8];
     char        why_face[96];       /* hal_det_caps_t's: why faces, plates are not in kinds ("") */
     char        why_plate[160];
+    int         face_embed;         /* faces' likeness here (hal_det_face_embed: Face search) */
+    char        why_embed[96];      /* ... else why not */
     recdet_ch_t ch[CHANNEL_MAX];
 } recdet_status_t;
 

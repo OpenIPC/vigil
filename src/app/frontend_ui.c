@@ -21,6 +21,7 @@
 #include "snapshot.h"
 #include "ui_app.h"
 #include "ui_ai_bridge.h"
+#include "rec_thumb.h"
 #include "ui_bridge.h"
 
 /* The AI page's picture of a camera: the camera's own JPEG (else the
@@ -65,6 +66,7 @@ int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
     ui_status_start();
     cam_preview_set_decoder(jpeg_dec_xrgb);     /* Preview's pixels for the screen's popup */
     ui_ai_set_jpeg(ai_jpeg);
+    ui_ai_set_thumb(rec_thumb_get);    /* the Day summary's pictures of recordings */
     ui_app_create(&model);
     static const input_hooks_t hooks = { ui_app_back, ui_app_key, ui_app_keyboards, ui_app_wheel, ui_app_key_up };
     ui_app_set_pointer(input_evdev_create(disp, &hooks, 1));

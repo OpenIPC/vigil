@@ -12,6 +12,7 @@
 #include "cam_events.h"
 #include "channel.h"
 #include "det_box.h"
+#include "loiter.h"
 #include "detgate.h"
 #include "hal_detect.h"
 #include "log.h"
@@ -56,6 +57,8 @@ typedef struct {
     /* settings (recdet_apply) */
     int              rate;
     unsigned         kinds;         /* HAL_DET_* to look for */
+    unsigned         rep;           /* ... and reported as found (loitering alone looks, reports none) */
+    unsigned         loiter;        /* LOITER_* its looks feed to loitering (loiter.h) */
     unsigned         ignore;        /* classes (yolo_classes' bits) not reported */
     int              min_score;
     int              face_min;      /* the score a face needs (its own scale) */
@@ -413,7 +416,7 @@ static void report_plates(int ch, const hal_det_result_t *r)
         snprintf(p.object, sizeof p.object, "vehicle");
         plate_report(&p);
         det_box_t b;
-        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0) det_box_report(ch, REC_EV_PLATE, &b, 0);
+        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0) det_box_report(ch, REC_EV_PLATE, &b, DET_BOX_OWN);
     }
 }
 
@@ -425,12 +428,19 @@ static void report(int ch, const hal_det_result_t *r)
     int best[HAL_DET_KINDS] = { 0 }, best_face = -1;
     pthread_mutex_lock(&g_lock);
     rch_t *c = &g_ch[ch];
-    unsigned ignore = c->ignore, kinds = c->kinds;
+    unsigned ignore = c->ignore, kinds = c->rep, loiter = c->loiter;
     int face_min = c->face_min;
     pthread_mutex_unlock(&g_lock);
+    loiter_obj_t lo[HAL_DET_OBJS];
+    int nlo = 0;
     for (int i = 0; i < r->n; ++i) {
         int k = __builtin_ctz(r->obj[i].kind | 0x80000000u);
         if (k >= HAL_DET_KINDS || !ev_of[k]) continue;
+        unsigned lc = r->obj[i].kind == HAL_DET_PERSON ? LOITER_PERSON : r->obj[i].kind == HAL_DET_VEHICLE ? LOITER_VEHICLE : 0;
+        if ((lc & loiter) && recdet_class_reported(ignore, r->obj[i].label) &&
+            det_box_corners(&lo[nlo].b, r->obj[i].x, r->obj[i].y, r->obj[i].x + r->obj[i].w, r->obj[i].y + r->obj[i].h,
+                            1, 1) == 0)
+            lo[nlo++].cls = lc;
         /* a kind not switched on: people looked for only for their faces */
         if (!(kinds & r->obj[i].kind)) continue;
         /* a class its kind leaves out on this camera (Recorder events) */
@@ -441,7 +451,7 @@ static void report(int ch, const hal_det_result_t *r)
         const hal_det_obj_t *o = &r->obj[i];
         det_box_t b;
         if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0)
-            det_box_report(ch, rec_event_of_bit(__builtin_ctz(ev_of[k])), &b, 0);
+            det_box_report(ch, rec_event_of_bit(__builtin_ctz(ev_of[k])), &b, DET_BOX_OWN);
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
             label[k] = r->obj[i].label;
@@ -464,6 +474,7 @@ static void report(int ch, const hal_det_result_t *r)
     recdet_face_fn fn = g_face_fn;
     pthread_mutex_unlock(&g_lock);
     report_plates(ch, r);
+    if (loiter) loiter_look(ch, lo, nlo, now);
     for (int k = 0; k < HAL_DET_KINDS; ++k)
         if (found & ev_of[k]) {
             char detail[CAM_EV_DETAIL];
@@ -886,6 +897,11 @@ void recdet_apply(const vigil_config_t *c)
         r->kinds = (ev & CH_EV_HUMAN ? HAL_DET_PERSON : 0) | (ev & CH_EV_VEHICLE ? HAL_DET_VEHICLE : 0) |
                    (ev & CH_EV_ANIMAL ? HAL_DET_ANIMAL : 0) | (ev & CH_EV_FACE ? HAL_DET_FACE : 0) |
                    (ev & RECDET_KIND_PLATE ? HAL_DET_PLATE : 0);
+        r->rep = r->kinds;
+        /* loitering: its people, vehicles tracked, whether or not their
+         * own switches report them */
+        r->loiter = ev & CH_EV_LOITER && k ? loiter_kinds_of(k->loiter_kinds) : 0;
+        r->kinds |= (r->loiter & LOITER_PERSON ? HAL_DET_PERSON : 0) | (r->loiter & LOITER_VEHICLE ? HAL_DET_VEHICLE : 0);
         r->min_score = recdet_min_score(k ? k->rec_sensitivity : NULL);
         r->face_min = recdet_face_min_score(k ? k->rec_sensitivity : NULL);
         r->ignore = k ? recdet_ignore_mask(k->rec_ignore) : 0;
@@ -947,6 +963,9 @@ void recdet_status(recdet_status_t *out)
     if (caps.kinds) {
         snprintf(out->why_face, sizeof out->why_face, "%s", caps.kinds & HAL_DET_FACE ? "" : caps.why_face);
         snprintf(out->why_plate, sizeof out->why_plate, "%s", caps.kinds & HAL_DET_PLATE ? "" : caps.why_plate);
+        out->face_embed = caps.face_embed && (caps.kinds & HAL_DET_FACE);
+        snprintf(out->why_embed, sizeof out->why_embed, "%s",
+                 out->face_embed ? "" : caps.why_embed[0] ? caps.why_embed : "No face embedding model on this recorder");
     }
     long long now = now_ms();
     double planned = 0, planned_min = 0;

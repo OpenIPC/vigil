@@ -1547,6 +1547,63 @@ search's area. Every source's box goes through one hub
 
 The box goes to the boxes' log above (thinned) and to the activity grid.
 
+### Day summary pictures
+
+The AI menu's Day summary (`src/core/day_sum.c`, `GET /api/v1/ai/summary`)
+shows a camera's day as a tile per person, vehicle, face, plate, animal
+or loitering. Its events (the event log, oldest first, at most 6000 of a
+day) are folded: an event joins the tile before it when it is of the
+same kind, began within the gap (1 minute by default; 5, 15, or none)
+of that tile's last event's end, its box overlaps the tile's last by 0.2
+(or their centres are within 0.12 of the picture; an event without a box
+goes with any of its kind) and, for plates, it is the same plate. The
+store keeps no tracker's ids, so place and time are the tracking: someone
+at a door for ten minutes is one tile, not forty.
+
+A tile's picture is the first one of its events has: the camera's own
+(its target as it is, else its frame, cut around the box), else the
+snapshot taken when it began (cut around the box), else, where it was
+recorded, the **recording's**: the first keyframe of the camera's
+sub-stream (its main stream when it recorded no sub-stream) at or after
+the moment, within 4 s (`rec_q_keyframe`; else the keyframe of the
+moment's GOP), decoded on the side (`hal_dec_still`, one at a time with
+the main stream's snapshots), the part around the box (its box with half
+as much again around it, the tile's shape, at least a fifth of the
+picture) scaled to 192 x 108 and encoded in software at quality 70 (a few
+KiB). They are made lazily, only for the tiles shown, at most two at
+once, and kept beside the activity grids:
+
+```
+vigil-thumbs/                beside the recordings
+  <camera>-<unix time>-<box as 8 hex digits, or all>.jpg
+```
+
+written aside and renamed; the oldest go past 16 MiB (a quarter at a
+time). The sub-stream: a quarter of a 1080p decode's memory and time.
+The screen's cuts of the camera's and the snapshots' JPEGs are made from
+them decoded at 640 x 360 at most (`jpeg_dec.h` samples down as it
+decodes), so a 4K picture is never in RAM whole; the page keeps one
+page's pictures (at most 32 tiles of 152 x 86, 1.5 MiB). The web cuts
+them in the browser. `test_rec` checks `rec_q_keyframe`, `test_core`
+the folding and the cut (`test_day_summary`).
+
+### Face likeness
+
+Where the recorder has a face-recognition model (none yet:
+[detection.md](detection.md#face-search)), each face it keeps has its
+likeness kept beside the recordings, a file a local day:
+
+```
+vigil-faces/                 beside the recordings
+  20261218.emb               records of 144 bytes: u64 time (Unix ms), u8 camera,
+                             u8 version 1, u16 0, 128 int8, u32 CRC32C
+```
+
+A torn last record (a power cut) fails its CRC, is not read, and is cut
+before the next append; days go oldest first past 400 days or 64 MiB
+(460 000 faces). A face's pictures are the images share's face record of
+the same camera within 3 s.
+
 ### Activity grids
 
 The picture is 32 x 18 cells. For each camera, hour and kind (motion,

@@ -122,7 +122,8 @@ defaults, commented.
 | `cameras[].onvif_port`, `onvif_path` | integer 0..65535, request path | 0, `""` | Its ONVIF device service on the camera's host, for the events and PTZ; the camera's user and password log in. Both unset: found from the host. A port without a path: `/onvif/device_service`; a path with port 0: 80. Set when a camera is added over ONVIF. |
 | `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera with neither NETIP's nor ONVIF's snapshot; the camera's login, Digest or Basic. Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
 | `cameras[].snapshots` | `on`, `off` | `on` | Record Mode: pictures by its Snapshot week (`schedule[]`, `kind: snapshot`); `off`, none by the schedule. An older file's (or a PUT's) `snapshot_on_event: on` is read as a Snapshot week of `motion`, `ai` and `alarm` all week, `off` as nothing. |
-| `cameras[].rec_detect` | `off`, `low`, `normal`, `high` | `off` | The recorder looking at this camera itself, on a board with a neural-network engine ([detection.md](detection.md); Events > Recorder events): `low` once a second, `normal` 4 times, `high` 8 times, each look waiting for something to move ([detection.md](detection.md#the-motion-gate)); an older `motion` is read as `normal` and written so. What it looks for is the alarm rules' (`rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`, `rec_plate`: the kinds whose rule in force for the camera is enabled; a kind whose model the recorder lacks is not looked for), and the two are kept in step on every write: a kind switched on for a camera at `off` makes it `normal`; its last kind switched off makes it `off`; `off` written with kinds on switches them off (the camera's own rules, disabled); a rate written with no kind on switches all three on. What it finds are the camera's `human`, `vehicle`, `animal` events (origin `recorder`). The engine is shared: past what it has, each camera gets its share. |
+| `cameras[].rec_detect` | `off`, `low`, `normal`, `high` | `off` | The recorder looking at this camera itself, on a board with a neural-network engine ([detection.md](detection.md); Events > Recorder events): `low` once a second, `normal` 4 times, `high` 8 times, each look waiting for something to move ([detection.md](detection.md#the-motion-gate)); an older `motion` is read as `normal` and written so. What it looks for is the alarm rules' (`rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`, `rec_plate`, `rec_loiter`: the kinds whose rule in force for the camera is enabled; a kind whose model the recorder lacks is not looked for), and the two are kept in step on every write: a kind switched on for a camera at `off` makes it `normal`; its last kind switched off makes it `off`; `off` written with kinds on switches them off (the camera's own rules, disabled); a rate written with no kind on switches all three on. What it finds are the camera's `human`, `vehicle`, `animal` events (origin `recorder`). The engine is shared: past what it has, each camera gets its share. |
+| `cameras[].loiter_s`, `loiter_kinds`, `loiter_area` | 0..3600; `both`, `people`, `vehicles`; `x,y,w,h` | 30, `both`, `""` | Loitering (`rec_loiter`, [detection.md](detection.md#loitering)): staying this long (less than 5 counts as 5; 0, a camera from before it, 30), who, where (fractions of the picture; empty, the whole picture). |
 | `cameras[].rec_sensitivity` | `low`, `normal`, `high` | `normal` | How sure the recorder's detection must be: the network's score of 60, 45, 30. |
 | `cameras[].rec_ignore` | comma list of classes | `""` | The classes the recorder does not report for this camera ([detection.md](detection.md#what-it-looks-for)): of a vehicle `bicycle`, `car`, `motorcycle`, `bus`, `truck`; of an animal `cat`, `dog` (the network's class table, `GET /api/v1/ai/recorder`'s `classes`). Only classes of a kind with several, never every class of a kind (switch the kind off instead). Empty: every class of each kind switched on. |
 | `cameras[].ai_push` | `auto`, `plates`, `people`, `faces`, `all`, `off` | `auto` | A netip camera's AI detections with their pictures, asked for over its NETIP connection ([Camera events](#camera-events), AI push) and kept in the images share ([Event images](#event-images)): `auto` licence plates and people, `all` plates, people and faces. A kind the camera refuses is asked again an hour later. Changes without reconnecting the streams. |
@@ -193,7 +194,7 @@ defaults, commented.
 | `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, a rule of its own for every camera and source of Events' pages at most | `[]` | What an alarm does ([Alarms](#alarms)). The file keeps of each rule only what differs from its defaults. |
-| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face` (what the recorder's own detection finds, [detection.md](detection.md)). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal`, `loitering` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face`, `rec_loiter` (what the recorder's own detection finds, [detection.md](detection.md)). |
 | `alarm_rules[].camera` | integer 0 up to the device's channels | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
 | `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. For `rec_*` also whether the recorder looks for that kind on the camera. |
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
@@ -1490,6 +1491,9 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
 | `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
+| `GET /api/v1/ai/summary` | A camera's day as tiles, a person, vehicle, face, plate, animal or loitering each, repeats folded ([Detection](#detection)). |
+| `GET /api/v1/ai/thumb` | A recording's picture of a moment, around a box: a Day summary tile's. |
+| `POST /api/v1/ai/faces/search` | Faces found again by likeness: of a face kept, or a picture sent ([Detection](#detection)). |
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
 | `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
 | `POST /api/v1/discovery/autoadd` | Add every new device to the empty channels. |
@@ -2946,8 +2950,8 @@ has not (no disk then; one the store has, the same camera and kind within
 2 s, is not counted twice); a picture of the snapshot directory taken
 within 30 s of the start, of the same camera and kind
 (its Snapshot week's event rows), is the event's. Only the cameras' kinds
-(`motion` .. `other`, and `plate`: a licence plate read, its `plate` in
-the answer), not the recorder's.
+(`motion` .. `other`, `animal`, `loitering`, and `plate`: a licence plate
+read, its `plate` in the answer), not the recorder's own alarms.
 
 | Query | |
 |---|---|
@@ -2981,6 +2985,43 @@ by row from the top left]}`: each cell the seconds something of that kind
 was there; `kept` false when there is no recording disk: the grids are
 kept with the recordings, none is gathered without one, and the cells are
 all 0.
+
+### `GET /api/v1/ai/summary` and `GET /api/v1/ai/thumb`
+
+A camera's day at a glance, the AI page's Day summary (permission
+`playback`; [recording.md](recording.md#day-summary-pictures)): `camera`
+(required, one), `from`, `to` (Unix times, at most two days), `gap` (s,
+0..3600, default 60: repeats of one thing in one spot this close are one
+tile; 0 every event a tile), `offset`, `limit` (1..200, default 48).
+`{"total" (tiles), "events" (they were made of), "partial" (a busy day:
+its first 6000 events, or 1000 tiles), "tiles": [{"time", "last" (its last
+event's end), "camera", "type" (`human`, `face`, `vehicle`, `plate`,
+`animal`, `loitering`), "count" (events folded in), "recorded", "plate",
+"box" ([x, y, w, h] fractions, where it first was), "box_key" (the same as
+8 hex digits, for `/ai/thumb`), "image", "pictures" (the camera's, as
+`/ai/events`), "snapshot", "picture_time"}]}`, oldest first. The tiles
+of a question are kept 20 s, so paging reads the day once.
+
+`/ai/thumb?camera=&time=&box=`: the recording's picture of that moment
+(`time` a tile's `picture_time`), around `box` (`box_key`; none, the whole
+picture), 192 x 108 JPEG at most, made the first time and kept on the
+recording disk (`vigil-thumbs`); 404 when nothing was recorded then or
+there is no recording disk, 503 in a build without it.
+
+### `POST /api/v1/ai/faces/search`
+
+Faces like one, newest first (permission `playback`;
+[detection.md](detection.md#face-search)). The query: `from`, `to` (Unix
+times, required), `camera` (one; none every camera), `min` (the cosine
+from which two faces are one person, -1..1, default 0.363), `limit`
+(1..200, default 100). The body: `{"image": <id>}` (a face event's
+picture, `/ai/events`' `image`) or `{"camera", "time_ms"}` of a face
+kept, or a JPEG (`Content-Type: image/jpeg`, 8 MiB at most) whose largest
+face the platform finds. `{"total", "faces": [{"time", "time_ms",
+"camera", "similarity", "image", "pictures"}]}`. 501 where the platform
+has no face embedding model (`/ai/recorder`'s `face_search` false, with
+`unavailable.face_search` saying why), 404 for a face with no likeness
+kept, 422 for a picture with no face, 503 without a recording disk.
 
 ## Camera settings
 

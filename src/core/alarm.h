@@ -56,7 +56,7 @@
 typedef enum {
     /* 0..CH_EV_TYPES-1: the camera's events, 1 << src their CH_EV_* bit (channel.h) */
     ALARM_SRC_MOTION = 0, ALARM_SRC_HUMAN, ALARM_SRC_FACE, ALARM_SRC_VEHICLE, ALARM_SRC_LINE, ALARM_SRC_INTRUSION, ALARM_SRC_VIDEO_LOSS,
-    ALARM_SRC_TAMPER, ALARM_SRC_ALARM_IN, ALARM_SRC_OTHER, ALARM_SRC_ANIMAL,
+    ALARM_SRC_TAMPER, ALARM_SRC_ALARM_IN, ALARM_SRC_OTHER, ALARM_SRC_ANIMAL, ALARM_SRC_LOITER,
     ALARM_SRC_CAMERA_OFFLINE,      /* a camera's stream cannot be had for ALARM_OFFLINE_SECS */
     ALARM_SRC_DISK_FULL,                /* recording stopped for want of room (record.on_full: stop) */
     ALARM_SRC_DISK_ERROR,               /* the recording disk read-only or failing, or SMART says failing */
@@ -76,6 +76,7 @@ typedef enum {
     ALARM_SRC_REC_HUMAN, ALARM_SRC_REC_VEHICLE, ALARM_SRC_REC_ANIMAL,
     ALARM_SRC_REC_PLATE,                /* any plate the recorder read (a moment) */
     ALARM_SRC_REC_FACE,                 /* a face on a person the recorder found (recdet.h) */
+    ALARM_SRC_REC_LOITER,               /* a person or vehicle the recorder saw stay in an area (loiter.h) */
     ALARM_SRC_N
 } alarm_src_t;
 

@@ -8199,7 +8199,7 @@ static void test_camera_event_icons(void)
         { UI_EV_LINE, &ui_icon_ev_line }, { UI_EV_INTRUSION, &ui_icon_ev_intrusion },
         { UI_EV_VIDEO_LOSS, &ui_icon_ev_video_loss }, { UI_EV_TAMPER, &ui_icon_ev_tamper },
         { UI_EV_ALARM_IN, &ui_icon_ev_alarm_in }, { UI_EV_OTHER, &ui_icon_ev_other },
-        { UI_EV_ANIMAL, &ui_icon_ev_animal },
+        { UI_EV_ANIMAL, &ui_icon_ev_animal }, { UI_EV_LOITER, &ui_icon_ev_loiter },
     };
     CHECK(sizeof k / sizeof k[0] == UI_EV_N, "an icon for each of the %d types", UI_EV_N);
     CHECK(put_display("{\"alert_frame\":true}") == CONFIG_OK, "the alarm frame on");
@@ -9394,6 +9394,50 @@ static void test_alarm_pages(void)
         CHECK(!strcmp(c.cameras[1].rec_detect, "high") && a3 && !f3,
               "saved: Yard still high (%s); CAM3 has Yard's animal on, and no face rule, as Yard", c.cameras[1].rec_detect);
     }
+    /* Loitering: Gate's on, staying 45 s, people only; its area drawn on
+     * the camera's picture (the window), the whole picture kept */
+    run(VG_DURATION_TOAST);
+    ev_cam_menu();
+    click_obj(ev_cam_item(0));
+    run(100);
+    CHECK(row_with("Loitering") != NULL, "Recorder events: a Loitering row");
+    set_switch(switch_in_row("Loitering"), 1);
+    run(100);
+    CHECK(btn_in(row_with("Loitering"), "Stay") && find_in(row_with("Loitering"), "30 s, anyone", 0),
+          "Loitering on: its Stay (30 s, anyone), Schedule and Actions");
+    click_obj(btn_in(row_with("Loitering"), "Stay"));
+    run(100);
+    lv_obj_t *secs = first_of(row_with("Staying at least (s)"), &lv_textarea_class);
+    lv_obj_t *who = first_of(row_with("Who"), &lv_dropdown_class);
+    CHECK(secs && who && find("The whole picture", 0) && btn("Draw on the picture"),
+          "the Loitering editor: how long, who, the area (the whole picture)");
+    if (secs) lv_textarea_set_text(secs, "45");
+    if (who) lv_dropdown_set_selected(who, 1);
+    click_btn("Draw on the picture");
+    run(300);
+    CHECK(ui_ai_area_open(), "Draw on the picture: the area window on the camera's picture");
+    if (ui_ai_area_open()) click_text(TR(S_CANCEL));
+    run(100);
+    shot("events_recorder_loiter");
+    click_btn("OK");
+    run(100);
+    CHECK(find_in(row_with("Loitering"), "45 s, people", 0), "OK: the row says 45 s, people");
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    {
+        int lr = 0;
+        for (int i = 0; i < c.n_alarm_rules; ++i)
+            if (c.alarm_rule[i].camera == 1 && !strcmp(c.alarm_rule[i].source, "rec_loiter")) lr = c.alarm_rule[i].enabled;
+        CHECK(lr && c.cameras[0].loiter_s == 45 && !strcmp(c.cameras[0].loiter_kinds, "people") &&
+                  !c.cameras[0].loiter_area[0] && !strcmp(c.cameras[0].rec_detect, "normal"),
+              "saved: Gate's loitering rule on, 45 s, people, the whole picture; Gate looked at (%d %s %s)",
+              c.cameras[0].loiter_s, c.cameras[0].loiter_kinds, c.cameras[0].rec_detect);
+    }
+    set_switch(switch_in_row("Loitering"), 0);
+    run(100);
+    click_text(SAVE);
+    run(100);
     /* Inside a kind, its classes (the network's): Gate's vehicles without
      * buses and trucks; not every one of them */
     run(VG_DURATION_TOAST);
@@ -14320,6 +14364,20 @@ static int fake_ai_image(unsigned long long id, ui_ai_image_t *o)
 /* Nine events of the fake day (2026-11-26, the clock 14:32:05 UTC). */
 static int fake_ai_search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
 {
+    /* Face search's faces to pick from: three faces, their pictures the person's */
+    if (types == 1u << 3) {
+        int n = 0;
+        for (int i = 0; i < 3 && n < max; ++i, ++n) {
+            memset(&out[n], 0, sizeof out[n]);
+            out[n].time = (long long)g_now - 600 - i * 3600;
+            out[n].cam = 1 + i % 2;
+            out[n].type = 3;
+            out[n].recorded = 1;
+            out[n].img = 20261126000001ull + 10 * (unsigned)i;
+            out[n].img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+        }
+        return n;
+    }
     static const struct { int ago, cam, type, dur, rec, log; const char *snap; } E[] = {
         { 60, 1, 2, 4000, 1, 0, "ch01_20261126-143105-000_human.jpg" }, { 300, 1, 1, 12000, 1, 0, "" },
         { 900, 2, 4, 3000, 1, 0, "ch02_20261126-141705-000_vehicle.jpg" }, { 1500, 1, 5, 0, 1, 0, "" },
@@ -14491,6 +14549,70 @@ static void fake_play(int ch, long long t)
 }
 
 /* The real AI bridge, its detection over a fake camera; search and counts faked. */
+/* Day summary: a busy morning of camera 1, the person at the door with
+ * the camera's pictures, the others with a snapshot or the recording's. */
+static int g_fai_sum_ch = -1, g_fai_sum_gap = -1;
+static int fake_ai_summary(int ch, long long from, long long to, int gap_s, ui_ai_tile_t *out, int max, int *events)
+{
+    static const struct { int ago, type, events, img, rec; const char *plate; } T[] = {
+        { 30, 2, 3, 1, 1, "" },  { 200, 4, 1, 0, 1, "" },  { 260, 12, 1, 2, 1, "A123BC 77" }, { 600, 2, 1, 0, 1, "" },
+        { 900, 14, 2, 0, 1, "" }, { 1300, 3, 1, 0, 1, "" }, { 1800, 2, 5, 0, 1, "" },  { 2400, 4, 2, 0, 1, "" },
+        { 3000, 13, 1, 0, 0, "" }, { 3600, 2, 1, 0, 1, "" }, { 4200, 4, 1, 0, 1, "" },  { 5000, 2, 2, 0, 1, "" },
+        { 6000, 2, 1, 0, 1, "" },  { 7000, 4, 1, 0, 1, "" },  { 8000, 2, 1, 0, 1, "" },  { 9000, 4, 1, 0, 1, "" },
+        { 10000, 2, 1, 0, 1, "" }, { 11000, 2, 1, 0, 1, "" }, { 12000, 4, 1, 0, 1, "" }, { 13000, 2, 1, 0, 1, "" },
+        { 14000, 2, 1, 0, 1, "" }, { 15000, 4, 1, 0, 1, "" }, { 16000, 2, 1, 0, 1, "" }, { 17000, 2, 1, 0, 1, "" },
+        { 18000, 4, 1, 0, 1, "" }, { 19000, 2, 1, 0, 1, "" },
+    };
+    g_fai_sum_ch = ch;
+    g_fai_sum_gap = gap_s;
+    (void)to;
+    int n = 0, ev = 0;
+    for (int i = (int)(sizeof T / sizeof T[0]) - 1; i >= 0; --i) {
+        long long t = (long long)g_now - T[i].ago;
+        if (t < from || ch != 0) continue;
+        ev += T[i].events;
+        if (n >= max) continue;
+        ui_ai_tile_t *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        o->time = o->pic_time = t;
+        o->last = t + 5;
+        o->cam = 1;
+        o->type = T[i].type;
+        o->events = T[i].events;
+        o->recorded = T[i].rec;
+        o->has_box = 1;
+        o->box[0] = 110, o->box[1] = 70, o->box[2] = 30, o->box[3] = 130;
+        if (T[i].img) {
+            o->img = (unsigned long long)T[i].img;
+            o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+        }
+        snprintf(o->plate, sizeof o->plate, "%s", T[i].plate);
+    }
+    if (events) *events = ev;
+    return n;
+}
+
+/* Face search: a model or not; the faces like one, five of them. */
+static int g_fai_faces = 0, g_fai_face_cam = -1;
+static int fake_ai_face_ready(char *why, size_t cap)
+{
+    snprintf(why, cap, "%s", g_fai_faces ? "" : "No face embedding model on this recorder yet");
+    return g_fai_faces;
+}
+
+static int fake_ai_face_search(int cam, long long time_ms, long long from, long long to, int min, ui_ai_face_t *out,
+                               int max)
+{
+    (void)time_ms, (void)from, (void)to, (void)min;
+    g_fai_face_cam = cam;
+    static const int sim[] = { 1000, 712, 655, 540, 401 };
+    int n = 0;
+    for (int i = 0; i < 5 && n < max; ++i, ++n)
+        out[n] = (ui_ai_face_t){ ((long long)g_now - 600 - i * 5000) * 1000, 1 + i % 2, sim[i], 20261126000001ull,
+                                 UI_AI_PIC_FULL | UI_AI_PIC_TARGET };
+    return n;
+}
+
 static void fake_ai(ui_model_t *m)
 {
     fd_reset();
@@ -14514,6 +14636,9 @@ static void fake_ai(ui_model_t *m)
     g_fai.heatmap = fake_ai_heatmap;
     g_fai.plates = fake_ai_plates;
     g_fai.stats = fake_ai_stats;
+    g_fai.summary = fake_ai_summary;
+    g_fai.face_ready = fake_ai_face_ready;
+    g_fai.face_search = fake_ai_face_search;
     g_fai.image = fake_ai_image;
     m->ai = &g_fai;
 }
@@ -14938,6 +15063,59 @@ static void test_ai_pages(void)
     }
     run(100);
     CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("Most:", 1), "Motion only: its own scale");
+    /* Day summary: camera 1's day as tiles, oldest first, a page of them;
+     * a tile plays from a few seconds before. */
+    nav_to("Day summary");
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(g_fai_sum_ch == 0 && g_fai_sum_gap == 60 && find("26 seen, from 35 events", 1) && !find(" / ", 1),
+          "Day summary: camera 1, repeats within a minute folded; one page holds them (%d %d)", g_fai_sum_ch, g_fai_sum_gap);
+    shot("ai_summary");
+    lv_obj_t *gd = dd_with(lv_obj_get_parent(find("  Repeats within", 0)), "1 minute");
+    if (gd) {
+        lv_dropdown_set_selected(gd, 3);
+        lv_obj_send_event(gd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(100);
+    CHECK(g_fai_sum_gap == 0, "Every event: no folding asked (%d)", g_fai_sum_gap);
+    if (gd) {
+        lv_dropdown_set_selected(gd, 0);
+        lv_obj_send_event(gd, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    run(100);
+    /* Face search: without a model, why; with one, the week's faces to
+     * pick from, then those like the one picked, newest first. */
+    g_fai_faces = 0;
+    nav_to("Face search");
+    CHECK(find("No face embedding model on this recorder yet", 0) && find("finds a person again by their face", 1),
+          "Face search without a model: why, and what it does");
+    shot("ai_faces_none");
+    g_fai_faces = 1;
+    nav_to("Activity");
+    nav_to("Face search");
+    for (int t = 0; t < 20; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(find("Pick a face (the last 7 days' faces):", 0) && find("CAM2", 1), "Face search: the faces to pick from");
+    lv_obj_t *ft = find("CAM1", 1);
+    if (ft) click_obj(lv_obj_get_parent(ft));
+    for (int t = 0; t < 20; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(g_fai_face_cam == 1 && find("5 faces like it in the last 30 days, newest first:", 0) && find("100 %", 1) &&
+              find("Another face", 1),
+          "a face picked: those like it, how alike (%d)", g_fai_face_cam);
+    shot("ai_faces");
+    click_btn("Another face");
+    run(100);
+    g_fai_faces = 0;
     /* Activity: as Statistics was, and the line crossings by the hour. */
     nav_to("Activity");
     CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),

@@ -105,11 +105,66 @@ classes, such as plates, has nothing to tick.
   `CHANNEL_EVENT_HOLD` (5 s), so a person standing there is one event, not
   four a second.
 - **The rules are separate.** The alarm engine sends these events to their own
-  sources, `rec_human`, `rec_vehicle`, `rec_animal` and `rec_face`
-  (`rec_plate` is reserved for plates read by the recorder). So Recorder events' rules arm and
+  sources, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_face` and
+  `rec_loiter` (`rec_plate` is reserved for plates read by the recorder). So Recorder events' rules arm and
   act independently of Camera events'. A rule outside its armed hours still
   has its kind looked for: the events are shown and listed, the actions not
   run.
+
+## Loitering
+
+A person or a vehicle **staying** in an area of a camera's picture longer
+than a set time (Events > Recorder events, Loitering; `src/core/loiter.c`).
+
+- **Switched on** like the other rows: the `rec_loiter` rule of the
+  camera (or every camera's) enabled. Like Face, it makes the camera
+  looked at for people and vehicles whether or not Person and Vehicle are
+  on; those are then not reported unless their own switches are.
+- **Its settings** are the camera's, in the row's Stay editor:
+  `cameras[].loiter_s` (5..3600 s, default 30), `loiter_kinds` (`both`,
+  `people`, `vehicles`) and `loiter_area` (`x,y,w,h` fractions, drawn on
+  the camera's picture; empty, the whole picture). A person is in the
+  area when their feet are (the bottom middle of the box: a tall box
+  reaching into the area from outside is not in it), a vehicle when its
+  middle is.
+- **Tracking.** Each look's people and vehicles are followed from one
+  look to the next by where their boxes are: the pairs that overlap most
+  first (at least 0.15 of their union), else a box whose centre is within
+  three quarters of the track's larger side and whose size is within 4x
+  (one look a second lets a walking person move past their own width);
+  never across classes. A find seen once and missed by the next look is a
+  false one and goes. A track's clock starts when it is first in the area
+  and stops when it has been out of it for 3 s (a step out and back is
+  the same stay). A track is gone when two whole looks missed it and 4 s
+  have passed, or when nothing saw it for 15 s. The motion gate still
+  looks at a still picture every 3 s, so someone standing still keeps
+  their track. Times are the detection thread's monotonic clock, not a
+  count of looks: the gate makes looks irregular.
+- **The event.** A track whose clock reaches the time is loitering: the
+  camera's `loitering` event (origin `recorder`, store type 14, `CH_EV_LOITER`),
+  reported with every look while it stays, so one stay is one event as
+  long as the stay; its detail says who and how long ("person 45 s"). It
+  goes to its own alarm rule (`rec_loiter`: switch, schedule, actions, as
+  the other rows), is recorded in the event log, found by Event search
+  (kind Loitering), counted by Activity, its box kept in the boxes' log
+  and the people's or vehicles' heatmap.
+- **Without the recorder's looks**, where the camera sends boxes of its
+  own (XM's AI push, majestic's feed, ONVIF metadata, Dahua's IVS), those
+  feed the same tracker for a camera the recorder is not looking at: one
+  box at a time, so nothing tells a track missed; it goes by time only
+  (15 s). This is for a board without the recorder's detection: the
+  pages offer Loitering only where the recorder has a person or vehicle
+  model (and then look at the camera themselves), so there `rec_loiter`
+  is written to the file or over the API.
+- **Cost.** No engine time of its own (the looks it needs are the
+  people's); per camera with it on, 16 tracks of 48 bytes allocated while
+  it is on, a few microseconds a look.
+- **Tests:** `test_core`'s `test_loiter_tracker` (a person walking in and
+  staying, misses and the lost time, a camera's boxes lost by time, out
+  of the area, a class not watched, a step out and a long one out, two
+  people side by side, a one-look false find, the settings' parsing) and
+  `test_loiter_hub` (the rule switches a camera on; a stay is its event);
+  `test_ui` (the row, its editor, saved).
 
 ## Faces
 
@@ -163,6 +218,44 @@ every camera with Face on, on an engine the cameras already share.
 tensor's scale from the model file's table) and runs NMS (0.3), as
 nvtnpu-models' reference decode (`scripts/yunet_eval.py`) does; the unit
 tests check it against that decode on the model's real outputs.
+
+## Face search
+
+Faces found again by likeness (AI > Face search; `src/core/face_emb.c`,
+`POST /api/v1/ai/faces/search`). Where the platform has a
+face-recognition network (`hal_det_face_embed`; `hal_det_caps_t.face_embed`),
+each face the recorder keeps (one per camera per event hold, the one
+whose frame and crop go to the event images) is also given to it: the
+face aligned on YuNet's five landmarks to ArcFace's 112 x 112 template
+(`face_align_fit`, a least-squares similarity), its 128 numbers
+L2-normalised and rounded to int8 (cosine within 0.01 of the float's),
+and kept beside the recordings (`vigil-faces/YYYYMMDD.emb`, 144 bytes a
+face, 64 MiB or 400 days: [recording.md](recording.md#face-likeness)).
+A search is a dot product of 128 bytes per face kept, int8 into 32-bit
+sums (what NEON's and SSE's integer multiply-adds do a vector at a time):
+a year of a busy recorder (100 000 faces) is 14 MB read and 13 million
+multiply-adds (not measured on a board). Two faces are counted one person from a cosine of 0.363
+(OpenCV's for SFace), the results newest first with how alike.
+
+The model is OpenCV Zoo's **SFace** (`face_recognition_sface_2021dec`,
+Apache-2.0: a MobileNet with PReLUs and a 128-wide head), compiled for the
+NT9856x/NT98332 CNN by nvtnpu-models' compiler (`sface-112.nvtm`: 21.6 MB,
+a 23 MB arena; its int8 embeddings within cosine 0.98 of float, pairs told
+apart as float does in the compiler's simulator). It has **not run on a
+board yet**, so no platform offers it: `hal_det_face_embed` answers "no
+face embedding model" everywhere, the page says so, and nothing is kept.
+The generic platform's fake engine (`VIGIL_FAKE_DETECT=...embed`) makes
+up a likeness per channel for the tests. What running it needs: the face
+warped from the decoded picture (not the 160 x 160 crop) to 112 x 112
+planar R, G, B, each byte less 128; its int16 output's scale from the
+model's tensor table; the arena's 23 MB of media memory, which an
+NT98321's 120 MB does not spare beside the detector and the decoders,
+an NT98332's might.
+
+**Tests:** `test_core`'s `test_face_emb` (the int8 cosine against the
+float's, a record and its CRC, the alignment's fit, kept and searched
+newest first by camera and time, a torn tail); `test_ui` (the page with
+and without a model).
 
 ## The engine's load
 

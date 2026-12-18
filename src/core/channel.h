@@ -126,15 +126,16 @@ enum {
     CH_EV_ALARM_IN   = 1u << 8,     /* the camera's alarm input (a dry contact) */
     CH_EV_OTHER      = 1u << 9,     /* any other alarm the camera raises */
     CH_EV_ANIMAL     = 1u << 10,    /* an animal (a pet, a dog or a cat) the camera recognised */
-    CH_EV_TYPES      = 11,
+    CH_EV_LOITER     = 1u << 11,    /* a person or vehicle staying in an area (the recorder's, loiter.h) */
+    CH_EV_TYPES      = 12,
 };
 /* What a detection is: motion, or something the camera recognised in the
  * picture (rec_sched's motion slots record on any of them). */
 #define CH_EV_DETECTIONS \
-    (CH_EV_MOTION | CH_EV_HUMAN | CH_EV_FACE | CH_EV_VEHICLE | CH_EV_LINE | CH_EV_INTRUSION | CH_EV_ANIMAL)
+    (CH_EV_MOTION | CH_EV_HUMAN | CH_EV_FACE | CH_EV_VEHICLE | CH_EV_LINE | CH_EV_INTRUSION | CH_EV_ANIMAL | CH_EV_LOITER)
 #define CHANNEL_EVENT_HOLD 5
 /* "motion", "human", "face", "vehicle", "line_crossing", "intrusion",
- * "video_loss", "tamper", "alarm_input", "other", "animal" (the API's names); NULL
+ * "video_loss", "tamper", "alarm_input", "other", "animal", "loitering" (the API's names); NULL
  * past the last. */
 const char *ch_event_name(int bit);
 /* The bit of a name; -1 if there is none. */

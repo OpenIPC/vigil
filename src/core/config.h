@@ -63,6 +63,9 @@ typedef struct {
     char rec_detect[8];
     char rec_sensitivity[8];
     char rec_ignore[64];            /* the classes its kinds leave out: "bicycle,bus" (recdet_ignore_check) */
+    int  loiter_s;                  /* Loitering (rec_loiter): staying this long, seconds (loiter.h) */
+    char loiter_area[40];           /* "" the whole picture, "x,y,w,h" fractions */
+    char loiter_kinds[12];          /* "people" | "vehicles" | "both" */
     char audio[8];                  /* "auto" | "off" (channels_config_t.audio_off) */
     char metadata[8];               /* "auto" | "on" | "off" (channels_config_t.metadata) */
     char ptz[12];                   /* "auto" | "netip" | "onvif" | "dahua" | "hikvision" | "off" (ptz.h) */
@@ -282,12 +285,12 @@ typedef struct {
 
 /* The alarm rules (alarm.h): what happens when a source goes off. Room
  * for a rule of its own for every camera and every source a camera's
- * page sets (Events > Camera events, Recorder events: 17), and for every
+ * page sets (Events > Camera events, Recorder events: 18), and for every
  * source's every-camera rule; a rule is kept small (its week as bits, its
  * cameras as a mask, its switches a byte each: a quarter of a rule of
  * letters), so ten times the rules cost 2.4 times the old table (~91 KiB
  * at 36 channels) per copy of the configuration. */
-#define ALARM_RULES_MAX (CHANNEL_MAX * 18)
+#define ALARM_RULES_MAX (CHANNEL_MAX * 19)
 #define CONFIG_DAY_BYTES (CONFIG_DAY_SLOTS / 8)
 typedef struct {
     char          source[16];       /* alarm_src_keys */

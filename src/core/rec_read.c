@@ -11,6 +11,7 @@
 #include "plate.h"
 #include "rec_ids.h"
 #include "rec_read.h"
+#include "sps.h"
 
 #define SPAN_JOIN_US 500000             /* fragments this close are one span */
 #define MOOF_MAX     (64u << 10)
@@ -1370,4 +1371,68 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
 {
     STORE_CAM(cam, (memset(pl, 0, sizeof *pl), 0));
     return q_plan(p, st_, stream, from, to, max, cont, pl);
+}
+
+/* ---- a still -------------------------------------------------------------------------------- */
+
+int rec_q_keyframe(rec_pool_t *p, int cam, int stream, uint64_t at_us, uint64_t within_us, uint8_t **au, size_t *len,
+                   vg_codec_t *codec, vg_stream_info_t *si, uint64_t *key_us)
+{
+    *au = NULL;
+    *len = 0;
+    rec_plan_t pl;
+    int k = -1;
+    /* the first keyframe at or after `at`: the moment itself, not the
+     * GOP's start seconds before it (a person walking in is not there yet) */
+    if (rec_q_plan(p, cam, stream, at_us, at_us + (within_us ? within_us : 1), 64, 1, &pl) == 0) {
+        for (int i = 0; i < pl.n && k < 0; ++i)
+            if (pl.p[i].key) k = i;
+        if (k < 0) rec_plan_free(&pl);
+    }
+    if (k < 0) {
+        if (rec_q_plan(p, cam, stream, at_us, at_us + 1, 1, 0, &pl) < 0) return -1;
+        for (int i = 0; i < pl.n && k < 0; ++i)
+            if (pl.p[i].key) k = i;
+    }
+    int rc = -1;
+    mp4_track_t trk;
+    rec_frag_data_t fd;
+    int ok = k >= 0 && pl.init && mp4_init_track(pl.init, pl.init_len, &trk) == 0;
+    int sps = ok && trk.codec == VG_CODEC_H265 ? 1 : 0;        /* H.265: VPS, SPS, PPS */
+    if (ok && trk.n_ps > sps && sps_parse(trk.codec, trk.ps[sps], trk.ps_len[sps], si) == 0 &&
+        rec_q_read(p, &pl.p[k], 1, &fd) == 0) {
+        mp4_sample_t sm;
+        mp4_moof_sample(fd.buf, &fd.m, 0, &sm);
+        size_t pre = 0;
+        for (int i = 0; i < trk.n_ps; ++i) pre += 4 + trk.ps_len[i];
+        if (fd.n && (uint64_t)fd.data_at + sm.size <= fd.len && (*au = malloc(pre + sm.size))) {
+            uint8_t *d = *au;
+            for (int i = 0; i < trk.n_ps; ++i) {
+                memcpy(d, "\0\0\0\1", 4);
+                memcpy(d + 4, trk.ps[i], trk.ps_len[i]);
+                d += 4 + trk.ps_len[i];
+            }
+            memcpy(d, fd.buf + fd.data_at, sm.size);
+            /* the stored 4-byte lengths become start codes */
+            rc = 0;
+            for (uint32_t at = 0; at < sm.size;) {
+                if (sm.size - at < 4) { rc = -1; break; }
+                uint32_t l = (uint32_t)d[at] << 24 | (uint32_t)d[at + 1] << 16 | (uint32_t)d[at + 2] << 8 | d[at + 3];
+                if (!l || l > sm.size - at - 4) { rc = -1; break; }
+                memcpy(d + at, "\0\0\0\1", 4);
+                at += 4 + l;
+            }
+            if (rc == 0) {
+                *len = pre + sm.size;
+                *codec = trk.codec;
+                if (key_us) *key_us = pl.p[k].chunk_start_us + (uint64_t)pl.p[k].t_ms * 1000;
+            } else {
+                free(*au);
+                *au = NULL;
+            }
+        }
+        rec_frag_data_free(&fd);
+    }
+    rec_plan_free(&pl);
+    return rc;
 }

@@ -79,6 +79,10 @@ typedef struct {
      * its networks refused). Shown where the kind cannot be switched on. */
     char     why_face[96];
     char     why_plate[160];
+    /* Faces' likeness (hal_det_face_embed): a face-recognition network
+     * here; else why not ("" with no engine at all). */
+    int      face_embed;
+    char     why_embed[96];
 } hal_det_caps_t;
 
 /* Fills *out (all zero on a platform without detection). Cheap, any thread. */
@@ -183,6 +187,20 @@ void hal_det_plate_close(void);
  * look. */
 enum { HAL_DET_STILL_FRAME = 0, HAL_DET_STILL_CROP = 1 };
 int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
+
+/* Faces' likeness (AI > Face search, face_emb.h): what a face-recognition
+ * network says of face `obj` (a HAL_DET_FACE) of channel `ch`'s last look,
+ * aligned on its five landmarks (face_align_fit) from the picture the look
+ * was of, at its full size: HAL_FACE_EMB numbers, any scale (the core
+ * normalises them). 0, or -1 with `why` ("no face embedding model", the
+ * look gone). The detection thread, after the look. */
+#define HAL_FACE_EMB 128
+int  hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap);
+/* The same of the largest face in a picture given (a JPEG, a picture to
+ * search for): 0, or -1 with `why` (no model, no face found, not a JPEG
+ * the platform decodes). Any thread; blocks while it runs (the engine is
+ * shared with the looks). */
+int  hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap);
 
 /* The engines' work since start, for the load the page shows: microseconds
  * busy and looks run (skipped ones add nothing); and the motion measure:

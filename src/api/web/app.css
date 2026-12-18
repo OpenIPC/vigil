@@ -436,6 +436,13 @@ button.wide { width: 100%; justify-content: center; }
 .ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
 img.ai-th, span.ai-th { width: 96px; height: 54px; object-fit: cover; display: block; background: var(--vg-color-panel2); }
 table.ai-res tbody tr { cursor: pointer; }
+.ai-sum { display: flex; flex-wrap: wrap; gap: 8px; }
+button.ai-sum-tile { display: flex; flex-direction: column; gap: 2px; padding: 3px; width: auto; background: var(--vg-color-panel2); border-radius: 4px; }
+button.ai-sum-tile:hover { background: var(--vg-color-hover); }
+img.ai-sum-img, span.ai-sum-pic { width: 152px; height: 86px; object-fit: cover; display: block; background: var(--vg-color-chip); }
+span.ai-sum-pic { position: relative; overflow: hidden; } span.ai-sum-pic img { position: absolute; max-width: none; }
+span.ai-sum-ic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: .6; }
+span.ai-sum-cap { font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 152px; }
 img.ai-big { max-width: 100%; max-height: 50vh; } img.ai-tgt { max-height: 30vh; }
 i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; }
 .ai-chart { display: flex; align-items: flex-end; gap: 2px; height: 190px; border-bottom: 1px solid var(--vg-color-line); }

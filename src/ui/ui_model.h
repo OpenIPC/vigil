@@ -24,7 +24,7 @@
 #define UI_REC_CAMS     36          /* the cameras the recorder records, searches, backs up
                                      * (rec_pool.h's REC_CAMS): masks of them are uint64_t */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    648         /* items of an array section, the longest: alarm_rules (ui_bridge.c checks) */
+#define UI_MAX_ITEMS    684         /* items of an array section, the longest: alarm_rules (ui_bridge.c checks) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
@@ -47,7 +47,8 @@ enum {
     UI_EV_MOTION = 1u << 0, UI_EV_HUMAN = 1u << 1, UI_EV_FACE = 1u << 2, UI_EV_VEHICLE = 1u << 3,
     UI_EV_LINE = 1u << 4, UI_EV_INTRUSION = 1u << 5, UI_EV_VIDEO_LOSS = 1u << 6, UI_EV_TAMPER = 1u << 7,
     UI_EV_ALARM_IN = 1u << 8, UI_EV_OTHER = 1u << 9, UI_EV_ANIMAL = 1u << 10,
-    UI_EV_N = 11,
+    UI_EV_LOITER = 1u << 11,
+    UI_EV_N = 12,
 };
 
 typedef struct {
@@ -1067,7 +1068,7 @@ typedef struct {
 /* Times are UTC microseconds, cameras 1-based, streams 0 main, 1 sub.
  * Event types are the recording store's (1 motion .. 11 disk), as bits
  * 1u << type. */
-#define UI_BAK_EV_TYPES 14
+#define UI_BAK_EV_TYPES 15
 enum { UI_BAK_LAYOUT_FRAG, UI_BAK_LAYOUT_FASTSTART };
 enum { UI_BAK_GAPS_KEEP, UI_BAK_GAPS_REMOVE, UI_BAK_GAPS_SPLIT };
 enum { UI_BAK_QUEUED, UI_BAK_RUNNING, UI_BAK_DONE, UI_BAK_FAILED, UI_BAK_CANCELLED };
@@ -1256,6 +1257,34 @@ typedef struct {
     char      object[24], detect[32];
 } ui_ai_image_t;
 
+/* A tile of a camera's day (Day summary, day_sum.h): a person, vehicle,
+ * face, plate, animal or loitering, its repeats folded in. Its picture's
+ * key (ui_ai_t.picture) is made by the page: the camera's ("img:..."), a
+ * snapshot's name, or the recording's ("rec:<cam>:<time>:<box>"), the
+ * first two cut around the box ("crop:<box>:<key>"). */
+typedef struct {
+    long long time, last;           /* its first start, its last end */
+    int       cam, type;            /* 1-based; the store's kind */
+    int       events, recorded;
+    int       has_box;
+    unsigned char box[4];           /* where it first was, 255ths: x, y, w, h */
+    unsigned long long img;
+    int       img_pics;
+    char      snapshot[64];
+    long long pic_time;             /* the moment its picture is of */
+    char      plate[32];
+} ui_ai_tile_t;
+#define UI_AI_TILES 1000
+
+/* A face found again by likeness (Face search, face_emb.h). */
+typedef struct {
+    long long time_ms;
+    int       cam;                  /* 1-based */
+    int       sim;                  /* cosine x 1000 */
+    unsigned long long img;         /* its pictures (the images share); 0 none */
+    int       img_pics;
+} ui_ai_face_t;
+
 #define UI_AI_BUCKETS 96
 #define UI_AI_CAMS    36            /* = ai_events.h's AI_CAMS (cameras the recorder records) */
 typedef struct {
@@ -1277,8 +1306,11 @@ typedef struct {
     void (*det_get)(int ch, ui_det_t *out);
     /* A picture: key "live:<ch>" (the camera's picture now, else the
      * decoder's), a snapshot file's name, or "img:<id>:f" / "img:<id>:t"
-     * (a detection's frame or target, ui_ai_image_t), at most max_w x
-     * max_h. 1 with `out`, 0 still coming (ask again), -1 none to be had. */
+     * (a detection's frame or target, ui_ai_image_t), "rec:<cam>:<time>:<box
+     * as 8 hex digits, or all>" (a recording's picture around the box,
+     * made and cached by the app) or "crop:<box>:<key>" (key's picture
+     * cut around the box, ui_ai_tile_t), at most max_w x max_h. 1 with
+     * `out`, 0 still coming (ask again), -1 none to be had. */
     int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
     /* Every picture given is forgotten (none of them is shown any more). */
     void (*pictures_drop)(void);
@@ -1300,6 +1332,19 @@ typedef struct {
      * '?' any one character; "" every plate), newest first, the first
      * `max`; how many there are, or -1. NULL: none in this build. */
     int  (*plates)(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max);
+    /* Channel `ch`'s (0-based) day [from, to) as tiles (day_sum.h),
+     * repeats within `gap_s` folded, oldest first, the first `max`; how
+     * many, or -1; *events the events they were made of. NULL: none in
+     * this build. */
+    int  (*summary)(int ch, long long from, long long to, int gap_s, ui_ai_tile_t *out, int max, int *events);
+    /* Faces' likeness here (a face-recognition model): 1, else 0 with
+     * `why`. NULL: none in this build. */
+    int  (*face_ready)(char *why, size_t cap);
+    /* Faces like the one of camera `cam` (1-based) kept at `time_ms` (a
+     * face event's picture's, ui_ai_image_t.time_ms), found in [from, to),
+     * at least `min` alike (cosine x 1000), newest first, the first `max`:
+     * how many, -1 (no recording disk), -2 (no likeness kept of that face). */
+    int  (*face_search)(int cam, long long time_ms, long long from, long long to, int min, ui_ai_face_t *out, int max);
     /* Their counts in buckets of bucket_s (3600, or 86400 from local
      * midnights). 0, or -1. */
     int  (*stats)(uint64_t cams, long long from, long long to, int bucket_s, ui_ai_stats_t *out);

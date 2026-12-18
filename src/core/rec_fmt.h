@@ -166,10 +166,11 @@ enum {
     REC_EV_LINE, REC_EV_INTRUSION, REC_EV_VIDEO_LOSS, REC_EV_TAMPER, REC_EV_ALARM_IN, REC_EV_OTHER, REC_EV_DISK,
     REC_EV_PLATE,                       /* a licence plate read (a moment, plate.h): its text in plates.log */
     REC_EV_ANIMAL,                      /* CH_EV_ANIMAL */
+    REC_EV_LOITER,                      /* CH_EV_LOITER: someone or something staying in an area */
     REC_EV_TYPES
 };
 /* The type of CH_EV_* bit `b`. */
-static inline int rec_event_of_bit(int b) { return b == 10 ? REC_EV_ANIMAL : b + 1; }
+static inline int rec_event_of_bit(int b) { return b == 10 ? REC_EV_ANIMAL : b == 11 ? REC_EV_LOITER : b + 1; }
 /* "motion", ...; NULL for an unknown type. */
 const char *rec_event_name(int type);
 int rec_event_type(const char *name);   /* 0 when unknown */

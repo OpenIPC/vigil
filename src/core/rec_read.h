@@ -175,6 +175,15 @@ typedef struct {
 int  rec_q_read(rec_pool_t *p, const rec_piece_t *x, int first_only, rec_frag_data_t *out);
 void rec_frag_data_free(rec_frag_data_t *d);
 
+/* A still of a recording: the first keyframe of camera `cam`'s stream
+ * `stream` starting in [at, at + within) (the one holding `at` when none
+ * does), as one Annex-B access unit with its parameter sets in front
+ * (*au malloc'ed, *len), what hal_dec_still takes, with its codec, its
+ * SPS's size and where it is (*key_us). 0, or -1 (nothing recorded there,
+ * a read failed). */
+int rec_q_keyframe(rec_pool_t *p, int cam, int stream, uint64_t at_us, uint64_t within_us, uint8_t **au, size_t *len,
+                   vg_codec_t *codec, vg_stream_info_t *si, uint64_t *key_us);
+
 /* An export's init segment: the plan's, with an edit list that starts
  * the picture at `from` and ends it at `to` (on the plan's clock after
  * REMOVE when `gaps` says so). */

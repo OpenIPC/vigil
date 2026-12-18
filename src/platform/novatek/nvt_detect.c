@@ -606,6 +606,9 @@ void hal_det_caps(hal_det_caps_t *out)
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
     out->in_h = IN_H;
+    /* faces' likeness: a recognizer (nvtnpu-models' sface-112) is compiled
+     * for this engine, not run here yet (hal_det_face_embed) */
+    snprintf(out->why_embed, sizeof out->why_embed, "No face embedding model on this recorder yet");
     /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
     out->motion_map = access("/dev/dei_motion", F_OK) == 0;
 }
@@ -1855,4 +1858,22 @@ void nvt_det_shutdown(void)
         g_m.loaded = 0;
     }
     pthread_mutex_unlock(&g_look_lock);
+}
+
+/* Faces' likeness: OpenCV's SFace compiles for this engine (nvtnpu-models,
+ * sface-112: 23 MB of arena, checked in nvtc's simulator only); running it
+ * here (the face aligned from the decoded picture on its landmarks, the
+ * network's int16 output) waits for a run on silicon. */
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    (void)ch, (void)obj, (void)out;
+    snprintf(why, cap, "no face embedding model");
+    return -1;
+}
+
+int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    (void)jpeg, (void)len, (void)out;
+    snprintf(why, cap, "no face embedding model");
+    return -1;
 }
