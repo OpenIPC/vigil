@@ -1608,7 +1608,8 @@ For example:
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
                 "decoder_max_width": 2592, "decoder_max_height": 2592,
-                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000, "ui_depth": 0 },
+                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000, "ui_depth": 0,
+                "display_features": { "picture": true, "margins": true, "tv_out": false, "volume": true } },
   "channels": [
     { "camera": 1, "url": "rtsp://192.168.1.10:554/stream=0", "name": "Gate",
       "enabled": true, "host": "192.168.1.10", "running": true, "live": true,
@@ -1723,7 +1724,10 @@ as `display.output` names them, the ones the screen's Display > Output
 offers (empty without a display), which the web's Output offers too; its
 `ui_depth` is the on-screen UI plane's bits a pixel in force (32 or 16)
 where `display.ui_format` chooses it (Novatek), 0 where the board has no
-choice and the setting is not offered. `audio` is the camera's sound while it
+choice and the setting is not offered; its `display_features` are what
+Display > Output offers beside the resolution, as the screen does: the
+picture preset, the margins, the TV output and the volume, where the board
+has them. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
 does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream.
@@ -2116,6 +2120,31 @@ here: a `PUT /api/v1/config` or `/config/mode` that changes it is refused
 While a mode is chosen, `cameras` must keep to it (CAM1..CAMn capture
 inputs 0..n-1 in order, no capture camera after them, nothing past its
 channels).
+
+### `/api/v1/system/display`
+
+The output, as the screen's Display > Output (`system`). `GET`: the mode
+in use, what `display.output` `"auto"` stands for now (the monitor's own,
+`monitor` true, else the board's default) and a mode being tried:
+
+```json
+{ "in_use": "1280x720@60", "auto": "1920x1080@60", "monitor": true,
+  "trying": { "output": "1280x720@60", "back_to": "1920x1080@60", "left_s": 12 } }
+```
+
+`trying` is `null` when none is. A new resolution is tried before it is
+saved, so that a monitor that cannot show it gets its picture back by
+itself: `POST /api/v1/system/display/try` with `{"output": "1280x720@60"}`
+(or `"auto"`, or one of `platform.display_modes`) switches the output and
+answers `"state": "trying"`; `POST .../keep` saves it as `display.output`
+(`"state": "kept"`), `POST .../undo` puts the one before back (`"state":
+"back"`), and without either within 15 s vigild puts it back by itself,
+whatever became of the client. Nothing to look at (the mode in use
+already, or one the board takes only when it starts again) is saved at
+once: `"state": "saved"`. Another try while one is under way, or Keep and
+Undo with none, are refused with 409; a mode the output does not have, or
+a board with one mode or none, with 400. A `PUT /api/v1/config/display`
+of `output` still applies it at once, without the question.
 
 ### `GET /api/v1/system/mode`
 

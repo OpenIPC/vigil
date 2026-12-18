@@ -28,9 +28,12 @@ takes that capability (`ui_set_chan_pick`, `ui_set_chan_btn`,
 cannot be chosen, and its reason shows under it while the pointer is on it
 or it has the keyboard's focus, and on a click ("CAM2: analog input, no
 camera events"). Camera settings, PTZ and talk from a tile say the same
-in a toast for an analog input.
+in a toast for an analog input. AI's Event search, Licence plates, Day
+summary, Heatmap and Activity offer an analog input as any camera: its
+video loss and what the recorder's own detection finds on it are its
+events.
 
-![Alarm, Camera events: CAM1-CAM4 analog inputs, refused, the reason under the pointer](../tests/ui/chan_pick_refused.png)
+![AI, Activity: the analog inputs offered as the IP cameras are, CAM2 chosen](../tests/ui/ai_activity_analog.png)
 
 ## Screens
 

@@ -229,12 +229,14 @@
       const bar = saveBar(async () => {
         let body = Object.assign({}, doc);
         for (const f of parts) body = Object.assign(body, f.own());     // each part its own fields
-        const before = Object.assign({}, doc);
+        const before = Object.assign({}, doc), chosen = Object.assign({}, body);
+        // a setting that has its own way in (the resolution: tried, then kept) goes as it is saved
+        for (const k of opt.held || []) body[k] = doc[k];
         const r = await VG.api('PUT', '/config/' + key, body);
         if (!r.ok) { showErrors(pane, r); return; }
         Object.assign(doc, r.data);
         for (const f of parts) { f.clear(); if (f.saved) f.saved(); }
-        if (!opt.afterSave || !opt.afterSave(before, doc, pane)) VG.toast('Saved', 'ok');
+        if (!opt.afterSave || !await opt.afterSave(before, doc, pane, chosen)) VG.toast('Saved', 'ok');
       }, () => VG.route(), opt.action);
       if (opt.inline) bar.classList.remove('sticky');
       pane.appendChild(bar);
@@ -344,11 +346,12 @@
     return { el, get: () => (Number(el.value) === shown() && doc[f.key] != null ? doc[f.key] : Number(el.value)), set: (x) => { el.value = String(scaleNear(x)); } };
   }
 
-  // "Keep this resolution?", as the screen's (keep_ask): the new mode is in
-  // force and saved; without Keep within KEEP_SECS, with Undo, Esc, a
-  // click outside it or the page closed, the old one is saved again and
-  // comes back. `back()` puts it back; resolves when it is answered.
-  function keepAsk(now, back) {
+  // "Keep this resolution?", as the screen's (keep_ask): the new mode is
+  // tried, not saved (POST /system/display/try); Keep saves it, Undo, Esc,
+  // a click outside it or KEEP_SECS without an answer put the old one
+  // back. vigild goes back by itself when its time is up, so a page closed
+  // or a network lost cannot leave it saved. Resolves true when kept.
+  function keepAsk(now) {
     return new Promise((done) => {
       const left = h('p.lead');
       const undo = h('button', { type: 'button' }, icon('refresh'), 'Undo');
@@ -358,7 +361,9 @@
       const veil = h('div.veil', box);
       const t0 = Date.now();
       let timer = null;
-      const gone = () => back(true);                     // the page closed: no answer
+      // the page closed: go back now rather than at vigild's time
+      const gone = () => { try { fetch('/api/v1/system/display/undo', { method: 'POST', keepalive: true, credentials: 'same-origin',
+        headers: { 'X-Vigil-Request': '1' } }); } catch (e) { /* gone */ } };
       const end = async (k) => {
         if (!timer) return;
         clearInterval(timer);
@@ -366,9 +371,12 @@
         veil.remove();
         document.removeEventListener('keydown', key);
         window.removeEventListener('pagehide', gone);
-        if (k) VG.toast('Resolution ' + modeText(now) + ' kept', 'ok');
-        else await back(false);
-        done(k);
+        const r = await VG.api('POST', '/system/display/' + (k ? 'keep' : 'undo'));
+        if (k && r.ok) VG.toast('Resolution ' + modeText(now) + ' kept', 'ok');
+        else if (k) VG.toast('Not kept: ' + VG.why(r), 'bad');
+        else if (r.ok || r.status === 409) VG.toast('Back to ' + (r.ok && r.data.in_use ? modeText(r.data.in_use) : 'the old resolution'));
+        else VG.toast('Could not go back: ' + VG.why(r), 'bad');
+        done(k && r.ok);
       };
       const tick = () => {
         const s = KEEP_SECS - Math.floor((Date.now() - t0) / 1000);
@@ -390,7 +398,10 @@
   }
 
   const MARGIN_KEYS = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
-  const RES_HELP = 'HDMI and VGA. Auto: the monitor\'s own. After Save the new one has to be kept within 15 s, or the old one comes back by itself.';
+  // the screen's three (out_open): no Auto, Auto the monitor's, Auto the board's default
+  const RES_TAIL = 'After Save the new one has to be kept within 15 s, or the old one comes back by itself.';
+  const resHelp = (autos, mon) => 'HDMI and VGA. ' + (!autos ? '' : mon ? 'Auto: the monitor\'s own. '
+    : 'Auto: the monitor did not say its own, so the board\'s default. ') + RES_TAIL;
   const FMT_HELP = 'ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for ' +
     'the UI (about 200 MB/s at 1080p60) and 4 MB of video memory, for a picture that tears or drops out under load; the UI is ' +
     'opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.';
@@ -400,12 +411,30 @@
   // with No margins, TV out (CVBS). display.hdmi_mute is not shown: as on
   // the screen, the volume shows 0 while it is set, and a changed volume
   // clears it.
-  S('display', 'output', 'Output', 'system', sectionPage('display', {
-    title: 'Output', lead: null,
-    parts: [['Output', ['output', 'hdmi_volume']], ['Menus', ['ui_scale', 'ui_format']], ['Picture', ['picture']],
-      ['Margins (overscan)', MARGIN_KEYS], ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
+  // What the board has beside the resolution (platform.display_features,
+  // the screen's caps) and the output now (GET /system/display: the mode
+  // in use, what Auto stands for) decide the rows, as on the screen; a
+  // user who may not read them gets every row.
+  S('display', 'output', 'Output', 'system', async function (pane) {
+    let st = VG.status;
+    if (!st || !st.platform) { const r = await VG.api('GET', '/status'); st = r.ok ? r.data : {}; }
+    const feat = (st.platform && st.platform.display_features) || { picture: true, margins: true, tv_out: true, volume: true };
+    const modes = st.platform && Array.isArray(st.platform.display_modes) ? st.platform.display_modes : null;
+    const di = await VG.api('GET', '/system/display');
+    const info = di.ok ? di.data : null;
+    const autos = !modes || modes.length > 1;
+    const parts = [['Output', ['output'].concat(feat.volume ? ['hdmi_volume'] : [])], ['Menus', ['ui_scale', 'ui_format']]];
+    if (feat.picture) parts.push(['Picture', ['picture']]);
+    if (feat.margins) parts.push(['Margins (overscan)', MARGIN_KEYS]);
+    if (feat.tv_out) parts.push(['TV out (CVBS)', ['tv_standard', 'tv_margin']]);
+    return outputPage(parts, info, autos, modes)(pane);
+  }, 10, 'display');
+
+  function outputPage(parts, info, autos, modes) {
+    return sectionPage('display', {
+    title: 'Output', lead: null, parts, held: ['output'],
     over: {
-      output: { label: 'Resolution', help: RES_HELP },
+      output: { label: 'Resolution', help: resHelp(autos, !info || info.monitor) },
       hdmi_volume: { label: 'Volume', help: null },
       ui_scale: { label: 'UI size', widget: scaleWidget,
         help: 'The menus, panels, buttons and text on this screen; smaller leaves more of it to the video. In force at once. The web interface keeps its own size.' },
@@ -424,7 +453,11 @@
       // it does, once.
       const out = f.ws.output;
       if (out) {
-        for (const o of Array.from(out.el.options)) o.textContent = modeText(o.value);
+        // In use, above Resolution, as the screen's; Auto with what it stands for
+        f.rowOf.output.before(row('In use', h('span.inuse', info && info.in_use ? modeText(info.in_use) : '-')));
+        for (const o of Array.from(out.el.options))
+          o.textContent = o.value === 'auto' && info && info.auto ? 'Auto (' + modeText(info.auto) + ')' : modeText(o.value);
+        if (!autos) for (const o of Array.from(out.el.options)) if (o.value === 'auto' && out.get() !== 'auto') o.remove();
         const note = f.after = h('p.lead.note', 'The menus keep their layout and are scaled to the output, stretched on a 4:3 or ' +
           '5:4 monitor; the video is shown at the output\'s own resolution.');
         const cut = (st) => {
@@ -442,7 +475,8 @@
           if (one) note.textContent = pm.display_modes.length ? 'This board\'s output has one resolution.' : 'This board has no display output.';
           return true;
         };
-        if (!cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
+        if (modes) cut({ platform: { display_modes: modes } });
+        else if (!cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
       }
       // The volume: 0 while display.hdmi_mute is set (what is heard); a
       // volume changed is saved with the mute cleared, as the screen's.
@@ -491,28 +525,37 @@
         'The video, the menus and the pointer all shrink into what is left, black around it; % of the output, so it holds at every ' +
         'resolution. Saved as you let go.'));
     },
-    // A new resolution: in force and saved, then "Keep this resolution?"
-    // (keepAsk); not kept, the one before is saved again.
-    afterSave: (before, doc, pane) => {
-      if (before.output === doc.output) return false;
+    // A new resolution: tried (POST /system/display/try), then "Keep this
+    // resolution?" (keepAsk); only a kept one is saved. One with nothing
+    // to look at (the mode in use, or one the board takes when it starts
+    // again) vigild saves at once, as the screen does.
+    afterSave: async (before, doc, pane, chosen) => {
+      if (chosen.output === doc.output) return false;
       const sel = pane.querySelector('.row[data-path="display.output"] select');
-      if (!sel || sel.closest('.row').classList.contains('hidden')) return false;
-      keepAsk(doc.output, async (closing) => {
-        const body = Object.assign({}, doc, { output: before.output });
-        if (closing) {                     // the page goes: a request that outlives it
-          try { fetch('/api/v1/config/display', { method: 'PUT', keepalive: true, credentials: 'same-origin',
-            headers: { 'X-Vigil-Request': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch (e) { /* gone */ }
-          return;
-        }
-        const r = await VG.api('PUT', '/config/display', body);
-        if (!r.ok) { VG.toast('Could not go back to ' + modeText(before.output) + ': ' + VG.why(r), 'bad'); return; }
-        Object.assign(doc, r.data);
-        if (sel.isConnected) sel.value = doc.output;
-        VG.toast('Back to ' + modeText(before.output));
-      });
+      const inUse = pane.querySelector('.inuse');
+      const shown = (d) => { if (inUse && d && d.in_use) inUse.textContent = modeText(d.in_use); };
+      const r = await VG.api('POST', '/system/display/try', { output: chosen.output });
+      if (!r.ok) {
+        VG.toast('The output did not take ' + modeText(chosen.output) + ': ' + VG.why(r), 'bad');
+        if (sel && sel.isConnected) sel.value = doc.output;
+        return true;
+      }
+      shown(r.data);
+      if (r.data.state === 'saved') {
+        doc.output = chosen.output;
+        VG.toast('Resolution ' + modeText(chosen.output), 'ok');
+        return true;
+      }
+      const kept = await keepAsk(chosen.output);
+      if (kept) doc.output = chosen.output;
+      if (sel && sel.isConnected) sel.value = doc.output;
+      const d = await VG.api('GET', '/system/display');
+      if (d.ok) shown(d.data);
       return true;
     },
-  }), 10, 'display');
+  });
+  }
+
 
   // OSD (k_osd): a section each, its rows from display and ui (the clock's
   // format, which System > General also sets); one Save, one write per

@@ -84,11 +84,56 @@ void hal_display_clear_tile(int ch) { (void)ch; }
 void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how) { (void)ch; (void)w; (void)h; (void)how; }
 void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch; (void)z; }
 int  hal_display_settling(int ch) { (void)ch; return 0; }
-/* No output. */
-int  hal_display_modes(vg_mode_t *out, int max) { (void)out; (void)max; return 0; }
-void hal_display_mode(vg_mode_t *cur) { *cur = (vg_mode_t){ 0, 0, 0 }; }
-int  hal_display_set_mode(const vg_mode_t *m) { (void)m; return -1; }
-int  hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
+/* No output; for the tests of Display > Output's API (try, keep, undo),
+ * VIGIL_GENERIC_OUTPUTS="1920x1080@60,1280x720@60" makes up one with those
+ * modes, the first in use and the monitor's own. Nothing is shown. */
+#define GEN_OUTS 8
+static vg_mode_t g_outs[GEN_OUTS], g_out_now;
+static int       g_n_outs = -1;
+
+static void outs_init(void)
+{
+    if (g_n_outs >= 0) return;
+    g_n_outs = 0;
+    const char *e = getenv("VIGIL_GENERIC_OUTPUTS");
+    while (e && *e && g_n_outs < GEN_OUTS) {
+        unsigned w, h, hz;
+        if (sscanf(e, "%ux%u@%u", &w, &h, &hz) == 3) g_outs[g_n_outs++] = (vg_mode_t){ w, h, hz };
+        e = strchr(e, ',');
+        if (e) ++e;
+    }
+    if (g_n_outs) g_out_now = g_outs[0];
+}
+
+int hal_display_modes(vg_mode_t *out, int max)
+{
+    outs_init();
+    int n = 0;
+    for (; n < g_n_outs && n < max; ++n) out[n] = g_outs[n];
+    return n;
+}
+void hal_display_mode(vg_mode_t *cur)
+{
+    outs_init();
+    *cur = g_out_now;
+}
+int hal_display_set_mode(const vg_mode_t *m)
+{
+    outs_init();
+    for (int i = 0; i < g_n_outs; ++i)
+        if (g_outs[i].w == m->w && g_outs[i].h == m->h && g_outs[i].hz == m->hz) {
+            g_out_now = *m;
+            return 0;
+        }
+    return -1;
+}
+int hal_display_preferred(vg_mode_t *m)
+{
+    outs_init();
+    if (!g_n_outs) return -1;
+    *m = g_outs[0];
+    return 0;
+}
 
 int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
