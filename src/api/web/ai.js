@@ -373,8 +373,9 @@
     draw();
     return { el: box, draw };
   }
-  // The cameras' chips: the camera's AI greyed where the channel has none.
-  const camItems = (chans) => chans.map((x) => [String(x.n), [x.n], VG.lacks(x.n, 'analytics')]);
+  // The cameras' chips, an analog input's too: its video loss and the
+  // recorder's own detections on it are its events (as the screen's).
+  const camItems = (chans) => chans.map((x) => [String(x.n), [x.n], '']);
   const kindItems = () => KIND_CHIPS.map(([t, ks]) => [t, ks, '']);
   const imgSrc = (id, kind) => '/api/v1/ai/images/' + encodeURIComponent(id) + '/image' + (kind ? '?kind=' + kind : '');
   // A result's picture: what the camera sent (`kind`, else its target, else
@@ -524,7 +525,7 @@
     function areaSync() {
       const one = oneCam(Q.cams);
       if (Q.area && one !== Q.areaCh) Q.area = null;
-      areaBtn.disabled = !one || !!VG.lacks(one, 'analytics');
+      areaBtn.disabled = !one;
       areaLbl.textContent = Q.area ? 'Area set' : !one ? 'Anywhere (one camera to draw)' : 'Anywhere';
       areaClr.style.display = Q.area ? '' : 'none';
     }
@@ -894,16 +895,14 @@
     const rng = h('select', [['today', 'Today, by hour'], ['day', 'Last 24 hours, by hour'], ['week', 'Last 7 days'], ['month', 'Last 30 days']]
       .map(([v, t]) => h('option', { value: v }, t)));
     rng.value = statRange;
-    if (statCam && (!chans.some((x) => x.n === statCam) || VG.lacks(statCam, 'analytics'))) statCam = 0;
+    if (statCam && !chans.some((x) => x.n === statCam)) statCam = 0;
     // one camera or all, as the screen's ui_chan_pick with All first
     const pick = h('span.chpick');
     const drawPick = () => {
       pick.textContent = '';
       for (const x of [{ n: 0 }].concat(chans)) {
-        const why = x.n ? VG.lacks(x.n, 'analytics') : '';
-        const b = h('button' + (x.n === statCam ? '.on' : ''), { type: 'button', title: why, on: { click: () => { if (why) return; statCam = x.n; drawPick(); draw(); } } },
+        const b = h('button' + (x.n === statCam ? '.on' : ''), { type: 'button', on: { click: () => { statCam = x.n; drawPick(); draw(); } } },
           x.n ? String(x.n) : 'All');
-        if (why) { b.classList.add('nocam'); b.style.textDecoration = 'line-through'; }
         pick.appendChild(b);
       }
     };

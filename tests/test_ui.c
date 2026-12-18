@@ -15471,6 +15471,20 @@ static lv_obj_t *refused_chan(lv_obj_t *o, const char *num)
     return NULL;
 }
 
+/* A channel button numbered `num`, refused or not. */
+static lv_obj_t *chan_btn_of(lv_obj_t *o, const char *num)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_child_count(o) &&
+        lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
+        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = chan_btn_of(lv_obj_get_child(o, (int32_t)i), num);
+        if (r) return r;
+    }
+    return NULL;
+}
+
 /* The U-Boot environment as the Mode page's model reads it: fw_printenv
  * counted when it runs on the UI thread, and held (up to 5 s) while
  * g_fw_hold is set, as a slow flash would. */
@@ -15748,23 +15762,22 @@ static void test_mode_page(void)
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
 
-    /* AI > Statistics counts the cameras' own detections: CAM1-CAM4 greyed, the reason shown. */
+    /* AI > Activity counts an analog input's events too (its video loss,
+     * the recorder's own detections): none greyed, each to choose. */
     ui_ai_open(UI_AI_ACTIVITY);
     run(300);
-    lv_obj_t *b2 = refused_chan(lv_screen_active(), "2");
-    CHECK(b2 && refused_chan(lv_screen_active(), "1") && refused_chan(lv_screen_active(), "3"),
-          "the analog inputs refused");
+    CHECK(!refused_chan(lv_screen_active(), "1") && !refused_chan(lv_screen_active(), "2") &&
+              !refused_chan(lv_screen_active(), "3"),
+          "the analog inputs offered");
+    lv_obj_t *b2 = chan_btn_of(lv_screen_active(), "2");
     if (b2) {
         int x, y;
         center_of(b2, &x, &y);
-        move_to(x, y);
-        run(200);
-        CHECK(find("CAM2: analog input, no camera analytics", 0), "the reason under the pointer");
         click_at(x, y);
-        run(100);
-        CHECK(!lv_obj_has_state(b2, LV_STATE_CHECKED), "not chosen");
-    }
-    shot("chan_pick_refused");
+        run(300);
+        CHECK(lv_obj_has_state(b2, LV_STATE_CHECKED), "CAM2, an analog input, chosen");
+    } else CHECK(0, "CAM2's button");
+    shot("ai_activity_analog");
     move_to(10, 10);
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);

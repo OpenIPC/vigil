@@ -286,10 +286,9 @@ static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t c
 {
     lv_obj_t *b = ui_chan_btn(parent, ch);
     lv_group_add_obj(ui_set_group(s), b);
-    char why[96];
-    /* What the cameras' AI found: none from an analog input. */
-    if (ui_chan_lacks(ch, UI_CAP_ANALYTICS, why, sizeof why)) ui_chan_btn_refuse(b, why);
-    else lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    /* An analog input too: its video loss, and what the recorder's own
+     * detection finds on it (people, vehicles, plates), are its events. */
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
     return b;
 }
 
@@ -660,7 +659,7 @@ static void area_sync(srch_t *k)
     if (!k->area_btn) return;
     int ch = one_cam();
     if (g_q.has_area && ch != g_q.area_ch) g_q.has_area = 0;    /* drawn on another camera's picture */
-    if (ch < 0 || ui_chan_lacks(ch, UI_CAP_ANALYTICS, NULL, 0)) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
+    if (ch < 0) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
     else lv_obj_remove_state(k->area_btn, LV_STATE_DISABLED);
     lv_label_set_text(k->area_lbl, g_q.has_area ? "Area set" : ch < 0 ? "Anywhere (one camera to draw)" : "Anywhere");
     if (g_q.has_area) lv_obj_remove_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
@@ -2677,10 +2676,9 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *top = hbox(pane);
     k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
     ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    if (g_stat_cam > k->n_chans || (g_stat_cam > 0 && ui_chan_lacks(k->chans[g_stat_cam - 1], UI_CAP_ANALYTICS, NULL, 0)))
-        g_stat_cam = 0;
+    if (g_stat_cam > k->n_chans) g_stat_cam = 0;
+    /* every camera, an analog input too (its video loss, the recorder's own detections) */
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans, g_stat_cam);
-    ui_chan_pick_need(k->cam_dd, 1, k->chans, k->n_chans, UI_CAP_ANALYTICS);
     lv_obj_add_event_cb(k->range_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");
