@@ -14321,22 +14321,35 @@ static int fake_ai_search_area(uint64_t cams, unsigned types, long long from, lo
     return k;
 }
 
-/* CAM1's activity: a hot spot where the person walked (the top left), a
- * warm one at the bottom right; CAM2 nothing. */
-static int g_fai_heat_kind = -1;
+/* CAM1's activity, as a day's looks: a doorway the people come out of
+ * (the top left, the busiest), the path they walk down to the bottom
+ * right, and a bush the wind moves (motion only); CAM2 nothing; with
+ * g_fai_heat_nodisk, no recording disk (nothing kept). */
+static int g_fai_heat_kind = -1, g_fai_heat_nodisk;
 static int fake_ai_heatmap(int ch, long long from, long long to, int kind, unsigned *cells)
 {
     (void)from;
     (void)to;
     g_fai_heat_kind = kind;
     memset(cells, 0, sizeof(unsigned) * UI_AI_HEAT_W * UI_AI_HEAT_H);
+    if (g_fai_heat_nodisk) return 0;
     if (ch != 0) return 1;
     for (int y = 0; y < UI_AI_HEAT_H; ++y)
         for (int x = 0; x < UI_AI_HEAT_W; ++x) {
-            int d1 = (x - 6) * (x - 6) + (y - 4) * (y - 4), d2 = (x - 24) * (x - 24) + (y - 13) * (y - 13);
-            unsigned v = (d1 < 16 ? (unsigned)(400 - 25 * d1) : 0) + (d2 < 9 ? (unsigned)(90 - 10 * d2) : 0);
-            if (kind == UI_AI_HEAT_MOTION) v = d2 < 9 ? (unsigned)(90 - 10 * d2) : 0;
-            cells[y * UI_AI_HEAT_W + x] = v;
+            float dx = x - 6.0f, dy = y - 4.0f;
+            float door = 420 * expf(-(dx * dx + dy * dy) / 5.0f);
+            /* the path: from the door to (28, 15) */
+            float px = 22, py = 11, ux = x - 6.0f, uy = y - 4.0f;
+            float u = (ux * px + uy * py) / (px * px + py * py);
+            u = u < 0 ? 0 : u > 1 ? 1 : u;
+            float ex = ux - u * px, ey = uy - u * py;
+            float path = 140 * expf(-(ex * ex + ey * ey) / 2.5f);
+            float bx = x - 25.0f, by = y - 4.0f;
+            float bush = 90 * expf(-(bx * bx + by * by) / 6.0f);
+            float people = door + path, motion = people * 0.8f + bush;
+            float v = kind == UI_AI_HEAT_MOTION ? motion : kind == UI_AI_HEAT_PEOPLE ? people
+                    : kind == UI_AI_HEAT_VEHICLES ? 0 : people + motion;
+            cells[y * UI_AI_HEAT_W + x] = (unsigned)(v + 0.5f);
         }
     return 1;
 }
@@ -14817,16 +14830,27 @@ static void test_ai_pages(void)
         nanosleep(&ts, NULL);
     }
     lv_area_t ha;
-    CHECK(ui_ai_heat_area(&ha) == 0 && g_fai_heat_kind == UI_AI_HEAT_ALL && find("400 s", 0) &&
+    CHECK(ui_ai_heat_area(&ha) == 0 && g_fai_heat_kind == UI_AI_HEAT_ALL && find("Most:", 1) && find("Least", 0) &&
               find("Click a hot spot to search its events.", 1),
-          "the heatmap: all kinds, its legend's top, what a click does");
+          "the heatmap: all kinds, its legend least to most, what a click does");
     lv_refr_now(NULL);
     {
         int hw = lv_area_get_width(&ha), hh = lv_area_get_height(&ha);
+        /* the doorway (cell 6, 4) orange, a corner nothing was in deep blue */
         uint32_t hot = g_fb[(ha.y1 + hh * 9 / 36) * W + ha.x1 + hw * 13 / 64];
-        uint32_t cold = g_fb[(ha.y1 + hh * 9 / 36) * W + ha.x1 + hw * 40 / 64];
-        CHECK(((hot >> 16) & 0xFF) > ((hot >> 0) & 0xFF) + 60 && hot != cold, "the hot spot is painted red (%06x, %06x)",
-              (unsigned)(hot & 0xFFFFFF), (unsigned)(cold & 0xFFFFFF));
+        uint32_t cold = g_fb[(ha.y1 + hh * 33 / 36) * W + ha.x1 + hw * 2 / 64];
+        CHECK(((hot >> 16) & 0xFF) > (hot & 0xFF) + 60 && (cold & 0xFF) > ((cold >> 16) & 0xFF) + 30,
+              "a thermal picture: the doorway orange, the empty corner blue (%06x, %06x)", (unsigned)(hot & 0xFFFFFF),
+              (unsigned)(cold & 0xFFFFFF));
+        /* smooth, not blocks: across a cell's edge near the door the colour moves a little at a time */
+        /* cell 7's edge, inside one of the test card's bars (their own edges are steps) */
+        int y = ha.y1 + hh * 9 / 36, xa = ha.x1 + hw * 7 / 32 - 2, steps = 0;
+        for (int x = xa; x < xa + 4; ++x) {
+            uint32_t p0 = g_fb[y * W + x], p1 = g_fb[y * W + x + 1];
+            int d = abs((int)((p0 >> 16) & 255) - (int)((p1 >> 16) & 255)) + abs((int)(p0 & 255) - (int)(p1 & 255));
+            if (d > 40) ++steps;
+        }
+        CHECK(steps == 0, "smoothed: no step at a cell's edge (%d)", steps);
         shot("ai_heatmap");
         g_fai_area_n = 0;
         click_at(ha.x1 + hw * 13 / 64, ha.y1 + hh * 9 / 36);
@@ -14838,6 +14862,17 @@ static void test_ai_pages(void)
         click_btn("Clear");
         click_btn("All");
     }
+    /* No recording disk: nothing kept, said so; the picture in grey alone. */
+    g_fai_heat_nodisk = 1;
+    nav_to("Heatmap");
+    for (int t = 0; t < 30; ++t) {
+        run(50);
+        struct timespec ts = { 0, 20 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(find("it needs a recording disk", 1), "no recording disk: the heatmap says it needs one");
+    shot("ai_heatmap_nodisk");
+    g_fai_heat_nodisk = 0;
     nav_to("Heatmap");
     run(100);
     lv_obj_t *kd = dd_with(lv_obj_get_parent(find("  Kind", 0)), "Motion");
@@ -14846,7 +14881,7 @@ static void test_ai_pages(void)
         lv_obj_send_event(kd, LV_EVENT_VALUE_CHANGED, NULL);
     }
     run(100);
-    CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("90 s", 0), "Motion only: its own scale");
+    CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("Most:", 1), "Motion only: its own scale");
     /* Activity: as Statistics was, and the line crossings by the hour. */
     nav_to("Activity");
     CHECK(find("People", 0) && find("Vehicles", 0) && find("Lines and fields", 0) && find("CAM1", 0) && find("CAM2", 0),

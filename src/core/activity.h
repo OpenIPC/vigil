@@ -35,6 +35,10 @@
  * writer cuts it there before appending. Days are removed oldest first
  * beyond ACT_KEEP_DAYS or ACT_KEEP_BYTES.
  *
+ * They are kept with the recordings: without a recording disk (none
+ * found by the writer, which looks every ACT_LOOK_S) nothing is gathered,
+ * in RAM either, and what was held is dropped.
+ *
  * Hours are UTC's: a time zone a half hour off puts its records' hours
  * half an hour from the local ones.
  */
@@ -54,6 +58,7 @@
 #define ACT_KINDS    DET_GRID_KINDS
 #define ACT_CAMS     64
 #define ACT_DIR      "vigil-activity"
+#define ACT_LOOK_S   10                 /* how often the writer looks for the recording disk */
 #define ACT_KEEP_DAYS 400
 #define ACT_KEEP_BYTES (64u << 20)
 #define ACT_HDR      16
@@ -108,7 +113,7 @@ void activity_flush(void);
 
 /* Channel `ch1`'s (1-based) counts over [from, to): the files' and what
  * is held in RAM, out[kind][cell] (zeroed first). 0, or -1 (none kept:
- * no disk). */
+ * no recording disk; out all 0). */
 int  activity_sum(int ch1, time_t from, time_t to, uint32_t out[ACT_KINDS][ACT_CELLS]);
 
 /* Where the grids are now: 0 with `out`, or -1. */

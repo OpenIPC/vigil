@@ -1558,13 +1558,15 @@ or pictures came in it, so a camera that sends a box a frame and majestic
 polled once a second count alike, and a cell's number reads as "seconds
 something was there".
 
-In RAM, per camera with activity: the counts since the last write (u16
+In RAM, with a recording disk, per camera with activity: the counts since the last write (u16
 each) and the second being gathered (a bit a cell): 3.7 KiB a camera, 130
 KiB for 36; nothing for a camera without boxes. A thread
 (`src/core/activity.c`) adds each second's cells to the counts, and as
 the hour turns (and when vigild stops) appends them as records to a file
 a day; a crash loses the hour going on, which the Heatmap shows from RAM
-until then:
+until then. The grids are kept with the recordings: without a recording
+disk (the thread looks every 10 s) nothing is gathered, not in RAM
+either, and what was held is dropped; the Heatmap says it needs one:
 
 ```
 vigil-activity/              beside the recordings, as vigil-images
