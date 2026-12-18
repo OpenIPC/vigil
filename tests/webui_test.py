@@ -999,6 +999,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Actions, the buzzer's test and alarm_actions")
         check(c.wait("[...document.querySelectorAll('.pane h4')].some(e => e.textContent === 'Snapshots') !== [...document.querySelectorAll('.pane p.muted')].some(p => /Snapshots on an alarm come with vigild's snapshots/.test(p.textContent))", 5),
               "browser: Actions, the snapshots' settings or the screen's note that there are none")
+        check(c.wait("[...document.querySelectorAll('.pane p.muted')].some(p => /^FTP upload to: (no FTP share in Storage > Network shares yet\\.|one of the FTP shares of Storage > Network shares: )/.test(p.textContent))", 5),
+              "browser: Actions, where FTP upload sends, as the screen's note")
         # The devices found, in the screen's columns: a canned /discovery
         # answer (an XM camera with no model and a long host name, one on
         # channel 3), so the table shows without devices on the network.

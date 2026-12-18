@@ -926,6 +926,11 @@
       pane.appendChild(sf.el);
     } else pane.appendChild(h('p.muted', 'Snapshots on an alarm come with vigild\'s snapshots; this one has none.'));
     pane.appendChild(h('p.muted', 'Mails go through Network > SMTP and posts to Network > Alarm center; each rule says whether it sends them.'));
+    // the shares FTP upload can name, as the screen's note
+    let ftps = [];
+    try { ftps = ((await VG.get('/config/nas')) || []).filter((x) => x.type === 'ftp').map((x) => x.name); } catch (e) { /* not this user's to read */ }
+    pane.appendChild(h('p.muted', ftps.length ? 'FTP upload to: one of the FTP shares of Storage > Network shares: ' + ftps.join(', ') + '.'
+      : 'FTP upload to: no FTP share in Storage > Network shares yet.'));
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     function dirty() { return !same(af.collect(), adoc) || (sf && !same(sf.collect(), sdoc)); }
     pane.appendChild(F.saveBar(async () => {
