@@ -82,7 +82,11 @@ typedef struct {
 
 /* An access unit handed to the writer: NAL units with 4-byte big-endian
  * lengths (no start codes), the stream's parameter sets left out of it
- * and carried beside it (a keyframe's). */
+ * and carried beside it (a keyframe's). Either `data` holds them, or
+ * (`blk`, data NULL) they are the units of a shared block (au_blk.h)
+ * other than its parameter sets and access unit delimiters, which the
+ * writer puts after their lengths as it writes; `len` counts the
+ * lengths either way, ps[] point into the block. */
 typedef struct {
     uint8_t        cam, stream;         /* 0-based camera */
     uint8_t        key, gap;            /* gap: data was dropped or the stream stopped before it */
@@ -91,6 +95,7 @@ typedef struct {
     vg_codec_t     codec;
     uint64_t       pts_us, wall_us;
     const uint8_t *data;
+    const struct au_blk *blk;           /* a reference, the item's (rec_store.c) */
     uint32_t       len;
     int            n_ps;
     const uint8_t *ps[3];

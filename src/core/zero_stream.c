@@ -79,7 +79,7 @@ static void emit(void *user, const vg_au_t *au)
     if (keep != TAP_KEEP_NONE) {
         if (!g.gop.limit) gop_cache_init(&g.gop, GOP_LIMIT);
         in_gop = gop_cache_add(&g.gop, au, g.norm.info_gen) == GOP_KEPT;
-    } else if (g.gop.cap) {
+    } else if (gop_cache_holds(&g.gop)) {
         gop_cache_free(&g.gop);
     }
     stream_tap_feed(STREAM_TAP_ZERO, 0, au, &g.norm.info, g.norm.info_gen, in_gop ? &g.gop : NULL);

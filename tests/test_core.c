@@ -36,6 +36,7 @@
 #include "autoreboot.h"
 #include "health.h"
 #include "au_norm.h"
+#include "au_blk.h"
 #include "gop_cache.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -1610,12 +1611,31 @@ static void test_gop_cache(void)
     }
     CHECK(order, "replayed in order, keyframe first, data and times intact");
     size_t held = gop_cache_used();
-    CHECK(held >= g.len && held <= 1u << 20, "held %zu for %zu bytes", held, g.len);
+    CHECK(held >= g.len && held <= g.len + 30 * 128 + 64 * sizeof(void *), "held %zu for %zu bytes: the AUs, no slack",
+          held, g.len);
 
-    /* The next keyframe starts over in the same memory. */
+    /* The next keyframe starts over: the GOP before let go, its index kept. */
     au = gop_test_au(buf, 500, 40, 1);
-    CHECK(gop_cache_add(&g, &au, 1) == GOP_KEPT && g.n == 1 && gop_cache_used() == held,
-          "a keyframe starts over, no new memory (%u, %zu)", g.n, gop_cache_used());
+    CHECK(gop_cache_add(&g, &au, 1) == GOP_KEPT && g.n == 1 && gop_cache_used() < 500 + 256 + 64 * sizeof(void *),
+          "a keyframe starts over, the GOP before given back (%u, %zu)", g.n, gop_cache_used());
+
+    /* An AU that comes as a shared block (au_blk.h) is kept by reference:
+     * the same bytes, no copy, let go with the GOP. */
+    {
+        vg_au_t k = gop_test_au(buf, 700, 41, 0);
+        au_blk_t *b = au_blk_new(&k);
+        vg_au_t view;
+        au_blk_au(b, &view);
+        CHECK(b && gop_cache_add(&g, &view, 1) == GOP_KEPT && atomic_load(&b->ref) == 2,
+              "a block kept by reference (%u)", b ? atomic_load(&b->ref) : 0);
+        vg_au_t o;
+        gop_cache_get(&g, g.n - 1, &o);
+        CHECK(o.blk == b && o.data == b->data && o.len == 700 && o.data[0] == 41, "... handed out as itself");
+        au = gop_test_au(buf, 500, 42, 1);
+        gop_cache_add(&g, &au, 1);
+        CHECK(atomic_load(&b->ref) == 1, "... let go at the next keyframe");
+        au_blk_unref(b);
+    }
 
     /* Over the cap: dropped, its memory given back, nothing kept until
      * the next keyframe. */

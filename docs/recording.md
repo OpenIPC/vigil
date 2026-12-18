@@ -399,7 +399,8 @@ take it over (or to set up a pool of its own in another directory).
 ## Writing
 
 - **One writer thread per target**, fed by the camera sessions through a
-  bounded queue of access units (a copy; the session thread never waits on
+  bounded queue of access units (references to the session's shared
+  blocks, `au_blk.h`, not copies; the session thread never waits on
   a disk). The queue holds ~10 s at the target's bitrate; a disk that
   stalls longer (a share gone, a dying disk) drops to the next keyframe,
   marks a gap in the journal, and raises a disk alarm. Recording never
