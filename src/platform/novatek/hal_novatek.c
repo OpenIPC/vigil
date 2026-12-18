@@ -405,10 +405,10 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 static int      g_nvr;
 static unsigned g_nvr_kb[16];
 
-static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
+static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, int nvr)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    if (g_nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL((unsigned long long)g_nvr_kb[i] << 10, 4096);
+    if (nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL((unsigned long long)g_nvr_kb[i] << 10, 4096);
     unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
                                                  : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
                                                  : t == HD_COMMON_MEM_DISP0_FB_POOL ? k_pools[i].kb * g_ui_bpp / 32
@@ -417,6 +417,12 @@ static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
     return ALIGN_CEIL(sz, 4096);
+}
+
+/* As pools_init lays pool i out now (the Mode's NVR layout where it has one). */
+static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
+{
+    return pool_bytes_of(i, scale, enc_kb, g_nvr);
 }
 
 /* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
@@ -431,7 +437,7 @@ static uint64_t mode_kb(const hal_run_mode_t *m)
     for (int i = 0; i < N_POOLS; ++i)
         kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK || k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL
                   ? k_pools[i].kb
-                  : pool_bytes(i, 1, ENC_REF_720P_KB) >> 10;
+                  : pool_bytes_of(i, 1, ENC_REF_720P_KB, 0) >> 10;
     nvt_cap_pool_t cp[NVT_CAP_POOLS];
     int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
     for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;
@@ -564,7 +570,8 @@ const hal_mem_budget_t *hal_mem_budget(void)
     /* the decoder's limit is its driver's, read at hal_init */
     if (!g_up) return NULL;
     pthread_once(&g_mem_once, mem_init);
-    return g_mem_ok && !g_run.analog ? &g_mem : NULL;
+    /* a DVR board's modes keep every analog input: nothing traded there */
+    return g_mem_ok && !g_run.analog && !g_budget.analog_inputs ? &g_mem : NULL;
 }
 
 /* The pools of the Mode's NVR layout (g_run: its channels, largest
@@ -574,7 +581,7 @@ const hal_mem_budget_t *hal_mem_budget(void)
 static void nvr_layout(void)
 {
     g_nvr = 0;
-    if (!g_run.max_w || !g_run.max_h || g_run.analog > 0) return;
+    if (!g_run.max_w || !g_run.max_h || g_run.analog > 0 || hal_caps()->capture) return;
     int live = g_run.display == HAL_DISP_LIVE, shown = g_run.display != HAL_DISP_NONE;
     int mains = live ? 2 : 0, subs = live ? g_run.ip : 0;
     uint64_t so, sr, sb, mo, mr, mbs;
@@ -680,7 +687,8 @@ static int pools_init(void)
     nvt_det_reserved(det_room);
     /* The TV output's ring and planes (nvt_tv.c), the same way: from what
      * is left, or no TV output. */
-    unsigned tv_kb = nvt_tv_reserve_kb();
+    /* none without a display: its write-back reads the LCD310 never set up */
+    unsigned tv_kb = g_nvr && g_run.display == HAL_DISP_NONE ? 0 : nvt_tv_reserve_kb();
     int tv_room = 0;
     if (tv_kb) {
         unsigned long long all = 0;
@@ -1082,8 +1090,18 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
      * only, the planes but no tile decoded. */
     int nodisp = g_run.max_w && !g_run.analog && g_run.display == HAL_DISP_NONE;
     if (g_run.max_w && !g_run.analog && g_run.display != HAL_DISP_LIVE) g_caps.decoder = 0;
+    int pools = pools_init();
+    /* The pools are the boot's first vigild's: one that had no display left
+     * no plane's pool for this one (a mode applied without a reboot), which
+     * then runs without one until the reboot. */
+    HD_COMMON_MEM_POOL_INFO fb;
+    if (pools == 0 && !nodisp && (pool_of(HD_COMMON_MEM_DISP0_FB_POOL, &fb) < 0 || !fb.blk_size)) {
+        fprintf(stderr, "novatek: the boot's layout has no display planes: none until a reboot\n");
+        nodisp = 1;
+        g_caps.decoder = 0;
+    }
     if (nodisp) g_caps.display = 0;
-    if (pools_init() < 0 || (!nodisp && display_init(m) < 0)) {
+    if (pools < 0 || (!nodisp && display_init(m) < 0)) {
         hd_videodec_uninit();
         hd_videoproc_uninit();
         hd_videoout_uninit();

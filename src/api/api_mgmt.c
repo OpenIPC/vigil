@@ -1824,14 +1824,18 @@ static int mode_put(struct mg_connection *conn)
     }
     if (dry) {
         /* the trade's own checks too: what Apply would refuse */
-        if (mb && has_res && nvr_res_parse(res) != NVR_RES_NONE) {
-            nvr_res_t r = nvr_res_parse(res);
-            nvr_row_t nr;
-            nvr_row(mb, NULL, chmode_row_channels(&row), r, has_disp ? nvr_disp_parse(disp) : HAL_DISP_LIVE, &nr);
-            if (!nr.fits) {
-                cJSON_Delete(d);
-                return answer(conn, MGMT_EINVAL, "id", nr.why);
-            }
+        vigil_config_t *cc = malloc(sizeof *cc);
+        char nerr[160] = "";
+        int bad_nvr = 0;
+        if (cc) {
+            config_get(cc);
+            bad_nvr = mgmt_mode_check_nvr(mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, cc->mode.max_res,
+                                          cc->mode.display, nerr, sizeof nerr) < 0;
+            free(cc);
+        }
+        if (bad_nvr) {
+            cJSON_Delete(d);
+            return answer(conn, MGMT_EINVAL, "id", nerr);
         }
         return send_json(conn, 200, d);
     }

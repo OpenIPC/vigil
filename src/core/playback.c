@@ -445,6 +445,24 @@ static uint64_t auto_pick(rec_pool_t *pool, track_t *t, uint64_t at, int dir)
     return bound;
 }
 
+/* The track's format is a main stream over the Mode's largest picture:
+ * the track turned to its sub-stream (capped), its format dropped, 1;
+ * else 0. */
+static int cap_over(track_t *t)
+{
+    if (t->rs != 0 || t->tr.stream == 1 || !g_cap_px || (uint64_t)t->si.width * t->si.height <= g_cap_px) return 0;
+    if (!t->capped)
+        vg_log("playback: CAM%d: its main stream (%ux%u) is over the mode's largest picture: its sub-stream",
+               t->tr.cam, t->si.width, t->si.height);
+    t->capped = 1;
+    t->rs = 1;
+    t->started = 0;
+    free(t->init);
+    t->init = NULL;
+    t->init_len = 0;
+    return 1;
+}
+
 /* A window of the track's fragments from t->cursor; 0, or -1 with none
  * there (the end of what is recorded, for now). */
 static int plan_fwd(play_t *p, track_t *t, int max)
@@ -476,16 +494,7 @@ static int plan_fwd(play_t *p, track_t *t, int max)
     }
     /* A main stream over the Mode's largest picture: no decoder memory was
      * laid out for it; its sub-stream from here, where it was recorded. */
-    if (t->rs == 0 && t->tr.stream != 1 && g_cap_px && (uint64_t)t->si.width * t->si.height > g_cap_px) {
-        if (!t->capped)
-            vg_log("playback: CAM%d: its main stream (%ux%u) is over the mode's largest picture: its sub-stream",
-                   t->tr.cam, t->si.width, t->si.height);
-        t->capped = 1;
-        t->rs = 1;
-        t->started = 0;
-        free(t->init);
-        t->init = NULL;
-        t->init_len = 0;
+    if (cap_over(t)) {
         t->cursor = from;
         rec_plan_free(&t->pl);
         return 0;
@@ -564,10 +573,18 @@ static void rd_step(play_t *p, track_t *t, int mode, int speed, rd_out_t *o)
                 continue;
             }
             t->win = REV_WINDOW_US;
+            uint64_t back_from = t->cursor;
             t->cursor = from;
             t->pi = t->pl.n - 1;
             if (track_format(t, t->pl.init, t->pl.init_len) < 0) {
                 t->pi = -1;
+                continue;
+            }
+            /* over the Mode's largest picture, backwards too: the sub-stream */
+            if (cap_over(t)) {
+                t->cursor = back_from;
+                t->pi = -1;
+                rec_plan_free(&t->pl);
                 continue;
             }
         }
@@ -592,7 +609,7 @@ static void rd_reset(play_t *p, track_t *t)
     t->pi = 0;
     t->started = 0;
     t->planned = 0;
-    if (t->tr.stream != PLAY_AUTO) t->rs = t->tr.stream;
+    if (t->tr.stream != PLAY_AUTO) t->rs = t->capped ? 1 : t->tr.stream;
     t->cursor = p->mode == M_KEY_REV ? p->seek_us + 1 : p->seek_us;
     t->want = p->seek_us;
     t->win = REV_WINDOW_US;
