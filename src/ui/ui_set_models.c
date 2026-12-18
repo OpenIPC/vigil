@@ -2,8 +2,8 @@
 /* ui_set_models.c — Events > Recorder events, Plate models (docs/ui.md,
  * Alarm; docs/detection.md, "Models"): the section under the page's
  * rules that says where the models are, which licence-plate sets are
- * installed and which one the recorder uses, the sets in
- * OpenIPC/nvtnpu-models' releases, and a download.
+ * installed and which one the recorder uses, the sets and face networks
+ * in OpenIPC/nvtnpu-models' releases (or on its master), and a download.
  *
  *   Models directory   models.path (a directory of the user's, an NFS
  *                      mount), Apply; empty: the recording disk's
@@ -15,6 +15,10 @@
  *   On GitHub          Check (the catalogue), each set offered with what
  *                      is installed of it, Download; the download's
  *                      progress and Cancel
+ *   Face models        the face detector (YuNet) and recognizer (SFace):
+ *                      each one's state here and where it is offered (a
+ *                      release, or master's files when no release has it
+ *                      yet: "unreleased"), Download, Remove
  *
  * Its buttons act at once, as Actions' buzzer test does: they are not the
  * rules' edits, which wait for Save. Seeing it needs live, acting system
@@ -126,6 +130,9 @@ static void signature(const ui_models_st_t *st, char *out, size_t cap)
                       st->installed[i].selected, st->installed[i].where, st->installed[i].release);
     for (int i = 0; i < st->n_offers && n > 0 && (size_t)n < cap; ++i)
         n += snprintf(out + n, cap - (size_t)n, "%s%s;", st->offers[i].id, st->offers[i].state);
+    for (int i = 0; i < st->n_faces && n > 0 && (size_t)n < cap; ++i)
+        n += snprintf(out + n, cap - (size_t)n, "%s%d%s%s%llu;", st->faces[i].name, st->faces[i].complete,
+                      st->faces[i].where, st->faces[i].release, st->faces[i].bytes);
 }
 
 static void build(models_t *p);
@@ -189,12 +196,17 @@ static void remove_yes(void *user)
     refresh(p);
 }
 
+/* A Remove's user data: a plate set's index, or a face network's past FACE_BASE. */
+#define FACE_BASE 1000
+
 static void remove_cb(lv_event_t *e)
 {
     models_t *p = lv_event_get_user_data(e);
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    if (!may_change() || i < 0 || i >= p->st.n_installed) return;
-    snprintf(p->pending, sizeof p->pending, "%s", p->st.installed[i].name);
+    int face = i >= FACE_BASE;
+    if (face) i -= FACE_BASE;
+    if (!may_change() || i < 0 || i >= (face ? p->st.n_faces : p->st.n_installed)) return;
+    snprintf(p->pending, sizeof p->pending, "%s", face ? p->st.faces[i].name : p->st.installed[i].name);
     snprintf(p->pending_dir, sizeof p->pending_dir, "%s", p->st.install_dir);
     char q[400];
     snprintf(q, sizeof q, "Remove %.60s from %.200s? It can be downloaded again.", p->pending, p->st.install_dir);
@@ -287,10 +299,16 @@ static void offers_build(models_t *p, lv_obj_t *sec)
         ui_set_note(sec, t, UI_C(WARN));
         return;
     }
-    snprintf(t, sizeof t, "  Checked %s: %d set%s in OpenIPC/nvtnpu-models' releases.", when, st->n_offers,
-             st->n_offers == 1 ? "" : "s");
+    int sets = 0, master = 0;
+    for (int i = 0; i < st->n_offers; ++i)
+        if (!strcmp(st->offers[i].kind, "plates")) {
+            ++sets;
+            master |= st->offers[i].unreleased;
+        }
+    snprintf(t, sizeof t, "  Checked %s: %d set%s in OpenIPC/nvtnpu-models' releases%s.", when, sets, sets == 1 ? "" : "s",
+             master ? " and on its master" : "");
     ui_label(row, t, VG_FONT_SM_LV, UI_C(TEXT2));
-    if (!st->n_offers) return;
+    if (!sets) return;
     lv_obj_t *tb = column(sec);
     lv_obj_set_style_pad_row(tb, 0, 0);
     lv_obj_t *h = trow(tb, 1);
@@ -302,12 +320,13 @@ static void offers_build(models_t *p, lv_obj_t *sec)
     int busy = !strcmp(st->dl_state, "downloading");
     for (int i = 0; i < st->n_offers; ++i) {
         const ui_model_set_t *s = &st->offers[i];
+        if (strcmp(s->kind, "plates")) continue;
         lv_obj_t *r = trow(tb, 0);
         char c[80], size[24];
         cell(r, s->name, 190, UI_C(TEXT));
         countries(s->countries, c, sizeof c);
         cell(r, s->fixed ? "RU (fixed names)" : c, 200, UI_C(TEXT));
-        cell(r, s->release, 80, UI_C(TEXT2));
+        cell(r, s->unreleased ? "master*" : s->release, 80, s->unreleased ? UI_C(WARN) : UI_C(TEXT2));
         cell(r, state_text(s->state), 120, !strcmp(s->state, "same") ? UI_C(OK) : UI_C(TEXT2));
         ui_set_size_text(s->bytes, size, sizeof size);
         cell(r, size, 80, UI_C(TEXT2));
@@ -316,6 +335,58 @@ static void offers_build(models_t *p, lv_obj_t *sec)
         lv_obj_add_event_cb(b, download_cb, LV_EVENT_CLICKED, p);
         if (busy || !st->install_dir[0]) lv_obj_add_state(b, LV_STATE_DISABLED);
         else if (strcmp(s->state, "same")) ui_btn_accent(b);
+    }
+    if (master) ui_set_note(sec, "* From master (unreleased): in no release of nvtnpu-models yet.", UI_C(TEXT2));
+}
+
+/* The face networks: each one's state here and where the catalogue offers it. */
+static void faces_build(models_t *p, lv_obj_t *sec)
+{
+    const ui_models_st_t *st = &p->st;
+    static const struct {
+        const char *kind, *name, *what;
+    } k[UI_MODEL_FACES] = { { "face", "yunet-160x160", "Face detection" }, { "face_embed", "sface-112", "Face search" } };
+    lv_obj_t *tb = column(sec);
+    lv_obj_set_style_pad_row(tb, 0, 0);
+    lv_obj_t *h = trow(tb, 1);
+    cell(h, "Face models", 190, UI_C(TEXT2));
+    cell(h, "For", 140, UI_C(TEXT2));
+    cell(h, "Offered", 140, UI_C(TEXT2));
+    cell(h, "Here", 120, UI_C(TEXT2));
+    cell(h, "Size", 80, UI_C(TEXT2));
+    int busy = !strcmp(st->dl_state, "downloading");
+    for (int f = 0; f < UI_MODEL_FACES; ++f) {
+        const ui_model_set_t *in = NULL, *of = NULL;
+        int ii = -1, oi = -1;
+        for (int i = 0; i < st->n_faces && !in; ++i)
+            if (!strcmp(st->faces[i].kind, k[f].kind)) in = &st->faces[ii = i];
+        for (int i = 0; i < st->n_offers && !of; ++i)
+            if (!strcmp(st->offers[i].kind, k[f].kind)) of = &st->offers[oi = i];
+        lv_obj_t *r = trow(tb, 0);
+        char src[64], size[24];
+        cell(r, in ? in->name : of ? of->name : k[f].name, 190, in ? UI_C(TEXT) : UI_C(TEXT2));
+        cell(r, k[f].what, 140, UI_C(TEXT));
+        if (of && of->unreleased) snprintf(src, sizeof src, "master (unreleased)");
+        else if (of) snprintf(src, sizeof src, "release %s", of->release);
+        else snprintf(src, sizeof src, "%s", !st->checked ? "-" : st->check_error[0] ? "not known" : "not published yet");
+        cell(r, src, 140, of && of->unreleased ? UI_C(WARN) : UI_C(TEXT2));
+        cell(r, in ? where_text(in->where) : "-", 120, in ? UI_C(OK) : UI_C(TEXT2));
+        if (in || of) ui_set_size_text(in ? in->bytes : of->bytes, size, sizeof size);
+        else snprintf(size, sizeof size, "-");
+        cell(r, size, 80, UI_C(TEXT2));
+        if (of) {
+            int same = !strcmp(of->state, "same");
+            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_DOWNLOAD, same ? "Again" : "Download");
+            lv_obj_set_user_data(b, (void *)(intptr_t)oi);
+            lv_obj_add_event_cb(b, download_cb, LV_EVENT_CLICKED, p);
+            if (busy || !st->install_dir[0]) lv_obj_add_state(b, LV_STATE_DISABLED);
+            else if (!same) ui_btn_accent(b);
+        }
+        if (in && in->removable) {
+            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_TRASH, "Remove");
+            lv_obj_set_user_data(b, (void *)(intptr_t)(FACE_BASE + ii));
+            lv_obj_add_event_cb(b, remove_cb, LV_EVENT_CLICKED, p);
+        }
     }
 }
 
@@ -387,6 +458,7 @@ static void build(models_t *p)
     }
     installed_build(p, p->body);
     offers_build(p, p->body);
+    faces_build(p, p->body);
     download_build(p, p->body);
     if (p->prog) refresh(p);
 }
@@ -411,8 +483,9 @@ void *ui_models_open(ui_set_t *s, lv_obj_t *pane)
     build(p);
     ui_set_note(pane, "The licence-plate networks are too big for the firmware's flash: they live on the recording "
                       "disk (vigil-models), or in a directory of your own such as a mounted NFS share, looked in "
-                      "first. Download takes a set from OpenIPC/nvtnpu-models' releases, each file checked against "
-                      "the release's size and sha256; one stopped half way continues where it was.",
+                      "first. Download takes a set or a face model from OpenIPC/nvtnpu-models' releases (one no "
+                      "release has yet, from its master), each file checked against its size and sha256; one "
+                      "stopped half way continues where it was.",
                 UI_C(TEXT2));
     p->timer = lv_timer_create(tick, TICK_MS, p);
     return p;

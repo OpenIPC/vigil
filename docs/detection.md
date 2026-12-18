@@ -174,9 +174,11 @@ a fourth kind: a second stage on the people a look finds. A model copied in
 while vigild runs is taken within a few seconds (the engine's abilities are
 asked again every 5 s); a file there that is not an NVTM v1 face model, or
 larger than its arena can account for, is refused without being read whole.
-Plate models' download does not fetch it: no release of nvtnpu-models has
-had it so far (v1 to v3), and Recorder events says so once GitHub was
-checked, or which release has it to copy into the models directory.
+Plate models downloads it like a plate set (its Face models table, below
+the sets): from the newest release that has it, else from master's files
+(no release so far, v1 to v3, has it; see [Models](#models)); Recorder
+events says where it can be downloaded once GitHub was checked, or that
+neither a release nor master has it yet.
 
 - **What it looks at:** the top of each person's box, a square as wide as
   the person (at least a third and at most all of its height), from a
@@ -514,6 +516,36 @@ read-only target's:
   sha256 and release), so the page can say whether an installed set is the
   release's;
 - the set becomes `models.plates` when asked to, or when none was chosen.
+
+#### What no release has yet: master's files
+
+A model merged into nvtnpu-models before a release was made (YuNet, at
+v3) is looked for on master too, after the releases: master's tree
+(GitHub's `/git/trees/master?recursive=1`, one more document) is taken as a
+release of its own, tag `master`, its files read from
+`raw.githubusercontent.com`. The compiler's, the scripts', the workflows'
+and the licences' files are not candidates. A file's sha256 comes from
+master's `SHA256SUMS` where there is one, else from the model's manifest
+(`<name>.json`'s `"model": {"files": {name: sha256}}`, or `manifests.json`
+where a model's `files` is such an object); a file with neither is not
+offered. Such an offer is marked "from master (unreleased)" (`master*` in
+the sets' table, "master (unreleased)" in the face models'), and a plate
+set from master is offered only when no release has one of its name. A
+master tree that cannot be read leaves the releases' catalogue as it is
+(the log says why). Today master holds the models' sources and build
+scripts but not their compiled `.nvtm` (those are the releases' and the
+CI's): until it does, or a release has them, the face models show "not
+published yet".
+
+#### Face models
+
+The face detector (`yunet-160x160.nvtm`, Face) and the face recognizer
+(`sface-112.nvtm`, Face search) are offered as files of their own, each
+with its manifest `<name>.json` where it has a sha256 of its own (the
+network is what is loaded: a manifest only master's tree vouches for is
+left out). They download as a set does (the checks, the `.part`, the
+index), never become `models.plates`, and are used wherever they are found
+(`models_path`). Remove deletes the manifest, then the network.
 
 Remove deletes a set from the directory downloads go to, its manifest
 first, its files only where no other set there names them; the firmware's

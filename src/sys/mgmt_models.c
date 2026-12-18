@@ -240,8 +240,108 @@ static int sha256_buf(const void *b, size_t n, char out[65])
 
 /* ---- the catalogue -------------------------------------------------------------------------- */
 
-/* The catalogue into *n offers, and the newest release with the face
- * model into face_tag ("" none). 0, or -1 with `err`. */
+/* Where master's files are read from: raw.githubusercontent.com, or the
+ * tests' server (VIGIL_MODELS_RAW, else VIGIL_MODELS_API's /raw/). */
+static const char *raw_base(char *buf, size_t cap)
+{
+    const char *e = getenv("VIGIL_MODELS_RAW");
+    if (e && *e) return e;
+    const char *a = getenv("VIGIL_MODELS_API");
+    if (a && *a) {
+        snprintf(buf, cap, "%s/raw/" MODELS_REPO "/" MODELS_MASTER, a);
+        return buf;
+    }
+    return "https://raw.githubusercontent.com/" MODELS_REPO "/" MODELS_MASTER;
+}
+
+/* Asset k of `r`, a small document, into a malloc'd text (*len): checked
+ * against its sha256 where the release gives one (a manifest decides a
+ * set's files and some of their hashes). NULL with `err` ("cancelled":
+ * stop looking). */
+static char *fetch_doc(const models_release_t *r, int k, const char *man, const char *log, size_t *len, char *err,
+                       size_t cap)
+{
+    err[0] = 0;
+    if (k < 0 || r->a[k].size > (256u << 10)) {
+        snprintf(err, cap, "too large");
+        return NULL;
+    }
+    if (fetch_small(r->a[k].url, man, log, err, cap) < 0) return NULL;
+    char *m = slurp(man, len), sha[65];
+    if (m && r->a[k].sha256[0] && (sha256_buf(m, *len, sha) < 0 || strcmp(sha, r->a[k].sha256))) {
+        snprintf(err, cap, "not the release's sha256, left out");
+        free(m);
+        return NULL;
+    }
+    if (!m) snprintf(err, cap, "empty");
+    return m;
+}
+
+/* An offer named `name` there already. */
+static int offered(const models_set_t *o, int n, const char *name)
+{
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(o[i].name, name)) return 1;
+    return 0;
+}
+
+/* The plate sets of release `r` not offered yet, into offers[*n..]. -1
+ * when cancelled. */
+static int plate_offers(const models_release_t *r, const char *man, const char *log, models_set_t *offers, int *n)
+{
+    int idx[8], nc = models_manifest_candidates(r, idx, 8);
+    /* the last two places are the face networks' */
+    for (int k = 0; k < nc && *n < MODELS_OFFERS - 2; ++k) {
+        if (!strcmp(r->a[idx[k]].name, "manifests.json")) continue;     /* master's list of every model */
+        /* a release's manifest is taken only as its digest has it; master's
+         * (no digest without a SHA256SUMS) comes over TLS from the same
+         * tree, and each file it names still needs a sha256 to be offered */
+        if (!r->a[idx[k]].sha256[0] && !r->unreleased) continue;
+        char e2[200];
+        size_t len = 0;
+        char *m = fetch_doc(r, idx[k], man, log, &len, e2, sizeof e2);
+        if (!m) {
+            if (!strcmp(e2, "cancelled")) return -1;
+            vg_log("models: %s %s: %s", r->tag, r->a[idx[k]].name, e2);
+            continue;
+        }
+        models_set_t *o = &offers[*n];
+        /* master's: only a set no release has */
+        if (models_offer_from(r, idx[k], m, len, o) == 0 && (!r->unreleased || !offered(offers, *n, o->name))) {
+            o->unreleased = r->unreleased;
+            ++*n;
+        }
+        free(m);
+    }
+    return 0;
+}
+
+/* Face network `file`'s offer from `r`, its manifest fetched where the
+ * file's sha256 has to come from it. 1 offered, 0 not, -1 cancelled. */
+static int face_offer(const models_release_t *r, const char *file, const char *man, const char *log,
+                      models_set_t *o)
+{
+    int k = models_release_asset(r, file);
+    if (k < 0) return 0;
+    char j[MODELS_FILE + 8], e2[200];
+    snprintf(j, sizeof j, "%.*s.json", (int)(strlen(file) - 5), file);
+    char *m = NULL;
+    size_t len = 0;
+    int jk = models_release_asset(r, j);
+    if (!r->a[k].sha256[0] && jk >= 0) {
+        m = fetch_doc(r, jk, man, log, &len, e2, sizeof e2);
+        if (!m && !strcmp(e2, "cancelled")) return -1;
+        if (!m) vg_log("models: %s %s: %s", r->tag, j, e2);
+    }
+    int rc = models_face_offer(r, file, m, len, o) == 0;
+    free(m);
+    if (!rc) vg_log("models: %s %s: no sha256 to check it against, not offered", r->tag, file);
+    return rc;
+}
+
+/* The catalogue into *n offers (the plate sets, then the face networks),
+ * and where the face model is offered into face_tag (a release's tag,
+ * MODELS_MASTER, "" none). 0, or -1 with `err`. */
 static int catalogue(models_set_t *offers, int *n, char face_tag[32], char *err, size_t cap)
 {
     *n = 0;
@@ -261,7 +361,8 @@ static int catalogue(models_set_t *offers, int *n, char face_tag[32], char *err,
     if (fetch_small(url, rel, log, err, cap) < 0) return -1;
     size_t len = 0;
     char *t = slurp(rel, &len);
-    models_release_t *r = calloc(RELEASES, sizeof *r);
+    /* the releases, and master's tree after them as one more */
+    models_release_t *r = calloc(RELEASES + 1, sizeof *r);
     int nr = t && r ? models_releases_parse(t, len, r, RELEASES) : -1;
     free(t);
     if (nr < 0) {
@@ -269,36 +370,56 @@ static int catalogue(models_set_t *offers, int *n, char face_tag[32], char *err,
         snprintf(err, cap, "the releases' list is not what GitHub sends");
         return -1;
     }
-    for (int i = 0; i < nr && !face_tag[0]; ++i)
-        if (models_release_asset(&r[i], MODELS_FACE) >= 0) snprintf(face_tag, 32, "%s", r[i].tag);
-    for (int i = 0; i < nr && *n < MODELS_OFFERS; ++i) {
-        int idx[8], nc = models_manifest_candidates(&r[i], idx, 8);
-        for (int k = 0; k < nc && *n < MODELS_OFFERS; ++k) {
-            if (r[i].a[idx[k]].size > (256u << 10)) continue;
-            char e2[200];
-            if (fetch_small(r[i].a[idx[k]].url, man, log, e2, sizeof e2) < 0) {
-                if (!strcmp(e2, "cancelled")) {
-                    free(r);
-                    snprintf(err, cap, "cancelled");
-                    return -1;
-                }
-                vg_log("models: %s %s: %s", r[i].tag, r[i].a[idx[k]].name, e2);
-                continue;
-            }
-            char *m = slurp(man, &len);
-            /* the manifest decides the set's files and some of their
-             * hashes: only as the release's digest has it */
-            char sha[65];
-            if (m && (!r[i].a[idx[k]].sha256[0] || sha256_buf(m, len, sha) < 0 || strcmp(sha, r[i].a[idx[k]].sha256))) {
-                vg_log("models: %s %s: not the release's sha256, left out", r[i].tag, r[i].a[idx[k]].name);
-                free(m);
-                continue;
-            }
-            if (m && models_offer_from(&r[i], idx[k], m, len, &offers[*n]) == 0) ++*n;
-            free(m);
+    static const char *const faces[] = { MODELS_FACE, MODELS_FACE_EMB };
+    models_set_t face[2];
+    int have_face[2] = { 0, 0 }, rc = 0;
+    for (int i = 0; i < nr && rc == 0; ++i) rc = plate_offers(&r[i], man, log, offers, n);
+    for (int f = 0; f < 2 && rc == 0; ++f)
+        for (int i = 0; i < nr && !have_face[f] && rc == 0; ++i) {
+            int got = face_offer(&r[i], faces[f], man, log, &face[f]);
+            if (got < 0) rc = -1;
+            have_face[f] = got > 0;
+            if (got > 0 && f == 0) snprintf(face_tag, 32, "%s", r[i].tag);
         }
+    /* Master: what no release has yet (the face networks were merged
+     * before a release was made). Its tree is one more document; a failure
+     * to read it leaves the releases' catalogue as it is. */
+    models_release_t *m = &r[nr];
+    char rb[300];
+    snprintf(url, sizeof url, "%s/repos/" MODELS_REPO "/git/trees/" MODELS_MASTER "?recursive=1", api_base());
+    char e2[200];
+    if (rc == 0 && fetch_small(url, rel, log, e2, sizeof e2) == 0) {
+        t = slurp(rel, &len);
+        int na = t ? models_tree_parse(t, len, raw_base(rb, sizeof rb), m) : -1;
+        free(t);
+        if (na < 0) vg_log("models: master's tree is not what GitHub sends");
+        /* the hashes: master's SHA256SUMS, else its list of models */
+        static const char *const docs[] = { "SHA256SUMS", "manifests.json" };
+        for (int d = 0; na > 0 && d < 2; ++d) {
+            int k = models_release_asset(m, docs[d]);
+            char *x = k >= 0 ? fetch_doc(m, k, man, log, &len, e2, sizeof e2) : NULL;
+            if (x && d == 0) models_sums_apply(m, x, len);
+            else if (x) models_manifests_apply(m, x, len);
+            free(x);
+        }
+        if (na > 0 && plate_offers(m, man, log, offers, n) < 0) rc = -1;
+        for (int f = 0; na > 0 && f < 2 && rc == 0; ++f) {
+            if (have_face[f]) continue;
+            int got = face_offer(m, faces[f], man, log, &face[f]);
+            if (got < 0) rc = -1;
+            have_face[f] = got > 0;
+            if (got > 0 && f == 0) snprintf(face_tag, 32, MODELS_MASTER);
+        }
+    } else if (rc == 0) {
+        vg_log("models: master's tree: %s", e2);
     }
+    for (int f = 0; f < 2; ++f)
+        if (have_face[f] && *n < MODELS_OFFERS) offers[(*n)++] = face[f];
     free(r);
+    if (rc < 0) {
+        snprintf(err, cap, "cancelled");
+        return -1;
+    }
     return 0;
 }
 
@@ -323,8 +444,8 @@ static void *check_main(void *arg)
     pthread_cond_broadcast(&C);
     pthread_mutex_unlock(&L);
     if (rc == 0)
-        vg_log("models: %d plate model set(s) in %s's releases; the face model: %s", n, MODELS_REPO,
-               face[0] ? face : "in none");
+        vg_log("models: %d offer(s) in %s's releases and master; the face model: %s", n, MODELS_REPO,
+               face[0] ? face : "in neither");
     else vg_log("models: the catalogue: %s", err);
     free(o);
     return NULL;
@@ -646,9 +767,12 @@ static void *download_main(void *arg)
         pthread_mutex_lock(&L);
         use = g_use;
         pthread_mutex_unlock(&L);
-        if (use || !cur[0]) use_set(o->name);
-        finish(MM_DONE, "%s (%s, %llu bytes) is in %s%s", o->name, o->tag, o->bytes, dir,
-               use || !cur[0] ? "; in use" : "");
+        /* a plate set becomes the one in use; a face network is used
+         * wherever it is found (models_path) */
+        int plates = o->kind == MODELS_KIND_PLATES;
+        if (plates && (use || !cur[0])) use_set(o->name);
+        finish(MM_DONE, "%s (%s, %llu bytes) is in %s%s", o->name, o->unreleased ? "from master, unreleased" : o->tag,
+               o->bytes, dir, plates && (use || !cur[0]) ? "; in use" : "");
     }
     pthread_mutex_lock(&L);
     g_cancel = 0;                            /* a Cancel is this download's: none left for the next */
@@ -797,6 +921,34 @@ void mgmt_models_cancel(void)
     pthread_mutex_unlock(&L);
 }
 
+/* A face network `name` ("yunet-160x160") out of `dir`: its manifest,
+ * then the network. 0, or -1 with `err`. */
+static int delete_face(const char *dir, const char *name, char *err, size_t cap)
+{
+    char p[MODELS_PATH + MODELS_FILE + 2], f[MODELS_FILE + 8];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s.nvtm", dir, name);
+    if (lstat(p, &st) < 0) {
+        snprintf(err, cap, "%.60s is not in %.150s", name, dir);
+        return -1;
+    }
+    static const char *const ext[] = { ".json", ".nvtm" };
+    for (int i = 0; i < 2; ++i) {
+        snprintf(f, sizeof f, "%s%s", name, ext[i]);
+        snprintf(p, sizeof p, "%s/%s", dir, f);
+        if (unlink(p) < 0 && errno != ENOENT) {
+            snprintf(err, cap, "%.60s: %s", f, strerror(errno));
+            return -1;
+        }
+        models_index_put(dir, f, 0, NULL, NULL);
+    }
+    vg_log("models: %s removed from %s", name, dir);
+    char d[200];
+    snprintf(d, sizeof d, "%.60s removed from %.120s", name, dir);
+    oplog_push("", "system", "models_delete", d);
+    return 0;
+}
+
 int mgmt_models_delete(const char *name, const char *dir_shown, char *err, size_t cap)
 {
     char dir[MODELS_PATH];
@@ -804,6 +956,11 @@ int mgmt_models_delete(const char *name, const char *dir_shown, char *err, size_
     if (install_dir(dir, sizeof dir, NULL, dir_shown, err, cap) < 0) {
         disown();
         return -1;
+    }
+    if (models_face_kind(name) != MODELS_KIND_PLATES) {
+        int rc = delete_face(dir, name, err, cap);
+        disown();
+        return rc;
     }
     models_set_t *s = calloc(16, sizeof *s);
     if (!s) {

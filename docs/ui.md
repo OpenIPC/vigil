@@ -1767,12 +1767,20 @@ On a board without an engine, Recorder events says so, and nothing more.
   incomplete); Download (Again for one installed) fetches it, each file
   checked against the release's size and sha256, with a bar, the file it is
   on and Cancel; then its outcome. A download stopped half way continues
-  where it was.
+  where it was. A set only on master's files (in no release yet) shows its
+  release as `master*`, explained under the table.
+- **Face models:** the face detector (`yunet-160x160`, Face detection) and
+  recognizer (`sface-112`, Face search): each one's name, where the
+  catalogue offers it (a release, "master (unreleased)" in amber, "not
+  published yet"), where it is here and its size; Download (Again) and,
+  for one in the directory downloads go to, Remove.
 
 Its buttons act at once (they are not the rules' edits, which wait for
 Save); acting needs the system permission.
 
 ![Events, Recorder events, Plate models: lpr-world-v2 downloaded into a directory of the user's and in use](../tests/ui/events_recorder_models.png)
+
+![Events, Recorder events, Plate models: the face detector downloaded from master's files, the recognizer not published yet](../tests/ui/events_recorder_models_faces.png)
 
 **Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
 and polarity and its longest time, the time recorded after an alarm, where

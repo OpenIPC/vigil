@@ -276,9 +276,10 @@ typedef struct {
 } ui_alarms_t;
 
 /* The models (Events > Recorder events, Plate models; models.h,
- * mgmt_models.h): where they are, the licence-plate sets installed and in
- * the GitHub catalogue, a download. */
-#define UI_MODEL_SETS 8
+ * mgmt_models.h): where they are, the licence-plate sets and the face
+ * networks installed and in the GitHub catalogue, a download. */
+#define UI_MODEL_SETS  12
+#define UI_MODEL_FACES 2                    /* the face detector, the face recognizer */
 typedef struct {
     char               name[48];
     char               countries[64];       /* "ru,cn,nl"; "" */
@@ -289,6 +290,8 @@ typedef struct {
     char               state[12];           /* offered: "no", "same", "differs", "partial", "installed" */
     unsigned long long bytes;
     int                fixed, complete, selected, removable;
+    char               kind[12];            /* "plates", "face", "face_embed" (models_kind_name) */
+    int                unreleased;          /* offered from master's files, in no release yet */
 } ui_model_set_t;
 
 typedef struct {
@@ -302,12 +305,14 @@ typedef struct {
     int                engine_plates;       /* the engine reads plates now */
     char               plates_why[160];     /* an engine that does not: why ("" it does, or no engine) */
     int                n_installed;
-    ui_model_set_t     installed[UI_MODEL_SETS];
+    ui_model_set_t     installed[UI_MODEL_SETS];    /* the plate sets */
+    int                n_faces;
+    ui_model_set_t     faces[UI_MODEL_FACES];       /* the face networks there */
     int                checking;
     long long          checked;             /* 0: never */
     char               check_error[200];
     int                n_offers;
-    ui_model_set_t     offers[UI_MODEL_SETS];
+    ui_model_set_t     offers[UI_MODEL_SETS];       /* plate sets and face networks (kind) */
     char               dl_state[12];        /* "idle", "downloading", "done", "failed", "cancelled" */
     char               dl_id[80], dl_file[64], dl_msg[240];
     int                dl_file_no, dl_files, dl_percent;

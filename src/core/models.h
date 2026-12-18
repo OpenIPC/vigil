@@ -42,7 +42,16 @@
  * releases (GitHub's API: each release's assets, with their sizes and
  * sha256 digests) and the set manifests among them: models_releases_parse
  * and models_offer_from turn those documents into offers; src/sys fetches
- * them (mgmt_models.h).
+ * them (mgmt_models.h). A model no release has yet (the face networks,
+ * merged before a release was made) is looked for on master: its tree
+ * (models_tree_parse) as a release of its own, tag "master", its files'
+ * sha256 from master's SHA256SUMS (models_sums_apply), else from the
+ * model's own manifest; such offers are marked unreleased.
+ *
+ * The face networks are offered as files of their own, beside the plate
+ * sets (models_face_offer): the detector YuNet (MODELS_FACE) and the
+ * recognizer SFace (MODELS_FACE_EMB), each with its manifest <name>.json
+ * where there is one.
  */
 #ifndef MODELS_H
 #define MODELS_H
@@ -61,6 +70,16 @@
 #define MODELS_FIXED_NAME "lpr"
 #define MODELS_REPO       "OpenIPC/nvtnpu-models"
 #define MODELS_FACE       "yunet-160x160.nvtm"   /* the face network (OpenIPC/nvtnpu-models' YuNet) */
+#define MODELS_FACE_EMB   "sface-112.nvtm"       /* the face recognizer (OpenCV's SFace, compiled there) */
+#define MODELS_MASTER     "master"               /* the tag of the files on master, not in a release */
+
+/* What a set or offer is: a plate set, or one of the face networks. */
+enum { MODELS_KIND_PLATES = 0, MODELS_KIND_FACE, MODELS_KIND_FACE_EMB };
+/* "plates", "face", "face_embed". */
+const char *models_kind_name(int kind);
+/* The kind of a face network's file or name ("yunet-160x160.nvtm",
+ * "sface-112"); MODELS_KIND_PLATES for anything else. */
+int models_face_kind(const char *name);
 
 /* The settings in force (main thread, each new generation). */
 void models_apply(const vigil_config_t *c);
@@ -122,6 +141,8 @@ typedef struct {
     /* an offer: */
     char               id[80];               /* "<tag>/<name>" */
     char               published[24];        /* the release's date, "2026-12-10" */
+    int                kind;                 /* MODELS_KIND_* */
+    int                unreleased;           /* an offer from master's files, in no release yet */
 } models_set_t;
 
 /* The plate sets in directory `dir`, by name, at most `max`: their number. */
@@ -142,6 +163,7 @@ const char *models_offer_state(const models_set_t *offer, const models_set_t *in
 typedef struct {
     char          tag[32];
     char          published[24];
+    int           unreleased;               /* master's tree (models_tree_parse), not a release */
     int           n;
     models_file_t a[MODELS_ASSETS];         /* the release's assets */
 } models_release_t;
@@ -163,13 +185,41 @@ int models_offer_from(const models_release_t *r, int asset, const char *json, si
 /* Asset `name` of release `r`: its index into r->a, or -1. */
 int models_release_asset(const models_release_t *r, const char *name);
 
+/* GitHub's /repos/<repo>/git/trees/master?recursive=1 document as a
+ * release tagged MODELS_MASTER, unreleased: the files a release would
+ * have (.nvtm, .bin, .json, SHA256SUMS; not the compiler's, the scripts',
+ * the workflows'), each at raw_base/<its path>, with its size and no
+ * sha256 yet. Its asset count, or -1 not a tree. */
+int models_tree_parse(const char *json, size_t len, const char *raw_base, models_release_t *out);
+/* A SHA256SUMS text ("<hex>  <name>" a line, sha256sum's) onto r's assets
+ * that have no sha256 yet, by file name: how many it gave one. */
+int models_sums_apply(models_release_t *r, const char *text, size_t len);
+/* nvtnpu-models' manifests.json onto r's assets without a sha256, where a
+ * model's "files" is an object of name: sha256 (a list says nothing):
+ * how many it gave one. */
+int models_manifests_apply(models_release_t *r, const char *json, size_t len);
+
+/* The offer of face network `file` (MODELS_FACE, MODELS_FACE_EMB) in `r`:
+ * the file and, last, its manifest <name>.json where `r` has it. A file's
+ * sha256 is the release's, else the manifest's (`manifest`, its text, may
+ * be NULL) record of it; the manifest without one of its own is left out
+ * (the network is what is loaded). 0 with *o, -1 not in `r` or with no
+ * sha256 to check it against. */
+int models_face_offer(const models_release_t *r, const char *file, const char *manifest, size_t len, models_set_t *o);
+
+/* The face networks in the directories looked in (models_path's order),
+ * as sets of their own (kind, file and manifest, where, size, the tag the
+ * index has): their number, at most `max`. */
+int models_faces_all(models_set_t *out, int max);
+
 /* ---- why a kind is not looked for (pure) ------------------------------------------ */
 
 /* Faces not offered: why, for the screen and the API. `installed`: the
  * face model (MODELS_FACE) is in a models directory; then `hal_why`, the
  * platform's (it did not load). Otherwise what the catalogue says:
- * `checked` (it was fetched), `tag` the newest release with the model
- * ("" none): none published yet, or which release to copy it from. */
+ * `checked` (it was fetched), `tag` where it offers the model ("" none:
+ * neither a release nor master has it; MODELS_MASTER: master's files,
+ * unreleased): none published yet, or that it can be downloaded. */
 void models_face_why(int installed, const char *hal_why, int checked, const char *tag, char *out, size_t cap);
 
 /* Plates not offered on a board that can read them: why. `set` the
