@@ -1264,7 +1264,8 @@ def main():
         rows = {r["channels"]: r for r in nv.get("rows", [])}
         check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "8mp", "12mp"] and
               [x["key"] for x in nv.get("displays", [])] == ["live", "menus", "none"] and
-              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "",
+              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "" and
+              nv.get("pending") is False,
               "mode: an NVR's trade, 4/9/16/32/36 channels, at 12MP none chosen (%s)" % nv)
         check(rows.get(36, {}).get("fits") is False and "decoders need" in rows.get(36, {}).get("why", ""),
               "36 channels at 12MP in 300 MB: the decoders do not fit (%s)" % rows.get(36))
@@ -1324,6 +1325,7 @@ def main():
         st, _, md = api.json("GET", "/api/v1/system/mode")
         check(md["nvr"]["max_res"] == "8mp" and md["nvr"]["display"] == "menus" and
               [r["channels"] for r in md["nvr"]["rows"] if r["current"]] == [4], "in force: 4 at 8MP, menus only")
+        check(md["nvr"]["pending"] is True, "saved, not laid out by this start: pending (%s)" % md["nvr"].get("pending"))
         st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "", "display": "live"})
         check(st == 200 and api.json("GET", "/api/v1/config/mode")[2]["max_res"] == "", "back to none chosen")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "rtsp", "host": "127.0.0.1", "port": 9,

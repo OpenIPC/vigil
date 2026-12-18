@@ -1687,6 +1687,7 @@ typedef struct {
     char res_name[UI_NVR_RES][8];       /* "2MP", ... */
     char res_now[8], disp_now[8];       /* in force ("" none chosen; "live", "menus", "none") */
     char res_sel[8], disp_sel[8];       /* the rows' */
+    int  pending;                       /* the trade saved waits for the reboot (nvr_boot_pending) */
     char kinds[UI_NVR_KINDS][20];       /* "Detection", "Plates", ... */
     unsigned video_mb;
 } ui_mode_cat_t;

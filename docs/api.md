@@ -2188,7 +2188,7 @@ the board's, its own count last) at the size and display asked for
 (`?max_res=4mp&display=menus`; else those in force, else the largest):
 
 ```json
-"nvr": { "max_res": "8mp", "display": "live", "video_mb": 674,
+"nvr": { "max_res": "8mp", "display": "live", "pending": false, "video_mb": 674,
          "resolutions": [ { "key": "2mp", "name": "2MP", "width": 1920, "height": 1080 }, "..." ],
          "displays": [ { "key": "live", "name": "Live view" }, { "key": "menus", "name": "Menus only" },
                        { "key": "none", "name": "None" } ],
@@ -2204,7 +2204,9 @@ the board's, its own count last) at the size and display asked for
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
 `look_ms`: each of them looked at every so often with all on. `max_res`
-`""`: none chosen (the platform's own layout, nothing traded).
+`""`: none chosen (the platform's own layout, nothing traded). `pending`:
+the trade saved (size, display, channels) is not the one this start laid
+the video memory out for; it takes effect after the reboot.
 
 ### `PUT /api/v1/system/mode`
 

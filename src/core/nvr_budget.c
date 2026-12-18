@@ -221,6 +221,18 @@ nvr_res_t nvr_boot_res(int *disp, int *channels)
     return (nvr_res_t)g_boot_res;
 }
 
+int nvr_boot_pending(const char *max_res, const char *display, int channels)
+{
+    int bd, bch;
+    nvr_res_t br = nvr_boot_res(&bd, &bch);
+    if (bch <= 0) return 0;
+    /* as main.c's tell_mode reads them: the display only with a size */
+    nvr_res_t r = nvr_res_parse(max_res);
+    int d = r == NVR_RES_NONE ? HAL_DISP_LIVE : nvr_disp_parse(display);
+    if (d < 0) d = HAL_DISP_LIVE;
+    return r != br || d != bd || channels != bch;
+}
+
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
 {
     for (int k = 0; k < n; ++k) why[k][0] = 0;

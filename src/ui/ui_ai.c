@@ -2439,7 +2439,8 @@ static void draw_text(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t
  * vehicles in all, per camera; and the line crossings by the hour of the
  * day they happened in, over the whole range (where any were). */
 
-/* The chart's series: the kinds folded into five. */
+/* The chart's series: the kinds folded into five, every one in one of
+ * them (as Event search's chips group them), so a bar is all its events. */
 static const struct {
     const char *name;
     uint32_t    color;
@@ -2447,9 +2448,9 @@ static const struct {
 } SERIES[] = {
     { "Motion", VG_COLOR_EV_MOTION, 1u << 1 },
     { "People", VG_COLOR_EV_HUMAN, 1u << 2 | 1u << 3 },
-    { "Vehicles", VG_COLOR_EV_VEHICLE, 1u << 4 },
+    { "Vehicles", VG_COLOR_EV_VEHICLE, 1u << 4 | 1u << 12 },
     { "Lines and fields", VG_COLOR_EV_LINE, 1u << 5 | 1u << 6 },
-    { "Other", VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 },
+    { "Other", VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 13 | 1u << 14 },
 };
 #define N_SERIES (int)(sizeof SERIES / sizeof SERIES[0])
 
@@ -2639,7 +2640,8 @@ static void stats_build(stats_t *k)
     /* Line crossings by the hour of the day. */
     lv_obj_clean(k->lines_axis);
     if (st->total[5]) {
-        lv_label_set_text_fmt(k->lines_note, "%u line crossings in that time, by the hour of the day", st->total[5]);
+        lv_label_set_text_fmt(k->lines_note, "%u line crossing%s in that time, by the hour of the day", st->total[5],
+                              st->total[5] == 1 ? "" : "s");
         lv_obj_remove_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
         int ls = k->chart_w / 24;

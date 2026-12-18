@@ -1506,6 +1506,8 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
     const char *disp_now = c->mode.display[0] ? c->mode.display : "live";
     cJSON_AddStringToObject(o, "max_res", c->mode.max_res);
     cJSON_AddStringToObject(o, "display", disp_now);
+    /* saved, but this start laid the memory out for another: after the reboot */
+    cJSON_AddBoolToObject(o, "pending", nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(cur)));
     cJSON_AddNumberToObject(o, "video_mb", mb->video_kb / 1024);
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);

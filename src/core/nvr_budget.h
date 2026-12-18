@@ -137,6 +137,10 @@ int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
  * (NONE: none chosen) and display. Any thread. */
 void nvr_boot_set(nvr_res_t res, int disp, int channels);
 nvr_res_t nvr_boot_res(int *disp, int *channels);
+/* The trade saved (`max_res`, `display`: the configuration's keys, ""
+ * none chosen; `channels` its mode's) is not the one this start laid out:
+ * it waits for the reboot. 0 too before nvr_boot_set (unknown). */
+int nvr_boot_pending(const char *max_res, const char *display, int channels);
 /* Per kind (NVR_K_*), on board `b` under the trade in force: what it
  * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);

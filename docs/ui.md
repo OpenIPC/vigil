@@ -1072,8 +1072,9 @@ Maintenance, Mode, then the configuration's Export, Import and Factory reset
 
 *Mode* (`ui_set_mode.c`): the recorder's channel mode
 ([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
-Now: the mode in force ("the platform's own: none chosen yet" until one
-is). On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
+What is in force is the row chosen when the page opens (the platform's
+own mode until one is chosen); where that mode is none of the rows, none
+is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
 as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
@@ -1095,22 +1096,25 @@ system vigild does not manage, Apply saves it and says to restart vigild.
 
 On an NVR whose decoders and the recorder's analytics share one video
 memory (Novatek; [detection.md](detection.md#what-fits-the-modes-trade)),
-the page is the trade instead. Now: the mode, the largest picture decoded
-and the local display in force. Decoding: *Largest camera picture
+the page is the trade instead, with no section of its own for what is in
+force: the drop-downs open at the size and display in force (none chosen:
+the largest size and Live view, as the platform's own layout runs) and the
+table at the mode in force's channels; a trade saved but not laid out
+yet says in one line that it takes effect after the reboot. Decoding: *Largest camera picture
 decoded*, the sizes the decoder takes (2MP, 4MP, 8MP, 12MP), and *Local
 display*: Live view, Menus only (the menus over black, no camera and no
 playback on this screen; the web and the app show them), None (nothing on
 this screen, no zero channel), each saying what it gives up. Channels and
 analytics: a row per channel count (4, 9, 16, 32, 36, 64 up to the
 board's, its own count last), columns Detection, Plates, Faces,
-Loitering, Face search (a tick where it fits, a dash where not), Analysed
-(the channels detection has room for, every kind that fits counted) and
+Loitering, Face search (a tick where it fits, a dash where not) and
 For analytics (the video memory left), "does not fit" in red where the
 decoders alone do not. Each choice above computes the table again. The
 row chosen (the mode in force's channels at first) says what it gives the
 decoders and the analytics, why each kind that does not fit does not
-("Plates: needs 42 MB of video memory, 38 MB left"), how often the engine
-looks at each camera with all on, and the warning above Apply and reboot:
+("Plates: needs 42 MB of video memory, 38 MB left"), how many cameras
+detection has room for (every kind that fits counted) and how often the
+engine looks at each with all on, and the warning above Apply and reboot:
 the memory is laid out at start.
 
 A camera whose main stream has more pixels than the size chosen records
@@ -1626,8 +1630,10 @@ shows the picture in grey and says it needs one.
 
 **Activity.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),
-stacked bars per hour or day (motion, people, vehicles, lines and fields,
-other), a row per camera, and the **line crossings by the hour of the
+stacked bars per hour or day (motion, people with the faces, vehicles
+with the plates read, lines and fields, other: the rest, animals and
+loitering among them, so a bar is all its events), a row per camera, and
+the **line crossings by the hour of the
 day** they happened in, over the whole range (24 bars; where there were
 none, it says so).
 
@@ -2240,13 +2246,15 @@ Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with
 events, PTZ and pictures over ISAPI on port 80, Generic RTSP), the
 address or host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
 a change of protocol until edited), user and password (any characters),
-the device's channel (an NVR's or DVR's; not for plain RTSP), and for
+the device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
+device's; not for plain RTSP), and for
 Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
 `rtsp://` URL there is taken for its path when it is on the same host and
 port and has no user or password in it). The target channel is a
-drop-down of every channel with the first empty one chosen (or the channel
-the page was opened for); an occupied one
-is asked about before it is replaced. **Test** connects as a channel would
+drop-down of every channel but the analog inputs (the Mode puts those)
+with the first empty one chosen (or the channel the page was opened for);
+an occupied one is asked about before it is replaced; a camera's edit
+shows its own channel, greyed ("1  this camera"). **Test** connects as a channel would
 and says "OK: H.264 1920x1080", or why not in the tiles' words
 (Authentication error, Offline, Unsupported codec, No video, Not an ONVIF
 device) with the device's message under it. **Save** puts the camera there
@@ -2328,8 +2336,9 @@ switched on again.
 
 The
 buttons beside the title act on the channels checked: **Clear** deletes
-every channel's camera (asked first), **Delete** the checked channels'
-cameras (asked first). **Title**, always there, opens every channel's
+every channel's camera (asked first: "Clear every channel? The 3 cameras
+are removed at once."), **Delete** the checked channels' cameras (asked
+first); an analog input stays, the Mode puts it. **Title**, always there, opens every channel's
 name in one window, in columns (two, three or four by how many channels
 the device has): a camera that is online and whose own title can be set
 (NETIP, ONVIF; read first, "reading..." meanwhile) has its field to edit,
