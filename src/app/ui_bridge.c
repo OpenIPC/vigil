@@ -43,6 +43,7 @@
 #include "ptz.h"
 #include "talk_local.h"
 #include "ui_ai_bridge.h"
+#include "mgmt_models.h"
 #include "ui_models_bridge.h"
 #include "ui_cam_bridge.h"
 #include "ui_bridge.h"
@@ -1010,6 +1011,8 @@ static void rec_status_ui(ui_rec_det_t *out)
     out->planned_min_pct = st->planned_min_pct;
     out->actual_pct = st->actual_pct;
     out->room_normal = st->room_normal;
+    if (st->kinds && !(st->kinds & HAL_DET_FACE)) mgmt_models_face_why(st->why_face, out->why_face, sizeof out->why_face);
+    snprintf(out->why_plate, sizeof out->why_plate, "%s", st->why_plate);
     for (int c = 0; c < UI_MAX_CHANNELS && c < CHANNEL_MAX; ++c) {
         out->ch[c].looking = st->ch[c].looking;
         out->ch[c].want_ps = st->ch[c].want_ps;

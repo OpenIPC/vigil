@@ -46,6 +46,7 @@
 #include "civetweb.h"
 #include "detect.h"
 #include "logs.h"
+#include "mgmt_models.h"
 #include "plate.h"
 #include "snap_where.h"
 
@@ -565,6 +566,16 @@ static int h_recorder(struct mg_connection *conn)
         cJSON_AddStringToObject(e, "name", yolo_classes[i].name);
         cJSON_AddStringToObject(e, "kind", kb < HAL_DET_KINDS ? names[kb] : "");
         cJSON_AddItemToArray(cl, e);
+    }
+    /* the kinds there is code for and that are not offered now: why */
+    if (st->kinds) {
+        cJSON *un = cJSON_AddObjectToObject(o, "unavailable");
+        char face[96];
+        if (!(st->kinds & HAL_DET_FACE)) {
+            mgmt_models_face_why(st->why_face, face, sizeof face);
+            cJSON_AddStringToObject(un, "face", face);
+        }
+        if (!(st->kinds & HAL_DET_PLATE)) cJSON_AddStringToObject(un, "plate", st->why_plate);
     }
     cJSON_AddNumberToObject(o, "look_us", st->look_us);
     if (st->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(o, "face_us", st->face_us);

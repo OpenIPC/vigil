@@ -93,6 +93,8 @@ cJSON *api_models_json(void)
     hal_det_caps(&caps);
     cJSON_AddBoolToObject(o, "engine", caps.kinds != 0);
     cJSON_AddBoolToObject(o, "engine_plates", (caps.kinds & HAL_DET_PLATE) != 0);
+    /* an engine that does not read plates: why (memory, no whole set, refused) */
+    if (caps.kinds && !(caps.kinds & HAL_DET_PLATE)) cJSON_AddStringToObject(o, "plates_why", caps.why_plate);
     int n = models_sets_all(inst, SETS_MAX), sel = 0;
     cJSON *ia = cJSON_AddArrayToObject(o, "installed");
     for (int i = 0; i < n; ++i) {

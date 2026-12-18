@@ -159,3 +159,74 @@ static void test_models_catalogue(void)
     free(world);
     free(ru);
 }
+
+/* Why faces and plates are not looked for: the texts Recorder events and
+ * the API show. The releases so far (v1..v3) have no face model, so a
+ * check says none is published, not that one is missing to download; a
+ * board whose memory holds no plates says so, whatever sets are there. */
+static void test_models_why(void)
+{
+    size_t len;
+    char *rel = (char *)load("models_releases.json", &len);
+    models_release_t *r = calloc(8, sizeof *r);
+    int n = rel && r ? models_releases_parse(rel, len, r, 8) : 0, face = 0;
+    for (int i = 0; i < n; ++i) face |= models_release_asset(&r[i], MODELS_FACE) >= 0;
+    CHECK(n == 3 && !face && models_release_asset(&r[0], "lpr-world-v2.json") >= 0,
+          "models: no release has the face model (%d releases)", n);
+    if (n) {
+        models_release_t v4 = r[0];
+        snprintf(v4.a[v4.n].name, sizeof v4.a[0].name, "%s", MODELS_FACE);
+        v4.a[v4.n++].size = 1;
+        CHECK(models_release_asset(&v4, MODELS_FACE) == v4.n - 1, "models: a release with it is found");
+    }
+    char w[200];
+    models_face_why(0, "", 1, "", w, sizeof w);
+    CHECK(strstr(w, "none published") != NULL, "models: faces, checked, none published (%s)", w);
+    models_face_why(0, "", 1, "v4", w, sizeof w);
+    CHECK(strstr(w, "copy " MODELS_FACE) && strstr(w, "release v4"), "models: faces, published in v4 (%s)", w);
+    models_face_why(0, "", 0, "", w, sizeof w);
+    CHECK(strstr(w, MODELS_FACE) && !strstr(w, "published"), "models: faces, not checked (%s)", w);
+    models_face_why(1, "The face model did not load (see the log)", 1, "", w, sizeof w);
+    CHECK(strstr(w, "did not load") != NULL, "models: faces, there but refused: the platform's (%s)", w);
+    /* plates: the memory first (a download would not help), then the set */
+    models_plate_why("lpr", 1, 0, 52u << 10, 64u << 10, 0, w, sizeof w);
+    CHECK(strstr(w, "memory") && strstr(w, "52 of 64 MiB"), "models: plates, no room (%s)", w);
+    models_plate_why("lpr", 0, 0, 52u << 10, 64u << 10, 0, w, sizeof w);
+    CHECK(strstr(w, "memory") != NULL, "models: plates, no room and no set: the room (%s)", w);
+    models_plate_why("lpr-x", 0, 1, 0, 0, 0, w, sizeof w);
+    CHECK(strstr(w, "lpr-x is not installed") != NULL, "models: plates, the chosen set not there (%s)", w);
+    models_plate_why("", 0, 1, 0, 0, 0, w, sizeof w);
+    CHECK(strstr(w, "No plate model set installed") != NULL, "models: plates, none at all (%s)", w);
+    models_plate_why("lpr", 1, 1, 0, 0, 1, w, sizeof w);
+    CHECK(strstr(w, "lpr did not load") != NULL, "models: plates, refused (%s)", w);
+    models_plate_why("lpr", 1, 1, 0, 0, 0, w, sizeof w);
+    CHECK(!w[0], "models: plates read: no why");
+
+    /* release v2's fixed names and v3's lpr-world-v2 in one directory (as
+     * downloaded one after the other): both sets, "lpr" the v2 one */
+    size_t wl, rl;
+    char *world = (char *)load("models_lpr-world-v2.json", &wl), *ru = (char *)load("models_lpr_recognizer.json", &rl);
+    char dir[] = "/tmp/vigil-models-why-XXXXXX";
+    if (world && ru && mkdtemp(dir)) {
+        static const char *const files[] = { "lpr_spotter.nvtm", "lpr_spotter.json", "lpr_stn.nvtm", "lpr_stn_head.bin",
+                                             "lpr_rec.nvtm", "lpr_dec.bin", "lpr-spotter-v13b.nvtm",
+                                             "lpr-spotter-v13b.json", "lpr-world-v2-stn.nvtm",
+                                             "lpr-world-v2-stn_head.bin", "lpr-world-v2-rec.nvtm",
+                                             "lpr-world-v2-dec.bin", "lpr-world-v2-region.bin" };
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) put_file(dir, files[i], "x", 1);
+        put_file(dir, "lpr_recognizer.json", ru, rl);
+        put_file(dir, "lpr-world-v2.json", world, wl);
+        models_set_t s[4];
+        int k = models_sets_scan(dir, s, 4);
+        CHECK(k == 2 && !strcmp(s[0].name, MODELS_FIXED_NAME) && s[0].fixed && s[0].complete &&
+                  !strcmp(s[1].name, "lpr-world-v2") && s[1].complete,
+              "models: v2's and v3's sets side by side, both whole (%d)", k);
+        char cmd[100];
+        snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+        if (system(cmd)) {}
+    }
+    free(world);
+    free(ru);
+    free(r);
+    free(rel);
+}

@@ -19,6 +19,12 @@
  *                                and each one handed to hal_det_plate
  *                                reads it
  *
+ *   ...,noface                   as a board without the face model
+ *   ...,noroom                   as a board whose memory set aside for
+ *                                detection holds no plates (an NT98321's
+ *                                beside its analog inputs): plates not
+ *                                offered, and why
+ *
  * Faces are pretended as a board with the face model finds them: asked
  * for, a person's look also finds a face on the top of the person's box
  * (its "engine" time 1.8 ms more), and its pictures (hal_det_still) are a
@@ -31,6 +37,7 @@
 #include <time.h>
 
 #include "hal_detect.h"
+#include "models.h"
 
 #define CH_MAX   64
 #define LOOK_US  15300u
@@ -77,7 +84,13 @@ void hal_det_caps(hal_det_caps_t *out)
     if (!out) return;
     memset(out, 0, sizeof *out);
     if (!fake_kinds()) return;
-    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | HAL_DET_FACE | (fake_kinds() & HAL_DET_PLATE);
+    const char *e = getenv("VIGIL_FAKE_DETECT");
+    out->kinds = HAL_DET_PERSON | HAL_DET_VEHICLE | HAL_DET_ANIMAL | (strstr(e, "noface") ? 0 : HAL_DET_FACE) |
+                 (fake_kinds() & HAL_DET_PLATE);
+    if (strstr(e, "noroom")) {
+        out->kinds &= ~(unsigned)HAL_DET_PLATE;
+        models_plate_why("", 1, 0, 52u << 10, 64u << 10, 0, out->why_plate, sizeof out->why_plate);
+    }
     for (int i = 0; i < 3; ++i) out->look_us[i] = LOOK_US;
     out->look_us[4] = FACE_US;
     if (out->kinds & HAL_DET_PLATE) out->look_us[3] = PLATE_US;

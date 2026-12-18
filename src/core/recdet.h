@@ -215,6 +215,8 @@ typedef struct {
     unsigned long long gate_pictures, gate_skipped, measured;
     unsigned    measure_us;
     char        measure[8];
+    char        why_face[96];       /* hal_det_caps_t's: why faces, plates are not in kinds ("") */
+    char        why_plate[160];
     recdet_ch_t ch[CHANNEL_MAX];
 } recdet_status_t;
 

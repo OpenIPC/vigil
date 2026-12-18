@@ -118,8 +118,9 @@ static int may_change(void)
 
 static void signature(const ui_models_st_t *st, char *out, size_t cap)
 {
-    int n = snprintf(out, cap, "%s|%s|%s|%s|%d|%lld|%s|%s|%s|%s|", st->path, st->plates, st->install_dir,
-                     st->install_error, st->checking, st->checked, st->check_error, st->dl_state, st->dl_id, st->dl_msg);
+    int n = snprintf(out, cap, "%s|%s|%s|%s|%d|%lld|%s|%s|%s|%s|%s|", st->path, st->plates, st->install_dir,
+                     st->install_error, st->checking, st->checked, st->check_error, st->dl_state, st->dl_id, st->dl_msg,
+                     st->plates_why);
     for (int i = 0; i < st->n_installed && n > 0 && (size_t)n < cap; ++i)
         n += snprintf(out + n, cap - (size_t)n, "%s%d%d%s%s;", st->installed[i].name, st->installed[i].complete,
                       st->installed[i].selected, st->installed[i].where, st->installed[i].release);
@@ -363,12 +364,26 @@ static void build(models_t *p)
         snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Nowhere to download to: %s", st->install_error);
         ui_set_note(p->body, t, UI_C(WARN));
     }
+    int there = 0;
+    for (int i = 0; i < st->n_installed; ++i) there |= st->installed[i].selected && st->installed[i].complete;
     if (st->plates[0]) {
-        int there = 0;
-        for (int i = 0; i < st->n_installed; ++i) there |= st->installed[i].selected && st->installed[i].complete;
-        snprintf(t, sizeof t, "%s%s is the plate model set in use%s.", there ? "" : LV_SYMBOL_WARNING "  ", st->plates,
-                 there ? (st->engine_plates ? ", read by the engine now" : "") : ", but it is not installed");
+        /* not there: the whole sets that are, to Use one of instead */
+        char others[200] = "";
+        for (int i = 0, n = 0; !there && i < st->n_installed; ++i) {
+            if (!st->installed[i].complete) continue;
+            size_t l = strlen(others);
+            snprintf(others + l, sizeof others - l, "%s%.47s", n++ ? ", " : "", st->installed[i].name);
+        }
+        snprintf(t, sizeof t, "%s%s is the plate model set in use%s.%s%s%s", there ? "" : LV_SYMBOL_WARNING "  ",
+                 st->plates, there ? (st->engine_plates ? ", read by the engine now" : "") : ", but it is not installed",
+                 others[0] ? " Installed: " : "", others, others[0] ? " (Use, below)." : "");
         ui_set_note(p->body, t, there ? UI_C(TEXT) : UI_C(WARN));
+    }
+    /* a set there and still no plates read: the board's reason (memory,
+     * the networks refused), not a model to download */
+    if (st->engine && !st->engine_plates && st->plates_why[0] && st->n_installed && (there || !st->plates[0])) {
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  The recorder does not read plates: %s.", st->plates_why);
+        ui_set_note(p->body, t, UI_C(WARN));
     }
     installed_build(p, p->body);
     offers_build(p, p->body);

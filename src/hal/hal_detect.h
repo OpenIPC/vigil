@@ -73,6 +73,12 @@ typedef struct {
      * DEI): measured on every look, the gate's or not, for the activity
      * grid's motion (det_box.h). */
     int      motion_map;
+    /* Why a kind the platform has the code for is not in `kinds` now ("":
+     * it is, or no engine at all): faces' (no face model, or it did not
+     * load) and plates' (no whole plate set, too little memory set aside,
+     * its networks refused). Shown where the kind cannot be switched on. */
+    char     why_face[96];
+    char     why_plate[160];
 } hal_det_caps_t;
 
 /* Fills *out (all zero on a platform without detection). Cheap, any thread. */

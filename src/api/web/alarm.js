@@ -275,8 +275,9 @@
       // Can channel k (0-based) have src on this page? '' yes, else why not.
       function avail(src, k) {
         if (rec) {
-          if (src === 'rec_face' && !kinds.includes('face')) return 'No face model on this recorder';
-          if (src === 'rec_plate' && !kinds.includes('plate')) return 'No plate model: see Plate models below';
+          const un = (recSt && recSt.unavailable) || {};
+          if (src === 'rec_face' && !kinds.includes('face')) return un.face || 'No face model on this recorder';
+          if (src === 'rec_plate' && !kinds.includes('plate')) return un.plate || 'No plate model: see Plate models below';
           return '';
         }
         if (system || k < 0 || src === 'video_loss') return '';

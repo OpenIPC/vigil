@@ -60,6 +60,7 @@
 #define MODELS_INDEX      "vigil-models.json"     /* what vigild downloaded there: tag, sizes, hashes */
 #define MODELS_FIXED_NAME "lpr"
 #define MODELS_REPO       "OpenIPC/nvtnpu-models"
+#define MODELS_FACE       "yunet-160x160.nvtm"   /* the face network (OpenIPC/nvtnpu-models' YuNet) */
 
 /* The settings in force (main thread, each new generation). */
 void models_apply(const vigil_config_t *c);
@@ -158,6 +159,26 @@ int models_manifest_candidates(const models_release_t *r, int *idx, int max);
  * not a plate set's manifest, one naming a file the release lacks, or one
  * with a file whose sha256 neither the release nor the manifest gives. */
 int models_offer_from(const models_release_t *r, int asset, const char *json, size_t len, models_set_t *o);
+
+/* Asset `name` of release `r`: its index into r->a, or -1. */
+int models_release_asset(const models_release_t *r, const char *name);
+
+/* ---- why a kind is not looked for (pure) ------------------------------------------ */
+
+/* Faces not offered: why, for the screen and the API. `installed`: the
+ * face model (MODELS_FACE) is in a models directory; then `hal_why`, the
+ * platform's (it did not load). Otherwise what the catalogue says:
+ * `checked` (it was fetched), `tag` the newest release with the model
+ * ("" none): none published yet, or which release to copy it from. */
+void models_face_why(int installed, const char *hal_why, int checked, const char *tag, char *out, size_t cap);
+
+/* Plates not offered on a board that can read them: why. `set` the
+ * chosen set (models.plates, "" none chosen), `found` a whole one is
+ * there (the chosen, or any), `room` the memory set aside for detection
+ * holds the plates' (`have_kb` of `need_kb`), `failed` its networks did
+ * not load. The memory first: a download does not help there. */
+void models_plate_why(const char *set, int found, int room, unsigned have_kb, unsigned need_kb, int failed, char *out,
+                      size_t cap);
 
 /* The index of what vigild downloaded into `dir` (MODELS_INDEX): file `name`'s
  * size and sha256 (and the release's tag) as it was downloaded. 0, -1 not

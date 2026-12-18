@@ -115,11 +115,17 @@
       if (st.install_dir) body.appendChild(h('p.muted', 'Downloads go to ' + st.install_dir + ' (' +
         (st.install_kind === 'custom' ? 'your directory' : 'the recording disk') + '), ' + size(st.free_bytes || 0) + ' free.'));
       else body.appendChild(h('p.st-warn', '⚠ Nowhere to download to: ' + (st.install_error || '')));
+      const there = st.plates_installed;
       if (st.plates) {
-        const there = st.plates_installed;
+        // not there: the whole sets that are, to Use one of instead
+        const others = there ? [] : (st.installed || []).filter((s) => s.complete).map((s) => s.name);
         body.appendChild(h('p' + (there ? '' : '.st-warn'), (there ? '' : '⚠ ') + st.plates + ' is the plate model set in use' +
-          (there ? (st.engine_plates ? ', read by the engine now' : '') : ', but it is not installed') + '.'));
+          (there ? (st.engine_plates ? ', read by the engine now' : '') : ', but it is not installed') + '.' +
+          (others.length ? ' Installed: ' + others.join(', ') + ' (Use, below).' : '')));
       }
+      // a set there and still no plates read: the board's reason, not a model to download
+      if (st.engine && !st.engine_plates && st.plates_why && (st.installed || []).length && (there || !st.plates))
+        body.appendChild(h('p.st-warn', '⚠ The recorder does not read plates: ' + st.plates_why + '.'));
       body.appendChild(installed());
       body.appendChild(offers());
       const d = download();

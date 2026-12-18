@@ -9447,6 +9447,7 @@ int main(int argc, char **argv)
     test_hook_tmpl();
     test_yolo();
     test_models_catalogue();
+    test_models_why();
     test_yunet();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);

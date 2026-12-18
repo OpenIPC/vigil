@@ -219,14 +219,9 @@ static int lpr_room(void)
     return __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= DET_MIN_KB + LPR_RESERVE_KB;
 }
 
-/* Plates can be offered: detection can, the plate model is whole, its
- * memory was set aside, and it did not fail to load. */
-static int lpr_usable(void)
-{
-    return det_usable() && lpr_room() && lpr_possible() && !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
-}
-
-/* lpr_usable for a look: the set as hal_det_caps last found it (recdet asks
+/* Plates can be offered (hal_det_caps): detection can, the plate model is
+ * whole, its memory was set aside, and it did not fail to load. For a
+ * look: the set as hal_det_caps last found it (recdet asks
  * that on a thread of its own every few seconds), with no file looked at,
  * so a share that stopped answering does not stop every camera's looks. */
 static int lpr_usable_now(void)
@@ -588,11 +583,24 @@ void hal_det_caps(hal_det_caps_t *out)
     if (nvt_face_usable()) {
         out->kinds |= HAL_DET_FACE;
         out->look_us[4] = nvt_face_stage_us();
+    } else {
+        /* the model there (it did not load) or not: the screen says which */
+        snprintf(out->why_face, sizeof out->why_face, "The face model did not load (see the log)");
     }
-    if (lpr_usable()) {
+    /* plates: their room, a whole set, not refused; each kept, for why not */
+    int room = lpr_room(), found = room ? lpr_possible() : 0,
+        failed = __atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
+    if (room && found && !failed) {
         out->kinds |= HAL_DET_PLATE;
         unsigned pu = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
         out->look_us[3] = pu ? pu : PLATE_US_DEFAULT;
+    } else {
+        char set[64];
+        models_plates(set, sizeof set);
+        /* too little room: whether a set is there does not matter, and is
+         * not looked for (lpr_possible walks the directories) */
+        models_plate_why(set, room ? found : 1, room, __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED),
+                         DET_MIN_KB + LPR_RESERVE_KB, failed, out->why_plate, sizeof out->why_plate);
     }
     out->budget_us = 1000000;
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
