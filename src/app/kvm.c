@@ -24,7 +24,7 @@
  * stops keeping pictures aside. The zero channel's video stream on a
  * platform without writeback (hal_zero.h, push) is one more user: a
  * thread composing at the stream's rate, scaled to its size, for the
- * encoder (kvm_feed_start). A viewer's mouse and keyboard are pipes
+ * encoder (kvm_feed_start), while someone watches that stream. A viewer's mouse and keyboard are pipes
  * the evdev reader takes as one more pointer (absolute) and keyboard, so
  * its input goes through the same code as a USB mouse's and keyboard's,
  * and the monitor shows its pointer.
@@ -683,12 +683,27 @@ int kvm_input(kvm_client_t *c, const char *msg, size_t len)
 
 /* ---- the stream's feed: the picture for the platform's encoder ---------------------------- */
 
+/* Composing the screen is the costly part of the zero channel: on the
+ * SSR621Q (two A7 cores) the feed alone took about 45 % of a core at
+ * 1280x720, with no one watching. So it composes only while someone
+ * watches the stream (g_feed.watched), and for FEED_LINGER_MS after the
+ * last one left: a client's DESCRIBE and PLAY, or a web tile reopened,
+ * come back to a running feed. It also runs that long from its start, so
+ * the stream's size and parameter sets are known (stream_tap_info) before
+ * the first client asks. In between it lets go of the picture as a last
+ * viewer does: the buffers are freed and the platform keeps no pictures
+ * aside. */
+#define FEED_LINGER_MS 5000
+#define FEED_POLL_MS   50
+
 static struct {
     pthread_t      th;
     int            on;
     atomic_int     stop;
     unsigned       w, h, fps;
-    unsigned char *pic;             /* w x h, 4:2:0 planes */
+    int          (*watched)(void);  /* NULL: always */
+    int            held;            /* a user of the picture now (g.feed); the feed's thread, or g_users */
+    unsigned char *pic;             /* w x h, 4:2:0 planes, while held */
     unsigned      *xmap;            /* source column of each output column (luma) */
 } g_feed;
 
@@ -721,13 +736,95 @@ static void feed_scale(void)
     }
 }
 
+/* A viewer or the feed coming as the first user, or going as the last,
+ * is one step: buffers, the platform's pictures kept or let go. Without
+ * this, a viewer opening while the feed leaves could allocate over the
+ * buffers being freed and then lose the pictures to the feed's release. */
+static pthread_mutex_t g_users = PTHREAD_MUTEX_INITIALIZER;
+
+/* The feed becomes a user of the picture (g_users held): the buffers for
+ * a first user, a whole new UI, the platform's pictures kept. 0; -2 no
+ * screen; -1 out of memory. */
+static int feed_hold_(char *why, size_t cap)
+{
+    if (g_feed.held) return 0;
+    pthread_mutex_lock(&g.lock);
+    if (!g.disp) {
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "no screen yet");
+        return -2;
+    }
+    int first = !g.n;
+    g_feed.pic = malloc((size_t)g_feed.w * g_feed.h * 3 / 2);
+    if (!g_feed.pic || (first && buffers_alloc() < 0)) {
+        if (first) buffers_free();
+        free(g_feed.pic);
+        g_feed.pic = NULL;
+        pthread_mutex_unlock(&g.lock);
+        snprintf(why, cap, "out of memory");
+        return -1;
+    }
+    g.feed = 1;
+    if (first) {
+        g.active = 1;
+        g.want_full = 1;
+        g.primed = 0;
+        g.video = 1;
+    }
+    pthread_mutex_unlock(&g.lock);
+    if (first) hal_display_grab_keep(1);
+    g_feed.held = 1;
+    return 0;
+}
+
+/* The feed no longer a user (g_users held; its thread, or after it ended). */
+static void feed_let_go_(void)
+{
+    if (!g_feed.held) return;
+    pthread_mutex_lock(&g.lock);
+    g.feed = 0;
+    int last = !g.n;
+    if (last) g.active = 0;
+    pthread_mutex_unlock(&g.lock);
+    free(g_feed.pic);
+    g_feed.pic = NULL;
+    g_feed.held = 0;
+    if (last) users_gone();
+}
+
 static void *feed_main(void *arg)
 {
     vg_thread_name("kvm-feed");
     (void)arg;
-    struct timespec prime_by = ms_from_now(PRIME_WAIT_MS);
+    struct timespec prime_by = ms_from_now(PRIME_WAIT_MS), seen = ms_from_now(0);
     unsigned long n = 0, dropped = 0;
+    int told_oom = 0;
     while (!atomic_load(&g_feed.stop)) {
+        if (g_feed.watched) {
+            if (g_feed.watched()) seen = ms_from_now(0);
+            int want = ms_until(&seen) > -FEED_LINGER_MS;
+            if (want != g_feed.held) {
+                char why[64] = "";
+                int rc = 0;
+                pthread_mutex_lock(&g_users);
+                if (want) rc = feed_hold_(why, sizeof why);
+                else feed_let_go_();
+                pthread_mutex_unlock(&g_users);
+                if (!want) {
+                    vg_log("kvm: no one watches the zero channel's stream: not composed until someone does");
+                } else if (rc == 0) {
+                    prime_by = ms_from_now(PRIME_WAIT_MS);
+                    told_oom = 0;
+                    vg_log("kvm: the zero channel's stream watched: composed again");
+                } else if (!told_oom++) {
+                    vg_log("kvm: the zero channel's stream cannot be composed now: %s", why);
+                }
+            }
+            if (!g_feed.held) {
+                usleep(FEED_POLL_MS * 1000);
+                continue;
+            }
+        }
         /* A first picture waits for the whole UI, as a viewer's does. */
         pthread_mutex_lock(&g.lock);
         int primed = g.primed;
@@ -766,101 +863,7 @@ static void *feed_main(void *arg)
     return NULL;
 }
 
-static void feed_release(void);
-
-static void kvm_feed_stop_(void);
-
-static int kvm_feed_start_(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
-{
-    if (g_feed.on) kvm_feed_stop_();
-    if (!w || !h || (w & 1) || (h & 1) || !fps) {
-        snprintf(why, cap, "the stream's size %ux%u or rate %u", w, h, fps);
-        return -1;
-    }
-    pthread_mutex_lock(&g.lock);
-    if (!g.disp) {
-        pthread_mutex_unlock(&g.lock);
-        snprintf(why, cap, "no screen yet");
-        return -2;
-    }
-    if (w > g.w || h > g.h) {
-        unsigned sw = g.w, sh = g.h;
-        pthread_mutex_unlock(&g.lock);
-        snprintf(why, cap, "%ux%u is larger than the screen (%ux%u)", w, h, sw, sh);
-        return -1;
-    }
-    int first = !g.n;
-    if (first && buffers_alloc() < 0) {
-        buffers_free();
-        pthread_mutex_unlock(&g.lock);
-        snprintf(why, cap, "out of memory");
-        return -1;
-    }
-    g_feed.w = w;
-    g_feed.h = h;
-    g_feed.fps = fps;
-    g_feed.pic = malloc((size_t)w * h * 3 / 2);
-    g_feed.xmap = malloc(w * sizeof *g_feed.xmap);
-    if (!g_feed.pic || !g_feed.xmap) {
-        free(g_feed.pic);
-        free(g_feed.xmap);
-        g_feed.pic = NULL;
-        g_feed.xmap = NULL;
-        if (first) buffers_free();
-        pthread_mutex_unlock(&g.lock);
-        snprintf(why, cap, "out of memory");
-        return -1;
-    }
-    for (unsigned x = 0; x < w; ++x) g_feed.xmap[x] = x * g.w / w;
-    g.feed = 1;
-    if (first) {
-        g.active = 1;
-        g.want_full = 1;
-        g.primed = 0;
-        g.video = 1;
-    }
-    pthread_mutex_unlock(&g.lock);
-    if (first) hal_display_grab_keep(1);
-    atomic_store(&g_feed.stop, 0);
-    if (pthread_create(&g_feed.th, NULL, feed_main, NULL) != 0) {
-        snprintf(why, cap, "no thread");
-        feed_release();
-        return -1;
-    }
-    g_feed.on = 1;
-    vg_log("kvm: the zero channel's stream composed here, %ux%u at %u fps", w, h, fps);
-    return 0;
-}
-
-static void kvm_feed_stop_(void)
-{
-    if (!g_feed.on) return;
-    atomic_store(&g_feed.stop, 1);
-    pthread_join(g_feed.th, NULL);
-    feed_release();
-}
-
-/* The feed's user gone (its thread not running). */
-static void feed_release(void)
-{
-    pthread_mutex_lock(&g.lock);
-    g.feed = 0;
-    int last = !g.n;
-    if (last) g.active = 0;
-    pthread_mutex_unlock(&g.lock);
-    free(g_feed.pic);
-    free(g_feed.xmap);
-    memset(&g_feed, 0, sizeof g_feed);
-    if (last) users_gone();
-}
-
 /* ---- who uses the picture: one at a time through its first and last ---------------------- */
-
-/* A viewer or the feed coming as the first user, or going as the last,
- * is one step: buffers, the platform's pictures kept or let go. Without
- * this, a viewer opening while the feed leaves could allocate over the
- * buffers being freed and then lose the pictures to the feed's release. */
-static pthread_mutex_t g_users = PTHREAD_MUTEX_INITIALIZER;
 
 kvm_client_t *kvm_open(const char *who, char *why, size_t cap)
 {
@@ -877,17 +880,64 @@ void kvm_close(kvm_client_t *c)
     pthread_mutex_unlock(&g_users);
 }
 
-int kvm_feed_start(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+/* The feed's thread takes g_users itself (feed_main), so it is joined
+ * without it. kvm_feed_start and kvm_feed_stop run on the main thread
+ * alone (kvm_app.h). */
+int kvm_feed_start(unsigned w, unsigned h, unsigned fps, int (*watched)(void), char *why, size_t cap)
 {
+    kvm_feed_stop();
+    if (!w || !h || (w & 1) || (h & 1) || !fps) {
+        snprintf(why, cap, "the stream's size %ux%u or rate %u", w, h, fps);
+        return -1;
+    }
     pthread_mutex_lock(&g_users);
-    int rc = kvm_feed_start_(w, h, fps, why, cap);
+    pthread_mutex_lock(&g.lock);
+    unsigned sw = g.w, sh = g.h;
+    int up = g.disp != NULL;
+    pthread_mutex_unlock(&g.lock);
+    if (!up || w > sw || h > sh) {
+        pthread_mutex_unlock(&g_users);
+        if (!up) snprintf(why, cap, "no screen yet");
+        else snprintf(why, cap, "%ux%u is larger than the screen (%ux%u)", w, h, sw, sh);
+        return up ? -1 : -2;
+    }
+    g_feed.w = w;
+    g_feed.h = h;
+    g_feed.fps = fps;
+    g_feed.watched = watched;
+    g_feed.xmap = malloc(w * sizeof *g_feed.xmap);
+    int rc = g_feed.xmap ? feed_hold_(why, cap) : -1;
+    if (!g_feed.xmap) snprintf(why, cap, "out of memory");
+    if (rc == 0) {
+        for (unsigned x = 0; x < w; ++x) g_feed.xmap[x] = x * sw / w;
+        atomic_store(&g_feed.stop, 0);
+        if (pthread_create(&g_feed.th, NULL, feed_main, NULL) != 0) {
+            snprintf(why, cap, "no thread");
+            feed_let_go_();
+            rc = -1;
+        }
+    }
+    if (rc != 0) {
+        free(g_feed.xmap);
+        memset(&g_feed, 0, sizeof g_feed);
+        pthread_mutex_unlock(&g_users);
+        return rc;
+    }
+    g_feed.on = 1;
     pthread_mutex_unlock(&g_users);
-    return rc;
+    vg_log("kvm: the zero channel's stream composed here, %ux%u at %u fps%s", w, h, fps,
+           watched ? ", while someone watches it" : "");
+    return 0;
 }
 
 void kvm_feed_stop(void)
 {
+    if (!g_feed.on) return;
+    atomic_store(&g_feed.stop, 1);
+    pthread_join(g_feed.th, NULL);
     pthread_mutex_lock(&g_users);
-    kvm_feed_stop_();
+    feed_let_go_();
+    free(g_feed.xmap);
+    memset(&g_feed, 0, sizeof g_feed);
     pthread_mutex_unlock(&g_users);
 }

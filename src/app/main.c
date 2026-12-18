@@ -100,6 +100,7 @@
 #include "web.h"
 #include "wdog.h"
 #include "hal_zero.h"
+#include "stream_tap.h"
 #include "zero_stream.h"
 #include "vg_thread.h"
 
@@ -899,11 +900,15 @@ static struct {
 /* Where the platform has no writeback, the screen composed in software
  * (kvm.c) for its encoder: started once the UI is up (apply_zero runs
  * before it at start), from the main loop. */
+/* Anyone watching the zero channel's stream: a tap on it (the RTSP and
+ * NETIP servers' clients, the web's zero channel tile). */
+static int zero_watched(void) { return stream_tap_clients(STREAM_TAP_ZERO, 0) > 0; }
+
 static void zero_feed_poll(void)
 {
     if (!g_zero.on || !g_zero.push || g_zero.fed) return;
     char why[160];
-    int rc = frontend_zero_feed(g_zero.cfg.w, g_zero.cfg.h, g_zero.cfg.fps, why, sizeof why);
+    int rc = frontend_zero_feed(g_zero.cfg.w, g_zero.cfg.h, g_zero.cfg.fps, zero_watched, why, sizeof why);
     if (rc == 0) {
         g_zero.fed = 1;
         return;
