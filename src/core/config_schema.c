@@ -180,6 +180,27 @@ static void day_format(const void *src, size_t size, char *out, size_t cap)
 
 static const schema_codec_t k_day_codec = { day_parse, day_format, CONFIG_DAY_SLOTS };
 
+/* A schedule's day: 48 letters outside (check_slots), 3 bits each inside
+ * (config_sched_letter). */
+static int sched_day_parse(const char *v, void *dst, size_t size, char *msg, size_t cap)
+{
+    if (check_slots(v, msg, cap) < 0) return -1;
+    if (size < CONFIG_SCHED_DAY_BYTES) return -1;
+    memset(dst, 0, size);
+    for (int i = 0; i < CONFIG_DAY_SLOTS; ++i) config_sched_set_letter(dst, i, v[i]);
+    return 0;
+}
+
+static void sched_day_format(const void *src, size_t size, char *out, size_t cap)
+{
+    size_t i = 0;
+    for (; size >= CONFIG_SCHED_DAY_BYTES && i < CONFIG_DAY_SLOTS && i + 1 < cap; ++i)
+        out[i] = config_sched_letter(src, (int)i);
+    if (cap) out[i] = 0;
+}
+
+static const schema_codec_t k_sched_day_codec = { sched_day_parse, sched_day_format, CONFIG_DAY_SLOTS };
+
 /* Channels "1,3" outside, a mask (bit k: CAMk+1) inside; written back in
  * order, without spaces. */
 static int chans_parse(const char *v, void *dst, size_t size, char *msg, size_t cap)
@@ -847,8 +868,8 @@ static const schema_field_t record_fields[] = {
 
 
 #define ALL_DAY "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-#define DAY(K, I, L) { .key = K, STR(config_sched_t, day[I]), .def_str = ALL_DAY, .live = 1, \
-                       .check = check_slots, .label = L }
+#define DAY(K, I, L) { .key = K, PACKED(config_sched_t, day[I], k_sched_day_codec), .def_str = ALL_DAY, .live = 1, \
+                       .label = L }
 
 static const schema_field_t rec_target_fields[] = {
     { .key = "id", STR(config_rec_target_t, id), .required = 1, .live = 1, .check = check_name, .label = "Name",

@@ -157,15 +157,45 @@ typedef struct {
 /* One row of a channel's week (rec_sched.h): the half hours of one kind
  * of event, a letter each, 48 a day; '-' off. An older file's entry has
  * no event: its letters are C (continuous), M (motion, AI and alarms)
- * and - (config_sched_bits). */
+ * and - (config_sched_bits). Inside, each letter is 3 bits
+ * (config_sched_letter): the table has a row for every channel, week
+ * and kind, and as text it was 131 KiB of each copy of the
+ * configuration; packed it is 54 KiB, the file and the API unchanged. */
 #define CONFIG_DAY_SLOTS 48
 #define CONFIG_SCHED_MAX (CHANNEL_MAX * REC_SCHED_WEEKS * SCHED_EV_KINDS)
+#define CONFIG_SCHED_DAY_BYTES ((CONFIG_DAY_SLOTS * 3 + 7) / 8)
 typedef struct {
     int  camera;                    /* 1-based */
     char kind[12];                  /* "record" | "snapshot" */
     char event[12];                 /* "continuous" | "motion" | "alarm" | "ai" | "pos"; "": an older entry */
-    char day[7][CONFIG_DAY_SLOTS + 1];  /* mon .. sun */
+    unsigned char day[7][CONFIG_SCHED_DAY_BYTES];   /* mon .. sun, packed (config_sched_letter) */
 } config_sched_t;
+
+/* The letters of a schedule's half hours, as their 3-bit codes index them. */
+#define CONFIG_SCHED_LETTERS "-CMAIP"
+
+/* Half hour `slot` of a packed schedule day: its letter ('-' off). */
+static inline char config_sched_letter(const unsigned char d[CONFIG_SCHED_DAY_BYTES], int slot)
+{
+    unsigned code = 0;
+    for (int b = 0; b < 3; ++b) {
+        unsigned bit = (unsigned)slot * 3u + (unsigned)b;
+        code |= (unsigned)(d[bit >> 3] >> (bit & 7) & 1) << b;
+    }
+    return code < sizeof CONFIG_SCHED_LETTERS - 1 ? CONFIG_SCHED_LETTERS[code] : '-';
+}
+/* Set it to `letter` (one of CONFIG_SCHED_LETTERS; anything else is off). */
+static inline void config_sched_set_letter(unsigned char d[CONFIG_SCHED_DAY_BYTES], int slot, char letter)
+{
+    unsigned code = 0;
+    for (unsigned i = 1; letter && i < sizeof CONFIG_SCHED_LETTERS - 1; ++i)
+        if (CONFIG_SCHED_LETTERS[i] == letter) code = i;
+    for (int b = 0; b < 3; ++b) {
+        unsigned bit = (unsigned)slot * 3u + (unsigned)b;
+        if (code >> b & 1) d[bit >> 3] = (unsigned char)(d[bit >> 3] | 1u << (bit & 7));
+        else d[bit >> 3] = (unsigned char)(d[bit >> 3] & ~(1u << (bit & 7)));
+    }
+}
 
 /* A disk quota: channels that share one limit. Their main streams'
  * recordings together stay under max_gb, their sub-streams' under
