@@ -486,6 +486,7 @@ static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg
             memcpy(k->data, au->data, au->len);
             k->au = *au;
             k->au.data = k->data;
+            k->au.blk = NULL;           /* its own copy: not the session's block */
             k->si = *si;
             k->codec = codec;
         }

@@ -41,6 +41,7 @@
 
 #include "analog.h"
 #include "aspect.h"
+#include "au_blk.h"
 #include "au_norm.h"
 #include "audio_fmt.h"
 #include "cam_events.h"
@@ -756,8 +757,9 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
  * is on screen; for a server's taps (stream_tap.h), while one is open, or
  * while one stands by and the cache has room to spare. Returns whether
  * the GOP holds au now, as its last AU. */
-static int gop_keep(sess_t *s, const vg_au_t *au, int dec)
+static int gop_keep(sess_t *s, au_blk_share_t *sh, int dec)
 {
+    const vg_au_t *au = sh->au;
     channel_t *c = s->c;
     int need = dec && (s->id == S_SUB || atomic_load(&c->on_screen));
     int tap = stream_tap_keep(c->idx, s->id == S_SUB);
@@ -765,12 +767,14 @@ static int gop_keep(sess_t *s, const vg_au_t *au, int dec)
      * hold half their budget, so it never takes what a decoder needs. */
     if (!need && tap == TAP_KEEP_SPARE && au->key && gop_cache_used() > gop_cache_budget() / 2) tap = 0;
     if (!need && !tap) {
-        if (s->gop.cap) gop_cache_free(&s->gop);
+        if (gop_cache_holds(&s->gop)) gop_cache_free(&s->gop);
         atomic_store(&s->gop_ok, 0);
         return 0;
     }
     int whole = gop_cache_ready(&s->gop);          /* the last GOP, until this keyframe */
-    int rc = gop_cache_add(&s->gop, au, s->norm.info_gen);
+    /* kept as the block the recorder and the servers share, unless it
+     * waits for a keyframe (nothing kept) */
+    int rc = gop_cache_add(&s->gop, au->key || s->gop.valid ? au_blk_share(sh) : au, s->norm.info_gen);
     atomic_store(&s->gop_ok, gop_cache_ready(&s->gop));
     if (rc == GOP_KEPT || rc == GOP_IDLE) {
         if (au->key && whole) s->gop_told = 0;     /* said again once one fitted */
@@ -973,7 +977,7 @@ void channels_rec_release(void)
  * record.pre_s before the event, and one that stops for less than that
  * goes on as one span (rec_pre.h). Never waits: the store copies the AU
  * into its queue (rec_store_put). */
-static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
+static void rec_feed(channel_t *c, sess_t *s, au_blk_share_t *sh)
 {
     if (!c->rec_on) return;
     int sub = s->id == S_SUB;
@@ -1029,8 +1033,9 @@ static void rec_feed(channel_t *c, sess_t *s, const vg_au_t *au)
             }
         }
     }
-    if (!why_now[0]) rec_store_put(c->idx, s->id, au);
-    else if (!strcmp(why_now, REC_WAIT_MOTION)) rec_store_pre(c->idx, s->id, au);
+    /* the queue and the pre-record keep the session's block, not a copy */
+    if (!why_now[0]) rec_store_put(c->idx, s->id, au_blk_share(sh));
+    else if (!strcmp(why_now, REC_WAIT_MOTION)) rec_store_pre(c->idx, s->id, au_blk_share(sh));
 }
 
 /* ---- per-session thread --------------------------------------------------- */
@@ -1047,11 +1052,16 @@ static void on_au(void *user, const vg_au_t *au)
                    s->src->key_how ? s->src->key_how : "?");
     }
     int dec = g_can_decode && !s->src->ops->self_displayed;
-    int in_gop = gop_keep(s, au, dec);
+    /* One block of the AU for all that keep it (au_blk.h), made by the
+     * first that does. */
+    au_blk_share_t sh;
+    au_blk_share_init(&sh, au);
+    int in_gop = gop_keep(s, &sh, dec);
     if (dec) dec_feed(s, au);
     /* A server's client that opened with no GOP to start from waits for
      * the next keyframe: asked for. */
-    if (stream_tap_feed(c->idx, s->id == S_SUB, au, &s->norm.info, s->norm.info_gen, in_gop ? &s->gop : NULL))
+    if (stream_tap_feed(c->idx, s->id == S_SUB, au_blk_shared(&sh), &s->norm.info, s->norm.info_gen,
+                        in_gop ? &s->gop : NULL))
         key_req_want(&s->src->key);
     if (au->key && s->norm.info_gen) {
         pthread_mutex_lock(c->lock);
@@ -1066,11 +1076,9 @@ static void on_au(void *user, const vg_au_t *au)
         }
     }
     ++s->frames;
-    if (c->store) {
-        rec_feed(c, s, au);
-        return;
-    }
-    if (s->id != S_MAIN) return;            /* a local input: the main stream's segments */
+    if (c->store) rec_feed(c, s, &sh);
+    au_blk_share_done(&sh);
+    if (c->store || s->id != S_MAIN) return;    /* else a local input: the main stream's segments */
 
     if (!c->rec_on && c->rec_dir[0] && au->key) rec_retry(c, au->codec);
     if (c->rec_on) {

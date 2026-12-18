@@ -110,6 +110,8 @@ void hal_zero_stop(void) {}
  * feed hands over, counted and kept. */
 /* atomic: written by the feed's thread, read here while it runs */
 static atomic_int              g_pushes;
+static atomic_int              g_watched;                /* the stream's clients, as the feed asks */
+static int watched(void) { return g_watched; }
 static _Atomic unsigned        g_push_w, g_push_h;
 static _Atomic unsigned char   g_push_tile, g_push_ui;   /* a luma of the video tile, of the UI */
 int hal_zero_push(const hal_pic_t *pic)
@@ -586,10 +588,10 @@ static void test_kvm(void)
 
     /* The zero channel's stream where the platform has no writeback: the
      * screen composed here, at the stream's size and rate, to its encoder. */
-    CHECK(kvm_feed_start(W + 2, H, 10, why, sizeof why) < 0 && strstr(why, "larger"), "feed: not past the screen (%s)",
+    CHECK(kvm_feed_start(W + 2, H, 10, NULL, why, sizeof why) < 0 && strstr(why, "larger"), "feed: not past the screen (%s)",
           why);
     g_pushes = 0;
-    CHECK(kvm_feed_start(W / 2, H / 2, 20, why, sizeof why) == 0 && g_keep, "feed: started, the platform keeps pictures (%s)",
+    CHECK(kvm_feed_start(W / 2, H / 2, 20, NULL, why, sizeof why) == 0 && g_keep, "feed: started, the platform keeps pictures (%s)",
           why);
     pump(1500);
     CHECK(g_pushes >= 8 && g_pushes <= 32 && g_push_w == W / 2 && g_push_h == H / 2,
@@ -603,9 +605,37 @@ static void test_kvm(void)
     int n = g_pushes;
     pump(300);
     CHECK(!g_keep && g_pushes == n, "feed: stopped, nothing more, the platform lets go");
-    CHECK(kvm_feed_start(W, H, 10, why, sizeof why) == 0, "feed: at the screen's own size (%s)", why);
+    CHECK(kvm_feed_start(W, H, 10, NULL, why, sizeof why) == 0, "feed: at the screen's own size (%s)", why);
     pump(400);
     CHECK(g_push_w == W && g_push_h == H, "feed: ... copied as it is");
+
+    /* Composed only while someone watches the stream: a few seconds from
+     * its start (its size known to the servers), then nothing and the
+     * picture let go until a client comes, with a whole UI again. */
+    g_watched = 0;
+    CHECK(kvm_feed_start(W / 2, H / 2, 20, watched, why, sizeof why) == 0 && g_keep,
+          "feed (watched): started, composing at first (%s)", why);
+    pump(6000);
+    n = g_pushes;
+    pump(400);
+    CHECK(!g_keep && g_pushes == n, "feed (watched): no one watches: nothing composed, the platform lets go");
+    a = kvm_open("a viewer, unwatched stream", why, sizeof why);
+    CHECK(a != NULL && g_keep, "feed (watched): a viewer still gets the screen (%s)", why);
+    kvm_close(a);
+    CHECK(!g_keep, "feed (watched): ... and the platform lets go after it");
+    g_watched = 1;
+    g_push_ui = 0;
+    pump(600);
+    CHECK(g_keep && g_pushes > n && g_push_ui != 0, "feed (watched): a client: composed again, the UI in it (%d, %u)",
+          g_pushes - n, g_push_ui);
+    g_watched = 0;
+    pump(6000);
+    n = g_pushes;
+    pump(300);
+    CHECK(!g_keep && g_pushes == n, "feed (watched): the client gone: stopped again after a while");
+    kvm_feed_stop();
+    CHECK(!g_keep, "feed (watched): stopped");
+    CHECK(kvm_feed_start(W, H, 10, NULL, why, sizeof why) == 0, "feed: again for the detach (%s)", why);
 
     kvm_detach();                       /* stops the feed too */
     CHECK(!kvm_available() && !kvm_open("late", why, sizeof why), "kvm: detached: no screen");

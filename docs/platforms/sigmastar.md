@@ -84,9 +84,14 @@ once. The decoders' pictures are linear NV12 in emulation; any other
 layout (tiled, compressed) is logged once and the tile stays black.
 
 **The video stream** (`zero_channel.stream`, RTSP `/ch0`) is that same
-picture encoded by `MI_VENC` (`hal_zero.h`: `push`). While it runs, the
-zero channel composes the screen as for a viewer (`kvm_feed_start` in
-`src/app/kvm.c`), at the stream's rate (composing at most half the time,
+picture encoded by `MI_VENC` (`hal_zero.h`: `push`). While it runs and
+someone watches it (an RTSP or NETIP client of it, the web's zero channel
+tile), and for 5 s after the last one leaves, the zero channel composes
+the screen as for a viewer (`kvm_feed_start` in `src/app/kvm.c`; it runs
+5 s from its start too, so its size is known to a `DESCRIBE`). Composing
+took 45 % of a core on the SSR621Q at 1280x720 with no one watching; in
+between it costs nothing and its 9 MiB of buffers are freed. It composes
+at the stream's rate (composing at most half the time,
 as a viewer's pictures) and size (nearest pixel from the screen's
 1280x720), and hands each picture to `hal_zero_push`. That copies it into
 an encoder input buffer (`MI_SYS_ChnInputPortGetBuf` on `VENC` channel 0,
