@@ -194,7 +194,7 @@ defaults, commented.
 | `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, a rule of its own for every camera and source of Events' pages at most | `[]` | What an alarm does ([Alarms](#alarms)). The file keeps of each rule only what differs from its defaults. |
-| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal`, `loitering` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face`, `rec_loiter` (what the recorder's own detection finds, [detection.md](detection.md)). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal`, `loitering` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`, `plate_read`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face`, `rec_loiter` (what the recorder's own detection finds, [detection.md](detection.md)). |
 | `alarm_rules[].camera` | integer 0 up to the device's channels | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
 | `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. For `rec_*` also whether the recorder looks for that kind on the camera. |
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
@@ -204,11 +204,18 @@ defaults, commented.
 | `alarm_rules[].hook` | a webhook's name, `all`, or `""` | `""` | The webhook the alarm goes to (`hooks[].name`; `all`: every one), each start (and stop, as the hook says) after the cooldown. A name no hook has is refused, and a hook a rule names cannot be removed. |
 | `alarm_rules[].record_cameras` | `"1,3"` | `""` | Channels recorded too. |
 | `alarm_rules[].ptz_camera`, `ptz_preset` | 0..16, string | 0, `""` | A PTZ camera sent to a preset when the alarm starts. |
+| `alarm_rules[].alarm_out`, `camera_out` | `"1,2"` (outputs 1..8) | `""` | The recorder's own alarm outputs, and the camera's, switched on ([Alarms](#alarms)). |
+| `alarm_rules[].ftp` | boolean | `false` | The alarm's snapshot and clip to `alarm_actions.ftp_share`. |
+| `alarm_rules[].tour` | `"1,3"` | `""` | Cameras shown full screen in turn on the recorder's screen, `alarm_actions.tour_secs` each. |
 | `alarm_actions.popup_secs` | seconds 3..600 | 10 | How long a popup shows its camera full screen. |
 | `alarm_actions.buzzer_gpio`, `buzzer_active_low` | -1..1023, boolean | -1, `false` | The buzzer's GPIO (sysfs numbering); -1 the board's own (SSR621Q NVR: GPIO 34), else none. |
 | `alarm_actions.buzzer_secs` | seconds 0..3600 | 30 | At most this long after the alarm started; 0 until acknowledged or over. |
 | `alarm_actions.record_post` | seconds 0..3600 | 30 | Recording goes on this long after an alarm ends (its record action; `record.post_s` is the camera's own detections', and the later end counts). |
 | `alarm_actions.mail_to`, `mail_interval` | addresses, seconds 10..86400 | `""` (`smtp.to`), 60 | Where alarm mails go, and at most one this often. |
+| `alarm_actions.out_secs` | seconds 0..3600 | 10 | How long an alarm keeps an alarm output on; 0 while it lasts (latched: until acknowledged). |
+| `alarm_actions.out_gpios`, `out_active_low` | GPIO numbers, comma-separated (up to 8); boolean | `""`, `false` | The recorder's alarm outputs 1, 2, ... as GPIOs (sysfs numbering); `""` the board's own where vigil knows them (`hal_alarm_out`; none so far). |
+| `alarm_actions.ftp_share`, `ftp_what` | an FTP share's name; `both`, `snapshot`, `clip` | `""`, `both` | Where the rules' `ftp` uploads go, and what. |
+| `alarm_actions.tour_secs` | seconds 2..600 | 10 | Each camera of a rule's tour full screen this long. |
 | `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` alone every plate; [Licence plates](#licence-plates)). |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
 | `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. |
@@ -493,7 +500,7 @@ saved over it until it is fixed or removed.
 | `/config/record`, `snapshot`, `schedule`, `quota`, `nas` | `storage` |
 | `/config/ddns`, `upnp`, `smtp`, `alarm`, `onvif_server`, `qos`, `lldp`, `netip_server`, `network`, `ip_aliases` | `network` |
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
-| `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` |
+| `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` (`GET /config/alarm_rules`: `live`, as the screen's Events pages show the rules) |
 | `/config/live` | `live` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
@@ -510,7 +517,7 @@ saved over it until it is fixed or removed.
 | `/channels/<n>/talk` (and its WebSocket) | `talk` |
 | `/discovery…`, `/channels/…` (the rest) | `cameras` |
 | `/users…`, `/groups…` | `users` |
-| `/alarms`, `/alarms/ack` | `live` |
+| `/alarms`, `/alarms/ack`, `/alarms/caps` | `live` |
 | `/alarms/buzzer_test` | `system` |
 | `/logs/alarms…` | `live` |
 | `GET /ai/recorder`, `GET /ai/models` | `live` |
@@ -1143,7 +1150,9 @@ the early signs Disk Maintenance shows; one alarm per disk, its detail
 `sda: 8 reallocated sectors`; failing is `disk_error`'s;
 [management.md](management.md#the-systems-alarms)), `plate` (Listed
 plate: a camera read a plate of `alarm_actions.plates`, a moment, the
-plate its detail; [Licence plates](#licence-plates)). `video_loss` is a
+plate its detail; [Licence plates](#licence-plates)), `plate_read` (Plate:
+any plate a camera read, listed or not, a moment; the recorder's own reads
+are `rec_plate`'s). `video_loss` is a
 camera's report or its stream connected with no picture for 3 s.
 
 `alarm_rules` say what each does. For an alarm on CAMn the first rule of
@@ -1167,6 +1176,10 @@ the same share or disk); the alarm is listed either way:
 | `hook` | The start to the webhook the rule names (`all`: every one enabled), and the stop to those with `on_stop` ([Webhooks](#webhooks)). |
 | `center` | The start and the stop POSTed to the alarm center (`alarm.host`, `port`, `path`, whatever `alarm.enabled`), as the WebSocket's `alarm` message with `"type": "alarm"` and `"device"` added. |
 | `ptz_camera`, `ptz_preset` | That camera goes to the preset. |
+| `alarm_out` | The recorder's alarm outputs (relays) on for `alarm_actions.out_secs` (0: while the alarm lasts, latched: until acknowledged); acknowledging switches them off, and an output another alarm holds stays on. The outputs are `alarm_actions.out_gpios`, else the board's own (none known so far). |
+| `camera_out` | The alarm's camera's own outputs the same way, over its protocol: NETIP `Alarm.AlarmOut` (the output's `AlarmOutType` manual with `AlarmOutStatus` `OPEN`, then back), ONVIF `SetRelayOutputState` (`active`, `inactive`), Dahua `AlarmOut[n].Mode` 1 then back, Hikvision `PUT /ISAPI/System/IO/outputs/<id>/trigger` (`high`, `low`). Queued for a worker of its own; the outcome is logged. |
+| `ftp` | The alarm's snapshot as it starts and its clip (`record.pre_s` before it to `alarm_actions.record_post` after its end, of what the camera recorded) to the FTP share `alarm_actions.ftp_share`, as `ftp_what` says, whatever that share's own choice of cameras and events. |
+| `tour` | Those cameras full screen on the live view in turn, `alarm_actions.tour_secs` each, then the view before (one camera: that one); as a popup, not over a menu or PTZ, and the user taking over ends it. |
 
 Every action runs on the alarm worker's thread or is queued from it (a
 mail, a post), so a camera's thread never waits for one. With `latch`, an
@@ -1237,6 +1250,31 @@ the last 128 starts, stops and acknowledgements since vigild started.
 
 `sources` is every alarm source with its name, in `alarm_rules[].source`'s
 values (the web's Alarm pages list them).
+
+`outputs` is how many alarm outputs the recorder has (`alarm_actions.out_gpios`, else the board's own).
+
+### `GET /api/v1/alarms/caps`
+
+What the cameras say they report, asked over their own protocol (the one
+their events come from: NETIP `SystemFunction` and `SystemInfo`, ONVIF
+`GetEventProperties` and `GetRelayOutputs`, Dahua's configuration tables
+`MotionDetect`, `BlindDetect`, `LossDetect`, `VideoAnalyseRule`, `Alarm`,
+`AlarmOut`, Hikvision's `/ISAPI/Event/capabilities` and IO ports) and
+kept until the camera changes or it is asked again. `?channel=N` one
+channel, asked now when not known yet; without it, every channel as known.
+
+```json
+{ "channels": [ { "channel": 2, "state": "known", "via": "netip", "when": 1796709595, "error": "",
+                  "events": ["motion", "tamper"], "said": ["motion", "face", "tamper", "animal"],
+                  "inputs": 0, "outputs": 1 } ] }
+```
+
+`state`: `unknown`, `busy` (being asked), `known`, `none` (nothing to ask:
+no camera, events off or majestic, an analog input), `error`. `said` are
+the kinds the answer covered; a kind it does not mention is not known, and
+Events > Camera events offers it as the protocol can send it. `inputs`,
+`outputs` -1 when not said. `POST /api/v1/alarms/caps` `{"channel": N}`
+asks that camera again (`{}` every one): `202`.
 
 ### `POST /api/v1/alarms/buzzer_test`
 

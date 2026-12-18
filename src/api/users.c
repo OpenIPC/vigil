@@ -131,7 +131,7 @@ static const schema_field_t group_fields[] = {
     PERM_FIELD(3, "cameras", "Cameras and discovery"),
     PERM_FIELD(4, "storage", "Recording, disks and network storage"),
     PERM_FIELD(5, "network", "Network, DDNS, mail and alarm center"),
-    PERM_FIELD(6, "system", "Time, host name, UI and the whole configuration"),
+    PERM_FIELD(6, "system", "Time, host name, UI, what events do and the whole configuration"),
     PERM_FIELD(7, "users", "Users, groups and the API's settings"),
     PERM_FIELD(8, "remote", "The zero channel: the screen, mouse and keyboard from a browser"),
     PERM_FIELD(9, "backup", "Video backup: copying recordings to a USB disk or a share on the recorder"),

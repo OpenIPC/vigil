@@ -574,6 +574,19 @@ def main():
               "alarms: every source with its name (%s)" % len(al.get("sources", [])))
         st, _, bz = api.json("POST", "/api/v1/alarms/buzzer_test", {})
         check(st in (200, 409), "alarms/buzzer_test: sounded, or no buzzer here (%s %s)" % (st, bz))
+        check(al.get("outputs") == 0, "alarms: the recorder's alarm outputs (none on generic: %s)" % al.get("outputs"))
+        st, _, cp = api.json("GET", "/api/v1/alarms/caps")
+        check(st == 200 and cp == {"channels": []}, "alarms/caps: no camera, nothing known (%s %s)" % (st, cp))
+        st, _, cp = api.json("GET", "/api/v1/alarms/caps?channel=1")
+        check(st == 200 and len(cp["channels"]) == 1 and cp["channels"][0]["state"] == "none" and
+              cp["channels"][0]["channel"] == 1 and cp["channels"][0]["outputs"] == -1,
+              "alarms/caps?channel=1: nothing to ask (%s)" % (cp,))
+        st, _, _ = api.json("GET", "/api/v1/alarms/caps?channel=0")
+        check(st == 400, "alarms/caps: channel 0 refused (%s)" % st)
+        st, _, cp = api.json("POST", "/api/v1/alarms/caps", {"channel": 1})
+        check(st == 202 and cp == {"asked": True}, "alarms/caps: ask again (%s %s)" % (st, cp))
+        st, _, _ = api.json("POST", "/api/v1/alarms/caps", {"channel": "x"})
+        check(st == 400, "alarms/caps: a bad channel refused (%s)" % st)
         st, _, ps = api.json("GET", "/api/v1/network/ports")
         check(st == 200 and set(ps) == {"web", "api", "onvif", "rtsp", "netip"} and ps["api"]["listening"] is True and ps["api"]["listen"],
               "network/ports: each server's listening, the API's on (%s)" % (ps.get("api") if st == 200 else st))
@@ -1097,12 +1110,14 @@ def main():
         # sends them (only what is not a default): taken whole and read back
         # whole; the file keeps of each only what is not a default
         kinds = ["motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper",
-                 "alarm_input", "other", "animal", "plate", "rec_human", "rec_vehicle", "rec_animal", "rec_face", "rec_plate", "rec_loiter"]
+                 "alarm_input", "other", "animal", "plate_read", "plate", "rec_human", "rec_vehicle", "rec_animal", "rec_face",
+                 "rec_plate", "rec_loiter"]
         many = [{"source": "motion", "camera": 0, "mail": True}]
         for cam in range(1, 17):
             for k in kinds:
                 many.append({"source": k, "camera": cam, "enabled": cam % 2 == 0, "record_cameras": "3, 1",
-                             "sun": "-" * 48, "hook": "" if cam % 3 else "all"})
+                             "sun": "-" * 48, "hook": "" if cam % 3 else "all", "alarm_out": "2,1" if cam == 5 else "",
+                             "camera_out": "1" if cam == 5 else "", "ftp": cam == 5, "tour": "4,2" if cam == 5 else ""})
         st, _, body = api.json("PUT", "/api/v1/config/alarm_rules", many)
         check(st == 200 and len(body) == len(many), "16 cameras' 18 kinds, each its own rule: saved (%s, %d)"
               % (st, len(body) if isinstance(body, list) else -1))
@@ -1110,7 +1125,8 @@ def main():
         r5 = [r for r in got if r["camera"] == 5 and r["source"] == "rec_plate"]
         check(st == 200 and len(got) == len(many) and len(r5) == 1 and r5[0]["record_cameras"] == "1,3" and
               r5[0]["sun"] == "-" * 48 and r5[0]["mon"] == "A" * 48 and not r5[0]["enabled"] and r5[0]["toast"] and
-              r5[0]["cooldown"] == 30 and got[0]["mail"] and got[0]["camera"] == 0,
+              r5[0]["cooldown"] == 30 and got[0]["mail"] and got[0]["camera"] == 0 and r5[0]["alarm_out"] == "1,2" and
+              r5[0]["camera_out"] == "1" and r5[0]["ftp"] is True and r5[0]["tour"] == "2,4" and got[0]["alarm_out"] == "",
               "read back whole: the defaults filled in, the cameras in order, the week as letters (%s)" % (r5[:1],))
         with open(cfg_path) as f:
             text = f.read()
@@ -1368,6 +1384,14 @@ def main():
         check(st == 200, "viewer: status 200 (%s)" % st)
         st, _, err = vera.json("GET", "/api/v1/config")
         check(st == 403 and err["needs"] == "system", "viewer: config 403 (%s)" % st)
+        st, _, vr = vera.json("GET", "/api/v1/config/alarm_rules")
+        check(st == 200 and isinstance(vr, list), "viewer: the event rules seen, as on the screen (%s)" % st)
+        st, _, err = vera.json("PUT", "/api/v1/config/alarm_rules", [])
+        check(st == 403 and err["needs"] == "system", "viewer: the event rules not written (%s)" % st)
+        st, _, err = vera.json("GET", "/api/v1/config/alarm_actions")
+        check(st == 403 and err["needs"] == "system", "viewer: alarm_actions 403 (%s)" % st)
+        st, _, _ = vera.json("GET", "/api/v1/alarms/caps")
+        check(st == 200, "viewer: what the cameras report (%s)" % st)
         st, _, err = vera.json("PUT", "/api/v1/config/record", {**SMALL_POOL, "path": rec, "allow_rootfs": True})
         check(st == 403 and err["needs"] == "storage", "viewer: PUT record 403 (%s)" % st)
         st, _, err = vera.json("POST", "/api/v1/channels/1/events", {"events": ["motion"]})

@@ -311,6 +311,8 @@ static int camera(int ch, det_camera_t *out)
     return ok ? 0 : -1;
 }
 
+int det_camera(int ch, det_camera_t *out) { return camera(ch, out); }
+
 /* Keep what a call found, unless the camera was changed meanwhile. */
 static void publish(int ch, const det_camera_t *cam, det_info_t *i)
 {

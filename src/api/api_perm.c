@@ -54,6 +54,9 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * channel's, web.c) and "talk" give no say in it, and a group with
      * all the others always could. */
     if (!strcmp(uri, "/api/v1/config")) return get ? PERM_SYSTEM : PERM_ALL & ~(PERM_REMOTE | PERM_TALK);
+    /* The event rules are seen with the live view, as the screen's Events
+     * pages show them (their editors read only); written with system. */
+    if (!strcmp(uri, "/api/v1/config/alarm_rules") && get) return PERM_LIVE;
     if (!strncmp(uri, "/api/v1/config/", 15)) {
         for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0]; ++i)
             if (!strcmp(uri + 15, SECTIONS[i].key)) return SECTIONS[i].perm;

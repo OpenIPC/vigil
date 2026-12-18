@@ -188,8 +188,9 @@ enum {
     UI_ALARM_ACT_POPUP = 1u << 0, UI_ALARM_ACT_TOAST = 1u << 1, UI_ALARM_ACT_BUZZER = 1u << 2,
     UI_ALARM_ACT_RECORD = 1u << 3, UI_ALARM_ACT_SNAPSHOT = 1u << 4, UI_ALARM_ACT_MAIL = 1u << 5,
     UI_ALARM_ACT_CENTER = 1u << 6, UI_ALARM_ACT_PTZ = 1u << 7, UI_ALARM_ACT_TELEGRAM = 1u << 8,
-    UI_ALARM_ACT_HOOK = 1u << 9,
-    UI_ALARM_N_ACTS = 10,
+    UI_ALARM_ACT_HOOK = 1u << 9, UI_ALARM_ACT_OUT = 1u << 10, UI_ALARM_ACT_CAM_OUT = 1u << 11,
+    UI_ALARM_ACT_FTP = 1u << 12, UI_ALARM_ACT_TOUR = 1u << 13,
+    UI_ALARM_N_ACTS = 14,
 };
 #define UI_ALARMS_MAX  64
 #define UI_ALARM_HIST  128
@@ -216,15 +217,29 @@ typedef struct {
     char      detail[48];           /* ACK: who */
 } ui_alarm_rec_t;
 
-/* For the live view: show a camera full screen, or a line. */
-enum { UI_ALARM_NOTE_POPUP, UI_ALARM_NOTE_TOAST };
+/* For the live view: show a camera full screen, a line, or cameras full
+ * screen in turn (a tour). */
+enum { UI_ALARM_NOTE_POPUP, UI_ALARM_NOTE_TOAST, UI_ALARM_NOTE_TOUR };
 typedef struct {
     int  kind;
     int  ch;                        /* -1: the recorder's own (a toast) */
-    int  secs;                      /* POPUP: how long */
+    int  secs;                      /* POPUP: how long; TOUR: each camera's time */
+    unsigned long long chans;       /* TOUR: its cameras, bit k channel k */
     int  src;
     char text[96];                  /* TOAST */
 } ui_alarm_note_t;
+
+/* What a camera says it reports (cam_io.h), for Camera events' rows. */
+enum { UI_EVC_UNKNOWN, UI_EVC_BUSY, UI_EVC_KNOWN, UI_EVC_NONE, UI_EVC_ERROR };
+typedef struct {
+    int       state;                /* UI_EVC_* */
+    unsigned  events, said;         /* CH_EV_* bits (k_cam_sources' first ones): reported, covered by the answer */
+    int       inputs, outputs;      /* its alarm inputs and outputs; -1 not said */
+    char      via[16];
+    long long when;
+    char      error[96];
+    unsigned  gen;
+} ui_ev_caps_t;
 
 /* The recorder's own detection (Events > Recorder events; recdet.h): what
  * the board can look for and how busy its engine is. */
@@ -273,6 +288,14 @@ typedef struct {
     int                n_classes;
     const char *const *class_names;
     const unsigned    *class_kinds;
+    /* What channel `ch`'s camera says it reports (asked when not known
+     * and `ask`); NULL: not in this build. */
+    void (*ev_caps)(int ch, int ask, ui_ev_caps_t *out);
+    /* Ask it again (-1: every camera). */
+    int  (*ev_caps_refresh)(int ch);
+    /* The recorder's alarm outputs: alarm_actions.out_gpios', else the
+     * board's own; 0 none. */
+    int  (*outputs)(void);
 } ui_alarms_t;
 
 /* The models (Events > Recorder events, Plate models; models.h,

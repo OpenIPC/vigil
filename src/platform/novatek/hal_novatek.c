@@ -2238,6 +2238,9 @@ void hal_dec_stats(hal_dec_stats_t *out)
 /* ---- what this platform does not do yet --------------------------------------------- */
 
 int hal_buzzer(int on) { (void)on; return -1; }
+/* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
+int hal_alarm_outs(void) { return 0; }
+int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 
 int  hal_audio_set_volume(unsigned volume, int mute) { (void)volume, (void)mute; return -1; }
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate, (void)channels; return -1; }
