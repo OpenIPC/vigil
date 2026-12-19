@@ -665,15 +665,20 @@ static detgate_t *gate_of(int ch, unsigned lost)
     return &c->gate;
 }
 
-#define GATE_LOG_MS 60000
+#define GATE_LOG_MS       60000
+#define GATE_LOG_QUIET_MS 600000
 
-/* Once a minute, what the gates decided since the last time: the whole,
- * then a line a camera (what decides, looks by why, skips). */
+/* What the gates decided since the last time: the whole, and with
+ * VIGIL_DEBUG a line a camera (what decides, looks by why, skips), once
+ * a minute. Without it the whole every 10 minutes: six lines a minute
+ * filled a 64 KiB syslog ring with little else, and the figures are in
+ * GET /api/v1/ai/recorder anyway. */
 static void gate_log(long long now)
 {
     static long long last;
+    const int every = vg_debug() ? GATE_LOG_MS : GATE_LOG_QUIET_MS;
     if (!last) last = now;
-    if (now - last < GATE_LOG_MS) return;
+    if (now - last < every) return;
     last = now;
     static const char *const by[] = { "none", "alarms", "motion" };
     char line[CHANNEL_MAX][160];
@@ -703,9 +708,9 @@ static void gate_log(long long now)
     }
     pthread_mutex_unlock(&g_lock);
     if (!pics) return;
-    vg_log("recorder detection: gate: %llu pictures in %d s, %llu skipped (%.0f %%)", pics, GATE_LOG_MS / 1000,
+    vg_log("recorder detection: gate: %llu pictures in %d s, %llu skipped (%.0f %%)", pics, every / 1000,
            skips, 100.0 * (double)skips / (double)pics);
-    for (int i = 0; i < n; ++i) vg_log("recorder detection: gate: %s", line[i]);
+    for (int i = 0; i < n && vg_debug(); ++i) vg_log("recorder detection: gate: %s", line[i]);
 }
 
 static void *worker(void *arg)

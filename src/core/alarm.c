@@ -379,15 +379,17 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     who_text(ch, who, sizeof who);
     if (!k->e.armed) {
         hist_add(k, ALARM_REC_START, t, NULL);
-        vg_log("alarm: %s%s%s start (%s)", who, who[0] ? " " : "", alarm_src_keys[src],
-               !rule ? "no rule" : !rule->enabled ? "rule off" : "not armed now");
+        /* nothing done: told only with VIGIL_DEBUG (the alarm log has it) */
+        if (vg_debug())
+            vg_log("alarm: %s%s%s start (%s)", who, who[0] ? " " : "", alarm_src_keys[src],
+                   !rule ? "no rule" : !rule->enabled ? "rule off" : "not armed now");
         return;
     }
     k->e.latched = rule->latch;
     if (k->fired_at && now - k->fired_at < rule->cooldown) {
         k->e.cooled = 1;
         hist_add(k, ALARM_REC_START, t, NULL);
-        vg_log("alarm: %s%s%s start (cooldown: no actions)", who, who[0] ? " " : "", alarm_src_keys[src]);
+        if (vg_debug()) vg_log("alarm: %s%s%s start (cooldown: no actions)", who, who[0] ? " " : "", alarm_src_keys[src]);
         return;
     }
     k->fired_at = now;

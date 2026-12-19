@@ -130,7 +130,12 @@ static void tell(const edges_t *e)
         const cam_event_t *ev = &e->ev[i];
         int b = __builtin_ctz(ev->type);
         const char *name = ch_event_name(b);
-        if (ev->detail[0])
+        /* each start and stop only with VIGIL_DEBUG: they are the event
+         * log's and the alarm log's already, and a few busy cameras'
+         * edges (tens a minute) pushed everything else out of syslog */
+        if (!vg_debug())
+            ;
+        else if (ev->detail[0])
             vg_log("CAM%d: %s %s (%s: %s)", ev->channel + 1, name, ev->active ? "start" : "stop",
                    cam_ev_src_name(ev->source), ev->detail);
         else
