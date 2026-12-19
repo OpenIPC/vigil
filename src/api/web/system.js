@@ -755,8 +755,9 @@
       why.textContent = '';
       if (!m.fits) why.appendChild(h('p.bad', m.channels + ' channels: ' + m.why + '.'));
       else if (!ai) why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB free.'));
-      else {
-        why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB for the analytics.'));
+      else why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB for the analytics.'));
+      if (m.fits && m.decoders_note) why.appendChild(h('p.note', 'Only the tiles on screen are decoded: ' + m.decoders_note + '.'));
+      if (m.fits && ai) {
         for (const k of kinds) if (!m.kinds[k.key].fits) why.appendChild(h('p.note', k.name + ': ' + m.kinds[k.key].why + '.'));
         if (m.analysed) why.appendChild(h('p.note', 'Detection on up to ' + m.analysed + ' camera' + (m.analysed === 1 ? '' : 's') + ': with all of them on, the engine looks at each every ' + (m.look_ms / 1000).toFixed(1) + ' s.'));
       }

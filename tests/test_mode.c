@@ -928,6 +928,19 @@ static void test_nvr_budget(const char *dir)
     CHECK(nvr_classes(&nt68, cls, NVR_RES_N) == 2 && cls[1] == NVR_RES_4MP,
           "a decoder of 2560x1440 at most: 2MP and 4MP (its 2560x1440 shape)");
 
+    /* a row's decoders grow with its channels: every tile of a split of
+     * them all decoded beside the main streams (no shown_only here) */
+    for (int c = 1; c < NVR_RES_N; ++c) {
+        static const int cnt[] = { 4, 9, 16, 32 };
+        for (size_t i = 1; i < sizeof cnt / sizeof cnt[0]; ++i) {
+            nvr_row_t a, z;
+            nvr_row(&k_nt, NULL, cnt[i - 1], (nvr_res_t)c, HAL_DISP_LIVE, &a);
+            nvr_row(&k_nt, NULL, cnt[i], (nvr_res_t)c, HAL_DISP_LIVE, &z);
+            CHECK(nvr_dec_kb(&z) > nvr_dec_kb(&a) && !a.note[0], "NT98332 %s: %d channels %u KiB, %d channels %u KiB",
+                  nvr_res_name((nvr_res_t)c), cnt[i - 1], nvr_dec_kb(&a), cnt[i], nvr_dec_kb(&z));
+        }
+    }
+
     /* rows: 16 channels at 8MP, the live view */
     nvr_row_t r;
     nvr_row(&k_nt, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
@@ -1055,14 +1068,36 @@ static void test_nvr_sigmastar(void)
     nvr_res_t cls[NVR_RES_N];
     CHECK(nvr_classes(&k_ss, cls, NVR_RES_N) == 4 && cls[3] == NVR_RES_12MP, "SSR621Q: 2MP to 12MP");
     nvr_row_t r;
-    /* 16 tiles of D1 sub-streams (16 x 4544 + an eighth: none here) against
-     * two 8MP main streams and the VLC's growth: the larger counts */
+    /* 16 tiles of D1 sub-streams (16 x 4544 + an eighth: none here) with
+     * one 8MP main stream decoded beside them (a still), against two 8MP
+     * main streams alone (full screen and a playback), each with the
+     * VLC's growth: the larger counts */
     nvr_row(&k_ss, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
-    unsigned grid = 16 * nvr_dec_cost_kb(&k_ss.dec, 704, 576),
-             mains = 2 * nvr_dec_cost_kb(&k_ss.dec, 3840, 2160) + nvr_dec_once_kb(&k_ss.dec, 3840, 2160);
-    CHECK(r.fits && r.grid_kb == grid && r.main_kb == mains && nvr_dec_kb(&r) == 4096 + 1368 + (grid > mains ? grid : mains),
-          "only the tiles on screen: the grid or the main streams (%u: grid %u, mains %u)", nvr_dec_kb(&r), r.grid_kb,
+    unsigned one = nvr_dec_cost_kb(&k_ss.dec, 3840, 2160), once = nvr_dec_once_kb(&k_ss.dec, 3840, 2160);
+    unsigned grid = 16 * nvr_dec_cost_kb(&k_ss.dec, 704, 576), mains = 2 * one + once;
+    CHECK(r.fits && r.grid_kb == grid && r.main_kb == mains && r.side_kb == one + once &&
+              nvr_dec_kb(&r) == 4096 + 1368 + grid + one + once && !r.mains_peak && !r.note[0],
+          "only the tiles on screen: the grid and a still beside it (%u: grid %u, mains %u)", nvr_dec_kb(&r), r.grid_kb,
           r.main_kb);
+    /* 4 tiles take less than full screen and a playback: that counts, and
+     * the row says so */
+    nvr_row(&k_ss, NULL, 4, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.mains_peak && nvr_dec_kb(&r) == 4096 + 1368 + mains && strstr(r.note, "full screen") &&
+              strstr(r.note, "4 tiles"),
+          "4 at 8MP: the main streams alone (%u): %s", nvr_dec_kb(&r), r.note);
+    /* a row's memory grows with its channels, or says why it does not */
+    for (int c = 1; c < NVR_RES_N; ++c) {
+        nvr_row_t a, z;
+        static const int cnt[] = { 4, 9, 16, 32 };
+        for (size_t i = 1; i < sizeof cnt / sizeof cnt[0]; ++i) {
+            nvr_row(&k_ss, NULL, cnt[i - 1], (nvr_res_t)c, HAL_DISP_LIVE, &a);
+            nvr_row(&k_ss, NULL, cnt[i], (nvr_res_t)c, HAL_DISP_LIVE, &z);
+            CHECK(nvr_dec_kb(&z) > nvr_dec_kb(&a) || (a.mains_peak && a.note[0]),
+                  "SSR621Q %s: %d channels %u KiB, %d channels %u KiB", nvr_res_name((nvr_res_t)c), cnt[i - 1],
+                  nvr_dec_kb(&a), cnt[i], nvr_dec_kb(&z));
+            CHECK(nvr_dec_kb(&z) >= nvr_dec_kb(&a), "SSR621Q %s: more channels never less", nvr_res_name((nvr_res_t)c));
+        }
+    }
     CHECK(r.left_kb == k_ss.video_kb - nvr_dec_kb(&r), "the rest free");
     CHECK(!r.analysed && !r.kind[NVR_K_DETECT].fits && strstr(r.kind[NVR_K_DETECT].why, "no engine"),
           "no engine: no kind, none analysed");

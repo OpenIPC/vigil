@@ -373,9 +373,19 @@ data for the shared model (`nvr_budget.c`'s `nvr_dec_cost_kb`,
   512 KiB (5037 KiB at 4K);
 - in the live view only, the larger of two things, since only the tiles
   on screen are decoded (`shown_only`):
-  - a split of all the channels at D1 sub-streams;
-  - two main streams at the size chosen (a full-screen tile and a playback
-    or a still), plus the VLC buffer's growth.
+  - a split of all the channels at D1 sub-streams, with one main stream
+    at the size chosen decoded beside it (a snapshot's still, a Day
+    summary thumbnail: `hal_dec_still`), plus the VLC buffer's growth;
+  - two main streams at the size chosen alone (a full-screen tile and a
+    playback or a still, the grid's decoders closed), plus the VLC
+    buffer's growth.
+
+  Where the second is the larger, two rows can show the same figure; the
+  row then says so ("Only the tiles on screen are decoded: full screen
+  and a playback (2 main streams) take more than 4 tiles with a still
+  beside them"). Before this, the grid was counted without the still
+  beside it, so 4 and 9 channels showed the same figure with no reason
+  given.
 
 A live view with more channels than `mi_vdec` takes does not fit. vigild
 reads that limit from the module's `/proc` file (`MaxChnNum`, or
@@ -386,10 +396,13 @@ The SSR621Q's table (OpenIPC's `open_mi_vdec`, 32 channels; MB of the
 
 | picture | Live view, 4 / 9 / 16 channels | Menus only | None |
 |---|---|---|---|
-| 2MP | 47 / 47 / 77 MB | 5 MB | 4 MB |
-| 4MP | 65 / 65 / 77 MB | 5 MB | 4 MB |
-| 8MP | 103 MB each | 5 MB | 4 MB |
-| 12MP | 132 MB each | 5 MB | 4 MB |
+| 2MP | 47\* / 67 / 99 MB | 5 MB | 4 MB |
+| 4MP | 65\* / 77 / 108 MB | 5 MB | 4 MB |
+| 8MP | 103\* / 103\* / 129 MB | 5 MB | 4 MB |
+| 12MP | 132\* / 132\* / 144 MB | 5 MB | 4 MB |
+
+\* full screen and a playback (two main streams) take more than the
+grid with a still beside it; the row says so.
 
 **Run on the board** (a vigild from `/tmp`, the user's cameras, the
 configuration's `mode` edited):

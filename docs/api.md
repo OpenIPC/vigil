@@ -2200,6 +2200,14 @@ board's decoder takes, where it has a limit (`mi_vdec`'s 4 or 32): a live
 view row with more channels does not fit ("a split of all 16 channels needs
 16 decoders, the recorder's decoder takes 4").
 
+On a recorder that decodes only the tiles on screen (SigmaStar's), a
+row's `decoders_mb` is the larger of its grid with one main stream
+decoded beside it (a still, a Day summary thumbnail) and the main
+streams alone (full screen and a playback, the grid closed); where the
+latter is larger, `decoders_note` says so ("full screen and a playback
+(2 main streams) take more than 4 tiles with a still beside them"), so
+two rows with the same figure say why.
+
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
 `look_ms`: each of them looked at every so often with all on. `max_res`
