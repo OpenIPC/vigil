@@ -827,7 +827,7 @@
     const most = h('span'), note = h('p');
     const ramp = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => 'rgb(' + heatPal(t).join(',') + ')').join(', ') + ')' } });
     const legend = h('div', { style: { width: '240px' } }, h('h4', 'Legend'), h('div.ai-legend', h('span', 'Least'), ramp, most),
-      h('p.muted', 'Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most.'), note);
+      h('p.muted', 'Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. A person or vehicle standing still counts only its first 10 s there.'), note);
     pane.append(F.kv([['Camera', cam], ['Period', h('span.acts', per, custom)], ['Kind', kind]]),
       h('div.acts', { style: { alignItems: 'flex-start', flexWrap: 'wrap' } }, cv, legend));
     let d = null, img = null, gen = 0;

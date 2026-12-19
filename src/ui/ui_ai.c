@@ -2364,7 +2364,8 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     ui_label(scale, "Least", VG_FONT_SM_LV, UI_C(TEXT2));
     k->max_lbl = ui_label(scale, "", VG_FONT_SM_LV, UI_C(TEXT2));
     l = ui_label(col, "Seconds something was there in each part of the picture, as a thermal camera shows heat: "
-                      "deep blue none, orange the most.", VG_FONT_SM_LV, UI_C(TEXT2));
+                      "deep blue none, orange the most. A person or vehicle standing still counts only its first "
+                      "10 s there.", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(l, HEAT_LEG_W);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     k->note = ui_label(col, "", VG_FONT_SM_LV, UI_C(TEXT));
