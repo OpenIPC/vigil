@@ -46,6 +46,7 @@
 #include "config.h"
 #include "config_mode.h"
 #include "nvr_budget.h"
+#include "nvr_fixtures.h"
 #include "camset.h"
 #include "detect.h"
 #include "cam_io.h"
@@ -15683,17 +15684,15 @@ static void test_mode_page(void)
      * picture size and the display above, each row's analytics (an
      * NT98332's decoder figures, 280 MB of video memory). */
     {
-        static const hal_mem_point_t dec[] = { { 704, 576, 3068 },    { 1920, 1080, 14104 },
-                                               { 2560, 1440, 25112 }, { 3840, 2160, 55184 }, { 4000, 3000, 79913 } };
         static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
         static const hal_mem_point_t key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
         static const hal_mem_budget_t mb = {
             .video_kb = 280 * 1024, .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
-            .dec = dec, .n_dec = 5, .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2,
+            .dec = NVR_FX_NT_DEC, .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2,
             .max_w = 4096, .max_h = 4096, .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64,
             .det_arena_kb = 7576, .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701,
             .det_us = 15300, .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000,
-            .analytics = 1,
+            .analytics = 1, .measured = 1,
         };
         ui_mode_bridge_mem(&mb);
         ui_operation_open(UI_OPERATION_MODE);
@@ -15742,6 +15741,52 @@ static void test_mode_page(void)
         run(200);
         CHECK(find("Menus only: this screen shows the menus over black", 1), "menus only: what it gives up");
         shot("operation_mode_nvr_menus");
+        ui_mode_bridge_mem(NULL);
+        while (ui_page_top()) button(BTN_RIGHT);
+        run(200);
+    }
+
+    /* An SSR621Q's media heap (hal_sigmastar.c's measured figures): no
+     * analytics engine, said once instead of columns of dashes; the rows
+     * are what fits, and with the SDK's mi_vdec (4 decoders) why a split
+     * of more does not. */
+    {
+        static hal_mem_budget_t mb = {
+            .video_kb = 161788, .base_kb = 4096, .zero_kb = 1368, .dec = NVR_FX_SS_DEC, .main_decoders = 2,
+            .shown_only = 1, .max_decoders = 32, .max_w = 4096, .max_h = 4096, .measured = 1,
+        };
+        ui_mode_bridge_mem(&mb);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("No analytics engine on this recorder", 1) && !find("Face search", 0) && !find("Detection", 0) &&
+                  !find("For analytics", 0) && find("Video memory", 0) && !find("does not fit", 0),
+              "no engine: said once, no kinds' columns; every row fits 157 MB at 12MP");
+        CHECK(mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED) &&
+                  find("16 channels: 132 MB of video memory for the decoders and the screen, 25 MB free.", 1),
+              "16 in force: what its decoders take");
+        shot("operation_mode_nvr_sigmastar");
+        while (ui_page_top()) button(BTN_RIGHT);
+        mb.max_decoders = 4;
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("does not fit", 0) &&
+                  find("a split of all 16 channels needs 16 decoders, the recorder's decoder takes 4", 1),
+              "the SDK's 4 decoders: 9 and 16 do not fit, the reason");
+        shot("operation_mode_nvr_sigmastar_4dec");
+        while (ui_page_top()) button(BTN_RIGHT);
+        /* a HiSilicon NVR's (hal_hi_mpp.c): its MMZ, estimated from the
+         * SDK's sizing (7 bytes a pixel a decoder), every channel decoded */
+        static hal_mem_budget_t hi = {
+            .video_kb = 96 * 1024, .base_kb = 40 * 1024, .dec = { .align = 16, .pics = 1, .pic_num = 7, .pic_den = 1 },
+            .main_decoders = 1, .max_w = 4096, .max_h = 4096,
+        };
+        ui_mode_bridge_mem(&hi);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("The figures are estimated from the SDK's sizing, not measured on this recorder.", 1) &&
+                  find("No analytics engine on this recorder", 1),
+              "an estimated board's figures: said so");
+        shot("operation_mode_nvr_estimated");
         ui_mode_bridge_mem(NULL);
         while (ui_page_top()) button(BTN_RIGHT);
         run(200);

@@ -238,6 +238,9 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
     for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k)
         snprintf(o->kinds[k], sizeof o->kinds[0], "%s", nvr_kind_name(k));
     o->video_mb = mb->video_kb / 1024;
+    o->analytics = mb->analytics;
+    o->estimated = !mb->measured;
+    o->no_decoder = mb->max_decoders < 0;
     nvr_models_t m;
     models_known(&m);
     /* the rows: the table's counts the board takes */

@@ -1158,7 +1158,9 @@ int ui_bridge_init(ui_model_t *m)
                 snprintf(m->max_res, sizeof m->max_res, "%s", nvr_res_name(r));
                 m->max_res_w = nvr_res_w(r);
                 m->max_res_h = nvr_res_h(r);
-                m->menus_only = !strcmp(cfg->mode.display, "menus") && !c->decoder;
+                /* as this start laid it out (a menus only saved since waits) */
+                int bd;
+                m->menus_only = nvr_boot_res(&bd, NULL) != NVR_RES_NONE && bd == HAL_DISP_MENUS;
             }
             free(cfg);
         }

@@ -1745,7 +1745,7 @@ static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal
     return q.first || n >= (d->mb ? d->mb->p.min_blocks : 1);
 }
 
-static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
+static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s, hal_det_result_t *out)
 {
     if (g_mg_off || !g_out_va || s->phy_addr[0] != g_out_pa) return -1;
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
@@ -1756,6 +1756,16 @@ static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
     }
     long long t0 = now_us();
     int m = mgate_picture(d->mg, g_out_va, IN_W, IN_H, (int)stride, MG_STEP);
+    /* its moved blocks for the heatmap, the scene's habitual ones left
+     * out as the DEI's are (mblock.h) */
+    uint32_t map[HAL_DET_MAP_ROWS];
+    int rows, cols;
+    if (!d->mb && (d->mb = malloc(sizeof *d->mb)) != NULL) mblock_init(d->mb, NULL);
+    if (d->mb && mgate_map(d->mg, 4, 4, MGATE_MAP_DELTA, map, HAL_DET_MAP_ROWS, &rows, &cols) == 0 && rows > 0) {
+        mblock_picture_out(d->mb, map, rows, cols, out->motion_map);
+        out->map_rows = rows;
+        out->map_cols = cols;
+    }
     g_mg_us += (unsigned long long)(now_us() - t0);
     /* every 50 pictures: costlier than a third of a look, it saves too
      * little (a look skipped saves look_us, every picture pays this) */
@@ -1776,7 +1786,7 @@ static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, ha
     int m = dm_motion(ch, d, s, blocks, out);
     const char *name = "dei";
     if (m < 0) {
-        m = mg_motion(d, s);
+        m = mg_motion(d, s, out);
         name = "cpu";
     }
     if (m >= 0) {

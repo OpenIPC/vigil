@@ -2230,6 +2230,14 @@ the board's, its own count last) at the size and display asked for
                                             "why": "needs 42 MB of video memory, 38 MB left" }, "..." } } ] }
 ```
 
+`analytics` false: the recorder has no analytics engine (a SigmaStar's).
+The page then shows no kinds' columns: each row is the channels and the
+video memory their decoders take (`decoders_mb`), and `analytics_mb` is
+what stays free. `decoders_max`: the decoders open at once that the
+board's decoder takes, where it has a limit (`mi_vdec`'s 4 or 32): a live
+view row with more channels does not fit ("a split of all 16 channels needs
+16 decoders, the recorder's decoder takes 4").
+
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
 `look_ms`: each of them looked at every so often with all on. `max_res`
@@ -2256,7 +2264,7 @@ the row (absent: kept); the answer's `mode` has them and `decoders_mb`,
 `analytics_mb` the split. A display other than `live` needs a size; the
 row must fit its decoders ("the decoders need 337 MB of video memory, the
 recorder has 300 MB"). A reboot lays the memory out again. A board without
-`nvr` (nothing traded: HiSilicon, Rockchip, a DVR) refuses a size or a
+`nvr` (no figures: HiSilicon, Rockchip, Intel, Xiongmai, a DVR) refuses a size or a
 display other than `live`; a DVR row drops a trade saved before.
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more

@@ -60,6 +60,15 @@ manager, `systemctl set-default multi-user.target`), as root or as a
 user in the `video` and `render` groups. Only one process can drive DRM at
 a time.
 
+## The Mode's table
+
+The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)),
+with no analytics engine. An integrated GPU's surfaces are system RAM, so
+the video memory counted is half of `MemTotal`. A decoder is **estimated**
+from libavcodec's VA-API pool, not measured: its two pictures and
+`EXTRA_FRAMES` more, each 25/16 bytes a 64-aligned pixel, and 512 KiB of
+packets. The planes are three NV12 mosaics and two ARGB UI frames.
+
 ## Dependencies
 
 Everything comes from the distribution. On Debian/Ubuntu:

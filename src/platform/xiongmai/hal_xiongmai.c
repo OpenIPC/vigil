@@ -93,7 +93,15 @@ int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* The Mode's NVR table (hal_mem_budget): no decoder yet and no analytics
+ * engine, so nothing is decoded in any row; the video memory counted is
+ * the UI's two ARGB8888 buffers at 1920x1080 in the MMZ (vo_out.c), the
+ * only part known (open_mmz says no total). Estimated. */
+static const hal_mem_budget_t g_mem = {
+    .video_kb = 2 * 1920 * 1080 * 4 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
+    .max_decoders = -1, .max_w = 1920, .max_h = 1080,
+};
+const hal_mem_budget_t *hal_mem_budget(void) { return &g_mem; }
 
 /* ---- display ------------------------------------------------------------------------- */
 
