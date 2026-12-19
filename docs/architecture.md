@@ -370,7 +370,8 @@ endpoints) take the chunk table and open chunks' fragment tables under
 the pool's lock and read the chunk files themselves.
 
 Playback on the screen (`playback.c`, docs/recording.md "On the screen")
-is a player of up to four tracks on one clock: a reader thread reads each
+is a player of up to `PLAY_TRACKS` (every channel) tracks on one clock,
+their queues sharing a few MB: a reader thread reads each
 track's fragments (`rec_q_plan`, `rec_q_read`) a few seconds ahead,
 turns the samples back into Annex-B access units with the init segment's
 parameter sets before each keyframe, and queues them; a feeder thread
@@ -567,7 +568,7 @@ declares nothing is an NVR of its `max_channels`.
 analog inputs of a row share one format, and a row has all the inputs or
 none: a DVR never offers fewer channels than it has inputs, so a row
 without them has at least as many IP cameras; IP cameras come in 1, 2, 4, 8, 16, 32, 36 or 64
-(an NVR's counts are 1, 4, 8, 9, 16, 25, 32, 36, 64); for each analog part the row
+(an NVR's counts are 1, 4, 8, 9, 10, 16, 25, 32, 36, 64); for each analog part the row
 without IP and, per IP class, the row with the most IP cameras that fit;
 then the IP-only rows; a row another beats on both counts is left out. A
 row fits when the encoder takes its analog channels (main stream and a

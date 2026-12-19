@@ -38,30 +38,19 @@ mode:
   # the same split, even if it did not take effect. false: only applying a
   # mode (Operation > Mode) sets it. Default true.
   auto_split: true
-  # Largest picture decoded: An NVR's: the largest camera picture the recorder
-  # decodes for the screen (2mp, 4mp, 8mp, 12mp). The video memory not given
-  # to decoders goes to the recorder's analytics (Operation > Mode). A camera
-  # whose main stream is larger still records it; its full screen and playback
-  # show its sub-stream. "": none chosen, the platform's own layout. Applied
-  # by a reboot. One of: "", 2mp, 4mp, 8mp, 12mp. Default "".
+  # Max Resolution: An NVR's largest main stream decoded for the screen (2mp,
+  # 4mp, 5mp, 8mp, 12mp); a larger camera shows its sub-stream. "": the
+  # platform's own layout. Applied by a reboot. One of: "", 2mp, 4mp, 5mp,
+  # 8mp, 12mp. Default "".
   max_res: ""
-  # Local display: What the HDMI output shows. live: the cameras and the
-  # menus; menus: the menus only, no camera decoded for the screen (the web
-  # and the app still show them); none: nothing, and no zero channel. What is
-  # not decoded for the screen goes to the recorder's analytics. Applied by a
-  # reboot. One of: live, menus, none. Default live.
+  # Local display: live: cameras and menus; menus: menus only; none: nothing,
+  # no zero channel. Applied by a reboot. One of: live, menus, none. Default
+  # live.
   display: live
-  # Playback at once: An NVR's: the cameras the screen's Playback plays at
-  # once that the video memory and the decoder are laid out for (Operation >
-  # Mode). While Playback is open the live view's decoders are released where
-  # the recorder decodes only the tiles on screen, so the larger of the two
-  # counts. Applied by a reboot. 1 up to the device's channels, default 1.
+  # Playback: Cameras Playback plays at once from their main streams
+  # (Operation > Mode). Applied by a reboot. 1 up to the device's channels,
+  # default 1.
   play_n: 1
-  # Playback from: main: each camera's main stream, at most the largest
-  # picture decoded; sub: its recorded sub-stream (cameras[].record_sub), a
-  # fraction of the decoding, so many more play every picture at once. Applied
-  # by a reboot. One of: main, sub. Default main.
-  play_from: main
 
 # Cameras: In tile order: the first is CAM1. One per channel at most. Each
 # one:
@@ -1130,10 +1119,11 @@ display:
 # after the user changes it (and when vigild stops), so that a restart comes
 # back to it. Through the API it applies at once.
 live:
-  # Layout: The live view's windows (1+7: one large, seven small). One with
-  # more windows than the board has channels shows the largest that fits. A
-  # camera full screen by a double click is not kept, the grid it came from
-  # is. One of: 1x1, 2x2, 1+7, 3x3, 4x4, 5x5, 8x4, 6x6, 8x8. Default 2x2.
+  # Layout: The live view's windows (1+7: one large, seven small; 2+8: two
+  # large, eight small). One with more windows than the board has channels
+  # shows the largest that fits. A camera full screen by a double click is not
+  # kept, the grid it came from is. One of: 1x1, 2x2, 1+7, 3x3, 2+8, 4x4, 5x5,
+  # 8x4, 6x6, 8x8. Default 2x2.
   layout: "2x2"
   # Page: Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2:
   # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default

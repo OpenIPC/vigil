@@ -33,8 +33,10 @@
 #include "api_int.h"
 #include "aspect.h"
 #include "channel.h"
+#include "hal.h"
 #include "logs.h"
 #include "mp4.h"
+#include "nvr_budget.h"
 #include "rec_depth.h"
 #include "rec_read.h"
 #include "rec_store.h"
@@ -303,6 +305,15 @@ static int h_status(struct mg_connection *conn)
     cJSON_AddStringToObject(d, "path", st.path);
     targets_json(d);
     images_json(d);
+    /* what Playback plays at once, the screen's and the web's alike: the
+     * Mode's budget (nvr_boot_play_limits), the live view's channels at most */
+    {
+        int pm, ps, slots = hal_caps()->max_channels ? hal_caps()->max_channels : 4;
+        nvr_boot_play_limits(hal_mem_budget(), slots < CHANNEL_MAX ? slots : CHANNEL_MAX, &pm, &ps);
+        cJSON *pb = cJSON_AddObjectToObject(d, "playback");
+        cJSON_AddNumberToObject(pb, "main", pm);
+        cJSON_AddNumberToObject(pb, "sub", ps);
+    }
     if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) {
         char id[20];
         snprintf(id, sizeof id, "%016llx", (unsigned long long)st.pool_id);
