@@ -588,9 +588,13 @@ BUF_REPEAT). 37-72 % of the scaler's jobs repeat a picture unchanged
 (55 % for 64 D1 tiles at 15 fps, 72 % for one 4K camera full screen):
 this, not the engine, caps the NT98332 near 800 pictures a second. Not
 skippable from vigild: a skip needs the display frame to keep the
-window's last picture, which the scheduler's frame rotation does not (a
-fix belongs in `gs`: start each display frame as a copy of the last one
-and scale only the windows with a new picture).
+window's last picture, which the scheduler's frame rotation does not.
+The open `gs`'s keep-frame does it: each display frame starts as a copy
+of the last one (HWCOPY on NA51103; the GM2D on NA51068, off there by
+default until measured on a board) and only the windows with a new
+picture are scaled. While `/proc/videograph/gs/sch` reads "keep-frame
+on", the Mode counts each tile at its camera's rate (`tile_hz` 0,
+`nvt_gs.h`) instead of the tick.
 
 The Mode counts them (`nvt_det_budget`'s neighbour in `mem_init`,
 `hal_mem_budget_t`): the engine at H.264's figures, 90 % the most; the
