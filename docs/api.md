@@ -3084,7 +3084,11 @@ read, its `plate` in the answer), not the recorder's own alarms.
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "hours": [24
 counts, by the local hour of the day the events began in, over the whole
 range: the Activity page's line crossings per hour], "cameras": [{"camera",
-"counts"}]}`.
+"counts"}]}`. Counted a local day at a time; a day that ended five minutes
+ago or more is counted once, every camera and kind, and kept in RAM (40
+days), so asking again, or for one camera, reads the disk only for today.
+A client that wants to show how far a long range is asks a day at a time
+(the web's Activity does).
 
 ### `GET /api/v1/ai/heatmap`
 

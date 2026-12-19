@@ -121,6 +121,171 @@ static lv_obj_t *hbox(lv_obj_t *parent)
     return b;
 }
 
+/* ---- questions off the UI thread -------------------------------------------------------------
+ * A search or a count reads the store and the logs: seconds on a busy
+ * recorder's slow disk. It runs on the model's jobs worker (job_start);
+ * meanwhile the page shows a turning mark, "Loading..." (with how far,
+ * when the job says) and Cancel, and the screen keeps going. Leaving the
+ * page, or asking again, drops the question being answered. run() is
+ * called off the UI thread: it touches no LVGL object, only its arg. */
+
+#define WAIT_POLL_MS 100
+#define WAIT_DOTS    8
+
+typedef struct wait_s wait_t;
+typedef void (*wait_done_fn)(void *page, void *arg, int rc);   /* arg NULL, rc -2: cancelled */
+
+struct wait_s {
+    int          id;                    /* the job; 0 none */
+    void        *arg, *page;
+    void       (*drop)(void *arg);
+    wait_done_fn done;
+    ui_set_t    *s;
+    lv_obj_t    *row, *mark, *lbl;
+    lv_timer_t  *timer;
+    unsigned     phase;
+};
+
+static void wait_mark_draw_cb(lv_event_t *e)
+{
+    wait_t *w = lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(w->mark, &c);
+    int cx = (c.x1 + c.x2) / 2, cy = (c.y1 + c.y2) / 2, r = lv_area_get_width(&c) / 2 - UI_PX(3);
+    for (int i = 0; i < WAIT_DOTS; ++i) {
+        double a = 2 * 3.14159265358979 * i / WAIT_DOTS;
+        int x = cx + (int)lround(r * sin(a)), y = cy - (int)lround(r * cos(a)), d = UI_PX(3);
+        lv_draw_rect_dsc_t dsc;
+        lv_draw_rect_dsc_init(&dsc);
+        dsc.radius = LV_RADIUS_CIRCLE;
+        dsc.bg_color = UI_C(ACCENT);
+        /* the dot of now bright, the ones behind it fading */
+        unsigned age = (w->phase + WAIT_DOTS - (unsigned)i) % WAIT_DOTS;
+        dsc.bg_opa = (lv_opa_t)(LV_OPA_COVER - age * (LV_OPA_COVER - LV_OPA_20) / WAIT_DOTS);
+        lv_area_t a2 = { x - d, y - d, x + d, y + d };
+        lv_draw_rect(layer, &dsc, &a2);
+    }
+}
+
+static void wait_hide(wait_t *w)
+{
+    if (w->timer) lv_timer_delete(w->timer);
+    w->timer = NULL;
+    if (w->row) lv_obj_add_flag(w->row, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The question not wanted any more (leaving the page, a new one). */
+static void wait_stop(wait_t *w)
+{
+    if (w->id > 0 && AI()->job_cancel) AI()->job_cancel(w->id);  /* the worker drops its arg */
+    w->id = 0;
+    w->arg = NULL;
+    wait_hide(w);
+}
+
+/* The page is going (its widgets may be gone already): the question
+ * dropped, the timer stopped, no widget touched. */
+static void wait_gone(wait_t *w)
+{
+    if (w->id > 0 && AI()->job_cancel) AI()->job_cancel(w->id);
+    w->id = 0;
+    w->arg = NULL;
+    if (w->timer) lv_timer_delete(w->timer);
+    w->timer = NULL;
+    w->row = w->mark = w->lbl = NULL;
+}
+
+static void wait_finish(wait_t *w, int rc)
+{
+    void *arg = w->arg;
+    void (*drop)(void *) = w->drop;
+    w->id = 0;
+    w->arg = NULL;
+    wait_hide(w);
+    w->done(w->page, arg, rc);
+    if (drop) drop(arg);
+}
+
+static void wait_text(wait_t *w, int pct)
+{
+    if (pct >= 0 && pct <= 100) lv_label_set_text_fmt(w->lbl, "Loading... %d %%", pct);
+    else lv_label_set_text(w->lbl, "Loading...");
+}
+
+static void wait_poll_cb(lv_timer_t *t)
+{
+    wait_t *w = lv_timer_get_user_data(t);
+    int rc = -1, pct = -1;
+    int st = AI()->job_poll ? AI()->job_poll(w->id, &rc, &pct) : -1;
+    if (st == 1) {
+        wait_finish(w, rc);
+        return;
+    }
+    if (st < 0) {           /* lost (cannot be): nothing to show for it */
+        w->id = 0;
+        w->arg = NULL;
+        wait_hide(w);
+        w->done(w->page, NULL, -1);
+        return;
+    }
+    ++w->phase;
+    lv_obj_invalidate(w->mark);
+    wait_text(w, pct);
+}
+
+static void wait_cancel_cb(lv_event_t *e)
+{
+    wait_t *w = lv_event_get_user_data(e);
+    if (!w->id) return;
+    wait_stop(w);
+    w->done(w->page, NULL, -2);
+}
+
+/* The row with the mark, made hidden at its place in the page (a hidden
+ * object takes no room in a flex layout). */
+static void wait_init(wait_t *w, ui_set_t *s, lv_obj_t *parent)
+{
+    w->row = hbox(parent);
+    lv_obj_set_flex_align(w->row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    w->mark = lv_obj_create(w->row);
+    ui_plain(w->mark);
+    lv_obj_set_size(w->mark, UI_PX(28), UI_PX(28));
+    lv_obj_add_event_cb(w->mark, wait_mark_draw_cb, LV_EVENT_DRAW_POST, w);
+    w->lbl = ui_label(w->row, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_width(w->lbl, UI_PX(220));
+    lv_obj_t *b = ui_set_button(s, w->row, LV_SYMBOL_CLOSE, "Cancel");
+    lv_obj_add_event_cb(b, wait_cancel_cb, LV_EVENT_CLICKED, w);
+    lv_obj_add_flag(w->row, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Ask: run(arg) off the UI thread, then done(page, arg, rc) on it and
+ * drop(arg). The row with the mark goes at the end of `parent` (made
+ * once). Without a worker (or none free) it runs here and now. */
+static void wait_start(wait_t *w, ui_set_t *s, lv_obj_t *parent, int (*run)(void *), void *arg, void (*drop)(void *),
+                       wait_done_fn done, void *page)
+{
+    wait_stop(w);
+    w->done = done;
+    w->page = page;
+    w->drop = drop;
+    w->s = s;
+    int id = AI()->job_start ? AI()->job_start(run, arg, drop) : -1;
+    if (id <= 0) {
+        int rc = run(arg);
+        w->arg = arg;
+        wait_finish(w, rc);
+        return;
+    }
+    w->id = id;
+    w->arg = arg;
+    if (!w->row) wait_init(w, s, parent);
+    lv_obj_remove_flag(w->row, LV_OBJ_FLAG_HIDDEN);
+    w->phase = 0;
+    wait_text(w, -1);
+    w->timer = lv_timer_create(wait_poll_cb, WAIT_POLL_MS, w);
+}
+
 /* The search pages' filters: a panel of rows (cameras, kinds, when) a
  * VG_SPACE_SM apart, as a row's chips are when they wrap; a section's rows
  * (ui_set_row) bring their own padding, these do not. */
@@ -272,6 +437,8 @@ typedef struct {
     lv_obj_t      *area_btn, *area_lbl, *area_clr;
     int            row_ev[ROWS_MAX];
     lv_timer_t    *timer;
+    lv_obj_t      *head;
+    wait_t         wait;
 } srch_t;
 
 static srch_t *g_srch;
@@ -927,21 +1094,59 @@ static void page_cb(lv_event_t *e)
     results_build(k);
 }
 
+typedef struct {
+    uint64_t      cams;
+    unsigned      types;
+    long long     from, to;
+    int           area;
+    ui_ai_area_t  box;
+    ui_ai_event_t ev[FOUND_MAX];
+} srch_job_t;
+
+/* Off the UI thread. */
+static int srch_run(void *arg)
+{
+    srch_job_t *j = arg;
+    return j->area         ? AI()->search_area(j->cams, j->types, j->from, j->to, &j->box, j->ev, FOUND_MAX)
+           : AI()->search ? AI()->search(j->cams, j->types, j->from, j->to, j->ev, FOUND_MAX)
+                           : -1;
+}
+
+static void srch_done(void *page, void *arg, int n)
+{
+    srch_t *k = page;
+    srch_job_t *j = arg;
+    if (!j) {
+        g_q.searched = 0;
+        results_build(k);
+        if (n == -2) lv_label_set_text(k->count, "Stopped. Search to look again.");
+        return;
+    }
+    g_q.searched = 1;
+    g_q.total = n;
+    g_q.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
+    memcpy(g_q.ev, j->ev, (size_t)g_q.n * sizeof *g_q.ev);
+    g_q.page = 0;
+    results_build(k);
+}
+
 static void do_search(srch_t *k)
 {
     long long from, to;
     g_q.range = (int)lv_dropdown_get_selected(k->range_dd);
     range_of(g_q.range, &from, &to);
+    srch_job_t *j = malloc(sizeof *j);
+    if (!j) return;
     /* Bit k: channel k, camera k + 1, as the model takes them. */
-    int area = g_q.has_area && one_cam() == g_q.area_ch && AI()->search_area;
-    int n = area           ? AI()->search_area(g_q.cams, g_q.types, from, to, &g_q.area, g_q.ev, FOUND_MAX)
-            : AI()->search ? AI()->search(g_q.cams, g_q.types, from, to, g_q.ev, FOUND_MAX)
-                           : -1;
-    g_q.searched = 1;
-    g_q.total = n;
-    g_q.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
-    g_q.page = 0;
-    results_build(k);
+    j->cams = g_q.cams;
+    j->types = g_q.types;
+    j->from = from;
+    j->to = to;
+    j->area = g_q.has_area && one_cam() == g_q.area_ch && AI()->search_area;
+    j->box = g_q.area;
+    lv_label_set_text(k->count, "");
+    lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
+    wait_start(&k->wait, k->s, k->head, srch_run, j, free, srch_done, k);
 }
 
 static void search_cb(lv_event_t *e) { do_search(lv_event_get_user_data(e)); }
@@ -1108,6 +1313,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *head = hbox(pane);
     lv_obj_set_width(head, LV_PCT(100));
+    k->head = head;
     k->count = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(k->count, 1);
     k->pager = hbox(head);
@@ -1117,6 +1323,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     k->next = ui_set_button(s, k->pager, LV_SYMBOL_RIGHT, NULL);
     lv_obj_set_user_data(k->next, (void *)1);
     lv_obj_add_event_cb(k->next, page_cb, LV_EVENT_CLICKED, k);
+    wait_init(&k->wait, s, pane);
     k->list = lv_obj_create(pane);
     ui_plain(k->list);
     ui_ring_room(k->list);
@@ -1139,6 +1346,7 @@ static void srch_close(void *st)
     srch_t *k = st;
     if (g_srch == k) g_srch = NULL;
     if (!k) return;
+    wait_gone(&k->wait);
     if (k->timer) lv_timer_delete(k->timer);
     if (V.panel || AR.panel) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
@@ -1160,9 +1368,10 @@ static struct {
 typedef struct {
     ui_set_t      *s;
     int            chans[UI_REC_CAMS], n_chans;
-    lv_obj_t      *ta, *cam_chip[UI_REC_CAMS + 1], *range_dd, *count, *list, *pager;
+    lv_obj_t      *ta, *cam_chip[UI_REC_CAMS + 1], *range_dd, *count, *list, *pager, *head;
     int            row_pl[ROWS_MAX];
     lv_timer_t    *timer;
+    wait_t         wait;
 } plates_t;
 
 /* Each row's pictures: the car (or the one picture) and its plate. */
@@ -1195,18 +1404,53 @@ static void pl_cam_cb(lv_event_t *e)
     pl_chips_sync(k);
 }
 
+typedef struct {
+    uint64_t      cams;
+    char          text[24];
+    long long     from, to;
+    ui_ai_plate_t pl[FOUND_MAX];
+} pl_job_t;
+
+/* Off the UI thread. */
+static int pl_run(void *arg)
+{
+    pl_job_t *j = arg;
+    return AI()->plates(j->cams, j->text, j->from, j->to, j->pl, FOUND_MAX);
+}
+
+static void pl_done(void *page, void *arg, int n)
+{
+    plates_t *k = page;
+    pl_job_t *j = arg;
+    if (!j) {
+        g_p.searched = 0;
+        pl_build(k);
+        if (n == -2) lv_label_set_text(k->count, "Stopped. Search to look again.");
+        return;
+    }
+    g_p.searched = 1;
+    g_p.total = n;
+    g_p.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
+    memcpy(g_p.pl, j->pl, (size_t)g_p.n * sizeof *g_p.pl);
+    g_p.page = 0;
+    pl_build(k);
+}
+
 static void pl_search(plates_t *k)
 {
     long long from, to;
     g_p.range = (int)lv_dropdown_get_selected(k->range_dd);
     snprintf(g_p.text, sizeof g_p.text, "%s", lv_textarea_get_text(k->ta));
     range_of(g_p.range, &from, &to);
-    int n = AI()->plates(g_p.cams, g_p.text, from, to, g_p.pl, FOUND_MAX);
-    g_p.searched = 1;
-    g_p.total = n;
-    g_p.n = n < 0 ? 0 : n < FOUND_MAX ? n : FOUND_MAX;
-    g_p.page = 0;
-    pl_build(k);
+    pl_job_t *j = malloc(sizeof *j);
+    if (!j) return;
+    j->cams = g_p.cams;
+    snprintf(j->text, sizeof j->text, "%s", g_p.text);
+    j->from = from;
+    j->to = to;
+    lv_label_set_text(k->count, "");
+    lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
+    wait_start(&k->wait, k->s, k->head, pl_run, j, free, pl_done, k);
 }
 
 static void pl_search_cb(lv_event_t *e) { pl_search(lv_event_get_user_data(e)); }
@@ -1387,6 +1631,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *head = hbox(pane);
     lv_obj_set_width(head, LV_PCT(100));
+    k->head = head;
     k->count = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(k->count, 1);
     k->pager = hbox(head);
@@ -1396,6 +1641,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *next = ui_set_button(s, k->pager, LV_SYMBOL_RIGHT, NULL);
     lv_obj_set_user_data(next, (void *)1);
     lv_obj_add_event_cb(next, pl_page_cb, LV_EVENT_CLICKED, k);
+    wait_init(&k->wait, s, pane);
     k->list = lv_obj_create(pane);
     ui_plain(k->list);
     ui_ring_room(k->list);
@@ -1412,6 +1658,7 @@ static void plates_close(void *st)
 {
     plates_t *k = st;
     if (!k) return;
+    wait_gone(&k->wait);
     if (k->timer) lv_timer_delete(k->timer);
     if (V.panel) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
@@ -1449,11 +1696,12 @@ static struct {
 typedef struct {
     ui_set_t   *s;
     int         chans[UI_REC_CAMS], n_chans;
-    lv_obj_t   *cam_dd, *day_dd, *gap_dd, *day_lbl, *count, *pager, *grid;
+    lv_obj_t   *cam_dd, *day_dd, *gap_dd, *day_lbl, *count, *pager, *grid, *head;
     int         cols, rows;
     thumb_t     th[SUM_PAGE_MAX];
     lv_timer_t *timer;
     ui_cal_t   *cal;
+    wait_t      wait;
 } sum_t;
 
 static sum_t *g_sum;
@@ -1576,15 +1824,51 @@ static void sum_build(sum_t *k)
     }
 }
 
+typedef struct {
+    int          ch, gap_s, events;
+    long long    from, to;
+    ui_ai_tile_t t[UI_AI_TILES];
+} sum_job_t;
+
+/* Off the UI thread. */
+static int sum_run(void *arg)
+{
+    sum_job_t *j = arg;
+    j->events = 0;
+    return AI()->summary(j->ch, j->from, j->to, j->gap_s, j->t, UI_AI_TILES, &j->events);
+}
+
+static void sum_done(void *page, void *arg, int n)
+{
+    sum_t *k = page;
+    sum_job_t *j = arg;
+    if (!j) {
+        g_s.made = 0;
+        sum_build(k);
+        if (n == -2) lv_label_set_text(k->count, "Stopped.");
+        return;
+    }
+    g_s.n = n;
+    g_s.events = j->events;
+    if (n > 0) memcpy(g_s.t, j->t, (size_t)(n < UI_AI_TILES ? n : UI_AI_TILES) * sizeof *g_s.t);
+    g_s.made = 1;
+    g_s.page = 0;
+    sum_build(k);
+}
+
 static void sum_load(sum_t *k)
 {
     long long from, to;
     sum_range(&from, &to);
-    g_s.events = 0;
-    g_s.n = AI()->summary(g_s.ch, from, to, SUM_GAP_S[g_s.gap], g_s.t, UI_AI_TILES, &g_s.events);
-    g_s.made = 1;
-    g_s.page = 0;
-    sum_build(k);
+    sum_job_t *j = malloc(sizeof *j);
+    if (!j) return;
+    j->ch = g_s.ch;
+    j->gap_s = SUM_GAP_S[g_s.gap];
+    j->from = from;
+    j->to = to;
+    lv_label_set_text(k->count, "");
+    lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
+    wait_start(&k->wait, k->s, k->head, sum_run, j, free, sum_done, k);
 }
 
 static void sum_cam_cb(lv_event_t *e)
@@ -1707,6 +1991,7 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *head = hbox(pane);
     lv_obj_set_width(head, LV_PCT(100));
+    k->head = head;
     k->count = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
     ui_label(head, "   A tile plays from a few seconds before it.", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *fill = lv_obj_create(head);
@@ -1720,6 +2005,7 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *next = ui_set_button(s, k->pager, LV_SYMBOL_RIGHT, NULL);
     lv_obj_set_user_data(next, (void *)1);
     lv_obj_add_event_cb(next, sum_page_cb, LV_EVENT_CLICKED, k);
+    wait_init(&k->wait, s, pane);
     k->grid = lv_obj_create(pane);
     ui_plain(k->grid);
     ui_ring_room(k->grid);
@@ -1738,6 +2024,7 @@ static void sum_close(void *st)
     sum_t *k = st;
     if (g_sum == k) g_sum = NULL;
     if (!k) return;
+    wait_gone(&k->wait);
     if (k->timer) lv_timer_delete(k->timer);
     if (k->cal) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
@@ -1766,10 +2053,28 @@ static struct {
 
 typedef struct {
     ui_set_t   *s;
-    lv_obj_t   *head, *grid, *back;
+    lv_obj_t   *head, *grid, *back, *top;
     thumb_t     th[FACE_PICK];
     lv_timer_t *timer;
+    wait_t      wait;
 } face_t;
+
+/* The faces to pick from, or those like the one picked: off the UI thread. */
+typedef struct {
+    int           like;                 /* 0 the faces to pick from; 1 those like cam/time_ms */
+    int           cam;
+    long long     time_ms, now;
+    ui_ai_event_t ev[FOUND_MAX];
+    ui_ai_face_t  hit[FACE_PICK];
+} face_job_t;
+
+static int face_run(void *arg)
+{
+    face_job_t *j = arg;
+    if (j->like)
+        return AI()->face_search(j->cam, j->time_ms, j->now - 30LL * 86400, j->now + 1, 363, j->hit, FACE_PICK);
+    return AI()->search(0, 1u << 3, j->now - FACE_DAYS * 86400LL, j->now + 1, j->ev, FOUND_MAX);
+}
 
 static face_t *g_face;
 static void face_build(face_t *k);
@@ -1806,6 +2111,27 @@ static void face_hit_cb(lv_event_t *e)
     AI()->play(g_f.hit[i].cam - 1, g_f.hit[i].time_ms / 1000 - pre_s());
 }
 
+static void face_done(void *page, void *arg, int n)
+{
+    face_t *k = page;
+    face_job_t *j = arg;
+    if (!j) {
+        if (n == -2) lv_label_set_text(k->head, "Stopped.");
+        return;
+    }
+    if (j->like) {
+        g_f.total = n;
+        g_f.found = n < 0 ? 0 : n < FACE_PICK ? n : FACE_PICK;
+        memcpy(g_f.hit, j->hit, (size_t)g_f.found * sizeof *g_f.hit);
+        g_f.picked = 1;
+    } else {
+        g_f.n = 0;
+        for (int i = 0; i < n && i < FOUND_MAX && g_f.n < FACE_PICK; ++i)
+            if (j->ev[i].img && (j->ev[i].img_pics & UI_AI_PIC_TARGET)) g_f.ev[g_f.n++] = j->ev[i];
+    }
+    face_build(k);
+}
+
 static void face_pick_cb(lv_event_t *e)
 {
     face_t *k = lv_event_get_user_data(e);
@@ -1820,12 +2146,14 @@ static void face_pick_cb(lv_event_t *e)
     g_f.pick_img = g_f.ev[i].img;
     g_f.pick_cam = im.cam;
     g_f.pick_ms = im.time_ms;
-    time_t now = now_s();
-    g_f.total = AI()->face_search(im.cam, im.time_ms, (long long)now - 30LL * 86400, (long long)now + 1, 363, g_f.hit,
-                                  FACE_PICK);
-    g_f.found = g_f.total < 0 ? 0 : g_f.total < FACE_PICK ? g_f.total : FACE_PICK;
-    g_f.picked = 1;
-    face_build(k);
+    face_job_t *j = malloc(sizeof *j);
+    if (!j) return;
+    j->like = 1;
+    j->cam = im.cam;
+    j->time_ms = im.time_ms;
+    j->now = (long long)now_s();
+    lv_label_set_text(k->head, "");
+    wait_start(&k->wait, k->s, k->top, face_run, j, free, face_done, k);
 }
 
 static void face_back_cb(lv_event_t *e)
@@ -1894,19 +2222,15 @@ static void *face_open(ui_set_t *s, lv_obj_t *pane)
     if (!k) return NULL;
     k->s = s;
     g_face = k;
-    /* the faces to pick from: the face events with their pictures */
-    time_t now = now_s();
-    ui_ai_event_t *ev = malloc(FOUND_MAX * sizeof *ev);
-    int n = ev ? AI()->search(0, 1u << 3, (long long)now - FACE_DAYS * 86400LL, (long long)now + 1, ev, FOUND_MAX) : -1;
     g_f.n = 0;
-    for (int i = 0; ev && i < n && i < FOUND_MAX && g_f.n < FACE_PICK; ++i)
-        if (ev[i].img && (ev[i].img_pics & UI_AI_PIC_TARGET)) g_f.ev[g_f.n++] = ev[i];
-    free(ev);
+    g_f.picked = 0;
     lv_obj_t *top = hbox(pane);
     lv_obj_set_width(top, LV_PCT(100));
+    k->top = top;
     k->back = ui_set_button(s, top, LV_SYMBOL_LEFT, "Another face");
     lv_obj_add_event_cb(k->back, face_back_cb, LV_EVENT_CLICKED, k);
     k->head = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT));
+    wait_init(&k->wait, s, pane);
     k->grid = lv_obj_create(pane);
     ui_plain(k->grid);
     ui_ring_room(k->grid);
@@ -1917,6 +2241,15 @@ static void *face_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_style_pad_column(k->grid, SUM_GAP, 0);
     face_build(k);
     k->timer = lv_timer_create(face_thumbs_cb, POLL_MS, k);
+    /* the faces to pick from: the face events with their pictures */
+    face_job_t *j = malloc(sizeof *j);
+    if (j) {
+        j->like = 0;
+        j->now = (long long)now_s();
+        lv_label_set_text(k->head, "");
+        lv_obj_clean(k->grid);
+        wait_start(&k->wait, k->s, k->top, face_run, j, free, face_done, k);
+    }
     return k;
 }
 
@@ -1925,6 +2258,7 @@ static void face_close(void *st)
     face_t *k = st;
     if (g_face == k) g_face = NULL;
     if (!k) return;
+    wait_gone(&k->wait);
     if (k->timer) lv_timer_delete(k->timer);
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
     free(k);
@@ -1966,6 +2300,8 @@ typedef struct {
     lv_timer_t    *timer;
     ui_cal_t      *cal;
     long           pick_from;           /* Custom: the first day clicked, 0 none */
+    lv_obj_t      *wait_at;
+    wait_t         wait;
 } heat_t;
 
 static heat_t *g_heat;
@@ -2140,11 +2476,49 @@ static void heat_picture(heat_t *k)
 
 static void heat_poll_cb(lv_timer_t *t) { heat_picture(lv_timer_get_user_data(t)); }
 
+typedef struct {
+    int       ch, kind;
+    long long from, to;
+    unsigned  cells[HEAT_N];
+} heat_job_t;
+
+/* Off the UI thread. */
+static int heat_run(void *arg)
+{
+    heat_job_t *j = arg;
+    return AI()->heatmap ? AI()->heatmap(j->ch, j->from, j->to, j->kind, j->cells) : -1;
+}
+
+static void heat_show(heat_t *k, int rc);
+
+static void heat_done(void *page, void *arg, int rc)
+{
+    heat_t *k = page;
+    heat_job_t *j = arg;
+    if (!j) {
+        lv_label_set_text(k->note, rc == -2 ? "Stopped." : "The activity cannot be read here.");
+        return;
+    }
+    memcpy(k->cells, j->cells, sizeof k->cells);
+    heat_show(k, rc);
+}
+
 static void heat_build(heat_t *k)
 {
     long long from, to;
     heat_period(&from, &to);
-    int rc = AI()->heatmap ? AI()->heatmap(g_h.ch, from, to, g_h.kind, k->cells) : -1;
+    heat_job_t *j = malloc(sizeof *j);
+    if (!j) return;
+    j->ch = g_h.ch;
+    j->kind = g_h.kind;
+    j->from = from;
+    j->to = to;
+    lv_label_set_text(k->note, "");
+    wait_start(&k->wait, k->s, k->wait_at, heat_run, j, free, heat_done, k);
+}
+
+static void heat_show(heat_t *k, int rc)
+{
     k->ok = rc >= 0;
     k->kept = rc > 0;
     k->max = 0;
@@ -2326,7 +2700,9 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     ui_label(r2, "  Kind", VG_FONT_MD_LV, UI_C(TEXT));
     k->kind_dd = ui_set_dropdown(s, r2, HEAT_KINDS, g_h.kind, 160);
     lv_obj_add_event_cb(k->kind_dd, heat_kind_cb, LV_EVENT_VALUE_CHANGED, k);
+    k->wait_at = pane;
 
+    wait_init(&k->wait, s, pane);
     lv_obj_t *main = hbox(pane);
     lv_obj_set_width(main, LV_PCT(100));
     lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -2381,6 +2757,7 @@ static void heat_close(void *st)
     heat_t *k = st;
     if (g_heat == k) g_heat = NULL;
     if (!k) return;
+    wait_gone(&k->wait);
     if (k->timer) lv_timer_delete(k->timer);
     if (k->cal) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
@@ -2459,11 +2836,41 @@ static const char *const STAT_RANGES = "Today, by hour\nLast 24 hours, by hour\n
 typedef struct {
     ui_set_t      *s;
     int            chans[UI_REC_CAMS], n_chans;
-    lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note, *lines, *lines_note, *lines_axis;
+    lv_obj_t      *range_dd, *cam_dd, *tiles, *chart, *axis, *table, *note, *lines, *lines_note, *lines_axis, *wait_at;
     ui_ai_stats_t *st;
     int            ok;
     int            chart_w, chart_h;
+    wait_t         wait;
 } stats_t;
+
+typedef struct {
+    uint64_t      cams;
+    long long     from, to;
+    int           bucket;
+    ui_ai_stats_t st;
+} stats_job_t;
+
+static void stats_show(stats_t *k);
+
+/* Off the UI thread. */
+static int stats_run(void *arg)
+{
+    stats_job_t *j = arg;
+    return AI()->stats(j->cams, j->from, j->to, j->bucket, &j->st);
+}
+
+static void stats_done(void *page, void *arg, int rc)
+{
+    stats_t *k = page;
+    stats_job_t *j = arg;
+    if (!j) {
+        lv_label_set_text(k->note, rc == -2 ? "Stopped. Refresh to count again." : "The events cannot be counted here.");
+        return;
+    }
+    k->ok = rc == 0;
+    if (k->ok) memcpy(k->st, &j->st, sizeof *k->st);
+    stats_show(k);
+}
 
 static int g_stat_range = 2, g_stat_cam;      /* last 7 days; every camera */
 
@@ -2577,7 +2984,19 @@ static void stats_build(stats_t *k)
     default: from = day - 29 * 86400LL; to = day + 86400; bucket = 86400; break;
     }
     uint64_t cams = g_stat_cam > 0 && g_stat_cam <= k->n_chans ? 1ull << k->chans[g_stat_cam - 1] : 0;
-    k->ok = AI()->stats && AI()->stats(cams, from, to, bucket, k->st) == 0;
+    stats_job_t *j = AI()->stats ? malloc(sizeof *j) : NULL;
+    if (!j) {
+        k->ok = 0;
+        stats_show(k);
+        return;
+    }
+    *j = (stats_job_t){ cams, from, to, bucket, { 0 } };
+    lv_label_set_text(k->note, "");
+    wait_start(&k->wait, k->s, k->wait_at, stats_run, j, free, stats_done, k);
+}
+
+static void stats_show(stats_t *k)
+{
     lv_obj_clean(k->tiles);
     lv_obj_clean(k->axis);
     lv_obj_clean(k->table);
@@ -2684,6 +3103,8 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");
     lv_obj_add_event_cb(rf, stats_cb, LV_EVENT_CLICKED, k);
+    k->wait_at = pane;
+    wait_init(&k->wait, s, pane);       /* "Loading..." under the choices while it counts */
     k->tiles = hbox(pane);
     lv_obj_set_style_pad_column(k->tiles, VG_SPACE_MD, 0);
     lv_obj_t *legend = hbox(pane);
@@ -2727,6 +3148,7 @@ static void stats_close(void *st)
 {
     stats_t *k = st;
     if (!k) return;
+    wait_gone(&k->wait);
     free(k->st);
     free(k);
 }

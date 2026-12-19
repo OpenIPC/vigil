@@ -14582,8 +14582,15 @@ static int fake_ai_plates(uint64_t cams, const char *match, long long from, long
     return n;
 }
 
+/* A slow store: the count takes this long, on the jobs' worker (ms of real time). */
+static volatile int g_fai_slow_ms;
+
 static int fake_ai_stats(uint64_t cams, long long from, long long to, int bucket_s, ui_ai_stats_t *st)
 {
+    for (int i = 0; i < g_fai_slow_ms / 10; ++i) {
+        struct timespec ts = { 0, 10 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
     memset(st, 0, sizeof *st);
     st->bucket_s = bucket_s;
     int n = (int)((to - from + bucket_s - 1) / bucket_s);
@@ -14717,6 +14724,9 @@ static void fake_ai(ui_model_t *m)
     g_fai.face_ready = fake_ai_face_ready;
     g_fai.face_search = fake_ai_face_search;
     g_fai.image = fake_ai_image;
+    /* the questions answered in place, so each page's results are there
+     * as the click returns; the jobs' worker has its own test (Activity) */
+    g_fai.job_start = NULL;
     m->ai = &g_fai;
 }
 
@@ -15204,6 +15214,48 @@ static void test_ai_pages(void)
     CHECK(find("Line crossings by the hour of the day", 1) && find("line crossings in that time", 1),
           "Activity: the line crossings by the hour of the day");
     shot("ai_activity");
+    /* A slow store: the count runs off the UI thread, the page says it is
+     * loading with a Cancel, the screen keeps going, then the counts. */
+    {
+        g_fai.job_start = ui_ai_model()->job_start;
+        g_fai_slow_ms = 800;
+        struct timespec a, b;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        click_btn("Refresh");
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        long click_ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+        CHECK(click_ms < 400, "Refresh returns at once with a slow store (%ld ms)", click_ms);
+        run(20);
+        CHECK(find("Loading", 1) && btn("Cancel"), "Activity: Loading... and Cancel while it counts");
+        /* the main loop ticks while the worker counts */
+        int ticks = 0;
+        long worst = 0;
+        for (int t = 0; t < 400 && find("Loading", 1); ++t) {
+            clock_gettime(CLOCK_MONOTONIC, &a);
+            run(10);
+            clock_gettime(CLOCK_MONOTONIC, &b);
+            long d = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+            if (d > worst) worst = d;
+            ++ticks;
+            struct timespec ts = { 0, 5 * 1000000L };
+            nanosleep(&ts, NULL);
+        }
+        CHECK(ticks >= 20 && worst < 200, "the screen kept going while it counted (%d ticks, the longest %ld ms)", ticks,
+              worst);
+        CHECK(!find("Loading", 1) && find("CAM1", 0) && find("People", 0), "then the counts");
+        /* Cancel: stopped, said so; the worker drops its answer */
+        click_btn("Refresh");
+        run(20);
+        CHECK(find("Loading", 1), "counting again");
+        click_btn("Cancel");
+        run(20);
+        CHECK(!find("Loading", 1) && find("Stopped", 1), "Cancel: stopped, and the page says so");
+        /* leaving the page while it counts: nothing left behind */
+        click_btn("Refresh");
+        run(20);
+        g_fai_slow_ms = 0;
+        g_fai.job_start = NULL;
+    }
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);
     if (ui_popup_is_open()) click_text("Discard");
     for (int i = 0; i < 6 && ui_page_top(); ++i) button(BTN_RIGHT);

@@ -1535,6 +1535,16 @@ camera detects, and where, is set in its own settings (Channels > the
 camera > **Detection**, [below](#channels)); the recorder's own detection
 in Events > Recorder events.
 
+Their questions (a search, a count, the heatmap, a day's summary, faces)
+read the recording disk's event log and grids, seconds on a busy
+recorder with a slow disk, so they are answered off the UI thread, on the
+model's jobs worker (`job_start`, `ui_ai_bridge.c`): the page shows a
+turning mark, **Loading...** (with how far, a day at a time, for
+Activity) and **Cancel**, and the screen keeps going. Cancel, leaving the
+page or asking again drops the question being answered (a count stops at
+its next day). The web pages do the same with their API calls; the web's
+Activity asks a day at a time for its days, so it shows how far too.
+
 **Event search.** Cameras and kinds as chips (All, or any of them; Other
 is video loss, tamper, alarm input and the rest), a time (the last hour,
 today, yesterday, the last 24 hours, 7 or 30 days, or the Heatmap's chosen
@@ -1656,6 +1666,9 @@ loitering among them, so a bar is all its events), a row per camera, and
 the **line crossings by the hour of the
 day** they happened in, over the whole range (24 bars; where there were
 none, it says so).
+A day that has ended is counted once and kept (`ai_stats_collect_p`:
+40 days, about 10 KiB each, by hour, camera and kind): Last 30 days asks
+the disk only for today after the first time.
 
 ![AI, Activity](../tests/ui/ai_activity.png)
 

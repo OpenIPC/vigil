@@ -498,6 +498,23 @@
   // The chosen cameras searched at once, the newest FOUND_MAX kept: the
   // API takes one camera a request, the screen a set. `res`: {total, list}
   // or {total: -1, err}.
+  // A question being answered: a turning mark, "Loading..." (how far,
+  // when it is known) and Cancel, as the screen's (ui_ai.c, wait_*). A
+  // later start, Cancel, or the page left makes an answer stale.
+  function waitRow() {
+    const lbl = h('span', 'Loading...'), cancel = h('button', { type: 'button' }, icon('x'), ' Cancel');
+    const el = h('div.acts.ai-wait', { style: { display: 'none' } }, h('i.ai-mark'), lbl, cancel);
+    let gen = 0, onStop = null;
+    cancel.onclick = () => { ++gen; el.style.display = 'none'; if (onStop) onStop(); };
+    return {
+      el,
+      start(stopped) { onStop = stopped; el.style.display = ''; lbl.textContent = 'Loading...'; return ++gen; },
+      live(my) { return my === gen && el.isConnected; },
+      pct(p) { lbl.textContent = 'Loading... ' + p + ' %'; },
+      done(my) { if (my === gen) el.style.display = 'none'; },
+    };
+  }
+
   async function searchCams(cams, path, field) {
     const rs = await Promise.all((cams.size ? [...cams].sort((a, b) => a - b) : [0]).map((c) => VG.api('GET', path + (c ? '&camera=' + c : ''))));
     const bad = rs.find((r) => !r.ok);
@@ -535,9 +552,9 @@
     };
     const cams = chipRow(camItems(chans), Q.cams, areaSync);
     const go = h('button.primary', { type: 'button' }, icon('search'), ' Search');
-    const count = h('span'), out = h('div');
+    const count = h('span'), out = h('div'), wait = waitRow();
     pane.append(F.kv([['Cameras', cams.el], ['Kinds', kinds.el], ['When', h('span.acts', rng, daysLbl, h('span', 'Area'), areaBtn, areaLbl, areaClr, go)]]),
-      h('div.acts', count), out);
+      h('div.acts', count), wait.el, out);
     const q3 = (v) => Math.round(v * 1000) / 1000;
     function show() {
       out.textContent = '';
@@ -559,7 +576,13 @@
       Q.range = rng.value;
       const [from, to] = range(Q.range), one = oneCam(Q.cams);
       const ar = Q.area && one === Q.areaCh ? '&area=' + Q.area.map(q3).join(',') : '';
-      Q.res = await searchCams(Q.cams, '/ai/events?from=' + from + '&to=' + to + (Q.types.size ? '&type=' + [...Q.types].join(',') : '') + ar + '&limit=' + FOUND_MAX, 'events');
+      out.textContent = '';
+      count.textContent = '';
+      const my = wait.start(() => { count.textContent = 'Stopped. Search to look again.'; });
+      const res = await searchCams(Q.cams, '/ai/events?from=' + from + '&to=' + to + (Q.types.size ? '&type=' + [...Q.types].join(',') : '') + ar + '&limit=' + FOUND_MAX, 'events');
+      if (!wait.live(my)) return;
+      wait.done(my);
+      Q.res = res;
       show();
     };
     show();
@@ -576,9 +599,9 @@
     const rng = h('select', RANGES.map(([v, t]) => h('option', { value: v }, t)));
     rng.value = P.range;
     const go = h('button.primary', { type: 'button' }, icon('search'), ' Search');
-    const count = h('span'), out = h('div');
+    const count = h('span'), out = h('div'), wait = waitRow();
     pane.append(F.kv([['Plate', h('span.acts', q, h('span.muted', 'any part; Latin or Cyrillic letters; ? any one character'))], ['Cameras', cams.el],
-      ['When', h('span.acts', rng, go)]]), h('div.acts', count), out);
+      ['When', h('span.acts', rng, go)]]), h('div.acts', count), wait.el, out);
     function show() {
       out.textContent = '';
       const r = P.res;
@@ -600,7 +623,13 @@
       P.range = rng.value;
       P.text = q.value.trim();
       const [from, to] = range(P.range);
-      P.res = await searchCams(P.cams, '/ai/plates?from=' + from + '&to=' + to + (P.text ? '&plate=' + encodeURIComponent(P.text) : '') + '&limit=' + FOUND_MAX, 'plates');
+      out.textContent = '';
+      count.textContent = '';
+      const my = wait.start(() => { count.textContent = 'Stopped. Search to look again.'; });
+      const res = await searchCams(P.cams, '/ai/plates?from=' + from + '&to=' + to + (P.text ? '&plate=' + encodeURIComponent(P.text) : '') + '&limit=' + FOUND_MAX, 'plates');
+      if (!wait.live(my)) return;
+      wait.done(my);
+      P.res = res;
       show();
     };
     go.onclick = run;
@@ -649,12 +678,12 @@
     const day = h('select', [['today', 'Today'], ['yesterday', 'Yesterday'], ['custom', 'Chosen day']].map(([v, t]) => h('option', { value: v }, t)));
     const dPick = h('input', { type: 'date', value: ymd(new Date()) });
     const gap = h('select', [['60', '1 minute'], ['300', '5 minutes'], ['900', '15 minutes'], ['0', 'Every event']].map(([v, t]) => h('option', { value: v }, t)));
-    const count = h('span'), pageLbl = h('span'), grid = h('div.ai-sum');
+    const count = h('span'), pageLbl = h('span'), grid = h('div.ai-sum'), wait = waitRow();
     const prev = h('button', { type: 'button' }, '‹'), next = h('button', { type: 'button' }, '›');
     const pager = h('span.acts', prev, pageLbl, next);
     pane.append(F.kv([['Camera', cam], ['Day', h('span.acts', day, dPick)], ['Repeats within', gap]]),
-      h('div.acts', count, h('span.muted', 'A tile plays from a few seconds before it.'), h('span', { style: { flex: '1' } }), pager), grid);
-    let page = 0, total = 0, gen = 0;
+      h('div.acts', count, h('span.muted', 'A tile plays from a few seconds before it.'), h('span', { style: { flex: '1' } }), pager), wait.el, grid);
+    let page = 0, total = 0;
     const span = () => {
       const mid = new Date(); mid.setHours(0, 0, 0, 0);
       let a = mid;
@@ -667,9 +696,13 @@
       dPick.style.display = day.value === 'custom' ? '' : 'none';
       const sp = span();
       if (!sp) return;
-      const my = ++gen;
+      count.textContent = '';
+      pager.style.display = 'none';
+      grid.textContent = '';
+      const my = wait.start(() => { count.textContent = 'Stopped.'; });
       const r = await VG.api('GET', '/ai/summary?camera=' + cam.value + '&from=' + sp[0] + '&to=' + sp[1] + '&gap=' + gap.value + '&offset=' + page * SUM_PAGE + '&limit=' + SUM_PAGE);
-      if (my !== gen) return;
+      if (!wait.live(my)) return;
+      wait.done(my);
       grid.textContent = '';
       if (!r.ok) { count.textContent = r.status === 503 ? 'The events cannot be read here.' : VG.why(r); pager.style.display = 'none'; return; }
       total = r.data.total || 0;
@@ -708,11 +741,11 @@
         'detection keeps (Events > Recorder events, Face) is kept with its likeness, and a face picked here lists the faces like it, newest first.'));
       return null;
     }
-    const head = h('span'), grid = h('div.ai-sum');
+    const head = h('span'), grid = h('div.ai-sum'), wait = waitRow();
     const back = h('button', { type: 'button' }, '‹ Another face');
     const file = h('input', { type: 'file', accept: 'image/jpeg', style: { display: 'none' } });
     const up = h('button', { type: 'button', on: { click: () => file.click() } }, icon('download'), ' A picture of the face');
-    pane.append(h('div.acts', back, head, h('span', { style: { flex: '1' } }), up, file), grid);
+    pane.append(h('div.acts', back, head, h('span', { style: { flex: '1' } }), up, file), wait.el, grid);
     const now = () => Math.floor(Date.now() / 1000);
     const tile = (src, line, fn) => h('button.ai-sum-tile', { type: 'button', on: { click: fn } },
       src ? h('img.ai-sum-img', { src, alt: '', loading: 'lazy' }) : h('span.ai-sum-pic', h('span.ai-sum-ic', icon('face'))), h('span.ai-sum-cap', line));
@@ -720,8 +753,12 @@
     async function pick() {
       back.style.display = 'none';
       grid.textContent = '';
-      head.textContent = 'Pick a face (the last 7 days\' faces):';
+      head.textContent = '';
+      const my = wait.start(() => { head.textContent = 'Stopped.'; });
       const r = await VG.api('GET', '/ai/events?type=face&from=' + (now() - 7 * 86400) + '&to=' + (now() + 1) + '&limit=210');
+      if (!wait.live(my)) return;
+      wait.done(my);
+      head.textContent = 'Pick a face (the last 7 days\' faces):';
       const faces = r.ok ? (r.data.events || []).filter((e) => e.image && (e.pictures || []).includes('target')).slice(0, 32) : [];
       if (!faces.length) { grid.appendChild(h('p.muted', 'No face kept in that time.')); return; }
       for (const e of faces) grid.appendChild(tile(pic(e.image), 'CAM' + e.camera + ' ' + when(e.time), () => like({ image: e.image })));
@@ -729,7 +766,8 @@
     async function like(body) {
       back.style.display = '';
       grid.textContent = '';
-      head.textContent = 'Searching...';
+      head.textContent = '';
+      const my = wait.start(() => { head.textContent = 'Stopped.'; });
       const q = '/ai/faces/search?from=' + (now() - 30 * 86400) + '&to=' + (now() + 1) + '&limit=32';
       let r;
       if (body instanceof Blob) {
@@ -738,6 +776,8 @@
         try { data = x ? await x.json() : null; } catch (e) { /* none */ }
         r = { status: x ? x.status : 0, ok: !!(x && x.ok), data };
       } else r = await VG.api('POST', q, body);
+      if (!wait.live(my)) return;
+      wait.done(my);
       const d = r.ok ? r.data : null;
       if (!d) {
         head.textContent = r.status === 503 ? 'No recording disk: no faces kept.' : r.status === 404 && /likeness/.test(VG.why(r))
@@ -824,11 +864,11 @@
     const kind = h('select', HKINDS.map(([v, t]) => h('option', { value: v }, t)));
     kind.value = 'all';
     const cv = h('canvas.ai-cv.ai-heat', { width: 640, height: 360 });
-    const most = h('span'), note = h('p');
+    const most = h('span'), note = h('p'), wait = waitRow();
     const ramp = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => 'rgb(' + heatPal(t).join(',') + ')').join(', ') + ')' } });
     const legend = h('div', { style: { width: '240px' } }, h('h4', 'Legend'), h('div.ai-legend', h('span', 'Least'), ramp, most),
       h('p.muted', 'Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. A person or vehicle standing still counts only its first 10 s there.'), note);
-    pane.append(F.kv([['Camera', cam], ['Period', h('span.acts', per, custom)], ['Kind', kind]]),
+    pane.append(F.kv([['Camera', cam], ['Period', h('span.acts', per, custom)], ['Kind', kind]]), wait.el,
       h('div.acts', { style: { alignItems: 'flex-start', flexWrap: 'wrap' } }, cv, legend));
     let d = null, img = null, gen = 0;
     // ui_ai.c heat_period: Custom is whole days, the first to the last
@@ -846,8 +886,11 @@
       const sp = span();
       if (!sp) return;
       const my = ++gen, ch = Number(cam.value);
+      note.textContent = '';
+      const w = wait.start(() => { note.textContent = 'Stopped.'; });
       const r = await VG.api('GET', '/ai/heatmap?camera=' + ch + '&from=' + sp[0] + '&to=' + sp[1] + '&kind=' + kind.value);
-      if (my !== gen) return;
+      if (my !== gen || !wait.live(w)) return;
+      wait.done(w);
       d = r.ok ? r.data : null;
       most.textContent = d && d.kept !== false ? 'Most: ' + (d.max || 0) + ' s' : '';
       note.textContent = !d ? 'The activity cannot be read here.' : d.kept === false ? 'The heatmap is kept with the recordings: it needs a recording disk, and there is none now.'
@@ -907,8 +950,38 @@
       }
     };
     drawPick();
-    const out = h('div');
-    pane.append(h('div.acts', rng, h('span', 'Camera'), pick, h('button', { type: 'button', on: { click: () => draw() } }, icon('search'), ' Refresh')), out);
+    const out = h('div'), wait = waitRow();
+    pane.append(h('div.acts', rng, h('span', 'Camera'), pick, h('button', { type: 'button', on: { click: () => draw() } }, icon('search'), ' Refresh')), wait.el, out);
+    const addKinds = (a, b) => { for (const [k, v] of Object.entries(b || {})) a[k] = (a[k] || 0) + v; return a; };
+    function merge(a, d) {
+      for (const k of ['events', 'people', 'vehicles', 'plates']) a[k] = (a[k] || 0) + (d[k] || 0);
+      a.totals = addKinds(a.totals || {}, d.totals);
+      a.buckets = (a.buckets || []).concat(d.buckets || []);
+      a.to = d.to;
+      a.hours = Array.from({ length: 24 }, (_, i) => addKinds(Object.assign({}, (a.hours || [])[i]), (d.hours || [])[i]));
+      const cams = new Map((a.cameras || []).map((c) => [c.camera, c]));
+      for (const c of d.cameras || []) {
+        const o = cams.get(c.camera);
+        if (o) addKinds(o.counts, c.counts); else cams.set(c.camera, { camera: c.camera, counts: Object.assign({}, c.counts) });
+      }
+      a.cameras = [...cams.values()].sort((x, y) => x.camera - y.camera);
+      return a;
+    }
+    // Days a day at a time: how far it is, and Cancel between them, as
+    // the screen's count goes (a past day is counted once and kept).
+    async function counts(t, from, to, b, days, my) {
+      const ask = (a, z) => VG.api('GET', '/ai/stats?from=' + a + '&to=' + z + '&bucket=' + b + (statCam ? '&camera=' + statCam : ''));
+      if (!days) return ask(from, to);
+      let acc = null;
+      for (let i = 0; i < days; ++i) {
+        const r = await ask(ymdTime(t, i - days + 1), ymdTime(t, i - days + 2));
+        if (!wait.live(my)) return null;
+        if (!r.ok) return r;
+        acc = acc ? merge(acc, r.data) : r.data;
+        wait.pct(Math.round((i + 1) * 100 / days));
+      }
+      return { ok: true, data: acc };
+    }
     const sum = (counts, types) => types.reduce((n, t) => n + ((counts || {})[t] || 0), 0);
     const bars = (cols, cls, top, labels) => [h('span.muted', String(top)), h('div.ai-chart' + cls, cols), h('div.ai-hlab', labels.map((t) => h('span', t)))];
     async function draw() {
@@ -916,8 +989,11 @@
       const t = ymdOf(new Date()), now = Math.floor(Date.now() / 1000);
       const [from, to, b] = { today: [ymdTime(t), ymdTime(t, 1), 'hour'], day: [now - 23 * 3600, now + 1, 'hour'], week: [ymdTime(t, -6), ymdTime(t, 1), 'day'],
         month: [ymdTime(t, -29), ymdTime(t, 1), 'day'] }[statRange];
-      const r = await VG.api('GET', '/ai/stats?from=' + from + '&to=' + to + '&bucket=' + b + (statCam ? '&camera=' + statCam : ''));
       out.textContent = '';
+      const my = wait.start(() => { out.textContent = ''; out.appendChild(h('p.muted', 'Stopped. Refresh to count again.')); });
+      const r = await counts(t, from, to, b, { week: 7, month: 30 }[statRange] || 0, my);
+      if (!r || !wait.live(my)) return;
+      wait.done(my);
       if (!r.ok) { out.appendChild(h('p.muted', 'The events cannot be counted here.')); return; }
       const d = r.data, bk = d.buckets || [];
       const tile = (label, v, c) => h('div.panel', { style: { width: '200px', padding: '8px' } }, h('div', { style: { fontSize: '28px', color: 'var(' + c + ')' } }, String(v || 0)),
