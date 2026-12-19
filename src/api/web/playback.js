@@ -604,6 +604,7 @@
 
     // ---- the tiles ----
     let tiles = [];
+    let solo = null;                          // a tile opened alone: { sel, curI } before it
     const curT = () => tiles[curI] || tiles[0];
     const curCam = () => (curT() ? curT().cam : (sel[0] || {}).cam);
     // Auto, when more than one camera plays: the recorder's choice at each
@@ -636,6 +637,9 @@
       sel.forEach((s, i) => {
         const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { dataset: { cam: String(s.cam) } });
         holder.addEventListener('click', () => chooseTile(i));
+        // as the screen's: a double-click plays that camera's main stream
+        // alone from the same moment; again, or Esc, the cameras before
+        holder.addEventListener('dblclick', (e) => { e.preventDefault(); if (solo) soloLeave(); else soloEnter(i); });
         viewEl.appendChild(holder);
         const t = Tile(s.cam, holder, { speed: () => SPEEDS[speedI], stream: () => streamOf(s), paused: () => pagePaused,
           mode: (m) => { if (i === curI) showMode(m); }, say: () => {} });
@@ -645,9 +649,41 @@
       soundSync();
       chBtns.forEach((b, k) => { const on = sel.some((s) => s.cam === list[k].camera); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
       stream.value = (sel[curI] || {}).pref || 'auto';
-      VG.store('pb-cams', sel);
-      VG.store('pb-cam', curCam());
+      if (!solo) {                            // the cameras chosen, not one opened alone
+        VG.store('pb-cams', sel);
+        VG.store('pb-cam', curCam());
+      }
     }
+    // A tile double-clicked: its camera's main stream alone, at the same
+    // moment; the cameras before kept to come back to (solo).
+    function soloAt() { const m = master(); return m ? m.recNow() : null; }
+    function soloEnter(i) {
+      if (solo || sel.length < 2 || !sel[i]) return;
+      const at = soloAt();
+      solo = { sel: sel.slice(), curI: i };
+      sel = [{ cam: sel[i].cam, pref: 'main' }];
+      curI = 0;
+      clipDrop();
+      buildTiles();
+      loadDays();
+      const g = cmd;
+      loadDay().then((ok) => { if (ok && at != null && g === cmd && !closed) playAll(at, false); });
+      VG.toast('CAM' + sel[0].cam + "'s main stream alone: double-click or Esc for the " + solo.sel.length + ' cameras');
+    }
+    function soloLeave() {
+      if (!solo) return;
+      const at = soloAt();
+      sel = solo.sel;
+      curI = solo.curI;
+      solo = null;
+      clipDrop();
+      buildTiles();
+      loadDays();
+      const g = cmd;
+      loadDay().then((ok) => { if (ok && at != null && g === cmd && !closed) playAll(at, false); });
+    }
+    const soloKey = (e) => { if (e.key === 'Escape' && solo && !e.defaultPrevented) { e.preventDefault(); soloLeave(); } };
+    document.addEventListener('keydown', soloKey);
     function chooseTile(i) {
       if (i === curI || i >= tiles.length) return;
       curI = i;
@@ -660,6 +696,7 @@
       drawBar();
     }
     function toggleCam(cam) {
+      solo = null;                            // cameras chosen again: no way back to before
       const at = master() ? master().recNow() : null, i = sel.findIndex((s) => s.cam === cam);
       if (i >= 0) {
         if (sel.length === 1) return;         // one camera is always played
@@ -1006,7 +1043,7 @@
     loadDays();
     const g0 = cmd;
     loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
-    return () => { closed = true; clearInterval(tick); if (ro) ro.disconnect(); for (const t of tiles) t.destroy(); };
+    return () => { closed = true; document.removeEventListener('keydown', soloKey); clearInterval(tick); if (ro) ro.disconnect(); for (const t of tiles) t.destroy(); };
   }
 
   VG.page({ id: 'playback', title: 'Playback', icon: 'play', order: 20, perm: 'playback', probe: '/record/status', render });

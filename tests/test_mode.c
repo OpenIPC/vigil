@@ -127,6 +127,25 @@ static void test_reduced_classes(void)
     CHECK(chmode_analog_fps(&k_lme, &r) == 25 && !strcmp(label, "8x1080N"), "8x1080N at full rate: %s", label);
     r = (chmode_row_t){ 4, HAL_FMT_1080P, 0, HAL_FMT_NONE };
     CHECK(chmode_check(&k_lme, &r, 0, 36, why, sizeof why) < 0, "never fewer inputs for a larger class: %s", why);
+    /* the NT98321's measured hybrid limits: 20 decoder sessions, the
+     * scaler's ~450 Mpx/s with the analog live views beside the IP tiles;
+     * analog-only rows never refused by them, every class still offered */
+    hal_mode_budget_t hy = k_lme;
+    hy.hy_slots = 20;
+    hy.hy_scl_px_s = 450000000ull;
+    r = (chmode_row_t){ 8, HAL_FMT_1080P, 16, HAL_FMT_NONE };
+    CHECK(chmode_check(&hy, &r, 0, 36, why, sizeof why) == 0, "8x1080P + 16 IP fits the scaler: %s", why);
+    hy.hy_slots = 8;
+    CHECK(chmode_check(&hy, &r, 0, 36, why, sizeof why) < 0 && strstr(why, "takes 8"), "16 IP on 8 sessions: %s", why);
+    hy.hy_slots = 20;
+    r = (chmode_row_t){ 8, HAL_FMT_5MN, 16, HAL_FMT_NONE };
+    int five = chmode_check(&hy, &r, 0, 36, why, sizeof why);
+    r.ip = 0;
+    CHECK(chmode_check(&hy, &r, 0, 36, why, sizeof why) == 0, "8x5M-N alone is never refused by the scaler: %s", why);
+    r = (chmode_row_t){ 8, HAL_FMT_1080P, 0, HAL_FMT_NONE };
+    CHECK(chmode_check(&hy, &r, 0, 36, why, sizeof why) == 0 && five <= 0, "8x1080P alone: %s", why);
+    r = (chmode_row_t){ 0, HAL_FMT_NONE, 32, HAL_FMT_NONE };
+    CHECK(chmode_check(&hy, &r, 0, 36, why, sizeof why) == 0, "32 IP alone kept (a mode in force): %s", why);
     /* with an encoder counted, the lower of the two */
     hal_mode_budget_t enc = k_lme;
     enc.enc_px_s = 8ull * 1296 * 1944 * 10 * 5 / 4;
@@ -882,6 +901,78 @@ static const hal_mem_budget_t k_nt = {
     .det_us = 15300, .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000, .analytics = 1,
 };
 
+
+/* The measured rates (hal_novatek.c's figures, docs/platforms/novatek.md,
+ * "Decoder throughput"): an NT98332 kept up with 32 D1 tiles at 25 fps
+ * and not 36 (every tile scaled at the 30 Hz tick), its engine 62 % busy
+ * then; an NT98321's driver takes 20 decoder sessions. */
+static void test_nvr_rates(void)
+{
+    hal_mem_budget_t b = k_nt;
+    b.dec_pic_us = 100, b.dec_mpx_us = 1800, b.dec_busy_pct = 90, b.dec_slots = 64, b.rate_shown_only = 1;
+    b.tile_hz = HAL_TICK_HZ, b.pipe_jobs_s = 1900;
+    nvr_row_t r;
+    nvr_row(&b, NULL, 32, NVR_RES_4MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.jobs_s >= 1760 && r.busy_pct >= 55 && r.busy_pct <= 90 && strstr(r.rate_note, "scaler jobs"),
+          "32 D1 tiles fit, near the pipeline's limit: said (%u jobs, %u %%: %s)", r.jobs_s, r.busy_pct, r.rate_note);
+    CHECK(r.analysed < 32, "the channels analysed take the engine's and pipeline's room too (%d)", r.analysed);
+    nvr_row(&b, NULL, 36, NVR_RES_4MP, HAL_DISP_LIVE, &r);
+    CHECK(!r.fits && strstr(r.why, "scaler jobs") && strstr(r.why, "1900"), "36 do not: %s", r.why);
+    nvr_row(&b, NULL, 36, NVR_RES_4MP, HAL_DISP_MENUS, &r);
+    CHECK(r.fits && r.jobs_s == (unsigned)r.analysed * HAL_CAM_FPS && r.analysed == 36,
+          "menus only: nothing decoded for the screen, every channel analysed (%d, %u)", r.analysed, r.jobs_s);
+    /* one 12MP camera full screen: 25 x (0.1 + 1.8 x 12) ms = 54 % (no
+     * analytics counted beside it) */
+    hal_mem_budget_t plain = b;
+    plain.analytics = 0;
+    nvr_row(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.busy_pct >= 50 && r.busy_pct <= 58, "a 12MP main stream full screen: %u %% of the engine",
+          r.busy_pct);
+    /* the NT98321's 20 sessions */
+    hal_mem_budget_t n68 = b;
+    n68.dec_slots = 20, n68.pipe_jobs_s = 0, n68.dec_pic_us = 30, n68.dec_mpx_us = 2170, n68.scl_mpx_s = 450;
+    n68.warn_pct = 70;
+    nvr_row(&n68, NULL, 32, NVR_RES_2MP, HAL_DISP_LIVE, &r);
+    CHECK(!r.fits && strstr(r.why, "decoder driver takes 20"), "32 on 20 sessions: %s", r.why);
+    nvr_row(&n68, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.analysed <= 4 && r.scl_mpx >= 190 && r.scl_mpx <= 200,
+          "16 on 20 sessions: 4 left for detection at most (%d), the scaler %u Mpx/s", r.analysed, r.scl_mpx);
+    /* a playback (nvr_row_play): the NT98332's reference, 16 x 1080p25 ~830
+     * Mpx/s (not real time), 4 x 4MP25 ~400 (fits), 16 D1 subs ~160 */
+    nvr_row_play(&plain, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, 16, 0, &r);
+    CHECK(r.fits && strstr(r.play_note, "16 x main 2MP playback needs about 829 Mpx/s") && strstr(r.play_note, "sub-stream"),
+          "16 x 1080p: keyframes, said: %s", r.play_note);
+    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 4, 0, &r);
+    CHECK(r.fits && !r.play_note[0], "4 x 4MP plays every picture (%s)", r.play_note);
+    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 16, 1, &r);
+    CHECK(r.fits && !r.play_note[0] && r.play_kb && r.play_kb < r.main_kb, "16 sub-streams: easily, less memory than two mains");
+    nvr_row_play(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, 16, 0, &r);
+    unsigned with = nvr_dec_kb(&r);
+    nvr_row(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, &r);
+    CHECK(with > nvr_dec_kb(&r), "16 x 12MP playback takes more memory than the live view (%u > %u)", with, nvr_dec_kb(&r));
+    hal_mem_budget_t ses = plain;
+    ses.dec_slots = 8;
+    nvr_row_play(&ses, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, 16, 1, &r);
+    CHECK(!r.fits && strstr(r.why, "playback of 16") && strstr(r.why, "takes 8"), "16 on 8 sessions: %s", r.why);
+    char key[12];
+    int pn, ps;
+    nvr_play_key(16, 1, key, sizeof key);
+    CHECK(!strcmp(key, "16sub") && nvr_play_parse(key, &pn, &ps) == 0 && pn == 16 && ps == 1 &&
+              nvr_play_parse("4x", &pn, &ps) < 0 && nvr_play_parse("", &pn, &ps) == 0 && pn == 0,
+          "playback keys");
+    /* rates never make more channels cost less */
+    for (int c = 1; c < NVR_RES_N; ++c) {
+        static const int cnt[] = { 4, 9, 16, 32 };
+        for (size_t i = 1; i < sizeof cnt / sizeof cnt[0]; ++i) {
+            nvr_row_t a, z;
+            nvr_row(&plain, NULL, cnt[i - 1], (nvr_res_t)c, HAL_DISP_LIVE, &a);
+            nvr_row(&plain, NULL, cnt[i], (nvr_res_t)c, HAL_DISP_LIVE, &z);
+            CHECK(z.jobs_s > a.jobs_s && z.busy_pct >= a.busy_pct, "rates grow with the channels (%d: %u, %d: %u)",
+                  cnt[i - 1], a.jobs_s, cnt[i], z.jobs_s);
+        }
+    }
+}
+
 static void test_nvr_budget(const char *dir)
 {
     /* the classes and the display's choices */
@@ -1143,6 +1234,7 @@ int main(int argc, char **argv)
     test_store(dir);
     test_nvr_budget(dir);
     test_nvr_sigmastar();
+    test_nvr_rates();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
