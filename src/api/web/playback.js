@@ -682,7 +682,12 @@
       const g = cmd;
       loadDay().then((ok) => { if (ok && at != null && g === cmd && !closed) playAll(at, false); });
     }
-    const soloKey = (e) => { if (e.key === 'Escape' && solo && !e.defaultPrevented) { e.preventDefault(); soloLeave(); } };
+    const soloKey = (e) => {
+      // not Esc meant for a field or a dialog
+      if (e.key !== 'Escape' || !solo || e.defaultPrevented || (e.target.closest && e.target.closest('input,select,textarea,dialog,.modal'))) return;
+      e.preventDefault();
+      soloLeave();
+    };
     document.addEventListener('keydown', soloKey);
     function chooseTile(i) {
       if (i === curI || i >= tiles.length) return;
@@ -696,10 +701,10 @@
       drawBar();
     }
     function toggleCam(cam) {
-      solo = null;                            // cameras chosen again: no way back to before
       const at = master() ? master().recNow() : null, i = sel.findIndex((s) => s.cam === cam);
       if (i >= 0) {
         if (sel.length === 1) return;         // one camera is always played
+        solo = null;                          // cameras chosen again: no way back to before
         // the chosen camera stays chosen; when it is the one taken out, its neighbour
         const keep = (sel[curI] || {}).cam;
         sel.splice(i, 1);
@@ -708,7 +713,7 @@
       } else if (sel.length >= MAX_TILES) {
         VG.toast('At most ' + MAX_TILES + ' cameras at once (the decoders)', 'bad');
         return;
-      } else sel.push({ cam, pref: 'auto' });
+      } else { solo = null; sel.push({ cam, pref: 'auto' }); }
       clipDrop();
       buildTiles();
       loadDays();

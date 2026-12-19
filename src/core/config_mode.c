@@ -23,7 +23,12 @@ int config_mode_row(const vigil_config_t *c, const hal_mode_budget_t *b, unsigne
     if (c->mode.ip >= 0) {
         chmode_row_t r = { c->mode.analog, chmode_fmt_parse(c->mode.analog_format), c->mode.ip,
                            chmode_fmt_parse(c->mode.ip_format) };
-        if (chmode_check(b, &r, mem_mb, CHANNEL_MAX, why, cap) == 0) {
+        /* a saved mode keeps running past the measured hybrid limits
+         * (they decide what is offered and applied, not what was) */
+        hal_mode_budget_t kept = *b;
+        kept.hy_slots = 0;
+        kept.hy_scl_px_s = 0;
+        if (chmode_check(&kept, &r, mem_mb, CHANNEL_MAX, why, cap) == 0) {
             *row = r;
             return 1;
         }
