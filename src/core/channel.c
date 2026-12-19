@@ -1498,6 +1498,10 @@ static void sess_reap(channel_t *c, int id)
 /* The session whose picture tile i wants: the sub-stream in a tile of a
  * quarter of the screen or less, if the camera has one; the main stream
  * in a larger one; none off screen where decoders are scarce. */
+static int g_no_tiles;
+
+void channels_set_no_tiles(int on) { g_no_tiles = on != 0; }
+
 void channels_set_dec_cap(unsigned w, unsigned h)
 {
     g_cap_w = w;
@@ -1821,7 +1825,7 @@ int channels_apply(const channels_config_t *cfg)
 
 int channels_start(const channels_config_t *cfg, const vg_rect_t *tiles)
 {
-    g_can_decode = hal_caps()->decoder;
+    g_can_decode = hal_caps()->decoder && !g_no_tiles;
     g_shown_only = hal_caps()->dec_shown_only && hal_caps()->display;
     g_running = 0;
     g_have_tiles = tiles != NULL;
