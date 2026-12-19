@@ -68,6 +68,33 @@ void act_bits_add(uint16_t n[ACT_CELLS], const uint8_t bits[ACT_BYTES])
     }
 }
 
+int act_track_count(act_track_t tr[ACT_TRACKS], const det_box_t *b, uint32_t t)
+{
+    int best = -1, slot = -1;
+    float best_iou = ACT_SAME_IOU;
+    for (int i = 0; i < ACT_TRACKS; ++i) {
+        /* signed: boxes of a camera may come a second out of order */
+        if (tr[i].seen && (int64_t)t - tr[i].seen > ACT_GONE_S) tr[i].seen = 0;
+        if (!tr[i].seen) {
+            if (slot < 0 || tr[slot].seen) slot = i;
+            continue;
+        }
+        if (slot < 0 || (tr[slot].seen && tr[i].seen < tr[slot].seen)) slot = i;
+        float o = det_box_iou(&tr[i].at, b);
+        if (o >= best_iou) {
+            best_iou = o;
+            best = i;
+        }
+    }
+    if (best < 0) {
+        /* somewhere new: it came here now (a free slot, else the least recently seen) */
+        tr[slot] = (act_track_t){ .at = *b, .since = t, .seen = t };
+        return 1;
+    }
+    if (t > tr[best].seen) tr[best].seen = t;
+    return (int64_t)t - tr[best].since < ACT_STILL_S;
+}
+
 /* ---- records ------------------------------------------------------------------------------ */
 
 size_t act_rec_encode(int cam, int kind, uint32_t hour, const uint16_t n[ACT_CELLS], uint8_t *o)
@@ -240,6 +267,7 @@ typedef struct {
     unsigned pend, used;                /* kinds with cells gathered, with counts */
     uint8_t  bits[ACT_KINDS][ACT_BYTES];
     uint16_t n[ACT_KINDS][ACT_CELLS];
+    act_track_t still[ACT_KINDS - 1][ACT_TRACKS];   /* people, vehicles standing (not motion) */
 } cam_t;
 
 static struct {
@@ -308,7 +336,7 @@ void activity_box(int ch, int kind, const det_box_t *b, time_t t)
     if (kind < 0 || kind >= ACT_KINDS || !b || t <= 0) return;
     pthread_mutex_lock(&G.mu);
     cam_t *c = G.disk ? cam_at(ch, (uint32_t)t) : NULL;
-    if (c) {
+    if (c && (kind == DET_GRID_MOTION || act_track_count(c->still[kind - 1], b, (uint32_t)t))) {
         act_box_bits(c->bits[kind], b);
         c->sec = (uint32_t)t;
         c->pend |= 1u << kind;

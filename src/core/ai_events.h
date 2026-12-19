@@ -148,7 +148,27 @@ typedef struct {
  * AI_BUCKETS_MAX (the range is cut). 0, or -1 (bad arguments). */
 int ai_stats_init(ai_stats_t *st, time_t from, time_t to, int bucket_s);
 void ai_stats_add(ai_stats_t *st, const ai_event_t *e);
-/* The events of `q` (its range taken from st) counted into `st`. */
+
+/* How a long count goes, day by day: fn(user, done, total) after each
+ * day; a nonzero return stops it. */
+typedef struct {
+    int (*fn)(void *user, int done, int total);
+    void *user;
+} ai_prog_t;
+
+/* The events of `q` (its range taken from st) counted into `st`, a
+ * local day at a time. A day that ended (AI_DAY_SETTLED_S ago) is counted
+ * once, every camera and kind, and kept (AI_DAYS_KEPT of them, the least
+ * recently used make room): it never changes, and reading a busy day's
+ * event log again cost seconds on a slow disk. `prog` may be NULL. 0, -1
+ * (cannot), -2 (stopped by prog). */
+#define AI_DAYS_KEPT     40
+#define AI_DAY_SETTLED_S 300
 int ai_stats_collect(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st);
+int ai_stats_collect_p(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st, const ai_prog_t *prog);
+/* Forget the days kept (tests; a store swapped is noticed alone). How
+ * many days are kept now, for ai_stats_kept. */
+void ai_stats_forget(void);
+int  ai_stats_kept(void);
 
 #endif /* AI_EVENTS_H */

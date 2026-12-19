@@ -24,10 +24,14 @@
 #include "sys.h"
 #include "sys_fwup.h"
 #include "sys_scan.h"
+#include "rec_place.h"
+#include "rec_store.h"
 #include "vg_thread.h"
+#include <sys/statvfs.h>
 
 #define FW_UPLOAD    FW_DIR "/upload.tgz"
 #define FW_DOWNLOAD  FW_DIR "/download.tgz"
+#define FW_DISK_DIR  "vigil-fwup"           /* beside the recordings: a download kept out of RAM */
 #define FW_MANIFEST  FW_DIR "/manifest.flat"
 #define FW_CHECKED   FW_DIR "/manifest.check"
 #define FW_CURL_LOG  FW_DIR "/curl.log"
@@ -36,11 +40,6 @@
 #define FW_STATE     FW_DIR "/state"
 #define FW_MARKER    "/etc/vigil.upgrade"
 #define SYSUPGRADE   "/usr/sbin/sysupgrade"
-/* What sysupgrade needs in RAM besides the archive and its unpacked
- * image: its RAM root (about 1.5 MB, a tmpfs capped at 8 MB) and the
- * 2 MB it keeps free for what still runs from the old root. vigild's own
- * memory is not counted: sysupgrade stops it first. */
-#define RAM_ROOM     (8ull << 20)
 #define QUIET_WAIT_MS 5000
 #define HANDOVER_MS  700
 
@@ -54,6 +53,10 @@ static pid_t            g_child, g_chk_child;   /* the curls being watched */
 static int              g_threads;          /* fw and check threads alive */
 static int              g_quiet, g_quiet_ack, g_quiet_hooked;
 static int              g_handed;           /* sysupgrade started */
+/* An online download's archive: FW_DOWNLOAD (under the root), or a file
+ * on the recording disk (absolute, as the store's own paths). */
+static char             g_dl[512];
+static int              g_dl_disk;
 static int              g_held;             /* recording held off record.path */
 /* Who confirmed the upgrade (the operation log's actor on that thread):
  * the flash and its outcome happen on the job's thread, logged as theirs. */
@@ -171,6 +174,7 @@ static void cleanup(void)
     rm(FW_DOWNLOAD);
     rm(FW_MANIFEST);
     rm(FW_CURL_LOG);
+    if (g_dl_disk && g_dl[0]) unlink(g_dl);
 }
 
 static void oplog_outcome(const char *outcome);
@@ -292,7 +296,11 @@ static void curl_error(int rc, const char *log, char *err, size_t cap)
         said[strcspn(said, "\n")] = 0;
         sys_trim(said);
     }
-    const char *w = rc == 6 ? "cannot resolve the server's name (DNS)"
+    /* a static address without a DNS server leaves no resolv.conf at all */
+    char rc_buf[512];
+    int no_dns = rc == 6 && (sys_read("/etc/resolv.conf", rc_buf, sizeof rc_buf) <= 0 || !strstr(rc_buf, "nameserver"));
+    const char *w = no_dns ? "cannot resolve the server's name: no DNS server is set (Network, DNS)"
+                  : rc == 6 ? "cannot resolve the server's name (DNS)"
                   : rc == 7 ? "cannot connect to the server"
                   : rc == 28 ? "the server did not answer in time"
                   : rc == 22 ? "the server answered with an error"
@@ -319,6 +327,23 @@ static int local_index(void)
 static const char *protos(void) { return local_index() ? "=https,file" : "=https"; }
 
 /* The manifest into `dest`, read for this build. 0, or -1 with `err`. */
+/* The recording disk's directory for a download (made), absolute: 0 with
+ * `out` and its free bytes, or -1 (no recording disk). */
+static int disk_dir(char *out, size_t cap, long long *free_b)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    char main_dir[192];
+    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
+    int rc = rp[0] ? rec_place_beside(rp, c->record.allow_rootfs, FW_DISK_DIR, out, cap) : -1;
+    free(c);
+    struct statvfs v;
+    if (rc < 0 || (mkdir(out, 0700) < 0 && errno != EEXIST) || statvfs(out, &v) < 0) return -1;
+    *free_b = (long long)v.f_bavail * (long long)v.f_frsize;
+    return 0;
+}
+
 static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_cancel, char *url, size_t ucap,
                        fw_index_t *x, char *err, size_t cap)
 {
@@ -333,8 +358,18 @@ static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_c
         snprintf(err, cap, "this firmware has no curl to fetch the manifest with");
         return -1;
     }
-    char abs[512];
-    sys_path(abs, sizeof abs, dest);
+    /* The manifest (2 MB and growing) on the recording disk when there is
+     * one: in /tmp it is RAM, and on an 80 MB SigmaStar NVR those 2 MB were
+     * what the OOM killer took vigild for. */
+    char abs[512], ddir[400];
+    long long dfree;
+    int on_disk = disk_dir(ddir, sizeof ddir, &dfree) == 0 && dfree > (64ll << 20);
+    if (on_disk) {
+        snprintf(abs, sizeof abs, "%s/%s", ddir, strrchr(dest, '/') ? strrchr(dest, '/') + 1 : dest);
+        dest = abs;                     /* absolute: the store's own paths are */
+    } else {
+        sys_path(abs, sizeof abs, dest);
+    }
     const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
                            "--connect-timeout", "20", "-m", "120", "-o", abs, url, NULL };
     int rc = watch(argv, log, slot, use_cancel, NULL);
@@ -454,7 +489,8 @@ static unsigned long long g_dl_max;          /* the download's limit (the fw thr
  * say the length first). */
 static int download_tick(void)
 {
-    unsigned long long n = file_size(FW_DOWNLOAD);
+    struct stat fs;
+    unsigned long long n = g_dl[0] && stat(g_dl, &fs) == 0 ? (unsigned long long)fs.st_size : 0;
     pthread_mutex_lock(&L);
     g_st.bytes = n;
     if (g_st.total) g_st.percent = (int)(n * 40 / g_st.total > 40 ? 40 : n * 40 / g_st.total);
@@ -462,25 +498,27 @@ static int download_tick(void)
     return g_dl_max && n > g_dl_max;
 }
 
-/* Enough RAM for an archive of `size` bytes in /tmp (`in_tmp`) and
- * sysupgrade's unpack of it: 0, or -1 with `err`. */
+static int knows_vigil(const char *prog);
+
+/* Does this firmware's sysupgrade take --vigil (and so stop vigild when
+ * the unpack is short of memory)? */
+static int su_vigil(void)
+{
+    char prog[512];
+    return knows_vigil(sys_path(prog, sizeof prog, SYSUPGRADE));
+}
+
+/* Enough RAM for an archive of `size` bytes, in /tmp (`in_tmp`) or on a
+ * disk, and sysupgrade's unpack of it: 0, or -1 with `err`. */
 static int room_for(unsigned long long size, int in_tmp, char *err, size_t cap)
 {
-    unsigned long long need = size * (in_tmp ? 2 : 1) + RAM_ROOM;
-    long long mem = fw_mem_available(), tmp = fw_fs_free(FW_DIR);
-    if (mem >= 0 && (unsigned long long)mem < need) {
-        snprintf(err, cap, "not enough free memory: the upgrade needs %llu MB (the archive%s and sysupgrade's "
-                 "work), %lld MB are free. /tmp is RAM", (need + (1 << 20) - 1) >> 20,
-                 in_tmp ? ", its unpacked image" : "'s unpacked image", mem >> 20);
-        return -1;
-    }
-    if (in_tmp && tmp >= 0 && (unsigned long long)tmp < size + (1ull << 20)) {
-        snprintf(err, cap, "/tmp has room for %lld MB, the archive is %llu MB", tmp >> 20,
-                 (size + (1 << 20) - 1) >> 20);
-        return -1;
-    }
-    return 0;
+    int on_disk;
+    return fw_dl_place(size, in_tmp ? -1 : (long long)(size + FW_DISK_SPARE), fw_fs_free(FW_DIR), fw_mem_available(),
+                       fw_self_rss(), su_vigil(), &on_disk, err, cap)
+               ? 0
+               : -1;
 }
+
 
 /* The build asked for, downloaded into FW_DOWNLOAD. 0, or -1 (ended). */
 static int download(const char *what)
@@ -516,19 +554,41 @@ static int download(const char *what)
             off.url, off.id);
         return -1;
     }
-    if (room_for(off.size, 1, err, sizeof err) < 0) {
+    /* The archive to the recording disk when it has room, else /tmp:
+     * there it is RAM beside the image sysupgrade unpacks (#2425). */
+    char ddir[400];
+    long long dfree = -1;
+    int have_disk = off.size && disk_dir(ddir, sizeof ddir, &dfree) == 0;
+    int on_disk = 0;
+    if (have_disk) {
+        /* a download of the free space before: the old archive's room is free */
+        char old[512];
+        snprintf(old, sizeof old, "%s/download.tgz", ddir);
+        struct stat os;
+        if (stat(old, &os) == 0) {
+            dfree += os.st_size;
+            unlink(old);
+        }
+    }
+    if (!fw_dl_place(off.size, have_disk ? dfree : -1, fw_fs_free(FW_DIR), fw_mem_available(), fw_self_rss(), su_vigil(),
+                     &on_disk, err, sizeof err)) {
         end(FWU_FAILED, "%s", err);
         return -1;
     }
+    if (on_disk) snprintf(g_dl, sizeof g_dl, "%s/download.tgz", ddir);
+    else sys_path(g_dl, sizeof g_dl, FW_DOWNLOAD);
+    g_dl_disk = on_disk;
     /* The most it may be: the manifest's size (room_for found room for
      * it), else FW_MAX_BYTES (an upload's limit too) within the room /tmp
      * and RAM have. A server
      * that sends more is stopped there, before /tmp (RAM) is full. */
     unsigned long long max = off.size;
     if (!max) {
+        sys_path(g_dl, sizeof g_dl, FW_DOWNLOAD);
+        g_dl_disk = 0;
         long long mem = fw_mem_available(), tmp = fw_fs_free(FW_DIR);
         unsigned long long in_tmp = tmp > (1ll << 20) ? (unsigned long long)tmp - (1ull << 20) : 0;
-        unsigned long long in_ram = mem > (long long)RAM_ROOM ? ((unsigned long long)mem - RAM_ROOM) / 2 : 0;
+        unsigned long long in_ram = mem > (long long)(8ull << 20) ? ((unsigned long long)mem - (8ull << 20)) / 2 : 0;
         max = FW_MAX_BYTES;
         if (tmp >= 0 && in_tmp < max) max = in_tmp;
         if (mem >= 0 && in_ram < max) max = in_ram;
@@ -549,9 +609,10 @@ static int download(const char *what)
     snprintf(stage, sizeof stage, "downloading %.60s", off.id);
     step(FWU_DOWNLOADING, 0, stage);
     unlock();
-    vg_log("mgmt: firmware upgrade: downloading %s (%llu bytes) from %s", off.id, off.size, off.url);
+    vg_log("mgmt: firmware upgrade: downloading %s (%llu bytes) from %s to %s", off.id, off.size, off.url,
+           on_disk ? "the recording disk" : "/tmp (RAM)");
     char abs[512];
-    sys_path(abs, sizeof abs, FW_DOWNLOAD);
+    snprintf(abs, sizeof abs, "%s", g_dl);
     /* Given up only once the transfer stalls, as sysupgrade's own
      * download: a slow link still finishes. */
     const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
@@ -576,8 +637,10 @@ static int download(const char *what)
         return -1;
     }
     rm(FW_CURL_LOG);
-    if (off.size && file_size(FW_DOWNLOAD) != off.size) {
-        end(FWU_FAILED, "the download is %llu bytes, the manifest says %llu", file_size(FW_DOWNLOAD), off.size);
+    struct stat ds;
+    unsigned long long got = stat(g_dl, &ds) == 0 ? (unsigned long long)ds.st_size : 0;
+    if (off.size && got != off.size) {
+        end(FWU_FAILED, "the download is %llu bytes, the manifest says %llu", got, off.size);
         return -1;
     }
     return 0;
@@ -823,8 +886,11 @@ static void *fw_main(void *arg)
     char what[192];
     CP(what, g_st.what);
     unlock();
-    const char *path = src == FWU_SRC_UPLOAD ? FW_UPLOAD : src == FWU_SRC_ONLINE ? FW_DOWNLOAD : g_path;
+    g_dl[0] = 0;
+    g_dl_disk = 0;
     int ok = src != FWU_SRC_ONLINE || download(what) == 0;
+    /* an online build's archive: in /tmp (under the root), or on the recording disk */
+    const char *path = src == FWU_SRC_UPLOAD ? FW_UPLOAD : src != FWU_SRC_ONLINE ? g_path : g_dl_disk ? g_dl : FW_DOWNLOAD;
     if (ok) ok = verify(path) == 0;
     if (ok) {
         pthread_mutex_lock(&L);

@@ -153,7 +153,10 @@ typedef struct {
                                      * about what is there (n 0) */
 } hal_det_result_t;
 
-enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
+/* HAL_DET_KEY_DUE_QUIET: due, but only parked cars' re-checks: the
+ * camera's own next keyframe, none asked for (each ask is an IDR the
+ * camera sends to every client, and a parked car tried before has time). */
+enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2, HAL_DET_KEY_DUE_QUIET = 3 };
 
 /* What a look does about motion (docs/detection.md, "The motion gate"):
  * nothing; measure the picture's motion against what the platform keeps
@@ -205,11 +208,11 @@ int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
  * look gone). The detection thread, after the look. */
 #define HAL_FACE_EMB 128
 int  hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap);
-/* The same of the largest face in a picture given (a JPEG, a picture to
- * search for): 0, or -1 with `why` (no model, no face found, not a JPEG
- * the platform decodes). Any thread; blocks while it runs (the engine is
+/* The same of the largest face in a picture given (a picture to search
+ * for, decoded by the caller: XRGB8888, w x h): 0, or -1 with `why` (no
+ * model, no face found). Any thread; blocks while it runs (the engine is
  * shared with the looks). */
-int  hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap);
+int  hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap);
 
 /* The engines' work since start, for the load the page shows: microseconds
  * busy and looks run (skipped ones add nothing); and the motion measure:

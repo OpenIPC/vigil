@@ -11,6 +11,13 @@
  * once however many boxes or pictures fell in it, so a camera that sends
  * a box a frame and one that is polled once a second count alike.
  *
+ * People and vehicles that stay put count only their first ACT_STILL_S
+ * seconds there (act_track_count): a box at much the same place
+ * (ACT_SAME_IOU of overlap) as one seen in the last ACT_GONE_S seconds is the
+ * same thing standing still. A parked car would otherwise count every
+ * second of the day and be the heatmap's hottest spot; what moves is
+ * counted for all its time, since each move puts it somewhere new.
+ *
  * Kept in RAM per camera with activity (the hour's counts, a second's
  * cells being gathered), written as the hour turns and when vigild stops
  * (a crash loses the hour going on: one record an hour, not a pile of
@@ -72,6 +79,21 @@ void act_box_bits(uint8_t bits[ACT_BYTES], const det_box_t *b);
 void act_map_bits(uint8_t bits[ACT_BYTES], const uint32_t *map, int rows, int cols);
 /* bits into counts (saturating). */
 void act_bits_add(uint16_t n[ACT_CELLS], const uint8_t bits[ACT_BYTES]);
+
+/* Things standing still, per camera and kind: where each came to rest
+ * and since when. */
+#define ACT_TRACKS   16                 /* per camera and kind; the least recently seen goes */
+#define ACT_STILL_S  10                 /* a thing at rest counted for its first seconds there */
+#define ACT_GONE_S   10                 /* unseen this long: gone, a box there again is new (the
+                                         * recorder looks at least every 3 s: detgate.h) */
+#define ACT_SAME_IOU 0.5f               /* this much overlap with where it rests: not moved */
+typedef struct {
+    det_box_t at;                       /* where it came to rest */
+    uint32_t  since, seen;              /* came to rest, last seen; seen 0: a free slot */
+} act_track_t;
+/* Box `b` at `t` against the tracks: 1 count it (new, moved, or not yet
+ * ACT_STILL_S at rest), 0 not (standing still longer). */
+int act_track_count(act_track_t tr[ACT_TRACKS], const det_box_t *b, uint32_t t);
 
 /* A record of `n` into `out` (ACT_REC_MAX bytes): its length, 0 when all
  * of n is 0 (nothing to write). */

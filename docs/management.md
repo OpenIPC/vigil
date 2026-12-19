@@ -682,8 +682,21 @@ Upgrade page (Operation, [ui.md](ui.md)) and the API
   records), the `nightly` and `latest` channels and each build, newest
   first, with its size; per build the split NOR package
   (`openipc.<soc>-nor-<variant>-split.tgz`) where one is listed. vigild
-  downloads it with curl into `/tmp/vigil-fwup`, as sysupgrade would,
-  showing the bytes as they come; a stalled transfer is given up after a
+  downloads it with curl onto the recording disk (`vigil-fwup/` beside the
+  recordings) when it has room for it and 16 MB more, else into
+  `/tmp/vigil-fwup` (RAM), showing the bytes as they come. RAM is checked
+  for what sysupgrade will hold there: the image it unpacks into `/tmp`,
+  the archive too when it is in `/tmp`, and 8 MB of its own; a sysupgrade
+  that takes `--vigil` stops vigild when the unpack is short of memory, so
+  vigild's own resident memory counts as room. (Before, the archive always
+  went to `/tmp` and vigild's memory was counted as taken: an 80 MB
+  SigmaStar NVR was refused "not enough free memory" every time, while
+  `S95vigil stop; sysupgrade --archive` from a shell worked.) The archive
+  on the disk stays there until the next online download replaces it. The
+  manifest (2 MB) is fetched there too when there is a disk: in `/tmp` it
+  was RAM, and those 2 MB had the OOM killer take vigild on that NVR. A
+  name that does not resolve because no DNS server is set (a static address
+  without one) is said so; a stalled transfer is given up after a
   minute, a slow one finishes. The manifest and the archive are fetched
   over `https://` only (curl `--proto =https --proto-redir =https`): a
   manifest row with another address is refused, and so is a redirect to
@@ -1036,7 +1049,7 @@ Operation -> **Logs** ([ui.md](ui.md#logs)) and `/api/v1/logs`
 
 | Log | What | Kept |
 |---|---|---|
-| System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. | The firmware's RAM ring only. Export saves it to a disk. |
+| System | The firmware's syslog (BusyBox `logread`; vigild's own lines are in it, it runs with `-s`) and the kernel's (dmesg), read when shown, filtered by level and text. The cameras' event starts and stops, alarms that did nothing (no rule, cooldown) and the motion gate's per-camera figures each minute go there only with `VIGIL_DEBUG` set: they are in the alarm log and `GET /api/v1/ai/recorder`, and a few busy cameras' tens of lines a minute left the 64 KiB ring 15 minutes of history. | The firmware's RAM ring only. Export saves it to a disk. |
 | Alarm | A camera's events as they start and stop (`motion`, `human`, `face`, `vehicle`, ... as the camera reports them), a camera `offline` (it cannot be reached, or the stream was lost; with why) and back, `rec_failed` (writing failed), `rec_off` (no disk, not a disk, read-only) and back, `disk_full` (`record.on_full: stop`) and room again, `disk_error` (a format failed), `disk_smart` (SMART turned warning or failing, and good again or the disk gone), `disk_bad_sectors` (a surface scan found bad ranges), `no_decoder`, `net_down` (eth0's cable out) and back, `ip_conflict` (another device on the recorder's address) and over, `nas_lost` (a share recorded onto not mounted or not answering, with why) and back, `rec_slow` (a recording disk does not keep up, with its targets) and over (with the pictures it cost). Each with the time, the channel (or none), the type, start / stop, a detail. | vigild: RAM, the disk, a short copy on flash (below). |
 | Operation | Who did what: `login` (the screen, the web page, the API; NETIP, RTSP and ONVIF clients too), `login_failed` (with the user name tried, the address, how many in a row), `lockout`, `logout`, `config_saved` (the section and the names of the fields that changed, never a value: `record: path, segment`, `cameras: 2 -> 3 items; [3] host, password, name`), `user_added`, `user_changed`, `user_deleted`, `group_*`, `password_changed`, `reboot`, `shutdown`, `factory_reset`,
 `config_export`, `config_import`, `config_reset`, `ptz_preset_set` /

@@ -1034,6 +1034,45 @@ long long fw_mem_available(void)
     return m ? strtoll(m + 13, NULL, 10) * 1024 : -1;
 }
 
+long long fw_self_rss(void)
+{
+    char buf[4096];
+    if (sys_read("/proc/self/status", buf, sizeof buf) < 0) return -1;
+    const char *m = strstr(buf, "VmRSS:");
+    return m ? strtoll(m + 6, NULL, 10) * 1024 : -1;
+}
+
+/* What sysupgrade needs in RAM besides the image it unpacks: its RAM
+ * root (about 1.5 MB, a tmpfs capped at 8 MB) and the 2 MB it keeps free
+ * for what still runs from the old root. */
+#define FW_RAM_ROOM (8ull << 20)
+
+int fw_dl_place(unsigned long long size, long long disk_free, long long tmp_free, long long mem_avail,
+                long long self_rss, int knows_vigil, int *on_disk, char *err, size_t cap)
+{
+    *on_disk = disk_free >= 0 && (unsigned long long)disk_free >= size + FW_DISK_SPARE;
+    /* the image unpacked (about the archive's size), the archive too when it is in /tmp */
+    unsigned long long need = size * (*on_disk ? 1 : 2) + FW_RAM_ROOM;
+    long long room = mem_avail;
+    if (room >= 0 && knows_vigil && self_rss > 0) room += self_rss;
+    if (room >= 0 && (unsigned long long)room < need) {
+        snprintf(err, cap,
+                 "not enough memory: the upgrade needs %llu MB of RAM (%s and sysupgrade's work), %lld MB can be "
+                 "had%s",
+                 (need + (1 << 20) - 1) >> 20, *on_disk ? "the unpacked image" : "the archive in /tmp, its unpacked image",
+                 room >> 20,
+                 *on_disk ? "" : disk_free >= 0 ? "; the recording disk has no room for the archive"
+                                                : "; with a recording disk the archive would go there instead of RAM");
+        return 0;
+    }
+    if (!*on_disk && tmp_free >= 0 && (unsigned long long)tmp_free < size + (1ull << 20)) {
+        snprintf(err, cap, "/tmp has room for %lld MB, the archive is %llu MB", tmp_free >> 20,
+                 (size + (1 << 20) - 1) >> 20);
+        return 0;
+    }
+    return 1;
+}
+
 long long fw_fs_free(const char *dir)
 {
     char p[512];

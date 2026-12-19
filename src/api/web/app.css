@@ -526,3 +526,9 @@ button.evfield .go { color: var(--vg-color-accent); }
   .evrow .evname { width: auto; flex: 1; }
   button.evfield:first-of-type, button.evfield:last-of-type { flex: 1 1 100%; }
 }
+
+/* a question being answered (ai.js waitRow): a turning ring, as the screen's dots turn */
+.ai-wait { align-items: center; }
+.ai-mark { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--vg-color-line);
+  border-top-color: var(--vg-color-accent); animation: ai-turn 0.9s linear infinite; }
+@keyframes ai-turn { to { transform: rotate(360deg); } }

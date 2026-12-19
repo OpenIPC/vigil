@@ -1340,7 +1340,10 @@ static void plate_track(dch_t *d, int pw, int ph, const yolo_det_t *det, int n, 
     DetectBox boxes[HAL_DET_OBJS];
     int nb = vehicle_boxes(det, n, pw, ph, boxes);
     const int t = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
-    out->want_key = t == LPR_TRACK_DUE ? HAL_DET_KEY_DUE : t == LPR_TRACK_SOON ? HAL_DET_KEY_SOON : 0;
+    out->want_key = t == LPR_TRACK_DUE         ? HAL_DET_KEY_DUE
+                    : t == LPR_TRACK_DUE_QUIET ? HAL_DET_KEY_DUE_QUIET
+                    : t == LPR_TRACK_SOON      ? HAL_DET_KEY_SOON
+                                               : 0;
     out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     /* vehicles that left unconfirmed */
     lpr_take(d, pw, ph, out);
@@ -1368,6 +1371,7 @@ static struct {
     UINT32               pic_size;
     unsigned long long   budget;
     int                  said;          /* no room for it: said once until it opens */
+    unsigned             opens;         /* times opened, for the log's reason */
 } g_pd = { .path_no = -1, .bs_blk = HD_COMMON_MEM_VB_INVALID_BLK, .pic_blk = HD_COMMON_MEM_VB_INVALID_BLK };
 
 /* What the detection channels leave for the keyframes' decoder while a
@@ -1446,6 +1450,7 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
      * for (as a detection decoder is set up with its stream's: a keyframe
      * refers to none, but what the decoder makes of an SPS past its
      * set-up is not known); one that says fewer is decoded on it as it is. */
+    const char *again = !g_pd.opens ? "" : g_pd.open ? " (again: another camera's size or codec)" : " (again: idle)";
     if (g_pd.open && (g_pd.codec != codec || w != g_pd.w || h != g_pd.h || refs > g_pd.refs)) pd_close();
     unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
     size_t bs = bs_for(len);
@@ -1492,8 +1497,9 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
             goto none;
         }
         g_pd.said = 0;
-        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KiB\n", vg_codec_name(codec), w, h,
-                pic >> 10, bs >> 10);
+        ++g_pd.opens;
+        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KiB%s\n", vg_codec_name(codec), w, h,
+                pic >> 10, bs >> 10, again);
     }
     pthread_mutex_unlock(&g_dlock);
     return 0;
@@ -2235,7 +2241,10 @@ static void mem_now(hal_det_caps_t *out)
  * sface-112: 23 MB of arena, checked in nvtc's simulator only); running it
  * here (the face aligned from the decoded picture on its landmarks, the
  * network's int16 output) waits for a run on silicon. */
-int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+/* nvt_face_embed (a look's face, ch >= 0) or nvt_face_embed_rgb (a
+ * picture given, px), with face search's room. */
+static int face_embed_any(int ch, int obj, const uint32_t *px, int w, int h, float out[HAL_FACE_EMB], char *why,
+                          size_t cap)
 {
     if (!out || !why) return -1;
     pthread_mutex_lock(&g_look_lock);
@@ -2256,7 +2265,9 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
         pthread_mutex_unlock(&g_dlock);
         if (!held) snprintf(why, cap, "too little video memory for face search");
     }
-    if (held || nvt_face_embed_kb()) rc = nvt_face_embed(ch, obj, out, why, cap);
+    if (px && !g_m.loaded) snprintf(why, cap, "the recorder's detection is not running (no engine open)");
+    else if (held || nvt_face_embed_kb())
+        rc = px ? nvt_face_embed_rgb(px, w, h, out, why, cap) : nvt_face_embed(ch, obj, out, why, cap);
     if (held) {
         pthread_mutex_lock(&g_dlock);
         g_chan_used -= held;
@@ -2266,9 +2277,21 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
     return rc;
 }
 
-int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
 {
-    (void)jpeg, (void)len, (void)out;
-    snprintf(why, cap, "no face embedding model");
-    return -1;
+    return face_embed_any(ch, obj, NULL, 0, 0, out, why, cap);
+}
+
+int hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (!out || !why) return -1;
+    if (!nvt_face_embed_there()) {
+        snprintf(why, cap, "no face embedding model");
+        return -1;
+    }
+    if (!xrgb) {
+        snprintf(why, cap, "no picture");
+        return -1;
+    }
+    return face_embed_any(-1, -1, xrgb, w, h, out, why, cap);
 }

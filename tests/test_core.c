@@ -3236,6 +3236,40 @@ static void test_recdet_key(void)
     recdet_key_failed(&k, t + 300);
     CHECK(!recdet_key_busy(&k, t + 300 + RECDET_KEY_KEEP_MS) && !k.held && !k.waiting,
           "key ahead: a failure drops what is in hand");
+
+    /* A parked car's re-check: no keyframe asked for, the camera's own next
+     * one taken; two minutes of it ask the camera nothing. */
+    {
+        const int QUIET = RECDET_WANT_DUE_QUIET;
+        recdet_key_t q;
+        memset(&q, 0, sizeof q);
+        long long now = 100000;
+        int asks = 0, reads = 0;
+        for (; now < 100000 + 120000; now += 250) {
+            int r = recdet_key_look(&q, QUIET, now);
+            asks += r == RECDET_KEY_ASK;
+            /* the camera's own keyframe every 2 s */
+            if (now % 2000 == 0 && recdet_key_came(&q, now) && recdet_key_take(&q, now)) ++reads;
+            recdet_key_tick(&q, now);
+        }
+        CHECK(asks == 0 && q.asked == 0 && reads >= 55 && q.quiet_waits >= 55,
+              "key quiet: a parked car's re-checks asked nothing in 2 min, read %d of the camera's own (%u waits)", reads,
+              q.quiet_waits);
+        memset(&q, 0, sizeof q);
+        CHECK(recdet_key_look(&q, QUIET, now) == RECDET_KEY_WAIT && q.waiting && q.quiet && !recdet_key_busy(&q, now),
+              "key quiet: waiting on the camera's own, the decoder not held for it");
+        CHECK(recdet_key_tick(&q, now + RECDET_KEY_WAIT_MS) == RECDET_KEY_NONE && q.waiting,
+              "key quiet: waited longer than an ask's %d ms (a GOP)", RECDET_KEY_WAIT_MS);
+        CHECK(recdet_key_look(&q, DUE, now + 500) == RECDET_KEY_ASK && !q.quiet && q.asked == 1,
+              "key quiet: a vehicle that moves comes due: asked for at once");
+        CHECK(recdet_key_came(&q, now + 700) == 1 && recdet_key_take(&q, now + 700) == 1, "key quiet: read");
+        memset(&q, 0, sizeof q);
+        CHECK(recdet_key_look(&q, QUIET, 1000) == RECDET_KEY_WAIT &&
+                  recdet_key_tick(&q, 1000 + RECDET_KEY_QUIET_WAIT_MS) == RECDET_KEY_GIVEN_UP && q.missed == 1,
+              "key quiet: a camera whose GOP is longer than %d s: given up", RECDET_KEY_QUIET_WAIT_MS / 1000);
+        CHECK(recdet_key_look(&q, SOON, 1000 + RECDET_KEY_QUIET_WAIT_MS) == RECDET_KEY_ASK,
+              "key quiet: a new car asks at once");
+    }
 }
 
 static void test_recdet_sync(void)
@@ -6496,6 +6530,44 @@ static void test_det_box_thin_grid(void)
     memset(bits, 0, sizeof bits);
     act_box_bits(bits, &(det_box_t){ 0.51f, 0.51f, 0.001f, 0.001f });
     CHECK(bits[(9 * ACT_W + 16) >> 3] >> ((9 * ACT_W + 16) & 7) & 1, "a tiny box: its centre's cell");
+    /* standing still: a parked car its first ACT_STILL_S seconds, what moves all its time */
+    {
+        act_track_t tr[ACT_TRACKS];
+        memset(tr, 0, sizeof tr);
+        det_box_t car = { 0.6f, 0.6f, 0.2f, 0.15f };
+        int n = 0;
+        for (uint32_t t = 5000; t < 5100; ++t) {
+            det_box_t j = car;      /* the detector's jitter */
+            j.x += (t & 1) * 0.005f;
+            j.w -= (t & 2) * 0.004f;
+            n += act_track_count(tr, &j, t);
+        }
+        CHECK(n == ACT_STILL_S, "a parked car: its first %d s counted, not 100 (%d)", ACT_STILL_S, n);
+        int walk = 0, slow = 0, cars = 0;
+        for (uint32_t t = 5100; t < 5150; ++t) {
+            /* a walker crossing, a box width a second, beside the parked car */
+            walk += act_track_count(tr, &(det_box_t){ (t - 5100) * 0.01f, 0.1f, 0.01f, 0.2f }, t);
+            /* one walking slowly, a fifth of its width a second */
+            slow += act_track_count(tr, &(det_box_t){ (t - 5100) * 0.004f, 0.4f, 0.02f, 0.1f }, t);
+            cars += act_track_count(tr, &car, t);
+        }
+        CHECK(walk == 50 && slow == 50 && cars == 0, "people walking: every second (%d, %d), the car still not (%d)", walk,
+              slow, cars);
+        /* the car gone longer than ACT_GONE_S: a car there again is a new one */
+        n = 0;
+        for (uint32_t t = 5150 + ACT_GONE_S + 1; t < 5150 + ACT_GONE_S + 61; ++t) n += act_track_count(tr, &car, t);
+        CHECK(n == ACT_STILL_S, "the car back after %d s: counted %d s again (%d)", ACT_GONE_S, ACT_STILL_S, n);
+        /* moved: parked somewhere else, counted again */
+        n = 0;
+        for (uint32_t t = 5300; t < 5320; ++t) n += act_track_count(tr, &(det_box_t){ 0.1f, 0.6f, 0.2f, 0.15f }, t);
+        CHECK(n == ACT_STILL_S, "parked elsewhere: its first %d s (%d)", ACT_STILL_S, n);
+        /* more of them than tracks: the least recently seen makes room, nothing breaks */
+        n = 0;
+        for (int i = 0; i < ACT_TRACKS + 4; ++i)
+            n += act_track_count(tr, &(det_box_t){ (i % 10) * 0.1f, i / 10 * 0.3f, 0.05f, 0.05f }, 5320);
+        CHECK(n == ACT_TRACKS + 4, "a crowd: each new (%d)", n);
+    }
+
     /* a 6 x 6 map's block (2, 3) moved */
     uint32_t map[6] = { 0, 0, 1u << 3, 0, 0, 0 };
     memset(bits, 0, sizeof bits);
@@ -6566,6 +6638,14 @@ static void test_det_box_thin_grid(void)
           g3[DET_GRID_PEOPLE][0]);
     activity_sum(4, t0 - 600, t0 + 2 * 3600, g3);
     CHECK(g3[DET_GRID_PEOPLE][0] == 0, "another camera's: none");
+    /* a vehicle parked 2 minutes: its cells counted ACT_STILL_S, not 120 */
+    det_box_t pk = { 0.75f, 0.75f, 0.25f, 0.25f };
+    for (int i = 0; i < 120; ++i) activity_box(6, DET_GRID_VEHICLES, &pk, t0 + 100 + i);
+    activity_box(6, DET_GRID_VEHICLES, &q1, t0 + 400);  /* the last second gathered goes in */
+    activity_sum(7, t0 - 600, t0 + 3000, g3);
+    CHECK(g3[DET_GRID_VEHICLES][ACT_CELLS - 1] == ACT_STILL_S, "a parked vehicle in the grid: %d s (%u)", ACT_STILL_S,
+          g3[DET_GRID_VEHICLES][ACT_CELLS - 1]);
+
     /* a torn tail is cut before the next append */
     char path[300];
     act_day_path(root, (uint32_t)(t0 - t0 % 3600), path, sizeof path);

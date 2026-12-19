@@ -366,7 +366,7 @@ static void test_job(const char *ap)
           err);
     fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 12000 kB\n");
     CHECK(mgmt_fw_upload_begin(7578371, "x.tgz", 0, 0, up, sizeof up, err, sizeof err) == MGMT_EFAIL &&
-          strstr(err, "not enough free memory"), "short of RAM: %s", err);
+          strstr(err, "not enough memory"), "short of RAM: %s", err);
     fake_file("/proc/meminfo", "MemTotal: 84000 kB\nMemAvailable: 51200 kB\n");
     char src[512];
     sys_path(src, sizeof src, ap);
@@ -660,6 +660,26 @@ void test_sys_fwup(void)
     /* ---- the rest ---- */
     CHECK(fw_mem_available() == 51200LL * 1024, "MemAvailable");
     CHECK(fw_fs_free(FW_DIR) > 0, "room in a directory");
+    /* Where a download goes and whether RAM suffices: an SSR621Q (80 MB,
+     * vigild 46 MB resident, 15 MB available) and a 10 MB archive */
+    {
+        const long long MB = 1 << 20;
+        char e[256];
+        int od = -1;
+        CHECK(!fw_dl_place(10 * MB, -1, 37 * MB, 15 * MB, 46 * MB, 0, &od, e, sizeof e) && !od && strstr(e, "28 MB"),
+              "no disk, an old sysupgrade: the archive and its image in RAM, 28 MB short (%s)", e);
+        CHECK(fw_dl_place(10 * MB, -1, 37 * MB, 15 * MB, 46 * MB, 1, &od, e, sizeof e) && !od,
+              "sysupgrade --vigil stops vigild when short: its 46 MB count");
+        CHECK(fw_dl_place(10 * MB, 400000 * MB, 37 * MB, 15 * MB, 46 * MB, 0, &od, e, sizeof e) == 0 && od &&
+                  strstr(e, "18 MB"), "on the disk: only the image in RAM, 18 MB (%s)", e);
+        CHECK(fw_dl_place(10 * MB, 400000 * MB, 37 * MB, 20 * MB, -1, 0, &od, e, sizeof e) && od,
+              "on the disk with 20 MB free: enough");
+        CHECK(fw_dl_place(14 * MB, 20 * MB, 167 * MB, 270 * MB, 60 * MB, 1, &od, e, sizeof e) && !od,
+              "a disk without room for it and its spare: /tmp");
+        CHECK(!fw_dl_place(14 * MB, -1, 10 * MB, 270 * MB, 60 * MB, 1, &od, e, sizeof e) && strstr(e, "/tmp has room"),
+              "/tmp too small: said (%s)", e);
+        CHECK(fw_dl_place(14 * MB, -1, -1, -1, -1, 1, &od, e, sizeof e) && !od, "nothing known: not refused");
+    }
     char pid[32];
     snprintf(pid, sizeof pid, "%d\n", (int)getpid());
     fake_file(FW_LOCK, pid);

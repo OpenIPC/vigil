@@ -1392,6 +1392,19 @@ typedef struct {
     /* Play channel `ch` from `t` (Unix s): PLAYBACK (ui_play_open); NULL:
      * no playback screen in this build (the page says so). */
     void (*play)(int ch, long long t);
+    /* A long question off the UI thread (searches, counts, the heatmap,
+     * a summary, faces: seconds on a busy recorder's slow disk, the
+     * screen standing still meanwhile): run(arg) on the jobs' worker, one
+     * at a time, in order. A job number (> 0), or -1 (none free: run it
+     * in place). NULL: no worker in this build. */
+    int  (*job_start)(int (*run)(void *arg), void *arg, void (*drop)(void *arg));
+    /* 1 done (*rc run's answer; the job forgotten, arg the caller's
+     * again), 0 not yet (*pct how far, 0..100, or -1 not known), -1 no
+     * such job. */
+    int  (*job_poll)(int id, int *rc, int *pct);
+    /* Not wanted any more: a count stops at its next day; drop(arg) when
+     * it ends (on the worker; at once when it had). */
+    void (*job_cancel)(int id);
 } ui_ai_t;
 
 /* ---- a camera's own settings (Channels -> Camera settings) --------------------------- */

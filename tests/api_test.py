@@ -657,6 +657,15 @@ def main():
         check(st == 200 and doc == {"images": [], "total": 0}, "ai/images: none (%s %s)" % (st, doc))
         st, _, _ = api.json("GET", "/api/v1/ai/images/20261129000001/image")
         check(st == 404, "ai/images/<id>/image: 404 for none (%s)" % st)
+        # the heatmap: kind left out is "all" (the documented default), a wrong one 400
+        hm_q = "/api/v1/ai/heatmap?camera=1&from=%d&to=%d" % (time.time() - 3600, time.time())
+        st, _, hm = api.json("GET", hm_q)
+        check(st == 200 and hm.get("kind") == "all" and len(hm.get("cells", [])) == hm.get("w", 0) * hm.get("h", 0),
+              "ai/heatmap without kind: all (%s %s)" % (st, hm.get("kind") if isinstance(hm, dict) else hm))
+        st, _, hm = api.json("GET", hm_q + "&kind=")
+        check(st == 200 and hm.get("kind") == "all", "ai/heatmap with an empty kind: all (%s)" % st)
+        st, _, _ = api.json("GET", hm_q + "&kind=cats")
+        check(st == 400, "ai/heatmap with an unknown kind: 400 (%s)" % st)
         # the recorder's own detection: none on this platform (no engine), its figures still there
         st, _, rd = api.json("GET", "/api/v1/ai/recorder")
         check(st == 200 and rd.get("kinds") == [] and rd.get("classes") == [] and rd.get("channels") == [] and "actual_pct" in rd and
