@@ -477,6 +477,19 @@ timelapse), falling back to keyframes where it cannot keep up; 128x
 keyframes only; backwards keyframe by keyframe. The timeline's tracks
 show the recorded spans and the events.
 
+Where the board measured its decoder engine (`hal_mem_budget_t`'s
+`dec_pic_us`, `dec_mpx_us`, `dec_busy_pct`; `play_set_rate`), cameras
+whose every picture would take more of it than it keeps up at (four 12MP
+main streams on an NT98332) play their keyframes only, and the screen
+says so with the share they would take, rather than every picture
+falling behind and stuttering; their sub-streams, or fewer cameras, play
+every picture. A double-click on a tile (screen and web alike) plays
+that camera's main stream alone from the same moment; a double-click or
+Back (Esc) returns to the cameras before, from where it is then.
+Recording the sub-stream too (Record Mode) is what lets many cameras
+play every picture at once (Operation > Mode, Playback at once); it costs
+the sub-stream's share of the disk.
+
 ### In a browser
 
 Fragments go to the browser as they are stored, for Media Source

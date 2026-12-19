@@ -936,6 +936,29 @@ static void test_nvr_rates(void)
     nvr_row(&n68, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r);
     CHECK(r.fits && r.analysed <= 4 && r.scl_mpx >= 190 && r.scl_mpx <= 200,
           "16 on 20 sessions: 4 left for detection at most (%d), the scaler %u Mpx/s", r.analysed, r.scl_mpx);
+    /* a playback (nvr_row_play): the NT98332's reference, 16 x 1080p25 ~830
+     * Mpx/s (not real time), 4 x 4MP25 ~400 (fits), 16 D1 subs ~160 */
+    nvr_row_play(&plain, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, 16, 0, &r);
+    CHECK(r.fits && strstr(r.play_note, "16 x main 2MP playback needs about 829 Mpx/s") && strstr(r.play_note, "sub-stream"),
+          "16 x 1080p: keyframes, said: %s", r.play_note);
+    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 4, 0, &r);
+    CHECK(r.fits && !r.play_note[0], "4 x 4MP plays every picture (%s)", r.play_note);
+    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 16, 1, &r);
+    CHECK(r.fits && !r.play_note[0] && r.play_kb && r.play_kb < r.main_kb, "16 sub-streams: easily, less memory than two mains");
+    nvr_row_play(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, 16, 0, &r);
+    unsigned with = nvr_dec_kb(&r);
+    nvr_row(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, &r);
+    CHECK(with > nvr_dec_kb(&r), "16 x 12MP playback takes more memory than the live view (%u > %u)", with, nvr_dec_kb(&r));
+    hal_mem_budget_t ses = plain;
+    ses.dec_slots = 8;
+    nvr_row_play(&ses, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, 16, 1, &r);
+    CHECK(!r.fits && strstr(r.why, "playback of 16") && strstr(r.why, "takes 8"), "16 on 8 sessions: %s", r.why);
+    char key[12];
+    int pn, ps;
+    nvr_play_key(16, 1, key, sizeof key);
+    CHECK(!strcmp(key, "16sub") && nvr_play_parse(key, &pn, &ps) == 0 && pn == 16 && ps == 1 &&
+              nvr_play_parse("4x", &pn, &ps) < 0 && nvr_play_parse("", &pn, &ps) == 0 && pn == 0,
+          "playback keys");
     /* rates never make more channels cost less */
     for (int c = 1; c < NVR_RES_N; ++c) {
         static const int cnt[] = { 4, 9, 16, 32 };

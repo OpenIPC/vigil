@@ -24,6 +24,7 @@
 #include "hal.h"
 #include "hal_detect.h"
 #include "nvr_budget.h"
+#include "playback.h"
 #include "mgmt.h"
 #include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
@@ -1498,7 +1499,7 @@ static cJSON *fmt_list(uint32_t bits)
  * `disp_q` (the query's; "" those in force): the sizes and displays
  * offered, and a row per channel count. */
 static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t *c, const chmode_row_t *cur,
-                     const char *res_q, const char *disp_q)
+                     const char *res_q, const char *disp_q, const char *play_q)
 {
     const hal_mem_budget_t *mb = hal_mem_budget();
     if (!mb || b->analog_inputs) return;
@@ -1507,7 +1508,8 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
     cJSON_AddStringToObject(o, "max_res", c->mode.max_res);
     cJSON_AddStringToObject(o, "display", disp_now);
     /* saved, but this start laid the memory out for another: after the reboot */
-    cJSON_AddBoolToObject(o, "pending", nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(cur)));
+    cJSON_AddBoolToObject(o, "pending", nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(cur)) ||
+                                            nvr_boot_play_pending(c->mode.play_n, !strcmp(c->mode.play_from, "sub")));
     cJSON_AddNumberToObject(o, "video_mb", mb->video_kb / 1024);
     /* no engine (a SigmaStar's): the rows are the channels and the decoders' memory */
     cJSON_AddBoolToObject(o, "analytics", mb->analytics);
@@ -1547,6 +1549,33 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
     if (dp < 0) dp = HAL_DISP_LIVE;
     cJSON_AddStringToObject(o, "table_max_res", nvr_res_key(r));
     cJSON_AddStringToObject(o, "table_display", nvr_disp_key(dp));
+    /* the playback laid out for: in force, offered, the table's */
+    char play_now[12], key[12];
+    nvr_play_key(c->mode.play_n, !strcmp(c->mode.play_from, "sub"), play_now, sizeof play_now);
+    cJSON_AddStringToObject(o, "playback", play_now);
+    int pc[8], npc = nvr_play_counts(PLAY_TRACKS, pc, 8);
+    a = cJSON_AddArrayToObject(o, "playbacks");
+    for (int s = 0; s < 2; ++s)
+        for (int i = 0; i < npc; ++i) {
+            cJSON *x = cJSON_CreateObject();
+            nvr_play_key(pc[i], s, key, sizeof key);
+            cJSON_AddStringToObject(x, "key", key);
+            cJSON_AddNumberToObject(x, "count", pc[i]);
+            cJSON_AddStringToObject(x, "from", s ? "sub" : "main");
+            cJSON_AddItemToArray(a, x);
+        }
+    int pn = 0, psub = 0;
+    if (nvr_play_parse(play_q && *play_q ? play_q : play_now, &pn, &psub) < 0 || pn < 1) pn = 1, psub = 0;
+    nvr_play_key(pn, psub, key, sizeof key);
+    cJSON_AddStringToObject(o, "table_playback", key);
+    int cams = 0, subs = 0;
+    for (int i = 0; i < c->n_cameras; ++i) {
+        if (!c->cameras[i].addr.protocol[0]) continue;
+        ++cams;
+        subs += strcmp(c->cameras[i].record_sub, "stop") != 0;
+    }
+    cJSON_AddNumberToObject(o, "cameras", cams);
+    cJSON_AddNumberToObject(o, "sub_recorded", subs);
     nvr_models_t m;
     nvr_models_find(&m);
     hal_det_caps_t dc;
@@ -1565,7 +1594,7 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
         char id[CHMODE_ID_MAX];
         chmode_row_id(&cr, id, sizeof id);
         nvr_row_t nr;
-        nvr_row(mb, &m, counts[i], r, dp, &nr);
+        nvr_row_play(mb, &m, counts[i], r, dp, pn, psub, &nr);
         cJSON *x = cJSON_CreateObject();
         cJSON_AddStringToObject(x, "id", id);
         cJSON_AddNumberToObject(x, "channels", counts[i]);
@@ -1576,6 +1605,7 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
         cJSON_AddNumberToObject(x, "decoders_mb", nvr_dec_kb(&nr) / 1024);
         if (nr.fits && nr.note[0]) cJSON_AddStringToObject(x, "decoders_note", nr.note);
         if (nr.fits && nr.rate_note[0]) cJSON_AddStringToObject(x, "rate_note", nr.rate_note);
+        if (nr.fits && nr.play_note[0]) cJSON_AddStringToObject(x, "playback_note", nr.play_note);
         if (mb->dec_busy_pct || mb->pipe_jobs_s || mb->scl_mpx_s || mb->dec_slots) {
             cJSON *rt = cJSON_AddObjectToObject(x, "rates");
             cJSON_AddNumberToObject(rt, "decoder_busy_pct", nr.busy_pct);
@@ -1667,12 +1697,13 @@ static int mode_get(struct mg_connection *conn)
     }
     {
         const struct mg_request_info *ri = mg_get_request_info(conn);
-        char rq[8] = "", dq[8] = "";
+        char rq[8] = "", dq[8] = "", pq[12] = "";
         if (ri && ri->query_string) {
             mg_get_var(ri->query_string, strlen(ri->query_string), "max_res", rq, sizeof rq);
             mg_get_var(ri->query_string, strlen(ri->query_string), "display", dq, sizeof dq);
+            mg_get_var(ri->query_string, strlen(ri->query_string), "playback", pq, sizeof pq);
         }
-        mode_nvr(d, b, c, &cur, rq, dq);
+        mode_nvr(d, b, c, &cur, rq, dq, pq);
     }
     int n = chmode_catalogue(b, total, CHANNEL_MAX, rows, CHMODE_ROWS_MAX);
     cJSON *a = cJSON_AddArrayToObject(d, "modes");
@@ -1766,9 +1797,20 @@ static int mode_put(struct mg_connection *conn)
         bad = "ip_format";
     }
     /* an NVR's trade: the largest picture and the local display (absent: kept) */
-    char res[8] = "", disp[8] = "";
-    int has_res = 0, has_disp = 0;
+    char res[8] = "", disp[8] = "", play[12] = "";
+    int has_res = 0, has_disp = 0, has_play = 0;
     const cJSON *jr = cJSON_GetObjectItemCaseSensitive(doc, "max_res"), *jd = cJSON_GetObjectItemCaseSensitive(doc, "display");
+    const cJSON *jp = cJSON_GetObjectItemCaseSensitive(doc, "playback");
+    if (jp) {
+        int pn, ps;
+        if (!cJSON_IsString(jp) || nvr_play_parse(jp->valuestring, &pn, &ps) < 0 || pn < 1) {
+            bad = "playback";
+            snprintf(why, sizeof why, "a count and main or sub: 4main, 1sub");
+        } else {
+            snprintf(play, sizeof play, "%s", jp->valuestring);
+            has_play = 1;
+        }
+    }
     if (!bad && jr) {
         if (!cJSON_IsString(jr) || (jr->valuestring[0] && nvr_res_parse(jr->valuestring) == NVR_RES_NONE)) {
             bad = "max_res";
@@ -1847,8 +1889,11 @@ static int mode_put(struct mg_connection *conn)
         int bad_nvr = 0;
         if (cc) {
             config_get(cc);
-            bad_nvr = mgmt_mode_check_nvr(mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, cc->mode.max_res,
-                                          cc->mode.display, nerr, sizeof nerr) < 0;
+            char cp[12];
+            nvr_play_key(cc->mode.play_n, !strcmp(cc->mode.play_from, "sub"), cp, sizeof cp);
+            bad_nvr = mgmt_mode_check_nvr_play(mb, &row, has_res ? res : NULL, has_disp ? disp : NULL,
+                                               has_play ? play : NULL, cc->mode.max_res, cc->mode.display, cp, nerr,
+                                               sizeof nerr) < 0;
             free(cc);
         }
         if (bad_nvr) {
@@ -1857,8 +1902,8 @@ static int mode_put(struct mg_connection *conn)
         }
         return send_json(conn, 200, d);
     }
-    rc = mgmt_mode_apply_nvr(b, mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, api_request_user(), err,
-                             sizeof err);
+    rc = mgmt_mode_apply_nvr_play(b, mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, has_play ? play : NULL,
+                                  api_request_user(), err, sizeof err);
     if (rc != MGMT_OK) {
         cJSON_Delete(d);
         return answer(conn, rc, "id", err);

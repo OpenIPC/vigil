@@ -651,8 +651,17 @@ static void nvr_layout(void)
     uint64_t so, sr, sb, mo, mr, mbs;
     dec_parts(HAL_SUB_W, HAL_SUB_H, 2, &so, &sr, &sb);
     dec_parts(g_run.max_w, g_run.max_h, 2, &mo, &mr, &mbs);
-    uint64_t out = (uint64_t)subs * so + (uint64_t)mains * mo, ratio = (uint64_t)subs * sr + (uint64_t)mains * mr,
-             bs = (uint64_t)subs * sb + (uint64_t)mains * mbs;
+    /* a playback of play_n at once in the main streams' place, the larger */
+    uint64_t po = 0, pr = 0, pbs = 0;
+    if (live && g_run.play_n > 0 && g_run.play_w && g_run.play_h) {
+        dec_parts(g_run.play_w, g_run.play_h, 2, &po, &pr, &pbs);
+        po *= (unsigned)g_run.play_n, pr *= (unsigned)g_run.play_n, pbs *= (unsigned)g_run.play_n;
+    }
+    mo *= (unsigned)mains, mr *= (unsigned)mains, mbs *= (unsigned)mains;
+    if (po > mo) mo = po;
+    if (pr > mr) mr = pr;
+    if (pbs > mbs) mbs = pbs;
+    uint64_t out = (uint64_t)subs * so + mo, ratio = (uint64_t)subs * sr + mr, bs = (uint64_t)subs * sb + mbs;
     for (int i = 0; i < N_POOLS && i < (int)(sizeof g_nvr_kb / sizeof g_nvr_kb[0]); ++i) {
         HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
         uint64_t kb = k_pools[i].kb;

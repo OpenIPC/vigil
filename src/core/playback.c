@@ -131,6 +131,16 @@ typedef struct {
 
 /* The Mode's largest picture decoded (an NVR's, nvr_budget.h): pixels, 0 none. */
 static uint64_t g_cap_px;
+/* The decoder engine's measured time a picture and the share of its
+ * second it keeps up at (play_set_rate; 0: not known). */
+static unsigned g_rate_pic_us, g_rate_mpx_us, g_rate_busy_pct;
+
+void play_set_rate(unsigned pic_us, unsigned mpx_us, unsigned busy_pct)
+{
+    g_rate_pic_us = pic_us;
+    g_rate_mpx_us = mpx_us;
+    g_rate_busy_pct = busy_pct;
+}
 
 void play_set_cap(unsigned w, unsigned h) { g_cap_px = (uint64_t)w * h; }
 
@@ -172,11 +182,35 @@ static int keys_smooth(const play_t *p, int speed)
     return (uint64_t)speed * 1000000 / PLAY_Q >= (uint64_t)PLAY_KEYS_SMOOTH * gop;
 }
 
+/* The engine's share every picture of the tracks would take at `speed`
+ * (%, their pictures' sizes and rates as read; 0: not known yet, or no
+ * rate measured). Locked. */
+static unsigned rate_pct(const play_t *p, int speed)
+{
+    if (!g_rate_busy_pct || (!g_rate_pic_us && !g_rate_mpx_us) || speed <= 0) return 0;
+    double us = 0;
+    for (int i = 0; i < p->n; ++i) {
+        const track_t *t = &p->t[i];
+        if (!t->si.width || !t->si.height) continue;
+        /* its pictures a second as recorded (25 until a duration is known) */
+        double fps = t->last_dur ? 1e6 / (double)t->last_dur : 25.0;
+        if (fps > 60) fps = 60;
+        us += fps * speed / PLAY_Q * (g_rate_pic_us + g_rate_mpx_us * ((double)t->si.width * t->si.height / 1e6));
+    }
+    return (unsigned)(us / 10000 + 0.5);
+}
+
+/* Every picture of the tracks would take more of the engine than it keeps
+ * up at: keyframes only, said, rather than the decoders falling behind
+ * and the pictures stuttering. */
+static int rate_over(const play_t *p, int speed) { return rate_pct(p, speed) > g_rate_busy_pct; }
+
 /* How an epoch at `speed` reads (locked). */
 static int mode_of(const play_t *p, int speed)
 {
     if (speed < 0) return M_KEY_REV;
-    if (play_speed_keys(speed) || keys_smooth(p, speed) || (speed > 4 * PLAY_Q && p->full_fail && speed >= p->full_fail))
+    if (play_speed_keys(speed) || keys_smooth(p, speed) || (speed > 4 * PLAY_Q && p->full_fail && speed >= p->full_fail) ||
+        rate_over(p, speed))
         return M_KEY_FWD;
     return M_NORMAL;
 }
@@ -1198,6 +1232,8 @@ void play_status(play_t *p, play_status_t *st)
     st->fell_back = p->mode == M_KEY_FWD && !play_speed_keys(p->speed) && p->speed > 4 * PLAY_Q && p->full_fail &&
                     p->speed >= p->full_fail;
     st->behind_ms = p->mode == M_NORMAL && p->speed > 4 * PLAY_Q ? (unsigned)(p->behind / 1000) : 0;
+    st->rate_pct = rate_pct(p, p->speed);
+    st->rate_keys = p->mode == M_KEY_FWD && rate_over(p, p->speed) && !play_speed_keys(p->speed);
     st->pos_us = p->pos;
     st->at_end = p->at_end;
     st->gap_seq = p->gap_seq;

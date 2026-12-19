@@ -41,10 +41,15 @@ void config_mode_set(config_mode_t *m, const chmode_row_t *row)
     char res[sizeof m->max_res], disp[sizeof m->display];
     memcpy(res, m->max_res, sizeof res);
     memcpy(disp, m->display, sizeof disp);
+    int play_n = m->play_n;
+    char play_from[sizeof m->play_from];
+    memcpy(play_from, m->play_from, sizeof play_from);
     memset(m, 0, sizeof *m);
     m->auto_split = auto_split;
     memcpy(m->max_res, res, sizeof res);
     memcpy(m->display, disp, sizeof disp);
+    m->play_n = play_n;
+    memcpy(m->play_from, play_from, sizeof play_from);
     m->analog = row->analog;
     snprintf(m->analog_format, sizeof m->analog_format, "%s", row->analog ? chmode_fmt_key(row->afmt) : "");
     m->ip = row->ip;

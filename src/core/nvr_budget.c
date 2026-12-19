@@ -207,6 +207,40 @@ static void lack(nvr_kind_t *k, unsigned need, unsigned left)
 
 void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, nvr_row_t *o)
 {
+    nvr_row_play(b, m, channels, res, disp, 0, 0, o);
+}
+
+void nvr_play_key(int n, int sub, char *out, size_t cap)
+{
+    if (n <= 0) snprintf(out, cap, "%s", "");
+    else snprintf(out, cap, "%d%s", n, sub ? "sub" : "main");
+}
+
+int nvr_play_parse(const char *key, int *n, int *sub)
+{
+    *n = 0;
+    *sub = 0;
+    if (!key || !key[0]) return 0;
+    char *end;
+    long v = strtol(key, &end, 10);
+    if (v < 1 || v > 64 || (strcmp(end, "main") && strcmp(end, "sub"))) return -1;
+    *n = (int)v;
+    *sub = !strcmp(end, "sub");
+    return 0;
+}
+
+int nvr_play_counts(int cap, int *out, int max)
+{
+    static const int k[] = { 1, 4, 9, 16, 25, 36 };
+    int n = 0;
+    for (size_t i = 0; i < sizeof k / sizeof k[0] && n < max; ++i)
+        if (k[i] <= cap) out[n++] = k[i];
+    return n;
+}
+
+void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int play_n,
+                  int play_sub, nvr_row_t *o)
+{
     memset(o, 0, sizeof *o);
     o->channels = channels;
     if (!b) return;
@@ -235,6 +269,15 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
         o->side_kb += o->side_kb / 8 * b->dec_spare_8ths;
         o->main_kb += once;
         if (mains) o->side_kb += once;
+        /* a playback of play_n at once, each its main stream or its sub */
+        if (play_n > 0) {
+            unsigned pw = play_sub ? HAL_SUB_W : mw, ph = play_sub ? HAL_SUB_H : mh;
+            o->play_n = play_n;
+            o->play_sub = play_sub;
+            o->play_kb = (unsigned)play_n * nvr_dec_cost_kb(&b->dec, pw, ph);
+            o->play_kb += o->play_kb / 8 * b->dec_spare_8ths;
+            o->play_kb += nvr_dec_once_kb(&b->dec, pw, ph);
+        }
     }
     o->shown_only = b->shown_only;
     if (o->shown_only && o->main_kb > o->grid_kb + o->side_kb) {
@@ -262,6 +305,51 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
         for (int k = 0; k < NVR_KINDS; ++k)
             snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
         return;
+    }
+    if (o->play_kb > o->main_kb && (!o->shown_only || o->play_kb > o->grid_kb + o->side_kb)) {
+        o->play_peak = 1;
+        o->mains_peak = 0;
+        snprintf(o->note, sizeof o->note, "a playback of %d %s at once sets it", o->play_n,
+                 o->play_sub ? "sub-streams" : "main streams");
+    }
+    if (o->fits && o->play_n && b->max_decoders > 0 && o->play_n > b->max_decoders) {
+        o->fits = 0;
+        o->left_kb = 0;
+        snprintf(o->why, sizeof o->why, "a playback of %d at once needs %d decoders, the recorder's decoder takes %d",
+                 o->play_n, o->play_n, b->max_decoders);
+        for (int k = 0; k < NVR_KINDS; ++k)
+            snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
+        return;
+    }
+    /* the playback's rates: its sessions must open; past the engine's rate
+     * it plays keyframes (playback.h's play_set_rate), said */
+    if (o->fits && o->play_n && (b->dec_pic_us || b->dec_mpx_us) && b->dec_busy_pct) {
+        unsigned pw = o->play_sub ? HAL_SUB_W : mw, ph = o->play_sub ? HAL_SUB_H : mh;
+        int beside = b->rate_shown_only ? 0 : channels;
+        if (b->dec_slots > 0 && o->play_n + beside > b->dec_slots) {
+            o->fits = 0;
+            o->left_kb = 0;
+            snprintf(o->why, sizeof o->why, "a playback of %d at once%s needs %d decoders, the decoder driver takes %d",
+                     o->play_n, beside ? " beside the live grid" : "", o->play_n + beside, b->dec_slots);
+            for (int k = 0; k < NVR_KINDS; ++k)
+                snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
+            return;
+        }
+        double each = pic_us(b, pw, ph), cap_us = b->dec_busy_pct * 10000.0;
+        double grid_us = beside * HAL_CAM_FPS * pic_us(b, HAL_SUB_W, HAL_SUB_H);
+        double need = o->play_n * HAL_CAM_FPS * each + grid_us;
+        if (need > cap_us) {
+            double mpx = (double)pw * ph / 1e6;
+            unsigned need_mpx = (unsigned)(o->play_n * HAL_CAM_FPS * mpx + 0.5);
+            unsigned can_mpx = b->dec_mpx_us ? (unsigned)(cap_us / b->dec_mpx_us + 0.5) : 0;
+            double left = cap_us > grid_us ? cap_us - grid_us : 0;
+            unsigned fps = (unsigned)(left / (o->play_n * each));
+            snprintf(o->play_note, sizeof o->play_note,
+                     "%d x %s %s playback needs about %u Mpx/s, the decoder does about %u: every picture would be "
+                     "about %u fps each, so it plays keyframes%s",
+                     o->play_n, o->play_sub ? "sub-stream" : "main", o->play_sub ? "D1" : res ? nvr_res_name(res) : "largest", need_mpx,
+                     can_mpx, fps, o->play_sub ? "" : ", or choose the sub-stream");
+        }
     }
     /* the rates of the live view alone (nothing decoded otherwise) */
     const int grid_ch = disp == HAL_DISP_LIVE && b->max_decoders >= 0 ? channels : 0;
@@ -405,6 +493,21 @@ int nvr_boot_pending(const char *max_res, const char *display, int channels)
     return r != br || d != bd || channels != bch;
 }
 
+static _Atomic int g_boot_play_n = -1, g_boot_play_sub;
+
+void nvr_boot_play_set(int n, int sub)
+{
+    g_boot_play_n = n;
+    g_boot_play_sub = sub;
+}
+
+int nvr_boot_play_pending(int n, int sub)
+{
+    /* nothing laid out for a playback yet (no picture size chosen): none */
+    if (g_boot_play_n < 0 || g_boot_ch <= 0) return 0;
+    return n != g_boot_play_n || (!!sub) != (!!g_boot_play_sub);
+}
+
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
 {
     for (int k = 0; k < n; ++k) why[k][0] = 0;
@@ -443,7 +546,10 @@ unsigned nvr_dec_kb(const nvr_row_t *r)
      * decoded beside it (a still, a thumbnail), or the main streams alone
      * (full screen and a playback, the grid closed), the larger */
     unsigned grid = r->grid_kb + r->side_kb;
-    unsigned dec = r->shown_only ? (grid > r->main_kb ? grid : r->main_kb) : r->grid_kb + r->main_kb;
+    /* a playback: in the main streams' place (the grid's tiles hidden
+     * meanwhile where only shown tiles decode), the larger of the two */
+    unsigned mains = r->play_kb > r->main_kb ? r->play_kb : r->main_kb;
+    unsigned dec = r->shown_only ? (grid > mains ? grid : mains) : r->grid_kb + mains;
     return r->base_kb + r->display_kb + dec;
 }
 

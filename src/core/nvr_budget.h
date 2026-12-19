@@ -140,6 +140,13 @@ typedef struct {
      * not fit (why), past warn_pct of one rate_note says which. */
     unsigned   busy_pct, jobs_s, scl_mpx, slots;
     char       rate_note[160];
+    /* The playback counted (nvr_row_play): its decoders' memory, and when
+     * the engine keeps up with fewer pictures than every one of them, why
+     * and what it plays instead. */
+    int        play_n, play_sub;
+    unsigned   play_kb;
+    int        play_peak;               /* the playback's memory sets the figure */
+    char       play_note[200];
     unsigned   base_kb;
     unsigned   left_kb;                 /* the analytics' */
     nvr_kind_t kind[NVR_KINDS];
@@ -150,6 +157,25 @@ typedef struct {
 /* Row `channels` at class `res` and display `disp` on board `b` with
  * models `m` (NULL: the board's defaults). */
 void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, nvr_row_t *out);
+
+/* ... and a playback of `play_n` cameras at once (0: none counted beyond
+ * the main streams), each its main stream at `res` or its sub-stream
+ * (play_sub). While Playback is open the live grid's decoders are
+ * released where only the tiles on screen are decoded (its tiles are
+ * hidden): the larger of the live view and the playback then counts, else
+ * both. Its memory and the decoder sessions it needs fit the row or it
+ * does not fit (why); the engine's rate past what it keeps up with is said
+ * (play_note: it plays keyframes only, about so many pictures a second
+ * each at every picture, or the sub-stream). */
+void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int play_n,
+                  int play_sub, nvr_row_t *out);
+
+/* The Playback choice as a key ("4main", "16sub"; "" none) and back: 0,
+ * or -1 for a key that is not one. The counts offered (1, 4, 9, 16, ...
+ * up to `cap`, the player's tracks at most: PLAY_TRACKS). */
+void nvr_play_key(int n, int sub, char *out, size_t cap);
+int  nvr_play_parse(const char *key, int *n, int *sub);
+int  nvr_play_counts(int cap, int *out, int max);
 
 /* The table's channel counts, smallest first, those the board takes
  * (`cap`: its channels at most): 4, 9, 16, 32, 36, 64 up to it, and `cap`
@@ -187,6 +213,10 @@ nvr_res_t nvr_boot_res(int *disp, int *channels);
  * none chosen; `channels` its mode's) is not the one this start laid out:
  * it waits for the reboot. 0 too before nvr_boot_set (unknown). */
 int nvr_boot_pending(const char *max_res, const char *display, int channels);
+/* The playback this start laid out for (main.c), and whether the one
+ * saved differs (it waits for the reboot too). */
+void nvr_boot_play_set(int n, int sub);
+int  nvr_boot_play_pending(int n, int sub);
 /* Per kind (NVR_K_*), on board `b` under the trade in force: what it
  * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);

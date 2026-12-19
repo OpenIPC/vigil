@@ -150,6 +150,12 @@ typedef struct hal_run_mode {
     unsigned  max_w, max_h;
     int       display;
     unsigned  dec_kb;
+    /* ... and the playback it is laid out for (config mode.play_n,
+     * play_from): cameras at once, each decoded at play_w x play_h (the
+     * main streams' largest, or a sub-stream's HAL_SUB_W x HAL_SUB_H);
+     * 0: the main streams' room alone. */
+    int       play_n;
+    unsigned  play_w, play_h;
 } hal_run_mode_t;
 
 /* Before hal_init; a platform without analog inputs may ignore it. */

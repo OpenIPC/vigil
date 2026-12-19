@@ -2224,6 +2224,20 @@ channels detection has room for with every kind that fits counted;
 the trade saved (size, display, channels) is not the one this start laid
 the video memory out for; it takes effect after the reboot.
 
+The playback laid out for (`mode.play_n`, `mode.play_from`; Operation >
+Mode, Playback at once): `playback` in force (`"1main"`, `"4sub"`),
+`playbacks` offered (each `key`, `count`, `from`: the counts the player
+plays, PLAY_TRACKS at most), `table_playback` the rows' (`?playback=`),
+`cameras` and `sub_recorded` (how many record their sub-stream too). Each
+row counts it: while Playback is open the live grid's decoders are given
+back where only the tiles on screen decode, so the larger of the two
+counts; its memory and decoder sessions must fit (`why`), and past the
+decoder engine's rate `playback_note` says it plays keyframes and about
+how many pictures a second each would be. `rates` (where the board
+measured them): `decoder_busy_pct`, `jobs_s` (pictures decoded and scaler
+jobs a second), `scaler_mpx_s`, `decoders`; `rate_note` past 80 % of one.
+`PUT` takes `playback` beside `max_res` and `display`.
+
 ### `PUT /api/v1/system/mode`
 
 `{"id": "4x720p+2xip1080p"}` (or `analog`, `analog_format`, `ip`,

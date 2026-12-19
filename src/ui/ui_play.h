@@ -107,6 +107,8 @@ enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_P
 typedef struct {
     int       running, paused, speed, keyframes, at_end;
     int       fell_back;                /* keyframes: every picture could not keep up at this speed */
+    int       rate_keys;                /* keyframes: every picture of these cameras is more than the decoder does */
+    unsigned  rate_pct;                 /* ... the decoder engine's share they would take (%) */
     long long pos_ms;
     unsigned  gap_seq;                  /* +1 at each gap jumped (to gap_to_ms) */
     long long gap_to_ms;

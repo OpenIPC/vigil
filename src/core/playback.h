@@ -99,6 +99,13 @@ typedef struct {
  * a main stream with more pixels than w x h reads its sub-stream instead,
  * where it was recorded (status: capped); 0 x 0 none. Before play_start. */
 void play_set_cap(unsigned w, unsigned h);
+/* The decoder engine's measured time a picture (pic_us + mpx_us a
+ * megapixel) and the share of its second it keeps up at (hal_mem_budget_t:
+ * 0 not known): where every picture of the tracks would take more (16
+ * main streams at 1080p on an NT98332), only their keyframes are played,
+ * and the status says so (rate_keys), rather than every picture falling
+ * behind. Any thread. */
+void play_set_rate(unsigned pic_us, unsigned mpx_us, unsigned busy_pct);
 
 typedef struct {
     int cam;                            /* 1-based, as the pool's */
@@ -120,6 +127,8 @@ typedef struct {
     int      keyframes;                 /* only keyframes now */
     int      fell_back;                 /* ... because every picture could not keep up at this speed */
     unsigned behind_ms;                 /* every picture at a fast speed: how far behind the clock, real time */
+    unsigned rate_pct;                  /* every picture of the tracks: the engine's share (%), 0 not known */
+    int      rate_keys;                 /* keyframes only: every picture would take more than it keeps up at */
     uint64_t pos_us;                    /* the clock, UTC microseconds */
     int      at_end;                    /* nothing more that way (for now: recording goes on) */
     unsigned gap_seq;                   /* +1 at each jump over a gap */

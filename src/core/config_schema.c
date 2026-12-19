@@ -722,6 +722,7 @@ static const char *const mode_formats[] = { "",    "d1",  "720n", "960h", "720p"
 
 static const char *const mode_res[] = { "", "2mp", "4mp", "8mp", "12mp", NULL };
 static const char *const mode_displays[] = { "live", "menus", "none", NULL };
+static const char *const mode_play_from[] = { "main", "sub", NULL };
 
 static const schema_field_t mode_fields[] = {
     { .key = "analog", INT(config_mode_t, analog), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
@@ -754,6 +755,17 @@ static const schema_field_t mode_fields[] = {
               "decoded for the screen (the web and the app still show them); none: nothing, and no zero "
               "channel. What is not decoded for the screen goes to the recorder's analytics. Applied by a "
               "reboot." },
+    { .key = "play_n", INT(config_mode_t, play_n), .def_int = 1, .min = 1, .max = CHANNEL_MAX,
+      .label = "Playback at once",
+      .help = "An NVR's: the cameras the screen's Playback plays at once that the video memory and the decoder "
+              "are laid out for (Operation > Mode). While Playback is open the live view's decoders are "
+              "released where the recorder decodes only the tiles on screen, so the larger of the two counts. "
+              "Applied by a reboot." },
+    { .key = "play_from", ENUM(config_mode_t, play_from, mode_play_from), .def_str = "main",
+      .label = "Playback from",
+      .help = "main: each camera's main stream, at most the largest picture decoded; sub: its recorded "
+              "sub-stream (cameras[].record_sub), a fraction of the decoding, so many more play every picture "
+              "at once. Applied by a reboot." },
 };
 
 static const schema_field_t snapshot_fields[] = {
