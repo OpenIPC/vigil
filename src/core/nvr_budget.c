@@ -143,14 +143,25 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
     o->display_kb = (disp != HAL_DISP_NONE ? b->gui_kb + b->zero_kb : 0) + (disp == HAL_DISP_LIVE ? b->plane_kb : 0);
     if (disp == HAL_DISP_LIVE && b->max_decoders >= 0) {
         /* every tile at once (a split of them all) shows its sub-stream */
+        unsigned one = nvr_dec_cost_kb(&b->dec, mw, mh), once = nvr_dec_once_kb(&b->dec, mw, mh);
+        int mains = b->main_decoders > 0 ? b->main_decoders : 0;
         o->grid_kb = (unsigned)channels * nvr_dec_cost_kb(&b->dec, HAL_SUB_W, HAL_SUB_H);
-        o->main_kb = (unsigned)(b->main_decoders > 0 ? b->main_decoders : 0) * nvr_dec_cost_kb(&b->dec, mw, mh);
+        o->main_kb = (unsigned)mains * one;
+        o->side_kb = mains ? one : 0;
         /* the room the platform lays out beside them */
         o->grid_kb += o->grid_kb / 8 * b->dec_spare_8ths;
         o->main_kb += o->main_kb / 8 * b->dec_spare_8ths;
-        o->main_kb += nvr_dec_once_kb(&b->dec, mw, mh);
+        o->side_kb += o->side_kb / 8 * b->dec_spare_8ths;
+        o->main_kb += once;
+        if (mains) o->side_kb += once;
     }
     o->shown_only = b->shown_only;
+    if (o->shown_only && o->main_kb > o->grid_kb + o->side_kb) {
+        o->mains_peak = 1;
+        snprintf(o->note, sizeof o->note,
+                 "full screen and a playback (%d main streams) take more than %d tiles with a still beside them",
+                 b->main_decoders, channels);
+    }
     uint64_t used = (uint64_t)nvr_dec_kb(o);
     o->fits = used <= b->video_kb;
     o->left_kb = o->fits ? (unsigned)(b->video_kb - used) : 0;
@@ -314,8 +325,11 @@ int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max)
 
 unsigned nvr_dec_kb(const nvr_row_t *r)
 {
-    /* only the tiles on screen decoded: the grid or a main stream full screen */
-    unsigned dec = r->shown_only ? (r->grid_kb > r->main_kb ? r->grid_kb : r->main_kb) : r->grid_kb + r->main_kb;
+    /* only the tiles on screen decoded: the grid with a main stream
+     * decoded beside it (a still, a thumbnail), or the main streams alone
+     * (full screen and a playback, the grid closed), the larger */
+    unsigned grid = r->grid_kb + r->side_kb;
+    unsigned dec = r->shown_only ? (grid > r->main_kb ? grid : r->main_kb) : r->grid_kb + r->main_kb;
     return r->base_kb + r->display_kb + dec;
 }
 

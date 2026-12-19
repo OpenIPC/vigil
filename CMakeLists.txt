@@ -400,6 +400,11 @@ if(NOT VIGIL_PLATFORM_DETECT)
   list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
 endif()
 
+# Pictures as every platform's decoders and scalers hand them out
+# (semi-planar 4:2:0) into hal_pic_t: shared, SoC-neutral.
+list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c)
+list(APPEND VIGIL_PLATFORM_INCLUDES ${CMAKE_SOURCE_DIR}/src/platform/pic)
+
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal src/arch ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
@@ -410,7 +415,7 @@ if(VIGIL_PLATFORM_DETECT)
   target_include_directories(vigil_platform PRIVATE src/platform/motion)
 endif()
 
-set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
+set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/tile_motion.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
     src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
@@ -443,7 +448,7 @@ foreach(_f au_blk au_norm gop_cache rec_pre stream_tap yolo yunet)
 endforeach()
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
 foreach(_f ${VIGIL_PLATFORM_SOURCES})
-  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$")
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$|/sp420\\.c$")
     list(APPEND _hot_sources ${_f})
   endif()
 endforeach()
@@ -479,9 +484,9 @@ endif()
 if(VIGIL_PLATFORM_LPR)
   target_link_libraries(vigild PRIVATE vigil_lpr)
 endif()
-if(VIGIL_PLATFORM_DETECT)
-  target_link_libraries(vigild PRIVATE vigil_motion)
-endif()
+# the CPU's motion measure: detection's fallback, and the Heatmap's
+# motion from the tiles where there is no engine (tile_motion.c)
+target_link_libraries(vigild PRIVATE vigil_motion)
 if(VIGIL_API)
   target_link_libraries(vigild PRIVATE vigil_api)
   target_compile_definitions(vigild PRIVATE VIGIL_HAVE_USERS)

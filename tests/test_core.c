@@ -85,6 +85,7 @@
 #include "sstar_geom.h"
 #include "hi_mmz.h"
 #include "hi_pic.h"
+#include "sp420.h"
 #include "nvt_ui_scale.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
@@ -818,6 +819,27 @@ static void test_hi_pic(void)
           st.y[1 * SW + 3] == 31 && st.u[1 * (SW / 2) + 2] == 201 && st.v[2] == 102 && st.u == st.y + SW * SH &&
           st.v == st.u + SW * SH / 4, "hi_pic_copy");
     free(st.y);
+
+    /* sp420 (every platform's semi-planar pictures): the same rows read as
+     * NV12 (U first: SigmaStar, Rockchip, Intel) swap the planes; a part
+     * of it at its own size (a DRM tile's still) starts at its corner. */
+    sp420_t nv12 = { sy, sc, SW, SH, YS, CS, 0 };
+    CHECK(sp420_copy(&nv12, NULL, &st) == 0 && st.u[2] == 102 && st.v[1 * (SW / 2) + 2] == 201 &&
+          st.y[1 * SW + 3] == 31, "sp420_copy NV12: U %u V %u", st.u[2], st.v[1 * (SW / 2) + 2]);
+    free(st.y);
+    vg_rect_t part = { 4, 2, 4, 2 };
+    CHECK(sp420_copy(&nv12, &part, &st) == 0 && st.w == 4 && st.h == 2 && st.y[0] == 42 && st.y[1] == 52 &&
+              st.y[4] == 43 && st.u[0] == 102 && st.u[1] == 103 && st.v[0] == 201,
+          "sp420_copy part: %ux%u Y %u %u %u U %u %u V %u", st.w, st.h, st.y[0], st.y[1], st.y[4], st.u[0], st.u[1],
+          st.v[0]);
+    free(st.y);
+    part = (vg_rect_t){ 6, 0, 4, 2 };
+    CHECK(sp420_copy(&nv12, &part, &st) < 0, "sp420_copy: a part past the picture refused");
+    memset(du, 2, sizeof du);
+    memset(dv, 3, sizeof dv);
+    r = (vg_rect_t){ 0, 0, 8, 4 };
+    sp420_draw(&dst, &r, &nv12, row);
+    CHECK(du[0] == 100 && dv[0] == 200 && du[1] == 101, "sp420_draw NV12: U %u V %u", du[0], dv[0]);
 }
 
 static void test_aspect_zoom(void)

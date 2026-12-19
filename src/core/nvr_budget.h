@@ -18,8 +18,12 @@
  *                         a full-screen tile and a playback, and the
  *                         decoder device's buffer kept once (once) at
  *                         that size; where only the tiles on screen are
- *                         decoded (shown_only) the grid or the main
- *                         streams, the larger; a board whose decoder
+ *                         decoded (shown_only) the larger of the grid
+ *                         with one main stream beside it (a still, a
+ *                         thumbnail decoded on the side) and the main
+ *                         streams alone (full screen and a playback,
+ *                         the grid closed): the row says which; a
+ *                         board whose decoder
  *                         takes fewer channels than a split of them all
  *                         (max_decoders) does not fit
  *   the zero channel      zero_kb unless no display (it encodes the screen)
@@ -112,7 +116,10 @@ typedef struct {
     unsigned   display_kb;              /* the planes and the zero channel's encoder */
     unsigned   grid_kb;                 /* the live grid's decoders */
     unsigned   main_kb;                 /* the main streams' (and the decoder's buffer kept once) */
-    int        shown_only;              /* the grid's and the main streams' not open together: the larger counts */
+    unsigned   side_kb;                 /* one of them (and that buffer): beside the grid where shown_only */
+    int        shown_only;              /* the grid's and all the main streams' not open together */
+    int        mains_peak;              /* shown_only: the main streams alone take more than the grid with one */
+    char       note[120];               /* fitting, mains_peak: "full screen and a playback take more than ..." */
     unsigned   base_kb;
     unsigned   left_kb;                 /* the analytics' */
     nvr_kind_t kind[NVR_KINDS];

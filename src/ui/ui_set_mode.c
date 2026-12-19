@@ -282,6 +282,15 @@ static void choice_cb(lv_event_t *e)
     lv_group_focus_obj(focus ? m->disp_dd : m->res_dd);
 }
 
+/* Where the decoders' figure is not the tiles': what sets it. */
+static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
+{
+    if (!r->dec_note[0]) return;
+    char t[160];
+    snprintf(t, sizeof t, "Only the tiles on screen are decoded: %s.", r->dec_note);
+    ui_set_note(m->kinds, t, UI_C(TEXT2));
+}
+
 /* The row chosen: each kind, and why one does not fit. */
 static void nvr_kinds(mode_page_t *m)
 {
@@ -299,11 +308,13 @@ static void nvr_kinds(mode_page_t *m)
         snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB free.", r->name,
                  r->dec_mb, r->left_mb);
         ui_set_note(m->kinds, t, UI_C(TEXT));
+        dec_note(m, r);
         return;
     }
     snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB for the analytics.",
              r->name, r->dec_mb, r->left_mb);
     ui_set_note(m->kinds, t, UI_C(TEXT));
+    dec_note(m, r);
     for (int k = 0; k < UI_NVR_KINDS; ++k) {
         if (r->kind_fits[k]) continue;
         snprintf(t, sizeof t, "%s: %s.", m->cat->kinds[k], r->kind_why[k]);

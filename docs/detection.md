@@ -356,14 +356,18 @@ table without the kinds. The page says once that there is no analytics
 engine. Each row shows the video memory its decoders take, and a row
 that does not fit says why: the memory, or a decoder that takes fewer
 channels than a split of them all (`max_decoders`). There only the tiles
-on screen are decoded (`shown_only`), so the live view needs the grid or
-the main streams, whichever is larger, not both
+on screen are decoded (`shown_only`), so the live view needs the grid
+with one main stream decoded beside it (a still, a thumbnail) or the
+main streams alone (full screen and a playback), whichever is larger,
+not all of them; a row where the latter is larger says so, since rows
+of different channels can then show the same figure
 ([platforms/sigmastar.md](platforms/sigmastar.md#video-memory-the-modes-table)).
 
 **Tests:** `test_mode`'s `test_nvr_budget` (the classes, the counts, the
 interpolation, rows on a board with an NT98332's figures, each display,
 the suggestions) and `test_nvr_sigmastar` (an SSR621Q's: no engine, the
-grid or the main streams, the decoder's channels); `api_test.py` and
+grid with a still or the main streams alone, the row's note, every
+resolution's rows growing with their channels, the decoder's channels); `api_test.py` and
 `webui_test.py` on the generic platform's `VIGIL_NVR_BUDGET`
 (`<MB>:sigmastar[:<decoders>]` for an SSR621Q's figures); `test_ui`
 (`operation_mode_nvr_*`, `operation_mode_nvr_sigmastar*`).

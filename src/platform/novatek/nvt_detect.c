@@ -50,6 +50,7 @@
 #include "nvt_net.h"
 #include "mblock.h"
 #include "mgate.h"
+#include "sp420.h"
 #include "yolo.h"
 #include "vg_thread.h"
 
@@ -59,6 +60,7 @@
 #define DET_PROC_DEV    120                     /* the videoproc device that scales for looks */
 #define IN_W            640
 #define IN_H            384
+#define DET_STILL_DEV   123                     /* the one that untiles a picture decoded on the side (nvt_still) */
 #define DET_LPR_DEV     121                     /* the one that crops a vehicle for its plate */
 #define LPR_CROP_MIN    64                      /* the least window it crops without enlarging it */
 #define BS_SUB          (1u << 20)              /* an access unit of a sub-stream, at most */
@@ -1606,6 +1608,232 @@ void hal_det_plate_close(void)
     pthread_mutex_lock(&g_dlock);
     pd_close();
     pthread_mutex_unlock(&g_dlock);
+}
+
+/* ---- a keyframe decoded on the side (hal_dec_still, nvt_hal.h) ----
+ *
+ * The plates' keyframe decoder's way, on a decoder path and user blocks
+ * of its own, opened for one keyframe and closed at once: a free path
+ * after the display's, one picture at the stream's size and a bitstream
+ * block. Its memory is counted in detection's room (g_chan_used, under
+ * g_dlock) where that has it free, the plates' keyframe decoder's share
+ * kept; else, with no room set aside for detection, the user pool's own
+ * part (the zero channel's and JPEG's blocks; a block it does not have
+ * is refused, nothing else is touched). The picture is read through an
+ * uncached mapping: a cached alias of a hardware-written block was once
+ * followed by the board resetting (the motion measure, above). */
+
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+              char *why, size_t cap)
+{
+    if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
+        snprintf(why, cap, "not H.264 or H.265");
+        return -1;
+    }
+    if (!si || !si->width || !si->height || !key || !key->len) {
+        snprintf(why, cap, "no picture size or keyframe");
+        return -1;
+    }
+    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H || key->len > BS_GROW_MAX) {
+        snprintf(why, cap, "a %ux%u keyframe of %zu bytes is past the decoder's", si->width, si->height, key->len);
+        return -1;
+    }
+    const unsigned w = si->width, h = si->height;
+    const unsigned ow = w & ~1u, oh = h & ~1u;
+    const size_t bs = bs_for(key->len);
+    const UINT32 pb = pic_bytes(codec, w, h);
+    /* the decoder's picture comes tiled (YUV420_MB2 on an NT98332): the
+     * scaler writes it out plain, at its size, into a block of its own */
+    HD_VIDEO_FRAME t;
+    memset(&t, 0, sizeof t);
+    t.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+    t.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+    t.dim = (HD_DIM){ ALIGN_CEIL(ow, 16), oh };
+    const UINT32 qb = hd_common_mem_calc_buf_size(&t);
+    const unsigned long long need = (unsigned long long)bs + pb + qb;
+    pthread_mutex_lock(&g_still_lock);
+    pthread_mutex_lock(&g_dlock);
+    unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+    int counted = 0;
+    if (room) {
+        unsigned long long used = shared_bytes() + g_chan_used + pd_held_back();
+        if (used + need > room) {
+            pthread_mutex_unlock(&g_dlock);
+            pthread_mutex_unlock(&g_still_lock);
+            snprintf(why, cap, "%ux%u needs %llu MiB of the HDAL user pool, %llu MiB free beside detection now", w,
+                     h, (need + (1u << 20) - 1) >> 20, used < room ? (room - used) >> 20 : 0);
+            return -1;
+        }
+        g_chan_used += need;
+        counted = 1;
+    }
+    int p = path_take(DET_CH + 1);
+    pthread_mutex_unlock(&g_dlock);
+    HD_PATH_ID path = 0, proc = 0;
+    HD_COMMON_MEM_VB_BLK pblk = HD_COMMON_MEM_VB_INVALID_BLK, bblk = HD_COMMON_MEM_VB_INVALID_BLK,
+                         qblk = HD_COMMON_MEM_VB_INVALID_BLK;
+    UINTPTR ppa = 0, bpa = 0, qpa = 0;
+    void *bva = NULL;
+    const uint8_t *pva = NULL;
+    UINT32 pmap = 0;
+    int rc = -1, opened = 0, proc_open = 0;
+    long long t_dec = 0;
+    HD_RESULT r = HD_OK;
+    long long t0 = now_us();
+    if (p < 0) {
+        snprintf(why, cap, "no decoder path free now");
+        goto out;
+    }
+    pblk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, pb, DDR_ID0);
+    ppa = pblk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(pblk) : 0;
+    bblk = ppa ? hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, (UINT32)bs, DDR_ID0) : HD_COMMON_MEM_VB_INVALID_BLK;
+    bpa = bblk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(bblk) : 0;
+    bva = bpa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, bpa, (UINT32)bs) : NULL;
+    if (!bva) {
+        snprintf(why, cap, "no %llu MiB of the HDAL user pool free now", (need + (1u << 20) - 1) >> 20);
+        goto out;
+    }
+    if ((r = dec_path_open(p, codec, w, h, (int)si->refs, 1, &path)) != HD_OK) {
+        snprintf(why, cap, "the decoder path did not open (%d)", (int)r);
+        goto out;
+    }
+    opened = 1;
+    memcpy(bva, key->data, key->len);
+    hd_common_mem_flush_cache(bva, (unsigned)key->len);
+    HD_VIDEODEC_BS in;
+    memset(&in, 0, sizeof in);
+    in.sign = MAKEFOURCC('V', 'S', 'T', 'M');
+    in.vcodec_format = codec == VG_CODEC_H265 ? HD_CODEC_TYPE_H265 : HD_CODEC_TYPE_H264;
+    in.ddr_id = DDR_ID0;
+    in.phy_addr = bpa;
+    in.size = (UINT32)key->len;
+    in.blk = bblk;
+    HD_VIDEO_FRAME f;
+    memset(&f, 0, sizeof f);
+    f.sign = dec_sign(codec);
+    f.ddr_id = DDR_ID0;
+    f.dim.w = ALIGN_CEIL(w, 64);
+    f.dim.h = ALIGN_CEIL(h, 64);
+    f.phy_addr[0] = ppa;
+    f.blk = pblk;
+    int wait = timeout_ms > 0 ? timeout_ms : 500;
+    if ((r = hd_videodec_push_in_buf(path, &in, &f, wait)) != HD_OK ||
+        (r = hd_videodec_pull_out_buf(path, &f, wait)) != HD_OK) {
+        snprintf(why, cap, "the keyframe did not decode (%d)", (int)r);
+        goto out;
+    }
+    /* the picture in the block given: plain 4:2:0 read as it is, its luma
+     * rows bg_w apart and the chroma (interleaved) after bg_h of them
+     * unless said; another layout through the scaler first */
+    unsigned bw = (unsigned)f.reserved[0], bh = (unsigned)f.reserved[1];
+    if (!bw || !bh || bw >= 0x10000) bw = ALIGN_CEIL(w, 64), bh = ALIGN_CEIL(h, 64);
+    if (f.phy_addr[0] != ppa) {
+        snprintf(why, cap, "the decoder's picture is not in its block");
+        goto out;
+    }
+    UINTPTR ypa = ppa, uvpa = f.phy_addr[1] ? f.phy_addr[1] : ppa + (UINTPTR)bw * bh;
+    UINT32 ys = bw, have = pb;
+    if (f.pxlfmt != HD_VIDEO_PXLFMT_YUV420) {
+        qblk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, qb, DDR_ID0);
+        qpa = qblk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(qblk) : 0;
+        if (!qpa) {
+            snprintf(why, cap, "no %u MiB of the HDAL user pool for the plain picture", (qb + (1u << 20) - 1) >> 20);
+            goto out;
+        }
+        if ((r = hd_videoproc_open(HD_VIDEOPROC_IN(DET_STILL_DEV, 0), HD_VIDEOPROC_OUT(DET_STILL_DEV, 0), &proc)) !=
+            HD_OK) {
+            snprintf(why, cap, "the scaler did not open (%d)", (int)r);
+            goto out;
+        }
+        proc_open = 1;
+        HD_VIDEOPROC_DEV_CONFIG pc;
+        memset(&pc, 0, sizeof pc);
+        pc.data_pool[0].mode = HD_VIDEOPROC_POOL_ENABLE;
+        pc.data_pool[0].counts = HD_VIDEOPROC_SET_COUNT(1, 0);
+        pc.data_pool[1].mode = HD_VIDEOPROC_POOL_DISABLE;
+        pc.data_pool[2].mode = HD_VIDEOPROC_POOL_DISABLE;
+        pc.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
+        HD_VIDEOPROC_OUT po;
+        memset(&po, 0, sizeof po);
+        po.rect = (HD_URECT){ 0, 0, ow, oh };
+        po.bg = t.dim;
+        po.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+        po.dir = HD_VIDEO_DIR_NONE;
+        HD_VIDEOPROC_IN pin;
+        memset(&pin, 0, sizeof pin);
+        pin.dim = (HD_DIM){ bw, bh };
+        pin.pxlfmt = f.pxlfmt;
+        pin.dir = HD_VIDEO_DIR_NONE;
+        HD_VIDEOPROC_CROP crop;
+        memset(&crop, 0, sizeof crop);
+        crop.mode = HD_CROP_ON;
+        crop.win.coord = (HD_DIM){ bw, bh };
+        crop.win.rect = (HD_IRECT){ 0, 0, ow, oh };
+        HD_VIDEO_FRAME q;
+        memset(&q, 0, sizeof q);
+        q.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+        q.ddr_id = DDR_ID0;
+        q.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+        q.dim = t.dim;
+        q.phy_addr[0] = qpa;
+        q.blk = qblk;
+        HD_VIDEO_FRAME qo = q;
+        if ((r = hd_videoproc_set(proc, HD_VIDEOPROC_PARAM_DEV_CONFIG, &pc)) != HD_OK ||
+            (r = hd_videoproc_set(proc, HD_VIDEOPROC_PARAM_OUT, &po)) != HD_OK ||
+            (r = hd_videoproc_set(proc, HD_VIDEOPROC_PARAM_IN, &pin)) != HD_OK ||
+            (r = hd_videoproc_set(proc, HD_VIDEOPROC_PARAM_IN_CROP, &crop)) != HD_OK ||
+            (r = hd_videoproc_push_in_buf(proc, &f, &qo, wait)) != HD_OK) {
+            snprintf(why, cap, "the scaler refused the decoder's picture (format %#x, %ux%u): %d",
+                     (unsigned)f.pxlfmt, bw, bh, (int)r);
+            goto out;
+        }
+        memset(&qo, 0, sizeof qo);
+        if ((r = hd_videoproc_pull_out_buf(proc, &qo, wait)) != HD_OK || qo.phy_addr[0] != qpa) {
+            snprintf(why, cap, "the scaler gave no plain picture (%d)", (int)r);
+            goto out;
+        }
+        ypa = qpa;
+        ys = t.dim.w;
+        uvpa = qo.phy_addr[1] ? qo.phy_addr[1] : qpa + (UINTPTR)ys * oh;
+        have = qb;
+    }
+    if (uvpa < ypa || uvpa - ypa + (UINTPTR)ys * (oh / 2) > have || (UINTPTR)ys * oh > have || ys < ow) {
+        snprintf(why, cap, "the picture's chroma is not in its block");
+        goto out;
+    }
+    t_dec = now_us();
+    pmap = have;
+    pva = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, ypa, have);
+    /* HD_VIDEO_PXLFMT_YUV420 is NV21 on these chips: Cr first */
+    sp420_t sp = { pva, pva + (uvpa - ypa), ow, oh, ys, ys, 1 };
+    if (!pva || sp420_copy(&sp, NULL, pic) < 0) {
+        snprintf(why, cap, pva ? "out of memory" : "the picture could not be mapped");
+        goto out;
+    }
+    rc = 0;
+out:
+    if (pva) hd_common_mem_munmap((void *)pva, pmap);
+    if (proc_open) hd_videoproc_close(proc);
+    if (qblk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(qblk);
+    if (opened) {
+        hd_videodec_stop(path);
+        hd_videodec_close(path);
+    }
+    if (bva) hd_common_mem_munmap(bva, (UINT32)bs);
+    if (bblk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(bblk);
+    if (pblk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(pblk);
+    pthread_mutex_lock(&g_dlock);
+    path_give(p);
+    if (counted) g_chan_used -= need;
+    pthread_mutex_unlock(&g_dlock);
+    pthread_mutex_unlock(&g_still_lock);
+    if (rc == 0)
+        fprintf(stderr, "novatek: still: %s %ux%u decoded on path %d%s in %lld ms, read in %lld\n",
+                vg_codec_name(codec), w, h, p, qpa ? ", untiled by the scaler" : "", (t_dec - t0) / 1000,
+                (now_us() - t_dec) / 1000);
+    return rc;
 }
 
 /* ---- the motion measure (the gate before a look: src/core/detgate.h) ----

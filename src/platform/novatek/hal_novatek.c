@@ -205,6 +205,8 @@ static hal_caps_t g_caps = {     /* .picture: the colour files, once looked for 
     .dec_max_h = DEC_MAX_H,
     .max_channels = NVT_CH_MAX,
     .dec_shown_only = 1,
+    .dec_still = 1,                 /* a decoder path and user blocks for one keyframe (nvt_still) */
+    .video_grab = 1,                /* the display's video frames read (hal_display_grab) */
     .zoom = 1,                      /* the scaler's input crop */
     .margins = 1,                   /* the UI plane scaled, the windows placed, in the inner rectangle */
 };
@@ -2234,14 +2236,12 @@ void hal_dec_close(int ch)
 }
 
 
-/* A picture decoded on the side (hal_decoder.h): not here yet; the
- * snapshot takes the tile's picture. */
+/* A picture decoded on the side (hal_decoder.h): a decoder path of
+ * detection's range and user blocks, for the one keyframe (nvt_detect.c). */
 int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
                   char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes no picture on the side yet");
-    return -1;
+    return nvt_still(codec, si, key, timeout_ms, pic, why, cap);
 }
 void hal_dec_stats(hal_dec_stats_t *out)
 {

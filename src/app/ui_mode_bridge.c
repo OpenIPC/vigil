@@ -271,6 +271,7 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
         row->look_ms = nr.look_ms;
         row->left_mb = nr.left_kb / 1024;
         row->dec_mb = nvr_dec_kb(&nr) / 1024;
+        snprintf(row->dec_note, sizeof row->dec_note, "%s", nr.note);
     }
     return 0;
 }

@@ -627,6 +627,9 @@ static int by_recorder(const vigil_config_t *c, int ch, int dec, const snapshot_
 {
     char merr[200] = "";
     if (dec < 0 && by_main(c, ch, sz, jpeg, len, ow, oh, merr, sizeof merr) == 0) return 0;
+    /* said where the platform has a decoder on the side: why its picture
+     * is the tile's (the sub-stream's size) this time */
+    if (merr[0] && hal_caps()->dec_still) fprintf(stderr, "vigil: CAM%d: %s; the tile's picture instead\n", ch + 1, merr);
     char nerr[200];
     if (by_nvr(c, dec >= 0 ? dec : ch, dec < 0, sz, jpeg, len, ow, oh, nerr, sizeof nerr) == 0) return 0;
     if (merr[0] && hal_caps()->dec_still) snprintf(err, cap, "%s; %s", merr, nerr);

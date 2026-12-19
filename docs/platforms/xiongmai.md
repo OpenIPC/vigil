@@ -40,6 +40,16 @@ Display → Picture sets `open_vo`'s colour controls (luma, contrast, hue,
 saturation) on HDMI and VGA alike; sharpness is not there. Until a setting
 other than standard, the controls are left as the driver set them.
 
+## What this HAL does not do yet
+
+There is no decoder in this HAL (the XM8536D has one; `open_vdec` is not
+driven yet), so the tiles are black and every feature built on decoded
+pictures has nothing to work with here: `hal_dec_still` (snapshots at the
+main stream's size, the Day summary's recording pictures) answers that
+this platform decodes nothing, and the Console's pictures are the menus
+over black (`hal_caps()->video_grab` 0: the Console's bar says so, as
+there is no video to read back). The snapshots are the cameras' own.
+
 ## The Mode's table
 
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).

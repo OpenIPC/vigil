@@ -46,6 +46,31 @@ hi3520dv200 counts its memory plan's IP decoder at 1080p, as measured on
 the Xiongmai DVR, with four decoders at most. A board with analog inputs
 keeps the DVR table, where nothing is traded.
 
+## A keyframe decoded on the side (every SoC here)
+
+`hal_dec_still` (a snapshot at the main stream's size with `source=nvr`,
+a Day summary tile's picture of a recording) decodes one keyframe on a
+VDEC channel past the tiles', bound to nothing, and destroys it before it
+returns:
+
+- hi3536dv100, hi3521a, hi3521dv100 (`hal_hi_mpp.c`): the last VDEC
+  channel (`VDEC_MAX_CHN_NUM - 1`: 31 or 63, the tiles 0..15) with its
+  own private pool (VBSource=1: the keyframe's references and one more),
+  its pictures linear and uncompressed (`VDEC_CHN_PARAM_S`) so the CPU
+  reads them as rows, `VIDEO_DISPLAY_MODE_PLAYBACK`, the keyframe sent with
+  `bEndOfStream`, the picture taken with `HI_MPI_VDEC_GetImage` and
+  copied (`hi_pic_copy`, NV21 to planar). Refused with the MMZ it needs
+  when `CreateChn` finds no room. Hi3521A has no H.265 decoder: an H.265
+  camera's still is its tile's picture;
+- hi3520dv200: VDEC channel 8 (past the eight tiles). Its decoders take
+  their pictures from the common pools the mode sized for four network
+  decoders, so it runs only while fewer than four are open: a live tile
+  never waits for a block it was counted. H.264 up to 1920x1080.
+
+Compiled for hi3521a, hi3521dv100 and hi3520dv200 against their SDKs'
+headers (hi3536dv100's compiled, not linked: its libraries are glibc's).
+**None has run on a board.**
+
 ## hi3536dv100 (NVR)
 
 Up to 16 channels (the video layer's VHD_MAX_CHN_NUM), shown on HDMI and
