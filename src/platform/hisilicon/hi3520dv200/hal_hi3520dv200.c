@@ -92,6 +92,7 @@ static hal_caps_t g_caps = {
     .name = "hi3520dv200", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH,
+    .dec_still = 1,                             /* VDEC channel MAX_CH for one keyframe (hal_dec_still) */
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                 /* the output's inner rectangle, VO's device CSC */
     .audio_out = 1,                             /* AO HDMI_AO_DEV into the HDMI transmitter */
@@ -517,15 +518,7 @@ void hal_dec_close(int ch)
 
 /* The decoders draw from the common pools: no heap of their own to count. */
 
-/* A picture decoded on the side (hal_decoder.h): not here yet; the
- * snapshot takes the tile's picture. */
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
-{
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes no picture on the side yet");
-    return -1;
-}
+
 void hal_dec_stats(hal_dec_stats_t *out)
 {
     *out = (hal_dec_stats_t){ 0, HI_DVR_IP_MAX, -1, -1 };
@@ -952,6 +945,101 @@ static void vo_unmap(vo_map_t *m)
 {
     HI_MPI_SYS_Munmap(m->my, m->ly);
     HI_MPI_SYS_Munmap(m->mc, m->lc);
+}
+
+/* A picture decoded on the side (hal_decoder.h): VDEC channel MAX_CH,
+ * past the tiles', created for the keyframe, bound to nothing, its picture
+ * taken with HI_MPI_VDEC_GetImage_TimeOut, copied and the channel
+ * destroyed before this returns. Its pictures come from the common pools
+ * the mode sized for HI_DVR_IP_MAX network decoders: only while fewer are
+ * open, so a live tile never waits for a block it was counted. This SDK's
+ * VDEC_STREAM_S has no end-of-stream flag; in frame mode the picture comes
+ * out without the next one. Not run on a board yet. */
+#define STILL_CHN MAX_CH
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+    if (codec != VG_CODEC_H264) {
+        snprintf(why, cap, "%s is not decoded here", vg_codec_name(codec));
+        return -1;
+    }
+    if (!si || !si->width || !si->height || !key || !key->len) {
+        snprintf(why, cap, "no picture size or keyframe");
+        return -1;
+    }
+    if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) {
+        snprintf(why, cap, "%ux%u is past the decoder's %ux%u", si->width, si->height, DEC_MAX_W, DEC_MAX_H);
+        return -1;
+    }
+    pthread_mutex_lock(&g_still_lock);
+    pthread_mutex_lock(&g_lock);
+    int open = 0;
+    for (int i = 0; i < MAX_CH; ++i) open += g_ch[i].codec != VG_CODEC_NONE;
+    pthread_mutex_unlock(&g_lock);
+    if (open >= HI_DVR_IP_MAX) {
+        pthread_mutex_unlock(&g_still_lock);
+        snprintf(why, cap, "the %d decoders the mode has pictures for are all in use", HI_DVR_IP_MAX);
+        return -1;
+    }
+    VDEC_CHN_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enType = PT_H264;
+    a.u32BufSize = hi_dvr_dec_stream_buf(si->width, si->height);
+    if (a.u32BufSize < key->len + 4096) a.u32BufSize = (HI_U32)key->len + 4096;
+    a.u32Priority = 1;
+    a.u32PicWidth = si->width;
+    a.u32PicHeight = si->height;
+    a.stVdecVideoAttr.enMode = VIDEO_MODE_FRAME;
+    a.stVdecVideoAttr.u32RefFrameNum = si->refs ? si->refs : 1;
+    a.stVdecVideoAttr.s32SupportBFrame = 0;
+    HI_S32 rc;
+    int made = 0, got = 0, out = -1;
+    VIDEO_FRAME_INFO_S f;
+    memset(&f, 0, sizeof f);
+    HI_U32 wait = timeout_ms > 0 ? (HI_U32)timeout_ms : 500;
+    if ((rc = HI_MPI_VDEC_CreateChn(STILL_CHN, &a)) != HI_SUCCESS) {
+        snprintf(why, cap, "no decoder for %ux%u now (0x%x)", si->width, si->height, rc);
+        goto done;
+    }
+    made = 1;
+    VDEC_PRTCL_PARAM_S pp;
+    if (HI_MPI_VDEC_GetPrtclParam(STILL_CHN, &pp) == HI_SUCCESS) {
+        pp.s32DisplayFrameNum = 1;
+        HI_MPI_VDEC_SetPrtclParam(STILL_CHN, &pp);
+    }
+    if ((rc = HI_MPI_VDEC_StartRecvStream(STILL_CHN)) != HI_SUCCESS) {
+        snprintf(why, cap, "the decoder did not start (0x%x)", rc);
+        goto done;
+    }
+    VDEC_STREAM_S st = { .pu8Addr = (HI_U8 *)key->data, .u32Len = (HI_U32)key->len, .u64PTS = key->pts_us };
+    if ((rc = HI_MPI_VDEC_SendStream_TimeOut(STILL_CHN, &st, wait)) != HI_SUCCESS) {
+        snprintf(why, cap, "HI_MPI_VDEC_SendStream 0x%x", rc);
+        goto done;
+    }
+    if ((rc = HI_MPI_VDEC_GetImage_TimeOut(STILL_CHN, &f, wait)) != HI_SUCCESS) {
+        snprintf(why, cap, "no picture in %u ms (0x%x)", wait, rc);
+        goto done;
+    }
+    got = 1;
+    vo_map_t m;
+    if (vo_map(&f.stVFrame, &m) < 0) {
+        snprintf(why, cap, "the decoder's picture is format %d: not SP420", f.stVFrame.enPixelFormat);
+        goto done;
+    }
+    out = hi_pic_copy(&m.p, pic);
+    vo_unmap(&m);
+    if (out < 0) snprintf(why, cap, "out of memory");
+done:
+    if (got) HI_MPI_VDEC_ReleaseImage(STILL_CHN, &f);
+    if (made) {
+        HI_MPI_VDEC_StopRecvStream(STILL_CHN);
+        HI_MPI_VDEC_DestroyChn(STILL_CHN);
+    }
+    pthread_mutex_unlock(&g_still_lock);
+    if (out == 0) fprintf(stderr, "hi3520dv200: still: H.264 %ux%u decoded on VDEC %d\n", pic->w, pic->h, STILL_CHN);
+    return out;
 }
 
 int hal_display_grab(const hal_pic_t *pic)
