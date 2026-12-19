@@ -972,12 +972,15 @@
     async function counts(t, from, to, b, days, my) {
       const ask = (a, z) => VG.api('GET', '/ai/stats?from=' + a + '&to=' + z + '&bucket=' + b + (statCam ? '&camera=' + statCam : ''));
       if (!days) return ask(from, to);
-      let acc = null;
+      // each day from where the last answer ended: the recorder's own
+      // midnights (its zone may not be the browser's), so no day is counted twice
+      let acc = null, a = ymdTime(t, 1 - days);
       for (let i = 0; i < days; ++i) {
-        const r = await ask(ymdTime(t, i - days + 1), ymdTime(t, i - days + 2));
+        const r = await ask(a, a + 86400);
         if (!wait.live(my)) return null;
         if (!r.ok) return r;
         acc = acc ? merge(acc, r.data) : r.data;
+        a = r.data.to > a ? r.data.to : a + 86400;
         wait.pct(Math.round((i + 1) * 100 / days));
       }
       return { ok: true, data: acc };

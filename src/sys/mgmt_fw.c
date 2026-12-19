@@ -331,6 +331,10 @@ static const char *protos(void) { return local_index() ? "=https,file" : "=https
  * `out` and its free bytes, or -1 (no recording disk). */
 static int disk_dir(char *out, size_t cap, long long *free_b)
 {
+    /* the store's paths are real ones: under a fake root (the tests) they
+     * would be put under it twice by the readers' sys_path, so not used */
+    char r[8];
+    if (strcmp(sys_path(r, sizeof r, "/"), "/")) return -1;
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return -1;
     config_get(c);

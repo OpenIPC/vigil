@@ -489,19 +489,25 @@ static int cnt_log_rec(void *user, const logrec_t *r)
 }
 
 /* gather's events, as counts need them: the store's, then the alarm
- * log's it does not have. */
+ * log's it does not have. 0, or 1 when a read failed or was cut (what
+ * was had is in `a`, not to be kept as the day's). */
 static int count_events(const ai_sources_t *src, const ai_query_t *q, cnt_acc_t *a)
 {
     memset(a, 0, sizeof *a);
     a->q = q;
     if (q->to <= q->from) return 0;
+    int whole = 1;                      /* nothing failed or cut: fit to keep */
     if (src->pool) {
         rec_event_t *ev = NULL;
         int n = rec_q_events(src->pool, 0, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, 0, AI_EV_MAX,
                              &ev);
+        if (n < 0 || n >= AI_EV_MAX) whole = 0;
         for (int i = 0; i < n; ++i) {
             time_t t = (time_t)(ev[i].time_us / 1000000);
-            if (wanted(q, ev[i].cam, ev[i].type, t) && cnt_push(a, (uint32_t)t, ev[i].cam, ev[i].type) < 0) break;
+            if (wanted(q, ev[i].cam, ev[i].type, t) && cnt_push(a, (uint32_t)t, ev[i].cam, ev[i].type) < 0) {
+                whole = 0;
+                break;
+            }
         }
         free(ev);
         if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, cnt_by_time);
@@ -513,9 +519,9 @@ static int count_events(const ai_sources_t *src, const ai_query_t *q, cnt_acc_t 
         f.from = q->from;
         f.to = q->to - 1;
         f.ch = -1;
-        logbook_each(src->alarms, &f, cnt_log_rec, a);
+        if (logbook_each(src->alarms, &f, cnt_log_rec, a) != 0) whole = 0;
     }
-    return 0;
+    return whole ? 0 : 1;
 }
 
 /* ---- the days kept ------------------------------------------------------------------------ */
@@ -578,7 +584,7 @@ static int day_count(const ai_sources_t *src, time_t day, time_t next, day_cnt_t
     cnt_acc_t a;
     *out = NULL;
     *n = 0;
-    if (count_events(src, &all, &a) < 0) return -1;
+    int part = count_events(src, &all, &a);
     for (int i = 0; i < a.n; ++i) a.ev[i].t = (uint32_t)((a.ev[i].t - day) / 3600);    /* the hour, for sorting */
     if (a.n > 1) qsort(a.ev, (size_t)a.n, sizeof *a.ev, cnt_by_time);
     int k = 0;
@@ -602,7 +608,7 @@ static int day_count(const ai_sources_t *src, time_t day, time_t next, day_cnt_t
     qsort(c, (size_t)k, sizeof *c, day_cmp);
     *out = c;
     *n = k;
-    return 0;
+    return part;
 }
 
 /* A settled day's counts into st, kept or counted now. Unlocked: a
@@ -630,9 +636,11 @@ static int day_settled(const ai_sources_t *src, const ai_query_t *q, ai_stats_t 
         }
     pthread_mutex_unlock(&g_days.mu);
     if (n < 0) {
-        if (day_count(src, day, next, &c, &n) < 0) return -1;
-        day_cnt_t *keep = n ? malloc((size_t)n * sizeof *keep) : NULL;
-        if (!n || keep) {
+        int part = day_count(src, day, next, &c, &n);
+        if (part < 0) return -1;
+        /* a read that failed or was cut: counted now, not kept as the day's */
+        day_cnt_t *keep = n && !part ? malloc((size_t)n * sizeof *keep) : NULL;
+        if (!part && (!n || keep)) {
             if (n) memcpy(keep, c, (size_t)n * sizeof *keep);
             pthread_mutex_lock(&g_days.mu);
             int slot = -1, lru = 0;
@@ -679,6 +687,15 @@ int ai_stats_collect_p(const ai_sources_t *src, const ai_query_t *q, ai_stats_t 
     q2.to = st->start[st->n_buckets];
     q2.oldest_first = 1;
     if (q2.to <= q2.from) return 0;
+    if (q2.has_area) {
+        /* an area asks where: the boxes' log, as a search reads it (no day kept) */
+        acc_t a;
+        if (gather(src, &q2, &a) < 0) return -1;
+        for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
+        free(a.ev);
+        if (prog && prog->fn) prog->fn(prog->user, 1, 1);
+        return 0;
+    }
     time_t now = time(NULL);
     int total = 0;
     for (time_t d = local_midnight(q2.from, 0); d < q2.to; d = local_midnight(d, 1)) ++total;

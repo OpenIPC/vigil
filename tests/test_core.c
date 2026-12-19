@@ -3248,6 +3248,11 @@ static void test_recdet_key(void)
               "key quiet: a camera whose GOP is longer than %d s: given up", RECDET_KEY_QUIET_WAIT_MS / 1000);
         CHECK(recdet_key_look(&q, SOON, 1000 + RECDET_KEY_QUIET_WAIT_MS) == RECDET_KEY_ASK,
               "key quiet: a new car asks at once");
+        memset(&q, 0, sizeof q);
+        q.soon_ms = 50000;
+        CHECK(recdet_key_look(&q, QUIET, 1000) == RECDET_KEY_WAIT && recdet_key_look(&q, SOON, 1250) == RECDET_KEY_NONE &&
+                  q.quiet && q.asked == 0,
+              "key quiet: a box only just seen while asks ahead are backed off does not turn a quiet wait into an ask");
     }
 }
 
