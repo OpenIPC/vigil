@@ -286,10 +286,9 @@ static lv_obj_t *cam_chip(ui_set_t *s, lv_obj_t *parent, int ch, lv_event_cb_t c
 {
     lv_obj_t *b = ui_chan_btn(parent, ch);
     lv_group_add_obj(ui_set_group(s), b);
-    char why[96];
-    /* What the cameras' AI found: none from an analog input. */
-    if (ui_chan_lacks(ch, UI_CAP_ANALYTICS, why, sizeof why)) ui_chan_btn_refuse(b, why);
-    else lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    /* An analog input too: its video loss, and what the recorder's own
+     * detection finds on it (people, vehicles, plates), are its events. */
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
     return b;
 }
 
@@ -660,7 +659,7 @@ static void area_sync(srch_t *k)
     if (!k->area_btn) return;
     int ch = one_cam();
     if (g_q.has_area && ch != g_q.area_ch) g_q.has_area = 0;    /* drawn on another camera's picture */
-    if (ch < 0 || ui_chan_lacks(ch, UI_CAP_ANALYTICS, NULL, 0)) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
+    if (ch < 0) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
     else lv_obj_remove_state(k->area_btn, LV_STATE_DISABLED);
     lv_label_set_text(k->area_lbl, g_q.has_area ? "Area set" : ch < 0 ? "Anywhere (one camera to draw)" : "Anywhere");
     if (g_q.has_area) lv_obj_remove_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
@@ -2439,7 +2438,8 @@ static void draw_text(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t
  * vehicles in all, per camera; and the line crossings by the hour of the
  * day they happened in, over the whole range (where any were). */
 
-/* The chart's series: the kinds folded into five. */
+/* The chart's series: the kinds folded into five, every one in one of
+ * them (as Event search's chips group them), so a bar is all its events. */
 static const struct {
     const char *name;
     uint32_t    color;
@@ -2447,9 +2447,9 @@ static const struct {
 } SERIES[] = {
     { "Motion", VG_COLOR_EV_MOTION, 1u << 1 },
     { "People", VG_COLOR_EV_HUMAN, 1u << 2 | 1u << 3 },
-    { "Vehicles", VG_COLOR_EV_VEHICLE, 1u << 4 },
+    { "Vehicles", VG_COLOR_EV_VEHICLE, 1u << 4 | 1u << 12 },
     { "Lines and fields", VG_COLOR_EV_LINE, 1u << 5 | 1u << 6 },
-    { "Other", VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 },
+    { "Other", VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 13 | 1u << 14 },
 };
 #define N_SERIES (int)(sizeof SERIES / sizeof SERIES[0])
 
@@ -2639,7 +2639,8 @@ static void stats_build(stats_t *k)
     /* Line crossings by the hour of the day. */
     lv_obj_clean(k->lines_axis);
     if (st->total[5]) {
-        lv_label_set_text_fmt(k->lines_note, "%u line crossings in that time, by the hour of the day", st->total[5]);
+        lv_label_set_text_fmt(k->lines_note, "%u line crossing%s in that time, by the hour of the day", st->total[5],
+                              st->total[5] == 1 ? "" : "s");
         lv_obj_remove_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
         int ls = k->chart_w / 24;
@@ -2675,10 +2676,9 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *top = hbox(pane);
     k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
     ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    if (g_stat_cam > k->n_chans || (g_stat_cam > 0 && ui_chan_lacks(k->chans[g_stat_cam - 1], UI_CAP_ANALYTICS, NULL, 0)))
-        g_stat_cam = 0;
+    if (g_stat_cam > k->n_chans) g_stat_cam = 0;
+    /* every camera, an analog input too (its video loss, the recorder's own detections) */
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans, g_stat_cam);
-    ui_chan_pick_need(k->cam_dd, 1, k->chans, k->n_chans, UI_CAP_ANALYTICS);
     lv_obj_add_event_cb(k->range_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");

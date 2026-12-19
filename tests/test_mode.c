@@ -17,6 +17,7 @@
 #include "config_mode.h"
 #include "hal_capture.h"
 #include "nvr_budget.h"
+#include "nvr_fixtures.h"
 #include "rec_ids.h"
 #include "rec_store.h"
 
@@ -874,7 +875,7 @@ static const hal_mem_point_t k_nt_det[] = { { 704, 576, 2948 }, { 1920, 1080, 10
 static const hal_mem_point_t k_nt_key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
 static const hal_mem_budget_t k_nt = {
     .video_kb = 690304, .base_kb = 6120 + 4096 + 3312 + 32768, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
-    .dec = k_nt_dec, .n_dec = 7, .det_chan = k_nt_det, .n_det_chan = 2, .key = k_nt_key, .n_key = 3,
+    .dec = NVR_FX_NT_DEC, .det_chan = k_nt_det, .n_det_chan = 2, .key = k_nt_key, .n_key = 3,
     .main_decoders = 2, .max_w = 4096, .max_h = 4096,
     .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64,
     .det_arena_kb = 7576, .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701,
@@ -896,6 +897,10 @@ static void test_nvr_budget(const char *dir)
           "local display by key");
 
     /* the figures between the points measured */
+    for (int i = 0; i < 7; ++i)
+        CHECK(nvr_dec_cost_kb(&k_nt.dec, k_nt_dec[i].w, k_nt_dec[i].h) - k_nt_dec[i].kb <= 1,
+              "NT98332 %ux%u: the constants give the measured %u KiB (%u)", k_nt_dec[i].w, k_nt_dec[i].h, k_nt_dec[i].kb,
+              nvr_dec_cost_kb(&k_nt.dec, k_nt_dec[i].w, k_nt_dec[i].h));
     CHECK(nvr_mem_at(k_nt_dec, 7, 1920, 1080) == 14104, "a point measured: its own (%u)",
           nvr_mem_at(k_nt_dec, 7, 1920, 1080));
     unsigned mid = nvr_mem_at(k_nt_dec, 7, 2304, 1296);   /* 3.0 MP: between 1080p and 4MP */
@@ -927,7 +932,7 @@ static void test_nvr_budget(const char *dir)
     /* rows: 16 channels at 8MP, the live view */
     nvr_row_t r;
     nvr_row(&k_nt, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
-    CHECK(r.fits && r.grid_kb == 16 * 3068 && r.main_kb == 2 * 55184 &&
+    CHECK(r.fits && r.grid_kb == 16 * nvr_dec_cost_kb(&k_nt.dec, 704, 576) && r.main_kb == 2 * 55184 &&
               r.display_kb == 40960 + 8160 + 12800,
           "16 x D1 in the grid, two 4K main streams, the planes and the zero channel (%u %u %u)", r.grid_kb,
           r.main_kb, r.display_kb);
@@ -963,6 +968,17 @@ static void test_nvr_budget(const char *dir)
     CHECK(none.left_kb == menus.left_kb + k_nt.gui_kb + k_nt.zero_kb,
           "no display: the UI plane and the zero channel's encoder too");
     CHECK(menus.analysed >= live.analysed && none.analysed >= menus.analysed, "more channels analysed each step");
+
+    /* the trade saved against the one this start laid out (Mode's
+     * "takes effect after the reboot") */
+    CHECK(!nvr_boot_pending("8mp", "menus", 4), "before the start set it: nothing pending");
+    nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 16);
+    CHECK(!nvr_boot_pending("", "", 16) && !nvr_boot_pending("", "menus", 16),
+          "none chosen, the platform's own running: nothing pending (no display without a size)");
+    CHECK(nvr_boot_pending("8mp", "live", 16) && nvr_boot_pending("", "", 9), "a size or channels saved: pending");
+    nvr_boot_set(NVR_RES_8MP, HAL_DISP_MENUS, 16);
+    CHECK(!nvr_boot_pending("8mp", "menus", 16) && nvr_boot_pending("8mp", "live", 16), "the display saved: pending");
+    nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
 
     /* no engine: nothing offered, saying so */
     hal_mem_budget_t noeng = k_nt;
@@ -1014,6 +1030,65 @@ static void test_nvr_budget(const char *dir)
           "a new row keeps the picture size and the display");
 }
 
+/* An SSR621Q's (hal_sigmastar.c, measured with tools/sstar_decmem): no
+ * engine, only the tiles on screen decoded, the VLC buffer kept once, the
+ * heap hal_init found (161788 KiB). What tools/sstar_decmem measured
+ * (H.264, four 1080p output pictures held) the constants must not
+ * undercount, nor overcount by more than 3%. */
+static const hal_mem_point_t k_ss_measured[] = { { 704, 576, 4544 },    { 1920, 1080, 21088 }, { 2592, 1944, 33120 },
+                                                 { 3840, 2160, 46800 }, { 4000, 3000, 60376 } };
+static const hal_mem_budget_t k_ss = {
+    .video_kb = 161788, .base_kb = 4096, .zero_kb = 1368, .dec = NVR_FX_SS_DEC, .main_decoders = 2,
+    .shown_only = 1, .max_decoders = 32, .max_w = 4096, .max_h = 4096, .measured = 1,
+};
+
+static void test_nvr_sigmastar(void)
+{
+    for (size_t i = 0; i < sizeof k_ss_measured / sizeof k_ss_measured[0]; ++i) {
+        const hal_mem_point_t *m = &k_ss_measured[i];
+        unsigned c = nvr_dec_cost_kb(&k_ss.dec, m->w, m->h);
+        CHECK(c >= m->kb && c <= m->kb + m->kb * 3 / 100, "SSR621Q %ux%u: %u KiB counted, %u measured", m->w, m->h, c,
+              m->kb);
+    }
+    unsigned vlc = nvr_dec_once_kb(&k_ss.dec, 3840, 2160);
+    CHECK(nvr_dec_once_kb(&k_ss.dec, 704, 576) == 0 && vlc >= 5504 - 512 && vlc < 5504,
+          "the VLC buffer's growth: none at D1, a 4K camera's at 4K (%u)", vlc);
+    nvr_res_t cls[NVR_RES_N];
+    CHECK(nvr_classes(&k_ss, cls, NVR_RES_N) == 4 && cls[3] == NVR_RES_12MP, "SSR621Q: 2MP to 12MP");
+    nvr_row_t r;
+    /* 16 tiles of D1 sub-streams (16 x 4544 + an eighth: none here) against
+     * two 8MP main streams and the VLC's growth: the larger counts */
+    nvr_row(&k_ss, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    unsigned grid = 16 * nvr_dec_cost_kb(&k_ss.dec, 704, 576),
+             mains = 2 * nvr_dec_cost_kb(&k_ss.dec, 3840, 2160) + nvr_dec_once_kb(&k_ss.dec, 3840, 2160);
+    CHECK(r.fits && r.grid_kb == grid && r.main_kb == mains && nvr_dec_kb(&r) == 4096 + 1368 + (grid > mains ? grid : mains),
+          "only the tiles on screen: the grid or the main streams (%u: grid %u, mains %u)", nvr_dec_kb(&r), r.grid_kb,
+          r.main_kb);
+    CHECK(r.left_kb == k_ss.video_kb - nvr_dec_kb(&r), "the rest free");
+    CHECK(!r.analysed && !r.kind[NVR_K_DETECT].fits && strstr(r.kind[NVR_K_DETECT].why, "no engine"),
+          "no engine: no kind, none analysed");
+    nvr_row(&k_ss, NULL, 16, NVR_RES_12MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits, "16 at 12MP fit the heap (%u of %u KiB)", nvr_dec_kb(&r), k_ss.video_kb);
+    /* the SDK's mi_vdec with a real chip UUID: 4 decoders */
+    hal_mem_budget_t four = k_ss;
+    four.max_decoders = 4;
+    nvr_row(&four, NULL, 4, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits, "4 channels on 4 decoders");
+    nvr_row(&four, NULL, 9, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(!r.fits && strstr(r.why, "needs 9 decoders") && strstr(r.why, "takes 4"), "9 on 4 decoders: %s", r.why);
+    nvr_row(&four, NULL, 16, NVR_RES_8MP, HAL_DISP_MENUS, &r);
+    CHECK(r.fits && nvr_dec_kb(&r) == 4096 + 1368, "menus only decode nothing: any count (%u)", nvr_dec_kb(&r));
+    nvr_row(&four, NULL, 16, NVR_RES_8MP, HAL_DISP_NONE, &r);
+    CHECK(r.fits && nvr_dec_kb(&r) == 4096, "no display: no zero channel either (%u)", nvr_dec_kb(&r));
+    /* a heap too small for two 12MP main streams */
+    hal_mem_budget_t small = k_ss;
+    small.video_kb = 110 * 1024;
+    nvr_row(&small, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, &r);
+    CHECK(!r.fits && strstr(r.why, "video memory"), "12MP on 110 MB: %s", r.why);
+    nvr_row(&small, NULL, 4, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits, "8MP on 110 MB fits (%u)", nvr_dec_kb(&r));
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -1032,6 +1107,7 @@ int main(int argc, char **argv)
     test_rec_ids_race();
     test_store(dir);
     test_nvr_budget(dir);
+    test_nvr_sigmastar();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

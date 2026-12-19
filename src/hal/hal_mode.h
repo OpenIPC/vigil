@@ -144,7 +144,11 @@ void hal_mode_set(const hal_run_mode_t *m);
  * Where the decoders and the recorder's own analytics (hal_detect.h) share
  * one video memory laid out once a boot (Novatek's HDAL memory), the Mode
  * trades channels and the largest main stream decoded for analytics
- * (nvr_budget.h works the table out). The platform gives what it measured
+ * (nvr_budget.h works the table out). Where a board has no analytics
+ * engine but its decoders share a media memory of a known size
+ * (SigmaStar's MMA heap), the same table says which channels fit at which
+ * picture size and display, and why a row does not (its memory, its
+ * decoder's channels): analytics = 0. The platform gives what it measured
  * (docs/platforms/<name>.md, "Video memory"), as data, never a table of
  * modes: the memory there is, the parts every layout has, what one
  * decoder of a picture size takes, and its networks' defaults until their
@@ -165,16 +169,42 @@ typedef struct {
     unsigned kb;
 } hal_mem_point_t;
 
+/* What one decoder takes, as its SDK sizes its buffers: the platform's
+ * constants (measured, or the SDK's rules where no board was measured:
+ * docs/platforms/<name>.md says which), the formula nvr_budget.c's
+ * (nvr_dec_cost_kb). P is the picture's pixels with its width and height
+ * rounded up to `align`. In bytes:
+ *
+ *   pics x (P x pic_num / pic_den + pic_kb KiB)       its decoded pictures
+ * + pics x P x copy_num / copy_den                    a reduced copy of each
+ * + the bitstream buffer: P x bs_num / bs_den + bs_kb KiB, or the first
+ *   of bs_steps whose pixels are at least P (a step table)
+ * + work_kb KiB
+ * + outs x NV12 of the picture at most out_w x out_h  output pictures
+ *
+ * and once for every decoder of the device, at the largest picture open,
+ * P x once_num / once_den less once_less_kb KiB (none below that). */
+typedef struct {
+    unsigned align;                     /* 0: 16 */
+    unsigned pics;                      /* decoded pictures held: references and the one decoded */
+    unsigned pic_num, pic_den, pic_kb;
+    unsigned copy_num, copy_den;        /* 0: no reduced copies */
+    unsigned bs_num, bs_den, bs_kb;
+    const hal_mem_point_t *bs_steps;    /* a step table instead (NULL: the line above) */
+    int      n_bs_steps;
+    unsigned work_kb;
+    unsigned outs, out_w, out_h;        /* output pictures apart from the decoded ones (0: none) */
+    unsigned once_num, once_den, once_less_kb;
+} hal_dec_cost_t;
+
 typedef struct {
     unsigned video_kb;                  /* the video memory there is */
     unsigned base_kb;                   /* every layout's: common pools, OSD, the decoders' scratch */
     unsigned plane_kb;                  /* the video plane's frames: the live view's only */
     unsigned gui_kb;                    /* the UI plane: the live view's and the menus' */
     unsigned zero_kb;                   /* the zero channel's encoder: not without a display */
-    /* One decoder of the live view (its pictures, their reduced copies,
-     * the bitstream's slot) by picture size. */
-    const hal_mem_point_t *dec;
-    int      n_dec;
+    /* One decoder of the live view (hal_dec_cost_t). */
+    hal_dec_cost_t dec;
     /* One channel analysed (its decoder of its own: a bitstream block and
      * the pictures detection holds), by the sub-stream's size. */
     const hal_mem_point_t *det_chan;
@@ -189,6 +219,17 @@ typedef struct {
     /* Eighths more than the decoders take that the platform lays out for
      * them (sub-streams larger than costed): counted as theirs. */
     unsigned dec_spare_8ths;
+    /* Only the tiles on screen are decoded (hal_caps_t.dec_shown_only):
+     * the grid's decoders and the main streams' are not open together,
+     * the larger of the two is what the live view needs. */
+    int      shown_only;
+    /* Decoders open at once (0: no limit, as many as memory takes): a live
+     * view whose split of every channel needs more does not fit. -1: no
+     * decoder at all (the tiles show no picture: nothing decoded). */
+    int      max_decoders;
+    /* Where the figures come from: 1 measured on a board, 0 estimated from
+     * the SDK's sizing rules (the page says so). */
+    int      measured;
     unsigned max_w, max_h;              /* the decoder's largest picture */
     /* The analytics' memory beside their networks: detection's (its scaled
      * picture, the motion map), the plates' (a vehicle's picture), the face
@@ -200,11 +241,13 @@ typedef struct {
     unsigned det_arena_kb, plate_arena_kb, face_arena_kb, embed_arena_kb;
     unsigned det_us, plate_us, face_us, embed_us;
     unsigned npu_us;                    /* engine time a second */
-    int      analytics;                 /* the board has the engine (hal_det_caps' kinds possible) */
+    /* The board has the engine (hal_det_caps' kinds possible). Without
+     * one the table is the channels and the decoders' memory alone. */
+    int      analytics;
 } hal_mem_budget_t;
 
-/* The board's, or NULL where decoders and analytics do not share a
- * memory the Mode lays out (the NVR's table is then its channels only). */
+/* The board's, or NULL where the decoders' memory is not known to the
+ * Mode (the NVR's table is then its channels only). */
 const hal_mem_budget_t *hal_mem_budget(void);
 
 #endif /* HAL_MODE_H */

@@ -165,7 +165,7 @@
           const cb = h('input', { type: 'checkbox', title: 'Check ' + d.ip });
           cb.checked = S.checked.has(d.device);
           cb.onchange = () => { if (cb.checked) S.checked.add(d.device); else S.checked.delete(d.device); sync(); };
-          const to = h('select', { title: 'Add to...' }, h('option', { value: '' }, 'Add to...'), free.map((n) => h('option', { value: String(n) }, 'CAM' + n)));
+          const to = h('select', { title: 'Add to...' }, h('option', { value: '' }, 'Add to...'), free.map((n) => h('option', { value: String(n) }, 'Add to channel ' + n)));
           to.disabled = !!d.channel || !free.length;
           to.onchange = () => { if (to.value) assign([d], [Number(to.value)]); };
           return h('tr' + (d.answered === false ? '.dim' : ''), h('td', String(i + 1)), h('td', cb), h('td', d.ip), h('td', String(portOf(d))),
@@ -445,12 +445,20 @@
       drawChans();
       return true;
     }
+    // The screen's question (ui_channels.c, rm_ask) and its toast.
     async function remove(list, all) {
       const cams = list.filter((i) => S.cams[i] && S.cams[i].protocol && S.cams[i].protocol !== 'capture');
       if (!cams.length) { VG.toast('No camera on the channels checked', 'bad'); return; }
-      if (!await VG.ask({ title: (all ? 'Clear' : 'Delete') + ' ' + cams.map((i) => 'CAM' + (i + 1)).join(', ') + '?', yes: all ? 'Clear' : 'Delete',
-        body: h('p', 'The channels are left empty; their recordings stay on the disk.') })) return;
-      if (await saveList((l) => { for (const i of cams) l[i] = { protocol: '' }; })) { S.chk.clear(); VG.toast('Deleted', 'ok'); drawChans(); }
+      const n = cams.length;
+      const q = all ? 'Clear every channel? The ' + n + ' camera' + (n === 1 ? ' is' : 's are') + ' removed at once.'
+        : n === 1 ? 'Delete the camera of channel ' + (cams[0] + 1) + '? It is removed at once.'
+          : 'Delete the cameras of channels ' + cams.map((i) => i + 1).join(', ') + '? They are removed at once.';
+      if (!await VG.ask({ title: q, yes: all ? 'Clear' : 'Delete' })) return;
+      if (await saveList((l) => { for (const i of cams) l[i] = { protocol: '' }; })) {
+        S.chk.clear();
+        VG.toast(n === 1 ? 'Channel ' + (cams[0] + 1) + ' cleared' : n + ' channels cleared', 'ok');
+        drawChans();
+      }
     }
     clrBtn.onclick = () => remove([...Array(nCh()).keys()], true);
     delBtn.onclick = () => remove([...S.chk].sort((a, b) => a - b));
@@ -499,13 +507,14 @@
       const port = h('input', { type: 'number', min: 1, max: 65535, style: { width: '7em' } }), portHint = h('div.help');
       const u = h('input', { value: ed ? ed.user : user.value, autocomplete: 'off', spellcheck: 'false' });
       const p = h('input', { type: 'password', autocomplete: 'new-password', value: ed ? ed.password : pass.value });
-      const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: 'all', style: { width: '5em' } });
+      const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: 'All', style: { width: '5em' } });
       const tr = h('select', [['auto', 'Auto'], ['dhip', 'DHIP'], ['dvrip', 'DVRIP']].map(([v, t]) => h('option', { value: v }, t)));
       const mainp = h('input', { placeholder: '/stream1', spellcheck: 'false' }), subp = h('input', { placeholder: 'optional', spellcheck: 'false' });
       const target = h('select');
+      // an analog input is not a place for a camera: the Mode puts it on its channel
       for (let i = 0; i < nCh(); ++i) {
-        if (live(i).kind === 'analog') continue;
         const c = S.cams[i] || {};
+        if (live(i).kind === 'analog' || c.protocol === 'capture') continue;
         target.appendChild(h('option', { value: String(i + 1) }, (i + 1) + '  ' + (c.protocol ? (c.name || live(i).title || 'CAM' + (i + 1)) + ' (replace)' : 'empty')));
       }
       const name = h('input', { placeholder: 'optional', maxlength: 31, value: ed ? (S.cams[at] || {}).name || '' : '' });
@@ -541,7 +550,9 @@
         if (ed.transport) tr.value = ed.transport;
         mainp.value = ed.main || '';
         subp.value = ed.sub || '';
-        target.value = String(at + 1);
+        // its own channel, as the screen's: moving a camera is not this window's
+        target.textContent = '';
+        target.appendChild(h('option', { value: String(at + 1) }, (at + 1) + '  this camera'));
         target.disabled = true;
       } else {
         port.value = 34567;
@@ -556,7 +567,7 @@
       w.body.appendChild(h('div.panel', F.row('Protocol', proto), F.row('Address', host), F.row('Port', h('div', port, portHint)), F.row('User', u),
         F.row('Password', h('div', p, ed && ed.password === '***' ? h('div.help', 'the stored one; clear it to type another') : null)),
         rows.devch, rows.tr, rows.main, rows.sub, F.row('Channel', target), F.row('Name', name), ed ? F.row('Enable', h('span', en, h('span.muted', '  off: the camera stays on its channel, not connected'))) : null,
-        ed ? F.row('Events from', evFrom, 'Advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; ' +
+        ed ? F.row('Events from', evFrom, 'advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; ' +
           'majestic for an OpenIPC camera\'s own feed; Off silences the camera.', 'cameras.events') : null));
       const result = h('span'), detail = h('div.help');
       const read = () => {
@@ -593,7 +604,7 @@
         } else {
           const c = S.cams[ch - 1] || {};
           if (c.protocol) {
-            if (!await VG.ask({ title: 'Replace CAM' + ch + '?', yes: 'Replace', body: h('p', 'Channel ' + ch + ' has a camera: it is replaced by this one.') })) { show('', ''); return; }
+            if (!await VG.ask({ title: 'Channel ' + ch + ' has a camera. Replace it?', yes: 'Replace' })) { show('', ''); return; }
           }
           r = await VG.api('POST', '/channels/' + ch + '/assign', { manual: read(), name: name.value, replace: !!c.protocol });
         }
@@ -731,38 +742,59 @@
       })();
     }
 
-    // Reorder: every channel's camera in a new order at once, dragged (or
-    // moved with the arrows); an analog input stays where the Mode puts it.
+    // Reorder, as the screen's window (ui_channels.c): a channel dragged
+    // onto another, or clicked and then the other, trades places with it;
+    // an analog input stays where the Mode puts it. Apply saves the whole
+    // order at once.
     function reorder() {
       const n = nCh();
       let order = [...Array(n).keys()].map((i) => i + 1);
       const w = win('Reorder channels', { modal: true });
-      const list = h('ol.reo');
-      w.body.appendChild(h('p.muted', 'Drag a camera to its new place; its recordings and settings go with it. An analog input stays where the Mode puts it.'));
+      const hint = h('p'), list = h('ol.reo');
+      w.body.appendChild(hint);
       w.body.appendChild(list);
-      let drag = -1;
+      const fixedAt = (k) => (S.cams[order[k] - 1] || {}).protocol === 'capture';
+      let drag = -1, sel = -1;
+      const trade = (a, b) => {
+        if (a === b || a < 0 || b < 0) return;
+        if (fixedAt(a) || fixedAt(b)) { VG.toast('An analog input stays where the Mode puts it', 'warn'); return; }
+        const x = order.slice();
+        [x[a], x[b]] = [x[b], x[a]];
+        order = x;
+      };
       const draw = () => {
         list.textContent = '';
+        const moved = order.filter((from, k) => from !== k + 1).length;
+        const local = S.cams.some((c) => c && c.protocol === 'capture');
+        // outside the recorder a camera is its channel's number (RTSP /chN, ONVIF profiles, a CMS's channels)
+        hint.textContent = moved ? moved + ' channel' + (moved === 1 ? '' : 's') + ' in a new place: Apply saves the order. ' +
+          'Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.'
+          : 'Drag a channel onto another to trade places, or click one and then the other.' + (local ? ' Analog inputs (greyed) stay where the Mode puts them.' : '');
+        hint.className = moved ? 'st-ok' : 'muted';
         order.forEach((from, k) => {
           const c = S.cams[from - 1] || {}, fixed = c.protocol === 'capture';
-          const li = h('li' + (fixed ? '.fixed' : ''), { draggable: !fixed }, h('b', String(k + 1)),
-            h('span', c.protocol ? (c.name || live(from - 1).title || 'CAM' + from) + '  ' + where(c, from - 1) : 'Empty'), from !== k + 1 ? h('span.muted', '  (was ' + from + ')') : null);
+          const li = h('li' + (fixed ? '.fixed' : ''), { draggable: !fixed, style: k === sel ? { outline: '2px solid var(--vg-color-accent)' } : {} },
+            h('b', String(k + 1)), h('span', c.protocol ? c.name || live(from - 1).title || 'CAM' + from : h('span.muted', 'Empty')),
+            from !== k + 1 && c.protocol ? h('span.muted', 'was ' + from) : null);
           li.ondragstart = () => { drag = k; };
-          li.ondragover = (e) => { if (!fixed) e.preventDefault(); };
+          li.ondragover = (e) => { e.preventDefault(); };
           li.ondrop = (e) => {
             e.preventDefault();
-            if (drag < 0 || drag === k || fixed) return;
-            const a = order.slice();
-            [a[drag], a[k]] = [a[k], a[drag]];
-            order = a;
+            if (drag >= 0 && drag !== k) { trade(drag, k); sel = -1; }
             drag = -1;
+            draw();
+          };
+          // a click picks a channel, the next trades with it; the same one again lets go
+          li.onclick = () => {
+            if (sel < 0) sel = k;
+            else { trade(sel, k); sel = -1; }
             draw();
           };
           list.appendChild(li);
         });
       };
       draw();
-      w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => { order = [...Array(n).keys()].map((i) => i + 1); draw(); } } }, 'Reset'),
+      w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => { order = [...Array(n).keys()].map((i) => i + 1); sel = -1; draw(); } } }, 'Reset'),
         h('button', { type: 'button', on: { click: w.close } }, 'Cancel'),
         h('button.primary', { type: 'button', on: { click: async () => {
           const r = await VG.api('POST', '/channels/order', { order });
@@ -797,7 +829,7 @@
   function camsetPage(el, args) {
     const ch = Number(args[0]) || 1, part = ['image', 'encoding', 'osd', 'detection'].includes(args[1]) ? args[1] : 'image';
     const PARTS = [['image', 'Image', 'adjust'], ['encoding', 'Encoding', 'film'], ['osd', 'OSD', 'clock'], ['detection', 'Detection', 'cctv']];
-    const f = VG.frame(el, { crumbs: ['Camera settings: CAM' + ch, PARTS.find((p) => p[0] === part)[1]], back: '#/settings/camera/channels',
+    const f = VG.frame(el, { crumbs: ['CAM' + ch + ' camera settings', PARTS.find((p) => p[0] === part)[1]], back: '#/settings/camera/channels',
       side: PARTS.map(([id, t, ic]) => ({ href: '#/camset/' + ch + '/' + id, title: t, icon: ic, cur: id === part })) });
     const pane = f.pane;
     // what the camera detects and where (ai.js), read from and written to it
@@ -806,9 +838,20 @@
       VG.aiDetPage(pane, ch).then((r) => { stop = r; });
       return () => { if (stop) stop(); };
     }
-    const line = h('p.muted'), body = h('div');
-    pane.appendChild(line);
+    // The screen's head (ui_camset.c): the camera and its name, how it was
+    // read, the permission it needs, what the last write came to.
+    const nm = ((VG.status && VG.status.channels) || [])[ch - 1] || {};
+    const line = h('span.muted'), result = h('p.hidden'), body = h('div');
+    pane.appendChild(h('div.phead', h('b', 'CAM' + ch + (nm.title && nm.title !== 'CAM' + ch ? '  ' + nm.title : '')), line));
+    if (!VG.can('cameras')) pane.appendChild(h('p.warn', '⚠ Changing a camera\'s settings needs the cameras permission.'));
+    pane.appendChild(result);
     pane.appendChild(body);
+    const WORDS = { image: 'image', encoding: 'encoding', osd: 'OSD' };
+    const showResult = (t, bad) => { result.textContent = t; result.className = !t ? 'hidden' : bad ? 'st-warn' : 'muted'; };
+    const readLine = () => {
+      const be = cam && cam.state === 'ready' && (cam.backend || {})[part];
+      line.textContent = be ? 'Read from the camera over ' + (be === 'netip' ? 'NETIP' : be === 'onvif' ? 'ONVIF' : be) : '';
+    };
     // Its main stream over the Mode's largest picture (the screen's note,
     // ui_camset.c): shown from the sub-stream; the sizes that fit.
     let capped = null;
@@ -817,7 +860,8 @@
         const c = st.ok && (st.data.channels || []).find((x) => x.camera === ch);
         const n = md.ok && md.data.nvr;
         const r = n && n.resolutions.find((x) => x.key === n.max_res);
-        if (c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; draw(); }
+        // drawn again only while nothing was changed on the page: a redraw drops the edits
+        if (c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; if (!changed()) draw(); }
       });
     }
     // What changed, by part: image and osd flat, encoding per stream.
@@ -861,11 +905,21 @@
       if (part === 'image') {
         const im = cam.image || {};
         sec('Picture', [ctl(im, 'brightness', 'Brightness'), ctl(im, 'contrast', 'Contrast'), ctl(im, 'saturation', 'Saturation'), ctl(im, 'sharpness', 'Sharpness'), ctl(im, 'hue', 'Hue')]);
-        sec('Day, night and orientation', [ctl(im, 'day_night', 'Day and night', DN, 'Auto: the camera switches its IR-cut filter by the light.'),
-          ctl(im, 'mirror', 'Mirror', null, 'Left and right swapped.'), ctl(im, 'flip', 'Flip', null, 'Upside down.')]);
+        // A camera that only turns its picture (ONVIF's Rotate 180) takes
+        // mirror and flip together: one switch, as the screen's; the core
+        // refuses the two apart.
+        let orient = [ctl(im, 'mirror', 'Mirror', null, 'Left and right swapped.'), ctl(im, 'flip', 'Flip', null, 'Upside down.')];
+        if (im.mirror_and_flip_together && im.mirror && im.flip) {
+          const sw = h('input.switch', { type: 'checkbox' });
+          sw.checked = !!(im.mirror.value && im.flip.value);
+          sw.onchange = () => { want.mirror = want.flip = sw.checked; };
+          orient = [F.row('Turned 180 degrees', sw, 'Mirrored and flipped at once: the camera turns its picture, it does not do one alone.')];
+        }
+        sec('Day, night and orientation', [ctl(im, 'day_night', 'Day and night', DN, 'Auto: the camera switches its IR-cut filter by the light.')].concat(orient));
         sec('Wide dynamic range', [ctl(im, 'wdr', 'WDR', null, 'Bright and dark parts both visible (a window behind a person).'), ctl(im, 'wdr_level', 'Level')]);
-        if (!Object.keys(im).length) body.appendChild(h('p.muted', 'The camera offers no picture settings.'));
+        if (!Object.keys(im).length) body.appendChild(h('p.muted', 'The camera offers no picture settings over NETIP or ONVIF.'));
       } else if (part === 'encoding') {
+        if (!(cam.encoding || {}).main) { body.appendChild(h('p.muted', 'The camera offers no encoding settings over NETIP or ONVIF.')); return; }
         if (capped) {
           const res = (((cam.encoding || {}).main || {}).resolution || {}).options || [];
           const fit = res.filter((o) => { const m = /^(\d+)x(\d+)$/.exec(o); return m && m[1] * m[2] <= capped.r.width * capped.r.height; }).slice(0, 4);
@@ -878,7 +932,7 @@
           if (!e) continue;
           const ctlS = (kk, label, words, help) => ctl(e, kk, label, words, help, enc[k]);
           const rows = [ctlS('codec', 'Codec', CODEC), ctlS('resolution', 'Resolution'), ctlS('fps', 'Frame rate', null, 'Frames a second.'),
-            ctlS('bitrate_mode', 'Bitrate mode', BRM), ctlS('bitrate', 'Bitrate'),
+            ctlS('bitrate_mode', 'Bitrate mode', BRM), ctlS('bitrate', 'Bitrate', null, 'kbit/s; with a variable bitrate, its most.'),
             ctlS('gop', 'GOP', null, e.gop && e.gop.unit === 's' ? 'Seconds between keyframes.' : 'Frames between keyframes.'),
             ctlS('profile', 'Profile', PROF), ctlS('quality', 'Quality', null, 'Higher is better; with a variable bitrate.')];
           sec(t, rows);
@@ -888,24 +942,41 @@
         const o = cam.osd || {};
         sec('Channel name', [ctl(o, 'name', 'Name', null, 'What the camera writes on its picture (the recordings too).'), ctl(o, 'name_shown', 'Shown'), ctl(o, 'name_position', 'Position', POS)]);
         sec('Date and time', [ctl(o, 'time_shown', 'Shown'), ctl(o, 'time_position', 'Position', POS)]);
-        if (!Object.keys(o).length) body.appendChild(h('p.muted', 'The camera offers no OSD settings.'));
+        if (!Object.keys(o).length) body.appendChild(h('p.muted', 'The camera offers no OSD settings over NETIP or ONVIF.'));
       }
     }
     async function load(cached) {
-      line.textContent = 'Reading the camera...';
+      line.textContent = '⟳ Reading the camera...';
       const r = await VG.api('GET', '/channels/' + ch + '/camera' + (cached ? '?cached=1' : ''));
       if (!r.ok) { line.textContent = errText(r); cam = null; draw(); return; }
       cam = r.data;
-      const b = cam.backend || {};
-      line.textContent = 'CAM' + ch + (b[part === 'encoding' ? 'encoding' : part] ? ': ' + (b[part === 'encoding' ? 'encoding' : part] === 'netip' ? 'NETIP' : 'ONVIF') : '');
+      readLine();
       draw();
+    }
+    // What a write came to, as the screen says it (ui_camset.c, result_of_write).
+    function written(got) {
+      const who = 'CAM' + ch;
+      if (got.state !== 'ready') {
+        showResult('Not written: ' + (got.error || 'the camera refused'), true);
+        VG.toast(who + ': ' + (got.error || 'the camera refused the settings'), 'bad');
+        return;
+      }
+      if (!(got.written || []).length) { showResult(''); VG.toast(who + ' already has these ' + WORDS[part] + ' settings', 'ok'); return; }
+      const ref = got.refused || [];
+      const t = (ref.length ? 'The camera refused: ' + ref.join('; ') : '') +
+        (got.verified === false && got.mismatch ? (ref.length ? '. ' : '') + 'It reads back otherwise: ' + got.mismatch : '');
+      showResult(t, !!t);
+      if (!t) VG.toast('Written to ' + who + ' and read back', 'ok');
+      else if (ref.length) VG.toast(who + ' refused part of it: ' + ref[0], 'warn');
+      else VG.toast(who + ' answered, but reads back otherwise: ' + got.mismatch, 'warn');
     }
     pane.appendChild(h('div.acts.sticky', h('button', { type: 'button', on: { click: async () => {
       if (changed() && !await VG.ask({ title: 'Discard the changes and read the camera again?', yes: 'Discard' })) return;
+      showResult('');
       load(false);
     } } }, icon('search'), ' Read again'),
     h('button.primary', { type: 'button', on: { click: async () => {
-      if (!VG.can('cameras')) { VG.toast('Changing a camera\'s settings needs the cameras permission', 'bad'); return; }
+      if (!VG.can('cameras')) { VG.toast('Changing a camera\'s settings needs the cameras permission', 'warn'); return; }
       const body2 = {};
       if (part === 'encoding') {
         const e = {};
@@ -914,15 +985,17 @@
         if (Object.keys(e).length) body2.encoding = e;
       } else if (Object.keys(want).length) body2[part] = Object.assign({}, want);
       if (!Object.keys(body2).length) { VG.toast('Nothing changed', 'ok'); return; }
-      if (!await VG.ask({ title: 'Write to the camera?', yes: 'Write to the camera', body: h('p', 'CAM' + ch + '\'s own settings change.') })) return;
-      line.textContent = 'Writing...';
+      if (!await VG.ask({ title: 'Write these ' + WORDS[part] + ' settings to CAM' + ch + '? The camera\'s own settings change' +
+        (part === 'encoding' ? ', and its stream connects again' : '') + '.', yes: 'Write to the camera' })) return;
+      line.textContent = '⟳ Writing to the camera...';
+      showResult('');
       const r = await VG.api('PUT', '/channels/' + ch + '/camera', body2);
       if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.why(r)) ? 'The camera is busy: try again' : errText(r), 'bad'); load(true); return; }
-      const ref = r.data.refused || [];
-      VG.toast(ref.length ? 'The camera refused: ' + ref.join(', ') : r.data.verified === false ? 'Written; reads back otherwise: ' + (r.data.mismatch || []).join(', ') : 'Saved', ref.length ? 'bad' : 'ok');
-      cam = r.data;
+      written(r.data);
+      // what the camera has now: its settings as read back
+      if (r.data.state === 'ready') cam = r.data;
+      readLine();
       draw();
-      line.textContent = 'CAM' + ch;
     } } }, icon('floppy'), ' Save')));
     load(true).then(() => { if (!cam || cam.state !== 'ready') load(false); });
     return null;

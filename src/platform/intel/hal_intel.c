@@ -504,7 +504,42 @@ int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 /* No analog inputs: nothing follows the mode here. */
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* MemTotal of /proc/meminfo, KiB; 0 unread. */
+static unsigned long long mem_total_kb(void)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    char line[128];
+    unsigned long long kb = 0;
+    while (fgets(line, sizeof line, f) && !kb)
+        if (sscanf(line, "MemTotal: %llu kB", &kb) != 1) kb = 0;
+    fclose(f);
+    return kb;
+}
+
+/* The Mode's NVR table (hal_mem_budget): no analytics engine. The
+ * GPU's surfaces are system RAM (an integrated GPU's), so the video
+ * memory counted is half the RAM, the other half Linux's and vigild's.
+ * Estimated from libavcodec's VA-API pool, not measured: a picture 1.5
+ * bytes a 64-aligned pixel (the driver's tiling) and its motion vectors
+ * (a sixteenth), the decoder's references and the one decoded (two for a
+ * stream of one reference) and EXTRA_FRAMES more, the packets in vigild's
+ * RAM (512 KiB counted); the plane's three NV12 mosaics and the UI's two
+ * ARGB8888 frames at 1920x1080. Every channel decodes, shown or not. */
+static hal_mem_budget_t g_mem = {
+    .plane_kb = 3 * 1920 * 1088 * 3 / 2 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
+    .dec = { .align = 64, .pics = 2 + EXTRA_FRAMES, .pic_num = 25, .pic_den = 16, .bs_kb = 512 },
+    .main_decoders = 1, .max_w = 4096, .max_h = 2304,
+};
+static pthread_once_t g_mem_once = PTHREAD_ONCE_INIT;
+
+static void mem_once(void) { g_mem.video_kb = (unsigned)(mem_total_kb() / 2); }
+
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    pthread_once(&g_mem_once, mem_once);
+    return g_mem.video_kb ? &g_mem : NULL;
+}
 
 /* No picture to read back yet: the zero channel shows the UI over black. */
 void hal_display_grab_keep(int on) { (void)on; }

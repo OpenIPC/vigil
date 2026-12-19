@@ -730,6 +730,7 @@ static void test_hi_mmz(void)
           "zone_number=1,block_number=60\n", f);
     fclose(f);
     CHECK(hi_mmz_free_kb(path) == 5530, "hi_mmz: remain 5530 KiB (%ld)", hi_mmz_free_kb(path));
+    CHECK(hi_mmz_total_kb(path) == 98304, "hi_mmz: total 98304 KiB (%ld)", hi_mmz_total_kb(path));
     /* 720p's JPEG: a 1382400-byte picture and a 921600-byte stream buffer */
     CHECK(!hi_mmz_room(path, 1382400 + 921600, 4096), "hi_mmz: 2250 KiB more leave less than 4096 free");
     CHECK(hi_mmz_room(path, 1382400 + 921600, 2048), "hi_mmz: 2250 KiB more leave 2048 free");

@@ -58,7 +58,7 @@
         const rm = s.removable ? h('button', { type: 'button', on: { click: async () => {
           if (!may()) return;
           const dir = st.install_dir;
-          if (!await VG.ask({ title: 'Remove ' + s.name + '?', body: h('p', 'From ' + dir + '. It can be downloaded again.'), yes: 'Remove' })) return;
+          if (!await VG.ask({ title: 'Remove ' + s.name + ' from ' + dir + '? It can be downloaded again.', yes: 'Remove' })) return;
           // the directory asked about: refused if downloads go elsewhere now
           act('DELETE', '/ai/models/sets/' + encodeURIComponent(s.name) + '?dir=' + encodeURIComponent(dir), undefined, s.name + ' removed');
         } } }, icon('trash'), ' Remove') : null;
@@ -104,7 +104,7 @@
         const rm = inst && inst.removable ? h('button', { type: 'button', on: { click: async () => {
           if (!may()) return;
           const dir = st.install_dir;
-          if (!await VG.ask({ title: 'Remove ' + inst.name + '?', body: h('p', 'From ' + dir + '. It can be downloaded again.'), yes: 'Remove' })) return;
+          if (!await VG.ask({ title: 'Remove ' + inst.name + ' from ' + dir + '? It can be downloaded again.', yes: 'Remove' })) return;
           act('DELETE', '/ai/models/sets/' + encodeURIComponent(inst.name) + '?dir=' + encodeURIComponent(dir), undefined, inst.name + ' removed');
         } } }, icon('trash'), ' Remove') : null;
         return h('tr', h('td' + (inst ? '' : '.muted'), inst ? inst.name : of ? of.name : f.name), h('td', f.what),

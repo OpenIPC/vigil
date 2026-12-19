@@ -1687,8 +1687,15 @@ typedef struct {
     char res_name[UI_NVR_RES][8];       /* "2MP", ... */
     char res_now[8], disp_now[8];       /* in force ("" none chosen; "live", "menus", "none") */
     char res_sel[8], disp_sel[8];       /* the rows' */
+    int  pending;                       /* the trade saved waits for the reboot (nvr_boot_pending) */
     char kinds[UI_NVR_KINDS][20];       /* "Detection", "Plates", ... */
     unsigned video_mb;
+    /* The recorder has an analytics engine: the kinds' columns. Without
+     * one (a SigmaStar's), the rows are the channels and the decoders'
+     * memory alone, said once. */
+    int  analytics;
+    int  estimated;                     /* the board's figures are the SDK's sizing, not measured */
+    int  no_decoder;                    /* no decoder at all: nothing decoded in any row */
 } ui_mode_cat_t;
 
 #define UI_MODE_DROPPED 16

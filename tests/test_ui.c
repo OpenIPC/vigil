@@ -45,6 +45,8 @@
 #include "channel.h"
 #include "config.h"
 #include "config_mode.h"
+#include "nvr_budget.h"
+#include "nvr_fixtures.h"
 #include "camset.h"
 #include "detect.h"
 #include "cam_io.h"
@@ -15603,6 +15605,20 @@ static lv_obj_t *refused_chan(lv_obj_t *o, const char *num)
     return NULL;
 }
 
+/* A channel button numbered `num`, refused or not. */
+static lv_obj_t *chan_btn_of(lv_obj_t *o, const char *num)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_child_count(o) &&
+        lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
+        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = chan_btn_of(lv_obj_get_child(o, (int32_t)i), num);
+        if (r) return r;
+    }
+    return NULL;
+}
+
 /* The U-Boot environment as the Mode page's model reads it: fw_printenv
  * counted when it runs on the UI thread, and held (up to 5 s) while
  * g_fw_hold is set, as a slow flash would. */
@@ -15656,7 +15672,7 @@ static void test_mode_page(void)
     CHECK(mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "1 channel") && mode_radio(4) &&
               !strcmp(lv_checkbox_get_text(mode_radio(4)), "16 channels") && !mode_radio(5),
           "an NVR: its channel counts");
-    CHECK(find("16 channels (the platform's own: none chosen yet)", 0), "none chosen: the platform's 16");
+    CHECK(!find("Now", 0) && !find("none chosen yet", 0), "no Now section: the row chosen is what is in force");
     CHECK(mode_radio(4) && lv_obj_has_state(mode_radio(4), LV_STATE_CHECKED) && find("In force", 0),
           "16 in force");
     if (mode_radio(2)) {
@@ -15675,17 +15691,15 @@ static void test_mode_page(void)
      * picture size and the display above, each row's analytics (an
      * NT98332's decoder figures, 280 MB of video memory). */
     {
-        static const hal_mem_point_t dec[] = { { 704, 576, 3068 },    { 1920, 1080, 14104 },
-                                               { 2560, 1440, 25112 }, { 3840, 2160, 55184 }, { 4000, 3000, 79913 } };
         static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
         static const hal_mem_point_t key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
         static const hal_mem_budget_t mb = {
             .video_kb = 280 * 1024, .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
-            .dec = dec, .n_dec = 5, .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2,
+            .dec = NVR_FX_NT_DEC, .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2,
             .max_w = 4096, .max_h = 4096, .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64,
             .det_arena_kb = 7576, .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701,
             .det_us = 15300, .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000,
-            .analytics = 1,
+            .analytics = 1, .measured = 1,
         };
         ui_mode_bridge_mem(&mb);
         ui_operation_open(UI_OPERATION_MODE);
@@ -15696,7 +15710,19 @@ static void test_mode_page(void)
               "an NVR's trade: picture size, display, 4/9/16 channels, the kinds as columns");
         CHECK(find("does not fit", 0) && mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED),
               "12MP's two main streams: 16 channels do not fit; the 16 in force chosen");
+        CHECK(!find("Now", 0) && !find("Analysed", 0) && !find("takes effect after the reboot", 0),
+              "no Now section, no Analysed column, nothing pending");
         shot("operation_mode_nvr_trade");
+        /* a trade saved that this start did not lay out: one line */
+        while (ui_page_top()) button(BTN_RIGHT);
+        nvr_boot_set(NVR_RES_2MP, HAL_DISP_LIVE, 16);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("The mode saved takes effect after the reboot.", 1), "pending: takes effect after the reboot");
+        nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
+        while (ui_page_top()) button(BTN_RIGHT);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
         /* 16 channels at 2MP: what is greyed says why */
         lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
         if (dd) {
@@ -15722,6 +15748,52 @@ static void test_mode_page(void)
         run(200);
         CHECK(find("Menus only: this screen shows the menus over black", 1), "menus only: what it gives up");
         shot("operation_mode_nvr_menus");
+        ui_mode_bridge_mem(NULL);
+        while (ui_page_top()) button(BTN_RIGHT);
+        run(200);
+    }
+
+    /* An SSR621Q's media heap (hal_sigmastar.c's measured figures): no
+     * analytics engine, said once instead of columns of dashes; the rows
+     * are what fits, and with the SDK's mi_vdec (4 decoders) why a split
+     * of more does not. */
+    {
+        static hal_mem_budget_t mb = {
+            .video_kb = 161788, .base_kb = 4096, .zero_kb = 1368, .dec = NVR_FX_SS_DEC, .main_decoders = 2,
+            .shown_only = 1, .max_decoders = 32, .max_w = 4096, .max_h = 4096, .measured = 1,
+        };
+        ui_mode_bridge_mem(&mb);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("No analytics engine on this recorder", 1) && !find("Face search", 0) && !find("Detection", 0) &&
+                  !find("For analytics", 0) && find("Video memory", 0) && !find("does not fit", 0),
+              "no engine: said once, no kinds' columns; every row fits 157 MB at 12MP");
+        CHECK(mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED) &&
+                  find("16 channels: 132 MB of video memory for the decoders and the screen, 25 MB free.", 1),
+              "16 in force: what its decoders take");
+        shot("operation_mode_nvr_sigmastar");
+        while (ui_page_top()) button(BTN_RIGHT);
+        mb.max_decoders = 4;
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("does not fit", 0) &&
+                  find("a split of all 16 channels needs 16 decoders, the recorder's decoder takes 4", 1),
+              "the SDK's 4 decoders: 9 and 16 do not fit, the reason");
+        shot("operation_mode_nvr_sigmastar_4dec");
+        while (ui_page_top()) button(BTN_RIGHT);
+        /* a HiSilicon NVR's (hal_hi_mpp.c): its MMZ, estimated from the
+         * SDK's sizing (7 bytes a pixel a decoder), every channel decoded */
+        static hal_mem_budget_t hi = {
+            .video_kb = 96 * 1024, .base_kb = 40 * 1024, .dec = { .align = 16, .pics = 1, .pic_num = 7, .pic_den = 1 },
+            .main_decoders = 1, .max_w = 4096, .max_h = 4096,
+        };
+        ui_mode_bridge_mem(&hi);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("The figures are estimated from the SDK's sizing, not measured on this recorder.", 1) &&
+                  find("No analytics engine on this recorder", 1),
+              "an estimated board's figures: said so");
+        shot("operation_mode_nvr_estimated");
         ui_mode_bridge_mem(NULL);
         while (ui_page_top()) button(BTN_RIGHT);
         run(200);
@@ -15868,23 +15940,22 @@ static void test_mode_page(void)
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
 
-    /* AI > Statistics counts the cameras' own detections: CAM1-CAM4 greyed, the reason shown. */
+    /* AI > Activity counts an analog input's events too (its video loss,
+     * the recorder's own detections): none greyed, each to choose. */
     ui_ai_open(UI_AI_ACTIVITY);
     run(300);
-    lv_obj_t *b2 = refused_chan(lv_screen_active(), "2");
-    CHECK(b2 && refused_chan(lv_screen_active(), "1") && refused_chan(lv_screen_active(), "3"),
-          "the analog inputs refused");
+    CHECK(!refused_chan(lv_screen_active(), "1") && !refused_chan(lv_screen_active(), "2") &&
+              !refused_chan(lv_screen_active(), "3"),
+          "the analog inputs offered");
+    lv_obj_t *b2 = chan_btn_of(lv_screen_active(), "2");
     if (b2) {
         int x, y;
         center_of(b2, &x, &y);
-        move_to(x, y);
-        run(200);
-        CHECK(find("CAM2: analog input, no camera analytics", 0), "the reason under the pointer");
         click_at(x, y);
-        run(100);
-        CHECK(!lv_obj_has_state(b2, LV_STATE_CHECKED), "not chosen");
-    }
-    shot("chan_pick_refused");
+        run(300);
+        CHECK(lv_obj_has_state(b2, LV_STATE_CHECKED), "CAM2, an analog input, chosen");
+    } else CHECK(0, "CAM2's button");
+    shot("ai_activity_analog");
     move_to(10, 10);
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);

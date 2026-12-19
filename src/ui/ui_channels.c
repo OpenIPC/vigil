@@ -874,8 +874,11 @@ static void rm_now(void *u)
     buttons_sync(c);
 }
 
+static int slot_local(chans_t *c, int ch);
+
 /* Ask before deleting the cameras of the channels in `pick` (NULL: every
- * channel, Clear); channels without one are left out. */
+ * channel, Clear); channels without one are left out, and analog inputs:
+ * the Mode puts those on their channels. */
 static void rm_ask(chans_t *c, const char *pick)
 {
     memset(&g_rm, 0, sizeof g_rm);
@@ -883,7 +886,7 @@ static void rm_ask(chans_t *c, const char *pick)
     g_rm.first = -1;
     char list[160] = "";
     for (int ch = 0; ch < n_channels(); ++ch) {
-        if ((pick && !pick[ch]) || slot_empty(c, ch)) continue;
+        if ((pick && !pick[ch]) || slot_empty(c, ch) || slot_local(c, ch)) continue;
         g_rm.ch[ch] = 1;
         if (g_rm.first < 0) g_rm.first = ch;
         size_t l = strlen(list);
@@ -3883,7 +3886,10 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     r = man_row(m, "Device channel", &m->row_devch);
     m->devch = field(r, p, m->kb, "", 120, 0, "0123456789", 3);
     lv_textarea_set_placeholder_text(m->devch, "All");
-    ui_label(r, "of an NVR or DVR; 1 for a camera", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *dh = ui_label(r, "of an NVR or DVR; empty: all of a NETIP or ONVIF device's", VG_FONT_SM_LV,
+                            UI_C(TEXT2));
+    lv_obj_set_flex_grow(dh, 1);
+    lv_label_set_long_mode(dh, LV_LABEL_LONG_WRAP);
     r = man_row(m, "Transport", &m->row_transport);
     m->transport = lv_dropdown_create(r);
     lv_dropdown_set_options(m->transport, "Auto\nDHIP\nDVRIP");
@@ -3896,13 +3902,16 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     m->subp = field(man_row(m, "Sub-stream", &m->row_sub), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->subp, "optional");
 
-    /* Every channel; the one the page was opened for chosen, else the
-     * first empty one, a camera's name shown. */
+    /* Every IP channel; the one the page was opened for chosen, else the
+     * first empty one, a camera's name shown. An analog input is not a
+     * place for a camera: the Mode puts it on its channel. */
     r = man_row(m, "Channel", NULL);
     m->target = lv_dropdown_create(r);
     char opts[UI_MAX_CHANNELS * 48] = "", url[1024], nm[64];
-    int first = -1, n = 0;
+    int first = -1, n = 0, want = -1, at_or = at >= 0 ? at : c->target;
     for (int ch = 0; ch < M()->channels && ch < UI_MAX_CHANNELS; ++ch) {
+        if (slot_local(c, ch) || (M()->chan_analog && M()->chan_analog(ch))) continue;
+        if (ch == at_or) want = n;
         slot_value(c, ch, "protocol", url, sizeof url);
         m->target_ch[n] = ch + 1;
         m->occupied[n] = url[0] != 0;
@@ -3918,8 +3927,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         ++n;
     }
     lv_dropdown_set_options(m->target, opts);
-    int want = at >= 0 ? at : c->target;
-    if (want >= 0 && want < n) first = want;
+    if (want >= 0) first = want;
     if (first >= 0) lv_dropdown_set_selected(m->target, (uint32_t)first);
     lv_obj_set_width(m->target, UI_PX(320));
     ui_focus_style(m->target);

@@ -1503,6 +1503,11 @@ static void sess_reap(channel_t *c, int id)
     au_norm_free(&s->norm);
 }
 
+/* The Mode's menus only or no display: no tile decodes (channels_set_no_tiles). */
+static int g_no_tiles;
+
+void channels_set_no_tiles(int on) { g_no_tiles = on != 0; }
+
 /* The Mode's largest picture decoded: a main stream over it shows its
  * sub-stream (main_capped). */
 void channels_set_dec_cap(unsigned w, unsigned h)
@@ -1831,7 +1836,7 @@ int channels_apply(const channels_config_t *cfg)
 
 int channels_start(const channels_config_t *cfg, const vg_rect_t *tiles)
 {
-    g_can_decode = hal_caps()->decoder;
+    g_can_decode = hal_caps()->decoder && !g_no_tiles;
     g_shown_only = hal_caps()->dec_shown_only && hal_caps()->display;
     g_running = 0;
     g_have_tiles = tiles != NULL;

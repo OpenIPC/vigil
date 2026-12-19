@@ -129,16 +129,20 @@
   }
 
   // A form over an object section (or some of its fields, or all but `hide`).
-  function objForm(sec, doc, only, hide) {
+  // `over`: a field's row as a screen draws it, {key: {label, help (null:
+  // none), names: {value: text}, widget(f, doc) -> {el, get, set}}}.
+  function objForm(sec, doc, only, hide, over) {
     const ws = {}, rows = [], rowOf = {};
     const el = h('div.panel');
     for (const f of sec.fields) {
       if (only && only.indexOf(f.key) < 0) continue;
       if (hide && hide.indexOf(f.key) >= 0) continue;
       if (f.internal) continue;          // vigild's own (cameras[].rec_id): collect() carries it from doc
-      const w = ws[f.key] = widget(f, doc[f.key], true);
-      const help = (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
-      const r = rowOf[f.key] = row(f.label || f.key, w.el, help, f.path);
+      const o = (over && over[f.key]) || {};
+      const w = ws[f.key] = o.widget ? o.widget(f, doc) : widget(f, doc[f.key], true);
+      if (o.names) for (const x of w.el.querySelectorAll('option')) if (o.names[x.value]) x.textContent = o.names[x.value];
+      const help = 'help' in o ? o.help : (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
+      const r = rowOf[f.key] = row(o.label || f.label || f.key, w.el, help, f.path);
       rows.push(r);
       el.appendChild(r);
     }
@@ -205,12 +209,13 @@
     return async function (pane) {
       const s = (await sections())[key];
       const doc = await VG.get('/config/' + key);
-      title(pane, opt.title || s.label, opt.lead || s.help);
+      title(pane, opt.title || s.label, 'lead' in opt ? opt.lead : s.help);
       const parts = (opt.parts || [[null, null]]).map(([head, only]) => {
-        const f = objForm(s, doc, only, opt.hide);
+        const f = objForm(s, doc, only, opt.hide, opt.over);
         if (opt.tweak) opt.tweak(f);
         if (head) pane.appendChild(h('h4', head));
         pane.appendChild(f.el);
+        if (f.after) pane.appendChild(f.after);          // a note under the part, as the screen's
         return f;
       });
       if (opt.after) await opt.after(pane, doc);
@@ -224,11 +229,14 @@
       const bar = saveBar(async () => {
         let body = Object.assign({}, doc);
         for (const f of parts) body = Object.assign(body, f.own());     // each part its own fields
+        const before = Object.assign({}, doc), chosen = Object.assign({}, body);
+        // a setting that has its own way in (the resolution: tried, then kept) goes as it is saved
+        for (const k of opt.held || []) body[k] = doc[k];
         const r = await VG.api('PUT', '/config/' + key, body);
         if (!r.ok) { showErrors(pane, r); return; }
         Object.assign(doc, r.data);
         for (const f of parts) { f.clear(); if (f.saved) f.saved(); }
-        VG.toast('Saved', 'ok');
+        if (!opt.afterSave || !await opt.afterSave(before, doc, pane, chosen)) VG.toast('Saved', 'ok');
       }, () => VG.route(), opt.action);
       if (opt.inline) bar.classList.remove('sticky');
       pane.appendChild(bar);
@@ -322,36 +330,176 @@
   // Each screen's sub-pages in the screen's order, with its names and
   // icons (ui_set_*.c, ui_system.c): the same pages as the screen, no
   // others (docs/web.md "Settings").
-  // The screen's sections (ui_set_display.c): Output (and its volume),
-  // Menus (UI size; UI colours where the board has the choice), Picture,
-  // Margins (overscan) with No margins, TV out (CVBS).
-  S('display', 'output', 'Output', 'system', sectionPage('display', {
-    title: 'Output', lead: 'The recorder\'s HDMI/VGA output: these change the monitor, not this page.',
-    parts: [['Output', ['output', 'hdmi_volume', 'hdmi_mute']], ['Menus', ['ui_scale', 'ui_format']], ['Picture', ['picture']],
-      ['Margins (overscan)', ['margin_top', 'margin_bottom', 'margin_left', 'margin_right']],
-      ['TV out (CVBS)', ['tv_standard', 'tv_margin']]],
+  // ---- Display (ui_set_display.c) --------------------------------------------------
+  // Its rows, helps and option names as the screen's, not the schema's.
+  // A mode as the screen writes it: "1920 x 1080, 60 Hz".
+  const modeText = (v) => { const m = /^(\d+)x(\d+)@(\d+)$/.exec(v || ''); return m ? m[1] + ' x ' + m[2] + ', ' + m[3] + ' Hz' : v === 'auto' ? 'Auto' : v; };
+  const KEEP_SECS = 15;
+  // The UI's size, one of the screen's (ui_scales); a size saved between
+  // them shows as the nearest and is kept while the choice is not changed.
+  const UI_SCALES = [100, 90, 80, 70];
+  const scaleNear = (x) => UI_SCALES.reduce((b, s) => (Math.abs(s - x) < Math.abs(b - x) ? s : b), UI_SCALES[0]);
+  function scaleWidget(f, doc) {
+    const el = h('select', UI_SCALES.map((s) => h('option', { value: String(s) }, s + ' %')));
+    const shown = () => scaleNear(doc[f.key] == null ? f.default : doc[f.key]);
+    el.value = String(shown());
+    return { el, get: () => (Number(el.value) === shown() && doc[f.key] != null ? doc[f.key] : Number(el.value)), set: (x) => { el.value = String(scaleNear(x)); } };
+  }
+
+  // "Keep this resolution?", as the screen's (keep_ask): the new mode is
+  // tried, not saved (POST /system/display/try); Keep saves it, Undo, Esc,
+  // a click outside it or KEEP_SECS without an answer put the old one
+  // back. vigild goes back by itself when its time is up, so a page closed
+  // or a network lost cannot leave it saved. Resolves true when kept.
+  function keepAsk(now) {
+    return new Promise((done) => {
+      const left = h('p.lead');
+      const undo = h('button', { type: 'button' }, icon('refresh'), 'Undo');
+      const keep = h('button.primary', { type: 'button' }, icon('check'), 'Keep');
+      const box = h('div.ask.win', { role: 'dialog', 'aria-modal': 'true' },
+        h('h3', 'Keep this resolution (' + modeText(now) + ')?'), left, h('div.acts', undo, keep));
+      const veil = h('div.veil', box);
+      const t0 = Date.now();
+      let timer = null;
+      // the page closed: go back now rather than at vigild's time
+      const gone = () => { try { fetch('/api/v1/system/display/undo', { method: 'POST', keepalive: true, credentials: 'same-origin',
+        headers: { 'X-Vigil-Request': '1' } }); } catch (e) { /* gone */ } };
+      const end = async (k) => {
+        if (!timer) return;
+        clearInterval(timer);
+        timer = null;
+        veil.remove();
+        document.removeEventListener('keydown', key);
+        window.removeEventListener('pagehide', gone);
+        const r = await VG.api('POST', '/system/display/' + (k ? 'keep' : 'undo'));
+        if (k && r.ok) VG.toast('Resolution ' + modeText(now) + ' kept', 'ok');
+        else if (k) VG.toast('Not kept: ' + VG.why(r), 'bad');
+        else if (r.ok || r.status === 409) VG.toast('Back to ' + (r.ok && r.data.in_use ? modeText(r.data.in_use) : 'the old resolution'));
+        else VG.toast('Could not go back: ' + VG.why(r), 'bad');
+        done(k && r.ok);
+      };
+      const tick = () => {
+        const s = KEEP_SECS - Math.floor((Date.now() - t0) / 1000);
+        if (s <= 0) end(false);
+        else left.textContent = 'Going back to the old resolution in ' + s + ' s.';
+      };
+      const key = (e) => { if (e.key === 'Escape') end(false); };
+      undo.onclick = () => end(false);
+      keep.onclick = () => end(true);
+      veil.addEventListener('click', (e) => { if (e.target === veil) end(false); });
+      document.addEventListener('keydown', key);
+      window.addEventListener('pagehide', gone);
+      document.body.appendChild(veil);
+      // Enter at once keeps nothing: the user has to see the picture to keep it.
+      undo.focus();
+      timer = setInterval(tick, 250);
+      tick();
+    });
+  }
+
+  const MARGIN_KEYS = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
+  // the screen's three (out_open): no Auto, Auto the monitor's, Auto the board's default
+  const RES_TAIL = 'After Save the new one has to be kept within 15 s, or the old one comes back by itself.';
+  const resHelp = (autos, mon) => 'HDMI and VGA. ' + (!autos ? '' : mon ? 'Auto: the monitor\'s own. '
+    : 'Auto: the monitor did not say its own, so the board\'s default. ') + RES_TAIL;
+  const FMT_HELP = 'ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for ' +
+    'the UI (about 200 MB/s at 1080p60) and 4 MB of video memory, for a picture that tears or drops out under load; the UI is ' +
+    'opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.';
+  // The screen's sections (out_open, size_open, adj_open): Output (In use
+  // where the API says it, Resolution, Volume), the note, Menus (UI size;
+  // UI colours where the board has the choice), Picture, Margins (overscan)
+  // with No margins, TV out (CVBS). display.hdmi_mute is not shown: as on
+  // the screen, the volume shows 0 while it is set, and a changed volume
+  // clears it.
+  // What the board has beside the resolution (platform.display_features,
+  // the screen's caps) and the output now (GET /system/display: the mode
+  // in use, what Auto stands for) decide the rows, as on the screen; a
+  // user who may not read them gets every row.
+  S('display', 'output', 'Output', 'system', async function (pane) {
+    let st = VG.status;
+    if (!st || !st.platform) { const r = await VG.api('GET', '/status'); st = r.ok ? r.data : {}; }
+    const feat = (st.platform && st.platform.display_features) || { picture: true, margins: true, tv_out: true, volume: true };
+    const modes = st.platform && Array.isArray(st.platform.display_modes) ? st.platform.display_modes : null;
+    const di = await VG.api('GET', '/system/display');
+    const info = di.ok ? di.data : null;
+    const autos = !modes || modes.length > 1;
+    const parts = [['Output', ['output'].concat(feat.volume ? ['hdmi_volume'] : [])], ['Menus', ['ui_scale', 'ui_format']]];
+    if (feat.picture) parts.push(['Picture', ['picture']]);
+    if (feat.margins) parts.push(['Margins (overscan)', MARGIN_KEYS]);
+    if (feat.tv_out) parts.push(['TV out (CVBS)', ['tv_standard', 'tv_margin']]);
+    return outputPage(parts, info, autos, modes)(pane);
+  }, 10, 'display');
+
+  function outputPage(parts, info, autos, modes) {
+    return sectionPage('display', {
+    title: 'Output', lead: null, parts, held: ['output'],
+    over: {
+      output: { label: 'Resolution', help: resHelp(autos, !info || info.monitor) },
+      hdmi_volume: { label: 'Volume', help: null },
+      ui_scale: { label: 'UI size', widget: scaleWidget,
+        help: 'The menus, panels, buttons and text on this screen; smaller leaves more of it to the video. In force at once. The web interface keeps its own size.' },
+      ui_format: { label: 'UI colours', help: FMT_HELP, names: { argb8888: 'ARGB8888 (32 bits)', argb1555: 'ARGB1555 (16 bits)' } },
+      picture: { label: 'Preset', help: 'HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, more contrast. Soft: less contrast, colour and sharpening. Vivid: stronger colour and contrast.' },
+      margin_top: { label: 'Top', help: null }, margin_bottom: { label: 'Bottom', help: null },
+      margin_left: { label: 'Left', help: null }, margin_right: { label: 'Right', help: null },
+      tv_standard: { label: 'Standard', help: 'The composite output: the same picture as HDMI and VGA, menus and all, scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz.' },
+      tv_margin: { label: 'Margin', help: 'For a TV that cuts off the edges: the picture shrinks by this much from every edge, black around it. HDMI and VGA keep theirs. Saved as you let go.' },
+    },
     tweak: (f) => {
       // The resolution: the screen's list, Auto and the board's modes
-      // (platform.display_modes), and the one saved whatever it is.
-      // The status can come after the form (a reload on this page): the
-      // list is cut when it does, once.
+      // (platform.display_modes), and the one saved whatever it is; one
+      // mode or none: no list, the screen's note instead. The status can
+      // come after the form (a reload on this page): the list is cut when
+      // it does, once.
       const out = f.ws.output;
-      const cut = (st) => {
-        const pm = (st && st.platform) || {};
-        if (!out || !Array.isArray(pm.display_modes)) return false;
-        const keep = new Set(['auto', out.get()].concat(pm.display_modes));
-        for (const o of Array.from(out.el.options)) if (!keep.has(o.value)) o.remove();
-        return true;
-      };
-      if (out && !cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
+      if (out) {
+        // In use, above Resolution, as the screen's; Auto with what it stands for
+        f.rowOf.output.before(row('In use', h('span.inuse', info && info.in_use ? modeText(info.in_use) : '-')));
+        for (const o of Array.from(out.el.options))
+          o.textContent = o.value === 'auto' && info && info.auto ? 'Auto (' + modeText(info.auto) + ')' : modeText(o.value);
+        if (!autos) for (const o of Array.from(out.el.options)) if (o.value === 'auto' && out.get() !== 'auto') o.remove();
+        const note = f.after = h('p.lead.note', 'The menus keep their layout and are scaled to the output, stretched on a 4:3 or ' +
+          '5:4 monitor; the video is shown at the output\'s own resolution.');
+        const cut = (st) => {
+          const pm = (st && st.platform) || {};
+          if (!Array.isArray(pm.display_modes)) return false;
+          const keep = new Set(['auto', out.get()].concat(pm.display_modes));
+          const cur = out.get();
+          for (const o of Array.from(out.el.options)) if (!keep.has(o.value)) o.remove();
+          // in the board's order (out_modes), as the screen lists them
+          const at = (v) => (v === 'auto' ? -1 : pm.display_modes.indexOf(v) < 0 ? 1e6 : pm.display_modes.indexOf(v));
+          for (const o of Array.from(out.el.options).sort((a, b) => at(a.value) - at(b.value))) out.el.appendChild(o);
+          out.set(cur);
+          const one = pm.display_modes.length <= 1;
+          f.rowOf.output.classList.toggle('hidden', one);
+          if (one) note.textContent = pm.display_modes.length ? 'This board\'s output has one resolution.' : 'This board has no display output.';
+          return true;
+        };
+        if (modes) cut({ platform: { display_modes: modes } });
+        else if (!cut(VG.status) && VG.can('live')) { const off = VG.on('status', (st) => { if (cut(st)) off(); }); }
+      }
+      // The volume: 0 while display.hdmi_mute is set (what is heard); a
+      // volume changed is saved with the mute cleared, as the screen's.
+      const vol = f.ws.hdmi_volume;
+      if (vol) {
+        const heard = () => (f.doc.hdmi_mute ? 0 : f.doc.hdmi_volume);
+        vol.set(heard());
+        const own = f.own;
+        f.own = function () {
+          const o = own.call(this);
+          if (o.hdmi_volume === heard()) o.hdmi_volume = f.doc.hdmi_volume;
+          else o.hdmi_mute = false;
+          return o;
+        };
+        f.saved = () => vol.set(heard());
+      }
       // UI colours: only where the board has the choice (platform.ui_depth,
-      // the bits in force), named as the screen names them, with the
-      // screen's note while the saved one waits for a reboot. A user who
-      // may not read the status (no `live`) gets the row as the file has
-      // it, as with the resolutions: elsewhere it is ignored.
-      const uf = f.ws.ui_format, ufRow = f.rowOf.ui_format;
-      if (uf && ufRow) {
-        for (const o of Array.from(uf.el.options)) o.textContent = o.value === 'argb1555' ? 'ARGB1555 (16 bits)' : 'ARGB8888 (32 bits)';
+      // the bits in force), with the screen's note while the saved one
+      // waits for a reboot. A user who may not read the status (no `live`)
+      // gets the row as the file has it, as with the resolutions:
+      // elsewhere it is ignored.
+      const ufRow = f.rowOf.ui_format;
+      if (ufRow) {
         const note = h('div.help.warn.hidden', 'In force after a reboot.');
         ufRow.querySelector('.ctl').appendChild(note);
         let inForce = 0;
@@ -371,18 +519,125 @@
         }
       }
       if (!f.ws.margin_top) return;
-      const keys = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
-      f.el.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => {
-        for (const k of keys) f.ws[k].set(0);
-      } } }, 'No margins')));
+      f.el.appendChild(row('', h('button', { type: 'button', on: { click: () => {
+        for (const k of MARGIN_KEYS) f.ws[k].set(0);
+      } } }, icon('refresh'), 'No margins'), 'For a TV that cuts off the edges of the picture: move each edge in until it shows whole. ' +
+        'The video, the menus and the pointer all shrink into what is left, black around it; % of the output, so it holds at every ' +
+        'resolution. Saved as you let go.'));
     },
-  }), 10, 'display');
-  S('display', 'osd', 'OSD', 'system', sectionPage('display', {
-    title: 'OSD', lead: 'What the monitor draws over the video.',
-    parts: [['Clock', ['clock_position', 'clock_size', 'clock_background']], ['Camera names', ['name_position', 'name_size', 'name_background']],
-      ['Status icons', ['rec_icon', 'alarm_icons', 'icons_position', 'icons_background']], ['Video', ['video_aspect']],
-      ['Tiles', ['tile_dividers', 'alert_frame']]],
-  }), 20, 'clock');
+    // A new resolution: tried (POST /system/display/try), then "Keep this
+    // resolution?" (keepAsk); only a kept one is saved. One with nothing
+    // to look at (the mode in use, or one the board takes when it starts
+    // again) vigild saves at once, as the screen does.
+    afterSave: async (before, doc, pane, chosen) => {
+      if (chosen.output === doc.output) return false;
+      const sel = pane.querySelector('.row[data-path="display.output"] select');
+      const inUse = pane.querySelector('.inuse');
+      const shown = (d) => { if (inUse && d && d.in_use) inUse.textContent = modeText(d.in_use); };
+      const r = await VG.api('POST', '/system/display/try', { output: chosen.output });
+      if (!r.ok) {
+        VG.toast('The output did not take ' + modeText(chosen.output) + ': ' + VG.why(r), 'bad');
+        if (sel && sel.isConnected) sel.value = doc.output;
+        return true;
+      }
+      shown(r.data);
+      if (r.data.state === 'saved') {
+        doc.output = chosen.output;
+        VG.toast('Resolution ' + modeText(chosen.output), 'ok');
+        return true;
+      }
+      const kept = await keepAsk(chosen.output);
+      if (kept) doc.output = chosen.output;
+      if (sel && sel.isConnected) sel.value = doc.output;
+      const d = await VG.api('GET', '/system/display');
+      if (d.ok) shown(d.data);
+      return true;
+    },
+  });
+  }
+
+
+  // OSD (k_osd): a section each, its rows from display and ui (the clock's
+  // format, which System > General also sets); one Save, one write per
+  // section changed (display, then ui).
+  const OSD_POS = { off: 'Off', 'top-left': 'Top left', 'top-center': 'Top centre', 'top-right': 'Top right',
+    'bottom-left': 'Bottom left', 'bottom-center': 'Bottom centre', 'bottom-right': 'Bottom right' };
+  const OSD_SIZES = { small: 'Small', medium: 'Medium', large: 'Large', xlarge: 'Extra large' };
+  const OSD_BGS = { outline: 'Outline', none: 'None', box: 'Box' };
+  const BG_HELP = 'Outline: a thin dark edge around the text, readable on any picture. None: the text alone. Box: on a dark box.';
+  const SIZE_HELP = 'In the UI\'s font, Montserrat (the only one built in).';
+  const CORNERS = ['off', 'top-left', 'top-right', 'bottom-left', 'bottom-right'];
+  const SIZES = ['small', 'medium', 'large', 'xlarge'], BGS = ['outline', 'none', 'box'];
+  // [section, key, label, help, values (shown in this order), names]; no values: a switch
+  const OSD = [
+    ['Clock', [
+      ['display', 'clock_position', 'Position', 'Off hides it. The navigation bar has its own.', Object.keys(OSD_POS), OSD_POS],
+      ['display', 'clock_size', 'Size', SIZE_HELP, SIZES, OSD_SIZES],
+      ['display', 'clock_background', 'Background', BG_HELP, BGS, OSD_BGS],
+      ['ui', 'date_format', 'Date', 'Also in System, General: the UI\'s dates everywhere.', ['YYYY-MM-DD', 'DD.MM.YYYY', 'MM/DD/YYYY'], {}],
+      ['ui', 'time_format', 'Time', null, ['24h', '12h'], { '24h': '24-hour', '12h': '12-hour (AM/PM)' }]]],
+    ['Camera names', [
+      ['display', 'name_position', 'Position', 'The corner of each tile; Off: no names.', CORNERS, OSD_POS],
+      ['display', 'name_size', 'Size', SIZE_HELP + ' A size smaller in small tiles.', SIZES, OSD_SIZES],
+      ['display', 'name_background', 'Background', BG_HELP, BGS, OSD_BGS]]],
+    ['Status icons', [
+      ['display', 'rec_icon', 'REC', 'While the channel records.'],
+      ['display', 'alarm_icons', 'Alarms', 'The events the camera reports (motion, people, vehicles, line crossing, video loss, ' +
+        'tamper, alarm input, ...), while they last.'],
+      ['display', 'icons_position', 'Position', 'The corner of each tile with REC and the camera\'s events; in the names\' corner ' +
+        'they go just above the name (below it at the top).', CORNERS.slice(1), OSD_POS],
+      ['display', 'icons_background', 'Background', BG_HELP, BGS, OSD_BGS]]],
+    ['Video', [
+      ['display', 'video_aspect', 'Video aspect', 'Stretch (the default, as recorders show it): the whole picture fills its tile, ' +
+        'whatever its shape. Fit: each camera\'s picture keeps its shape in its tile and full screen, with black bars where the ' +
+        'shapes differ; a sub-stream is shown at its main stream\'s shape. Fill: the picture keeps its shape and covers the whole ' +
+        'tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).',
+        ['fit', 'stretch', 'fill'], { fit: 'Fit (keep its shape)', stretch: 'Stretch to the tile', fill: 'Fill (crop to the tile)' }]]],
+    ['Tiles', [
+      ['display', 'tile_dividers', 'Lines between tiles', 'A thin line around each tile. Off: the pictures touch.'],
+      ['display', 'alert_frame', 'Alarm frame', 'A red frame, blinking, inside the edge of a tile while its camera reports an event; ' +
+        'none otherwise.']]],
+  ];
+  S('display', 'osd', 'OSD', 'system', async function (pane) {
+    const secs = await sections();
+    const docs = { display: await VG.get('/config/display'), ui: await VG.get('/config/ui') };
+    const ws = { display: {}, ui: {} };
+    for (const [head, rows] of OSD) {
+      pane.appendChild(h('h4', head));
+      const panel = h('div.panel');
+      for (const [sec, key, label, help, values, names] of rows) {
+        const f = secs[sec].fields.find((x) => x.key === key);
+        if (!f) continue;
+        let w;
+        if (values) {
+          const vals = values.filter((x) => f.values.indexOf(x) >= 0);
+          const el = h('select', vals.map((x) => h('option', { value: x }, names[x] || x)));
+          el.value = docs[sec][key] == null ? f.default : docs[sec][key];
+          w = { el, get: () => el.value, set: (x) => { el.value = x; } };
+        } else {
+          w = widget(f, docs[sec][key]);
+        }
+        ws[sec][key] = w;
+        panel.appendChild(row(label, w.el, help, f.path));
+      }
+      pane.appendChild(panel);
+    }
+    const own = (sec) => { const o = {}; for (const k in ws[sec]) o[k] = ws[sec][k].get(); return o; };
+    const changed = (sec) => Object.keys(ws[sec]).some((k) => ws[sec][k].get() !== docs[sec][k]);
+    pane.vgDirty = () => changed('display') || changed('ui');
+    pane.appendChild(saveBar(async () => {
+      let failed = false;
+      for (const sec of ['display', 'ui']) {
+        if (!changed(sec)) continue;
+        const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, docs[sec], own(sec)));
+        if (!r.ok) { showErrors(pane, r); failed = true; continue; }
+        Object.assign(docs[sec], r.data);
+      }
+      if (failed) return;
+      for (const r of pane.querySelectorAll('.row')) if (r.err) r.err('');
+      VG.toast('Saved', 'ok');
+    }, () => VG.route()));
+  }, 20, 'clock');
 
   // ---- the page -------------------------------------------------------------------------------
   // #/settings/<screen>/<sub-page>/...: the screen's frame (VG.frame) with

@@ -182,8 +182,32 @@ static void test_blocks(void)
     CHECK(mblock_picture(&b, map, 23, 6) == 2 && b.habitual == 0, "another shape starts afresh");
 }
 
+/* The CPU's map (mgate_map): a still scene moves no block; a square that
+ * appears moves the blocks it covers and none far from it. */
+static void test_map(void)
+{
+    mgate_t g;
+    mgate_init(&g, NULL);
+    uint32_t map[34];
+    int rows, cols;
+    CHECK(mgate_map(&g, 4, 4, MGATE_MAP_DELTA, map, 34, &rows, &cols) < 0, "map: nothing learned, none");
+    run(&g, 30, -1, 0, 2);
+    CHECK(mgate_map(&g, 4, 4, MGATE_MAP_DELTA, map, 34, &rows, &cols) == 0 && rows == 12 && cols == 20,
+          "map: 80x48 by 4x4 is 12 x 20 (%d x %d)", rows, cols);
+    int still = 0;
+    for (int r = 0; r < rows; ++r) still += __builtin_popcount(map[r]);
+    CHECK(still == 0, "map: a still noisy scene moves no block (%d)", still);
+    /* the square at (300, 150), 60 px: cells x 37..45, y 18..27 of 80x48 */
+    scene(300, 150, 2);
+    mgate_picture(&g, pic, W, H, W, 1);
+    mgate_map(&g, 4, 4, MGATE_MAP_DELTA, map, 34, &rows, &cols);
+    int in = (map[5] >> 10) & 1, far = (map[0] & 1) | (map[11] >> 19 & 1);
+    CHECK(in && !far, "map: the square's block moved (%d), the corners did not (%d)", in, far);
+}
+
 int main(void)
 {
+    test_map();
     test_blocks();
     test_still_and_moving();
     test_noise_drift();

@@ -17,6 +17,7 @@
 #include "config_mode.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "nvr_fixtures.h"
 #include "sys.h"
 #include "sys_fake.h"
 
@@ -167,8 +168,32 @@ static void test_auto(const hal_mode_budget_t *b)
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
 }
 
+/* The trade's checks (mgmt_mode_check_nvr): what Apply and a dry run refuse. */
+static void test_check_nvr(void)
+{
+    static const hal_mem_budget_t mb = { .video_kb = 300 * 1024, .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160,
+                                         .zero_kb = 12800, .dec = NVR_FX_NT_DEC, .main_decoders = 2,
+                                         .max_w = 4096, .max_h = 4096 };
+    chmode_row_t nvr = { 0, HAL_FMT_NONE, 16, HAL_FMT_NONE }, dvr = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
+    char err[200];
+    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "8mp", "menus", "", "live", err, sizeof err) == 0, "16 at 8MP, menus: %s", err);
+    CHECK(mgmt_mode_check_nvr(NULL, &nvr, "8mp", NULL, "", "live", err, sizeof err) < 0 && strstr(err, "does not trade"),
+          "no budget: a size refused (%s)", err);
+    CHECK(mgmt_mode_check_nvr(NULL, &nvr, NULL, NULL, "", "live", err, sizeof err) == 0, "no budget, no trade: fine");
+    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "", "none", "", "live", err, sizeof err) < 0 && strstr(err, "largest picture"),
+          "a display without a size: refused (%s)", err);
+    CHECK(mgmt_mode_check_nvr(&mb, &dvr, NULL, NULL, "8mp", "menus", err, sizeof err) == 0,
+          "a DVR row with a trade saved before: the trade dropped, not refused (%s)", err);
+    CHECK(mgmt_mode_check_nvr(&mb, &dvr, "8mp", NULL, "", "live", err, sizeof err) < 0 && strstr(err, "DVR"),
+          "a DVR row asked a size: refused (%s)", err);
+    nvr.ip = 36;
+    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "8mp", "live", "", "live", err, sizeof err) < 0 && strstr(err, "decoders need"),
+          "36 x 8MP live in 300 MB: refused (%s)", err);
+}
+
 void test_sys_mode(void)
 {
+    test_check_nvr();
     fake_init();
     fake_mkdir("/tmp");
     fake_handler("fw_printenv", f_printenv);

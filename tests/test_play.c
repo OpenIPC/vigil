@@ -576,6 +576,35 @@ static void test_full(play_t *p)
     __atomic_store_n(&g_rate, 0, __ATOMIC_SEQ_CST);
 }
 
+/* ---- the Mode's largest picture (play_set_cap): the sub-stream, either way ------------------ */
+
+static void test_cap(play_t *p)
+{
+    play_set_cap(16, 16);                      /* smaller than any picture here */
+    play_track_t tr[1] = { { 4, 0 } };
+    forget();
+    CHECK(play_start(p, tr, 1, T0 + 20 * S, PLAY_Q, 0) == 0, "CAM4's main stream, over the cap");
+    advance(1500);
+    play_status_t st = status(p);
+    CHECK(st.t[0].capped && st.t[0].sub && g_dec[0].sub && g_dec[0].codec == VG_CODEC_H264,
+          "forward: its sub-stream decoded instead (capped %d, sub %d)", st.t[0].capped, g_dec[0].sub);
+    /* a seek, then backwards: still the sub-stream */
+    forget();
+    play_set_speed(p, -PLAY_Q);
+    play_seek(p, T0 + 60 * S);
+    advance(1500);
+    st = status(p);
+    CHECK(st.t[0].capped && g_dec[0].n && last(0).sub, "backwards after a seek: the sub-stream (%d)", g_dec[0].n);
+    play_stop(p);
+    play_set_cap(0, 0);
+    forget();
+    CHECK(play_start(p, tr, 1, T0 + 20 * S, PLAY_Q, 0) == 0, "no cap");
+    advance(1500);
+    st = status(p);
+    CHECK(!st.t[0].capped && !g_dec[0].sub && g_dec[0].codec == VG_CODEC_H265, "no cap: the main stream");
+    play_stop(p);
+}
+
 /* ---- four cameras on one clock -------------------------------------------------------------- */
 
 static void test_sync(play_t *p)
@@ -1022,6 +1051,7 @@ int main(int argc, char **argv)
     test_keyframes(p);
     test_full(p);
     test_sync(p);
+    test_cap(p);
     test_steps(p);
     test_audio(p);
     test_offline(work);

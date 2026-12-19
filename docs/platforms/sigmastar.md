@@ -231,9 +231,10 @@ one full screen, a new picture size) without the UI saying it again:
 
 The 4-channel case is what the emulated SSR621Q shows (its efuse holds a
 real chip's UUID): `MI_VDEC_CreateChn` refuses channel 4 with
-`0xA0082002` (invalid channel). Whether real boards are limited the same
-way with OpenIPC's modules is not known yet; it would take a `mi_vdec`
-built without the check. vigild copes with either: it hands out `MI_VDEC`
+`0xA0082002` (invalid channel). Real SSR621Q boards are limited the same
+way with the SDK's module. OpenIPC's `open_mi_vdec` leaves the UUID check
+out, and its `/proc` file shows `ChnNum 32` on the user's SSR621Q. vigild
+copes with either: it hands out `MI_VDEC`
 channel numbers as decoders open (the one free longest), learns the limit
 from that refusal, and decodes only the channels on screen
 (`dec_shown_only`), so with 4 decoder channels a 2x2 page and paging
@@ -302,6 +303,116 @@ AVI infoframe gave a green picture on boards (the UI too) while VGA was
 right; opensigmastar's `hdmi-color` change sends RGB444 by default
 (`color=yuv444` has the transmitter convert to YCbCr for a sink that wants
 it).
+
+## Video memory: the Mode's table
+
+The SSR621Q has no analytics engine, so Operation > Mode trades nothing
+for analytics here. Its NVR table ([detection.md](../detection.md#what-fits-the-modes-trade),
+`hal_mem_budget`) still has the largest camera picture decoded (2MP to
+12MP: the decoder takes up to 4096 x 4096), the local display (Live view,
+Menus only, None) and a row per channel count. The page says once that
+there is no analytics engine. Each row shows the video memory its
+decoders take of the media heap, and a row that does not fit says why:
+its memory, or the decoder's channels. A camera whose main stream is
+larger than the picture size chosen still records it. Full screen and
+playback then show its sub-stream, with the note, as on Novatek
+(`channels_set_dec_cap`, `play_set_cap`). Menus only decodes no tile
+(`hal_caps().decoder` off). None also leaves the display device alone
+(no MI_DISP, no UI, no zero channel). The heap's account and the stills'
+decoder stay.
+
+**Measured** with `tools/sstar_decmem` on the user's SSR621Q (OpenIPC's
+`open_mi_vdec`, 160 MiB heap, vigild stopped). The tool opens one decoder
+at a time, as `vdec_make` does. It sends the stream until four output
+pictures are held, the port's queue. Then it reads
+`/proc/mi_modules/mi_sys_mma/mma_heap_name0` chunk by chunk. The streams
+were the user's cameras' own (5MP, 4K, 4MP H.265 main streams; 800x448
+and 704x576 sub-streams, one H.264) and synthetic ones (ffmpeg's
+`testsrc2`, one reference, no B pictures) at the sizes and codecs the
+cameras lack. A decoder's chunks:
+
+| chunk | what | 704x576 | 1920x1080 | 3840x2160 | 4000x3000 |
+|---|---|---|---|---|---|
+| `vdec-esBuf` | the bitstream buffer (`buf_for`) | 512 | 1024 | 4096 | 4096 |
+| `work-buf` | 104 KiB H.264, 172 H.265 | 104 | 104 | 104 | 104 |
+| `comprs-frm-buf` | 2 decoded pictures at 1.5 bytes a pixel (not compressed, despite the name), more where the stream's SPS asks | 1192 | 6120 | 24480 | 35256 |
+| `mv-buf` | their motion vectors: H.264 80 bytes a macroblock, H.265 about a fifth of that | 288 | 1376 | 5080 | 7536 |
+| `fbc-ytbl-buf`, `fbc-ctbl-buf` | | 72 | 224 | 800 | 1144 |
+| `vdecN-outM` | output pictures, NV12 at the size asked (a tile's, full screen 1920x1080): up to 4 | 4 x 594 | 4 x 3060 | 4 x 3060 | 4 x 3060 |
+| **a decoder (H.264)** | | **4544** | **21088** | **46800** | **60376** |
+
+These are KiB, H.264, the codec that takes more (its motion vectors).
+H.265 4K takes 42820 KiB. 1280x720 takes 9984 KiB and 2592x1944 33120 KiB.
+The cameras' H.265 5MP and 4K main streams and their 800x448 H.264
+sub-stream (4132 KiB) agree with these. The DPB's picture count follows
+the stream's SPS, not `u32RefFrameNum`: references 1 to 5 asked for a
+one-reference stream all gave two pictures.
+
+Two chunks are allocated once for the whole device. The VPU's common buffer
+(`vpu-common`, 1716 KiB) comes with the first decoder. The VLC buffer
+(`vlc-buf`) is sized by the largest picture open: 512 KiB up to D1,
+1280 at 1080p, 2432 to 3200 at 4MP, 4480 (synthetic) to 5504 (the
+camera's) at 4K, 6656 at 12MP. The display's planes take nothing from the
+heap: the video layer shows the decoders' own output pictures, and the
+UI's GOP layer is fbdev's memory. The zero channel's MJPEG encoder takes
+its ring (`venc-ring-mem0`, 1368 KiB), watched or not.
+
+**The table's figures** (`hal_sigmastar.c`, `hal_mem_budget`). These are
+data for the shared model (`nvr_budget.c`'s `nvr_dec_cost_kb`,
+`hal_dec_cost_t`; [detection.md](../detection.md#what-fits-the-modes-trade)):
+- the heap free when `hal_init` ran: 161788 KiB, which the page shows as
+  157 MB;
+- every layout's part: `MMA_RESERVE`, 4 MiB (the VPU's common buffer, the
+  VLC buffer up to D1);
+- the zero channel's 1368 KiB, unless there is no display;
+- a decoder, fitted to the chunks above (never under them, at most 2%
+  over):
+  - two pictures, each 1.9 bytes a 32-aligned pixel plus 32 KiB;
+  - the bitstream buffer in `buf_for`'s steps;
+  - a 172 KiB work buffer;
+  - four NV12 output pictures of at most 1920x1080.
+
+  That counts 4629 KiB at D1, 21252 at 1080p, 47580 at 4K and 61222 at
+  12MP;
+- the VLC buffer's growth at the largest picture: 0.68 bytes a pixel less
+  512 KiB (5037 KiB at 4K);
+- in the live view only, the larger of two things, since only the tiles
+  on screen are decoded (`shown_only`):
+  - a split of all the channels at D1 sub-streams;
+  - two main streams at the size chosen (a full-screen tile and a playback
+    or a still), plus the VLC buffer's growth.
+
+A live view with more channels than `mi_vdec` takes does not fit. vigild
+reads that limit from the module's `/proc` file (`MaxChnNum`, or
+`ChnNum` on OpenIPC's module), or learns it from a refusal.
+
+The SSR621Q's table (OpenIPC's `open_mi_vdec`, 32 channels; MB of the
+157):
+
+| picture | Live view, 4 / 9 / 16 channels | Menus only | None |
+|---|---|---|---|
+| 2MP | 47 / 47 / 77 MB | 5 MB | 4 MB |
+| 4MP | 65 / 65 / 77 MB | 5 MB | 4 MB |
+| 8MP | 103 MB each | 5 MB | 4 MB |
+| 12MP | 132 MB each | 5 MB | 4 MB |
+
+**Run on the board** (a vigild from `/tmp`, the user's cameras, the
+configuration's `mode` edited):
+- **12MP, Live view:** the page's table above. The log says
+  `the Mode's figures: 161788 KiB of the heap, 32 decoders at once`.
+- **4MP, Live view:** the 5MP and 4K cameras' main streams are
+  `main_capped` (shown from their sub-streams), the two 4MP ones
+  (2688x1520, 2560x1440) are not, and all five record.
+- **4MP, Menus only:** `decoder no`; no channel decodes; all five record.
+- **4MP, None:** `display no, decoder no`; no zero channel ("no screen to
+  encode"); all five record. Linux had 7 MB more RAM than with the live
+  view (31.6 against 38.8 MB used).
+
+Every row fits. With the SDK's `mi_vdec.ko` and a real chip UUID (4
+decoders), 9 and 16 channels in the live view do not fit ("a split of all
+16 channels needs 16 decoders, the recorder's decoder takes 4"). Menus
+only and None fit any count there, since they decode no tile. The Linux side
+(80 MB on the SSR621Q) is not part of the table.
 
 ## What you need (none of it is in this repository)
 
