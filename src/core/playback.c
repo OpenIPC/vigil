@@ -16,6 +16,10 @@
 #define NONE            UINT64_MAX
 #define AHEAD_US        3000000ull      /* read this far ahead of the clock, in real time */
 #define TRACK_BYTES     (4u << 20)      /* ... with at most this much queued per track */
+/* ... and all of them together: many tracks share it (a 36-camera
+ * playback on an 80 MB SSR621Q), each at least TRACK_MIN */
+#define QUEUE_BYTES     (8u << 20)
+#define TRACK_MIN       (160u << 10)
 #define KEYS_QUEUED     6               /* keyframes queued per track at the fast speeds */
 #define WINDOW          32              /* fragments planned at a time, forward */
 #define KEY_WINDOW      64              /* ... at the fast speeds */
@@ -662,7 +666,10 @@ static int wants_more(const play_t *p, const track_t *t, uint64_t now, uint64_t 
     }
     int dir = p->mode == M_KEY_REV ? -1 : 1;
     *ahead = t->have_last && !upto(dir, t->last_dts, p->pos) ? dist(t->last_dts, p->pos) : 0;
-    if (t->bytes >= TRACK_BYTES) return 0;
+    size_t cap = p->n > 0 ? QUEUE_BYTES / (unsigned)p->n : TRACK_BYTES;
+    if (cap > TRACK_BYTES) cap = TRACK_BYTES;
+    if (cap < TRACK_MIN) cap = TRACK_MIN;
+    if (t->bytes >= cap) return 0;
     if (p->mode != M_NORMAL) return t->n < KEYS_QUEUED;
     int a = p->speed < 0 ? -p->speed : p->speed;
     uint64_t want = AHEAD_US * (uint64_t)(a > PLAY_Q ? a : PLAY_Q) / PLAY_Q;

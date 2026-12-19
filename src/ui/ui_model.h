@@ -1621,7 +1621,7 @@ enum {
 #define UI_MODE_COLS 16
 #define UI_NVR_KINDS 5                  /* detection, plates, face detection, loitering, face search */
 #define UI_NVR_RES   4
-#define UI_NVR_PLAYS 12                 /* the playback choices: counts x main, sub */
+#define UI_NVR_PLAYS 8                  /* the playback counts offered: 1, 4, 9, ... */
 
 typedef struct {
     char id[40];                        /* "4x720p+2xip1080p" */
@@ -1642,7 +1642,8 @@ typedef struct {
     unsigned left_mb, dec_mb;           /* video memory: the analytics', the decoders' */
     char     dec_note[120];             /* what sets dec_mb, where not the tiles ("full screen and ...") */
     char     rate_note[160];            /* near a measured rate limit: which ("" none) */
-    char     play_note[200];            /* the playback chosen plays keyframes: why ("" every picture) */
+    char     play_note[120];            /* the playback chosen plays keyframes ("" every picture) */
+    int      play_subs;                 /* cameras played at once from their sub-streams in this row */
     int      in_force_count;            /* the mode in force's channels (at another size or display) */
 } ui_mode_row_t;
 
@@ -1668,14 +1669,11 @@ typedef struct {
     char res_name[UI_NVR_RES][8];       /* "2MP", ... */
     char res_now[8], disp_now[8];       /* in force ("" none chosen; "live", "menus", "none") */
     char res_sel[8], disp_sel[8];       /* the rows' */
-    /* The playback the rows count (nvr_row_play): its keys ("4main",
-     * "16sub") offered, in force and chosen; the cameras that record
-     * their sub-stream too (playable from it). */
+    /* The playback the rows count (nvr_row_play): main streams at once,
+     * the counts offered (those some row fits), in force and chosen. */
     int  n_play;
-    char play[UI_NVR_PLAYS][12];
-    char play_name[UI_NVR_PLAYS][28];   /* "4 from main streams" */
-    char play_now[12], play_sel[12];
-    int  sub_rec, cams;
+    int  play[UI_NVR_PLAYS];
+    int  play_now, play_sel;
     int  pending;                       /* the trade saved waits for the reboot (nvr_boot_pending) */
     char kinds[UI_NVR_KINDS][20];       /* "Detection", "Plates", ... */
     unsigned video_mb;
@@ -1700,10 +1698,10 @@ typedef struct {
     int (*catalogue)(ui_mode_cat_t *out);
     /* An NVR's table at picture size `res` and local display `disp`
      * (keys; NULL: those in force), as catalogue fills it. May be NULL. */
-    int (*catalogue_nvr)(const char *res, const char *disp, const char *play, ui_mode_cat_t *out);
-    /* Apply `id` with picture size `res`, display `disp` and playback
-     * `play` (as apply). */
-    int (*apply_nvr)(const char *id, const char *res, const char *disp, const char *play, char *msg, size_t cap);
+    int (*catalogue_nvr)(const char *res, const char *disp, int play, ui_mode_cat_t *out);
+    /* Apply `id` with picture size `res`, display `disp` and `play` main
+     * streams at once (0: kept) (as apply). */
+    int (*apply_nvr)(const char *id, const char *res, const char *disp, int play, char *msg, size_t cap);
     /* What applying `id` would do: 0, or -1 with `err`. */
     int (*plan)(const char *id, ui_mode_plan_t *out, char *err, size_t cap);
     /* Start applying it, away from the UI thread (it writes the U-Boot

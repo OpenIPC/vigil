@@ -25,11 +25,12 @@ typedef struct {
     lv_obj_t      *what, *moves, *dropped, *unverified, *apply, *status;
     lv_timer_t    *poll;                /* while it is being applied */
     /* an NVR's trade: the page built again for each choice above the table */
-    lv_obj_t      *pane, *res_dd, *disp_dd, *play_dd, *kinds;
+    lv_obj_t      *pane, *res_dd, *disp_dd, *play_dd, *subs, *kinds;
 } mode_page_t;
 
 static void nvr_build(mode_page_t *m);
 static int  disp_index(const char *k);
+static void subs_sync(mode_page_t *m);
 
 static const ui_modes_t *MO(void) { return ui_model()->modes; }
 
@@ -114,17 +115,8 @@ static void explain(mode_page_t *m)
         const char *rn = m->cat->res_sel;
         for (int i = 0; i < m->cat->n_res; ++i)
             if (!strcmp(m->cat->res[i], m->cat->res_sel)) rn = m->cat->res_name[i];
-        if (m->cat->analytics)
-            snprintf(t, sizeof t,
-                     LV_SYMBOL_WARNING "  Applying %s at %s, %s, restarts the recorder: the video memory is laid "
-                                       "out again at start (%u MB for the decoders, %u MB for the analytics). "
-                                       "Nothing is recorded until it is back, about a minute.",
-                     r->name, rn, dn[disp_index(m->cat->disp_sel)], r->dec_mb, r->left_mb);
-        else
-            snprintf(t, sizeof t,
-                     LV_SYMBOL_WARNING "  Applying %s at %s, %s, restarts the recorder: the decoders take up to %u "
-                                       "MB of video memory. Nothing is recorded until it is back, about a minute.",
-                     r->name, rn, dn[disp_index(m->cat->disp_sel)], r->dec_mb);
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  %s at %s, %s: the recorder reboots, no recording for about a minute.",
+                 r->name, rn, dn[disp_index(m->cat->disp_sel)]);
     }
     else if (m->cat->restart && p.os_mb)
         snprintf(t, sizeof t,
@@ -181,7 +173,10 @@ static void pick_cb(lv_event_t *e)
         if (m->radio[i] == cb) m->sel = i;
         if (m->radio[i]) lv_obj_set_state(m->radio[i], LV_STATE_CHECKED, m->radio[i] == cb);
     }
-    if (m->cat->nvr) nvr_kinds(m);
+    if (m->cat->nvr) {
+        nvr_kinds(m);
+        subs_sync(m);
+    }
     explain(m);
     /* What it does and Apply, in sight, with its row's room under it. */
     lv_obj_scroll_to_view_recursive(lv_obj_get_parent(m->apply), LV_ANIM_OFF);
@@ -246,41 +241,38 @@ enum { NC_PICK = 156, NC_GAP = 14, NC_KIND = 104, NC_MEM = 120 };
 static const char *disp_key(int i) { return i == 1 ? "menus" : i == 2 ? "none" : "live"; }
 static int disp_index(const char *k) { return !strcmp(k, "menus") ? 1 : !strcmp(k, "none") ? 2 : 0; }
 
-/* What each display gives up, and what it gives the analytics (a
- * recorder without them: what it no longer decodes). */
-static const char *disp_help(int i, int analytics)
+/* Each display, in a line. */
+static const char *disp_help(int i)
 {
     switch (i) {
-    case 1:
-        return analytics ? "Menus only: this screen shows the menus over black, no camera and no playback here; "
-                           "the web and the app still show them (they decode the streams themselves). The live "
-                           "view's decoders and its video plane go to the analytics."
-                         : "Menus only: this screen shows the menus over black, no camera and no playback here; "
-                           "the web and the app still show them (they decode the streams themselves). Nothing is "
-                           "decoded here.";
-    case 2:
-        return analytics ? "None: nothing on this screen and no zero channel (it encodes the screen); use the web "
-                           "and the app. The menus' plane and the zero channel's encoder go to the analytics too."
-                         : "None: nothing on this screen and no zero channel (it encodes the screen); use the web "
-                           "and the app. Nothing is decoded or drawn here.";
-    default:
-        return "Live view: the cameras on this screen, each tile its sub-stream, full screen and playback the "
-               "main stream up to the size chosen above.";
+    case 1: return "Menus only here; cameras on the web and the app.";
+    case 2: return "Nothing here, no zero channel; use the web and the app.";
+    default: return "Cameras and menus on this screen.";
     }
+}
+
+/* The row chosen's sub-streams at once (the field beside Playback). */
+static void subs_sync(mode_page_t *m)
+{
+    if (!m->subs) return;
+    const ui_mode_row_t *r = m->sel >= 0 ? &m->cat->rows[m->sel] : NULL;
+    char t[8] = "-";
+    if (r && r->nvr_fits) snprintf(t, sizeof t, "%d", r->play_subs);
+    lv_textarea_set_text(m->subs, t);
 }
 
 static void choice_cb(lv_event_t *e)
 {
     mode_page_t *m = lv_event_get_user_data(e);
-    char res[8] = "", disp[8], play[12] = "";
+    char res[8] = "", disp[8];
     int ri = (int)lv_dropdown_get_selected(m->res_dd), di = (int)lv_dropdown_get_selected(m->disp_dd);
-    int pi = m->play_dd ? (int)lv_dropdown_get_selected(m->play_dd) : -1;
+    int pi = m->play_dd ? (int)lv_dropdown_get_selected(m->play_dd) : -1, play = 0;
     if (ri >= 0 && ri < m->cat->n_res) snprintf(res, sizeof res, "%s", m->cat->res[ri]);
     snprintf(disp, sizeof disp, "%s", disp_key(di));
-    if (pi >= 0 && pi < m->cat->n_play) snprintf(play, sizeof play, "%s", m->cat->play[pi]);
+    if (pi >= 0 && pi < m->cat->n_play) play = m->cat->play[pi];
     lv_obj_t *t = lv_event_get_target(e);
     int which = t == m->res_dd ? 0 : t == m->disp_dd ? 1 : 2;
-    if (MO()->catalogue_nvr(res, disp, play[0] ? play : NULL, m->cat) < 0) return;
+    if (MO()->catalogue_nvr(res, disp, play, m->cat) < 0) return;
     nvr_build(m);
     /* the control just used keeps the focus */
     lv_group_focus_obj(which == 0 ? m->res_dd : which == 1 ? m->disp_dd : m->play_dd ? m->play_dd : m->res_dd);
@@ -291,7 +283,7 @@ static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
 {
     char t[200];
     if (r->dec_note[0]) {
-        snprintf(t, sizeof t, "Only the tiles on screen are decoded: %s.", r->dec_note);
+        snprintf(t, sizeof t, "Only shown tiles decode: %s.", r->dec_note);
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->rate_note[0]) {
@@ -299,9 +291,8 @@ static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
         ui_set_note(m->kinds, t, UI_C(WARN));
     }
     if (r->play_note[0]) {
-        char p[240];
-        snprintf(p, sizeof p, LV_SYMBOL_WARNING "  Playback: %s.", r->play_note);
-        ui_set_note(m->kinds, p, UI_C(WARN));
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Playback: %s.", r->play_note);
+        ui_set_note(m->kinds, t, UI_C(WARN));
     }
 }
 
@@ -319,14 +310,12 @@ static void nvr_kinds(mode_page_t *m)
         return;
     }
     if (!m->cat->analytics) {
-        snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB free.", r->name,
-                 r->dec_mb, r->left_mb);
+        snprintf(t, sizeof t, "%s: decoders %u MB, %u MB free.", r->name, r->dec_mb, r->left_mb);
         ui_set_note(m->kinds, t, UI_C(TEXT));
         dec_note(m, r);
         return;
     }
-    snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB for the analytics.",
-             r->name, r->dec_mb, r->left_mb);
+    snprintf(t, sizeof t, "%s: decoders %u MB, analytics %u MB.", r->name, r->dec_mb, r->left_mb);
     ui_set_note(m->kinds, t, UI_C(TEXT));
     dec_note(m, r);
     for (int k = 0; k < UI_NVR_KINDS; ++k) {
@@ -335,9 +324,8 @@ static void nvr_kinds(mode_page_t *m)
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->analysed) {
-        snprintf(t, sizeof t, "Detection on up to %d camera%s: with all of them on, the engine looks at each every "
-                              "%.1f s.",
-                 r->analysed, r->analysed == 1 ? "" : "s", r->look_ms / 1000.0);
+        snprintf(t, sizeof t, "Detection on up to %d camera%s, each every %.1f s.", r->analysed,
+                 r->analysed == 1 ? "" : "s", r->look_ms / 1000.0);
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
 }
@@ -352,22 +340,13 @@ static void nvr_build(mode_page_t *m)
 
     /* What is in force is what the dropdowns and the row chosen show; a
      * trade saved but not laid out yet says it waits. */
-    if (cat->pending) {
-        char t[160];
-        snprintf(t, sizeof t, LV_SYMBOL_REFRESH "  The mode saved takes effect after the %s.",
-                 cat->restart ? "reboot" : "restart of vigild");
-        ui_set_note(pane, t, UI_C(WARN));
-    }
+    if (cat->pending)
+        ui_set_note(pane, cat->restart ? LV_SYMBOL_REFRESH "  Saved: takes effect after the reboot."
+                                       : LV_SYMBOL_REFRESH "  Saved: takes effect after vigild restarts.",
+                    UI_C(WARN));
 
     lv_obj_t *sec = ui_set_section(pane, "Decoding");
-    lv_obj_t *box = ui_set_row(sec, "Largest camera picture decoded",
-                               cat->analytics
-                                   ? "The largest main stream decoded for this screen (full screen, playback). A "
-                                     "camera whose main stream is larger still records it, and shows its "
-                                     "sub-stream. A smaller size leaves more video memory to the analytics."
-                                   : "The largest main stream decoded for this screen (full screen, playback). A "
-                                     "camera whose main stream is larger still records it, and shows its "
-                                     "sub-stream. A smaller size takes less video memory.");
+    lv_obj_t *box = ui_set_row(sec, "Max Resolution", "Larger cameras show their sub-stream.");
     char opts[UI_NVR_RES * 10] = "";
     int ri = 0;
     for (int i = 0; i < cat->n_res; ++i) {
@@ -377,53 +356,39 @@ static void nvr_build(mode_page_t *m)
     m->res_dd = ui_set_dropdown(m->s, box, opts, ri, 160);
     lv_obj_add_event_cb(m->res_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
     int di = disp_index(cat->disp_sel);
-    box = ui_set_row(sec, "Local display", disp_help(di, cat->analytics));
+    box = ui_set_row(sec, "Local display", disp_help(di));
     m->disp_dd = ui_set_dropdown(m->s, box, "Live view\nMenus only\nNone", di, 160);
     lv_obj_add_event_cb(m->disp_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
-    /* the playback laid out for: while Playback is open the live view's
-     * decoders are given back, so the larger of the two counts */
-    m->play_dd = NULL;
+    /* Playback: the main streams at once, a number; beside it the
+     * sub-streams the row chosen leaves room for, read only */
+    m->play_dd = m->subs = NULL;
     if (cat->n_play && di == 0) {
-        char help[360];
-        int k = snprintf(help, sizeof help,
-                         "The cameras the screen's Playback plays at once, from their main streams or their recorded "
-                         "sub-streams (a fraction of the decoding). While it is open the live view's decoders are "
-                         "given back, so the larger of the two counts.");
-        if (cat->sub_rec)
-            snprintf(help + k, sizeof help - (size_t)k,
-                     " %d of the %d cameras record their sub-stream too: they play from it.", cat->sub_rec, cat->cams);
-        else
-            snprintf(help + k, sizeof help - (size_t)k,
-                     " No camera records its sub-stream (Record > Record Mode): playback from sub-streams needs it.");
-        box = ui_set_row(sec, "Playback at once", help);
-        char popts[UI_NVR_PLAYS * 30] = "";
+        box = ui_set_row(sec, "Playback", "Main streams at once; sub-streams: cameras that record one.");
+        char popts[UI_NVR_PLAYS * 4] = "";
         int pi = 0;
         for (int i = 0; i < cat->n_play; ++i) {
-            snprintf(popts + strlen(popts), sizeof popts - strlen(popts), "%s%s", i ? "\n" : "", cat->play_name[i]);
-            if (!strcmp(cat->play[i], cat->play_sel)) pi = i;
+            snprintf(popts + strlen(popts), sizeof popts - strlen(popts), "%s%d", i ? "\n" : "", cat->play[i]);
+            if (cat->play[i] == cat->play_sel) pi = i;
         }
-        m->play_dd = ui_set_dropdown(m->s, box, popts, pi, 220);
+        m->play_dd = ui_set_dropdown(m->s, box, popts, pi, 90);
         lv_obj_add_event_cb(m->play_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
+        lv_obj_t *l = ui_label(box, "Sub-stream playback", VG_FONT_MD_LV, UI_C(TEXT2));
+        lv_obj_set_style_margin_left(l, VG_SPACE_LG, 0);
+        m->subs = lv_textarea_create(box);
+        lv_textarea_set_one_line(m->subs, 1);
+        lv_obj_set_width(m->subs, UI_PX(70));
+        lv_obj_add_state(m->subs, LV_STATE_DISABLED);
+        lv_obj_remove_flag(m->subs, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(m->subs, LV_OBJ_FLAG_SCROLLABLE);
     }
 
     sec = ui_set_section(pane, cat->analytics ? "Channels and analytics" : "Channels");
-    char note[520];
-    if (cat->analytics)
-        snprintf(note, sizeof note,
-                 "Each row: how many channels, and which of the recorder's own analytics fit beside them in its %u "
-                 "MB of video memory at %s. A kind that does not fit is greyed; choose a row to see why.",
-                 cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
-    else
-        snprintf(note, sizeof note,
-                 "No analytics engine on this recorder. Each row: how many channels, and the video memory their "
-                 "decoders take of its %u MB at %s. A row that does not fit is greyed; choose it to see why.",
-                 cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
-    if (cat->no_decoder)
-        snprintf(note + strlen(note), sizeof note - strlen(note), " No decoder on this recorder yet: no row decodes "
-                                                                   "a camera.");
-    if (cat->estimated)
-        snprintf(note + strlen(note), sizeof note - strlen(note), " The figures are estimated from the SDK's sizing, "
-                                                                   "not measured on this recorder.");
+    char note[200];
+    snprintf(note, sizeof note, cat->analytics ? "What fits in %u MB of video memory at %s." :
+                                                 "No analytics engine. Video memory: %u MB at %s.",
+             cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
+    if (cat->no_decoder) snprintf(note + strlen(note), sizeof note - strlen(note), " No decoder yet.");
+    if (cat->estimated) snprintf(note + strlen(note), sizeof note - strlen(note), " Estimated, not measured.");
     ui_set_note(sec, note, UI_C(TEXT2));
     nomatch_note(sec, cat);
     lv_obj_t *table = lv_obj_create(sec);
@@ -481,6 +446,7 @@ static void nvr_build(mode_page_t *m)
     lv_obj_add_event_cb(m->apply, apply_cb, LV_EVENT_CLICKED, m);
     m->status = ui_set_note(pane, "", UI_C(TEXT2));
     show(m->status, 0);
+    subs_sync(m);
     explain(m);
 }
 
@@ -493,7 +459,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
     }
     mode_page_t *m = calloc(1, sizeof *m);
     ui_mode_cat_t *cat = m ? malloc(sizeof *cat) : NULL;
-    if (!cat || (MO()->catalogue_nvr ? MO()->catalogue_nvr(NULL, NULL, NULL, cat) : MO()->catalogue(cat)) < 0) {
+    if (!cat || (MO()->catalogue_nvr ? MO()->catalogue_nvr(NULL, NULL, 0, cat) : MO()->catalogue(cat)) < 0) {
         free(cat);
         free(m);
         ui_set_note(pane, "The modes cannot be read.", UI_C(BAD));

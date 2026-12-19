@@ -201,17 +201,16 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
 int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
                         const char *cur_res, const char *cur_disp, char *err, size_t cap)
 {
-    return mgmt_mode_check_nvr_play(mb, row, max_res, display, NULL, cur_res, cur_disp, "", err, cap);
+    return mgmt_mode_check_nvr_play(mb, row, max_res, display, 0, cur_res, cur_disp, 0, err, cap);
 }
 
 int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res,
-                             const char *display, const char *play, const char *cur_res, const char *cur_disp,
-                             const char *cur_play, char *err, size_t cap)
+                             const char *display, int play, const char *cur_res, const char *cur_disp, int cur_play,
+                             char *err, size_t cap)
 {
-    int play_n = 0, play_sub = 0;
-    const char *play_key = play ? play : cur_play ? cur_play : "";
-    if (nvr_play_parse(play_key, &play_n, &play_sub) < 0) {
-        snprintf(err, cap, "no playback %.12s (a count and main or sub: 4main, 16sub)", play_key);
+    int play_n = play > 0 ? play : cur_play > 0 ? cur_play : 0;
+    if (play < 0 || play_n > CHANNEL_MAX) {
+        snprintf(err, cap, "no playback of %d (1 to %d)", play < 0 ? play : play_n, CHANNEL_MAX);
         return -1;
     }
     /* a DVR row keeps no trade: one saved before is dropped, not kept */
@@ -244,7 +243,7 @@ int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row
     }
     /* no size chosen: the platform's own layout, nothing traded */
     if (res == NVR_RES_NONE && disp != HAL_DISP_LIVE) {
-        snprintf(err, cap, "the local display is chosen with the largest picture decoded (2mp, 4mp, 8mp, 12mp)");
+        snprintf(err, cap, "the local display is chosen with a max resolution (2mp, 4mp, 8mp, 12mp)");
         return -1;
     }
     if (!mb || res == NVR_RES_NONE) return 0;
@@ -259,7 +258,9 @@ int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row
         }
     }
     nvr_row_t r;
-    nvr_row_play(mb, NULL, chmode_row_channels(row), res, disp, play_n, play_sub, &r);
+    /* never more than the row's channels: a smaller row plays all of them */
+    if (play_n > chmode_row_channels(row)) play_n = chmode_row_channels(row);
+    nvr_row_play(mb, NULL, chmode_row_channels(row), res, disp, play_n, &r);
     if (!r.fits) {
         snprintf(err, cap, "%s", r.why);
         return -1;
@@ -270,11 +271,11 @@ int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row
 int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
                         const char *max_res, const char *display, const char *who, char *err, size_t cap)
 {
-    return mgmt_mode_apply_nvr_play(b, mb, row, max_res, display, NULL, who, err, cap);
+    return mgmt_mode_apply_nvr_play(b, mb, row, max_res, display, 0, who, err, cap);
 }
 
 int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
-                             const char *max_res, const char *display, const char *play, const char *who, char *err,
+                             const char *max_res, const char *display, int play, const char *who, char *err,
                              size_t cap)
 {
     err[0] = 0;
@@ -292,11 +293,9 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
         return MGMT_EFAIL;
     }
     chmode_plan_t plan;
-    char cur_play[12];
-    nvr_play_key(c->mode.play_n, !strcmp(c->mode.play_from, "sub"), cur_play, sizeof cur_play);
     if (chmode_check(b, row, total, CHANNEL_MAX, err, cap) < 0 ||
-        mgmt_mode_check_nvr_play(mb, row, max_res, display, play, c->mode.max_res, c->mode.display, cur_play, err,
-                                 cap) < 0 ||
+        mgmt_mode_check_nvr_play(mb, row, max_res, display, play, c->mode.max_res, c->mode.display, c->mode.play_n,
+                                 err, cap) < 0 ||
         config_mode_plan(c, &cur, row, &plan) < 0 || config_mode_apply(c, row, &plan) < 0) {
         if (!err[0]) snprintf(err, cap, "the cameras cannot be placed");
         free(c);
@@ -307,11 +306,10 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
                  (display && strcmp(display, c->mode.display[0] ? c->mode.display : "live"));
     if (max_res) snprintf(c->mode.max_res, sizeof c->mode.max_res, "%s", max_res);
     if (display) snprintf(c->mode.display, sizeof c->mode.display, "%s", display);
-    int pn = 0, psub = 0;
-    if (play && nvr_play_parse(play, &pn, &psub) == 0 && pn > 0) {
-        traded |= pn != c->mode.play_n || psub != !strcmp(c->mode.play_from, "sub");
-        c->mode.play_n = pn;
-        snprintf(c->mode.play_from, sizeof c->mode.play_from, "%s", psub ? "sub" : "main");
+    if (play > 0) {
+        if (play > chmode_row_channels(row)) play = chmode_row_channels(row);
+        traded |= play != c->mode.play_n;
+        c->mode.play_n = play;
     }
     if (row->analog) {
         c->mode.max_res[0] = 0;
@@ -387,7 +385,7 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
         return MGMT_EFAIL;
     }
     vg_log("mode %s: %d camera(s) moved, %d off the list", id, plan.moved, plan.n_dropped);
-    oplog_pushf(who, "system", "mode", "%s%s%s%s%s", id, c_res[0] ? ", largest picture " : "", c_res,
+    oplog_pushf(who, "system", "mode", "%s%s%s%s%s", id, c_res[0] ? ", max resolution " : "", c_res,
                 strcmp(c_disp, "live") ? ", local display " : "", strcmp(c_disp, "live") ? c_disp : "");
     if (set_os || set_total) oplog_pushf(who, "system", "mode", "%s: memory split changed", id);
     if (!managed) {

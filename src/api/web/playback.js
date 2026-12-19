@@ -514,16 +514,20 @@
     return T;
   }
 
-  // Laid out as the screen's (ui_play.c): up to four cameras' recordings
-  // at once (one, or 2x2), the month and the cameras at their right, the
-  // controls and a track a camera under them; the chosen tile's pictures
-  // and files below. A click on a camera's button adds it or takes it out
-  // (four at most: the screen's decoders); a click on a tile chooses it:
-  // Stream, Snapshot, the sound and Save take it, and its clock is the
+  // Laid out as the screen's (ui_play.c): as many cameras' recordings at
+  // once as the Mode's budget plays (/record/status playback: from main
+  // streams, from sub-streams; one, or the live view's square grids), the
+  // month and the cameras at their right, the controls and four rows of
+  // tracks under them (more cameras: All, then the chosen tile's and the
+  // two after it); the chosen tile's pictures and files below. A click on
+  // a camera's button adds it or takes it out; a click on a tile chooses
+  // it: Stream, Snapshot, the sound and Save take it, and its clock is the
   // others'. #/playback/<camera>/<time> opens on that camera and day and
   // plays from then (AI's Play, Live's Quick playback).
-  const MAX_TILES = 4;
+  const TL_ROWS = 4;
   function render(el, args) {
+    // what plays at once (the Mode's), known once /record/status answers
+    const lim = { main: 4, sub: 4 };
     // a link's camera one there is, its time one a recording can have (2001 to 2100)
     const linkCam = Number(args && args[0]), linkT = Number(args && args[1]);
     const maxCh = Math.max(16, ((VG.status && VG.status.channels) || []).length);
@@ -541,7 +545,7 @@
       // the browser's copy: cameras there are, each once, a stream of the three
       if (Array.isArray(kept))
         for (const x of kept)
-          if (x && list.some((c) => c.camera === x.cam) && !sel.some((y) => y.cam === x.cam) && sel.length < MAX_TILES)
+          if (x && list.some((c) => c.camera === x.cam) && !sel.some((y) => y.cam === x.cam) && sel.length < 64)
             sel.push({ cam: x.cam, pref: ['auto', 'main', 'sub'].includes(x.pref) ? x.pref : 'auto' });
       if (!sel.length) { const one = Number(VG.load('pb-cam', 1)); sel = [{ cam: list.some((c) => c.camera === one) ? one : (list[0] || { camera: 1 }).camera, pref: 'auto' }]; }
     }
@@ -607,10 +611,18 @@
     let solo = null;                          // a tile opened alone: { sel, curI } before it
     const curT = () => tiles[curI] || tiles[0];
     const curCam = () => (curT() ? curT().cam : (sel[0] || {}).cam);
-    // Auto, when more than one camera plays: the recorder's choice at each
-    // time, the sub-stream where it has video (a quarter of the picture
-    // each), else the main one; with one camera the main.
-    const streamOf = (s) => (s.pref === 'main' ? 'main' : s.pref === 'sub' ? 'sub' : sel.length < 2 ? 'main' : 'auto');
+    // As the screen's (ui_play.c stream_for): the Mode plays lim.main
+    // cameras from their main streams, so Auto is the main stream while
+    // they are no more, else the recorder's choice at each time (the
+    // sub-stream where it has video, else the main one); Main chosen
+    // counts against lim.main, the first ones chosen keeping it.
+    const streamOf = (s) => {
+      if (s.pref === 'sub') return 'sub';
+      if (sel.length <= lim.main) return 'main';
+      if (s.pref === 'main' && sel.slice(0, Math.max(0, sel.indexOf(s))).filter((x) => x.pref === 'main').length < lim.main) return 'main';
+      return 'auto';
+    };
+    const mainsFit = (extra) => sel.length <= lim.main || sel.filter((x) => x.pref === 'main').length + extra <= lim.main;
     // The chosen tile's stream as it plays now (Auto: the one at the clock),
     // for the files, a download, the clip.
     const curStream = () => {
@@ -632,7 +644,12 @@
       tiles = [];
       moved.clear();
       viewEl.textContent = '';
+      // the live view's square grids: 2x2 up to 4, 3x3 up to 9, ...
+      const side = Math.ceil(Math.sqrt(Math.max(1, sel.length)));
       viewEl.classList.toggle('four', sel.length > 1);
+      viewEl.style.gridTemplateColumns = 'repeat(' + side + ', 1fr)';
+      viewEl.style.gridTemplateRows = 'repeat(' + side + ', 1fr)';
+      viewEl.classList.toggle('many', side > 3);
       if (curI >= sel.length) curI = 0;
       sel.forEach((s, i) => {
         const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { dataset: { cam: String(s.cam) } });
@@ -648,7 +665,8 @@
       });
       soundSync();
       chBtns.forEach((b, k) => { const on = sel.some((s) => s.cam === list[k].camera); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
-      stream.value = (sel[curI] || {}).pref || 'auto';
+      // a Main over the Mode's count plays Auto, and says so (as the screen's)
+      stream.value = sel[curI] && streamOf(sel[curI]) === 'auto' ? 'auto' : (sel[curI] || {}).pref || 'auto';
       if (!solo) {                            // the cameras chosen, not one opened alone
         VG.store('pb-cams', sel);
         VG.store('pb-cam', curCam());
@@ -694,7 +712,7 @@
       curI = i;
       clipDrop();                             // the clip was the other tile's
       [...viewEl.children].forEach((c, k) => c.classList.toggle('cur', k === curI && sel.length > 1));
-      stream.value = sel[curI].pref;
+      stream.value = streamOf(sel[curI]) === 'auto' ? 'auto' : sel[curI].pref;
       soundSync();
       loadPics();
       loadSegs();
@@ -710,8 +728,8 @@
         sel.splice(i, 1);
         const k = sel.findIndex((s) => s.cam === keep);
         curI = k >= 0 ? k : Math.min(i, sel.length - 1);
-      } else if (sel.length >= MAX_TILES) {
-        VG.toast('At most ' + MAX_TILES + ' cameras at once (the decoders)', 'bad');
+      } else if (sel.length >= lim.sub) {
+        VG.toast('At most ' + lim.sub + ' cameras at once (Operation > Mode)', 'bad');
         return;
       } else { solo = null; sel.push({ cam, pref: 'auto' }); }
       clipDrop();
@@ -750,18 +768,18 @@
     // The days a tile can play: its stream's (Auto, with more than one
     // camera: the sub-stream's days too, which it plays there).
     async function loadDays() {
-      const my = ++daysGen, m = new Date(month), ym = m.getFullYear() + '-' + pad(m.getMonth() + 1), cams = sel.map((s) => ({ ...s }));
+      const my = ++daysGen, m = new Date(month), ym = m.getFullYear() + '-' + pad(m.getMonth() + 1), cams = sel.map((s) => ({ ...s, st: streamOf(s) }));
       calMon.textContent = MONTHS[m.getMonth()] + ' ' + m.getFullYear();
       const has = new Set();
       let err = null;
-      for (const s of cams) {
+      await Promise.all(cams.map(async (s) => {
         const [a, b] = await Promise.all([VG.api('GET', '/record/days?camera=' + s.cam + '&stream=main&month=' + ym),
           VG.api('GET', '/record/days?camera=' + s.cam + '&stream=sub&month=' + ym)]);
         if (!a.ok) err = a;
-        const sub = new Set(b.ok ? b.data.days : []);
-        if (s.pref !== 'sub') for (const d of (a.ok ? a.data.days : [])) has.add(d);
-        if (s.pref === 'sub' || (s.pref === 'auto' && cams.length > 1)) for (const d of sub) has.add(d);
-      }
+        const sub = new Set(b.ok ? b.data.days : []), st = s.st;
+        if (st !== 'sub') for (const d of (a.ok ? a.data.days : [])) has.add(d);
+        if (st !== 'main') for (const d of sub) has.add(d);
+      }));
       if (my !== daysGen || closed) return;
       calDays.textContent = '';
       for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
@@ -783,27 +801,60 @@
     const view = { v0: 0, len: 86400 };
     const pctOf = (t) => Math.max(0, Math.min(100, (t - view.v0) * 100 / view.len));
     const evShown = (e) => filter.value === 'all' || (filter.value === 'event' ? true : filter.value === 'continuous' ? false : e.type === filter.value);
+    // a row's recording and events: one camera's spans, or All's merged
+    function fillTrack(track, spans, p) {
+      const last = {};
+      for (const s of spans) {
+        if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
+        // as the screen's filter: the recording for All and Continuous,
+        // the events of the kinds chosen, nothing else
+        if (filter.value === 'all' || filter.value === 'continuous')
+          track.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
+        if (filter.value === 'continuous') continue;
+        for (const e of (s.events || []).filter(evShown)) {
+          // many cameras' marks: one a kind a quarter of a percent (thousands
+          // of divs otherwise), a longer event always
+          const x = Math.round(pctOf(e.time) * 4);
+          if (spans.merged && x === last[e.type] && (e.duration || 0) * 400 < view.len) continue;
+          last[e.type] = x;
+          track.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
+            background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
+        }
+      }
+    }
+    // the timeline's rows: a camera each up to TL_ROWS, else All, then the
+    // chosen tile's and those after it (the screen's tl_row_track)
+    const rowTrack = (row) => {
+      if (sel.length <= TL_ROWS) return row < sel.length ? row : -1;
+      if (row === 0) return 'all';
+      return Math.min(curI, sel.length - (TL_ROWS - 1)) + row - 1;
+    };
+    function allMerged() {
+      const sp = allSpans().map((x) => ({ from: x.from, to: x.to, events: x.events || [] }));
+      const out = [];
+      for (const x of sp) {
+        const l = out[out.length - 1];
+        if (l && x.from <= l.to) { l.to = Math.max(l.to, x.to); l.events = l.events.concat(x.events); } else out.push(x);
+      }
+      for (const x of out) x.events.sort((a, b) => a.time - b.time);
+      out.merged = true;
+      return out;
+    }
     function drawBar() {
       bar.textContent = '';
       const p = (t) => pctOf(t) + '%';
-      const n = Math.max(1, sel.length);
-      sel.forEach((sv, k) => {
-        const track = h('div.track' + (k === curI && n > 1 ? '.cur' : ''), { style: { top: (k * 100 / n) + '%', height: (100 / n) + '%' }, title: 'CAM' + sv.cam });
-        if (n > 1) track.appendChild(h('span.tnum', String(sv.cam)));
-        for (const s of spansBy[sv.cam] || []) {
-          if (s.to < view.v0 || s.from > view.v0 + view.len) continue;
-          // as the screen's filter: the recording for All and Continuous,
-          // the events of the kinds chosen, nothing else
-          if (filter.value === 'all' || filter.value === 'continuous')
-            track.appendChild(h('div.sp-rec', { style: { left: p(s.from), width: 'calc(' + p(s.to) + ' - ' + p(s.from) + ' + 1px)' } }));
-          if (filter.value === 'continuous') continue;
-          for (const e of (s.events || []).filter(evShown)) {
-            track.appendChild(h('div.sp-ev', { title: e.type, style: { left: p(e.time), width: 'calc(' + Math.max(0.1, (e.duration || 1) * 100 / view.len) + '% + 2px)',
-              background: 'var(' + (TRACK[e.type] || '--vg-color-track-motion') + ')' } }));
-          }
-        }
+      const n = Math.min(TL_ROWS, Math.max(1, sel.length));
+      for (let row = 0; row < n; ++row) {
+        const k = rowTrack(row);
+        if (k === -1) continue;
+        const all = k === 'all', sv = all ? null : sel[k];
+        const track = h('div.track' + (!all && k === curI && sel.length > 1 ? '.cur' : ''), { style: { top: (row * 100 / n) + '%', height: (100 / n) + '%' },
+          title: all ? 'All ' + sel.length + ' cameras' : 'CAM' + sv.cam });
+        // its number chooses that tile, as the screen's
+        if (sel.length > 1) track.appendChild(h('span.tnum', all ? {} : { style: { cursor: 'pointer', pointerEvents: 'auto' }, on: { click: (e) => { e.stopPropagation(); chooseTile(k); } } }, all ? 'All' : String(sv.cam)));
+        fillTrack(track, all ? allMerged() : spansBy[sv.cam] || [], p);
         bar.appendChild(track);
-      });
+      }
       if (clip.a != null) {
         const a = clip.a, b = clip.b != null ? clip.b : a;
         bar.appendChild(h('div.sp-clip', { style: { left: p(Math.min(a, b)), width: 'calc(' + p(Math.max(a, b)) + ' - ' + p(Math.min(a, b)) + ' + 2px)' } }));
@@ -960,6 +1011,11 @@
     stream.onchange = () => {
       const s = sel[curI];
       if (!s) return;
+      if (stream.value === 'main' && s.pref !== 'main' && !mainsFit(1)) {
+        VG.toast('Main streams: ' + lim.main + ' at once (Operation > Mode)', 'bad');
+        stream.value = s.pref;
+        return;
+      }
       s.pref = stream.value;
       clipDrop();
       VG.store('pb-cams', sel);
@@ -1044,10 +1100,17 @@
     let barW = 0;
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (bar.clientWidth !== barW) { barW = bar.clientWidth; drawBar(); } }) : null;
     if (ro) ro.observe(bar);
-    buildTiles();
-    loadDays();
-    const g0 = cmd;
-    loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
+    // the Mode's limits first, then the cameras kept (as many as it plays)
+    VG.api('GET', '/record/status').then((r) => {
+      if (closed) return;
+      const pb = r.ok && r.data.playback;
+      if (pb && pb.sub >= 1) { lim.sub = pb.sub; lim.main = Math.max(1, Math.min(pb.main, pb.sub)); }
+      if (sel.length > lim.sub) sel = sel.slice(0, lim.sub);
+      buildTiles();
+      loadDays();
+      const g0 = cmd;
+      loadDay().then((ok) => { if (ok && want && g0 === cmd && !closed) playAll(want.t); });
+    });
     return () => { closed = true; document.removeEventListener('keydown', soloKey); clearInterval(tick); if (ro) ro.disconnect(); for (const t of tiles) t.destroy(); };
   }
 

@@ -1073,15 +1073,15 @@ static void tell_mode(const vigil_config_t *c)
         m.max_w = nvr_res_w(res);
         m.max_h = nvr_res_h(res);
         m.display = disp < 0 ? HAL_DISP_LIVE : disp;
-        /* the playback the Mode lays out for */
-        int sub = !strcmp(c->mode.play_from, "sub");
+        /* the playback the Mode lays out for: main streams at once (the
+         * sub-streams play in the live grid's room) */
         m.play_n = c->mode.play_n;
-        m.play_w = sub ? HAL_SUB_W : m.max_w;
-        m.play_h = sub ? HAL_SUB_H : m.max_h;
+        m.play_w = m.max_w;
+        m.play_h = m.max_h;
     }
     g_display = m.max_w ? m.display : HAL_DISP_LIVE;
     nvr_boot_set(m.max_w ? res : NVR_RES_NONE, g_display, chmode_row_channels(&row));
-    if (m.max_w) nvr_boot_play_set(m.play_n, m.play_w == HAL_SUB_W && m.play_h == HAL_SUB_H);
+    if (m.max_w) nvr_boot_play_set(m.play_n);
     channels_set_dec_cap(m.max_w, m.max_h);
     channels_set_no_tiles(g_display != HAL_DISP_LIVE);
     play_set_cap(m.max_w, m.max_h);

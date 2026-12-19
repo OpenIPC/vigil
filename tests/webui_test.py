@@ -732,7 +732,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                    " ![...document.querySelectorAll('table.modes th')].some(x => x.textContent === 'Analysed') &&"
                    " ![...document.querySelectorAll('.pane p.warn')].some(p => /takes effect after/.test(p.textContent))"),
               "browser: Mode as the screen's: no Now section, no Analysed column, nothing pending")
-        check(c.wait("[...document.querySelectorAll('.pane p.bad')].some(p => /decoders need/.test(p.textContent))", 5),
+        check(c.wait("[...document.querySelectorAll('.pane p.bad')].some(p => /MB of video memory, it has/.test(p.textContent))", 5),
               "browser: 36 x 12MP does not fit, and says why")
         c.js("(() => { const s = document.querySelector('select[name=max_res]'); s.value = '2mp';"
              " s.dispatchEvent(new Event('change')); })()")
@@ -741,7 +741,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: at 2MP every kind fits beside 36 channels")
         c.js("(() => { const r = document.querySelector('tr[data-mode=\"16xip\"] input'); r.checked = true;"
              " r.dispatchEvent(new Event('change')); })()")
-        check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /Applying 16 channels at 2MP, live view/.test(p.textContent)) &&"
+        check(c.wait("[...document.querySelectorAll('.pane p.warn')].some(p => /16 channels at 2MP, live view: the recorder reboots/.test(p.textContent)) &&"
                      " [...document.querySelectorAll('.pane button.danger')].some(b => b.textContent === 'Apply')", 10),
               "browser: 16 channels chosen: the warning and a red Apply")
         if shots:
@@ -1590,11 +1590,11 @@ def sigmastar_mode(vigild, tmp, pw_hash, shots):
         c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
         c.js("location.hash = '#/settings/operation/mode'")
         check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length >= 3 &&"
-                     " [...document.querySelectorAll('.pane p.note')].filter(p => /No analytics engine on this recorder/.test(p.textContent)).length === 1 &&"
+                     " [...document.querySelectorAll('.pane p.note')].filter(p => /No analytics engine\./.test(p.textContent)).length === 1 &&"
                      " [...document.querySelectorAll('table.modes th')].map(x => x.textContent).join('|') === 'Channels|Video memory'", 10),
               "sigmastar: the web's Mode as the screen's: no engine said once, no kinds' columns")
         check(c.wait("document.querySelector('tr[data-mode=\"16xip\"] input').checked &&"
-                     " [...document.querySelectorAll('.pane p.bad')].some(p => p.textContent === '16 channels: a split of all 16 channels needs 16 decoders, the recorder\\'s decoder takes 4.')", 10),
+                     " [...document.querySelectorAll('.pane p.bad')].some(p => p.textContent === '16 channels: needs 16 decoders, it has 4.')", 10),
               "sigmastar: 16 in force does not fit on 4 decoders, and says why")
         if shots:
             c.shot(os.path.join(shots, "webui-mode-sigmastar-1280x800.png"))

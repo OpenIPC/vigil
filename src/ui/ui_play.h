@@ -4,10 +4,11 @@
  *   panel      at the right of the video: the calendar (the days with
  *              video of the chosen cameras marked; a click chooses the
  *              day), under it a numbered square per channel, eight to a
- *              row (up to UI_PLAY_MAX at once), then an event's pictures
- *   video      what the panel, the controls and the tracks leave: one camera, or two to four in a 2x2 grid (the
- *              decoders: four on the SSR621Q); nothing written over it but
- *              a tile's state. The live view is hidden and gives its
+ *              row (as many at once as the Mode's playback budget takes:
+ *              ui_play_src_t.limits), then an event's pictures
+ *   video      what the panel, the controls and the tracks leave: one
+ *              camera, or the live view's square grids (2x2, 3x3, ...);
+ *              nothing written over it but a tile's state. The live view is hidden and gives its
  *              decoders over while the page is open, and is back the
  *              moment it closes (recording never stops)
  *   controls   one bar: play/pause, stop, backwards, the previous and next
@@ -22,7 +23,9 @@
  *              snapshot; the timeline's zoom; the day and the clock
  *   zoom       digital zoom of a tile (ui_zoom.h): the wheel over it, an
  *              area drawn in the 1-camera view, a chip for 1x, Esc
- *   tracks     four, one bar each: the recording green, its events over
+ *   tracks     four rows, a bar per camera (more cameras than four: the
+ *              first row all of them together, then the chosen tile's and
+ *              the two after it): the recording green, its events over
  *              it in their kind's colour (UI_PLAY_K_*), the playhead; 24 h,
  *              6 h, 1 h or 10 min wide; a click or a drag seeks; an event
  *              the camera sent pictures with (a plate, a person) shows
@@ -42,7 +45,7 @@
 #include "lvgl.h"
 #include "ui_model.h"
 
-#define UI_PLAY_MAX     4               /* cameras at once: the decoders */
+#define UI_PLAY_MAX     36              /* cameras at once at most (CHANNEL_MAX); the Mode's budget says how many */
 #define UI_PLAY_SPANS   512             /* per camera and stream, in a day */
 #define UI_PLAY_EVENTS  2048            /* in a day, every camera */
 #define UI_PLAY_SEGS    288             /* per camera and stream, in a day: 5-minute segments */
@@ -89,17 +92,27 @@ typedef struct {
     int       img_pics;                 /* UI_AI_PIC_* */
 } ui_play_event_t;
 
-/* A day of some cameras: ui_play_src_t.day_query's answer. */
+/* A camera's day: its spans and segments, [stream]. */
 typedef struct {
-    int             n_ch;
-    int             ch[UI_PLAY_MAX];
-    int             n_spans[UI_PLAY_MAX][2];         /* [camera][stream] */
-    ui_play_span_t  spans[UI_PLAY_MAX][2][UI_PLAY_SPANS];
-    int             n_segs[UI_PLAY_MAX][2];          /* the first UI_PLAY_SEGS of the day */
-    ui_play_seg_t   segs[UI_PLAY_MAX][2][UI_PLAY_SEGS];
-    int             n_events;
-    ui_play_event_t ev[UI_PLAY_EVENTS];
+    int             n_spans[2];
+    ui_play_span_t  spans[2][UI_PLAY_SPANS];
+    int             n_segs[2];                       /* the first UI_PLAY_SEGS of the day */
+    ui_play_seg_t   segs[2][UI_PLAY_SEGS];
+} ui_play_cam_day_t;
+
+/* A day of some cameras: ui_play_src_t.day_query's answer. Only the
+ * first n_ch of cam[] are written or copied (ui_play_day_copy), so a
+ * day of a few cameras touches only their pages of it. */
+typedef struct {
+    int               n_ch;
+    int               ch[UI_PLAY_MAX];
+    int               n_events;
+    ui_play_event_t   ev[UI_PLAY_EVENTS];
+    ui_play_cam_day_t cam[UI_PLAY_MAX];
 } ui_play_day_t;
+
+/* `src` into `dst`: its header, events and n_ch cameras. */
+void ui_play_day_copy(ui_play_day_t *dst, const ui_play_day_t *src);
 
 /* A track's state (the core's play_tstate_t, in the same order). */
 enum { UI_PLAY_T_OFF, UI_PLAY_T_READING, UI_PLAY_T_SHOWING, UI_PLAY_T_NONE, UI_PLAY_T_NODEC, UI_PLAY_T_OFFLINE };
@@ -135,6 +148,9 @@ typedef struct ui_play_src {
      * ready: 1 and *out, 0 not yet, -1 failed or another asked since. */
     unsigned (*day_query)(const int *chs, int n, long long from_ms, long long to_ms);
     int      (*day_result)(unsigned id, ui_play_day_t *out);
+    /* How many cameras play at once (the Mode's budget, nvr_play_limits):
+     * from their main streams, from their sub-streams. NULL: four, four. */
+    void (*limits)(int *main_n, int *sub_n);
     /* The video area's tiles (screen pixels), slot i for track i. */
     void (*tiles)(const ui_rect_t *r, int n);
     /* Play `t` from `at_ms`: the live view's decoders taken (the first
