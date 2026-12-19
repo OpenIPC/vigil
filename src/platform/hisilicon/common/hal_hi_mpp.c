@@ -164,6 +164,7 @@ static hal_caps_t g_caps = {
     .dec_max_w = HI_DEC_MAX_W, .dec_max_h = HI_DEC_MAX_H,
     .max_channels = MAX_CH,
     .dec_still = VDEC_MAX_CHN_NUM > MAX_CH,         /* a VDEC channel past the tiles' for one keyframe */
+    .video_grab = 1,                                /* each VO channel's picture (HI_MPI_VO_GetChnFrame) */
     .zoom = 1,                                      /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                     /* the output's inner rectangle, VO's CSC */
     .audio_out = 1,                                 /* AO HDMI_AO_DEV into the HDMI transmitter */

@@ -206,6 +206,7 @@ static hal_caps_t g_caps = {     /* .picture: the colour files, once looked for 
     .max_channels = NVT_CH_MAX,
     .dec_shown_only = 1,
     .dec_still = 1,                 /* a decoder path and user blocks for one keyframe (nvt_still) */
+    .video_grab = 1,                /* the display's video frames read (hal_display_grab) */
     .zoom = 1,                      /* the scaler's input crop */
     .margins = 1,                   /* the UI plane scaled, the windows placed, in the inner rectangle */
 };

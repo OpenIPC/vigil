@@ -35,6 +35,7 @@
 #include "hal_audio.h"
 #include "kms.h"
 #include "mosaic.h"
+#include "sp420.h"
 
 #define MAX_CH        4                 /* quad view */
 #define COMPOSE_HZ    30
@@ -48,6 +49,8 @@ static const hal_caps_t g_caps = {
     .name = "rockchip", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 8192, .dec_max_h = 4320,
     .max_channels = MAX_CH,
+    .dec_still = 1,                     /* an MPP context for one keyframe */
+    .video_grab = 1,                    /* the mosaic on screen (mosaic.c) */
     .zoom = 1,                          /* RGA's source rectangle (rga_compose) */
 };
 
@@ -170,14 +173,101 @@ void hal_dec_close(int ch)
  * memory (DMA heaps), not a heap of their own. A context is made and
  * dropped on its channel's thread: the count may be a moment behind. */
 
-/* A picture decoded on the side (hal_decoder.h): not here yet; the
- * snapshot takes the tile's picture. */
+/* A picture decoded on the side (hal_decoder.h): an MPP context of its
+ * own for the one keyframe, sent with the end of the stream so the picture
+ * comes out at once, its frame (8-bit NV12, MPP's own buffer group) read
+ * by the CPU and the context destroyed before this returns: its buffers
+ * are the system's memory, given back. Not run on a board yet. */
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
                   char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes no picture on the side yet");
-    return -1;
+    if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
+        snprintf(why, cap, "not H.264 or H.265");
+        return -1;
+    }
+    if (!si || !si->width || !si->height || !key || !key->len) {
+        snprintf(why, cap, "no picture size or keyframe");
+        return -1;
+    }
+    pthread_mutex_lock(&g_still_lock);
+    MppCtx ctx = NULL;
+    MppApi *mpi = NULL;
+    MppBufferGroup grp = NULL;
+    MppPacket pkt = NULL;
+    int out = -1, inited = 0;
+    if (mpp_create(&ctx, &mpi) != MPP_OK) {
+        ctx = NULL;
+        snprintf(why, cap, "no MPP context");
+        goto done;
+    }
+    RK_U32 split = 0;
+    mpi->control(ctx, MPP_DEC_SET_PARSER_SPLIT_MODE, &split);
+    RK_S64 wait = timeout_ms > 0 ? timeout_ms : 500;
+    mpi->control(ctx, MPP_SET_OUTPUT_TIMEOUT, &wait);
+    if (mpp_init(ctx, MPP_CTX_DEC, codec == VG_CODEC_H264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC) != MPP_OK) {
+        snprintf(why, cap, "MPP did not take %s", vg_codec_name(codec));
+        goto done;
+    }
+    inited = 1;
+    if (mpp_packet_init(&pkt, (void *)key->data, key->len) != MPP_OK) {
+        pkt = NULL;
+        snprintf(why, cap, "out of memory");
+        goto done;
+    }
+    mpp_packet_set_pts(pkt, (RK_S64)key->pts_us);
+    mpp_packet_set_eos(pkt);            /* the picture out now, not held for the next */
+    if (mpi->decode_put_packet(ctx, pkt) != MPP_OK) {
+        snprintf(why, cap, "MPP refused the keyframe");
+        goto done;
+    }
+    for (int tries = 0; tries < 4 && out < 0; ++tries) {
+        MppFrame f = NULL;
+        if (mpi->decode_get_frame(ctx, &f) != MPP_OK || !f) {
+            snprintf(why, cap, "no picture in %lld ms", (long long)wait);
+            break;
+        }
+        if (mpp_frame_get_info_change(f)) {
+            /* its pictures' buffers, for the size the stream said */
+            if (!grp && mpp_buffer_group_get_internal(&grp, MPP_BUFFER_TYPE_DRM) != MPP_OK) {
+                mpp_frame_deinit(&f);
+                snprintf(why, cap, "no picture buffers");
+                break;
+            }
+            mpi->control(ctx, MPP_DEC_SET_EXT_BUF_GROUP, grp);
+            mpi->control(ctx, MPP_DEC_SET_INFO_CHANGE_READY, NULL);
+            mpp_frame_deinit(&f);
+            continue;
+        }
+        MppBuffer b = mpp_frame_get_buffer(f);
+        const uint8_t *p = b ? mpp_buffer_get_ptr(b) : NULL;
+        unsigned w = mpp_frame_get_width(f), h = mpp_frame_get_height(f);
+        unsigned hs = mpp_frame_get_hor_stride(f), vs = mpp_frame_get_ver_stride(f);
+        if (mpp_frame_get_errinfo(f) || mpp_frame_get_discard(f) || !p) {
+            snprintf(why, cap, "the keyframe did not decode");
+        } else if ((mpp_frame_get_fmt(f) & MPP_FRAME_FMT_MASK) != MPP_FMT_YUV420SP || hs < w || vs < h) {
+            snprintf(why, cap, "the picture is format %#x, not 8-bit NV12", (unsigned)mpp_frame_get_fmt(f));
+        } else {
+            mpp_buffer_sync_begin(b);
+            sp420_t sp = { p, p + (size_t)hs * vs, w & ~1u, h & ~1u, hs, hs, 0 };
+            out = sp420_copy(&sp, NULL, pic);
+            mpp_buffer_sync_end(b);
+            if (out < 0) snprintf(why, cap, "out of memory");
+        }
+        mpp_frame_deinit(&f);
+        break;
+    }
+done:
+    if (pkt) mpp_packet_deinit(&pkt);
+    if (ctx) {
+        if (inited) mpi->reset(ctx);
+        mpp_destroy(ctx);
+    }
+    if (grp) mpp_buffer_group_put(grp);
+    pthread_mutex_unlock(&g_still_lock);
+    if (out == 0) fprintf(stderr, "rockchip: still: %s %ux%u decoded\n", vg_codec_name(codec), pic->w, pic->h);
+    return out;
 }
 void hal_dec_stats(hal_dec_stats_t *out)
 {
@@ -329,10 +419,9 @@ const hal_mem_budget_t *hal_mem_budget(void)
     return g_mem.video_kb ? &g_mem : NULL;
 }
 
-/* No picture to read back: the zero channel shows the UI over black. */
-void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+/* The video layer read back (the zero channel's picture, snapshots of a
+ * tile): the mosaic on screen, mosaic.c's hal_display_grab and
+ * hal_display_still. */
 
 /* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }

@@ -199,6 +199,7 @@ function mount(root) {
         $('user').textContent = m.user;
         state('live', 'live');
         streamOk = !!m.stream;
+        $('novideo').style.display = m.video === false && !streamOk ? '' : 'none';
         if (srcSel) srcSel.style.display = streamOk ? '' : 'none';
         if (wantVideo()) video(); else { stopVideo(); useStream = false; }
         opts();

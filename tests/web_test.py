@@ -362,6 +362,7 @@ def main():
         check(op == 1 and '"hello"' in hello and '"width":1280' in hello and '"height":720' in hello,
               "hello: the screen's size (%s)" % hello)
         check('"stream":true' in hello, "hello: the screen's video stream is there")
+        check('"video":false' in hello, "hello: the generic platform reads no video back (the menus over black)")
         v = Viewer(ws)
         v.start()
         pic = v.wait("pic", 10)

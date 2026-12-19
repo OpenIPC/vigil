@@ -61,6 +61,8 @@ static const hal_caps_t g_caps = {
     .name = "intel", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 4096, .dec_max_h = 2304,
     .max_channels = MAX_CH,
+    .dec_still = 1,                     /* a decoder of its own on the GPU for one keyframe (av_dec.c) */
+    .video_grab = 1,                    /* the mosaic on screen, untiled by vaGetImage (mosaic.c) */
     .zoom = 1,                          /* VPP's source rectangle (vpp_compose) */
 };
 
@@ -320,6 +322,44 @@ static void vpp_shot(int buf, const char *path)
     vaDestroyImage(g_dpy, img.image_id);
 }
 
+/* The mosaic on screen for the CPU (mosaic.h's read): untiled by
+ * vaGetImage into an image of its own, mapped until read_done. */
+typedef struct {
+    VAImage img;
+} vpp_read_t;
+
+static int vpp_read(int buf, sp420_t *v, void **priv)
+{
+    VAImageFormat fmt = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
+    vpp_read_t *r = calloc(1, sizeof *r);
+    if (!r) return -1;
+    if (!va_ok(vaCreateImage(g_dpy, &fmt, (int)V.w, (int)V.h, &r->img), "read image")) {
+        free(r);
+        return -1;
+    }
+    void *p = NULL;
+    if (!va_ok(vaGetImage(g_dpy, V.mosaic[buf], 0, 0, V.w, V.h, r->img.image_id), "read") ||
+        !va_ok(vaMapBuffer(g_dpy, r->img.buf, &p), "read map")) {
+        vaDestroyImage(g_dpy, r->img.image_id);
+        free(r);
+        return -1;
+    }
+    const uint8_t *b = p;
+    *v = (sp420_t){ b + r->img.offsets[0], b + r->img.offsets[1], V.w, V.h, r->img.pitches[0], r->img.pitches[1], 0 };
+    *priv = r;
+    return 0;
+}
+
+static void vpp_read_done(int buf, void *priv)
+{
+    (void)buf;
+    vpp_read_t *r = priv;
+    if (!r) return;
+    vaUnmapBuffer(g_dpy, r->img.buf);
+    vaDestroyImage(g_dpy, r->img.image_id);
+    free(r);
+}
+
 static const mosaic_ops_t k_vpp = {
     .frame_size = vpp_frame_size,
     .begin      = vpp_begin,
@@ -328,6 +368,8 @@ static const mosaic_ops_t k_vpp = {
     .whole      = 1,
     .release    = vpp_release,
     .shot       = vpp_shot,
+    .read       = vpp_read,
+    .read_done  = vpp_read_done,
 };
 
 /* Fill a surface with black (Y 16, UV 128) through the CPU, once. */
@@ -541,10 +583,9 @@ const hal_mem_budget_t *hal_mem_budget(void)
     return g_mem.video_kb ? &g_mem : NULL;
 }
 
-/* No picture to read back yet: the zero channel shows the UI over black. */
-void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
+/* The video layer read back (the zero channel's picture, snapshots of a
+ * tile): the mosaic on screen, mosaic.c's hal_display_grab and
+ * hal_display_still. */
 
 /* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }

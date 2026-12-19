@@ -61,6 +61,11 @@ static volatile sig_atomic_t g_shot;
  * covers any more would keep its old picture. */
 static int             g_repaint;
 
+/* A round's composition and flip against a reader of the mosaic on screen
+ * (hal_display_grab, hal_display_still): the front buffer stays the front
+ * one, and is not composed into, while it is read. */
+static pthread_mutex_t g_flock = PTHREAD_MUTEX_INITIALIZER;
+
 /* The compositor's wake-up: set with the lock held, under the condition. */
 static pthread_mutex_t g_wlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_wcond;
@@ -237,6 +242,7 @@ static void *compositor(void *arg)
         next.tv_nsec += g_period_ns;
         while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; ++next.tv_sec; }
 
+        pthread_mutex_lock(&g_flock);
         round_t r = { .buf = kms_back() };
         int more = 0;
         int did = compose_round(&r, &more);
@@ -271,6 +277,7 @@ static void *compositor(void *arg)
                     fprintf(stderr, "%s: display flip failed (%d so far)\n", hal_caps()->name, flip_errs);
             }
         }
+        pthread_mutex_unlock(&g_flock);
         if (more) wake();
     }
     return NULL;
@@ -428,3 +435,81 @@ int hal_display_set_mode(const vg_mode_t *m)
 
 /* The output keeps the screen's mode: the monitor's own is not asked. */
 int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
+
+/* ---- hal_display.h: the video layer read back (the zero channel, snapshots) ----
+ *
+ * The mosaic on screen is the video layer as it is shown: the front
+ * buffer, read by the CPU (the platform's read, or the dumb buffer's
+ * mapping) under g_flock, so no round composes into it or flips meanwhile.
+ * Nothing is kept aside: hal_display_grab_keep has nothing to do. */
+
+static int front_read(sp420_t *v, void **priv, int *buf)
+{
+    *priv = NULL;
+    *buf = !kms_back();
+    if (g_ops && g_ops->read) return g_ops->read(*buf, v, priv);
+    kms_buf_t *b = kms_mosaic_buf(*buf);
+    if (!b || !b->map) return -1;
+    *v = (sp420_t){ b->map, b->map + (size_t)b->pitch * b->height, b->width, b->height, b->pitch, b->pitch, 0 };
+    return 0;
+}
+
+static void front_done(int buf, void *priv)
+{
+    if (g_ops && g_ops->read && g_ops->read_done) g_ops->read_done(buf, priv);
+}
+
+void hal_display_grab_keep(int on) { (void)on; }
+
+int hal_display_grab(const hal_pic_t *pic)
+{
+    if (!g_comp_up || !pic || pic->w < 2 || pic->h < 2) return -1;
+    pthread_mutex_lock(&g_flock);
+    sp420_t v;
+    void *priv;
+    int buf, rc = -1;
+    if (front_read(&v, &priv, &buf) == 0) {
+        unsigned char *row = malloc(v.ys > v.cs ? v.ys : v.cs);
+        if (row) {
+            vg_rect_t all = { 0, 0, (int)(pic->w & ~1u), (int)(pic->h & ~1u) };
+            sp420_draw(pic, &all, &v, row);
+            free(row);
+            rc = 0;
+        }
+        front_done(buf, priv);
+    }
+    pthread_mutex_unlock(&g_flock);
+    return rc;
+}
+
+int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
+{
+    (void)timeout_ms;                   /* the picture on screen now: nothing to wait for */
+    chan_t *c = chan(ch);
+    if (!c || !g_comp_up) return -1;
+    /* where the tile's picture is in the mosaic, as compose_one puts it */
+    pthread_mutex_lock(&c->lock);
+    int have = c->tile_set && c->frame && c->last_w && c->last_h;
+    vg_ratio_t a = c->asp_set && c->asp.w ? c->asp : (vg_ratio_t){ c->last_w, c->last_h };
+    vg_aspect_t how = c->asp_set ? c->how : VG_ASPECT_FIT;
+    vg_rect_t d = have ? aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2) : c->tile;
+    pthread_mutex_unlock(&c->lock);
+    if (!have) return -1;
+    pthread_mutex_lock(&g_flock);
+    sp420_t v;
+    void *priv;
+    int buf, rc = -1;
+    if (front_read(&v, &priv, &buf) == 0) {
+        /* within the mosaic, even */
+        int x1 = d.x + d.w, y1 = d.y + d.h;
+        if (d.x < 0) d.x = 0;
+        if (d.y < 0) d.y = 0;
+        if (x1 > (int)v.w) x1 = (int)v.w;
+        if (y1 > (int)v.h) y1 = (int)v.h;
+        d = (vg_rect_t){ d.x & ~1, d.y & ~1, (x1 - (d.x & ~1)) & ~1, (y1 - (d.y & ~1)) & ~1 };
+        rc = sp420_copy(&v, &d, pic);
+        front_done(buf, priv);
+    }
+    pthread_mutex_unlock(&g_flock);
+    return rc;
+}
