@@ -234,6 +234,7 @@ static unsigned g_cap_w, g_cap_h, g_cap_fps;
 
 static uint64_t mode_kb(const hal_run_mode_t *m);
 static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb);
+static unsigned param_read(const char *dir, const char *name);
 
 static void caps_init(void)
 {
@@ -251,6 +252,21 @@ static void caps_init(void)
     }
     g_budget.ip_max = NVT_CH_MAX;
     g_budget.channels_max = NVT_CH_MAX;
+    /* A hybrid row's measured limits (an NT98321: the decoder driver's 20
+     * sessions, detection's among them; the scaler's ~450 Mpx/s of input,
+     * every tile at the display's tick); analog-only and IP-only rows keep
+     * their channels whatever these say. */
+    if (NVT_NA51068) {
+        g_budget.hy_slots = 20;
+        for (size_t i = 0; i < sizeof k_dec_params / sizeof k_dec_params[0]; ++i) {
+            unsigned s = param_read(k_dec_params[i], "max_total_cam_ch");
+            if (s) {
+                g_budget.hy_slots = (int)s;
+                break;
+            }
+        }
+        g_budget.hy_scl_px_s = 450000000ull;
+    }
     g_caps.mode = &g_budget;
     g_caps.capture = g_budget.analog_inputs;
 }
@@ -408,10 +424,21 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 static int      g_nvr;
 static unsigned g_nvr_kb[16];
 
+/* The HDAL memory no one else takes, given to the decoders' pools (KiB
+ * each; pools_init, where there is no detection to set it aside for). */
+static unsigned g_dec_extra_kb[16];
+
+static int dec_pool(HD_COMMON_MEM_POOL_TYPE t)
+{
+    return t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
+           t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL;
+}
+
 static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, int nvr)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    if (nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL((unsigned long long)g_nvr_kb[i] << 10, 4096);
+    unsigned long long extra = i < 16 && dec_pool(t) ? (unsigned long long)g_dec_extra_kb[i] << 10 : 0;
+    if (nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL(((unsigned long long)g_nvr_kb[i] << 10) + extra, 4096);
     unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
                                                  : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
                                                  : t == HD_COMMON_MEM_DISP0_FB_POOL ? k_pools[i].kb * g_ui_bpp / 32
@@ -419,7 +446,7 @@ static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, 
     if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL || t == HD_COMMON_MEM_DISP_DEC_OUT_POOL ||
         t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL || t == HD_COMMON_MEM_DEC_TILE_POOL)
         sz *= scale;
-    return ALIGN_CEIL(sz, 4096);
+    return ALIGN_CEIL(sz + extra, 4096);
 }
 
 /* As pools_init lays pool i out now (the Mode's NVR layout where it has one). */
@@ -556,6 +583,41 @@ static void mem_init(void)
     b->dec_spare_8ths = DEC_SPARE_8THS;
     b->max_w = mw;
     b->max_h = mh;
+    /* The rates measured with nvt_decbench (HDAL decoder -> videoproc ->
+     * videoout a channel, as dec_make; docs/platforms/novatek.md,
+     * "Decoder throughput"). A picture's engine time, H.264's (the slower
+     * codec): NA51103 ~0.1 ms + 1.8 ms a megapixel (H.265 1.55), 90 %
+     * the most it ran at; NA51068 ~2.17 ms a megapixel (H.265 1.72).
+     * Every tile is scaled at the display's 30 Hz tick whatever its camera
+     * sends (the scheduler repeats the last picture): NA51103 kept up
+     * with 32 D1 tiles at 25 fps (1760 pictures and scaler jobs a second)
+     * and not 36 (1980), the engine then 62 % busy; NA51068's scaler takes
+     * about 450 Mpx/s of input, and its memory bus is near 95 % busy at the
+     * decoder's peak, so it is warned of earlier. The decoder sessions are
+     * the driver's max_total_cam_ch (tiles, main streams and detection's
+     * together: 64 on the NT98332's open module, 20 on the NT98321's). */
+    b->rate_shown_only = 1;
+    b->tile_hz = HAL_TICK_HZ;
+    b->dec_busy_pct = 90;
+    if (NVT_NA51068) {
+        b->dec_pic_us = 30;
+        b->dec_mpx_us = 2170;
+        b->scl_mpx_s = 450;
+        b->warn_pct = 70;
+        b->dec_slots = 20;
+    } else {
+        b->dec_pic_us = 100;
+        b->dec_mpx_us = 1800;
+        b->pipe_jobs_s = 1900;
+        b->dec_slots = 64;
+    }
+    for (size_t i = 0; i < sizeof k_dec_params / sizeof k_dec_params[0]; ++i) {
+        unsigned s = param_read(k_dec_params[i], "max_total_cam_ch");
+        if (s) {
+            b->dec_slots = (int)s;
+            break;
+        }
+    }
     nvt_det_budget(b);
     g_mem_ok = 1;
     /* a line each: syslog cuts a long one */
@@ -705,6 +767,29 @@ static int pools_init(void)
     }
     nvt_tv_reserved(tv_room);
     g_caps.tv_out = nvt_tv_available();
+    /* No detection here (no engine or no model: nothing set aside for it):
+     * what is left goes to the decoders' pools, in their proportions, so
+     * larger sub-streams and main streams decode instead of the memory
+     * lying idle (on an NT98332 the analytics' share is 183 MB). */
+    memset(g_dec_extra_kb, 0, sizeof g_dec_extra_kb);
+    if (!det_room) {
+        unsigned long long all = 0, dec = 0;
+        for (int i = 0; i < N_POOLS; ++i) {
+            unsigned long long b = pool_bytes(i, scale, enc_kb);
+            all += b;
+            if (dec_pool(k_pools[i].type)) dec += b;
+        }
+        unsigned long long left = have > all + fixed ? have - all - fixed : 0;
+        /* 1 MiB short of all of it: each pool's rounding to 4 KiB */
+        left = left > (1u << 20) ? left - (1u << 20) : 0;
+        if (left >= (8ull << 20) && dec) {
+            for (int i = 0; i < N_POOLS && i < 16; ++i)
+                if (dec_pool(k_pools[i].type))
+                    g_dec_extra_kb[i] = (unsigned)((left * pool_bytes(i, scale, enc_kb) / dec) >> 10) & ~3u;
+            fprintf(stderr, "novatek: no detection here: the %llu MiB it would have had go to the decoders' pools\n",
+                    left >> 20);
+        }
+    }
     HD_COMMON_MEM_INIT_CONFIG cfg;
     memset(&cfg, 0, sizeof cfg);
     uintptr_t next = base;

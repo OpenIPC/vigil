@@ -27,6 +27,18 @@
  *                         takes fewer channels than a split of them all
  *                         (max_decoders) does not fit
  *   the zero channel      zero_kb unless no display (it encodes the screen)
+ *   the rates, measured   the decoder engine (a picture's time:
+ *   where the board has   dec_pic_us + dec_mpx_us a megapixel, at
+ *   them                  HAL_CAM_FPS, the grid or a full-screen main
+ *                         stream where only shown tiles decode, else
+ *                         both, and the channels analysed) against
+ *                         dec_busy_pct; the decoder sessions (the grid's
+ *                         and the channels analysed) against dec_slots;
+ *                         where the display scales every tile at its
+ *                         tick (tile_hz) the pictures and scaler jobs a
+ *                         second against pipe_jobs_s and the scaler's
+ *                         input against scl_mpx_s; past one the row does
+ *                         not fit, past warn_pct (80 %) of one it says so
  *   left                  the analytics' (the detection pool)
  *
  * and of what is left each kind of analytics needs, besides the others':
@@ -120,6 +132,14 @@ typedef struct {
     int        shown_only;              /* the grid's and all the main streams' not open together */
     int        mains_peak;              /* shown_only: the main streams alone take more than the grid with one */
     char       note[120];               /* fitting, mains_peak: "full screen and a playback take more than ..." */
+    /* The rates the row asks for where the board measured its limits
+     * (hal_mem_budget_t: 0 not counted): the decoder engine's busy share
+     * (%, the grid or a full-screen main stream and the channels
+     * analysed), the pictures and scaler jobs a second, the scaler's input
+     * megapixels a second, the decoder sessions; past a limit the row does
+     * not fit (why), past warn_pct of one rate_note says which. */
+    unsigned   busy_pct, jobs_s, scl_mpx, slots;
+    char       rate_note[160];
     unsigned   base_kb;
     unsigned   left_kb;                 /* the analytics' */
     nvr_kind_t kind[NVR_KINDS];

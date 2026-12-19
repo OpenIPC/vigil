@@ -15657,6 +15657,20 @@ static void test_mode_page(void)
                        "than 4 tiles with a still beside them.", 1),
               "4 at 12MP: the main streams' figure, and why");
         shot("operation_mode_nvr_sigmastar_4ch");
+        /* measured rates (as an NT98332's, every tile scaled at the 30 Hz
+         * tick): 16 tiles near the pipeline's limit say so */
+        while (ui_page_top()) button(BTN_RIGHT);
+        static hal_mem_budget_t rt;
+        rt = mb;
+        rt.dec_pic_us = 100, rt.dec_mpx_us = 1800, rt.dec_busy_pct = 90, rt.rate_shown_only = 1;
+        rt.tile_hz = HAL_TICK_HZ, rt.pipe_jobs_s = 1000;
+        ui_mode_bridge_mem(&rt);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("Near the limit: 880 pictures and scaler jobs a second (of about 1000).", 1),
+              "16 tiles near the pipeline's measured limit: said");
+        shot("operation_mode_nvr_rates");
+        ui_mode_bridge_mem(&mb);
         while (ui_page_top()) button(BTN_RIGHT);
         mb.max_decoders = 4;
         ui_operation_open(UI_OPERATION_MODE);

@@ -1640,6 +1640,7 @@ typedef struct {
     unsigned look_ms;                   /* each looked at every so many ms */
     unsigned left_mb, dec_mb;           /* video memory: the analytics', the decoders' */
     char     dec_note[120];             /* what sets dec_mb, where not the tiles ("full screen and ...") */
+    char     rate_note[160];            /* near a measured rate limit: which ("" none) */
     int      in_force_count;            /* the mode in force's channels (at another size or display) */
 } ui_mode_row_t;
 

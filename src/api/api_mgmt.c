@@ -1575,6 +1575,14 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
         if (!nr.fits) cJSON_AddStringToObject(x, "why", nr.why);
         cJSON_AddNumberToObject(x, "decoders_mb", nvr_dec_kb(&nr) / 1024);
         if (nr.fits && nr.note[0]) cJSON_AddStringToObject(x, "decoders_note", nr.note);
+        if (nr.fits && nr.rate_note[0]) cJSON_AddStringToObject(x, "rate_note", nr.rate_note);
+        if (mb->dec_busy_pct || mb->pipe_jobs_s || mb->scl_mpx_s || mb->dec_slots) {
+            cJSON *rt = cJSON_AddObjectToObject(x, "rates");
+            cJSON_AddNumberToObject(rt, "decoder_busy_pct", nr.busy_pct);
+            cJSON_AddNumberToObject(rt, "jobs_s", nr.jobs_s);
+            cJSON_AddNumberToObject(rt, "scaler_mpx_s", nr.scl_mpx);
+            cJSON_AddNumberToObject(rt, "decoders", nr.slots);
+        }
         cJSON_AddNumberToObject(x, "analytics_mb", nr.left_kb / 1024);
         cJSON_AddNumberToObject(x, "analysed", nr.analysed);
         cJSON_AddNumberToObject(x, "look_ms", nr.look_ms);

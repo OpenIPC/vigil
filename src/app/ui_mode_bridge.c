@@ -272,6 +272,7 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
         row->left_mb = nr.left_kb / 1024;
         row->dec_mb = nvr_dec_kb(&nr) / 1024;
         snprintf(row->dec_note, sizeof row->dec_note, "%s", nr.note);
+        snprintf(row->rate_note, sizeof row->rate_note, "%s", nr.fits ? nr.rate_note : "");
     }
     return 0;
 }

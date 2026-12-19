@@ -117,6 +117,87 @@ unsigned nvr_dec_once_kb(const hal_dec_cost_t *c, unsigned w, unsigned h)
 
 static unsigned mb(unsigned kb) { return (kb + 1023) / 1024; }
 
+/* ---- the rates (hal_mem_budget_t's measured limits) ---------------------------------- */
+
+typedef struct {
+    unsigned busy_pct, jobs_s, scl_mpx, slots;
+} rates_t;
+
+/* One picture of w x h on the engine, microseconds. */
+static double pic_us(const hal_mem_budget_t *b, unsigned w, unsigned h)
+{
+    return b->dec_pic_us + b->dec_mpx_us * ((double)w * h / 1e6);
+}
+
+/* What `channels` in a live split (0: none decoded) and `analysed`
+ * detection channels ask of the board, a main stream of mw x mh full
+ * screen. */
+static void rates_of(const hal_mem_budget_t *b, int channels, unsigned mw, unsigned mh, int analysed, rates_t *r)
+{
+    double grid = channels * HAL_CAM_FPS * pic_us(b, HAL_SUB_W, HAL_SUB_H);
+    double main = channels ? HAL_CAM_FPS * pic_us(b, mw, mh) : 0;
+    double det = analysed * HAL_CAM_FPS * pic_us(b, HAL_SUB_W, HAL_SUB_H);
+    double dec = (b->rate_shown_only ? (grid > main ? grid : main) : grid + main) + det;
+    r->busy_pct = (unsigned)(dec / 10000 + 0.5);
+    /* the grid state: its pictures decoded, and each tile scaled at the
+     * tick (or at its camera's rate where only new pictures are) */
+    unsigned hz = b->tile_hz ? b->tile_hz : HAL_CAM_FPS;
+    r->jobs_s = (unsigned)(channels + analysed) * HAL_CAM_FPS + (unsigned)channels * hz;
+    r->scl_mpx = (unsigned)((double)channels * HAL_SUB_W * HAL_SUB_H * hz / 1e6 + 0.5);
+    r->slots = (unsigned)(channels + analysed);
+}
+
+/* The first limit `r` is past ("" none), as words into why; past
+ * warn_pct of any, which into warn ("" none). */
+static int rates_check(const hal_mem_budget_t *b, int channels, const rates_t *r, char *why, size_t wcap, char *warn,
+                       size_t ncap)
+{
+    unsigned wp = b->warn_pct ? b->warn_pct : 80;
+    why[0] = 0;
+    if (warn) warn[0] = 0;
+    if (b->dec_slots > 0 && r->slots > (unsigned)b->dec_slots) {
+        snprintf(why, wcap, "%u decoders at once (a split of all %d and the channels analysed), the decoder driver "
+                            "takes %d", r->slots, channels, b->dec_slots);
+        return -1;
+    }
+    if (b->dec_busy_pct && (b->dec_pic_us || b->dec_mpx_us) && r->busy_pct > b->dec_busy_pct) {
+        snprintf(why, wcap, "the decoder engine would be %u %% busy at %d fps, it keeps up to %u %%", r->busy_pct,
+                 HAL_CAM_FPS, b->dec_busy_pct);
+        return -1;
+    }
+    if (b->pipe_jobs_s && r->jobs_s > b->pipe_jobs_s) {
+        snprintf(why, wcap, "%u pictures and scaler jobs a second (each tile scaled %u times), about %u at most",
+                 r->jobs_s, b->tile_hz ? b->tile_hz : HAL_CAM_FPS, b->pipe_jobs_s);
+        return -1;
+    }
+    if (b->scl_mpx_s && r->scl_mpx > b->scl_mpx_s) {
+        snprintf(why, wcap, "the scaler would take %u Mpx/s, it keeps up with about %u", r->scl_mpx, b->scl_mpx_s);
+        return -1;
+    }
+    if (!warn) return 0;
+    size_t k = 0;
+#define WARN_ADD(...) (k += (size_t)snprintf(warn + k, k < ncap ? ncap - k : 0, __VA_ARGS__))
+    if (b->dec_busy_pct && (b->dec_pic_us || b->dec_mpx_us) && r->busy_pct * 100 > b->dec_busy_pct * wp)
+        WARN_ADD("the decoder engine %u %% busy (of %u)", r->busy_pct, b->dec_busy_pct);
+    if (b->pipe_jobs_s && r->jobs_s * 100 > b->pipe_jobs_s * wp)
+        WARN_ADD("%s%u pictures and scaler jobs a second (of about %u)", k ? ", " : "", r->jobs_s, b->pipe_jobs_s);
+    if (b->scl_mpx_s && r->scl_mpx * 100 > b->scl_mpx_s * wp)
+        WARN_ADD("%sthe scaler at %u Mpx/s (of about %u)", k ? ", " : "", r->scl_mpx, b->scl_mpx_s);
+    if (b->dec_slots > 0 && r->slots * 100 > (unsigned)b->dec_slots * wp)
+        WARN_ADD("%s%u of the driver's %d decoders", k ? ", " : "", r->slots, b->dec_slots);
+#undef WARN_ADD
+    if (k >= ncap && ncap) warn[ncap - 1] = 0;
+    return 0;
+}
+
+static void rates_set(nvr_row_t *o, const rates_t *r)
+{
+    o->busy_pct = r->busy_pct;
+    o->jobs_s = r->jobs_s;
+    o->scl_mpx = r->scl_mpx;
+    o->slots = r->slots;
+}
+
 static void lack(nvr_kind_t *k, unsigned need, unsigned left)
 {
     k->fits = 0;
@@ -182,6 +263,18 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
             snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
         return;
     }
+    /* the rates of the live view alone (nothing decoded otherwise) */
+    const int grid_ch = disp == HAL_DISP_LIVE && b->max_decoders >= 0 ? channels : 0;
+    rates_t rt;
+    rates_of(b, grid_ch, mw, mh, 0, &rt);
+    rates_set(o, &rt);
+    if (rates_check(b, channels, &rt, o->why, sizeof o->why, o->rate_note, sizeof o->rate_note) < 0) {
+        o->fits = 0;
+        o->left_kb = 0;
+        for (int k = 0; k < NVR_KINDS; ++k)
+            snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
+        return;
+    }
     if (!b->analytics) {
         for (int k = 0; k < NVR_KINDS; ++k)
             snprintf(o->kind[k].why, sizeof o->kind[k].why, "this recorder has no engine for it");
@@ -216,6 +309,27 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
     if (n > channels) n = channels;
     /* a kind's need was judged with one channel: there is room for it */
     if (n < 1) n = 1;
+    /* and each channel analysed is a decoder of its sub-stream: the
+     * sessions and the engine's time left beside the grid */
+    char why[120];
+    while (n > 0) {
+        rates_of(b, grid_ch, mw, mh, n, &rt);
+        if (rates_check(b, channels, &rt, why, sizeof why, NULL, 0) == 0) break;
+        --n;
+    }
+    if (!n) {
+        /* not one: no kind can run beside this live view */
+        for (int k = 0; k < NVR_KINDS; ++k)
+            if (o->kind[k].fits) {
+                o->kind[k].fits = 0;
+                snprintf(o->kind[k].why, sizeof o->kind[k].why, "no decoder left beside the live view (%s)",
+                         b->dec_slots > 0 && (unsigned)grid_ch >= (unsigned)b->dec_slots ? "the driver's sessions"
+                                                                                           : "the engine's time");
+            }
+        return;
+    }
+    rates_set(o, &rt);
+    rates_check(b, channels, &rt, why, sizeof why, o->rate_note, sizeof o->rate_note);
     o->analysed = n;
     /* the engine's second shared by the channels: each looked at once in
      * n looks' time */

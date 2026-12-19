@@ -74,6 +74,13 @@ struct hal_run_mode;                    /* hal_run_mode_t, below */
  * costs more than the Mode counted. */
 #define HAL_SUB_W 704
 #define HAL_SUB_H 576
+/* The frame rate the Mode counts a camera at (its sub-stream and its main
+ * stream alike), the display's tick where the platform scales every tile
+ * each tick whatever its camera sends, and an analog input's live view at
+ * the scaler (NA51068: 8 1080p-class inputs about 250 Mpx/s, an estimate). */
+#define HAL_CAM_FPS        25
+#define HAL_TICK_HZ        30
+#define HAL_ANALOG_LIVE_HZ 15
 
 typedef struct {
     int      analog_inputs;             /* BNC inputs; 0: an NVR */
@@ -99,6 +106,15 @@ typedef struct {
     int      channels_max;              /* channels at once (display tiles, the HAL's tables) */
     uint64_t enc_px_s;                  /* the encoder's pixels a second; 0: no analog */
     uint64_t dec_px_s;                  /* the decoder's; 0: not counted (IP limited by ip_max only) */
+    /* A hybrid row's (analog inputs and IP cameras at once) limits where
+     * measured, 0: not counted: the decoder sessions the driver takes (the
+     * IP tiles' and detection's), and the scaler's input pixels a second
+     * (each analog input's live view about HAL_ANALOG_LIVE_HZ times a
+     * second, each IP tile at the display's tick, HAL_TICK_HZ). An
+     * analog-only or IP-only row is never refused by them: a DVR keeps
+     * every input at every class. */
+    int      hy_slots;
+    uint64_t hy_scl_px_s;
     unsigned mem_mb;                    /* the board's RAM when the environment does not say (totalmem) */
     unsigned mmz_base_mb;               /* media memory with no channel */
     unsigned mmz_analog_bpp;            /* media memory per pixel of an analog channel, bytes */
@@ -227,6 +243,26 @@ typedef struct {
      * view whose split of every channel needs more does not fit. -1: no
      * decoder at all (the tiles show no picture: nothing decoded). */
     int      max_decoders;
+    /* The decoder engine, where measured (0: not counted): its time a
+     * picture, dec_pic_us and dec_mpx_us a megapixel (the slower codec's:
+     * H.264 on Novatek), the share of its second it keeps up at
+     * (dec_busy_pct); and the decoder sessions its driver takes, the
+     * tiles', the main streams' and detection's together (dec_slots;
+     * the platform reads it where the driver says). A row past one does
+     * not fit, with why; past warn_pct of one (0: 80) it says so. */
+    unsigned dec_pic_us, dec_mpx_us, dec_busy_pct;
+    int      dec_slots;
+    unsigned warn_pct;
+    /* The decoders run only for the tiles on screen (hal_caps_t's
+     * dec_shown_only) though their memory is laid out for all: the grid
+     * and a full-screen main stream do not decode at once. */
+    int      rate_shown_only;
+    /* The display's scaler takes each tile again at its tick (tile_hz,
+     * HAL_TICK_HZ) whatever its camera sends (0: only new pictures); the
+     * pictures decoded and scaler jobs a second the pipeline keeps up with
+     * (pipe_jobs_s), and its input megapixels a second (scl_mpx_s); 0:
+     * not counted. */
+    unsigned tile_hz, pipe_jobs_s, scl_mpx_s;
     /* Where the figures come from: 1 measured on a board, 0 estimated from
      * the SDK's sizing rules (the page says so). */
     int      measured;

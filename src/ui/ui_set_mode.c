@@ -285,10 +285,15 @@ static void choice_cb(lv_event_t *e)
 /* Where the decoders' figure is not the tiles': what sets it. */
 static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
 {
-    if (!r->dec_note[0]) return;
-    char t[160];
-    snprintf(t, sizeof t, "Only the tiles on screen are decoded: %s.", r->dec_note);
-    ui_set_note(m->kinds, t, UI_C(TEXT2));
+    char t[200];
+    if (r->dec_note[0]) {
+        snprintf(t, sizeof t, "Only the tiles on screen are decoded: %s.", r->dec_note);
+        ui_set_note(m->kinds, t, UI_C(TEXT2));
+    }
+    if (r->rate_note[0]) {
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Near the limit: %s.", r->rate_note);
+        ui_set_note(m->kinds, t, UI_C(WARN));
+    }
 }
 
 /* The row chosen: each kind, and why one does not fit. */
