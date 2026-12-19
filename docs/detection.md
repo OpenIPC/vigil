@@ -497,6 +497,14 @@ given plates by itself.
   picture. A camera that does not answer gives its next keyframe of the GOP;
   a wait is given up after 4 s and started again by the next look that
   still has a vehicle due.
+- **A parked car's re-check asks nothing:** a vehicle read before and
+  re-checked while it stands still (the re-checks back off from 10 s to 5
+  min) is due again, but its reads take the camera's own next keyframe
+  (waited for up to 10 s, a GOP) instead of asking for one each: those
+  asks were IDRs every client of the camera paid for, up to 20 in two
+  minutes for a few parked cars. The keyframe decoder is not kept open
+  for such a wait. A new vehicle, or the parked one moving, asks at once,
+  a quiet wait going on included.
 - **Asked for ahead:** a vehicle's track is confirmed on its second look,
   and only then is it due. So the look that first sees a vehicle (a sure
   box, wide enough to read, no track yet) already asks for the keyframe,

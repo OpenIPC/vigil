@@ -254,7 +254,8 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
 int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms)
 {
     const int fresh = track(c, boxes, n, now_ms);
-    if (lpr_schedule_due(&c->sched, &c->objects, NULL, c->w, c->h, now_ms)) return LPR_TRACK_DUE;
+    if (lpr_schedule_due(&c->sched, &c->objects, NULL, c->w, c->h, now_ms))
+        return c->sched.due_quiet ? LPR_TRACK_DUE_QUIET : LPR_TRACK_DUE;
     return fresh ? LPR_TRACK_SOON : LPR_TRACK_NONE;
 }
 

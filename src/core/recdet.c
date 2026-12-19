@@ -494,6 +494,7 @@ static void plate_after_look(int ch, const hal_det_result_t *r)
     pthread_mutex_lock(&g_lock);
     int want = !c->ktap                          ? RECDET_WANT_NONE
                : r->want_key == HAL_DET_KEY_DUE  ? RECDET_WANT_DUE
+               : r->want_key == HAL_DET_KEY_DUE_QUIET ? RECDET_WANT_DUE_QUIET
                : r->want_key == HAL_DET_KEY_SOON ? RECDET_WANT_SOON
                                                  : RECDET_WANT_NONE;
     int ask = recdet_key_look(&c->key, want, now_ms()) == RECDET_KEY_ASK;

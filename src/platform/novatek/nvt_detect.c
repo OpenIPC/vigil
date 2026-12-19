@@ -1340,7 +1340,10 @@ static void plate_track(dch_t *d, int pw, int ph, const yolo_det_t *det, int n, 
     DetectBox boxes[HAL_DET_OBJS];
     int nb = vehicle_boxes(det, n, pw, ph, boxes);
     const int t = lpr_chan_track(d->lpr, boxes, nb, (uint64_t)now_us() / 1000);
-    out->want_key = t == LPR_TRACK_DUE ? HAL_DET_KEY_DUE : t == LPR_TRACK_SOON ? HAL_DET_KEY_SOON : 0;
+    out->want_key = t == LPR_TRACK_DUE         ? HAL_DET_KEY_DUE
+                    : t == LPR_TRACK_DUE_QUIET ? HAL_DET_KEY_DUE_QUIET
+                    : t == LPR_TRACK_SOON      ? HAL_DET_KEY_SOON
+                                               : 0;
     out->plate_new = lpr_chan_fresh(d->lpr) > 0;
     /* vehicles that left unconfirmed */
     lpr_take(d, pw, ph, out);

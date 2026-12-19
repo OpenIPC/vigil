@@ -153,7 +153,10 @@ typedef struct {
                                      * about what is there (n 0) */
 } hal_det_result_t;
 
-enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2 };
+/* HAL_DET_KEY_DUE_QUIET: due, but only parked cars' re-checks: the
+ * camera's own next keyframe, none asked for (each ask is an IDR the
+ * camera sends to every client, and a parked car tried before has time). */
+enum { HAL_DET_KEY_SOON = 1, HAL_DET_KEY_DUE = 2, HAL_DET_KEY_DUE_QUIET = 3 };
 
 /* What a look does about motion (docs/detection.md, "The motion gate"):
  * nothing; measure the picture's motion against what the platform keeps

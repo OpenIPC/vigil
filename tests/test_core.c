@@ -3215,6 +3215,40 @@ static void test_recdet_key(void)
     recdet_key_failed(&k, t + 300);
     CHECK(!recdet_key_busy(&k, t + 300 + RECDET_KEY_KEEP_MS) && !k.held && !k.waiting,
           "key ahead: a failure drops what is in hand");
+
+    /* A parked car's re-check: no keyframe asked for, the camera's own next
+     * one taken; two minutes of it ask the camera nothing. */
+    {
+        const int QUIET = RECDET_WANT_DUE_QUIET;
+        recdet_key_t q;
+        memset(&q, 0, sizeof q);
+        long long now = 100000;
+        int asks = 0, reads = 0;
+        for (; now < 100000 + 120000; now += 250) {
+            int r = recdet_key_look(&q, QUIET, now);
+            asks += r == RECDET_KEY_ASK;
+            /* the camera's own keyframe every 2 s */
+            if (now % 2000 == 0 && recdet_key_came(&q, now) && recdet_key_take(&q, now)) ++reads;
+            recdet_key_tick(&q, now);
+        }
+        CHECK(asks == 0 && q.asked == 0 && reads >= 55 && q.quiet_waits >= 55,
+              "key quiet: a parked car's re-checks asked nothing in 2 min, read %d of the camera's own (%u waits)", reads,
+              q.quiet_waits);
+        memset(&q, 0, sizeof q);
+        CHECK(recdet_key_look(&q, QUIET, now) == RECDET_KEY_WAIT && q.waiting && q.quiet && !recdet_key_busy(&q, now),
+              "key quiet: waiting on the camera's own, the decoder not held for it");
+        CHECK(recdet_key_tick(&q, now + RECDET_KEY_WAIT_MS) == RECDET_KEY_NONE && q.waiting,
+              "key quiet: waited longer than an ask's %d ms (a GOP)", RECDET_KEY_WAIT_MS);
+        CHECK(recdet_key_look(&q, DUE, now + 500) == RECDET_KEY_ASK && !q.quiet && q.asked == 1,
+              "key quiet: a vehicle that moves comes due: asked for at once");
+        CHECK(recdet_key_came(&q, now + 700) == 1 && recdet_key_take(&q, now + 700) == 1, "key quiet: read");
+        memset(&q, 0, sizeof q);
+        CHECK(recdet_key_look(&q, QUIET, 1000) == RECDET_KEY_WAIT &&
+                  recdet_key_tick(&q, 1000 + RECDET_KEY_QUIET_WAIT_MS) == RECDET_KEY_GIVEN_UP && q.missed == 1,
+              "key quiet: a camera whose GOP is longer than %d s: given up", RECDET_KEY_QUIET_WAIT_MS / 1000);
+        CHECK(recdet_key_look(&q, SOON, 1000 + RECDET_KEY_QUIET_WAIT_MS) == RECDET_KEY_ASK,
+              "key quiet: a new car asks at once");
+    }
 }
 
 static void test_recdet_sync(void)
