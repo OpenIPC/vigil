@@ -345,10 +345,10 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
     return fake_embed(ch, out, why, cap);
 }
 
-int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+int hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap)
 {
-    if (!jpeg || len < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8) {
-        snprintf(why, cap, "not a JPEG");
+    if (!xrgb || w < 1 || h < 1) {
+        snprintf(why, cap, "no picture");
         return -1;
     }
     return fake_embed(0, out, why, cap);

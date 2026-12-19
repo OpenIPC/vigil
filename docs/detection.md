@@ -258,8 +258,12 @@ model's tensor table. Its arena comes out of detection's room only where
 it fits beside the channels looked at; otherwise Recorder events says how
 much more it needs (and, on an NVR, which Mode has it). The generic
 platform's fake engine (`VIGIL_FAKE_DETECT=...embed`) makes up a likeness
-per channel for the tests. A picture given to search (`hal_det_face_embed_jpeg`)
-is not decoded on the board yet.
+per channel for the tests. A picture given to search (`POST /api/v1/ai/faces/search` with a
+JPEG) is decoded by the CPU (at most 1280 pixels a side) and handed over
+as pixels (`hal_det_face_embed_pic`); on Novatek NA51103 the CPU scales it
+into YuNet's 160x160 input (letterboxed), the largest face found is found
+again on a square three times its size for its landmarks, aligned on them
+from the picture itself and run through SFace, as a look's face is.
 
 **Tests:** `test_core`'s `test_face_emb` (the int8 cosine against the
 float's, a record and its CRC, the alignment's fit, kept and searched
@@ -497,6 +501,19 @@ given plates by itself.
   picture. A camera that does not answer gives its next keyframe of the GOP;
   a wait is given up after 4 s and started again by the next look that
   still has a vehicle due.
+- **A parked car's re-check asks nothing:** a vehicle read before and
+  re-checked while it stands still (the re-checks back off from 10 s to 5
+  min) is due again, but its reads take the camera's own next keyframe
+  (waited for up to 10 s, a GOP) instead of asking for one each: those
+  asks were IDRs every client of the camera paid for, up to 20 in two
+  minutes for a few parked cars. The keyframe decoder is not kept open
+  for such a wait. A new vehicle, or the parked one moving, asks at once,
+  a quiet wait going on included.
+- **The keyframe decoder** is kept 30 s after a read (it was 3 s, and was
+  opened again for nearly every read of a car that stood a while: 11
+  times in one run on an NT98321); its memory is set aside for it either
+  way, so only its decoder channel is held longer. It is opened again for
+  another camera's size or codec; each opening is logged with why.
 - **Asked for ahead:** a vehicle's track is confirmed on its second look,
   and only then is it due. So the look that first sees a vehicle (a sure
   box, wide enough to read, no track yet) already asks for the keyframe,

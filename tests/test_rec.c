@@ -2992,6 +2992,15 @@ void hal_cap_status(int in, hal_cap_status_t *st) { (void)in; *st = (hal_cap_sta
 
 /* ---- the AI page's search and statistics (ai_events.h) ------------------------------- */
 
+static int prog_n, prog_total, prog_stop;
+static int prog_cb(void *u, int done, int total)
+{
+    (void)u;
+    prog_n = done;
+    prog_total = total;
+    return prog_stop;
+}
+
 static void test_ai_events(void)
 {
     char dir[600], snaps[700], snaps2[700];
@@ -3017,9 +3026,11 @@ static void test_ai_events(void)
     rec_pool_event(&p, 1, REC_EV_VEHICLE, 0, T0 + 3601000000ull);
     rec_pool_event(&p, 0, REC_EV_HUMAN, 1, T0 + 3 * 3600000000ull);
     rec_pool_event(&p, 0, REC_EV_HUMAN, 0, T0 + 3 * 3600000000ull + 2000000);
+    rec_pool_event(&p, 2, REC_EV_DISK, 1, T0 + 4 * 3600000000ull);
+    /* the log in time order, as a running recorder writes it: ranges are
+     * found in it by a binary search (a day at a time for the counts) */
     rec_pool_event(&p, 1, REC_EV_VEHICLE, 1, T0 + 25 * 3600000000ull);
     rec_pool_event(&p, 1, REC_EV_VEHICLE, 0, T0 + 25 * 3600000000ull + 1000000);
-    rec_pool_event(&p, 2, REC_EV_DISK, 1, T0 + 4 * 3600000000ull);
     rec_pool_tick(&p, t0 + 30 * 3600, T0 + 30 * 3600000000ull);
 
     /* The alarm log: the same CAM1 motion (not twice), and CAM4's line
@@ -3103,6 +3114,34 @@ static void test_ai_events(void)
           "vehicles over the days");
     CHECK(ai_stats_init(&st, t0, t0 + 6 * 3600, 3600) == 0 && st.n_buckets >= 6 && ai_stats_collect(&src, &q, &st) == 0 &&
               st.events == 3, "hours: three events in the first six hours (%u)", st.events);
+    /* the days that ended are kept: counted again from what was kept, alike */
+    ai_stats_forget();
+    ai_stats_t st1, st2;
+    ai_stats_init(&st1, t0, t0 + 2 * 86400, 86400);
+    ai_stats_init(&st2, t0, t0 + 2 * 86400, 86400);
+    int kept0 = ai_stats_kept();
+    CHECK(ai_stats_collect(&src, &q, &st1) == 0 && ai_stats_kept() > kept0, "days kept after a count (%d)", ai_stats_kept());
+    CHECK(ai_stats_collect(&src, &q, &st2) == 0 && !memcmp(&st1, &st2, sizeof st1) && st2.total[REC_EV_VEHICLE] == 2,
+          "counted again from the days kept: the same counts");
+    ai_query_t q3 = q;
+    q3.cams = 1u << 1;
+    ai_stats_init(&st2, t0, t0 + 2 * 86400, 86400);
+    CHECK(ai_stats_collect(&src, &q3, &st2) == 0 && st2.total[REC_EV_VEHICLE] == 2 && st2.events == 2,
+          "a kept day asked for one camera (%u)", st2.events);
+    ai_stats_init(&st2, t0, t0 + 6 * 3600, 3600);
+    CHECK(ai_stats_collect(&src, &q, &st2) == 0 && st2.events == 3, "a kept day's first six hours: three (%u)", st2.events);
+    /* progress a day at a time, and stopped when asked */
+    ai_prog_t pr = { prog_cb, NULL };
+    prog_n = prog_total = prog_stop = 0;
+    ai_stats_init(&st2, t0, t0 + 2 * 86400, 86400);
+    CHECK(ai_stats_collect_p(&src, &q, &st2, &pr) == 0 && prog_n == st2.n_buckets && prog_total == st2.n_buckets,
+          "progress after each day (%d of %d, %d days)", prog_n, prog_total, st2.n_buckets);
+    prog_n = 0;
+    prog_stop = 1;
+    ai_stats_init(&st2, t0, t0 + 2 * 86400, 86400);
+    CHECK(ai_stats_collect_p(&src, &q, &st2, &pr) == -2 && prog_n == 1, "stopped after the first day (%d)", prog_n);
+    ai_stats_forget();
+    CHECK(ai_stats_kept() == 0, "forgotten");
     CHECK(ai_stats_init(&st, t0, t0 + 400 * 3600, 3600) == 0 && st.n_buckets == AI_BUCKETS_MAX, "the range cut");
     CHECK(ai_stats_init(&st, t0, t0, 3600) < 0 && ai_stats_init(&st, t0, t0 + 10, 60) < 0, "bad ranges refused");
 

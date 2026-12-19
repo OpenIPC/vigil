@@ -1644,8 +1644,19 @@ or pictures came in it, so a camera that sends a box a frame and majestic
 polled once a second count alike, and a cell's number reads as "seconds
 something was there".
 
+A person or vehicle that stays put counts only its **first 10 seconds**
+there (`act_track_count`): a box overlapping by half or more (IoU 0.5)
+where a box of that kind came to rest, seen again within 10 s, is the
+same thing standing still. A parked car would otherwise count every
+second it stands and outshine everything else on the heatmap; what
+moves keeps counting, because each move puts its box somewhere new. A
+thing unseen for 10 s is gone (the recorder looks at least every 3 s), so
+one parked there later counts its first 10 s again. 16 resting places
+per camera and kind are remembered (the least recently seen makes room),
+0.8 KiB a camera. Motion is not affected: a still picture moves no block.
+
 In RAM, with a recording disk, per camera with activity: the counts since the last write (u16
-each) and the second being gathered (a bit a cell): 3.7 KiB a camera, 130
+each), the second being gathered (a bit a cell) and the resting places: 4.5 KiB a camera, 160
 KiB for 36; nothing for a camera without boxes. A thread
 (`src/core/activity.c`) adds each second's cells to the counts, and as
 the hour turns (and when vigild stops) appends them as records to a file

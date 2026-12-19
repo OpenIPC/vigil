@@ -312,6 +312,11 @@ typedef struct {
     /* Its box moved since it finished, if only for a frame: another car may
      * have taken its place, so the next re-check is not put off. */
     bool stirred;
+    /* Reopened by a re-check while it stood still (a parked car tried
+     * before), and not moved since: its reads need no picture asked of the
+     * camera, its own next keyframe does (lpr_vote_quiet()). Where it stood. */
+    bool quiet;
+    LprRect quiet_box;
     char done_text[LPR_TEXT_MAX];
     uint8_t ev;  /* its evidence in LprVote's pool, plus one; 0 none */
     uint8_t how; /* enum LprHow: what confirmed it */
@@ -520,6 +525,10 @@ bool lpr_vote_wants(const LprVote *v, uint32_t key);
 #define LPR_RECHECK_MS     10000
 #define LPR_RECHECK_MAX_MS 300000
 void lpr_vote_recheck(LprVote *v, uint32_t key, LprRect box, uint64_t now_ms);
+/* Whether vehicle `key`, at `box` now, is a parked car's re-check: reopened
+ * while it stood still and not moved since (a move ends it for good, until
+ * a later re-check of it standing still). */
+bool lpr_vote_quiet(LprVote *v, uint32_t key, LprRect box);
 /* The vehicle is still in view: its vote is kept, confirmed or not. */
 void lpr_vote_seen(LprVote *v, uint32_t key, uint64_t now_ms);
 /* Forgets vehicles neither read nor seen for `idle_ms`. A full table gives
@@ -554,6 +563,10 @@ typedef struct {
     int min_w;     /* vehicles narrower than this are not aimed at */
     bool fallback; /* aim at motion no vehicle accounts for */
     int quiet_frames, moving_frames;
+    /* The last lpr_schedule_due() that was true had only parked cars'
+     * re-checks due (lpr_vote_quiet()): a read that can wait for the
+     * camera's own keyframe. */
+    bool due_quiet;
     uint64_t last_fallback_ms;
     uint32_t fallback_key;
     /* Plates published lately, so a vehicle met again -- its track lost

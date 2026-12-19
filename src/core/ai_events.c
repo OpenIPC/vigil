@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ai_events.c — the cameras' detections found again (ai_events.h). */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ai_events.h"
 #include "channel.h"
@@ -424,33 +426,316 @@ int ai_stats_init(ai_stats_t *st, time_t from, time_t to, int bucket_s)
     return 0;
 }
 
-void ai_stats_add(ai_stats_t *st, const ai_event_t *e)
+static void stats_add_n(ai_stats_t *st, time_t t, int cam, int type, unsigned n)
 {
-    if (e->type < 1 || e->type >= REC_EV_TYPES || e->cam < 1 || e->cam > AI_CAMS) return;
+    if (type < 1 || type >= REC_EV_TYPES || cam < 1 || cam > AI_CAMS) return;
     int lo = 0, hi = st->n_buckets;
-    if (!hi || e->time < st->start[0] || e->time >= st->start[hi]) return;
+    if (!hi || t < st->start[0] || t >= st->start[hi]) return;
     while (hi - lo > 1) {
         int mid = (lo + hi) / 2;
-        if (st->start[mid] <= e->time) lo = mid;
+        if (st->start[mid] <= t) lo = mid;
         else hi = mid;
     }
     struct tm tm;
-    if (localtime_r(&e->time, &tm)) ++st->by_hod[tm.tm_hour][e->type];
-    ++st->by_bucket[lo][e->type];
-    ++st->by_cam[e->cam][e->type];
-    ++st->total[e->type];
-    ++st->events;
+    if (localtime_r(&t, &tm)) st->by_hod[tm.tm_hour][type] += n;
+    st->by_bucket[lo][type] += n;
+    st->by_cam[cam][type] += n;
+    st->total[type] += n;
+    st->events += n;
 }
 
-int ai_stats_collect(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st)
+void ai_stats_add(ai_stats_t *st, const ai_event_t *e) { stats_add_n(st, e->time, e->cam, e->type, 1); }
+
+/* ---- counting: the events' time, camera and kind alone ------------------------------------- */
+
+/* What a count needs of an event: no picture, plate or boxes (gather's
+ * ai_event_t is ~300 bytes; a busy week was 100 000 of them). */
+typedef struct {
+    uint32_t t;
+    uint8_t  cam, type;
+} cnt_ev_t;
+
+typedef struct {
+    cnt_ev_t *ev;
+    int       n, cap, store_n;
+    const ai_query_t *q;
+} cnt_acc_t;
+
+static int cnt_push(cnt_acc_t *a, uint32_t t, int cam, int type)
+{
+    if (a->n == a->cap) {
+        int nc = a->cap ? a->cap * 2 : 1024;
+        cnt_ev_t *p = realloc(a->ev, (size_t)nc * sizeof *p);
+        if (!p) return -1;
+        a->ev = p;
+        a->cap = nc;
+    }
+    a->ev[a->n++] = (cnt_ev_t){ t, (uint8_t)cam, (uint8_t)type };
+    return 0;
+}
+
+static int cnt_by_time(const void *x, const void *y)
+{
+    const cnt_ev_t *a = x, *b = y;
+    return a->t != b->t ? (a->t < b->t ? -1 : 1) : a->cam != b->cam ? a->cam - b->cam : a->type - b->type;
+}
+
+/* As in_store: the store's sorted events within 2 s. */
+static int cnt_in_store(const cnt_acc_t *a, int cam, int type, time_t t)
+{
+    int lo = 0, hi = a->store_n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if ((time_t)a->ev[mid].t < t - 2) lo = mid + 1;
+        else hi = mid;
+    }
+    for (int i = lo; i < a->store_n && (time_t)a->ev[i].t <= t + 2; ++i)
+        if (a->ev[i].cam == cam && a->ev[i].type == type) return 1;
+    return 0;
+}
+
+static int cnt_log_rec(void *user, const logrec_t *r)
+{
+    cnt_acc_t *a = user;
+    if (r->active == 0) return 0;
+    int type = rec_event_type(r->type);
+    if (!wanted(a->q, r->ch, type, r->time) || cnt_in_store(a, r->ch, type, r->time)) return 0;
+    return cnt_push(a, (uint32_t)r->time, r->ch, type) < 0 ? -1 : 0;
+}
+
+/* gather's events, as counts need them: the store's, then the alarm
+ * log's it does not have. 0, or 1 when a read failed or was cut (what
+ * was had is in `a`, not to be kept as the day's). */
+static int count_events(const ai_sources_t *src, const ai_query_t *q, cnt_acc_t *a)
+{
+    memset(a, 0, sizeof *a);
+    a->q = q;
+    if (q->to <= q->from) return 0;
+    int whole = 1;                      /* nothing failed or cut: fit to keep */
+    if (src->pool) {
+        rec_event_t *ev = NULL;
+        int n = rec_q_events(src->pool, 0, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, 0, AI_EV_MAX,
+                             &ev);
+        if (n < 0 || n >= AI_EV_MAX) whole = 0;
+        for (int i = 0; i < n; ++i) {
+            time_t t = (time_t)(ev[i].time_us / 1000000);
+            if (wanted(q, ev[i].cam, ev[i].type, t) && cnt_push(a, (uint32_t)t, ev[i].cam, ev[i].type) < 0) {
+                whole = 0;
+                break;
+            }
+        }
+        free(ev);
+        if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, cnt_by_time);
+        a->store_n = a->n;
+    }
+    if (src->alarms) {
+        logfilter_t f;
+        memset(&f, 0, sizeof f);
+        f.from = q->from;
+        f.to = q->to - 1;
+        f.ch = -1;
+        if (logbook_each(src->alarms, &f, cnt_log_rec, a) != 0) whole = 0;
+    }
+    return whole ? 0 : 1;
+}
+
+/* ---- the days kept ------------------------------------------------------------------------ */
+
+typedef struct {
+    uint8_t  hour, cam, type, pad;      /* hour: from the day's local midnight, 0..24 */
+    uint32_t n;
+} day_cnt_t;
+
+static struct {
+    pthread_mutex_t mu;
+    const void     *pool, *alarms;      /* what they were counted from */
+    uint64_t        pool_id;
+    struct {
+        time_t     day;                 /* its local midnight; 0 a free slot */
+        int        n;
+        day_cnt_t *c;
+        unsigned   used;
+    } d[AI_DAYS_KEPT];
+    unsigned tick;
+} g_days = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static void days_drop(void)
+{
+    for (int i = 0; i < AI_DAYS_KEPT; ++i) {
+        free(g_days.d[i].c);
+        g_days.d[i].c = NULL;
+        g_days.d[i].day = 0;
+        g_days.d[i].n = 0;
+    }
+}
+
+void ai_stats_forget(void)
+{
+    pthread_mutex_lock(&g_days.mu);
+    days_drop();
+    pthread_mutex_unlock(&g_days.mu);
+}
+
+int ai_stats_kept(void)
+{
+    int n = 0;
+    pthread_mutex_lock(&g_days.mu);
+    for (int i = 0; i < AI_DAYS_KEPT; ++i) n += g_days.d[i].day != 0;
+    pthread_mutex_unlock(&g_days.mu);
+    return n;
+}
+
+static int day_cmp(const void *x, const void *y)
+{
+    const day_cnt_t *a = x, *b = y;
+    return a->hour != b->hour ? a->hour - b->hour : a->cam != b->cam ? a->cam - b->cam : a->type - b->type;
+}
+
+/* A day's counts by hour, camera and kind, from [day, next). 0 with them
+ * (*out malloc'ed, *n), or -1. */
+static int day_count(const ai_sources_t *src, time_t day, time_t next, day_cnt_t **out, int *n)
+{
+    ai_query_t all = { day, next, 0, 0, 1, 0, { 0 } };
+    cnt_acc_t a;
+    *out = NULL;
+    *n = 0;
+    int part = count_events(src, &all, &a);
+    for (int i = 0; i < a.n; ++i) a.ev[i].t = (uint32_t)((a.ev[i].t - day) / 3600);    /* the hour, for sorting */
+    if (a.n > 1) qsort(a.ev, (size_t)a.n, sizeof *a.ev, cnt_by_time);
+    int k = 0;
+    day_cnt_t *c = a.n ? malloc((size_t)a.n * sizeof *c) : NULL;
+    if (a.n && !c) {
+        free(a.ev);
+        return -1;
+    }
+    for (int i = 0; i < a.n; ++i) {
+        if (k && c[k - 1].hour == a.ev[i].t && c[k - 1].cam == a.ev[i].cam && c[k - 1].type == a.ev[i].type) {
+            ++c[k - 1].n;
+            continue;
+        }
+        c[k++] = (day_cnt_t){ (uint8_t)a.ev[i].t, a.ev[i].cam, a.ev[i].type, 0, 1 };
+    }
+    free(a.ev);
+    if (k && k < a.n) {
+        day_cnt_t *r = realloc(c, (size_t)k * sizeof *c);
+        if (r) c = r;
+    }
+    qsort(c, (size_t)k, sizeof *c, day_cmp);
+    *out = c;
+    *n = k;
+    return part;
+}
+
+/* A settled day's counts into st, kept or counted now. Unlocked: a
+ * count may take seconds, and the API and the screen ask at once. */
+static int day_settled(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st, time_t day, time_t next)
+{
+    uint64_t pid = src->pool ? src->pool->pool_id : 0;
+    day_cnt_t *c = NULL;
+    int n = -1;
+    pthread_mutex_lock(&g_days.mu);
+    if (g_days.pool != src->pool || g_days.alarms != src->alarms || g_days.pool_id != pid) {
+        days_drop();
+        g_days.pool = src->pool;
+        g_days.alarms = src->alarms;
+        g_days.pool_id = pid;
+    }
+    for (int i = 0; i < AI_DAYS_KEPT; ++i)
+        if (g_days.d[i].day == day) {
+            g_days.d[i].used = ++g_days.tick;
+            n = g_days.d[i].n;
+            c = n ? malloc((size_t)n * sizeof *c) : NULL;
+            if (n && !c) n = -1;
+            else if (n) memcpy(c, g_days.d[i].c, (size_t)n * sizeof *c);
+            break;
+        }
+    pthread_mutex_unlock(&g_days.mu);
+    if (n < 0) {
+        int part = day_count(src, day, next, &c, &n);
+        if (part < 0) return -1;
+        /* a read that failed or was cut: counted now, not kept as the day's */
+        day_cnt_t *keep = n && !part ? malloc((size_t)n * sizeof *keep) : NULL;
+        if (!part && (!n || keep)) {
+            if (n) memcpy(keep, c, (size_t)n * sizeof *keep);
+            pthread_mutex_lock(&g_days.mu);
+            int slot = -1, lru = 0;
+            for (int i = 0; i < AI_DAYS_KEPT && slot < 0; ++i) {
+                if (g_days.d[i].day == day || !g_days.d[i].day) slot = i;
+                else if (g_days.d[i].used < g_days.d[lru].used) lru = i;
+            }
+            if (slot < 0) slot = lru;
+            /* the store may have changed while it was counted: kept only for the same one */
+            if (g_days.pool == src->pool && g_days.alarms == src->alarms && g_days.pool_id == pid) {
+                free(g_days.d[slot].c);
+                g_days.d[slot].day = day;
+                g_days.d[slot].c = keep;
+                g_days.d[slot].n = n;
+                g_days.d[slot].used = ++g_days.tick;
+                keep = NULL;
+            }
+            pthread_mutex_unlock(&g_days.mu);
+            free(keep);
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        time_t t = day + (time_t)c[i].hour * 3600;
+        if (wanted(q, c[i].cam, c[i].type, t)) stats_add_n(st, t, c[i].cam, c[i].type, c[i].n);
+    }
+    free(c);
+    return 0;
+}
+
+static time_t local_midnight(time_t t, int add_days)
+{
+    struct tm tm;
+    localtime_r(&t, &tm);
+    tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+    tm.tm_mday += add_days;
+    tm.tm_isdst = -1;
+    return mktime(&tm);
+}
+
+int ai_stats_collect_p(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st, const ai_prog_t *prog)
 {
     ai_query_t q2 = *q;
     q2.from = st->start[0];
     q2.to = st->start[st->n_buckets];
     q2.oldest_first = 1;
-    acc_t a;
-    if (gather(src, &q2, &a) < 0) return -1;
-    for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
-    free(a.ev);
+    if (q2.to <= q2.from) return 0;
+    if (q2.has_area) {
+        /* an area asks where: the boxes' log, as a search reads it (no day kept) */
+        acc_t a;
+        if (gather(src, &q2, &a) < 0) return -1;
+        for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
+        free(a.ev);
+        if (prog && prog->fn) prog->fn(prog->user, 1, 1);
+        return 0;
+    }
+    time_t now = time(NULL);
+    int total = 0;
+    for (time_t d = local_midnight(q2.from, 0); d < q2.to; d = local_midnight(d, 1)) ++total;
+    int done = 0;
+    for (time_t d = local_midnight(q2.from, 0); d < q2.to; d = local_midnight(d, 1)) {
+        time_t next = local_midnight(d, 1);
+        if (next <= d) break;           /* a broken clock or zone */
+        if (next + AI_DAY_SETTLED_S <= now) {
+            if (day_settled(src, &q2, st, d, next) < 0) return -1;
+        } else {
+            ai_query_t qd = q2;
+            qd.from = d > q2.from ? d : q2.from;
+            qd.to = next < q2.to ? next : q2.to;
+            cnt_acc_t a;
+            if (count_events(src, &qd, &a) < 0) return -1;
+            for (int i = 0; i < a.n; ++i) stats_add_n(st, (time_t)a.ev[i].t, a.ev[i].cam, a.ev[i].type, 1);
+            free(a.ev);
+        }
+        ++done;
+        if (prog && prog->fn && prog->fn(prog->user, done, total)) return -2;
+    }
     return 0;
+}
+
+int ai_stats_collect(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *st)
+{
+    return ai_stats_collect_p(src, q, st, NULL);
 }

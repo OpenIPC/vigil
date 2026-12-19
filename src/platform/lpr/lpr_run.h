@@ -118,7 +118,9 @@ bool lpr_chan_aim(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms, Lp
  * so a parked car keeps its id, its plate and its re-check back-off from
  * one cycle to the next instead of being a new car, due a read, each time */
 #define LPR_TRACK_LOST_MS 5000
-enum { LPR_TRACK_NONE = 0, LPR_TRACK_SOON = 1, LPR_TRACK_DUE = 2 };
+/* LPR_TRACK_DUE_QUIET: due, but only parked cars' re-checks (lpr_vote_quiet):
+ * the camera's own next keyframe will do, none is asked for. */
+enum { LPR_TRACK_NONE = 0, LPR_TRACK_SOON = 1, LPR_TRACK_DUE = 2, LPR_TRACK_DUE_QUIET = 3 };
 int lpr_chan_track(LprChan *c, const DetectBox *boxes, int n, uint64_t now_ms);
 /* How many vehicles the last look (lpr_chan_track or lpr_chan_aim) saw
  * for the first time: sure, wide enough to read, due from the look that

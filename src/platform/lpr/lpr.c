@@ -864,6 +864,10 @@ void lpr_vote_recheck(LprVote *v, uint32_t key, LprRect box, uint64_t now_ms) {
         return;
     s->recheck_ms = still ? (wait * 2 < LPR_RECHECK_MAX_MS ? wait * 2 : LPR_RECHECK_MAX_MS) : LPR_RECHECK_MS;
     s->stirred = false;
+    /* a parked car tried before: its reads wait for the camera's own
+     * keyframes instead of asking for one each (lpr_vote_quiet) */
+    s->quiet = still;
+    s->quiet_box = box;
     /* Read again from scratch, as a car that took another's track id is a
      * new vehicle: its looks, its best read, whether it was reported. The
      * texts told of and counted stay, so a parked car is not told of nor
@@ -891,6 +895,15 @@ void lpr_vote_recheck(LprVote *v, uint32_t key, LprRect box, uint64_t now_ms) {
     s->how_glyphs = 0;
     memset(s->region_sum, 0, sizeof s->region_sum);
     s->region_n = 0;
+}
+
+bool lpr_vote_quiet(LprVote *v, uint32_t key, LprRect box) {
+    LprVoteSlot *s = key ? find(v, key) : NULL;
+    if (!s || !s->quiet)
+        return false;
+    if (!area_of(box) || moved(s->quiet_box, box))
+        s->quiet = false;
+    return s->quiet;
 }
 
 void lpr_vote_seen(LprVote *v, uint32_t key, uint64_t now_ms) {
@@ -1790,7 +1803,7 @@ static bool schedule(LprSched *s, const AnalyticsEvent *objects,
     lpr_vote_expire(&s->vote, now_ms, VOTE_IDLE_MS);
     const AnalyticsRect *best = NULL;
     int best_reads = 0;
-    bool vehicle_here = false;
+    bool vehicle_here = false, all_quiet = true;
     LprRect best_ahead = {0};
     for (int i = 0; objects && objects->active && i < objects->count; i++) {
         const AnalyticsRect *r = &objects->rect[i];
@@ -1804,6 +1817,7 @@ static bool schedule(LprSched *s, const AnalyticsEvent *objects,
                 !lpr_vote_due(&s->vote, r->id, (LprRect){r->x, r->y, r->w, r->h}, now_ms) ||
                 !in_motion(r, motion))
             continue;
+        all_quiet &= lpr_vote_quiet(&s->vote, r->id, (LprRect){r->x, r->y, r->w, r->h});
         /* The least read first, so two cars share the port; of those, the
          * larger, whose plate reads best. */
         const int reads = reads_of(&s->vote, r->id);
@@ -1814,6 +1828,7 @@ static bool schedule(LprSched *s, const AnalyticsEvent *objects,
             best_ahead = a;
         }
     }
+    s->due_quiet = best && all_quiet;
     if (best && !aim)
         return true;
     if (best) {
