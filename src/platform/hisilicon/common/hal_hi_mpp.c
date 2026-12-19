@@ -1192,7 +1192,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
     a.stVdecVideoAttr.bTemporalMvpEnable = codec == VG_CODEC_H265;
     HI_U32 blk;
     VB_PIC_BLK_SIZE(si->width, si->height, pt, blk);
-    unsigned n_blk = si->refs + 1 < 2 ? 2 : si->refs + 1;
+    unsigned n_blk = si->refs + PIC_BLKS_EXTRA;     /* as a tile's: the decoder waits for no block */
     pthread_mutex_lock(&g_still_lock);
     HI_S32 rc;
     int made = 0, got = 0, out = -1;

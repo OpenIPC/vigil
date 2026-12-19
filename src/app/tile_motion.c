@@ -33,18 +33,34 @@ static int             g_up;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
 static int             g_stop;
-static mgate_t        *g_gate[CHANNEL_MAX];     /* a decoded channel's, made when first measured */
+static struct {
+    mgate_t *g;                                 /* made when first measured */
+    unsigned w, h;                              /* the picture it learnt */
+} g_gate[CHANNEL_MAX];
+
+static void forget(int ch)
+{
+    free(g_gate[ch].g);
+    g_gate[ch].g = NULL;
+}
 
 static void measure(int ch)
 {
     hal_pic_t pic;
     if (hal_display_still(ch, &pic, PIC_MS) < 0) return;
-    if (!g_gate[ch] && (g_gate[ch] = malloc(sizeof *g_gate[ch]))) mgate_init(g_gate[ch], NULL);
-    if (g_gate[ch]) {
-        mgate_picture(g_gate[ch], pic.y, (int)pic.w, (int)pic.h, (int)pic.ys, STEP);
+    /* another size: another layout or a zoom, another view of the scene,
+     * learnt afresh rather than seen as motion */
+    if (g_gate[ch].g && (g_gate[ch].w != pic.w || g_gate[ch].h != pic.h)) forget(ch);
+    if (!g_gate[ch].g && (g_gate[ch].g = malloc(sizeof *g_gate[ch].g))) {
+        mgate_init(g_gate[ch].g, NULL);
+        g_gate[ch].w = pic.w;
+        g_gate[ch].h = pic.h;
+    }
+    if (g_gate[ch].g) {
+        mgate_picture(g_gate[ch].g, pic.y, (int)pic.w, (int)pic.h, (int)pic.ys, STEP);
         uint32_t map[32];
         int rows = 0, cols = 0;
-        if (mgate_map(g_gate[ch], 4, 4, MGATE_MAP_DELTA, map, 32, &rows, &cols) == 0)
+        if (mgate_map(g_gate[ch].g, 4, 4, MGATE_MAP_DELTA, map, 32, &rows, &cols) == 0)
             det_motion_map(ch, map, rows, cols, time(NULL));
     }
     free(pic.y);
@@ -57,6 +73,9 @@ static void *run(void *arg)
     for (;;) {
         struct timespec t0;
         clock_gettime(CLOCK_MONOTONIC, &t0);
+        /* an engine that came (detection usable after all) measures it */
+        hal_det_caps_t dc;
+        hal_det_caps(&dc);
         for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
             pthread_mutex_lock(&g_lock);
             int stop = g_stop;
@@ -64,13 +83,8 @@ static void *run(void *arg)
             if (stop) goto out;
             channel_status_t st;
             channels_status(ch, &st);
-            if (st.decoding) {
-                measure(ch);
-            } else if (g_gate[ch]) {
-                /* a picture to come may be another camera's: learnt afresh */
-                free(g_gate[ch]);
-                g_gate[ch] = NULL;
-            }
+            if (st.decoding && !dc.kinds) measure(ch);
+            else if (g_gate[ch].g) forget(ch);  /* a picture to come may be another camera's */
         }
         struct timespec until = t0;
         until.tv_sec += ROUND_MS / 1000;
@@ -83,18 +97,15 @@ static void *run(void *arg)
         if (stop) break;
     }
 out:
-    for (int ch = 0; ch < CHANNEL_MAX; ++ch) {
-        free(g_gate[ch]);
-        g_gate[ch] = NULL;
-    }
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch) forget(ch);
     return NULL;
 }
 
 int tile_motion_start(void)
 {
-    hal_det_caps_t dc;
-    hal_det_caps(&dc);
-    if (dc.kinds) return 0;                 /* the engine's looks measure it (recdet.c) */
+    /* a platform with an engine's code (Novatek) runs it too: its looks
+     * measure motion while the engine is usable, the tiles otherwise
+     * (each round asks) */
     if (!hal_caps()->video_grab || !hal_caps()->decoder) return 0;
     g_stop = 0;
     pthread_condattr_t ca;
@@ -107,7 +118,7 @@ int tile_motion_start(void)
         return -1;
     }
     g_up = 1;
-    vg_log("heatmap: no detection engine here: the motion measured on the tiles' pictures on the CPU");
+    vg_log("heatmap: where no detection engine measures it, the motion is measured on the tiles' pictures on the CPU");
     return 0;
 }
 
