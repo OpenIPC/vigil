@@ -318,8 +318,9 @@ static int h_heatmap(struct mg_connection *conn)
     if (qtime(conn, "from", &from) < 0 || qtime(conn, "to", &to) < 0 || to <= from)
         return send_error(conn, 400, "from, to: Unix times, from before to", NULL);
     if (to - from > 400 * 86400) return send_error(conn, 400, "from, to: at most 400 days", NULL);
-    char k[16] = "all";
-    qvar(conn, "kind", k, sizeof k);
+    char k[16];
+    /* qvar() clears its buffer, so a missing or empty kind is the documented default here */
+    if (qvar(conn, "kind", k, sizeof k) < 0 || !k[0]) snprintf(k, sizeof k, "all");
     int kind = !strcmp(k, "motion") ? DET_GRID_MOTION : !strcmp(k, "people") ? DET_GRID_PEOPLE
              : !strcmp(k, "vehicles") ? DET_GRID_VEHICLES : !strcmp(k, "all") ? -1 : -2;
     if (kind == -2) return send_error(conn, 400, "kind: motion, people, vehicles or all", NULL);
