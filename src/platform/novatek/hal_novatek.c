@@ -839,6 +839,8 @@ static int pools_init(void)
     }
     fprintf(stderr, "novatek: HDAL memory %#lx + %#lx, decoder pools x%u, zero channel up to %ux%u\n",
             (unsigned long)base, (unsigned long)have, scale, g_zs_pool_w, g_zs_pool_h);
+    /* what a vigild before this one left taken (killed, crashed) */
+    nvt_mem_reclaim();
     /* The pools stay laid out after the process that laid them ends, and
      * the next one's layout is not applied (the open libhdal's
      * hd_chip_mem_init): a vigild started after another since boot has the

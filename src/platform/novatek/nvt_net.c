@@ -7,6 +7,7 @@
  * one go. No part of the vendor's AI user-space stack is involved. */
 #define _GNU_SOURCE
 #include "nvt_net.h"
+#include "nvt_hal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -53,7 +54,7 @@ void nvt_net_free(nvt_net_t *n)
 {
     if (!n) return;
     if (n->va_nc) hd_common_mem_munmap((void *)n->va_nc, n->size);
-    if (n->va) hd_common_mem_free(n->pa, n->va);
+    if (n->va) nvt_mem_free(n->pa, n->va);
     memset(n, 0, sizeof *n);
 }
 
@@ -130,14 +131,14 @@ int nvt_net_load(const char *path, uint32_t tail, const char *who, nvt_net_t *n)
     n->tail_off = (n->arena + 63u) & ~63u;
     n->size = (n->tail_off + tail + 4095u) & ~4095u;
     void *va = NULL;
-    if (hd_common_mem_alloc((char *)who, &n->pa, &va, n->size, DDR_ID0) != HD_OK || !va) {
+    if (nvt_mem_alloc(who, &n->pa, &va, n->size) < 0) {
         fprintf(stderr, "novatek: no %u bytes of HDAL memory for %s\n", n->size, path);
         goto out;
     }
     if ((uint64_t)n->pa + n->size > 0x100000000ull) {
         /* the relocations and the engines' list addresses are 32-bit */
         fprintf(stderr, "novatek: %s: its memory is above 4 GiB\n", path);
-        hd_common_mem_free(n->pa, va);
+        nvt_mem_free(n->pa, va);
         goto out;
     }
     n->va = va;

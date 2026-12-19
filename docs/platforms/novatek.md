@@ -468,6 +468,15 @@ The zero channel's write-back jobs borrow the same write-back; the driver
 puts the ring back after each, so the TV may stutter while a browser
 watches the zero channel.
 
+The ring's memory, like the detection model's, is a block of HDAL's user
+pool (`hd_common_mem_alloc`), which the kernel keeps until it is freed: a
+vigild that did not end cleanly (killed by the init script's stop, the
+OOM killer, a crash) left both taken until a reboot, and the next vigild
+had no room for either ("TV out: no 4579328 bytes of HDAL memory", the
+model not loaded; seen on an NT98321, the TV dark). vigild now writes its
+blocks down in `/var/run/vigild.hdal-blocks` and the next one frees what
+is still listed before it allocates (`nvt_mem.c`).
+
 TV out is off by default. On NA51103 (an NBD80N36RA-KL-V3, NT98332) the VGA
 DAC loses the picture while LCD310's second output scaler runs: with the
 TV copy on, VGA shows one flat level (the sync stays) and comes back as soon
