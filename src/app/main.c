@@ -99,6 +99,7 @@
 #include "secret.h"
 #include "sys.h"
 #include "sys_disk.h"
+#include "tile_motion.h"
 #include "snapshot.h"
 #include "telegram.h"
 #include "hooks.h"
@@ -1381,6 +1382,7 @@ int main(int argc, char **argv)
         recdet_apply(running);
         recdet_on_face(snapshot_face);  /* a face's frame and crop to the images share */
         if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");
+        tile_motion_start();            /* without an engine: the Heatmap's motion from the tiles */
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -1423,6 +1425,7 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        tile_motion_stop();
         recdet_stop();                  /* before the alarms: it reports into them */
         alarm_stop();
         telegram_stop();                /* after the alarms: nothing new is queued */
