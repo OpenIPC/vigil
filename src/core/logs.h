@@ -130,6 +130,7 @@ void oplog_config_saved(const char *section, const void *old, const void *nc);
 #define ALARM_RAID_DEGRADED "raid_degraded" /* an array's member failed or went missing (start), whole again (stop) */
 #define ALARM_RAID_FAILED "raid_failed"     /* an array lost more members than it can do without */
 #define ALARM_NAS_LOST    "nas_lost"        /* a share recorded onto not mounted or not answering (start), back (stop) */
+#define ALARM_REC_SLOW    "rec_slow"        /* a target's disk does not keep up, pictures dropped (start), keeps up (stop) */
 
 /* Every alarm type: the camera events' (ch_event_name), then vigild's
  * own above. Returns how many (at most `max`). */

@@ -113,6 +113,33 @@ static int writev_all(rec_pool_t *p, int fd, struct iovec *iov, int n, off_t off
     return 0;
 }
 
+/* Where a chunk is written over its last use's data, a write that
+ * covers part of a page the page cache does not hold makes the kernel
+ * read that page from the disk first, to merge it: one seek and a 4 KiB
+ * read per picture, each tail ending in a page of its own. On an
+ * NT98321 with a 5400 rpm disk (25 such reads a second, 38 ms each) the
+ * writer spent its time waiting for them, wrote 0.5 of 2.7 MB/s and the
+ * store dropped two thirds of the pictures. So a page of the chunk is
+ * written whole the first time in a use: what a write leaves of a page
+ * not written before (the tail after the cursor, the room for a moof
+ * skipped ahead of the samples) gets zeros first, in the same page
+ * cache, and the data then lands in a page that is there. `hw` is where
+ * the pages not yet written in this use begin. Beyond the cursor a
+ * chunk holds nothing valid: its last use's tail was "old data or
+ * zeros" already. */
+#define WPAGE 4096u
+static uint8_t g_zeros[1 << 20];        /* never written: the zero page */
+
+static int write_zeros(rec_pool_t *p, int fd, uint64_t from, uint64_t to)
+{
+    while (from < to) {
+        size_t n = to - from < sizeof g_zeros ? (size_t)(to - from) : sizeof g_zeros;
+        if (write_all(p, fd, g_zeros, n, (off_t)from) < 0) return -1;
+        from += n;
+    }
+    return 0;
+}
+
 /* An AU's sample at `off`: its data, or its block's units each after its
  * 4-byte length (rec_pool.h), straight from the block: a vectored write
  * of up to 32 units at a time, no copy. */
@@ -142,6 +169,34 @@ static int write_au(rec_pool_t *p, int fd, const rec_au_t *au, off_t off)
         }
     }
     return n ? writev_all(p, fd, iov, n, off) : 0;
+}
+
+/* What a write of `n` bytes at `off` leaves of the pages not yet
+ * written in this use gets zeros first; `pieces`: the write comes in
+ * several (an AU's units), so every such page does. */
+static int ws_prep(rec_pool_t *p, rec_wstream_t *w, int fd, uint64_t off, size_t n, int pieces)
+{
+    uint64_t end = off + n, hw = w->hw;
+    if (end <= hw || !n) return 0;
+    uint64_t up_off = (off + WPAGE - 1) & ~(uint64_t)(WPAGE - 1);
+    uint64_t up_end = (end + WPAGE - 1) & ~(uint64_t)(WPAGE - 1), tail = end & ~(uint64_t)(WPAGE - 1);
+    if (up_end > p->chunk_bytes) up_end = p->chunk_bytes;
+    if (pieces) {
+        if (write_zeros(p, fd, hw, up_end) < 0) return -1;
+    } else {
+        /* the pages before the write's first whole one, then its last if part of it */
+        uint64_t z1 = up_off < up_end ? up_off : up_end;
+        if (z1 > hw && write_zeros(p, fd, hw, z1) < 0) return -1;
+        if (end != tail && tail >= hw && tail >= up_off && write_zeros(p, fd, tail, up_end) < 0) return -1;
+    }
+    w->hw = (uint32_t)up_end;
+    return 0;
+}
+
+static int ws_write(rec_pool_t *p, rec_wstream_t *w, int fd, const void *b, size_t n, uint64_t off)
+{
+    if (ws_prep(p, w, fd, off, n, 0) < 0) return -1;
+    return write_all(p, fd, b, n, (off_t)off);
 }
 
 /* The boxes' log: many and optional, so its failures are its own and not
@@ -181,9 +236,14 @@ static int io_sync(rec_pool_t *p, int fd)
  * next keyframe. */
 static void drop_written(int fd, uint32_t upto)
 {
-    off_t len = upto ? (off_t)(upto & ~(uint32_t)4095) : 0;
-    if (upto && !len) return;
-    posix_fadvise(fd, 0, len, POSIX_FADV_DONTNEED);
+    /* While the chunk is open its header page stays too: the close
+     * rewrites part of it (vgch copy B). */
+    if (!upto) {
+        posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+        return;
+    }
+    off_t end = (off_t)(upto & ~(uint32_t)(WPAGE - 1));
+    if (end > (off_t)REC_VGCH_SIZE) posix_fadvise(fd, REC_VGCH_SIZE, end - REC_VGCH_SIZE, POSIX_FADV_DONTNEED);
 }
 
 static int read_all(int fd, void *buf, size_t n, off_t off)
@@ -1701,7 +1761,8 @@ static int chunk_open(rec_pool_t *p, rec_wstream_t *w, int cam, int stream, int6
     int fd = open(path, O_RDWR);
     if (fd < 0) goto fail;
     rec_vgch_build(b.p, p->pool_id, &r, NULL);
-    if (write_all(p, fd, b.p, b.len, 0) < 0) {
+    w->hw = 0;
+    if (ws_write(p, w, fd, b.p, b.len, 0) < 0) {
         close(fd);
         goto fail;
     }
@@ -1840,7 +1901,7 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
             }
             at += as[i].dur;
         }
-        if (write_all(p, w->fd, w->a_buf, alen, w->cursor) < 0) {
+        if (ws_write(p, w, w->fd, w->a_buf, alen, w->cursor) < 0) {
             na = 0;
         } else {
             w->cursor += alen;
@@ -1862,7 +1923,7 @@ static void frag_finish(rec_pool_t *p, rec_wstream_t *w, int64_t next_p)
     mp4_moof_build_av(mb, w->nfrag + 1, tfdt, ms, n, with_cts, atfdt, as, na);
     put_be32(mb + msz, 8 + data_len);
     memcpy(mb + msz + 4, "mdat", 4);
-    int bad = write_all(p, w->fd, ph, sizeof ph, w->frag_at) < 0 || write_all(p, w->fd, mb, msz + 8, moof_at) < 0;
+    int bad = ws_write(p, w, w->fd, ph, sizeof ph, w->frag_at) < 0 || ws_write(p, w, w->fd, mb, msz + 8, moof_at) < 0;
     free(s);
     free(ms);
     free(as);
@@ -1922,7 +1983,7 @@ static void chunk_close(rec_pool_t *p, rec_wstream_t *w)
         pthread_mutex_unlock(&p->mu);
         put_be32(ix + z, p->chunk_bytes - r.bytes - (uint32_t)z);
         memcpy(ix + z + 4, "free", 4);
-        bad = write_all(p, w->fd, ix, z + 8, r.bytes) < 0;
+        bad = ws_write(p, w, w->fd, ix, z + 8, r.bytes) < 0;
     }
     free(ix);
     r.state = RC_CLOSED;
@@ -2178,7 +2239,7 @@ void rec_pool_put(rec_pool_t *p, const rec_au_t *au)
         w->smp = n;
         w->cap_smp = cap;
     }
-    if (write_au(p, w->fd, au, w->cursor) < 0) {
+    if (ws_prep(p, w, w->fd, w->cursor, au->len, au->blk != NULL) < 0 || write_au(p, w->fd, au, w->cursor) < 0) {
         rec_note("CAM%d: writing chunk %u failed: %s", au->cam + 1, w->idx, strerror(errno));
         w->frag_open = 0;
         w->cursor = w->frag_at;
@@ -2239,7 +2300,7 @@ static int init_add_audio(rec_pool_t *p, rec_wstream_t *w, const vg_audio_info_t
         r.flags |= RCF_AUDIO;
         /* The init, then the header saying how long it is: a power cut
          * between the two loses this first fragment only. */
-        if (write_all(p, w->fd, b.p, b.len, REC_VGCH_SIZE) == 0 && vgch_write(p, w->fd, &r) == 0) {
+        if (ws_write(p, w, w->fd, b.p, b.len, REC_VGCH_SIZE) == 0 && vgch_write(p, w->fd, &r) == 0) {
             pthread_mutex_lock(&p->mu);
             w->rec = r;
             p->tab[w->idx] = r;
@@ -2833,12 +2894,11 @@ int rec_pool_prealloc_due(rec_pool_t *p)
  * so the recording's writes keep most of the disk. */
 static int zero_fill(int fd, off_t from, off_t to, volatile int *stop)
 {
-    static uint8_t z[1 << 20];
     while (from < to && !*stop) {
-        size_t n = (size_t)(to - from) < sizeof z ? (size_t)(to - from) : sizeof z;
+        size_t n = (size_t)(to - from) < sizeof g_zeros ? (size_t)(to - from) : sizeof g_zeros;
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
-        ssize_t w = pwrite(fd, z, n, from);
+        ssize_t w = pwrite(fd, g_zeros, n, from);
         if (w <= 0) return -1;
         from += w;
         clock_gettime(CLOCK_MONOTONIC, &b);

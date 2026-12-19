@@ -1567,6 +1567,84 @@ static void test_power_cut(int all)
     rm_rf(dir);
 }
 
+/* ---- chunks written over their last use ---------------------------------------- */
+
+/* A chunk reused is written over its last use's data, which the page
+ * cache no longer holds: a write covering part of a page not written in
+ * this use makes the kernel read that page first (one seek per picture
+ * on the NT98321's disk, two thirds of the pictures dropped). Modelled:
+ * a page is "there" once written whole, or after such a read; the pool
+ * goes round its ring twice with H.264, H.265, a sub-stream and sound
+ * off, and no write may need a read. */
+static struct {
+    uint32_t use[16];
+    uint8_t  there[16][1024];           /* 4 MiB chunks at most */
+    long     reads, writes;
+    rec_pool_t *p;
+} g_pg;
+
+static ssize_t pg_pwrite(int fd, const void *buf, size_t len, off_t off)
+{
+    char path[160];
+    fd_path(fd, path, sizeof path);
+    const char *base = strrchr(path, '/');
+    unsigned i;
+    if (strstr(path, "/pool/c") && len && sscanf(base + 1, "c%u.mp4", &i) == 1 && i < 16) {
+        /* a new use of the chunk: nothing of it cached */
+        if (g_pg.p->tab[i].use != g_pg.use[i]) {
+            g_pg.use[i] = g_pg.p->tab[i].use;
+            memset(g_pg.there[i], 0, sizeof g_pg.there[i]);
+        }
+        uint64_t a = (uint64_t)off, e = a + len;
+        for (uint64_t pg = a / 4096; pg * 4096 < e && pg < 1024; ++pg) {
+            int whole = pg * 4096 >= a && (pg + 1) * 4096 <= e;
+            if (!whole && !g_pg.there[i][pg]) {
+                g_pg.reads++;
+                if (getenv("PG_DEBUG"))
+                    fprintf(stderr, "  read first: %s at %lld, %zu bytes\n", base + 1, (long long)off, len);
+            }
+            g_pg.there[i][pg] = 1;
+        }
+        g_pg.writes++;
+    }
+    return pwrite(fd, buf, len, off);
+}
+
+static void test_pages_whole(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/pages", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 6);
+    CHECK(mount_full(&p, &cfg) == 0 && p.n == 6, "pages: a pool of 6");
+    memset(&g_pg, 0, sizeof g_pg);
+    g_pg.p = &p;
+    p.io.pwrite = pg_pwrite;
+    uint64_t t = T0;
+    for (int k = 0; k < 6; ++k) {
+        for (int i = 0; i < 25 * 40; ++i, t += FRAME) {
+            feed(&p, &g_h264, i, 0, t);
+            if (i % 2 == 0) feed(&p, &g_h265, i / 2, 1, t);
+            if (i % 4 == 0) feed_s(&p, &g_h265, k * 250 + i / 4, 0, 1, t);
+            if (i % 25 == 24) rec_pool_tick(&p, (time_t)(t / 1000000), t);
+        }
+    }
+    rec_pool_save(&p);
+    int max_use = 0;
+    for (uint32_t i = 0; i < p.n; ++i)
+        if ((int)p.tab[i].use > max_use) max_use = (int)p.tab[i].use;
+    CHECK(max_use >= 3, "pages: the ring went round (use %d)", max_use);
+    CHECK(g_pg.writes > 1000 && g_pg.reads == 0, "pages: %ld chunk writes, %ld of them needing a page read first",
+          g_pg.writes, g_pg.reads);
+    p.io.pwrite = NULL;
+    CHECK(verify_pool(&p, "pages") > 0, "pages: the fragments read back");
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
+}
+
 /* ---- keyframes only (REC_SEND_KEYS: /record/fragments?keys=1) -------------------------- */
 
 typedef struct {
@@ -3533,6 +3611,7 @@ int main(int argc, char **argv)
     test_prepost_run(1);
     test_segments_store();
     test_query_speed();
+    test_pages_whole();
     test_power_cut(all);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

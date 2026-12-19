@@ -1293,7 +1293,8 @@ static const schema_field_t alarm_rule_fields[] = {
               "alarm_input, other, animal) or the recorder's own: camera_offline, disk_full, disk_error, no_disk, "
               "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout, raid_degraded (a RAID "
               "array degraded, rebuilding or failed), nas_lost (a share recorded onto not mounted or not answering), "
-              "disk_warning (SMART's early signs on a disk); plate: a camera read a licence plate of "
+              "disk_warning (SMART's early signs on a disk), rec_slow (a recording disk does not keep up: "
+              "pictures dropped); plate: a camera read a licence plate of "
               "alarm_actions.plates; plate_read: a camera read any plate. The recorder's own detection: "
               "rec_human, rec_vehicle, rec_animal, rec_face, rec_plate." },
     { .key = "camera", INT8(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,

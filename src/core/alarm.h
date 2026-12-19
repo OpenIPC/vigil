@@ -88,6 +88,7 @@ typedef enum {
     ALARM_SRC_REC_FACE,                 /* a face on a person the recorder found (recdet.h) */
     ALARM_SRC_REC_LOITER,               /* a person or vehicle the recorder saw stay in an area (loiter.h) */
     ALARM_SRC_PLATE_READ,               /* any plate a camera read, listed or not (a moment) */
+    ALARM_SRC_REC_SLOW,                 /* a recording target's disk does not keep up: pictures dropped */
     ALARM_SRC_N
 } alarm_src_t;
 
