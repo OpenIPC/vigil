@@ -505,6 +505,11 @@ given plates by itself.
   minutes for a few parked cars. The keyframe decoder is not kept open
   for such a wait. A new vehicle, or the parked one moving, asks at once,
   a quiet wait going on included.
+- **The keyframe decoder** is kept 30 s after a read (it was 3 s, and was
+  opened again for nearly every read of a car that stood a while: 11
+  times in one run on an NT98321); its memory is set aside for it either
+  way, so only its decoder channel is held longer. It is opened again for
+  another camera's size or codec; each opening is logged with why.
 - **Asked for ahead:** a vehicle's track is confirmed on its second look,
   and only then is it due. So the look that first sees a vehicle (a sure
   box, wide enough to read, no track yet) already asks for the keyframe,

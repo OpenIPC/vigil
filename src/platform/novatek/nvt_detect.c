@@ -1371,6 +1371,7 @@ static struct {
     UINT32               pic_size;
     unsigned long long   budget;
     int                  said;          /* no room for it: said once until it opens */
+    unsigned             opens;         /* times opened, for the log's reason */
 } g_pd = { .path_no = -1, .bs_blk = HD_COMMON_MEM_VB_INVALID_BLK, .pic_blk = HD_COMMON_MEM_VB_INVALID_BLK };
 
 /* What the detection channels leave for the keyframes' decoder while a
@@ -1449,6 +1450,7 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
      * for (as a detection decoder is set up with its stream's: a keyframe
      * refers to none, but what the decoder makes of an SPS past its
      * set-up is not known); one that says fewer is decoded on it as it is. */
+    const char *again = !g_pd.opens ? "" : g_pd.open ? " (again: another camera's size or codec)" : " (again: idle)";
     if (g_pd.open && (g_pd.codec != codec || w != g_pd.w || h != g_pd.h || refs > g_pd.refs)) pd_close();
     unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
     size_t bs = bs_for(len);
@@ -1495,8 +1497,9 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
             goto none;
         }
         g_pd.said = 0;
-        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KiB\n", vg_codec_name(codec), w, h,
-                pic >> 10, bs >> 10);
+        ++g_pd.opens;
+        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KiB%s\n", vg_codec_name(codec), w, h,
+                pic >> 10, bs >> 10, again);
     }
     pthread_mutex_unlock(&g_dlock);
     return 0;

@@ -134,7 +134,11 @@ int recdet_ignore_check(const char *value, char *msg, size_t cap);
 #define RECDET_KEY_WAIT_MS  4000    /* a keyframe waited for at most: asked for, or the camera's next */
 #define RECDET_KEY_HOLD_MS  1000    /* one asked for ahead, kept at most for a vehicle to come due */
 #define RECDET_KEY_SOON_BACKOFF_MS 10000 /* no ask ahead after one went unread (an IDR the camera sent for nothing) */
-#define RECDET_KEY_KEEP_MS  3000    /* the keyframe decoder kept after the last read */
+/* the keyframe decoder kept after the last read: 3 s closed and opened it
+ * again for nearly every read of a car that stood a while (11 opens in an
+ * NT98321's run); its memory is set aside for it whether open or not
+ * (nvt_detect.c pd_held_back), so only its decoder channel is held longer */
+#define RECDET_KEY_KEEP_MS  30000
 #define RECDET_KEY_RETRY_MS 30000
 /* RECDET_WANT_DUE_QUIET: due, but only a parked car's re-check: no
  * keyframe is asked for, the camera's own next one is taken (waited for
