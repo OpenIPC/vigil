@@ -180,14 +180,14 @@ static void test_check_nvr(void)
     CHECK(mgmt_mode_check_nvr(NULL, &nvr, "8mp", NULL, "", "live", err, sizeof err) < 0 && strstr(err, "does not trade"),
           "no budget: a size refused (%s)", err);
     CHECK(mgmt_mode_check_nvr(NULL, &nvr, NULL, NULL, "", "live", err, sizeof err) == 0, "no budget, no trade: fine");
-    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "", "none", "", "live", err, sizeof err) < 0 && strstr(err, "largest picture"),
+    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "", "none", "", "live", err, sizeof err) < 0 && strstr(err, "max resolution"),
           "a display without a size: refused (%s)", err);
     CHECK(mgmt_mode_check_nvr(&mb, &dvr, NULL, NULL, "8mp", "menus", err, sizeof err) == 0,
           "a DVR row with a trade saved before: the trade dropped, not refused (%s)", err);
     CHECK(mgmt_mode_check_nvr(&mb, &dvr, "8mp", NULL, "", "live", err, sizeof err) < 0 && strstr(err, "DVR"),
           "a DVR row asked a size: refused (%s)", err);
     nvr.ip = 36;
-    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "8mp", "live", "", "live", err, sizeof err) < 0 && strstr(err, "decoders need"),
+    CHECK(mgmt_mode_check_nvr(&mb, &nvr, "8mp", "live", "", "live", err, sizeof err) < 0 && strstr(err, "MB of video memory, it has"),
           "36 x 8MP live in 300 MB: refused (%s)", err);
 }
 

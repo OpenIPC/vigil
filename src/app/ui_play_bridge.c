@@ -12,6 +12,7 @@
  */
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,7 @@
 #include "hal_display.h"
 #include "log.h"
 #include "mp4.h"
+#include "nvr_budget.h"
 #include "plate.h"
 #include "playback.h"
 #include "rec_read.h"
@@ -42,6 +44,7 @@
 #include "vg_thread.h"
 
 _Static_assert(UI_PLAY_MAX == PLAY_TRACKS, "the page's cameras are the player's tracks");
+_Static_assert(PLAY_TRACKS == CHANNEL_MAX, "every channel plays");
 _Static_assert(UI_PLAY_Q == PLAY_Q, "speeds in the same quarters");
 _Static_assert((int)UI_PLAY_T_NODEC == (int)PLAY_T_NODEC && (int)UI_PLAY_T_NONE == (int)PLAY_T_NONE &&
                    (int)UI_PLAY_T_OFFLINE == (int)PLAY_T_OFFLINE,
@@ -60,8 +63,7 @@ static int          g_lent;
  * on: slot i on channel i for the page; a tile's quick playback
  * (start_in_tile) plays slot 0 on that camera's own channel, the other
  * tiles staying live. */
-static int          g_hw[PLAY_TRACKS] = { 0, 1, 2, 3 };
-_Static_assert(PLAY_TRACKS == 4, "g_hw's identity");
+static int          g_hw[PLAY_TRACKS];     /* hw_identity's; slot i on channel i */
 static int          g_quick;            /* the slots are a tile's quick playback */
 static ui_rect_t    g_tiles[PLAY_TRACKS];
 static int          g_n_tiles;
@@ -212,11 +214,18 @@ static play_ops_t ops(void)
 
 /* ---- the live view's decoders ---------------------------------------------------------- */
 
-static unsigned lend_mask(void)
+/* The page's slots: the live view's channels, each a decoder and a
+ * window, as many as the platform has (and the player plays). */
+static int slots_max(void)
 {
-    int n = hal_caps()->max_channels ? hal_caps()->max_channels : PLAY_TRACKS;
-    if (n > PLAY_TRACKS) n = PLAY_TRACKS;
-    return (1u << n) - 1;
+    int n = hal_caps()->max_channels ? hal_caps()->max_channels : 4;
+    return n > PLAY_TRACKS ? PLAY_TRACKS : n;
+}
+
+static uint64_t lend_mask(void)
+{
+    int n = slots_max();
+    return n >= 64 ? ~0ull : (1ull << n) - 1;
 }
 
 static void hw_identity(void)
@@ -225,7 +234,7 @@ static void hw_identity(void)
 }
 
 /* The slots in use: every one for the page, the first for a tile. */
-static int slots_used(void) { return g_quick ? 1 : PLAY_TRACKS; }
+static int slots_used(void) { return g_quick ? 1 : slots_max(); }
 
 static void tiles_apply(void)
 {
@@ -354,19 +363,21 @@ static int kind_of(int type)
 
 static int day_read(const int *chs, int n, long long from, long long to, ui_play_day_t *d)
 {
-    memset(d, 0, sizeof *d);
+    /* the header and the cameras asked for: the rest of it untouched */
+    memset(d, 0, offsetof(ui_play_day_t, cam));
     rec_pool_t *p = pool_now();
     if (!p) return -1;
     uint64_t a = (uint64_t)from * 1000, b = (uint64_t)to * 1000;
     d->n_ch = n;
     for (int k = 0; k < n; ++k) {
         d->ch[k] = chs[k];
+        d->cam[k].n_spans[0] = d->cam[k].n_spans[1] = d->cam[k].n_segs[0] = d->cam[k].n_segs[1] = 0;
         for (int s = 0; s < 2; ++s) {
             rec_span_t *sp;
             int m = rec_q_spans(p, chs[k] + 1, s, a, b, &sp);
             for (int i = 0; i < m && i < UI_PLAY_SPANS; ++i)
-                d->spans[k][s][i] = (ui_play_span_t){ (long long)(sp[i].from_us / 1000), (long long)(sp[i].to_us / 1000) };
-            d->n_spans[k][s] = m < 0 ? 0 : m < UI_PLAY_SPANS ? m : UI_PLAY_SPANS;
+                d->cam[k].spans[s][i] = (ui_play_span_t){ (long long)(sp[i].from_us / 1000), (long long)(sp[i].to_us / 1000) };
+            d->cam[k].n_spans[s] = m < 0 ? 0 : m < UI_PLAY_SPANS ? m : UI_PLAY_SPANS;
             free(sp);
             rec_seg_t *sg;
             m = rec_q_segments(p, chs[k] + 1, s, a, b, &sg);
@@ -374,10 +385,10 @@ static int day_read(const int *chs, int n, long long from, long long to, ui_play
                 unsigned kinds = 0;
                 for (int t = 1; t < REC_EV_TYPES && t < 32; ++t)
                     if (sg[i].events >> t & 1) kinds |= 1u << kind_of(t);
-                d->segs[k][s][i] = (ui_play_seg_t){ (long long)(sg[i].from_us / 1000), (long long)(sg[i].to_us / 1000),
+                d->cam[k].segs[s][i] = (ui_play_seg_t){ (long long)(sg[i].from_us / 1000), (long long)(sg[i].to_us / 1000),
                                                     sg[i].bytes, sg[i].event, kinds };
             }
-            d->n_segs[k][s] = m < 0 ? 0 : m < UI_PLAY_SEGS ? m : UI_PLAY_SEGS;
+            d->cam[k].n_segs[s] = m < 0 ? 0 : m < UI_PLAY_SEGS ? m : UI_PLAY_SEGS;
             free(sg);
         }
     }
@@ -481,10 +492,14 @@ static int day_result(unsigned id, ui_play_day_t *out)
 {
     pthread_mutex_lock(&Q.mu);
     int rc = id != Q.want || !Q.up ? -1 : Q.done != id ? 0 : Q.ok && Q.res ? 1 : -1;
-    if (rc > 0) memcpy(out, Q.res, sizeof *out);
+    if (rc > 0) ui_play_day_copy(out, Q.res);
     pthread_mutex_unlock(&Q.mu);
     return rc;
 }
+
+/* The Mode's budget (nvr_play_limits) under the layout this start made,
+ * the slots at most. */
+static void limits(int *main_n, int *sub_n) { nvr_boot_play_limits(hal_mem_budget(), slots_max(), main_n, sub_n); }
 
 static void tiles(const ui_rect_t *r, int n)
 {
@@ -497,7 +512,7 @@ static void stop(void);
 
 static int start(const ui_play_track_t *t, int n, long long at_ms, int speed, int paused)
 {
-    if (n < 1 || n > PLAY_TRACKS) return -1;
+    if (n < 1 || n > slots_max()) return -1;
     if (g_quick) stop();                    /* a tile's playback ends before the page's */
     if (!g_play) {
         play_ops_t o = ops();
@@ -662,6 +677,7 @@ static ui_play_src_t k_src = {
     .pictures_drop = play_pictures_drop,
     .day_query = day_query,
     .day_result = day_result,
+    .limits = limits,
     .tiles = tiles,
     .start = start,
     .stop = stop,
@@ -680,6 +696,7 @@ static ui_play_src_t k_src = {
 
 const ui_play_src_t *ui_play_bridge(void)
 {
+    hw_identity();
     k_src.zoom = hal_caps()->zoom && hal_caps()->display ? zoom : NULL;
     return &k_src;
 }

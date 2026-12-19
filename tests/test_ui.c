@@ -15697,7 +15697,7 @@ static void test_mode_page(void)
         ui_mode_bridge_mem(&mb);
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
-        CHECK(find("Largest camera picture decoded", 0) && find("Local display", 0) && find("Face search", 0) &&
+        CHECK(find("Max Resolution", 0) && find("Sub-stream playback", 0) && find("Local display", 0) && find("Face search", 0) &&
                   mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "4 channels") && mode_radio(2) &&
                   !strcmp(lv_checkbox_get_text(mode_radio(2)), "16 channels") && !mode_radio(3),
               "an NVR's trade: picture size, display, 4/9/16 channels, the kinds as columns");
@@ -15711,7 +15711,7 @@ static void test_mode_page(void)
         nvr_boot_set(NVR_RES_2MP, HAL_DISP_LIVE, 16);
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
-        CHECK(find("The mode saved takes effect after the reboot.", 1), "pending: takes effect after the reboot");
+        CHECK(find("Saved: takes effect after the reboot.", 1), "pending: takes effect after the reboot");
         nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
         while (ui_page_top()) button(BTN_RIGHT);
         ui_operation_open(UI_OPERATION_MODE);
@@ -15729,7 +15729,7 @@ static void test_mode_page(void)
             click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
         }
         run(200);
-        CHECK(find("MB of video memory for the decoders", 1) && find("Applying 16 channels at 2MP, live view", 1),
+        CHECK(find("16 channels: decoders", 1) && find("16 channels at 2MP, live view: the recorder reboots", 1),
               "2MP, 16 channels: its memory and the warning");
         shot("operation_mode_nvr_2mp");
         /* the menus only: the grid's memory to the analytics */
@@ -15739,7 +15739,7 @@ static void test_mode_page(void)
             lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
         }
         run(200);
-        CHECK(find("Menus only: this screen shows the menus over black", 1), "menus only: what it gives up");
+        CHECK(find("Menus only here; cameras on the web and the app.", 1) && !find("Sub-stream playback", 0), "menus only: what it gives up");
         shot("operation_mode_nvr_menus");
         ui_mode_bridge_mem(NULL);
         while (ui_page_top()) button(BTN_RIGHT);
@@ -15758,12 +15758,11 @@ static void test_mode_page(void)
         ui_mode_bridge_mem(&mb);
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
-        CHECK(find("No analytics engine on this recorder", 1) && !find("Face search", 0) && !find("Detection", 0) &&
+        CHECK(find("No analytics engine.", 1) && !find("Face search", 0) && !find("Detection", 0) &&
                   !find("For analytics", 0) && find("Video memory", 0) && !find("does not fit", 0),
               "no engine: said once, no kinds' columns; every row fits 157 MB at 12MP");
         CHECK(mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED) &&
-                  find("16 channels: 144 MB of video memory for the decoders and the screen, 13 MB free.", 1) &&
-                  !find("Only the tiles on screen are decoded", 0),
+                  find("16 channels: decoders 144 MB, 13 MB free.", 1) && !find("Only shown tiles decode", 0),
               "16 in force: what its decoders take, the grid's with a still beside it");
         shot("operation_mode_nvr_sigmastar");
         /* 4 at 12MP: full screen and a playback take more than the grid,
@@ -15774,9 +15773,8 @@ static void test_mode_page(void)
             click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
         }
         run(200);
-        CHECK(find("4 channels: 132 MB of video memory", 1) &&
-                  find("Only the tiles on screen are decoded: full screen and a playback (2 main streams) take more "
-                       "than 4 tiles with a still beside them.", 1),
+        CHECK(find("4 channels: decoders 132 MB", 1) &&
+                  find("Only shown tiles decode: full screen and 2 main streams take more than 4 tiles.", 1),
               "4 at 12MP: the main streams' figure, and why");
         shot("operation_mode_nvr_sigmastar_4ch");
         /* measured rates (as an NT98332's, every tile scaled at the 30 Hz
@@ -15798,7 +15796,7 @@ static void test_mode_page(void)
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
         CHECK(find("does not fit", 0) &&
-                  find("a split of all 16 channels needs 16 decoders, the recorder's decoder takes 4", 1),
+                  find("16 channels: needs 16 decoders, it has 4.", 1),
               "the SDK's 4 decoders: 9 and 16 do not fit, the reason");
         shot("operation_mode_nvr_sigmastar_4dec");
         while (ui_page_top()) button(BTN_RIGHT);
@@ -15811,8 +15809,8 @@ static void test_mode_page(void)
         ui_mode_bridge_mem(&hi);
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
-        CHECK(find("The figures are estimated from the SDK's sizing, not measured on this recorder.", 1) &&
-                  find("No analytics engine on this recorder", 1),
+        CHECK(find("Estimated, not measured.", 1) &&
+                  find("No analytics engine.", 1),
               "an estimated board's figures: said so");
         shot("operation_mode_nvr_estimated");
         ui_mode_bridge_mem(NULL);

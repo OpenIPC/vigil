@@ -2247,16 +2247,15 @@ The page then shows no kinds' columns: each row is the channels and the
 video memory their decoders take (`decoders_mb`), and `analytics_mb` is
 what stays free. `decoders_max`: the decoders open at once that the
 board's decoder takes, where it has a limit (`mi_vdec`'s 4 or 32): a live
-view row with more channels does not fit ("a split of all 16 channels needs
-16 decoders, the recorder's decoder takes 4").
+view row with more channels does not fit ("needs 16 decoders, it has 4").
 
 On a recorder that decodes only the tiles on screen (SigmaStar's), a
 row's `decoders_mb` is the larger of its grid with one main stream
 decoded beside it (a still, a Day summary thumbnail) and the main
 streams alone (full screen and a playback, the grid closed); where the
-latter is larger, `decoders_note` says so ("full screen and a playback
-(2 main streams) take more than 4 tiles with a still beside them"), so
-two rows with the same figure say why.
+latter is larger, `decoders_note` says so ("full screen and 2 main
+streams take more than 4 tiles"), so two rows with the same figure say
+why.
 
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
@@ -2265,19 +2264,27 @@ channels detection has room for with every kind that fits counted;
 the trade saved (size, display, channels) is not the one this start laid
 the video memory out for; it takes effect after the reboot.
 
-The playback laid out for (`mode.play_n`, `mode.play_from`; Operation >
-Mode, Playback at once): `playback` in force (`"1main"`, `"4sub"`),
-`playbacks` offered (each `key`, `count`, `from`: the counts the player
-plays, PLAY_TRACKS at most), `table_playback` the rows' (`?playback=`),
-`cameras` and `sub_recorded` (how many record their sub-stream too). Each
-row counts it: while Playback is open the live grid's decoders are given
-back where only the tiles on screen decode, so the larger of the two
-counts; its memory and decoder sessions must fit (`why`), and past the
-decoder engine's rate `playback_note` says it plays keyframes and about
-how many pictures a second each would be. `rates` (where the board
-measured them): `decoder_busy_pct`, `jobs_s` (pictures decoded and scaler
-jobs a second), `scaler_mpx_s`, `decoders`; `rate_note` past 80 % of one.
-`PUT` takes `playback` beside `max_res` and `display`.
+The playback laid out for (`mode.play_n`; Operation > Mode, Playback):
+`playback`, the cameras played at once from their main streams in force
+(a number); `playbacks`, the counts offered (`[1, 4, 9, 16]`: the live
+view's square grids some row fits at this size and display);
+`table_playback`, the rows' (`?playback=`). Each row counts it: while
+Playback is open the live grid's decoders are given back where only the
+tiles on screen decode, so the larger of the two counts; its memory and
+decoder sessions must fit (`why`), and past the decoder engine's rate
+`playback_note` says it plays keyframes. `sub_playback` (a row that
+fits): how many cameras play at once from their recorded sub-streams in
+what the row lays out (the grid's room, or with no analytics the free
+memory too; the decoder's sessions and rates; at most its channels; 0
+without a live view). `rates` (where the board measured them):
+`decoder_busy_pct`, `jobs_s` (pictures decoded and scaler jobs a
+second), `scaler_mpx_s`, `decoders`; `rate_note` past 80 % of one. `PUT`
+takes `playback` (a number, 1 up to the device's channels; never more
+than the row's) beside `max_res` and `display`.
+
+`GET /api/v1/record/status` says what Playback plays at once under the
+layout this start made, the screen's and the web's alike: `playback`
+`{"main": 1, "sub": 16}`.
 
 ### `PUT /api/v1/system/mode`
 
@@ -2296,8 +2303,8 @@ On an NVR with `nvr`, `max_res` (`"2mp"`, `"4mp"`, `"8mp"`, `"12mp"`,
 `""` none) and `display` (`"live"`, `"menus"`, `"none"`) are applied with
 the row (absent: kept); the answer's `mode` has them and `decoders_mb`,
 `analytics_mb` the split. A display other than `live` needs a size; the
-row must fit its decoders ("the decoders need 337 MB of video memory, the
-recorder has 300 MB"). A reboot lays the memory out again. A board without
+row must fit its decoders ("needs 337 MB of video memory, it has 300
+MB"). A reboot lays the memory out again. A board without
 `nvr` (no figures: HiSilicon, Rockchip, Intel, Xiongmai, a DVR) refuses a size or a
 display other than `live`; a DVR row drops a trade saved before.
 

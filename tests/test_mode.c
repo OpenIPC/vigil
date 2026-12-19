@@ -938,28 +938,40 @@ static void test_nvr_rates(void)
     CHECK(r.fits && r.analysed <= 4 && r.scl_mpx >= 190 && r.scl_mpx <= 200,
           "16 on 20 sessions: 4 left for detection at most (%d), the scaler %u Mpx/s", r.analysed, r.scl_mpx);
     /* a playback (nvr_row_play): the NT98332's reference, 16 x 1080p25 ~830
-     * Mpx/s (not real time), 4 x 4MP25 ~400 (fits), 16 D1 subs ~160 */
-    nvr_row_play(&plain, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, 16, 0, &r);
-    CHECK(r.fits && strstr(r.play_note, "16 x main 2MP playback needs about 829 Mpx/s") && strstr(r.play_note, "sub-stream"),
-          "16 x 1080p: keyframes, said: %s", r.play_note);
-    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 4, 0, &r);
+     * Mpx/s (not real time), 4 x 4MP25 ~400 (fits) */
+    nvr_row_play(&plain, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, 16, &r);
+    CHECK(r.fits && strstr(r.play_note, "16 main streams play keyframes"), "16 x 1080p: keyframes, said: %s",
+          r.play_note);
+    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 4, &r);
     CHECK(r.fits && !r.play_note[0], "4 x 4MP plays every picture (%s)", r.play_note);
-    nvr_row_play(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_LIVE, 16, 1, &r);
-    CHECK(r.fits && !r.play_note[0] && r.play_kb && r.play_kb < r.main_kb, "16 sub-streams: easily, less memory than two mains");
-    nvr_row_play(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, 16, 0, &r);
+    /* from sub-streams: the live grid's room, every channel of a row that fits */
+    CHECK(r.play_subs == 16, "16 sub-streams play in the grid's room (%d)", r.play_subs);
+    nvr_row_play(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, 16, &r);
     unsigned with = nvr_dec_kb(&r);
     nvr_row(&plain, NULL, 4, NVR_RES_12MP, HAL_DISP_LIVE, &r);
     CHECK(with > nvr_dec_kb(&r), "16 x 12MP playback takes more memory than the live view (%u > %u)", with, nvr_dec_kb(&r));
+    nvr_row(&plain, NULL, 16, NVR_RES_4MP, HAL_DISP_MENUS, &r);
+    CHECK(r.fits && r.play_subs == 0, "menus only: no playback on the screen (%d)", r.play_subs);
     hal_mem_budget_t ses = plain;
     ses.dec_slots = 8;
-    nvr_row_play(&ses, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, 16, 1, &r);
+    nvr_row_play(&ses, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, 16, &r);
     CHECK(!r.fits && strstr(r.why, "playback of 16") && strstr(r.why, "takes 8"), "16 on 8 sessions: %s", r.why);
-    char key[12];
-    int pn, ps;
-    nvr_play_key(16, 1, key, sizeof key);
-    CHECK(!strcmp(key, "16sub") && nvr_play_parse(key, &pn, &ps) == 0 && pn == 16 && ps == 1 &&
-              nvr_play_parse("4x", &pn, &ps) < 0 && nvr_play_parse("", &pn, &ps) == 0 && pn == 0,
-          "playback keys");
+    nvr_row_play(&ses, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, 1, &r);
+    CHECK(r.fits && r.play_subs == 4, "4 channels on 8 sessions: 4 sub-streams (%d)", r.play_subs);
+    /* the pipeline's rate caps the sub-streams as it caps the grid */
+    nvr_row_play(&b, NULL, 32, NVR_RES_4MP, HAL_DISP_LIVE, 1, &r);
+    CHECK(r.fits && r.play_subs >= 30 && r.play_subs <= 32, "32 channels: about every one from its sub-stream (%d)",
+          r.play_subs);
+    int pc[8], npc = nvr_play_counts(16, pc, 8);
+    CHECK(npc == 4 && pc[0] == 1 && pc[1] == 4 && pc[2] == 9 && pc[3] == 16, "counts: the live view's grids (%d)", npc);
+    int rows[] = { 4, 16 };
+    npc = nvr_play_offered(&ses, NULL, rows, 2, NVR_RES_2MP, HAL_DISP_LIVE, pc, 8);
+    CHECK(npc == 2 && pc[1] == 4, "offered: what a row's sessions take (%d: %d)", npc, npc > 1 ? pc[npc - 1] : 0);
+    int mn, sn;
+    nvr_play_limits(&plain, 16, NVR_RES_4MP, HAL_DISP_LIVE, 4, &mn, &sn);
+    CHECK(mn == 4 && sn == 16, "limits: 4 main, 16 sub (%d, %d)", mn, sn);
+    nvr_play_limits(&plain, 4, NVR_RES_4MP, HAL_DISP_LIVE, 9, &mn, &sn);
+    CHECK(mn == 4 && sn == 4, "limits: never more than the channels (%d, %d)", mn, sn);
     /* rates never make more channels cost less */
     for (int c = 1; c < NVR_RES_N; ++c) {
         static const int cnt[] = { 4, 9, 16, 32 };
@@ -1059,7 +1071,7 @@ static void test_nvr_budget(const char *dir)
     CHECK(r2.left_kb > r.left_kb && r2.kind[NVR_K_EMBED].fits,
           "a smaller picture leaves more: face search fits at 2MP (%u > %u)", r2.left_kb, r.left_kb);
     nvr_row(&small, NULL, 32, NVR_RES_12MP, HAL_DISP_LIVE, &r2);
-    CHECK(!r2.fits && strstr(r2.why, "decoders need") && !r2.kind[NVR_K_DETECT].fits,
+    CHECK(!r2.fits && strstr(r2.why, "needs 358 MB") && !r2.kind[NVR_K_DETECT].fits,
           "32 x 12MP on 280 MB: the decoders do not fit (%s)", r2.why);
 
     /* the local display: what each choice gives back */
@@ -1201,7 +1213,7 @@ static void test_nvr_sigmastar(void)
     nvr_row(&four, NULL, 4, NVR_RES_8MP, HAL_DISP_LIVE, &r);
     CHECK(r.fits, "4 channels on 4 decoders");
     nvr_row(&four, NULL, 9, NVR_RES_8MP, HAL_DISP_LIVE, &r);
-    CHECK(!r.fits && strstr(r.why, "needs 9 decoders") && strstr(r.why, "takes 4"), "9 on 4 decoders: %s", r.why);
+    CHECK(!r.fits && strstr(r.why, "needs 9 decoders") && strstr(r.why, "has 4"), "9 on 4 decoders: %s", r.why);
     nvr_row(&four, NULL, 16, NVR_RES_8MP, HAL_DISP_MENUS, &r);
     CHECK(r.fits && nvr_dec_kb(&r) == 4096 + 1368, "menus only decode nothing: any count (%u)", nvr_dec_kb(&r));
     nvr_row(&four, NULL, 16, NVR_RES_8MP, HAL_DISP_NONE, &r);

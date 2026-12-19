@@ -1014,14 +1014,12 @@ static void *rmode_open(ui_set_t *s, lv_obj_t *pane)
     lv_group_add_obj(ui_set_group(s), m->obj);
     ui_set_note(pane, "Auto: recorded by the schedule's Record week; Manual: all the time; Stop: never. The sub "
                       "stream is recorded beside the main one, into chunks of its own: for playback over slow links "
-                      "and four cameras at once, and kept longer where Disk Quota says so. Snapshot On: pictures by "
+                      "and many cameras at once, and kept longer where Disk Quota says so. Snapshot On: pictures by "
                       "the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its "
                       "own for the camera added later.",
                 UI_C(TEXT2));
-    ui_set_note(pane, "Recording the sub-stream too lets Playback play many cameras at once, every picture, from "
-                      "their sub-streams (Operation > Mode, Playback at once); a double-click on a tile opens that "
-                      "camera's main stream at the same moment. It costs the sub-stream's share of the disk, "
-                      "typically a tenth to a fifth of the main stream's bitrate.",
+    ui_set_note(pane, "A recorded sub-stream lets Playback play many cameras at once (Operation > Mode, Playback). It "
+                      "takes about a tenth to a fifth more disk.",
                 UI_C(TEXT2));
     return m;
 }

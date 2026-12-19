@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_play.c — PLAYBACK (ui_play.h): the video of up to four cameras, the
- * calendar and the cameras to play, one bar of controls and four tracks.
+/* ui_play.c — PLAYBACK (ui_play.h): the video of as many cameras as the
+ * Mode's budget plays at once, the calendar and the cameras to play, one
+ * bar of controls and four rows of tracks.
  *
  *   +--------------------------------------------------------------------+
  *   | < Back  Playback                                             clock |
  *   +----------------------------------------------------+---------------+
  *   |                                                    | calendar      |
- *   |   video: 1 camera, or 2..4 in 2x2                  | cameras       |
+ *   |   video: 1 camera, or the live view's square grids | cameras       |
  *   |                                                    | event card    |
  *   +----------------------------------------------------+---------------+
  *   | > [] <| |< >| << >> 1x | spk --o-- | scissors | Auto | filter |    |
  *   |   snapshot 24h                                   2026-11-26 14:37 |
  *   | 1 ====green====[blue]=====[yellow]=====     |                       |
- *   | 2 ...  four tracks, one bar each, the playhead across them         |
+ *   | 2 ...  four rows (more cameras: All, then the chosen and two after) |
  *   +--------------------------------------------------------------------+
  *
  * The video tiles are holes in the UI layer the decoders show through
@@ -20,6 +21,7 @@
  * is the source's: the clock, each camera's state, the day's spans and
  * events once its query is answered. One page at a time.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +61,8 @@ static struct {
 #define TL_AXIS   UI_PX(18)
 #define TL_ROW    UI_PX(14)             /* a track's bar: about half the rows before (26) */
 #define TL_GAP    1
+#define TL_ROWS   4                     /* the tracks' rows: a camera each, or All and three */
+#define ROW_ALL   (-2)                  /* tl_row_track: the row of every camera together */
 #define POLL_MS   100
 #define DAY_REFRESH_MS 10000            /* today's spans grow while it is recorded */
 #define GAP_NOTE_MS    2500
@@ -127,6 +131,13 @@ typedef struct {
     uint32_t       click_ms;
     int            click_tile;
     int            rate_told;           /* the keyframes for the decoder's rate said */
+    /* What the Mode's budget plays at once (ui_play_src_t.limits): from
+     * the main streams, from the sub-streams (more than lim_main: every
+     * camera Auto, its sub-stream where it has one). */
+    int            lim_main, lim_sub;
+    /* the All row's recording: every camera's spans, both streams, merged */
+    ui_play_span_t *all;
+    int            n_all;
     /* widgets */
     lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
     ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
@@ -271,17 +282,33 @@ static void speed_text(int speed, char *out, size_t cap)
 
 /* ---- the tracks ---------------------------------------------------------------------- */
 
-/* Auto when more than one camera plays: the player's (UI_PLAY_AUTO), the
- * sub-stream where it has video at the clock (a quarter of the video
- * each: what the live view shows small tiles with), the main one where
- * only that has; else main; or what was chosen. The speed never changes
- * the stream: a fast speed plays the same stream, every picture or
- * keyframes (playback.h). */
-static int stream_for(const pg_t *g, const sel_t *s)
+/* The Mode's budget plays lim_main cameras from their main streams: Auto
+ * is the main stream while the cameras are no more, else the player's
+ * Auto (UI_PLAY_AUTO: the sub-stream where it has video at the clock, a
+ * fraction of the decoding; the main one where only that has). Main
+ * chosen counts against lim_main, the first ones chosen keeping it. The
+ * speed never changes the stream: a fast speed plays the same stream,
+ * every picture or keyframes (playback.h). */
+static int stream_for(const pg_t *g, int i)
 {
-    if (s->pref == PREF_MAIN) return 0;
+    const sel_t *s = &g->sel[i];
     if (s->pref == PREF_SUB) return 1;
-    return g->n < 2 ? 0 : UI_PLAY_AUTO;
+    if (g->n <= g->lim_main) return 0;
+    if (s->pref == PREF_MAIN) {
+        int mains = 0;
+        for (int k = 0; k < i; ++k) mains += g->sel[k].pref == PREF_MAIN;
+        if (mains < g->lim_main) return 0;
+    }
+    return UI_PLAY_AUTO;
+}
+
+/* Tracks chosen Main (another one too: `extra`) the Mode's budget plays. */
+static int mains_fit(const pg_t *g, int extra)
+{
+    if (g->n <= g->lim_main) return 1;
+    int mains = extra;
+    for (int k = 0; k < g->n; ++k) mains += g->sel[k].pref == PREF_MAIN;
+    return mains <= g->lim_main;
 }
 
 /* Whether track i plays (or may play) stream s. */
@@ -300,7 +327,11 @@ static void tiles_place(pg_t *g)
     zoom_reset_all(g);
     ui_rect_t r[UI_PLAY_MAX];
     memset(r, 0, sizeof r);
-    int hw = VID_W / 2, hh = VID_H / 2;
+    /* the live view's square grids: 2x2 up to 4, 3x3 up to 9, ... */
+    int side = 1;
+    while (side * side < g->n) ++side;
+    int hw = VID_W / side, hh = VID_H / side;
+    const lv_font_t *sf = side > 3 ? VG_FONT_SM_LV : side > 2 ? VG_FONT_MD_LV : VG_FONT_LG_LV;
     for (int i = 0; i < UI_PLAY_MAX; ++i) {
         lv_obj_t *t = g->tile[i];
         if (i >= g->n) {
@@ -309,7 +340,8 @@ static void tiles_place(pg_t *g)
         }
         lv_obj_remove_flag(t, LV_OBJ_FLAG_HIDDEN);
         if (g->n == 1) r[i] = (ui_rect_t){ VID_X, VID_Y, VID_W, VID_H };
-        else r[i] = (ui_rect_t){ VID_X + (i % 2) * hw, VID_Y + (i / 2) * hh, hw, hh };
+        else r[i] = (ui_rect_t){ VID_X + (i % side) * hw, VID_Y + (i / side) * hh, hw, hh };
+        lv_obj_set_style_text_font(g->tile_state[i], sf, 0);
         lv_obj_set_pos(t, r[i].x - VID_X, r[i].y - VID_Y);
         lv_obj_set_size(t, r[i].w, r[i].h);
         lv_obj_set_style_border_width(t, i == g->cur && g->n > 1 ? 2 : 0, 0);
@@ -326,7 +358,7 @@ static void cams_sync(pg_t *g);
 static void restart(pg_t *g, long long at)
 {
     for (int i = 0; i < g->n; ++i) {
-        g->want[i] = stream_for(g, &g->sel[i]);
+        g->want[i] = stream_for(g, i);
         /* Auto: what it plays is said by the player once it shows a picture */
         if (g->want[i] != UI_PLAY_AUTO) g->stream[i] = g->want[i];
     }
@@ -405,6 +437,68 @@ static void day_set(pg_t *g, long long day0)
     cal_show(g);
     view_follow(g, g->st.pos_ms, 1);
     day_ask(g);
+}
+
+void ui_play_day_copy(ui_play_day_t *dst, const ui_play_day_t *src)
+{
+    int n = src->n_ch < 0 ? 0 : src->n_ch > UI_PLAY_MAX ? UI_PLAY_MAX : src->n_ch;
+    memcpy(dst, src, offsetof(ui_play_day_t, cam));
+    memcpy(dst->cam, src->cam, (size_t)n * sizeof src->cam[0]);
+}
+
+static int span_cmp(const void *a, const void *b)
+{
+    const ui_play_span_t *x = a, *y = b;
+    return x->from_ms < y->from_ms ? -1 : x->from_ms > y->from_ms;
+}
+
+/* The All row's recording: every camera's spans of either stream, sorted
+ * and merged, drawn once rather than a bar per camera over each other. */
+static void all_merge(pg_t *g)
+{
+    free(g->all);
+    g->all = NULL;
+    g->n_all = 0;
+    if (!g->have_day) return;
+    int n = 0;
+    for (int k = 0; k < g->day->n_ch; ++k) n += g->day->cam[k].n_spans[0] + g->day->cam[k].n_spans[1];
+    if (!n || !(g->all = malloc((size_t)n * sizeof *g->all))) return;
+    for (int k = 0, j = 0; k < g->day->n_ch; ++k)
+        for (int st = 0; st < 2; ++st) {
+            memcpy(g->all + j, g->day->cam[k].spans[st], (size_t)g->day->cam[k].n_spans[st] * sizeof *g->all);
+            j += g->day->cam[k].n_spans[st];
+        }
+    qsort(g->all, (size_t)n, sizeof *g->all, span_cmp);
+    int m = 0;
+    for (int i = 1; i < n; ++i) {
+        if (g->all[i].from_ms <= g->all[m].to_ms) {
+            if (g->all[i].to_ms > g->all[m].to_ms) g->all[m].to_ms = g->all[i].to_ms;
+        } else {
+            g->all[++m] = g->all[i];
+        }
+    }
+    g->n_all = m + 1;
+}
+
+/* The track a row of the timeline shows: its index in sel, ROW_ALL, or -1
+ * none. Up to TL_ROWS cameras a row each; more, the first row all of
+ * them, then the chosen tile's and those after it. */
+static int tl_row_track(const pg_t *g, int row)
+{
+    if (row < 0 || row >= TL_ROWS) return -1;
+    if (g->n <= TL_ROWS) return row < g->n ? row : -1;
+    if (row == 0) return ROW_ALL;
+    int w0 = g->cur > g->n - (TL_ROWS - 1) ? g->n - (TL_ROWS - 1) : g->cur;
+    return w0 + row - 1;
+}
+
+/* The camera of an event is one played. */
+static int ev_played(const pg_t *g, const ui_play_event_t *ev)
+{
+    if (ev->ch < 0) return 1;
+    for (int i = 0; i < g->n; ++i)
+        if (g->sel[i].ch == ev->ch) return 1;
+    return 0;
 }
 
 /* The day's data of track `i`'s camera: its index in g->day, -1 none. */
@@ -516,11 +610,11 @@ void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long 
     if (filter & 1u << UI_PLAY_K_REC) {
         /* The other stream's video dim under this one's: where Main (or
          * Sub) would play what this one has not. Auto plays both. */
-        for (int j = 0; j < day->n_spans[k][!s]; ++j)
-            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][!s][j].from_ms, day->spans[k][!s][j].to_ms, UI_C(REC),
+        for (int j = 0; j < day->cam[k].n_spans[!s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->cam[k].spans[!s][j].from_ms, day->cam[k].spans[!s][j].to_ms, UI_C(REC),
                 stream == UI_PLAY_AUTO ? LV_OPA_COVER : LV_OPA_40);
-        for (int j = 0; j < day->n_spans[k][s]; ++j)
-            bar(layer, x0, x1, y0, y1, v0, len, day->spans[k][s][j].from_ms, day->spans[k][s][j].to_ms, UI_C(REC),
+        for (int j = 0; j < day->cam[k].n_spans[s]; ++j)
+            bar(layer, x0, x1, y0, y1, v0, len, day->cam[k].spans[s][j].from_ms, day->cam[k].spans[s][j].to_ms, UI_C(REC),
                 LV_OPA_COVER);
     }
     for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
@@ -542,7 +636,7 @@ static void tl_draw_cb(lv_event_t *e)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     int x0 = tl_x0(&a), x1 = x0 + tl_w(&a);
-    int ry0 = tl_ry0(&a), ry1 = ROW_Y(ry0, UI_PLAY_MAX) - TL_GAP;
+    int ry0 = tl_ry0(&a), ry1 = ROW_Y(ry0, TL_ROWS) - TL_GAP;
 
     /* the axis: local times */
     long long lab, tick;
@@ -560,13 +654,40 @@ static void tl_draw_cb(lv_event_t *e)
         }
     }
 
-    /* Four tracks, one bar each: the recording, then the events' kinds
+    /* Four rows, one bar each: the recording, then the events' kinds
      * over it in their order (k_kind_rgb), those the filter shows. */
     unsigned f = g_keep.filter;
-    for (int i = 0; i < UI_PLAY_MAX; ++i) {
-        int y = ROW_Y(ry0, i);
+    for (int row = 0; row < TL_ROWS; ++row) {
+        int y = ROW_Y(ry0, row), i = tl_row_track(g, row);
         rect(layer, x0, y, x1, y + TL_ROW - 1, UI_C(PANEL2), LV_OPA_COVER);
-        if (i >= g->n) continue;
+        if (i == ROW_ALL) {
+            const lv_font_t *nf = num_font();
+            text_in(layer, nf, a.x1 + UI_PX(2), y + (TL_ROW - lv_font_get_line_height(nf)) / 2, TL_NAMES - UI_PX(2),
+                    "All", UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
+            if (!g->have_day) continue;
+            if (f & 1u << UI_PLAY_K_REC)
+                for (int j = 0; j < g->n_all; ++j)
+                    bar(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->all[j].from_ms, g->all[j].to_ms,
+                        UI_C(REC), LV_OPA_COVER);
+            /* every camera's events: one mark a pixel column a kind (36
+             * cameras' marks would draw thousands of rects a frame) */
+            for (int kind = UI_PLAY_K_ALARM; kind < UI_PLAY_K_N; ++kind) {
+                if (!(f & 1u << kind)) continue;
+                int last = -1;
+                for (int j = 0; j < g->day->n_events; ++j) {
+                    const ui_play_event_t *ev = &g->day->ev[j];
+                    if (ev->kind != kind || !ev_played(g, ev)) continue;
+                    if (ev->t_ms + ev->dur_ms < g->view0 || ev->t_ms > g->view0 + g->view_len) continue;
+                    int xe = x_of(g, &a, ev->t_ms);
+                    if (xe == last && ev->dur_ms * (long long)(x1 - x0) < g->view_len) continue;
+                    last = xe;
+                    bar(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, ev->t_ms, ev->t_ms + ev->dur_ms,
+                        lv_color_hex(k_kind_rgb[kind]), LV_OPA_COVER);
+                }
+            }
+            continue;
+        }
+        if (i < 0) continue;
         char num[16];
         snprintf(num, sizeof num, "%d", g->sel[i].ch + 1);
         if (i == g->cur && g->n > 1) rect(layer, a.x1 + 1, y, a.x1 + UI_PX(3), y + TL_ROW - 1, UI_C(ACCENT), LV_OPA_COVER);
@@ -640,7 +761,8 @@ static void tl_press_cb(lv_event_t *e)
     /* On a track's number: that tile chosen. */
     if (p.x < tl_x0(&a) && !g->drag) {
         int ry0 = tl_ry0(&a), row = p.y >= ry0 ? (p.y - ry0) / (TL_ROW + TL_GAP) : -1;
-        if (code == LV_EVENT_RELEASED && row >= 0 && row < g->n) choose_tile(g, row);
+        int i = tl_row_track(g, row);
+        if (code == LV_EVENT_RELEASED && i >= 0) choose_tile(g, i);
         return;
     }
     long long t = t_of(g, &a, p.x);
@@ -760,8 +882,8 @@ static long long first_video(const pg_t *g)
     for (int i = 0; i < g->n; ++i) {
         int k = day_k(g, i);
         for (int s = 0; s < 2 && k >= 0; ++s)
-            if (plays(g, i, s) && g->day->n_spans[k][s] && (!first || g->day->spans[k][s][0].from_ms < first))
-                first = g->day->spans[k][s][0].from_ms;
+            if (plays(g, i, s) && g->day->cam[k].n_spans[s] && (!first || g->day->cam[k].spans[s][0].from_ms < first))
+                first = g->day->cam[k].spans[s][0].from_ms;
     }
     return first;
 }
@@ -799,7 +921,7 @@ static void do_fragment(pg_t *g, int dir)
         if (k < 0) continue;
         for (int s = 0; s < 2; ++s)
             if ((f & 1u << UI_PLAY_K_REC) && plays(g, i, s))
-                for (int j = 0; j < g->day->n_spans[k][s]; ++j) CONSIDER(g->day->spans[k][s][j].from_ms);
+                for (int j = 0; j < g->day->cam[k].n_spans[s]; ++j) CONSIDER(g->day->cam[k].spans[s][j].from_ms);
         for (int j = 0; j < g->day->n_events; ++j) {
             const ui_play_event_t *ev = &g->day->ev[j];
             if (ev->ch == g->sel[i].ch && ev->kind > UI_PLAY_K_REC && (f & 1u << ev->kind)) CONSIDER(ev->t_ms);
@@ -1016,6 +1138,10 @@ static void stream_pick_cb(lv_event_t *e)
     int v = (int)(intptr_t)lv_event_get_user_data(e);
     ui_popup_close();
     if (!g || g->cur >= g->n) return;
+    if (v == PREF_MAIN && g->sel[g->cur].pref != PREF_MAIN && !mains_fit(g, 1)) {
+        ui_toast(UI_TOAST_WARN, "Main streams: %d at once (Operation > Mode)", g->lim_main);
+        return;
+    }
     g->sel[g->cur].pref = v;
     restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
     cams_sync(g);
@@ -1064,7 +1190,7 @@ static void files_cb(lv_event_t *e)
         ui_toast(UI_TOAST_WARN, g->cur >= g->n ? "Choose a camera first" : "Still reading the day");
         return;
     }
-    int s = g->stream[g->cur], n = g->day->n_segs[k][s];
+    int s = g->stream[g->cur], n = g->day->cam[k].n_segs[s];
     lv_obj_t *b = lv_event_get_target(e);
     lv_obj_t *panel = drop_open(b, 520);
     char t[64];
@@ -1086,7 +1212,7 @@ static void files_cb(lv_event_t *e)
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *first = NULL;
     for (int i = 0; i < n; ++i) {
-        const ui_play_seg_t *x = &g->day->segs[k][s][i];
+        const ui_play_seg_t *x = &g->day->cam[k].segs[s][i];
         char a[16], z[16], sz[24], kind[64];
         hm_text(x->from_ms, 1, a, sizeof a);
         hm_text(x->to_ms, 1, z, sizeof z);
@@ -1234,7 +1360,7 @@ static void cams_sync(pg_t *g)
     for (int k = 0; k < g->n_cams; ++k) on_off(g->cam_btn[k], sel_index(g, g->cam_ch[k]) >= 0);
     /* The chosen tile's: what was chosen, and for Auto what it plays. */
     char t[40];
-    if (g->cur < g->n && g->sel[g->cur].pref == PREF_AUTO)
+    if (g->cur < g->n && (g->sel[g->cur].pref == PREF_AUTO || g->want[g->cur] == UI_PLAY_AUTO))
         snprintf(t, sizeof t, "Auto (%s) " LV_SYMBOL_DOWN, g->stream[g->cur] ? "sub" : "main");
     else
         snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, k_pref_name[g->cur < g->n ? g->sel[g->cur].pref : PREF_AUTO]);
@@ -1252,8 +1378,8 @@ static void cam_cb(lv_event_t *e)
         memmove(&g->sel[i], &g->sel[i + 1], (size_t)(g->n - i - 1) * sizeof g->sel[0]);
         --g->n;
         if (g->heard >= 0) sound_off(g);
-    } else if (g->n >= UI_PLAY_MAX) {
-        ui_toast(UI_TOAST_WARN, "At most %d cameras at once (the decoders)", UI_PLAY_MAX);
+    } else if (g->n >= g->lim_sub) {
+        ui_toast(UI_TOAST_WARN, "At most %d cameras at once (Operation > Mode)", g->lim_sub);
         cams_sync(g);
         return;
     } else {
@@ -1317,12 +1443,14 @@ static const ui_play_event_t *hovered(pg_t *g, int *x)
     lv_obj_get_coords(g->tl, &a);
     if (p.x < tl_x0(&a) || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return NULL;
     int ry0 = tl_ry0(&a), row = p.y >= ry0 ? (p.y - ry0) / (TL_ROW + TL_GAP) : -1;
-    if (row < 0 || row >= g->n) return NULL;
+    int i = tl_row_track(g, row);
+    if (i == -1) return NULL;
     const ui_play_event_t *best = NULL;
     int bd = HOVER_PX + 1;
     for (int j = 0; j < g->day->n_events; ++j) {
         const ui_play_event_t *ev = &g->day->ev[j];
-        if (!ev->img || !ev->img_pics || ev->ch != g->sel[row].ch || !(g_keep.filter & 1u << ev->kind)) continue;
+        if (!ev->img || !ev->img_pics || !(g_keep.filter & 1u << ev->kind)) continue;
+        if (i == ROW_ALL ? !ev_played(g, ev) : ev->ch != g->sel[i].ch) continue;
         int xa = x_of(g, &a, ev->t_ms), xb = x_of(g, &a, ev->t_ms + ev->dur_ms);
         int d = p.x < xa ? xa - p.x : p.x > xb ? p.x - xb : 0;
         if (d < bd) {
@@ -1447,6 +1575,7 @@ static void poll_cb(lv_timer_t *t)
         if (r) {
             g->q_wait = 0;
             g->have_day = r > 0;
+            all_merge(g);
             cams_sync(g);
             lv_obj_invalidate(g->tl);
         }
@@ -1574,8 +1703,8 @@ int ui_play_key(uint32_t key, unsigned mods)
         long long end = 0;
         for (int k = 0; g->have_day && k < g->day->n_ch; ++k)
             for (int s = 0; s < 2; ++s)
-                if (g->day->n_spans[k][s] && g->day->spans[k][s][g->day->n_spans[k][s] - 1].to_ms > end)
-                    end = g->day->spans[k][s][g->day->n_spans[k][s] - 1].to_ms;
+                if (g->day->cam[k].n_spans[s] && g->day->cam[k].spans[s][g->day->cam[k].n_spans[s] - 1].to_ms > end)
+                    end = g->day->cam[k].spans[s][g->day->cam[k].n_spans[s] - 1].to_ms;
         seek_to(g, (end ? end : g->day1) - 5000);
         return 1;
     }
@@ -1790,6 +1919,7 @@ static void page_closed(ui_page_t *p)
     if (g->src->pictures_drop) g->src->pictures_drop();
     /* The live view's decoders back whether anything played or not. */
     if (g->src->stop) g->src->stop();
+    free(g->all);
     free(g->day);
     free(g);
     if (G == g) G = NULL;
@@ -1800,7 +1930,7 @@ static void geo_set(void)
 {
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     GEO.sw = sw;
-    GEO.tl_h = TL_AXIS + 2 + UI_PLAY_MAX * (TL_ROW + TL_GAP) + UI_PX(4);
+    GEO.tl_h = TL_AXIS + 2 + TL_ROWS * (TL_ROW + TL_GAP) + UI_PX(4);
     GEO.vid_x = VG_SPACE_SM;
     GEO.vid_y = VG_SIZE_PAGE_HEADER + VG_SPACE_XS;
     /* The panel as wide as the calendar (ui_calendar.c's width). */
@@ -2040,6 +2170,11 @@ static void open_now(void *arg)
     g->speed = UI_PLAY_Q;
     g->zoom = g_keep.zoom;
     g->heard = -1;                      /* muted at each opening */
+    g->lim_main = g->lim_sub = 4;
+    if (src->limits) src->limits(&g->lim_main, &g->lim_sub);
+    if (g->lim_sub > UI_PLAY_MAX) g->lim_sub = UI_PLAY_MAX;
+    if (g->lim_sub < 1) g->lim_sub = 1;
+    if (g->lim_main > g->lim_sub) g->lim_main = g->lim_sub;
     p->user = g;
     p->on_close = page_closed;
     p->on_back = page_back;
@@ -2053,7 +2188,7 @@ static void open_now(void *arg)
             if (g_keep.sel[i].ch == ch) g->sel[0].pref = g_keep.sel[i].pref;
     } else if (g_keep.n) {
         g->n = 0;
-        for (int i = 0; i < g_keep.n; ++i)
+        for (int i = 0; i < g_keep.n && g->n < g->lim_sub; ++i)
             for (int k = 0; k < g->n_cams; ++k)
                 if (g->cam_ch[k] == g_keep.sel[i].ch) g->sel[g->n++] = g_keep.sel[i];
     }
