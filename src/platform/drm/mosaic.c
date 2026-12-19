@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -98,6 +99,23 @@ static int round_begin(round_t *r)
     return r->failed ? -1 : 0;
 }
 
+/* Where a w x h picture of channel c goes in the mosaic (d) and which
+ * part of it (s): the aspect, the fill's crop and the zoom. Under c->lock. */
+static void place(const chan_t *c, unsigned w, unsigned h, vg_rect_t *s, vg_rect_t *d)
+{
+    /* even for NV12; before the core says, the picture's own shape, fitted */
+    vg_ratio_t a = c->asp_set && c->asp.w ? c->asp : (vg_ratio_t){ w, h };
+    vg_aspect_t how = c->asp_set ? c->how : VG_ASPECT_FIT;
+    *d = aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2);
+    *s = (vg_rect_t){ 0, 0, (int)w, (int)h };
+    if (how == VG_ASPECT_FILL) *s = aspect_crop(w, h, a, (unsigned)d->w, (unsigned)d->h, 2);
+    vg_rect_t zd, zs;
+    if (aspect_zoom(&c->tile, d, s, &c->zoom, 2, &zd, &zs)) {
+        *d = zd;
+        *s = zs;
+    }
+}
+
 static void compose_one(chan_t *c, round_t *r)
 {
     void *f = c->frame;
@@ -115,17 +133,8 @@ static void compose_one(chan_t *c, round_t *r)
         g_ops->clear(r->buf, &c->tile);
         --c->clear;
     }
-    /* even for NV12; before the core says, the picture's own shape, fitted */
-    vg_ratio_t a = c->asp_set && c->asp.w ? c->asp : (vg_ratio_t){ w, h };
-    vg_aspect_t how = c->asp_set ? c->how : VG_ASPECT_FIT;
-    vg_rect_t d = aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2);
-    vg_rect_t s = { 0, 0, (int)w, (int)h };
-    if (how == VG_ASPECT_FILL) s = aspect_crop(w, h, a, (unsigned)d.w, (unsigned)d.h, 2);
-    vg_rect_t zd, zs;
-    if (aspect_zoom(&c->tile, &d, &s, &c->zoom, 2, &zd, &zs)) {
-        d = zd;
-        s = zs;
-    }
+    vg_rect_t s, d;
+    place(c, w, h, &s, &d);
     g_ops->compose(f, &s, &d, r->buf);
 }
 
@@ -443,14 +452,18 @@ int hal_display_preferred(vg_mode_t *m) { (void)m; return -1; }
  * mapping) under g_flock, so no round composes into it or flips meanwhile.
  * Nothing is kept aside: hal_display_grab_keep has nothing to do. */
 
-static int front_read(sp420_t *v, void **priv, int *buf)
+static int front_read(const vg_rect_t *r, sp420_t *v, void **priv, int *buf)
 {
     *priv = NULL;
     *buf = !kms_back();
-    if (g_ops && g_ops->read) return g_ops->read(*buf, v, priv);
+    if (g_ops && g_ops->read) return g_ops->read(*buf, r, v, priv);
     kms_buf_t *b = kms_mosaic_buf(*buf);
-    if (!b || !b->map) return -1;
-    *v = (sp420_t){ b->map, b->map + (size_t)b->pitch * b->height, b->width, b->height, b->pitch, b->pitch, 0 };
+    if (!b || !b->map || r->x < 0 || r->y < 0 || r->w < 2 || r->h < 2 || (uint32_t)(r->x + r->w) > b->width ||
+        (uint32_t)(r->y + r->h) > b->height)
+        return -1;
+    const uint8_t *y = b->map + (size_t)r->y * b->pitch + r->x;
+    const uint8_t *c = b->map + (size_t)b->pitch * b->height + (size_t)(r->y / 2) * b->pitch + r->x;
+    *v = (sp420_t){ y, c, (unsigned)r->w, (unsigned)r->h, b->pitch, b->pitch, 0 };
     return 0;
 }
 
@@ -463,16 +476,17 @@ void hal_display_grab_keep(int on) { (void)on; }
 
 int hal_display_grab(const hal_pic_t *pic)
 {
-    if (!g_comp_up || !pic || pic->w < 2 || pic->h < 2) return -1;
+    if (!g_comp_up || !pic || pic->w < 2 || pic->h < 2 || g_mode.w < 2 || g_mode.h < 2) return -1;
     pthread_mutex_lock(&g_flock);
     sp420_t v;
     void *priv;
     int buf, rc = -1;
-    if (front_read(&v, &priv, &buf) == 0) {
+    vg_rect_t all = { 0, 0, (int)(g_mode.w & ~1u), (int)(g_mode.h & ~1u) };
+    if (front_read(&all, &v, &priv, &buf) == 0) {
         unsigned char *row = malloc(v.ys > v.cs ? v.ys : v.cs);
         if (row) {
-            vg_rect_t all = { 0, 0, (int)(pic->w & ~1u), (int)(pic->h & ~1u) };
-            sp420_draw(pic, &all, &v, row);
+            vg_rect_t to = { 0, 0, (int)(pic->w & ~1u), (int)(pic->h & ~1u) };
+            sp420_draw(pic, &to, &v, row);
             free(row);
             rc = 0;
         }
@@ -490,24 +504,22 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
     /* where the tile's picture is in the mosaic, as compose_one puts it */
     pthread_mutex_lock(&c->lock);
     int have = c->tile_set && c->frame && c->last_w && c->last_h;
-    vg_ratio_t a = c->asp_set && c->asp.w ? c->asp : (vg_ratio_t){ c->last_w, c->last_h };
-    vg_aspect_t how = c->asp_set ? c->how : VG_ASPECT_FIT;
-    vg_rect_t d = have ? aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2) : c->tile;
+    vg_rect_t s, d = { 0, 0, 0, 0 };
+    if (have) place(c, c->last_w, c->last_h, &s, &d);
     pthread_mutex_unlock(&c->lock);
-    if (!have) return -1;
+    /* within the mosaic, even */
+    int x0 = d.x < 0 ? 0 : d.x & ~1, y0 = d.y < 0 ? 0 : d.y & ~1;
+    int x1 = d.x + d.w, y1 = d.y + d.h;
+    if (x1 > (int)g_mode.w) x1 = (int)g_mode.w;
+    if (y1 > (int)g_mode.h) y1 = (int)g_mode.h;
+    d = (vg_rect_t){ x0, y0, (x1 - x0) & ~1, (y1 - y0) & ~1 };
+    if (!have || d.w < 2 || d.h < 2) return -1;
     pthread_mutex_lock(&g_flock);
     sp420_t v;
     void *priv;
     int buf, rc = -1;
-    if (front_read(&v, &priv, &buf) == 0) {
-        /* within the mosaic, even */
-        int x1 = d.x + d.w, y1 = d.y + d.h;
-        if (d.x < 0) d.x = 0;
-        if (d.y < 0) d.y = 0;
-        if (x1 > (int)v.w) x1 = (int)v.w;
-        if (y1 > (int)v.h) y1 = (int)v.h;
-        d = (vg_rect_t){ d.x & ~1, d.y & ~1, (x1 - (d.x & ~1)) & ~1, (y1 - (d.y & ~1)) & ~1 };
-        rc = sp420_copy(&v, &d, pic);
+    if (front_read(&d, &v, &priv, &buf) == 0) {
+        rc = sp420_copy(&v, NULL, pic);
         front_done(buf, priv);
     }
     pthread_mutex_unlock(&g_flock);

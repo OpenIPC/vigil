@@ -528,11 +528,17 @@ void hal_dec_stats(hal_dec_stats_t *out)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* A still decoded on the side (hal_dec_still) and a tile's decoder made:
+ * one after the other, so the still's count of the decoders open holds
+ * while it takes pictures from the common pools. */
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= MAX_CH || codec != VG_CODEC_H264) return -1;     /* no H.265 decoder on this SoC */
     if (si->width > DEC_MAX_W || si->height > DEC_MAX_H) return -1;
     HI_S32 rc;
+    pthread_mutex_lock(&g_still_lock);
     vo_lock();
     dec_teardown(ch);
     analog_park(ch);
@@ -599,12 +605,14 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         goto fail;
     }
     vo_unlock();
+    pthread_mutex_unlock(&g_still_lock);
     fprintf(stderr, "hi3520dv200: decoder %d: H.264 %ux%u, %u refs\n", ch, si->width, si->height, a.stVdecVideoAttr.u32RefFrameNum);
     return 0;
 fail:
     dec_teardown(ch);
     analog_unpark(ch);
     vo_unlock();
+    pthread_mutex_unlock(&g_still_lock);
     return -1;
 }
 
@@ -957,7 +965,6 @@ static void vo_unmap(vo_map_t *m)
  * VDEC_STREAM_S has no end-of-stream flag; in frame mode the picture comes
  * out without the next one. Not run on a board yet. */
 #define STILL_CHN MAX_CH
-static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
                   char *why, size_t cap)

@@ -36,11 +36,12 @@ typedef struct {
     /* Optional: SIGUSR1's snapshot of mosaic `buf` (just composed) into
      * `path`; NULL: the KMS writeback capture of the next flip. */
     void (*shot)(int buf, const char *path);
-    /* Optional: mosaic `buf` read by the CPU (the zero channel's picture,
-     * snapshots: hal_display_grab, hal_display_still), its NV12 planes in
-     * *v (vu 0) until read_done; 0, or -1. NULL: the dumb buffer's own
-     * mapping (kms_mosaic_buf), where it has one. */
-    int  (*read)(int buf, sp420_t *v, void **priv);
+    /* Optional: the part `r` (even, inside the mosaic) of mosaic `buf`
+     * read by the CPU (the zero channel's picture, snapshots, the
+     * Heatmap's measure: hal_display_grab, hal_display_still), its NV12
+     * planes in *v (vu 0, r->w x r->h) until read_done; 0, or -1. NULL:
+     * the dumb buffer's own mapping (kms_mosaic_buf), where it has one. */
+    int  (*read)(int buf, const vg_rect_t *r, sp420_t *v, void **priv);
     void (*read_done)(int buf, void *priv);
 } mosaic_ops_t;
 

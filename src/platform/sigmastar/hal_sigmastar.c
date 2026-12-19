@@ -148,8 +148,8 @@ static hal_caps_t g_caps = {
     .dec_shown_only = 1,
     .margins = 1, .picture = 1,
     .zoom = 1,                      /* the zoom-in window (port_zoom) */
-    .dec_still = 1,
-    .video_grab = 1,                /* each tile's decoder output read (hal_display_grab) */                 /* a spare MI_VDEC channel for one keyframe */
+    .dec_still = 1,                 /* a spare MI_VDEC channel for one keyframe */
+    .video_grab = 1,                /* each tile's decoder output read (hal_display_grab) */
     /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
     /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
@@ -1838,8 +1838,12 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         }
         clock_gettime(CLOCK_MONOTONIC, &t);
         if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) break;
+        /* let go of while it waits: the zero channel's pictures (and the
+         * Heatmap's measure, tile_motion.c, a channel a second) go on */
+        pthread_mutex_unlock(&g_grab_lock);
         struct timespec nap = { 0, 10 * 1000000 };
         nanosleep(&nap, NULL);
+        pthread_mutex_lock(&g_grab_lock);
     }
     if (have) {
         rc = nv12_pic(&bi, pic);

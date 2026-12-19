@@ -2,6 +2,7 @@
 /* sp420.c — semi-planar 4:2:0 into hal_pic_t (sp420.h). */
 #include "sp420.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,11 +45,12 @@ int sp420_copy(const sp420_t *src, const vg_rect_t *r, hal_pic_t *out)
 {
     unsigned x0 = 0, y0 = 0, w = src->w & ~1u, h = src->h & ~1u;
     if (r) {
+        if (r->x < 0 || r->y < 0 || r->w < 2 || r->h < 2) return -1;
         x0 = (unsigned)r->x & ~1u;
         y0 = (unsigned)r->y & ~1u;
         w = (unsigned)r->w & ~1u;
         h = (unsigned)r->h & ~1u;
-        if (r->x < 0 || r->y < 0 || x0 + w > (src->w & ~1u) || y0 + h > (src->h & ~1u)) return -1;
+        if ((uint64_t)x0 + w > (src->w & ~1u) || (uint64_t)y0 + h > (src->h & ~1u)) return -1;
     }
     if (w < 2 || h < 2) return -1;
     unsigned char *y = malloc((size_t)w * h * 3 / 2 + w);

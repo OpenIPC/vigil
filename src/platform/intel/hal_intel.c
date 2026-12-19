@@ -328,24 +328,29 @@ typedef struct {
     VAImage img;
 } vpp_read_t;
 
-static int vpp_read(int buf, sp420_t *v, void **priv)
+static int vpp_read(int buf, const vg_rect_t *rc, sp420_t *v, void **priv)
 {
     VAImageFormat fmt = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
     vpp_read_t *r = calloc(1, sizeof *r);
     if (!r) return -1;
-    if (!va_ok(vaCreateImage(g_dpy, &fmt, (int)V.w, (int)V.h, &r->img), "read image")) {
+    if (rc->x < 0 || rc->y < 0 || rc->w < 2 || rc->h < 2 || (unsigned)(rc->x + rc->w) > V.w ||
+        (unsigned)(rc->y + rc->h) > V.h ||
+        !va_ok(vaCreateImage(g_dpy, &fmt, rc->w, rc->h, &r->img), "read image")) {
         free(r);
         return -1;
     }
     void *p = NULL;
-    if (!va_ok(vaGetImage(g_dpy, V.mosaic[buf], 0, 0, V.w, V.h, r->img.image_id), "read") ||
+    /* only the part asked for: a tile's still, not the whole screen */
+    if (!va_ok(vaGetImage(g_dpy, V.mosaic[buf], rc->x, rc->y, (unsigned)rc->w, (unsigned)rc->h, r->img.image_id),
+               "read") ||
         !va_ok(vaMapBuffer(g_dpy, r->img.buf, &p), "read map")) {
         vaDestroyImage(g_dpy, r->img.image_id);
         free(r);
         return -1;
     }
     const uint8_t *b = p;
-    *v = (sp420_t){ b + r->img.offsets[0], b + r->img.offsets[1], V.w, V.h, r->img.pitches[0], r->img.pitches[1], 0 };
+    *v = (sp420_t){ b + r->img.offsets[0], b + r->img.offsets[1], (unsigned)rc->w, (unsigned)rc->h, r->img.pitches[0],
+                    r->img.pitches[1], 0 };
     *priv = r;
     return 0;
 }
