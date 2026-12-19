@@ -397,6 +397,11 @@ if(NOT VIGIL_PLATFORM_DETECT)
   list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/hal_detect_none.c)
 endif()
 
+# Pictures as every platform's decoders and scalers hand them out
+# (semi-planar 4:2:0) into hal_pic_t: shared, SoC-neutral.
+list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c)
+list(APPEND VIGIL_PLATFORM_INCLUDES ${CMAKE_SOURCE_DIR}/src/platform/pic)
+
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
 target_include_directories(vigil_platform PRIVATE src/core src/core/source src/hal src/arch ${VIGIL_PLATFORM_INCLUDES})
 target_compile_definitions(vigil_platform PRIVATE ${VIGIL_PLATFORM_DEFS})
@@ -440,7 +445,7 @@ foreach(_f au_norm gop_cache rec_pre stream_tap yolo yunet)
 endforeach()
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
 foreach(_f ${VIGIL_PLATFORM_SOURCES})
-  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$")
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$|/sp420\\.c$")
     list(APPEND _hot_sources ${_f})
   endif()
 endforeach()

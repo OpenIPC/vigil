@@ -3,10 +3,12 @@
 # (plain C; the platforms' own code needs the SDK).
 add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/sstar_geom.c
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c
+               ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_mmz.c
                ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_ui_scale.c)
 target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common
+                           ${CMAKE_SOURCE_DIR}/src/platform/pic
                            ${CMAKE_SOURCE_DIR}/src/platform/novatek)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)

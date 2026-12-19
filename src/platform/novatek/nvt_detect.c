@@ -50,6 +50,7 @@
 #include "nvt_net.h"
 #include "mblock.h"
 #include "mgate.h"
+#include "sp420.h"
 #include "yolo.h"
 #include "vg_thread.h"
 
@@ -1805,33 +1806,12 @@ int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, 
     t_dec = now_us();
     pmap = have;
     pva = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, ypa, have);
-    unsigned char *y = pva ? malloc((size_t)ow * oh * 3 / 2) : NULL;
-    if (!y) {
+    /* HD_VIDEO_PXLFMT_YUV420 is NV21 on these chips: Cr first */
+    sp420_t sp = { pva, pva + (uvpa - ypa), ow, oh, ys, ys, 1 };
+    if (!pva || sp420_copy(&sp, NULL, pic) < 0) {
         snprintf(why, cap, pva ? "out of memory" : "the picture could not be mapped");
         goto out;
     }
-    unsigned char *u = y + (size_t)ow * oh, *v = u + (size_t)(ow / 2) * (oh / 2);
-    for (unsigned row = 0; row < oh; ++row) memcpy(y + (size_t)row * ow, pva + (size_t)row * ys, ow);
-    const uint8_t *uv = pva + (uvpa - ypa);
-    /* each chroma row copied whole first: byte reads of uncached memory
-     * cost a bus transfer each */
-    uint8_t *line = malloc(ow);
-    for (unsigned row = 0; line && row < oh / 2; ++row) {
-        const uint8_t *sp = line;
-        memcpy(line, uv + (size_t)row * ys, ow);
-        unsigned char *du = u + (size_t)row * (ow / 2), *dv = v + (size_t)row * (ow / 2);
-        for (unsigned x = 0; x < ow / 2; ++x) {
-            du[x] = sp[2 * x];
-            dv[x] = sp[2 * x + 1];
-        }
-    }
-    if (!line) {
-        free(y);
-        snprintf(why, cap, "out of memory");
-        goto out;
-    }
-    free(line);
-    *pic = (hal_pic_t){ y, u, v, ow, oh, ow, ow / 2 };
     rc = 0;
 out:
     if (pva) hd_common_mem_munmap((void *)pva, pmap);
