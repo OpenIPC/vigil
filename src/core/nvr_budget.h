@@ -76,7 +76,7 @@
 /* The largest camera picture decoded: its class and the size it is costed
  * at (a camera whose main stream has more pixels than that is shown from
  * its sub-stream). */
-typedef enum { NVR_RES_NONE = 0, NVR_RES_2MP, NVR_RES_4MP, NVR_RES_8MP, NVR_RES_12MP, NVR_RES_N } nvr_res_t;
+typedef enum { NVR_RES_NONE = 0, NVR_RES_2MP, NVR_RES_4MP, NVR_RES_5MP, NVR_RES_8MP, NVR_RES_12MP, NVR_RES_N } nvr_res_t;
 
 const char *nvr_res_key(nvr_res_t r);       /* "2mp", ...; "" for none */
 const char *nvr_res_name(nvr_res_t r);      /* "2MP", ... */
@@ -173,8 +173,8 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
 void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int play_n,
                   nvr_row_t *out);
 
-/* The live view's square grids, 1, 4, 9, 16, ... up to `cap`: the
- * playback counts there are. Their number (at most `max`). */
+/* The live view's grids, 1, 4, 9, 10 (2+8), 16, 25, 36, ... up to `cap`:
+ * the playback counts there are. Their number (at most `max`). */
 int nvr_play_counts(int cap, int *out, int max);
 /* The playback counts offered at `res` and `disp` (1 always): those some
  * row of `rows` (channel counts, n_rows) fits. Their number. */
@@ -189,7 +189,7 @@ void nvr_play_limits(const hal_mem_budget_t *b, int channels, nvr_res_t res, int
                      int *sub_n);
 
 /* The table's channel counts, smallest first, those the board takes
- * (`cap`: its channels at most): 4, 9, 16, 32, 36, 64 up to it, and `cap`
+ * (`cap`: its channels at most): 4, 9, 10, 16, 32, 36, 64 up to it, and `cap`
  * itself last when it is none of them. Their number (at most `max`). */
 int nvr_counts(int cap, int *out, int max);
 

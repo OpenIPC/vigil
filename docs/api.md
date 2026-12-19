@@ -2224,7 +2224,7 @@ split, `booted_linux_mb` the kernel's `mem=` this boot, `mode` its name,
 An NVR whose decoders and analytics share one video memory (Novatek;
 `hal_mem_budget`, [detection.md](detection.md#what-fits-the-modes-trade))
 has `nvr` besides: the trade in force, the picture sizes its decoder takes
-and the displays, and a row per channel count (4, 9, 16, 32, 36, 64 up to
+and the displays, and a row per channel count (4, 9, 10, 16, 32, 36, 64 up to
 the board's, its own count last) at the size and display asked for
 (`?max_res=4mp&display=menus`; else those in force, else the largest):
 
@@ -2266,8 +2266,8 @@ the video memory out for; it takes effect after the reboot.
 
 The playback laid out for (`mode.play_n`; Operation > Mode, Playback):
 `playback`, the cameras played at once from their main streams in force
-(a number); `playbacks`, the counts offered (`[1, 4, 9, 16]`: the live
-view's square grids some row fits at this size and display);
+(a number); `playbacks`, the counts offered (`[1, 4, 9, 10, 16]`: the live
+view's grids, 2+8 among them, some row fits at this size and display);
 `table_playback`, the rows' (`?playback=`). Each row counts it: while
 Playback is open the live grid's decoders are given back where only the
 tiles on screen decode, so the larger of the two counts; its memory and

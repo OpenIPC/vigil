@@ -515,13 +515,18 @@ with a submenu).
 
 ![Split opened by the pointer resting on it](../tests/ui/split_hover.png)
 
-**Split** offers 1, 4, 8, 9, 16, 32 and 64 windows, those up to the
+**Split** offers 1, 4, 8, 9, 10, 16, 25, 32, 36 and 64 windows, those up to the
 number of channels the platform can show (`hal_caps()->max_channels`:
 4 on most platforms, so 1 and 4; 8 on a hi3520dv200 DVR, whose analog inputs
 and IP cameras run together, so 1, 4 and 8); the current one is checked.
 The geometry is `ui_layout_cells`: N x N grids for 1, 4, 9, 16 and 64;
 **8** is the classic one large window (3 x 3 cells of a 4 x 4 grid) with
-three small ones down the right and four along the bottom; **32** is an
+three small ones down the right and four along the bottom; **10** (2+8)
+is two large windows (2 x 2 cells each) across the top of a 4 x 4 grid
+and two rows of four small ones under them, each large one about a
+quarter of the screen, so it shows its sub-stream as any quarter tile
+does at 720p and 1080p (the main stream in a tile larger than a quarter,
+`channel.c` view_for); **32** is an
 8 x 4 grid of equal windows, which on a 16:9 screen is the usual way to
 show 32. Window edges are on 16-pixel columns and even rows. Paging walks
 through the channels a page at a time (1 window with four cameras: four
@@ -1077,7 +1082,7 @@ Maintenance, Mode, then the configuration's Export, Import and Factory reset
 ([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
 What is in force is the row chosen when the page opens (the platform's
 own mode until one is chosen); where that mode is none of the rows, none
-is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
+is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 10, 16, 25, 32, 36, 64
 as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
@@ -1104,7 +1109,8 @@ force: the drop-downs open at the size and display in force (none chosen:
 the largest size and Live view, as the platform's own layout runs) and the
 table at the mode in force's channels; a trade saved but not laid out
 yet says in one line that it takes effect after the reboot. Decoding: *Max
-Resolution*, the sizes the decoder takes (2MP, 4MP, 8MP, 12MP); *Local
+Resolution*, the sizes the decoder takes (2MP, 4MP, 5MP: 2592x1944,
+8MP, 12MP); *Local
 display*: Live view, Menus only (cameras on the web and the app), None
 (nothing here, no zero channel); with Live view, *Playback*: a number,
 the cameras played at once from their main streams (1, 4, 9, ... those a
@@ -1112,7 +1118,7 @@ row fits), and beside it, read only, *Sub-stream playback*: how many play
 at once from their sub-streams in the row chosen (the decoders' room the
 live grid gives back, the sessions and rates; it follows every choice).
 Every help is one line. Channels and
-analytics: a row per channel count (4, 9, 16, 32, 36, 64 up to the
+analytics: a row per channel count (4, 9, 10, 16, 32, 36, 64 up to the
 board's, its own count last), columns Detection, Plates, Faces,
 Loitering, Face search (a tick where it fits, a dash where not) and
 For analytics (the video memory left), "does not fit" in red where the
@@ -1365,8 +1371,9 @@ panel and taller rows, had 960x548).
   plays (from sub-streams; past that a toast says the count).
   Between them and the calendar, the pictures of the event the pointer is
   on (**An event's pictures**, below).
-- **Video**: one camera, or the live view's square grids (2x2 up to 4,
-  3x3 up to 9, ... up to the recorder's channels), nothing written
+- **Video**: one camera, or the live view's grids (2x2 up to 4, 3x3 up
+  to 9, 2+8 for 10, 4x4 up to 16, ... up to the recorder's channels,
+  `ui_layout_cells`), nothing written
   over the picture but what a tile does instead of showing it: **No
   recording** with nothing recorded at the clock, **End of the
   recordings** at the end of what is recorded, **No decoder free** (asked

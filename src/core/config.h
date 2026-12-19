@@ -99,7 +99,7 @@ typedef struct {
     /* An NVR's trade of decoders for analytics (nvr_budget.h): the largest
      * camera picture decoded ("" none chosen: the platform's own layout)
      * and what the local display shows. */
-    char max_res[8];                /* nvr_res_key: "", "2mp", "4mp", "8mp", "12mp" */
+    char max_res[8];                /* nvr_res_key: "", "2mp", "4mp", "5mp", "8mp", "12mp" */
     char display[8];                /* nvr_disp_key: "live", "menus", "none" */
     /* ... and the playback it is laid out for: cameras played at once
      * from their main streams (nvr_row_play; from sub-streams as many as
@@ -461,7 +461,7 @@ typedef struct {
  * comes back to it (ui_live.c saves it a few seconds after a change). */
 #define LIVE_PAGE_MAX 64            /* one channel a page, the UI's most channels */
 typedef struct {
-    char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
+    char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "2+8" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
 } config_live_t;
 

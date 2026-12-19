@@ -644,8 +644,12 @@
       tiles = [];
       moved.clear();
       viewEl.textContent = '';
-      // the live view's square grids: 2x2 up to 4, 3x3 up to 9, ...
-      const side = Math.ceil(Math.sqrt(Math.max(1, sel.length)));
+      // the live view's grids (the screen's ui_play.c tiles_place): 2x2 up
+      // to 4, 3x3 up to 9, 2+8 for 10 (two 2 x 2 across the top of a 4 x 4
+      // grid, two rows of four under them), 4x4 up to 16, ...
+      const n = Math.max(1, sel.length), ten = n === 10;
+      const side = ten ? 4 : Math.ceil(Math.sqrt(n));
+      const cellOf = (i) => (ten ? (i < 2 ? [i * 2, 0, 2, 2] : [(i - 2) % 4, 2 + Math.floor((i - 2) / 4), 1, 1]) : [i % side, Math.floor(i / side), 1, 1]);
       viewEl.classList.toggle('four', sel.length > 1);
       viewEl.style.gridTemplateColumns = 'repeat(' + side + ', 1fr)';
       viewEl.style.gridTemplateRows = 'repeat(' + side + ', 1fr)';
@@ -653,6 +657,10 @@
       if (curI >= sel.length) curI = 0;
       sel.forEach((s, i) => {
         const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { dataset: { cam: String(s.cam) } });
+        const [cx, cy, cw, chh] = cellOf(i);
+        holder.style.gridColumn = (cx + 1) + ' / span ' + cw;
+        holder.style.gridRow = (cy + 1) + ' / span ' + chh;
+        if (cw > 1 && side > 3) holder.classList.add('big');
         holder.addEventListener('click', () => chooseTile(i));
         // as the screen's: a double-click plays that camera's main stream
         // alone from the same moment; again, or Esc, the cameras before

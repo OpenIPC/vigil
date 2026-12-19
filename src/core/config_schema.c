@@ -544,7 +544,7 @@ static const char *const tv_standards[] = { "off", "pal", "ntsc", NULL };
 static const char *const ui_formats[] = { "argb8888", "argb1555", NULL };
 static const char *const video_aspects[] = { "fit", "stretch", "fill", NULL };
 /* ui_layout_name's, smallest first */
-static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
+static const char *const live_layouts[] = { "1x1", "2x2", "1+7", "3x3", "2+8", "4x4", "5x5", "8x4", "6x6", "8x8", NULL };
 
 int config_output_mode(const char *s, unsigned *w, unsigned *h, unsigned *hz)
 {
@@ -775,7 +775,7 @@ static const schema_field_t camera_fields[] = {
 static const char *const mode_formats[] = { "",    "d1",  "720n", "960h", "720p", "1080n", "3mn", "4mn",
                                             "1080p", "5mn", "3mp", "4mp", "5mp", NULL };
 
-static const char *const mode_res[] = { "", "2mp", "4mp", "8mp", "12mp", NULL };
+static const char *const mode_res[] = { "", "2mp", "4mp", "5mp", "8mp", "12mp", NULL };
 static const char *const mode_displays[] = { "live", "menus", "none", NULL };
 
 static const schema_field_t mode_fields[] = {
@@ -800,7 +800,7 @@ static const schema_field_t mode_fields[] = {
               "(a fresh board's osmem=32M) and reboot once, before anything records. Not again for the same "
               "split, even if it did not take effect. false: only applying a mode (Operation > Mode) sets it." },
     { .key = "max_res", ENUM(config_mode_t, max_res, mode_res), .def_str = "", .label = "Max Resolution",
-      .help = "An NVR's largest main stream decoded for the screen (2mp, 4mp, 8mp, 12mp); a larger camera shows "
+      .help = "An NVR's largest main stream decoded for the screen (2mp, 4mp, 5mp, 8mp, 12mp); a larger camera shows "
               "its sub-stream. \"\": the platform's own layout. Applied by a reboot." },
     { .key = "display", ENUM(config_mode_t, display, mode_displays), .def_str = "live", .label = "Local display",
       .help = "live: cameras and menus; menus: menus only; none: nothing, no zero channel. Applied by a "
@@ -1620,8 +1620,8 @@ static const schema_field_t display_fields[] = {
 
 static const schema_field_t live_fields[] = {
     { .key = "layout", ENUM(config_live_t, layout, live_layouts), .def_str = "2x2", .live = 1, .label = "Layout",
-      .help = "The live view's windows (1+7: one large, seven small). One with more windows than the "
-              "board has channels shows the largest that fits. A camera full screen by a double click is "
+      .help = "The live view's windows (1+7: one large, seven small; 2+8: two large, eight small). One with "
+              "more windows than the board has channels shows the largest that fits. A camera full screen by a double click is "
               "not kept, the grid it came from is." },
     { .key = "page", INT(config_live_t, page), .def_int = 1, .min = 1, .max = LIVE_PAGE_MAX, .live = 1,
       .label = "Page",

@@ -39,9 +39,9 @@ mode:
   # mode (Operation > Mode) sets it. Default true.
   auto_split: true
   # Max Resolution: An NVR's largest main stream decoded for the screen (2mp,
-  # 4mp, 8mp, 12mp); a larger camera shows its sub-stream. "": the platform's
-  # own layout. Applied by a reboot. One of: "", 2mp, 4mp, 8mp, 12mp. Default
-  # "".
+  # 4mp, 5mp, 8mp, 12mp); a larger camera shows its sub-stream. "": the
+  # platform's own layout. Applied by a reboot. One of: "", 2mp, 4mp, 5mp,
+  # 8mp, 12mp. Default "".
   max_res: ""
   # Local display: live: cameras and menus; menus: menus only; none: nothing,
   # no zero channel. Applied by a reboot. One of: live, menus, none. Default
@@ -1119,10 +1119,11 @@ display:
 # after the user changes it (and when vigild stops), so that a restart comes
 # back to it. Through the API it applies at once.
 live:
-  # Layout: The live view's windows (1+7: one large, seven small). One with
-  # more windows than the board has channels shows the largest that fits. A
-  # camera full screen by a double click is not kept, the grid it came from
-  # is. One of: 1x1, 2x2, 1+7, 3x3, 4x4, 5x5, 8x4, 6x6, 8x8. Default 2x2.
+  # Layout: The live view's windows (1+7: one large, seven small; 2+8: two
+  # large, eight small). One with more windows than the board has channels
+  # shows the largest that fits. A camera full screen by a double click is not
+  # kept, the grid it came from is. One of: 1x1, 2x2, 1+7, 3x3, 2+8, 4x4, 5x5,
+  # 8x4, 6x6, 8x8. Default 2x2.
   layout: "2x2"
   # Page: Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2:
   # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default

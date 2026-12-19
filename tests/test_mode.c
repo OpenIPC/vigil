@@ -310,13 +310,13 @@ static void test_catalogue(void)
     /* NVRs: channel counts only. */
     n = chmode_catalogue(&k_nvr16, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "16-channel NVR: %s", ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 10xip 16xip"), "16-channel NVR: %s", ids);
     n = chmode_catalogue(&k_nvr32, 0, 64, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip 25xip 32xip"), "32-channel NVR: %s", ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 10xip 16xip 25xip 32xip"), "32-channel NVR: %s", ids);
     n = chmode_catalogue(&k_nvr32, 0, 16, rows, CHMODE_ROWS_MAX);
     ids_of(rows, n, ids, sizeof ids);
-    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 16xip"), "32-channel NVR, vigild's 16: %s", ids);
+    CHECK(!strcmp(ids, "1xip 4xip 8xip 9xip 10xip 16xip"), "32-channel NVR, vigild's 16: %s", ids);
     r = (chmode_row_t){ 0, HAL_FMT_NONE, 12, HAL_FMT_NONE };
     CHECK(chmode_check(&k_nvr32, &r, 0, 64, why, sizeof why) < 0, "12 channels: %s", why);
 
@@ -963,7 +963,8 @@ static void test_nvr_rates(void)
     CHECK(r.fits && r.play_subs >= 30 && r.play_subs <= 32, "32 channels: about every one from its sub-stream (%d)",
           r.play_subs);
     int pc[8], npc = nvr_play_counts(16, pc, 8);
-    CHECK(npc == 4 && pc[0] == 1 && pc[1] == 4 && pc[2] == 9 && pc[3] == 16, "counts: the live view's grids (%d)", npc);
+    CHECK(npc == 5 && pc[0] == 1 && pc[1] == 4 && pc[2] == 9 && pc[3] == 10 && pc[4] == 16,
+          "counts: the live view's grids, 2+8 among them (%d)", npc);
     int rows[] = { 4, 16 };
     npc = nvr_play_offered(&ses, NULL, rows, 2, NVR_RES_2MP, HAL_DISP_LIVE, pc, 8);
     CHECK(npc == 2 && pc[1] == 4, "offered: what a row's sessions take (%d: %d)", npc, npc > 1 ? pc[npc - 1] : 0);
@@ -989,8 +990,12 @@ static void test_nvr_budget(const char *dir)
 {
     /* the classes and the display's choices */
     CHECK(nvr_res_parse("8mp") == NVR_RES_8MP && nvr_res_parse("12MP") == NVR_RES_12MP &&
-              nvr_res_parse("") == NVR_RES_NONE && nvr_res_parse("5mp") == NVR_RES_NONE,
-          "picture classes by key");
+              nvr_res_parse("") == NVR_RES_NONE && nvr_res_parse("5mp") == NVR_RES_5MP &&
+              nvr_res_parse("6mp") == NVR_RES_NONE && nvr_res_w(NVR_RES_5MP) == 2592 && nvr_res_h(NVR_RES_5MP) == 1944,
+          "picture classes by key: 5MP is 2592x1944");
+    CHECK(nvr_res_fits(NVR_RES_5MP, 2592, 1944) && nvr_res_fits(NVR_RES_5MP, 2560, 1920) &&
+              !nvr_res_fits(NVR_RES_5MP, 3840, 2160),
+          "5MP: both 5MP shapes within it, a 4K camera over it");
     CHECK(nvr_res_fits(NVR_RES_4MP, 2560, 1440) && nvr_res_fits(NVR_RES_4MP, 2688, 1520) &&
               !nvr_res_fits(NVR_RES_4MP, 2592, 1944) && nvr_res_fits(NVR_RES_8MP, 3840, 2160) &&
               !nvr_res_fits(NVR_RES_8MP, 4000, 3000) && nvr_res_fits(NVR_RES_NONE, 8000, 6000),
@@ -1015,17 +1020,20 @@ static void test_nvr_budget(const char *dir)
 
     /* the table's channel counts: never hard-wired to a board */
     int c[8], n = nvr_counts(36, c, 8);
-    CHECK(n == 5 && c[0] == 4 && c[3] == 32 && c[4] == 36, "36 channels: 4, 9, 16, 32, 36 (%d)", n);
+    CHECK(n == 6 && c[0] == 4 && c[2] == 10 && c[4] == 32 && c[5] == 36, "36 channels: 4, 9, 10, 16, 32, 36 (%d)", n);
     n = nvr_counts(25, c, 8);
-    CHECK(n == 4 && c[2] == 16 && c[3] == 25, "25: the board's own count last (%d: %d)", n, n ? c[n - 1] : 0);
+    CHECK(n == 5 && c[3] == 16 && c[4] == 25, "25: the board's own count last (%d: %d)", n, n ? c[n - 1] : 0);
     n = nvr_counts(64, c, 8);
-    CHECK(n == 6 && c[5] == 64, "64: up to 64");
+    CHECK(n == 7 && c[6] == 64, "64: up to 64");
+    n = nvr_counts(9, c, 8);
+    CHECK(n == 2 && c[1] == 9, "9 channels: no 10 (%d)", n);
     n = nvr_counts(2, c, 8);
     CHECK(n == 1 && c[0] == 2, "2 channels: only 2");
 
     /* the classes a decoder takes */
     nvr_res_t cls[NVR_RES_N];
-    CHECK(nvr_classes(&k_nt, cls, NVR_RES_N) == 4 && cls[3] == NVR_RES_12MP, "NT98332: 2MP to 12MP");
+    CHECK(nvr_classes(&k_nt, cls, NVR_RES_N) == 5 && cls[2] == NVR_RES_5MP && cls[4] == NVR_RES_12MP,
+          "NT98332: 2MP to 12MP, 5MP among them");
     hal_mem_budget_t nt68 = k_nt;
     nt68.max_w = 2560;
     nt68.max_h = 1440;
@@ -1125,7 +1133,7 @@ static void test_nvr_budget(const char *dir)
     CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_DETECT, need, sizeof need) == 0,
           "detection fits 16 x 8MP: nothing needed");
     CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == 1 &&
-              strstr(need, "needs mode 16 channels at 4MP") && strstr(need, "Operation > Mode"),
+              strstr(need, "needs mode 16 channels at 5MP") && strstr(need, "Operation > Mode"),
           "face search at 16 x 8MP: a smaller picture first (%s)", need);
     hal_mem_budget_t tiny = k_nt;
     tiny.video_kb = 150 * 1024;
@@ -1170,7 +1178,7 @@ static void test_nvr_sigmastar(void)
     CHECK(nvr_dec_once_kb(&k_ss.dec, 704, 576) == 0 && vlc >= 5504 - 512 && vlc < 5504,
           "the VLC buffer's growth: none at D1, a 4K camera's at 4K (%u)", vlc);
     nvr_res_t cls[NVR_RES_N];
-    CHECK(nvr_classes(&k_ss, cls, NVR_RES_N) == 4 && cls[3] == NVR_RES_12MP, "SSR621Q: 2MP to 12MP");
+    CHECK(nvr_classes(&k_ss, cls, NVR_RES_N) == 5 && cls[4] == NVR_RES_12MP, "SSR621Q: 2MP to 12MP");
     nvr_row_t r;
     /* 16 tiles of D1 sub-streams (16 x 4544 + an eighth: none here) with
      * one 8MP main stream decoded beside them (a still), against two 8MP
