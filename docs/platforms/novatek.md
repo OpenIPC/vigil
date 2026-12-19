@@ -521,6 +521,83 @@ Drawn with the UI, the arrow is in the write-back (a dump of it at
 720x576 shows it); the CVBS TV out itself has not been watched on a
 monitor.
 
+## A keyframe decoded on the side
+
+`hal_dec_still` (a snapshot at the main stream's size while the tile
+decodes the sub-stream, `source=nvr`; a Day summary tile's picture of a
+recording, `docs/recording.md`) is `nvt_still` in `nvt_detect.c`, the
+plates' keyframe decoder's way on resources of its own, taken for the one
+keyframe and given back before it returns:
+
+- a decoder path after the display's (detection's range), opened by user
+  push for the keyframe's codec and size with one picture;
+- user-pool blocks: the bitstream (the keyframe and a quarter more, in
+  MiB), the decoded picture, and a plain 4:2:0 picture of the stream's
+  size. They are counted in detection's room (with the plates' keyframe
+  decoder's share kept) where pools_init set one aside; refused, with
+  how much is free, when detection's channels hold it. With no room set
+  aside, the user pool's own part, and a block it does not have is
+  refused;
+- the decoder puts its picture out tiled (`HD_VIDEO_PXLFMT_YUV420_MB2`
+  on an NT98332), which the CPU cannot read as rows. A videoproc device
+  of its own (123) writes it out plain at its size, read through an
+  uncached mapping (a cached alias of a hardware-written block was once
+  followed by the board resetting: Recorder detection, the motion
+  measure), each chroma row copied whole before it is split: byte reads
+  of uncached memory took 869 ms for a 4K picture, row copies 160 ms.
+
+Run on an NT98332 (the user's eleven cameras, vigild from `/tmp`):
+`GET /api/v1/channels/<n>/snapshot.jpg?source=nvr` gave the main
+stream's picture at its own size for every camera tried, H.265 from
+1920x1080 to 3840x2160 ("novatek: still: H.265 3840x2160 decoded on path
+38, untiled by the scaler in 45 ms, read in 160"; 17 ms and 113 at
+2592x1944, 23 and 58 at 1080p), the pictures right in colour and shape;
+thirty in a row on four cameras, all 200, nothing left behind. No
+recording disk was there, so a Day summary tile was not tried on the
+board (the same call). NA51068 builds it and has not run it.
+
+## Decoder throughput (the Mode's rates)
+
+Measured on 2026-12-19 with nvt_decbench (an HDAL decoder -> videoproc ->
+videoout line a channel, as `dec_make`; synthetic H.264 and H.265
+streams), vigild stopped:
+
+| | NA51103 (NT98332) | NA51068 (NT98321) |
+|---|---|---|
+| engine, H.265 | ~550-640 Mpx/s at 90 % busy; a picture ~0.1 ms + 1.55 ms a megapixel | ~580 Mpx/s (1.72 ms a megapixel) |
+| engine, H.264 | ~500 Mpx/s (1.8 ms a megapixel) | ~465 Mpx/s (2.17 ms a megapixel) |
+| decoder sessions (`max_total_cam_ch`) | 64 | 20 |
+| scaler | never the first limit | ~450 Mpx/s of input, ~1 ms a job |
+| many tiles | 32 D1 tiles at 25 fps keep up (800 pictures/s, engine 62 % busy), 36 do not | 16 IP tiles and 4 detection channels fill the 20 sessions |
+| memory bus | 68-81 % busy at the decoder's peak | 92-98 % at the decoder's peak |
+
+The display scales every tile at its 30 Hz tick whatever the camera
+sends: the kernel's scheduler (opennovatek's `gs`, `sched_tick`) repeats a
+window's last picture into each new display frame, since the video plane's
+frames are composed afresh from all the windows (the vendor's
+BUF_REPEAT). 37-72 % of the scaler's jobs repeat a picture unchanged
+(55 % for 64 D1 tiles at 15 fps, 72 % for one 4K camera full screen):
+this, not the engine, caps the NT98332 near 800 pictures a second. Not
+skippable from vigild: a skip needs the display frame to keep the
+window's last picture, which the scheduler's frame rotation does not (a
+fix belongs in `gs`: start each display frame as a copy of the last one
+and scale only the windows with a new picture).
+
+The Mode counts them (`nvt_det_budget`'s neighbour in `mem_init`,
+`hal_mem_budget_t`): the engine at H.264's figures, 90 % the most; the
+sessions read from `max_total_cam_ch` (the grid's and the channels
+analysed); on NA51103 the pictures and scaler jobs a second (each tile
+30 a second) against about 1900; on NA51068 the scaler's input against
+450 Mpx/s, and every rate warned of from 70 % (the memory bus), 80 %
+elsewhere. Every camera is counted at 25 fps. A row past one does not fit
+and says which; the channels analysed are cut to what the sessions and the
+engine leave beside the live view. A hybrid row of an NT98321 (analog
+inputs and IP cameras) is refused past the 20 sessions or the scaler,
+each analog live view counted at 15 pictures a second (8 1080p-class
+inputs about 250 Mpx/s, an estimate); analog-only rows keep every class.
+Without detection here (no engine or no model), the HDAL memory it would
+have had goes to the decoders' pools, in their proportions.
+
 ## Video memory
 
 The decoders, the planes and the recorder's analytics share the HDAL

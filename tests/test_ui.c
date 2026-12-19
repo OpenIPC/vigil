@@ -15769,9 +15769,37 @@ static void test_mode_page(void)
                   !find("For analytics", 0) && find("Video memory", 0) && !find("does not fit", 0),
               "no engine: said once, no kinds' columns; every row fits 157 MB at 12MP");
         CHECK(mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED) &&
-                  find("16 channels: 132 MB of video memory for the decoders and the screen, 25 MB free.", 1),
-              "16 in force: what its decoders take");
+                  find("16 channels: 144 MB of video memory for the decoders and the screen, 13 MB free.", 1) &&
+                  !find("Only the tiles on screen are decoded", 0),
+              "16 in force: what its decoders take, the grid's with a still beside it");
         shot("operation_mode_nvr_sigmastar");
+        /* 4 at 12MP: full screen and a playback take more than the grid,
+         * so 4 and 9 cost the same, and the row says why */
+        if (mode_radio(0)) {
+            lv_area_t a;
+            lv_obj_get_coords(mode_radio(0), &a);
+            click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
+        }
+        run(200);
+        CHECK(find("4 channels: 132 MB of video memory", 1) &&
+                  find("Only the tiles on screen are decoded: full screen and a playback (2 main streams) take more "
+                       "than 4 tiles with a still beside them.", 1),
+              "4 at 12MP: the main streams' figure, and why");
+        shot("operation_mode_nvr_sigmastar_4ch");
+        /* measured rates (as an NT98332's, every tile scaled at the 30 Hz
+         * tick): 16 tiles near the pipeline's limit say so */
+        while (ui_page_top()) button(BTN_RIGHT);
+        static hal_mem_budget_t rt;
+        rt = mb;
+        rt.dec_pic_us = 100, rt.dec_mpx_us = 1800, rt.dec_busy_pct = 90, rt.rate_shown_only = 1;
+        rt.tile_hz = HAL_TICK_HZ, rt.pipe_jobs_s = 1000;
+        ui_mode_bridge_mem(&rt);
+        ui_operation_open(UI_OPERATION_MODE);
+        run(300);
+        CHECK(find("Near the limit: 880 pictures and scaler jobs a second (of about 1000).", 1),
+              "16 tiles near the pipeline's measured limit: said");
+        shot("operation_mode_nvr_rates");
+        ui_mode_bridge_mem(&mb);
         while (ui_page_top()) button(BTN_RIGHT);
         mb.max_decoders = 4;
         ui_operation_open(UI_OPERATION_MODE);

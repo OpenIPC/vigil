@@ -734,17 +734,27 @@
     resSel.value = n.table_max_res;
     const dispSel = h('select', { name: 'display' }, n.displays.map((x) => h('option', { value: x.key }, x.name)));
     dispSel.value = n.table_display;
+    // the playback laid out for, as the screen's (ui_set_mode.c)
+    const plays = n.playbacks || [];
+    const playSel = h('select', { name: 'playback' }, plays.map((x) => h('option', { value: x.key }, x.count + ' from ' + (x.from === 'sub' ? 'sub-streams' : 'main streams'))));
+    if (plays.length) playSel.value = n.table_playback;
     const again = async () => {
-      const r = await VG.api('GET', '/system/mode?max_res=' + encodeURIComponent(resSel.value) + '&display=' + encodeURIComponent(dispSel.value));
+      const r = await VG.api('GET', '/system/mode?max_res=' + encodeURIComponent(resSel.value) + '&display=' + encodeURIComponent(dispSel.value) +
+        (plays.length ? '&playback=' + encodeURIComponent(playSel.value) : ''));
       if (r.ok && r.data.nvr) modeNvr(pane, r.data);
     };
     resSel.addEventListener('change', again);
     dispSel.addEventListener('change', again);
+    playSel.addEventListener('change', again);
+    const playHelp = 'The cameras the screen\'s Playback plays at once, from their main streams or their recorded sub-streams (a fraction of the decoding). While it is open the live view\'s decoders are given back, so the larger of the two counts.' +
+      (n.sub_recorded ? ' ' + n.sub_recorded + ' of the ' + n.cameras + ' cameras record their sub-stream too: they play from it.'
+        : ' No camera records its sub-stream (Record > Record Mode): playback from sub-streams needs it.');
     pane.appendChild(h('h4', 'Decoding'));
     pane.appendChild(h('div.panel',
       row('Largest camera picture decoded', resSel, 'The largest main stream decoded for this screen (full screen, playback). A camera whose main stream is larger still records it, and shows its sub-stream. ' +
         (ai ? 'A smaller size leaves more video memory to the analytics.' : 'A smaller size takes less video memory.')),
-      row('Local display', dispSel, (ai ? DISP_HELP : DISP_HELP_PLAIN)[n.table_display])));
+      row('Local display', dispSel, (ai ? DISP_HELP : DISP_HELP_PLAIN)[n.table_display]),
+      plays.length && n.table_display === 'live' ? row('Playback at once', playSel, playHelp) : null));
     pane.appendChild(h('h4', ai ? 'Channels and analytics' : 'Channels'));
     const kinds = ai ? n.kinds : [];
     const body = h('tbody');
@@ -755,8 +765,11 @@
       why.textContent = '';
       if (!m.fits) why.appendChild(h('p.bad', m.channels + ' channels: ' + m.why + '.'));
       else if (!ai) why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB free.'));
-      else {
-        why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB for the analytics.'));
+      else why.appendChild(h('p', m.channels + ' channels: ' + m.decoders_mb + ' MB of video memory for the decoders and the screen, ' + m.analytics_mb + ' MB for the analytics.'));
+      if (m.fits && m.decoders_note) why.appendChild(h('p.note', 'Only the tiles on screen are decoded: ' + m.decoders_note + '.'));
+      if (m.fits && m.rate_note) why.appendChild(h('p.warn', '\u26a0 Near the limit: ' + m.rate_note + '.'));
+      if (m.fits && m.playback_note) why.appendChild(h('p.warn', '\u26a0 Playback: ' + m.playback_note + '.'));
+      if (m.fits && ai) {
         for (const k of kinds) if (!m.kinds[k.key].fits) why.appendChild(h('p.note', k.name + ': ' + m.kinds[k.key].why + '.'));
         if (m.analysed) why.appendChild(h('p.note', 'Detection on up to ' + m.analysed + ' camera' + (m.analysed === 1 ? '' : 's') + ': with all of them on, the engine looks at each every ' + (m.look_ms / 1000).toFixed(1) + ' s.'));
       }
@@ -786,7 +799,8 @@
     pane.appendChild(what);
     act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {
       if (!sel || !confirm('Apply ' + sel.channels + ' channels at ' + resName(n.table_max_res) + ', ' + dispName(n.table_display) + '? The recorder reboots; recording stops until it is back.')) return;
-      const a = await VG.api('PUT', '/system/mode', { id: sel.id, max_res: n.table_max_res, display: n.table_display });
+      const a = await VG.api('PUT', '/system/mode', Object.assign({ id: sel.id, max_res: n.table_max_res, display: n.table_display },
+        n.table_playback ? { playback: n.table_playback } : {}));
       VG.toast(a.ok ? (a.data.rebooting ? 'Saved: the recorder reboots' : (a.data.message || 'Saved')) : VG.why(a), a.ok ? 'ok' : 'bad');
     } } }, d.platform.reboots ? 'Apply and reboot' : 'Apply'));
     pane.appendChild(act);

@@ -100,6 +100,7 @@
 #include "secret.h"
 #include "sys.h"
 #include "sys_disk.h"
+#include "tile_motion.h"
 #include "snapshot.h"
 #include "telegram.h"
 #include "hooks.h"
@@ -1107,9 +1108,15 @@ static void tell_mode(const vigil_config_t *c)
         m.max_w = nvr_res_w(res);
         m.max_h = nvr_res_h(res);
         m.display = disp < 0 ? HAL_DISP_LIVE : disp;
+        /* the playback the Mode lays out for */
+        int sub = !strcmp(c->mode.play_from, "sub");
+        m.play_n = c->mode.play_n;
+        m.play_w = sub ? HAL_SUB_W : m.max_w;
+        m.play_h = sub ? HAL_SUB_H : m.max_h;
     }
     g_display = m.max_w ? m.display : HAL_DISP_LIVE;
     nvr_boot_set(m.max_w ? res : NVR_RES_NONE, g_display, chmode_row_channels(&row));
+    if (m.max_w) nvr_boot_play_set(m.play_n, m.play_w == HAL_SUB_W && m.play_h == HAL_SUB_H);
     channels_set_dec_cap(m.max_w, m.max_h);
     channels_set_no_tiles(g_display != HAL_DISP_LIVE);
     play_set_cap(m.max_w, m.max_h);
@@ -1330,6 +1337,12 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return 1;
     }
+    /* the decoder engine's measured rate: a playback of more than it keeps
+     * up with plays keyframes, and says so (playback.h) */
+    {
+        const hal_mem_budget_t *rb = hal_mem_budget();
+        if (rb) play_set_rate(rb->dec_pic_us, rb->dec_mpx_us, rb->dec_busy_pct);
+    }
     /* no display after all (the boot's video memory layout has none) */
     if (!hal_caps()->display && g_display != HAL_DISP_NONE && hal_mem_budget()) {
         g_display = HAL_DISP_NONE;
@@ -1417,6 +1430,7 @@ int main(int argc, char **argv)
         recdet_apply(running);
         recdet_on_face(snapshot_face);  /* a face's frame and crop to the images share */
         if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");
+        tile_motion_start();            /* without an engine: the Heatmap's motion from the tiles */
         api_start();                    /* failing to start it is logged, not fatal */
         web_start();                    /* the same */
         onvif_start();                  /* the same */
@@ -1459,6 +1473,7 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        tile_motion_stop();
         recdet_stop();                  /* before the alarms: it reports into them */
         alarm_stop();
         telegram_stop();                /* after the alarms: nothing new is queued */

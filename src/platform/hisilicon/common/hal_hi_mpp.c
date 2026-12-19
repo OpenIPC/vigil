@@ -163,6 +163,8 @@ static hal_caps_t g_caps = {
     .name = HI_SOC, .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = HI_DEC_MAX_W, .dec_max_h = HI_DEC_MAX_H,
     .max_channels = MAX_CH,
+    .dec_still = VDEC_MAX_CHN_NUM > MAX_CH,         /* a VDEC channel past the tiles' for one keyframe */
+    .video_grab = 1,                                /* each VO channel's picture (HI_MPI_VO_GetChnFrame) */
     .zoom = 1,                                      /* the VPSS crop and the VO rectangle */
     .margins = 1, .picture = 1,                     /* the output's inner rectangle, VO's CSC */
     .audio_out = 1,                                 /* AO HDMI_AO_DEV into the HDMI transmitter */
@@ -639,15 +641,6 @@ void hal_dec_close(int ch)
 /* A VDEC per channel, each with its private picture pool in the MMZ
  * (sized by the SPS): no separate heap to count here. */
 
-/* A picture decoded on the side (hal_decoder.h): not here yet; the
- * snapshot takes the tile's picture. */
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
-{
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes no picture on the side yet");
-    return -1;
-}
 void hal_dec_stats(hal_dec_stats_t *out)
 {
 #ifdef HI_CAPTURE
@@ -1153,6 +1146,125 @@ static void chn_unmap(chn_map_t *m)
 {
     HI_MPI_SYS_Munmap(m->my, m->ly);
     HI_MPI_SYS_Munmap(m->mc, m->lc);
+}
+
+/* A picture decoded on the side (hal_decoder.h): the last VDEC channel,
+ * past the tiles' (VDEC_MAX_CHN_NUM is 32 or 64, the tiles 16), created
+ * for the keyframe's codec and size with its own private pool, bound to
+ * nothing, its pictures linear and uncompressed (VDEC_CHN_PARAM_S) so the
+ * CPU reads them as rows; the keyframe sent with the end of the stream so
+ * the picture comes out at once (HI_MPI_VDEC_GetImage), copied, and the
+ * channel destroyed: its MMZ given back before this returns. Not run on
+ * a board yet. */
+#define STILL_CHN (VDEC_MAX_CHN_NUM - 1)
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+                  char *why, size_t cap)
+{
+#if VDEC_MAX_CHN_NUM > MAX_CH
+    if (codec != VG_CODEC_H264 && (codec != VG_CODEC_H265 || !HI_DEC_H265)) {
+        snprintf(why, cap, "%s is not decoded here", vg_codec_name(codec));
+        return -1;
+    }
+    if (!si || !si->width || !si->height || !key || !key->len) {
+        snprintf(why, cap, "no picture size or keyframe");
+        return -1;
+    }
+    if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) {
+        snprintf(why, cap, "%ux%u is past the decoder's %ux%u", si->width, si->height, g_caps.dec_max_w,
+                 g_caps.dec_max_h);
+        return -1;
+    }
+    PAYLOAD_TYPE_E pt = codec == VG_CODEC_H264 ? PT_H264 : PT_H265;
+    VDEC_CHN_ATTR_S a;
+    memset(&a, 0, sizeof a);
+    a.enType = pt;
+    /* the least stream buffer vdec.ko takes (hal_dec_open), or the
+     * keyframe's own size where that is larger */
+    a.u32BufSize = si->width * si->height * 3 / 4;
+    if (a.u32BufSize < key->len + 4096) a.u32BufSize = (HI_U32)key->len + 4096;
+    a.u32Priority = 1;
+    a.u32PicWidth = si->width;
+    a.u32PicHeight = si->height;
+    a.stVdecVideoAttr.enMode = VIDEO_MODE_FRAME;
+    a.stVdecVideoAttr.u32RefFrameNum = si->refs;
+    a.stVdecVideoAttr.bTemporalMvpEnable = codec == VG_CODEC_H265;
+    HI_U32 blk;
+    VB_PIC_BLK_SIZE(si->width, si->height, pt, blk);
+    unsigned n_blk = si->refs + PIC_BLKS_EXTRA;     /* as a tile's: the decoder waits for no block */
+    pthread_mutex_lock(&g_still_lock);
+    HI_S32 rc;
+    int made = 0, got = 0, out = -1;
+    VIDEO_FRAME_INFO_S f;
+    memset(&f, 0, sizeof f);
+    HI_MPI_VDEC_SetChnVBCnt(STILL_CHN, n_blk);
+    if ((rc = HI_MPI_VDEC_CreateChn(STILL_CHN, &a)) != HI_SUCCESS) {
+        snprintf(why, cap, "no decoder for %ux%u now (0x%x: needs ~%u MiB of MMZ)", si->width, si->height, rc,
+                 (blk * n_blk + a.u32BufSize) >> 20);
+        goto done;
+    }
+    made = 1;
+    VDEC_CHN_PARAM_S cp;
+    if (HI_MPI_VDEC_GetChnParam(STILL_CHN, &cp) == HI_SUCCESS) {
+        cp.enVideoFormat = VIDEO_FORMAT_LINEAR;
+        cp.enCompressMode = COMPRESS_MODE_NONE;
+        cp.s32DecMode = 2;                      /* I pictures only: there is nothing else */
+        HI_MPI_VDEC_SetChnParam(STILL_CHN, &cp);
+    }
+    HI_MPI_VDEC_SetDisplayMode(STILL_CHN, VIDEO_DISPLAY_MODE_PLAYBACK);
+    if ((rc = HI_MPI_VDEC_StartRecvStream(STILL_CHN)) != HI_SUCCESS) {
+        snprintf(why, cap, "the decoder did not start (0x%x)", rc);
+        goto done;
+    }
+    VDEC_STREAM_S st = {
+        .pu8Addr = (HI_U8 *)key->data,
+        .u32Len = (HI_U32)key->len,
+        .u64PTS = key->pts_us,
+        .bEndOfFrame = HI_TRUE,
+        .bEndOfStream = HI_TRUE,                /* the picture out now, not held for the next */
+    };
+    if ((rc = HI_MPI_VDEC_SendStream(STILL_CHN, &st, timeout_ms > 0 ? timeout_ms : 500)) != HI_SUCCESS) {
+        snprintf(why, cap, "HI_MPI_VDEC_SendStream 0x%x", rc);
+        goto done;
+    }
+    if ((rc = HI_MPI_VDEC_GetImage(STILL_CHN, &f, timeout_ms > 0 ? timeout_ms : 500)) != HI_SUCCESS) {
+        snprintf(why, cap, "no picture in %d ms (0x%x)", timeout_ms, rc);
+        goto done;
+    }
+    got = 1;
+    const VIDEO_FRAME_S *v = &f.stVFrame;
+    if (v->enPixelFormat != PIXEL_FORMAT_YUV_SEMIPLANAR_420 || v->enVideoFormat != VIDEO_FORMAT_LINEAR ||
+        v->enCompressMode != COMPRESS_MODE_NONE || !v->u32PhyAddr[0] || !v->u32PhyAddr[1] || v->u32Width < 2 ||
+        v->u32Height < 2 || v->u32Stride[0] < v->u32Width || v->u32Stride[1] < v->u32Width) {
+        snprintf(why, cap, "the decoder's picture is format %d, layout %d, compression %d: not linear 4:2:0",
+                 v->enPixelFormat, v->enVideoFormat, v->enCompressMode);
+        goto done;
+    }
+    chn_map_t m;
+    if (chn_map(&f, &m) < 0) {
+        snprintf(why, cap, "the picture could not be mapped");
+        goto done;
+    }
+    out = hi_pic_copy(&m.p, pic);
+    chn_unmap(&m);
+    if (out < 0) snprintf(why, cap, "out of memory");
+done:
+    if (got) HI_MPI_VDEC_ReleaseImage(STILL_CHN, &f);
+    if (made) {
+        HI_MPI_VDEC_StopRecvStream(STILL_CHN);
+        HI_MPI_VDEC_DestroyChn(STILL_CHN);
+    }
+    pthread_mutex_unlock(&g_still_lock);
+    if (out == 0)
+        fprintf(stderr, HI_SOC ": still: %s %ux%u decoded on VDEC %d\n", vg_codec_name(codec), pic->w, pic->h,
+                STILL_CHN);
+    return out;
+#else
+    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
+    snprintf(why, cap, "no VDEC channel past the tiles' on this SoC");
+    return -1;
+#endif
 }
 
 int hal_display_grab(const hal_pic_t *pic)

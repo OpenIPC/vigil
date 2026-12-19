@@ -25,7 +25,7 @@ typedef struct {
     lv_obj_t      *what, *moves, *dropped, *unverified, *apply, *status;
     lv_timer_t    *poll;                /* while it is being applied */
     /* an NVR's trade: the page built again for each choice above the table */
-    lv_obj_t      *pane, *res_dd, *disp_dd, *kinds;
+    lv_obj_t      *pane, *res_dd, *disp_dd, *play_dd, *kinds;
 } mode_page_t;
 
 static void nvr_build(mode_page_t *m);
@@ -212,7 +212,8 @@ static void apply_yes(void *user)
     if (m->sel < 0 || m->poll) return;
     char msg[240] = "";
     int rc = m->cat->nvr && MO()->apply_nvr
-                 ? MO()->apply_nvr(m->cat->rows[m->sel].id, m->cat->res_sel, m->cat->disp_sel, msg, sizeof msg)
+                 ? MO()->apply_nvr(m->cat->rows[m->sel].id, m->cat->res_sel, m->cat->disp_sel, m->cat->play_sel, msg,
+                                   sizeof msg)
                  : MO()->apply(m->cat->rows[m->sel].id, msg, sizeof msg);
     if (rc < 0) {
         ui_toast(UI_TOAST_BAD, "Not applied: %s", msg);
@@ -271,15 +272,37 @@ static const char *disp_help(int i, int analytics)
 static void choice_cb(lv_event_t *e)
 {
     mode_page_t *m = lv_event_get_user_data(e);
-    char res[8] = "", disp[8];
+    char res[8] = "", disp[8], play[12] = "";
     int ri = (int)lv_dropdown_get_selected(m->res_dd), di = (int)lv_dropdown_get_selected(m->disp_dd);
+    int pi = m->play_dd ? (int)lv_dropdown_get_selected(m->play_dd) : -1;
     if (ri >= 0 && ri < m->cat->n_res) snprintf(res, sizeof res, "%s", m->cat->res[ri]);
     snprintf(disp, sizeof disp, "%s", disp_key(di));
-    if (MO()->catalogue_nvr(res, disp, m->cat) < 0) return;
-    lv_obj_t *focus = lv_event_get_target(e) == m->res_dd ? NULL : (lv_obj_t *)1;
+    if (pi >= 0 && pi < m->cat->n_play) snprintf(play, sizeof play, "%s", m->cat->play[pi]);
+    lv_obj_t *t = lv_event_get_target(e);
+    int which = t == m->res_dd ? 0 : t == m->disp_dd ? 1 : 2;
+    if (MO()->catalogue_nvr(res, disp, play[0] ? play : NULL, m->cat) < 0) return;
     nvr_build(m);
     /* the control just used keeps the focus */
-    lv_group_focus_obj(focus ? m->disp_dd : m->res_dd);
+    lv_group_focus_obj(which == 0 ? m->res_dd : which == 1 ? m->disp_dd : m->play_dd ? m->play_dd : m->res_dd);
+}
+
+/* Where the decoders' figure is not the tiles': what sets it. */
+static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
+{
+    char t[200];
+    if (r->dec_note[0]) {
+        snprintf(t, sizeof t, "Only the tiles on screen are decoded: %s.", r->dec_note);
+        ui_set_note(m->kinds, t, UI_C(TEXT2));
+    }
+    if (r->rate_note[0]) {
+        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Near the limit: %s.", r->rate_note);
+        ui_set_note(m->kinds, t, UI_C(WARN));
+    }
+    if (r->play_note[0]) {
+        char p[240];
+        snprintf(p, sizeof p, LV_SYMBOL_WARNING "  Playback: %s.", r->play_note);
+        ui_set_note(m->kinds, p, UI_C(WARN));
+    }
 }
 
 /* The row chosen: each kind, and why one does not fit. */
@@ -299,11 +322,13 @@ static void nvr_kinds(mode_page_t *m)
         snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB free.", r->name,
                  r->dec_mb, r->left_mb);
         ui_set_note(m->kinds, t, UI_C(TEXT));
+        dec_note(m, r);
         return;
     }
     snprintf(t, sizeof t, "%s: %u MB of video memory for the decoders and the screen, %u MB for the analytics.",
              r->name, r->dec_mb, r->left_mb);
     ui_set_note(m->kinds, t, UI_C(TEXT));
+    dec_note(m, r);
     for (int k = 0; k < UI_NVR_KINDS; ++k) {
         if (r->kind_fits[k]) continue;
         snprintf(t, sizeof t, "%s: %s.", m->cat->kinds[k], r->kind_why[k]);
@@ -355,6 +380,31 @@ static void nvr_build(mode_page_t *m)
     box = ui_set_row(sec, "Local display", disp_help(di, cat->analytics));
     m->disp_dd = ui_set_dropdown(m->s, box, "Live view\nMenus only\nNone", di, 160);
     lv_obj_add_event_cb(m->disp_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
+    /* the playback laid out for: while Playback is open the live view's
+     * decoders are given back, so the larger of the two counts */
+    m->play_dd = NULL;
+    if (cat->n_play && di == 0) {
+        char help[360];
+        int k = snprintf(help, sizeof help,
+                         "The cameras the screen's Playback plays at once, from their main streams or their recorded "
+                         "sub-streams (a fraction of the decoding). While it is open the live view's decoders are "
+                         "given back, so the larger of the two counts.");
+        if (cat->sub_rec)
+            snprintf(help + k, sizeof help - (size_t)k,
+                     " %d of the %d cameras record their sub-stream too: they play from it.", cat->sub_rec, cat->cams);
+        else
+            snprintf(help + k, sizeof help - (size_t)k,
+                     " No camera records its sub-stream (Record > Record Mode): playback from sub-streams needs it.");
+        box = ui_set_row(sec, "Playback at once", help);
+        char popts[UI_NVR_PLAYS * 30] = "";
+        int pi = 0;
+        for (int i = 0; i < cat->n_play; ++i) {
+            snprintf(popts + strlen(popts), sizeof popts - strlen(popts), "%s%s", i ? "\n" : "", cat->play_name[i]);
+            if (!strcmp(cat->play[i], cat->play_sel)) pi = i;
+        }
+        m->play_dd = ui_set_dropdown(m->s, box, popts, pi, 220);
+        lv_obj_add_event_cb(m->play_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
+    }
 
     sec = ui_set_section(pane, cat->analytics ? "Channels and analytics" : "Channels");
     char note[520];
@@ -443,7 +493,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
     }
     mode_page_t *m = calloc(1, sizeof *m);
     ui_mode_cat_t *cat = m ? malloc(sizeof *cat) : NULL;
-    if (!cat || (MO()->catalogue_nvr ? MO()->catalogue_nvr(NULL, NULL, cat) : MO()->catalogue(cat)) < 0) {
+    if (!cat || (MO()->catalogue_nvr ? MO()->catalogue_nvr(NULL, NULL, NULL, cat) : MO()->catalogue(cat)) < 0) {
         free(cat);
         free(m);
         ui_set_note(pane, "The modes cannot be read.", UI_C(BAD));

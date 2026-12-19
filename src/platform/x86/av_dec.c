@@ -5,6 +5,7 @@
  *                    the GPU decodes) -> each good picture, a frame of the
  *                    device's format, to the platform (cfg.put)
  */
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +13,9 @@
 
 #include "hal_decoder.h"
 #include "av_dec.h"
+#include "sp420.h"
+
+#include <libavutil/pixdesc.h>
 
 typedef struct {
     AVCodecContext *cc;
@@ -82,14 +86,90 @@ void hal_dec_close(int ch)
 }
 
 
-/* A picture decoded on the side (hal_decoder.h): not here yet; the
- * snapshot takes the tile's picture. */
+/* A picture decoded on the side (hal_decoder.h): a decoder of its own on
+ * the same device for the one keyframe, flushed so the picture comes out
+ * at once, taken off the GPU (av_hwframe_transfer_data: NV12 for 8-bit
+ * streams) and copied; the context freed before this returns. The GPU or
+ * nothing, as for the tiles: a stream it cannot take is refused. Not run
+ * on a box yet. */
+static enum AVPixelFormat still_format(AVCodecContext *cc, const enum AVPixelFormat *fmts)
+{
+    (void)cc;
+    for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; ++f)
+        if (*f == g_cfg.hw_format) return *f;
+    return AV_PIX_FMT_NONE;
+}
+
+static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
                   char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes no picture on the side yet");
-    return -1;
+    (void)timeout_ms;                   /* libavcodec decodes it in the call */
+    if (!g_cfg.device) {
+        snprintf(why, cap, "no GPU device");
+        return -1;
+    }
+    if ((codec != VG_CODEC_H264 && codec != VG_CODEC_H265) || !si || !key || !key->len ||
+        key->len > INT32_MAX - AV_INPUT_BUFFER_PADDING_SIZE) {
+        snprintf(why, cap, "not an H.264 or H.265 keyframe");
+        return -1;
+    }
+    if (si->width > g_cfg.max_w || si->height > g_cfg.max_h) {
+        snprintf(why, cap, "%ux%u is past the GPU's %ux%u", si->width, si->height, g_cfg.max_w, g_cfg.max_h);
+        return -1;
+    }
+    const AVCodec *dec = avcodec_find_decoder(codec == VG_CODEC_H264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC);
+    if (!dec) {
+        snprintf(why, cap, "no %s decoder in libavcodec", vg_codec_name(codec));
+        return -1;
+    }
+    pthread_mutex_lock(&g_still_lock);
+    int out = -1;
+    AVCodecContext *cc = avcodec_alloc_context3(dec);
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *hw = av_frame_alloc(), *sw = av_frame_alloc();
+    if (!cc || !pkt || !hw || !sw || !(cc->hw_device_ctx = av_buffer_ref(g_cfg.device))) {
+        snprintf(why, cap, "out of memory");
+        goto done;
+    }
+    cc->get_format = still_format;
+    cc->thread_count = 1;
+    cc->hwaccel_flags |= AV_HWACCEL_FLAG_IGNORE_LEVEL;
+    if (avcodec_open2(cc, dec, NULL) < 0 || av_new_packet(pkt, (int)key->len) < 0) {
+        snprintf(why, cap, "the decoder did not open");
+        goto done;
+    }
+    memcpy(pkt->data, key->data, key->len);
+    pkt->flags |= AV_PKT_FLAG_KEY;
+    int rc = avcodec_send_packet(cc, pkt);
+    if (rc >= 0) rc = avcodec_send_packet(cc, NULL);        /* flushed: the picture out now */
+    if (rc >= 0) rc = avcodec_receive_frame(cc, hw);
+    if (rc < 0 || hw->format != g_cfg.hw_format || hw->decode_error_flags || (hw->flags & AV_FRAME_FLAG_CORRUPT)) {
+        snprintf(why, cap, "the GPU did not decode the keyframe");
+        goto done;
+    }
+    if (av_hwframe_transfer_data(sw, hw, 0) < 0) {
+        snprintf(why, cap, "the picture could not be read from the GPU");
+        goto done;
+    }
+    if (sw->format == AV_PIX_FMT_NV12) {
+        sp420_t sp = { sw->data[0], sw->data[1], (unsigned)sw->width & ~1u, (unsigned)sw->height & ~1u,
+                       (unsigned)sw->linesize[0], (unsigned)sw->linesize[1], 0 };
+        out = sp420_copy(&sp, NULL, pic);
+        if (out < 0) snprintf(why, cap, "out of memory");
+    } else {
+        snprintf(why, cap, "the GPU gave %s, not NV12", av_get_pix_fmt_name((enum AVPixelFormat)sw->format));
+    }
+done:
+    av_frame_free(&sw);
+    av_frame_free(&hw);
+    av_packet_free(&pkt);
+    avcodec_free_context(&cc);
+    pthread_mutex_unlock(&g_still_lock);
+    if (out == 0)
+        fprintf(stderr, "%s: still: %s %ux%u decoded on the GPU\n", g_cfg.tag, vg_codec_name(codec), pic->w, pic->h);
+    return out;
 }
 void hal_dec_stats(hal_dec_stats_t *out)
 {

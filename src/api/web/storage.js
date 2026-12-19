@@ -251,6 +251,9 @@
       'recorded beside the main one, into chunks of its own: for playback over slow links, and kept longer where a disk quota says so. ' +
       'Snapshot On: pictures by the schedule\'s Snapshot week. All sets every channel; a channel without a camera keeps its own for the ' +
       'camera added later.');
+    pane.appendChild(h('p.note', 'Recording the sub-stream too lets Playback play many cameras at once, every picture, from their sub-streams ' +
+      '(Operation > Mode, Playback at once); a double-click on a tile opens that camera\'s main stream at the same moment. It costs the ' +
+      'sub-stream\'s share of the disk, typically a tenth to a fifth of the main stream\'s bitrate.'));
     const val = RM.map(([key, , , def]) => Array.from({ length: ch.n }, (_, i) => (cams[i] && cams[i][key]) || def));
     const t = h('table.rmode');
     const head = h('tr', h('th'), h('th', 'All'));

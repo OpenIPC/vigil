@@ -488,6 +488,19 @@ timelapse), falling back to keyframes where it cannot keep up; 128x
 keyframes only; backwards keyframe by keyframe. The timeline's tracks
 show the recorded spans and the events.
 
+Where the board measured its decoder engine (`hal_mem_budget_t`'s
+`dec_pic_us`, `dec_mpx_us`, `dec_busy_pct`; `play_set_rate`), cameras
+whose every picture would take more of it than it keeps up at (four 12MP
+main streams on an NT98332) play their keyframes only, and the screen
+says so with the share they would take, rather than every picture
+falling behind and stuttering; their sub-streams, or fewer cameras, play
+every picture. A double-click on a tile (screen and web alike) plays
+that camera's main stream alone from the same moment; a double-click or
+Back (Esc) returns to the cameras before, from where it is then.
+Recording the sub-stream too (Record Mode) is what lets many cameras
+play every picture at once (Operation > Mode, Playback at once); it costs
+the sub-stream's share of the disk.
+
 ### In a browser
 
 Fragments go to the browser as they are stored, for Media Source
@@ -1555,6 +1568,7 @@ search's area. Every source's box goes through one hub
 | Hikvision smart events | the rule's region (`RegionCoordinates`, 0..1000, y up) | the event's place for the area filter only, not the grid: it is the rule's, not the object's (not checked against a device) |
 | The recorder's own (`recdet.h`) | the network's boxes | person, vehicle, animal, face, a plate's |
 | Novatek's DEI (the motion gate's measure, `nvt_detect.c`) | the moved blocks of its map, the scene's habitual ones left out (`mblock.h`); measured on every look of the recorder's detection, the gate's or not (a camera looked at for its own alarms too: 0.8 ms of the DEI a look, `hal_det_caps_t.motion_map`) | the grid's motion only |
+| The tiles' pictures, where there is no detection engine (`src/app/tile_motion.c`) | each decoded tile's picture read back (`hal_display_still`) about once a second and measured on the CPU (`mgate.h`, the measure Novatek's detection falls back to without the DEI), its map of moved blocks (4x4 of its 80x48 cells, past 10 luma levels) | the grid's motion only; only what is decoded (on a recorder that decodes only the tiles on screen, a camera off the screen has none, nor any with the local display off), and not where the platform cannot read its video back (`hal_caps()->video_grab` 0: Xiongmai, generic). Not run on a board yet |
 
 The box goes to the boxes' log above (thinned) and to the activity grid.
 

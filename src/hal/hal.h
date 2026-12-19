@@ -49,6 +49,9 @@ typedef struct {
     const hal_mode_budget_t *mode;
     int      dec_still;         /* hal_dec_still decodes a keyframe on the side
                                  * (a snapshot at the main stream's size) */
+    int      video_grab;        /* hal_display_grab reads the video layer back:
+                                 * the Console's pictures show the cameras under
+                                 * the UI; 0: the menus over black (it says so) */
 } hal_caps_t;
 
 /* Bring up the media system and the display: a w x h screen (the UI's

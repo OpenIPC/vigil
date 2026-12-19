@@ -622,7 +622,9 @@ runs only where the Mode in force leaves room (`GET
 | hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
 | SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
-| Rockchip | not yet (VOP2 writeback → RGA → MPP not written) | no (software) |
+| Rockchip | not yet (VOP2 writeback → RGA → MPP not written); the Console's pictures show the video (the mosaic on screen read back), not run on a board | no (software) |
+| Intel | not yet (VPP → VA-API encoder not written); the Console's pictures show the video (the mosaic on screen, `vaGetImage`), not run on a box | no (software) |
+| Xiongmai | none (no decoder in its HAL yet: the Console shows the menus over black and says so) | no (software) |
 | Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most the screen's size and 1920x1080 (1280x720 where the HDAL memory has no room for the larger encoder pool), multiples of 8; where the library or driver refuses the write-back, no stream (`why` says so); H.265 streamed on an NT98332 board at 1280x720 and 1920x1080, the latter with open_flcd300-drv sharing LCD310's line FIFO (OpenIPC/opennovatek#27; before it the write-back wrote nothing at 1080p) | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | Novatek (NA51068) | none: its open display driver has no write-back, so no stream (`why` says so) | `hd_videoenc` JPEG by user push, the picture copied into the encoder's 16x16 macroblock tiles (`HD_VIDEO_PXLFMT_YUV420_MB`; software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264; `=2`: MJPEG only) | no |
@@ -634,7 +636,11 @@ LVGL flushes what it drew; the video under the UI's holes is each tile's
 newest picture (SigmaStar: the decoder's output, a user queue of one kept
 only while a viewer is connected; HiSilicon: the picture its VO channel
 shows, lent by `HI_MPI_VO_GetChnFrame`; Novatek: the tile's window in the
-display's video frame) drawn where the display shows it.
+display's video frame; Rockchip and Intel: the composed mosaic on screen)
+drawn where the display shows it. Where the platform cannot read its
+video back (`hal_caps()->video_grab` 0: Xiongmai, generic) the pictures
+are the menus over black, and the Console's hello says `"video": false`
+(its bar says so).
 Each viewer gets only the 16x16 blocks that changed since its last
 picture, gathered into a few rectangles, each a baseline JPEG (a whole
 picture by the platform's JPEG encoder where it has one: past a fifth of
@@ -652,7 +658,9 @@ Nothing is captured while nobody watches. The page offers the screen's
 size or half of it, and three qualities.
 
 Messages on `/ws`: from the server, `{"type": "hello", "width": 1280,
-"height": 720, "user", "fps", "stream"}` first, then binary pictures (`'F'`, flags
+"height": 720, "user", "fps", "stream", "video"}` first (`video`: the
+pictures show the cameras under the UI; false where the platform reads
+no video back), then binary pictures (`'F'`, flags
 (1: whole), width, height, the number of parts, a sequence number, then
 each part's x, y, w, h, length and JPEG; little-endian), `{"type":
 "stats", "fps", "kbps", "ms"}` every second, `{"type": "pong", "c"}`, and
@@ -1419,7 +1427,8 @@ curl -s --digest -u admin:PASSWORD -o cam1.jpg "$NVR/api/v1/channels/1/snapshot.
 **The recorder's own picture** (`source=nvr`, and `auto` when the camera
 has none or the channel's `cameras[].snapshot_source` is `nvr`) is the
 main stream's latest keyframe decoded on the side, at the camera's full
-size, where the platform can (`hal_dec_still`: SigmaStar so far): a
+size, where the platform can (`hal_dec_still`: SigmaStar, Novatek, HiSilicon,
+Rockchip, Intel; `docs/platforms/*.md` say which ran on a board): a
 decoder and its share of the media memory taken for a moment and given
 back. It waits for the next keyframe when the session keeps none (up to 5
 s). Elsewhere, or without room for that decoder now, it is the picture the
@@ -2249,12 +2258,34 @@ board's decoder takes, where it has a limit (`mi_vdec`'s 4 or 32): a live
 view row with more channels does not fit ("a split of all 16 channels needs
 16 decoders, the recorder's decoder takes 4").
 
+On a recorder that decodes only the tiles on screen (SigmaStar's), a
+row's `decoders_mb` is the larger of its grid with one main stream
+decoded beside it (a still, a Day summary thumbnail) and the main
+streams alone (full screen and a playback, the grid closed); where the
+latter is larger, `decoders_note` says so ("full screen and a playback
+(2 main streams) take more than 4 tiles with a still beside them"), so
+two rows with the same figure say why.
+
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
 `look_ms`: each of them looked at every so often with all on. `max_res`
 `""`: none chosen (the platform's own layout, nothing traded). `pending`:
 the trade saved (size, display, channels) is not the one this start laid
 the video memory out for; it takes effect after the reboot.
+
+The playback laid out for (`mode.play_n`, `mode.play_from`; Operation >
+Mode, Playback at once): `playback` in force (`"1main"`, `"4sub"`),
+`playbacks` offered (each `key`, `count`, `from`: the counts the player
+plays, PLAY_TRACKS at most), `table_playback` the rows' (`?playback=`),
+`cameras` and `sub_recorded` (how many record their sub-stream too). Each
+row counts it: while Playback is open the live grid's decoders are given
+back where only the tiles on screen decode, so the larger of the two
+counts; its memory and decoder sessions must fit (`why`), and past the
+decoder engine's rate `playback_note` says it plays keyframes and about
+how many pictures a second each would be. `rates` (where the board
+measured them): `decoder_busy_pct`, `jobs_s` (pictures decoded and scaler
+jobs a second), `scaler_mpx_s`, `decoders`; `rate_note` past 80 % of one.
+`PUT` takes `playback` beside `max_res` and `display`.
 
 ### `PUT /api/v1/system/mode`
 

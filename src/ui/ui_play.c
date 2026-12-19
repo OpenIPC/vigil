@@ -119,6 +119,14 @@ typedef struct {
     uint32_t       gap_until;
     int            snap_id;
     int            heard;               /* the tile whose sound plays, -1 muted (as the source said) */
+    /* A tile double-clicked: its camera's main stream alone at the same
+     * moment; the cameras before kept to come back to (a double-click or
+     * Back). */
+    int            solo, solo_n, solo_cur;
+    sel_t          solo_sel[UI_PLAY_MAX];
+    uint32_t       click_ms;
+    int            click_tile;
+    int            rate_told;           /* the keyframes for the decoder's rate said */
     /* widgets */
     lv_obj_t      *video, *tile[UI_PLAY_MAX], *tile_state[UI_PLAY_MAX];
     ui_zoom_t      zoom_t[UI_PLAY_MAX];   /* each tile's digital zoom (obj NULL: none offered) */
@@ -324,8 +332,10 @@ static void restart(pg_t *g, long long at)
     }
     if (g->cur >= g->n) g->cur = 0;
     tiles_place(g);
-    g_keep.n = g->n;
-    memcpy(g_keep.sel, g->sel, sizeof g->sel);
+    if (!g->solo) {                     /* the cameras chosen, not one opened alone */
+        g_keep.n = g->n;
+        memcpy(g_keep.sel, g->sel, sizeof g->sel);
+    }
     if (!g->n) {
         if (g->started && g->src->stop) g->src->stop();
         g->started = 0;
@@ -693,7 +703,8 @@ static void transport_sync(pg_t *g)
     int keys = g->started && !g->st.paused ? g->st.keyframes : g->speed < 0 || g->speed > 64 * UI_PLAY_Q;
     lv_label_set_text_fmt(g->speed_lbl, "%s%s", sp, keys ? " keyframes" : "");
     lv_obj_set_style_text_font(g->speed_lbl, keys ? VG_FONT_SM_LV : VG_FONT_MD_LV, 0);
-    lv_obj_set_style_text_color(g->speed_lbl, g->st.fell_back && keys ? UI_C(WARN) : UI_C(TEXT), 0);
+    lv_obj_set_style_text_color(g->speed_lbl, (g->st.fell_back || g->st.rate_keys) && keys ? UI_C(WARN) : UI_C(TEXT),
+                                0);
     icon_set(g->b_play, g->st.paused || !g->started ? &ui_icon_tb_play : &ui_icon_tb_pause);
     on_off(g->b_rev, g->speed < 0);
     if (g->started) time_text(g->st.pos_ms, 1, t, sizeof t);
@@ -1236,6 +1247,7 @@ static void cam_cb(lv_event_t *e)
     if (!g) return;
     int k = (int)(intptr_t)lv_event_get_user_data(e), ch = g->cam_ch[k], i = sel_index(g, ch);
     long long at = g->started ? g->st.pos_ms : now_ms() - 300000;
+    g->solo = 0;                        /* cameras chosen again: no way back to before */
     if (i >= 0) {
         memmove(&g->sel[i], &g->sel[i + 1], (size_t)(g->n - i - 1) * sizeof g->sel[0]);
         --g->n;
@@ -1484,9 +1496,19 @@ static void poll_cb(lv_timer_t *t)
         ui_outlined_set_text(g->note, note);
         lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
         g->gap_until = lv_tick_get() + GAP_NOTE_MS;
+    } else if (g->st.rate_keys && !g->rate_told) {
+        /* more than the decoder keeps up with: keyframes, said for a while */
+        char note[180];
+        snprintf(note, sizeof note, "Keyframes only: every picture of these cameras is about %u %% of the decoder; "
+                                    "fewer cameras or their sub-streams play every picture", g->st.rate_pct);
+        ui_outlined_set_text(g->note, note);
+        lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
+        g->gap_until = lv_tick_get() + 3 * GAP_NOTE_MS;
+        g->rate_told = 1;
     } else if (!lv_obj_has_flag(g->note, LV_OBJ_FLAG_HIDDEN) && (int32_t)(lv_tick_get() - g->gap_until) >= 0) {
         lv_obj_add_flag(g->note, LV_OBJ_FLAG_HIDDEN);
     }
+    if (!g->st.rate_keys) g->rate_told = 0;
     /* The day follows the clock (played past midnight). */
     if (!g->drag && (g->st.pos_ms < g->day0 || g->st.pos_ms >= g->day1)) day_set(g, midnight(g->st.pos_ms));
     if (!g->drag) view_follow(g, g->st.pos_ms, 0);
@@ -1678,13 +1700,57 @@ static lv_obj_t *time_field(lv_obj_t *row, lv_group_t *grp, const char *hint)
     return ta;
 }
 
+/* A tile double-clicked: its camera's main stream alone, full size, from
+ * the same moment (the others' decoders given to it); again, or Back, the
+ * cameras before, from where it is then. */
+static void solo_leave(pg_t *g)
+{
+    if (!g->solo) return;
+    g->solo = 0;
+    g->n = g->solo_n;
+    memcpy(g->sel, g->solo_sel, sizeof g->sel);
+    g->cur = g->solo_cur;
+    if (g->heard >= 0) sound_off(g);
+    restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
+    cams_sync(g);
+    cal_marks(g);
+    day_ask(g);
+    transport_sync(g);
+}
+
+static void solo_enter(pg_t *g, int i)
+{
+    if (g->solo || i < 0 || i >= g->n || g->n < 2) return;
+    g->solo = 1;
+    g->solo_n = g->n;
+    memcpy(g->solo_sel, g->sel, sizeof g->sel);
+    g->solo_cur = i;
+    g->sel[0] = (sel_t){ g->sel[i].ch, PREF_MAIN };
+    g->n = 1;
+    g->cur = 0;
+    if (g->heard >= 0) sound_off(g);
+    restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
+    cams_sync(g);
+    cal_marks(g);
+    day_ask(g);
+    transport_sync(g);
+    ui_toast(UI_TOAST_OK, "CAM%d's main stream alone: double-click or Back for the %d cameras", g->sel[0].ch + 1,
+             g->solo_n);
+}
+
 static void tile_cb(lv_event_t *e)
 {
     pg_t *g = G;
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     /* The end of a zoom's drag, or a click on its area: not the tile's. */
     if (!g || ui_zoom_click_taken(&g->zoom_t[i])) return;
-    choose_tile(g, i);
+    uint32_t now = lv_tick_get();
+    int dbl = g->click_tile == i && lv_tick_elaps(g->click_ms) < 400;
+    g->click_ms = now;
+    g->click_tile = dbl ? -1 : i;
+    if (dbl && g->solo) solo_leave(g);
+    else if (dbl) solo_enter(g, i);
+    else choose_tile(g, i);
 }
 
 static void zoom_apply(void *u, const ui_rect_t *z)
@@ -1709,6 +1775,10 @@ static int page_back(ui_page_t *p)
     int taken = 0;
     for (int i = 0; i < UI_PLAY_MAX; ++i)
         if (g->zoom_t[i].obj) taken |= ui_zoom_escape(&g->zoom_t[i]);
+    if (!taken && g->solo) {
+        solo_leave(g);
+        taken = 1;
+    }
     return taken;
 }
 
