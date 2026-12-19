@@ -70,6 +70,7 @@
 #include "hal_zero.h"
 #include "afe_host.h"
 #include "nvt_cap.h"
+#include "nvt_gs.h"
 #include "nvt_hal.h"
 #include "vg_thread.h"
 
@@ -235,6 +236,7 @@ static unsigned g_cap_w, g_cap_h, g_cap_fps;
 static uint64_t mode_kb(const hal_run_mode_t *m);
 static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb);
 static unsigned param_read(const char *dir, const char *name);
+static int gs_keep_frame(void);
 
 static void caps_init(void)
 {
@@ -596,9 +598,11 @@ static void mem_init(void)
      * about 450 Mpx/s of input, and its memory bus is near 95 % busy at the
      * decoder's peak, so it is warned of earlier. The decoder sessions are
      * the driver's max_total_cam_ch (tiles, main streams and detection's
-     * together: 64 on the NT98332's open module, 20 on the NT98321's). */
+     * together: 64 on the NT98332's open module, 20 on the NT98321's).
+     * With the open gs's keep-frame on (gs_keep_frame) a tile is scaled
+     * only when its camera sends a picture: at the cameras' rate. */
     b->rate_shown_only = 1;
-    b->tile_hz = HAL_TICK_HZ;
+    b->tile_hz = gs_keep_frame() ? 0 : HAL_TICK_HZ;
     b->dec_busy_pct = 90;
     if (NVT_NA51068) {
         b->dec_pic_us = 30;
@@ -1123,6 +1127,20 @@ static int display_init(int m)
 static int picture_apply(void);
 static int mode_switch(int m);
 static void tiles_start(void);
+
+/* The open gs scales only the tiles with a new picture (nvt_gs.h): read
+ * once the modules are in, as they are before vigild starts. */
+static int gs_keep_frame(void)
+{
+    char buf[512];
+    int fd = open(NVT_GS_SCH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return nvt_gs_keep_frame(buf);
+}
 
 static unsigned param_read(const char *dir, const char *name)
 {

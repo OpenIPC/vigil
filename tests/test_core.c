@@ -87,6 +87,7 @@
 #include "hi_pic.h"
 #include "sp420.h"
 #include "nvt_ui_scale.h"
+#include "nvt_gs.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
@@ -1479,6 +1480,25 @@ static void test_ui_scale(void)
 }
 
 /* ---- memory budgets ----------------------------------------------------------- */
+
+/* ---- the open gs's keep-frame line (nvt_gs.h) --------------------------------------------- */
+
+static void test_gs_keep_frame(void)
+{
+    const char *on = "jobs 3 buffers 9 alloc_fail 0 putjob_fail 0 notified 0 forced 0 apply 2\n"
+                     "group frames put 0 (after the timeout 0)\n"
+                     "keep-frame on: frames copied 12 (as window blocks 9, 4410000 bytes), copies failed 0, "
+                     "copies not needed 3\n";
+    CHECK(nvt_gs_keep_frame(on), "keep-frame: on");
+    CHECK(!nvt_gs_keep_frame("jobs 0\nkeep-frame off: frames copied 0 (as window blocks 0, 0 bytes)\n"),
+          "keep-frame: off");
+    CHECK(!nvt_gs_keep_frame("jobs 0\nkeep-frame off (copies failed): frames copied 40\n"),
+          "keep-frame: given up after failed copies");
+    CHECK(!nvt_gs_keep_frame("jobs 0 buffers 0\ngroup frames put 0\n"), "the vendor's gs: no such line");
+    CHECK(!nvt_gs_keep_frame("") && !nvt_gs_keep_frame(NULL), "keep-frame: nothing read");
+    CHECK(!nvt_gs_keep_frame("x keep-frame on: 1\n"), "keep-frame: only at a line's start");
+    CHECK(nvt_gs_keep_frame("keep-frame on: frames copied 0\n"), "keep-frame: the first line");
+}
 
 static void test_mem_budget(void)
 {
@@ -10071,6 +10091,7 @@ int main(int argc, char **argv)
     test_au_norm();
     test_nal_scan();
     test_ui_scale();
+    test_gs_keep_frame();
     test_mem_budget();
     test_net_rx();
     test_gop_cache();
