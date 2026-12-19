@@ -521,6 +521,41 @@ Drawn with the UI, the arrow is in the write-back (a dump of it at
 720x576 shows it); the CVBS TV out itself has not been watched on a
 monitor.
 
+## A keyframe decoded on the side
+
+`hal_dec_still` (a snapshot at the main stream's size while the tile
+decodes the sub-stream, `source=nvr`; a Day summary tile's picture of a
+recording, `docs/recording.md`) is `nvt_still` in `nvt_detect.c`, the
+plates' keyframe decoder's way on resources of its own, taken for the one
+keyframe and given back before it returns:
+
+- a decoder path after the display's (detection's range), opened by user
+  push for the keyframe's codec and size with one picture;
+- user-pool blocks: the bitstream (the keyframe and a quarter more, in
+  MiB), the decoded picture, and a plain 4:2:0 picture of the stream's
+  size. They are counted in detection's room (with the plates' keyframe
+  decoder's share kept) where pools_init set one aside; refused, with
+  how much is free, when detection's channels hold it. With no room set
+  aside, the user pool's own part, and a block it does not have is
+  refused;
+- the decoder puts its picture out tiled (`HD_VIDEO_PXLFMT_YUV420_MB2`
+  on an NT98332), which the CPU cannot read as rows. A videoproc device
+  of its own (123) writes it out plain at its size, read through an
+  uncached mapping (a cached alias of a hardware-written block was once
+  followed by the board resetting: Recorder detection, the motion
+  measure), each chroma row copied whole before it is split: byte reads
+  of uncached memory took 869 ms for a 4K picture, row copies 160 ms.
+
+Run on an NT98332 (the user's eleven cameras, vigild from `/tmp`):
+`GET /api/v1/channels/<n>/snapshot.jpg?source=nvr` gave the main
+stream's picture at its own size for every camera tried, H.265 from
+1920x1080 to 3840x2160 ("novatek: still: H.265 3840x2160 decoded on path
+38, untiled by the scaler in 45 ms, read in 160"; 17 ms and 113 at
+2592x1944, 23 and 58 at 1080p), the pictures right in colour and shape;
+thirty in a row on four cameras, all 200, nothing left behind. No
+recording disk was there, so a Day summary tile was not tried on the
+board (the same call). NA51068 builds it and has not run it.
+
 ## Video memory
 
 The decoders, the planes and the recorder's analytics share the HDAL
