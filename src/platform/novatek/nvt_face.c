@@ -698,6 +698,158 @@ int nvt_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t c
     return 0;
 }
 
+/* ---- a picture given (face search by a picture: hal_det_face_embed_pic) ----
+ *
+ * The CPU's work, the engine's networks: the picture (XRGB, decoded by the
+ * caller) scaled into YuNet's 160x160 input by the CPU (no scaler: the
+ * picture is in user memory, not an HDAL block), the largest face found,
+ * then found again on a square around it for its landmarks at a scale
+ * the network likes, aligned on them from the picture itself and run
+ * through SFace. */
+
+static inline float px_at(const uint32_t *px, int w, int h, float x, float y, int sh)
+{
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > w - 1) x = (float)(w - 1);
+    if (y > h - 1) y = (float)(h - 1);
+    int x0 = (int)x, y0 = (int)y, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    float fx = x - x0, fy = y - y0;
+    float a = (float)(px[(size_t)y0 * w + x0] >> sh & 255), b = (float)(px[(size_t)y0 * w + x1] >> sh & 255);
+    float c = (float)(px[(size_t)y1 * w + x0] >> sh & 255), d = (float)(px[(size_t)y1 * w + x1] >> sh & 255);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+}
+
+/* YuNet on the square (sx, sy, side) of the picture: its faces in the
+ * picture's pixels, the largest first. How many (0..max), -1 the engine. */
+static int faces_in(const uint32_t *px, int w, int h, float sx, float sy, float side, yunet_face_t *f, int max)
+{
+    uint8_t *R = g_f.net.va + g_f.net.t[g_f.in].off, *G = R + FACE_IN * FACE_IN, *B = G + FACE_IN * FACE_IN;
+    float k = side / FACE_IN;
+    for (int v = 0; v < FACE_IN; ++v)
+        for (int u = 0; u < FACE_IN; ++u) {
+            float x = sx + (u + 0.5f) * k - 0.5f, y = sy + (v + 0.5f) * k - 0.5f;
+            size_t o = (size_t)v * FACE_IN + u;
+            if (x < -0.5f || y < -0.5f || x > w - 0.5f || y > h - 0.5f) {
+                R[o] = G[o] = B[o] = 0;     /* past the picture: black, as a letterbox */
+                continue;
+            }
+            R[o] = (uint8_t)lrintf(px_at(px, w, h, x, y, 16));
+            G[o] = (uint8_t)lrintf(px_at(px, w, h, x, y, 8));
+            B[o] = (uint8_t)lrintf(px_at(px, w, h, x, y, 0));
+        }
+    hd_common_mem_flush_cache(R, 3u * FACE_IN * FACE_IN);
+    if (nvt_engine_run(0, (uint32_t)g_f.net.pa + g_f.net.prog_off, g_f.net.prog_size) < 0) return -1;
+    yunet_level_t lv[3];
+    levels(lv);
+    int n = yunet_decode(lv, 3, FACE_CONF, FACE_NMS, f, max);
+    for (int i = 0; i < n; ++i) {
+        f[i].x1 = sx + f[i].x1 * k, f[i].y1 = sy + f[i].y1 * k;
+        f[i].x2 = sx + f[i].x2 * k, f[i].y2 = sy + f[i].y2 * k;
+        for (int j = 0; j < 10; ++j) f[i].kp[j] = (j & 1 ? sy : sx) + f[i].kp[j] * k;
+    }
+    /* the largest first */
+    for (int i = 1; i < n; ++i)
+        for (int j = i; j > 0 && (f[j].x2 - f[j].x1) * (f[j].y2 - f[j].y1) > (f[j - 1].x2 - f[j - 1].x1) * (f[j - 1].y2 - f[j - 1].y1); --j) {
+            yunet_face_t t = f[j];
+            f[j] = f[j - 1];
+            f[j - 1] = t;
+        }
+    return n;
+}
+
+int nvt_face_embed_rgb(const uint32_t *px, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (!px || w < 16 || h < 16) {
+        snprintf(why, cap, "the picture is too small");
+        return -1;
+    }
+    if (face_load() < 0) {
+        snprintf(why, cap, "no face detection model (yunet) to find the face with");
+        return -1;
+    }
+    long long t0 = now_us();
+    yunet_face_t f[8];
+    /* the whole picture, letterboxed into the square; where that finds
+     * none, squares of its height, then of a half, a third and a quarter
+     * of it, half a square apart: a face in a camera's whole picture is a
+     * few pixels of the 160, under what YuNet finds (a 360-pixel face
+     * pasted into a 2560x1440 snapshot was found at a quarter, 0.45 s) */
+    float side = (float)(w > h ? w : h);
+    int n = faces_in(px, w, h, (w - side) / 2, (h - side) / 2, side, f, 8);
+    for (int level = 1; n == 0 && level <= 4; ++level) {
+        float sq = (float)(w < h ? w : h) / (float)level;
+        if (sq < FACE_IN) break;
+        for (float y = 0; n == 0 && y + sq <= h + 0.5f; y += sq / 2)
+            for (float x = 0; n == 0 && x + sq <= w + 0.5f; x += sq / 2) {
+                n = faces_in(px, w, h, x, y, sq, f, 8);
+                if (n > 0) side = sq;
+            }
+    }
+    if (n < 0) {
+        snprintf(why, cap, "the engine failed");
+        return -1;
+    }
+    if (!n) {
+        snprintf(why, cap, "no face found in that picture");
+        return -1;
+    }
+    /* again on a square around it, the face a third of it (as yunet_head_crop's
+     * heads are): its box and landmarks where the network reads them best */
+    float fw = f[0].x2 - f[0].x1, fh = f[0].y2 - f[0].y1, cx = (f[0].x1 + f[0].x2) / 2, cy = (f[0].y1 + f[0].y2) / 2;
+    float s2 = 3 * (fw > fh ? fw : fh);
+    if (s2 < side) {
+        yunet_face_t g[8];
+        int m = faces_in(px, w, h, cx - s2 / 2, cy - s2 / 2, s2, g, 8);
+        int best = -1;
+        float bd = 0;
+        for (int i = 0; i < m; ++i) {
+            float dx = (g[i].x1 + g[i].x2) / 2 - cx, dy = (g[i].y1 + g[i].y2) / 2 - cy, d = dx * dx + dy * dy;
+            if (best < 0 || d < bd) best = i, bd = d;
+        }
+        if (best >= 0) f[0] = g[best];
+    }
+    if (embed_load() < 0) {
+        snprintf(why, cap, g_e.failed ? "the face search model is not one this runs (see the log)"
+                                      : "the face search model could not be loaded now (its memory, or no file)");
+        return -1;
+    }
+    float m[6];
+    if (face_align_fit(f[0].kp, m) < 0) {
+        snprintf(why, cap, "its landmarks are all in one place");
+        return -1;
+    }
+    float a = m[0], b = m[3], tx = m[2], ty = m[5], d = a * a + b * b;
+    if (!(d > 1e-9f)) {
+        snprintf(why, cap, "its landmarks are all in one place");
+        return -1;
+    }
+    int8_t *R = (int8_t *)nvt_net_in(&g_e.net, g_e.in), *G = R + EMB_IN * EMB_IN, *B = G + EMB_IN * EMB_IN;
+    for (int v = 0; v < EMB_IN; ++v)
+        for (int u = 0; u < EMB_IN; ++u) {
+            float du = u - tx, dv = v - ty;
+            float x = (a * du + b * dv) / d, y = (-b * du + a * dv) / d;
+            size_t o = (size_t)v * EMB_IN + u;
+            if (x < 0 || y < 0 || x > w - 1 || y > h - 1) {
+                R[o] = G[o] = B[o] = -128;
+                continue;
+            }
+            R[o] = s8(px_at(px, w, h, x, y, 16));
+            G[o] = s8(px_at(px, w, h, x, y, 8));
+            B[o] = s8(px_at(px, w, h, x, y, 0));
+        }
+    if (nvt_net_run(&g_e.net) < 0) {
+        snprintf(why, cap, "the engine failed");
+        return -1;
+    }
+    const int16_t *e = nvt_net_out(&g_e.net, g_e.out);
+    float sc = g_e.net.t[g_e.out].scale;
+    for (int i = 0; i < FACE_EMB_DIM && i < HAL_FACE_EMB; ++i) out[i] = e[i] * sc;
+    fprintf(stderr, "novatek: face search by a picture: %dx%d, a %.0fx%.0f face (%.2f), found, aligned and run in %lld us\n",
+            w, h, (double)(f[0].x2 - f[0].x1), (double)(f[0].y2 - f[0].y1), (double)f[0].score, now_us() - t0);
+    return 0;
+}
+
 /* w x h of `y` (stride ys) and its Cr-first chroma (stride cs) as a
  * hal_pic_t of planes, video range as the decoder gave it. */
 static int to_pic(const uint8_t *y, const uint8_t *vu, unsigned w, unsigned h, unsigned ys, unsigned cs, hal_pic_t *pic)

@@ -51,6 +51,9 @@
 #include "loiter.h"
 #include "rec_thumb.h"
 #include "api.h"
+#ifdef VIGIL_JPEG_DEC
+#include "jpeg_dec.h"
+#endif
 #include "audio_out.h"
 #include "buzzer.h"
 #include "cam_tools.h"
@@ -1361,6 +1364,9 @@ int main(int argc, char **argv)
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
         api_set_thumb(rec_thumb_get);
+#ifdef VIGIL_JPEG_DEC
+        api_set_jpeg_dec(jpeg_dec_xrgb);
+#endif
         {
             vg_mode_t dm[API_DISPLAY_MODES];
             char names[API_DISPLAY_MODES][40];

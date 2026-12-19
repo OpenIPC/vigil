@@ -208,11 +208,11 @@ int  hal_det_still(int ch, int obj, int which, hal_pic_t *pic, int box[4]);
  * look gone). The detection thread, after the look. */
 #define HAL_FACE_EMB 128
 int  hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap);
-/* The same of the largest face in a picture given (a JPEG, a picture to
- * search for): 0, or -1 with `why` (no model, no face found, not a JPEG
- * the platform decodes). Any thread; blocks while it runs (the engine is
+/* The same of the largest face in a picture given (a picture to search
+ * for, decoded by the caller: XRGB8888, w x h): 0, or -1 with `why` (no
+ * model, no face found). Any thread; blocks while it runs (the engine is
  * shared with the looks). */
-int  hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap);
+int  hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap);
 
 /* The engines' work since start, for the load the page shows: microseconds
  * busy and looks run (skipped ones add nothing); and the motion measure:

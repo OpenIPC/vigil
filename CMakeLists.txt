@@ -490,6 +490,8 @@ if(VIGIL_API)
 endif()
 if(VIGIL_HAS_UI)
   target_link_libraries(vigild PRIVATE vigil_ui)
+  # jpeg_dec.c (LVGL's TJpgDec) is there: a picture given to face search is decoded
+  target_compile_definitions(vigild PRIVATE VIGIL_JPEG_DEC)
 endif()
 install(TARGETS vigild RUNTIME DESTINATION bin)
 

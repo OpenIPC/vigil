@@ -258,8 +258,12 @@ model's tensor table. Its arena comes out of detection's room only where
 it fits beside the channels looked at; otherwise Recorder events says how
 much more it needs (and, on an NVR, which Mode has it). The generic
 platform's fake engine (`VIGIL_FAKE_DETECT=...embed`) makes up a likeness
-per channel for the tests. A picture given to search (`hal_det_face_embed_jpeg`)
-is not decoded on the board yet.
+per channel for the tests. A picture given to search (`POST /api/v1/ai/faces/search` with a
+JPEG) is decoded by the CPU (at most 1280 pixels a side) and handed over
+as pixels (`hal_det_face_embed_pic`); on Novatek NA51103 the CPU scales it
+into YuNet's 160x160 input (letterboxed), the largest face found is found
+again on a square three times its size for its landmarks, aligned on them
+from the picture itself and run through SFace, as a look's face is.
 
 **Tests:** `test_core`'s `test_face_emb` (the int8 cosine against the
 float's, a record and its CRC, the alignment's fit, kept and searched

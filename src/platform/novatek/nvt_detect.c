@@ -2241,7 +2241,10 @@ static void mem_now(hal_det_caps_t *out)
  * sface-112: 23 MB of arena, checked in nvtc's simulator only); running it
  * here (the face aligned from the decoded picture on its landmarks, the
  * network's int16 output) waits for a run on silicon. */
-int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+/* nvt_face_embed (a look's face, ch >= 0) or nvt_face_embed_rgb (a
+ * picture given, px), with face search's room. */
+static int face_embed_any(int ch, int obj, const uint32_t *px, int w, int h, float out[HAL_FACE_EMB], char *why,
+                          size_t cap)
 {
     if (!out || !why) return -1;
     pthread_mutex_lock(&g_look_lock);
@@ -2262,7 +2265,9 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
         pthread_mutex_unlock(&g_dlock);
         if (!held) snprintf(why, cap, "too little video memory for face search");
     }
-    if (held || nvt_face_embed_kb()) rc = nvt_face_embed(ch, obj, out, why, cap);
+    if (px && !g_m.loaded) snprintf(why, cap, "the recorder's detection is not running (no engine open)");
+    else if (held || nvt_face_embed_kb())
+        rc = px ? nvt_face_embed_rgb(px, w, h, out, why, cap) : nvt_face_embed(ch, obj, out, why, cap);
     if (held) {
         pthread_mutex_lock(&g_dlock);
         g_chan_used -= held;
@@ -2272,9 +2277,21 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
     return rc;
 }
 
-int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
 {
-    (void)jpeg, (void)len, (void)out;
-    snprintf(why, cap, "no face embedding model");
-    return -1;
+    return face_embed_any(ch, obj, NULL, 0, 0, out, why, cap);
+}
+
+int hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (!out || !why) return -1;
+    if (!nvt_face_embed_there()) {
+        snprintf(why, cap, "no face embedding model");
+        return -1;
+    }
+    if (!xrgb) {
+        snprintf(why, cap, "no picture");
+        return -1;
+    }
+    return face_embed_any(-1, -1, xrgb, w, h, out, why, cap);
 }

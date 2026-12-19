@@ -64,6 +64,7 @@
 #include "snap_where.h"
 
 #define EVENTS_MAX 5000
+#define FACE_PIC_MAX 1280
 
 static int qvar(const struct mg_connection *conn, const char *name, char *out, size_t cap)
 {
@@ -534,6 +535,12 @@ static struct {
 } g_sum = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static int (*g_thumb)(int, time_t, const uint8_t *, unsigned char **, size_t *, char *, size_t);
+static int (*g_jpeg_dec)(const uint8_t *, size_t, int, int, uint32_t **, int *, int *);
+
+void api_set_jpeg_dec(int (*fn)(const uint8_t *jpg, size_t len, int max_w, int max_h, uint32_t **px, int *w, int *h))
+{
+    g_jpeg_dec = fn;
+}
 
 void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
                              size_t cap))
@@ -673,11 +680,14 @@ static int h_faces(struct mg_connection *conn)
         if (*end || !(min >= -1) || min > 1) return send_error(conn, 400, "min: a cosine, -1..1 (0.363)", NULL);
     }
     char root[300];
-    if (face_emb_root(root, sizeof root) < 0) return send_error(conn, 503, "no recording disk: no faces kept", NULL);
+    int kept = face_emb_root(root, sizeof root) == 0;
     /* what to look for: a kept face (its camera and time, JSON), or a
      * picture (image/jpeg) the platform finds the largest face in */
     const char *ct = mg_get_header(conn, "Content-Type");
     int jpeg = ct && !strncmp(ct, "image/jpeg", 10);
+    /* a kept face needs the disk it is kept on; a picture's likeness is
+     * made all the same, and the search finds none where none is kept */
+    if (!kept && !jpeg) return send_error(conn, 503, "no recording disk: no faces kept", NULL);
     int status;
     size_t len;
     char *body = jpeg ? read_body_max(conn, 8u << 20, &len, &status) : read_body(conn, &len, &status);
@@ -686,7 +696,17 @@ static int h_faces(struct mg_connection *conn)
     if (jpeg) {
         float f[HAL_FACE_EMB];
         char why[96];
-        int rc = hal_det_face_embed_jpeg((const uint8_t *)body, len, f, why, sizeof why);
+        /* decoded here, by the CPU, at most FACE_PIC_MAX a side: a face in a
+         * picture to search by fills much of it, and the platform scales it
+         * into its networks' inputs by the pixel */
+        uint32_t *px = NULL;
+        int pw = 0, ph = 0, rc = -1;
+        if (len < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8 || !g_jpeg_dec ||
+            g_jpeg_dec((const uint8_t *)body, len, FACE_PIC_MAX, FACE_PIC_MAX, &px, &pw, &ph) < 0)
+            snprintf(why, sizeof why, "not a JPEG this decodes (a baseline JPEG)");
+        else
+            rc = hal_det_face_embed_pic(px, pw, ph, f, why, sizeof why);
+        free(px);
         free(body);
         if (rc < 0) return send_error(conn, strstr(why, "model") ? 501 : 422, why, NULL);
         if (face_emb_quant(f, HAL_FACE_EMB, q) < 0) return send_error(conn, 422, "no likeness in that picture", NULL);
@@ -718,10 +738,13 @@ static int h_faces(struct mg_connection *conn)
     }
     face_hit_t *hits = malloc((size_t)limit * sizeof *hits);
     if (!hits) return send_error(conn, 500, "out of memory", NULL);
-    int n = face_emb_search(root, q, (int)lround(min * 1000), (int64_t)from * 1000, (int64_t)to * 1000,
-                            cam ? 1ull << (cam - 1) : 0, hits, (int)limit);
+    int n = kept ? face_emb_search(root, q, (int)lround(min * 1000), (int64_t)from * 1000, (int64_t)to * 1000,
+                                   cam ? 1ull << (cam - 1) : 0, hits, (int)limit)
+                 : 0;
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "total", n < 0 ? 0 : n);
+    /* no recording disk: nothing kept to search (the likeness was made) */
+    cJSON_AddBoolToObject(d, "kept", kept);
     cJSON *a = cJSON_AddArrayToObject(d, "faces");
     /* each face's pictures: the images share's face of that camera and time */
     char img[256];

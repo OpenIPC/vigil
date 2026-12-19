@@ -3135,11 +3135,14 @@ from which two faces are one person, -1..1, default 0.363), `limit`
 (1..200, default 100). The body: `{"image": <id>}` (a face event's
 picture, `/ai/events`' `image`) or `{"camera", "time_ms"}` of a face
 kept, or a JPEG (`Content-Type: image/jpeg`, 8 MiB at most) whose largest
-face the platform finds. `{"total", "faces": [{"time", "time_ms",
+face the platform finds (a baseline JPEG, decoded by the CPU at most
+1280 pixels a side). `{"total", "kept", "faces": [{"time", "time_ms",
 "camera", "similarity", "image", "pictures"}]}`. 501 where the platform
 has no face embedding model (`/ai/recorder`'s `face_search` false, with
 `unavailable.face_search` saying why), 404 for a face with no likeness
-kept, 422 for a picture with no face, 503 without a recording disk.
+kept, 422 for a picture with no face or not a JPEG this decodes, 503 for
+a kept face without a recording disk; a picture without one is still
+looked at, and answers `"kept": false` with no faces (none are kept).
 
 ## Camera settings
 
