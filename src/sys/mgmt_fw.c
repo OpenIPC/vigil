@@ -327,6 +327,23 @@ static int local_index(void)
 static const char *protos(void) { return local_index() ? "=https,file" : "=https"; }
 
 /* The manifest into `dest`, read for this build. 0, or -1 with `err`. */
+/* The recording disk's directory for a download (made), absolute: 0 with
+ * `out` and its free bytes, or -1 (no recording disk). */
+static int disk_dir(char *out, size_t cap, long long *free_b)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return -1;
+    config_get(c);
+    char main_dir[192];
+    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
+    int rc = rp[0] ? rec_place_beside(rp, c->record.allow_rootfs, FW_DISK_DIR, out, cap) : -1;
+    free(c);
+    struct statvfs v;
+    if (rc < 0 || (mkdir(out, 0700) < 0 && errno != EEXIST) || statvfs(out, &v) < 0) return -1;
+    *free_b = (long long)v.f_bavail * (long long)v.f_frsize;
+    return 0;
+}
+
 static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_cancel, char *url, size_t ucap,
                        fw_index_t *x, char *err, size_t cap)
 {
@@ -341,8 +358,18 @@ static int fetch_index(const char *dest, const char *log, pid_t *slot, int use_c
         snprintf(err, cap, "this firmware has no curl to fetch the manifest with");
         return -1;
     }
-    char abs[512];
-    sys_path(abs, sizeof abs, dest);
+    /* The manifest (2 MB and growing) on the recording disk when there is
+     * one: in /tmp it is RAM, and on an 80 MB SigmaStar NVR those 2 MB were
+     * what the OOM killer took vigild for. */
+    char abs[512], ddir[400];
+    long long dfree;
+    int on_disk = disk_dir(ddir, sizeof ddir, &dfree) == 0 && dfree > (64ll << 20);
+    if (on_disk) {
+        snprintf(abs, sizeof abs, "%s/%s", ddir, strrchr(dest, '/') ? strrchr(dest, '/') + 1 : dest);
+        dest = abs;                     /* absolute: the store's own paths are */
+    } else {
+        sys_path(abs, sizeof abs, dest);
+    }
     const char *argv[] = { "curl", "-s", "-S", "-f", "-L", "--proto", protos(), "--proto-redir", "=https",
                            "--connect-timeout", "20", "-m", "120", "-o", abs, url, NULL };
     int rc = watch(argv, log, slot, use_cancel, NULL);
@@ -492,22 +519,6 @@ static int room_for(unsigned long long size, int in_tmp, char *err, size_t cap)
                : -1;
 }
 
-/* The recording disk's directory for a download (made), absolute: 0 with
- * `out` and its free bytes, or -1 (no recording disk). */
-static int disk_dir(char *out, size_t cap, long long *free_b)
-{
-    vigil_config_t *c = malloc(sizeof *c);
-    if (!c) return -1;
-    config_get(c);
-    char main_dir[192];
-    const char *rp = c->record.path[0] || rec_store_main_dir(main_dir, sizeof main_dir) < 0 ? c->record.path : main_dir;
-    int rc = rp[0] ? rec_place_beside(rp, c->record.allow_rootfs, FW_DISK_DIR, out, cap) : -1;
-    free(c);
-    struct statvfs v;
-    if (rc < 0 || (mkdir(out, 0700) < 0 && errno != EEXIST) || statvfs(out, &v) < 0) return -1;
-    *free_b = (long long)v.f_bavail * (long long)v.f_frsize;
-    return 0;
-}
 
 /* The build asked for, downloaded into FW_DOWNLOAD. 0, or -1 (ended). */
 static int download(const char *what)

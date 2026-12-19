@@ -692,7 +692,9 @@ Upgrade page (Operation, [ui.md](ui.md)) and the API
   went to `/tmp` and vigild's memory was counted as taken: an 80 MB
   SigmaStar NVR was refused "not enough free memory" every time, while
   `S95vigil stop; sysupgrade --archive` from a shell worked.) The archive
-  on the disk stays there until the next online download replaces it. A
+  on the disk stays there until the next online download replaces it. The
+  manifest (2 MB) is fetched there too when there is a disk: in `/tmp` it
+  was RAM, and those 2 MB had the OOM killer take vigild on that NVR. A
   name that does not resolve because no DNS server is set (a static address
   without one) is said so; a stalled transfer is given up after a
   minute, a slow one finishes. The manifest and the archive are fetched
