@@ -238,6 +238,10 @@ static struct {
      * the view it came from (pop_*); pop_ch -1: none. */
     int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
     lv_timer_t *pop_timer;
+    /* An alarm's tour: the cameras still to show after pop_ch, each
+     * tour_secs (bit k channel k) */
+    unsigned long long tour_left;
+    int        tour_secs;
     lv_obj_t  *bell;                    /* the corner's, while the bell's number is not 0 */
     /* Talking to the camera shown: the chip, the channel this screen
      * talks to (-1 none), pressed when (0: not held), latched (a click:
@@ -2935,6 +2939,19 @@ static void popup_end_cb(lv_timer_t *t)
     (void)t;
     L.pop_timer = NULL;
     int ch = L.pop_ch;
+    /* A tour goes on to its next camera, unless the user took over. */
+    while (L.tour_left && ch >= 0 && L.fs && L.layout == 1 && L.page == ch && !ui_ptz_is_open()) {
+        int next = __builtin_ctzll(L.tour_left);
+        L.tour_left &= L.tour_left - 1;
+        if (next >= n_channels()) continue;
+        show_layout(1, next);
+        L.fs = 1;
+        L.pop_ch = next;
+        L.pop_timer = lv_timer_create(popup_end_cb, (uint32_t)(L.tour_secs > 0 ? L.tour_secs : 10) * 1000, NULL);
+        lv_timer_set_repeat_count(L.pop_timer, 1);
+        return;
+    }
+    L.tour_left = 0;
     L.pop_ch = -1;
     /* The user took over (another layout, a double click, PTZ): leave it. */
     if (ch < 0 || !L.fs || L.layout != 1 || L.page != ch || ui_ptz_is_open()) return;
@@ -2968,10 +2985,35 @@ static void alarm_popup(int ch, int secs)
     lv_timer_set_repeat_count(L.pop_timer, 1);
 }
 
+/* An alarm's tour: its cameras full screen in turn, `secs` each, then the
+ * view before (as a popup's). A new one replaces one under way. */
+static void alarm_tour(unsigned long long chans, int secs)
+{
+    int first = -1;
+    while (chans && first < 0) {
+        int c = __builtin_ctzll(chans);
+        chans &= chans - 1;
+        if (c < n_channels()) first = c;
+    }
+    if (first < 0) return;
+    L.tour_left = 0;
+    alarm_popup(first, secs);
+    /* refused (a menu open, PTZ, fixed tiles): no tour either */
+    if (L.pop_ch != first) return;
+    if (L.layout != 1 || L.page != first) return;
+    L.tour_left = chans;
+    L.tour_secs = secs;
+}
+
 void ui_live_alarm(const ui_alarm_note_t *n)
 {
     if (n->kind == UI_ALARM_NOTE_POPUP) {
+        L.tour_left = 0;
         alarm_popup(n->ch, n->secs);
+        return;
+    }
+    if (n->kind == UI_ALARM_NOTE_TOUR) {
+        alarm_tour(n->chans, n->secs);
         return;
     }
     char who[40] = "", key[24];

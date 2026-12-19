@@ -36,6 +36,16 @@
  *   telegram  a message through the Telegram bot, each start its own
  *   hook      the start (and the stop, as the webhook says) to a webhook,
  *             or to every one (config hooks[], src/app/hooks.c)
+ *   alarm_out the recorder's alarm outputs (relays) on for
+ *             alarm_actions.out_secs (0: while the alarm lasts, or is
+ *             latched), until acknowledged; an output any alarm holds
+ *             stays on
+ *   camera_out the camera's own alarm outputs the same way, over its
+ *             protocol (cam_io.h)
+ *   ftp       the alarm's snapshot and, once it ended, its clip to
+ *             alarm_actions.ftp_share (as alarm_actions.ftp_what says)
+ *   tour      the rule's cameras full screen on the live view in turn,
+ *             alarm_actions.tour_secs each (alarm_ui_next)
  *
  * The actions themselves are the app's (alarm_ops_t: mail and the alarm
  * center through src/sys, the buzzer through the HAL, PTZ through ptz.h);
@@ -77,6 +87,7 @@ typedef enum {
     ALARM_SRC_REC_PLATE,                /* any plate the recorder read (a moment) */
     ALARM_SRC_REC_FACE,                 /* a face on a person the recorder found (recdet.h) */
     ALARM_SRC_REC_LOITER,               /* a person or vehicle the recorder saw stay in an area (loiter.h) */
+    ALARM_SRC_PLATE_READ,               /* any plate a camera read, listed or not (a moment) */
     ALARM_SRC_N
 } alarm_src_t;
 
@@ -112,8 +123,9 @@ enum {
     ALARM_ACT_POPUP = 1u << 0, ALARM_ACT_TOAST = 1u << 1, ALARM_ACT_BUZZER = 1u << 2,
     ALARM_ACT_RECORD = 1u << 3, ALARM_ACT_SNAPSHOT = 1u << 4, ALARM_ACT_MAIL = 1u << 5,
     ALARM_ACT_CENTER = 1u << 6, ALARM_ACT_PTZ = 1u << 7, ALARM_ACT_TELEGRAM = 1u << 8,
-    ALARM_ACT_HOOK = 1u << 9,
-    ALARM_N_ACTS = 10
+    ALARM_ACT_HOOK = 1u << 9, ALARM_ACT_OUT = 1u << 10, ALARM_ACT_CAM_OUT = 1u << 11, ALARM_ACT_FTP = 1u << 12,
+    ALARM_ACT_TOUR = 1u << 13,
+    ALARM_N_ACTS = 14
 };
 const char *alarm_act_name(int bit);            /* "popup", ...; NULL past the last */
 
@@ -144,6 +156,16 @@ typedef struct {
     void (*telegram)(void *user, int ch, time_t t, const char *text);
     /* to webhook `hook` (hooks[].name; "all": every one) */
     void (*hook)(void *user, const char *hook, const alarm_hook_ev_t *ev);
+    /* the recorder's alarm output `n` (0-based), on or off */
+    void (*alarm_out)(void *user, int n, int on);
+    /* channel `ch`'s camera's alarm output `n` (0-based), on or off */
+    void (*camera_out)(void *user, int ch, int n, int on);
+    /* a snapshot of channel `ch` for source `kind`, to FTP share `share` */
+    void (*ftp_snapshot)(void *user, int ch, const char *kind, const char *share);
+    /* channel `ch`'s recording from `from` (wall clock) to `until`, a clip
+     * to FTP share `share` (alarm_actions.ftp_share): told again as `until`
+     * moves on while the alarm lasts, and once more as it ends */
+    void (*ftp_clip)(void *user, int ch, time_t from, time_t until, const char *share);
     void *user;
 } alarm_ops_t;
 
@@ -240,11 +262,12 @@ unsigned alarm_gen(void);
 int alarm_buzzing(void);
 
 /* For the screen (one reader, the UI thread): a popup or a toast. */
-typedef enum { ALARM_UI_POPUP, ALARM_UI_TOAST } alarm_ui_kind_t;
+typedef enum { ALARM_UI_POPUP, ALARM_UI_TOAST, ALARM_UI_TOUR } alarm_ui_kind_t;
 typedef struct {
     alarm_ui_kind_t kind;
     int             ch;             /* popup: the camera; toast: -1 for the system's */
-    int             secs;           /* popup: how long */
+    int             secs;           /* popup: how long; tour: each camera's time */
+    uint64_t        chans;          /* tour: its cameras, bit k CAMk+1 */
     int             src;
     char            text[96];       /* toast */
 } alarm_ui_t;

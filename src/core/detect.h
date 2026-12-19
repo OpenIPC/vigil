@@ -139,6 +139,10 @@ typedef struct {
  * network. */
 void det_apply(const det_camera_t *cams, int n);
 
+/* Channel `ch`'s camera as det_apply gave it: 0 (the caller wipes the
+ * copy's password), or -1 (none, switched off). Never blocks long. */
+int det_camera(int ch, det_camera_t *out);
+
 /* Read channel `ch`'s (0-based) camera now. 0 with `out` (state READY,
  * NONE or ERROR), -1 for no such channel. Blocks (seconds). */
 int det_read(int ch, det_info_t *out);

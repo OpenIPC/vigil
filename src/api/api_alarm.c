@@ -5,6 +5,10 @@
  *                                    N of the history (newest first), the buzzer
  *   POST /api/v1/alarms/ack          {"id": N} one, {} every one
  *   POST /api/v1/alarms/buzzer_test  the buzzer for a second (system)
+ *   GET  /api/v1/alarms/caps[?channel=N]  what the cameras say they report
+ *                                    (cam_io.h): one channel (asked when not
+ *                                    known yet), or every one as known
+ *   POST /api/v1/alarms/caps         {"channel": N} ask it again, {} every one
  *
  * The rules are the configuration's alarm_rules and alarm_actions (GET and
  * PUT /api/v1/config/<section>); the WebSocket sends each start, stop and
@@ -18,10 +22,14 @@
 #include <unistd.h>
 
 #include "alarm.h"
+#include "cam_io.h"
 #include "api_int.h"
 #include "cJSON.h"
 #include "civetweb.h"
 #include "logs.h"
+
+static int (*g_outputs)(void);
+void api_set_outputs(int (*fn)(void)) { g_outputs = fn; }
 
 static cJSON *actions_json(unsigned acts)
 {
@@ -105,6 +113,8 @@ static int do_get(struct mg_connection *conn)
     for (int i = 0; i < recent && i < k && i < ALARM_HISTORY; ++i)
         cJSON_AddItemToArray(rec, api_alarm_rec_json(&h[(k - 1 - i) % ALARM_HISTORY]));
     cJSON_AddBoolToObject(doc, "buzzer", alarm_buzzing());
+    /* the recorder's alarm outputs (a rule's alarm_out), 0 none */
+    cJSON_AddNumberToObject(doc, "outputs", g_outputs ? g_outputs() : 0);
     /* Every source with its name, for the rules' pages (Alarm's). */
     cJSON *ss = cJSON_AddArrayToObject(doc, "sources");
     for (int s = 0; ss && s < ALARM_SRC_N; ++s) {
@@ -178,6 +188,46 @@ static int do_buzzer_test(struct mg_connection *conn)
     return send_json(conn, 200, out);
 }
 
+static int do_caps(struct mg_connection *conn)
+{
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    char v[16] = "";
+    int one = -1;
+    if (ri->query_string && mg_get_var(ri->query_string, strlen(ri->query_string), "channel", v, sizeof v) > 0) {
+        char *end;
+        long n = strtol(v, &end, 10);
+        if (*end || n < 1 || n > CHANNEL_MAX) return send_error(conn, 400, "channel: a channel's number", NULL);
+        one = (int)n - 1;
+    }
+    cJSON *doc = cJSON_CreateObject(), *a = cJSON_AddArrayToObject(doc, "channels");
+    for (int ch = one < 0 ? 0 : one; ch < (one < 0 ? CHANNEL_MAX : one + 1); ++ch) {
+        cio_caps_t c;
+        cam_io_caps(ch, one >= 0, &c);
+        if (one < 0 && c.state == CIO_NONE) continue;
+        cJSON_AddItemToArray(a, cio_caps_json(ch, &c));
+    }
+    return send_json(conn, 200, doc);
+}
+
+static int do_caps_refresh(struct mg_connection *conn)
+{
+    size_t len;
+    int status;
+    char *body = read_body(conn, &len, &status);
+    if (!body) return send_error(conn, status, status == 413 ? "body too large" : "cannot read the body", NULL);
+    cJSON *doc = len ? cJSON_Parse(body) : cJSON_CreateObject();
+    free(body);
+    const cJSON *c = cJSON_IsObject(doc) ? cJSON_GetObjectItemCaseSensitive(doc, "channel") : NULL;
+    int bad = !cJSON_IsObject(doc) || (c && (!cJSON_IsNumber(c) || c->valueint < 1 || c->valueint > CHANNEL_MAX));
+    int ch = c && !bad ? c->valueint - 1 : -1;
+    cJSON_Delete(doc);
+    if (bad) return send_error(conn, 400, "a JSON object: {\"channel\": N}, or {} for every camera", NULL);
+    if (cam_io_refresh(ch) < 0) return send_error(conn, 503, "cannot ask now", NULL);
+    cJSON *out = cJSON_CreateObject();
+    cJSON_AddBoolToObject(out, "asked", 1);
+    return send_json(conn, 202, out);
+}
+
 int api_alarm_request(struct mg_connection *conn, const char *uri, const char *method)
 {
     int get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -186,5 +236,8 @@ int api_alarm_request(struct mg_connection *conn, const char *uri, const char *m
         return !strcmp(method, "POST") ? do_ack(conn) : method_not_allowed(conn, "POST");
     if (!strcmp(uri, "/api/v1/alarms/buzzer_test"))
         return !strcmp(method, "POST") ? do_buzzer_test(conn) : method_not_allowed(conn, "POST");
+    if (!strcmp(uri, "/api/v1/alarms/caps"))
+        return get ? do_caps(conn) : !strcmp(method, "POST") ? do_caps_refresh(conn)
+                                   : method_not_allowed(conn, "GET, HEAD, POST");
     return 0;
 }

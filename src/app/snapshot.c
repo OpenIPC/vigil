@@ -856,6 +856,7 @@ typedef struct {
     int       taken, left;          /* event: pictures so far and to come */
     long long next_at;              /* monotonic ms */
     time_t    when;                 /* the event's start */
+    char      ftp[CONFIG_NAS_NAME_MAX + 1];     /* an alarm rule's FTP upload: to this share too */
     char      files[MAIL_FILES_MAX][320];
 } job_t;
 
@@ -934,6 +935,16 @@ int snapshot_request_still(int ch, int dec, long long at_ms)
 }
 
 int snapshot_request(int ch) { return snapshot_request_as(ch, "manual"); }
+
+int snapshot_request_ftp(int ch, const char *kind, const char *share)
+{
+    pthread_mutex_lock(&W.lock);
+    int id = W.up && !W.stop ? job_add(ch, kind && kind[0] ? kind : "alarm", 0, time(NULL)) : -1;
+    for (int i = 0; id > 0 && i < JOBS; ++i)
+        if (W.jobs[i].id == id) snprintf(W.jobs[i].ftp, sizeof W.jobs[i].ftp, "%s", share);
+    pthread_mutex_unlock(&W.lock);
+    return id;
+}
 
 int snapshot_result_path(int id, char *path, size_t cap)
 {
@@ -1032,6 +1043,12 @@ static void run_job(job_t *j)
     int rc = save_cfg(c, j->ch, j->dec, j->at_ms, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, j->kind, name, sizeof name, used,
                       sizeof used, path, sizeof path, &status, err, sizeof err);
     if (rc < 0) vg_log("CAM%d: %s snapshot failed: %s", j->ch + 1, j->kind, err);
+    if (rc == 0 && j->ftp[0]) {
+        char remote[128];
+        if (nas_up_snap_name(remote, sizeof remote, j->ch + 1, time(NULL), 0, j->kind) < 0 ||
+            nas_up_file(j->ftp, path, remote, 0) < 0)
+            vg_log("CAM%d: %s snapshot not sent to %s: no such FTP share", j->ch + 1, j->kind, j->ftp);
+    }
     if (rc == 0 && j->taken < MAIL_FILES_MAX) snprintf(j->files[j->taken], sizeof j->files[0], "%s", path);
     if (rc == 0) ++j->taken;
     --j->left;

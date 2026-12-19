@@ -92,6 +92,8 @@ static void draw_cb(lv_event_t *e)
 static void paint(ui_week_t *w, int row, int k)
 {
     if (row < 0 || row >= 7 * w->rows || k < 0 || k >= SLOTS) return;
+    /* a grid shown read only (no permission to change it): looked at only */
+    if (lv_obj_has_state(w->obj, LV_STATE_DISABLED)) return;
     w->cx = k;
     w->cy = row;
     w->week[row][k] = w->rows > 1 && w->brush != '-' ? w->letters[row % w->rows] : w->brush;

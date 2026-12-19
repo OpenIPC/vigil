@@ -1566,6 +1566,9 @@ void hal_audio_in_close(void)
 }
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+/* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
+int hal_alarm_outs(void) { return 0; }
+int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 
 /* No TV (CVBS) output driven here (hal_caps()->tv_out 0). */
 int hal_display_set_tv(int standard, unsigned margin_pct)
