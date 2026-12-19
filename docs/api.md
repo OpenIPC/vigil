@@ -1907,8 +1907,10 @@ cameras, users, passwords, everything), `"confirm": false` to stop at
 `ready` with from and to known (the screen asks then; `…/confirm` goes on).
 An upload is streamed into `/tmp` as it arrives, never held in memory; it
 is refused before a byte is stored when it is over 24 MiB or RAM cannot
-hold it and sysupgrade's unpack of it (`507`, "not enough free memory …:
-/tmp is RAM"). The answer is `202` with the state. `409` while another
+hold it and sysupgrade's unpack of it (`507`, "not enough memory: the
+upgrade needs N MB of RAM …"; vigild's own memory counts as room where
+sysupgrade takes `--vigil`, which stops it when short). An online build is
+downloaded onto the recording disk when that has room, else into `/tmp`. The answer is `202` with the state. `409` while another
 upgrade, a sysupgrade started elsewhere, a disk format, mount or unmount, a
 surface scan or a network change waiting for its confirmation is under
 way; `400` for a bad request (`errors` says why: no such file, not under

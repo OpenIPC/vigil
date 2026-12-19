@@ -682,8 +682,19 @@ Upgrade page (Operation, [ui.md](ui.md)) and the API
   records), the `nightly` and `latest` channels and each build, newest
   first, with its size; per build the split NOR package
   (`openipc.<soc>-nor-<variant>-split.tgz`) where one is listed. vigild
-  downloads it with curl into `/tmp/vigil-fwup`, as sysupgrade would,
-  showing the bytes as they come; a stalled transfer is given up after a
+  downloads it with curl onto the recording disk (`vigil-fwup/` beside the
+  recordings) when it has room for it and 16 MB more, else into
+  `/tmp/vigil-fwup` (RAM), showing the bytes as they come. RAM is checked
+  for what sysupgrade will hold there: the image it unpacks into `/tmp`,
+  the archive too when it is in `/tmp`, and 8 MB of its own; a sysupgrade
+  that takes `--vigil` stops vigild when the unpack is short of memory, so
+  vigild's own resident memory counts as room. (Before, the archive always
+  went to `/tmp` and vigild's memory was counted as taken: an 80 MB
+  SigmaStar NVR was refused "not enough free memory" every time, while
+  `S95vigil stop; sysupgrade --archive` from a shell worked.) The archive
+  on the disk stays there until the next online download replaces it. A
+  name that does not resolve because no DNS server is set (a static address
+  without one) is said so; a stalled transfer is given up after a
   minute, a slow one finishes. The manifest and the archive are fetched
   over `https://` only (curl `--proto =https --proto-redir =https`): a
   manifest row with another address is refused, and so is a redirect to

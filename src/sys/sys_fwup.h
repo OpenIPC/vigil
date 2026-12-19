@@ -96,6 +96,21 @@ int  fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, ch
  * NULL when none. */
 const fw_offer_t *fw_index_pick(const fw_index_t *x, const char *what);
 
+/* ---- where a download goes, and the RAM it needs ------------------------------------------- */
+
+/* sysupgrade unpacks the archive's image into /tmp (RAM) while vigild
+ * still runs (--vigil); short of memory it stops vigild first, so
+ * vigild's own resident memory counts as room when `knows_vigil`. The
+ * archive itself goes to the recording disk when that has room (`disk_free`
+ * >= size + FW_DISK_SPARE; -1 no disk), else into /tmp beside the
+ * unpacked image. All sizes in bytes, -1 not known. 1 with *on_disk set
+ * (the place), or 0 with `err` (what is short). */
+#define FW_DISK_SPARE (16ull << 20)
+int fw_dl_place(unsigned long long size, long long disk_free, long long tmp_free, long long mem_avail,
+                long long self_rss, int knows_vigil, int *on_disk, char *err, size_t cap);
+/* vigild's resident memory (VmRSS), or -1. */
+long long fw_self_rss(void);
+
 /* ---- archives ---------------------------------------------------------------------------- */
 
 typedef struct {
