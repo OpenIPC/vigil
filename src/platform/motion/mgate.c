@@ -94,6 +94,7 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
     blur9(g->cur, ow, oh, tmp);
     if (!g->primed) {
         for (int i = 0; i < n; ++i) g->bg[i] = g->cur[i];
+        memset(g->delta, 0, sizeof g->delta);
         g->primed = 1;
         g->motion = 0;
         g->moving++;
@@ -102,8 +103,9 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
     double diff = 0;
     const float a = g->p.bg_alpha;
     for (int i = 0; i < n; ++i) {
-        float d = g->cur[i] - g->bg[i];
-        diff += d < 0 ? -d : d;
+        float d = g->cur[i] - g->bg[i], ad = d < 0 ? -d : d;
+        diff += ad;
+        g->delta[i] = ad > 255 ? 255 : (uint8_t)ad;
         g->bg[i] += a * d;
     }
     g->motion = (float)(diff / n);
@@ -115,4 +117,25 @@ int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int
     g->dev_motion += k * ((dm < 0 ? -dm : dm) - g->dev_motion);
     if (moving) g->moving++;
     return moving;
+}
+
+int mgate_map(const mgate_t *g, int bw, int bh, int delta, uint32_t *map, int max_rows, int *rows, int *cols)
+{
+    *rows = *cols = 0;
+    if (!g->primed || bw < 1 || bh < 1) return -1;
+    int r = g->p.h / bh, c = g->p.w / bw;
+    if (r > max_rows) r = max_rows;
+    if (c > 32) c = 32;
+    for (int y = 0; y < r; ++y) {
+        map[y] = 0;
+        for (int x = 0; x < c; ++x) {
+            unsigned sum = 0;
+            for (int j = 0; j < bh; ++j)
+                for (int i = 0; i < bw; ++i) sum += g->delta[(y * bh + j) * g->p.w + x * bw + i];
+            if (sum > (unsigned)(delta * bw * bh)) map[y] |= 1u << x;
+        }
+    }
+    *rows = r;
+    *cols = c;
+    return 0;
 }
