@@ -1797,7 +1797,7 @@ static int mode_put(struct mg_connection *conn)
     if (!bad && jr) {
         if (!cJSON_IsString(jr) || (jr->valuestring[0] && nvr_res_parse(jr->valuestring) == NVR_RES_NONE)) {
             bad = "max_res";
-            snprintf(why, sizeof why, "2mp, 4mp, 8mp, 12mp or \"\"");
+            snprintf(why, sizeof why, "2mp, 4mp, 5mp, 8mp, 12mp or \"\"");
         } else {
             snprintf(res, sizeof res, "%s", jr->valuestring);
             has_res = 1;

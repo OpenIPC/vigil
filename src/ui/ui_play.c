@@ -32,6 +32,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_calendar.h"
+#include "ui_layout.h"
 #include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
@@ -327,20 +328,35 @@ static void tiles_place(pg_t *g)
     zoom_reset_all(g);
     ui_rect_t r[UI_PLAY_MAX];
     memset(r, 0, sizeof r);
-    /* the live view's square grids: 2x2 up to 4, 3x3 up to 9, ... */
-    int side = 1;
-    while (side * side < g->n) ++side;
-    int hw = VID_W / side, hh = VID_H / side;
-    const lv_font_t *sf = side > 3 ? VG_FONT_SM_LV : side > 2 ? VG_FONT_MD_LV : VG_FONT_LG_LV;
+    /* the live view's grids (ui_layout.h): 2x2 up to 4, 3x3 up to 9, 2+8
+     * for 10, 4x4 up to 16, ... */
+    static const int k_grow[] = { 1, 4, 9, 10, 16, 25, 36 };
+    int layout = 36;
+    for (size_t k = 0; k < sizeof k_grow / sizeof k_grow[0]; ++k)
+        if (k_grow[k] >= g->n) {
+            layout = k_grow[k];
+            break;
+        }
+    /* the cells on a virtual area every grid up to 6 x 6 divides exactly
+     * (the live view's 16-pixel edges are the screen's, not this area's),
+     * scaled to the video's: a grid's tiles equal, edge to edge */
+    enum { VW = 11520, VH = 1440 };
+    ui_cell_t cells[UI_LAYOUT_MAX];
+    int nc = g->n ? ui_layout_cells(VW, VH, layout, 0, g->n, cells) : 0;
     for (int i = 0; i < UI_PLAY_MAX; ++i) {
         lv_obj_t *t = g->tile[i];
-        if (i >= g->n) {
+        if (i >= g->n || i >= nc) {
             lv_obj_add_flag(t, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
         lv_obj_remove_flag(t, LV_OBJ_FLAG_HIDDEN);
-        if (g->n == 1) r[i] = (ui_rect_t){ VID_X, VID_Y, VID_W, VID_H };
-        else r[i] = (ui_rect_t){ VID_X + (i % side) * hw, VID_Y + (i / side) * hh, hw, hh };
+        int x0 = cells[i].x * VID_W / VW, x1 = (cells[i].x + cells[i].w) * VID_W / VW;
+        int y0 = cells[i].y * VID_H / VH, y1 = (cells[i].y + cells[i].h) * VID_H / VH;
+        r[i] = (ui_rect_t){ VID_X + x0, VID_Y + y0, x1 - x0, y1 - y0 };
+        /* the state's words as large as the tile takes: by its share of the
+         * width (a quarter or less small, a third medium, larger large) */
+        const lv_font_t *sf = cells[i].w * 4 <= VW ? VG_FONT_SM_LV : cells[i].w * 3 <= VW ? VG_FONT_MD_LV
+                                                                                       : VG_FONT_LG_LV;
         lv_obj_set_style_text_font(g->tile_state[i], sf, 0);
         lv_obj_set_pos(t, r[i].x - VID_X, r[i].y - VID_Y);
         lv_obj_set_size(t, r[i].w, r[i].h);

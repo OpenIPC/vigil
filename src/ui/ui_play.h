@@ -7,7 +7,7 @@
  *              row (as many at once as the Mode's playback budget takes:
  *              ui_play_src_t.limits), then an event's pictures
  *   video      what the panel, the controls and the tracks leave: one
- *              camera, or the live view's square grids (2x2, 3x3, ...);
+ *              camera, or the live view's grids (2x2, 3x3, 2+8 for 10, ...);
  *              nothing written over it but a tile's state. The live view is hidden and gives its
  *              decoders over while the page is open, and is back the
  *              moment it closes (recording never stops)

@@ -182,7 +182,7 @@ typedef struct {
     ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
 } cell_t;
 
-#define N_LAYOUTS 9                    /* ui_n_layouts */
+#define N_LAYOUTS 10                   /* ui_n_layouts */
 
 static struct {
     lv_obj_t  *scr, *grid, *clock, *summary;

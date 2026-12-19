@@ -245,7 +245,7 @@ playhead), a time typed to go to, and the digital zoom (below).
 As the screen's, as many cameras at once as the Mode's budget plays
 (`GET /api/v1/record/status`'s `playback`: `main`, `sub`): a camera's
 button adds it or takes it out (past `sub` a toast says the count), one
-tile or the live view's square grids, four rows on the timeline (up to
+tile or the live view's grids (2+8 for 10 cameras), four rows on the timeline (up to
 four cameras a row each; more: All, then the chosen tile's camera and the
 two after it). A click on a tile chooses it: Stream (Auto: up to `main`
 cameras the main stream; more, the sub-stream where it has video at the

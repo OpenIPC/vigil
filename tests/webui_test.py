@@ -724,10 +724,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # its analytics; a change computes the table again; a row chosen
         # says what applying it does
         c.js("location.hash = '#/settings/operation/mode'")
-        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 5 &&"
+        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length === 6 &&"
                      " document.querySelector('tr[data-mode=\"36xip\"] input').checked &&"
                      " document.querySelector('select[name=max_res]').value === '12mp'", 10),
-              "browser: Mode, 4/9/16/32/36 channels, 36 in force, at 12MP")
+              "browser: Mode, 4/9/10/16/32/36 channels, 36 in force, at 12MP")
         check(c.js("![...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'Now') &&"
                    " ![...document.querySelectorAll('table.modes th')].some(x => x.textContent === 'Analysed') &&"
                    " ![...document.querySelectorAll('.pane p.warn')].some(p => /takes effect after/.test(p.textContent))"),

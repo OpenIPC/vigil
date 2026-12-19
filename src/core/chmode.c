@@ -31,7 +31,7 @@ static const struct {
 
 /* The counts a row's IP cameras come in; an NVR's channel counts. */
 static const int k_ip_counts[] = { 1, 2, 4, 8, 16, 32, 36, 64 };
-static const int k_nvr_counts[] = { 1, 4, 8, 9, 16, 25, 32, 36, 64 };
+static const int k_nvr_counts[] = { 1, 4, 8, 9, 10, 16, 25, 32, 36, 64 };
 #define N_OF(a) ((int)(sizeof(a) / sizeof(a)[0]))
 
 const char *chmode_fmt_key(hal_fmt_t f) { return f >= 0 && f < HAL_FMT_N ? k_fmt[f].key : NULL; }

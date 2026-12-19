@@ -15,9 +15,11 @@ static const struct {
     unsigned    w, h;
 } k_res[NVR_RES_N] = {
     [NVR_RES_NONE] = { "", "", 0, 0 },
-    /* 1080p; 4MP's two shapes (2560x1440, 2688x1520) both in; 4K UHD; 12MP's 4:3 */
+    /* 1080p; 4MP's two shapes (2560x1440, 2688x1520) both in; 5MP's 4:3
+     * sensors' 2592x1944 (2560x1920 in it too); 4K UHD; 12MP's 4:3 */
     [NVR_RES_2MP] = { "2mp", "2MP", 1920, 1080 },
     [NVR_RES_4MP] = { "4mp", "4MP", 2688, 1520 },
+    [NVR_RES_5MP] = { "5mp", "5MP", 2592, 1944 },
     [NVR_RES_8MP] = { "8mp", "8MP", 3840, 2160 },
     [NVR_RES_12MP] = { "12mp", "12MP", 4000, 3000 },
 };
@@ -212,9 +214,11 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
 
 int nvr_play_counts(int cap, int *out, int max)
 {
-    /* the live view's square grids: 1, 4, 9, 16, ... up to cap */
+    /* the live view's grids: the squares and 10 (2+8), up to cap */
+    static const int k[] = { 1, 4, 9, 10, 16, 25, 36, 49, 64 };
     int n = 0;
-    for (int k = 1; k * k <= cap && n < max; ++k) out[n++] = k * k;
+    for (size_t i = 0; i < sizeof k / sizeof k[0] && n < max; ++i)
+        if (k[i] <= cap) out[n++] = k[i];
     return n;
 }
 
@@ -579,7 +583,7 @@ void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
 
 int nvr_counts(int cap, int *out, int max)
 {
-    static const int k[] = { 4, 9, 16, 32, 36, 64 };
+    static const int k[] = { 4, 9, 10, 16, 32, 36, 64 };
     int n = 0, last = 0;
     for (size_t i = 0; i < sizeof k / sizeof k[0] && n < max; ++i)
         if (k[i] <= cap) out[n++] = last = k[i];
@@ -592,8 +596,10 @@ int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max)
     int n = 0;
     for (int r = 1; b && r < NVR_RES_N && n < max; ++r) {
         /* a class whose either side the decoder does not take is not offered;
-         * 4MP's 2688 wide counts as 2560 wide (its other shape) */
-        unsigned w = r == NVR_RES_4MP ? 2560 : k_res[r].w, h = r == NVR_RES_4MP ? 1440 : k_res[r].h;
+         * 4MP's 2688 wide counts as 2560 wide (its other shape), 5MP's
+         * 2592x1944 as 2560x1920 */
+        unsigned w = r == NVR_RES_4MP ? 2560 : r == NVR_RES_5MP ? 2560 : k_res[r].w;
+        unsigned h = r == NVR_RES_4MP ? 1440 : r == NVR_RES_5MP ? 1920 : k_res[r].h;
         if (b->max_w && b->max_h && (w > b->max_w || h > b->max_h)) continue;
         out[n++] = (nvr_res_t)r;
     }

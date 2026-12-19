@@ -1011,6 +1011,23 @@ static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char
     int qu = cJSON_IsArray(quota) ? quota_upgrade(quota, note, cap) : 0;
     if (qu < 0) return -1;
     if (qu) up = 1;
+    /* mode.play_from (a day's): "sub" was play_n cameras from their
+     * sub-streams, which every Mode now counts by itself
+     * (nvr_row_t.play_subs); play_n is the main streams', so one. */
+    cJSON *mode = cJSON_GetObjectItemCaseSensitive(doc, "mode");
+    cJSON *pf = cJSON_IsObject(mode) ? cJSON_GetObjectItemCaseSensitive(mode, "play_from") : NULL;
+    if (pf) {
+        if (cJSON_IsString(pf) && !strcmp(pf->valuestring, "sub")) {
+            cJSON *pn = cJSON_GetObjectItemCaseSensitive(mode, "play_n");
+            if (pn) cJSON_DeleteItemFromObjectCaseSensitive(mode, "play_n");
+            cJSON_AddNumberToObject(mode, "play_n", 1);
+            note_add(note, cap, "mode.play_from sub: play_n 1 (the sub-streams are counted by the Mode)");
+        } else {
+            note_add(note, cap, "mode.play_from: dropped (play_n is the main streams')");
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(mode, "play_from");
+        up = 1;
+    }
     cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
     if (cJSON_IsArray(old)) {
         nas_types(old);

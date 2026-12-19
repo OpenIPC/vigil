@@ -221,7 +221,7 @@ int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row
     const char *res_key = max_res ? max_res : cur_res, *disp_key = display ? display : cur_disp;
     nvr_res_t res = nvr_res_parse(res_key);
     if (res_key && *res_key && res == NVR_RES_NONE) {
-        snprintf(err, cap, "no picture size %.12s (2mp, 4mp, 8mp, 12mp)", res_key);
+        snprintf(err, cap, "no picture size %.12s (2mp, 4mp, 5mp, 8mp, 12mp)", res_key);
         return -1;
     }
     int disp = disp_key && *disp_key ? nvr_disp_parse(disp_key) : HAL_DISP_LIVE;
@@ -243,7 +243,7 @@ int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row
     }
     /* no size chosen: the platform's own layout, nothing traded */
     if (res == NVR_RES_NONE && disp != HAL_DISP_LIVE) {
-        snprintf(err, cap, "the local display is chosen with a max resolution (2mp, 4mp, 8mp, 12mp)");
+        snprintf(err, cap, "the local display is chosen with a max resolution (2mp, 4mp, 5mp, 8mp, 12mp)");
         return -1;
     }
     if (!mb || res == NVR_RES_NONE) return 0;

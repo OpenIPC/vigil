@@ -3722,7 +3722,7 @@ static void test_layout_math(void)
     CHECK(c[1].x == 416 && c[2].x == 848 && c[2].w == W - 848, "3x3 columns on 16-pixel edges (%d, %d)",
           c[1].x, c[2].x);
     CHECK(!ui_layout_valid(2) && ui_layout_cells(W, H, 2, 0, 4, c) == 0, "2 is not a layout");
-    static const int layouts[] = { 1, 4, 8, 9, 16, 32, 64 };
+    static const int layouts[] = { 1, 4, 8, 9, 10, 16, 25, 32, 36, 64 };
     for (size_t k = 0; k < sizeof layouts / sizeof layouts[0]; ++k) {
         int n = ui_layout_cells(W, H, layouts[k], 0, 64, c);
         long a = 0;
@@ -3735,6 +3735,15 @@ static void test_layout_math(void)
         int want = layouts[k] == 32 ? 36 : layouts[k];
         CHECK(n == want && a == (long)W * H && inside, "%d windows cover the screen, aligned", layouts[k]);
     }
+    /* 10 (2+8): two 2 x 2 windows across the top of a 4 x 4 grid, two rows
+     * of four under them, CAM1 and CAM2 the large ones */
+    int n10 = ui_layout_cells(W, H, 10, 0, 16, c);
+    CHECK(n10 == 10 && c[0].x == 0 && c[0].w == W / 2 && c[0].h == H / 2 && c[1].x == W / 2 && c[1].y == 0 &&
+              c[2].y == H / 2 && c[2].w == W / 4 && c[5].x == 3 * W / 4 && c[6].y == 3 * H / 4 && c[9].ch == 9 &&
+              !strcmp(ui_layout_name(10), "2+8") && ui_layout_pages(10, 16) == 2,
+          "2+8: two large on top, two rows of four (%d cells, %dx%d)", n10, c[0].w, c[0].h);
+    ui_layout_cells(W, H, 10, 1, 16, c);
+    CHECK(c[0].ch == 10 && c[5].ch == 15 && c[6].ch == -1, "2+8: page 2 from CAM11 (%d)", c[0].ch);
     /* 32: a 6x6 grid, 32 channels a page, the last 4 cells spare */
     int n32 = ui_layout_cells(W, H, 32, 0, 64, c);
     CHECK(n32 == 36 && c[31].ch == 31 && c[32].ch == -1 && c[35].ch == -1 && c[6].y == c[0].h &&
@@ -11841,13 +11850,14 @@ static int rect_is(int ch, int x, int y, int w, int h)
     return 0;
 }
 
-/* A platform with 16 channels: Split offers 1, 4, 8, 9, 16. */
+/* A platform with 16 channels: Split offers 1, 4, 8, 9, 10, 16. */
 static void test_split16(void)
 {
     move_to(300, 200);
     button(BTN_RIGHT);
     click_text("Split");
-    CHECK(find("8 windows", 1) && find("9 windows", 1) && find("16 windows", 1) && !find("32 windows", 1),
+    CHECK(find("8 windows", 1) && find("9 windows", 1) && find("10 windows", 1) && find("16 windows", 1) &&
+              !find("32 windows", 1),
           "16 channels: Split up to 16");
     shot("split_menu16");
     click_text("8 windows");
@@ -11883,6 +11893,16 @@ static void test_split16(void)
     key(KEY_0);
     CHECK(rect_is(0, 0, 0, 320, 180) && rect_is(15, 960, 540, 320, 180), "0: 16");
     shot("split16");
+    /* 10 (2+8): CAM1 and CAM2 large across the top, CAM3-CAM10 in two rows */
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+    CHECK(find("10 windows", 1), "16 channels: 10 windows (2+8) offered");
+    click_text("10 windows");
+    CHECK(rect_is(0, 0, 0, 640, 360) && rect_is(1, 640, 0, 640, 360) && rect_is(2, 0, 360, 320, 180) &&
+              rect_is(5, 960, 360, 320, 180) && rect_is(9, 960, 540, 320, 180) && g_tiles[10].w == 0,
+          "10: two large on top, two rows of four");
+    shot("split10");
     key(KEY_8);
     CHECK(rect_is(0, 0, 0, 960, 540), "8: the 8-split again");
     key(KEY_PAGEDOWN);
@@ -15541,10 +15561,11 @@ static void test_mode_page(void)
     ui_operation_open(UI_OPERATION_MODE);
     run(300);
     CHECK(mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "1 channel") && mode_radio(4) &&
-              !strcmp(lv_checkbox_get_text(mode_radio(4)), "16 channels") && !mode_radio(5),
+              !strcmp(lv_checkbox_get_text(mode_radio(4)), "10 channels") && mode_radio(5) &&
+              !strcmp(lv_checkbox_get_text(mode_radio(5)), "16 channels") && !mode_radio(6),
           "an NVR: its channel counts");
     CHECK(!find("Now", 0) && !find("none chosen yet", 0), "no Now section: the row chosen is what is in force");
-    CHECK(mode_radio(4) && lv_obj_has_state(mode_radio(4), LV_STATE_CHECKED) && find("In force", 0),
+    CHECK(mode_radio(5) && lv_obj_has_state(mode_radio(5), LV_STATE_CHECKED) && find("In force", 0),
           "16 in force");
     if (mode_radio(2)) {
         lv_area_t a;
@@ -15576,10 +15597,17 @@ static void test_mode_page(void)
         ui_operation_open(UI_OPERATION_MODE);
         run(300);
         CHECK(find("Max Resolution", 0) && find("Sub-stream playback", 0) && find("Local display", 0) && find("Face search", 0) &&
-                  mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "4 channels") && mode_radio(2) &&
-                  !strcmp(lv_checkbox_get_text(mode_radio(2)), "16 channels") && !mode_radio(3),
-              "an NVR's trade: picture size, display, 4/9/16 channels, the kinds as columns");
-        CHECK(find("does not fit", 0) && mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED),
+                  mode_radio(0) && !strcmp(lv_checkbox_get_text(mode_radio(0)), "4 channels") && mode_radio(3) &&
+                  !strcmp(lv_checkbox_get_text(mode_radio(3)), "16 channels") && !mode_radio(4),
+              "an NVR's trade: picture size, display, 4/9/10/16 channels, the kinds as columns");
+        {
+            lv_obj_t *rd = nth_of(&lv_dropdown_class, 0), *pd = nth_of(&lv_dropdown_class, 2);
+            CHECK(rd && !strcmp(lv_dropdown_get_options(rd), "2MP\n4MP\n5MP\n8MP\n12MP"),
+                  "Max Resolution: 2MP, 4MP, 5MP, 8MP, 12MP (%s)", rd ? lv_dropdown_get_options(rd) : "-");
+            CHECK(pd && !strncmp(lv_dropdown_get_options(pd), "1", 1), "Playback: numbers (%s)",
+                  pd ? lv_dropdown_get_options(pd) : "-");
+        }
+        CHECK(find("does not fit", 0) && mode_radio(3) && lv_obj_has_state(mode_radio(3), LV_STATE_CHECKED),
               "12MP's two main streams: 16 channels do not fit; the 16 in force chosen");
         CHECK(!find("Now", 0) && !find("Analysed", 0) && !find("takes effect after the reboot", 0),
               "no Now section, no Analysed column, nothing pending");
@@ -15601,9 +15629,9 @@ static void test_mode_page(void)
             lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
         }
         run(200);
-        if (mode_radio(2)) {
+        if (mode_radio(3)) {
             lv_area_t a;
-            lv_obj_get_coords(mode_radio(2), &a);
+            lv_obj_get_coords(mode_radio(3), &a);
             click_at(a.x1 + UI_PX(10), (a.y1 + a.y2) / 2);
         }
         run(200);
@@ -15639,7 +15667,7 @@ static void test_mode_page(void)
         CHECK(find("No analytics engine.", 1) && !find("Face search", 0) && !find("Detection", 0) &&
                   !find("For analytics", 0) && find("Video memory", 0) && !find("does not fit", 0),
               "no engine: said once, no kinds' columns; every row fits 157 MB at 12MP");
-        CHECK(mode_radio(2) && lv_obj_has_state(mode_radio(2), LV_STATE_CHECKED) &&
+        CHECK(mode_radio(3) && lv_obj_has_state(mode_radio(3), LV_STATE_CHECKED) &&
                   find("16 channels: decoders 144 MB, 13 MB free.", 1) && !find("Only shown tiles decode", 0),
               "16 in force: what its decoders take, the grid's with a still beside it");
         shot("operation_mode_nvr_sigmastar");

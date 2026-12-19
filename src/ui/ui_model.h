@@ -1620,7 +1620,7 @@ enum {
 #define UI_MODE_ROWS 96
 #define UI_MODE_COLS 16
 #define UI_NVR_KINDS 5                  /* detection, plates, face detection, loitering, face search */
-#define UI_NVR_RES   4
+#define UI_NVR_RES   5
 #define UI_NVR_PLAYS 8                  /* the playback counts offered: 1, 4, 9, ... */
 
 typedef struct {

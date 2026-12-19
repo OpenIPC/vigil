@@ -496,6 +496,7 @@ tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
 .pbgrid .ptile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
 .pbgrid .ptile .tname { position: absolute; left: 6px; bottom: 4px; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
 .pbgrid.many .ptile .tname, .pbgrid.many .ptile .msg { font-size: 10px; }
+.pbgrid.many .ptile.big .tname, .pbgrid.many .ptile.big .msg { font-size: 12px; }
 .pb .pbmsg { padding: 4px 0; }
 .pb-bar .track { position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--vg-color-bg); }
 .pb-bar .track.cur { background: rgba(255, 255, 255, .06); }
