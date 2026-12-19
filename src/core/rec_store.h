@@ -229,7 +229,7 @@ typedef struct {
 void rec_store_status(rec_store_status_t *st);
 
 /* One target. */
-typedef struct {
+typedef struct rec_target_status {
     char         id[24], path[192], disk[64], group[24];
     int          role;                  /* REC_ROLE_* */
     rec_pstate_t state;
@@ -247,6 +247,11 @@ typedef struct {
     char         media[8];
     uint32_t     queue_bytes, queue_max;
     uint64_t     dropped;
+    /* Its queue full, the disk not keeping up: the last time it dropped
+     * pictures to a keyframe (0 never), since when it has with no
+     * REC_SLOW_HOLD s between, and how many (alarm.c: rec_slow). */
+    time_t       drop_last, drop_since;
+    uint64_t     drop_run;
     uint32_t     io_errors;
     uint64_t     oldest_us, newest_us;
     uint64_t     writing;               /* bit c: camera c + 1 writing here now */
@@ -258,6 +263,11 @@ typedef struct {
     int          foreign;
     char         owner[64], owner_host[64];
 } rec_target_status_t;
+
+#define REC_SLOW_HOLD 60            /* s without a drop before the rec_slow alarm is over */
+/* Whether target `t` is not keeping up at `now`: it dropped within the
+ * last REC_SLOW_HOLD s (a clock set back by more than a few seconds ends it). */
+int rec_target_slow(const struct rec_target_status *t, time_t now);
 
 /* The targets, in the configuration's order. Returns how many. */
 int rec_store_targets(rec_target_status_t *out, int max);

@@ -68,6 +68,10 @@ typedef struct {
     uint32_t         qbytes, qmax;
     int              rated;             /* qmax from the measured rate, not the streams */
     uint64_t         in_bytes, dropped;
+    /* the queue full: when it last dropped, and since when it has, with
+     * no stretch of REC_SLOW_HOLD s between (the rec_slow alarm) */
+    time_t           drop_last, drop_since;
+    uint64_t         drop_run;          /* AUs dropped since drop_since */
     size_t           qpre;              /* flushed pre-record items not yet taken (not in qbytes) */
     pthread_cond_t   qcond;
     unsigned         hold_seen, susp_seen;
@@ -570,6 +574,13 @@ static int lane_put(int lane, int cam, int stream, int key, int discont, qitem_t
      * last. */
     uint32_t room = stream ? t->qmax / 4 * 3 : t->qmax;
     if (t->qbytes + out > room) {
+        time_t now = time(NULL);
+        if (!t->drop_last || now - t->drop_last >= REC_SLOW_HOLD || now < t->drop_last) {
+            t->drop_since = now;
+            t->drop_run = 0;
+        }
+        t->drop_last = now;
+        t->drop_run++;
         if (!ss->drop) {
             rec_note("CAM%d%s: target %s does not keep up; dropping to the next keyframe", cam + 1,
                      stream ? " sub" : "", t->cfg.id);
@@ -1960,6 +1971,9 @@ static void target_status(int slot, rec_target_status_t *o)
     o->queue_bytes = t->qbytes;
     o->queue_max = t->qmax;
     o->dropped = t->dropped;
+    o->drop_last = t->drop_last;
+    o->drop_since = t->drop_since;
+    o->drop_run = t->drop_run;
     for (int c = 0; c < REC_CAMS; ++c)
         for (int l = 0; l < LANES; ++l)
             if (g.route[l][c][0] == slot) o->writing |= 1ull << c;
@@ -2018,6 +2032,11 @@ int rec_store_allow_rootfs(void)
     int v = g.cfg.allow_rootfs;
     pthread_mutex_unlock(&g.qmu);
     return v;
+}
+
+int rec_target_slow(const rec_target_status_t *t, time_t now)
+{
+    return t->drop_last && t->drop_last <= now + 5 && now - t->drop_last < REC_SLOW_HOLD;
 }
 
 int rec_store_targets(rec_target_status_t *out, int max)

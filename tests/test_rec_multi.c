@@ -470,6 +470,59 @@ static void test_suspend(void)
     rec_store_shutdown();
 }
 
+/* A disk that does not keep up: its writes slow, the queue fills, the
+ * streams drop to keyframes; the target says when and how many, and is
+ * slow (the rec_slow alarm, alarm.c) until REC_SLOW_HOLD s pass without
+ * a drop. */
+static ssize_t slow_pwrite(int fd, const void *b, size_t n, off_t off)
+{
+    sleep_ms(20);
+    return pwrite(fd, b, n, off);
+}
+
+static void test_slow(void)
+{
+    char a[600];
+    snprintf(a, sizeof a, "%s/slow", g_work);
+    rm_rf(a);
+    rec_store_cfg_t c = base_cfg();
+    add_group(&c, "one", 0x7);
+    add_target(&c, "slowdisk", a, NULL, REC_ROLE_RECORD, 0);
+    rec_store_configure(&c);
+    const char *ids[] = { "slowdisk" };
+    CHECK(wait_ready(ids, 1, 20) == 0, "slow: target ready");
+    feed(0x7, 4);
+    rec_target_status_t t0;
+    target("slowdisk", &t0);
+    CHECK(!t0.drop_last && !rec_target_slow(&t0, time(NULL)), "slow: nothing dropped yet, not slow");
+    rec_pool_t *p = pool_in(a);
+    CHECK(p != NULL, "slow: its pool");
+    if (!p) return;
+    p->io.pwrite = slow_pwrite;
+    /* 3 cameras' 40 s handed over at once: far more than the queue holds */
+    for (int i = 0; i < 40 * 25; ++i, ++g_frame, g_t += FRAME) {
+        int k = g_frame % g_clip.n;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = g_clip.au[k], .len = g_clip.len[k], .pts_us = g_t,
+                       .key = g_clip.key[k] };
+        for (int cam = 0; cam < 3; ++cam) rec_store_put_at(cam, 0, &au, g_t);
+    }
+    rec_target_status_t t1;
+    target("slowdisk", &t1);
+    time_t now = time(NULL);
+    CHECK(t1.drop_last && t1.drop_last <= now && t1.drop_since <= t1.drop_last && t1.drop_run > 0 &&
+              t1.dropped >= t1.drop_run,
+          "slow: the target dropped %llu AUs since %+ld s", (unsigned long long)t1.drop_run,
+          (long)(t1.drop_since - now));
+    CHECK(rec_target_slow(&t1, now), "slow: not keeping up (the rec_slow alarm)");
+    p->io.pwrite = NULL;
+    rec_store_sync();
+    CHECK(rec_target_slow(&t1, t1.drop_last + REC_SLOW_HOLD - 1) && !rec_target_slow(&t1, t1.drop_last + REC_SLOW_HOLD) &&
+              !rec_target_slow(&t1, t1.drop_last - 60),
+          "slow: on for %d s after the last drop, off after, off with the clock set back", REC_SLOW_HOLD);
+    rec_store_shutdown();
+    rm_rf(a);
+}
+
 /* Two groups, a camera each: each records only into its own. */
 static void test_two_groups(void)
 {
@@ -1047,6 +1100,7 @@ int main(int argc, char **argv)
     const char *only = getenv("REC_MULTI_ONLY");
     if (!only || strstr(only, "group")) test_one_group();
     if (!only || strstr(only, "two")) test_two_groups();
+    if (!only || strstr(only, "slow")) test_slow();
     if (!only || strstr(only, "streams")) test_stream_groups();
     if (!only || strstr(only, "suspend")) test_suspend();
     if (!only || strstr(only, "size")) test_size();

@@ -881,8 +881,8 @@ static const char *const k_rec_rates[] = { "off", "low", "normal", "high", "moti
 static const char *const k_rec_sens[] = { "low", "normal", "high" };
 /* The storage's alarms together (the disks', RAID's, the shares'), then the rest. */
 static const char *const k_sys_sources[] = { "camera_offline", "disk_full", "disk_error", "disk_warning", "no_disk",
-                                             "raid_degraded", "nas_lost", "rec_failed", "net_down", "ip_conflict",
-                                             "login_lockout" };
+                                             "raid_degraded", "nas_lost", "rec_failed", "rec_slow", "net_down",
+                                             "ip_conflict", "login_lockout" };
 static const char *const k_protos[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture" };
 #define PROTO_DAHUA 3
 #define PROTO_HIK   4

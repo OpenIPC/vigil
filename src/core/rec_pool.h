@@ -159,6 +159,7 @@ typedef struct {
     /* the fragment being written */
     int        frag_open, frag_key, frag_gap, frag_seg, frag_event;
     uint32_t   frag_at, data_at, cursor, reserve_n;
+    uint32_t   hw;                      /* pages from here not written yet in this use (rec_pool.c ws_write) */
     rec_wsamp_t *smp;
     uint32_t   n_smp, cap_smp;
     uint32_t   max_frag_bytes, max_frag_smp;

@@ -194,7 +194,7 @@ defaults, commented.
 | `ip_aliases[].auto` | boolean | `false` | Added by VNIC; it removes it again. |
 | `alarm.enabled`, `protocol`, `host`, `port`, `path`, `interval` | | off, `http`, 80, `/`, 60 s | Every event POSTed as JSON, and a heartbeat. An alarm rule's `center` posts there too ([Alarms](#alarms)). |
 | `alarm_rules[]` | array, a rule of its own for every camera and source of Events' pages at most | `[]` | What an alarm does ([Alarms](#alarms)). The file keeps of each rule only what differs from its defaults. |
-| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal`, `loitering` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning` (the recorder's own), `plate`, `plate_read`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face`, `rec_loiter` (what the recorder's own detection finds, [detection.md](detection.md)). |
+| `alarm_rules[].source` | enum, required | | `motion`, `human`, `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`, `alarm_input`, `other`, `animal`, `loitering` (a camera's events), `camera_offline`, `disk_full`, `disk_error`, `no_disk`, `rec_failed`, `net_down`, `ip_conflict`, `login_lockout`, `raid_degraded`, `nas_lost`, `disk_warning`, `rec_slow` (the recorder's own), `plate`, `plate_read`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_plate`, `rec_face`, `rec_loiter` (what the recorder's own detection finds, [detection.md](detection.md)). |
 | `alarm_rules[].camera` | integer 0 up to the device's channels | 0 | CAMn the rule is for; 0 every camera (a camera's own rule comes first). The recorder's own alarms take 0. |
 | `alarm_rules[].enabled` | boolean | `true` | Off: the alarm is only shown and listed. For `rec_*` also whether the recorder looks for that kind on the camera. |
 | `alarm_rules[].mon` … `sun` | 48 letters of `A`, `-` | all `A` | Armed, per half hour from 00:00 local time; outside, the alarm is only listed. |
@@ -1156,7 +1156,10 @@ alarm per share, its detail `office: the server did not answer`),
 `disk_warning` (Disk health warning: a disk's SMART verdict is Warning,
 the early signs Disk Maintenance shows; one alarm per disk, its detail
 `sda: 8 reallocated sectors`; failing is `disk_error`'s;
-[management.md](management.md#the-systems-alarms)), `plate` (Listed
+[management.md](management.md#the-systems-alarms)), `rec_slow`
+(Recording can't keep up: a recording target's queue full, the store
+dropping pictures to the next keyframe; on while it dropped some within
+the last 60 s, its detail `sda1: pictures dropped`; [recording.md](recording.md#the-chunk-pool)), `plate` (Listed
 plate: a camera read a plate of `alarm_actions.plates`, a moment, the
 plate its detail; [Licence plates](#licence-plates)), `plate_read` (Plate:
 any plate a camera read, listed or not, a moment; the recorder's own reads
