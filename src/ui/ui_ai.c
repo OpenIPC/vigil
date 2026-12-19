@@ -270,11 +270,18 @@ static void wait_start(wait_t *w, ui_set_t *s, lv_obj_t *parent, int (*run)(void
     w->page = page;
     w->drop = drop;
     w->s = s;
-    int id = AI()->job_start ? AI()->job_start(run, arg, drop) : -1;
-    if (id <= 0) {
+    if (!AI()->job_start) {
+        /* no worker in this build: answered here and now */
         int rc = run(arg);
         w->arg = arg;
         wait_finish(w, rc);
+        return;
+    }
+    int id = AI()->job_start(run, arg, drop);
+    if (id <= 0) {
+        /* none free: not run here (the screen would stop), said */
+        if (drop) drop(arg);
+        done(page, NULL, -1);
         return;
     }
     w->id = id;

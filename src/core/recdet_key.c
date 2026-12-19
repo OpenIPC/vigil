@@ -13,7 +13,8 @@ int recdet_key_look(recdet_key_t *k, int want, long long now_ms)
     k->due = want == RECDET_WANT_DUE || want == RECDET_WANT_DUE_QUIET;
     /* a vehicle that moves or is new while a parked car's re-check waits
      * on the camera's own keyframe: asked for now */
-    if (k->waiting && k->quiet && (want == RECDET_WANT_DUE || want == RECDET_WANT_SOON)) {
+    if (k->waiting && k->quiet &&
+        (want == RECDET_WANT_DUE || (want == RECDET_WANT_SOON && now_ms >= k->soon_ms))) {
         k->quiet = 0;
         k->early = want == RECDET_WANT_SOON;
         k->asked_ms = now_ms;

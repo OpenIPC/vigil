@@ -696,6 +696,19 @@ static int h_faces(struct mg_connection *conn)
     if (jpeg) {
         float f[HAL_FACE_EMB];
         char why[96];
+        /* no likeness to be made here: refused before the picture is decoded */
+        recdet_status_t *rs = calloc(1, sizeof *rs);
+        int can = 0;
+        if (rs) {
+            recdet_status(rs);
+            can = rs->face_embed;
+            snprintf(why, sizeof why, "%s", rs->kinds ? rs->why_embed : "no face embedding model");
+        }
+        free(rs);
+        if (!can) {
+            free(body);
+            return send_error(conn, 501, why[0] ? why : "no face embedding model", NULL);
+        }
         /* decoded here, by the CPU, at most FACE_PIC_MAX a side: a face in a
          * picture to search by fills much of it, and the platform scales it
          * into its networks' inputs by the pixel */

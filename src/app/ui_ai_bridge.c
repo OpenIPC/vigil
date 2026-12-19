@@ -515,8 +515,9 @@ static void job_cancel(int id)
     job_t *j = job_of(id);
     void (*drop)(void *) = NULL;
     void *a = NULL;
-    if (j && j->state == 2) {
-        /* done already: its arg dropped here */
+    if (j && j->state != 1) {
+        /* done already, or not begun (its slot free at once, so asking
+         * again and again cannot fill them): its arg dropped here */
         drop = j->drop;
         a = j->arg;
         memset(j, 0, sizeof *j);
