@@ -17,6 +17,7 @@
 #include "config_mode.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "nvr_fixtures.h"
 #include "sys.h"
 #include "sys_fake.h"
 
@@ -170,9 +171,8 @@ static void test_auto(const hal_mode_budget_t *b)
 /* The trade's checks (mgmt_mode_check_nvr): what Apply and a dry run refuse. */
 static void test_check_nvr(void)
 {
-    static const hal_mem_point_t dec[] = { { 704, 576, 3068 }, { 3840, 2160, 55184 } };
     static const hal_mem_budget_t mb = { .video_kb = 300 * 1024, .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160,
-                                         .zero_kb = 12800, .dec = dec, .n_dec = 2, .main_decoders = 2,
+                                         .zero_kb = 12800, .dec = NVR_FX_NT_DEC, .main_decoders = 2,
                                          .max_w = 4096, .max_h = 4096 };
     chmode_row_t nvr = { 0, HAL_FMT_NONE, 16, HAL_FMT_NONE }, dvr = { 4, HAL_FMT_720P, 0, HAL_FMT_NONE };
     char err[200];

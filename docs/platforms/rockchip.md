@@ -56,6 +56,16 @@ Display selection at start:
 vigild needs the display to itself: run it on a console image, or stop the
 desktop / display manager first. Only one process can drive DRM at a time.
 
+## The Mode's table
+
+The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
+There is no analytics engine in vigil here: the RK3588's NPU is not used.
+The decoders' buffers are DRM dma-bufs from system RAM, so the video
+memory counted is half of `MemTotal`. A decoder is **estimated** from
+MPP's sizing, not measured: six pictures of 13/8 bytes a 64-aligned
+pixel and 1 MiB of packets. The planes are three NV12 mosaics and two
+ARGB UI frames at 1080p.
+
 ## Dependencies
 
 Neither MPP nor RGA is in the stock Debian/Ubuntu repositories, so a

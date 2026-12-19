@@ -102,6 +102,7 @@
 #include "hi_tlv320aic31.h"
 #include "hi_soc.h"
 #include "hi_zero.h"
+#include "hi_mmz.h"
 #ifdef HI_CAPTURE
 #include "hi_cap.h"
 #endif
@@ -1576,5 +1577,33 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
 
 void hal_display_set_ui_depth(int bits) { (void)bits; }
 
-/* Decoders and analytics share no memory the Mode lays out here. */
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* The Mode's NVR table (hal_mem_budget): no analytics engine on these
+ * SoCs. The video memory is the MMZ as mmz.ko says it (/proc/media-mem).
+ * Estimated, from the Mode's own budget (hal_mode_budget_t): every
+ * layout's part is mmz_base_mb (VO at 1080p, the UI layer, the common
+ * pool, the zero channel's encoders), and a decoder's private pool with
+ * its references and stream buffer mmz_ip_bpp bytes a pixel (7, as two
+ * 5 MP cameras took on a Hi3521A: 87 MiB). Every channel has its decoder
+ * whether shown or not (VDEC to VPSS); a full-screen tile decodes that
+ * channel's main stream on it, so one main stream beside the grid. */
+static hal_mem_budget_t g_mem;
+static pthread_once_t   g_mem_once = PTHREAD_ONCE_INIT;
+
+static void mem_once(void)
+{
+    const hal_mode_budget_t *b = hal_caps()->mode;
+    long kb = hi_mmz_total_kb("/proc/media-mem");
+    if (kb <= 0) return;
+    g_mem.video_kb = (unsigned)kb;
+    g_mem.base_kb = b->mmz_base_mb * 1024;
+    g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = 1, .pic_num = b->mmz_ip_bpp ? b->mmz_ip_bpp : 7, .pic_den = 1 };
+    g_mem.main_decoders = 1;
+    g_mem.max_w = HI_DEC_MAX_W;
+    g_mem.max_h = HI_DEC_MAX_H;
+}
+
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    pthread_once(&g_mem_once, mem_once);
+    return g_mem.video_kb ? &g_mem : NULL;
+}

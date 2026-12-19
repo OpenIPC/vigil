@@ -1509,6 +1509,13 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
     /* saved, but this start laid the memory out for another: after the reboot */
     cJSON_AddBoolToObject(o, "pending", nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(cur)));
     cJSON_AddNumberToObject(o, "video_mb", mb->video_kb / 1024);
+    /* no engine (a SigmaStar's): the rows are the channels and the decoders' memory */
+    cJSON_AddBoolToObject(o, "analytics", mb->analytics);
+    if (mb->max_decoders > 0) cJSON_AddNumberToObject(o, "decoders_max", mb->max_decoders);
+    /* no decoder at all (Xiongmai's so far): no row decodes anything */
+    cJSON_AddBoolToObject(o, "decoder", mb->max_decoders >= 0);
+    /* the board's figures measured, or estimated from the SDK's sizing */
+    cJSON_AddBoolToObject(o, "measured", mb->measured);
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);
     cJSON *a = cJSON_AddArrayToObject(o, "resolutions");

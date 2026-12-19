@@ -459,24 +459,41 @@ int hal_signal_set(int in, int sig)
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
 /* No video memory to share here; VIGIL_NVR_BUDGET=<MB> gives the tests an
  * NT98332's decoder figures (hal_novatek.c dec_parts) with that much of
- * it: the Mode's NVR table, the API and the web page without a board. */
+ * it: the Mode's NVR table, the API and the web page without a board.
+ * VIGIL_NVR_BUDGET=<MB>:sigmastar[:<decoders>] an SSR621Q's instead
+ * (hal_sigmastar.c's measured figures: no analytics engine, only the
+ * tiles on screen decoded, mi_vdec's channels). */
 const hal_mem_budget_t *hal_mem_budget(void)
 {
-    static const hal_mem_point_t dec[] = { { 704, 576, 3068 },    { 1280, 720, 6854 },   { 1920, 1080, 14104 },
-                                           { 2560, 1440, 25112 }, { 2592, 1944, 34536 }, { 3840, 2160, 55184 },
-                                           { 4000, 3000, 79913 } };
     static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
     static const hal_mem_point_t key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
     static hal_mem_budget_t b = {
-        .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800, .dec = dec, .n_dec = 7,
+        .base_kb = 46296, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
+        .dec = { .align = 64, .pics = 3, .pic_num = 25, .pic_den = 16, .copy_num = 3, .copy_den = 8, .bs_num = 9,
+                 .bs_den = 10, .bs_kb = 410 },
         .det_chan = det, .n_det_chan = 2, .key = key, .n_key = 3, .main_decoders = 2, .max_w = 4096,
         .max_h = 4096, .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64, .det_arena_kb = 7576,
         .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701, .det_us = 15300,
-        .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000, .analytics = 1,
+        .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000, .analytics = 1, .measured = 1,
+    };
+    static const hal_mem_point_t ss_bs[] = { { 720, 576, 512 }, { 1920, 1088, 1024 }, { 2592, 1944, 2048 },
+                                             { 8192, 8192, 4096 } };
+    static hal_mem_budget_t ss = {
+        .base_kb = 4096, .zero_kb = 1368,
+        .dec = { .align = 32, .pics = 2, .pic_num = 19, .pic_den = 10, .pic_kb = 32, .bs_steps = ss_bs,
+                 .n_bs_steps = 4, .work_kb = 172, .outs = 4, .out_w = 1920, .out_h = 1080, .once_num = 17,
+                 .once_den = 25, .once_less_kb = 512 },
+        .main_decoders = 2, .shown_only = 1, .max_w = 4096, .max_h = 4096, .measured = 1,
     };
     const char *e = getenv("VIGIL_NVR_BUDGET");
-    unsigned mb = e ? (unsigned)strtoul(e, NULL, 10) : 0;
+    char *end = NULL;
+    unsigned mb = e ? (unsigned)strtoul(e, &end, 10) : 0;
     if (!mb) return NULL;
+    if (end && !strncmp(end, ":sigmastar", 10)) {
+        ss.video_kb = mb * 1024;
+        ss.max_decoders = end[10] == ':' ? atoi(end + 11) : 32;
+        return &ss;
+    }
     b.video_kb = mb * 1024;
     return &b;
 }

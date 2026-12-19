@@ -1543,6 +1543,71 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.close()
 
 
+def sigmastar_mode(vigild, tmp, pw_hash, shots):
+    """Mode on an SSR621Q (hal_generic.c's VIGIL_NVR_BUDGET=<MB>:sigmastar:
+    hal_sigmastar.c's figures, with the SDK's 4 decoders): no analytics
+    engine said once, no kinds' columns, a row per channel count with the
+    memory its decoders take, 9 and 16 not fitting, the reason; the
+    screen's words (ui_set_mode.c)."""
+    exe = find_chrome()
+    if not exe:
+        print("skip: no Chrome or Chromium for the SigmaStar Mode page")
+        return
+    st_dir = os.path.join(tmp, "sigmastar")
+    os.makedirs(st_dir + "/rec")
+    with open(st_dir + "/shadow", "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % pw_hash)
+    port = free_port()
+    cfg = st_dir + "/vigil.yaml"
+    with open(cfg, "w") as f:
+        f.write("mode:\n  ip: 16\ncameras: []\nrecord:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n"
+                "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\n"
+                "web:\n  listen: \"127.0.0.1:%d\"\n"
+                "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
+                % (st_dir, st_dir, st_dir, port))
+    log_path = st_dir + "/vigild.log"
+    vd = subprocess.Popen([vigild, "-f", cfg], stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
+                          env=dict(os.environ, VIGIL_NVR_BUDGET="158:sigmastar:4"))
+    c = None
+    try:
+        if not check(wait_for(lambda: "web: web interface on" in open(log_path).read(), 15),
+                     "sigmastar: vigild serves the web"):
+            return
+        web = Web(port)
+        web.login("root", "testpw")
+        st, md = web.api("GET", "/system/mode?max_res=8mp&display=live")
+        n = (md or {}).get("nvr", {})
+        rows = {r["channels"]: r for r in n.get("rows", [])}
+        check(st == 200 and n.get("analytics") is False and n.get("decoders_max") == 4 and rows.get(4, {}).get("fits") and
+              not rows.get(16, {}).get("fits") and "needs 16 decoders" in rows.get(16, {}).get("why", ""),
+              "sigmastar: /system/mode, no engine, 4 decoders, 16 do not fit (%s)" % {k: (v["fits"], v.get("why")) for k, v in rows.items()})
+        c = Chrome(exe, st_dir, 1280, 800)
+        base = "http://127.0.0.1:%d" % port
+        c.go(base + "/")
+        c.wait("location.pathname === '/login' && !!document.querySelector('#password')")
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
+             "document.querySelector('form').submit()")
+        c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
+        c.js("location.hash = '#/settings/operation/mode'")
+        check(c.wait("document.querySelectorAll('table.modes input[type=radio]').length >= 3 &&"
+                     " [...document.querySelectorAll('.pane p.note')].filter(p => /No analytics engine on this recorder/.test(p.textContent)).length === 1 &&"
+                     " [...document.querySelectorAll('table.modes th')].map(x => x.textContent).join('|') === 'Channels|Video memory'", 10),
+              "sigmastar: the web's Mode as the screen's: no engine said once, no kinds' columns")
+        check(c.wait("document.querySelector('tr[data-mode=\"16xip\"] input').checked &&"
+                     " [...document.querySelectorAll('.pane p.bad')].some(p => p.textContent === '16 channels: a split of all 16 channels needs 16 decoders, the recorder\\'s decoder takes 4.')", 10),
+              "sigmastar: 16 in force does not fit on 4 decoders, and says why")
+        if shots:
+            c.shot(os.path.join(shots, "webui-mode-sigmastar-1280x800.png"))
+    finally:
+        if c:
+            c.close()
+        vd.terminate()
+        try:
+            vd.wait(15)
+        except subprocess.TimeoutExpired:
+            vd.kill()
+
+
 def foreign_disk(vigild, tmp, pw_hash, shots):
     """Disk Manager with a disk another recorder made (its vigil-rec.id
     names another owner): the row says whose it is, Take over asks first
@@ -1735,6 +1800,12 @@ def main():
         import traceback
         traceback.print_exc()
         check(False, "foreign: the test ran to its end (%r)" % e)
+    try:
+        sigmastar_mode(vigild, tmp, pw, shots)
+    except Exception as e:                  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check(False, "sigmastar: the test ran to its end (%r)" % e)
     if FAILS:
         print("---- vigild log\n" + open(log_path).read()[-6000:])
     print("%d failed" % len(FAILS))

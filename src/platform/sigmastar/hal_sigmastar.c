@@ -133,7 +133,9 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
  * on screen (dec_shown_only); none has run on a board yet. */
 static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH };
 
-static const hal_caps_t g_caps = {
+/* Not const: an NVR's Mode without the live view (hal_mode_set) takes the
+ * decoder, or the display too, away at hal_init. */
+static hal_caps_t g_caps = {
     .name = "sigmastar", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     /* H.264 and H.265 up to 4096 in either direction: XM's own firmware
      * on these boards shows 4K and 12 MP (4000x3000) cameras. Past that
@@ -216,11 +218,14 @@ static int g_vdec_ids = VDEC_IDS;   /* lowered to what mi_vdec takes */
 static int g_open;                  /* decoders open */
 static int g_mem_known;             /* MMA_PROC could be read */
 static unsigned long long g_mem_budget, g_mem_used;
+static unsigned long long g_mem_boot;   /* the heap free at the first hal_init (hal_mem_budget), bytes */
+static hal_run_mode_t g_run;        /* the Mode in force (hal_mode_set) */
 /* MI object create/destroy and port changes, across channel threads */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
-static void mem_baseline(void);
+static void mem_init(void);
+static int vdec_max_proc(void);
 static void picture_apply(void);
 
 static unsigned align_up(unsigned v, unsigned a) { return (v + a - 1) / a * a; }
@@ -320,6 +325,19 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         fprintf(stderr, "sigmastar: MI_SYS_Init 0x%x (media modules loaded?)\n", rc);
         return -1;
     }
+    /* An NVR's Mode (hal_mode_set): the menus only decode no tile; with no
+     * local display, nothing is shown either (the stills' decoder and the
+     * heap stay). */
+    int nvr = g_run.max_w && !g_run.analog;
+    if (nvr && g_run.display != HAL_DISP_LIVE) g_caps.decoder = 0;
+    if (nvr && g_run.display == HAL_DISP_NONE) {
+        g_caps.display = 0;
+        g_sw = w;
+        g_sh = h;
+        mem_init();
+        fprintf(stderr, "sigmastar: no local display (Operation > Mode)\n");
+        return 0;
+    }
 
     if (disp_timing(mode) != MI_SUCCESS) goto fail_sys;      /* the panel ini files, typically */
     if ((rc = MI_DISP_Enable(DISP_DEV)) != MI_SUCCESS) {
@@ -354,11 +372,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     hdmi_output(k_modes[mode].hdmi);
     fprintf(stderr, "sigmastar: display %ux%u (%s) on HDMI and VGA, screen %ux%u\n", g_w, g_h,
             k_modes[mode].hdmi, w, h);
-    mem_baseline();
-    if (g_mem_known)
-        fprintf(stderr, "sigmastar: %llu MiB of the media heap for decoders\n", g_mem_budget >> 20);
-    else
-        fprintf(stderr, "sigmastar: %s unreadable: decoders not counted against the heap\n", MMA_PROC);
+    mem_init();
     return 0;
 
 fail_disp:
@@ -378,6 +392,10 @@ void hal_shutdown(void)
     for (int i = 0; i < MAX_CH; ++i) {
         hal_dec_close(i);
         hal_display_clear_tile(i);
+    }
+    if (g_mode < 0) {                   /* no local display (Operation > Mode) */
+        MI_SYS_Exit();
+        return;
     }
     MI_DISP_DisableVideoLayer(DISP_LAYER);
     MI_DISP_UnBindVideoLayer(DISP_LAYER, DISP_DEV);
@@ -775,17 +793,39 @@ static long long mma_total(void)
     return r;
 }
 
+/* The column of MaxChnNum among a line's headings (OpenIPC's open_mi_vdec
+ * says ChnNum, beside EnChnNum), or -1. */
+static int chn_heading(const char *line)
+{
+    char t[512], *sp;
+    snprintf(t, sizeof t, "%s", line);
+    int col = 0, want = -1;
+    for (char *w = strtok_r(t, " \t\r\n", &sp); w; w = strtok_r(NULL, " \t\r\n", &sp), ++col)
+        if (!strcmp(w, "MaxChnNum") || (want < 0 && !strcmp(w, "ChnNum"))) want = col;
+    return want;
+}
+
 /* mi_vdec's MaxChnNum as its /proc file shows it, or 0: "MaxChnNum 4" (or
- * ":", "=") on a line, or a line of headings with MaxChnNum among them and
- * the values on the next. Read until found: the module may load late. */
+ * ":", "=") on a line, or a line of headings with it among them and the
+ * values on the next. Read until found: the module may load late. */
 static int vdec_max_proc(void)
 {
     static int found;
     if (found) return found;
     FILE *f = fopen(VDEC_PROC, "r");
     if (!f) return 0;
-    char line[512], prev[512] = "";
+    char line[512];
+    int want = -1;
     while (!found && fgets(line, sizeof line, f)) {
+        if (want >= 0) {
+            /* the headings' values */
+            char *sp;
+            int col = 0;
+            for (char *t = strtok_r(line, " \t\r\n", &sp); t; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
+                if (col == want && *t >= '0' && *t <= '9') found = atoi(t);
+            want = -1;
+            continue;
+        }
         char *k = strstr(line, "MaxChnNum");
         if (k) {
             char *v = k + 9;
@@ -794,20 +834,8 @@ static int vdec_max_proc(void)
                 found = atoi(v);
                 break;
             }
-            snprintf(prev, sizeof prev, "%s", line);
-            continue;
         }
-        if (prev[0]) {
-            /* The column of MaxChnNum in the headings, its value below. */
-            int col = 0, want = -1;
-            char *sp;
-            for (char *t = strtok_r(prev, " \t\r\n", &sp); t; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
-                if (!strcmp(t, "MaxChnNum")) want = col;
-            col = 0;
-            for (char *t = strtok_r(line, " \t\r\n", &sp); t && want >= 0; t = strtok_r(NULL, " \t\r\n", &sp), ++col)
-                if (col == want && *t >= '0' && *t <= '9') found = atoi(t);
-            prev[0] = 0;
-        }
+        want = chn_heading(line);
     }
     fclose(f);
     return found;
@@ -832,6 +860,28 @@ static void mem_baseline(void)
     long long avail = mma_avail();
     g_mem_known = avail >= 0;
     g_mem_budget = avail > (long long)MMA_RESERVE ? (unsigned long long)avail - MMA_RESERVE : 0;
+    /* the Mode's: with no decoder open, as hal_init found it */
+    if (g_mem_known && !g_mem_boot) g_mem_boot = (unsigned long long)avail;
+}
+
+static hal_mem_budget_t g_mem;
+
+/* hal_init's account of the heap, and the Mode's figures from it. */
+static void mem_init(void)
+{
+    mem_baseline();
+    if (!g_mem_known) {
+        fprintf(stderr, "sigmastar: %s unreadable: decoders not counted against the heap\n", MMA_PROC);
+        return;
+    }
+    fprintf(stderr, "sigmastar: %llu MiB of the media heap for decoders\n", g_mem_budget >> 20);
+    int learned = vdec_max_proc();
+    pthread_mutex_lock(&g_lock);
+    g_mem.video_kb = (unsigned)(g_mem_boot >> 10);
+    g_mem.max_decoders = g_vdec_ids < VDEC_IDS ? g_vdec_ids : learned > 0 && learned < VDEC_IDS ? learned : g_vdec_ids;
+    pthread_mutex_unlock(&g_lock);
+    fprintf(stderr, "sigmastar: the Mode's figures: %u KiB of the heap, %d decoders at once\n", g_mem.video_kb,
+            g_mem.max_decoders);
 }
 
 /*
@@ -913,6 +963,7 @@ static int vdec_make(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsig
          * used numbers are tried lowest first), none from here up will. */
         fprintf(stderr, "sigmastar: mi_vdec takes %d channels (MaxChnNum)\n", id);
         g_vdec_ids = id;
+        g_mem.max_decoders = id;            /* the Mode's table from now */
     }
     /* A channel number used before keeps a display mode past the enum
      * (/proc's DisplayMode 2) and its pictures never show: set it. */
@@ -1392,8 +1443,68 @@ unsigned hal_signal_caps(int in) { (void)in; return 0; }
 int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 /* No analog inputs: nothing follows the mode here. */
-void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* ---- the Mode's media heap (hal_mode_set, hal_mem_budget) ----------------------------
+ *
+ * No analytics engine here: the NVR's table (Operation > Mode) is which
+ * channels fit the heap at the largest picture decoded and the local
+ * display, from what tools/sstar_decmem measured on an SSR621Q (the
+ * user's cameras' streams and synthetic ones at the sizes they lack,
+ * one decoder at a time, vigild stopped; docs/platforms/sigmastar.md,
+ * "Video memory"). Per decoder, of the heap's chunks: its bitstream
+ * buffer (vdec-esBuf, buf_for), a work buffer (work-buf: 104 KiB H.264,
+ * 172 H.265), two decoded pictures for a stream of one reference
+ * (comprs-frm-buf, 1.5 bytes a pixel, not compressed despite the name;
+ * mv-buf, 80 bytes a macroblock for H.264, a fifth of that for H.265;
+ * fbc-*tbl-buf), and its output pictures (vdecN-outM: the port's queue
+ * holds four, here at most 1920x1080, the full-screen tile's). H.264
+ * takes more than H.265 (its motion vectors): its figures are the ones
+ * kept, so a camera of either codec fits. Once for every decoder: the
+ * VPU's common buffer (1716 KiB) and a VLC buffer sized by the largest
+ * picture open (512 KiB up to D1, 6656 at 12MP); both within
+ * MMA_RESERVE up to D1, the VLC's growth beyond it counted with the main
+ * streams (once). The display's planes take nothing from the heap (the
+ * video layer shows the decoders' own output pictures; the UI's GOP
+ * layer is fbdev's memory); the zero channel's MJPEG encoder its ring,
+ * venc-ring-mem0, 1368 KiB. */
+void hal_mode_set(const hal_run_mode_t *m)
+{
+    if (m) g_run = *m;
+}
+
+/* As the Mode's constants (nvr_dec_cost_kb), fitted to those chunks: a
+ * picture 1.9 bytes a 32-aligned pixel and 32 KiB (1.5 the picture, the
+ * rest H.264's motion vectors and the tables: 15180 KiB measured at 4K
+ * for 15537 counted, 3860 for 3908 at 1080p, 776 for 784 at D1), two for
+ * a stream of one reference; the bitstream buffer buf_for's steps; the
+ * work buffer H.265's; four output pictures at most 1920x1080. A decoder
+ * counted so: 4628 KiB at D1 (4544 measured), 21252 at 1080p (21088),
+ * 47580 at 4K (46800), 61220 at 12MP (60376). The VLC buffer 0.68 bytes a
+ * pixel (a 4K camera's 5504 KiB) less the 512 KiB MMA_RESERVE keeps. */
+static const hal_mem_point_t k_ss_bs[] = {
+    { 720, 576, 512 }, { 1920, 1088, 1024 }, { 2592, 1944, 2048 }, { 8192, 8192, 4096 },
+};
+static hal_mem_budget_t g_mem = {
+    /* video_kb, max_decoders: mem_init's */
+    .base_kb = MMA_RESERVE >> 10,
+    .zero_kb = 1368,
+    .dec = { .align = 32, .pics = 2, .pic_num = 19, .pic_den = 10, .pic_kb = 32,
+             .bs_steps = k_ss_bs, .n_bs_steps = (int)(sizeof k_ss_bs / sizeof k_ss_bs[0]),
+             .work_kb = 172, .outs = 4, .out_w = 1920, .out_h = 1080,
+             .once_num = 17, .once_den = 25, .once_less_kb = 512 },
+    /* a full-screen tile and another main stream (a playback, a still) */
+    .main_decoders = 2,
+    .shown_only = 1,
+    .measured = 1,
+    .max_w = 4096, .max_h = 4096,
+};
+
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    /* the heap as hal_init found it; its decoder channels as mi_vdec says
+     * (4 on the SDK's module with a real chip UUID, 32 on OpenIPC's) or a
+     * refusal taught (vdec_make) */
+    return g_mem.video_kb ? &g_mem : NULL;
+}
 
 /* ---- the zero channel: the video layer read back -------------------------------- */
 

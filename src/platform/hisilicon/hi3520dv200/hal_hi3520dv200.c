@@ -75,6 +75,7 @@
 #include "hi_video_pipe.h"
 #include "venc_reader.h"
 #include "hi_zero.h"
+#include "hi_mmz.h"
 
 #define MAX_CH          HI_DVR_MAX_CH       /* tiles: four decoded cameras beside the analog inputs */
 #define DEC_MAX_W       1920                /* VEDU_H264D_MAX_WIDTH/HEIGHT */
@@ -1400,5 +1401,34 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
 
 void hal_display_set_ui_depth(int bits) { (void)bits; }
 
-/* Decoders and analytics share no memory the Mode lays out here. */
-const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
+/* The Mode's NVR table (hal_mem_budget): no analytics engine here, and
+ * on a DVR board (analog inputs) nothing is traded at all. For an NVR of
+ * IP cameras: the MMZ as mmz.ko says it; every layout's part the load and
+ * margin the memory plan keeps (hi_dvr_mmz_load_kb, HI_DVR_MMZ_MARGIN_KB);
+ * a decoder as the plan costs one, measured on the Xiongmai board
+ * (hi_dvr_mmz_bytes: its pictures, VPSS group and stream buffer), as
+ * bytes a pixel at 1080p; four decoders at most (HI_DVR_IP_MAX). */
+static hal_mem_budget_t g_mem;
+static pthread_once_t   g_mem_once = PTHREAD_ONCE_INIT;
+
+static void mem_once(void)
+{
+    long kb = hi_mmz_total_kb("/proc/media-mem");
+    if (kb <= 0) return;
+    uint64_t one = hi_dvr_mmz_bytes(NULL, 1, 1, 1920, 1080) - hi_dvr_mmz_bytes(NULL, 1, 0, 1920, 1080);
+    g_mem.video_kb = (unsigned)kb;
+    g_mem.base_kb = hi_dvr_mmz_load_kb() + HI_DVR_MMZ_MARGIN_KB;
+    g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = 1, .pic_num = (unsigned)(one * 100 / (1920ull * 1088)),
+                                  .pic_den = 100 };
+    g_mem.main_decoders = 1;
+    g_mem.max_decoders = HI_DVR_IP_MAX;
+    g_mem.measured = 1;
+    g_mem.max_w = DEC_MAX_W;
+    g_mem.max_h = DEC_MAX_H;
+}
+
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    pthread_once(&g_mem_once, mem_once);
+    return g_mem.video_kb ? &g_mem : NULL;
+}
