@@ -223,7 +223,7 @@ int nvr_play_parse(const char *key, int *n, int *sub)
     if (!key || !key[0]) return 0;
     char *end;
     long v = strtol(key, &end, 10);
-    if (v < 1 || v > 64 || (strcmp(end, "main") && strcmp(end, "sub"))) return -1;
+    if (v < 1 || v > CHANNEL_MAX || (strcmp(end, "main") && strcmp(end, "sub"))) return -1;
     *n = (int)v;
     *sub = !strcmp(end, "sub");
     return 0;
@@ -309,8 +309,11 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
     if (o->play_kb > o->main_kb && (!o->shown_only || o->play_kb > o->grid_kb + o->side_kb)) {
         o->play_peak = 1;
         o->mains_peak = 0;
-        snprintf(o->note, sizeof o->note, "a playback of %d %s at once sets it", o->play_n,
-                 o->play_sub ? "sub-streams" : "main streams");
+        /* "Only the tiles on screen are decoded" heads the note: said
+         * where that is so, else the playback's room is beside the grid's */
+        if (o->shown_only)
+            snprintf(o->note, sizeof o->note, "a playback of %d %s at once sets it", o->play_n,
+                     o->play_sub ? "sub-streams" : "main streams");
     }
     if (o->fits && o->play_n && b->max_decoders > 0 && o->play_n > b->max_decoders) {
         o->fits = 0;

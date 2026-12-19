@@ -434,10 +434,11 @@ static int dec_pool(HD_COMMON_MEM_POOL_TYPE t)
            t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL;
 }
 
-static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, int nvr)
+static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, int nvr, int with_extra)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
-    unsigned long long extra = i < 16 && dec_pool(t) ? (unsigned long long)g_dec_extra_kb[i] << 10 : 0;
+    unsigned long long extra =
+        with_extra && i < 16 && dec_pool(t) ? (unsigned long long)g_dec_extra_kb[i] << 10 : 0;
     if (nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL(((unsigned long long)g_nvr_kb[i] << 10) + extra, 4096);
     unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
                                                  : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
@@ -452,7 +453,7 @@ static unsigned long long pool_bytes_of(int i, unsigned scale, unsigned enc_kb, 
 /* As pools_init lays pool i out now (the Mode's NVR layout where it has one). */
 static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 {
-    return pool_bytes_of(i, scale, enc_kb, g_nvr);
+    return pool_bytes_of(i, scale, enc_kb, g_nvr, 1);
 }
 
 /* The HDAL memory mode `m` needs (hal_mode_budget_t.mmz_kb): the pools
@@ -467,7 +468,7 @@ static uint64_t mode_kb(const hal_run_mode_t *m)
     for (int i = 0; i < N_POOLS; ++i)
         kb += k_pools[i].type == HD_COMMON_MEM_USER_BLK || k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL
                   ? k_pools[i].kb
-                  : pool_bytes_of(i, 1, ENC_REF_720P_KB, 0) >> 10;
+                  : pool_bytes_of(i, 1, ENC_REF_720P_KB, 0, 0) >> 10;
     nvt_cap_pool_t cp[NVT_CAP_POOLS];
     int ncp = m && m->analog > 0 ? nvt_cap_pools(m, cp, NVT_CAP_POOLS) : 0;
     for (int k = 0; k < ncp; ++k) kb += ALIGN_CEIL((uint64_t)cp[k].kb << 10, 4096) >> 10;

@@ -1498,16 +1498,17 @@ static void poll_cb(lv_timer_t *t)
         g->gap_until = lv_tick_get() + GAP_NOTE_MS;
     } else if (g->st.rate_keys && !g->rate_told) {
         /* more than the decoder keeps up with: keyframes, said for a while */
-        char note[120];
+        char note[180];
         snprintf(note, sizeof note, "Keyframes only: every picture of these cameras is about %u %% of the decoder; "
                                     "fewer cameras or their sub-streams play every picture", g->st.rate_pct);
         ui_outlined_set_text(g->note, note);
         lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
         g->gap_until = lv_tick_get() + 3 * GAP_NOTE_MS;
+        g->rate_told = 1;
     } else if (!lv_obj_has_flag(g->note, LV_OBJ_FLAG_HIDDEN) && (int32_t)(lv_tick_get() - g->gap_until) >= 0) {
         lv_obj_add_flag(g->note, LV_OBJ_FLAG_HIDDEN);
     }
-    g->rate_told = g->st.rate_keys;
+    if (!g->st.rate_keys) g->rate_told = 0;
     /* The day follows the clock (played past midnight). */
     if (!g->drag && (g->st.pos_ms < g->day0 || g->st.pos_ms >= g->day1)) day_set(g, midnight(g->st.pos_ms));
     if (!g->drag) view_follow(g, g->st.pos_ms, 0);
@@ -1712,6 +1713,8 @@ static void solo_leave(pg_t *g)
     if (g->heard >= 0) sound_off(g);
     restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
     cams_sync(g);
+    cal_marks(g);
+    day_ask(g);
     transport_sync(g);
 }
 
@@ -1728,6 +1731,8 @@ static void solo_enter(pg_t *g, int i)
     if (g->heard >= 0) sound_off(g);
     restart(g, g->started ? g->st.pos_ms : now_ms() - 300000);
     cams_sync(g);
+    cal_marks(g);
+    day_ask(g);
     transport_sync(g);
     ui_toast(UI_TOAST_OK, "CAM%d's main stream alone: double-click or Back for the %d cameras", g->sel[0].ch + 1,
              g->solo_n);

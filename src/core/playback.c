@@ -883,6 +883,14 @@ static void *feeder(void *arg)
             new_epoch(p, p->pos, M_KEY_FWD);
             continue;
         }
+        /* keyframes for the engine's rate alone (1x or slower), judged at
+         * 25 fps before the pictures' durations were known: every picture
+         * again once they say it fits */
+        if (!p->paused && p->mode == M_KEY_FWD && p->speed > 0 && p->speed <= 4 * PLAY_Q &&
+            mode_of(p, p->speed) == M_NORMAL) {
+            new_epoch(p, p->pos, M_NORMAL);
+            continue;
+        }
         int dir = p->mode == M_KEY_REV ? -1 : 1;
         uint64_t now = now_us(p), target = p->pos;
         int a = p->speed < 0 ? -p->speed : p->speed;
