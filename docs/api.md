@@ -783,9 +783,13 @@ recording as XM devices list their files: `BeginTime`, `EndTime` (local),
 XM's shape, `/idea0/<day>/<channel 1-based>/<from>-<to>[<kind>][@<start,
 Unix seconds in hex>][<stream>].h264`, the kind `R` (recorded all the
 time), `M` (motion) or `A` (another event). A client plays one by
-claiming it (1424, `OPPlayBack` `Claim`, `Parameter.FileName` and
-`StartTime` / `EndTime`) and starting it (1420, `Start`, or
-`DownloadStart` for a download), the same two ways as live view: XM's
+claiming it (1424, `OPPlayBack` `Claim`, `Parameter.Channel`) and
+starting it (1420, `Start`, or `DownloadStart` for a download, with
+`Parameter.Channel`, `StreamType`, `FileName` and `StartTime` /
+`EndTime`). What is played is the start's: XM's SDK claims with its
+template's dates (2018-09-12), as stock recorders it only reserves the
+connection, and its range is used only when the start names none. The
+same two ways as live view: XM's
 clients claim on a new connection with the session's id (the start is
 answered, 1421), python-dvr claims and starts on the logged-in one (the
 start gets no answer, the data follow at once). The data are the

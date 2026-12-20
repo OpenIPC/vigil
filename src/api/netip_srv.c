@@ -183,6 +183,8 @@ typedef struct {
     size_t          pb_pic_len;
     time_t          pb_from, pb_to;
     int             pb_pend, pb_pend_dl;    /* on a logged-in one: a start before its claim */
+    int             pb_pend_ok, pb_pend_ch, pb_pend_sub;    /* that start's target (pb_pend_ok) */
+    time_t          pb_pend_from, pb_pend_to;
     int             pb_speed, pb_pause;     /* asked: 0 nothing, else the speed / 1 pause 2 go on */
     int             pb_smart, pb_smart_speed;   /* SetIntelligentType asked, its quiet parts' speed */
     unsigned        pb_smart_mask;              /* ... the REC_EV_* types played at the speed set */
@@ -3494,7 +3496,10 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             }
         }
         if (ret == 100 && !(c->perms & PERM_PLAYBACK)) ret = 107;
-        if (ret == 100 && (target < 0 || ch >= channels_count())) ret = 103;
+        /* XM's SDK claims with its template's dates (2018-09-12), the real
+         * range coming with the Start: the claim reserves the connection,
+         * its range is only a fallback for a Start without one. */
+        if (ret == 100 && (ch < 0 || ch >= channels_count())) ret = 103;
         if (ret == 100 && (c->pb != PB_NONE || c->mon != MON_NONE)) ret = 103;
         if (ret == 100) {
             c->pb = PB_CLAIMED;
@@ -3503,12 +3508,18 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             c->pb_pic_sent = 0;
             c->pb_ch = ch;
             c->pb_sub = sub;
-            c->pb_from = from;
-            c->pb_to = to;
+            c->pb_from = target == 0 ? from : 0;
+            c->pb_to = target == 0 ? to : 0;
             c->pb_self = c->session != 0;
             conn_t *o = c->owner ? session_conn(c->owner) : NULL;
             if (o && o->pb_pend) {                     /* its start came first */
                 c->pb_dl = o->pb_pend_dl;
+                if (o->pb_pend_ok && !c->pb_pic_id) {
+                    c->pb_ch = o->pb_pend_ch;
+                    c->pb_sub = o->pb_pend_sub;
+                    c->pb_from = o->pb_pend_from;
+                    c->pb_to = o->pb_pend_to;
+                }
                 o->pb_pend = 0;
                 c->pb = PB_START;
             }
@@ -3547,7 +3558,15 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (!c->session && c->owner && c->pb != PB_NONE) m = c;   /* control on the media connection itself */
     int ret = !(c->perms & PERM_PLAYBACK) ? 107 : 100, answer_it = 1, unserved = 0;
     if (ret == 100) {
+        /* Start's own target, when it names one: what stock recorders play */
+        int s_ok = start && target == 0 && !pid && ch < channels_count();
         if (start && m && m->pb == PB_CLAIMED) {
+            if (s_ok && !m->pb_pic_id) {
+                m->pb_ch = ch;
+                m->pb_sub = sub;
+                m->pb_from = from;
+                m->pb_to = to;
+            }
             m->pb_dl = dl;
             m->pb = PB_START;
             wake(m);
@@ -3556,6 +3575,11 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         } else if (start && !m) {
             c->pb_pend = 1;
             c->pb_pend_dl = dl;
+            c->pb_pend_ok = s_ok;
+            c->pb_pend_ch = ch;
+            c->pb_pend_sub = sub;
+            c->pb_pend_from = from;
+            c->pb_pend_to = to;
         } else if (stop && m && m->pb == PB_CLAIMED) {
             /* Not started: nothing to end but the claim. */
             m->pb = PB_NONE;

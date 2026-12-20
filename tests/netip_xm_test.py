@@ -295,6 +295,30 @@ def main():
                 "Action": "Stop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
             check(r.get("Ret") == 100, "Stop answered (%s)" % r)
 
+            # XM's SDK (fcloudsdk): the claim carries its template's dates, the
+            # real range only the Start: played from the Start's
+            m3 = Netip(nport)
+            m3.session = c.session
+            tpar = {"Channel": 0, "FileName": "", "PlayMode": "ByTime", "StreamType": 0, "TransMode": "TCP"}
+            r = m3.json(1424, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": tpar,
+                "StartTime": "2018-09-12 00:00:00", "EndTime": "2018-09-12 23:59:59"}})
+            check(r.get("Ret") == 100, "the SDK's claim with its template's dates taken (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": dict(tpar, FileName="01_" + f0["BeginTime"]),
+                "StartTime": f0["BeginTime"], "EndTime": fmt(now + 60)}})
+            check(r.get("Ret") == 100, "the SDK's Start answered (%s)" % r)
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                m, b = m3.recv(5)
+                if m == 1422:
+                    got += len(b)
+                elif m == 1423 and not b:
+                    break
+            check(got >= 20000, "the SDK's playback: the Start's range played (%d bytes)" % got)
+            c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": tpar, "StartTime": f0["BeginTime"], "EndTime": fmt(now + 60)}})
+
         # alarms: subscribed, CAM2's motion pushed as AlarmInfo
         r = c.json(1500, {"Name": "", "SessionID": c.sid()})
         check(r.get("Ret") == 100, "alarms subscribed (%s)" % r)
