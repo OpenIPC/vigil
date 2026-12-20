@@ -447,8 +447,11 @@ static void clip_queue(const clip_t *c)
         else
             while (k < SCHED_EV_KINDS - 1 && !(c->e.first >> k & 1)) ++k;
         char rel[160];
-        if (nas_up_clip_name(rel, sizeof rel, c->ch + 1, c->a, c->b, c->e.name[k] ? c->e.name[k] : "event") == 0)
-            nas_up_clip(names[i], c->ch + 1, 0, (uint64_t)c->a * 1000000u, (uint64_t)c->b * 1000000u, rel);
+        if (nas_up_clip_name(rel, sizeof rel, c->ch + 1, c->a, c->b, c->e.name[k] ? c->e.name[k] : "event") == 0 &&
+            nas_up_clip(names[i], c->ch + 1, 0, (uint64_t)c->a * 1000000u, (uint64_t)c->b * 1000000u, rel) < 0 &&
+            !strcmp(names[i], c->e.force))
+            /* an alarm rule's FTP upload names a share that is not an FTP share in force */
+            vg_log("CAM%d: alarm clip not sent to %s: no such FTP share", c->ch + 1, names[i]);
     }
 }
 

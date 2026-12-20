@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "cam_io.h"
@@ -642,6 +643,12 @@ static uint64_t        g_ask;               /* channels to ask, bit ch */
  * output: the worker sends what differs, the latest wish winning, so
  * nothing is queued that could overflow or be dropped. */
 static unsigned char   g_out_want[CHANNEL_MAX], g_out_sent[CHANNEL_MAX];
+/* An "off" the camera did not take is sent again (a relay left on is a
+ * siren left on): OUT_OFF_TRIES in all, OUT_RETRY_S apart. */
+#define OUT_OFF_TRIES 3
+#define OUT_RETRY_S   5
+static unsigned char   g_out_tries[CHANNEL_MAX][8];
+static time_t          g_out_retry[CHANNEL_MAX];
 static pthread_t       g_thread;
 static int             g_up, g_stop;
 
@@ -693,12 +700,13 @@ static void ask(int ch)
     pthread_mutex_unlock(&g_mu);
 }
 
-static void output(const out_req_t *q)
+/* 0 switched, -1 not. */
+static int output(const out_req_t *q)
 {
     det_camera_t cam;
     if (det_camera(q->ch, &cam) < 0) {
         vg_log("alarm: CAM%d: no camera for its alarm output %d", q->ch + 1, q->n + 1);
-        return;
+        return 0;       /* nothing to send it to again */
     }
     int p = proto_outputs(&cam), saved;
     pthread_mutex_lock(&g_mu);
@@ -716,6 +724,7 @@ static void output(const out_req_t *q)
     pthread_mutex_unlock(&g_mu);
     if (rc == 0) vg_log("alarm: CAM%d: its alarm output %d %s", q->ch + 1, q->n + 1, q->on ? "on" : "off");
     else vg_log("alarm: CAM%d: its alarm output %d not switched %s: %s", q->ch + 1, q->n + 1, q->on ? "on" : "off", err);
+    return rc == 0 || p == P_NONE ? 0 : -1;
 }
 
 static void *worker(void *arg)
@@ -726,20 +735,34 @@ static void *worker(void *arg)
     /* outputs switched off as vigild stops are still sent */
     for (;;) {
         out_req_t q = { -1, 0, 0 };
+        time_t now = time(NULL), next = 0;
         for (int ch = 0; ch < CHANNEL_MAX && q.ch < 0; ++ch) {
             unsigned d = (unsigned)(g_out_want[ch] ^ g_out_sent[ch]);
             if (!d) continue;
+            if (g_out_retry[ch] > now && !g_stop) {     /* an "off" to try again later */
+                if (!next || g_out_retry[ch] < next) next = g_out_retry[ch];
+                continue;
+            }
             q.ch = ch;
             q.n = __builtin_ctz(d);
             q.on = g_out_want[ch] >> q.n & 1;
             /* sent as wished, whatever comes of it (logged): a camera
-             * that cannot be reached is not asked again and again */
+             * that cannot be reached is not asked again and again; only
+             * an "off" is tried a few times more (below) */
             g_out_sent[ch] = (unsigned char)(g_out_sent[ch] ^ (1u << q.n));
         }
         if (q.ch >= 0) {
             pthread_mutex_unlock(&g_mu);
-            output(&q);
+            int rc = output(&q);
             pthread_mutex_lock(&g_mu);
+            unsigned char *tries = &g_out_tries[q.ch][q.n & 7];
+            if (rc == 0 || q.on || ++*tries >= OUT_OFF_TRIES) {
+                *tries = 0;
+            } else if (!(g_out_want[q.ch] >> q.n & 1) && !(g_out_sent[q.ch] >> q.n & 1)) {
+                /* still wished off: not sent after all, again in a while */
+                g_out_sent[q.ch] = (unsigned char)(g_out_sent[q.ch] | 1u << q.n);
+                g_out_retry[q.ch] = time(NULL) + OUT_RETRY_S;
+            }
             continue;
         }
         if (g_ask && !g_stop) {
@@ -751,7 +774,12 @@ static void *worker(void *arg)
             continue;
         }
         if (g_stop) break;
-        pthread_cond_wait(&g_cv, &g_mu);
+        if (next) {
+            struct timespec at = { next, 0 };
+            pthread_cond_timedwait(&g_cv, &g_mu, &at);
+        } else {
+            pthread_cond_wait(&g_cv, &g_mu);
+        }
     }
     pthread_mutex_unlock(&g_mu);
     return NULL;
@@ -879,6 +907,8 @@ void cam_io_shutdown(void)
     g_quit = 0;
     memset(g_out_want, 0, sizeof g_out_want);
     memset(g_out_sent, 0, sizeof g_out_sent);
+    memset(g_out_tries, 0, sizeof g_out_tries);
+    memset(g_out_retry, 0, sizeof g_out_retry);
     g_ask = 0;
     for (int c = 0; c < CHANNEL_MAX; ++c) g_slot[c].queued = 0;
     pthread_mutex_unlock(&g_mu);

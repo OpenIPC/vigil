@@ -1044,8 +1044,16 @@ static void run_job(job_t *j)
                       sizeof used, path, sizeof path, &status, err, sizeof err);
     if (rc < 0) vg_log("CAM%d: %s snapshot failed: %s", j->ch + 1, j->kind, err);
     if (rc == 0 && j->ftp[0]) {
+        /* to the millisecond, as the file saved: two pictures of a second
+         * are two files on the share too */
         char remote[128];
-        if (nas_up_snap_name(remote, sizeof remote, j->ch + 1, time(NULL), 0, j->kind) < 0 ||
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        if (j->dec >= 0 && j->at_ms > 0) {
+            ts.tv_sec = (time_t)(j->at_ms / 1000);
+            ts.tv_nsec = (long)(j->at_ms % 1000) * 1000000;
+        }
+        if (nas_up_snap_name(remote, sizeof remote, j->ch + 1, ts.tv_sec, (int)(ts.tv_nsec / 1000000), j->kind) < 0 ||
             nas_up_file(j->ftp, path, remote, 0) < 0)
             vg_log("CAM%d: %s snapshot not sent to %s: no such FTP share", j->ch + 1, j->kind, j->ftp);
     }
