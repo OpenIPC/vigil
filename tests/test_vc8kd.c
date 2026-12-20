@@ -103,11 +103,39 @@ static void pp(void)
     }
 }
 
+/* The XM8536E's post-processor (swreg384 on): the stock application's
+ * unscaled boot logo (800x600, seen in qemu-bench), and a sub-stream
+ * scaled into a 2x2 tile as it decoded on an NBD88X16S-KL-V3. */
+static void pp384(void)
+{
+    static const struct {
+        unsigned vw, vh, cx, cy, ow, oh;
+        uint32_t r353, r384, r391, r392, r393, r394, r395, r397, r398, r399, r400;
+    } k[] = {
+        { 800, 600, 0, 0, 800, 600, 1, 0, 0x03200320, 0, 0x0190012c, 0x101, 0x03200258, 0x05000000, 0x05000000, 0,
+          0 },
+        { 704, 576, 0, 0, 640, 360, 1, 0, 0x02800280, 0, 0x01600120, 0, 0x02800168, 0x5501199a, 0x0501999a,
+          0x1199a, 0x1999a },
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        uint32_t r[VC8KD_REGS];
+        memset(r, 0, sizeof r);
+        vc8kd_pp384(r, k[i].vw, k[i].vh, k[i].cx, k[i].cy, k[i].ow, k[i].oh, 0x8d000000, 0x8d075300, k[i].ow);
+        static const unsigned reg[] = { 353, 384, 386, 388, 391, 392, 393, 394, 395, 397, 398, 399, 400 };
+        const uint32_t want[] = { k[i].r353, k[i].r384, 0x8d000000, 0x8d075300, k[i].r391, k[i].r392, k[i].r393,
+                                  k[i].r394, k[i].r395, k[i].r397, k[i].r398, k[i].r399, k[i].r400 };
+        for (unsigned j = 0; j < sizeof reg / sizeof reg[0]; ++j)
+            CHECK(r[reg[j]] == want[j], "%ux%u into %ux%u swreg%u: 0x%08x, want 0x%08x", k[i].vw, k[i].vh, k[i].ow,
+                  k[i].oh, reg[j], r[reg[j]], want[j]);
+    }
+}
+
 int main(void)
 {
     run(&k_vc_640x360);
     run(&k_vc_320x180);
     pp();
+    pp384();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }
