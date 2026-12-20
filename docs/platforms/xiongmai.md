@@ -51,22 +51,26 @@ layer that long.
 
 ## What this HAL does not do yet
 
-The decoder puts pictures only into the tiles: `hal_dec_still`
-(snapshots at the main stream's size, the Day summary's recording
-pictures) answers that it is not on this platform yet, and the Console's
-pictures are the menus over black (`hal_caps()->video_grab` 0: the
-Console's bar says so, as there is no video to read back). The snapshots
-are the cameras' own. Streams with B-frames are not decoded yet (the core
-takes the camera's other stream, or none).
+The Console's pictures are the menus over black (`hal_caps()->video_grab`
+0: the Console's bar says so, as the video layer is not read back), and
+`hal_display_still` (a tile's picture) is not there either: snapshots are
+the cameras' own or `hal_dec_still`'s (below).
 
 ## The Mode's table
 
-The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
-With no decoder (`max_decoders` -1: `VIGIL_XM_DECODER=off`) no row decodes
-a camera; with one, as many as there are tiles, the decoder's memory not
-counted (not measured yet). There is no analytics engine. The memory
-counted is the UI's two frames in the MMZ, which is **estimated**:
-`open_mmz` reports no total.
+The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)),
+**measured** on an NBD88X16S-KL-V3. The video memory is `open_mmz`'s
+zone (110 MB there), and every layout has the decoders' shared stream
+buffer (2 MB), the video layer's block (4.2 MB at 1280x720) and the UI's
+two buffers, read from `/proc/umap/mmz` once they are made. One decoder
+is its DPB slots, each the picture with 64-aligned sides at 58/32 bytes a
+pixel (H.264's NV12 and 80 bytes a macroblock of motion vectors; H.265's,
+51/32 with its smallest CTBs, fits under it), four slots, and a 4 KiB
+table buffer: on the board 800x448 with three slots took 1744 KiB and
+704x576 with four 2532 KiB, as the rule gives. A stream that reorders
+takes more (below). With no decoder (`VIGIL_XM_DECODER=off`) no row
+decodes a camera. There is no analytics engine (no NPU, DSP or IVE on
+the XM8536E).
 
 ## Sound
 
@@ -169,6 +173,26 @@ closely as the H.265 path's do (PSNR about 26 dB, both; the difference is
 the scalers'). The lab's cameras could not be switched to H.264: their
 configuration took it and read back so, but they kept sending H.265. H.264
 has not run on the XM8536D yet.
+
+Streams with B pictures are decoded in decoding order and shown in display
+order: their pictures go to a buffer of their DPB slot's own, at the
+tile's size, and on to the tile's VO buffer when they are due, copied by
+`open_dma` (the PL330, one copy of luma and chroma together: the CPU
+touches no pixel). The VO shows a channel's buffers in the order they are
+given back and has no way to hold one. Such a stream's DPB is made again
+with room for the pictures that wait, and decoding starts again at the
+next keyframe; a tile whose size changes drops what waited. Run on the
+NBD88X16S-KL-V3 with x264 and x265 streams with B pyramids from the test
+camera: the three VO buffers held consecutive pictures in display order,
+rising from one read to the next.
+
+`hal_dec_still` (snapshots at the main stream's size, `source=nvr`, the
+Day summary's and the plates' pictures) decodes a keyframe on a decoder
+of its own, between two of the tiles' pictures, the post-processor writing
+the whole picture unscaled into a buffer read back into the three planes;
+its media memory is given back at once. On the NBD88X16S-KL-V3 the
+cameras' 2688x1520 and 1920x1080 main streams came out whole, about 1.2 s
+each with the JPEG encoding, the tiles decoding on.
 
 What `open_vo`'s buffers mean for the decoder:
 
