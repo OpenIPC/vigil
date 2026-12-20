@@ -1072,6 +1072,42 @@ TEST a_parked_car_is_read_again_ever_more_seldom(void) {
     PASS();
 }
 
+/* A parked car's re-check is quiet (lpr_vote_quiet): its reads wait for the
+ * camera's own keyframes. A new vehicle, or the parked one moving, is not. */
+TEST a_parked_cars_recheck_asks_the_camera_nothing(void) {
+    static LprSched s;
+    char got[LPR_TEXT_MAX];
+    lpr_sched_init(&s, 192, false, 1, 0.99f, 4);
+    const LprRect parked = {460, 1030, 2690, 1750}, jitter = {466, 1032, 2684, 1748};
+    uint64_t t = 1000;
+    ASSERT_FALSE(lpr_vote_quiet(&s.vote, 7, parked));   /* not known yet */
+    for (int i = 0; i < 20 && lpr_vote_wants(&s.vote, 7); i++, t += 1000) {
+        lpr_vote_aimed(&s.vote, 7, parked, t);
+        lpr_vote_add(&s.vote, 7, "", 0, t, got);
+    }
+    ASSERT_FALSE(lpr_vote_quiet(&s.vote, 7, parked));   /* finished, not re-checked */
+    lpr_vote_seen(&s.vote, 7, t + LPR_RECHECK_MS);
+    lpr_vote_recheck(&s.vote, 7, parked, t + LPR_RECHECK_MS);
+    ASSERT(lpr_vote_wants(&s.vote, 7));
+    ASSERT(lpr_vote_quiet(&s.vote, 7, jitter));         /* re-checked standing still */
+    /* It drives off: the re-check is no longer quiet, for good. */
+    const LprRect left = {1400, 1030, 2690, 1750};
+    ASSERT_FALSE(lpr_vote_quiet(&s.vote, 7, left));
+    ASSERT_FALSE(lpr_vote_quiet(&s.vote, 7, parked));
+    /* A re-check of one that moved since it finished is not quiet either. */
+    for (int i = 0; i < 20 && lpr_vote_wants(&s.vote, 7); i++, t += 1000) {
+        lpr_vote_aimed(&s.vote, 7, left, t);
+        lpr_vote_add(&s.vote, 7, "", 0, t, got);
+    }
+    lpr_vote_seen(&s.vote, 7, t + 2000);
+    lpr_vote_recheck(&s.vote, 7, parked, t + 2000);
+    lpr_vote_seen(&s.vote, 7, t + LPR_RECHECK_MS + 2000);
+    lpr_vote_recheck(&s.vote, 7, parked, t + LPR_RECHECK_MS + 2000);
+    ASSERT(lpr_vote_wants(&s.vote, 7));
+    ASSERT_FALSE(lpr_vote_quiet(&s.vote, 7, parked));
+    PASS();
+}
+
 /* The fallback's key stays while motion goes on, as at a busy gate: the
  * next car there is read all the same. */
 TEST the_fallback_reads_the_next_plate_at_a_busy_gate(void) {
@@ -1975,6 +2011,7 @@ GREATEST_SUITE(detect_lpr) {
     RUN_TEST(a_new_car_under_the_same_track_is_read);
     RUN_TEST(a_vehicle_given_up_on_is_tried_again_later);
     RUN_TEST(a_parked_car_is_read_again_ever_more_seldom);
+    RUN_TEST(a_parked_cars_recheck_asks_the_camera_nothing);
     RUN_TEST(the_fallback_reads_the_next_plate_at_a_busy_gate);
     RUN_TEST(a_busy_scene_keeps_the_votes_of_vehicles_in_view);
     RUN_TEST(a_plate_met_again_is_not_published_twice);

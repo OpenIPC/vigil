@@ -134,14 +134,25 @@ int recdet_ignore_check(const char *value, char *msg, size_t cap);
 #define RECDET_KEY_WAIT_MS  4000    /* a keyframe waited for at most: asked for, or the camera's next */
 #define RECDET_KEY_HOLD_MS  1000    /* one asked for ahead, kept at most for a vehicle to come due */
 #define RECDET_KEY_SOON_BACKOFF_MS 10000 /* no ask ahead after one went unread (an IDR the camera sent for nothing) */
-#define RECDET_KEY_KEEP_MS  3000    /* the keyframe decoder kept after the last read */
+/* the keyframe decoder kept after the last read: 3 s closed and opened it
+ * again for nearly every read of a car that stood a while (11 opens in an
+ * NT98321's run); its memory is set aside for it whether open or not
+ * (nvt_detect.c pd_held_back), so only its decoder channel is held longer */
+#define RECDET_KEY_KEEP_MS  30000
 #define RECDET_KEY_RETRY_MS 30000
-enum { RECDET_WANT_NONE = 0, RECDET_WANT_SOON, RECDET_WANT_DUE };
-enum { RECDET_KEY_NONE = 0, RECDET_KEY_ASK = 1 };                 /* recdet_key_look */
+/* RECDET_WANT_DUE_QUIET: due, but only a parked car's re-check: no
+ * keyframe is asked for, the camera's own next one is taken (waited for
+ * RECDET_KEY_QUIET_WAIT_MS, a GOP of up to 10 s), and the decoder is not
+ * kept for it meanwhile. A vehicle due that moves or is new asks at once,
+ * a quiet wait already on included. */
+#define RECDET_KEY_QUIET_WAIT_MS 10000
+enum { RECDET_WANT_NONE = 0, RECDET_WANT_SOON, RECDET_WANT_DUE, RECDET_WANT_DUE_QUIET };
+enum { RECDET_KEY_NONE = 0, RECDET_KEY_ASK = 1, RECDET_KEY_WAIT = 2 };  /* recdet_key_look */
 enum { RECDET_KEY_GIVEN_UP = 1, RECDET_KEY_DROP = 2 };            /* recdet_key_tick */
 typedef struct {
     int       waiting;              /* the next keyframe is taken */
     int       early;                /* ... asked for ahead (RECDET_WANT_SOON) */
+    int       quiet;                /* ... not asked for: the camera's own (RECDET_WANT_DUE_QUIET) */
     long long asked_ms;             /* since */
     int       held;                 /* one taken and not read yet */
     long long held_ms;              /* since */
@@ -151,6 +162,7 @@ typedef struct {
     long long read_ms;              /* the last one read (0: none) */
     unsigned  asked, came, read;    /* waits started, keyframes taken, read */
     unsigned  missed, unused;       /* waits given up, keyframes asked for ahead and never read */
+    unsigned  quiet_waits;          /* waits for the camera's own keyframe (no ask) */
     unsigned long long wait_ms;     /* the taken ones' waits, summed */
 } recdet_key_t;
 int  recdet_key_look(recdet_key_t *k, int want, long long now_ms);

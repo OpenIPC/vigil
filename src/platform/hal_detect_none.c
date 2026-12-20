@@ -63,9 +63,9 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
     return -1;
 }
 
-int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+int hal_det_face_embed_pic(const uint32_t *xrgb, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap)
 {
-    (void)jpeg, (void)len, (void)out;
+    (void)xrgb, (void)w, (void)h, (void)out;
     snprintf(why, cap, "no face embedding model");
     return -1;
 }

@@ -11,8 +11,11 @@
  * (jpeg_dec.h) and kept until the page drops them. Two owners each keep
  * at most PICS of them (a request past that has none): the AI page, and
  * PLAYBACK, which opens on top of it and must not drop the AI page's.
- * Everything else is called on the UI thread and returns at once or
- * after a bounded read of the store and the logs. */
+ * The questions that read the store and the logs (searches, counts, the
+ * heatmap, a day's summary, faces) run on a second worker, the jobs'
+ * (job_start): on a busy recorder with a slow disk one took seconds, and
+ * the screen stood still meanwhile. One at a time, in order; a count says
+ * how far it is and stops at its next day when no longer wanted. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -390,8 +393,169 @@ static int picture(const char *key, int max_w, int max_h, ui_pic_t *out)
 
 static void pictures_drop(void) { ui_ai_pictures_drop(UI_AI_PICS_PAGE); }
 
+/* ---- the jobs: long questions off the UI thread -------------------------------------------- */
+
+#define JOBS 8
+
+typedef struct {
+    int   id;                       /* 0 a free slot */
+    int (*run)(void *arg);
+    void (*drop)(void *arg);
+    void *arg;
+    int   state;                    /* 0 waiting, 1 running, 2 done */
+    int   rc, pct, cancel, abandoned;
+} job_t;
+
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    job_t           j[JOBS];
+    int             next_id, up, quit;
+    pthread_t       th;
+} J = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static _Thread_local job_t *t_job;  /* the job this thread runs (its progress), NULL none */
+
+/* A count's progress, from the job's thread: its percentage; whether to stop. */
+static int job_prog(void *user, int done, int total)
+{
+    (void)user;
+    job_t *j = t_job;
+    if (!j) return 0;
+    pthread_mutex_lock(&J.mu);
+    j->pct = total > 0 ? done * 100 / total : -1;
+    int stop = j->cancel;
+    pthread_mutex_unlock(&J.mu);
+    return stop;
+}
+
+static void *job_worker(void *arg)
+{
+    (void)arg;
+    vg_thread_name("ui-ai-job");
+    pthread_mutex_lock(&J.mu);
+    for (;;) {
+        job_t *j = NULL;
+        /* the oldest waiting: ids grow */
+        for (int i = 0; i < JOBS; ++i)
+            if (J.j[i].id && J.j[i].state == 0 && (!j || J.j[i].id < j->id)) j = &J.j[i];
+        if (!j) {
+            if (J.quit) break;
+            pthread_cond_wait(&J.cv, &J.mu);
+            continue;
+        }
+        j->state = 1;
+        int skip = j->cancel;
+        pthread_mutex_unlock(&J.mu);
+        t_job = j;
+        int rc = skip ? -2 : j->run(j->arg);
+        t_job = NULL;
+        pthread_mutex_lock(&J.mu);
+        j->rc = rc;
+        j->state = 2;
+        if (j->abandoned) {
+            void (*drop)(void *) = j->drop;
+            void *a = j->arg;
+            memset(j, 0, sizeof *j);
+            pthread_mutex_unlock(&J.mu);
+            if (drop) drop(a);
+            pthread_mutex_lock(&J.mu);
+        }
+    }
+    pthread_mutex_unlock(&J.mu);
+    return NULL;
+}
+
+static int job_start(int (*run)(void *arg), void *arg, void (*drop)(void *arg))
+{
+    if (!run) return -1;
+    pthread_mutex_lock(&J.mu);
+    if (!J.up && !J.quit) {
+        if (pthread_create(&J.th, NULL, job_worker, NULL) == 0) J.up = 1;
+    }
+    job_t *j = NULL;
+    for (int i = 0; i < JOBS && !j; ++i)
+        if (!J.j[i].id) j = &J.j[i];
+    if (!J.up || !j) {
+        pthread_mutex_unlock(&J.mu);
+        return -1;
+    }
+    if (++J.next_id <= 0) J.next_id = 1;
+    *j = (job_t){ .id = J.next_id, .run = run, .drop = drop, .arg = arg, .pct = -1 };
+    int id = j->id;
+    pthread_cond_signal(&J.cv);
+    pthread_mutex_unlock(&J.mu);
+    return id;
+}
+
+static job_t *job_of(int id)
+{
+    for (int i = 0; i < JOBS && id > 0; ++i)
+        if (J.j[i].id == id) return &J.j[i];
+    return NULL;
+}
+
+static int job_poll(int id, int *rc, int *pct)
+{
+    pthread_mutex_lock(&J.mu);
+    job_t *j = job_of(id);
+    int st = !j || j->abandoned ? -1 : j->state == 2 ? 1 : 0;
+    if (j && st >= 0) {
+        if (pct) *pct = j->pct;
+        if (rc) *rc = j->rc;
+    }
+    if (st == 1) memset(j, 0, sizeof *j);       /* the caller has its arg back */
+    pthread_mutex_unlock(&J.mu);
+    return st;
+}
+
+static void job_cancel(int id)
+{
+    pthread_mutex_lock(&J.mu);
+    job_t *j = job_of(id);
+    void (*drop)(void *) = NULL;
+    void *a = NULL;
+    if (j && j->state != 1) {
+        /* done already, or not begun (its slot free at once, so asking
+         * again and again cannot fill them): its arg dropped here */
+        drop = j->drop;
+        a = j->arg;
+        memset(j, 0, sizeof *j);
+    } else if (j) {
+        j->cancel = j->abandoned = 1;           /* the worker drops it when it ends */
+    }
+    pthread_mutex_unlock(&J.mu);
+    if (drop) drop(a);
+}
+
+static void jobs_stop(void)
+{
+    pthread_mutex_lock(&J.mu);
+    for (int i = 0; i < JOBS; ++i)
+        if (J.j[i].id) J.j[i].cancel = J.j[i].abandoned = 1;
+    J.quit = 1;
+    int up = J.up;
+    pthread_cond_broadcast(&J.cv);
+    pthread_mutex_unlock(&J.mu);
+    if (up) pthread_join(J.th, NULL);
+    pthread_mutex_lock(&J.mu);
+    /* the jobs it did not get to */
+    for (int i = 0; i < JOBS; ++i)
+        if (J.j[i].id) {
+            void (*drop)(void *) = J.j[i].drop;
+            void *a = J.j[i].arg;
+            memset(&J.j[i], 0, sizeof J.j[i]);
+            pthread_mutex_unlock(&J.mu);
+            if (drop) drop(a);
+            pthread_mutex_lock(&J.mu);
+        }
+    J.up = J.quit = 0;
+    pthread_mutex_unlock(&J.mu);
+}
+
 void ui_ai_stop(void)
 {
+    jobs_stop();
     pthread_mutex_lock(&g_mu);
     g_quit = 1;
     int had = g_workers;
@@ -520,7 +684,9 @@ static int stats(uint64_t cams, long long from, long long to, int bucket_s, ui_a
     ai_sources_t src;
     ai_sources_now(&src, NULL);
     ai_query_t q = { (time_t)from, (time_t)to, cams, 0, 1 };
-    int rc = ai_stats_collect(&src, &q, st);
+    /* a day at a time: how far it is, and stopped when no longer wanted */
+    ai_prog_t pr = { job_prog, NULL };
+    int rc = ai_stats_collect_p(&src, &q, st, &pr);
     memset(out, 0, sizeof *out);
     out->n_buckets = st->n_buckets;
     out->bucket_s = st->bucket_s;
@@ -645,6 +811,7 @@ static const ui_ai_t k_ai = {
     .picture = picture, .pictures_drop = pictures_drop,
     .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .summary = summary, .face_ready = face_ready, .face_search = face_search, .image = image,
     .play = play,
+    .job_start = job_start, .job_poll = job_poll, .job_cancel = job_cancel,
 };
 
 const ui_ai_t *ui_ai_model(void) { return &k_ai; }

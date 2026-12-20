@@ -1956,8 +1956,10 @@ cameras, users, passwords, everything), `"confirm": false` to stop at
 `ready` with from and to known (the screen asks then; `…/confirm` goes on).
 An upload is streamed into `/tmp` as it arrives, never held in memory; it
 is refused before a byte is stored when it is over 24 MiB or RAM cannot
-hold it and sysupgrade's unpack of it (`507`, "not enough free memory …:
-/tmp is RAM"). The answer is `202` with the state. `409` while another
+hold it and sysupgrade's unpack of it (`507`, "not enough memory: the
+upgrade needs N MB of RAM …"; vigild's own memory counts as room where
+sysupgrade takes `--vigil`, which stops it when short). An online build is
+downloaded onto the recording disk when that has room, else into `/tmp`. The answer is `202` with the state. `409` while another
 upgrade, a sysupgrade started elsewhere, a disk format, mount or unmount, a
 surface scan or a network change waiting for its confirmation is under
 way; `400` for a bad request (`errors` says why: no such file, not under
@@ -3133,7 +3135,11 @@ read, its `plate` in the answer), not the recorder's own alarms.
 face), "vehicles", "plates", "buckets": [{"start", "counts"}], "hours": [24
 counts, by the local hour of the day the events began in, over the whole
 range: the Activity page's line crossings per hour], "cameras": [{"camera",
-"counts"}]}`.
+"counts"}]}`. Counted a local day at a time; a day that ended five minutes
+ago or more is counted once, every camera and kind, and kept in RAM (40
+days), so asking again, or for one camera, reads the disk only for today.
+A client that wants to show how far a long range is asks a day at a time
+(the web's Activity does).
 
 ### `GET /api/v1/ai/heatmap`
 
@@ -3178,11 +3184,14 @@ from which two faces are one person, -1..1, default 0.363), `limit`
 (1..200, default 100). The body: `{"image": <id>}` (a face event's
 picture, `/ai/events`' `image`) or `{"camera", "time_ms"}` of a face
 kept, or a JPEG (`Content-Type: image/jpeg`, 8 MiB at most) whose largest
-face the platform finds. `{"total", "faces": [{"time", "time_ms",
+face the platform finds (a baseline JPEG, decoded by the CPU at most
+1280 pixels a side). `{"total", "kept", "faces": [{"time", "time_ms",
 "camera", "similarity", "image", "pictures"}]}`. 501 where the platform
 has no face embedding model (`/ai/recorder`'s `face_search` false, with
 `unavailable.face_search` saying why), 404 for a face with no likeness
-kept, 422 for a picture with no face, 503 without a recording disk.
+kept, 422 for a picture with no face or not a JPEG this decodes, 503 for
+a kept face without a recording disk; a picture without one is still
+looked at, and answers `"kept": false` with no faces (none are kept).
 
 ## Camera settings
 

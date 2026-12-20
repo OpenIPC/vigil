@@ -63,6 +63,11 @@ void api_set_stats(int (*fill)(struct cJSON *doc));
 void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
                              size_t cap));
 
+/* A JPEG decoded into XRGB8888 at most max_w x max_h (src/app/jpeg_dec.c's
+ * jpeg_dec_xrgb), for a picture given to POST /api/v1/ai/faces/search;
+ * without it such a picture is refused (422). */
+void api_set_jpeg_dec(int (*fn)(const uint8_t *jpg, size_t len, int max_w, int max_h, uint32_t **px, int *w, int *h));
+
 /* The buzzer (src/app/buzzer.c's app_buzzer) for POST
  * /api/v1/alarms/buzzer_test; without it that answers 503. */
 void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));

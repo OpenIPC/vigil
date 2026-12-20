@@ -31,6 +31,10 @@ int      nvt_face_embed_there(void);
 /* hal_det_face_embed's: face `obj` of channel `ch`'s last look, aligned
  * on its landmarks and run through SFace. Under the look lock. */
 int      nvt_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap);
+/* hal_det_face_embed_pic's: the largest face of a picture given (XRGB
+ * w x h, the CPU's), found by the face model, aligned and run through
+ * SFace. Under the look lock. */
+int      nvt_face_embed_rgb(const uint32_t *px, int w, int h, float out[HAL_FACE_EMB], char *why, size_t cap);
 /* HDAL memory it needs past the detector's (KiB). */
 unsigned nvt_face_reserve_kb(void);
 
