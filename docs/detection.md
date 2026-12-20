@@ -346,7 +346,7 @@ board has no decoder at all.
 | hi3520dv200 | MMZ (`/proc/media-mem` total) | its memory plan's IP decoder at 1080p as bytes a pixel, 4 at most | measured (the Xiongmai DVR's `/proc/media-mem`) | none |
 | rockchip | half the RAM (`MemTotal`) | 6 pictures of 13/8 P at 64, 1 MiB packets; planes: 3 NV12 mosaics, 2 ARGB UI frames | estimated (MPP's sizing) | none (the NPU is not used) |
 | intel | half the RAM (`MemTotal`) | 2 + `EXTRA_FRAMES` pictures of 25/16 P at 64, 512 KiB packets; the same planes | estimated (libavcodec's VA-API pool) | none |
-| xiongmai | the UI's two ARGB frames | no decoder yet (`max_decoders` -1) | estimated | none |
+| xiongmai | `open_mmz`'s zone (`/proc/umap/mmz`) | 4 DPB slots of 58/32 P at 64 + 4 KiB, a 2 MiB shared bitstream buffer; only the shown tiles decode | measured (`/proc/umap/mmz` on an NBD88X16S-KL-V3) | none (no NPU) |
 | generic | `VIGIL_NVR_BUDGET=<MB>` (an NT98332's) or `<MB>:sigmastar[:<decoders>]` | the tests' | | the fake engine's |
 
 Menus only decodes no tile on every platform: the core decides it
