@@ -172,14 +172,21 @@ int fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, cha
     }
     /* Under the aliased key, or the platform's own name when only that
      * is listed (builder publishes a device profile under its chip). */
-    char key[48], own[48];
+    char key[48], own[48], ult[48] = "";
     key_for(cur, model, key, sizeof key);
     key_for(cur, cur->soc, own, sizeof own);
-    int n_key = 0, n_own = 0;
+    /* A lite build of a SoC that is no longer built lite (the glibc
+     * boards, ultimate only since firmware #3231): its ultimate, as
+     * sysupgrade moves it. The manifest lists every build kept, so no lite
+     * entry at all is a retired lite, not one nightly that failed. */
+    size_t kl = strlen(key);
+    if (kl > 5 && !strcmp(key + kl - 5, "_lite")) snprintf(ult, sizeof ult, "%.*s_ultimate", (int)(kl - 5), key);
+    int n_key = 0, n_own = 0, n_ult = 0;
     char seen[64] = "";
     for (int pass = 0; pass < 2; ++pass) {
         rewind(f);
-        const char *want = pass == 0 ? NULL : n_key || !n_own ? key : own;
+        const char *want = pass == 0 ? NULL : n_key ? key : n_own ? own : n_ult ? ult : key;
+        if (pass == 1) x->to_ultimate = !n_key && !n_own && n_ult;
         if (pass == 1) CP(x->key, want);
         while (fgets(line, sizeof line, f)) {
             char id[64], plat[48], flash[12], url[256];
@@ -190,6 +197,7 @@ int fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, cha
             if (pass == 0) {
                 n_key += !strcmp(plat, key);
                 n_own += !strcmp(plat, own);
+                n_ult += ult[0] && !strcmp(plat, ult);
                 continue;
             }
             if (strcmp(plat, want)) continue;

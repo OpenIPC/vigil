@@ -1967,7 +1967,11 @@ system. U-Boot is never written.
 
 `online` is `{"running": false, "checked": null}` until a check ran. A board
 the manifest does not list yet has `"builds": []` and `nightly`/`latest`
-null. `builds` are newest first (at most 20, `more` counts the rest); per
+null. A lite build of a SoC no longer built lite (the glibc boards,
+ultimate only: hi3536dv100, hi3521a, ssr621q, ...) is offered its
+ultimate builds, as sysupgrade moves it: `platform` is then
+`<soc>_ultimate` and `to_ultimate` true; only when the manifest lists no
+lite build of it at all. `builds` are newest first (at most 20, `more` counts the rest); per
 build the split NOR package where one is published. `archives`: `*.tgz`
 named like release archives (`openipc.<soc>-…`, `<soc>_…`) in the
 directories mounted under `/mnt` and one level below, this board's SoC

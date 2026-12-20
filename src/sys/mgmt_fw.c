@@ -412,8 +412,9 @@ static void *check_main(void *arg)
     --g_threads;
     pthread_cond_broadcast(&C);
     unlock();
-    if (rc == 0) vg_log("mgmt: firmware: %d build(s) for %s online, nightly %s", x->n, x->key,
-                        x->nightly[0] ? x->nightly : "-");
+    if (rc == 0) vg_log("mgmt: firmware: %d build(s) for %s online, nightly %s%s", x->n, x->key,
+                        x->nightly[0] ? x->nightly : "-",
+                        x->to_ultimate ? " (no lite image is published for this SoC any more: its ultimate)" : "");
     else vg_log("mgmt: firmware: online check: %s", err);
     free(x);
     return NULL;
