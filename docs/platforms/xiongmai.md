@@ -62,7 +62,7 @@ are the cameras' own. H.264 is not decoded yet, nor streams with B-frames
 ## The Mode's table
 
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
-With no decoder (`max_decoders` -1: the XM8536D by default) no row decodes
+With no decoder (`max_decoders` -1: `VIGIL_XM_DECODER=off`) no row decodes
 a camera; with one, as many as there are tiles, the decoder's memory not
 counted (not measured yet). There is no analytics engine. The memory
 counted is the UI's two frames in the MMZ, which is **estimated**:
@@ -96,9 +96,9 @@ into a buffer of the tile's VO channel (`open_vo` hands them out and shows
 what it is given back), so no picture passes through the CPU.
 
 `VIGIL_XM_DECODER` in vigild's environment picks what runs while the
-decoder is brought up; without it the XM8536E decodes H.265 (`h265`) and
-the XM8536D has no decoder, its tiles black (OpenIPC/vigil#100 tracks
-it); `off` turns it off on both:
+decoder is brought up; without it both the XM8536E and the XM8536D decode
+H.265 (`h265`; the XM8536D's known faults are tracked in OpenIPC/vigil#100);
+`off` turns it off:
 
 - `h265`: H.265 decoded for real. The stream side (`src/core/h265_hdr.c`)
   parses the parameter sets and each picture's first slice header up to its

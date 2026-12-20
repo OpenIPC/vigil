@@ -10,8 +10,7 @@
  *
  * VIGIL_XM_DECODER in the environment picks what runs, while it is being
  * brought up (docs/platforms/xiongmai.md, "Decoder"):
- *   unset      h265 on the XM8536E (its core seen decoding on a board), no
- *              decoder offered on the XM8536D (the tiles stay black)
+ *   unset      h265, on the XM8536E and the XM8536D both
  *   off        no decoder offered
  *   h265       H.265 decoded for real (vdec_h265.c): the stream parsed, the
  *              references kept, every register the picture needs; H.264
@@ -377,15 +376,10 @@ void vdec_xm_init(hal_caps_t *caps)
     else if (want) return;                      /* off, or not known */
     vc8kd_info_t info;
     if (vc8kd_open(&info)) return;
-    if (!want) {
-        /* the XM8536E's core decodes on a board; the XM8536D's not yet
-         * without faults (OpenIPC/vigil#100): there it is asked for */
-        if (!vc8kd_pp_at384()) {
-            vc8kd_close();
-            return;
-        }
-        g.mode = MODE_H265;
-    }
+    /* On by default on both: the XM8536E's core decodes on a board; the
+     * XM8536D's still has the faults OpenIPC/vigil#100 tracks, and a
+     * decoder with faults shows more than black tiles do. */
+    if (!want) g.mode = MODE_H265;
     g.mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g.mmz < 0 || mmz_get(&g.stream, "vigil_vdec_stream", STREAM_PAD + STREAM_MAX)) {
         if (g.mmz < 0) perror("xiongmai: /dev/mmz");
