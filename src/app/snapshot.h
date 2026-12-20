@@ -84,6 +84,10 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
  * and crop (hal_det_still) kept in the images share (ai_img_keep). The
  * detection thread. */
 void snapshot_face(int ch, const hal_det_result_t *r, int obj);
+/* recdet_on_object's: a person or a vehicle the recorder found on channel
+ * `ch`, the camera's picture now queued for the images share (the worker
+ * takes it; one at a time a channel and kind). The detection thread. */
+void snapshot_object(int ch, const hal_det_obj_t *o);
 int  snapshot_start(void);
 void snapshot_stop(void);
 

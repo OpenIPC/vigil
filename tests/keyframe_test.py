@@ -260,7 +260,10 @@ def case_plates(vigild, clip, tmp, procs, measure):
         f.write("cameras:\n  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n    rec_detect: normal\n"
                 "alarm_rules:\n  - source: rec_plate\n    camera: 0\n    enabled: true\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\nweb:\n  enabled: false\n"
-                % (cam, api_port, tmp))
+                "record:\n  path: %s/disk\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n  images_pct: 5\n"
+                % (cam, api_port, tmp, tmp))
+    os.makedirs(os.path.join(tmp, "disk"), exist_ok=True)
+    t_from = int(time.time()) - 5
     log = os.path.join(tmp, "vigild-plates.log")
     procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "120"], stdout=open(log, "w"), stderr=subprocess.STDOUT,
                                   env=dict(os.environ, VIGIL_FAKE_DETECT="vehicle,plate")))
@@ -284,6 +287,26 @@ def case_plates(vigild, clip, tmp, procs, measure):
     # one at most: the sub-stream's ask as it connects mid-GOP (case_answer)
     check(asked.count("1") <= 1, "the sub-stream is the one decoded: not asked for keyframes for plates (%d)"
           % asked.count("1"))
+    # the recorder's own detections come without pictures: the camera's
+    # picture now, kept as theirs, so event lists show one as they do for
+    # a camera's own detection
+    def images(kind):
+        req = urllib.request.Request("http://127.0.0.1:%d/api/v1/ai/images?kind=%s&from=%d&to=%d"
+                                     % (api_port, kind, t_from, int(time.time()) + 5))
+        req.add_header("Authorization", "Basic " + base64.b64encode(b"root:secret").decode())
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.load(r)
+        except Exception:
+            return {}
+    end = time.time() + 20
+    while time.time() < end and not images("plate").get("total"):
+        time.sleep(1)
+    pl = images("plate")
+    pi = (pl.get("images") or [{}])[0]
+    check(pl.get("total", 0) >= 1 and pi.get("plate") == "A123BC77" and pi.get("detect") == "recorder" and
+          (pi.get("pictures") or {}).get("full", {}).get("bytes", 0) > 1000,
+          "the recorder's plate kept with a picture, its text with it (%s)" % pi)
     if measure:
         print("measure: plates: %s" % c)
 
