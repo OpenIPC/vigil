@@ -861,6 +861,14 @@ typedef struct {
     time_t    when;                 /* the event's start */
     char      ftp[CONFIG_NAS_NAME_MAX + 1];     /* an alarm rule's FTP upload: to this share too */
     char      files[MAIL_FILES_MAX][320];
+    /* event 4: a detection that came without a picture (the recorder's
+     * own, a plate read elsewhere), its picture to the images share */
+    ai_kind_t ai_kind;
+    float     bx, by, bw, bh;               /* its box, fractions; bw 0: none */
+    int       conf;
+    char      plate[PLATE_TEXT];
+    char      object[AI_TEXT];
+    int       unconfirmed;
 } job_t;
 
 static struct {
@@ -890,6 +898,8 @@ static int job_add(int ch, const char *kind, int event, time_t when)
         /* An event's pictures under way are that event's: a second type
          * starting with it (motion, then a person) adds none. */
         if (j->id && (event == 1 || event == 3) && j->event == event && j->ch == ch) return -1;
+        /* a detection's picture still to take: the one taken serves */
+        if (j->id && event == 4 && j->event == 4 && j->ch == ch && !strcmp(j->kind, kind)) return -1;
         if (!j->id && !free_job) free_job = j;
     }
     if (!free_job) return -1;
@@ -1000,13 +1010,54 @@ static void on_event(void *user, const cam_event_t *ev)
 
 /* A licence plate (plate.h): a picture named "plate", in the Snapshot
  * week's AI half hours. */
+static void ai_job_add(int ch, ai_kind_t k, const hal_det_obj_t *o, const char *plate, const char *object, int conf);
+
 static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
     if (p->ch < 0 || p->ch >= CHANNEL_MAX || p->again) return;
-    if (!(rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI)) return;
+    int snap = rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI;
     pthread_mutex_lock(&W.lock);
-    if (W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));
+    if (snap && W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));
+    /* a plate that came without its picture (a NETIP camera's push brings
+     * its own): the camera's picture now, for the event lists */
+    if (p->src != PLATE_SRC_NETIP) {
+        ai_job_add(p->ch, AI_KIND_PLATE, NULL, p->text, p->object, p->conf);
+        for (int i = 0; i < JOBS; ++i)
+            if (W.jobs[i].id && W.jobs[i].event == 4 && W.jobs[i].ch == p->ch && W.jobs[i].ai_kind == AI_KIND_PLATE)
+                W.jobs[i].unconfirmed = p->unconfirmed;
+    }
+    pthread_mutex_unlock(&W.lock);
+}
+
+/* Locked. A detection's picture for the images share (event 4). */
+static void ai_job_add(int ch, ai_kind_t k, const hal_det_obj_t *o, const char *plate, const char *object, int conf)
+{
+    if (!W.up || W.stop) return;
+    int id = job_add(ch, ai_kind_name(k), 4, time(NULL));
+    for (int i = 0; id > 0 && i < JOBS; ++i) {
+        job_t *j = &W.jobs[i];
+        if (j->id != id) continue;
+        j->ai_kind = k;
+        j->conf = conf;
+        if (o) {
+            j->bx = o->x;
+            j->by = o->y;
+            j->bw = o->w;
+            j->bh = o->h;
+        }
+        snprintf(j->plate, sizeof j->plate, "%s", plate ? plate : "");
+        snprintf(j->object, sizeof j->object, "%s", object ? object : "");
+    }
+}
+
+void snapshot_object(int ch, const hal_det_obj_t *o)
+{
+    if (ch < 0 || ch >= CHANNEL_MAX || !o) return;
+    ai_kind_t k = o->kind == HAL_DET_PERSON ? AI_KIND_HUMAN : o->kind == HAL_DET_VEHICLE ? AI_KIND_VEHICLE : AI_KIND_NONE;
+    if (k == AI_KIND_NONE) return;
+    pthread_mutex_lock(&W.lock);
+    ai_job_add(ch, k, o, NULL, o->label, o->score);
     pthread_mutex_unlock(&W.lock);
 }
 
@@ -1028,10 +1079,74 @@ static void mail_event(const vigil_config_t *c, const job_t *j, int n)
     vg_log("CAM%d: %s snapshots %s: %s", j->ch + 1, j->kind, rc == 0 ? "mailed" : "not mailed", msg);
 }
 
+/* A JPEG's size from its frame header; 0, -1 none. */
+static int jpeg_size(const unsigned char *j, size_t n, unsigned *w, unsigned *h)
+{
+    for (size_t i = 2; i + 9 < n;) {
+        if (j[i] != 0xFF) return -1;
+        unsigned m = j[i + 1];
+        size_t l = (size_t)j[i + 2] << 8 | j[i + 3];
+        if (m >= 0xC0 && m <= 0xC2) {
+            *h = (unsigned)j[i + 5] << 8 | j[i + 6];
+            *w = (unsigned)j[i + 7] << 8 | j[i + 8];
+            return 0;
+        }
+        i += 2 + l;
+    }
+    return -1;
+}
+
+/* Event 4: the channel's picture now (the decoder's, else the camera's
+ * JPEG, as snapshots come; at most AI_SHOT_W wide), kept in the images
+ * share as the detection's frame, so the event lists (the screen's, the
+ * web's, XM's apps') show it as they show a camera's own detection. */
+#define AI_SHOT_W 1280
+static void ai_job(const vigil_config_t *c, job_t *j)
+{
+    int src = snapshot_src(c->snapshot.source);
+    if (j->ch < c->n_cameras && snapshot_src(c->cameras[j->ch].snapshot_source) > SNAPSHOT_AUTO) src = SNAPSHOT_AUTO;
+    snapshot_size_t sz = { .w = AI_SHOT_W, .asked = 1 };
+    unsigned char *jpg = NULL;
+    size_t len = 0;
+    unsigned w = 0, h = 0;
+    char used[24], err[160];
+    int status;
+    if (snapshot_take_sized(j->ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, &sz, &jpg, &len, &w, &h, used,
+                            sizeof used, &status, err, sizeof err) < 0) {
+        vg_log("CAM%d: no picture of the recorder's %s: %s", j->ch + 1, ai_kind_name(j->ai_kind), err);
+        return;
+    }
+    if ((!w || !h) && jpeg_size(jpg, len, &w, &h) < 0) w = h = 0;
+    ai_shot_t shot;
+    memset(&shot, 0, sizeof shot);
+    shot.meta.kind = j->ai_kind;
+    snprintf(shot.meta.detect, sizeof shot.meta.detect, "recorder");
+    snprintf(shot.meta.object, sizeof shot.meta.object, "%s", j->object);
+    snprintf(shot.meta.plate, sizeof shot.meta.plate, "%s", j->plate);
+    shot.meta.color = shot.meta.plate_type = shot.meta.enter = -1;
+    shot.meta.conf = j->conf;
+    shot.meta.unconfirmed = j->unconfirmed;
+    if (j->bw > 0 && w && h)
+        shot.meta.box = (ai_box_t){ (int)(j->bx * w + 0.5f), (int)(j->by * h + 0.5f), (int)(j->bw * w + 0.5f),
+                                    (int)(j->bh * h + 0.5f) };
+    shot.full = jpg;
+    shot.full_len = len;
+    shot.full_w = (int)w;
+    shot.full_h = (int)h;
+    ai_img_keep(j->ch, &shot);
+    free(jpg);
+}
+
 static void run_job(job_t *j)
 {
     vigil_config_t *c = cfg_get();
     if (!c) return;
+    if (j->event == 4) {
+        ai_job(c, j);
+        j->left = 0;
+        free(c);
+        return;
+    }
     if (j->event && j->taken == 0) {
         /* A plate: the one picture of the vehicle as it was read; a
          * continuous half hour's: one each snapshot.interval. */

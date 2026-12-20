@@ -1054,5 +1054,7 @@ void ai_img_keep(int ch, const ai_shot_t *shot)
     if (!ok) return;
     ai_img_rec_t r;
     memset(&r, 0, sizeof r);
+    snprintf(r.plate, sizeof r.plate, "%s", shot->meta.plate);     /* a plate read elsewhere: its text */
+    r.unconfirmed = shot->meta.unconfirmed;
     enqueue(ch, shot, &r, wall_ms());
 }

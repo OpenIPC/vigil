@@ -181,6 +181,14 @@ int  recdet_key_busy(const recdet_key_t *k, long long now_ms);
 typedef void (*recdet_face_fn)(int ch, const hal_det_result_t *r, int obj);
 void recdet_on_face(recdet_face_fn fn);
 
+/* Who keeps a picture of a person or a vehicle the recorder found (the
+ * app: the camera's picture now, as a camera's own detection brings one,
+ * so event lists show it): the best of the look, at most once per camera
+ * and kind per CHANNEL_EVENT_HOLD s. On the detection thread, quick: it
+ * only queues. NULL: none. */
+typedef void (*recdet_obj_fn)(int ch, const hal_det_obj_t *o);
+void recdet_on_object(recdet_obj_fn fn);
+
 /* The configuration's new generation (main thread). */
 void recdet_apply(const vigil_config_t *c);
 

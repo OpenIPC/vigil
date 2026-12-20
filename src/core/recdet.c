@@ -84,6 +84,7 @@ typedef struct {
     unsigned         found;
     unsigned         faces;
     long long        face_shot_ms;  /* its last face's pictures were kept then */
+    long long        obj_shot_ms[2];    /* ... a person's, a vehicle's picture asked for then */
     char             why[48];
     /* plates from its main stream's keyframes (read for plates, looked at
      * on its sub-stream): the tap, and the keyframe taken and not read yet
@@ -119,6 +120,7 @@ static unsigned long long g_busy_hist[WINDOW_S + 1];
 static long long       g_busy_ms[WINDOW_S + 1];
 static int             g_actual_pct;
 static recdet_face_fn  g_face_fn;
+static recdet_obj_fn   g_obj_fn;
 static int             g_plate_open;    /* the platform's keyframe decoder is open (the worker's) */
 static int             g_plate_cams;    /* cameras with a keyframes tap (the worker's) */
 
@@ -425,7 +427,8 @@ static void report(int ch, const hal_det_result_t *r)
     static const unsigned ev_of[HAL_DET_KINDS] = { CH_EV_HUMAN, CH_EV_VEHICLE, CH_EV_ANIMAL, 0, CH_EV_FACE };
     unsigned found = 0;
     const char *label[HAL_DET_KINDS] = { 0 };
-    int best[HAL_DET_KINDS] = { 0 }, best_face = -1;
+    int best[HAL_DET_KINDS] = { 0 }, best_face = -1, best_i[HAL_DET_KINDS];
+    for (int k = 0; k < HAL_DET_KINDS; ++k) best_i[k] = -1;
     pthread_mutex_lock(&g_lock);
     rch_t *c = &g_ch[ch];
     unsigned ignore = c->ignore, kinds = c->rep, loiter = c->loiter;
@@ -455,6 +458,7 @@ static void report(int ch, const hal_det_result_t *r)
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
             label[k] = r->obj[i].label;
+            best_i[k] = i;
             if (r->obj[i].kind == HAL_DET_FACE) best_face = i;
         }
     }
@@ -472,7 +476,19 @@ static void report(int ch, const hal_det_result_t *r)
         }
     }
     recdet_face_fn fn = g_face_fn;
+    /* a person's and a vehicle's picture, an event hold apart each (a car
+     * standing there is one picture, not four a second) */
+    recdet_obj_fn ofn = g_obj_fn;
+    int obj_shot[2] = { -1, -1 };
+    for (int s = 0; s < 2 && ofn; ++s) {
+        int i = best_i[s];                      /* HAL_DET_PERSON, HAL_DET_VEHICLE: bits 0 and 1 */
+        if (i < 0 || (c->obj_shot_ms[s] && now - c->obj_shot_ms[s] < CHANNEL_EVENT_HOLD * 1000LL)) continue;
+        c->obj_shot_ms[s] = now;
+        obj_shot[s] = i;
+    }
     pthread_mutex_unlock(&g_lock);
+    for (int s = 0; s < 2; ++s)
+        if (obj_shot[s] >= 0) ofn(ch, &r->obj[obj_shot[s]]);
     report_plates(ch, r);
     if (loiter) loiter_look(ch, lo, nlo, now);
     for (int k = 0; k < HAL_DET_KINDS; ++k)
@@ -878,6 +894,13 @@ void recdet_on_face(recdet_face_fn fn)
 {
     pthread_mutex_lock(&g_lock);
     g_face_fn = fn;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void recdet_on_object(recdet_obj_fn fn)
+{
+    pthread_mutex_lock(&g_lock);
+    g_obj_fn = fn;
     pthread_mutex_unlock(&g_lock);
 }
 
