@@ -27,6 +27,10 @@ typedef struct {
 int  vc8kd_open(vc8kd_info_t *info);
 void vc8kd_close(void);
 
+/* Whether the open core's post-processor is at swreg384 (the XM8536E's,
+ * ID 0x9001xxxx) rather than at swreg320 (the XM8536D's, 0x8001xxxx). */
+int  vc8kd_pp_at384(void);
+
 /* One run of the image in `regs` (swreg1 is written last, with DEC_E),
  * waited for and its registers read back into `regs`: 0 when the core
  * says the picture is done, -1 when it ran into an error, the stream ran
