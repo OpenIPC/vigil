@@ -37,6 +37,7 @@
 #include "recdet.h"
 #include "yolo.h"
 
+#include "activity.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "samples_relay.h"
@@ -45,6 +46,7 @@
 #include "civetweb.h"
 #include "detect.h"
 #include "logs.h"
+#include "mgmt_models.h"
 #include "plate.h"
 #include "snap_where.h"
 
@@ -154,6 +156,22 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
         *status = send_error(conn, 400, "from, to: Unix times, from before to", NULL);
         return -1;
     }
+    char a[96];
+    if (qvar(conn, "area", a, sizeof a) == 0 && a[0]) {
+        float x, y, w, h;
+        char end;
+        /* 0.002 over: the web rounds each figure to 3 decimals, so an area
+         * at the right or bottom edge can add up to 1.001; cut to the picture */
+        if (sscanf(a, "%f,%f,%f,%f%c", &x, &y, &w, &h, &end) != 4 || !(x >= 0) || !(y >= 0) || !(w > 0) || !(h > 0) ||
+            x >= 1 || y >= 1 || x + w > 1.002f || y + h > 1.002f) {
+            *status = send_error(conn, 400, "area: x,y,w,h, fractions of the picture", NULL);
+            return -1;
+        }
+        if (x + w > 1) w = 1 - x;
+        if (y + h > 1) h = 1 - y;
+        q->has_area = 1;
+        q->area = (det_box_t){ x, y, w, h };
+    }
     return 0;
 }
 
@@ -212,6 +230,18 @@ static int h_events(struct mg_connection *conn)
         if (ev[i].plate[0]) cJSON_AddStringToObject(e, "plate", ev[i].plate);
         if (ev[i].plate[0] && ev[i].plate_unconfirmed) cJSON_AddTrueToObject(e, "unconfirmed");
         add_image(e, ev[i].img, ev[i].img_pics);
+        if (ev[i].n_boxes) {
+            cJSON_AddNumberToObject(e, "box_count", ev[i].n_boxes);
+            cJSON *bs = cJSON_AddArrayToObject(e, "boxes");
+            for (int k = 0; k < ev[i].n_boxes && k < AI_EV_BOXES; ++k) {
+                det_box_t b;
+                det_box_dq(ev[i].box[k], &b);
+                cJSON *one = cJSON_CreateArray();
+                const float v[4] = { b.x, b.y, b.w, b.h };
+                for (int j = 0; j < 4; ++j) cJSON_AddItemToArray(one, cJSON_CreateNumber(round(v[j] * 1000) / 1000));
+                cJSON_AddItemToArray(bs, one);
+            }
+        }
         cJSON_AddItemToArray(a, e);
     }
     free(ev);
@@ -252,6 +282,8 @@ static int h_stats(struct mg_connection *conn)
         cJSON_AddItemToObject(o, "counts", kinds_obj(st->by_bucket[i]));
         cJSON_AddItemToArray(bs, o);
     }
+    cJSON *hod = cJSON_AddArrayToObject(d, "hours");
+    for (int i = 0; i < 24; ++i) cJSON_AddItemToArray(hod, kinds_obj(st->by_hod[i]));
     cJSON *cs = cJSON_AddArrayToObject(d, "cameras");
     for (int c = 1; c <= AI_CAMS; ++c) {
         unsigned sum = 0;
@@ -263,6 +295,46 @@ static int h_stats(struct mg_connection *conn)
         cJSON_AddItemToArray(cs, o);
     }
     free(st);
+    return send_json(conn, 200, d);
+}
+
+/* The activity grid of a camera over a range (activity.h): kind motion,
+ * people, vehicles or all (their sum). */
+static int h_heatmap(struct mg_connection *conn)
+{
+    long cam;
+    time_t from, to;
+    if (qint(conn, "camera", 0, 1, AI_CAMS, &cam) < 0 || cam < 1) return send_error(conn, 400, "camera: 1..36", NULL);
+    if (qtime(conn, "from", &from) < 0 || qtime(conn, "to", &to) < 0 || to <= from)
+        return send_error(conn, 400, "from, to: Unix times, from before to", NULL);
+    if (to - from > 400 * 86400) return send_error(conn, 400, "from, to: at most 400 days", NULL);
+    char k[16] = "all";
+    qvar(conn, "kind", k, sizeof k);
+    int kind = !strcmp(k, "motion") ? DET_GRID_MOTION : !strcmp(k, "people") ? DET_GRID_PEOPLE
+             : !strcmp(k, "vehicles") ? DET_GRID_VEHICLES : !strcmp(k, "all") ? -1 : -2;
+    if (kind == -2) return send_error(conn, 400, "kind: motion, people, vehicles or all", NULL);
+    uint32_t (*g)[ACT_CELLS] = malloc(sizeof(uint32_t) * ACT_KINDS * ACT_CELLS);
+    if (!g) return send_error(conn, 500, "out of memory", NULL);
+    int kept = activity_sum((int)cam, from, to, g) == 0;
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "camera", cam);
+    cJSON_AddNumberToObject(d, "from", (double)from);
+    cJSON_AddNumberToObject(d, "to", (double)to);
+    cJSON_AddStringToObject(d, "kind", k);
+    cJSON_AddNumberToObject(d, "w", ACT_W);
+    cJSON_AddNumberToObject(d, "h", ACT_H);
+    cJSON_AddBoolToObject(d, "kept", kept);
+    double mx = 0;
+    cJSON *cells = cJSON_AddArrayToObject(d, "cells");
+    for (int i = 0; i < ACT_CELLS; ++i) {
+        double v = 0;
+        for (int j = 0; j < ACT_KINDS; ++j)
+            if (kind < 0 || kind == j) v += g[j][i];
+        if (v > mx) mx = v;
+        cJSON_AddItemToArray(cells, cJSON_CreateNumber(v));
+    }
+    cJSON_AddNumberToObject(d, "max", mx);
+    free(g);
     return send_json(conn, 200, d);
 }
 
@@ -499,6 +571,16 @@ static int h_recorder(struct mg_connection *conn)
         cJSON_AddStringToObject(e, "kind", kb < HAL_DET_KINDS ? names[kb] : "");
         cJSON_AddItemToArray(cl, e);
     }
+    /* the kinds there is code for and that are not offered now: why */
+    if (st->kinds) {
+        cJSON *un = cJSON_AddObjectToObject(o, "unavailable");
+        char face[96];
+        if (!(st->kinds & HAL_DET_FACE)) {
+            mgmt_models_face_why(st->why_face, face, sizeof face);
+            cJSON_AddStringToObject(un, "face", face);
+        }
+        if (!(st->kinds & HAL_DET_PLATE)) cJSON_AddStringToObject(un, "plate", st->why_plate);
+    }
     cJSON_AddNumberToObject(o, "look_us", st->look_us);
     if (st->kinds & HAL_DET_FACE) cJSON_AddNumberToObject(o, "face_us", st->face_us);
     if (st->kinds & HAL_DET_PLATE) cJSON_AddNumberToObject(o, "plate_us", st->plate_us);
@@ -577,6 +659,7 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
     }
     if (!strcmp(uri, "/api/v1/ai/events")) return get ? h_events(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/stats")) return get ? h_stats(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/heatmap")) return get ? h_heatmap(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/recorder")) return get ? h_recorder(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/plates")) return get ? h_plates(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/images")) return get ? h_images(conn) : method_not_allowed(conn, "GET, HEAD");

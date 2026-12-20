@@ -53,6 +53,13 @@ rec_place_t rec_place_check(const char *dir, int allow_rootfs, const rec_place_o
 int rec_place_mount(const char *dir, const rec_place_ops_t *ops, char *fs, size_t fs_cap, char *src,
                     size_t src_cap);
 
+/* Where a store beside the recordings named `name` goes for recording
+ * directory `rec_path` (the images share, the activity grids): its
+ * parent's `name` when the parent is on the same disk, else inside it (a
+ * share's mount point). 0 with `out` when that is a place rec_place_check
+ * allows now, else -1. */
+int rec_place_beside(const char *rec_path, int allow_rootfs, const char *name, char *out, size_t cap);
+
 /* Short state for the status and the events: "waiting for disk", ... */
 const char *rec_place_name(rec_place_t p);
 

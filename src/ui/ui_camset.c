@@ -2,7 +2,8 @@
 /* ui_camset.c — a camera's own settings, from Channels (docs/ui.md,
  * Camera settings): the settings screen with Image, Encoding and OSD, each
  * built from what the camera offers (ui_camset_t: its ranges, its
- * choices; nothing it lacks shown).
+ * choices; nothing it lacks shown), and Detection (ui_detect.c: what the
+ * camera detects, where, how sensitive).
  *
  * The camera is read when the screen opens (a worker: the page shows it
  * is reading), and again with Read again. Save writes the sub-page shown
@@ -558,10 +559,14 @@ static void close_page(void *st)
     free(p);
 }
 
+/* Detection: the camera's own (ui_detect.c), read and written apart. */
+static void *det_open(ui_set_t *s, lv_obj_t *pane) { return ui_det_open(s, pane, g.ch); }
+
 static const ui_set_item_t k_items[] = {
     { "Image", &ui_icon_nav_image, image_open, dirty, save, cancel, close_page },
     { "Encoding", &ui_icon_nav_encoding, enc_open, dirty, save, cancel, close_page },
     { "OSD", &ui_icon_nav_osd, osd_open, dirty, save, cancel, close_page },
+    { "Detection", &ui_icon_nav_cam_events, det_open, ui_det_dirty, ui_det_save, ui_det_cancel, ui_det_close },
 };
 
 void ui_camset_open(int ch, int first)

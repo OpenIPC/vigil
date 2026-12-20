@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 
 #include "schema.h"
+#include "activity.h"
 #include "ai_events.h"
 #include "ai_img.h"
 #include "plate.h"
@@ -316,11 +317,16 @@ static void sources(ai_sources_t *src)
     src->snap_dirs = src->snap_dirs ? &g_snap_dirs : NULL;
 }
 
-static int search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+static int search_area(uint64_t cams, unsigned types, long long from, long long to, const ui_ai_area_t *area,
+                       ui_ai_event_t *out, int max)
 {
     ai_sources_t src;
     sources(&src);
-    ai_query_t q = { (time_t)from, (time_t)to, cams, types, 0 };
+    ai_query_t q = { (time_t)from, (time_t)to, cams, types, 0, 0, { 0 } };
+    if (area) {
+        q.has_area = 1;
+        q.area = (det_box_t){ area->x, area->y, area->w, area->h };
+    }
     ai_event_t *ev = max > 0 ? malloc((size_t)max * sizeof *ev) : NULL;
     int n = ai_events_search(&src, &q, ev, ev ? max : 0);
     for (int i = 0; ev && i < n && i < max; ++i) {
@@ -336,9 +342,40 @@ static int search(uint64_t cams, unsigned types, long long from, long long to, u
         schema_clean_text(ev[i].plate, o->plate, sizeof o->plate);
         o->img = ev[i].img;
         o->img_pics = ev[i].img_pics;
+        o->n_boxes = ev[i].n_boxes;
+        memcpy(o->box, ev[i].box, sizeof o->box);
     }
     free(ev);
     return n;
+}
+
+static int search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+{
+    return search_area(cams, types, from, to, NULL, out, max);
+}
+
+_Static_assert(UI_AI_EV_BOXES == AI_EV_BOXES && UI_AI_HEAT_W == ACT_W && UI_AI_HEAT_H == ACT_H &&
+                   UI_AI_HEAT_MOTION == DET_GRID_MOTION && UI_AI_HEAT_PEOPLE == DET_GRID_PEOPLE &&
+                   UI_AI_HEAT_VEHICLES == DET_GRID_VEHICLES && UI_AI_HEAT_ALL == ACT_KINDS,
+               "the screen's boxes and grid are the core's");
+
+static int heatmap(int ch, long long from, long long to, int kind, unsigned *cells)
+{
+    uint32_t (*g)[ACT_CELLS] = malloc(sizeof(uint32_t) * ACT_KINDS * ACT_CELLS);
+    if (!g || kind < 0 || kind > UI_AI_HEAT_ALL) {
+        free(g);
+        return -1;
+    }
+    if (to - from > 400LL * 86400) from = to - 400LL * 86400;     /* as the API: the days are read here */
+    int kept = activity_sum(ch + 1, (time_t)from, (time_t)to, g) == 0;
+    for (int i = 0; i < ACT_CELLS; ++i) {
+        unsigned v = 0;
+        for (int k = 0; k < ACT_KINDS; ++k)
+            if (kind == UI_AI_HEAT_ALL || kind == k) v += g[k][i];
+        cells[i] = v;
+    }
+    free(g);
+    return kept;
 }
 
 static int plates(uint64_t cams, const char *match, long long from, long long to, ui_ai_plate_t *out, int max)
@@ -387,6 +424,7 @@ static int stats(uint64_t cams, long long from, long long to, int bucket_s, ui_a
     for (int i = 0; i <= st->n_buckets; ++i) out->start[i] = st->start[i];
     memcpy(out->by_bucket, st->by_bucket, sizeof out->by_bucket);
     memcpy(out->by_cam, st->by_cam, sizeof out->by_cam);
+    memcpy(out->by_hod, st->by_hod, sizeof out->by_hod);
     memcpy(out->total, st->total, sizeof out->total);
     out->events = st->events;
     free(st);
@@ -430,7 +468,7 @@ static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
-    .search = search, .stats = stats, .plates = plates, .image = image,
+    .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .image = image,
     .play = play,
 };
 

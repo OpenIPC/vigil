@@ -11,10 +11,12 @@
 
 #include "cam_events.h"
 #include "channel.h"
+#include "det_box.h"
 #include "detgate.h"
 #include "hal_detect.h"
 #include "log.h"
 #include "plate.h"
+#include "rec_fmt.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
 
@@ -410,6 +412,8 @@ static void report_plates(int ch, const hal_det_result_t *r)
         for (int k = 0; k < 2 && o->label[k] >= 'a' && o->label[k] <= 'z'; ++k) p.country[k] = (char)(o->label[k] - 32);
         snprintf(p.object, sizeof p.object, "vehicle");
         plate_report(&p);
+        det_box_t b;
+        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0) det_box_report(ch, REC_EV_PLATE, &b, 0);
     }
 }
 
@@ -434,6 +438,10 @@ static void report(int ch, const hal_det_result_t *r)
         /* a face's score is the face network's, its own threshold */
         if (r->obj[i].kind == HAL_DET_FACE && r->obj[i].score < face_min) continue;
         found |= ev_of[k];
+        const hal_det_obj_t *o = &r->obj[i];
+        det_box_t b;
+        if (det_box_corners(&b, o->x, o->y, o->x + o->w, o->y + o->h, 1, 1) == 0)
+            det_box_report(ch, rec_event_of_bit(__builtin_ctz(ev_of[k])), &b, 0);
         if (r->obj[i].score > best[k]) {
             best[k] = r->obj[i].score;
             label[k] = r->obj[i].label;
@@ -767,6 +775,7 @@ static void *worker(void *arg)
         detgate_t *g = gate_of(pick, lost);
         int want = detgate_want(g, now, &measure);
         if (want == DETGATE_SKIP) detgate_skipped(g);
+        int map = g_caps.motion_map;   /* caps_main replaces g_caps under g_lock */
         pthread_mutex_unlock(&g_lock);
         if (want == DETGATE_SKIP) {
             c->credit -= 1;
@@ -775,6 +784,11 @@ static void *worker(void *arg)
         int motion = want == DETGATE_IF_MOVING ? HAL_DET_MOTION_GATE
                      : measure                 ? HAL_DET_MOTION_MEASURE
                                                : HAL_DET_MOTION_OFF;
+        /* the measure the gate did not ask for, where it is an engine's and
+         * gives a map: the heatmap's motion of a camera looked at for its
+         * alarms; the gate is not told of it */
+        int asked = motion != HAL_DET_MOTION_OFF;
+        if (!asked && map) motion = HAL_DET_MOTION_MEASURE;
         hal_det_result_t r;
         int rc = hal_det_look(pick, pick_kinds, pick_score, motion, &r);
         if (rc == 1) {
@@ -786,7 +800,7 @@ static void *worker(void *arg)
         c->credit -= 1;
         long long t = now_ms();
         pthread_mutex_lock(&g_lock);
-        if (motion != HAL_DET_MOTION_OFF && rc == 0) detgate_measured(g, r.motion, t);
+        if (asked && rc == 0) detgate_measured(g, r.motion, t);
         if (rc == 0 && r.skipped) detgate_skipped(g);
         else if (rc == 0) {
             float box[DETGATE_BOXES][4];
@@ -800,6 +814,8 @@ static void *worker(void *arg)
             detgate_looked(g, (const float (*)[4])box, nb, t);
         }
         pthread_mutex_unlock(&g_lock);
+        if (motion != HAL_DET_MOTION_OFF && rc == 0 && r.map_rows > 0)
+            det_motion_map(pick, r.motion_map, r.map_rows, r.map_cols, time(NULL));
         if (rc < 0 || r.skipped) continue;
         pthread_mutex_lock(&g_lock);
         c->looks_ms[c->looks_i] = t;
@@ -929,6 +945,10 @@ void recdet_status(recdet_status_t *out)
     out->face_us = caps.kinds & HAL_DET_FACE ? caps.look_us[4] : 0;
     out->plate_us = caps.kinds & HAL_DET_PLATE ? caps.look_us[3] : 0;
     out->budget_us = caps.budget_us;
+    if (caps.kinds) {
+        snprintf(out->why_face, sizeof out->why_face, "%s", caps.kinds & HAL_DET_FACE ? "" : caps.why_face);
+        snprintf(out->why_plate, sizeof out->why_plate, "%s", caps.kinds & HAL_DET_PLATE ? "" : caps.why_plate);
+    }
     long long now = now_ms();
     double planned = 0, planned_min = 0;
     /* before g_lock: the platform's lock is held through a look */

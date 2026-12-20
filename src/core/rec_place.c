@@ -235,3 +235,25 @@ int rec_place_mount(const char *dir, const rec_place_ops_t *ops, char *fs, size_
     snprintf(src, src_cap, "%s", m.src);
     return 0;
 }
+
+int rec_place_beside(const char *rec_path, int allow_rootfs, const char *name, char *out, size_t cap)
+{
+    if (!rec_path || rec_path[0] != '/') return -1;
+    struct stat rs, ps;
+    if (stat(rec_path, &rs) < 0 || !S_ISDIR(rs.st_mode)) return -1;
+    char parent[256], cand[300];
+    snprintf(parent, sizeof parent, "%s", rec_path);
+    size_t n = strlen(parent);
+    while (n > 1 && parent[n - 1] == '/') parent[--n] = 0;
+    char *slash = strrchr(parent, '/');
+    if (slash && slash != parent) *slash = 0;
+    else parent[1] = 0;
+    if (strcmp(parent, "/") && stat(parent, &ps) == 0 && ps.st_dev == rs.st_dev)
+        snprintf(cand, sizeof cand, "%s/%s", parent, name);
+    else
+        snprintf(cand, sizeof cand, "%.250s/%s", rec_path, name);
+    char why[160];
+    if (rec_place_check(cand, allow_rootfs, NULL, why, sizeof why) != REC_PLACE_OK) return -1;
+    snprintf(out, cap, "%s", cand);
+    return 0;
+}

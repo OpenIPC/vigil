@@ -583,6 +583,9 @@
   VG.aliases.push((parts) => (parts[0] === 'alarm' ? '#/settings/alarm/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'live') : null));
   // ... AI (ai.js) ...
   VG.aliases.push((parts) => (parts[0] === 'ai' ? '#/settings/ai/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'events') : null));
+  // ... whose Detection moved into the camera form and Statistics became Activity ...
+  VG.aliases.push((parts) => (parts[0] === 'settings' && parts[1] === 'ai' && parts[2] === 'detection' ? '#/camset/1/detection'
+    : parts[0] === 'settings' && parts[1] === 'ai' && parts[2] === 'stats' ? '#/settings/ai/activity' : null));
   // ... and Backup (backup.js).
   VG.aliases.push((parts) => (parts[0] === 'backup' ? '#/settings/backup/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'search') : null));
   function route() {

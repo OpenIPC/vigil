@@ -219,14 +219,9 @@ static int lpr_room(void)
     return __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) >= DET_MIN_KB + LPR_RESERVE_KB;
 }
 
-/* Plates can be offered: detection can, the plate model is whole, its
- * memory was set aside, and it did not fail to load. */
-static int lpr_usable(void)
-{
-    return det_usable() && lpr_room() && lpr_possible() && !__atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
-}
-
-/* lpr_usable for a look: the set as hal_det_caps last found it (recdet asks
+/* Plates can be offered (hal_det_caps): detection can, the plate model is
+ * whole, its memory was set aside, and it did not fail to load. For a
+ * look: the set as hal_det_caps last found it (recdet asks
  * that on a thread of its own every few seconds), with no file looked at,
  * so a share that stopped answering does not stop every camera's looks. */
 static int lpr_usable_now(void)
@@ -379,6 +374,8 @@ typedef struct {
 } dm_req_t;
 #define DM_IOC_RUN    _IOWR('D', 1, dm_req_t)
 #define DM_IOC_FORGET _IOW('D', 2, uint32_t)
+
+_Static_assert(MBLOCK_ROWS <= HAL_DET_MAP_ROWS && MBLOCK_COLS <= 32, "a DEI map fits hal_det_result_t's");
 
 static int g_dm_fd = -1;            /* /dev/dei_motion, -1 not open */
 static long long g_dm_open_ms;      /* its open last tried (ms): again a minute on, the module loaded since */
@@ -586,16 +583,31 @@ void hal_det_caps(hal_det_caps_t *out)
     if (nvt_face_usable()) {
         out->kinds |= HAL_DET_FACE;
         out->look_us[4] = nvt_face_stage_us();
+    } else {
+        /* the model there (it did not load) or not: the screen says which */
+        snprintf(out->why_face, sizeof out->why_face, "The face model did not load (see the log)");
     }
-    if (lpr_usable()) {
+    /* plates: their room, a whole set, not refused; each kept, for why not */
+    int room = lpr_room(), found = room ? lpr_possible() : 0,
+        failed = __atomic_load_n(&g_m.lpr_failed, __ATOMIC_RELAXED);
+    if (room && found && !failed) {
         out->kinds |= HAL_DET_PLATE;
         unsigned pu = __atomic_load_n(&g_m.plate_us, __ATOMIC_RELAXED);
         out->look_us[3] = pu ? pu : PLATE_US_DEFAULT;
+    } else {
+        char set[64];
+        models_plates(set, sizeof set);
+        /* too little room: whether a set is there does not matter, and is
+         * not looked for (lpr_possible walks the directories) */
+        models_plate_why(set, room ? found : 1, room, __atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED),
+                         DET_MIN_KB + LPR_RESERVE_KB, failed, out->why_plate, sizeof out->why_plate);
     }
     out->budget_us = 1000000;
     out->max_channels = det_paths() < DET_CH ? det_paths() : DET_CH;
     out->in_w = IN_W;
     out->in_h = IN_H;
+    /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
+    out->motion_map = access("/dev/dei_motion", F_OK) == 0;
 }
 
 static void det_teardown(int ch)
@@ -1555,7 +1567,7 @@ static int dm_bufs(dch_t *d, unsigned stride)
 /* The DEI's verdict on channel ch's scaled picture `s`: 1 moved, 0 still,
  * -1 none here (or it failed: the CPU measures the channel for a minute).
  * Under g_look_lock. */
-static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal_det_result_t *out)
 {
     long long now = now_us() / 1000;
     if (g_dm_fd < 0 && (!g_dm_open_ms || now - g_dm_open_ms >= 60000)) {
@@ -1595,8 +1607,17 @@ static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
     d->dm_fresh = 1;
     d->dm_retry_ms = 0;
     if (!d->mb && (d->mb = malloc(sizeof *d->mb)) != NULL) mblock_init(d->mb, NULL);
-    int n = d->mb ? mblock_picture(d->mb, q.map, q.rows, q.cols) : q.blocks;
+    int rows = q.rows > MBLOCK_ROWS ? MBLOCK_ROWS : q.rows, cols = q.cols > MBLOCK_COLS ? MBLOCK_COLS : q.cols;
+    int n = d->mb ? mblock_picture_out(d->mb, q.map, q.rows, q.cols, out->motion_map) : q.blocks;
     *blocks = n;
+    /* the moved blocks, for the heatmap; a slot's first picture's map is
+     * against nothing */
+    if (d->mb && !q.first && rows > 0 && cols > 0 && rows <= HAL_DET_MAP_ROWS) {
+        out->map_rows = rows;
+        out->map_cols = cols;
+    } else {
+        memset(out->motion_map, 0, sizeof out->motion_map);
+    }
     /* one moved block is motion, but for the habitual ones (mblock.h). On
      * an NT98332's cameras (40-picture runs of 11 of them) still scenes,
      * the night's noise and exposure drift moved none; a person-sized
@@ -1629,11 +1650,11 @@ static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
 }
 
 /* Channel ch's scaled picture `s`: 1 moved, 0 still, -1 not measured. */
-static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks)
+static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal_det_result_t *out)
 {
     long long t0 = now_us();
     *blocks = 0;
-    int m = dm_motion(ch, d, s, blocks);
+    int m = dm_motion(ch, d, s, blocks, out);
     const char *name = "dei";
     if (m < 0) {
         m = mg_motion(d, s);
@@ -1680,7 +1701,7 @@ int hal_det_look(int ch, unsigned kinds, int min_score, int motion, hal_det_resu
     int skipped = 0, scaled = g_m.loaded && scale(&pic, &s) == 0;
     long long te = 0;
     out->motion = -1;
-    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks);
+    if (scaled && motion != HAL_DET_MOTION_OFF) out->motion = det_motion(ch, d, &s, &out->motion_blocks, out);
     if (scaled && motion == HAL_DET_MOTION_GATE && out->motion == 0) {
         /* still: nothing run, nothing spent */
         skipped = 1;

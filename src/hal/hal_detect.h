@@ -68,6 +68,17 @@ typedef struct {
     unsigned budget_us;             /* engine time there is a second (its engines' 1 s) */
     int      max_channels;          /* channels it can look at, at most (decoders kept for it) */
     unsigned in_w, in_h;            /* the size it looks at (the network's input) */
+    /* The motion measure gives a map of blocks (hal_det_result_t's
+     * motion_map) and costs an engine's time, not the CPU's (Novatek's
+     * DEI): measured on every look, the gate's or not, for the activity
+     * grid's motion (det_box.h). */
+    int      motion_map;
+    /* Why a kind the platform has the code for is not in `kinds` now ("":
+     * it is, or no engine at all): faces' (no face model, or it did not
+     * load) and plates' (no whole plate set, too little memory set aside,
+     * its networks refused). Shown where the kind cannot be switched on. */
+    char     why_face[96];
+    char     why_plate[160];
 } hal_det_caps_t;
 
 /* Fills *out (all zero on a platform without detection). Cheap, any thread. */
@@ -84,6 +95,7 @@ int  hal_det_send(int ch, const vg_au_t *au);
 void hal_det_reset(int ch);         /* after a reconnect: drop what it holds */
 void hal_det_close(int ch);
 
+#define HAL_DET_MAP_ROWS 34
 #define HAL_DET_OBJS  32
 #define HAL_DET_LABEL 12
 
@@ -118,6 +130,12 @@ typedef struct {
      * or it failed), 0 still, 1 moved; and how many of the measure's
      * blocks moved */
     int           motion, motion_blocks;
+    /* The measure's moved blocks where it is a map of them (Novatek's DEI),
+     * the scene's habitual ones left out: map_rows x map_cols, bit c of
+     * motion_map[r] block (r, c); map_rows 0: none (no map, the CPU's
+     * measure, not measured). The activity grid's motion (det_box.h). */
+    int           map_rows, map_cols;
+    uint32_t      motion_map[HAL_DET_MAP_ROWS];
     int           skipped;          /* HAL_DET_MOTION_GATE and still: no look run, nothing known
                                      * about what is there (n 0) */
 } hal_det_result_t;

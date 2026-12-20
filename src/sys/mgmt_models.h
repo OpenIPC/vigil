@@ -47,6 +47,7 @@ typedef struct {
     char               check_error[200];
     int                n_offers;
     models_set_t       offers[MODELS_OFFERS];
+    char               face_tag[32];                /* the newest release with the face model (MODELS_FACE); "" none */
     /* the download */
     mm_state_t         state;
     char               id[80];                      /* the offer's "<tag>/<name>" */
@@ -75,6 +76,11 @@ void mgmt_models_cancel(void);
 int  mgmt_models_delete(const char *name, const char *dir_shown, char *err, size_t cap);
 /* A copy (large: the caller's memory). */
 void mgmt_models_status(mgmt_models_status_t *st);
+/* Why faces are not looked for (models_face_why): the platform's `hal_why`
+ * where the face model is in a models directory, else what the last
+ * catalogue check found (none published, or the release that has it).
+ * Looks in the models directories: not on the UI's thread. */
+void mgmt_models_face_why(const char *hal_why, char *out, size_t cap);
 /* vigild stops: a download is cancelled (its .part kept, to continue). */
 void mgmt_models_shutdown(void);
 

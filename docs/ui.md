@@ -56,9 +56,8 @@ live view                  tiles over the whole screen, clock in a corner
       +-> PLAYBACK         the recordings: video (1 or 2x2), the calendar and
       |                    the cameras at its right, one bar of controls,
       |                    four tracks
-      +-> AI               settings screen: Detection (per camera, drawn on its
-      |                    picture, written to the camera), Event search,
-      |                    Statistics
+      +-> AI               settings screen: Event search (by camera, kind,
+      |                    time, area), Licence plates, Heatmap, Activity
       +-> ALARM            settings screen: Live alarms, Camera events,
       |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -66,7 +65,7 @@ live view                  tiles over the whole screen, clock in a corner
       |    |               and every channel (bandwidth; Op: edit, delete / +; Diag;
       |    |               Camera; Clear, Delete, Title, Reorder)
       |    +-> Camera      settings screen: the camera's own Image, Encoding,
-      |    |               OSD (read from it, written to it)
+      |    |               OSD, Detection (read from it, written to it)
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
@@ -1470,53 +1469,19 @@ sent, ...`), to hold against what the screen shows on a board.
 
 ## AI
 
-The recorder detects nothing itself: an SSR621Q has no NPU and two
-Cortex-A7s, and the cameras detect motion, people, faces, vehicles, a line
-crossed and a field entered on their own chips. The main menu's **AI**
-(the playback permission) is where they are set up and where what they
-reported is found again (`ui_ai.c`, the model's `ui_ai_t`, filled by
-`ui_ai_bridge.c` from `detect.h` and `ai_events.h`; the API's side is
-[api.md](api.md#detection)).
-
-**Detection.** A camera at the top; it is read from the camera
-(`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
-ONVIF's Analytics service for the others, as `cameras[].events` says)
-with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
-the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
-made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
-a switch where the camera can turn it on and off here, its sensitivity
-(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
-camera" where it has none, or "On (set in the camera)" where it cannot be
-switched from here (ONVIF: a line crossed is on while a line is drawn).
-On the picture, in three modes (only those the camera has):
-
-- **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
-  cells tinted. A drag from a cell not watched watches the cells it
-  passes; from a watched one, unwatches them. All, None, Invert.
-- **Lines**: New line, then a drag from A to B. A drag on an end moves
-  it, on the line moves it whole; a click picks one, for **Direction**
-  (both ways, A to B: crossing from its left to its right walking from A
-  to B, B to A; the arrows show the side that counts) and Delete.
-- **Fields**: New field, then a click per corner; a click on the first
-  corner (or Finish) closes it. Corners and whole fields are dragged;
-  a click inside picks one for Delete.
-
-Nothing is sent while drawing. **Save** asks first ("Write these
-detection settings to CAM1? The camera's own settings change"), writes
-them to the camera, reads it back and says how it went: written and read
-back, or the camera answered but reads back otherwise (what differs, also
-under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
-returns to what the camera has; another camera, or Read again, with
-changes asks to discard them. Changing a camera's detection needs the
-cameras permission; without it the page says so.
-
-![AI, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
-![AI, Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
-![AI, Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
+The main menu's **AI** (the playback permission) is where what the
+cameras and the recorder detected is found again and looked back on:
+Event search, Licence plates, Heatmap and Activity (`ui_ai.c`, the
+model's `ui_ai_t`, filled by `ui_ai_bridge.c` from `ai_events.h` and
+`activity.h`; the API's side is [api.md](api.md#detection)). What a
+camera detects, and where, is set in its own settings (Channels > the
+camera > **Detection**, [below](#channels)); the recorder's own detection
+in Events > Recorder events.
 
 **Event search.** Cameras and kinds as chips (All, or any of them; Other
 is video loss, tamper, alarm input and the rest), a time (the last hour,
-today, yesterday, the last 24 hours, 7 or 30 days), Search: the events,
+today, yesterday, the last 24 hours, 7 or 30 days, or the Heatmap's chosen
+days), an **Area** with one camera chosen, Search: the events,
 newest first, five a page, each with its picture, when, the camera, the
 kind, how long, and whether it was recorded. The picture is what the
 camera sent with the detection (`cameras[].ai_push`: the person, the face,
@@ -1530,6 +1495,17 @@ store's event log, with the alarm log for what the store has not (no disk
 then): `ai_events.h`.
 
 ![AI, Event search](../tests/ui/ai_search.png)
+
+**Area.** With one camera chosen, **Draw on the picture** opens its
+picture; a drag draws a box, OK keeps it ("Area set", **Clear** forgets
+it): only the events with a detection's box overlapping it are listed
+(the boxes' log, [recording.md](recording.md#detection-boxes-and-activity-grids)).
+An event with no box (a plain motion alarm, one of the alarm log) is left
+out. Another camera chosen forgets the area: it was drawn on that
+camera's picture.
+
+![Event search: the area drawn on CAM1's picture](../tests/ui/ai_area_draw.png)
+![Event search: the person in that area alone](../tests/ui/ai_search_area.png)
 
 A click on a picture the camera sent opens it larger: the whole frame
 with the target's box drawn on it, the target beside it, and what the
@@ -1564,27 +1540,46 @@ larger, as above.
 ![AI, Licence plates: a123 finds the Cyrillic and the Latin plate](../tests/ui/ai_plates_match.png)
 ![AI, Licence plates: the car and its plate, larger, the plate's box drawn](../tests/ui/ai_view_plate.png)
 
-**Statistics.** Today or the last 24 hours by hour, the last 7 or 30 days
+**Heatmap.** Where in a camera's picture things happened, as a thermal
+camera shows heat: a camera, a **Period** (today, yesterday, the last 7
+days, or Custom: the first and the last day on a calendar) and a **Kind**
+(Motion, People, Vehicles, All), its activity grid
+([recording.md](recording.md#activity-grids): 32 x 18 cells, each the
+seconds something of that kind was there) over its picture in grey: the
+whole picture coloured from deep blue (nothing, or the least) through
+cyan, green and yellow to orange (the most), the grid blurred and
+upsampled smoothly so it reads as gradients, not blocks, by the square
+root of each part's share of the busiest so light activity still shows
+as a cooler colour. Made once when the camera, the period, the kind or
+the picture changes (`heat_render`), not on each frame; the web draws it
+the same way. The legend is the same ramp, Least to Most with the
+busiest part's seconds. A click on a part with something in it opens
+Event search for that camera, the period, the kind's events (people:
+persons and faces; vehicles: vehicles and plates) and the 3 x 3 cells
+around it as the area, searched at once. The heatmap is kept with the
+recordings: without a recording disk nothing is gathered, and the page
+shows the picture in grey and says it needs one.
+
+![AI, Heatmap: CAM1's day, a doorway and the path from it](../tests/ui/ai_heatmap.png)
+![AI, Heatmap without a recording disk](../tests/ui/ai_heatmap_nodisk.png)
+
+**Activity.** Today or the last 24 hours by hour, the last 7 or 30 days
 by day, every camera or one: totals (events, people, vehicles, motion),
 stacked bars per hour or day (motion, people, vehicles, lines and fields,
-other) and a row per camera.
+other), a row per camera, and the **line crossings by the hour of the
+day** they happened in, over the whole range (24 bars; where there were
+none, it says so).
 
-![AI, Statistics](../tests/ui/ai_stats.png)
+![AI, Activity](../tests/ui/ai_activity.png)
 
-**No detector on the recorder.** A light motion detector on the decoded
-pictures (luma differences, a few times a second) was considered for
-cameras that report nothing, and left out: a picture is decoded only for a
-camera on the screen (the live view's tiles; playback borrows the
-decoders), so it would stop whenever the layout changed; taking the
-decoder's output buffers competes with the zero channel and snapshots for
-the same port; and in emulation there is nothing to measure its cost on.
-
-`test_ui` runs the page with the real bridge and detection core over a
-fake camera (`det_set_ops_for_tests`): the picture decoded (the camera's
-4:4:0 JPEG refused, the decoder's used), cells dragged, a line and a field
-drawn and saved, what the camera got checked, a camera that keeps its own,
-one without detection; the search, the plates (matched with the real
-`plate_match`) and the counts are faked.
+`test_ui` runs the pages with the real bridge and detection core over a
+fake camera (`det_set_ops_for_tests`): Detection, from the camera's
+settings, the picture decoded (the camera's 4:4:0 JPEG refused, the
+decoder's used), cells dragged, a line and a field drawn and saved, what
+the camera got checked, a camera that keeps its own, one without
+detection; the search, its area drawn and the events in it, the plates
+(matched with the real `plate_match`), the heatmap painted and a hot spot
+clicked through to the search, and the counts are faked.
 
 ## Events
 
@@ -2303,7 +2298,7 @@ that only turns its picture; WDR and its level), **Encoding** (the main
 and the sub-stream: codec, resolution, frame rate, bitrate mode, bitrate,
 GOP in the camera's unit, profile for the codec chosen, quality) and
 **OSD** (the name the camera draws, whether it and the date and time are
-drawn, in which corner). Each is built from what the camera offers, in
+drawn, in which corner) and **Detection** (below). Each is built from what the camera offers, in
 its own ranges and choices; what it lacks is not shown, and a sub-page it
 offers nothing of says so. The camera is read when the screen opens and
 with **Read again** (the line beside the camera says from which protocol,
@@ -2317,6 +2312,45 @@ refused, or what reads back otherwise, and the line under the camera
 keeps saying it. An encoding change makes the channel connect again, so
 the recording and the tiles take the new stream at once. Saving needs
 the cameras permission. A local input has none.
+
+**Detection** (`ui_detect.c`) is the camera's own, as Image and OSD are:
+the camera is the screen's (no camera to pick); Events > Camera events'
+**Area** links (on Motion, Line crossing and Intrusion) open it for the
+camera chosen there. It is read from the camera
+(`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
+ONVIF's Analytics service for the others, as `cameras[].events` says)
+with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
+the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
+made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
+a switch where the camera can turn it on and off here, its sensitivity
+(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
+camera" where it has none, or "On (set in the camera)" where it cannot be
+switched from here (ONVIF: a line crossed is on while a line is drawn).
+On the picture, in three modes (only those the camera has):
+
+- **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
+  cells tinted. A drag from a cell not watched watches the cells it
+  passes; from a watched one, unwatches them. All, None, Invert.
+- **Lines**: New line, then a drag from A to B. A drag on an end moves
+  it, on the line moves it whole; a click picks one, for **Direction**
+  (both ways, A to B: crossing from its left to its right walking from A
+  to B, B to A; the arrows show the side that counts) and Delete.
+- **Fields**: New field, then a click per corner; a click on the first
+  corner (or Finish) closes it. Corners and whole fields are dragged;
+  a click inside picks one for Delete.
+
+Nothing is sent while drawing. **Save** asks first ("Write these
+detection settings to CAM1? The camera's own settings change"), writes
+them to the camera, reads it back and says how it went: written and read
+back, or the camera answered but reads back otherwise (what differs, also
+under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
+returns to what the camera has; Read again with changes asks to discard
+them. Changing a camera's detection needs the
+cameras permission; without it the page says so.
+
+![Camera settings, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
+![Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
 
 ![Camera settings: Image, from an ONVIF camera](../tests/ui/camset_image.png)
 ![Encoding: H.264 or H.265, the profiles of the codec chosen](../tests/ui/camset_encoding.png)

@@ -153,6 +153,10 @@ void rec_store_event_at(int cam, int type, int active, uint64_t us);
  * (plate.h's plates come here; tests). */
 struct plate;
 void rec_store_plate_at(int cam, const struct plate *pl, uint64_t us);
+/* A detection's box (det_box.h, kept by its thinning) of camera `cam`
+ * (0-based), type `type` (REC_EV_*), seen at `t`, into the boxes' logs of
+ * the camera's targets. */
+void rec_store_box_at(int cam, int type, float x, float y, float w, float h, time_t t);
 /* rec_store_pre for an AU that came at `wall_us` (tests). */
 int  rec_store_pre_at(int cam, int stream, const vg_au_t *au, uint64_t wall_us);
 

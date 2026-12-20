@@ -9,7 +9,7 @@
  *
  *   <path>/vigil-rec.id   pool id, owner, host, chunk size, chunks wanted
  *   <path>/pool/c<6 digits>.mp4
- *   <path>/index/chunks.a, chunks.b, journal, events.log, plates.log
+ *   <path>/index/chunks.a, chunks.b, journal, events.log, plates.log, boxes.log
  */
 #ifndef REC_POOL_H
 #define REC_POOL_H
@@ -241,6 +241,12 @@ typedef struct rec_pool {
     uint64_t        pl_gen;
     rec_plate_t    *pl_pend;
     uint32_t        n_pl_pend, cap_pl_pend;
+    /* the boxes' log (under mu): where in the picture the events' detections were */
+    int             boxes_fd;
+    uint32_t        bx_cap, bx_head;
+    uint64_t        bx_gen;
+    rec_box_t      *bx_pend;
+    uint32_t        n_bx_pend, cap_bx_pend;
     /* writing */
     rec_wstream_t   ws[REC_CAMS][REC_STREAMS];
     uint8_t        *jbuf;               /* journal records to append at the next flush */
@@ -327,6 +333,9 @@ void rec_pool_event(rec_pool_t *p, int cam, int type, int active, uint64_t now_u
  * its text, country, kind and conf (pl's; the rest set here) in the
  * plates' log. */
 void rec_pool_plate(rec_pool_t *p, int cam, const rec_plate_t *pl, uint64_t us);
+/* A detection's box (b's time, type and place; cam and seq set here) of
+ * camera `cam` (0-based), into the boxes' log. */
+void rec_pool_box(rec_pool_t *p, int cam, const rec_box_t *b);
 
 /* Free the chunks of `cam` (1-based; 0 every camera) and `stream` (0
  * main, 1 sub, -1 both) wholly inside [from, to); returns how many. */

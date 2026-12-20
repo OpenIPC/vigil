@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ai_events.h — the cameras' detections found again (docs/ui.md, AI:
- * Event search and Statistics; docs/api.md, GET /api/v1/ai/stats).
+ * Event search, Heatmap and Activity; docs/api.md, GET /api/v1/ai/stats).
  *
  * Where they come from:
  *   the store's event log   every camera event as it began, with its
@@ -19,6 +19,14 @@
  *                           the frame and the target, a plate's by its
  *                           text), from 2 s before it to its end (at
  *                           least 10 s; a plate PLATE_SAME_S)
+ *   the boxes' log          where its detections were in the picture
+ *                           (rec_read.h's rec_q_boxes): the boxes of its
+ *                           camera and type from its start to its end
+ *                           (2 s on), for the area filter; read for an
+ *                           area or one camera's events only, at most
+ *                           AI_BOXES_MAX boxes (the oldest of the range
+ *                           first: a busier range's later events go
+ *                           without theirs)
  * Only the cameras' own kinds (motion .. other: REC_EV_MOTION ..
  * REC_EV_OTHER, and the licence plates read, REC_EV_PLATE), not the
  * recorder's (disk). A plate's text is the store's plates' log's.
@@ -31,6 +39,7 @@
 #include <time.h>
 
 #include "ai_img.h"
+#include "det_box.h"
 #include "logbook.h"
 #include "rec_fmt.h"
 #include "rec_pool.h"
@@ -40,6 +49,9 @@
 #define AI_SNAP_WINDOW  30              /* s after an event's start its picture may be */
 #define AI_BUCKETS_MAX  96
 #define AI_CAMS         36              /* = REC_CAMS */
+#define AI_EV_BOXES     4               /* an event's boxes given, at most */
+#define AI_BOX_TAIL_S   600             /* an event's boxes looked for this long after the range */
+#define AI_BOXES_MAX    200000          /* boxes read for one question, at most */
 
 typedef struct {
     time_t   time;                      /* began, wall clock */
@@ -53,6 +65,11 @@ typedef struct {
     int      plate_unconfirmed;         /* the plate is the camera's unconfirmed guess */
     uint64_t img;                       /* its pictures in the images share (ai_img.h); 0 none */
     int      img_pics;                  /* AI_PIC_* there */
+    /* Where its detections were (the boxes' log, det_box.h): how many
+     * boxes, the first AI_EV_BOXES of them (0..255 of the picture: x, y,
+     * w, h). 0: none (a plain motion alarm, an event of the alarm log). */
+    int      n_boxes;
+    uint8_t  box[AI_EV_BOXES][4];
 } ai_event_t;
 
 typedef struct {
@@ -60,6 +77,10 @@ typedef struct {
     uint64_t cams;                      /* bit cam-1; 0 every camera */
     unsigned types;                     /* bit REC_EV_*; 0 every camera kind */
     int      oldest_first;
+    /* An area of the picture (fractions): only the events with a box
+     * that overlaps it. has_area 0: any event. */
+    int       has_area;
+    det_box_t area;
 } ai_query_t;
 
 /* Where to look (any may be NULL: not there). */
@@ -80,6 +101,11 @@ void ai_sources_img(ai_sources_t *src, char *img, size_t cap);
 /* The events `q` asks for, newest first (or oldest), the first `max` of
  * them into `out` (may be NULL to count). How many there are, or -1. */
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max);
+
+/* Each of the store's events `ev` (time, cam, type, dur_ms set) given
+ * its boxes of the sorted `bx` (rec_q_boxes'). Those with none
+ * overlapping `area` (when not NULL) are dropped: how many are left. */
+int ai_events_boxes(ai_event_t *ev, int n, const rec_box_t *bx, int nb, const det_box_t *area);
 
 /* Each of `ev` (time, cam, type, dur_ms and plate set) given the
  * pictures its camera sent with it from the images share `root` (img,
@@ -113,6 +139,7 @@ typedef struct {
     time_t   start[AI_BUCKETS_MAX + 1]; /* each bucket's start, and the end */
     unsigned by_bucket[AI_BUCKETS_MAX][REC_EV_TYPES];
     unsigned by_cam[AI_CAMS + 1][REC_EV_TYPES];     /* [cam][type], cam 1-based */
+    unsigned by_hod[24][REC_EV_TYPES];  /* by the local hour of the day it began in */
     unsigned total[REC_EV_TYPES];
     unsigned events;
 } ai_stats_t;

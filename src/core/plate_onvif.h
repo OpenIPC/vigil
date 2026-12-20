@@ -32,6 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "det_box.h"
 #include "plate.h"
 
 #define PLATE_DOC_MAX  (128u << 10)     /* a metadata document's most */
@@ -40,6 +41,24 @@
 /* The plates of a metadata document (out[i].ch and src left to the
  * caller; time_us 0: now). How many, at most `max`. */
 int plate_onvif_parse(const char *xml, size_t len, plate_t *out, int max);
+
+/* The scene's objects with a box (det_box.h), any kind: each tt:Object's
+ * tt:Appearance/tt:Shape/tt:BoundingBox (left, top, right, bottom), in
+ * ONVIF's frame (-1..1 each way, y up; Analytics Service Specification,
+ * the normalised frame) after the document's tt:Transformation (a
+ * tt:Translate and a tt:Scale: frame = coordinate * scale + translate;
+ * none: the coordinates are the frame's), as fractions of the picture
+ * from its top left; its kind from tt:Class (tt:Type, or a
+ * tt:ClassCandidate's: Human, Face, Vehicle and the vehicle types,
+ * LicensePlate, Animal) as a REC_EV_* type, an object with no class a
+ * motion's (what moved, unclassified: OpenIPC majestic's motion boxes),
+ * one of another class left out. Documents without "BoundingBox" are not
+ * parsed. How many, at most `max`. */
+typedef struct {
+    int       type;                     /* REC_EV_* */
+    det_box_t box;
+} onvif_obj_t;
+int onvif_objects_parse(const char *xml, size_t len, onvif_obj_t *out, int max);
 
 /* RTP packets of the metadata track into documents. */
 typedef struct {

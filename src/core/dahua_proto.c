@@ -470,6 +470,29 @@ static int one_event(const cJSON *e, dh_event_t *out)
                 : !strcasecmp(a, "Pulse") ? CAM_EV_PULSE : -1;
     out->index = cJSON_IsNumber(index) ? index->valueint : -1;
     out->type = dh_event_type(out->code);
+    const cJSON *data = cJSON_GetObjectItem(e, "Data");
+    const cJSON *obj = cJSON_GetObjectItem(data, "Object");
+    if (!cJSON_IsObject(obj)) {
+        const cJSON *objs = cJSON_GetObjectItem(data, "Objects");
+        obj = cJSON_IsArray(objs) ? cJSON_GetArrayItem(objs, 0) : NULL;
+    }
+    const cJSON *bb = cJSON_GetObjectItem(obj, "BoundingBox");
+    if (cJSON_IsArray(bb) && cJSON_GetArraySize(bb) == 4) {
+        double v[4];
+        int ok = 1;
+        for (int i = 0; i < 4; ++i) {
+            const cJSON *n = cJSON_GetArrayItem(bb, i);
+            ok &= cJSON_IsNumber(n);
+            v[i] = ok ? n->valuedouble : 0;
+        }
+        out->has_box = ok && det_box_corners(&out->box, v[0], v[1], v[2], v[3], 8192, 8192) == 0;
+        const cJSON *ot = cJSON_GetObjectItem(obj, "ObjectType");
+        const char *t = cJSON_IsString(ot) ? ot->valuestring : "";
+        out->box_as = !strcasecmp(t, "Human") || !strcasecmp(t, "HumanFace")         ? DET_BOX_PEOPLE
+                      : !strcasecmp(t, "Vehicle") || !strcasecmp(t, "MotorVehicle") ||
+                                !strcasecmp(t, "NonMotor") || !strcasecmp(t, "Plate") ? DET_BOX_VEHICLE
+                                                                                       : 0;
+    }
     return 0;
 }
 

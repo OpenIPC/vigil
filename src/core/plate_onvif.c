@@ -8,6 +8,7 @@
 
 #include "disc_proto.h"
 #include "plate_onvif.h"
+#include "rec_fmt.h"
 
 /* &#NNN; and &#xHHH; into UTF-8, in place (the scanner leaves them). */
 static void numeric_refs(char *s)
@@ -109,6 +110,72 @@ int plate_onvif_parse(const char *xml, size_t len, plate_t *out, int max)
         plate_t p;
         if (plate_info(xml + c0, c1 - c0, NULL, &p) == 0 && !seen(out, n, &p)) out[n++] = p;
         from = after;
+    }
+    return n;
+}
+
+/* ---- objects' boxes --------------------------------------------------------------------- */
+
+static int num_attr(const char *x, size_t len, const char *el, const char *attr, double *v)
+{
+    char b[32];
+    if (disc_xml_attr(x, len, el, attr, b, sizeof b, NULL) < 0 || !b[0]) return -1;
+    char *end;
+    *v = strtod(b, &end);
+    return end == b ? -1 : 0;
+}
+
+static int class_type(const char *x, size_t len)
+{
+    size_t c0, c1;
+    if (disc_xml_elem(x, len, "Class", 0, NULL, &c0, &c1, NULL) < 0) return REC_EV_MOTION;
+    char t[48];
+    if (disc_xml_text(x + c0, c1 - c0, "Type", t, sizeof t, NULL) < 0 || !t[0]) return REC_EV_MOTION;
+    static const struct {
+        const char *name;
+        int         type;
+    } k[] = {
+        { "Human", REC_EV_HUMAN },     { "Person", REC_EV_HUMAN },    { "Face", REC_EV_FACE },
+        { "Vehicle", REC_EV_VEHICLE }, { "Vehical", REC_EV_VEHICLE }, { "Car", REC_EV_VEHICLE },
+        { "Bus", REC_EV_VEHICLE },     { "Truck", REC_EV_VEHICLE },   { "Bike", REC_EV_VEHICLE },
+        { "Motorcycle", REC_EV_VEHICLE }, { "Bicycle", REC_EV_VEHICLE }, { "LicensePlate", REC_EV_PLATE },
+        { "Animal", REC_EV_ANIMAL },   { "Dog", REC_EV_ANIMAL },      { "Cat", REC_EV_ANIMAL },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (!strcasecmp(t, k[i].name)) return k[i].type;
+    return 0;
+}
+
+int onvif_objects_parse(const char *xml, size_t len, onvif_obj_t *out, int max)
+{
+    if (!xml || !len || max <= 0 || !memmem(xml, len, "BoundingBox", 11)) return 0;
+    double tx = 0, ty = 0, sx = 1, sy = 1;
+    size_t t0, t1;
+    if (disc_xml_elem(xml, len, "Transformation", 0, NULL, &t0, &t1, NULL) == 0) {
+        const char *x = xml + t0;
+        size_t l = t1 - t0;
+        if (num_attr(x, l, "Translate", "x", &tx) < 0) tx = 0;
+        if (num_attr(x, l, "Translate", "y", &ty) < 0) ty = 0;
+        if (num_attr(x, l, "Scale", "x", &sx) < 0) sx = 1;
+        if (num_attr(x, l, "Scale", "y", &sy) < 0) sy = 1;
+    }
+    int n = 0;
+    size_t from = 0, c0, c1, after;
+    while (n < max && disc_xml_elem(xml, len, "Object", from, NULL, &c0, &c1, &after) == 0) {
+        from = after;
+        const char *x = xml + c0;
+        size_t l = c1 - c0;
+        double le, to, ri, bo;
+        if (num_attr(x, l, "BoundingBox", "left", &le) < 0 || num_attr(x, l, "BoundingBox", "top", &to) < 0 ||
+            num_attr(x, l, "BoundingBox", "right", &ri) < 0 || num_attr(x, l, "BoundingBox", "bottom", &bo) < 0)
+            continue;
+        int type = class_type(x, l);
+        if (!type) continue;
+        /* into the frame, then from (-1..1, y up) to fractions from the top left */
+        double fx0 = (le * sx + tx + 1) / 2, fx1 = (ri * sx + tx + 1) / 2;
+        double fy0 = (1 - (to * sy + ty)) / 2, fy1 = (1 - (bo * sy + ty)) / 2;
+        if (det_box_corners(&out[n].box, fx0, fy0, fx1, fy1, 1, 1) < 0) continue;
+        out[n++].type = type;
     }
     return n;
 }

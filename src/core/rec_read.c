@@ -761,6 +761,114 @@ int rec_q_plate_of(rec_pool_t *p, const rec_event_t *e, rec_plate_t *out)
     return rc;
 }
 
+/* ---- boxes ---------------------------------------------------------------------------- */
+
+typedef struct {
+    rec_pool_t *p;
+    rec_box_t  *pend;
+    uint32_t    npend;
+    uint32_t    cap;    /* p->bx_cap when the search began: the pool going offline zeroes it */
+} bxsrc_t;
+
+static int bx_get(bxsrc_t *s, uint32_t seq, rec_box_t *e)
+{
+    for (uint32_t i = s->npend; i-- > 0;)
+        if (s->pend[i].seq == seq) {
+            *e = s->pend[i];
+            return 0;
+        }
+    uint8_t b[REC_BXREC];
+    off_t off = REC_BXLOG_HDR + (off_t)(seq % s->cap) * REC_BXREC;
+    if (s->p->boxes_fd < 0 || pread_all(s->p->boxes_fd, b, sizeof b, off) < 0 ||
+        rec_box_decode(e, s->p->pool_id, b) < 0 || e->seq != seq)
+        return -1;
+    return 0;
+}
+
+static int boxes_one(rec_pool_t *p, int cam, uint32_t from, uint32_t to, int limit, rec_box_t **out)
+{
+    *out = NULL;
+    bxsrc_t s = { .p = p };
+    pthread_mutex_lock(&p->mu);
+    if (!p->mounted || !p->bx_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return 0;
+    }
+    uint32_t head = p->bx_head, lo = head > p->bx_cap ? head - p->bx_cap : 0;
+    s.cap = p->bx_cap;
+    s.npend = p->n_bx_pend;
+    s.pend = s.npend ? malloc(s.npend * sizeof *s.pend) : NULL;
+    if (s.pend) memcpy(s.pend, p->bx_pend, s.npend * sizeof *s.pend);
+    else s.npend = 0;
+    pthread_mutex_unlock(&p->mu);
+    /* In time order (the clock set back now and then: those boxes are
+     * found where the search lands, or not). */
+    uint32_t a = lo, b = head;
+    while (a < b) {
+        uint32_t m = a + (b - a) / 2;
+        rec_box_t e;
+        if (bx_get(&s, m, &e) < 0 || e.time < from) a = m + 1; else b = m;
+    }
+    int n = 0, cap = 0;
+    for (uint32_t seq = a; seq < head && n < limit; ++seq) {
+        rec_box_t e;
+        if (bx_get(&s, seq, &e) < 0) continue;
+        if (e.time >= to) break;
+        if ((cam && e.cam != cam) || e.time < from) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 256;
+            rec_box_t *r = realloc(*out, (size_t)cap * sizeof *r);
+            if (!r) break;
+            *out = r;
+        }
+        (*out)[n++] = e;
+    }
+    free(s.pend);
+    return n;
+}
+
+static int cmp_bx(const void *a, const void *b)
+{
+    const rec_box_t *x = a, *y = b;
+    if (x->time != y->time) return x->time < y->time ? -1 : 1;
+    if (x->cam != y->cam) return x->cam < y->cam ? -1 : 1;
+    if (x->type != y->type) return x->type < y->type ? -1 : 1;
+    return memcmp(&x->x, &y->x, 4);
+}
+
+static int q_boxes(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us, int limit, rec_box_t **out)
+{
+    *out = NULL;
+    uint32_t from = (uint32_t)(from_us / 1000000), to = (uint32_t)((to_us + 999999) / 1000000);
+    if (limit <= 0 || limit > 1000000) limit = 1000000;
+    if (!p->members) return boxes_one(p, cam, from, to, limit, out);
+    rec_pool_t *ms[MEMBERS_MAX];
+    int nm = rec_pool_members(p, ms, MEMBERS_MAX), n = 0;
+    /* `limit` holds for the whole search, not for each member */
+    for (int k = 0; k < nm && n < limit; ++k) {
+        rec_box_t *e = NULL;
+        int ne = boxes_one(ms[k], cam, from, to, limit - n, &e);
+        if (ne > 0) {
+            rec_box_t *r = realloc(*out, (size_t)(n + ne) * sizeof *r);
+            if (r) {
+                memcpy(r + n, e, (size_t)ne * sizeof *e);
+                *out = r;
+                n += ne;
+            }
+        }
+        free(e);
+    }
+    if (n < 2) return n;
+    qsort(*out, (size_t)n, sizeof **out, cmp_bx);
+    int k = 0;
+    for (int i = 1; i < n; ++i) {
+        rec_box_t *a = &(*out)[k], *b = &(*out)[i];
+        if (cmp_bx(a, b)) (*out)[++k] = *b;
+    }
+    n = k + 1;
+    return n < limit ? n : limit;
+}
+
 /* ---- plans ------------------------------------------------------------------------------ */
 
 void rec_plan_free(rec_plan_t *pl)
@@ -1241,6 +1349,22 @@ int rec_q_plates(rec_pool_t *p, int cam, uint64_t from, uint64_t to, const char 
         if (c < 0) continue;
         (*out)[k] = (*out)[i];
         (*out)[k++].pl.cam = (uint8_t)c;
+    }
+    return n < 0 ? n : k;
+}
+
+int rec_q_boxes(rec_pool_t *p, int cam, uint64_t from, uint64_t to, int limit, rec_box_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    int n = q_boxes(p, st_, from, to, limit, out), k = 0;
+    rec_ids_map_t m;
+    rec_ids_get(&m);
+    for (int i = 0; i < n; ++i) {
+        int c = rec_ids_m_chan1(&m, (*out)[i].cam);
+        if (c < 0) continue;
+        (*out)[k] = (*out)[i];
+        (*out)[k++].cam = (uint8_t)c;
     }
     return n < 0 ? n : k;
 }

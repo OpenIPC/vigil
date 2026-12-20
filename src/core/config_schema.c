@@ -571,9 +571,10 @@ static const schema_field_t camera_fields[] = {
               "protocol it is connected with: NETIP alarms for a netip camera, the events of a dahua "
               "camera's own connection (Dahua's eventManager), a hikvision camera's ISAPI alert stream, "
               "else ONVIF events "
-              "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
-              "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
-              "format not confirmed yet); off: silences the camera. Change it for an RTSP camera "
+              "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and OpenIPC "
+              "majestic's own feed (http://host/api/v1/plates and /api/v1/analytics): its licence "
+              "plates, and its detectors' people, vehicles and motion with where they were; off: "
+              "silences the camera. Change it for an RTSP camera "
               "whose events come over ONVIF (onvif), an OpenIPC camera's own feed (majestic), or to "
               "silence a camera (off)." },
     { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
@@ -613,7 +614,7 @@ static const schema_field_t camera_fields[] = {
     { .key = "metadata", ENUM(config_camera_t, metadata, metadata_modes), .def_str = "auto", .live = 1,
       .label = "Analytics metadata",
       .help = "The camera's ONVIF analytics metadata (its RTSP stream's metadata track), for the licence "
-              "plates it reads. auto: taken when the camera's stream offers it and its events are auto or "
+              "plates it reads and where in the picture its detections were. auto: taken when the camera's stream offers it and its events are auto or "
               "onvif; on: whenever offered; off: never. A change that turns it on or off reconnects the "
               "camera's main stream." },
     { .key = "ptz", ENUM(config_camera_t, ptz, ptz_modes), .def_str = "auto", .live = 1, .label = "PTZ",

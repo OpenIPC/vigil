@@ -536,6 +536,8 @@ int models_manifest_candidates(const models_release_t *r, int *idx, int max)
 
 static int has_asset(void *rel, const char *name) { return asset_of(rel, name) >= 0; }
 
+int models_release_asset(const models_release_t *r, const char *name) { return r && name ? asset_of(r, name) : -1; }
+
 int models_offer_from(const models_release_t *r, int asset, const char *json, size_t len, models_set_t *o)
 {
     if (asset < 0 || asset >= r->n) return -1;
@@ -657,4 +659,36 @@ const char *models_offer_state(const models_set_t *offer, const models_set_t *in
         return !same ? "differs" : known ? "same" : "installed";
     }
     return "no";
+}
+
+/* ---- why a kind is not looked for -------------------------------------------------- */
+
+/* Short: Recorder events shows them in a rule's row. */
+void models_face_why(int installed, const char *hal_why, int checked, const char *tag, char *out, size_t cap)
+{
+    if (!cap) return;
+    if (installed)
+        snprintf(out, cap, "%s", hal_why && *hal_why ? hal_why : "The face model is not in use");
+    else if (tag && *tag)
+        snprintf(out, cap, "No face model: copy " MODELS_FACE " from release %.20s", tag);
+    else if (checked)
+        snprintf(out, cap, "No face model: none published in nvtnpu-models yet");
+    else
+        snprintf(out, cap, "No face model (" MODELS_FACE ")");
+}
+
+void models_plate_why(const char *set, int found, int room, unsigned have_kb, unsigned need_kb, int failed, char *out,
+                      size_t cap)
+{
+    if (!cap) return;
+    if (!room)
+        snprintf(out, cap, "Too little video memory for plates: %u of %u MiB", have_kb >> 10, (need_kb + 1023) >> 10);
+    else if (!found && set && *set)
+        snprintf(out, cap, "Plate set %.47s is not installed: see Plate models", set);
+    else if (!found)
+        snprintf(out, cap, "No plate model set installed: see Plate models");
+    else if (failed)
+        snprintf(out, cap, "Plate set %.47s did not load (see the log)", set && *set ? set : "");
+    else
+        out[0] = 0;
 }
