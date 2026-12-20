@@ -277,6 +277,17 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
         return WHY("more than the encoder takes with the zero channel's stream");
     if (b->dec_px_s && r->ipfmt != HAL_FMT_NONE && ip_px(r->ip, px(r->ipfmt)) * CHMODE_FPS > b->dec_px_s)
         return WHY("more than the decoder takes");
+    /* a hybrid row: its IP tiles' decoder sessions, and the scaler with the
+     * analog inputs' live views beside them (every tile at the tick) */
+    if (r->analog && r->ip && b->hy_slots > 0 && r->ip > b->hy_slots)
+        return WHY("%d IP cameras need a decoder each, the decoder driver takes %d", r->ip, b->hy_slots);
+    if (r->analog && r->ip && b->hy_scl_px_s) {
+        uint64_t scl = (uint64_t)r->analog * px(r->afmt) * HAL_ANALOG_LIVE_HZ +
+                       (uint64_t)r->ip * HAL_SUB_W * HAL_SUB_H * HAL_TICK_HZ;
+        if (scl > b->hy_scl_px_s)
+            return WHY("the scaler would take %u Mpx/s with the analog inputs' live views, it keeps up with about %u",
+                       (unsigned)(scl / 1000000), (unsigned)(b->hy_scl_px_s / 1000000));
+    }
     unsigned mmz = 0, os = 0, mem = mem_mb ? mem_mb : b->mem_mb;
     if (mem && chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0)
         return WHY("needs %u MB of media memory%s, leaving Linux %u MB of %u", mmz,

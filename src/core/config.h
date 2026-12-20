@@ -101,6 +101,10 @@ typedef struct {
      * and what the local display shows. */
     char max_res[8];                /* nvr_res_key: "", "2mp", "4mp", "8mp", "12mp" */
     char display[8];                /* nvr_disp_key: "live", "menus", "none" */
+    /* ... and the playback it is laid out for: cameras played at once,
+     * each from its main stream or its sub-stream (nvr_row_play). */
+    int  play_n;
+    char play_from[8];              /* "main", "sub" */
 } config_mode_t;
 
 typedef struct {

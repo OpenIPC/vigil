@@ -245,6 +245,14 @@ int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, con
                         const char *cur_res, const char *cur_disp, char *err, size_t cap);
 int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
                         const char *max_res, const char *display, const char *who, char *err, size_t cap);
+/* The same with the playback laid out for (nvr_play_key's "4main",
+ * "16sub"; NULL: the saved one kept, cur_play its key). */
+int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res,
+                             const char *display, const char *play, const char *cur_res, const char *cur_disp,
+                             const char *cur_play, char *err, size_t cap);
+int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                             const char *max_res, const char *display, const char *play, const char *who, char *err,
+                             size_t cap);
 
 /* ---- the split set at start (vigil.yaml: mode.auto_split; mgmt_mode.c) --------------------
  *

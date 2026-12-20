@@ -53,6 +53,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "sp420.h"
 #include "mi_common_datatype.h"
 #include "mi_sys.h"
 #include "mi_vdec.h"
@@ -148,6 +149,7 @@ static hal_caps_t g_caps = {
     .margins = 1, .picture = 1,
     .zoom = 1,                      /* the zoom-in window (port_zoom) */
     .dec_still = 1,                 /* a spare MI_VDEC channel for one keyframe */
+    .video_grab = 1,                /* each tile's decoder output read (hal_display_grab) */
     /* HDMI sound: MI_AO device 3 (HDMI and line out) or 2 (hal_audio_open) */
     .audio_out = 1,
     /* the codec's microphone or line input (MI_AI, hal_audio_in_open):
@@ -1706,23 +1708,10 @@ static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
         f->eTileMode != E_MI_SYS_FRAME_TILE_MODE_NONE || f->eCompressMode != E_MI_SYS_COMPRESS_MODE_NONE ||
         !f->pVirAddr[0] || !f->pVirAddr[1] || w < 2 || h < 2)
         return -1;
-    unsigned char *y = malloc((size_t)w * h * 3 / 2);
-    if (!y) return -1;
-    unsigned char *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
     MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
     MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
-    for (unsigned r = 0; r < h; ++r)
-        memcpy(y + (size_t)r * w, (unsigned char *)f->pVirAddr[0] + (size_t)r * f->u32Stride[0], w);
-    for (unsigned r = 0; r < h / 2; ++r) {
-        const unsigned char *sp = (unsigned char *)f->pVirAddr[1] + (size_t)r * f->u32Stride[1];
-        unsigned char *du = u + (size_t)r * (w / 2), *dv = v + (size_t)r * (w / 2);
-        for (unsigned x = 0; x < w / 2; ++x) {
-            du[x] = sp[2 * x];
-            dv[x] = sp[2 * x + 1];
-        }
-    }
-    *pic = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
-    return 0;
+    sp420_t sp = { f->pVirAddr[0], f->pVirAddr[1], w, h, f->u32Stride[0], f->u32Stride[1], 0 };
+    return sp420_copy(&sp, NULL, pic);
 }
 
 /* ---- a picture decoded on the side (hal_dec_still) ----------------------------------
@@ -1849,8 +1838,12 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         }
         clock_gettime(CLOCK_MONOTONIC, &t);
         if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= timeout_ms) break;
+        /* let go of while it waits: the zero channel's pictures (and the
+         * Heatmap's measure, tile_motion.c, a channel a second) go on */
+        pthread_mutex_unlock(&g_grab_lock);
         struct timespec nap = { 0, 10 * 1000000 };
         nanosleep(&nap, NULL);
+        pthread_mutex_lock(&g_grab_lock);
     }
     if (have) {
         rc = nv12_pic(&bi, pic);

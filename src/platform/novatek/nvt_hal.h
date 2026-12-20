@@ -53,6 +53,11 @@ unsigned nvt_det_key_kb(unsigned w, unsigned h);
 /* The Mode's largest main stream decoded (0 x 0: none chosen), before
  * pools_init asks nvt_det_reserve_kb. */
 void     nvt_det_set_max(unsigned w, unsigned h);
+/* hal_dec_still (hal_decoder.h): a keyframe decoded on a decoder path and
+ * user blocks of its own (nvt_detect.c), given back before it returns. */
+#include "hal_display.h"
+int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
+              char *why, size_t cap);
 /* hal_shutdown, before HDAL goes: detection's thread, decoders and memory. */
 void nvt_det_shutdown(void);
 void nvt_stale_sweep(void);

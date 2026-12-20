@@ -113,6 +113,21 @@ intel: decoder 0: H.264 1920x1080 (vaapi)
 intel: decoder 0: first picture 1920x1080, decoded on the GPU
 ```
 
+## Pictures read back: the Console, snapshots, stills
+
+The Console's pictures and a tile's snapshot (`hal_display_grab`,
+`hal_display_still`, shared with rockchip in `src/platform/drm/mosaic.c`)
+read the mosaic on screen: the front surface, untiled by `vaGetImage`
+into an NV12 image while the compositor waits (no round composes into it
+or flips meanwhile), scaled into the Console's picture or cut at the
+tile's picture (`src/platform/pic/sp420.c`). A snapshot at the main
+stream's size and a Day summary tile's recording picture
+(`hal_dec_still`, `src/platform/x86/av_dec.c`) are one keyframe decoded
+on a decoder of its own on the GPU (flushed so it comes out at once,
+`av_hwframe_transfer_data` to NV12), never on the CPU: a stream the GPU
+cannot take is refused, as for the tiles. Compiled (Ubuntu 24.04's
+libavcodec and libva); **not run on a box**.
+
 ## Capture the output
 
 i915 has no writeback connector. Instead `SIGUSR1` reads the next composed

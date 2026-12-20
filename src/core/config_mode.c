@@ -23,7 +23,12 @@ int config_mode_row(const vigil_config_t *c, const hal_mode_budget_t *b, unsigne
     if (c->mode.ip >= 0) {
         chmode_row_t r = { c->mode.analog, chmode_fmt_parse(c->mode.analog_format), c->mode.ip,
                            chmode_fmt_parse(c->mode.ip_format) };
-        if (chmode_check(b, &r, mem_mb, CHANNEL_MAX, why, cap) == 0) {
+        /* a saved mode keeps running past the measured hybrid limits
+         * (they decide what is offered and applied, not what was) */
+        hal_mode_budget_t kept = *b;
+        kept.hy_slots = 0;
+        kept.hy_scl_px_s = 0;
+        if (chmode_check(&kept, &r, mem_mb, CHANNEL_MAX, why, cap) == 0) {
             *row = r;
             return 1;
         }
@@ -41,10 +46,15 @@ void config_mode_set(config_mode_t *m, const chmode_row_t *row)
     char res[sizeof m->max_res], disp[sizeof m->display];
     memcpy(res, m->max_res, sizeof res);
     memcpy(disp, m->display, sizeof disp);
+    int play_n = m->play_n;
+    char play_from[sizeof m->play_from];
+    memcpy(play_from, m->play_from, sizeof play_from);
     memset(m, 0, sizeof *m);
     m->auto_split = auto_split;
     memcpy(m->max_res, res, sizeof res);
     memcpy(m->display, disp, sizeof disp);
+    m->play_n = play_n;
+    memcpy(m->play_from, play_from, sizeof play_from);
     m->analog = row->analog;
     snprintf(m->analog_format, sizeof m->analog_format, "%s", row->analog ? chmode_fmt_key(row->afmt) : "");
     m->ip = row->ip;

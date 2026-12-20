@@ -105,6 +105,22 @@ rockchip: headless (writeback only) 1280x720@60, video plane 194, UI plane 57, w
 rockchip: decoder 0: H.265 1920x1080
 ```
 
+## Pictures read back: the Console, snapshots, stills
+
+The Console's pictures and a tile's snapshot (`hal_display_grab`,
+`hal_display_still`, shared with intel in `src/platform/drm/mosaic.c`)
+read the mosaic on screen: the front NV12 buffer, through the dumb
+buffer's own mapping here, while the compositor waits (no round composes
+into it or flips meanwhile), scaled into the Console's picture or cut at
+the tile's picture (`src/platform/pic/sp420.c`). A snapshot at the main
+stream's size and a Day summary tile's recording picture
+(`hal_dec_still`) are one keyframe decoded on an MPP context of its own,
+sent with the end of the stream, its 8-bit NV12 frame copied and the
+context destroyed before it returns (a 10-bit or FBC frame is refused,
+with why). The zero channel's encoded stream is still not written (VOP2
+writeback, RGA, MPP's encoder). Compiled (x86 against the pinned MPP and
+librga); **not run on a board**.
+
 ## Capture the output
 
 Send `SIGUSR1` to capture the next composed frame through the writeback

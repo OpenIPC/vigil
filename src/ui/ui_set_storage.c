@@ -1018,6 +1018,11 @@ static void *rmode_open(ui_set_t *s, lv_obj_t *pane)
                       "the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its "
                       "own for the camera added later.",
                 UI_C(TEXT2));
+    ui_set_note(pane, "Recording the sub-stream too lets Playback play many cameras at once, every picture, from "
+                      "their sub-streams (Operation > Mode, Playback at once); a double-click on a tile opens that "
+                      "camera's main stream at the same moment. It costs the sub-stream's share of the disk, "
+                      "typically a tenth to a fifth of the main stream's bitrate.",
+                UI_C(TEXT2));
     return m;
 }
 

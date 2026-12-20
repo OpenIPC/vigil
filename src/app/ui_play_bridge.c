@@ -595,6 +595,8 @@ static void status(ui_play_status_t *st)
     st->speed = ps.speed;
     st->keyframes = ps.keyframes;
     st->fell_back = ps.fell_back;
+    st->rate_keys = ps.rate_keys;
+    st->rate_pct = ps.rate_pct;
     st->at_end = ps.at_end;
     st->pos_ms = (long long)(ps.pos_us / 1000);
     st->gap_seq = ps.gap_seq;

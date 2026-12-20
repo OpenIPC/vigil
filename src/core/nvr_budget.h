@@ -18,11 +18,27 @@
  *                         a full-screen tile and a playback, and the
  *                         decoder device's buffer kept once (once) at
  *                         that size; where only the tiles on screen are
- *                         decoded (shown_only) the grid or the main
- *                         streams, the larger; a board whose decoder
+ *                         decoded (shown_only) the larger of the grid
+ *                         with one main stream beside it (a still, a
+ *                         thumbnail decoded on the side) and the main
+ *                         streams alone (full screen and a playback,
+ *                         the grid closed): the row says which; a
+ *                         board whose decoder
  *                         takes fewer channels than a split of them all
  *                         (max_decoders) does not fit
  *   the zero channel      zero_kb unless no display (it encodes the screen)
+ *   the rates, measured   the decoder engine (a picture's time:
+ *   where the board has   dec_pic_us + dec_mpx_us a megapixel, at
+ *   them                  HAL_CAM_FPS, the grid or a full-screen main
+ *                         stream where only shown tiles decode, else
+ *                         both, and the channels analysed) against
+ *                         dec_busy_pct; the decoder sessions (the grid's
+ *                         and the channels analysed) against dec_slots;
+ *                         where the display scales every tile at its
+ *                         tick (tile_hz) the pictures and scaler jobs a
+ *                         second against pipe_jobs_s and the scaler's
+ *                         input against scl_mpx_s; past one the row does
+ *                         not fit, past warn_pct (80 %) of one it says so
  *   left                  the analytics' (the detection pool)
  *
  * and of what is left each kind of analytics needs, besides the others':
@@ -112,7 +128,25 @@ typedef struct {
     unsigned   display_kb;              /* the planes and the zero channel's encoder */
     unsigned   grid_kb;                 /* the live grid's decoders */
     unsigned   main_kb;                 /* the main streams' (and the decoder's buffer kept once) */
-    int        shown_only;              /* the grid's and the main streams' not open together: the larger counts */
+    unsigned   side_kb;                 /* one of them (and that buffer): beside the grid where shown_only */
+    int        shown_only;              /* the grid's and all the main streams' not open together */
+    int        mains_peak;              /* shown_only: the main streams alone take more than the grid with one */
+    char       note[120];               /* fitting, mains_peak: "full screen and a playback take more than ..." */
+    /* The rates the row asks for where the board measured its limits
+     * (hal_mem_budget_t: 0 not counted): the decoder engine's busy share
+     * (%, the grid or a full-screen main stream and the channels
+     * analysed), the pictures and scaler jobs a second, the scaler's input
+     * megapixels a second, the decoder sessions; past a limit the row does
+     * not fit (why), past warn_pct of one rate_note says which. */
+    unsigned   busy_pct, jobs_s, scl_mpx, slots;
+    char       rate_note[160];
+    /* The playback counted (nvr_row_play): its decoders' memory, and when
+     * the engine keeps up with fewer pictures than every one of them, why
+     * and what it plays instead. */
+    int        play_n, play_sub;
+    unsigned   play_kb;
+    int        play_peak;               /* the playback's memory sets the figure */
+    char       play_note[200];
     unsigned   base_kb;
     unsigned   left_kb;                 /* the analytics' */
     nvr_kind_t kind[NVR_KINDS];
@@ -123,6 +157,25 @@ typedef struct {
 /* Row `channels` at class `res` and display `disp` on board `b` with
  * models `m` (NULL: the board's defaults). */
 void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, nvr_row_t *out);
+
+/* ... and a playback of `play_n` cameras at once (0: none counted beyond
+ * the main streams), each its main stream at `res` or its sub-stream
+ * (play_sub). While Playback is open the live grid's decoders are
+ * released where only the tiles on screen are decoded (its tiles are
+ * hidden): the larger of the live view and the playback then counts, else
+ * both. Its memory and the decoder sessions it needs fit the row or it
+ * does not fit (why); the engine's rate past what it keeps up with is said
+ * (play_note: it plays keyframes only, about so many pictures a second
+ * each at every picture, or the sub-stream). */
+void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int play_n,
+                  int play_sub, nvr_row_t *out);
+
+/* The Playback choice as a key ("4main", "16sub"; "" none) and back: 0,
+ * or -1 for a key that is not one. The counts offered (1, 4, 9, 16, ...
+ * up to `cap`, the player's tracks at most: PLAY_TRACKS). */
+void nvr_play_key(int n, int sub, char *out, size_t cap);
+int  nvr_play_parse(const char *key, int *n, int *sub);
+int  nvr_play_counts(int cap, int *out, int max);
 
 /* The table's channel counts, smallest first, those the board takes
  * (`cap`: its channels at most): 4, 9, 16, 32, 36, 64 up to it, and `cap`
@@ -160,6 +213,10 @@ nvr_res_t nvr_boot_res(int *disp, int *channels);
  * none chosen; `channels` its mode's) is not the one this start laid out:
  * it waits for the reboot. 0 too before nvr_boot_set (unknown). */
 int nvr_boot_pending(const char *max_res, const char *display, int channels);
+/* The playback this start laid out for (main.c), and whether the one
+ * saved differs (it waits for the reboot too). */
+void nvr_boot_play_set(int n, int sub);
+int  nvr_boot_play_pending(int n, int sub);
 /* Per kind (NVR_K_*), on board `b` under the trade in force: what it
  * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);

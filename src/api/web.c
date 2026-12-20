@@ -53,6 +53,7 @@
 #include "api_int.h"
 #include "auth.h"
 #include "config.h"
+#include "hal.h"
 #include "kvm.h"
 #include "log.h"
 #include "secret.h"
@@ -828,8 +829,13 @@ static void *viewer(void *arg)
      * page may play it from /live (camera 0) and pause the pictures. */
     zs_status_t zs;
     zero_stream_status(&zs);
-    web_ws_text(conn, "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d,\"stream\":%s}", sw,
-                sh, w->user, cfg.fps, zs.state == ZS_RUNNING ? "true" : "false");
+    /* "video": the pictures show the cameras under the UI (the platform
+     * reads its video layer back); false: the menus over black */
+    web_ws_text(conn,
+                "{\"type\":\"hello\",\"width\":%u,\"height\":%u,\"user\":\"%s\",\"fps\":%d,\"stream\":%s,"
+                "\"video\":%s}",
+                sw, sh, w->user, cfg.fps, zs.state == ZS_RUNNING ? "true" : "false",
+                hal_caps()->video_grab ? "true" : "false");
     long long stats_at = mono_ms(), cfg_at = stats_at;
     unsigned frames = 0;
     size_t bytes = 0;

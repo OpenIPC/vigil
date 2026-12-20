@@ -201,6 +201,19 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
 int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
                         const char *cur_res, const char *cur_disp, char *err, size_t cap)
 {
+    return mgmt_mode_check_nvr_play(mb, row, max_res, display, NULL, cur_res, cur_disp, "", err, cap);
+}
+
+int mgmt_mode_check_nvr_play(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res,
+                             const char *display, const char *play, const char *cur_res, const char *cur_disp,
+                             const char *cur_play, char *err, size_t cap)
+{
+    int play_n = 0, play_sub = 0;
+    const char *play_key = play ? play : cur_play ? cur_play : "";
+    if (nvr_play_parse(play_key, &play_n, &play_sub) < 0) {
+        snprintf(err, cap, "no playback %.12s (a count and main or sub: 4main, 16sub)", play_key);
+        return -1;
+    }
     /* a DVR row, or a board with nothing to trade, keeps no trade: one
      * saved before is dropped, not kept, and refuses none asked for here */
     if (row->analog || !mb) {
@@ -247,7 +260,7 @@ int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, con
         }
     }
     nvr_row_t r;
-    nvr_row(mb, NULL, chmode_row_channels(row), res, disp, &r);
+    nvr_row_play(mb, NULL, chmode_row_channels(row), res, disp, play_n, play_sub, &r);
     if (!r.fits) {
         snprintf(err, cap, "%s", r.why);
         return -1;
@@ -257,6 +270,13 @@ int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, con
 
 int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
                         const char *max_res, const char *display, const char *who, char *err, size_t cap)
+{
+    return mgmt_mode_apply_nvr_play(b, mb, row, max_res, display, NULL, who, err, cap);
+}
+
+int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                             const char *max_res, const char *display, const char *play, const char *who, char *err,
+                             size_t cap)
 {
     err[0] = 0;
     char why[160];
@@ -273,8 +293,11 @@ int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, 
         return MGMT_EFAIL;
     }
     chmode_plan_t plan;
+    char cur_play[12];
+    nvr_play_key(c->mode.play_n, !strcmp(c->mode.play_from, "sub"), cur_play, sizeof cur_play);
     if (chmode_check(b, row, total, CHANNEL_MAX, err, cap) < 0 ||
-        mgmt_mode_check_nvr(mb, row, max_res, display, c->mode.max_res, c->mode.display, err, cap) < 0 ||
+        mgmt_mode_check_nvr_play(mb, row, max_res, display, play, c->mode.max_res, c->mode.display, cur_play, err,
+                                 cap) < 0 ||
         config_mode_plan(c, &cur, row, &plan) < 0 || config_mode_apply(c, row, &plan) < 0) {
         if (!err[0]) snprintf(err, cap, "the cameras cannot be placed");
         free(c);
@@ -285,6 +308,12 @@ int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, 
                  (display && strcmp(display, c->mode.display[0] ? c->mode.display : "live"));
     if (max_res) snprintf(c->mode.max_res, sizeof c->mode.max_res, "%s", max_res);
     if (display) snprintf(c->mode.display, sizeof c->mode.display, "%s", display);
+    int pn = 0, psub = 0;
+    if (play && nvr_play_parse(play, &pn, &psub) == 0 && pn > 0) {
+        traded |= pn != c->mode.play_n || psub != !strcmp(c->mode.play_from, "sub");
+        c->mode.play_n = pn;
+        snprintf(c->mode.play_from, sizeof c->mode.play_from, "%s", psub ? "sub" : "main");
+    }
     if (row->analog || !mb) {
         c->mode.max_res[0] = 0;
         snprintf(c->mode.display, sizeof c->mode.display, "live");
