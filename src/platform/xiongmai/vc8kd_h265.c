@@ -259,7 +259,10 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
 
     /* the post-processor: the picture, cropped by the conformance window,
      * scaled down to the output */
-    if (in->out.y) {
+    if (in->out.y && in->pp384) {
+        vc8kd_pp384(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top - s->conf_bottom,
+                    s->conf_left, s->conf_top, in->out.w, in->out.h, in->out.y, in->out.c, in->out.stride);
+    } else if (in->out.y) {
         vc8kd_pp(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top - s->conf_bottom,
                  s->conf_left, s->conf_top, in->out.w, in->out.h);
         SET(r, VF_PP_OUT_LU_BASE_U_LSB, in->out.y);
@@ -299,6 +302,52 @@ void vc8kd_pp(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, u
     if (sy) {
         SET(r, VF_VER_SCALE_MODE_U, 2);
         SET(r, VF_HSCALE_INVRA_U, ((uint64_t)oh * 65536 + vh - 1) / vh);
+    }
+}
+
+/* The XM8536E's post-processor, as its stock DVR application's set-up
+ * writes it for an NV12 output (no planes, not tiled, CbCr; the field
+ * table and the set-up read from the NBD88X16S-KL-V3's Sofia, a run's
+ * registers seen in qemu-bench): unit 0 on in the mask; the crop and the
+ * visible size in pixel pairs (a whole size read past the picture, into
+ * whatever memory follows it); the filters' taps 5; for an axis that
+ * shrinks, mode 2 and in * 65536 / out rounded, again rounded up to even
+ * in the other field (its "ceil(out * 65536 / in)" form hung the
+ * horizontal pass on a board); an axis left alone has step 1. It does
+ * not scale up here either. */
+void vc8kd_pp384(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh,
+                 uint32_t y, uint32_t c, uint32_t stride)
+{
+    if (ow > vw) ow = vw;
+    if (oh > vh) oh = vh;
+    SET(r, VF_E_PP_UNITS, 1);
+    SET(r, VF_E_PP_OUT_LU_BASE_LSB, y);
+    SET(r, VF_E_PP_OUT_CH_BASE_LSB, c);
+    SET(r, VF_E_PP_OUT_Y_STRIDE, stride);
+    SET(r, VF_E_PP_OUT_C_STRIDE, stride);
+    SET(r, VF_E_PP_CROP_X, cx / 2);
+    SET(r, VF_E_PP_CROP_Y, cy / 2);
+    SET(r, VF_E_PP_IN_WIDTH, vw / 2);
+    SET(r, VF_E_PP_IN_HEIGHT, vh / 2);
+    SET(r, VF_E_PP_OUT_WIDTH, ow);
+    SET(r, VF_E_PP_OUT_HEIGHT, oh);
+    SET(r, VF_E_PP_HOR_TAPS, 5);
+    SET(r, VF_E_PP_VER_TAPS, 5);
+    if (ow < vw) {
+        uint32_t q = (uint32_t)(((uint64_t)vw * 65536 + ow / 2) / ow);
+        SET(r, VF_E_PP_HOR_SCALE_MODE, 2);
+        SET(r, VF_E_PP_HOR_RATIO, q);
+        SET(r, VF_E_PP_HOR_RATIO_EVEN, q + (q & 1));
+    } else {
+        SET(r, VF_E_PP_STEP_X, 1);
+    }
+    if (oh < vh) {
+        uint32_t q = (uint32_t)(((uint64_t)vh * 65536 + oh / 2) / oh);
+        SET(r, VF_E_PP_VER_SCALE_MODE, 2);
+        SET(r, VF_E_PP_VER_RATIO, q);
+        SET(r, VF_E_PP_VER_RATIO_EVEN, q + (q & 1));
+    } else {
+        SET(r, VF_E_PP_STEP_Y, 1);
     }
 }
 

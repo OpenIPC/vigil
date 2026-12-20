@@ -159,6 +159,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     vc8kd_h265_in_t in = {
         .pic = p, .slot = d->slot, .slot_poc = d->slot_poc, .cur = (unsigned)d->ctx.dpb.cur,
         .strm = strm->phys + pad, .strm_len = (uint32_t)len, .strm_buf = strm->size - pad,
+        .pp384 = vc8kd_pp_at384(),
     };
     vo_chn_buf_t b;
     vo_video_lock();

@@ -25,6 +25,7 @@ typedef struct {
     struct {
         uint32_t y, c, stride, w, h;    /* the post-processor's NV12 output; y 0: none */
     } out;
+    int pp384;                          /* the XM8536E core's post-processor (vc8kd_pp384) */
 } vc8kd_h265_in_t;
 
 /* The table buffer: tile sizes from 0, the scaling lists from here. */
@@ -42,6 +43,11 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
 /* The post-processor's fields into r: the visible (cropped) picture
  * vw x vh at cx, cy scaled down to ow x oh (no further than the picture). */
 void vc8kd_pp(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh);
+
+/* The same on the XM8536E's core, whose post-processor is at swreg384,
+ * and its output's addresses and strides. */
+void vc8kd_pp384(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh,
+                 uint32_t y, uint32_t c, uint32_t stride);
 
 uint32_t vc8kd_h265_slot_size(unsigned w, unsigned h, unsigned log2_ctb, vc8kd_slot_t *off);
 

@@ -132,6 +132,40 @@
 #define VF_PP_IN_HEIGHT_U               331,  0, 14
 #define VF_PP_OUT_WIDTH_U               332, 16, 16
 #define VF_PP_OUT_HEIGHT_U              332,  0, 16
+/* The post-processor of the XM8536E's core (0x90011010, build 0x1fa7),
+ * which is not where the SDK above has it: its first unit's registers
+ * start at swreg384, and a mask of the units in use is in swreg353. The
+ * positions are the field table compiled into the board's stock DVR
+ * application (NBD88X16S-KL-V3), the meanings what its post-processor
+ * set-up writes into each; the names are ours. */
+#define VF_E_PP_UNITS                   353,  0,  8     /* bit n: unit n on */
+#define VF_E_PP_PLANAR                  384,  0,  1
+#define VF_E_PP_CR_FIRST                384,  1,  1
+#define VF_E_PP_TILED                   384,  3,  1
+#define VF_E_PP_OUT_FORMAT              384, 13,  5
+#define VF_E_PP_OUT_LU_BASE_MSB         385,  0, 32
+#define VF_E_PP_OUT_LU_BASE_LSB         386,  0, 32
+#define VF_E_PP_OUT_CH_BASE_MSB         387,  0, 32
+#define VF_E_PP_OUT_CH_BASE_LSB         388,  0, 32
+#define VF_E_PP_OUT_Y_STRIDE            391, 16, 16
+#define VF_E_PP_OUT_C_STRIDE            391,  0, 16
+#define VF_E_PP_CROP_X                  392, 16, 13     /* in pixel pairs */
+#define VF_E_PP_CROP_Y                  392,  0, 13
+#define VF_E_PP_IN_WIDTH                393, 16, 16     /* in pixel pairs */
+#define VF_E_PP_IN_HEIGHT               393,  0, 16
+#define VF_E_PP_STEP_X                  394,  8,  8     /* 1 for an axis not scaled */
+#define VF_E_PP_STEP_Y                  394,  0,  8
+#define VF_E_PP_OUT_WIDTH               395, 16, 16
+#define VF_E_PP_OUT_HEIGHT              395,  0, 16
+#define VF_E_PP_HOR_SCALE_MODE          397, 29,  2     /* 2 down, 1 up */
+#define VF_E_PP_VER_SCALE_MODE          397, 27,  2
+#define VF_E_PP_HOR_TAPS                397, 24,  3
+#define VF_E_PP_HOR_RATIO_EVEN          397,  0, 24
+#define VF_E_PP_VER_TAPS                398, 24,  3
+#define VF_E_PP_VER_RATIO_EVEN          398,  0, 24
+#define VF_E_PP_HOR_RATIO               399,  0, 18     /* in * 65536 / out */
+#define VF_E_PP_VER_RATIO               400,  0, 18
+
 #define VF_CUR_POC_00                    46, 24,  8
 #define VF_CUR_POC_01                    46, 16,  8
 #define VF_CUR_POC_02                    46,  8,  8
