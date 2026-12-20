@@ -1778,7 +1778,11 @@ static uint8_t *ai_record(int ch, const ai_shot_t *sh, int target, size_t *len)
     cJSON_AddNumberToObject(o, "ImgType", target ? 2 : 1);
     cJSON_AddNumberToObject(o, "EnterOrLeave", m->enter >= 0 ? m->enter : 0);
     cJSON_AddStringToObject(o, "PictureType", "jpg");
-    cJSON_AddStringToObject(o, "Time", m->cam_time[0] ? m->cam_time : t1);
+    /* the recorder's clock, as its recordings and file lists are: an app
+     * plays the recording from this time, and a camera's own (its Time)
+     * may be off when its clock is not set from the recorder */
+    cJSON_AddStringToObject(o, "Time", t1);
+    if (m->cam_time[0]) cJSON_AddStringToObject(o, "CameraTime", m->cam_time);
     cJSON_AddStringToObject(o, "TCPTime", t2);
     const ai_box_t *bx = &m->box;
     if (m->kind == AI_KIND_PLATE) {

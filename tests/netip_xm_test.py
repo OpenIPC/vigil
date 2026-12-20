@@ -131,6 +131,7 @@ def main():
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
                                "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav, "--ai", "CarPlate", "--ai-ctl", str(aictl),
+                               "--clock-skew", "-2700",       # the camera's clock 45 min behind
                                "--detect-log", os.path.join(tmp, "detect.jsonl"),
                                "--camset-log", cs_log], stdout=logs[0],
                               stderr=subprocess.STDOUT),
@@ -494,6 +495,10 @@ def main():
         check(len(recs) == 2 and all(r[0][:2] == b"\xff\xd8" for r in recs) and all(j.get("CarPlate") == "XY777Z" and
               j.get("PlateCode") == "XY777Z" for j in js) and sorted(j.get("ImgType") for j in js) == [1, 2],
               "2064: the plate's two pictures, whole and target, with its text (%s)" % js)
+        pt = [time.mktime(time.strptime(j.get("Time", "1970-01-02 00:00:00"), "%Y-%m-%d %H:%M:%S")) for j in js]
+        check(js and all(abs(t - time.time()) < 120 for t in pt) and all(j.get("CameraTime") for j in js),
+              "2064: Time the recorder's clock, as its recordings, the camera's 45 min off in CameraTime (%s)"
+              % [(j.get("Time"), j.get("CameraTime")) for j in js])
 
         # the cameras' event pictures in the archive: listed (Type jpg), downloaded, as thumbnails (2038)
         nowp = time.time()

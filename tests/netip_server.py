@@ -159,6 +159,7 @@ import time
 
 HDR = struct.Struct("<BB2xII2xHI")
 SNAPSHOT = [b""]
+CLOCK_SKEW = 0                  # s the camera's clock is off (--clock-skew)
 CHUNK = 8192
 
 
@@ -472,7 +473,7 @@ def ai_pics():
 
 def ai_json(kind, opts, pic):
     """The JSON of one push: XM's old or new schema for a plate, or both."""
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    now = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + CLOCK_SKEW))
     o = {"EnterOrLeave": 0, "PictureType": "jpg", "Time": now, "TCPTime": time.strftime("%Y%m%d%H%M%S")}
     if kind == "plate":
         text = opts.get("text", "A123BC")
@@ -930,9 +931,12 @@ def main():
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
     ap.add_argument("--gop", type=int, default=0, help="frames between I-frames, at least")
+    ap.add_argument("--clock-skew", type=int, default=0, help="seconds the camera's clock is off (its AI pushes' Time)")
     ap.add_argument("--mid-gop", action="store_true", help="start each stream halfway into the file")
     ap.add_argument("--iframe-req", default="answer", choices=["answer", "ignore", "refuse"])
     args = ap.parse_args()
+    global CLOCK_SKEW
+    CLOCK_SKEW = args.clock_skew
     SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
     CAMSET[0] = CamSet(args)
