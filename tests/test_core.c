@@ -71,6 +71,9 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "recdet.h"
+#include "loiter.h"
+#include "day_sum.h"
+#include "face_emb.h"
 #include "secret.h"
 #include "sha1.h"
 #include "tar.h"
@@ -2749,6 +2752,10 @@ static void test_config_file(void)
     snprintf(c.cameras[1].rec_detect, sizeof c.cameras[1].rec_detect, "motion");
     snprintf(c.cameras[0].rec_sensitivity, sizeof c.cameras[0].rec_sensitivity, "normal");
     snprintf(c.cameras[1].rec_sensitivity, sizeof c.cameras[1].rec_sensitivity, "high");
+    snprintf(c.cameras[0].loiter_kinds, sizeof c.cameras[0].loiter_kinds, "both");
+    snprintf(c.cameras[1].loiter_kinds, sizeof c.cameras[1].loiter_kinds, "people");
+    c.cameras[1].loiter_s = 45;
+    snprintf(c.cameras[1].loiter_area, sizeof c.cameras[1].loiter_area, "0.25,0.4,0.5,0.6");
     c.cameras[1].addr.onvif_port = 8899;
     snprintf(c.cameras[1].addr.onvif_path, sizeof c.cameras[1].addr.onvif_path, "/onvif/device_service");
     snprintf(c.cameras[0].audio, sizeof c.cameras[0].audio, "auto");
@@ -6584,6 +6591,301 @@ static void test_ai_area_filter(void)
           "a later event in the same place: the box kept just before it (%d)", n);
 }
 
+/* ---- loitering (loiter.h) and the day's summary (day_sum.h) ------------------------------------ */
+
+static loiter_obj_t lobj(float x, float y, float w, float h, unsigned cls)
+{
+    return (loiter_obj_t){ { x, y, w, h }, cls };
+}
+
+static void test_loiter_tracker(void)
+{
+    loiter_trk_t t;
+    memset(&t, 0, sizeof t);
+    loiter_cfg_t c = { .secs = 10, .kinds = LOITER_PERSON | LOITER_VEHICLE, .has_area = 1,
+                       .area = { 0.5f, 0.5f, 0.5f, 0.5f } };
+    loiter_hit_t h[LOITER_TRACKS];
+    int64_t now = 1000;
+    /* a person walking right along the bottom, one look a second, 3 %
+     * of the picture a look; then standing in the area */
+    int n = 0, first = 0, id = 0;
+    float x = 0.1f;
+    for (int i = 0; i < 40; ++i, now += 1000) {
+        if (x < 0.6f) x += 0.03f;
+        loiter_obj_t o = lobj(x, 0.6f, 0.08f, 0.3f, LOITER_PERSON);
+        n = loiter_update(&t, &c, &o, 1, 1, now, h, LOITER_TRACKS);
+        if (n && !first) {
+            first = i;
+            id = h[0].id;
+            CHECK(h[0].first && h[0].secs >= 10, "the first report says so (%d s)", h[0].secs);
+        }
+        if (n && first && i > first) CHECK(!h[0].first && h[0].id == id, "then the same track, not first");
+    }
+    /* its feet (0.9) enter the area at x + 0.04 >= 0.5: x 0.46, look 12;
+     * ten seconds after, look 22 */
+    CHECK(t.n == 1 && first >= 21 && first <= 23 && n == 1, "one track; loitering ten seconds after entering (look %d)",
+          first);
+    /* missed by two whole looks but within the lost time: kept, its
+     * clock on; then gone after LOITER_LOST_MS */
+    n = loiter_update(&t, &c, NULL, 0, 1, now, h, LOITER_TRACKS);
+    CHECK(t.n == 1 && n == 1, "missed once: still there, still loitering");
+    n = loiter_update(&t, &c, NULL, 0, 1, now + 1000, h, LOITER_TRACKS);
+    CHECK(t.n == 1, "missed twice within %d ms: kept", LOITER_LOST_MS);
+    loiter_update(&t, &c, NULL, 0, 1, now + LOITER_LOST_MS, h, LOITER_TRACKS);
+    CHECK(t.n == 0, "missed and %d ms unseen: gone", LOITER_LOST_MS);
+
+    /* a camera's boxes (not whole looks): no misses, lost by time only */
+    memset(&t, 0, sizeof t);
+    now = 100000;
+    loiter_obj_t v = lobj(0.6f, 0.6f, 0.2f, 0.15f, LOITER_VEHICLE);
+    for (int i = 0; i < 12; ++i, now += 1000) n = loiter_update(&t, &c, &v, 1, 0, now, h, LOITER_TRACKS);
+    CHECK(n == 1 && h[0].cls == LOITER_VEHICLE, "a parked vehicle in the area loiters (%d)", n);
+    now -= 1000;                        /* its last box */
+    n = loiter_update(&t, &c, NULL, 0, 0, now + LOITER_GAP_MS - 1, h, LOITER_TRACKS);
+    CHECK(t.n == 1, "a camera's silence: kept up to %d ms", LOITER_GAP_MS);
+    n = loiter_update(&t, &c, NULL, 0, 0, now + LOITER_GAP_MS, h, LOITER_TRACKS);
+    CHECK(t.n == 0 && n == 0, "then gone");
+
+    /* outside the area: never; a class not watched: never */
+    memset(&t, 0, sizeof t);
+    loiter_cfg_t cp = c;
+    cp.kinds = LOITER_VEHICLE;
+    loiter_obj_t out = lobj(0.05f, 0.05f, 0.1f, 0.3f, LOITER_PERSON), in = lobj(0.6f, 0.6f, 0.1f, 0.3f, LOITER_PERSON);
+    int any = 0;
+    for (int i = 0; i < 30; ++i) any += loiter_update(&t, &c, &out, 1, 1, 200000 + i * 1000, h, LOITER_TRACKS);
+    CHECK(!any, "standing outside the area is not loitering");
+    memset(&t, 0, sizeof t);
+    for (int i = 0; i < 30; ++i) any += loiter_update(&t, &cp, &in, 1, 1, 300000 + i * 1000, h, LOITER_TRACKS);
+    CHECK(!any && t.n == 0, "people not watched: no track");
+
+    /* leaving the area for longer than LOITER_OUT_MS starts the clock
+     * again; a short step out does not */
+    memset(&t, 0, sizeof t);
+    now = 400000;
+    for (int i = 0; i < 8; ++i, now += 1000) loiter_update(&t, &c, &in, 1, 1, now, h, LOITER_TRACKS);
+    loiter_obj_t edge = lobj(0.45f, 0.3f, 0.1f, 0.15f, LOITER_PERSON);     /* feet at 0.45: out */
+    loiter_update(&t, &c, &edge, 1, 1, now, h, LOITER_TRACKS);
+    now += 1000;
+    n = 0;
+    for (int i = 0; i < 3; ++i, now += 1000) n += loiter_update(&t, &c, &in, 1, 1, now, h, LOITER_TRACKS);
+    CHECK(n >= 1, "a second out of the area: its clock went on (%d)", n);
+    memset(&t, 0, sizeof t);
+    now = 500000;
+    for (int i = 0; i < 8; ++i, now += 1000) loiter_update(&t, &c, &in, 1, 1, now, h, LOITER_TRACKS);
+    for (int i = 0; i < 5; ++i, now += 1000) loiter_update(&t, &c, &edge, 1, 1, now, h, LOITER_TRACKS);
+    n = 0;
+    for (int i = 0; i < 5; ++i, now += 1000) n += loiter_update(&t, &c, &in, 1, 1, now, h, LOITER_TRACKS);
+    CHECK(n == 0, "five seconds out: its clock started again (%d)", n);
+
+    /* two people side by side keep their own tracks; a one-look false
+     * find is dropped */
+    memset(&t, 0, sizeof t);
+    now = 600000;
+    loiter_obj_t two[2] = { lobj(0.55f, 0.6f, 0.08f, 0.3f, LOITER_PERSON), lobj(0.75f, 0.6f, 0.08f, 0.3f, LOITER_PERSON) };
+    for (int i = 0; i < 12; ++i, now += 1000) n = loiter_update(&t, &c, two, 2, 1, now, h, LOITER_TRACKS);
+    CHECK(n == 2 && h[0].id != h[1].id && t.n == 2, "two people: two tracks loitering (%d, %d)", n, t.n);
+    loiter_obj_t ghost[3] = { two[0], two[1], lobj(0.1f, 0.1f, 0.05f, 0.05f, LOITER_PERSON) };
+    loiter_update(&t, &c, ghost, 3, 1, now, h, LOITER_TRACKS);
+    loiter_update(&t, &c, two, 2, 1, now + 1000, h, LOITER_TRACKS);
+    CHECK(t.n == 2, "a find seen once is dropped at the next look (%d)", t.n);
+
+    int has;
+    det_box_t a;
+    CHECK(loiter_area_parse("", &has, &a) == 0 && !has && loiter_area_parse("0.25,0.4,0.5,0.6", &has, &a) == 0 && has &&
+              near(a.h, 0.6f) && loiter_area_parse("0.7,0,0.5,0.5", &has, &a) < 0 &&
+              loiter_area_parse("0,0,0.5", &has, &a) < 0 && loiter_area_parse("0,0,0.5,0.5x", &has, &a) < 0,
+          "loiter_area: empty, inside the picture, four numbers");
+    CHECK(loiter_kinds_of("people") == LOITER_PERSON && loiter_kinds_of("vehicles") == LOITER_VEHICLE &&
+              loiter_kinds_of("both") == (LOITER_PERSON | LOITER_VEHICLE),
+          "loiter_kinds");
+}
+
+/* The hub: Recorder events' rule switches a camera on; a stay is the
+ * camera's loitering event, the recorder's; the camera's own boxes feed
+ * it where the recorder does not look. */
+static void test_loiter_hub(void)
+{
+    vigil_config_t *c = calloc(1, sizeof *c);
+    config_defaults(c);
+    c->n_cameras = 2;
+    for (int i = 0; i < 2; ++i) {
+        snprintf(c->cameras[i].addr.protocol, sizeof c->cameras[i].addr.protocol, "rtsp");
+        c->cameras[i].enabled = 1;
+        c->cameras[i].loiter_s = 5;
+        snprintf(c->cameras[i].loiter_kinds, sizeof c->cameras[i].loiter_kinds, "both");
+    }
+    c->n_alarm_rules = 1;
+    config_alarm_rule_t *r = &c->alarm_rule[0];
+    memset(r, 0, sizeof *r);
+    snprintf(r->source, sizeof r->source, "rec_loiter");
+    r->camera = 1;
+    r->enabled = 1;
+    loiter_reset();
+    cam_events_reset();
+    loiter_apply(c);
+    CHECK(loiter_watching(0) == (LOITER_PERSON | LOITER_VEHICLE) && !loiter_watching(1), "only the camera switched on");
+    CHECK(recdet_kinds(c, 0) & CH_EV_LOITER, "recdet: Loitering makes the camera looked at");
+    loiter_obj_t p = lobj(0.4f, 0.4f, 0.1f, 0.3f, LOITER_PERSON);
+    for (int i = 0; i < 7; ++i) loiter_look(0, &p, 1, 1000000 + i * 1000);
+    CHECK(cam_events_held(0, time(NULL)) & CH_EV_LOITER, "a stay of 6 s on camera 1: its loitering event");
+    loiter_look(1, &p, 1, 1000000);
+    CHECK(!(cam_events_held(1, time(NULL)) & CH_EV_LOITER), "camera 2: nothing");
+    free(c);
+    loiter_reset();
+    cam_events_reset();
+}
+
+static void test_day_summary(void)
+{
+    ai_event_t ev[8];
+    memset(ev, 0, sizeof ev);
+    /* a person at the door, reported again and again; a car; the person
+     * again elsewhere at once; a motion (not shown); two plates */
+    ev[0] = (ai_event_t){ .time = 1000, .dur_ms = 5000, .cam = 1, .type = REC_EV_HUMAN, .n_boxes = 1, .box = { { 10, 10, 20, 60 } } };
+    ev[1] = (ai_event_t){ .time = 1030, .dur_ms = 5000, .cam = 1, .type = REC_EV_HUMAN, .n_boxes = 1, .box = { { 12, 10, 20, 60 } },
+                          .img = 77, .img_pics = 2 };
+    ev[2] = (ai_event_t){ .time = 1031, .dur_ms = 2000, .cam = 1, .type = REC_EV_VEHICLE, .recorded = 1 };
+    ev[3] = (ai_event_t){ .time = 1040, .dur_ms = 2000, .cam = 1, .type = REC_EV_HUMAN, .n_boxes = 1, .box = { { 200, 150, 20, 60 } } };
+    ev[4] = (ai_event_t){ .time = 1041, .cam = 1, .type = REC_EV_MOTION };
+    ev[5] = (ai_event_t){ .time = 1050, .cam = 1, .type = REC_EV_PLATE, .plate = "A123BC" };
+    ev[6] = (ai_event_t){ .time = 1052, .cam = 1, .type = REC_EV_PLATE, .plate = "X999XX" };
+    ev[7] = (ai_event_t){ .time = 1200, .dur_ms = 1000, .cam = 1, .type = REC_EV_HUMAN, .n_boxes = 1, .box = { { 12, 10, 20, 60 } } };
+    day_tile_t t[16];
+    int n = day_sum_tiles(ev, 8, 60, t, 16);
+    CHECK(n == 6, "tiles: the person once, the car, the other person, two plates, the person later (%d)", n);
+    CHECK(t[0].events == 2 && t[0].img == 77 && t[0].time == 1000 && t[0].last == 1035 && t[0].pic_time == 1030,
+          "the person at the door: one tile of two events, the camera's picture of the second (%d %llu)", t[0].events,
+          (unsigned long long)t[0].img);
+    CHECK(t[1].type == REC_EV_VEHICLE && t[1].recorded && !t[1].has_box && t[2].type == REC_EV_HUMAN && t[2].box[0] == 200,
+          "the car, the other person");
+    CHECK(t[3].type == REC_EV_PLATE && !strcmp(t[3].plate, "A123BC") && !strcmp(t[4].plate, "X999XX"),
+          "two plates are two tiles");
+    CHECK(t[5].time == 1200, "the person 165 s after the last: a tile of its own");
+    n = day_sum_tiles(ev, 8, 300, t, 3);
+    CHECK(n == 3 && t[0].events == 3 && t[0].last == 1201,
+          "at most `max` tiles; the person's return still joins the first when there is no room (%d %d)", n, t[0].events);
+    n = day_sum_tiles(ev, 8, 300, t, 16);
+    CHECK(n == 5 && t[0].events == 3, "a longer gap folds the person's return into the first tile (%d)", n);
+    det_box_t cr;
+    uint8_t small[4] = { 120, 120, 10, 30 }, edge[4] = { 240, 0, 15, 255 };
+    day_sum_crop(small, 1.0f, 0.25f, &cr);
+    CHECK(near(cr.w, cr.h) && cr.w >= 0.25f && cr.x <= 120 / 255.0f && cr.x + cr.w >= 130 / 255.0f, "a small box: a "
+          "square crop around it, at least a quarter (%.3f %.3f %.3f %.3f)", cr.x, cr.y, cr.w, cr.h);
+    day_sum_crop(edge, 1.0f, 0.25f, &cr);
+    CHECK(cr.x >= 0 && cr.y >= 0 && cr.x + cr.w <= 1.0001f && cr.y + cr.h <= 1.0001f, "a crop inside the picture");
+}
+
+/* Faces' likeness (face_emb.h): the int8 form, its records, the
+ * alignment's fit, the day files searched newest first. */
+static void test_face_emb(void)
+{
+    float f[FACE_EMB_DIM], g[FACE_EMB_DIM];
+    for (int i = 0; i < FACE_EMB_DIM; ++i) {
+        f[i] = sinf((float)i * 0.37f) * 3.0f;
+        g[i] = f[i] + 0.4f * cosf((float)i * 1.3f);
+    }
+    double d = 0, nf = 0, ng = 0;
+    for (int i = 0; i < FACE_EMB_DIM; ++i) d += f[i] * g[i], nf += f[i] * f[i], ng += g[i] * g[i];
+    int8_t a[FACE_EMB_DIM], b[FACE_EMB_DIM], z[FACE_EMB_DIM];
+    float zero[FACE_EMB_DIM] = { 0 };
+    CHECK(face_emb_quant(f, FACE_EMB_DIM, a) == 0 && face_emb_quant(g, FACE_EMB_DIM, b) == 0 &&
+              face_emb_quant(zero, FACE_EMB_DIM, z) < 0,
+          "quantised: two faces; all zero is none");
+    int c = face_emb_cos(a, b), want = (int)lrint(1000 * d / sqrt(nf * ng));
+    CHECK(abs(c - want) <= 10 && face_emb_cos(a, a) == 1000, "int8 cosine within 0.01 of the float's (%d, %d)", c, want);
+    face_emb_t e = { 1797000000123LL, 7, { 0 } }, e2;
+    memcpy(e.v, a, sizeof a);
+    uint8_t rec[FACE_EMB_REC];
+    face_emb_encode(&e, rec);
+    CHECK(face_emb_decode(&e2, rec) == 0 && e2.time_ms == e.time_ms && e2.cam == 7 && !memcmp(e2.v, a, sizeof a),
+          "a record round trip (%d bytes)", FACE_EMB_REC);
+    rec[40] ^= 1;
+    CHECK(face_emb_decode(&e2, rec) < 0, "a changed byte fails its CRC");
+    /* the template itself: the identity; scaled by 2, turned 90 degrees, moved */
+    static const float tm[10] = { 38.2946f, 51.6963f, 73.5318f, 51.5014f, 56.0252f, 71.7366f, 41.5493f, 92.3655f,
+                                  70.7299f, 92.2041f };
+    float m[6], kp[10];
+    CHECK(face_align_fit(tm, m) == 0 && fabsf(m[0] - 1) < 1e-4f && fabsf(m[3]) < 1e-4f && fabsf(m[2]) < 1e-3f &&
+              fabsf(m[5]) < 1e-3f,
+          "the template's own landmarks: no change (%.4f %.4f %.3f %.3f)", m[0], m[3], m[2], m[5]);
+    for (int i = 0; i < 5; ++i) {           /* x' = -2y + 500, y' = 2x + 100: the template turned and doubled */
+        kp[2 * i] = -2 * tm[2 * i + 1] + 500;
+        kp[2 * i + 1] = 2 * tm[2 * i] + 100;
+    }
+    int ok = face_align_fit(kp, m) == 0;
+    for (int i = 0; ok && i < 5; ++i) {
+        float u = m[0] * kp[2 * i] + m[1] * kp[2 * i + 1] + m[2], v = m[3] * kp[2 * i] + m[4] * kp[2 * i + 1] + m[5];
+        ok = fabsf(u - tm[2 * i]) < 0.01f && fabsf(v - tm[2 * i + 1]) < 0.01f;
+    }
+    CHECK(ok, "a face turned and twice as large: each landmark back on the template");
+    float same[10] = { 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 };
+    CHECK(face_align_fit(same, m) < 0, "landmarks all in one place: no fit");
+
+    /* kept and searched: three faces of a person (a's), one other (b turned
+     * away); newest first; by camera; the window */
+    char dir[] = "/tmp/vigil-faces-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "a directory");
+    char root[64];
+    snprintf(root, sizeof root, "%s/" FACE_EMB_DIR, dir);
+    int8_t other[FACE_EMB_DIM];
+    for (int i = 0; i < FACE_EMB_DIM; ++i) other[i] = (int8_t)(i % 2 ? 11 : -11);
+    int64_t t0 = 1797000000000LL;
+    const struct { int64_t t; int cam; const int8_t *v; } K[] = {
+        { t0, 1, a }, { t0 + 60000, 2, b }, { t0 + 86400000, 1, other }, { t0 + 2 * 86400000, 3, a },
+    };
+    for (int i = 0; i < 4; ++i) {
+        face_emb_t k = { K[i].t, K[i].cam, { 0 } };
+        memcpy(k.v, K[i].v, FACE_EMB_DIM);
+        CHECK(face_emb_append(root, &k) == 0, "kept %d", i);
+    }
+    face_hit_t h[8];
+    int n = face_emb_search(root, a, FACE_EMB_MATCH, t0 - 1000, t0 + 3 * 86400000LL, 0, h, 8);
+    CHECK(n == 3 && h[0].cam == 3 && h[1].cam == 2 && h[2].cam == 1 && h[0].cos == 1000 && h[1].cos >= 900,
+          "a's face: three, newest first, the other person not (%d)", n);
+    n = face_emb_search(root, a, FACE_EMB_MATCH, t0 - 1000, t0 + 3 * 86400000LL, 1ull << 0, h, 8);
+    CHECK(n == 1 && h[0].cam == 1, "camera 1 only (%d)", n);
+    n = face_emb_search(root, a, FACE_EMB_MATCH, t0 + 30000, t0 + 86400000LL, 0, h, 8);
+    CHECK(n == 1 && h[0].cam == 2, "a window: the second only (%d)", n);
+    CHECK(face_emb_find(root, 2, t0 + 61500, &e2) == 0 && !memcmp(e2.v, b, sizeof b) &&
+              face_emb_find(root, 2, t0 + 70000, &e2) < 0,
+          "found again by camera and time, within 3 s");
+    {   /* a face kept a second before midnight, its picture 1.5 s after: the last day's file */
+        time_t tt = (time_t)(t0 / 1000) + 5 * 86400;
+        struct tm lt;
+        localtime_r(&tt, &lt);
+        lt.tm_hour = lt.tm_min = lt.tm_sec = 0;
+        lt.tm_isdst = -1;
+        int64_t mid = (int64_t)mktime(&lt) * 1000;
+        face_emb_t k6 = { mid - 1000, 5, { 0 } };
+        memcpy(k6.v, b, FACE_EMB_DIM);
+        face_emb_append(root, &k6);
+        CHECK(face_emb_find(root, 5, mid + 1500, &e2) == 0 && e2.time_ms == mid - 1000,
+              "found again over midnight, in the last day's file");
+    }
+    /* a torn last record (a power cut) is not read, and the next append cuts it */
+    char path[128];
+    snprintf(path, sizeof path, "%s/%08d.emb", root, 0);
+    {
+        time_t tt = (time_t)(t0 / 1000);
+        struct tm lt;
+        localtime_r(&tt, &lt);
+        snprintf(path, sizeof path, "%s/%04d%02d%02d.emb", root, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    }
+    FILE *fp = fopen(path, "ab");
+    if (fp) {
+        fwrite("torn", 1, 4, fp);
+        fclose(fp);
+    }
+    n = face_emb_search(root, a, FACE_EMB_MATCH, t0 - 1000, t0 + 120000, 0, h, 8);
+    face_emb_t k5 = { t0 + 90000, 4, { 0 } };
+    memcpy(k5.v, a, FACE_EMB_DIM);
+    face_emb_append(root, &k5);
+    int n2 = face_emb_search(root, a, FACE_EMB_MATCH, t0 - 1000, t0 + 120000, 0, h, 8);
+    CHECK(n == 2 && n2 == 3 && h[0].cam == 4, "a torn tail: not read, cut before the next one (%d, %d)", n, n2);
+    CHECK(face_emb_search("/nonexistent/vigil-faces", a, 0, 0, t0, 0, h, 8) < 0, "no directory: -1");
+    fs_rm_rf(dir);
+}
+
 static void test_plate_majestic(void)
 {
     plate_t pl[8];
@@ -9433,6 +9735,10 @@ int main(int argc, char **argv)
     test_det_box_sources();
     test_det_box_thin_grid();
     test_ai_area_filter();
+    test_loiter_tracker();
+    test_loiter_hub();
+    test_day_summary();
+    test_face_emb();
     test_events_plate();
     test_alarms();
     test_ai_img_retell();

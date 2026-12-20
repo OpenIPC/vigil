@@ -4,6 +4,8 @@
 #define UI_AI_BRIDGE_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
 #include "ui_model.h"
 
@@ -16,6 +18,12 @@ const ui_ai_t *ui_ai_model(void);
  * app's is snapshot.h's. */
 typedef int (*ui_ai_jpeg_fn)(int ch, int nvr, unsigned char **jpeg, size_t *len);
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn);
+
+/* A recording's picture around a box, for the "rec:" keys (the app's is
+ * rec_thumb.h's rec_thumb_get): as it. Called on the pictures' worker. */
+typedef int (*ui_ai_thumb_fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
+                              size_t cap);
+void ui_ai_set_thumb(ui_ai_thumb_fn fn);
 
 /* The pictures' owners (ui_ai_t.picture's cache): the AI page's,
  * PLAYBACK's (ui_play_src_t.picture), which opens on top of it, and the

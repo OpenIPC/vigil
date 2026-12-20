@@ -210,7 +210,7 @@ void rec_frag_decode(rec_frag_t *f, const uint8_t in[REC_FRAG])
 
 static const char *const k_ev_names[REC_EV_TYPES] = {
     NULL, "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
-    "other", "disk", "plate", "animal",
+    "other", "disk", "plate", "animal", "loitering",
 };
 
 const char *rec_event_name(int type)

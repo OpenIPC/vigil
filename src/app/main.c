@@ -48,6 +48,8 @@
 #include "alarm.h"
 #include "models.h"
 #include "recdet.h"
+#include "loiter.h"
+#include "rec_thumb.h"
 #include "api.h"
 #include "audio_out.h"
 #include "buzzer.h"
@@ -864,6 +866,7 @@ static void apply_config_(void)
     apply_camset(c);
     alarm_apply(c);
     models_apply(c);
+    loiter_apply(c);
     recdet_apply(c);
     wdog_apply(c->watchdog.enabled, c->watchdog.timeout);
     apply_output(c->display.output);
@@ -1181,6 +1184,7 @@ int main(int argc, char **argv)
             snprintf(cam->snapshot_source, sizeof cam->snapshot_source, "auto");
             snprintf(cam->rec_detect, sizeof cam->rec_detect, "off");
             snprintf(cam->rec_sensitivity, sizeof cam->rec_sensitivity, "normal");
+            snprintf(cam->loiter_kinds, sizeof cam->loiter_kinds, "both");
             snprintf(cam->time_sync, sizeof cam->time_sync, "off");
             cam->enabled = 1;
             snprintf(cam->ptz, sizeof cam->ptz, "auto");
@@ -1307,6 +1311,7 @@ int main(int argc, char **argv)
         api_set_snapshots(&g_snap_ops);
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
+        api_set_thumb(rec_thumb_get);
         {
             vg_mode_t dm[API_DISPLAY_MODES];
             char names[API_DISPLAY_MODES][40];
@@ -1335,6 +1340,7 @@ int main(int argc, char **argv)
         alarm_apply(running);
         if (alarm_start() < 0) vg_log("alarm: cannot start its worker; the alarm rules do nothing");
         models_apply(running);
+        loiter_apply(running);
         recdet_apply(running);
         recdet_on_face(snapshot_face);  /* a face's frame and crop to the images share */
         if (recdet_start() < 0) vg_log("recorder detection: cannot start its thread; Recorder events find nothing");

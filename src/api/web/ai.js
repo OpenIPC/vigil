@@ -5,6 +5,10 @@
 //   Event search     by cameras, kinds, time and (one camera) an area drawn
 //                    on its picture: the events with their pictures, Play
 //                    from a few seconds before, Back up
+//   Day summary      a camera's day as a wall of tiles, a person, vehicle,
+//                    face, plate, animal or loitering each, repeats folded
+//                    (GET /api/v1/ai/summary); a tile plays from a few
+//                    seconds before
 //   Licence plates   by (part of) the plate, camera and time
 //   Heatmap          where in a camera's picture things were over a period
 //                    (GET /api/v1/ai/heatmap), over its snapshot; a hot
@@ -23,14 +27,21 @@
   const F = VG.set;
   const KINDS = [['motion', 'Motion'], ['human', 'People'], ['face', 'Faces'], ['vehicle', 'Vehicles'], ['line_crossing', 'Line crossing'], ['intrusion', 'Intrusion']];
   const EV_WORD = { motion: 'Motion', human: 'Person', face: 'Face', vehicle: 'Vehicle', line_crossing: 'Line crossed', intrusion: 'Intrusion',
-    video_loss: 'Video loss', tamper: 'Tamper', alarm_input: 'Alarm input', other: 'Other', disk: 'Disk', plate: 'Plate', animal: 'Animal' };
+    video_loss: 'Video loss', tamper: 'Tamper', alarm_input: 'Alarm input', other: 'Other', disk: 'Disk', plate: 'Plate', animal: 'Animal', loitering: 'Loitering' };
   const COLOR = { motion: '--vg-color-track-motion', human: '--vg-color-track-human', face: '--vg-color-track-human', vehicle: '--vg-color-accent',
-    line_crossing: '--vg-color-track-alarm', intrusion: '--vg-color-track-alarm', plate: '--vg-color-warn' };
+    line_crossing: '--vg-color-track-alarm', intrusion: '--vg-color-track-alarm', plate: '--vg-color-warn', loitering: '--vg-color-track-human' };
   const DIR = [['both', 'Both ways'], ['a_to_b', 'A to B'], ['b_to_a', 'B to A']];
   const pad = (n) => String(n).padStart(2, '0');
   const when = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length ? ': ' + r.data.errors.map((e) => e.message).join('; ') : '');
   const nCh = () => { const s = VG.status || {}; return Math.max((s.platform && s.platform.max_channels) || 0, (s.channels || []).length, 1); };
+  // The cameras for a page a playback user may open: their settings, or,
+  // for a user who may not read those, the channels as the status has them.
+  async function camList() {
+    try { return await VG.get('/config/cameras'); } catch (e) {
+      return ((VG.status && VG.status.channels) || []).map((c) => ({ protocol: c.url ? c.url.split(':')[0] : '', name: c.name || '' }));
+    }
+  }
   // The ranges the screen offers, ending now.
   function range(sel) {
     const now = Math.floor(Date.now() / 1000), mid = new Date(); mid.setHours(0, 0, 0, 0);
@@ -338,7 +349,7 @@
 
   // An area of camera `ch`'s picture drawn with a drag: a window with its
   // snapshot; resolves [x, y, w, h] (fractions), undefined when cancelled.
-  function drawArea(ch, cur) {
+  function drawArea(ch, cur, title, hint) {
     return new Promise((done) => {
       const cv = h('canvas.ai-cv', { width: 640, height: 360 });
       const veil = h('div.veil');
@@ -362,11 +373,11 @@
         box = [Math.min(from[0], p[0]), Math.min(from[1], p[1]), Math.abs(p[0] - from[0]), Math.abs(p[1] - from[1])];
         paint();
       };
-      const up = () => { if (from && box && (box[2] < 0.01 || box[3] < 0.01)) { box = null; paint(); } from = null; };
+      const up = () => { if (from && box && (box[2] < 0.02 || box[3] < 0.02)) { box = null; paint(); } from = null; };
       document.addEventListener('mouseup', up);
       const close = (v) => { document.removeEventListener('mouseup', up); veil.remove(); done(v); };
       const ok = h('button.primary', { type: 'button', on: { click: () => { if (!box) { VG.toast('Drag across the picture first', 'bad'); return; } close(box); } } }, 'OK');
-      veil.appendChild(h('div.ask.win', h('h3', 'The area to search on CAM' + ch), cv, h('p.muted', 'Drag across the picture: only the events whose detections were in the box are listed.'),
+      veil.appendChild(h('div.ask.win', h('h3', title || 'The area to search on CAM' + ch), cv, h('p.muted', hint || 'Drag across the picture: only the events whose detections were in the box are listed.'),
         h('div.acts', h('button', { type: 'button', on: { click: () => close(undefined) } }, 'Cancel'), ok)));
       document.body.appendChild(veil);
       paint();
@@ -390,7 +401,7 @@
     const chips = camChips(pre ? [pre.camera] : all, all);
     // every kind a camera reports (the search's), not only those set here
     const SK = [['motion', 'Motion'], ['human', 'Person'], ['face', 'Face'], ['vehicle', 'Vehicle'], ['line_crossing', 'Line crossed'], ['intrusion', 'Intrusion'],
-      ['animal', 'Animal'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other'], ['plate', 'Plate']];
+      ['animal', 'Animal'], ['loitering', 'Loitering'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other'], ['plate', 'Plate']];
     const kinds = new Set(pre && pre.types ? pre.types : SK.map((k) => k[0]));
     const kb = h('span.chpick');
     const drawK = () => {
@@ -446,6 +457,150 @@
         ['', rowActs]]));
     };
     if (pre) go.onclick();
+  }
+
+
+  // ---- Day summary ----------------------------------------------------------------------------
+  // The screen's (ui_ai.c): a camera, a day, repeats within; a tile per
+  // thing seen with its picture: the camera's target, else its frame or
+  // the snapshot cut around the box (here, by the browser), else the
+  // recording's (GET /api/v1/ai/thumb, made and cached by vigild).
+  const SUM_PAGE = 28, TW = 152, TH = 86;
+  // day_sum.c's day_sum_crop: the box with room around it, the tile's shape
+  function sumCrop(b) {
+    const cx = b[0] + b[2] / 2, cy = b[1] + b[3] / 2;
+    let w = b[2] * 1.5, hh = b[3] * 1.5;
+    if (w < hh) w = hh; else hh = w;
+    if (w < 0.2) { hh *= 0.2 / w; w = 0.2; }
+    if (hh < 0.2) { w *= 0.2 / hh; hh = 0.2; }
+    if (w > 1) { hh /= w; w = 1; }
+    if (hh > 1) { w /= hh; hh = 1; }
+    const x = Math.max(0, Math.min(1 - w, cx - w / 2)), y = Math.max(0, Math.min(1 - hh, cy - hh / 2));
+    return [x, y, w, hh];
+  }
+  function sumPic(t) {
+    if (t.image && (t.pictures || []).includes('target'))
+      return h('img.ai-sum-img', { src: '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=target', alt: '', loading: 'lazy' });
+    const src = t.image ? '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=full' : t.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(t.snapshot) : null;
+    if (src && t.box) {
+      const c = sumCrop(t.box);
+      return h('span.ai-sum-pic', h('img', { src, alt: '', loading: 'lazy',
+        style: { width: (TW / c[2]) + 'px', height: (TH / c[3]) + 'px', left: (-c[0] * TW / c[2]) + 'px', top: (-c[1] * TH / c[3]) + 'px' } }));
+    }
+    if (src) return h('img.ai-sum-img', { src, alt: '', loading: 'lazy' });
+    if (t.recorded) return h('img.ai-sum-img', { src: '/api/v1/ai/thumb?camera=' + t.camera + '&time=' + Math.floor(t.picture_time) + (t.box_key ? '&box=' + t.box_key : ''), alt: '', loading: 'lazy' });
+    return h('span.ai-sum-pic', h('span.ai-sum-ic', icon(t.type === 'plate' ? 'vehicle' : t.type)));
+  }
+  async function summaryPage(pane) {
+    const cfg = await camList();
+    const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol && x.c.protocol !== 'capture');
+    if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
+    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const day = h('select', [['today', 'Today'], ['yesterday', 'Yesterday'], ['custom', 'Chosen day']].map(([v, t]) => h('option', { value: v }, t)));
+    const dPick = h('input', { type: 'date', value: ymd(new Date()) });
+    const gap = h('select', [['60', '1 minute'], ['300', '5 minutes'], ['900', '15 minutes'], ['0', 'Every event']].map(([v, t]) => h('option', { value: v }, t)));
+    const count = h('span'), pageLbl = h('span'), grid = h('div.ai-sum');
+    const prev = h('button', { type: 'button' }, '‹'), next = h('button', { type: 'button' }, '›');
+    const pager = h('span.acts', prev, pageLbl, next);
+    pane.append(F.kv([['Camera', cam], ['Day', h('span.acts', day, dPick)], ['Repeats within', gap]]),
+      h('div.acts', count, h('span.muted', 'A tile plays from a few seconds before it.'), h('span', { style: { flex: '1' } }), pager), grid);
+    let page = 0, total = 0, gen = 0;
+    const span = () => {
+      const mid = new Date(); mid.setHours(0, 0, 0, 0);
+      let a = mid;
+      if (day.value === 'yesterday') { a = new Date(mid); a.setDate(a.getDate() - 1); }
+      if (day.value === 'custom') { a = new Date(dPick.value + 'T00:00:00'); if (isNaN(a)) return null; }
+      const b = new Date(a); b.setDate(b.getDate() + 1);
+      return [Math.floor(a.getTime() / 1000), Math.floor(b.getTime() / 1000)];
+    };
+    async function draw() {
+      dPick.style.display = day.value === 'custom' ? '' : 'none';
+      const sp = span();
+      if (!sp) return;
+      const my = ++gen;
+      const r = await VG.api('GET', '/ai/summary?camera=' + cam.value + '&from=' + sp[0] + '&to=' + sp[1] + '&gap=' + gap.value + '&offset=' + page * SUM_PAGE + '&limit=' + SUM_PAGE);
+      if (my !== gen) return;
+      grid.textContent = '';
+      if (!r.ok) { count.textContent = r.status === 503 ? 'The events cannot be read here.' : VG.why(r); pager.style.display = 'none'; return; }
+      total = r.data.total || 0;
+      const pages = Math.max(1, Math.ceil(total / SUM_PAGE));
+      count.textContent = total + ' seen, from ' + (r.data.events || 0) + ' event' + (r.data.events === 1 ? '' : 's') + (r.data.partial ? ' (the first of a busy day)' : '');
+      pager.style.display = pages > 1 ? '' : 'none';
+      pageLbl.textContent = (page + 1) + ' / ' + pages;
+      if (!total) { grid.appendChild(h('p.muted', 'Nobody and nothing seen that day.')); return; }
+      for (const t of r.data.tiles || []) {
+        const d = new Date(t.time * 1000), hm = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+        grid.appendChild(h('button.ai-sum-tile', { type: 'button', title: (EV_WORD[t.type] || t.type) + (t.plate ? ' ' + t.plate : '') + ', ' + when(t.time), on: { click: () => play(t.camera, t.time) } },
+          sumPic(t), h('span.ai-sum-cap', h('i', { style: { color: 'var(' + (COLOR[t.type] || '--vg-color-track-motion') + ')' } }, icon(t.type === 'plate' ? 'vehicle' : t.type)),
+            ' ' + hm + (t.plate ? ' ' + t.plate : t.count > 1 ? '  x' + t.count : ''))));
+      }
+    }
+    const reload = () => { page = 0; draw(); };
+    cam.onchange = reload;
+    day.onchange = reload;
+    dPick.onchange = reload;
+    gap.onchange = reload;
+    prev.onclick = () => { if (page > 0) { --page; draw(); } };
+    next.onclick = () => { if ((page + 1) * SUM_PAGE < total) { ++page; draw(); } };
+    draw();
+  }
+
+  // ---- Face search ----------------------------------------------------------------------------
+  // The screen's: where the recorder has a face-recognition model, the
+  // week's faces to pick one from (or, here, a picture of one sent),
+  // then the faces like it, newest first, how alike each is.
+  async function facesPage(pane) {
+    const st = await VG.api('GET', '/ai/recorder');
+    const un = (st.ok && st.data.unavailable) || {};
+    if (!st.ok || !st.data.face_search) {
+      pane.appendChild(h('p', un.face_search || (st.ok && !(st.data.kinds || []).length ? 'This recorder has no neural-network engine' : 'No face embedding model on this recorder')));
+      pane.appendChild(h('p.muted', 'Face search finds a person again by their face: where the recorder has a face-recognition model, each face its own ' +
+        'detection keeps (Events > Recorder events, Face) is kept with its likeness, and a face picked here lists the faces like it, newest first.'));
+      return null;
+    }
+    const head = h('span'), grid = h('div.ai-sum');
+    const back = h('button', { type: 'button' }, '‹ Another face');
+    const file = h('input', { type: 'file', accept: 'image/jpeg', style: { display: 'none' } });
+    const up = h('button', { type: 'button', on: { click: () => file.click() } }, icon('download'), ' A picture of the face');
+    pane.append(h('div.acts', back, head, h('span', { style: { flex: '1' } }), up, file), grid);
+    const now = () => Math.floor(Date.now() / 1000);
+    const tile = (src, line, fn) => h('button.ai-sum-tile', { type: 'button', on: { click: fn } },
+      src ? h('img.ai-sum-img', { src, alt: '', loading: 'lazy' }) : h('span.ai-sum-pic', h('span.ai-sum-ic', icon('face'))), h('span.ai-sum-cap', line));
+    const pic = (id) => (id ? '/api/v1/ai/images/' + encodeURIComponent(id) + '/image?kind=target' : null);
+    async function pick() {
+      back.style.display = 'none';
+      grid.textContent = '';
+      head.textContent = 'Pick a face (the last 7 days\' faces):';
+      const r = await VG.api('GET', '/ai/events?type=face&from=' + (now() - 7 * 86400) + '&to=' + (now() + 1) + '&limit=210');
+      const faces = r.ok ? (r.data.events || []).filter((e) => e.image && (e.pictures || []).includes('target')).slice(0, 32) : [];
+      if (!faces.length) { grid.appendChild(h('p.muted', 'No face kept in that time.')); return; }
+      for (const e of faces) grid.appendChild(tile(pic(e.image), 'CAM' + e.camera + ' ' + when(e.time), () => like({ image: e.image })));
+    }
+    async function like(body) {
+      back.style.display = '';
+      grid.textContent = '';
+      head.textContent = 'Searching...';
+      const q = '/ai/faces/search?from=' + (now() - 30 * 86400) + '&to=' + (now() + 1) + '&limit=32';
+      let r;
+      if (body instanceof Blob) {
+        const x = await VG.raw('POST', q, body, { 'Content-Type': 'image/jpeg' });
+        let data = null;
+        try { data = x ? await x.json() : null; } catch (e) { /* none */ }
+        r = { status: x ? x.status : 0, ok: !!(x && x.ok), data };
+      } else r = await VG.api('POST', q, body);
+      const d = r.ok ? r.data : null;
+      if (!d) { head.textContent = 'Not searched: ' + VG.why(r); return; }
+      head.textContent = d.total + ' face' + (d.total === 1 ? '' : 's') + ' like it in the last 30 days, newest first' + (d.total > (d.faces || []).length ? ' (the newest shown)' : '') + ':';
+      for (const f of d.faces || []) {
+        const t = new Date(f.time_ms);
+        grid.appendChild(tile(pic(f.image), Math.round(f.similarity * 100) + ' % CAM' + f.camera + ' ' + pad(t.getDate()) + '.' + pad(t.getMonth() + 1) + ' ' + pad(t.getHours()) + ':' + pad(t.getMinutes()),
+          () => play(f.camera, f.time)));
+      }
+    }
+    back.onclick = pick;
+    file.onchange = () => { if (file.files[0]) like(file.files[0]); file.value = ''; };
+    pick();
+    return null;
   }
 
   async function platesPage(pane) {
@@ -525,7 +680,7 @@
   const HTYPES = { motion: ['motion'], people: ['human', 'face'], vehicles: ['vehicle', 'plate'], all: null };
   const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
   async function heatPage(pane) {
-    const cfg = await VG.get('/config/cameras');
+    const cfg = await camList();
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
     if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
     const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
@@ -636,8 +791,11 @@
 
   // The camera's own detection is in its camera form (channels.js).
   VG.aiDetPage = detPage;
+  VG.aiDrawArea = drawArea;     // Recorder events' Loitering (alarm.js)
   VG.subpage({ group: 'ai', id: 'events', title: 'Event search', perm: 'playback', render: searchPage, order: 20, icon: 'search' });
+  VG.subpage({ group: 'ai', id: 'summary', title: 'Day summary', perm: 'playback', render: summaryPage, order: 25, icon: 'grid' });
   VG.subpage({ group: 'ai', id: 'plates', title: 'Licence plates', perm: 'playback', render: platesPage, order: 30, icon: 'vehicle' });
   VG.subpage({ group: 'ai', id: 'heatmap', title: 'Heatmap', perm: 'playback', render: heatPage, order: 40, icon: 'adjust' });
+  VG.subpage({ group: 'ai', id: 'faces', title: 'Face search', perm: 'playback', render: facesPage, order: 60, icon: 'face' });
   VG.subpage({ group: 'ai', id: 'activity', title: 'Activity', perm: 'playback', render: activityPage, order: 50, icon: 'pie' });
 }());

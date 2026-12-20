@@ -18,7 +18,7 @@
   const hms = (d) => pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   // an event's mark on the timeline in the screen's track colour
   const TRACK = { motion: '--vg-color-track-motion', alarm_input: '--vg-color-track-alarm', human: '--vg-color-track-human',
-    face: '--vg-color-track-human', vehicle: '--vg-color-track-vehicle', animal: '--vg-color-track-animal',
+    face: '--vg-color-track-human', vehicle: '--vg-color-track-vehicle', animal: '--vg-color-track-animal', loitering: '--vg-color-track-human',
     line_crossing: '--vg-color-track-alarm', intrusion: '--vg-color-track-alarm' };
 
   // ---- H.265 in software (live.js's SoftPlayer, OpenIPC's hevc-wasm) ----

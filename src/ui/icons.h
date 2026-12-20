@@ -30,6 +30,7 @@ extern const lv_image_dsc_t ui_icon_ev_tamper;    /* 20 px, eye-off.svg */
 extern const lv_image_dsc_t ui_icon_ev_alarm_in;    /* 20 px, bell-bolt.svg */
 extern const lv_image_dsc_t ui_icon_ev_other;    /* 20 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_ev_animal;    /* 20 px, paw.svg */
+extern const lv_image_dsc_t ui_icon_ev_loiter;    /* 20 px, hourglass.svg */
 extern const lv_image_dsc_t ui_icon_add;    /* 20 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_audio;    /* 20 px, volume.svg */
 extern const lv_image_dsc_t ui_icon_talk;    /* 20 px, microphone.svg */
@@ -114,6 +115,8 @@ extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
 extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
 extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 extern const lv_image_dsc_t ui_icon_nav_plates;    /* 22 px, badge-ad.svg */
+extern const lv_image_dsc_t ui_icon_nav_summary;    /* 22 px, layout-grid.svg */
+extern const lv_image_dsc_t ui_icon_nav_faces;    /* 22 px, face-id.svg */
 extern const lv_image_dsc_t ui_icon_bell;    /* 20 px, bell.svg */
 extern const lv_image_dsc_t ui_icon_pb_stop;    /* 20 px, player-stop.svg */
 extern const lv_image_dsc_t ui_icon_pb_reverse;    /* 20 px, player-play-reverse.svg */

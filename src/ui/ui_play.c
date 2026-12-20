@@ -1378,7 +1378,7 @@ static void card_sync(pg_t *g)
         }
         static const char *const kind[] = { "Motion",     "Person", "Face",        "Vehicle", "Line crossed",
                                             "Intrusion",  "Video loss", "Tamper",  "Alarm input",
-                                            "Other",      "Disk",   "Plate",       "Animal" };
+                                            "Other",      "Disk",   "Plate",       "Animal",  "Loitering" };
         char cap[96], hm[16];
         hm_text(ev->t_ms, 1, hm, sizeof hm);
         if (ev->plate) snprintf(cap, sizeof cap, "%s   Plate %s", hm, ev->text[0] ? ev->text : "");

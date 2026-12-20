@@ -17,6 +17,7 @@
 #include "picture.h"
 #include "plate.h"
 #include "recdet.h"
+#include "loiter.h"
 #include "seg_writer.h"
 #include "source.h"
 
@@ -597,6 +598,18 @@ static const schema_field_t camera_fields[] = {
       .help = "Classes the recorder does not report for this camera, separated by commas: of a vehicle "
               "bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Events > Recorder events, a kind's "
               "classes). Never every class of a kind. Empty: every class of each kind switched on." },
+    { .key = "loiter_s", INT(config_camera_t, loiter_s), .def_int = 30, .min = 0, .max = LOITER_SECS_MAX,
+      .live = 1, .label = "Loitering: time",
+      .help = "Events > Recorder events, Loitering (alarm_rules rec_loiter): a person or vehicle staying in "
+              "loiter_area at least this many seconds is loitering. Less than 5 counts as 5; 0 (a camera from before the setting) as 30." },
+    { .key = "loiter_area", STR(config_camera_t, loiter_area), .def_str = "", .live = 1, .check = loiter_area_check,
+      .label = "Loitering: area",
+      .help = "Where in the picture loitering counts: x,y,w,h as fractions of the picture from its top left "
+              "(0.25,0.4,0.5,0.6); empty, the whole picture. A person counts by where their feet are, a "
+              "vehicle by its middle." },
+    { .key = "loiter_kinds", STR(config_camera_t, loiter_kinds), .def_str = "both", .live = 1,
+      .check = loiter_kinds_check, .label = "Loitering: who",
+      .help = "What loitering is looked for: people, vehicles or both (empty: both)." },
     { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "ONVIF port",
       .help = "Its ONVIF device service, for the events and PTZ: the HTTP port on the camera's host (0: 80 "

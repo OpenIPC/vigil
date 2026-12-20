@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "ai_img.h"
+#include "face_emb.h"
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
@@ -417,6 +418,15 @@ void snapshot_face(int ch, const hal_det_result_t *r, int obj)
     if (shot.full || shot.target) ai_img_keep(ch, &shot);
     free(full);
     free(target);
+    /* its likeness, for Face search (face_emb.h), where the platform has a
+     * recognizer: kept beside the pictures, found by camera and time */
+    float f[HAL_FACE_EMB];
+    int8_t v[FACE_EMB_DIM];
+    char why[96];
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (hal_det_face_embed(ch, obj, f, why, sizeof why) == 0 && face_emb_quant(f, HAL_FACE_EMB, v) == 0)
+        face_emb_add(ch + 1, (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000, v);
 }
 
 /* The tile's decoder's picture (the sub-stream in a grid, where it decodes
@@ -545,6 +555,68 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
     pthread_mutex_destroy(&k.lock);
     atomic_fetch_sub(&inflight, 1);
     return rc;
+}
+
+/* ---- a recording's picture, a part of it (the Day summary's tiles) ---------------------- */
+
+int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
+                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
+                      size_t cap)
+{
+    *jpeg = NULL;
+    *len = 0;
+    if (!hal_caps()->dec_still) {
+        snprintf(err, cap, "this platform decodes no picture on the side");
+        return -1;
+    }
+    pthread_once(&g_lut_once, lut_init);
+    hal_pic_t pic;
+    char why[160];
+    /* the one decoder on the side, as the main stream's snapshots take it */
+    pthread_mutex_lock(&g_main_lock);
+    int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, &pic, why, sizeof why);
+    channels_decoder_freed();
+    pthread_mutex_unlock(&g_main_lock);
+    if (drc < 0) {
+        snprintf(err, cap, "%s", why);
+        return -1;
+    }
+    /* the part, on even pixels (4:2:0), at least the size made: never
+     * scaled up past the picture */
+    unsigned x0 = (unsigned)(cx * pic.w) & ~1u, y0 = (unsigned)(cy * pic.h) & ~1u;
+    unsigned pw = (unsigned)(cw * pic.w + 1) & ~1u, ph = (unsigned)(ch * pic.h + 1) & ~1u;
+    if (pw < 2) pw = 2;
+    if (ph < 2) ph = 2;
+    if (x0 + pw > pic.w) x0 = (pic.w - pw) & ~1u;
+    if (y0 + ph > pic.h) y0 = (pic.h - ph) & ~1u;
+    w &= ~1u;
+    h &= ~1u;
+    if (w > pw) w = pw;
+    if (h > ph) h = ph;
+    unsigned char *buf = w && h ? malloc((size_t)w * h * 3 / 2) : NULL;
+    long n = -1;
+    jpeg_buf_t out = { 0 };
+    if (buf) {
+        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+        plane_down(pic.y + (size_t)y0 * pic.ys + x0, pw, ph, pic.ys, y, w, h, w, g_lut_y);
+        size_t co = (size_t)(y0 / 2) * pic.cs + x0 / 2;
+        plane_down(pic.u + co, pw / 2, ph / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
+        plane_down(pic.v + co, pw / 2, ph / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
+        /* ours, not the platform's encoder: a tile is a few KiB, and the
+         * platform's is set up for one size at a time (the Console's) */
+        jpeg_planes_t pl = { y, u, v, w, h, w, w / 2 };
+        n = jpeg_encode(&pl, 0, 0, w, h, quality, &out);
+    }
+    free(buf);
+    free(pic.y);
+    if (n < 0) {
+        free(out.p);
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    *jpeg = out.p;
+    *len = out.len;
+    return 0;
 }
 
 /* The recorder's own picture: the main stream's, else the tile's. `dec`

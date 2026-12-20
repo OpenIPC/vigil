@@ -110,6 +110,16 @@ mode:
 #     bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Events >
 #     Recorder events, a kind's classes). Never every class of a kind. Empty:
 #     every class of each kind switched on.
+#   loiter_s: Loitering: time. Events > Recorder events, Loitering
+#     (alarm_rules rec_loiter): a person or vehicle staying in loiter_area at
+#     least this many seconds is loitering. Less than 5 counts as 5; 0 (a
+#     camera from before the setting) as 30. 0..3600, default 30.
+#   loiter_area: Loitering: area. Where in the picture loitering counts:
+#     x,y,w,h as fractions of the picture from its top left
+#     (0.25,0.4,0.5,0.6); empty, the whole picture. A person counts by where
+#     their feet are, a vehicle by its middle.
+#   loiter_kinds: Loitering: who. What loitering is looked for: people,
+#     vehicles or both (empty: both). Default both.
 #   onvif_port: ONVIF port. Its ONVIF device service, for the events and PTZ:
 #     the HTTP port on the camera's host (0: 80 when onvif_path is set). With
 #     onvif_path empty too: found from its address. The camera's user and
@@ -239,6 +249,9 @@ cameras:
     rec_detect: "off"
     rec_sensitivity: normal
     rec_ignore: ""
+    loiter_s: 30
+    loiter_area: ""
+    loiter_kinds: both
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -279,6 +292,9 @@ cameras:
     rec_detect: "off"
     rec_sensitivity: normal
     rec_ignore: ""
+    loiter_s: 30
+    loiter_area: ""
+    loiter_kinds: both
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -319,6 +335,9 @@ cameras:
     rec_detect: "off"
     rec_sensitivity: normal
     rec_ignore: ""
+    loiter_s: 30
+    loiter_area: ""
+    loiter_kinds: both
     onvif_port: 0
     onvif_path: ""
     audio: auto
@@ -784,10 +803,10 @@ alarm:
 #     disk_warning (SMART's early signs on a disk); plate: a camera read a
 #     licence plate of alarm_actions.plates. One of: motion, human, face,
 #     vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input,
-#     other, animal, camera_offline, disk_full, disk_error, no_disk,
-#     rec_failed, net_down, ip_conflict, login_lockout, plate, raid_degraded,
-#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate,
-#     rec_face. Default motion.
+#     other, animal, loitering, camera_offline, disk_full, disk_error,
+#     no_disk, rec_failed, net_down, ip_conflict, login_lockout, plate,
+#     raid_degraded, nas_lost, disk_warning, rec_human, rec_vehicle,
+#     rec_animal, rec_plate, rec_face, rec_loiter. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0 up to the device's channels, default 0.

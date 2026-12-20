@@ -33,6 +33,7 @@
  * Without it, as hal_detect_none.c. */
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -94,6 +95,9 @@ void hal_det_caps(hal_det_caps_t *out)
     for (int i = 0; i < 3; ++i) out->look_us[i] = LOOK_US;
     out->look_us[4] = FACE_US;
     if (out->kinds & HAL_DET_PLATE) out->look_us[3] = PLATE_US;
+    /* faces' likeness, made up (hal_det_face_embed): VIGIL_FAKE_DETECT=..embed.. */
+    out->face_embed = (out->kinds & HAL_DET_FACE) && strstr(e, "embed");
+    if (!out->face_embed) snprintf(out->why_embed, sizeof out->why_embed, "No face embedding model on this recorder");
     out->budget_us = 1000000;
     out->max_channels = CH_MAX;
     out->in_w = 640;
@@ -309,4 +313,40 @@ void hal_det_stats(hal_det_stats_t *out)
     out->busy_us = g_busy_us;
     out->looks = g_looks;
     pthread_mutex_unlock(&g_lock);
+}
+
+/* A made-up likeness for the tests: every face of channel ch the same
+ * person (a direction of its own per channel), a picture given channel
+ * 0's; with "embed" in VIGIL_FAKE_DETECT only. */
+static int fake_embed(int ch, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    const char *e = getenv("VIGIL_FAKE_DETECT");
+    if (!e || !strstr(e, "embed")) {
+        snprintf(why, cap, "no face embedding model");
+        return -1;
+    }
+    for (int i = 0; i < HAL_FACE_EMB; ++i) out[i] = (i % 16 == ch % 16) ? 1.0f : 0.05f * (float)((i * 7 + ch) % 5);
+    return 0;
+}
+
+int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (ch < 0 || ch >= CH_MAX) return -1;
+    pthread_mutex_lock(&g_lock);
+    int ok = g_ch[ch].open && g_ch[ch].face && g_ch[ch].face_obj == obj;
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        snprintf(why, cap, "no such face");
+        return -1;
+    }
+    return fake_embed(ch, out, why, cap);
+}
+
+int hal_det_face_embed_jpeg(const uint8_t *jpeg, size_t len, float out[HAL_FACE_EMB], char *why, size_t cap)
+{
+    if (!jpeg || len < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8) {
+        snprintf(why, cap, "not a JPEG");
+        return -1;
+    }
+    return fake_embed(0, out, why, cap);
 }

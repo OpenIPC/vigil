@@ -308,6 +308,27 @@ def main():
         idx = os.path.join(tmp, "disk", "vigil-images", day, "index")
         check(os.path.exists(idx) and len(open(idx).read().splitlines()) == 3, "the day's index on the disk: %s" % idx)
 
+        # ---- the Day summary: CAM1's day as tiles, the plate's and the
+        # person's with the camera's pictures; a recording's picture where
+        # this platform decodes none: 404; Face search: no likeness kept
+        doc = q("/api/v1/ai/summary?camera=1&" + span())
+        tiles = doc.get("tiles", [])
+        check(doc.get("total", 0) >= 2 and doc.get("events", 0) >= 2 and
+              {"plate", "human"} <= {t["type"] for t in tiles} and all(t.get("image") for t in tiles
+                                                                        if t["type"] in ("plate", "human")) and
+              [t["time"] for t in tiles] == sorted(t["time"] for t in tiles),
+              "/ai/summary: CAM1's plate and person, with their pictures, oldest first: %s" % doc)
+        for path, want in (("/api/v1/ai/summary?" + span(), 400), ("/api/v1/ai/summary?camera=1&from=0&to=999999", 400),
+                           ("/api/v1/ai/summary?camera=1&gap=5000&" + span(), 400),
+                           ("/api/v1/ai/thumb?camera=1&time=%d&box=zz" % t_from, 400),
+                           ("/api/v1/ai/thumb?camera=1&time=%d&box=10203040" % (t_from - 86400 * 30), 404)):
+            s, _, _ = api.call("GET", path)
+            check(s == want, "%s: %d (%d)" % (path, want, s))
+        s, _, _ = api.call("POST", "/api/v1/ai/faces/search?" + span(), {"image": img})
+        check(s == 404, "/ai/faces/search of a face with no likeness kept: 404 (%d)" % s)
+        s, _, _ = api.call("POST", "/api/v1/ai/faces/search?" + span(), {"nothing": 1})
+        check(s == 400, "/ai/faces/search with no face said: 400 (%d)" % s)
+
         # ---- the samples sent to train on: a plate the camera was unsure of
         for bad in ("https://club\nform = \"x=@/etc/passwd\"", "https://club\" -F x", "ftp://club"):
             s_, _, _ = api.json("PUT", "/api/v1/config/samples", {"enabled": False, "server": bad})
