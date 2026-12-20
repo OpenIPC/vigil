@@ -34,7 +34,16 @@
 #include "sys_curl.h"
 #include "rec_sched.h"
 #include "rec_store.h"
+#include "rec_thumb.h"
 #include "vg_thread.h"
+
+/* A detection's picture for the images share (event 4): at most this
+ * size; a keyframe looked for from the detection on, once recorded. */
+#define AI_SHOT_W 640
+#define AI_SHOT_H 360
+#define AI_SHOT_Q 60                    /* tens of KiB, as the cameras' own (640x360): snapshot.quality made 400 KB at 720p */
+#define AI_SHOT_WITHIN_S 8              /* a keyframe looked for from the detection on */
+#define AI_SHOT_WAIT_MS 4000            /* ... once recorded: the writer's last seconds */
 
 #define CAMERA_MS    8000           /* the camera's whole answer */
 #define STILL_MS     1000           /* a decoder's next picture (1 fps is the slowest camera) */
@@ -1034,10 +1043,11 @@ static void on_plate(void *user, const plate_t *p)
 static void ai_job_add(int ch, ai_kind_t k, const hal_det_obj_t *o, const char *plate, const char *object, int conf)
 {
     if (!W.up || W.stop) return;
-    int id = job_add(ch, ai_kind_name(k), 4, time(NULL));
+    int id = job_add(ch, ai_kind_name(k), 4, time(NULL) - 1);
     for (int i = 0; id > 0 && i < JOBS; ++i) {
         job_t *j = &W.jobs[i];
         if (j->id != id) continue;
+        j->next_at = mono_ms() + AI_SHOT_WAIT_MS;
         j->ai_kind = k;
         j->conf = conf;
         if (o) {
@@ -1096,24 +1106,33 @@ static int jpeg_size(const unsigned char *j, size_t n, unsigned *w, unsigned *h)
     return -1;
 }
 
-/* Event 4: the channel's picture now (the decoder's, else the camera's
- * JPEG, as snapshots come; at most AI_SHOT_W wide), kept in the images
- * share as the detection's frame, so the event lists (the screen's, the
- * web's, XM's apps') show it as they show a camera's own detection. */
-#define AI_SHOT_W 1280
+/* Event 4: the detection's picture, kept in the images share as its
+ * frame, so the event lists (the screen's, the web's, XM's apps') show it
+ * as they show a camera's own detection. */
 static void ai_job(const vigil_config_t *c, job_t *j)
 {
-    int src = snapshot_src(c->snapshot.source);
-    if (j->ch < c->n_cameras && snapshot_src(c->cameras[j->ch].snapshot_source) > SNAPSHOT_AUTO) src = SNAPSHOT_AUTO;
-    snapshot_size_t sz = { .w = AI_SHOT_W, .asked = 1 };
+    snapshot_size_t sz = { .w = AI_SHOT_W, .h = AI_SHOT_H, .quality = AI_SHOT_Q, .asked = 1 };
     unsigned char *jpg = NULL;
     size_t len = 0;
     unsigned w = 0, h = 0;
-    char used[24], err[160];
+    char used[24], err[160], err2[160] = "";
     int status;
-    if (snapshot_take_sized(j->ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, &sz, &jpg, &len, &w, &h, used,
-                            sizeof used, &status, err, sizeof err) < 0) {
-        vg_log("CAM%d: no picture of the recorder's %s: %s", j->ch + 1, ai_kind_name(j->ai_kind), err);
+    /* The screen's picture when it decodes the camera (the moment itself);
+     * else the recording's keyframe from the detection on (the sub-stream:
+     * tens of KiB); else the camera's own JPEG, full size (hundreds). */
+    int rc = snapshot_take_sized(j->ch, SNAPSHOT_NVR, &sz, &jpg, &len, &w, &h, used, sizeof used, &status, err,
+                                 sizeof err);
+    if (rc < 0)
+        rc = rec_thumb_frame(j->ch + 1, j->when, AI_SHOT_WITHIN_S, AI_SHOT_W, AI_SHOT_H, &jpg, &len, &w, &h, err2,
+                             sizeof err2);
+    if (rc < 0) {
+        int src = snapshot_src(c->snapshot.source);
+        if (j->ch < c->n_cameras && snapshot_src(c->cameras[j->ch].snapshot_source) > SNAPSHOT_AUTO) src = SNAPSHOT_AUTO;
+        rc = snapshot_take_sized(j->ch, src < 0 ? SNAPSHOT_AUTO : (snapshot_src_t)src, &sz, &jpg, &len, &w, &h, used,
+                                 sizeof used, &status, err, sizeof err);
+    }
+    if (rc < 0) {
+        vg_log("CAM%d: no picture of the recorder's %s: %s; %s", j->ch + 1, ai_kind_name(j->ai_kind), err2, err);
         return;
     }
     if ((!w || !h) && jpeg_size(jpg, len, &w, &h) < 0) w = h = 0;

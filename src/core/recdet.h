@@ -183,8 +183,8 @@ void recdet_on_face(recdet_face_fn fn);
 
 /* Who keeps a picture of a person or a vehicle the recorder found (the
  * app: the camera's picture now, as a camera's own detection brings one,
- * so event lists show it): the best of the look, at most once per camera
- * and kind per CHANNEL_EVENT_HOLD s. On the detection thread, quick: it
+ * so event lists show it): the best of the look as its event starts (none
+ * of its kind on that camera for CHANNEL_EVENT_HOLD s before). On the detection thread, quick: it
  * only queues. NULL: none. */
 typedef void (*recdet_obj_fn)(int ch, const hal_det_obj_t *o);
 void recdet_on_object(recdet_obj_fn fn);

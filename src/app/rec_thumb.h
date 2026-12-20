@@ -36,4 +36,14 @@
  * Any thread; blocks while it is made (tens of ms, seconds at worst). */
 int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err, size_t cap);
 
+/* Camera `cam1`'s recorded picture at `t`, whole: the first keyframe of
+ * its sub-stream (its main stream when it recorded none) from `t` to
+ * `within_s` after, decoded at its size, at most `max_w` x `max_h`
+ * (never scaled up), not kept here. 0 with *jpeg (malloc'd), *w, *h;
+ * -1 with `err`. A detection's event picture where the screen decodes
+ * none of the camera: the sub-stream's few tens of KiB, not the camera's
+ * full-size JPEG. Any thread; blocks while it decodes. */
+int rec_thumb_frame(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                    size_t *len, unsigned *w, unsigned *h, char *err, size_t cap);
+
 #endif /* REC_THUMB_INC_H */

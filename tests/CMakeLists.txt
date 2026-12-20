@@ -155,7 +155,7 @@ add_test(NAME sys COMMAND test_sys)
 
 # snapshot.c (src/app) on a faked decoder picture; snapshot_nvr decodes
 # what it made with PIL.
-add_executable(test_snapshot test_snapshot.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
+add_executable(test_snapshot test_snapshot.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c ${CMAKE_SOURCE_DIR}/src/app/rec_thumb.c
                ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c)
 target_include_directories(test_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_link_libraries(test_snapshot PRIVATE vigil_sys vigil_core)
@@ -190,7 +190,7 @@ if(TARGET vigil_ui)
                  ${CMAKE_SOURCE_DIR}/src/app/ui_mgmt.c ${CMAKE_SOURCE_DIR}/src/app/ui_bak.c ${CMAKE_SOURCE_DIR}/src/app/input_evdev.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_ai_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_models_bridge.c ${CMAKE_SOURCE_DIR}/src/app/ui_cam_bridge.c ${CMAKE_SOURCE_DIR}/src/app/jpeg_dec.c
                  ${CMAKE_SOURCE_DIR}/src/app/link_ping.c ${CMAKE_SOURCE_DIR}/src/app/cam_preview.c
-                 ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c
+                 ${CMAKE_SOURCE_DIR}/src/app/ui_play_bridge.c ${CMAKE_SOURCE_DIR}/src/app/snapshot.c ${CMAKE_SOURCE_DIR}/src/app/rec_thumb.c
                  ${CMAKE_SOURCE_DIR}/src/app/ui_status_bridge.c
                  ${CMAKE_SOURCE_DIR}/src/app/jpeg_enc.c ${CMAKE_SOURCE_DIR}/src/app/hw_jpeg.c
                  ${CMAKE_SOURCE_DIR}/src/platform/generic/hal_detect_fake.c)

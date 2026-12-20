@@ -84,7 +84,7 @@ typedef struct {
     unsigned         found;
     unsigned         faces;
     long long        face_shot_ms;  /* its last face's pictures were kept then */
-    long long        obj_shot_ms[2];    /* ... a person's, a vehicle's picture asked for then */
+    long long        obj_seen_ms[2];    /* a person, a vehicle last reported then (0 never) */
     char             why[48];
     /* plates from its main stream's keyframes (read for plates, looked at
      * on its sub-stream): the tap, and the keyframe taken and not read yet
@@ -476,15 +476,16 @@ static void report(int ch, const hal_det_result_t *r)
         }
     }
     recdet_face_fn fn = g_face_fn;
-    /* a person's and a vehicle's picture, an event hold apart each (a car
-     * standing there is one picture, not four a second) */
+    /* a person's and a vehicle's picture as their event starts: seen after
+     * an event hold of none (a car parked all day is one picture, not one
+     * every few seconds: 169 in 7 minutes on a 5-camera recorder) */
     recdet_obj_fn ofn = g_obj_fn;
     int obj_shot[2] = { -1, -1 };
-    for (int s = 0; s < 2 && ofn; ++s) {
+    for (int s = 0; s < 2; ++s) {
         int i = best_i[s];                      /* HAL_DET_PERSON, HAL_DET_VEHICLE: bits 0 and 1 */
-        if (i < 0 || (c->obj_shot_ms[s] && now - c->obj_shot_ms[s] < CHANNEL_EVENT_HOLD * 1000LL)) continue;
-        c->obj_shot_ms[s] = now;
-        obj_shot[s] = i;
+        if (i < 0) continue;
+        if (ofn && (!c->obj_seen_ms[s] || now - c->obj_seen_ms[s] >= CHANNEL_EVENT_HOLD * 1000LL)) obj_shot[s] = i;
+        c->obj_seen_ms[s] = now;
     }
     pthread_mutex_unlock(&g_lock);
     for (int s = 0; s < 2; ++s)
