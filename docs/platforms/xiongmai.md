@@ -186,6 +186,18 @@ NBD88X16S-KL-V3 with x264 and x265 streams with B pyramids from the test
 camera: the three VO buffers held consecutive pictures in display order,
 rising from one read to the next.
 
+Playback of recordings goes through the same decoders (the live view
+lends a tile's); on the NBD88X16S-KL-V3 a recording of the 2688x1520
+main stream (on a loop-mounted vfat disk) played on the monitor.
+
+A run of 36 minutes on the NBD88X16S-KL-V3 with four channels (the two
+cameras' main streams and, as channels 3 and 4, their sub-streams),
+switching between 2x2, 1x1 (each channel) and 3x3 every 3 minutes: no
+decoder errors, 15 fps a tile (the cameras' rate; 11.5 on the 2688x1520
+main stream full screen, its camera set to 12), `vigild`'s RSS between
+13.0 and 14.7 MiB with no growth, the media memory back to the same
+18.1 MiB each time 2x2 came back, `vigild` at about 6% of the two cores.
+
 `hal_dec_still` (snapshots at the main stream's size, `source=nvr`, the
 Day summary's and the plates' pictures) decodes a keyframe on a decoder
 of its own, between two of the tiles' pictures, the post-processor writing
