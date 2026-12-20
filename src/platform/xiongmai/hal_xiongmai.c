@@ -3,10 +3,9 @@
  * open modules: the screen on HDMI and VGA (open_vo: vo_out.c) and one
  * camera's sound on HDMI and the line out (open_i2s, open_acodec).
  *
- * The decoder (vdec_xm.c, the VC8000D through open_h265d) is the plumbing
- * so far and off by default, so no picture in the tiles: the cameras are
- * recorded, listened to and set up on the screen
- * (docs/platforms/xiongmai.md, "Decoder").
+ * The decoder (vdec_xm.c, the VC8000D through open_h265d): H.265 into the
+ * tiles on the XM8536E; off by default on the XM8536D, whose tiles stay
+ * black (docs/platforms/xiongmai.md, "Decoder").
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -37,12 +36,24 @@ static hal_caps_t g_caps = {
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 
+/* The Mode's NVR table (hal_mem_budget): no analytics engine, and the
+ * decoder's memory not measured, so no row costs a decoder anything; the
+ * video memory counted is the UI's two buffers at 1920x1080 in the MMZ
+ * (vo_out.c, ARGB8888 at most), the only part known (open_mmz says no
+ * total). Estimated. With no decoder (max_decoders -1) no row decodes a
+ * camera; with one, as many as there are tiles (hal_init). */
+static hal_mem_budget_t g_mem = {
+    .video_kb = 2 * 1920 * 1080 * 4 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
+    .max_decoders = -1, .max_w = 1920, .max_h = 1080,
+};
+
 /* ---- platform ---------------------------------------------------------------------- */
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
     vdec_xm_init(&g_caps);
+    g_mem.max_decoders = g_caps.decoder ? VO_TILES : -1;
     /* the codec's input, where open_i2s has it */
     g_caps.audio_in = access("/dev/ai", R_OK) == 0;
     return 0;
@@ -83,14 +94,6 @@ int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-/* The Mode's NVR table (hal_mem_budget): no decoder yet and no analytics
- * engine, so nothing is decoded in any row; the video memory counted is
- * the UI's two ARGB8888 buffers at 1920x1080 in the MMZ (vo_out.c), the
- * only part known (open_mmz says no total). Estimated. */
-static const hal_mem_budget_t g_mem = {
-    .video_kb = 2 * 1920 * 1080 * 4 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
-    .max_decoders = -1, .max_w = 1920, .max_h = 1080,
-};
 const hal_mem_budget_t *hal_mem_budget(void) { return &g_mem; }
 
 /* ---- display ------------------------------------------------------------------------- */
@@ -430,13 +433,13 @@ int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
-    c->why = "the XM8536D has no video encoder";
+    c->why = "this platform drives no video encoder";
 }
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
     (void)cfg, (void)cb, (void)user;
-    snprintf(why, cap, "the XM8536D has no video encoder");
+    snprintf(why, cap, "this platform drives no video encoder");
     return -1;
 }
 

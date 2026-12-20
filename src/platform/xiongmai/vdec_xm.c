@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* vdec_xm.c — hal_decoder.h on the XM8536D: each channel's access units
+/* vdec_xm.c — hal_decoder.h on the XM8536D and XM8536E: each channel's access units
  * decoded on the VC8000D (vc8kd.c), one picture a run, by one worker
  * thread for every channel, the post-processor writing the picture at its
  * window's size straight into a buffer of the channel's VO channel
@@ -10,7 +10,9 @@
  *
  * VIGIL_XM_DECODER in the environment picks what runs, while it is being
  * brought up (docs/platforms/xiongmai.md, "Decoder"):
- *   unset      no decoder offered (the tiles stay black)
+ *   unset      h265 on the XM8536E (its core seen decoding on a board), no
+ *              decoder offered on the XM8536D (the tiles stay black)
+ *   off        no decoder offered
  *   h265       H.265 decoded for real (vdec_h265.c): the stream parsed, the
  *              references kept, every register the picture needs; H.264
  *              not offered yet
@@ -35,6 +37,7 @@
 #include "vdec_h265.h"
 #include "vdec_xm.h"
 #include "vo_out.h"
+#include "vg_thread.h"
 
 #define QDEPTH     6                /* access units a channel may have waiting */
 /* The QEMU model looks for parameter sets in the 2 KiB before a run's
@@ -191,6 +194,7 @@ static const vdec_mem_ops_t k_mem = { mmz_get, mmz_put, mmz_flush };
 
 static void *worker(void *arg)
 {
+    vg_thread_name("vdec");
     (void)arg;
     pthread_mutex_lock(&g.lock);
     while (!g.stop) {
@@ -368,20 +372,28 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
 void vdec_xm_init(hal_caps_t *caps)
 {
     const char *want = getenv("VIGIL_XM_DECODER");
-    if (!want) return;
-    if (!strcmp(want, "plumbing")) g.mode = MODE_PLUMBING;
-    else if (!strcmp(want, "h265")) g.mode = MODE_H265;
-    else return;
+    if (want && !strcmp(want, "plumbing")) g.mode = MODE_PLUMBING;
+    else if (want && !strcmp(want, "h265")) g.mode = MODE_H265;
+    else if (want) return;                      /* off, or not known */
     vc8kd_info_t info;
     if (vc8kd_open(&info)) return;
+    if (!want) {
+        /* the XM8536E's core decodes on a board; the XM8536D's not yet
+         * without faults (OpenIPC/vigil#100): there it is asked for */
+        if (!vc8kd_pp_at384()) {
+            vc8kd_close();
+            return;
+        }
+        g.mode = MODE_H265;
+    }
     g.mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g.mmz < 0 || mmz_get(&g.stream, "vigil_vdec_stream", STREAM_PAD + STREAM_MAX)) {
         if (g.mmz < 0) perror("xiongmai: /dev/mmz");
         vdec_xm_shutdown();
         return;
     }
-    fprintf(stderr, "xiongmai: decoder 0x%08x build 0x%08x: %s (VIGIL_XM_DECODER)\n", info.id, info.build,
-            g.mode == MODE_H265 ? "H.265" : "the plumbing only");
+    fprintf(stderr, "xiongmai: decoder 0x%08x build 0x%08x: %s%s\n", info.id, info.build,
+            g.mode == MODE_H265 ? "H.265" : "the plumbing only", want ? " (VIGIL_XM_DECODER)" : "");
     g.on = 1;
     caps->decoder = 1;
     caps->dec_shown_only = 1;
