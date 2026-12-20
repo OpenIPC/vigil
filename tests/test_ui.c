@@ -9171,6 +9171,13 @@ static void test_alarm_pages(void)
     CHECK(ui_page_top() && find("Live alarms", 0) && find("Nothing is going off.", 0) && !find(SAVE, 0),
           "EVENTS: Live alarms, nothing on, nothing to save");
 
+    /* Gate's question of what it reports stays out (its address answers
+     * nobody here): asked, and the answer never comes, whatever the time
+     * this run takes; a real question would fail at a time of its own. */
+    {
+        cio_caps_t asking = { .state = CIO_BUSY, .inputs = -1, .outputs = -1 };
+        cam_io_put(0, &asking);
+    }
     /* Camera events: Yard's motion shown full screen, mailed, PTZ Gate to 3, not on Sundays. */
     nav_to("Camera events");
     CHECK(find("The switch arms the event's actions", 1) && find("Motion", 0) && find("Line crossing", 0) &&
