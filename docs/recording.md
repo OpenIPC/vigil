@@ -480,9 +480,13 @@ recorded spans; players skip the gaps.
 
 ### On the screen (HDMI)
 
-Playback uses the same decoders as live view: on the SSR621Q four
-pictures at once (`mi_vdec` MaxChnNum 4), so a four-camera synchronous
-playback replaces the live view while it runs. Speeds: 1/4x to 4x by
+Playback uses the same decoders as live view and replaces it while it
+runs: as many cameras at once as the Mode's budget plays
+(`nvr_play_limits`): Operation > Mode's Playback from their main
+streams, and from their sub-streams as many as the decoders' room the
+live grid gives back, the sessions and the measured rates take (often
+every channel). The queues read ahead share 8 MB (at least 160 KB a
+track), so 36 cameras fit an 80 MB SSR621Q. Speeds: 1/4x to 4x by
 pacing; 8x to 64x every picture as fast as the decoder takes them (a
 timelapse), falling back to keyframes where it cannot keep up; 128x
 keyframes only; backwards keyframe by keyframe. The timeline's tracks
@@ -498,7 +502,7 @@ every picture. A double-click on a tile (screen and web alike) plays
 that camera's main stream alone from the same moment; a double-click or
 Back (Esc) returns to the cameras before, from where it is then.
 Recording the sub-stream too (Record Mode) is what lets many cameras
-play every picture at once (Operation > Mode, Playback at once); it costs
+play every picture at once (Operation > Mode, Sub-stream playback); it costs
 the sub-stream's share of the disk.
 
 ### In a browser

@@ -3,8 +3,8 @@
  * "On the screen"): the screen's playback, and anything else that wants
  * pictures of the store paced in time.
  *
- * Up to PLAY_TRACKS streams (a camera's main or sub-stream each) play
- * together. Two threads per player:
+ * Up to PLAY_TRACKS streams (a camera's main or sub-stream each: every
+ * channel, CHANNEL_MAX) play together, their queues sharing a few MB. Two threads per player:
  *
  *   reader   reads each track's fragments from the pool (rec_read.h: the
  *            fragment table, then one fragment at a time), a few seconds
@@ -61,7 +61,7 @@
 #include "rec_read.h"
 #include "vg_types.h"
 
-#define PLAY_TRACKS      4
+#define PLAY_TRACKS      36             /* CHANNEL_MAX */
 #define PLAY_Q           4              /* 1x */
 #define PLAY_KEYS_PER_S  16             /* keyframes a second per track at most, at the fast speeds */
 #define PLAY_KEYS_SMOOTH 16             /* keyframes a second that look like a timelapse: from here keyframes only */

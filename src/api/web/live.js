@@ -19,7 +19,7 @@
     empty: 'No camera', disabled: 'Disabled', connecting: 'Connecting…', offline: 'Offline', no_video: 'No video',
     auth: 'The camera refused the user or the password', codec: 'Neither H.264 nor H.265', live: '',
   };
-  const LAYOUTS = [1, 4, 9, 16];
+  const LAYOUTS = [1, 4, 9, 10, 16];
   // An analog input's format, a moment in the middle of its tile when its
   // signal comes or its format changes (the status' signal_seq moves), as
   // on the recorder's screen; per camera, kept across visits to the page.
@@ -422,24 +422,36 @@
     }
   }
 
-  // A layout's button: its grid, n x n squares.
-  function splitIcon(n) {
+  // A layout's windows on its grid (the screen's ui_layout.c): [column,
+  // row, columns, rows] each; 10 is 2+8, two 2 x 2 across the top of a
+  // 4 x 4 grid and two rows of four under them, the others n x n.
+  function cellsOf(layout) {
+    if (layout === 10) {
+      const c = [[0, 0, 2, 2], [2, 0, 2, 2]];
+      for (let i = 0; i < 8; ++i) c.push([i % 4, 2 + Math.floor(i / 4), 1, 1]);
+      return { side: 4, cells: c };
+    }
+    const n = Math.round(Math.sqrt(layout)), c = [];
+    for (let i = 0; i < layout; ++i) c.push([i % n, Math.floor(i / n), 1, 1]);
+    return { side: n, cells: c };
+  }
+  // A layout's button: its windows drawn on its grid.
+  function splitIcon(layout) {
     const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
     s.setAttribute('viewBox', '0 0 24 24');
     s.setAttribute('class', 'icon');
-    const gap = 1.5, w = (20 - gap * (n - 1)) / n;
-    for (let y = 0; y < n; ++y)
-      for (let x = 0; x < n; ++x) {
-        const r = document.createElementNS(NS, 'rect');
-        r.setAttribute('x', 2 + x * (w + gap));
-        r.setAttribute('y', 2 + y * (w + gap));
-        r.setAttribute('width', w);
-        r.setAttribute('height', w);
-        r.setAttribute('rx', n > 3 ? 0.5 : 1);
-        r.setAttribute('fill', 'currentColor');
-        r.setAttribute('stroke', 'none');
-        s.appendChild(r);
-      }
+    const { side, cells } = cellsOf(layout), gap = 1.5, w = (20 - gap * (side - 1)) / side;
+    for (const [x, y, cw, ch] of cells) {
+      const r = document.createElementNS(NS, 'rect');
+      r.setAttribute('x', 2 + x * (w + gap));
+      r.setAttribute('y', 2 + y * (w + gap));
+      r.setAttribute('width', cw * w + (cw - 1) * gap);
+      r.setAttribute('height', ch * w + (ch - 1) * gap);
+      r.setAttribute('rx', side > 3 ? 0.5 : 1);
+      r.setAttribute('fill', 'currentColor');
+      r.setAttribute('stroke', 'none');
+      s.appendChild(r);
+    }
     return s;
   }
 
@@ -458,7 +470,7 @@
     const grid = h('div.grid');
     // the screen's bar (ui_live.c): the layouts, each drawn as its grid, the pages
     const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
-      splitIcon(Math.sqrt(n))));
+      splitIcon(n)));
     const prev = h('button', { title: 'Previous cameras', on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: 'Next cameras', on: { click: () => setPage(page + 1) } }, icon('next'));
     const which = h('span.which');
@@ -692,10 +704,10 @@
       tiles.length = 0;
       grid.textContent = '';
       builtCount = count();
-      const n = big ? 1 : layout, cols = Math.sqrt(n);
+      const n = big ? 1 : layout, lay = cellsOf(n);
       grid.classList.toggle('one', n === 1);        // one camera: a touch shows its tools (app.css)
-      grid.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
-      grid.style.gridTemplateRows = 'repeat(' + cols + ', minmax(0, 1fr))';
+      grid.style.gridTemplateColumns = 'repeat(' + lay.side + ', minmax(0, 1fr))';
+      grid.style.gridTemplateRows = 'repeat(' + lay.side + ', minmax(0, 1fr))';
       if (page >= pages()) page = 0;
       const first = big ? big : page * layout + 1;
       for (let i = 0; i < n; ++i) {
@@ -703,6 +715,9 @@
         const t = makeTile(cam);
         if (cam > count()) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
         tiles.push(t);
+        const [cx, cy, cw, chh] = lay.cells[i];
+        t.el.style.gridColumn = (cx + 1) + ' / span ' + cw;
+        t.el.style.gridRow = (cy + 1) + ' / span ' + chh;
         grid.appendChild(t.el);
         if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
       }
@@ -781,8 +796,8 @@
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', 'UTC Control', () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', 'Color', () => colorPanel(t), need('cameras')));
       items.push(item('display', 'Display', () => VG.go('#/settings/display/output'), need('system')));
-      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(Math.sqrt(n)), ' ' + (n === 1 ? 'One camera' : n + ' cameras'))));
-      items.push(h('div.split', h('button', { type: 'button' }, splitIcon(2), ' Split ▸'), split));
+      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? 'One camera' : n === 10 ? '10 cameras (2+8)' : n + ' cameras'))));
+      items.push(h('div.split', h('button', { type: 'button' }, splitIcon(4), ' Split ▸'), split));
       items.push(item('x', 'Exit', () => VG.exit()));
       menuEl = h('div.ctxmenu', items);
       menuEl.style.left = Math.min(e.clientX, window.innerWidth - 240) + 'px';

@@ -515,13 +515,18 @@ with a submenu).
 
 ![Split opened by the pointer resting on it](../tests/ui/split_hover.png)
 
-**Split** offers 1, 4, 8, 9, 16, 32 and 64 windows, those up to the
+**Split** offers 1, 4, 8, 9, 10, 16, 25, 32, 36 and 64 windows, those up to the
 number of channels the platform can show (`hal_caps()->max_channels`:
 4 on most platforms, so 1 and 4; 8 on a hi3520dv200 DVR, whose analog inputs
 and IP cameras run together, so 1, 4 and 8); the current one is checked.
 The geometry is `ui_layout_cells`: N x N grids for 1, 4, 9, 16 and 64;
 **8** is the classic one large window (3 x 3 cells of a 4 x 4 grid) with
-three small ones down the right and four along the bottom; **32** is an
+three small ones down the right and four along the bottom; **10** (2+8)
+is two large windows (2 x 2 cells each) across the top of a 4 x 4 grid
+and two rows of four small ones under them, each large one about a
+quarter of the screen, so it shows its sub-stream as any quarter tile
+does at 720p and 1080p (the main stream in a tile larger than a quarter,
+`channel.c` view_for); **32** is an
 8 x 4 grid of equal windows, which on a 16:9 screen is the usual way to
 show 32. Window edges are on 16-pixel columns and even rows. Paging walks
 through the channels a page at a time (1 window with four cameras: four
@@ -1077,7 +1082,7 @@ Maintenance, Mode, then the configuration's Export, Import and Factory reset
 ([architecture.md](architecture.md#mode-and-capabilities), [api.md](api.md#mode)).
 What is in force is the row chosen when the page opens (the platform's
 own mode until one is chosen); where that mode is none of the rows, none
-is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 16, 25, 32, 36, 64
+is chosen and one line above the table says so. On an NVR, a radio list of its channel counts (1, 4, 8, 9, 10, 16, 25, 32, 36, 64
 as the platform decodes them); on a board with analog inputs, a DVR's
 table: a row per mode, a column per kind of input, the analog resolutions
 from the largest (1080P, 1080N, 720P, 960H, ...) then the IP classes (IP
@@ -1103,12 +1108,17 @@ the page is the trade instead, with no section of its own for what is in
 force: the drop-downs open at the size and display in force (none chosen:
 the largest size and Live view, as the platform's own layout runs) and the
 table at the mode in force's channels; a trade saved but not laid out
-yet says in one line that it takes effect after the reboot. Decoding: *Largest camera picture
-decoded*, the sizes the decoder takes (2MP, 4MP, 8MP, 12MP), and *Local
-display*: Live view, Menus only (the menus over black, no camera and no
-playback on this screen; the web and the app show them), None (nothing on
-this screen, no zero channel), each saying what it gives up. Channels and
-analytics: a row per channel count (4, 9, 16, 32, 36, 64 up to the
+yet says in one line that it takes effect after the reboot. Decoding: *Max
+Resolution*, the sizes the decoder takes (2MP, 4MP, 5MP: 2592x1944,
+8MP, 12MP); *Local
+display*: Live view, Menus only (cameras on the web and the app), None
+(nothing here, no zero channel); with Live view, *Playback*: a number,
+the cameras played at once from their main streams (1, 4, 9, ... those a
+row fits), and beside it, read only, *Sub-stream playback*: how many play
+at once from their sub-streams in the row chosen (the decoders' room the
+live grid gives back, the sessions and rates; it follows every choice).
+Every help is one line. Channels and
+analytics: a row per channel count (4, 9, 10, 16, 32, 36, 64 up to the
 board's, its own count last), columns Detection, Plates, Faces,
 Loitering, Face search (a tick where it fits, a dash where not) and
 For analytics (the video memory left), "does not fit" in red where the
@@ -1357,10 +1367,13 @@ panel and taller rows, had 960x548).
 - **Channel:**, at the bottom of the panel: a square per channel with its
   number, eight to a row up to the recorder's channels (scrolling when
   there are more rows than fit), those without a camera greyed; a click
-  adds or removes it, at most four at once (the decoders: more says so).
+  adds or removes it, as many at once as Operation > Mode's Playback
+  plays (from sub-streams; past that a toast says the count).
   Between them and the calendar, the pictures of the event the pointer is
   on (**An event's pictures**, below).
-- **Video**: one camera, or two to four in a 2x2 grid, nothing written
+- **Video**: one camera, or the live view's grids (2x2 up to 4, 3x3 up
+  to 9, 2+8 for 10, 4x4 up to 16, ... up to the recorder's channels,
+  `ui_layout_cells`), nothing written
   over the picture but what a tile does instead of showing it: **No
   recording** with nothing recorded at the clock, **End of the
   recordings** at the end of what is recorded, **No decoder free** (asked
@@ -1369,8 +1382,8 @@ panel and taller rows, had 960x548).
   tiles' order (left to right, top to bottom). A click on a tile, or on
   a track's number, chooses it (an accent frame and a mark by its track):
   Snapshot, Stream, the sound and Save take the chosen tile. The live view
-  is hidden while the page is open and has given its decoders over (the
-  SSR621Q has four); closing the page brings it back at once, from the GOP
+  is hidden while the page is open and has given its decoders over;
+  closing the page brings it back at once, from the GOP
   each stream keeps. Recording never stops.
 - **Digital zoom**, as the live view's ([Digital zoom](#digital-zoom): `ui_zoom.c`, where
   the platform crops, `hal_caps()->zoom`): the wheel over a tile showing a
@@ -1406,13 +1419,14 @@ panel and taller rows, had 960x548).
     Event, with the kinds of the events in it); the one playing is
     marked; a click plays one from its start. The first 288 of a day.
   - **Stream**: the chosen tile's camera plays **Auto**, **Main** or
-    **Sub** (the button says what Auto plays now: "Auto (sub)"). With two
-    to four cameras playing (as small live tiles show the sub-stream),
-    Auto is the sub-stream where it has video at the clock (`record_sub`)
-    and the main stream where only that has, per time, not per day
-    (docs/recording.md "Auto"): a seek, a start and playing on from one
-    into the other alike, the track drawing both streams' spans; with
-    one camera the main one. The speed never changes the stream.
+    **Sub** (the button says what Auto plays now: "Auto (sub)"). Up to
+    the Mode's Playback count (main streams at once) Auto is the main
+    stream; with more cameras it is the sub-stream where it has video at
+    the clock (`record_sub`) and the main stream where only that has, per
+    time, not per day (docs/recording.md "Auto"): a seek, a start and
+    playing on from one into the other alike, the track drawing both
+    streams' spans. Main chosen counts against that count too (past it:
+    said). The speed never changes the stream.
   - **Events**: a list with a box per kind in its colour, and **All**
     (the default): what the tracks draw, and what Previous and Next stop
     at.
@@ -1431,8 +1445,11 @@ panel and taller rows, had 960x548).
   forward (**.**) decodes the next one; a picture back (**,**) decodes
   from the keyframe before the previous picture up to it (the pictures
   between flash by: the decoders show whatever they decode).
-- **Tracks**: four, one bar each, about half as high as the rows before,
-  the camera's number at the left, the playhead across the four. On the
+- **Tracks**: four rows, about half as high as the rows before: up to
+  four cameras a bar each, the camera's number at the left; with more,
+  the first row is **All** (every camera's recording merged, their
+  events one mark a pixel column a kind) and the other three the chosen
+  tile's camera and the two after it. The playhead across the four. On the
   bar, each over the one before (the owner's order):
 
   | Colour | Kind | The store's events |

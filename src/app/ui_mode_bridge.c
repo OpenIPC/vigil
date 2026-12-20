@@ -213,7 +213,7 @@ static void models_known(nvr_models_t *out)
     }
 }
 
-static int catalogue_nvr(const char *res, const char *disp, const char *play, ui_mode_cat_t *o)
+static int catalogue_nvr(const char *res, const char *disp, int play, ui_mode_cat_t *o)
 {
     if (catalogue(o) < 0) return -1;
     const hal_mem_budget_t *mb = mem_budget();
@@ -223,7 +223,7 @@ static int catalogue_nvr(const char *res, const char *disp, const char *play, ui
     snprintf(o->res_now, sizeof o->res_now, "%s", c->mode.max_res);
     snprintf(o->disp_now, sizeof o->disp_now, "%s", c->mode.display[0] ? c->mode.display : "live");
     o->pending = nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(&g_row)) ||
-                 nvr_boot_play_pending(c->mode.play_n, !strcmp(c->mode.play_from, "sub"));
+                 nvr_boot_play_pending(c->mode.play_n);
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);
     for (int i = 0; i < nc && o->n_res < UI_NVR_RES; ++i) {
@@ -237,24 +237,9 @@ static int catalogue_nvr(const char *res, const char *disp, const char *play, ui
     if (d < 0) d = HAL_DISP_LIVE;
     snprintf(o->res_sel, sizeof o->res_sel, "%s", nvr_res_key(r));
     snprintf(o->disp_sel, sizeof o->disp_sel, "%s", nvr_disp_key(d));
-    /* the playback: the counts the player plays (PLAY_TRACKS), from the
-     * main streams or the sub-streams; in force, else asked for */
-    nvr_play_key(c->mode.play_n, !strcmp(c->mode.play_from, "sub"), o->play_now, sizeof o->play_now);
-    int pcount[8], np = nvr_play_counts(PLAY_TRACKS, pcount, 8);
-    for (int s = 0; s < 2; ++s)
-        for (int i = 0; i < np && o->n_play < UI_NVR_PLAYS; ++i) {
-            nvr_play_key(pcount[i], s, o->play[o->n_play], sizeof o->play[0]);
-            snprintf(o->play_name[o->n_play++], sizeof o->play_name[0], "%d from %s", pcount[i],
-                     s ? "sub-streams" : "main streams");
-        }
-    int pn = 0, psub = 0;
-    if (nvr_play_parse(play ? play : o->play_now, &pn, &psub) < 0 || pn < 1) pn = 1, psub = 0;
-    nvr_play_key(pn, psub, o->play_sel, sizeof o->play_sel);
-    for (int i = 0; i < c->n_cameras; ++i) {
-        if (!c->cameras[i].addr.protocol[0]) continue;
-        ++o->cams;
-        o->sub_rec += strcmp(c->cameras[i].record_sub, "stop") != 0;
-    }
+    /* the playback: main streams at once, in force, else asked for */
+    o->play_now = c->mode.play_n;
+    int pn = play > 0 ? play : c->mode.play_n > 0 ? c->mode.play_n : 1;
     for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k)
         snprintf(o->kinds[k], sizeof o->kinds[0], "%s", nvr_kind_name(k));
     o->video_mb = mb->video_kb / 1024;
@@ -269,6 +254,10 @@ static int catalogue_nvr(const char *res, const char *disp, const char *play, ui
     if (cap > CHANNEL_MAX) cap = CHANNEL_MAX;
     int counts[8], n = nvr_counts(cap, counts, 8);
     int same_choice = !strcmp(o->res_sel, o->res_now) && !strcmp(o->disp_sel, o->disp_now);
+    /* the counts offered: those some row fits at this size and display */
+    o->n_play = nvr_play_offered(mb, &m, counts, n, r, d, o->play, UI_NVR_PLAYS);
+    if (o->n_play && pn > o->play[o->n_play - 1]) pn = o->play[o->n_play - 1];
+    o->play_sel = pn;
     o->n_rows = 0;
     for (int i = 0; i < n && o->n_rows < UI_MODE_ROWS; ++i) {
         ui_mode_row_t *row = &o->rows[o->n_rows++];
@@ -280,7 +269,7 @@ static int catalogue_nvr(const char *res, const char *disp, const char *play, ui
         row->in_force_count = chmode_row_eq(&cr, &g_row);
         row->current = same_choice && row->in_force_count;
         nvr_row_t nr;
-        nvr_row_play(mb, &m, counts[i], r, d, pn, psub, &nr);
+        nvr_row_play(mb, &m, counts[i], r, d, pn < counts[i] ? pn : counts[i], &nr);
         row->nvr_fits = nr.fits;
         snprintf(row->nvr_why, sizeof row->nvr_why, "%s", nr.why);
         for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k) {
@@ -294,6 +283,7 @@ static int catalogue_nvr(const char *res, const char *disp, const char *play, ui
         snprintf(row->dec_note, sizeof row->dec_note, "%s", nr.note);
         snprintf(row->rate_note, sizeof row->rate_note, "%s", nr.fits ? nr.rate_note : "");
         snprintf(row->play_note, sizeof row->play_note, "%s", nr.fits ? nr.play_note : "");
+        row->play_subs = nr.fits ? nr.play_subs : 0;
     }
     return 0;
 }
@@ -339,7 +329,8 @@ static struct {
     pthread_mutex_t lock;
     int             busy, done, rc;
     chmode_row_t    row;
-    char            res[8], disp[8], play[12];  /* an NVR's trade ("": kept) */
+    char            res[8], disp[8];    /* an NVR's trade ("": kept) */
+    int             play;               /* ... main streams at once (0: kept) */
     char            msg[240];
 } g_ap = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -350,13 +341,13 @@ static void *apply_main(void *arg)
     char msg[240] = "";
     pthread_mutex_lock(&g_ap.lock);
     chmode_row_t row = g_ap.row;
-    char res[8], disp[8], play[12];
+    char res[8], disp[8];
     snprintf(res, sizeof res, "%s", g_ap.res);
     snprintf(disp, sizeof disp, "%s", g_ap.disp);
-    snprintf(play, sizeof play, "%s", g_ap.play);
+    int play = g_ap.play;
     pthread_mutex_unlock(&g_ap.lock);
     int rc = mgmt_mode_apply_nvr_play(ui_mode_budget(), mem_budget(), &row, res[0] ? res : NULL,
-                                      disp[0] ? disp : NULL, play[0] ? play : NULL, "", msg, sizeof msg) == MGMT_OK
+                                      disp[0] ? disp : NULL, play, "", msg, sizeof msg) == MGMT_OK
                  ? 0
                  : -1;
     pthread_mutex_lock(&g_ap.lock);
@@ -368,11 +359,11 @@ static void *apply_main(void *arg)
     return NULL;
 }
 
-static int apply_nvr(const char *id, const char *res, const char *disp, const char *play, char *msg, size_t cap);
+static int apply_nvr(const char *id, const char *res, const char *disp, int play, char *msg, size_t cap);
 
-static int apply(const char *id, char *msg, size_t cap) { return apply_nvr(id, NULL, NULL, NULL, msg, cap); }
+static int apply(const char *id, char *msg, size_t cap) { return apply_nvr(id, NULL, NULL, 0, msg, cap); }
 
-static int apply_nvr(const char *id, const char *res, const char *disp, const char *play, char *msg, size_t cap)
+static int apply_nvr(const char *id, const char *res, const char *disp, int play, char *msg, size_t cap)
 {
     chmode_row_t row;
     msg[0] = 0;
@@ -389,7 +380,7 @@ static int apply_nvr(const char *id, const char *res, const char *disp, const ch
     g_ap.row = row;
     snprintf(g_ap.res, sizeof g_ap.res, "%s", res ? res : "");
     snprintf(g_ap.disp, sizeof g_ap.disp, "%s", disp ? disp : "");
-    snprintf(g_ap.play, sizeof g_ap.play, "%s", play ? play : "");
+    g_ap.play = play;
     g_ap.busy = 1;
     g_ap.done = 0;
     pthread_t t;

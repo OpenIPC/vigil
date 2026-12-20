@@ -611,6 +611,14 @@ static void test_output_adj_config(void)
     memset(&e, 0, sizeof e);
     write_file(path, "version: 1\ndisplay:\n  ui_format: argb4444\n");
     CHECK(config_load_file(path, &c, &e) < 0 && e.n && strstr(e.e[0].path, "ui_format"), "ui_format argb4444: refused");
+    /* mode.play_from (a day's): sub meant play_n sub-streams, which the
+     * Mode counts by itself now: one main stream; main kept its count */
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\nmode:\n  play_n: 16\n  play_from: sub\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && c.mode.play_n == 1, "play_from sub: play_n 1 (%d)", c.mode.play_n);
+    memset(&e, 0, sizeof e);
+    write_file(path, "version: 1\nmode:\n  play_n: 4\n  play_from: main\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && c.mode.play_n == 4, "play_from main: play_n kept (%d)", c.mode.play_n);
     unlink(path);
     rmdir(dir);
 }

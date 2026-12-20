@@ -1294,18 +1294,18 @@ def main():
         # ---- the recorder's Mode: an NVR's channel counts, chosen with a PUT
         st, _, md = api.json("GET", "/api/v1/system/mode")
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
-        check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip", "25xip", "32xip", "36xip"] and
+        check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "10xip", "16xip", "25xip", "32xip", "36xip"] and
               md["current"]["id"] == "36xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
               "mode: a generic NVR's channel counts, 36 in force, none chosen (%s %s)" % (st, ids))
         # its trade: the picture sizes, the displays, a row per channel count with the analytics
         nv = md.get("nvr", {}) if st == 200 else {}
         rows = {r["channels"]: r for r in nv.get("rows", [])}
-        check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "8mp", "12mp"] and
+        check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "5mp", "8mp", "12mp"] and
               [x["key"] for x in nv.get("displays", [])] == ["live", "menus", "none"] and
-              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "" and
+              sorted(rows) == [4, 9, 10, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "" and
               nv.get("pending") is False,
-              "mode: an NVR's trade, 4/9/16/32/36 channels, at 12MP none chosen (%s)" % nv)
-        check(rows.get(36, {}).get("fits") is False and "decoders need" in rows.get(36, {}).get("why", ""),
+              "mode: an NVR's trade, 4/9/10/16/32/36 channels, 5MP offered, at 12MP none chosen (%s)" % nv)
+        check(rows.get(36, {}).get("fits") is False and "MB of video memory, it has" in rows.get(36, {}).get("why", ""),
               "36 channels at 12MP in 300 MB: the decoders do not fit (%s)" % rows.get(36))
         st, _, md2 = api.json("GET", "/api/v1/system/mode?max_res=2mp&display=menus")
         r2 = {r["channels"]: r for r in md2.get("nvr", {}).get("rows", [])} if st == 200 else {}
@@ -1317,12 +1317,26 @@ def main():
         check(r3.get(16, {}).get("fits") and k16.get("detection", {}).get("fits") and not k16.get("plates", {}).get("fits")
               and "MB of video memory" in k16.get("plates", {}).get("why", ""),
               "8MP live, 16 channels: detection fits, plates greyed with what they need (%s)" % k16)
-        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "5mp", "dry_run": True})
-        check(st == 400 and err["errors"][0]["path"] == "max_res", "max_res 5mp: refused (%s)" % err)
+        # Playback: the main streams at once (numbers), each row's sub-streams beside
+        pbs = md3.get("nvr", {}).get("playbacks", []) if st == 200 else []
+        check(pbs and pbs[0] == 1 and all(isinstance(x, int) for x in pbs) and md3["nvr"].get("table_playback") == 1 and
+              isinstance(r3.get(16, {}).get("sub_playback"), int) and r3[16]["sub_playback"] >= 1,
+              "playback: counts offered, the rows' sub-streams (%s, %s)" % (pbs, r3.get(16, {}).get("sub_playback")))
+        st, _, md4 = api.json("GET", "/api/v1/system/mode?max_res=2mp&display=live&playback=4")
+        check(st == 200 and md4["nvr"].get("table_playback") == 4, "?playback=4: the table's (%s)" % md4.get("nvr", {}).get("table_playback"))
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "playback": "4main", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "playback", "playback \"4main\": refused, a number (%s)" % err)
+        st, _, rs = api.json("GET", "/api/v1/record/status")
+        check(st == 200 and rs.get("playback", {}).get("main", 0) >= 1 and rs["playback"]["sub"] >= rs["playback"]["main"],
+              "record status: what Playback plays at once (%s)" % rs.get("playback"))
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "6mp", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "max_res", "max_res 6mp: refused (%s)" % err)
+        st, _, ok5 = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "5mp", "dry_run": True})
+        check(st == 200 and ok5["mode"]["max_res"] == "5mp", "max_res 5mp: taken (%s)" % ok5)
         st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "display": "tv", "dry_run": True})
         check(st == 400 and err["errors"][0]["path"] == "display", "display tv: refused (%s)" % err)
         st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "36xip", "max_res": "12mp", "dry_run": True})
-        check(st == 400 and "decoders need" in json.dumps(err), "36 x 12MP dry run: refused, the decoders' (%s)" % err)
+        check(st == 400 and "MB of video memory, it has" in json.dumps(err), "36 x 12MP dry run: refused, the decoders' (%s)" % err)
         st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "16xip", "max_res": "4mp", "display": "menus",
                                                              "dry_run": True})
         check(st == 200 and dry["mode"]["max_res"] == "4mp" and dry["mode"]["display"] == "menus" and
