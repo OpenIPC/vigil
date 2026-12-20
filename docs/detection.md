@@ -4,7 +4,7 @@ On a board with a neural-network engine, the recorder looks at the cameras
 itself and reports people, vehicles and animals (and faces on the people,
 where the board has the face model) as if the camera had said so.
 This is for cameras that detect nothing on their own, or detect it badly. The
-settings are on **Alarm > Recorder events** ([ui.md](ui.md#alarm)), the web's
+settings are on **Events > Recorder events** ([ui.md](ui.md#events)), the web's
 page of the same name, and in the configuration: Recorder events' rules
 (`alarm_rules`, `rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`) and per camera
 `cameras[].rec_detect`, `rec_sensitivity`, `rec_ignore` ([api.md](api.md)).
@@ -15,8 +15,12 @@ The switches are the truth. A camera is looked at for exactly the kinds
 whose rule in force for it (the camera's own, else every camera's) is
 enabled: Person (`rec_human`), Vehicle (`rec_vehicle`), Animal
 (`rec_animal`), and Face (`rec_face`) where the board has the face model
-([Faces](#faces)). Only those kinds are asked of the engine (`hal_det_look`'s
-`kinds`), so a camera with only Person on reports no vehicles. A rule's
+([Faces](#faces)), and Plate read (`rec_plate`) where it reads plates. Only
+those kinds are asked of the engine (`hal_det_look`'s `kinds`), so a camera
+with only Person on reports no vehicles; a kind switched on whose model the
+recorder does not have (no face model, no plate set) is not looked for, and
+a camera with only such kinds on is not decoded for nothing (the page shows
+those rows greyed, to be switched off). A rule's
 actions stay its own, inside the kind, as Camera events' are.
 
 There is no separate list of kinds per camera to keep in step: the rules
@@ -39,7 +43,7 @@ alarm rules' (`system`). A kind switched on through a rate gets a rule of
 its own that only lists it, and where the camera's own rule for it is off
 with actions (a message, a mail, a recording, ...) nothing is switched on:
 the camera looks for all three anyway, as with no kind on, and the rule
-stays off until it is switched on in Alarm > Recorder events. Where the
+stays off until it is switched on in Events > Recorder events. Where the
 rules are full, nothing is half done either: none of the three, or (a rate
 set to `off`) the camera stops looking with its switches left as they
 are.
@@ -50,8 +54,8 @@ kinds:
 
 - a camera that looked (`rec_detect` not `off`) with no kind on keeps
   looking for all three: it gets rules of its own for them, which only list
-  the events, as they were (if the 64 rules are full, or its own rule for
-  one is off with actions, it still looks for all three, without them);
+  the events, as they were (if its own rule for one is off with actions,
+  it still looks for all three, without them);
 - a camera that did not look but had a kind on (say every camera's Person)
   keeps not looking: those kinds are switched off for it.
 
@@ -75,7 +79,9 @@ classes, such as plates, has nothing to tick.
   - `low`: once a second;
   - `normal`: 4 times a second;
   - `high`: 8 times a second;
-  - `motion`: 4 times a second while the camera reports motion, and not at all otherwise;
+  - an older file's `motion` (4 a second while the camera reported motion) is read as
+    `normal` and written so: every rate waits for something to move (the motion gate,
+    below), and also where the camera sends no motion alarms;
   - `off`: never (the default; and while no kind is switched on for it).
 - **How sure it must be** (`rec_sensitivity`), as the network's class score:
   - `low`: 60;
@@ -164,8 +170,7 @@ there is one second of engine time a second. The page and
   (a camera read for plates, its plate stage as well, `look_us[HAL_DET_PLATE]`,
   `plate_us` in the API: once a second at most, from its main stream's
   keyframes; in every look where the looks are of the main stream itself).
-  `motion` cameras count as
-  a range, from none to their most;
+  at their most (the motion gate makes it less while nothing moves);
 - room left: how many more cameras at `normal` fit.
 
 Operation > Status shows the same use under Decoders; the web's Status page
@@ -372,7 +377,7 @@ releases:
 by its manifest's name, the fixed-names set as `lpr` (majestic reads those
 names where there is no manifest).
 
-Alarm > Recorder events, Plate models (and the web interface's same
+Events > Recorder events, Plate models (and the web interface's same
 section) lists the sets installed in every directory looked in, which one
 is in use, and the sets in the repository's releases (GitHub's API: each
 asset's size and sha256, and the set manifests among them, each read only

@@ -169,6 +169,10 @@ int rec_sched_record(int idx, int sub, time_t now)
     if (mode == REC_MODE_MANUAL) return REC_ON;
     unsigned b = rec_sched_slot(REC_SCHED_RECORD, idx, now);
     if (b & SCHED_EV_CONT) return REC_ON;
+    /* An alarm rule's Record records whatever the week says: the rule is
+     * where it was asked for, and a week with no Alarm hours (continuous
+     * by default, or Motion and AI only) would make it do nothing. */
+    if (rec_sched_alarm_on(idx, now)) return REC_ON;
     if (!(b & SCHED_EV_EVENTS)) return REC_OFF;
     return rec_sched_events(idx, now) & b ? REC_ON : REC_WAIT;
 }
@@ -178,7 +182,9 @@ int rec_sched_by_event(int idx, int sub, time_t now)
     rec_mode_t m = rec_sched_modes(idx);
     if ((sub ? m.sub : m.main) != REC_MODE_AUTO) return 0;
     unsigned b = rec_sched_slot(REC_SCHED_RECORD, idx, now);
-    return !(b & SCHED_EV_CONT) && (b & SCHED_EV_EVENTS) != 0;
+    /* an alarm rule's recording in a half hour drawn for nothing is an
+     * event's too (rec_sched_record), not one of all the time */
+    return !(b & SCHED_EV_CONT) && ((b & SCHED_EV_EVENTS) != 0 || rec_sched_alarm_on(idx, now));
 }
 
 unsigned rec_sched_snap(int idx, time_t now)

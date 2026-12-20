@@ -77,30 +77,36 @@ mode:
 #     Hikvision take their channel's sub-stream themselves.
 #   name: Name. Shown in the status and the API; empty: the camera's host.
 #   enabled: Enabled. A disabled camera keeps its tile, empty. Default true.
-#   events: Camera events. Where its alarms (motion, people, vehicles, line
-#     crossing, video loss, tamper, alarm input) come from. auto: NETIP alarms
-#     for a netip camera, the events of a dahua camera's own connection
-#     (Dahua's eventManager), a hikvision camera's ISAPI alert stream, else
-#     ONVIF events when it has them; netip; onvif (a NETIP camera's too);
-#     majestic: as auto, and the licence plates of OpenIPC majestic's own
-#     analytics feed (http://host/api/v1/analytics; its format not confirmed
-#     yet); off. One of: auto, netip, onvif, majestic, off. Default auto.
+#   events: Events from. Where its alarms (motion, people, vehicles, line
+#     crossing, video loss, tamper, alarm input) come from; leave it at auto
+#     unless one of the cases below. auto: over the protocol it is connected
+#     with: NETIP alarms for a netip camera, the events of a dahua camera's
+#     own connection (Dahua's eventManager), a hikvision camera's ISAPI alert
+#     stream, else ONVIF events when it has them; netip; onvif (a NETIP
+#     camera's too); majestic: as auto, and the licence plates of OpenIPC
+#     majestic's own analytics feed (http://host/api/v1/analytics; its format
+#     not confirmed yet); off: silences the camera. Change it for an RTSP
+#     camera whose events come over ONVIF (onvif), an OpenIPC camera's own
+#     feed (majestic), or to silence a camera (off). One of: auto, netip,
+#     onvif, majestic, off. Default auto.
 #   rec_detect: Recorder detection. The recorder looking at this camera
-#     itself, on a board with a neural-network engine (Alarm > Recorder
+#     itself, on a board with a neural-network engine (Events > Recorder
 #     events): how often. low: once a second; normal: 4 times; high: 8 times;
-#     motion: 4 times while the camera reports motion, else not at all; off.
-#     What for is Recorder events' switches (alarm_rules rec_human,
-#     rec_vehicle, rec_animal enabled for it), kept in step: a kind switched
-#     on makes off normal, the last one off makes it off. The engine is shared
-#     by every camera: when they ask for more than it has, each gets its share
-#     of what there is. One of: off, low, normal, high, motion. Default off.
+#     off. Each look waits for something to move (the camera's alarms, or the
+#     picture). motion, from older files, is read as normal. What for is
+#     Recorder events' switches (alarm_rules rec_human, rec_vehicle,
+#     rec_animal, rec_face, rec_plate enabled for it), kept in step: a kind
+#     switched on makes off normal, the last one off makes it off. The engine
+#     is shared by every camera: when they ask for more than it has, each gets
+#     its share of what there is. One of: off, low, normal, high, motion.
+#     Default off.
 #   rec_sensitivity: Recorder detection sensitivity. How sure the recorder's
 #     detection must be before it reports something: low (fewer false reports,
 #     may miss far or partly hidden ones), normal, high (finds more, also more
 #     mistakes). One of: low, normal, high. Default normal.
 #   rec_ignore: Recorder detection: classes left out. Classes the recorder
 #     does not report for this camera, separated by commas: of a vehicle
-#     bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Alarm >
+#     bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Events >
 #     Recorder events, a kind's classes). Never every class of a kind. Empty:
 #     every class of each kind switched on.
 #   onvif_port: ONVIF port. Its ONVIF device service, for the events and PTZ:
@@ -765,7 +771,9 @@ alarm:
 
 # Alarm rules: What happens when an alarm goes off: when it is armed (a week
 # of half hours, A armed) and its actions. An alarm without a rule is shown on
-# its tile and listed, nothing more. At most 64. Each one:
+# its tile and listed, nothing more. Every camera's rule (camera 0) applies to
+# a camera without one of its own. The file keeps of each rule only what
+# differs from the defaults below. Each one:
 #   source: Alarm. A camera's event (motion, human, face, vehicle,
 #     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
 #     animal) or the recorder's own: camera_offline, disk_full, disk_error,
@@ -783,7 +791,10 @@ alarm:
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0 up to the device's channels, default 0.
 #   enabled: Enabled. Off: this alarm does nothing (for this camera, when the
-#     rule is a camera's own). Default true.
+#     rule is a camera's own); it is still shown and listed. For the
+#     recorder's own detection (rec_human, rec_vehicle, rec_animal, rec_face,
+#     rec_plate) it is also whether the recorder looks for that kind on the
+#     camera. Default true.
 #   mon: Monday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
 #   tue: Tuesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
 #   wed: Wednesday. Default AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.
@@ -800,12 +811,13 @@ alarm:
 #     alarm_actions.popup_secs, then the view before; not while a menu is
 #     open. Default false.
 #   toast: Message on screen. A line in the screen's notifications (the bell's
-#     list, Alarm > Live alarms). Default true.
+#     list, Events > Live alarms). Default true.
 #   buzzer: Buzzer. The recorder's buzzer while the alarm lasts
 #     (alarm_actions.buzzer_*). Default false.
-#   record: Record. The camera records in its Record week's alarm half hours
-#     (schedule) while the alarm lasts and alarm_actions.record_post s after;
-#     hours that record anyway are not changed. Default false.
+#   record: Record. The camera records while the alarm lasts and
+#     alarm_actions.record_post s after, whatever its Record week says (unless
+#     its Record Mode is stop); hours that record anyway are not changed.
+#     Default false.
 #   record_cameras: Also record cameras. Other channels recorded the same way,
 #     separated by commas ("1,3").
 #   snapshot: Snapshot. A picture of the camera as the alarm starts
@@ -828,53 +840,11 @@ alarm:
 #   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
 alarm_rules:
   - source: motion
-    camera: 0
-    enabled: true
-    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    latch: false
-    cooldown: 30
-    popup: false
-    toast: true
-    buzzer: false
     record: true
-    record_cameras: ""
-    snapshot: false
-    mail: false
-    telegram: false
-    center: false
-    hook: ""
-    ptz_camera: 0
-    ptz_preset: ""
   - source: disk_error
-    camera: 0
-    enabled: true
-    mon: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    tue: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    wed: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    thu: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    fri: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    sat: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-    sun: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
     latch: true
-    cooldown: 30
-    popup: false
-    toast: true
     buzzer: true
-    record: false
-    record_cameras: ""
-    snapshot: false
     mail: true
-    telegram: false
-    center: false
-    hook: ""
-    ptz_camera: 0
-    ptz_preset: ""
 
 # Alarm actions: The settings the rules' actions share.
 alarm_actions:
@@ -1330,6 +1300,6 @@ models:
   path: ""
   # Plate model set: The licence-plate model set the recorder's detection
   # reads plates with (its manifest's name, e.g. lpr-world-v2), from
-  # OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: none
-  # chosen.
+  # OpenIPC/nvtnpu-models (Events > Recorder events, Plate models). Empty:
+  # none chosen.
   plates: ""

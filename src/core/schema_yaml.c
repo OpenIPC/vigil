@@ -509,6 +509,22 @@ static void value_out(out_t *o, const cJSON *v)
 
 /* The fields of one object. `item`: the first line starts with "- " (an
  * item of a list), and fields are described in the list's comment. */
+/* `v` is field `f`'s default (schema_section_t.sparse). */
+static int is_default(const schema_field_t *f, const cJSON *v)
+{
+    if (f->required) return 0;
+    switch (f->type) {
+    case SCHEMA_STRING:
+    case SCHEMA_ENUM:
+        return cJSON_IsString(v) && !strcmp(v->valuestring, f->def_str ? f->def_str : "");
+    case SCHEMA_BOOL:
+        return cJSON_IsBool(v) && !cJSON_IsTrue(v) == !f->def_int;
+    case SCHEMA_INT:
+        return cJSON_IsNumber(v) && v->valuedouble == (double)f->def_int;
+    }
+    return 0;
+}
+
 static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, int indent, int item)
 {
     char text[1024];
@@ -516,7 +532,7 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
     for (int i = 0; i < sec->n_fields; ++i) {
         const schema_field_t *f = &sec->fields[i];
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, f->key);
-        if (!v) continue;
+        if (!v || (item && sec->sparse && is_default(f, v))) continue;
         if (!item) {
             describe(text, sizeof text, f->label ? f->label : f->key, ": ", f->help, f, o->channels);
             comment(o, indent, "", "", text);

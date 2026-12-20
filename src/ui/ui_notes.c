@@ -5,7 +5,7 @@
  * offline, recording trouble, a channel that cannot run, an alarm's
  * message, a plate read) used to be a toast in the middle of the screen,
  * over whatever the user was doing. It is a line in a list now, which
- * Alarm -> Live alarms shows, and a number on the bell: in the main
+ * Events -> Live alarms shows, and a number on the bell: in the main
  * menu's top bar, in the live view's bar, and in a corner of the live
  * view while it is not 0. In memory only: the logs keep what lasts. */
 #include <stdio.h>

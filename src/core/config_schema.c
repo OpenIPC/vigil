@@ -158,6 +158,61 @@ static int check_channels(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+/* An alarm rule's day: 48 letters outside, A armed, - not; a bit each
+ * inside (config_slot_on). */
+static int day_parse(const char *v, void *dst, size_t size, char *msg, size_t cap)
+{
+    if (check_arm(v, msg, cap) < 0) return -1;
+    unsigned char *d = dst;
+    memset(d, 0, size);
+    for (int i = 0; i < CONFIG_DAY_SLOTS && (size_t)(i >> 3) < size; ++i)
+        if (v[i] == 'A') d[i >> 3] = (unsigned char)(d[i >> 3] | 1u << (i & 7));
+    return 0;
+}
+
+static void day_format(const void *src, size_t size, char *out, size_t cap)
+{
+    const unsigned char *d = src;
+    size_t i = 0;
+    for (; i < CONFIG_DAY_SLOTS && i + 1 < cap; ++i) out[i] = (i >> 3) < size && d[i >> 3] >> (i & 7) & 1 ? 'A' : '-';
+    if (cap) out[i] = 0;
+}
+
+static const schema_codec_t k_day_codec = { day_parse, day_format, CONFIG_DAY_SLOTS };
+
+/* Channels "1,3" outside, a mask (bit k: CAMk+1) inside; written back in
+ * order, without spaces. */
+static int chans_parse(const char *v, void *dst, size_t size, char *msg, size_t cap)
+{
+    if (check_channels(v, msg, cap) < 0) return -1;
+    uint64_t m = 0;
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long n = strtol(p, &end, 10);
+        m |= 1ull << (n - 1);
+        p = end;
+    }
+    if (size == sizeof m) memcpy(dst, &m, sizeof m);
+    return 0;
+}
+
+static void chans_format(const void *src, size_t size, char *out, size_t cap)
+{
+    uint64_t m = 0;
+    if (size == sizeof m) memcpy(&m, src, sizeof m);
+    if (cap) out[0] = 0;
+    for (int k = 0; k < CHANNEL_MAX; ++k) {
+        if (!(m >> k & 1)) continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%d", l ? "," : "", k + 1);
+    }
+}
+
+/* "1,2,...,CHANNEL_MAX": 9 one-digit, the rest two, commas between */
+static const schema_codec_t k_chans_codec = { chans_parse, chans_format, 2 * 9 - 1 + (CHANNEL_MAX - 9) * 3 };
+
 /* A target's or a group's name: letters, digits, "-", "_"; 1..23. */
 static int check_name(const char *v, char *msg, size_t cap)
 {
@@ -459,6 +514,8 @@ static int check_prefer(const char *v, char *msg, size_t cap)
 #define STR(T, M) .type = SCHEMA_STRING, .off = offsetof(T, M), .size = sizeof(((T *)0)->M)
 #define INT(T, M) .type = SCHEMA_INT, .off = offsetof(T, M)
 #define BOOL(T, M) .type = SCHEMA_BOOL, .off = offsetof(T, M)
+#define BOOL8(T, M) .type = SCHEMA_BOOL, .off = offsetof(T, M), .size = 1
+#define PACKED(T, M, C) .type = SCHEMA_STRING, .off = offsetof(T, M), .size = sizeof(((T *)0)->M), .codec = &C
 #define ENUM(T, M, V) .type = SCHEMA_ENUM, .off = offsetof(T, M), .size = sizeof(((T *)0)->M), .values = V
 
 
@@ -508,21 +565,25 @@ static const schema_field_t camera_fields[] = {
     { .key = "enabled", BOOL(config_camera_t, enabled), .def_int = 1, .live = 1,
       .label = "Enabled", .help = "A disabled camera keeps its tile, empty." },
     { .key = "events", ENUM(config_camera_t, events, events_modes), .def_str = "auto", .live = 1,
-      .label = "Camera events",
+      .label = "Events from",
       .help = "Where its alarms (motion, people, vehicles, line crossing, video loss, tamper, "
-              "alarm input) come from. auto: NETIP alarms for a netip camera, the events of a dahua "
+              "alarm input) come from; leave it at auto unless one of the cases below. auto: over the "
+              "protocol it is connected with: NETIP alarms for a netip camera, the events of a dahua "
               "camera's own connection (Dahua's eventManager), a hikvision camera's ISAPI alert stream, "
               "else ONVIF events "
               "when it has them; netip; onvif (a NETIP camera's too); majestic: as auto, and the licence "
               "plates of OpenIPC majestic's own analytics feed (http://host/api/v1/analytics; its "
-              "format not confirmed yet); off." },
+              "format not confirmed yet); off: silences the camera. Change it for an RTSP camera "
+              "whose events come over ONVIF (onvif), an OpenIPC camera's own feed (majestic), or to "
+              "silence a camera (off)." },
     { .key = "rec_detect", ENUM(config_camera_t, rec_detect, rec_detect_modes), .def_str = "off", .live = 1,
       .label = "Recorder detection",
       .help = "The recorder looking at this camera itself, on a board with a neural-network engine "
-              "(Alarm > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
-              "motion: 4 times while the camera reports motion, else not at all; off. What for is "
-              "Recorder events' switches (alarm_rules rec_human, rec_vehicle, rec_animal enabled for "
-              "it), kept in step: a kind switched on makes off normal, the last one off makes it off. "
+              "(Events > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
+              "off. Each look waits for something to move (the camera's alarms, or the picture). motion, "
+              "from older files, is read as normal. What for is Recorder events' switches (alarm_rules "
+              "rec_human, rec_vehicle, rec_animal, rec_face, rec_plate enabled for it), kept in step: a kind "
+              "switched on makes off normal, the last one off makes it off. "
               "The engine is shared by every camera: when they ask for more than it has, each gets its "
               "share of what there is." },
     { .key = "rec_sensitivity", ENUM(config_camera_t, rec_sensitivity, rec_sens_modes), .def_str = "normal",
@@ -533,7 +594,7 @@ static const schema_field_t camera_fields[] = {
     { .key = "rec_ignore", STR(config_camera_t, rec_ignore), .def_str = "", .live = 1, .check = recdet_ignore_check,
       .label = "Recorder detection: classes left out",
       .help = "Classes the recorder does not report for this camera, separated by commas: of a vehicle "
-              "bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Alarm > Recorder events, a kind's "
+              "bicycle, car, motorcycle, bus, truck; of an animal cat, dog (Events > Recorder events, a kind's "
               "classes). Never every class of a kind. Empty: every class of each kind switched on." },
     { .key = "onvif_port", INT(config_camera_t, addr.onvif_port), .def_int = 0, .min = 0, .max = 65535,
       .live = 1, .label = "ONVIF port",
@@ -1141,8 +1202,8 @@ static const schema_field_t alarm_fields[] = {
 };
 
 #define ARM_ALL "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-#define ARM(K, I, L) { .key = K, STR(config_alarm_rule_t, day[I]), .def_str = ARM_ALL, .live = 1, \
-                       .check = check_arm, .label = L }
+#define ARM(K, I, L) { .key = K, PACKED(config_alarm_rule_t, day[I], k_day_codec), .def_str = ARM_ALL, .live = 1, \
+                       .label = L }
 static const schema_field_t alarm_rule_fields[] = {
     { .key = "source", ENUM(config_alarm_rule_t, source, alarm_src_keys), .def_str = "motion", .required = 1,
       .live = 1, .label = "Alarm",
@@ -1156,39 +1217,41 @@ static const schema_field_t alarm_rule_fields[] = {
       .label = "Camera",
       .help = "CAMn the rule is for; 0: every camera (a camera's own rule comes first). The recorder's own "
               "alarms (all but the camera events and camera_offline) take 0." },
-    { .key = "enabled", BOOL(config_alarm_rule_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
-      .help = "Off: this alarm does nothing (for this camera, when the rule is a camera's own)." },
+    { .key = "enabled", BOOL8(config_alarm_rule_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Off: this alarm does nothing (for this camera, when the rule is a camera's own); it is still "
+              "shown and listed. For the recorder's own detection (rec_human, rec_vehicle, rec_animal, "
+              "rec_face, rec_plate) it is also whether the recorder looks for that kind on the camera." },
     ARM("mon", 0, "Monday"), ARM("tue", 1, "Tuesday"), ARM("wed", 2, "Wednesday"), ARM("thu", 3, "Thursday"),
     ARM("fri", 4, "Friday"), ARM("sat", 5, "Saturday"), ARM("sun", 6, "Sunday"),
-    { .key = "latch", BOOL(config_alarm_rule_t, latch), .def_int = 0, .live = 1, .label = "Until acknowledged",
+    { .key = "latch", BOOL8(config_alarm_rule_t, latch), .def_int = 0, .live = 1, .label = "Until acknowledged",
       .help = "The alarm stays listed (and the buzzer on) after it ends, until somebody acknowledges it." },
     { .key = "cooldown", INT(config_alarm_rule_t, cooldown), .def_int = 30, .min = 0, .max = 86400, .live = 1,
       .label = "Cooldown (s)",
       .help = "After the actions ran, a new start within this runs none (a flapping event does not "
               "spam); it is still listed." },
-    { .key = "popup", BOOL(config_alarm_rule_t, popup), .def_int = 0, .live = 1, .label = "Show full screen",
+    { .key = "popup", BOOL8(config_alarm_rule_t, popup), .def_int = 0, .live = 1, .label = "Show full screen",
       .help = "The camera full screen on the live view for alarm_actions.popup_secs, then the view before; "
               "not while a menu is open." },
-    { .key = "toast", BOOL(config_alarm_rule_t, toast), .def_int = 1, .live = 1, .label = "Message on screen",
-      .help = "A line in the screen's notifications (the bell's list, Alarm > Live alarms)." },
-    { .key = "buzzer", BOOL(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
+    { .key = "toast", BOOL8(config_alarm_rule_t, toast), .def_int = 1, .live = 1, .label = "Message on screen",
+      .help = "A line in the screen's notifications (the bell's list, Events > Live alarms)." },
+    { .key = "buzzer", BOOL8(config_alarm_rule_t, buzzer), .def_int = 0, .live = 1, .label = "Buzzer",
       .help = "The recorder's buzzer while the alarm lasts (alarm_actions.buzzer_*)." },
-    { .key = "record", BOOL(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
-      .help = "The camera records in its Record week's alarm half hours (schedule) while the alarm lasts and "
-              "alarm_actions.record_post s after; hours that record anyway are not changed." },
-    { .key = "record_cameras", STR(config_alarm_rule_t, record_cameras), .def_str = "", .live = 1,
-      .check = check_channels, .label = "Also record cameras",
+    { .key = "record", BOOL8(config_alarm_rule_t, record), .def_int = 0, .live = 1, .label = "Record",
+      .help = "The camera records while the alarm lasts and alarm_actions.record_post s after, whatever its "
+              "Record week says (unless its Record Mode is stop); hours that record anyway are not changed." },
+    { .key = "record_cameras", PACKED(config_alarm_rule_t, record_cameras, k_chans_codec), .def_str = "", .live = 1,
+      .label = "Also record cameras",
       .help = "Other channels recorded the same way, separated by commas (\"1,3\")." },
-    { .key = "snapshot", BOOL(config_alarm_rule_t, snapshot), .def_int = 0, .live = 1, .label = "Snapshot",
+    { .key = "snapshot", BOOL8(config_alarm_rule_t, snapshot), .def_int = 0, .live = 1, .label = "Snapshot",
       .help = "A picture of the camera as the alarm starts (snapshot.*), named after it; the alarm's mail "
               "attaches it when it is taken by then." },
-    { .key = "mail", BOOL(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
+    { .key = "mail", BOOL8(config_alarm_rule_t, mail), .def_int = 0, .live = 1, .label = "Mail",
       .help = "A mail through smtp to alarm_actions.mail_to (else smtp.to): alarms that start together go in "
               "one mail, at most one every alarm_actions.mail_interval s." },
-    { .key = "telegram", BOOL(config_alarm_rule_t, telegram), .def_int = 0, .live = 1, .label = "Telegram",
+    { .key = "telegram", BOOL8(config_alarm_rule_t, telegram), .def_int = 0, .live = 1, .label = "Telegram",
       .help = "A message through the Telegram bot (telegram): the alarm, a picture of the camera and a "
               "clip as telegram.photo and telegram.clip say. Each start sends one, after the cooldown." },
-    { .key = "center", BOOL(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
+    { .key = "center", BOOL8(config_alarm_rule_t, center), .def_int = 0, .live = 1, .label = "Alarm center",
       .help = "The alarm's start and stop POSTed as JSON to the alarm center (alarm.host)." },
     { .key = "hook", STR(config_alarm_rule_t, hook), .def_str = "", .live = 1, .check = check_hook_ref,
       .label = "Webhook",
@@ -2158,7 +2221,7 @@ static const schema_field_t models_fields[] = {
     { .key = "plates", STR(config_models_t, plates), .def_str = "", .live = 1, .check = check_models_set,
       .label = "Plate model set",
       .help = "The licence-plate model set the recorder's detection reads plates with (its manifest's name, "
-              "e.g. lpr-world-v2), from OpenIPC/nvtnpu-models (Alarm > Recorder events, Plate models). Empty: "
+              "e.g. lpr-world-v2), from OpenIPC/nvtnpu-models (Events > Recorder events, Plate models). Empty: "
               "none chosen." },
 };
 
@@ -2228,10 +2291,12 @@ static const schema_section_t sections[] = {
     OBJECT("alarm", alarm, alarm_fields, "Alarm center"),
     { .key = "alarm_rules", .is_array = 1, .off = offsetof(vigil_config_t, alarm_rule),
       .count_off = offsetof(vigil_config_t, n_alarm_rules), .item_size = sizeof(config_alarm_rule_t),
-      .max_items = ALARM_RULES_MAX, .fields = alarm_rule_fields, .n_fields = N(alarm_rule_fields),
+      .max_items = ALARM_RULES_MAX, .fields = alarm_rule_fields, .n_fields = N(alarm_rule_fields), .sparse = 1,
       .label = "Alarm rules",
       .help = "What happens when an alarm goes off: when it is armed (a week of half hours, A armed) and its "
-              "actions. An alarm without a rule is shown on its tile and listed, nothing more." },
+              "actions. An alarm without a rule is shown on its tile and listed, nothing more. Every camera's "
+              "rule (camera 0) applies to a camera without one of its own. The file keeps of each rule only "
+              "what differs from the defaults below." },
     { .key = "alarm_actions", .off = offsetof(vigil_config_t, alarm_actions), .fields = alarm_actions_fields,
       .n_fields = N(alarm_actions_fields), .label = "Alarm actions",
       .help = "The settings the rules' actions share." },

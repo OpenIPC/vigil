@@ -3513,7 +3513,13 @@ typedef struct {
     lv_obj_t      *more, *pass_hint;
     lv_obj_t      *enable;          /* editing: the camera on or off */
     int            was_on;
+    lv_obj_t      *events;          /* editing: where its events come from (cameras[].events) */
+    int            ev_was;          /* k_ev_from's index as it was */
 } man_t;
+
+/* cameras[].events as the camera form's Events from shows them. */
+static const char *const k_ev_from[] = { "auto", "onvif", "netip", "majestic", "off" };
+#define N_EV_FROM 5
 
 static int man_back(ui_page_t *p) { return osk_back(((man_t *)p->user)->kb); }
 
@@ -3750,6 +3756,18 @@ static void man_save(man_t *m, int replace)
         }
         m->was_on = on;
     }
+    if (m->edit_ch >= 0 && m->events && (int)lv_dropdown_get_selected(m->events) != m->ev_was) {
+        /* the same, for where its events come from */
+        ui_errors_t errs;
+        int sel = (int)lv_dropdown_get_selected(m->events);
+        if (sel < 0 || sel >= N_EV_FROM ||
+            slots_save(m->c, NULL, m->edit_ch, "events", k_ev_from[sel], &errs) != UI_SAVE_OK) {
+            memset(&u, 0, sizeof u);
+            man_show(m, "Not saved", errs.n ? errs.e[0].msg : "error", UI_C(BAD));
+            return;
+        }
+        m->ev_was = sel;
+    }
     if (m->edit_ch >= 0) {
         /* Nothing the URLs come from changed: they stay exactly as they
          * are (an ONVIF camera is not asked again, a URL read back with
@@ -3931,6 +3949,25 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         ui_focus_style(m->enable);
         lv_group_add_obj(p->group, m->enable);
         ui_label(r, "off: the camera stays on its channel, not connected", VG_FONT_SM_LV, UI_C(TEXT2));
+        /* Advanced: its events come over the protocol it is connected
+         * with (Auto); the rest is for the cases Auto cannot know. */
+        char ev[16];
+        slot_value(c, at, "events", ev, sizeof ev);
+        m->ev_was = 0;
+        for (int k = 0; k < N_EV_FROM; ++k)
+            if (!strcmp(ev, k_ev_from[k])) m->ev_was = k;
+        r = man_row(m, "Events from", NULL);
+        m->events = lv_dropdown_create(r);
+        lv_dropdown_set_options(m->events, "Auto\nONVIF\nNETIP\nmajestic\nOff");
+        lv_dropdown_set_selected(m->events, (uint32_t)m->ev_was);
+        lv_obj_set_width(m->events, UI_PX(160));
+        ui_focus_style(m->events);
+        lv_group_add_obj(p->group, m->events);
+        lv_obj_t *hl = ui_label(r, "advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera "
+                                   "whose events come over ONVIF; majestic for an OpenIPC camera's own feed; Off "
+                                   "silences the camera.", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_flex_grow(hl, 1);
+        lv_label_set_long_mode(hl, LV_LABEL_LONG_WRAP);
     }
 
     r = row_box(p->body, VG_SPACE_MD);

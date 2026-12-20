@@ -219,7 +219,7 @@ acknowledged plus the unread red and amber notifications (a plate, a camera
 back and an alarm's message, whose alarm is counted already, are listed
 without adding to it). The number is in a red circle at the bell's bottom
 right, `99+` past 99, none at 0. There are three bells, all opening
-**Alarm > Live alarms** (the live permission): in the main menu's top bar
+**Events > Live alarms** (the live permission): in the main menu's top bar
 between LIVE and the account; in the navigation bar, before the totals and
 the clock; and, as that bar is down most of the time, a small one in a
 corner of the live view while the number is not 0: the top left, or the
@@ -1586,10 +1586,11 @@ drawn and saved, what the camera got checked, a camera that keeps its own,
 one without detection; the search, the plates (matched with the real
 `plate_match`) and the counts are faked.
 
-## Alarm
+## Events
 
-The main menu's **ALARM** (the live permission) opens a settings screen
-(`ui_alarm.c`) for the alarm rules ([api.md](api.md#alarms)):
+The main menu's **EVENTS** (the live permission) opens a settings screen
+(`ui_alarm.c`) for the alarm rules ([api.md](api.md#alarms)): Live
+alarms, Camera events, Recorder events, System alarms and Actions.
 
 **Live alarms.** What is going off now and what waits to be acknowledged:
 since when, the camera (or Recorder for its own), the alarm and the
@@ -1599,7 +1600,7 @@ over, waiting) and what its rule did, with **OK** per alarm and
 history (began, with what it did; ended; acknowledged by whom). It follows
 the engine as alarms come and go.
 
-![Alarm, Live alarms](../tests/ui/alarm_live.png)
+![Events, Live alarms](../tests/ui/alarm_live.png)
 
 Between them, **Notifications**: the list the bells count, newest first
 (the time, with the date for another day; the camera; the text in its
@@ -1609,49 +1610,114 @@ opened, how many there are and how many new, **Mark all read** and
 the page is open); what comes while it is open is listed and counted
 until **Mark all read** or the next opening.
 
-![Alarm, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
+![Events, Live alarms: the notifications](../tests/ui/alarm_notifications.png)
 
-**Recorder events.** On a board with a neural-network engine, the
-recorder looking at the cameras itself ([detection.md](detection.md)),
-laid out as Camera events:
-- **The engine's bar:** its use now, a mark where the settings put it, and
-  in words the use, what the settings ask for and how many more cameras fit
-  at Normal (over 100 %: each camera gets its share, fewer looks than set).
-- **The camera row:** the channel picker (All, or a channel), as Camera
-  events'.
-- **The rows:** Person, Vehicle and Animal (Face where the board has the
-  face model, Licence plate where the engine reads plates), each with Detect, the rule in force and what it does, and the
-  same editor. These are rules of their own (`rec_human`, ...), apart from
-  Camera events' Human and Vehicle, though the events are the camera's.
-  Detect is the rule's Enabled, and it is what the recorder looks for: a
-  camera is looked at for the kinds switched on for it, and only while one
-  is (below). A row's name says which classes it reports when some are left
-  out ("Vehicle: car, truck"; "classes per camera" for All when they differ).
-- **The editor** of Vehicle and Animal has **Classes**: a check box per
-  class of the network (bicycle, car, motorcycle, bus, truck; cat, dog),
-  ticked when reported; for a channel its own, for All every camera's
-  (ticking one ticks it for every camera). One stays ticked at least: to
-  report none, the kind is switched off. Unticked classes are
-  `cameras[].rec_ignore`. Person, one class, has none.
-- **Cameras:** every camera, its Person, Vehicle and Animal switches, and
-  Face where the board has the face model (its own rule, made from the one
-  in force when switched; Face looks for people too, reported only with
-  Person on: [detection.md](detection.md#faces)), how often it looks
-  (Low 1/s, Normal 4/s, High 8/s, With motion: `cameras[].rec_detect`; Off,
-  with no drop-down, while no kind is on), its Sensitivity
-  (`rec_sensitivity`) and what it gets now by the settings saved ("3.9 of 4
-  a second"; amber when well short; "Waiting for motion"; "Not looking:" and
-  why). Switching a kind on for a camera that does not look sets it to
-  Normal; its last kind off sets it to Off; another rate stays the one
-  chosen. vigild keeps the two in step the same way on every write
-  ([detection.md](detection.md#what-it-looks-for)), so the engine's load
-  follows the switches as soon as they are saved.
+**Camera events, Recorder events, System alarms** are one page each, the
+same way:
+- **The camera** at the top (not on System alarms): a button with the
+  channel's number and name that opens a list of every channel the
+  platform has, the IP cameras first and the analog inputs after them
+  (each under its heading where there are both); a channel without a
+  camera yet is dimmed and can be picked (its rules can be set before it is
+  added). Beside it **Copy to...** (below).
+- **A row per event**, the camera's: its **switch**, its name, and, while
+  it is on, two fields: **Schedule** ("Always", "Never", "22:00-06:00" for
+  one stretch every day, "Custom") and **Actions** (what it does, "Full
+  screen, Message, Mail"); a click on either opens its editor in place of
+  the rows. Off, the row says what that means. An event the camera cannot
+  have is greyed with the reason (an analog input reports only its video
+  loss; its events set to Off; Dahua and Hikvision cameras send no
+  animals; Face or Plate read on a recorder without the model); one that
+  is on can still be switched off.
+- **The switch:** on Camera events and System alarms it arms the event's
+  actions (off: it is still shown on its tile and listed in Live alarms);
+  on Recorder events it turns the recorder's own detection of that kind on
+  for the camera (off: not looked for). Each page's note says so.
+- **Under the rows:** Camera events, nothing but a note for an analog
+  input or an empty channel (where a camera's events come from is its own
+  setting: Channels, its Edit window's Events from; whether they take
+  pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
+  Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
+  while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
+  now by the settings saved, then the engine's bar (its use now, a mark
+  where the settings put it at their most, how many more cameras fit at
+  Normal).
 
-On a board without an engine the page says so, and nothing more.
+The rows of a camera are its rules (`alarm_rules`, `camera` its number):
+a camera without one of its own for an event follows every camera's
+(`camera` 0), shown as its own. Changing anything on a row (its switch,
+in its Schedule or Actions) gives the camera a rule of its own, made from
+every camera's; one left the same as every camera's goes again (it
+follows every camera's). On Recorder events, switching a kind on for a
+camera that does not look sets it to Normal, its last kind off sets it
+to Off, another rate stays the one chosen; vigild keeps the two in step
+the same way on every write ([detection.md](detection.md#what-it-looks-for)).
 
-![Alarm, Recorder events: CAM1's Person and CAM2's Animal switched on, their rates beside them](../tests/ui/alarm_recorder.png)
+Camera events' rows: Motion, Human, Face, Vehicle, Line crossing,
+Intrusion, Video loss, Tamper, Alarm input, Other alarm, Animal, and
+**Listed plate** (a plate of Actions' list, read by the camera or the
+recorder). Recorder events' rows: Person, Vehicle, Animal, Face, Plate
+read (rules of their own, `rec_human`, ..., apart from Camera events'
+Human and Vehicle, though the events are the camera's); a row's name says
+which classes it reports when some are left out ("Vehicle: car, truck").
+System alarms' rows: the recorder's own, the storage's together (camera
+offline, disk full, disk error, disk health warning, no disk, RAID
+degraded, network storage lost, recording failed, network cable
+unplugged, IP address conflict, logins locked out). Every alarm about the
+disks and the shares is set here, none in Storage: disk health warning is
+SMART's Warning verdict of Disk Maintenance, one alarm per disk; network
+storage lost a share that recordings or pictures go to, not mounted or
+not answering, one per share
+([management.md](management.md#the-systems-alarms)).
 
-![Alarm, Recorder events: Vehicle's classes for CAM1, buses and trucks left out](../tests/ui/alarm_recorder_classes.png)
+![Events, Camera events: Yard's Motion and Tamper on, their schedules and actions](../tests/ui/events_camera.png)
+![Events, Camera events: the camera's list, the channels without a camera dimmed](../tests/ui/events_camera_pick.png)
+![Events, Camera events on an analog input: its video loss, the rest greyed with the reason](../tests/ui/events_camera_analog.png)
+![Events, Recorder events: Gate's Person on, how often it is looked at and how sure](../tests/ui/events_recorder.png)
+![Events, System alarms: Disk full, with the buzzer](../tests/ui/events_system.png)
+
+**The Schedule editor:** Always, Night 22-06, Day 06-22 and Custom (lit:
+the one the week is); Custom shows the brushes Armed (blue) and Off and
+Copy the day to all days over the week's grid (the Storage schedule's).
+Outside the armed half hours the event is still shown, recorded by the
+Record schedule and listed (on Recorder events, still looked for); the
+actions stay quiet.
+
+![Events, a row's schedule: Motion, not on Sundays](../tests/ui/events_schedule.png)
+
+**The Actions editor:** Until acknowledged, Cooldown; on Recorder events'
+Vehicle and Animal **Classes**, a check box per class of the network
+(bicycle, car, motorcycle, bus, truck; cat, dog), ticked when the camera
+reports it (one stays ticked at least: to report none the kind is switched
+off; unticked classes are `cameras[].rec_ignore`); then what it does: Show
+full screen (not on System alarms), Message on screen, Buzzer, Record (the
+camera records while the alarm lasts and `alarm_actions.record_post`
+after, whatever its Record schedule says; not with its Record Mode Stop),
+Also record cameras, Snapshot, Mail, Telegram, Alarm center, Webhook
+(None, All, or one of Network > Webhooks), a PTZ camera and its preset
+(the camera's presets listed when it has some).
+
+![Events, a row's actions: Yard's motion full screen, mailed, PTZ Gate to 3](../tests/ui/events_actions.png)
+![Events, Recorder events: Vehicle's classes for Gate, buses and trucks left out](../tests/ui/events_recorder_classes.png)
+
+Both editors end with Cancel (the row as it was) and OK (kept on the
+page); Save writes `alarm_rules` (and `cameras`, for where events come
+from or how the recorder looks). Saving the rules needs the system
+permission, the cameras' the cameras permission; without them the page
+says so.
+
+**Copy to...** opens a window with an **All** check box at the top, which
+ticks and unticks every channel's box, then a box per channel (the camera
+copied from left out, channels without a camera dimmed), each ticked on
+its own as well: the camera's switches, schedules and actions of the
+page's events go to the cameras ticked (a kind a camera cannot have is
+left as it is there). With every camera ticked they become every
+camera's rules, the cameras' own dropped, so every camera follows them.
+Save writes them.
+
+![Events, Copy to...: Yard's events to CAM3](../tests/ui/events_copy.png)
+
+On a board without an engine, Recorder events says so, and nothing more.
 
 **Plate models**, under the rules ([detection.md](detection.md#models)):
 - **Models directory:** `models.path`, a directory of your own (a mounted
@@ -1672,45 +1738,7 @@ On a board without an engine the page says so, and nothing more.
 Its buttons act at once (they are not the rules' edits, which wait for
 Save); acting needs the system permission.
 
-![Alarm, Recorder events, Plate models: lpr-world-v2 downloaded into a directory of the user's and in use](../tests/ui/alarm_recorder_models.png)
-
-**Camera events.** A channel (or All cameras) at the top, every channel
-the platform has (dimmed without a camera yet: its rules can be set before
-it is added) and, for a channel with a camera,
-where its events come from (`cameras[].events`: Auto, NETIP, ONVIF, majestic, Off);
-whether its events take pictures is its Snapshot week's (Storage,
-Schedule).
-A row per event type: Armed (the rule's switch), which rule applies (this
-camera's own, every camera's, none), what it does (and whether it is armed
-all week), Edit. Turning a camera's switch, or changing anything in its
-editor, makes it a rule of its own from every camera's; left unchanged,
-it keeps every camera's. **System alarms** is the same for the
-recorder's own alarms, the storage's together (camera offline, disk
-full, disk error, disk health warning, no disk, RAID degraded, network
-storage lost, recording failed, network cable unplugged, IP address
-conflict, logins locked out), without Show full screen. Every alarm about
-the disks and the shares is set here, none in Storage: disk health
-warning is SMART's Warning verdict of Disk Maintenance, one alarm per
-disk; network storage lost a share that recordings or pictures go to,
-not mounted or not answering, one per share
-([management.md](management.md#the-systems-alarms)). Without a rule
-they are listed and shown, as the other disk alarms.
-
-![Alarm, Camera events](../tests/ui/alarm_cameras.png)
-![Alarm, System alarms](../tests/ui/alarm_system.png)
-
-The **editor** opens in the pane in place of the list: Enabled, Until
-acknowledged, Cooldown; what it does (Show full screen, Message on screen,
-Buzzer, Record, Also record cameras, Snapshot, Mail, Telegram, Alarm center, Webhook (None, All, or one of
-Network > Webhooks), a PTZ camera and its preset, with
-the camera's presets listed when it has some); and the arming week, the
-Storage schedule's grid with the brushes Armed (red) and Off, Always,
-Never and Copy the day. Done keeps the edit on the page; Save writes
-`alarm_rules` (and `cameras` for an event source). Saving the rules needs
-the system permission, an event source the cameras permission; without
-them the page says so.
-
-![Alarm, a rule's editor](../tests/ui/alarm_editor.png)
+![Events, Recorder events, Plate models: lpr-world-v2 downloaded into a directory of the user's and in use](../tests/ui/events_recorder_models.png)
 
 **Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
 and polarity and its longest time, the time recorded after an alarm, where
@@ -2167,7 +2195,11 @@ follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
 **Enable**, only when editing, switches the camera off or on, as the
-channel table's switch does.
+channel table's switch does. **Events from**, only when editing, an
+advanced field (`cameras[].events`): Auto, the default, takes the
+camera's events over the protocol it is connected with; ONVIF for an
+RTSP camera whose events come over ONVIF, majestic for an OpenIPC
+camera's own feed, Off to silence a camera (NETIP also there).
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 

@@ -655,7 +655,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
         if (has) {
             sc->snap_box = ui_set_section(pane, NULL);
             sc->every = ui_set_number(s, ui_set_row(sc->snap_box, TR(S_SNAP_EVERY),
-                                                    "Event rows take Pictures per event (Alarm > Actions) as the "
+                                                    "Event rows take Pictures per event (Events > Actions) as the "
                                                     "event starts."),
                                       sc->every0, 5, 86400);
         }

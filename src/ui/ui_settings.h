@@ -64,9 +64,10 @@ void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_import_close(void *st);
 void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_cfg_reset_close(void *st);
-/* Alarm (ui_alarm.c): Live alarms, Camera events, System alarms,
- * Actions. Needs the live permission; saving the rules, system. */
-enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
+/* Events (ui_alarm.c): Live alarms, Camera events, Recorder events,
+ * System alarms, Actions. Needs the live permission; saving the rules,
+ * system. */
+enum { UI_ALARM_LIVE, UI_ALARM_CAMERAS, UI_ALARM_RECORDER, UI_ALARM_SYSTEM, UI_ALARM_ACTIONS };
 void ui_alarm_open(int first);
 /* Recorder events' Plate models section, under its rules (ui_set_models.c);
  * NULL when this build has none. */

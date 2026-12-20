@@ -393,6 +393,7 @@ label.chk { display: block; margin: 2px 0; }
 table.wk { border-collapse: collapse; user-select: none; }
 table.wk td { width: 12px; height: 20px; padding: 0; border: 1px solid var(--vg-color-bg); background: var(--vg-color-panel2); cursor: pointer; }
 table.wk td.arm { background: var(--vg-color-bad); }
+table.wk.ev td.arm { background: var(--vg-color-accent); }
 table.wk td.hr { background: none; border: 0; height: auto; font-size: .75em; color: var(--vg-color-text2); cursor: default; }
 table.wk th { font-weight: normal; color: var(--vg-color-text2); padding-right: 6px; cursor: pointer; text-align: left; }
 table.wk th.on { color: var(--vg-color-accent); }
@@ -484,3 +485,27 @@ tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
 .pb-bar .track.cur { background: rgba(255, 255, 255, .06); }
 .pb-bar .track .tnum { position: absolute; left: 2px; top: 0; font-size: 10px; color: var(--vg-color-text2); z-index: 1; pointer-events: none; }
 .pb-bar .track .sp-rec, .pb-bar .track .sp-ev { top: 0; bottom: 0; }
+
+/* Events' rows (alarm.js): a switch, the name, its Schedule and Actions fields */
+.evtop { align-items: center; }
+.evtop select.evcam { min-width: 16em; }
+select.evcam option.nocam { color: var(--vg-color-text2); }
+.evrows { padding: 0; }
+.evrow { display: flex; align-items: center; gap: var(--vg-space-md); padding: 6px var(--vg-space-md); min-height: 40px;
+         border-bottom: 1px solid var(--vg-color-line); }
+.evrow:last-child { border-bottom: 0; }
+.evrow .evname { width: 14em; flex: none; }
+.evrow.na .evname { color: var(--vg-color-text2); }
+button.evfield { display: flex; align-items: center; gap: var(--vg-space-sm); text-align: left; min-width: 0; overflow: hidden; }
+button.evfield:first-of-type { flex: 0 0 15em; }
+button.evfield:last-of-type { flex: 1 1 auto; }
+button.evfield .k { color: var(--vg-color-text2); }
+button.evfield .v { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.evfield .go { color: var(--vg-color-accent); }
+.evall { display: block; margin: var(--vg-space-sm) 0; }
+.evcopy { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px var(--vg-space-md); max-height: 50vh; overflow: auto; }
+@media (max-width: 700px) {
+  .evrow { flex-wrap: wrap; }
+  .evrow .evname { width: auto; flex: 1; }
+  button.evfield:first-of-type, button.evfield:last-of-type { flex: 1 1 100%; }
+}

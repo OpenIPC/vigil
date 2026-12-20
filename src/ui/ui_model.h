@@ -24,7 +24,7 @@
 #define UI_REC_CAMS     36          /* the cameras the recorder records, searches, backs up
                                      * (rec_pool.h's REC_CAMS): masks of them are uint64_t */
 #define UI_ERRORS_MAX   16
-#define UI_MAX_ITEMS    360         /* items of an array section, the longest: schedule (ui_bridge.c checks) */
+#define UI_MAX_ITEMS    648         /* items of an array section, the longest: alarm_rules (ui_bridge.c checks) */
 
 /* ---- live view ------------------------------------------------------------------ */
 
@@ -222,7 +222,7 @@ typedef struct {
     char text[96];                  /* TOAST */
 } ui_alarm_note_t;
 
-/* The recorder's own detection (Alarm > Recorder events; recdet.h): what
+/* The recorder's own detection (Events > Recorder events; recdet.h): what
  * the board can look for and how busy its engine is. */
 enum { UI_DET_PERSON = 1, UI_DET_VEHICLE = 2, UI_DET_ANIMAL = 4, UI_DET_PLATE = 8, UI_DET_FACE = 16 };
 typedef struct {
@@ -262,7 +262,7 @@ typedef struct {
     const unsigned    *class_kinds;
 } ui_alarms_t;
 
-/* The models (Alarm > Recorder events, Plate models; models.h,
+/* The models (Events > Recorder events, Plate models; models.h,
  * mgmt_models.h): where they are, the licence-plate sets installed and in
  * the GitHub catalogue, a download. */
 #define UI_MODEL_SETS 8

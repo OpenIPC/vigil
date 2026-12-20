@@ -375,7 +375,7 @@
       const st = (r.ok && r.data.hooks) || [];
       list.textContent = '';
       if (r.ok && r.data.curl === false) list.appendChild(h('p.lv-warning', 'This firmware has no curl: nothing can be sent.'));
-      if (!items.length) { list.appendChild(h('p.muted', 'No webhook yet: Add one, then pick it in an alarm rule (Alarm > Rules on the recorder).')); return; }
+      if (!items.length) { list.appendChild(h('p.muted', 'No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events on the recorder).')); return; }
       list.appendChild(h('table.t', h('thead', h('tr', ['Name', 'URL', 'Last request', ''].map((x) => h('th', x)))),
         h('tbody', items.map((it, i) => {
           const x = st.find((y) => y.name === it.name) || {};

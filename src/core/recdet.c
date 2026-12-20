@@ -251,7 +251,9 @@ static void taps_reconcile(void)
         int main_known = stream_tap_info(ch, 0, &msi, NULL) == 0;
         pthread_mutex_lock(&g_lock);
         rch_t *c = &g_ch[ch];
-        int want = c->camera && c->rate != RECDET_OFF && look_kinds();
+        /* a kind whose model is not there (a face, a plate) is not looked
+         * for: a camera switched on for it alone is not decoded for nothing */
+        int want = c->camera && c->rate != RECDET_OFF && (c->kinds & look_kinds());
         /* plates want the main stream's detail (a plate is some 20 pixels
          * wide on a 640x360 sub-stream), but only now and then: looked at
          * on the sub-stream, read from a main-stream keyframe when a
@@ -389,8 +391,8 @@ static double rate_now(int ch, time_t now, int *min_score, unsigned *kinds)
     *kinds = c->kinds & look_kinds();
     if (c->plate_wait) *kinds &= ~(unsigned)HAL_DET_PLATE;
     pthread_mutex_unlock(&g_lock);
+    (void)now;
     if (!open) return 0;
-    if (rate == RECDET_MOTION && !(cam_events_held(ch, now) & CH_EV_MOTION)) return 0;
     return recdet_rate_looks(rate);
 }
 
@@ -928,7 +930,6 @@ void recdet_status(recdet_status_t *out)
     out->plate_us = caps.kinds & HAL_DET_PLATE ? caps.look_us[3] : 0;
     out->budget_us = caps.budget_us;
     long long now = now_ms();
-    time_t wall = time(NULL);
     double planned = 0, planned_min = 0;
     /* before g_lock: the platform's lock is held through a look */
     hal_det_stats_t hs;
@@ -941,7 +942,9 @@ void recdet_status(recdet_status_t *out)
         o->kinds = c->camera && c->rate != RECDET_OFF ? c->kinds & caps.kinds : 0;
         o->looking = c->dec_open;
         o->plates = c->camera && c->rate != RECDET_OFF && (c->kinds & caps.kinds & HAL_DET_PLATE);
-        int on = c->camera && c->rate != RECDET_OFF;
+        /* as the worker decides: a camera switched on only for kinds
+         * whose model is not here is not looked at */
+        int on = c->camera && c->rate != RECDET_OFF && (c->kinds & caps.kinds);
         double most = on ? recdet_rate_looks(c->rate) : 0;
         /* a camera looked at for faces or plates costs its looks' face and
          * plate stages too, in looks of the detector's cost: as if each look
@@ -955,12 +958,12 @@ void recdet_status(recdet_status_t *out)
             else if (o->plates && most) plates_ps = 1000.0 / RECDET_KEY_GAP_MS * caps.look_us[3] / caps.look_us[0];
         }
         planned += most * cost + plates_ps;
-        if (c->rate != RECDET_MOTION) planned_min += most * cost + plates_ps;
+        planned_min += most * cost + plates_ps;
         o->keys_read = c->key.read;
         o->keys_missed = c->key.missed;
         o->keys_unused = c->key.unused;
         o->key_wait_ms = c->key.came ? (unsigned)(c->key.wait_ms / c->key.came) : 0;
-        o->want_ps = (float)(c->rate == RECDET_MOTION && !(cam_events_held(ch, wall) & CH_EV_MOTION) ? 0 : most);
+        o->want_ps = (float)most;
         int n = 0;
         for (int i = 0; i < c->looks_n; ++i)
             if (now - c->looks_ms[i] <= WINDOW_S * 1000) ++n;

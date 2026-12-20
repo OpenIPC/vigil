@@ -46,11 +46,23 @@ enum { SCHEMA_PLAIN = 0, SCHEMA_SECRET_URL = 1, SCHEMA_SECRET = 2 };
 /* Extra check for a string value. Returns 0, or -1 with `msg` set. */
 typedef int (*schema_check_fn)(const char *value, char *msg, size_t cap);
 
+/* A string field kept packed in its struct: text outside (JSON, YAML, the
+ * UI's values), `size` bytes of something smaller inside (a week's half
+ * hours as bits, a channel list as a mask). `parse` checks the text and
+ * packs it (0, or -1 with `msg` set); `format` writes it back as text, the
+ * same for the same value. A table with many rows (alarm_rules) stays
+ * small in every copy of the configuration. */
+typedef struct {
+    int  (*parse)(const char *text, void *dst, size_t size, char *msg, size_t cap);
+    void (*format)(const void *src, size_t size, char *out, size_t cap);
+    size_t text_max;                /* the longest text it writes */
+} schema_codec_t;
+
 typedef struct {
     const char         *key;
     schema_type_t       type;
     size_t              off;        /* in the section struct / array item */
-    size_t              size;       /* char[] fields: buffer size */
+    size_t              size;       /* char[] fields: buffer size; INT/BOOL: 1 an unsigned char, else int */
     const char         *def_str;    /* STRING / ENUM default */
     int                 def_int;    /* INT / BOOL default */
     int                 min, max;   /* INT limits */
@@ -59,6 +71,7 @@ typedef struct {
     int                 secret;     /* SCHEMA_PLAIN / SCHEMA_SECRET_URL */
     int                 live;       /* applied without restarting vigild */
     schema_check_fn     check;
+    const schema_codec_t *codec;    /* STRING: kept packed (schema_codec_t); `size` its bytes */
     int                 internal;   /* set by vigild itself, not by hand: the UIs carry it, hidden */
     const char         *label;
     const char         *help;
@@ -75,6 +88,10 @@ typedef struct {
     int                   n_fields;
     const char           *label;
     const char           *help;
+    /* arrays: the file (schema_yaml_emit) writes an item's fields only
+     * where they are not their defaults, as reading it fills them in: a
+     * table of many rows that are mostly defaults (alarm_rules) stays short */
+    int                   sparse;
 } schema_section_t;
 
 typedef struct {
@@ -112,6 +129,10 @@ const schema_field_t   *schema_field(const schema_section_t *sec, const char *ke
 
 /* Every field of `root` to its default; arrays empty. */
 void schema_defaults(const schema_t *s, void *root);
+/* Every field of one object (an array's item) of `sec` to its default. */
+void schema_fields_default(const schema_section_t *sec, void *base);
+/* An INT or BOOL field's value in the object at `base` (whatever its size). */
+int  schema_int_get(const schema_field_t *f, const void *base);
 
 /* Fill `root` from a whole document. Sections present in `doc` replace the
  * ones in `root` (fields they omit get their defaults); absent sections

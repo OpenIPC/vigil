@@ -57,10 +57,10 @@ const char *alarm_what_name(alarm_what_t w)
     return w == ALARM_REC_START ? "start" : w == ALARM_REC_STOP ? "stop" : "ack";
 }
 
-int alarm_week_armed(const char w[7][CONFIG_DAY_SLOTS + 1], const struct tm *tm)
+int alarm_week_armed(const unsigned char w[7][CONFIG_DAY_BYTES], const struct tm *tm)
 {
     int day = (tm->tm_wday + 6) % 7;                    /* Monday first */
     int slot = tm->tm_hour * 2 + (tm->tm_min >= 30);
-    return w[day][slot] == 'A';
+    return config_slot_on(w[day], slot);
 }
 

@@ -37,7 +37,9 @@
 #include "vg_random.h"
 #include "vg_thread.h"
 
-#define BODY_MAX        (64u << 10)  /* a full configuration is ~10 KiB */
+/* a full configuration is ~10 KiB; the alarm rules, a rule of their own
+ * for every camera and source at most (ALARM_RULES_MAX), are the most */
+#define BODY_MAX        (512u << 10)
 #define WS_MAX          6            /* each holds a CivetWeb worker (of its server) and a writer */
 #define THREADS         "16"         /* WebSockets here, talk's and listening's (api_talk.c, api_listen.c) + room for plain requests */
 #define PUSH_MS         200

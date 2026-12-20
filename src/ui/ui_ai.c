@@ -21,9 +21,12 @@
  *   Statistics   counts per hour or day as stacked bars, people and
  *                vehicles in all, per camera.
  *
- * The recorder detects nothing itself: the cameras do, on their own
- * chips; this page sets them and reads what they reported. Seeing it
- * needs the playback permission, changing a camera's detection cameras.
+ * Detection is what the cameras detect on their own chips: this page sets
+ * them and reads what they reported. The recorder's own detection, on a
+ * board with a neural-network engine, is set in Events > Recorder events
+ * (recdet.h); what it finds is the camera's events, searched and counted
+ * here with them. Seeing it needs the playback permission, changing a
+ * camera's detection cameras.
  */
 #include <stdint.h>
 #include <stdio.h>

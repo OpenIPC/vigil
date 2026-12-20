@@ -10,8 +10,7 @@
  *   SCHED_EV_CONT    continuous: record (a picture every snapshot.interval)
  *   SCHED_EV_MOTION  while the camera reports motion
  *   SCHED_EV_ALARM   while it reports an alarm (its alarm input, another
- *                  alarm it raises: CH_EV_ALARM_IN, CH_EV_OTHER), or an
- *                  alarm rule's record action says so (rec_sched_alarm)
+ *                  alarm it raises: CH_EV_ALARM_IN, CH_EV_OTHER)
  *   SCHED_EV_AI      while it reports what it recognised (a person, a
  *                  face, a vehicle, an animal, a line crossed, a field
  *                  entered)
@@ -20,7 +19,9 @@
  *
  * An event's recording goes on record.post_s after it ends
  * (rec_sched_set_post); the record.pre_s before are the store's
- * (rec_store_pre). A channel without a Record week records all the time;
+ * (rec_store_pre). An alarm rule's record action (rec_sched_alarm)
+ * records in any half hour, drawn or not: the rule asked for it. A
+ * channel without a Record week records all the time;
  * without a Snapshot week it takes no pictures by the schedule.
  *
  * Each channel's Record Mode (cameras[].record_main, record_sub,
@@ -101,8 +102,9 @@ int rec_sched_by_event(int idx, int sub, time_t now);
 unsigned rec_sched_snap(int idx, time_t now);
 
 /* An alarm (alarm.h, its record action) wants channel `idx` recorded
- * until `until` in its alarm half hours; a later `until` extends it, an
- * earlier one is ignored. Any thread. */
+ * until `until`, whatever its Record week says (not with its Record Mode
+ * stop); a later `until` extends it, an earlier one is ignored. Any
+ * thread. */
 void rec_sched_alarm(int idx, time_t until);
 /* Whether such an alarm still wants `idx` recorded at `now`. */
 int  rec_sched_alarm_on(int idx, time_t now);

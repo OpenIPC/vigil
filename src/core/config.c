@@ -27,7 +27,9 @@
 #include "vg_random.h"
 #include "vg_thread.h"
 
-#define FILE_MAX (256u << 10)       /* far above any real configuration */
+/* far above any real configuration: the alarm rules at their most (a rule of
+ * their own for every camera and kind, each with a week drawn) are some 400 KiB */
+#define FILE_MAX (1024u << 10)
 
 void config_defaults(vigil_config_t *c)
 {

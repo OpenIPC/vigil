@@ -18,7 +18,7 @@
  *   GET /api/v1/ai/images/ID           one detection's: what it says
  *   GET /api/v1/ai/images/ID/image     ... its picture, ?kind=target|full
  *   GET /api/v1/ai/recorder            the recorder's own detection (recdet.h,
- *                                      Alarm > Recorder events): what it can
+ *                                      Events > Recorder events): what it can
  *                                      look for, its engine's load, per
  *                                      channel how often it looks
  *                                      (target, else the frame, if not said)
@@ -524,7 +524,7 @@ static int h_recorder(struct mg_connection *conn)
         cJSON *ek = cJSON_AddArrayToObject(e, "kinds");
         for (int i = 0; i < HAL_DET_KINDS; ++i)
             if (c->kinds & (1u << i)) cJSON_AddItemToArray(ek, cJSON_CreateString(names[i]));
-        static const char *const rates[RECDET_RATES] = { "off", "low", "normal", "high", "motion" };
+        static const char *const rates[RECDET_RATES] = { "off", "low", "normal", "high" };
         cJSON_AddStringToObject(e, "rate", rates[c->rate > 0 && c->rate < RECDET_RATES ? c->rate : 0]);
         cJSON_AddBoolToObject(e, "looking", c->looking);
         if (st->kinds & HAL_DET_PLATE) {

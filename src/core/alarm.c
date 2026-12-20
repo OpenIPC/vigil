@@ -73,6 +73,10 @@ static int             g_buzz_on;
 
 static config_alarm_rule_t    g_rules[ALARM_RULES_MAX];
 static int                    g_n_rules;
+/* The rule for (source, camera 0..CHANNEL_MAX) in g_rules, + 1; 0 none:
+ * rule_for looks it up instead of going through up to ALARM_RULES_MAX. */
+static unsigned short         g_rule_at[ALARM_SRC_N][CHANNEL_MAX + 1];
+_Static_assert(ALARM_RULES_MAX < 65535, "g_rule_at holds an index + 1");
 static config_alarm_actions_t g_set = { .popup_secs = 10, .buzzer_gpio = -1, .buzzer_secs = 30,
                                         .record_post = 30, .mail_interval = 60 };
 static alarm_ops_t            g_ops;
@@ -164,6 +168,13 @@ void alarm_apply(const vigil_config_t *c)
     pthread_mutex_lock(&g_lock);
     g_n_rules = c->n_alarm_rules < ALARM_RULES_MAX ? c->n_alarm_rules : ALARM_RULES_MAX;
     memcpy(g_rules, c->alarm_rule, sizeof g_rules[0] * (size_t)g_n_rules);
+    memset(g_rule_at, 0, sizeof g_rule_at);
+    for (int i = 0; i < g_n_rules; ++i) {
+        int src = alarm_src_bit(g_rules[i].source), cam = g_rules[i].camera;
+        /* the first for (source, camera) wins, as it always did */
+        if (src >= 0 && cam >= 0 && cam <= CHANNEL_MAX && !g_rule_at[src][cam])
+            g_rule_at[src][cam] = (unsigned short)(i + 1);
+    }
     g_set = c->alarm_actions;
     pthread_mutex_unlock(&g_lock);
 }
@@ -180,13 +191,10 @@ void alarm_set_ops(const alarm_ops_t *ops)
  * for every camera; -1 none. */
 static int rule_for(int src, int ch)
 {
-    const char *k = alarm_src_keys[src];
-    if (ch >= 0 && alarm_src_per_camera(src))
-        for (int i = 0; i < g_n_rules; ++i)
-            if (g_rules[i].camera == ch + 1 && !strcmp(g_rules[i].source, k)) return i;
-    for (int i = 0; i < g_n_rules; ++i)
-        if (g_rules[i].camera == 0 && !strcmp(g_rules[i].source, k)) return i;
-    return -1;
+    if (src < 0 || src >= ALARM_SRC_N) return -1;
+    if (ch >= 0 && ch < CHANNEL_MAX && alarm_src_per_camera(src) && g_rule_at[src][ch + 1])
+        return g_rule_at[src][ch + 1] - 1;
+    return (int)g_rule_at[src][0] - 1;
 }
 
 /* ---- what the actions do, after g_lock is let go ------------------------------------- */
@@ -346,20 +354,6 @@ static void mail_add(const akey_t *k, time_t t, const char *who)
     }
 }
 
-static uint64_t channel_mask(const char *list)
-{
-    uint64_t m = 0;
-    for (const char *p = list; *p;) {
-        while (*p == ',' || *p == ' ') ++p;
-        if (!*p) break;
-        char *end;
-        long n = strtol(p, &end, 10);
-        if (end == p) break;
-        if (n >= 1 && n <= CHANNEL_MAX) m |= 1ull << (n - 1);
-        p = end;
-    }
-    return m;
-}
 
 static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time_t now, todo_t *todo)
 {
@@ -414,7 +408,8 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
         acts |= ALARM_ACT_BUZZER;
     }
     if (rule->record && g_ops.record) {
-        k->rec_mask = (ch >= 0 ? 1ull << ch : 0) | channel_mask(rule->record_cameras);
+        uint64_t also = rule->record_cameras & (CHANNEL_MAX >= 64 ? ~0ull : (1ull << CHANNEL_MAX) - 1);
+        k->rec_mask = (ch >= 0 ? 1ull << ch : 0) | also;
         if (k->rec_mask) acts |= ALARM_ACT_RECORD;
     }
     if (rule->snapshot && g_ops.snapshot && ch >= 0) {
