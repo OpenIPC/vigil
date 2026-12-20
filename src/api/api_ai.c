@@ -160,11 +160,15 @@ static int query(struct mg_connection *conn, ai_query_t *q, int *status)
     if (qvar(conn, "area", a, sizeof a) == 0 && a[0]) {
         float x, y, w, h;
         char end;
+        /* 0.002 over: the web rounds each figure to 3 decimals, so an area
+         * at the right or bottom edge can add up to 1.001; cut to the picture */
         if (sscanf(a, "%f,%f,%f,%f%c", &x, &y, &w, &h, &end) != 4 || !(x >= 0) || !(y >= 0) || !(w > 0) || !(h > 0) ||
-            x + w > 1.0001f || y + h > 1.0001f) {
+            x >= 1 || y >= 1 || x + w > 1.002f || y + h > 1.002f) {
             *status = send_error(conn, 400, "area: x,y,w,h, fractions of the picture", NULL);
             return -1;
         }
+        if (x + w > 1) w = 1 - x;
+        if (y + h > 1) h = 1 - y;
         q->has_area = 1;
         q->area = (det_box_t){ x, y, w, h };
     }

@@ -775,6 +775,7 @@ static void *worker(void *arg)
         detgate_t *g = gate_of(pick, lost);
         int want = detgate_want(g, now, &measure);
         if (want == DETGATE_SKIP) detgate_skipped(g);
+        int map = g_caps.motion_map;   /* caps_main replaces g_caps under g_lock */
         pthread_mutex_unlock(&g_lock);
         if (want == DETGATE_SKIP) {
             c->credit -= 1;
@@ -787,7 +788,7 @@ static void *worker(void *arg)
          * gives a map: the heatmap's motion of a camera looked at for its
          * alarms; the gate is not told of it */
         int asked = motion != HAL_DET_MOTION_OFF;
-        if (!asked && g_caps.motion_map) motion = HAL_DET_MOTION_MEASURE;
+        if (!asked && map) motion = HAL_DET_MOTION_MEASURE;
         hal_det_result_t r;
         int rc = hal_det_look(pick, pick_kinds, pick_score, motion, &r);
         if (rc == 1) {

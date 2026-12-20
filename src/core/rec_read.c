@@ -767,6 +767,7 @@ typedef struct {
     rec_pool_t *p;
     rec_box_t  *pend;
     uint32_t    npend;
+    uint32_t    cap;    /* p->bx_cap when the search began: the pool going offline zeroes it */
 } bxsrc_t;
 
 static int bx_get(bxsrc_t *s, uint32_t seq, rec_box_t *e)
@@ -777,7 +778,7 @@ static int bx_get(bxsrc_t *s, uint32_t seq, rec_box_t *e)
             return 0;
         }
     uint8_t b[REC_BXREC];
-    off_t off = REC_BXLOG_HDR + (off_t)(seq % s->p->bx_cap) * REC_BXREC;
+    off_t off = REC_BXLOG_HDR + (off_t)(seq % s->cap) * REC_BXREC;
     if (s->p->boxes_fd < 0 || pread_all(s->p->boxes_fd, b, sizeof b, off) < 0 ||
         rec_box_decode(e, s->p->pool_id, b) < 0 || e->seq != seq)
         return -1;
@@ -794,6 +795,7 @@ static int boxes_one(rec_pool_t *p, int cam, uint32_t from, uint32_t to, int lim
         return 0;
     }
     uint32_t head = p->bx_head, lo = head > p->bx_cap ? head - p->bx_cap : 0;
+    s.cap = p->bx_cap;
     s.npend = p->n_bx_pend;
     s.pend = s.npend ? malloc(s.npend * sizeof *s.pend) : NULL;
     if (s.pend) memcpy(s.pend, p->bx_pend, s.npend * sizeof *s.pend);
@@ -842,9 +844,10 @@ static int q_boxes(rec_pool_t *p, int cam, uint64_t from_us, uint64_t to_us, int
     if (!p->members) return boxes_one(p, cam, from, to, limit, out);
     rec_pool_t *ms[MEMBERS_MAX];
     int nm = rec_pool_members(p, ms, MEMBERS_MAX), n = 0;
-    for (int k = 0; k < nm; ++k) {
+    /* `limit` holds for the whole search, not for each member */
+    for (int k = 0; k < nm && n < limit; ++k) {
         rec_box_t *e = NULL;
-        int ne = boxes_one(ms[k], cam, from, to, limit, &e);
+        int ne = boxes_one(ms[k], cam, from, to, limit - n, &e);
         if (ne > 0) {
             rec_box_t *r = realloc(*out, (size_t)(n + ne) * sizeof *r);
             if (r) {

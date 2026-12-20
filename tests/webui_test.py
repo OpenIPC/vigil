@@ -1035,8 +1035,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
               % c.js("[...document.querySelectorAll('.pane .chpick button.on')].map(b => b.textContent).join()"))
         c.js("VG.api = window.__apiOrig")
         ar = c.js("Promise.all([VG.api('GET', '/ai/events?from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000)"
-                  " + '&camera=1&area=0.4,0.4,0.2,0.2'), VG.api('GET', '/ai/events?from=1&to=2&area=0.9,0,0.5,1')]).then(([a, b]) => a.status + ' ' + b.status)")
-        check(ar == "200 400", "/ai/events: an area taken, one past the picture refused (%s)" % ar)
+                  " + '&camera=1&area=0.4,0.4,0.2,0.2'), VG.api('GET', '/ai/events?from=1&to=2&area=0.9,0,0.5,1'),"
+                  " VG.api('GET', '/ai/events?from=1&to=2&camera=1&area=0.938,0.944,0.063,0.056')]).then((r) => r.map((x) => x.status).join(' '))")
+        check(ar == "200 400 200", "/ai/events: an area taken, one past the picture refused, the last cell's as the web rounds it taken (%s)" % ar)
         c.js("location.hash = '#/settings/ai/stats'")
         check(c.wait("location.hash === '#/settings/ai/activity' && /events|No events in that time/.test(document.querySelector('.pane').textContent)", 15),
               "browser: AI > Activity (the old Statistics' link lands there)")

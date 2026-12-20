@@ -78,6 +78,27 @@ static int write_all(rec_pool_t *p, int fd, const void *buf, size_t n, off_t off
     return 0;
 }
 
+/* The boxes' log: many and optional, so its failures are its own and not
+ * counted against the disk (io_errors takes a target offline). */
+static int bx_write(rec_pool_t *p, int fd, const void *buf, size_t n, off_t off)
+{
+    const uint8_t *b = buf;
+    while (n) {
+        ssize_t w = io_pwrite(p, fd, b, n, off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        b += w;
+        n -= (size_t)w;
+        off += w;
+    }
+    return 0;
+}
+
+static int bx_sync(rec_pool_t *p, int fd)
+{
+    return p->io.fdatasync ? p->io.fdatasync(fd) : fdatasync(fd);
+}
+
 static int io_sync(rec_pool_t *p, int fd)
 {
     int rc = p->io.fdatasync ? p->io.fdatasync(fd) : fdatasync(fd);
@@ -609,7 +630,7 @@ static int bxlog_open(rec_pool_t *p, int readonly)
     if (ftruncate(p->boxes_fd, REC_BXLOG_HDR + (off_t)p->bx_cap * REC_BXREC) < 0) return -1;
     rec_evlog_hdr_t nh = { .pool_id = p->pool_id, .generation = 1, .cap = p->bx_cap, .head = 0 };
     rec_bxlog_hdr_encode(&nh, b);
-    if (write_all(p, p->boxes_fd, b, sizeof b, 0) < 0) return -1;
+    if (bx_write(p, p->boxes_fd, b, sizeof b, 0) < 0) return -1;
     p->bx_gen = 1;
     return 0;
 }
@@ -622,7 +643,7 @@ static int bxlog_hdr_save(rec_pool_t *p)
     rec_evlog_hdr_t h = { .pool_id = p->pool_id, .generation = p->bx_gen + 1, .cap = p->bx_cap, .head = p->bx_head };
     pthread_mutex_unlock(&p->mu);
     rec_bxlog_hdr_encode(&h, b);
-    if (write_all(p, p->boxes_fd, b, sizeof b, (off_t)(h.generation & 1) * 512) < 0 || io_sync(p, p->boxes_fd) < 0)
+    if (bx_write(p, p->boxes_fd, b, sizeof b, (off_t)(h.generation & 1) * 512) < 0 || bx_sync(p, p->boxes_fd) < 0)
         return -1;
     p->bx_gen = h.generation;
     return 0;
@@ -1415,19 +1436,15 @@ int rec_pool_flush(rec_pool_t *p)
     if (bx) memcpy(bx, p->bx_pend, nbx * sizeof *bx);
     p->n_bx_pend = 0;
     pthread_mutex_unlock(&p->mu);
-    /* the boxes are many and optional: a failure is the boxes' alone, not
-     * counted against the disk (io_errors takes a target offline) */
-    uint32_t errs = p->io_errors;
     for (uint32_t i = 0; bx && i < nbx; ++i) {
         uint8_t b[REC_BXREC];
         rec_box_encode(&bx[i], p->pool_id, b);
-        if (write_all(p, p->boxes_fd, b, sizeof b, bx_off(p, bx[i].seq)) < 0) break;
+        if (bx_write(p, p->boxes_fd, b, sizeof b, bx_off(p, bx[i].seq)) < 0) break;
     }
     if (bx) {
-        io_sync(p, p->boxes_fd);
+        bx_sync(p, p->boxes_fd);
         free(bx);
     }
-    p->io_errors = errs;
     if (p->on_flush) p->on_flush(p->on_flush_user);
     return rc;
 }
