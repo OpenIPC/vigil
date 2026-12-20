@@ -235,6 +235,39 @@ static void chans_format(const void *src, size_t size, char *out, size_t cap)
 /* "1,2,...,CHANNEL_MAX": 9 one-digit, the rest two, commas between */
 static const schema_codec_t k_chans_codec = { chans_parse, chans_format, 2 * 9 - 1 + (CHANNEL_MAX - 9) * 3 };
 
+/* Alarm outputs "1,2" outside (1..ALARM_OUTS_MAX), a byte's bits inside. */
+static int outs_parse(const char *v, void *dst, size_t size, char *msg, size_t cap)
+{
+    unsigned m = 0;
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p || n < 1 || n > ALARM_OUTS_MAX || (*end && *end != ',' && *end != ' ')) {
+            snprintf(msg, cap, "alarm outputs 1..%d, separated by commas", ALARM_OUTS_MAX);
+            return -1;
+        }
+        m |= 1u << (n - 1);
+        p = end;
+    }
+    if (size == 1) *(unsigned char *)dst = (unsigned char)m;
+    return 0;
+}
+
+static void outs_format(const void *src, size_t size, char *out, size_t cap)
+{
+    unsigned m = size == 1 ? *(const unsigned char *)src : 0;
+    if (cap) out[0] = 0;
+    for (int k = 0; k < ALARM_OUTS_MAX; ++k) {
+        if (!(m >> k & 1)) continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%d", l ? "," : "", k + 1);
+    }
+}
+
+static const schema_codec_t k_outs_codec = { outs_parse, outs_format, 2 * ALARM_OUTS_MAX - 1 };
+
 /* A target's or a group's name: letters, digits, "-", "_"; 1..23. */
 static int check_name(const char *v, char *msg, size_t cap)
 {
@@ -537,6 +570,7 @@ static int check_prefer(const char *v, char *msg, size_t cap)
 #define INT(T, M) .type = SCHEMA_INT, .off = offsetof(T, M)
 #define BOOL(T, M) .type = SCHEMA_BOOL, .off = offsetof(T, M)
 #define BOOL8(T, M) .type = SCHEMA_BOOL, .off = offsetof(T, M), .size = 1
+#define INT8(T, M) .type = SCHEMA_INT, .off = offsetof(T, M), .size = 1
 #define PACKED(T, M, C) .type = SCHEMA_STRING, .off = offsetof(T, M), .size = sizeof(((T *)0)->M), .codec = &C
 #define ENUM(T, M, V) .type = SCHEMA_ENUM, .off = offsetof(T, M), .size = sizeof(((T *)0)->M), .values = V
 
@@ -1260,8 +1294,9 @@ static const schema_field_t alarm_rule_fields[] = {
               "rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout, raid_degraded (a RAID "
               "array degraded, rebuilding or failed), nas_lost (a share recorded onto not mounted or not answering), "
               "disk_warning (SMART's early signs on a disk); plate: a camera read a licence plate of "
-              "alarm_actions.plates." },
-    { .key = "camera", INT(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
+              "alarm_actions.plates; plate_read: a camera read any plate. The recorder's own detection: "
+              "rec_human, rec_vehicle, rec_animal, rec_face, rec_plate." },
+    { .key = "camera", INT8(config_alarm_rule_t, camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
       .label = "Camera",
       .help = "CAMn the rule is for; 0: every camera (a camera's own rule comes first). The recorder's own "
               "alarms (all but the camera events and camera_offline) take 0." },
@@ -1305,10 +1340,27 @@ static const schema_field_t alarm_rule_fields[] = {
       .label = "Webhook",
       .help = "The webhook (hooks[].name) the alarm is sent to as it starts (and ends, as the hook says), "
               "all for every hook, empty for none. Each start sends, after the cooldown." },
-    { .key = "ptz_camera", INT(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
+    { .key = "ptz_camera", INT8(config_alarm_rule_t, ptz_camera), .def_int = 0, .min = 0, .max = CHANNEL_MAX,
       .live = 1, .label = "PTZ camera", .help = "CAMn that goes to ptz_preset when the alarm starts; 0: none." },
     { .key = "ptz_preset", STR(config_alarm_rule_t, ptz_preset), .def_str = "", .live = 1, .check = check_word,
       .label = "PTZ preset", .help = "The preset's id (NETIP: 1..255; ONVIF: its token)." },
+    { .key = "alarm_out", PACKED(config_alarm_rule_t, alarm_out, k_outs_codec), .def_str = "", .live = 1,
+      .label = "Alarm output",
+      .help = "The recorder's own alarm outputs (relays) switched on, separated by commas (\"1,2\"): for "
+              "alarm_actions.out_secs, or while the alarm lasts; acknowledging switches them off. Outputs are "
+              "alarm_actions.out_gpios, else the board's own where vigil knows them." },
+    { .key = "camera_out", PACKED(config_alarm_rule_t, camera_out, k_outs_codec), .def_str = "", .live = 1,
+      .label = "Camera's alarm output",
+      .help = "The camera's own alarm outputs (relays) switched on the same way, over its protocol (NETIP "
+              "Alarm.AlarmOut, ONVIF SetRelayOutputState, Dahua AlarmOut, Hikvision ISAPI IO outputs)." },
+    { .key = "ftp", BOOL8(config_alarm_rule_t, ftp), .def_int = 0, .live = 1, .label = "FTP upload",
+      .help = "The alarm's snapshot and its clip (as alarm_actions.ftp_what says) uploaded to the FTP share "
+              "alarm_actions.ftp_share, whatever that share's own choice of cameras and events; the clip "
+              "only of what the camera recorded." },
+    { .key = "tour", PACKED(config_alarm_rule_t, tour, k_chans_codec), .def_str = "", .live = 1,
+      .label = "Tour cameras",
+      .help = "Cameras shown full screen on the recorder's screen in turn, alarm_actions.tour_secs each, "
+              "then the view before (one: that camera for that long); not while a menu is open." },
 };
 
 static int check_plates(const char *v, char *msg, size_t cap)
@@ -1331,6 +1383,31 @@ static int check_plates(const char *v, char *msg, size_t cap)
     }
     return 0;
 }
+
+/* GPIOs "12,13": numbers 0..1023, at most ALARM_OUTS_MAX of them. */
+static int check_gpios(const char *v, char *msg, size_t cap)
+{
+    int n = 0;
+    for (const char *p = v; *p;) {
+        while (*p == ',' || *p == ' ') ++p;
+        if (!*p) break;
+        char *end;
+        long g = strtol(p, &end, 10);
+        if (end == p || g < 0 || g > 1023 || (*end && *end != ',' && *end != ' ') || ++n > ALARM_OUTS_MAX) {
+            snprintf(msg, cap, "out_gpios: up to %d GPIO numbers 0..1023, separated by commas", ALARM_OUTS_MAX);
+            return -1;
+        }
+        p = end;
+    }
+    return 0;
+}
+
+/* A share's name or "": not checked against nas[] (a share removed would
+ * refuse Storage's save); a name that is no FTP share is said in the log
+ * when an upload finds none. */
+static int check_nas_ref(const char *v, char *msg, size_t cap) { return v[0] ? check_nas_name(v, msg, cap) : 0; }
+
+static const char *const k_ftp_what[] = { "both", "snapshot", "clip", NULL };
 
 static const schema_field_t alarm_actions_fields[] = {
     { .key = "popup_secs", INT(config_alarm_actions_t, popup_secs), .def_int = 10, .min = 3, .max = 600,
@@ -1357,6 +1434,26 @@ static const schema_field_t alarm_actions_fields[] = {
       .help = "Licence plates that raise the alarm \"plate\" (Listed plate) when a camera reads one, separated "
               "by commas: \"A123BC77, K777OO\". Case, spaces and the Latin and Cyrillic look-alikes do not count; "
               "? stands for any one character, * alone for every plate. Empty: none." },
+    { .key = "out_secs", INT(config_alarm_actions_t, out_secs), .def_int = 10, .min = 0, .max = 3600, .live = 1,
+      .label = "Alarm output for (s)",
+      .help = "How long an alarm keeps an alarm output on (the recorder's or a camera's); 0: while the alarm "
+              "lasts (or until acknowledged, when latched)." },
+    { .key = "out_gpios", STR(config_alarm_actions_t, out_gpios), .def_str = "", .live = 1, .check = check_gpios,
+      .label = "Alarm output GPIOs",
+      .help = "The recorder's alarm outputs 1, 2, ... as GPIOs (/sys/class/gpio numbering), separated by "
+              "commas: \"12,13\". Empty: the board's own, where vigil knows them." },
+    { .key = "out_active_low", BOOL(config_alarm_actions_t, out_active_low), .def_int = 0, .live = 1,
+      .label = "Alarm outputs active low", .help = "With out_gpios: an output is on when its GPIO is low." },
+    { .key = "ftp_share", STR(config_alarm_actions_t, ftp_share), .def_str = "", .live = 1, .check = check_nas_ref,
+      .label = "FTP upload to",
+      .help = "The FTP share (nas[].name, type ftp) the rules' FTP upload sends to. Empty: none." },
+    { .key = "ftp_what", ENUM(config_alarm_actions_t, ftp_what, k_ftp_what), .def_str = "both", .live = 1,
+      .label = "FTP upload of",
+      .help = "both: the snapshot as the alarm starts and the clip once it ended; snapshot; clip (record.pre_s "
+              "before it to alarm_actions.record_post after)." },
+    { .key = "tour_secs", INT(config_alarm_actions_t, tour_secs), .def_int = 10, .min = 2, .max = 600, .live = 1,
+      .label = "Tour: each camera for (s)",
+      .help = "A rule's tour shows each of its cameras full screen this long." },
 };
 
 static const schema_field_t time_fields[] = {

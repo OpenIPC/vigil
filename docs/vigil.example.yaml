@@ -814,12 +814,14 @@ alarm:
 #     login_lockout, raid_degraded (a RAID array degraded, rebuilding or
 #     failed), nas_lost (a share recorded onto not mounted or not answering),
 #     disk_warning (SMART's early signs on a disk); plate: a camera read a
-#     licence plate of alarm_actions.plates. One of: motion, human, face,
-#     vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input,
-#     other, animal, loitering, camera_offline, disk_full, disk_error,
-#     no_disk, rec_failed, net_down, ip_conflict, login_lockout, plate,
-#     raid_degraded, nas_lost, disk_warning, rec_human, rec_vehicle,
-#     rec_animal, rec_plate, rec_face, rec_loiter. Default motion.
+#     licence plate of alarm_actions.plates; plate_read: a camera read any
+#     plate. The recorder's own detection: rec_human, rec_vehicle, rec_animal,
+#     rec_face, rec_plate. One of: motion, human, face, vehicle,
+#     line_crossing, intrusion, video_loss, tamper, alarm_input, other,
+#     animal, loitering, camera_offline, disk_full, disk_error, no_disk,
+#     rec_failed, net_down, ip_conflict, login_lockout, plate, raid_degraded,
+#     nas_lost, disk_warning, rec_human, rec_vehicle, rec_animal, rec_plate,
+#     rec_face, rec_loiter, plate_read. Default motion.
 #   camera: Camera. CAMn the rule is for; 0: every camera (a camera's own rule
 #     comes first). The recorder's own alarms (all but the camera events and
 #     camera_offline) take 0. 0 up to the device's channels, default 0.
@@ -871,6 +873,20 @@ alarm:
 #   ptz_camera: PTZ camera. CAMn that goes to ptz_preset when the alarm
 #     starts; 0: none. 0 up to the device's channels, default 0.
 #   ptz_preset: PTZ preset. The preset's id (NETIP: 1..255; ONVIF: its token).
+#   alarm_out: Alarm output. The recorder's own alarm outputs (relays)
+#     switched on, separated by commas ("1,2"): for alarm_actions.out_secs, or
+#     while the alarm lasts; acknowledging switches them off. Outputs are
+#     alarm_actions.out_gpios, else the board's own where vigil knows them.
+#   camera_out: Camera's alarm output. The camera's own alarm outputs (relays)
+#     switched on the same way, over its protocol (NETIP Alarm.AlarmOut, ONVIF
+#     SetRelayOutputState, Dahua AlarmOut, Hikvision ISAPI IO outputs).
+#   ftp: FTP upload. The alarm's snapshot and its clip (as
+#     alarm_actions.ftp_what says) uploaded to the FTP share
+#     alarm_actions.ftp_share, whatever that share's own choice of cameras and
+#     events; the clip only of what the camera recorded. Default false.
+#   tour: Tour cameras. Cameras shown full screen on the recorder's screen in
+#     turn, alarm_actions.tour_secs each, then the view before (one: that
+#     camera for that long); not while a menu is open.
 alarm_rules:
   - source: motion
     record: true
@@ -907,6 +923,27 @@ alarm_actions:
   # spaces and the Latin and Cyrillic look-alikes do not count; ? stands for
   # any one character, * alone for every plate. Empty: none.
   plates: ""
+  # Alarm output for (s): How long an alarm keeps an alarm output on (the
+  # recorder's or a camera's); 0: while the alarm lasts (or until
+  # acknowledged, when latched). 0..3600, default 10.
+  out_secs: 10
+  # Alarm output GPIOs: The recorder's alarm outputs 1, 2, ... as GPIOs
+  # (/sys/class/gpio numbering), separated by commas: "12,13". Empty: the
+  # board's own, where vigil knows them.
+  out_gpios: ""
+  # Alarm outputs active low: With out_gpios: an output is on when its GPIO is
+  # low. Default false.
+  out_active_low: false
+  # FTP upload to: The FTP share (nas[].name, type ftp) the rules' FTP upload
+  # sends to. Empty: none.
+  ftp_share: ""
+  # FTP upload of: both: the snapshot as the alarm starts and the clip once it
+  # ended; snapshot; clip (record.pre_s before it to alarm_actions.record_post
+  # after). One of: both, snapshot, clip. Default both.
+  ftp_what: both
+  # Tour: each camera for (s): A rule's tour shows each of its cameras full
+  # screen this long. 2..600, default 10.
+  tour_secs: 10
 
 # Time
 time:

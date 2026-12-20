@@ -102,6 +102,9 @@ int snapshot_result(int id, char *msg, size_t cap);
  * after it), and once kept (1) the file's whole path (an alarm mail
  * attaches it). */
 int snapshot_request_as(int ch, const char *kind);
+/* The same, the picture also uploaded to FTP share `share` (an alarm
+ * rule's ftp action), whatever that share's own choice. */
+int snapshot_request_ftp(int ch, const char *kind, const char *share);
 int snapshot_result_path(int id, char *path, size_t cap);
 
 #endif /* SNAPSHOT_H */

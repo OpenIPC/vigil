@@ -51,6 +51,10 @@ typedef struct {
     char     hook[24];              /* the webhook its start went to: its stop too (the hook says if sent) */
     int      buzz;
     time_t   buzz_until;            /* 0: no limit */
+    unsigned char out, cam_out;     /* the alarm outputs it holds on: the recorder's, its camera's */
+    time_t   out_until;             /* 0: no limit */
+    int      ftp_clip;              /* its clip goes to alarm_actions.ftp_share */
+    time_t   ftp_told;              /* the clip's span last told the uploader (a second's turns tell it once) */
 } akey_t;
 
 static pthread_mutex_t g_qlock = PTHREAD_MUTEX_INITIALIZER;
@@ -70,6 +74,8 @@ static uint64_t        g_seq;
 static alarm_ui_t      g_ui[UI_RING];
 static uint64_t        g_ui_w, g_ui_r;
 static int             g_buzz_on;
+static unsigned        g_out_on;                   /* the recorder's alarm outputs on, bit k output k+1 */
+static unsigned char   g_cam_out_on[CHANNEL_MAX];  /* each camera's */
 
 static config_alarm_rule_t    g_rules[ALARM_RULES_MAX];
 static int                    g_n_rules;
@@ -78,7 +84,8 @@ static int                    g_n_rules;
 static unsigned short         g_rule_at[ALARM_SRC_N][CHANNEL_MAX + 1];
 _Static_assert(ALARM_RULES_MAX < 65535, "g_rule_at holds an index + 1");
 static config_alarm_actions_t g_set = { .popup_secs = 10, .buzzer_gpio = -1, .buzzer_secs = 30,
-                                        .record_post = 30, .mail_interval = 60 };
+                                        .record_post = 30, .mail_interval = 60, .out_secs = 10, .tour_secs = 10,
+                                        .ftp_what = "both" };
 static alarm_ops_t            g_ops;
 
 /* The mail being gathered. */
@@ -199,15 +206,18 @@ static int rule_for(int src, int ch)
 
 /* ---- what the actions do, after g_lock is let go ------------------------------------- */
 
-typedef enum { D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL, D_TELEGRAM, D_HOOK } dkind_t;
+typedef enum {
+    D_BUZZER, D_RECORD, D_SNAPSHOT, D_POST, D_PTZ, D_MAIL, D_TELEGRAM, D_HOOK, D_OUT, D_CAM_OUT, D_FTP_SNAP, D_FTP_CLIP
+} dkind_t;
 
 typedef struct {
     dkind_t kind;
-    int     ch, on;
-    time_t  until;
+    int     ch, on, n;                  /* n: D_OUT's and D_CAM_OUT's output (0-based) */
+    time_t  from, until;
     char    a[256];
     char   *text;                   /* D_POST's JSON, D_MAIL's body, D_TELEGRAM's line (malloc'd) */
     alarm_hook_ev_t ev;             /* D_HOOK's (a: the hook) */
+    char    share[CONFIG_NAS_NAME_MAX + 1];  /* D_FTP_*'s */
 } deferred_t;
 
 #define DEFERRED_MAX 128
@@ -239,6 +249,10 @@ static void todo_run(todo_t *t)
         case D_MAIL:     if (g_ops.mail && d->text) g_ops.mail(g_ops.user, d->a, g_mail_subject, d->text); break;
         case D_TELEGRAM: if (g_ops.telegram && d->text) g_ops.telegram(g_ops.user, d->ch, d->until, d->text); break;
         case D_HOOK:     if (g_ops.hook) g_ops.hook(g_ops.user, d->a, &d->ev); break;
+        case D_OUT:      if (g_ops.alarm_out) g_ops.alarm_out(g_ops.user, d->n, d->on); break;
+        case D_CAM_OUT:  if (g_ops.camera_out) g_ops.camera_out(g_ops.user, d->ch, d->n, d->on); break;
+        case D_FTP_SNAP: if (g_ops.ftp_snapshot) g_ops.ftp_snapshot(g_ops.user, d->ch, d->a, d->share); break;
+        case D_FTP_CLIP: if (g_ops.ftp_clip) g_ops.ftp_clip(g_ops.user, d->ch, d->from, d->until, d->share); break;
         }
         free(d->text);
     }
@@ -268,6 +282,7 @@ static void ui_add(alarm_ui_kind_t kind, int ch, int src, int secs, const char *
 {
     alarm_ui_t *u = &g_ui[g_ui_w++ % UI_RING];
     u->kind = kind;
+    u->chans = 0;
     u->ch = ch;
     u->src = src;
     u->secs = secs;
@@ -369,6 +384,8 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     k->center = 0;
     k->hook[0] = 0;
     k->buzz = 0;
+    k->out = k->cam_out = 0;
+    k->ftp_clip = 0;
     int r = rule_for(src, ch);
     k->e.rule = r;
     const config_alarm_rule_t *rule = r >= 0 ? &g_rules[r] : NULL;
@@ -449,6 +466,35 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
         if (hook_add(todo, k, 0, t) == 0) acts |= ALARM_ACT_HOOK;
         else k->hook[0] = 0;
     }
+    if ((rule->alarm_out || (rule->camera_out && ch >= 0)) && (g_ops.alarm_out || g_ops.camera_out)) {
+        k->out = g_ops.alarm_out ? rule->alarm_out : 0;
+        k->cam_out = ch >= 0 && g_ops.camera_out ? rule->camera_out : 0;
+        k->out_until = g_set.out_secs ? now + g_set.out_secs : 0;
+        if (k->out) acts |= ALARM_ACT_OUT;
+        if (k->cam_out) acts |= ALARM_ACT_CAM_OUT;
+    }
+    if (rule->ftp && ch >= 0 && g_set.ftp_share[0]) {
+        int snap = strcmp(g_set.ftp_what, "clip") != 0, clip = strcmp(g_set.ftp_what, "snapshot") != 0;
+        deferred_t *d = snap && g_ops.ftp_snapshot ? todo_add(todo, D_FTP_SNAP) : NULL;
+        if (d) {
+            d->ch = ch;
+            snprintf(d->a, sizeof d->a, "%s", alarm_src_keys[src]);
+            snprintf(d->share, sizeof d->share, "%s", g_set.ftp_share);
+            acts |= ALARM_ACT_FTP;
+        }
+        if (clip && g_ops.ftp_clip) {
+            k->ftp_clip = 1;
+            acts |= ALARM_ACT_FTP;
+        }
+    }
+    if (rule->tour) {
+        uint64_t m = rule->tour & (CHANNEL_MAX >= 64 ? ~0ull : (1ull << CHANNEL_MAX) - 1);
+        if (m) {
+            ui_add(ALARM_UI_TOUR, ch, src, g_set.tour_secs, NULL);
+            g_ui[(g_ui_w - 1) % UI_RING].chans = m;
+            acts |= ALARM_ACT_TOUR;
+        }
+    }
     if (rule->ptz_camera > 0 && rule->ptz_preset[0] && g_ops.ptz_goto) {
         deferred_t *d = todo_add(todo, D_PTZ);
         if (d) {
@@ -482,6 +528,16 @@ static void stop(akey_t *k, time_t t, todo_t *todo)
             }
         }
     k->rec_mask = 0;
+    if (k->ftp_clip) {
+        deferred_t *d = todo_add(todo, D_FTP_CLIP);
+        if (d) {
+            d->ch = k->e.ch;
+            d->from = k->e.start;
+            d->until = t + g_set.record_post;
+            snprintf(d->share, sizeof d->share, "%s", g_set.ftp_share);
+        }
+        k->ftp_clip = 0;
+    }
     if (k->center) {
         deferred_t *d = todo_add(todo, D_POST);
         if (d) d->text = center_json(k, "stop", t);
@@ -569,6 +625,9 @@ void alarm_process(time_t now)
         }
     }
     int buzz = 0;
+    unsigned outs = 0;
+    unsigned char cam_outs[CHANNEL_MAX];
+    memset(cam_outs, 0, sizeof cam_outs);
     for (int s = 0; s < ALARM_SRC_N; ++s)
         for (int c = 0; c < CH_KEYS; ++c) {
             akey_t *k = &g_key[s][c];
@@ -580,6 +639,22 @@ void alarm_process(time_t now)
             if (!k->listed) continue;
             if (k->buzz && !k->e.acked && (k->e.active || k->e.latched) && (!k->buzz_until || now < k->buzz_until))
                 buzz = 1;
+            if ((k->out || k->cam_out) && !k->e.acked && (k->e.active || k->e.latched) &&
+                (!k->out_until || now < k->out_until)) {
+                outs |= k->out;
+                if (k->e.ch >= 0 && k->e.ch < CHANNEL_MAX) cam_outs[k->e.ch] |= k->cam_out;
+            }
+            if (k->e.active && k->ftp_clip && k->ftp_told != now) {
+                k->ftp_told = now;
+                /* the clip's span as it stands: the uploader keeps it open */
+                deferred_t *d = todo_add(&todo, D_FTP_CLIP);
+                if (d) {
+                    d->ch = k->e.ch;
+                    d->from = k->e.start;
+                    d->until = now + g_set.record_post;
+                    snprintf(d->share, sizeof d->share, "%s", g_set.ftp_share);
+                }
+            }
             for (int ch = 0; k->e.active && ch < CHANNEL_MAX; ++ch)
                 if (k->rec_mask & (1ull << ch)) {
                     deferred_t *d = todo_add(&todo, D_RECORD);
@@ -595,6 +670,26 @@ void alarm_process(time_t now)
         if (d) d->on = buzz;
         ++g_gen;
     }
+    for (int o = 0; o < ALARM_OUTS_MAX; ++o)
+        if ((outs ^ g_out_on) >> o & 1) {
+            deferred_t *d = todo_add(&todo, D_OUT);
+            if (!d) continue;           /* tried again at the next turn */
+            d->n = o;
+            d->on = outs >> o & 1;
+            g_out_on ^= 1u << o;
+            ++g_gen;
+        }
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch)
+        for (int o = 0; cam_outs[ch] != g_cam_out_on[ch] && o < ALARM_OUTS_MAX; ++o)
+            if ((cam_outs[ch] ^ g_cam_out_on[ch]) >> o & 1) {
+                deferred_t *d = todo_add(&todo, D_CAM_OUT);
+                if (!d) break;
+                d->ch = ch;
+                d->n = o;
+                d->on = cam_outs[ch] >> o & 1;
+                g_cam_out_on[ch] = (unsigned char)(g_cam_out_on[ch] ^ (1u << o));
+                ++g_gen;
+            }
     flush_mail(now, &todo);
     pthread_mutex_unlock(&g_lock);
     todo_run(&todo);
@@ -697,6 +792,8 @@ void alarm_reset(void)
     g_seq = 0;
     g_ui_w = g_ui_r = 0;
     g_buzz_on = 0;
+    g_out_on = 0;
+    memset(g_cam_out_on, 0, sizeof g_cam_out_on);
     g_mail[0] = 0;
     g_mail_n = 0;
     g_mail_first = g_mail_last = 0;
@@ -811,6 +908,9 @@ static void on_plate(void *user, const plate_t *p)
                         (time_t)(p->time_us / 1000000));
     /* the camera's read of it raised Listed plate's already */
     if (p->again) return;
+    if (p->src != PLATE_SRC_RECORDER)
+        alarm_report_at(ALARM_SRC_PLATE_READ, p->ch, ALARM_ORIG_CAMERA, ALARM_PULSE, p->text,
+                        (time_t)(p->time_us / 1000000));
     pthread_mutex_lock(&g_lock);
     int listed = plate_listed(p->text, g_set.plates);
     pthread_mutex_unlock(&g_lock);
@@ -875,5 +975,13 @@ void alarm_stop(void)
     pthread_mutex_lock(&g_proc);
     if (g_buzz_on && g_ops.buzzer) g_ops.buzzer(g_ops.user, 0);
     g_buzz_on = 0;
+    /* nor the alarm outputs on */
+    for (int o = 0; o < ALARM_OUTS_MAX; ++o)
+        if (g_out_on >> o & 1 && g_ops.alarm_out) g_ops.alarm_out(g_ops.user, o, 0);
+    g_out_on = 0;
+    for (int ch = 0; ch < CHANNEL_MAX; ++ch)
+        for (int o = 0; o < ALARM_OUTS_MAX; ++o)
+            if (g_cam_out_on[ch] >> o & 1 && g_ops.camera_out) g_ops.camera_out(g_ops.user, ch, o, 0);
+    memset(g_cam_out_on, 0, sizeof g_cam_out_on);
     pthread_mutex_unlock(&g_proc);
 }

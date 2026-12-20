@@ -1682,9 +1682,18 @@ same way:
   screen, Message, Mail"); a click on either opens its editor in place of
   the rows. Off, the row says what that means. An event the camera cannot
   have is greyed with the reason (an analog input reports only its video
-  loss; its events set to Off; Dahua and Hikvision cameras send no
+  loss; its events set to Off; "Not supported by this camera" for a kind
+  the camera itself says it lacks; Dahua and Hikvision cameras send no
   animals; Face or Plate read on a recorder without the model); one that
   is on can still be switched off.
+- **What the camera says it reports** (Camera events, over the rows): the
+  camera is asked over the protocol its events come from (NETIP's
+  SystemFunction, ONVIF's event properties, Dahua's configuration tables,
+  Hikvision's ISAPI event capabilities) when it is first picked, and the
+  answer kept until the camera changes; **Ask again** asks once more. A
+  kind the answer does not mention is offered as the protocol can send it;
+  a camera that could not be asked says why, and its rows are the
+  protocol's guess.
 - **The switch:** on Camera events and System alarms it arms the event's
   actions (off: it is still shown on its tile and listed in Live alarms);
   on Recorder events it turns the recorder's own detection of that kind on
@@ -1710,9 +1719,9 @@ to Off, another rate stays the one chosen; vigild keeps the two in step
 the same way on every write ([detection.md](detection.md#what-it-looks-for)).
 
 Camera events' rows: Motion, Human, Face, Vehicle, Line crossing,
-Intrusion, Video loss, Tamper, Alarm input, Other alarm, Animal, and
-**Listed plate** (a plate of Actions' list, read by the camera or the
-recorder). Recorder events' rows: Person, Vehicle, Animal, Face, Plate
+Intrusion, Video loss, Tamper, Alarm input, Other alarm, Animal, **Plate**
+(any plate the camera read, `plate_read`) and **Listed plate** (a plate of
+Actions' list, read by the camera or the recorder). Recorder events' rows: Person, Vehicle, Animal, Face, Plate
 read, Loitering (rules of their own, `rec_human`, ..., apart from Camera events'
 Human and Vehicle, though the events are the camera's); a row's name says
 which classes it reports when some are left out ("Vehicle: car, truck").
@@ -1758,9 +1767,16 @@ off; unticked classes are `cameras[].rec_ignore`); then what it does: Show
 full screen (not on System alarms), Message on screen, Buzzer, Record (the
 camera records while the alarm lasts and `alarm_actions.record_post`
 after, whatever its Record schedule says; not with its Record Mode Stop),
-Also record cameras, Snapshot, Mail, Telegram, Alarm center, Webhook
-(None, All, or one of Network > Webhooks), a PTZ camera and its preset
-(the camera's presets listed when it has some).
+Also record cameras, Snapshot, Mail, Telegram, Alarm center, **Alarm
+output** (the recorder's relays, "1,2"; how many it has is said, and none
+without Actions' GPIOs on a board vigil knows none of), **Camera's alarm
+output** (the camera's own relays over its protocol, as many as it said
+it has; not on System alarms), **FTP upload** (the snapshot and clip to
+Actions' FTP share; not on System alarms), **Tour cameras** (those cameras
+full screen on this screen in turn, Actions' time each), Webhook (None,
+All, or one of Network > Webhooks), a PTZ camera and its preset (the
+camera's presets listed when it has some). Actions holds the outputs'
+time and GPIOs, the FTP share and what goes there, and the tour's time.
 
 ![Events, a row's actions: Yard's motion full screen, mailed, PTZ Gate to 3](../tests/ui/events_actions.png)
 ![Events, Recorder events: Vehicle's classes for Gate, buses and trucks left out](../tests/ui/events_recorder_classes.png)
@@ -1769,7 +1785,11 @@ Both editors end with Cancel (the row as it was) and OK (kept on the
 page); Save writes `alarm_rules` (and `cameras`, for where events come
 from or how the recorder looks). Saving the rules needs the system
 permission, the cameras' the cameras permission; without them the page
-says so.
+says so, the switches refuse with a message, Copy to... refuses, and the
+Schedule and Actions editors open read only (every control disabled,
+Close alone).
+
+![Events, a row's actions read only: a user without the system permission](../tests/ui/events_readonly.png)
 
 **Copy to...** opens a window with an **All** check box at the top, which
 ticks and unticks every channel's box, then a box per channel (the camera

@@ -129,6 +129,7 @@ static void remap_refs(vigil_config_t *c, const int *map)
         if (r->camera > 0 && (k >= CHANNEL_MAX || map[k] < 0)) continue;
         if (r->camera > 0) r->camera = map[k] + 1;
         r->record_cameras = remap_mask(r->record_cameras, map);
+        r->tour = remap_mask(r->tour, map);
         int pk = r->ptz_camera - 1;
         r->ptz_camera = pk >= 0 && pk < CHANNEL_MAX && map[pk] >= 0 ? map[pk] + 1 : 0;
         c->alarm_rule[nr++] = *r;
