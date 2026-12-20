@@ -138,7 +138,8 @@ def main():
                                "--password", CAM_PASS, "--alarm-ctl", str(ctl)], stdout=logs[1],
                               stderr=subprocess.STDOUT)]
     time.sleep(0.5)
-    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=logs[2], stderr=subprocess.STDOUT))
+    venv = dict(os.environ, VIGIL_GENERIC_STILL="1")      # recordings' pictures (2038) decoded on the side
+    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=logs[2], stderr=subprocess.STDOUT, env=venv))
     vlog = lambda: open(os.path.join(tmp, "vigild.log")).read()
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
@@ -294,6 +295,90 @@ def main():
             r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
                 "Action": "Stop", "Parameter": par, "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
             check(r.get("Ret") == 100, "Stop answered (%s)" % r)
+
+            # XM's SDK (fcloudsdk): the claim carries its template's dates, the
+            # real range only the Start: played from the Start's
+            m3 = Netip(nport)
+            m3.session = c.session
+            tpar = {"Channel": 0, "FileName": "", "PlayMode": "ByTime", "StreamType": 0, "TransMode": "TCP"}
+            r = m3.json(1424, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": tpar,
+                "StartTime": "2018-09-12 00:00:00", "EndTime": "2018-09-12 23:59:59"}})
+            check(r.get("Ret") == 100, "the SDK's claim with its template's dates taken (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": dict(tpar, FileName="01_" + f0["BeginTime"]),
+                "StartTime": f0["BeginTime"], "EndTime": fmt(now + 60)}})
+            check(r.get("Ret") == 100, "the SDK's Start answered (%s)" % r)
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                m, b = m3.recv(5)
+                if m == 1422:
+                    got += len(b)
+                elif m == 1423 and not b:
+                    break
+            check(got >= 20000, "the SDK's playback: the Start's range played (%d bytes)" % got)
+            # its seek: Stop, Stop, Start with the new range on the logged-in
+            # connection, no new claim: played again on the same media connection
+            stopm = {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": tpar, "StartTime": f0["BeginTime"], "EndTime": fmt(now + 60)}}
+            r, r2 = c.json(1420, stopm), c.json(1420, stopm)
+            t_end = time.time() + 3
+            while time.time() < t_end:                      # what was on its way before the Stop
+                try:
+                    m3.recv(0.5)
+                except socket.timeout:
+                    break
+            c.send(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": dict(tpar, FileName="01_" + f0["BeginTime"]),
+                "StartTime": fmt(time.mktime(time.strptime(f0["BeginTime"], "%Y-%m-%d %H:%M:%S")) + 2),
+                "EndTime": fmt(now + 60)}})
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                try:
+                    m, b = m3.recv(5)
+                except socket.timeout:
+                    break
+                if m == 1422:
+                    got += len(b)
+            check(r.get("Ret") == 100 and r2.get("Ret") == 100 and got >= 20000,
+                  "the SDK's seek: Stop, Stop, Start, played again on its claim's connection (%d bytes)" % got)
+            c.json(1420, stopm)
+            # its playback strip (DownloadRecordThumbnail): Type *, the clip's
+            # range, no event pictures: the recording's own picture
+            c.send(2038, {"Name": "OPBreviaryPic", "SessionID": c.sid(), "OPBreviaryPic": {
+                "Channel": 0, "NumJpg": 1, "Type": "*", "StartTime": f0["BeginTime"], "EndTime": fmt(now)}})
+            first, frames, t_end = None, [], time.time() + 15
+            while time.time() < t_end:
+                try:
+                    m, b = c.recv(10)
+                except socket.timeout:
+                    break
+                if m != 2039:
+                    c.pushed.append((m, b))
+                    continue
+                if first is None:
+                    first = json.loads(b.rstrip(b"\0\n").decode())
+                    if not first.get("JpgNum"):
+                        break
+                else:
+                    frames.append(b)
+                    if len(frames) >= first["JpgNum"]:
+                        break
+            fr = frames[0] if frames else b""
+            check(first and first.get("JpgNum") == 1 and len(frames) == 1 and fr[:4] == b"\x00\x00\x01\xfe" and
+                  fr[16:18] == b"\xff\xd8" and struct.unpack("<I", fr[12:16])[0] == len(fr) - 16,
+                  "2038 for a recording's range: its own picture in a 0x1FE frame (%s, %d bytes)" % (first, len(fr)))
+            # neither the claim nor the Start names a range: refused, not an empty playback
+            m4 = Netip(nport)
+            m4.session = c.session
+            r = m4.json(1424, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": tpar}})
+            check(r.get("Ret") == 100, "a claim with no range taken (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": tpar}})
+            check(r.get("Ret") == 103, "... and a Start with none refused (%s)" % r)
+            c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": tpar}})
 
         # alarms: subscribed, CAM2's motion pushed as AlarmInfo
         r = c.json(1500, {"Name": "", "SessionID": c.sid()})

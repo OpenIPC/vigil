@@ -544,6 +544,14 @@ void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned ch
     g_thumb = fn;
 }
 
+int api_rec_picture(int cam1, time_t t, unsigned char **jpeg, size_t *len)
+{
+    char err[128];
+    *jpeg = NULL;
+    *len = 0;
+    return g_thumb ? g_thumb(cam1, t, NULL, jpeg, len, err, sizeof err) : -1;
+}
+
 static void box_hex(const uint8_t b[4], char *out, size_t cap)
 {
     snprintf(out, cap, "%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);

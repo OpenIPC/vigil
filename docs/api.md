@@ -727,7 +727,7 @@ writes, user management and upgrades get `Ret 107`.
 | 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or XM's file subtype letters: `R` continuous, `M` motion, `A` another event, `N` a licence plate, `U` a person, `F` a face, `I` an intrusion or a line crossed, `T` a vehicle (car shape: XMApp's and the XM timeline's, not in the SDK's enum; stock clients do not send it); `H`, `K`, `V`, `P`, `S`, `G` none here; another letter `Ret 119`; vigil's `Plate`: only the recordings with a plate whose text holds it, look-alikes, case and spaces aside): each segment (`record.block`) as an XM file named with the first letter asked it has; with `Type` `jpg`, the cameras' event pictures instead (their whole frame, `N` a plate, `U` a person, `F` a face, `T` a vehicle; named `...[N][@<id>][1].jpg`, downloaded as a recording is, its JPEG), with `N` (or a `Plate`) its plate's text as `CarPlate` and `PlateCode`; 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
 | 1444 by-time search | a day's recordings minute by minute (`LowChannel`/`HighChannel` channel bit masks, `BeginTime` its day, `Type`, `Event` as `OPFileQuery`'s, `LowStreamType`/`HighStreamType` hex, a bit a channel for the sub-stream): XM's `SDK_SearchByTimeResult` raw, not JSON, as XM's NetSdk reads 1445's body: a u32 count, then per channel a u32 `iChannel` and 720 bytes, 1440 minutes at 4 bits (0 nothing, 1 regular, 2 alarm, 3 motion), the earlier minute in the low nibble (not confirmed on a stock device) |
 | 1362 channel abilities | as VMS asks an NVR: `ChannelSystemFunction@<key>` (`SupportPeaInHumanPed`, `CarShapeDetection`, `HumanDection`, `FaceDetection`, `MotionDetect`, `SupportIPCTalk`; others 0) and `bypass@SystemFunction` (each camera's as a SystemFunction object), a `.[N]` suffix taken: the Name echoed, its value an array a channel each (1 has it); from what vigil knows of its cameras (their detection, their talk), without waiting on them; other names 607 |
-| 2038 `OPBreviaryPic` | a range's thumbnails (`Channel`, `NumJpg`, `Type` F faces / N plates / U people / `*`, `StartTime`, `EndTime`): the first 2039 `JpgNum`, then a 2039 a picture, the JPEG in a 0x1FE media frame whose header has its time (as VMS reads them), from the cameras' event pictures |
+| 2038 `OPBreviaryPic` | a range's thumbnails (`Channel`, `NumJpg`, `Type` F faces / N plates / U people / `*`, `StartTime`, `EndTime`): the first 2039 `JpgNum`, then a 2039 a picture, the JPEG in a 0x1FE media frame whose header has its time (as VMS reads them), from the cameras' event pictures; for `*` a slice with none gets the recording's own picture at its first recorded moment (XM's apps' playback strip; 192×108, on the platforms that decode a picture on the side) |
 | 2060 / 2062 `OPIntelAnalysePushImg` | the cameras' detections with their pictures pushed as XM's cameras push them: 2060 (`Channel`, `IntelType` `CarPlate` / `HumanDetection` / `Face`, `Opr` `Start` / `Stop` / `Request`, `ImgTypeMsk` 1 whole, 2 target, 3 both) answered 2061 (`FDR`, `RSP` 605, others 607; live permission); 2062 `Claim` on a second connection naming the session, from the address that logged in, takes them (2063, `Name` "" as a stock IPC answers); each picture a 2064 record (u32 picture length, 0, JSON length with its NUL, 0, 16 reserved bytes, the JPEG, the JSON: a plate's in both of XM's schemas, a person's or a face's as `Pedestrian` / `Face`, `ImgType` 1 or 2), 32 KiB a message, the rest in the next; 8 waiting at most a connection |
 | `Detect.MotionDetect.[N]`, `Detect.HumanDetection.[N]`, `Detect.FaceDetection.[N]`, `Detect.CarShapeDetection.[N]` (1042 / 1040) | channel N's camera's detection as an XM NVR passes it through, whatever the camera's protocol: its switch, sensitivity, motion grid and human rules (tripwires, fields) read from the camera and, set, written to it and read back (`/api/v1/channels/N/detect`'s); the cameras permission; 607 for a kind the camera has not |
 | 1446 `OPSCalendar` | the days of a month with a camera's recordings (`Channel`, `Year`, `Month`, `Event` as `OPFileQuery`'s, `FileType` `jpg` none): `Mask`, bit 0 day 1, as a stock XVR's (2047: days 1 to 11) |
@@ -783,9 +783,13 @@ recording as XM devices list their files: `BeginTime`, `EndTime` (local),
 XM's shape, `/idea0/<day>/<channel 1-based>/<from>-<to>[<kind>][@<start,
 Unix seconds in hex>][<stream>].h264`, the kind `R` (recorded all the
 time), `M` (motion) or `A` (another event). A client plays one by
-claiming it (1424, `OPPlayBack` `Claim`, `Parameter.FileName` and
-`StartTime` / `EndTime`) and starting it (1420, `Start`, or
-`DownloadStart` for a download), the same two ways as live view: XM's
+claiming it (1424, `OPPlayBack` `Claim`, `Parameter.Channel`) and
+starting it (1420, `Start`, or `DownloadStart` for a download, with
+`Parameter.Channel`, `StreamType`, `FileName` and `StartTime` /
+`EndTime`). What is played is the start's: XM's SDK claims with its
+template's dates (2018-09-12), as stock recorders it only reserves the
+connection, and its range is used only when the start names none. The
+same two ways as live view: XM's
 clients claim on a new connection with the session's id (the start is
 answered, 1421), python-dvr claims and starts on the logged-in one (the
 start gets no answer, the data follow at once). The data are the
@@ -795,7 +799,11 @@ a playback, paced by the recording's own times (`Pause`, `Continue`,
 `Fast` / `Slow` with `Parameter.Value` 2..8 as the speed, a gap in the
 recording not waited through), 1426 for a download, as fast as the client
 takes them; the end is an empty 1423. `Stop` / `DownloadStop` end it.
-Nothing is re-encoded or remuxed; the disk is read on the connection's
+A claiming connection stays claimed after the end or a stop: XM's SDK
+seeks with `Stop`, `Stop` and a `Start` of the new range on the
+logged-in connection and no new claim, and the start plays on the
+session's newest claiming connection (a `Start` while one plays starts
+it over from the new range). Nothing is re-encoded or remuxed; the disk is read on the connection's
 own thread.
 
 **The channels' cameras.** `NetWork.RemoteDeviceV3` is each channel as an

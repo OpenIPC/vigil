@@ -5,6 +5,7 @@
 #define API_INT_H
 
 #include <stddef.h>
+#include <time.h>
 
 #include "mgmt.h"
 #include "vg_qos.h"
@@ -156,6 +157,10 @@ int api_camset_request(struct mg_connection *conn, const char *uri, const char *
 
 /* /api/v1/channels/N/detection, /api/v1/ai/... (api_ai.c); 0 when not one of them. */
 int api_ai_request(struct mg_connection *conn, const char *uri, const char *method);
+/* Camera `cam1`'s recorded picture at `t`, whole (api_set_thumb's maker:
+ * rec_thumb.h, REC_THUMB_W x REC_THUMB_H): 0 with *jpeg (malloc'd), -1
+ * none (no maker, nothing recorded then). Blocks while it is made. */
+int api_rec_picture(int cam1, time_t t, unsigned char **jpeg, size_t *len);
 
 /* /api/v1/alarms, /api/v1/alarms/ack (api_alarm.c); 0 when `uri` is not
  * one of them. api_alarm_rec_json: a history record as the API and the
