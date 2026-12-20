@@ -1756,7 +1756,8 @@ static int mode_put(struct mg_connection *conn)
             bad = "max_res";
             snprintf(why, sizeof why, "2mp, 4mp, 8mp, 12mp or \"\"");
         } else {
-            snprintf(res, sizeof res, "%s", jr->valuestring);
+            /* as the file's enum has it (the parse takes any case) */
+            snprintf(res, sizeof res, "%s", jr->valuestring[0] ? nvr_res_key(nvr_res_parse(jr->valuestring)) : "");
             has_res = 1;
         }
     }
@@ -1765,7 +1766,7 @@ static int mode_put(struct mg_connection *conn)
             bad = "display";
             snprintf(why, sizeof why, "live, menus or none");
         } else {
-            snprintf(disp, sizeof disp, "%s", jd->valuestring);
+            snprintf(disp, sizeof disp, "%s", nvr_disp_key(nvr_disp_parse(jd->valuestring)));
             has_disp = 1;
         }
     }

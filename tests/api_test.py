@@ -1301,7 +1301,8 @@ def main():
         st, _, md = api.json("GET", "/api/v1/system/mode")
         check(md["current"]["id"] == "4xip" and md["current"]["chosen"] is True and
               [m["id"] for m in md["modes"] if m["current"]] == ["4xip"], "in force: 4 channels, chosen")
-        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "8mp", "display": "menus"})
+        # any case, saved as the file's own words
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "8MP", "display": "Menus"})
         st2, _, cm = api.json("GET", "/api/v1/config/mode")
         check(st == 200 and cm["max_res"] == "8mp" and cm["display"] == "menus" and cm["ip"] == 4,
               "applied with its trade: saved (%s %s)" % (st, cm))

@@ -1495,9 +1495,8 @@ static void sess_reap(channel_t *c, int id)
     au_norm_free(&s->norm);
 }
 
-/* The session whose picture tile i wants: the sub-stream in a tile of a
- * quarter of the screen or less, if the camera has one; the main stream
- * in a larger one; none off screen where decoders are scarce. */
+/* The Mode's largest picture decoded: a main stream over it shows its
+ * sub-stream (main_capped). */
 void channels_set_dec_cap(unsigned w, unsigned h)
 {
     g_cap_w = w;
@@ -1505,6 +1504,9 @@ void channels_set_dec_cap(unsigned w, unsigned h)
     g_cap_px = (uint64_t)w * h;
 }
 
+/* The session whose picture tile i wants: the sub-stream in a tile of a
+ * quarter of the screen or less, if the camera has one; the main stream
+ * in a larger one; none off screen where decoders are scarce. */
 static int view_for(const channel_t *c, int i)
 {
     if (!g_can_decode || c->self_displayed) return VIEW_NONE;

@@ -928,11 +928,11 @@ static void zero_feed_poll(void)
     zero_stream_stopped(ZS_FAILED, why);
 }
 
-/* What zero_channel asks for, at the size the platform would run it:
- * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
 /* What the local display shows under an NVR's Mode (HAL_DISP_*, tell_mode). */
 static int g_display = HAL_DISP_LIVE;
 
+/* What zero_channel asks for, at the size the platform would run it:
+ * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
 static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st, char *why, size_t cap)
 {
     memset(zc, 0, sizeof *zc);
