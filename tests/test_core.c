@@ -6571,6 +6571,17 @@ static void test_ai_area_filter(void)
     memcpy(e2, ev, sizeof ev);
     n = ai_events_boxes(e2, 4, bx, 5, &area);
     CHECK(n == 1 && e2[0].cam == 2, "a box after its event's end is not its (%d)", n);
+    /* an event with no box of its own time: the box thinned out was where
+     * the last one kept, up to DET_THIN_S before it, was; not older */
+    ai_event_t late[2] = {
+        { .time = 1012, .dur_ms = 2000, .cam = 1, .type = REC_EV_HUMAN },
+        { .time = 1030, .dur_ms = 1000, .cam = 1, .type = REC_EV_HUMAN },
+    };
+    rec_box_t lb[] = { bx[2] };   /* 1009, 100,100 */
+    area = (det_box_t){ 0.39f, 0.39f, 0.02f, 0.02f };
+    n = ai_events_boxes(late, 2, lb, 1, &area);
+    CHECK(n == 1 && late[0].time == 1012 && late[0].n_boxes == 1 && late[0].box[0][0] == 100,
+          "a later event in the same place: the box kept just before it (%d)", n);
 }
 
 static void test_plate_majestic(void)

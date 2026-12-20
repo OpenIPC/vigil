@@ -126,12 +126,27 @@ int ai_events_boxes(ai_event_t *ev, int n, const rec_box_t *bx, int nb, const de
         e->n_boxes = 0;
         int hit = 0;
         uint32_t t0 = (uint32_t)e->time, end = t0 + (e->dur_ms + 999) / 1000 + 2;
-        for (int j = box_after(bx, nb, t0 > 0 ? t0 - 1 : 0); j < nb && bx[j].time <= end; ++j) {
+        int first = box_after(bx, nb, t0 > 0 ? t0 - 1 : 0);
+        for (int j = first; j < nb && bx[j].time <= end; ++j) {
             if (bx[j].cam != e->cam || bx[j].type != e->type) continue;
             const uint8_t q[4] = { bx[j].x, bx[j].y, bx[j].w, bx[j].h };
             if (e->n_boxes < AI_EV_BOXES) memcpy(e->box[e->n_boxes], q, 4);
             ++e->n_boxes;
             if (area && !hit) {
+                det_box_t b;
+                det_box_dq(q, &b);
+                hit = det_box_overlap(&b, area);
+            }
+        }
+        /* None in its own time: the thinning (det_box_thin) left out a box
+         * that stayed where the last one kept was, up to DET_THIN_S before;
+         * that last one is where it was. */
+        for (int j = first; !e->n_boxes && j-- > 0 && bx[j].time + DET_THIN_S >= t0;) {
+            if (bx[j].cam != e->cam || bx[j].type != e->type) continue;
+            const uint8_t q[4] = { bx[j].x, bx[j].y, bx[j].w, bx[j].h };
+            memcpy(e->box[0], q, 4);
+            e->n_boxes = 1;
+            if (area) {
                 det_box_t b;
                 det_box_dq(q, &b);
                 hit = det_box_overlap(&b, area);
