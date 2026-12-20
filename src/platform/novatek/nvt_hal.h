@@ -66,4 +66,13 @@ void nvt_stale_sweep(void);
 int  nvt_venc_get(void);
 void nvt_venc_put(void);
 
+/* vigild's blocks of HDAL's user pool (nvt_mem.c): hd_common_mem_alloc /
+ * _free, written down so that the next vigild gives back what one that
+ * did not end cleanly left taken (nvt_mem_reclaim, after the pools are
+ * set up). 0, or -1. */
+#include "hdal.h"
+int  nvt_mem_alloc(const char *who, UINTPTR *pa, void **va, unsigned size);
+void nvt_mem_free(UINTPTR pa, void *va);
+void nvt_mem_reclaim(void);
+
 #endif /* NVT_HAL_H */

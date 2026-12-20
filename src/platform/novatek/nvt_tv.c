@@ -222,7 +222,7 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
     if (standard == g_tv.std && (standard == HAL_TV_OFF || margin_pct == g_tv.margin)) return 0;
     if (!g_tv.va && standard != HAL_TV_OFF) {
         void *va = NULL;
-        if (hd_common_mem_alloc("vigil-tv", &g_tv.pa, &va, TV_BYTES, DDR_ID0) != HD_OK || !va) {
+        if (nvt_mem_alloc("vigil-tv", &g_tv.pa, &va, TV_BYTES) < 0) {
             fprintf(stderr, "novatek: TV out: no %u bytes of HDAL memory\n", (unsigned)TV_BYTES);
             return -1;
         }
@@ -256,6 +256,6 @@ void nvt_tv_shutdown(void)
         lcd210_mode(HAL_TV_OFF);
         g_tv.std = HAL_TV_OFF;
     }
-    if (g_tv.va) hd_common_mem_free(g_tv.pa, g_tv.va);
+    if (g_tv.va) nvt_mem_free(g_tv.pa, g_tv.va);
     g_tv.va = NULL;
 }
