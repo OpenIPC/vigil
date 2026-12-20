@@ -16,6 +16,7 @@
 #include "vc8kd.h"
 #include "vc8kd_h265.h"
 #include "vdec_h265.h"
+#include "vdec_out.h"
 #include "vo_out.h"
 
 struct vdec_h265 {
@@ -27,10 +28,27 @@ struct vdec_h265 {
     unsigned     n_slots;
     unsigned     w, h;                  /* the largest picture the slots hold */
     int          ch;
+    vdec_out_t   out;                   /* display order for a stream that reorders */
 };
 
 /* The smallest CTB (16) gives the most motion-vector space for a size. */
 #define WORST_LOG2_CTB 4
+
+/* The DPB's block for n slots: 0 or -1. */
+static int dpb_make(vdec_h265_t *d, unsigned n)
+{
+    vc8kd_slot_t off;
+    uint32_t sz = vc8kd_h265_slot_size(d->w, d->h, WORST_LOG2_CTB, &off);
+    char name[32];
+    snprintf(name, sizeof name, "vigil_vdec_dpb%d", d->ch);
+    if (d->mem.get(&d->dpb, name, sz * n)) return -1;
+    d->n_slots = n;
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t at = d->dpb.phys + i * sz;
+        d->slot[i] = (vc8kd_slot_t){ at, at + off.c, at + off.mv, at + off.ty, at + off.tc };
+    }
+    return 0;
+}
 
 vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_ops_t *mem)
 {
@@ -41,27 +59,20 @@ vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     d->w = si->width;
     d->h = si->height;
     /* the references, the picture being decoded, one more for a picture
-     * still on its way out */
-    d->n_slots = si->refs + 2;
-    if (d->n_slots < 3) d->n_slots = 3;
-    if (d->n_slots > H265_MAX_DPB) d->n_slots = H265_MAX_DPB;
-    vc8kd_slot_t off;
-    uint32_t sz = vc8kd_h265_slot_size(d->w, d->h, WORST_LOG2_CTB, &off);
+     * still on its way out (more when the stream reorders: vdec_h265_au) */
+    unsigned n = si->refs + 2;
+    if (n < 3) n = 3;
+    if (n > H265_MAX_DPB) n = H265_MAX_DPB;
     char name[32];
-    snprintf(name, sizeof name, "vigil_vdec_dpb%d", ch);
-    if (d->mem.get(&d->dpb, name, sz * d->n_slots)) {
+    snprintf(name, sizeof name, "vigil_vdec_tab%d", ch);
+    if (dpb_make(d, n)) {
         free(d);
         return NULL;
     }
-    snprintf(name, sizeof name, "vigil_vdec_tab%d", ch);
     if (d->mem.get(&d->tab, name, VC8KD_TAB_SIZE)) {
         d->mem.put(&d->dpb);
         free(d);
         return NULL;
-    }
-    for (unsigned i = 0; i < d->n_slots; ++i) {
-        uint32_t at = d->dpb.phys + i * sz;
-        d->slot[i] = (vc8kd_slot_t){ at, at + off.c, at + off.mv, at + off.ty, at + off.tc };
     }
     h265_init(&d->ctx, d->n_slots);
     return d;
@@ -70,6 +81,7 @@ vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
 void vdec_h265_free(vdec_h265_t *d)
 {
     if (!d) return;
+    vdec_out_free(&d->out, &d->mem);
     d->mem.put(&d->tab);
     d->mem.put(&d->dpb);
     free(d);
@@ -144,7 +156,26 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     }
     if (!pic) return 0;
     h265_pic_t *p = &d->ctx.pic;
-    if (p->sps->max_num_reorder > 0) return -2;
+    unsigned reorder = p->sps->max_num_reorder;
+    if (reorder) {
+        /* the pictures waiting for their turn need slots of their own: the
+         * DPB is made again for the SPS's size, and decoding starts again
+         * at the next IRAP picture */
+        unsigned need = p->sps->max_dec_pic_buffering + 2;
+        if (need > H265_MAX_DPB) need = H265_MAX_DPB;
+        if (d->n_slots < need) {
+            h265_done(&d->ctx, 0);
+            h265_reset(&d->ctx);
+            d->mem.put(&d->dpb);
+            if (dpb_make(d, need)) return -2;
+            d->ctx.dpb.n_slots = d->n_slots;
+            return -1;
+        }
+        if (vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots)) {
+            h265_done(&d->ctx, 0);
+            return -1;
+        }
+    }
     if (p->sps->width > d->w || p->sps->height > d->h) {
         /* larger than the slots: the core opens the decoder again for
          * the new size (its stream info changes with the SPS) */
@@ -162,14 +193,25 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         .pp384 = vc8kd_pp_at384(),
     };
     vo_chn_buf_t b;
-    vo_video_lock();
-    int have = vo_chn_buf_get(ch, &b) == 0;
-    if (have) {
-        in.out.y = b.y;
-        in.out.c = b.c;
-        in.out.stride = b.stride;
-        in.out.w = b.w;
-        in.out.h = b.h;
+    int have = 0;
+    unsigned cur = (unsigned)d->ctx.dpb.cur;
+    if (reorder) {
+        /* into the slot's own buffer, shown when its turn comes */
+        unsigned st, w, h;
+        vdec_out_target(&d->out, cur, &in.out.y, &in.out.c, &st, &w, &h);
+        in.out.stride = st;
+        in.out.w = w;
+        in.out.h = h;
+    } else {
+        vo_video_lock();
+        have = vo_chn_buf_get(ch, &b) == 0;
+        if (have) {
+            in.out.y = b.y;
+            in.out.c = b.c;
+            in.out.stride = b.stride;
+            in.out.w = b.w;
+            in.out.h = b.h;
+        }
     }
     int rc = vc8kd_h265_regs(regs, &in, d->tab.map, d->tab.phys);
     uint32_t pushed[VC8KD_REGS];
@@ -182,8 +224,11 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         if (rc < 0) dump_failure(d, p, &in, pushed, regs, au, len);
     }
     if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
-    vo_video_unlock();
+    if (!reorder) vo_video_unlock();
+    else if (rc == 0) d->out.have[cur] = 1;
     h265_done(&d->ctx, rc == 0);
-    while (h265_output(&d->ctx, 0) >= 0) {}     /* shown already, by the post-processor */
+    int s;
+    while ((s = h265_output(&d->ctx, 0)) >= 0)
+        if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);   /* else shown already, by the post-processor */
     return rc == -2 ? -2 : rc < 0 ? -1 : 0;
 }

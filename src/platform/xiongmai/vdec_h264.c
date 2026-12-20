@@ -15,6 +15,7 @@
 #include "vc8kd.h"
 #include "vc8kd_h264.h"
 #include "vdec_h264.h"
+#include "vdec_out.h"
 #include "vo_out.h"
 
 struct vdec_h264 {
@@ -25,7 +26,26 @@ struct vdec_h264 {
     unsigned          n_slots;
     unsigned          wmbs, hmbs;       /* the largest picture the slots hold */
     int               ch;
+    vdec_out_t        out;              /* display order for a stream that reorders */
 };
+
+/* The DPB's block for n slots, their sync words cleared: 0 or -1. */
+static int dpb_make(vdec_h264_t *d, unsigned n)
+{
+    vc8kd_h264_slot_t off;
+    uint32_t sz = vc8kd_h264_slot_size(d->wmbs, d->hmbs, &off);
+    char name[32];
+    snprintf(name, sizeof name, "vigil_vdec_dpb%d", d->ch);
+    if (d->mem.get(&d->dpb, name, sz * n)) return -1;
+    /* the allocator zeroes; the core sees it so */
+    d->mem.flush(&d->dpb, sz * n);
+    d->n_slots = n;
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t at = d->dpb.phys + i * sz;
+        d->slot[i] = (vc8kd_h264_slot_t){ at, at + off.c, at + off.mv, at + off.sync };
+    }
+    return 0;
+}
 
 vdec_h264_t *vdec_h264_new(int ch, const vg_stream_info_t *si, const vdec_mem_ops_t *mem)
 {
@@ -35,32 +55,23 @@ vdec_h264_t *vdec_h264_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     d->ch = ch;
     d->wmbs = (si->width + 15) / 16;
     d->hmbs = (si->height + 15) / 16;
-    /* the references, the picture being decoded, one more */
-    d->n_slots = si->refs + 2;
-    if (d->n_slots < 3) d->n_slots = 3;
-    if (d->n_slots > H264_MAX_DPB) d->n_slots = H264_MAX_DPB;
-    vc8kd_h264_slot_t off;
-    uint32_t sz = vc8kd_h264_slot_size(d->wmbs, d->hmbs, &off);
-    char name[32];
-    snprintf(name, sizeof name, "vigil_vdec_dpb%d", ch);
-    if (d->mem.get(&d->dpb, name, sz * d->n_slots)) {
+    /* the references, the picture being decoded, one more (more when the
+     * stream reorders: vdec_h264_au) */
+    unsigned n = si->refs + 2;
+    if (n < 3) n = 3;
+    if (n > H264_MAX_DPB) n = H264_MAX_DPB;
+    if (dpb_make(d, n)) {
         free(d);
         return NULL;
     }
+    char name[32];
     snprintf(name, sizeof name, "vigil_vdec_tab%d", ch);
     if (d->mem.get(&d->tab, name, VC8KD_H264_TAB_SIZE)) {
         d->mem.put(&d->dpb);
         free(d);
         return NULL;
     }
-    /* the slots' sync words start cleared (the allocator zeroes) and the
-     * core sees them so */
-    d->mem.flush(&d->dpb, sz * d->n_slots);
     vc8kd_h264_tab_init(d->tab.map);
-    for (unsigned i = 0; i < d->n_slots; ++i) {
-        uint32_t at = d->dpb.phys + i * sz;
-        d->slot[i] = (vc8kd_h264_slot_t){ at, at + off.c, at + off.mv, at + off.sync };
-    }
     h264_init(&d->ctx, d->n_slots);
     return d;
 }
@@ -68,6 +79,7 @@ vdec_h264_t *vdec_h264_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
 void vdec_h264_free(vdec_h264_t *d)
 {
     if (!d) return;
+    vdec_out_free(&d->out, &d->mem);
     d->mem.put(&d->tab);
     d->mem.put(&d->dpb);
     free(d);
@@ -115,9 +127,23 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
     }
     if (!pic) return 0;
     h264_pic_t *p = &d->ctx.pic;
-    if (p->sps->max_num_reorder > 0) {
-        h264_done(&d->ctx, 0);
-        return -2;
+    unsigned reorder = p->sps->max_num_reorder;
+    if (reorder) {
+        /* the pictures waiting for their turn need slots of their own: the
+         * DPB is made again, and decoding starts again at the next IDR */
+        unsigned need = p->sps->max_num_ref_frames + reorder + 2;
+        if (need > H264_MAX_DPB) need = H264_MAX_DPB;
+        if (d->n_slots < need) {
+            h264_done(&d->ctx, 0);
+            d->mem.put(&d->dpb);
+            if (dpb_make(d, need)) return -2;
+            d->ctx.dpb.n_slots = d->n_slots;
+            return -1;
+        }
+        if (vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots)) {
+            h264_done(&d->ctx, 0);
+            return -1;
+        }
     }
     if (p->sps->width_mbs > d->wmbs || p->sps->height_mbs > d->hmbs) {
         /* larger than the slots: opened again for the new size */
@@ -135,14 +161,25 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
         .pp384 = vc8kd_pp_at384(),
     };
     vo_chn_buf_t b;
-    vo_video_lock();
-    int have = vo_chn_buf_get(ch, &b) == 0;
-    if (have) {
-        in.out.y = b.y;
-        in.out.c = b.c;
-        in.out.stride = b.stride;
-        in.out.w = b.w;
-        in.out.h = b.h;
+    int have = 0;
+    unsigned cur = (unsigned)d->ctx.dpb.cur;
+    if (reorder) {
+        /* into the slot's own buffer, shown when its turn comes */
+        unsigned st, w, h;
+        vdec_out_target(&d->out, cur, &in.out.y, &in.out.c, &st, &w, &h);
+        in.out.stride = st;
+        in.out.w = w;
+        in.out.h = h;
+    } else {
+        vo_video_lock();
+        have = vo_chn_buf_get(ch, &b) == 0;
+        if (have) {
+            in.out.y = b.y;
+            in.out.c = b.c;
+            in.out.stride = b.stride;
+            in.out.w = b.w;
+            in.out.h = b.h;
+        }
     }
     int rc = vc8kd_h264_regs(regs, &in, d->tab.map, d->tab.phys);
     if (rc == 0) {
@@ -153,8 +190,11 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
                     (int)p->poc, p->idr ? "IDR" : p->slice_type == 2 ? "I" : "P", p->sps->width, p->sps->height);
     }
     if (have) vo_chn_buf_put(ch, &b);
-    vo_video_unlock();
+    if (!reorder) vo_video_unlock();
+    else if (rc == 0) d->out.have[cur] = 1;
     h264_done(&d->ctx, rc == 0);
-    while (h264_output(&d->ctx, 0) >= 0) {}     /* shown already, by the post-processor */
+    int s;
+    while ((s = h264_output(&d->ctx, 0)) >= 0)
+        if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);   /* else shown already, by the post-processor */
     return rc == -2 ? -2 : rc < 0 ? -1 : 0;
 }

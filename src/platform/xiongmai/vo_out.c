@@ -1137,3 +1137,17 @@ void vo_chn_buf_put(int ch, const vo_chn_buf_t *b)
     r[14] = b->cookie;
     ioctl(g_fd, VO_BUF_PUT, r);
 }
+
+int vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride)
+{
+    if (ch < 0 || ch >= VO_TILES) return -1;
+    pthread_mutex_lock(&g_vlock);
+    int up = (g_chn_up & 1u << ch) != 0 && g_win[ch].w > 0;
+    if (up) {
+        *w = (unsigned)g_win[ch].w;
+        *h = (unsigned)g_win[ch].h;
+        *stride = (*w + 15) & ~15u;             /* open_vo's: the window's width rounded to 16 */
+    }
+    pthread_mutex_unlock(&g_vlock);
+    return up ? 0 : -1;
+}

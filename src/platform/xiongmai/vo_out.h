@@ -48,6 +48,9 @@ void vo_video_lock(void);
 void vo_video_unlock(void);
 int  vo_chn_buf_get(int ch, vo_chn_buf_t *b);
 void vo_chn_buf_put(int ch, const vo_chn_buf_t *b);
+/* Channel ch's window as it is now: its buffers' width, height and
+ * stride. 0, or -1 when the channel is not up. */
+int  vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride);
 
 /* A condition whose timed waits are on CLOCK_MONOTONIC: the user sets the
  * other clock. 0, or an errno. */
