@@ -29,6 +29,7 @@ struct vdec_h265 {
     unsigned     w, h;                  /* the largest picture the slots hold */
     int          ch;
     vdec_out_t   out;                   /* display order for a stream that reorders */
+    struct { uint32_t y, c, stride, w, h; } still;  /* hal_dec_still's output, y 0: none */
 };
 
 /* The smallest CTB (16) gives the most motion-vector space for a size. */
@@ -76,6 +77,15 @@ vdec_h265_t *vdec_h265_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     }
     h265_init(&d->ctx, d->n_slots);
     return d;
+}
+
+void vdec_h265_still(vdec_h265_t *d, uint32_t y, uint32_t c, unsigned stride, unsigned w, unsigned h)
+{
+    d->still.y = y;
+    d->still.c = c;
+    d->still.stride = stride;
+    d->still.w = w;
+    d->still.h = h;
 }
 
 void vdec_h265_free(vdec_h265_t *d)
@@ -156,7 +166,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     }
     if (!pic) return 0;
     h265_pic_t *p = &d->ctx.pic;
-    unsigned reorder = p->sps->max_num_reorder;
+    unsigned reorder = d->still.y ? 0 : p->sps->max_num_reorder;
     if (reorder) {
         /* the pictures waiting for their turn need slots of their own: the
          * DPB is made again for the SPS's size, and decoding starts again
@@ -195,7 +205,14 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     vo_chn_buf_t b;
     int have = 0;
     unsigned cur = (unsigned)d->ctx.dpb.cur;
-    if (reorder) {
+    if (d->still.y) {
+        /* a still for hal_dec_still: into its buffer, no tile */
+        in.out.y = d->still.y;
+        in.out.c = d->still.c;
+        in.out.stride = d->still.stride;
+        in.out.w = d->still.w;
+        in.out.h = d->still.h;
+    } else if (reorder) {
         /* into the slot's own buffer, shown when its turn comes */
         unsigned st, w, h;
         vdec_out_target(&d->out, cur, &in.out.y, &in.out.c, &st, &w, &h);
@@ -224,7 +241,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         if (rc < 0) dump_failure(d, p, &in, pushed, regs, au, len);
     }
     if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
-    if (!reorder) vo_video_unlock();
+    if (!reorder && !d->still.y) vo_video_unlock();
     else if (rc == 0) d->out.have[cur] = 1;
     h265_done(&d->ctx, rc == 0);
     int s;

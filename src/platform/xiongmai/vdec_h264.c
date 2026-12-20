@@ -27,6 +27,7 @@ struct vdec_h264 {
     unsigned          wmbs, hmbs;       /* the largest picture the slots hold */
     int               ch;
     vdec_out_t        out;              /* display order for a stream that reorders */
+    struct { uint32_t y, c, stride, w, h; } still;  /* hal_dec_still's output, y 0: none */
 };
 
 /* The DPB's block for n slots, their sync words cleared: 0 or -1. */
@@ -74,6 +75,15 @@ vdec_h264_t *vdec_h264_new(int ch, const vg_stream_info_t *si, const vdec_mem_op
     vc8kd_h264_tab_init(d->tab.map);
     h264_init(&d->ctx, d->n_slots);
     return d;
+}
+
+void vdec_h264_still(vdec_h264_t *d, uint32_t y, uint32_t c, unsigned stride, unsigned w, unsigned h)
+{
+    d->still.y = y;
+    d->still.c = c;
+    d->still.stride = stride;
+    d->still.w = w;
+    d->still.h = h;
 }
 
 void vdec_h264_free(vdec_h264_t *d)
@@ -127,7 +137,7 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
     }
     if (!pic) return 0;
     h264_pic_t *p = &d->ctx.pic;
-    unsigned reorder = p->sps->max_num_reorder;
+    unsigned reorder = d->still.y ? 0 : p->sps->max_num_reorder;
     if (reorder) {
         /* the pictures waiting for their turn need slots of their own: the
          * DPB is made again, and decoding starts again at the next IDR */
@@ -163,7 +173,14 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
     vo_chn_buf_t b;
     int have = 0;
     unsigned cur = (unsigned)d->ctx.dpb.cur;
-    if (reorder) {
+    if (d->still.y) {
+        /* a still for hal_dec_still: into its buffer, no tile */
+        in.out.y = d->still.y;
+        in.out.c = d->still.c;
+        in.out.stride = d->still.stride;
+        in.out.w = d->still.w;
+        in.out.h = d->still.h;
+    } else if (reorder) {
         /* into the slot's own buffer, shown when its turn comes */
         unsigned st, w, h;
         vdec_out_target(&d->out, cur, &in.out.y, &in.out.c, &st, &w, &h);
@@ -190,7 +207,7 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
                     (int)p->poc, p->idr ? "IDR" : p->slice_type == 2 ? "I" : "P", p->sps->width, p->sps->height);
     }
     if (have) vo_chn_buf_put(ch, &b);
-    if (!reorder) vo_video_unlock();
+    if (!reorder && !d->still.y) vo_video_unlock();
     else if (rc == 0) d->out.have[cur] = 1;
     h264_done(&d->ctx, rc == 0);
     int s;

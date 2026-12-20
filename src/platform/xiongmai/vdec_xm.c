@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hal.h"
@@ -98,6 +99,21 @@ static struct {
     mmz_t           stream;
     vch_t           ch[VO_TILES];
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER, .mmz = -1 };
+
+/* hal_dec_still's job, done by the worker between two pictures (the core
+ * takes one run at a time): g.lock. */
+static struct {
+    int              state;         /* 0 none, 1 queued, 2 running, 3 done */
+    int              abandoned;     /* the caller gave up waiting: the worker frees */
+    vg_codec_t       codec;
+    vg_stream_info_t si;
+    qau_t            au;
+    int              rc;
+    hal_pic_t        pic;
+    char             why[96];
+    pthread_cond_t   done;
+    int              cond_ok;
+} g_still;
 
 /* ---- media memory -------------------------------------------------------------------- */
 
@@ -219,6 +235,65 @@ static int dec_au(dec_t *d, int ch, const qau_t *au)
     return vdec_h265_au(d->p, ch, au->data, au->len, &g.stream, STREAM_PAD);
 }
 
+/* The still's picture: a decoder of its own (named after channel
+ * VO_TILES, a channel no tile has), the post-processor writing the whole
+ * picture unscaled into a buffer of its own, read back into hal_pic_t's
+ * three planes. Worker thread. */
+static void still_run(void)
+{
+    const vg_stream_info_t *si = &g_still.si;
+    unsigned w = si->width & ~1u, h = si->height & ~1u, stride = (w + 15) & ~15u;
+    mmz_t out;
+    memset(&out, 0, sizeof out);
+    g_still.rc = -1;
+    if (mmz_get(&out, "vigil_still", stride * h * 3 / 2)) {
+        snprintf(g_still.why, sizeof g_still.why, "no room in the media memory for a %ux%u picture", w, h);
+        return;
+    }
+    mmz_flush(&out, stride * h * 3 / 2);        /* the zeroes out of the cache before the core writes */
+    dec_t d;
+    dec_new(&d, VO_TILES, g_still.codec, si);
+    if (!d.p) {
+        snprintf(g_still.why, sizeof g_still.why, "no room in the media memory for a %ux%u decoder", w, h);
+        mmz_put(&out);
+        return;
+    }
+    if (d.codec == VG_CODEC_H264) vdec_h264_still(d.p, out.phys, out.phys + stride * h, stride, w, h);
+    else vdec_h265_still(d.p, out.phys, out.phys + stride * h, stride, w, h);
+    int rc = dec_au(&d, VO_TILES, &g_still.au);
+    dec_free(&d);
+    if (rc < 0) {
+        snprintf(g_still.why, sizeof g_still.why, "the keyframe did not decode");
+        mmz_put(&out);
+        return;
+    }
+    /* the core's writes, not stale lines, read: the buffer was clean, the
+     * flush drops it from the cache */
+    mmz_flush(&out, stride * h * 3 / 2);
+    hal_pic_t *pic = &g_still.pic;
+    unsigned cw = w / 2, ch = h / 2;
+    uint8_t *mem = malloc((size_t)w * h + 2 * (size_t)cw * ch);
+    if (!mem) {
+        snprintf(g_still.why, sizeof g_still.why, "no memory");
+        mmz_put(&out);
+        return;
+    }
+    *pic = (hal_pic_t){ .y = mem, .u = mem + (size_t)w * h, .v = mem + (size_t)w * h + (size_t)cw * ch, .w = w, .h = h,
+                        .ys = w, .cs = cw };
+    for (unsigned y = 0; y < h; ++y) memcpy(pic->y + (size_t)y * w, out.map + (size_t)y * stride, w);
+    const uint8_t *c = out.map + (size_t)stride * h;
+    for (unsigned y = 0; y < ch; ++y) {
+        const uint8_t *row = c + (size_t)y * stride;
+        uint8_t *u = pic->u + (size_t)y * cw, *v = pic->v + (size_t)y * cw;
+        for (unsigned x = 0; x < cw; ++x) {
+            u[x] = row[2 * x];
+            v[x] = row[2 * x + 1];
+        }
+    }
+    mmz_put(&out);
+    g_still.rc = 0;
+}
+
 static void *worker(void *arg)
 {
     vg_thread_name("vdec");
@@ -234,6 +309,22 @@ static void *worker(void *arg)
                 dec_free(&h);
                 pthread_mutex_lock(&g.lock);
             }
+        if (g_still.state == 1) {
+            g_still.state = 2;
+            pthread_mutex_unlock(&g.lock);
+            still_run();
+            pthread_mutex_lock(&g.lock);
+            g_still.state = 3;
+            free(g_still.au.data);
+            g_still.au.data = NULL;
+            if (g_still.abandoned) {
+                free(g_still.pic.y);
+                g_still.state = 0;
+            } else {
+                pthread_cond_broadcast(&g_still.done);
+            }
+            continue;
+        }
         int ch = -1;
         for (unsigned k = 0; k < VO_TILES && ch < 0; ++k) {
             unsigned i = (g.next + k) % VO_TILES;
@@ -289,6 +380,16 @@ static void *worker(void *arg)
 
 /* ---- hal_decoder.h --------------------------------------------------------------------- */
 
+/* g.lock held */
+static void worker_start(void)
+{
+    if (g.up) return;
+    g.stop = 0;
+    int rc = pthread_create(&g.th, NULL, worker, NULL);
+    g.up = rc == 0;
+    if (rc) fprintf(stderr, "xiongmai: no decoder thread: %s\n", strerror(rc));
+}
+
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (!g.on || ch < 0 || ch >= VO_TILES || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265)) return -1;
@@ -312,12 +413,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     c->refused = 0;
     c->reinit = 1;
     c->open = 1;
-    if (!g.up) {
-        g.stop = 0;
-        int rc = pthread_create(&g.th, NULL, worker, NULL);
-        g.up = rc == 0;
-        if (rc) fprintf(stderr, "xiongmai: no decoder thread: %s\n", strerror(rc));
-    }
+    worker_start();
     int up = g.up;
     if (!up) c->open = 0;
     pthread_mutex_unlock(&g.lock);
@@ -388,9 +484,66 @@ void hal_dec_stats(hal_dec_stats_t *out)
 int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
                   char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "not on this platform yet");
-    return -1;
+    if (!g.on || g.mode != MODE_H265 || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) || !key->len ||
+        key->len > STREAM_MAX || !si->width || !si->height || si->width > hal_caps()->dec_max_w ||
+        si->height > hal_caps()->dec_max_h) {
+        snprintf(why, cap, "no decoder for this stream here");
+        return -1;
+    }
+    uint8_t *copy = malloc(key->len);
+    if (!copy) {
+        snprintf(why, cap, "no memory");
+        return -1;
+    }
+    memcpy(copy, key->data, key->len);
+    pthread_mutex_lock(&g.lock);
+    if (!g_still.cond_ok) g_still.cond_ok = cond_init_monotonic(&g_still.done) == 0;
+    if (g_still.state != 0 || !g_still.cond_ok) {
+        pthread_mutex_unlock(&g.lock);
+        free(copy);
+        snprintf(why, cap, "another still is being decoded");
+        return -1;
+    }
+    worker_start();
+    if (!g.up) {
+        pthread_mutex_unlock(&g.lock);
+        free(copy);
+        snprintf(why, cap, "no decoder thread");
+        return -1;
+    }
+    g_still.state = 1;
+    g_still.abandoned = 0;
+    g_still.codec = codec;
+    g_still.si = *si;
+    g_still.au = (qau_t){ copy, key->len };
+    memset(&g_still.pic, 0, sizeof g_still.pic);
+    g_still.why[0] = 0;
+    pthread_cond_signal(&g.cond);
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += timeout_ms / 1000;
+    t.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+    while (g_still.state != 3)
+        if (pthread_cond_timedwait(&g_still.done, &g.lock, &t) == ETIMEDOUT) break;
+    int rc = -1;
+    if (g_still.state == 3) {
+        rc = g_still.rc;
+        if (rc == 0) *pic = g_still.pic;
+        else snprintf(why, cap, "%s", g_still.why);
+        g_still.state = 0;
+    } else if (g_still.state == 1) {
+        /* not started: taken back */
+        free(g_still.au.data);
+        g_still.au.data = NULL;
+        g_still.state = 0;
+        snprintf(why, cap, "the decoder was busy for %d ms", timeout_ms);
+    } else {
+        g_still.abandoned = 1;                  /* the worker frees what it makes */
+        snprintf(why, cap, "nothing in %d ms", timeout_ms);
+    }
+    pthread_mutex_unlock(&g.lock);
+    return rc;
 }
 
 /* ---- start, stop ------------------------------------------------------------------------- */
@@ -418,6 +571,7 @@ void vdec_xm_init(hal_caps_t *caps)
     g.on = 1;
     caps->decoder = 1;
     caps->dec_shown_only = 1;
+    caps->dec_still = g.mode == MODE_H265;     /* hal_dec_still: a keyframe on a decoder of its own */
     /* the post-processor's largest output; not read on a board yet */
     caps->dec_max_w = 4096;
     caps->dec_max_h = 2304;

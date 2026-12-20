@@ -39,4 +39,9 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
 /* Back to waiting for an IRAP picture (a reconnect). */
 void vdec_h265_reset(vdec_h265_t *d);
 
+/* Every picture into this NV12 buffer (physical; luma, chroma, the rows'
+ * stride, the size the post-processor writes) rather than a tile: a
+ * decoder of hal_dec_still's own. */
+void vdec_h265_still(vdec_h265_t *d, uint32_t y, uint32_t c, unsigned stride, unsigned w, unsigned h);
+
 #endif /* VDEC_H265_H */
