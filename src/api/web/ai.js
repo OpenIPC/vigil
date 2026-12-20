@@ -35,6 +35,13 @@
   const when = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length ? ': ' + r.data.errors.map((e) => e.message).join('; ') : '');
   const nCh = () => { const s = VG.status || {}; return Math.max((s.platform && s.platform.max_channels) || 0, (s.channels || []).length, 1); };
+  // The cameras for a page a playback user may open: their settings, or,
+  // for a user who may not read those, the channels as the status has them.
+  async function camList() {
+    try { return await VG.get('/config/cameras'); } catch (e) {
+      return ((VG.status && VG.status.channels) || []).map((c) => ({ protocol: c.url ? c.url.split(':')[0] : '', name: c.name || '' }));
+    }
+  }
   // The ranges the screen offers, ending now.
   function range(sel) {
     const now = Math.floor(Date.now() / 1000), mid = new Date(); mid.setHours(0, 0, 0, 0);
@@ -485,7 +492,7 @@
     return h('span.ai-sum-pic', h('span.ai-sum-ic', icon(t.type === 'plate' ? 'vehicle' : t.type)));
   }
   async function summaryPage(pane) {
-    const cfg = await VG.get('/config/cameras');
+    const cfg = await camList();
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol && x.c.protocol !== 'capture');
     if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
     const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
@@ -673,7 +680,7 @@
   const HTYPES = { motion: ['motion'], people: ['human', 'face'], vehicles: ['vehicle', 'plate'], all: null };
   const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
   async function heatPage(pane) {
-    const cfg = await VG.get('/config/cameras');
+    const cfg = await camList();
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
     if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
     const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));

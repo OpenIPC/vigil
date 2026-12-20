@@ -6762,7 +6762,8 @@ static void test_day_summary(void)
           "two plates are two tiles");
     CHECK(t[5].time == 1200, "the person 165 s after the last: a tile of its own");
     n = day_sum_tiles(ev, 8, 300, t, 3);
-    CHECK(n == 3, "at most `max` tiles (%d)", n);
+    CHECK(n == 3 && t[0].events == 3 && t[0].last == 1201,
+          "at most `max` tiles; the person's return still joins the first when there is no room (%d %d)", n, t[0].events);
     n = day_sum_tiles(ev, 8, 300, t, 16);
     CHECK(n == 5 && t[0].events == 3, "a longer gap folds the person's return into the first tile (%d)", n);
     det_box_t cr;
@@ -6848,6 +6849,19 @@ static void test_face_emb(void)
     CHECK(face_emb_find(root, 2, t0 + 61500, &e2) == 0 && !memcmp(e2.v, b, sizeof b) &&
               face_emb_find(root, 2, t0 + 70000, &e2) < 0,
           "found again by camera and time, within 3 s");
+    {   /* a face kept a second before midnight, its picture 1.5 s after: the last day's file */
+        time_t tt = (time_t)(t0 / 1000) + 5 * 86400;
+        struct tm lt;
+        localtime_r(&tt, &lt);
+        lt.tm_hour = lt.tm_min = lt.tm_sec = 0;
+        lt.tm_isdst = -1;
+        int64_t mid = (int64_t)mktime(&lt) * 1000;
+        face_emb_t k6 = { mid - 1000, 5, { 0 } };
+        memcpy(k6.v, b, FACE_EMB_DIM);
+        face_emb_append(root, &k6);
+        CHECK(face_emb_find(root, 5, mid + 1500, &e2) == 0 && e2.time_ms == mid - 1000,
+              "found again over midnight, in the last day's file");
+    }
     /* a torn last record (a power cut) is not read, and the next append cuts it */
     char path[128];
     snprintf(path, sizeof path, "%s/%08d.emb", root, 0);

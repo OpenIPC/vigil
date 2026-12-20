@@ -276,7 +276,10 @@ static int on_find(void *user, const face_emb_t *e)
 int face_emb_find(const char *root, int cam, int64_t time_ms, face_emb_t *e)
 {
     find_t f = { cam, time_ms, { 0 }, INT64_MAX };
-    read_day(root, day_of(time_ms), on_find, &f);
+    /* the window can reach over midnight into the next or the last day's file */
+    int d0 = day_of(time_ms - 3000), d1 = day_of(time_ms + 3000);
+    read_day(root, d0, on_find, &f);
+    if (d1 != d0) read_day(root, d1, on_find, &f);
     if (f.dt == INT64_MAX) return -1;
     *e = f.best;
     return 0;

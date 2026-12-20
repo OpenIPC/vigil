@@ -80,7 +80,7 @@ int day_sum_tiles(const ai_event_t *ev, int n, int gap_s, day_tile_t *out, int m
             take_pic(t, e);
             continue;
         }
-        if (nt >= max) break;
+        if (nt >= max) continue;     /* no room for a new tile; a later event may still join one */
         day_tile_t *t = &out[nt++];
         memset(t, 0, sizeof *t);
         t->time = e->time;
