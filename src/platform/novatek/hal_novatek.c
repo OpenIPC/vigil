@@ -2078,6 +2078,11 @@ bad:
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= NVT_CH_MAX || !si) return -1;
+    /* the Mode's menus only or no display: no decoder pools were laid out */
+    if (!g_caps.decoder) {
+        fprintf(stderr, "novatek: CH%d: no decoder in this Mode (menus only or no display)\n", ch + 1);
+        return -1;
+    }
     if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) {
         fprintf(stderr, "novatek: CH%d: %ux%u is over the decoder's %ux%u\n", ch + 1, si->width, si->height,
                 g_caps.dec_max_w, g_caps.dec_max_h);
