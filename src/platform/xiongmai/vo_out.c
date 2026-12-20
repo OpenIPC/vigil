@@ -17,7 +17,10 @@
  * (place_tiles), once for all the tiles of a new layout (tiles_thread).
  *
  * The UI is ARGB8888 in two MMZ blocks, scaled to the output like the
- * video layer: vigil's screen is 1280x720 on every platform.
+ * video layer: vigil's screen is 1280x720 on every platform. The XM8536E's
+ * image layer reads at most 4096 bytes of a line (VO_IMG_LINE_MAX): there
+ * the UI is ARGB1555 instead, the same 1280x720, its one bit of alpha
+ * opaque through the layer's alpha1.
  *
  * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. They are
  * read from openxiongmai's sources, at commit ec3b6f3, and go with them:
@@ -96,6 +99,12 @@ struct mmz_rec {
 #define MMZ_ALLOC_CACHED 0xc02c4d04u
 #define MMZ_FLUSH  0x402c4d05u
 #define MMZ_CACHED 0x402c4d06u
+
+/* The longest line the XM8536E's image layer reads: a longer one wraps
+ * (its tail shown at the left), with no register to lift it. Seen on an
+ * NBD88X16S-KL-V3 with 1152- and 1280-pixel ARGB8888 lines; 1024 (4096
+ * bytes) is whole. */
+#define VO_IMG_LINE_MAX 4096
 
 typedef struct {
     vo_ui_buf_t buf;
@@ -215,10 +224,10 @@ static int vo_cmd(uint32_t cmd, uint32_t *r)
  * and flushed before it is shown. A block of that name left by an
  * earlier vigild that was killed (open_mmz keeps it) is taken again
  * rather than leaked. */
-static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
+static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h, unsigned bpp)
 {
     struct mmz_rec r;
-    uint32_t size = w * h * 4;
+    uint32_t size = w * h * bpp;
     memset(&r, 0, sizeof r);
     snprintf(r.name, sizeof r.name, "%s", name);
     if (ioctl(g_mmz, MMZ_GET, &r) != 0 || !r.phys || r.size < size) {
@@ -239,9 +248,31 @@ static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
         u->base = NULL;
         return -1;
     }
-    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * 4, .width = w, .height = h };
+    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * bpp, .width = w, .height = h, .bpp = bpp };
     memset(u->base, 0, size);                   /* transparent */
     return 0;
+}
+
+/* Whether open_vo is the XM8536E's (its /proc/umap/vo names the driver). */
+static int vo_is_xm8536e(void)
+{
+    char line[128] = "";
+    FILE *f = fopen("/proc/umap/vo", "r");
+    if (!f) return 0;
+    int yes = fgets(line, sizeof line, f) && strstr(line, "xm8536e_vo");
+    fclose(f);
+    return yes;
+}
+
+/* The UI's bytes a pixel: ARGB8888 unless its line is longer than the
+ * XM8536E's image layer reads; an open_vo that refuses such a layer
+ * (ui_set_img's EINVAL) is answered in ARGB1555 too. */
+static unsigned ui_bpp(unsigned w)
+{
+    if (w * 4 <= VO_IMG_LINE_MAX || !vo_is_xm8536e()) return 4;
+    fprintf(stderr, "xiongmai: the UI in ARGB1555: the image layer reads %u bytes of a line, not %u\n",
+            VO_IMG_LINE_MAX, w * 4);
+    return 2;
 }
 
 static void ui_free(void)
@@ -899,7 +930,8 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
     if (vo_cmd(VO_RESET, r)) goto fail;
     g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
-    if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
+    unsigned bpp = ui_bpp(w);
+    if (ui_alloc(&g_ui[0], "vigil_ui0", w, h, bpp) || ui_alloc(&g_ui[1], "vigil_ui1", w, h, bpp)) goto fail;
     if (output_up(m)) {
         /* Without a display vigild does not start, and records nothing. */
         int safe = mode_index(&screen);
@@ -981,15 +1013,38 @@ static int ui_flush(ui_buf_t *u)
 static int ui_set_img(int i, unsigned m)
 {
     uint32_t r[21];
+    int argb8888 = g_ui[i].buf.bpp == 4;
     memset(r, 0, sizeof r);
-    r[4] = 1;                                   /* ARGB8888 */
+    r[4] = (uint32_t)argb8888;                  /* 1 ARGB8888, 0 ARGB1555 */
     r[5] = g_ui[i].phys;
     r[6] = g_ui[i].buf.width;
     r[7] = g_ui[i].buf.height;
     r[10] = k_modes[m].w;
     r[11] = k_modes[m].h;
-    /* r[12], the effect word, 0: per-pixel alpha */
-    if (vo_frame_cmd(VO_SET_IMG, r)) return -1;
+    /* r[12], the effect word: ARGB8888 0, per-pixel alpha; ARGB1555 the
+     * alpha of a pixel with bit 15 set (alpha1, bits 23:16) opaque and of
+     * one without (alpha0, 15:8) clear. With alpha1 0 every pixel is
+     * transparent. */
+    if (!argb8888) r[12] = 0xffu << 16;
+    if (ioctl(g_fd, VO_SET_IMG, r) != 0) {
+        int e = errno;
+        if (argb8888 && e == EINVAL && g_ui[i].buf.width * 4 > VO_IMG_LINE_MAX) {
+            /* an open_vo that knows the limit and refuses the line: the
+             * UI goes on in ARGB1555, from blank buffers (hal_ui_vo.c
+             * draws all of it again when the format changes) */
+            fprintf(stderr, "xiongmai: open_vo refuses a %u-byte ARGB8888 line; the UI in ARGB1555\n",
+                    g_ui[i].buf.width * 4);
+            for (int k = 0; k < 2; ++k) {
+                vo_ui_buf_t *b = &g_ui[k].buf;
+                b->bpp = 2;
+                b->pitch = b->width * 2;
+                memset(b->map, 0, (size_t)b->pitch * b->height);
+            }
+            return ui_set_img(i, m);
+        }
+        if (may_log()) fprintf(stderr, "xiongmai: vo ioctl 0x%08x: %s\n", VO_SET_IMG, strerror(e));
+        return -1;
+    }
     g_ui_at = now_ns();
     if (!g_ui_on) {
         memset(r, 0, sizeof r);

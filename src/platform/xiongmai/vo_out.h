@@ -17,12 +17,15 @@
 int  vo_out_open(unsigned w, unsigned h, const vg_mode_t *out);
 void vo_out_close(void);
 
-/* The UI's two ARGB8888 buffers, the screen's size: buffer i to draw into
- * (waits until it has left the screen), NULL without an output; buffer i
- * to the screen, 0 or -1. */
+/* The UI's two buffers, the screen's size: ARGB8888 (premultiplied), or
+ * ARGB1555 (bit 15 opaque) where the image layer cannot read an ARGB8888
+ * line that long (`bpp` 4 or 2). Buffer i to draw into (waits until it
+ * has left the screen), NULL without an output; buffer i to the screen,
+ * 0 or -1. */
 typedef struct {
     uint8_t *map;
     unsigned pitch, width, height;
+    unsigned bpp;
 } vo_ui_buf_t;
 vo_ui_buf_t *vo_ui_buf(int i);
 int          vo_ui_show(int i);

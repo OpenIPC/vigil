@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hal_ui_vo.c — the UI layer on the Xiongmai VO's image layer (vo_out.c):
- * ARGB8888, blended over the video with per-pixel alpha. Tiles are fully
+ * ARGB8888, blended over the video with per-pixel alpha; ARGB1555 on the
+ * XM8536E, whose image layer cannot read a 1280-pixel ARGB8888 line: a
+ * pixel there is opaque from half its alpha up. Tiles are fully
  * transparent holes.
  *
  * Double-buffered so a frame is never shown half drawn: LVGL renders
@@ -25,6 +27,7 @@ static struct {
     int       front;                /* UI buffer on screen */
     lv_area_t dirty, prev_dirty;    /* changed this / last refresh */
     int       have_dirty, have_prev;
+    unsigned  bpp;                  /* the buffers' format when last drawn into */
 } u;
 
 static void area_join(lv_area_t *acc, int *have, const lv_area_t *a)
@@ -41,12 +44,20 @@ static void area_join(lv_area_t *acc, int *have, const lv_area_t *a)
 }
 
 /* Premultiplied on the way out: LVGL leaves colour in pixels it made
- * fully transparent. */
+ * fully transparent. ARGB1555: opaque from half the alpha up, the colour
+ * as it is (no blending to premultiply for). */
 static void copy_out(vo_ui_buf_t *dst, const lv_area_t *a)
 {
     int32_t w = lv_area_get_width(a);
     for (int32_t y = a->y1; y <= a->y2; ++y) {
         const uint8_t *s = u.shadow + ((size_t)y * u.w + (size_t)a->x1) * 4;
+        if (dst->bpp == 2) {
+            uint16_t *d = (uint16_t *)(void *)(dst->map + (size_t)y * dst->pitch) + a->x1;
+            for (int32_t x = 0; x < w; ++x, s += 4)
+                d[x] = s[3] < 128 ? 0
+                                  : (uint16_t)(0x8000u | (s[2] >> 3) << 10 | (s[1] >> 3) << 5 | s[0] >> 3);
+            continue;
+        }
         uint8_t *d = dst->map + (size_t)y * dst->pitch + (size_t)a->x1 * 4;
         for (int32_t x = 0; x < w; ++x, s += 4, d += 4) {
             uint32_t al = s[3];
@@ -80,6 +91,13 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
         lv_area_t all = u.dirty;
         int have = 1;
         if (u.have_prev) area_join(&all, &have, &u.prev_dirty);
+        if (b->bpp != u.bpp) {
+            /* the buffers were blanked in another format (vo_out.c): all
+             * of the screen into both, this one now and the other next */
+            u.bpp = b->bpp;
+            lv_area_set(&all, 0, 0, (int32_t)u.w - 1, (int32_t)u.h - 1);
+            u.dirty = all;
+        }
         copy_out(b, &all);
         if (vo_ui_show(back) == 0) {
             u.front = back;
@@ -102,6 +120,7 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
     u.w = w;
     u.h = h;
     u.front = 0;
+    u.bpp = vo_ui_buf(0)->bpp;
     u.shadow = calloc((size_t)w * h, 4);                    /* transparent */
     lv_display_t *disp = u.shadow ? lv_display_create((int32_t)w, (int32_t)h) : NULL;
     if (!disp) {
