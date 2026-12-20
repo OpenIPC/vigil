@@ -91,6 +91,9 @@ void hal_det_caps(hal_det_caps_t *out)
     if (strstr(e, "noroom")) {
         out->kinds &= ~(unsigned)HAL_DET_PLATE;
         models_plate_why("", 1, 0, 52u << 10, 64u << 10, 0, out->why_plate, sizeof out->why_plate);
+        /* the 52 MiB set aside, the detector's network and two channels in it */
+        out->mem_kb = 52u << 10;
+        out->mem_used_kb[HAL_DET_MEM_DETECT] = 14u << 10;
     }
     for (int i = 0; i < 3; ++i) out->look_us[i] = LOOK_US;
     out->look_us[4] = FACE_US;

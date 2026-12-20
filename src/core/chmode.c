@@ -250,7 +250,9 @@ int chmode_check_zero(const hal_mode_budget_t *b, const chmode_row_t *r, unsigne
     }
     if (r->ip) {
         int nvr = !b->analog_inputs;
-        if (nvr ? !in_list(k_nvr_counts, N_OF(k_nvr_counts), r->ip) : !in_list(k_ip_counts, N_OF(k_ip_counts), r->ip))
+        /* an NVR's own count too: its table's last row (nvr_counts) */
+        if (nvr ? !in_list(k_nvr_counts, N_OF(k_nvr_counts), r->ip) && r->ip != b->channels_max
+                : !in_list(k_ip_counts, N_OF(k_ip_counts), r->ip))
             return WHY("%s, not %d", nvr ? "1, 4, 8, 9, 16, 25, 32, 36 or 64 channels" : "1, 2, 4, 8, 16, 32, 36 or 64 IP cameras",
                        r->ip);
         if (r->ip > b->ip_max) return WHY("at most %d IP cameras", b->ip_max);

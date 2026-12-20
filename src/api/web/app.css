@@ -372,6 +372,8 @@ td.bad input, td.bad select { border-color: var(--vg-color-bad); }
 p.warn { color: var(--vg-color-warn); } p.bad { color: var(--vg-color-bad); }
 .help.warn { color: var(--vg-color-warn); }
 table.t.modes { max-width: 820px; }
+table.t.modes td.ok { color: var(--vg-color-ok); } table.t.modes td.na, table.t.modes tr.na td { color: var(--vg-color-text2); }
+table.t.modes td.bad { color: var(--vg-color-bad); }
 
 /* Operation > Status: the screen's tiles (ui_status.c) */
 .stiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }

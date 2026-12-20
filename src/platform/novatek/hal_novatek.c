@@ -400,9 +400,15 @@ static unsigned g_zs_pool_w = 1280, g_zs_pool_h = 720;     /* under g_lock: what
 
 /* Pool i's block at the decoders' multiplier `scale` and the encoder's
  * reference pool `enc_kb`, as hd_common_mem_init is given it. */
+/* The Mode's NVR layout (nvr_layout): each pool's KiB in place of the
+ * sample's proportions, the user pool's aside; g_nvr 0: not laid out so. */
+static int      g_nvr;
+static unsigned g_nvr_kb[16];
+
 static unsigned long long pool_bytes(int i, unsigned scale, unsigned enc_kb)
 {
     HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
+    if (g_nvr && t != HD_COMMON_MEM_USER_BLK) return ALIGN_CEIL((unsigned long long)g_nvr_kb[i] << 10, 4096);
     unsigned long long sz = (unsigned long long)(t == HD_COMMON_MEM_ENC_REF_POOL    ? enc_kb
                                                  : t == HD_COMMON_MEM_USER_BLK    ? g_user_kb
                                                  : t == HD_COMMON_MEM_DISP0_FB_POOL ? k_pools[i].kb * g_ui_bpp / 32
@@ -451,6 +457,148 @@ static int mem_sizes(unsigned *dram_mb, unsigned *hdal_mb)
     return *dram_mb > *hdal_mb ? 0 : -1;
 }
 
+/* ---- the Mode's video memory: decoders against analytics (hal_mem_budget) ------------- */
+
+/* Pictures a decoder holds: three (its data pool's counts), and one more
+ * than its references where a stream has more than two: libhdal refuses
+ * fewer ("pool 0 counts 30 too small for 3 references", start -10 at 3
+ * references with three pictures on an NT98332), and the tile stayed
+ * black. */
+/* The decoders' pools get an eighth more than the mode's decoders take
+ * (nvr_layout): a camera's sub-stream may be larger than D1, as costed. */
+#define DEC_SPARE_8THS 1
+
+static unsigned dec_pics(unsigned refs) { return refs + 1 > 3 ? refs + 1 : 3; }
+
+/* What one decoder of a w x h picture takes of each pool, measured on an
+ * NT98332 (tools/nvt_decmem: the pools' layouts with each decoder open,
+ * H.264 and H.265 alike, 1 or 2 references alike): per picture 25/16 of
+ * its 64-aligned pixels (4:2:0 and a sixteenth of motion information:
+ * 633600 bytes at 704x576, 13056000 at 3840x2160); on NA51103 a reduced
+ * copy of each, a quarter of the picture in 4:2:0 (3/8: 152064, 3133440);
+ * the bitstream's slot 9/10 of the pixels and 0.4 MiB (784382, 7939686).
+ * NA51068 has no reduced copies (an NT98321's running layout: the same
+ * picture and slot sizes, 633600 and 784382 at 704x576). */
+static void dec_parts(unsigned w, unsigned h, unsigned refs, uint64_t *out, uint64_t *ratio, uint64_t *bs)
+{
+    uint64_t p = (uint64_t)ALIGN_CEIL(w, 64) * ALIGN_CEIL(h, 64);
+    unsigned n = dec_pics(refs);
+    *out = n * (p * 25 / 16);
+    *ratio = NVT_NA51068 ? 0 : n * (p * 3 / 8);
+    *bs = p * 9 / 10 + 419430;
+}
+
+static unsigned dec_kb(unsigned w, unsigned h)
+{
+    uint64_t o, r, b;
+    dec_parts(w, h, 2, &o, &r, &b);
+    return (unsigned)((o + r + b + 1023) >> 10);
+}
+
+/* The sizes the tables are measured at: D1 (the sub-streams' as costed,
+ * HAL_SUB_W), 720p, 1080p, 4MP, 5MP, 4K, 12MP. */
+static const unsigned k_mem_sizes[][2] = { { 704, 576 },   { 1280, 720 },  { 1920, 1080 }, { 2560, 1440 },
+                                          { 2592, 1944 }, { 3840, 2160 }, { 4000, 3000 } };
+#define N_MEM_SIZES (int)(sizeof k_mem_sizes / sizeof k_mem_sizes[0])
+static hal_mem_point_t g_mem_dec[N_MEM_SIZES], g_mem_det[N_MEM_SIZES], g_mem_key[N_MEM_SIZES];
+static hal_mem_budget_t g_mem;
+static pthread_once_t   g_mem_once = PTHREAD_ONCE_INIT;
+static int              g_mem_ok;
+
+/* Pool i's KiB in every layout: the common pool, OSD, the decoders' tile
+ * scratch. */
+static int pool_is(int i, HD_COMMON_MEM_POOL_TYPE t) { return k_pools[i].type == t; }
+
+static void mem_init(void)
+{
+    unsigned dram, hdal;
+    uintptr_t base = 0;
+    unsigned long long have = 0;
+    int fd = open("/dev/nvtmem0", O_RDWR | O_CLOEXEC);
+    int ok = fd >= 0 && hdal_base(fd, &base, &have) == 0;
+    if (fd >= 0) close(fd);
+    if (!ok || mem_sizes(&dram, &hdal) < 0) return;
+    hal_mem_budget_t *b = &g_mem;
+    b->video_kb = (unsigned)(have >> 10);
+    for (int i = 0; i < N_POOLS; ++i) {
+        if (pool_is(i, HD_COMMON_MEM_COMMON_POOL) || pool_is(i, HD_COMMON_MEM_OSG_POOL) ||
+            pool_is(i, HD_COMMON_MEM_DEC_TILE_POOL) || pool_is(i, HD_COMMON_MEM_USER_BLK))
+            b->base_kb += k_pools[i].kb;
+        else if (pool_is(i, HD_COMMON_MEM_DISP0_IN_POOL)) b->plane_kb = k_pools[i].kb;
+        else if (pool_is(i, HD_COMMON_MEM_DISP0_FB_POOL)) b->gui_kb = k_pools[i].kb;
+        else if (pool_is(i, HD_COMMON_MEM_ENC_REF_POOL)) b->zero_kb = k_pools[i].kb;
+    }
+    /* the TV output's ring and planes (an NT98321's LCD210) go with the display */
+    b->gui_kb += nvt_tv_reserve_kb();
+    unsigned mw = g_caps.dec_max_w, mh = g_caps.dec_max_h;
+    int n = 0;
+    for (int i = 0; i < N_MEM_SIZES; ++i) {
+        unsigned w = k_mem_sizes[i][0], h = k_mem_sizes[i][1];
+        if (n && (w > mw || h > mh) && (w > mh || h > mw)) break;
+        g_mem_dec[n] = (hal_mem_point_t){ w, h, dec_kb(w, h) };
+        g_mem_det[n] = (hal_mem_point_t){ w, h, nvt_det_chan_kb(w, h) };
+        g_mem_key[n] = (hal_mem_point_t){ w, h, nvt_det_key_kb(w, h) };
+        ++n;
+    }
+    b->dec = g_mem_dec;
+    b->det_chan = g_mem_det;
+    b->key = g_mem_key;
+    b->n_dec = b->n_det_chan = b->n_key = n;
+    b->main_decoders = 2;
+    b->dec_spare_8ths = DEC_SPARE_8THS;
+    b->max_w = mw;
+    b->max_h = mh;
+    nvt_det_budget(b);
+    g_mem_ok = 1;
+    /* a line each: syslog cuts a long one */
+    fprintf(stderr, "novatek: the Mode's figures: %u KiB of video memory, base %u, planes %u + %u, zero channel %u\n",
+            b->video_kb, b->base_kb, b->plane_kb, b->gui_kb, b->zero_kb);
+    for (int i = 0; i < n; ++i)
+        fprintf(stderr, "novatek: the Mode's figures at %ux%u: a decoder %u KiB, a channel analysed %u, the plates' "
+                        "keyframe decoder %u\n", g_mem_dec[i].w, g_mem_dec[i].h, g_mem_dec[i].kb, g_mem_det[i].kb,
+                g_mem_key[i].kb);
+}
+
+const hal_mem_budget_t *hal_mem_budget(void)
+{
+    /* the decoder's limit is its driver's, read at hal_init */
+    if (!g_up) return NULL;
+    pthread_once(&g_mem_once, mem_init);
+    return g_mem_ok && !g_run.analog ? &g_mem : NULL;
+}
+
+/* The pools of the Mode's NVR layout (g_run: its channels, largest
+ * picture and display), sized for what runs, with an eighth more for the
+ * decoders: a camera's sub-stream may be larger than D1, as costed. The
+ * user pool takes all the rest (pools_init): the analytics'. */
+static void nvr_layout(void)
+{
+    g_nvr = 0;
+    if (!g_run.max_w || !g_run.max_h || g_run.analog > 0) return;
+    int live = g_run.display == HAL_DISP_LIVE, shown = g_run.display != HAL_DISP_NONE;
+    int mains = live ? 2 : 0, subs = live ? g_run.ip : 0;
+    uint64_t so, sr, sb, mo, mr, mbs;
+    dec_parts(HAL_SUB_W, HAL_SUB_H, 2, &so, &sr, &sb);
+    dec_parts(g_run.max_w, g_run.max_h, 2, &mo, &mr, &mbs);
+    uint64_t out = (uint64_t)subs * so + (uint64_t)mains * mo, ratio = (uint64_t)subs * sr + (uint64_t)mains * mr,
+             bs = (uint64_t)subs * sb + (uint64_t)mains * mbs;
+    for (int i = 0; i < N_POOLS && i < (int)(sizeof g_nvr_kb / sizeof g_nvr_kb[0]); ++i) {
+        HD_COMMON_MEM_POOL_TYPE t = k_pools[i].type;
+        uint64_t kb = k_pools[i].kb;
+        if (t == HD_COMMON_MEM_DISP_DEC_OUT_POOL) kb = (out + out / 8 * DEC_SPARE_8THS + 1023) >> 10;
+        else if (t == HD_COMMON_MEM_DISP_DEC_OUT_RATIO_POOL) kb = (ratio + ratio / 8 * DEC_SPARE_8THS + 1023) >> 10;
+        else if (t == HD_COMMON_MEM_DISP_DEC_IN_POOL) kb = (bs + bs / 8 * DEC_SPARE_8THS + 1023) >> 10;
+        else if (t == HD_COMMON_MEM_DEC_TILE_POOL) kb = live ? kb : 0;
+        /* the menus over black: the plane's one frame (1080p 4:2:0) */
+        else if (t == HD_COMMON_MEM_DISP0_IN_POOL) kb = live ? kb : shown ? (ALIGN_CEIL(1920 * 1088 * 3 / 2, 4096) >> 10) : 0;
+        else if (t == HD_COMMON_MEM_DISP0_FB_POOL) kb = shown ? kb * g_ui_bpp / 32 : 0;
+        else if (t == HD_COMMON_MEM_ENC_REF_POOL) kb = shown ? kb : 0;
+        g_nvr_kb[i] = (unsigned)kb;
+    }
+    g_nvr = 1;
+    nvt_det_set_max(g_run.max_w, g_run.max_h);
+}
+
 static int pool_of(HD_COMMON_MEM_POOL_TYPE t, HD_COMMON_MEM_POOL_INFO *p);
 
 static int pools_init(void)
@@ -480,8 +628,11 @@ static int pools_init(void)
     }
     unsigned long long room = have > fixed ? have - fixed : 0;
     /* The decoders' and the planes' pools grow with the memory there is
-     * (more channels, larger pictures); the sample's sizes are the least. */
-    unsigned scale = room > want ? (unsigned)(room / want) : 1;
+     * (more channels, larger pictures); the sample's sizes are the least.
+     * Under an NVR's Mode they are its own (nvr_layout), and the rest is
+     * the analytics'. */
+    nvr_layout();
+    unsigned scale = g_nvr ? 1 : room > want ? (unsigned)(room / want) : 1;
     /* the 1080p encoder pool where the layout at that multiplier still
      * fits, the GUI pool counted at 32 bits: the pools stay the first
      * vigild's of a boot and the zero channel's size is told from this, so
@@ -490,7 +641,7 @@ static int pools_init(void)
     for (int i = 0; i < N_POOLS; ++i)
         big += k_pools[i].type == HD_COMMON_MEM_DISP0_FB_POOL ? (unsigned long long)k_pools[i].kb << 10
                                                               : pool_bytes(i, scale, ENC_REF_1080P_KB);
-    if (big <= room) {
+    if (big <= room && !g_nvr) {
         enc_kb = ENC_REF_1080P_KB;
         g_zs_pool_w = 1920;
         g_zs_pool_h = 1080;
@@ -510,11 +661,15 @@ static int pools_init(void)
         /* all it asks for, else what is left where that is worth it (an
          * NT98321's analog inputs' pools leave less): fewer channels looked
          * at (nvt_detect.c counts them against it) */
-        det_room = (unsigned long long)det_kb << 10 <= left ? det_kb
+        det_room = (unsigned long long)det_kb << 10 <= left && !g_nvr ? det_kb
                    : left >= (unsigned long long)det_min << 10 ? (unsigned)(left >> 10) & ~3u : 0;
         if (det_room) {
             g_user_kb += det_room;
-            if (det_room < det_kb)
+            if (g_nvr)
+                fprintf(stderr, "novatek: the mode's layout (%d channels, up to %ux%u, display %d): %u KiB for "
+                                "the decoders, %u KiB for the analytics\n", g_run.ip, g_run.max_w, g_run.max_h,
+                        g_run.display, (unsigned)((have - left) >> 10), det_room);
+            else if (det_room < det_kb)
                 fprintf(stderr, "novatek: %u of the %u KiB the recorder's detection asks for: fewer channels looked at\n",
                         det_room, det_kb);
         } else {
@@ -922,13 +1077,25 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         pthread_mutex_unlock(&g_lock);
         return -1;
     }
-    if (pools_init() < 0 || display_init(m) < 0) {
+    /* An NVR's Mode with no local display (HAL_DISP_NONE): HDAL for the
+     * analytics' decoders only, no planes, no output; with the menus
+     * only, the planes but no tile decoded. */
+    int nodisp = g_run.max_w && !g_run.analog && g_run.display == HAL_DISP_NONE;
+    if (g_run.max_w && !g_run.analog && g_run.display != HAL_DISP_LIVE) g_caps.decoder = 0;
+    if (nodisp) g_caps.display = 0;
+    if (pools_init() < 0 || (!nodisp && display_init(m) < 0)) {
         hd_videodec_uninit();
         hd_videoproc_uninit();
         hd_videoout_uninit();
         hd_common_uninit();
         pthread_mutex_unlock(&g_lock);
         return -1;
+    }
+    if (nodisp) {
+        g_up = 1;
+        pthread_mutex_unlock(&g_lock);
+        fprintf(stderr, "novatek: no local display (Operation > Mode): HDAL for the analytics only\n");
+        return 0;
     }
     if (g_pw != w || g_ph != h)
         fprintf(stderr, "novatek: planes %ux%u (the UI asked for %ux%u)\n", g_pw, g_ph, w, h);
@@ -1849,9 +2016,10 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
      * one asks no more of the decoder's memory than a real stream can. */
     dc.max_mem.max_ref_num = refs < 1 ? 1 : refs > 16 ? 16 : refs;
     dc.max_mem.max_bitrate = 16 * 1024 * 1024;
+    unsigned pics = dec_pics(dc.max_mem.max_ref_num);
     dc.data_pool[0].mode = HD_VIDEODEC_POOL_ENABLE;
-    dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(3, 0);
-    dc.data_pool[0].max_counts = HD_VIDEODEC_SET_COUNT(3, 0);
+    dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(pics, 0);
+    dc.data_pool[0].max_counts = HD_VIDEODEC_SET_COUNT(pics, 0);
 #if NVT_NA51068
     /* No reduced copy of each picture (the decoder's "ratio" output): on
      * NA51068 the scaler never reads it (libhdal's sub_ratio_thld 0, as the
@@ -1861,8 +2029,8 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     dc.data_pool[1].mode = HD_VIDEODEC_POOL_DISABLE;
 #else
     dc.data_pool[1].mode = HD_VIDEODEC_POOL_ENABLE;
-    dc.data_pool[1].counts = HD_VIDEODEC_SET_COUNT(3, 0);
-    dc.data_pool[1].max_counts = HD_VIDEODEC_SET_COUNT(3, 0);
+    dc.data_pool[1].counts = HD_VIDEODEC_SET_COUNT(pics, 0);
+    dc.data_pool[1].max_counts = HD_VIDEODEC_SET_COUNT(pics, 0);
 #endif
     dc.data_pool[2].mode = HD_VIDEODEC_POOL_DISABLE;
     dc.data_pool[3].mode = HD_VIDEODEC_POOL_DISABLE;
@@ -1910,6 +2078,11 @@ bad:
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (ch < 0 || ch >= NVT_CH_MAX || !si) return -1;
+    /* the Mode's menus only or no display: no decoder pools were laid out */
+    if (!g_caps.decoder) {
+        fprintf(stderr, "novatek: CH%d: no decoder in this Mode (menus only or no display)\n", ch + 1);
+        return -1;
+    }
     if (si->width > g_caps.dec_max_w || si->height > g_caps.dec_max_h) {
         fprintf(stderr, "novatek: CH%d: %ux%u is over the decoder's %ux%u\n", ch + 1, si->width, si->height,
                 g_caps.dec_max_w, g_caps.dec_max_h);

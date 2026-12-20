@@ -163,6 +163,8 @@ typedef struct {
     ch_state_t main_status, sub_status;
     char       main_state[48], sub_state[48];
     int        decoding;            /* a decoder is running */
+    int        main_capped;         /* its main stream is over the Mode's largest picture: shown from
+                                     * its sub-stream (channels_set_dec_cap) */
     int        no_decoder;          /* the tile wants a picture but the platform has no
                                        decoder for it now (memory, decoder channels);
                                        asked for again */
@@ -292,6 +294,12 @@ void channels_reclaim(void);
  * of it or less shows a camera's sub-stream, a larger one its main stream.
  * Unset (0), the main stream everywhere. Before channels_start. */
 void channels_set_screen(unsigned w, unsigned h);
+
+/* The Mode's largest picture decoded (an NVR's, nvr_budget.h): a camera
+ * whose main stream has more pixels than w x h shows its sub-stream at
+ * every size, full screen too, as one over the decoder's own limit does
+ * (status: main_capped); 0 x 0 none. Before channels_start. */
+void channels_set_dec_cap(unsigned w, unsigned h);
 
 /* How pictures fill their tiles (display.video_aspect): fitted at the
  * camera's display aspect ratio, black bars around (aspect.h); stretched

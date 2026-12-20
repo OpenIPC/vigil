@@ -1,0 +1,301 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* nvr_budget.c — an NVR's Mode as a trade of decoders for analytics (nvr_budget.h). */
+#include "nvr_budget.h"
+
+#include <stdlib.h>
+
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+#include "models.h"
+
+static const struct {
+    const char *key, *name;
+    unsigned    w, h;
+} k_res[NVR_RES_N] = {
+    [NVR_RES_NONE] = { "", "", 0, 0 },
+    /* 1080p; 4MP's two shapes (2560x1440, 2688x1520) both in; 4K UHD; 12MP's 4:3 */
+    [NVR_RES_2MP] = { "2mp", "2MP", 1920, 1080 },
+    [NVR_RES_4MP] = { "4mp", "4MP", 2688, 1520 },
+    [NVR_RES_8MP] = { "8mp", "8MP", 3840, 2160 },
+    [NVR_RES_12MP] = { "12mp", "12MP", 4000, 3000 },
+};
+
+const char *nvr_res_key(nvr_res_t r) { return r >= 0 && r < NVR_RES_N ? k_res[r].key : ""; }
+const char *nvr_res_name(nvr_res_t r) { return r >= 0 && r < NVR_RES_N ? k_res[r].name : ""; }
+unsigned    nvr_res_w(nvr_res_t r) { return r > 0 && r < NVR_RES_N ? k_res[r].w : 0; }
+unsigned    nvr_res_h(nvr_res_t r) { return r > 0 && r < NVR_RES_N ? k_res[r].h : 0; }
+
+nvr_res_t nvr_res_parse(const char *key)
+{
+    for (int r = 1; key && r < NVR_RES_N; ++r)
+        if (!strcasecmp(key, k_res[r].key)) return (nvr_res_t)r;
+    return NVR_RES_NONE;
+}
+
+int nvr_res_fits(nvr_res_t r, unsigned w, unsigned h)
+{
+    if (r <= NVR_RES_NONE || r >= NVR_RES_N) return 1;
+    return (uint64_t)w * h <= (uint64_t)k_res[r].w * k_res[r].h;
+}
+
+static const char *const k_disp_key[] = { "live", "menus", "none" };
+static const char *const k_disp_name[] = { "Live view", "Menus only", "None" };
+
+const char *nvr_disp_key(int d) { return d >= 0 && d <= HAL_DISP_NONE ? k_disp_key[d] : ""; }
+const char *nvr_disp_name(int d) { return d >= 0 && d <= HAL_DISP_NONE ? k_disp_name[d] : ""; }
+
+int nvr_disp_parse(const char *key)
+{
+    for (int d = 0; key && d <= HAL_DISP_NONE; ++d)
+        if (!strcasecmp(key, k_disp_key[d])) return d;
+    return -1;
+}
+
+static const char *const k_kind_key[NVR_KINDS] = { "detection", "plates", "faces", "loitering", "face_search" };
+static const char *const k_kind_name[NVR_KINDS] = { "Detection", "Plates", "Faces", "Loitering",
+                                                    "Face search" };
+
+const char *nvr_kind_key(int k) { return k >= 0 && k < NVR_KINDS ? k_kind_key[k] : ""; }
+const char *nvr_kind_name(int k) { return k >= 0 && k < NVR_KINDS ? k_kind_name[k] : ""; }
+
+unsigned nvr_mem_at(const hal_mem_point_t *p, int n, unsigned w, unsigned h)
+{
+    if (!p || n < 1) return 0;
+    double x = (double)w * h;
+    int i = 1;
+    while (i < n - 1 && x > (double)p[i].w * p[i].h) ++i;
+    if (n == 1) {
+        double x0 = (double)p[0].w * p[0].h;
+        return x0 > 0 ? (unsigned)(p[0].kb * x / x0 + 0.5) : p[0].kb;
+    }
+    double x0 = (double)p[i - 1].w * p[i - 1].h, x1 = (double)p[i].w * p[i].h;
+    double y0 = p[i - 1].kb, y1 = p[i].kb;
+    if (x1 <= x0) return (unsigned)y1;
+    double y = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    /* below the first point, a smaller picture never costs more than it
+     * nor less than nothing */
+    if (x < x0) y = y0 * x / x0;
+    return y < 0 ? 0 : (unsigned)(y + 0.5);
+}
+
+static unsigned mb(unsigned kb) { return (kb + 1023) / 1024; }
+
+static void lack(nvr_kind_t *k, unsigned need, unsigned left)
+{
+    k->fits = 0;
+    k->need_kb = need;
+    snprintf(k->why, sizeof k->why, "needs %u MB of video memory, %u MB left", mb(need), left / 1024);
+}
+
+void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, nvr_row_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->channels = channels;
+    if (!b) return;
+    nvr_models_t d = { 0 };
+    if (m) d = *m;
+    unsigned det_arena = d.det_arena_kb ? d.det_arena_kb : b->det_arena_kb;
+    unsigned plate_arena = d.plate_arena_kb ? d.plate_arena_kb : b->plate_arena_kb;
+    unsigned face_arena = d.face_arena_kb ? d.face_arena_kb : b->face_arena_kb;
+    unsigned embed_arena = d.embed_arena_kb ? d.embed_arena_kb : b->embed_arena_kb;
+    unsigned det_us = d.det_us ? d.det_us : b->det_us;
+
+    unsigned mw = res ? nvr_res_w(res) : b->max_w, mh = res ? nvr_res_h(res) : b->max_h;
+    o->video_kb = b->video_kb;
+    o->base_kb = b->base_kb;
+    o->display_kb = (disp != HAL_DISP_NONE ? b->gui_kb + b->zero_kb : 0) + (disp == HAL_DISP_LIVE ? b->plane_kb : 0);
+    if (disp == HAL_DISP_LIVE) {
+        /* every tile at once (a split of them all) shows its sub-stream */
+        o->grid_kb = (unsigned)channels * nvr_mem_at(b->dec, b->n_dec, HAL_SUB_W, HAL_SUB_H);
+        o->main_kb = (unsigned)(b->main_decoders > 0 ? b->main_decoders : 0) * nvr_mem_at(b->dec, b->n_dec, mw, mh);
+        /* the room the platform lays out beside them */
+        o->grid_kb += o->grid_kb / 8 * b->dec_spare_8ths;
+        o->main_kb += o->main_kb / 8 * b->dec_spare_8ths;
+    }
+    uint64_t used = (uint64_t)o->base_kb + o->display_kb + o->grid_kb + o->main_kb;
+    o->fits = used <= b->video_kb;
+    o->left_kb = o->fits ? (unsigned)(b->video_kb - used) : 0;
+    if (!o->fits) {
+        snprintf(o->why, sizeof o->why, "the decoders need %u MB of video memory, the recorder has %u MB",
+                 mb((unsigned)used), b->video_kb / 1024);
+        for (int k = 0; k < NVR_KINDS; ++k)
+            snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
+        return;
+    }
+    if (!b->analytics) {
+        for (int k = 0; k < NVR_KINDS; ++k)
+            snprintf(o->kind[k].why, sizeof o->kind[k].why, "this recorder has no engine for it");
+        return;
+    }
+    unsigned chan = nvr_mem_at(b->det_chan, b->n_det_chan, HAL_SUB_W, HAL_SUB_H);
+    unsigned det = det_arena + b->det_kb + chan;
+    unsigned face = face_arena + b->face_kb;
+    unsigned need[NVR_KINDS];
+    need[NVR_K_DETECT] = det;
+    need[NVR_K_PLATE] = det + plate_arena + b->plate_kb + nvr_mem_at(b->key, b->n_key, mw, mh);
+    need[NVR_K_FACE] = det + face;
+    need[NVR_K_LOITER] = det;
+    need[NVR_K_EMBED] = det + face + embed_arena + b->embed_kb;
+    for (int k = 0; k < NVR_KINDS; ++k) {
+        if (need[k] <= o->left_kb) {
+            o->kind[k].fits = 1;
+            o->kind[k].need_kb = need[k];
+        } else {
+            lack(&o->kind[k], need[k], o->left_kb);
+        }
+    }
+    /* What every kind that fits takes beside the channels; the rest is
+     * theirs. */
+    if (!o->kind[NVR_K_DETECT].fits) return;
+    unsigned fixed = det - chan;
+    if (o->kind[NVR_K_PLATE].fits) fixed += need[NVR_K_PLATE] - det;
+    if (o->kind[NVR_K_EMBED].fits) fixed += need[NVR_K_EMBED] - det;
+    else if (o->kind[NVR_K_FACE].fits) fixed += face;
+    unsigned room = o->left_kb > fixed ? o->left_kb - fixed : 0;
+    int n = chan ? (int)(room / chan) : channels;
+    if (n > channels) n = channels;
+    /* a kind's need was judged with one channel: there is room for it */
+    if (n < 1) n = 1;
+    o->analysed = n;
+    /* the engine's second shared by the channels: each looked at once in
+     * n looks' time */
+    if (det_us && b->npu_us) o->look_ms = (unsigned)(((uint64_t)det_us * (unsigned)n * 1000 + b->npu_us - 1) / b->npu_us);
+}
+
+static int kind_fits(const hal_mem_budget_t *b, const nvr_models_t *m, int ch, nvr_res_t r, int d, int kind)
+{
+    nvr_row_t o;
+    nvr_row(b, m, ch, r, d, &o);
+    return o.fits && o.kind[kind].fits;
+}
+
+int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int kind,
+                  char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!b || kind < 0 || kind >= NVR_KINDS) return -1;
+    if (kind_fits(b, m, channels, res, disp, kind)) return 0;
+    static const char *const dn[] = { "", "menus only", "no local display" };
+    nvr_res_t cls[NVR_RES_N];
+    int nc = nvr_classes(b, cls, NVR_RES_N);
+    /* the same channels and display, a smaller picture */
+    for (int i = nc - 1; i >= 0; --i)
+        if (cls[i] < res && kind_fits(b, m, channels, cls[i], disp, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s%s%s (Operation > Mode)", channels, nvr_res_name(cls[i]),
+                     disp ? ", " : "", dn[disp]);
+            return 1;
+        }
+    /* a display that decodes less */
+    for (int d = disp + 1; d <= HAL_DISP_NONE; ++d)
+        if (kind_fits(b, m, channels, res, d, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s, %s (Operation > Mode)", channels, nvr_res_name(res), dn[d]);
+            return 1;
+        }
+    /* fewer channels */
+    int counts[8], n = nvr_counts(channels, counts, 8);
+    for (int i = n - 1; i >= 0; --i)
+        if (counts[i] < channels && kind_fits(b, m, counts[i], res, disp, kind)) {
+            snprintf(out, cap, "needs mode %d channels at %s%s%s (Operation > Mode)", counts[i], nvr_res_name(res),
+                     disp ? ", " : "", dn[disp]);
+            return 1;
+        }
+    snprintf(out, cap, "does not fit this recorder's video memory in any mode");
+    return -1;
+}
+
+static _Atomic int g_boot_res, g_boot_disp, g_boot_ch;
+
+void nvr_boot_set(nvr_res_t res, int disp, int channels)
+{
+    g_boot_res = res;
+    g_boot_disp = disp;
+    g_boot_ch = channels;
+}
+
+nvr_res_t nvr_boot_res(int *disp, int *channels)
+{
+    if (disp) *disp = g_boot_disp;
+    if (channels) *channels = g_boot_ch;
+    return (nvr_res_t)g_boot_res;
+}
+
+void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
+{
+    for (int k = 0; k < n; ++k) why[k][0] = 0;
+    int d, ch;
+    nvr_res_t r = nvr_boot_res(&d, &ch);
+    if (!b || r == NVR_RES_NONE || ch <= 0) return;
+    for (int k = 0; k < n && k < NVR_KINDS; ++k) nvr_mode_need(b, NULL, ch, r, d, k, why[k], sizeof why[k]);
+}
+
+int nvr_counts(int cap, int *out, int max)
+{
+    static const int k[] = { 4, 9, 16, 32, 36, 64 };
+    int n = 0, last = 0;
+    for (size_t i = 0; i < sizeof k / sizeof k[0] && n < max; ++i)
+        if (k[i] <= cap) out[n++] = last = k[i];
+    if (cap > 0 && cap != last && n < max) out[n++] = cap;
+    return n;
+}
+
+int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max)
+{
+    int n = 0;
+    for (int r = 1; b && r < NVR_RES_N && n < max; ++r) {
+        /* a class whose either side the decoder does not take is not offered;
+         * 4MP's 2688 wide counts as 2560 wide (its other shape) */
+        unsigned w = r == NVR_RES_4MP ? 2560 : k_res[r].w, h = r == NVR_RES_4MP ? 1440 : k_res[r].h;
+        if (b->max_w && b->max_h && (w > b->max_w || h > b->max_h)) continue;
+        out[n++] = (nvr_res_t)r;
+    }
+    return n;
+}
+
+unsigned nvr_dec_kb(const nvr_row_t *r) { return r->base_kb + r->display_kb + r->grid_kb + r->main_kb; }
+
+unsigned nvr_nvtm_arena_kb(const char *path)
+{
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return 0;
+    unsigned char h[12];
+    size_t got = fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (got != sizeof h || memcmp(h, "NVTM", 4)) return 0;
+    uint32_t ver = h[4] | (uint32_t)h[5] << 8 | (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
+    uint32_t arena = h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24;
+    return ver == 1 ? (arena + 1023) / 1024 : 0;
+}
+
+/* ---- this recorder's networks (not pure: the models directories) ------------------------- */
+
+static unsigned arena_of(const char *name)
+{
+    char p[MODELS_PATH + MODELS_FILE];
+    return models_path(name, p, sizeof p) == 0 ? nvr_nvtm_arena_kb(p) : 0;
+}
+
+void nvr_models_find(nvr_models_t *m)
+{
+    memset(m, 0, sizeof *m);
+    m->det_arena_kb = arena_of("yolov8n.nvtm");
+    m->face_arena_kb = arena_of(MODELS_FACE);
+    m->embed_arena_kb = arena_of("sface-112.nvtm");
+    /* the plate set in use (else the first whole one): its networks together */
+    char want[48];
+    models_plates(want, sizeof want);
+    models_set_t *s = calloc(16, sizeof *s);
+    int n = s ? models_sets_all(s, 16) : 0, k = -1;
+    for (int i = 0; i < n && k < 0; ++i)
+        if (s[i].complete && (!want[0] || !strcmp(s[i].name, want))) k = i;
+    for (int f = 0; k >= 0 && f < s[k].n_files; ++f) {
+        const char *name = s[k].file[f].name;
+        size_t len = strlen(name);
+        if (len < 5 || strcmp(name + len - 5, ".nvtm")) continue;
+        char p[MODELS_PATH + MODELS_FILE + 2];
+        snprintf(p, sizeof p, "%s/%s", s[k].dir, name);
+        m->plate_arena_kb += nvr_nvtm_arena_kb(p);
+    }
+    free(s);
+}

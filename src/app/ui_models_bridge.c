@@ -31,6 +31,8 @@ static void set_of(ui_model_set_t *o, const models_set_t *s)
     o->bytes = s->bytes;
     o->fixed = s->fixed;
     o->complete = s->complete;
+    snprintf(o->kind, sizeof o->kind, "%s", models_kind_name(s->kind));
+    o->unreleased = s->unreleased;
 }
 
 static void status_ui(ui_models_st_t *out)
@@ -38,7 +40,7 @@ static void status_ui(ui_models_st_t *out)
     memset(out, 0, sizeof *out);
     vigil_config_t *c = malloc(sizeof *c);
     mgmt_models_status_t *st = malloc(sizeof *st);
-    models_set_t *inst = calloc(SETS_MAX, sizeof *inst);
+    models_set_t *inst = calloc(SETS_MAX, sizeof *inst), faces[UI_MODEL_FACES];
     if (!c || !st || !inst) goto out;
     config_get(c);
     snprintf(out->path, sizeof out->path, "%s", c->models.path);
@@ -66,6 +68,14 @@ static void status_ui(ui_models_st_t *out)
         o->selected = !strcmp(inst[i].name, out->plates);
         o->removable = out->install_dir[0] && !strcmp(inst[i].dir, out->install_dir);
     }
+    int nf = models_faces_all(faces, UI_MODEL_FACES);
+    for (int i = 0; i < nf; ++i) {
+        ui_model_set_t *o = &out->faces[out->n_faces++];
+        set_of(o, &faces[i]);
+        for (int k = 0; k < nd; ++k)
+            if (!strcmp(d[k].path, faces[i].dir)) snprintf(o->where, sizeof o->where, "%s", models_dir_kind_name(d[k].kind));
+        o->removable = out->install_dir[0] && !strcmp(faces[i].dir, out->install_dir);
+    }
     mgmt_models_status(st);
     out->checking = st->checking;
     out->checked = st->checked;
@@ -73,7 +83,9 @@ static void status_ui(ui_models_st_t *out)
     for (int i = 0; i < st->n_offers && out->n_offers < UI_MODEL_SETS; ++i) {
         ui_model_set_t *o = &out->offers[out->n_offers++];
         set_of(o, &st->offers[i]);
-        snprintf(o->state, sizeof o->state, "%s", models_offer_state(&st->offers[i], inst, n));
+        /* a face network against the face networks there, a set against the sets */
+        int face = st->offers[i].kind != MODELS_KIND_PLATES;
+        snprintf(o->state, sizeof o->state, "%s", models_offer_state(&st->offers[i], face ? faces : inst, face ? nf : n));
     }
     snprintf(out->dl_state, sizeof out->dl_state, "%s", mgmt_models_state_name(st->state));
     snprintf(out->dl_id, sizeof out->dl_id, "%s", st->id);

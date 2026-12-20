@@ -16,6 +16,7 @@
 #include "config.h"
 #include "config_mode.h"
 #include "hal_capture.h"
+#include "nvr_budget.h"
 #include "rec_ids.h"
 #include "rec_store.h"
 
@@ -862,6 +863,156 @@ static void test_swap(const char *dir)
     free(c);
 }
 
+/* An NVR's trade (nvr_budget.h) on a board with an NT98332's figures: the
+ * decoders' as measured (tools/nvt_decmem; hal_novatek.c dec_parts), 674
+ * MB of video memory, the pools every layout has. */
+static const hal_mem_point_t k_nt_dec[] = { { 704, 576, 3068 },    { 1280, 720, 6854 },   { 1920, 1080, 14104 },
+                                            { 2560, 1440, 25112 }, { 2592, 1944, 34536 }, { 3840, 2160, 55184 },
+                                            { 4000, 3000, 79913 } };
+static const hal_mem_point_t k_nt_det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
+static const hal_mem_point_t k_nt_key[] = { { 1920, 1080, 7268 }, { 3840, 2160, 16341 }, { 4000, 3000, 21868 } };
+static const hal_mem_budget_t k_nt = {
+    .video_kb = 690304, .base_kb = 6120 + 4096 + 3312 + 32768, .plane_kb = 40960, .gui_kb = 8160, .zero_kb = 12800,
+    .dec = k_nt_dec, .n_dec = 7, .det_chan = k_nt_det, .n_det_chan = 2, .key = k_nt_key, .n_key = 3,
+    .main_decoders = 2, .max_w = 4096, .max_h = 4096,
+    .det_kb = 600, .plate_kb = 1648, .face_kb = 1024, .embed_kb = 64,
+    .det_arena_kb = 7576, .plate_arena_kb = 13100, .face_arena_kb = 1007, .embed_arena_kb = 22701,
+    .det_us = 15300, .plate_us = 30000, .face_us = 3600, .embed_us = 20000, .npu_us = 1000000, .analytics = 1,
+};
+
+static void test_nvr_budget(const char *dir)
+{
+    /* the classes and the display's choices */
+    CHECK(nvr_res_parse("8mp") == NVR_RES_8MP && nvr_res_parse("12MP") == NVR_RES_12MP &&
+              nvr_res_parse("") == NVR_RES_NONE && nvr_res_parse("5mp") == NVR_RES_NONE,
+          "picture classes by key");
+    CHECK(nvr_res_fits(NVR_RES_4MP, 2560, 1440) && nvr_res_fits(NVR_RES_4MP, 2688, 1520) &&
+              !nvr_res_fits(NVR_RES_4MP, 2592, 1944) && nvr_res_fits(NVR_RES_8MP, 3840, 2160) &&
+              !nvr_res_fits(NVR_RES_8MP, 4000, 3000) && nvr_res_fits(NVR_RES_NONE, 8000, 6000),
+          "a 5MP camera is over 4MP, a 4K one within 8MP, 12MP over it; no class: any");
+    CHECK(nvr_disp_parse("menus") == HAL_DISP_MENUS && nvr_disp_parse("none") == HAL_DISP_NONE &&
+              nvr_disp_parse("tv") == -1 && !strcmp(nvr_disp_key(HAL_DISP_LIVE), "live"),
+          "local display by key");
+
+    /* the figures between the points measured */
+    CHECK(nvr_mem_at(k_nt_dec, 7, 1920, 1080) == 14104, "a point measured: its own (%u)",
+          nvr_mem_at(k_nt_dec, 7, 1920, 1080));
+    unsigned mid = nvr_mem_at(k_nt_dec, 7, 2304, 1296);   /* 3.0 MP: between 1080p and 4MP */
+    CHECK(mid > 14104 && mid < 25112, "between two points: between their figures (%u)", mid);
+    CHECK(nvr_mem_at(k_nt_dec, 7, 8192, 4320) > 79913 * 2, "past the last: the last two's slope on");
+    CHECK(nvr_mem_at(k_nt_dec, 7, 352, 288) < 3068 && nvr_mem_at(k_nt_dec, 7, 352, 288) > 0,
+          "below the first: less, never nothing (%u)", nvr_mem_at(k_nt_dec, 7, 352, 288));
+    CHECK(nvr_mem_at(NULL, 0, 1920, 1080) == 0, "no table: nothing");
+
+    /* the table's channel counts: never hard-wired to a board */
+    int c[8], n = nvr_counts(36, c, 8);
+    CHECK(n == 5 && c[0] == 4 && c[3] == 32 && c[4] == 36, "36 channels: 4, 9, 16, 32, 36 (%d)", n);
+    n = nvr_counts(25, c, 8);
+    CHECK(n == 4 && c[2] == 16 && c[3] == 25, "25: the board's own count last (%d: %d)", n, n ? c[n - 1] : 0);
+    n = nvr_counts(64, c, 8);
+    CHECK(n == 6 && c[5] == 64, "64: up to 64");
+    n = nvr_counts(2, c, 8);
+    CHECK(n == 1 && c[0] == 2, "2 channels: only 2");
+
+    /* the classes a decoder takes */
+    nvr_res_t cls[NVR_RES_N];
+    CHECK(nvr_classes(&k_nt, cls, NVR_RES_N) == 4 && cls[3] == NVR_RES_12MP, "NT98332: 2MP to 12MP");
+    hal_mem_budget_t nt68 = k_nt;
+    nt68.max_w = 2560;
+    nt68.max_h = 1440;
+    CHECK(nvr_classes(&nt68, cls, NVR_RES_N) == 2 && cls[1] == NVR_RES_4MP,
+          "a decoder of 2560x1440 at most: 2MP and 4MP (its 2560x1440 shape)");
+
+    /* rows: 16 channels at 8MP, the live view */
+    nvr_row_t r;
+    nvr_row(&k_nt, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.grid_kb == 16 * 3068 && r.main_kb == 2 * 55184 &&
+              r.display_kb == 40960 + 8160 + 12800,
+          "16 x D1 in the grid, two 4K main streams, the planes and the zero channel (%u %u %u)", r.grid_kb,
+          r.main_kb, r.display_kb);
+    CHECK(r.left_kb == k_nt.video_kb - nvr_dec_kb(&r), "the rest is the analytics'");
+    int all = 1;
+    for (int k = 0; k < NVR_KINDS; ++k) all &= r.kind[k].fits;
+    CHECK(all && r.analysed == 16, "an NT98332's 674 MB: every kind, every channel analysed (%d)", r.analysed);
+    CHECK(r.look_ms == 245, "16 channels share the engine: each looked at every 245 ms (%u)", r.look_ms);
+
+    /* a board with a quarter of that: the kinds greyed, with what they need */
+    hal_mem_budget_t small = k_nt;
+    small.video_kb = 280 * 1024;
+    nvr_row(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.kind[NVR_K_DETECT].fits && !r.kind[NVR_K_EMBED].fits &&
+              strstr(r.kind[NVR_K_EMBED].why, "MB of video memory") && strstr(r.kind[NVR_K_EMBED].why, "left"),
+          "280 MB at 16 x 8MP: detection fits, face search does not (%s)", r.kind[NVR_K_EMBED].why);
+    CHECK(r.kind[NVR_K_LOITER].fits == r.kind[NVR_K_DETECT].fits, "loitering goes with detection");
+    nvr_row_t r2;
+    nvr_row(&small, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r2);
+    CHECK(r2.left_kb > r.left_kb && r2.kind[NVR_K_EMBED].fits,
+          "a smaller picture leaves more: face search fits at 2MP (%u > %u)", r2.left_kb, r.left_kb);
+    nvr_row(&small, NULL, 32, NVR_RES_12MP, HAL_DISP_LIVE, &r2);
+    CHECK(!r2.fits && strstr(r2.why, "decoders need") && !r2.kind[NVR_K_DETECT].fits,
+          "32 x 12MP on 280 MB: the decoders do not fit (%s)", r2.why);
+
+    /* the local display: what each choice gives back */
+    nvr_row_t live, menus, none;
+    nvr_row(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, &live);
+    nvr_row(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_MENUS, &menus);
+    nvr_row(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_NONE, &none);
+    CHECK(menus.left_kb == live.left_kb + live.grid_kb + live.main_kb + k_nt.plane_kb && menus.grid_kb == 0,
+          "menus only: the grid, the main streams and the video plane go to the analytics");
+    CHECK(none.left_kb == menus.left_kb + k_nt.gui_kb + k_nt.zero_kb,
+          "no display: the UI plane and the zero channel's encoder too");
+    CHECK(menus.analysed >= live.analysed && none.analysed >= menus.analysed, "more channels analysed each step");
+
+    /* no engine: nothing offered, saying so */
+    hal_mem_budget_t noeng = k_nt;
+    noeng.analytics = 0;
+    nvr_row(&noeng, NULL, 4, NVR_RES_2MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && !r.kind[NVR_K_DETECT].fits && strstr(r.kind[NVR_K_DETECT].why, "no engine"), "no engine");
+
+    /* the networks' own arenas where their files are read */
+    nvr_models_t m = { .embed_arena_kb = 96 * 1024 };
+    nvr_row(&small, &m, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r);
+    CHECK(!r.kind[NVR_K_EMBED].fits, "a larger face network read from its file: face search no longer fits");
+
+    /* an .nvtm's header */
+    char path[512];
+    snprintf(path, sizeof path, "%s/arena.nvtm", dir);
+    FILE *f = fopen(path, "wb");
+    static const unsigned char hdr[] = { 'N', 'V', 'T', 'M', 1, 0, 0, 0, 0x70, 0xb3, 0x62, 0x01 };
+    if (f) {
+        fwrite(hdr, 1, sizeof hdr, f);
+        fclose(f);
+    }
+    CHECK(nvr_nvtm_arena_kb(path) == 22701, "sface-112's arena from its header (%u)", nvr_nvtm_arena_kb(path));
+    unlink(path);
+    CHECK(nvr_nvtm_arena_kb(path) == 0, "no file: 0");
+
+    /* a kind the mode has no room for: the nearest mode that has */
+    char need[120];
+    CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_DETECT, need, sizeof need) == 0,
+          "detection fits 16 x 8MP: nothing needed");
+    CHECK(nvr_mode_need(&small, NULL, 16, NVR_RES_8MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == 1 &&
+              strstr(need, "needs mode 16 channels at 4MP") && strstr(need, "Operation > Mode"),
+          "face search at 16 x 8MP: a smaller picture first (%s)", need);
+    hal_mem_budget_t tiny = k_nt;
+    tiny.video_kb = 150 * 1024;
+    CHECK(nvr_mode_need(&tiny, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == 1 &&
+              strstr(need, "menus only"), "at 2MP already: a display that decodes less (%s)", need);
+    tiny.video_kb = 60 * 1024;
+    CHECK(nvr_mode_need(&tiny, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == -1 &&
+              strstr(need, "any mode"), "no mode at all: said (%s)", need);
+
+    /* the trade's settings survive a new row */
+    config_mode_t cm;
+    memset(&cm, 0, sizeof cm);
+    snprintf(cm.max_res, sizeof cm.max_res, "8mp");
+    snprintf(cm.display, sizeof cm.display, "menus");
+    chmode_row_t row = { 0, HAL_FMT_NONE, 16, HAL_FMT_NONE };
+    config_mode_set(&cm, &row);
+    CHECK(cm.ip == 16 && !strcmp(cm.max_res, "8mp") && !strcmp(cm.display, "menus"),
+          "a new row keeps the picture size and the display");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -879,6 +1030,7 @@ int main(int argc, char **argv)
     test_rec_ids();
     test_rec_ids_race();
     test_store(dir);
+    test_nvr_budget(dir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

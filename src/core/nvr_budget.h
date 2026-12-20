@@ -1,0 +1,151 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* nvr_budget.h — an NVR's Mode as a trade (Operation > Mode): channels and
+ * the largest camera picture decoded against the recorder's own analytics,
+ * from the board's figures (hal_mode.h, hal_mem_budget_t). Pure C11.
+ *
+ * The decoders and the analytics share one video memory, laid out once a
+ * boot. A mode is a row of the NVR's table: its channels, at the picture
+ * size chosen above the table (the largest main stream decoded) and what
+ * the local display shows. Every figure is the board's (docs/detection.md,
+ * "What fits"):
+ *
+ *   taken whatever        base_kb, and gui_kb unless no display
+ *   the live view only    plane_kb (the video plane's frames);
+ *                         channels x dec(sub-stream): the grid;
+ *                         main_decoders x dec(the largest picture):
+ *                         a full-screen tile and a playback
+ *   the zero channel      zero_kb unless no display (it encodes the screen)
+ *   left                  the analytics' (the detection pool)
+ *
+ * and of what is left each kind of analytics needs, besides the others':
+ *
+ *   detection             its network's arena, det_kb, and one channel
+ *                         analysed (det_chan of a sub-stream)
+ *   plates                detection's, the plate set's networks,
+ *                         plate_kb, the keyframe decoder at the largest
+ *                         picture (key)
+ *   face detection        detection's, YuNet's arena, face_kb
+ *   loitering             detection's (it tracks the looks' boxes)
+ *   face search           face detection's, SFace's arena, embed_kb
+ *
+ * A kind that does not fit is greyed with what it needs and what is left.
+ * With every kind that fits counted, the rest is the channels analysed:
+ * that many sub-streams' decoders (det_chan), at most the row's channels.
+ * The engine's time a second (npu_us) shared by them gives how often each
+ * is looked at.
+ *
+ * DVRs are not traded here: their rows (chmode.h) keep every analog
+ * input at every class the chip takes; this table is an NVR's.
+ */
+#ifndef NVR_BUDGET_H
+#define NVR_BUDGET_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hal_mode.h"
+
+/* The largest camera picture decoded: its class and the size it is costed
+ * at (a camera whose main stream has more pixels than that is shown from
+ * its sub-stream). */
+typedef enum { NVR_RES_NONE = 0, NVR_RES_2MP, NVR_RES_4MP, NVR_RES_8MP, NVR_RES_12MP, NVR_RES_N } nvr_res_t;
+
+const char *nvr_res_key(nvr_res_t r);       /* "2mp", ...; "" for none */
+const char *nvr_res_name(nvr_res_t r);      /* "2MP", ... */
+nvr_res_t   nvr_res_parse(const char *key); /* NVR_RES_NONE for "" and the unknown */
+unsigned    nvr_res_w(nvr_res_t r);
+unsigned    nvr_res_h(nvr_res_t r);
+/* w x h is within class r (its pixels at most the class's); NONE: any. */
+int         nvr_res_fits(nvr_res_t r, unsigned w, unsigned h);
+
+const char *nvr_disp_key(int d);            /* HAL_DISP_*: "live", "menus", "none" */
+const char *nvr_disp_name(int d);           /* "Live view", "Menus only", "None" */
+int         nvr_disp_parse(const char *key);    /* -1 unknown */
+
+/* A figure of table `p` (n points, smallest first) at w x h: the points'
+ * KiB interpolated by pixels; past the last, the last two's slope; 0 for
+ * no table. */
+unsigned nvr_mem_at(const hal_mem_point_t *p, int n, unsigned w, unsigned h);
+
+/* The kinds of analytics a row is judged for. */
+enum { NVR_K_DETECT = 0, NVR_K_PLATE, NVR_K_FACE, NVR_K_LOITER, NVR_K_EMBED, NVR_KINDS };
+const char *nvr_kind_key(int k);            /* "detection", "plates", "faces", "loitering", "face_search" */
+const char *nvr_kind_name(int k);           /* "Detection", "Plates", ... */
+
+/* What the networks of this recorder take, as found (an .nvtm's arena
+ * from its header; 0: not there, the board's default counted) and their
+ * looks' engine time as measured (0: the board's default). */
+typedef struct {
+    unsigned det_arena_kb, plate_arena_kb, face_arena_kb, embed_arena_kb;
+    unsigned det_us, plate_us, face_us, embed_us;
+} nvr_models_t;
+
+typedef struct {
+    int      fits;                      /* every kind needs the row itself to fit */
+    unsigned need_kb;                   /* the video memory it needs, with detection's */
+    char     why[120];                  /* not fitting: "needs 23 MB of video memory, 9 MB left" */
+} nvr_kind_t;
+
+typedef struct {
+    int        channels;
+    int        fits;                    /* the decoders fit the video memory */
+    char       why[120];                /* ... else why not */
+    unsigned   video_kb;                /* the board's */
+    unsigned   display_kb;              /* the planes and the zero channel's encoder */
+    unsigned   grid_kb;                 /* the live grid's decoders */
+    unsigned   main_kb;                 /* the main streams' */
+    unsigned   base_kb;
+    unsigned   left_kb;                 /* the analytics' */
+    nvr_kind_t kind[NVR_KINDS];
+    int        analysed;                /* channels detection looks at, every kind that fits counted */
+    unsigned   look_ms;                 /* each of them looked at every so many ms (detection alone) */
+} nvr_row_t;
+
+/* Row `channels` at class `res` and display `disp` on board `b` with
+ * models `m` (NULL: the board's defaults). */
+void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, nvr_row_t *out);
+
+/* The table's channel counts, smallest first, those the board takes
+ * (`cap`: its channels at most): 4, 9, 16, 32, 36, 64 up to it, and `cap`
+ * itself last when it is none of them. Their number (at most `max`). */
+int nvr_counts(int cap, int *out, int max);
+
+/* The classes offered: those whose size the decoder takes (b->max_w x
+ * max_h), smallest first; NONE without a budget. Their number. */
+int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max);
+
+/* The video memory the decoders take under the row (the grid's, the main
+ * streams', the planes', the base: everything but the analytics'), KiB:
+ * what the platform lays out for them (hal_run_mode_t.dec_kb). */
+unsigned nvr_dec_kb(const nvr_row_t *r);
+
+/* The networks' arenas and looks' time of this recorder: an .nvtm's header
+ * (NVTM v1: its arena size, the third u32) at `path`; 0 when it is not
+ * one. */
+unsigned nvr_nvtm_arena_kb(const char *path);
+
+/* Kind `kind` (NVR_K_*) does not fit row `channels` at `res`, `disp`:
+ * the nearest mode where it does, as words ("needs mode 16 channels at
+ * 4MP (Operation > Mode)"): a smaller picture first, then a display that
+ * decodes less, then fewer channels. 1 with `out`; 0 when it fits there
+ * already; -1 when no mode of this board fits it (`out` says so). */
+int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr_res_t res, int disp, int kind,
+                  char *out, size_t cap);
+
+/* The trade this start laid the video memory out for (main.c, before
+ * hal_init; a mode saved since waits for its reboot): its picture size
+ * (NONE: none chosen) and display. Any thread. */
+void nvr_boot_set(nvr_res_t res, int disp, int channels);
+nvr_res_t nvr_boot_res(int *disp, int *channels);
+/* Per kind (NVR_K_*), on board `b` under the trade in force: what it
+ * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
+void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);
+
+/* This recorder's networks as found in the models directories (models.h:
+ * yolov8n, the plate set in use, YuNet, SFace; each file's header): what
+ * nvr_row counts instead of the board's defaults (the looks' times are
+ * the caller's to add, from hal_det_caps). Reads files, possibly on a
+ * share: not on the UI's thread. */
+void nvr_models_find(nvr_models_t *m);
+
+#endif /* NVR_BUDGET_H */

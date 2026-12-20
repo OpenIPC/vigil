@@ -1093,7 +1093,38 @@ background ("Applying...", Apply off until it is done: the U-Boot
 environment's writes take seconds). On a
 system vigild does not manage, Apply saves it and says to restart vigild.
 
+On an NVR whose decoders and the recorder's analytics share one video
+memory (Novatek; [detection.md](detection.md#what-fits-the-modes-trade)),
+the page is the trade instead. Now: the mode, the largest picture decoded
+and the local display in force. Decoding: *Largest camera picture
+decoded*, the sizes the decoder takes (2MP, 4MP, 8MP, 12MP), and *Local
+display*: Live view, Menus only (the menus over black, no camera and no
+playback on this screen; the web and the app show them), None (nothing on
+this screen, no zero channel), each saying what it gives up. Channels and
+analytics: a row per channel count (4, 9, 16, 32, 36, 64 up to the
+board's, its own count last), columns Detection, Plates, Faces,
+Loitering, Face search (a tick where it fits, a dash where not), Analysed
+(the channels detection has room for, every kind that fits counted) and
+For analytics (the video memory left), "does not fit" in red where the
+decoders alone do not. Each choice above computes the table again. The
+row chosen (the mode in force's channels at first) says what it gives the
+decoders and the analytics, why each kind that does not fit does not
+("Plates: needs 42 MB of video memory, 38 MB left"), how often the engine
+looks at each camera with all on, and the warning above Apply and reboot:
+the memory is laid out at start.
+
+A camera whose main stream has more pixels than the size chosen records
+it as it is and shows its sub-stream at every size; full screen says so
+once ("8MP mode: CAM5's 12MP main stream is shown from its sub-stream"),
+playback reads its sub-stream where it was recorded, and its Camera
+settings, Encoding, names the resolutions that would show the main
+stream. With Menus only the live view says that no camera is decoded for
+this screen.
+
 ![Operation, Mode: an NVR's channel counts, 8 chosen](../tests/ui/operation_mode_nvr.png)
+![Operation, Mode: an NVR's trade at 12MP, 16 channels in force, 9 and 16 do not fit 280 MB](../tests/ui/operation_mode_nvr_trade.png)
+![Operation, Mode: at 2MP, 16 channels chosen: every kind fits, 15 cameras analysed](../tests/ui/operation_mode_nvr_2mp.png)
+![Operation, Mode: menus only: the live view's memory to the analytics](../tests/ui/operation_mode_nvr_menus.png)
 ![Operation, Mode: a hybrid DVR's table](../tests/ui/operation_mode_dvr.png)
 ![Operation, Mode: 4x720P + 2xIP 1080P chosen: the cameras that move, one that has no room](../tests/ui/operation_mode_renumber.png)
 
@@ -1767,12 +1798,20 @@ On a board without an engine, Recorder events says so, and nothing more.
   incomplete); Download (Again for one installed) fetches it, each file
   checked against the release's size and sha256, with a bar, the file it is
   on and Cancel; then its outcome. A download stopped half way continues
-  where it was.
+  where it was. A set only on master's files (in no release yet) shows its
+  release as `master*`, explained under the table.
+- **Face models:** the face detector (`yunet-160x160`, Face detection) and
+  recognizer (`sface-112`, Face search): each one's name, where the
+  catalogue offers it (a release, "master (unreleased)" in amber, "not
+  published yet"), where it is here and its size; Download (Again) and,
+  for one in the directory downloads go to, Remove.
 
 Its buttons act at once (they are not the rules' edits, which wait for
 Save); acting needs the system permission.
 
 ![Events, Recorder events, Plate models: lpr-world-v2 downloaded into a directory of the user's and in use](../tests/ui/events_recorder_models.png)
+
+![Events, Recorder events, Plate models: the face detector downloaded from master's files, the recognizer not published yet](../tests/ui/events_recorder_models_faces.png)
 
 **Actions.** `alarm_actions` as a form (the popup's time, the buzzer's GPIO
 and polarity and its longest time, the time recorded after an alarm, where

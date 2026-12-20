@@ -5,6 +5,7 @@
  * a new configuration, from the API or from the UI's own settings pages,
  * is applied here too, between frames (tick). */
 #define _DEFAULT_SOURCE
+#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,6 +45,10 @@ static uint32_t tick_ms(void)
 
 int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
 {
+    if (frontend_display_off()) {
+        snprintf(why, cap, "no local display (Operation > Mode)");
+        return -1;
+    }
     return kvm_feed_start(w, h, fps, why, cap);
 }
 
@@ -52,6 +57,8 @@ void frontend_zero_feed_stop(void) { kvm_feed_stop(); }
 int frontend_run(int run_secs, volatile sig_atomic_t *stop, void (*tick)(void))
 {
     static ui_model_t model;
+    /* the Mode's "no local display": no UI plane to draw on */
+    if (frontend_display_off()) return frontend_run_quiet(run_secs, stop, tick);
     lv_init();
     lv_tick_set_cb(tick_ms);
     lv_display_t *disp = hal_ui_create(SCREEN_W, SCREEN_H);

@@ -358,6 +358,16 @@ def models_api(vigild):
               all(len(f["sha256"]) == 64 for f in sets["v3/lpr-test"]["files"]) and
               all(s["installed"] == "no" for s in sets.values()),
               "models: the catalogue: two plate sets and their files, the manifest last (%s)" % list(sets))
+        # the face networks: in no release, offered from master's files
+        faces = {s["id"]: s for s in m["catalog"].get("faces", [])} if m else {}
+        y, sf = faces.get("master/yunet-160x160", {}), faces.get("master/sface-112", {})
+        check(set(faces) == {"master/yunet-160x160", "master/sface-112"} and y["unreleased"] and y["kind"] == "face" and
+              [f["name"] for f in y["files"]] == ["yunet-160x160.nvtm", "yunet-160x160.json"] and
+              sf["kind"] == "face_embed" and [f["name"] for f in sf["files"]] == ["sface-112.nvtm"] and
+              all(not s.get("unreleased") for s in sets.values()) and m["faces"] == [] and
+              any(r.startswith("/repos/OpenIPC/nvtnpu-models/git/trees/master") for r in fake.requests) and
+              not any("check.yml" in r for r in fake.requests),
+              "models: the face networks from master, unreleased; sface-112's hash from its manifest (%s)" % list(faces))
         # too big for the disk: refused before anything is fetched
         n_req = len(fake.requests)
         st, _, dl = api.json("POST", "/api/v1/ai/models/download", {"id": "v1/lpr-huge"})
@@ -435,6 +445,20 @@ def models_api(vigild):
               not os.path.exists(os.path.join(models, "lpr_rec.nvtm")) and m["plates"] == "lpr-test",
               "models: a file whose sha256 is not the release's refused, the set not installed (%s)" %
               (m and m["download"]["message"]))
+        # a face network from master: downloaded with its manifest, not made the plate set in use; removed
+        st, _, _ = api.json("POST", "/api/v1/ai/models/download", {"id": "master/yunet-160x160", "use": True})
+        m = wait_for(lambda: (lambda d: d if d["download"]["state"] != "downloading" else None)(get()), 20)
+        fl = m["faces"] if m else []
+        check(st == 202 and m and m["download"]["state"] == "done" and "unreleased" in m["download"]["message"] and
+              [(f["name"], f["kind"], f["dir_kind"], f["release"]) for f in fl] == [("yunet-160x160", "face", "custom", "master")] and
+              open(os.path.join(models, "yunet-160x160.nvtm"), "rb").read() == fake.files["yunet-160x160.nvtm"] and
+              os.path.exists(os.path.join(models, "yunet-160x160.json")) and m["plates"] == "lpr-test" and
+              {s["id"]: s["installed"] for s in m["catalog"]["faces"]}["master/yunet-160x160"] == "same",
+              "models: yunet-160x160 downloaded from master; the plate set in use kept (%s %s)" % (m and m["download"], fl))
+        st, _, m = api.json("DELETE", "/api/v1/ai/models/sets/yunet-160x160?dir=" + urllib.parse.quote(models))
+        check(st == 200 and m["faces"] == [] and not os.path.exists(os.path.join(models, "yunet-160x160.nvtm")) and
+              not os.path.exists(os.path.join(models, "yunet-160x160.json")),
+              "models: the face network removed with its manifest (%s %s)" % (st, m and m.get("faces")))
         # a set copied by hand into the firmware's directory is found too, after the user's
         fw = os.path.join(tmp, "firmware")
         os.mkdir(fw)
@@ -516,7 +540,10 @@ def main():
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log_path = os.path.join(tmp, "vigild.log")
     log = open(log_path, "w")
-    vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "90"], stdout=log, stderr=subprocess.STDOUT)
+    # an NVR whose decoders and analytics share 300 MB of video memory
+    # (hal_generic.c: an NT98332's decoder figures)
+    vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "90"], stdout=log, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, VIGIL_NVR_BUDGET="300"))
     ws = None
     try:
         ok = wait_for(lambda: "api: listening" in open(log_path).read(), 10)
@@ -1216,6 +1243,35 @@ def main():
         check(st == 200 and md["platform"]["analog_inputs"] == 0 and ids == ["1xip", "4xip", "8xip", "9xip", "16xip", "25xip", "32xip", "36xip"] and
               md["current"]["id"] == "36xip" and md["current"]["chosen"] is False and not md["platform"]["reboots"],
               "mode: a generic NVR's channel counts, 36 in force, none chosen (%s %s)" % (st, ids))
+        # its trade: the picture sizes, the displays, a row per channel count with the analytics
+        nv = md.get("nvr", {}) if st == 200 else {}
+        rows = {r["channels"]: r for r in nv.get("rows", [])}
+        check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "8mp", "12mp"] and
+              [x["key"] for x in nv.get("displays", [])] == ["live", "menus", "none"] and
+              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "",
+              "mode: an NVR's trade, 4/9/16/32/36 channels, at 12MP none chosen (%s)" % nv)
+        check(rows.get(36, {}).get("fits") is False and "decoders need" in rows.get(36, {}).get("why", ""),
+              "36 channels at 12MP in 300 MB: the decoders do not fit (%s)" % rows.get(36))
+        st, _, md2 = api.json("GET", "/api/v1/system/mode?max_res=2mp&display=menus")
+        r2 = {r["channels"]: r for r in md2.get("nvr", {}).get("rows", [])} if st == 200 else {}
+        check(st == 200 and r2.get(36, {}).get("fits") and r2[36]["kinds"]["face_search"]["fits"] and
+              r2[36]["analytics_mb"] > 200, "2MP, menus only: 36 channels and every kind fit (%s)" % r2.get(36))
+        st, _, md3 = api.json("GET", "/api/v1/system/mode?max_res=8mp&display=live")
+        r3 = {r["channels"]: r for r in md3.get("nvr", {}).get("rows", [])} if st == 200 else {}
+        k16 = r3.get(16, {}).get("kinds", {})
+        check(r3.get(16, {}).get("fits") and k16.get("detection", {}).get("fits") and not k16.get("plates", {}).get("fits")
+              and "MB of video memory" in k16.get("plates", {}).get("why", ""),
+              "8MP live, 16 channels: detection fits, plates greyed with what they need (%s)" % k16)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "5mp", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "max_res", "max_res 5mp: refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "display": "tv", "dry_run": True})
+        check(st == 400 and err["errors"][0]["path"] == "display", "display tv: refused (%s)" % err)
+        st, _, err = api.json("PUT", "/api/v1/system/mode", {"id": "36xip", "max_res": "12mp", "dry_run": True})
+        check(st == 400 and "decoders need" in json.dumps(err), "36 x 12MP dry run: refused, the decoders' (%s)" % err)
+        st, _, dry = api.json("PUT", "/api/v1/system/mode", {"id": "16xip", "max_res": "4mp", "display": "menus",
+                                                             "dry_run": True})
+        check(st == 200 and dry["mode"]["max_res"] == "4mp" and dry["mode"]["display"] == "menus" and
+              dry["analytics_mb"] > dry["decoders_mb"], "16 x 4MP, menus: its split (%s)" % dry)
         rid = [f for f in secs.get("cameras", {}).get("fields", []) if f["key"] == "rec_id"]
         check(rid and rid[0].get("internal") is True, "schema: cameras[].rec_id is vigild's own")
         st, _, err = api.json("PUT", "/api/v1/config/mode", {"analog": 0, "analog_format": "", "ip": 4, "ip_format": ""})
@@ -1245,6 +1301,16 @@ def main():
         st, _, md = api.json("GET", "/api/v1/system/mode")
         check(md["current"]["id"] == "4xip" and md["current"]["chosen"] is True and
               [m["id"] for m in md["modes"] if m["current"]] == ["4xip"], "in force: 4 channels, chosen")
+        # any case, saved as the file's own words
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "8MP", "display": "Menus"})
+        st2, _, cm = api.json("GET", "/api/v1/config/mode")
+        check(st == 200 and cm["max_res"] == "8mp" and cm["display"] == "menus" and cm["ip"] == 4,
+              "applied with its trade: saved (%s %s)" % (st, cm))
+        st, _, md = api.json("GET", "/api/v1/system/mode")
+        check(md["nvr"]["max_res"] == "8mp" and md["nvr"]["display"] == "menus" and
+              [r["channels"] for r in md["nvr"]["rows"] if r["current"]] == [4], "in force: 4 at 8MP, menus only")
+        st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "", "display": "live"})
+        check(st == 200 and api.json("GET", "/api/v1/config/mode")[2]["max_res"] == "", "back to none chosen")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "rtsp", "host": "127.0.0.1", "port": 9,
                                                                "path": "/x", "enabled": False}])
         st2, _, status = api.json("GET", "/api/v1/status")

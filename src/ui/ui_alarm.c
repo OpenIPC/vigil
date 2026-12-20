@@ -767,6 +767,8 @@ typedef struct {
     unsigned   kinds;
     char       why_face[96], why_plate[160];   /* not in kinds: why (ui_rec_det_t) */
     lv_obj_t  *now_lbl, *bar_fill, *bar_mark, *bar_lbl, *rate_box, *sens_dd;
+    /* the analytics' video memory (an NVR's Mode): a segment per part */
+    lv_obj_t  *mem_box, *mem_seg[4], *mem_lbl;
     /* per camera the classes its kinds leave out (cameras[].rec_ignore), a
      * bit per class of the model's table (AL()->class_names) */
     int        ign[CAMS], ign_stored[CAMS];
@@ -2019,6 +2021,26 @@ static void rec_tick(lv_timer_t *t)
                  "moves). Room left: %d more camera%s at Normal.", st->actual_pct, st->planned_pct, st->room_normal,
                  st->room_normal == 1 ? "" : "s");
     lv_label_set_text(p->bar_lbl, t1);
+    if (p->mem_box && st->mem_mb) {
+        lv_obj_remove_flag(p->mem_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_update_layout(p->mem_box);
+        int32_t mw = lv_obj_get_width(lv_obj_get_parent(p->mem_seg[0]));
+        unsigned sum = 0;
+        for (int k = 0; k < 4; ++k) {
+            unsigned u = st->mem_used_mb[k];
+            if (sum + u > st->mem_mb) u = st->mem_mb > sum ? st->mem_mb - sum : 0;
+            sum += u;
+            lv_obj_set_width(p->mem_seg[k], (int32_t)((int64_t)mw * u / st->mem_mb));
+        }
+        char t3[300];
+        snprintf(t3, sizeof t3,
+                 "Video memory for the analytics: %u MB of %u MB held now (detection %u, plates %u, faces %u, face "
+                 "search %u MB). Operation > Mode trades channels and picture size for more.",
+                 sum, st->mem_mb, st->mem_used_mb[0], st->mem_used_mb[1], st->mem_used_mb[2], st->mem_used_mb[3]);
+        lv_label_set_text(p->mem_lbl, t3);
+    } else if (p->mem_box) {
+        lv_obj_add_flag(p->mem_box, LV_OBJ_FLAG_HIDDEN);
+    }
     int ch = p->cam;
     if (p->now_lbl && ch >= 0 && ch < UI_MAX_CHANNELS) {
         /* the settings saved are what runs: nothing to say of a camera that
@@ -2143,6 +2165,35 @@ static void *rules_open(ui_set_t *s, lv_obj_t *pane, int mode)
         p->bar_lbl = ui_label(sec0, "", VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_width(p->bar_lbl, lv_pct(100));
         lv_label_set_long_mode(p->bar_lbl, LV_LABEL_LONG_WRAP);
+        /* the video memory set aside for the analytics, what each part holds */
+        p->mem_box = lv_obj_create(sec0);
+        ui_plain(p->mem_box);
+        lv_obj_set_size(p->mem_box, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_layout(p->mem_box, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(p->mem_box, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(p->mem_box, VG_SPACE_SM, 0);
+        lv_obj_set_style_pad_top(p->mem_box, VG_SPACE_SM, 0);
+        lv_obj_t *mt = lv_obj_create(p->mem_box);
+        ui_plain(mt);
+        lv_obj_set_size(mt, lv_pct(100), 14);
+        lv_obj_set_style_bg_color(mt, UI_C(PANEL2), 0);
+        lv_obj_set_style_bg_opa(mt, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(mt, 4, 0);
+        lv_obj_remove_flag(mt, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_layout(mt, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(mt, LV_FLEX_FLOW_ROW);
+        static const lv_palette_t pal[4] = { LV_PALETTE_GREEN, LV_PALETTE_AMBER, LV_PALETTE_CYAN, LV_PALETTE_PURPLE };
+        for (int k = 0; k < 4; ++k) {
+            p->mem_seg[k] = lv_obj_create(mt);
+            ui_plain(p->mem_seg[k]);
+            lv_obj_set_size(p->mem_seg[k], 0, lv_pct(100));
+            lv_obj_set_style_bg_color(p->mem_seg[k], lv_palette_main(pal[k]), 0);
+            lv_obj_set_style_bg_opa(p->mem_seg[k], LV_OPA_COVER, 0);
+        }
+        p->mem_lbl = ui_label(p->mem_box, "", VG_FONT_MD_LV, UI_C(TEXT));
+        lv_obj_set_width(p->mem_lbl, lv_pct(100));
+        lv_label_set_long_mode(p->mem_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_add_flag(p->mem_box, LV_OBJ_FLAG_HIDDEN);
     }
     rules_list(p);
     footer_build(p);

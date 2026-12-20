@@ -83,7 +83,16 @@ typedef struct {
      * here; else why not ("" with no engine at all). */
     int      face_embed;
     char     why_embed[96];
+    /* The video memory set aside for the analytics (an NVR's Mode lays it
+     * out, hal_mode.h) and what each part holds of it now, KiB: detection
+     * (its network, pictures, the channels looked at), plates (their
+     * networks, the keyframe decoder), faces (YuNet), face search (SFace);
+     * mem_kb 0: not counted here. */
+    unsigned mem_kb;
+    unsigned mem_used_kb[4];
 } hal_det_caps_t;
+
+enum { HAL_DET_MEM_DETECT = 0, HAL_DET_MEM_PLATE, HAL_DET_MEM_FACE, HAL_DET_MEM_EMBED };
 
 /* Fills *out (all zero on a platform without detection). Cheap, any thread. */
 void hal_det_caps(hal_det_caps_t *out);

@@ -219,6 +219,7 @@ typedef struct {
     char        why_plate[160];
     int         face_embed;         /* faces' likeness here (hal_det_face_embed: Face search) */
     char        why_embed[96];      /* ... else why not */
+    unsigned    mem_kb, mem_used_kb[4]; /* hal_det_caps_t's: the analytics' video memory, by part */
     recdet_ch_t ch[CHANNEL_MAX];
 } recdet_status_t;
 

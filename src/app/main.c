@@ -59,6 +59,8 @@
 #endif
 #include "cJSON.h"
 #include "mem_budget.h"
+#include "nvr_budget.h"
+#include "playback.h"
 #include "netip_srv.h"
 #include "cam_events.h"
 #include "channel.h"
@@ -926,6 +928,9 @@ static void zero_feed_poll(void)
     zero_stream_stopped(ZS_FAILED, why);
 }
 
+/* What the local display shows under an NVR's Mode (HAL_DISP_*, tell_mode). */
+static int g_display = HAL_DISP_LIVE;
+
 /* What zero_channel asks for, at the size the platform would run it:
  * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
 static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st, char *why, size_t cap)
@@ -935,6 +940,12 @@ static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st,
         *st = ZS_OFF;
         why[0] = 0;
         return 0;
+    }
+    /* it encodes the screen: there is none */
+    if (g_display == HAL_DISP_NONE) {
+        *st = ZS_UNSUPPORTED;
+        snprintf(why, cap, "no local display (Operation > Mode): no screen to encode");
+        return -1;
     }
     hal_zero_caps_t hc;
     hal_zero_caps(&hc);
@@ -1051,6 +1062,19 @@ static void tell_mode(const vigil_config_t *c)
     int rc = config_mode_row(c, b, total, &row, why, sizeof why);
     if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
     hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c), 0, 0, 0 };
+    /* An NVR's trade (nvr_budget.h): the largest picture decoded and the
+     * local display, which the platform lays its video memory out for. */
+    nvr_res_t res = nvr_res_parse(c->mode.max_res);
+    int disp = nvr_disp_parse(c->mode.display);
+    if (!row.analog && res != NVR_RES_NONE) {
+        m.max_w = nvr_res_w(res);
+        m.max_h = nvr_res_h(res);
+        m.display = disp < 0 ? HAL_DISP_LIVE : disp;
+    }
+    g_display = m.max_w ? m.display : HAL_DISP_LIVE;
+    nvr_boot_set(m.max_w ? res : NVR_RES_NONE, g_display, chmode_row_channels(&row));
+    channels_set_dec_cap(m.max_w, m.max_h);
+    play_set_cap(m.max_w, m.max_h);
     hal_zero_cfg_t zc;
     zs_state_t zst;
     char zwhy[128];
@@ -1059,6 +1083,9 @@ static void tell_mode(const vigil_config_t *c)
     char id[CHMODE_ID_MAX];
     chmode_row_id(&row, id, sizeof id);
     vg_log("mode %s%s%s", id, rc == 1 ? "" : " (the platform's own)", m.sub ? ", analog sub-streams recorded" : "");
+    if (m.max_w)
+        vg_log("mode: pictures decoded up to %s (%ux%u), local display: %s", nvr_res_name(res), m.max_w, m.max_h,
+               nvr_disp_name(m.display));
     hal_mode_set(&m);
 }
 int main(int argc, char **argv)
@@ -1253,6 +1280,7 @@ int main(int argc, char **argv)
            mb->netip_rings >> 10, mb->netip_ai >> 10);
 
     tell_mode(cfg);
+    if (g_display == HAL_DISP_NONE) frontend_no_display();
     vg_mode_t out = { SCREEN_W, SCREEN_H, 60 };
     if (config_output_mode(cfg->display.output, &out.w, &out.h, &out.hz) < 0) vg_log("display.output: bad");
     snprintf(g_output, sizeof g_output, "%s", cfg->display.output);

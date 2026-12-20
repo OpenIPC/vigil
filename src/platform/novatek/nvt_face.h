@@ -19,6 +19,18 @@ int      nvt_face_usable(void);
 /* A look's face stage, on average over the looks it ran in (us), until
  * measured an estimate. */
 unsigned nvt_face_stage_us(void);
+/* Face search's network (sface-112) a face, on average, until measured
+ * an estimate (us). */
+unsigned nvt_face_embed_us(void);
+/* The HDAL memory face search's network holds now (KiB; 0: not loaded),
+ * and what loading it would (0: its file is not there). */
+unsigned nvt_face_embed_kb(void);
+unsigned nvt_face_embed_need_kb(void);
+/* Its file is there and did not fail to load. Any thread. */
+int      nvt_face_embed_there(void);
+/* hal_det_face_embed's: face `obj` of channel `ch`'s last look, aligned
+ * on its landmarks and run through SFace. Under the look lock. */
+int      nvt_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t cap);
 /* HDAL memory it needs past the detector's (KiB). */
 unsigned nvt_face_reserve_kb(void);
 

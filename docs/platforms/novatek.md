@@ -521,6 +521,60 @@ Drawn with the UI, the arrow is in the write-back (a dump of it at
 720x576 shows it); the CVBS TV out itself has not been watched on a
 monitor.
 
+## Video memory
+
+The decoders, the planes and the recorder's analytics share the HDAL
+memory the device tree gives (`hdal-memory`: 674 MiB on an NBD80N36RA's
+NT98332, 382 MiB on an AHB8008R-LME-NVT's NT98321), laid out into pools
+by the first HDAL process of a boot (`pools_init`; libhdal does not lay
+them out again: a vigild started later gets the first one's). Without a
+picture size chosen in the Mode, the decoders' and planes' pools are the
+open libhdal sample's proportions times the integer multiple that fits,
+and the user pool gets detection's ask: on the NT98332 153 MiB of decoded
+pictures for at most 29 MiB used, 178 MiB for detection, 195 MiB never
+laid out. An NVR's Mode with a picture size (`mode.max_res`,
+[detection.md](../detection.md#what-fits-the-modes-trade)) lays them out
+for what it runs instead (`nvr_layout`) and gives the user pool the rest.
+
+**A decoder's pools, measured** with `tools/nvt_decmem` (one decoder of
+each size opened as `dec_make` opens a channel's, videodec, videoproc and
+a hidden videoout window, vigild stopped; the layouts read from
+`/proc/videograph/ms`), on an NT98332, H.264 and H.265 alike, one or two
+references alike; P is the picture's 64-aligned pixels:
+
+| pool | a decoder's | 704x576 | 1920x1080 | 3840x2160 | 4000x3000 |
+|---|---|---|---|---|---|
+| `disp_dec_out` | 3 pictures of 25/16 P (4:2:0 and a sixteenth of motion information) | 3 x 633600 | 3 x 3264000 | 3 x 13056000 | 3 x 18950400 |
+| `disp_dec_out_ratio` (NA51103) | 3 reduced copies of 3/8 P | 3 x 152064 | 3 x 783360 | 3 x 3133440 | 3 x 4548096 |
+| `disp_dec_in` | a bitstream slot of 9/10 P + 0.4 MiB | 784382 | 2299494 | 7939686 | 11334860 |
+| all | | 3.0 MiB | 13.8 MiB | 53.9 MiB | 78.0 MiB |
+
+Decoders add up (four D1, a 1080p and a 4K one open together: the sum of
+each's). An NT98321's running layout has the same picture and slot sizes
+(633600 and 784382 at 704x576) and no reduced copies: 2.6 MiB at D1, 11.5
+at 1080p, 44.9 at 4K. The video plane's pool is 13 frames of 1080p 4:2:0
+(40 MiB), the UI plane's 8 MiB (32 bits a pixel), the zero channel's
+encoder's references 12.5 MiB at 720p.
+
+Three references and three pictures are refused by libhdal ("pool 0
+counts 30 too small for 3 references", start -10): a decoder now gets one
+picture more than its references where a stream has more than two.
+
+**The layouts on the NT98332**, 36 channels at 8MP (the first vigild of a
+boot each, the HDAL log's figures):
+
+| local display | decoders, planes, base | analytics (user pool) |
+|---|---|---|
+| live view | 353 MiB | 321 MiB |
+| live view at 4MP | 292 MiB | 382 MiB |
+| menus only | 70 MiB | 604 MiB |
+| none | 46 MiB | 628 MiB |
+
+The cameras showed and recorded in the live view, detection ran in all
+four; with no display there is no plane and no UI, HDAL serves the
+analytics' decoders only. A 4K and two 5MP-class cameras (2592x1944,
+2880x1620) were shown from their sub-streams at 4MP.
+
 ## Recorder detection
 
 On NA51103 (NT98331, NT98332) and NA51068 (NT98321, NT98323) the recorder
@@ -698,6 +752,32 @@ and animals at Normal, two of them for faces too):
   close-up, scored 61 and 64), and no real face came into view of the
   cameras during the test. The board has no recording disk, so no event
   images were kept there; on the generic platform they are.
+
+### Face search
+
+With `sface-112.nvtm` (OpenIPC/nvtnpu-models' SFace,
+[detection.md](../detection.md#face-search)) where vigild looks for models
+and Face on, each face the recorder keeps is given a likeness
+(`hal_det_face_embed`, `nvt_face_embed`): its five landmarks, kept from
+the look in its head crop's pixels, fitted to the 112 x 112 template
+(`face_align_fit`); every template pixel taken back through the inverse
+similarity into the 160 x 160 crop (the scaler's cut of the decoded
+picture, Cr-first 4:2:0, video range), sampled bilinearly, turned into
+R, G, B (BT.601) less 128 in the network's input; the CNN runs it, the
+128 int16 outputs times the output tensor's scale. The network is its own
+HDAL allocation (23,248,896 bytes), loaded at the first face that asks,
+only where it fits detection's room beside the channels; it is counted in
+the room from then on. `VIGIL_EMBED_PROBE=<dir>` runs every `.rgb` there
+(112 x 112 planar R, G, B, an aligned face) through it once it is loaded
+and writes `<name>.emb` (128 int16) beside each.
+
+**Measured on an NT98332** (the probe, six faces of nvtnpu-models'
+evaluation set aligned by its `sface_crops.py`): cosine 0.989 to 0.997
+against the FP32 ONNX's embeddings, mean 0.993 (the compiler's simulator
+says 0.995 on its 25 faces); 17.2 to 17.8 ms a face (the CNN run, its
+cache work and the copy in); the arena 23,245,936 bytes. Faces kept on a
+board without a recording disk are not stored, so the likeness of a
+camera's face was not run end to end there.
 
 ### Plates
 

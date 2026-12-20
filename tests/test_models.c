@@ -181,9 +181,12 @@ static void test_models_why(void)
     }
     char w[200];
     models_face_why(0, "", 1, "", w, sizeof w);
-    CHECK(strstr(w, "none published") != NULL, "models: faces, checked, none published (%s)", w);
+    CHECK(strstr(w, "not published in a release or on master") != NULL, "models: faces, checked, none published (%s)", w);
     models_face_why(0, "", 1, "v4", w, sizeof w);
-    CHECK(strstr(w, "copy " MODELS_FACE) && strstr(w, "release v4"), "models: faces, published in v4 (%s)", w);
+    CHECK(strstr(w, "download it in Plate models") && strstr(w, "release v4"), "models: faces, published in v4 (%s)", w);
+    models_face_why(0, "", 1, MODELS_MASTER, w, sizeof w);
+    CHECK(strstr(w, "download it in Plate models") && strstr(w, "from master, unreleased"),
+          "models: faces, only on master (%s)", w);
     models_face_why(0, "", 0, "", w, sizeof w);
     CHECK(strstr(w, MODELS_FACE) && !strstr(w, "published"), "models: faces, not checked (%s)", w);
     models_face_why(1, "The face model did not load (see the log)", 1, "", w, sizeof w);
@@ -229,4 +232,91 @@ static void test_models_why(void)
     free(ru);
     free(r);
     free(rel);
+}
+
+/* Master's files where no release has a model (the face networks merged
+ * before a release): the tree as a release of its own, the hashes from
+ * SHA256SUMS or the manifests, the face networks as offers marked
+ * unreleased. */
+static void test_models_master(void)
+{
+    static const char tree[] =
+        "{\"sha\": \"x\", \"truncated\": false, \"tree\": ["
+        "{\"path\": \".github/workflows/check.yml\", \"type\": \"blob\", \"size\": 1947},"
+        "{\"path\": \"FORMAT.md\", \"type\": \"blob\", \"size\": 3726},"
+        "{\"path\": \"SHA256SUMS\", \"type\": \"blob\", \"size\": 300},"
+        "{\"path\": \"manifests.json\", \"type\": \"blob\", \"size\": 4373},"
+        "{\"path\": \"nvtc/ops.json\", \"type\": \"blob\", \"size\": 10},"
+        "{\"path\": \"scripts/x.json\", \"type\": \"blob\", \"size\": 10},"
+        "{\"path\": \"out\", \"type\": \"tree\"},"
+        "{\"path\": \"out/bad name.nvtm\", \"type\": \"blob\", \"size\": 10},"
+        "{\"path\": \"out/sface-112.json\", \"type\": \"blob\", \"size\": 900},"
+        "{\"path\": \"out/sface-112.nvtm\", \"type\": \"blob\", \"size\": 21606896},"
+        "{\"path\": \"out/yunet-160x160.json\", \"type\": \"blob\", \"size\": 800},"
+        "{\"path\": \"out/yunet-160x160.nvtm\", \"type\": \"blob\", \"size\": 1300000},"
+        "{\"path\": \"out/empty.bin\", \"type\": \"blob\", \"size\": 0}]}";
+    models_release_t *m = calloc(1, sizeof *m);
+    int n = models_tree_parse(tree, sizeof tree - 1, "https://raw.example/master", m);
+    int y = models_release_asset(m, MODELS_FACE), sf = models_release_asset(m, MODELS_FACE_EMB);
+    CHECK(n == 6 && m->unreleased && !strcmp(m->tag, MODELS_MASTER) && y >= 0 && sf >= 0 &&
+              models_release_asset(m, "check.yml") < 0 && models_release_asset(m, "ops.json") < 0 &&
+              models_release_asset(m, "x.json") < 0 && models_release_asset(m, "empty.bin") < 0,
+          "models: master's tree, its models' files only (%d)", n);
+    CHECK(y >= 0 && !strcmp(m->a[y].url, "https://raw.example/master/out/yunet-160x160.nvtm") && m->a[y].size == 1300000 &&
+              !m->a[y].sha256[0],
+          "models: a file of master's at its raw URL, no sha256 yet (%s)", y >= 0 ? m->a[y].url : "");
+    CHECK(models_tree_parse("[]", 2, "x", m) < 0, "models: not a tree");
+    n = models_tree_parse(tree, sizeof tree - 1, "https://raw.example/master", m);
+    models_set_t o;
+    CHECK(models_face_offer(m, MODELS_FACE, NULL, 0, &o) < 0, "models: no sha256 anywhere: no offer");
+    /* the manifest's record of the network: offered, the manifest itself left out */
+    static const char sman[] = "{\"model\": {\"name\": \"sface-112\", \"output\": \"embedding\", \"files\": "
+                               "{\"sface-112.nvtm\": \"DC50E5A1C8A98D9C0EDF2845D5C99CAC671BF8FA86D1E449AB109C131791C852\"}}}";
+    CHECK(models_face_offer(m, MODELS_FACE_EMB, sman, sizeof sman - 1, &o) == 0 && o.n_files == 1 &&
+              o.kind == MODELS_KIND_FACE_EMB && o.unreleased && !strcmp(o.id, "master/sface-112") &&
+              !strcmp(o.file[0].sha256, "dc50e5a1c8a98d9c0edf2845d5c99cac671bf8fa86d1e449ab109c131791c852") &&
+              o.bytes == 21606896,
+          "models: sface-112 from master, its sha256 the manifest's (%d files)", o.n_files);
+    /* SHA256SUMS: sha256sum's lines, a path or binary mark, one per file */
+    static const char sums[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  out/yunet-160x160.nvtm\r\n"
+                               "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *yunet-160x160.json\n"
+                               "cccc  short.nvtm\n"
+                               "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  not-there.nvtm";
+    CHECK(models_sums_apply(m, sums, sizeof sums - 1) == 2 &&
+              !strcmp(m->a[y].sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+          "models: SHA256SUMS gives two files theirs (%s)", m->a[y].sha256);
+    CHECK(models_face_offer(m, MODELS_FACE, NULL, 0, &o) == 0 && o.n_files == 2 && o.kind == MODELS_KIND_FACE &&
+              !strcmp(o.file[1].name, "yunet-160x160.json") && !strcmp(o.name, "yunet-160x160"),
+          "models: yunet-160x160 from master with its manifest, the manifest last (%d)", o.n_files);
+    /* manifests.json: a model's files as name: sha256 give theirs; a list says nothing */
+    static const char mans[] = "{\"_\": \"what each model is\", \"yolov8n\": {\"files\": [\"yolov8n.nvtm\"]},"
+                               "\"sface-112\": {\"files\": {\"sface-112.json\": "
+                               "\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\", \"sface-112.nvtm\": \"zz\"}}}";
+    CHECK(models_manifests_apply(m, mans, sizeof mans - 1) == 1 && models_face_offer(m, MODELS_FACE_EMB, sman, sizeof sman - 1, &o) == 0 &&
+              o.n_files == 2,
+          "models: manifests.json gives sface-112.json its sha256 (%d files)", o.n_files);
+    CHECK(models_face_kind("yunet-160x160") == MODELS_KIND_FACE && models_face_kind(MODELS_FACE_EMB) == MODELS_KIND_FACE_EMB &&
+              models_face_kind("yunet-160x16") == MODELS_KIND_PLATES && models_face_kind("lpr-world-v2") == MODELS_KIND_PLATES &&
+              !strcmp(models_kind_name(MODELS_KIND_FACE_EMB), "face_embed"),
+          "models: the face networks' kinds by file and name");
+    /* a release's own digest wins over master's: the releases come first,
+     * and a face network in one is offered from it (models_face_offer of a
+     * release: not unreleased) */
+    size_t len;
+    char *rel = (char *)load("models_releases.json", &len);
+    models_release_t *r = calloc(8, sizeof *r);
+    int nr = rel && r ? models_releases_parse(rel, len, r, 8) : 0;
+    if (nr) {
+        models_release_t *v4 = &r[0];
+        models_file_t *f = &v4->a[v4->n++];
+        snprintf(f->name, sizeof f->name, "%s", MODELS_FACE);
+        snprintf(f->sha256, sizeof f->sha256, "%064d", 1);
+        f->size = 5;
+        CHECK(models_face_offer(v4, MODELS_FACE, NULL, 0, &o) == 0 && !o.unreleased && !strcmp(o.id, "v3/yunet-160x160") &&
+                  o.n_files == 1,
+              "models: a release's face network is offered as released (%s)", o.id);
+    }
+    free(rel);
+    free(r);
+    free(m);
 }

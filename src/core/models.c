@@ -569,6 +569,207 @@ int models_offer_from(const models_release_t *r, int asset, const char *json, si
     return 0;
 }
 
+/* ---- master's files and the face networks ------------------------------------------ */
+
+const char *models_kind_name(int kind)
+{
+    return kind == MODELS_KIND_FACE ? "face" : kind == MODELS_KIND_FACE_EMB ? "face_embed" : "plates";
+}
+
+int models_face_kind(const char *name)
+{
+    if (!name) return MODELS_KIND_PLATES;
+    static const struct {
+        const char *file;
+        int         kind;
+    } k[] = { { MODELS_FACE, MODELS_KIND_FACE }, { MODELS_FACE_EMB, MODELS_KIND_FACE_EMB } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        size_t stem = strlen(k[i].file) - 5;            /* less ".nvtm" */
+        if (!strcmp(name, k[i].file) || (strlen(name) == stem && !strncmp(name, k[i].file, stem))) return k[i].kind;
+    }
+    return MODELS_KIND_PLATES;
+}
+
+/* A path in the tree a release's file could be: letters, digits and
+ * ._-/ only (it goes into a URL as it is), not the compiler's, the
+ * scripts', the workflows' or the licences' directories. */
+static int tree_path_ok(const char *p)
+{
+    static const char *const skip[] = { ".", "nvtc/", "scripts/", "licenses/", "tests/" };
+    for (size_t i = 0; i < sizeof skip / sizeof skip[0]; ++i)
+        if (!strncmp(p, skip[i], strlen(skip[i]))) return 0;
+    for (const char *c = p; *c; ++c)
+        if (!isalnum((unsigned char)*c) && !strchr("._-/", *c)) return 0;
+    return !strstr(p, "..") && !strstr(p, "/.");
+}
+
+int models_tree_parse(const char *json, size_t len, const char *raw_base, models_release_t *out)
+{
+    cJSON *t = cJSON_ParseWithLength(json, len);
+    const cJSON *tree = cJSON_GetObjectItemCaseSensitive(t, "tree");
+    if (!cJSON_IsArray(tree) || !raw_base) {
+        cJSON_Delete(t);
+        return -1;
+    }
+    memset(out, 0, sizeof *out);
+    snprintf(out->tag, sizeof out->tag, MODELS_MASTER);
+    out->unreleased = 1;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, tree)
+    {
+        const char *path = jstr(e, "path"), *type = jstr(e, "type");
+        const cJSON *sz = cJSON_GetObjectItemCaseSensitive(e, "size");
+        if (out->n == MODELS_ASSETS) break;
+        if (!path || !type || strcmp(type, "blob") || !cJSON_IsNumber(sz) || sz->valuedouble <= 0 || !tree_path_ok(path))
+            continue;
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        /* the compiler's calibration notes (<model>.nvtm.scales.json) are no
+         * model's and no set's: not fetched as a candidate manifest */
+        if (!plain(base) || strlen(base) >= MODELS_FILE || ends(base, ".scales.json") ||
+            !(ends(base, ".nvtm") || ends(base, ".bin") || ends(base, ".json") || !strcmp(base, "SHA256SUMS")))
+            continue;
+        /* one of a name: the first the tree lists (it sorts by path) */
+        int dup = 0;
+        for (int i = 0; i < out->n && !dup; ++i) dup = !strcmp(out->a[i].name, base);
+        if (dup) continue;
+        models_file_t *f = &out->a[out->n];
+        memset(f, 0, sizeof *f);
+        if ((size_t)snprintf(f->url, sizeof f->url, "%s/%s", raw_base, path) >= sizeof f->url) continue;
+        snprintf(f->name, sizeof f->name, "%s", base);
+        f->size = (unsigned long long)sz->valuedouble;
+        ++out->n;
+    }
+    cJSON_Delete(t);
+    return out->n;
+}
+
+int models_sums_apply(models_release_t *r, const char *text, size_t len)
+{
+    int n = 0;
+    const char *p = text, *end = text + len;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *le = nl ? nl : end;
+        char line[MODELS_FILE + 160];
+        size_t l = (size_t)(le - p);
+        if (l < sizeof line) {
+            memcpy(line, p, l);
+            line[l] = 0;
+            if (l && line[l - 1] == '\r') line[--l] = 0;
+            char hex[65] = "", *name = line + 64;
+            int ok = l > 66 && (line[64] == ' ' || line[64] == '\t');
+            for (int i = 0; ok && i < 64; ++i) ok = isxdigit((unsigned char)line[i]) != 0;
+            if (ok) {
+                memcpy(hex, line, 64);
+                hex_lower(hex);
+                while (*name == ' ' || *name == '\t') ++name;
+                if (*name == '*') ++name;                       /* binary mode's mark */
+                const char *b = strrchr(name, '/');
+                b = b ? b + 1 : name;
+                int k = asset_of(r, b);
+                if (k >= 0 && !r->a[k].sha256[0]) {
+                    snprintf(r->a[k].sha256, sizeof r->a[k].sha256, "%s", hex);
+                    ++n;
+                }
+            }
+        }
+        p = le + 1;
+    }
+    return n;
+}
+
+int models_manifests_apply(models_release_t *r, const char *json, size_t len)
+{
+    cJSON *m = cJSON_ParseWithLength(json, len);
+    int n = 0;
+    const cJSON *model, *all = cJSON_IsObject(m) ? m : NULL;
+    cJSON_ArrayForEach(model, all)
+    {
+        const cJSON *files = cJSON_GetObjectItemCaseSensitive(model, "files"), *f;
+        if (!cJSON_IsObject(files)) continue;           /* a list of names says nothing of them */
+        cJSON_ArrayForEach(f, files)
+        {
+            int k = f->string ? asset_of(r, f->string) : -1;
+            if (k < 0 || r->a[k].sha256[0] || !cJSON_IsString(f) || strlen(f->valuestring) != 64) continue;
+            int hex = 1;
+            for (int i = 0; hex && i < 64; ++i) hex = isxdigit((unsigned char)f->valuestring[i]) != 0;
+            if (!hex) continue;
+            snprintf(r->a[k].sha256, sizeof r->a[k].sha256, "%s", f->valuestring);
+            hex_lower(r->a[k].sha256);
+            ++n;
+        }
+    }
+    cJSON_Delete(m);
+    return n;
+}
+
+int models_face_offer(const models_release_t *r, const char *file, const char *manifest, size_t len, models_set_t *o)
+{
+    int kind = models_face_kind(file), k = r && file ? asset_of(r, file) : -1;
+    if (k < 0 || kind == MODELS_KIND_PLATES || !ends(file, ".nvtm")) return -1;
+    memset(o, 0, sizeof *o);
+    snprintf(o->name, sizeof o->name, "%.*s", (int)(strlen(file) - 5), file);
+    o->kind = kind;
+    o->file[0] = r->a[k];
+    cJSON *m = manifest ? cJSON_ParseWithLength(manifest, len) : NULL;
+    if (!o->file[0].sha256[0] && manifest_sha(m, file)) {
+        snprintf(o->file[0].sha256, sizeof o->file[0].sha256, "%s", manifest_sha(m, file));
+        hex_lower(o->file[0].sha256);
+    }
+    cJSON_Delete(m);
+    /* the network the engine loads: nothing to check it against, no offer */
+    if (!o->file[0].sha256[0]) return -1;
+    o->n_files = 1;
+    char j[MODELS_FILE + 8];
+    snprintf(j, sizeof j, "%s.json", o->name);
+    int jk = asset_of(r, j);
+    if (jk >= 0 && r->a[jk].sha256[0]) o->file[o->n_files++] = r->a[jk];
+    for (int i = 0; i < o->n_files; ++i) o->bytes += o->file[i].size;
+    snprintf(o->tag, sizeof o->tag, "%s", r->tag);
+    snprintf(o->published, sizeof o->published, "%s", r->published);
+    snprintf(o->id, sizeof o->id, "%s/%s", r->tag, o->name);
+    o->unreleased = r->unreleased;
+    return 0;
+}
+
+int models_faces_all(models_set_t *out, int max)
+{
+    static const char *const files[] = { MODELS_FACE, MODELS_FACE_EMB };
+    int n = 0;
+    for (size_t i = 0; i < sizeof files / sizeof files[0] && n < max; ++i) {
+        char p[MODELS_PATH + MODELS_FILE + 2];
+        struct stat st;
+        if (models_path(files[i], p, sizeof p) < 0 || stat(p, &st) < 0 || !S_ISREG(st.st_mode)) continue;
+        models_set_t *s = &out[n++];
+        memset(s, 0, sizeof *s);
+        s->kind = models_face_kind(files[i]);
+        snprintf(s->name, sizeof s->name, "%.*s", (int)(strlen(files[i]) - 5), files[i]);
+        char *slash = strrchr(p, '/');
+        snprintf(s->dir, sizeof s->dir, "%.*s", slash ? (int)(slash - p) : 0, p);
+        models_file_t *f = &s->file[s->n_files++];
+        snprintf(f->name, sizeof f->name, "%s", files[i]);
+        f->size = (unsigned long long)st.st_size;
+        unsigned long long isz = 0;
+        char tag[32] = "";
+        int known = models_index_get(s->dir, f->name, &isz, f->sha256, tag, sizeof tag) == 0;
+        s->complete = !known || isz == f->size;
+        if (!s->complete) snprintf(s->missing, sizeof s->missing, "%s", f->name);
+        snprintf(s->tag, sizeof s->tag, "%s", known ? tag : "");
+        /* its manifest beside it, where there is one (downloaded with it) */
+        char j[MODELS_PATH + MODELS_FILE + 8];
+        snprintf(j, sizeof j, "%s/%s.json", s->dir, s->name);
+        if (stat(j, &st) == 0 && S_ISREG(st.st_mode)) {
+            models_file_t *m = &s->file[s->n_files++];
+            snprintf(m->name, sizeof m->name, "%s.json", s->name);
+            m->size = (unsigned long long)st.st_size;
+            models_index_get(s->dir, m->name, &isz, m->sha256, NULL, 0);
+        }
+        for (int k = 0; k < s->n_files; ++k) s->bytes += s->file[k].size;
+    }
+    return n;
+}
+
 /* ---- the index ---------------------------------------------------------------------- */
 
 static cJSON *index_load(const char *dir)
@@ -669,10 +870,12 @@ void models_face_why(int installed, const char *hal_why, int checked, const char
     if (!cap) return;
     if (installed)
         snprintf(out, cap, "%s", hal_why && *hal_why ? hal_why : "The face model is not in use");
+    else if (tag && !strcmp(tag, MODELS_MASTER))
+        snprintf(out, cap, "No face model: download it in Plate models (from master, unreleased)");
     else if (tag && *tag)
-        snprintf(out, cap, "No face model: copy " MODELS_FACE " from release %.20s", tag);
+        snprintf(out, cap, "No face model: download it in Plate models (release %.20s)", tag);
     else if (checked)
-        snprintf(out, cap, "No face model: none published in nvtnpu-models yet");
+        snprintf(out, cap, "No face model: not published in a release or on master yet");
     else
         snprintf(out, cap, "No face model (" MODELS_FACE ")");
 }

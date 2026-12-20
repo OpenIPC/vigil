@@ -71,6 +71,9 @@ typedef struct {
     char     state[48];         /* not live: "CONNECTING" or the last error */
     char     codec[8];          /* "H.264", "H.265", "" */
     int      no_decoder;        /* live, but the platform has no decoder for it now */
+    /* its main stream is over the Mode's largest picture (an NVR's,
+     * ui_model_t.max_res): full screen and playback show the sub-stream */
+    int      main_capped;
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
@@ -233,6 +236,13 @@ typedef struct {
     int      room_normal;           /* more cameras at Normal that fit what is left */
     char     why_face[96];          /* faces, plates not in kinds: why ("" they are) */
     char     why_plate[160];
+    /* The video memory set aside for the analytics (an NVR's Mode) and
+     * what detection, plates, faces and face search hold of it, MB; mem_mb
+     * 0: not counted. Kinds the Mode in force has no room for: why_mode
+     * (per UI_NVR_KINDS: "needs mode 16 channels at 4MP (Operation >
+     * Mode)"), "" otherwise. */
+    unsigned mem_mb, mem_used_mb[4];
+    char     why_mode[5][96];
     struct {
         int   looking;              /* its stream is being decoded for detection */
         float want_ps, got_ps;      /* looks a second asked for now and had */
@@ -266,9 +276,10 @@ typedef struct {
 } ui_alarms_t;
 
 /* The models (Events > Recorder events, Plate models; models.h,
- * mgmt_models.h): where they are, the licence-plate sets installed and in
- * the GitHub catalogue, a download. */
-#define UI_MODEL_SETS 8
+ * mgmt_models.h): where they are, the licence-plate sets and the face
+ * networks installed and in the GitHub catalogue, a download. */
+#define UI_MODEL_SETS  12
+#define UI_MODEL_FACES 2                    /* the face detector, the face recognizer */
 typedef struct {
     char               name[48];
     char               countries[64];       /* "ru,cn,nl"; "" */
@@ -279,6 +290,8 @@ typedef struct {
     char               state[12];           /* offered: "no", "same", "differs", "partial", "installed" */
     unsigned long long bytes;
     int                fixed, complete, selected, removable;
+    char               kind[12];            /* "plates", "face", "face_embed" (models_kind_name) */
+    int                unreleased;          /* offered from master's files, in no release yet */
 } ui_model_set_t;
 
 typedef struct {
@@ -292,12 +305,14 @@ typedef struct {
     int                engine_plates;       /* the engine reads plates now */
     char               plates_why[160];     /* an engine that does not: why ("" it does, or no engine) */
     int                n_installed;
-    ui_model_set_t     installed[UI_MODEL_SETS];
+    ui_model_set_t     installed[UI_MODEL_SETS];    /* the plate sets */
+    int                n_faces;
+    ui_model_set_t     faces[UI_MODEL_FACES];       /* the face networks there */
     int                checking;
     long long          checked;             /* 0: never */
     char               check_error[200];
     int                n_offers;
-    ui_model_set_t     offers[UI_MODEL_SETS];
+    ui_model_set_t     offers[UI_MODEL_SETS];       /* plate sets and face networks (kind) */
     char               dl_state[12];        /* "idle", "downloading", "done", "failed", "cancelled" */
     char               dl_id[80], dl_file[64], dl_msg[240];
     int                dl_file_no, dl_files, dl_percent;
@@ -1604,6 +1619,8 @@ enum {
 
 #define UI_MODE_ROWS 96
 #define UI_MODE_COLS 16
+#define UI_NVR_KINDS 5                  /* detection, plates, face detection, loitering, face search */
+#define UI_NVR_RES   4
 
 typedef struct {
     char id[40];                        /* "4x720p+2xip1080p" */
@@ -1613,6 +1630,16 @@ typedef struct {
     int  current;                       /* the mode in force */
     int  no_zero;                       /* the zero channel's stream (on) does not fit beside it */
     int  fps;                           /* the analog inputs' rate, capped below 25 past the encoder; 0: none */
+    /* An NVR's trade (ui_mode_cat_t.nvr): the row at the picture size and
+     * local display chosen above the table. */
+    int      nvr_fits;                  /* its decoders fit the video memory */
+    char     nvr_why[120];              /* ... else why not */
+    int      kind_fits[UI_NVR_KINDS];   /* each kind of analytics (ui_mode_cat_t.kinds) */
+    char     kind_why[UI_NVR_KINDS][96];
+    int      analysed;                  /* channels analysed, every kind that fits counted */
+    unsigned look_ms;                   /* each looked at every so many ms */
+    unsigned left_mb, dec_mb;           /* video memory: the analytics', the decoders' */
+    int      in_force_count;            /* the mode in force's channels (at another size or display) */
 } ui_mode_row_t;
 
 typedef struct {
@@ -1629,6 +1656,16 @@ typedef struct {
      * split (zero_note says to what); "" otherwise. */
     int  resplit;
     char zero_note[240];
+    /* An NVR's trade (nvr_budget.h): the picture sizes the decoder takes
+     * and the displays, above the table; the rows at those chosen. */
+    int  nvr;
+    int  n_res;
+    char res[UI_NVR_RES][8];            /* keys: "2mp", ... */
+    char res_name[UI_NVR_RES][8];       /* "2MP", ... */
+    char res_now[8], disp_now[8];       /* in force ("" none chosen; "live", "menus", "none") */
+    char res_sel[8], disp_sel[8];       /* the rows' */
+    char kinds[UI_NVR_KINDS][20];       /* "Detection", "Plates", ... */
+    unsigned video_mb;
 } ui_mode_cat_t;
 
 #define UI_MODE_DROPPED 16
@@ -1642,6 +1679,11 @@ typedef struct {
 
 typedef struct {
     int (*catalogue)(ui_mode_cat_t *out);
+    /* An NVR's table at picture size `res` and local display `disp`
+     * (keys; NULL: those in force), as catalogue fills it. May be NULL. */
+    int (*catalogue_nvr)(const char *res, const char *disp, ui_mode_cat_t *out);
+    /* Apply `id` with picture size `res` and display `disp` (as apply). */
+    int (*apply_nvr)(const char *id, const char *res, const char *disp, char *msg, size_t cap);
     /* What applying `id` would do: 0, or -1 with `err`. */
     int (*plan)(const char *id, ui_mode_plan_t *out, char *err, size_t cap);
     /* Start applying it, away from the UI thread (it writes the U-Boot
@@ -1660,6 +1702,9 @@ typedef struct {
 typedef struct ui_model {
     /* platform */
     const char *role;           /* "NVR" / "DVR" */
+    char        max_res[8];     /* the Mode's largest picture decoded, "8MP" ("" none chosen) */
+    unsigned    max_res_w, max_res_h;   /* ... its size (a main stream of more pixels: over it) */
+    int         menus_only;     /* the Mode's local display: the menus only, no camera decoded here */
     int         channels;       /* tiles the platform can show */
     int         fixed_tiles;    /* no layouts, no full screen */
     unsigned    max_in_kbps;    /* the chip's rated incoming bandwidth, kbit/s; 0: not known */
