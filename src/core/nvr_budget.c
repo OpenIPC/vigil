@@ -285,7 +285,9 @@ void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
     for (int k = 0; k < n; ++k) why[k][0] = 0;
     int d, ch;
     nvr_res_t r = nvr_boot_res(&d, &ch);
-    if (!b || r == NVR_RES_NONE || ch <= 0) return;
+    /* no analytics in the trade (a board without an engine): no kind fits
+     * any mode, and the platform's own reasons stand */
+    if (!b || !b->analytics || r == NVR_RES_NONE || ch <= 0) return;
     for (int k = 0; k < n && k < NVR_KINDS; ++k) nvr_mode_need(b, NULL, ch, r, d, k, why[k], sizeof why[k]);
 }
 

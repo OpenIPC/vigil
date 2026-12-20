@@ -1837,12 +1837,14 @@ static int mode_put(struct mg_connection *conn)
         vigil_config_t *cc = malloc(sizeof *cc);
         char nerr[160] = "";
         int bad_nvr = 0;
-        if (cc) {
-            config_get(cc);
-            bad_nvr = mgmt_mode_check_nvr(mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, cc->mode.max_res,
-                                          cc->mode.display, nerr, sizeof nerr) < 0;
-            free(cc);
+        if (!cc) {
+            cJSON_Delete(d);
+            return answer(conn, MGMT_EFAIL, "id", "out of memory");
         }
+        config_get(cc);
+        bad_nvr = mgmt_mode_check_nvr(mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, cc->mode.max_res,
+                                      cc->mode.display, nerr, sizeof nerr) < 0;
+        free(cc);
         if (bad_nvr) {
             cJSON_Delete(d);
             return answer(conn, MGMT_EINVAL, "id", nerr);

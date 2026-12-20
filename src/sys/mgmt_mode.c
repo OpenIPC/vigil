@@ -201,8 +201,9 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
 int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
                         const char *cur_res, const char *cur_disp, char *err, size_t cap)
 {
-    /* a DVR row keeps no trade: one saved before is dropped, not kept */
-    if (row->analog) {
+    /* a DVR row, or a board with nothing to trade, keeps no trade: one
+     * saved before is dropped, not kept, and refuses none asked for here */
+    if (row->analog || !mb) {
         if (!max_res) cur_res = "";
         if (!display) cur_disp = "live";
     }
@@ -284,7 +285,7 @@ int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, 
                  (display && strcmp(display, c->mode.display[0] ? c->mode.display : "live"));
     if (max_res) snprintf(c->mode.max_res, sizeof c->mode.max_res, "%s", max_res);
     if (display) snprintf(c->mode.display, sizeof c->mode.display, "%s", display);
-    if (row->analog) {
+    if (row->analog || !mb) {
         c->mode.max_res[0] = 0;
         snprintf(c->mode.display, sizeof c->mode.display, "live");
     }

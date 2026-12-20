@@ -1018,6 +1018,18 @@ static void test_nvr_budget(const char *dir)
     tiny.video_kb = 60 * 1024;
     CHECK(nvr_mode_need(&tiny, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, NVR_K_EMBED, need, sizeof need) == -1 &&
               strstr(need, "any mode"), "no mode at all: said (%s)", need);
+    /* a board with no analytics in its trade: nothing said, the platform's own reasons stand */
+    {
+        hal_mem_budget_t none = k_nt;
+        none.analytics = 0;
+        char why[NVR_KINDS][96];
+        nvr_boot_set(NVR_RES_8MP, HAL_DISP_LIVE, 16);
+        nvr_boot_whys(&none, why, NVR_KINDS);
+        int empty = 1;
+        for (int k = 0; k < NVR_KINDS; ++k) empty &= !why[k][0];
+        CHECK(empty, "no analytics engine: no mode's reason in place of the platform's (%s)", why[0]);
+        nvr_boot_set(NVR_RES_NONE, HAL_DISP_LIVE, 0);
+    }
 
     /* the trade's settings survive a new row */
     config_mode_t cm;

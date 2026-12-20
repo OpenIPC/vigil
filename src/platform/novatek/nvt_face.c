@@ -132,8 +132,16 @@ static int embed_load(void)
     char path[MODELS_PATH + MODELS_FILE];
     if (models_path(MODELS_FACE_EMB, path, sizeof path) < 0) return -1;
     /* not marked failed: the HDAL memory may only be short now; a file
-     * that is no network is (below) */
-    if (nvt_net_load(path, 64, "vigil-sface", &g_e.net) < 0) return -1;
+     * that is no network is (below). Tried again a minute later at the
+     * soonest, not for every face (a file that cannot be read is read,
+     * and logged, once a minute). */
+    static time_t retry_at;
+    time_t now = time(NULL);
+    if (now < retry_at) return -1;
+    if (nvt_net_load(path, 64, "vigil-sface", &g_e.net) < 0) {
+        retry_at = now + 60;
+        return -1;
+    }
     const nvt_net_t *n = &g_e.net;
     g_e.in = g_e.out = -1;
     for (int i = 0; i < n->nt; ++i) {

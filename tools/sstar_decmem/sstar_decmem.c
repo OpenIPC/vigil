@@ -6,6 +6,11 @@
  *
  *   sstar_decmem h265:main.es:3840x2160:1920x1080:1 [h264:sub.es:800x448:416x240:1 ...]
  *
+ * Built with the SigmaStar toolchain against the headers and libraries a
+ * sigmastar build of vigild takes (SIGMASTAR_INCLUDE_DIR, SIGMASTAR_LIB_DIR):
+ *   arm-...-gcc -O2 -I$SIGMASTAR_INCLUDE_DIR sstar_decmem.c \
+ *       -L$SIGMASTAR_LIB_DIR -lmi_vdec -lmi_sys -lmi_common -ldl -lpthread -o sstar_decmem
+ *
  * Each argument is one decoder: its codec, an Annex B file that starts
  * with a keyframe, the picture's size, the size it outputs (what vigild
  * asks for a tile: the tile's, about; 0x0 the picture's) and its
