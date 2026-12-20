@@ -64,7 +64,7 @@ graphics; plain Linux / cloud hosts are part of the design.
 | [`intel`](docs/platforms/intel.md) | x86 boxes with Intel graphics (Celeron J6412, …) | decode (GPU) + HDMI + record | verified on hardware (J6412 and i3-N300: four cameras decoded on the GPU, composed, recorded, shown on the monitor with the UI and the mouse pointer); up to 36 cameras run only on an earlier revision ([intel.md](docs/platforms/intel.md)) |
 | [`sigmastar`](docs/platforms/sigmastar.md) | SigmaStar SSR621Q NVRs (infinity2m) | decode + HDMI/VGA + record | experimental, qemu only |
 | [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + record; NA51068 DVRs' analog inputs live | experimental, qemu only (NA51103, NA51068) |
-| [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D and XM8536E NVRs | HDMI/VGA menus + sound + record; H.265 cameras live in the tiles (seen on an XM8536E; the XM8536D's decoder has known faults, #100) | experimental |
+| [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D and XM8536E NVRs | HDMI/VGA menus + sound + record; H.265 and H.264 cameras live in the tiles, B pictures included, NVR snapshots at full size (seen on an XM8536E; the XM8536D's decoder has known faults, #100) | experimental |
 | [`generic`](docs/platforms/generic.md) | any Linux host | record only | CI-tested |
 
 ## Quick start (any Linux host)
