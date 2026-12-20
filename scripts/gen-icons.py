@@ -121,6 +121,7 @@ ICONS = [
     ("nav_webhook", "webhook.svg", 22, 2),
     ("nav_alarm", "bell-ringing.svg", 22, 2),
     ("nav_p2p", "cloud-network.svg", 22, 2),
+    ("nav_rtmp", "broadcast.svg", 22, 2),
     ("nav_qos", "traffic-lights.svg", 22, 2),
     ("nav_lldp", "sitemap.svg", 22, 2),
     ("nav_ports", "plug-connected.svg", 22, 2),

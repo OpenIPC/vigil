@@ -633,6 +633,29 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { window.confirm = () => true;"
              " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
         check(wait_for(lambda: file_config().get("p2p") == [], 8), "browser: P2P network removed")
+        # RTMP: a push added through its form (every channel in its list),
+        # listed with its state; its key sealed; removed after the question
+        c.js("location.hash = '#/settings/network/rtmp'")
+        check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No pushes yet.')", 10),
+              "browser: RTMP, no pushes yet")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add').click()")
+        c.wait("!!document.querySelector('.row[data-path=\"rtmp_push.url\"] input')")
+        n_opts = c.js("document.querySelector('.row[data-path=\"rtmp_push.channel\"] select').options.length")
+        c.js("(() => { const set = (k, v) => { document.querySelector('.row[data-path=\"rtmp_push.' + k + '\"] input').value = v; };"
+             " set('name', 'youtube'); set('url', 'rtmp://a.rtmp.youtube.com/live2'); set('key', 'abcd-efgh-ijkl');"
+             " document.querySelector('.row[data-path=\"rtmp_push.channel\"] select').value = '2';"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        listed = c.wait("[...document.querySelectorAll('.pane td')].some(t => t.textContent === 'youtube')", 10)
+        fc = file_config() if listed else {}
+        pushes = fc.get("rtmp_push", [])
+        check(listed and [x.get("name") for x in pushes] == ["youtube"] and pushes[0].get("channel") == 2 and
+              int(n_opts or 0) >= 2 and "abcd-efgh" not in open(cfg_path).read(),
+              "browser: RTMP push added (channel 2 of %s), listed, its key sealed" % n_opts)
+        if shots:
+            c.shot(os.path.join(shots, "webui-rtmp-1280x800.png"))
+        c.js("(() => { window.confirm = () => true;"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
+        check(wait_for(lambda: file_config().get("rtmp_push") == [], 8), "browser: RTMP push removed")
         # Webhooks: one added through its form, listed; its token sealed; removed after the question
         c.js("location.hash = '#/settings/network/hooks'")
         check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No webhook yet/.test(p.textContent))", 10),
@@ -1528,7 +1551,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "camera": [("channels", "Channels")],
             "network": [("ethernet", "Ethernet"), ("wifi", "Wi-Fi"), ("lte", "LTE"), ("ports", "Ports"), ("ddns", "DDNS"), ("upnp", "UPnP"),
                         ("smtp", "SMTP"), ("telegram", "Telegram"), ("hooks", "Webhooks"), ("alarm", "Alarm center"), ("qos", "QoS"),
-                        ("lldp", "LLDP"), ("p2p", "P2P")],
+                        ("lldp", "LLDP"), ("p2p", "P2P"), ("rtmp", "RTMP")],
             "storage": [("basic", "Basic"), ("schedule", "Schedule"), ("recmode", "Record Mode"), ("disks", "Disk Manager"), ("raid", "RAID"),
                         ("groups", "Disk Groups"), ("quota", "Disk Quota"), ("maintenance", "Disk Maintenance"), ("nas", "Network Storage")],
             "system": [("general", "General"), ("api", "HTTP API"), ("zero", "Zero channel")],
@@ -1551,7 +1574,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 50 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 51 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()

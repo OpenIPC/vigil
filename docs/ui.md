@@ -73,7 +73,8 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
-      |                    UPnP, SMTP, Telegram, Webhooks, Alarm center, QoS, LLDP, P2P
+      |                    UPnP, SMTP, Telegram, Webhooks, Alarm center, QoS, LLDP, P2P,
+      |                    RTMP
       +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
       |                    Disk Manager, RAID, Disk Groups, Disk Quota,
       |                    Disk Maintenance, Network Storage
@@ -691,7 +692,20 @@ ID, mesh peers (direct or via the server) and restarts; Add, Edit and
 Remove, Remove asked first. Add and Edit open a window: Name, Server,
 Port, Network name (dots; left as it is, the stored one is kept), Server
 key, Client ID (both optional), Enabled. Without camex on the image the
-page says P2P is not available.
+page says P2P is not available. *RTMP*: the cameras' streams pushed to RTMP
+servers (`rtmp_push`, [rtmp.md](rtmp.md)): a table of name, channel (with
+its name, "sub" for a sub-stream) and state (live with its rate, the
+server's own words for an error and the seconds to the next try, waiting
+for the camera, off), refreshed every second; under it the selected one's
+server, what it sends (the video, the sound), how much in how long, the
+frames dropped for a slow network and the connections made again; Add,
+Edit and Remove, Remove asked first. Add and Edit open a window: Name,
+Channel (every channel), Stream (Main, Sub), Server, Stream key (dots;
+left as it is, the stored one is kept), Sound (the camera's, silence,
+none), Enabled. A build without rtmps:// or without the AAC encoder says
+so above the table.
+
+![Network, RTMP: a push live, one refused by its server, one off](../tests/ui/network_rtmp.png)
 
 ![Network, Webhooks: three hooks, their last requests, one off](../tests/ui/network_webhooks.png)
 

@@ -2160,6 +2160,44 @@ static int fm_p2p_states(ui_p2p_state_t *o, int max)
     }
     return n;
 }
+/* RTMP: "youtube..." live, "lab" refused by its server, the others
+ * connecting; this build has rtmps:// and the AAC encoder. */
+static int fm_rtmp_states(ui_rtmp_state_t *o, int max)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    int n = 0;
+    for (int i = 0; i < c.n_rtmp_push && n < max; ++i, ++n) {
+        ui_rtmp_state_t *x = &o[n];
+        memset(x, 0, sizeof *x);
+        snprintf(x->name, sizeof x->name, "%s", c.rtmp_push[i].name);
+        snprintf(x->server, sizeof x->server, "%s", c.rtmp_push[i].url);
+        if (!c.rtmp_push[i].enabled) {
+            x->state = UI_RTMP_OFF;
+        } else if (strstr(c.rtmp_push[i].name, "youtube")) {
+            x->state = UI_RTMP_LIVE;
+            x->kbps = 4520;
+            x->bytes = 1250000000LL;
+            x->live_s = 37 * 60;
+            x->dropped = 12;
+            snprintf(x->video, sizeof x->video, "H.265 2560x1440");
+            snprintf(x->audio, sizeof x->audio, "AAC 48 kHz from G.711A 8000 Hz mono");
+        } else if (!strcmp(c.rtmp_push[i].name, "lab")) {
+            x->state = UI_RTMP_ERROR;
+            x->retry_in = 20;
+            x->reconnects = 3;
+            snprintf(x->message, sizeof x->message, "publish: NetStream.Publish.BadName: Stream key is in use");
+        } else {
+            x->state = UI_RTMP_CONNECTING;
+        }
+    }
+    return n;
+}
+static void fm_rtmp_caps(int *tls, int *aac)
+{
+    *tls = 1;
+    *aac = 1;
+}
 /* The office shares mounted; an NFS one's server does not answer; the
  * others not tried yet. */
 static int  fm_nas_states(ui_nas_state_t *o, int max)
@@ -3280,6 +3318,8 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.nas_states = fm_nas_states;
     g_mg.p2p_available = fm_p2p_available;
     g_mg.p2p_states = fm_p2p_states;
+    g_mg.rtmp_states = fm_rtmp_states;
+    g_mg.rtmp_caps = fm_rtmp_caps;
     g_mg.lldp = fm_lldp;
     g_mg.telegram_state = fm_tg_state;
     g_mg.telegram_test = fm_job_start;
@@ -5895,6 +5935,7 @@ static void nav_to(const char *label)
 }
 
 static void test_p2p_page(void);
+static void test_rtmp_page(void);
 static void test_webhooks_page(void);
 
 /* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
@@ -6153,6 +6194,7 @@ static void test_network_pages(void)
     CHECK(!strcmp(c.qos.type, "custom") && c.qos.video == 46 && c.qos.management == 16,
           "QoS saved through the store: %s %d %d", c.qos.type, c.qos.video, c.qos.management);
     test_p2p_page();
+    test_rtmp_page();
     test_webhooks_page();
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
@@ -7039,6 +7081,112 @@ static void test_p2p_page(void)
     g_mg_p2p_none = 0;
     schema_errors_t e = { 0 };
     config_put_json("p2p", "[]", 2, &e);
+    run(1200);
+}
+
+/* Network > RTMP: none yet; a push added in the window (a channel of the
+ * list, the key in dots), an address the store refuses said in the
+ * window, the list with each push's state and the selected one's
+ * details, Edit keeping the key, Remove asked first. */
+static lv_obj_t *win_dd(int nth)
+{
+    int seen = 0;
+    return nth_of_in(lv_layer_top(), &lv_dropdown_class, nth, &seen);
+}
+
+static void test_rtmp_page(void)
+{
+    vigil_config_t c;
+    nav_to("RTMP");
+    CHECK(find("No pushes yet", 1) && off(btn(TR(S_EDIT))) && off(btn(TR(S_REMOVE))) &&
+              !find("This build has no", 1), "none yet; Edit and Remove need a row");
+    nas_shot("network_rtmp_empty");
+
+    click_btn(TR(S_ADD));
+    CHECK(find("Add push", 0) && win_ta(2) && lv_textarea_get_password_mode(win_ta(2)) && win_cb(0) &&
+              lv_obj_has_state(win_cb(0), LV_STATE_CHECKED) && win_dd(0) && win_dd(2) &&
+              lv_dropdown_get_option_count(win_dd(0)) == (uint32_t)ui_model()->channels &&
+              lv_dropdown_get_selected(win_dd(2)) == 0, "the window: every channel, the key in dots, the camera's "
+          "sound, enabled");
+    win_fill(0, "youtube");
+    lv_dropdown_set_selected(win_dd(0), 1);
+    win_fill(1, "rtmp://a.rtmp.youtube.com/live2");
+    win_fill(2, "abcd-efgh-ijkl-mnop");
+    nas_shot("network_rtmp_add");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!find("Add push", 0) && c.n_rtmp_push == 1 && !strcmp(c.rtmp_push[0].name, "youtube") &&
+              c.rtmp_push[0].channel == 2 && !strcmp(c.rtmp_push[0].key, "abcd-efgh-ijkl-mnop") &&
+              !strcmp(c.rtmp_push[0].audio, "camera") && !strcmp(c.rtmp_push[0].stream, "main"),
+          "saved: youtube, channel 2 (%d)", c.n_rtmp_push);
+
+    /* An address the store refuses: said in the window, which stays. */
+    click_btn(TR(S_ADD));
+    win_fill(0, "lab");
+    win_fill(1, "http://lab.example.org/live");
+    win_fill(2, "cam1");
+    lv_dropdown_set_selected(win_dd(1), 1);
+    lv_dropdown_set_selected(win_dd(2), 1);
+    click_btn("OK");
+    run(100);
+    CHECK(find("Add push", 0) && find("Server:", 1), "a server that is no rtmp://: said, the window stays");
+    win_fill(1, "rtmps://lab.example.org:8443/live");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_rtmp_push == 2 && !strcmp(c.rtmp_push[1].stream, "sub") && !strcmp(c.rtmp_push[1].audio, "silent"),
+          "saved: lab, the sub-stream with silence");
+    click_btn(TR(S_ADD));
+    win_fill(0, "twitch");
+    win_fill(1, "rtmp://live.twitch.tv/app");
+    win_fill(2, "live_123");
+    lv_dropdown_set_selected(win_dd(2), 2);
+    click_obj(win_cb(0));
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(c.n_rtmp_push == 3 && !c.rtmp_push[2].enabled && !strcmp(c.rtmp_push[2].audio, "off"),
+          "saved: twitch, off, no sound");
+
+    run(2200);
+    click_text("youtube");
+    run(100);
+    CHECK(find("live, 4520 kbit/s", 0) && find("again in 20 s: publish: NetStream.Publish.BadName", 1) &&
+              find("off", 0), "the list: each push's state");
+    CHECK(find("H.265 2560x1440, sound: AAC 48 kHz from G.711A", 1) && find("Sent 1.2 GB in 37 min", 1) &&
+              find("12 frames dropped", 1), "the selected one: what it sends, how much, the drops");
+    nas_shot("network_rtmp");
+    click_text("lab");
+    run(100);
+    CHECK(find("Connected again: 3", 1) && find("rtmps://lab.example.org:8443/live", 1), "lab's details");
+
+    /* Edit youtube: renamed, the key left as it is. */
+    click_text("youtube");
+    click_btn(TR(S_EDIT));
+    CHECK(find("Edit push", 0) && win_ta(0) && !strcmp(lv_textarea_get_text(win_ta(0)), "youtube") &&
+              !strcmp(lv_textarea_get_text(win_ta(2)), "***") && lv_dropdown_get_selected(win_dd(0)) == 1,
+          "Edit: youtube's settings, the key as set");
+    win_fill(0, "youtube main");
+    nas_shot("network_rtmp_edit");
+    click_btn("OK");
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.rtmp_push[0].name, "youtube main") && !strcmp(c.rtmp_push[0].key, "abcd-efgh-ijkl-mnop"),
+          "renamed, the key kept: %s", c.rtmp_push[0].name);
+
+    /* Remove it, asked first: lab moves up, its own key with it. */
+    click_text("youtube main");
+    click_btn(TR(S_REMOVE));
+    CHECK(find("Remove youtube main?", 1), "Remove asks first");
+    nas_shot("network_rtmp_remove");
+    click_btn(TR(S_REMOVE));
+    run(100);
+    config_get(&c);
+    CHECK(c.n_rtmp_push == 2 && !strcmp(c.rtmp_push[0].name, "lab") && !strcmp(c.rtmp_push[0].key, "cam1"),
+          "removed; lab's key its own (%d)", c.n_rtmp_push);
+    schema_errors_t e = { 0 };
+    config_put_json("rtmp_push", "[]", 2, &e);
     run(1200);
 }
 

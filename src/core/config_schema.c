@@ -17,6 +17,7 @@
 #include "picture.h"
 #include "plate.h"
 #include "recdet.h"
+#include "rtmp_proto.h"
 #include "loiter.h"
 #include "seg_writer.h"
 #include "source.h"
@@ -503,7 +504,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const analog_signals[] = { "auto", "ahd", "cvi", "tvi", "cvbs", NULL };
-static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "capture", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
@@ -579,13 +580,14 @@ static const schema_field_t camera_fields[] = {
     { .key = "protocol", ENUM(config_camera_t, addr.protocol, cam_protocols), .def_str = "", .live = 1,
       .label = "Protocol",
       .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), hikvision "
-              "(its RTSP streams by channel, ISAPI for the rest), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+              "(its RTSP streams by channel, ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP server: "
+              "a camera that pushes to one, a media server's), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
               "order)." },
     { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
       .label = "Host", .help = "The camera's address or host name (not for capture)." },
     { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
       .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP "
-                               "554; its HTTP port for ISAPI is snapshot_port)." },
+                               "554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443)." },
     { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
       .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
               "settings, ONVIF. Empty: admin for NETIP, Dahua and Hikvision, none for RTSP. Any characters." },
@@ -610,10 +612,11 @@ static const schema_field_t camera_fields[] = {
     { .key = "path", STR(config_camera_t, addr.path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP path",
       .help = "RTSP: the main stream's path and query on the camera, /stream1, "
-              "/cam/realmonitor?channel=1&subtype=0; empty: /." },
+              "/cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the application and the stream on the "
+              "server, /live/cam1 (a query after it, ?token=..., goes with the stream)." },
     { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP sub-stream path",
-      .help = "RTSP: the sub-stream's path and query, used in multi-window views (the main stream full "
+      .help = "RTSP and RTMP: the sub-stream's path and query, used in multi-window views (the main stream full "
               "screen and for recording). Empty: none, the main stream everywhere. NETIP, Dahua and "
               "Hikvision take their channel's sub-stream themselves." },
     { .key = "name", STR(config_camera_t, name), .def_str = "", .live = 1,
@@ -1881,6 +1884,60 @@ static const schema_field_t p2p_fields[] = {
               "--network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose." },
 };
 
+/* ---- RTMP push (docs/rtmp.md) ------------------------------------------------------- */
+
+static const char *const rtmp_audio_values[] = { "camera", "silent", "off", NULL };
+
+static int check_rtmp_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-");
+    if (v[n] || !n || n > CONFIG_RTMP_NAME_MAX || v[0] == ' ' || v[n - 1] == ' ') {
+        snprintf(msg, cap, "letters, digits, space, '.', '_' and '-', 1 to %d", CONFIG_RTMP_NAME_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+static int check_rtmp_url(const char *v, char *msg, size_t cap)
+{
+    rtmp_url_t u;
+    /* With a key: the whole path is the application (the key the stream). */
+    if (rtmp_url_parse(v, "k", &u, msg, cap) < 0) return -1;
+    for (const unsigned char *p = (const unsigned char *)v; *p; ++p)
+        if (*p <= 0x20 || *p == 0x7f) {
+            snprintf(msg, cap, "no spaces or control characters");
+            return -1;
+        }
+    return 0;
+}
+
+static const schema_field_t rtmp_push_fields[] = {
+    { .key = "name", STR(config_rtmp_push_t, name), .required = 1, .live = 1, .check = check_rtmp_name,
+      .label = "Name", .help = "A label of yours (youtube, site-2); the API names the entry by it." },
+    { .key = "enabled", BOOL(config_rtmp_push_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
+      .help = "Push the stream: connected, and connected again when the connection is lost." },
+    { .key = "channel", INT(config_rtmp_push_t, channel), .def_int = 1, .min = 1, .max = CHANNEL_MAX, .live = 1,
+      .label = "Channel", .help = "The channel whose camera is pushed (1, 2, ...)." },
+    { .key = "stream", ENUM(config_rtmp_push_t, stream, cam_streams), .def_str = "main", .live = 1,
+      .label = "Stream",
+      .help = "main or sub: the camera's stream as it sends it, never re-encoded. H.265 goes as Enhanced RTMP "
+              "(YouTube takes it); for a server that takes only H.264, push an H.264 stream (often the sub)." },
+    { .key = "url", STR(config_rtmp_push_t, url), .required = 1, .live = 1, .check = check_rtmp_url,
+      .label = "Server",
+      .help = "The server's address as the service gives it, without the key: rtmp://a.rtmp.youtube.com/live2, "
+              "rtmps://live-api-s.facebook.com:443/rtmp, rtmp://my-server/live. rtmps:// checks the server's "
+              "certificate." },
+    { .key = "key", STR(config_rtmp_push_t, key), .required = 1, .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Stream key",
+      .help = "The stream's name on the server, its stream key: whoever has it can stream there. Shown as "
+              "***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
+    { .key = "audio", ENUM(config_rtmp_push_t, audio, rtmp_audio_values), .def_str = "camera", .live = 1,
+      .label = "Sound",
+      .help = "camera: the camera's sound, as AAC (a camera's AAC as it is; G.711 or Opus encoded to AAC 48 kHz), "
+              "silence while it has none; silent: silence, for services that want a sound track; off: no "
+              "sound track." },
+};
+
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
@@ -2093,6 +2150,32 @@ const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name)
     for (int i = 0; i < c->n_p2ps; ++i)
         if (!strcmp(c->p2p[i].name, name)) return &c->p2p[i];
     return NULL;
+}
+
+int config_check_rtmp(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_rtmp_push; ++i) {
+        const config_rtmp_push_t *p = &c->rtmp_push[i];
+        char path[48], msg[160];
+        rtmp_url_t u;
+        if (!strcmp(p->key, SCHEMA_REDACTED)) {
+            snprintf(path, sizeof path, "rtmp_push[%d].key", i);
+            schema_error(errs, path, "send the stream key (*** keeps only a stored one)");
+            rc = -1;
+        } else if (rtmp_url_parse(p->url, p->key, &u, msg, sizeof msg) < 0) {
+            snprintf(path, sizeof path, "rtmp_push[%d].key", i);
+            schema_error(errs, path, "%s", msg);
+            rc = -1;
+        }
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->rtmp_push[k].name, p->name)) {
+                snprintf(path, sizeof path, "rtmp_push[%d].name", i);
+                schema_error(errs, path, "%s is rtmp_push[%d]'s already", p->name, k);
+                rc = -1;
+            }
+    }
+    return rc;
 }
 
 int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs)
@@ -2494,6 +2577,12 @@ static const schema_section_t sections[] = {
       .label = "P2P",
       .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
               "Needs camex on the image." },
+    { .key = "rtmp_push", .is_array = 1, .off = offsetof(vigil_config_t, rtmp_push),
+      .count_off = offsetof(vigil_config_t, n_rtmp_push), .item_size = sizeof(config_rtmp_push_t),
+      .max_items = CONFIG_RTMP_MAX, .fields = rtmp_push_fields, .n_fields = N(rtmp_push_fields),
+      .label = "RTMP push",
+      .help = "The cameras' streams pushed to RTMP servers (docs/rtmp.md): YouTube, Twitch, Facebook, a media "
+              "server; connected again when the connection is lost." },
     { .key = "models", .off = offsetof(vigil_config_t, models), .fields = models_fields,
       .n_fields = N(models_fields), .label = "Models",
       .help = "The neural networks' files: where they are, and which licence-plate set is used." },

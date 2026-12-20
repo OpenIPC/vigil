@@ -56,13 +56,15 @@ mode:
 # one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
 #     dahua (Dahua's own protocol), hikvision (its RTSP streams by channel,
-#     ISAPI for the rest), capture (a local video input of a DVR board).
-#     Empty: no camera in this channel (the list is in channel order). One of:
-#     "", rtsp, netip, dahua, hikvision, capture. Default "".
+#     ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP
+#     server: a camera that pushes to one, a media server's), capture (a local
+#     video input of a DVR board). Empty: no camera in this channel (the list
+#     is in channel order). One of: "", rtsp, netip, dahua, hikvision, rtmp,
+#     rtmps, capture. Default "".
 #   host: Host. The camera's address or host name (not for capture).
 #   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777,
-#     Hikvision its RTSP 554; its HTTP port for ISAPI is snapshot_port).
-#     0..65535, default 0.
+#     Hikvision its RTSP 554, its HTTP port for ISAPI is snapshot_port; RTMP
+#     1935, RTMPS 443). 0..65535, default 0.
 #   user: User. Logs in to the camera for everything vigil asks of it: its
 #     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP,
 #     Dahua and Hikvision, none for RTSP. Any characters.
@@ -83,9 +85,11 @@ mode:
 #     dhip. The video is DVRIP's in each case. One of: auto, dvrip, dhip.
 #     Default auto.
 #   path: RTSP path. RTSP: the main stream's path and query on the camera,
-#     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /.
-#   sub_path: RTSP sub-stream path. RTSP: the sub-stream's path and query,
-#     used in multi-window views (the main stream full screen and for
+#     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the
+#     application and the stream on the server, /live/cam1 (a query after it,
+#     ?token=..., goes with the stream).
+#   sub_path: RTSP sub-stream path. RTSP and RTMP: the sub-stream's path and
+#     query, used in multi-window views (the main stream full screen and for
 #     recording). Empty: none, the main stream everywhere. NETIP, Dahua and
 #     Hikvision take their channel's sub-stream themselves.
 #   name: Name. Shown in the status and the API; empty: the camera's host.
@@ -1361,6 +1365,32 @@ rtsp_server:
 #     --network-selector=WORD, --create-network, --web-port=N,
 #     --bind-dev=IFACE, --verbose.
 p2p: []
+
+# RTMP push: The cameras' streams pushed to RTMP servers (docs/rtmp.md):
+# YouTube, Twitch, Facebook, a media server; connected again when the
+# connection is lost. At most 8. Each one:
+#   name: Name. A label of yours (youtube, site-2); the API names the entry by
+#     it. Required.
+#   enabled: Enabled. Push the stream: connected, and connected again when the
+#     connection is lost. Default true.
+#   channel: Channel. The channel whose camera is pushed (1, 2, ...). 1 up to
+#     the device's channels, default 1.
+#   stream: Stream. main or sub: the camera's stream as it sends it, never
+#     re-encoded. H.265 goes as Enhanced RTMP (YouTube takes it); for a server
+#     that takes only H.264, push an H.264 stream (often the sub). One of:
+#     main, sub. Default main.
+#   url: Server. The server's address as the service gives it, without the
+#     key: rtmp://a.rtmp.youtube.com/live2,
+#     rtmps://live-api-s.facebook.com:443/rtmp, rtmp://my-server/live.
+#     rtmps:// checks the server's certificate. Required.
+#   key: Stream key. The stream's name on the server, its stream key: whoever
+#     has it can stream there. Shown as ***; sent back as *** it is kept.
+#     Sealed in this file (docs/security.md). Required.
+#   audio: Sound. camera: the camera's sound, as AAC (a camera's AAC as it is;
+#     G.711 or Opus encoded to AAC 48 kHz), silence while it has none; silent:
+#     silence, for services that want a sound track; off: no sound track. One
+#     of: camera, silent, off. Default camera.
+rtmp_push: []
 
 # Models: The neural networks' files: where they are, and which licence-plate
 # set is used.

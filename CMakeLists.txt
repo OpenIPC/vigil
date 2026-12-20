@@ -79,6 +79,25 @@ if(PKG_CONFIG_FOUND AND (NOT CMAKE_CROSSCOMPILING OR DEFINED ENV{PKG_CONFIG_LIBD
   pkg_check_modules(MBEDCRYPTO QUIET IMPORTED_TARGET mbedcrypto)
 endif()
 add_library(vigil_mbedcrypto INTERFACE)
+# rtmps:// (docs/rtmp.md) through mbedTLS's TLS: libmbedtls and libmbedx509,
+# the same package, optional. Linked before libmbedcrypto, which they need:
+# a linker that drops a library nothing before it used (--as-needed) would
+# otherwise leave TLS's crypto calls unresolved.
+option(VIGIL_TLS "rtmps:// with mbedTLS (libmbedtls, libmbedx509), when found" ON)
+set(VIGIL_HAVE_TLS OFF)
+if(VIGIL_TLS)
+  find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h)
+  find_library(MBEDTLS_LIBRARY NAMES mbedtls)
+  find_library(MBEDX509_LIBRARY NAMES mbedx509)
+  if(MBEDTLS_INCLUDE_DIR AND MBEDTLS_LIBRARY AND MBEDX509_LIBRARY)
+    target_include_directories(vigil_mbedcrypto INTERFACE ${MBEDTLS_INCLUDE_DIR})
+    target_link_libraries(vigil_mbedcrypto INTERFACE ${MBEDTLS_LIBRARY} ${MBEDX509_LIBRARY})
+    set(VIGIL_HAVE_TLS ON)
+    message(STATUS "TLS (rtmps://): mbedTLS ${MBEDTLS_LIBRARY}")
+  else()
+    message(STATUS "TLS (rtmps://): off (no libmbedtls / libmbedx509)")
+  endif()
+endif()
 if(TARGET PkgConfig::MBEDCRYPTO)
   target_link_libraries(vigil_mbedcrypto INTERFACE PkgConfig::MBEDCRYPTO)
 else()
@@ -206,6 +225,11 @@ add_library(vigil_core STATIC
   src/core/rec_pre.c
   src/core/rec_sched.c
   src/core/resample.c
+  src/core/aac_enc.c
+  src/core/rtmp_client.c
+  src/core/rtmp_proto.c
+  src/core/rtmp_push.c
+  src/core/vg_conn.c
   src/core/rec_store.c
   src/core/rec_depth.c
   src/core/seg_writer.c
@@ -229,6 +253,7 @@ add_library(vigil_core STATIC
   src/core/source/source_netip.c
   src/core/source/source_dahua.c
   src/core/source/source_hik.c
+  src/core/source/source_rtmp.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC vigil_arch cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
@@ -264,6 +289,26 @@ if(VIGIL_OPUS)
     message(STATUS "Opus decoding: libopus ${OPUS_LIBRARY}")
   else()
     message(STATUS "Opus decoding: off (no libopus: opus/opus.h, libopus)")
+  endif()
+endif()
+
+# RTMP (docs/rtmp.md): AAC encoding for the pushes through vo-aacenc
+# (Apache-2.0), optional: without it a camera's G.711 goes as silence.
+# (rtmps://'s TLS is found with libmbedcrypto, above.)
+option(VIGIL_VOAAC "Encode AAC (vo-aacenc) for the RTMP pushes, when found" ON)
+if(VIGIL_HAVE_TLS)
+  target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_TLS)
+endif()
+if(VIGIL_VOAAC)
+  find_path(VOAAC_INCLUDE_DIR vo-aacenc/voAAC.h)
+  find_library(VOAAC_LIBRARY NAMES vo-aacenc)
+  if(VOAAC_INCLUDE_DIR AND VOAAC_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${VOAAC_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${VOAAC_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_VOAAC)
+    message(STATUS "AAC encoding (RTMP): vo-aacenc ${VOAAC_LIBRARY}")
+  else()
+    message(STATUS "AAC encoding (RTMP): off (no vo-aacenc: vo-aacenc/voAAC.h, libvo-aacenc)")
   endif()
 endif()
 
@@ -420,7 +465,7 @@ set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c s
     src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c src/ui/ui_set_models.c
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_rtmp.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c src/ui/ui_set_models.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
     src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c src/ui/ui_detect.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)))

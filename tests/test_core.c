@@ -81,6 +81,9 @@
 #include "tar.h"
 #include "vg_random.h"
 #include "rtp_depay.h"
+#include "aac_enc.h"
+#include "audio_fmt.h"
+#include "rtmp_proto.h"
 #include "source.h"
 #include "sstar_geom.h"
 #include "hi_mmz.h"
@@ -10100,6 +10103,261 @@ static void test_lldp(void)
     CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: another EtherType: refused");
 }
 
+/* RTMP's wire formats (rtmp_proto.h): addresses, AMF0, chunks both ways,
+ * FLV's tag bodies; AAC's silence and encoder (aac_enc.h). */
+static void rtmp_rx_all(rtmp_rx_t *rx, const uint8_t *p, size_t len, size_t step, rtmp_msg_t *out, int *n_out,
+                        uint8_t (*keep)[16384], int max)
+{
+    /* Fed `step` bytes more at a time: a chunk split anywhere waits. */
+    static uint8_t buf[65536];
+    size_t have = 0, at = 0;
+    while (at < len || have) {
+        size_t k = len - at < step ? len - at : step;
+        memcpy(buf + have, p + at, k);
+        have += k;
+        at += k;
+        for (;;) {
+            rtmp_msg_t m;
+            int done;
+            long used = rtmp_rx_feed(rx, buf, have, &m, &done);
+            if (used <= 0) break;
+            memmove(buf, buf + used, have - (size_t)used);
+            have -= (size_t)used;
+            if (done && *n_out < max) {
+                memcpy(keep[*n_out], m.data, m.len < 16384 ? m.len : 16384);
+                out[*n_out] = m;
+                out[*n_out].data = keep[*n_out];
+                ++*n_out;
+            }
+        }
+        if (!k) break;
+    }
+}
+
+static int g_aac_frames;
+static uint64_t g_aac_last;
+
+static void count_aac(void *user, const uint8_t *au, size_t len, uint64_t first)
+{
+    (void)user;
+    (void)au;
+    if (len > 0 && len < 2048) ++g_aac_frames;
+    g_aac_last = first;
+}
+
+static void test_rtmp(void)
+{
+    rtmp_url_t u;
+    char err[160];
+    CHECK(rtmp_url_parse("rtmp://a.rtmp.youtube.com/live2", "abcd-efgh", &u, err, sizeof err) == 0 && !u.tls &&
+              u.port == 1935 && !strcmp(u.host, "a.rtmp.youtube.com") && !strcmp(u.app, "live2") &&
+              !strcmp(u.stream, "abcd-efgh") && !strcmp(u.tc_url, "rtmp://a.rtmp.youtube.com/live2"),
+          "rtmp url: a service's server and key (%s %s %s)", u.app, u.stream, u.tc_url);
+    CHECK(rtmp_url_parse("rtmps://live-api-s.facebook.com:443/rtmp/", "FB-1?s_bl=1", &u, err, sizeof err) == 0 &&
+              u.tls && u.port == 443 && !strcmp(u.app, "rtmp") && !strcmp(u.stream, "FB-1?s_bl=1") &&
+              !strcmp(u.tc_url, "rtmps://live-api-s.facebook.com:443/rtmp"),
+          "rtmp url: rtmps with its port, a trailing slash, a key with a query (%s)", u.tc_url);
+    CHECK(rtmp_url_parse("rtmps://h/app", NULL, &u, err, sizeof err) < 0, "rtmp url: no stream without a key");
+    CHECK(rtmp_url_parse("rtmp://h:1936/live/sub/cam1?token=x", NULL, &u, err, sizeof err) == 0 && u.port == 1936 &&
+              !strcmp(u.app, "live/sub") && !strcmp(u.stream, "cam1?token=x"),
+          "rtmp url: the last element is the stream (%s / %s)", u.app, u.stream);
+    CHECK(rtmp_url_parse("rtmp://h/live/a/b?x=/y", NULL, &u, err, sizeof err) == 0 && !strcmp(u.app, "live/a") &&
+              !strcmp(u.stream, "b?x=/y"), "rtmp url: a slash in the query stays with the stream (%s / %s)", u.app,
+          u.stream);
+    CHECK(rtmp_url_parse("http://h/live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp://h:99999/live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp:///live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp://h", "k", &u, err, sizeof err) < 0,
+          "rtmp url: another scheme, a bad port, no host, no application refused");
+
+    /* AMF0: what a server answers. */
+    uint8_t b[512];
+    amf_w_t w = { b, 0, sizeof b, 0 };
+    amf_str(&w, "onStatus");
+    amf_num(&w, 0);
+    amf_null(&w);
+    amf_obj_begin(&w);
+    amf_key(&w, "level");
+    amf_str(&w, "error");
+    amf_key(&w, "nested");
+    amf_obj_begin(&w);
+    amf_key(&w, "code");
+    amf_str(&w, "not this one");
+    amf_obj_end(&w);
+    amf_key(&w, "list");
+    amf_array_begin(&w, 2);
+    amf_num(&w, 1);
+    amf_bool(&w, 1);
+    amf_key(&w, "code");
+    amf_str(&w, "NetStream.Publish.BadName");
+    amf_key(&w, "description");
+    amf_str(&w, "Stream key is in use");
+    amf_obj_end(&w);
+    amf_cmd_t c;
+    CHECK(!w.err && amf_cmd_parse(b, w.len, &c) == 0 && !strcmp(c.name, "onStatus") && c.txn == 0 &&
+              !strcmp(c.code, "NetStream.Publish.BadName") && !strcmp(c.desc, "Stream key is in use") && !c.has_num,
+          "amf: onStatus's code and description, a nested object's skipped (%s, %s)", c.code, c.desc);
+    w.len = 0;
+    amf_str(&w, "_result");
+    amf_num(&w, 4);
+    amf_null(&w);
+    amf_num(&w, 7);
+    CHECK(amf_cmd_parse(b, w.len, &c) == 0 && !strcmp(c.name, "_result") && c.txn == 4 && c.has_num && c.num == 7,
+          "amf: createStream's _result gives the stream (%g)", c.num);
+    CHECK(amf_cmd_parse(b, w.len - 3, &c) < 0, "amf: a command cut short is refused");
+    uint8_t tiny[8];
+    amf_w_t tw = { tiny, 0, sizeof tiny, 0 };
+    amf_str(&tw, "a long name");
+    CHECK(tw.err, "amf: no room is said, not overrun");
+
+    /* Chunks: a message packed at 128 and 4096 bytes a chunk, read back
+     * fed a few bytes at a time; an extended timestamp; Set Chunk Size
+     * taking effect for what follows. */
+    static uint8_t payload[10000], wire[40000];
+    static uint8_t keep[4][16384];
+    for (size_t i = 0; i < sizeof payload; ++i) payload[i] = (uint8_t)(i * 7 + 3);
+    for (int pass = 0; pass < 3; ++pass) {
+        size_t chunk = pass == 0 ? 128 : 4096;
+        uint32_t ts = pass == 2 ? 0x1234567u : 40;
+        size_t n = 0;
+        rtmp_rx_t rx;
+        rtmp_rx_init(&rx);
+        if (chunk != 128) {
+            uint8_t cs[4] = { 0, 0, (uint8_t)(chunk >> 8), (uint8_t)chunk };
+            n += rtmp_chunk_pack(wire + n, sizeof wire - n, 2, 0, RTMP_MSG_CHUNK_SIZE, 0, cs, 4, 128);
+        }
+        size_t k = rtmp_chunk_pack(wire + n, sizeof wire - n, 6, ts, RTMP_MSG_VIDEO, 1, payload, sizeof payload, chunk);
+        CHECK(k && k <= rtmp_chunk_room(sizeof payload, chunk), "rtmp chunks: packed within the room said (%zu)", k);
+        n += k;
+        rtmp_msg_t m[4];
+        int got = 0;
+        rtmp_rx_all(&rx, wire, n, pass == 1 ? 1 : 97, m, &got, keep, 4);
+        int vi = got - 1;
+        CHECK(vi >= 0 && m[vi].type == RTMP_MSG_VIDEO && m[vi].len == sizeof payload && m[vi].ts == ts &&
+                  m[vi].msid == 1 && !memcmp(m[vi].data, payload, sizeof payload) && rx.chunk == chunk,
+              "rtmp chunks: a 10000-byte message back whole at %zu a chunk, ts %u (%d messages)", chunk, ts, got);
+        rtmp_rx_free(&rx);
+    }
+    /* A second message on the same chunk stream with a type 3 header:
+     * the last delta again (5.3.1.2.4). */
+    {
+        static const uint8_t two[] = { 0x04, 0, 0, 20, 0, 0, 2, 8, 1, 0, 0, 0, 0xAA, 0xBB,      /* fmt 0, ts 20 */
+                                       0x44, 0, 0, 23, 0, 0, 2, 8, 0xCC, 0xDD,                     /* fmt 1, +23 */
+                                       0xC4, 0xEE, 0xFF };                                         /* fmt 3, +23 */
+        rtmp_rx_t rx;
+        rtmp_rx_init(&rx);
+        rtmp_msg_t m[4];
+        int got = 0;
+        rtmp_rx_all(&rx, two, sizeof two, 5, m, &got, keep, 4);
+        CHECK(got == 3 && m[0].ts == 20 && m[1].ts == 43 && m[2].ts == 66 && m[2].len == 2 && m[2].data[0] == 0xEE,
+              "rtmp chunks: type 1 and 3 headers add their delta (%u %u %u)", got > 0 ? m[0].ts : 0,
+              got > 1 ? m[1].ts : 0, got > 2 ? m[2].ts : 0);
+        rtmp_rx_free(&rx);
+    }
+
+    /* FLV video: a sequence header from each test stream's parameter
+     * sets, read back; an access unit without them, AUD or filler, and
+     * back to Annex-B with them in front. */
+    static const struct { const char *file; vg_codec_t c; } V[] = {
+        { "testsrc_640x360.h264", VG_CODEC_H264 },
+        { "testsrc_640x360.h265", VG_CODEC_H265 },
+    };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; ++i) {
+        size_t len, nl, pos = 0;
+        uint8_t *f = load(V[i].file, &len);
+        const uint8_t *nal;
+        size_t key_end = 0;
+        int seen_slice = 0;
+        while ((nal = au_next_nal(f, len, &pos, &nl)) != NULL) {
+            int ty = nal_type(V[i].c, nal);
+            int slice = V[i].c == VG_CODEC_H264 ? ty == 5 : ty >= 16 && ty <= 21;
+            if (seen_slice && !slice) break;
+            seen_slice |= slice;
+            key_end = pos;
+        }
+        rtmp_ps_t ps;
+        CHECK(rtmp_ps_from_au(V[i].c, f, key_end, &ps) == 0 && ps.n == (V[i].c == VG_CODEC_H265 ? 3 : 2),
+              "%s: the keyframe's parameter sets (%d)", V[i].file, ps.n);
+        static uint8_t seq[4096], au[200000], back[200000];
+        long sl = flv_video_seq(seq, sizeof seq, &ps);
+        flv_video_t v;
+        CHECK(sl > 5 && flv_video_parse(seq, (size_t)sl, &v) == 0 && v.codec == V[i].c && v.seq && v.key &&
+                  (V[i].c == VG_CODEC_H265 ? (seq[0] & 0x80) && !memcmp(seq + 1, "hvc1", 4) : seq[0] == 0x17),
+              "%s: sequence header (%s)", V[i].file, V[i].c == VG_CODEC_H265 ? "Enhanced RTMP hvc1" : "AVC");
+        rtmp_ps_t back_ps;
+        int nlen = 0;
+        int same = flv_record_ps(V[i].c, v.data, v.len, &back_ps, &nlen) == 0 && nlen == 4 && rtmp_ps_same(&ps, &back_ps);
+        CHECK(same, "%s: its record gives the parameter sets back", V[i].file);
+        uint8_t hd[8];
+        size_t hl = flv_video_head(hd, V[i].c, 1);
+        memcpy(au, hd, hl);
+        long n = flv_video_nals(au + hl, sizeof au - hl, V[i].c, f, key_end);
+        CHECK(n > 0 && flv_video_parse(au, hl + (size_t)n, &v) == 0 && v.key && !v.seq && v.codec == V[i].c &&
+                  v.len == (size_t)n, "%s: an access unit's tag", V[i].file);
+        long a = flv_nals_annexb(back, sizeof back, v.data, v.len, 4, &ps);
+        rtmp_ps_t again;
+        CHECK(a > n && rtmp_ps_from_au(V[i].c, back, (size_t)a, &again) == 0 && rtmp_ps_same(&ps, &again) &&
+                  flv_video_nals(au, sizeof au, V[i].c, back, (size_t)a) == n,
+              "%s: back to Annex-B with the parameter sets first, the same units", V[i].file);
+        CHECK(flv_nals_annexb(back, 10, v.data, v.len, 4, NULL) < 0 &&
+                  flv_nals_annexb(back, sizeof back, v.data, v.len - 1, 4, NULL) < 0,
+              "%s: short room or a cut unit refused", V[i].file);
+        if (V[i].c == VG_CODEC_H265) {
+            /* The older codec id 12, as Chinese servers send H.265: H.264's
+             * layout, an hvcC record. */
+            static uint8_t legacy[4096];
+            legacy[0] = 0x1C;
+            legacy[1] = 0;
+            legacy[2] = legacy[3] = legacy[4] = 0;
+            memcpy(legacy + 5, seq + 5, (size_t)sl - 5);
+            flv_video_t s2;
+            CHECK(flv_video_parse(legacy, (size_t)sl, &s2) == 0 && s2.codec == VG_CODEC_H265 && s2.seq && s2.key &&
+                      flv_record_ps(VG_CODEC_H265, s2.data, s2.len, &back_ps, &nlen) == 0 &&
+                      rtmp_ps_same(&ps, &back_ps), "flv: H.265 as codec id 12 read too");
+        }
+        free(f);
+    }
+    uint8_t vp[] = { 0x14, 0 };             /* VP6: not taken */
+    flv_video_t v;
+    CHECK(flv_video_parse(vp, sizeof vp, &v) == 0 && v.codec == VG_CODEC_NONE, "flv: another video codec is none");
+
+    /* FLV audio. */
+    uint8_t aseq[] = { 0xAF, 0, 0x14, 0x08 }, alaw[] = { 0x72, 1, 2, 3 }, mp3[] = { 0x2F, 1 };
+    flv_audio_t fa;
+    CHECK(flv_audio_parse(aseq, sizeof aseq, &fa) == 0 && fa.codec == VG_AUDIO_AAC && fa.seq && fa.len == 2,
+          "flv: AAC's sequence header");
+    CHECK(flv_audio_parse(alaw, sizeof alaw, &fa) == 0 && fa.codec == VG_AUDIO_PCMA && fa.rate == 8000 &&
+              fa.channels == 1 && fa.len == 3, "flv: G.711 A-law, 8 kHz mono");
+    CHECK(flv_audio_parse(mp3, sizeof mp3, &fa) == 0 && fa.codec == VG_AUDIO_NONE, "flv: MP3 is not taken");
+
+    /* AAC's silence, by the bit (ffmpeg decodes it: rtmp_e2e). */
+    const uint8_t *sil;
+    static const uint8_t mono[] = { 0x00, 0x00, 0x00, 0x07 }, stereo[] = { 0x20, 0, 0, 0, 0, 0, 0x0E };
+    CHECK(aac_silent(1, &sil) == sizeof mono && !memcmp(sil, mono, sizeof mono) && aac_silent(2, &sil) ==
+              sizeof stereo && !memcmp(sil, stereo, sizeof stereo) && aac_silent(6, &sil) == 0,
+          "aac: a silent access unit (an SCE, a CPE, then END)");
+    if (aac_enc_available()) {
+        char e[96];
+        aac_enc_t *enc = aac_enc_open(48000, 1, 64000, e, sizeof e);
+        static int16_t pcm[4800];
+        for (int i = 0; i < 4800; ++i) pcm[i] = (int16_t)(i % 48 < 24 ? 8000 : -8000);   /* 1 kHz */
+        g_aac_frames = 0;
+        g_aac_last = 1;
+        int ok = enc != NULL;
+        for (int k = 0; ok && k < 10; ++k) ok = aac_enc_push(enc, pcm, 4800, count_aac, NULL) == 0;
+        uint8_t asc[2] = { 0 }, want[2];
+        if (enc) aac_enc_asc(enc, asc);
+        aac_asc_make(2, 48000, 1, want);
+        /* 48000 samples: 46 whole frames, the 47th waits. */
+        CHECK(ok && !memcmp(asc, want, 2) && g_aac_frames == 46 && g_aac_last == 45 * 1024,
+              "aac: 1 s of a tone in 46 access units, counted by sample, LC 48 kHz mono (%d, %llu)", g_aac_frames,
+              (unsigned long long)g_aac_last);
+        aac_enc_close(enc);
+        CHECK(!aac_enc_open(44100, 3, 64000, e, sizeof e) && !aac_enc_open(7000, 1, 64000, e, sizeof e),
+              "aac: three channels, a rate outside the table refused (%s)", e);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -10113,6 +10371,7 @@ int main(int argc, char **argv)
     test_export_pieces();
     test_sps();
     test_mp4();
+    test_rtmp();
     test_au_norm();
     test_nal_scan();
     test_ui_scale();

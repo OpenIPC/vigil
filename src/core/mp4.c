@@ -141,6 +141,12 @@ static int hvcc(mp4_buf_t *b, const mp4_track_t *t)
     return 0;
 }
 
+int mp4_config_box(mp4_buf_t *b, const mp4_track_t *t)
+{
+    if (t->codec != VG_CODEC_H264 && t->codec != VG_CODEC_H265) return -1;
+    return (t->codec == VG_CODEC_H265 ? hvcc(b, t) : avcc(b, t)) < 0 || b->err ? -1 : 0;
+}
+
 /* The audio track's sample entry and its codec's box. */
 static void audio_entry(mp4_buf_t *b, const mp4_audio_t *a)
 {

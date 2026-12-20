@@ -512,6 +512,19 @@ typedef struct {
     char options[128];              /* more of camex's client options */
 } config_p2p_t;
 
+/* RTMP: the cameras' streams pushed to servers (rtmp_push.h, docs/rtmp.md). */
+#define CONFIG_RTMP_MAX      8
+#define CONFIG_RTMP_NAME_MAX 23
+typedef struct {
+    char name[24];                  /* a label, unique */
+    int  enabled;
+    int  channel;                   /* 1-based */
+    char stream[8];                 /* "main" | "sub" */
+    char url[256];                  /* rtmp[s]://host[:port]/app */
+    char key[256];                  /* the stream key (sealed in the file) */
+    char audio[8];                  /* "camera" | "silent" | "off" */
+} config_rtmp_push_t;
+
 typedef struct {
     int  enabled;
     int  port;                      /* TCP; discovery answers on UDP 34569 */
@@ -592,6 +605,8 @@ typedef struct {
     config_rtsp_server_t rtsp_server;
     int             n_p2ps;
     config_p2p_t    p2p[CONFIG_P2P_MAX];
+    int             n_rtmp_push;
+    config_rtmp_push_t rtmp_push[CONFIG_RTMP_MAX];
     config_models_t models;
 } vigil_config_t;
 
@@ -647,6 +662,9 @@ int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
  * (a redacted one sent for a new entry). 0, or -1 with the error at the
  * later one's path. config_put_json checks it. */
 int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs);
+/* The RTMP pushes: unique names, an address that parses with its key,
+ * a key sent for each new one. 0, or -1 with errs. */
+int config_check_rtmp(const vigil_config_t *c, schema_errors_t *errs);
 /* The entry named `name`, or NULL. */
 const config_p2p_t *config_p2p_find(const vigil_config_t *c, const char *name);
 /* An entry's options as camex arguments: each "--name=value" (or

@@ -2,7 +2,7 @@
 // network.js: the Network screen's pages (docs/web.md "Settings"), as
 // the screen's (ui_set_network.c): Ethernet, Wi-Fi, LTE, Ports, the
 // services (DDNS, UPnP, SMTP, Telegram, Webhooks, Alarm center), QoS,
-// LLDP, P2P.
+// LLDP, P2P, RTMP.
 'use strict';
 (function () {
   const { h, icon } = VG;
@@ -593,6 +593,123 @@
     return () => clearInterval(timer);
   }
 
+  // RTMP: the cameras' streams pushed to RTMP servers (the rtmp_push
+  // section, GET /network/rtmp for their states), as the screen's
+  // Network > RTMP: a row each with its state, the details under it, Add
+  // and Edit in a form (every channel in its list, the key kept as *** when
+  // not typed over), Remove asks first. The list is saved whole.
+  async function rtmpPage(pane) {
+    const s = (await sections()).rtmp_push;
+    title(pane, 'RTMP', 'The cameras\' streams to YouTube, Twitch or a media server, as the cameras send them. Each takes the upload\'s bandwidth of its stream.');
+    const note = h('div'), box = h('div.scroll'), editor = h('div'), add = h('button', { type: 'button' }, icon('plus'), ' Add');
+    pane.appendChild(note);
+    pane.appendChild(box);
+    pane.appendChild(h('div.acts', add));
+    pane.appendChild(editor);
+    const AUDIO = [['camera', 'The camera\'s (AAC)'], ['silent', 'Silence'], ['off', 'None']];
+    let list = [], timer, nch = 1, names = [];
+    const chText = (c) => String(c) + (names[c - 1] ? ' · ' + names[c - 1] : '');
+    const sent = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB');
+    function state(x, st) {
+      if (!x.enabled || !st || st.state === 'off') return h('span', h('span.dot.none'), 'off');
+      if (st.state === 'live') return h('span', h('span.dot.ok'), 'live, ' + st.kbps + ' kbit/s');
+      if (st.state === 'error') return h('span', h('span.dot.bad'), (st.retry_in ? 'again in ' + st.retry_in + ' s: ' : '') + st.message);
+      if (st.state === 'waiting') return h('span', h('span.dot.none'), st.message || 'waiting for the camera');
+      return h('span', h('span.dot.none'), 'connecting...');
+    }
+    function details(x, st) {
+      const l = ['Server: ' + ((st && st.server) || x.url)];
+      if (st && st.state === 'live') {
+        l.push(st.video + ', sound: ' + st.audio + '   Sent ' + sent(st.bytes) + ' in ' + Math.floor(st.live_s / 60) + ' min');
+        if (st.dropped) l.push(st.dropped + ' frames dropped: the network takes the stream more slowly than the camera sends it');
+      }
+      if (st && st.reconnects) l.push('Connected again: ' + st.reconnects);
+      return h('div.help', l.map((t) => h('div', t)));
+    }
+    async function load() {
+      const [c, cams, st] = await Promise.all([VG.api('GET', '/config/rtmp_push'), VG.api('GET', '/config/cameras'), VG.api('GET', '/status')]);
+      if (!c.ok) { box.textContent = VG.why(c); return false; }
+      list = c.data;
+      names = cams.ok ? cams.data.map((x) => x.name || '') : [];
+      // every channel, as the screen's list and the camera pages count them
+      nch = Math.max(1, names.length, st.ok ? ((st.data.platform && st.data.platform.max_channels) || 0) : 0,
+        st.ok && st.data.channels ? st.data.channels.length : 0);
+      return true;
+    }
+    async function draw() {
+      const r = await VG.api('GET', '/network/rtmp');
+      const sts = r.ok ? r.data.push : [];
+      note.textContent = '';
+      if (r.ok && (!r.data.tls || !r.data.aac_encoder))
+        note.appendChild(h('p.st-warn', '⚠ This build has ' + [!r.data.tls ? 'no rtmps://' : '', !r.data.aac_encoder ? 'no AAC encoder: a camera\'s G.711 goes as silence' : ''].filter(Boolean).join(' and ') + '.'));
+      box.textContent = '';
+      if (!list.length) { box.appendChild(h('p.muted', 'No pushes yet.')); return; }
+      box.appendChild(h('table.t', h('thead', h('tr', ['Name', 'Channel', 'State', ''].map((x) => h('th', x)))),
+        h('tbody', list.flatMap((x, i) => {
+          const st = sts.find((q) => q.name === x.name);
+          return [h('tr', h('td', x.name), h('td', chText(x.channel) + (x.stream === 'sub' ? ' sub' : '')), h('td', state(x, st)), h('td',
+            h('button', { type: 'button', on: { click: () => edit(i) } }, 'Edit'), ' ',
+            h('button.danger', { type: 'button', on: { click: () => remove(i) } }, 'Remove'))),
+          h('tr', h('td', { colSpan: 4 }, details(x, st)))];
+        }))));
+    }
+    async function save(next) {
+      const r = await VG.api('PUT', '/config/rtmp_push', next);
+      if (!r.ok) return r;
+      await load();
+      await draw();
+      return r;
+    }
+    function edit(i) {
+      editor.textContent = '';
+      const x = i >= 0 ? list[i] : null, def = {};
+      for (const f of s.fields) def[f.key] = f.default;
+      const v = Object.assign({}, def, x || {});
+      const name = h('input', { value: v.name || '', maxlength: 23, placeholder: 'youtube', spellcheck: 'false' });
+      const ch = h('select', Array.from({ length: nch }, (_, k) => h('option', { value: String(k + 1) }, chText(k + 1))));
+      ch.value = String(v.channel || 1);
+      const stream = h('select', [['main', 'Main'], ['sub', 'Sub']].map(([a, t]) => h('option', { value: a }, t)));
+      stream.value = v.stream || 'main';
+      const url = h('input', { value: v.url || '', placeholder: 'rtmp://a.rtmp.youtube.com/live2', spellcheck: 'false' });
+      const key = h('input', { type: 'password', autocomplete: 'new-password', value: v.key || '', placeholder: 'the service\'s stream key' });
+      const audio = h('select', AUDIO.map(([a, t]) => h('option', { value: a }, t)));
+      audio.value = v.audio || 'camera';
+      const en = h('input', { type: 'checkbox' });
+      en.checked = x ? !!v.enabled : true;
+      const help = (k) => (s.fields.find((f) => f.key === k) || {}).help;
+      editor.appendChild(h('h4', x ? 'Edit push' : 'Add push'));
+      editor.appendChild(h('div.panel', row('Name', name, help('name'), 'rtmp_push.name'), row('Channel', ch, help('channel'), 'rtmp_push.channel'),
+        row('Stream', stream, help('stream'), 'rtmp_push.stream'), row('Server', url, help('url'), 'rtmp_push.url'),
+        row('Stream key', key, help('key'), 'rtmp_push.key'), row('Sound', audio, help('audio'), 'rtmp_push.audio'),
+        row('Enabled', en, null, 'rtmp_push.enabled')));
+      const err = h('div');
+      editor.appendChild(err);
+      editor.appendChild(h('div.acts', h('button.primary', { type: 'button', on: { click: async () => {
+        const e = { name: name.value.trim(), enabled: en.checked, channel: Number(ch.value), stream: stream.value, url: url.value.trim(), key: key.value, audio: audio.value };
+        const next = list.map((q) => Object.assign({}, q));
+        if (x) next[i] = e; else next.push(e);
+        const r = await save(next);
+        if (!r.ok) { showErrors(err, r); return; }
+        editor.textContent = '';
+        VG.toast('Saved', 'ok');
+      } } }, 'Save'), h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, 'Cancel')));
+      editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    async function remove(i) {
+      if (!confirm('Remove ' + list[i].name + '? Its stream stops.')) return;
+      const r = await save(list.filter((_, k) => k !== i));
+      if (!r.ok) { VG.toast(VG.why(r), 'bad'); return; }
+      VG.toast('Removed', 'ok');
+    }
+    add.onclick = () => {
+      if (list.length >= 8) { VG.toast('At most 8 pushes', 'bad'); return; }
+      edit(-1);
+    };
+    if (await load()) await draw();
+    timer = setInterval(() => { if (pane.isConnected) draw(); else clearInterval(timer); }, 3000);
+    return () => clearInterval(timer);
+  }
+
   // ---- the list (settings.js's S: the group, id, title, permission, page, order, icon) ----
   S('network', 'ethernet', 'Ethernet', 'network', ethernet, 10, 'network');
   S('network', 'wifi', 'Wi-Fi', 'network', wifi, 20, 'wifi');
@@ -609,4 +726,7 @@
   S('network', 'qos', 'QoS', 'network', qosPage, 80, 'traffic');
   S('network', 'lldp', 'LLDP', 'network', sectionPage('lldp', { after: lldpState }), 82, 'sitemap');
   S('network', 'p2p', 'P2P', 'network', p2pPage, 85, 'cloudnet');
+  // The cameras' streams sent away: the network's and the system's both (the API asks the same).
+  VG.subpage({ group: 'network', id: 'rtmp', title: 'RTMP', perm: 'network', perms: ['network', 'system'], order: 87, icon: 'broadcast',
+               render: rtmpPage });
 })();

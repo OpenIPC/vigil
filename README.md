@@ -93,6 +93,8 @@ For a board, see its page under [docs/platforms](docs/platforms/).
 - [RTSP server](docs/rtsp.md): the cameras' streams and their recordings to other clients.
 - [P2P](docs/p2p.md): joining Camex networks, OpenIPC's own tunnel, to reach the
   recorder from elsewhere.
+- [RTMP](docs/rtmp.md): the cameras' streams pushed to YouTube, Twitch or a media
+  server, and cameras played from an RTMP server.
 - [Recording](docs/recording.md): the design of how video is stored, indexed, played and exported.
 - [ONVIF server](docs/onvif.md): what VMS see, logins and permissions,
   the recordings (Profile G), WS-Discovery.

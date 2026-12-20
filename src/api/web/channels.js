@@ -22,9 +22,12 @@
   const { h, icon } = VG;
   const F = VG.set;
   const PROTOS = [['netip', 'NETIP'], ['onvif', 'ONVIF'], ['dhip', 'DHIP (Dahua)'], ['sadp', 'SADP (Hikvision)']];
-  const PROTO_WORD = { netip: 'NETIP', onvif: 'ONVIF', dhip: 'DHIP', sadp: 'SADP', rtsp: 'RTSP', dahua: 'Dahua', hikvision: 'Hikvision', capture: 'Local' };
+  const PROTO_WORD = { netip: 'NETIP', onvif: 'ONVIF', dhip: 'DHIP', sadp: 'SADP', rtsp: 'RTSP', dahua: 'Dahua', hikvision: 'Hikvision', rtmp: 'RTMP', rtmps: 'RTMPS', capture: 'Local' };
   const MANUAL = [['netip', 'NETIP (XMeye)', 34567], ['onvif', 'ONVIF', 80], ['dahua_tcp', 'Dahua (TCP 37777, DHIP)', 37777],
-    ['dahua', 'Dahua RTSP', 554], ['hikvision', 'Hikvision', 554], ['rtsp', 'Generic RTSP', 554]];
+    ['dahua', 'Dahua RTSP', 554], ['hikvision', 'Hikvision', 554], ['rtsp', 'Generic RTSP', 554],
+    ['rtmp', 'RTMP server', 1935], ['rtmps', 'RTMPS server', 443]];
+  // RTSP and the RTMP servers: paths, no device channel; an RTMP server no login.
+  const PATHS = (k) => ['rtsp', 'rtmp', 'rtmps'].includes(k), RTMP = (k) => k === 'rtmp' || k === 'rtmps';
   const MANUAL_HINT = {
     netip: 'Main and sub-stream over NETIP (sub-stream: stream=extra).',
     onvif: 'The streams are asked from the camera (GetProfiles, GetStreamUri).',
@@ -32,6 +35,8 @@
     rtsp: 'A path (/stream1) or a whole rtsp:// URL for each stream.',
     dahua_tcp: 'Dahua\'s own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.',
     hikvision: 'RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.',
+    rtmp: 'A stream an RTMP server plays: /live/cam1 (a token after ?); no login. 1935.',
+    rtmps: 'The same over TLS, the server\'s certificate checked. 443.',
   };
   const STATE_WORD = { empty: '-', disabled: 'Disabled', connecting: 'Connecting', live: 'Live', no_video: 'No video',
     offline: 'Offline', auth: 'Authentication error', codec: 'Unsupported codec' };
@@ -490,6 +495,13 @@
         if (m.protocol !== 'netip') m.transport = c.transport || 'auto';
         return m;
       }
+      if (RTMP(c.protocol)) {
+        m.protocol = c.protocol;
+        m.port = c.port || (c.protocol === 'rtmp' ? 1935 : 443);
+        m.main = c.path || '/';
+        m.sub = c.sub_path || '';
+        return m;
+      }
       if (c.protocol !== 'rtsp') return null;
       m.port = c.port || 554;
       const dh = (p, s) => { const x = /^\/cam\/realmonitor\?channel=(\d+)&subtype=(\d)$/.exec(p || ''); return x && Number(x[2]) === s ? Number(x[1]) : -1; };
@@ -528,6 +540,8 @@
         devch: F.row('Device channel', h('span', devch, h('span.muted', '  of an NVR or DVR; empty: all of a NETIP or ONVIF device\'s'))),
         tr: F.row('Transport', h('span', tr, h('span.muted', '  login and calls; video over DVRIP'))),
         main: F.row('Main stream', mainp), sub: F.row('Sub-stream', subp),
+        user: F.row('User', u),
+        pass: F.row('Password', h('div', p, ed && ed.password === '***' ? h('div.help', 'the stored one; clear it to type another') : null)),
       };
       const kind = () => proto.value;
       let old = 'netip';
@@ -535,10 +549,12 @@
         const k = kind();
         if (!port.value || Number(port.value) === (MANUAL.find((x) => x[0] === old) || [])[2]) port.value = (MANUAL.find((x) => x[0] === k) || [])[2];
         old = k;
-        rows.devch.classList.toggle('hidden', k === 'rtsp');
+        rows.devch.classList.toggle('hidden', PATHS(k));
         rows.tr.classList.toggle('hidden', k !== 'dahua_tcp');
-        rows.main.classList.toggle('hidden', k !== 'rtsp');
-        rows.sub.classList.toggle('hidden', k !== 'rtsp');
+        rows.main.classList.toggle('hidden', !PATHS(k));
+        rows.sub.classList.toggle('hidden', !PATHS(k));
+        rows.user.classList.toggle('hidden', RTMP(k));
+        rows.pass.classList.toggle('hidden', RTMP(k));
         portHint.textContent = MANUAL_HINT[k];
       };
       if (ed) {
@@ -564,17 +580,16 @@
       const ttl = () => { w.title.textContent = ed ? 'Edit CAM' + (at + 1) : 'Add channel ' + target.value; };
       target.onchange = ttl;
       ttl();
-      w.body.appendChild(h('div.panel', F.row('Protocol', proto), F.row('Address', host), F.row('Port', h('div', port, portHint)), F.row('User', u),
-        F.row('Password', h('div', p, ed && ed.password === '***' ? h('div.help', 'the stored one; clear it to type another') : null)),
-        rows.devch, rows.tr, rows.main, rows.sub, F.row('Channel', target), F.row('Name', name), ed ? F.row('Enable', h('span', en, h('span.muted', '  off: the camera stays on its channel, not connected'))) : null,
+      w.body.appendChild(h('div.panel', F.row('Protocol', proto), F.row('Address', host), F.row('Port', h('div', port, portHint)), rows.user,
+        rows.pass, rows.devch, rows.tr, rows.main, rows.sub, F.row('Channel', target), F.row('Name', name), ed ? F.row('Enable', h('span', en, h('span.muted', '  off: the camera stays on its channel, not connected'))) : null,
         ed ? F.row('Events from', evFrom, 'advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; ' +
           'majestic for an OpenIPC camera\'s own feed; Off silences the camera.', 'cameras.events') : null));
       const result = h('span'), detail = h('div.help');
       const read = () => {
         const m = { protocol: kind(), address: host.value.trim(), port: Number(port.value) || undefined, user: u.value, password: p.value };
         // empty: all its channels (NETIP, ONVIF), or 1 (the others, and an edit)
-        if (kind() !== 'rtsp' && (Number(devch.value) || ed)) m.channel = Number(devch.value) || 1;
-        if (kind() === 'rtsp') { m.main = mainp.value; m.sub = subp.value; }
+        if (!PATHS(kind()) && (Number(devch.value) || ed)) m.channel = Number(devch.value) || 1;
+        if (PATHS(kind())) { m.main = mainp.value; m.sub = subp.value; }
         if (kind() === 'dahua_tcp') m.transport = tr.value;
         if (ed) m.stored = at + 1;
         return m;
@@ -627,9 +642,9 @@
     }
     // More settings...: the whole camera form (the schema's), under the table.
     const uses = {
-      host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture', password: (p) => p && p !== 'capture',
+      host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture' && !RTMP(p), password: (p) => p && p !== 'capture' && !RTMP(p),
       channel: (p) => ['netip', 'dahua', 'hikvision', 'capture'].includes(p), stream: (p) => ['netip', 'dahua', 'hikvision'].includes(p),
-      transport: (p) => p === 'dahua', path: (p) => p === 'rtsp', sub_path: (p) => p === 'rtsp',
+      transport: (p) => p === 'dahua', path: (p) => PATHS(p), sub_path: (p) => PATHS(p),
     };
     function moreSettings(i) {
       editor.textContent = '';

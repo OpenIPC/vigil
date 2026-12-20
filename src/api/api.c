@@ -950,6 +950,7 @@ static int answer(struct mg_connection *conn)
     if ((rc = api_camset_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_alarm_request(conn, uri, m)) != 0) return rc;
     if ((rc = api_p2p_request(conn, uri, m)) != 0) return rc;
+    if ((rc = api_rtmp_request(conn, uri, m)) != 0) return rc;
     if (!strcmp(uri, "/api/v1/channels/swap")) {
         if (strcmp(m, "POST")) return send_error(conn, 405, "POST", NULL);
         return handle_swap(conn);

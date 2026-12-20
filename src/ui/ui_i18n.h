@@ -27,6 +27,7 @@
     X(S_SMTP, "SMTP") \
     X(S_ALARM_CENTER, "Alarm center") \
     X(S_P2P, "P2P") \
+    X(S_RTMP, "RTMP") \
     X(S_QOS, "QoS") \
     X(S_LLDP, "LLDP") \
     X(S_TELEGRAM, "Telegram") \

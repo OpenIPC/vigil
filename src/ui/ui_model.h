@@ -463,9 +463,11 @@ typedef struct {
 
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
  * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777);
- * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80). */
+ * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80);
+ * RTMP, RTMPS: a stream played from an RTMP server, its paths. */
 typedef enum {
-    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK,
+    UI_MANUAL_RTMP, UI_MANUAL_RTMPS
 } ui_manual_kind_t;
 
 typedef struct {
@@ -602,6 +604,20 @@ typedef struct {
     char      peers[UI_P2P_PEERS][32];  /* "CAM-b" */
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
+
+/* An RTMP push (vigil.yaml's rtmp_push list, rtmp_push.h): its state. */
+#define UI_RTMP_MAX 8
+enum { UI_RTMP_OFF, UI_RTMP_WAITING, UI_RTMP_CONNECTING, UI_RTMP_LIVE, UI_RTMP_ERROR };
+typedef struct {
+    char      name[24];
+    int       state;                /* UI_RTMP_* */
+    char      message[192];         /* the error, or what it waits for */
+    int       retry_in;
+    char      server[160];          /* never the key */
+    char      video[24], audio[64];
+    unsigned  kbps, dropped, reconnects;
+    long long bytes, live_s;
+} ui_rtmp_state_t;
 
 /* LLDP (mgmt_lldp.h): the interfaces announced on, the neighbours heard. */
 #define UI_LLDP_IFS        8
@@ -1096,6 +1112,11 @@ typedef struct {
      * client in their order (the count) */
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
+
+    /* RTMP: each saved push's state in their order (the count); what the
+     * build has (rtmps://, the AAC encoder) */
+    int  (*rtmp_states)(ui_rtmp_state_t *out, int max);
+    void (*rtmp_caps)(int *tls, int *aac);
 
     /* LLDP now (NULL: not in this build) */
     void (*lldp)(ui_lldp_t *out);

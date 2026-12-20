@@ -54,6 +54,12 @@ typedef struct {
     size_t         ps_len[3];
 } mp4_track_t;
 
+/* The decoder configuration box of `t` appended to `b`: 'avcC' (H.264)
+ * or 'hvcC' (H.265), its record after its 8-byte header (what FLV's
+ * sequence header carries). 0, or -1 when the parameter sets do not
+ * parse. */
+int mp4_config_box(mp4_buf_t *b, const mp4_track_t *t);
+
 /* The camera's sound, as track 2. */
 typedef enum { MP4_AUDIO_NONE = 0, MP4_AUDIO_AAC, MP4_AUDIO_OPUS, MP4_AUDIO_ALAW, MP4_AUDIO_ULAW } mp4_acodec_t;
 

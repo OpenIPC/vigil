@@ -49,6 +49,8 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
 void ui_network_open(int first);
 /* Network > P2P (ui_set_p2p.c): the Camex networks joined. */
 void *ui_p2p_open(ui_set_t *s, lv_obj_t *pane);
+void *ui_rtmp_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_rtmp_close(void *st);
 void  ui_p2p_close(void *st);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);

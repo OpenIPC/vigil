@@ -18,6 +18,7 @@
 #include "ai_push.h"
 #include "cJSON.h"
 #include "config.h"
+#include "rtmp_proto.h"
 #include "rec_store.h"
 #include "recdet.h"
 #include "log.h"
@@ -1798,6 +1799,43 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             rc = -1;
         }
     }
+    /* An RTMP push's stream key the same way: by its name, renamed by
+     * its server (the one stored push gone from the list with that
+     * address); and only to the server it was for: a key "***" with
+     * another server's host is refused (it would hand the key over). */
+    for (int i = 0; i < nc->n_rtmp_push; ++i) {
+        config_rtmp_push_t *p = &nc->rtmp_push[i];
+        if (strcmp(p->key, SCHEMA_REDACTED) != 0) continue;
+        int k = 0;
+        while (k < old->n_rtmp_push && strcmp(old->rtmp_push[k].name, p->name)) ++k;
+        if (k == old->n_rtmp_push) {
+            int found = -1, n = 0;
+            for (int j = 0; j < old->n_rtmp_push; ++j) {
+                const config_rtmp_push_t *o = &old->rtmp_push[j];
+                if (strcmp(o->url, p->url)) continue;
+                int kept = 0;
+                for (int m = 0; m < nc->n_rtmp_push && !kept; ++m) kept = !strcmp(nc->rtmp_push[m].name, o->name);
+                if (kept) continue;
+                found = j;
+                ++n;
+            }
+            if (n == 1) k = found;
+        }
+        char path[64];
+        snprintf(path, sizeof path, "rtmp_push[%d].key", i);
+        rtmp_url_t a, b;
+        char e[96];
+        if (k == old->n_rtmp_push) {
+            schema_error(errs, path, "key \"***\" does not match a stored push of that name; send the key");
+            rc = -1;
+        } else if (rtmp_url_parse(p->url, "k", &a, e, sizeof e) < 0 ||
+                   rtmp_url_parse(old->rtmp_push[k].url, "k", &b, e, sizeof e) < 0 || strcasecmp(a.host, b.host)) {
+            schema_error(errs, path, "the server changed: send the key again (\"***\" keeps it for its own server)");
+            rc = -1;
+        } else {
+            snprintf(p->key, sizeof p->key, "%s", old->rtmp_push[k].key);
+        }
+    }
     return rc;
 }
 
@@ -1961,6 +1999,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
                 schema_keep_secrets(&config_schema.sections[i], np, op);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
@@ -2047,6 +2086,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     int rc = schema_check_utf8(&config_schema, NULL, np, errs);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);

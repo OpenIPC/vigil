@@ -99,6 +99,7 @@
 #include "detect.h"
 #include "cam_io.h"
 #include "onvif_events.h"
+#include "rtmp_push.h"
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
@@ -490,16 +491,18 @@ static void servers_quiet(void)
     if (q == g_servers_quiet) return;
     if (q) {
         rtsp_server_stop();
+        rtmp_push_stop();
         netip_server_stop();
         onvif_stop();
         disc_scan_stop();
-        vg_log("firmware upgrade: the RTSP, ONVIF and NETIP servers stopped");
+        vg_log("firmware upgrade: the RTMP pushes and the RTSP, ONVIF and NETIP servers stopped");
     } else {
         vigil_config_t *c = malloc(sizeof *c);
         if (c) {
             config_get(c);
             onvif_start();
             netip_server_start(&c->netip_server, hal_caps()->name);
+            rtmp_push_apply(c);
             rtsp_server_start();
             free(c);
         }
@@ -912,6 +915,7 @@ static void apply_config_(void)
     apply_output_adj(&c->display, 0);
     channels_set_aspect(video_aspect(c->display.video_aspect));
     if (!g_servers_quiet) rtsp_server_apply();
+    if (!g_servers_quiet) rtmp_push_apply(c);
     apply_zero(c);
     g_applied_gen = gen;
     config_mark_applied(gen);
@@ -1443,6 +1447,7 @@ int main(int argc, char **argv)
         onvif_start();                  /* the same */
         netip_server_start(&running->netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
+        rtmp_push_apply(running);       /* the pushes to RTMP servers (docs/rtmp.md) */
         apply_zero(running);
         /* The memory split the mode in force needs, set and rebooted for
          * once on a fresh board (mgmt.h): after apply_zero, which says
@@ -1475,6 +1480,7 @@ int main(int argc, char **argv)
         }
         mgmt_fw_quiet_hook(0);
         stop_zero();
+        rtmp_push_stop();
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();
