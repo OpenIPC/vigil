@@ -176,10 +176,8 @@ static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, s
     char path[400];
     if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
         char root[256];
-        if (ai_img_root(root, sizeof root) < 0 ||
-            ai_img_path(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, path, sizeof path) < 0)
-            return -1;
-        return read_file(path, data, len);
+        if (ai_img_root(root, sizeof root) < 0) return -1;
+        return ai_img_read_id(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, data, len);
     }
     if (strchr(key, '/') || strchr(key, ':') || snap_find(dirs, key, path, sizeof path) < 0) return -1;
     return read_file(path, data, len);

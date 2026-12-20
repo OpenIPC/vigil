@@ -2869,25 +2869,11 @@ static int pics_query(int ch, time_t from, time_t to, const char *ev, const char
 /* A detection's picture file: 0 with its JPEG (*jpg malloc'ed), -1. */
 static int pic_read(uint64_t id, int pic, uint8_t **jpg, size_t *len)
 {
-    char root[256], path[512];
+    char root[256];
     *jpg = NULL;
-    if (ai_img_root(root, sizeof root) != 0 ||
-        ai_img_path(root, id, pic == 2 ? AI_PIC_TARGET : AI_PIC_FULL, path, sizeof path) != 0)
-        return -1;
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    uint8_t *b = NULL;
-    long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (n > 0 && n <= (long)AI_PUSH_IMG_MAX && fseek(f, 0, SEEK_SET) == 0 && (b = malloc((size_t)n)) != NULL &&
-        fread(b, 1, (size_t)n, f) != (size_t)n) {
-        free(b);
-        b = NULL;
-    }
-    fclose(f);
-    if (!b) return -1;
-    *jpg = b;
-    *len = (size_t)n;
-    return 0;
+    *len = 0;
+    if (ai_img_root(root, sizeof root) != 0) return -1;
+    return ai_img_read_id(root, id, pic == 2 ? AI_PIC_TARGET : AI_PIC_FULL, jpg, len);
 }
 
 /* OPFileQuery Type "jpg": the cameras' event pictures as files (their
@@ -3237,7 +3223,7 @@ static time_t recorded_in(rec_pool_t *pool, int ch, time_t a, time_t b)
 
 typedef struct {
     time_t t;
-    uint64_t id;                /* an event picture's (read when sent); 0: the recording's, in jpg */
+    uint64_t id;                /* an event picture's; 0: the recording's (either read before JpgNum is said) */
     unsigned w, h;
     uint8_t *jpg;
     size_t len;
@@ -3264,7 +3250,7 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     *bq = (bq_t){ .ch = ch, .from = from, .to = to, .ev = any ? NULL : type, .want = want };
     int have_root = ai_img_root(root, sizeof root) == 0;
     if (have_root) pics_days(from, to, root, bq_day, bq);
-    /* Each slice: its first event picture whose file is still there; for
+    /* Each slice: its first event picture that can still be read; for
      * all types (XM's playback strip: a clip's pictures), else the
      * recording's picture at the slice's first recorded moment, as stock
      * recorders give. Made before JpgNum is said: none announced and then
@@ -3272,12 +3258,12 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     rec_pool_t *pool = any ? play_pool() : NULL;
     int take = 0;
     for (int b = 0; b < want; ++b) {
-        char path[512];
-        if (bq->has[b] && have_root && ai_img_path(root, bq->pick[b].id, AI_PIC_FULL, path, sizeof path) == 0 &&
-            access(path, R_OK) == 0) {
+        uint8_t *pj;
+        size_t pl;
+        if (bq->has[b] && have_root && ai_img_read(root, &bq->pick[b], AI_PIC_FULL, &pj, &pl) == 0) {
             const ai_img_rec_t *x = &bq->pick[b];
             sel[take++] = (brev_t){ .t = (time_t)(x->time_ms / 1000), .id = x->id, .w = (unsigned)x->full_w,
-                                    .h = (unsigned)x->full_h };
+                                    .h = (unsigned)x->full_h, .jpg = pj, .len = pl };
             continue;
         }
         if (!pool) continue;
@@ -3303,11 +3289,7 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     pthread_mutex_unlock(&g_lock);
     for (int k = 0; k < take && rc == 0; ++k) {
         brev_t *x = &sel[k];
-        if (x->id && pic_read(x->id, 1, &x->jpg, &x->len) != 0) {
-            /* gone since it was counted (the oldest day dropped meanwhile): XM
-             * has no way to take a count back; an empty frame, said in the log */
-            vg_log("netip server: %s: thumbnail %llx went before it was sent", c->peer_s, (unsigned long long)x->id);
-        }
+
         struct tm tm;
         localtime_r(&x->t, &tm);
         uint8_t fh[16], hdr[NETIP_HDR_LEN];

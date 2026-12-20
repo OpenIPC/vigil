@@ -1489,20 +1489,30 @@ vigil-images/
   days                  "#vigil-images 1", then "YYYYMMDD <bytes> <detections>" a day; rewritten whole
   2026/11/29/
     index               a line per detection, appended
-    000012-f.jpg        detection 12's whole frame, as the camera sent it
-    000012-t.jpg        its target
+    pics                the day's pictures, appended: each detection's
+                        whole frame, as the camera sent it, then its target
 ```
+
+A day's pictures are one file, not a file each: a plate camera's
+17,000 pictures a day would take as many inodes (a disk made with an
+inode per 4 MiB ran out in a week) and, on exFAT, a cluster each. Days
+written before the pack (`000012-f.jpg`, `000012-t.jpg`, a file each)
+are read as they are.
 
 An index line is tab-separated text, readable on a PC: seq, time (Unix
 ms), camera, kind (`plate`, `human`, `face`, `vehicle`), the pictures kept
 (1 the frame, 2 the target), each picture's bytes, width and height, the
 target's box in the frame (x y w h), confidence, plate colour, the
-camera's object id, the plate, the camera's word for the detection. A
+camera's object id, the plate, the camera's word for the detection, the
+unconfirmed mark, the frame's offset in the day's pack (the target right
+after it; -1 or none: a file each). A
 detection's id is its day and seq (`20261129000012`): the API and the
 screen go from an id to its day's index and its files without listing a
 directory. A line torn by a power cut (no newline) is not read, and the
 next one starts on a line of its own; a picture written whose line was
-not is dropped with its day. The pictures are written before their line.
+not is dropped with its day. The pictures are written before their line:
+a power cut leaves at most bytes in the pack no line points to, and a
+write that fails is cut off again.
 
 **Room.** The share is `images_pct` of the filesystem. A pool made or
 grown on that disk leaves it free beside its reserve, as it does the

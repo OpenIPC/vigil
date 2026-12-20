@@ -498,18 +498,9 @@ static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
             : !strcmp(k, "full") ? AI_PIC_FULL : !strcmp(k, "target") ? AI_PIC_TARGET : 0;
     if (!pic) return send_error(conn, 400, "kind: full or target", NULL);
     if (!(r.pics & pic)) return send_error(conn, 404, pic == AI_PIC_FULL ? "no frame kept" : "no target kept", NULL);
-    char path[400];
-    if (ai_img_path(root, id, pic, path, sizeof path) < 0) return send_error(conn, 404, "no such picture", NULL);
-    FILE *f = fopen(path, "rb");
-    if (!f) return send_error(conn, 404, "the picture is gone", NULL);
-    uint32_t want = pic == AI_PIC_FULL ? r.full_len : r.target_len;
-    unsigned char *b = want && want <= AI_PUSH_IMG_MAX ? malloc(want) : NULL;
-    size_t got = b ? fread(b, 1, want, f) : 0;
-    fclose(f);
-    if (!b || got != want) {
-        free(b);
-        return send_error(conn, 500, "cannot read the picture", NULL);
-    }
+    uint8_t *b;
+    size_t got;
+    if (ai_img_read(root, &r, pic, &b, &got) < 0) return send_error(conn, 404, "the picture is gone", NULL);
     char cl[24], disp[96];
     snprintf(cl, sizeof cl, "%zu", got);
     snprintf(disp, sizeof disp, "inline; filename=\"%llu-%s.jpg\"", (unsigned long long)id,

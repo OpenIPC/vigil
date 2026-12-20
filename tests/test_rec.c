@@ -3502,9 +3502,29 @@ static void test_images_store(void)
     CHECK(ai_img_put(&s, &r, full, sizeof full, NULL, 0, limit, d1, err, sizeof err) == 0 && r.id == 20261126000001ull &&
               r.pics == AI_PIC_FULL,
           "a person, the frame alone");
-    CHECK(ai_img_path(root, 20261126000000ull, AI_PIC_TARGET, path, sizeof path) == 0 &&
-              strstr(path, "/2026/11/26/000000-t.jpg") && file_size(path) == (int)sizeof crop,
-          "the files by id, without listing: %s", path);
+    {
+        uint8_t *pb = NULL, *fb = NULL;
+        size_t pn = 0, fn = 0;
+        snprintf(path, sizeof path, "%s/2026/11/26/pics", root);
+        int rt = ai_img_read_id(root, 20261126000000ull, AI_PIC_TARGET, &pb, &pn);
+        int rf = ai_img_read_id(root, 20261126000000ull, AI_PIC_FULL, &fb, &fn);
+        CHECK(rt == 0 && pn == sizeof crop && !memcmp(pb, crop, pn) && rf == 0 && fn == sizeof full &&
+                  !memcmp(fb, full, fn) && file_size(path) == (int)(2 * sizeof full + sizeof crop),
+              "the pictures by id from the day's pack, the frame then the target (%d %zu, %d %zu)", rt, pn, rf, fn);
+        free(pb);
+        free(fb);
+        /* a day written before the pack: a file each, still read */
+        ai_img_rec_t old = { .id = 20261126000042ull, .pics = AI_PIC_FULL, .full_len = sizeof crop, .pack_off = -1 };
+        char op[800];
+        CHECK(ai_img_path(root, old.id, AI_PIC_FULL, op, sizeof op) == 0, "an old picture's path");
+        FILE *of = fopen(op, "wb");
+        fwrite(crop, 1, sizeof crop, of);
+        fclose(of);
+        CHECK(ai_img_read(root, &old, AI_PIC_FULL, &pb, &pn) == 0 && pn == sizeof crop && !memcmp(pb, crop, pn),
+              "a picture of its own file read as before");
+        free(pb);
+        unlink(op);
+    }
     ai_img_rec_t *all;
     int n = ai_img_day_read(root, 20261126, &all);
     CHECK(n == 2 && all[0].cam == 1 && all[0].kind == AI_KIND_PLATE && !strcmp(all[0].plate, "ABC123") &&
