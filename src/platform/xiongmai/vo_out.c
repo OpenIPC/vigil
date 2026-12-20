@@ -111,6 +111,7 @@ typedef struct {
     uint32_t  phys;
     void     *base;
     size_t    len;
+    uint32_t  cap;                          /* bytes the block holds */
 } ui_buf_t;
 
 /* The output modes, with the driver's sync indices (open_vo, xm8520d_vo.c's
@@ -134,7 +135,16 @@ typedef struct {
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int       g_fd = -1;
 static int       g_mode = -1;               /* k_modes index; -1 no output */
-static unsigned  g_w, g_h;                  /* the screen: the video layer */
+static unsigned  g_w, g_h;                  /* the screen (the UI's coordinates) */
+/* The video layer: the output's own size where the decoder scales every
+ * picture to its tile itself (vo_out_native_video), so the VO does not
+ * scale it again; else the screen's, scaled to the output. g_lock. */
+static int       g_native;
+static unsigned  g_lw, g_lh;
+/* open_vo takes the layer's block at the first layer set after a reset,
+ * sized for that layer, and never grows it: the XM8536E's first set is
+ * the largest mode's, so a native layer fits at any output. */
+static int       g_sized;
 static unsigned  g_out_w, g_out_h, g_out_hz;
 
 /* The tiles, set by the core's threads. Taken after g_lock. */
@@ -228,6 +238,8 @@ static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h, unsig
 {
     struct mmz_rec r;
     uint32_t size = w * h * bpp;
+    /* ARGB1555: room for the largest mode, drawn at the output's size */
+    if (bpp == 2 && k_modes[0].w * k_modes[0].h * 2 > size) size = k_modes[0].w * k_modes[0].h * 2;
     memset(&r, 0, sizeof r);
     snprintf(r.name, sizeof r.name, "%s", name);
     if (ioctl(g_mmz, MMZ_GET, &r) != 0 || !r.phys || r.size < size) {
@@ -248,7 +260,8 @@ static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h, unsig
         u->base = NULL;
         return -1;
     }
-    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * bpp, .width = w, .height = h, .bpp = bpp };
+    u->cap = size;
+    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * bpp, .width = w, .height = h, .bpp = bpp, .gen = 1 };
     memset(u->base, 0, size);                   /* transparent */
     return 0;
 }
@@ -273,6 +286,28 @@ static unsigned ui_bpp(unsigned w)
     fprintf(stderr, "xiongmai: the UI in ARGB1555: the image layer reads %u bytes of a line, not %u\n",
             VO_IMG_LINE_MAX, w * 4);
     return 2;
+}
+
+/* The UI's buffers at mode m: ARGB1555 ones at the output's size where
+ * they hold it (vo_ui_buf_t), else the screen's; blank, with a new gen,
+ * when that changes. g_lock held. */
+static void ui_fit(unsigned m)
+{
+    for (int i = 0; i < 2; ++i) {
+        ui_buf_t *u = &g_ui[i];
+        if (!u->base) continue;
+        unsigned w = g_w, h = g_h;
+        if (u->buf.bpp == 2 && k_modes[m].w * k_modes[m].h * 2 <= u->cap) {
+            w = k_modes[m].w;
+            h = k_modes[m].h;
+        }
+        if (w == u->buf.width && h == u->buf.height && w * u->buf.bpp == u->buf.pitch) continue;
+        u->buf.width = w;
+        u->buf.height = h;
+        u->buf.pitch = w * u->buf.bpp;
+        u->buf.gen++;
+        memset(u->base, 0, u->cap);
+    }
 }
 
 static void ui_free(void)
@@ -303,10 +338,19 @@ static int ui_set_img(int i, unsigned m);
 static int picture_apply(void);
 static void cur_output(unsigned w, unsigned h);
 
-/* The part of its tile a channel covers. The VO cannot crop: fill fits. */
+/* The part of its tile a channel covers, on the video layer (the tile's
+ * screen rectangle scaled to the layer). The VO cannot crop: fill fits. */
 static vg_rect_t tile_window(const tile_t *t)
 {
-    vg_rect_t w = aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+    vg_rect_t at = t->at;
+    if (g_lw != g_w || g_lh != g_h) {
+        int x1 = (int)((int64_t)(at.x + at.w) * g_lw / g_w), y1 = (int)((int64_t)(at.y + at.h) * g_lh / g_h);
+        at.x = (int)((int64_t)at.x * g_lw / g_w);
+        at.y = (int)((int64_t)at.y * g_lh / g_h);
+        at.w = x1 - at.x;
+        at.h = y1 - at.y;
+    }
+    vg_rect_t w = aspect_fit(&at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
     /* The decoder's post-processor writes the window's size: on an
      * NBD88X09S-KL it broke off pictures 426 wide (3x3) or 180 and 540 high
      * (1+7), and ran into timeouts, where 640x360 and 320x180 came out
@@ -386,19 +430,31 @@ static int place_tiles(void)
     memcpy(g_on, g_tile, sizeof g_on);
     g_tdirty = 0;
     pthread_mutex_unlock(&g_tlock);
-    memset(r, 0, sizeof r);
-    r[4] = g_w;
-    r[5] = g_h;
-    r[8] = k_modes[g_mode].w;
-    r[9] = k_modes[g_mode].h;
     g_missing = 0;
     pthread_mutex_lock(&g_vlock);
     for (unsigned ch = 0; ch < VO_TILES; ++ch) chn_down(ch);
-    g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
+    if (!g_sized && vo_is_xm8536e()) {
+        memset(r, 0, sizeof r);
+        r[4] = r[8] = k_modes[0].w;
+        r[5] = r[9] = k_modes[0].h;
+        g_sized = vo_frame_cmd(VO_SET_LAYER, r) == 0;
+    }
+    for (int native = g_native;; native = 0) {
+        g_lw = native ? k_modes[g_mode].w : g_w;
+        g_lh = native ? k_modes[g_mode].h : g_h;
+        memset(r, 0, sizeof r);
+        r[4] = g_lw;
+        r[5] = g_lh;
+        r[8] = k_modes[g_mode].w;
+        r[9] = k_modes[g_mode].h;
+        g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
+        if (!g_no_layer || !native || (g_lw == g_w && g_lh == g_h)) break;
+        fprintf(stderr, "xiongmai: no %ux%u video layer; the screen's, scaled\n", g_lw, g_lh);
+    }
     if (!g_no_layer) {
         /* The layer's block, as the driver sizes it: three screens, the
          * width rounded up. Tiles that overlap may not all fit. */
-        g_room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
+        g_room = ((g_lw + 383) & 0xfffffe80u) * g_lh * 3 / 2 * 3;
         place_channels((1u << VO_TILES) - 1);
     }
     pthread_mutex_unlock(&g_vlock);
@@ -421,6 +477,7 @@ static int output_up(unsigned m)
     g_ui_on = 0;
     g_mode = (int)m;
     if (place_tiles()) return -1;
+    ui_fit(m);
     if (g_ui_front >= 0 && ui_set_img(g_ui_front, m)) return -1;
     g_out_w = k_modes[m].w;
     g_out_h = k_modes[m].h;
@@ -428,8 +485,8 @@ static int output_up(unsigned m)
     /* a new timing may set the colour and the cursor plane back */
     picture_apply();
     cur_output(g_out_w, g_out_h);
-    fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
-            g_out_hz, g_w, g_h);
+    fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, the video layer %ux%u%s\n", g_out_w, g_out_h,
+            g_out_hz, g_lw, g_lh, g_native ? "" : ", scaled to it");
     return 0;
 }
 
@@ -928,6 +985,7 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_fd < 0) { perror("xiongmai: /dev/vo"); goto fail; }
     memset(r, 0, sizeof r);
     if (vo_cmd(VO_RESET, r)) goto fail;
+    g_sized = 0;
     g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
     unsigned bpp = ui_bpp(w);
@@ -997,6 +1055,13 @@ vo_ui_buf_t *vo_ui_buf(int i)
     return &g_ui[i].buf;
 }
 
+/* Buffer i as it is, on the screen or not: to read from. */
+vo_ui_buf_t *vo_ui_buf_now(int i)
+{
+    if ((i != 0 && i != 1) || !g_ui[i].base) return NULL;
+    return &g_ui[i].buf;
+}
+
 /* The whole buffer: 7 ms for 1280x720 on an XM8536D. */
 static int ui_flush(ui_buf_t *u)
 {
@@ -1038,8 +1103,10 @@ static int ui_set_img(int i, unsigned m)
                 vo_ui_buf_t *b = &g_ui[k].buf;
                 b->bpp = 2;
                 b->pitch = b->width * 2;
-                memset(b->map, 0, (size_t)b->pitch * b->height);
+                b->gen++;
+                memset(b->map, 0, g_ui[k].cap);
             }
+            ui_fit(m);
             return ui_set_img(i, m);
         }
         if (may_log()) fprintf(stderr, "xiongmai: vo ioctl 0x%08x: %s\n", VO_SET_IMG, strerror(e));
@@ -1150,4 +1217,16 @@ int vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride)
     }
     pthread_mutex_unlock(&g_vlock);
     return up ? 0 : -1;
+}
+
+void vo_out_native_video(int on)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_native != !!on) {
+        g_native = !!on;
+        if (g_mode >= 0 && place_tiles() == 0)
+            fprintf(stderr, "xiongmai: the video layer %ux%u%s\n", g_lw, g_lh,
+                    g_lw == k_modes[g_mode].w && g_lh == k_modes[g_mode].h ? ", the output's own" : ", scaled to it");
+    }
+    pthread_mutex_unlock(&g_lock);
 }

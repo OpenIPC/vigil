@@ -572,6 +572,10 @@ void vdec_xm_init(hal_caps_t *caps)
     caps->decoder = 1;
     caps->dec_shown_only = 1;
     caps->dec_still = g.mode == MODE_H265;     /* hal_dec_still: a keyframe on a decoder of its own */
+    /* The XM8536E's post-processor scales up as well as down: the video
+     * layer at the output's own size, each picture scaled once, to its
+     * tile at the output's pixels, rather than again by the VO */
+    vo_out_native_video(g.mode == MODE_H265 && vc8kd_pp_at384());
     /* the post-processor's largest output; not read on a board yet */
     caps->dec_max_w = 4096;
     caps->dec_max_h = 2304;

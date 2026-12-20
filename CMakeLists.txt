@@ -448,8 +448,10 @@ if(NOT VIGIL_PLATFORM_DETECT)
 endif()
 
 # Pictures as every platform's decoders and scalers hand them out
-# (semi-planar 4:2:0) into hal_pic_t: shared, SoC-neutral.
-list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c)
+# (semi-planar 4:2:0) into hal_pic_t, and the UI scaled into a display
+# plane (px_scale.h): shared, SoC-neutral.
+list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c
+  ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
 list(APPEND VIGIL_PLATFORM_INCLUDES ${CMAKE_SOURCE_DIR}/src/platform/pic)
 
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})

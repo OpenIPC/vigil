@@ -19,9 +19,22 @@ one of these, else the largest of them the EDID lists (a 4K television gets
 1920x1080). Without a monitor's EDID (VGA alone), "auto" is 1280x720.
 
 Each tile is a channel of its own on the VO's video layer, the UI above them
-on the image layer. Both layers are vigil's 1280x720 screen, which the VO
-scales to the output. Until there is a decoder the channels stay hidden and
-the tiles are black. What `open_vo` allows, for the decoder to come:
+on the image layer. On the XM8536D both layers are vigil's 1280x720 screen,
+which the VO scales to the output. On the XM8536E both are the output's own
+size: the decoder's post-processor scales each picture to its tile at the
+output's pixels, up as well as down (`vo_out_native_video`), and the UI is
+scaled by vigil (below). At 1080p the VO scaling a 1280x720 video layer
+1.5 times took the decoder's 640x360 tiles (themselves scaled down from
+the cameras' 800x448 and 704x576 sub-streams) up to 960x540 again, soft
+and with the compression's blocks enlarged; the 960x536 tiles made
+straight from the streams are sharper and match ffmpeg's scaling of the
+same pictures more closely (PSNR 28 dB against 26). `open_vo` makes the
+layer's block at the first layer set after a reset, for that size, and
+never makes it larger, so vigil's first set on the XM8536E is 1920x1080's
+(9.5 MB of media memory, 4.2 MB at 1280x720); a larger layer it refuses
+is left at the screen's size, scaled. Until there is a decoder the
+channels stay hidden and the tiles are black. What `open_vo` allows, for
+the decoder:
 
 - A channel has no scaler: pictures must arrive at their tile's size, and
   there is no digital zoom.
@@ -43,11 +56,27 @@ other than standard, the controls are left as the driver set them.
 The XM8536E's image layer (the UI's) reads at most 4096 bytes of a line: a
 longer one wraps, its tail shown at the left (on an NBD88X16S-KL-V3 the
 clock came out twice, and no register lifts the limit). A 1280-pixel
-ARGB8888 line is 5120 bytes, so there the UI is ARGB1555 at the same
-1280x720, a pixel opaque from half its alpha up (the layer's alpha1 set,
-without which every pixel is transparent). vigil picks it when
-`/proc/umap/vo` names `xm8536e_vo`, and when `open_vo` refuses an ARGB8888
-layer that long.
+ARGB8888 line is 5120 bytes, so there the UI is ARGB1555, a pixel opaque
+from half its alpha up (the layer's alpha1 set, without which every pixel
+is transparent). vigil picks it when `/proc/umap/vo` names `xm8536e_vo`,
+and when `open_vo` refuses an ARGB8888 layer that long. The layer's
+format register (+0x6038) takes no other: values 0, 2, 4 and 6 read
+ARGB1555, 3 and 5 ARGB8888.
+
+The ARGB1555 buffers are the output's size (1920x1080 is 3840 bytes a
+line), and vigil scales its 1280x720 UI into them with the shared scale
+the Novatek HAL uses (`src/platform/pic/px_scale.c`): bilinear on the
+8-bit alpha before it is cut to one bit, the colour dithered to 5 bits a
+channel with a 4x4 ordered pattern. Left to the VO, a 1-bit picture is
+scaled by repeating pixels: at 1080p every other column and row twice, so
+text had strokes of uneven width, letters lost strokes (the tiles' names
+and the clock, 9 to 12 pixels high at the default UI size, were the
+worst), and the menus' dark gradient showed eight bands. The two buffers
+take 8 MB of media memory (3.6 MB at 1280x720). A full screen takes about
+65 ms of the two Cortex-A5 cores (the rows split between the UI thread
+and a helper); a refresh copies the last one's changes from the buffer on
+the screen rather than scaling them again. At 1280x720 the buffers are the
+UI's size and only dithered.
 
 ## What this HAL does not do yet
 
@@ -61,8 +90,10 @@ the cameras' own or `hal_dec_still`'s (below).
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)),
 **measured** on an NBD88X16S-KL-V3. The video memory is `open_mmz`'s
 zone (110 MB there), and every layout has the decoders' shared stream
-buffer (2 MB), the video layer's block (4.2 MB at 1280x720) and the UI's
-two buffers, read from `/proc/umap/mmz` once they are made. One decoder
+buffer (2 MB), the video layer's block (9.5 MB on the XM8536E, made for
+1920x1080 whatever the output; 4.2 MB at 1280x720 on the XM8536D) and the
+UI's two buffers (8 MB on the XM8536E), read from `/proc/umap/mmz` once
+they are made. One decoder
 is its DPB slots, each the picture with 64-aligned sides at 58/32 bytes a
 pixel (H.264's NV12 and 80 bytes a macroblock of motion vectors; H.265's,
 51/32 with its smallest CTBs, fits under it), four slots, and a 4 KiB
@@ -143,7 +174,12 @@ the field table in the board's stock application, and that application's
 set-up. Its crop and visible size count pixel pairs (a whole size read
 past the picture, into the next one), and it scales down from
 in * 65536 / out: the other form its application has, out * 65536 / in,
-hung the horizontal pass.
+hung the horizontal pass. It scales up too (mode 1, (out - 1) * 65536 /
+(in - 1) and its inverse, as the application sets it): at 1080p a 2x2
+tile is 960x536, larger than the cameras' sub-streams. A test camera's
+704x576 stream in such a tile, read back from the VO buffers, matched
+ffmpeg's bilinear scaling of the same pictures at every place in the GOP
+(PSNR about 28 dB; the difference is at edges, the filters').
 
 H.264 runs in mode 15, the core's High 10 pipeline, which takes 8-bit
 streams too. The core parses each slice header itself: it is told how long

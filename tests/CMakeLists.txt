@@ -5,7 +5,7 @@ add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c
                ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_mmz.c
-               ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_ui_scale.c)
+               ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
 target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common
                            ${CMAKE_SOURCE_DIR}/src/platform/pic

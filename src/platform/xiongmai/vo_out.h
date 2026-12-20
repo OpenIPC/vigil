@@ -17,17 +17,23 @@
 int  vo_out_open(unsigned w, unsigned h, const vg_mode_t *out);
 void vo_out_close(void);
 
-/* The UI's two buffers, the screen's size: ARGB8888 (premultiplied), or
- * ARGB1555 (bit 15 opaque) where the image layer cannot read an ARGB8888
- * line that long (`bpp` 4 or 2). Buffer i to draw into (waits until it
- * has left the screen), NULL without an output; buffer i to the screen,
- * 0 or -1. */
+/* The UI's two buffers: ARGB8888 (premultiplied) at the screen's size,
+ * scaled to the output by the VO; or ARGB1555 (bit 15 opaque) where the
+ * image layer cannot read an ARGB8888 line that long (`bpp` 4 or 2), at
+ * the output's own size where they hold it, for the UI to scale itself
+ * to: the VO scales a 1-bit alpha by repeating pixels, a 1.5 x 1.5 from
+ * 1280x720 to 1080p doubling every other one. `gen` changes when the
+ * size or format does (blank buffers: draw all of the UI again). Buffer
+ * i to draw into (waits until it has left the screen), NULL without an
+ * output; buffer i to the screen, 0 or -1. */
 typedef struct {
     uint8_t *map;
     unsigned pitch, width, height;
     unsigned bpp;
+    unsigned gen;
 } vo_ui_buf_t;
 vo_ui_buf_t *vo_ui_buf(int i);
+vo_ui_buf_t *vo_ui_buf_now(int i);         /* without the wait: to read from */
 int          vo_ui_show(int i);
 
 /* The pointer on the VO's cursor plane (hal_ui.h's cursor calls): the
@@ -48,6 +54,12 @@ void vo_video_lock(void);
 void vo_video_unlock(void);
 int  vo_chn_buf_get(int ch, vo_chn_buf_t *b);
 void vo_chn_buf_put(int ch, const vo_chn_buf_t *b);
+/* The video layer at the output's own size (the tiles' windows scaled
+ * from the screen's coordinates), for a decoder that scales every picture
+ * to its window, up as well as down: no second scaling by the VO. Off:
+ * the layer is the screen's size, scaled by the VO. */
+void vo_out_native_video(int on);
+
 /* Channel ch's window as it is now: its buffers' width, height and
  * stride. 0, or -1 when the channel is not up. */
 int  vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride);

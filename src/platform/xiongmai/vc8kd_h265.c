@@ -310,16 +310,17 @@ void vc8kd_pp(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, u
  * table and the set-up read from the NBD88X16S-KL-V3's Sofia, a run's
  * registers seen in qemu-bench): unit 0 on in the mask; the crop and the
  * visible size in pixel pairs (a whole size read past the picture, into
- * whatever memory follows it); the filters' taps 5; for an axis that
- * shrinks, mode 2 and in * 65536 / out rounded, again rounded up to even
- * in the other field (its "ceil(out * 65536 / in)" form hung the
- * horizontal pass on a board); an axis left alone has step 1. It does
- * not scale up here either. */
+ * whatever memory follows it); the filters' taps 5. Each axis on its own:
+ * - shrinking: mode 2, in * 65536 / out rounded, and again rounded up to
+ *   even in the other field (its "ceil(out * 65536 / in)" form hung the
+ *   horizontal pass on a board);
+ * - growing (a tile larger than the stream, at 1080p): mode 1,
+ *   (out - 1) * 65536 / (in - 1), and (in - 1) * 65536 / (out - 1) in the
+ *   other field, as the application's set-up has it;
+ * - the same size: step 1. */
 void vc8kd_pp384(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy, unsigned ow, unsigned oh,
                  uint32_t y, uint32_t c, uint32_t stride)
 {
-    if (ow > vw) ow = vw;
-    if (oh > vh) oh = vh;
     SET(r, VF_E_PP_UNITS, 1);
     SET(r, VF_E_PP_OUT_LU_BASE_LSB, y);
     SET(r, VF_E_PP_OUT_CH_BASE_LSB, c);
@@ -338,6 +339,10 @@ void vc8kd_pp384(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy
         SET(r, VF_E_PP_HOR_SCALE_MODE, 2);
         SET(r, VF_E_PP_HOR_RATIO, q);
         SET(r, VF_E_PP_HOR_RATIO_EVEN, q + (q & 1));
+    } else if (ow > vw && vw > 1) {
+        SET(r, VF_E_PP_HOR_SCALE_MODE, 1);
+        SET(r, VF_E_PP_HOR_RATIO, (uint32_t)(((uint64_t)(ow - 1) << 16) / (vw - 1)));
+        SET(r, VF_E_PP_HOR_RATIO_EVEN, (uint32_t)(((uint64_t)(vw - 1) << 16) / (ow - 1)));
     } else {
         SET(r, VF_E_PP_STEP_X, 1);
     }
@@ -346,6 +351,10 @@ void vc8kd_pp384(uint32_t *r, unsigned vw, unsigned vh, unsigned cx, unsigned cy
         SET(r, VF_E_PP_VER_SCALE_MODE, 2);
         SET(r, VF_E_PP_VER_RATIO, q);
         SET(r, VF_E_PP_VER_RATIO_EVEN, q + (q & 1));
+    } else if (oh > vh && vh > 1) {
+        SET(r, VF_E_PP_VER_SCALE_MODE, 1);
+        SET(r, VF_E_PP_VER_RATIO, (uint32_t)(((uint64_t)(oh - 1) << 16) / (vh - 1)));
+        SET(r, VF_E_PP_VER_RATIO_EVEN, (uint32_t)(((uint64_t)(vh - 1) << 16) / (oh - 1)));
     } else {
         SET(r, VF_E_PP_STEP_Y, 1);
     }
