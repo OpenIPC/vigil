@@ -32,7 +32,7 @@
   const CAM_KINDS = 11;     // CAM_SOURCES' first: the camera's event types (what it says it reports names them)
   // The storage's alarms together (the disks', RAID's, the shares'), then the rest.
   const SYS_SOURCES = ['camera_offline', 'disk_full', 'disk_error', 'disk_warning', 'no_disk', 'raid_degraded', 'nas_lost',
-    'rec_failed', 'net_down', 'ip_conflict', 'login_lockout'];
+    'rec_failed', 'rec_slow', 'net_down', 'ip_conflict', 'login_lockout'];
   // what the recorder finds itself (faces and plates greyed where the board has no model), as the screen's k_rec_sources
   const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_face', 'rec_plate', 'rec_loiter'];
   const LOIT_WHO = [['both', 'People and vehicles'], ['people', 'People'], ['vehicles', 'Vehicles']];

@@ -13,7 +13,7 @@ const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "motion", "human", "face", "vehicle", "line_crossing", "intrusion", "video_loss", "tamper", "alarm_input",
     "other", "animal", "loitering", "camera_offline", "disk_full", "disk_error", "no_disk", "rec_failed", "net_down", "ip_conflict",
     "login_lockout", "plate", "raid_degraded", "nas_lost", "disk_warning", "rec_human", "rec_vehicle", "rec_animal",
-    "rec_plate", "rec_face", "rec_loiter", "plate_read", NULL,
+    "rec_plate", "rec_face", "rec_loiter", "plate_read", "rec_slow", NULL,
 };
 
 const char *const alarm_src_labels[ALARM_SRC_N] = {
@@ -21,7 +21,7 @@ const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Other alarm", "Animal", "Loitering", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",
     "Network cable unplugged", "IP address conflict", "Logins locked out", "Listed plate", "RAID degraded",
     "Network storage lost", "Disk health warning", "Person (recorder)", "Vehicle (recorder)", "Animal (recorder)",
-    "Plate read (recorder)", "Face (recorder)", "Loitering (recorder)", "Plate",
+    "Plate read (recorder)", "Face (recorder)", "Loitering (recorder)", "Plate", "Recording can't keep up",
 };
 
 _Static_assert((int)CH_EV_TYPES == (int)ALARM_SRC_CAMERA_OFFLINE && (1u << ALARM_SRC_VIDEO_LOSS) == CH_EV_VIDEO_LOSS &&

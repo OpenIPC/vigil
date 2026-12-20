@@ -13,6 +13,7 @@
 #include "cam_events.h"
 #include "channel.h"
 #include "log.h"
+#include "logs.h"
 #include "plate.h"
 #include "vg_thread.h"
 
@@ -808,6 +809,7 @@ void alarm_reset(void)
 static struct {
     int    told[ALARM_SRC_N][CH_KEYS];
     time_t down_since[CHANNEL_MAX];
+    uint64_t slow_lost;                 /* rec_slow: AUs dropped while it is on */
 } g_poll;
 
 static void tell(int src, int ch, int on, const char *detail, time_t now)
@@ -871,8 +873,27 @@ void alarm_poll_channels(time_t now)
         size_t l = strlen(cams[r]);
         snprintf(cams[r] + l, sizeof cams[r] - l, "%s%.23s", l ? ", " : "", ts[i].id);
     }
+    /* A target whose disk does not keep up: its queue full, pictures
+     * dropped to the next keyframe within the last REC_SLOW_HOLD s. In
+     * the alarm log too, with what it cost when it is over. */
+    char slow[64] = "";
+    uint64_t lost = 0;
+    for (int i = 0; i < nt; ++i) {
+        if (!rec_target_slow(&ts[i], now)) continue;
+        size_t l = strlen(slow);
+        snprintf(slow + l, sizeof slow - l, "%s%.23s", l ? ", " : "", ts[i].id);
+        lost += ts[i].drop_run;
+    }
     free(ts);
     for (size_t r = 0; r < sizeof rec / sizeof rec[0]; ++r) tell(rec[r].src, -1, cams[r][0] != 0, cams[r], now);
+    int was = g_poll.told[ALARM_SRC_REC_SLOW][0];
+    char detail[80];
+    snprintf(detail, sizeof detail, "%s: pictures dropped", slow);
+    if (slow[0] && !was) alarmlog_pushf(0, ALARM_REC_SLOW, 1, "%s: the disk does not keep up, pictures dropped", slow);
+    if (!slow[0] && was) alarmlog_pushf(0, ALARM_REC_SLOW, 0, "keeps up again; %llu pictures dropped",
+                                        (unsigned long long)g_poll.slow_lost);
+    if (slow[0]) g_poll.slow_lost = lost;
+    tell(ALARM_SRC_REC_SLOW, -1, slow[0] != 0, detail, now);
 }
 
 /* ---- the worker -------------------------------------------------------------------------- */

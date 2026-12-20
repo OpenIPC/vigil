@@ -125,7 +125,17 @@ at 4 Mbit/s about 8.5 minutes, at 512 kbit/s about an hour.
   recording when the pool is used up.
 - **Rewritten in place**: a reused chunk is written from its start over the
   old data; the file is never deleted or truncated, so the filesystem's
-  metadata does not change and nothing fragments.
+  metadata does not change and nothing fragments. A page (4 KiB) of it is
+  written whole the first time in a use: what a write leaves of a page
+  not yet written (the tail after a picture, the room kept for a moof)
+  gets zeros first. Otherwise the kernel reads the old page from the disk
+  before it merges a part of it, one seek per picture: on a 5400 rpm
+  laptop disk under ten cameras (an NT98321, 2.7 MB/s) those reads kept
+  the disk 99 % busy for 0.5 MB/s written, and two thirds of the pictures
+  were dropped.
+- **Not keeping up**: a target whose queue fills drops its streams to the
+  next keyframe (sub-streams first) and is the `rec_slow` alarm, Recording
+  can't keep up, on System alarms, until 60 s pass without a drop.
 - **Free chunks first**: a new pool, or chunks freed by deleting a camera's
   recordings, are used before any is reused.
 
