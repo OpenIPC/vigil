@@ -1,12 +1,12 @@
 # Xiongmai
 
-| | XM8536D |
-|---|---|
-| Boards | NBD88X09S-KL (256 MB RAM, 8 MB flash) |
-| Role | NVR: records network cameras; the screen on HDMI and VGA, with sound. **No decoder yet: the tiles show no picture** |
-| `VIGIL_PLATFORM` | `xiongmai` |
-| Drivers | [openxiongmai](https://github.com/OpenIPC/openxiongmai)'s open modules, called directly: `open_vo`, `open_mmz`, `open_i2s`, `open_acodec` |
-| UI format | ARGB8888, per-pixel alpha |
+| | XM8536D | XM8536E |
+|---|---|---|
+| Boards | NBD88X09S-KL (256 MB RAM, 8 MB flash) | NBD88X16S-KL-V3 (256 MB RAM) |
+| Role | NVR: records network cameras; the screen on HDMI and VGA, with sound. **Decoder off by default: the tiles show no picture** | NVR, the same, with H.265 cameras live in the tiles |
+| `VIGIL_PLATFORM` | `xiongmai` | `xiongmai` |
+| Drivers | [openxiongmai](https://github.com/OpenIPC/openxiongmai)'s open modules, called directly: `open_vo`, `open_mmz`, `open_i2s`, `open_acodec`, `open_h265d` | the same (the XM8536E's builds) |
+| UI format | ARGB8888, per-pixel alpha | ARGB1555, one bit of alpha |
 
 ## Screen
 
@@ -40,22 +40,32 @@ Display → Picture sets `open_vo`'s colour controls (luma, contrast, hue,
 saturation) on HDMI and VGA alike; sharpness is not there. Until a setting
 other than standard, the controls are left as the driver set them.
 
+The XM8536E's image layer (the UI's) reads at most 4096 bytes of a line: a
+longer one wraps, its tail shown at the left (on an NBD88X16S-KL-V3 the
+clock came out twice, and no register lifts the limit). A 1280-pixel
+ARGB8888 line is 5120 bytes, so there the UI is ARGB1555 at the same
+1280x720, a pixel opaque from half its alpha up (the layer's alpha1 set,
+without which every pixel is transparent). vigil picks it when
+`/proc/umap/vo` names `xm8536e_vo`, and when `open_vo` refuses an ARGB8888
+layer that long.
+
 ## What this HAL does not do yet
 
-There is no decoder in this HAL (the XM8536D has one; `open_vdec` is not
-driven yet), so the tiles are black and every feature built on decoded
-pictures has nothing to work with here: `hal_dec_still` (snapshots at the
-main stream's size, the Day summary's recording pictures) answers that
-this platform decodes nothing, and the Console's pictures are the menus
-over black (`hal_caps()->video_grab` 0: the Console's bar says so, as
-there is no video to read back). The snapshots are the cameras' own.
+The decoder puts pictures only into the tiles: `hal_dec_still`
+(snapshots at the main stream's size, the Day summary's recording
+pictures) answers that it is not on this platform yet, and the Console's
+pictures are the menus over black (`hal_caps()->video_grab` 0: the
+Console's bar says so, as there is no video to read back). The snapshots
+are the cameras' own. H.264 is not decoded yet, nor streams with B-frames
+(the core takes the camera's other stream, or none).
 
 ## The Mode's table
 
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
-There is no decoder yet (`max_decoders` -1) and no analytics engine, so
-no row decodes a camera and the page says both. The memory counted is
-the UI's two ARGB8888 frames in the MMZ, which is **estimated**:
+With no decoder (`max_decoders` -1: the XM8536D by default) no row decodes
+a camera; with one, as many as there are tiles, the decoder's memory not
+counted (not measured yet). There is no analytics engine. The memory
+counted is the UI's two frames in the MMZ, which is **estimated**:
 `open_mmz` reports no total.
 
 ## Sound
@@ -78,7 +88,7 @@ Known issues, on an NBD88X09S-KL:
 
 ## Decoder
 
-The decoder is the XM8536D's VeriSilicon VC8000D (`open_h265d`, `/dev/h265d`),
+The decoder is the SoC's VeriSilicon VC8000D (`open_h265d`, `/dev/h265d`),
 driven by vigil's own code: `vc8kd.c` runs one picture at a time from a
 register image, and `vdec_xm.c` feeds every channel from one worker thread.
 The core's post-processor writes each picture at its tile's size straight
@@ -86,8 +96,9 @@ into a buffer of the tile's VO channel (`open_vo` hands them out and shows
 what it is given back), so no picture passes through the CPU.
 
 `VIGIL_XM_DECODER` in vigild's environment picks what runs while the
-decoder is brought up; without it there is no decoder and the tiles stay
-black:
+decoder is brought up; without it the XM8536E decodes H.265 (`h265`) and
+the XM8536D has no decoder, its tiles black (OpenIPC/vigil#100 tracks
+it); `off` turns it off on both:
 
 - `h265`: H.265 decoded for real. The stream side (`src/core/h265_hdr.c`)
   parses the parameter sets and each picture's first slice header up to its
@@ -112,6 +123,23 @@ What an NBD88X09S-KL showed (core 0x80017030, build 0x1f52): IRQ 108 is the
 decoder's; H.264 decodes only in mode 15 (High 10), a mode 0 run hanging the
 core until a reboot.
 
+What an NBD88X16S-KL-V3 (XM8536E, core 0x90011010, build 0x1fa7) showed,
+with two NETIP cameras (H.265 2688x1520 / 800x448 and 1920x1080 / 704x576):
+the sub-streams decoded into a 2x2 layout's 640x360 tiles and the
+2688x1520 main stream into a 1x1 layout's 1280x720, whole and in colour,
+with no decoder timeouts, `vigild` at about 5% of the CPU. Its
+`open_h265d` is VeriSilicon's later driver (the XM8521DV200's), whose ioctls
+`vc8kd.c` tells apart from the XM8536D's: reserve and release take their
+word through a pointer, the registers go and come back as the core's whole
+0xc00-byte window, and its wait has no time limit, so vigil breaks a run
+off after 2 s. Its post-processor is not at swreg320 but at swreg384, with
+a mask of the units in use in swreg353 (`vc8kd_pp384`); the positions are
+the field table in the board's stock application, and that application's
+set-up. Its crop and visible size count pixel pairs (a whole size read
+past the picture, into the next one), and it scales down from
+in * 65536 / out: the other form its application has, out * 65536 / in,
+hung the horizontal pass.
+
 What `open_vo`'s buffers mean for the decoder:
 
 - A buffer it gives out must be given back, filled or not: it shows it, and
@@ -122,7 +150,7 @@ What `open_vo`'s buffers mean for the decoder:
 
 ## Build
 
-With OpenIPC's toolchain for `xm8536d_lite`:
+With OpenIPC's toolchain for `xm8536d_lite` or `xm8536e_lite`:
 
 ```sh
 cmake -B build -DVIGIL_PLATFORM=xiongmai -DCMAKE_TOOLCHAIN_FILE=<buildroot output>/host/share/buildroot/toolchainfile.cmake
