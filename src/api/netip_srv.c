@@ -189,6 +189,8 @@ typedef struct {
     int             pb_smart, pb_smart_speed;   /* SetIntelligentType asked, its quiet parts' speed */
     unsigned        pb_smart_mask;              /* ... the REC_EV_* types played at the speed set */
     int             pb_stop;
+    unsigned        pb_seq;                 /* its claim's order: the newest a session's Start takes */
+    int             pb_kept;                /* a media connection's played and kept for the next Start */
     nplay_t        *play;                   /* the connection's thread only */
     /* Under g_lock: talk claimed (1434) on this connection and started
      * (1430); the session itself the connection's thread's. */
@@ -3165,7 +3167,10 @@ static int do_calendar(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 /* {Channel, NumJpg, Type (F faces, N plates, U people, * all), StartTime,
  * EndTime}: the first 2039 says JpgNum, then a 2039 a picture, each the
  * JPEG in a 0x1FE media frame whose header has its time (VMS's face
- * playback reads them so). NumJpg spread over what the range has. */
+ * playback reads them so). NumJpg spread over what the range has: the
+ * cameras' event pictures, and for * the recording's own pictures where
+ * a slice has none (XM's apps' playback strip; stock firmware answers
+ * 2038 with 2039s only). */
 #define BREVIARY_MAX 64
 
 typedef struct {
@@ -3191,6 +3196,48 @@ static int bq_day(void *u, ai_img_rec_t *r, int n)
     return 0;
 }
 
+/* A JPEG's size from its frame header (SOF0..SOF2); 0, -1 none. */
+static int jpeg_dims(const uint8_t *j, size_t n, unsigned *w, unsigned *h)
+{
+    for (size_t i = 2; i + 9 < n;) {
+        if (j[i] != 0xFF) return -1;
+        uint8_t m = j[i + 1];
+        size_t l = (size_t)j[i + 2] << 8 | j[i + 3];
+        if (m >= 0xC0 && m <= 0xC2) {
+            *h = (unsigned)j[i + 5] << 8 | j[i + 6];
+            *w = (unsigned)j[i + 7] << 8 | j[i + 8];
+            return 0;
+        }
+        i += 2 + l;
+    }
+    return -1;
+}
+
+/* The first recorded moment of camera `ch` in [a, b), either stream; -1 none. */
+static time_t recorded_in(rec_pool_t *pool, int ch, time_t a, time_t b)
+{
+    time_t t = -1;
+    for (int sub = 0; sub < 2 && pool; ++sub) {
+        rec_seg_t *sg = NULL;
+        int n = rec_q_segments(pool, ch + 1, sub, (uint64_t)a * 1000000u, (uint64_t)b * 1000000u, &sg);
+        for (int i = 0; i < n; ++i) {
+            time_t f = (time_t)(sg[i].from_us / 1000000u);
+            if (f < a) f = a;
+            if (f < b && (t < 0 || f < t)) t = f;
+        }
+        free(sg);
+    }
+    return t;
+}
+
+typedef struct {
+    time_t t;
+    uint64_t id;                /* an event picture's (read when sent); 0: the recording's, in jpg */
+    unsigned w, h;
+    uint8_t *jpg;
+    size_t len;
+} brev_t;
+
 static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const cJSON *q = cJSON_GetObjectItemCaseSensitive(req, "OPBreviaryPic");
@@ -3200,55 +3247,72 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     time_t from = netip_time_parse(jstr(q, "StartTime")), to = netip_time_parse(jstr(q, "EndTime"));
     if (ch < 0 || ch >= channels_count() || from < 0 || to <= from) return reply_ret(c, h, "OPBreviaryPic", 103);
     if (want <= 0 || want > BREVIARY_MAX) want = want <= 0 ? 24 : BREVIARY_MAX;
+    int any = !type || !type[0] || !strcmp(type, "*");
     bq_t *bq = calloc(1, sizeof *bq);
+    brev_t *sel = calloc((size_t)want, sizeof *sel);
     char root[256];
-    if (!bq) return -1;
-    *bq = (bq_t){ .ch = ch, .from = from, .to = to, .ev = type && type[0] && strcmp(type, "*") ? type : NULL, .want = want };
-    if (ai_img_root(root, sizeof root) == 0) pics_days(from, to, root, bq_day, bq);
-    /* the slices' pictures in time order, those whose file is still there
-     * (counted before JpgNum is said: none announced and then missing) */
-    ai_img_rec_t *sel = malloc(sizeof *sel * (size_t)want);
+    if (!bq || !sel) {
+        free(bq);
+        free(sel);
+        return -1;
+    }
+    *bq = (bq_t){ .ch = ch, .from = from, .to = to, .ev = any ? NULL : type, .want = want };
+    int have_root = ai_img_root(root, sizeof root) == 0;
+    if (have_root) pics_days(from, to, root, bq_day, bq);
+    /* Each slice: its first event picture whose file is still there; for
+     * all types (XM's playback strip: a clip's pictures), else the
+     * recording's picture at the slice's first recorded moment, as stock
+     * recorders give. Made before JpgNum is said: none announced and then
+     * missing. */
+    rec_pool_t *pool = any ? play_pool() : NULL;
     int take = 0;
-    for (int b = 0; sel && b < want; ++b) {
+    for (int b = 0; b < want; ++b) {
         char path[512];
-        if (bq->has[b] && ai_img_path(root, bq->pick[b].id, AI_PIC_FULL, path, sizeof path) == 0 && access(path, R_OK) == 0)
-            sel[take++] = bq->pick[b];
+        if (bq->has[b] && have_root && ai_img_path(root, bq->pick[b].id, AI_PIC_FULL, path, sizeof path) == 0 &&
+            access(path, R_OK) == 0) {
+            const ai_img_rec_t *x = &bq->pick[b];
+            sel[take++] = (brev_t){ .t = (time_t)(x->time_ms / 1000), .id = x->id, .w = (unsigned)x->full_w,
+                                    .h = (unsigned)x->full_h };
+            continue;
+        }
+        if (!pool) continue;
+        time_t a = from + (time_t)((int64_t)(to - from) * b / want), e = from + (time_t)((int64_t)(to - from) * (b + 1) / want);
+        time_t t = recorded_in(pool, ch, a, e > a ? e : a + 1);
+        brev_t *x = &sel[take];
+        if (t < 0 || api_rec_picture(ch + 1, t, &x->jpg, &x->len) != 0) {
+            free(x->jpg);
+            *x = (brev_t){ 0 };
+            continue;
+        }
+        if (jpeg_dims(x->jpg, x->len, &x->w, &x->h) != 0) x->w = x->h = 0;
+        x->t = t;
+        ++take;
     }
     free(bq);
     cJSON *o = answer(c, "OPBreviaryPic", 100);
-    if (!o) {
-        free(sel);
-        return -1;
-    }
-    cJSON_AddNumberToObject(o, "JpgNum", take);
-    if (reply(c, h, o) < 0) {
-        free(sel);
-        return -1;
-    }
+    int rc = o ? 0 : -1;
+    if (o) cJSON_AddNumberToObject(o, "JpgNum", take);
+    if (o && reply(c, h, o) < 0) rc = -1;
     pthread_mutex_lock(&g_lock);
     uint32_t sess = c->session;
     pthread_mutex_unlock(&g_lock);
-    int rc = 0;
     for (int k = 0; k < take && rc == 0; ++k) {
-        const ai_img_rec_t *x = &sel[k];
-        uint8_t *jpg = NULL;
-        size_t jl = 0;
-        if (pic_read(x->id, 1, &jpg, &jl) != 0) {
+        brev_t *x = &sel[k];
+        if (x->id && pic_read(x->id, 1, &x->jpg, &x->len) != 0) {
             /* gone since it was counted (the oldest day dropped meanwhile): XM
              * has no way to take a count back; an empty frame, said in the log */
             vg_log("netip server: %s: thumbnail %llx went before it was sent", c->peer_s, (unsigned long long)x->id);
         }
-        time_t t = (time_t)(x->time_ms / 1000);
         struct tm tm;
-        localtime_r(&t, &tm);
+        localtime_r(&x->t, &tm);
         uint8_t fh[16], hdr[NETIP_HDR_LEN];
-        netip_pic_head(fh, (unsigned)x->full_w, (unsigned)x->full_h, &tm, (uint32_t)jl);
-        netip_hdr_t mh = { .version = 1, .session = sess, .seq = h->seq, .msgid = 2039, .len = (uint32_t)(16 + jl) };
+        netip_pic_head(fh, x->w, x->h, &tm, (uint32_t)x->len);
+        netip_hdr_t mh = { .version = 1, .session = sess, .seq = h->seq, .msgid = 2039, .len = (uint32_t)(16 + x->len) };
         netip_hdr_put(hdr, &mh);
-        rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, fh, 16) < 0 || (jl && send_all(c->fd, jpg, jl) < 0)
-             ? -1 : 0;
-        free(jpg);
+        rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, fh, 16) < 0 ||
+             (x->len && send_all(c->fd, x->jpg, x->len) < 0) ? -1 : 0;
     }
+    for (int k = 0; k < take; ++k) free(sel[k].jpg);
     free(sel);
     return rc;
 }
@@ -3367,7 +3431,13 @@ static void play_close(conn_t *c)
     c->pb_pic = NULL;
     c->pb_pic_id = 0;
     pthread_mutex_lock(&g_lock);
-    c->pb = PB_NONE;
+    /* A media connection stays claimed for its session's next Start: XM's
+     * SDK seeks with Stop, Stop, Start on the logged-in connection and
+     * no new claim, the old media connection waiting (stock recorders
+     * play on it). One that also logged in claims again (python-dvr). */
+    int keep = c->pb != PB_NONE && c->owner && !c->session;
+    c->pb = keep ? PB_CLAIMED : PB_NONE;
+    c->pb_kept = keep;
     c->pb_speed = c->pb_pause = c->pb_stop = c->pb_smart = 0;
     pthread_mutex_unlock(&g_lock);
 }
@@ -3500,9 +3570,13 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
          * range coming with the Start: the claim reserves the connection,
          * its range is only a fallback for a Start without one. */
         if (ret == 100 && (ch < 0 || ch >= channels_count())) ret = 103;
-        if (ret == 100 && (c->pb != PB_NONE || c->mon != MON_NONE)) ret = 103;
+        if (ret == 100 && ((c->pb != PB_NONE && !c->pb_kept) || c->mon != MON_NONE)) ret = 103;
         if (ret == 100) {
+            static unsigned seq;
             c->pb = PB_CLAIMED;
+            c->pb_seq = ++seq;
+            c->pb_kept = 0;
+            c->pb_smart_mask = 0;
             c->pb_pic_id = pid;
             c->pb_pic_n = pid ? ppic : 0;
             c->pb_pic_sent = 0;
@@ -3551,23 +3625,32 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
      * claimed for this session (XM's clients). */
     conn_t *m = NULL;
     if (c->pb != PB_NONE && c->pb_self) m = c;
-    for (int i = 0; i < CONN_MAX && !m; ++i) {
+    for (int i = 0; i < CONN_MAX && m != c; ++i) {   /* the newest claim: a kept one may be older */
         conn_t *x = &g_conn[i];
-        if (x->used && !x->done && x->owner == c->session && c->session && x->pb != PB_NONE) m = x;
+        if (x->used && !x->done && x->owner == c->session && c->session && x->pb != PB_NONE &&
+            (!m || (int)(x->pb_seq - m->pb_seq) > 0))
+            m = x;
     }
     if (!c->session && c->owner && c->pb != PB_NONE) m = c;   /* control on the media connection itself */
     int ret = !(c->perms & PERM_PLAYBACK) ? 107 : 100, answer_it = 1, unserved = 0;
     if (ret == 100) {
         /* Start's own target, when it names one: what stock recorders play */
         int s_ok = start && target == 0 && !pid && ch < channels_count();
-        if (start && m && m->pb == PB_CLAIMED) {
-            if (s_ok && !m->pb_pic_id) {
+        if (start && m) {
+            /* claimed, or playing still (a seek's Stop not yet done, or no
+             * Stop at all): the Start (re)starts it with its own target */
+            if (pid) {
+                m->pb_pic_id = pid;
+                m->pb_pic_n = ppic;
+            } else if (s_ok && !m->pb_pic_id) {
                 m->pb_ch = ch;
                 m->pb_sub = sub;
                 m->pb_from = from;
                 m->pb_to = to;
             }
+            m->pb_pic_sent = 0;
             m->pb_dl = dl;
+            m->pb_stop = m->pb_speed = m->pb_pause = 0;
             m->pb = PB_START;
             wake(m);
             /* The data follows on this very connection: no answer among it. */
@@ -3581,8 +3664,9 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             c->pb_pend_from = from;
             c->pb_pend_to = to;
         } else if (stop && m && m->pb == PB_CLAIMED) {
-            /* Not started: nothing to end but the claim. */
-            m->pb = PB_NONE;
+            /* Not started (or over): nothing to end but the claim, which a
+             * media connection keeps for its session's next Start */
+            if (!m->owner || m->session) m->pb = PB_NONE;
             m->pb_stop = 0;
             wake(m);
         } else if (stop && m) {
@@ -3629,6 +3713,13 @@ static int play_pump(conn_t *c, int *wait_ms)
     if (stop) {
         play_close(c);
         return 0;
+    }
+    if (state == PB_START) {               /* a Start again on a playing connection: the old one ends */
+        nplay_close(c->play);
+        c->play = NULL;
+        free(c->pb_pic);
+        c->pb_pic = NULL;
+        if (smask) smart = 1;              /* smart playback goes on over a seek */
     }
     if (state == PB_START && c->pb_pic_id) {
         if (pic_read(c->pb_pic_id, c->pb_pic_n, &c->pb_pic, &c->pb_pic_len) != 0) c->pb_pic = NULL;
@@ -4216,7 +4307,7 @@ static void *conn_main(void *arg)
          * connection without keepalives; a claim that never started does
          * not, on the logged-in connection or a second one. */
         int busy = ((self || owner) && state != MON_NONE && state != MON_CLAIMED) || c->pb == PB_START ||
-                   c->pb == PB_ON || c->tk == TK_START || c->tk == TK_ON || c->ai_claim;
+                   c->pb == PB_ON || (c->pb == PB_CLAIMED && c->pb_kept) || c->tk == TK_START || c->tk == TK_ON || c->ai_claim;
         pthread_mutex_unlock(&g_lock);
         time_t now = mono();
         if (owner_gone) break;                              /* its session logged out */
@@ -4252,6 +4343,9 @@ static void *conn_main(void *arg)
         if ((logged || c->ai_claim) && ai_send(c) < 0) break;
     }
     mon_stop(c);
+    pthread_mutex_lock(&g_lock);
+    c->pb = PB_NONE;                        /* going: not kept for a Start (play_close) */
+    pthread_mutex_unlock(&g_lock);
     play_close(c);
     talk_end(c);
     pthread_mutex_lock(&g_lock);
