@@ -358,7 +358,8 @@
           const [i] = inForce(src, fromK + 1);
           const fr = i >= 0 ? Object.assign({}, rules[i]) : null;
           if (all) {
-            rules = rules.filter((r) => r.source !== src);
+            // a camera that cannot have the kind keeps its own rule
+            rules = rules.filter((r) => r.source !== src || (r.camera > 0 && avail(src, r.camera - 1)));
             if (fr) rules.push(Object.assign(fr, { camera: 0 }));
             continue;
           }

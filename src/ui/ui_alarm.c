@@ -1240,8 +1240,11 @@ static int copy_events(rules_t *p, int from, uint64_t to, int all)
         int has = i >= 0;
         if (has) fr = p->r[i];
         if (all) {
+            /* a camera that cannot have the kind keeps its own rule */
             for (int j = p->n - 1; j >= 0; --j)
-                if (!strcmp(p->r[j].source, srcs[k])) rule_drop(p, j);
+                if (!strcmp(p->r[j].source, srcs[k]) &&
+                    (p->r[j].camera == 0 || src_avail(p, srcs[k], p->r[j].camera - 1, NULL, 0)))
+                    rule_drop(p, j);
             if (has && p->n < RULES_MAX) {
                 p->r[p->n] = fr;
                 p->r[p->n++].camera = 0;

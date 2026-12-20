@@ -603,7 +603,8 @@
         const evWas = ed ? (S.cams[at] || {}).events || 'auto' : 'auto';
         if (ed && (en.checked !== ((S.cams[at] || {}).enabled !== false) || evFrom.value !== evWas)) {
           await reload();
-          await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, events: evFrom.value }); });
+          // saveList has said why and reloaded: the window stays open to try again
+          if (!await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, events: evFrom.value }); })) return;
         }
         VG.toast('Saved', 'ok');
         w.close();
