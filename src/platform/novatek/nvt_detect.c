@@ -631,10 +631,37 @@ static void *dec_thread(void *arg)
 
 static void mem_now(hal_det_caps_t *out);
 
+/* Face search's model file there and what it needs, looked for at most
+ * every LPR_LOOKUP_S seconds: hal_det_caps is asked often, from the UI's
+ * thread too, and the models directory may be a share. */
+static pthread_mutex_t g_emb_lock = PTHREAD_MUTEX_INITIALIZER;
+static int       g_emb_there;
+static unsigned  g_emb_need_kb;
+static long long g_emb_at;
+
+static void embed_lookup(void)
+{
+    pthread_mutex_lock(&g_emb_lock);
+    long long now = now_us() / 1000000;
+    if (!g_emb_at || now - g_emb_at >= LPR_LOOKUP_S) {
+        g_emb_there = nvt_face_embed_there();
+        g_emb_need_kb = g_emb_there ? nvt_face_embed_need_kb() : 0;
+        g_emb_at = now;
+    }
+    pthread_mutex_unlock(&g_emb_lock);
+}
+
+static int embed_there_cached(void)
+{
+    embed_lookup();
+    return __atomic_load_n(&g_emb_there, __ATOMIC_RELAXED);
+}
+
 /* Face search's network fits detection's room beside what is held now. */
 static int embed_room(void)
 {
-    unsigned long long need = (unsigned long long)nvt_face_embed_need_kb() << 10;
+    embed_lookup();
+    unsigned long long need = (unsigned long long)__atomic_load_n(&g_emb_need_kb, __ATOMIC_RELAXED) << 10;
     unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
     pthread_mutex_lock(&g_dlock);
     int ok = need && shared_bytes() + pd_held_back() + g_chan_used + need <= room;
@@ -682,11 +709,11 @@ void hal_det_caps(hal_det_caps_t *out)
      * with its room (hal_det_face_embed) */
     if (!(out->kinds & HAL_DET_FACE))
         snprintf(out->why_embed, sizeof out->why_embed, "Face search needs face detection");
-    else if (!nvt_face_embed_there())
+    else if (!embed_there_cached())
         snprintf(out->why_embed, sizeof out->why_embed, "No face search model (%s)", MODELS_FACE_EMB);
     else if (!nvt_face_embed_kb() && !embed_room())
         snprintf(out->why_embed, sizeof out->why_embed, "Too little video memory for face search: %u MB more needed",
-                 (nvt_face_embed_need_kb() + 1023) / 1024);
+                 (__atomic_load_n(&g_emb_need_kb, __ATOMIC_RELAXED) + 1023) / 1024);
     else
         out->face_embed = 1;
     /* the DEI motion module (open_dei_motion.ko) loaded: its map for the heatmap */
@@ -1718,7 +1745,7 @@ static int dm_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, hal
     return q.first || n >= (d->mb ? d->mb->p.min_blocks : 1);
 }
 
-static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
+static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s, hal_det_result_t *out)
 {
     if (g_mg_off || !g_out_va || s->phy_addr[0] != g_out_pa) return -1;
     unsigned stride = s->loff[0] ? s->loff[0] : IN_W;
@@ -1729,6 +1756,16 @@ static int mg_motion(dch_t *d, const HD_VIDEO_FRAME *s)
     }
     long long t0 = now_us();
     int m = mgate_picture(d->mg, g_out_va, IN_W, IN_H, (int)stride, MG_STEP);
+    /* its moved blocks for the heatmap, the scene's habitual ones left
+     * out as the DEI's are (mblock.h) */
+    uint32_t map[HAL_DET_MAP_ROWS];
+    int rows, cols;
+    if (!d->mb && (d->mb = malloc(sizeof *d->mb)) != NULL) mblock_init(d->mb, NULL);
+    if (d->mb && mgate_map(d->mg, 4, 4, MGATE_MAP_DELTA, map, HAL_DET_MAP_ROWS, &rows, &cols) == 0 && rows > 0) {
+        mblock_picture_out(d->mb, map, rows, cols, out->motion_map);
+        out->map_rows = rows;
+        out->map_cols = cols;
+    }
     g_mg_us += (unsigned long long)(now_us() - t0);
     /* every 50 pictures: costlier than a third of a look, it saves too
      * little (a look skipped saves look_us, every picture pays this) */
@@ -1749,7 +1786,7 @@ static int det_motion(int ch, dch_t *d, const HD_VIDEO_FRAME *s, int *blocks, ha
     int m = dm_motion(ch, d, s, blocks, out);
     const char *name = "dei";
     if (m < 0) {
-        m = mg_motion(d, s);
+        m = mg_motion(d, s, out);
         name = "cpu";
     }
     if (m >= 0) {
@@ -1974,11 +2011,29 @@ int hal_det_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size
 {
     if (!out || !why) return -1;
     pthread_mutex_lock(&g_look_lock);
-    /* its arena comes out of detection's room, as the channels' do: loaded
-     * only where it fits beside what they hold */
+    /* Its arena comes out of detection's room, as the channels' do: taken
+     * there under g_dlock before it is loaded (a channel opening meanwhile
+     * cannot have it too), given back where the load fails; once loaded
+     * shared_bytes counts it. */
     int rc = -1;
-    if (!nvt_face_embed_kb() && !embed_room()) snprintf(why, cap, "too little video memory for face search");
-    else rc = nvt_face_embed(ch, obj, out, why, cap);
+    unsigned long long held = 0;
+    if (!nvt_face_embed_kb()) {
+        unsigned long long need = (unsigned long long)nvt_face_embed_need_kb() << 10;
+        unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
+        pthread_mutex_lock(&g_dlock);
+        if (need && shared_bytes() + pd_held_back() + g_chan_used + need <= room) {
+            g_chan_used += need;
+            held = need;
+        }
+        pthread_mutex_unlock(&g_dlock);
+        if (!held) snprintf(why, cap, "too little video memory for face search");
+    }
+    if (held || nvt_face_embed_kb()) rc = nvt_face_embed(ch, obj, out, why, cap);
+    if (held) {
+        pthread_mutex_lock(&g_dlock);
+        g_chan_used -= held;
+        pthread_mutex_unlock(&g_dlock);
+    }
     pthread_mutex_unlock(&g_look_lock);
     return rc;
 }

@@ -530,6 +530,12 @@ static cJSON *status_json(void)
     cJSON_AddNumberToObject(p, "ui_depth", caps->ui_depth);
     cJSON *dm = cJSON_AddArrayToObject(p, "display_modes");
     for (int i = 0; i < g_n_dmodes; ++i) cJSON_AddItemToArray(dm, cJSON_CreateString(g_dmodes[i]));
+    /* what Display > Output offers beside the resolution: the screen's caps (ui_bridge.c out_adj_caps) */
+    cJSON *df = cJSON_AddObjectToObject(p, "display_features");
+    cJSON_AddBoolToObject(df, "picture", caps->picture);
+    cJSON_AddBoolToObject(df, "margins", caps->margins);
+    cJSON_AddBoolToObject(df, "tv_out", caps->tv_out);
+    cJSON_AddBoolToObject(df, "volume", caps->audio_out);
     cJSON_AddBoolToObject(p, "decoder", caps->decoder);
     cJSON_AddNumberToObject(p, "decoder_max_width", caps->dec_max_w);
     cJSON_AddNumberToObject(p, "decoder_max_height", caps->dec_max_h);

@@ -238,6 +238,11 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
  * only the row's checks): the row must fit its decoders, the class be
  * one the decoder takes. Then as mgmt_mode_apply: saved and rebooted,
  * since the video memory is laid out once a boot. */
+/* The trade's own checks for `row` (what mgmt_mode_apply_nvr refuses),
+ * `cur_res`/`cur_disp` the saved ones kept where max_res/display are
+ * NULL: 0, or -1 with `err`. For a dry run. */
+int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
+                        const char *cur_res, const char *cur_disp, char *err, size_t cap);
 int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
                         const char *max_res, const char *display, const char *who, char *err, size_t cap);
 

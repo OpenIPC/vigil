@@ -44,6 +44,7 @@ typedef struct {
     int      primed;                /* a background was learned */
     float    bg[MGATE_MAX_PX];
     uint8_t  cur[MGATE_MAX_PX];
+    uint8_t  delta[MGATE_MAX_PX];   /* each cell's difference from the background, the last picture's */
     float    mean_motion, dev_motion;
     float    motion;                /* the last picture's */
     unsigned long long pictures, moving;
@@ -57,5 +58,14 @@ void mgate_init(mgate_t *g, const mgate_params_t *p);
  * first picture: nothing learned yet), 0 still. The background learns from
  * every picture. */
 int mgate_picture(mgate_t *g, const uint8_t *luma, int w, int h, int stride, int step);
+
+/* The last picture's moved cells as a map of blocks (the activity grid's
+ * motion, det_box.h): the motion shape cut into `bw` x `bh` cells a block
+ * (80x48 by 4 x 4: 20 x 12 blocks), a block moved when its cells differ
+ * from the background by more than `delta` luma levels on average (after
+ * the blur). Bit c of map[r] is block (r, c); *rows, *cols the map's
+ * size, at most max_rows x 32. 0, or -1 before a background is learned. */
+#define MGATE_MAP_DELTA 10
+int mgate_map(const mgate_t *g, int bw, int bh, int delta, uint32_t *map, int max_rows, int *rows, int *cols);
 
 #endif /* MGATE_H */

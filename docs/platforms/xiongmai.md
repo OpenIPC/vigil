@@ -40,6 +40,14 @@ Display → Picture sets `open_vo`'s colour controls (luma, contrast, hue,
 saturation) on HDMI and VGA alike; sharpness is not there. Until a setting
 other than standard, the controls are left as the driver set them.
 
+## The Mode's table
+
+The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
+There is no decoder yet (`max_decoders` -1) and no analytics engine, so
+no row decodes a camera and the page says both. The memory counted is
+the UI's two ARGB8888 frames in the MMZ, which is **estimated**:
+`open_mmz` reports no total.
+
 ## Sound
 
 One camera's sound plays on both outputs: HDMI (`/dev/hdmi`, 32 kHz stereo) and

@@ -12,8 +12,16 @@
  *   taken whatever        base_kb, and gui_kb unless no display
  *   the live view only    plane_kb (the video plane's frames);
  *                         channels x dec(sub-stream): the grid;
+ *                         (dec: hal_dec_cost_t's formula, the
+ *                         board's constants)
  *                         main_decoders x dec(the largest picture):
- *                         a full-screen tile and a playback
+ *                         a full-screen tile and a playback, and the
+ *                         decoder device's buffer kept once (once) at
+ *                         that size; where only the tiles on screen are
+ *                         decoded (shown_only) the grid or the main
+ *                         streams, the larger; a board whose decoder
+ *                         takes fewer channels than a split of them all
+ *                         (max_decoders) does not fit
  *   the zero channel      zero_kb unless no display (it encodes the screen)
  *   left                  the analytics' (the detection pool)
  *
@@ -33,6 +41,10 @@
  * that many sub-streams' decoders (det_chan), at most the row's channels.
  * The engine's time a second (npu_us) shared by them gives how often each
  * is looked at.
+ *
+ * A board without the engine (analytics 0: SigmaStar's SSR621Q) has the
+ * same table without the kinds: which channels fit at which picture size
+ * and display, and why a row does not.
  *
  * DVRs are not traded here: their rows (chmode.h) keep every analog
  * input at every class the chip takes; this table is an NVR's.
@@ -67,6 +79,12 @@ int         nvr_disp_parse(const char *key);    /* -1 unknown */
  * no table. */
 unsigned nvr_mem_at(const hal_mem_point_t *p, int n, unsigned w, unsigned h);
 
+/* One decoder of a w x h picture as the board's constants size it
+ * (hal_dec_cost_t's formula), KiB; and the buffer the device keeps once
+ * at that size as the largest open. 0 without constants. */
+unsigned nvr_dec_cost_kb(const hal_dec_cost_t *c, unsigned w, unsigned h);
+unsigned nvr_dec_once_kb(const hal_dec_cost_t *c, unsigned w, unsigned h);
+
 /* The kinds of analytics a row is judged for. */
 enum { NVR_K_DETECT = 0, NVR_K_PLATE, NVR_K_FACE, NVR_K_LOITER, NVR_K_EMBED, NVR_KINDS };
 const char *nvr_kind_key(int k);            /* "detection", "plates", "faces", "loitering", "face_search" */
@@ -93,7 +111,8 @@ typedef struct {
     unsigned   video_kb;                /* the board's */
     unsigned   display_kb;              /* the planes and the zero channel's encoder */
     unsigned   grid_kb;                 /* the live grid's decoders */
-    unsigned   main_kb;                 /* the main streams' */
+    unsigned   main_kb;                 /* the main streams' (and the decoder's buffer kept once) */
+    int        shown_only;              /* the grid's and the main streams' not open together: the larger counts */
     unsigned   base_kb;
     unsigned   left_kb;                 /* the analytics' */
     nvr_kind_t kind[NVR_KINDS];
@@ -137,6 +156,10 @@ int nvr_mode_need(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
  * (NONE: none chosen) and display. Any thread. */
 void nvr_boot_set(nvr_res_t res, int disp, int channels);
 nvr_res_t nvr_boot_res(int *disp, int *channels);
+/* The trade saved (`max_res`, `display`: the configuration's keys, ""
+ * none chosen; `channels` its mode's) is not the one this start laid out:
+ * it waits for the reboot. 0 too before nvr_boot_set (unknown). */
+int nvr_boot_pending(const char *max_res, const char *display, int channels);
 /* Per kind (NVR_K_*), on board `b` under the trade in force: what it
  * lacks, nvr_mode_need's words ("" where it fits, or nothing is traded). */
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n);

@@ -543,7 +543,7 @@ def main():
     # an NVR whose decoders and analytics share 300 MB of video memory
     # (hal_generic.c: an NT98332's decoder figures)
     vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "90"], stdout=log, stderr=subprocess.STDOUT,
-                          env=dict(os.environ, VIGIL_NVR_BUDGET="300"))
+                          env=dict(os.environ, VIGIL_NVR_BUDGET="300", VIGIL_GENERIC_OUTPUTS="1920x1080@60,1280x720@60"))
     ws = None
     try:
         ok = wait_for(lambda: "api: listening" in open(log_path).read(), 10)
@@ -1253,6 +1253,44 @@ def main():
         check(wait_for(lambda: ws.find(lambda m: m["type"] == "event" and m["data"]["text"] == "removed"), 3),
               "WebSocket: event removed")
 
+        # ---- the output (Display > Output): what is in use, a mode tried
+        # and kept or not, as the screen's (a made-up output of two modes,
+        # VIGIL_GENERIC_OUTPUTS; it shows nothing)
+        st, _, sd = api.json("GET", "/api/v1/status")
+        pf = sd.get("platform", {}) if st == 200 else {}
+        check(pf.get("display_modes") == ["1920x1080@60", "1280x720@60"] and
+              pf.get("display_features") == {"picture": False, "margins": False, "tv_out": False, "volume": False},
+              "status: the output's modes and what else it has (%s)" % pf.get("display_features"))
+        st, _, dd = api.json("GET", "/api/v1/system/display")
+        check(st == 200 and dd["in_use"] == "1920x1080@60" and dd["auto"] == "1920x1080@60" and dd["monitor"] is True and
+              dd["trying"] is None, "display: in use, Auto the monitor's (%s %s)" % (st, dd))
+        out0 = api.json("GET", "/api/v1/config/display")[2]["output"]
+        st, _, err = api.json("POST", "/api/v1/system/display/try", {"output": "800x600@60"})
+        check(st == 400, "display: a mode the output has not: refused (%s %s)" % (st, err))
+        st, _, err = api.json("POST", "/api/v1/system/display/keep", {})
+        check(st == 409, "display: Keep with nothing tried: 409 (%s)" % st)
+        st, _, dd = api.json("POST", "/api/v1/system/display/try", {"output": "1280x720@60"})
+        check(st == 200 and dd["state"] == "trying" and dd["in_use"] == "1280x720@60" and
+              dd["trying"]["output"] == "1280x720@60" and dd["trying"]["back_to"] == "1920x1080@60" and
+              0 < dd["trying"]["left_s"] <= 15 and api.json("GET", "/api/v1/config/display")[2]["output"] == out0,
+              "display: 1280x720 tried, in use, not saved (%s)" % dd)
+        st, _, err = api.json("POST", "/api/v1/system/display/try", {"output": "1920x1080@60"})
+        check(st == 409, "display: another try while one is under way: 409 (%s)" % st)
+        st, _, dd = api.json("POST", "/api/v1/system/display/undo", {})
+        check(st == 200 and dd["in_use"] == "1920x1080@60" and dd["trying"] is None and
+              api.json("GET", "/api/v1/config/display")[2]["output"] == out0, "display: Undo, back, nothing saved (%s)" % dd)
+        api.json("POST", "/api/v1/system/display/try", {"output": "1280x720@60"})
+        st, _, dd = api.json("POST", "/api/v1/system/display/keep", {})
+        check(st == 200 and dd["in_use"] == "1280x720@60" and dd["trying"] is None and
+              api.json("GET", "/api/v1/config/display")[2]["output"] == "1280x720@60", "display: Keep saves it (%s)" % dd)
+        st, _, dd = api.json("POST", "/api/v1/system/display/try", {"output": "1280x720@60"})
+        check(st == 200 and dd["state"] == "saved", "display: the mode in use again: saved at once (%s)" % dd)
+        # not kept: vigild goes back by itself, whatever the client does
+        st, _, dd = api.json("POST", "/api/v1/system/display/try", {"output": "auto"})
+        check(st == 200 and dd["state"] == "trying" and dd["in_use"] == "1920x1080@60", "display: Auto tried (%s)" % dd)
+        back = wait_for(lambda: (lambda d: d if d["trying"] is None else None)(api.json("GET", "/api/v1/system/display")[2]), 20, 0.5)
+        check(back and back["in_use"] == "1280x720@60" and api.json("GET", "/api/v1/config/display")[2]["output"] == "1280x720@60",
+              "display: not kept within 15 s: back to 1280x720 by itself, nothing saved (%s)" % back)
         # ---- the recorder's Mode: an NVR's channel counts, chosen with a PUT
         st, _, md = api.json("GET", "/api/v1/system/mode")
         ids = [m["id"] for m in md["modes"]] if st == 200 else []
@@ -1264,7 +1302,8 @@ def main():
         rows = {r["channels"]: r for r in nv.get("rows", [])}
         check([x["key"] for x in nv.get("resolutions", [])] == ["2mp", "4mp", "8mp", "12mp"] and
               [x["key"] for x in nv.get("displays", [])] == ["live", "menus", "none"] and
-              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "",
+              sorted(rows) == [4, 9, 16, 32, 36] and nv.get("table_max_res") == "12mp" and nv.get("max_res") == "" and
+              nv.get("pending") is False,
               "mode: an NVR's trade, 4/9/16/32/36 channels, at 12MP none chosen (%s)" % nv)
         check(rows.get(36, {}).get("fits") is False and "decoders need" in rows.get(36, {}).get("why", ""),
               "36 channels at 12MP in 300 MB: the decoders do not fit (%s)" % rows.get(36))
@@ -1325,6 +1364,7 @@ def main():
         st, _, md = api.json("GET", "/api/v1/system/mode")
         check(md["nvr"]["max_res"] == "8mp" and md["nvr"]["display"] == "menus" and
               [r["channels"] for r in md["nvr"]["rows"] if r["current"]] == [4], "in force: 4 at 8MP, menus only")
+        check(md["nvr"]["pending"] is True, "saved, not laid out by this start: pending (%s)" % md["nvr"].get("pending"))
         st, _, res = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "", "display": "live"})
         check(st == 200 and api.json("GET", "/api/v1/config/mode")[2]["max_res"] == "", "back to none chosen")
         st, _, _ = api.json("PUT", "/api/v1/config/cameras", [{"protocol": "rtsp", "host": "127.0.0.1", "port": 9,

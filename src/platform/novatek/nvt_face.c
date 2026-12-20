@@ -131,8 +131,15 @@ static int embed_load(void)
     if (g_e.failed) return -1;
     char path[MODELS_PATH + MODELS_FILE];
     if (models_path(MODELS_FACE_EMB, path, sizeof path) < 0) return -1;
+    /* not marked failed: the HDAL memory may only be short now; a file
+     * that is no network is (below). Tried again a minute later at the
+     * soonest, not for every face (a file that cannot be read is read,
+     * and logged, once a minute). */
+    static time_t retry_at;
+    time_t now = time(NULL);
+    if (now < retry_at) return -1;
     if (nvt_net_load(path, 64, "vigil-sface", &g_e.net) < 0) {
-        __atomic_store_n(&g_e.failed, 1, __ATOMIC_RELAXED);
+        retry_at = now + 60;
         return -1;
     }
     const nvt_net_t *n = &g_e.net;
@@ -637,7 +644,8 @@ int nvt_face_embed(int ch, int obj, float out[HAL_FACE_EMB], char *why, size_t c
         return -1;
     }
     if (embed_load() < 0) {
-        snprintf(why, cap, g_e.failed ? "the face search model did not load (see the log)" : "no face search model");
+        snprintf(why, cap, g_e.failed ? "the face search model is not one this runs (see the log)"
+                                      : "the face search model could not be loaded now (its memory, or no file)");
         return -1;
     }
     long long t0 = now_us();

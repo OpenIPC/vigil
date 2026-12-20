@@ -1608,7 +1608,8 @@ For example:
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
                 "decoder_max_width": 2592, "decoder_max_height": 2592,
-                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000, "ui_depth": 0 },
+                "max_channels": 4, "capture_inputs": 0, "max_in_kbps": 64000, "ui_depth": 0,
+                "display_features": { "picture": true, "margins": true, "tv_out": false, "volume": true } },
   "channels": [
     { "camera": 1, "url": "rtsp://192.168.1.10:554/stream=0", "name": "Gate",
       "enabled": true, "host": "192.168.1.10", "running": true, "live": true,
@@ -1723,7 +1724,10 @@ as `display.output` names them, the ones the screen's Display > Output
 offers (empty without a display), which the web's Output offers too; its
 `ui_depth` is the on-screen UI plane's bits a pixel in force (32 or 16)
 where `display.ui_format` chooses it (Novatek), 0 where the board has no
-choice and the setting is not offered. `audio` is the camera's sound while it
+choice and the setting is not offered; its `display_features` are what
+Display > Output offers beside the resolution, as the screen does: the
+picture preset, the margins, the TV output and the volume, where the board
+has them. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
 does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream.
@@ -2117,6 +2121,31 @@ While a mode is chosen, `cameras` must keep to it (CAM1..CAMn capture
 inputs 0..n-1 in order, no capture camera after them, nothing past its
 channels).
 
+### `/api/v1/system/display`
+
+The output, as the screen's Display > Output (`system`). `GET`: the mode
+in use, what `display.output` `"auto"` stands for now (the monitor's own,
+`monitor` true, else the board's default) and a mode being tried:
+
+```json
+{ "in_use": "1280x720@60", "auto": "1920x1080@60", "monitor": true,
+  "trying": { "output": "1280x720@60", "back_to": "1920x1080@60", "left_s": 12 } }
+```
+
+`trying` is `null` when none is. A new resolution is tried before it is
+saved, so that a monitor that cannot show it gets its picture back by
+itself: `POST /api/v1/system/display/try` with `{"output": "1280x720@60"}`
+(or `"auto"`, or one of `platform.display_modes`) switches the output and
+answers `"state": "trying"`; `POST .../keep` saves it as `display.output`
+(`"state": "kept"`), `POST .../undo` puts the one before back (`"state":
+"back"`), and without either within 15 s vigild puts it back by itself,
+whatever became of the client. Nothing to look at (the mode in use
+already, or one the board takes only when it starts again) is saved at
+once: `"state": "saved"`. Another try while one is under way, or Keep and
+Undo with none, are refused with 409; a mode the output does not have, or
+a board with one mode or none, with 400. A `PUT /api/v1/config/display`
+of `output` still applies it at once, without the question.
+
 ### `GET /api/v1/system/mode`
 
 ```json
@@ -2188,7 +2217,7 @@ the board's, its own count last) at the size and display asked for
 (`?max_res=4mp&display=menus`; else those in force, else the largest):
 
 ```json
-"nvr": { "max_res": "8mp", "display": "live", "video_mb": 674,
+"nvr": { "max_res": "8mp", "display": "live", "pending": false, "video_mb": 674,
          "resolutions": [ { "key": "2mp", "name": "2MP", "width": 1920, "height": 1080 }, "..." ],
          "displays": [ { "key": "live", "name": "Live view" }, { "key": "menus", "name": "Menus only" },
                        { "key": "none", "name": "None" } ],
@@ -2201,10 +2230,20 @@ the board's, its own count last) at the size and display asked for
                                             "why": "needs 42 MB of video memory, 38 MB left" }, "..." } } ] }
 ```
 
+`analytics` false: the recorder has no analytics engine (a SigmaStar's).
+The page then shows no kinds' columns: each row is the channels and the
+video memory their decoders take (`decoders_mb`), and `analytics_mb` is
+what stays free. `decoders_max`: the decoders open at once that the
+board's decoder takes, where it has a limit (`mi_vdec`'s 4 or 32): a live
+view row with more channels does not fit ("a split of all 16 channels needs
+16 decoders, the recorder's decoder takes 4").
+
 `fits` false: the row's decoders alone do not fit (`why`); `analysed`: the
 channels detection has room for with every kind that fits counted;
 `look_ms`: each of them looked at every so often with all on. `max_res`
-`""`: none chosen (the platform's own layout, nothing traded).
+`""`: none chosen (the platform's own layout, nothing traded). `pending`:
+the trade saved (size, display, channels) is not the one this start laid
+the video memory out for; it takes effect after the reboot.
 
 ### `PUT /api/v1/system/mode`
 
@@ -2224,7 +2263,9 @@ On an NVR with `nvr`, `max_res` (`"2mp"`, `"4mp"`, `"8mp"`, `"12mp"`,
 the row (absent: kept); the answer's `mode` has them and `decoders_mb`,
 `analytics_mb` the split. A display other than `live` needs a size; the
 row must fit its decoders ("the decoders need 337 MB of video memory, the
-recorder has 300 MB"). A reboot lays the memory out again.
+recorder has 300 MB"). A reboot lays the memory out again. A board without
+`nvr` (no figures: HiSilicon, Rockchip, Intel, Xiongmai, a DVR) refuses a size or a
+display other than `live`; a DVR row drops a trade saved before.
 
 `400` a mode the platform cannot run (`errors[0].message` says why: "more
 than the encoder takes", "at most 4 channels", ...); `409` while a firmware

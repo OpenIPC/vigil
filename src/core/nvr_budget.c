@@ -80,6 +80,41 @@ unsigned nvr_mem_at(const hal_mem_point_t *p, int n, unsigned w, unsigned h)
     return y < 0 ? 0 : (unsigned)(y + 0.5);
 }
 
+static uint64_t al(unsigned v, unsigned a) { return ((uint64_t)v + a - 1) / a * a; }
+
+unsigned nvr_dec_cost_kb(const hal_dec_cost_t *c, unsigned w, unsigned h)
+{
+    if (!c || !w || !h) return 0;
+    unsigned a = c->align ? c->align : 16;
+    uint64_t p = al(w, a) * al(h, a);
+    uint64_t pic = c->pic_den ? p * c->pic_num / c->pic_den : 0;
+    uint64_t b = (uint64_t)c->pics * (pic + ((uint64_t)c->pic_kb << 10));
+    if (c->copy_den) b += (uint64_t)c->pics * (p * c->copy_num / c->copy_den);
+    if (c->bs_steps && c->n_bs_steps > 0) {
+        int i = 0;
+        while (i < c->n_bs_steps - 1 && (uint64_t)c->bs_steps[i].w * c->bs_steps[i].h < (uint64_t)w * h) ++i;
+        b += (uint64_t)c->bs_steps[i].kb << 10;
+    } else {
+        b += (c->bs_den ? p * c->bs_num / c->bs_den : 0) + ((uint64_t)c->bs_kb << 10);
+    }
+    b += (uint64_t)c->work_kb << 10;
+    if (c->outs) {
+        /* NV12 of the picture, no larger than the output asked for */
+        unsigned ow = w, oh = h;
+        if (c->out_w && c->out_h && (uint64_t)w * h > (uint64_t)c->out_w * c->out_h) ow = c->out_w, oh = c->out_h;
+        b += (uint64_t)c->outs * (al(ow, a) * al(oh, a) * 3 / 2);
+    }
+    return (unsigned)((b + 1023) >> 10);
+}
+
+unsigned nvr_dec_once_kb(const hal_dec_cost_t *c, unsigned w, unsigned h)
+{
+    if (!c || !c->once_den || !w || !h) return 0;
+    unsigned a = c->align ? c->align : 16;
+    uint64_t kb = (al(w, a) * al(h, a) * c->once_num / c->once_den + 1023) >> 10;
+    return kb > c->once_less_kb ? (unsigned)(kb - c->once_less_kb) : 0;
+}
+
 static unsigned mb(unsigned kb) { return (kb + 1023) / 1024; }
 
 static void lack(nvr_kind_t *k, unsigned need, unsigned left)
@@ -106,17 +141,29 @@ void nvr_row(const hal_mem_budget_t *b, const nvr_models_t *m, int channels, nvr
     o->video_kb = b->video_kb;
     o->base_kb = b->base_kb;
     o->display_kb = (disp != HAL_DISP_NONE ? b->gui_kb + b->zero_kb : 0) + (disp == HAL_DISP_LIVE ? b->plane_kb : 0);
-    if (disp == HAL_DISP_LIVE) {
+    if (disp == HAL_DISP_LIVE && b->max_decoders >= 0) {
         /* every tile at once (a split of them all) shows its sub-stream */
-        o->grid_kb = (unsigned)channels * nvr_mem_at(b->dec, b->n_dec, HAL_SUB_W, HAL_SUB_H);
-        o->main_kb = (unsigned)(b->main_decoders > 0 ? b->main_decoders : 0) * nvr_mem_at(b->dec, b->n_dec, mw, mh);
+        o->grid_kb = (unsigned)channels * nvr_dec_cost_kb(&b->dec, HAL_SUB_W, HAL_SUB_H);
+        o->main_kb = (unsigned)(b->main_decoders > 0 ? b->main_decoders : 0) * nvr_dec_cost_kb(&b->dec, mw, mh);
         /* the room the platform lays out beside them */
         o->grid_kb += o->grid_kb / 8 * b->dec_spare_8ths;
         o->main_kb += o->main_kb / 8 * b->dec_spare_8ths;
+        o->main_kb += nvr_dec_once_kb(&b->dec, mw, mh);
     }
-    uint64_t used = (uint64_t)o->base_kb + o->display_kb + o->grid_kb + o->main_kb;
+    o->shown_only = b->shown_only;
+    uint64_t used = (uint64_t)nvr_dec_kb(o);
     o->fits = used <= b->video_kb;
     o->left_kb = o->fits ? (unsigned)(b->video_kb - used) : 0;
+    if (o->fits && disp == HAL_DISP_LIVE && b->max_decoders > 0 && channels > b->max_decoders) {
+        /* a split of them all decodes every tile at once */
+        o->fits = 0;
+        o->left_kb = 0;
+        snprintf(o->why, sizeof o->why, "a split of all %d channels needs %d decoders, the recorder's decoder takes %d",
+                 channels, channels, b->max_decoders);
+        for (int k = 0; k < NVR_KINDS; ++k)
+            snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
+        return;
+    }
     if (!o->fits) {
         snprintf(o->why, sizeof o->why, "the decoders need %u MB of video memory, the recorder has %u MB",
                  mb((unsigned)used), b->video_kb / 1024);
@@ -221,12 +268,26 @@ nvr_res_t nvr_boot_res(int *disp, int *channels)
     return (nvr_res_t)g_boot_res;
 }
 
+int nvr_boot_pending(const char *max_res, const char *display, int channels)
+{
+    int bd, bch;
+    nvr_res_t br = nvr_boot_res(&bd, &bch);
+    if (bch <= 0) return 0;
+    /* as main.c's tell_mode reads them: the display only with a size */
+    nvr_res_t r = nvr_res_parse(max_res);
+    int d = r == NVR_RES_NONE ? HAL_DISP_LIVE : nvr_disp_parse(display);
+    if (d < 0) d = HAL_DISP_LIVE;
+    return r != br || d != bd || channels != bch;
+}
+
 void nvr_boot_whys(const hal_mem_budget_t *b, char why[][96], int n)
 {
     for (int k = 0; k < n; ++k) why[k][0] = 0;
     int d, ch;
     nvr_res_t r = nvr_boot_res(&d, &ch);
-    if (!b || r == NVR_RES_NONE || ch <= 0) return;
+    /* no analytics in the trade (a board without an engine): no kind fits
+     * any mode, and the platform's own reasons stand */
+    if (!b || !b->analytics || r == NVR_RES_NONE || ch <= 0) return;
     for (int k = 0; k < n && k < NVR_KINDS; ++k) nvr_mode_need(b, NULL, ch, r, d, k, why[k], sizeof why[k]);
 }
 
@@ -253,7 +314,12 @@ int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max)
     return n;
 }
 
-unsigned nvr_dec_kb(const nvr_row_t *r) { return r->base_kb + r->display_kb + r->grid_kb + r->main_kb; }
+unsigned nvr_dec_kb(const nvr_row_t *r)
+{
+    /* only the tiles on screen decoded: the grid or a main stream full screen */
+    unsigned dec = r->shown_only ? (r->grid_kb > r->main_kb ? r->grid_kb : r->main_kb) : r->grid_kb + r->main_kb;
+    return r->base_kb + r->display_kb + dec;
+}
 
 unsigned nvr_nvtm_arena_kb(const char *path)
 {

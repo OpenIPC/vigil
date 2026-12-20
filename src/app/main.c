@@ -70,6 +70,7 @@
 #include "config_mode.h"
 #include "events.h"
 #include "discovery.h"
+#include "disp_api.h"
 #include "frontend.h"
 #include "analog.h"
 #include "hal.h"
@@ -843,6 +844,7 @@ static void apply_config(void)
     apply_config_();
     oplog_actor(user, source, addr);
     zero_feed_poll();
+    disp_api_poll();
 }
 
 /* The settings the main thread runs, at the start and after each change:
@@ -1109,6 +1111,7 @@ static void tell_mode(const vigil_config_t *c)
     g_display = m.max_w ? m.display : HAL_DISP_LIVE;
     nvr_boot_set(m.max_w ? res : NVR_RES_NONE, g_display, chmode_row_channels(&row));
     channels_set_dec_cap(m.max_w, m.max_h);
+    channels_set_no_tiles(g_display != HAL_DISP_LIVE);
     play_set_cap(m.max_w, m.max_h);
     hal_zero_cfg_t zc;
     zs_state_t zst;
@@ -1327,6 +1330,11 @@ int main(int argc, char **argv)
         log_to_syslog_stop();
         return 1;
     }
+    /* no display after all (the boot's video memory layout has none) */
+    if (!hal_caps()->display && g_display != HAL_DISP_NONE && hal_mem_budget()) {
+        g_display = HAL_DISP_NONE;
+        frontend_no_display();
+    }
     const hal_caps_t *caps = hal_caps();
 #ifdef VIGIL_HAVE_USERS
     backup_set_platform(caps->name);
@@ -1387,6 +1395,7 @@ int main(int argc, char **argv)
             }
             api_set_display_modes(np, n);
         }
+        api_set_display(disp_api_ops());
         api_set_cam_tools(&cam_tools);
         char ptz_path[256];
         ptz_names_path(ptz_path, sizeof ptz_path);

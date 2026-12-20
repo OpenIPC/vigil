@@ -221,6 +221,7 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
     o->nvr = 1;
     snprintf(o->res_now, sizeof o->res_now, "%s", c->mode.max_res);
     snprintf(o->disp_now, sizeof o->disp_now, "%s", c->mode.display[0] ? c->mode.display : "live");
+    o->pending = nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(&g_row));
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);
     for (int i = 0; i < nc && o->n_res < UI_NVR_RES; ++i) {
@@ -237,6 +238,9 @@ static int catalogue_nvr(const char *res, const char *disp, ui_mode_cat_t *o)
     for (int k = 0; k < UI_NVR_KINDS && k < NVR_KINDS; ++k)
         snprintf(o->kinds[k], sizeof o->kinds[0], "%s", nvr_kind_name(k));
     o->video_mb = mb->video_kb / 1024;
+    o->analytics = mb->analytics;
+    o->estimated = !mb->measured;
+    o->no_decoder = mb->max_decoders < 0;
     nvr_models_t m;
     models_known(&m);
     /* the rows: the table's counts the board takes */

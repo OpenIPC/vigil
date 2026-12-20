@@ -28,6 +28,24 @@ hifb `/dev/fb0` above it, and tiles are made see-through with hifb's
 colour key: the UI paints them magenta (`0xFF00FF`), and the hardware shows
 the video wherever it sees that colour.
 
+## The Mode's table (every SoC here)
+
+Operation > Mode's NVR table comes from the shared model
+([detection.md](../detection.md#what-fits-the-modes-trade)). These SoCs
+have no analytics engine, so the page says so once and shows the
+decoders' memory per row. The video memory is the MMZ's total as
+`/proc/media-mem` says it (`hi_mmz_total_kb`).
+
+hi3536dv100, hi3521a and hi3521dv100 (`hal_hi_mpp.c`) count a decoder at
+the Mode budget's 7 bytes a pixel (its private pool, references and
+stream buffer). Every layout's part is `mmz_base_mb`. One main stream is
+counted beside the grid. These figures are **estimated**: no NVR row here
+has been measured for this table.
+
+hi3520dv200 counts its memory plan's IP decoder at 1080p, as measured on
+the Xiongmai DVR, with four decoders at most. A board with analog inputs
+keeps the DVR table, where nothing is traded.
+
 ## hi3536dv100 (NVR)
 
 Up to 16 channels (the video layer's VHD_MAX_CHN_NUM), shown on HDMI and

@@ -70,6 +70,32 @@ void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));
  * GET /api/v1/alarms. */
 void api_set_outputs(int (*fn)(void));
 
+/* The output for /api/v1/system/display (docs/api.md): the display HAL
+ * is the main thread's, so the app (src/app/disp_api.c) carries each call
+ * over to it and waits for the answer. Modes are display.output's keys:
+ * "1920x1080@60", "auto". Without them the endpoints answer 503. */
+typedef struct {
+    char in_use[24];                /* the output's mode now; "" none */
+    char auto_mode[24];             /* what "auto" stands for now */
+    int  monitor;                   /* 1: auto is the monitor's own; 0: the board's default */
+    char trying[24];                /* the mode being tried ("" none) ... */
+    char old[24];                   /* ... the one it goes back to ... */
+    int  left_s;                    /* ... in this many seconds */
+} api_display_t;
+typedef struct {
+    int (*info)(api_display_t *out);
+    /* Switch to `output` for `secs` seconds unless kept: 0 trying; 1
+     * nothing to look at (the mode in use already, or one the board takes
+     * only when it starts again: the output as it is), to be saved at
+     * once; -1 with `err` (409: another try under way, 400 the rest in
+     * *status). */
+    int (*try_mode)(const char *output, int secs, int *status, char *err, size_t cap);
+    /* End the try: keep it (its output in `out`, to be saved), or go back. 0, or -1: none under way. */
+    int (*keep)(char *out, size_t cap);
+    int (*undo)(void);
+} api_display_ops_t;
+void api_set_display(const api_display_ops_t *ops);
+
 /* Channels' Preview and Diag, the app's (src/app/cam_tools.c): one of
  * each at a time, shared with the screen. Without them their endpoints
  * answer 503. */

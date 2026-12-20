@@ -198,10 +198,15 @@ int mgmt_mode_apply(const hal_mode_budget_t *b, const chmode_row_t *row, const c
     return mgmt_mode_apply_nvr(b, NULL, row, NULL, NULL, who, err, cap);
 }
 
-/* The trade's own checks: 0, or -1 with `err`. */
-static int nvr_check(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
-                     const char *cur_res, const char *cur_disp, char *err, size_t cap)
+int mgmt_mode_check_nvr(const hal_mem_budget_t *mb, const chmode_row_t *row, const char *max_res, const char *display,
+                        const char *cur_res, const char *cur_disp, char *err, size_t cap)
 {
+    /* a DVR row, or a board with nothing to trade, keeps no trade: one
+     * saved before is dropped, not kept, and refuses none asked for here */
+    if (row->analog || !mb) {
+        if (!max_res) cur_res = "";
+        if (!display) cur_disp = "live";
+    }
     const char *res_key = max_res ? max_res : cur_res, *disp_key = display ? display : cur_disp;
     nvr_res_t res = nvr_res_parse(res_key);
     if (res_key && *res_key && res == NVR_RES_NONE) {
@@ -216,6 +221,13 @@ static int nvr_check(const hal_mem_budget_t *mb, const chmode_row_t *row, const 
     if ((res != NVR_RES_NONE || disp != HAL_DISP_LIVE) && row->analog) {
         snprintf(err, cap, "a DVR's analog inputs are not traded for analytics: picture size and local display "
                            "are an NVR's");
+        return -1;
+    }
+    /* a board whose decoders and analytics share no memory the Mode lays
+     * out has nothing to trade: a size or display saved would only cap its
+     * pictures, or lose its screen */
+    if (!mb && (res != NVR_RES_NONE || disp != HAL_DISP_LIVE)) {
+        snprintf(err, cap, "this recorder does not trade its video memory: no picture size or local display to choose");
         return -1;
     }
     /* no size chosen: the platform's own layout, nothing traded */
@@ -262,14 +274,21 @@ int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, 
     }
     chmode_plan_t plan;
     if (chmode_check(b, row, total, CHANNEL_MAX, err, cap) < 0 ||
-        nvr_check(mb, row, max_res, display, c->mode.max_res, c->mode.display, err, cap) < 0 ||
+        mgmt_mode_check_nvr(mb, row, max_res, display, c->mode.max_res, c->mode.display, err, cap) < 0 ||
         config_mode_plan(c, &cur, row, &plan) < 0 || config_mode_apply(c, row, &plan) < 0) {
         if (!err[0]) snprintf(err, cap, "the cameras cannot be placed");
         free(c);
         return MGMT_EINVAL;
     }
+    /* the trade changes the video memory's layout, which only a boot makes */
+    int traded = (max_res && strcmp(max_res, c->mode.max_res)) ||
+                 (display && strcmp(display, c->mode.display[0] ? c->mode.display : "live"));
     if (max_res) snprintf(c->mode.max_res, sizeof c->mode.max_res, "%s", max_res);
     if (display) snprintf(c->mode.display, sizeof c->mode.display, "%s", display);
+    if (row->analog || !mb) {
+        c->mode.max_res[0] = 0;
+        snprintf(c->mode.display, sizeof c->mode.display, "live");
+    }
     char id[CHMODE_ID_MAX];
     chmode_row_id(row, id, sizeof id);
 
@@ -344,7 +363,9 @@ int mgmt_mode_apply_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, 
                 strcmp(c_disp, "live") ? ", local display " : "", strcmp(c_disp, "live") ? c_disp : "");
     if (set_os || set_total) oplog_pushf(who, "system", "mode", "%s: memory split changed", id);
     if (!managed) {
-        snprintf(err, cap, "saved; vigild does not reboot this system: restart vigild for the new channels");
+        snprintf(err, cap, traded ? "saved; vigild does not reboot this system: reboot it for the new video memory "
+                                    "layout (a vigild started again keeps the boot's)"
+                                  : "saved; vigild does not reboot this system: restart vigild for the new channels");
         return MGMT_OK;
     }
     if (set_os) vg_log("osmem %uM (was %uM), media memory %u MB: rebooting", os, was_os, mmz);

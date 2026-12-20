@@ -317,10 +317,56 @@ picture first, then a display that decodes less, then fewer channels.
 DVRs are not traded: their rows keep every analog input at every class
 the chip takes ([architecture.md](architecture.md#mode-and-capabilities)).
 
+**The model is shared.** The table, the decoder cost and the reasons are
+`nvr_budget.c`'s. A platform gives only data (`hal_mem_budget`,
+`hal_mode.h`):
+- the video memory there is;
+- every layout's part;
+- the planes per local display;
+- a decoder's constants (`hal_dec_cost_t`). These are its pictures held
+  and their bytes a pixel at its alignment, reduced copies, the bitstream
+  buffer (a line, or a step table), a work buffer, output pictures, and a
+  buffer the device keeps once;
+- the decoders open at once;
+- whether only the tiles on screen decode;
+- its analytics engine, if any.
+
+The page says when the figures are estimated (`measured` 0) and when the
+board has no decoder at all.
+
+| platform | video memory | decoder | figures | analytics |
+|---|---|---|---|---|
+| novatek | HDAL memory (`/dev/nvtmem0`) | 3 pictures of 25/16 P at 64, reduced copies 3/8 (NA51103), bitstream 9/10 P + 0.4 MiB | measured (`tools/nvt_decmem`) | NPU: detection, plates, faces |
+| sigmastar | MMA heap free at `hal_init` | 2 pictures of 1.9 P + 32 KiB at 32, `buf_for`'s steps, 4 outputs at most 1080p, VLC once; only the shown tiles decode; `mi_vdec`'s channels | measured (`tools/sstar_decmem`) | none |
+| hi3536dv100, hi3521a, hi3521dv100 | MMZ (`/proc/media-mem` total) | 7 bytes a pixel (the Mode budget's `mmz_ip_bpp`), base `mmz_base_mb` | estimated | none |
+| hi3520dv200 | MMZ (`/proc/media-mem` total) | its memory plan's IP decoder at 1080p as bytes a pixel, 4 at most | measured (the Xiongmai DVR's `/proc/media-mem`) | none |
+| rockchip | half the RAM (`MemTotal`) | 6 pictures of 13/8 P at 64, 1 MiB packets; planes: 3 NV12 mosaics, 2 ARGB UI frames | estimated (MPP's sizing) | none (the NPU is not used) |
+| intel | half the RAM (`MemTotal`) | 2 + `EXTRA_FRAMES` pictures of 25/16 P at 64, 512 KiB packets; the same planes | estimated (libavcodec's VA-API pool) | none |
+| xiongmai | the UI's two ARGB frames | no decoder yet (`max_decoders` -1) | estimated | none |
+| generic | `VIGIL_NVR_BUDGET=<MB>` (an NT98332's) or `<MB>:sigmastar[:<decoders>]` | the tests' | | the fake engine's |
+
+Menus only decodes no tile on every platform: the core decides it
+(`channels_set_no_tiles`), not each HAL. No local display stops the UI
+and the zero channel in the core too. Novatek and SigmaStar also leave
+the display device off.
+
+A recorder without an analytics engine whose decoders share a media
+memory of a known size (SigmaStar's SSR621Q: its MMA heap) has the same
+table without the kinds. The page says once that there is no analytics
+engine. Each row shows the video memory its decoders take, and a row
+that does not fit says why: the memory, or a decoder that takes fewer
+channels than a split of them all (`max_decoders`). There only the tiles
+on screen are decoded (`shown_only`), so the live view needs the grid or
+the main streams, whichever is larger, not both
+([platforms/sigmastar.md](platforms/sigmastar.md#video-memory-the-modes-table)).
+
 **Tests:** `test_mode`'s `test_nvr_budget` (the classes, the counts, the
 interpolation, rows on a board with an NT98332's figures, each display,
-the suggestions); `api_test.py` and `webui_test.py` on the generic
-platform's `VIGIL_NVR_BUDGET`; `test_ui` (`operation_mode_nvr_*`).
+the suggestions) and `test_nvr_sigmastar` (an SSR621Q's: no engine, the
+grid or the main streams, the decoder's channels); `api_test.py` and
+`webui_test.py` on the generic platform's `VIGIL_NVR_BUDGET`
+(`<MB>:sigmastar[:<decoders>]` for an SSR621Q's figures); `test_ui`
+(`operation_mode_nvr_*`, `operation_mode_nvr_sigmastar*`).
 
 ## The engine's load
 

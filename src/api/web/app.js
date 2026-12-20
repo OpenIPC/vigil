@@ -154,7 +154,8 @@
   // them all, an analog input none yet. VG.lacks(cam, cap): '' when it has
   // `cap`, else why not, as the recorder's screen says it ("CAM2: analog
   // input, no camera analytics"). VG.chanOptions(n, cap, sel): <option>s
-  // CAM1..CAMn for a <select>, those lacking `cap` disabled with the reason.
+  // CAM1..CAMn for a <select>, those lacking `cap` disabled (greyed, as the
+  // screen's) with the reason as their title.
   const LACK = { analytics: 'no camera analytics', camset: 'no camera settings', ptz: 'no PTZ', talk: 'no talk',
     camera_events: 'no camera events' };
   VG.lacks = function (cam, cap) {
@@ -175,7 +176,7 @@
   VG.chanOptions = function (n, cap, sel) {
     return Array.from({ length: n }, (_, i) => {
       const why = cap ? VG.lacks(i + 1, cap) : '';
-      const o = h('option', { value: String(i + 1), title: why }, 'CAM' + (i + 1) + (why ? ' (analog)' : ''));
+      const o = h('option', { value: String(i + 1), title: why }, 'CAM' + (i + 1));
       if (why) o.disabled = true;
       if (sel === i + 1 && !why) o.selected = true;
       return o;
@@ -526,11 +527,11 @@
   // settings screens, each a link.
   const CARDS = [
     ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
-    ['ai', 'AI', 'Motion and smart detection: what the cameras see.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
-    ['alarm', 'ALARM', 'View live alarms and configure alarm actions.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['ai', 'AI', 'View, search and play back smart events.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
+    ['alarm', 'EVENTS', 'Live alarms, camera, recorder and system events.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
     ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
     ['backup', 'BACKUP', 'Search and back up video files.', '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
-    ['display', 'DISPLAY', 'Output resolution and display settings.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
+    ['display', 'DISPLAY', 'Display settings and OSD.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
   ];
   const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
     ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];

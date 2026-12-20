@@ -301,6 +301,11 @@ void channels_set_screen(unsigned w, unsigned h);
  * (status: main_capped); 0 x 0 none. Before channels_start. */
 void channels_set_dec_cap(unsigned w, unsigned h);
 
+/* The Mode's local display is not the live view (menus only, none): no
+ * tile is decoded, whatever the platform could (the core's own, so every
+ * platform does it alike). Before channels_start. */
+void channels_set_no_tiles(int on);
+
 /* How pictures fill their tiles (display.video_aspect): fitted at the
  * camera's display aspect ratio, black bars around (aspect.h); stretched
  * over the whole tile; or covering it at that ratio, the overflow cut off.
