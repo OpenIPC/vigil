@@ -15,7 +15,8 @@ add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
 
 # The XM8536D decoder's H.265 register images against a working decoder's
 # on the board (tests/vc8kd_vectors.h): pure code, run on the host.
-add_executable(test_vc8kd test_vc8kd.c ${CMAKE_SOURCE_DIR}/src/platform/xiongmai/vc8kd_h265.c)
+add_executable(test_vc8kd test_vc8kd.c ${CMAKE_SOURCE_DIR}/src/platform/xiongmai/vc8kd_h265.c
+               ${CMAKE_SOURCE_DIR}/src/platform/xiongmai/vc8kd_h264.c)
 target_include_directories(test_vc8kd PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/xiongmai ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_vc8kd PRIVATE vigil_core)
 add_test(NAME vc8kd COMMAND test_vc8kd)

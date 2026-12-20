@@ -12,9 +12,10 @@
  * brought up (docs/platforms/xiongmai.md, "Decoder"):
  *   unset      h265, on the XM8536E and the XM8536D both
  *   off        no decoder offered
- *   h265       H.265 decoded for real (vdec_h265.c): the stream parsed, the
- *              references kept, every register the picture needs; H.264
- *              not offered yet
+ *   h265       H.265 and H.264 decoded for real (vdec_h265.c,
+ *              vdec_h264.c): the stream parsed, the references kept,
+ *              every register the picture needs (the name is from before
+ *              H.264 was written)
  *   plumbing   both codecs with only the registers qemu-bench's model
  *              reads (the mode, the stream, the post-processor's output):
  *              a board cannot decode from that
@@ -33,6 +34,7 @@
 #include "hal.h"
 #include "hal_decoder.h"
 #include "vc8kd.h"
+#include "vdec_h264.h"
 #include "vdec_h265.h"
 #include "vdec_xm.h"
 #include "vo_out.h"
@@ -60,6 +62,12 @@ typedef vdec_mem_t mmz_t;
 
 enum { MODE_OFF, MODE_PLUMBING, MODE_H265 };
 
+/* A channel's decoder, H.264 or H.265 (vdec_h264.c, vdec_h265.c). */
+typedef struct {
+    vg_codec_t codec;
+    void      *p;                   /* NULL: none */
+} dec_t;
+
 typedef struct {
     uint8_t *data;
     size_t   len;
@@ -75,7 +83,7 @@ typedef struct {
     int              refused;       /* the decoder will never take this stream (hal_dec_send -2) */
     int              reinit;        /* the worker is to start the channel's decoder afresh */
     mmz_t            tab;
-    vdec_h265_t     *h265;          /* MODE_H265: the worker's alone */
+    dec_t            dec;           /* MODE_H265: the worker's alone */
 } vch_t;
 
 static struct {
@@ -191,6 +199,26 @@ static int decode_one(int ch, vg_codec_t codec, const vg_stream_info_t *si, uint
 
 static const vdec_mem_ops_t k_mem = { mmz_get, mmz_put, mmz_flush };
 
+static void dec_free(dec_t *d)
+{
+    if (d->p && d->codec == VG_CODEC_H264) vdec_h264_free(d->p);
+    else if (d->p) vdec_h265_free(d->p);
+    d->p = NULL;
+}
+
+static void dec_new(dec_t *d, int ch, vg_codec_t codec, const vg_stream_info_t *si)
+{
+    d->codec = codec;
+    d->p = codec == VG_CODEC_H264 ? (void *)vdec_h264_new(ch, si, &k_mem) : (void *)vdec_h265_new(ch, si, &k_mem);
+}
+
+static int dec_au(dec_t *d, int ch, const qau_t *au)
+{
+    if (!d->p) return -1;
+    if (d->codec == VG_CODEC_H264) return vdec_h264_au(d->p, ch, au->data, au->len, &g.stream, STREAM_PAD);
+    return vdec_h265_au(d->p, ch, au->data, au->len, &g.stream, STREAM_PAD);
+}
+
 static void *worker(void *arg)
 {
     vg_thread_name("vdec");
@@ -199,11 +227,11 @@ static void *worker(void *arg)
     while (!g.stop) {
         /* a closed channel's decoder gives its media memory back */
         for (int i = 0; i < VO_TILES; ++i)
-            if (!g.ch[i].open && g.ch[i].h265) {
-                vdec_h265_t *h = g.ch[i].h265;
-                g.ch[i].h265 = NULL;
+            if (!g.ch[i].open && g.ch[i].dec.p) {
+                dec_t h = g.ch[i].dec;
+                g.ch[i].dec.p = NULL;
                 pthread_mutex_unlock(&g.lock);
-                vdec_h265_free(h);
+                dec_free(&h);
                 pthread_mutex_lock(&g.lock);
             }
         int ch = -1;
@@ -225,27 +253,27 @@ static void *worker(void *arg)
         uint32_t tab = c->tab.phys;
         int reinit = c->reinit;
         c->reinit = 0;
-        vdec_h265_t *h = c->h265, *old = NULL;
+        dec_t h = c->dec, old = { codec, NULL };
         if (reinit) {
             old = h;
-            c->h265 = h = NULL;
+            c->dec.p = h.p = NULL;
         }
         pthread_mutex_unlock(&g.lock);
         int rc;
         if (g.mode == MODE_H265) {
             if (reinit) {
-                vdec_h265_free(old);
-                h = vdec_h265_new(ch, &si, &k_mem);
-                if (!h) fprintf(stderr, "xiongmai: no media memory for CAM%d's decoder (%ux%u)\n", ch + 1,
-                                si.width, si.height);
+                dec_free(&old);
+                dec_new(&h, ch, codec, &si);
+                if (!h.p) fprintf(stderr, "xiongmai: no media memory for CAM%d's decoder (%ux%u)\n", ch + 1,
+                                  si.width, si.height);
             }
-            rc = h ? vdec_h265_au(h, ch, au.data, au.len, &g.stream, STREAM_PAD) : -1;
+            rc = dec_au(&h, ch, &au);
         } else {
             rc = decode_one(ch, codec, &si, tab, &au);
         }
         free(au.data);
         pthread_mutex_lock(&g.lock);
-        if (reinit) c->h265 = h;                /* freed above if the channel closed meanwhile */
+        if (reinit) c->dec = h;                 /* freed above if the channel closed meanwhile */
         if (rc == -2) {
             c->refused = 1;                     /* hal_dec_send says so: the core takes another stream */
             q_clear(c);
@@ -264,7 +292,6 @@ static void *worker(void *arg)
 int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 {
     if (!g.on || ch < 0 || ch >= VO_TILES || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265)) return -1;
-    if (g.mode == MODE_H265 && codec != VG_CODEC_H265) return -1;      /* H.264 is not written yet */
     if (!si->width || !si->height || si->width > hal_caps()->dec_max_w || si->height > hal_caps()->dec_max_h)
         return -1;
     vch_t *c = &g.ch[ch];
@@ -409,8 +436,7 @@ void vdec_xm_shutdown(void)
     for (int i = 0; i < VO_TILES; ++i) {
         g.ch[i].open = 0;
         q_clear(&g.ch[i]);
-        vdec_h265_free(g.ch[i].h265);
-        g.ch[i].h265 = NULL;
+        dec_free(&g.ch[i].dec);
         if (g.mmz >= 0) mmz_put(&g.ch[i].tab);
     }
     pthread_mutex_unlock(&g.lock);

@@ -244,6 +244,7 @@ add_library(vigil_core STATIC
   src/core/tar.c
   src/core/vg_random.c
   src/core/sps.c
+  src/core/h264_hdr.c
   src/core/h265_hdr.c
   src/core/source/av_sync.c
   src/core/source/rtp_audio.c

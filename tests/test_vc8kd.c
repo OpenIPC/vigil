@@ -9,9 +9,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "h264_hdr.h"
 #include "h265_hdr.h"
 #include "vc8kd.h"
+#include "vc8kd_h264.h"
 #include "vc8kd_h265.h"
+#include "vc8kd_regs.h"
+#include "h264_vectors.h"
 #include "vc8kd_vectors.h"
 
 static int g_fail, g_checks;
@@ -130,8 +134,68 @@ static void pp384(void)
     }
 }
 
+static uint32_t fld(const uint32_t *r, unsigned reg, unsigned lsb, unsigned width)
+{
+    return width >= 32 ? r[reg] : r[reg] >> lsb & ((1u << width) - 1);
+}
+#define GET(r, f) fld((r), f)
+
+/* H.264: on the XM8536E's core the reference registers are entries of a
+ * list (the P list's order), not DPB slots; with slots it predicted from
+ * the wrong pictures. Every P picture of main_p (three references). */
+static void h264_entries(void)
+{
+    static h264_ctx_t c;
+    h264_init(&c, 5);
+    vc8kd_h264_slot_t slot[5], off;
+    uint32_t sz = vc8kd_h264_slot_size(4, 3, &off);
+    for (unsigned i = 0; i < 5; ++i) {
+        uint32_t at = 0x80000000u + i * sz;
+        slot[i] = (vc8kd_h264_slot_t){ at, at + off.c, at + off.mv, at + off.sync };
+    }
+    static uint8_t tab[VC8KD_H264_TAB_SIZE];
+    vc8kd_h264_tab_init(tab);
+    size_t i = 0, len = sizeof h264v_main_p;
+    const uint8_t *buf = h264v_main_p;
+    unsigned pics = 0;
+    while (i + 3 <= len) {
+        while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
+        if (i + 3 > len) break;
+        i += 3;
+        size_t j = i;
+        while (j + 3 <= len && !(buf[j] == 0 && buf[j + 1] == 0 && (buf[j + 2] == 1 || buf[j + 2] == 0))) ++j;
+        if (j + 3 > len) j = len;
+        if (h264_nal(&c, buf + i, j - i) == H264_PICTURE) {
+            uint32_t r[VC8KD_REGS];
+            vc8kd_h264_in_t in = { .pic = &c.pic, .dpb = &c.dpb, .slot = slot, .strm = 0x90000010u, .strm_len = 100 };
+            CHECK(vc8kd_h264_regs(r, &in, tab, 0x88000000u) == 0, "main_p %u: registers", pics);
+            CHECK(GET(r, VF_DEC_MODE) == 15 && GET(r, VF_DEC_TAB_SWAP) == 3, "main_p %u: mode 15, swap 3", pics);
+            unsigned n = c.pic.n_list_p;
+            uint32_t valid = GET(r, VF_REFER_VALID_E);
+            CHECK(valid == (n ? ~0u << (32 - n) : 0), "main_p %u: %u references, valid 0x%08x", pics, n, valid);
+            CHECK(GET(r, VF_REFER0_YBASE_LSB) == (n ? slot[c.pic.list_p[0]].y : slot[c.dpb.cur].y) &&
+                      GET(r, VF_PINIT_RLIST_F0) == 0 && GET(r, VF_PINIT_RLIST_F1) == 1,
+                  "main_p %u: entry 0 is the P list's first", pics);
+            if (n > 1)
+                CHECK(GET(r, VF_REFER1_YBASE_LSB) == slot[c.pic.list_p[1]].y &&
+                          GET(r, VF_REFER1_NBR) == c.dpb.slot[c.pic.list_p[1]].frame_num,
+                      "main_p %u: entry 1", pics);
+            CHECK(GET(r, VF_DEC_OUT_YBASE_LSB) == slot[c.dpb.cur].y && GET(r, VF_QTABLE_BASE_LSB) == 0x88000000u,
+                  "main_p %u: output, table", pics);
+            ++pics;
+            h264_done(&c, 1);
+            while (h264_output(&c, 0) >= 0) {}
+        }
+        i = j;
+    }
+    CHECK(pics == sizeof h264v_main_p_pics / sizeof h264v_main_p_pics[0], "main_p: %u pictures", pics);
+    /* the CABAC table's first contexts (Table 9-12: ctxIdx 0 m 20 n -15, ctxIdx 1 m 2 n 54) */
+    CHECK(((uint32_t *)(void *)tab)[0] == 0x14f10236u, "CABAC table: 0x%08x", ((uint32_t *)(void *)tab)[0]);
+}
+
 int main(void)
 {
+    h264_entries();
     run(&k_vc_640x360);
     run(&k_vc_320x180);
     pp();

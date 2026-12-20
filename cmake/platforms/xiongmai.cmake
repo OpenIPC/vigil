@@ -11,5 +11,7 @@ set(VIGIL_PLATFORM_SOURCES
   ${_xm}/vc8kd.c
   ${_xm}/vdec_xm.c
   ${_xm}/vdec_h265.c
-  ${_xm}/vc8kd_h265.c)
+  ${_xm}/vc8kd_h265.c
+  ${_xm}/vdec_h264.c
+  ${_xm}/vc8kd_h264.c)
 set(VIGIL_PLATFORM_INCLUDES ${_xm})

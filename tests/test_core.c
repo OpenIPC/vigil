@@ -35,6 +35,7 @@
 #include "aspect.h"
 #include "autoreboot.h"
 #include "health.h"
+#include "h264_hdr.h"
 #include "h265_hdr.h"
 #include "au_norm.h"
 #include "au_blk.h"
@@ -370,6 +371,74 @@ static h265_run_t h265_run(const char *name, const uint8_t *data, size_t len, co
     h265_drain(c, &r, 1);
     free(c);
     return r;
+}
+
+/* ---- h264_hdr.c --------------------------------------------------------------- */
+
+#include "h264_vectors.h"
+
+/* Every picture of an x264 stream as trace_headers saw it: slice type,
+ * frame_num, POC, the bit lengths the hardware skips; then each shown
+ * once, in display order. */
+static void test_h264_streams(void)
+{
+    static const struct {
+        const char *name;
+        const uint8_t *data;
+        size_t len;
+        const h264v_pic_t *pics;
+        unsigned n;
+        unsigned reorder;           /* the stream's max_num_reorder_frames */
+    } S[] = {
+        { "main_p", h264v_main_p, sizeof h264v_main_p, h264v_main_p_pics,
+          sizeof h264v_main_p_pics / sizeof h264v_main_p_pics[0], 0 },
+        { "baseline", h264v_baseline, sizeof h264v_baseline, h264v_baseline_pics,
+          sizeof h264v_baseline_pics / sizeof h264v_baseline_pics[0], 0 },
+        { "high_b", h264v_high_b, sizeof h264v_high_b, h264v_high_b_pics,
+          sizeof h264v_high_b_pics / sizeof h264v_high_b_pics[0], 2 },
+    };
+    h264_ctx_t *c = malloc(sizeof *c);
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
+        h264_init(c, 8);
+        size_t pos = 0, nl;
+        const uint8_t *n;
+        unsigned idx = 0, n_out = 0, errors = 0;
+        int32_t out[64];
+        while ((n = au_next_nal(S[i].data, S[i].len, &pos, &nl)) != NULL) {
+            int rc = h264_nal(c, n, nl);
+            if (rc < 0) ++errors;
+            if (rc != H264_PICTURE) continue;
+            const h264_pic_t *p = &c->pic;
+            if (idx < S[i].n) {
+                const h264v_pic_t *w = &S[i].pics[idx];
+                CHECK(p->idr == (w->type == 5) && p->nal_ref_idc == w->ref && p->slice_type == w->slice_type &&
+                          p->frame_num == w->frame_num,
+                      "%s %u: idr %u ref %u type %u frame_num %u", S[i].name, idx, p->idr, p->nal_ref_idc,
+                      p->slice_type, p->frame_num);
+                CHECK(p->poc == w->poc, "%s %u: POC %d, the stream's %d", S[i].name, idx, (int)p->poc, (int)w->poc);
+                CHECK(p->poc_bits == w->poc_bits && p->marking_bits == w->mark_bits,
+                      "%s %u: POC fields %u bits, marking %u (the stream's %u, %u)", S[i].name, idx, p->poc_bits,
+                      p->marking_bits, w->poc_bits, w->mark_bits);
+                if (p->slice_type != 2) CHECK(p->n_list_p > 0, "%s %u: no references", S[i].name, idx);
+            }
+            ++idx;
+            h264_done(c, 1);
+            int sl;
+            while ((sl = h264_output(c, 0)) >= 0)
+                if (n_out < 64) out[n_out++] = c->dpb.slot[sl].poc_top;
+        }
+        int sl;
+        while ((sl = h264_output(c, 1)) >= 0)
+            if (n_out < 64) out[n_out++] = c->dpb.slot[sl].poc_top;
+        CHECK(errors == 0 && idx == S[i].n, "%s: %u pictures, %d errors", S[i].name, idx, errors);
+        CHECK(c->sps[0].max_num_reorder == S[i].reorder, "%s: reorder %u", S[i].name, c->sps[0].max_num_reorder);
+        /* each shown once, in display order (the IDRs restart the POCs) */
+        CHECK(n_out == S[i].n, "%s: %u output", S[i].name, n_out);
+        for (unsigned k = 1; k < n_out; ++k)
+            CHECK(out[k] > out[k - 1] || out[k] == 0, "%s: output %u is POC %d after %d", S[i].name, k, out[k],
+                  out[k - 1]);
+    }
+    free(c);
 }
 
 static void test_h265_streams(void)
@@ -11016,6 +11085,7 @@ int main(int argc, char **argv)
     test_random_pool(keydir);
     test_export_pieces();
     test_sps();
+    test_h264_streams();
     test_h265_streams();
     test_h265_handmade();
     test_h265_fuzz();

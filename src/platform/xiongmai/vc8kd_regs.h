@@ -139,6 +139,7 @@
  * application (NBD88X16S-KL-V3), the meanings what its post-processor
  * set-up writes into each; the names are ours. */
 #define VF_E_PP_UNITS                   353,  0,  8     /* bit n: unit n on */
+#define VF_E_PP_IN_FORMAT               353, 27,  5
 #define VF_E_PP_PLANAR                  384,  0,  1
 #define VF_E_PP_CR_FIRST                384,  1,  1
 #define VF_E_PP_TILED                   384,  3,  1
@@ -352,5 +353,58 @@
 #define VF_REFER14_TCBASE_LSB           254,  0, 32
 #define VF_REFER15_TYBASE_LSB           222,  0, 32
 #define VF_REFER15_TCBASE_LSB           256,  0, 32
+
+
+/* H.264 in mode 15 (the VC8000D's High 10 pipeline, which takes 8-bit
+ * streams too): the fields its picture needs beyond the ones above. */
+#define VF_REFER0_NBR                      30,  0, 16
+#define VF_REFER1_NBR                      30, 16, 16
+#define VF_REFER2_NBR                      31,  0, 16
+#define VF_REFER3_NBR                      31, 16, 16
+#define VF_REFER4_NBR                      32,  0, 16
+#define VF_REFER5_NBR                      32, 16, 16
+#define VF_REFER6_NBR                      33,  0, 16
+#define VF_REFER7_NBR                      33, 16, 16
+#define VF_REFER8_NBR                      34,  0, 16
+#define VF_REFER9_NBR                      34, 16, 16
+#define VF_REFER10_NBR                     35,  0, 16
+#define VF_REFER11_NBR                     35, 16, 16
+#define VF_REFER12_NBR                     36,  0, 16
+#define VF_REFER13_NBR                     36, 16, 16
+#define VF_REFER14_NBR                     37,  0, 16
+#define VF_REFER15_NBR                     37, 16, 16
+#define VF_REFER_VALID_E                   39,  0, 32
+#define VF_PINIT_RLIST_F0                  47, 10,  5
+#define VF_PINIT_RLIST_F1                  47, 15,  5
+#define VF_PINIT_RLIST_F2                  47, 20,  5
+#define VF_PINIT_RLIST_F3                  47, 25,  5
+#define VF_PINIT_RLIST_F4                  10,  0,  5
+#define VF_PINIT_RLIST_F5                  10,  5,  5
+#define VF_PINIT_RLIST_F6                  10, 10,  5
+#define VF_PINIT_RLIST_F7                  10, 15,  5
+#define VF_PINIT_RLIST_F8                  10, 20,  5
+#define VF_PINIT_RLIST_F9                  10, 25,  5
+#define VF_PINIT_RLIST_F10                 11,  0,  5
+#define VF_PINIT_RLIST_F11                 11,  5,  5
+#define VF_PINIT_RLIST_F12                 11, 10,  5
+#define VF_PINIT_RLIST_F13                 11, 15,  5
+#define VF_PINIT_RLIST_F14                 11, 20,  5
+#define VF_PINIT_RLIST_F15                 11, 25,  5
+#define VF_FRAMENUM_LEN                     7, 16,  5
+#define VF_FRAMENUM                         7,  0, 16
+#define VF_RDPIC_CNT_PRES                   8, 29,  1
+#define VF_REFPIC_MK_LEN                    8, 17, 11
+#define VF_IDR_PIC_ID_H10                  12, 16, 16
+#define VF_PPS_ID                           9, 24,  8
+#define VF_POC_LENGTH                       9,  0,  8
+#define VF_CABAC_E                          7, 31,  1
+#define VF_DIR_8X8_INFER_E                  7, 29,  1
+#define VF_TRANSFORM_8X8_E                  8, 28,  1
+#define VF_TYPE1_QUANT_E                    5, 24,  1
+#define VF_BLACKWHITE_E                     7, 30,  1
+#define VF_QTABLE_BASE_LSB                175,  0, 32
+#define VF_PRED_BC_TAP_0_0                 49, 22, 10
+#define VF_PRED_BC_TAP_0_1                 49, 12, 10
+#define VF_PRED_BC_TAP_0_2                 49,  2, 10
 
 #endif /* VC8KD_REGS_H */
