@@ -36,16 +36,62 @@ static hal_caps_t g_caps = {
 
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 
-/* The Mode's NVR table (hal_mem_budget): no analytics engine, and the
- * decoder's memory not measured, so no row costs a decoder anything; the
- * video memory counted is the UI's two buffers at 1920x1080 in the MMZ
- * (vo_out.c, ARGB8888 at most), the only part known (open_mmz says no
- * total). Estimated. With no decoder (max_decoders -1) no row decodes a
- * camera; with one, as many as there are tiles (hal_init). */
+/* The Mode's NVR table (hal_mem_budget). open_mmz's zone is the video
+ * memory; every layout has the decoders' shared stream buffer, the video
+ * layer's block and the UI's two buffers, read from /proc/umap/mmz once
+ * they are made (mem_init). One decoder (vdec_h264.c, vdec_h265.c): its
+ * DPB slots, the references and two more, each the picture with its
+ * 64-aligned sides, at 58/32 bytes a pixel (H.264's: NV12 and 80 bytes a
+ * macroblock of motion vectors; H.265's, 51/32 with its smallest CTBs,
+ * fits under it), and its 4 KiB table buffer. Measured on an
+ * NBD88X16S-KL-V3: 800x448 with three slots took 1744 KiB, 704x576 with
+ * four 2532 KiB, as the rule gives. No analytics engine. With no decoder
+ * (max_decoders -1) no row decodes a camera. */
 static hal_mem_budget_t g_mem = {
-    .video_kb = 2 * 1920 * 1080 * 4 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
     .max_decoders = -1, .max_w = 1920, .max_h = 1080,
+    .dec = { .align = 64, .pics = 4, .pic_num = 58, .pic_den = 32, .pic_kb = 4, .work_kb = 4 },
+    .main_decoders = 1, .shown_only = 1, .rate_shown_only = 1,
 };
+
+/* /proc/umap/mmz: the zone's size and the blocks named in `names`, KiB. */
+static unsigned mmz_kb(const char *const *names, unsigned *zone_kb)
+{
+    FILE *f = fopen("/proc/umap/mmz", "r");
+    if (!f) return 0;
+    char line[160];
+    unsigned kb = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned k;
+        const char *paren = strchr(line, '(');
+        if (!paren || sscanf(paren + 1, "%uk", &k) != 1) continue;
+        if (!strncmp(line, "SIZE:", 5)) {
+            *zone_kb = k;
+            continue;
+        }
+        for (const char *const *n = names; *n; ++n)
+            if (strstr(line, *n)) kb += k;
+    }
+    fclose(f);
+    return kb;
+}
+
+static void mem_init(void)
+{
+    static const char *const base[] = { "vigil_vdec_stream", NULL };
+    static const char *const plane[] = { "vo_v_layer", NULL };
+    static const char *const gui[] = { "vigil_ui0", "vigil_ui1", NULL };
+    unsigned zone = 0;
+    g_mem.base_kb = mmz_kb(base, &zone);
+    g_mem.plane_kb = mmz_kb(plane, &zone);
+    g_mem.gui_kb = mmz_kb(gui, &zone);
+    g_mem.video_kb = zone;
+    g_mem.measured = zone != 0;
+    g_mem.max_decoders = g_caps.decoder ? VO_TILES : -1;
+    if (g_caps.decoder) {
+        g_mem.max_w = g_caps.dec_max_w;
+        g_mem.max_h = g_caps.dec_max_h;
+    }
+}
 
 /* ---- platform ---------------------------------------------------------------------- */
 
@@ -53,7 +99,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
     vdec_xm_init(&g_caps);
-    g_mem.max_decoders = g_caps.decoder ? VO_TILES : -1;
+    mem_init();
     /* the codec's input, where open_i2s has it */
     g_caps.audio_in = access("/dev/ai", R_OK) == 0;
     return 0;
