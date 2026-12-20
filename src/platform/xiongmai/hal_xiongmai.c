@@ -28,9 +28,22 @@
 #include "vo_out.h"
 #include "vg_thread.h"
 
+/* The Mode's budget: only what the split at start needs. The MMZ is the
+ * RAM above the kernel's mem= (load_xiongmai), so a fresh board's
+ * osmem=32M leaves Linux too little for vigild: at start it is set to
+ * 145M, as an XM8536E (256 MB) runs it with four channels decoding. */
+static const hal_mode_budget_t g_mode_budget = {
+    .ip_max = VO_TILES,
+    .channels_max = VO_TILES,
+    .mem_mb = 256,
+    .os_min_mb = 64,
+    .os_mb = 145,
+};
+
 static hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
     .max_channels = VO_TILES,
+    .mode = &g_mode_budget,
     .audio_out = 1,
     .picture = 1,                       /* open_vo's colour controls on HDMI and VGA */
 };

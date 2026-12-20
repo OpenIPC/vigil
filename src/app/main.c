@@ -1314,6 +1314,23 @@ int main(int argc, char **argv)
     else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
     if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
     oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
+    /* The memory split first (mgmt.h, "the split set at start"): a board
+     * that boots Linux with too little (a fresh one's osmem=32M) cannot
+     * bring its platform up at all, so the split is set and the board
+     * rebooted before anything else starts, on every platform whose
+     * budget says how much Linux needs. The zero channel's stream is not
+     * counted here (its encoder is the platform's, not up yet); with one,
+     * the check after it starts may move the split by its share. */
+    {
+        hal_mode_budget_t tmpb;
+        mgmt_auto_t a;
+        if (mgmt_mode_auto(chmode_budget(hal_caps(), CHANNEL_MAX, &tmpb), cfg->mode.auto_split, &a) ==
+            MGMT_AUTO_REBOOTING) {
+            vg_log("memory split: rebooting now, before the platform starts");
+            mgmt_power_run(MGMT_POWER_REBOOT);
+            vg_log("memory split: the reboot failed; starting with the split in force");
+        }
+    }
     /* The hardware watchdog (wdog.h), armed before the platform comes up,
      * so a board that hangs in its init resets too: "start" stands for the
      * main loop until that turns. */
@@ -1449,12 +1466,14 @@ int main(int argc, char **argv)
         rtsp_server_start();            /* the same */
         rtmp_push_apply(running);       /* the pushes to RTMP servers (docs/rtmp.md) */
         apply_zero(running);
-        /* The memory split the mode in force needs, set and rebooted for
-         * once on a fresh board (mgmt.h): after apply_zero, which says
-         * whether the zero channel's stream counts in it. */
+        /* The split again where the zero channel's stream counts in it
+         * (the check at start could not count it): after apply_zero, which
+         * says whether it does. */
         {
             hal_mode_budget_t tmpb;
-            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running->mode.auto_split);
+            chmode_zero_t z;
+            const hal_mode_budget_t *bb = chmode_budget(caps, CHANNEL_MAX, &tmpb);
+            if (bb->split && zero_stream_wanted(&z)) mgmt_mode_auto_start(bb, running->mode.auto_split);
         }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */

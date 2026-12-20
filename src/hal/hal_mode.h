@@ -126,6 +126,11 @@ typedef struct {
     uint64_t (*mmz_kb)(const struct hal_run_mode *m);
     unsigned os_min_mb;                 /* the least Linux runs vigild in */
     int      split;                     /* the split is U-Boot's osmem: applying a mode sets it */
+    /* Where the split is not worked out per mode (split 0) but Linux still
+     * boots with mem=${osmem}: the share vigild sets at start when the one
+     * in force is below os_min_mb (a fresh board's osmem=32M), and
+     * reboots for (mgmt.h, "the split set at start"); 0: os_min_mb. */
+    unsigned os_mb;
     const char *const *verified;        /* NULL-terminated ids (chmode_row_id) that ran on a board */
 } hal_mode_budget_t;
 

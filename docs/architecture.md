@@ -602,9 +602,19 @@ on the UI thread, where Apply runs in a worker and is polled.
 
 **The split set at start** (`mode.auto_split`, on by default). A fresh
 board boots with the firmware's split (`osmem=32M` on the lite images),
-under which Linux thrashes with vigild, two cameras and sound. So at start,
-where the platform splits its memory through osmem and vigild manages the
-system, a worker (`mgmt_mode_auto`) compares the split in force with the
+under which Linux thrashes with vigild, two cameras and sound, and a
+platform may not come up at all. So vigild checks it first, before the
+platform starts (`hal_init`), and reboots at once when it sets it: nothing
+else has started yet. On a platform that does not split per mode
+(`split` 0: Novatek, Xiongmai, the HiSilicon NVRs) but boots Linux with
+`mem=${osmem}`, only a share below the least vigild runs in (the budget's
+`os_min_mb`: Novatek's RAM outside its HDAL region, 64 MB elsewhere) is
+set, to the platform's `os_mb` (Xiongmai 145 MB, HiSilicon 128 MB) or the
+least, marked and never set twice for the same target as below; Novatek's
+osmem stays in its hex bytes (`osmem=0x8200000`). SigmaStar sizes its media
+heap with `memsz` and `memlx` instead, and is left alone. Where the
+platform splits per mode and vigild manages the
+system, the check (`mgmt_mode_auto`) compares the split in force with the
 one the mode in force needs (`chmode_split_zero`: media memory exactly what
 the mode allocates, the zero channel's stream counted when it is on, Linux
 the rest). The split in force is the boot's: the kernel's `mem=` read from
@@ -624,8 +634,11 @@ target and still not in force after that reboot (U-Boot ignored osmem, the
 read-back differs) is logged and left, never rebooted for again. Nothing
 is written and nothing reboots without `fw_setenv`, after a write that
 failed (the marker is written last, so the next start checks again), or
-where the saved `bootargs` give a fixed `mem=`. Only this check at start
-reboots: a configuration change that would change the split (the zero
+where the saved `bootargs` give a fixed `mem=`. The check before the
+platform starts cannot count the zero channel's stream (its encoder is the
+platform's); where it is on, the check runs again once it is, and may move
+the split by its share. Only these checks at start
+reboot: a configuration change that would change the split (the zero
 channel's stream switched on) still says "over budget" and points to
 applying the mode again, and is set at the next start. `GET
 /api/v1/system/mode` reports it (`auto_split`). The generic platform with

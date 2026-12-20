@@ -148,6 +148,11 @@ static const hal_mode_budget_t g_mode_budget = {
     .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
     .mmz_step_mb = 8,
     .os_min_mb = 64,                /* Linux and vigild with the UI */
+    /* A fresh board's osmem=32M is set to this at start: vigild with two
+     * cameras ran out of memory at 32M and ran at 96M (hi3521a,
+     * hi3520dv200); 128M leaves the recordings' buffers room. Not run on
+     * a hi3536dv100 board this way yet. */
+    .os_mb = 128,
     .verified = k_verified,
 };
 #else
