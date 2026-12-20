@@ -261,6 +261,7 @@ static void push(au_norm_t *n, const vg_au_t *in, au_emit_fn emit, void *user, s
     vg_au_t out = *in;
     out.key = key;
     out.discont = 0;
+    out.blk = NULL;                     /* out is au_norm's own bytes, or in's without a block made yet */
     if (ps || n->pend_len) {
         size_t total = ps + n->pend_len + in->len;
         if (grow(&n->out, &n->out_cap, total) < 0) return;

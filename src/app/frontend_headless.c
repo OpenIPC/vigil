@@ -5,9 +5,9 @@
 
 #include "frontend.h"
 
-int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, int (*watched)(void), char *why, size_t cap)
 {
-    (void)w, (void)h, (void)fps;
+    (void)w, (void)h, (void)fps, (void)watched;
     snprintf(why, cap, "no screen (vigild runs without its UI)");
     return -1;
 }

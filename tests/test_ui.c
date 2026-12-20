@@ -6253,6 +6253,18 @@ static void drag_row(lv_obj_t *grid, int day, int row, int from, int to)
 }
 
 /* The schedule's entry of channel `cam`, week `kind`, event `event`; NULL. */
+/* A schedule entry's day as the file has it (letters; packed inside). A
+ * few at once in one CHECK: rotating buffers. */
+static const char *sday(const config_sched_t *s, int d)
+{
+    static char buf[8][CONFIG_DAY_SLOTS + 1];
+    static int k;
+    char *b = buf[k++ & 7];
+    for (int i = 0; i < CONFIG_DAY_SLOTS; ++i) b[i] = config_sched_letter(s->day[d], i);
+    b[CONFIG_DAY_SLOTS] = 0;
+    return b;
+}
+
 static const config_sched_t *sched_entry(const vigil_config_t *c, int cam, const char *kind, const char *event)
 {
     for (int i = 0; i < c->n_schedules; ++i)
@@ -7250,9 +7262,9 @@ static void test_storage_pages(void)
     config_get(&c);
     const config_sched_t *ec = sched_entry(&c, 1, "record", "continuous"), *em = sched_entry(&c, 1, "record", "motion"),
                          *ei = sched_entry(&c, 1, "record", "ai");
-    CHECK(c.n_schedules == 3 && ec && strspn(ec->day[5], "-") == 48 && strspn(ec->day[0], "C") == 48 && em &&
-              strspn(em->day[5], "M") == 48 && strspn(em->day[0], "-") == 48 && ei && ei->day[5][16] == 'I' &&
-              ei->day[5][15] == '-',
+    CHECK(c.n_schedules == 3 && ec && strspn(sday(ec, 5), "-") == 48 && strspn(sday(ec, 0), "C") == 48 && em &&
+              strspn(sday(em, 5), "M") == 48 && strspn(sday(em, 0), "-") == 48 && ei && sday(ei, 5)[16] == 'I' &&
+              sday(ei, 5)[15] == '-',
           "saved: CAM1's Saturday not continuous, motion all day, AI 08:00-16:00 (%d entries)", c.n_schedules);
     /* The day last painted (Saturday) to every day: Copy's day follows the
      * painting, the kinds' list sits after it. */
@@ -7268,8 +7280,8 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     em = sched_entry(&c, 1, "record", "motion");
-    CHECK(c.n_schedules == 2 && !sched_entry(&c, 1, "record", "continuous") && em && strspn(em->day[0], "M") == 48 &&
-              strspn(em->day[6], "M") == 48,
+    CHECK(c.n_schedules == 2 && !sched_entry(&c, 1, "record", "continuous") && em && strspn(sday(em, 0), "M") == 48 &&
+              strspn(sday(em, 6), "M") == 48,
           "Copy the day: motion and AI every day, no continuous row (%d)", c.n_schedules);
     /* Always and Clear on one kind: Motion, the other rows as they are. */
     if (kind_dd) dd_pick(kind_dd, 1);
@@ -7278,14 +7290,14 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     ei = sched_entry(&c, 1, "record", "ai");
-    CHECK(!sched_entry(&c, 1, "record", "motion") && ei && ei->day[2][16] == 'I',
+    CHECK(!sched_entry(&c, 1, "record", "motion") && ei && sday(ei, 2)[16] == 'I',
           "Clear on Motion: the motion rows empty, AI kept");
     click_text(TR(S_ALWAYS));
     click_text(SAVE);
     run(100);
     config_get(&c);
     em = sched_entry(&c, 1, "record", "motion");
-    CHECK(em && strspn(em->day[0], "M") == 48 && strspn(em->day[6], "M") == 48 && sched_entry(&c, 1, "record", "ai"),
+    CHECK(em && strspn(sday(em, 0), "M") == 48 && strspn(sday(em, 6), "M") == 48 && sched_entry(&c, 1, "record", "ai"),
           "Always on Motion: motion all week, AI kept");
     if (kind_dd) dd_pick(kind_dd, 5);
     click_text(TR(S_CLEAR));
@@ -7293,7 +7305,7 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     ec = sched_entry(&c, 1, "record", "continuous");
-    CHECK(c.n_schedules == 1 && ec && strspn(ec->day[3], "-") == 48, "Clear on All events: an empty week, never recording");
+    CHECK(c.n_schedules == 1 && ec && strspn(sday(ec, 3), "-") == 48, "Clear on All events: an empty week, never recording");
     if (kind_dd) dd_pick(kind_dd, 0);
     click_text(TR(S_ALWAYS));
     click_text(SAVE);
@@ -7334,7 +7346,7 @@ static void test_storage_pages(void)
     run(100);
     config_get(&c);
     ei = sched_entry(&c, 1, "snapshot", "ai");
-    CHECK(c.n_schedules == 1 && ei && strspn(ei->day[0], "I") == 48 && strspn(ei->day[1], "-") == 48 &&
+    CHECK(c.n_schedules == 1 && ei && strspn(sday(ei, 0), "I") == 48 && strspn(sday(ei, 1), "-") == 48 &&
               c.snapshot.interval == 30,
           "saved: CAM1's Snapshot week, AI on Monday; a picture every %d s", c.snapshot.interval);
     /* All: what is drawn is every channel's, those without a camera too. */
@@ -7350,7 +7362,7 @@ static void test_storage_pages(void)
     int nch = ui_model()->channels, every_ch = 1;
     for (int ch = 1; ch <= nch; ++ch) {
         const config_sched_t *m = sched_entry(&c, ch, "snapshot", "motion"), *a = sched_entry(&c, ch, "snapshot", "ai");
-        every_ch &= m && strspn(m->day[1], "M") == 48 && a && strspn(a->day[0], "I") == 48;
+        every_ch &= m && strspn(sday(m, 1), "M") == 48 && a && strspn(sday(a, 0), "I") == 48;
     }
     CHECK(nch >= 2 && every_ch && c.n_schedules == 2 * nch,
           "All: CAM1's week with Tuesday's motion, every channel's (%d entries, %d channels)", c.n_schedules, nch);

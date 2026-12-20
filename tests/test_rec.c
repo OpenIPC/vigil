@@ -22,6 +22,7 @@
 
 #include "ai_events.h"
 #include "ai_img.h"
+#include "au_blk.h"
 #include "au_norm.h"
 #include "bak_jobs.h"
 #include "bak_rec.h"
@@ -624,6 +625,100 @@ static void test_pool_basic(void)
     rec_plan_free(&pl);
     int id0[REC_CAMS] = { 0 };
     rec_ids_set(id0);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+}
+
+/* ---- the writer from a shared block (au_blk.h) ----------------------------------------- */
+
+/* A stream's samples, the mdat bytes of its chunks' fragments in order. */
+static uint8_t *samples_of(rec_pool_t *p, int cam, size_t *len)
+{
+    uint8_t *out = NULL;
+    *len = 0;
+    for (uint32_t i = 0; i < p->n; ++i) {
+        rec_chunk_t c;
+        rec_frag_t *fr;
+        if (p->tab[i].state != RC_CLOSED || p->tab[i].cam != cam) continue;
+        int n = rec_pool_frags(p, i, &c, &fr);
+        char path[600];
+        rec_pool_chunk_path(p, i, path, sizeof path);
+        int fd = open(path, O_RDONLY);
+        for (int k = 0; k < n && fd >= 0; ++k) {
+            uint32_t size = fr[k].size & REC_FRAG_SIZE_MASK;
+            uint8_t *b = malloc(size);
+            mp4_moof_t m;
+            if (b && pread(fd, b, size, fr[k].off) == (ssize_t)size && mp4_moof_parse(b, size, &m) == 0) {
+                uint8_t *o = realloc(out, *len + m.data_size);
+                if (o) {
+                    out = o;
+                    memcpy(out + *len, b + rec_be32(b) + 8, m.data_size);
+                    *len += m.data_size;
+                }
+            }
+            free(b);
+        }
+        if (fd >= 0) close(fd);
+        free(fr);
+    }
+    return out;
+}
+
+/* The same streams recorded from the AUs' bytes and from shared blocks
+ * (the writer putting each unit after its length as it writes): the
+ * same samples, byte for byte, and the same parameter sets. */
+static void test_blk_writes(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/blk", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 16);
+    CHECK(mount_full(&p, &cfg) == 0, "blk: a pool: %s", p.why);
+    const clip_t *clips[2] = { &g_h264, &g_h265 };
+    int same_ps = 1;
+    uint64_t t = T0;
+    for (int i = 0; i < 12 * 25; ++i, t += FRAME) {
+        for (int k = 0; k < 2; ++k) {
+            const clip_t *c = clips[k];
+            vg_au_t au = { .codec = c->codec, .data = c->au[i % c->n].p, .len = c->au[i % c->n].len,
+                           .pts_us = t, .key = c->au[i % c->n].key };
+            rec_au_t *a = rec_au_from(2 * k, 0, &au, t, 0);
+            au_blk_t *bk = au_blk_new(&au);
+            vg_au_t view;
+            au_blk_au(bk, &view);
+            rec_au_t *b = rec_au_from(2 * k + 1, 0, &view, t, 0);
+            au_blk_unref(bk);       /* the rec_au_t keeps its own */
+            if (!a || !b) {
+                CHECK(0, "blk: AU %d made (%p %p)", i, (void *)a, (void *)b);
+                free(a);
+                if (b) au_blk_unref(b->blk);
+                free(b);
+                continue;
+            }
+            same_ps &= a->len == b->len && a->n_ps == b->n_ps && !b->data && b->blk;
+            for (int j = 0; j < 3; ++j)
+                same_ps &= a->ps_len[j] == b->ps_len[j] && (!a->ps_len[j] || !memcmp(a->ps[j], b->ps[j], a->ps_len[j]));
+            rec_pool_put(&p, a);
+            rec_pool_put(&p, b);
+            free(a);
+            au_blk_unref(b->blk);
+            free(b);
+        }
+        if (i % 25 == 24) rec_pool_tick(&p, (time_t)(t / 1000000), t);
+    }
+    CHECK(same_ps, "blk: the same length and parameter sets as a copy");
+    rec_pool_unmount(&p);
+    CHECK(mount_full(&p, &cfg) == 0, "blk: mounted again");
+    for (int k = 0; k < 2; ++k) {
+        size_t la, lb;
+        uint8_t *sa = samples_of(&p, 2 * k + 1, &la), *sb = samples_of(&p, 2 * k + 2, &lb);
+        CHECK(la > 100000 && la == lb && !memcmp(sa, sb, la), "blk: %s written from blocks as from copies (%zu, %zu bytes)",
+              k ? "H.265" : "H.264", la, lb);
+        free(sa);
+        free(sb);
+    }
     rec_pool_unmount(&p);
     rec_pool_free(&p);
 }
@@ -3416,6 +3511,7 @@ int main(int argc, char **argv)
     test_mp4();
     test_mp4_audio();
     test_pool_basic();
+    test_blk_writes();
     test_ai_events();
     test_plates_store();
     test_images_store();

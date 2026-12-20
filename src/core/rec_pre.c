@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "au_blk.h"
 #include "log.h"
 #include "rec_pre.h"
 #include "rec_store.h"
@@ -79,6 +80,7 @@ rec_item_t *rec_item_audio(int cam, int stream, const vg_audio_t *a, uint64_t wa
 void rec_item_free(rec_item_t *it)
 {
     if (!it) return;
+    au_blk_unref(it->au.blk);
     free(it->af);
     free(it);
 }

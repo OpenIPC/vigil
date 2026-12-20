@@ -43,13 +43,13 @@ static uint32_t tick_ms(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
-int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, char *why, size_t cap)
+int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, int (*watched)(void), char *why, size_t cap)
 {
     if (frontend_display_off()) {
         snprintf(why, cap, "no local display (Operation > Mode)");
         return -1;
     }
-    return kvm_feed_start(w, h, fps, why, cap);
+    return kvm_feed_start(w, h, fps, watched, why, cap);
 }
 
 void frontend_zero_feed_stop(void) { kvm_feed_stop(); }

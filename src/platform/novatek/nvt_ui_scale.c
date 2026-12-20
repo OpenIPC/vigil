@@ -13,6 +13,9 @@
  * of four. */
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "nvt_ui_scale.h"
 
@@ -128,6 +131,44 @@ NVT_HOT void put_rows(const nvt_scale_t *s, int tab, const uint32_t *src, unsign
     }
 }
 
+/* Row y's x0..x1 (inclusive), 1:1, as ARGB1555: nvt_px_1555 for each.
+ * With NEON eight pixels at a time (NA51068 with novatek.cmake's
+ * -mfpu=neon, NA51103), the same arithmetic in 16-bit lanes: the C loop
+ * was about ten times a memcpy of the row, on every flush of a 1:1 UI in
+ * ARGB1555. */
+static void row_1555(uint16_t *o, const uint32_t *i, int x0, int x1, unsigned y)
+{
+    int x = x0;
+#if defined(__ARM_NEON)
+    /* the Bayer row's thresholds from any x: k_t[y & 3][(x & 3) + k] */
+    static const uint8_t k_t[4][12] = {
+        { 8, 136, 40, 168, 8, 136, 40, 168, 8, 136, 40, 168 },
+        { 200, 72, 232, 104, 200, 72, 232, 104, 200, 72, 232, 104 },
+        { 56, 184, 24, 152, 56, 184, 24, 152, 56, 184, 24, 152 },
+        { 248, 120, 216, 88, 248, 120, 216, 88, 248, 120, 216, 88 },
+    };
+    /* x advances by 8, so (x & 3) stays: one threshold vector a row */
+    uint16x8_t t = vmovl_u8(vld1_u8(&k_t[y & 3][x & 3]));
+    uint8x8_t k31 = vdup_n_u8(31), half = vdup_n_u8(128);
+    uint16x8_t one = vdupq_n_u16(1);
+    for (; x + 8 <= x1 + 1; x += 8) {
+        uint8x8x4_t p = vld4_u8((const uint8_t *)(i + x));      /* b, g, r, a */
+#define NVT_Q5V(c)                                                              \
+    ({                                                                         \
+        uint16x8_t s_ = vmlal_u8(t, (c), k31);                                 \
+        vshrq_n_u16(vaddq_u16(vaddq_u16(s_, one), vshrq_n_u16(s_, 8)), 8);     \
+    })
+        uint16x8_t r = NVT_Q5V(p.val[2]), g = NVT_Q5V(p.val[1]), b = NVT_Q5V(p.val[0]);
+#undef NVT_Q5V
+        uint16x8_t v = vorrq_u16(vorrq_u16(vshlq_n_u16(r, 10), vshlq_n_u16(g, 5)), vorrq_u16(b, vdupq_n_u16(0x8000)));
+        /* alpha below half: 0 (the video shows) */
+        uint16x8_t keep = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(vcge_u8(p.val[3], half))));
+        vst1q_u16(o + x, vandq_u16(v, keep));
+    }
+#endif
+    for (; x <= x1; ++x) o[x] = nvt_px_1555(i[x], (unsigned)x, y);
+}
+
 int nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh, uint8_t *dst, size_t line,
                   nvt_px_t fmt, int dw, int dh, int x0, int y0, int x1, int y1)
 {
@@ -139,8 +180,7 @@ int nvt_scale_put(nvt_scale_t *s, const uint32_t *src, unsigned sw, unsigned sh,
                 memcpy(dst + (size_t)y * line + (size_t)x0 * 4, i + x0, (size_t)(x1 - x0 + 1) * 4);
                 continue;
             }
-            uint16_t *o = (uint16_t *)(dst + (size_t)y * line);
-            for (int x = x0; x <= x1; ++x) o[x] = nvt_px_1555(i[x], (unsigned)x, (unsigned)y);
+            row_1555((uint16_t *)(dst + (size_t)y * line), i, x0, x1, (unsigned)y);
         }
         return 0;
     }
