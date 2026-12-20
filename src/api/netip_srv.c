@@ -3436,8 +3436,14 @@ static void play_close(conn_t *c)
     c->play = NULL;
     free(c->pb_pic);
     c->pb_pic = NULL;
-    c->pb_pic_id = 0;
     pthread_mutex_lock(&g_lock);
+    if (c->pb == PB_START) {
+        /* a seek's Start came while this one was ending: it stands, with
+         * its target and controls, for the next turn to open */
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    c->pb_pic_id = 0;
     /* A media connection stays claimed for its session's next Start: XM's
      * SDK seeks with Stop, Stop, Start on the logged-in connection and
      * no new claim, the old media connection waiting (stock recorders
