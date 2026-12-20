@@ -368,6 +368,17 @@ def main():
             check(first and first.get("JpgNum") == 1 and len(frames) == 1 and fr[:4] == b"\x00\x00\x01\xfe" and
                   fr[16:18] == b"\xff\xd8" and struct.unpack("<I", fr[12:16])[0] == len(fr) - 16,
                   "2038 for a recording's range: its own picture in a 0x1FE frame (%s, %d bytes)" % (first, len(fr)))
+            # neither the claim nor the Start names a range: refused, not an empty playback
+            m4 = Netip(nport)
+            m4.session = c.session
+            r = m4.json(1424, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Claim", "Parameter": tpar}})
+            check(r.get("Ret") == 100, "a claim with no range taken (%s)" % r)
+            r = c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Start", "Parameter": tpar}})
+            check(r.get("Ret") == 103, "... and a Start with none refused (%s)" % r)
+            c.json(1420, {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": "Stop", "Parameter": tpar}})
 
         # alarms: subscribed, CAM2's motion pushed as AlarmInfo
         r = c.json(1500, {"Name": "", "SessionID": c.sid()})

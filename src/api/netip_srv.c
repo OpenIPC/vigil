@@ -184,6 +184,7 @@ typedef struct {
     time_t          pb_from, pb_to;
     int             pb_pend, pb_pend_dl;    /* on a logged-in one: a start before its claim */
     int             pb_pend_ok, pb_pend_ch, pb_pend_sub;    /* that start's target (pb_pend_ok) */
+    int             pb_pend_named;                          /* ... naming its channel and stream */
     time_t          pb_pend_from, pb_pend_to;
     int             pb_speed, pb_pause;     /* asked: 0 nothing, else the speed / 1 pause 2 go on */
     int             pb_smart, pb_smart_speed;   /* SetIntelligentType asked, its quiet parts' speed */
@@ -3406,7 +3407,9 @@ static int do_bytime(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 }
 
 /* What an OPPlayBack names: the camera, stream and range. 0, -1. */
-static int play_target(const cJSON *op, int *ch, int *sub, time_t *from, time_t *to)
+/* *named: the request names its channel and stream (Channel, or a
+ * recording's FileName), not only a time. */
+static int play_target(const cJSON *op, int *ch, int *sub, time_t *from, time_t *to, int *named)
 {
     const cJSON *par = cJSON_GetObjectItemCaseSensitive(op, "Parameter");
     const char *fn = jstr(par, "FileName");
@@ -3415,7 +3418,11 @@ static int play_target(const cJSON *op, int *ch, int *sub, time_t *from, time_t 
     time_t fa;
     *ch = jint(par, "Channel", -1);
     *sub = jint(par, "StreamType", 0) ? 1 : 0;
-    if (fn && netip_file_parse(fn, ch, sub, &fa, &kind) == 0 && a < 0) a = fa;
+    *named = *ch >= 0;
+    if (fn && netip_file_parse(fn, ch, sub, &fa, &kind) == 0) {
+        *named = 1;
+        if (a < 0) a = fa;
+    }
     if (*ch < 0) *ch = 0;
     if (a < 0 || b <= a) return -1;
     *from = a;
@@ -3537,7 +3544,8 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     int claim = h->msgid == 1424;
     int ch = 0, sub = 0;
     time_t from = 0, to = 0;
-    int target = play_target(op, &ch, &sub, &from, &to);
+    int named = 0;
+    int target = play_target(op, &ch, &sub, &from, &to, &named);
     /* a picture file (OPFileQuery Type jpg): downloaded as a recording is */
     int pch, ppic;
     uint64_t pid = 0;
@@ -3589,13 +3597,21 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             if (o && o->pb_pend) {                     /* its start came first */
                 c->pb_dl = o->pb_pend_dl;
                 if (o->pb_pend_ok && !c->pb_pic_id) {
-                    c->pb_ch = o->pb_pend_ch;
-                    c->pb_sub = o->pb_pend_sub;
+                    if (o->pb_pend_named) {
+                        c->pb_ch = o->pb_pend_ch;
+                        c->pb_sub = o->pb_pend_sub;
+                    }
                     c->pb_from = o->pb_pend_from;
                     c->pb_to = o->pb_pend_to;
                 }
                 o->pb_pend = 0;
-                c->pb = PB_START;
+                if (!c->pb_pic_id && c->pb_to <= c->pb_from) {
+                    /* neither the start nor the claim named a range: nothing to play */
+                    c->pb = PB_NONE;
+                    ret = 103;
+                } else {
+                    c->pb = PB_START;
+                }
             }
         }
         pthread_mutex_unlock(&g_lock);
@@ -3638,27 +3654,35 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         int s_ok = start && target == 0 && !pid && ch < channels_count();
         if (start && m) {
             /* claimed, or playing still (a seek's Stop not yet done, or no
-             * Stop at all): the Start (re)starts it with its own target */
+             * Stop at all): the Start (re)starts it with its own target;
+             * a Start naming only a time keeps the claim's camera */
             if (pid) {
                 m->pb_pic_id = pid;
                 m->pb_pic_n = ppic;
             } else if (s_ok && !m->pb_pic_id) {
-                m->pb_ch = ch;
-                m->pb_sub = sub;
+                if (named) {
+                    m->pb_ch = ch;
+                    m->pb_sub = sub;
+                }
                 m->pb_from = from;
                 m->pb_to = to;
             }
-            m->pb_pic_sent = 0;
-            m->pb_dl = dl;
-            m->pb_stop = m->pb_speed = m->pb_pause = 0;
-            m->pb = PB_START;
-            wake(m);
-            /* The data follows on this very connection: no answer among it. */
-            answer_it = m != c;
+            if (!m->pb_pic_id && m->pb_to <= m->pb_from) {
+                ret = 103;              /* neither the claim nor the start named a range */
+            } else {
+                m->pb_pic_sent = 0;
+                m->pb_dl = dl;
+                m->pb_stop = m->pb_speed = m->pb_pause = 0;
+                m->pb = PB_START;
+                wake(m);
+                /* The data follows on this very connection: no answer among it. */
+                answer_it = m != c;
+            }
         } else if (start && !m) {
             c->pb_pend = 1;
             c->pb_pend_dl = dl;
             c->pb_pend_ok = s_ok;
+            c->pb_pend_named = named;
             c->pb_pend_ch = ch;
             c->pb_pend_sub = sub;
             c->pb_pend_from = from;
