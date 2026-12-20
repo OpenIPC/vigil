@@ -110,7 +110,20 @@ typedef struct {
     int           dirty;                /* days not written since a change */
     int64_t       saved_ms;
     unsigned      days_gone;            /* days removed for room since open */
+    /* The disk's files (inodes), all and those left; NULL: statvfs. The
+     * pictures are small: a disk made with few inodes (an ext4 with an
+     * inode per 4 MiB) runs out of files long before bytes. Tests set it. */
+    int         (*files)(const char *root, uint64_t *total, uint64_t *avail);
 } ai_img_store_t;
+
+/* Whether a disk of `total` files with `avail` left is short of them for
+ * a detection's (`need` files): it keeps AI_IMG_FILES_PCT % of its files
+ * (AI_IMG_FILES_MIN at least) for the rest (the recordings' index, the
+ * activity grids, the thumbnails, logs). A disk that does not count its
+ * files (total 0) never is. */
+#define AI_IMG_FILES_PCT 2
+#define AI_IMG_FILES_MIN 256
+int  ai_img_files_short(uint64_t total, uint64_t avail, unsigned need);
 
 /* Open (creating) `root`: its days from the days file (rebuilt from the
  * directories when there is none), the newest day counted again from its
@@ -120,7 +133,8 @@ int  ai_img_open(ai_img_store_t *s, const char *root, char *err, size_t cap);
 void ai_img_close(ai_img_store_t *s);
 /* Keep a detection (r->time_ms, cam, kind, ... set; id, pics and the
  * lengths filled here) with its pictures (NULL or 0 length: none), the
- * oldest days removed first while the store would pass `limit` bytes.
+ * oldest days removed first while the store would pass `limit` bytes or
+ * the disk is short of files (ai_img_files_short).
  * 0, or -1 with `err` (errno ENOSPC: it does not fit beside today's). */
 int  ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
                 size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);

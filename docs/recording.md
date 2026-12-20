@@ -90,7 +90,8 @@ while another number is free.
 ### Filesystem
 
 - **ext4** is the default, as now: journaled, readable on any Linux.
-  Formatted for few large files (`mkfs.ext4 -T largefile4`), mounted
+  Formatted with an inode per 128 KiB (`mkfs.ext4 -i 131072`: the
+  pool's few large files and the event pictures' many small ones), mounted
   `noatime`. On flash, aligned to the card's or drive's erase block.
 - **exFAT** and **vfat** keep working for a disk meant for Windows, with a
   warning that a power cut can damage them (no journal). vfat cannot hold
@@ -1515,7 +1516,13 @@ share (1 %) has what is free beside them, M MiB`), and so does the
 status (`images.why`, the Storage page). When a detection's pictures
 would pass that limit, the oldest day goes whole, its files and its
 directory (a ring by day), never the day being written; one that does not
-fit beside today's alone is not kept (`dropped`).
+fit beside today's alone is not kept (`dropped`). The same for the
+disk's files (inodes): the pictures are small, tens of KiB, so a disk
+with few inodes runs out of files before bytes (one made with an inode
+per 4 MiB had 119264 on 500 GB, a week of a plate camera's pictures).
+While fewer than 2 % of the disk's files (256 at least) would be left
+for the rest, the oldest day goes; a filesystem that does not count
+files is not limited so.
 
 **Restarts.** The days file holds each day's bytes and count; at start
 the newest day is counted again from its index (it may have grown after

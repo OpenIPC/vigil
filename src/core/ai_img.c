@@ -474,6 +474,30 @@ static int index_append(const char *d, const char *line, size_t len)
     return rc;
 }
 
+int ai_img_files_short(uint64_t total, uint64_t avail, unsigned need)
+{
+    if (!total) return 0;
+    uint64_t keep = total / 100 * AI_IMG_FILES_PCT;
+    if (keep < AI_IMG_FILES_MIN) keep = AI_IMG_FILES_MIN;
+    return avail < keep + need;
+}
+
+static int files_statvfs(const char *root, uint64_t *total, uint64_t *avail)
+{
+    struct statvfs fs;
+    if (statvfs(root, &fs) < 0) return -1;
+    *total = fs.f_files;
+    *avail = fs.f_favail;
+    return 0;
+}
+
+/* Whether `s`'s disk is short of files for one more detection. */
+static int files_short(const ai_img_store_t *s, unsigned need)
+{
+    uint64_t total, avail;
+    return (s->files ? s->files : files_statvfs)(s->root, &total, &avail) == 0 && ai_img_files_short(total, avail, need);
+}
+
 int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
                size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap)
 {
@@ -489,6 +513,14 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
         errno = ENOSPC;
         snprintf(err, cap, "no room: %llu of %llu bytes taken, all today's", (unsigned long long)s->used,
                  (unsigned long long)limit);
+        return -1;
+    }
+    /* the same for the disk's files: a picture each, the day's directory */
+    unsigned nf = (full_len > 0) + (target_len > 0) + 1;
+    while (s->n_days && s->days[0].ymd != ymd && files_short(s, nf)) day_remove(s, 0);
+    if (files_short(s, nf)) {
+        errno = ENOSPC;
+        snprintf(err, cap, "the disk is short of files (inodes), all today's pictures kept");
         return -1;
     }
     ai_img_day_t *day = day_add(s, ymd);
