@@ -620,7 +620,7 @@ static int day_count(const ai_sources_t *src, time_t day, time_t next, day_cnt_t
         day_cnt_t *r = realloc(c, (size_t)k * sizeof *c);
         if (r) c = r;
     }
-    qsort(c, (size_t)k, sizeof *c, day_cmp);
+    if (k > 1) qsort(c, (size_t)k, sizeof *c, day_cmp);    /* none: c is NULL */
     *out = c;
     *n = k;
     return part;
