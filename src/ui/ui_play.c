@@ -2022,6 +2022,11 @@ static void build(pg_t *g)
     hal_ui_hole(&g->hole, &g->hole_opa);
 
     lv_obj_t *scr = p->scr;
+    /* With alpha holes (not a colour key) the screen under the tiles must
+     * be transparent too, as the live view's, or its background covers
+     * the video: on an XM8536E (ARGB1555 UI) the playback decoded into
+     * its VO channel and the page showed the background. */
+    if (g->hole_opa < LV_OPA_COVER) lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
     g->video = lv_obj_create(scr);
     ui_plain(g->video);
     ui_inert(g->video);
