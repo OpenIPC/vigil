@@ -799,11 +799,13 @@ static void *feed_main(void *arg)
     struct timespec prime_by = ms_from_now(PRIME_WAIT_MS), seen = ms_from_now(0);
     unsigned long n = 0, dropped = 0;
     int told_oom = 0;
+    /* after a hold that failed (no memory): the next try, not every poll */
+    struct timespec retry_at = ms_from_now(0);
     while (!atomic_load(&g_feed.stop)) {
         if (g_feed.watched) {
             if (g_feed.watched()) seen = ms_from_now(0);
             int want = ms_until(&seen) > -FEED_LINGER_MS;
-            if (want != g_feed.held) {
+            if (want != g_feed.held && (!want || ms_until(&retry_at) <= 0)) {
                 char why[64] = "";
                 int rc = 0;
                 pthread_mutex_lock(&g_users);
@@ -816,8 +818,9 @@ static void *feed_main(void *arg)
                     prime_by = ms_from_now(PRIME_WAIT_MS);
                     told_oom = 0;
                     vg_log("kvm: the zero channel's stream watched: composed again");
-                } else if (!told_oom++) {
-                    vg_log("kvm: the zero channel's stream cannot be composed now: %s", why);
+                } else {
+                    retry_at = ms_from_now(1000);
+                    if (!told_oom++) vg_log("kvm: the zero channel's stream cannot be composed now: %s", why);
                 }
             }
             if (!g_feed.held) {
