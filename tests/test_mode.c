@@ -937,6 +937,17 @@ static void test_nvr_rates(void)
     nvr_row(&n68, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r);
     CHECK(r.fits && r.analysed <= 4 && r.scl_mpx >= 190 && r.scl_mpx <= 200,
           "16 on 20 sessions: 4 left for detection at most (%d), the scaler %u Mpx/s", r.analysed, r.scl_mpx);
+    /* keep-frame (tile_hz 0): each tile scaled at its camera's rate, not the tick */
+    hal_mem_budget_t kf = n68;
+    kf.tile_hz = 0;
+    nvr_row(&kf, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.scl_mpx >= 158 && r.scl_mpx <= 166, "keep-frame: 16 tiles at 25 fps, the scaler %u Mpx/s",
+          r.scl_mpx);
+    hal_mem_budget_t kf32 = b;
+    kf32.tile_hz = 0;
+    nvr_row(&kf32, NULL, 36, NVR_RES_4MP, HAL_DISP_LIVE, &r);
+    CHECK(r.fits && r.jobs_s <= 1900, "keep-frame: 36 D1 tiles fit the NT98332's pipeline (%u jobs: %s)", r.jobs_s,
+          r.why);
     /* a playback (nvr_row_play): the NT98332's reference, 16 x 1080p25 ~830
      * Mpx/s (not real time), 4 x 4MP25 ~400 (fits) */
     nvr_row_play(&plain, NULL, 16, NVR_RES_2MP, HAL_DISP_LIVE, 16, &r);

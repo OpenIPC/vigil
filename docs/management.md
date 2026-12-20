@@ -164,9 +164,10 @@ opens again when the job ends), its partitions are unmounted, and then:
   automount also mounts;
 - the start of the partition is zeroed before `mkfs`, so the firmware's
   automount, which reacts to the new partition, finds nothing to mount;
-- `mkfs.ext4 -F -T largefile4 -L vigil` (e2fsprogs; the default where it
+- `mkfs.ext4 -F -i 131072 -L vigil` (e2fsprogs; the default where it
   is there: a journal, so a power cut costs the unflushed tail, not the
-  filesystem; an inode per 4 MiB, for the pool's few large files),
+  filesystem; an inode per 128 KiB, for the pool's few large files and
+  the event pictures' small ones),
   `mkfs.exfat -L VIGIL` (exfatprogs; the default otherwise, readable by any
   computer) or `mkfs.vfat -F 32` (busybox). e2fsprogs 1.47 turns on
   `orphan_file` and `metadata_csum_seed`; the ssr621q's 4.9 kernel mounted

@@ -172,10 +172,28 @@ static int write_state(const char *root, uint64_t id)
     return 0;
 }
 
-static long long file_size(const char *path)
+/* Picture `pic` of `r` copied to a temporary file (the upload sends files
+ * by name; the pictures live in their day's pack): its size with `path`,
+ * or -1. */
+static long long pic_tmp(const char *root, const ai_img_rec_t *r, int pic, long long max, char *path, size_t cap)
 {
-    struct stat st;
-    return stat(path, &st) == 0 ? (long long)st.st_size : -1;
+    uint8_t *b;
+    size_t n;
+    if (!(r->pics & pic) || ai_img_read(root, r, pic, &b, &n) < 0) return -1;
+    if (n == 0 || (long long)n > max) {
+        free(b);
+        return -1;
+    }
+    snprintf(path, cap, "/tmp/vigil-sample-pic.XXXXXX");
+    int fd = mkstemp(path);
+    int ok = fd >= 0 && write(fd, b, n) == (ssize_t)n;
+    if (fd >= 0) close(fd);
+    free(b);
+    if (!ok) {
+        if (fd >= 0) unlink(path);
+        return -1;
+    }
+    return (long long)n;
 }
 
 /* One detection sent. 1 sent (or refused for good, or nothing to send: it
@@ -184,28 +202,35 @@ static long long file_size(const char *path)
 static int send_one(const char *base, const char *token, const char *root, const ai_img_rec_t *r,
                     const char *why)
 {
-    char frame[700] = "", target[700] = "";
-    int frame_ok = (r->pics & AI_PIC_FULL) && ai_img_path(root, r->id, AI_PIC_FULL, frame, sizeof frame) == 0;
-    long long fs = frame_ok ? file_size(frame) : -1;
-    frame_ok = fs > 0 && fs <= MAX_FRAME;
+    char frame[64] = "", target[64] = "";
+    long long fs = pic_tmp(root, r, AI_PIC_FULL, MAX_FRAME, frame, sizeof frame);
     /* Every stage's box is in the frame: without it there is no sample. */
-    if (!frame_ok) return 1;
+    if (fs < 0) return 1;
+    int frame_ok = 1;
     /* A plate's crop is the text stage's input; another's crop is left out. */
-    int target_ok = r->kind == AI_KIND_PLATE && (r->pics & AI_PIC_TARGET) &&
-                    ai_img_path(root, r->id, AI_PIC_TARGET, target, sizeof target) == 0;
-    long long ts = target_ok ? file_size(target) : -1;
-    target_ok = ts > 0 && ts <= MAX_REGION;
+    long long ts = r->kind == AI_KIND_PLATE ? pic_tmp(root, r, AI_PIC_TARGET, MAX_REGION, target, sizeof target) : -1;
+    int target_ok = ts > 0;
     pthread_mutex_lock(&R.mu);
     const int over = R.bytes + fs + (target_ok ? ts : 0) > R.budget;
     pthread_mutex_unlock(&R.mu);
-    if (over) return 2;                         /* not today */
+    if (over) {
+        unlink(frame);
+        if (target_ok) unlink(target);
+        return 2;                               /* not today */
+    }
     char *json = sample_json(r, why, frame_ok, target_ok, "");
-    if (!json) return 0;
+    if (!json) {
+        unlink(frame);
+        if (target_ok) unlink(target);
+        return 0;
+    }
     char doc[64];
     snprintf(doc, sizeof doc, "/tmp/vigil-sample.XXXXXX");
     int fd = mkstemp(doc);
     if (fd < 0) {
         free(json);
+        unlink(frame);
+        if (target_ok) unlink(target);
         return 0;
     }
     size_t jl = strlen(json);
@@ -214,6 +239,8 @@ static int send_one(const char *base, const char *token, const char *root, const
     free(json);
     if (!ok) {
         unlink(doc);
+        unlink(frame);
+        if (target_ok) unlink(target);
         return 0;
     }
     char f_doc[800], f_frame[800], f_target[800];
@@ -234,6 +261,8 @@ static int send_one(const char *base, const char *token, const char *root, const
     int status = 0;
     http_post_parts(url, token, NULL, 0, files, n, &status, body, sizeof body);
     unlink(doc);
+    unlink(frame);
+    if (target_ok) unlink(target);
     char why_not[160];
     reason(body, status, why_not, sizeof why_not);
     pthread_mutex_lock(&R.mu);

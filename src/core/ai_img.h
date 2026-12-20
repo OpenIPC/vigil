@@ -15,15 +15,21 @@
  *                           "YYYYMMDD <bytes> <records>"; rewritten whole
  *     2026/11/29/
  *       index               a line per detection, appended (below)
- *       000012-f.jpg        detection 12's whole frame
- *       000012-t.jpg        ... its target
+ *       pics                the day's pictures, appended: each detection's
+ *                           frame, then its target, where its line says
+ *       000012-f.jpg        (days written before the pack: detection 12's
+ *       000012-t.jpg         frame and target, a file each)
  *
  * An index line, tab-separated: seq, time (Unix ms), camera (1-based),
  * kind (ai_kind_name), pictures (AI_PIC_* bits), the frame's and the
  * target's bytes, width and height (each), the box (x y w h, in the
  * frame's pixels), confidence, plate colour, object id, plate, the
- * camera's word for it. A torn last line (a power cut) has no newline
- * and is not read. A detection's id is its day and seq,
+ * camera's word for it, the unconfirmed mark, the frame's offset in the
+ * pack (-1 or none: a file each). A torn last line (a power cut) has no
+ * newline and is not read; the pictures are written before their line,
+ * so a cut leaves at most bytes in the pack no line points to. A file a
+ * picture would cost thousands of inodes a day (a plate camera's 17,000)
+ * and on exFAT a cluster each; a pack is two files a day. A detection's id is its day and seq,
  * YYYYMMDD * 1000000 + seq, so it leads to its file without listing a
  * directory.
  *
@@ -63,6 +69,7 @@ typedef struct {
     ai_box_t  box;
     int       conf, color;              /* -1 not said */
     int       unconfirmed;              /* a plate: the camera's unconfirmed guess */
+    int64_t   pack_off;                 /* the frame in the day's pack, the target after it; -1 a file each */
     char      object[AI_TEXT], plate[AI_TEXT], detect[AI_DETECT];
 } ai_img_rec_t;
 
@@ -85,8 +92,15 @@ int ai_img_dir(const char *rec_path, int allow_rootfs, char *out, size_t cap);
 int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out);
 /* Detection `id`. 0, or -1 (errno ENOENT). */
 int ai_img_get(const char *root, uint64_t id, ai_img_rec_t *r);
-/* Its picture's file (pic AI_PIC_FULL or AI_PIC_TARGET). 0, or -1. */
+/* Its picture's file, for a day written before the pack (pic
+ * AI_PIC_FULL or AI_PIC_TARGET). 0, or -1. */
 int ai_img_path(const char *root, uint64_t id, int pic, char *out, size_t cap);
+/* Detection `r`'s picture `pic` (AI_PIC_FULL, AI_PIC_TARGET), from the
+ * day's pack or its own file: 0 with *out (malloc'd) and *len, or -1
+ * (not kept, gone with its day, unreadable). Any thread. */
+int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out, size_t *len);
+/* ... by id (its day's index read for it). */
+int ai_img_read_id(const char *root, uint64_t id, int pic, uint8_t **out, size_t *len);
 
 /* Of a sorted-by-time list, the detection of camera `cam`, kind `k`
  * nearest after `t_ms - 2 s` and within `window_ms` of it, whose plate
@@ -110,7 +124,20 @@ typedef struct {
     int           dirty;                /* days not written since a change */
     int64_t       saved_ms;
     unsigned      days_gone;            /* days removed for room since open */
+    /* The disk's files (inodes), all and those left; NULL: statvfs. The
+     * pictures are small: a disk made with few inodes (an ext4 with an
+     * inode per 4 MiB) runs out of files long before bytes. Tests set it. */
+    int         (*files)(const char *root, uint64_t *total, uint64_t *avail);
 } ai_img_store_t;
+
+/* Whether a disk of `total` files with `avail` left is short of them for
+ * a detection's (`need` files): it keeps AI_IMG_FILES_PCT % of its files
+ * (AI_IMG_FILES_MIN at least) for the rest (the recordings' index, the
+ * activity grids, the thumbnails, logs). A disk that does not count its
+ * files (total 0) never is. */
+#define AI_IMG_FILES_PCT 2
+#define AI_IMG_FILES_MIN 256
+int  ai_img_files_short(uint64_t total, uint64_t avail, unsigned need);
 
 /* Open (creating) `root`: its days from the days file (rebuilt from the
  * directories when there is none), the newest day counted again from its
@@ -120,7 +147,8 @@ int  ai_img_open(ai_img_store_t *s, const char *root, char *err, size_t cap);
 void ai_img_close(ai_img_store_t *s);
 /* Keep a detection (r->time_ms, cam, kind, ... set; id, pics and the
  * lengths filled here) with its pictures (NULL or 0 length: none), the
- * oldest days removed first while the store would pass `limit` bytes.
+ * oldest days removed first while the store would pass `limit` bytes or
+ * the disk is short of files (ai_img_files_short).
  * 0, or -1 with `err` (errno ENOSPC: it does not fit beside today's). */
 int  ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
                 size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);

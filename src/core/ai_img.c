@@ -88,19 +88,21 @@ static int line_put(char *out, size_t cap, int seq, const ai_img_rec_t *r)
     clean_field(r->detect, det, sizeof det);
     /* A 21st field, the unconfirmed mark: a reader from before it stops at
      * the 20th, and a line from before it has none (confirmed). */
-    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\n",
+    /* A 22nd, the pack's offset: a reader from before it stops at the 21st
+     * (and finds no file for the picture). */
+    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%lld\n",
                      seq, (long long)r->time_ms, r->cam, ai_kind_name(r->kind), r->pics, r->full_len, r->target_len,
                      r->full_w, r->full_h, r->target_w, r->target_h, r->box.x, r->box.y, r->box.w, r->box.h, r->conf,
-                     r->color, obj, pl, det, r->unconfirmed ? 1 : 0);
+                     r->color, obj, pl, det, r->unconfirmed ? 1 : 0, (long long)r->pack_off);
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 
 /* One line (without its newline) of day `ymd`. 0, or -1. */
 static int line_get(char *line, int ymd, ai_img_rec_t *r)
 {
-    char *f[21];
+    char *f[22];
     int n = 0;
-    for (char *p = line; n < 21;) {
+    for (char *p = line; n < 22;) {
         f[n++] = p;
         char *t = strchr(p, '\t');
         if (!t) break;
@@ -130,6 +132,7 @@ static int line_get(char *line, int ymd, ai_img_rec_t *r)
     snprintf(r->plate, sizeof r->plate, "%s", f[18]);
     snprintf(r->detect, sizeof r->detect, "%s", f[19]);
     r->unconfirmed = n > 20 && atoi(f[20]) == 1;
+    r->pack_off = n > 21 ? strtoll(f[21], NULL, 10) : -1;
     return r->cam > 0 && r->kind != AI_KIND_NONE ? 0 : -1;
 }
 
@@ -208,6 +211,49 @@ int ai_img_path(const char *root, uint64_t id, int pic, char *out, size_t cap)
     day_dir(root, ai_img_id_day(id), d, sizeof d);
     int n = snprintf(out, cap, "%s/%06d-%c.jpg", d, ai_img_id_seq(id), pic == AI_PIC_FULL ? 'f' : 't');
     return n > 0 && (size_t)n < cap ? 0 : -1;
+}
+
+int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out, size_t *len)
+{
+    *out = NULL;
+    *len = 0;
+    if ((pic != AI_PIC_FULL && pic != AI_PIC_TARGET) || !(r->pics & pic)) return -1;
+    uint32_t want = pic == AI_PIC_FULL ? r->full_len : r->target_len;
+    if (!want || want > AI_PUSH_IMG_MAX) return -1;
+    char path[340];
+    off_t at = 0;
+    if (r->pack_off >= 0) {
+        day_dir(root, ai_img_id_day(r->id), path, sizeof path);
+        strncat(path, "/pics", sizeof path - strlen(path) - 1);
+        at = (off_t)r->pack_off + (pic == AI_PIC_TARGET && (r->pics & AI_PIC_FULL) ? (off_t)r->full_len : 0);
+    } else if (ai_img_path(root, r->id, pic, path, sizeof path) < 0) {
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    uint8_t *b = malloc(want);
+    size_t got = 0;
+    while (b && got < want) {
+        ssize_t k = pread(fd, b + got, want - got, at + (off_t)got);
+        if (k <= 0) break;
+        got += (size_t)k;
+    }
+    close(fd);
+    if (!b || got != want) {
+        free(b);
+        return -1;
+    }
+    *out = b;
+    *len = want;
+    return 0;
+}
+
+int ai_img_read_id(const char *root, uint64_t id, int pic, uint8_t **out, size_t *len)
+{
+    ai_img_rec_t r;
+    *out = NULL;
+    *len = 0;
+    return ai_img_get(root, id, &r) < 0 ? -1 : ai_img_read(root, &r, pic, out, len);
 }
 
 int ai_img_match(const ai_img_rec_t *r, int n, int cam, ai_kind_t k, int64_t t_ms, int64_t window_ms,
@@ -439,21 +485,34 @@ static void day_remove(ai_img_store_t *s, int i)
     ++s->days_gone;
 }
 
-static int write_file(const char *path, const void *p, size_t len)
+static int write_all(int fd, const void *p, size_t len)
 {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
-    size_t done = 0;
-    while (done < len) {
+    for (size_t done = 0; done < len;) {
         ssize_t w = write(fd, (const char *)p + done, len - done);
-        if (w <= 0) {
-            close(fd);
-            unlink(path);
-            return -1;
-        }
+        if (w <= 0) return -1;
         done += (size_t)w;
     }
-    return close(fd);
+    return 0;
+}
+
+/* Append `a` then `b` to day dir `d`'s pack: 0 with *off where `a`
+ * starts, or -1 with the pack as it was (a part written cut off). */
+static int pack_append(const char *d, const void *a, size_t al, const void *b, size_t bl, int64_t *off)
+{
+    char path[320];
+    snprintf(path, sizeof path, "%s/pics", d);
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    off_t end = lseek(fd, 0, SEEK_END);
+    int rc = end < 0 || (al && write_all(fd, a, al) < 0) || (bl && write_all(fd, b, bl) < 0) ? -1 : 0;
+    if (rc < 0 && end >= 0) {
+        int e = errno;
+        if (ftruncate(fd, end) < 0) { /* the line is not written: the bytes are unreachable */ }
+        errno = e;
+    }
+    if (close(fd) < 0) rc = -1;
+    *off = (int64_t)end;
+    return rc;
 }
 
 /* Append `line` to day dir `d`'s index, after a newline when a torn line
@@ -474,6 +533,30 @@ static int index_append(const char *d, const char *line, size_t len)
     return rc;
 }
 
+int ai_img_files_short(uint64_t total, uint64_t avail, unsigned need)
+{
+    if (!total) return 0;
+    uint64_t keep = total / 100 * AI_IMG_FILES_PCT;
+    if (keep < AI_IMG_FILES_MIN) keep = AI_IMG_FILES_MIN;
+    return avail < keep + need;
+}
+
+static int files_statvfs(const char *root, uint64_t *total, uint64_t *avail)
+{
+    struct statvfs fs;
+    if (statvfs(root, &fs) < 0) return -1;
+    *total = fs.f_files;
+    *avail = fs.f_favail;
+    return 0;
+}
+
+/* Whether `s`'s disk is short of files for one more detection. */
+static int files_short(const ai_img_store_t *s, unsigned need)
+{
+    uint64_t total, avail;
+    return (s->files ? s->files : files_statvfs)(s->root, &total, &avail) == 0 && ai_img_files_short(total, avail, need);
+}
+
 int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
                size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap)
 {
@@ -489,6 +572,14 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
         errno = ENOSPC;
         snprintf(err, cap, "no room: %llu of %llu bytes taken, all today's", (unsigned long long)s->used,
                  (unsigned long long)limit);
+        return -1;
+    }
+    /* the same for the disk's files: a picture each, the day's directory */
+    unsigned nf = 4;                            /* a new day: its directories, index and pack */
+    while (s->n_days && s->days[0].ymd != ymd && files_short(s, nf)) day_remove(s, 0);
+    if (files_short(s, nf)) {
+        errno = ENOSPC;
+        snprintf(err, cap, "the disk is short of files (inodes), all today's pictures kept");
         return -1;
     }
     ai_img_day_t *day = day_add(s, ymd);
@@ -512,20 +603,17 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     r->id = (uint64_t)ymd * 1000000u + (uint64_t)seq;
     r->pics = 0;
     r->full_len = r->target_len = 0;
-    char path[340];
-    if (full_len && ai_img_path(s->root, r->id, AI_PIC_FULL, path, sizeof path) == 0 &&
-        write_file(path, full, full_len) == 0) {
-        r->pics |= AI_PIC_FULL;
+    r->pack_off = -1;
+    if (full_len || target_len) {
+        int64_t off;
+        if (pack_append(d, full, full_len, target, target_len, &off) < 0) {
+            snprintf(err, cap, "cannot write into %s: %s", d, strerror(errno));
+            return -1;
+        }
+        r->pack_off = off;
+        r->pics = (full_len ? AI_PIC_FULL : 0) | (target_len ? AI_PIC_TARGET : 0);
         r->full_len = (uint32_t)full_len;
-    }
-    if (target_len && ai_img_path(s->root, r->id, AI_PIC_TARGET, path, sizeof path) == 0 &&
-        write_file(path, target, target_len) == 0) {
-        r->pics |= AI_PIC_TARGET;
         r->target_len = (uint32_t)target_len;
-    }
-    if ((full_len || target_len) && !r->pics) {
-        snprintf(err, cap, "cannot write into %s: %s", d, strerror(errno));
-        return -1;
     }
     int ll = line_put(line, sizeof line, seq, r);
     if (ll < 0 || index_append(d, line, (size_t)ll) < 0) {
@@ -1022,5 +1110,7 @@ void ai_img_keep(int ch, const ai_shot_t *shot)
     if (!ok) return;
     ai_img_rec_t r;
     memset(&r, 0, sizeof r);
+    snprintf(r.plate, sizeof r.plate, "%s", shot->meta.plate);     /* a plate read elsewhere: its text */
+    r.unconfirmed = shot->meta.unconfirmed;
     enqueue(ch, shot, &r, wall_ms());
 }

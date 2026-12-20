@@ -3431,6 +3431,56 @@ static int file_size(const char *path)
     return stat(path, &st) == 0 ? (int)st.st_size : -1;
 }
 
+/* A disk of few files (inodes): its count, as statvfs would say. */
+static uint64_t g_files_avail;
+static int fake_files(const char *root, uint64_t *total, uint64_t *avail)
+{
+    (void)root;
+    *total = 100000;
+    *avail = g_files_avail;
+    return 0;
+}
+
+/* The pictures run a disk made with an inode per 4 MiB out of files long
+ * before its bytes (seen: 119264 inodes on 500 GB, a week of plates): the
+ * oldest day goes for files as for bytes, never today's. */
+static void test_images_files(void)
+{
+    char root[700], err[200];
+    snprintf(root, sizeof root, "%s/vigil-images-files", g_work);
+    rm_rf(root);
+    CHECK(!ai_img_files_short(0, 0, 3) && !ai_img_files_short(100000, 2300, 3) && ai_img_files_short(100000, 2000, 3) &&
+              ai_img_files_short(1000, 258, 3) && !ai_img_files_short(1000, 259, 3),
+          "short of files: 2 %% of them kept, 256 at least, a disk that does not count them never");
+    ai_img_store_t s;
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0, "open: %s", err);
+    s.files = fake_files;
+    g_files_avail = 50000;
+    static uint8_t full[2000], crop[300];
+    full[0] = crop[0] = 0xFF;
+    full[1] = crop[1] = 0xD8;
+    int64_t d1 = day_ms(2026, 12, 14, 10), d2 = day_ms(2026, 12, 15, 10), d3 = day_ms(2026, 12, 16, 10);
+    ai_img_rec_t r = img_rec(d1, 6, AI_KIND_PLATE, "P683KB32");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d1, err, sizeof err) == 0, "day 1: %s", err);
+    r = img_rec(d2, 6, AI_KIND_PLATE, "O170OE32");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d2, err, sizeof err) == 0 && s.n_days == 2,
+          "day 2: %s", err);
+    /* the files run out: day 1 goes (as removing it frees them), bytes plenty */
+    g_files_avail = 0;
+    r = img_rec(d3, 6, AI_KIND_PLATE, "K259OH32");
+    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d3, err, sizeof err);
+    CHECK(rc < 0 && errno == ENOSPC && s.n_days == 0 && s.days_gone == 2 &&
+              strstr(err, "files"),
+          "no files even with the older days gone: those gone, today's refused (%s, %d days)", err, s.n_days);
+    g_files_avail = 50000;
+    r = img_rec(d3 + 1000, 6, AI_KIND_PLATE, "K259OH32");
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d3, err, sizeof err) == 0,
+          "files again: kept (%s)", err);
+    CHECK(s.n_days == 1 && s.days[0].ymd == 20261216, "today's day only");
+    ai_img_close(&s);
+    rm_rf(root);
+}
+
 static void test_images_store(void)
 {
     char root[700], err[200], path[800];
@@ -3452,9 +3502,29 @@ static void test_images_store(void)
     CHECK(ai_img_put(&s, &r, full, sizeof full, NULL, 0, limit, d1, err, sizeof err) == 0 && r.id == 20261126000001ull &&
               r.pics == AI_PIC_FULL,
           "a person, the frame alone");
-    CHECK(ai_img_path(root, 20261126000000ull, AI_PIC_TARGET, path, sizeof path) == 0 &&
-              strstr(path, "/2026/11/26/000000-t.jpg") && file_size(path) == (int)sizeof crop,
-          "the files by id, without listing: %s", path);
+    {
+        uint8_t *pb = NULL, *fb = NULL;
+        size_t pn = 0, fn = 0;
+        snprintf(path, sizeof path, "%s/2026/11/26/pics", root);
+        int rt = ai_img_read_id(root, 20261126000000ull, AI_PIC_TARGET, &pb, &pn);
+        int rf = ai_img_read_id(root, 20261126000000ull, AI_PIC_FULL, &fb, &fn);
+        CHECK(rt == 0 && pn == sizeof crop && !memcmp(pb, crop, pn) && rf == 0 && fn == sizeof full &&
+                  !memcmp(fb, full, fn) && file_size(path) == (int)(2 * sizeof full + sizeof crop),
+              "the pictures by id from the day's pack, the frame then the target (%d %zu, %d %zu)", rt, pn, rf, fn);
+        free(pb);
+        free(fb);
+        /* a day written before the pack: a file each, still read */
+        ai_img_rec_t old = { .id = 20261126000042ull, .pics = AI_PIC_FULL, .full_len = sizeof crop, .pack_off = -1 };
+        char op[800];
+        CHECK(ai_img_path(root, old.id, AI_PIC_FULL, op, sizeof op) == 0, "an old picture's path");
+        FILE *of = fopen(op, "wb");
+        fwrite(crop, 1, sizeof crop, of);
+        fclose(of);
+        CHECK(ai_img_read(root, &old, AI_PIC_FULL, &pb, &pn) == 0 && pn == sizeof crop && !memcmp(pb, crop, pn),
+              "a picture of its own file read as before");
+        free(pb);
+        unlink(op);
+    }
     ai_img_rec_t *all;
     int n = ai_img_day_read(root, 20261126, &all);
     CHECK(n == 2 && all[0].cam == 1 && all[0].kind == AI_KIND_PLATE && !strcmp(all[0].plate, "ABC123") &&
@@ -3632,6 +3702,7 @@ int main(int argc, char **argv)
     test_ai_events();
     test_plates_store();
     test_images_store();
+    test_images_files();
     test_pool_images_share();
     test_pool_target_size();
     test_ring();

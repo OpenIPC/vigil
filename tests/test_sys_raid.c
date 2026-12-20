@@ -294,7 +294,7 @@ static void test_disks(void)
     /* Formatting an array: the filesystem on it whole, no partition table. */
     fake_file("/proc/mounts", "/dev/root / squashfs ro 0 0\n");
     fake_clear_log();
-    CHECK(sys_disk_format("md0", "ext4", msg, sizeof msg) == 0 && fake_ran("mkfs.ext4 -F -T largefile4 -L vigil") &&
+    CHECK(sys_disk_format("md0", "ext4", msg, sizeof msg) == 0 && fake_ran("mkfs.ext4 -F -i 131072 -L vigil") &&
           strstr(fake_log, "/dev/md0\n") && !strstr(fake_log, "reread") && strstr(msg, "/mnt/md0"),
           "md0 formatted whole: %s\n%s", msg, fake_log);
     unsigned char mbr[2];

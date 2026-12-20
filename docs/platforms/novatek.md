@@ -468,6 +468,15 @@ The zero channel's write-back jobs borrow the same write-back; the driver
 puts the ring back after each, so the TV may stutter while a browser
 watches the zero channel.
 
+The ring's memory, like the detection model's, is a block of HDAL's user
+pool (`hd_common_mem_alloc`), which the kernel keeps until it is freed: a
+vigild that did not end cleanly (killed by the init script's stop, the
+OOM killer, a crash) left both taken until a reboot, and the next vigild
+had no room for either ("TV out: no 4579328 bytes of HDAL memory", the
+model not loaded; seen on an NT98321, the TV dark). vigild now writes its
+blocks down in `/var/run/vigild.hdal-blocks` and the next one frees what
+is still listed before it allocates (`nvt_mem.c`).
+
 TV out is off by default. On NA51103 (an NBD80N36RA-KL-V3, NT98332) the VGA
 DAC loses the picture while LCD310's second output scaler runs: with the
 TV copy on, VGA shows one flat level (the sync stays) and comes back as soon
@@ -579,9 +588,13 @@ BUF_REPEAT). 37-72 % of the scaler's jobs repeat a picture unchanged
 (55 % for 64 D1 tiles at 15 fps, 72 % for one 4K camera full screen):
 this, not the engine, caps the NT98332 near 800 pictures a second. Not
 skippable from vigild: a skip needs the display frame to keep the
-window's last picture, which the scheduler's frame rotation does not (a
-fix belongs in `gs`: start each display frame as a copy of the last one
-and scale only the windows with a new picture).
+window's last picture, which the scheduler's frame rotation does not.
+The open `gs`'s keep-frame does it: each display frame starts as a copy
+of the last one (HWCOPY on NA51103; the GM2D on NA51068, off there by
+default until measured on a board) and only the windows with a new
+picture are scaled. While `/proc/videograph/gs/sch` reads "keep-frame
+on", the Mode counts each tile at its camera's rate (`tile_hz` 0,
+`nvt_gs.h`) instead of the tick.
 
 The Mode counts them (`nvt_det_budget`'s neighbour in `mem_init`,
 `hal_mem_budget_t`): the engine at H.264's figures, 90 % the most; the

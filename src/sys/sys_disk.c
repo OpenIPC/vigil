@@ -817,10 +817,12 @@ static int mkfs(const char *name, const char *fs, int whole, char *msg, size_t c
         rc = whole ? sys_run(out, sizeof out, MKFS_SECS, "mkfs.vfat", "-I", "-F", "32", "-n", "VIGIL", p, NULL)
                    : sys_run(out, sizeof out, MKFS_SECS, "mkfs.vfat", "-F", "32", "-n", "VIGIL", p, NULL);
     else
-        /* largefile4: an inode per 4 MiB. The recording pool is a few large
-         * files (docs/recording.md); the default ratio would spend a few
-         * percent of the disk on inodes nobody uses, and the time to make them. */
-        rc = sys_run(out, sizeof out, MKFS_SECS, "mkfs.ext4", "-F", "-T", "largefile4", "-L", "vigil", p, NULL);
+        /* An inode per 128 KiB (0.2 % of the disk). The recording pool is a
+         * few large files, but the event pictures are small ones, tens of
+         * KiB each: largefile4 (an inode per 4 MiB) left 119264 files on
+         * 500 GB, and a week of a plate camera's pictures took them all.
+         * The default (16 KiB) would spend 1.6 % on inodes nobody uses. */
+        rc = sys_run(out, sizeof out, MKFS_SECS, "mkfs.ext4", "-F", "-i", "131072", "-L", "vigil", p, NULL);
     if (rc != 0) {
         sys_trim(out);
         const char *last = strrchr(out, '\n');

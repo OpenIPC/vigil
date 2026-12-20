@@ -203,3 +203,60 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
     }
     return rc;
 }
+
+int rec_thumb_frame(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                    size_t *len, unsigned *w, unsigned *h, char *err, size_t cap)
+{
+    *jpeg = NULL;
+    *len = 0;
+    *w = *h = 0;
+    rec_store_status_t *st = malloc(sizeof *st);
+    int ready = 0;
+    if (st) {
+        rec_store_status(st);
+        ready = st->state == RP_READY || st->state == RP_READONLY;
+        free(st);
+    }
+    rec_pool_t *pool = ready ? rec_store_pool() : NULL;
+    if (!pool) {
+        snprintf(err, cap, "no recording disk");
+        return -1;
+    }
+    uint8_t *au = NULL;
+    size_t alen = 0;
+    vg_codec_t codec = VG_CODEC_H264;
+    vg_stream_info_t si;
+    memset(&si, 0, sizeof si);
+    uint64_t key_us = 0;
+    int rc = -1;
+    for (int s = 1; s >= 0 && rc < 0; --s)
+        rc = rec_q_keyframe(pool, cam1, s, (uint64_t)t * 1000000ull, (uint64_t)within_s * 1000000ull, &au, &alen, &codec,
+                            &si, &key_us);
+    if (rc < 0) {
+        snprintf(err, cap, "nothing recorded then");
+        return -1;
+    }
+    /* the picture's shape kept, never scaled up */
+    float sc = 1;
+    if (si.width && si.height) {
+        if ((float)max_w / si.width < sc) sc = (float)max_w / si.width;
+        if ((float)max_h / si.height < sc) sc = (float)max_h / si.height;
+    }
+    unsigned ow = si.width ? (unsigned)(si.width * sc) & ~1u : max_w, oh = si.height ? (unsigned)(si.height * sc) & ~1u : max_h;
+    pthread_mutex_lock(&g_make_mu);
+    while (g_making >= MAKING_MAX) pthread_cond_wait(&g_make_cv, &g_make_mu);
+    ++g_making;
+    pthread_mutex_unlock(&g_make_mu);
+    vg_au_t k = { codec, au, alen, key_us, 1, 0 };
+    rc = snapshot_key_crop(codec, &si, &k, 0, 0, 1, 1, ow, oh, REC_THUMB_Q, jpeg, len, err, cap);
+    pthread_mutex_lock(&g_make_mu);
+    --g_making;
+    pthread_cond_signal(&g_make_cv);
+    pthread_mutex_unlock(&g_make_mu);
+    free(au);
+    if (rc == 0) {
+        *w = ow;
+        *h = oh;
+    }
+    return rc;
+}
