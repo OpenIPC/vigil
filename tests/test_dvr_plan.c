@@ -260,7 +260,7 @@ static void test_budget(const afe_dev_t *d, int n, const char *board, unsigned w
         }
         /* What vigild allocates for the plan's pictures, the modules' and
          * the margin, in whole MB: the split, not a MB more. */
-        uint64_t need = hi_dvr_mmz_bytes(rows[i].analog ? &vi : NULL, 1, rows[i].ip, 1920, 1080);
+        uint64_t need = hi_dvr_mode_bytes(rows[i].analog ? &vi : NULL, rows[i].ip, 1920, 1080);
         uint64_t kib = HI_DVR_MMZ_LOAD_KB + (need + 1023) / 1024 + HI_DVR_MMZ_MARGIN_KB;
         printf("     %-24s mmz %3u MB, Linux %3u MB, vigild's %5.1f MB%s\n", id, mmz, os, need / 1048576.0,
                chmode_verified(&b, &rows[i]) ? " (verified)" : "");
@@ -295,6 +295,24 @@ static void test_enc_fps(afe_dev_t *d)
     }
 }
 
+/* An NVR's eight cameras: the grid's sub-streams and one main stream.
+ * Costed at its main stream each, eight took 148 MiB of the MMZ; on a
+ * board (an NVR3520D, Hi3520D V100, four cameras with 800x448
+ * sub-streams) the four decoders took 22576 KiB, the model 22320. */
+static void test_nvr_eight(void)
+{
+    hal_mode_budget_t b;
+    hi_dvr_budget(&b, NULL, 0);
+    CHECK(b.ip_max == 8 && b.channels_max == 8, "NVR: %d IP cameras, %d channels", b.ip_max, b.channels_max);
+    uint64_t one = hi_dvr_mode_bytes(NULL, 1, 1920, 1080), eight = hi_dvr_mode_bytes(NULL, 8, 1920, 1080);
+    uint64_t sub = hi_dvr_mmz_bytes(NULL, 0, 2, HAL_SUB_W, HAL_SUB_H) - hi_dvr_mmz_bytes(NULL, 0, 1, HAL_SUB_W, HAL_SUB_H);
+    CHECK(one == hi_dvr_mmz_bytes(NULL, 1, 1, 1920, 1080) && eight == one + 7 * sub,
+          "8 IP: one 1080p main stream and seven sub-streams, %llu KiB", (unsigned long long)(eight >> 10));
+    uint64_t four = hi_dvr_mmz_bytes(NULL, 1, 4, 800, 448) >> 10;
+    CHECK(four > 22576 * 97 / 100 && four < 22576 * 103 / 100, "4 x 800x448: %llu KiB, measured 22576",
+          (unsigned long long)four);
+}
+
 int main(void)
 {
     afe_dev_t d6134[AFE_MAX_CHIPS], d6114[AFE_MAX_CHIPS];
@@ -314,6 +332,7 @@ int main(void)
     test_budget(d6134, 1, "NVP6134 board", sd | hd | x, HAL_FMT_BIT(HAL_FMT_1080P) | big);
     test_budget(d6114, 1, "NVP6114 board", HAL_FMT_BIT(HAL_FMT_960H) | hd, x | HAL_FMT_BIT(HAL_FMT_1080P) | big);
     test_budget(NULL, 0, "NVR", 0, ~0u);
+    test_nvr_eight();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

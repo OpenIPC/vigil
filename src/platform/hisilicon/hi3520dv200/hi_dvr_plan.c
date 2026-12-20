@@ -194,6 +194,21 @@ static int class_vi(hal_fmt_t f, int n, hi_dvr_vi_t *vi)
     return 0;
 }
 
+uint64_t hi_dvr_mode_bytes(const hi_dvr_vi_t *vi, int ip, unsigned main_w, unsigned main_h)
+{
+    /* The grid shows sub-streams and full screen one main stream (chmode's
+     * ip_px), and VDEC sizes each decoder's pictures from its stream's SPS
+     * (VBSource=1): costing every camera at its main stream's size, as
+     * before, gave eight 1080p cameras 148 MiB where they take some 64.
+     * A decoder's share is linear in the count (the pools do not depend
+     * on it): the difference of two and one. */
+    uint64_t b = hi_dvr_mmz_bytes(vi, 1, ip > 0 ? 1 : 0, main_w, main_h);
+    if (ip > 1)
+        b += (uint64_t)(ip - 1) *
+             (hi_dvr_mmz_bytes(NULL, 0, 2, HAL_SUB_W, HAL_SUB_H) - hi_dvr_mmz_bytes(NULL, 0, 1, HAL_SUB_W, HAL_SUB_H));
+    return b;
+}
+
 uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
 {
     hi_dvr_vi_t vi;
@@ -203,7 +218,7 @@ uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
     hi_dvr_vi_t ipv;
     if (m->ip <= 0 || class_vi(m->ipfmt != HAL_FMT_NONE ? m->ipfmt : HAL_FMT_1080P, 1, &ipv) < 0)
         class_vi(HAL_FMT_1080P, 1, &ipv);
-    uint64_t b = hi_dvr_mmz_bytes(analog ? &vi : NULL, 1, m->ip > 0 ? m->ip : 0, ipv.w, ipv.h);
+    uint64_t b = hi_dvr_mode_bytes(analog ? &vi : NULL, m->ip, ipv.w, ipv.h);
     /* The zero channel's stream (hi_zero.c): its encoder's, as measured
      * at 720x400 ("h264e17_Str" 224, "_Ctx" 12, its "vb" 844 KiB: 1080
      * KiB, MMZ free 11300 -> 10220 KiB); WBC's pictures are blocks of the
@@ -231,7 +246,7 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
     memset(b, 0, sizeof *b);
     b->ip_fmts = HAL_FMT_BIT(HAL_FMT_1080P);
     b->ip_max = HI_DVR_IP_MAX;
-    b->channels_max = HI_DVR_IP_MAX;            /* an NVR: its decoders' four */
+    b->channels_max = HI_DVR_IP_MAX;            /* an NVR: as many channels as decoders */
     /* Three 1080p decoders at once: a fourth's VDEC_CreateChn fails
      * ("valg alloc mmz buffer failed", its stream buffer) with 18 MB of
      * the MMZ free, where a fourth at 720p opens (the Xiongmai DVR, four
