@@ -9,6 +9,9 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_audio.h"
+#ifdef VIGIL_HAVE_ALSA
+#include "alsa_out.h"
+#endif
 #include "vg_thread.h"
 
 #include <pthread.h>
@@ -70,7 +73,20 @@ static void caps_init(void)
     g_caps.mode = &g_dvr;
 }
 
-int hal_init(unsigned w, unsigned h, const vg_mode_t *out) { (void)w; (void)h; (void)out; return 0; }
+int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
+{
+    (void)w;
+    (void)h;
+    (void)out;
+#ifdef VIGIL_HAVE_ALSA
+    /* No screen here, so no card of its own choosing: sound only where
+     * $VIGIL_ALSA_DEVICE names a device (a desktop's "default", a test's
+     * file), which keeps a host's sound card out of every other run. */
+    hal_caps();
+    g_caps.audio_out = alsa_out_init("generic", NULL, 1);
+#endif
+    return 0;
+}
 const hal_caps_t *hal_caps(void)
 {
     pthread_once(&g_once, caps_init);
@@ -503,15 +519,22 @@ void hal_display_grab_keep(int on) { (void)on; }
 int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
 int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 
-/* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
+/* No margins or picture controls here (hal_caps: 0); sound only through
+ * ALSA, when built with it and $VIGIL_ALSA_DEVICE names a device. */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
+#ifdef VIGIL_HAVE_ALSA
+/* kept even before hal_init knows the card: in force once one opens */
+int hal_audio_set_volume(unsigned volume, int mute) { alsa_out_set_volume(volume, mute); return g_caps.audio_out ? 0 : -1; }
+int  hal_audio_open(unsigned rate, unsigned channels) { return g_caps.audio_out ? alsa_out_open(rate, channels) : -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { return alsa_out_write(pcm, frames); }
+void hal_audio_close(void) { alsa_out_close(); }
+#else
 int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
-/* No sound output here (yet): the cameras' sound is received, recorded
- * and served, not played. */
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}
+#endif
 int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
 int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
 void hal_audio_in_close(void) {}

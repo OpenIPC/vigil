@@ -15,3 +15,6 @@ set(VIGIL_PLATFORM_SOURCES
   ${_drm}/ui_plane.c)
 set(VIGIL_PLATFORM_INCLUDES ${RK_INCLUDE_DIRS} ${_rk} ${_drm})
 set(VIGIL_PLATFORM_LIBS PkgConfig::RK stdc++)
+# The HDMI sound (hdmi0/hdmi1's cards) through ALSA.
+set(_alsa_required ON)
+include(${CMAKE_SOURCE_DIR}/cmake/alsa.cmake)

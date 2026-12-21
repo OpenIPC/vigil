@@ -60,6 +60,9 @@ void kms_request_shot(const char *path);
 int  kms_can_shot(void);
 
 int  kms_connected(void);           /* 1 = a monitor, 0 = headless */
+/* The monitor's connector as the kernel names it ("HDMI-A-1", "DP-2"):
+ * which output's sound card plays (alsa_out.h). -1 (empty) headless. */
+int  kms_connector_name(char *buf, size_t cap);
 
 /* The pointer on the CRTC's cursor plane (hal_ui.h's hal_ui_cursor_*):
  * only once the platform has enabled it (kms_cursor_enable before

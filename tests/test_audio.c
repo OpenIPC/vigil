@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "alsa_pick.h"
 #include "cam_url.h"
 #include "audio_dec.h"
 #include "audio_fmt.h"
@@ -719,6 +720,59 @@ static void test_resample_down(void)
     resample_free(r);
 }
 
+/* The ALSA output's choices (src/platform/alsa/alsa_pick.c): the monitor's
+ * device among a board's cards, and the volume as a gain. */
+static void test_alsa_pick(void)
+{
+    /* An Intel box: the HDA controller's analog out and four HDMI/DP
+     * devices, the monitor's ELD on the third. */
+    const alsa_cand_t intel[] = {
+        { 0, 0, "PCH", "HDA Intel PCH", "ALC897 Analog", 0 },
+        { 0, 3, "PCH", "HDA Intel PCH", "HDMI 0", 0 },
+        { 0, 7, "PCH", "HDA Intel PCH", "HDMI 1", 0 },
+        { 0, 8, "PCH", "HDA Intel PCH", "HDMI 2", 1 },
+        { 0, 9, "PCH", "HDA Intel PCH", "HDMI 3", 0 },
+    };
+    CHECK(alsa_pick(intel, 5, "DP-2") == 3, "intel: the HDMI device with the monitor's ELD");
+    alsa_cand_t no_eld[5];
+    memcpy(no_eld, intel, sizeof no_eld);
+    no_eld[3].eld = 0;
+    CHECK(alsa_pick(no_eld, 5, "HDMI-A-1") == 1, "intel, no ELD: the first HDMI device, never the analog out");
+    CHECK(alsa_pick(intel, 1, NULL) == -1, "the analog out alone: none (ALSA's default then)");
+    /* An RK3588 (vendor kernel): the hdmi0 and hdmi1 cards, a DP one, the
+     * codec's analog out. */
+    const alsa_cand_t rk[] = {
+        { 0, 0, "rockchipes8388", "rockchip-es8388", "dailink-multicodecs es8323.7-0011-0", 0 },
+        { 1, 0, "rockchipdp0", "rockchip-dp0", "rockchip-dp0 spdif-hifi-0", 0 },
+        { 2, 0, "rockchiphdmi0", "rockchip-hdmi0", "rockchip-hdmi0 i2s-hifi-0", 0 },
+        { 3, 0, "rockchiphdmi1", "rockchip-hdmi1", "rockchip-hdmi1 i2s-hifi-0", 0 },
+    };
+    CHECK(alsa_pick(rk, 4, "HDMI-A-2") == 3, "rk3588: HDMI-A-2 is hdmi1's card");
+    CHECK(alsa_pick(rk, 4, "HDMI-A-1") == 2, "rk3588: HDMI-A-1 is hdmi0's card");
+    CHECK(alsa_pick(rk, 4, "DP-1") == 1, "rk3588: DP-1 is dp0's card");
+    CHECK(alsa_pick(rk, 4, "") == 1, "rk3588 headless: the first HDMI/DP card");
+    alsa_cand_t rk_eld[4];
+    memcpy(rk_eld, rk, sizeof rk_eld);
+    rk_eld[3].eld = 1;
+    CHECK(alsa_pick(rk_eld, 4, "HDMI-A-1") == 3, "rk3588: the monitor's ELD over the connector's number");
+    /* mainline's simple-audio-card names */
+    const alsa_cand_t ml[] = { { 0, 0, "HDMI0", "HDMI0", "fdee0000.i2s-i2s-hifi i2s-hifi-0", 0 },
+                               { 1, 0, "HDMI1", "HDMI1", "fde80000.i2s-i2s-hifi i2s-hifi-0", 0 } };
+    CHECK(alsa_pick(ml, 2, "HDMI-A-2") == 1, "mainline: HDMI-A-2 is the HDMI1 card");
+    /* "dp" inside another word is no DisplayPort */
+    const alsa_cand_t dpcm[] = { { 0, 0, "Codec", "dpcm-codec", "dpcm out", 0 } };
+    CHECK(alsa_pick(dpcm, 1, "DP-1") == -1, "a DPCM card is not DisplayPort");
+
+    CHECK(alsa_gain_q8(100, 0) == 256 && alsa_gain_q8(0, 0) == 0 && alsa_gain_q8(100, 1) == 0 &&
+          alsa_gain_q8(50, 0) == 64 && alsa_gain_q8(250, 0) == 256, "gain: squared volume, muted 0");
+    int16_t in[5] = { 32767, -32768, 1000, -1, 0 }, out[5];
+    alsa_scale(out, in, 5, 128);
+    CHECK(out[0] == 16383 && out[1] == -16384 && out[2] == 500 && out[3] == -1 && out[4] == 0,
+          "scale: half, never past the ends (%d %d %d %d)", out[0], out[1], out[2], out[3]);
+    alsa_scale(out, in, 5, 256);
+    CHECK(!memcmp(out, in, sizeof in), "scale: 256 is the PCM as it is");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) g_data = argv[1];
@@ -731,6 +785,7 @@ int main(int argc, char **argv)
     test_resample();
     test_resample_down();
     test_decoders();
+    test_alsa_pick();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

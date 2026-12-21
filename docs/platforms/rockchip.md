@@ -56,6 +56,40 @@ Display selection at start:
 vigild needs the display to itself: run it on a console image, or stop the
 desktop / display manager first. Only one process can drive DRM at a time.
 
+## Sound
+
+The live view's speaker plays a camera's sound on the HDMI output through
+ALSA (`src/platform/alsa/`, shared with `intel`): the RK3588's HDMI
+transmitters are sound cards of their own (`rockchip-hdmi0` and
+`rockchip-hdmi1` on the vendor kernel, `HDMI0`/`HDMI1` on mainline).
+
+The device, chosen when vigild starts and again each time a camera is
+turned on (a monitor plugged in later is found):
+
+- `$VIGIL_ALSA_DEVICE`, when set: any ALSA name (`plughw:1,3`,
+  `default`, a `.asoundrc` device); `none` for no sound at all.
+- Otherwise the HDMI or DisplayPort playback device with a monitor that
+  takes sound on it (its ELD filled), the card of the connector the
+  picture is on first (HDMI-A-1 is `hdmi0`'s, HDMI-A-2 `hdmi1`'s, DP-1
+  `dp0`'s); with no ELD anywhere, that card, or the first HDMI/DP one.
+- Otherwise ALSA's `default`.
+
+`hal_caps()->audio_out` is set only when that device opens at start; the
+log says which (`rockchip: sound on plughw:CARD=…,DEV=… (…)`). 48 kHz stereo
+16-bit through `plughw` (no conversion where the card takes that, which
+HDMI cards do), 20 ms periods in a 160 ms buffer: the level stays at the
+60 ms of silence the core puts ahead of the first frame, so the larger
+buffer adds no delay and takes a burst after a network stall. An underrun
+is recovered and counted (`ran dry N times`, at the close); a card that
+takes nothing for half a second fails the write, and the core opens it
+again 10 s later, so a stop is never held. `display.hdmi_volume` and
+`hdmi_mute` are a gain on the PCM (squared: 50 is a quarter of the
+amplitude); at 100 the core's buffer goes to ALSA without a copy.
+
+Not yet run on an RK3588: compiled only (CI's arm64 build). The choice of
+card and the playback itself are tested on a host (`tests/alsa_test.py`,
+`test_audio`), not on the board.
+
 ## The Mode's table
 
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)).
@@ -78,7 +112,7 @@ into `/usr/local`:
   airockchip/librga repository ships binaries only.
 
 ```sh
-sudo apt install cmake meson ninja-build pkg-config libdrm-dev libyaml-dev libmbedtls-dev git build-essential
+sudo apt install cmake meson ninja-build pkg-config libdrm-dev libyaml-dev libmbedtls-dev libasound2-dev git build-essential
 sudo scripts/rockchip/build-deps.sh        # PREFIX=/usr/local, WORK=/tmp/vigil-deps
 ```
 

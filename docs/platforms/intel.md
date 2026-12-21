@@ -60,6 +60,44 @@ manager, `systemctl set-default multi-user.target`), as root or as a
 user in the `video` and `render` groups. Only one process can drive DRM at
 a time.
 
+## Sound
+
+The live view's speaker plays a camera's sound on the monitor through
+ALSA (`src/platform/alsa/`, shared with `rockchip`): the HDA controller's
+HDMI/DP devices (`HDA Intel PCH`, `HDMI 0` … `HDMI 3`, one per display
+port, in no fixed order against the DRM connectors).
+
+The device, chosen when vigild starts and again each time a camera is
+turned on (a monitor plugged in later is found):
+
+- `$VIGIL_ALSA_DEVICE`, when set: any ALSA name (`plughw:1,3`,
+  `default`, a `.asoundrc` device); `none` for no sound at all.
+- Otherwise the HDMI or DisplayPort playback device with a monitor that
+  takes sound on it (its ELD filled), which on Intel is what ties a device
+  to the connector the picture is on; with no ELD anywhere, the first HDMI
+  device (never the analog out).
+- Otherwise ALSA's `default`.
+
+`hal_caps()->audio_out` is set only when that device opens at start; the
+log says which (`intel: sound on plughw:CARD=…,DEV=… (…)`). 48 kHz stereo
+16-bit through `plughw` (no conversion where the card takes that, which
+HDMI cards do), 20 ms periods in a 160 ms buffer: the level stays at the
+60 ms of silence the core puts ahead of the first frame, so the larger
+buffer adds no delay and takes a burst after a network stall. An underrun
+is recovered and counted (`ran dry N times`, at the close); a card that
+takes nothing for half a second fails the write, and the core opens it
+again 10 s later, so a stop is never held. `display.hdmi_volume` and
+`hdmi_mute` are a gain on the PCM (squared: 50 is a quarter of the
+amplitude); at 100 the core's buffer goes to ALSA without a copy.
+
+With PulseAudio or PipeWire running, the HDMI device is theirs: set
+`VIGIL_ALSA_DEVICE=default` to play through them, or stop them (vigild
+wants the display to itself anyway).
+
+Not yet run on an Intel box: compiled only (CI's Intel build). The choice
+of device and the playback itself are tested on a host
+(`tests/alsa_test.py`, `test_audio`), not on the hardware.
+
 ## The Mode's table
 
 The shared NVR table ([detection.md](../detection.md#what-fits-the-modes-trade)),
@@ -75,7 +113,7 @@ Everything comes from the distribution. On Debian/Ubuntu:
 
 ```sh
 sudo apt install cmake pkg-config libyaml-dev libmbedtls-dev \
-    libva-dev libdrm-dev libavcodec-dev libavutil-dev \
+    libva-dev libdrm-dev libavcodec-dev libavutil-dev libasound2-dev \
     intel-media-va-driver-non-free linux-firmware-intel-graphics
 ```
 

@@ -41,6 +41,7 @@
 #include "hal_display.h"
 #include "hal_audio.h"
 #include "av_dec.h"
+#include "alsa_out.h"
 #include "kms.h"
 #include "mosaic.h"
 
@@ -57,7 +58,7 @@
 static const char *const k_verified[] = { "4xip", NULL };
 static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
 
-static const hal_caps_t g_caps = {
+static hal_caps_t g_caps = {     /* .audio_out: hal_init, when a sound card opens */
     .name = "intel", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 4096, .dec_max_h = 2304,
     .max_channels = MAX_CH,
@@ -501,6 +502,9 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         return -1;
     }
     g_up = 1;
+    char conn[32];
+    kms_connector_name(conn, sizeof conn);
+    g_caps.audio_out = alsa_out_init("intel", conn, 0);
     return 0;
 }
 
@@ -592,15 +596,17 @@ const hal_mem_budget_t *hal_mem_budget(void)
  * tile): the mosaic on screen, mosaic.c's hal_display_grab and
  * hal_display_still. */
 
-/* No margins, picture controls or HDMI sound here yet (hal_caps: 0). */
+/* No margins or picture controls here yet (hal_caps: 0). */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
-int hal_audio_set_volume(unsigned volume, int mute) { (void)volume; (void)mute; return -1; }
-/* No sound output here (yet): the cameras' sound is received, recorded
- * and served, not played. */
-int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
-int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
-void hal_audio_close(void) {}
+/* The cameras' sound on the monitor's HDMI/DP sound card, through ALSA
+ * (alsa_out.h); the volume a gain on the PCM, as HDMI cards have no
+ * mixer control of their own. */
+/* kept even before hal_init knows the card: in force once one opens */
+int hal_audio_set_volume(unsigned volume, int mute) { alsa_out_set_volume(volume, mute); return g_caps.audio_out ? 0 : -1; }
+int  hal_audio_open(unsigned rate, unsigned channels) { return g_caps.audio_out ? alsa_out_open(rate, channels) : -1; }
+int  hal_audio_write(const int16_t *pcm, unsigned frames) { return alsa_out_write(pcm, frames); }
+void hal_audio_close(void) { alsa_out_close(); }
 int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
 int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm; (void)frames; (void)timeout_ms; return -1; }
 void hal_audio_in_close(void) {}

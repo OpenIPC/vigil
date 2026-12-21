@@ -454,7 +454,8 @@ serves them.
 
 ### Sound
 
-On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+On a board that plays sound (HiSilicon, SigmaStar, Xiongmai; Rockchip and
+Intel through ALSA when an HDMI/DP sound device opens; `hal_caps()->audio_out`)
 one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
 
 - every camera is muted at first, full screen too;
