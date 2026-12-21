@@ -84,7 +84,8 @@ jobs:
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request &&
-       startsWith(github.event.comment.user.login, 'qodo-free-for-open-source-projects') &&
+       (startsWith(github.event.comment.user.login, 'qodo-free-for-open-source-projects') ||
+        startsWith(github.event.comment.user.login, 'qodo-code-review')) &&
        contains(github.event.comment.body, 'Code Review by Qodo'))
     steps:
       - name: Require a Qodo review with all its threads resolved
@@ -97,7 +98,11 @@ jobs:
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
-          BOT='qodo-free-for-open-source-projects'
+          # Qodo's app has posted under two logins: the open-source plan's,
+          # and qodo-code-review, which reviews the PRs now. Either one's review
+          # counts. A regex on the login's start: REST spells bots with a
+          # [bot] suffix, GraphQL without.
+          BOT='^(qodo-free-for-open-source-projects|qodo-code-review)'
 
           json=$(gh api graphql \
             -F owner="$REPO_OWNER" -F name="$REPO_NAME" -F pr="$PR" \
@@ -139,7 +144,7 @@ jobs:
           # GraphQL, so match on the prefix.
           reviewed=$(gh api "repos/$REPO_OWNER/$REPO_NAME/pulls/$PR/reviews" \
             --paginate --jq ".[]
-              | select(.user.login | startswith(\"$BOT\"))
+              | select(.user.login | test(\"$BOT\"))
               | .id" | wc -l)
 
           # Match the review header specifically, NOT merely "a comment by the
@@ -150,7 +155,7 @@ jobs:
           # the agent never actually reviewed.
           commented=$(gh api "repos/$REPO_OWNER/$REPO_NAME/issues/$PR/comments" \
             --paginate --jq ".[]
-              | select(.user.login | startswith(\"$BOT\"))
+              | select(.user.login | test(\"$BOT\"))
               | select(.body | test(\"Code Review by Qodo\"; \"i\"))
               | .id" | wc -l)
 
@@ -206,7 +211,7 @@ jobs:
             n=$(echo "$page" | jq --arg b "$BOT" \
               '[.data.repository.pullRequest.reviewThreads.nodes[]
                 | select(.isResolved | not)
-                | select([.comments.nodes[].author.login] | index($b))] | length')
+                | select(any(.comments.nodes[].author.login; test($b)))] | length')
             unresolved=$((unresolved + n))
             more=$(echo "$page" | jq -r \
               '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
