@@ -108,18 +108,24 @@ static void q_put(push_t *p, item_t *it)
     pthread_cond_signal(&p->cv);
 }
 
+/* Behind: what waits goes, and the push starts again at a keyframe. Checked
+ * for sound as for video, since a camera's sound can go on while its video
+ * has stopped. */
+static void q_shed(push_t *p, size_t len)
+{
+    if (!p->head || (mono_ms() - p->head->enq_ms <= PUSH_BEHIND_MS && p->q_bytes + len <= PUSH_QUEUE_MAX)) return;
+    unsigned n = 0;
+    for (item_t *it = p->head; it; it = it->next) n += !it->audio;
+    q_clear(p);
+    p->dropped += n;
+    p->need_key = 1;
+}
+
 static void on_video(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
 {
     push_t *p = user;
     pthread_mutex_lock(&p->mu);
-    /* Behind: what waits goes, and the push starts again at a keyframe. */
-    if (p->head && (mono_ms() - p->head->enq_ms > PUSH_BEHIND_MS || p->q_bytes + au->len > PUSH_QUEUE_MAX)) {
-        unsigned n = 0;
-        for (item_t *it = p->head; it; it = it->next) n += !it->audio;
-        q_clear(p);
-        p->dropped += n;
-        p->need_key = 1;
-    }
+    q_shed(p, au->len);
     if ((p->need_key || !p->started) && !au->key) {
         if (p->started) p->dropped++;
         pthread_mutex_unlock(&p->mu);
@@ -159,6 +165,7 @@ static void on_audio(void *user, const vg_audio_t *a)
     push_t *p = user;
     if (!a || !a->len) return;
     pthread_mutex_lock(&p->mu);
+    q_shed(p, a->len);
     if (!p->started || p->need_key) {
         pthread_mutex_unlock(&p->mu);
         return;
@@ -276,7 +283,9 @@ static int send_av(sess_t *s, uint8_t type, uint64_t pts_us, const uint8_t *head
     return 0;
 }
 
-static int send_video_seq(sess_t *s, const rtmp_ps_t *ps)
+/* At `pts_us`: the session's start, or the keyframe a new one comes with,
+ * so the server's timestamps never go back. */
+static int send_video_seq(sess_t *s, const rtmp_ps_t *ps, uint64_t pts_us)
 {
     uint8_t body[4096];
     long n = flv_video_seq(body, sizeof body, ps);
@@ -284,7 +293,7 @@ static int send_video_seq(sess_t *s, const rtmp_ps_t *ps)
         snprintf(s->c.err, sizeof s->c.err, "the stream's parameter sets do not parse");
         return -1;
     }
-    if (send_av(s, RTMP_MSG_VIDEO, s->base_us, NULL, 0, body, (size_t)n) < 0) return -1;
+    if (send_av(s, RTMP_MSG_VIDEO, pts_us, NULL, 0, body, (size_t)n) < 0) return -1;
     /* Kept: the next keyframe's are compared with them. */
     size_t tot = 0;
     for (int i = 0; i < ps->n; ++i) tot += ps->len[i];
@@ -322,6 +331,20 @@ static void on_aac(void *user, const uint8_t *au, size_t len, uint64_t first)
 static int fill_silence(sess_t *s, uint64_t upto_us)
 {
     static const int16_t zeros[AAC_FRAME];
+    /* The video's time jumped (the camera's clock, NTP): the sound's jumps
+     * with it, on a frame's boundary, rather than an hour of silence in a
+     * burst. The encoder starts again there, as for the camera's own jump. */
+    uint64_t now = a_time(s, s->a_samples);
+    if (upto_us > now + AUDIO_JUMP_US) {
+        s->a_samples += (upto_us - now) * AAC_RATE / 1000000u / AAC_FRAME * AAC_FRAME;
+        if (s->enc_live) {
+            s->enc_origin = s->a_samples;
+            aac_enc_close(s->enc);
+            char err[96];
+            s->enc = aac_enc_open(AAC_RATE, 1, AAC_BITRATE, err, sizeof err);
+            if (!s->enc) return -1;
+        }
+    }
     while (!s->failed && a_time(s, s->a_samples + AAC_FRAME) <= upto_us) {
         if (s->enc_live) {
             if (aac_enc_push(s->enc, zeros, AAC_FRAME, on_aac, s) < 0) return -1;
@@ -549,7 +572,7 @@ static int session(push_t *p)
     int ok = rtmp_send_meta(&s.c, vc, w, h, s.amode != AUD_NONE,
                             s.amode == AUD_PASS ? s.pass_ai.rate : AAC_RATE,
                             s.amode == AUD_PASS ? s.pass_ai.channels : 1) == 0 &&
-             send_video_seq(&s, &ps) == 0;
+             send_video_seq(&s, &ps, s.base_us) == 0;
     if (ok && s.amode != AUD_NONE) {
         uint8_t hd[2], asc[2];
         flv_aac_head(hd, 1);
@@ -592,7 +615,7 @@ static int session(push_t *p)
             if (it->key) {
                 rtmp_ps_t kp;
                 if (rtmp_ps_from_au(it->codec, it->data, it->len, &kp) == 0 && !rtmp_ps_same(&kp, &s.sent_ps) &&
-                    send_video_seq(&s, &kp) < 0) {
+                    send_video_seq(&s, &kp, it->pts_us) < 0) {
                     ok = 0;
                     break;
                 }
@@ -724,21 +747,32 @@ static push_t *push_new(const config_rtmp_push_t *cfg)
     p->st.state = RTMP_PUSH_OFF;
     if (!cfg->enabled) return p;
     p->st.state = RTMP_PUSH_CONNECTING;
-    if (pthread_create(&p->th, NULL, run, p) == 0) p->th_up = 1;
-    else snprintf(p->st.message, sizeof p->st.message, "cannot start its thread");
+    if (pthread_create(&p->th, NULL, run, p) == 0) {
+        p->th_up = 1;
+    } else {
+        /* nothing would ever leave "connecting" */
+        p->st.state = RTMP_PUSH_ERROR;
+        snprintf(p->st.message, sizeof p->st.message, "cannot start its thread");
+        vg_log("rtmp push %s: cannot start its thread", cfg->name);
+    }
     return p;
+}
+
+/* Told first, all of them, then joined: their waits overlap. */
+static void push_quit(push_t *p)
+{
+    if (!p || !p->th_up) return;
+    pthread_mutex_lock(&p->mu);
+    p->quit = 1;
+    pthread_cond_broadcast(&p->cv);
+    pthread_mutex_unlock(&p->mu);
 }
 
 static void push_end(push_t *p)
 {
     if (!p) return;
-    if (p->th_up) {
-        pthread_mutex_lock(&p->mu);
-        p->quit = 1;
-        pthread_cond_broadcast(&p->cv);
-        pthread_mutex_unlock(&p->mu);
-        pthread_join(p->th, NULL);
-    }
+    push_quit(p);
+    if (p->th_up) pthread_join(p->th, NULL);
     q_clear(p);
     pthread_mutex_destroy(&p->mu);
     pthread_cond_destroy(&p->cv);
@@ -776,6 +810,7 @@ void rtmp_push_apply(const vigil_config_t *c)
     pthread_mutex_unlock(&g_mu);
     /* The old ones stop first: a renamed entry's server takes the new
      * one's publish only once the old has gone. */
+    for (int k = 0; k < n_gone; ++k) push_quit(gone[k]);
     for (int k = 0; k < n_gone; ++k) push_end(gone[k]);
     for (int i = 0; i < n; ++i)
         if (!next[i]) {
@@ -799,6 +834,7 @@ void rtmp_push_stop(void)
     memset(g_push, 0, sizeof g_push);
     g_n = 0;
     pthread_mutex_unlock(&g_mu);
+    for (int k = 0; k < n; ++k) push_quit(all[k]);
     for (int k = 0; k < n; ++k) push_end(all[k]);
 }
 

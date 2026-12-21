@@ -73,6 +73,8 @@ static int rtmp_src_open(source_t *s)
     rtmp_src_t *r = s->priv;
     memset(&s->audio_info, 0, sizeof s->audio_info);
     memset(&r->ps, 0, sizeof r->ps);
+    /* the server may send the other codec now: its sequence header says */
+    s->codec = VG_CODEC_NONE;
     r->ts_seen = 0;
     r->wraps = 0;
     if (rtmp_open(&r->c, &r->url, 0, 8000, s->stop) < 0) {
@@ -139,7 +141,9 @@ static int on_video(source_t *s, rtmp_src_t *r, const rtmp_msg_t *m, au_emit_fn 
         return 0;
     }
     if (!r->ps.n) return 0;                 /* nothing decodes before the sequence header */
-    size_t need = v.len + 4 * 64 + 3 * (sizeof r->ps_buf[0] + 4);
+    /* A start code of 4 bytes for each length of nal_len: a unit that
+     * gives any output is at least nal_len + 1 bytes long. */
+    size_t need = v.len + (v.len / ((size_t)r->nal_len + 1) + 1) * 4 + 3 * (sizeof r->ps_buf[0] + 4);
     if (need > r->au_cap) {
         uint8_t *nb = realloc(r->au, need);
         if (!nb) {

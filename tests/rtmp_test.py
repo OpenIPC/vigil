@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import wave
 
 from api_test import HASH, Api, check, failures, free_port, wait_for
@@ -252,6 +253,16 @@ def main():
         moved[1]["url"] = "rtmp://elsewhere.example.org/live2"
         st, _, d = api.json("PUT", "/api/v1/config/rtmp_push", moved)
         check(st == 400 and "server changed" in json.dumps(d), "*** with another server: refused (%s)" % st)
+        # The same host on another port, or the other scheme (rtmps:// to
+        # rtmp:// would send it in the clear): refused too.
+        u = urllib.parse.urlsplit(swapped[1]["url"])
+        other = dict(rtmp="rtmps", rtmps="rtmp")[u.scheme]
+        for what, url in (("another port", u._replace(netloc="%s:%d" % (u.hostname, (u.port or 1935) + 1)).geturl()),
+                          ("the other scheme", u._replace(scheme=other).geturl())):
+            moved = [dict(e) for e in swapped]
+            moved[1]["url"] = url
+            st, _, d = api.json("PUT", "/api/v1/config/rtmp_push", moved)
+            check(st == 400 and "server changed" in json.dumps(d), "*** with %s: refused (%s)" % (what, st))
         st, _, d = api.json("PUT", "/api/v1/config/rtmp_push", [dict(r[0], name="nobody", url="rtmp://x/y")])
         check(st == 400 and "send the key" in json.dumps(d), "*** for a push not stored: refused (%s)" % st)
         st, _, d = api.json("PUT", "/api/v1/config/rtmp_push", r)

@@ -251,7 +251,7 @@ defaults, commented.
 | `rtmp_push[].channel` | integer 1.. | 1 | The channel pushed. |
 | `rtmp_push[].stream` | `main`, `sub` | `main` | Its stream, as the camera sends it. |
 | `rtmp_push[].url` | `rtmp://` or `rtmps://host[:port]/app`; required | | The server, without the key. |
-| `rtmp_push[].key` | text; required, secret | | The stream key: `***` in answers, sealed in the file; `***` sent back keeps it for the same entry (by name; a renamed one by its address) on the same server host, and is refused otherwise. |
+| `rtmp_push[].key` | text; required, secret | | The stream key: `***` in answers, sealed in the file; `***` sent back keeps it for the same entry (by name; a renamed one by its address) on the same server (host, port and `rtmps`), and is refused otherwise. |
 | `rtmp_push[].audio` | `camera`, `silent`, `off` | `camera` | The sound, as AAC: the camera's (encoded from G.711 or Opus), silence, or no track. |
 | `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
 | `p2p[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label; the API names the entry by it. |

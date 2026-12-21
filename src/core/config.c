@@ -1829,7 +1829,10 @@ static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema
             schema_error(errs, path, "key \"***\" does not match a stored push of that name; send the key");
             rc = -1;
         } else if (rtmp_url_parse(p->url, "k", &a, e, sizeof e) < 0 ||
-                   rtmp_url_parse(old->rtmp_push[k].url, "k", &b, e, sizeof e) < 0 || strcasecmp(a.host, b.host)) {
+                   rtmp_url_parse(old->rtmp_push[k].url, "k", &b, e, sizeof e) < 0 || strcasecmp(a.host, b.host) ||
+                   a.tls != b.tls || a.port != b.port) {
+            /* the same server: its name, port and TLS, so a stored key is
+             * never sent elsewhere, nor in the clear after rtmps:// */
             schema_error(errs, path, "the server changed: send the key again (\"***\" keeps it for its own server)");
             rc = -1;
         } else {

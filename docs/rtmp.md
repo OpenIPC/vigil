@@ -40,9 +40,9 @@ rtmp_push:
   Whoever has the key can stream there, so it is a secret:
   - It is shown as `***` and sealed in the file.
   - Sent back as `***` it is kept, also through a reorder or a rename,
-    but only for the same server. With another host in `url`, the key has
-    to be sent again, so a stored key never goes to a server it was not
-    given for.
+    but only for the same server. With another host, port or scheme in
+    `url`, the key has to be sent again, so a stored key never goes to a
+    server it was not given for, nor in the clear after `rtmps://`.
 - **`audio`**: what goes in the sound track, always AAC, which is all
   most services take:
   - **`camera`**: the camera's sound.

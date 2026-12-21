@@ -101,10 +101,13 @@ static int rng(void *u, unsigned char *out, size_t n)
     return vg_random(out, n, VG_RAND_STRONG) == 0 ? 0 : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
+/* Sends never block: the socket's 5 s SO_SNDTIMEO would hold a stop (a
+ * settings change joining the pushes) that long, on every send and on the
+ * close-notify. The callers' poll and deadline loops do the waiting. */
 static int bio_send(void *u, const unsigned char *buf, size_t n)
 {
     vg_conn_t *c = u;
-    ssize_t k = send(c->fd, buf, n, MSG_NOSIGNAL);
+    ssize_t k = send(c->fd, buf, n, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (k >= 0) return (int)k;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_WRITE;
     c->sys_err = errno;
@@ -169,6 +172,10 @@ static int tls_start(vg_conn_t *c, const char *host, int64_t deadline, const vol
         if ((stop && *stop) || now_ms() > deadline) {
             snprintf(err, cap, (stop && *stop) ? "TLS handshake: stopped" : "TLS handshake: timed out");
             return -1;
+        }
+        if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            struct pollfd pf = { .fd = c->fd, .events = POLLOUT };
+            poll(&pf, 1, 200);
         }
     }
     return 0;
@@ -287,7 +294,7 @@ int vg_conn_write(vg_conn_t *c, const void *buf, size_t n, int timeout_ms, const
         } else
 #endif
         {
-            k = send(c->fd, p, n, MSG_NOSIGNAL);
+            k = send(c->fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 snprintf(err, cap, "write: %s", strerror(errno));
                 return -1;
