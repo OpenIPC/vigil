@@ -436,6 +436,13 @@ button.wide { width: 100%; justify-content: center; }
 .ai-det { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
 @media (max-width: 900px) { .ai-det { grid-template-columns: 1fr; } }
 .ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
+.ai-lost { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.ai-lost > div:first-child { flex: 0 1 640px; min-width: 0; }
+.ai-lost > div:last-child { flex: 1 1 320px; min-width: 0; }
+.ai-lost-day { width: 100%; max-width: 640px; height: 36px; display: block; cursor: pointer; margin: 4px 0; }
+.ai-lost-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+.ai-lost-row { display: flex; gap: 8px; align-items: center; padding: 4px; background: var(--vg-color-panel2); border-radius: 4px; }
+.ai-lost-pic { width: 112px; height: 63px; object-fit: cover; background: #000; border-radius: 3px; }
 img.ai-th, span.ai-th { width: 96px; height: 54px; object-fit: cover; display: block; background: var(--vg-color-panel2); }
 table.ai-res tbody tr { cursor: pointer; }
 .ai-sum { display: flex; flex-wrap: wrap; gap: 8px; }

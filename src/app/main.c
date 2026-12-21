@@ -1439,6 +1439,7 @@ int main(int argc, char **argv)
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
         api_set_thumb(rec_thumb_get);
+        api_set_frame(rec_thumb_frame);
         /* the lost-things search decodes recordings where the platform
          * decodes a picture on the side (docs/recording.md "Lost things") */
         if (caps->dec_still) lost_job_set_sampler(lost_src_sample);

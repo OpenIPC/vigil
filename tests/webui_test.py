@@ -1138,11 +1138,18 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... Search finds today's recordings, every span chosen")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
-        # AI, the screen's six pages (ai.js)
+        # AI, the screen's seven pages (ai.js)
         c.js("location.hash = '#/ai'")
         check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
-                     " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search'", 10),
-              "browser: #/ai opens AI > Event search, the screen's six pages")
+                     " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search,Lost things'", 10),
+              "browser: #/ai opens AI > Event search, the screen's seven pages")
+        # Lost things: the picture to draw on, its day, the searches (no box yet: off)
+        c.js("location.hash = '#/settings/ai/lost/1/' + (Math.floor(Date.now() / 1000) - 60)")
+        check(c.wait("document.querySelectorAll('.ai-lost canvas').length === 2 && [...document.querySelectorAll('.ai-lost button')]"
+                     ".some(b => b.textContent === 'From here to now' && b.disabled)", 10),
+              "browser: AI > Lost things: the picture, the day, the searches waiting for a box")
+        c.js("location.hash = '#/settings/ai/events'")
+        c.wait("location.hash === '#/settings/ai/events' && document.querySelector('.pane') && !document.querySelector('.ai-lost')", 10)
         # the screen's chips (ui_ai.c KIND_CHIPS), none chosen being All; its When
         check(c.wait("(() => { const r = [...document.querySelectorAll('.pane .chpick')]; return r.length === 2 &&"
                      " [...r[1].children].map(b => b.textContent).join() === 'All,Motion,People,Vehicles,Lines,Intrusion,Loitering,Other' &&"

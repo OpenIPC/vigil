@@ -1559,6 +1559,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
 | `GET /api/v1/ai/summary` | A camera's day as tiles, a person, vehicle, face, plate, animal or loitering each, repeats folded ([Detection](#detection)). |
 | `GET /api/v1/ai/thumb` | A recording's picture of a moment, around a box: a Day summary tile's. |
+| `GET /api/v1/ai/frame?camera=&time=&w=&h=` | A recording's whole picture of a moment (the first keyframe of the camera's sub-stream, else its main stream, within 10 s of `time`), JPEG, at most `w` x `h` (default 960x540, never larger than it was recorded): the picture Lost things draws the box on. `404` nothing recorded then. |
 | `POST /api/v1/ai/faces/search` | Faces found again by likeness: of a face kept, or a picture sent ([Detection](#detection)). |
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
 | `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
