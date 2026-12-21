@@ -3,15 +3,15 @@
  * side parses (src/core/h264_hdr.c), this keeps the channel's decoded
  * picture buffer and table buffer in media memory and runs each picture
  * (vc8kd_h264.c, vc8kd.c), the post-processor writing it into the
- * channel's VO buffer. As vdec_h265.c: the post-processor runs inline, so
- * a picture reaches the screen in decoding order and a stream that
- * reorders is refused (vdec_xm.c's B-frame note). */
+ * channel's VO buffer. As vdec_h265.c: a stream that reorders is decoded
+ * into buffers of its own and shown in display order (vdec_out.c). */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "h264_hdr.h"
+#include "au_norm.h"
 #include "vc8kd.h"
 #include "vc8kd_h264.h"
 #include "vdec_h264.h"
@@ -100,28 +100,14 @@ void vdec_h264_reset(vdec_h264_t *d)
     if (d) h264_reset(&d->ctx);
 }
 
-static int next_nal(const uint8_t *buf, size_t len, size_t *at, const uint8_t **nal, size_t *n)
-{
-    size_t i = *at;
-    while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
-    if (i + 3 > len) return -1;
-    i += 3;
-    size_t j = i;
-    while (j + 3 <= len && !(buf[j] == 0 && buf[j + 1] == 0 && (buf[j + 2] == 1 || (buf[j + 2] == 0 && j + 3 < len && buf[j + 3] == 1))))
-        ++j;
-    if (j + 3 > len) j = len;
-    *nal = buf + i;
-    *n = j - i;
-    *at = j;
-    return 0;
-}
-
 int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vdec_mem_t *strm, uint32_t pad)
 {
     size_t at = 0, n, slice_at = len;
     const uint8_t *nal;
     int pic = 0;
-    while (next_nal(au, len, &at, &nal, &n) == 0) {
+    /* the core's splitter: empty units (a start code at the end, two in a
+     * row) are skipped, never read */
+    while ((nal = au_next_nal(au, len, &at, &n)) != NULL) {
         unsigned t = nal[0] & 0x1f;
         /* the core is given the stream from the picture's first slice: it
          * takes every NAL unit it is given for a slice */
@@ -150,9 +136,10 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
             d->ctx.dpb.n_slots = d->n_slots;
             return -1;
         }
-        if (vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots)) {
+        int er = vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots);
+        if (er) {
             h264_done(&d->ctx, 0);
-            return -1;
+            return er;
         }
     }
     if (p->sps->width_mbs > d->wmbs || p->sps->height_mbs > d->hmbs) {

@@ -19,9 +19,11 @@ typedef struct {
     uint8_t    have[16];                /* the slot holds its picture */
 } vdec_out_t;
 
-/* The slots' buffers for channel ch's tile as it is now: 0, or -1 (no
- * tile, no media memory). Made again when the tile's size changed
- * (what waited is dropped). */
+/* The slots' buffers for channel ch's tile as it is now: 0, -1 (no tile
+ * now: the next keyframe tries again) or -2 (no media memory for them, or
+ * no /dev/dma to show them: the stream is refused, and the core takes the
+ * camera's other one). Made again when the tile's size changed (what
+ * waited is dropped). */
 int  vdec_out_ensure(vdec_out_t *o, const vdec_mem_ops_t *mem, int ch, unsigned n_slots);
 /* Where the post-processor puts slot s's picture. */
 void vdec_out_target(const vdec_out_t *o, unsigned s, uint32_t *y, uint32_t *c, unsigned *stride, unsigned *w,

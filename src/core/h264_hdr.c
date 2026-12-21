@@ -792,12 +792,16 @@ static int first_slice(h264_ctx_t *c, br_t *b, unsigned nal_type, unsigned ref_i
         ++d->epoch;
         d->max_lt_idx = -1;
     } else {
-        /* a gap in frame_num (8.2.5.2): not filled in here; the decoder
-         * waits for the next IDR rather than predict from what is not
-         * there */
+        /* a gap in frame_num. Where the SPS forbids one it is a loss: the
+         * decoder waits for the next IDR rather than predict from what is
+         * not there. Where it allows one (gaps_in_frame_num_allowed, a
+         * stream thinned on purpose) the gap's "non-existing" frames would
+         * take places in the reference lists (8.2.5.2), which are not made
+         * here: such a stream is refused, for the camera's other one,
+         * rather than frozen until each IDR. */
         uint32_t max_fn = 1u << s->log2_max_frame_num;
         if (pic.frame_num != d->prev_ref_frame_num && pic.frame_num != (d->prev_ref_frame_num + 1) % max_fn)
-            return H264_E_NOREF;
+            return s->gaps_in_frame_num_allowed ? H264_E_UNSUPPORTED : H264_E_NOREF;
     }
     /* FrameNumWrap of the short-term references (8.2.4.1) */
     uint32_t max_fn = 1u << s->log2_max_frame_num;

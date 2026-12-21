@@ -83,6 +83,7 @@ typedef struct {
     int              need_key;      /* dropping until a keyframe */
     int              refused;       /* the decoder will never take this stream (hal_dec_send -2) */
     int              reinit;        /* the worker is to start the channel's decoder afresh */
+    int              restart;       /* the worker is to forget the stream's state (hal_dec_reset) */
     mmz_t            tab;
     dec_t            dec;           /* MODE_H265: the worker's alone */
 } vch_t;
@@ -117,6 +118,8 @@ static struct {
 
 /* ---- media memory -------------------------------------------------------------------- */
 
+static void mmz_flush(const mmz_t *m, uint32_t len);
+
 /* A cached block of `size` named `name` (taken again when an earlier
  * vigild left it, as open_mmz keeps blocks by name), mapped. 0 or -1. */
 static int mmz_get(mmz_t *m, const char *name, uint32_t size)
@@ -139,11 +142,18 @@ static int mmz_get(mmz_t *m, const char *name, uint32_t size)
     m->len = (size + 0xfff) & ~0xfffu;
     m->map = mmap(NULL, m->len, PROT_READ | PROT_WRITE, MAP_SHARED, g.mmz, (off_t)r.phys);
     if (m->map == MAP_FAILED) {
+        /* the block goes back: no caller frees what it was not given */
         perror("xiongmai: mmap a decoder block");
-        m->map = NULL;
+        memset(&r, 0, sizeof r);
+        r.phys = m->phys;
+        ioctl(g.mmz, MMZ_FREE, &r);
+        memset(m, 0, sizeof *m);
         return -1;
     }
     memset(m->map, 0, size);
+    /* the zeroes written back now: dirty lines left in the cache would be
+     * evicted later, over what the core has written there since */
+    mmz_flush(m, size);
     return 0;
 }
 
@@ -226,6 +236,14 @@ static void dec_new(dec_t *d, int ch, vg_codec_t codec, const vg_stream_info_t *
 {
     d->codec = codec;
     d->p = codec == VG_CODEC_H264 ? (void *)vdec_h264_new(ch, si, &k_mem) : (void *)vdec_h265_new(ch, si, &k_mem);
+}
+
+/* The stream's state forgotten, the decoder's memory kept: what comes
+ * next starts at a keyframe of a stream that started again. */
+static void dec_restart(dec_t *d)
+{
+    if (d->codec == VG_CODEC_H264) vdec_h264_reset(d->p);
+    else vdec_h265_reset(d->p);
 }
 
 static int dec_au(dec_t *d, int ch, const qau_t *au)
@@ -342,8 +360,8 @@ static void *worker(void *arg)
         vg_codec_t codec = c->codec;
         vg_stream_info_t si = c->si;
         uint32_t tab = c->tab.phys;
-        int reinit = c->reinit;
-        c->reinit = 0;
+        int reinit = c->reinit, restart = c->restart;
+        c->reinit = c->restart = 0;
         dec_t h = c->dec, old = { codec, NULL };
         if (reinit) {
             old = h;
@@ -357,8 +375,12 @@ static void *worker(void *arg)
                 dec_new(&h, ch, codec, &si);
                 if (!h.p) fprintf(stderr, "xiongmai: no media memory for CAM%d's decoder (%ux%u)\n", ch + 1,
                                   si.width, si.height);
+            } else if (restart && h.p) {
+                dec_restart(&h);
             }
-            rc = dec_au(&h, ch, &au);
+            /* without a decoder the stream is refused (-2): the core takes
+             * the camera's other, smaller one, rather than a black tile */
+            rc = h.p ? dec_au(&h, ch, &au) : -2;
         } else {
             rc = decode_one(ch, codec, &si, tab, &au);
         }
@@ -458,6 +480,11 @@ void hal_dec_reset(int ch)
     pthread_mutex_lock(&g.lock);
     q_clear(&g.ch[ch]);
     g.ch[ch].need_key = 1;
+    /* the parser's state (references, picture order, frame numbers) is
+     * the old connection's: forgotten before the next keyframe, which may
+     * be a CRA or a recovery point that would otherwise be taken as the
+     * old stream going on */
+    g.ch[ch].restart = 1;
     pthread_mutex_unlock(&g.lock);
 }
 

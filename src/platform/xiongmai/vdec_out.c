@@ -19,13 +19,20 @@
 
 static int g_dma = -2;                  /* -2 not opened yet, -1 none */
 
-static int dma_copy(uint32_t src, uint32_t dst, uint32_t len)
+/* /dev/dma, opened once: 0, or -1 where the firmware has no open_dma (the
+ * XM8536D's loads none). */
+static int dma_open(void)
 {
     if (g_dma == -2) {
         g_dma = open("/dev/dma", O_RDWR | O_CLOEXEC);
-        if (g_dma < 0) perror("xiongmai: /dev/dma, pictures of reordered streams not shown");
+        if (g_dma < 0) perror("xiongmai: /dev/dma, streams that reorder are refused");
     }
-    if (g_dma < 0) return -1;
+    return g_dma < 0 ? -1 : 0;
+}
+
+static int dma_copy(uint32_t src, uint32_t dst, uint32_t len)
+{
+    if (dma_open()) return -1;
     uint32_t a[3] = { src, dst, (len + 7) & ~7u };
     return ioctl(g_dma, DMA_COPY, a);
 }
@@ -33,13 +40,14 @@ static int dma_copy(uint32_t src, uint32_t dst, uint32_t len)
 int vdec_out_ensure(vdec_out_t *o, const vdec_mem_ops_t *mem, int ch, unsigned n_slots)
 {
     unsigned w, h, stride;
+    if (dma_open()) return -2;
     if (vo_chn_geometry(ch, &w, &h, &stride)) return -1;
     if (o->mem.map && o->w == w && o->h == h && o->stride == stride && o->n >= n_slots) return 0;
     vdec_out_free(o, mem);
     char name[32];
     snprintf(name, sizeof name, "vigil_vdec_out%d", ch);
     uint32_t size = (stride * h * 3 / 2 + 4095) & ~4095u;
-    if (mem->get(&o->mem, name, size * n_slots)) return -1;
+    if (mem->get(&o->mem, name, size * n_slots)) return -2;
     o->n = n_slots;
     o->w = w;
     o->h = h;

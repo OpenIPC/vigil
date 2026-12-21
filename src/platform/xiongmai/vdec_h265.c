@@ -4,15 +4,18 @@
  * picture buffer in media memory and runs each picture (vc8kd_h265.c,
  * vc8kd.c), the post-processor writing it into the channel's VO buffer.
  *
- * The post-processor runs inline, so a picture reaches the screen in
- * decoding order: a stream that reorders (B-frames with max_num_reorder >
- * 0) is refused, and the core then takes the camera's other stream. */
+ * The post-processor runs inline, writing a picture as it is decoded: a
+ * stream that reorders (B-frames, max_num_reorder > 0) has its pictures
+ * written to buffers of their own and copied to the tile in display order
+ * (vdec_out.c, by open_dma); without /dev/dma it is refused, and the core
+ * then takes the camera's other stream. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "h265_hdr.h"
+#include "au_norm.h"
 #include "vc8kd.h"
 #include "vc8kd_h265.h"
 #include "vdec_h265.h"
@@ -131,30 +134,14 @@ static void dump_failure(const vdec_h265_t *d, const h265_pic_t *p, const vc8kd_
     ++n;
 }
 
-/* The next NAL unit at or after *at in buf (Annex-B): its start and length
- * (without its start code), *at moved past it. 0 or -1 at the end. */
-static int next_nal(const uint8_t *buf, size_t len, size_t *at, const uint8_t **nal, size_t *n)
-{
-    size_t i = *at;
-    while (i + 3 <= len && !(buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1)) ++i;
-    if (i + 3 > len) return -1;
-    i += 3;
-    size_t j = i;
-    while (j + 3 <= len && !(buf[j] == 0 && buf[j + 1] == 0 && (buf[j + 2] == 1 || (buf[j + 2] == 0 && j + 3 < len && buf[j + 3] == 1))))
-        ++j;
-    if (j + 3 > len) j = len;
-    *nal = buf + i;
-    *n = j - i;
-    *at = j;
-    return 0;
-}
-
 int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vdec_mem_t *strm, uint32_t pad)
 {
     size_t at = 0, n;
     const uint8_t *nal;
     int pic = 0;
-    while (next_nal(au, len, &at, &nal, &n) == 0) {
+    /* the core's splitter: empty units (a start code at the end, two in a
+     * row) are skipped, never read */
+    while ((nal = au_next_nal(au, len, &at, &n)) != NULL) {
         int rc = h265_nal(&d->ctx, nal, n);
         if (rc == H265_E_UNSUPPORTED) return -2;
         if (rc < 0) {
@@ -181,9 +168,10 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
             d->ctx.dpb.n_slots = d->n_slots;
             return -1;
         }
-        if (vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots)) {
+        int er = vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots);
+        if (er) {
             h265_done(&d->ctx, 0);
-            return -1;
+            return er;
         }
     }
     if (p->sps->width > d->w || p->sps->height > d->h) {

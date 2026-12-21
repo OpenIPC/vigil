@@ -3,9 +3,10 @@
  * open modules: the screen on HDMI and VGA (open_vo: vo_out.c) and one
  * camera's sound on HDMI and the line out (open_i2s, open_acodec).
  *
- * The decoder (vdec_xm.c, the VC8000D through open_h265d): H.265 into the
- * tiles on the XM8536E; off by default on the XM8536D, whose tiles stay
- * black (docs/platforms/xiongmai.md, "Decoder").
+ * The decoder (vdec_xm.c, the VC8000D through open_h265d): H.265 and
+ * H.264 into the tiles, on by default on the XM8536E and the XM8536D
+ * (VIGIL_XM_DECODER=off turns it off; docs/platforms/xiongmai.md,
+ * "Decoder").
  */
 #define _GNU_SOURCE
 #include <errno.h>

@@ -140,9 +140,11 @@ H.265 (`h265`; the XM8536D's known faults are tracked in OpenIPC/vigil#100);
   reference picture set, derives the picture order count and the reference
   pictures, and keeps the decoded picture buffer's slots; `vc8kd_h265.c`
   writes every register the picture needs from that (the field positions in
-  `vc8kd_regs.h`). Streams that reorder pictures (B-frames) are refused,
-  as the post-processor puts pictures out in decoding order: the core then
-  takes the camera's other stream. H.264 is the same with
+  `vc8kd_regs.h`). Streams that reorder pictures (B-frames) are decoded in
+  decoding order and shown in display order through `open_dma` (below);
+  where the firmware has no `/dev/dma` (the XM8536D's loads no `open_dma`)
+  they are refused, and the core takes the camera's other stream. H.264 is
+  the same with
   `src/core/h264_hdr.c` and `vc8kd_h264.c` (below).
 - `plumbing`: both codecs with only the registers qemu-bench's model reads
   (the mode, the stream, the post-processor's output).

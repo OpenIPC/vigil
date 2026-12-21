@@ -380,6 +380,45 @@ static h265_run_t h265_run(const char *name, const uint8_t *data, size_t len, co
 /* Every picture of an x264 stream as trace_headers saw it: slice type,
  * frame_num, POC, the bit lengths the hardware skips; then each shown
  * once, in display order. */
+/* A gap in frame_num (a picture dropped from the Baseline stream, which
+ * has one reference and IDR, P, P, P, IDR, P): a loss without
+ * gaps_in_frame_num_allowed (H264_E_NOREF, decoding waits for the IDR);
+ * refused with it (H264_E_UNSUPPORTED: the platform says -2, the core
+ * takes the camera's other stream) rather than frozen until each IDR. */
+static void test_h264_frame_num_gap(void)
+{
+    h264_ctx_t *c = malloc(sizeof *c);
+    for (int allowed = 0; c && allowed < 2; ++allowed) {
+        h264_init(c, 8);
+        size_t pos = 0, nl;
+        const uint8_t *n;
+        unsigned pics = 0;
+        int got = 0;
+        while ((n = au_next_nal(h264v_baseline, sizeof h264v_baseline, &pos, &nl)) != NULL) {
+            unsigned t = n[0] & 0x1f;
+            if (t == 1 || t == 5) {
+                if (pics++ == 2) continue;          /* the third picture lost */
+            }
+            int rc = h264_nal(c, n, nl);
+            if (t == 7) c->sps[0].gaps_in_frame_num_allowed = (unsigned)allowed;
+            if (rc < 0 && !got) got = rc;
+        }
+        CHECK(got == (allowed ? H264_E_UNSUPPORTED : H264_E_NOREF),
+              "h264 frame_num gap, gaps %s: %d", allowed ? "allowed" : "not allowed", got);
+    }
+    free(c);
+
+    /* an access unit ending in a start code: the empty unit is skipped,
+     * never handed out (the XM8536E's decoders read its first byte) */
+    static const uint8_t tail[] = { 0, 0, 0, 1, 0x65, 0xaa, 0, 0, 1 }, two[] = { 0, 0, 1, 0, 0, 1, 0x41, 0x9a };
+    size_t pos = 0, nl = 0;
+    const uint8_t *n = au_next_nal(tail, sizeof tail, &pos, &nl);
+    CHECK(n == tail + 4 && nl == 2 && !au_next_nal(tail, sizeof tail, &pos, &nl), "annex-b: a trailing start code");
+    pos = 0;
+    n = au_next_nal(two, sizeof two, &pos, &nl);
+    CHECK(n == two + 6 && nl == 2 && !au_next_nal(two, sizeof two, &pos, &nl), "annex-b: two start codes in a row");
+}
+
 static void test_h264_streams(void)
 {
     static const struct {
@@ -11115,6 +11154,7 @@ int main(int argc, char **argv)
     test_export_pieces();
     test_sps();
     test_h264_streams();
+    test_h264_frame_num_gap();
     test_h265_streams();
     test_h265_handmade();
     test_h265_fuzz();

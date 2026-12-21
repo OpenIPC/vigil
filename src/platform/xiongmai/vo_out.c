@@ -449,7 +449,11 @@ static int place_tiles(void)
         r[9] = k_modes[g_mode].h;
         g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
         if (!g_no_layer || !native || (g_lw == g_w && g_lh == g_h)) break;
-        fprintf(stderr, "xiongmai: no %ux%u video layer; the screen's, scaled\n", g_lw, g_lh);
+        /* said once: a layer that fails both ways is tried again on
+         * every pass of tiles_thread */
+        static int told;
+        if (!told) fprintf(stderr, "xiongmai: no %ux%u video layer; the screen's, scaled\n", g_lw, g_lh);
+        told = 1;
     }
     if (!g_no_layer) {
         /* The layer's block, as the driver sizes it: three screens, the
